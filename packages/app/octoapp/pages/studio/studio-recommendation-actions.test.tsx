@@ -2345,24 +2345,24 @@ test("the image settings popover left of the resolution selector shows the same 
   })
 })
 
-// happy-dom 不会真正加载图片：用固定尺寸（1080×1920）的图片替身，并在设置 src 后触发 load。返回恢复原状的方法
-function mockImage() {
+// happy-dom 不会真正加载图片：用固定尺寸（默认 1080×1920）的图片替身，并在设置 src 后触发 load。返回恢复原状的方法
+function mockImage(imageWidth = 1080, imageHeight = 1920) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, "Image")!
   Object.defineProperty(globalThis, "Image", {
     configurable: true,
     value: class extends descriptor.value {
       source = ""
       get width() {
-        return 1080
+        return imageWidth
       }
       get height() {
-        return 1920
+        return imageHeight
       }
       get naturalWidth() {
-        return 1080
+        return imageWidth
       }
       get naturalHeight() {
-        return 1920
+        return imageHeight
       }
       get src() {
         return this.source
@@ -2533,6 +2533,81 @@ test("dragging the picture or an element follows the pointer when the canvas is 
       canvasContext.mockRestore()
       restoreImage()
       if (innerHeight) Object.defineProperty(window, "innerHeight", innerHeight)
+      unmount()
+      container.remove()
+      dispose()
+    }
+  })
+})
+
+test("the brush size is the real size: a 36px stroke is 36px wide and the cursor circle is 36px across, and both follow the zoom and the canvas size", async () => {
+  // 横图 1920×1080。笔迹的粗细不再随原图的尺寸变化：粗细档位上的数值就是笔迹实际的像素数
+  const restoreImage = mockImage(1920, 1080)
+  await createRoot(async (dispose) => {
+    const container = document.createElement("div")
+    document.body.append(container)
+    const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+      image: { id: "landscape", name: "landscape.png", mime: "image/png", dataUrl: "data:image/png;base64,AAAA" },
+      onClose: () => {},
+    }), container)
+    // 记录画笔的粗细（画布上下文的 lineWidth）
+    const widths: number[] = []
+    const getContext = HTMLCanvasElement.prototype.getContext
+    const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
+      const context = getContext.call(this, type, options) as CanvasRenderingContext2D
+      for (const name of ["setLineDash", "roundRect", "strokeRect", "fillRect"]) if (!(name in context)) Object.assign(context, { [name]: () => {} })
+      return new Proxy(context, {
+        get: (target, property) => Reflect.get(target, property),
+        set: (target, property, value) => {
+          if (property === "lineWidth") widths.push(value as number)
+          return Reflect.set(target, property, value)
+        },
+      })
+    } as typeof getContext)
+    const innerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight")
+    try {
+      await Bun.sleep(60)
+      const canvas = container.querySelector<HTMLCanvasElement>(".studio-doodle-edit-canvas")!
+      // 测试环境不支持指针捕获，也没有真实布局：给画布一个与实际一致的尺寸和位置
+      canvas.setPointerCapture = () => {}
+      canvas.getBoundingClientRect = () => ({ left: 100, top: 100, width: 768, height: 500 }) as DOMRect
+      const at = (type: string, x: number, y: number) => canvas.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX: x, clientY: y }))
+      const brush = container.querySelectorAll<HTMLButtonElement>(".studio-doodle-edit-nav button.studio-doodle-edit-nav-item")[2]!
+      const zoomInput = container.querySelector<HTMLInputElement>(".studio-doodle-edit-zoom-input")!
+      // 圆圈指针应有的样子：直径是笔迹在屏幕上的宽度（粗细 × 图片的缩放比例 × 画布的显示比例）
+      const circle = (size: number, zoom: number, viewScale = 1) => strokeCursor(Math.round((size * zoom / 100) * viewScale))
+      brush.click()
+      await Bun.sleep(20)
+      const range = document.querySelector<HTMLInputElement>('.studio-doodle-edit-brush-popover[aria-label="笔触粗细"] input[type="range"]')!
+      // 调到最粗的一档 36px，并把指针移到图片容器里：圆圈的直径是 36px
+      range.value = "11"
+      range.dispatchEvent(new Event("input", { bubbles: true }))
+      at("pointermove", 590, 400)
+      await Bun.sleep(20)
+      expect([canvas.style.cursor, decodeURIComponent(canvas.style.cursor).includes('r="18"')]).toEqual([circle(36, 100), true])
+      // 画一笔：笔迹的粗细就是 36
+      widths.length = 0
+      at("pointerdown", 490, 400)
+      at("pointermove", 540, 420)
+      at("lostpointercapture", 540, 420)
+      await Bun.sleep(20)
+      expect(widths).toContain(36)
+      // 图片放大到 200%：笔迹在屏幕上变宽到 72px，圆圈跟着变大
+      zoomInput.value = "200"
+      zoomInput.dispatchEvent(new Event("input", { bubbles: true }))
+      await Bun.sleep(20)
+      expect([canvas.style.cursor, decodeURIComponent(canvas.style.cursor).includes('r="36"')]).toEqual([circle(36, 200), true])
+      // 窗口变矮、画布缩小显示：笔迹在屏幕上变窄，圆圈跟着变小
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 466 })
+      window.dispatchEvent(new Event("resize"))
+      await Bun.sleep(20)
+      const viewScale = Number.parseFloat(canvas.style.width) / 768
+      expect(viewScale < 1).toBe(true)
+      expect(canvas.style.cursor).toBe(circle(36, 200, viewScale))
+    } finally {
+      if (innerHeight) Object.defineProperty(window, "innerHeight", innerHeight)
+      canvasContext.mockRestore()
+      restoreImage()
       unmount()
       container.remove()
       dispose()

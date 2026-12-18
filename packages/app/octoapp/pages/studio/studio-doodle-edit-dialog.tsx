@@ -120,15 +120,19 @@ function svgCursor(svg: string, x: number, y: number, fallback: string) {
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${x} ${y}, ${fallback}`
 }
 
-// 笔触、橡皮擦在画布上的鼠标指针（与参考编辑器一致）：白色圆圈加一圈深色细描边，
-// 圆圈的直径等于粗细（限制在 3~36px 之间，与粗细的最大档位一致），热点在圆心
+// 笔触、橡皮擦在画布上的鼠标指针（与参考编辑器一致）：白色圆圈加一圈深色细描边，圆圈的直径等于笔迹在屏幕上的宽度，
+// 热点在圆心。直径限制在 3~100px 之间：太小看不清；浏览器对指针图片的大小有限制，不能太大。
+// 指针图片是正方形，圆圈居中，四周留出投影的位置
 export function strokeCursor(size: number) {
-  const radius = Math.min(36, Math.max(3, Math.round(size))) / 2
-  const circle = (r: number, fill: string, stroke: string) => `<circle cx="37.5" cy="22.5" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="1"/>`
+  const diameter = Math.min(100, Math.max(3, Math.round(size)))
+  const radius = diameter / 2
+  const side = diameter + 28
+  const center = side / 2
+  const circle = (r: number, fill: string, stroke: string) => `<circle cx="${center}" cy="${center}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="1"/>`
   return svgCursor(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="75" height="75" viewBox="0 0 75 75" fill="none"><g filter="url(#cursorShadow)">${circle(radius + 0.5, "white", "white")}${circle(radius, "white", "none")}${circle(Math.max(0, radius - 0.5), "none", "#0b0b0f")}</g><defs><filter id="cursorShadow" x="0" y="0" width="75" height="75" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="2" stdDeviation="3" flood-opacity="0.1"/></filter></defs></svg>`,
-    37.5,
-    22.5,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${side}" height="${side}" viewBox="0 0 ${side} ${side}" fill="none"><g filter="url(#cursorShadow)">${circle(radius + 0.5, "white", "white")}${circle(radius, "white", "none")}${circle(Math.max(0, radius - 0.5), "none", "#0b0b0f")}</g><defs><filter id="cursorShadow" x="0" y="0" width="${side}" height="${side}" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="2" stdDeviation="3" flood-opacity="0.1"/></filter></defs></svg>`,
+    center,
+    center,
     "crosshair",
   )
 }
@@ -145,7 +149,8 @@ const TOOL_CURSORS: Partial<Record<"" | DoodleTool, string>> = {
   rect: "crosshair",
 }
 
-// 某个工具在画布上的鼠标指针：笔触和橡皮擦显示与粗细等大的圆圈，其余工具使用各自的指针；尚未选择工具时是默认箭头
+// 某个工具在画布上的鼠标指针：笔触和橡皮擦显示与笔迹在屏幕上的宽度等大的圆圈（传入的粗细是屏幕上的宽度），
+// 其余工具使用各自的指针；尚未选择工具时是默认箭头
 export function toolCursor(tool: "" | DoodleTool, brushSize: number, eraserSize: number) {
   if (tool === "brush") return strokeCursor(brushSize)
   if (tool === "eraser") return strokeCursor(eraserSize)
@@ -873,8 +878,9 @@ export function StudioDoodleEditDialog(props: {
     context.restore()
   }
 
-  // 画板在参考编辑器的画布里显示的比例。笔触和橡皮擦的粗细、矩形的描边和圆角、最小尺寸都按画板像素计，
-  // 乘以它之后，这些内容在屏幕上的大小与参考编辑器里看到的一致
+  // 画板在参考编辑器的画布里显示的比例。矩形和文字的最小尺寸、矩形的圆角、上传图片的初始大小按画板像素计，
+  // 乘以它之后，这些内容在屏幕上的大小与参考编辑器里看到的一致。
+  // 笔触和橡皮擦的粗细不按它换算：粗细档位上的数值就是笔迹实际的像素数
   function artboardScale() {
     return loadedImage ? referenceStageScale(loadedImage.width, loadedImage.height) : 1
   }
@@ -1035,11 +1041,12 @@ export function StudioDoodleEditDialog(props: {
         case "brush":
         case "rect":
           gesture = { kind: "draw", pointerId: event.pointerId, x: content.x, y: content.y }
-          setEditor({ draft: editor.tool === "brush" ? createStroke(content.x, content.y, editor.brushSize * artboardScale(), editor.activeColor) : createRect(content.x, content.y, editor.activeColor), selected: [] })
+          // 笔迹的粗细就是粗细档位上的数值（内容坐标下的像素，图片缩放为 100% 时也就是屏幕上的像素），不再按画板像素换算
+          setEditor({ draft: editor.tool === "brush" ? createStroke(content.x, content.y, editor.brushSize, editor.activeColor) : createRect(content.x, content.y, editor.activeColor), selected: [] })
           break
         case "eraser":
           gesture = { kind: "erase", pointerId: event.pointerId, snapshot: editor.elements }
-          setEditor("elements", eraseAt(editor.elements, content.x, content.y, editor.eraserSize * artboardScale()))
+          setEditor("elements", eraseAt(editor.elements, content.x, content.y, editor.eraserSize))
           break
         case "text":
           // 文字工具点击画布总是新建一个文字并进入编辑（与参考编辑器一致：点到已有的文字上也是新建）
@@ -1142,11 +1149,18 @@ export function StudioDoodleEditDialog(props: {
   }
 
   // 画布上的鼠标指针（与参考编辑器一致）：停在缩放手柄上时用对应的调整大小箭头；
+  // 粗细（内容坐标下的像素）换算成笔迹在屏幕上的宽度：乘以图片的缩放比例和画布的显示比例。
+  // 圆圈指针按这个宽度显示，所以它与画出来的笔迹一样大：图片缩放为 100%、画布完整显示时，
+  // 粗细是 36px，笔迹和圆圈的直径就都是 36px；放大图片或画布缩小时，两者一起变化
+  function strokeWidthOnScreen(size: number) {
+    return size * (picture.zoom / 100) * viewScale()
+  }
+
   // 指针移出图片容器、或正在编辑文字时用默认箭头；其余情况由当前工具决定
   function canvasCursor() {
     if (editor.cursor !== "default") return editor.cursor
     if (!editor.inContainer || editor.editingTextId) return "default"
-    return toolCursor(editor.tool, editor.brushSize, editor.eraserSize)
+    return toolCursor(editor.tool, strokeWidthOnScreen(editor.brushSize), strokeWidthOnScreen(editor.eraserSize))
   }
 
   function handlePointerMove(event: PointerEvent) {
@@ -1196,7 +1210,7 @@ export function StudioDoodleEditDialog(props: {
       }
       case "erase": {
         const point = toContent(clampToContainer(pointerPoint(event)))
-        setEditor("elements", eraseAt(editor.elements, point.x, point.y, editor.eraserSize * artboardScale()))
+        setEditor("elements", eraseAt(editor.elements, point.x, point.y, editor.eraserSize))
         break
       }
       case "resize": {
