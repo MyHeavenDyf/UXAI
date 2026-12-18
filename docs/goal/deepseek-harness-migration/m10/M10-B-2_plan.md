@@ -54,3 +54,29 @@
 | D-14 | `tool-fs.applyPatch` | 显式 `false`（与 0.2.2 一致），`apply_patch` 留到 M10-C-4 去重 |
 | D-15 | sdk-app 新增 `action-cards` / 推荐 / `tool-cordis` | **全部关闭** |
 | D-16 | `sdk-jsonrpc-server.startupWaitMs: 5000` 对首条 prompt 时延 | 先在 0.3 spike 上**实测**再定 |
+
+---
+
+## 6. 第五十七批：对照 0.3 **机器可读 API 目录**核验改造面（只读，未实施）
+
+0.3 包内自带 `dsh-cordis-host-runner/src/api-catalog.ts`（机器可读的 API 目录），本轮用它**逐条核验**本计划的改造项：
+
+| 计划项 | 0.3 实际（catalog / package.json） | 判定 |
+| --- | --- | --- |
+| #1 `tools.definitions()` → `getAll()` | `ToolRegistry { register(tool); include(registry); get(name, scope?); getAll(scope?: ScopeKey): readonly ToolDefinition[] }`（`:13602`）；`ToolsService` 同（`:13638`）——**`definitions` 已不存在** | ✅ 计划正确 |
+| #2 `sessionController.modelCatalog()` → `ctx.modelController.catalog()` | 目录中 `key: 'modelController'`（`:3494`），方法含 `@Remote catalog(): Promise<ModelCatalog>` | ✅ 计划正确 |
+| #2/#10 profile 需新增 `dsh-api-settings-controller` | 该包**真实存在**（`@deepseek-ai/dsh-api-settings-controller@0.3.0-rc.2`）；`dsh-sdk-app` **未引用**它，只有 client 包（`dsh-client-ui-model-selection`、`dsh-client-ui-settings-subagent`）引用 → **必须由我们自行挂载** | ✅ 计划正确（且确认「不在 sdk-app」） |
+| #4 `imageRequestTarget` 字段 | `export interface ImageRequestTarget { width: number; height: number; maxImageBytes: number; imageTargetBytes: number }`（`:9673-9674`） | ✅ **逐字段一致**（`maxBytes` 方案确为硬失败） |
+| #5 `ctx.tools.register(entry)` / `host: 'independent'` | `register(tool: ToolDefinition): () => void`（**无 options**）；`ToolDefinition.host?: ToolHostMode`，`ToolHostMode = 'bound' \| 'explicit' \| 'independent'`（`:13577`）；另有 `setRoot(registry)` / `setHosts(registry)` / `include(registry)` | ✅ 计划正确（`independent` 是合法取值） |
+| #3 `restrict` 语义（D-13） | 描述原文：*“`allow` names must be ones an inherited registration or inclusion can offer… `deny` accepts any name, so a scope can deny a tool before anything offers it.”*（`:5860`） | ✅ 与计划一致；**我们只用 `deny`（M10-C-5 后经宿主 permission-mask）→ 兼容** |
+| #11/#12 Node 门槛 | `engines.node = "^24.22.3 \|\| >=26.13.1"` | ✅ 计划正确（Node 25 不支持） |
+
+**新发现（需写进 B-3 spike 的验证清单）**：
+
+1. 目录对 `setRoot` 的描述含 **`ToolCompositionError`** 语义：*“A root must not include or read `ctx.tools`: such a read fails with `ToolCompositionError` when the root is selected…”*——
+   我们的 `octo-agent-tools` 不是 root（只调 `getAll()`），但**需在 spike 中确认没有误入 root 语义**；
+2. `ToolsService` 新增 `guard(guard)` / `checkGuards(exec)` 与 `execute(input: ToolBatchInput)`——**批量执行**语义需在 spike 中确认与现有工具桥的兼容（我们目前按单工具调用假设）。
+
+**仍未核验（属 B-3 实机 spike）**：profile 行冲突（`mcp-manager` / `agent-preset-registry` / `skill-filesystem` 的 insert→patch）、**N1**（0.3 每会话挂 agent preset 的实际行为）、`startupWaitMs` 对首条 prompt 时延、`applyPatch` / `action-cards` / `tool-cordis` 的实际暴露面。
+
+⇒ 结论：**本计划的 14 个改造项中，7 项已由 0.3 API 目录逐条证实**（含 3 项此前只是「据任务书附录 C」的假设），其余 7 项必须在 spike 中实机确认。
