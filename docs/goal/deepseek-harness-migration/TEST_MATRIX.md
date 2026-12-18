@@ -1130,6 +1130,7 @@ C（影响后续阶段）、D（最小答复集 5 条）、E（本批状态）�
 | `packages/desktop` 全量 | **243 pass / 0 fail**（24 文件 / 621 expect） | 0 | 含新增 `preview-cors.test.ts`（2 条） |
 | `packages/app` agent-task-center 目录 | 100 pass / 0 fail（14 文件 / 995 expect） | 0 | 含新增「上界丢弃必须可回报」用例；两条 `test.failing` 仍如实记录为未满足 |
 | `packages/opencode` 定向套件 | 24 pass / 0 fail（AT-05 / D-AT05-1 / m10-0-8 / events / m8-b10-event-order） | 0 | 事件与去重相关 |
+| `packages/opencode` adapter 关联套件 | **13 pass / 1 skip / 0 fail**（`approval-adapter` + `repro-evidence`，14 用例） | 0 | **skip 是 `runtime adapter approvals (P0-06) > answers DSH approval/request with the product decision`**（需要真实 DSH，本次未设 DSH 环境变量 → **不算通过**，待 soak 后随全量 runtime 重跑） |
 | `packages/opencode` / `packages/app` / `packages/desktop` typecheck | 全通过 | 0 | — |
 | `test/runtime`（真实 DSH） | **636 pass / 9 skip / 0 fail**（**未重跑**，沿用第六批） | — | soak 结束后重跑并刷新本行 |
 | `packages/app` 全量 `./octoapp` | **2044 pass / 278 fail / 3 errors**（2322 用例 / 217 文件，44.9s） | 1 | **失败数与基线一致（278），无新增失败**；pass 2041 → 2044 = 新增 3 条用例（`opencode-host` 2 + plan-runtime「上界丢弃必须可回报」1） |
