@@ -1281,6 +1281,7 @@ export const dict = {
   "task.dock.unconfirmed":
     "The server has not confirmed that the session stopped: the plan stays \"{{phase}}\" and nothing is requeued until it does.",
   "task.dock.truncated": "The plan list hit the per-load limit and was truncated: older plans are not shown.",
+  "task.dock.listCapped": "List cap: only the {{max}} most recent plans are shown; {{dropped}} older plans are not displayed.",
   "task.dock.loadMore": "Load more",
   "task.dock.retry": "Retry",
   "task.dock.pending": "Action in progress",

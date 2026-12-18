@@ -42,16 +42,30 @@ export const PLAN_LIST_MAX = 1_000
  * `[onScreen, olderPage]`, so the order the operator sees never changes when a
  * page is merged in.
  */
-export function mergePlanList(lists: readonly (readonly AgentTaskPlan[])[], max = PLAN_LIST_MAX) {
+export function mergePlanListWithDropped(lists: readonly (readonly AgentTaskPlan[])[], max = PLAN_LIST_MAX) {
   const seen = new Set<string>()
   const merged: AgentTaskPlan[] = []
+  let dropped = 0
   for (const plan of lists.flat()) {
     if (seen.has(plan.planId)) continue
     seen.add(plan.planId)
+    if (merged.length >= max) {
+      dropped += 1
+      continue
+    }
     merged.push(plan)
-    if (merged.length >= max) break
   }
-  return merged
+  return { plans: merged, dropped }
+}
+
+/**
+ * R-151: the bound used to truncate silently — `loadMore` could never reach the
+ * dropped plans and nothing on screen said they existed. Reporting the drop is
+ * compatible with every disposal of the bound (keep it / bound the loaded
+ * window / align it with the page cap), so it is not a choice between them.
+ */
+export function mergePlanList(lists: readonly (readonly AgentTaskPlan[])[], max = PLAN_LIST_MAX) {
+  return mergePlanListWithDropped(lists, max).plans
 }
 
 /**

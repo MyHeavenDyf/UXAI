@@ -488,5 +488,5 @@ M9 任务书 §19 执行记录、提交说明 `02bd77c9c`、`PROGRESS.md`、`TES
 - M10-I-4/I-5：仅预案，**未集成任何 dev 代码**；`instance-store.ts` 的 dev 改动依赖本分支已删除的 `event-replay`（R-71）与不存在的 `util/perf`；`perf-log.ts` 遥测默认值冲突（R-88 B）；
 - 测试基础设施：**测试文件污染进程环境**（已两次出现，均已修）与 **app 套件级 JSX 变换缓存**（已造成回归并修复，根治需 preload 统一注册 Solid 变换）；
 - **`UI_PARITY.md` 实机验收环境 BLOCKED**（无 GUI / 无浏览器自动化）→ G1 的「无 P0 回归」目前只有静态 + 自动化证据（R-153）；
-- CORS：两栈预检口径不一致（legacy Hono 栈被根 `CorsMiddleware` 短路并回显任意头，R-150）；`plans` 1000 上界与 AT-08 >10000 冲突（R-151）；~~重复 chunk 去重的兜底风险~~ → **已修**（`adapter.ts` `streamFrameKey` + `events.ts` 保留缺失值，R-152 关闭）；
+- CORS：两栈预检口径不一致（legacy Hono 栈被根 `CorsMiddleware` 短路并回显任意头，R-150）；`plans` 1000 上界与 AT-08 >10000 冲突（R-151，**已实施选项③最小缓解**：丢弃显式回报；边界口径 ①/② 仍待 D-AT08-1）；~~重复 chunk 去重的兜底风险~~ → **已修**（`adapter.ts` `streamFrameKey` + `events.ts` 保留缺失值，R-152 关闭）；
 - 未执行：provider 兼容性矩阵（9 skip）、DMG / ZIP / 签名公证 / GUI 冒烟 / Windows、真实 provider 与浏览器（400px 目视、读屏）验收、DSH 0.3 上的 AT 重跑。

@@ -28,7 +28,8 @@ import {
   belongsToFamily,
   collectPlanPages,
   fetchPlan,
-  mergePlanList,
+  mergePlanListWithDropped,
+  PLAN_LIST_MAX,
   sessionFamily,
   type RuntimePlan,
   type SessionNode,
@@ -129,6 +130,8 @@ function useSessionPlan(
   const [noticeState, setNoticeState] = createSignal<{ planId: string; reason?: string }>()
   /** The list was cut short by the protective page cap: the server still has more. */
   const [moreState, setMoreState] = createSignal<{ key: string; ids: string[]; cursor?: number }>()
+  /** R-151: how many unique plans the client-side list bound dropped (0 when nothing was dropped). */
+  const [cappedState, setCappedState] = createSignal(0)
 
   const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
 
@@ -418,10 +421,16 @@ function useSessionPlan(
               // M9-25: never present a cut-short list as the whole family.
               // M10-D-9: the merge is bounded — the list used to grow for as
               // long as the operator kept loading.
-              setPlans((previous) => mergePlanList([candidates, previous]))
+              // R-151: the bound must say what it dropped, not truncate silently.
+              setPlans((previous) => {
+                const merged = mergePlanListWithDropped([candidates, previous])
+                setCappedState(merged.dropped)
+                return merged.plans
+              })
               setMoreState({ key, ids: [...ids], ...(cursor === undefined ? {} : { cursor }) })
             } else {
               setPlans(candidates)
+              setCappedState(0)
               setMoreState(undefined)
             }
             // The operator's own choice outranks the default pick; a settled plan
@@ -470,7 +479,11 @@ function useSessionPlan(
               { startBefore: state.cursor },
             )
             if (!next || disposed || started !== reads) return
-            setPlans((previous) => mergePlanList([previous, next.items]))
+            setPlans((previous) => {
+              const merged = mergePlanListWithDropped([previous, next.items])
+              setCappedState(merged.dropped)
+              return merged.plans
+            })
             setMoreState(next.truncated ? { ...state, ...(next.cursor === undefined ? {} : { cursor: next.cursor }) } : undefined)
           } catch (cause) {
             if (disposed || started !== reads) return
@@ -578,6 +591,7 @@ function useSessionPlan(
     retry,
     run,
     truncated,
+    capped: cappedState,
     loadMore,
     loading,
     switching,
@@ -1041,6 +1055,17 @@ export function SessionTaskPlanDock(props: {
             <button type="button" data-session-task-dock-load-more style={button} onClick={() => state.loadMore()}>
               {t("task.dock.loadMore")}
             </button>
+          </div>
+        </Show>
+
+        {/* R-151: plans dropped by the client-side list bound are never reachable by
+            "load more" — say how many are hidden instead of truncating silently. */}
+        <Show when={state.capped() > 0}>
+          <div
+            data-session-task-dock-capped
+            style={{ "margin-top": "6px", display: "flex", "align-items": "center", gap: "8px", "font-size": "12px", color: "var(--octo-warning, #b26a00)" }}
+          >
+            <span style={{ flex: 1, "min-width": 0 }}>{t("task.dock.listCapped", { max: PLAN_LIST_MAX, dropped: state.capped() })}</span>
           </div>
         </Show>
 

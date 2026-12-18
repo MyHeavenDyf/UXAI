@@ -40,6 +40,8 @@ export const taskTextFallback = {
   "task.dock.current.step": "{{state}} · {{title}}",
   "task.dock.unconfirmed": "服务端尚未确认会话已停止：计划保持「{{phase}}」，确认前不会重新排队。",
   "task.dock.truncated": "计划列表达到单次加载上限，已截断：更早的计划尚未显示。",
+  // R-151：客户端列表上界丢弃的条目必须显式回报（与三种边界处置方案都兼容）。
+  "task.dock.listCapped": "列表上限：仅显示最新 {{max}} 个计划，另有 {{dropped}} 个更早的计划未显示。",
   "task.dock.loadMore": "继续加载",
   "task.dock.retry": "重试",
   "task.dock.pending": "操作进行中",

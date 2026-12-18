@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { PLAN_LIST_MAX, PLAN_MAX_PAGES, PLAN_PAGE_SIZE, belongsToFamily, collectPlanPages, mergePlanList, sessionFamily } from "./plan-runtime"
+import { PLAN_LIST_MAX, PLAN_MAX_PAGES, PLAN_PAGE_SIZE, belongsToFamily, collectPlanPages, mergePlanList, mergePlanListWithDropped, sessionFamily } from "./plan-runtime"
 import type { AgentTaskPlan } from "@/context/agent-task"
 import type { AgentTaskClient } from "@/utils/agent-task-client"
 
@@ -240,6 +240,19 @@ describe("AT-08 续页（截断后继续加载）", () => {
     expect(list.more).toBeUndefined()
     expect(unique(list.plans)).toBe(big.length)
     expect(new Set(ids(list.plans))).toEqual(new Set(big.map((row) => row.planId)))
+  })
+
+  // R-151 的最小缓解：上界丢弃必须**显式可回报**，否则「继续加载」永远到不了被丢弃的条目，
+  // 而界面没有任何提示（三种边界处置方案都与本条兼容）。
+  test("上界丢弃必须可回报：mergePlanListWithDropped 给出被丢弃的唯一计划数", () => {
+    const rows = buildRows(1_200).map(toPlan)
+    const merged = mergePlanListWithDropped([rows])
+    expect(merged.plans.length).toBe(PLAN_LIST_MAX)
+    expect(merged.dropped).toBe(1_200 - PLAN_LIST_MAX)
+    // 不截断时为 0。
+    expect(mergePlanListWithDropped([buildRows(10).map(toPlan)]).dropped).toBe(0)
+    // 现有 mergePlanList 的返回值不变（characterization 仍成立）。
+    expect(mergePlanList([rows]).length).toBe(PLAN_LIST_MAX)
   })
 
   test("上界现状（characterization）：截断路径的合并列表被 PLAN_LIST_MAX 截断，最旧的条目被丢弃", async () => {
