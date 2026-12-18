@@ -88,7 +88,7 @@ OCTO_NODE_BIN=$PWD/../../.tmp/node24 OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=
 
 ## 5. 下一步
 
-1. **等 8h soak 结束**（预计 04:47Z）→ `soak-acceptance.mjs --footprint /tmp/soak-m10-r7c-footprint.tsv --log /tmp/soak-m10-r7.log --required-hours 7` → 更新 R-56 / R-94；
+1. **等 8h soak 结束**（**UTC 20:47Z**；本地次日 04:47——第九十批更正，原写 04:47Z 为本地时间误标）→ `soak-acceptance.mjs --footprint /tmp/soak-m10-r7c-footprint.tsv --log /tmp/soak-m10-r7.log --required-hours 7` → 更新 R-56 / R-94；
 2. 清理打包验证遗留的桌面 app 进程；按 `M10-J-1_dmg-plan.md` 重试 DMG；
 3. **D-12 裁决后**立即执行 `M10-B-2_plan.md`（14 个调用点已盘清）→ AT-24 spike → **M10-0/M10-A 的 AT 在 0.3 上重跑** → G3 → M10-C-1 / C-4 → M10-E…H；
 4. 若用户接受「静态 + 自动化」的 UI_PARITY 证据，G1 可在 soak 结束后收口；否则需具备 GUI 的环境补实机走查。
