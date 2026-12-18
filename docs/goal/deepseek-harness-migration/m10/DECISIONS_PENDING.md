@@ -55,7 +55,7 @@
 | D-AT05-1 | `events.ts` 对缺失 `revision`/`index` 兜底 `0`，可能致**误去重丢帧** | ① 透传 `undefined`（缺失即不去重）；② 保持 | **①** | 重复 chunk 去重的安全性 | 同上 |
 | D-DRIFT-1 | preset 漂移观测的 app 入口 | ① settings 新增「运行时诊断」节；② 不做 | **①**（只读诊断，对应 R-44） | 漂移可见性 | `m10/M10-C-3-drift.md` |
 | D-R137-1 | 重迁 `--force` 有损（回滚删除迁移后在 DSH 跑过的轮次）/ 备份保留策略 / 运行中应用互斥 / 设置页入口 | 逐项 | 保留备份 + 强制「应用关闭后运行」提示 | 旧迁移会话的修复体验 | `m10/M10-migrate-remigrate.md` |
-| D12 | 终端面板是否提前接通（实测显示 in-tree `/pty` 已挂载、前端就位，**可能不依赖 G3**） | ① 接通；② 继续按闸门推迟；③ 删除死代码 | **①**（不删自有产品面） | 终端可用性 | `m10/M10-D-6_D-8_D-10.md` |
+| D12 | 终端面板是否提前接通（实测显示 in-tree `/pty` 已挂载、前端就位，**可能不依赖 G3**） | ① 接通；② 继续按闸门推迟；③ 删除死代码 | **①**（不删自有产品面） | 终端可用性 | `m10/M10-D-6_D-8_D-10.md` | —— **第三十五批只读 spike 已澄清技术半**：`m10/M10-D-8_spike.md`：DSH 0.2.2 与 0.3.0-rc.2 **都**带 `dsh-terminal` / `dsh-terminal-panel` / `dsh-api-terminal-controller` / `dsh-client-ui-sidebar-terminal` / `dsh-tool-terminal`（0.3 另有 `node-pty`），宿主侧已有 `src/pty/*` + `PtyRoutes`（ticket + origin 校验）→ **不依赖 G3**；**但安全前置未满足**（服务端默认不鉴权、ticket 签发端点同样无鉴权、R-155/R-156 开放）→ 建议在鉴权默认值与 D-SEC-1 有结论前不开放 |
 | D13 | `read-model.ts:417 listProjections` 是否删除（唯一调用方是测试断言） | ① 保留待 M10-C-3 接线；② 测试内改查表后删除 | **①** | 死代码清理彻底性 | 同上 |
 | D14 | 定时会话识别去标题前缀（需改 `src/schedule/worker.ts`，且会改变既有断言） | ① 事件载荷补 sessionID；② 保持前缀 | **①**（后续） | 侧栏分区准确性 | 同上 |
 | D15 | 15 个非中英 locale 的 `task.*` 翻译 | ① 补翻译；② 明确「非中英回落中文」 | **②**（先明确口径） | i18n 完整性 | `m10/M10-D-1_D-2_D-4.md` |
