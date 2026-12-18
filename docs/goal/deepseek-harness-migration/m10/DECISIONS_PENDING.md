@@ -1,8 +1,23 @@
-# M10 待裁决决策点汇总（更新至 2026-12-18 第三十九批；最新实现类提交 `c534846ef`，其后为 docs/ci 提交）
+# M10 待裁决决策点汇总（更新至 2026-12-18 第六十九批；最新实现类提交 `6ae3ae161`，其后为 docs/ci 提交）
 
 > 目的：把六批以来累积的决策点集中到一处，**按阻塞程度排序**，便于一次性答复。
 > 纪律：未获答复前按任务书 §16「建议」执行并记录；**新决策点不静默改口径**（见各批报告）。
 > 每条给出：选项、建议、**阻塞了什么**、证据位置。
+
+
+## ⚡ 现在只差这两个答复（其余 11 条可随后逐条回）
+
+| 编号 | 一句话 | 建议 | 若照建议执行会发生什么 |
+| --- | --- | --- | --- |
+| **D-12** | DSH 0.3 会在**每个会话**挂 agent preset：主会话的 system prompt 与工具面会被改写，且首条 prompt 可能因 preset 未注册/无 default 而失败（`agent-preset/no-default` / `not-found`） | **①** 主会话直通 preset（`PresetDefinition{ id, plugins: [] }`）+ 注册完成前不放行首条 prompt | 立即按 `M10-B-3_spike-runbook.md` 跑 spike（AT-24），再执行 `M10-B-2_plan.md` 的 14 项改造 → G3 → M10-C-1/C-4 → M10-E…H |
+| **D-12-1** | 0.3 的 sdk-app 会给主会话加 `system-prompt.personaPrefix`（*"You are a coding agent powered by the {{model}} model."*，order 0，每次组装都读） | **①** patch 为 `''`（保持 0.2.2 行为） | profile 多一行 patch；否则直通 preset 下主会话 prompt 会多出这句前缀（另需注意 `personaSuffix` 与 `toolOrder`） |
+
+**回复示例**：`D-12=①；D-12-1=①`
+
+**这两个答复为何足够启动**：升级改造面已由 0.3 源码/机器可读 API 目录**静态证实**（`M10-B-2_plan.md` §6–§12：API 形状、profile 行冲突、护栏、N1–N5、选项①机制）；
+剩余 4 项**必须实机**（空 plugins 的 mount、注册竞态、升级前会话 `preset=null` 的恢复、`startupWaitMs` 时延），已全部写进 spike 手册的验证清单。
+
+---
 
 ## 0. 任务书 §16 决策点 D1–D11 的执行记录（**本轮补登**）
 
