@@ -50,7 +50,7 @@ import { SessionPaths } from "./httpapi/groups/session"
 import { SyncPaths } from "./httpapi/groups/sync"
 import { TuiPaths } from "./httpapi/groups/tui"
 import { WorkspacePaths } from "./httpapi/groups/workspace"
-import type { CorsOptions } from "@/server/cors"
+import { isAllowedCorsOrigin, type CorsOptions } from "@/server/cors"
 import { errors } from "@/server/error"
 
 export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): Hono => {
@@ -58,17 +58,17 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
   
   // CORS middleware for Hono routes
   app.use("*", cors({
+    // R-150: the substring matches below used to allow attacker-registrable
+    // origins (`opencode.ai.<attacker>`, `tauri.<attacker>`,
+    // `localhost.<attacker>`), and `AuthMiddleware` skips auth entirely when
+    // `OPENCODE_SERVER_PASSWORD` is unset — any site could then read local
+    // session data cross-origin. Use the shared strict allowlist like the other
+    // two stacks; the port-less `http://localhost` / `http://127.0.0.1` stay
+    // explicitly allowed so tightening cannot regress them.
     origin: (origin) => {
       if (!origin) return "*"
-      if (origin.startsWith("http://localhost") ||
-          origin.startsWith("http://127.0.0.1") ||
-          origin === "app://-" ||
-          origin.startsWith("app://") ||
-          origin.includes("tauri") ||
-          origin.includes("opencode.ai")) {
-        return origin
-      }
-      return null
+      if (origin === "http://localhost" || origin === "http://127.0.0.1") return origin
+      return isAllowedCorsOrigin(origin, opts) ? origin : null
     },
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
     // R-131 / R-142: headers the SDK actually sends on cross-origin requests

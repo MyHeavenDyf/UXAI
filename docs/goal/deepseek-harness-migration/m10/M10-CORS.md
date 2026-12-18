@@ -186,3 +186,34 @@ $BUN test test/server/httpapi-cors.test.ts --timeout 300000   # 5 pass / 0 fail�
 $BUN test test/server --timeout 300000                         # 310 pass / 1 todo / 5 fail（仅 UI fallback），exit 1
 $BUN run typecheck                                             # exit 0
 ```
+
+---
+
+## 补做：legacy instance 栈的 origin 白名单是**可利用的跨域读**（lead，2026-12-18 第二十六批）
+
+复核 R-150 时发现：原先记录的「两栈预检口径不一致」只是表象，**真正的问题在 origin 白名单**。
+
+**证据（红）**：`test/server/m10-instance-cors-origin.test.ts` 用 `InstanceRoutes(upgrade).request("/session", { Origin })` 实测：
+
+```
+expect(await allowOrigin("https://opencode.ai.attacker.example")).toBeNull()
+Received: "https://opencode.ai.attacker.example"   ← 攻击者可注册的域名被原样回显
+1 pass / 1 fail（exit 1）
+```
+
+原因（`src/server/routes/instance/index.ts`）：`origin.startsWith("http://localhost")`、
+`origin.includes("tauri")`、`origin.includes("opencode.ai")` —— **子串匹配**。
+叠加 `AuthMiddleware`（`server/middleware.ts:47-52`）：**未设置 `OPENCODE_SERVER_PASSWORD` 时直接 `return next()`（完全不鉴权）**，
+因此任意站点（例如 `https://opencode.ai.<attacker>`）都能**跨域读取本机会话数据**。
+另外两栈（根 `CorsMiddleware`、`httpapi`）用的是严格白名单 `isAllowedCorsOrigin`（正则 `^https://([a-z0-9-]+\.)*opencode\.ai$` 等），不存在该问题。
+
+**修复**：改用共享白名单 `isAllowedCorsOrigin(origin, opts)`（同时获得 `opts.cors` 配置支持），
+并显式保留无端口的 `http://localhost` / `http://127.0.0.1` 以免收紧造成回归。
+
+**绿**：与 `cors-expose-headers.test.ts` / `httpapi-cors.test.ts` 合跑 **9 pass / 0 fail**（52 expect，exit 0）；
+`packages/opencode` `bun typecheck` exit 0。合法 origin（`http://localhost:4096` / `http://127.0.0.1:4096` / `app://-` /
+`tauri://localhost` / `https://app.opencode.ai`）仍放行。
+
+**仍未做（仍待裁决）**：根 `CorsMiddleware` 未设 `allowHeaders` → Hono 会回显 `Access-Control-Request-Headers`
+（`origin` 已是严格白名单且未开启 credentials，**非可利用**，仅为口径不一致）——是否统一为显式 `allowHeaders` 仍属 **D-CORS-1**。
+**未做**：无鉴权默认值本身（`OPENCODE_SERVER_PASSWORD` 缺省不鉴权）是既有产品设计，本轮不动。

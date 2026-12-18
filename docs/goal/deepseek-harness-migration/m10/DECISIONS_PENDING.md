@@ -39,7 +39,7 @@
 | 编号 | 决策 | 选项 | 建议 | 影响 | 证据 |
 | --- | --- | --- | --- | --- | --- |
 | D17 | `test/server` 余 **5 条 UI fallback** 失败：fork 已把 Cloudflare 代理注释掉改 503（baseline/HEAD/dev 三方一致），测试仍断言旧代理 | ① 更新测试为 503 语义（不降断言）；② 恢复代理 | **①**（产品口径确认后） | G1 的「主线回归」清洁度 | `m10/M10-J-4.md` |
-| D-CORS-1 | legacy Hono 栈的实例静态白名单**不参与预检**（根 `CorsMiddleware` 短路并回显任意头），与 Effect 栈的 deny-by-default 不一致 | ① 让根中间件尊重实例白名单；② 统一两栈预检实现 | **②** | 跨源浏览器客户端的 CORS 语义一致性 | `m10/M10-CORS.md` |
+| D-CORS-1 | legacy Hono 栈的实例静态白名单**不参与预检**（根 `CorsMiddleware` 短路并回显任意头），与 Effect 栈的 deny-by-default 不一致 | ① 让根中间件尊重实例白名单；② 统一两栈预检实现 | **②** | 跨源浏览器客户端的 CORS 语义一致性 | `m10/M10-CORS.md` | —— **第二十六批已修掉可利用部分**（origin 白名单统一为 `isAllowedCorsOrigin`）；预检 allowHeaders 口径仍待裁决
 | R-153 | `UI_PARITY.md` **实机验收环境 BLOCKED**（无 GUI / 无浏览器自动化） | ① 提供具备 GUI 的环境或人工走查；② 接受「静态 + 自动化」证据 | 需用户决定是否接受 ② | G1 的「`UI_PARITY.md` 无 P0 回归」 | `UI_PARITY.md` 末节 |
 
 ## C. 影响后续阶段（不阻塞当前批次）
