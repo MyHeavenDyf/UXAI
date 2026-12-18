@@ -47,6 +47,8 @@ import {
   type JSX,
 } from "solid-js"
 import { tracker } from "@/utils/tracker"
+// jk-j60099994-replace-with-60062650-octoapp-make-index-2-start
+// jk-j60099994-replace-with-60062650-octoapp-make-index-2-end
 import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
 import { compressImageWithNotice, ImageCompressNotice } from "@/components/image-compress-notice"
 import { closePrototypePanels } from "./utils/prototype-utils"
@@ -229,6 +231,8 @@ function MakeContent() {
   const layout = useLayout()
   const ml = useMakeLayout()
   const language = useLanguage()
+  // jk-j60099994-replace-with-60062650-octoapp-make-index-3-start
+// jk-j60099994-replace-with-60062650-octoapp-make-index-3-end
   const settings = useSettings()
   onMount(() => console.info("[Design 交付通知] 00 Design 已加载 Semi 分步日志"))
   const baselines = new Map<string, SourceBaseline>()

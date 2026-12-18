@@ -238,6 +238,8 @@ function setupApp() {
     // 没有数量上限,不清理的话设计师做几个页面就会留下一堆常驻 webpack,每个吃数百 MB
     FastuiDevServer.stopAll()
     void killSidecar()
+    // jk-j60099994-replace-with-60062650-desktop-main-index-4-start
+    // jk-j60099994-replace-with-60062650-desktop-main-index-4-end
   })
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -271,7 +273,7 @@ function setupApp() {
       deploySkillsJson()
       deployBuiltinSkills()
       deployProtoTools()
-      await deployResourceLibraryScripts()
+      deployResourceLibraryScripts()
       deployRipgrep()
     }
     app.setAsDefaultProtocolClient("opencode")

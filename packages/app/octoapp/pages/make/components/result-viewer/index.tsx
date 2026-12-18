@@ -9,6 +9,7 @@ import { TabBar } from "./tab-bar"
 import { ActionBar } from "./action-bar"
 import { TableRenderer } from "./table-renderer"
 import { HtmlRenderer } from "./html-renderer"
+import { EmbeddedPage } from "../../../../components/embedded-page"
 import { DeckRenderer } from "./deck-renderer"
 import { SvgRenderer } from "./svg-renderer"
 import { ReactComponentRenderer } from "./react-component-renderer"
@@ -748,6 +749,7 @@ const applyInspectOverrides = async (tabId: string, overrides: Array<{ elementId
             {(tab) => {
               const tabId = tab.id
               const tabType = tab.type
+              const embeddedWorkspace = tabType === "html" ? tab.subtype?.match(/^embedded:([a-z][a-z0-9-]{0,63})$/)?.[1] : undefined
               const canToggle = canToggleMode(tab)
               const htmlMode = createMemo(() => getHtmlMode(tabId))
               const showFocusToggle = tabType !== "design-plan"
@@ -764,7 +766,7 @@ const applyInspectOverrides = async (tabId: string, overrides: Array<{ elementId
                   class="flex flex-col flex-1 min-w-0 overflow-hidden"
                   style={{ display: isActive() ? "flex" : "none" }}
                 >
-                <Show when={tabType !== "design-plan"}>
+                <Show when={tabType !== "design-plan" && embeddedWorkspace === undefined}>
 <ActionBar
                     tab={tab}
                     mode={canToggle ? htmlMode() : undefined}
@@ -833,6 +835,9 @@ archiving={featureMutex.state.archiving}
                     </Match>
                     <Match when={tabType === "json"}>
                       <JsonRenderer content={tab.content} />
+                    </Match>
+                    <Match when={embeddedWorkspace !== undefined}>
+                      <EmbeddedPage url={tab.filePath ?? ""} title={tab.title} workspace={embeddedWorkspace || undefined} workspaceRoot={props.sdkDirectory} />
                     </Match>
 <Match when={tabType === "html"}>
 <Show when={mountedHtmlTabIds().has(tabId)} fallback={<div class="flex-1 min-h-0" />}>
