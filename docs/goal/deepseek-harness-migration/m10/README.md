@@ -421,6 +421,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `eb6864fce` — R-158 选项①：`mockEnabled()` 改为「运行期值 ?? 构建期值」（`.env.beta` 的 `MOCK_API=false` 生效；默认值口径 ② 仍待 D-SEC-3）
 - `6ae3ae161` — R-163 两项无口径遍历修复：`save-upload-image` 的 `sessionId` 净化 + `get-pattern-index` 的 `theme`/`category` 拒绝（新增 `ipc-path-guards.ts` + 2 条单测）
 - `35888ed0d` — soak 监控污染修复：新增 `script/soak-dsh-pid.sh`（只选被测 profile 的 DSH、排除包装 shell）+ `test/soak-dsh-pid.test.ts`（3 pass）；**尚未接入**运行中的监控（soak 结束后接入）
+- `7e46b5b7e` — 审计脚本：孤儿报告纳入退出码（此前只打印不失败；反向验证注入孤儿 → exit 1）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
@@ -493,6 +494,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 | 批次 | 提交 | 摘要 |
 | --- | --- | --- |
+| 第七十六批 | (本提交) | 孤儿报告纳入审计退出码（反向验证：注入孤儿 → exit 1，删除 → exit 0） |
 | 第七十五批 | (本提交) | R-163 修复设计稿（允许根定义、13 个处理器的逐类修法、分批与验证、3 个未决问题；未实施） |
 | 第七十三批 | (本提交) | 新增 script/soak-dsh-pid.sh + test/soak-dsh-pid.test.ts（3 pass）：只选被测 profile 的 DSH、排除包装 shell；实时核验复现旧模式污染；soak 后接入 |
 | 第七十二批 | (本提交) | 采样完整性核验：遗留打包 app（6510/91040 + 4 个 Electron，~1.5GB/18.7%CPU）未污染采样（本次用带 profile 的 DSH_PATTERN）；但监控默认模式会匹配它 → dsh_pid() 修复必须锚定 profile；清理清单补全；中途不清理以免判据 1 偏差 |
