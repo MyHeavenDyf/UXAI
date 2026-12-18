@@ -79,3 +79,17 @@ export type ImageGenerationProvider = {
   generate: (input: ImageGenerateInput) => Promise<ImageGenerateOutput>
   edit: (input: ImageGenerateInput) => Promise<ImageGenerateOutput>
 }
+
+// The wire request preserves the submitted slots even in records whose task input
+// was polluted by history enrichment. An explicit empty array means no references.
+export function generationImageReferences(input: Pick<ImageGenerateInput, "referenceImages">, task?: Pick<ImageGenerationTask, "input" | "request">) {
+  const request = task?.request
+  const args = request && typeof request === "object" && "args" in request ? request.args : undefined
+  if (args && typeof args === "object" && "ref_img_list" in args && Array.isArray(args.ref_img_list))
+    return args.ref_img_list.map((item: unknown, index) => {
+      const image = item && typeof item === "object" && "image_base64" in item ? item.image_base64 : undefined
+      if (typeof image === "string" && /^https?:\/\//i.test(image)) return image
+      return task?.input?.referenceImages?.[index] ?? input.referenceImages?.[index] ?? (typeof image === "string" ? image : "")
+    })
+  return task?.input?.referenceImages?.length ? task.input.referenceImages : input.referenceImages
+}
