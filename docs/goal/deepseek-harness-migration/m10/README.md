@@ -339,3 +339,15 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 | D-AT08-1 | `plans` 1000 上界：改为作用于已加载窗口 / 与分页上限对齐(10000) / 丢弃须显式回报截断 | **未改**，登记 R-151 |
 | D-AT05-1 | `events.ts` 对缺失 `revision`/`index` 兜底 0 可能致误去重丢帧，建议透传 `undefined` | **未改**，登记 R-152 |
 | D-DRIFT-1 | preset 漂移的 app 入口（建议 settings 新增「运行时诊断」节） | **未做** |
+
+---
+
+## 第七批（2026-12-18）：8 小时 soak 启动 + 待裁决决策点汇总
+
+- **M10-J-2 的 8 小时 soak 已启动**（`measure-runtime.ts --soak-minutes 480` + `soak-monitor.sh sample 1 /tmp/soak-m10-r7`；
+  启动前 2 分钟冒烟：2211 turn / 0 失败 / 14 重启 / 峰值 RSS 574 MB，exit 0）。**期间不跑其他重负载**；
+  判据用 `soak-acceptance.mjs`（R-56）。结论待 soak 结束后给出。
+- 新增 `m10/DECISIONS_PENDING.md`：六批累积的决策点按阻塞程度汇总（A 阻塞级 D-12 / B 影响 G1 / C 影响后续阶段 /
+  D 最小答复集 5 条）。**均未实现，仅登记**。
+- 本批**代码改动为零**（仅文档），因此未重跑测试套件；上一批（第六批）的全量证据仍然有效
+  （`test/runtime` 636 pass / 9 skip / 0 fail；`test/server` 314 pass / 1 todo / 5 fail；app 2041 / 278 / 3；desktop 241 / 0）。

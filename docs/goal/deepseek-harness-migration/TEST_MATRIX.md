@@ -1053,3 +1053,26 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 | `UI_PARITY.md` 实机验收 | **BLOCKED（环境）** | 本会话无 GUI、无浏览器自动化（`agent-browser` / playwright / puppeteer 均未安装）→ 全部「实测」栏维持未执行；已具备的替代证据：app 全量无新增失败、app typecheck 0、desktop 241/0 |
 
 **未在本轮执行**：8h soak、真实 provider、浏览器跨源与桌面端真实断网 e2e、DSH 0.3 上的 AT 重跑、M10-C-1/C-4、M10-E…H。
+
+## 36. 第十五轮 M10 第七批：8 小时 soak 启动 + 待裁决决策点汇总（2026-12-18）
+
+**本批不跑其他重负载**（避免污染 soak 的内存曲线），因此**未重跑** runtime / server / app / desktop 套件；
+本批代码改动为**零**（仅文档）。
+
+### M10-J-2：8 小时 soak（进行中）
+
+| 项 | 内容 |
+| --- | --- |
+| 驱动 | `packages/opencode` 内 `measure-runtime.ts --soak-minutes 480`（隔离 `dshHome`/workspace/stub provider，不读写真实用户数据） |
+| 命令 | `OCTO_DSH_BIN=$PWD/../../.tmp/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js OCTO_NODE_BIN=$PWD/../../.tmp/node24 <bun 1.3.13 固定二进制> run script/measure-runtime.ts --soak-minutes 480` |
+| 监控 | `script/soak-monitor.sh sample 1 /tmp/soak-m10-r7`（vmmap physical footprint + ps RSS 双曲线） |
+| 判据 | `script/soak-acceptance.mjs --footprint /tmp/soak-m10-r7-footprint.tsv --required-hours 7`（R-56：末小时中位 ≤ 首小时中位 ×1.2；DSH 峰值 ≤ 中位 ×1.25） |
+| 启动前冒烟 | `--soak-minutes 2`：**2211 turn / 0 失败 / 14 重启 / 峰值 RSS 574,240 KB**，exit 0；`START_LATENCY_MS median 1473` |
+| 状态 | **已启动（2026-12-18 12:47Z）**，预计约 8 小时；完成前不做结论 |
+
+**soak 期间的纪律**：不跑全量测试、不做打包；结论须等 `soak-acceptance.mjs` 的退出码（0 CLOSE / 1 DOWNGRADE / 2 INSUFFICIENT）。
+
+### 待裁决决策点汇总
+
+新增 `m10/DECISIONS_PENDING.md`：把六批累积的决策点按阻塞程度分为 A（阻塞级，D-12）、B（影响 G1）、
+C（影响后续阶段）、D（最小答复集 5 条）、E（本批状态）。**均未实现，仅登记**。
