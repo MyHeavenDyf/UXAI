@@ -138,3 +138,53 @@
 - 子 Agent 是否需要显式传 preset id（`composeFrom` 继承父 revision 的实际效果）；
 - `register` 失败时 roster 的可见性与首条 prompt 的关系（我们的「注册完成前不放行」是否足够）；
 - `startupWaitMs` 时延、`tool-cordis` 是否默认暴露给模型。
+
+---
+
+## 9. 第六十一批：`tool-cordis` 默认挂载与 `tool-subagent` 兼容性核验（只读）
+
+### 9.1 `tool-cordis`（D-15）——**0.3 sdk-app 默认 insert**
+
+`dsh-sdk-app/cordis.patch.yml:122-123`：
+
+```yaml
+- insert:
+    - id: tool-cordis
+      name: '@deepseek-ai/dsh-tool-cordis'
+```
+
+⇒ 0.3 的 sdk profile **默认向模型暴露 `cordis_inspect`**（`tool-cordis`）。D-15 的「全部关闭」现在有了直接依据：
+需在 profile 里显式 `- id: tool-cordis` + `disabled: true`（与 `action-cards` / 推荐类一并处理）。
+
+### 9.2 `tool-subagent`——**无影响**（0.2.2 与 0.3 行为一致）
+
+0.3 `dsh-tool-subagent/src/index.ts:153-163`：
+
+```ts
+for (const field of ['persona', 'toolFilter']) {
+  if (Object.hasOwn(config, field)) throw new Error(`tool-subagent: ${field} is no longer supported; …`)
+}
+const presets = new SubagentPresetSelection(config)
+if (presets.configured && ctx.get('agentPresets') === undefined)
+  throw new Error('tool-subagent: agent preset selection requires the agent-presets service')
+```
+
+- **对照 0.2.2**（`.tmp/dsh/.../dsh-tool-subagent/src/index.ts:150-152`）——**同样**拒绝 `persona`/`toolFilter`
+  ⇒ 这**不是** 0.3 的破坏性变更；
+- 我们的 profile 行（`profile.ts:153-161`）只发 `provider: spawn` / `toolName: subagent` / `allowedAgentPresets: [...]`
+  → **既不含被拒字段，也满足「preset 选择需 `agentPresets` 服务」**（我们挂 `agent-preset-registry`）→ **无影响** ✅；
+- `allowedAgentPresets` 在 0.3 仍是合法字段（schema 默认 `undefined`）✅；
+- 子 Agent 的 preset 解析：`:295 const agentPreset = presets.resolve(args)`、`:345 …agentPreset === undefined ? {} : { agentPreset }`
+  ⇒ **不传 `agentPreset` 时是否走 `composeFrom` 继承父 revision，需在 spike 确认**（与 §8.3 的第 2 项合并验证）。
+
+### 9.3 静态核验汇总（更新）
+
+| 类别 | 项 | 状态 |
+| --- | --- | --- |
+| API 形状 | #1 `getAll` / #2 `modelController.catalog` / #4 `ImageRequestTarget` / #5 `register`+`host` / #3 `restrict` 语义 | ✅ 0.3 目录逐条证实 |
+| profile 行 | #7 `mcp-manager` / #8 `agent-preset-registry(disabled:true)` / #9 `skill-filesystem`(sdk-app 注入 dsh-doc) / #10 `tool-fs`(applyPatch 默认取 edit) | ✅ patch yml 逐条证实 |
+| 护栏 | D-14 `applyPatch` / D-15 `action-cards`+推荐+**`tool-cordis` 默认挂载** / D-16 `startupWaitMs: 5000` | ✅ 证实 |
+| 打包 | #11/#12 Node 门槛 | ✅ |
+| N1 机制 | `mount`/`resolve`/`select`/`presetForSession`/`composeFrom`/`register` | ✅ 源码证实（§8） |
+| 兼容性 | `tool-subagent`（0.2.2/0.3 一致，无影响） | ✅ |
+| **必须实机** | 升级前会话（preset=null）恢复行为；子 Agent 是否需显式传 preset id；`register` 失败与首条 prompt 的关系；`startupWaitMs` 时延 | ⏳ B-3 spike |
