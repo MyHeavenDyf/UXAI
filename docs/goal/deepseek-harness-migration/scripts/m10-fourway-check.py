@@ -94,6 +94,23 @@ def main() -> int:
     silent = [r["item"] for r in rows if not r["record"] and not r["ledger"]]
     no_commit = [r["item"] for r in rows if not r["commit"]]
 
+    # 批次记录：提交说明里的「第N批」必须在 PROGRESS.md 落账（第五十六批新增——此前有 4 个批次漏记、1 条误插入表格）。
+    # 只看本轮 M10 的提交（subject 含 `(M10)`）；历史 M1–M9 的「第N批」不在本检查范围。
+    subjects = "\n".join(
+        line
+        for line in subprocess.run(
+            ["git", "-C", str(ROOT), "log", "--format=%s", f"{BASELINE}..HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.splitlines()
+        if "(M10)" in line
+    )
+    batch_tokens = sorted(set(re.findall(r"第[一二三四五六七八九十百]+批", subjects)))
+    # 批次记录允许落在 PROGRESS.md 或 m10/README.md 的「批次索引」中。
+    progress_for_batches = read(ROOT / "docs/goal/deepseek-harness-migration/PROGRESS.md") + "\n" + readme
+    batch_missing = [token for token in batch_tokens if token not in progress_for_batches]
+
     # 风险登记：执行记录里提到的 R-xxx 必须在 RISK_REGISTER.md 有条目（否则是「报告里提了、账本没登」）。
     risk_tokens = set(re.findall(r"R-\d+", records))
     risk_register = read(ROOT / "docs/goal/deepseek-harness-migration/RISK_REGISTER.md")
@@ -211,6 +228,7 @@ def main() -> int:
                     "number_drift": number_drift,
                     "at_summary_drift": at_summary_drift,
                     "index_missing": index_missing,
+                    "batch_missing": batch_missing,
                     "broken_links": broken_links,
                     "orphan_reports": orphan_reports,
                 },
@@ -232,10 +250,11 @@ def main() -> int:
         print(f"PROGRESS 与 TEST_MATRIX 的测试数字漂移：{len(number_drift)} → {number_drift if number_drift else '无'}")
         print(f"AT 清单逐项状态与汇总计数不一致：{len(at_summary_drift)} → {at_summary_drift if at_summary_drift else '无'}")
         print(f"提交索引缺失的实现类提交（基线以来共 {len(shas)} 个 fix 提交）：{len(index_missing)} → {index_missing if index_missing else '无'}")
+        print(f"提交说明提到但 PROGRESS / m10 README 未落账的批次（共 {len(batch_tokens)} 个批次）：{len(batch_missing)} → {batch_missing if batch_missing else '无'}")
         print(f"账本/README 引用了不存在的 m10 报告：{len(broken_links)} → {broken_links if broken_links else '无'}")
         print(f"m10/ 下无人引用的孤儿报告：{len(orphan_reports)} → {orphan_reports if orphan_reports else '无'}")
 
-    return 1 if (silent or at_missing or decision_missing or risk_missing or number_drift or at_summary_drift or broken_links or index_missing) else 0
+    return 1 if (silent or at_missing or decision_missing or risk_missing or number_drift or at_summary_drift or broken_links or index_missing or batch_missing) else 0
 
 
 if __name__ == "__main__":
