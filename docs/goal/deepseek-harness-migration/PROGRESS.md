@@ -455,7 +455,7 @@ M9 任务书 §19 执行记录、提交说明 `02bd77c9c`、`PROGRESS.md`、`TES
 | M10-B | DSH 0.2.2-rc.5 → 0.3.0-rc.2 升级 | **B-1 已完成（只读 spike）**；B-2…B-6 未开始 | `m10/M10-B-1.md`（C.5 八项结论 + N1…N5）；**决策点草案 `m10/M10-B_decisions.md`（D-12 阻断项待裁决）** |
 | M10-C | 能力对齐与去重（收敛到 DSH 原生） | **C-2 / C-3（部分，preset 漂移已接线）/ C-5 / C-6 已完成**；**C-1 推迟到 G3 之后**；**C-4 去重受 G3 约束** | `m10/M10-C-1.md`、`M10-C-2.md`、`M10-C-3_C-6.md`、`M10-C-3-drift.md`、`M10-C-5.md`、`M10-CORS.md` |
 | M10-D | UI 体验与可达性补齐（10 条） | **D-1…D-7、D-9、D-10 已完成**（D-9 的服务端 `Last-Event-ID` 本轮补齐）；**D-8 终端面板待裁决** | `m10/M10-D-1_D-2_D-4.md`、`M10-D-3_D-5_D-7.md`、`M10-D-6_D-8_D-10.md`、`M10-D-9.md`、`M10-D-9-server.md`；AT-23 达成（单测） |
-| M10-E…M10-H | Agent Instance / 四视图 / 交付中心 / 统计与任务中心 | 未开始 | **G3 → G2 之后** |
+| M10-E…M10-H | Agent Instance / 四视图 / 交付中心 / 统计与任务中心 | **未执行（已逐条登记）** | **G3 → G2 之后**；15 个条目的未执行登记见 `m10/README.md`「M10-E…M10-H：未执行登记」，预案见 `m10/M10-E-H_plan.md` |
 | M10-I | 与 dev 对齐 | **I-1 / I-2 / I-3 已完成**；**I-4 / I-5 已出预案（未集成）** | `m10/M10-I-1.md`、`M10-I-2_M10-I-3.md`、**`UI_PARITY.md`**、`m10/M10-I-4_M10-I-5.md`、`DEV_SYNC_MATRIX.md` §7–§7.1、`dev-sync-history.tsv` |
 | M10-J | 发布验收与账本整改（6 条） | **J-4 / J-5 / J-6 已完成**；**J-2 分项复测已完成，8h soak 已启动（进行中）**；J-1（DMG/签名/GUI/Windows）、J-3（脱敏副本对账，**需授权**）未执行 | `m10/M10-J-2.md`、`M10-J-4.md`、`M10-J-5.md`、`M10-J-6.md`、`M10-migrate-restart.md`、`M10-migrate-remigrate.md`；`TEST_MATRIX.md` §32–§36 |
 

@@ -351,3 +351,58 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
   D 最小答复集 5 条）。**均未实现，仅登记**。
 - 本批**代码改动为零**（仅文档），因此未重跑测试套件；上一批（第六批）的全量证据仍然有效
   （`test/runtime` 636 pass / 9 skip / 0 fail；`test/server` 314 pass / 1 todo / 5 fail；app 2041 / 278 / 3；desktop 241 / 0）。
+
+---
+
+## M10-E…M10-H：**未执行登记**（受 G3 / G2 闸门约束）
+
+> 登记原因：四向核对脚本 `scripts/m10-fourway-check.py`（2026-12-18）发现 **11 个条目只出现在任务书里**，
+> 执行记录与账本均无踪迹——正是 M9-38 式「静默漏登」的模式。本节把它们**显式登记为未执行**并写明闸门。
+> 预案见 `m10/M10-E-H_plan.md`（G3 之后的落地路线）；**G3 之前不得启动 M10-E，G2 之前不得开发 M10-F/G/H 的任何视图**。
+
+| 条目 | 任务书内容（摘要） | 状态 | 闸门 / 阻塞 |
+| --- | --- | --- | --- |
+| M10-E-1 | 实例模型：稳定 ID、preset、父实例、产品会话、runtime 实例、实际 provider/model、当前步骤、startedAt/finishedAt/heartbeatAt；状态枚举 ≥12 种 | **未执行** | G3（依赖 0.3 的 `ctx.agents`/`agentTeams`/`goals` 语义） |
+| M10-E-2 | 数据来源：session header（`parentSession`/`origin`/`delegationDepth`/`agentPreset`/`isSeeded`/`cwd`；列表项是 `parentSessionId`）+ `subagentCatalog` + `subagentTiming`（准活跃度）+ `agentTeam`/`goal` projection + `RuntimeInstances`；**缺失字段保持未知** | **未执行** | G3 |
+| M10-E-3 | 拓扑改造：`agent-topology.tsx:29-66` 不再按 agent 名兜底、不再过滤无步骤 owner、同名实例分离；等待/阻塞/失联不得显示为空闲 | **未执行** | G3（依赖 E-1/E-2） |
+| M10-E-4 | 重启可恢复：身份与父子关系在 runtime 重启后可恢复（依赖 M9-15 映射扩展） | **未执行** | G3 |
+| M10-E-5 | 底座（D2 已定：DSH 原生）：映射到 `ctx.agentTeams` / `ctx.goals` / `ctx.subagents` / session header；OctoAgent 侧只保留产品语义；缺口按附录 D.9 决定「扩 DSH 插件」或「保留自建」，**不得默认双写** | **未执行** | G3；预案见 `M10-E-H_plan.md` |
+| M10-F-1 | Agent Tree 与 DAG 同源：节点=步骤、连线=`dependsOn`、泳道=Agent；并行/关键路径/失败影响范围/阻塞原因；大规模虚拟化与增量更新 | **未执行** | **G2**（M10-E 完成） |
+| M10-F-2 | Inspector：身份与模型、当前目标、执行状态与等待原因、对话过程、工具调用（时间线/参数摘要/结果）、错误、Checkpoint、Evidence、每次 Attempt 记录；**后端必须按 Agent Session/Turn/Tool Call/Attempt 提供真实事件查询，前端不得自行拼日志** | **未执行** | G2 |
+| M10-F-3 | 协作事件时间线：Goal/Plan 创建、Agent 启动、委派、接收、工具执行、Checkpoint、完成、回传、Evidence、验收、失败重试、暂停恢复；按 Agent/步骤/类型筛选；断线重连不丢不重（事件游标） | **未执行** | G2 |
+| M10-F-4 | 布局：保留左侧导航与会话列表、中间对话与轻量 Dock，右侧可展开详情区提供四视图；关闭后保留原会话/所选计划/滚动位置 | **未执行** | G2 |
+| M10-G-1 | 交付物：文件、原型预览、图片、源码包、ZIP；文件版本；关联 Agent/步骤/执行尝试 | **未执行** | G2 |
+| M10-G-2 | 自动验收：接入 UI 一致性检查后分别列出设计规范、功能完整性、交互状态覆盖与未通过项；**不得只显示「已完成」** | **未执行** | G2 |
+| M10-G-3 | 人工签收：操作者、依据、时间、处置结果；文件变化时标明旧验收对应的版本，**新旧版本的证据与签收记录不得混用** | **未执行** | G2 |
+| M10-G-4 | 合并入口：与 M10-0-5 的副作用处置、`needs-operator` 聚合入口合并为同一处置中心 | **未执行** | G2 |
+| M10-H-1 | 用量与耗时：Input/Output/Cached/Reasoning、实际 Cost、启动/运行/等待时间、TTFT、工具耗时、成功/重试数、验收通过率；按 Agent 与 Goal 双层汇总；**缺失 usage 显示「未知」，不得推算** | **未执行** | G2 |
+| M10-H-2 | 全局任务中心：三层结构（会话 Dock / 项目 Task Center / 全局 Goal 总览）；搜索、筛选、排序、失败与待确认聚合、历史归档、批量操作；复用现有会话与任务中心；**重复点击只产生一次动作** | **未执行** | G2 |
+
+**验收对应**：AT-07（E）、AT-09（F）、AT-10（G）、AT-11（H）——均 **未执行**（见 `m10/AT_CHECKLIST.md`）。
+
+---
+
+## 提交说明索引（条目 → 提交）
+
+> 四向核对的「提交说明」轴以本索引为准（提交正文里常用 `C-2` / `D-1` 这类简写，脚本无法可靠还原）。
+> 由 `scripts/m10-fourway-check.py` 读取 `commit-index` 标记之间的内容。
+
+<!-- commit-index:start -->
+- `3c0271eca` — M10-0-1…0-8、M10-I-1、M10-B-1
+- `f64ae0e70` — M10-A-1…A-10、M10-I-2、M10-I-3
+- `b91651632` — M10-D-1、M10-D-2、M10-D-4、M10-D-6、M10-D-10、M10-J-4、M10-J-5、M10-J-6
+- `6b8abcc5d` — M10-D-3、M10-D-5、M10-D-7、M10-D-9、M10-J-2
+- `ab3331b4b` — M10-C-1（排期决定）、M10-C-2、M10-C-3、M10-C-5、M10-C-6
+- `036b42c11` — M10-C-3（preset 漂移接线，R-147）、R-131 / R-142（CORS）、R-117（SDK 重新生成）、AT-05 / AT-08 覆盖
+- `586cd849f` / `ac4cbce01` / `68cb16fb6` / `727ce87ef` / `f948f2c80` / `3a373a88d` / `07ab9fbeb` — 仅文档（soak 启动与监控修正、DoD 追踪、发布清单重签、能力映射补充、M10-B-2 与 M10-E…H 预案）
+<!-- commit-index:end -->
+
+## 四向核对脚本与本轮结果
+
+- 脚本：`docs/goal/deepseek-harness-migration/scripts/m10-fourway-check.py`（只读；`--json` 输出机器可读结果）。
+- 口径：任务书里出现的每个 `M10-x-y` 必须在**执行记录**（`m10/*.md`）或**账本**（PROGRESS / TEST_MATRIX /
+  RISK_REGISTER / UI_PARITY / RELEASE_CHECKLIST / CAPABILITY_MAP）中出现；两者皆无 = **静默漏登**，脚本以非 0 退出。
+  「提交说明」轴以本文件「提交说明索引」为准（脚本会展开 `M10-A-1…A-10`、`M10-D-3/5/7/9` 这类简写）。
+- **2026-12-18 首次运行发现 11 个静默漏登条目**（`M10-E-1…E-5`、`M10-F-1`、`M10-F-3`、`M10-F-4`、`M10-G-1…G-3`）——
+  与 M9-38 同型（任务书有、既未执行也未登记）。已在本文件「M10-E…M10-H：未执行登记」逐条登记（含闸门与阻塞原因），
+  并在 `PROGRESS.md` 同步。**复跑结果：静默漏登 0；提交说明未出现 15 条 = 恰为 M10-E…M10-H 的未执行条目（符合预期）**。
