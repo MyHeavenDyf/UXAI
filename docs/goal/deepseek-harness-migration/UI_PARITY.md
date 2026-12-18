@@ -20,7 +20,9 @@ docs/goal/deepseek-harness-migration/scripts/dev-sync-recompute.sh
 ```
 fetched_at   : 2026-12-18T16:24:43+0800
 branch       : exp/harness-base-switch
-HEAD (pinned): 3c0271eca430606bd004796b646fbb17dcf4926c
+HEAD (pinned): cf2501cd9（第一百零二批刷新；原 pin 3c0271eca 已过期——
+产品代码最后一次改动仍是 29a3da8cc，其后仅 docs/scripts 提交，故模块级差异结论不变）
+origin/dev (pinned): bd3b92db2（第九十三批 fetch 后；HEAD...origin/dev 差异文件 412）
 origin/dev   : 4d1b78a07dbd5fc49582b20ecdb2efa65be15257
 merge-base   : aab55d6d88e9ed2ba8537ca394c9fbf941b05c84
 ahead/behind : 284 / 209

@@ -7,8 +7,8 @@
 
 ```bash
 git rev-parse --short origin/exp/harness-base-switch     # → 02bd77c9c（仍是 M10 之前的基线）
-git log --oneline origin/exp/harness-base-switch..HEAD | wc -l   # → 24
-git log --format='%h %s' origin/exp/harness-base-switch..HEAD   # 24 条全部是 M10 各批（fix(M10) ×6 + docs/ci(M10) ×18）
+git log --oneline origin/exp/harness-base-switch..HEAD | wc -l   # → 138（第一百零二批刷新；此前写 24）
+git log --format='%h %s' origin/exp/harness-base-switch..HEAD   # 138 条全部是 M10 各批（fix(M10) ×23 + docs/ci(M10) ×115，其中产品代码最后一次改动为 29a3da8cc，其后仅 docs）
 ```
 
 - **远端分支仍指向基线 `02bd77c9c`**，本轮 24 个提交**全部只在本地** → **未推送**。
