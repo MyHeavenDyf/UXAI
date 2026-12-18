@@ -85,3 +85,44 @@
 ## 7. 本轮状态
 
 **未实施任何代码改动**；本文件与 `m10/M10-B-2_plan.md` 一起构成 G3 之后的执行预案。
+
+---
+
+## 10. 第六十二批：对照 0.3 API 目录核验本路线图的服务与方法（只读）
+
+### 10.1 七个服务全部存在（api-catalog）
+
+| 服务 key | 关键方法（签名摘要） | 与本路线图的关系 |
+| --- | --- | --- |
+| `agentTeams` | `isEnabled(caller)`；**`@Remote setEnabled(agent, enabled, signal)`**；`createTask(caller, CreateTeamTaskRequest, signal) → TeamTaskView`；`getTask` / `listTasks(caller)` / `updateTask(caller, UpdateTeamTaskRequest, signal)`；`setPolicy(agent, ApprovalPolicy)` / `request(ApprovalRequest) → ApprovalOutcome` / `overrideOf(session)` | ✅ 证实「**任务读写必须进程内**（只有 `setEnabled` 是 `@Remote`）」；**新增**：`setPolicy`/`request`/`overrideOf` 是**审批策略**接口 → 与我们保留的产品审批语义直接相关（步 5） |
+| `goals` | `@Remote('get') get(agent) → GoalView \| undefined`；`create(agent, CreateGoalRequest)`；`@Remote('edit'/'pause'/'resume'/'complete'/'clear')`；`block(agent, ref, GoalBlockReason)`；`disarm(agent)`；`@Remote('create') remoteExportCreate` | ✅ 证实「**按 Agent 作用域**（每 session 单 goal）」与 `blocked` 原因（needs-operator 映射，步 3） |
+| `jobs` | `start(spec) → JobId`；`list/get/read/readAt(id, from, caller?)`；`kill(id, caller?, reason?)`；`wait`；`remove`；`attachController(name)` | ✅ **进程内 API**（步 4） |
+| `jobController` | `@Remote({mode:'stream'}) list(request, signal)`；`@Remote({mode:'stream'}) follow(request, signal)`；`@Remote('kill') kill(request)` | ✅ 远程**读/跟随/杀**（步 4） |
+| `subagents` | `rootOf(caller)`；`namesOf(agent)`；`resolveName`；`capacityOf(caller)`；**`listDescendants(rootSessionId, signal?)`**；`sendMessage(sender, targetId, content, options)`；`interrupt(targetSessionId, authority)`；`selectModel`；`drainDescendants`；`waitForTreeWork(root)` | ✅ 成员/谱系/派发/中断（步 2）；**纠正**：`subagentCatalog` **不是**服务方法，而是**投影键**（见 10.2） |
+| `sessionQuery` | `listEvents(sessionId)`；`filterEvents`；**`readEvent(request: SessionEventReadRequest, signal?) → SessionEventWindow`**；`readSession`；`readSurface`；`traceSession(sessionId, signal?) → SessionLineageTrace`；`readTitle*`；`listSessions` / `filterSessions`；`searchSessions` / `searchEvents`（abstract） | ✅ 步 0/6 的只读桥接（`readEvent` 确实存在） |
+| `sessionProjections` | `register(definition)`；`onChanged` / `onEventChanged`；**`getProjections(subject, keys?) → ProjectionSnapshot`**；`summaryKeys()`；`getProjectionsFromCache(header, keys?, options)` | ✅ 步 0/6 的投影读取 |
+
+### 10.2 投影键是**插件注册的扩展点**（重要）
+
+`SessionProjectionMap` 在目录里声明为**空接口**（`export interface SessionProjectionMap {}`）——键由各插件通过 `sessionProjections.register(...)` 注册：
+
+| 投影键 | 注册者（0.3 源码） | 默认挂载位置 |
+| --- | --- | --- |
+| `agentTeam` | `dsh-agent-team/src/projection.ts:208` | **base** ✅ |
+| `goal` | `dsh-goal/src/index.ts:160` | **base** ✅ |
+| `subagentCatalog` | `dsh-subagent/src/catalog.ts:131` | **base** ✅ |
+| `tokenUsage` | `dsh-token-meter/src/usage-projection.ts:112` | **base** ✅ |
+| `sessionStats` | `dsh-session-stats/src/projection.ts:108` | **仅 web-app** ⚠️ |
+| `turnOutline` | `dsh-session-turn-outline/src/projection.ts:86` | **仅 web-app** ⚠️ |
+
+⇒ 我们的 profile 是 `dsh-base + dsh-sdk-app` → **`sessionStats` 与 `turnOutline` 默认不存在**，必须显式挂载
+（与 M10-C-1 记录的「组合缺口：按需挂 session-stats / turn-outline」一致，现在有了**精确包名**）；
+只读桥接必须**容忍缺键**（`getProjections(subject, keys?)` + `summaryKeys()` 判存在性）。
+
+### 10.3 结论
+
+- 本路线图步 0–6 所依赖的**服务、方法、投影键全部在 0.3 中存在**（含 `readEvent`、`traceSession`、`listDescendants`、`jobController` 的 stream list/follow）；
+- **两处修正**：① `subagentCatalog` 是投影键而非服务方法；② 步 6 的 `sessionStats` / `turnOutline` 需先挂载对应插件；
+- **新增可用能力**：`agentTeams.setPolicy/request/overrideOf`（审批策略）、`subagents.capacityOf/selectModel/waitForTreeWork`、
+  `jobs.readAt`（增量读输出）、`sessionQuery.searchSessions/searchEvents`（抽象，需实现）；
+- **仍未实机验证**：所有方法的行为与错误语义（附录 D 的结论来自源码/文档，本轮只核对了**签名与存在性**）。
