@@ -259,7 +259,8 @@ def main() -> int:
         print(f"账本/README 引用了不存在的 m10 报告：{len(broken_links)} → {broken_links if broken_links else '无'}")
         print(f"m10/ 下无人引用的孤儿报告：{len(orphan_reports)} → {orphan_reports if orphan_reports else '无'}")
 
-    return 1 if (silent or at_missing or decision_missing or risk_missing or number_drift or at_summary_drift or broken_links or index_missing or batch_missing) else 0
+    # 孤儿报告也必须让审计失败（此前只打印、不计入退出码——第七十五批实测到一次静默漏登）。
+    return 1 if (silent or at_missing or decision_missing or risk_missing or number_drift or at_summary_drift or broken_links or index_missing or batch_missing or orphan_reports) else 0
 
 
 if __name__ == "__main__":
