@@ -253,3 +253,17 @@ private requested(id: string | undefined): string {
 | `system-prompt.personaPrefix` 会进主会话 | ✅ 源码证实（§8.2）→ 子决策 **D-12-1** |
 
 ⇒ 选项①的**机制**已全部静态证实；剩下的都是**运行时行为**（空 plugins 的 mount、注册竞态、首条 prompt 时序）。
+
+---
+
+## 12. 第六十五批：B-1 的 N1–N5 全部静态证实（含 0.2.2↔0.3 源码 diff）
+
+| B-1 条目 | 0.3 证据 | 状态 |
+| --- | --- | --- |
+| **N1** 每会话挂 agent preset（主会话 prompt/工具掩码被改写） | `agentPresets.mount(ctx, id?)`（每个 Agent 必挂，默认或显式）；`select` 固定后 `agent-preset/locked`；`recordComposition` 自动补记（§8/§11） | ✅ 机制证实；**效果**仍需实机（V5） |
+| **N2** `default` 从「委派才需要」升为「每会话必需」 | `requested()` 无 default → `agent-preset/no-default`（`dsh-agent-preset-registry/src/index.ts:99-107`）；未知 id → **`agent-preset/not-found`**（同文件 `:250` / `:264` / `:279`） | ✅ 两种失败模式都证实 |
+| **N3** `restrict({deny})` 语义变化 | **0.2.2**（`dsh-tools/src/index.ts:180-185`）：`unknown = [...allow, ...deny].filter(!known)` → **allow 与 deny 都校验**，未知即抛错；**0.3**（`:290-294`）：`unknown = (allow ?? []).filter(!known)` → **只校验 allow，deny 不再校验**（错误文案也从 "unknown global tool" 变为 "unknown inherited tool"） | ✅ **源码级 diff 证实**；我们只用 `deny` → 变宽松但兼容 |
+| **N4** `imageRequestTarget` 是运行时硬失败 | `ImageRequestTarget { width, height, maxImageBytes, imageTargetBytes }`（§6） | ✅ 逐字段证实 |
+| **N5** `apply_patch` 已在 0.3 base 工具集 | base 挂 `tool-fs` 且无 config；`applyPatch` 取 `edit` 的值（默认 true）（§7） | ✅ 证实 |
+
+⇒ B-1 记录的 **N1–N5 全部由 0.3 源码/目录静态证实**；剩下的都是**运行时效果**（V1–V5 那类实机验证：主会话实际 prompt/工具面、注册竞态、首条 prompt 时序、空 plugins 的 mount）。

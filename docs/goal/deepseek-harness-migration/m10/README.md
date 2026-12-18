@@ -490,6 +490,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 | 批次 | 提交 | 摘要 |
 | --- | --- | --- |
+| 第六十五批 | (本提交) | B-1 的 N1–N5 全部静态证实（含 0.2.2↔0.3 restrict 源码 diff） |
 | 第六十四批 | (本提交) | D-12 选项①的机制可行性全部静态证实（PresetDefinition 空 plugins 类型合法 / registry config.default 字段名未变 / no-default / recordComposition 自动补记 / selectable 投影） |
 | 第六十三批 | `589daf70e` | 核验 M10-C-1 组合缺口的 0.3 包名与默认挂载，并修正 E-H 计划的交付物/timeline 表述 |
 | 第六十二批 | `4f0eaea24` | 对照 0.3 API 目录核验 M10-E…H 路线图的服务与方法（两处修正 + 新增可用能力） |
