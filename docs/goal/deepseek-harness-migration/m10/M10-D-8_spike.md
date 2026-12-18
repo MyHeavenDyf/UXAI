@@ -52,3 +52,31 @@ DSH **0.2.2**（`.tmp/dsh/node_modules/@deepseek-ai/`）与 **0.3.0-rc.2**（`.t
 - D12 的技术半已澄清：**不依赖 G3**，且宿主已有可复用实现；剩下是**产品口径**（本轮是否做、走 A 还是 B）与**安全前置**（鉴权默认值、D-SEC-1）。
 - **本轮不实现**（无授权、无安全前置）。
 - 未验证：DSH 终端包的实际行为（未启动）；两条路径的 UI 成本未评估。
+
+---
+
+## 6. 追加（第三十六批）：桌面端的 per-launch 随机密码**没有生效**（R-157）
+
+上一节写「服务端默认不鉴权」时只看了 `AuthMiddleware`；本轮追查桌面端启动链，发现**桌面端其实生成了随机密码，但没有任何环节把它接到鉴权上**：
+
+| 步骤 | 事实（实读） |
+| --- | --- |
+| ① 主进程生成密码 | `desktop/src/main/index.ts:398` `const password = randomUUID()`；`:400` `sidecarSpawnConfig = { hostname, port, password }`（`hostname = "127.0.0.1"`，`:396`） |
+| ② 传给 sidecar | `desktop/src/main/server.ts:91-94` `spawnLocalServer(hostname, port, password, …)`；`:182` `postMessage({ type: "start", hostname, port, password, … })`；`:205` 健康检查用 `checkHealth(url, password)`（Basic `opencode:<password>`） |
+| ③ sidecar 设环境变量 | `desktop/src/main/sidecar.ts:69` `prepareSidecarEnv(command.password, …)` → `:116-122` 设的是 **`OCTO_SERVER_USERNAME` / `OCTO_SERVER_PASSWORD`**（全仓**无任何消费方**） |
+| ④ sidecar 启动服务 | `sidecar.ts:95-101` `Server.listen({ port, hostname, username: "opencode", password: command.password, cors: ["oc://renderer"] })` |
+| ⑤ 服务端忽略 password | `opencode/src/server/server.ts:51-56` `ListenOptions = CorsOptions & { port, hostname, mdns?, mdnsDomain? }` —— **没有 username/password**；`middleware.ts:47-52` `AuthMiddleware` **只读 `Flag.OPENCODE_SERVER_PASSWORD`**（= env `OPENCODE_SERVER_PASSWORD`，`core/src/flag/flag.ts:57`） |
+
+⇒ **桌面端本地服务实际不鉴权**（仅回环绑定）。渲染进程侧其实**具备**发 Basic 的能力（`app/octoapp/utils/agent-task-client.ts:30-34` 在 `server.password` 存在时加 `Authorization: Basic …`；`context/server.tsx:73` 有 `password?: string`），主进程也把 `{ url, username: "opencode", password }` 传给了 `FastuiExport` / `SkillRefresh`（`index.ts:468-469`）——**缺的只是把密码接到服务端**。
+
+**影响**：
+1. 同机任意进程可直接调用本地服务（含 PTY ticket 签发 → shell）；
+2. R-150 修复后浏览器**不能读**跨域响应，但**无鉴权 + 无 CSRF 防护**意味着恶意网站仍可**发送**简单请求触发状态变更（CSRF 型）；
+3. R-155 / R-156（窗口会话级 `ACAO: *` + `webSecurity: false`）叠加后，**窗口内任意内容可完全驱动本地服务**；
+4. 终端面板（D12）在修好这一点之前**不应开放**。
+
+**最小修复方向（未实施）**：在 `prepareSidecarEnv` 里同时设置服务端真正读取的
+`OPENCODE_SERVER_USERNAME: "opencode"` / `OPENCODE_SERVER_PASSWORD: password`
+（`prepareSidecarEnv` 在 `await import("virtual:opencode-server")` **之前**执行 → `Flag` 能读到）。
+**但需先验证**：开启鉴权后，渲染进程所有取数路径（SSE `/event`、SDK、insight、任务中心等）是否都带 Basic——
+本环境**无 GUI 无法端到端回归**，故**本轮只登记**（R-157 / D-SEC-2）。
