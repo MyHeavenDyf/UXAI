@@ -426,6 +426,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `a85587759` — 新增 `script/soak-postprocess.sh`（清洗 → 判据 → 打印判定与人工后续步骤；干跑 INSUFFICIENT/exit 2）
 - `c8717d6e9` — soak 后处理脚本可从任意目录运行（自动切到包根；仓库根干跑 INSUFFICIENT/exit 2）
 - `477eec980` — 审计脚本 10 个阻断项全量反向验证 + 加固 decision_missing（D11 / D-11 两种写法都算有记录）
+- `29a3da8cc` — soak-dsh-pid.sh 保留最大 RSS 语义 + --all；单测 4 pass；接入片段定稿
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
