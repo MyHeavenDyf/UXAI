@@ -9,7 +9,8 @@ import questionmarkCirclePng from "./questionmark_circle.png"
 import audioSpeakerPng from "./audio_speaker.png"
 import { usePlatform } from "@/context/platform"
 import { tracker } from "@/utils/tracker"
-import { STUDIO_ASPECT_RATIOS, STUDIO_CAPABILITIES, STUDIO_STYLE_MODELS, capabilityLabel, isSeedreamStyleModel, styleModelLabel } from "./data"
+import { DOODLE_EDIT_STYLE_MODEL } from "./studio-doodle-edit-model"
+import { STUDIO_ASPECT_RATIOS, STUDIO_CAPABILITIES, STUDIO_STYLE_MODELS, capabilityLabel, isSeedreamStyleModel, styleModelId, styleModelLabel } from "./data"
 import { getDefaultDimensions, getStudioImageAreaLimits, getStudioImageDimensionRange, isStudioCustomSizeValid, STUDIO_VIDEO_ASPECT_RATIOS, STUDIO_VIDEO_INPUT_MODES, STUDIO_VIDEO_MODES, SUPPORTED_STUDIO_CAPABILITIES, workspaceModeForCapability, type StudioVideoDuration, type StudioVideoFrameSlot, type StudioVideoInputMode, type StudioVideoMode, type StudioVideoQualityMode } from "./studio-shared"
 import { MaterialMenu, type MaterialWordBook } from "./MaterialMenu"
 import { appendTagToPrompt, removeTagFromPrompt } from "./material-tags"
@@ -134,6 +135,7 @@ export function StudioComposer(props: {
   onDropFiles: (files: File[], slot?: StudioVideoFrameSlot) => void
   onDropImageUrl: (url: string, slot?: StudioVideoFrameSlot) => void
   onRemoveAsset: (id: string) => void
+  onDoodleEdit?: (asset: StudioAsset) => void
   onRemoveVideoFrame: (slot: StudioVideoFrameSlot) => void
   onSwapVideoFrames: () => void
   onToolClick?: () => void
@@ -1036,8 +1038,11 @@ export function StudioComposer(props: {
               assets={referenceAssets()}
               name={(asset) => asset.name}
               source={(asset) => asset.dataUrl}
+              assetId={(asset) => asset.id}
               canAdd={canAddReferenceAsset()}
               uploadUnavailable={isTemplateReferenceDisabled()}
+              editBadge={styleModelId(props.styleModel) === DOODLE_EDIT_STYLE_MODEL}
+              onDoodleEdit={props.onDoodleEdit}
               onPick={pickReferenceFile}
               onRemove={(asset) => {
                 tracker.interaction({ module: "studio", name: "reference-remove" })

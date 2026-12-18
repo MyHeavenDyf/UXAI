@@ -491,6 +491,9 @@
   height: 36px;
   display: flex;
   align-items: center;
+  /* 文字不换行、不随操作栏变窄而收缩：放不下时整个操作栏收进「AI修图」下拉菜单 */
+  flex-shrink: 0;
+  white-space: nowrap;
   gap: 6px;
   padding: 0 12px;
   border: none;
@@ -513,6 +516,13 @@
   height: 20px;
   flex: 0 0 20px;
   background: currentColor;
+}
+
+/* 「涂鸦编辑」的图标：与旁边的图标一样作为遮罩使用，颜色跟随文字（平时深色，悬浮时变蓝）。
+   原图是 56×56，显示时缩到 20px，边缘清晰 */
+.studio-canvas-icon-doodle {
+  mask: url("./AI_paintbrush.png") center / contain no-repeat;
+  -webkit-mask: url("./AI_paintbrush.png") center / contain no-repeat;
 }
 
 .studio-canvas-icon-upscale {

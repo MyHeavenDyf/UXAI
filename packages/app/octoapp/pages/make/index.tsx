@@ -141,6 +141,7 @@ import { getDesktopApi, type AssetsConfig } from "./lib/electron-api"
 import { extractSubtypeFromFilename } from "./utils/subtype-extractor"
 import { type VersionEntry } from "./utils/history-store"
 import { createHistoryController, removePersistedCurrentBySession } from "./subtype-handlers/history-controller"
+import branchIcon from "./icons/branch.svg"
 import { getPageArtifactZip, hasPageArtifactZip, isPageArtifactZipPending, triggerPageArtifactZip } from "./subtype-handlers/page"
 import {
   getSessionContextMetrics,
@@ -157,6 +158,10 @@ import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, 
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
 import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
+import { assistantSend, isAssistantServiceRunning, readAssistantPhase } from "@/utils/personal-assistant"
+import { extractReplyText, isTurnAborted } from "./utils/reply-text"
+import { formatQuestionRequest } from "./utils/question-bridge"
+import { rememberSessionModel } from "./utils/make-model-bridge"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { createIndexHtmlZip } from "./utils/html-assets-zip"
 import { getSubtypeConfig } from "./utils/subtype-config"
@@ -168,6 +173,11 @@ const MAKE_IMAGE_MAX = 1024 * 1024
 // 本地文件读入 tab content 的字节上限(与 result-viewer/text-renderer.tsx 的 MAX_PREVIEW_BYTES 同值):
 // 超过此规模的文本不做 decode/渲染,防止巨型文件撑爆 store 与渲染器
 const MAX_LOCAL_PREVIEW_BYTES = 1024 * 1024
+
+/** 真分页:切换 session 的初始消息页大小(此前一次性拉 800 = 全量)。更早的历史由
+ *  maybeLoadHistory 在滚动接近顶部时经 history.loadMore 增量拉取;SSE 重连的 force
+ *  重取沿用 meta.initial 记录的本值,不会把分页会话扩回全量。 */
+const MAKE_INITIAL_MESSAGE_PAGE = 20
 
 // 跟踪已上报的设计方案打点（localStorage 持久化去重，跨重启不重报）
 const planTrackReported = createReportedSet("octo:make:design-plan-reported")
@@ -512,6 +522,23 @@ function MakeContent() {
     return { providerID: m.provider.id, modelID: m.id, variant: local.model.variant.current() }
   })
 
+  // ── 模型桥:Make 页选择器 → Runner 下行分发的内存桥 ──
+  // Runner(消息帧分发)入站 prompt 使用选择器当前模型而非服务端默认:
+  //  1) 重启水合——会话列表就绪时把各会话已持久化且有效的选择写入(forSession 内做
+  //     validModel 校验,provider 掉线的陈旧选择跳过);
+  //  2) 响应式——当前查看会话(或无会话时的草稿态)的选择器实时解析写入,切换模型即时生效。
+  createEffect(() => {
+    for (const s of sync.data.session) {
+      rememberSessionModel(s.id, local.model.forSession(s.id))
+    }
+  })
+  createEffect(() => {
+    const sid = params.id ?? ""
+    const key = activeModelKey()
+    if (!key) return
+    rememberSessionModel(sid, { providerID: key.providerID, modelID: key.modelID, ...(key.variant ? { variant: key.variant } : {}) })
+  })
+
   // 当前 session 元数据（标题等）。统一走 Sync 层：缓存命中不发请求，
   // 未命中与 sync.session.sync 共用同一 in-flight 并写回同一 Store。
   const [sessionInfo, { refetch: refetchSession }] = createResource(
@@ -784,7 +811,8 @@ const sessionMessagesLoaded = createMemo(() => {
           // 重新激活时,store 可能被 evict 导致 sync.data.message[id] 变 undefined,
           // 此时 session ID 没变但 missing=true,旧条件不会重新 sync → 永远卡在 spinner。
           // sync.session.sync 内部已有 cached 去重 + loading 防并发,重复调用安全。
-          if (missing) void sync.session.sync(id).catch(() => {})
+          // 真分页:初始页 50 条,更早的历史滚到顶部时 loadMore 增量拉取(见 maybeLoadHistory)。
+          if (missing) void sync.session.sync(id, { limit: MAKE_INITIAL_MESSAGE_PAGE }).catch(() => {})
         } else {
           layout.lastSessionPerTab.setMake(sdk.directory, "")
         }
@@ -818,7 +846,7 @@ const sessionMessagesLoaded = createMemo(() => {
         const messages = (sync.data.message?.[id] ?? []) as Message[]
         if (messages.some((m) => isVisibleUserMessage(m, sync.data.part[m.id]))) return
         integrityForced.add(id)
-        sync.session.sync(id, { force: true }).catch(() => integrityForced.delete(id))
+        sync.session.sync(id, { force: true, limit: MAKE_INITIAL_MESSAGE_PAGE }).catch(() => integrityForced.delete(id))
       },
     ),
   )
@@ -831,6 +859,19 @@ const sessionMessagesLoaded = createMemo(() => {
     setAttachments([])
     setDeltaLog([])
     closePrototypePanels()
+  }, { defer: true }))
+
+  // 「添加至新会话区」:文件管理(仅会话视图可见)把文件带去新建对话界面挂附件。
+  // 时序关键:上面 effect 在 params.id 变化时清空 attachments,所以必须先导航后添加——
+  // 暂存文件,导航落地后由本 effect 补挂。本 effect 声明在清空 effect 之后,
+  // Solid 按创建顺序执行,同一批次内先清空、再补上,不会被清掉。
+  let pendingNewSessionFile: ArtifactFile | undefined
+  createEffect(on(() => params.id, (id) => {
+    const file = pendingNewSessionFile
+    if (!id && file) {
+      pendingNewSessionFile = undefined
+      void addArtifactToSession(file)
+    }
   }, { defer: true }))
 
   createEffect(on(() => params.id, (id) => {
@@ -848,7 +889,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const id = params.id
       if (!id) return
       if (sync.data.message?.[id] === undefined) {
-        void sync.session.sync(id).catch(() => {})
+        void sync.session.sync(id, { limit: MAKE_INITIAL_MESSAGE_PAGE }).catch(() => {})
       }
     }
     const handleVisibility = () => {
@@ -1256,24 +1297,31 @@ const sessionMessagesLoaded = createMemo(() => {
           set.add(toolPath)
           pendingCodeArtifactTabs.set(eventSessionID, set)
         }
+      } else if (e.type === "question.asked") {
+        const request = e.properties as QuestionRequest | undefined
+        if (request?.id && request.questions) handleQuestionAsked(request)
       } else if (e.type === "session.idle") {
         const paths = pendingCodeArtifactTabs.get(eventSessionID)
         pendingCodeArtifactTabs.delete(eventSessionID)
         doneToolPaths.delete(eventSessionID)
-        if (!paths || paths.size === 0) return
-        // 自动归档不受视图切换守卫：后台 session 的 code 模式产物照常归档
-        // （与版本基线全局监听同设计动机——切走不丢）
-        for (const path of paths) {
-          handleCodeHtmlArtifactArchive(path, eventSessionID)
+        if (paths && paths.size > 0) {
+          // 自动归档不受视图切换守卫：后台 session 的 code 模式产物照常归档
+          // （与版本基线全局监听同设计动机——切走不丢）
+          for (const path of paths) {
+            handleCodeHtmlArtifactArchive(path, eventSessionID)
+          }
+          // 切走的 session：tab 直接丢弃（基线已记录，不补开）
+          if (params.id === eventSessionID) {
+            for (const path of paths) {
+              const normalized = path.replace(/\\/g, "/")
+              // 过滤用户中途手动打开的 tab（避免无谓激活）
+              if (tabStore.tabs().some((t) => t.filePath && t.filePath.replace(/\\/g, "/") === normalized)) continue
+              handleOpenLocalFile(path)
+            }
+          }
         }
-        // 切走的 session：tab 直接丢弃（基线已记录，不补开）
-        if (params.id !== eventSessionID) return
-        for (const path of paths) {
-          const normalized = path.replace(/\\/g, "/")
-          // 过滤用户中途手动打开的 tab（避免无谓激活）
-          if (tabStore.tabs().some((t) => t.filePath && t.filePath.replace(/\\/g, "/") === normalized)) continue
-          handleOpenLocalFile(path)
-        }
+        // 回复推送个人助手（需求 §6）：主会话每轮都推，子会话内部轮次不推
+        void pushReplyToAssistant(eventSessionID)
       }
     })
     onCleanup(unsub)
@@ -1468,7 +1516,7 @@ const sessionMessagesLoaded = createMemo(() => {
     if (loadedChildSessions.has(id)) return Promise.resolve(true)
     const pending = childSyncInflight.get(id)
     if (pending) return pending
-    const promise = sync.session.sync(id).then(
+    const promise = sync.session.sync(id, { limit: MAKE_INITIAL_MESSAGE_PAGE }).then(
       () => {
         childSyncInflight.delete(id)
         loadedChildSessions.add(id)
@@ -1559,6 +1607,55 @@ const sessionMessagesLoaded = createMemo(() => {
   })
 
   const lastUserMessage = createMemo(() => userMessages().at(-1))
+
+  // P0 性能:历史很多时首屏一次性挂载全部轮次会长时间阻塞主线程(每轮 Markdown 的
+  // shiki/katex 解析跑在主线程,几十轮就是分钟级冻结)。渐进挂载:消息首次就绪时只挂
+  // 尾部窗口(默认视角在底部),更早轮次用 requestIdleCallback 空闲分批补挂;流式追加
+  // 的新消息天然落在窗口内,回填归零后全量挂载,向上 loadMore 的头前插不受影响。
+  const PROGRESSIVE_MOUNT_INITIAL = 8
+  const PROGRESSIVE_MOUNT_CHUNK = 4
+  const [mountedFrom, setMountedFrom] = createSignal(0)
+  const mountedTurns = createMemo(() => {
+    const msgs = userMessages()
+    const from = Math.min(mountedFrom(), msgs.length)
+    return from <= 0 ? msgs : msgs.slice(from)
+  })
+  // mountedTurns()[0] 在完整列表中的下标(fork 分叉标记按全列表下标定位)
+  const mountedOffset = createMemo(() => userMessages().length - mountedTurns().length)
+
+  let mountBackfillHandle: number | undefined
+  const cancelMountBackfill = () => {
+    if (mountBackfillHandle === undefined) return
+    if (typeof cancelIdleCallback === "function") cancelIdleCallback(mountBackfillHandle)
+    else clearTimeout(mountBackfillHandle)
+    mountBackfillHandle = undefined
+  }
+  const queueMountBackfill = () => {
+    cancelMountBackfill()
+    const schedule = () =>
+      typeof requestIdleCallback === "function" ? requestIdleCallback(step) : (setTimeout(step) as unknown as number)
+    const step = () => {
+      mountBackfillHandle = undefined
+      setMountedFrom((from) => Math.max(0, from - PROGRESSIVE_MOUNT_CHUNK))
+      if (mountedFrom() > 0) mountBackfillHandle = schedule()
+    }
+    mountBackfillHandle = schedule()
+  }
+
+  // 新 session 的消息首次就绪(切换会话/刷新后首载)→ 重置为尾部窗口并开始空闲回填
+  createEffect(
+    on(
+      () => [params.id, sessionMessagesLoaded()] as const,
+      ([id, loaded], prev) => {
+        if (!loaded) return
+        if (prev && prev[0] === id && prev[1]) return
+        setMountedFrom(Math.max(0, userMessages().length - PROGRESSIVE_MOUNT_INITIAL))
+        queueMountBackfill()
+      },
+    ),
+  )
+  onCleanup(cancelMountBackfill)
+
 
   // 锚点轨道只对「有用户气泡的真实输入」生成锚点:子会话内部消息(路由派发的 task
   // prompt/表单回填,气泡已隐藏)与压缩续跑注入不是用户输入,生成锚点会造成锚点与
@@ -2563,6 +2660,99 @@ const sessionMessagesLoaded = createMemo(() => {
     setPrompt("")
   }
 
+  // 在新对话中继续(fork 分支):以该回复所属 turn 为分支点,服务端复制「会话树」到新会话并跳转。
+  // 截止线 = 合并时间线(主+子会话按时间排序)中该轮之后的下一条可见 user 消息 id(排他,
+  // 服务端同一根线切主会话与全部子会话);最后一轮不传 → 全量复制。
+  const [branchPending, setBranchPending] = createSignal(false)
+  async function handleBranchToMessage(msg: Message) {
+    const sid = params.id
+    if (!sid || branchPending()) return
+    setBranchPending(true)
+    try {
+      const list = userMessages()
+      const idx = list.findIndex((m) => m.id === msg.id)
+      const cutoff = idx >= 0 ? list[idx + 1]?.id : undefined
+      const result = await sdk.client.session.fork({
+        sessionID: sid,
+        messageID: cutoff,
+        title: `分支·${sessionDisplayTitle(sid)}`,
+        directory: sdk.directory,
+      })
+      if (!result.data) {
+        showOctoToast({ title: "创建分支失败", description: "请稍后重试", variant: "error" })
+        return
+      }
+      tracker.interaction({ module: "design", name: "branch-message" })
+      navigate(`/make/${result.data.id}`)
+    } catch (err) {
+      showOctoToast({ title: "创建分支失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" })
+    } finally {
+      setBranchPending(false)
+    }
+  }
+
+  /** 「接续自」分割线定位:fork 复制的消息保留原始创建时间(必然早于分支会话创建时间),
+   *  分支里新发的消息晚于它 —— 以此算出 fork 内容的末尾 turn 下标,分割线钉在该处。 */
+  const forkedFromMarker = createMemo(() => {
+    const sid = params.id
+    if (!sid) return undefined
+    const current = sync.session.get(sid)
+    if (!current?.forkedFrom) return undefined
+    const sessionCreated = current.time?.created ?? 0
+    let count = 0
+    for (const m of userMessages()) {
+      if ((m.time?.created ?? 0) < sessionCreated) count++
+      else break
+    }
+    if (count === 0) return undefined
+    return {
+      afterIndex: count - 1,
+      from: current.forkedFrom,
+      source: sync.session.get(current.forkedFrom) ?? forkedSourceCache[current.forkedFrom] ?? undefined,
+      deleted: !!sync.data.deleted?.[current.forkedFrom] || forkedSourceCache[current.forkedFrom] === null,
+    }
+  })
+
+  /** 源会话页面级缓存:trimSessions 只保留最新 N 个根会话,最旧的源会话会被反复逐出
+   *  store(写回的条目也会被下一次重裁剪再逐出)—— 懒加载结果缓存到这里兜底,
+   *  每 from 只发一次 HTTP 请求,不受裁剪影响。null = 服务端确认已删除。 */
+  const [forkedSourceCache, setForkedSourceCache] = createStore<Record<string, Session | null>>({})
+  createEffect(() => {
+    const marker = forkedFromMarker()
+    if (!marker || marker.source || marker.deleted) return
+    if (marker.from in forkedSourceCache) return
+    const from = marker.from
+    void sdk.client.session
+      .get({ sessionID: from, directory: sdk.directory })
+      .then((result) => setForkedSourceCache(from, result.data ?? null))
+      .catch(() => setForkedSourceCache(from, null))
+  })
+
+  /** 「接续自」分割线:fork 历史的底部(复制内容与新对话之间),水平居中,点击标题跳回来源会话。
+   * onClick 在点击时才读,永远拿当前值。 */
+  const ForkedFromMarker = () => {
+    const m = () => forkedFromMarker()
+    return (
+      <div class="flex items-center justify-center" style={{ margin: "26px 0" }}>
+        <img src={branchIcon} width={16} height={16} alt="" />
+        <span style={{ "font-size": "14px", "line-height": "22px", color: "rgba(0,0,0,0.6)", margin: "0 6px" }}>接续自</span>
+        <Show
+          when={m()?.source && !m()?.deleted}
+          fallback={<span style={{ "font-size": "14px", "line-height": "22px", color: "rgba(0,0,0,0.6)" }}>已删除的对话</span>}
+        >
+          <button
+            type="button"
+            class="cursor-pointer"
+            style={{ background: "transparent", border: "none", padding: "0", "font-size": "14px", "line-height": "22px", color: "rgba(10,89,247,1)" }}
+            onClick={() => navigate(`/make/${m()!.from}`)}
+          >
+            {m()?.source ? sessionTitle(m()?.source?.title) ?? "New session" : ""}
+          </button>
+        </Show>
+      </div>
+    )
+  }
+
   const focusMode = layout.focusMode.get
   const hideChat = () => focusMode()
   const showDivider = () => gridHasContent() && !hideChat() && !ml.rightCollapsed() && !ml.rightManuallyHidden()
@@ -2706,12 +2896,10 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 轮询终态统一处理（上传成功后的解压处理结果，或挂载恢复的未终态任务）：
-   *  上传成功的 toast 延迟到轮询终态才提示（仅终态 toast）。 */
+   *  成功静默不打扰（需求方要求去掉成功 toast，tracker 照打）；失败 toast + 服务端 errorMessage。 */
   const handleArchiveTerminal = (task: PendingArchivePoll, result: AutoArchiveResult) => {
     reportAutoArchiveResult({ title: task.name, mode: task.mode, resumed: task.resumed }, result)
-    if (result.success) {
-      showOctoToast({ title: "已自动同步云端", description: task.name })
-    } else {
+    if (!result.success) {
       showOctoToast({ title: "自动同步云端失败", description: result.message })
     }
   }
@@ -2744,11 +2932,94 @@ const sessionMessagesLoaded = createMemo(() => {
     })()
   }
 
+  // ── 回复推送：本轮归档流程追踪（key = 主会话 root sid）──
+  // 个人助手推送在主会话 idle 等「本轮发起的全部归档流程」终态后拼接 path 一次性发送
+  // （需求 §6：归档后的云推送地址拼到回复文本最后）。归档流程从触发到轮询终态是一个
+  // 整体（10s 防抖 + ZIP 构建 + 上传 + 5s 轮询），故登记的是整段 Promise 而非仅
+  // startArchivePoll——防抖期间的等待在 idle 时点自然覆盖。
+  const turnArchivePromises = new Map<string, Set<Promise<AutoArchiveResult>>>()
+  const turnArchiveSettlers: Array<(result: AutoArchiveResult) => void> = []
+
+  /** 登记一个本轮归档流程；done 幂等（首个调用生效）。卸载时未终态流程按 abandoned 收尾
+   *  （防抖计时器已清、流程永不到达），保证回复推送的 allSettled 不悬挂。 */
+  function trackTurnArchive(rootSid: string): { done: (result: AutoArchiveResult) => void } {
+    let settle!: (result: AutoArchiveResult) => void
+    const promise = new Promise<AutoArchiveResult>((resolve) => {
+      settle = resolve
+    })
+    const done = (result: AutoArchiveResult) => {
+      settle(result)
+      const i = turnArchiveSettlers.indexOf(settle)
+      if (i >= 0) turnArchiveSettlers.splice(i, 1)
+    }
+    turnArchiveSettlers.push(settle)
+    const set = turnArchivePromises.get(rootSid) ?? new Set()
+    set.add(promise)
+    turnArchivePromises.set(rootSid, set)
+    return { done }
+  }
+
+  /** 主会话 idle → 回复推送个人助手（需求 §6）：
+   *  提取本轮最终文本（不含思考 / artifact 块；aborted 轮跳过），等本轮归档流程全部终态
+   *  （成功项的云推送地址 = getDecompressStatus 返回的 path）。推送为多条消息（需求方更新）：
+   *  回复文本在前；**每个归档地址一条独立消息、只放地址不加任何文本**。
+   *  仅个人助手服务在跑（开关开 + 登录 + 桌面 MAC 就绪）时推送，否则静默跳过。
+   *  已知边界：切走 Make 页期间完成的回复不推送（SSE 监听器随 MakeContent 卸载、事件不
+   *  重放）；等待期间切走 → 未终态归档按 abandoned 收尾、照常推送已有文本（不丢消息）。 */
+  async function pushReplyToAssistant(eventSessionID: string) {
+    if (!isAssistantServiceRunning()) return
+    const info = sync.session.get(eventSessionID)
+    // 仅 Make 主会话（agent octo_make 且无 parentID）的回复推送：
+    // 全局 SSE 对目录内所有会话触发 idle——Insight/Chat 会话与 Make 子会话
+    // （plan/octo_design/octo_code，parentID 挂主会话）的内部轮次均不推
+    if (info?.parentID) return
+    if (info?.agent !== "octo_make") return
+    if (!sync.data.message?.[eventSessionID]) await sync.session.sync(eventSessionID)
+    const messages = (sync.data.message?.[eventSessionID] ?? []) as Message[]
+    if (messages.length === 0) return
+    if (isTurnAborted(messages)) return
+    const prose = extractReplyText(messages, (mid) => sync.data.part?.[mid])
+    // 取走本轮归档追踪集（下一轮重新累积；晚到的上轮归档会落到下一轮集，顺延一轮）
+    const tracked = turnArchivePromises.get(eventSessionID)
+    turnArchivePromises.delete(eventSessionID)
+    const results = await Promise.allSettled(tracked ? [...tracked] : [])
+    const archivePaths = results.flatMap((r) =>
+      r.status === "fulfilled" && r.value.success && r.value.path ? [r.value.path] : [],
+    )
+    if (!prose && archivePaths.length === 0) return
+    const selection = projectSelection()
+    const ctx = {
+      sessionId: eventSessionID,
+      sessionTitle: sessionDisplayTitle(eventSessionID),
+      agent: info?.agent ?? "octo_make",
+      project: selection?.product?.name ?? "",
+      version: selection?.version?.name ?? "",
+      folder: projectDir() ?? "",
+    }
+
+    let sent = prose ? assistantSend(ctx, prose).accepted : false
+    for (const path of archivePaths) {
+      sent = assistantSend(ctx, path).accepted || sent
+    }
+    if (sent) {
+      tracker.interaction({
+        module: "design",
+        name: "assistant-push",
+        extend: JSON.stringify({
+          sessionId: eventSessionID,
+          replyLength: prose.length,
+          archiveCount: archivePaths.length,
+        }),
+      })
+    }
+  }
+
   /** html 产物自动落盘后回调（insight-turn onHtmlArtifactSaved）：
    *  开关开启 + 非 legacy subtype 时打包 index.html ZIP → uploadZipPackage 归档上传，
    *  toast 反馈成败；非登录态提示后跳过（不记去重，登录后新生成的产物可正常归档）。 */
   function handleHtmlArtifactSaved(card: OutputCard, filePath: string, sessionID: string) {
     if (!settings.general.cloudSyncPush()) return
+    if (readAssistantPhase() !== "ACTIVE") return
     if (getSubtypeConfig(card.subtype).features.downloadUI === "legacy") return
     if (!isAssetLibraryLoggedIn()) {
       reportAutoArchiveResult({ title: card.title, subtype: card.subtype, mode: "normal" }, { success: false, message: "未登录" })
@@ -2759,6 +3030,8 @@ const sessionMessagesLoaded = createMemo(() => {
     autoArchiveReported.add(card.id)
     const title = card.title.replace(/\.html?$/i, "")
     const pageName = filePath.split(/[/\\]/).pop() ?? filePath
+    // 登记本轮归档流程（供回复推送等待 path；失败/跳过路径也需收尾）
+    const tracked = trackTurnArchive(archiveRootSid(sessionID))
     void (async () => {
       tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "normal" }) })
       let uploaded: AutoArchiveResult
@@ -2772,18 +3045,23 @@ const sessionMessagesLoaded = createMemo(() => {
       if (!uploaded.success) {
         reportAutoArchiveResult({ title: card.title, subtype: card.subtype, mode: "normal" }, uploaded)
         showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
+        tracked.done(uploaded)
         return
       }
-      startArchivePoll({ id: uploaded.id!, name: title, mode: "normal", startedAt: Date.now() }, handleArchiveTerminal)
+      const poll = startArchivePoll({ id: uploaded.id!, name: title, mode: "normal", startedAt: Date.now() }, handleArchiveTerminal)
+      tracked.done(poll ? await poll : uploaded)
     })()
   }
 
   /** code 工作区 html 产物自动归档（全局 SSE 监听器 session.idle */
   const CODE_ARCHIVE_DEBOUNCE_MS = 10_000
-  const codeArchiveDebounce = new Map<string, ReturnType<typeof setTimeout>>()
+  /** 防抖条目：timer + abandon——重触发（重置计时）与卸载清空时把旧追踪流程按 abandoned
+   *  收尾，否则被清的计时器永不触发、回复推送的 allSettled 悬挂。 */
+  const codeArchiveDebounce = new Map<string, { timer: ReturnType<typeof setTimeout>; abandon: () => void }>()
 
   function handleCodeHtmlArtifactArchive(filePath: string, sessionID: string, opts?: { skipSubtypeGate?: boolean }) {
     if (!settings.general.cloudSyncPush()) return
+    if (readAssistantPhase() !== "ACTIVE") return
     if (!isAssetLibraryLoggedIn()) {
       reportAutoArchiveResult({ title: filePath.split(/[/\\]/).pop() ?? filePath, mode: "code" }, { success: false, message: "未登录" })
       showOctoToast({ title: "自动同步云端失败", description: "未登录" })
@@ -2797,44 +3075,53 @@ const sessionMessagesLoaded = createMemo(() => {
       console.log("[AutoArchive] code mode skipped: no desktop readFileBuffer", filePath)
       return
     }
-   
+
+    // 登记本轮归档流程（防抖 + 读盘 + 上传 + 轮询整体）；同路径重触发时旧条目先收尾
     const existing = codeArchiveDebounce.get(filePath)
-    if (existing) clearTimeout(existing)
-    codeArchiveDebounce.set(
-      filePath,
-      setTimeout(() => {
-        codeArchiveDebounce.delete(filePath)
-        void (async () => {
-          const info = { title: fileName.replace(/\.html?$/i, ""), subtype, mode: "code" as const }
-          let uploaded: AutoArchiveResult
-          try {
-            // code 模式磁盘权威：write 工具刚落盘的最终态；读盘失败即本轮产物未就绪，跳过
-            const buf = await readFileBuffer(filePath)
-            if (!buf) {
-              console.log("[AutoArchive] code mode skipped: file not readable", filePath)
-              return
-            }
-            const htmlContent = new TextDecoder().decode(buf)
-            const dedupKey = codeArchiveDedupKey(filePath, htmlContent)
-            if (autoArchiveReported.has(dedupKey)) return
-            autoArchiveReported.add(dedupKey)
-            // 漏斗尝试打点：去重登记后、构建 ZIP 前（文件不可读/去重命中的静默跳过不计尝试）
-            tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "code" }) })
-            const zipBlob = await createIndexHtmlZip({ htmlContent, htmlFilePath: filePath })
-            uploaded = await uploadZipPackage({ name: `${info.title}.zip`, zipBlob, sessionTitle: sessionDisplayTitle(archiveRootSid(sessionID)), pageName: fileName })
-          } catch (err) {
-            uploaded = { success: false, message: err instanceof Error ? err.message : String(err) }
-          }
-          // 构建失败/上传失败即时提示（执行时必在 Make 页）；上传成功 → 轮询终态才 toast
-          if (!uploaded.success) {
-            reportAutoArchiveResult(info, uploaded)
-            showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
+    if (existing) {
+      clearTimeout(existing.timer)
+      existing.abandon()
+    }
+    const tracked = trackTurnArchive(archiveRootSid(sessionID))
+    const timer = setTimeout(() => {
+      codeArchiveDebounce.delete(filePath)
+      void (async () => {
+        const info = { title: fileName.replace(/\.html?$/i, ""), subtype, mode: "code" as const }
+        let uploaded: AutoArchiveResult
+        try {
+          // code 模式磁盘权威：write 工具刚落盘的最终态；读盘失败即本轮产物未就绪，跳过
+          const buf = await readFileBuffer(filePath)
+          if (!buf) {
+            console.log("[AutoArchive] code mode skipped: file not readable", filePath)
+            tracked.done({ success: false, message: "unreadable" })
             return
           }
-          startArchivePoll({ id: uploaded.id!, name: info.title, mode: "code", startedAt: Date.now() }, handleArchiveTerminal)
-        })()
-      }, CODE_ARCHIVE_DEBOUNCE_MS),
-    )
+          const htmlContent = new TextDecoder().decode(buf)
+          const dedupKey = codeArchiveDedupKey(filePath, htmlContent)
+          if (autoArchiveReported.has(dedupKey)) {
+            tracked.done({ success: false, message: "dedup" })
+            return
+          }
+          autoArchiveReported.add(dedupKey)
+          // 漏斗尝试打点：去重登记后、构建 ZIP 前（文件不可读/去重命中的静默跳过不计尝试）
+          tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "code" }) })
+          const zipBlob = await createIndexHtmlZip({ htmlContent, htmlFilePath: filePath })
+          uploaded = await uploadZipPackage({ name: `${info.title}.zip`, zipBlob, sessionTitle: sessionDisplayTitle(archiveRootSid(sessionID)), pageName: fileName })
+        } catch (err) {
+          uploaded = { success: false, message: err instanceof Error ? err.message : String(err) }
+        }
+        // 构建失败/上传失败即时提示（执行时必在 Make 页）；上传成功 → 轮询终态才 toast
+        if (!uploaded.success) {
+          reportAutoArchiveResult(info, uploaded)
+          showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
+          tracked.done(uploaded)
+          return
+        }
+        const poll = startArchivePoll({ id: uploaded.id!, name: info.title, mode: "code", startedAt: Date.now() }, handleArchiveTerminal)
+        tracked.done(poll ? await poll : uploaded)
+      })()
+    }, CODE_ARCHIVE_DEBOUNCE_MS)
+    codeArchiveDebounce.set(filePath, { timer, abandon: () => tracked.done({ success: false, message: "debounce reset" }) })
   }
 
   /** link 卡片 gts/gts-ep 归档 */
@@ -2851,6 +3138,7 @@ const sessionMessagesLoaded = createMemo(() => {
    *  resolve，无超时需求。去重在拿到 ZIP 之后登记（无产物/失败不烧 key，下轮/登录后可重试）。 */
   function handlePageLinkArtifact(link: string, sessionID: string) {
     if (!settings.general.cloudSyncPush()) return
+    if (readAssistantPhase() !== "ACTIVE") return
     const fileName = link.split(/[/\\]/).pop() ?? link
     const title = fileName.replace(/\.html?$/i, "")
     if (!isAssetLibraryLoggedIn()) {
@@ -2858,6 +3146,8 @@ const sessionMessagesLoaded = createMemo(() => {
       showOctoToast({ title: "自动同步云端失败", description: "未登录" })
       return
     }
+    // 登记本轮归档流程（取 ZIP + 上传 + 轮询整体，E 链 ZIP 生成十几秒量级由等待覆盖）
+    const tracked = trackTurnArchive(archiveRootSid(sessionID))
     void (async () => {
       // 取 ZIP（pending-aware，三探测一注册同一同步块，无 TOCTOU）：
       // 缓存命中 → take-once 直接取走；有 in-flight 生成 → 挂 waiter 等它完成；
@@ -2871,10 +3161,14 @@ const sessionMessagesLoaded = createMemo(() => {
       // null → 生成失败或该 session 确无 page 产物（无 page tab 且 outputs 无 index.page.html），静默跳过
       if (!zipBlob) {
         console.warn("[AutoArchive] page mode skipped: no page artifact zip", sessionID)
+        tracked.done({ success: false, message: "no page zip" })
         return
       }
       const dedupKey = pageArchiveDedupKey(sessionID, await zipBlob.text())
-      if (autoArchiveReported.has(dedupKey)) return
+      if (autoArchiveReported.has(dedupKey)) {
+        tracked.done({ success: false, message: "dedup" })
+        return
+      }
       autoArchiveReported.add(dedupKey)
       // 漏斗尝试打点
       tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "page" }) })
@@ -2893,9 +3187,11 @@ const sessionMessagesLoaded = createMemo(() => {
       if (!uploaded.success) {
         reportAutoArchiveResult({ title, mode: "page" }, uploaded)
         showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
+        tracked.done(uploaded)
         return
       }
-      startArchivePoll({ id: uploaded.id!, name: title, mode: "page", startedAt: Date.now() }, handleArchiveTerminal)
+      const poll = startArchivePoll({ id: uploaded.id!, name: title, mode: "page", startedAt: Date.now() }, handleArchiveTerminal)
+      tracked.done(poll ? await poll : uploaded)
     })()
   }
 
@@ -2952,10 +3248,21 @@ const sessionMessagesLoaded = createMemo(() => {
   onMount(() => resumeArchivePolls(handleArchiveTerminal))
   onCleanup(pauseArchivePolls)
 
-  // code 模式归档防抖计时器随卸载清空。
+  // code 模式归档防抖计时器随卸载清空（条目结构变化：timer + abandon 收尾旧追踪）。
   onCleanup(() => {
-    for (const timer of codeArchiveDebounce.values()) clearTimeout(timer)
+    for (const entry of codeArchiveDebounce.values()) {
+      clearTimeout(entry.timer)
+      entry.abandon()
+    }
     codeArchiveDebounce.clear()
+  })
+
+  // 回复推送追踪集：卸载时未终态归档流程按 abandoned 收尾——推送等待中的
+  // Promise.allSettled 不悬挂（防抖已清/流程永不到达的场景）。
+  onCleanup(() => {
+    for (const settle of turnArchiveSettlers) settle({ success: false, message: "abandoned" })
+    turnArchiveSettlers.length = 0
+    turnArchivePromises.clear()
   })
 
   /** 刷新版本快照列表 */
@@ -3631,6 +3938,58 @@ const sessionMessagesLoaded = createMemo(() => {
   // 对话区视口/内容元素（供 TurnAnchorNav 响应式读取；autoScroll.scrollRef 本身是 ref setter）
   const [chatViewportEl, setChatViewportEl] = createSignal<HTMLElement | undefined>(undefined)
   const [chatContentEl, setChatContentEl] = createSignal<HTMLElement | undefined>(undefined)
+
+  // 真分页:滚动接近顶部时增量拉取更早的历史。prepend 在视口上方增长——浏览器保持绝对
+  // scrollTop 会让正在看的内容被顶走,须按高度差补偿(loadMessages 的 Solid batch 同步
+  // flush,await 返回时 DOM 已更新,立即补偿即可)。
+  const [historyLoading, setHistoryLoading] = createSignal(false)
+  const maybeLoadHistory = () => {
+    const sid = params.id
+    const vp = chatViewportEl()
+    if (!sid || !vp || vp.scrollTop > 400) return
+    if (!sync.session.history.more(sid)) return
+    const prevHeight = vp.scrollHeight
+    const prevTop = vp.scrollTop
+    setHistoryLoading(true)
+    void sync.session.history
+      .loadMore(sid, MAKE_INITIAL_MESSAGE_PAGE)
+      .then(() => {
+        const el = chatViewportEl()
+        if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
+      })
+      .catch(() => {})
+      .finally(() => setHistoryLoading(false))
+  }
+
+  // 回顶部(锚点轨道 ⤒):循环拉完全部剩余历史再跳顶。数据拉取是纯 IO(渲染由渐进挂载
+  // + content-visibility + Markdown 可见才解析兜底),拉完一次性挂载全部轮次后平滑滚顶。
+  // 视口锚定同 maybeLoadHistory(每批 prepend 后保持视觉位置,避免加载期间内容跳动)。
+  const [jumpToTopLoading, setJumpToTopLoading] = createSignal(false)
+  const hasMoreHistory = createMemo(() => !!params.id && sync.session.history.more(params.id))
+  const jumpToTop = async () => {
+    const sid = params.id
+    if (!sid || jumpToTopLoading()) return
+    setJumpToTopLoading(true)
+    setHistoryLoading(true)
+    try {
+      let guard = 0
+      while (sync.session.history.more(sid) && guard++ < 100) {
+        const prevHeight = chatViewportEl()?.scrollHeight ?? 0
+        const prevTop = chatViewportEl()?.scrollTop ?? 0
+        await sync.session.history.loadMore(sid, 200)
+        const el = chatViewportEl()
+        if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
+      }
+      setMountedFrom(0)
+      requestAnimationFrame(() => {
+        const el = chatViewportEl()
+        if (el) el.scrollTo({ top: 0, behavior: "smooth" })
+      })
+    } finally {
+      setHistoryLoading(false)
+      setJumpToTopLoading(false)
+    }
+  }
 
   // Bug 修复 B：切换 session 时重置 ResultViewer 的 Tabs 和关闭 popover
   // 同时尝试恢复当前主 session 的设计规划子 session（包括初次渲染和切换时）
@@ -5321,6 +5680,19 @@ const sessionMessagesLoaded = createMemo(() => {
     showOctoToast({ title: "已添加附件", description: file.name })
   }
 
+  /** 「添加至新会话区」:把文件管理中的文件作为附件带去新建对话界面。
+   *  文件管理仅在会话视图可见,正常路径是暂存文件并 navigate("/make"),
+   *  params.id 变化后由其上方的暂存 effect 在清空附件后补挂(见 823 行注释);
+   *  已在新建对话界面(防御分支)则等同「添加至会话区」直接添加。 */
+  function addArtifactToNewSession(file: ArtifactFile) {
+    if (!hasSessionView()) {
+      void addArtifactToSession(file)
+      return
+    }
+    pendingNewSessionFile = file
+    navigate("/make")
+  }
+
   /** 超限产物图压缩前的读字节成 File:优先桌面 readFileBuffer IPC,无 IPC/读失败降级 HTTP artifact/content(base64)。 */
   async function readArtifactImageFile(file: { name: string; path: string; mime?: string }): Promise<File | null> {
     const mime = file.mime || imageMimeFor(file.name)
@@ -6585,6 +6957,41 @@ const sessionMessagesLoaded = createMemo(() => {
     return sessionQuestionRequest(sync.data.session, sync.data.question, params.id)
   })
 
+  const questionPushReported = new Set<string>()
+
+  /** 问题请求 → 格式化文本经 assistantSend 推送;ctx 带 questionId 自定义字段,
+   *  WeLink 回复的 message 帧回声经 Runner 路由到 question.reply。 */
+  function handleQuestionAsked(request: QuestionRequest) {
+    if (!isAssistantServiceRunning()) return
+    if (questionPushReported.has(request.id)) return
+    questionPushReported.add(request.id)
+    const rootSid = archiveRootSid(request.sessionID)
+    const sent = assistantSend(
+      {
+        sessionId: rootSid,
+        sessionTitle: sessionDisplayTitle(rootSid),
+        agent: "octo_make",
+        questionId: request.id,
+      },
+      formatQuestionRequest(request),
+    )
+    if (sent.accepted) {
+      tracker.interaction({
+        module: "design",
+        name: "assistant-question-push",
+        extend: JSON.stringify({
+          questionId: request.id,
+          questionCount: request.questions.length,
+          sessionID: rootSid,
+        }),
+      })
+    }
+  }
+
+  createEffect(on(questionRequest, (request) => {
+    if (request) handleQuestionAsked(request)
+  }))
+
   const permissionRequest = createMemo<PermissionRequest | undefined>(() => {
     return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
       return !permission.autoResponds(item, sdk.directory)
@@ -6593,6 +7000,19 @@ const sessionMessagesLoaded = createMemo(() => {
 
   const [permissionResponding, setPermissionResponding] = createSignal(false)
 
+  // 404 = 该 ask 在服务端已不存在(被中断清理/已应答):本地撤掉弹框,
+  // 不再留"点击无效"的幽灵;其他错误不撤,保留重试
+  const dismissStalePermission = (perm: PermissionRequest) =>
+    sync.set(
+      "permission",
+      perm.sessionID,
+      (sync.data.permission[perm.sessionID] ?? []).filter((item) => item.id !== perm.id),
+    )
+  const isPermissionNotFound = (value: unknown) => {
+    const error = value as { response?: { status?: number }; status?: number; name?: string } | undefined
+    return error?.response?.status === 404 || error?.status === 404 || error?.name === "NotFoundError"
+  }
+
   const decidePermission = (response: "once" | "always" | "reject") => {
     const perm = permissionRequest()
     if (!perm || permissionResponding()) return
@@ -6600,6 +7020,7 @@ const sessionMessagesLoaded = createMemo(() => {
     sdk.client.permission
       .respond({ sessionID: perm.sessionID, permissionID: perm.id, response })
       .catch((err: unknown) => {
+        if (isPermissionNotFound(err)) return dismissStalePermission(perm)
         const description = err instanceof Error ? err.message : String(err)
         console.error("[MakePage] permission respond failed:", description)
       })
@@ -7069,7 +7490,10 @@ onPreview={(url) => {
                   setChatViewportEl(el)
                   autoScroll.scrollRef(el)
                 }}
-                onScroll={autoScroll.handleScroll}
+                onScroll={() => {
+                  autoScroll.handleScroll()
+                  maybeLoadHistory()
+                }}
                 onMouseUp={autoScroll.handleInteraction}
               >
                 <div
@@ -7079,6 +7503,12 @@ onPreview={(url) => {
                   }}
                   class="make-chat-content pt-4 flex flex-col gap-4"
                 >
+                    {/* 真分页:向上加载历史时的顶部指示(loadMore 进行中且消息已加载) */}
+                    <Show when={historyLoading()}>
+                      <div class="flex items-center justify-center" style={{ padding: "4px 0", "font-size": "12px", "line-height": "18px", color: "rgba(0,0,0,0.45)" }}>
+                        加载历史消息…
+                      </div>
+                    </Show>
                     <Show when={resultViewMode() === "plan" && activePlanSessionId()}>
                       <div
                         class="flex items-center justify-between mx-3"
@@ -7129,15 +7559,15 @@ onPreview={(url) => {
                       </div>
                     </Show>
 
-                    <Show when={userMessages().length > 0}>
+                    <Show when={mountedTurns().length > 0}>
                       <InsightTurn
-                        sessionID={userMessages()[0].sessionID || params.id!}
-                        messageID={userMessages()[0].id}
-                        status={sync.data.session_status[userMessages()[0].sessionID] ?? sessionStatus()}
-                        active={sessionActive(sync.data.session_status[userMessages()[0].sessionID ?? params.id!])}
+                        sessionID={mountedTurns()[0].sessionID || params.id!}
+                        messageID={mountedTurns()[0].id}
+                        status={sync.data.session_status[mountedTurns()[0].sessionID] ?? sessionStatus()}
+                        active={sessionActive(sync.data.session_status[mountedTurns()[0].sessionID ?? params.id!])}
                         mainSessionID={params.id}
                         childSessionIDs={[...childSessionIDs()]}
-                        hideUserBubble={isHiddenTaskPromptMessage(userMessages()[0], params.id)}
+                        hideUserBubble={isHiddenTaskPromptMessage(mountedTurns()[0], params.id)}
                         elapsedText={elapsedText()}
                         blockTime={blockTime()}
                         onAbort={halt}
@@ -7145,12 +7575,13 @@ onPreview={(url) => {
                         onOpenLocalFile={handleOpenLocalFile}
                         onOpenAttachment={handleOpenAttachment}
                         projectDir={projectDir()}
+                        onBranchMessage={(mountedTurns()[0].sessionID ?? params.id) === params.id ? () => handleBranchToMessage(mountedTurns()[0]) : undefined}
                         onContinue={handleContinue}
                         onChildSession={ensureChildSession}
                         deltaLog={deltaLog()}
                         onFormSubmit={(text) => setPrompt(text)}
                         compactDisabled={contextCompactionDisabled()}
-                        onCompact={() => confirmCompactContext(userMessages()[0].sessionID || params.id!)}
+                        onCompact={() => confirmCompactContext(mountedTurns()[0].sessionID || params.id!)}
                         hasQuestionRequest={!!questionRequest()}
                         hasRunningTool={hasRunningTool() && !toolStale()}
                         onFilesRefresh={() => {
@@ -7159,39 +7590,44 @@ onPreview={(url) => {
                         }}
                         skillToolCalls={skillToolCalls()}
                         skillConfig={skillConfig()}
-                        canRevert={!effectiveBusy() && (userMessages()[0].sessionID ?? params.id) === params.id}
-                        showRevert={userMessages()[0].id === lastMainMessageID()}
-                        showRegenerate={userMessages()[0].id === lastMainMessageID()}
-                        revertPanelOpen={revertPanelID() === userMessages()[0].id}
-                        onRevertPanelOpenChange={(open) => setRevertPanelID(open ? userMessages()[0].id : (revertPanelID() === userMessages()[0].id ? null : revertPanelID()))}
-                        onRevertToMessage={() => handleRevertToMessage(userMessages()[0])}
-                        onRegenerateMessage={() => handleRegenerateMessage(userMessages()[0])}
+                        canRevert={!effectiveBusy() && (mountedTurns()[0].sessionID ?? params.id) === params.id}
+                        showRevert={mountedTurns()[0].id === lastMainMessageID()}
+                        showRegenerate={mountedTurns()[0].id === lastMainMessageID()}
+                        revertPanelOpen={revertPanelID() === mountedTurns()[0].id}
+                        onRevertPanelOpenChange={(open) => setRevertPanelID(open ? mountedTurns()[0].id : (revertPanelID() === mountedTurns()[0].id ? null : revertPanelID()))}
+                        onRevertToMessage={() => handleRevertToMessage(mountedTurns()[0])}
+                        onRegenerateMessage={() => handleRegenerateMessage(mountedTurns()[0])}
                         onArtifactSaved={recordArtifactInit}
                         onHtmlArtifactSaved={handleHtmlArtifactSaved}
                         fastuiNotification={fastuiNotification}
                         onGtsLinkArtifact={handleGtsLinkArtifact}
                         onPageLinkArtifact={handlePageLinkArtifact}
                       />
+                      <Show when={forkedFromMarker()?.afterIndex === mountedOffset()}>
+                        <ForkedFromMarker />
+                      </Show>
                     </Show>
-                    <For each={userMessages().slice(1)}>
-                      {(msg) => {
+                    <For each={mountedTurns().slice(1)}>
+                      {(msg, i) => {
                         const messageSessionID = msg.sessionID || params.id!
                         return (
-                          <InsightTurn
-                            sessionID={messageSessionID}
-                            messageID={msg.id}
-                            status={sync.data.session_status[messageSessionID] ?? sessionStatus()}
-                            active={sessionActive(sync.data.session_status[messageSessionID])}
-                            mainSessionID={params.id}
-                            childSessionIDs={[...childSessionIDs()]}
-                            hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
-                            elapsedText={elapsedText()}
-                            blockTime={blockTime()}
-                            onAbort={halt}
-                            onOpenResult={handleConversationCardOpen}
-                            onOpenLocalFile={handleOpenLocalFile}
-                            onOpenAttachment={handleOpenAttachment}
-                            projectDir={projectDir()}
+                          <>
+                            <InsightTurn
+                              sessionID={messageSessionID}
+                              messageID={msg.id}
+                              status={sync.data.session_status[messageSessionID] ?? sessionStatus()}
+                              active={sessionActive(sync.data.session_status[messageSessionID])}
+                              mainSessionID={params.id}
+                              childSessionIDs={[...childSessionIDs()]}
+                              hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
+                              elapsedText={elapsedText()}
+                              blockTime={blockTime()}
+                              onAbort={halt}
+                              onOpenResult={handleConversationCardOpen}
+                              onOpenLocalFile={handleOpenLocalFile}
+                              onOpenAttachment={handleOpenAttachment}
+                              projectDir={projectDir()}
+                              onBranchMessage={(msg.sessionID ?? params.id) === params.id ? () => handleBranchToMessage(msg) : undefined}
                             onContinue={handleContinue}
                             onChildSession={ensureChildSession}
                             deltaLog={deltaLog()}
@@ -7219,6 +7655,10 @@ onPreview={(url) => {
                             onGtsLinkArtifact={handleGtsLinkArtifact}
                             onPageLinkArtifact={handlePageLinkArtifact}
                           />
+                          <Show when={forkedFromMarker()?.afterIndex === mountedOffset() + i() + 1}>
+                            <ForkedFromMarker />
+                          </Show>
+                          </>
                         )
                       }}
                     </For>
@@ -7236,6 +7676,9 @@ onPreview={(url) => {
                 sessionID={params.id}
                 viewport={chatViewportEl}
                 content={chatContentEl}
+                hasMore={hasMoreHistory()}
+                jumpLoading={jumpToTopLoading()}
+                onJumpToTop={() => void jumpToTop()}
               />
               </div>
 
@@ -7598,6 +8041,7 @@ onPreview={(url) => {
                 fileDropDivider={showDivider() ? fileDropDivider() : undefined}
                 onViewModeChange={setResultViewMode}
                 onAddArtifactToSession={addArtifactToSession}
+                onAddArtifactToNewSession={addArtifactToNewSession}
                 onRemoveAttachmentsByPath={removeAttachmentsByPath}
                 onRenameTabByPath={tabStore.renameTabByPath}
                 onRenameAttachmentPath={renameAttachmentPath}

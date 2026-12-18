@@ -1,0 +1,179 @@
+import { ModelStatusReason, type ReasonCode } from "./reason"
+
+export interface ErrorInput {
+  statusCode?: number
+  message?: string
+  responseBody?: string
+  responseHeaders?: Record<string, string>
+  /** Node/undici style error code, e.g. ECONNREFUSED. */
+  code?: string
+  name?: string
+  aborted?: boolean
+}
+
+export type Classification =
+  | { kind: "ignore" }
+  | { kind: "network"; reasonCode: "NETWORK_ERROR" }
+  | { kind: "timeout"; reasonCode: "REQUEST_TIMEOUT" }
+  | {
+      kind: "definitive"
+      reasonCode: ModelStatusReason.DefinitiveAccountReason | ModelStatusReason.DefinitiveModelReason
+      scope: "account" | "model"
+    }
+  | { kind: "rate_limited"; reasonCode: "PROVIDER_RATE_LIMITED"; retryAfterMs?: number }
+  | { kind: "busy"; reasonCode: "PROVIDER_BUSY" }
+  | { kind: "transient"; reasonCode: "PROVIDER_ERROR_TRANSIENT" }
+  | { kind: "unknown"; reasonCode: "STATUS_UNKNOWN" }
+
+const NETWORK_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EPIPE",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+])
+
+const TIMEOUT_CODES = new Set(["ETIMEDOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"])
+
+const NETWORK_MESSAGE =
+  /fetch failed|failed to fetch|network[-_\s]?error|getaddrinfo|econnrefused|econnreset|enotfound|eai_again|socket hang up|connection (?:refused|reset|lost)|offline|proxy/i
+
+const TIMEOUT_MESSAGE = /timeout|timed out|time out/i
+
+const QUOTA_MESSAGE = /insufficient[_\s-]?quota|quota (?:exceeded|exhausted)|billing|credit balance|usage limit|freeusagelimit|account_rate_limit/i
+
+const BUSY_MESSAGE = /overloaded|at capacity|server is busy|too many concurrent/i
+
+/**
+ * 403 / 404 only prove "this model is gone / not allowed" when the provider
+ * says so. A WAF block, a region block or a wrong baseURL returns the same
+ * status for every model, so without evidence we must not pin a sticky red.
+ */
+const MODEL_MISSING_MESSAGE =
+  /model[\s\S]{0,60}?(?:not found|does not exist|doesn't exist|no such|unknown model|invalid model|not exist)|no such model/i
+
+/** 403 只有在服务商明确说是凭据问题时才是账号级鉴权失败（裸 "Unauthorized" 太常见，不算证据）。 */
+const AUTH_MESSAGE =
+  /invalid[_\s-]?(?:api[_\s-]?)?key|invalid token|expired (?:api )?key|incorrect api key|api key (?:is )?(?:invalid|not valid|missing|revoked)|authentication failed|invalid authentication/i
+
+const MODEL_ACCESS_MESSAGE =
+  /(?:no|not) (?:access|permission|permitted|allowed)[\s\S]{0,60}?model|model[\s\S]{0,60}?(?:access denied|not permitted|not allowed|permission denied|forbidden)/i
+
+const ABORT_NAMES = new Set(["AbortError", "MessageAbortedError"])
+
+function header(headers: Record<string, string> | undefined, name: string): string | undefined {
+  if (!headers) return undefined
+  const entry = Object.entries(headers).find(([key]) => key.toLowerCase() === name)
+  return entry?.[1]
+}
+
+/** Parse `Retry-After` (delta seconds or HTTP date) into milliseconds. */
+export function retryAfterMs(headers: Record<string, string> | undefined, now = Date.now()): number | undefined {
+  const ms = header(headers, "retry-after-ms")
+  if (ms) {
+    const parsed = Number.parseFloat(ms)
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed
+  }
+  const value = header(headers, "retry-after")
+  if (!value) return undefined
+  const seconds = Number.parseFloat(value)
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000
+  const date = Date.parse(value)
+  if (Number.isFinite(date)) return Math.max(0, date - now)
+  return undefined
+}
+
+/**
+ * Normalize an arbitrary thrown value into the fields the classifier needs.
+ * Handles AI SDK `APICallError`, the internal `MessageV2` named errors
+ * (`{ name, data }`), plain `Error`s and fetch/undici failures.
+ */
+export function extract(error: unknown): ErrorInput {
+  if (!error || typeof error !== "object") return { message: String(error) }
+  const value = error as Record<string, any>
+  const data = (value.data && typeof value.data === "object" ? value.data : undefined) as Record<string, any> | undefined
+  const cause = (value.cause && typeof value.cause === "object" ? value.cause : undefined) as
+    | Record<string, any>
+    | undefined
+  const aborted =
+    value.name === "AbortError" ||
+    (typeof DOMException !== "undefined" && value instanceof DOMException && value.name === "AbortError")
+  return {
+    name: typeof value.name === "string" ? value.name : undefined,
+    message: typeof value.message === "string" ? value.message : typeof data?.message === "string" ? data.message : undefined,
+    statusCode: typeof value.statusCode === "number" ? value.statusCode : typeof data?.statusCode === "number" ? data.statusCode : undefined,
+    responseBody:
+      typeof value.responseBody === "string" ? value.responseBody : typeof data?.responseBody === "string" ? data.responseBody : undefined,
+    responseHeaders: (value.responseHeaders ?? data?.responseHeaders) as Record<string, string> | undefined,
+    code: typeof value.code === "string" ? value.code : typeof cause?.code === "string" ? cause.code : undefined,
+    aborted: aborted || ABORT_NAMES.has(String(value.name)),
+  }
+}
+
+/**
+ * Classify a failure. The classification drives both the health dimension
+ * (does it count towards consecutive failures, is it definitive) and the
+ * reason shown to the user.
+ */
+export function classify(input: ErrorInput, now = Date.now()): Classification {
+  if (input.aborted || (input.name !== undefined && ABORT_NAMES.has(input.name))) return { kind: "ignore" }
+
+  const message = `${input.message ?? ""} ${input.responseBody ?? ""}`
+
+  if (input.code && NETWORK_CODES.has(input.code)) return { kind: "network", reasonCode: "NETWORK_ERROR" }
+  if (input.code && TIMEOUT_CODES.has(input.code)) return { kind: "timeout", reasonCode: "REQUEST_TIMEOUT" }
+
+  switch (input.statusCode) {
+    case 401:
+      return { kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" }
+    case 403:
+      // 明确凭据问题 → 账号级鉴权失败；明确模型权限问题 → 模型级确定性错误。
+      if (AUTH_MESSAGE.test(message)) return { kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" }
+      if (MODEL_ACCESS_MESSAGE.test(message)) {
+        return { kind: "definitive", reasonCode: "MODEL_ACCESS_DENIED", scope: "model" }
+      }
+      return { kind: "transient", reasonCode: "PROVIDER_ERROR_TRANSIENT" }
+    case 404:
+      if (MODEL_MISSING_MESSAGE.test(message)) {
+        return { kind: "definitive", reasonCode: "MODEL_NOT_FOUND", scope: "model" }
+      }
+      return { kind: "transient", reasonCode: "PROVIDER_ERROR_TRANSIENT" }
+    case 402:
+      return { kind: "definitive", reasonCode: "QUOTA_EXHAUSTED", scope: "account" }
+    case 408:
+    case 504:
+      return { kind: "timeout", reasonCode: "REQUEST_TIMEOUT" }
+    case 429:
+      if (QUOTA_MESSAGE.test(message)) return { kind: "definitive", reasonCode: "QUOTA_EXHAUSTED", scope: "account" }
+      return {
+        kind: "rate_limited",
+        reasonCode: "PROVIDER_RATE_LIMITED",
+        retryAfterMs: retryAfterMs(input.responseHeaders, now),
+      }
+  }
+
+  if (input.statusCode !== undefined && input.statusCode >= 500) {
+    if (BUSY_MESSAGE.test(message)) return { kind: "busy", reasonCode: "PROVIDER_BUSY" }
+    return { kind: "transient", reasonCode: "PROVIDER_ERROR_TRANSIENT" }
+  }
+
+  if (QUOTA_MESSAGE.test(message)) return { kind: "definitive", reasonCode: "QUOTA_EXHAUSTED", scope: "account" }
+  if (BUSY_MESSAGE.test(message)) return { kind: "busy", reasonCode: "PROVIDER_BUSY" }
+  if (TIMEOUT_MESSAGE.test(message)) return { kind: "timeout", reasonCode: "REQUEST_TIMEOUT" }
+  if (NETWORK_MESSAGE.test(message)) return { kind: "network", reasonCode: "NETWORK_ERROR" }
+
+  return { kind: "unknown", reasonCode: "STATUS_UNKNOWN" }
+}
+
+/** Reason codes that must never be treated as a provider failure. */
+export function isLocalFailure(classification: Classification): boolean {
+  return classification.kind === "network" || classification.kind === "ignore"
+}
+
+export type { ReasonCode }
+
+export * as ModelStatusClassify from "./classify"

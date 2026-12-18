@@ -79,6 +79,7 @@ const api: ElectronAPI = {
     return () => ipcRenderer.removeListener("asr-result", handler)
   },
   openPath: (path, app) => ipcRenderer.invoke("open-path", path, app),
+  getMacAddress: () => ipcRenderer.invoke("get-mac-address"),
   fastuiPreviewOpen: (target) => ipcRenderer.invoke("fastui-preview-open", target),
   fastuiPreviewRestart: (target) => ipcRenderer.invoke("fastui-preview-restart", target),
   fastuiPreviewPrepare: (target) => ipcRenderer.invoke("fastui-preview-prepare", target),

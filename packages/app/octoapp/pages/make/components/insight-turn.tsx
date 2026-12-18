@@ -5,9 +5,10 @@ import { Markdown } from "@opencode-ai/ui/markdown"
 import { MessageDivider, unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { Button } from "@opencode-ai/ui/button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
-import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show, For, type JSX } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show, For, Index, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { IconCardTable, IconCardMindmap, IconCardJson, IconCardFile, IconCardMarkdown, IconCardHtml, IconCardDeck, IconCardSvg, IconCardReact, IconCardDiagram, IconUndo, IconTrash, IconEdit, IconWarn, IconCopy, IconCheckmark, IconRedo } from "../icons"
+import branchIcon from "../icons/branch.svg"
 import { createArtifactParser, isTruncatedHtml, repairTruncatedHtml } from "../utils/artifact-parser"
 import { splitOnQuestionForms, type FormSegment, type QuestionForm } from "../utils/question-form"
 import { collectRevertedFiles, buildRevertDraft, revertSkillsFromConfig, revertDocToClipboard, writeRichClipboard, type RevertDraftPart } from "../utils/restore-draft"
@@ -555,6 +556,8 @@ export function InsightTurn(props: {
   onRevertPanelOpenChange?: (open: boolean) => void
   onRevertToMessage?: () => Promise<void> | void
   onRegenerateMessage?: () => Promise<void> | void
+  /** 在新对话中继续(fork 分支):以本回复所属 turn 为分支点复制历史 */
+  onBranchMessage?: () => Promise<void> | void
   onArtifactSaved?: (filePath: string) => void
   /** html 类型产物自动落盘成功后回调（自动归档等后台流程的触发点； */
   onHtmlArtifactSaved?: (card: OutputCard, filePath: string, sessionID: string) => void
@@ -1327,6 +1330,19 @@ const stateStatus = state.status as string | undefined
     }
   }
 
+  // 在新对话中继续(fork 分支):任何已完成回复可用,分支点 = 本回复所属 turn
+  const branchable = createMemo(() => !showGenerating() && !!props.onBranchMessage)
+  const [branchPending, setBranchPending] = createSignal(false)
+  const handleBranch = async () => {
+    if (branchPending()) return
+    setBranchPending(true)
+    try {
+      await props.onBranchMessage?.()
+    } finally {
+      setBranchPending(false)
+    }
+  }
+
   // ── output cards (final, after generation, multiple) ──
   // 只有 <artifact> 标签才会生成卡片
   const outputCards = createMemo((): OutputCard[] => {
@@ -1622,7 +1638,15 @@ const stateStatus = state.status as string | undefined
   })
 
   return (
-    <div class="octo-make-turn flex flex-col gap-4" data-turn-id={props.messageID} style={{ "user-select": "text" }}>
+    <div
+      class="octo-make-turn flex flex-col gap-4"
+      data-turn-id={props.messageID}
+      style={{
+        "user-select": "text",
+        "content-visibility": showGenerating() ? undefined : "auto",
+        "contain-intrinsic-size": showGenerating() ? undefined : "auto 600px",
+      }}
+    >
       {/* 自动压缩回填轮:不显示用户气泡,以分割线提示续跑 */}
       <Show when={isReplayTurn()}>
         <div data-slot="session-turn-compaction">
@@ -1853,30 +1877,38 @@ const stateStatus = state.status as string | undefined
           class="px-4"
           style={{ color: "#191919", "font-size": "14px", "line-height": "22px", "user-select": "text" }}
         >
-          <For each={proseSegments()}>
+
+          <Index each={proseSegments()}>
             {(seg) => {
-              if (seg.kind === "text") {
-                if (seg.text.trim().length === 0) return null
-                return (
-                  <Markdown
-                    text={seg.text}
-                    onOpenLocalFile={props.onOpenLocalFile}
-                    projectDir={props.projectDir}
-                  />
-                )
-              }
-              if (seg.kind === "form") {
-                return (
-                  <QuickBriefFormView
-                    form={seg.form}
-                    interactive={!props.active && props.status.type !== "busy"}
-                    submitted={formSubmitted()}
-                    onSubmit={props.onFormSubmit}
-                  />
-                )
-              }
+              const text = createMemo(() => {
+                const s = seg()
+                return s.kind === "text" ? s.text : ""
+              })
+              const form = createMemo(() => {
+                const s = seg()
+                return s.kind === "form" ? s.form : undefined
+              })
+              return (
+                <>
+                  <Show when={text().trim().length > 0}>
+                    <Markdown
+                      text={text()}
+                      onOpenLocalFile={props.onOpenLocalFile}
+                      projectDir={props.projectDir}
+                    />
+                  </Show>
+                  <Show when={form()}>
+                    <QuickBriefFormView
+                      form={form()!}
+                      interactive={!props.active && props.status.type !== "busy"}
+                      submitted={formSubmitted()}
+                      onSubmit={props.onFormSubmit}
+                    />
+                  </Show>
+                </>
+              )
             }}
-          </For>
+          </Index>
         </div>
       </Show>
 
@@ -2106,7 +2138,7 @@ const stateStatus = state.status as string | undefined
 
       {/* 回复完成后常驻的复制行（左下角，与最后内容间距 = turn gap-4 16px）。
           meta 悬浮行（agent · model · 耗时 · 中断）锚定在复制行上方 = 最后内容与复制按钮之间 */}
-      <Show when={turnMeta() || replyCopyable() || regeneratable()}>
+      <Show when={turnMeta() || replyCopyable() || regeneratable() || branchable()}>
         <div class="octo-reply-copy-row">
           <Show when={turnMeta()}>
             <div class="octo-make-turn-meta-wrapper">
@@ -2135,6 +2167,19 @@ const stateStatus = state.status as string | undefined
                 onClick={() => void handleRegenerate()}
               >
                 <IconRedo size={16} />
+              </button>
+            </Tooltip>
+          </Show>
+          <Show when={branchable()}>
+            <Tooltip value="在新对话中继续" placement="bottom" gutter={4} arrow flip={false}>
+              <button
+                type="button"
+                class="octo-revert-icon-btn"
+                disabled={branchPending()}
+                aria-label="在新对话中继续"
+                onClick={() => void handleBranch()}
+              >
+                <img src={branchIcon} width={16} height={16} alt="" />
               </button>
             </Tooltip>
           </Show>

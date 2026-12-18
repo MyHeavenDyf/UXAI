@@ -130,13 +130,20 @@ export type ReplyInput = Schema.Schema.Type<typeof ReplyInput>
 
 export interface Interface {
   readonly ask: (input: AskInput) => Effect.Effect<void, Error>
-  readonly reply: (input: ReplyInput) => Effect.Effect<void>
+  /** Resolves the pending ask. Returns false when the requestID is unknown
+   *  (already replied / abandoned) so routes can answer 404 instead of a
+   *  silent 200 that leaves the client dialog stuck. */
+  readonly reply: (input: ReplyInput) => Effect.Effect<boolean>
   readonly list: () => Effect.Effect<ReadonlyArray<Request>>
 }
 
 interface PendingEntry {
   info: Request
   deferred: Deferred.Deferred<void, RejectedError | CorrectedError>
+  /** Set on the explicit reply paths so the ask's interrupt cleanup can tell
+   *  "answered normally" (reply already published its events) from
+   *  "abandoned" (interrupt/timeout/disposal — nobody will ever reply). */
+  settled: boolean
 }
 
 interface State {
@@ -205,7 +212,8 @@ export const layer = Layer.effect(
       log.info("asking", { id, permission: info.permission, patterns: info.patterns })
 
       const deferred = yield* Deferred.make<void, RejectedError | CorrectedError>()
-      pending.set(id, { info, deferred })
+      const entry: PendingEntry = { info, deferred, settled: false }
+      pending.set(id, entry)
       trackPendingAsk(id, {
         directory: yield* InstanceState.directory,
         project: (yield* InstanceState.context).project.id,
@@ -215,9 +223,20 @@ export const layer = Layer.effect(
       yield* bus.publish(Event.Asked, info)
       return yield* Effect.ensuring(
         Deferred.await(deferred),
-        Effect.sync(() => {
+        Effect.gen(function* () {
           pending.delete(id)
           untrackPendingAsk(id)
+          // 被中断(排程超时/用户停止/实例释放)而非正常应答:ask 已无人等待,
+          // 但收到过 permission.asked 的客户端弹框还挂着、点击会命中"未知
+          // requestID"的静默 200 —— 表现为"点击无效"的幽灵弹框。这里广播
+          // replied(reject) 让所有客户端立即撤掉弹框(reducer 已按 requestID
+          // 幂等删除,重复事件无副作用)。
+          if (entry.settled) return
+          yield* bus.publish(Event.Replied, {
+            sessionID: info.sessionID,
+            requestID: id,
+            reply: "reject",
+          })
         }),
       )
     })
@@ -225,8 +244,9 @@ export const layer = Layer.effect(
     const reply = Effect.fn("Permission.reply")(function* (input: ReplyInput) {
       const { approved, pending } = yield* InstanceState.get(state)
       const existing = pending.get(input.requestID)
-      if (!existing) return
+      if (!existing) return false
 
+      existing.settled = true
       pending.delete(input.requestID)
       untrackPendingAsk(input.requestID)
       yield* bus.publish(Event.Replied, {
@@ -243,6 +263,7 @@ export const layer = Layer.effect(
 
         for (const [id, item] of pending.entries()) {
           if (item.info.sessionID !== existing.info.sessionID) continue
+          item.settled = true
           pending.delete(id)
           yield* bus.publish(Event.Replied, {
             sessionID: item.info.sessionID,
@@ -251,11 +272,11 @@ export const layer = Layer.effect(
           })
           yield* Deferred.fail(item.deferred, new RejectedError())
         }
-        return
+        return true
       }
 
       yield* Deferred.succeed(existing.deferred, undefined)
-      if (input.reply === "once") return
+      if (input.reply === "once") return true
 
       for (const pattern of existing.info.always) {
         approved.push({
@@ -271,6 +292,7 @@ export const layer = Layer.effect(
           (pattern) => evaluate(item.info.permission, pattern, approved).action === "allow",
         )
         if (!ok) continue
+        item.settled = true
         pending.delete(id)
         yield* bus.publish(Event.Replied, {
           sessionID: item.info.sessionID,
@@ -279,6 +301,7 @@ export const layer = Layer.effect(
         })
         yield* Deferred.succeed(item.deferred, undefined)
       }
+      return true
     })
 
     const list = Effect.fn("Permission.list")(function* () {

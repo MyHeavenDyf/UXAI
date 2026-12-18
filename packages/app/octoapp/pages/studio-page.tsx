@@ -96,6 +96,8 @@ import type { StudioOutpaintInput } from "./studio/studio-outpaint-stage"
 import { StudioOutpaintEditor } from "./studio/studio-outpaint-editor"
 import { StudioVideoRiskDialog } from "./studio/studio-video-risk-dialog"
 import { StudioStyleTemplateDeleteDialog } from "./studio/studio-style-template-delete-dialog"
+import { StudioDoodleEditDialog } from "./studio/studio-doodle-edit-dialog"
+import { DOODLE_EDIT_STYLE_MODEL, parseDoodleEditState, resolveDoodleEditStateImages, type DoodleEditState, type DoodleLayer } from "./studio/studio-doodle-edit-model"
 import type { StudioStyleTemplateListInput, StudioStyleTemplateListItem, StudioStyleTemplateListResult } from "./studio/studio-style-template-menu"
 import {
   STUDIO_STYLE_TEMPLATE_DESCRIPTION_FIELDS,
@@ -164,7 +166,7 @@ import { createStudioSessionData, isStudioSnapshotCancelled } from "./studio/stu
 import { StudioSessionLoadState } from "./studio/studio-session-load-state"
 import { StudioEmptyWorkspace } from "./studio/studio-empty-workspace"
 import { createSessionThumbnailStore, extractStudioThumbnailMedia } from "./studio/session-thumbnail"
-import { isStudioThumbnailUrl, originalMediaSrc, resolveStudioMedia, resolveStudioMediaUrl } from "./studio/studio-media"
+import { isStudioThumbnailUrl, originalMediaSrc, persistStudioMentionImages, resolveStudioMedia, resolveStudioMediaUrl } from "./studio/studio-media"
 import { queueStudioImageThumbnail, queueStudioVideoThumbnail, stopStudioThumbnailQueue } from "./studio/studio-thumbnail-generation"
 import { IconSettings, IconSettings1 } from "@/pages/_shell/icons"
 
@@ -645,6 +647,9 @@ function StudioPageContent() {
   const canUseSeedream = () => studioPermissionState.seedream
   const canCreateStyleTemplate = () => studioPermissionState.createStyleTemplate
   const [videoRiskDialogOpen, setVideoRiskDialogOpen] = createSignal(false)
+  const [doodleEditAsset, setDoodleEditAsset] = createSignal<StudioAsset>()
+  // 点击「重新编辑」重新打开涂鸦编辑弹框时，用它恢复成发送前的状态；从其他入口打开时为空
+  const [doodleEditRestore, setDoodleEditRestore] = createSignal<DoodleEditState>()
   const [videoRiskConfirmedSessionID, setVideoRiskConfirmedSessionID] = createSignal<string>()
   onCleanup(() => reversePromptController?.abort())
   const [draftVideoRiskConfirmed, setDraftVideoRiskConfirmed] = createSignal(false)
@@ -3525,6 +3530,23 @@ function StudioPageContent() {
     showFloatingNotice("info", "已经同步参数到左侧输入区")
   }
 
+  // 点击「重新编辑」：这条记录是涂鸦编辑发送的，用保存的状态重新打开涂鸦编辑弹框。
+  // 保存状态里的原图和上传到画布上的图片可能存成了文件，先读成数据地址（弹框要在这张图上绘制并导出）
+  async function reopenDoodleEdit(result: StudioGenerationResult) {
+    const state = parseDoodleEditState(recordValue(inputExtraRecord(result), "doodleEditState"))
+    if (!state) {
+      showFloatingNotice("info", "这条记录没有保存涂鸦编辑的内容，无法重新编辑。")
+      return
+    }
+    const restored = await resolveDoodleEditStateImages(state, resolveImageUrlDataUrl).catch((error: unknown) => {
+      showFloatingNotice("error", sessionErrorMessage(error, "无法恢复涂鸦编辑的内容"))
+      return undefined
+    })
+    if (!restored) return
+    setDoodleEditRestore(restored)
+    setDoodleEditAsset({ id: crypto.randomUUID(), name: "doodle-edit", mime: restored.image.slice(5, restored.image.indexOf(";")), dataUrl: restored.image })
+  }
+
   async function studioAssetFromImageUrl(url: string, name: string): Promise<StudioAsset> {
     return {
       id: crypto.randomUUID(),
@@ -3687,6 +3709,12 @@ function StudioPageContent() {
     const canRestore = recommendationMode.capture()
     if (result.capability !== "image.generate" && result.capability !== "video.generate") return
     const draft = restoreGenerationEditDraft(result)
+    // 涂鸦编辑发送的记录：重新打开涂鸦编辑弹框，恢复成发送前的状态（不恢复到左侧输入区）
+    if (result.capability === "image.generate" && recordValue(inputExtraRecord(result), "doodleEdit") === true) {
+      if (!canEditGenerationDraft(draft) || !canRestore()) return
+      await reopenDoodleEdit(result)
+      return
+    }
     if (!canEditGenerationDraft(draft)) return
     setDraftAction("revision", (value) => value + 1)
     const canExitAndRestore = captureDraft()
@@ -3881,6 +3909,36 @@ function StudioPageContent() {
     const zh = result.result?.zh?.trim()
     if (!zh) throw new Error("提示词生成结果为空")
     return zh
+  }
+
+  // 涂鸦编辑的主体识别：让后端把图片拆成一个个主体（图层），返回各个主体和它们在图上的位置（归一化坐标 0~1000）
+  async function recognizeDoodleSubjects(input: { image: string; resolution: string }): Promise<DoodleLayer[]> {
+    const current = server.current
+    if (!current) throw new Error("No active server.")
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      ...directoryHeader(projectDir()),
+    }
+    if (current.http.password) {
+      headers.Authorization = `Basic ${authTokenFromCredentials({
+        username: current.http.username,
+        password: current.http.password,
+      })}`
+    }
+    const response = await fetch(new URL("/studio/layer-decompose", current.http.url), {
+      method: "POST",
+      headers,
+      body: JSON.stringify(input),
+    })
+    const bodyText = await response.text()
+    if (!response.ok) throw new Error(formatStudioGenerationError(response, bodyText))
+    const result = JSON.parse(bodyText) as { layers?: { image?: string; name?: string; description?: string; boundingBox?: { normalized?: number[] } }[] }
+    return (result.layers ?? []).flatMap((layer) => {
+      const normalized = layer.boundingBox?.normalized
+      // 没有图片或位置不完整的图层不能用
+      if (!layer.image || !normalized || normalized.length !== 4) return []
+      return [{ image: layer.image, name: layer.name, description: layer.description, bbox: normalized as DoodleLayer["bbox"] }]
+    })
   }
 
   async function generateStyleDescription(
@@ -4200,6 +4258,22 @@ function StudioPageContent() {
     return response.json() as Promise<{ path: string }>
   }
 
+  // 涂鸦编辑保存的状态里的图片（原图、上传到画布上的图片）存成文件，其余内容原样保留。
+  // 没有保存状态或者数据不完整时（读不出原图）不返回
+  async function persistDoodleEditState(value: unknown, persist: (value: string | undefined, role: string) => Promise<string | undefined>) {
+    const state = parseDoodleEditState(value)
+    if (!state) return
+    return {
+      ...state,
+      image: await persist(state.image, "doodle-source"),
+      elements: await Promise.all(
+        state.elements.map(async (element) =>
+          element.type === "image" ? { ...element, src: (await persist(element.src, "doodle-upload")) ?? element.src } : element,
+        ),
+      ),
+    }
+  }
+
   async function persistStudioGenerationMedia(input: {
     sessionID: string
     referenceImages: string[]
@@ -4231,6 +4305,12 @@ function StudioPageContent() {
     const compositeImage = typeof input.extra?.compositeImage === "string"
       ? await persist(input.extra.compositeImage, "inpaint-composite")
       : input.extra?.compositeImage
+    // 涂鸦编辑保存的状态：其中的原图和上传到画布上的图片也存成文件，其余内容（涂鸦、主体物的范围、输入框内容等）原样保存
+    const doodleEditState = await persistDoodleEditState(input.extra?.doodleEditState, persist)
+    // 涂鸦编辑里主体物的缩略图（extra.mentionImages，@主体N 对应的图片）：发送前存成文件，记录里只保留文件路径。
+    // 生成记录会随后续对话一并发给大模型，不能带着大段的图片数据；气泡里的标记按文件路径显示图片
+    const mentionImages =
+      input.extra?.doodleEdit === true ? await persistStudioMentionImages(stringRecordValue(input.extra.mentionImages), persist) : undefined
     return {
       referenceImages: referenceImages.filter((item): item is string => Boolean(item)),
       sourceImage: await persist(input.sourceImage, "source"),
@@ -4239,6 +4319,8 @@ function StudioPageContent() {
         ...(typeof firstFrame === "string" ? { firstFrame } : {}),
         ...(typeof lastFrame === "string" ? { lastFrame } : {}),
         ...(typeof compositeImage === "string" ? { compositeImage } : {}),
+        ...(doodleEditState ? { doodleEditState } : {}),
+        ...(mentionImages ? { mentionImages } : {}),
       },
     }
   }
@@ -5106,6 +5188,25 @@ function StudioPageContent() {
     })
   }
 
+  // 打开涂鸦编辑弹框。有两个入口，打开后的弹框和操作完全相同：会话区上传图片上的编辑角标（直接传入上传的图片），
+  // 以及图片详情里「变清晰」左侧的「涂鸦编辑」
+  function openDoodleEdit(asset: StudioAsset) {
+    setDoodleEditAsset(asset)
+  }
+
+  // 图片详情里的入口：详情里显示的是生成结果的图片地址，弹框要在这张图上绘制并导出，所以先把图片读成数据，
+  // 再按与上传图片相同的方式打开弹框
+  async function openDoodleEditFromResult() {
+    const image = selectedImage()
+    if (!image || isVideoMedia(image) || recommendationMode.taskBlocked()) return
+    const dataUrl = await resolveImageDataUrl(image).catch((error: unknown) => {
+      showFloatingNotice("error", sessionErrorMessage(error, "无法打开涂鸦编辑"))
+      return undefined
+    })
+    if (!dataUrl) return
+    openDoodleEdit({ id: image.id, name: image.id, mime: dataUrl.slice(5, dataUrl.indexOf(";")), dataUrl })
+  }
+
   function openInpaint() {
     if (!selectedImage() || isVideoMedia(selectedImage()) || isActionBusy()) return
     if (recommendationMode.taskBlocked()) return
@@ -5596,6 +5697,7 @@ function StudioPageContent() {
                   onDropFiles={handleDropFiles}
                   onDropImageUrl={handleDropImageUrl}
                   onRemoveAsset={(id) => setAssets((items) => items.filter((item) => item.id !== id))}
+                  onDoodleEdit={openDoodleEdit}
                   onRemoveVideoFrame={(slot) => setVideoFrames(slot, undefined)}
                   onSwapVideoFrames={() => replaceVideoFrames({ first: videoFrames.last, last: videoFrames.first })}
                   onReversePrompt={() => void handleReversePrompt()}
@@ -5919,6 +6021,7 @@ function StudioPageContent() {
             onDropFiles={handleDropFiles}
             onDropImageUrl={handleDropImageUrl}
             onRemoveAsset={(id) => setAssets((items) => items.filter((item) => item.id !== id))}
+            onDoodleEdit={openDoodleEdit}
             onRemoveVideoFrame={(slot) => setVideoFrames(slot, undefined)}
             onSwapVideoFrames={() => replaceVideoFrames({ first: videoFrames.last, last: videoFrames.first })}
             onToolClick={() => { if (!showStudioWorkspace()) setStudioWorkspaceOverlayOpen(true) }}
@@ -5991,6 +6094,9 @@ function StudioPageContent() {
                 })
               }}
               onCloseTab={closeCanvasTab}
+              // 「涂鸦编辑」的显示条件与上传图片上的编辑角标相同：当前模型是 Seedream 5.0 Pro
+              doodleEdit={styleModelId(styleModel()) === DOODLE_EDIT_STYLE_MODEL}
+              onDoodleEdit={() => void openDoodleEditFromResult()}
               onUpscale={openHD}
               onCutout={openCutout}
               onInpaint={openInpaint}
@@ -6190,6 +6296,55 @@ function StudioPageContent() {
             deleting={templateDeleting()}
             onCancel={cancelStyleTemplateDelete}
             onConfirm={() => void confirmStyleTemplateDelete()}
+          />
+        )}
+      </Show>
+      <Show when={doodleEditAsset()}>
+        {(asset) => (
+          <StudioDoodleEditDialog
+            image={asset()}
+            // 重新编辑时用它恢复成发送前的状态
+            restore={doodleEditRestore()}
+            onClose={() => {
+              setDoodleEditAsset(undefined)
+              setDoodleEditRestore(undefined)
+            }}
+            // 主体识别：切到矩形框选工具时，让后端把图片拆成一个个主体
+            onRecognize={recognizeDoodleSubjects}
+            onSend={(request) => {
+              // 涂鸦编辑里点击发送：关闭弹框，把编辑后的图片（带涂鸦标记）和用坐标指定主体的提示词作为一次交互编辑发送
+              setDoodleEditAsset(undefined)
+              void runGeneration({
+                capability: "image.generate",
+                // 涂鸦编辑固定使用 Seedream 5.0 Pro：记录按它保存，不随会话输入区当前选择的模型变化
+                styleModel: DOODLE_EDIT_STYLE_MODEL,
+                // 会话里显示的是用户输入的内容（其中的主体物显示为标记）；发给模型的是用坐标指定主体的提示词。
+                // 生成记录创建完成之前，气泡显示的就是这里指定的内容（不指定时会显示带坐标的提示词）
+                prompt: request.prompt,
+                displayPrompt: request.prompt,
+                effectivePrompt: request.editPrompt,
+                // 图片设置（与会话区的图片设置相同）：生成图片的数量、选择的比例；选了自定义尺寸时带上填写的宽高
+                count: request.count,
+                aspectRatio: request.aspectRatio as StudioAspectRatio,
+                ...(request.isCustom && request.width > 0 && request.height > 0 ? { width: request.width, height: request.height } : {}),
+                // 主体物的名称（主体1、主体2…）和对应的图片：生成过程中和完成后，会话里的气泡都用它显示标记
+                mentionImages: Object.fromEntries(request.regions.map((region) => [region.name, region.image]).filter(([, image]) => Boolean(image))),
+                // 交互编辑只接受一张图：主体物的位置已经写在提示词里
+                referenceImages: [request.image],
+                extra: {
+                  imageTool: "internel",
+                  // 标记这是一次涂鸦编辑的交互编辑：后端据此决定任务类型
+                  doodleEdit: true,
+                  resolution: request.resolution,
+                  // 提示词里用坐标指定主体的标记不能被改写
+                  skipPromptRefine: true,
+                  // 框选的主体物：序号和相对整张图片的位置
+                  doodleRegions: request.regions.map(({ index, x, y, width, height }) => ({ index, x, y, width, height })),
+                  // 发送前的完整状态：点击「重新编辑」时用它重新打开涂鸦编辑弹框（其中的图片在保存时存成文件）
+                  doodleEditState: request.state as unknown,
+                },
+              })
+            }}
           />
         )}
       </Show>

@@ -10,6 +10,12 @@ import { Dialog } from "@opencode-ai/ui/dialog"
 import { List } from "@opencode-ai/ui/list"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { ModelTooltip } from "./model-tooltip"
+import {
+  ModelStatusDot,
+  ModelStatusProviderHeader,
+  ModelStatusRefreshButton,
+  ModelStatusTooltipLine,
+} from "./model-status-indicator"
 import { useLanguage } from "@/context/language"
 import { StudioVideoRiskDialog } from "@/pages/studio/studio-video-risk-dialog"
 import { Portal } from "solid-js/web"
@@ -44,7 +50,7 @@ const ModelList: Component<{
   model?: ModelState
   search?: boolean
   submenu?: boolean
-  groupHeader?: (group: { category: string; items: unknown[] }) => null
+  groupHeader?: (group: { category: string; items: unknown[] }) => JSX.Element | null
 }> = (props) => {
   const model = props.model ?? useLocal().model
   const language = useLanguage()
@@ -65,17 +71,30 @@ const ModelList: Component<{
     props.onSelect()
   }
 
-  return (
+  const list = (
     <List
       class={`flex-1 min-h-0 [&_[data-slot=list-scroll]]:flex-1 [&_[data-slot=list-scroll]]:min-h-0 ${props.class ?? ""}`}
       search={
         props.search ?? {
           placeholder: language.t("dialog.model.search.placeholder"),
           autofocus: true,
-          action: props.action,
+          action: (
+            <div class="flex items-center gap-1">
+              {props.action}
+              <ModelStatusRefreshButton />
+            </div>
+          ),
         }
       }
-      groupHeader={props.groupHeader ?? modelProviderGrouping.groupHeader}
+      groupHeader={
+        props.groupHeader ??
+        ((group) => (
+          <ModelStatusProviderHeader
+            name={modelProviderGrouping.groupHeader(group as never)}
+            providerID={group.category}
+          />
+        ))
+      }
       emptyMessage={language.t("dialog.model.empty")}
       key={(x) => `${x.provider.id}:${x.id}`}
       items={models}
@@ -83,7 +102,17 @@ const ModelList: Component<{
       filterKeys={["provider.name", "name", "id"]}
       {...modelListSorting()}
       itemWrapper={(item, node) => (
-        <Tooltip class="w-full" placement="right-start" gutter={12} value={<ModelTooltip model={item} />}>
+        <Tooltip
+          class="w-full"
+          placement="right-start"
+          gutter={12}
+          value={
+            <>
+              <ModelTooltip model={item} />
+              <ModelStatusTooltipLine providerID={item.provider.id} modelID={item.id} />
+            </>
+          }
+        >
           {node}
         </Tooltip>
       )}
@@ -106,6 +135,7 @@ const ModelList: Component<{
       {(i) => (
         <>
           <div class={`min-w-0 flex-1 flex items-center gap-2 ${props.submenu ? "" : "text-13-regular"}`}>
+            <ModelStatusDot providerID={i.provider.id} modelID={i.id} />
             <span class="truncate">{i.name}</span>
             {i.isExternal ? (
               <span class="ml-[6px] shrink-0 w-[40px] h-[20px] inline-flex items-center justify-center rounded-[2px] bg-[#fef5e8] text-[12px] text-[#191919]">
@@ -120,6 +150,19 @@ const ModelList: Component<{
       )}
     </List>
   )
+
+  // 子菜单没有搜索框(action 区),单独给一个刷新入口。
+  if (props.search === false)
+    return (
+      <div class="flex flex-col min-h-0 flex-1">
+        <div data-slot="model-status-toolbar" class="flex items-center justify-end gap-1 px-2 pt-1">
+          <ModelStatusRefreshButton />
+        </div>
+        {list}
+      </div>
+    )
+
+  return list
 }
 
 type ModelSelectorTriggerProps = Omit<ComponentProps<typeof Kobalte.Trigger>, "as" | "ref">

@@ -903,6 +903,7 @@ export const layer: Layer.Layer<
             system: [],
             messages: [{ role: "user", content: [{ type: "text", text: promptFor(fixes) }] }],
             model,
+            modelRequestKind: "compaction",
           })
           const stored = (yield* session.messages({ sessionID: input.sessionID })).find(
             (item) => item.info.id === msg.id,
@@ -1290,6 +1291,7 @@ export const layer: Layer.Layer<
           sessionID: input.sessionID,
           tools: {},
           system: [],
+          modelRequestKind: "compaction",
           messages: [
             {
               role: "user",

@@ -112,7 +112,9 @@ export const ScheduleCreateDialog: Component<{
   const [error, setError] = createSignal("")
 
   // 可见模型列表(与默认模型选择弹窗同源);空值 = 使用默认模型(编辑模式下提交
-  // model:null 清除任务的模型覆盖,新建模式则不发送该字段)
+  // model:null 清除任务的模型覆盖,新建模式则不发送该字段)。默认模型在执行时
+  // 解析为服务端记录的最近使用模型(createUserMessage 落盘 model.json);解析
+  // 失败时 worker 会让 run 直接报错、不留空会话,可放心留空。
   const visibleModels = createMemo(() =>
     models.list().filter((m) => models.visible({ modelID: m.id, providerID: m.provider.id })),
   )
@@ -133,7 +135,9 @@ export const ScheduleCreateDialog: Component<{
     }
     setSubmitting(true)
     setError("")
-    const [providerID, modelID] = model() ? model().split("/") : [undefined, undefined]
+    // 模型 ID 可能含 "/"(如 openai兼容网关的嵌套 id),首段为 providerID,其余归 modelID
+    const [providerID, ...rest] = model().split("/")
+    const modelID = rest.join("/")
     // 两模式共用的字段;model/agent 各自按模式补充(编辑模式 model:null = 清除覆盖)
     const payload = {
       name: name().trim() || undefined,

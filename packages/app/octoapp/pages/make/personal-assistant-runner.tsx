@@ -1,0 +1,218 @@
+import { createEffect, createSignal, onCleanup } from "solid-js"
+import { makeEventListener } from "@solid-primitives/event-listener"
+import { useNavigate } from "@solidjs/router"
+import { useGlobalSDK } from "@/context/global-sdk"
+import { useGlobalSync } from "@/context/global-sync"
+import { useServer } from "@/context/server"
+import { useSettings } from "@/context/settings"
+import { tracker } from "@/utils/tracker"
+import { currentAccount, readAssistantPhase, startAssistantService, stopAssistantService, type AssistantPhaseSignal } from "@/utils/personal-assistant"
+import { sessionQuestionRequest } from "@/pages/session/composer/session-request-tree"
+import { parseQuestionAnswers } from "./utils/question-bridge"
+import { getSessionModel } from "./utils/make-model-bridge"
+import type { ModelKey } from "@/context/local"
+import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
+import { getDesktopApi } from "./lib/electron-api"
+import { showOctoToast } from "./components/octo-toast"
+
+/**
+ * 个人助手服务运行器——headless，挂在 octo.tsx
+ * RouterRoot 内（SettingsProvider 之下，与 ChatFollowupQueueRunner 同一常驻模式）。
+ *
+ * 职责：
+ *   - 随「云同步&推送」开关 + 登录态启停 WS 连接（settings 响应式；登录态经
+ *     window focus tick 重估——登录发生在 iframe 弹窗，回来时 focus 触发重判）
+ *   - MAC 经 desktop IPC getMacAddress 获取；非 Electron / 拿不到 → 不启动
+ *     （init 帧 mac 缺省会 INVALID_PARAMS，无意义）
+ *   - init 握手 error 帧 → toast 错误 + 关开关 + 停服务（需求方语义）
+ *   - 个人助手 message 下行 → 按 ctx.sessionId 直接 prompt 对应 session
+ *     （agent octo_make，参照对话框发送方式；对未查看 session 亦有效——
+ *     先例 make/index.tsx sendMessage / insight queue-drain 的 scoped client 模式）
+ *
+ * 模型回复推送（上行 send）不在此处：触发面在 Make 页全局 SSE 的 session.idle
+ * （需要 sync store 提取回复文本），见 make/index.tsx pushReplyToAssistant。
+ */
+export function PersonalAssistantRunner() {
+  const settings = useSettings()
+  const server = useServer()
+  const globalSDK = useGlobalSDK()
+  const globalSync = useGlobalSync()
+
+  // 登录态（uiplusToken + userInfo.account）非响应式：focus/storage 时 tick 重估
+  const [loginTick, setLoginTick] = createSignal(0)
+  makeEventListener(window, "focus", () => setLoginTick((v) => v + 1))
+  makeEventListener(window, "storage", () => setLoginTick((v) => v + 1))
+
+  const loggedIn = () => loginTick() >= 0 && isAssetLibraryLoggedIn() && !!currentAccount()
+
+  const openWebUrl = (url: string) => {
+    const api = getDesktopApi()
+    if (typeof api?.openLink === "function") api.openLink(url)
+    else window.open(url, "_blank", "noopener")
+  }
+
+  const handleInitError = (error: string, msg: string) => {
+    tracker.interaction({
+      module: "design",
+      name: "assistant-fatal-error",
+      extend: JSON.stringify({ error, msg: msg.slice(0, 100) }),
+    })
+    showOctoToast({ title: "云同步&推送连接失败", description: msg || error })
+    settings.general.setCloudSyncPush(false)
+    stopAssistantService()
+  }
+
+  const handleUnbindResult = (ok: boolean, msg: string) => {
+    tracker.interaction({
+      module: "design",
+      name: "assistant-unbind-result",
+      extend: JSON.stringify({ ok, msg: msg.slice(0, 100) }),
+    })
+    if (!ok) {
+      showOctoToast({ title: "解绑失败", description: msg || "解绑失败，请稍后重试", variant: "error", persistent: true })
+    }
+  }
+
+  let prevPhase: AssistantPhaseSignal | undefined
+  createEffect(() => {
+    const phase = readAssistantPhase()
+    if (prevPhase !== undefined && prevPhase !== phase) {
+      tracker.interaction({
+        module: "design",
+        name: "assistant-phase",
+        extend: JSON.stringify({ from: prevPhase, to: phase }),
+      })
+    }
+    prevPhase = phase
+  })
+
+  const navigate = useNavigate()
+
+  /** question 桥接入站：WeLink 回复回填 pending 问题 */
+  const handleQuestionReply = async (questionId: string, sessionId: string, text: string) => {
+    const directory = server.projects.last()
+    if (!directory) {
+      tracker.interaction({ module: "design", name: "assistant-question-miss", extend: JSON.stringify({ questionId }) })
+      console.warn("[assistant] 无关联本地文件夹，无法应答问题", { questionId })
+      return
+    }
+    const [store] = globalSync.peek(directory, { bootstrap: true })
+    const request = sessionQuestionRequest(store.session, store.question, sessionId, (item) => item.id === questionId)
+    if (!request) {
+      tracker.interaction({ module: "design", name: "assistant-question-miss", extend: JSON.stringify({ questionId }) })
+      console.warn("[assistant] 问题回声迟到（pending 不存在），忽略", { questionId, sessionId })
+      return
+    }
+    const answers = parseQuestionAnswers(request.questions, text)
+    const matched = answers.some((answer) => answer.length > 0)
+    try {
+      await globalSDK.createClient({ directory }).question.reply({ requestID: questionId, answers })
+      tracker.interaction({
+        module: "design",
+        name: "assistant-question-answer",
+        extend: JSON.stringify({ questionId, matched }),
+      })
+    } catch (err) {
+      console.warn("[assistant] 问题应答失败", { questionId, err })
+      tracker.interaction({
+        module: "design",
+        name: "assistant-question-answer",
+        extend: JSON.stringify({ questionId, matched, error: String(err).slice(0, 100) }),
+      })
+    }
+  }
+
+  /** 下行 message 分发 */
+  const handleAssistantMessage = (text: string, ctx: Record<string, unknown>) => {
+    if (!text) return
+    const sessionId = typeof ctx.sessionId === "string" ? ctx.sessionId : ""
+    const agent = typeof ctx.agent === "string" ? ctx.agent : ""
+    const questionId = typeof ctx.questionId === "string" ? ctx.questionId : ""
+    if (questionId) {
+      void handleQuestionReply(questionId, sessionId, text)
+      return
+    }
+    const trackDispatch = (branch: "session" | "create" | "dropped", hasModel = false) =>
+      tracker.interaction({
+        module: "design",
+        name: "assistant-message",
+        extend: JSON.stringify({ branch, agent, hasModel }),
+      })
+    const directory = server.projects.last()
+    if (!directory) {
+      trackDispatch("dropped")
+      console.warn("[assistant] 无关联本地文件夹，无法分发下行消息", { sessionId })
+      return
+    }
+    // scoped client 必须带 directory（不带会跑在 home 实例、事件落错 store，见 queue-drain 注释）
+    const client = globalSDK.createClient({ directory })
+    // 入站 prompt 使用 Make 页选择器当前模型（内存桥）；未命中回落服务端默认
+    const promptModel = (model: ModelKey | undefined) =>
+      model ? { model: { providerID: model.providerID, modelID: model.modelID, ...(model.variant ? { variant: model.variant } : {}) } } : {}
+    if (agent === "octo_make" && sessionId) {
+      const model = getSessionModel(sessionId)
+      trackDispatch("session", !!model)
+      client.session
+        .prompt({
+          sessionID: sessionId,
+          agent: "octo_make",
+          parts: [{ type: "text", text }],
+          ...promptModel(model),
+        })
+        .catch((err: unknown) => console.warn("[assistant] 下行消息发送失败", { sessionId, err }))
+      return
+    }
+    if (!agent || !sessionId) {
+      // 新建对话使用草稿态选择器模型（"" key = Make 页无会话时的选择器显示值）
+      const model = getSessionModel("")
+      trackDispatch("create", !!model)
+      void (async () => {
+        try {
+          const created = await client.session.create({ directory, agent: "octo_make" })
+          const newId = created.data?.id
+          if (!newId) {
+            console.warn("[assistant] 新建 session 失败（无 id）")
+            return
+          }
+          await client.session.prompt({ sessionID: newId, agent: "octo_make", parts: [{ type: "text", text }], ...promptModel(model) })
+          navigate(`/make/${newId}`)
+        } catch (err) {
+          console.warn("[assistant] 新建 session 发送失败", { err })
+        }
+      })()
+      return
+    }
+    trackDispatch("dropped")
+    console.warn("[assistant] 下行消息 agent 非 octo_make，丢弃", { agent, sessionId })
+  }
+
+  // 异步启停的代际守卫：快速切开关时旧异步（等 MAC）不得启动过时连接
+  let generation = 0
+  createEffect(() => {
+    const enabled = settings.general.cloudSyncPush() && loggedIn()
+    const gen = ++generation
+    if (!enabled) {
+      stopAssistantService()
+      return
+    }
+    void (async () => {
+      const mac = (await getDesktopApi()?.getMacAddress?.()) ?? null
+      if (gen !== generation) return
+      if (!mac) {
+        console.info("[assistant] 非 Electron 桌面环境或无法获取网卡 MAC，不启动个人助手服务")
+        return
+      }
+      startAssistantService({
+        account: currentAccount(),
+        mac,
+        openWebUrl,
+        onFatalError: handleInitError,
+        onMessage: handleAssistantMessage,
+        onUnbindResult: handleUnbindResult,
+      })
+    })()
+  })
+  onCleanup(stopAssistantService)
+
+  return null
+}

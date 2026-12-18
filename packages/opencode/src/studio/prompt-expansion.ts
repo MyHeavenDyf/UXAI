@@ -451,6 +451,7 @@ export async function expandPrompt(
             user,
             model,
             agent,
+            modelRequestKind: "auxiliary",
             system: [
               system,
               ...(repair

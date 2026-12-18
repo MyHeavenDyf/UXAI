@@ -594,7 +594,7 @@ export const SessionRoutes = lazy(() =>
       async (c) =>
         jsonRequest("SessionRoutes.fork", c, function* () {
           const sessionID = c.req.valid("param").sessionID
-          const body = c.req.valid("json") as { messageID?: MessageID }
+          const body = c.req.valid("json") as { messageID?: MessageID; title?: string }
           const svc = yield* Session.Service
           return yield* svc.fork({ ...body, sessionID })
         }),
@@ -1299,10 +1299,14 @@ export const SessionRoutes = lazy(() =>
         jsonRequest("SessionRoutes.permissionRespond", c, function* () {
           const params = c.req.valid("param")
           const svc = yield* Permission.Service
-          yield* svc.reply({
+          const found = yield* svc.reply({
             requestID: params.permissionID,
             reply: c.req.valid("json").response,
           })
+          if (!found)
+            return yield* Effect.fail(
+              new HTTPException(404, { message: `Permission request not found: ${params.permissionID}` }),
+            )
           return true
         }),
     ),

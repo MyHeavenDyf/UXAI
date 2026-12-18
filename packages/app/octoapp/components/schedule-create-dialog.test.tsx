@@ -72,6 +72,7 @@ async function dialogHarness(props: { task?: ScheduleTask; agent?: string } = {}
   )
   const sdk = {
     url,
+    connected: true,
     client: createOpencodeClient({ baseUrl: url, fetch: transport, throwOnError: true }),
     event: { on: () => () => {}, listen: () => () => {}, start: async () => {} },
     createClient: (options: Parameters<ReturnType<typeof sdkContext.useGlobalSDK>["createClient"]>[0]) =>
@@ -151,7 +152,7 @@ test("编辑模式:预填任务字段并提交部分更新", async () => {
     expect(body.schedule_kind).toBe("weekly")
     expect(body.time).toBe("09:30")
     expect(body.days).toEqual([1, 3, 5])
-    // 无模型选择 → null(清除覆盖)
+    // 无模型选择 → null(清除覆盖);默认模型执行时解析为服务端最近使用模型
     expect(body.model).toBeNull()
     // agent 不随编辑提交(保持原 surface)
     expect(body.agent).toBeUndefined()

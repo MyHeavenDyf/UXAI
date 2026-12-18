@@ -126,6 +126,12 @@ import type {
   MemoryRemoveResponses,
   MemoryUpdateErrors,
   MemoryUpdateResponses,
+  ModelStatusGetErrors,
+  ModelStatusGetResponses,
+  ModelStatusListResponses,
+  ModelStatusRefresh,
+  ModelStatusRefreshErrors,
+  ModelStatusRefreshResponses,
   OutputFormat,
   Part as Part2,
   PartDeleteErrors,
@@ -299,6 +305,8 @@ import type {
   StudioHistoryRevisionResponses,
   StudioHistorySnapshotErrors,
   StudioHistorySnapshotResponses,
+  StudioLayerDecomposeCreateErrors,
+  StudioLayerDecomposeCreateResponses,
   StudioPromptExpansionsCancelErrors,
   StudioPromptExpansionsCancelResponses,
   StudioPromptExpansionsCreateErrors,
@@ -3283,6 +3291,107 @@ export class Mcp extends HeyApiClient {
   }
 }
 
+export class ModelStatus extends HeyApiClient {
+  /**
+   * List model status
+   *
+   * Status of every configured model: local usage plus the latest provider health check.
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<ModelStatusListResponses, unknown, ThrowOnError>({
+      url: "/model-status",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Get model status
+   *
+   * Status of a single model. The modelKey path segment must be URL encoded.
+   */
+  public get<ThrowOnError extends boolean = false>(
+    parameters: {
+      modelKey: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "modelKey" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<ModelStatusGetResponses, ModelStatusGetErrors, ThrowOnError>({
+      url: "/model-status/{modelKey}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Refresh model status
+   *
+   * Trigger provider health probes. In-flight probes are reused, never duplicated.
+   */
+  public refresh<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      modelStatusRefresh?: ModelStatusRefresh
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "modelStatusRefresh", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<ModelStatusRefreshResponses, ModelStatusRefreshErrors, ThrowOnError>({
+      url: "/model-status/refresh",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class Project extends HeyApiClient {
   /**
    * List all projects
@@ -4886,6 +4995,7 @@ export class Session2 extends HeyApiClient {
       directory?: string
       workspace?: string
       messageID?: string
+      title?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4898,6 +5008,7 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "body", key: "messageID" },
+            { in: "body", key: "title" },
           ],
         },
       ],
@@ -7043,6 +7154,51 @@ export class PromptGen extends HeyApiClient {
   }
 }
 
+export class LayerDecompose extends HeyApiClient {
+  /**
+   * Decompose an image into layers
+   *
+   * Creates a layer decomposition task for a single image, waits for it to finish, and returns the base image and the layers.
+   */
+  public create<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      image?: string
+      resolution?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "image" },
+            { in: "body", key: "resolution" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      StudioLayerDecomposeCreateResponses,
+      StudioLayerDecomposeCreateErrors,
+      ThrowOnError
+    >({
+      url: "/studio/layer-decompose",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class StyleDescriptionGen extends HeyApiClient {
   /**
    * Generate style description
@@ -7973,6 +8129,11 @@ export class Studio2 extends HeyApiClient {
     return (this._promptGen ??= new PromptGen({ client: this.client }))
   }
 
+  private _layerDecompose?: LayerDecompose
+  get layerDecompose(): LayerDecompose {
+    return (this._layerDecompose ??= new LayerDecompose({ client: this.client }))
+  }
+
   private _styleDescriptionGen?: StyleDescriptionGen
   get styleDescriptionGen(): StyleDescriptionGen {
     return (this._styleDescriptionGen ??= new StyleDescriptionGen({ client: this.client }))
@@ -8784,6 +8945,11 @@ export class OpencodeClient extends HeyApiClient {
   private _mcp?: Mcp
   get mcp(): Mcp {
     return (this._mcp ??= new Mcp({ client: this.client }))
+  }
+
+  private _modelStatus?: ModelStatus
+  get modelStatus(): ModelStatus {
+    return (this._modelStatus ??= new ModelStatus({ client: this.client }))
   }
 
   private _project?: Project

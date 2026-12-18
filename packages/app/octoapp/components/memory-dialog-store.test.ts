@@ -6,6 +6,7 @@ import {
   errorReason,
   formOf,
   formatTime,
+  hasDuplicateMemory,
   matchesQuery,
   saveErrorKey,
   unwrapArray,
@@ -136,6 +137,23 @@ describe("memory dialog helpers", () => {
     const time = new Date(2026, 11, 4, 15, 30).getTime()
     expect(formatTime(time)).toBe("2026-12-04 15:30")
     expect(formatTime(new Date(2026, 0, 5, 8, 3).getTime())).toBe("2026-01-05 08:03")
+  })
+
+  test("hasDuplicateMemory: 标题与内容都相同才算重复(去除首尾空白;编辑时忽略自身)", () => {
+    const existing = row("a", { title: "名称", content: "内容" })
+    const other = row("b", { title: "另一个", content: "别的内容" })
+    const rows = [existing, other]
+    const form = (title: string, content: string) => ({ ...emptyForm(), title, content })
+    expect(hasDuplicateMemory(rows, form("名称", "内容"))).toBe(true)
+    expect(hasDuplicateMemory(rows, form(" 名称 ", " 内容 "))).toBe(true)
+    expect(hasDuplicateMemory(rows, form("名称", "别的内容"))).toBe(false)
+    expect(hasDuplicateMemory(rows, form("另一个", "内容"))).toBe(false)
+    expect(hasDuplicateMemory([], form("名称", "内容"))).toBe(false)
+    // 编辑自身:内容未变不算重复;改成与另一行相同仍算重复
+    expect(hasDuplicateMemory(rows, formOf(existing), existing)).toBe(false)
+    expect(hasDuplicateMemory(rows, form("另一个", "别的内容"), existing)).toBe(true)
+    // 存量记忆没有标题时按列表展示的名称(摘要)比较
+    expect(hasDuplicateMemory([row("c")], form("summary of c", "content of c"))).toBe(true)
   })
 })
 

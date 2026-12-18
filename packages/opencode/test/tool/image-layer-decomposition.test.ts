@@ -1,0 +1,246 @@
+import { expect, test } from "bun:test"
+import {
+  buildLayerDecompositionRequestBody,
+  createInternalGeneration,
+  DOODLE_EDIT_RESOLUTIONS,
+  extractImageLayers,
+  imageSizeFromBytes,
+  interactiveEditTaskType,
+  LAYER_DECOMPOSITION_TASK_TYPE,
+} from "@/tool/internel_image_generate"
+
+// 图层拆分任务成功后的返回：底图的 z_index 是 0，其余是各个图层
+const response = {
+  resp_code: 200,
+  result: {
+    status: 2,
+    progress: 100,
+    results_v2: [
+      {
+        status: 2,
+        output: {
+          image: "https://example.test/base.png",
+          clean_bg: "",
+          layers: [
+            { image: "https://example.test/base.png", clean_bg: "", z_index: 0, size: "1824x2256", output_format: "jpeg" },
+            {
+              image: "https://example.test/cloud.png",
+              clean_bg: "",
+              z_index: 2,
+              size: "1616x1555",
+              output_format: "png",
+              bounding_box: { absolute: [1213, 282, 1824, 871], normalized: [665, 125, 1000, 386] },
+              name: "右侧棉花糖云朵",
+              description: "提取右侧蓬松的棉花糖质感云朵，不包含其他无关元素。",
+            },
+            {
+              image: "https://example.test/toast.png",
+              clean_bg: "",
+              z_index: 1,
+              size: "1264x1362",
+              output_format: "png",
+              bounding_box: { absolute: [0, 936, 495, 1469], normalized: [0, 415, 271, 651] },
+              name: "左侧弹尤克里里吐司角色",
+              description: "提取左侧手持尤克里里的拟人吐司角色。",
+            },
+          ],
+        },
+      },
+    ],
+  },
+}
+
+// 只有文件头的 PNG：签名、IHDR 块的长度和名称、宽、高
+function pngHeader(width: number, height: number) {
+  const bytes = new Uint8Array(24)
+  ;[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].forEach((byte, index) => {
+    bytes[index] = byte
+  })
+  const view = new DataView(bytes.buffer)
+  view.setUint32(16, width)
+  view.setUint32(20, height)
+  return bytes
+}
+
+// 只含 SOI、APP0 和 SOF0 三段的 JPEG：SOF0 段里依次是长度、精度、高、宽
+function jpegHeader(width: number, height: number) {
+  return new Uint8Array([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, ...new Array(14).fill(0),
+    0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 0xff, width >> 8, width & 0xff,
+  ])
+}
+
+test("the image size is read from PNG and JPEG headers", () => {
+  expect(imageSizeFromBytes(pngHeader(1824, 2256))).toEqual({ width: 1824, height: 2256 })
+  expect(imageSizeFromBytes(jpegHeader(640, 480))).toEqual({ width: 640, height: 480 })
+  // 读不出来的格式（例如 WebP）不返回尺寸
+  expect(imageSizeFromBytes(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0]))).toBeUndefined()
+})
+
+test("the layer decomposition request follows the structure verified on the test gateway", () => {
+  const image = `data:image/png;base64,${Buffer.from(pngHeader(1824, 2256)).toString("base64")}`
+  expect(buildLayerDecompositionRequestBody({ image, resolution: "1.5K" }, { userIdx: "160147547" })).toEqual({
+    user: { idx: "160147547" },
+    task_type: LAYER_DECOMPOSITION_TASK_TYPE,
+    args: {
+      tag_name: "即梦",
+      num_image: 1,
+      target_size: { width: 1824, height: 2256 },
+      mode: "1.5K",
+      image: Buffer.from(pngHeader(1824, 2256)).toString("base64"),
+      prompt: "",
+    },
+  })
+  // 分辨率（mode）只接受 1K、1.5K、2K，其余按 1K；读不出图片尺寸时按 1024×1024
+  for (const resolution of DOODLE_EDIT_RESOLUTIONS) {
+    expect((buildLayerDecompositionRequestBody({ image, resolution }, { userIdx: "u" }).args as { mode: string }).mode).toBe(resolution)
+  }
+  const fallback = buildLayerDecompositionRequestBody({ image: "AAAA", resolution: "4k" }, { userIdx: "u" }).args as {
+    mode: string
+    target_size: { width: number; height: number }
+  }
+  expect([fallback.mode, fallback.target_size]).toEqual(["1K", { width: 1024, height: 1024 }])
+})
+
+test("the request fields sit in args by default and can be moved with an environment variable", () => {
+  const previous = process.env.IMAGE_DOODLE_REQUEST_FIELDS
+  const image = `data:image/png;base64,${Buffer.from(pngHeader(64, 32)).toString("base64")}`
+  try {
+    delete process.env.IMAGE_DOODLE_REQUEST_FIELDS
+    expect(Object.keys(buildLayerDecompositionRequestBody({ image }, { userIdx: "u" }))).toEqual(["user", "task_type", "args"])
+    // 放到请求里时仍带着一个空的 args（网关要求请求体里必须有 args）
+    process.env.IMAGE_DOODLE_REQUEST_FIELDS = "top"
+    expect(buildLayerDecompositionRequestBody({ image }, { userIdx: "u" })).toEqual({
+      user: { idx: "u" },
+      task_type: LAYER_DECOMPOSITION_TASK_TYPE,
+      args: {},
+      tag_name: "即梦",
+      num_image: 1,
+      target_size: { width: 64, height: 32 },
+      mode: "1K",
+      image: Buffer.from(pngHeader(64, 32)).toString("base64"),
+      prompt: "",
+    })
+    process.env.IMAGE_DOODLE_REQUEST_FIELDS = "both"
+    const both = buildLayerDecompositionRequestBody({ image }, { userIdx: "u" })
+    expect([Object.keys(both), (both.args as Record<string, unknown>).mode, both.mode]).toEqual([
+      ["user", "task_type", "args", "tag_name", "num_image", "target_size", "mode", "image", "prompt"],
+      "1K",
+      "1K",
+    ])
+  } finally {
+    if (previous === undefined) delete process.env.IMAGE_DOODLE_REQUEST_FIELDS
+    else process.env.IMAGE_DOODLE_REQUEST_FIELDS = previous
+  }
+})
+
+test("layer decomposition results are read from results_v2 as the base image and the layers sorted by z_index", () => {
+  const result = extractImageLayers(response)
+  expect(result.image).toBe("https://example.test/base.png")
+  expect(result.layers.map((layer) => [layer.zIndex, layer.name, layer.image])).toEqual([
+    [1, "左侧弹尤克里里吐司角色", "https://example.test/toast.png"],
+    [2, "右侧棉花糖云朵", "https://example.test/cloud.png"],
+  ])
+  expect(result.layers[1]!.boundingBox).toEqual({ absolute: [1213, 282, 1824, 871], normalized: [665, 125, 1000, 386] })
+  expect(result.layers[1]).toMatchObject({ size: "1616x1555", outputFormat: "png", description: "提取右侧蓬松的棉花糖质感云朵，不包含其他无关元素。" })
+})
+
+test("layer results are found wherever the output sits, and an output without layers yields no layers", () => {
+  const output = response.result.results_v2[0]!.output
+  // 结果直接是 output、在 result.output 里、在 data.output 里、在 result 本身，或者就是返回数据本身
+  for (const shaped of [
+    { resp_code: 200, result: { output } },
+    { resp_code: 200, data: { output } },
+    { resp_code: 200, result: output },
+    output,
+  ]) {
+    expect(extractImageLayers(shaped)).toEqual(extractImageLayers(response))
+  }
+  expect(extractImageLayers({ resp_code: 200, result: { status: 2, output: { image: "https://example.test/base.png" } } })).toEqual({
+    image: "https://example.test/base.png",
+    layers: [],
+  })
+  expect(extractImageLayers({})).toEqual({ image: "", layers: [] })
+})
+
+test("the interactive edit task type defaults to the Seedream 5.0 Pro task and can be overridden with an environment variable", () => {
+  const previous = process.env.IMAGE_INTERACTIVE_EDIT_TASK_TYPE
+  try {
+    delete process.env.IMAGE_INTERACTIVE_EDIT_TASK_TYPE
+    // 测试环境实测：网关没有专门的交互编辑任务类型，复用 Seedream 5.0 Pro 的生图任务
+    expect(interactiveEditTaskType()).toBe("txt2img_jimeng_v2")
+    process.env.IMAGE_INTERACTIVE_EDIT_TASK_TYPE = "img_edit_jimeng"
+    expect(interactiveEditTaskType()).toBe("img_edit_jimeng")
+  } finally {
+    if (previous === undefined) delete process.env.IMAGE_INTERACTIVE_EDIT_TASK_TYPE
+    else process.env.IMAGE_INTERACTIVE_EDIT_TASK_TYPE = previous
+  }
+})
+
+test("a doodle edit is sent with the interactive edit request, while an ordinary Seedream 5.0 Pro generation keeps its own request", async () => {
+  const requests: { task_type: string; args: Record<string, unknown> }[] = []
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (new URL(request.url).pathname === "/create_task") {
+        requests.push(await request.json())
+        return Response.json({ resp_code: 200, task_id: `doodle-test-${requests.length}` })
+      }
+      return Response.json({ resp_code: 200, result: [] })
+    },
+  })
+  const previous = { IMAGE_CREATE_TASK_URL: process.env.IMAGE_CREATE_TASK_URL, IMAGE_GET_HISTORY_URL: process.env.IMAGE_GET_HISTORY_URL }
+  using environment = {
+    [Symbol.dispose]() {
+      Object.entries(previous).forEach(([key, value]) => {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      })
+    },
+  }
+  process.env.IMAGE_CREATE_TASK_URL = new URL("/create_task", server.url).href
+  process.env.IMAGE_GET_HISTORY_URL = new URL("/get_history", server.url).href
+  const image = `data:image/png;base64,${Buffer.from(pngHeader(1024, 1024)).toString("base64")}`
+  const prompt = "图 1 <bbox>200 200 500 500</bbox>把logo换成红色"
+  // 涂鸦编辑的发送：任务类型与普通的 Seedream 5.0 Pro 生图相同，靠请求里的 doodleEdit 标记区分
+  await createInternalGeneration({
+    capability: "image.generate",
+    prompt,
+    styleModel: "seedream-5-pro",
+    referenceImages: [image],
+    extra: { doodleEdit: true, resolution: "1K" },
+  })
+  // 普通的 Seedream 5.0 Pro 生图：不带标记，请求体不受影响
+  await createInternalGeneration({ capability: "image.generate", prompt: "一只猫", styleModel: "seedream-5-pro", referenceImages: [image] })
+  expect(requests.map((request) => request.task_type)).toEqual(["txt2img_jimeng_v2", "txt2img_jimeng_v2"])
+  expect(requests[0]!.args).toEqual({
+    tag_name: "即梦",
+    num_image: 1,
+    target_size: { width: 1024, height: 1024 },
+    mode: "1K",
+    image: Buffer.from(pngHeader(1024, 1024)).toString("base64"),
+    prompt,
+  })
+  // 普通的生图请求带的是参考图列表（ref_img_list），没有单图的 image 字段
+  expect([Object.keys(requests[1]!.args).includes("ref_img_list"), "image" in requests[1]!.args]).toEqual([true, false])
+  // 图片设置：数量、预设比例对应的尺寸、修改后的自定义尺寸都随请求发出（num_image、target_size）
+  await createInternalGeneration({
+    capability: "image.generate",
+    prompt,
+    styleModel: "seedream-5-pro",
+    referenceImages: [image],
+    count: 3,
+    aspectRatio: "3:4",
+    extra: { doodleEdit: true, resolution: "1K" },
+  })
+  expect(requests[2]!.args).toMatchObject({ num_image: 3, target_size: { width: 1728, height: 2304 } })
+  await createInternalGeneration({
+    capability: "image.generate",
+    prompt,
+    styleModel: "seedream-5-pro",
+    referenceImages: [image],
+    extra: { doodleEdit: true, resolution: "1K", width: 1280, height: 720 },
+  })
+  expect(requests[3]!.args).toMatchObject({ target_size: { width: 1280, height: 720 } })
+})
