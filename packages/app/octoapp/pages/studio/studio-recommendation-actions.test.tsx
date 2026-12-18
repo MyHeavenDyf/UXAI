@@ -29,6 +29,7 @@ const { StudioComposer } = await import("./studio-composer")
 const { StudioUserBubbleText } = await import("./studio-conversation")
 const { StudioDoodleEditDialog, fitImageSize, strokeCursor, toolCursor } = await import("./studio-doodle-edit-dialog")
 const { PlatformProvider } = await import("@/context/platform")
+const { tracker } = await import("@/utils/tracker")
 
 function setup(model = "seedream-5-lite", template?: Parameters<typeof StudioComposer>[0]["selectedStyleTemplate"]) {
   return createRoot((dispose) => {
@@ -601,7 +602,7 @@ test("clicking the doodle brush icon opens the brush size panel and new strokes 
       const range = menu()!.querySelector<HTMLInputElement>('input[type="range"]')!
       // 面板上显示的数值和悬浮提示的内容
       const shown = () => [menu()!.querySelector(".studio-doodle-edit-brush-value")!.textContent, menu()!.querySelector(".studio-doodle-edit-brush-tooltip")!.textContent]
-      expect([range.getAttribute("aria-label"), range.min, range.max, range.step, range.value, ...shown()]).toEqual(["粗细", "0", "5", "1", "1", "6", "笔触粗细 6px"])
+      expect([range.getAttribute("aria-label"), range.min, range.max, range.step, range.value, ...shown()]).toEqual(["粗细", "0", "11", "1", "1", "6", "笔触粗细 6px"])
       // 数值右侧有一条分割线
       expect(menu()!.querySelector(".studio-doodle-edit-brush-value + .studio-doodle-edit-brush-divider") !== null).toBe(true)
       // 把滑块移到第四档：画笔变为 12px，之后画的笔画使用新的粗细
@@ -611,6 +612,18 @@ test("clicking the doodle brush icon opens the brush size panel and new strokes 
       expect([range.value, ...shown()]).toEqual(["3", "12", "笔触粗细 12px"])
       // 调粗画笔后，圆圈指针随之变大
       expect(canvas.style.cursor).toBe(strokeCursor(12))
+      // 最粗的一档是 36px
+      range.value = "11"
+      range.dispatchEvent(new Event("input", { bubbles: true }))
+      await Bun.sleep(20)
+      expect([range.value, ...shown(), canvas.style.cursor]).toEqual(["11", "36", "笔触粗细 36px", strokeCursor(36)])
+      // 圆圈指针的直径跟着粗细变化：36px 时圆圈的半径是 18，18px 时是 9（此前圆圈最大只到 18px）。
+      // 指针是一段经过 URL 编码的 SVG，比较之前先解码
+      const cursorSvg = (size: number) => decodeURIComponent(strokeCursor(size))
+      expect([cursorSvg(36).includes('r="18"'), cursorSvg(18).includes('r="9"'), strokeCursor(36) !== strokeCursor(18)]).toEqual([true, true, true])
+      range.value = "3"
+      range.dispatchEvent(new Event("input", { bubbles: true }))
+      await Bun.sleep(20)
       // 面板已经打开时再次点击笔触图标，面板保持打开
       brush!.click()
       await Bun.sleep(20)
@@ -652,17 +665,18 @@ test("clicking the doodle brush icon opens the brush size panel and new strokes 
       eraser!.click()
       await Bun.sleep(20)
       expect(eraser!.getAttribute("aria-expanded")).toBe("true")
-      // 把橡皮擦调到最粗的一档 18px：提示和圆圈指针随之变化，擦除时使用新的粗细
-      eraserRange.value = "5"
+      // 把橡皮擦调到最粗的一档 36px（滑块共 12 档，从 3px 到 36px）：提示和圆圈指针随之变化，擦除时使用新的粗细
+      expect([eraserRange.min, eraserRange.max]).toEqual(["0", "11"])
+      eraserRange.value = "11"
       eraserRange.dispatchEvent(new Event("input", { bubbles: true }))
       await Bun.sleep(20)
-      expect([eraserMenu().querySelector(".studio-doodle-edit-brush-tooltip")!.textContent, canvas.style.cursor]).toEqual(["橡皮擦粗细 18px", strokeCursor(18)])
+      expect([eraserMenu().querySelector(".studio-doodle-edit-brush-tooltip")!.textContent, canvas.style.cursor]).toEqual(["橡皮擦粗细 36px", strokeCursor(36)])
       widths.length = 0
       at("pointerdown", 490, 400)
       at("pointermove", 540, 420)
       at("lostpointercapture", 540, 420)
       await Bun.sleep(20)
-      expect(widths).toContain(18)
+      expect(widths).toContain(36)
       // 橡皮擦面板里也有同样的颜色选择，并且与笔触面板共用同一个选中的颜色（之前在笔触面板里选了蓝色）
       const eraserSwatches = () => Array.from(eraserMenu().querySelectorAll<HTMLButtonElement>(".studio-doodle-edit-brush-color"))
       expect(eraserSwatches().map((swatch) => swatch.getAttribute("aria-checked"))).toEqual(["false", "false", "false", "true", "false", "false", "false"])
@@ -935,6 +949,97 @@ test("the resolution select and the send button float beside a single-line promp
     } finally {
       unmount()
       container.remove()
+      dispose()
+    }
+  })
+})
+
+test("the doodle prompt box reports how it is used: focusing, the first input after focusing, pasting, line breaks, removing a subject and sending by button or by Enter", async () => {
+  const track = spyOn(tracker, "interaction").mockImplementation(() => {})
+  // 本次关心的埋点：名称，以及它附带的信息（没有时为空）
+  const events = (name: string) => track.mock.calls.map(([event]) => event).filter((event) => event.name === name).map((event) => event.extend ?? "")
+  await createRoot(async (dispose) => {
+    const getContext = HTMLCanvasElement.prototype.getContext
+    const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
+      const context = getContext.call(this, type, options) as CanvasRenderingContext2D
+      for (const name of ["setLineDash", "roundRect", "strokeRect", "fillRect"]) if (!(name in context)) Object.assign(context, { [name]: () => {} })
+      return context
+    } as typeof getContext)
+    // 粘贴时输入框用 execCommand 插入文字：测试环境没有这个方法，这里只让它不报错
+    const execCommand = document.execCommand
+    document.execCommand = () => true
+    const mount = () => {
+      const container = document.createElement("div")
+      document.body.append(container)
+      const requests: DoodleSendRequest[] = []
+      const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+        image: { id: "portrait", name: "portrait.png", mime: "image/png", dataUrl: "https://example.test/portrait.png" },
+        onClose: () => {},
+        onSend: (request) => {
+          requests.push(request)
+        },
+      }), container)
+      const canvas = container.querySelector<HTMLCanvasElement>("canvas")!
+      canvas.setPointerCapture = () => {}
+      canvas.getBoundingClientRect = () => ({ left: 100, top: 100, width: 768, height: 500 }) as DOMRect
+      return { container, requests, unmount, canvas, prompt: container.querySelector<HTMLElement>(".studio-doodle-edit-prompt[contenteditable]")! }
+    }
+    try {
+      const first = mount()
+      const at = (type: string, x: number, y: number) => first.canvas.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX: x, clientY: y }))
+      const enter = (text: string) => {
+        first.prompt.appendChild(document.createTextNode(text))
+        first.prompt.dispatchEvent(new Event("input", { bubbles: true }))
+      }
+      // 输入框获得焦点后输入了两次：「输入内容」只在第一次输入时上报
+      first.prompt.dispatchEvent(new FocusEvent("focus"))
+      enter("换成")
+      enter("蓝色")
+      expect(events("doodle-edit-prompt-focus")).toEqual([""])
+      expect(events("doodle-edit-prompt-input")).toEqual([""])
+      // 粘贴文字：附带粘贴的字数
+      const paste = new Event("paste", { bubbles: true, cancelable: true })
+      Object.defineProperty(paste, "clipboardData", { value: { getData: () => "粘贴的内容" } })
+      first.prompt.dispatchEvent(paste)
+      expect(events("doodle-edit-prompt-paste")).toEqual(['{"length":5}'])
+      // Shift + 回车换行
+      first.prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }))
+      expect(events("doodle-edit-prompt-line-break")).toEqual([""])
+      // 在画布上点选出一个主体物（它的标记进入输入框），再点标记上的删除按钮：删除方式是 chip，删除后剩 0 个
+      first.container.querySelectorAll<HTMLButtonElement>(".studio-doodle-edit-nav button.studio-doodle-edit-nav-item")[1]!.click()
+      await Bun.sleep(20)
+      const pick = async () => {
+        at("pointerdown", 490, 300)
+        at("lostpointercapture", 490, 300)
+        await Bun.sleep(20)
+      }
+      const chips = () => Array.from(first.container.querySelectorAll<HTMLElement>(".studio-doodle-edit-region"))
+      await pick()
+      expect(chips()).toHaveLength(1)
+      chips()[0]!.querySelector<HTMLButtonElement>("button.studio-doodle-edit-region-remove")!.click()
+      expect(events("doodle-edit-region-remove")).toEqual(['{"source":"chip","regions":0}'])
+      // 再点选出一个主体物，在输入框里用退格删掉它的标记：删除方式是 backspace
+      await pick()
+      chips()[0]!.remove()
+      first.prompt.dispatchEvent(new Event("input", { bubbles: true }))
+      expect(events("doodle-edit-region-remove")).toEqual(['{"source":"chip","regions":0}', '{"source":"backspace","regions":0}'])
+      // 按回车发送：发送方式是 enter
+      first.prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
+      expect([first.requests.length, events("doodle-edit-send")]).toEqual([1, ['{"trigger":"enter","regions":0}']])
+      first.unmount()
+      first.container.remove()
+      // 点击发送按钮：发送方式是 button
+      const second = mount()
+      second.prompt.appendChild(document.createTextNode("换成红色"))
+      second.prompt.dispatchEvent(new Event("input", { bubbles: true }))
+      second.container.querySelector<HTMLButtonElement>("button.studio-doodle-edit-prompt-send")!.click()
+      expect([second.requests.length, events("doodle-edit-send")]).toEqual([1, ['{"trigger":"enter","regions":0}', '{"trigger":"button","regions":0}']])
+      second.unmount()
+      second.container.remove()
+    } finally {
+      document.execCommand = execCommand
+      canvasContext.mockRestore()
+      track.mockRestore()
       dispose()
     }
   })

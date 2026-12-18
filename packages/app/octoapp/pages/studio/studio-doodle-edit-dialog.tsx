@@ -80,8 +80,9 @@ const CANVAS = { width: 768, height: 500 }
 // 设备是否不支持鼠标悬浮（触屏）：触屏上无法悬浮在标签上，所以主体物标签右上角的删除图标始终显示
 const NO_HOVER = typeof window.matchMedia === "function" && window.matchMedia("(hover: none)").matches
 
-// 画笔粗细的档位（px），与参考编辑器一致：笔触的粗细面板里，滑块在这几档之间切换，默认使用第二档
-const BRUSH_SIZES: readonly number[] = [3, 6, 9, 12, 15, 18]
+// 画笔粗细的档位（px）：笔触和橡皮擦的粗细面板里，滑块在这几档之间切换，默认使用第二档。
+// 每档相差 3px，最粗的一档是 36px
+const BRUSH_SIZES: readonly number[] = [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36]
 
 // 画笔可选的颜色；默认使用第一种。白色色块需要描边才能看清
 const BRUSH_COLORS: readonly string[] = ["#ff1919", "#ffaf19", "#73ff19", "#197fff", "#191919", "#7f7f7f", "#ffffff"]
@@ -120,9 +121,9 @@ function svgCursor(svg: string, x: number, y: number, fallback: string) {
 }
 
 // 笔触、橡皮擦在画布上的鼠标指针（与参考编辑器一致）：白色圆圈加一圈深色细描边，
-// 圆圈的直径等于粗细（限制在 3~18px 之间），热点在圆心
+// 圆圈的直径等于粗细（限制在 3~36px 之间，与粗细的最大档位一致），热点在圆心
 export function strokeCursor(size: number) {
-  const radius = Math.min(18, Math.max(3, Math.round(size))) / 2
+  const radius = Math.min(36, Math.max(3, Math.round(size))) / 2
   const circle = (r: number, fill: string, stroke: string) => `<circle cx="37.5" cy="22.5" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="1"/>`
   return svgCursor(
     `<svg xmlns="http://www.w3.org/2000/svg" width="75" height="75" viewBox="0 0 75 75" fill="none"><g filter="url(#cursorShadow)">${circle(radius + 0.5, "white", "white")}${circle(radius, "white", "none")}${circle(Math.max(0, radius - 0.5), "none", "#0b0b0f")}</g><defs><filter id="cursorShadow" x="0" y="0" width="75" height="75" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="2" stdDeviation="3" flood-opacity="0.1"/></filter></defs></svg>`,
@@ -495,6 +496,8 @@ export function StudioDoodleEditDialog(props: {
   let composing = false
   let compositionEndTimer: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => clearTimeout(compositionEndTimer))
+  // 输入框本次获得焦点后是否已经上报过「输入内容」的埋点：每次获得焦点后只上报第一次输入
+  let promptInputTracked = false
   let sent = false
   // 进入文字编辑前的元素列表：撤销这次文字编辑时回到这个状态（与参考编辑器一致）
   let textOrigin: DoodleElement[] | undefined
@@ -1047,7 +1050,7 @@ export function StudioDoodleEditDialog(props: {
           // 按在标签的其他位置不做任何操作。直接按按下的位置判断（不依赖鼠标的悬浮状态），触屏上点按也能删除
           const labeled = editor.regions.find((region) => inLabel(point, region) || inDeleteIcon(point, region))
           if (labeled) {
-            if (inDeleteIcon(point, labeled)) removeRegion(labeled.id)
+            if (inDeleteIcon(point, labeled)) removeRegion(labeled.id, "canvas")
             return
           }
           // 矩形框选：按住拖动框出主体物；只点一下则以点击的位置为中心选中一块（点选主体物）。松开后加入下方的输入框。
@@ -1336,8 +1339,10 @@ export function StudioDoodleEditDialog(props: {
     }),
   )
 
-  // 删除一个框选的主体物（记入撤销历史）：其余的序号按顺序自动更新
-  function removeRegion(id: string) {
+  // 删除一个框选的主体物（记入撤销历史）：其余的序号按顺序自动更新。
+  // source 是删除的方式：chip 点输入框里标记上的删除按钮，canvas 点画布上的删除图标（埋点用）
+  function removeRegion(id: string, source: "chip" | "canvas") {
+    tracker.interaction({ module: "studio", name: "doodle-edit-region-remove", extend: JSON.stringify({ source, regions: editor.regions.length - 1 }) })
     setEditor({ regions: editor.regions.filter((region) => region.id !== id), ...commitHistory(editor, snapshot()) })
     if (editor.hoveredRegion === id) setEditor("hoveredRegion", null)
   }
@@ -1369,11 +1374,19 @@ export function StudioDoodleEditDialog(props: {
     return result.replace(/\u200B/g, "")
   }
 
-  // 输入框的内容变化时同步状态。用退格删掉了某个主体物的标记时，这个主体物也一并删除（记入撤销历史，可以撤销）
+  // 输入框的内容变化时同步状态。用退格删掉了某个主体物的标记时，这个主体物也一并删除（记入撤销历史，可以撤销）。
+  // 每次获得焦点后第一次输入内容时上报埋点（不逐个按键上报，避免每输入一个字就发一次请求）
   function syncPrompt() {
     const element = promptRef
     const remaining = editor.regions.filter((region) => element?.querySelector(`.${REGION_CHIP_CLASS}[data-region-id="${region.id}"]`))
-    if (element && remaining.length !== editor.regions.length) setEditor({ regions: remaining, ...commitHistory(editor, snapshot()) })
+    if (element && remaining.length !== editor.regions.length) {
+      tracker.interaction({ module: "studio", name: "doodle-edit-region-remove", extend: JSON.stringify({ source: "backspace", regions: remaining.length }) })
+      setEditor({ regions: remaining, ...commitHistory(editor, snapshot()) })
+    }
+    if (!promptInputTracked) {
+      promptInputTracked = true
+      tracker.interaction({ module: "studio", name: "doodle-edit-prompt-input" })
+    }
     fitPromptHeight()
     setEditor("prompt", promptText())
   }
@@ -1427,7 +1440,7 @@ export function StudioDoodleEditDialog(props: {
     remove.addEventListener("click", (event) => {
       event.preventDefault()
       event.stopPropagation()
-      removeRegion(region.id)
+      removeRegion(region.id, "chip")
     })
     chip.appendChild(remove)
     return chip
@@ -1545,7 +1558,8 @@ export function StudioDoodleEditDialog(props: {
   }
 
   // 发送：把编辑后的整张图片、要修改的内容（其中的主体物写成 @主体N）、生成分辨率和框选的主体物交给页面去发送，然后关闭弹框
-  function send() {
+  // trigger 是发送的方式：button 是点击发送按钮，enter 是在输入框里按回车（埋点用）
+  function send(trigger: "button" | "enter") {
     if (sent) return
     // 正在输入文字时点击发送：先结束文字编辑，这样正在输入的文字也会出现在导出的图片里
     if (editor.editingTextId) commitText(textAreaRef?.value ?? "")
@@ -1560,7 +1574,7 @@ export function StudioDoodleEditDialog(props: {
     sent = true
     // 导出画布只生成一次：下面截取各个主体物的图片时都从它上面截取
     const source = exportCanvas()
-    tracker.interaction({ module: "studio", name: "doodle-edit-send", extend: JSON.stringify({ regions: editor.regions.length }) })
+    tracker.interaction({ module: "studio", name: "doodle-edit-send", extend: JSON.stringify({ trigger, regions: editor.regions.length }) })
     // 每块主体物：序号从 1 开始，名称是「主体N」；位置是相对整张图片的比例
     const regions = editor.regions.map((region, index) => {
       const pixels = regionPixels(region, source)
@@ -2059,6 +2073,11 @@ export function StudioDoodleEditDialog(props: {
               role="textbox"
               aria-multiline="true"
               aria-label="提示词"
+              // 获得焦点时上报埋点，并重新开始统计「本次获得焦点后的第一次输入」
+              onFocus={() => {
+                promptInputTracked = false
+                tracker.interaction({ module: "studio", name: "doodle-edit-prompt-focus" })
+              }}
               onInput={() => syncPrompt()}
               // 撤销、重做只走编辑器的记录（画布内容和主体物一起撤销、重做，快捷键由弹框统一处理）；
               // 不使用输入框自带的撤销：它不认识主体物标记，会把输入框里的内容弄乱
@@ -2077,15 +2096,20 @@ export function StudioDoodleEditDialog(props: {
               onKeyDown={(event) => {
                 // 回车发送（与点击发送按钮相同），不换行。输入法输入过程中按回车是在确认输入的内容，不处理。
                 // Shift + 回车换行。keyCode 为 229 的按键是输入法处理中的按键
-                if (event.isComposing || composing || event.keyCode === 229 || event.key !== "Enter" || event.shiftKey) return
+                if (event.isComposing || composing || event.keyCode === 229 || event.key !== "Enter") return
+                if (event.shiftKey) {
+                  tracker.interaction({ module: "studio", name: "doodle-edit-prompt-line-break" })
+                  return
+                }
                 event.preventDefault()
-                send()
+                send("enter")
               }}
               // 只粘贴文字：图片等内容不进入输入框
               onPaste={(event) => {
                 const text = event.clipboardData?.getData("text/plain")
                 if (text === undefined) return
                 event.preventDefault()
+                if (text) tracker.interaction({ module: "studio", name: "doodle-edit-prompt-paste", extend: JSON.stringify({ length: text.length }) })
                 document.execCommand("insertText", false, text)
               }}
             />
@@ -2110,7 +2134,7 @@ export function StudioDoodleEditDialog(props: {
                 }
               />
               <StudioDoodleEditResolutionSelect value={editor.resolution} onChange={(value) => setEditor("resolution", value)} />
-              <button type="button" class="studio-composer-send studio-doodle-edit-prompt-send" aria-label="发送" title="发送" onClick={send} />
+              <button type="button" class="studio-composer-send studio-doodle-edit-prompt-send" aria-label="发送" title="发送" onClick={() => send("button")} />
             </div>
             {/* 即时提示（例如框选数量已达上限）：显示在输入框上方居中的位置，片刻后自动消失 */}
             <Show when={editor.notice}>
