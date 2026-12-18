@@ -279,3 +279,27 @@ Received: "https://opencode.ai.attacker.example"   ← 攻击者可注册的域�
 3. 按纪律：出现新决策点应**先提出并停下相关项**，不静默改口径。
 
 **登记**：新风险 **R-155**；新决策点 **D-SEC-1**（`DECISIONS_PENDING.md` E 节，三个选项）。
+
+---
+
+## 补做四：Electron 安全开关扫描（**未改，登记为 R-156，并入 D-SEC-1**）
+
+顺着 R-155 继续看窗口的 `webPreferences`：
+
+| 位置 | 设置 | 评价 |
+| --- | --- | --- |
+| `windows.ts:186-194`、`:296-304`（两个 BrowserWindow） | `contextIsolation: true` / `nodeIntegration: false` / `sandbox: true` | ✅ 正确 |
+| 同上 | **`webSecurity: false`** | ❌ **关闭同源策略**：这两个窗口内的任何内容都能跨域读取响应（含带凭据的），R-155 的 `ACAO: *` 注入因此是**冗余**的——真正的根因在这里 |
+| 同上 | `webviewTag: true` | ⚠️ 允许 `<webview>`；在 `webSecurity: false` 下，`<webview>` 内的内容同样享有跨域读取能力 |
+| `page-capture.ts:237-239`、`ipc.ts:1601-1603` | `contextIsolation: true` / `nodeIntegration: false` / `sandbox: true` | ✅ 正确（未设 `webSecurity`，取默认 true） |
+| `windows.ts:587-598` 权限处理 | `isAllowedRendererPermission` + `isTrustedRendererUrl` + 窗口 id 校验 | ✅ 纪律良好 |
+
+以上均为**基线即存在**（`git show 02bd77c9c:packages/desktop/src/main/windows.ts` 同位置）。
+
+**为什么本轮不改**：与 R-155 同因——恢复 `webSecurity: true` 会让应用现有的跨域取数（insight、原型预览、`oc://`/`local:` 协议读取本地文件）全部失效，
+而**本环境无 GUI 无法验证回归**；且「窗口是否渲染不可信内容」是产品事实，需用户确认。
+
+**登记**：新风险 **R-156**；**D-SEC-1** 的选项更新为以「恢复 `webSecurity: true` + 受控 CORS 白名单」为主线（见 `DECISIONS_PENDING.md` E 节）。
+
+**范围声明（未审计）**：`packages/desktop/src/main/ipc.ts` 共 **120 个 IPC handler**，本轮**未逐个审计**；
+抽样可见部分路径校验（`isAbsolute`、`tempRoot` 包含、git cwd 校验），但全量审计属范围外，建议单独立项。

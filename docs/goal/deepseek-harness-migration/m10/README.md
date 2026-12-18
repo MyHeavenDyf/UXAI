@@ -408,7 +408,8 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `ab3331b4b` — M10-C-1（排期决定）、M10-C-2、M10-C-3、M10-C-5、M10-C-6
 - `036b42c11` — M10-C-3（preset 漂移接线，R-147）、R-131 / R-142（CORS）、R-117（SDK 重新生成）、AT-05 / AT-08 覆盖
 - `509e09834` — M10-0-6 补做：make 页 spinner 分支接入 `SessionLoadErrorGate`（AT-18 由部分达成升为达成）
-- （本批 docs）— R-155 / D-SEC-1：桌面主窗口会话级 `ACAO: *` 与 token 注入范围（**未改，登记待裁决**）
+- （本批 docs）— R-156：两个 BrowserWindow `webSecurity: false` + `webviewTag: true`（并入 D-SEC-1）；IPC 120 个 handler 声明未审计
+- （上一批 docs）— R-155 / D-SEC-1：桌面主窗口会话级 `ACAO: *` 与 token 注入范围（**未改，登记待裁决**）
 - `8ab6eebf0` — R-154：桌面预览服务器 `ACAO: *` 可让任意网站读取 `/history/**` + `entry.tsx` 托管判定收紧（新增两个白名单模块与测试）
 - `b9f93b640` — R-150：legacy instance 栈 CORS origin 子串匹配可被绕过（可跨域读取本机会话数据）→ 统一为 `isAllowedCorsOrigin`
 - `7da13cf0d` — R-151 最小缓解（选项③）：上界丢弃显式回报（`mergePlanListWithDropped` + `task.dock.listCapped`；边界口径 ①/② 仍待 D-AT08-1）
