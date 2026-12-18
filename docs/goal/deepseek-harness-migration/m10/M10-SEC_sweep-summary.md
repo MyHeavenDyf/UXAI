@@ -69,7 +69,7 @@
 | 阶段 | 内容 | 前置 |
 | --- | --- | --- |
 | **① 已实施**（无需裁决） | R-150、R-152、R-154、R-158①、R-163 两项遍历修复 | — |
-| **② 需一次 GUI 全路径冒烟** | **D-SEC-2①**（把 per-launch 密码接到鉴权，证据已齐：渲染进程链路完整、SSE 携带 Basic）；**D-SEC-3②**（mock 默认改为「仅显式 true 才开」） | GUI 环境 + 确认无内部用户依赖 mock 默认开启 |
+| **② 需一次 GUI 全路径冒烟** | **D-SEC-2①**（把 per-launch 密码接到鉴权——**证据已充分**：渲染进程 SDK/SSE/任务客户端与主进程健康检查/skill-refresh/fastui-export/fetch 代理**全部已带 Basic**，残留 2 项待冒烟）；**D-SEC-3②**（mock 默认改为「仅显式 true 才开」） | GUI 环境 + 确认无内部用户依赖 mock 默认开启 |
 | **③ 需产品口径** | **D-SEC-1**（`webSecurity` + 会话级 `ACAO`）、**D-SEC-4**（预览沙箱与内容来源分级）、**D-SEC-5**（`open-link` 协议白名单 / `open-path` 的 `app` / `wslPath` / PowerShell）、**D-SEC-6**（IPC 落点边界 + `local:` 协议根目录约束） | 产品确认窗口内容模型、合法落点与跨域取数清单 |
 | **④ 需平台环境** | R-160（Windows+WSL）、R-162（Windows PowerShell） | 对应平台 |
 
