@@ -116,3 +116,24 @@ copyFileTo: (srcPath, destPath) => ipcRenderer.invoke("copy-file-to", srcPath, d
 | **D. 未深挖** | `run-pixso-build`(1736)：`import(build.js)` 后 `mod.default(input)`，`input` 由渲染进程给；dev 路径硬编码 `D:/Code/toPixso/build.js` | 外部脚本行为未知，**未深挖** |
 
 **覆盖度**：92 个处理器 → 26 个被启发式标记 → **全部读完**（A 9 + B 4 + C 13）；其余 66 个未逐个审计。
+
+---
+
+## 7. 第四十九批：**两项不需要口径裁决的遍历修复已实施**
+
+按「未获答复前按建议执行并记录」的纪律，只做**行为无歧义**的两项（其余仍待 D-SEC-6）：
+
+1. **`save-upload-image`（`ipc.ts:1009`）**：`sessionId` 改走本文件既有约定 `sanitizeSessionSegment`
+   （与另外 4 处会话目录一致），**返回的 `/history/<id>/uploads/<file>` URL 同步用净化后的片段**（否则预览服务器按原始 id 找不到文件）。
+2. **`get-pattern-index`（`ipc.ts:1650`）**：`theme` / `category` 先过 `isSafePathSegment`（拒绝 `/`、`\`、`..`、`~`、空），
+   不安全则返回 `null`（与该处理器「找不到就返回 null」的既有行为一致）。
+   —— **不能改写**：主题名如 `ICT3.1` 含 `.`，改写会破坏合法查找路径，故只拒绝。
+
+**新增纯函数模块** `packages/desktop/src/main/ipc-path-guards.ts`（`sanitizeSessionSegment` 移入 + 新增 `isSafePathSegment`），
+`ipc.ts` 改为 import（原局部函数删除），使守卫可单测。
+
+**红→绿**：`src/main/ipc-path-guards.test.ts`（2 条 11 expect）——红：模块不存在（0 pass / 1 fail / 1 error）；
+绿 2 pass / 0 fail；`packages/desktop` 全量 **248 pass / 0 fail**（26 文件 / 637 expect，exit 0）、`bun typecheck` exit 0。
+
+**仍未修**（需 D-SEC-6 裁决）：A 类 9 个处理器的落点边界（复用 `list-directory.ts` 的 `authorize`）、
+`export-zip` 的源路径、`html-to-pdf` 的沙箱显式化、`run-pixso-build` 外部脚本。

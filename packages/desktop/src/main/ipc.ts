@@ -1,3 +1,4 @@
+import { isSafePathSegment, sanitizeSessionSegment } from "./ipc-path-guards"
 import { execFile, execFileSync, execSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, readdirSync, statSync, globSync, createWriteStream } from "node:fs"
@@ -120,10 +121,7 @@ async function ensureWorktreeDir(dir: string): Promise<void> {
 
 // 会话目录名清洗(v2 会话隔离新增):纯 allow-list([A-Za-z0-9_-]),session id 来自路由参数,
 // 渲染进程不是安全边界 —— 防御性拒绝路径穿越(.. / 分隔符)。spec §3.1。
-function sanitizeSessionSegment(raw: string): string {
-  const cleaned = raw.replace(/[^A-Za-z0-9_-]/g, "_")
-  return cleaned || "session"
-}
+
 
 // uploads 子路径清洗(design-files 面板「上传」):与 handlers/artifact.ts:16 同语义,
 // 拒绝 .. / ~ / 空,去首尾斜杠。渲染端不是安全边界,主进程必须独立校验。
@@ -1009,7 +1007,8 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle("save-upload-image", async (_event: IpcMainInvokeEvent, buffer: ArrayBuffer, sessionId: string) => {
     const baseDir = getUploadsDir()
     if (!baseDir || !sessionId) throw new Error("base dir or session not set")
-    const uploadsDir = join(baseDir, sessionId, "uploads")
+    // R-163: 与本文件其它 4 处一致——渲染进程不是安全边界，`../` 不能逃逸 uploads 根。
+    const uploadsDir = join(baseDir, sanitizeSessionSegment(sessionId), "uploads")
     await mkdir(uploadsDir, { recursive: true })
     const buf = Buffer.from(buffer)
     const hash = createHash("sha256").update(buf).digest("hex").slice(0, 16)
@@ -1017,7 +1016,8 @@ export function registerIpcHandlers(deps: Deps) {
     const filename = `${hash}.${ext}`
     const filePath = join(uploadsDir, filename)
     if (!existsSync(filePath)) await writeFile(filePath, buf)
-    return `/history/${sessionId}/uploads/${filename}`
+    // 返回的 URL 也要用净化后的片段，否则预览服务器按原始 id 找不到文件。
+    return `/history/${sanitizeSessionSegment(sessionId)}/uploads/${filename}`
   })
 
   // 把图片写到 prototype.html 同级 uploads 目录，返回相对 URL（uploads/<hash>.<ext>）。
@@ -1648,6 +1648,8 @@ export function registerIpcHandlers(deps: Deps) {
 
   // 读取 pattern 资源目录下的 index.json 目录 - By WangQiang - 该注释请勿删除
   ipcMain.handle("get-pattern-index", (_event: IpcMainInvokeEvent, category: string, theme: string = "ICT3.1") => {
+    // R-163: theme/category 直接拼进路径，渲染进程传 `../../..` 可遍历读任意目录的 index.json。
+    if (!isSafePathSegment(category) || !isSafePathSegment(theme)) return null
     const indexPath = join(patternDir(category, theme), "index.json")
     if (!existsSync(indexPath)) return null
     try {
