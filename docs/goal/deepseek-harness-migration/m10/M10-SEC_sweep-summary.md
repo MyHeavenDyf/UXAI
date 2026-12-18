@@ -1,0 +1,58 @@
+# M10 合入前安全复核：扫描汇总（截至 2026-12-18 第四十四批）
+
+> 范围：`packages/opencode`（服务端）、`packages/desktop`（主进程/渲染进程/preload）、`packages/app`（渲染侧）。
+> 方法：只读盘点 + 必要时的探针/单测；**未做**渗透测试、未做 GUI 端到端验证、未审计 120 个 IPC handler 的全量语义。
+> 结论：**已修 3 项**（R-150 / R-152 / R-154），**登记待裁决 9 项**（R-155…R-161 + D-SEC-1…5），**已复核安全 12 项**。
+
+## 1. 已修复（本会话内，先红后绿）
+
+| 风险 | 问题 | 修复 | 证据 |
+| --- | --- | --- | --- |
+| R-150 | legacy instance 栈 CORS origin 用**子串匹配**（`includes("tauri")` / `includes("opencode.ai")` / `startsWith("http://localhost")`）→ 攻击者可注册域名绕过；服务端默认不鉴权 → 可跨域读取本机会话数据 | 统一为严格白名单 `isAllowedCorsOrigin`（+ 无端口 localhost 显式保留） | `m10/M10-CORS.md` 补做一；`test/server/m10-instance-cors-origin.test.ts` |
+| R-152 / D-AT05-1 | 无 `revision` 的帧在 `adapter.ts` 去重键里兜底 `0` → 同 attempt 的后续帧**全部被丢**（基线即存在的数据丢失）；`events.ts` 同样兜底 | `streamFrameKey`（非数字 → 不去重）+ `asFrameNumber`（保留缺失值） | `m10/M10-AT-05_AT-08.md`；`test/runtime/m10-at05-missing-frame-id.test.ts` |
+| R-154 | 桌面预览服务器（127.0.0.1:51856）对所有响应回 `ACAO: *`，同时提供 `/history/**`（用户上传文件）→ 任意网站可读；`entry.tsx` 托管判定用 `includes("opencode.ai")` | `previewAllowedOrigin` 白名单 + `Vary: Origin`；`isOpencodeHostedHostname` 严格判定 | `m10/M10-CORS.md` 补做二；两个新测试 |
+
+## 2. 登记待裁决（**本轮均未改代码**）
+
+| 风险 | 问题 | 决策点 | 建议 |
+| --- | --- | --- | --- |
+| R-155 | 主窗口会话级 `onHeadersReceived` **无 URL 过滤**，对所有响应回 `ACAO: *`；`onBeforeSendHeaders` 对匹配 URL 的 xhr/other/webSocket 注入 `uiplustoken` + `Cookie`；`local:` 响应也带 `ACAO: *` | D-SEC-1 | ①（恢复 `webSecurity` + 收紧）+ ②（过渡止血） |
+| R-156 | 两个 BrowserWindow `webSecurity: false`（**根因**）+ `webviewTag: true`（app 内无 `<webview>` 使用） | D-SEC-1 | 同上 |
+| R-157 | 桌面端 per-launch 随机密码**未接到鉴权**（`OCTO_SERVER_PASSWORD` 无消费方、`ListenOptions` 无 `password`、`AuthMiddleware` 只读 `OPENCODE_SERVER_PASSWORD`）→ 本地服务实际不鉴权 | D-SEC-2 | ①（env 映射）——证据已补齐（渲染进程链路完整），**需 GUI 冒烟** |
+| R-158 | mock API 开关读错来源（构建期 `import.meta.env.MOCK_API` vs 运行时 `process.env.MOCK_API`），`.env.beta` 的 `false` 失效 → 正式包返回假数据 | D-SEC-3 | ①+② |
+| R-159 | 原型预览 iframe 沙箱同时开 `allow-same-origin` + `allow-scripts`；另有 **5 处 iframe 完全无 sandbox**（含加载 `local://` 本地内容）→ 预览内容可读 `parent.api.awaitInitialization()` 的本地服务凭据 →（叠加 R-157）PTY ticket → shell | D-SEC-4 | ①（长期）+ ②（过渡），且 **D-SEC-2 先落地** |
+| R-160 | `wslPath` 的 `sh -lc` 插值只转义 `"`（`$()`/反引号/`;`/`|` 未转义）→ Windows+WSL 命令注入；路径经 IPC 由渲染进程控制 | D-SEC-5 | ①（去 shell 插值）——需 Windows+WSL 验证 |
+| R-161 | `open-link` 无协议校验（`shell.openExternal`）；`open-path` 的 `app` 参数可执行任意程序 | D-SEC-5 | ①（协议白名单 + `app` 白名单/去掉） |
+
+## 3. 已复核为安全（避免重复排查）
+
+| 面 | 结论 |
+| --- | --- |
+| `AuthMiddleware` 两条旁路 | `isPublicUIPath`（精确集合 + 仅 GET）、`isPtyConnectPath`（锚定正则 + 需 ticket）→ 严格 |
+| 根 `CorsMiddleware` / `httpapi` 栈 origin | 均用 `isAllowedCorsOrigin`（严格正则） |
+| PTY WebSocket origin | `isAllowedRequestOrigin`（`sameHost` 或严格白名单） |
+| PTY ticket | scope 绑定（ptyID + directory + workspaceID）+ 60s TTL |
+| `previewMarkdown`（分享预览） | `renderer.html = () => ""` + image 转义 + link 只出文本；**探针实测**无 XSS |
+| `highlightCode` | 无语法 `escapeHtml`、有语法交给 Prism → 转义 |
+| 预览服务器路径穿越 | `decodeURIComponent` 后检查 `..`；`relative(dir, candidate).startsWith("..")` → 403 |
+| git IPC 执行 | 参数白名单 + `GIT_ARGS_REJECTED` + `cwd` 必须 `isAbsolute` |
+| `fastui-*` 的 spawn | 数组形式（不经 shell）；`taskkill`/`ps` 只用 pid |
+| `curl` 代理诊断 | 数组参数（无 shell）+ 输出截断 + 凭据 `redact` |
+| ZIP 导入（POSIX） | `zipPath` 来自**原生文件对话框**、`extractDir` 由主进程推导、`unzip` 数组形式 |
+| 多数预览渲染器 | `sandbox="allow-scripts"`（7 处）/ `""`（1 处）→ 正确 |
+| 20 个构建期注入键 | 仅 `MOCK_API` 一处读错来源（其余均有 `process.env.X ?? import.meta.env.X` 回退） |
+
+## 4. 本轮新登记（第四十四批）
+
+**R-162（低-中，Windows）**：`ipc.ts:1848-1853` ZIP 导入的 **Windows 分支**用
+`powershell -NoProfile -Command \`Expand-Archive -Path '${zipPath}' -DestinationPath '${extractDir}' -Force\``——
+**单引号插值**，`zipPath` 含 `'` 即可逃逸（POSIX 分支用数组形式，安全）。
+`zipPath` 来自原生文件对话框（用户自选），因此需要「用户选中一个带恶意文件名的 zip」才能触发；
+但分享/下载的 zip 文件名可由他人控制 → 建议改为 `Expand-Archive -Path $args[0]` 形式（`-Command` 传参）或用 .NET API。
+**zip-slip**：`unzip`/`Expand-Archive` 默认对 `..` 条目有防护，本轮**未实测**，列为未验证。
+
+## 5. 未覆盖范围（明确声明）
+
+- `packages/desktop/src/main/ipc.ts` 共 **120 个 IPC handler**，本轮只审计了**进程调用、路径校验、凭据相关**的子集；
+- 未做渗透测试、未验证 DSH 0.3 的任何行为、未验证 GUI 端到端；
+- 上述「待裁决」项的修复均需 **GUI 环境**（本环境无 GUI / 无浏览器自动化）。
