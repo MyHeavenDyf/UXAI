@@ -34,12 +34,17 @@ export type RuntimeEvent =
   | { type: "session.title"; sessionId: string; seq: number; title: string }
   | { type: "approval.policy"; sessionId: string; seq: number; policy: string }
   | { type: "raw"; sessionId: string; seq: number; eventType: string; data: unknown }
-  | { type: "part.delta"; sessionId: string; attemptId: string; revision: number; index: number; chunk: unknown }
+  | { type: "part.delta"; sessionId: string; attemptId: string; revision?: number; index?: number; chunk: unknown }
   | { type: "attempt.start"; sessionId: string; attemptId: string; turn: number; step: number }
   | { type: "attempt.end"; sessionId: string; attemptId: string }
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+/** Frame `revision` / `index` when they are real numbers; `undefined` otherwise (D-AT05-1). */
+function asFrameNumber(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
 }
 
 /**
@@ -130,8 +135,11 @@ export function fromAssistantStreamFrame(sessionId: string, frame: unknown): Run
       type: "part.delta",
       sessionId,
       attemptId,
-      revision: Number(record.revision ?? 0),
-      index: Number(record.index ?? 0),
+      // D-AT05-1: a missing frame revision/index stays missing. Coercing it to 0
+      // made every revision-less frame of an attempt look like the same frame,
+      // and the bridge then deduplicated (and dropped) distinct text.
+      revision: asFrameNumber(record.revision),
+      index: asFrameNumber(record.index),
       chunk: record.chunk ?? null,
     }
   }

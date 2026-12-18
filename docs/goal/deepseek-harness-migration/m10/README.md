@@ -407,7 +407,8 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `6b8abcc5d` — M10-D-3、M10-D-5、M10-D-7、M10-D-9、M10-J-2
 - `ab3331b4b` — M10-C-1（排期决定）、M10-C-2、M10-C-3、M10-C-5、M10-C-6
 - `036b42c11` — M10-C-3（preset 漂移接线，R-147）、R-131 / R-142（CORS）、R-117（SDK 重新生成）、AT-05 / AT-08 覆盖
-- （本批）— M10-0-6 补做：make 页 spinner 分支接入 `SessionLoadErrorGate`（AT-18 由部分达成升为达成）
+- `509e09834` — M10-0-6 补做：make 页 spinner 分支接入 `SessionLoadErrorGate`（AT-18 由部分达成升为达成）
+- （本批）— D-AT05-1：缺失 `revision`/`index` 的帧不得被误去重（`adapter.ts` 新增 `streamFrameKey` + `events.ts` 保留缺失值；R-152 关闭）
 - `586cd849f` 起至本批的 `docs(M10)` / `ci(M10)` 提交 — **仅文档与门禁**（soak 启动与监控两次修正、DoD 追踪、发布清单重签、
   能力映射补充、M10-B-2 / M10-E…H / DMG 预案、四向核对脚本及其 CI 门禁）。**docs 提交不实现任务书条目，故不逐一登记**；
   由 `scripts/m10-fourway-check.py` 校验「基线以来的每个 `fix(` 实现类提交都已登记」。

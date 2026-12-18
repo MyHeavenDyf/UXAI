@@ -74,6 +74,18 @@ type SessionEventNotification = { sessionId: string; event: unknown }
  *
  * Business modules must never import DSH packages; they use this adapter only.
  */
+/**
+ * Dedupe key of one live `assistant-stream` chunk frame (D-AT05-1).
+ *
+ * A frame without a numeric `revision` cannot be told apart from another frame
+ * of the same attempt, so it is **never** deduplicated: coercing the missing
+ * value to `0` used to collapse every revision-less frame of an attempt into one
+ * key and drop the rest.
+ */
+export function streamFrameKey(sessionId: string, attemptId: string, revision: unknown) {
+  return typeof revision === "number" && Number.isFinite(revision) ? `${sessionId}:${attemptId}:${revision}` : undefined
+}
+
 export class AgentRuntime {
   private readonly process: DshProcess
   /** Model this runtime was started with; used to honor a later UI selection. */
@@ -584,8 +596,8 @@ export class AgentRuntime {
             const payload = frame.data as { sessionId?: string; frame?: unknown }
             const raw = payload.frame as { type?: string; attemptId?: string; revision?: number } | undefined
             if (raw?.type === "chunk") {
-              const key = `${String(payload.sessionId ?? "")}:${String(raw.attemptId ?? "")}:${Number(raw.revision ?? 0)}`
-              if (!rememberRevision(key)) continue
+              const key = streamFrameKey(String(payload.sessionId ?? ""), String(raw.attemptId ?? ""), raw.revision)
+              if (key !== undefined && !rememberRevision(key)) continue
             }
             const event = fromAssistantStreamFrame(String(payload.sessionId ?? ""), payload.frame)
             if (event) this.emit(event.sessionId, event)
