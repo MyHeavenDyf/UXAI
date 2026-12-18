@@ -1,7 +1,9 @@
 import { Database } from "@/storage/db"
 import { and, eq, inArray, sql } from "drizzle-orm"
 import { init } from "#db"
-import fs from "fs"
+import type nodeFs from "node:fs"
+import { instrumentSyncFs } from "@/util/instrumented-fs"
+const fs = instrumentSyncFs("chat.migration")
 import path from "path"
 import { SessionTable } from "./session.sql"
 import { fromRow, type Info } from "./session"
@@ -197,7 +199,7 @@ function sizeOf(file: string): number {
  *      只要求 > 0——见 backupAndVerify 里复用已有备份的分支)。
  */
 export function verifyBackupFile(file: string, expected: number | undefined): number {
-  let stat: fs.Stats
+  let stat: nodeFs.Stats
   try {
     stat = fs.statSync(file)
   } catch {

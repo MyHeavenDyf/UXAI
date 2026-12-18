@@ -1,5 +1,6 @@
 import { chmod, mkdir, readFile, stat as statFile, writeFile } from "fs/promises"
-import { createWriteStream, existsSync, statSync } from "fs"
+import { instrumentSyncFs } from "@/util/instrumented-fs"
+const { createWriteStream, existsSync, statSync } = instrumentSyncFs("util.filesystem")
 import { realpathSync } from "fs"
 import { dirname, isAbsolute, join, relative, resolve as pathResolve, win32 } from "path"
 import { Readable } from "stream"

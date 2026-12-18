@@ -49,7 +49,8 @@ import { Database, eq } from "@/storage/db"
 import { SessionTable } from "@/session/session.sql"
 import path from "path"
 import { homedir } from "os"
-import { readdirSync, readFileSync } from "fs"
+import { instrumentSyncFs } from "@/util/instrumented-fs"
+const { readdirSync, readFileSync } = instrumentSyncFs("agent.proto.theme")
 
 const log = Log.create({ service: "proto.theme" })
 

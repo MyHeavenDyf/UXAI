@@ -1,7 +1,9 @@
 import { Database } from "@/storage/db"
 import { eq, inArray, sql } from "drizzle-orm"
 import { init } from "#db"
-import fs from "fs"
+import type nodeFs from "node:fs"
+import { instrumentSyncFs } from "@/util/instrumented-fs"
+const fs = instrumentSyncFs("workspace.upgrade")
 import path from "path"
 import { MessageTable, PartTable, SessionTable } from "./session.sql"
 import type { SessionID } from "./schema"
@@ -98,7 +100,7 @@ interface OutputFile {
 function listOutputFiles(ws: string, sid: SessionID, out: OutputFile[]): void {
   const root = path.join(ws, SESSION_BASE_DIR, sid, OUTPUTS_DIR)
   const walk = (dir: string, rel: string) => {
-    let entries: fs.Dirent[]
+    let entries: nodeFs.Dirent[]
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true })
     } catch {

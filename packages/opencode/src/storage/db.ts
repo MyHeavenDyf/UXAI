@@ -9,6 +9,7 @@ import { NamedError } from "@opencode-ai/core/util/error"
 import z from "zod"
 import path from "path"
 import { readFileSync, readdirSync, existsSync, statSync } from "fs"
+import { recordLoopEnd, recordLoopStart } from "@/util/loop-trace"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { InstallationChannel } from "@opencode-ai/core/installation/version"
 import { InstanceState } from "@/effect/instance-state"
@@ -227,9 +228,11 @@ export function use<T>(callback: (trx: TxOrDb) => T): T {
       // bun:sqlite 全同步:顶层 use 是自动提交(每次写 = 一次磁盘级 WAL 提交)。
       // 慢事务打点与 transaction 同款——「建多个对话卡住」的机器相关性归因
       // (慢盘/杀毒实时扫描把每次提交拖到几十~几百 ms)直接靠这些日志量化。
+      recordLoopStart('db:use')
       const startedAt = Date.now()
       const result = ctx.provide({ effects, tx: Client() }, () => callback(Client()))
       const durationMs = Date.now() - startedAt
+      recordLoopEnd('db:use', durationMs)
       if (durationMs >= SLOW_OP_MS) {
         log.warn("[OCTO-PERF][DB] event=use.slow", { durationMs, thresholdMs: SLOW_OP_MS, stack: slowStack() })
       }
@@ -263,9 +266,11 @@ export function transaction<T>(
     if (err instanceof LocalContext.NotFound) {
       const effects: (() => void | Promise<void>)[] = []
       const txCallback = InstanceState.bind((tx: TxOrDb) => ctx.provide({ tx, effects }, () => callback(tx)))
+      recordLoopStart('db:tx')
       const startedAt = Date.now()
       const result = Client().transaction(txCallback, { behavior: options?.behavior })
       const durationMs = Date.now() - startedAt
+      recordLoopEnd('db:tx', durationMs)
       if (durationMs >= SLOW_OP_MS) {
         log.warn("[OCTO-PERF][DB] event=tx.slow", { durationMs, thresholdMs: SLOW_OP_MS, stack: slowStack() })
       }

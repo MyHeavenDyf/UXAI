@@ -8,6 +8,7 @@
 //   - OPENCODE_EVENT_LOOP_MONITOR=0  关闭
 import { monitorEventLoopDelay } from "node:perf_hooks"
 import * as Log from "@opencode-ai/core/util/log"
+import { dumpLoopTrace } from "./loop-trace"
 
 const log = Log.create({ service: "health" })
 
@@ -39,7 +40,11 @@ export function startEventLoopMonitor() {
     }
     // 只在异常时打 WARN，正常采样走 DEBUG，避免每秒一条噪音。
     if (fields.p99Ms >= WARN_P99_MS) {
-      log.warn("[OCTO-PERF][HEALTH] event=loop.lag", fields)
+      // 大停顿(≥500ms)附带飞行记录仪轨迹:停顿前最后一个「>」开始标记即
+      // 阻塞操作,其「<」结束标记落在真空期后并带时长——零 CPU 停顿的归因
+      // 全靠这行。小 lag 不带轨迹防刷屏。
+      const trace = fields.maxMs >= 500 ? dumpLoopTrace() : undefined
+      log.warn("[OCTO-PERF][HEALTH] event=loop.lag", trace ? { ...fields, trace } : fields)
     } else {
       log.debug("[OCTO-PERF][HEALTH] event=loop.sample", fields)
     }

@@ -2,7 +2,8 @@ import { restoreStyleTemplateUsage, templateUsageMetadata } from "@opencode-ai/c
 import { boardTemplateContent, boardTemplateReferenceNames } from "@opencode-ai/core/studio-board-template"
 import path from "node:path"
 import z from "zod"
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { instrumentSyncFs } from "@/util/instrumented-fs"
+const { existsSync, readFileSync, realpathSync, statSync } = instrumentSyncFs("studio.board")
 import {
   BoardDocument,
   BoardImport,
