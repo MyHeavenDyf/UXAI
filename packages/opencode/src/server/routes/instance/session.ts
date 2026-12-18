@@ -70,6 +70,46 @@ import {
 
 const log = Log.create({ service: "server" })
 
+type ReasoningEffortRefusal = {
+  code: string
+  message: string
+  provider?: string
+  model?: string
+  reasoningEffort?: string
+  supported?: string[]
+}
+
+/**
+ * Apply a prompt's model / reasoning selection, or return the refusal of an
+ * explicitly requested reasoning effort (M10-0-3b).
+ *
+ * DSH answers every rejected selection with `session/model-unavailable`; with
+ * an effort requested that rejection is a diagnosable 400, never a silent drop.
+ */
+function applyRuntimeModelSelection(sessionID: string, body: unknown) {
+  return selectRuntimeModel(sessionID, body as never).then(
+    () => undefined,
+    (error: unknown) => {
+      if ((error as { code?: string } | undefined)?.code !== "session/reasoning-effort-unavailable") throw error
+      return error as ReasoningEffortRefusal
+    },
+  )
+}
+
+function reasoningEffortRefusalResponse(refused: ReasoningEffortRefusal) {
+  return {
+    error: {
+      name: "ReasoningEffortUnavailable" as const,
+      code: refused.code,
+      message: refused.message,
+      provider: refused.provider,
+      model: refused.model,
+      reasoningEffort: refused.reasoningEffort,
+      supported: refused.supported ?? [],
+    },
+  }
+}
+
 const QueryBoolean = z.union([
   z.preprocess((value) => (value === "true" ? true : value === "false" ? false : value), z.boolean()),
   z.enum(["true", "false"]),
@@ -1353,7 +1393,11 @@ export const SessionRoutes = lazy(() =>
           // (not rejected) so existing callers keep working; the drop is logged.
           const ignored = unsupportedPromptFields(body as Record<string, unknown>)
           if (ignored.length > 0) log.warn("runtime.unsupported_prompt_field", { sessionID, fields: ignored })
-          await selectRuntimeModel(sessionID, body as never)
+          const refused = await applyRuntimeModelSelection(sessionID, body)
+          if (refused) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(reasoningEffortRefusalResponse(refused), 400)
+          }
           const key = submitKeyFrom(c.req.header("x-opencode-idempotency-key"), (body as { messageID?: unknown }).messageID)
           const picked = (body as { model?: { providerID?: string; modelID?: string } }).model
           const route =
@@ -1435,7 +1479,11 @@ export const SessionRoutes = lazy(() =>
           // P0-04: same parameter rules as the synchronous prompt.
           const ignored = unsupportedPromptFields(body as Record<string, unknown>)
           if (ignored.length > 0) log.warn("runtime.unsupported_prompt_field", { sessionID, fields: ignored })
-          await selectRuntimeModel(sessionID, body as never)
+          const refused = await applyRuntimeModelSelection(sessionID, body)
+          if (refused) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json(reasoningEffortRefusalResponse(refused), 400)
+          }
           // P0-05: a DSH session never falls back to the in-tree loop. A failed
           // enqueue surfaces as an error instead of a fake 204; a retried request
           // with the same idempotency key reuses the first receipt.

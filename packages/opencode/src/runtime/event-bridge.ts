@@ -21,6 +21,10 @@ function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
 }
 
+function asNumber(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
+}
+
 /**
  * Tail of each directory's publish queue (M8 B-10).
  *
@@ -184,6 +188,32 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
   const committedKey = (sessionId: string, attemptId: string) => `${sessionId}\0${attemptId}`
   /** Attempt ids seen per session, so a turn can clear exactly its own marks. */
   const committedAttempts = new Map<string, Set<string>>()
+  /**
+   * Sessions whose live stream is expired until the next attempt or turn starts
+   * (M9-38). An assistant commit that lands while no live row exists settles an
+   * attempt this bridge never saw, so a per-attempt mark cannot match its late
+   * frames — not even the empty-attempt mark, because the frames carry an
+   * attempt id. Every frame of such a session is noise: the authoritative row is
+   * already on the bus.
+   *
+   * The mark is armed only when the commit carries its durable position (DSH
+   * persists `assistant/message` as `{ message, turn, step }`, all required).
+   * Without a position a replayed frame and a new attempt are indistinguishable,
+   * so the legacy per-attempt mark stands alone and a second attempt of the same
+   * turn keeps streaming (B13-1).
+   *
+   * The mark is lifted only by positive evidence that a new attempt began:
+   * a durable `turn.started` / `step.started` of a later `seq` (same ordered log
+   * as the commit), or an `attempt.start` frame whose turn/step is strictly
+   * after the settled one — a control-plane frame carries no cursor and a
+   * reconnect replays it, so a frame alone must not lift the mark.
+   */
+  const staleStreams = new Map<string, { seq: number; turn: number; step: number }>()
+  /** Lift an expired-stream mark when a durable event proves a later position. */
+  const liftStale = (sessionId: string, seq: number) => {
+    const stale = staleStreams.get(sessionId)
+    if (stale && seq > stale.seq) staleStreams.delete(sessionId)
+  }
   /**
    * Tool calls of each session, by call id. Keyed per session on purpose: a
    * call id is only unique inside one session, so a global map let a parent
@@ -441,6 +471,7 @@ function readExitCode(
         committed.delete(committedKey(event.sessionId, attempt))
       }
       committedAttempts.delete(event.sessionId)
+      liftStale(event.sessionId, event.seq)
       turnToolEvents.delete(event.sessionId)
       compactionEvents.delete(event.sessionId)
       activeAssistantEvent.delete(event.sessionId)
@@ -451,7 +482,18 @@ function readExitCode(
       return
     }
     if (event.type === "step.started") {
+      // A step that starts after the settled commit belongs to a live attempt.
+      liftStale(event.sessionId, event.seq)
       RuntimeTurns.set(event.sessionId, event.turn, event.step)
+      return
+    }
+    if (event.type === "attempt.start") {
+      // Only a frame that is strictly after the settled position starts a new
+      // attempt; a replayed frame of the settled attempt must not lift the mark.
+      const stale = staleStreams.get(event.sessionId)
+      if (stale && (event.turn > stale.turn || (event.turn === stale.turn && event.step > stale.step))) {
+        staleStreams.delete(event.sessionId)
+      }
       return
     }
     if (event.type === "session.status") {
@@ -491,10 +533,15 @@ function readExitCode(
       const mapping = RuntimeSessionMap.get(event.sessionId)
       if (!mapping) return
       const attemptID = String((event as { attemptId?: string }).attemptId ?? "")
-      // A commit without prior live chunks means the stream lost the race; the
-      // authoritative message is already on the bus, so late chunks of *that*
-      // attempt are noise. Another attempt of the same turn still streams.
-      if (committed.has(committedKey(event.sessionId, attemptID)) && !streams.has(event.sessionId)) return
+      // The attempt a commit settled never streams again: its authoritative row
+      // is already on the bus. This holds even while another attempt of the turn
+      // is live — otherwise a late frame would evict that live row and rebuild a
+      // provisional one for an attempt that is already committed.
+      if (committed.has(committedKey(event.sessionId, attemptID))) return
+      // A commit without prior live chunks means the stream lost the race and
+      // the settled attempt is unknown, so every frame is late until the next
+      // attempt or turn starts (M9-38).
+      if (staleStreams.has(event.sessionId)) return
       const chunk = (event as { chunk?: { type?: string; index?: number; text?: string } }).chunk
       if (!chunk || (chunk.type !== "text-delta" && chunk.type !== "reasoning-delta")) return
       const type = chunk.type === "text-delta" ? "text" : "reasoning"
@@ -756,6 +803,16 @@ function readExitCode(
       const attempts = committedAttempts.get(event.sessionId) ?? new Set<string>()
       attempts.add(attempt)
       committedAttempts.set(event.sessionId, attempts)
+      // No live row: the settled attempt was never seen, so a per-attempt mark
+      // cannot match its late frames. Expire the session's stream instead.
+      if (!state) {
+        const data = asRecord((event.event as { data?: unknown }).data)
+        const turn = asNumber(data.turn)
+        const step = asNumber(data.step)
+        if (turn !== undefined && step !== undefined) {
+          staleStreams.set(event.sessionId, { seq: event.seq, turn, step })
+        }
+      }
     }
     const live = (state?.deltas ?? 0) > 0
     if (state) streams.delete(event.sessionId)

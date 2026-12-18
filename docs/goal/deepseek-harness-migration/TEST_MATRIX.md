@@ -821,3 +821,39 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 - M9-03：恢复「读路径写路由」后，「读路径不记录路由」用例失败（映射被写成默认 provider）。
 
 **未在本轮执行**：8h soak、provider 兼容性矩阵（8 个 skip 即此）、M9-37 的端到端用例（Bun 1.3.13 的 `node:http` 不在客户端断开时发 `close`，用例自跳过；Node 24.22 上语义已人工确认）、DMG / GUI 冒烟 / 签名公证 / Windows。
+
+## 30. 第十五轮 M10 第一批（2026-12-18）
+
+环境：macOS arm64；**固定二进制 bun 1.3.13**（`/Users/blue-zone-mac/.bun/install/cache/bun@1.3.13@@registry.npmmirror.com@@@1/bin/bun.exe`；并发 `bunx --bun bun@1.3.13` 会竞争并写坏 `$TMPDIR/bunx-501-bun@1.3.13`，本轮已实测）；DSH `.tmp/dsh`（`0.2.2-rc.5`）+ `.tmp/node24`（Node 24.22.3）。基线树：`.tmp/m10-baseline`（`git worktree`，detached `02bd77c9c`）。
+
+| 项目 | 命令 | 本分支 | 基线 `02bd77c9c` |
+|---|---|---|---|
+| opencode typecheck | `bun typecheck`（`packages/opencode`） | exit 0 | — |
+| app typecheck | `bun typecheck`（`packages/app`） | exit 0 | — |
+| runtime（真实 DSH） | `OCTO_DSH_BIN=… OCTO_NODE_BIN=… OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 … test test/runtime --timeout 300000` | **546 pass / 9 skip / 0 fail**（555 用例 / 75 文件，263s，exit 0） | 504 pass / 9 skip / 0 fail（513 / 66，243s，exit 0） |
+| server | `… test test/server --timeout 300000` | 288 pass / 1 todo / **10 fail**（exit 1） | 287 pass / 1 todo / **11 fail**（exit 1） |
+| app 全量 | `… test --conditions=browser --preload ./happydom.ts ./octoapp`（`packages/app`） | 1943 pass / 278 fail / 3 errors（2221 / 204） | 1913 pass / 280 fail / 3 errors（2193 / 200） |
+
+**逐条失败名比对**：三组**均无新增失败**；app 与 server 各有 1–2 条基线失败在本分支通过。`test/server` 的 10 个失败为既有基线（任务书 §13 M10-J-4 记 11 个，实测 10–15 随环境波动），待 triage。
+
+**M10-0 逐条红→绿（子 agent 记录，命令与退出码见各执行记录）**：
+
+| 条目 | 红 | 绿 |
+|---|---|---|
+| M10-0-1 删除保护四态 | 1 pass / 4 fail（启动失败 811ms 返回 true 并删数据；超时注入 20.9s 返回 true；另一宿主在写日志仍被 `rmSync`） | 5 pass（超时注入 20.9s → 5.03s 拒绝；日志与映射完好） |
+| M10-0-2 闸门令牌 | 探针：A 先退后 `stopping=false`、新提交被准入、条目被删使 B 的 `drain` 立即结算 | 8 pass（AT-02 四时序全绿） |
+| M10-0-3 推理档位 | 2 pass / 5 fail（选 high 后请求体 `reasoning_effort=undefined`；未知档位返回 200） | 35 pass / 0 fail（6 文件） |
+| M10-0-3b session-view 集成 | `reasoning_effort` 期望 `high` 实得 `undefined`；不支持档位 `ok` 期望 false 实得 true | 新增 2/2 + `session-view.test.ts` 14/14；相邻 6 套件 41 pass |
+| M10-0-4 实验路由守卫 | 10 fail（两后端停止中会话 prompt 返回 200） | 10 pass（AT-15 两后端 409） |
+| M10-0-5 收据终局 | 1 pass / 7 fail（`createReceiptReconciler` 不存在、未确认收据单击即丢弃） | 收据相关 6 文件 22 pass；**集成复核再红 2 → 修 → 77 pass** |
+| M10-0-6 失败可见 | 消费组件不存在 → 0 pass / 1 fail；元数据失败 `Received: null` | 重写后 13 pass；`context` 合跑 258 pass；全量无新增失败 |
+| M10-0-7 迁移入口 | 3 fail（`Module not found "script/migrate-sessions.ts"`） | 3 pass / 27 expect（真实 DSH 迁移 + 回滚 + 二次回滚） |
+| M10-0-8 M9-38 | 0 pass / 6 fail（AT-19 违反） | 50 pass / 0 fail（7 文件） |
+
+**集成阶段发现并修复的两处问题（lead）**：
+
+1. `createReceiptReconciler().confirm()` 用默认 `allowQueued=false` 调 `attempt()`，提交成功后的服务端确认**永不发出**（收据停在 `queued`）→ 改 `attempt(true)`；先红（6 pass / 2 fail）后绿。
+2. 两个删除保护注入测试在模块顶层写 `process.env.OPENCODE_RUNTIME_*` 且**不还原**，污染同进程后续文件（`routes.test.ts > surfaces a clear error when the switch is on but unconfigured` 失败）→ 加 `afterAll` 还原；全量由 545/1 fail 变为 **546 pass / 0 fail**。
+3. M10-0-6 的 DOM 测试渲染真实 `SyncProvider`，在套件合跑时因 `packages/ui/src/context/helper.tsx` 已被 Bun 默认 JSX 变换缓存而抛 `React is not defined`（基线全量已有同类报错）→ 改为 stub 两个 context 导出 + 抽出纯函数 `sessionLoadError` 由非 DOM 测试覆盖。
+
+**未在本轮执行**：`packages/desktop` 套件（本轮未触碰桌面代码）、8h soak、provider 兼容性矩阵（9 skip 即此）、M9-37 端到端（沿用 M9 口径）、真实 provider / 浏览器 / 打包态人工验收、**DSH 0.3 上的 AT 重跑（M10-B-4）**。

@@ -3,8 +3,19 @@ import { streamSSE } from "hono/streaming"
 import z from "zod"
 import { describeRoute, resolver, validator } from "hono-openapi"
 import { SessionID } from "@/session/schema"
-import { getRuntime, runtimeEnabled, runtimeStatus } from "@/runtime/service"
+import type { AgentRuntime } from "@/runtime/adapter"
+import {
+  getRuntime,
+  markRuntimeBusy,
+  markRuntimeIdle,
+  runtimeEnabled,
+  runtimeForPrompt,
+  runtimeForSession,
+  runtimeStatus,
+} from "@/runtime/service"
 import { buildMessageViews, readTokenUsage } from "@/runtime/read-model"
+import { RuntimeSessionMap } from "@/runtime/session-map"
+import { SUBMIT_STOPPING, SubmitGate } from "@/runtime/submit-gate"
 
 /**
  * Experimental product-layer surface for the DeepSeek Harness runtime (phase 8).
@@ -13,7 +24,51 @@ import { buildMessageViews, readTokenUsage } from "@/runtime/read-model"
  * untouched, so enabling `OPENCODE_RUNTIME=dsh` cannot regress the in-tree
  * runtime. They expose the Runtime Adapter through HTTP + SSE so the product
  * can drive DSH sessions while the switch is experimental.
+ *
+ * M10-0-4: the surface used to call `runtime.submit` / `cancel` / `subscribe`
+ * on "any runtime of this process", so it bypassed everything the product
+ * relies on: the session mapping, the SubmitGate, the busy marker that keeps
+ * the LRU from reclaiming a live runtime, the recorded route and the
+ * idempotency key. A session whose stop was being confirmed could still get a
+ * turn enqueued through it. Every session-scoped route therefore
+ *
+ * - refuses with 503 when the runtime switch is off (`runtimeEnabled()`),
+ * - refuses with 404 when the id is not a session the product mapped,
+ * - resolves the runtime of that session (`runtimeForSession` for reads and
+ *   control, `runtimeForPrompt` for the prompt so the route it really runs on
+ *   is recorded), and
+ * - the prompt enters the SubmitGate before anything is started, so a stop
+ *   either refuses it or waits for it instead of aborting a turn that was
+ *   enqueued behind its back.
  */
+const disabled = () => ({
+  error: {
+    name: "RuntimeDisabled",
+    code: "runtime/disabled",
+    message: "the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)",
+  },
+})
+
+const notMapped = (sessionID: string) => ({
+  error: {
+    name: "SessionNotMapped",
+    code: "session/not-mapped",
+    message: `session ${sessionID} is not a DeepSeek Harness session this host maps`,
+  },
+})
+
+const stopping = () => ({
+  error: {
+    name: "SessionStopping",
+    code: SUBMIT_STOPPING,
+    message: "the session is being stopped; no prompt can be enqueued",
+  },
+})
+
+const idempotency = (name: "IdempotencyConflict" | "IdempotencyPending", code: string, message?: string) => ({
+  error: { name, code, ...(message === undefined ? {} : { message }) },
+})
+
 export const RuntimeRoutes = () =>
   new Hono()
     .get(
@@ -48,8 +103,11 @@ export const RuntimeRoutes = () =>
       }),
       validator("param", z.object({ sessionID: SessionID.zod })),
       async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
         const { sessionID } = c.req.valid("param")
-        const runtime = await getRuntime()
+        const mapping = RuntimeSessionMap.get(sessionID)
+        if (!mapping) return c.json(notMapped(sessionID), 404)
+        const runtime = await runtimeForSession(sessionID, mapping.directory)
         const page = await runtime.control.events(sessionID, Number(c.req.query("fromSeq") ?? "0"), 1000)
         return c.json({ messages: buildMessageViews(page.events) })
       },
@@ -63,8 +121,11 @@ export const RuntimeRoutes = () =>
       }),
       validator("param", z.object({ sessionID: SessionID.zod })),
       async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
         const { sessionID } = c.req.valid("param")
-        const runtime = await getRuntime()
+        const mapping = RuntimeSessionMap.get(sessionID)
+        if (!mapping) return c.json(notMapped(sessionID), 404)
+        const runtime = await runtimeForSession(sessionID, mapping.directory)
         return c.json({ usage: (await readTokenUsage(runtime.control, sessionID)) ?? null })
       },
     )
@@ -78,11 +139,60 @@ export const RuntimeRoutes = () =>
       validator("param", z.object({ sessionID: SessionID.zod })),
       validator("json", z.object({ parts: z.array(z.record(z.string(), z.unknown())).default([]) })),
       async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
         const { sessionID } = c.req.valid("param")
         const body = c.req.valid("json")
-        const runtime = await getRuntime()
-        const receipt = await runtime.submit(sessionID, body.parts)
-        return c.json(receipt)
+        const mapping = RuntimeSessionMap.get(sessionID)
+        if (!mapping) return c.json(notMapped(sessionID), 404)
+        // M10-0-4: the ticket is taken before a runtime is resolved, so a stop
+        // that lands while this route is still starting one either refuses the
+        // submit or drains it — it can never abort a turn enqueued behind it.
+        const ticket = SubmitGate.enter(sessionID)
+        if (!ticket) return c.json(stopping(), 409)
+        let runtime: AgentRuntime | undefined
+        try {
+          // The prompt path records the route the turn really runs on, so a
+          // later recovery rebuilds the same provider/model (M9-03).
+          runtime = await runtimeForPrompt(sessionID, mapping.directory)
+          markRuntimeBusy(runtime, sessionID)
+          const key = c.req.header("x-opencode-idempotency-key")?.trim()
+          const receipt = await runtime
+            .submit(sessionID, body.parts, key === undefined || key.length === 0 ? undefined : key)
+            .catch((error: { code?: string }) => {
+              if (error.code === "idempotency/conflict") return "conflict" as const
+              if (error.code === "idempotency/pending") return "pending" as const
+              throw error
+            })
+          if (receipt === "conflict") {
+            markRuntimeIdle(runtime, sessionID)
+            return c.json(idempotency("IdempotencyConflict", "idempotency/conflict"), 409)
+          }
+          if (receipt === "pending") {
+            markRuntimeIdle(runtime, sessionID)
+            return c.json(
+              idempotency(
+                "IdempotencyPending",
+                "idempotency/pending",
+                "the submission may already be queued; poll the session receipt before retrying",
+              ),
+              409,
+            )
+          }
+          // The SDK materializes the session on the first accepted prompt: from
+          // here on a missing log is data loss, not an empty conversation (B12).
+          RuntimeSessionMap.markMaterialized(sessionID)
+          // M9-10: a reused receipt belongs to a turn this call did not enqueue,
+          // so no idle notice will ever release the busy marker it just added.
+          if (receipt.reused === true) markRuntimeIdle(runtime, sessionID)
+          return c.json(receipt)
+        } catch (error) {
+          if (runtime) markRuntimeIdle(runtime, sessionID)
+          throw error
+        } finally {
+          // The gate covers the enqueue only: a stop that begins afterwards must
+          // be able to abort the turn instead of waiting for it to finish.
+          SubmitGate.leave(ticket)
+        }
       },
     )
     .post(
@@ -94,8 +204,13 @@ export const RuntimeRoutes = () =>
       }),
       validator("param", z.object({ sessionID: SessionID.zod })),
       async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
         const { sessionID } = c.req.valid("param")
-        const runtime = await getRuntime()
+        const mapping = RuntimeSessionMap.get(sessionID)
+        if (!mapping) return c.json(notMapped(sessionID), 404)
+        // A cancel is the stop side of the gate: it must reach the runtime that
+        // really owns the session, never "any runtime of this process".
+        const runtime = await runtimeForSession(sessionID, mapping.directory)
         return c.json(await runtime.cancel(sessionID))
       },
     )
@@ -108,8 +223,11 @@ export const RuntimeRoutes = () =>
       }),
       validator("param", z.object({ sessionID: SessionID.zod })),
       async (c) => {
+      if (!runtimeEnabled()) return c.json(disabled(), 503)
       const { sessionID } = c.req.valid("param")
-      const runtime = await getRuntime()
+      const mapping = RuntimeSessionMap.get(sessionID)
+      if (!mapping) return c.json(notMapped(sessionID), 404)
+      const runtime = await runtimeForSession(sessionID, mapping.directory)
       return streamSSE(c, async (stream) => {
         const unsubscribe = runtime.subscribe(sessionID, (event) => {
           void stream.writeSSE({ data: JSON.stringify(event), event: event.type })

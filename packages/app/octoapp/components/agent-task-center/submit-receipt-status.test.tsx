@@ -53,7 +53,7 @@ describe("SubmitReceiptStatus", () => {
     }
   })
 
-  test("offers a safe retry and can be dismissed", async () => {
+  test("offers a safe retry and can be dismissed after an explicit confirmation", async () => {
     const { root, dispose } = mount("ses_1")
     try {
       let retried = 0
@@ -65,8 +65,13 @@ describe("SubmitReceiptStatus", () => {
       ;(root.querySelector("[data-submit-receipt-retry]") as HTMLButtonElement).click()
       expect(retried).toBe(1)
 
+      // M10-0-5: an unconfirmed receipt needs a second, explicit confirmation.
       const close = [...root.querySelectorAll("button")].find((item) => item.getAttribute("aria-label") === "关闭")
       ;(close as HTMLButtonElement).click()
+      expect(await waitFor(() => root.querySelector("[data-submit-receipt-confirm]") !== null)).toBe(true)
+      expect(root.querySelectorAll("[data-submit-receipt]").length).toBe(1)
+
+      ;(root.querySelector("[data-submit-receipt-confirm]") as HTMLButtonElement).click()
       expect(await waitFor(() => root.querySelectorAll("[data-submit-receipt]").length === 0)).toBe(true)
     } finally {
       dispose()

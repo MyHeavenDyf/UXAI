@@ -77,6 +77,7 @@ import {
 } from "./store/mcp-trigger"
 import { IllustrationInsightEmpty, IconSendBlue, IconStopBlue } from "./icons/illustrations"
 import { NewSessionView } from "@/components/session"
+import { SessionLoadErrorGate, SessionLoadErrorPanel } from "@/components/session-load-error"
 import { validateInsightFile, validateFileForExternal, formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, parseUploadedFiles, isImageFile, imageMimeFor, getExt, MENTION_BLOCK_HEADER } from "./lib/upload"
 import { importFileToWorktree } from "./utils/worktree-import"
 import { installInsightDebug, type SendRecord } from "./lib/debug-observer"
@@ -407,6 +408,14 @@ function InsightContent() {
   const needsSessionSync = createMemo(() => !routeSession() || sync.data.message[routeParams.id ?? ""] === undefined)
   const [sessionLoadFailed, setSessionLoadFailed] = createSignal(false)
   const [sessionLoadAttempt, setSessionLoadAttempt] = createSignal(0)
+  // M10-0-6 / AT-18：加载失败必须可见，且失败页不得显示为空会话。
+  // sync.session.error(id) 由 <SessionLoadErrorGate> 消费（见下方渲染分支）。
+  const retrySessionLoad = () => {
+    const id = routeParams.id
+    if (!id) return
+    setSessionLoadFailed(false)
+    setSessionLoadAttempt((attempt) => attempt + 1)
+  }
   createEffect(
     on(
       () => [routeParams.id, needsSessionSync(), isChildSession(), sessionLoadAttempt()] as const,
@@ -2877,15 +2886,16 @@ function InsightContent() {
                     /* 已有 id 但消息缓存未就绪：显示加载占位,绝不渲染空白。
                        否则切回已存在会话、缓存被清时中间区会整块空白(白屏 bug)。 */
                     <div class="size-full flex items-center justify-center">
-                      <Show when={sessionLoadFailed()} fallback={<div class="octo-spinner" />}>
-                        <div class="flex flex-col items-center gap-3">
-                          <p role="alert">无法加载会话，请重试。</p>
-                          <Button variant="secondary" onClick={() => setSessionLoadAttempt(attempt => attempt + 1)}>重试</Button>
-                        </div>
-                      </Show>
+                      <SessionLoadErrorGate sessionID={routeParams.id ?? ""} onRetry={retrySessionLoad}>
+                        <Show when={sessionLoadFailed()} fallback={<div class="octo-spinner" />}>
+                          <SessionLoadErrorPanel onRetry={retrySessionLoad} />
+                        </Show>
+                      </SessionLoadErrorGate>
                     </div>
                   }
                 >
+                {/* M10-0-6：加载失败且没有任何已加载消息时，错误态顶替空态（失败页不得显示为空会话）。 */}
+                <SessionLoadErrorGate sessionID={routeParams.id ?? ""} onRetry={retrySessionLoad}>
                 <div class="size-full flex flex-col items-center justify-center px-8 py-10 overflow-y-auto">
                   <NewSessionView worktree="" title="Octo Insight" subtitle="AI辅助用户洞察研究" />
 
@@ -3003,6 +3013,7 @@ function InsightContent() {
                     </Show>
                   </div>
                 </div>
+                </SessionLoadErrorGate>
                 </Show>
               }
             >

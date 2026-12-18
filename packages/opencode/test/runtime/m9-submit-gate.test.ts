@@ -47,10 +47,10 @@ describe("M9-01 submit gate", () => {
   })
 
   test("a submit is refused for the whole stop window", () => {
-    SubmitGate.beginStop(["ses_gate_b"])
+    const stop = SubmitGate.beginStop(["ses_gate_b"])
     expect(SubmitGate.enter("ses_gate_b")).toBeUndefined()
     expect(SubmitGate.stopping("ses_gate_b")).toBe(true)
-    SubmitGate.endStop(["ses_gate_b"])
+    SubmitGate.endStop(stop)
     expect(SubmitGate.stopping("ses_gate_b")).toBe(false)
     expect(SubmitGate.enter("ses_gate_b")).toBeDefined()
   })
@@ -69,19 +69,19 @@ describe("M9-01 submit gate", () => {
   })
 
   test("a stop never admits a submit that starts after it began", () => {
-    SubmitGate.beginStop(["ses_gate_e"])
+    const stop = SubmitGate.beginStop(["ses_gate_e"])
     const admitted = SubmitGate.enter("ses_gate_e")
     expect(admitted).toBeUndefined()
     // Nothing was admitted, so an abort sent now cannot miss a turn.
     expect(SubmitGate.inflight("ses_gate_e")).toBe(0)
-    SubmitGate.endStop(["ses_gate_e"])
+    SubmitGate.endStop(stop)
   })
 
   test("the bookkeeping of an idle session is dropped", () => {
     SubmitGate.enter("ses_gate_f")!
     // A ticket that is never released must not keep the session forever.
-    SubmitGate.beginStop(["ses_gate_f"])
-    SubmitGate.endStop(["ses_gate_f"])
+    const stop = SubmitGate.beginStop(["ses_gate_f"])
+    SubmitGate.endStop(stop)
     expect(SubmitGate.inflight("ses_gate_f")).toBe(1)
     SubmitGate.reset()
     expect(SubmitGate.inflight("ses_gate_f")).toBe(0)
@@ -100,11 +100,12 @@ describe("M9-01 / M9-03 auto-continue preconditions", () => {
   test("no dispatch record is spent while the session is being stopped", async () => {
     RuntimeSessionMap.upsert({ dshSessionID: "ses_m9_stop", octoSessionID: "ses_m9_stop_octo", directory: workspace, migrated: false })
     const plan = planFor("ses_m9_stop_octo")
-    SubmitGate.beginStop(["ses_m9_stop"])
+    const stop = SubmitGate.beginStop(["ses_m9_stop"])
     await continueRecoveredPlan(plan.planId, workspace)
     // The sweep retries later; nothing was claimed, so nothing can be lost.
     expect(Dispatch.get(`auto-continue:${plan.planId}:0`)).toBeUndefined()
     expect(TaskPlan.status(plan.planId).blocked).toBeUndefined()
+    SubmitGate.endStop(stop)
   })
 
   test("a session without a recorded route is blocked, not run on a default model", async () => {

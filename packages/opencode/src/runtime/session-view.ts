@@ -1,5 +1,6 @@
-import { copyFile, mkdir, readFile, stat } from "node:fs/promises"
-import { existsSync, readdirSync, realpathSync, rmSync } from "node:fs"
+import { copyFile, mkdir, readdir, readFile, stat } from "node:fs/promises"
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs"
+import { randomUUID } from "node:crypto"
 import path from "node:path"
 import { Effect } from "effect"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
@@ -715,7 +716,9 @@ export async function promptRuntimeSession(
   // R-64: route the turn to the runtime started with the composer's provider and
   // model. Two sessions on different providers in one workspace therefore use
   // two runtimes, so a first turn can never inherit the other provider's route.
-  const runtime = await runtimeForPrompt(mapping.dshSessionID, mapping.directory, options.route)
+  // M10-0-3b: that routing re-selects the model, so it carries the session's
+  // requested reasoning effort instead of resetting it.
+  const runtime = await runtimeForPrompt(mapping.dshSessionID, mapping.directory, routeWithEffort(mapping.dshSessionID, options.route))
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
   // Read only this turn's events after the wait instead of re-reading and
@@ -943,6 +946,23 @@ export async function turnStartedSince(
   dshSessionID: string,
   cursor: number,
 ) {
+  return (await turnStartedSinceDetailed(control, dshSessionID, cursor)) !== "quiet"
+}
+
+/**
+ * What the log says about a turn after `cursor` (M10-0-1).
+ *
+ * `unavailable` keeps the two refusals apart: a turn that really started after
+ * the stop (`unconfirmed`) and a log nobody could read (`unavailable`) both
+ * refuse a delete, but only the second one is a failed query.
+ */
+export type TurnSince = "started" | "quiet" | "unavailable"
+
+export async function turnStartedSinceDetailed(
+  control: { events: (sessionId: string, fromSeq?: number, limit?: number) => Promise<{ events: unknown[] }> },
+  dshSessionID: string,
+  cursor: number,
+): Promise<TurnSince> {
   let from = cursor + 1
   for (let page = 0; page < 20; page++) {
     const result = await control.events(dshSessionID, from, 500).catch((error: unknown) => {
@@ -950,17 +970,17 @@ export async function turnStartedSince(
       if ((error as { code?: string } | undefined)?.code === "session/not-found") return { events: [] as unknown[], missing: true }
       return undefined
     })
-    if (!result || !Array.isArray(result.events)) return true
-    if ((result as { missing?: boolean }).missing === true) return false
+    if (!result || !Array.isArray(result.events)) return "unavailable"
+    if ((result as { missing?: boolean }).missing === true) return "quiet"
     const events = result.events as Array<{ type?: string; seq?: number }>
-    if (events.some((event) => event.type === "turn/start")) return true
-    if (events.length < 500) return false
+    if (events.some((event) => event.type === "turn/start")) return "started"
+    if (events.length < 500) return "quiet"
     const last = events.at(-1)
     const next = typeof last?.seq === "number" ? last.seq + 1 : from + 500
-    if (next <= from) return true
+    if (next <= from) return "unavailable"
     from = next
   }
-  return true
+  return "unavailable"
 }
 
 /**
@@ -1019,10 +1039,106 @@ export async function abortAndConfirmSession(octoSessionID: string, confirmTimeo
  * - `stopped`: the session family runs nothing and no turn started after the stop;
  * - `unconfirmed`: a turn may still run — a submit never settled, the family did
  *   not go idle, or a turn started after the stop was requested;
- * - `no-runtime`: no runtime of this host serves the session, so nothing of it
- *   runs here and there is nothing to stop.
+ * - `no-runtime`: no runtime of this host serves the session and nothing on
+ *   disk shows another host of the shared `DSH_HOME` writing it, so nothing of
+ *   it runs anywhere;
+ * - `unavailable`: the runtime could not be asked at all — a connection, config
+ *   or start failure, or a query that timed out (M10-0-1).
+ *
+ * M10-0-1: `unavailable` and `unconfirmed` both refuse a delete. Only a proven
+ * absence (`no-runtime`) or a confirmed stop (`stopped`) authorizes one; a
+ * failed query is not proof that nothing runs.
  */
-export type StopOutcome = "stopped" | "unconfirmed" | "no-runtime"
+export type StopOutcome = "stopped" | "unconfirmed" | "no-runtime" | "unavailable"
+
+/** How long a session log may stay unwritten before it counts as quiet (M10-0-1). */
+const logQuietMs = () => Math.max(0, Number(process.env.OCTO_RUNTIME_LOG_QUIET_MS ?? 15_000))
+
+/** Every on-disk log directory of one DSH session under a (possibly shared) DSH home. */
+async function sessionLogDirs(home: string | undefined, dshSessionID: string) {
+  if (!home) return []
+  const root = path.join(home, "sessions")
+  const scopes = await readdir(root).catch(() => [] as string[])
+  const dirs = await Promise.all(
+    scopes.map(async (scope) => {
+      const dir = path.join(root, scope, dshSessionID)
+      const info = await stat(dir).catch(() => undefined)
+      return info?.isDirectory() === true ? dir : undefined
+    }),
+  )
+  return dirs.filter((dir): dir is string => dir !== undefined)
+}
+
+/** Newest write below one session log directory; 0 when it holds nothing. */
+async function newestWrite(dir: string) {
+  const entries = await readdir(dir).catch(() => [] as string[])
+  const stats = await Promise.all(
+    [dir, ...entries.map((entry) => path.join(dir, entry))].map((target) => stat(target).catch(() => undefined)),
+  )
+  return stats.reduce((newest, info) => Math.max(newest, info?.mtimeMs ?? 0), 0)
+}
+
+/**
+ * Whether a host sharing this `DSH_HOME` may be writing one of these sessions
+ * right now (M10-0-1).
+ *
+ * This host can only see its own runtimes. A recent write to a session log is
+ * the evidence that another host — or an orphaned child of an earlier process
+ * — still holds the session, and a log under an in-flight writer must never be
+ * removed under it.
+ */
+export async function logWrittenRecently(home: string | undefined, sessionIDs: readonly string[]) {
+  const dirs = (await Promise.all(sessionIDs.map((sessionID) => sessionLogDirs(home, sessionID)))).flat()
+  const writes = await Promise.all(dirs.map(newestWrite))
+  const cutoff = Date.now() - logQuietMs()
+  return writes.some((written) => written >= cutoff)
+}
+
+/**
+ * Obtain a runtime for a stop, bounded by the stop's own deadline (M10-0-1).
+ *
+ * A start that never answers used to hold the whole stop — and a delete with
+ * it — for as long as the child lived. The abandoned start is left to settle
+ * on its own; what it learns afterwards cannot change this stop's answer.
+ */
+async function acquireRuntimeForStop(dshSessionID: string, directory: string, timeoutMs: number) {
+  let resolveTimeout!: (value: { timedOut: true }) => void
+  const timeout = new Promise<{ timedOut: true }>((resolve) => (resolveTimeout = resolve))
+  const timer = setTimeout(() => resolveTimeout({ timedOut: true }), Math.max(0, timeoutMs))
+  const pending = runtimeForSession(dshSessionID, directory).then(
+    (runtime) => ({ runtime }),
+    (error: unknown) => ({ error }),
+  )
+  const result = await Promise.race([pending, timeout])
+  clearTimeout(timer)
+  return result
+}
+
+/**
+ * Wait until the family reports no running turn and nothing queued.
+ *
+ * `unavailable` means the runtime could not be asked; a probe that fails is
+ * retried until the deadline and only then reported, so a transient read error
+ * does not end a stop that would still have been confirmed.
+ */
+async function awaitFamilyIdle(
+  runtime: AgentRuntime,
+  sessionIDs: readonly string[],
+  timeoutMs: number,
+  intervalMs = 100,
+): Promise<"idle" | "busy" | "unavailable"> {
+  const deadline = Date.now() + timeoutMs
+  let failed = false
+  for (;;) {
+    const states = await Promise.all(sessionIDs.map((sessionID) => readSessionState(runtime, sessionID)))
+    if (states.every((state) => state !== undefined && state.running !== true && (state.queue?.length ?? 0) === 0)) {
+      return "idle"
+    }
+    if (states.some((state) => state === undefined)) failed = true
+    if (Date.now() >= deadline) return failed ? "unavailable" : "busy"
+    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+  }
+}
 
 export async function abortAndConfirmSessionDetailed(
   octoSessionID: string,
@@ -1037,15 +1153,39 @@ export async function abortAndConfirmSessionDetailed(
       .map((entry) => entry.dshSessionID),
   ]
   const deadline = Date.now() + confirmTimeoutMs
-  SubmitGate.beginStop(family)
+  const token = SubmitGate.beginStop(family)
   try {
     if (!(await SubmitGate.drain(family, Math.max(0, deadline - Date.now())))) return "unconfirmed"
-    const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory).catch(() => undefined)
-    if (!runtime) return "no-runtime"
+    // M10-0-1: absence has to be proven, never inferred from a failed start.
+    // Only a runtime of this host can say what runs here; when there is none,
+    // the disk decides whether anything can be in flight at all.
+    const home = Flag.OPENCODE_RUNTIME_DSH_HOME
+    const served =
+      runtimesForDirectory(mapping.directory).length > 0 ||
+      family.some((sessionID) => RuntimeInstances.forSession(sessionID) !== undefined)
+    if (!served) {
+      const dirs = (await Promise.all(family.map((sessionID) => sessionLogDirs(home, sessionID)))).flat()
+      // Nothing on disk: there is no log to destroy and nothing that could be
+      // writing one.
+      if (dirs.length === 0) return "no-runtime"
+      // A log another host may be writing right now must not be touched, and a
+      // runtime started here could not abort that host's turn anyway.
+      if (await logWrittenRecently(home, family)) return "unconfirmed"
+    }
+    const acquired = await acquireRuntimeForStop(
+      mapping.dshSessionID,
+      mapping.directory,
+      Math.max(0, deadline - Date.now()),
+    )
+    // A connection, config or start failure — and a start that never answered
+    // — say nothing about the session, so they refuse the stop.
+    if (!("runtime" in acquired)) return "unavailable"
+    const runtime = acquired.runtime
     const watermarks = new Map<string, number>()
     for (const dshSessionID of family) {
       const state = await readSessionState(runtime, dshSessionID)
-      watermarks.set(dshSessionID, state?.cursor ?? 0)
+      if (!state) return "unavailable"
+      watermarks.set(dshSessionID, state.cursor ?? 0)
     }
     for (let round = 0; round < ABORT_ROUNDS; round++) {
       const remaining = deadline - Date.now()
@@ -1057,24 +1197,19 @@ export async function abortAndConfirmSessionDetailed(
       // A round gets a share of the deadline, so a later round can abort again:
       // one probe used to consume the whole budget and made the loop unreachable.
       const budget = Math.min(remaining, Math.max(250, Math.floor(remaining / (ABORT_ROUNDS - round))))
-      const idle = await confirmSessionsIdle(
-        async (dshSessionID) => {
-          const state = await readSessionState(runtime, dshSessionID)
-          if (!state) throw new Error(`the state of session ${dshSessionID} could not be read`)
-          return { running: state.running === true, queued: state.queue?.length ?? 0 }
-        },
-        family,
-        budget,
-      )
-      if (!idle) continue
+      const idle = await awaitFamilyIdle(runtime, family, budget)
+      if (idle === "unavailable") return "unavailable"
+      if (idle === "busy") continue
       for (const dshSessionID of family) {
-        if (await turnStartedSince(runtime.control, dshSessionID, watermarks.get(dshSessionID) ?? 0)) return "unconfirmed"
+        const since = await turnStartedSinceDetailed(runtime.control, dshSessionID, watermarks.get(dshSessionID) ?? 0)
+        if (since === "unavailable") return "unavailable"
+        if (since === "started") return "unconfirmed"
       }
       return "stopped"
     }
     return "unconfirmed"
   } finally {
-    SubmitGate.endStop(family)
+    SubmitGate.endStop(token)
   }
 }
 
@@ -1101,7 +1236,8 @@ export async function submitRuntimePromptAsync(
   if (!mapping) return undefined
   // M9-01: refuse before a runtime is started for a session that is being stopped.
   if (SubmitGate.stopping(mapping.dshSessionID)) throw submitStopping()
-  const runtime = await runtimeForPrompt(mapping.dshSessionID, mapping.directory, options.route)
+  // M10-0-3b: the routing select must carry the requested effort (see above).
+  const runtime = await runtimeForPrompt(mapping.dshSessionID, mapping.directory, routeWithEffort(mapping.dshSessionID, options.route))
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
   const ticket = SubmitGate.enter(mapping.dshSessionID)
@@ -1338,13 +1474,89 @@ export function unsupportedPromptFields(payload: Record<string, unknown>): strin
  * must not issue `session/select-model`: DSH validates it against the LLM catalog
  * and answers `session/model-unavailable` on a stale catalog, which used to fail
  * the whole second message with HTTP 500.
+ *
+ * M10-0-3b: an explicitly requested reasoning effort is part of the selection.
+ * DSH replaces the whole selection on `session/select-model`, so an effort that
+ * changes while the model stays the same still has to be sent — and an effort
+ * that did not change must not re-issue the RPC.
  */
 export function needsSessionModelSelect(
   runtime: { provider: string; model: string },
   requested: { providerID?: string; modelID?: string },
+  effort?: { requested?: string; applied?: string },
 ): boolean {
   if (requested.providerID === undefined || requested.modelID === undefined) return false
-  return runtime.provider !== requested.providerID || runtime.model !== requested.modelID
+  if (runtime.provider !== requested.providerID || runtime.model !== requested.modelID) return true
+  return effort?.requested !== undefined && effort.requested !== effort.applied
+}
+
+/** Reasoning effort the composer asked for, per DSH session (M10-0-3b). */
+const requestedVariant = new Map<string, string>()
+/** Reasoning effort DSH confirmed for that session through `session/select-model`. */
+const appliedVariant = new Map<string, string>()
+
+/**
+ * The route a prompt path hands to `runtimeForPrompt` (M10-0-3b).
+ *
+ * That call issues its own `session/select-model` whenever a route is given, and
+ * DSH's selection has no effort field unless one is sent: an effort applied by
+ * `selectRuntimeModel` was silently reset to the model default on the very next
+ * prompt. The requested effort therefore travels with the route.
+ */
+function routeWithEffort(dshSessionID: string, route?: { provider: string; model: string }) {
+  const effort = requestedVariant.get(dshSessionID)
+  if (route === undefined || effort === undefined) return route
+  return { ...route, reasoningEffort: effort }
+}
+
+/** Efforts DSH advertises for one model of its catalog; empty when unknown. */
+function catalogEfforts(catalog: unknown, provider: string, model: string) {
+  const groups = (asRecord(catalog).groups ?? []) as Array<Record<string, unknown>>
+  const group = groups.find((entry) => entry.id === provider)
+  const models = (asRecord(group).models ?? []) as Array<Record<string, unknown>>
+  const efforts = asRecord(asRecord(models.find((entry) => entry.id === model)).reasoning).efforts
+  return (Array.isArray(efforts) ? efforts : []).map((effort) => String(asRecord(effort).id ?? ""))
+}
+
+/**
+ * Explicit "the runtime cannot run this reasoning effort" error (M10-0-3b).
+ *
+ * DSH answers every rejected selection with `session/model-unavailable`, which
+ * the host used to swallow. With an effort explicitly requested that swallow
+ * means the effort is dropped without a trace, so the caller gets the DSH code,
+ * the requested effort, the model and the efforts DSH does advertise.
+ */
+export async function reasoningEffortUnavailable(
+  directory: string,
+  runtime: AgentRuntime | undefined,
+  model: { providerID: string; modelID: string },
+  variant: string,
+  cause: unknown,
+) {
+  // The routing select can refuse before this session-view holds a runtime, so
+  // any runtime of the workspace can answer "which efforts does DSH advertise".
+  const source = runtime ?? (await getRuntime(directory).catch(() => undefined))
+  const catalog = await source?.control.modelCatalog().catch(() => undefined)
+  const supported = catalogEfforts(catalog, model.providerID, model.modelID)
+  const detail = supported.length > 0 ? `; supported efforts: ${supported.join(", ")}` : ""
+  // DSH answers every rejected selection with the same code, so its own words
+  // are what tells an unsupported effort from an unavailable model.
+  const reason = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : undefined
+  const reported = reason === undefined ? "" : ` (runtime: ${reason})`
+  return Object.assign(
+    new Error(
+      `provider "${model.providerID}" model "${model.modelID}" does not support reasoning effort "${variant}"${detail}${reported}`,
+    ),
+    {
+      code: "session/reasoning-effort-unavailable",
+      dshCode: "session/model-unavailable",
+      provider: model.providerID,
+      model: model.modelID,
+      reasoningEffort: variant,
+      supported,
+      cause,
+    },
+  )
 }
 
 /**
@@ -1362,27 +1574,61 @@ export async function selectRuntimeModel(
     if (payload.variant !== undefined) throw unsupportedRuntimeOperation("session.prompt(variant without model)")
     return undefined
   }
-  const runtime = await runtimeForPrompt(mapping.dshSessionID, mapping.directory, {
-    provider: payload.model.providerID,
-    model: payload.model.modelID,
+  const model = { providerID: payload.model.providerID, modelID: payload.model.modelID }
+  // The prompt path re-selects the model through `runtimeForPrompt`; it must
+  // carry the same effort or it resets the selection made here.
+  if (payload.variant === undefined) requestedVariant.delete(mapping.dshSessionID)
+  else requestedVariant.set(mapping.dshSessionID, payload.variant)
+  const routed = await runtimeForPrompt(mapping.dshSessionID, mapping.directory, {
+    provider: model.providerID,
+    model: model.modelID,
+    ...(payload.variant === undefined ? {} : { reasoningEffort: payload.variant }),
+  }).catch((error: unknown) => {
+    const code = (error as { code?: string } | undefined)?.code
+    // M10-0-3b: routing refuses an unsupported effort by falling back to a
+    // dedicated runtime, which would run the turn without the effort at all.
+    if (code !== "session/model-unavailable" || payload.variant === undefined) throw error
+    return { refused: error } as const
   })
-  // The runtime already runs the requested model: selecting again can fail on a
-  // stale LLM catalog (DSH answers session/model-unavailable) even though the
-  // turn would be correct. Only issue the RPC when the model actually changes.
-  if (!needsSessionModelSelect(runtime, payload.model)) return true
+  if ("refused" in routed) {
+    log.warn("runtime.reasoning_effort_refused", { sessionID: mapping.dshSessionID, variant: payload.variant, error: String(routed.refused) })
+    throw await reasoningEffortUnavailable(mapping.directory, undefined, model, payload.variant!, routed.refused)
+  }
+  // The runtime already runs the requested model and effort: selecting again can
+  // fail on a stale LLM catalog (DSH answers session/model-unavailable) even
+  // though the turn would be correct. Only issue the RPC when something changes.
+  if (
+    !needsSessionModelSelect(routed, model, {
+      requested: payload.variant,
+      applied: appliedVariant.get(mapping.dshSessionID),
+    })
+  )
+    return true
   try {
-    await runtime.control.sessionSelectModel({
+    await routed.control.sessionSelectModel({
       sessionId: mapping.dshSessionID,
-      provider: payload.model.providerID,
-      model: payload.model.modelID,
+      provider: model.providerID,
+      model: model.modelID,
       ...(payload.variant === undefined ? {} : { reasoningEffort: payload.variant }),
     })
+    if (payload.variant === undefined) appliedVariant.delete(mapping.dshSessionID)
+    else appliedVariant.set(mapping.dshSessionID, payload.variant)
   } catch (error) {
     const code = (error as { code?: string } | undefined)?.code
     // not-found: the session is created lazily by the first prompt with the
-    // start-time route above. model-unavailable: keep the prompt working on the
-    // runtime's model instead of failing the whole send (second-message 500).
-    if (code !== "session/not-found" && code !== "session/model-unavailable") throw error
+    // start-time route above, so the effort can only apply from the next turn.
+    if (code === "session/not-found") {
+      if (payload.variant !== undefined) {
+        log.warn("runtime.reasoning_effort_deferred", { sessionID: mapping.dshSessionID, variant: payload.variant })
+      }
+      return true
+    }
+    // model-unavailable without an explicit effort: keep the prompt working on
+    // the runtime's model instead of failing the whole send (second-message 500).
+    if (code !== "session/model-unavailable") throw error
+    if (payload.variant === undefined) return true
+    // An effort the caller explicitly asked for must never be dropped silently.
+    throw await reasoningEffortUnavailable(mapping.directory, routed, model, payload.variant, error)
   }
   return true
 }
@@ -1533,6 +1779,11 @@ export async function getRuntimeSessionTodos(octoSessionID: string) {
  * turn would otherwise keep writing a log that no longer exists and keep
  * calling tools with no mapping. Returns `false` in that case; the caller
  * reports it instead of pretending the session is gone.
+ *
+ * M10-0-1: a query that failed refuses it too (`unavailable`), and the log
+ * directory is moved aside instead of being destroyed — an open write handle of
+ * another host keeps writing into the moved file, and a mistaken delete stays
+ * recoverable.
  */
 export async function deleteRuntimeSession(octoSessionID: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
@@ -1542,20 +1793,30 @@ export async function deleteRuntimeSession(octoSessionID: string) {
   // here killed their turns mid-flight. The session's own turn is cancelled and
   // confirmed first; its log directory is per session, so removing it cannot
   // touch another session's history.
-  const outcome = await abortAndConfirmSessionDetailed(octoSessionID).catch(() => "unconfirmed" as const)
-  // A turn that may still run must not have its log removed under it.
-  if (outcome === "unconfirmed") return false
+  const outcome = await abortAndConfirmSessionDetailed(octoSessionID).catch(() => "unavailable" as const)
+  // A turn that may still run — or a runtime nobody could ask — must not have
+  // its log removed under it.
+  if (outcome === "unconfirmed" || outcome === "unavailable") {
+    log.warn("refusing to delete a session whose stop was not confirmed", { octoSessionID, outcome })
+    return false
+  }
+  const home = Flag.OPENCODE_RUNTIME_DSH_HOME
   if (outcome === "no-runtime") {
     log.warn("deleting a session no runtime of this host serves", { octoSessionID })
+    // The stop proved absence a moment ago; a host that started writing since
+    // then still wins over the delete.
+    if (await logWrittenRecently(home, [mapping.dshSessionID])) return false
   }
 
-  const home = Flag.OPENCODE_RUNTIME_DSH_HOME
   if (home) {
     const sessionsRoot = path.join(home, "sessions")
     if (existsSync(sessionsRoot)) {
+      const trash = path.join(home, ".octo-deleted")
       for (const scope of readdirSync(sessionsRoot)) {
         const dir = path.join(sessionsRoot, scope, mapping.dshSessionID)
-        if (existsSync(dir)) rmSync(dir, { recursive: true, force: true })
+        if (!existsSync(dir)) continue
+        mkdirSync(trash, { recursive: true })
+        renameSync(dir, path.join(trash, `${mapping.dshSessionID}-${Date.now()}-${randomUUID().slice(0, 8)}`))
       }
     }
   }
@@ -1585,6 +1846,8 @@ export async function deleteRuntimeSession(octoSessionID: string) {
   forgetSessionClaims([mapping.dshSessionID, octoSessionID], planIDs)
   RuntimeInstances.forgetSession(mapping.dshSessionID)
   RuntimeTurns.clear(mapping.dshSessionID)
+  requestedVariant.delete(mapping.dshSessionID)
+  appliedVariant.delete(mapping.dshSessionID)
   forgetSessionOwner(mapping.dshSessionID)
 
   Database.use((db) =>

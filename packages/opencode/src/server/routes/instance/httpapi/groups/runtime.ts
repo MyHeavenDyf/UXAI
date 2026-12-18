@@ -30,6 +30,38 @@ export const RuntimePromptPayload = Schema.Struct({
   parts: Schema.Array(UnknownRecord),
 })
 
+/**
+ * M10-0-4: the experimental surface answers with the same envelope the legacy
+ * Hono routes use (`{ error: { name, code, message? } }`), so a client cannot
+ * tell the two backends apart. Three statuses, one class each:
+ *
+ * - 503 `runtime/disabled` — the runtime switch is off;
+ * - 404 `session/not-mapped` — the id is not a session this host maps;
+ * - 409 — a submit the gate refuses (`session/stopping`, `idempotency/conflict`,
+ *   `idempotency/pending`); the code says which one.
+ */
+const RuntimeErrorPayload = {
+  error: Schema.Struct({
+    name: Schema.String,
+    code: Schema.String,
+    message: Schema.optional(Schema.String),
+  }),
+}
+
+export class RuntimeDisabledError extends Schema.ErrorClass<RuntimeDisabledError>("RuntimeDisabledError")(
+  RuntimeErrorPayload,
+  { httpApiStatus: 503 },
+) {}
+
+export class RuntimeSessionNotMappedError extends Schema.ErrorClass<RuntimeSessionNotMappedError>(
+  "RuntimeSessionNotMappedError",
+)(RuntimeErrorPayload, { httpApiStatus: 404 }) {}
+
+export class RuntimeSubmitRefusedError extends Schema.ErrorClass<RuntimeSubmitRefusedError>("RuntimeSubmitRefusedError")(
+  RuntimeErrorPayload,
+  { httpApiStatus: 409 },
+) {}
+
 export const RuntimeApi = HttpApi.make("runtime").add(
   HttpApiGroup.make("runtime")
     .add(
@@ -42,19 +74,26 @@ export const RuntimeApi = HttpApi.make("runtime").add(
       HttpApiEndpoint.get("messages", RuntimePaths.messages, {
         params: { sessionID: Schema.String },
         success: described(Schema.Struct({ messages: Schema.Array(UnknownRecord) }), "Message views"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError],
       }),
       HttpApiEndpoint.get("usage", RuntimePaths.usage, {
         params: { sessionID: Schema.String },
         success: described(Schema.Struct({ usage: Schema.NullOr(UnknownRecord) }), "DSH token usage projection"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError],
       }),
       HttpApiEndpoint.post("prompt", RuntimePaths.prompt, {
         params: { sessionID: Schema.String },
         payload: RuntimePromptPayload,
-        success: described(Schema.Struct({ messageId: Schema.String }), "Durable enqueue receipt"),
+        success: described(
+          Schema.Struct({ messageId: Schema.String, reused: Schema.optional(Schema.Boolean) }),
+          "Durable enqueue receipt",
+        ),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeSubmitRefusedError],
       }),
       HttpApiEndpoint.post("cancel", RuntimePaths.cancel, {
         params: { sessionID: Schema.String },
         success: described(Schema.Struct({ accepted: Schema.Boolean }), "Cancellation acknowledgement"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError],
       }),
       HttpApiEndpoint.get("events", RuntimePaths.events, {
         params: { sessionID: Schema.String },

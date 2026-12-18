@@ -56,7 +56,7 @@ import { useGlobalSync } from "@/context/global-sync"
 import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useServer } from "@/context/server"
-import { SubmitReceipts, reconcileSubmitReceipt } from "@/context/submit-receipt"
+import { SubmitReceipts, createReceiptReconciler, reconcileSubmitReceipt } from "@/context/submit-receipt"
 import { createAgentTaskClient } from "@/utils/agent-task-client"
 import { SDKProvider, useSDK } from "@/context/sdk"
 import { Identifier } from "@/utils/id"
@@ -4718,33 +4718,30 @@ const sessionMessagesLoaded = createMemo(() => {
         const current = server.current
         return current ? createAgentTaskClient({ ...current.http, directory: sdk.directory }) : undefined
       })()
-      const reconcile = async () => {
-        if (!reconcileClient) return
-        SubmitReceipts.reconciling(sessionId, messageID)
-        try {
-          const result = await reconcileSubmitReceipt(reconcileClient, sessionId, messageID)
-          if (result.status === "queued") {
-            SubmitReceipts.queued(sessionId, messageID, result.messageId)
-            window.setTimeout(() => SubmitReceipts.clear(sessionId, messageID), 6_000)
-            return
-          }
-          if (result.status === "retry") {
-            SubmitReceipts.retry(sessionId, messageID, "服务端未找到该消息，可安全重试")
-            return
-          }
-          SubmitReceipts.unknown(sessionId, messageID)
-        } catch {
-          SubmitReceipts.unknown(sessionId, messageID)
-        }
-      }
+      // M10-0-5: one reconciler per submit attempt owns the terminal state of the
+      // receipt — a submitting timeout becomes unknown, and unknown keeps
+      // reconciling with backoff until the attempt cap (then needs-operator).
+      let activeReconciler: ReturnType<typeof createReceiptReconciler> | undefined
       const submitQueued = () => {
+        activeReconciler?.cancel()
+        const reconciler = createReceiptReconciler({
+          sessionID: sessionId,
+          messageID,
+          fetch: () =>
+            reconcileClient
+              ? reconcileSubmitReceipt(reconcileClient, sessionId, messageID)
+              : Promise.resolve({ status: "unknown" as const }),
+          onQueued: () => window.setTimeout(() => SubmitReceipts.clear(sessionId, messageID), 6_000),
+        })
+        activeReconciler = reconciler
         SubmitReceipts.submitting(sessionId, messageID)
+        reconciler.armSubmitTimeout()
         return sdk.client.session.promptAsync(payload).then(() => {
           SubmitReceipts.queued(sessionId, messageID)
-          window.setTimeout(() => void reconcile(), 800)
+          reconciler.confirm()
         }).catch((error) => {
           SubmitReceipts.failed(sessionId, messageID, error instanceof Error ? error.message : String(error))
-          window.setTimeout(() => void reconcile(), 1_200)
+          reconciler.start()
           throw error
         })
       }
@@ -6962,7 +6959,7 @@ const sessionMessagesLoaded = createMemo(() => {
                       </div>
                     </Show>
 
-                    <SubmitReceiptStatus sessionID={params.id} />
+                    <SubmitReceiptStatus sessionID={params.id} t={language.t} />
                     <AttachmentBar
                       attachments={attachments()}
                       onRemove={removeAttachment}
@@ -7440,7 +7437,7 @@ onPreview={(url) => {
                     </div>
                   </Show>
 
-                  <SubmitReceiptStatus sessionID={params.id} />
+                  <SubmitReceiptStatus sessionID={params.id} t={language.t} />
                   <AttachmentBar
                     attachments={attachments()}
                     onRemove={removeAttachment}

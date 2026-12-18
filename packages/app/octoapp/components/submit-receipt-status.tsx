@@ -1,5 +1,12 @@
-import { For, Show, createMemo } from "solid-js"
-import { SubmitReceipts, receiptStatusText, type PendingSubmit } from "@/context/submit-receipt"
+import { For, Show, createMemo, createSignal } from "solid-js"
+import {
+  RECEIPT_UNCONFIRMED,
+  SubmitReceipts,
+  receiptTextFallback,
+  receiptTextKey,
+  type PendingSubmit,
+  type ReceiptTextKey,
+} from "@/context/submit-receipt"
 
 const color: Record<PendingSubmit["status"], string> = {
   submitting: "var(--octo-brand, #0a59f7)",
@@ -8,16 +15,28 @@ const color: Record<PendingSubmit["status"], string> = {
   unknown: "var(--octo-warning, #b26a00)",
   retry: "var(--octo-danger, #d93025)",
   failed: "var(--octo-danger, #d93025)",
+  "needs-operator": "var(--octo-danger, #d93025)",
 }
 
 /**
  * Pending submission receipts for the active session. A failed or unconfirmed
  * enqueue stays visible with a safe retry (same idempotency key), so a user can
  * tell "did my message get through?" without guessing from the transcript.
+ *
+ * M10-0-5: an unconfirmed receipt (submitting / reconciling / unknown / retry /
+ * needs-operator) cannot be dismissed in one click — discarding it would remove
+ * the only evidence of whether the message was enqueued, so it takes a second,
+ * explicit confirmation.
  */
-export function SubmitReceiptStatus(props: { sessionID?: string }) {
+export function SubmitReceiptStatus(props: { sessionID?: string; t?: (key: ReceiptTextKey) => string }) {
   const items = SubmitReceipts.forSession(props.sessionID)
   const rows = createMemo(() => items())
+  const [confirming, setConfirming] = createSignal<string | undefined>(undefined)
+  const text = (key: ReceiptTextKey) => props.t?.(key) ?? receiptTextFallback[key]
+  const dismiss = (item: PendingSubmit) => {
+    setConfirming(undefined)
+    SubmitReceipts.clear(item.sessionID, item.messageID)
+  }
   return (
     <Show when={rows().length > 0}>
       <div style={{ display: "flex", "flex-direction": "column", gap: "4px", margin: "0 12px" }}>
@@ -38,7 +57,7 @@ export function SubmitReceiptStatus(props: { sessionID?: string }) {
               }}
             >
               <span style={{ width: "6px", height: "6px", "border-radius": "50%", background: color[item.status] }} />
-              <span>{receiptStatusText[item.status]}</span>
+              <span>{text(receiptTextKey[item.status])}</span>
               <Show when={item.error && item.status !== "submitting"}>
                 <span
                   style={{
@@ -52,7 +71,11 @@ export function SubmitReceiptStatus(props: { sessionID?: string }) {
                 </span>
               </Show>
               <div style={{ flex: 1 }} />
-              <Show when={(item.status === "retry" || item.status === "failed") && item.retry}>
+              <Show
+                when={
+                  (item.status === "retry" || item.status === "failed" || item.status === "needs-operator") && item.retry
+                }
+              >
                 <button
                   type="button"
                   data-submit-receipt-retry
@@ -66,22 +89,77 @@ export function SubmitReceiptStatus(props: { sessionID?: string }) {
                   }}
                   onClick={() => item.retry?.()}
                 >
-                  重试
+                  {text("submit.receipt.action.retry")}
                 </button>
               </Show>
-              <button
-                type="button"
-                aria-label="关闭"
-                style={{
-                  border: "none",
-                  background: "transparent",
-                  cursor: "pointer",
-                  color: "var(--octo-text-tertiary, #999)",
-                }}
-                onClick={() => SubmitReceipts.clear(item.sessionID, item.messageID)}
+              <Show
+                when={RECEIPT_UNCONFIRMED.includes(item.status)}
+                fallback={
+                  <button
+                    type="button"
+                    aria-label={text("submit.receipt.action.close")}
+                    style={{
+                      border: "none",
+                      background: "transparent",
+                      cursor: "pointer",
+                      color: "var(--octo-text-tertiary, #999)",
+                    }}
+                    onClick={() => dismiss(item)}
+                  >
+                    ×
+                  </button>
+                }
               >
-                ×
-              </button>
+                <Show
+                  when={confirming() === item.messageID}
+                  fallback={
+                    <button
+                      type="button"
+                      aria-label={text("submit.receipt.action.close")}
+                      style={{
+                        border: "none",
+                        background: "transparent",
+                        cursor: "pointer",
+                        color: "var(--octo-text-tertiary, #999)",
+                      }}
+                      onClick={() => setConfirming(item.messageID)}
+                    >
+                      ×
+                    </button>
+                  }
+                >
+                  <button
+                    type="button"
+                    data-submit-receipt-confirm
+                    style={{
+                      padding: "2px 8px",
+                      "border-radius": "var(--octo-radius-md, 6px)",
+                      border: "1px solid var(--octo-border-default, rgba(0,0,0,0.12))",
+                      background: "var(--octo-surface-page, #fff)",
+                      color: "var(--octo-text-primary, #191919)",
+                      cursor: "pointer",
+                    }}
+                    onClick={() => dismiss(item)}
+                  >
+                    {text("submit.receipt.action.confirmDiscard")}
+                  </button>
+                  <button
+                    type="button"
+                    data-submit-receipt-cancel
+                    style={{
+                      padding: "2px 8px",
+                      "border-radius": "var(--octo-radius-md, 6px)",
+                      border: "1px solid var(--octo-border-default, rgba(0,0,0,0.12))",
+                      background: "var(--octo-surface-page, #fff)",
+                      color: "var(--octo-text-primary, #191919)",
+                      cursor: "pointer",
+                    }}
+                    onClick={() => setConfirming(undefined)}
+                  >
+                    {text("submit.receipt.action.cancel")}
+                  </button>
+                </Show>
+              </Show>
             </div>
           )}
         </For>

@@ -159,6 +159,19 @@ describe("selectRuntimeModel", () => {
     expect(needsSessionModelSelect(runtime, {})).toBe(false)
     expect(needsSessionModelSelect(runtime, { providerID: "volcengine" })).toBe(false)
   })
+
+  test("selects when only the reasoning effort changes (M10-0-3b)", () => {
+    const same = { providerID: "volcengine", modelID: "deepseek-v4.1-flash" }
+    // The model is unchanged, so the old rule answered `false` and the effort
+    // never reached DSH at all.
+    expect(needsSessionModelSelect(runtime, same, { requested: "high", applied: undefined })).toBe(true)
+    expect(needsSessionModelSelect(runtime, same, { requested: "high", applied: "low" })).toBe(true)
+    // Unchanged model *and* unchanged effort must still not issue the RPC.
+    expect(needsSessionModelSelect(runtime, same, { requested: "high", applied: "high" })).toBe(false)
+    // No effort requested: the existing tolerance stays.
+    expect(needsSessionModelSelect(runtime, same, { requested: undefined, applied: "high" })).toBe(false)
+    expect(needsSessionModelSelect(runtime, same)).toBe(false)
+  })
 })
 
 describe("assistant turn duration", () => {

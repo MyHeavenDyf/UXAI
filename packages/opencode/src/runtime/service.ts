@@ -1089,7 +1089,7 @@ function recordSessionRoute(dshSessionID: string, runtime: AgentRuntime, route?:
 export async function runtimeForPrompt(
   dshSessionID: string,
   directory: string,
-  route?: { provider: string; model: string },
+  route?: { provider: string; model: string; reasoningEffort?: string },
 ): Promise<AgentRuntime> {
   const owner = ownerEntry(dshSessionID)
   // Only *this* session's in-flight turn pins it to its runtime: another
@@ -1120,22 +1120,28 @@ export async function runtimeForPrompt(
   // "already owned by an active write handle" for as long as the old runtime
   // keeps serving another session of the workspace.
   if (owner && owner.runtime.alive) {
-    const switched = await owner.runtime
-      .selectModel(dshSessionID, route.provider, route.model)
-      .then(() => true)
-      .catch((error: unknown) => {
-        const code = (error as { code?: string } | undefined)?.code
-        // The session is not materialized in that runtime, or the model is not
-        // available there: fall back to a dedicated runtime.
-        if (code === "session/not-found" || code === "session/model-unavailable") return false
-        throw error
-      })
-    if (switched) {
+    // M10-0-3b: DSH replaces the whole selection, so an omitted effort resets a
+    // previously selected one. The caller's effort travels with the route.
+    const outcome = await owner.runtime
+      .selectModel(dshSessionID, route.provider, route.model, route.reasoningEffort)
+      .then(
+        () => ({ ok: true as const }),
+        (error: unknown) => ({ ok: false as const, error }),
+      )
+    if (outcome.ok) {
       owner.lastUsed = Date.now()
       bindRuntimeSession(dshSessionID, owner.runtime)
       recordSessionRoute(dshSessionID, owner.runtime, route)
       return owner.runtime
     }
+    const code = (outcome.error as { code?: string } | undefined)?.code
+    // The session is not materialized in that runtime, or the model is not
+    // available there: fall back to a dedicated runtime.
+    if (code !== "session/not-found" && code !== "session/model-unavailable") throw outcome.error
+    // M10-0-3b: an explicitly requested reasoning effort the owner refuses must
+    // not be answered with that silent fallback — it would drop the effort and
+    // run the turn on the model default.
+    if (route.reasoningEffort !== undefined && code === "session/model-unavailable") throw outcome.error
   }
   const next = await startRuntime(path.resolve(directory), route)
   if (owner && owner.runtime !== next.runtime) {

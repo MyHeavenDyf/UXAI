@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { Effect } from "effect"
+import { mergeDeep } from "remeda"
 import { jsonSchema, streamText, tool, wrapLanguageModel, type ModelMessage, type Tool } from "ai"
 import * as Log from "@opencode-ai/core/util/log"
 import { Plugin } from "@/plugin"
@@ -127,6 +128,22 @@ async function readBody(req: IncomingMessage) {
  */
 export const FALLBACK_CONTEXT_WINDOW = 128_000
 
+/**
+ * Effort id that stands for "the provider's own default". The DSH-side plugin
+ * advertises it for a reasoning model whose host variants are unknown; an
+ * explicit selection of it applies no variant options (M10-0-3).
+ */
+export const DEFAULT_REASONING_EFFORT = "default"
+
+/**
+ * Efforts advertised to DSH for one model: the host's own variant ids, which
+ * are exactly the ids `session/select-model` may carry and this bridge can map
+ * onto provider options (M10-0-3).
+ */
+export function toReasoningEfforts(model: Provider.Model) {
+  return Object.keys(model.variants ?? {}).map((id) => ({ id, name: id }))
+}
+
 export function toModelInfo(model: Provider.Model) {
   return {
     provider: model.providerID,
@@ -136,6 +153,7 @@ export function toModelInfo(model: Provider.Model) {
     outputLimit: model.limit.output,
     inputModalities: model.capabilities.attachment ? ["text", "image"] : ["text"],
     reasoning: model.capabilities.reasoning,
+    reasoningEfforts: toReasoningEfforts(model),
     toolCall: model.capabilities.toolcall,
     temperature: model.capabilities.temperature,
   }
@@ -320,6 +338,27 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
           },
         })
 
+        // M10-0-3: the effort the UI selected must either reach the provider as
+        // its variant's provider options or fail with a diagnosable error. The
+        // bridge used to declare `reasoningEffort` only in its request type and
+        // never pass it to `streamText`, so a selected effort was dropped in
+        // silence and the request body was identical to an unselected one.
+        const effort = typeof body.reasoningEffort === "string" && body.reasoningEffort.length > 0 ? body.reasoningEffort : undefined
+        const variant = effort === undefined || effort === DEFAULT_REASONING_EFFORT ? undefined : model.variants?.[effort]
+        if (effort !== undefined && effort !== DEFAULT_REASONING_EFFORT && variant === undefined) {
+          controllers.delete(abort)
+          const supported = toReasoningEfforts(model)
+            .map((item) => item.id)
+            .join(", ")
+          json(res, 400, {
+            error: {
+              message: `model "${body.provider}/${body.model}" does not support reasoning effort "${effort}"; supported efforts: ${supported === "" ? "none" : supported}`,
+              code: "UNSUPPORTED_REASONING_EFFORT",
+            },
+          })
+          return
+        }
+
         // OctoAgent context (agent prompt / environment / instructions / memory /
         // skills) is prepended to DSH's own system message (decision D-030).
         // The product agent recorded for the session wins over DSH's own agent
@@ -336,6 +375,9 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
         const octoSystem = context.system.map((block) => ({ role: "system" as const, content: block }))
 
         const transformOptions = ProviderTransform.options({ model, sessionID: "runtime-bridge" })
+        // The variant wins over the model's base options, exactly as the in-tree
+        // path merges it last (`src/session/llm.ts:137-148`).
+        const requestOptions = variant === undefined ? transformOptions : mergeDeep(transformOptions, variant)
 
         // Plugin mapping (phase 6): apply the same `chat.params` / `chat.headers`
         // hooks the in-tree LLM path applies (`src/session/llm.ts:168-205`).
@@ -363,7 +405,7 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
                     topP: ProviderTransform.topP(model),
                     topK: ProviderTransform.topK(model),
                     maxOutputTokens: body.maxTokens ?? ProviderTransform.maxOutputTokens(model),
-                    options: transformOptions,
+                    options: requestOptions,
                   },
                 )
                 const { headers } = yield* plugin.trigger(

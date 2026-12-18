@@ -1,13 +1,25 @@
 import { Effect } from "effect"
 import * as Stream from "effect/Stream"
 import * as Queue from "effect/Queue"
-import { HttpServerResponse } from "effect/unstable/http"
+import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import * as Sse from "effect/unstable/encoding/Sse"
 import * as InstanceState from "@/effect/instance-state"
+import type { AgentRuntime } from "@/runtime/adapter"
 import { buildMessageViews, readTokenUsage } from "@/runtime/read-model"
-import { getRuntime, runtimeEnabled, runtimeStatus } from "@/runtime/service"
+import {
+  getRuntime,
+  markRuntimeBusy,
+  markRuntimeIdle,
+  runtimeEnabled,
+  runtimeForPrompt,
+  runtimeForSession,
+  runtimeStatus,
+} from "@/runtime/service"
+import { RuntimeSessionMap } from "@/runtime/session-map"
+import { SUBMIT_STOPPING, SubmitGate } from "@/runtime/submit-gate"
 import { InstanceHttpApi } from "../api"
+import { RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeSubmitRefusedError } from "../groups/runtime"
 
 const sseEvent = (event: string, data: unknown): Sse.Event => ({
   _tag: "Event",
@@ -15,6 +27,37 @@ const sseEvent = (event: string, data: unknown): Sse.Event => ({
   id: undefined,
   data: typeof data === "string" ? data : JSON.stringify(data),
 })
+
+/**
+ * M10-0-4: the same guards as the legacy Hono routes, with the same envelopes.
+ *
+ * - the runtime switch off answers 503 `runtime/disabled`;
+ * - an id this host does not map answers 404 `session/not-mapped`;
+ * - a prompt enters the SubmitGate before a runtime is resolved, so a session
+ *   whose stop is being confirmed cannot get a turn through this surface, and
+ *   the prompt path records the route it really ran on, the busy marker that
+ *   keeps the LRU from reclaiming a live runtime, and the idempotency key.
+ */
+const disabledPayload = () => ({
+  error: {
+    name: "RuntimeDisabled",
+    code: "runtime/disabled",
+    message: "the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)",
+  },
+})
+
+const notMappedPayload = (sessionID: string) => ({
+  error: {
+    name: "SessionNotMapped",
+    code: "session/not-mapped",
+    message: `session ${sessionID} is not a DeepSeek Harness session this host maps`,
+  },
+})
+
+const disabled = () => new RuntimeDisabledError({ error: disabledPayload().error })
+const notMapped = (sessionID: string) => new RuntimeSessionNotMappedError({ error: notMappedPayload(sessionID).error })
+const refused = (name: string, code: string, message?: string) =>
+  new RuntimeSubmitRefusedError({ error: { name, code, ...(message === undefined ? {} : { message }) } })
 
 export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", (handlers) =>
   Effect.gen(function* () {
@@ -34,35 +77,108 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
       )
       .handle("messages", (ctx) =>
         Effect.gen(function* () {
-          const runtime = yield* runtimeFor()
-          const page = yield* Effect.promise(() => runtime.control.events(ctx.params.sessionID, 0, 1000))
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const mapping = RuntimeSessionMap.get(sessionID)
+          if (!mapping) return yield* Effect.fail(notMapped(sessionID))
+          const runtime = yield* Effect.promise(() => runtimeForSession(sessionID, mapping.directory))
+          const page = yield* Effect.promise(() => runtime.control.events(sessionID, 0, 1000))
           return { messages: [...buildMessageViews(page.events)] as unknown as Array<Record<string, unknown>> }
         }),
       )
       .handle("usage", (ctx) =>
         Effect.gen(function* () {
-          const runtime = yield* runtimeFor()
-          const usage = yield* Effect.promise(() => readTokenUsage(runtime.control, ctx.params.sessionID))
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const mapping = RuntimeSessionMap.get(sessionID)
+          if (!mapping) return yield* Effect.fail(notMapped(sessionID))
+          const runtime = yield* Effect.promise(() => runtimeForSession(sessionID, mapping.directory))
+          const usage = yield* Effect.promise(() => readTokenUsage(runtime.control, sessionID))
           return { usage: usage ?? null }
         }),
       )
       .handle("prompt", (ctx) =>
         Effect.gen(function* () {
-          const runtime = yield* runtimeFor()
-          return yield* Effect.promise(() => runtime.submit(ctx.params.sessionID, [...ctx.payload.parts]))
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const mapping = RuntimeSessionMap.get(sessionID)
+          if (!mapping) return yield* Effect.fail(notMapped(sessionID))
+          // The ticket is taken before a runtime is resolved, so a stop that
+          // lands while this route is still starting one either refuses the
+          // submit or drains it — it can never abort a turn enqueued behind it.
+          const ticket = SubmitGate.enter(sessionID)
+          if (!ticket)
+            return yield* Effect.fail(
+              refused("SessionStopping", SUBMIT_STOPPING, "the session is being stopped; no prompt can be enqueued"),
+            )
+          const key = (yield* HttpServerRequest.HttpServerRequest).headers["x-opencode-idempotency-key"]?.trim()
+          const outcome = yield* Effect.promise(async () => {
+            let runtime: AgentRuntime | undefined
+            try {
+              // The prompt path records the route the turn really runs on, so a
+              // later recovery rebuilds the same provider/model (M9-03).
+              runtime = await runtimeForPrompt(sessionID, mapping.directory)
+              markRuntimeBusy(runtime, sessionID)
+              const receipt = await runtime
+                .submit(sessionID, [...ctx.payload.parts], key === undefined || key.length === 0 ? undefined : key)
+                .catch((error: { code?: string }) => {
+                  if (error.code === "idempotency/conflict") return "conflict" as const
+                  if (error.code === "idempotency/pending") return "pending" as const
+                  throw error
+                })
+              if (receipt === "conflict" || receipt === "pending") {
+                markRuntimeIdle(runtime, sessionID)
+                return receipt
+              }
+              // The SDK materializes the session on the first accepted prompt:
+              // from here on a missing log is data loss (B12).
+              RuntimeSessionMap.markMaterialized(sessionID)
+              // M9-10: a reused receipt belongs to a turn this call did not
+              // enqueue, so no idle notice will release the busy marker.
+              if (receipt.reused === true) markRuntimeIdle(runtime, sessionID)
+              return receipt
+            } catch (error) {
+              if (runtime) markRuntimeIdle(runtime, sessionID)
+              throw error
+            } finally {
+              // The gate covers the enqueue only: a stop that begins afterwards
+              // must be able to abort the turn instead of waiting for it.
+              SubmitGate.leave(ticket)
+            }
+          })
+          if (outcome === "conflict")
+            return yield* Effect.fail(refused("IdempotencyConflict", "idempotency/conflict"))
+          if (outcome === "pending")
+            return yield* Effect.fail(
+              refused(
+                "IdempotencyPending",
+                "idempotency/pending",
+                "the submission may already be queued; poll the session receipt before retrying",
+              ),
+            )
+          return outcome
         }),
       )
       .handle("cancel", (ctx) =>
         Effect.gen(function* () {
-          const runtime = yield* runtimeFor()
-          return yield* Effect.promise(() => runtime.cancel(ctx.params.sessionID))
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const mapping = RuntimeSessionMap.get(sessionID)
+          if (!mapping) return yield* Effect.fail(notMapped(sessionID))
+          // A cancel is the stop side of the gate: it must reach the runtime
+          // that really owns the session, never "any runtime of this process".
+          const runtime = yield* Effect.promise(() => runtimeForSession(sessionID, mapping.directory))
+          return yield* Effect.promise(() => runtime.cancel(sessionID))
         }),
       )
       .handleRaw(
         "events",
         Effect.fn("RuntimeHttpApi.events")(function* (ctx: { params: { sessionID: string } }) {
-          const runtime = yield* runtimeFor()
           const sessionID = ctx.params.sessionID
+          if (!runtimeEnabled()) return HttpServerResponse.jsonUnsafe(disabledPayload(), { status: 503 })
+          const mapping = RuntimeSessionMap.get(sessionID)
+          if (!mapping) return HttpServerResponse.jsonUnsafe(notMappedPayload(sessionID), { status: 404 })
+          const runtime = yield* Effect.promise(() => runtimeForSession(sessionID, mapping.directory))
           const events = Stream.callback<{ type: string }>((queue) => {
             const unsubscribe = runtime.subscribe(sessionID, (event) => {
               Queue.offerUnsafe(queue, event)

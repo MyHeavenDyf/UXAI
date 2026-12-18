@@ -2,6 +2,8 @@
 
 > 本文是**只读分析产物**：未修改任何源码、未解决任何冲突、未提交。文中「事实」均可由第 0 节命令复现；「判断 / 建议」单独标注，不与事实混写。
 
+> **⚠️ 口径更新（M10-I-1，2026-12-18）**：第 0–6 节的基准是**陈旧的 `origin/dev` 引用** `e0b2600b4`（2026-12-16），其中的 **132 / 179 / 309 / 319 / 67 / 23** 等数字**已不成立**，仅作历史记录保留。当前口径见 **§7**（`origin/dev` = `a21551ee0`，落后 **195**、领先 **283**）。每次 fetch 后请用 `docs/goal/deepseek-harness-migration/scripts/dev-sync-recompute.sh` 重算，结果追加到 `dev-sync-history.tsv`。
+
 ---
 
 ## 0. 复现命令
@@ -192,3 +194,32 @@ git cherry -v HEAD origin/dev | grep -c '^-'      # 0
 - 未执行任何合并、冲突解决、提交、删除；仅创建本文件。
 - 冲突块统计来自 `git merge-tree <merge-base> HEAD origin/dev`（旧式三参数形式，只读，不写工作区与 index）。
 - 「已同步 / 已一致」判断基于 blob SHA 相同，不等于语义等价的完整证明；仍建议对 3.3 列表做一次抽样 diff 复核。
+
+---
+
+## 7. M10-I-1 重算（2026-12-18，事实）
+
+**复现方式**：`docs/goal/deepseek-harness-migration/scripts/dev-sync-recompute.sh`（只读；fetch 后重算并把一行追加到 `dev-sync-history.tsv`）。
+
+| 指标 | 旧口径（§0–§6，陈旧引用） | **当前口径（2026-12-18 fetch）** |
+| --- | --- | --- |
+| 本分支 HEAD | `cfc4031de` | **`02bd77c9c`**（M9 第十四轮） |
+| `origin/dev` | `e0b2600b4` | **`a21551ee00d6ae2aa6e43f13475f5aeac0e58e86`** |
+| merge-base | `aab55d6d8` | `aab55d6d8`（未变） |
+| 落后（dev 独有提交） | 132 | **195** |
+| 领先（本分支独有提交） | 179 | **283** |
+| dev 侧改动文件（`HEAD...origin/dev`） | 309 | **399** |
+| ├ `packages/app/octoapp` | — | **183** |
+| └ `packages/opencode/src` | — | **98** |
+| 两侧重叠文件（相对 merge-base 都改过） | 67 | **79** |
+
+**自旧基准以来的新增 dev 提交**：`e0b2600b4..a21551ee0` = **63 个**（44 个单亲 + 19 个 merge）；按前缀粗分：`fix` 21 / `feat` 17 / `style` 3 / `perf` 2 / `Revert` 1。
+
+**新增提交的主要能力域**（来自提交标题，事实）：`model-status`（模型闲忙状态感知，10+ 提交，含速度采样/在途无响应/指示灯）、`memory`（记忆弹窗交互、提示组件、重复标题校验）、`schedule`（「在对话中创建」路由修复）、`studio`（涂鸦编辑、主体识别、画布样式/撤销）、`insight`（按需加载 mention 文件）、`provider`（服务端落盘最近使用模型）、`permission`（中断的 ask 补发事件、未知 requestID 返回 404）、`perf(desktop)`（markdown 解析卸主进程、持久化写去抖、异步化 stat/list）、Design 资产库与 Session 切换性能、关闭分享入口。
+
+**与 M10 的关系（判断）**：
+1. `model-status` 与 `memory` 两条线在 dev 仍在收敛（工作区存在已修改的《模型闲忙状态感知系统——质量收敛与最终合入长程任务书》），按任务书 §12 M10-I-5 的口径**按任务书集成而非简单搬运**。
+2. `packages/app/octoapp/context/sync.tsx` 与 `global-sync/queue.ts` 同时在重叠文件列表中，且属 PR #1264 冲突文件（M10-I-4）；本轮 M10-0-6 会修改 `sync.tsx`，集成时需一并处理。
+3. `permission` 的「未知 requestID 返回 404」与本分支 `approval`/`question` 桥的 requestID 处理存在语义交集，集成时需复核。
+
+**未执行（明确标注）**：本节**未**重做能力域逐提交分类表（§2/§3 的旧表仍基于 `e0b2600b4`）、**未**重做 `merge-tree` 冲突预演、**未**解决任何冲突、未合并。`UI_PARITY.md`（M10-I-2）与 R-88 五个取舍点（M10-I-3）**未执行**。

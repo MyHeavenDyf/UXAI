@@ -176,6 +176,19 @@
 |---|---|---|---|---|---|---|
 | R-106 | **MCP 列表的 per-session 作用域在生产不生效**：宿主 `GET /runtime/mcp/list?sessionId=` 已按会话 agent 过滤并有测试，但 `packages/octo-mcp-bridge` 以 profile 级轮询（无 sessionId），而 DSH 的 `ctx.mcpManager.register` 没有会话维度，因此生产仍返回该 workspace 的全部已授权服务器 | 中 | 宿主侧单测通过；生产插件不传 sessionId | 需要 DSH 提供会话级 MCP 注册，或在插件侧按会话注册；在此之前凭据仍留在宿主（不随列表下发），风险限于「agent 可见范围」而非凭据泄露 | 底座/安全 | 开放 |
 | R-107 | **模型侧 `octo_plan_cancel` 只进入 `cancelling`**：工具在发起取消的 turn 内运行，宿主不能从工具内中止该 turn；最终取消需产品端确认停止 | 低 | M9-14 契约：`plan-tools.ts` / `task-bridge.ts` 改为 `beginCancel` | 产品 UI 的取消按钮（可重试）完成确认；如需模型侧终结，需要 DSH 暴露 turn 外取消 | 底座/任务 | 已接受 |
-| R-108 | **本机没有 runtime 服务该会话时仍允许删除**：`deleteRuntimeSession` 只在「停止未确认」时拒绝；`no-runtime`（本机无该会话的 runtime）记警告后继续 | 低 | M9-13：`abortAndConfirmSessionDetailed` 三态 | 另一宿主仍可能在飞 turn 时写日志；跨宿主存活证明未实现（与 R-104 同源） | 底座/会话 | 已接受 |
+| R-108 | **本机没有 runtime 服务该会话时仍允许删除**：`deleteRuntimeSession` 只在「停止未确认」时拒绝；`no-runtime`（本机无该会话的 runtime）记警告后继续 | 低 | M9-13：`abortAndConfirmSessionDetailed` 三态 | 另一宿主仍可能在飞 turn 时写日志；跨宿主存活证明未实现（与 R-104 同源） | 底座/会话 | **已改（M10-0-1，2026-12-18）**：`StopOutcome` 扩为四态，查询失败 `unavailable` 与 `unconfirmed` 一律拒绝删除；`no-runtime` 需磁盘证据（日志目录存在且近期无写入）；删除改为 `renameSync` 移入 `<DSH_HOME>/.octo-deleted` 可恢复。**跨宿主真租约探测仍 BLOCKED**（Node/Bun 无 flock，以 15s 近期写入窗口 `OCTO_RUNTIME_LOG_QUIET_MS` 替代）；真实双宿主 AT-21 未跑；`.octo-deleted` 无回收策略 |
 | R-109 | **`octo-task-bridge` 已废弃但仍在 staging 清单**：插件从不挂载、拿不到 env，`apply()` 只打印 disabled；两套 plan 工具 schema 仍有漂移风险 | 低 | M9-41：文件头已标注废弃 | 从 `stage-runtime-resources.ts` / `script/build-node.ts` 移除并删除包，需要一次完整打包验证（未在本轮执行） | 发布/桌面 | 开放 |
 | R-110 | **工具桥取消信号在 Bun 测试运行器下无法端到端验证**：Bun 1.3.13 的 `node:http` 在客户端断开时不发 `close`，端到端用例自跳过；实现改用 `res.on("close")` 并由单测固定接线 | 低 | `m9-tool-bridge-abort.test.ts` 端到端用例 skip | 在 Node 上跑该用例（已人工确认语义），或在 CI 增加 Node 运行器 | 底座/工具 | 开放 |
+
+### 第十五轮 M10 新增（2026-12-18）
+
+| 编号 | 风险 | 等级 | 触发信号 | 缓解方案 | 负责人 | 状态 |
+|---|---|---|---|---|---|---|
+| R-111 | **删除保护改用「近期写入窗口」而非真租约**：M10-0-1 以 `OCTO_RUNTIME_LOG_QUIET_MS`（默认 15s）判定「另一宿主是否可能在写」，Node/Bun 无 `flock`，无法做跨宿主租约 | 中 | 另一宿主写入间隔 > 15s 时仍可能被判为安静 | 已改为可恢复移动（`.octo-deleted`）而非 `rmSync`，误删可回滚；真租约需 DSH 侧或原生模块支持 | 底座/会话 | 开放（替代方案已落地，真租约 BLOCKED） |
+| R-112 | **提交收据 `needs-operator` 为纯前端终态**：对账循环与状态只在内存，刷新即丢；无人工队列与持久化 | 中 | M10-0-5：6 次退避对账后转 `needs-operator` | 需要后端收据状态扩展 + 人工处置入口（与 M10-G-4 处置中心合并） | 产品/底座 | 开放 |
+| R-113 | **推理档位在新会话首轮不生效**：会话懒创建 → `session/not-found`，档位从第二条 prompt 起才下发 | 低 | M10-0-3b D-03 | 需要 DSH 支持创建时带档位，或产品侧在首轮后补发一次选择 | 底座/模型 | 开放 |
+| R-114 | **显式档位不再静默回退**（D-04）：请求档位且 DSH 答 `session/model-unavailable` 时改为抛 `session/reasoning-effort-unavailable`（Hono 400）；HttpApi 侧未做 400 映射 | 低 | M10-0-3b | 补 HttpApi 错误契约；或改走「降级 + UI 提示」 | 底座/模型 | 开放 |
+| R-115 | **DSH 0.3 升级的阻断级行为变化（N1）**：0.3 的 SDK JSON-RPC 服务在每个会话创建/恢复时挂载 agent preset；OctoAgent 主会话将跑在 `agentPresets.default` 之下（persona 整段替换 system prompt + 工具掩码），且 preset 异步注册 → 首条 prompt 可能 `agent-preset/not-found` | **高** | `m10/M10-B-1.md` §4 N1（两侧源码核验，未实机） | M10-B-2 必须先解决：preset 同步注册 / 主会话不挂 preset / 显式选择语义；升级 spike（AT-24）实机确认 | 底座 | 开放（**G3 阻断项**） |
+| R-116 | **0.3 `imageRequestTarget` 为运行时硬失败**：沿用 `maxBytes` 会让 `readImageRequest` 抛 `INVALID_ATTACHMENT_REF`，图片降级为 placeholder | 中 | `m10/M10-B-1.md` §4 N4 | M10-B-2 改为 `{ maxImageBytes, imageTargetBytes }` | 底座/模型 | 开放 |
+| R-117 | **SDK 未重新生成**：`/experimental/runtime` prompt 成功体新增可选 `reused?`，客户端类型未同步 | 低 | M10-0-4 | 在 M10-B 一并执行 `./packages/sdk/js/script/build.ts` | 底座 | 开放 |
+| R-118 | **app 套件级 JSX 变换缓存**：单进程顺序跑文件时，先加载 `@/context/sync` 的文件会把 `packages/ui/src/context/helper.tsx` 以默认变换缓存，导致后续渲染真实 Provider 的测试抛 `React is not defined`（基线全量已有 2 处） | 中 | 全量 `./octoapp` 基线 280 fail | 统一在 preload 注册 Solid 插件，或把 Provider 级 DOM 测试隔离到独立进程 | 前端/测试 | 开放（本轮新增测试已规避） |

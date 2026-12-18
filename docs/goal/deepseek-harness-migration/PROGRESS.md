@@ -1,7 +1,12 @@
 # 进度
 
-**更新时间：** 2026-12-17（第十三轮 M8 代码评审与优化；第十二轮 M7 已完成）
-**当前阶段：** **第十三轮 M8** —— 依据 `docs/goal/OctoAgent_DSH_M8代码评审与优化任务书_20261217.md`（评审报告 + 独立代码核验 + 逐条先红后绿）。M8-0…M8-E 已完成，M8-F 收尾中；逐阶段记录见任务书 §11，测试证据见 `TEST_MATRIX.md` §28。**下方「阶段 0–9」与「第十一轮」为历史记录，保留备查。** 当前基线见 `BASELINE.md`，主线同步见 `DEV_SYNC_MATRIX.md`，试合并冲突见 `TRIAL_MERGE_CONFLICTS.md`。
+**更新时间：** 2026-12-18（第十五轮 M10 第一批：M10-0 八条 + M10-I-1 + M10-B-1）
+**当前阶段：** **第十五轮 M10（进行中）** —— 依据 `docs/goal/OctoAgent_DSH_M10合入前复核与多Agent工作台任务书_20261218.md`。
+本轮完成 **M10-0（8 条，合入前 P0 复核与已失效能力修复）**、**M10-I-1**（dev 对齐基线重算）与 **M10-B-1**（DSH 0.3 升级对照 + C.5 spike，只读）；
+逐条执行记录与四向核对见 `m10/README.md`，测试证据见 `TEST_MATRIX.md` §30。
+**M10-A / M10-C / M10-D / M10-E…H / M10-J 未开始**（M10-C 去重与 M10-E 须等 G3 升级完成）。
+**下方「阶段 0–9」「第十一轮」「第十三轮 M8」「第十四轮 M9」为历史记录，保留备查。**
+当前基线见 `BASELINE.md`，主线同步见 `DEV_SYNC_MATRIX.md`（§7 为 2026-12-18 重算口径），试合并冲突见 `TRIAL_MERGE_CONFLICTS.md`。
 
 ### 第十一轮现状（2026-12-17）
 
@@ -423,7 +428,48 @@
 - M9-F…M9-I（Agent Instance、四视图、交付中心、统计、全局任务中心）未开始；
 - MCP 列表的 per-session 作用域在生产不生效（R-106）；
 - 模型侧 cancel 只进入 `cancelling`，最终取消仍需产品确认（R-107）；
-- 本机没有 runtime 服务该会话时仍允许删除（R-108）；
+- 本机没有 runtime 服务该会话时仍允许删除（R-108）——**M10-0-1 已改**：查询失败（`unavailable`）与未确认（`unconfirmed`）一律拒绝删除，`no-runtime` 需磁盘证据且日志改移入 `<DSH_HOME>/.octo-deleted` 可恢复；跨宿主真租约探测仍 BLOCKED；
 - `octo-task-bridge` 已标记废弃但仍在 staging 清单（R-109）；
 - 工具桥取消信号在 Bun 测试运行器下无法端到端验证（R-110）；
 - 既有遗留不变：R-92 / R-93 / R-94（长历史）、8h soak、签名公证、Windows、真实用户 DB 迁移演练。
+
+### M9-38 补登（2026-12-18，M10-0-8）
+
+**M9-38（实时流与 commit 竞争）在 M9 轮既未执行、也未登记为遗留** —— M9 任务书 §12（`:290`）要求
+「改为记录该会话流已过期直到下一个 attempt/turn 开始」，代码中只有 `state?.attemptID ?? ""` 的空 attempt 标记；
+M9 任务书 §19 执行记录、提交说明 `02bd77c9c`、`PROGRESS.md`、`TEST_MATRIX.md`、`RISK_REGISTER.md` 均未提及该条目。
+**M10-0-8 已补做闭环**：`event-bridge.ts` 新增会话级流过期标记（assistant commit 抢先且无 live 行时置位，携带 commit 的
+`seq` + `turn/step`；`part.delta` 命中即丢弃；由更晚 `seq` 的 `turn.started` / `step.started` 或 turn/step 严格更晚的
+`attempt.start` 帧解除；commit 无 turn/step 时不置位以保住 B13-1），并把 per-attempt 抑制改为无条件。
+证据：新增 `test/runtime/m10-0-8-stale-stream.test.ts` 6 条，基线 0 pass / 6 fail（exit 1）→ 修复后与相邻套件合跑
+50 pass / 0 fail（exit 0）。详见 `m10/M10-0-8.md`。
+
+## 第十五轮 M10（2026-12-18，进行中）
+
+依据 `docs/goal/OctoAgent_DSH_M10合入前复核与多Agent工作台任务书_20261218.md`（D1 升级 DSH 0.3、D2 工作台建在原生、D3 合入与工作台验收分离）。
+
+| 阶段 | 内容 | 状态 | 证据 |
+|---|---|---|---|
+| M10-0 | 合入前 P0 复核与已失效能力修复（8 条） | **已完成** | `m10/M10-0-1_M10-0-2.md`、`M10-0-3.md`、`M10-0-3b.md`、`M10-0-4.md`、`M10-0-5.md`、`M10-0-6.md`、`M10-0-7.md`、`M10-0-8.md`；四向核对见 `m10/README.md` |
+| M10-A | 可靠性与安全补强（10 条） | 未开始 | G1 |
+| M10-B | DSH 0.2.2-rc.5 → 0.3.0-rc.2 升级 | **B-1 已完成（只读 spike）**；B-2…B-6 未开始 | `m10/M10-B-1.md`（C.5 八项结论 + N1…N5） |
+| M10-C | 能力对齐与去重（收敛到 DSH 原生） | 未开始 | **G3 之后** |
+| M10-D | UI 体验与可达性补齐 | 未开始 | |
+| M10-E…M10-H | Agent Instance / 四视图 / 交付中心 / 统计与任务中心 | 未开始 | **G3 → G2 之后** |
+| M10-I | 与 dev 对齐 | **I-1 已完成**；I-2…I-5 未开始 | `m10/M10-I-1.md`、`DEV_SYNC_MATRIX.md` §7、`dev-sync-history.tsv` |
+| M10-J | 发布验收与账本整改 | 随做随清（J-6 的 M9-38 补登已完成） | 本文件「M9-38 补登」与 `TEST_MATRIX.md` §30 |
+
+**当前测试口径（2026-12-18，串行）**：`test/runtime`（真实 DSH）**546 pass / 9 skip / 0 fail**（555 用例 / 75 文件）；
+基线树 `02bd77c9c` 同命令 504 pass / 9 skip / 0 fail（513 / 66）。`test/server` 288 pass / 1 todo / **10 fail**
+（基线 287 / 1 / 11，**无新增失败**）；`packages/app` 全量 `./octoapp` 1943 pass / 278 fail / 3 errors
+（基线 1913 / 280 / 3，**无新增失败**）；opencode / app `bun typecheck` 通过。
+
+**M10 本轮遗留与未执行**：
+
+- M10-0-1：跨宿主真租约探测 BLOCKED（Node/Bun 无 flock），以 15s 近期写入窗口 + 可恢复移动替代；**真实双宿主 AT-21 未跑**；
+- M10-0-5：`needs-operator` 为纯前端终态（无后端持久化 / 人工队列，刷新即丢）；`missing` 仍映射 `unknown`；
+- M10-0-6：`pages/make/index.tsx` 的加载失败错误态**未接入**（最小改动见 `m10/M10-0-6.md` §5）；
+- M10-0-7：账本中「迁移器只有测试调用」的表述未更新（需授权）；未做设置页入口与运行中应用互斥检测；
+- M10-B-1：**N1 阻断级**（0.3 每个会话都挂 agent preset，主会话 prompt/工具掩码被改写，且首条 prompt 可能 `agent-preset/not-found`）；
+- SDK 未重新生成（`/experimental/runtime` prompt 成功体新增可选 `reused?`）；
+- 未执行：`packages/desktop` 套件、8h soak、provider 兼容性矩阵（9 skip）、真实 provider / 浏览器 / 打包态人工验收、DSH 0.3 上的 AT 重跑。

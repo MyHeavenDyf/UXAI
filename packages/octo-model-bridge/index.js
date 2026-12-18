@@ -164,6 +164,13 @@ function createAdapter(base, token, catalog, ctx) {
     async resolveModel(provider, model) {
       const response = await bridgeRequest(base, token, 'GET', `/runtime/model/resolve?provider=${encodeURIComponent(provider)}&model=${encodeURIComponent(model)}`)
       const info = await response.json()
+      // M10-0-3: the efforts DSH may select are the host's own variant ids, so
+      // a selection maps onto real provider options instead of being dropped.
+      // The legacy `default` effort is kept for a reasoning model whose host
+      // advertises no variants: it means "the provider's own default".
+      const efforts = Array.isArray(info.reasoningEfforts) && info.reasoningEfforts.length > 0
+        ? info.reasoningEfforts
+        : info.reasoning ? [{ id: 'default', name: 'Default' }] : undefined
       return {
         provider,
         id: info.id ?? model,
@@ -174,7 +181,7 @@ function createAdapter(base, token, catalog, ctx) {
         // duplicates. An effort carrying only `id` makes `resolveModel` throw
         // `INVALID_MODEL_REASONING`, which surfaces as HTTP 500 on
         // `POST /session/:id/message` for every reasoning-capable model.
-        ...(info.reasoning ? { reasoning: { efforts: [{ id: 'default', name: 'Default' }] } } : {}),
+        ...(efforts ? { reasoning: { efforts } } : {}),
       }
     },
     async prepareCall(provider, model) {

@@ -1225,4 +1225,20 @@ export const dict = {
 
   "titlebar.workspace.select": "Select workspace",
   "titlebar.workspace.chooseFolder": "Choose folder...",
+
+  "submit.receipt.submitting": "Submitting…",
+  "submit.receipt.queued": "Queued, waiting for the model",
+  "submit.receipt.reconciling": "Reconciling the submission…",
+  "submit.receipt.unknown": "Submission unconfirmed, reconciling automatically…",
+  "submit.receipt.retry": "Not confirmed as queued, safe to retry",
+  "submit.receipt.failed": "Submission failed",
+  "submit.receipt.needsOperator": "Automatic reconciliation gave up, an operator must decide",
+  "submit.receipt.action.retry": "Retry",
+  "submit.receipt.action.close": "Close",
+  "submit.receipt.action.confirmDiscard": "Discard",
+  "submit.receipt.action.cancel": "Cancel",
+  "session.load.error.title": "Failed to load this session",
+  "session.load.error.description": "The conversation could not be loaded. It is not an empty session.",
+  "session.load.error.retry": "Retry",
+  "session.load.error.retrying": "Retrying…",
 }

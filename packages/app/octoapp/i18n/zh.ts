@@ -1177,4 +1177,20 @@ export const dict = {
 
   "titlebar.workspace.select": "选择工作区",
   "titlebar.workspace.chooseFolder": "选择文件夹...",
+
+  "submit.receipt.submitting": "正在提交…",
+  "submit.receipt.queued": "已入队，等待模型回复",
+  "submit.receipt.reconciling": "正在对账提交结果…",
+  "submit.receipt.unknown": "提交结果未知，正在自动对账…",
+  "submit.receipt.retry": "未确认入队，可安全重试",
+  "submit.receipt.failed": "提交失败",
+  "submit.receipt.needsOperator": "自动对账已达上限，需人工处理",
+  "submit.receipt.action.retry": "重试",
+  "submit.receipt.action.close": "关闭",
+  "submit.receipt.action.confirmDiscard": "确认丢弃",
+  "submit.receipt.action.cancel": "取消",
+  "session.load.error.title": "会话加载失败",
+  "session.load.error.description": "该会话内容未能加载，这不是空会话。",
+  "session.load.error.retry": "重试",
+  "session.load.error.retrying": "正在重试…",
 } satisfies Partial<Record<Keys, string>>

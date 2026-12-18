@@ -141,12 +141,12 @@ describeM9("M9 stop coordination and route persistence", () => {
 
     const created = await createRuntimeSession({ directory: workspace, title: "m9 stop" })
     const mapping = RuntimeSessionMap.byOctoSession(created.id)!
-    SubmitGate.beginStop([mapping.dshSessionID])
+    const stop = SubmitGate.beginStop([mapping.dshSessionID])
     await expect(submitRuntimePromptAsync(created.id, [{ type: "text", text: "must not run" }])).rejects.toMatchObject({
       code: "session/stopping",
     })
     expect(await turnStarts(mapping.dshSessionID)).toBe(0)
-    SubmitGate.endStop([mapping.dshSessionID])
+    SubmitGate.endStop(stop)
   }, 120_000)
 
   test("a confirmed stop removes the queued inbox work and starts no further turn", async () => {

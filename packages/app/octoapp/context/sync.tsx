@@ -175,6 +175,25 @@ function setOptimisticRemove(setStore: (...args: unknown[]) => void, input: Opti
   setStore(produce((draft: OptimisticStore) => applyOptimisticRemove(draft, input)))
 }
 
+/** Per-session load failures the provider records (M10-0-6). */
+export type SessionLoadErrors = {
+  /** The message page of one session failed. */
+  error: Record<string, string | undefined>
+  /** `session.get` of one session failed; a successful message page must not clear it. */
+  metaError: Record<string, string | undefined>
+}
+
+/**
+ * The load failure a consumer sees for one session key (M10-0-6 / AT-18).
+ *
+ * A failed message page wins over a failed `session.get`; both must stay visible,
+ * and a session nobody failed has none. Kept pure so the merge is testable
+ * without rendering the provider.
+ */
+export function sessionLoadError(meta: SessionLoadErrors, key: string) {
+  return meta.error[key] ?? meta.metaError[key]
+}
+
 export const { use: useSync, provider: SyncProvider } = createSimpleContext({
   name: "Sync",
   init: () => {
@@ -216,6 +235,9 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       // 读取失败必须进入显式错误态：历史消息接口可能整页失败（HTTP 400 空 body），
       // 之前失败页会被当成 `[]` 写成空会话（D-005 / R-25）。
       error: {} as Record<string, string | undefined>,
+      // 会话元数据（session.get）失败与消息页失败分开记录：两者并发时消息页成功会清
+      // error，不能连带把元数据失败一起抹掉（M10-0-6）。
+      metaError: {} as Record<string, string | undefined>,
     })
 
     const getSession = (sessionID: string) => {
@@ -326,6 +348,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             delete draft.complete[key]
             delete draft.loading[key]
             delete draft.error[key]
+            delete draft.metaError[key]
           }
         }),
       )
@@ -572,6 +595,17 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
                 force: opts?.force,
                 canApply: () => tracked(directory, sessionID),
               })
+                .then(() => {
+                  if (!tracked(directory, sessionID)) return
+                  setMeta("metaError", key, undefined)
+                })
+                .catch((error: unknown) => {
+                  // 会话元数据读取失败同样必须可见（M10-0-6）：否则 error(sessionID) 只覆盖
+                  // 消息页失败，session.get 失败时页面停在 spinner / 空会话且无错误态。
+                  if (tracked(directory, sessionID))
+                    setMeta("metaError", key, error instanceof Error ? error.message : String(error))
+                  throw error
+                })
 
         const messagesReq =
           cached && !opts?.force
@@ -681,7 +715,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         sync: syncSession,
         error(sessionID: string) {
           const key = keyFor(sdk.directory, sessionID)
-          return meta.error[key]
+          return sessionLoadError(meta, key)
         },
         async diff(sessionID: string, opts?: { force?: boolean }) {
           const directory = sdk.directory
