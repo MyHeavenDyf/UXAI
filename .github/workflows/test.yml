@@ -30,6 +30,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # 「提交说明」轴要 `git log <基线>..HEAD`，浅克隆里没有基线提交。
+          fetch-depth: 0
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
