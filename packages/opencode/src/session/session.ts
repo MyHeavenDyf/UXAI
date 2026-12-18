@@ -594,22 +594,13 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
 
       yield* sync.run(Event.Created, { sessionID: result.id, info: result })
 
-      if (result.agent) {
-        try {
-          CategoryQuery.insertCategory(result.id, result.agent!)
-        } catch (err) {
-          log.error("failed to set session category", { sessionID: result.id, agent: result.agent, err })
-        }
-      }
+      // 分类写入已并入 session.created projector(同一事务):每次 create 少一次
+      // 磁盘级提交。studio/task 等其他入口仍用 CategoryQuery.insertCategory。
 
-      if (!Flag.OPENCODE_EXPERIMENTAL_WORKSPACES) {
-        // This only exist for backwards compatibility. We should not be
-        // manually publishing this event; it is a sync event now
-        yield* bus.publish(Event.Updated, {
-          sessionID: result.id,
-          info: result,
-        })
-      }
+      // 不再 legacy 补发 bus.publish(Event.Updated):同步事件总线已发布
+      // session.created(ProjectBus→GlobalBus,客户端 reducer 与 TUI 均处理),
+      // 双发布 = 每 create 多一整份 stringify+全局帧+回放记录(热点 #3 的
+      // create 切面)。标题/状态等更新路径的 session.updated 发布保持不变。
 
       return result
     })

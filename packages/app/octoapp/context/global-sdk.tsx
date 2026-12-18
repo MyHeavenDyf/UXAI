@@ -5,9 +5,10 @@ import { makeEventListener } from "@solid-primitives/event-listener"
 import { batch, createSignal, onCleanup, onMount } from "solid-js"
 import z from "zod"
 import { createSdkForServer } from "@/utils/server"
+import { markSSEAlive } from "@/utils/sse-liveness"
 import { useLanguage } from "./language"
 import { usePlatform } from "./platform"
-import { useServer } from "./server"
+import { ServerConnection, useServer } from "./server"
 import { createPerfLogger, PERF_PREFIX } from "@/utils/perf-log"
 import { startLongTaskMonitor } from "@/utils/long-task"
 
@@ -36,6 +37,8 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
 
     const currentServer = server.current
     if (!currentServer) throw new Error(language.t("error.globalSDK.noServerAvailable"))
+    // SSE 判活按服务器隔离:本事件流连接的目标服务器 key(health 轮询据此让路)。
+    const sseServerKey = ServerConnection.key(currentServer)
 
     const eventSdk = createSdkForServer({
       signal: abort.signal,
@@ -210,9 +213,12 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
               },
             })
             let yielded = Date.now()
+            // 建连只启动 watchdog,不判活:「连上但无帧」的服务端停摆要靠 HTTP 探测发现。
             resetHeartbeat()
             for await (const event of events.stream) {
               resetHeartbeat()
+              // 实际数据帧(含心跳)到达 = 该服务器确定活着:health 轮询据此让路。
+              markSSEAlive(sseServerKey)
               streamErrorLogged = false
               eventCount++
               const type: string = event.payload.type
