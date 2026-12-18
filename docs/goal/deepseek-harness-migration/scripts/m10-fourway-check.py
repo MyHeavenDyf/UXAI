@@ -225,7 +225,10 @@ def main() -> int:
     decisions = sorted({f"D{n}" for n in re.findall(r"\bD(\d{1,2})\b", book)}, key=lambda s: int(s[1:]))
     decisions = [d for d in decisions if int(d[1:]) <= 11]
     pending = read(M10_DIR / "DECISIONS_PENDING.md")
-    decision_missing = [d for d in decisions if d not in pending and d not in ledgers]
+    # 记录里既可能写 D11 也可能写 D-11（任务书两种写法都有）→ 两种都算有记录。
+    def has_record(d: str) -> bool:
+        return d in pending or d in ledgers or f"{d[0]}-{d[1:]}" in pending or f"{d[0]}-{d[1:]}" in ledgers
+    decision_missing = [d for d in decisions if not has_record(d)]
 
     if "--json" in sys.argv:
         print(
