@@ -108,12 +108,17 @@ export const Client = lazy(() => {
   db.run("PRAGMA cache_size = -64000")
   db.run("PRAGMA foreign_keys = ON")
   db.run("PRAGMA wal_checkpoint(PASSIVE)")
+  // autocheckpoint 阈值 1000 页(4MB) → 256 页(1MB):慢盘/杀毒机器上单次
+  // 语句级 checkpoint 实测 ~1s(1013ms use.slow),缩小到 1/4 让停顿降到
+  // 感知阈值附近、频率 4×(快盘上每次 ~ms 级,开销可忽略);WAL 常态更小,
+  // 读扫描也更短。方向与空闲 checkpoint 实验(已回退)相反——该机型实测
+  // 「宁可频繁小停顿,不要罕见大停顿」。
+  db.run("PRAGMA wal_autocheckpoint = 256")
   // 空闲 checkpoint(把 fsync 搬出用户操作路径)——默认关闭,显式 opt-in:
   // OPENCODE_DB_IDLE_CHECKPOINT=1。2026-12-18 用户机器(极慢磁盘/疑似杀毒
   // 实时扫描)实测净负收益:WAL 涨到 16MB 才收导致读放大(全天变慢),写
   // 持续时空闲不成立、硬上限强收造成 27.5s 级零 CPU 大停顿。默认恢复 SQLite
-  // 原生 autocheckpoint(每 ~1000 页小收,WAL 常态保持小);机制保留供
-  // 确认有收益的机器显式开启(见 maybeCheckpoint)。
+  // 原生 autocheckpoint;机制保留供确认有收益的机器显式开启(见 maybeCheckpoint)。
   if (IDLE_CHECKPOINT_ENABLED) db.run("PRAGMA wal_autocheckpoint = 0")
   if (!checkpointTimer) {
     checkpointTimer = setInterval(maybeCheckpoint, IDLE_CHECKPOINT_MS)

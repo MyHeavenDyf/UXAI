@@ -1,4 +1,5 @@
 import path from "path"
+import { stat } from "node:fs/promises"
 import { Effect, Layer, Record, Result, Schema, Context } from "effect"
 import { zod } from "@/util/effect-zod"
 import { NonNegativeInt } from "@/util/schema"
@@ -56,6 +57,21 @@ export const layer = Layer.effect(
     const fsys = yield* AppFileSystem.Service
     const decode = Schema.decodeUnknownOption(Info)
 
+    // stat 签名缓存:auth.json 在杀毒/慢盘机器上每次读 50-200ms(12-15 案例
+    // 实测 6KB 读 182ms),而 all() 被高频调用(启动期 300ms 内 15 次,
+    // model-status 探测链持续调用)——文件未变时直接返回缓存,把重复读压成
+    // 一次轻量 stat。写路径(set/remove)落盘后失效,下次读自动重建;
+    // 文件被外部修改时签名变化同样自动失效。
+    let authCache: { sig: { mtimeMs: number; size: number } | undefined; data: Record<string, Info> } | undefined
+
+    const statSig = Effect.tryPromise({
+      try: async () => {
+        const info = await stat(file)
+        return { mtimeMs: info.mtimeMs, size: info.size } as const
+      },
+      catch: () => undefined,
+    })
+
     const all = Effect.fn("Auth.all")(function* () {
       if (process.env.OPENCODE_AUTH_CONTENT) {
         try {
@@ -65,9 +81,22 @@ export const layer = Layer.effect(
         } catch (err) {}
       }
 
+      const sig = yield* statSig.pipe(Effect.orElseSucceed(() => undefined))
+      if (
+        authCache &&
+        sig &&
+        authCache.sig &&
+        sig.mtimeMs === authCache.sig.mtimeMs &&
+        sig.size === authCache.sig.size
+      ) {
+        return authCache.data
+      }
+
       const data = (yield* fsys.readJson(file).pipe(Effect.orElseSucceed(() => ({})))) as Record<string, unknown>
       console.log("[auth.all] from file", { file, raw_keys: Object.keys(data), t: Date.now() })
-      return Record.filterMap(data, (value) => Result.fromOption(decode(value), () => undefined))
+      const parsed = Record.filterMap(data, (value) => Result.fromOption(decode(value), () => undefined))
+      authCache = { sig, data: parsed }
+      return parsed
     })
 
     const get = Effect.fn("Auth.get")(function* (providerID: string) {
@@ -83,6 +112,7 @@ export const layer = Layer.effect(
       yield* fsys
         .writeJson(file, { ...data, [norm]: info }, 0o600)
         .pipe(Effect.mapError(fail("Failed to write auth data")))
+      authCache = undefined
     })
 
     const remove = Effect.fn("Auth.remove")(function* (key: string) {
@@ -91,6 +121,7 @@ export const layer = Layer.effect(
       delete data[key]
       delete data[norm]
       yield* fsys.writeJson(file, data, 0o600).pipe(Effect.mapError(fail("Failed to write auth data")))
+      authCache = undefined
     })
 
     return Service.of({ get, all, set, remove })
