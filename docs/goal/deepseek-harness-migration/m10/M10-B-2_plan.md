@@ -104,3 +104,37 @@
 
 ⇒ 至此本计划 14 项中 **11 项已由 0.3 源码/目录静态证实**（#1–#5、#7–#12 与 D-14/15/16），**剩余 3 项必须实机**：
 **N1**（每会话挂 preset 的实际行为与首条 prompt 竞态）、`startupWaitMs` 对首条 prompt 的时延、`tool-cordis` 是否默认暴露给模型。
+
+---
+
+## 8. 第六十批：**N1 机制**与 `system-prompt` 前缀的源码核实（只读）
+
+### 8.1 N1 的机制（0.3 `agentPresets` 服务，api-catalog `:160-260`）
+
+| 方法 | 语义（原文摘要） | 对我们的含义 |
+| --- | --- | --- |
+| `mount(ctx, id?)` | *“Bind an unpublished Agent to the current preset revision.”*，`id` = *“Requested preset, **or the default**.”* | **每个 Agent 都会被挂到一个 preset**（不传 id 就用 default） |
+| `resolve(id?)` | *“Resolve an identity without starting an Agent.”*；**throws `agent-preset/no-default`** when `id` is omitted and no default is configured | 没有 default 且不显式传 id → **直接报错**（首条 prompt 竞态的根因） |
+| `select(agent, preset)` | **throws `agent-preset/locked`** *“once the Session's preset is fixed.”* | 会话的 preset **一旦确定即锁定**（不可中途换） |
+| `presetForSession(session)` | *“Read the preset recorded for a Session, including selections no longer in the roster.”*（可返回 `null`） | 会话**记录** preset；升级前会话可能为 `null`（→ 0.3 恢复时如何处理需 spike 验证） |
+| `composeFrom(ctx, parent)` | *“Join a child to the exact revision retained by its parent.”* | 子 Agent **继承父的精确 revision**——委派流程需确认是否要显式传 preset id |
+| `register(definition)` | *“Register and eagerly load a definition; activation failure remains visible in the roster.”* | 注册是**异步且可能失败**的 → 「注册完成前不放行首条 prompt」是必要的 |
+
+⇒ **N1 机制成立且比 B-1 记录的更具体**：不是「可能挂 preset」，而是**每个 Agent 必挂 preset**（默认或显式），且会话级**锁定**。
+
+### 8.2 D-12 选项①的可行性细化
+
+1. **必须存在 default**：`resolve/mount` 在无 default 且无显式 id 时抛 `agent-preset/no-default` → 我们的 registry `config.default` 必须在**任何会话创建/恢复之前**就绪（这正是 B-1 记录的竞态）；
+2. **直通 preset 可行**：注册一个**子插件列表为空**的 preset（无 persona、无 tools）作为主会话 default → 主会话不被 persona/工具掩码改写；
+3. **但会引入新前缀**：sdk-app 的 `- id: system-prompt` 带 `config.personaPrefix: "You are a coding agent powered by the {{model}} model."`
+   ——`dsh-system-prompt` README：*“`personaPrefix` | `''` | Global persona prefix template at order `0`, **before first-party guidance**”*，
+   且 *“read at each assembly”* ⇒ **直通 preset 下主会话 prompt 会被加上这句前缀**；
+4. ⇒ **新增子决策（D-12-1）**：`system-prompt.personaPrefix` 怎么处理——① patch 为 `''`（保持 0.2.2 行为）；② 改成我们自己的产品前缀；③ 接受默认句。
+   另注意 `system-prompt` 还有 `personaSuffix`（order 10200）与 `toolOrder`（含 `'<unlisted-tools>'` 兜底项），会影响**模型可见的工具顺序**。
+
+### 8.3 仍未核验（必须实机）
+
+- 升级前会话（`presetForSession` 为 `null`）在 0.3 恢复时的行为；
+- 子 Agent 是否需要显式传 preset id（`composeFrom` 继承父 revision 的实际效果）；
+- `register` 失败时 roster 的可见性与首条 prompt 的关系（我们的「注册完成前不放行」是否足够）；
+- `startupWaitMs` 时延、`tool-cordis` 是否默认暴露给模型。
