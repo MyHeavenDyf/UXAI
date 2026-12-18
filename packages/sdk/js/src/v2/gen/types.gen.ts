@@ -5,13 +5,6 @@ export type ClientOptions = {
 }
 
 export type Event =
-  | EventTuiPromptAppend
-  | EventTuiCommandExecute
-  | EventTuiToastShow1
-  | EventTuiSessionSelect
-  | EventSkillUsed
-  | EventServerConnected
-  | EventGlobalDisposed
   | EventServerInstanceDisposed
   | EventFileEdited
   | EventFileWatcherUpdated
@@ -22,8 +15,13 @@ export type Event =
   | EventPermissionReplied
   | EventSessionDiff
   | EventSessionError
+  | EventTuiPromptAppend
+  | EventTuiCommandExecute
+  | EventTuiToastShow1
+  | EventTuiSessionSelect
   | EventMcpToolsChanged
   | EventMcpBrowserOpenFailed
+  | EventSkillUsed
   | EventCommandExecuted
   | EventProjectUpdated
   | EventWorktreeReady
@@ -85,6 +83,8 @@ export type Event =
   | EventScheduleUpdated
   | EventScheduleDeleted
   | EventSchedulePaused
+  | EventServerConnected
+  | EventGlobalDisposed
 
 export type OAuth = {
   type: "oauth"
@@ -110,61 +110,6 @@ export type WellKnownAuth = {
 }
 
 export type Auth = OAuth | ApiAuth | WellKnownAuth
-
-export type EventTuiPromptAppend = {
-  id: string
-  type: "tui.prompt.append"
-  properties: {
-    text: string
-  }
-}
-
-export type EventTuiCommandExecute = {
-  id: string
-  type: "tui.command.execute"
-  properties: {
-    command:
-      | "session.list"
-      | "session.new"
-      | "session.share"
-      | "session.interrupt"
-      | "session.compact"
-      | "session.page.up"
-      | "session.page.down"
-      | "session.line.up"
-      | "session.line.down"
-      | "session.half.page.up"
-      | "session.half.page.down"
-      | "session.first"
-      | "session.last"
-      | "prompt.clear"
-      | "prompt.submit"
-      | "agent.cycle"
-      | string
-  }
-}
-
-export type EventTuiToastShow = {
-  id: string
-  type: "tui.toast.show"
-  properties: {
-    title?: string
-    message: string
-    variant: "info" | "success" | "warning" | "error"
-    duration?: number
-  }
-}
-
-export type EventTuiSessionSelect = {
-  id: string
-  type: "tui.session.select"
-  properties: {
-    /**
-     * Session ID to navigate to
-     */
-    sessionID: string
-  }
-}
 
 export type PermissionRequest = {
   id: string
@@ -254,6 +199,61 @@ export type ApiError = {
     metadata?: {
       [key: string]: string
     }
+  }
+}
+
+export type EventTuiPromptAppend = {
+  id: string
+  type: "tui.prompt.append"
+  properties: {
+    text: string
+  }
+}
+
+export type EventTuiCommandExecute = {
+  id: string
+  type: "tui.command.execute"
+  properties: {
+    command:
+      | "session.list"
+      | "session.new"
+      | "session.share"
+      | "session.interrupt"
+      | "session.compact"
+      | "session.page.up"
+      | "session.page.down"
+      | "session.line.up"
+      | "session.line.down"
+      | "session.half.page.up"
+      | "session.half.page.down"
+      | "session.first"
+      | "session.last"
+      | "prompt.clear"
+      | "prompt.submit"
+      | "agent.cycle"
+      | string
+  }
+}
+
+export type EventTuiToastShow = {
+  id: string
+  type: "tui.toast.show"
+  properties: {
+    title?: string
+    message: string
+    variant: "info" | "success" | "warning" | "error"
+    duration?: number
+  }
+}
+
+export type EventTuiSessionSelect = {
+  id: string
+  type: "tui.session.select"
+  properties: {
+    /**
+     * Session ID to navigate to
+     */
+    sessionID: string
   }
 }
 
@@ -857,13 +857,6 @@ export type GlobalEvent = {
   project?: string
   workspace?: string
   payload:
-    | EventTuiPromptAppend
-    | EventTuiCommandExecute
-    | EventTuiToastShow
-    | EventTuiSessionSelect
-    | EventSkillUsed
-    | EventServerConnected
-    | EventGlobalDisposed
     | EventServerInstanceDisposed
     | EventFileEdited
     | EventFileWatcherUpdated
@@ -874,8 +867,13 @@ export type GlobalEvent = {
     | EventPermissionReplied
     | EventSessionDiff
     | EventSessionError
+    | EventTuiPromptAppend
+    | EventTuiCommandExecute
+    | EventTuiToastShow
+    | EventTuiSessionSelect
     | EventMcpToolsChanged
     | EventMcpBrowserOpenFailed
+    | EventSkillUsed
     | EventCommandExecuted
     | EventProjectUpdated
     | EventWorktreeReady
@@ -937,6 +935,8 @@ export type GlobalEvent = {
     | EventScheduleUpdated
     | EventScheduleDeleted
     | EventSchedulePaused
+    | EventServerConnected
+    | EventGlobalDisposed
     | SyncEventMessageUpdated
     | SyncEventMessageRemoved
     | SyncEventMessagePartUpdated
@@ -1955,6 +1955,30 @@ export type RuntimeStatus = {
   dshHome?: string
 }
 
+export type RuntimeDisabledError = {
+  error: {
+    name: string
+    code: string
+    message?: string
+  }
+}
+
+export type RuntimeSessionNotMappedError = {
+  error: {
+    name: string
+    code: string
+    message?: string
+  }
+}
+
+export type RuntimeSubmitRefusedError = {
+  error: {
+    name: string
+    code: string
+    message?: string
+  }
+}
+
 export type ScheduleInvalidError = {
   _tag: "ScheduleInvalidError"
   message: string
@@ -2709,30 +2733,6 @@ export type SyncEventSchedulePaused = {
   }
 }
 
-export type EventSkillUsed = {
-  id: string
-  type: "skill.used"
-  properties: {
-    skillName: string
-  }
-}
-
-export type EventServerConnected = {
-  id: string
-  type: "server.connected"
-  properties: {
-    [key: string]: unknown
-  }
-}
-
-export type EventGlobalDisposed = {
-  id: string
-  type: "global.disposed"
-  properties: {
-    [key: string]: unknown
-  }
-}
-
 export type EventServerInstanceDisposed = {
   id: string
   type: "server.instance.disposed"
@@ -2843,6 +2843,14 @@ export type EventMcpBrowserOpenFailed = {
   properties: {
     mcpName: string
     url: string
+  }
+}
+
+export type EventSkillUsed = {
+  id: string
+  type: "skill.used"
+  properties: {
+    skillName: string
   }
 }
 
@@ -3514,6 +3522,22 @@ export type EventSchedulePaused = {
   properties: {
     taskID: string
     reason: "expired" | "completed"
+  }
+}
+
+export type EventServerConnected = {
+  id: string
+  type: "server.connected"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
+export type EventGlobalDisposed = {
+  id: string
+  type: "global.disposed"
+  properties: {
+    [key: string]: unknown
   }
 }
 
@@ -10947,6 +10971,19 @@ export type RuntimeMessagesData = {
   url: "/experimental/runtime/session/{sessionID}/messages"
 }
 
+export type RuntimeMessagesErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeMessagesError = RuntimeMessagesErrors[keyof RuntimeMessagesErrors]
+
 export type RuntimeMessagesResponses = {
   /**
    * Message views
@@ -10971,6 +11008,19 @@ export type RuntimeUsageData = {
   }
   url: "/experimental/runtime/session/{sessionID}/usage"
 }
+
+export type RuntimeUsageErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeUsageError = RuntimeUsageErrors[keyof RuntimeUsageErrors]
 
 export type RuntimeUsageResponses = {
   /**
@@ -11001,12 +11051,30 @@ export type RuntimePromptData = {
   url: "/experimental/runtime/session/{sessionID}/prompt"
 }
 
+export type RuntimePromptErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeSubmitRefusedError
+   */
+  409: RuntimeSubmitRefusedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimePromptError = RuntimePromptErrors[keyof RuntimePromptErrors]
+
 export type RuntimePromptResponses = {
   /**
    * Durable enqueue receipt
    */
   200: {
     messageId: string
+    reused?: boolean
   }
 }
 
@@ -11023,6 +11091,19 @@ export type RuntimeCancelData = {
   }
   url: "/experimental/runtime/session/{sessionID}/cancel"
 }
+
+export type RuntimeCancelErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeCancelError = RuntimeCancelErrors[keyof RuntimeCancelErrors]
 
 export type RuntimeCancelResponses = {
   /**

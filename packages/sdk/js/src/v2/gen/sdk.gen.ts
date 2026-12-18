@@ -191,12 +191,16 @@ import type {
   QuestionRejectResponses,
   QuestionReplyErrors,
   QuestionReplyResponses,
+  RuntimeCancelErrors,
   RuntimeCancelResponses,
   RuntimeEventsResponses,
+  RuntimeMessagesErrors,
   RuntimeMessagesResponses,
+  RuntimePromptErrors,
   RuntimePromptResponses,
   RuntimeSessionsResponses,
   RuntimeStatusResponses,
+  RuntimeUsageErrors,
   RuntimeUsageResponses,
   ScheduleCreateErrors,
   ScheduleCreatePayload,
@@ -8414,7 +8418,7 @@ export class Runtime extends HeyApiClient {
         },
       ],
     )
-    return (options?.client ?? this.client).get<RuntimeMessagesResponses, unknown, ThrowOnError>({
+    return (options?.client ?? this.client).get<RuntimeMessagesResponses, RuntimeMessagesErrors, ThrowOnError>({
       url: "/experimental/runtime/session/{sessionID}/messages",
       ...options,
       ...params,
@@ -8441,7 +8445,7 @@ export class Runtime extends HeyApiClient {
         },
       ],
     )
-    return (options?.client ?? this.client).get<RuntimeUsageResponses, unknown, ThrowOnError>({
+    return (options?.client ?? this.client).get<RuntimeUsageResponses, RuntimeUsageErrors, ThrowOnError>({
       url: "/experimental/runtime/session/{sessionID}/usage",
       ...options,
       ...params,
@@ -8472,7 +8476,7 @@ export class Runtime extends HeyApiClient {
         },
       ],
     )
-    return (options?.client ?? this.client).post<RuntimePromptResponses, unknown, ThrowOnError>({
+    return (options?.client ?? this.client).post<RuntimePromptResponses, RuntimePromptErrors, ThrowOnError>({
       url: "/experimental/runtime/session/{sessionID}/prompt",
       ...options,
       ...params,
@@ -8504,7 +8508,7 @@ export class Runtime extends HeyApiClient {
         },
       ],
     )
-    return (options?.client ?? this.client).post<RuntimeCancelResponses, unknown, ThrowOnError>({
+    return (options?.client ?? this.client).post<RuntimeCancelResponses, RuntimeCancelErrors, ThrowOnError>({
       url: "/experimental/runtime/session/{sessionID}/cancel",
       ...options,
       ...params,

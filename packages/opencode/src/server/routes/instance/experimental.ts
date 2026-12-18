@@ -18,7 +18,7 @@ import { lazy } from "@/util/lazy"
 import { Effect, Option } from "effect"
 import { Agent } from "@/agent/agent"
 import { jsonRequest, runRequest } from "./trace"
-import { runtimeEnabled } from "@/runtime/service"
+import { runtimeEnabled, runtimesForDirectory } from "@/runtime/service"
 import { mergeRuntimeSessions } from "@/runtime/session-view"
 
 const ConsoleOrgOption = z.object({
@@ -48,6 +48,42 @@ function queryBoolean(value: z.infer<typeof QueryBoolean> | undefined) {
   if (value === undefined) return
   return value === true || value === "true"
 }
+
+const AgentPresetDrift = z.object({
+  allowlist: z.array(z.string()),
+  catalog: z.array(z.string()),
+  missing: z.array(z.string()),
+  stale: z.array(z.string()),
+})
+
+const PresetDriftResponse = z.object({
+  started: z.boolean(),
+  drift: AgentPresetDrift.nullable(),
+})
+
+const RuntimeError = z.object({
+  error: z.object({ name: z.string(), code: z.string(), message: z.string().optional() }),
+})
+
+// Same envelope and message as the M10-0-4 runtime surface (`./runtime.ts`,
+// which is not imported here): a client cannot tell the two guards apart.
+const presetDriftDisabled = () => ({
+  error: {
+    name: "RuntimeDisabled",
+    code: "runtime/disabled",
+    message: "the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)",
+  },
+})
+
+// A fixed body on purpose: the control-plane failure (route, bridge, token) is
+// not echoed, so a diagnostic cannot leak the handshake of the DSH child.
+const presetDriftUnavailable = () => ({
+  error: {
+    name: "RuntimeControlPlaneUnavailable",
+    code: "runtime/control-plane",
+    message: "the DeepSeek Harness control plane did not answer the preset drift probe",
+  },
+})
 
 export const ExperimentalRoutes = lazy(() =>
   new Hono()
@@ -452,5 +488,42 @@ export const ExperimentalRoutes = lazy(() =>
           const mcp = yield* MCP.Service
           return yield* mcp.resources()
         }),
+    )
+    .get(
+      "/runtime/preset-drift",
+      describeRoute({
+        summary: "Agent preset drift (read-only diagnostic)",
+        description:
+          "Drift between the profile's delegation allowlist and the live OctoAgent agent catalog (R-44 / R-147): `missing` agents are not selectable for delegation until the runtime restarts. Read-only — it observes a live runtime and never starts one.",
+        operationId: "experimental.runtime.presetDrift",
+        responses: {
+          200: {
+            description: "Preset drift",
+            content: { "application/json": { schema: resolver(PresetDriftResponse) } },
+          },
+          502: {
+            description: "Control plane unavailable",
+            content: { "application/json": { schema: resolver(RuntimeError) } },
+          },
+          503: {
+            description: "Runtime disabled",
+            content: { "application/json": { schema: resolver(RuntimeError) } },
+          },
+        },
+      }),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(presetDriftDisabled(), 503)
+        // Never resolve a runtime here: `getRuntime()` starts a DSH process for
+        // a workspace that has none, and a diagnostic must not change what it
+        // observes. No live runtime is reported as "not started", not as drift.
+        const runtime = runtimesForDirectory(Instance.directory).find((candidate) => candidate.alive)
+        if (!runtime) return c.json({ started: false, drift: null })
+        const probe = await runtime.control
+          .agentPresetDrift()
+          .then((drift) => ({ drift }))
+          .catch(() => undefined)
+        if (!probe) return c.json(presetDriftUnavailable(), 502)
+        return c.json({ started: true, drift: probe.drift })
+      },
     ),
 )

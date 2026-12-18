@@ -71,7 +71,20 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
       return null
     },
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-    allowHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "Accept", "Origin"],
+    // R-131 / R-142: headers the SDK actually sends on cross-origin requests
+    // (`Last-Event-ID` for SSE resume, `x-opencode-workspace` from the SDK
+    // client, `x-opencode-idempotency-key` read by the session/runtime
+    // routes). Without them a cross-origin *browser* preflight is rejected.
+    allowHeaders: [
+      "Content-Type",
+      "Authorization",
+      "x-opencode-directory",
+      "Accept",
+      "Origin",
+      "Last-Event-ID",
+      "x-opencode-workspace",
+      "x-opencode-idempotency-key",
+    ],
     // Keep this list identical to the Effect HttpApi backend
     // (`httpapi/server.ts`) so both stacks expose the same response headers;
     // pagination and invalid-row reporting must be readable by browser clients.

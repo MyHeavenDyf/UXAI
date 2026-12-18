@@ -60,7 +60,7 @@
 | 阶段 | 状态 | 备注 |
 | --- | --- | --- |
 | M10-A（10 条） | **已完成（第二批）** | 见下文「M10-A」表；R-101 部分关闭、R-103 / R-109 关闭、R-106 部分关闭 |
-| M10-C（6 条） | **C-2/C-3（部分）/C-5/C-6 完成（第五批）**；C-1 推迟到 G3 之后；C-4 去重受 G3 约束 |
+| M10-C（6 条） | **C-2/C-3（部分，preset 漂移已接线）/C-5/C-6 完成**；C-1 推迟到 G3 之后；C-4 去重受 G3 约束 |
 | M10-D（10 条） | **基本完成（第三、四批）** | D-1…D-7、D-9（客户端）、D-10 完成；**D-8 待裁决**；D-9 服务端 `Last-Event-ID` 未实现 |
 | M10-E（5 条） | 未执行 | **G3 之后**；完成即 G2 |
 | M10-F/G/H | 未执行 | **G2 之后** |
@@ -307,3 +307,35 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 | D-C2-1 | shell / sharePreview 选「解释限制」而非「隐藏」 | 已采用 |
 | D-R137-1 | `--force` 有损是否可接受 / 备份保留策略 / 运行中应用互斥 / 设置页入口 | 待裁决 |
 | D-R142-1 | CORS allowHeaders 补 `Last-Event-ID` + `x-opencode-workspace` + `x-opencode-idempotency-key`（并同步 2 条陈旧 CORS 断言） | **方向已批准，本轮未实施**（需与 J-4 留待裁决的 2 条 CORS 测试一起红→绿） |
+
+---
+
+## 第六批（2026-12-18）：CORS 补头、preset 漂移接线、SDK 重新生成、AT-05/AT-08 覆盖
+
+| 条目 | 执行记录 | 状态 | 要点 |
+| --- | --- | --- | --- |
+| R-131 / R-142 CORS 补头 | `m10/M10-CORS.md` | DONE | 两栈静态 allowHeaders 追加 `Last-Event-ID` / `x-opencode-workspace` / `x-opencode-idempotency-key`（逐字同序）；两条陈旧 CORS 断言同步（用例 3→5、断言 8→37，含「未白名单头不得回显」）。红 2 pass / 3 fail → 绿 5 pass / 0 fail；**`test/server` CORS 失败清零**。**新发现 R-150**：legacy Hono 栈的实例白名单不参与预检（根 `CorsMiddleware` 短路并回显任意头） |
+| R-147 preset 漂移接线 | `m10/M10-C-3-drift.md` | DONE | 新增只读 `GET /experimental/runtime/preset-drift`（两栈同语义；沿用 M10-0-4 守卫；**不拉起 DSH 进程**；控制面失败回固定文案 502，不回显 URL/token）；`control.tasks()` 删除（零调用方，实测 404）。红 0 pass / 4 fail → 绿 4 pass / 0 fail；真实 DSH 集成 3 pass / 0 fail。**app 入口未做** |
+| R-117 SDK 重新生成 | `m10/M10-SDK-regen.md` | DONE | `./packages/sdk/js/script/build.ts` exit 0；`types.gen.ts`（+174/-93）+ `sdk.gen.ts`（+8/-4）：三类 `Runtime*Error` 与 prompt 200 的 `reused?`（预期）；`Event`/`GlobalEvent.payload` 80 个联合成员**仅顺序变化**（集合一致）；SDK / opencode / app typecheck 全 0；`httpapi-bridge` 25 pass / 0 fail |
+| AT-05 重复 chunk | `m10/M10-AT-05_AT-08.md` | **真缺陷已修** | `part.delta` 无帧级去重 → 同一帧重复到达把文本追加两次（红 `["hello ","world","world"]`）→ 按 `(attemptId, revision, index)` 去重（两字段皆为数字才去重；per-session 有界 5000→2500，已登记 `perSession` 释放）→ 绿 4 pass / 0 fail。改了 `m10-0-8` 的 `chunk()` 夹具使其与真实帧一致，**断言一字未动** |
+| AT-08 组合场景 | 同上 | 部分 | 1700 条（主 1020 + 未加载子会话 680）读全/切换/筛选/重连 4 条全绿；**续页红**（Expected 1700 / Received 1000）→ `mergePlanList` 1000 上界作用于**已见集合**并丢最旧 → 1600 < 总数 ≤ 10000 成立，**>10000 或游标不前进时不成立且 UI 无提示**（R-151；两条判据用例 `test.failing` 钉住） |
+| `UI_PARITY.md` 实机验收 | `UI_PARITY.md` 末节 | **BLOCKED（环境）** | 无 GUI、无浏览器自动化（`agent-browser`/playwright/puppeteer 均未安装）→ 全部「实测」栏维持未执行；替代证据：app 全量无新增失败、app typecheck 0、desktop 241/0（R-153） |
+
+### 本批测试证据（串行，固定二进制 bun 1.3.13，真实 DSH 0.2.2-rc.5）
+
+| 项目 | 本分支 | 干净基线 `02bd77c9c` |
+| --- | --- | --- |
+| typecheck（opencode / app / desktop / sdk-js） | exit 0 / 0 / 0 / 0 | — |
+| `test/runtime`（真实 DSH） | **636 pass / 9 skip / 0 fail**（645 / 93，exit 0） | 504 / 9 / 0 |
+| `test/server` | **314 pass / 1 todo / 5 fail**（仅 UI fallback ×5） | 288 / 1 / 10 |
+| `packages/app` 全量 | **2041 pass / 278 fail / 3 errors**（2319 / 216） | 1913 / 278 / 3 |
+| `packages/desktop` | 241 pass / 0 fail | 241 / 0 |
+
+### 本批新增决策点
+
+| 编号 | 决策 | 本轮采用 |
+| --- | --- | --- |
+| D-CORS-1 | legacy Hono 栈预检被根 `CorsMiddleware` 短路（回显任意头），两栈口径不一致 | **未改**（越界 + 需口径裁决），登记 R-150 |
+| D-AT08-1 | `plans` 1000 上界：改为作用于已加载窗口 / 与分页上限对齐(10000) / 丢弃须显式回报截断 | **未改**，登记 R-151 |
+| D-AT05-1 | `events.ts` 对缺失 `revision`/`index` 兜底 0 可能致误去重丢帧，建议透传 `undefined` | **未改**，登记 R-152 |
+| D-DRIFT-1 | preset 漂移的 app 入口（建议 settings 新增「运行时诊断」节） | **未做** |

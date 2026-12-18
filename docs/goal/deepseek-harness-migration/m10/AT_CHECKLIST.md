@@ -12,10 +12,10 @@
 | AT-02 | 重叠停止：并发停止父子会话；释放任一停止后，另一操作结束前新提交仍被拒 | **达成（单测）** | `test/runtime/m10-stop-gate-tokens.test.ts` 8 pass（四时序）；`submit-gate.ts` 令牌化 |
 | AT-03 | 模型切换：两会话共享 M，仅 A 改 N；验证忙时排队、无显式路由请求、重启后 A/B 的**实际 provider 请求** | **达成（真实 DSH + stub provider 实际请求断言）** | `test/runtime/m10-a1-route-intent.test.ts` 4 pass：忙时排队且在飞轮仍跑 M、忙后不传 route 跑 N、重启后 A=N / B=M；集成阶段补的「产品路径不得绕过队列」先红后绿。**缺口**：「切换待生效」UI 未接线（R-120） |
 | AT-04 | MCP 隔离：两个不同预设同一工作区，经生产插件验证各自允许的服务列表与调用结果 | **达成（per-preset 口径，真实 DSH + 生产插件）** | `test/runtime/m10-a2-a5-dynamic-scope.integration.test.ts` 5 pass（列表 + 真实委派调用结果）；机制为 preset scope 内 `tools.restrict` 掩码 + 只读 `GET /runtime/mcp/agent-scope`。**缺口**：顶层会话仍为工作区级（已 UI 明示，R-124） |
-| AT-05 | 事件乱序：先 commit 后 chunk、重复 chunk、SSE 重连；不闪回、不重复、不丢失 | **部分达成** | `test/runtime/m10-0-8-stale-stream.test.ts` 覆盖「先 commit 后 chunk / 跨 attempt 迟到 / SSE 重连重放 / 下一个 step·turn 解除 / 已提交 attempt 不驱逐在流式行」；**本轮补上服务端 `Last-Event-ID` 断线增量补发**（`src/server/event-buffer.ts` + `test/server/global-event-resume.test.ts` / `event-buffer.test.ts`，溢出明确降级为 `resumed:false`）。**缺口**：「重复 chunk」未单独覆盖；浏览器跨源与桌面端真实断网 e2e 未执行（R-142） |
+| AT-05 | 事件乱序：先 commit 后 chunk、重复 chunk、SSE 重连；不闪回、不重复、不丢失 | **达成（单测）** | `test/runtime/m10-0-8-stale-stream.test.ts`（先 commit 后 chunk / 跨 attempt 迟到 / SSE 重连重放 / 下一个 step·turn 解除 / 已提交 attempt 不驱逐在流式行）+ **本批新增并修复「重复 chunk」真缺陷**（`test/runtime/m10-at05-duplicate-chunk.test.ts`：红 `["hello ","world","world"]` → 按 `(attemptId, revision, index)` 去重 → 绿 4 pass）+ 服务端 `Last-Event-ID` 续传（`test/server/global-event-resume.test.ts`）。**缺口**：浏览器跨源与桌面端真实断网 e2e 未执行（R-142 已补 CORS 头）；`events.ts` 对缺失 revision/index 兜底 0 的误去重风险（R-152） |
 | AT-06 | 恢复与副作用：外部操作完成但回执未写入时中断进程；恢复后核实执行次数，无法确认时提供人工入口 | **部分达成** | **R-103 已关闭**：真实 SIGKILL 实测复现「同一 prompt 入队 2 次」，已修（识别 `agent/inbox/spliced` → `unknown` 不重发），`m10-receipt-crash.test.ts` 绿。**R-101 部分关闭**：可计数外部服务 + DSH 子进程 SIGKILL 实测（不重试=1 次；按 closer 重试=2 次），但 **`exec.callId` 未转发 → 工具无幂等键**（R-119 / D-13，本轮未实现）。**人工入口**仍只有前端内存态（R-112）。证据脚本 `script/verify-receipt-crash.ts`、`script/verify-tool-side-effect.ts` |
 | AT-07 | 实例拓扑：两个同名子 Agent 并行且其一继续委派；主 Agent 无直接步骤时仍可见；重启后保持层级 | **未执行** | M10-E（G3 之后） |
-| AT-08 | 计划分页：主会话与未加载子会话均有计划、总数 > 1600；续页/切换/筛选/重连后无漏项无重复 | **部分达成（M9 既有）** | `packages/app/octoapp/components/agent-task-center/plan-runtime.m9.test.ts`（M9-25：游标越过保护上限、截断判定、续页不重复）；**「总数 > 1600 + 未加载子会话 + 重连」组合场景本轮未验证** |
+| AT-08 | 计划分页：主会话与未加载子会话均有计划、总数 > 1600；续页/切换/筛选/重连后无漏项无重复 | **部分达成** | M9-25（`plan-runtime.m9.test.ts`）+ **本批新增组合场景**（`plan-runtime.at08.test.ts`：1700 条 = 主 1020 + 未加载子会话 680，读全/切换/筛选/重连 4 条全绿）。**续页 BLOCKED**：`mergePlanList` 的 1000 上界作用于**已见集合**并丢最旧 → >10000 或游标不前进时「继续加载」永远到不了第 1001 条且 UI 无提示（R-151，决策点 D-AT08-1；两条判据用例已用 `test.failing` 钉住） |
 | AT-09 | 工作台联动：从阻塞步骤进入对应 Agent、工具调用与失败尝试；返回时保留选中项 | **未执行** | M10-F（G2 之后） |
 | AT-10 | 交付追溯：原型验收失败后修复并生成新版本；新旧版本证据与签收记录不混用 | **未执行** | M10-G（G2 之后） |
 | AT-11 | 全局处置：离开原会话、切换工作区、重启客户端后仍可定位待处理任务；重复点击只产生一次动作 | **未执行** | M10-H（G2 之后） |
@@ -35,8 +35,8 @@
 
 ## 汇总（截至 M10-A 批次，含未提交改动）
 
-- **达成**：AT-01、AT-02、AT-03、AT-04、AT-14、AT-15、AT-16、AT-17、AT-19、AT-20、AT-22、AT-23（12 项）
-- **部分达成**：AT-05、AT-06、AT-08、AT-13、AT-18、AT-21（6 项）
+- **达成**：AT-01、AT-02、AT-03、AT-04、AT-05、AT-14、AT-15、AT-16、AT-17、AT-19、AT-20、AT-22、AT-23（13 项）
+- **部分达成**：AT-06、AT-08、AT-13、AT-18、AT-21（5 项）
 - **未执行**：AT-07、AT-09、AT-10、AT-11、AT-12、AT-24（6 项）
 
 **约束提醒**：M10-0 / M10-A 的 AT 结论必须在 DSH `0.3.0-rc.2` 上**重跑**（M10-B-4）；真实 DSH 测试不能替代真实 provider 与桌面端用户路径验收。

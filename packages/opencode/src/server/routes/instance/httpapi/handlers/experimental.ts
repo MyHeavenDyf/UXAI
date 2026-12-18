@@ -5,7 +5,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { MCP } from "@/mcp"
 import { Project } from "@/project/project"
 import { Session } from "@/session/session"
-import { runtimeEnabled } from "@/runtime/service"
+import { runtimeEnabled, runtimesForDirectory } from "@/runtime/service"
 import { mergeRuntimeSessions } from "@/runtime/session-view"
 import { ToolRegistry } from "@/tool/registry"
 import * as EffectZod from "@/util/effect-zod"
@@ -14,7 +14,33 @@ import { Effect, Option } from "effect"
 import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse"
 import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
-import { ConsoleSwitchPayload, SessionListQuery, ToolListQuery } from "../groups/experimental"
+import {
+  ConsoleSwitchPayload,
+  PresetDriftRuntimeDisabledError,
+  PresetDriftUnavailableError,
+  SessionListQuery,
+  ToolListQuery,
+} from "../groups/experimental"
+
+// Same envelope and message as the M10-0-4 runtime surface (`./runtime.ts`,
+// which is not imported here): a client cannot tell the two guards apart.
+const presetDriftDisabled = () => ({
+  error: {
+    name: "RuntimeDisabled",
+    code: "runtime/disabled",
+    message: "the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)",
+  },
+})
+
+// A fixed body on purpose: the control-plane failure (route, bridge, token) is
+// not echoed, so a diagnostic cannot leak the handshake of the DSH child.
+const presetDriftUnavailable = () => ({
+  error: {
+    name: "RuntimeControlPlaneUnavailable",
+    code: "runtime/control-plane",
+    message: "the DeepSeek Harness control plane did not answer the preset drift probe",
+  },
+})
 
 export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "experimental", (handlers) =>
   Effect.gen(function* () {
@@ -166,6 +192,25 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
       return yield* mcp.resources()
     })
 
+    const runtimePresetDrift = Effect.fn("ExperimentalHttpApi.runtimePresetDrift")(function* () {
+      if (!runtimeEnabled())
+        return yield* Effect.fail(new PresetDriftRuntimeDisabledError({ error: presetDriftDisabled().error }))
+      const context = yield* InstanceState.context
+      // Never resolve a runtime here: `getRuntime()` starts a DSH process for a
+      // workspace that has none, and a diagnostic must not change what it
+      // observes. No live runtime is reported as "not started", not as drift.
+      const runtime = runtimesForDirectory(context.directory).find((candidate) => candidate.alive)
+      if (!runtime) return { started: false, drift: null }
+      const probe = yield* Effect.promise(() =>
+        runtime.control
+          .agentPresetDrift()
+          .then((drift) => ({ drift }))
+          .catch(() => undefined),
+      )
+      if (!probe) return yield* Effect.fail(new PresetDriftUnavailableError({ error: presetDriftUnavailable().error }))
+      return { started: true, drift: probe.drift }
+    })
+
     return handlers
       .handle("console", getConsole)
       .handle("consoleOrgs", listConsoleOrgs)
@@ -178,5 +223,6 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
       .handle("worktreeReset", worktreeReset)
       .handle("session", session)
       .handle("resource", resource)
+      .handle("runtimePresetDrift", runtimePresetDrift)
   }),
 )

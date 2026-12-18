@@ -54,6 +54,36 @@ const QueryBoolean = Schema.Literals(["true", "false"]).pipe(
   }),
 )
 const WorktreeList = Schema.Array(Schema.String)
+const AgentPresetDrift = Schema.Struct({
+  allowlist: Schema.Array(Schema.String),
+  catalog: Schema.Array(Schema.String),
+  missing: Schema.Array(Schema.String),
+  stale: Schema.Array(Schema.String),
+}).annotate({ identifier: "AgentPresetDrift" })
+
+const PresetDriftResponse = Schema.Struct({
+  started: Schema.Boolean,
+  drift: Schema.NullOr(AgentPresetDrift),
+}).annotate({ identifier: "AgentPresetDriftResponse" })
+
+// Same envelope as the M10-0-4 runtime surface (`./runtime.ts`), so a client
+// cannot tell the two backends — or the two guards — apart.
+const PresetDriftErrorPayload = {
+  error: Schema.Struct({
+    name: Schema.String,
+    code: Schema.String,
+    message: Schema.optional(Schema.String),
+  }),
+}
+
+export class PresetDriftRuntimeDisabledError extends Schema.ErrorClass<PresetDriftRuntimeDisabledError>(
+  "PresetDriftRuntimeDisabledError",
+)(PresetDriftErrorPayload, { httpApiStatus: 503 }) {}
+
+export class PresetDriftUnavailableError extends Schema.ErrorClass<PresetDriftUnavailableError>(
+  "PresetDriftUnavailableError",
+)(PresetDriftErrorPayload, { httpApiStatus: 502 }) {}
+
 export const SessionListQuery = Schema.Struct({
   directory: Schema.optional(Schema.String),
   roots: Schema.optional(QueryBoolean),
@@ -79,6 +109,7 @@ export const ExperimentalPaths = {
   worktreeReset: "/experimental/worktree/reset",
   session: "/experimental/session",
   resource: "/experimental/resource",
+  runtimePresetDrift: "/experimental/runtime/preset-drift",
 } as const
 
 export const ExperimentalApi = HttpApi.make("experimental")
@@ -197,6 +228,17 @@ export const ExperimentalApi = HttpApi.make("experimental")
             identifier: "experimental.resource.list",
             summary: "Get MCP resources",
             description: "Get all available MCP resources from connected servers. Optionally filter by name.",
+          }),
+        ),
+        HttpApiEndpoint.get("runtimePresetDrift", ExperimentalPaths.runtimePresetDrift, {
+          success: described(PresetDriftResponse, "Agent preset drift"),
+          error: [PresetDriftRuntimeDisabledError, PresetDriftUnavailableError],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "experimental.runtime.presetDrift",
+            summary: "Agent preset drift (read-only diagnostic)",
+            description:
+              "Drift between the profile's delegation allowlist and the live OctoAgent agent catalog (R-44 / R-147): `missing` agents are not selectable for delegation until the runtime restarts. Read-only — it observes a live runtime and never starts one.",
           }),
         ),
       )

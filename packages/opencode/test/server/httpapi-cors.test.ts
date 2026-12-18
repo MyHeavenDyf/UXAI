@@ -1,14 +1,51 @@
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { Flag } from "@opencode-ai/core/flag/flag"
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Config, Effect, Layer } from "effect"
 import { HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/unstable/http"
 import * as Socket from "effect/unstable/socket/Socket"
 import { Server } from "../../src/server/server"
+import { GlobalPaths } from "../../src/server/routes/instance/httpapi/groups/global"
 import { InstancePaths } from "../../src/server/routes/instance/httpapi/groups/instance"
 import { ExperimentalHttpApiServer } from "../../src/server/routes/instance/httpapi/server"
 import { resetDatabase } from "../fixture/db"
 import { testEffect } from "../lib/effect"
+
+// 两栈的静态 allowHeaders 必须保持一致：
+// `src/server/routes/instance/httpapi/server.ts` 与 `src/server/routes/instance/index.ts`。
+// 顺序即响应里的顺序（effect `HttpMiddleware.cors` / hono `cors` 都用 `join(",")`）。
+const STATIC_ALLOWED_HEADERS = [
+  "Content-Type",
+  "Authorization",
+  "x-opencode-directory",
+  "Accept",
+  "Origin",
+  "Last-Event-ID",
+  "x-opencode-workspace",
+  "x-opencode-idempotency-key",
+]
+
+// R-131 / R-142：SDK 实际会发送、跨源浏览器预检必须放行的请求头。
+const SDK_REQUEST_HEADERS = ["authorization", "last-event-id", "x-opencode-workspace", "x-opencode-idempotency-key"]
+
+// 未列入白名单的头：预检响应里绝不能出现（deny-by-default 不能被回显破坏）。
+const DENIED_HEADER = "x-opencode-not-allowlisted"
+
+const REQUEST_HEADERS = [...SDK_REQUEST_HEADERS, DENIED_HEADER].join(",")
+
+function parseAllowHeaders(value: string | null | undefined) {
+  return (value ?? "").split(",").map((header) => header.trim().toLowerCase())
+}
+
+// 断言强度：静态列表必须**精确**等于两栈配置（多一个/少一个/顺序变化都红），
+// 且必须包含全部 SDK 请求头、不含 `*`、不含未白名单头。
+function assertStaticAllowList(value: string | null | undefined) {
+  expect(value).toBe(STATIC_ALLOWED_HEADERS.join(","))
+  const allowed = parseAllowHeaders(value)
+  for (const header of SDK_REQUEST_HEADERS) expect(allowed).toContain(header)
+  expect(allowed).not.toContain("*")
+  expect(allowed).not.toContain(DENIED_HEADER)
+}
 
 const testStateLayer = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -52,14 +89,34 @@ describe("HttpApi CORS", () => {
         HttpClientRequest.setHeaders({
           origin: "http://localhost:3000",
           "access-control-request-method": "GET",
-          "access-control-request-headers": "authorization",
+          "access-control-request-headers": REQUEST_HEADERS,
         }),
         HttpClient.execute,
       )
 
       expect(response.status).toBe(204)
       expect(response.headers["access-control-allow-origin"]).toBe("http://localhost:3000")
-      expect(response.headers["access-control-allow-headers"]).toBe("authorization")
+      assertStaticAllowList(response.headers["access-control-allow-headers"])
+    }),
+  )
+
+  // R-142 / M10-D-9 D-1：SSE 断线续传重连会带 `Last-Event-ID`，
+  // 跨源浏览器客户端必须能在 `/global/event` 上通过预检。
+  it.live("allows the SSE resume preflight on the global event stream", () =>
+    Effect.gen(function* () {
+      const response = yield* HttpClientRequest.options(GlobalPaths.event).pipe(
+        HttpClientRequest.setHeaders({
+          origin: "http://localhost:3000",
+          "access-control-request-method": "GET",
+          "access-control-request-headers": "last-event-id",
+        }),
+        HttpClient.execute,
+      )
+
+      expect(response.status).toBe(204)
+      expect(response.headers["access-control-allow-origin"]).toBe("http://localhost:3000")
+      assertStaticAllowList(response.headers["access-control-allow-headers"])
+      expect(parseAllowHeaders(response.headers["access-control-allow-headers"])).toContain("last-event-id")
     }),
   )
 
@@ -89,14 +146,35 @@ describe("HttpApi CORS", () => {
           headers: {
             origin: "https://custom.example",
             "access-control-request-method": "GET",
-            "access-control-request-headers": "authorization",
+            "access-control-request-headers": REQUEST_HEADERS,
           },
         }),
       )
 
       expect(response.status).toBe(204)
       expect(response.headers.get("access-control-allow-origin")).toBe("https://custom.example")
-      expect(response.headers.get("access-control-allow-headers")).toBe("authorization")
+      assertStaticAllowList(response.headers.get("access-control-allow-headers"))
     }),
   )
+
+  // legacy Hono 栈：根应用先挂 `CorsMiddleware`（`src/server/middleware.ts`，未设
+  // allowHeaders → 回显 `Access-Control-Request-Headers`），OPTIONS 在到达
+  // `InstanceRoutes` 的静态白名单之前就被短路。这里断言行为（SDK 头全部放行、
+  // 无 `*`），不假设它是静态列表。
+  test("legacy Hono backend allows the SDK headers on a cross-origin preflight", async () => {
+    const response = await Server.Legacy().app.request(InstancePaths.path, {
+      method: "OPTIONS",
+      headers: {
+        origin: "http://localhost:3000",
+        "access-control-request-method": "GET",
+        "access-control-request-headers": REQUEST_HEADERS,
+      },
+    })
+
+    expect(response.status).toBe(204)
+    expect(response.headers.get("access-control-allow-origin")).toBe("http://localhost:3000")
+    const allowed = parseAllowHeaders(response.headers.get("access-control-allow-headers"))
+    for (const header of SDK_REQUEST_HEADERS) expect(allowed).toContain(header)
+    expect(allowed).not.toContain("*")
+  })
 })

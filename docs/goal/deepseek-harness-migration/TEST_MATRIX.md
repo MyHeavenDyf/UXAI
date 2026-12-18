@@ -1026,3 +1026,30 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 | R-138 服务端 `Last-Event-ID` | DONE | 新增 `src/server/event-buffer.ts`（有界环形缓冲 2000 条 / 8MiB / 单条 1MiB 超限记墓碑；id=`<epoch>:<seq>`）；两套后端（Hono + Effect HttpApi）都接线；`server.connected.resumed=true`；epoch 不符/游标非法/超前/已淘汰/含墓碑 → **零补发 + resumed:false**（不静默丢事件）。红 8 pass / 7 fail → 绿 15 pass / 0 fail；相邻 33 pass / 0 fail；全量 `test/server` 306 pass / 7 fail（与既有失败集合一致）。**未恢复 `event-replay.ts`**（R-71），关系已写明 |
 
 **未在本轮执行**：8h soak、真实 provider、浏览器跨源与桌面端真实断网 e2e、DSH 0.3 上的 AT 重跑、M10-C-1、M10-C-4（G3 之后）、M10-E…H。
+
+## 35. 第十五轮 M10 第六批：CORS 补头、preset 漂移接线、SDK 重新生成、AT-05/AT-08 覆盖（2026-12-18）
+
+环境同 §30–§34。
+
+| 项目 | 命令 | 本分支 | 干净基线 `02bd77c9c` |
+|---|---|---|---|
+| typecheck | `bun typecheck`（opencode / app / desktop / sdk-js） | exit 0 / 0 / 0 / 0 | — |
+| runtime（真实 DSH） | `OCTO_DSH_BIN=… OCTO_NODE_BIN=… OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 … test test/runtime --timeout 300000` | **636 pass / 9 skip / 0 fail**（645 / 93，514s，exit 0） | 504 pass / 9 skip / 0 fail（513 / 66） |
+| server | `… test test/server --timeout 300000` | **314 pass / 1 todo / 5 fail**（exit 1） | 288 pass / 1 todo / 10 fail |
+| app 全量 | `… test --conditions=browser --preload ./happydom.ts ./octoapp` | **2041 pass / 278 fail / 3 errors**（2319 / 216） | 1913 pass / 278 fail / 3 errors（2193 / 200） |
+| desktop | `… test --timeout 300000`（`packages/desktop`） | 241 pass / 0 fail | 241 pass / 0 fail |
+
+**逐条失败名比对**：app **无新增失败**（基线 2 条 model pickers 在本分支通过）；**`test/server` 只剩 5 条 UI fallback 既有失败**（CORS ×2 本批清零）。
+
+**逐条红→绿**：
+
+| 条目 | 状态 | 红 → 绿 / 要点 |
+|---|---|---|
+| R-131 / R-142 CORS 补头 | DONE | 两栈静态 allowHeaders 追加 `Last-Event-ID` / `x-opencode-workspace` / `x-opencode-idempotency-key`（逐字同序）；两条陈旧 CORS 断言改为共享 `assertStaticAllowList`（精确 `toBe(完整静态列表)` + 4 个 SDK 头逐个 `toContain` + 不含 `*` + 未白名单头不得回显）。红 2 pass / 3 fail → 绿 5 pass / 0 fail（37 expect）；`test/server` CORS 失败清零。**新发现 R-150**：legacy Hono 栈的实例白名单不参与预检（根 `CorsMiddleware` 短路并回显任意头） |
+| R-147 preset 漂移接线 | DONE | 新增只读 `GET /experimental/runtime/preset-drift`（两栈同语义；沿用 M10-0-4 守卫；不拉起 DSH 进程，无存活 runtime 回 `{started:false,drift:null}`；控制面失败回固定文案 502，不回显 URL/token）；`control.tasks()` 删除（零调用方，实测 404）。红 0 pass / 4 fail → 绿 4 pass / 0 fail；真实 DSH 集成 3 pass / 0 fail |
+| R-117 SDK 重新生成 | DONE | `./packages/sdk/js/script/build.ts` exit 0；`types.gen.ts`（+174/-93）+ `sdk.gen.ts`（+8/-4）：新增三类 `Runtime*Error` 与 prompt 200 的 `reused?`（预期）；`Event`/`GlobalEvent.payload` 80 个联合成员**仅顺序变化**（集合一致）；SDK / opencode / app typecheck 全 0；`httpapi-bridge` 25 pass / 0 fail |
+| AT-05 重复 chunk | **发现真缺陷并修复** | `part.delta` 无帧级去重，同一帧重复到达会把文本追加两次（红：deltas 收到 `["hello ","world","world"]`）→ 按 `(attemptId, revision, index)` 去重（两字段皆为数字才去重；per-session 有界集合 5000→2500，已登记 `perSession` 释放）→ 绿 4 pass / 0 fail；相邻 23 + 40 pass / 0 fail。**注意**：改了 `m10-0-8` 的 `chunk()` 夹具使其与真实帧一致（`revision` 逐帧递增、`index` attempt 内递增），**断言一字未动** |
+| AT-08 组合场景 | 部分（续页 BLOCKED） | 新增 `plan-runtime.at08.test.ts`（只 import `.ts`）：默认 1700 条（主 1020 + 未加载子会话 680）读全/切换/筛选/重连 4 条全绿；**续页红**（Expected 1700 / Received 1000）→ `mergePlanList` 的 1000 上界在**已见集合**上取前 1000 并丢最旧，仅 `load` 截断与 `loadMore` 走它 → 1600 < 总数 ≤ 10000 时 AT-08 成立，**>10000 或游标不前进时「继续加载」永远到不了第 1001 条且 UI 无提示**；两条判据用例已用 `test.failing` 钉住（非 skip、断言未改），整目录 99 pass / 0 fail |
+| `UI_PARITY.md` 实机验收 | **BLOCKED（环境）** | 本会话无 GUI、无浏览器自动化（`agent-browser` / playwright / puppeteer 均未安装）→ 全部「实测」栏维持未执行；已具备的替代证据：app 全量无新增失败、app typecheck 0、desktop 241/0 |
+
+**未在本轮执行**：8h soak、真实 provider、浏览器跨源与桌面端真实断网 e2e、DSH 0.3 上的 AT 重跑、M10-C-1/C-4、M10-E…H。

@@ -228,6 +228,32 @@ export function attachRuntimeEventBridge(runtime: AgentRuntime) {
    */
   const committed = new Set<string>()
   const committedKey = (sessionId: string, attemptId: string) => `${sessionId}\0${attemptId}`
+  /**
+   * Chunk frames already delivered per session (AT-05).
+   *
+   * DSH allocates a fresh `revision` for every emitted frame from one counter
+   * per attached session and an `index` per chunk inside an attempt, so
+   * `(attemptId, revision, index)` identifies exactly one frame. The same frame
+   * delivered twice — a control-plane reconnect replaying it, or one frame
+   * published twice — must not append its text twice. A frame that carries
+   * neither number is never deduplicated: it cannot be told apart from a
+   * legitimate repeat of the same text.
+   */
+  const deliveredFrames = new Map<string, Set<string>>()
+  const rememberFrame = (sessionId: string, attemptId: string, frameRevision: number, frameIndex: number) => {
+    let frames = deliveredFrames.get(sessionId)
+    if (!frames) deliveredFrames.set(sessionId, (frames = new Set()))
+    const key = `${attemptId}\0${frameRevision}\0${frameIndex}`
+    if (frames.has(key)) return false
+    frames.add(key)
+    if (frames.size > 5_000) {
+      for (const old of frames) {
+        frames.delete(old)
+        if (frames.size <= 2_500) break
+      }
+    }
+    return true
+  }
   /** Attempt ids seen per session, so a turn can clear exactly its own marks. */
   const committedAttempts = new Map<string, Set<string>>()
   /**
@@ -486,6 +512,7 @@ function readExitCode(
    */
   const perSession: Array<Map<string, unknown>> = [
     streams,
+    deliveredFrames,
     committedAttempts,
     staleStreams,
     toolCalls,
@@ -624,6 +651,17 @@ function readExitCode(
       // the settled attempt is unknown, so every frame is late until the next
       // attempt or turn starts (M9-38).
       if (staleStreams.has(event.sessionId)) return
+      // AT-05: the same frame delivered twice is one chunk, not two — dropping
+      // it here keeps the text from being appended twice. Frames without a frame
+      // revision/index are never deduplicated (see `deliveredFrames`).
+      const frameRevision = asNumber((event as { revision?: unknown }).revision)
+      const frameIndex = asNumber((event as { index?: unknown }).index)
+      if (
+        frameRevision !== undefined &&
+        frameIndex !== undefined &&
+        !rememberFrame(event.sessionId, attemptID, frameRevision, frameIndex)
+      )
+        return
       const chunk = (event as { chunk?: { type?: string; index?: number; text?: string } }).chunk
       if (!chunk || (chunk.type !== "text-delta" && chunk.type !== "reasoning-delta")) return
       const type = chunk.type === "text-delta" ? "text" : "reasoning"

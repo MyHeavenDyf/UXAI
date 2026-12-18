@@ -66,18 +66,32 @@ const commit = (seq: number, turn: number, step: number, text = "authoritative")
   },
 })
 
-const chunk = (attemptId: string, text: string) => ({
-  type: "part.delta",
-  sessionId: "ses_dsh",
-  attemptId,
-  revision: 1,
-  index: 0,
-  chunk: { type: "text-delta", index: 0, text },
-})
+/**
+ * DSH 帧形状（`AssistantStreamAttempt`）：`revision` 由会话级计数器逐帧分配，
+ * `index` 在一个 attempt 内逐帧递增。AT-05 起 event-bridge 按
+ * `(attemptId, revision, index)` 去重，所以这里的每一帧都必须拿到自己的
+ * revision/index —— 断言不变，只让夹具与真实帧一致。
+ */
+let frameRevision = 0
+const frameIndexes = new Map<string, number>()
+const chunk = (attemptId: string, text: string) => {
+  const index = frameIndexes.get(attemptId) ?? 0
+  frameIndexes.set(attemptId, index + 1)
+  return {
+    type: "part.delta",
+    sessionId: "ses_dsh",
+    attemptId,
+    revision: ++frameRevision,
+    index,
+    chunk: { type: "text-delta", index: 0, text },
+  }
+}
 
 describe("M10-0-8 (M9-38) a session stream that lost the race stays expired", () => {
   beforeEach(async () => {
     await resetDatabase()
+    frameRevision = 0
+    frameIndexes.clear()
   })
 
   afterEach(async () => {

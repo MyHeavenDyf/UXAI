@@ -105,7 +105,20 @@ const cors = (corsOptions?: CorsOptions) =>
     HttpMiddleware.cors({
       allowedOrigins: (origin) => isAllowedCorsOrigin(origin, corsOptions),
       allowedMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-      allowedHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "Accept", "Origin"],
+      // R-131 / R-142: headers the SDK actually sends on cross-origin requests
+      // (`Last-Event-ID` for SSE resume, `x-opencode-workspace` from the SDK
+      // client, `x-opencode-idempotency-key` read by the session/runtime
+      // routes). Without them a cross-origin *browser* preflight is rejected.
+      allowedHeaders: [
+        "Content-Type",
+        "Authorization",
+        "x-opencode-directory",
+        "Accept",
+        "Origin",
+        "Last-Event-ID",
+        "x-opencode-workspace",
+        "x-opencode-idempotency-key",
+      ],
       // Must stay identical to the legacy Hono instance router
       // (`routes/instance/index.ts`): the middleware overwrites a handler's
       // `Access-Control-Expose-Headers`, so pagination and invalid-row headers

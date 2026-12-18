@@ -186,23 +186,22 @@ export class ControlPlane {
     return this.request<RuntimeCapabilities>("GET", "/capabilities")
   }
 
-  /** Durable task registry and plan orchestrator (phase 7). */
-  tasks(status?: string) {
-    return this.request<{ tasks: unknown[] }>("GET", `/tasks/list${status ? `?status=${encodeURIComponent(status)}` : ""}`)
-  }
-
-
-
-
-
-
-
-
+  // `GET /tasks/list` has had no control-plane route since D-114: the model side
+  // holds no task-bridge credentials any more (the host drives plans through
+  // `TaskPlan` / the product API and the model uses the hosted `octo_plan_*`
+  // tools), so the plugin answers `404 unknown control-plane route` for it. The
+  // `tasks()` client method could therefore only ever throw a `ControlPlaneError`
+  // with status 404, and it had no caller at all — a method that can only fail
+  // must not look like a product entry, so it is gone rather than deprecated.
 
 
   /**
    * Drift between the profile's delegation allowlist and the live OctoAgent
    * agent catalog (phase 7.14 / R-44): `missing` agents need a runtime restart.
+   *
+   * Read-only: it answers `null` when the presets plugin is not mounted. The
+   * host exposes it at `GET /experimental/runtime/preset-drift` (M10-C-3 /
+   * R-147), which only observes a live runtime and never starts one.
    */
   agentPresetDrift() {
     return this.request<{ allowlist: string[]; catalog: string[]; missing: string[]; stale: string[] } | null>(

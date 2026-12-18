@@ -334,3 +334,24 @@ git show HEAD:packages/opencode/src/runtime/session-view.ts
 # dev 侧提交史（按能力域）
 git log --oneline --no-merges $MB..origin/dev --regexp-ignore-case --grep="model-status"
 ```
+
+---
+
+## 实机验收状态（2026-12-18 复核，lead）
+
+本轮尝试推进 M10-I-2 的「实测」栏，结论：**环境不具备，全部维持「未执行」**。证据（可复查）：
+
+```bash
+which agent-browser            # → not found（packages/app/AGENTS.md 推荐的浏览器自动化工具未安装）
+ls node_modules/.bin | grep -iE "agent-browser|playwright|puppeteer"   # → 无
+npm ls -g --depth=0            # → brew / corepack / npm / opencode-* / pnpm，无浏览器自动化
+```
+
+- 本会话**没有 GUI 会话**、**没有浏览器自动化工具**，因此无法做真实用户路径验收、截图或运行日志采集。
+- 已具备的替代证据（**不等于实机验收**）：`packages/app` 全量套件 `2034 pass / 278 fail / 3 errors`（与干净基线 1913/278/3 相比**无新增失败**）、`packages/app` typecheck exit 0、`packages/desktop` `241 pass / 0 fail`。
+- 因此 G1 的「`UI_PARITY.md` 完成且**无 P0 回归**」当前只能给出**静态 + 自动化**结论：**无自动化可检出的 P0 回归**；**实机 P0 回归未验证**。
+
+**解除 BLOCKED 的最小步骤**（需人工或具备 GUI 的环境）：
+1. `bun install` 后在两个工作树（本分支 / `origin/dev`）分别启动桌面 dev（`packages/opencode`: `bun run --conditions=browser ./src/index.ts serve --port 4096`；`packages/app`: `bun dev -- --port 4444`）；
+2. 按各模块「最小验证步骤」逐条走查并截图；
+3. 把截图/日志路径填回本表「截图/日志」栏，并把「实测」栏由「未执行」改为实测结论。
