@@ -110,3 +110,22 @@
 ## 相对任务书 / 初稿的偏差汇总
 
 见 `DECISIONS.md` D-020（npm/协议侧）与 D-021（源码侧）。
+
+## M10 补充：控制面能力与不可达能力（2026-12-18，M10-C-3 / M10-C-6）
+
+> 来源：`m10/M10-C-3_C-6.md` §5（可抄录文字）。**未接线项一律保留代码**，仅记录处置与原因。
+
+| 能力 | DSH 现状（已核验） | OctoAgent 现状 | 处置 | 验证状态 | 证据 / 备注 |
+|---|---|---|---|---|---|
+| 控制面能力探测 | `GET /capabilities`（`packages/octo-runtime/index.js`）8 个字段是**服务存在探针**（`ctx.get(x) !== undefined`）；`exposed` / `exposedDeclared` 为 M10-C-6 追加的**产品已开放**维度（`exposed[k] = 探针[k] && 宿主声明`，来源 `config.exposed` / `OCTO_RUNTIME_EXPOSED`） | 宿主 `control.ts` `capabilities()`；生产唯一消费方是测试 | 映射 | 源码 + 真实 DSH 确认 | **旧字段语义不变**；UI 与账本以 `exposed` 为准；宿主注入 `OCTO_RUNTIME_EXPOSED` **尚未接线**（越界），当前 `exposedDeclared=false`、8 项全 false（R-143） |
+| MCP OAuth（控制面） | DSH `mcp-manager` 无 OAuth；OctoAgent 自建（`src/mcp/auth.ts` + `src/mcp/index.ts`） | 控制面 `control.mcpAuthState/Start/Finish` **无生产调用方**；产品侧入口为 server route 与 CLI `opencode mcp auth`；**app 无 OAuth UI** | **控制面明确不接线**（保留为诊断/测试缝） | 两侧源码确认 | 不接线原因：控制面路径等于让 DSH 子进程凭桥接令牌触发宿主凭据写入；产品入口应走 server route。是否补 app 入口与回调/凭据口径见 **D-C3-1** |
+| preset 漂移观测 | `octo-agent-presets` `drift()`（`allowlist/catalog/missing/stale`） | `control.agentPresetDrift()` 原**无生产调用方**；生产仅插件 stderr | **已接线（第六批）**：只读 `GET /experimental/runtime/preset-drift`（两栈同语义、沿用 M10-0-4 守卫、不拉起 DSH 进程） | 源码 + 真实 DSH 集成 3 pass | app 入口未做（建议 settings「运行时诊断」节，D-DRIFT-1）；对应 R-44 |
+| 会话 cwd 切换 | DSH `dsh-working-directory` + SDK `session/working-directory/set\|get`；**`set()` 只校验「目录存在」，不做工作区边界校验，权限预设不变** | `adapter.setWorkingDirectory/getWorkingDirectory` **零调用方** | **本轮不接线** | 两侧源码确认 | 不接线原因：跨工作区越界与权限口径未定，见 **D-C3-2**；代码保留 |
+| 会话内容搜索 | `sessionController.search`；**base 下内容搜索关闭**（`openAt: never` + `:memory:` → `SESSION_QUERY_SEARCH_DISABLED`） | 插件 `GET /session/search` **无调用方**，宿主无客户端方法；产品只有标题过滤 | **明确不做**（本轮） | 两侧源码确认 | 不做原因：需 profile 打开 `openAt`（越界）+ 跨会话内容检索的权限口径未定 + 索引落盘；**已修**该路由原先漏传 `signal` 导致必 500 的缺陷；见 **D-C3-3** |
+
+**明确不做 / 保留（可贴 `PROGRESS.md` / `RISK_REGISTER.md`）**：
+
+- M10-C-3（2026-12-18）：**会话内容搜索不接线**。能力存在，但 base profile 以 `openAt: never` 关闭内容搜索，宿主无客户端方法，产品无入口；接线需改 `profile.ts`（越界）并先裁定跨会话检索的权限范围与索引落盘。**本轮只修复 `GET /session/search` 漏传 `signal`（DSH 首句即 `signal.throwIfAborted()`，原实现必 500）**，代码保留不删。
+- M10-C-3（2026-12-18）：**控制面 `control.mcpAuth*` 不接线**，保留为诊断/测试缝；MCP OAuth 的产品入口是 server route 与 CLI `opencode mcp auth`，app 入口与回调/凭据口径待裁决（D-C3-1）。
+- M10-C-3（2026-12-18）：**会话 cwd 切换不接线**，`adapter.setWorkingDirectory` 保留；DSH 侧不校验工作区边界且不改变权限预设，越界与权限口径待裁决（D-C3-2）。
+- M10-C-3（2026-12-18）：**`control.tasks()` 为死客户端方法**（其 `/tasks/list` 路由已在 D-114 移除，调用必 404）——**第六批已删除**（零调用方）。

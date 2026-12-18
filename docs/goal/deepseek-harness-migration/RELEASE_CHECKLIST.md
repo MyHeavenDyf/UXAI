@@ -278,3 +278,31 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 - [ ] **未做**：GUI 启动冒烟与长程任务实操；8h soak 重跑；签名与公证；Windows / x64 打包（均按既有范围决定）。
 - [ ] **发布前**：R-92 / R-93 性能预算（用户已决定本轮不优化）；M8 新登记的 R-101…R-105 见 `RISK_REGISTER.md`。
 - **结论：不发布**（未获授权）。
+
+## 14. 第十五轮 M10 收口（2026-12-18，条目级重签）
+
+> 状态图例同 §1。本节按 M10 的实际执行态**逐项重签**；历史小节（§9–§13）保持原样不改写。
+> 结论：**不发布**（未获授权；且下列「发布前」项未完成）。
+
+| 项 | 状态 | 证据 / 缺口 |
+|---|---|---|
+| 回归基线（runtime，真实 DSH） | [x] **通过** | `test/runtime` **636 pass / 9 skip / 0 fail**（645 用例 / 93 文件，exit 0）；基线 `02bd77c9c` 504 / 9 / 0。`TEST_MATRIX.md` §35 |
+| 回归基线（server） | [ ] **部分** | `test/server` **314 pass / 1 todo / 5 fail**；5 条全为 **UI fallback**（fork 已改 503，测试仍断言旧代理）→ 待裁决 **D17**；CORS ×2 本轮已清零 |
+| 回归基线（app / desktop） | [x] **通过（无新增失败）** | app `2041 pass / 278 fail / 3 errors`（基线 1913 / 278 / 3，逐条失败名比对**无新增**）；desktop `241 pass / 0 fail` |
+| 类型检查 | [x] **通过** | opencode / app / desktop / **sdk-js** `bun typecheck` 全 exit 0 |
+| 打包（`--dir`） | [x] **通过** | staging → build-node → verify-runtime-resources → electron-vite → `electron-builder --dir` → verify-packaged-runtime 全 exit 0；`PACKAGED_RUNTIME {node 24.22.3, dsh 0.2.2-rc.5, healthOk true, ok true}`；安装包不含 `octo-task-bridge`（M10-A-10） |
+| 打包（DMG） | [ ] **未执行** | 历史记录为环境限制（dmg-builder 建 `/Applications` 符号链接时报 `Errno 28`）；本轮磁盘可用 1.7 Ti，**soak 结束后重试**（M10-J-1） |
+| 签名与公证 | [ ] **豁免** | 沿用既有范围决定（不签名、不公证、不发布） |
+| GUI 启动冒烟 / 用户路径 | [ ] **BLOCKED（环境）** | 无 GUI、无浏览器自动化（`agent-browser`/playwright/puppeteer 均未安装）；`UI_PARITY.md` 实机验收同因 BLOCKED（R-153） |
+| 8h soak | [ ] **进行中** | M10-J-2：`measure-runtime.ts --soak-minutes 480` + `soak-monitor.sh`（2026-12-18 12:47Z 启动）；判据 `soak-acceptance.mjs`（R-56）。结论待出 |
+| 长历史性能分项复测 | [x] **通过（stub 口径）** | `m10/M10-J-2.md`：启动不随历史变重；冷首轮 50k ≈7.9s（p95 8.4s）→ 十秒级卡顿的可解释来源；真实 provider TTFT 未执行 |
+| 数据迁移对账（脱敏副本） | [ ] **BLOCKED（需授权）** | M10-J-3 / AT-12 |
+| 迁移器与旧会话 | [x] **通过 + 缺陷已修** | 迁移会话重启后不可用已修（protected head `system/message`）；`--remigrate` 入口就绪；**已迁移旧会话不自愈**，需重迁（R-137 / R-146） |
+| 失败 triage | [x] **通过** | `m10/M10-J-4.md`：10 条失败在干净基线与 dev 同样失败 → 本分支零引入；已修 3 条陈旧测试 |
+| 证据可信度 | [x] **通过** | `m10/M10-J-5.md`：委派校验脚本可失败（注入 → exit 1）、打包冒烟断言真实可失败、CI fail-not-skip + skip 白名单门禁、`publish.yml` 新增 `verify-packaged`；**两个 workflow 未实际运行验证** |
+| 账本一致性 | [x] **通过** | `m10/M10-J-6.md`、`m10/README.md` 四向核对、`m10/AT_CHECKLIST.md`、`m10/DOD_STATUS.md`、`CAPABILITY_MAP.md` M10 补充 |
+| SDK | [x] **通过** | 已重新生成（R-117 关闭）；遗留：`/capabilities`（DSH 插件端点）与 `Last-Event-ID` header 不在 HttpApi 契约 |
+| CI 门禁 | [ ] **部分** | `test.yml` dsh-runtime 已 fail-not-skip + 版本钉住 + skip 白名单；`verify-packaged` 需仓库变量 `OCTO_DSH_SOURCE` / `OCTO_DSH_NODE_BIN`（未配置会阻断发布）；**workflow 未实跑** |
+| 决策点 | [ ] **待答复** | D4–D11 未获答复；新增决策点见 `m10/DECISIONS_PENDING.md`（**A 阻塞级 D-12**） |
+
+**结论：不发布**（未获授权；且上表「部分 / 未执行 / BLOCKED / 待答复」项未完成）。
