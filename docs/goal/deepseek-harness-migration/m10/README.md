@@ -420,6 +420,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
   由 `scripts/m10-fourway-check.py` 校验「基线以来的每个 `fix(` 实现类提交都已登记」。
 - `eb6864fce` — R-158 选项①：`mockEnabled()` 改为「运行期值 ?? 构建期值」（`.env.beta` 的 `MOCK_API=false` 生效；默认值口径 ② 仍待 D-SEC-3）
 - `6ae3ae161` — R-163 两项无口径遍历修复：`save-upload-image` 的 `sessionId` 净化 + `get-pattern-index` 的 `theme`/`category` 拒绝（新增 `ipc-path-guards.ts` + 2 条单测）
+- `35888ed0d` — soak 监控污染修复：新增 `script/soak-dsh-pid.sh`（只选被测 profile 的 DSH、排除包装 shell）+ `test/soak-dsh-pid.test.ts`（3 pass）；**尚未接入**运行中的监控（soak 结束后接入）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
