@@ -10,7 +10,8 @@
 只出现在任务书里的条目 = **静默漏登**，脚本以非 0 退出。
 同时检查：① 任务书 §14 的 AT-xx 是否逐项出现在 `m10/AT_CHECKLIST.md`；② 任务书 §16 的 D1…D11
 是否在 `m10/DECISIONS_PENDING.md` 或账本中有执行记录；③ 执行记录里提到的 `R-xxx` 是否在
-`RISK_REGISTER.md` 登记；④ `PROGRESS.md` 的「当前测试口径」四组数字是否与 `TEST_MATRIX.md` 最新一节一致；
+`RISK_REGISTER.md` 登记；④ `PROGRESS.md` 的「当前测试口径」四组数字是否与 `TEST_MATRIX.md` 最新一节一致，
+以及 `TEST_REPORT.md` 的「当前口径」块若硬编码了四组数字是否同样一致；
 ⑤ `m10/AT_CHECKLIST.md` 的逐项状态与「汇总」小节计数是否一致；
 ⑥ 账本/README/报告之间引用的 `m10/*.md` 是否存在（断链），以及 `m10/` 下是否有无人引用的孤儿报告。
 「提交说明」一栏只作参考（未启动的条目本来就没有提交），且**只统计 `fix(` 开头的实现类提交**——
@@ -118,6 +119,11 @@ def main() -> int:
         ("desktop", "packages/desktop", r"\*\*(\d+) pass / (\d+) fail"),
     ]
     progress_block = progress.split("**当前测试口径（2026-12-18")[-1].split("\n\n")[0]
+    # TEST_REPORT 的「当前口径」块若硬编码了四组数字，也必须与 TEST_MATRIX 最新一致（第五十四批新增）。
+    report_text = read(ROOT / "docs/goal/deepseek-harness-migration/TEST_REPORT.md")
+    report_block = ""
+    if "当前口径" in report_text:
+        report_block = report_text.split("当前口径", 1)[1].split("\n\n")[0]
     number_drift = []
     for name, keyword, pattern in specs:
         in_matrix = latest(matrix.split("\n"), keyword, pattern)
@@ -127,6 +133,9 @@ def main() -> int:
             continue
         if in_matrix != in_progress:
             number_drift.append(f"{name}: TEST_MATRIX 最新 {in_matrix} ≠ PROGRESS {in_progress}")
+        in_report = latest(report_block.split("\n"), keyword, pattern)
+        if in_report is not None and in_report != in_matrix:
+            number_drift.append(f"{name}: TEST_MATRIX 最新 {in_matrix} ≠ TEST_REPORT「当前口径」块 {in_report}")
 
     # 验收清单：任务书 §14 的 AT-xx 必须逐项出现在 m10/AT_CHECKLIST.md。
     book = read(BOOK)
