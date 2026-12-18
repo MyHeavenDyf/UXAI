@@ -209,3 +209,23 @@ if (!existsSync(absolutePath)) return new Response("File not found", { status: 4
 建议后续 IPC 审计以「签名含路径/URL 参数」为主筛，再逐个读实现。
 
 ⇒ R-163 的「无/弱校验」清单由 9 个扩到 **13 个**（9 + `write-file` 部分守卫 + `file-exists` + `dir-exists` + `add-skill`）。
+
+---
+
+## 12. 第七十一批：第三轮筛查——`ipc.ts` **之外**的 IPC 处理器（结果：干净）
+
+前两轮只覆盖 `ipc.ts`（92 个处理器）。本轮枚举 `packages/desktop/src/main/*.ts`（除 `ipc.ts` 与测试外）里的全部 `ipcMain.handle/on`：
+
+- 共 **3 个**处理器，其中**只有 1 个**的代码块里出现路径/URL 变量：`asr.ts:181 asr-start`（`srcLang` / `wssUrl`）；
+- **核实无风险**：`asr-start` 的签名是 `(event) => …`，**不接受渲染进程参数**（preload `index.ts:73` 的 `startAsr: () => ipcRenderer.invoke("asr-start")` 也不传参）；
+  `wssUrl` 来自 `asrConfig()` → `envValue("ASR_WSS_URL") ?? CHANNEL_ENDPOINTS[asrChannel()].wssUrl`，是**主进程配置**；
+  凭证由 `resolveCredential(event.sender)` 解析后放进 `Authorization` 头。
+- 另 2 个处理器无路径/URL 参数。
+
+⇒ **IPC 面的路径/URL 审计到此基本完成**：
+
+| 范围 | 数量 | 结论 |
+| --- | --- | --- |
+| `ipc.ts` 处理器 | 92 | 第一轮启发式 26 个（全读）+ 第二轮签名筛查 8 个 → **无/弱校验 13 个**（R-163） |
+| 其它 main 文件的处理器 | 3 | **0 个**渲染进程可控路径/URL 参数 |
+| 未审计 | — | 剩余处理器的**非路径类**语义（如 `shell.openExternal` 之外的窗口/会话操作）未逐个审计 |
