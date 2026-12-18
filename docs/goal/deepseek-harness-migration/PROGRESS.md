@@ -123,7 +123,7 @@
 | 2.1 | D-005 ① 读取路径不做响应强校验 + 坏行隔离 + 上报 | **已完成**（`message-inspect.ts`，两套后端一致） |
 | 2.2 | D-005 ② `HttpApiSchemaError` 显式识别与可观测 | **已完成**（Body→500 JSON；Query/Params→400 + 日志） |
 | 2.3 | D-005 ③ 客户端失败页不再写成空会话 | **已完成**（`sync.tsx` 错误态 + `history.error()`） |
-| 2.4 | D-005 ④ 回归测试 | **已完成**（4/4 通过；反向验证可复现原 400） |
+| 2.4 | D-005 ④ 回归测试 | **已完成**（4/4 通过；反向验证可复现原 400）；**第五十五批**完成对照评审文档 §5 的全部 9 项核对（`m10/M10-REVIEW_crosscheck.md`）：文档「未提交」表述、TEST_MATRIX 口径、R-94 重复、TEST_REPORT（本轮修正）、verify-delegation-provider 恒 exit 0、CI 12 套件 skip（`dsh-runtime` 无 if 门控、缺 DSH 即 exit 1、意外 skip 即失败）、electron-runtime-smoke 恒真断言、publish.yml 绕过 verify、test/server 11 失败 triage → **8 项已整改 + 1 项本轮修正**；残留：`dsh-runtime` / `verify-packaged` 依赖仓库变量且**从未实跑**（变量缺失时按设计 fail） |
 | 2.5 | R-30 ③ 分页 `Access-Control-Expose-Headers` 双后端一致 | **已完成**（基线失败 15 → 14） |
 | 2.6 | `octo-runtime` 插件与控制面 | **已完成**（`packages/octo-runtime` + 12 条路由 + SSE 实时流；D-025/D-026） |
 | 2.7 | Adapter 契约 + 事件映射表（`CONTRACTS/`） | **已完成 v0.2**；Adapter 实现与契约测试已落地（16 pass） |
