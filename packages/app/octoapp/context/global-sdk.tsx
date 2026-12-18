@@ -8,7 +8,7 @@ import { createSdkForServer } from "@/utils/server"
 import { useLanguage } from "./language"
 import { usePlatform } from "./platform"
 import { useServer } from "./server"
-import { createPerfLogger, PERF_PREFIX } from "@/utils/perf-log"
+import { createPerfLogger, disposePerfLogger, PERF_PREFIX } from "@/utils/perf-log"
 import { startLongTaskMonitor } from "@/utils/long-task"
 
 const abortError = z.object({
@@ -377,6 +377,8 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
       stop()
       abort.abort()
       flush()
+      // 释放该 client 的日志队列与 timer，避免 provider 卸载后旧日志继续上报。
+      disposePerfLogger(eventSdk)
     })
 
     const sdk = createSdkForServer({

@@ -452,3 +452,40 @@ M1 可作为低风险独立 PR 尽快止血，但如现有旧接口的批次日�
 ## 13. 给开发 Agent 的长程任务提示词
 
 > 请以本方案书为实施任务书，在 UXAI 当前 dev 基线上建立独立优化分支，先记录 HEAD SHA 并核对现有 /log、perf-log、SDK 与双后端路径。**先执行 M0 取证并给出范围决策结论**：若 `/log` 链路（含其自身产生的日志写入）占比低且无排队证据，P0 收缩为 M1 + 单在途并发上限，M2/M3 降级为 P1——范围收缩是正常结论，不得为「做完 M1–M4」编造证据。按 M0—M4 自主推进日志性能专项，优先修复按 traceId 拆批造成的日志风暴，再实现连接范围共享的有界队列（连接身份由 `ServerConnection.HttpBase` 派生，不得继续用 client 对象身份）、单并发/节流/退避、显式 dispose、原生批量接口及旧版兼容。`/log/batch` 必须在 Hono 与 Effect HttpApi 两侧都强制认证，并补 `disableLogger`/中间件排除，避免批量接口产生额外日志；能力探测不得把 404 一律当作「不支持 batch」（workspace 模式下 `/log` 本身即 404）。必须保留每条事件的 traceId、级别、发生时间和关键诊断字段，不改动会话业务语义，不以关闭日志代替修复；去掉外层 trace header、关闭开关时清空队列属于行为变更，必须在 PR 说明中显式声明。测试必须按 §8 的命令执行（`packages/app` 默认 test root 为 `./src`，需显式跑 `./octoapp` 并使用仓库 pinned bun），记录可复现命令、通过/失败用例数与量化指标；不能只以 typecheck 通过作为验收。如环境无法验证真实客户端，明确阻塞项和剩余验收，不编造结果。每阶段完成后更新任务进度、风险和测试证据，遇到可修复问题持续自主迭代；涉及改变协议兼容性、删除诊断能力、修复既有 `/log` 认证缺口或需要外部权限时再向负责人确认。最终提供 PR 及完整验收报告，P1 IPC 演进单独规划。
+
+## 14. 实施记录（M1 + M2 模块内治理）
+
+本节记录在 `docs/make-log-upload-plan-v1.1` 分支上的实际落地范围与证据。**未取得真实客户端 HAR**（无用户侧复现环境），因此按 §10 决策点收敛范围：只做可静态验证、可用单测覆盖的改动，不动服务端协议。
+
+### 已实施
+
+| 项 | 内容 | 位置 |
+|---|---|---|
+| M1 真正批量 | 删除 flush 中按 traceId 的 Map 分组与 `Promise.all`；一次 flush 只发一个请求 | `packages/app/octoapp/utils/perf-log.ts` |
+| M1 保留字段保护 | 事件体改为「先展开 extra、后写保留字段」，业务字段不再能覆盖 `traceId` / `occurredAt` / `level` / `prefix` / `event` | 同上 |
+| M2 调度治理 | `minSendIntervalMs = 2500`（与 §9「5 秒 ≤ 2 次」配套）、单批 50 条 / 128 KiB、单条 8 KiB 超限降级为摘要、队列 500 条 / 1 MiB、3s 可取消超时、失败退避 2s→30s 且失败批次不重投 | 同上 |
+| M2 生命周期 | 新增 `disposePerfLogger(client)`；在 `global-sdk.tsx`（eventSdk）与 `sync.tsx`（快照 client）卸载时释放队列与 timer | `perf-log.ts`、`context/global-sdk.tsx`、`context/sync.tsx` |
+| 可观测 | 新增 `perfLogStats()` 本地快照（enqueued / droppedByQueue / droppedByTransport / truncated / batches / sentEvents / failedBatches / timeouts），不发 HTTP、不递归 | `perf-log.ts` |
+| 健壮性 | 序列化用 replacer 兜住循环引用与 BigInt；传输层忽略 signal 时用 `Promise.race` 保证 flush 一定收敛，避免 `flushing` 永久为 true | `perf-log.ts` |
+| 测试 | 新增 `perf-log.test.ts`（9 个用例，覆盖 T01/T02/T03/T06/T07/T08/T11/T12 的客户端侧语义） | `packages/app/octoapp/utils/perf-log.test.ts` |
+
+### 行为变更（必须在 PR 说明中声明）
+
+1. 批量请求**不再携带外层 `x-octo-trace-id` header**，服务端 `traceIDFrom` 会自生成 UUID；检索以事件字段中的 `traceId` 为准。业务请求自身的 header 不变。
+2. `octo-perf-log=0` 关闭后，**队列中已排队的事件不再上报**（原实现只拦截新事件）。
+
+### 未实施（需独立 PR 或真实客户端证据）
+
+- M3 原生 `/log/batch`、双后端 schema、SDK 重新生成、web 文档与 parity 测试更新。
+- HttpApi `control` / `global` group 的认证缺口修复（§5.5 R1），属安全变更，需单独评审。
+- HttpApi + fetch 路径的 `disableLogger`（§5.5 R2）。
+- 请求体大小限制（§5.2 R4，实现位置未验证）。
+- 连接身份统一（§4 R5）：当前仍按 client 实例分队列，未改为 `ServerConnection.HttpBase` 派生身份；`global-sync.tsx` 的 sdkCache client 未接入 dispose。
+- 分级采样（§5.4）与 P1 IPC 通道。
+- M4 真实客户端 HAR 对照与 §9 量化验收：**未执行**，因此本文不宣称任何性能收益数字。
+
+### 自测证据
+
+- `bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts ./octoapp/utils ./octoapp/context`（`packages/app`）：413 pass / 0 fail。
+- 全量 `./octoapp`：2160 pass / 336 fail；基线（stash 掉本次改动）为 2151 pass / 336 fail，失败集合不变，差值即新增的 9 个用例。
+- `bun run typecheck`（`packages/app`）：仍为 dev 上既有的 3 个错误（`schedule-content.test.tsx:64`、`make/index.tsx:2987/2988`），本次改动未新增类型错误。
