@@ -10,7 +10,8 @@
 只出现在任务书里的条目 = **静默漏登**，脚本以非 0 退出。
 同时检查：① 任务书 §14 的 AT-xx 是否逐项出现在 `m10/AT_CHECKLIST.md`；② 任务书 §16 的 D1…D11
 是否在 `m10/DECISIONS_PENDING.md` 或账本中有执行记录；③ 执行记录里提到的 `R-xxx` 是否在
-`RISK_REGISTER.md` 登记；④ `PROGRESS.md` 的「当前测试口径」四组数字是否与 `TEST_MATRIX.md` 最新一节一致。
+`RISK_REGISTER.md` 登记；④ `PROGRESS.md` 的「当前测试口径」四组数字是否与 `TEST_MATRIX.md` 最新一节一致；
+⑤ `m10/AT_CHECKLIST.md` 的逐项状态与「汇总」小节计数是否一致。
 「提交说明」一栏只作参考（未启动的条目本来就没有提交），且**只统计 `fix(` 开头的实现类提交**——
 `docs(` 提交里的条目只是「未执行登记」，不算实现；提交说明里的区间/斜杠简写
 （`M10-A-1…A-10`、`M10-D-3/5/7/9`）会被 `expand_ranges` 展开成逐条 ID。
@@ -132,6 +133,27 @@ def main() -> int:
     checklist = read(M10_DIR / "AT_CHECKLIST.md")
     at_missing = [at for at in at_items if at not in checklist]
 
+    # AT 汇总计数：逐项状态与「汇总」小节的数字必须一致（防「改了行、忘了改汇总」）。
+    at_rows = [line for line in checklist.split("\n") if re.match(r"\|\s*AT-\d+\s*\|", line)]
+    counted = {"达成": 0, "部分达成": 0, "未执行": 0}
+    for line in at_rows:
+        if "**部分达成" in line:
+            counted["部分达成"] += 1
+        elif "**达成" in line:
+            counted["达成"] += 1
+        elif "**未执行" in line or "**BLOCKED" in line:
+            counted["未执行"] += 1
+    at_summary_drift = []
+    for label in ("达成", "部分达成", "未执行"):
+        m = re.search(rf"- \*\*{label}\*\*：[^\n]*（(\d+) 项）", checklist)
+        if m is None:
+            at_summary_drift.append(f"{label}: 汇总行缺失")
+        elif int(m.group(1)) != counted[label]:
+            at_summary_drift.append(f"{label}: 汇总 {m.group(1)} ≠ 逐项计数 {counted[label]}")
+    if len(at_rows) != len(at_items):
+        at_summary_drift.append(f"AT 行数 {len(at_rows)} ≠ 任务书 AT 数 {len(at_items)}")
+
+
     # 决策点：任务书 §16 的 D1…D11 必须在 DECISIONS_PENDING.md 或 PROGRESS.md 有执行记录。
     decisions = sorted({f"D{n}" for n in re.findall(r"\bD(\d{1,2})\b", book)}, key=lambda s: int(s[1:]))
     decisions = [d for d in decisions if int(d[1:]) <= 11]
@@ -149,6 +171,7 @@ def main() -> int:
                     "decision_missing": decision_missing,
                     "risk_missing": risk_missing,
                     "number_drift": number_drift,
+                    "at_summary_drift": at_summary_drift,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -166,8 +189,9 @@ def main() -> int:
         print(f"任务书决策点无执行记录（D1…D11 共 {len(decisions)} 项）：{len(decision_missing)} → {decision_missing if decision_missing else '无'}")
         print(f"执行记录提到但 RISK_REGISTER 未登记的风险：{len(risk_missing)} → {risk_missing if risk_missing else '无'}")
         print(f"PROGRESS 与 TEST_MATRIX 的测试数字漂移：{len(number_drift)} → {number_drift if number_drift else '无'}")
+        print(f"AT 清单逐项状态与汇总计数不一致：{len(at_summary_drift)} → {at_summary_drift if at_summary_drift else '无'}")
 
-    return 1 if (silent or at_missing or decision_missing or risk_missing or number_drift) else 0
+    return 1 if (silent or at_missing or decision_missing or risk_missing or number_drift or at_summary_drift) else 0
 
 
 if __name__ == "__main__":

@@ -21,6 +21,22 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  ledger:
+    name: ledger four-way check
+    # 账本一致性门禁（M10-J-6）：任务书条目 ↔ 执行记录 ↔ 提交说明 ↔ 账本 的只读核对，
+    # 加上 AT 覆盖、决策点记录、风险登记与测试数字漂移检查。任一漂移即失败，
+    # 避免再次出现 M9-38 式的「任务书条目未执行且未登记」。
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Four-way ledger check
+        run: python3 docs/goal/deepseek-harness-migration/scripts/m10-fourway-check.py
+
   unit:
     name: unit (${{ matrix.settings.name }})
     strategy:
