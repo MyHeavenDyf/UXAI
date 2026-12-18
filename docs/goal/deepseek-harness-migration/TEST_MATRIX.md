@@ -1149,3 +1149,17 @@ C（影响后续阶段）、D（最小答复集 5 条）、E（本批状态）�
   - 判据 3（日志健康）：turns 210,150 / failures 0 / restarts 1,401 ✅
 - DSH 小时中位 584.1 → 1433.6 MB（×2.454，+106 MB/小时、+4.04 MB/千 turn）；宿主 362.9 → 364.5 MB（持平）
 - 监控中途更换（§8.9）与单位解析修复（§8.10）见 `m10/M10-J-2.md`；**本批未重跑任何测试套件**（四组口径数字不变）
+
+
+## 38. 第十五轮 M10 第一百一十二批：soak 后刷新 runtime / app 口径（2026-12-18）
+
+soak 结束后按既定顺序重跑（**替代 §36 中「未重跑」的 runtime 行**）：
+
+| 套件 | 命令 | 结果 | 退出码 |
+| --- | --- | --- | --- |
+| `test/runtime`（真实 DSH） | `OCTO_DSH_BIN=… OCTO_NODE_BIN=… OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bun test test/runtime --timeout 300000` | **639 pass / 9 skip / 0 fail**（648 用例 / 94 文件，514.5s） | 0 |
+| `packages/app` 全量 `./octoapp` | `bun test --conditions=browser --preload ./happydom.ts ./octoapp --timeout 300000` | **2044 pass / 278 fail / 3 errors**（2322 用例 / 217 文件，45.1s） | 1 |
+
+- runtime：此前记录 **636 / 9 / 0（645 / 93）** → 本批 **639 / 9 / 0（648 / 94）**，**0 fail**；
+- app：数字与此前**完全一致**（失败数仍为基线 278，无新增失败）；
+- server / desktop 本批**未重跑**（沿用 §35/§36 口径）；typecheck 未重跑（本批无 TS 改动，仅脚本）。

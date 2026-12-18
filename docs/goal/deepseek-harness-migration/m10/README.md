@@ -505,6 +505,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 | 批次 | 提交 | 摘要 |
 | --- | --- | --- |
+| 第一百一十二批 | (本提交) | soak 后重跑：runtime 639/9/0（648 用例/94 文件，exit 0）、app 2044/278/3（与此前一致）；已刷新 PROGRESS 与 TEST_MATRIX §38 |
 | 第一百一十一批 | (本提交) | DOD_STATUS #8 更新：J-1 完成（hdiutil 兜底产出并验证）；正在重跑全量 test/runtime 以刷新口径 |
 | 第一百一十批 | (本提交) | DMG 重试结果：标准 electron-builder 失败（与 R-58 同因 errno 28，本机 1.7TiB 可用仍复现）；hdiutil 兜底成功并验证（PACKAGED_RUNTIME ok、7 插件、无 octo-task-bridge） |
 | 第一百零九批 | (本提交) | post-soak 步骤：监控已接入 soak-dsh-pid.sh（7 测试全绿）、遗留打包 app 已清理（6 进程 / ~1.5GB）、DOD_STATUS #8 更新为 J-2 终判；DMG 重试进行中 |
