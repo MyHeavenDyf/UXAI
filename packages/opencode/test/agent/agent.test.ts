@@ -1038,6 +1038,7 @@ test("SPEC-DES-013: octo_critic runs the skill and writes only under .critic/", 
       expect(Permission.disabled(["skill"], critic!.permission).has("skill")).toBe(false)
       for (const p of [
         "question",
+        "doom_loop",
         "todowrite",
         "webfetch",
         "websearch",

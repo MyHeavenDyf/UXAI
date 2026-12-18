@@ -242,6 +242,46 @@ describe("session fork (branch)", () => {
     ),
   )
 
+  // SPEC-DES-013:octo_critic 评审会话与主对话并行。分支点之前发起的评审整体复制(不按截止线截断,
+  // 否则跨越分支点的评审在分支里变成「中断」);分支点之后发起的不复制。
+  it.live(
+    "copies detached octo_critic sessions whole when started before the cutoff",
+    provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const info = yield* session.create({ agent: "octo_make" })
+
+        const user1 = yield* user(info.id)
+        yield* assistant(info.id, user1.id, dir)
+        const critic = yield* session.create({ parentID: info.id, agent: "octo_critic" })
+        const criticPrompt = yield* user(critic.id, "octo_critic")
+        yield* assistant(critic.id, criticPrompt.id, dir)
+        // 评审派出的深评批次(孙会话),同样整体复制
+        const batch = yield* session.create({ parentID: critic.id, agent: "critic_batch" })
+        const batchPrompt = yield* user(batch.id, "critic_batch")
+
+        const user2 = yield* user(info.id)
+        yield* assistant(info.id, user2.id, dir)
+        // 截止线之后评审仍在继续
+        yield* assistant(critic.id, criticPrompt.id, dir)
+        yield* assistant(batch.id, batchPrompt.id, dir)
+        // 截止线之后才发起的评审
+        const lateCritic = yield* session.create({ parentID: info.id, agent: "octo_critic" })
+        yield* user(lateCritic.id, "octo_critic")
+
+        const forked = yield* session.fork({ sessionID: info.id, messageID: user2.id })
+        expect(yield* session.messages({ sessionID: forked.id })).toHaveLength(2)
+        const kids = yield* session.children(forked.id)
+        expect(kids).toHaveLength(1)
+        expect(kids[0]!.agent).toBe("octo_critic")
+        expect(yield* session.messages({ sessionID: kids[0]!.id })).toHaveLength(3)
+        const grandKids = yield* session.children(kids[0]!.id)
+        expect(grandKids).toHaveLength(1)
+        expect(yield* session.messages({ sessionID: grandKids[0]!.id })).toHaveLength(2)
+      }),
+    ),
+  )
+
   it.live(
     "forks the full tree (children included) when branching from the last turn",
     provideTmpdirInstance((dir) =>

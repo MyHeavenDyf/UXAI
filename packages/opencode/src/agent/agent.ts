@@ -514,8 +514,10 @@ export const layer = Layer.effect(
                 },
                 // 只派深评批次(findLast 语义,allow 必须排在 "*": "deny" 之后,勿调换顺序)
                 task: { "*": "deny", critic_batch: "allow" },
-                // 并行评审时没人盯着回答
+                // 并行评审时没人盯着回答。doom_loop(连续 3 次相同调用)defaults 是 ask:询问会经父子树
+                // 进主对话的权限 dock 并锁住输入框,用户不在本对话时评审一直挂起 → 直接拒绝,由模型换做法
                 question: "deny",
+                doom_loop: "deny",
                 todowrite: "deny",
                 webfetch: "deny",
                 websearch: "deny",
