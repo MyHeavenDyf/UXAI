@@ -17,7 +17,7 @@
 ⑦ 基线以来的每个**实现类**提交（`fix(`）是否都出现在 README 的「提交说明索引」里
 （`docs(` 提交不实现条目，不逐一登记）；
 ⑧ 提交说明里出现的每个「第N批」是否都在 `PROGRESS.md` 或 `m10/README.md`「批次索引」落账
-（仅出现在 HEAD 的记号跳过——索引在 HEAD 之前生成）。
+（**含 HEAD 自身**——每批提交时把本批记号写进索引，SHA 可先写「(本提交)」）。
 「提交说明」一栏只作参考（未启动的条目本来就没有提交），且**只统计 `fix(` 开头的实现类提交**——
 `docs(` 提交里的条目只是「未执行登记」，不算实现；提交说明里的区间/斜杠简写
 （`M10-A-1…A-10`、`M10-D-3/5/7/9`）会被 `expand_ranges` 展开成逐条 ID。
@@ -115,12 +115,10 @@ def main() -> int:
         ).stdout.splitlines()
         if "(M10)" in line
     ]
-    # HEAD 独有的批次记号无法出现在索引里（索引在 HEAD 之前生成）→ 跳过，避免每次提交都要补登一次。
-    head_only = set(re.findall(r"第[一二三四五六七八九十百]+批", m10_subjects[0])) if m10_subjects else set()
-    earlier = "\n".join(m10_subjects[1:])
-    # 只校验「HEAD 之前」的记号：仅出现在 HEAD 的记号跳过（索引在 HEAD 之前生成，无法包含它）。
-    earlier_tokens = set(re.findall(r"第[一二三四五六七八九十百]+批", earlier))
-    batch_tokens = sorted(earlier_tokens)
+    # 第七十九批：取消「仅 HEAD 记号跳过」的例外——它会让每一批都留下一个「下一轮补登」的尾巴，
+    # 实测已两次导致审计在下一批提交后失败。改为：**每批提交时把本批记号写进批次索引**
+    # （SHA 可先写「(本提交)」），审计对所有记号一视同仁。
+    batch_tokens = sorted(set(re.findall(r"第[一二三四五六七八九十百]+批", "\n".join(m10_subjects))))
     # 批次记录允许落在 PROGRESS.md 或 m10/README.md 的「批次索引」中。
     progress_for_batches = read(ROOT / "docs/goal/deepseek-harness-migration/PROGRESS.md") + "\n" + readme
     batch_missing = [token for token in batch_tokens if token not in progress_for_batches]
