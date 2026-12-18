@@ -26,6 +26,35 @@ export const PLAN_PAGE_SIZE = 200
 export const PLAN_MAX_PAGES = 50
 
 /**
+ * Ceiling on the plans the switcher keeps across paged loads (M10-D-9).
+ *
+ * The truncated list and 「继续加载」 both merge into what is already on screen,
+ * so the list used to grow for as long as the operator kept loading and never
+ * dropped a plan the server had since removed. Newest first, the tail falls off.
+ */
+export const PLAN_LIST_MAX = 1_000
+
+/**
+ * Merge freshly read pages into the list on screen, in display order (newest
+ * first): one entry per plan id, and never more than `PLAN_LIST_MAX` entries.
+ *
+ * The truncated list passes `[page, onScreen]` and 「继续加载」 passes
+ * `[onScreen, olderPage]`, so the order the operator sees never changes when a
+ * page is merged in.
+ */
+export function mergePlanList(lists: readonly (readonly AgentTaskPlan[])[], max = PLAN_LIST_MAX) {
+  const seen = new Set<string>()
+  const merged: AgentTaskPlan[] = []
+  for (const plan of lists.flat()) {
+    if (seen.has(plan.planId)) continue
+    seen.add(plan.planId)
+    merged.push(plan)
+    if (merged.length >= max) break
+  }
+  return merged
+}
+
+/**
  * The complete session family of a dock: the ids the caller passed, every
  * ancestor on the parent chain (unbounded — a depth cap is what dropped deep
  * child sessions in B11-c1) and every descendant the session store knows.

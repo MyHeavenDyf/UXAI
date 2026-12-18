@@ -223,12 +223,36 @@ async function migrateSession(ctx, body) {
 
   let turn = 0
   let pendingUser = []
+  let systemHeadWritten = false
   const flushTurn = (assistant) => {
     if (pendingUser.length === 0 && !assistant) return
     turn += 1
     const step = 1
     push('turn/start', { turn })
     push('step/start', { turn, step })
+    // The first surface node of a log must be a `system/message`: DSH protects
+    // it as the "protected first surface head" and refuses any later
+    // `system/message` in a log that has none
+    // (`session-format-v3-to-v4/src/relationships.ts:124-146`). A log whose
+    // first surface event is a user/assistant message therefore breaks as soon
+    // as DSH appends its own system prompt on the next turn — the stored log
+    // becomes unreadable on the following read (runtime restart).
+    // The exported history carries no system prompt, so an empty one reserves
+    // node 0, exactly like a DSH session whose first rendered prompt is empty;
+    // the next turn replaces or appends to it through DSH's own projection.
+    if (!systemHeadWritten) {
+      systemHeadWritten = true
+      push('system/message', {
+        turn,
+        step,
+        message: {
+          role: 'system',
+          id: `${String(session.id)}_system_head`,
+          source: { kind: 'system-prompt' },
+          content: [],
+        },
+      })
+    }
     for (const message of pendingUser) push('user/message', message)
     pendingUser = []
     if (assistant) {

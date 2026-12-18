@@ -35,6 +35,12 @@ export type PerfLogger = {
   info(prefix: string, event: string, extra?: Record<string, unknown>): void
   warn(prefix: string, event: string, extra?: Record<string, unknown>): void
   error(prefix: string, event: string, extra?: Record<string, unknown>): void
+  /**
+   * M10-D-9: release this logger. The pending flush timer is cleared and the
+   * queue dropped, so a torn-down provider never POSTs `/log` afterwards and
+   * later writes from its `finally` blocks cannot resurrect the timer.
+   */
+  dispose(): void
 }
 
 const LEVEL_ORDER: Record<PerfLevel, number> = { debug: 0, info: 1, warn: 2, error: 3 }
@@ -60,6 +66,9 @@ type Batcher = {
   timer?: ReturnType<typeof setTimeout>
   flushing: boolean
   dropped: number
+  /** Live loggers sharing this batcher; the last one out tears it down. */
+  owners: number
+  disposed: boolean
 }
 
 const batchers = new WeakMap<PerfClient, Batcher>()
@@ -83,13 +92,13 @@ function disabled() {
 function batcherFor(client: PerfClient): Batcher {
   const existing = batchers.get(client)
   if (existing) return existing
-  const created: Batcher = { queue: [], flushing: false, dropped: 0 }
+  const created: Batcher = { queue: [], flushing: false, dropped: 0, owners: 0, disposed: false }
   batchers.set(client, created)
   return created
 }
 
 async function flush(client: PerfClient, batcher: Batcher) {
-  if (batcher.flushing || batcher.queue.length === 0) return
+  if (batcher.disposed || batcher.flushing || batcher.queue.length === 0) return
   batcher.flushing = true
   if (batcher.timer) {
     clearTimeout(batcher.timer)
@@ -148,19 +157,19 @@ async function flush(client: PerfClient, batcher: Batcher) {
     // 性能日志失败不得影响业务。
   }
   batcher.flushing = false
-  if (batcher.queue.length > 0) schedule(client, batcher)
+  if (!batcher.disposed && batcher.queue.length > 0) schedule(client, batcher)
 }
 
 function schedule(client: PerfClient, batcher: Batcher) {
-  if (batcher.timer || batcher.flushing) return
+  if (batcher.disposed || batcher.timer || batcher.flushing) return
   batcher.timer = setTimeout(() => {
     batcher.timer = undefined
     void flush(client, batcher)
   }, FLUSH_INTERVAL_MS)
 }
 
-function enqueue(client: PerfClient, entry: Entry) {
-  const batcher = batcherFor(client)
+function enqueue(client: PerfClient, batcher: Batcher, entry: Entry) {
+  if (batcher.disposed) return
   if (batcher.queue.length >= MAX_QUEUE) {
     if (LEVEL_ORDER[entry.level] < LEVEL_ORDER.warn) {
       batcher.dropped++
@@ -180,9 +189,12 @@ function enqueue(client: PerfClient, entry: Entry) {
 }
 
 export function createPerfLogger(client: PerfClient, directory?: string): PerfLogger {
+  const batcher = batcherFor(client)
+  batcher.owners += 1
+  let released = false
   const send = (level: PerfLevel, prefix: string, event: string, extra?: Record<string, unknown>) => {
-    if (disabled()) return
-    enqueue(client, {
+    if (released || disabled()) return
+    enqueue(client, batcher, {
       level,
       prefix,
       event,
@@ -197,5 +209,19 @@ export function createPerfLogger(client: PerfClient, directory?: string): PerfLo
     info: (prefix, event, extra) => send("info", prefix, event, extra),
     warn: (prefix, event, extra) => send("warn", prefix, event, extra),
     error: (prefix, event, extra) => send("error", prefix, event, extra),
+    dispose() {
+      if (released) return
+      released = true
+      batcher.owners -= 1
+      // A batch already in flight cannot be recalled; everything not yet sent is dropped.
+      if (batcher.owners > 0) return
+      batcher.disposed = true
+      if (batcher.timer) {
+        clearTimeout(batcher.timer)
+        batcher.timer = undefined
+      }
+      batcher.queue.length = 0
+      batchers.delete(client)
+    },
   }
 }

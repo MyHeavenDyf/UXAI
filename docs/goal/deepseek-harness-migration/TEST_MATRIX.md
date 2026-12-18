@@ -940,3 +940,61 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 | J-6 账本一致性 | DONE | `m10/M10-J-6.md`：9 项点名问题全部处置（R-94 去重 → R-127、R-105 补 `planOf` 位置、TEST_REPORT / TEST_MATRIX 索引 / FINAL_ACCEPTANCE / RELEASE_CHECKLIST 口径警示、四向核对机制） |
 
 **未在本轮执行**：8h soak、provider 兼容性矩阵（9 skip）、DMG / ZIP / 签名公证 / GUI 冒烟 / Windows、真实 provider 与浏览器（400px 目视、读屏）验收、DSH 0.3 上的 AT 重跑。
+
+## 33. 第十五轮 M10 第四批：M10-D-3/5/7/9 + M10-J-2 分项复测 + 迁移重启缺陷（2026-12-18）
+
+环境同 §30–§32（固定二进制 bun 1.3.13；真实 DSH `0.2.2-rc.5` + `.tmp/node24`）。
+
+| 项目 | 命令 | 本分支 | 干净基线 `02bd77c9c` |
+|---|---|---|---|
+| typecheck | `bun typecheck`（opencode / app / desktop） | exit 0 / 0 / 0 | — |
+| runtime（真实 DSH） | `OCTO_DSH_BIN=… OCTO_NODE_BIN=… OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 … test test/runtime --timeout 300000` | **610 pass / 9 skip / 0 fail**（619 / 88，517s，exit 0） | 504 pass / 9 skip / 0 fail（513 / 66） |
+| server | `… test test/server --timeout 300000` | 291 pass / 1 todo / 7 fail（exit 1） | 288 pass / 1 todo / 10 fail |
+| app 全量 | `… test --conditions=browser --preload ./happydom.ts ./octoapp` | **2020 pass / 278 fail / 3 errors**（2298 / 214） | 1913 pass / 278 fail / 3 errors（2193 / 200） |
+| desktop | `… test --timeout 300000`（`packages/desktop`） | 241 pass / 0 fail | 241 pass / 0 fail |
+
+**逐条失败名比对**：app **无新增失败**（基线 2 条 model pickers 在本分支通过）；server 与 §32 相同。
+
+**M10-D 逐条**：
+
+| 条目 | 状态 | 红 → 绿 |
+|---|---|---|
+| D-3 骨架屏与 loading | DONE | 红 17 tests → 3 pass / 14 fail / 3 errors（exit 1）→ 绿 145 pass / 0 fail；dock 骨架屏、切换指示、拒绝原因提示、卡片处置/签收 `aria-busy` |
+| D-5 子会话恢复失败 | DONE（经授权改 `pages/make/index.tsx`） | `failed` 唯一消费点在该页；新增 `createChildRestoreFailures`（记录 + 单飞重试）+ 持久错误提示与重试；**页面接线无自动化测试**（仅 typecheck + 复核） |
+| D-7 失败原因可见 | DONE | `planOf` → `planMutationOf`（返回 `{ok, plan, reason}`）+ `planNeedsOperator`；折叠态 waiting / autoContinue / needs-operator chip；R-105 部分完成、R-102 会话级补齐 |
+| D-9 可靠性 | DONE（客户端） | 红 2 pass / 10 fail / 2 errors → 绿 27 pass / 0 fail；`./octoapp/context ./octoapp/utils` 395 pass / 0 fail。**服务端不支持 `Last-Event-ID`**（`global.ts:22-29` `id: undefined`，`server.connected` 无 `resumed`）→ 需后端配合，未做 |
+
+**M10-J-2 分项复测（同机同数据集，合成历史 10k=60,003 / 50k=300,003 events，stub provider，load 3.6–7.7）**：
+
+| 分项 | 结果 |
+|---|---|
+| runtime 启动 | 空 home p50 1,556ms / 50k 历史 p50 1,557ms；RSS ≈399 vs ≈400MB（各 10 样本，exit 0）→ **启动不随历史变重** |
+| 历史投影 | 冷全量 10k 91/302ms、50k 427/1,308ms；读全量消息 119/153、544/660ms；读首页 50 条 14–18ms；增量 2ms（15 样本，exit 0） |
+| 首屏（服务端数据就绪，非绘制） | 冷 10k 4,119/4,290ms、50k 5,111/5,227ms；热 ≈20ms（10 样本，exit 0）；**UI 绘制未执行** |
+| 排队时间 | 第二条 prompt 的 `turn.started − enqueue` p50 565ms / p95 802ms（stub 每轮延迟 500ms）；入队接口本身 p50 4ms → 排队由在飞 turn 决定 |
+| 首 Token（stub ≠ 真实 provider） | 热 10k p50 67ms、50k 59ms；**冷首轮 10k ≈4.7s、50k ≈7.9s（p95 8.4s，n=5）→ 十秒级卡顿的可解释来源** |
+| 既有脚本复测 | `benchmark-recovery` 50k resume 1,135ms / RSS ≈562MB；`measure-runtime` 中位 1,674ms；prompt 拆解 64/76ms；IPC submit+wait 62/100；`benchmark-ab` dsh prompt 88/152、firstToken 85/134（均 exit 0） |
+
+**R-92 / R-93 / R-94 结论建议**（未改账本，文字见 `m10/M10-J-2.md` §6）：R-92 不变（resume 1,135ms 达标、RSS 562MB 仍超 480MB 约 17%，补充「启动本身不随历史变重」）；R-93 不变；**R-94 建议修订表述**——「每次 runtime 启动越来越重」本轮未证实，实测随历史变重的是 resume / 投影 / 冷首屏 / 冷首轮；8h soak 1.63GB 未复测。
+
+**新发现并修复的缺陷（迁移会话重启后不可用）**：`migrateSessionToDsh` 迁移的会话**重启 runtime 后发一轮**报
+`stored log is corrupt: SessionFormatError: system/message requires a protected first surface head`
+（连续 3 次「重启→发轮」= `[ok, 坏, 坏]`；产品会话 `[ok, ok, ok]`；不重启连续 15 轮全成功）。
+根因：本分支迁移器写的首个 surface 事件是 user/assistant message，从无 `system/message`；DSH 规则
+（`session-format-v3-to-v4/src/relationships.ts:124-146`）要求首个 surface 事件必须是 `system/message`（protected head），
+该校验只在**读**路径生效（`format.ts:467`），活体追加不校验 → 第 2 次重启读日志即失败。
+修复：`packages/octo-runtime/index.js` 在首个 turn 的 `step/start` 后、任何 user 消息前写入一条空 `system/message` 占住 node 0。
+证据：新测试红（1 pass / 2 fail）→ 绿（3 pass，exit 0），相邻 4 套件全绿；J-2 脚本 10k restart-check 由 `[ok,坏,坏]` 变 `[ok,ok,ok]`。
+**注意：已迁移的旧会话不会自愈**，需 `--rollback` + 重迁（`migrateSessions` 会跳过 migrated）。
+
+**集成阶段（lead）修复的两处测试基础设施问题**：
+1. `test/runtime/migrate-restart.integration.test.ts` 在 `beforeAll` 写 `OPENCODE_RUNTIME_*` 且不还原 → 污染同进程后续文件
+   （`routes.test.ts > surfaces a clear error when the switch is on but unconfigured` 失败；全量 609 pass / 1 fail）→ 加快照还原后 **610 pass / 0 fail**。
+   **这是本轮第二次出现同类问题**（第一次是 M10-0-1 的两个删除保护注入测试）。
+2. app 套件级 JSX 变换缓存（R-118）在本轮**实际造成回归**：`global-sdk.m10.test.ts` / `sync-reconnect.m10.test.ts`（及上一轮的
+   `sync-load-error.m10.test.ts`）直接 import `.tsx` provider 模块而未注册 Solid 变换，缓存了错误变换的模块，
+   导致同进程后续的 `studio-prompt-expansion-preview.test.tsx` 6 条全部失败（全量 283 fail）。
+   修复：把三组纯函数抽到 `.ts` 模块（`context/event-stream.ts`、`context/reconnect-resync.ts`、`context/session-load-error.ts`），
+   provider 改为 import + `export *` 保持 API，测试只 import `.ts` → 全量回到 **278 fail（与基线同）**。
+
+**未在本轮执行**：8h soak、真实 provider TTFT、UI 首屏绘制、dev 侧 A/B、真实脱敏会话复核（M10-J-3 需授权）、DSH 0.3 上的 AT 重跑。

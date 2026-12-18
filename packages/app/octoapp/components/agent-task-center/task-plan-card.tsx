@@ -14,6 +14,10 @@ import {
 } from "@/context/agent-task"
 import type { RuntimePlan, RuntimeStep } from "./plan-runtime"
 import { useTaskText, type TaskPendingKey, type TaskTextKey, type TaskTranslate } from "./text"
+import { STEP_ROW_ESTIMATE, VIRTUAL_STEP_THRESHOLD, virtualStepRange } from "./virtual-steps"
+
+/** The CSS ceiling of the step list; the viewport of a list that reports no height. */
+const STEPS_VIEWPORT = 260
 
 const statusKey: Record<AgentTaskStep["status"], TaskTextKey> = {
   queued: "task.status.queued",
@@ -222,6 +226,36 @@ export function TaskPlanCard(props: {
     detail: {},
     sent: {},
   })
+
+  /**
+   * M10-D-9: a plan with hundreds of steps mounts only the rows inside the
+   * scroll viewport. `heights` holds the measured height of every row that has
+   * been on screen; the rest keeps the estimate, so the spacers stay close to
+   * the real scroll height.
+   */
+  let stepsRef: HTMLDivElement | undefined
+  const [scrollTop, setScrollTop] = createSignal(0)
+  const [viewport, setViewport] = createSignal(STEPS_VIEWPORT)
+  const [heights, setHeights] = createStore<Record<string, number>>({})
+  const virtual = createMemo(() => props.plan.steps.length > VIRTUAL_STEP_THRESHOLD)
+  const range = createMemo(() =>
+    virtualStepRange({
+      heights: props.plan.steps.map((step) => heights[step.stepId] ?? STEP_ROW_ESTIMATE),
+      scrollTop: scrollTop(),
+      viewport: viewport(),
+    }),
+  )
+  const visibleSteps = createMemo(() => (virtual() ? props.plan.steps.slice(range().start, range().end) : props.plan.steps))
+  /** A plan switch starts a new list: the old scroll position says nothing about it. */
+  createEffect(
+    on(
+      () => props.plan.planId,
+      () => {
+        setScrollTop(0)
+        if (stepsRef) stepsRef.scrollTop = 0
+      },
+    ),
+  )
 
   /** M9-21: the card is reused under a non-keyed <Show>; a plan switch must not carry the form over. */
   createEffect(
@@ -549,9 +583,21 @@ export function TaskPlanCard(props: {
           never scroll out of reach. */}
       <div
         data-agent-task-steps
+        ref={(element) => {
+          stepsRef = element
+          // A detached/zero-height box (a test DOM) falls back to the CSS ceiling.
+          setViewport(element.clientHeight || STEPS_VIEWPORT)
+        }}
+        onScroll={(event) => {
+          setScrollTop(event.currentTarget.scrollTop)
+          setViewport(event.currentTarget.clientHeight || STEPS_VIEWPORT)
+        }}
         style={{ display: "flex", "flex-direction": "column", gap: "2px", "max-height": "260px", "overflow-y": "auto" }}
       >
-        <For each={props.plan.steps}>
+        <Show when={virtual()}>
+          <div data-agent-task-steps-pad-top style={{ height: `${range().padTop}px`, "flex-shrink": 0 }} />
+        </Show>
+        <For each={visibleSteps()}>
           {(step) => {
             const verification = () => {
               const value = step.verification
@@ -568,7 +614,18 @@ export function TaskPlanCard(props: {
             /** Diagnostics about a live executor only mean something while the step can still run. */
             const unsettled = step.status === "queued" || step.status === "running"
             return (
-              <div data-agent-task-step={step.stepId} style={{ display: "flex", "flex-direction": "column", gap: "2px", padding: "3px 0" }}>
+              <div
+                data-agent-task-step={step.stepId}
+                ref={(element) => {
+                  // M10-D-9: the estimate is replaced by the real height as
+                  // soon as the row has been on screen once.
+                  queueMicrotask(() => {
+                    const measured = element.offsetHeight
+                    if (measured > 0 && Math.abs((heights[step.stepId] ?? 0) - measured) > 1) setHeights(step.stepId, measured)
+                  })
+                }}
+                style={{ display: "flex", "flex-direction": "column", gap: "2px", padding: "3px 0" }}
+              >
                 <div style={{ display: "flex", "align-items": "center", gap: "8px", "font-size": "13px", color: "var(--octo-text-primary, #191919)" }}>
                   <span
                     aria-hidden="true"
@@ -712,6 +769,9 @@ export function TaskPlanCard(props: {
                 <Show when={(step as RuntimeStep).state === "awaiting_disposition" && props.onDispose}>
                   <div
                     data-agent-task-disposition={step.stepId}
+                    // M10-D-3: the panel the operator just clicked says so while
+                    // the decision is on its way, instead of only the card footer.
+                    aria-busy={props.pending === "task.pending.dispose"}
                     style={{
                       "margin-left": "15px",
                       display: "flex",
@@ -809,12 +869,20 @@ export function TaskPlanCard(props: {
                         {t("task.disposition.sent", { action: t(`task.disposition.action.${dispose.sent[step.stepId] as "completed" | "terminated" | "retry"}`) })}
                       </div>
                     </Show>
+                    <Show when={props.pending === "task.pending.dispose"}>
+                      <div role="status" aria-live="polite" style={{ color: "var(--octo-brand, #0a59f7)" }}>
+                        {t("task.pending.dispose")}
+                      </div>
+                    </Show>
                   </div>
                 </Show>
               </div>
             )
           }}
         </For>
+        <Show when={virtual()}>
+          <div data-agent-task-steps-pad-bottom style={{ height: `${range().padBottom}px`, "flex-shrink": 0 }} />
+        </Show>
       </div>
 
       <Show when={milestones().length > 0}>
@@ -824,7 +892,12 @@ export function TaskPlanCard(props: {
       </Show>
 
       <Show when={approveStep()}>
-        <div style={{ display: "flex", gap: "6px", "align-items": "center", "flex-wrap": "wrap" }}>
+        <div
+          data-agent-task-approve-form
+          // M10-D-3: the form the operator just submitted says so itself.
+          aria-busy={props.pending === "task.pending.approve"}
+          style={{ display: "flex", gap: "6px", "align-items": "center", "flex-wrap": "wrap" }}
+        >
           {/* M10-D-2: the sign-off input is named, and opening the form moves focus into it. */}
           <label for="octo-approve-detail" style={{ "font-size": "11px", color: "var(--octo-text-secondary, #666)" }}>
             {t("task.approve.detail.label")}
@@ -844,7 +917,7 @@ export function TaskPlanCard(props: {
           <button
             type="button"
             style={smallButton}
-            disabled={props.busy || !detail().trim()}
+            disabled={props.busy || props.pending === "task.pending.approve" || !detail().trim()}
             onClick={() => submitApproval(true)}
           >
             {t("task.approve.confirm")}
@@ -853,7 +926,7 @@ export function TaskPlanCard(props: {
           <button
             type="button"
             style={{ ...smallButton, color: "var(--octo-danger, #d93025)" }}
-            disabled={props.busy}
+            disabled={props.busy || props.pending === "task.pending.approve"}
             onClick={() => submitApproval(false)}
           >
             {t("task.approve.reject")}
@@ -861,6 +934,11 @@ export function TaskPlanCard(props: {
           <button type="button" style={smallButton} onClick={() => setApproveStep(undefined)}>
             {t("task.action.cancel")}
           </button>
+          <Show when={props.pending === "task.pending.approve"}>
+            <span role="status" aria-live="polite" style={{ "font-size": "11px", color: "var(--octo-brand, #0a59f7)" }}>
+              {t("task.pending.approve")}
+            </span>
+          </Show>
         </div>
       </Show>
 

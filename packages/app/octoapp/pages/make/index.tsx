@@ -6,7 +6,7 @@ import { ProseMirrorEditor, getDocTextWithMentions, extractMentionsFromDoc, docJ
 import { AddonMenu } from "./components/addon-menu"
 import { DesignStrategyIcon } from "./components/addon-menu/icons"
 import { encodeAssetUrl, getAssetDisplayName, hasAssetParseSource, isAssetArchiveDocPath, joinUrl } from "./components/addon-menu/asset-library"
-import { showOctoToast } from "./components/octo-toast"
+import { showOctoToast, dismissOctoToast } from "./components/octo-toast"
 import { createVoiceInput, VoiceInputButton, VoiceWave } from "./components/voice-input"
 import { type PanelSkill, type SkillConfig, lookupDisplayName } from "./components/skill-config-types"
 import { loadSkillsFromPanel } from "@/utils/skill-config"
@@ -80,6 +80,7 @@ import { useProjectSelection } from "@/hooks/use-project-selection"
 import { sessionTitle } from "@/utils/session-title"
 import {
   createChildSessionRestorer,
+  createChildRestoreFailures,
   decideCachedChildRestore,
   VISIBLE_CHILD_AGENTS,
   type RestorableChildSession,
@@ -1526,6 +1527,37 @@ const sessionMessagesLoaded = createMemo(() => {
         }
       },
     })
+
+  // M10-D-5：恢复失败的子会话（服务端存在但本次同步失败）必须可见且可手动重试。
+  // 之前 `failed` 只用于保留缓存 ID，操作员看不到任何提示，只能刷新整页。
+  // 重复点击「重试」共享同一次恢复（createChildRestoreFailures 单飞）。
+  const childRestoreToasts = new Map<string, number>()
+  const childRestoreFailures = createChildRestoreFailures({
+    restore: (sid) => restoreChildSessionsFor(sid),
+    onChange: (sid, status) => {
+      const shown = childRestoreToasts.get(sid)
+      if (shown !== undefined) {
+        dismissOctoToast(shown)
+        childRestoreToasts.delete(sid)
+      }
+      if (status.ids.length === 0 && !status.restoreFailed) return
+      const id = showOctoToast({
+        title: language.t("make.childRestore.failed.title"),
+        description: status.restoreFailed
+          ? language.t("make.childRestore.failed.query")
+          : language.t("make.childRestore.failed.children", { count: status.ids.length }),
+        variant: "error",
+        persistent: true,
+        action: {
+          label: language.t("make.childRestore.failed.retry"),
+          onClick: () => {
+            void childRestoreFailures.retry(sid)
+          },
+        },
+      })
+      if (id >= 0) childRestoreToasts.set(sid, id)
+    },
+  })
 
   const sortMessages = (messages: Message[]) => messages.sort((a, b) => {
     const aTime = (a as any).time?.created ?? 0
@@ -3919,9 +3951,17 @@ const sessionMessagesLoaded = createMemo(() => {
       // 同一 session 的 sync.data.session 更新不再重复触发网络恢复；新子 session 由创建流程直接登记。
       if (newSid !== prevSid) {
         const capturedSid = newSid!
+        // M10-D-5：切换会话后，上一个会话的恢复失败提示不再属于当前界面。
+        for (const [sid, toastId] of childRestoreToasts) {
+          if (sid === capturedSid) continue
+          dismissOctoToast(toastId)
+          childRestoreToasts.delete(sid)
+        }
         setPhase2Pending(true)
         void restoreChildSessionsFor(capturedSid)
           .then((restored) => {
+            // M10-D-5：先登记结果——存在但同步失败的子会话要提示并提供重试入口。
+            childRestoreFailures.record(capturedSid, restored)
             if (params.id !== capturedSid || !restored) return
 
             // 缓存/同步扫描得到的 Plan/Pattern ID 必须经过当前子会话列表校验：
@@ -4002,6 +4042,8 @@ const sessionMessagesLoaded = createMemo(() => {
               sessionID: capturedSid,
               error: String(error),
             })
+            // M10-D-5：整次恢复抛错同样不能让操作员以为「没有子会话」。
+            childRestoreFailures.failed(capturedSid)
           })
           .finally(() => {
             if (params.id === capturedSid) setPhase2Pending(false)

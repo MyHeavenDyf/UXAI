@@ -175,24 +175,13 @@ function setOptimisticRemove(setStore: (...args: unknown[]) => void, input: Opti
   setStore(produce((draft: OptimisticStore) => applyOptimisticRemove(draft, input)))
 }
 
-/** Per-session load failures the provider records (M10-0-6). */
-export type SessionLoadErrors = {
-  /** The message page of one session failed. */
-  error: Record<string, string | undefined>
-  /** `session.get` of one session failed; a successful message page must not clear it. */
-  metaError: Record<string, string | undefined>
-}
+import { createReconnectResync } from "./reconnect-resync"
 
-/**
- * The load failure a consumer sees for one session key (M10-0-6 / AT-18).
- *
- * A failed message page wins over a failed `session.get`; both must stay visible,
- * and a session nobody failed has none. Kept pure so the merge is testable
- * without rendering the provider.
- */
-export function sessionLoadError(meta: SessionLoadErrors, key: string) {
-  return meta.error[key] ?? meta.metaError[key]
-}
+export * from "./reconnect-resync"
+
+import { sessionLoadError } from "./session-load-error"
+
+export * from "./session-load-error"
 
 export const { use: useSync, provider: SyncProvider } = createSimpleContext({
   name: "Sync",
@@ -629,16 +618,20 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     // (busy 会话有 merge 保护,streaming 内容不会被服务端快照覆盖)。
     // 首次连接时 seen 为空,天然空跑;与初始 sync 并发时由 runInflight 排队在其后串行执行。
     // 服务端标记 resumed=true 时断连窗口事件已由 Last-Event-ID 增量补发,跳过强制重同步。
+    // M10-D-9: 抖动窗口内的重复 server.connected 不再重复补拉(见 createReconnectResync)。
+    const reconnectResync = createReconnectResync()
     const unsubReconnect = globalSDK.event.listen((evt) => {
       if (evt.details.type !== "server.connected") return
       const properties = (evt.details as { properties?: { resumed?: unknown } }).properties
       if (properties?.resumed === true) return
       const directory = sdk.directory
-      for (const sessionID of [...(seen.get(directory) ?? [])]) {
+      for (const sessionID of reconnectResync.take(seen.get(directory) ?? [])) {
         void syncSession(sessionID, { force: true })
       }
     })
     onCleanup(unsubReconnect)
+    // M10-D-9: 卸载后不得再留批量上报定时器。
+    onCleanup(() => perf.dispose())
 
     return {
       get data() {

@@ -198,3 +198,60 @@ export function createChildSessionRestorer() {
     return promise
   }
 }
+
+/**
+ * What one restore could not deliver (M10-D-5).
+ *
+ * `ids` are the children the server has but this restore failed to sync — they
+ * exist, so they must never be reported as deleted. `restoreFailed` is the
+ * whole query throwing: nothing is known about any child, which is also not
+ * "there are none".
+ */
+export type ChildRestoreStatus = { ids: string[]; restoreFailed: boolean }
+
+/**
+ * The operator-facing half of a restore: what failed, and a manual retry.
+ *
+ * `failed` used to be consumed only to keep the cached ids, so a child session
+ * that existed but never loaded was invisible and could only be recovered by
+ * reloading the page. Repeated clicks on the retry entry share one restore.
+ */
+export function createChildRestoreFailures(options: {
+  restore: (sessionID: string) => Promise<RestorableChildren | null>
+  onChange: (sessionID: string, status: ChildRestoreStatus) => void
+}) {
+  const inflight = new Map<string, Promise<ChildRestoreStatus>>()
+
+  /** Record the answer of a restore the caller already ran. */
+  const record = (sessionID: string, restored: RestorableChildren | null): ChildRestoreStatus => {
+    // `null` means the session is no longer current: there is nothing to say.
+    const status: ChildRestoreStatus = { ids: restored ? [...restored.failed].sort() : [], restoreFailed: false }
+    options.onChange(sessionID, status)
+    return status
+  }
+
+  /** Record a restore the caller ran that threw: nothing is known about any child. */
+  const failed = (sessionID: string): ChildRestoreStatus => {
+    const status: ChildRestoreStatus = { ids: [], restoreFailed: true }
+    options.onChange(sessionID, status)
+    return status
+  }
+
+  const single = (sessionID: string) => {
+    const pending = inflight.get(sessionID)
+    if (pending) return pending
+    const promise = (async (): Promise<ChildRestoreStatus> => {
+      try {
+        return record(sessionID, await options.restore(sessionID))
+      } catch {
+        return failed(sessionID)
+      }
+    })().finally(() => {
+      if (inflight.get(sessionID) === promise) inflight.delete(sessionID)
+    })
+    inflight.set(sessionID, promise)
+    return promise
+  }
+
+  return { record, failed, report: single, retry: single }
+}

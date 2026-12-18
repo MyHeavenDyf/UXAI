@@ -79,7 +79,9 @@ describe("agent task client", () => {
   test("continue sends the idempotency key and returns the updated plan", async () => {
     const { client, calls } = recordingClient()
     const next = await continueAgentTask(client, "plan_1", "key-1")
-    expect(next.planId).toBe("plan_1")
+    expect(next.plan.planId).toBe("plan_1")
+    // M10-D-7: the answer carries the server's verdict, not only the snapshot.
+    expect(next.ok).toBe(true)
     expect(calls[0]).toMatchObject({ method: "post", options: { url: "/agent-tasks/plan_1/continue", body: { idempotencyKey: "key-1" } } })
   })
 

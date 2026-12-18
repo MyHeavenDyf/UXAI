@@ -43,6 +43,15 @@ export type PendingSubmit = {
 
 const [store, setStore] = createStore({ items: [] as PendingSubmit[] })
 
+/**
+ * M10-D-9: reconcilers still polling. Callers create one per submit attempt and
+ * keep it in a local variable (`pages/make/index.tsx` has no `onCleanup` for
+ * it), so a torn-down owner used to keep polling `/session/:id/receipt` and
+ * writing rows nobody reads. The store owns the registry so teardown has one
+ * entry point (`SubmitReceipts.dispose()`).
+ */
+const liveReconcilers = new Set<{ cancel: () => void }>()
+
 const indexOf = (sessionID: string, messageID: string) =>
   store.items.findIndex((item) => item.sessionID === sessionID && item.messageID === messageID)
 
@@ -120,6 +129,16 @@ export const SubmitReceipts = {
   },
   reset() {
     setStore("items", [])
+  },
+  /** M10-D-9: stop every live reconciler and drop every row (owner teardown). */
+  dispose() {
+    for (const reconciler of [...liveReconcilers]) reconciler.cancel()
+    liveReconcilers.clear()
+    setStore("items", [])
+  },
+  /** Reconcilers that still own timers; 0 once everything settled or was disposed. */
+  liveReconcilers() {
+    return liveReconcilers.size
   },
 }
 
@@ -252,6 +271,10 @@ export function createReceiptReconciler(input: {
   let stopped = false
   let loopHandle: unknown
   let timeoutHandle: unknown
+  const handle = { cancel: () => {} }
+  const release = () => {
+    liveReconcilers.delete(handle)
+  }
 
   const current = () => SubmitReceipts.get(input.sessionID, input.messageID)
   const clearLoop = () => {
@@ -271,27 +294,45 @@ export function createReceiptReconciler(input: {
     )
     running = false
     // A receipt dismissed while the request was in flight must not come back.
-    if (stopped || !current()) return
+    if (stopped || !current()) {
+      release()
+      return
+    }
     if (outcome.status === "queued") {
       SubmitReceipts.queued(input.sessionID, input.messageID, outcome.messageId)
       input.onQueued?.(outcome.messageId)
+      release()
       return
     }
     if (outcome.status === "retry") {
       SubmitReceipts.retry(input.sessionID, input.messageID, RECEIPT_REASONS.retry.text, {
         key: RECEIPT_REASONS.retry.key,
       })
+      release()
       return
     }
     attempts += 1
     if (attempts >= policy.maxAttempts) {
       const reason = RECEIPT_REASONS.needsOperator(attempts)
       SubmitReceipts.needsOperator(input.sessionID, input.messageID, reason.text, { key: reason.key, params: reason.params })
+      release()
       return
     }
     SubmitReceipts.unknown(input.sessionID, input.messageID, attempts)
     loopHandle = timers.set(() => void attempt(), backoffDelay(attempts, policy))
   }
+
+  const cancel = () => {
+    stopped = true
+    clearLoop()
+    if (timeoutHandle !== undefined) {
+      timers.clear(timeoutHandle)
+      timeoutHandle = undefined
+    }
+    release()
+  }
+  handle.cancel = cancel
+  liveReconcilers.add(handle)
 
   return {
     attempts: () => attempts,
@@ -322,12 +363,6 @@ export function createReceiptReconciler(input: {
         void attempt()
       }, policy.submitTimeoutMs)
     },
-    cancel() {
-      stopped = true
-      clearLoop()
-      if (timeoutHandle === undefined) return
-      timers.clear(timeoutHandle)
-      timeoutHandle = undefined
-    },
+    cancel,
   }
 }

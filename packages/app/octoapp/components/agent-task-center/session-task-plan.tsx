@@ -8,10 +8,12 @@ import {
   forceAgentTaskStep,
   pauseAgentTask,
   planIsUnsettled,
+  planNeedsOperator,
   planProgress,
   stepNeedsConfirmation,
   stepOrphaned,
   watchAgentTask,
+  type AgentTaskMutation,
   type AgentTaskPlan,
   type AgentTaskStatus,
 } from "@/context/agent-task"
@@ -26,6 +28,7 @@ import {
   belongsToFamily,
   collectPlanPages,
   fetchPlan,
+  mergePlanList,
   sessionFamily,
   type RuntimePlan,
   type SessionNode,
@@ -114,6 +117,16 @@ function useSessionPlan(
    * snapshot of that plan newer than the failure.
    */
   const [errorState, setErrorState] = createSignal<{ planId?: string; message: string; source: "read" | "action" }>()
+  /** M10-D-3: the first list of a scope is still in flight and nothing is on screen yet. */
+  const [loading, setLoading] = createSignal(false)
+  /** M10-D-3: the plan the operator just picked whose snapshot has not landed yet. */
+  const [switching, setSwitching] = createSignal<string>()
+  /**
+   * M10-D-7 / R-105: the server understood the action and refused it (`ok: false`).
+   * Not an error — the snapshot behind it is authoritative — but the reason has
+   * to reach the operator instead of reading as a silent success.
+   */
+  const [noticeState, setNoticeState] = createSignal<{ planId: string; reason?: string }>()
   /** The list was cut short by the protective page cap: the server still has more. */
   const [moreState, setMoreState] = createSignal<{ key: string; ids: string[]; cursor?: number }>()
 
@@ -160,6 +173,12 @@ function useSessionPlan(
     return state.source === "read" || state.planId === selectedId()
   }
   const truncated = () => moreState() !== undefined
+  /** A refusal belongs to the plan it was issued for, like an action error. */
+  const notice = () => {
+    const state = noticeState()
+    if (!state || state.planId !== selectedId()) return undefined
+    return state
+  }
 
   const show = (next: AgentTaskPlan) => {
     setSelectedId(next.planId)
@@ -207,7 +226,7 @@ function useSessionPlan(
   }
 
   const run = async (
-    action: (client: AgentTaskClient, planId: string, signal: AbortSignal) => Promise<AgentTaskPlan>,
+    action: (client: AgentTaskClient, planId: string, signal: AbortSignal) => Promise<AgentTaskMutation>,
     label?: TaskPendingKey,
   ) => {
     const current = plan()
@@ -224,11 +243,16 @@ function useSessionPlan(
     setBusy(true)
     setPendingState({ planId, ...(label === undefined ? {} : { label }) })
     setErrorState(undefined)
+    setNoticeState(undefined)
     // M9-22: a hung POST must not keep every control disabled forever.
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), actionTimeoutMs?.() ?? ACTION_TIMEOUT_MS)
     try {
-      applyAction(await action(target, planId, controller.signal), planId)
+      const answer = await action(target, planId, controller.signal)
+      applyAction(answer.plan, planId)
+      // M10-D-7: `ok: false` is a refusal, not a failure: the snapshot behind
+      // it still lands, and the reason is what the operator has to see.
+      if (!answer.ok) setNoticeState({ planId, ...(answer.reason === undefined ? {} : { reason: answer.reason }) })
     } catch (cause) {
       setErrorState({ planId, message: message(cause), source: "action" })
       actionErrorAt = { planId, revision: shown?.planId === planId ? shown.revision : -1 }
@@ -259,6 +283,9 @@ function useSessionPlan(
     const known = plans().find((item) => item.planId === planId)
     setSelectedId(planId)
     if (known) setPlan(known)
+    // M10-D-3: the plan on screen is the one from the list; its own snapshot
+    // is still on its way, so the switch has to say so.
+    setSwitching(planId)
     scope.attach(planId)
     void scope.refresh(planId)
   }
@@ -293,6 +320,9 @@ function useSessionPlan(
         setBusy(false)
         setPendingState(undefined)
         setMoreState(undefined)
+        setNoticeState(undefined)
+        setSwitching(undefined)
+        setLoading(false)
         const target = client()
         if (!id || !target) return undefined
         let disposed = false
@@ -331,6 +361,10 @@ function useSessionPlan(
             // screen, and a superseded read has nothing to report.
             if (disposed || started !== reads) return
             failRead(cause, () => void refresh(planId))
+          } finally {
+            // M10-D-3: the switch indicator ends with the newest read it was
+            // raised for — a superseded one must not clear it early.
+            if (started === reads && switching() === planId) setSwitching(undefined)
           }
         }
 
@@ -382,7 +416,9 @@ function useSessionPlan(
             if (moreState() && moreState()!.key !== key) setMoreState(undefined)
             if (truncated) {
               // M9-25: never present a cut-short list as the whole family.
-              setPlans((previous) => dedupe([...candidates, ...previous]))
+              // M10-D-9: the merge is bounded — the list used to grow for as
+              // long as the operator kept loading.
+              setPlans((previous) => mergePlanList([candidates, previous]))
               setMoreState({ key, ids: [...ids], ...(cursor === undefined ? {} : { cursor }) })
             } else {
               setPlans(candidates)
@@ -412,6 +448,11 @@ function useSessionPlan(
             if (disposed || started !== reads) return false
             failRead(cause, () => void load())
             return false
+          } finally {
+            // M10-D-3: the skeleton only covers the first read of a scope. Any
+            // settled list read ends it — including one a newer read superseded,
+            // which must never leave the dock waiting forever.
+            if (!disposed) setLoading(false)
           }
         }
 
@@ -429,7 +470,7 @@ function useSessionPlan(
               { startBefore: state.cursor },
             )
             if (!next || disposed || started !== reads) return
-            setPlans((previous) => dedupe([...previous, ...next.items]))
+            setPlans((previous) => mergePlanList([previous, next.items]))
             setMoreState(next.truncated ? { ...state, ...(next.cursor === undefined ? {} : { cursor: next.cursor }) } : undefined)
           } catch (cause) {
             if (disposed || started !== reads) return
@@ -494,6 +535,7 @@ function useSessionPlan(
         }
 
         scope = { attach, refresh, load, loadMore }
+        setLoading(true)
         void load()
         schedule()
         if (typeof window !== "undefined") window.addEventListener("focus", onFocus)
@@ -515,13 +557,32 @@ function useSessionPlan(
           setSelectedId(undefined)
           pinned = undefined
           setMoreState(undefined)
+          setLoading(false)
+          setSwitching(undefined)
+          setNoticeState(undefined)
         })
         return undefined
       },
     ),
   )
 
-  return { plan, plans, selectedId, select, busy, pending, error, retryable, retry, run, truncated, loadMore }
+  return {
+    plan,
+    plans,
+    selectedId,
+    select,
+    busy,
+    pending,
+    error,
+    retryable,
+    retry,
+    run,
+    truncated,
+    loadMore,
+    loading,
+    switching,
+    notice,
+  }
 }
 
 const button = {
@@ -566,10 +627,11 @@ const stepStateKey = (step: AgentTaskPlan["steps"][number]): TaskTextKey => {
   return statusKey[step.status]
 }
 
-/** Newest first, one entry per plan id. */
-const dedupe = (plans: AgentTaskPlan[]) => {
-  const seen = new Set<string>()
-  return plans.filter((plan) => (seen.has(plan.planId) ? false : (seen.add(plan.planId), true)))
+/** The refusal reason the server sends, as the key of the sentence the operator reads. */
+const refusedKey = (reason: string | undefined): TaskTextKey => {
+  if (reason === "route-unknown") return "task.dock.actionRefused.routeUnknown"
+  if (reason === "stop-unconfirmed") return "task.dock.actionRefused.stopUnconfirmed"
+  return "task.dock.actionRefused.unknown"
 }
 
 /**
@@ -637,9 +699,16 @@ export function SessionTaskPlanDock(props: {
     const info = sync.session.get(sessionID)
     return info ? (info.title ?? sessionID) : undefined
   }
+  /** M10-D-7 / R-102: everything only an operator can move, in one number. */
+  const needsOperator = createMemo(() => {
+    const plan = state.plan()
+    if (!plan) return undefined
+    const value = planNeedsOperator(plan)
+    return value.count > 0 ? value : undefined
+  })
 
   return (
-    <Show when={state.plan() || state.error()}>
+    <Show when={state.plan() || state.error() || state.loading()}>
       <div
         data-session-task-dock
         style={{
@@ -653,6 +722,24 @@ export function SessionTaskPlanDock(props: {
         }}
       >
         <style>{NARROW_STYLE}</style>
+        {/* M10-D-3: the dock used to stay invisible until the first plan
+            arrived, so a slow list read looked like a session without tasks. */}
+        <Show when={!state.plan() && state.loading()}>
+          <div
+            data-session-task-dock-skeleton
+            role="status"
+            aria-live="polite"
+            aria-busy="true"
+            style={{ display: "flex", "align-items": "center", gap: "8px", "font-size": "12px", color: "var(--octo-text-secondary, #666)" }}
+          >
+            <span style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>{t("task.dock.title")}</span>
+            <span>{t("task.dock.loading")}</span>
+            <div
+              class="octo-task-dock-progress"
+              style={{ width: "90px", height: "4px", "flex-shrink": 0, "border-radius": "999px", background: "var(--octo-border-divider, rgba(0,0,0,0.07))" }}
+            />
+          </div>
+        </Show>
         <Show when={state.plan()}>
           {(plan) => (
             <>
@@ -731,6 +818,38 @@ export function SessionTaskPlanDock(props: {
                       {t("task.chip.blocked")}
                     </span>
                   </Show>
+                  {/* M10-D-7: the card's chips only exist while it is expanded;
+                      these three have to be readable in the collapsed dock too. */}
+                  <Show when={plan().waiting}>
+                    {(waiting) => (
+                      <span
+                        data-session-task-dock-waiting
+                        title={`${waiting().reason} · ${new Date(waiting().retryAt).toLocaleString()}`}
+                        style={{ ...chip, color: "var(--octo-warning, #b26a00)", background: "var(--octo-warning-a10, rgba(178,106,0,0.10))" }}
+                      >
+                        {t("task.chip.waiting", { reason: waiting().reason, time: new Date(waiting().retryAt).toLocaleTimeString() })}
+                      </span>
+                    )}
+                  </Show>
+                  <Show when={plan().autoContinue === "pending"}>
+                    <span
+                      data-session-task-dock-autocontinue
+                      style={{ ...chip, color: "var(--octo-brand, #0a59f7)", background: "var(--octo-brand-a8, rgba(10,89,247,0.08))" }}
+                    >
+                      {t("task.chip.autoContinue.pending")}
+                    </span>
+                  </Show>
+                  <Show when={needsOperator()}>
+                    {(value) => (
+                      <span
+                        data-session-task-dock-needs-operator
+                        title={value().needs.join(" · ")}
+                        style={{ ...chip, color: "var(--octo-danger, #d93025)", background: "var(--octo-danger-a10, rgba(217,48,37,0.10))" }}
+                      >
+                        {t("task.dock.needsOperator", { count: value().count })}
+                      </span>
+                    )}
+                  </Show>
                   <Show when={executed() !== progress().done}>
                     {/* Executed and verified are different facts; only verified moves the bar. */}
                     <span style={{ ...chip, color: "var(--octo-text-secondary, #666)", background: "var(--octo-surface-hover, rgba(0,0,0,0.05))" }}>
@@ -752,6 +871,16 @@ export function SessionTaskPlanDock(props: {
                     {currentLabel()}
                   </span>
                 </button>
+                <Show when={state.switching()}>
+                  <span
+                    data-session-task-dock-switching
+                    role="status"
+                    aria-live="polite"
+                    style={{ "font-size": "12px", color: "var(--octo-brand, #0a59f7)", "flex-shrink": 0 }}
+                  >
+                    {t("task.dock.switching")}
+                  </span>
+                </Show>
                 <Show when={state.pending()}>
                   {(label) => (
                     <span role="status" aria-live="polite" style={{ "font-size": "12px", color: "var(--octo-brand, #0a59f7)", "flex-shrink": 0 }}>
@@ -762,7 +891,9 @@ export function SessionTaskPlanDock(props: {
                 <button
                   type="button"
                   style={button}
-                  onClick={() => state.run((client, planId, signal) => fetchPlan(client, planId, signal), "task.pending.refresh")}
+                  onClick={() =>
+                    state.run(async (client, planId, signal) => ({ ok: true, plan: await fetchPlan(client, planId, signal) }), "task.pending.refresh")
+                  }
                 >
                   {t("task.dock.refresh")}
                 </button>
@@ -863,6 +994,22 @@ export function SessionTaskPlanDock(props: {
                 )}
               </Show>
             </>
+          )}
+        </Show>
+
+        <Show when={state.notice()}>
+          {(value) => (
+            /* M10-D-7: the server refused the action and said why. It is not a
+               transport error, so it neither hides the plan nor offers a replay
+               — the control that issued it stays clickable (M9-19). */
+            <div
+              data-session-task-dock-notice
+              role="status"
+              aria-live="polite"
+              style={{ "margin-top": "6px", "font-size": "12px", color: "var(--octo-warning, #b26a00)" }}
+            >
+              {t(refusedKey(value().reason), { reason: value().reason ?? "" })}
+            </div>
           )}
         </Show>
 

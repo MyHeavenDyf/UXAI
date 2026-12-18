@@ -43,6 +43,15 @@ export const taskTextFallback = {
   "task.dock.loadMore": "继续加载",
   "task.dock.retry": "重试",
   "task.dock.pending": "操作进行中",
+  // M10-D-3: the dock is on screen while the first list is still in flight.
+  "task.dock.loading": "正在加载长程任务…",
+  "task.dock.switching": "切换中…",
+  // M10-D-7: what only the operator can move, counted in one place (R-102).
+  "task.dock.needsOperator": "需要人工处理（{{count}}）",
+  // M10-D-7: the server refused an action and said why (R-105).
+  "task.dock.actionRefused.routeUnknown": "操作未生效：会话没有记录运行路由，先发送一条消息后再试。",
+  "task.dock.actionRefused.stopUnconfirmed": "操作未生效：服务端尚未确认会话已停止，可再次点击重试。",
+  "task.dock.actionRefused.unknown": "操作未生效：服务端拒绝了该操作（{{reason}}）。",
 
   // ── in-flight action labels (also the card's state machine input) ────────
   "task.pending.refresh": "刷新中…",

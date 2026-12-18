@@ -10,10 +10,21 @@ import { usePlatform } from "./platform"
 import { useServer } from "./server"
 import { createPerfLogger, PERF_PREFIX } from "@/utils/perf-log"
 import { startLongTaskMonitor } from "@/utils/long-task"
+import { showToast } from "@opencode-ai/ui/toast"
+import { SubmitReceipts } from "./submit-receipt"
 
 const abortError = z.object({
   name: z.literal("AbortError"),
 })
+
+import {
+  createEventStreamAlerts,
+  createEventStreamResume,
+  eventStreamText,
+  type EventStreamAlert,
+} from "./event-stream"
+
+export * from "./event-stream"
 
 export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleContext({
   name: "GlobalSDK",
@@ -44,6 +55,16 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
     })
     const perf = createPerfLogger(eventSdk)
     startLongTaskMonitor(perf)
+    const alerts = createEventStreamAlerts()
+    const resume = createEventStreamResume()
+    const notify = (alert: EventStreamAlert | undefined) => {
+      if (!alert) return
+      showToast({
+        title: eventStreamText(alert.key, language.locale()).replace("{{error}}", String(alert.params?.error ?? "")),
+        variant: alert.variant,
+        duration: alert.variant === "error" ? 8_000 : 4_000,
+      })
+    }
     const emitter = createGlobalEmitter<{
       [key: string]: Event
     }>()
@@ -194,6 +215,8 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
               signal: localAttempt.signal,
               // 关闭 SDK 内部无限重试，由外层循环统一负责退避与抖动。
               sseMaxRetryAttempts: 1,
+              onSseEvent: (event) => resume.record(event.id),
+              ...(resume.headers() ? { headers: resume.headers() } : {}),
               onSseError: (error) => {
                 if (aborted(error)) return
                 if (streamErrorLogged) return
@@ -218,6 +241,7 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
                 const serverId = props?.connectionId
                 if (typeof serverId === "string" && serverId) connectionId = serverId
                 streamConnectionId = connectionId
+                notify(alerts.connected())
                 // 不在这里清零 consecutiveFailures：建连后立刻断开仍应累计失败次数。
                 if (!firstFrameLogged) {
                   firstFrameLogged = true
@@ -309,6 +333,9 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
             // 主动 stop / generation 失效 / 组件卸载触发的中断不算连接失败，
             // 否则频繁 start/stop 会人为累加失败计数并继承退避等待。
             const abortedByUs = !started || generation !== myGeneration || abort.signal.aborted
+            // M10-D-9：失败必须对用户可见（此前只有 console.error / perf.warn）。
+            // 心跳超时与流被服务端正常结束同样是断线；一次抖动不提示，连续失败才提示。
+            if (!abortedByUs) notify(alerts.failed(closeReason))
             // 只有连接真正稳定（持续足够久且收到过心跳或业务事件）才重置失败计数；
             // 建连后立刻断开（心跳超时 / 网络抖动）必须累计，否则会退化成 250~500ms 快速重连。
             const stable = firstFrameLogged && lifetimeMs >= STABLE_CONNECTION_MS && (heartbeats > 0 || eventCount > 1)
@@ -364,12 +391,25 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
         if (Date.now() - lastEventAt < HEARTBEAT_TIMEOUT_MS) return
         attempt?.abort()
       })
+      // M10-D-9：离线提示 + 网络恢复后立即重连（此前无人监听 online/offline，
+      // 断网时用户只看到界面不再更新）。
+      if (typeof window === "object") {
+        makeEventListener(window, "offline", () => notify(alerts.offline()))
+        makeEventListener(window, "online", () => {
+          alerts.online()
+          // 旧连接多半已经死了：立刻打断，让外层循环马上重连而不是等心跳超时。
+          if (started) attempt?.abort()
+        })
+      }
     })
 
     onCleanup(() => {
       stop()
       abort.abort()
       flush()
+      // M10-D-9：卸载后不得再留批量上报定时器，也不得让收据 reconciler 继续轮询。
+      perf.dispose()
+      SubmitReceipts.dispose()
     })
 
     const sdk = createSdkForServer({

@@ -159,32 +159,53 @@ export async function getAgentTask(client: AgentTaskClient, planId: string): Pro
   return response.data as AgentTaskPlan
 }
 
-type PlanMutation = { ok: boolean; plan: AgentTaskPlan }
+/**
+ * The server's answer to an operator action (M10-D-7 / R-105).
+ *
+ * `ok: false` is not an error: the request was understood and the plan
+ * snapshot behind it is authoritative — the server simply refused the
+ * transition (`route-unknown`, `stop-unconfirmed`) and says why. The client
+ * used to keep only `.plan`, so a refused action looked like a silent success.
+ */
+export type AgentTaskMutation = { ok: boolean; plan: AgentTaskPlan; reason?: string }
 
-const planOf = (data: unknown) => (data as PlanMutation).plan
+type PlanMutation = { ok?: boolean; plan: AgentTaskPlan; reason?: unknown }
+
+/**
+ * A response without an explicit `ok: false` is not a refusal: an older server
+ * that answers with the bare plan must not turn every action into a notice.
+ */
+const planMutationOf = (data: unknown): AgentTaskMutation => {
+  const body = (data ?? {}) as PlanMutation
+  return {
+    ok: body.ok !== false,
+    plan: body.plan,
+    ...(typeof body.reason === "string" && body.reason !== "" ? { reason: body.reason } : {}),
+  }
+}
 
 export async function continueAgentTask(
   client: AgentTaskClient,
   planId: string,
   idempotencyKey?: string,
   signal?: AbortSignal,
-): Promise<AgentTaskPlan> {
+): Promise<AgentTaskMutation> {
   const response = await client.post({
     url: `${planPath(planId)}/continue`,
     body: idempotencyKey === undefined ? {} : { idempotencyKey },
     ...(signal === undefined ? {} : { signal }),
   })
-  return planOf(response.data)
+  return planMutationOf(response.data)
 }
 
-export async function pauseAgentTask(client: AgentTaskClient, planId: string, signal?: AbortSignal): Promise<AgentTaskPlan> {
+export async function pauseAgentTask(client: AgentTaskClient, planId: string, signal?: AbortSignal): Promise<AgentTaskMutation> {
   const response = await client.post({ url: `${planPath(planId)}/pause`, body: {}, ...(signal === undefined ? {} : { signal }) })
-  return planOf(response.data)
+  return planMutationOf(response.data)
 }
 
-export async function cancelAgentTask(client: AgentTaskClient, planId: string, signal?: AbortSignal): Promise<AgentTaskPlan> {
+export async function cancelAgentTask(client: AgentTaskClient, planId: string, signal?: AbortSignal): Promise<AgentTaskMutation> {
   const response = await client.post({ url: `${planPath(planId)}/cancel`, body: {}, ...(signal === undefined ? {} : { signal }) })
-  return planOf(response.data)
+  return planMutationOf(response.data)
 }
 
 export async function forceAgentTaskStep(
@@ -192,13 +213,13 @@ export async function forceAgentTaskStep(
   planId: string,
   stepId: string,
   signal?: AbortSignal,
-): Promise<AgentTaskPlan> {
+): Promise<AgentTaskMutation> {
   const response = await client.post({
     url: `${planPath(planId)}/steps/${encodeURIComponent(stepId)}/force`,
     body: {},
     ...(signal === undefined ? {} : { signal }),
   })
-  return planOf(response.data)
+  return planMutationOf(response.data)
 }
 
 /**
@@ -212,13 +233,13 @@ export async function disposeAgentTaskStep(
   stepId: string,
   input: { action: "completed" | "terminated" | "retry"; detail?: string },
   signal?: AbortSignal,
-): Promise<AgentTaskPlan> {
+): Promise<AgentTaskMutation> {
   const response = await client.post({
     url: `${planPath(planId)}/steps/${encodeURIComponent(stepId)}/dispose`,
     body: { action: input.action, ...(input.detail === undefined ? {} : { detail: input.detail }) },
     ...(signal === undefined ? {} : { signal }),
   })
-  return planOf(response.data)
+  return planMutationOf(response.data)
 }
 
 export async function approveAgentTaskStep(
@@ -227,7 +248,7 @@ export async function approveAgentTaskStep(
   stepId: string,
   input: { approver: string; detail?: string; evidence?: string; passed?: boolean },
   signal?: AbortSignal,
-): Promise<AgentTaskPlan> {
+): Promise<AgentTaskMutation> {
   const response = await client.post({
     url: `${planPath(planId)}/steps/${encodeURIComponent(stepId)}/approve`,
     body: {
@@ -239,7 +260,7 @@ export async function approveAgentTaskStep(
     },
     ...(signal === undefined ? {} : { signal }),
   })
-  return planOf(response.data)
+  return planMutationOf(response.data)
 }
 
 /**
@@ -365,6 +386,42 @@ export function planIsActive(plan: AgentTaskPlan) {
 /** A succeeded step whose verification still needs a human sign-off. */
 export function needsSignOff(step: AgentTaskStep) {
   return step.status === "succeeded" && step.verificationRequired && step.verification?.passed !== true
+}
+
+/** Why a plan needs a human: each kind is a different operator decision. */
+export type OperatorNeed = "blocked" | "disposition" | "confirmation" | "signoff"
+
+/**
+ * Everything only an operator can move, in one place (M10-D-7 / R-102).
+ *
+ * Before this the three step-level waits (disposition, confirmation, sign-off)
+ * and the plan-level `blocked` each had their own scattered marker, so nothing
+ * could answer "does this plan need me?" — a plan that had given up on its own
+ * looked exactly like one that was still working.
+ *
+ * `count` is the number of items waiting for the operator: the steps plus the
+ * blocked plan itself.
+ */
+export function planNeedsOperator(plan: AgentTaskPlan) {
+  const needs = new Set<OperatorNeed>()
+  const stepIds: string[] = []
+  if (plan.blocked) needs.add("blocked")
+  for (const step of plan.steps) {
+    let waiting = false
+    if (step.state === "awaiting_disposition") {
+      needs.add("disposition")
+      waiting = true
+    } else if (stepNeedsConfirmation(step)) {
+      needs.add("confirmation")
+      waiting = true
+    }
+    if (needsSignOff(step)) {
+      needs.add("signoff")
+      waiting = true
+    }
+    if (waiting) stepIds.push(step.stepId)
+  }
+  return { needs: [...needs], stepIds, count: stepIds.length + (plan.blocked ? 1 : 0) }
 }
 
 export const acceptanceText: Record<AgentTaskAcceptance, string> = {

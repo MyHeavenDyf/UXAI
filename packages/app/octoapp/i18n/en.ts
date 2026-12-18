@@ -1275,6 +1275,14 @@ export const dict = {
   "task.dock.loadMore": "Load more",
   "task.dock.retry": "Retry",
   "task.dock.pending": "Action in progress",
+  "task.dock.loading": "Loading long-running task…",
+  "task.dock.switching": "Switching…",
+  "task.dock.needsOperator": "Needs an operator ({{count}})",
+  "task.dock.actionRefused.routeUnknown":
+    "The action did not take effect: the session recorded no runtime route. Send a message first, then try again.",
+  "task.dock.actionRefused.stopUnconfirmed":
+    "The action did not take effect: the server has not confirmed that the session stopped. Click again to retry.",
+  "task.dock.actionRefused.unknown": "The action did not take effect: the server refused it ({{reason}}).",
 
   "task.pending.refresh": "Refreshing…",
   "task.pending.continue": "Continuing…",
@@ -1379,4 +1387,10 @@ export const dict = {
   "task.topology.running": "Running",
   "task.topology.idle": "Idle",
   "task.topology.summary": "{{state}} · {{count}} steps",
+
+  "make.childRestore.failed.title": "Child session restore failed",
+  "make.childRestore.failed.children":
+    "{{count}} child session(s) exist but could not be loaded; their history is not shown yet.",
+  "make.childRestore.failed.query": "The child session list could not be loaded; their history is not shown yet.",
+  "make.childRestore.failed.retry": "Retry",
 }

@@ -216,3 +216,15 @@
 | R-132 | **UI fallback 已改为 503**：node 构建无内嵌 UI 时浏览器访问 server 根路径得 `503 Web UI not available`（fork 提交 `c2a3b457a` 注释掉 Cloudflare 代理，baseline/HEAD/dev 三方一致）；5 条测试仍断言旧代理行为 | 低 | `m10/M10-J-4.md` | 确认产品口径后更新测试（不降断言）或恢复代理 | 产品/底座 | 开放（待裁决） |
 | R-133 | **定时会话识别仍靠标题前缀**：worker 只在 run 结束写回 `session_id`，`run.started` 无 sessionID，去前缀需改 `src/schedule/worker.ts` 且会改变既有断言 | 低 | `m10/M10-D-6_D-8_D-10.md` | 事件载荷补 sessionID 或会话层加定时来源标记 | 底座/前端 | 开放（决策点 D14） |
 | R-134 | **终端面板阻塞依据与实测不符**：in-tree `/pty` 已挂载、前端 context/组件/i18n 均就位，接通**可能不依赖 G3 / M10-C-1**；当前按闸门标注 BLOCKED | 低 | 同上 §2 | 裁决是否提前接通（建议接通不删） | 产品/前端 | 开放（决策点 D12） |
+
+### 第十五轮 M10-D 剩余 / M10-J-2 / 集成新增（2026-12-18）
+
+| 编号 | 风险 | 等级 | 触发信号 | 缓解方案 | 负责人 | 状态 |
+|---|---|---|---|---|---|---|
+| R-135 | **测试文件污染进程环境（本轮第二次）**：`test/runtime/migrate-restart.integration.test.ts` 在 `beforeAll` 写 `OPENCODE_RUNTIME_*` / `XDG_*` / `OPENCODE_DB` 且不还原，导致同进程后续 `routes.test.ts` 的「switch on but unconfigured」用例失败（全量 609 pass / 1 fail）；第一次是 M10-0-1 的两个删除保护注入测试 | 中 | 两次都表现为**只有全量跑才失败**、单文件跑全绿 | 已在两个文件加环境快照/还原；**约定**：任何在 `beforeAll`/模块顶层写 `process.env` 的测试必须在 `afterAll` 还原；建议后续加一条 lint/自检（grep `process.env.OPENCODE_RUNTIME` 无还原即失败） | 底座/测试 | 已修（约定待固化） |
+| R-136 | **app 套件级 JSX 变换缓存本轮实际造成回归**：直接 import `.tsx` provider 模块而不注册 Solid 变换的测试会缓存错误变换的模块，使同进程后续 `.tsx` 测试整体失败（本轮 `studio-prompt-expansion-preview.test.tsx` 6 条全失败，全量 283 fail） | 中 | R-118 的具体化；本轮由 `global-sdk.m10` / `sync-reconnect.m10` / `sync-load-error.m10` 触发 | 已把三组纯函数抽到 `.ts` 模块（`context/event-stream.ts`、`reconnect-resync.ts`、`session-load-error.ts`），provider import + `export *` 保持 API；**根治仍需**在 preload 统一注册 Solid 变换 | 前端/测试 | 已缓解（根治未做） |
+| R-137 | **已迁移的旧会话不会自愈**：迁移器写入 protected head `system/message` 的修复只对新迁移生效；已迁移会话重启后仍报 `stored log is corrupt` | 中 | `m10/M10-migrate-restart.md` | 需要「重迁」入口（`--rollback` + 重迁，`migrateSessions` 目前跳过 `migrated`）或一次性修复脚本 | 底座/数据 | 开放 |
+| R-138 | **服务端不支持 `Last-Event-ID`**：`src/server/routes/global.ts:22-29` 事件 `id: undefined`、`server.connected` 无 `resumed`；客户端已发续传头但服务端不读、不回放 → D-9 的断线不丢不重只做到「不重复补拉」 | 中 | `m10/M10-D-9.md` §4 | 服务端发单调 id + 环形缓冲 + 读 `Last-Event-ID` 回放并置 `resumed=true`（最小改动清单已写）；注意本分支曾删除 `event-replay`（R-71），需先决定是否恢复 | 底座 | 开放 |
+| R-139 | **`plans` 列表加了 1000 上界**：超出时丢弃最旧条目，「继续加载」找不回 | 低 | `m10/M10-D-3_D-5_D-7.md` | 与 AT-08（>1600 条分页）口径对齐：确认上界与分页策略不冲突 | 前端 | 开放 |
+| R-140 | **任务动作函数对外契约变更**：`continue/pause/cancel/force/dispose/approve` 由返回 `plan` 改为 `{ok, plan, reason?}` | 低 | 同上 | 所有调用方已同步；SDK/外部消费方若有需同步 | 前端 | 已改（需确认无外部消费方） |
+| R-141 | **M10-J-2 实测与 R-94 既有表述不符**：「每次 runtime 启动越来越重」本轮未证实（空 home 与 50k 历史 home 启动 p50 均为 1,556ms、RSS ≈400MB）；随历史变重的是 resume / 投影 / 冷首屏 / 冷首轮（冷首轮 50k ≈7.9s、p95 8.4s） | 中 | `m10/M10-J-2.md` §6 | 修订 R-94 表述并把「冷首轮/冷首屏」列为用户侧卡顿的主因；8h soak 1.63GB 未复测 | 产品/性能 | 开放（建议修订账本） |

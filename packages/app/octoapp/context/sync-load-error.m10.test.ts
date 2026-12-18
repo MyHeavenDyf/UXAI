@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { sessionLoadError, type SessionLoadErrors } from "./sync"
+import { sessionLoadError, type SessionLoadErrors } from "./session-load-error"
 
 // M10-0-6 / AT-18：`sync.session.error(sessionID)` 是失败可见的唯一出口。
 // 合并规则保持为纯函数（与乐观更新 reducer 同样的做法），因此无需渲染 Provider 即可覆盖：

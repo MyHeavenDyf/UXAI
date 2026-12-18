@@ -29,8 +29,8 @@
 | M10-I-1 固定基线与节奏 | `m10/M10-I-1.md` | **DONE（2026-12-18）** | 283/195、399 文件（UI 183 / src 98）、重叠 79；重算脚本 + `dev-sync-history.tsv` + `DEV_SYNC_MATRIX.md` §7 |
 | M10-I-2 `UI_PARITY.md` | `m10/M10-I-2_M10-I-3.md` + `UI_PARITY.md` | **DONE** | 双方 SHA `3c0271eca` / `4d1b78a07`；模块级差异 + 6 条编译/语义冲突；**全部实机验收未执行** |
 | M10-I-3 R-88 五个取舍点 | `m10/M10-I-2_M10-I-3.md` | **DONE（待裁决）** | 五点均给出事实 + 选项 + 建议，未替用户拍板 |
-| M10-I-4 PR #1264 冲突文件 | — | 未执行 | R-125 已登记 6 条冲突 |
-| M10-I-5 缺失文件与在收敛的线 | — | 未执行 | |
+| M10-I-4 PR #1264 冲突文件 | `m10/M10-I-4_M10-I-5.md` | **预案完成（未集成）** | queue.ts 已无冲突；sync.tsx 语义冲突；instance-store 依赖本分支已删的 event-replay；perf-log 遥测默认值冲突 |
+| M10-I-5 缺失文件与在收敛的线 | `m10/M10-I-4_M10-I-5.md` | **预案完成（未集成）** | model-status 62 个 dev 独有文件、默认 60s 外发探测、采集点需迁到 DSH `runtime/model-bridge.ts` |
 
 ## M10-B（DSH 0.2.2-rc.5 → 0.3.0-rc.2 升级）— 闸门 G3
 
@@ -61,10 +61,10 @@
 | --- | --- | --- |
 | M10-A（10 条） | **已完成（第二批）** | 见下文「M10-A」表；R-101 部分关闭、R-103 / R-109 关闭、R-106 部分关闭 |
 | M10-C（6 条） | 未执行 | **G3 之后**才启动去重改造 |
-| M10-D（10 条） | **部分完成（第三批）** | D-1/D-2/D-4/D-6/D-10 完成；D-3/D-5/D-7/D-9 未执行；D-8 待裁决 |
+| M10-D（10 条） | **基本完成（第三、四批）** | D-1…D-7、D-9（客户端）、D-10 完成；**D-8 待裁决**；D-9 服务端 `Last-Event-ID` 未实现 |
 | M10-E（5 条） | 未执行 | **G3 之后**；完成即 G2 |
 | M10-F/G/H | 未执行 | **G2 之后** |
-| M10-J（6 条） | **J-4 / J-5 / J-6 完成（第三批）** | J-1 / J-2 / J-3 未执行（J-3 需授权） |
+| M10-J（6 条） | **J-4 / J-5 / J-6 完成（第三批）；J-2 分项复测完成（第四批）** | J-1 / J-2 的 8h soak / J-3 未执行（J-3 需授权） |
 
 ## 本轮测试证据（2026-12-18，串行，固定二进制 bun 1.3.13）
 
@@ -201,3 +201,65 @@
 | D16 | 任务文案两份真相（`context/agent-task.ts` 硬编码 vs 组件 key 映射）是否授权统一 | **未统一**（该文件本轮禁改） |
 | D17 | `test/server` 余 7 条：CORS 静态 allowHeaders 补两个头 / UI fallback 503 口径 | **未改**（待裁决） |
 | D18 | CI `verify-packaged` 依赖仓库变量 `OCTO_DSH_SOURCE` / `OCTO_DSH_NODE_BIN` | 需配置，否则阻断发布 |
+
+---
+
+## 第四批（2026-12-18）：M10-D-3/5/7/9 + M10-J-2 分项复测 + 迁移重启缺陷 + M10-I-4/I-5 预案
+
+### M10-D（剩余条目）
+
+| 条目 | 执行记录 | 状态 | 红 → 绿 / 要点 |
+| --- | --- | --- | --- |
+| M10-D-3 骨架屏与操作 loading | `m10/M10-D-3_D-5_D-7.md` | DONE | 红 17 tests → 3 pass / 14 fail / 3 errors → 绿 145 pass / 0 fail；dock 骨架屏、切换指示、拒绝原因提示、卡片处置/签收 `aria-busy` |
+| M10-D-5 子会话恢复失败 | 同上 | DONE | `failed` 唯一消费点在 `pages/make/index.tsx`（经 lead 授权最小改动）；`createChildRestoreFailures` 记录 + 单飞重试 + 持久错误提示；**页面接线无自动化测试** |
+| M10-D-7 失败原因可见 | 同上 | DONE | `planOf` → `planMutationOf`（`{ok, plan, reason}`）+ `planNeedsOperator`；折叠态 waiting / autoContinue / needs-operator chip；R-105 部分完成、R-102 会话级补齐 |
+| M10-D-9 可靠性 | `m10/M10-D-9.md` | DONE（客户端） | 红 2 pass / 10 fail / 2 errors → 绿 27 pass / 0 fail；SSE 告警状态机 + toast、offline/online 监听、`Last-Event-ID` 续传头、重连补拉 3s 去重、收据 store dispose、perf-log 引用计数 dispose。**服务端不支持 `Last-Event-ID`（R-138）**；计划 dock loadMore 节流、3 个 i18n key、long-task observer dispose 等 BLOCKED/越界 |
+
+### M10-J-2 分项复测（同机同数据集，stub provider）
+
+| 分项 | 结果 |
+| --- | --- |
+| runtime 启动 | 空 home 与 50k 历史 home p50 均 1,556ms、RSS ≈400MB → **启动不随历史变重** |
+| 历史投影 | 冷全量 10k 91/302ms、50k 427/1,308ms；首页 50 条 14–18ms；增量 2ms |
+| 首屏（服务端就绪） | 冷 10k 4.1s、50k 5.1s；热 ≈20ms（UI 绘制未执行） |
+| 排队时间 | `turn.started − enqueue` p50 565ms / p95 802ms；入队接口 p50 4ms |
+| 首 Token（stub） | 热 ≈60–67ms；**冷首轮 10k ≈4.7s、50k ≈7.9s（p95 8.4s）→ 十秒级卡顿的可解释来源** |
+
+R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md` §6）。8h soak 未执行。
+
+### 新发现并修复：迁移会话重启后不可用
+
+- 现象：迁移会话重启 runtime 后发一轮报 `stored log is corrupt: SessionFormatError: system/message requires a protected first surface head`（`[ok, 坏, 坏]`；产品会话 `[ok, ok, ok]`；不重启 15 轮全成功）。
+- 根因：迁移器首个 surface 事件是 user/assistant message，从无 `system/message`；DSH 要求首个 surface 事件必须是 `system/message`（protected head，`session-format-v3-to-v4/src/relationships.ts:124-146`），且该校验只在读路径生效。
+- 修复：`packages/octo-runtime/index.js` 在首个 turn 的 `step/start` 后写入空 `system/message` 占住 node 0；新测试红（1 pass / 2 fail）→ 绿（3 pass）。
+- **已迁移的旧会话不自愈**（R-137），需 `--rollback` + 重迁。
+
+### M10-I-4 / M10-I-5（预案，未集成）
+
+见 `m10/M10-I-4_M10-I-5.md`：`queue.ts` 两侧 blob 已相同（无冲突）；`sync.tsx` 语义冲突（dev 内联乐观更新 vs 本分支纯函数 + M10-0-6）；`instance-store.ts` 的 dev 改动依赖本分支已删除的 `event-replay`（R-71）与不存在的 `util/perf`；`perf-log.ts` 遥测默认值冲突（R-88 B，dev 改为生产默认开）；model-status 62 个 dev 独有文件、默认 60s 外发探测、采集点需迁到 DSH `runtime/model-bridge.ts`。
+
+### 集成阶段（lead）修复
+
+1. `migrate-restart.integration.test.ts` 环境泄漏 → `routes.test.ts` 失败（全量 609 pass / 1 fail）→ 加快照还原 → **610 pass / 0 fail**（本轮第二次同类问题，R-135）。
+2. app 套件级 JSX 变换缓存造成**实际回归**（`studio-prompt-expansion-preview.test.tsx` 6 条全失败，全量 283 fail）→ 把三组纯函数抽到 `.ts` 模块（`event-stream.ts` / `reconnect-resync.ts` / `session-load-error.ts`），provider import + `export *` → 全量回到 **278 fail（与基线同）**（R-136）。
+
+### 本批测试证据（串行，固定二进制 bun 1.3.13，真实 DSH 0.2.2-rc.5）
+
+| 项目 | 本分支 | 干净基线 `02bd77c9c` |
+| --- | --- | --- |
+| typecheck（opencode / app / desktop） | exit 0 / 0 / 0 | — |
+| `test/runtime`（真实 DSH） | **610 pass / 9 skip / 0 fail**（619 / 88，exit 0） | 504 / 9 / 0 |
+| `test/server` | 291 pass / 1 todo / 7 fail | 288 / 1 / 10 |
+| `packages/app` 全量 | **2020 pass / 278 fail / 3 errors**（2298 / 214） | 1913 / 278 / 3 |
+| `packages/desktop` | 241 pass / 0 fail | 241 / 0 |
+
+### 本批新增决策点
+
+| 编号 | 决策 | 本轮采用 |
+| --- | --- | --- |
+| D-19 | D-5 是否授权改 `pages/make/index.tsx` | **已授权**（最小改动 + i18n + 幂等重试） |
+| D-20 | 动作函数返回契约 `{ok, plan, reason?}` | 已改（所有调用方同步） |
+| D-21 | `plans` 1000 上界（丢弃最旧） | 已加（与 AT-08 分页口径待对齐） |
+| D-22 | `ok:false` 只提示不 replay | 已采用 |
+| D-23 | 事件流提示落点用 toast（部分路由无 Toast.Region） | 已采用，待确认是否需常驻状态条 |
+| D-I4-1…4 / D-I5-1…2 | 见 `m10/M10-I-4_M10-I-5.md` | 均未集成 |
