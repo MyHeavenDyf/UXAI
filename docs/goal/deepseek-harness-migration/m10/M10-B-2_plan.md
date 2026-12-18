@@ -80,3 +80,27 @@
 **仍未核验（属 B-3 实机 spike）**：profile 行冲突（`mcp-manager` / `agent-preset-registry` / `skill-filesystem` 的 insert→patch）、**N1**（0.3 每会话挂 agent preset 的实际行为）、`startupWaitMs` 对首条 prompt 时延、`applyPatch` / `action-cards` / `tool-cordis` 的实际暴露面。
 
 ⇒ 结论：**本计划的 14 个改造项中，7 项已由 0.3 API 目录逐条证实**（含 3 项此前只是「据任务书附录 C」的假设），其余 7 项必须在 spike 中实机确认。
+
+---
+
+## 7. 第五十八批：profile 行冲突逐条核验（0.3 的 `cordis.patch.yml`）
+
+0.3 的 profile 由 `dsh-base/cordis.patch.yml` + `dsh-sdk-app/cordis.patch.yml`（+ `dsh-web-app`）定义，本轮逐条核验本计划的 #7–#10 与 D-14/15/16：
+
+| 计划项 | 0.3 实际（文件:行） | 判定 |
+| --- | --- | --- |
+| #7 `mcp-manager` insert → patch | **sdk-app `:131-134`**：`insert: - id: mcp-manager / name: '@deepseek-ai/dsh-mcp-manager' / inject: [credentials]` —— 与我们 `profile.ts:96` 的 insert **形状完全相同** → 必须改 **patch**（否则 id 冲突） | ✅ 计划正确；**同时纠正**：我们 `profile.ts:28,93` 的注释「only declared in the web-app bundle by default」在 0.3 已过时（sdk-app 也声明了） |
+| #8 `agent-preset-registry` insert → patch | **base `:185-187`**：`- id: agent-preset-registry / name: '@deepseek-ai/dsh-agent-preset-registry' / **disabled: true**` | ✅ 计划正确（patch 需 `disabled: false` + `config.default`） |
+| #9 `skill-filesystem` patch 会整段替换 config | **sdk-app `:73-80`**：`- id: skill-filesystem` + `config.customSkillDirs: [ <js 表达式解析 dsh-doc 路径> ]`（注释：*“The skill catalog lists dsh-doc, as the Desktop standard, PTC, and Creator presets do”*）；base `:331-332` 只 insert 无 config | ✅ 计划正确，且**合并来源已定位**：必须把 sdk-app 注入的 **dsh-doc 目录**并入我们的 `customSkillDirs`（我们 `profile.ts:121` 的 patch 会覆盖它） |
+| #10 / D-14 `tool-fs.applyPatch` | **base `:315-316`**：`- id: tool-fs`（**无 config**）；`dsh-tool-fs` README：*“`applyPatch` | value of `edit`”*，而 `edit` 默认 `true` → **0.3 默认注册 `apply_patch`** | ✅ 计划正确：须显式 `applyPatch: false` 才与 0.2.2 一致 |
+| D-15 `action-cards` / 推荐 / `tool-cordis` | **sdk-app**：insert `action-cards` + `creation-recommendations` + `plugin-recommendations`（注释：*“Training profiles can omit both skills with an action-cards patch setting config.enabled to false”*） | ✅ 确认存在；`tool-cordis` 需在 spike 中确认是否默认挂载 |
+| D-16 `startupWaitMs` | **sdk-app** `sdk-jsonrpc-server` 行：`startupWaitMs: 5000`（注释：*“Clients prompt right after initialize; MCP servers that connect within this wait reach the first prompt”*） | ✅ 确认默认值；时延影响仍需实测 |
+
+**新增需注意的 0.3 行（spike 观察项）**：
+
+- sdk-app `:5-8` `- id: system-prompt` + `config.personaPrefix`（*“You are a coding agent powered by the {{model}} model.”*）——**与 N1（preset persona）叠加**，会共同影响主会话 system prompt；
+- base 新增/变化：`storage` / `storage-json`、`session-projection`、`fs-observation-policy`（`disabled: true`）、`tool-fs-search`（`sampleOverCapGlobResults: false`）、`agent-instructions`（`maxBytes: 65536`）、`upstream-skills`；
+- sdk-app 新增：`office-kit` / `tool-document`（**会向模型注册 Office 工具**）、`connection`、`tool-plugin-manager`（`disabled: false`）、`session-title-llm`（`disabled: true`）、`hmr`（`disabled: true`）。
+
+⇒ 至此本计划 14 项中 **11 项已由 0.3 源码/目录静态证实**（#1–#5、#7–#12 与 D-14/15/16），**剩余 3 项必须实机**：
+**N1**（每会话挂 preset 的实际行为与首条 prompt 竞态）、`startupWaitMs` 对首条 prompt 的时延、`tool-cordis` 是否默认暴露给模型。
