@@ -35,3 +35,20 @@
 
 - 登记 **R-158**（高：正式包可能展示假数据）与决策点 **D-SEC-3**（①+② 的取舍）。
 - **本轮未改代码**（无 GUI 回归环境；默认值口径需用户确认）。
+
+---
+
+## 5. 同类问题全量排查（第三十九批）：**只有 `MOCK_API` 一处**
+
+把 `electron.vite.config.ts` 注入的 **20 个** `import.meta.env.*` 键逐个与主进程源码里的 `process.env.<同名键>` 读取比对：
+
+| 键 | 读取方式 | 判定 |
+| --- | --- | --- |
+| **`MOCK_API`** | `mock.ts:182` **只读** `process.env.MOCK_API !== "false"` | ❌ **唯一的不一致（R-158）** |
+| `OCTO_AUTH_TOKEN_REFRESH_URL` | `asr.ts:32` `process.env.X ?? viteEnv.X ?? ""` | ✅ 有构建期回退 |
+| `OCTO_CHANNEL` | `asr.ts:37` `process.env.ASR_CHANNEL ?? process.env.X ?? viteEnv.X ?? …` | ✅ 有构建期回退 |
+| `OCTO_SHARE_API_URL` | `ipc.ts:286` `process.env.X \|\| import.meta.env.X` | ✅ 有构建期回退 |
+| `VITE_OCTO_BASE_URL` | `windows.ts:49` `import.meta.env.X \|\| process.env.X \|\| 默认值` | ✅ 有构建期回退 |
+| 其余 15 个键 | 主进程未用 `process.env` 读 | — |
+
+⇒ **修复时建议沿用仓库既有写法**（`process.env.X ?? import.meta.env.X`），既让构建期开关生效，也不破坏运行期覆盖。
