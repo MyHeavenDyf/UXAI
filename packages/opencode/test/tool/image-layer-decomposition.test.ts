@@ -220,10 +220,15 @@ test("a doodle edit is sent with the interactive edit request, while an ordinary
     target_size: { width: 1024, height: 1024 },
     mode: "1K",
     image: Buffer.from(pngHeader(1024, 1024)).toString("base64"),
+    // 参考图列表：与会话区的生图请求格式相同（ref_type 是 kontext，image_base64 是带数据地址前缀的图片），
+    // 放的是涂鸦编辑之后的原图
+    ref_img_list: [{ ref_type: "kontext", image_base64: image }],
     prompt,
   })
-  // 普通的生图请求带的是参考图列表（ref_img_list），没有单图的 image 字段
+  // 普通的生图请求带的是参考图列表（ref_img_list），没有单图的 image 字段；
+  // 涂鸦编辑请求里的参考图列表与它逐项相同
   expect([Object.keys(requests[1]!.args).includes("ref_img_list"), "image" in requests[1]!.args]).toEqual([true, false])
+  expect(requests[0]!.args.ref_img_list).toEqual(requests[1]!.args.ref_img_list)
   // 图片设置：数量、预设比例对应的尺寸、修改后的自定义尺寸都随请求发出（num_image、target_size）
   await createInternalGeneration({
     capability: "image.generate",

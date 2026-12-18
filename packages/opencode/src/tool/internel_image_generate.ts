@@ -1923,16 +1923,18 @@ export function buildLayerDecompositionRequestBody(input: { image: string; resol
 
 // 交互编辑的请求：单图（带涂鸦标记）加提示词。生成图片的数量、选择的比例和自定义尺寸来自涂鸦编辑弹框里的图片设置。
 // 输出图片的尺寸（target_size）：选了自定义尺寸时取填写的宽高；选了预设比例时取这个比例在 Seedream 5.0 Pro 下对应的尺寸；
-// 都没有时与传入图片的尺寸相同
+// 都没有时与传入图片的尺寸相同。
+// ref_img_list（参考图列表）与会话区的生图请求格式相同：每一项的 ref_type 是 kontext，image_base64 是带数据地址前缀的图片。
+// 这里放的是涂鸦编辑之后的原图，也就是 image 字段里的那张图
 async function buildInteractiveEditRequestBody(input: ImageGenerateInput, context: InternalRequestContext) {
   const ratio = getStudioAspectRatio(input)
   const preset = ratio ? getInternalTargetSize("Seedream 5.0 Pro", ratio) : undefined
   const size = input.extra?.width && input.extra?.height ? { width: input.extra.width as number, height: input.extra.height as number } : preset
-  return doodleEditRequest(
-    context.userIdx,
-    interactiveEditTaskType(),
-    doodleEditArgs(await getSourceImageDataUrl(input), input.extra?.resolution, input.prompt, input.count, size),
-  )
+  const image = await getSourceImageDataUrl(input)
+  return doodleEditRequest(context.userIdx, interactiveEditTaskType(), {
+    ...doodleEditArgs(image, input.extra?.resolution, input.prompt, input.count, size),
+    ref_img_list: [{ ref_type: "kontext", image_base64: image }],
+  })
 }
 
 // 从图层拆分任务的返回里取出底图和图层。底图的 z_index 是 0，其余是各个图层，按 z_index 从小到大排列。

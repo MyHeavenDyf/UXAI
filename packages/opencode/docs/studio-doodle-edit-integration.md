@@ -56,11 +56,13 @@
     "target_size": { "width": 1824, "height": 2256 },
     "mode": "1K",
     "image": "<base64>",
+    "ref_img_list": [{ "ref_type": "kontext", "image_base64": "data:image/png;base64,..." }],
     "prompt": "图 1 <bbox>200 200 500 500</bbox>把logo换成红色"
   }
 }
 ```
 
+- `ref_img_list`（参考图列表）与会话区的 Seedream 生图请求格式相同：每一项的 `ref_type` 是 `kontext`，`image_base64` 是带 `data:image/...;base64,` 前缀的图片数据地址。这里放的是涂鸦编辑之后的原图，与 `image` 字段是同一张图；`image` 字段里是不带前缀的 base64。
 提示词里的坐标是相对整张图片的归一化坐标（0~1000），由弹框里框选的位置换算而来。
 
 ## 四、接口地址
