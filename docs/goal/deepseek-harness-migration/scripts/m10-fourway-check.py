@@ -13,10 +13,19 @@
 `RISK_REGISTER.md` 登记；④ `PROGRESS.md` 的「当前测试口径」四组数字是否与 `TEST_MATRIX.md` 最新一节一致，
 以及 `TEST_REPORT.md` 的「当前口径」块若硬编码了四组数字是否同样一致；
 ⑤ `m10/AT_CHECKLIST.md` 的逐项状态与「汇总」小节计数是否一致；
-⑥ 账本/README/报告之间引用的 `m10/*.md` 是否存在（断链），以及 `m10/` 下是否有无人引用的孤儿报告。
+⑥ 账本/README/报告之间引用的 `m10/*.md` 是否存在（断链），以及 `m10/` 下是否有无人引用的孤儿报告；
+⑦ 基线以来的每个**实现类**提交（`fix(`）是否都出现在 README 的「提交说明索引」里
+（`docs(` 提交不实现条目，不逐一登记）；
+⑧ 提交说明里出现的每个「第N批」是否都在 `PROGRESS.md` 或 `m10/README.md`「批次索引」落账
+（仅出现在 HEAD 的记号跳过——索引在 HEAD 之前生成）。
 「提交说明」一栏只作参考（未启动的条目本来就没有提交），且**只统计 `fix(` 开头的实现类提交**——
 `docs(` 提交里的条目只是「未执行登记」，不算实现；提交说明里的区间/斜杠简写
 （`M10-A-1…A-10`、`M10-D-3/5/7/9`）会被 `expand_ranges` 展开成逐条 ID。
+
+**退出码口径**（第七十七批核验）：打印的 11 项检查里，**10 项会阻断**（silent / at_missing /
+decision_missing / risk_missing / number_drift / at_summary_drift / broken_links / index_missing /
+batch_missing / orphan_reports）；**`no_commit` 为信息性输出，不计入退出码**——它列的是
+「执行记录里还没有对应提交」的条目（未启动或合并提交），属正常状态。
 """
 import json
 import re
