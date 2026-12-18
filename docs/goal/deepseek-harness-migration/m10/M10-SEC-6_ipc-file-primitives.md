@@ -167,3 +167,22 @@ if (!existsSync(absolutePath)) return new Response("File not found", { status: 4
 以及预览功能能否承受该限制（跨项目引用、临时目录、历史产物目录等）。
 
 **登记**：新风险 **R-164**；处置并入 **D-SEC-6**（同一套「已授权工作区根」边界）。**本轮未改代码**。
+
+---
+
+## 9. 第五十三批：渲染侧调用面统计（决定 D-SEC-6① 的影响范围）
+
+| preload API | 渲染侧调用处 | 说明 |
+| --- | --- | --- |
+| `readFileBuffer` | **57** | 应用读取项目文件的主路径 |
+| `writeFileBuffer` | **53** | 写回项目文件的主路径 |
+| `deleteFile` | 16 | |
+| `copyFileTo` | 8 | |
+| `statFile` | 2 | |
+| `downloadResource` | 1 | 唯一调用方 `pages/insight/components/result-viewer/action-bar.tsx:167-173`：`destPath` 来自 `api.saveFilePicker`（**原生保存对话框**）、`url` 为 `tab.uri`（**远端资源**）→ 合法用途是「另存为」，**不指向 sidecar** |
+| `renameFile` | 1 | |
+
+**结论**：
+- 这些处理器是应用文件 I/O 的**主路径**（合计约 138 处调用），因此 D-SEC-6① 的边界**必须覆盖**项目目录、临时目录、uploads、worktree、`.octo` outputs 等，否则会打断主流程——这正是「需产品确认合法落点」的原因；
+- `download-resource` / `result-materialize` 的 `net.fetch` 目标是**远端资源**，**不受服务端鉴权影响**（`result-materialize` 在 `preload/index.ts` 未找到暴露，可能不可达或走通用通道）；
+- ⇒ **D-SEC-2 的残留未知只剩 1 项**（内嵌/第三方页面是否有直接取数）。
