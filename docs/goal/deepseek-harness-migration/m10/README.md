@@ -431,6 +431,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `be1c174d5` — 把 11 项审计反向验证固化为可复现脚本 m10-fourway-selftest.py（实测 11/11、还原后 exit 0）
 - `fe64dce9b` — 修掉 soak 清洗/判据的单位解析缺陷（单位归一 + 10MB 伪影下限；此前 DSH≥1GB 的样本被整行丢弃）
 - `40338736c` — 为单位解析修复补回归测试 test/soak-footprint-units.test.ts（3 pass）
+- `b7fdb5480` — 监控 dsh_pid() 接入 soak-dsh-pid.sh（补提交；第一百零九批漏 add）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
@@ -505,6 +506,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 | 批次 | 提交 | 摘要 |
 | --- | --- | --- |
+| 第一百一十三批 | (本提交) | 补提交监控 dsh_pid() 接入（第一百零九批的提交说明声称已改但实际漏 add）；工作区现仅剩会话前的 1 处改动 |
 | 第一百一十二批 | (本提交) | soak 后重跑：runtime 639/9/0（648 用例/94 文件，exit 0）、app 2044/278/3（与此前一致）；已刷新 PROGRESS 与 TEST_MATRIX §38 |
 | 第一百一十一批 | (本提交) | DOD_STATUS #8 更新：J-1 完成（hdiutil 兜底产出并验证）；正在重跑全量 test/runtime 以刷新口径 |
 | 第一百一十批 | (本提交) | DMG 重试结果：标准 electron-builder 失败（与 R-58 同因 errno 28，本机 1.7TiB 可用仍复现）；hdiutil 兜底成功并验证（PACKAGED_RUNTIME ok、7 插件、无 octo-task-bridge） |
