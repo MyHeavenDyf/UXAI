@@ -84,3 +84,46 @@ hdiutil detach /Volumes/OctoProbe                                               
 ① 标准 `electron-builder --mac dmg --publish never`（关闭身份发现，必要时 `-c.dmg.sign=false -c.mac.notarize=false`）；
 ② hdiutil 兜底（工具链已验证可用；1.8 GB `.app` 的耗时/空间仍需实测）。
 预检产物已清理（`/tmp/dmgprobe` 已删除）；**本轮未打包、未签名、未发布**。
+
+---
+
+## 7. **DMG 重试结果（第一百一十批，20:52Z）——hdiutil 兜底成功**
+
+### 7.1 标准 electron-builder 路径：**失败，且与历史记录同因**
+
+```bash
+CSC_IDENTITY_AUTO_DISCOVERY=false OCTO_CHANNEL=dev bun x electron-builder \
+  --config electron-builder.config.ts --mac dmg --publish never \
+  -c.dmg.sign=false -c.mac.notarize=false
+```
+
+```
+dmgbuild/core.py:728 in build_dmg → os.symlink(target, name_in_image)
+OSError: [Errno 28] No space left on device: '/Applications' -> '/Volumes/Octo Agent Dev 1.14.41-arm64/Applications'
+```
+
+⇒ **与 R-58 记录的历史失败完全同因**（`/Applications` 符号链接、errno 28），
+且**本机可用空间 1.7 TiB**——说明该 errno 并非真实磁盘空间不足，而是 dmgbuild 在挂载卷内建符号链接时的限制。
+**标准路径在本机同样不可用**（两台机器、两次复现）。
+
+### 7.2 hdiutil 兜底：**成功并已验证**
+
+```bash
+hdiutil create -volname "Octo Agent" -srcfolder "dist/mac-arm64/Octo Agent Dev.app" \
+  -ov -format UDZO "dist/OctoAgent-dev-unsigned.dmg"     # → created，exit 0，953,842,178 B（≈910 MB）
+hdiutil attach -nobrowse dist/OctoAgent-dev-unsigned.dmg # → /Volumes/Octo Agent，exit 0
+node scripts/verify-packaged-runtime.mjs --app "/Volumes/Octo Agent/Octo Agent Dev.app"
+hdiutil detach "/Volumes/Octo Agent"                      # → "disk4" ejected，exit 0
+```
+
+**验证结果**：
+
+- `PACKAGED_RUNTIME {"node":"24.22.3","dsh":"0.2.2-rc.5","healthOk":true,"usesPackagedNode":true,
+  "rejectsMissingToken":true,"dshVersionMatches":true,"licenseBytes":{...},"ok":true}`（exit 0）；
+- 随包 `runtime-manifest.json`：DSH **0.2.2-rc.5**、Node **24.22.3**、darwin/arm64；
+- `runtime-plugins/` **7 个**：`octo-agent-persona` / `octo-agent-presets` / `octo-agent-tools` /
+  `octo-mcp-bridge` / `octo-model-bridge` / `octo-runtime` / `octo-tool-bridge`；**不含 `octo-task-bridge`** ✅；
+- 产物：`packages/desktop/dist/OctoAgent-dev-unsigned.dmg`（**新文件名**，未覆盖 12-16 的旧 DMG）。
+
+**口径**：DMG 为**未签名 dev 产物**（按硬约束不签名、不公证、不发布）；随包 DSH 仍是 **0.2.2-rc.5**
+（升级未做，等 D-12）。R-58 的「标准路径环境限制」在本机**复现成立**，hdiutil 兜底可用。
