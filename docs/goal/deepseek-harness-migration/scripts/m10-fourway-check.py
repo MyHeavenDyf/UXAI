@@ -109,8 +109,9 @@ def main() -> int:
     # HEAD 独有的批次记号无法出现在索引里（索引在 HEAD 之前生成）→ 跳过，避免每次提交都要补登一次。
     head_only = set(re.findall(r"第[一二三四五六七八九十百]+批", m10_subjects[0])) if m10_subjects else set()
     earlier = "\n".join(m10_subjects[1:])
+    # 只校验「HEAD 之前」的记号：仅出现在 HEAD 的记号跳过（索引在 HEAD 之前生成，无法包含它）。
     earlier_tokens = set(re.findall(r"第[一二三四五六七八九十百]+批", earlier))
-    batch_tokens = sorted(earlier_tokens | (head_only - earlier_tokens))
+    batch_tokens = sorted(earlier_tokens)
     # 批次记录允许落在 PROGRESS.md 或 m10/README.md 的「批次索引」中。
     progress_for_batches = read(ROOT / "docs/goal/deepseek-harness-migration/PROGRESS.md") + "\n" + readme
     batch_missing = [token for token in batch_tokens if token not in progress_for_batches]
