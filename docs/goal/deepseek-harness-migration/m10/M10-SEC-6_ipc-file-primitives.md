@@ -54,3 +54,46 @@ copyFileTo: (srcPath, destPath) => ipcRenderer.invoke("copy-file-to", srcPath, d
 
 - 登记 **R-163**（高）与决策点 **D-SEC-6**；**本轮未改代码**（允许的根目录与 URL 策略需产品确认；无 GUI 回归环境）。
 - 顺带更新 **D-SEC-2** 的证据（见 `m10/M10-SEC-2_auth-paths.md` §3 修订）：**SDK 的 SSE 请求携带 client headers（含 Basic）**已核实。
+
+---
+
+## 5. 第四十七批：**这是系统性问题**——M9-27 只加固了 `list-directory`
+
+按「文件/网络原语 + 是否有校验关键词」对 `ipc.ts` 的 **92 个**处理器做启发式分类：26 个「有原语且无任何校验关键词」；
+逐个读其中最危险的 9 个，**全部确认为无校验**：
+
+| 处理器 | 行 | 原语 | 后果 |
+| --- | --- | --- | --- |
+| `download-resource(url, destPath)` | 583 | `net.fetch` + `writeFile` | SSRF + 任意写 |
+| `copy-file-to(srcPath, destPath)` | 630 | `copyFile` | 任意读 + 任意写 |
+| `write-file-buffer(path, buffer)` | 997 | `mkdir` + `writeFile` | **任意写**（内容也由渲染进程给） |
+| `set-uploads-dir(dir)` | 1002 | `mkdir` + 改全局 uploads 根 | 改变后续落点 |
+| `save-prototype-image(buffer, dir)` | 1025 | `mkdir` + `writeFile` | `dir` 由渲染进程给 → 任意目录写图片 |
+| `read-file-buffer(path, strict?)` | 1066 | `readFile` | **任意读**（如 `~/.ssh/id_rsa`，字节回传渲染进程） |
+| `stat-file(path)` | 1079 | `stat` | 任意路径存在/大小探测 |
+| `delete-file(path, strict?)` | 1152 | `unlink` | **任意删除** |
+| `rename-file(srcPath, destPath)` | 1163 | `rename` | 任意移动/覆盖 |
+
+另：`save-upload-image(buffer, sessionId)`（1009）用 `join(baseDir, sessionId, "uploads")`，
+**`sessionId` 未净化**（同文件别处用 `sanitizeSessionSegment`）→ `../` 可把图片写到 uploads 根之外。
+
+### 5.1 已有先例（说明这是「漏加」而非「无解」）
+
+`packages/desktop/src/main/list-directory.ts` 是 **M9-27** 为同类问题建立的边界，注释写得很明确：
+
+> 渲染进程不是安全边界：它可以传任意路径让主进程递归 walk，等于给了一个「全盘目录枚举器」（~/.ssh、~/.aws 都能列）。这里把边界收在主进程：① 白名单根（allowed roots）…
+
+实现含 `authorize(dirPath, allowedRoots)`（**词法根 + `realpath` 根，符号链接感知**），
+`ipc.ts:158-160` 维护「已授权工作区根」登记表。**修复只需把这套边界复用到你上表 9 个处理器**（或 `authorizeWorkspaceRoot`）。
+
+### 5.2 影响（与 R-159 串联）
+
+预览内容（AI 生成 / 分享导入）→ `window.api.readFileBuffer("/Users/<user>/.ssh/id_rsa")` 读走密钥、
+`writeFileBuffer("/Users/<user>/.zshrc", …)` 持久化、`deleteFile`/`renameFile` 破坏、`downloadResource` 做 SSRF；
+叠加 R-157（本地服务不鉴权）可进一步签发 PTY ticket。
+
+### 5.3 审计覆盖度更新
+
+- `ipc.ts` 处理器 **92 个**（按 `ipcMain.handle/on("name"` 统计；此前口述的 120 含多行写法）；
+- **26 个**被启发式标记，**9 个**已逐个读确认无校验（含上一批的 2 个）；
+- 其余 17 个**未逐个读**（可能用了我关键词之外的校验方式），**未审计**。
