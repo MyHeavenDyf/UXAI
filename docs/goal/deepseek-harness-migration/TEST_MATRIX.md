@@ -1116,3 +1116,20 @@ node script/soak-acceptance.mjs --footprint /tmp/soak-m10-r7c-clean.tsv \
 
 新增 `m10/DECISIONS_PENDING.md`：把六批累积的决策点按阻塞程度分为 A（阻塞级，D-12）、B（影响 G1）、
 C（影响后续阶段）、D（最小答复集 5 条）、E（本批状态）。**均未实现，仅登记**。
+
+
+## 37. 第三十二批修复后的**分项复跑**（2026-12-18，soak 期间；全量 runtime 不跑）
+
+近几批改了 `adapter.ts` / `events.ts` / `routes/instance/index.ts`（R-150、R-152）、`pages/make/index.tsx` /
+`plan-runtime.ts` / `session-task-plan.tsx` / `entry.tsx` / i18n（R-151③、AT-18、R-154）、`preview-server.ts`（R-154）。
+**能轻量复跑的都复跑了**；全量 `test/runtime` 会拉起真实 DSH、soak 期间不跑，**app 全量**同理留到 soak 后刷新。
+
+| 项目 | 本次结果 | 退出码 | 说明 |
+| --- | --- | --- | --- |
+| `test/server` 全量 | **316 pass / 1 todo / 5 fail**（322 用例 / 54 文件，124.6s） | 1 | 5 条失败**仍是既有 UI fallback ×5**（D17 待裁决），**无新增失败**；pass 由 314 → 316 = 本轮新增的 2 条 CORS origin 用例 |
+| `packages/desktop` 全量 | **243 pass / 0 fail**（24 文件 / 621 expect） | 0 | 含新增 `preview-cors.test.ts`（2 条） |
+| `packages/app` agent-task-center 目录 | 100 pass / 0 fail（14 文件 / 995 expect） | 0 | 含新增「上界丢弃必须可回报」用例；两条 `test.failing` 仍如实记录为未满足 |
+| `packages/opencode` 定向套件 | 24 pass / 0 fail（AT-05 / D-AT05-1 / m10-0-8 / events / m8-b10-event-order） | 0 | 事件与去重相关 |
+| `packages/opencode` / `packages/app` / `packages/desktop` typecheck | 全通过 | 0 | — |
+| `test/runtime`（真实 DSH） | **636 pass / 9 skip / 0 fail**（**未重跑**，沿用第六批） | — | soak 结束后重跑并刷新本行 |
+| `packages/app` 全量 `./octoapp` | **2041 pass / 278 fail / 3 errors**（**未重跑**，沿用第六批） | — | soak 结束后重跑并刷新本行 |
