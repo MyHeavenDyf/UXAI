@@ -217,3 +217,39 @@ Received: "https://opencode.ai.attacker.example"   ← 攻击者可注册的域�
 **仍未做（仍待裁决）**：根 `CorsMiddleware` 未设 `allowHeaders` → Hono 会回显 `Access-Control-Request-Headers`
 （`origin` 已是严格白名单且未开启 credentials，**非可利用**，仅为口径不一致）——是否统一为显式 `allowHeaders` 仍属 **D-CORS-1**。
 **未做**：无鉴权默认值本身（`OPENCODE_SERVER_PASSWORD` 缺省不鉴权）是既有产品设计，本轮不动。
+
+---
+
+## 补做二：桌面预览服务器的 `ACAO: *` 可让任意网站读取 `/history/**`（lead，2026-12-18 第二十七批）
+
+上一批修完 legacy instance 栈后，顺着「宽松 origin」这条线扫了全仓，另发现两处：
+
+### 1. `packages/desktop/src/main/preview-server.ts`（**真实泄露面**）
+
+- 该服务器监听 `127.0.0.1:51856`（仅回环 ✓），但对**所有**响应回
+  `Access-Control-Allow-Origin: *` + `Access-Control-Allow-Headers: *`；
+- 它同时提供 `/history/<session>/uploads/<file>`（`ipc.ts:1020` 写入的**用户上传/预览过的项目文件**）；
+- 因此用户访问的**任意网站**都能跨域读取这些文件（回环 + `ACAO: *` 是经典的本地文件读取面）。
+
+**修复**：新增 `src/main/preview-cors.ts` 的 `previewAllowedOrigin(origin)`——只放行 `app://*`、`file://`、
+`http://localhost:*`、`http://127.0.0.1:*`；响应改为**回显该 origin 并加 `Vary: Origin`**，其余 origin 不发 CORS 头。
+
+**红→绿**：`src/main/preview-cors.test.ts`（2 条 11 expect）——红：模块不存在（0 pass / 1 fail / 1 error）；
+绿：2 pass / 0 fail；`packages/desktop` 全量 **243 pass / 0 fail**（24 文件 / 621 expect，exit 0）、
+`bun typecheck` exit 0。覆盖：`evil.example` / `opencode.ai.attacker.example` / `localhost.attacker.example` /
+`127.0.0.1.attacker.example` / `null` 一律拒绝；`app://-` / `file://` / `localhost:5173` / `127.0.0.1:4096` /
+`127.0.0.1:51856` 仍放行。
+
+### 2. `packages/app/octoapp/entry.tsx`（纵深防御）
+
+`location.hostname.includes("opencode.ai")` 会把 `opencode.ai.<attacker>` 判为官方托管并把默认服务地址指向
+`http://localhost:4096`——这正是上一批修复的「钓鱼站点 → 读本机会话数据」链条的**客户端一半**。
+**修复**：新增 `utils/opencode-host.ts` 的 `isOpencodeHostedHostname(hostname)`（仅 apex 与其子域）并接入 `entry.tsx`；
+`utils/opencode-host.test.ts`（2 条 6 expect）先红后绿；`packages/app` `bun typecheck` exit 0。
+
+### 3. 复核未发现问题的面（记录以免重复排查）
+
+`AuthMiddleware` 的两条旁路（`isPublicUIPath` 精确集合 + 仅 GET；`isPtyConnectPath` 锚定正则且要求 ticket）、
+根 `CorsMiddleware` 与 `httpapi` 栈的 `isAllowedCorsOrigin`、PTY WebSocket 的 `isAllowedRequestOrigin`——**均为严格判定**。
+
+**登记**：新风险 **R-154**（`RISK_REGISTER.md`）。本轮未改：无鉴权默认值（既有产品设计）、根中间件预检 `allowHeaders` 口径（D-CORS-1）。

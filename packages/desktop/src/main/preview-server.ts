@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url"
 
 import { app } from "electron"
 
+import { previewAllowedOrigin } from "./preview-cors"
+
 const root = dirname(fileURLToPath(import.meta.url))
 const PREVIEW_PORT = 51856
 
@@ -47,7 +49,13 @@ export function startPreviewServer() {
   const dir = previewDistDir()
 
   const server = http.createServer(async (req, res) => {
-    res.setHeader("Access-Control-Allow-Origin", "*")
+    // R-154: never answer with `*` — the server also serves `/history/**`
+    // (the operator's uploaded files), which any site could read from loopback.
+    const allowedOrigin = previewAllowedOrigin(req.headers.origin)
+    if (allowedOrigin) {
+      res.setHeader("Access-Control-Allow-Origin", allowedOrigin)
+      res.setHeader("Vary", "Origin")
+    }
     res.setHeader("Access-Control-Allow-Headers", "*")
 
     const pathname = decodeURIComponent(new URL(req.url ?? "/", "http://localhost").pathname)
