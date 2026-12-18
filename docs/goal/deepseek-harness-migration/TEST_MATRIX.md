@@ -1073,6 +1073,21 @@ cd packages/opencode && bunx --bun bun@1.3.13 run script/benchmark-http.ts --run
 
 **soak 期间的纪律**：不跑全量测试、不做打包；结论须等 `soak-acceptance.mjs` 的退出码（0 CLOSE / 1 DOWNGRADE / 2 INSUFFICIENT）。
 
+**判据脚本的三个前提（本轮读码核验，缺一会被误判）**：
+1. **必须传 `--log`**：脚本除内存判据外还要求日志健康（至少一条 `SOAK {…}` 汇总、`turns > 0`、`failures === 0`、无 `MEASURE_FAILED` 行、`restarts > 0`），
+   不传 `--log` 时 `logHealthy=false` → **无论内存曲线如何都判 DOWNGRADE**。本轮日志：`/tmp/soak-m10-r7.log`。
+2. **采样值必须是 MB**：脚本用 `String(v).replace(/[^0-9.]/g,"")` 解析，**`1121K` 会被当成 1121 MB**。
+   首次监控正是因此被弃用；当前文件 `/tmp/soak-m10-r7c-footprint.tsv` 已校验：**全部为 `M` 后缀、每行 7 列**。
+3. **小时桶需 ≥50 分钟覆盖**：60s 采样 × 8h → 8 个桶、7 个完整小时，满足 `--required-hours 7`。
+
+**结论命令（soak 结束后执行）**：
+```bash
+cd packages/opencode
+node script/soak-acceptance.mjs --footprint /tmp/soak-m10-r7c-footprint.tsv \
+  --log /tmp/soak-m10-r7.log --required-hours 7
+# 退出码：0 CLOSE / 1 DOWNGRADE / 2 INSUFFICIENT；随后按实测更新 R-56 / R-94 与本节
+```
+
 ### 待裁决决策点汇总
 
 新增 `m10/DECISIONS_PENDING.md`：把六批累积的决策点按阻塞程度分为 A（阻塞级，D-12）、B（影响 G1）、
