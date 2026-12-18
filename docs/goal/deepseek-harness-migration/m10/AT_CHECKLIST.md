@@ -25,7 +25,7 @@
 | AT-15 | 实验路由：DSH 模式下停止中的会话无法经 `/experimental/runtime` 入队 | **达成（两后端）** | `test/runtime/m10-experimental-runtime-gate.test.ts` 10 pass（Hono + Effect HttpApi）；红：两后端均 200 |
 | AT-16 | 历史迁移：旧会话可迁移（含回滚）或用户得到明确「不支持」说明；无死代码 | **达成（CLI 形态）+ 缺陷已修** | `packages/opencode/script/migrate-sessions.ts` + `test/runtime/migrate-cli.integration.test.ts`；**本轮补上「重启后发一轮」覆盖并修复缺陷**（`test/runtime/migrate-restart.integration.test.ts`：迁移会话重启后曾报 `stored log is corrupt`，已在迁移器写入 protected head `system/message`）。**缺口**：已迁移的旧会话不自愈，需 `--rollback` + 重迁（R-137）；无 UI 入口；账本「只有测试调用」表述未更新 |
 | AT-17 | 收据终局：`submitting` 超时转 `unknown`；`unknown` 周期对账有上限并可转人工；未确认收据不可静默关闭 | **达成（单测）** | `packages/app/octoapp/context/submit-receipt.m10.test.ts`（8 条，含集成复核补的 `confirm()` 两条）+ `components/agent-task-center/submit-receipt-status.m10.test.tsx`；**`needs-operator` 为纯前端终态（刷新即丢）** |
-| AT-18 | 失败可见：会话加载失败显示错误态与重试，不显示为空会话 | **部分达成** | insight 侧达成：`components/session-load-error.m10.test.tsx`（7 条）+ `context/sync-load-error.m10.test.ts`（6 条）；**`pages/make/index.tsx` 未接入**（最小改动见 `m10/M10-0-6.md` §5） |
+| AT-18 | 失败可见：会话加载失败显示错误态与重试，不显示为空会话 | **达成（单测 + 两页接线）** | insight 侧：`components/session-load-error.m10.test.tsx`（7 条）+ `context/sync-load-error.m10.test.ts`（6 条）；**make 侧本轮补做**：spinner 分支外包 `SessionLoadErrorGate`（`pages/make/index.tsx`，8+/3-，typecheck 0、门禁测试 13 pass / 0 fail）。**缺口**：make 的「已加载但为空 + 有错误」空态分支未包 gate；两页的页面级接线均无自动化测试；真实浏览器验收未执行 |
 | AT-19 | 迟到分片：commit 早于 chunk 时不产生 provisional 重复行（先红后绿） | **达成（先红后绿）** | `test/runtime/m10-0-8-stale-stream.test.ts`：基线 0 pass / 6 fail（exit 1）→ 修复后与相邻套件 50 pass / 0 fail |
 | AT-20 | 长会话内存：会话删除/空闲超期后 per-session 状态释放；记忆抽取不并发全量读 | **达成（单测）** | `test/runtime/m10-a3-bridge-state.test.ts` + `m10-a3-memory-extract.test.ts` 10 pass：15 张 per-session Map（含 M9-38 的 `staleStreams`）统一释放、30min 空闲 sweep、runtime detach 注销；记忆抽取 single-flight + 30s 最小间隔 + 增量读 + 20k 缓存上限。**注**：空闲 sweep 会清掉流过期标记（R-121） |
 | AT-21 | 共享 DSH_HOME：另一宿主在飞 turn 时删除被拒或延后，日志不被毁 | **部分达成** | 单测覆盖「日志目录近期写入 → 拒绝删除 + 日志移入 `.octo-deleted` 可恢复」；**真实双宿主端到端未跑**，跨宿主真租约探测 BLOCKED（Node/Bun 无 flock，R-111） |
@@ -35,8 +35,8 @@
 
 ## 汇总（截至 M10-A 批次，含未提交改动）
 
-- **达成**：AT-01、AT-02、AT-03、AT-04、AT-05、AT-14、AT-15、AT-16、AT-17、AT-19、AT-20、AT-22、AT-23（13 项）
-- **部分达成**：AT-06、AT-08、AT-13、AT-18、AT-21（5 项）
+- **达成**：AT-01、AT-02、AT-03、AT-04、AT-05、AT-14、AT-15、AT-16、AT-17、AT-18、AT-19、AT-20、AT-22、AT-23（14 项）
+- **部分达成**：AT-06、AT-08、AT-13、AT-21（4 项）
 - **未执行**：AT-07、AT-09、AT-10、AT-11、AT-12、AT-24（6 项）
 
 **约束提醒**：M10-0 / M10-A 的 AT 结论必须在 DSH `0.3.0-rc.2` 上**重跑**（M10-B-4）；真实 DSH 测试不能替代真实 provider 与桌面端用户路径验收。

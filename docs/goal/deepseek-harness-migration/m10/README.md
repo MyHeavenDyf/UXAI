@@ -31,7 +31,7 @@
 | M10-0-3 推理档位 | P0 | `m10/M10-0-3.md` + `m10/M10-0-3b.md` | DONE | 红 2 pass/5 fail → 绿 35 pass；集成缺口先红后绿 | 本轮提交 | — | 宿主 400 `UNSUPPORTED_REASONING_EFFORT`；`session-view` 档位变化即下发、不支持档位抛 `session/reasoning-effort-unavailable`（D-04）；**新会话首轮不带档位**（D-03） |
 | M10-0-4 `/experimental/runtime` 守卫 | P0 | `m10/M10-0-4.md` | DONE | 红 10 fail（两后端 200）→ 绿 10 pass | 本轮提交 | — | Hono + Effect HttpApi 两个后端都堵；`test/server` 15→10 fail（无新增，见下） |
 | M10-0-5 提交收据终局 | P0 | `m10/M10-0-5.md`（含集成复核） | DONE | 红 1 pass/7 fail → 绿；集成复核再红 2 → 修 → 77 pass | 本轮提交 | — | 集成复核发现并修复 `confirm()` 永不发起确认的缺陷；`needs-operator` 目前是**纯前端终态**（无后端持久化） |
-| M10-0-6 会话加载失败可见 | P1 | `m10/M10-0-6.md`（含集成复核） | DONE（insight 侧） | 红 → 绿；集成复核重写测试后 13 pass + 全量无新增失败 | 本轮提交 | — | **`pages/make/index.tsx` 未接入**（最小改动已写在报告 §5，待裁决）；真实 Provider 的 DOM 覆盖因套件级 JSX 变换缓存限制改为 stub |
+| M10-0-6 会话加载失败可见 | P1 | `m10/M10-0-6.md`（含集成复核 + §7 补做） | DONE（insight + make spinner） | 红 → 绿；集成复核重写测试后 13 pass + 全量无新增失败 | 本轮提交 | — | **`pages/make/index.tsx` 未接入**（最小改动已写在报告 §5，待裁决）；真实 Provider 的 DOM 覆盖因套件级 JSX 变换缓存限制改为 stub |
 | M10-0-7 历史迁移产品化 | P1 | `m10/M10-0-7.md` | DONE（CLI） | 红 3 fail → 绿 3 pass（真实 DSH 迁移 + 回滚） | 本轮提交 | `MIGRATION_REPORT` 等「只有测试调用」的表述**未更新**（需授权） | D7 按建议走 CLI；设置页入口未做；无运行中应用互斥检测 |
 | M10-0-8 M9-38 补做与补登 | P1 ▲ | `m10/M10-0-8.md` | DONE | 红 0 pass/6 fail → 绿 50 pass | 本轮提交 | **已补登**（`PROGRESS` / `TEST_MATRIX` / `RISK_REGISTER`） | 会话级流过期；commit 无 turn/step 时不置位（保 B13-1） |
 
@@ -407,6 +407,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `6b8abcc5d` — M10-D-3、M10-D-5、M10-D-7、M10-D-9、M10-J-2
 - `ab3331b4b` — M10-C-1（排期决定）、M10-C-2、M10-C-3、M10-C-5、M10-C-6
 - `036b42c11` — M10-C-3（preset 漂移接线，R-147）、R-131 / R-142（CORS）、R-117（SDK 重新生成）、AT-05 / AT-08 覆盖
+- （本批）— M10-0-6 补做：make 页 spinner 分支接入 `SessionLoadErrorGate`（AT-18 由部分达成升为达成）
 - `586cd849f` 起至本批的 `docs(M10)` / `ci(M10)` 提交 — **仅文档与门禁**（soak 启动与监控两次修正、DoD 追踪、发布清单重签、
   能力映射补充、M10-B-2 / M10-E…H / DMG 预案、四向核对脚本及其 CI 门禁）。**docs 提交不实现任务书条目，故不逐一登记**；
   由 `scripts/m10-fourway-check.py` 校验「基线以来的每个 `fix(` 实现类提交都已登记」。

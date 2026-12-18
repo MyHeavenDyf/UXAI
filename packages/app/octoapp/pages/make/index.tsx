@@ -117,6 +117,7 @@ import { PlanEntryBanner } from "./components/result-viewer/plan-entry-banner"
 import { createTabStore, type ResultTab } from "./components/result-viewer/tab-store"
 import { TemplatePicker } from "./components/template-picker"
 import { NewSessionView } from "@/components/session"
+import { SessionLoadErrorGate } from "@/components/session-load-error"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { ContextUsageTrigger } from "@/components/context-usage-trigger"
 import { Icon } from "@opencode-ai/ui/icon"
@@ -6884,9 +6885,13 @@ const sessionMessagesLoaded = createMemo(() => {
             </Show>
               <Show when={hasSessionView()} fallback={
                 <Show when={sessionMessagesLoaded()} fallback={
-                <div class="size-full flex items-center justify-center">
-                  <div class="octo-spinner" />
-                </div>
+                // M10-0-6 / AT-18：会话加载失败时必须可见——失败页此前停在 spinner，用户无从判断。
+                // 错误态顶替 spinner；重试走 sync.session.sync(id, { force: true })。
+                <SessionLoadErrorGate sessionID={params.id ?? ""}>
+                  <div class="size-full flex items-center justify-center">
+                    <div class="octo-spinner" />
+                  </div>
+                </SessionLoadErrorGate>
               }>
                 <div class="flex-1 flex flex-col items-center justify-center min-h-0 px-6 py-6">
                   <div class="w-full">
