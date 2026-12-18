@@ -64,3 +64,23 @@ hdiutil detach "/Volumes/Octo Agent"
 ## 5. 未执行
 
 - 本方案**未执行**（等 soak 结束）；本轮仅准备命令与判据。
+
+---
+
+## 6. 第六十七批：**hdiutil 兜底路径预检**（本机可用）
+
+历史记录称「dmg-builder 与直接 `hdiutil create` 在本环境均失败（环境限制）」。本轮用**极小载荷**预检本机（macOS 26.5 arm64）：
+
+```bash
+mkdir -p /tmp/dmgprobe/src && echo probe > /tmp/dmgprobe/src/hello.txt
+hdiutil create -volname "OctoProbe" -srcfolder /tmp/dmgprobe/src -ov -format UDZO /tmp/dmgprobe/probe.dmg   # → created: …  exit 0（16,712 B）
+hdiutil attach -nobrowse /tmp/dmgprobe/probe.dmg                                                            # → /Volumes/OctoProbe  exit 0
+ls /Volumes/OctoProbe                                                                                        # → hello.txt
+hdiutil detach /Volumes/OctoProbe                                                                            # → "disk4" ejected
+```
+
+**结论**：**本机 `hdiutil create` / `attach` / `detach` 全部可用**（exit 0），历史「环境限制」结论**在本机不成立**——
+它记录在另一台机器（26.6.2 x64，R-58）。因此 soak 结束后的 DMG 重试**两条路径都值得跑**：
+① 标准 `electron-builder --mac dmg --publish never`（关闭身份发现，必要时 `-c.dmg.sign=false -c.mac.notarize=false`）；
+② hdiutil 兜底（工具链已验证可用；1.8 GB `.app` 的耗时/空间仍需实测）。
+预检产物已清理（`/tmp/dmgprobe` 已删除）；**本轮未打包、未签名、未发布**。

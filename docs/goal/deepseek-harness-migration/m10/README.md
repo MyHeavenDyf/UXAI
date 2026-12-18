@@ -491,6 +491,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 | 批次 | 提交 | 摘要 |
 | --- | --- | --- |
+| 第六十七批 | (本提交) | hdiutil 兜底路径预检：本机 create/attach/detach 全部 exit 0，历史「环境限制」在本机不成立 |
 | 第六十六批 | (本提交) | M10-B-3 升级 spike 运行手册（环境 / profile 最小改动 / 必须实机 4 项 + V1–V5 + AT-24 / 回滚；未执行） |
 | 第六十五批 | (本提交) | B-1 的 N1–N5 全部静态证实（含 0.2.2↔0.3 restrict 源码 diff） |
 | 第六十四批 | (本提交) | D-12 选项①的机制可行性全部静态证实（PresetDefinition 空 plugins 类型合法 / registry config.default 字段名未变 / no-default / recordComposition 自动补记 / selectable 投影） |
