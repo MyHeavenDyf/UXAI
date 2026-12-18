@@ -97,3 +97,22 @@ copyFileTo: (srcPath, destPath) => ipcRenderer.invoke("copy-file-to", srcPath, d
 - `ipc.ts` 处理器 **92 个**（按 `ipcMain.handle/on("name"` 统计；此前口述的 120 含多行写法）；
 - **26 个**被启发式标记，**9 个**已逐个读确认无校验（含上一批的 2 个）；
 - 其余 17 个**未逐个读**（可能用了我关键词之外的校验方式），**未审计**。
+
+---
+
+## 6. 第四十八批：把 26 个被标记的处理器**全部读完**（分类结论）
+
+| 类别 | 处理器 | 结论 |
+| --- | --- | --- |
+| **A. 确认无校验（9 个，R-163 主表）** | `download-resource` / `copy-file-to` / `write-file-buffer` / `set-uploads-dir` / `save-prototype-image` / `read-file-buffer` / `stat-file` / `delete-file` / `rename-file` | 渲染进程可控路径/URL，**任意读/写/删/移 + SSRF** |
+| **B. 路径部分可控（4 个，本批新增）** | `save-upload-image`(1009)：`sessionId` 未净化 → `../` 逃逸 uploads 根 | 写入图片到 uploads 根之外 |
+| | `get-pattern-index`(1650)：`patternDir = join(getOctoConfigPath(), "prototype", theme, "pattern", category)`，`theme`/`category` 由渲染进程给 → `../../..` **遍历读**（读 `<任意目录>/index.json` 并返回解析结果） | 遍历读（文件名固定为 `index.json`，内容须为 JSON） |
+| | `export-zip`(1760+)：输出落点来自**原生保存对话框** ✅，但 `opts.files[].path` / `sourceDir` / `sourceDirs[].dir` 由渲染进程给 → **任意读**（打包进用户保存的 zip） | 任意读（需用户在保存对话框确认落点） |
+| | `html-to-pdf`(1555)：`new BrowserWindow({ webPreferences: { offscreen: true } })` + `loadURL("data:text/html,…" + 渲染进程给的 html)` | 渲染进程控制的 HTML 在隐藏窗口执行；未显式设 `sandbox`/`contextIsolation`（依赖 Electron 默认值），**未验证** |
+| **C. 路径由主进程推导（安全，13 个）** | `set-skills-config`(1325) / `set-skill-config`(1406) / `set-assets-config`(1356) / `ensure-skill-config`(1483)：写**固定** `skillConfigPath` 等，渲染进程只给 JSON 内容（可被配置投毒，但非任意路径） | ✅ 路径安全 |
+| | `get-skills-config` / `get-skill-config` / `get-assets-config` / `get-skills-by-usage` / `get-skill-key-by-name` / `get-skill-content`(1316-1422)：读固定配置路径 | ✅ |
+| | `open-skill-folder`(1491)、`get-design-systems`(1707)、`set-titlebar-overlay-hidden`(1218)：无渲染进程路径参数（启发式误报） | ✅ |
+| | `import-zip`(1833)：`zipPath` 来自原生对话框、`extractDir` 主进程推导（Windows PowerShell 插值见 R-162） | ✅（除 R-162） |
+| **D. 未深挖** | `run-pixso-build`(1736)：`import(build.js)` 后 `mod.default(input)`，`input` 由渲染进程给；dev 路径硬编码 `D:/Code/toPixso/build.js` | 外部脚本行为未知，**未深挖** |
+
+**覆盖度**：92 个处理器 → 26 个被启发式标记 → **全部读完**（A 9 + B 4 + C 13）；其余 66 个未逐个审计。
