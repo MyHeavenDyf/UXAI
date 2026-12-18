@@ -1,12 +1,20 @@
 import { createHash, randomUUID } from "node:crypto"
-import fs from "node:fs"
+import type nodeFs from "node:fs"
 import path from "node:path"
 import { Global } from "@opencode-ai/core/global"
 import * as Log from "@opencode-ai/core/util/log"
+import { instrumentSyncFs } from "@/util/instrumented-fs"
 import { Token } from "@/util/token"
 import { Schema } from "effect"
 
 const log = Log.create({ service: "memory.persist" })
+
+// 本模块全部文件 IO 走带慢日志的 fs 代理:session.idle 触发的记忆持久化
+// 在杀毒/慢盘机器上每次同步读写 50-300ms,一轮(锁+索引+topics)累计可达
+// 十几秒并冻结事件循环(loop.lag 零 CPU 停顿的元凶候选)。代理超阈值打
+// [OCTO-PERF][IO] sync.slow,拿用户日志即可归因;后续改异步化的工作量评估
+// 也以这些时长为依据。
+const fs = instrumentSyncFs("memory.persist")
 
 // 记忆作用域 ID:独立品牌类型,与全局 ProjectID 刻意不兼容——
 // 按目录路径哈希派生,会话/项目/工作区身份与存量数据不受 memory 任何影响。
@@ -403,7 +411,7 @@ const isENOENT = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 
 // 目录不存在 → 空数组;目录是符号链接/不是目录/读取失败 → 抛错(不可信,不得当作空列表)
 function listTopicFiles(scopeID: MemoryScopeID): string[] {
   const dir = topicsDir(scopeID)
-  let stat: fs.Stats
+  let stat: nodeFs.Stats
   try {
     stat = fs.lstatSync(dir)
   } catch (error) {
@@ -427,7 +435,7 @@ function listTopicFiles(scopeID: MemoryScopeID): string[] {
 export function readRawRow(scopeID: MemoryScopeID, topic: string): MemoryRow | undefined {
   if (!TOPIC_RE.test(topic)) return undefined
   const file = topicFile(scopeID, topic)
-  let stat: fs.Stats
+  let stat: nodeFs.Stats
   try {
     stat = fs.lstatSync(file)
   } catch (error) {
