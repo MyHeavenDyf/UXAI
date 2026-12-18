@@ -1001,8 +1001,7 @@ export const dict = {
   "memory.dialog.overview.card.description": "允许 Octo Agent 从您的对话中主动获取关键信息，形成并记录为记忆。",
   "memory.dialog.search.placeholder": "请输入搜索内容",
   "memory.dialog.card.title": "从其他来源添加记忆",
-  "memory.dialog.card.description": "允许 Octo Agent 将健康状况或宗教信仰等敏感话题的相关细节保存到记忆中。",
-  "memory.dialog.card.learnMore": "了解更多",
+  "memory.dialog.card.description": "将项目文档、调研资料中的关键信息添加为记忆，供Octo Agent在后续任务中按需调用。",
   "memory.dialog.action.create": "新增记忆",
   "memory.dialog.action.batchUpload": "批量上传记忆",
   "memory.dialog.column.name": "记忆名称",
@@ -1060,9 +1059,6 @@ export const dict = {
   "memory.dialog.jumpConfirm.description":
     "该记忆来源于项目「{{project}}」的会话「{{session}}」。继续将切换当前项目，左侧的项目与会话列表会切到该项目。",
   "memory.dialog.jumpConfirm.confirm": "切换并跳转",
-  "project.switch.missingSelection.title": "已切换到 {{project}}",
-  "project.switch.missingSelection.description": "该项目还没有设置产品/版本，请点击左上角的项目卡片补充。",
-  "project.selection.unset": "未设置产品/版本",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-end

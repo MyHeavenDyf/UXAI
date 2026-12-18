@@ -1,7 +1,4 @@
 import { useNavigate } from "@solidjs/router"
-import { getFilename } from "@opencode-ai/core/util/path"
-import { showToast } from "@opencode-ai/ui/toast"
-import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useServer } from "@/context/server"
 import { createSessionOpener } from "@/utils/open-session"
@@ -11,7 +8,6 @@ export function useSessionOpener() {
   const navigate = useNavigate()
   const layout = useLayout()
   const server = useServer()
-  const language = useLanguage()
   return createSessionOpener({
     current: () => server.projects.last(),
     openProject: (directory) => layout.projects.open(directory),
@@ -28,13 +24,5 @@ export function useSessionOpener() {
       layout.lastSessionPerTab.setNewConversation("cowork", false)
     },
     navigate,
-    // 目标项目没记录过产品/版本时左侧项目卡片是空的:提示补一下,不阻断跳转
-    onSwitched: (directory) => {
-      if (server.projects.lastSelection()) return
-      showToast({
-        title: language.t("project.switch.missingSelection.title", { project: getFilename(directory) }),
-        description: language.t("project.switch.missingSelection.description"),
-      })
-    },
   })
 }

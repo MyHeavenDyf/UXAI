@@ -1135,8 +1135,7 @@ export const dict = {
   "memory.dialog.search.placeholder": "Search memories",
   "memory.dialog.card.title": "Add memories from other sources",
   "memory.dialog.card.description":
-    "Allow Octo Agent to save details about sensitive topics such as health or religious beliefs in memory.",
-  "memory.dialog.card.learnMore": "Learn more",
+    "Add key information from project documents and research materials to memory, so Octo Agent can use it as needed in subsequent tasks.",
   "memory.dialog.action.create": "New memory",
   "memory.dialog.action.batchUpload": "Batch upload",
   "memory.dialog.column.name": "Name",
@@ -1194,10 +1193,6 @@ export const dict = {
   "memory.dialog.jumpConfirm.description":
     "This memory comes from the conversation “{{session}}” in project “{{project}}”. Continuing switches your current project, and the project and conversation list on the left switch to it.",
   "memory.dialog.jumpConfirm.confirm": "Switch and open",
-  "project.switch.missingSelection.title": "Switched to {{project}}",
-  "project.switch.missingSelection.description":
-    "This project has no product or version yet. Click the project card at the top left to set them.",
-  "project.selection.unset": "Product / version not set",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-end
