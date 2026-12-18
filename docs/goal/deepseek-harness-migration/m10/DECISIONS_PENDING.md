@@ -67,7 +67,7 @@
 | D-I5-2 | `dialog-memory.tsx` 是否移植 | ① 核对 API 语义后移植；② 不移植 | **① 的前置是语义核对** | Memory 弹窗 | 同上 |
 | D-20 / D-21 / D-22 / D-23 | 动作函数返回契约 `{ok, plan, reason?}`（已改）/ `plans` 1000 上界（已加）/ `ok:false` 只提示不 replay（已采用）/ 事件流提示落点 toast（已采用） | 已实现，待确认 | — | 需确认无外部消费方 | `m10/M10-D-3_D-5_D-7.md`、`M10-D-9.md` |
 
-## D. 最小答复集（**第三十九批更新**；若只想回几条）
+## D. 最小答复集（**第四十一批更新**，共 11 条；若只想回几条）
 
 **A 组｜阻塞后续阶段（必答）**
 
@@ -88,11 +88,12 @@
    （证据已补齐：渲染进程认证链路完整，见 `m10/M10-SEC-2_auth-paths.md`）。
 8. **D-SEC-3**（R-158）——mock API 开关读错来源 → 正式包可能返回假数据。建议 **① + ②**
    （同类排查：20 个注入键中仅此一处不一致）。
+9. **D-SEC-4**（R-159）——原型预览 iframe 沙箱同时开 `allow-same-origin` + `allow-scripts` → 预览内容可取本地服务凭据 → shell。建议 **①（长期）+ ②（过渡）**，且 **D-SEC-2 先落地**。
 
 **D 组｜产品口径**
 
-9. **D6 偏离**——会话搜索「明确不做」vs 任务书建议「优先」。
-10. **D12**（终端面板）——技术半已澄清（**不依赖 G3**），但**安全前置未满足**（R-157 + D-SEC-1 未决）。
+10. **D6 偏离**——会话搜索「明确不做」vs 任务书建议「优先」。
+11. **D12**（终端面板）——技术半已澄清（**不依赖 G3**），但**安全前置未满足**（R-157 + D-SEC-1 未决）。
 
 **答复格式建议**：直接回「编号=选项」即可，例如
 
@@ -115,4 +116,5 @@ D-12=①；R-153=接受；D17=…；D-CORS-1=…；D-AT08-1=①；D-SEC-1=①+�
 | **D-SEC-1** | 桌面主窗口安全（R-155 会话级 `ACAO: *` + **R-156 `webSecurity: false` / `webviewTag: true`**）：`windows.ts:235-243` 的 `onHeadersReceived` **无 URL 过滤**，对所有响应回 `Access-Control-Allow-Origin: *`；`onBeforeSendHeaders` 对匹配 URL 的 xhr/other/webSocket 注入 `uiplustoken` + `Cookie`；`local:` 协议响应也带 `ACAO: *`。窗口内任何内容因此可读任意跨域响应、已认证响应与本地文件 | **① 恢复 `webSecurity: true`（R-156，根因）+ 把 `onHeadersReceived` 收紧为在 `webRequestAuthUrlPatterns` 范围内回显必要 origin、`local:` 响应改白名单**；② 保留 `webSecurity: false` 但把 token 注入限定为 `main_frame`/同源，并把 `webviewTag` 关掉（止血）；③ 维持现状，书面确认「该窗口不渲染不可信内容」并把 R-155/R-156 记为已知风险 | **①**（根因）+ ②（过渡止血）——但**需产品确认窗口内容模型与跨域取数清单**，且需 GUI 环境回归 | 桌面端跨域取数（insight 等）可能受影响；未裁决前 R-155 保持开放 | `m10/M10-CORS.md` 补做三；`RISK_REGISTER` R-155 |
 | **D-SEC-2** | 桌面端 per-launch 随机密码未接到鉴权（R-157）：`sidecar.ts:116-122` 只设 `OCTO_SERVER_PASSWORD`（无消费方）、`Server.listen` 的 `ListenOptions` 无 `password`、`AuthMiddleware` 只读 `OPENCODE_SERVER_PASSWORD` → 桌面端本地服务实际不鉴权 | ① 本轮补上 env 映射（`prepareSidecarEnv` 同时设 `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD`）并在**有 GUI 的环境**回归；② 先补渲染进程全路径带 Basic 的证据（SSE `/event`、SDK、insight、任务中心）再改；③ 维持现状并登记为已知风险 | **①**（最小改动、收益最大）——但**必须先有 GUI 回归环境**，否则可能把应用取数全部打成 401 | 桌面端所有本地服务调用（含 PTY ticket → shell）；未裁决前 R-157 保持开放、终端面板（D12）不应开放 | `m10/M10-D-8_spike.md` §6；`RISK_REGISTER` R-157；**第三十七批补充证据 `m10/M10-SEC-2_auth-paths.md`**：渲染进程认证链路**已完整**（`renderer/index.tsx:317-330` 连接带 password → `utils/server.ts:27-32,46-51` SDK 自动加 Basic → `agent-task-client.ts:30-34` 同；主进程健康检查与 FastuiExport/SkillRefresh 已带凭据；app 内未见绕过 SDK 的裸 fetch）→ 选项①可行性显著提高，**仍需 GUI 全路径冒烟**（SSE 是否用 client headers、主进程其它 HTTP 调用等 5 项未验证） |
 | **D-SEC-3** | 桌面端 mock API 开关读错来源（R-158）：构建期注入 `import.meta.env.MOCK_API`、代码却读运行时 `process.env.MOCK_API`；`.env.beta` 的 `MOCK_API=false` 失效 → 打包后 `/pipeline/rest.root/workflow/*` 返回 mock 假数据 | ① 改读 `import.meta.env.MOCK_API`（与注释/构建配置一致，使 `.env.beta` 生效）；② 再把默认值改为「仅显式 `true` 才开」（prod 无 `.env.prod` → 未设置时仍会开启）；③ 维持现状并登记为已知问题 | **① + ②**（② 需确认没有内部用户依赖默认开启）——均需 GUI 回归 | 正式包域/产品/版本列表可能展示假数据；未裁决前 R-158 保持开放 | `m10/M10-SEC-3_mock-gate.md`；`RISK_REGISTER` R-158 |
+| **D-SEC-4** | 原型预览 iframe 沙箱同时开 `allow-same-origin` + `allow-scripts`（R-159）：预览内容与渲染进程同源且可执行脚本，可读 `parent.api.awaitInitialization()` 的 `{url, username, password}` → 本地服务（R-157 不鉴权）→ PTY ticket → shell | ① 预览 iframe 一律 `allow-scripts`（去掉 `allow-same-origin`），跨文档通信改 `postMessage`；② 按来源分级（自家 AI 未分享保留宽松；分享/导入/外链用严格沙箱）；③ 维持现状并书面确认内容可信 | **①（长期）+ ②（过渡）**；且 **D-SEC-2 应先落地** | 预览功能可能受影响（依赖同源访问的预览需改造）；未裁决前 R-159 保持开放 | `m10/M10-SEC-4_preview-sandbox.md`；`RISK_REGISTER` R-159 |
 
