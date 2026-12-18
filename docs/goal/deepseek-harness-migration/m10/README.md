@@ -465,4 +465,5 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `m10/M10-D-8_spike.md` §6 —— **R-157 / D-SEC-2**：桌面端 per-launch 随机密码未接到鉴权（五步证据链；最小修复方向与回归前提）。
 - `m10/M10-SEC-2_auth-paths.md` —— D-SEC-2 前置证据：渲染进程取数路径**已具备**带 Basic 的能力（7 条实读证据 + 5 项待 GUI 确认）。
 - `m10/M10-SEC-3_mock-gate.md` —— **R-158 / D-SEC-3**：桌面端 mock API 开关读错来源（构建期注入 vs 运行时读取），正式包可能返回假数据（8 条证据链）。
+- `m10/M10-SEC-5_ipc-process-calls.md` —— **R-160 / R-161 / D-SEC-5**：`wslPath` shell 插值、`open-link` 无协议校验、`open-path` 的 `app` 可执行任意程序（含 4 项已复核安全/未深挖调用点）。
 - `m10/M10-SEC-4_preview-sandbox.md` —— **R-159 / D-SEC-4**：原型预览 iframe 沙箱同时开 `allow-same-origin` + `allow-scripts`（攻击链到本机 shell；含 3 项已复核安全项）。
