@@ -3120,6 +3120,19 @@ export default function StudioBoard(props: {
       simulate(card.id, snapshot)
       return
     }
+    tracker.interaction({
+      module: "studio",
+      name: "send-message",
+      extend: JSON.stringify({
+        mode: "canvas",
+        capability: snapshot.operation?.capability ?? (card.kind === "image" ? "image.generate" : "video.generate"),
+        aspectRatio: snapshot.settings.aspectRatio,
+        count: snapshot.settings.count,
+        styleModel: snapshot.settings.styleModel,
+        hasReferenceImage: snapshot.references.length > 0,
+        ...(card.kind === "video" ? { generateAudio: snapshot.settings.generateAudio ?? false } : {}),
+      }),
+    })
     setState("submissionErrors", card.id, "")
     operations.start(card.id, "creating")
     const replacedGenerationID = boardFailed(current(card)) ? card.currentGenerationID : undefined
