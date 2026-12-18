@@ -8,7 +8,7 @@
 
 | 编号 | 决策 | 选项 | 建议 | 阻塞 | 证据 |
 | --- | --- | --- | --- | --- | --- |
-| **D-12** | DSH 0.3 在**每个会话创建/恢复时挂载 agent preset**，OctoAgent 主会话会被 `octo-agent-persona`（`complete:true`，整段替换 system prompt）与 `octo-agent-tools`（工具掩码）改写；且 preset 异步注册 → **首条 prompt 可能 `agent-preset/not-found`** | ① 主会话直通 preset（无 persona/无 tools）+ 注册完成前不放行首条 prompt；② 不挂 registry（放弃 `agent_preset` 委派，与 D2 冲突）；③ 接受默认 preset 作用于主会话 | **①** | **M10-B-2…B-6（升级）、G3、M10-C-1、M10-C-4、M10-E…H** | `m10/M10-B-1.md` §4 N1；`m10/M10-B_decisions.md` |
+| **D-12** | DSH 0.3 在**每个会话创建/恢复时挂载 agent preset**，OctoAgent 主会话会被 `octo-agent-persona`（`complete:true`，整段替换 system prompt）与 `octo-agent-tools`（工具掩码）改写；且 preset 异步注册 → **首条 prompt 可能 `agent-preset/not-found`** | ① 主会话直通 preset（无 persona/无 tools）+ 注册完成前不放行首条 prompt；② 不挂 registry（放弃 `agent_preset` 委派，与 D2 冲突）；③ 接受默认 preset 作用于主会话 | **①** | **M10-B-2…B-6（升级）、G3、M10-C-1、M10-C-4、M10-E…H** | `m10/M10-B-1.md` §4 N1；`m10/M10-B_decisions.md`；**实施计划草案 `m10/M10-B-2_plan.md`（14 个调用点已盘到 file:line）** |
 
 ## B. 影响 G1（底座合入评估）
 
