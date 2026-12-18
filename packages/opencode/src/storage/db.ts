@@ -108,10 +108,12 @@ export const Client = lazy(() => {
   db.run("PRAGMA cache_size = -64000")
   db.run("PRAGMA foreign_keys = ON")
   db.run("PRAGMA wal_checkpoint(PASSIVE)")
-  // 自动 checkpoint 在提交语句内做 fsync + WAL→主库搬运:慢盘/杀毒机器实测单语句
-  // 1013ms、事件循环 2.3s 零 CPU 停顿(2026-12-18 用户日志),正是「建第 N 个会话
-  // 卡一下」的元凶。关掉,改空闲时机主动 TRUNCATE(见 maybeCheckpoint 及其
-  // 兜底对策说明);OPENCODE_DB_IDLE_CHECKPOINT=0 可一键回退默认行为。
+  // 空闲 checkpoint(把 fsync 搬出用户操作路径)——默认关闭,显式 opt-in:
+  // OPENCODE_DB_IDLE_CHECKPOINT=1。2026-12-18 用户机器(极慢磁盘/疑似杀毒
+  // 实时扫描)实测净负收益:WAL 涨到 16MB 才收导致读放大(全天变慢),写
+  // 持续时空闲不成立、硬上限强收造成 27.5s 级零 CPU 大停顿。默认恢复 SQLite
+  // 原生 autocheckpoint(每 ~1000 页小收,WAL 常态保持小);机制保留供
+  // 确认有收益的机器显式开启(见 maybeCheckpoint)。
   if (IDLE_CHECKPOINT_ENABLED) db.run("PRAGMA wal_autocheckpoint = 0")
   if (!checkpointTimer) {
     checkpointTimer = setInterval(maybeCheckpoint, IDLE_CHECKPOINT_MS)
@@ -139,30 +141,19 @@ export const Client = lazy(() => {
   return db
 })
 
-// ── 空闲 checkpoint 调度 ──────────────────────────────────────
-// WAL 超过软阈值且 DB 空闲 ≥10s → TRUNCATE checkpoint(搬运+fsync 全部发生在
-// 用户无操作的窗口);持续活跃导致一直没机会跑时,硬上限强制收一次兜底。
-// 调度与所有 bun:sqlite 操作同在事件循环上,检查→执行是同步块,不会与
-// 事务交错。
-//
-// 兜底对策(每项风险都有出口):
-// - 逃生开关:OPENCODE_DB_IDLE_CHECKPOINT=0 关闭本机制,恢复 SQLite 默认
-//   autocheckpoint(1000 页)——用户机器上若出现新问题可一键回退;
-// - TRUNCATE 被并发读阻塞时返回 busy=1 → 跳过本轮下个 tick 重试,不重试轰炸;
-// - checkpoint.slow 慢日志:兜底强收若在慢盘上停顿超阈值,日志直接可见可调参;
-// - 硬上限 16MB:极端持续写入下单次强收 ~0.3-0.5s,仍优于默认「每 4MB 在
-//   用户操作路径上停顿一次」的累计代价。
+// ── 空闲 checkpoint 调度(默认关闭,OPENCODE_DB_IDLE_CHECKPOINT=1 开启)──
+// WAL 超过软阈值且「写空闲」≥10s(用 WAL 文件 mtime 判定,读不触碰 -wal)
+// → TRUNCATE checkpoint;持续活跃时硬上限强制收一次防无限增长。调度与所有
+// bun:sqlite 操作同在事件循环上,检查→执行是同步块,不会与事务交错。
+// TRUNCATE busy=1 时跳过本轮重试;慢于阈值打 checkpoint.slow。
 const IDLE_CHECKPOINT_MS = 30_000
 const IDLE_REQUIRED_MS = 10_000
 const WAL_SOFT_BYTES = 1024 * 1024
 const WAL_HARD_BYTES = 16 * 1024 * 1024
-const IDLE_CHECKPOINT_ENABLED = truthyEnv("OPENCODE_DB_IDLE_CHECKPOINT")
+const IDLE_CHECKPOINT_ENABLED = ["1", "true", "on"].includes(
+  (process.env.OPENCODE_DB_IDLE_CHECKPOINT ?? "").toLowerCase(),
+)
 let checkpointTimer: ReturnType<typeof setInterval> | undefined
-
-function truthyEnv(name: string) {
-  const value = process.env[name]
-  return !(value === "0" || value === "false" || value === "off")
-}
 
 function maybeCheckpoint() {
   if (!IDLE_CHECKPOINT_ENABLED) return
