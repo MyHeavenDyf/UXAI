@@ -65,8 +65,40 @@ describe("ModelStatus manager", () => {
       ModelStatus.track.firstToken("incomparable", 100)
       ModelStatus.track.end("incomparable", "success", undefined,
         { durationMs: 1100, outputTokens: 100, routingComparable: false })
-      expect(ModelStatus.routingSnapshot(KEY).performanceFresh).toBe(false)
+      expect(ModelStatus.routingSnapshot(KEY).performanceFresh).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY).sampleCount).toBe(5)
       expect(ModelStatus.routingSnapshot(KEY).availability).toBe("available")
+    })
+  })
+  test("routing speed windows isolate text and vision comparable samples", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.checkRoutingScope("multimodal-window")
+      const seed = (id: string, kind: "text" | "vision", ttft: number) => {
+        begin(id)
+        ModelStatus.track.firstToken(id, ttft)
+        ModelStatus.track.end(id, "success", undefined, {
+          durationMs: ttft + 1000,
+          outputTokens: 100,
+          routingComparable: true,
+          kind,
+        })
+      }
+      for (let index = 0; index < 5; index++) seed(`text-${index}`, "text", 100)
+      for (let index = 0; index < 5; index++) seed(`vision-${index}`, "vision", 500)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").performanceFresh).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").ttftMs).toBe(100)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceFresh).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").ttftMs).toBe(500)
+      begin("tool-text")
+      ModelStatus.track.firstToken("tool-text", 9_000)
+      ModelStatus.track.end("tool-text", "success", undefined, {
+        durationMs: 10_000,
+        outputTokens: 100,
+        routingComparable: false,
+      })
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").sampleCount).toBe(5)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").ttftMs).toBe(100)
     })
   })
   test("routing scope invalidation clears performance and fences old probe results", async () => {

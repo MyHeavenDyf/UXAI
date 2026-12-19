@@ -21,6 +21,7 @@ export type Requirements = {
   outputTokens: number
   npm?: string
   candidates?: readonly string[]
+  seed?: string
 }
 
 /** Includes nested tool results (screenshots), without dropping or rewriting payloads. */
@@ -60,10 +61,111 @@ export function requirements(input: LLM.StreamInput): Requirements {
     outputTokens: Math.min(ProviderTransform.maxOutputTokens(input.model), 1024),
     npm: input.model.api.npm,
     candidates: input.user.model.candidates,
+    seed: input.user.id,
   }
 }
 
+export type SpeedKind = "text" | "vision"
+
+export function speedKind(modalities: Requirements["modalities"]): SpeedKind | undefined {
+  if (modalities.has("unsupported") || modalities.has("audio") || modalities.has("video") || modalities.has("pdf"))
+    return undefined
+  if (modalities.has("image")) return "vision"
+  if (modalities.has("text") && modalities.size === 1) return "text"
+  return undefined
+}
+
 export type Health = ReturnType<typeof ModelStatus.routingSnapshot>
+
+type Candidate = {
+  model: Provider.Model
+  key: string
+  tier: number
+  ect: number | null
+}
+
+function evaluate(
+  model: Provider.Model,
+  visible: ReadonlySet<string>,
+  req: Requirements,
+  kind: SpeedKind | undefined,
+  health: (key: string) => Health,
+  eligible?: (key: string) => boolean,
+): Candidate | undefined {
+  if (!visible.has(`${model.providerID}/${model.id}`)) return
+  const key = ModelKey.make(model.providerID, model.id)
+  if (eligible && !eligible(key)) return
+  if (model.isExternal) return
+  if (!model.capabilities.output.text || (req.tools && !model.capabilities.toolcall)) return
+  if ([...req.modalities].some((type) => type === "unsupported" || !model.capabilities.input[type])) return
+  if (req.npm && req.npm !== model.api.npm) return
+  // Only adapters with a controllable SDK retry budget and local tool execution participate.
+  if (!["@ai-sdk/openai-compatible", "@ai-sdk/openai", "@ai-sdk/anthropic", "@ai-sdk/google"].includes(model.api.npm))
+    return
+  // Catalog zero means unknown; keep the same output fallback and known limits as manual calls.
+  if (
+    (model.limit.output > 0 && model.limit.output < req.outputTokens) ||
+    (model.limit.context > 0 && model.limit.context < req.inputTokens + req.outputTokens) ||
+    ((model.limit.input ?? model.limit.context) > 0 && (model.limit.input ?? model.limit.context) < req.inputTokens)
+  )
+    return
+  const h = health(key)
+  if (
+    !["available", "busy"].includes(h.availability) ||
+    h.retryAfterMs > 0 ||
+    [
+      "PROVIDER_RATE_LIMITED",
+      "AUTH_FAILED",
+      "QUOTA_EXHAUSTED",
+      "MODEL_ACCESS_DENIED",
+      "MODEL_NOT_FOUND",
+      "NETWORK_ERROR",
+    ].includes(h.reasonCode ?? "")
+  )
+    return
+  const fresh = h.performanceFresh && kind !== undefined && req.inputTokens <= 16_000 && !model.capabilities.reasoning
+  const tier =
+    h.availability === "available"
+      ? h.healthConfidence === "high" && fresh
+        ? 0
+        : 1
+      : 2
+  const ect =
+    fresh && h.ttftMs !== null && h.tokensPerSecond !== null && h.tokensPerSecond > 0
+      ? h.ttftMs + (Math.min(req.outputTokens, req.tools ? 1024 : 512) / h.tokensPerSecond) * 1000
+      : null
+  return { model, key, tier, ect }
+}
+
+function hash(value: string) {
+  let result = 2166136261
+  for (let index = 0; index < value.length; index++) {
+    result ^= value.charCodeAt(index)
+    result = Math.imul(result, 16777619)
+  }
+  return result >>> 0
+}
+
+function pick(pool: Candidate[], seed: string, chosen: Candidate) {
+  const ordered = [...pool].sort((a, b) => a.key.localeCompare(b.key))
+  return ordered[hash(seed) % ordered.length] ?? chosen
+}
+
+function explore(sorted: Candidate[], seed: string | undefined, first: boolean) {
+  if (!seed || !first || !sorted.length) return sorted
+  const green = sorted.filter((item) => item.tier < 2)
+  if (!green.length) return sorted
+  const missing = green.filter((item) => item.ect === null)
+  if (!missing.length) return sorted
+  const chosen =
+    missing.length === green.length
+      ? pick(green, seed, sorted[0])
+      : hash(`${seed}:explore`) % 100 < 5
+        ? pick(missing, `${seed}:pick`, sorted[0])
+        : undefined
+  if (!chosen) return sorted
+  return [chosen, ...sorted.filter((item) => item.key !== chosen.key)]
+}
 
 export function rank(
   models: Provider.Model[],
@@ -75,51 +177,11 @@ export function rank(
 ) {
   if (req.candidates === undefined) return []
   const visible = new Set(req.candidates)
+  const kind = speedKind(req.modalities)
   const candidates = models.flatMap((model) => {
-    if (!visible.has(`${model.providerID}/${model.id}`)) return []
-    const key = ModelKey.make(model.providerID, model.id)
-    if (eligible && !eligible(key)) return []
-    if (model.isExternal) return []
-    if (attempted.has(key) || !model.capabilities.output.text || (req.tools && !model.capabilities.toolcall)) return []
-    if ([...req.modalities].some((type) => type === "unsupported" || !model.capabilities.input[type])) return []
-    if (req.npm && req.npm !== model.api.npm) return []
-    // Only adapters with a controllable SDK retry budget and local tool execution participate.
-    if (!["@ai-sdk/openai-compatible", "@ai-sdk/openai", "@ai-sdk/anthropic", "@ai-sdk/google"].includes(model.api.npm))
-      return []
-    // Catalog zero means unknown; keep the same output fallback and known limits as manual calls.
-    if (
-      (model.limit.output > 0 && model.limit.output < req.outputTokens) ||
-      (model.limit.context > 0 && model.limit.context < req.inputTokens + req.outputTokens) ||
-      ((model.limit.input ?? model.limit.context) > 0 && (model.limit.input ?? model.limit.context) < req.inputTokens)
-    )
-      return []
-    const h = health(key)
-    if (
-      !["available", "busy"].includes(h.availability) ||
-      h.retryAfterMs > 0 ||
-      [
-        "PROVIDER_RATE_LIMITED",
-        "AUTH_FAILED",
-        "QUOTA_EXHAUSTED",
-        "MODEL_ACCESS_DENIED",
-        "MODEL_NOT_FOUND",
-        "NETWORK_ERROR",
-      ].includes(h.reasonCode ?? "")
-    )
-      return []
-    const fresh =
-      h.performanceFresh && req.modalities.size === 1 && req.inputTokens <= 16_000 && !model.capabilities.reasoning
-    const tier =
-      h.availability === "available"
-        ? h.healthConfidence === "high" && fresh
-          ? 0
-          : 1
-        : 2
-    const ect =
-      fresh && h.ttftMs !== null && h.tokensPerSecond !== null && h.tokensPerSecond > 0
-        ? h.ttftMs + (Math.min(req.outputTokens, req.tools ? 1024 : 512) / h.tokensPerSecond) * 1000
-        : null
-    return [{ model, key, tier, ect }]
+    const item = evaluate(model, visible, req, kind, health, eligible)
+    if (!item || attempted.has(item.key)) return []
+    return [item]
   })
   const topTier = Math.min(...candidates.map((item) => item.tier))
   const top = candidates.filter((item) => item.tier === topTier)
@@ -132,7 +194,7 @@ export function rank(
       (currentItem.ect !== null && currentItem.ect <= fastest * AFFINITY_SPEED_TOLERANCE))
       ? current
       : undefined
-  return candidates.sort(
+  const sorted = candidates.sort(
     (a, b) =>
       a.tier - b.tier ||
       Number(b.key === affinity) - Number(a.key === affinity) ||
@@ -140,6 +202,7 @@ export function rank(
       (a.ect ?? 0) - (b.ect ?? 0) ||
       a.key.localeCompare(b.key),
   )
+  return explore(sorted, req.seed, attempted.size === 0)
 }
 
 export const select = (
@@ -157,10 +220,11 @@ export const select = (
     const snapshot = yield* provider.routingModels()
     const ctx = yield* InstanceState.context
     ModelStatus.checkRoutingScope(snapshot.scope, ctx)
+    const kind = speedKind(req.modalities)
     const candidates = rank(
       snapshot.models,
       req,
-      (key) => ModelStatus.routingSnapshot(key, ctx),
+      (key) => ModelStatus.routingSnapshot(key, ctx, kind),
       attempted,
       current,
       (key) => ModelStatus.routingEligible(key, ctx),
@@ -168,6 +232,38 @@ export const select = (
     if (!candidates.length)
       return yield* Effect.fail(new Error("Auto 无符合权限、可见性、能力或健康要求的模型，请手动选择模型"))
     return { ...candidates[0], scope: snapshot.scope }
+  })
+
+export const validate = (
+  provider: Provider.Interface,
+  cfg: Config.Info,
+  req: Requirements,
+  key: string,
+  scope?: string,
+) =>
+  Effect.gen(function* () {
+    if (cfg.modelRouting?.enabled === false || !provider.routingModels)
+      return yield* Effect.fail(new Error("Auto 选模未启用，请手动选择模型"))
+    if (req.candidates === undefined)
+      return yield* Effect.fail(new Error("Auto 缺少候选范围，请重新选择模型"))
+    const snapshot = yield* provider.routingModels()
+    const ctx = yield* InstanceState.context
+    ModelStatus.checkRoutingScope(snapshot.scope, ctx)
+    const model = snapshot.models.find((item) => ModelKey.make(item.providerID, item.id) === key)
+    const kind = speedKind(req.modalities)
+    const candidate = model
+      ? evaluate(
+          model,
+          new Set(req.candidates),
+          req,
+          kind,
+          (itemKey) => ModelStatus.routingSnapshot(itemKey, ctx, kind),
+          (itemKey) => ModelStatus.routingEligible(itemKey, ctx),
+        )
+      : undefined
+    if (!candidate || (scope !== undefined && snapshot.scope !== scope))
+      return yield* Effect.fail(new Error("Auto 模型授权或能力已变更，请重试"))
+    return { ...candidate, scope: snapshot.scope }
   })
 
 export class IdleTimeout extends Error {

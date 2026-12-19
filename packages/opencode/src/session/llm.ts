@@ -45,6 +45,8 @@ export type StreamInput = {
   routingAttempt?: ModelRouting.Watchdog
   /** Internal calls that already resolved a concrete model bypass Auto selection. */
   routingDisabled?: boolean
+  /** Concrete model already chosen by the prompt preselect for this new task. */
+  routingPinned?: string
   onModelSelected?: (model: Provider.Model) => void
   onRoutingStatus?: (attempt?: number) => Effect.Effect<void>
   trackingMessageID?: string
@@ -397,23 +399,16 @@ const live: Layer.Layer<
         : undefined
       if (input.routingAttempt) {
         const latest = yield* config.get()
-        const final = yield* ModelRouting.select(
+        yield* ModelRouting.validate(
           provider,
           latest,
           {
             ...ModelRouting.requirements({ ...input, messages, tools, system: isOpenaiOauth ? system : [] }),
             outputTokens: params.maxOutputTokens ?? OUTPUT_TOKEN_MAX,
           },
-          new Set(),
           `${input.model.providerID}::${encodeURIComponent(input.model.id)}`,
+          input.routingAttempt.scope,
         )
-        if (
-          final.model.id !== input.model.id ||
-          final.model.providerID !== input.model.providerID ||
-          final.scope !== input.routingAttempt.scope
-        ) {
-          return yield* Effect.fail(new Error("Auto 模型授权或能力已变更，请重试"))
-        }
         input.routingAttempt.assert()
         input.routingAttempt.start()
       }
@@ -541,11 +536,18 @@ const live: Layer.Layer<
             const close = (outcome: "success" | "failed" | "cancelled") => {
               if (!open) return
               open = false
+              const kind = ModelRouting.speedKind(ModelRouting.modalities(input.messages))
               ModelStatus.track.end(requestID, outcome, instanceCtx, {
                 durationMs: Date.now() - startedAt,
                 outputTokens,
-                routingComparable: outcome === "success" && !usedTools && inputTokens !== undefined && inputTokens <= 16_000 &&
-                  !input.model.capabilities.reasoning && ModelRouting.modalities(input.messages).size === 1,
+                kind,
+                routingComparable:
+                  outcome === "success" &&
+                  !usedTools &&
+                  inputTokens !== undefined &&
+                  inputTokens <= 16_000 &&
+                  !input.model.capabilities.reasoning &&
+                  kind !== undefined,
               })
             }
             const fail = (error: unknown) => {
@@ -644,15 +646,10 @@ const live: Layer.Layer<
                   const budget = Math.min(3 * timeout, 600_000)
                   if (attempted.size >= 3 || spent >= budget)
                     return Stream.fail(new Error("Auto 恢复预算已耗尽，请重试或手动选择模型"))
-                  const selected = yield* ModelRouting.select(
-                    provider,
-                    cfg,
-                    req,
-                    attempted,
-                    attempted.size === 0
-                      ? `${input.model.providerID}::${encodeURIComponent(input.model.id)}`
-                      : undefined,
-                  )
+                  const selected =
+                    attempted.size === 0 && input.routingPinned
+                      ? yield* ModelRouting.validate(provider, cfg, req, input.routingPinned)
+                      : yield* ModelRouting.select(provider, cfg, req, attempted)
                   const ctx = yield* InstanceState.context
                   const release = ModelStatus.acquireRouting(selected.key, ctx)
                   if (!release) return Stream.fail(new Error("Auto 候选模型暂不可用，请重试或手动选择模型"))

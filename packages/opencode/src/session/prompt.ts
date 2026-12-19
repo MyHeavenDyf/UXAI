@@ -1328,6 +1328,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   tools: true,
                   inputTokens: Token.estimateValue(msgs),
                   outputTokens: 1024,
+                  seed: lastUser.id,
                 }
               : undefined,
           )
@@ -2349,6 +2350,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     tools: true,
                     inputTokens: Token.estimateValue(msgs),
                     outputTokens: 1024,
+                    seed: lastAssistant?.parentID === lastUser.id ? undefined : lastUser.id,
                   }
                 : undefined,
               lastAssistant?.parentID === lastUser.id
@@ -2609,6 +2611,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 tools: request.activeTools,
                 deferredTools: request.deferredTools,
                 model,
+                routingPinned: ModelRouting.isAuto(lastUser.model)
+                  ? `${model.providerID}::${encodeURIComponent(model.id)}`
+                  : undefined,
                 toolChoice:
                   request.format.type === "json_schema" || request.studioImageGeneration ? "required" : undefined,
                 compactionAttempted: compactionAttempts,

@@ -33,6 +33,8 @@ export interface State {
   checking: Set<string>
   /** Runtime latency samples per model (real calls). */
   speed: Map<string, SpeedTracker>
+  /** Comparable text/vision routing samples per model, isolated by kind. */
+  routingSpeed: Map<string, SpeedTracker>
   /** Probe latency samples per model; only consulted when probeFallback is on. */
   probeSpeed: Map<string, SpeedTracker>
   routingScope?: string
@@ -184,6 +186,7 @@ function create(ctx: InstanceContext): State {
     config: ModelStatusConfig.resolve(overridesFor(ctx.directory)),
     checking: new Set(),
     speed: new Map(),
+    routingSpeed: new Map(),
     probeSpeed: new Map(),
   }
 }
@@ -197,6 +200,7 @@ function dispose(directory: string): void {
     state.statuses.clear()
     state.checking.clear()
     state.speed.clear()
+    state.routingSpeed.clear()
     state.probeSpeed.clear()
     states.delete(directory)
     if (states.size === 0 && sweepTimer) {
@@ -368,10 +372,14 @@ function speedInput(state: State, modelKey: string, nowMono: number): { state: S
   return chosen ? { state: chosen.state, detail: speedDetail(chosen) } : undefined
 }
 
+function routingSpeedKey(modelKey: string, kind: "text" | "vision") {
+  return `${modelKey}\u0000${kind}`
+}
+
 function recordSpeedSample(
   state: State,
   entry: TrackedRequest,
-  metrics?: { durationMs?: number; outputTokens?: number; routingComparable?: boolean },
+  metrics?: { durationMs?: number; outputTokens?: number; routingComparable?: boolean; kind?: "text" | "vision" },
 ): void {
   // 只统计用户可感知的请求；失败 / 取消 / 无首 token 的请求不产生样本。
   if (!state.config.speed.enabled || !entry.counted || entry.firstTokenMs === undefined) return
@@ -396,6 +404,16 @@ function recordSpeedSample(
   }
   const before = tracker.evaluate(state.config.speed, now).state
   tracker.add({ ttftMs: entry.firstTokenMs, tokensPerSec, at: now, routingComparable: metrics?.routingComparable }, state.config.speed)
+  if (metrics?.routingComparable === true) {
+    const kind = metrics.kind ?? "text"
+    const routingKey = routingSpeedKey(entry.modelKey, kind)
+    let routing = state.routingSpeed.get(routingKey)
+    if (!routing) {
+      routing = new SpeedTracker("runtime")
+      state.routingSpeed.set(routingKey, routing)
+    }
+    routing.add({ ttftMs: entry.firstTokenMs, tokensPerSec, at: now, routingComparable: true }, state.config.speed)
+  }
   const after = tracker.evaluate(state.config.speed, now)
   if (before !== after.state && after.state !== "unknown") {
     log.info(after.state === "slow" ? "model-status-speed:degraded" : "model-status-speed:recovered", {
@@ -609,7 +627,7 @@ export const track = {
     requestID: string,
     outcome?: "success" | "failed" | "cancelled",
     ctx?: InstanceContext,
-    metrics?: { durationMs?: number; outputTokens?: number; routingComparable?: boolean },
+    metrics?: { durationMs?: number; outputTokens?: number; routingComparable?: boolean; kind?: "text" | "vision" },
   ): void {
     const current = state(ctx)
     failedRequests.delete(requestID)
@@ -738,10 +756,12 @@ export function health(modelKey: string, ctx?: InstanceContext): HealthState | u
 }
 
 /** Internal read: same TTL and monotonic cooldown as the existing indicator. No events or I/O. */
-export function routingSnapshot(modelKey: string, ctx?: InstanceContext) {
+export function routingSnapshot(modelKey: string, ctx?: InstanceContext, kind: "text" | "vision" = "text") {
   const current = state(ctx)
   const status = get(modelKey, ctx)
-  const speed = current?.speed.get(modelKey)?.evaluate(current.config.speed, performance.now())
+  const speed = current?.routingSpeed
+    .get(routingSpeedKey(modelKey, kind))
+    ?.evaluate(current.config.speed, performance.now())
   const health = current?.health.get(modelKey)
   return {
     availability: status?.availability ?? "unknown",
@@ -797,6 +817,7 @@ export function invalidateHealth(ctx?: InstanceContext): void {
   current.minimumGeneration = nextGeneration()
   current.health.clear()
   current.speed.clear()
+  current.routingSpeed.clear()
   current.probeSpeed.clear()
   current.definitive.clear()
   current.checking.clear()

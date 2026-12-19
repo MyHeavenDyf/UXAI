@@ -65,6 +65,29 @@ describe("Auto hard filters and deterministic health tiers", () => {
       ranked([healthy, { ...healthy, availability: "busy" }, healthy], req, new Set(), "openai::b")[0].model.id,
     ).toBe(ModelID.make("a"))
   })
+  test("all green models without speed samples use stable user message hashing", () => {
+    const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    const run = (seed: string) =>
+      ModelRouting.rank(models, { ...req, seed }, () => missing, new Set())[0].model.id
+    expect(run("msg-hash-a")).toBe(run("msg-hash-a"))
+    const seen = new Set(Array.from({ length: 32 }, (_, index) => run(`msg-hash-${index}`)))
+    expect(seen.size).toBeGreaterThan(1)
+    expect(seen.has(ModelID.make("a"))).toBe(true)
+  })
+  test("partial speed samples use deterministic 5% exploration without dropping measured priority", () => {
+    const health = (key: string) =>
+      key.endsWith("::c") ? { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 } : healthy
+    const run = (seed: string, attempted = new Set<string>()) =>
+      ModelRouting.rank(models, { ...req, seed }, health, attempted)[0].model.id
+    const explored = run("exp-10")
+    expect(explored).toBe(ModelID.make("c"))
+    expect(run("exp-0")).toBe(ModelID.make("a"))
+    expect(run("exp-10", new Set(["openai::a"]))).not.toBe(ModelID.make("c"))
+    const winners = Array.from({ length: 200 }, (_, index) => run(`exp-${index}`))
+    const exploreCount = winners.filter((id) => id === ModelID.make("c")).length
+    expect(exploreCount).toBeGreaterThan(0)
+    expect(exploreCount).toBeLessThan(40)
+  })
   test("cooldown filtering happens before speed and affinity calculation", () => {
     const speeds: Record<string, ModelRouting.Health> = {
       a: { ...healthy, ttftMs: 130 },

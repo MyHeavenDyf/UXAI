@@ -135,7 +135,7 @@ async function project(
         tools: {},
         agent: { name: "test", mode: "primary", permission: [], options: {} },
         user: {
-          id: MessageID.make("msg_routing"),
+          id: MessageID.make("msg_routing_0"),
           sessionID,
           role: "user",
           time: { created: Date.now() },
@@ -155,6 +155,20 @@ async function project(
 
 const drain = (input: LLM.StreamInput) =>
   runtime.runPromise((svc) => svc.stream(input).pipe(Stream.runCollect, Effect.exit))
+
+function seedSpeed(modelID: string, kind: "text" | "vision", ttftMs: number) {
+  for (let index = 0; index < 5; index++) {
+    const requestID = `seed-speed-${modelID}-${kind}-${index}`
+    ModelStatus.track.begin({ requestID, providerID: "routing", modelID, kind: "primary" })
+    ModelStatus.track.firstToken(requestID, ttftMs)
+    ModelStatus.track.end(requestID, "success", undefined, {
+      durationMs: ttftMs + 1000,
+      outputTokens: 100,
+      routingComparable: true,
+      kind,
+    })
+  }
+}
 
 describe("Auto through the real Provider SDK and LLM stream", () => {
   test("real socket resets respect failover budget, switch setting and committed output", async () => {
@@ -294,7 +308,9 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(Exit.isSuccess(await drain(input))).toBe(true)
       expect((ModelStatus.health("routing::a")?.retryAfterMono ?? 0) - performance.now()).toBeGreaterThan(110000)
       expect(Exit.isSuccess(await drain(input))).toBe(true)
-      expect(state.sends).toEqual(["a", "b", "b"])
+      expect(state.sends).toHaveLength(3)
+      expect(state.sends.slice(0, 2)).toEqual(["a", "b"])
+      expect(state.sends[2]).not.toBe("a")
     })
   })
   test("recovery status appears after two seconds and clears on valid progress", async () => {
@@ -448,6 +464,135 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       undefined,
       { model: (id) => (id === "b" ? { modalities: { input: ["text", "image"], output: ["text"] } } : {}) },
     )
+  })
+  test("text then image then text switches to vision and keeps image context", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        seedSpeed("a", "text", 100)
+        seedSpeed("b", "text", 300)
+        const text = { role: "user" as const, content: "hello" }
+        const image = {
+          role: "user" as const,
+          content: [
+            { type: "text" as const, text: "describe the image" },
+            { type: "file" as const, mediaType: "image/png", data: "data:image/png;base64,AAAA" },
+          ],
+        }
+        expect(Exit.isSuccess(await drain({ ...input, user: { ...input.user, id: MessageID.make("msg_turn_text") }, messages: [text] }))).toBe(true)
+        expect(
+          Exit.isSuccess(
+            await drain({
+              ...input,
+              user: { ...input.user, id: MessageID.make("msg_turn_image") },
+              messages: [text, { role: "assistant", content: "hi" }, image],
+            }),
+          ),
+        ).toBe(true)
+        expect(
+          Exit.isSuccess(
+            await drain({
+              ...input,
+              user: { ...input.user, id: MessageID.make("msg_turn_after") },
+              messages: [
+                text,
+                { role: "assistant", content: "hi" },
+                image,
+                { role: "assistant", content: "a cat" },
+                { role: "user", content: "what color was it?" },
+              ],
+            }),
+          ),
+        ).toBe(true)
+        expect(state.sends).toEqual(["a", "b", "b"])
+      },
+      {},
+      2,
+      false,
+      undefined,
+      { model: (id) => (id === "b" ? { modalities: { input: ["text", "image"], output: ["text"] } } : {}) },
+    )
+  })
+  test("text and vision speed windows choose different faster models", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        seedSpeed("a", "text", 100)
+        seedSpeed("b", "text", 500)
+        seedSpeed("a", "vision", 500)
+        seedSpeed("b", "vision", 100)
+        const text = await drain({
+          ...input,
+          user: { ...input.user, id: MessageID.make("msg_speed_text") },
+          messages: [{ role: "user", content: "hello" }],
+        })
+        const imageMessages = [
+          {
+            role: "user" as const,
+            content: [
+              { type: "text" as const, text: "describe" },
+              { type: "file" as const, mediaType: "image/png", data: "data:image/png;base64,AAAA" },
+            ],
+          },
+        ]
+        const image = await drain({
+          ...input,
+          user: { ...input.user, id: MessageID.make("msg_speed_image") },
+          messages: imageMessages,
+        })
+        expect(Exit.isSuccess(text)).toBe(true)
+        expect(Exit.isSuccess(image)).toBe(true)
+        expect(state.sends).toEqual(["a", "b"])
+      },
+      {},
+      2,
+      false,
+      undefined,
+      { model: () => ({ modalities: { input: ["text", "image"], output: ["text"] } }) },
+    )
+  })
+  test("image calls record vision samples separately from text routing samples", async () => {
+    const usage = `data: ${JSON.stringify({
+      id: "test",
+      object: "chat.completion.chunk",
+      choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 120, completion_tokens: 20, total_tokens: 140 },
+    })}\n\ndata: [DONE]\n\n`
+    state.handler = () => sse(usage)
+    await project(
+      async (input) => {
+        const exit = await drain({
+          ...input,
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "describe" },
+                { type: "file", mediaType: "image/png", data: "data:image/png;base64,AAAA" },
+              ],
+            },
+          ],
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(state.sends).toEqual(["b"])
+        expect(ModelStatus.routingSnapshot("routing::b", undefined, "vision").sampleCount).toBe(1)
+        expect(ModelStatus.routingSnapshot("routing::b", undefined, "text").sampleCount).toBe(0)
+      },
+      {},
+      2,
+      false,
+      undefined,
+      { model: (id) => (id === "b" ? { modalities: { input: ["text", "image"], output: ["text"] } } : {}) },
+    )
+  })
+  test("pinned preselect is reused for formal selection and final validation", async () => {
+    state.handler = () => success()
+    await project(async (input) => {
+      seedSpeed("a", "text", 100)
+      const exit = await drain({ ...input, routingPinned: "routing::b" })
+      expect(Exit.isSuccess(exit)).toBe(true)
+      expect(state.sends).toEqual(["b"])
+    }, {}, 2)
   })
   test("long context skips untrusted speed ordering and still dispatches", async () => {
     state.handler = () => success()
@@ -652,6 +797,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(Exit.isSuccess(exit)).toBe(true)
       expect(executions).toBe(1)
       expect(state.sends).toEqual(["a"])
+      expect(ModelStatus.routingSnapshot("routing::a").sampleCount).toBe(0)
     })
   })
   test.skipIf(process.env.OCTO_ROUTING_BENCH !== "1")(
