@@ -96,3 +96,39 @@ DSH 用 `web_fetch`/`ask_user_question`/`todo_write`/`subagent`），已由 **M1
   本计划**不挂 timeline**；若后续要挂，必须先解决三源冲突。
 - **风险 3**：deliverables **无 DSH 服务**（只有指引包与 Web GUI 卡片）→ 交付物能力属 M10-G，不在本条。
 - **待确认**：`ctx.goals` / `ctx.agentTeams` / `ctx.jobs` 的**具体 API 形状与权限模型**（S1 首步需实读 0.3 源码/目录）。
+
+
+---
+
+## 6. **S1 前置：0.3 原生 API 实读核验**（第一百三十八批）
+
+> 上一版计划把「`ctx.goals` / `ctx.agentTeams` / `ctx.jobs` 的具体 API 形状与权限模型」列为待确认；本批已实读 0.3 源码确认。
+
+| 服务键 | 类（包） | 关键方法 | 约束 |
+| --- | --- | --- | --- |
+| `agents` | `AgentRegistry`（`dsh-agent`） | **`get(id: SessionId): Agent \| undefined`**（`src/index.ts:648`，`this.store.get(id)?.agent`） | **冷会话返回 `undefined`** |
+| `agentTeams` | `TeamService`（`dsh-agent-team`） | `isEnabled(caller)`、`listTasks(caller): TeamTaskView[]`、`getTask(caller, id)`、`createTask(caller, req, signal?)`、`updateTask(caller, req, signal?)`、`setEnabled(agent, enabled)` | **全部 Agent-scoped**（第一个参数是 `Agent`）；`TeamTaskView.revision` **每次变更 +1**（CAS 权威） |
+| `goals` | `GoalService`（`dsh-goal`） | `get(agent)`、`create`/`edit`/`pause`/`resume`/`complete`/`block`/`clear`（均 `(agent, …)`） | Agent-scoped；`GoalView` = `GoalSnapshot` + `roundsStarted`/`createdAt`/`updatedAt`/`activation` |
+| `jobs` | `LocalJobRegistry`（`dsh-jobs-local`） | `list(caller?: SessionId)`、`get`/`read`/`readAt`/`kill`/`wait`/`remove(id, caller?)`、`start(spec)`、`attachController(name)` | **`caller` 可选** ⇒ 可用 sessionId 直接列 |
+| `subagents` | `SubagentRuntime`（`dsh-subagent`） | `rootOf(caller: Agent)`、`capacityOf(caller: Agent)`、`startActivation(spec)`、`resolveMaxDepth` | Agent-scoped |
+
+**注入依赖**（决定这些服务在我们 composition 是否可用）：
+`agentTeams.inject = ['agents','sessions','sessionPersistence','sessionProjections','subagents']`；
+`goals.inject = ['agents','sessionProjections']`；`subagents.inject = ['workingDirectory','sessionProjections']`；
+`agents.inject = ['sessionProjections']`。**均已在 base 挂载**（`dsh-agent` / `dsh-agent-team` / `dsh-goal` / `dsh-subagent` / `dsh-jobs-local` / `dsh-session-projection`）。
+
+### 6.1 对 S1/S2 的直接影响
+
+1. **读取需要 live Agent**：`team-tasks` / `goal` / `subagent-tree` 必须先 `ctx.agents.get(sessionId)`；
+   **冷会话 `undefined` ⇒ 统一回 `live: false`，不得伪造空数组/0**（与 M10-C-1 的 `projection` 口径一致）。
+   `jobs` 例外（`caller` 可选）。
+2. **任务板当前很可能是空的**：我们今天的编排仍走 `octo_plan_*`（自有），DSH 的 `team_task_*` 工具虽在工具面里
+   （实测 52 个工具含 `team_task_create/get/list/update`），但**产品 Agent 并不使用它们**。
+   ⇒ **S1（只读）本身不会带来可见数据**；真正迁移数据的是 **S2（写适配）**。
+3. **S1 严格只读**：不改我们自己的写入路径（`task-plan.ts` / `dispatch.ts` / `task-registry` 的写逻辑不动），
+   **不做 UI**（**G2 闸门：M10-E 完成前不开发 M10-F/G/H 任何视图**），**不改 `capability.ts` 状态**（无产品入口前不得虚报）。
+   迁移期**双写仍存在**，单一事实源声明为 **DSH 侧**，在账本与代码注释里写明。
+4. **S2 的权威是 `revision` CAS**：`updateTask` 必须带 `revision`；我们侧表降级为**只读索引**；
+   需补「**双写检测**」测试（写 `team/task` 后我方 plan 表不得独立变更，反之亦然）。
+5. **D11 的落地**：`goals` 是**每 session 单例**（`get(agent)` 无 id）⇒ 多任务必须由**任务板**承载，
+   并行多目标按 session 拆分——与 D11 裁决一致。

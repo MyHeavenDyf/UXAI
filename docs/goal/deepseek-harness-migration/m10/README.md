@@ -517,6 +517,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 | 批次 | 提交 | 摘要 |
 | --- | --- | --- |
+| 第一百三十八批 | (本提交) | M10-C-4 S1 前置：0.3 原生 API 实读核验（agents.get / agentTeams / goals / jobs / subagents 的方法、Agent-scoped 约束、revision CAS、冷会话 live:false 口径、注入依赖均已在 base）；明确 S1 只读且不做 UI（G2 闸门）、任务板当前很可能为空 |
 | 第一百三十五批 | `17cd69596` | D-SEC-1① / D-SEC-3② / D-SEC-4①+② 落地（desktop 窗口安全 + mock 默认 + 预览沙箱） |
 | 第一百三十六批 | `0a237a3c7` | D-SEC-5① / D-SEC-6-4① 落地（IPC 白名单 + 当前工作区根自动登记） |
 | 第一百三十七批 | `e747a2f3f` | M10-C-1 S1+S2 落地；整合后全量重跑：runtime 双版本 643/9/0、desktop 320/0、app 2054/278/3（fail 一致） |
