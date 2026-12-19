@@ -37,7 +37,7 @@
 | M11-0-13 M10-A-1 / M10-0-5 收尾 | 未执行 | — | |
 | M11-0-14 重跑与重打包 | 未执行 | — | 需在最终 SHA 上做 |
 | M11-0-15 M10-B 遗留 | 未执行 | — | |
-| M11-0-16 账本收口 | WIP | 本文件 | 139 批已补登；M11 台账已建；未跟踪 docs 入库、`.icons-cache.json` 忽略 |
+| M11-0-16 账本收口 | WIP | 本文件 | 139 批已补登；M11 台账/审计脚本已建（exit 0）；未跟踪 docs 入库、`.icons-cache.json` 忽略；DOD 第 8 行修复、#9/#10 口径纠正、R-115/R-153 状态更新；**剩余**：RELEASE_CHECKLIST §14 / FINAL_ACCEPTANCE / AT 主表 / TEST_REPORT 指针重签 |
 
 ## M11-A（dev 集成）
 
