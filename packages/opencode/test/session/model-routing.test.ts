@@ -106,6 +106,20 @@ describe("Auto hard filters and deterministic health tiers", () => {
       ModelRouting.rank([greenUnsafe, yellowUnsafe], reqAll, health2, new Set(), undefined, undefined, cfg)[0].model.id,
     ).toBe(ModelID.make("a"))
   })
+  test("disabled auto-compaction does not prefer unsafe green over capacity-safe yellow", () => {
+    const small = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 10_000, output: 8_192 } })
+    const large = ProviderTest.model({ id: ModelID.make("b"), limit: { context: 200_000, output: 8_192 } })
+    const health = (key: string) => (key.endsWith("::a") ? healthy : { ...healthy, availability: "busy" as const })
+    const req2 = { ...req, candidates: ["openai/a", "openai/b"], inputTokens: 9_000, tools: false }
+    const enabled = {} as Config.Info
+    const disabled = { compaction: { auto: false } } as Config.Info
+    expect(ModelRouting.rank([small, large], req2, health, new Set(), undefined, undefined, enabled)[0].model.id).toBe(
+      ModelID.make("a"),
+    )
+    expect(ModelRouting.rank([small, large], req2, health, new Set(), undefined, undefined, disabled)[0].model.id).toBe(
+      ModelID.make("b"),
+    )
+  })
   test("long context without speed data keeps the healthy capacity-safe previous model", () => {
     const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
     const order = ModelRouting.rank(

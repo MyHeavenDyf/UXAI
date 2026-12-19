@@ -61,7 +61,11 @@ async function project(
   count = 4,
   remote = false,
   baseURL = `${state.server!.url.origin}/v1`,
-  options?: { seedHealth?: boolean; model?: (id: string) => Record<string, unknown> },
+  options?: {
+    seedHealth?: boolean
+    model?: (id: string) => Record<string, unknown>
+    compaction?: Record<string, unknown>
+  },
 ) {
   state.sends = []
   const ids = Array.from({ length: count }, (_, index) => (index < 4 ? String.fromCharCode(97 + index) : `m-${index}`))
@@ -73,6 +77,7 @@ async function project(
           formatter: false,
           lsp: false,
           modelRouting: { idleTimeoutMs: 15000, ...routing },
+          ...(options?.compaction ? { compaction: options.compaction } : {}),
           provider: {
             routing: {
               npm: "@ai-sdk/openai-compatible",
@@ -671,6 +676,75 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       },
     )
   }, 30000)
+  test("final invalidation reselects using the latest output budget", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        seedSpeed("a", "text", 100)
+        seedSpeed("b", "text", 200)
+        ModelStatus.track.begin({ requestID: "busy-c", providerID: "routing", modelID: "c", kind: "primary" })
+        try {
+          const exit = await drain({
+            ...input,
+            messages: [{ role: "user", content: "x".repeat(20_000) }],
+          })
+          expect(Exit.isSuccess(exit)).toBe(true)
+          expect(state.sends).toEqual(["c"])
+        } finally {
+          ModelStatus.track.end("busy-c", "cancelled")
+        }
+      },
+      {},
+      3,
+      false,
+      undefined,
+      {
+        model: (id) => ({
+          limit: { context: id === "c" ? 30_000 : 10_000, output: 8192 },
+        }),
+      },
+    )
+  })
+  test("disabled auto-compaction aligns rank and validate with a safe yellow backup", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        ModelStatus.track.begin({ requestID: "busy-b", providerID: "routing", modelID: "b", kind: "primary" })
+        try {
+          const long = { role: "user" as const, content: "x".repeat(36_000) }
+          const selected = await AppRuntime.runPromise(
+            Effect.gen(function* () {
+              const provider = yield* Provider.Service
+              const cfg = yield* (yield* Config.Service).get()
+              return yield* ModelRouting.select(
+                provider,
+                cfg,
+                { ...ModelRouting.requirements({ ...input, messages: [long] }), candidates: ["routing/a", "routing/b"] },
+              )
+            }),
+          )
+          expect(selected.model.id).toBe(ModelID.make("b"))
+          const exit = await drain({
+            ...input,
+            routingPinned: "routing::a",
+            messages: [long],
+          })
+          expect(Exit.isSuccess(exit)).toBe(true)
+          expect(state.sends).toEqual(["b"])
+        } finally {
+          ModelStatus.track.end("busy-b", "cancelled")
+        }
+      },
+      {},
+      2,
+      false,
+      undefined,
+      {
+        compaction: { auto: false },
+        model: (id) => ({ limit: { context: id === "a" ? 10_000 : 30_000, output: 2_048 } }),
+      },
+    )
+  })
   test("final send rejects over-capacity candidates without dispatching", async () => {
     state.handler = () => success()
     await project(

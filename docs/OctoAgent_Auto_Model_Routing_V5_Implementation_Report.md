@@ -47,6 +47,35 @@
 
 
 
+
+## 最终验收边界收敛（基于 0bea50d）
+
+- **最新 Requirements 复用**：最终发送前 `validate` 使用实际消息转换后的 Requirements 与输出预算；容量失效时 `RoutingInvalidated` 携带该最新 Requirements，外层重选仅在此失效路径更新 `req` 并使用 `safeOnly=true`，避免反复选回初选预算下看似安全、实际超限的小模型；普通 SDK 失败切换仍保留原请求预算与既有小输出模型兼容性。
+- **rank/validate 一致性与自动压缩关闭**：`rank` 在 `compaction.auto=false` 时不再把不可压缩的容量不足绿色模型置于容量安全黄色模型之前；容量安全备用存在时 Prompt 预选与最终发送校验行为一致，并可在 pinned 失效后恢复到合法黄色备用。未关闭自动压缩时保持既有“可安全压缩绿色优先”的规则；全部候选不足仍保留健康层级。
+- **真实长图文验证**：真实模型连续三轮（文本轮 `deepseek/deepseek-v4-flash` → 图片轮 `huoshan-2/deepseek-v4.1-flash` → 带历史图片的后续文本轮 `huoshan-2/deepseek-v4.1-flash`）均返回 `pong`，验证动态能力切换与图片上下文保留；本地 `compaction.test.ts` 的 Auto 长图文（80K 文本 + 图片附件 + 图片能力模型）压缩与续跑用例通过。
+- **无回归确认**：完整的 model-status + routing 260 项测试中手动选模、用户取消、并行工具（Watchdog 计数与 SDK 工具副作用）、15s 实际超时切换、60s/120s/600s 假时钟 Watchdog 边界、凭证撤销与 scope 变更均通过。
+- **dev 与 CI**：`origin/dev` 当前仍为 `876429e37`，与分支基线一致，无需额外合并；GitHub API 显示 PR #1306 在 `0bea50d` 上 checks 处于 queued（`mergeable_state=unstable`），本次推送后会触发新 commit 的 CI，本地已通过全仓 typecheck。
+- **最新验证结果**：model-status + routing 单测/集成 **259 通过、1 跳过、0 失败**；压缩协同专项 **6 通过、0 失败**；前端模型相关 DOM **54 通过、0 失败**；路由基准 **P50 0.512ms / P95 3.359ms / 最大 584.046ms**，P95 ≤10ms 门禁通过；opencode/app typecheck 通过。
+- **轻量化约束**：未新增服务、数据库、HTTP 接口、主动测速、轮询、SSE 或额外 LLM 调用；未改变手动选模与既有超时安全切换。
+
+### 最终 PR 描述
+
+**标题**：feat: Auto model routing with health, context safety and multimodal failover
+
+**摘要**：
+- Insight/Design 模型选择器新增 Auto（未实际调用前仅显示「自动选择」，确认实际模型后显示模型名）；复用现有配置、Provider 权限、Model Status 与 SessionStatus。
+- 严格健康/能力/权限/冷却/外发与容量安全约束；绿色优先、黄色备用；容量不足交由现有压缩机制，压缩后重选；最终发送强制实际输入输出硬上限，全部容量不足明确终止不派发。
+- 健康分层 + 可比 text/vision 速度窗口 + 20% 亲和性，稳定消息哈希与 95/5 探索，长上下文/推理/不可比较任务不无效探索；实际发送预算（3 次）与本地重选预算分离；预选失效在原始授权 Scope 内恢复，权限/账号变化严格阻断。
+- 空正文/推理占位事件延迟落库、工具并行计数 Watchdog 恢复、超时写入现有 Model Status、连接重置安全切换、真实长图文动态选模与长图文压缩续跑。
+
+**测试证据**：
+- model-status + routing：259 pass / 1 skip / 0 fail
+- 压缩协同专项：6 pass
+- 前端模型选择/状态/变体：54 pass
+- 路由基准：P50 0.512ms / P95 3.359ms / max 584.046ms（≤10ms 门禁通过）
+- 真实模型：文本轮 `deepseek/deepseek-v4-flash`、图片轮与带图后续轮 `huoshan-2/deepseek-v4.1-flash` 均返回 `pong`
+- opencode / app typecheck 通过；origin/dev 基线一致（`876429e37`）；GitHub CI 状态以最新推送 commit 触发结果为准。
+
 ## 合入前边界收敛（基于 045746e）
 
 - **健康与容量优先级**：容量筛选先在健康层级内处理：存在容量安全绿色候选时仅在绿色安全集合按既有层级/速度/亲和性排序；绿色全部需要压缩时不会因黄色模型容量充足而跳层，仍优先绿色（全部候选需要压缩时先按健康层级、同层再按可用容量兜底）。

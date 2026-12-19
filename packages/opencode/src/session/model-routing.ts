@@ -91,7 +91,10 @@ type RejectKind = "blocked" | "invalid"
 type Evaluation = { candidate: Candidate } | { reject: RejectKind }
 
 export class RoutingInvalidated extends Error {
-  constructor(message = "Auto 预选模型已失效，正在重新选择模型") {
+  constructor(
+    message = "Auto 预选模型已失效，正在重新选择模型",
+    readonly requirements?: Requirements,
+  ) {
     super(message)
     this.name = "ModelRoutingInvalidated"
   }
@@ -227,6 +230,7 @@ export function rank(
   current?: string,
   eligible?: (key: string) => boolean,
   cfg?: Config.Info,
+  safeOnly = false,
 ) {
   if (req.candidates === undefined) return []
   const visible = new Set(req.candidates)
@@ -236,11 +240,34 @@ export function rank(
     if (!("candidate" in result) || attempted.has(result.candidate.key)) return []
     return [result.candidate]
   })
+  const safe = candidates.filter((item) => item.capacitySafe)
+  if (safeOnly && safe.length) return sortPool(safe, safe, true, current, req, kind, attempted)
   const green = candidates.filter((item) => item.tier < 2)
   const greenSafe = green.filter((item) => item.capacitySafe)
   const yellowSafe = candidates.filter((item) => item.tier === 2 && item.capacitySafe)
-  const pool = greenSafe.length ? greenSafe : green.length ? green : yellowSafe.length ? yellowSafe : candidates
-  const poolSafe = pool.every((item) => item.capacitySafe)
+  const compressible = cfg?.compaction?.auto !== false
+  const greenPool = greenSafe.length ? greenSafe : compressible ? green : []
+  const pool = greenPool.length
+    ? greenPool
+    : yellowSafe.length
+      ? yellowSafe
+      : greenSafe.length
+        ? greenSafe
+        : green.length
+          ? green
+          : candidates
+  return sortPool(pool, safe, pool.every((item) => item.capacitySafe), current, req, kind, attempted)
+}
+
+function sortPool(
+  pool: Candidate[],
+  safe: Candidate[],
+  poolSafe: boolean,
+  current: string | undefined,
+  req: Requirements,
+  kind: SpeedKind | undefined,
+  attempted: ReadonlySet<string>,
+) {
   const topTier = Math.min(...pool.map((item) => item.tier))
   const top = pool.filter((item) => item.tier === topTier)
   const measured = top.flatMap((item) => (item.ect === null ? [] : [item.ect]))
@@ -272,6 +299,7 @@ export const select = (
   attempted: ReadonlySet<string> = new Set(),
   current?: string,
   scope?: string,
+  safeOnly = false,
 ) =>
   Effect.gen(function* () {
     if (cfg.modelRouting?.enabled === false || !provider.routingModels)
@@ -291,6 +319,7 @@ export const select = (
       current,
       (key) => ModelStatus.routingEligible(key, ctx),
       cfg,
+      safeOnly,
     )
     if (!candidates.length)
       return yield* Effect.fail(new Error("Auto 无符合权限、可见性、能力或健康要求的模型，请手动选择模型"))
@@ -322,7 +351,7 @@ export const validate = (
     const result = evaluate(model, visible, req, kind, health, eligible, cfg)
     if ("reject" in result) {
       if (result.reject === "blocked") return yield* Effect.fail(new RoutingBlocked())
-      return yield* Effect.fail(new RoutingInvalidated())
+      return yield* Effect.fail(new RoutingInvalidated(undefined, req))
     }
     const candidate = result.candidate
     if (!candidate.capacitySafe) {
@@ -331,7 +360,8 @@ export const validate = (
         const other = evaluate(item, visible, req, kind, health, eligible, cfg)
         return "candidate" in other && other.candidate.capacitySafe
       })
-      if (safeExists) return yield* Effect.fail(new RoutingInvalidated("Auto 预选模型容量已不足，正在重新选择模型"))
+      if (safeExists)
+        return yield* Effect.fail(new RoutingInvalidated("Auto 预选模型容量已不足，正在重新选择模型", req))
       return yield* Effect.fail(new RoutingCapacityExhausted())
     }
     return { ...candidate, scope: snapshot.scope }

@@ -401,13 +401,14 @@ const live: Layer.Layer<
         : undefined
       if (input.routingAttempt) {
         const latest = yield* config.get()
+        const finalRequirements = {
+          ...ModelRouting.requirements({ ...input, messages, tools, system: isOpenaiOauth ? system : [] }),
+          outputTokens: params.maxOutputTokens ?? OUTPUT_TOKEN_MAX,
+        }
         yield* ModelRouting.validate(
           provider,
           latest,
-          {
-            ...ModelRouting.requirements({ ...input, messages, tools, system: isOpenaiOauth ? system : [] }),
-            outputTokens: params.maxOutputTokens ?? OUTPUT_TOKEN_MAX,
-          },
+          finalRequirements,
           `${input.model.providerID}::${encodeURIComponent(input.model.id)}`,
           input.routingAttempt.scope,
         )
@@ -654,7 +655,7 @@ const live: Layer.Layer<
             let localRetries = 0
             const MAX_LOCAL_RESELECTIONS = 3
             let expectedScope = input.routingPinnedScope
-            const req = ModelRouting.requirements(input)
+            let req = ModelRouting.requirements(input)
             const attempt = (spent: number): Stream.Stream<Event, unknown> =>
               Stream.unwrap(
                 Effect.gen(function* () {
@@ -665,7 +666,7 @@ const live: Layer.Layer<
                     return Stream.fail(new Error("Auto 恢复预算已耗尽，请重试或手动选择模型"))
                   const selected = yield* Effect.gen(function* () {
                     if (attempted.size !== 0 || !input.routingPinned)
-                      return yield* ModelRouting.select(provider, cfg, req, attempted, undefined, expectedScope)
+                      return yield* ModelRouting.select(provider, cfg, req, attempted, undefined, expectedScope, true)
                     const checked = yield* ModelRouting.validate(
                       provider,
                       cfg,
@@ -679,7 +680,8 @@ const live: Layer.Layer<
                       if (localRetries >= MAX_LOCAL_RESELECTIONS)
                         return yield* Effect.fail(new Error("Auto 本地重选次数已达上限，请重试或手动选择模型"))
                       localRetries += 1
-                      return yield* ModelRouting.select(provider, cfg, req, attempted, undefined, expectedScope)
+                      if (error.requirements) req = error.requirements
+                      return yield* ModelRouting.select(provider, cfg, req, attempted, undefined, expectedScope, true)
                     }
                     return yield* Effect.fail(error)
                   })
@@ -762,6 +764,7 @@ const live: Layer.Layer<
                         if (localRetries >= MAX_LOCAL_RESELECTIONS)
                           return Stream.fail(new Error("Auto 本地重选次数已达上限，请重试或手动选择模型"))
                         localRetries += 1
+                        if (error.requirements) req = error.requirements
                         return attempt(consumed)
                       }
                       if (settings?.failoverEnabled === false || !ModelRouting.recoverable(error))
