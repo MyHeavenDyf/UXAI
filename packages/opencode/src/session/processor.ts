@@ -222,7 +222,7 @@ export const layer: Layer.Layer<
 
       const parse = (e: unknown) =>
         MessageV2.fromError(e, {
-          providerID: input.model.providerID,
+          providerID: ctx.model.providerID,
           aborted,
         })
 
@@ -857,7 +857,7 @@ export const layer: Layer.Layer<
       })
 
       const process = Effect.fn("SessionProcessor.process")(function* (streamInput: LLM.StreamInput) {
-        autoRouting = ModelRouting.isAuto(streamInput.user.model)
+        autoRouting = !streamInput.routingDisabled && ModelRouting.isAuto(streamInput.user.model)
         slog.info("process")
         ctx.needsCompaction = false
         ctx.shouldBreak = (yield* config.get()).experimental?.continue_loop_on_deny !== true

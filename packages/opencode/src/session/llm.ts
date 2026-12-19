@@ -43,6 +43,8 @@ const mergeOptions = (target: Record<string, any>, source: Record<string, any> |
 export type StreamInput = {
   /** Internal Auto attempt fence; never supplied by the HTTP request. */
   routingAttempt?: ModelRouting.Watchdog
+  /** Internal calls that already resolved a concrete model bypass Auto selection. */
+  routingDisabled?: boolean
   onModelSelected?: (model: Provider.Model) => void
   onRoutingStatus?: (attempt?: number) => Effect.Effect<void>
   trackingMessageID?: string
@@ -400,7 +402,6 @@ const live: Layer.Layer<
           },
           new Set(),
           `${input.model.providerID}::${encodeURIComponent(input.model.id)}`,
-          true,
         )
         if (
           final.model.id !== input.model.id ||
@@ -622,7 +623,8 @@ const live: Layer.Layer<
       )
 
     const stream: Interface["stream"] = (input) => {
-      if (!ModelRouting.isAuto(input.user.model) || input.routingAttempt) return streamAttempt(input)
+      if (input.routingDisabled || !ModelRouting.isAuto(input.user.model) || input.routingAttempt)
+        return streamAttempt(input)
       return Stream.scoped(
         Stream.unwrap(
           Effect.gen(function* () {
@@ -647,8 +649,8 @@ const live: Layer.Layer<
                       : undefined,
                   )
                   const ctx = yield* InstanceState.context
-                  const release = ModelStatus.acquireRouting(selected.key, selected.tier === 3, ctx)
-                  if (!release) return Stream.fail(new Error("Auto 正在试用未知模型，请稍后重试"))
+                  const release = ModelStatus.acquireRouting(selected.key, ctx)
+                  if (!release) return Stream.fail(new Error("Auto 候选模型暂不可用，请重试或手动选择模型"))
                   attempted.add(selected.key)
                   const generation = modelsApiGeneration()
                   const ctrl = new AbortController()
@@ -675,12 +677,12 @@ const live: Layer.Layer<
                     sessionID: input.sessionID,
                     attempt: attempted.size,
                     tier: selected.tier,
+                    model: selected.key,
                   })
                   return streamAttempt({
                     ...input,
                     model: selected.model,
                     retries: 0,
-                    modelRequest: undefined,
                     routingAttempt: watchdog,
                   }).pipe(
                     Stream.tap((event) => {
@@ -710,6 +712,7 @@ const live: Layer.Layer<
                       log.info("auto:ended", {
                         sessionID: input.sessionID,
                         attempt: attempted.size,
+                        model: selected.key,
                         reason: error instanceof ModelRouting.IdleTimeout ? "idle-timeout" : "failed",
                         elapsedMs: elapsed,
                         spentMs: consumed,

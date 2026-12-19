@@ -103,8 +103,13 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       last: undefined,
     })
 
+    const autoEnabled = () => sync.data.config.modelRouting?.enabled !== false
+    const autoCandidates = createMemo(() =>
+      models.list().filter((item) =>
+        connected().has(item.provider.id) && models.visible({ providerID: item.provider.id, modelID: item.id })),
+    )
     const validModel = (model: ModelKey) => {
-      if (model.providerID === "auto" && model.modelID === "auto") return true
+      if (model.providerID === "auto" && model.modelID === "auto") return autoEnabled() && autoCandidates().length > 0
       return !!models.find(model) && connected().has(model.providerID) && models.visible(model)
     }
 
@@ -243,10 +248,34 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       },
     }
 
-    const autoCandidates = createMemo(() =>
-      models.list().filter((item) =>
-        connected().has(item.provider.id) && models.visible({ providerID: item.provider.id, modelID: item.id })),
-    )
+    const autoRoutedName = () => {
+      const sessionID = id()
+      if (!sessionID) return undefined
+      const messages = sync.data.message[sessionID] ?? []
+      const lastUser = messages.findLast((message) => message.role === "user")
+      if (!lastUser || lastUser.role !== "user" || lastUser.model.providerID !== "auto" || lastUser.model.modelID !== "auto")
+        return undefined
+      const concrete = (
+        message: (typeof messages)[number],
+      ): message is Extract<(typeof messages)[number], { role: "assistant" }> =>
+        message.role === "assistant" &&
+        !message.summary &&
+        message.providerID !== "auto" &&
+        message.modelID !== "auto"
+      const lastAssistant =
+        messages.findLast((message) => concrete(message) && message.parentID === lastUser.id) ??
+        messages.findLast(concrete)
+      if (!lastAssistant || lastAssistant.role !== "assistant") return undefined
+      return (
+        models.find({ providerID: lastAssistant.providerID, modelID: lastAssistant.modelID })?.name ??
+        lastAssistant.modelID
+      )
+    }
+
+    const autoLabel = () => {
+      const name = autoRoutedName() ?? autoCandidates()[0]?.name ?? models.list()[0]?.name
+      return name ? `自动选择 (${name})` : "自动选择"
+    }
 
     const current = () => {
       if (!savedReady()) return undefined
@@ -263,7 +292,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         return {
           ...base,
           id: "auto",
-          name: "自动选择模型",
+          name: autoLabel(),
           candidates: candidates.map((model) => `${model.provider.id}/${model.id}`),
           isExternal: false,
           variants: {},
@@ -354,11 +383,10 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const recent = createMemo(() => models.recent.list().map(models.find).filter(Boolean))
 
     const model = {
-      autoEnabled() {
-        return sync.data.config.modelRouting?.enabled !== false
-      },
+      autoEnabled,
+      autoLabel,
       autoAvailable() {
-        return model.autoEnabled() && autoCandidates().length > 0
+        return autoEnabled() && autoCandidates().length > 0
       },
       ready: models.ready,
       current,

@@ -1,6 +1,21 @@
 # Auto 智能选模 V5.0：修改说明与实际测试结果
 
-日期：2026-12-19。当前分支：`dev`。基线：`876429e37f8f2a64c986a4f993246f8d4f53dc2b`，工作区修改未提交。
+日期：2026-12-19。当前分支：`codex/auto-model-routing-v5`（基线 `876429e37f8f2a64c986a4f993246f8d4f53dc2b`）。
+
+
+## 本轮补全与修正（2026-12-19）
+
+- 模型选择器中的 Auto 文案改为「自动选择 (模型名)」：优先显示当前会话 Auto 最近实际使用的模型，没有历史记录时回退到首个可选模型；触发器和菜单选项保持一致。
+- `modelRouting.enabled=false` 或没有可选模型时，已保存的 `auto/auto` 选择不再通过前端校验，自动回退到手动模型，避免继续发送到服务端后被拒绝。
+- 补齐遗漏的 Auto 模型解析：记忆提取改用关联 assistant 消息的真实模型解析标题模型；分享同步跳过 `auto/auto` 并收集真实的 assistant 模型；本地文本附件展开与子任务选模复用真实候选范围，避免把 `auto` 直接传给 Provider。
+- 标题任务在 Auto failover 后使用 assistant 消息上的实际模型；标题和压缩内部调用增加 `routingDisabled` 旁路，避免已解析真实模型后再次进入 Auto 选择或绕过标题重试配置。
+- Auto 外层备选要求使用固定任务输出预算（1024）而不是首个模型的输出上限，避免误排除输出上限较低但满足实际请求的兼容模型。
+- 确认灰色 `unknown` 模型不参与自动调用，移除不可达的 `tier 3`、`routingTrial` 试用租约代码，保持实现、测试和报告一致。
+- Auto 尝试保留 processor 的逻辑 `modelRequest` 标识，失败候选继续按逻辑请求记录失败，最终成功/失败由同一 requestID 收敛；Auto 摘要日志补充实际模型 key。
+- 连接重置修复补入报告范围，并修正真实 socket 集成测试中 HTTP keep-alive 复用导致的偶发重复发送。
+- 清理本地 `.gitignore` 的宽泛忽略改动，不提交 `docs/*`、`.opencode/*` 等无关未跟踪文件。
+
+自测结果：后端 `classify`、`manager`、`model-routing` 71 通过、0 失败；真实 SDK 集成 `model-routing-integration` 20 通过、1 个专用性能用例跳过、0 失败；前端模型选择器/标签页 DOM 测试 8 通过、0 失败；`packages/opencode` 与 `packages/app` 的 `bun typecheck` 均通过；`git diff --check` 通过。
 
 ## 实现范围
 

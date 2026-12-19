@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test"
 import path from "node:path"
+import { createServer } from "node:http"
+import { once } from "node:events"
 import { Effect, Exit, Stream } from "effect"
 import { tool } from "ai"
 import z from "zod"
@@ -58,6 +60,7 @@ async function project(
   routing: Config.Info["modelRouting"] = {},
   count = 4,
   remote = false,
+  baseURL = `${state.server!.url.origin}/v1`,
 ) {
   state.sends = []
   const ids = Array.from({ length: count }, (_, index) => (index < 4 ? String.fromCharCode(97 + index) : `m-${index}`))
@@ -73,7 +76,7 @@ async function project(
             routing: {
               npm: "@ai-sdk/openai-compatible",
               name: "Routing test",
-              options: { apiKey: "local-test", baseURL: `${state.server!.url.origin}/v1` },
+              options: { apiKey: "local-test", baseURL },
               models: Object.fromEntries(
                 ids.map((id) => [
                   id,
@@ -147,6 +150,66 @@ const drain = (input: LLM.StreamInput) =>
   runtime.runPromise((svc) => svc.stream(input).pipe(Stream.runCollect, Effect.exit))
 
 describe("Auto through the real Provider SDK and LLM stream", () => {
+  test("real socket resets respect failover budget, switch setting and committed output", async () => {
+    const transport = { all: false, partial: false }
+    const server = createServer(async (request, response) => {
+      const body: Buffer[] = []
+      for await (const chunk of request) body.push(Buffer.from(chunk))
+      const model = (JSON.parse(Buffer.concat(body).toString()) as { model: string }).model
+      state.sends.push(model)
+      if (transport.partial) {
+        response.writeHead(200, { "content-type": "text/event-stream", connection: "close" })
+        response.write(chunk({ content: "partial" }))
+        setTimeout(() => request.socket.destroy(), 100)
+        return
+      }
+      if (model === "a" || transport.all) {
+        request.socket.destroy()
+        return
+      }
+      response.writeHead(200, { "content-type": "text/event-stream", connection: "close" })
+      response.end(chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n")
+    })
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    const address = server.address()
+    if (!address || typeof address === "string") throw new Error("Missing test server port")
+    const baseURL = `http://127.0.0.1:${address.port}/v1`
+    await (async () => {
+      await project(async (input) => {
+        const exit = await drain(input)
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(state.sends).toEqual(["a", "b"])
+        if (Exit.isSuccess(exit)) expect(Array.from(exit.value).some((event) => event.type === "text-delta" && event.text === "ok")).toBe(true)
+      }, {}, 4, false, baseURL)
+      transport.all = true
+      await project(async (input) => {
+        expect(Exit.isFailure(await drain(input))).toBe(true)
+        expect(state.sends).toEqual(["a", "b", "c"])
+      }, {}, 4, false, baseURL)
+      await project(async (input) => {
+        expect(Exit.isFailure(await drain(input))).toBe(true)
+        expect(state.sends).toEqual(["a"])
+      }, { failoverEnabled: false }, 4, false, baseURL)
+      transport.partial = true
+      await project(async (input) => {
+        const text: string[] = []
+        const exit = await runtime.runPromise((svc) => svc.stream(input).pipe(
+          Stream.tap((event) => Effect.sync(() => {
+            if (event.type === "text-delta") text.push(event.text)
+          })),
+          Stream.runDrain,
+          Effect.exit,
+        ))
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(text.join("")).toBe("partial")
+        expect(state.sends).toEqual(["a"])
+      }, {}, 4, false, baseURL)
+    })().finally(() => {
+      server.closeAllConnections()
+      server.close()
+    })
+  })
   test("remote models with omitted modalities and unknown limits send successfully", async () => {
     state.handler = () => success()
     await project(
@@ -346,6 +409,25 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       },
       { failoverEnabled: false },
     )
+  })
+  test("internal concrete calls bypass Auto selection and candidate scope", async () => {
+    state.handler = () => success()
+    await project(async (input) => {
+      const exit = await drain({
+        ...input,
+        user: {
+          ...input.user,
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["routing/missing"],
+          },
+        },
+        routingDisabled: true,
+      })
+      expect(Exit.isSuccess(exit)).toBe(true)
+      expect(state.sends).toEqual(["a"])
+    })
   })
   test("manual selection keeps the existing error-event contract and never switches", async () => {
     state.handler = () => failure()

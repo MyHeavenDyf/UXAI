@@ -56,7 +56,7 @@ export function requirements(input: LLM.StreamInput): Requirements {
     modalities: modalities(input.messages),
     tools: Object.keys(input.tools).length > 0,
     inputTokens: Token.estimateValue([input.system, input.messages, input.tools]),
-    outputTokens: ProviderTransform.maxOutputTokens(input.model),
+    outputTokens: Math.min(ProviderTransform.maxOutputTokens(input.model), 1024),
     npm: input.model.api.npm,
     candidates: input.user.model.candidates,
   }
@@ -109,9 +109,7 @@ export function rank(
         ? h.healthConfidence === "high" && fresh
           ? 0
           : 1
-        : h.availability === "busy"
-          ? 2
-          : 3
+        : 2
     const ect =
       fresh && h.ttftMs !== null && h.tokensPerSecond !== null && h.tokensPerSecond > 0
         ? h.ttftMs + (Math.min(req.outputTokens, req.tools ? 1024 : 512) / h.tokensPerSecond) * 1000
@@ -136,7 +134,6 @@ export const select = (
   req: Requirements,
   attempted: ReadonlySet<string> = new Set(),
   current?: string,
-  leased = false,
 ) =>
   Effect.gen(function* () {
     if (cfg.modelRouting?.enabled === false || !provider.routingModels)
@@ -150,7 +147,7 @@ export const select = (
       (key) => ModelStatus.routingSnapshot(key, ctx),
       attempted,
       current,
-    ).filter((item) => (leased && item.key === current) || ModelStatus.routingEligible(item.key, item.tier === 3, ctx))
+    ).filter((item) => ModelStatus.routingEligible(item.key, ctx))
     if (!candidates.length)
       return yield* Effect.fail(new Error("Auto 无符合权限、可见性、能力或健康要求的模型，请手动选择模型"))
     return { ...candidates[0], scope: snapshot.scope }
@@ -166,10 +163,12 @@ export class IdleTimeout extends Error {
 export function recoverable(error: unknown) {
   if (error instanceof IdleTimeout) return true
   const extracted = ModelStatusClassify.extract(error)
+  if (extracted.aborted) return false
   if (ModelStatusClassify.classify(extracted).kind === "definitive") return false
   if (/content[_ -]?(filter|policy)|safety|refusal/i.test(`${extracted.name ?? ""} ${extracted.message ?? ""}`))
     return false
-  return [429, 502, 503, 504].includes(extracted.statusCode ?? 0)
+  if (extracted.statusCode !== undefined) return [429, 502, 503, 504].includes(extracted.statusCode)
+  return ModelStatusClassify.isConnectionReset(extracted)
 }
 
 export const isProgress = (event: LLM.Event) =>

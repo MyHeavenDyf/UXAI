@@ -90,8 +90,10 @@ describe("ModelStatus manager", () => {
       ModelStatus.track.end("old-credential-request", "success")
       expect(ModelStatus.routingSnapshot(KEY).availability).toBe("unknown")
       expect(ModelStatus.peek(directory)?.speed.size).toBe(0)
-      expect(ModelStatus.acquireRouting(KEY, true)).toBeFunction()
-      expect(ModelStatus.acquireRouting("other::model", true)).toBeUndefined()
+      const release = ModelStatus.acquireRouting(KEY)
+      expect(release).toBeFunction()
+      release?.(true)
+      expect(ModelStatus.acquireRouting(KEY)).toBeUndefined()
     })
   })
   test("registered models start unknown", async () => {

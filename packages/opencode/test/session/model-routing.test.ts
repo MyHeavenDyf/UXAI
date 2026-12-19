@@ -152,6 +152,19 @@ describe("Auto hard filters and deterministic health tiers", () => {
     expect(ModelRouting.recoverable({ statusCode: 429, message: "insufficient_quota" })).toBe(false)
     expect(ModelRouting.recoverable({ statusCode: 503, message: "content policy refusal" })).toBe(false)
   })
+
+  test("connection resets can recover without broadening auth, certificate, offline or cancel retries", () => {
+    const message = "Cannot connect to API: Client network socket disconnected before secure TLS connection was established"
+    expect(ModelRouting.recoverable({ name: "APIError", data: { message, isRetryable: true } })).toBe(true)
+    for (const code of ["ECONNRESET", "UND_ERR_SOCKET", "ConnectionClosed"])
+      expect(ModelRouting.recoverable(new Error("fetch failed", { cause: { code } }))).toBe(true)
+    for (const code of ["ENOTFOUND", "ENETUNREACH", "CERT_HAS_EXPIRED", "ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "DEPTH_ZERO_SELF_SIGNED_CERT"])
+      expect(ModelRouting.recoverable({ message, code })).toBe(false)
+    for (const statusCode of [400, 401, 402, 403, 404, 500])
+      expect(ModelRouting.recoverable({ statusCode, message, cause: { code: "ECONNRESET" } })).toBe(false)
+    expect(ModelRouting.recoverable({ name: "AbortError", message, code: "ECONNRESET" })).toBe(false)
+    expect(ModelRouting.recoverable({ message: `content policy refusal: ${message}` })).toBe(false)
+  })
 })
 
 describe("parsed-stream watchdog and attempt fence", () => {

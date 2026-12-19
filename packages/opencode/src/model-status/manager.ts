@@ -37,7 +37,6 @@ export interface State {
   probeSpeed: Map<string, SpeedTracker>
   routingScope?: string
   minimumGeneration?: number
-  routingTrial?: string
   routingCooldown?: Map<string, number>
 }
 
@@ -761,21 +760,19 @@ export function checkRoutingScope(scope: string, ctx?: InstanceContext) {
   invalidateHealth(ctx)
 }
 
-export function routingEligible(key: string, unknown: boolean, ctx?: InstanceContext) {
+export function routingEligible(key: string, ctx?: InstanceContext) {
   const current = state(ctx)
   if (!current) return false
-  return (!unknown || !current.routingTrial) && (current.routingCooldown?.get(key) ?? 0) <= performance.now()
+  return (current.routingCooldown?.get(key) ?? 0) <= performance.now()
 }
 
-export function acquireRouting(key: string, unknown: boolean, ctx?: InstanceContext) {
-  if (!routingEligible(key, unknown, ctx)) return
+export function acquireRouting(key: string, ctx?: InstanceContext) {
+  if (!routingEligible(key, ctx)) return
   const current = state(ctx)!
-  if (unknown) current.routingTrial = key
   let released = false
   return (failed = false) => {
     if (released) return
     released = true
-    if (unknown && current.routingTrial === key) current.routingTrial = undefined
     if (!failed) return
     current.routingCooldown ??= new Map()
     current.routingCooldown.set(key, performance.now() + 15_000)

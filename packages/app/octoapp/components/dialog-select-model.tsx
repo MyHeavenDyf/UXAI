@@ -397,7 +397,7 @@ export function ModelSelectorPopover(props: {
                                 aria-pressed={model.current()?.provider.id === "auto" && model.current()?.id === "auto"}
                                 title={
                                   model.autoAvailable()
-                                    ? "自动选择列表中健康且能力匹配的模型"
+                                    ? `${model.autoLabel()}：自动选择列表中健康且能力匹配的模型`
                                     : "暂无可选择的模型，请先连接模型"
                                 }
                                 onClick={() => {
@@ -407,7 +407,7 @@ export function ModelSelectorPopover(props: {
                                   setStore("submenu", null)
                                 }}
                               >
-                                <span>自动选择模型</span>
+                                <span>{model.autoLabel()}</span>
                                 <Show when={model.current()?.provider.id === "auto" && model.current()?.id === "auto"}>
                                   <MenuCheckmark />
                                 </Show>

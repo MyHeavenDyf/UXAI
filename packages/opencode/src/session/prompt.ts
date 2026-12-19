@@ -443,6 +443,7 @@ export const layer = Layer.effect(
             system: [],
             small: true,
             tools: {},
+            routingDisabled: true,
             model: m,
             sessionID: input.session.id,
             retries: 2,
@@ -1315,7 +1316,22 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const ctx = yield* InstanceState.context
       const promptOps = yield* ops()
       const { task: taskTool } = yield* registry.named()
-      const taskModel = task.model ? yield* getModel(task.model.providerID, task.model.modelID, sessionID) : model
+      const taskModel = task.model
+        ? yield* getModel(
+            task.model.providerID,
+            task.model.modelID,
+            sessionID,
+            ModelRouting.isAuto(task.model)
+              ? {
+                  candidates: ModelRouting.isAuto(lastUser.model) ? lastUser.model.candidates : undefined,
+                  modalities: ModelRouting.modalities(msgs),
+                  tools: true,
+                  inputTokens: Token.estimateValue(msgs),
+                  outputTokens: 1024,
+                }
+              : undefined,
+          )
+        : model
       const assistantMessage: MessageV2.Assistant = yield* sessions.updateMessage({
         id: MessageID.ascending(),
         role: "assistant",
@@ -1924,10 +1940,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     text: `Called the Read tool with the following input: ${JSON.stringify(args)}`,
                   },
                 ]
-                const exit = yield* provider.getModel(info.model.providerID, info.model.modelID).pipe(
-                  Effect.flatMap((mdl) => execRead(args, { model: mdl })),
-                  Effect.exit,
-                )
+                const exit = yield* (ModelRouting.isAuto(info.model)
+                  ? getModel(info.model.providerID, info.model.modelID, input.sessionID, {
+                      candidates: info.model.candidates,
+                      modalities: new Set(["text"]),
+                      tools: false,
+                      inputTokens: 0,
+                      outputTokens: 1024,
+                    })
+                  : provider.getModel(info.model.providerID, info.model.modelID)
+                ).pipe(Effect.flatMap((mdl) => execRead(args, { model: mdl })), Effect.exit)
                 if (Exit.isSuccess(exit)) {
                   const result = exit.value
                   pieces.push({
@@ -2598,9 +2620,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               })),
             )
 
-            // A cold Auto primary owns the single unknown-model trial lease. Run its title after that call releases it.
-            if (gate && ModelRouting.isAuto(lastUser.model) && (yield* Deferred.await(gate)) && !handle.message.error)
-              yield* startTitleTask({ session, lastUser, msgs, model })
+            // Resolve the Auto title model after the primary call so title does not compete with or outlive failover.
+            if (gate && ModelRouting.isAuto(lastUser.model) && (yield* Deferred.await(gate)) && !handle.message.error) {
+              const actual =
+                handle.message.providerID && handle.message.modelID
+                  ? yield* provider
+                      .getModel(handle.message.providerID, handle.message.modelID)
+                      .pipe(Effect.catch(() => Effect.succeed(model)))
+                  : model
+              yield* startTitleTask({ session, lastUser, msgs, model: actual })
+            }
 
             if (structured !== undefined) {
               handle.message.structured = structured
