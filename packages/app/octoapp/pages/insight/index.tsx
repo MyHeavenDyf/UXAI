@@ -84,6 +84,7 @@ import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
 import { TerminalPanel } from "@/pages/session/terminal-panel"
 import { useTerminalCommands } from "@/pages/session/use-terminal-commands"
 import { TerminalToggleButton } from "@/components/terminal-toggle-button"
+import { reasoningEffortRefusalOf } from "@/utils/runtime-capability"
 import { validateInsightFile, validateFileForExternal, formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, parseUploadedFiles, isImageFile, imageMimeFor, getExt, MENTION_BLOCK_HEADER } from "./lib/upload"
 import { importFileToWorktree } from "./utils/worktree-import"
 import { installInsightDebug, type SendRecord } from "./lib/debug-observer"
@@ -1952,9 +1953,17 @@ function InsightContent() {
       console.error("[octo:prompt] failed", { source: opts.source, messageID, err })
       sync.session.optimistic.remove({ sessionID: sessionId, messageID })
       if (opts.throwOnError) throw err
+      const refusal = reasoningEffortRefusalOf(err)
       showToast({
-        title: language.t("toast.sendFailed"),
-        description: errorDescription(err),
+        title: refusal ? language.t("toast.reasoningEffort.title") : language.t("toast.sendFailed"),
+        description: refusal
+          ? language.t("toast.reasoningEffort.description", {
+              effort: refusal.reasoningEffort ?? "-",
+              supported: refusal.supported?.length
+                ? refusal.supported.join(", ")
+                : language.t("toast.reasoningEffort.none"),
+            })
+          : errorDescription(err),
       })
     }
   }

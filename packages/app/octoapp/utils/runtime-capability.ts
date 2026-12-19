@@ -73,6 +73,50 @@ export function unsupportedOperationOf(error: unknown): RuntimeUnsupportedOperat
   return findUnsupportedOperation(error, 0, new Set())
 }
 
+export type ReasoningEffortRefusal = {
+  code: "session/reasoning-effort-unavailable"
+  message?: string
+  reasoningEffort?: string
+  supported?: string[]
+}
+
+function findReasoningRefusal(
+  value: unknown,
+  depth: number,
+  seen: Set<object>,
+): Record<string, unknown> | undefined {
+  if (depth > MAX_PAYLOAD_DEPTH || typeof value !== "object" || value === null || seen.has(value)) return undefined
+  seen.add(value)
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const hit = findReasoningRefusal(item, depth + 1, seen)
+      if (hit !== undefined) return hit
+    }
+    return undefined
+  }
+  const record = value as Record<string, unknown>
+  if (record.code === "session/reasoning-effort-unavailable") return record
+  for (const nested of Object.values(record)) {
+    const hit = findReasoningRefusal(nested, depth + 1, seen)
+    if (hit !== undefined) return hit
+  }
+  return undefined
+}
+
+/** M11-0-13: the dedicated UI mapping for an unsupported reasoning effort. */
+export function reasoningEffortRefusalOf(error: unknown): ReasoningEffortRefusal | undefined {
+  const record = findReasoningRefusal(error, 0, new Set())
+  if (!record) return undefined
+  return {
+    code: "session/reasoning-effort-unavailable",
+    ...(typeof record.message === "string" ? { message: record.message } : {}),
+    ...(typeof record.reasoningEffort === "string" ? { reasoningEffort: record.reasoningEffort } : {}),
+    ...(Array.isArray(record.supported)
+      ? { supported: record.supported.filter((value): value is string => typeof value === "string") }
+      : {}),
+  }
+}
+
 /** Live share preview: not served for a DSH session, the export link still is. */
 export function sharePreviewPlan(session: unknown) {
   if (isRuntimeSession(session)) {

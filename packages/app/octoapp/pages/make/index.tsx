@@ -101,7 +101,7 @@ import { useMakeGroupsContext, consumePendingGroup, clearPendingGroup } from "@/
 import { getMappingStore } from "@/hooks/use-session-groups"
 import { DialogPreviewUnavailable } from "./components/dialog-preview-unavailable"
 import { DialogSessionInsights } from "@/pages/insight/components/session-insights"
-import { isRuntimeSession } from "@/utils/runtime-capability"
+import { isRuntimeSession, reasoningEffortRefusalOf } from "@/utils/runtime-capability"
 import { directoryHeader } from "@/utils/headers"
 import { AttachmentBar, type Attachment, type AttachmentStatus, type AttachmentSource } from "./components/attachment-bar"
 import { validateFile, validateFileForExternal, formatUploadsForPrompt, isImageFile, imageMimeFor, getExt } from "../insight/lib/upload"
@@ -4814,9 +4814,19 @@ const sessionMessagesLoaded = createMemo(() => {
       const request = runtimeSession ? submitQueued() : sdk.client.session.prompt(payload)
       void request.catch(err => {
         console.error("[MakePage] prompt failed", err)
+        const refusal = reasoningEffortRefusalOf(err)
         showOctoToast({
-          title: language.t("toast.sendFailed"),
-          description: err instanceof Error ? err.message : String(err),
+          title: refusal ? language.t("toast.reasoningEffort.title") : language.t("toast.sendFailed"),
+          description: refusal
+            ? language.t("toast.reasoningEffort.description", {
+                effort: refusal.reasoningEffort ?? "-",
+                supported: refusal.supported?.length
+                  ? refusal.supported.join(", ")
+                  : language.t("toast.reasoningEffort.none"),
+              })
+            : err instanceof Error
+              ? err.message
+              : String(err),
           variant: "error",
         })
       }).finally(() => {

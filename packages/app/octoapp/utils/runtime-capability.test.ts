@@ -7,6 +7,7 @@ import {
   isRuntimeSession,
   RUNTIME_UNSUPPORTED_OPERATIONS,
   RUNTIME_SESSION_SLUG_PREFIX,
+  reasoningEffortRefusalOf,
   sessionCommandVisibility,
   sharePreviewPlan,
   shellSubmitPlan,
@@ -70,6 +71,36 @@ describe("unsupportedOperationOf", () => {
     const cyclic: Record<string, unknown> = { code: "other" }
     cyclic.self = cyclic
     expect(unsupportedOperationOf(cyclic)).toBeUndefined()
+  })
+})
+
+describe("M11-0-13 reasoning effort refusal", () => {
+  test("reads the 400 payload wherever the SDK client put it", () => {
+    const payload = {
+      code: "session/reasoning-effort-unavailable",
+      message: "effort unsupported",
+      reasoningEffort: "xhigh",
+      supported: ["low", "high"],
+    }
+    expect(reasoningEffortRefusalOf(payload)).toEqual({
+      code: "session/reasoning-effort-unavailable",
+      message: "effort unsupported",
+      reasoningEffort: "xhigh",
+      supported: ["low", "high"],
+    })
+    expect(reasoningEffortRefusalOf({ error: payload })?.reasoningEffort).toBe("xhigh")
+    expect(reasoningEffortRefusalOf({ data: { error: payload } })?.supported).toEqual(["low", "high"])
+    expect(reasoningEffortRefusalOf(Object.assign(new Error("400"), { error: payload }))?.message).toBe(
+      "effort unsupported",
+    )
+  })
+
+  test("ignores unrelated failures and cycles", () => {
+    expect(reasoningEffortRefusalOf(new Error("network down"))).toBeUndefined()
+    expect(reasoningEffortRefusalOf({ code: "other", reasoningEffort: "xhigh" })).toBeUndefined()
+    const cyclic: Record<string, unknown> = {}
+    cyclic.self = cyclic
+    expect(reasoningEffortRefusalOf(cyclic)).toBeUndefined()
   })
 })
 
