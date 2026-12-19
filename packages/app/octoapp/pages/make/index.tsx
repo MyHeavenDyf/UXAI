@@ -38,6 +38,7 @@ import {
   createEffect,
   createMemo,
   createResource,
+  createRoot,
   createSignal,
   For,
   on,
@@ -139,6 +140,7 @@ import {
   selectAuthoritativeChildSessionIDs,
   type RevertUserMessage,
 } from "./utils/revert-evidence"
+import { createRevertDraftStorage } from "./utils/revert-draft-storage"
 import { runWithConcurrency } from "./utils/bounded-concurrency"
 import { createMutex } from "./utils/async-mutex"
 import { isSameSessionView, type SessionView } from "./utils/session-view"
@@ -1378,12 +1380,17 @@ const sessionMessagesLoaded = createMemo(() => {
 
   // 统一视图上下文：异步回调用 directory + sessionId + generation 校验，旧会话/旧目录回调不得写新视图。
   let sessionViewGeneration = 0
+  let pageDisposed = false
+  onCleanup(() => {
+    pageDisposed = true
+  })
   const captureSessionView = (): SessionView => ({
     sid: params.id,
     directory: sdk.directory,
     generation: sessionViewGeneration,
   })
-  const isSessionViewCurrent = (view: SessionView) => isSameSessionView(view, captureSessionView())
+  const isSessionViewCurrent = (view: SessionView) =>
+    !pageDisposed && isSameSessionView(view, captureSessionView())
 
   // 固定当前视图主会话与子会话缓存，避免 LRU 在加载其他会话时把正在展示的证据/消息淘汰。
   // 增量同步 pin 生命周期：只增删变化的会话，避免每次子会话更新都批量释放/重绑触发缓存收缩。
@@ -2593,10 +2600,15 @@ const sessionMessagesLoaded = createMemo(() => {
   }))
 
   // 保存/加载 prompt 为 ProseMirror doc JSON（含 mention chip 完整 attrs）
-  // 新建对话（无 sid）用固定 __draft__ key 持久化草稿
-  function loadDocJSONFromStorage(sessionId: string | undefined): any {
-    const key = PROMPT_KEY_PREFIX + (sessionId ?? "__draft__")
-    const raw = localStorage.getItem(key)
+  // 新建对话草稿按工作目录隔离，避免覆盖其他工作目录的新会话草稿
+  let currentDirectoryForPrompt: string | undefined = sdk.directory
+  function promptDraftKey(sessionId: string | undefined, directory = currentDirectoryForPrompt ?? sdk.directory) {
+    if (sessionId) return PROMPT_KEY_PREFIX + sessionId
+    return `${PROMPT_KEY_PREFIX}draft:${directory ?? ""}`
+  }
+  function loadDocJSONFromStorage(sessionId: string | undefined, directory = currentDirectoryForPrompt ?? sdk.directory): any {
+    const key = promptDraftKey(sessionId, directory)
+    const raw = localStorage.getItem(key) ?? (!sessionId ? localStorage.getItem(PROMPT_KEY_PREFIX + "__draft__") : null)
     if (!raw) return undefined
     if (raw.startsWith("{")) {
       try { return JSON.parse(raw).doc } catch { return undefined }
@@ -2604,49 +2616,32 @@ const sessionMessagesLoaded = createMemo(() => {
     // 旧字符串格式迁移
     return docJSONFromPlainText(raw)
   }
-  function saveDocJSONToStorage(sessionId: string | undefined, docJSON: any) {
-    const key = PROMPT_KEY_PREFIX + (sessionId ?? "__draft__")
+  function saveDocJSONToStorage(sessionId: string | undefined, docJSON: any, directory = currentDirectoryForPrompt ?? sdk.directory) {
+    const key = promptDraftKey(sessionId, directory)
     if (docJSON?.content?.length) {
       localStorage.setItem(key, JSON.stringify({ v: 2, doc: docJSON }))
     } else {
       localStorage.removeItem(key)
     }
   }
-  const REVERT_DRAFT_KEY_PREFIX = "octo:make:revert-draft:"
-  type StoredRevertDraft = { docJSON: any; attachments: Attachment[] }
-  function savePendingRevertDraft(sessionId: string, draft: RevertDraft) {
-    if (!sessionId) return
-    try {
-      localStorage.setItem(
-        REVERT_DRAFT_KEY_PREFIX + sessionId,
-        JSON.stringify({ docJSON: draft.docJSON, attachments: draft.attachments ?? [] }),
-      )
-    } catch (err) {
-      console.warn("[octo:make] persist revert draft failed", { sessionId, err })
-    }
+  const revertDraftStorage = createRevertDraftStorage()
+  const savePendingRevertDraft = (sessionId: string, draft: RevertDraft) => revertDraftStorage.savePending(sessionId, draft)
+  const readPendingRevertDraft = (sessionId: string | undefined) =>
+    sessionId ? revertDraftStorage.readPending(sessionId) : null
+  const hasPendingRevertDraft = (sessionId: string | undefined) =>
+    sessionId ? revertDraftStorage.hasPending(sessionId) : false
+  const clearPendingRevertDraft = (sessionId: string | undefined) => {
+    if (sessionId) revertDraftStorage.clearPending(sessionId)
   }
-  function takePendingRevertDraft(sessionId: string | undefined): StoredRevertDraft | null {
-    if (!sessionId) return null
-    const key = REVERT_DRAFT_KEY_PREFIX + sessionId
-    try {
-      const raw = localStorage.getItem(key)
-      if (!raw) return null
-      localStorage.removeItem(key)
-      const parsed = JSON.parse(raw) as Partial<StoredRevertDraft> | null
-      if (!parsed || typeof parsed !== "object" || !parsed.docJSON) return null
-      return {
-        docJSON: parsed.docJSON,
-        attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
-      }
-    } catch {
-      try { localStorage.removeItem(key) } catch {}
-      return null
-    }
-  }
-  function clearPendingRevertDraft(sessionId: string | undefined) {
-    if (!sessionId) return
-    try { localStorage.removeItem(REVERT_DRAFT_KEY_PREFIX + sessionId) } catch {}
-  }
+  const saveNewChatRecovery = (directory: string | undefined, draft: RevertDraft) =>
+    revertDraftStorage.saveNewChatRecovery(directory, draft)
+  const takeNewChatRecovery = (directory: string | undefined) => revertDraftStorage.takeNewChatRecovery(directory)
+  const clearNewChatRecovery = (directory: string | undefined) => revertDraftStorage.clearNewChatRecovery(directory)
+  const persistWatchers = new Set<() => void>()
+  onCleanup(() => {
+    for (const stop of persistWatchers) stop()
+    persistWatchers.clear()
+  })
 
   // promptDoc: ProseMirror doc JSON，权威源（持久化用）
   const [promptDoc, setPromptDoc] = createSignal<any>(loadDocJSONFromStorage(params.id))
@@ -2655,20 +2650,43 @@ const sessionMessagesLoaded = createMemo(() => {
   createEffect(on(promptDoc, (json) => {
     saveDocJSONToStorage(currentSessionIdForPrompt, json)
   }, { defer: true }))
-  // 切换 session：加载新 doc + 让 editor 重建
-  createEffect(on(() => params.id, (newId) => {
-    currentSessionIdForPrompt = newId
-    const pendingRevert = takePendingRevertDraft(newId)
-    const json = pendingRevert ? pendingRevert.docJSON : loadDocJSONFromStorage(newId)
-    if (pendingRevert) setAttachments(pendingRevert.attachments)
-    setPromptDoc(json)
+  // 切换 session/目录：加载新 doc + 让 editor 重建
+  const replaceComposerDoc = (json: any) => {
     requestAnimationFrame(() => {
       const ref = proseMirrorRef1?.isAlive() ? proseMirrorRef1 : (proseMirrorRef2?.isAlive() ? proseMirrorRef2 : undefined)
       if (ref) {
         ref.replaceDoc(json ?? { type: "doc", content: [{ type: "paragraph" }] })
       }
     })
+  }
+  createEffect(on(() => [params.id, sdk.directory] as const, ([newId, dir]) => {
+    currentSessionIdForPrompt = newId
+    currentDirectoryForPrompt = dir
+    if (!newId) {
+      const recovery = takeNewChatRecovery(dir)
+      if (recovery) {
+        setPromptDoc(recovery.docJSON)
+        setAttachments(recovery.attachments as Attachment[])
+        replaceComposerDoc(recovery.docJSON)
+        return
+      }
+    }
+    const pendingRevert = readPendingRevertDraft(newId)
+    const json = pendingRevert ? pendingRevert.docJSON : loadDocJSONFromStorage(newId, dir)
+    if (pendingRevert) setAttachments(pendingRevert.attachments as Attachment[])
+    setPromptDoc(json)
+    replaceComposerDoc(json)
   }, { defer: true }))
+  onMount(() => {
+    if (params.id) return
+    const recovery = takeNewChatRecovery(sdk.directory)
+    if (!recovery) return
+    currentSessionIdForPrompt = undefined
+    currentDirectoryForPrompt = sdk.directory
+    setPromptDoc(recovery.docJSON)
+    setAttachments(recovery.attachments as Attachment[])
+    replaceComposerDoc(recovery.docJSON)
+  })
   function restoreComposerText(text: string) {
     const doc = docJSONFromPlainText(text)
     const ref = proseMirrorRef1?.isAlive() ? proseMirrorRef1 : (proseMirrorRef2?.isAlive() ? proseMirrorRef2 : undefined)
@@ -2681,15 +2699,6 @@ const sessionMessagesLoaded = createMemo(() => {
 
   // ── 对话回退（回退到本轮对话前）──
   const [revertPanelID, setRevertPanelID] = createSignal<string | null>(null)
-  const [pendingNewChatAttachments, setPendingNewChatAttachments] = createSignal<Attachment[] | null>(null)
-
-  createEffect(on(() => params.id, (id) => {
-    if (id) return
-    const pending = pendingNewChatAttachments()
-    if (!pending) return
-    setPendingNewChatAttachments(null)
-    setAttachments(pending)
-  }, { defer: true }))
 
   // chip 重建用的技能表：name = skillName（斜杠命令名），label = displayName（气泡里显示的 @label）
   const revertSkills = createMemo(() => revertSkillsFromConfig(skillConfig()))
@@ -3147,7 +3156,10 @@ const sessionMessagesLoaded = createMemo(() => {
 
   /** 回退公共执行段：server revert（消息移除 + .gitignore 外项目文件恢复）→ store 合并 →
    *  前端文件恢复/.history 清理 → 打开 tab 刷新。返回重建草稿及完整历史下的首轮判定；busy/回退失败返回 null。 */
-  async function executeRevertTransaction(msg: Message): Promise<{ draft: RevertDraft; isFirst: boolean } | null> {
+  async function executeRevertTransaction(
+    msg: Message,
+    opts?: { willDeleteSession?: boolean },
+  ): Promise<{ draft: RevertDraft; isFirst: boolean } | null> {
     const tx = await prepareRevertTransaction(msg)
     if (!tx) return null
     const { guard, isUiCurrent } = tx
@@ -3169,7 +3181,15 @@ const sessionMessagesLoaded = createMemo(() => {
     const client = sdk.client
 
     // 破坏性回退前持久化恢复草稿：服务端回退成功后即使切换会话，原始输入/附件仍可恢复。
-    savePendingRevertDraft(guard.sid, tx.draft)
+    const willDeleteFirst = tx.isFirst && !!opts?.willDeleteSession
+    const draftSaved = savePendingRevertDraft(guard.sid, tx.draft)
+    const newChatSaved = willDeleteFirst ? saveNewChatRecovery(guard.directory, tx.draft) : true
+    if (!draftSaved || !newChatSaved) {
+      if (draftSaved) clearPendingRevertDraft(guard.sid)
+      if (newChatSaved && willDeleteFirst) clearNewChatRecovery(guard.directory)
+      toastIfCurrent("草稿持久化失败，已阻止破坏性回退")
+      return null
+    }
     let revertResult: Awaited<ReturnType<typeof sdk.client.session.revert>>
     try {
       revertResult = await client.session.revert({
@@ -3179,6 +3199,7 @@ const sessionMessagesLoaded = createMemo(() => {
       })
     } catch (err) {
       clearPendingRevertDraft(guard.sid)
+      if (willDeleteFirst) clearNewChatRecovery(guard.directory)
       if (isUiCurrent()) {
         showOctoToast({ title: "回退失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" })
       } else {
@@ -3307,14 +3328,28 @@ const sessionMessagesLoaded = createMemo(() => {
       return
     }
     try {
-      const result = await executeRevertTransaction(msg)
-      if (!result || !isSessionViewCurrent(view)) return
+      const result = await executeRevertTransaction(msg, { willDeleteSession: true })
+      if (!result) return
+      if (!isSessionViewCurrent(view)) {
+        if (result.isFirst) clearNewChatRecovery(view.directory)
+        return
+      }
       const { draft, isFirst } = result
 
       if (isFirst) {
         tracker.interaction({ module: "design", name: "revert-session-restart" })
         const ok = await removeSession(sdk.client, sid)
-        if (!ok) return
+        if (!ok) {
+          clearNewChatRecovery(view.directory)
+          if (isSessionViewCurrent(view)) {
+            const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
+            if (ref) ref.replaceDoc(draft.docJSON)
+            else setPromptDoc(draft.docJSON)
+            setAttachments(draft.attachments)
+            setRevertPanelID(null)
+          }
+          return
+        }
         clearPendingRevertDraft(sid)
         if (sdk.directory === view.directory) {
           sync.set(
@@ -3328,22 +3363,10 @@ const sessionMessagesLoaded = createMemo(() => {
           }
           localStorage.removeItem(PROMPT_KEY_PREFIX + sid)
         }
-        // 先持久化到新会话草稿，确保删除会话期间用户切换会话也不丢原始输入/附件
-        saveDocJSONToStorage(undefined, draft.docJSON)
-        setPendingNewChatAttachments(draft.attachments.length > 0 ? draft.attachments : null)
         if (!isSessionViewCurrent(view)) return
         setRevertPanelID(null)
         navigate("/make", { replace: true })
         showOctoToast({ title: "已回退并删除当前会话，消息已恢复到输入框" })
-        // 兜底：rAF 时序上晚于路由切换提交的全部 effect（含 :733 清空附件与上面的 pending effect），
-        // pending effect 因任何时序问题未消费时由此直接应用；两者幂等（都先置 null 再应用，先到先得）
-        requestAnimationFrame(() => {
-          if (sdk.directory !== view.directory || params.id) return
-          const pending = pendingNewChatAttachments()
-          if (!pending) return
-          setPendingNewChatAttachments(null)
-          setAttachments(pending)
-        })
         return
       }
 
@@ -3353,7 +3376,6 @@ const sessionMessagesLoaded = createMemo(() => {
       else setPromptDoc(draft.docJSON)
       setAttachments(draft.attachments)
       setRevertPanelID(null)
-      clearPendingRevertDraft(sid)
       showOctoToast({ title: "已回退到此消息之前，消息已恢复到输入框" })
     } finally {
       lock()
@@ -3413,6 +3435,14 @@ const sessionMessagesLoaded = createMemo(() => {
       const sendDirectory = view.directory
       const sendClient = sdk.client
       const sendBaseDir = projectDir()
+      let sendFailed = false
+      const restoreDraftToComposer = () => {
+        if (!isSessionViewCurrent(view)) return
+        const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
+        if (ref) ref.replaceDoc(draft.docJSON)
+        else setPromptDoc(draft.docJSON)
+        setAttachments(draft.attachments)
+      }
       const sendOptions: SendMessageOptions = {
         view,
         directory: sendDirectory,
@@ -3422,20 +3452,19 @@ const sessionMessagesLoaded = createMemo(() => {
         planSessionId: activePlanSessionId(),
         patternSessionId: activePatternSessionId(),
         attachmentSnapshot: draft.attachments,
+        onFailed: () => {
+          sendFailed = true
+          restoreDraftToComposer()
+        },
       }
       setAttachments(draft.attachments)
       const ok = await sendMessage(sid, text, modelKey, mentions, undefined, draft.attachments, sendOptions)
-      if (ok) clearPendingRevertDraft(sid)
       if (!isSessionViewCurrent(view)) return
       if (!ok) {
-        // 真实发送失败（sendMessage 内部已 toast；slash 命令路径已返回 true 不落此处）：草稿落回输入框，不丢消息
-        const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
-        if (ref) ref.replaceDoc(draft.docJSON)
-        else setPromptDoc(draft.docJSON)
-        setAttachments(draft.attachments)
-        clearPendingRevertDraft(sid)
+        restoreDraftToComposer()
         return
       }
+      if (sendFailed) return
       proseMirrorRef1?.clear?.()
       proseMirrorRef2?.clear?.()
       setPrompt("")
@@ -5563,14 +5592,16 @@ const sessionMessagesLoaded = createMemo(() => {
    */
   async function buildArtifactFolderPrefix(
     sessionId: string,
-    ctx?: { baseDir?: string; client?: typeof sdk.client },
+    ctx?: { baseDir?: string; client?: typeof sdk.client; isCodeWorkspace?: boolean },
   ): Promise<string> {
     const folderProjDir = ctx?.baseDir ?? projectDir()
     if (!folderProjDir || !sessionId) return ""
     // 代码工作区：注入 [Workspace] 提示词（直接在本工作区内读写项目文件），不走产物目录规则。
     // 产物目录声明式映射为工作区目录本身,与 octo_make.txt 中按 [Workspace]/[Artifact Folder]
     // 前缀分流的输出规则一一对应。
-    if (kindOf(layout.projects.list().find((x) => x.worktree === folderProjDir)) === "code") {
+    const isCodeWorkspace =
+      ctx?.isCodeWorkspace ?? kindOf(layout.projects.list().find((x) => x.worktree === folderProjDir)) === "code"
+    if (isCodeWorkspace) {
       return [
         `[Workspace]: ${folderProjDir}`,
         `这是一个代码工作区，用户的代码项目就在此目录中。请直接在本工作区内工作：用 read / write / edit / bash 等工具读写、创建与修改项目文件，相对路径相对工作区根目录解析。本工作区的产物目录（artifact folder）即本工作区目录本身——需要落盘的文件在项目内选择合适位置写入，不要写入 .octo 会话目录，也不要用 <artifact> 标签直接输出产物内容（write / edit 成功后用 <artifact type="text/link"> 返回文件路径除外）。`,
@@ -5613,6 +5644,8 @@ const sessionMessagesLoaded = createMemo(() => {
     planSessionId?: string | null
     patternSessionId?: string | null
     attachmentSnapshot?: Attachment[]
+    onPersisted?: () => void
+    onFailed?: () => void
   }
 
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
@@ -5626,11 +5659,59 @@ const sessionMessagesLoaded = createMemo(() => {
     const patternSessionId = options?.patternSessionId !== undefined ? options.patternSessionId : activePatternSessionId()
     const isUiCurrent = () => isSessionViewCurrent(view)
     const sourceAttachments = (options?.attachmentSnapshot ?? attachmentSnapshot ?? attachments()).map((a) => ({ ...a }))
+    const selections = (mentions ?? []).map((m) => ({ ...m }))
+    const commandsSnapshot = [...(sync.data.command ?? [])]
+    const loadedSkillsSnapshot = skillToolCalls()
+    const isCodeWorkspace = baseDir
+      ? kindOf(layout.projects.list().find((x) => x.worktree === baseDir)) === "code"
+      : false
     const api = getDesktopApi()
+    const pendingDraft = hasPendingRevertDraft(sessionId)
+    let persistedNotified = false
+    let stopPersistWatch: (() => void) | undefined
+    const finishPersistWatch = () => {
+      stopPersistWatch?.()
+      stopPersistWatch = undefined
+    }
+    const markPersisted = () => {
+      if (persistedNotified) return
+      persistedNotified = true
+      finishPersistWatch()
+      clearPendingRevertDraft(sessionId)
+      options?.onPersisted?.()
+    }
+    const watchPersisted = (knownIds: Set<string>, expectedID: string | undefined) => {
+      if (!pendingDraft && !options?.onPersisted) return
+      let disposeRoot: (() => void) | undefined
+      let stopped = false
+      const stop = () => {
+        if (stopped) return
+        stopped = true
+        persistWatchers.delete(stop)
+        disposeRoot?.()
+        disposeRoot = undefined
+      }
+      disposeRoot = createRoot((dispose) => {
+        createEffect(() => {
+          const list = (sync.data.message?.[sessionId] ?? []) as Message[]
+          const persisted = expectedID
+            ? list.some((m) => m.id === expectedID && m.role === "user")
+            : list.some(
+                (m) =>
+                  !knownIds.has(m.id) &&
+                  m.role === "user" &&
+                  isVisibleUserMessage(m, sync.data.part[m.id]),
+              )
+          if (persisted) queueMicrotask(() => markPersisted())
+        })
+        return dispose
+      })
+      persistWatchers.add(stop)
+      stopPersistWatch = stop
+    }
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
-      const selections = mentions ?? []
       // 设计规划模式:目标会话是规划子会话。skill 不在规划会话执行(octo_make_plan 已禁用 skill),
       // 暂存进 handoff,等 [confirm-plan] 确认后在主会话(octo_make)统一执行。
       const inPlanSession = sessionId === planSessionId
@@ -5760,7 +5841,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // design-plan 表单流程直接冲突,normal 的 [Artifact Folder] 对纯对话流程只是噪音。
       const artifactFolderPrefix = inPlanSession
         ? ""
-        : await buildArtifactFolderPrefix(sessionId, { baseDir, client })
+        : await buildArtifactFolderPrefix(sessionId, { baseDir, client, isCodeWorkspace })
 
       // jk-j60099994-replace-with-60062650-octoapp-make-index-1-start
       // jk-j60099994-replace-with-60062650-octoapp-make-index-1-end
@@ -5771,13 +5852,13 @@ const sessionMessagesLoaded = createMemo(() => {
       // and supply it as arguments to each skill command.
       console.log("[MakePage] slash-detect input:", {
         processedText,
-        cmdCount: sync.data?.command?.length ?? 0,
-        cmdNames: sync.data?.command?.map((c) => `${c.name}(${c.source})`) ?? [],
+        cmdCount: commandsSnapshot.length,
+        cmdNames: commandsSnapshot.map((c) => `${c.name}(${c.source})`),
       })
 
       // 命令名可能含空格 (chip 名带空格时,如 skillName="my skill"),
       // 按名字长度降序排,优先匹配最长命令,避免 "foo" 抢前缀于 "foo bar"。
-      const sortedCommands = [...sync.data.command].sort((a, b) => b.name.length - a.name.length)
+      const sortedCommands = [...commandsSnapshot].sort((a, b) => b.name.length - a.name.length)
 
       // 扫描 processedText 中所有合法命令的起始与结束位置
       interface CommandMatch {
@@ -5937,6 +6018,8 @@ const sessionMessagesLoaded = createMemo(() => {
         if (failedCmds.length > 0 && isUiCurrent()) {
           restoreComposerText(failedCmds.map((cmd) => `/${cmd}`).join(" ") + (cleanPrompt ? ` ${cleanPrompt}` : ""))
         }
+        if (failedCmds.length === 0) markPersisted()
+        else options?.onFailed?.()
         // 命令已自包含执行（含技能命令流式跑回复）= 发送成功；失败命令已由上方
         // restoreComposerText + executeSessionCommand 内部 toast 处理。返回 true——
         // 否则 handleRegenerateMessage 的 !ok 会把草稿误回填输入框（命令明明执行了）
@@ -5946,7 +6029,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
       let promptText = processedText
 
-      const loadedSkills = skillToolCalls()
+      const loadedSkills = loadedSkillsSnapshot
       if (loadedSkills.length > 0) {
         const skillPrefix = loadedSkills
           .filter(call => call.status === "done" && call.output)
@@ -6006,20 +6089,29 @@ const sessionMessagesLoaded = createMemo(() => {
         inputText: text.slice(0, 30)
       })
       
+      const knownMessageIds = new Set((sync.data.message?.[sessionId] ?? []).map((m) => m.id))
+      const promptMessageID = await prepareDelivery(sessionId, baseDir)
+      watchPersisted(knownMessageIds, promptMessageID)
       // 不 await 整个 stream:session.prompt 是 streaming API,await 在 stream 完成才 resolve。
       // 若 await,sending 会一直 true 到模型回复结束,输入框被全程禁用。
       // fire-and-forget + .catch:sendMessage 立即返回,handleSubmit 的 finally 把 sending 重置,
       // 模型回复期间靠 effectiveBusy() (handleSubmit 入口处 early-return) 防重入。
       void client.session.prompt({
-        messageID: await prepareDelivery(sessionId, baseDir),
+        messageID: promptMessageID,
         sessionID: sessionId,
         agent: sessionId === planSessionId ? "octo_make_plan" : sessionId === patternSessionId ? "ict_pattern" : "octo_make",
         ...getModelRequest(modelKey),
         parts,
+      }).then(() => {
+        markPersisted()
       }).catch(err => {
         console.error("[MakePage] prompt failed", err)
-        if (isUiCurrent()) {
-          showOctoToast({ title: "发送失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+        if (!persistedNotified) {
+          finishPersistWatch()
+          options?.onFailed?.()
+          if (isUiCurrent()) {
+            showOctoToast({ title: "发送失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+          }
         }
       }).finally(() => {
         // Fix 8: 自愈校验。首条消息的 SSE 事件可能落在断线重连窗口内永久丢失
@@ -6042,6 +6134,8 @@ const sessionMessagesLoaded = createMemo(() => {
       return true
     } catch (err) {
       console.error("[MakePage] prompt failed", err)
+      finishPersistWatch()
+      options?.onFailed?.()
       if (isUiCurrent()) {
         showOctoToast({ title: "发送失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
       }
