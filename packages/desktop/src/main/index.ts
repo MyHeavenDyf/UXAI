@@ -74,6 +74,7 @@ import { parseSharedSessionLink } from "./shared-session"
 import * as FastuiDevServer from "./fastui-devserver"
 import * as FastuiExport from "./fastui-export"
 import * as SkillRefresh from "./skill-refresh"
+import { setWorkspaceRootsServerInfo } from "./workspace-roots"
 import { initLogging } from "./logging"
 import { parseMarkdown } from "./markdown"
 import { isProxyConfigV2, proxyConfigFile, readProxyConfig, maskProxyUrl } from "./proxy-config"
@@ -467,6 +468,8 @@ async function initialize(storage: DesktopStorage) {
     // restartSidecar 重新设置。
     FastuiExport.setServerInfo({ url, username: "opencode", password })
     SkillRefresh.setSkillRefreshServerInfo({ url, username: "opencode", password })
+    // D-SEC-6-4①:当前工作区根由主进程自己向 sidecar 查 GET /project 推导(文件类 IPC 的允许根)
+    setWorkspaceRootsServerInfo({ url, username: "opencode", password })
     serverReady.resolve({
       url,
       username: "opencode",
@@ -629,6 +632,7 @@ function handleSidecarExit(code: number) {
   // server 没了就别再问它要 skill 位置 —— 留着会让每次导出白等一个查询超时
   FastuiExport.setServerInfo(null)
   SkillRefresh.setSkillRefreshServerInfo(null)
+  setWorkspaceRootsServerInfo(null)
   // uptime 窗口已中断,旧 reset timer 不取消的话会在 crash 序列中途清零计数,
   // 耗尽保护被 ~45s 周期的 crash loop 无限绕过(E2E 实测踩过)
   cancelSidecarUptimeReset()
@@ -675,6 +679,11 @@ async function restartSidecar() {
       password: cfg.password,
     })
     SkillRefresh.setSkillRefreshServerInfo({
+      url: `http://${cfg.hostname}:${cfg.port}`,
+      username: "opencode",
+      password: cfg.password,
+    })
+    setWorkspaceRootsServerInfo({
       url: `http://${cfg.hostname}:${cfg.port}`,
       username: "opencode",
       password: cfg.password,

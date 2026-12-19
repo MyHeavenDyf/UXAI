@@ -1,5 +1,13 @@
 import { isSafePathSegment, sanitizeSessionSegment } from "./ipc-path-guards"
 import { assertPathUnderRoot, assertRemoteHttpUrl } from "./ipc-file-guard"
+import {
+  POWERSHELL_EXPAND_ARCHIVE_COMMAND,
+  assertAllowedOpenApp,
+  assertExternalLinkUrl,
+  assertOpenPathTarget,
+  powershellExpandArchiveEnv,
+} from "./ipc-process-guard"
+import { currentWorkspaceRoots } from "./workspace-roots"
 import { execFile, execFileSync, execSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, readdirSync, statSync, globSync, createWriteStream } from "node:fs"
@@ -168,7 +176,10 @@ const authorizedRootsFile = () => join(app.getPath("userData"), "authorized-list
 //   ② `<app temp>/octo` —— 应用临时区;
 //   ③ OctoAgent 自有数据目录 —— `~/.octo`(设计/原型产物等)、octo 配置目录、uploads 根
 //      (都由主进程推导的固定目录,不是渲染进程可控的任意路径);
-//   ④ 本次会话显式授权目录 —— 用户经**主进程原生对话框**选定(6-3 显式授权通道:默认拒绝、不落盘)。
+//   ④ 本次会话显式授权目录 —— 用户经**主进程原生对话框**选定(6-3 显式授权通道:默认拒绝、不落盘);
+//   ⑤ **当前工作区根**(D-SEC-6-4①)—— 主进程自己向本机 sidecar 查 `GET /project` 推导
+//      (instance/workspace 状态,不是渲染进程每次调用传进来的路径);相对路径按这些根解析。
+//      白名单外(真正任意路径)仍然一律拒绝,符号链接逃逸仍然拒绝。
 const sessionAuthorizedFileRoots = new Set<string>()
 
 function octoConfigDir() {
@@ -181,12 +192,17 @@ async function fileAccessRoots(): Promise<string[]> {
   if (uploadsDir) appOwned.push(uploadsDir)
   // authorize 的 realpath 根表会丢弃不存在的根 → 往尚未创建的目录写会被误拒,故先确保自有根存在。
   await Promise.all(appOwned.map((root) => mkdir(root, { recursive: true }).catch(() => {})))
-  return [...appOwned, ...(await readAuthorizedWorkspaceRoots(authorizedRootsFile())), ...sessionAuthorizedFileRoots]
+  return [
+    ...appOwned,
+    ...(await readAuthorizedWorkspaceRoots(authorizedRootsFile())),
+    ...(await currentWorkspaceRoots()),
+    ...sessionAuthorizedFileRoots,
+  ]
 }
 
 /** 校验渲染进程给的路径;通过则返回解析后的绝对路径(后续 I/O 用它,不要再用原始入参)。 */
 async function authorizeIpcPath(path: string): Promise<string> {
-  return assertPathUnderRoot(path, await fileAccessRoots())
+  return assertPathUnderRoot(path, await fileAccessRoots(), await currentWorkspaceRoots())
 }
 
 /** 主进程原生对话框选中的目录 = 用户显式授权(6-3):记为本次会话允许根。 */
@@ -575,15 +591,26 @@ export function registerIpcHandlers(deps: Deps) {
     },
   )
 
+  // D-SEC-5①(R-161):协议白名单 —— 只允许 http/https/mailto。
+  // `file:` 会变成「本地任意读 / 本地程序启动」,自定义协议(smb:/javascript:/data:/应用私有 scheme)同样不接受。
+  // 用 `ipcMain.on`(非 invoke)故无法把拒绝抛回渲染端,这里只记日志、不启动任何东西。
   ipcMain.on("open-link", (_event: IpcMainEvent, url: string) => {
-    void shell.openExternal(url)
+    try {
+      void shell.openExternal(assertExternalLinkUrl(url))
+    } catch (err) {
+      log.warn("[octo:open-link] denied", { url, reason: err instanceof Error ? err.message : String(err) })
+    }
   })
 
+  // D-SEC-5①(R-161):`app` 只能是应用内已知的「打开方式」枚举(渲染端 session-header 的固定清单),
+  // 不再能执行任意程序;目标路径必须是绝对路径。不带 app 时行为不变(shell.openPath)。
   ipcMain.handle("open-path", async (_event: IpcMainInvokeEvent, path: string, app?: string) => {
-    if (!app) return shell.openPath(path)
+    const target = assertOpenPathTarget(path)
+    if (!app) return shell.openPath(target)
+    const allowed = assertAllowedOpenApp(app)
     await new Promise<void>((resolve, reject) => {
       const [cmd, args] =
-        process.platform === "darwin" ? (["open", ["-a", app, path]] as const) : ([app, [path]] as const)
+        process.platform === "darwin" ? (["open", ["-a", allowed, target]] as const) : ([allowed, [target]] as const)
       execFile(cmd, args, (err) => (err ? reject(err) : resolve()))
     })
   })
@@ -1951,9 +1978,12 @@ export function registerIpcHandlers(deps: Deps) {
     try {
       await new Promise<void>((resolve, reject) => {
         if (process.platform === "win32") {
+          // D-SEC-5①(R-162):命令串是**常量**,路径只经环境变量传入 —— 原来 `-Path '${zipPath}'`
+          // 的单引号插值可被含 `'` 的路径闭合后注入任意 PowerShell。改用 -LiteralPath(不通配)。
           execFile(
             "powershell",
-            ["-NoProfile", "-Command", `Expand-Archive -Path '${zipPath}' -DestinationPath '${extractDir}' -Force`],
+            ["-NoProfile", "-Command", POWERSHELL_EXPAND_ARCHIVE_COMMAND],
+            { env: { ...process.env, ...powershellExpandArchiveEnv(zipPath, extractDir) } },
             (err) => (err ? reject(err) : resolve()),
           )
         } else {

@@ -5,8 +5,8 @@
  * 复用 `list-directory.ts` 的 `authorize`（M9-27 已建立的同一套「字面根 + realpath 根、
  * 符号链接感知」归属判断），不另写一份：
  *
- *   · 入参路径必须是绝对路径（相对路径按主进程 cwd 解析，等于把边界交给 cwd，不接受）；
- *   · 字面上必须落在某个允许根内；
+ *   · 绝对路径：字面上必须落在某个允许根内；
+ *   · 相对路径（D-SEC-6-4①）：按**当前工作区根**解析后再判归属，不按主进程 cwd、也不直接拒绝；
  *   · realpath 后仍必须落在某个允许根的 realpath 内（拦「根内软链指向根外」的逃逸）。
  *
  * URL 侧只做协议白名单：`download-resource` 的目标必须是 http(s)，拒绝 `file:`（本地读）
@@ -25,22 +25,43 @@ export class IpcPathDenied extends Error {
 /**
  * 解析后的路径必须落在允许根内，否则抛 `IpcPathDenied`。
  * 返回解析后的绝对路径（调用方应对它做后续 I/O，不要再用原始入参）。
+ *
+ * D-SEC-6-4①：相对路径不再直接拒绝、也不再按主进程 cwd 解析，而是**按当前工作区根解析**
+ * （`relativeBases`，由主进程自己向 sidecar 推导，见 `workspace-roots.ts`）。解析结果**仍必须**
+ * 通过同一套 `authorize`（字面根 + realpath 根）—— 相对路径逃逸（`../../…`）照旧拒绝，
+ * 白名单外的绝对路径照旧拒绝，没有因此放宽 6-1。
  */
-export async function assertPathUnderRoot(path: string, roots: string[]): Promise<string> {
+export async function assertPathUnderRoot(
+  path: string,
+  roots: string[],
+  relativeBases: string[] = [],
+): Promise<string> {
   if (typeof path !== "string" || path.length === 0) {
     throw new IpcPathDenied(`拒绝访问(非法路径): ${String(path)}`)
   }
-  if (!isAbsolute(path)) {
+  if (isAbsolute(path)) {
+    const resolved = resolve(path)
+    try {
+      await authorize(resolved, roots)
+    } catch {
+      // authorize 的拒绝原因（不在根内 / 经符号链接逃逸）对渲染进程不细说，统一口径。
+      throw new IpcPathDenied(`拒绝访问白名单外路径: ${path}`)
+    }
+    return resolved
+  }
+  if (relativeBases.length === 0) {
     throw new IpcPathDenied(`拒绝访问(非绝对路径): ${path}`)
   }
-  const resolved = resolve(path)
-  try {
-    await authorize(resolved, roots)
-  } catch {
-    // authorize 的拒绝原因（不在根内 / 经符号链接逃逸）对渲染进程不细说，统一口径。
-    throw new IpcPathDenied(`拒绝访问白名单外路径: ${path}`)
+  for (const base of relativeBases) {
+    const resolved = resolve(base, path)
+    try {
+      await authorize(resolved, roots)
+      return resolved
+    } catch {
+      // 换下一个工作区根继续试；全部失败才拒绝。
+    }
   }
-  return resolved
+  throw new IpcPathDenied(`拒绝访问(相对路径不在当前工作区根内): ${path}`)
 }
 
 /** 只允许 http(s)：拒绝 `file:`（本地任意读）与其它协议。 */

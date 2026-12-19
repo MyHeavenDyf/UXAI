@@ -21,19 +21,42 @@ export function resolveAppPath(appName: string) {
   return resolveWindowsAppPath(appName)
 }
 
+/**
+ * D-SEC-5①（R-160）：`wslPath` 去掉 shell 插值。
+ *
+ * 原实现对 `~/…` 拼 `wslpath -u "$HOME<suffix>"` 再交给 `wsl -e sh -lc`，只转义了 `"`，
+ * `$()` / 反引号 / `;` / `|` / `&&` 全部未转义 → 渲染进程可控的 Windows+WSL 命令注入。
+ * 现在：**用户输入只作为 `wslpath` 的单个 argv 元素**（数组形式、不经 shell），
+ * `~` 展开在 JS 里用主进程单独取到的 `$HOME` 拼接（那条 `sh -lc` 的命令串是**常量**、不含用户输入）。
+ *
+ * ⚠️ 本机无 Windows+WSL：实机行为**未验证**，仅有参数构造的单测证据（apps.test.ts）。
+ */
+export function wslpathArgs(path: string, mode: "windows" | "linux" | null, home: string | null): string[] {
+  if (typeof path !== "string" || path.length === 0) {
+    throw new Error(`WSL_PATH_REJECTED: ${String(path)}`)
+  }
+  // 以 - 开头会被 wslpath 当成开关（等价于参数注入），直接拒绝。
+  if (path.startsWith("-")) {
+    throw new Error(`WSL_PATH_REJECTED: ${path}`)
+  }
+  const flag = mode === "windows" ? "-w" : "-u"
+  if (!path.startsWith("~")) return ["-e", "wslpath", flag, path]
+  if (!home) {
+    throw new Error(`WSL_PATH_REJECTED: 无法解析 WSL $HOME: ${path}`)
+  }
+  return ["-e", "wslpath", flag, home + path.slice(1)]
+}
+
+/** WSL 内的 `$HOME`；命令串是常量，不含任何用户输入。 */
+function wslHome(): string {
+  return execFileSync("wsl", ["-e", "sh", "-lc", 'printf %s "$HOME"']).toString().trim()
+}
+
 export function wslPath(path: string, mode: "windows" | "linux" | null): string {
   if (process.platform !== "win32") return path
 
-  const flag = mode === "windows" ? "-w" : "-u"
   try {
-    if (path.startsWith("~")) {
-      const suffix = path.slice(1)
-      const cmd = `wslpath ${flag} "$HOME${suffix.replace(/"/g, '\\"')}"`
-      const output = execFileSync("wsl", ["-e", "sh", "-lc", cmd])
-      return output.toString().trim()
-    }
-
-    const output = execFileSync("wsl", ["-e", "wslpath", flag, path])
+    const output = execFileSync("wsl", wslpathArgs(path, mode, path.startsWith("~") ? wslHome() : null))
     return output.toString().trim()
   } catch (error) {
     throw new Error(`Failed to run wslpath: ${String(error)}`, { cause: error })

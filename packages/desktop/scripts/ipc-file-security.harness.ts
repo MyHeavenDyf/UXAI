@@ -11,7 +11,7 @@
  */
 import { mock } from "bun:test"
 import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import archiver from "archiver"
 
@@ -27,6 +27,21 @@ process.env.XDG_CONFIG_HOME = join(root, "xdg-config")
 const handlers = new Map<string, (event: any, ...args: any[]) => any>()
 const dialogState: { open?: { canceled: boolean; filePaths: string[] } } = {}
 const fetched: string[] = []
+/** D-SEC-5①：记录主进程真正交给 shell 的外部调用（断言「被拒的协议/程序一次都没启动」）。 */
+const openedExternal: string[] = []
+const openedPaths: string[] = []
+/** D-SEC-6-4①：扮演 sidecar 的 `GET /project`（当前工作区根的唯一来源）。 */
+const sidecarProjects: { worktrees: unknown[]; status?: number } = { worktrees: [] }
+const sidecar = Bun.serve({
+  port: 0,
+  fetch(req) {
+    const url = new URL(req.url)
+    if (url.pathname !== "/project") return new Response("not found", { status: 404 })
+    if (sidecarProjects.status) return new Response("nope", { status: sidecarProjects.status })
+    return Response.json(sidecarProjects.worktrees.map((worktree, index) => ({ id: `p${index}`, worktree })))
+  },
+})
+const sidecarUrl = `http://127.0.0.1:${sidecar.port}`
 
 const electronMock: any = {
   app: {
@@ -50,7 +65,16 @@ const electronMock: any = {
       return new Response("payload")
     },
   },
-  shell: { openPath: async () => "", openExternal: () => {}, showItemInFolder: () => {} },
+  shell: {
+    openPath: async (path: string) => {
+      openedPaths.push(path)
+      return ""
+    },
+    openExternal: (url: string) => {
+      openedExternal.push(url)
+    },
+    showItemInFolder: () => {},
+  },
   clipboard: { readImage: () => ({ isEmpty: () => true }), writeText: () => {} },
   BrowserWindow: { fromWebContents: () => null },
   Notification: class {},
@@ -85,6 +109,7 @@ mock.module("electron-log/main.js", () => ({ default: logger, ...logger }))
 mock.module("electron-store", () => ({ default: class { get() { return undefined } set() {} } }))
 
 const Ipc = await import("../src/main/ipc")
+const WorkspaceRoots = await import("../src/main/workspace-roots")
 
 const fakeEvent = { sender: { id: 1, isDestroyed: () => false, send: noop } }
 const invoke = (name: string, ...args: any[]) => {
@@ -337,9 +362,113 @@ await scenario("E1 authorize-file-root 主进程弹窗选目录 → 本会话放
   assert(Buffer.from(buf).toString("utf-8") === "granted-content", "授权后读取失败")
 })
 
+// ── D-SEC-6-4①：当前工作区根自动登记 + 相对路径按工作区根解析 ──────────────
+// 来源：主进程自己向本机 sidecar 查询 `GET /project`（server 端 DB 里已打开项目的 worktree），
+// **不接收渲染进程给的路径**。白名单外（真正任意路径）仍然一律拒绝。
+const currentWorkspace = join(root, "current-workspace")
+mkdirSync(join(currentWorkspace, "sub"), { recursive: true })
+writeFileSync(join(currentWorkspace, "sub", "file.txt"), "workspace-content", "utf-8")
+
+await scenario("W1 当前工作区根(未经对话框授权)自动放行 read-file-buffer", async () => {
+  sidecarProjects.worktrees = [currentWorkspace]
+  WorkspaceRoots.setWorkspaceRootsServerInfo({ url: sidecarUrl, username: "opencode", password: "p" })
+  const buf = await invoke("read-file-buffer", join(currentWorkspace, "sub", "file.txt"))
+  assert(Buffer.from(buf).toString("utf-8") === "workspace-content", "当前工作区根内读取失败")
+})
+
+await scenario("W2 当前工作区根自动放行 write-file-buffer", async () => {
+  const target = join(currentWorkspace, "sub", "written.bin")
+  await invoke("write-file-buffer", target, new TextEncoder().encode("ok").buffer)
+  assert(readFileSync(target, "utf-8") === "ok", "当前工作区根内写入失败")
+})
+
+await scenario("W3 相对路径按当前工作区根解析(不再按主进程 cwd、也不再直接拒绝)", async () => {
+  const buf = await invoke("read-file-buffer", join("sub", "file.txt"))
+  assert(Buffer.from(buf).toString("utf-8") === "workspace-content", "相对路径未按工作区根解析")
+})
+
+await scenario("W4 相对路径逃逸出工作区根 → 拒绝", async () => {
+  const victim = victimFile()
+  await expectRejected(invoke("read-file-buffer", join("..", "..", "outside", "victim.txt")), "相对路径逃逸")
+  assert(readFileSync(victim, "utf-8") === "original", "victim 被读/改")
+})
+
+await scenario("W5 当前工作区根之外的绝对路径仍一律拒绝(6-1 未放宽)", async () => {
+  await expectRejected(invoke("read-file-buffer", victimFile()), "工作区根外绝对路径")
+  await expectRejected(invoke("write-file-buffer", join(outside, "still-denied.bin"), new ArrayBuffer(1)), "工作区根外写入")
+  assert(!existsSync(join(outside, "still-denied.bin")), "白名单外文件被创建")
+})
+
+await scenario("W6 sidecar 不可达 → 不新增任何根,相对路径仍拒绝", async () => {
+  WorkspaceRoots.setWorkspaceRootsServerInfo({ url: "http://127.0.0.1:1", username: "opencode", password: "p" })
+  await expectRejected(invoke("read-file-buffer", join("sub", "file.txt")), "sidecar 不可达时的相对路径")
+  await expectRejected(invoke("read-file-buffer", join(currentWorkspace, "sub", "file.txt")), "sidecar 不可达时的工作区根")
+})
+
+await scenario("W7 sidecar 报告家目录为工作区 → 不登记,仍拒绝", async () => {
+  sidecarProjects.worktrees = [homedir(), "/", "/etc"]
+  WorkspaceRoots.setWorkspaceRootsServerInfo({ url: sidecarUrl, username: "opencode", password: "p" })
+  await expectRejected(invoke("read-file-buffer", join(homedir(), ".ssh", "id_rsa")), "家目录被当成工作区根")
+  await expectRejected(invoke("read-file-buffer", "/etc/passwd"), "系统目录被当成工作区根")
+})
+
+// ── D-SEC-5①：外部程序与 shell 调用 ───────────────────────────────────────
+await scenario("P1 open-link file: 协议 → 不启动", async () => {
+  WorkspaceRoots.setWorkspaceRootsServerInfo(null)
+  const before = openedExternal.length
+  invoke("open-link", "file:///etc/passwd")
+  assert(openedExternal.length === before, "file: 链接被 openExternal")
+})
+
+await scenario("P2 open-link http/https/mailto 照常打开", async () => {
+  const before = openedExternal.length
+  invoke("open-link", "https://example.com/a")
+  invoke("open-link", "mailto:someone@example.com")
+  assert(openedExternal.length === before + 2, `白名单协议未打开: ${JSON.stringify(openedExternal.slice(before))}`)
+})
+
+await scenario("P3 open-link 自定义协议 / javascript: → 不启动", async () => {
+  const before = openedExternal.length
+  for (const url of ["javascript:alert(1)", "smb://attacker/share", "octo://open", "data:text/html,<script>"]) {
+    invoke("open-link", url)
+  }
+  assert(openedExternal.length === before, `非白名单协议被打开: ${JSON.stringify(openedExternal.slice(before))}`)
+})
+
+await scenario("P4 open-path 的 app 非白名单 → 拒绝且不执行任何程序", async () => {
+  const before = openedPaths.length
+  for (const app of ["/bin/sh", "code; touch /tmp/pwned", "calc"]) {
+    const err = await invoke("open-path", workspace, app).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    assert(err instanceof Error, `open-path(${app}) 未被拒绝`)
+    // 拒绝必须来自主进程白名单守卫，而不是「execFile 恰好失败」—— 后者说明程序已被启动过。
+    assert(err.message.includes("拒绝打开方式"), `open-path(${app}) 拒绝原因不是白名单: ${err.message}`)
+  }
+  assert(openedPaths.length === before, "被拒的 app 仍走了 shell.openPath")
+})
+
+await scenario("P5 open-path 不带 app → 仍走 shell.openPath", async () => {
+  const before = openedPaths.length
+  await invoke("open-path", workspace)
+  assert(openedPaths.length === before + 1, "shell.openPath 未被调用")
+})
+
+await scenario("P6 open-path 目标非绝对路径 → 拒绝(不按主进程 cwd 解析)", async () => {
+  const before = openedPaths.length
+  const err = await invoke("open-path", "relative/dir").then(
+    () => null,
+    (e: unknown) => e,
+  )
+  assert(err instanceof Error && err.message.includes("拒绝打开路径"), `期望主进程拒绝,实际 ${String(err)}`)
+  assert(openedPaths.length === before, "非绝对路径仍被打开")
+})
+
 const resultsFile = process.env.IPC_SECURITY_RESULTS
 if (resultsFile) writeFileSync(resultsFile, JSON.stringify(results, null, 2), "utf-8")
 rmSync(root, { recursive: true, force: true })
+sidecar.stop(true)
 const failed = results.filter((item) => !item.ok)
 console.log(`ipc-file-security harness: ${results.length - failed.length} pass / ${failed.length} fail`)
 process.exit(0)

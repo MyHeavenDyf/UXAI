@@ -14,6 +14,10 @@
  *   · `<app temp>/octo`
  *   · OctoAgent 自有数据目录（`~/.octo`、octo 配置目录、uploads 根）
  *   · 用户经**主进程原生对话框**显式选择、本次会话放行的目录（6-3，默认拒绝、不落盘）
+ *   · D-SEC-6-4①：**当前工作区根** —— 主进程自己向本机 sidecar 查 `GET /project` 推导，
+ *     相对路径按工作区根解析；白名单外（真正任意路径）仍然一律拒绝
+ *
+ * 另含 D-SEC-5①（R-160/161/162）的外部程序与 shell 调用场景（W* / P*）。
  */
 import { describe, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
@@ -58,8 +62,8 @@ describe("D-SEC-6① 文件类 IPC 边界（子进程 harness）", () => {
     })
   }
 
-  test("harness 覆盖全部 21 个场景", () => {
-    expect(parsed.length).toBe(21)
-    expect(byName.size).toBe(21)
+  test("harness 覆盖全部 34 个场景", () => {
+    expect(parsed.length).toBe(34)
+    expect(byName.size).toBe(34)
   })
 })
