@@ -13,6 +13,9 @@ export const RuntimePaths = {
   prompt: "/experimental/runtime/session/:sessionID/prompt",
   cancel: "/experimental/runtime/session/:sessionID/cancel",
   events: "/experimental/runtime/session/:sessionID/events",
+  projection: "/experimental/runtime/session/:sessionID/projection",
+  logExport: "/experimental/runtime/session/:sessionID/log-export",
+  composition: "/experimental/runtime/composition",
 } as const
 
 const RuntimeStatus = Schema.Struct({
@@ -62,6 +65,12 @@ export class RuntimeSubmitRefusedError extends Schema.ErrorClass<RuntimeSubmitRe
   { httpApiStatus: 409 },
 ) {}
 
+/** M10-C-1: the capability's plugin is not mounted by this composition. */
+export class RuntimeNotMountedError extends Schema.ErrorClass<RuntimeNotMountedError>("RuntimeNotMountedError")(
+  RuntimeErrorPayload,
+  { httpApiStatus: 501 },
+) {}
+
 export const RuntimeApi = HttpApi.make("runtime").add(
   HttpApiGroup.make("runtime")
     .add(
@@ -94,6 +103,22 @@ export const RuntimeApi = HttpApi.make("runtime").add(
         params: { sessionID: Schema.String },
         success: described(Schema.Struct({ accepted: Schema.Boolean }), "Cancellation acknowledgement"),
         error: [RuntimeDisabledError, RuntimeSessionNotMappedError],
+      }),
+      HttpApiEndpoint.get("projection", RuntimePaths.projection, {
+        params: { sessionID: Schema.String },
+        query: { unit: Schema.optional(Schema.String) },
+        success: described(Schema.Struct({ live: Schema.Boolean, units: Schema.Array(Schema.String), values: UnknownRecord, asOfSeq: Schema.Number }), "Session projection snapshot"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError],
+      }),
+      HttpApiEndpoint.get("logExport", RuntimePaths.logExport, {
+        params: { sessionID: Schema.String },
+        query: { format: Schema.optional(Schema.String) },
+        success: described(UnknownRecord, "Session log export payload"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
+      }),
+      HttpApiEndpoint.get("composition", RuntimePaths.composition, {
+        success: described(UnknownRecord, "Composition probe"),
+        error: [RuntimeDisabledError],
       }),
       HttpApiEndpoint.get("events", RuntimePaths.events, {
         params: { sessionID: Schema.String },

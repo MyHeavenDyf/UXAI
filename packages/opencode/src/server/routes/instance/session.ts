@@ -63,6 +63,7 @@ import {
   deleteRuntimeSession,
   renameRuntimeSession,
   getRuntimeSessionTodos,
+  getRuntimeSessionDiff,
   listRuntimeChildren,
   pinRuntimeSession,
   setRuntimeSessionSortOrder,
@@ -910,10 +911,12 @@ export const SessionRoutes = lazy(() =>
         const sessionID = c.req.valid("param").sessionID
         const query = c.req.valid("query") as Omit<SessionSummary.DiffInput, "sessionID">
         if (runtimeEnabled() && isRuntimeSession(sessionID)) {
-          // DSH does not expose file snapshots; the endpoint answers with an
-          // empty diff instead of a 501 (capability matrix: overlay-empty).
+          // M10-C-1: the files the session really changed, from DSH's
+          // `workspace/changes` summaries and per-file comparisons. A session
+          // whose composition mounts no `workspace-changes` still answers an
+          // empty list rather than a 501.
           c.header(RUNTIME_HEADER, "dsh")
-          return c.json([])
+          return c.json((await getRuntimeSessionDiff(sessionID)) ?? [])
         }
         return jsonRequest("SessionRoutes.diff", c, function* () {
           const summary = yield* SessionSummary.Service

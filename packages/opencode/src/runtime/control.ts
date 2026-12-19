@@ -14,6 +14,41 @@ export class ControlPlaneError extends Error {
 
 export type ControlFrame = { event: string; data: unknown }
 
+/** One file a `workspace/changes` summary lists (M10-C-1). */
+export type WorkspaceChangedFile = {
+  path: string
+  display: string
+  added: number
+  deleted: number
+  binary?: true
+  oversized?: true
+}
+
+/** Files one top-level turn changed (M10-C-1). */
+export type WorkspaceChangesSummary = {
+  turn: number
+  cwd: string
+  files: WorkspaceChangedFile[]
+  total: number
+  added: number
+  deleted: number
+  snapshot?: { before: string; after: string }
+}
+
+/** One file's turn-start/turn-end comparison (M10-C-1). */
+export type WorkspaceFileDiff =
+  | {
+      kind: "text"
+      path: string
+      display: string
+      before: boolean
+      after: boolean
+      hunks: Array<{ oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] }>
+      coarse: boolean
+    }
+  | { kind: "binary"; path: string; display: string }
+  | { kind: "oversized"; path: string; display: string }
+
 /**
  * `GET /capabilities` payload of the control-plane plugin (M10-C-6).
  *
@@ -156,6 +191,57 @@ export class ControlPlane {
 
   persistence() {
     return this.request<{ sessions: unknown[] }>("GET", "/session/persistence")
+  }
+
+  /**
+   * Whole current values of the session-projection units this composition
+   * registered (M10-C-1). `live: false` means the session has no in-memory log
+   * in the child, so nothing was folded — not that the units are empty.
+   */
+  projection(sessionId: string, unit?: string) {
+    const query = unit === undefined ? "" : `&unit=${encodeURIComponent(unit)}`
+    return this.request<{
+      live: boolean
+      units: string[]
+      values: Record<string, unknown>
+      asOfSeq: number
+      meta?: Record<string, unknown>
+    }>("GET", `/session/projection?sessionId=${encodeURIComponent(sessionId)}${query}`)
+  }
+
+  /** Per-turn workspace change summaries announced by `workspace/changes` events (M10-C-1). */
+  workspaceChanges(sessionId: string) {
+    return this.request<{
+      available: boolean
+      live: boolean
+      changes: Array<{ seq: number; turn: number; summary: WorkspaceChangesSummary | null }>
+    }>("GET", `/session/workspace-changes?sessionId=${encodeURIComponent(sessionId)}`)
+  }
+
+  /** One listed file's turn-start/turn-end comparison (M10-C-1). */
+  workspaceDiff(sessionId: string, seq: number, index: number) {
+    return this.request<{ diff: WorkspaceFileDiff | null }>(
+      "GET",
+      `/session/workspace-diff?sessionId=${encodeURIComponent(sessionId)}&seq=${seq}&index=${index}`,
+    )
+  }
+
+  /** The session log export `dsh-session-log-export` serves (M10-C-1). */
+  logExport(sessionId: string, format: "zip" | "markdown") {
+    return this.request<{ format: string; markdown?: string; filename?: string; bytes?: number; base64?: string }>(
+      "GET",
+      `/session/log-export?sessionId=${encodeURIComponent(sessionId)}&format=${format}`,
+    )
+  }
+
+  /** Which composition-gap plugins the child really activated (M10-C-1 probe). */
+  composition() {
+    return this.request<{
+      sessionProjections: boolean
+      workspaceChanges: boolean
+      connection: boolean
+      logExport: "mounted" | "not-mounted"
+    }>("GET", "/session/composition")
   }
 
   /** OctoAgent agent catalog (delegation targets) exposed to the runtime. */

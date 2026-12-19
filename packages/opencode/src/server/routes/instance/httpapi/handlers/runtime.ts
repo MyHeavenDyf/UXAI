@@ -17,9 +17,19 @@ import {
   runtimeStatus,
 } from "@/runtime/service"
 import { RuntimeSessionMap } from "@/runtime/session-map"
+import {
+  exportRuntimeSessionLog,
+  getRuntimeComposition,
+  getRuntimeSessionProjection,
+} from "@/runtime/session-view"
 import { SUBMIT_STOPPING, SubmitGate } from "@/runtime/submit-gate"
 import { InstanceHttpApi } from "../api"
-import { RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeSubmitRefusedError } from "../groups/runtime"
+import {
+  RuntimeDisabledError,
+  RuntimeNotMountedError,
+  RuntimeSessionNotMappedError,
+  RuntimeSubmitRefusedError,
+} from "../groups/runtime"
 
 const sseEvent = (event: string, data: unknown): Sse.Event => ({
   _tag: "Event",
@@ -58,6 +68,8 @@ const disabled = () => new RuntimeDisabledError({ error: disabledPayload().error
 const notMapped = (sessionID: string) => new RuntimeSessionNotMappedError({ error: notMappedPayload(sessionID).error })
 const refused = (name: string, code: string, message?: string) =>
   new RuntimeSubmitRefusedError({ error: { name, code, ...(message === undefined ? {} : { message }) } })
+const notMounted = (message: string) =>
+  new RuntimeNotMountedError({ error: { name: "NotMounted", code: "runtime/not-mounted", message } })
 
 export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", (handlers) =>
   Effect.gen(function* () {
@@ -95,6 +107,43 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           const runtime = yield* Effect.promise(() => runtimeForSession(sessionID, mapping.directory))
           const usage = yield* Effect.promise(() => readTokenUsage(runtime.control, sessionID))
           return { usage: usage ?? null }
+        }),
+      )
+      .handle("projection", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const projection = yield* Effect.promise(() =>
+            getRuntimeSessionProjection(ctx.params.sessionID, ctx.query.unit),
+          )
+          if (!projection) return yield* Effect.fail(notMapped(ctx.params.sessionID))
+          return {
+            live: projection.live,
+            units: [...projection.units],
+            values: projection.values,
+            asOfSeq: projection.asOfSeq,
+          }
+        }),
+      )
+      .handle("logExport", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const format = ctx.query.format === "zip" ? "zip" : "markdown"
+          const payload = yield* Effect.promise(() =>
+            exportRuntimeSessionLog(ctx.params.sessionID, format).catch((error: { code?: string }) => {
+              if (error.code === "NOT_MOUNTED") return "not-mounted" as const
+              throw error
+            }),
+          )
+          if (payload === "not-mounted") return yield* Effect.fail(notMounted("this composition mounts no session log export"))
+          if (!payload) return yield* Effect.fail(notMapped(ctx.params.sessionID))
+          return payload as Record<string, unknown>
+        }),
+      )
+      .handle("composition", () =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const composition = yield* Effect.promise(() => getRuntimeComposition())
+          return composition as unknown as Record<string, unknown>
         }),
       )
       .handle("prompt", (ctx) =>

@@ -81,6 +81,7 @@ import {
   archiveRuntimeSession,
   deleteRuntimeSession,
   getRuntimeSessionTodos,
+  getRuntimeSessionDiff,
   listRuntimeChildren,
   pinRuntimeSession,
   setRuntimeSessionSortOrder,
@@ -246,8 +247,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       query: typeof DiffQuery.Type
     }) {
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
-        // DSH exposes no file snapshots; answer with an empty diff (overlay-empty).
-        return HttpServerResponse.jsonUnsafe([], { headers: { [RUNTIME_HEADER]: "dsh" } })
+        // M10-C-1: the files the session really changed, from DSH's
+        // `workspace/changes` summaries and per-file comparisons.
+        const diffs = yield* Effect.promise(() => getRuntimeSessionDiff(ctx.params.sessionID))
+        return HttpServerResponse.jsonUnsafe(diffs ?? [], { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
       return yield* summary.diff({ sessionID: ctx.params.sessionID, messageID: ctx.query.messageID })
     })

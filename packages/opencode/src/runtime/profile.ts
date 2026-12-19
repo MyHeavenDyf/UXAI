@@ -126,6 +126,26 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
   const dsh03 = isDsh03(options.dshVersion)
   const passthroughId = options.passthroughPresetId ?? PASSTHROUGH_PRESET_ID
 
+  // M10-C-1: the composition gap. These four packages exist in DSH 0.2.2 and
+  // 0.3 alike and only the web-app bundle mounts them, so a base + sdk-app
+  // profile has to insert them explicitly. The rows carry no version branch on
+  // purpose: the package names and their injections are identical on both
+  // versions. None of them registers a model-visible tool.
+  rows.push(
+    "    - id: session-stats",
+    "      name: '@deepseek-ai/dsh-session-stats'",
+    "",
+    "    - id: session-turn-outline",
+    "      name: '@deepseek-ai/dsh-session-turn-outline'",
+    "",
+    "    - id: session-log-export",
+    "      name: '@deepseek-ai/dsh-session-log-export'",
+    "",
+    "    - id: workspace-changes",
+    "      name: '@deepseek-ai/dsh-workspace-changes'",
+    "",
+  )
+
   if (options.mcpManager && !dsh03) {
     // 0.2: `dsh-mcp-manager` is only declared by the web-app bundle; the sdk profile
     // needs it explicitly, and it requires the credentials provider for

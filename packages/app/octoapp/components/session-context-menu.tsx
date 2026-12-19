@@ -7,8 +7,11 @@ import { ScrollableText } from "@/components/session-list"
 import type { SidebarGroup } from "@/components/agent-sidebar"
 import { DialogShareSession } from "@/components/dialog-share-session"
 import { useLanguage } from "@/context/language"
+import { showToast } from "@opencode-ai/ui/toast"
 import { useSessionShareBlockReason } from "@/hooks/use-session-share-block-reason"
 import { usePortableSessionActions } from "@/hooks/use-portable-session-actions"
+import { isRuntimeSession } from "@/utils/runtime-capability"
+import { downloadArtifact, exportArtifact, useRuntimeComposition } from "@/utils/runtime-composition"
 import { tracker } from "@/utils/tracker"
 import trashPng from "@/pages/_shell/icons/trash.png"
 import pinPng from "@/pages/_shell/icons/pin.png"
@@ -89,6 +92,26 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
 
   const [showGroupSubmenu, setShowGroupSubmenu] = createSignal(false)
   const portable = usePortableSessionActions({ session: () => props.session, close: props.onClose })
+  // M10-C-1: the DSH session log export (`dsh-session-log-export`) of a
+  // runtime session; the in-tree backend has no such entry.
+  const composition = useRuntimeComposition()
+  const [exporting, setExporting] = createSignal("")
+  const exportLog = async (format: "zip" | "markdown") => {
+    const session = props.session
+    if (!session || exporting()) return
+    setExporting(format)
+    props.onClose()
+    try {
+      const artifact = exportArtifact(session.id, await composition.logExport(session.id, format))
+      if (artifact.markdown !== undefined) await navigator.clipboard?.writeText(artifact.markdown).catch(() => undefined)
+      downloadArtifact(artifact.filename, artifact.blob)
+      showToast({ title: format === "zip" ? "已导出日志 ZIP" : "已导出 Markdown" })
+    } catch (error) {
+      showToast({ title: "导出失败", description: error instanceof Error ? error.message : String(error) })
+    } finally {
+      setExporting("")
+    }
+  }
   const [hoveredGroupId, setHoveredGroupId] = createSignal<string | null>(null)
   const [submenuVertical, setSubmenuVertical] = createSignal<"down" | "up">("down")
   let submenuHideTimer: ReturnType<typeof setTimeout> | undefined
@@ -281,6 +304,35 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 </span>
                 <span data-slot="dropdown-menu-item-label" class="flex-1 whitespace-nowrap">
                   {language.t("session.portable.import") || "导入"}
+                </span>
+              </button>
+            </Show>
+            <Show when={props.session && isRuntimeSession(props.session)}>
+              <div style={{ height: "1px", background: "rgba(0,0,0,0.08)", margin: "2px 0" }} />
+              <button
+                data-slot="dropdown-menu-item"
+                class="flex items-center gap-2"
+                disabled={!!exporting()}
+                onClick={() => void exportLog("zip")}
+              >
+                <span class="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
+                  <img src={sessionExportIcon} width={14} height={14} alt="" draggable={false} />
+                </span>
+                <span data-slot="dropdown-menu-item-label" class="flex-1 whitespace-nowrap">
+                  导出日志 ZIP
+                </span>
+              </button>
+              <button
+                data-slot="dropdown-menu-item"
+                class="flex items-center gap-2"
+                disabled={!!exporting()}
+                onClick={() => void exportLog("markdown")}
+              >
+                <span class="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
+                  <img src={sessionExportIcon} width={14} height={14} alt="" draggable={false} />
+                </span>
+                <span data-slot="dropdown-menu-item-label" class="flex-1 whitespace-nowrap">
+                  复制 Markdown
                 </span>
               </button>
             </Show>

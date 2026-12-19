@@ -27,6 +27,8 @@ import { ScheduleCreateDialog } from "@/components/schedule-create-dialog"
 import { IconScheduleAlarm } from "@/components/schedule-icons"
 import { useMakeGroupsContext } from "@/context/make-groups"
 import { ContextUsageTrigger } from "@/components/context-usage-trigger"
+import { DialogSessionInsights } from "./session-insights"
+import { isRuntimeSession } from "@/utils/runtime-capability"
 
 /**
  * ConversationHeader —— Insight 对话面板顶部的会话标题栏
@@ -352,6 +354,23 @@ export function ConversationHeader(
               onClick={openScheduleTaskDialog}
             >
               <IconScheduleAlarm size={16} />
+            </button>
+          </Show>
+          <Show when={info() && isRuntimeSession(info())}>
+            <button
+              type="button"
+              class="flex items-center justify-center h-6 px-2 rounded-md shrink-0 cursor-pointer text-12-regular transition-colors hover:bg-black/5 active:bg-black/10"
+              style={{ color: "var(--octo-text-secondary)" }}
+              title="会话信息（用量 / 大纲 / 变更）"
+              aria-label="会话信息"
+              onClick={() => {
+                const id = sessionID()
+                if (!id) return
+                tracker.interaction({ module: "insight", name: "session-insights-open", extend: JSON.stringify({ entry: "header" }) })
+                dialog.show(() => <DialogSessionInsights sessionID={id} />)
+              }}
+            >
+              会话信息
             </button>
           </Show>
           <IconButton

@@ -125,6 +125,33 @@ describe("runtime profile materialization", () => {
     expect(patch).not.toContain('default: "octo_make"')
   })
 
+  test("mounts the M10-C-1 composition plugins on both DSH versions", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-profile-c1-"))
+    created.push(root)
+    const pluginDir = path.join(root, "fake-plugin")
+    await Bun.write(path.join(pluginDir, "package.json"), JSON.stringify({ name: "x" }))
+
+    for (const dshVersion of [undefined, "0.2.2-rc.5", "0.3.0-rc.2"]) {
+      const result = await ensureProfile({
+        dshHome: path.join(root, `dsh-home-${dshVersion ?? "default"}`),
+        profile: "octo",
+        ...(dshVersion === undefined ? {} : { dshVersion }),
+        plugins: [{ name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir }],
+      })
+
+      // Version independent on purpose: the four packages exist in 0.2.2 and
+      // 0.3 with the same names, so no row may depend on the DSH version.
+      for (const [id, name] of [
+        ["session-stats", "@deepseek-ai/dsh-session-stats"],
+        ["session-turn-outline", "@deepseek-ai/dsh-session-turn-outline"],
+        ["session-log-export", "@deepseek-ai/dsh-session-log-export"],
+        ["workspace-changes", "@deepseek-ai/dsh-workspace-changes"],
+      ]) {
+        expect(result.patch).toContain(`    - id: ${id}\n      name: '${name}'`)
+      }
+    }
+  })
+
   test("is idempotent", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "octo-profile-"))
     const pluginDir = path.join(root, "fake-plugin")

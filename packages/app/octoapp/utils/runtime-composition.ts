@@ -1,0 +1,147 @@
+/**
+ * M10-C-1: the product entries of the four composition plugins the DeepSeek
+ * Harness backend mounts (`session-stats`, `session-turn-outline`,
+ * `session-log-export`, `workspace-changes`).
+ *
+ * The app cannot import the server module, so the payload shapes are mirrored
+ * here and the pure helpers are asserted by the test next to this file. Every
+ * value shown comes from DSH: an unknown or unmounted unit stays unknown and is
+ * never rendered as a zero.
+ */
+import { useServer } from "@/context/server"
+import { authTokenFromCredentials } from "@/utils/server"
+
+/** `sessionStats` projection unit (whole-log counts and wall times). */
+export type SessionStats = {
+  turns: number
+  steps: number
+  llmMs: number
+  toolMs: number
+  ttftMs: number
+  ttftSteps: number
+  decodeMs: number
+  decodeTokens: number
+}
+
+/** One entry of the `turnOutline` projection unit. */
+export type TurnOutlineEntry = {
+  turn: number
+  seq: number
+  prompt: string
+  response: string
+}
+
+/** One projection read of a session. */
+export type RuntimeProjection = {
+  /** False when the runtime holds no in-memory log for the session. */
+  live: boolean
+  units: string[]
+  values: Record<string, unknown>
+  asOfSeq: number
+}
+
+/** The session log export payload (`zip` carries base64 bytes). */
+export type RuntimeLogExport = {
+  format: string
+  markdown?: string
+  filename?: string
+  bytes?: number
+  base64?: string
+}
+
+/** Read one projection unit out of a snapshot; `undefined` when it is absent. */
+export function projectionUnit<T>(snapshot: RuntimeProjection | undefined, unit: string): T | undefined {
+  const value = snapshot?.values?.[unit]
+  return value === undefined || value === null ? undefined : (value as T)
+}
+
+/** `1 234 ms` → `1.2 s`; an unknown duration stays unknown. */
+export function formatDuration(ms: number | undefined) {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "—"
+  if (ms < 1_000) return `${Math.round(ms)} ms`
+  if (ms < 60_000) return `${(ms / 1_000).toFixed(1)} s`
+  const minutes = Math.floor(ms / 60_000)
+  const seconds = Math.round((ms % 60_000) / 1_000)
+  return `${minutes} min ${seconds} s`
+}
+
+/** Average first-token latency over the steps that recorded one. */
+export function averageTtft(stats: SessionStats | undefined) {
+  if (!stats || stats.ttftSteps <= 0) return undefined
+  return stats.ttftMs / stats.ttftSteps
+}
+
+/** Decode a base64 export payload into bytes. */
+export function decodeBase64(base64: string) {
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+  return bytes
+}
+
+/** Download filename of one export, preferring the name the plugin chose. */
+export function exportFilename(sessionID: string, payload: RuntimeLogExport) {
+  if (payload.filename && payload.filename.length > 0) return payload.filename
+  return payload.format === "zip" ? `session-${sessionID}.zip` : `session-${sessionID}.md`
+}
+
+/** The downloadable artifact of one export payload. */
+export function exportArtifact(sessionID: string, payload: RuntimeLogExport) {
+  const filename = exportFilename(sessionID, payload)
+  if (payload.format === "zip") {
+    return { filename, blob: new Blob([decodeBase64(payload.base64 ?? "")], { type: "application/zip" }), markdown: undefined }
+  }
+  const markdown = payload.markdown ?? ""
+  return { filename, blob: new Blob([markdown], { type: "text/markdown" }), markdown }
+}
+
+/** Start a browser download for one artifact. */
+export function downloadArtifact(filename: string, blob: Blob) {
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement("a")
+  anchor.href = url
+  anchor.download = filename
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  URL.revokeObjectURL(url)
+}
+
+/**
+ * The runtime endpoints of the composition-gap capabilities.
+ *
+ * They are served by the experimental runtime surface, which the generated SDK
+ * does not carry, so they are fetched directly with the server's own
+ * credentials.
+ */
+export function useRuntimeComposition() {
+  const server = useServer()
+
+  const request = async <T,>(path: string): Promise<T> => {
+    const current = server.current
+    if (!current) throw new Error("no server available")
+    const headers: Record<string, string> = {}
+    if (current.http.password) {
+      headers.authorization = `Basic ${authTokenFromCredentials({ username: current.http.username, password: current.http.password })}`
+    }
+    const response = await fetch(new URL(path, current.http.url), { headers })
+    if (!response.ok) {
+      const body = (await response.json().catch(() => undefined)) as { error?: { message?: string } } | undefined
+      throw new Error(body?.error?.message ?? `request failed (${response.status})`)
+    }
+    return (await response.json()) as T
+  }
+
+  return {
+    projection(sessionID: string, unit: string) {
+      return request<RuntimeProjection>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/projection?unit=${encodeURIComponent(unit)}`,
+      )
+    },
+    logExport(sessionID: string, format: "zip" | "markdown") {
+      return request<RuntimeLogExport>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/log-export?format=${format}`,
+      )
+    },
+  }
+}

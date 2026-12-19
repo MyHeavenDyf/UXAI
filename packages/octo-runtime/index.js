@@ -61,6 +61,8 @@ function statusForError(error) {
   if (code === 'session/busy' || code === 'agent-preset/conflict') return 409
   // M10-A-7: a body over the limit is refused, not buffered.
   if (code === 'PAYLOAD_TOO_LARGE') return 413
+  // M10-C-1: a capability whose plugin this composition does not mount.
+  if (code === 'NOT_MOUNTED') return 501
   return 500
 }
 
@@ -188,6 +190,76 @@ function contentBlocksOf(event) {
 function sessionIdOf(value) {
   if (typeof value !== 'string' || value.length === 0) throw Object.assign(new Error('sessionId is required'), { code: 'INVALID_REQUEST' })
   return value
+}
+
+/** Events read per page when scanning a session log for `workspace/changes` announcements. */
+const CHANGES_PAGE = 5_000
+
+/**
+ * Read one session log page by page and hand every event to `visit`.
+ *
+ * The announcement scan below must not stop at a fixed first page: a long
+ * session's `workspace/changes` events sit at the end of the log.
+ */
+async function scanEvents(ctx, sessionId, visit) {
+  const handle = await ctx.sessionPersistence.open(sessionId, 'read')
+  try {
+    let from = 0
+    for (;;) {
+      const result = await handle.read(from, CHANGES_PAGE)
+      for (const event of result.events) visit(event)
+      if (result.events.length < CHANGES_PAGE) break
+      const last = result.events.at(-1)
+      const next = typeof last?.seq === 'number' ? last.seq + 1 : from + CHANGES_PAGE
+      // A handle that never advances must not loop forever.
+      if (next <= from) break
+      from = next
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * Dispatch one request through the Connection fetch registry the
+ * `dsh-session-log-export` plugin registers its routes on (M10-C-1).
+ *
+ * The routes are carrier-neutral: without a Web server nothing serves them
+ * over HTTP, but the registry itself can be dispatched in-process with the
+ * Connection's own owner Peer. That keeps the export the plugin's code — the
+ * control plane never re-implements the ZIP or the Markdown formatter.
+ *
+ * @param {import('@deepseek-ai/cordis').Context} ctx
+ * @param {string} path - absolute route path below `/api`
+ * @param {AbortSignal} signal
+ * @returns {Promise<Response>}
+ */
+function dispatchConnectionRoute(ctx, path, signal) {
+  const connection = ctx.get('connection')
+  if (connection === undefined || typeof connection.createSharedFetchHandler !== 'function') {
+    throw Object.assign(new Error('this composition mounts no Connection fetch registry'), { code: 'NOT_MOUNTED' })
+  }
+  return connection.createSharedFetchHandler('/api').fetch(new Request(`http://octo.invalid${path}`, { method: 'GET', signal }), connection.browserPeer)
+}
+
+/**
+ * Turn one export response into a control-plane payload, or a typed failure.
+ *
+ * A route that is not registered answers `not found` (the shared handler's own
+ * 404), which is not the same thing as the plugin's `session not found`; the
+ * two must not be confused, so the first one is reported as `UNSUPPORTED`.
+ */
+async function exportPayload(response, format) {
+  if (response.ok) {
+    if (format === 'markdown') return { format, markdown: await response.text() }
+    const disposition = response.headers.get('content-disposition') ?? ''
+    const filename = /filename="([^"]+)"/.exec(disposition)?.[1]
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    return { format, ...(filename === undefined ? {} : { filename }), bytes: bytes.length, base64: Buffer.from(bytes).toString('base64') }
+  }
+  const text = (await response.text().catch(() => '')).trim()
+  const code = response.status === 404 ? (text === 'session not found' ? 'session/not-found' : 'NOT_MOUNTED') : 'EXPORT_FAILED'
+  throw Object.assign(new Error(text.length > 0 ? text : `session log export failed (${response.status})`), { code })
 }
 
 /**
@@ -530,6 +602,79 @@ export function apply(ctx, config = {}) {
       }
     },
     'GET /session/persistence': async () => ({ sessions: await ctx.sessionPersistence.list() }),
+    // M10-C-1: whole current values of the session-projection units this
+    // composition registered (`sessionStats`, `turnOutline`, …).
+    //
+    // The registry reads a live Session; a cold session has no in-memory log
+    // to fold, so it answers `live: false` instead of pretending the units are
+    // empty. `unit` selects keys (comma separated); without it every
+    // client-visible unit is read, which is also how the host probes which
+    // units a composition really registered.
+    'GET /session/projection': async (url) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const registry = ctx.get('sessionProjections')
+      if (registry === undefined || typeof registry.snapshot !== 'function') {
+        throw Object.assign(new Error('this composition mounts no session-projection registry'), { code: 'NOT_MOUNTED' })
+      }
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) return { live: false, units: [], values: {}, asOfSeq: -1 }
+      const unit = url.searchParams.get('unit')
+      const keys = unit === null || unit.length === 0 ? undefined : unit.split(',').map((name) => name.trim()).filter(Boolean)
+      const snapshot = registry.snapshot(session, keys)
+      const values = snapshot?.values ?? {}
+      return {
+        live: true,
+        units: Object.keys(values),
+        values,
+        asOfSeq: typeof snapshot?.asOfSeq === 'number' ? snapshot.asOfSeq : -1,
+        ...(snapshot?.meta === undefined ? {} : { meta: snapshot.meta }),
+      }
+    },
+    // M10-C-1: per-turn workspace change summaries announced by
+    // `workspace/changes` session events. The event carries only the turn
+    // number; the summary itself is served by the `workspaceChanges` service
+    // while the Session lives, so a cold session answers `live: false` with
+    // the announcements it does have.
+    'GET /session/workspace-changes': async (url) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const service = ctx.get('workspaceChanges')
+      if (service === undefined) return { available: false, live: false, changes: [] }
+      /** @type {Map<number, { seq: number, turn: number }>} */
+      const announced = new Map()
+      await scanEvents(ctx, sessionId, (event) => {
+        if (event?.type !== 'workspace/changes' || typeof event.seq !== 'number') return
+        const turn = Number(event.data?.turn ?? 0)
+        // The latest event of one turn replaces the earlier ones.
+        announced.set(turn, { seq: event.seq, turn })
+      })
+      const changes = [...announced.values()]
+        .sort((left, right) => left.seq - right.seq)
+        .map((entry) => ({ seq: entry.seq, turn: entry.turn, summary: service.summary(sessionId, entry.seq) ?? null }))
+      return { available: true, live: ctx.sessions.get(sessionId) !== undefined, changes }
+    },
+    // M10-C-1: one listed file's turn-start/turn-end comparison.
+    'GET /session/workspace-diff': async (url, _body, signal) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const seq = Number(url.searchParams.get('seq'))
+      const index = Number(url.searchParams.get('index'))
+      if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(index) || index < 0) {
+        throw Object.assign(new Error('seq and index must be integers'), { code: 'INVALID_REQUEST' })
+      }
+      const service = ctx.get('workspaceChanges')
+      if (service === undefined) {
+        throw Object.assign(new Error('this composition mounts no workspace-changes service'), { code: 'NOT_MOUNTED' })
+      }
+      return { diff: (await service.diff(sessionId, seq, index, signal)) ?? null }
+    },
+    // M10-C-1: the session log export `dsh-session-log-export` serves on the
+    // Connection fetch registry (`/api/session.export` ZIP, `/api/session.markdown`).
+    'GET /session/log-export': async (url, _body, signal) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const format = url.searchParams.get('format') === 'zip' ? 'zip' : 'markdown'
+      const route = format === 'zip' ? '/api/session.export' : '/api/session.markdown'
+      const response = await dispatchConnectionRoute(ctx, `${route}?sessionId=${encodeURIComponent(sessionId)}`, signal)
+      return exportPayload(response, format)
+    },
     // Durable attachments referenced by one session's event log, resolved to
     // host paths so OctoAgent can materialize them into its asset library.
     // Admit one base64 file into DSH's durable attachment store (non-image
@@ -637,8 +782,27 @@ export function apply(ctx, config = {}) {
       for (const [key, mounted] of Object.entries(probed)) exposed[key] = mounted && declared.has(key)
       return { ...probed, exposed, exposedDeclared: declared.size > 0 }
     },
-    'GET /agents': async () => agentBridge('GET', '/runtime/agent/list'),
-    'GET /agents/presets/drift': async () => ctx.get('octoAgentPresets')?.drift() ?? null,
+    // M10-C-1: which of the four composition-gap plugins this child really
+    // activated. A pending plugin is silent, so "the profile row exists" proves
+    // nothing — this is the probe that does.
+    'GET /session/composition': async (_url, _body, signal) => {
+      const connection = ctx.get('connection')
+      let logExport = 'not-mounted'
+      if (connection !== undefined && typeof connection.createSharedFetchHandler === 'function') {
+        // The shared handler answers its own `not found` when no route owns the
+        // path; the plugin's own answer for an unknown session is `session not found`.
+        const response = await dispatchConnectionRoute(ctx, '/api/session.markdown?sessionId=__octo_probe__', signal)
+        const text = (await response.text().catch(() => '')).trim()
+        logExport = response.status === 404 && text === 'not found' ? 'not-mounted' : 'mounted'
+      }
+      return {
+        sessionProjections: ctx.get('sessionProjections') !== undefined,
+        workspaceChanges: ctx.get('workspaceChanges') !== undefined,
+        connection: connection !== undefined,
+        logExport,
+      }
+    },
+    'GET /agents': async () => agentBridge('GET', '/runtime/agent/list'),    'GET /agents/presets/drift': async () => ctx.get('octoAgentPresets')?.drift() ?? null,
     'GET /agents/presets': async () => {
       const registry = ctx.get('agentPresets')
       return { presets: registry === undefined ? [] : await registry.list() }

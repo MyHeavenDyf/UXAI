@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { createServer, type Server } from "node:http"
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
+import { spawn } from "node:child_process"
 import os from "node:os"
 import path from "node:path"
 
@@ -14,6 +15,10 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
   const stubRequests: Array<Record<string, unknown>> = []
   /** The delegate-probe turn may only request one subagent; later turns answer. */
   let delegated = false
+  /** File the workspace-change probe rewrites while its turn is open. */
+  let changeTarget: string | undefined
+  /** The workspace-change probe runs once; its follow-up request answers plainly. */
+  let changed = false
   let workspace: string
   const previousCwd = process.cwd()
   const previousEnv = { ...process.env }
@@ -26,6 +31,41 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       stubRequests.push(body)
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
       const send = (payload: unknown) => res.write(`data: ${JSON.stringify(payload)}\n\n`)
+
+      // A prompt marked `workspace-change-probe` changes one file of the git
+      // repository while the turn is open and runs one read-only tool call, so
+      // `dsh-workspace-changes` records the turn after `turn/end` (M10-C-1).
+      if (!changed && JSON.stringify(body).includes("workspace-change-probe")) {
+        changed = true
+        if (changeTarget) await writeFile(changeTarget, "changed by the probe turn\n")
+        send({
+          id: "c",
+          object: "chat.completion.chunk",
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_read_probe",
+                    type: "function",
+                    function: {
+                      name: "read",
+                      arguments: JSON.stringify({ file_path: path.join(workspace, "opencode.json") }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        })
+        send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })
+        res.write("data: [DONE]\n\n")
+        res.end()
+        return
+      }
 
       // A prompt marked `delegate-probe` makes the model call DSH's `subagent`
       // tool with an OctoAgent agent preset; every other turn answers plainly.
@@ -1113,6 +1153,98 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
 
     const state = await runtime.control.mcpAuthState("octo-test-mcp")
     expect(state).toMatchObject({ name: "octo-test-mcp", hasTokens: false })
+  }, 240_000)
+
+  test("M10-C-1: the four composition plugins are active and their projections are readable", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+
+    // A pending plugin is silent, so the profile row alone proves nothing.
+    const composition = await runtime.control.composition()
+    expect(composition.sessionProjections).toBe(true)
+    expect(composition.workspaceChanges).toBe(true)
+    expect(composition.connection).toBe(true)
+    expect(composition.logExport).toBe("mounted")
+
+    const sessionId = `ses_c1_${Date.now().toString(36)}`
+    await runtime.submit(sessionId, [{ type: "text", text: "composition probe" }])
+    await runtime.wait(sessionId)
+    await new Promise((resolve) => setTimeout(resolve, 500))
+
+    const projection = await runtime.control.projection(sessionId)
+    expect(projection.live).toBe(true)
+    expect(projection.units).toContain("sessionStats")
+    expect(projection.units).toContain("turnOutline")
+
+    const stats = projection.values.sessionStats as { turns: number; steps: number }
+    expect(stats.turns).toBeGreaterThan(0)
+    expect(stats.steps).toBeGreaterThan(0)
+
+    const outline = projection.values.turnOutline as Array<{ turn: number; prompt: string }>
+    expect(outline.length).toBeGreaterThan(0)
+    expect(outline[0]!.prompt).toContain("composition probe")
+
+    // The export is the plugin's own route, dispatched through the Connection
+    // fetch registry; it must carry this session's transcript.
+    const markdown = await runtime.control.logExport(sessionId, "markdown")
+    expect(markdown.markdown ?? "").toContain("composition probe")
+  }, 240_000)
+
+  test("M10-C-1: session.diff answers with the files the turn really changed", async () => {
+    const { createRuntimeSession, getRuntimeSessionDiff, promptRuntimeSession } = await import("../../src/runtime/session-view")
+    const { rm } = await import("node:fs/promises")
+
+    // `dsh-workspace-changes` summarizes git working-tree snapshots of the
+    // session directory, so the workspace has to be a repository with a
+    // committed baseline before the probed turn starts. It is removed again
+    // afterwards, so the remaining tests still see the plain workspace.
+    const git = (args: string[]) =>
+      new Promise<void>((resolve, reject) => {
+        const child = spawn("git", args, { cwd: workspace, stdio: "ignore" })
+        child.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`git ${args.join(" ")} exited ${code}`))))
+        child.on("error", reject)
+      })
+    await git(["init", "-q"])
+    await git(["config", "user.email", "probe@example.com"])
+    await git(["config", "user.name", "probe"])
+    await git(["add", "."])
+    await git(["commit", "-q", "-m", "baseline"])
+
+    try {
+      // Prompted through the product so the runtime that owns the session is
+      // the one the diff read resolves to.
+      const sessionId = (await createRuntimeSession({ directory: workspace, title: "workspace changes" })).id
+      changeTarget = path.join(workspace, "changed.txt")
+
+      // The announcement reaches the host as an unknown DSH event type, which
+      // the adapter preserves as `raw`; the bridge maps it to the product's
+      // `session.diff` event.
+      const { runtimeForSession } = await import("../../src/runtime/service")
+      const owner = await runtimeForSession(sessionId, workspace)
+      const announced: string[] = []
+      const unsubscribe = owner.onAnyEvent((event) => {
+        if (event.type === "raw") announced.push(event.eventType)
+      })
+
+      await promptRuntimeSession(sessionId, [{ type: "text", text: "workspace-change-probe" }])
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
+      unsubscribe()
+      changeTarget = undefined
+      expect(announced).toContain("workspace/changes")
+
+      // The product endpoint answers from DSH's `workspace/changes` summary and
+      // the per-file comparison the plugin serves.
+      const diffs = await getRuntimeSessionDiff(sessionId)
+      const changed = diffs?.find((diff) => diff.file === "changed.txt")
+      expect(changed).toBeDefined()
+      expect(changed!.additions).toBeGreaterThan(0)
+      expect(changed!.patch).toContain("changed by the probe turn")
+      expect(changed!.status).toBe("added")
+    } finally {
+      changeTarget = undefined
+      await rm(path.join(workspace, ".git"), { recursive: true, force: true }).catch(() => {})
+      await rm(path.join(workspace, "changed.txt"), { force: true }).catch(() => {})
+    }
   }, 240_000)
 
   test("fires the session-idle hook and runs memory extraction for the DSH session", async () => {

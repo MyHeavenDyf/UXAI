@@ -11,6 +11,8 @@ import { ProjectID } from "@/project/schema"
 import { SessionID } from "@/session/schema"
 import type { Session } from "@/session/session"
 import { MessageV2 } from "@/session/message-v2"
+import { Snapshot } from "@/snapshot"
+import { readSessionDiff } from "./workspace-diff"
 import { materializeStudioSessionParts } from "@/studio/studio-history-service"
 import { toWithParts } from "./memory"
 import { HISTORY_PAGE, collectRuntimeEvents, readSessionEvents } from "./event-log"
@@ -1347,6 +1349,58 @@ export function unsupportedRuntimeOperation(operation: string) {
     operation,
     supported: RUNTIME_SUPPORTED_OPERATIONS,
   })
+}
+
+/**
+ * Mapping of one session id, whichever side of the mapping the caller holds
+ * (M10-C-1). The product UI works with shadow ids; the experimental runtime
+ * surface works with DSH ids, and both must reach the same session.
+ */
+function mappingFor(sessionID: string) {
+  return RuntimeSessionMap.byOctoSession(sessionID) ?? RuntimeSessionMap.get(sessionID)
+}
+
+/**
+ * Whole current values of the session-projection units a composition registered
+ * (M10-C-1): `sessionStats`, `turnOutline` and whatever else is mounted.
+ *
+ * `live: false` means the child holds no in-memory log for the session, so
+ * nothing was folded — an empty `values` must never be read as "zero turns".
+ */
+export async function getRuntimeSessionProjection(sessionID: string, unit?: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.projection(mapping.dshSessionID, unit)
+}
+
+/** Which composition-gap plugins a runtime really activated (M10-C-1 probe). */
+export async function getRuntimeComposition(directory?: string) {
+  const runtime = await getRuntime(directory)
+  return runtime.control.composition()
+}
+
+/** The session log export `dsh-session-log-export` serves (M10-C-1). */
+export async function exportRuntimeSessionLog(sessionID: string, format: "zip" | "markdown") {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.logExport(mapping.dshSessionID, format)
+}
+
+/**
+ * The files a DSH session changed, in the product's `Snapshot.FileDiff` shape
+ * (M10-C-1).
+ *
+ * `undefined` means "not a runtime session" (the caller falls through to the
+ * in-tree reader); a runtime session whose composition mounts no
+ * `workspace-changes` answers with an empty list.
+ */
+export async function getRuntimeSessionDiff(sessionID: string): Promise<Snapshot.FileDiff[] | undefined> {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return readSessionDiff(runtime.control, mapping.dshSessionID)
 }
 
 /** Rename a DSH session (the only update field with a native equivalent). */

@@ -12,6 +12,8 @@ import { RuntimeSessionMap } from "./session-map"
 import { Evidence } from "./evidence"
 import { TaskPlan, type ActiveClaim } from "./task-plan"
 import { RuntimeTurns } from "./runtime-registry"
+import { Session } from "@/session/session"
+import { readSessionDiff } from "./workspace-diff"
 
 const log = Log.create({ service: "runtime-event-bridge" })
 
@@ -142,6 +144,22 @@ function publishTodos(directory: string, sessionID: string, raw: unknown) {
   // cannot store them. Publish the product event directly; history reads
   // recompute the latest todo/write from the DSH event log instead.
   publish(directory, [[Todo.Event.Updated, { sessionID, todos }]])
+}
+
+/**
+ * Read one session's changed files from the runtime and publish them as the
+ * product's `session.diff` event (M10-C-1).
+ *
+ * A failed read is logged and dropped: the diff panel keeps its previous
+ * content and the next announcement refreshes it again.
+ */
+async function publishWorkspaceChanges(runtime: AgentRuntime, directory: string, octoSessionID: string, dshSessionID: string) {
+  try {
+    const diffs = await readSessionDiff(runtime.control, dshSessionID)
+    publish(directory, [[Session.Event.Diff, { sessionID: octoSessionID, diff: diffs }]])
+  } catch (error) {
+    log.warn("runtime event bridge could not read the workspace changes", { session: dshSessionID, error: String(error) })
+  }
 }
 
 /** Assistant info for a provisional streaming row (same shape as the history projection). */
@@ -620,6 +638,14 @@ function readExitCode(
       if (!mapping) return
       if (event.eventType === "todo/write") {
         publishTodos(mapping.directory, mapping.octoSessionID, asRecord(event.data).todos)
+        return
+      }
+      if (event.eventType === "workspace/changes") {
+        // M10-C-1: DSH announces one changed-file summary per top-level turn;
+        // the summary itself is served by the `workspaceChanges` service, so the
+        // product diff panel is refreshed from the runtime instead of waiting
+        // for the next explicit read.
+        void publishWorkspaceChanges(runtime, mapping.directory, mapping.octoSessionID, event.sessionId)
         return
       }
       if (

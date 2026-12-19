@@ -14,6 +14,11 @@ import {
   runtimeStatus,
 } from "@/runtime/service"
 import { buildMessageViews, readTokenUsage } from "@/runtime/read-model"
+import {
+  exportRuntimeSessionLog,
+  getRuntimeComposition,
+  getRuntimeSessionProjection,
+} from "@/runtime/session-view"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { SUBMIT_STOPPING, SubmitGate } from "@/runtime/submit-gate"
 
@@ -127,6 +132,58 @@ export const RuntimeRoutes = () =>
         if (!mapping) return c.json(notMapped(sessionID), 404)
         const runtime = await runtimeForSession(sessionID, mapping.directory)
         return c.json({ usage: (await readTokenUsage(runtime.control, sessionID)) ?? null })
+      },
+    )
+    .get(
+      "/session/:sessionID/projection",
+      describeRoute({
+        summary: "DSH session projection units",
+        operationId: "runtime.projection",
+        responses: { 200: { description: "Projection snapshot", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: z.string() })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const unit = c.req.query("unit")
+        const projection = await getRuntimeSessionProjection(sessionID, unit === undefined || unit.length === 0 ? undefined : unit)
+        if (!projection) return c.json(notMapped(sessionID), 404)
+        return c.json(projection)
+      },
+    )
+    .get(
+      "/session/:sessionID/log-export",
+      describeRoute({
+        summary: "DSH session log export",
+        operationId: "runtime.logExport",
+        responses: { 200: { description: "Export payload", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: z.string() })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const format = c.req.query("format") === "zip" ? "zip" : "markdown"
+        const payload = await exportRuntimeSessionLog(sessionID, format).catch((error: { code?: string; message?: string }) => {
+          if (error.code === "NOT_MOUNTED") return "not-mounted" as const
+          throw error
+        })
+        if (payload === "not-mounted") {
+          return c.json({ error: { name: "NotMounted", code: "runtime/not-mounted", message: "this composition mounts no session log export" } }, 501)
+        }
+        if (!payload) return c.json(notMapped(sessionID), 404)
+        return c.json(payload)
+      },
+    )
+    .get(
+      "/composition",
+      describeRoute({
+        summary: "Which composition-gap plugins the runtime activated",
+        operationId: "runtime.composition",
+        responses: { 200: { description: "Composition probe", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        return c.json(await getRuntimeComposition())
       },
     )
     .post(
