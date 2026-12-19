@@ -1420,6 +1420,7 @@ export interface ProbeEndpoint {
 interface State {
   authGeneration: number
   remoteCatalogSignature?: string
+  remoteCatalogGeneration?: number
   remoteCatalog?: Record<string, unknown>
   models: Map<string, LanguageModelV3>
   providers: Record<ProviderID, Info>
@@ -1502,14 +1503,14 @@ function fromModelsDevModel(provider: ModelsDev.Provider, model: ModelsDev.Model
       attachment: model.attachment ?? false,
       toolcall: model.tool_call ?? true,
       input: {
-        text: model.modalities?.input?.includes("text") ?? false,
+        text: model.modalities?.input?.includes("text") ?? true,
         audio: model.modalities?.input?.includes("audio") ?? false,
         image: model.modalities?.input?.includes("image") ?? false,
         video: model.modalities?.input?.includes("video") ?? false,
         pdf: model.modalities?.input?.includes("pdf") ?? false,
       },
       output: {
-        text: model.modalities?.output?.includes("text") ?? false,
+        text: model.modalities?.output?.includes("text") ?? true,
         audio: model.modalities?.output?.includes("audio") ?? false,
         image: model.modalities?.output?.includes("image") ?? false,
         video: model.modalities?.output?.includes("video") ?? false,
@@ -1987,6 +1988,7 @@ const layer: Layer.Layer<
     )
 
     const applyRemoteCatalog = (current: State, catalog: Record<string, unknown>) => {
+      current.remoteCatalogGeneration = modelsApiGeneration()
       const signature = JSON.stringify(catalog)
       if (signature === current.remoteCatalogSignature) return false
 
@@ -2794,13 +2796,15 @@ const layer: Layer.Layer<
       const current = yield* InstanceState.get(state)
       const cfg = yield* config.get()
       const envs = yield* env.all()
-      const catalog = modelsApiCatalogCached()
+      const catalog =
+        modelsApiCatalogCached() ??
+        (current.remoteCatalogGeneration === modelsApiGeneration() ? current.remoteCatalog : undefined)
       const models = Object.values(current.providers).flatMap((info) => {
         if (typeof info.options.fetch === "function") return []
         if (Auth.revision(info.id) > current.authGeneration) return []
         if (cfg.disabled_providers?.includes(info.id)) return []
         if (cfg.enabled_providers && !cfg.enabled_providers.includes(info.id)) return []
-        // A remote catalog is the server authority; stale/fallback entries never grant Auto access.
+        // Reuse the accepted Provider catalog across refresh TTLs, but never across account/config generations.
         const remote = catalog ? Option.getOrUndefined(decodeModelsApiProvider(catalog[info.id])) : undefined
         const authorized = remote ? new Set(Object.values(remote.models).map((model) => model.id)) : undefined
         if (info.source === "remote" && !remote) return []

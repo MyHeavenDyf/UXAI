@@ -86,6 +86,16 @@ describe("Auto hard filters and deterministic health tiers", () => {
       ),
     ).toHaveLength(0)
   })
+  test("unknown catalog limits reuse manual fallback while explicit limits still filter", () => {
+    const model = ProviderTest.model({ limit: { context: 0, output: 0 } })
+    expect(ModelRouting.rank([model], req, () => healthy, new Set())).toHaveLength(1)
+    expect(
+      ModelRouting.rank([{ ...model, limit: { context: 0, output: 512 } }], req, () => healthy, new Set()),
+    ).toHaveLength(0)
+    expect(
+      ModelRouting.rank([{ ...model, limit: { context: 500, output: 0 } }], req, () => healthy, new Set()),
+    ).toHaveLength(0)
+  })
   test("vision including nested tool screenshots, tools, context and output limits never downgrade", () => {
     expect(
       ModelRouting.modalities([{ role: "tool", content: [{ output: { value: [{ type: "image-data" }] } }] }]).has(

@@ -151,3 +151,51 @@ test.each([{ enabled: false }, { provider: "provider" }])(
     }
   },
 )
+
+const modelStatusContext = await import("@/context/model-status")
+const globalSDKContext = await import("@/context/global-sdk")
+const projectDirHook = await import("@/hooks/use-project-dir")
+const router = await import("@solidjs/router")
+
+test.each(["insight", "make"])(
+  "%s health indicators use the same selected project directory as messages",
+  async (page) => {
+    const [state, setState] = createStore({ directory: "/project-a", pathname: `/${page}` })
+    const scopes: Array<string | undefined> = []
+    const spies = [
+      spyOn(globalSDKContext, "useGlobalSDK").mockReturnValue({
+        connected: true,
+        event: { listen: () => () => {} },
+        createClient(options: { directory?: string }) {
+          scopes.push(options.directory)
+          return { modelStatus: { list: async () => ({ data: { models: [], sequence: 0, enabled: true } }) } }
+        },
+      } as unknown as ReturnType<typeof globalSDKContext.useGlobalSDK>),
+      spyOn(projectDirHook, "useProjectDir").mockReturnValue(() => state.directory),
+      spyOn(router, "useLocation").mockReturnValue({
+        get pathname() {
+          return state.pathname
+        },
+      } as ReturnType<typeof router.useLocation>),
+      spyOn(router, "useParams").mockReturnValue({ dir: btoa("/legacy-project") }),
+    ]
+    const container = document.createElement("div")
+    document.body.append(container)
+    const dispose = render(() => createComponent(modelStatusContext.ModelStatusProvider, { children: "" }), container)
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(scopes).toContain("/project-a")
+      expect(scopes).not.toContain("/legacy-project")
+      setState("directory", "/project-b")
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(scopes.at(-1)).toBe("/project-b")
+      setState("pathname", "/session")
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(scopes.at(-1)).toBe("/legacy-project")
+    } finally {
+      dispose()
+      container.remove()
+      spies.forEach((spy) => spy.mockRestore())
+    }
+  },
+)

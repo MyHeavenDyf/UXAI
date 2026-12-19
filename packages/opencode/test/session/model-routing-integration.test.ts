@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test"
 import path from "node:path"
 import { Effect, Exit, Stream } from "effect"
 import { tool } from "ai"
@@ -6,6 +6,7 @@ import z from "zod"
 import { LLM } from "../../src/session/llm"
 import { makeRuntime } from "../../src/effect/run-service"
 import { AppRuntime } from "../../src/effect/app-runtime"
+import { configureModelsApi, modelsApiCatalogCached } from "../../src/plugin/model-headers"
 import { Provider } from "../../src/provider/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { SessionID, MessageID } from "../../src/session/schema"
@@ -21,6 +22,8 @@ const state = {
   server: undefined as ReturnType<typeof Bun.serve> | undefined,
   handler: (_model: string): Response => new Response("unconfigured", { status: 500 }),
   sends: [] as string[],
+  catalog: {} as Record<string, unknown>,
+  catalogRequests: 0,
 }
 const chunk = (delta: Record<string, unknown>, finish?: string) =>
   `data: ${JSON.stringify({
@@ -38,6 +41,10 @@ beforeAll(() => {
     port: 0,
     idleTimeout: 0,
     async fetch(request) {
+      if (new URL(request.url).pathname === "/catalog") {
+        state.catalogRequests++
+        return Response.json(state.catalog)
+      }
       const body = (await request.json()) as { model: string }
       state.sends.push(body.model)
       return state.handler(body.model)
@@ -50,6 +57,7 @@ async function project(
   fn: (input: LLM.StreamInput) => Promise<void>,
   routing: Config.Info["modelRouting"] = {},
   count = 4,
+  remote = false,
 ) {
   state.sends = []
   const ids = Array.from({ length: count }, (_, index) => (index < 4 ? String.fromCharCode(97 + index) : `m-${index}`))
@@ -83,12 +91,26 @@ async function project(
       )
     },
   })
+  if (remote) {
+    state.catalog = {
+      routing: {
+        id: "routing",
+        name: "Remote routing",
+        npm: "@ai-sdk/openai-compatible",
+        api: `${state.server!.url.origin}/v1`,
+        models: ids.map((id) => ({ id })),
+      },
+    }
+    configureModelsApi({ url: `${state.server!.url.origin}/catalog` })
+  }
   await WithInstance.provide({
     directory: tmp.path,
     fn: async () => {
       const model = await AppRuntime.runPromise(
         Effect.gen(function* () {
-          return yield* (yield* Provider.Service).getModel(ProviderID.make("routing"), ModelID.make("a"))
+          const provider = yield* Provider.Service
+          if (remote) yield* provider.list()
+          return yield* provider.getModel(ProviderID.make("routing"), ModelID.make("a"))
         }),
       )
       ModelStatus.registerModels(ids.map((id) => ({ providerID: "routing", modelID: id })))
@@ -116,6 +138,8 @@ async function project(
         },
       })
     },
+  }).finally(() => {
+    if (remote) configureModelsApi({ source: "local" })
   })
 }
 
@@ -123,6 +147,55 @@ const drain = (input: LLM.StreamInput) =>
   runtime.runPromise((svc) => svc.stream(input).pipe(Stream.runCollect, Effect.exit))
 
 describe("Auto through the real Provider SDK and LLM stream", () => {
+  test("remote models with omitted modalities and unknown limits send successfully", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        expect(input.model.limit).toMatchObject({ context: 0, output: 0 })
+        expect(input.model.capabilities.input.text).toBe(true)
+        expect(input.model.capabilities.output.text).toBe(true)
+        expect(Exit.isSuccess(await drain(input))).toBe(true)
+        expect(state.sends).toEqual(["a"])
+      },
+      {},
+      4,
+      true,
+    )
+  })
+  test("catalog refresh TTL does not revoke accepted models, but account changes do", async () => {
+    await project(
+      async (input) => {
+        const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 61_000)
+        try {
+          expect(modelsApiCatalogCached()).toBeUndefined()
+          const requests = state.catalogRequests
+          await AppRuntime.runPromise(
+            Effect.gen(function* () {
+              const provider = yield* Provider.Service
+              const cfg = yield* (yield* Config.Service).get()
+              expect((yield* ModelRouting.select(provider, cfg, ModelRouting.requirements(input))).model.id).toBe(
+                ModelID.make("a"),
+              )
+              expect(state.catalogRequests).toBe(requests)
+              configureModelsApi({ url: `${state.server!.url.origin}/catalog`, token: "different-account" })
+              expect((yield* provider.routingModels!()).models).toEqual([])
+              expect(
+                Exit.isFailure(
+                  yield* ModelRouting.select(provider, cfg, ModelRouting.requirements(input)).pipe(Effect.exit),
+                ),
+              ).toBe(true)
+            }),
+          )
+          expect(state.sends).toEqual([])
+        } finally {
+          clock.mockRestore()
+        }
+      },
+      {},
+      4,
+      true,
+    )
+  })
   test("503 selects another approved model, without SDK retries or auto on the wire", async () => {
     state.handler = (model) => (model === "a" ? failure() : success())
     await project(async (input) => {

@@ -1,5 +1,6 @@
 import { Effect } from "effect"
 import type { Config } from "@/config/config"
+import { ProviderTransform } from "@/provider/transform"
 import type { Provider } from "@/provider/provider"
 import { ModelStatus } from "@/model-status/manager"
 import { ModelKey } from "@/model-status/key"
@@ -55,7 +56,7 @@ export function requirements(input: LLM.StreamInput): Requirements {
     modalities: modalities(input.messages),
     tools: Object.keys(input.tools).length > 0,
     inputTokens: Token.estimateValue([input.system, input.messages, input.tools]),
-    outputTokens: Math.min(input.model.limit.output, 32_000),
+    outputTokens: ProviderTransform.maxOutputTokens(input.model),
     npm: input.model.api.npm,
     candidates: input.user.model.candidates,
   }
@@ -80,10 +81,11 @@ export function rank(
     // Only adapters with a controllable SDK retry budget and local tool execution participate.
     if (!["@ai-sdk/openai-compatible", "@ai-sdk/openai", "@ai-sdk/anthropic", "@ai-sdk/google"].includes(model.api.npm))
       return []
+    // Catalog zero means unknown; keep the same output fallback and known limits as manual calls.
     if (
-      model.limit.output < req.outputTokens ||
-      model.limit.context < req.inputTokens + req.outputTokens ||
-      (model.limit.input ?? model.limit.context) < req.inputTokens
+      (model.limit.output > 0 && model.limit.output < req.outputTokens) ||
+      (model.limit.context > 0 && model.limit.context < req.inputTokens + req.outputTokens) ||
+      ((model.limit.input ?? model.limit.context) > 0 && (model.limit.input ?? model.limit.context) < req.inputTokens)
     )
       return []
     const h = health(key)
