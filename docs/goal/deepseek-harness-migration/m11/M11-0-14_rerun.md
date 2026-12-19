@@ -1,0 +1,35 @@
+# M11-0-14 重跑与重打包（进行中）
+
+- 日期：2026-12-19（第一百五十五～一百五十六批）
+- HEAD：`0c0ad907e`（产品代码）/ 文档 `4296ce84f`
+- 环境：`.tmp/dsh03/dsh` = DSH `0.3.0-rc.2`，`.tmp/dsh` = DSH `0.2.2-rc.5`，`.tmp/node24` = Node `24.22.3`，bun `1.3.13`
+
+## 1. 已重跑（本轮）
+
+| 套件 | 命令 | 结果 | 退出码 |
+| --- | --- | --- | --- |
+| runtime 0.3 全量 | `OCTO_DSH_BIN=.tmp/dsh03/... OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime --timeout 300000` | **673 pass / 9 skip / 0 fail**（682 用例 / 95 文件） | 0 |
+| runtime 0.2.2 全量 | 同上，`OCTO_DSH_BIN=.tmp/dsh/...` | **673 pass / 9 skip / 0 fail**（682 / 95） | 0 |
+| server DSH 0.3 | `OCTO_DSH_BIN=.tmp/dsh03/... OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/server --timeout 300000` | **311 pass / 1 todo / 11 fail**（323 / 54）；11 条为基线失败（5 UI fallback + 6 DSH 模式缺口，含 R-165 Studio board 等） | 1 |
+| server in-tree | 不设 `OPENCODE_RUNTIME`，同上 `test/server` | **317 pass / 1 todo / 5 fail**（323 / 54）；5 条均为基线 UI fallback | 1 |
+| desktop 全量 | `bunx --bun bun@1.3.13 test --timeout 300000` | **338 pass / 0 fail**（31 文件） | 0 |
+| app 全量 | `bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts ./octoapp --timeout 300000` | **2075 pass / 278 fail / 3 errors**（2353 用例 / 223 文件）；fail/errors 与基线 2054/278/3 相同（+21 pass 为 M11 新增测试）；工作区含并发未提交 app 改动 | 1 |
+| typecheck | `bun typecheck`（app / opencode / desktop） | 全部 exit 0 | 0 |
+
+## 2. 本轮修复的两个基线/回归问题
+
+1. **M11-0-10 测试在 0.2.2 失败**：0.2.2 主会话 header 不写 `agentPreset`；测试改为按 DSH 版本断言（0.3 string / 0.2.2 undefined），0.2.2 全量由 672/9/1 变为 673/9/0。
+2. **server OpenAPI 参数测试**：M10-C-1 新增的 projection/log-export Hono 路由缺 `SessionID.zod` 与 query validator → 补 `SessionID.zod` + `unit`/`format` query validator；server DSH 由 310/1/12 变为 311/1/11（无新增失败）。
+
+## 3. 未执行 / 待做
+
+- `packages/app` 全量已跑（2075/278/3，fail/errors 与基线一致）；工作区含另一并发工作流的未提交 app 改动，结果需注明口径。
+- 0.3 `--dir` 打包 + `verify-packaged-runtime`（本轮仅验证 staged runtime 为 `0.3.0-rc.2` / Node `24.22.3`，未重新打包）。
+- CDP GUI 全路径（AT-13、D-SEC-2、D-SEC-1 受影响面、C-1 四入口、D12 终端、AT-23/26 英文、AT-27 双页）。
+- AT-01…AT-24 在 M11 最终 SHA 上重跑/重签；最终 SHA 尚未固定（M11-B/C/D 未做）。
+- DMG / 签名 / Windows / 真实 provider / R-94 等发布项（M11-D）。
+
+## 4. 结论
+
+- runtime 双版本、server 双口径、desktop、typecheck 的当前结果已刷新；无新增失败（server 11/5 为基线已知）。
+- **M11-0-14 未完成**：0.3 打包、GUI 与最终 SHA 重签待补。
