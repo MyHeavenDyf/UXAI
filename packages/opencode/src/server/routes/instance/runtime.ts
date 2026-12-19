@@ -161,7 +161,8 @@ export const RuntimeRoutes = () =>
         operationId: "runtime.projection",
         responses: { 200: { description: "Projection snapshot", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
       }),
-      validator("param", z.object({ sessionID: z.string() })),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      validator("query", z.object({ unit: z.string().optional() })),
       async (c) => {
         if (!runtimeEnabled()) return c.json(disabled(), 503)
         const { sessionID } = c.req.valid("param")
@@ -178,7 +179,8 @@ export const RuntimeRoutes = () =>
         operationId: "runtime.logExport",
         responses: { 200: { description: "Export payload", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
       }),
-      validator("param", z.object({ sessionID: z.string() })),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      validator("query", z.object({ format: z.string().optional() })),
       async (c) => {
         if (!runtimeEnabled()) return c.json(disabled(), 503)
         const { sessionID } = c.req.valid("param")
