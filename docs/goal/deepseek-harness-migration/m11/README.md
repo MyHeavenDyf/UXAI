@@ -29,6 +29,7 @@
 | 第一百五十六批 | `0c0ad907e` | Hono projection/log-export OpenAPI 参数对齐 |
 | 第一百五十七批 | `1366ef544` | M11-0-14 重跑证据：runtime 0.3/0.2.2 673/9/0、server 311/1/11 与 317/1/5、app 2075/278/3、desktop 338/0、typecheck exit 0 |
 | 第一百五十八批 | `251a79e95` | M11-B-3 C-4 S2 原生任务板写桥（WIP：create/update/setEnabled + 冷会话/CAS 错误码） |
+| 第一百五十九批 | `812ad34dd` | M11-B-3 C-4 S2 goals 写桥（create/edit/pause/resume/complete/block/clear） |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -48,6 +49,7 @@
 - `999899849` — M11-0-10 测试版本断言
 - `0c0ad907e` — Hono projection/log-export OpenAPI 参数对齐
 - `251a79e95` — M11-B-3 C-4 S2 写桥（WIP）
+- `812ad34dd` — M11-B-3 goals 写桥
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -89,7 +91,7 @@
 | --- | --- | --- | --- |
 | M11-B-1 裁决 D-C4-1…4 | DONE（按建议执行记录） | `m10/DECISIONS_PENDING.md` M11-B-1 节 | 全部落 overlay / octo_plan_* 薄包装 / 一个 Team / apply_patch 不恢复；S2 按此实施 |
 | M11-B-2 C-4 S1 只读桥接 | **DONE** | `m11/M11-B-2_c4-s1.md` | 在飞实现已复核、补测试、提交；真实 DSH 0.3 通过 |
-| M11-B-3 C-4 S2 写适配 | WIP（原生任务板写桥已落地） | `m11/M11-B-3_write-bridge.md` | 控制面 create/update/setEnabled 写桥 + 冷会话 409 + CAS 错误码；stub 5 pass、真实 DSH 0.3/0.2.2 各 1 pass；**产品 task-plan/task-registry 写路径尚未切换** |
+| M11-B-3 C-4 S2 写适配 | WIP（任务板 + goals 写桥已落地） | `m11/M11-B-3_write-bridge.md` | 控制面 task create/update/setEnabled + goal create/edit/pause/resume/complete/block/clear；冷会话 409 + CAS/Goal 错误码；stub 6 pass、真实 DSH 0.3/0.2.2 各 1 pass；**产品 task-plan/task-registry 写路径尚未切换** |
 | M11-B-4 C-4 S3 清理 | 未执行 | — | |
 | M11-B-5 M10-E Agent Instance | 未执行 | — | |
 | M11-B-6 C-4 S4 / G2 验证 | 未执行 | — | |
