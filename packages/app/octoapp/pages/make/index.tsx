@@ -100,6 +100,8 @@ import { kindOf } from "@/components/workspace-switcher"
 import { useMakeGroupsContext, consumePendingGroup, clearPendingGroup } from "@/context/make-groups"
 import { getMappingStore } from "@/hooks/use-session-groups"
 import { DialogPreviewUnavailable } from "./components/dialog-preview-unavailable"
+import { DialogSessionInsights } from "@/pages/insight/components/session-insights"
+import { isRuntimeSession } from "@/utils/runtime-capability"
 import { directoryHeader } from "@/utils/headers"
 import { AttachmentBar, type Attachment, type AttachmentStatus, type AttachmentSource } from "./components/attachment-bar"
 import { validateFile, validateFileForExternal, formatUploadsForPrompt, isImageFile, imageMimeFor, getExt } from "../insight/lib/upload"
@@ -6841,14 +6843,35 @@ const sessionMessagesLoaded = createMemo(() => {
                   <Show when={params.id}>
                     <TerminalToggleButton class="make-icon-btn" />
                   </Show>
+                  <Show when={info() && isRuntimeSession(info())}>
+                    <button
+                      type="button"
+                      class="make-icon-btn"
+                      style={{ display: "flex", "align-items": "center", "justify-content": "center", width: "24px", height: "24px", cursor: "pointer", background: "none", border: "none", padding: "0", "border-radius": "4px", flex: "none" }}
+                      title={language.t("session.insights.entry.title")}
+                      aria-label={language.t("session.insights.entry.label")}
+                      onClick={() => {
+                        const id = params.id
+                        if (!id) return
+                        tracker.interaction({
+                          module: "design",
+                          name: "session-insights-open",
+                          extend: JSON.stringify({ entry: "header" }),
+                        })
+                        dialog.show(() => <DialogSessionInsights sessionID={id} />)
+                      }}
+                    >
+                      <Icon name="info-circle" class="size-4" />
+                    </button>
+                  </Show>
                 </div>
                   <Show when={scheduleTask()}>
                     <button
                       type="button"
                       class="make-icon-btn"
                       style={{ display: "flex", "align-items": "center", "justify-content": "center", width: "24px", height: "24px", cursor: "pointer", background: "none", border: "none", padding: "0", "border-radius": "4px", flex: "none" }}
-                      title="定时任务"
-                      aria-label="查看定时任务"
+                      title={language.t("session.schedule.title")}
+                      aria-label={language.t("session.schedule.view")}
                       onClick={openScheduleTaskDialog}
                     >
                       <IconScheduleAlarm size={16} />

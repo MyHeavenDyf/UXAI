@@ -1341,6 +1341,7 @@ export const dict = {
   "session.insights.outline.turn": "第 {{turn}} 轮",
   "session.insights.outline.noPrompt": "（无提示）",
   "session.insights.changes.empty": "此会话暂无文件变更",
+  "session.insights.changes.dshHint": "仅工具改动了文件的轮次才会产生变更摘要；没有工具调用的轮次不会有变更摘要。",
   "session.insights.export.markdown": "导出 Markdown",
   "session.insights.export.zip": "导出日志 ZIP",
   "session.insights.export.zipDone": "已导出日志 ZIP",

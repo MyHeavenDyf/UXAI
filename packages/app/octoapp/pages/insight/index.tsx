@@ -79,6 +79,8 @@ import {
 import { IllustrationInsightEmpty, IconSendBlue, IconStopBlue } from "./icons/illustrations"
 import { NewSessionView } from "@/components/session"
 import { SessionLoadErrorGate, SessionLoadErrorPanel } from "@/components/session-load-error"
+import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
+import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
 import { TerminalPanel } from "@/pages/session/terminal-panel"
 import { useTerminalCommands } from "@/pages/session/use-terminal-commands"
 import { TerminalToggleButton } from "@/components/terminal-toggle-button"
@@ -3168,6 +3170,11 @@ function InsightContent() {
                 {/* 超限图片自动压缩提示(输入框上方) */}
                 <ImageCompressNotice />
 
+                <SessionTaskPlanDock
+                  sessionID={params.id}
+                  sessionIDs={params.id ? [params.id] : []}
+                />
+
                 {/* @ 面板走 Portal + fixed(编辑器内),脱离本胶囊裁剪 → 胶囊可保留 overflow-hidden 圆角 */}
                 <div
                   class="rounded-[16px] shrink-0 transition-all duration-300 relative group flex flex-col overflow-hidden"
@@ -3189,6 +3196,7 @@ function InsightContent() {
                   }}
                 >
                   {/* 附件条在胶囊内部顶部:单行横向滚动,不撑开胶囊 */}
+                  <SubmitReceiptStatus sessionID={params.id} t={language.t} />
                   <AttachmentBar
                     attachments={attachments()}
                     onRemove={removeAttachment}

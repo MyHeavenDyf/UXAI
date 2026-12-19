@@ -1395,6 +1395,7 @@ export const dict = {
   "session.insights.outline.turn": "Turn {{turn}}",
   "session.insights.outline.noPrompt": "(no prompt)",
   "session.insights.changes.empty": "No file changes in this session",
+  "session.insights.changes.dshHint": "Changes are summarized only for turns whose tools modified files; a turn without tool calls has no change summary.",
   "session.insights.export.markdown": "Export Markdown",
   "session.insights.export.zip": "Export log ZIP",
   "session.insights.export.zipDone": "Log ZIP exported",

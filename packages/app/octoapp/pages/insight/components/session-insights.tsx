@@ -5,7 +5,9 @@ import { Button } from "@opencode-ai/ui/button"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useSDK } from "@/context/sdk"
+import { useSync } from "@/context/sync"
 import { useLanguage } from "@/context/language"
+import { diffEmptyTextKey, isRuntimeSession } from "@/utils/runtime-capability"
 import {
   averageTtft,
   downloadArtifact,
@@ -28,6 +30,7 @@ import {
  */
 export function DialogSessionInsights(props: { sessionID: string }) {
   const sdk = useSDK()
+  const sync = useSync()
   const language = useLanguage()
   const dialog = useDialog()
   const composition = useRuntimeComposition()
@@ -38,11 +41,9 @@ export function DialogSessionInsights(props: { sessionID: string }) {
     composition.projection(sessionID, "sessionStats,turnOutline").catch(() => undefined),
   )
   const [diffs] = createResource(() => props.sessionID, (sessionID) =>
-    sdk.client.session
-      .diff({ sessionID })
-      .then((result) => result.data ?? [])
-      .catch(() => []),
+    sdk.client.session.diff({ sessionID }).then((result) => result.data ?? []),
   )
+  const session = () => sync.session.get(props.sessionID)
 
   const stats = () => projectionUnit<SessionStats>(projection(), "sessionStats")
   const outline = () => projectionUnit<TurnOutlineEntry[]>(projection(), "turnOutline")
@@ -174,11 +175,20 @@ export function DialogSessionInsights(props: { sessionID: string }) {
             <Show
               when={(diffs() ?? []).length > 0}
               fallback={
-                <p class="text-12-regular text-text-weak" role="status">
-                  {diffs.loading
-                    ? language.t("session.insights.loading")
-                    : language.t("session.insights.changes.empty")}
-                </p>
+                <div class="text-12-regular text-text-weak" role="status">
+                  <p>
+                    {diffs.loading
+                      ? language.t("session.insights.loading")
+                      : diffs.error
+                        ? language.t("session.review.diffUnavailable")
+                        : language.t(
+                            diffEmptyTextKey(session(), diffs() ?? []) ?? "session.insights.changes.empty",
+                          )}
+                  </p>
+                  <Show when={!diffs.loading && isRuntimeSession(session())}>
+                    <p style={{ "margin-top": "4px" }}>{language.t("session.insights.changes.dshHint")}</p>
+                  </Show>
+                </div>
               }
             >
               <div class="flex flex-col gap-2 max-h-[50vh] overflow-y-auto">

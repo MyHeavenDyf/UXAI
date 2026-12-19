@@ -58,6 +58,7 @@ const newKeys = [
   "session.insights.outline.turn",
   "session.insights.outline.noPrompt",
   "session.insights.changes.empty",
+  "session.insights.changes.dshHint",
   "session.insights.export.markdown",
   "session.insights.export.zip",
   "session.insights.export.zipDone",
