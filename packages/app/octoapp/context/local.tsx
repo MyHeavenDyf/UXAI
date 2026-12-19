@@ -107,7 +107,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const autoEnabled = () => sync.data.config.modelRouting?.enabled !== false
     const autoCandidates = createMemo(() =>
       models.list().filter((item) =>
-        connected().has(item.provider.id) && models.visible({ providerID: item.provider.id, modelID: item.id })),
+        !item.isExternal &&
+        connected().has(item.provider.id) &&
+        models.visible({ providerID: item.provider.id, modelID: item.id })),
     )
     const validModel = (model: ModelKey) => {
       if (model.providerID === "auto" && model.modelID === "auto") return autoEnabled() && autoCandidates().length > 0

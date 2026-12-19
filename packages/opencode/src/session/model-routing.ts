@@ -71,12 +71,15 @@ export function rank(
   health: (key: string) => Health,
   attempted: ReadonlySet<string>,
   current?: string,
+  eligible?: (key: string) => boolean,
 ) {
   if (req.candidates === undefined) return []
   const visible = new Set(req.candidates)
   const candidates = models.flatMap((model) => {
     if (!visible.has(`${model.providerID}/${model.id}`)) return []
     const key = ModelKey.make(model.providerID, model.id)
+    if (eligible && !eligible(key)) return []
+    if (model.isExternal) return []
     if (attempted.has(key) || !model.capabilities.output.text || (req.tools && !model.capabilities.toolcall)) return []
     if ([...req.modalities].some((type) => type === "unsupported" || !model.capabilities.input[type])) return []
     if (req.npm && req.npm !== model.api.npm) return []
@@ -160,7 +163,8 @@ export const select = (
       (key) => ModelStatus.routingSnapshot(key, ctx),
       attempted,
       current,
-    ).filter((item) => ModelStatus.routingEligible(item.key, ctx))
+      (key) => ModelStatus.routingEligible(key, ctx),
+    )
     if (!candidates.length)
       return yield* Effect.fail(new Error("Auto 无符合权限、可见性、能力或健康要求的模型，请手动选择模型"))
     return { ...candidates[0], scope: snapshot.scope }
@@ -209,6 +213,7 @@ export class Watchdog {
   })
   private lastProgress = 0
   private paused = false
+  private activeTools = 0
   committed = false
   waited = 0
 
@@ -248,11 +253,14 @@ export class Watchdog {
   tool() {
     this.assert()
     this.committed = true
+    this.activeTools += 1
     this.paused = true
     this.cancelTimer?.()
   }
 
   resume() {
+    if (this.activeTools > 0) this.activeTools -= 1
+    if (this.activeTools > 0) return
     if (!this.paused || this.ctrl.signal.aborted) return
     this.paused = false
     this.reset()

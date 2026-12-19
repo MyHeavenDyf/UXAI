@@ -65,6 +65,22 @@ describe("Auto hard filters and deterministic health tiers", () => {
       ranked([healthy, { ...healthy, availability: "busy" }, healthy], req, new Set(), "openai::b")[0].model.id,
     ).toBe(ModelID.make("a"))
   })
+  test("cooldown filtering happens before speed and affinity calculation", () => {
+    const speeds: Record<string, ModelRouting.Health> = {
+      a: { ...healthy, ttftMs: 130 },
+      b: { ...healthy, ttftMs: 50 },
+      c: { ...healthy, ttftMs: 110 },
+    }
+    const order = ModelRouting.rank(
+      models,
+      { ...req, tools: false, outputTokens: 1 },
+      (key) => speeds[key.endsWith("::a") ? "a" : key.endsWith("::b") ? "b" : "c"],
+      new Set(),
+      "openai::a",
+      (key) => key !== "openai::b",
+    )
+    expect(order.map((item) => item.model.id)).toEqual([ModelID.make("a"), ModelID.make("c")])
+  })
   test("red, cooldown, rate limits, auth, offline and attempted models are excluded", () => {
     for (const reasonCode of [
       "PROVIDER_RATE_LIMITED",
@@ -81,6 +97,10 @@ describe("Auto hard filters and deterministic health tiers", () => {
         new Set(["openai::c"]),
       ),
     ).toHaveLength(0)
+  })
+  test("external models are excluded from automatic data forwarding", () => {
+    const external = ProviderTest.model({ id: ModelID.make("a"), isExternal: true })
+    expect(ModelRouting.rank([external], req, () => healthy, new Set())).toHaveLength(0)
   })
   test("unknown health, missing candidates and models outside the visible list are excluded", () => {
     expect(ranked(models.map(() => ({ ...healthy, availability: "unknown" })))).toHaveLength(0)
@@ -285,6 +305,30 @@ describe("parsed-stream watchdog and attempt fence", () => {
     expect(watchdog.committed).toBe(true)
     expect(watchdog.ctrl.signal.aborted).toBe(false)
     watchdog.dispose()
+  })
+  test("parallel tool completion keeps the watchdog paused until every tool finishes", async () => {
+    const watchdog = new ModelRouting.Watchdog(20, new AbortController())
+    watchdog.start()
+    async function* source() {
+      watchdog.tool()
+      watchdog.tool()
+      await Bun.sleep(25)
+      expect(watchdog.ctrl.signal.aborted).toBe(false)
+      watchdog.resume()
+      await Bun.sleep(25)
+      expect(watchdog.ctrl.signal.aborted).toBe(false)
+      watchdog.resume()
+      await new Promise(() => {})
+      yield event("text-delta", "late")
+    }
+    await expect(
+      (async () => {
+        for await (const _ of watchdog.events(source())) {
+        }
+      })(),
+    ).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+    expect(watchdog.committed).toBe(true)
+    expect(watchdog.ctrl.signal.aborted).toBe(true)
   })
   test("cancel or revoked authority blocks tool dispatch", () => {
     const ctrl = new AbortController()

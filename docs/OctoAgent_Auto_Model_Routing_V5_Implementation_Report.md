@@ -43,6 +43,24 @@
 **验证**：model-status 189 pass；routing/classify/manager 74 pass；SDK 集成 24 pass / 1 skip；compaction 102 pass；前端 54 pass；opencode/app typecheck 通过；真实模型 `deepseek/deepseek-v4-flash` Auto 调用返回 `pong`；已知既有 Harness 计时类基线失败见实现报告。
 
 
+
+## 合入前最后一轮收敛（基于 d983a25 + eb8bdf630）
+
+- **并行工具计时**：Watchdog 增加活动工具计数；`tool()` 递增并暂停计时，`resume()` 仅在最后一个并行工具完成后恢复。新增两个并行工具测试，验证首个工具完成后仍不超时、全部完成并再次停滞才触发 `IdleTimeout`，且 `committed` 保持为真不重放工具。
+- **空占位事件清理**：Processor 不再在 `text-start` / `reasoning-start` 时立即落库空 part 或发出 v2 Started 事件；改为轻量内存占位，首个非空 delta 到达时才创建 part 并发出对应事件。attempt 切换 `start` 清理未落库占位，`cleanup` 跳过未落库空占位。新增处理器专项测试验证旧尝试的空 `text-start` / `reasoning-start` 切换后不会残留空 text/reasoning part，最终消息只含新内容且无错误。
+- **数据转发边界**：复核现有 Provider 权限链：`Provider.routingModels` 已覆盖 Provider 启用/禁用、凭据与 Auth 版本、Models API 授权模型集合、目录黑白名单、废弃模型与受支持适配器；Auto 客户端候选继续取已连接且可见模型。对现有 `isExternal` 标记的外部模型，前端 `autoCandidates` 与服务端 `rank` 均排除，复用现有外网模型需手动确认的边界，未新增独立权限系统。
+- **冷却过滤顺序**：`rank` 增加可选 `eligible` 前置谓词，`select` 在能力/健康/速度/亲和性计算前过滤 `ModelStatus.routingEligible` 冷却模型；新增单测验证被冷却模型不会影响同层最快速度与亲和性结果。
+- **基线对照**：在独立 `dev` worktree（`876429e37`）复跑 4 项 Harness 回归失败：`compaction` 的 `stops quickly when aborted during retry backoff` 在 dev 3/3 失败、当前分支 3/3 失败；`processor-effect` 的 `preserve text start time`、`estimate context when provider usage is missing`、`stop before sending when the current request alone exceeds the context budget` 在 dev 0/3 通过（3 失败），当前分支同样 3 失败。确认均为 dev 既有失败，不是本轮引入。
+- **最新验证**：model-status + routing 单测/真实 SDK 集成 **238 通过、1 跳过、0 失败**；processor 空占位专项 **1 通过**；Auto 长上下文压缩 **1 通过**；前端模型相关 DOM **54 通过、0 失败**；`packages/opencode` 与 `packages/app` `bun typecheck` 通过。路由基准（64 候选、每模型 5 个可比样本、预热 100、采样 1000、并发 1）单独运行：P50 **0.548ms**、P95 **7.078ms**、最大 **472.708ms**，新增 HTTP 0、状态 sequence 增量 0，P95 通过 ≤10ms 门禁；与两次 typecheck 并行时曾测得 P95 30.227ms（资源争用），已在无并行任务时单独复测通过。
+
+### 最新 PR 描述补充（可直接更新 PR #1306）
+
+- Watchdog 使用活动工具计数，支持并行工具全部结束后才恢复模型空闲计时；并行工具专项测试通过。
+- Processor 将空 `text-start` / `reasoning-start` 改为占位暂存，首个有效内容才落库；超时切换/清理不残留旧空片段。
+- 复核并复用现有 Provider 权限与 `isExternal` 外发边界；Auto 不自动转发外部标记模型，不新增权限服务。
+- 冷却模型在速度与亲和性排序前过滤；补充对应单测。
+- 已对照 `dev` 基线确认 4 项 Harness 失败均为既有问题；路由基准 P95 7.078ms；专项回归、前端 DOM 与前后端 typecheck 均通过。
+
 ## 发送图片 Auto 报错修复
 
 根因：自定义 Provider 的 `baseURL` 可能配置为完整端点（如 `https://.../v1/chat/completions`）。`Provider.probeEndpoint` 直接拼接 `/models` 得到 `/v1/chat/completions/models`，返回 404 后被记为终端不可探测，模型状态长期停在 unknown；唯一声明支持图片输入的模型被健康过滤排除，导致发送图片时报「Auto 无符合权限、可见性、能力或健康要求的模型」。

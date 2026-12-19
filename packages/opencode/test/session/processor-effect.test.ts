@@ -1,6 +1,6 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { expect } from "bun:test"
-import { Cause, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import path from "path"
 import type { Agent } from "../../src/agent/agent"
 import { Agent as AgentSvc } from "../../src/agent/agent"
@@ -177,6 +177,38 @@ const env = Layer.mergeAll(
 )
 
 const it = testEffect(env)
+
+const depsWithoutLLM = Layer.mergeAll(
+  Session.defaultLayer,
+  Snapshot.defaultLayer,
+  AgentSvc.defaultLayer,
+  Permission.defaultLayer,
+  Plugin.defaultLayer,
+  Config.defaultLayer,
+  Provider.defaultLayer,
+  status,
+).pipe(Layer.provideMerge(infra))
+
+function fakeLLM(events: LLM.Event[]) {
+  return Layer.succeed(
+    LLM.Service,
+    LLM.Service.of({
+      stream: () => Stream.fromIterable(events),
+    }),
+  )
+}
+
+function fakeLLMEnv(events: LLM.Event[]) {
+  const llm = fakeLLM(events)
+  return Layer.mergeAll(
+    TestLLMServer.layer,
+    SessionProcessor.layer.pipe(
+      Layer.provide(summary),
+      Layer.provide(llm),
+      Layer.provideMerge(depsWithoutLLM),
+    ),
+  )
+}
 
 const boot = Effect.fn("test.boot")(function* () {
   const processors = yield* SessionProcessor.Service
@@ -1131,6 +1163,53 @@ it.live("session.processor effect tests mark interruptions aborted without manua
           expect(stored.info.error?.name).toBe("MessageAbortedError")
         }
         expect(state).toMatchObject({ type: "idle" })
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
+const itFake = testEffect(
+  fakeLLMEnv([
+    { type: "start" } as LLM.Event,
+    { type: "text-start", id: "txt-0" } as LLM.Event,
+    { type: "reasoning-start", id: "reasoning-0" } as LLM.Event,
+    { type: "start" } as LLM.Event,
+    { type: "reasoning-start", id: "reasoning-0" } as LLM.Event,
+    { type: "reasoning-delta", id: "reasoning-0", text: "think" } as LLM.Event,
+    { type: "reasoning-end", id: "reasoning-0" } as LLM.Event,
+    { type: "text-start", id: "txt-0" } as LLM.Event,
+    { type: "text-delta", id: "txt-0", text: "ok" } as LLM.Event,
+    { type: "text-end", id: "txt-0" } as LLM.Event,
+  ]),
+)
+
+itFake.live("session.processor effect tests discard empty placeholder parts when switching attempts", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+        yield* handle.process({
+          user: parent,
+          sessionID: chat.id,
+          model: mdl,
+          agent: agent(),
+          system: [],
+          messages: [{ role: "user", content: "hi" }],
+          tools: {},
+        })
+        const parts = MessageV2.parts(msg.id)
+        expect(parts.filter((part) => part.type === "text").map((part) => (part as MessageV2.TextPart).text)).toEqual([
+          "ok",
+        ])
+        expect(
+          parts.filter((part) => part.type === "reasoning").map((part) => (part as MessageV2.ReasoningPart).text),
+        ).toEqual(["think"])
+        expect(handle.message.error).toBeUndefined()
       }),
     { git: true, config: (url) => providerCfg(url) },
   ),

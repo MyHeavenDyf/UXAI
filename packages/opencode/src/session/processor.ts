@@ -92,7 +92,9 @@ interface ProcessorContext extends Input {
   blocked: boolean
   needsCompaction: boolean
   currentText: MessageV2.TextPart | undefined
+  currentTextPersisted: boolean
   reasoningMap: Record<string, MessageV2.ReasoningPart>
+  reasoningPersisted: Record<string, boolean>
   splitter: ReturnType<typeof createThinkingSplitter>
   estimatedInputTokens: number
   estimatedOutputChars: number
@@ -130,6 +132,31 @@ export const layer: Layer.Layer<
     const scope = yield* Scope.Scope
     const status = yield* SessionStatus.Service
 
+    const persistTextStart = Effect.fnUntraced(function* (ctx: ProcessorContext) {
+      const current = ctx.currentText
+      if (!current || ctx.currentTextPersisted) return
+      if (!ctx.assistantMessage.summary) {
+        EventV2.run(SessionEvent.Text.Started.Sync, {
+          sessionID: ctx.sessionID,
+          timestamp: DateTime.makeUnsafe(current.time?.start ?? Date.now()),
+        })
+      }
+      yield* session.updatePart(current)
+      ctx.currentTextPersisted = true
+    })
+
+    const persistReasoningStart = Effect.fnUntraced(function* (ctx: ProcessorContext, id: string) {
+      const part = ctx.reasoningMap[id]
+      if (!part || ctx.reasoningPersisted[id]) return
+      EventV2.run(SessionEvent.Reasoning.Started.Sync, {
+        sessionID: ctx.sessionID,
+        reasoningID: id,
+        timestamp: DateTime.makeUnsafe(part.time.start ?? Date.now()),
+      })
+      yield* session.updatePart(part)
+      ctx.reasoningPersisted[id] = true
+    })
+
     // Apply thinking-splitter decisions to the live text part (see ./thinking-splitter.ts):
     // `text` appends as a streamed delta, `text-rewrite` replaces the part content
     // (bare-close migration clears thinking that already streamed into the text part),
@@ -142,6 +169,7 @@ export const layer: Layer.Layer<
         const current = ctx.currentText
         if (ev.type !== "thinking" && !current) continue
         if (ev.type === "text") {
+          yield* persistTextStart(ctx)
           current!.text += ev.delta
           yield* session.updatePartDelta({
             sessionID: current!.sessionID,
@@ -154,7 +182,7 @@ export const layer: Layer.Layer<
           current!.text = ev.text
           // 思考迁移清零是「服务端主动缩短」：打上 thinking_cleared 标记
           current!.metadata = { ...current!.metadata, thinking_cleared: true }
-          yield* session.updatePart(current!)
+          if (ctx.currentTextPersisted) yield* session.updatePart(current!)
         } else {
           const part: MessageV2.ReasoningPart = {
             id: PartID.ascending(),
@@ -162,7 +190,7 @@ export const layer: Layer.Layer<
             sessionID: ctx.sessionID,
             type: "reasoning",
             text: ev.text,
-            ...(current && (ev.reason === "bare-close" || !current.text.trim())
+            ...(current && ctx.currentTextPersisted && (ev.reason === "bare-close" || !current.text.trim())
               ? { metadata: { leadingTextPartID: current.id } }
               : {}),
             time: { start: Date.now(), end: Date.now() },
@@ -209,7 +237,9 @@ export const layer: Layer.Layer<
         blocked: false,
         needsCompaction: false,
         currentText: undefined,
+        currentTextPersisted: false,
         reasoningMap: {},
+        reasoningPersisted: {},
         splitter: createThinkingSplitter(),
         estimatedInputTokens: 0,
         estimatedOutputChars: 0,
@@ -332,18 +362,25 @@ export const layer: Layer.Layer<
       const handleEvent = Effect.fnUntraced(function* (value: StreamEvent) {
         switch (value.type) {
           case "start":
+            if (ctx.currentText && !ctx.currentTextPersisted) {
+              ctx.currentText = undefined
+              ctx.currentTextPersisted = false
+            }
+            for (const id of Object.keys(ctx.reasoningMap)) {
+              if (ctx.reasoningPersisted[id]) continue
+              delete ctx.reasoningMap[id]
+              delete ctx.reasoningPersisted[id]
+            }
             if (autoRouting) yield* session.updateMessage(ctx.assistantMessage)
             yield* status.set(ctx.sessionID, { type: "busy" })
             return
 
           case "reasoning-start":
-            if (value.id in ctx.reasoningMap) return
-            // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
-            EventV2.run(SessionEvent.Reasoning.Started.Sync, {
-              sessionID: ctx.sessionID,
-              reasoningID: value.id,
-              timestamp: DateTime.makeUnsafe(Date.now()),
-            })
+            if (value.id in ctx.reasoningMap) {
+              if (ctx.reasoningPersisted[value.id]) return
+              delete ctx.reasoningMap[value.id]
+              delete ctx.reasoningPersisted[value.id]
+            }
             ctx.reasoningMap[value.id] = {
               id: PartID.ascending(),
               messageID: ctx.assistantMessage.id,
@@ -353,11 +390,13 @@ export const layer: Layer.Layer<
               time: { start: Date.now() },
               metadata: value.providerMetadata,
             }
-            yield* session.updatePart(ctx.reasoningMap[value.id])
+            ctx.reasoningPersisted[value.id] = false
             return
 
           case "reasoning-delta":
             if (!(value.id in ctx.reasoningMap)) return
+            if (value.text.length === 0) return
+            yield* persistReasoningStart(ctx, value.id)
             ctx.reasoningMap[value.id].text += value.text
             ctx.estimatedOutputChars += value.text.length
             if (value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
@@ -372,7 +411,12 @@ export const layer: Layer.Layer<
 
           case "reasoning-end":
             if (!(value.id in ctx.reasoningMap)) return
-            // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
+            if (!ctx.reasoningPersisted[value.id] && ctx.reasoningMap[value.id].text.length === 0) {
+              delete ctx.reasoningMap[value.id]
+              delete ctx.reasoningPersisted[value.id]
+              return
+            }
+            yield* persistReasoningStart(ctx, value.id)
             EventV2.run(SessionEvent.Reasoning.Ended.Sync, {
               sessionID: ctx.sessionID,
               reasoningID: value.id,
@@ -385,6 +429,7 @@ export const layer: Layer.Layer<
             if (value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
             yield* session.updatePart(ctx.reasoningMap[value.id])
             delete ctx.reasoningMap[value.id]
+            delete ctx.reasoningPersisted[value.id]
             return
 
           case "tool-input-start":
@@ -670,13 +715,6 @@ export const layer: Layer.Layer<
           }
 
           case "text-start":
-            if (!ctx.assistantMessage.summary) {
-              // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
-              EventV2.run(SessionEvent.Text.Started.Sync, {
-                sessionID: ctx.sessionID,
-                timestamp: DateTime.makeUnsafe(Date.now()),
-              })
-            }
             ctx.currentText = {
               id: PartID.ascending(),
               messageID: ctx.assistantMessage.id,
@@ -686,12 +724,13 @@ export const layer: Layer.Layer<
               time: { start: Date.now() },
               metadata: value.providerMetadata,
             }
+            ctx.currentTextPersisted = false
             ctx.splitter.resetTextPart()
-            yield* session.updatePart(ctx.currentText)
             return
 
           case "text-delta":
             if (!ctx.currentText) return
+            if (value.text.length === 0) return
             ctx.estimatedOutputChars += value.text.length
             if (value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
             yield* applyThinkingSplitterEvents(ctx, ctx.splitter.push(value.text))
@@ -700,6 +739,11 @@ export const layer: Layer.Layer<
           case "text-end":
             if (!ctx.currentText) return
             yield* applyThinkingSplitterEvents(ctx, ctx.splitter.endTextPart())
+            if (!ctx.currentTextPersisted) {
+              ctx.currentText = undefined
+              ctx.currentTextPersisted = false
+              return
+            }
             // oxlint-disable-next-line no-self-assign -- reactivity trigger
             ctx.currentText.text = ctx.currentText.text
             ctx.currentText.text = (yield* plugin.trigger(
@@ -734,6 +778,7 @@ export const layer: Layer.Layer<
             }
             yield* session.updatePart(ctx.currentText)
             ctx.currentText = undefined
+            ctx.currentTextPersisted = false
             return
 
           case "finish":
@@ -767,13 +812,17 @@ export const layer: Layer.Layer<
         }
 
         if (ctx.currentText) {
-          const end = Date.now()
-          ctx.currentText.time = { start: ctx.currentText.time?.start ?? end, end }
-          yield* session.updatePart(ctx.currentText)
+          if (ctx.currentTextPersisted) {
+            const end = Date.now()
+            ctx.currentText.time = { start: ctx.currentText.time?.start ?? end, end }
+            yield* session.updatePart(ctx.currentText)
+          }
           ctx.currentText = undefined
+          ctx.currentTextPersisted = false
         }
 
-        for (const part of Object.values(ctx.reasoningMap)) {
+        for (const [id, part] of Object.entries(ctx.reasoningMap)) {
+          if (!ctx.reasoningPersisted[id] && part.text.length === 0) continue
           const end = Date.now()
           yield* session.updatePart({
             ...part,
@@ -781,6 +830,7 @@ export const layer: Layer.Layer<
           })
         }
         ctx.reasoningMap = {}
+        ctx.reasoningPersisted = {}
 
         yield* Effect.forEach(
           Object.values(ctx.toolcalls),
@@ -923,7 +973,9 @@ export const layer: Layer.Layer<
               return
             }
             ctx.currentText = undefined
+            ctx.currentTextPersisted = false
             ctx.reasoningMap = {}
+            ctx.reasoningPersisted = {}
             const stream = llm.stream({
               ...streamInput,
               onModelSelected(model) {
