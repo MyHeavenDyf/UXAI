@@ -213,6 +213,28 @@ afterEach(async () => {
 })
 
 describe("HttpApi server", () => {
+  test("Studio mode and creation key survive session creation on both HTTP stacks", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    for (const client of [hono, effect]) {
+      const creationID = crypto.randomUUID()
+      const payload = JSON.stringify({
+        agent: "octo_studio",
+        studio_mode: "board",
+        studio_creation_id: creationID,
+      })
+      const created = await client.request("http://localhost/session", { method: "POST", headers, body: payload })
+      expect(created.status).toBe(200)
+      const session = (await created.json()) as { id: string; studio_mode?: string }
+      expect(session.studio_mode).toBe("board")
+      expect(session.id).toBe(`ses_${creationID.replaceAll("-", "")}`)
+      const repeated = await client.request("http://localhost/session", { method: "POST", headers, body: payload })
+      expect(((await repeated.json()) as { id: string }).id).toBe(session.id)
+    }
+  })
+
   test("Studio board routes, creation retry keys and revisions work on both HTTP stacks", async () => {
     await using tmp = await tmpdir({ git: true })
     const effect = app()

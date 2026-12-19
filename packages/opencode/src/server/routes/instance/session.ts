@@ -518,7 +518,13 @@ export const SessionRoutes = lazy(() =>
         if (runtimeEnabled()) {
           // Default runtime (phase 9): the session is created in DSH and mapped
           // to a product session id; no silent fallback to the in-tree loop.
-          const created = await createRuntimeSession({ directory: Instance.directory, title: body.title, agent: body.agent })
+          const created = await createRuntimeSession({
+            directory: Instance.directory,
+            title: body.title,
+            agent: body.agent,
+            ...(body.studio_mode === undefined ? {} : { studio_mode: body.studio_mode }),
+            ...(body.studio_creation_id === undefined ? {} : { studio_creation_id: body.studio_creation_id }),
+          })
           c.header(RUNTIME_HEADER, "dsh")
           return c.json(created)
         }

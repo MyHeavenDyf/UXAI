@@ -194,6 +194,7 @@ function buildSessionInfo(mapping: RuntimeSessionMapping, input: SessionInfoInpu
     sort_order: 0,
     pinned: false,
     ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
+    ...(mapping.studioMode === undefined ? {} : { studio_mode: mapping.studioMode }),
     ...(parent === undefined ? {} : { parentID: SessionID.make(parent.octoSessionID) }),
   } as unknown as Session.Info
 }
@@ -208,14 +209,41 @@ function buildSessionInfo(mapping: RuntimeSessionMapping, input: SessionInfoInpu
  * answers `already exists`, and `session/resume` then fails with
  * "already owned by an active write handle".)
  */
-export async function createRuntimeSession(input: { directory?: string; title?: string; agent?: string }) {
+export async function createRuntimeSession(input: {
+  directory?: string
+  title?: string
+  agent?: string
+  studio_mode?: "conversation" | "board"
+  studio_creation_id?: string
+}) {
   const directory = input.directory ?? process.cwd()
-  const sessionID = SessionID.descending()
+  const studioMode = input.agent === "octo_studio" ? (input.studio_mode ?? "conversation") : undefined
+  // R-165 (M11-0-5): the Studio board's creation key is idempotent — the same
+  // `studio_creation_id` maps to the same product session id on every retry.
+  const creationID =
+    input.agent === "octo_studio" && input.studio_mode === "board" && input.studio_creation_id
+      ? SessionID.make(`ses_${input.studio_creation_id.replaceAll("-", "")}`)
+      : undefined
+  if (creationID) {
+    const existing = RuntimeSessionMap.get(creationID)
+    if (existing) {
+      if (existing.directory !== directory || existing.agent !== "octo_studio" || existing.studioMode !== "board") {
+        throw new Error("画布创建标识不属于当前目录")
+      }
+      return buildSessionInfo(existing, {
+        projectID: await resolveProjectID(directory),
+        title: existing.title ?? input.title ?? "New session",
+        updatedAt: existing.updatedAt,
+      })
+    }
+  }
+  const sessionID = creationID ?? SessionID.descending()
   RuntimeSessionMap.upsert({
     dshSessionID: sessionID,
     octoSessionID: sessionID,
     directory,
     ...(input.agent === undefined ? {} : { agent: input.agent }),
+    ...(studioMode === undefined ? {} : { studioMode }),
     ...(input.title === undefined ? {} : { title: input.title }),
     migrated: false,
   })
@@ -264,6 +292,8 @@ export async function listRuntimeSessionInfos(
     pinned?: boolean
     /** Sidebar order: manual sort_order first, then updated. */
     order?: "updated" | "sort_order"
+    /** Studio board / conversation filter (R-165). */
+    studioMode?: "conversation" | "board"
   } = {},
 ) {
   // P1-01: a project-scoped list reads the runtime of that directory (resolved
@@ -458,6 +488,7 @@ export async function listRuntimeSessionInfos(
     })
     .filter((info) => (options.archived === true ? true : info.time.archived === undefined || info.time.archived === null))
     .filter((info) => (options.pinned === true ? info.pinned === true : true))
+    .filter((info) => (options.studioMode === undefined ? true : info.studio_mode === options.studioMode))
 
   decorated.sort((a, b) => {
     if (options.order === "sort_order") {
@@ -487,6 +518,7 @@ export async function mergeRuntimeSessions<T extends { id: string; time: { updat
     archived?: boolean
     pinned?: boolean
     order?: "updated" | "sort_order"
+    studioMode?: "conversation" | "board"
   } = {},
 ): Promise<T[]> {
   const runtimeSessions = (await listRuntimeSessionInfos({
@@ -498,6 +530,7 @@ export async function mergeRuntimeSessions<T extends { id: string; time: { updat
     ...(options.archived === undefined ? {} : { archived: options.archived }),
     ...(options.pinned === undefined ? {} : { pinned: options.pinned }),
     ...(options.order === undefined ? {} : { order: options.order }),
+    ...(options.studioMode === undefined ? {} : { studioMode: options.studioMode }),
   })) as unknown as T[]
   const roots = options.roots === true ? runtimeSessions.filter((info) => info.parentID === undefined) : runtimeSessions
   const seen = new Set(inTree.map((info) => info.id))

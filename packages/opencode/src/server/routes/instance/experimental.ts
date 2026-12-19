@@ -450,6 +450,7 @@ export const ExperimentalRoutes = lazy(() =>
                 ...(query.archived === undefined ? {} : { archived: queryBoolean(query.archived) }),
                 ...(query.pinned === undefined ? {} : { pinned: queryBoolean(query.pinned) ?? undefined }),
                 ...(query.order === undefined ? {} : { order: query.order }),
+                ...(query.studio_mode === undefined ? {} : { studioMode: query.studio_mode }),
               })
             : sessions
         const hasMore = merged.length > limit

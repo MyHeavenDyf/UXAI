@@ -16,6 +16,11 @@ export const RuntimeSessionMapTable = sqliteTable(
     octo_session_id: text().notNull(),
     directory: text().notNull(),
     agent: text(),
+    /**
+     * Product-only Studio mode (M11-0-5 / R-165). DSH has no board concept,
+     * so the product keeps the mode next to the session mapping.
+     */
+    studio_mode: text().$type<"conversation" | "board">(),
     title: text(),
     /**
      * DSH parent session of a delegated child session. Plan authorization walks

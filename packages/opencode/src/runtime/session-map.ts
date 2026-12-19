@@ -7,6 +7,7 @@ export type RuntimeSessionMapping = {
   octoSessionID: string
   directory: string
   agent?: string
+  studioMode?: "conversation" | "board"
   title?: string
   /** DSH session that delegated to this one, when it is a child session. */
   parentDSHSessionID?: string
@@ -30,6 +31,7 @@ const toMapping = (row: typeof RuntimeSessionMapTable.$inferSelect): RuntimeSess
   octoSessionID: row.octo_session_id,
   directory: row.directory,
   ...(row.agent === null ? {} : { agent: row.agent }),
+  ...(row.studio_mode === null || row.studio_mode === undefined ? {} : { studioMode: row.studio_mode }),
   ...(row.title === null ? {} : { title: row.title }),
   ...(row.parent_dsh_session_id === null || row.parent_dsh_session_id === undefined
     ? {}
@@ -60,6 +62,7 @@ export const RuntimeSessionMap = {
           octo_session_id: input.octoSessionID,
           directory: input.directory,
           agent: input.agent ?? null,
+          studio_mode: input.studioMode ?? null,
           title: input.title ?? null,
           parent_dsh_session_id: input.parentDSHSessionID ?? null,
           agent_preset: input.agentPreset ?? null,
@@ -79,6 +82,7 @@ export const RuntimeSessionMap = {
             // rename that writes no parent must not cut the delegation chain
             // plan authorization walks (M8 B-02).
             ...(input.agent === undefined ? {} : { agent: input.agent }),
+            ...(input.studioMode === undefined ? {} : { studio_mode: input.studioMode }),
             ...(input.title === undefined ? {} : { title: input.title }),
             ...(input.parentDSHSessionID === undefined ? {} : { parent_dsh_session_id: input.parentDSHSessionID }),
             ...(input.agentPreset === undefined ? {} : { agent_preset: input.agentPreset }),
