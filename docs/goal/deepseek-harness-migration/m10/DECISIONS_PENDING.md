@@ -29,10 +29,16 @@
 
 | 编号 | 问题 | 建议 |
 | --- | --- | --- |
-| **D-I4-1** | **N-1 全局 SSE 回放/订阅时序重构**（8 块）：本分支 `EventBuffer.Frame` + `eventResponse()` + 心跳合并 vs dev `GLOBAL_REPLAY_SCOPE` + `MemoryConfigReload` +「先建立实时订阅再确定回放边界」+ `Last-Event-ID` | 需先做语义评审再定侧（**不建议单侧覆盖**） |
-| **D-I4-2** | **N-2 CORS 允许头集合**（安全相关）：本分支 R-131/R-142 多头条 vs dev 6 项 + `x-octo-trace-id` | 合并两侧集合并评审（不可单侧覆盖） |
-| **D-I4-3** | **X-6 / R-88-E**：`ForkInput.title` 已被自动合入契约，但 runtime 路径静默丢弃 | runtime 路径补 `title` 支持，或明确「runtime fork 不支持标题」 |
-| **D-I4-4** | **R-88-A**（`model: null` 语义相反）与 **R-88-B**（perf 遥测默认值）：试合并确认为真实冲突 | A：以本分支为准（null 清除）；B：需定生产默认值 |
+> **编号更正（第一百二十七批）**：本小节原用 `D-I4-1…4`，与**既有** dev 集成决策 `D-I4-1…4`
+> （`m10/M10-I-4_M10-I-5.md`：perf 遥测默认值 / `sync.tsx` 合并策略 / 其余冲突处置顺序 / `instance-store.ts`）**撞号**，
+> 现改名为 **`D-TM-1…4`**（Trial Merge）。**R-88-B（perf 遥测默认值）已由既有 `D-I4-1` 覆盖，本小节不再重复**。
+
+| 编号 | 问题 | 建议 |
+| --- | --- | --- |
+| **D-TM-1** | **N-1 全局 SSE 回放/订阅时序重构**（8 块）：本分支 `EventBuffer.Frame` + `eventResponse()` + 心跳合并 vs dev `GLOBAL_REPLAY_SCOPE` + `MemoryConfigReload` +「先建立实时订阅再确定回放边界」+ `Last-Event-ID` | 需先做语义评审再定侧（**不建议单侧覆盖**） |
+| **D-TM-2** | **N-2 CORS 允许头集合**（**安全相关**）：本分支 R-131/R-142 多头条 vs dev 6 项 + `x-octo-trace-id` | 合并两侧集合并评审（**不可单侧覆盖**） |
+| **D-TM-3** | **X-6 / R-88-E**：`ForkInput.title` 已被自动合入契约，但 runtime 路径静默丢弃 | runtime 路径补 `title` 支持，或明确「runtime fork 不支持标题」 |
+| **D-TM-4** | **R-88-A**（`model: null` 语义相反，试合并确认为真实冲突）：ours `null` 清除 vs dev `null → undefined`（保留原值） | **以本分支为准（null 清除）** |
 
 > 说明：`M10-I-4` 授权的是**试合并**；真正集成仍需在上述裁决 + 5 个 R-88 取舍点定案后另行授权。
 

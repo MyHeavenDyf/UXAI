@@ -71,7 +71,10 @@
 
 ## 7. 待用户裁决（新增）
 
-- **D-I4-1**：N-1 全局 SSE 回放/订阅时序——以哪一侧为准？（本分支 `EventBuffer.Frame` 心跳合并 vs dev 的 `GLOBAL_REPLAY_SCOPE` + 先订阅后定边界）
-- **D-I4-2**：N-2 CORS 允许头集合——是否合并两侧头集合（安全相关，需评审）
-- **D-I4-3**：X-6/R-88-E `ForkInput.title`——runtime 路径是否补 `title` 支持（合并后仍静默丢弃）
-- **D-I4-4**：R-88-A（`model: null` 语义）、R-88-B（perf 遥测默认值）——试合并已确认为真实冲突，需定口径
+- **D-TM-1**：N-1 全局 SSE 回放/订阅时序——以哪一侧为准？（本分支 `EventBuffer.Frame` 心跳合并 vs dev 的 `GLOBAL_REPLAY_SCOPE` + 先订阅后定边界）
+- **D-TM-2**：N-2 CORS 允许头集合——是否合并两侧头集合（**安全相关**，需评审）
+- **D-TM-3**：X-6/R-88-E `ForkInput.title`——runtime 路径是否补 `title` 支持（合并后仍静默丢弃）
+- **D-TM-4**：R-88-A（`model: null` 语义）——试合并已确认为真实冲突；**R-88-B（perf 遥测默认值）由既有 `D-I4-1` 覆盖**
+
+> 编号说明：本节原用 `D-I4-1…4`，与既有 dev 集成决策 `D-I4-1…4`（`m10/M10-I-4_M10-I-5.md`）撞号，
+> 已于第一百二十七批改名为 `D-TM-1…4`。
