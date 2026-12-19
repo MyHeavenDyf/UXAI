@@ -311,6 +311,45 @@ export class ControlPlane {
     return this.request<RuntimeTeamTasks>("GET", `/session/team-tasks?sessionId=${encodeURIComponent(sessionId)}`)
   }
 
+  /** Create one task on DSH's native task board (M11-B-3, C-4 S2). */
+  createTeamTask(
+    sessionId: string,
+    input: { subject: string; description: string; blockedBy?: string[]; writeScopes?: string[] },
+  ) {
+    return this.request<{ live: true; task: RuntimeTeamTask }>("POST", "/session/team-tasks", {
+      sessionId,
+      ...input,
+    })
+  }
+
+  /** CAS-mutate one task on DSH's native task board (M11-B-3, C-4 S2). */
+  updateTeamTask(
+    sessionId: string,
+    input: {
+      taskId: string
+      expectedRevision: number
+      action: "claim" | "release" | "edit" | "set_dependencies" | "complete" | "reopen" | "reassign" | "delete"
+      subject?: string
+      description?: string
+      blockedBy?: string[]
+      writeScopes?: string[]
+      owner?: string
+    },
+  ) {
+    return this.request<{ live: true; task: RuntimeTeamTask }>("POST", "/session/team-tasks/update", {
+      sessionId,
+      ...input,
+    })
+  }
+
+  /** Enable/disable Agent Teams for a root session (M11-B-3, C-4 S2). */
+  setTeamTasksEnabled(sessionId: string, enabled: boolean) {
+    return this.request<{ live: true; enabled: boolean }>("POST", "/session/team-tasks/enabled", {
+      sessionId,
+      enabled,
+    })
+  }
+
   /** The session's own goal (M10-C-4 S1, read-only); `null` for a live session without one. */
   goal(sessionId: string) {
     return this.request<RuntimeGoal>("GET", `/session/goal?sessionId=${encodeURIComponent(sessionId)}`)

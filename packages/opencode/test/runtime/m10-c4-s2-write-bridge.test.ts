@@ -1,0 +1,178 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import { apply } from "../../../octo-runtime/index.js"
+
+/**
+ * M11-B-3 (C-4 S2): the write half of the native task-board bridge.
+ *
+ * DSH is the single source of truth for tasks; the control plane forwards
+ * creates/updates/enable to `ctx.agentTeams` and refuses a cold session rather
+ * than pretending a write was accepted. CAS conflicts keep DSH's code so the
+ * product can re-read and retry (or hand off to the operator).
+ */
+const TOKEN = "m10-c4-s2-token"
+const ROOT = "ses_c4_root"
+const TASK = {
+  id: "task-1",
+  revision: 2,
+  subject: "write bridge",
+  description: "write",
+  status: "pending",
+  blockedBy: [],
+  writeScopes: [],
+  ready: true,
+  writeScopeWarnings: [],
+}
+const rootAgent = { id: ROOT, session: { id: ROOT } }
+
+function composition(overrides: Record<string, unknown> = {}) {
+  const calls: Array<{ method: string; args: unknown[] }> = []
+  const base: Record<string, unknown> = {
+    agents: { get: (id: string) => (id === ROOT ? rootAgent : undefined) },
+    agentTeams: {
+      createTask: async (...args: unknown[]) => {
+        calls.push({ method: "createTask", args })
+        return TASK
+      },
+      updateTask: async (...args: unknown[]) => {
+        calls.push({ method: "updateTask", args })
+        return { ...TASK, revision: 3, status: "completed" }
+      },
+      setEnabled: async (...args: unknown[]) => {
+        calls.push({ method: "setEnabled", args })
+      },
+    },
+  }
+  return { services: { ...base, ...overrides }, calls }
+}
+
+const open: Array<{ close: () => void }> = []
+afterEach(() => {
+  for (const entry of open.splice(0)) entry.close()
+})
+
+async function start(services: Record<string, unknown> = composition().services) {
+  const disposers: Array<() => void> = []
+  const ctx = {
+    on() {},
+    effect(fn: () => () => void) {
+      disposers.push(fn())
+    },
+    get: (name: string) => services[name],
+    sessions: { get: (id: string) => (id === ROOT ? { id: ROOT } : undefined) },
+    sessionPersistence: {},
+  }
+  const written: string[] = []
+  const original = process.stderr.write.bind(process.stderr)
+  process.stderr.write = ((chunk: unknown) => {
+    written.push(String(chunk))
+    return true
+  }) as typeof process.stderr.write
+  try {
+    apply(ctx as never, { token: TOKEN, port: 0 })
+    open.push({ close: () => disposers.forEach((fn) => fn()) })
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const line = written.find((entry) => entry.startsWith("[octo-runtime] control-plane "))
+      if (line) return (JSON.parse(line.slice("[octo-runtime] control-plane ".length)) as { url: string }).url
+      await Bun.sleep(20)
+    }
+  } finally {
+    process.stderr.write = original
+  }
+  throw new Error("the control plane never started listening")
+}
+
+async function post(url: string, route: string, body: unknown) {
+  const response = await fetch(url + route, {
+    method: "POST",
+    headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  })
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> }
+}
+
+describe("M11-B-3: task-board writes go to DSH and never guess", () => {
+  test("a cold session is refused with SESSION_NOT_LIVE and no native call", async () => {
+    const { services, calls } = composition()
+    const url = await start(services)
+    for (const [route, body] of [
+      ["/session/team-tasks", { sessionId: "ses_cold", subject: "a", description: "b" }],
+      ["/session/team-tasks/update", { sessionId: "ses_cold", taskId: "task-1", expectedRevision: 1, action: "claim" }],
+      ["/session/team-tasks/enabled", { sessionId: "ses_cold", enabled: true }],
+    ] as const) {
+      const result = await post(url, route, body)
+      expect(result.status).toBe(409)
+      expect(result.body).toMatchObject({ error: { code: "SESSION_NOT_LIVE" } })
+    }
+    expect(calls).toEqual([])
+  }, 30_000)
+
+  test("create forwards the request and returns the DSH task", async () => {
+    const { services, calls } = composition()
+    const url = await start(services)
+    const result = await post(url, "/session/team-tasks", {
+      sessionId: ROOT,
+      subject: "write bridge",
+      description: "write",
+      blockedBy: ["task-0"],
+      writeScopes: ["packages/**"],
+    })
+    expect(result.status).toBe(200)
+    expect(result.body).toMatchObject({ live: true, task: TASK })
+    expect(calls[0]?.method).toBe("createTask")
+    expect(calls[0]?.args[0]).toBe(rootAgent)
+    expect(calls[0]?.args[1]).toMatchObject({
+      subject: "write bridge",
+      description: "write",
+      blockedBy: ["task-0"],
+      writeScopes: ["packages/**"],
+    })
+  }, 30_000)
+
+  test("update forwards expectedRevision and preserves a CAS conflict code", async () => {
+    const { services } = composition({
+      agentTeams: {
+        createTask: async () => TASK,
+        updateTask: async () => {
+          throw Object.assign(new Error("stale revision"), { code: "TEAM_TASK_STALE_REVISION" })
+        },
+        setEnabled: async () => {},
+      },
+    })
+    const url = await start(services)
+    const result = await post(url, "/session/team-tasks/update", {
+      sessionId: ROOT,
+      taskId: "task-1",
+      expectedRevision: 1,
+      action: "claim",
+    })
+    expect(result.status).toBe(409)
+    expect(result.body).toMatchObject({ error: { code: "TEAM_TASK_STALE_REVISION" } })
+  }, 30_000)
+
+  test("setEnabled forwards the boolean and refuses an invalid body", async () => {
+    const { services, calls } = composition()
+    const url = await start(services)
+    const enabled = await post(url, "/session/team-tasks/enabled", { sessionId: ROOT, enabled: true })
+    expect(enabled.status).toBe(200)
+    expect(enabled.body).toEqual({ live: true, enabled: true })
+    expect(calls[0]?.method).toBe("setEnabled")
+    expect(calls[0]?.args[1]).toBe(true)
+
+    const invalid = await post(url, "/session/team-tasks/enabled", { sessionId: ROOT, enabled: "yes" })
+    expect(invalid.status).toBe(400)
+    expect(invalid.body).toMatchObject({ error: { code: "INVALID_REQUEST" } })
+  }, 30_000)
+
+  test("missing task service and missing inputs are explicit", async () => {
+    const url = await start({ agents: { get: () => rootAgent } })
+    const noService = await post(url, "/session/team-tasks", { sessionId: ROOT, subject: "a", description: "b" })
+    expect(noService.status).toBe(501)
+    expect(noService.body).toMatchObject({ error: { code: "NOT_MOUNTED" } })
+
+    const { services } = composition()
+    const url2 = await start(services)
+    const missing = await post(url2, "/session/team-tasks", { sessionId: ROOT })
+    expect(missing.status).toBe(400)
+    expect(missing.body).toMatchObject({ error: { code: "INVALID_REQUEST" } })
+  }, 30_000)
+})

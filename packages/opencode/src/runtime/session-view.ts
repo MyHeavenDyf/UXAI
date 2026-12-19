@@ -1433,6 +1433,36 @@ export async function getRuntimeTeamTasks(sessionID: string) {
   return runtime.control.teamTasks(mapping.dshSessionID)
 }
 
+/** Create one task on DSH's native task board (M11-B-3, C-4 S2). */
+export async function createRuntimeTeamTask(
+  sessionID: string,
+  input: { subject: string; description: string; blockedBy?: string[]; writeScopes?: string[] },
+) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.createTeamTask(mapping.dshSessionID, input)
+}
+
+/** CAS-mutate one task on DSH's native task board (M11-B-3, C-4 S2). */
+export async function updateRuntimeTeamTask(
+  sessionID: string,
+  input: Parameters<AgentRuntime["control"]["updateTeamTask"]>[1],
+) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.updateTeamTask(mapping.dshSessionID, input)
+}
+
+/** Enable/disable Agent Teams for a root session (M11-B-3, C-4 S2). */
+export async function setRuntimeTeamTasksEnabled(sessionID: string, enabled: boolean) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.setTeamTasksEnabled(mapping.dshSessionID, enabled)
+}
+
 /** The session's own DSH goal (M10-C-4 S1). */
 export async function getRuntimeGoal(sessionID: string) {
   const mapping = mappingFor(sessionID)

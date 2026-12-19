@@ -1341,6 +1341,45 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(mapping?.agentPreset).toBe(header.agentPreset as string | undefined)
   }, 240_000)
 
+  test("M11-B-3: task-board writes reach DSH and keep the CAS revision", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+    const sessionId = `ses_c4_write_${Date.now().toString(36)}`
+    await runtime.submit(sessionId, [{ type: "text", text: "c4 write probe" }])
+    await runtime.wait(sessionId)
+
+    await runtime.control.setTeamTasksEnabled(sessionId, true)
+    const created = await runtime.control.createTeamTask(sessionId, {
+      subject: "write bridge",
+      description: "product task",
+    })
+    expect(created.live).toBe(true)
+    expect(created.task.subject).toBe("write bridge")
+    expect(created.task.revision).toBe(1)
+
+    const claimed = await runtime.control.updateTeamTask(sessionId, {
+      taskId: created.task.id,
+      expectedRevision: created.task.revision,
+      action: "claim",
+    })
+    expect(claimed.task.revision).toBe(created.task.revision + 1)
+
+    // The stale revision is refused with DSH's CAS code; the product can
+    // re-read and retry instead of silently overwriting.
+    await expect(
+      runtime.control.updateTeamTask(sessionId, {
+        taskId: created.task.id,
+        expectedRevision: created.task.revision,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({ code: "TEAM_TASK_STALE_REVISION" })
+
+    // A cold session never accepts a write as if it had an Agent.
+    await expect(runtime.control.setTeamTasksEnabled(`ses_c4_cold_${Date.now().toString(36)}`, true)).rejects.toMatchObject({
+      code: "SESSION_NOT_LIVE",
+    })
+  }, 240_000)
+
   test("fires the session-idle hook and runs memory extraction for the DSH session", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { extractForRuntimeSession } = await import("../../src/runtime/memory")

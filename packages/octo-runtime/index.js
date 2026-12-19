@@ -66,6 +66,32 @@ function statusForError(error) {
   // M10-C-4 S1: a native multi-agent service this control plane bridges to
   // failed without a class of its own.
   if (code === 'BRIDGE_READ_FAILED') return 502
+  // M11-B-3: a write cannot be answered from a session the child holds no Agent for.
+  if (code === 'SESSION_NOT_LIVE') return 409
+  // M11-B-3: native Team-task CAS/transition refusals are client-visible
+  // conflicts (retry after re-reading), not unclassified 500s.
+  if (code === 'TEAM_TASK_NOT_FOUND') return 404
+  if (
+    code === 'TEAM_TASK_STALE_REVISION' ||
+    code === 'TEAM_DISABLED' ||
+    code === 'TEAM_TASK_BLOCKED' ||
+    code === 'TEAM_TASK_UNAUTHORIZED' ||
+    code === 'TEAM_LEAD_REQUIRED' ||
+    code === 'TEAM_TASK_ALREADY_CLAIMED' ||
+    code === 'TEAM_TASK_INVALID_TRANSITION' ||
+    code === 'TEAM_TASK_HAS_DEPENDENTS' ||
+    code === 'TEAM_TASK_DELETED'
+  ) {
+    return 409
+  }
+  if (
+    code === 'TEAM_INVALID_ARGUMENT' ||
+    code === 'TEAM_TASK_DEPENDENCY_CYCLE' ||
+    code === 'TEAM_TASK_LIMIT' ||
+    code === 'TEAM_INVALID_CONFIG'
+  ) {
+    return 400
+  }
   return 500
 }
 
@@ -234,6 +260,32 @@ function liveAgentOf(ctx, sessionId) {
     throw notMountedError('this composition mounts no agent registry')
   }
   return registry.get(sessionId)
+}
+
+/** A native write needs the live Agent: a cold session is refused, never guessed. */
+function requireLiveAgent(ctx, sessionId) {
+  const agent = liveAgentOf(ctx, sessionId)
+  if (agent === undefined) {
+    throw Object.assign(new Error(`session ${sessionId} holds no live Agent`), { code: 'SESSION_NOT_LIVE' })
+  }
+  return agent
+}
+
+function agentTeamService(ctx) {
+  const teams = ctx.get('agentTeams')
+  if (
+    teams === undefined ||
+    typeof teams.createTask !== 'function' ||
+    typeof teams.updateTask !== 'function' ||
+    typeof teams.setEnabled !== 'function'
+  ) {
+    throw notMountedError('this composition mounts no agent-team service')
+  }
+  return teams
+}
+
+function invalidRequest(message) {
+  return Object.assign(new Error(message), { code: 'INVALID_REQUEST' })
 }
 
 /**
@@ -906,6 +958,71 @@ export function apply(ctx, config = {}) {
           }
         }
         return { live: true, source: 'service', enabled: teams.isEnabled(agent) === true, tasks: teams.listTasks(agent) }
+      } catch (error) {
+        throw bridgeError(error)
+      }
+    },
+    // M11-B-3 (C-4 S2): the write half of the task board. Every mutation is
+    // Agent-scoped and revision-checked; a cold session is refused instead of
+    // pretending the board accepted a write. DSH keeps the durable task value
+    // in the Team Lead's log (`team/task`), so no product-side second copy is
+    // written here.
+    'POST /session/team-tasks': async (_url, body) => {
+      const sessionId = sessionIdOf(body?.sessionId)
+      const teams = agentTeamService(ctx)
+      const agent = requireLiveAgent(ctx, sessionId)
+      if (typeof body?.subject !== 'string' || typeof body?.description !== 'string') {
+        throw invalidRequest('subject and description are required')
+      }
+      const request = {
+        subject: body.subject,
+        description: body.description,
+        ...(Array.isArray(body.blockedBy) ? { blockedBy: body.blockedBy.map(String) } : {}),
+        ...(Array.isArray(body.writeScopes) ? { writeScopes: body.writeScopes.map(String) } : {}),
+      }
+      try {
+        return { live: true, task: await teams.createTask(agent, request) }
+      } catch (error) {
+        throw bridgeError(error)
+      }
+    },
+    'POST /session/team-tasks/update': async (_url, body) => {
+      const sessionId = sessionIdOf(body?.sessionId)
+      const teams = agentTeamService(ctx)
+      const agent = requireLiveAgent(ctx, sessionId)
+      if (typeof body?.taskId !== 'string' || body.taskId.length === 0) throw invalidRequest('taskId is required')
+      if (
+        typeof body.expectedRevision !== 'number' ||
+        !Number.isInteger(body.expectedRevision) ||
+        body.expectedRevision < 0
+      ) {
+        throw invalidRequest('expectedRevision must be a non-negative integer')
+      }
+      if (typeof body.action !== 'string' || body.action.length === 0) throw invalidRequest('action is required')
+      const request = {
+        taskId: body.taskId,
+        expectedRevision: body.expectedRevision,
+        action: body.action,
+        ...(body.subject === undefined ? {} : { subject: String(body.subject) }),
+        ...(body.description === undefined ? {} : { description: String(body.description) }),
+        ...(Array.isArray(body.blockedBy) ? { blockedBy: body.blockedBy.map(String) } : {}),
+        ...(Array.isArray(body.writeScopes) ? { writeScopes: body.writeScopes.map(String) } : {}),
+        ...(body.owner === undefined ? {} : { owner: String(body.owner) }),
+      }
+      try {
+        return { live: true, task: await teams.updateTask(agent, request) }
+      } catch (error) {
+        throw bridgeError(error)
+      }
+    },
+    'POST /session/team-tasks/enabled': async (_url, body) => {
+      const sessionId = sessionIdOf(body?.sessionId)
+      const teams = agentTeamService(ctx)
+      const agent = requireLiveAgent(ctx, sessionId)
+      if (typeof body?.enabled !== 'boolean') throw invalidRequest('enabled must be a boolean')
+      try {
+        await teams.setEnabled(agent, body.enabled)
+        return { live: true, enabled: body.enabled }
       } catch (error) {
         throw bridgeError(error)
       }
