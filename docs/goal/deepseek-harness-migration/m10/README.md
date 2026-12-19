@@ -456,6 +456,8 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `0c8eb6f4e` — M11-0-12 M10-D 收尾（D-6/D-9 实施）
 - `c53730e91` — M11-0-13 推理档位错误码专用 UI 映射
 - `f7a2ca639` — M11-0-15 M10-B-5 打包源固化与 Node 门槛对齐
+- `999899849` — M11-0-10 测试按 DSH 版本断言 agentPreset
+- `0c0ad907e` — Hono projection/log-export OpenAPI 参数对齐
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

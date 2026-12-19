@@ -43,6 +43,8 @@
 - `0c8eb6f4e` — M11-0-12
 - `c53730e91` — M11-0-13（部分）
 - `f7a2ca639` — M11-0-15
+- `999899849` — M11-0-10 测试版本断言
+- `0c0ad907e` — Hono projection/log-export OpenAPI 参数对齐
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
