@@ -5,7 +5,12 @@ import { Flag } from "@opencode-ai/core/flag/flag"
 import * as Log from "@opencode-ai/core/util/log"
 import { ModelKey } from "./key"
 import { RequestTracker, type TrackedRequest } from "./tracker"
-import { SpeedTracker, detail as speedDetail, type SpeedEvaluation } from "./speed"
+import {
+  SpeedTracker,
+  detail as speedDetail,
+  type SpeedEvaluation,
+  MIN_TPS_OUTPUT_TOKENS,
+} from "./speed"
 import { compute, signature, type ComputedStatus, type DefinitiveFlag, type HealthState } from "./engine"
 import { ModelStatusConfig, type Config, type Overrides } from "./config"
 import { Event, type ModelStatus } from "./schema"
@@ -400,39 +405,52 @@ function recordSpeedSample(
   // 只统计用户可感知的请求；失败 / 取消 / 无首 token 的请求不产生样本。
   if (!state.config.speed.enabled || !entry.counted || entry.firstTokenMs === undefined) return
   if (metrics?.routingComparable === false) return
+  const kind = metrics?.kind ?? "text"
   // 吞吐口径：只用「首 token → 结束」的生成时长。TTFT 已经作为独立信号参与判定，
   // 再算进分母会让同一段等待被算两次，长 prompt 就会被误判为生成变慢。
-  // 生成时长或 token 数不可靠时一律视为未知（不伪造为 0）。
+  // 生成时长或 token 数不可靠时一律视为未知（不伪造为 0）；短输出 TPS 不可靠，只保留 TTFT。
+  const outputTokens = metrics?.outputTokens
   const generationMs = metrics?.durationMs === undefined ? undefined : metrics.durationMs - entry.firstTokenMs
   const tokensPerSec =
-    metrics?.outputTokens !== undefined &&
-    metrics.outputTokens > 0 &&
+    outputTokens !== undefined &&
+    outputTokens >= MIN_TPS_OUTPUT_TOKENS &&
     generationMs !== undefined &&
     generationMs > 0
-      ? metrics.outputTokens / (generationMs / 1000)
+      ? outputTokens / (generationMs / 1000)
       : undefined
   if (tokensPerSec !== undefined && !Number.isFinite(tokensPerSec)) return
   // 样本时间戳用单调时钟：系统时间前跳会让样本提前过期（结论被清空），后跳会让样本长期不失效。
   const now = performance.now()
-  let tracker = state.speed.get(entry.modelKey)
-  if (!tracker) {
-    tracker = new SpeedTracker("runtime")
-    state.speed.set(entry.modelKey, tracker)
+  const sample = {
+    ttftMs: entry.firstTokenMs,
+    tokensPerSec,
+    outputTokens,
+    at: now,
+    routingComparable: metrics?.routingComparable,
   }
-  const before = tracker.evaluate(state.config.speed, now).state
-  tracker.add({ ttftMs: entry.firstTokenMs, tokensPerSec, at: now, routingComparable: metrics?.routingComparable }, state.config.speed)
+  let tracker: SpeedTracker | undefined
+  let before: SpeedEvaluation["state"] | undefined
+  if (kind !== "vision") {
+    tracker = state.speed.get(entry.modelKey)
+    if (!tracker) {
+      tracker = new SpeedTracker("runtime", "text")
+      state.speed.set(entry.modelKey, tracker)
+    }
+    before = tracker.evaluate(state.config.speed, now).state
+    // 全局状态速度只承载 text：vision 样本仅进入独立的 vision 路由窗口。
+    tracker.add(sample, state.config.speed)
+  }
   if (metrics?.routingComparable === true) {
-    const kind = metrics.kind ?? "text"
     const routingKey = routingSpeedKey(entry.modelKey, kind)
     let routing = state.routingSpeed.get(routingKey)
     if (!routing) {
-      routing = new SpeedTracker("runtime")
+      routing = new SpeedTracker("runtime", kind)
       state.routingSpeed.set(routingKey, routing)
     }
-    routing.add({ ttftMs: entry.firstTokenMs, tokensPerSec, at: now, routingComparable: true }, state.config.speed)
+    routing.add({ ...sample, routingComparable: true }, state.config.speed)
   }
-  const after = tracker.evaluate(state.config.speed, now)
-  if (before !== after.state && after.state !== "unknown") {
+  const after = tracker?.evaluate(state.config.speed, now)
+  if (tracker && after && before !== after.state && after.state !== "unknown") {
     log.info(after.state === "slow" ? "model-status-speed:degraded" : "model-status-speed:recovered", {
       modelKey: entry.modelKey,
       providerId: entry.providerID,
@@ -578,17 +596,19 @@ function recordSuccess(state: State, providerID: string, modelID: string): void 
 function recordFailureSpeedSample(state: State, entry: TrackedRequest, kind: "timeout" | "transient"): void {
   if (!state.config.speed.enabled || !entry.counted || entry.usedTools || entry.performanceEligible === false) return
   const now = performance.now()
-  let tracker = state.speed.get(entry.modelKey)
-  if (!tracker) {
-    tracker = new SpeedTracker("runtime")
-    state.speed.set(entry.modelKey, tracker)
+  if (entry.speedKind !== "vision") {
+    let tracker = state.speed.get(entry.modelKey)
+    if (!tracker) {
+      tracker = new SpeedTracker("runtime", "text")
+      state.speed.set(entry.modelKey, tracker)
+    }
+    tracker.addFailure(kind, state.config.speed, now)
   }
-  tracker.addFailure(kind, state.config.speed, now)
   if (entry.speedKind) {
     const routingKey = routingSpeedKey(entry.modelKey, entry.speedKind)
     let routing = state.routingSpeed.get(routingKey)
     if (!routing) {
-      routing = new SpeedTracker("runtime")
+      routing = new SpeedTracker("runtime", entry.speedKind)
       state.routingSpeed.set(routingKey, routing)
     }
     routing.addFailure(kind, state.config.speed, now)
@@ -816,10 +836,17 @@ export function routingSnapshot(modelKey: string, ctx?: InstanceContext, kind: "
     .get(routingSpeedKey(modelKey, kind))
     ?.evaluate(current.config.speed, now)
   const health = current?.health.get(modelKey)
-  const inflightWaitMs = clientTracker.pendingWait(modelKey, now)
+  const inflightWaitMs = clientTracker.pendingWait(modelKey, now, kind)
+  const localSlowReason = status?.reasonCode === "LOCAL_SPEED_SLOW" || status?.reasonCode === "LOCAL_INFLIGHT_SLOW"
+  const healthy =
+    health !== undefined &&
+    health.status === "healthy" &&
+    now - (health.checkedAtMono ?? health.checkedAt) <= (current?.config.ttlMs ?? 0)
+  const availability = localSlowReason && healthy ? "available" : (status?.availability ?? "unknown")
+  const reasonCode = localSlowReason && healthy ? "IDLE" : status?.reasonCode
   return {
-    availability: status?.availability ?? "unknown",
-    reasonCode: status?.reasonCode,
+    availability,
+    reasonCode,
     healthConfidence: status?.healthConfidence ?? "low",
     ttftMs: speed?.p50Ms ?? null,
     tokensPerSecond: speed?.tokensPerSecond ?? null,
@@ -828,6 +855,7 @@ export function routingSnapshot(modelKey: string, ctx?: InstanceContext, kind: "
     performanceConfidence: speed
       ? performanceConfidence(speed, current?.config.speed.minSamples ?? ModelStatusConfig.DEFAULTS.speed.minSamples)
       : "unknown",
+    performanceSlow: speed?.state === "slow",
     inflightWaitMs: Math.round(inflightWaitMs),
     suspectedSlow: current ? inflightWaitMs >= current.config.inflightRiskMs : false,
     retryAfterMs: Math.max(0, (health?.retryAfterMono ?? 0) - now),

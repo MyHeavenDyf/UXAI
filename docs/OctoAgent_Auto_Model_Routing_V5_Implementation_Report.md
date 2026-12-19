@@ -49,6 +49,17 @@
 
 
 
+
+## 模型状态可信度边界修复（基于 f678cb78）
+
+- **Text/Vision 隔离**：全局 `state.speed` 仅承载 text 样本，vision 成功/失败样本只进入独立 `routingSpeed[vision]`；`routingSnapshot(kind)` 按请求类型读取对应窗口；`performanceSlow` 单独驱动同类型路由降级。全局健康状态仍保留，但当 status 仅因 `LOCAL_SPEED_SLOW` / `LOCAL_INFLIGHT_SLOW` 变黄且底层健康仍为 healthy 时，routingSnapshot 对任务路由恢复为 available，不再把任务专项性能等同于 Provider 整体健康异常。
+- **在途风险任务过滤**：`RequestTracker.pendingWait(modelKey, now, speedKind)` 支持 text/vision 过滤；`routingSnapshot.suspectedSlow` 仅使用当前任务类型的在途首包等待；全局 60 秒 in-flight 状态机制保持不变。
+- **短输出 TPS 有效性**：新增内部最小有效输出 `MIN_TPS_OUTPUT_TOKENS=10`；低于阈值的请求不计算/不参与绝对 TPS 慢速判断和基线更新，但 TTFT 仍正常进入判定；样本携带 outputTokens 元数据。
+- **任务独立绝对阈值**：文本继续使用 5s TTFT / 10 TPS 初始配置；图片使用内部 `VISION_ABSOLUTE_TTFT_MS=10000`、`VISION_ABSOLUTE_TPS_MIN=5`、`VISION_ABSOLUTE_FLOOR_MS=2000`，不新增用户设置项；长上下文、reasoning、工具调用继续排除普通文本阈值。
+- **故障归因**：仅 timeout / transient 进入性能负向样本；rate_limited/busy/网络连接异常（含 ECONNRESET/网关连接）/用户取消/上下文超限/辅助请求/工具等待均不污染模型推理速度；模型恢复后可经连续正常样本与健康成功恢复。
+- **专项测试**：新增图片慢速不影响文本、文本慢速不影响图片、图片/文本在途等待互不污染、短输出 TPS 不误判但保留 TTFT、网络/取消/工具/上下文排除、失败负向样本恢复，以及 Auto suspectedSlow/performanceSlow 排序降级。
+- **验证结果**：model-status + routing 单测/集成 **271 通过、1 跳过、0 失败**；压缩协同专项 **6 通过、0 失败**；前端模型状态/选择器 **67 通过、0 失败**；路由基准单独运行 **P50 0.607ms / P95 4.229ms / 最大 567.092ms**，P95 ≤10ms 门禁通过；opencode/app typecheck 通过；真实模型 Auto 文本轮 `deepseek/deepseek-v4-flash`、图片轮 `huoshan-2/deepseek-v4.1-flash` 通过，无性能样本时状态仍正确为 available + performanceConfidence unknown + speed unknown。
+
 ## 模型状态数据可信度轻量化优化（基于 d9ff6ae）
 
 - **绝对慢速判断**：复用 `SpeedTracker`，在相对基线/交叉验证之外独立增加 TTFT 绝对上限与 TPS 绝对下限（默认 `absoluteTtftMs=5000`、`absoluteTpsMin=10`，可通过现有 model_status 配置覆盖）；保留滑动窗口、连续慢样本、最低样本占比与恢复滞回。长期慢速模型即使基线已适应，也会因持续绝对慢速进入 slow。

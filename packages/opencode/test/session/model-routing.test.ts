@@ -24,6 +24,7 @@ const healthy: ModelRouting.Health = {
   sampleCount: 5,
   retryAfterMs: 0,
   performanceConfidence: "high",
+  performanceSlow: false,
   inflightWaitMs: 0,
   suspectedSlow: false,
 }
@@ -153,6 +154,12 @@ describe("Auto hard filters and deterministic health tiers", () => {
     const suspected = { ...healthy, ttftMs: 50, suspectedSlow: true }
     const normal = { ...healthy, ttftMs: 100 }
     expect(ranked([suspected, normal, healthy])[0].model.id).toBe(ModelID.make("b"))
+    expect(ranked([{ ...healthy, ttftMs: 50 }, normal, healthy])[0].model.id).toBe(ModelID.make("a"))
+  })
+  test("task-specific performanceSlow demotes only within the matching routing snapshot", () => {
+    const slow = { ...healthy, ttftMs: 50, performanceSlow: true }
+    const normal = { ...healthy, ttftMs: 100 }
+    expect(ranked([slow, normal, healthy])[0].model.id).toBe(ModelID.make("b"))
     expect(ranked([{ ...healthy, ttftMs: 50 }, normal, healthy])[0].model.id).toBe(ModelID.make("a"))
   })
   test("cooldown filtering happens before speed and affinity calculation", () => {

@@ -164,10 +164,11 @@ export class RequestTracker {
    * 最长在途等待：只统计「已发出、仍在执行、尚未拿到首 token」的已计数请求。
    * 排队等重试、已出首 token 的请求都不算——它们不是"模型没响应"。
    */
-  pendingWait(modelKey: string, nowMono: number): number {
+  pendingWait(modelKey: string, nowMono: number, speedKind?: "text" | "vision"): number {
     let longest = 0
     for (const entry of this.entries.values()) {
       if (!entry.counted || entry.modelKey !== modelKey) continue
+      if (speedKind !== undefined && entry.speedKind !== speedKind) continue
       if (entry.state !== "active" || entry.firstTokenMs !== undefined) continue
       longest = Math.max(longest, nowMono - entry.updatedAtMono)
     }

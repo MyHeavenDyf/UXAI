@@ -355,7 +355,7 @@ describe("ModelStatus manager", () => {
       begin("seed")
       ModelStatus.track.firstToken("seed", 100)
       ModelStatus.track.end("seed", "success")
-      begin("waiting")
+      begin("waiting", { speedKind: "text" })
       Bun.sleepSync(60)
       const status = ModelStatus.get(KEY)
       expect(status?.availability).toBe("available")
@@ -364,6 +364,138 @@ describe("ModelStatus manager", () => {
       expect(ModelStatus.routingSnapshot(KEY).inflightWaitMs).toBeGreaterThanOrEqual(30)
       ModelStatus.track.firstToken("waiting", 100)
       expect(ModelStatus.routingSnapshot(KEY).suspectedSlow).toBe(false)
+    })
+  })
+
+  test("in-flight wait risk is isolated by task type for text and vision Auto", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ inflight_risk_ms: 30 })
+      begin("seed")
+      ModelStatus.track.firstToken("seed", 100)
+      ModelStatus.track.end("seed", "success")
+      begin("vision_wait", { speedKind: "vision" })
+      Bun.sleepSync(60)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").suspectedSlow).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").suspectedSlow).toBe(false)
+      ModelStatus.track.firstToken("vision_wait", 100)
+      begin("text_wait", { speedKind: "text" })
+      Bun.sleepSync(60)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").suspectedSlow).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").suspectedSlow).toBe(false)
+    })
+  })
+
+  test("vision slow performance stays out of global text speed and text Auto", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: { min_samples: 3, consecutive_slow: 2, slow_share: 0.6, absolute_ttft_ms: 1_000 },
+      })
+      for (let i = 0; i < 3; i++) {
+        begin(`vision-slow-${i}`, { speedKind: "vision", performanceEligible: true })
+        ModelStatus.track.firstToken(`vision-slow-${i}`, 5_000)
+        ModelStatus.track.end(`vision-slow-${i}`, "success", undefined, {
+          durationMs: 11_000,
+          outputTokens: 100,
+          routingComparable: true,
+          kind: "vision",
+        })
+      }
+      // 5s 低于图片任务内部 10s 阈值：即使文本配置为 1s 也不应污染。
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceSlow).toBe(false)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").performanceSlow).toBe(false)
+      expect(ModelStatus.get(KEY)?.speed).toBe("unknown")
+      expect(ModelStatus.peek(directory)?.speed.get(KEY)?.evaluate(ModelStatus.peek(directory)!.config.speed, performance.now()).samples).toBeUndefined()
+      // 持续超过图片内部阈值后才降级 vision 路由证据，text 状态仍保持可用。
+      for (let i = 3; i < 6; i++) {
+        begin(`vision-slow-${i}`, { speedKind: "vision", performanceEligible: true })
+        ModelStatus.track.firstToken(`vision-slow-${i}`, 11_000)
+        ModelStatus.track.end(`vision-slow-${i}`, "success", undefined, {
+          durationMs: 12_000,
+          outputTokens: 100,
+          routingComparable: true,
+          kind: "vision",
+        })
+      }
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceSlow).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").performanceSlow).toBe(false)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").sampleCount).toBe(0)
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+    })
+  })
+
+  test("text slow performance stays out of vision Auto while global health remains usable", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: { min_samples: 3, consecutive_slow: 2, slow_share: 0.6, absolute_ttft_ms: 1_000 },
+      })
+      for (let i = 0; i < 3; i++) {
+        begin(`vision-fast-${i}`, { speedKind: "vision", performanceEligible: true })
+        ModelStatus.track.firstToken(`vision-fast-${i}`, 500)
+        ModelStatus.track.end(`vision-fast-${i}`, "success", undefined, {
+          durationMs: 1_000,
+          outputTokens: 100,
+          routingComparable: true,
+          kind: "vision",
+        })
+      }
+      for (let i = 0; i < 3; i++) {
+        begin(`text-slow-${i}`, { speedKind: "text", performanceEligible: true })
+        ModelStatus.track.firstToken(`text-slow-${i}`, 5_000)
+        ModelStatus.track.end(`text-slow-${i}`, "success", undefined, {
+          durationMs: 6_000,
+          outputTokens: 100,
+          routingComparable: true,
+          kind: "text",
+        })
+      }
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").performanceSlow).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceSlow).toBe(false)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceFresh).toBe(true)
+      // 全局状态可能因 text 慢而标黄，但 vision Auto 不应继承该任务专项影响。
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").availability).toBe("available")
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").reasonCode).toBe("IDLE")
+      // 模型恢复后 vision 证据仍正常，text 恢复后全局也恢复。
+      for (let i = 0; i < 2; i++) {
+        begin(`vision-recover-${i}`, { speedKind: "vision", performanceEligible: true })
+        ModelStatus.track.firstToken(`vision-recover-${i}`, 500)
+        ModelStatus.track.end(`vision-recover-${i}`, "success", undefined, {
+          durationMs: 1_000,
+          outputTokens: 100,
+          routingComparable: true,
+          kind: "vision",
+        })
+      }
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceSlow).toBe(false)
+    })
+  })
+
+  test("short output samples keep TTFT evidence but do not trigger absolute TPS slowdown", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: { min_samples: 3, consecutive_slow: 2, slow_share: 0.6, absolute_ttft_ms: 5_000 },
+      })
+      const run = (id: string, ttftMs: number, durationMs: number, outputTokens: number) => {
+        begin(id, { speedKind: "text", performanceEligible: true })
+        ModelStatus.track.firstToken(id, ttftMs)
+        ModelStatus.track.end(id, "success", undefined, {
+          durationMs,
+          outputTokens,
+          routingComparable: true,
+          kind: "text",
+        })
+      }
+      for (const id of ["n1", "n2", "n3"]) run(id, 100, 1_100, 100)
+      // 3 tokens / 10s 是短输出，TPS 不可靠，不得触发绝对 TPS 慢速
+      for (const id of ["short1", "short2", "short3"]) run(id, 100, 10_100, 3)
+      expect(ModelStatus.get(KEY)?.speed).toBe("normal")
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").performanceSlow).toBe(false)
+      // 但短输出仍保留 TTFT 判断：持续绝对 TTFT 慢仍会判慢
+      for (const id of ["short-slow1", "short-slow2"]) run(id, 6_000, 6_100, 3)
+      expect(ModelStatus.get(KEY)?.speed).toBe("slow")
     })
   })
 

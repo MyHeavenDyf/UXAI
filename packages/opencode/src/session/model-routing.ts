@@ -179,7 +179,7 @@ function evaluate(
         ? 0
         : 1
       : 2
-  const suspectedSlow = h.suspectedSlow === true
+  const suspectedSlow = h.suspectedSlow === true || h.performanceSlow === true
   const tier = suspectedSlow && baseTier === 0 ? 1 : baseTier
   const ect =
     fresh && h.ttftMs !== null && h.tokensPerSecond !== null && h.tokensPerSecond > 0
