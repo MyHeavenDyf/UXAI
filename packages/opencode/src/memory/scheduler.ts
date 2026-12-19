@@ -9,8 +9,10 @@ const log = Log.create({ service: "memory.scheduler" })
 // fiber 在排队期间被中断(目录销毁/实例销毁)时槽位泄漏。
 // 本模块提供进程级、队列有界、可取消的信号量:
 // - 全局并发上限(默认 2),跨目录共享,避免与主对话争用事件循环/磁盘/SQLite/模型容量
-// - 等待队列有界(默认 128):满时返回 undefined,由调用方推迟(不静默丢弃,下次 idle 重试)
-// - 排队可取消:中断时从队列移除;若已授予则归还槽位,杜绝 waiter 与槽位泄漏
+// - 等待队列有界(默认 128):满时返回 undefined,由调用方推迟(不静默丢弃,退避重试)
+// - 排队可取消:中断时从队列移除,杜绝 waiter 泄漏
+// - 推荐使用 withPermit(基于 Effect.acquireUseRelease):获取与释放原子化,
+//   覆盖「排队取消 / 授予瞬间取消 / 执行期间取消」全部路径,杜绝槽位泄漏
 
 const DEFAULT_MAX_CONCURRENT = 2
 const DEFAULT_MAX_WAITERS = 128
@@ -104,9 +106,28 @@ class Semaphore {
 
 const semaphore = new Semaphore(DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_WAITERS)
 
-/** 获取一个提取槽位;返回 undefined 表示队列已满,本次应推迟(保留待处理标记,下次 idle 重试) */
+/** 获取一个提取槽位;返回 undefined 表示队列已满,本次应推迟(保留待处理标记,退避重试) */
 export function acquire(): Effect.Effect<Release | undefined> {
   return semaphore.acquire()
+}
+
+export type PermitResult<A> = { deferred: true } | { deferred: false; value: A }
+
+/**
+ * 在进程级槽位内执行 effect(原子获取/释放,可取消)。
+ * 使用 Effect.acquireUseRelease:acquire 与 release 注册在 uninterruptibleMask 中完成,
+ * 中断(排队中 / 刚授予瞬间 / 执行中 / 目录销毁)都不会泄漏槽位或 waiter。
+ * 队列满时不等待,返回 { deferred: true },由调用方安排退避重试。
+ */
+export function withPermit<A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<PermitResult<A>, E, R> {
+  return Effect.acquireUseRelease(
+    acquire(),
+    (release) =>
+      release
+        ? Effect.map(effect, (value): PermitResult<A> => ({ deferred: false, value }))
+        : Effect.succeed({ deferred: true } as PermitResult<A>),
+    (release) => Effect.sync(() => release?.()),
+  )
 }
 
 export function stats() {
@@ -118,7 +139,7 @@ export function configure(input: { max?: number; maxWaiters?: number }) {
   semaphore.configure(input)
 }
 
-export function deferLog(input: { sessionID: string; reason: string }) {
+export function deferLog(input: { sessionID: string; reason: string } & Record<string, unknown>) {
   log.warn("memory extraction deferred", { ...input, ...semaphore.stats() })
 }
 

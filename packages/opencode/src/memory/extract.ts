@@ -25,6 +25,8 @@ export interface ExtractResult {
   // 终态分类:no-messages|no-new-messages|no-agent|no-model|no-text|model-error|
   // parse-error|empty-ok|all-invalid|all-rejected|persist-error|applied
   outcome?: string
+  /** 本次批次已成功提交/推进游标后,游标之后是否还有待处理消息(供后台自动续提) */
+  hasMore?: boolean
 }
 
 // 提取 LLM 调用超时策略(session 主对话无任何超时,这里只做两道看门狗):
@@ -51,6 +53,21 @@ const BACKFILL_MAX_MESSAGES = 100
 // 默认 4000:中文在常见 tokenizer 下 ≈ 1 字/token,8000 估算意味着
 // 20k+ 真实 prefill token,慢模型单次提取过慢;可通过 memory.batch_tokens 调大
 const BATCH_TOKEN_BUDGET = 4_000
+
+// 单条消息文本硬上限:防止单个超长消息突破批次 Token 预算(按 Token.estimate 口径裁剪,
+// 保留前段并标注)。避免整条 40k+ 字符直接进入提取模型上下文。
+function truncateToTokenBudget(text: string, budgetTokens: number) {
+  if (Token.estimate(text) <= budgetTokens) return text
+  const marker = "\n[...单条消息过长已截断]"
+  let lo = 0
+  let hi = text.length
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (Token.estimate(text.slice(0, mid) + marker) <= budgetTokens) lo = mid
+    else hi = mid - 1
+  }
+  return text.slice(0, lo) + marker
+}
 
 type Batch = { messages: MessageV2.WithParts[]; truncated: boolean }
 
@@ -242,6 +259,9 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 策略:每次 idle 处理一个批次;下一批等下次 idle/trailing 自然续提。
   // ---------------------------------------------------------------------------
   const batch = takeBatch(page.messages, input.batchTokens ?? BATCH_TOKEN_BUDGET)
+  // 游标推进类终态统一附带:窗口外或批外是否还有剩余消息(后台据此自动续提)
+  const remaining = page.hasMore || batch.truncated
+  const partBudget = Math.max(1, input.batchTokens ?? BATCH_TOKEN_BUDGET)
 
   // 解析提取 agent
   const ag = yield* input.agent.get("memory")
@@ -274,7 +294,14 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   const textOnly = batch.messages.flatMap((m) => {
     const parts = m.parts
       .filter((p) => p.type === "text")
-      .map((p) => (p.type === "text" ? { ...p, text: persist.redactSecrets(p.text) } : p))
+      .map((p) =>
+        p.type === "text"
+          ? {
+              ...p,
+              text: truncateToTokenBudget(persist.redactSecrets(p.text), partBudget),
+            }
+          : p,
+      )
     return parts.length === 0 ? [] : [{ ...m, parts }]
   })
   // 分批游标:推进到本批最后一条消息(余量由下次 idle/trailing 续提)
@@ -308,7 +335,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     // 本批没有可提取的用户/助手文本(纯工具活动):推进游标避免每次 idle 重复处理
     if (lastMsg) persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
     yield* report("no-text", `advanced → ${lastMsg?.info.id ?? "-"}`, { reason: "纯工具/附件批次,无可提取文本" })
-    return { parsed: 0, applied: 0, outcome: "no-text" } as ExtractResult
+    return { parsed: 0, applied: 0, outcome: "no-text", hasMore: remaining } as ExtractResult
   }
 
   // 分批信息注入 dump:仅在真正发生截断/续提/游标丢失恢复时额外落一条(与旧行为一致,
@@ -531,7 +558,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
       response: text,
       reason: "模型明确返回 []:无值得记忆的新信息",
     })
-    return { parsed: 0, applied: 0, outcome: "empty-ok" } as ExtractResult
+    return { parsed: 0, applied: 0, outcome: "empty-ok", hasMore: remaining } as ExtractResult
   }
 
   // 版本取本批次源消息的最大时间,而非提取时刻:并发的旧对话批次即使后落盘,
@@ -700,5 +727,5 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     paths: persist.paths(input.scopeID),
     cursorFile: `${persist.paths(input.scopeID).cursors}/${input.sessionID}`,
   })
-  return { parsed: parsed.actions.length, applied, skipped, outcome: "applied" } as ExtractResult
+  return { parsed: parsed.actions.length, applied, skipped, outcome: "applied", hasMore: remaining } as ExtractResult
 })

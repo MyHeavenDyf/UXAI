@@ -7,6 +7,8 @@ import { Database } from "@/storage/db"
 import { MessageTable, PartTable, SessionTable } from "@/session/session.sql"
 import { ProjectTable } from "@/project/project.sql"
 import { MessageID, PartID, SessionID } from "@/session/schema"
+import { MessageV2 } from "@/session/message-v2"
+import { Token } from "@/util/token"
 import { MemoryScopeID } from "@/memory/persist"
 
 const memoryDir = path.join(Global.Path.data, "memory")
@@ -88,6 +90,100 @@ describe("M01/M06: 只读快照与按条目预算注入", () => {
     const tight = persist.buildMergedInjection(scopeKey, 5, false)!
     expect(tight).toContain("已截断")
     expect(tight.split("\n").filter((line) => line.startsWith("- (")).length).toBe(1)
+  })
+
+  test("外部同长度改写(恢复 mtime)仍被 ctime/ino/mode 指纹检出", async () => {
+    const { persist } = await import("@/memory/persist")
+    const now = Date.now()
+    await persist.applyActions(
+      scopeKey,
+      [{ action: "create", type: "project", topic: "sig_probe", content: "正文", summary: "AAAA" }] as never[],
+      now,
+    )
+    expect(persist.buildMergedInjection(scopeKey, 2000, false)).toContain("AAAA")
+    const file = path.join(persist.paths(scopeKey).topics, "sig_probe.md")
+    const original = fs.readFileSync(file, "utf8")
+    const stat = fs.statSync(file)
+    // 同长度内容替换,并把 mtime 复原成旧值(旧实现只看 mtime+size 会漏检)
+    fs.writeFileSync(file, original.replace("summary: AAAA", "summary: BBBB"))
+    fs.utimesSync(file, stat.atime, stat.mtime)
+    const after = persist.buildMergedInjection(scopeKey, 2000, false)
+    expect(after).toContain("BBBB")
+    expect(after).not.toContain("AAAA")
+  })
+
+  test("applyActions 删除使快照失效(已删除内容不复活)", async () => {
+    const { persist } = await import("@/memory/persist")
+    const now = Date.now()
+    await persist.applyActions(
+      scopeKey,
+      [
+        { action: "create", type: "project", topic: "del_a", content: "保留", summary: "SA" },
+        { action: "create", type: "project", topic: "del_b", content: "删除我", summary: "SB" },
+      ] as never[],
+      now,
+    )
+    expect(persist.buildMergedInjection(scopeKey, 2000, false)).toContain("del_b")
+    await persist.applyActions(
+      scopeKey,
+      [{ action: "delete", topic: "del_b" }] as never[],
+      now + 1000,
+    )
+    const after = persist.buildMergedInjection(scopeKey, 2000, false)
+    expect(after).not.toContain("del_b")
+    expect(after).toContain("del_a")
+  })
+
+  test("权限变更后不返回过期快照(读取失败安全降级为不注入);clear 后不再注入", async () => {
+    const { persist } = await import("@/memory/persist")
+    const now = Date.now()
+    await persist.applyActions(
+      scopeKey,
+      [{ action: "create", type: "project", topic: "perm_probe", content: "权限探针", summary: "SP" }] as never[],
+      now,
+    )
+    expect(persist.buildMergedInjection(scopeKey, 2000, false)).toContain("perm_probe")
+    expect(await persist.clear(scopeKey)).toBe(true)
+    expect(persist.buildMergedInjection(scopeKey, 2000, false)).toBeUndefined()
+
+    // 重新写入并缓存后,把 topics 目录改为不可读:必须安全降级为空,不得吐出缓存内容
+    await persist.applyActions(
+      scopeKey,
+      [{ action: "create", type: "project", topic: "perm_probe2", content: "权限探针2", summary: "SP2" }] as never[],
+      now + 1000,
+    )
+    expect(persist.buildMergedInjection(scopeKey, 2000, false)).toContain("perm_probe2")
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const dir = persist.paths(scopeKey).topics
+      fs.chmodSync(dir, 0o000)
+      try {
+        expect(persist.buildMergedInjection(scopeKey, 2000, false)).toBeUndefined()
+      } finally {
+        fs.chmodSync(dir, 0o755)
+      }
+      expect(persist.buildMergedInjection(scopeKey, 2000, false)).toContain("perm_probe2")
+    }
+  })
+
+  test("硬预算:包装文本计入总预算,输出估算 token 不超过 budget", async () => {
+    const { persist } = await import("@/memory/persist")
+    const now = Date.now()
+    await persist.applyActions(
+      scopeKey,
+      Array.from({ length: 30 }, (_, i) => ({
+        action: "create",
+        type: "project",
+        topic: `hard_budget_${i}`,
+        content: `内容${i}`,
+        summary: `摘要${"长".repeat(40)}`,
+      })) as never[],
+      now,
+    )
+    for (const budget of [300, 500, 1000, 2000]) {
+      const injected = persist.buildMergedInjection(scopeKey, budget, false)!
+      expect(Token.estimate(injected)).toBeLessThanOrEqual(budget)
+    }
+    expect(persist.buildMergedInjection(scopeKey, 300, false)!).toContain("已截断")
   })
 })
 
@@ -231,6 +327,22 @@ describe("M02: 有界增量读取", () => {
     const page = MemoryReader.read({ sessionID, limit: 40, backfillLimit: 100 })
     expect(page.enoughMessages).toBe(false)
   })
+
+  test("EXPLAIN QUERY PLAN:游标查询用 (time_created,id) 复合列范围直接定位索引区间", async () => {
+    seed({ count: 20 })
+    const details = MessageV2.explainReadWindow({
+      sessionID,
+      after: { id: "msg_cursor", time: 1000 },
+      limit: 40,
+    })
+    const joined = details.join("\n")
+    expect(joined).toContain("message_session_time_created_id_idx")
+    // 复合列范围比较:直接定位到 (time_created,id) > (?,?) 的索引区间
+    expect(joined.replace(/\s+/g, "")).toContain("(time_created,id)>(?,?)")
+    // 不得退化为会话级全量扫描或临时排序
+    expect(details.some((detail) => detail.trim() === "SCAN message")).toBe(false)
+    expect(details.some((detail) => detail.includes("USE TEMP B-TREE"))).toBe(false)
+  })
 })
 
 describe("M03: 进程级调度器", () => {
@@ -289,5 +401,59 @@ describe("M03: 进程级调度器", () => {
     release!()
     MemoryScheduler.configure({ max: 2, maxWaiters: 128 })
     expect(MemoryScheduler.stats().active).toBe(0)
+  })
+
+  test("100 轮取消压测(排队中 / 授予瞬间 / 执行中):无槽位与 waiter 泄漏", async () => {
+    const { MemoryScheduler } = await import("@/memory/scheduler")
+    MemoryScheduler.configure({ max: 1, maxWaiters: 16 })
+    for (let round = 0; round < 100; round++) {
+      const holder = Effect.runFork(MemoryScheduler.withPermit(Effect.sleep("3 millis")))
+      const waiters = Array.from({ length: 3 }, () =>
+        Effect.runFork(MemoryScheduler.withPermit(Effect.sleep("2 millis"))),
+      )
+      // 在占用 3ms 左右的授予瞬间附近取消不同 waiter
+      await new Promise((resolve) => setTimeout(resolve, 1 + (round % 4)))
+      await Effect.runPromise(Fiber.interrupt(waiters[round % 3]!))
+      if (round % 5 === 0) await Effect.runPromise(Fiber.interrupt(holder))
+      await Promise.all([holder, ...waiters].map((fiber) => Effect.runPromise(Fiber.await(fiber))))
+    }
+    expect(MemoryScheduler.stats().active).toBe(0)
+    expect(MemoryScheduler.stats().pending).toBe(0)
+    MemoryScheduler.configure({ max: 2, maxWaiters: 128 })
+  }, 30_000)
+
+  test("1500 个并发任务(30 目录 × 50 会话):全局并发不超过上限,队列无残留", async () => {
+    const { MemoryScheduler } = await import("@/memory/scheduler")
+    MemoryScheduler.configure({ max: 2, maxWaiters: 2000 })
+    let active = 0
+    let peak = 0
+    let done = 0
+    const results = await Effect.runPromise(
+      Effect.all(
+        Array.from({ length: 1500 }, () =>
+          MemoryScheduler.withPermit(
+            Effect.sync(() => {
+              active++
+              peak = Math.max(peak, active)
+            }).pipe(
+              Effect.andThen(Effect.sleep("1 millis")),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  active--
+                  done++
+                }),
+              ),
+            ),
+          ),
+        ),
+        { concurrency: "unbounded" },
+      ),
+    )
+    expect(results.every((result) => result.deferred === false)).toBe(true)
+    expect(done).toBe(1500)
+    expect(peak).toBeLessThanOrEqual(2)
+    expect(MemoryScheduler.stats().active).toBe(0)
+    expect(MemoryScheduler.stats().pending).toBe(0)
+    MemoryScheduler.configure({ max: 2, maxWaiters: 128 })
   })
 })

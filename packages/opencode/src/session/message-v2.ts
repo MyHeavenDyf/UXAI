@@ -12,7 +12,6 @@ import { elapsedMs, PerfPrefix, perfInfo } from "@/util/perf"
 import { and } from "drizzle-orm"
 import { desc } from "drizzle-orm"
 import { eq } from "drizzle-orm"
-import { gt } from "drizzle-orm"
 import { asc } from "drizzle-orm"
 import { sql } from "drizzle-orm"
 import { inArray } from "drizzle-orm"
@@ -1156,11 +1155,12 @@ export function page(input: { sessionID: SessionID; limit: number; before?: stri
 // - textOnlyParts:在 SQL 层只投影 text 类型 Part,工具输出/附件不进入内存
 // 两者都只读 limit + 1 条判断余量,工作量与新增消息相关、与历史总长度无关
 // ---------------------------------------------------------------------------
+// 复合列范围比较 (time_created, id) > (?, ?):SQLite 可直接用复合索引
+// message_session_time_created_id_idx 做区间定位(SEARCH ... (time_created,id)>(?,?));
+// 旧写法 time_created > ? OR (time_created = ? AND id > ?) 只能命中 session_id 前缀,
+// 会扫描该会话全部索引项再过滤。语义同为「时间戳在前,同时间戳按 id 升序」。
 const newer = (row: { id: string; time: number }) =>
-  or(
-    gt(MessageTable.time_created, row.time),
-    and(eq(MessageTable.time_created, row.time), gt(MessageTable.id, row.id as MessageID)),
-  )
+  sql`(${MessageTable.time_created}, ${MessageTable.id}) > (${row.time}, ${row.id})`
 
 function hydrateTextOnly(rows: (typeof MessageTable.$inferSelect)[]) {
   const ids = rows.map((row) => row.id)
@@ -1184,18 +1184,46 @@ function hydrateTextOnly(rows: (typeof MessageTable.$inferSelect)[]) {
   return rows.map((row) => ({ info: info(row), parts: partByMessage.get(row.id) ?? [] }))
 }
 
-export function readWindow(input: {
-  sessionID: SessionID
-  after?: { id: string; time: number }
-  limit: number
-  textOnlyParts?: boolean
-}): { items: WithParts[]; more: boolean } {
+// 测试/诊断用:返回 readWindow 实际 SQL 的 EXPLAIN QUERY PLAN 明细
+function windowClause(input: { sessionID: SessionID; after?: { id: string; time: number } }) {
   const where = input.after
     ? and(eq(MessageTable.session_id, input.sessionID), newer(input.after))
     : eq(MessageTable.session_id, input.sessionID)
   const order = input.after
     ? [asc(MessageTable.time_created), asc(MessageTable.id)]
     : [desc(MessageTable.time_created), desc(MessageTable.id)]
+  return { where, order }
+}
+
+// 测试/诊断用:返回 readWindow 实际 SQL 的 EXPLAIN QUERY PLAN 明细
+export function explainReadWindow(input: {
+  sessionID: SessionID
+  after?: { id: string; time: number }
+  limit: number
+}): string[] {
+  const { where, order } = windowClause(input)
+  const built = Database.use((db) =>
+    db
+      .select()
+      .from(MessageTable)
+      .where(where)
+      .orderBy(...order)
+      .limit(input.limit + 1)
+      .toSQL(),
+  )
+  const rows = Database.Client()
+    .$client.query(`EXPLAIN QUERY PLAN ${built.sql}`)
+    .all(...(built.params as Array<string | number | null>)) as Array<{ detail: string }>
+  return rows.map((row) => row.detail)
+}
+
+export function readWindow(input: {
+  sessionID: SessionID
+  after?: { id: string; time: number }
+  limit: number
+  textOnlyParts?: boolean
+}): { items: WithParts[]; more: boolean } {
+  const { where, order } = windowClause(input)
   const rows = Database.use((db) =>
     db
       .select()

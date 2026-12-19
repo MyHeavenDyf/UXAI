@@ -472,3 +472,39 @@ M01 的版本化快照（revision / epoch / LRU / 跨进程一致性）是本专
 - 新增 `test/memory/runtime.test.ts`(11 例):快照外部改写/删除生效、空作用域命中、按条目截断结构完整、keyset 读取(回填窗口/游标/游标丢失/同时间戳/消息不足)、调度器(并发上限、中断不泄漏、队列满推迟)。
 - `test/server/session-messages.test.ts`:7 pass(message-v2 改动回归)。
 - `bun typecheck`:通过。
+
+### 15.5 第二轮修订(PR #1305 评审意见)
+
+#### P1(已解决)
+
+| 评审项 | 处理 |
+|---|---|
+| 1. 调度器槽位泄漏 | `scheduler.ts` 新增 `withPermit`(基于 `Effect.acquireUseRelease`,获取/释放注册在 `uninterruptibleMask` 内);worker 改用 `withPermit`;覆盖排队取消、授予瞬间取消、执行中取消、目录销毁。新增 100 轮取消压测与 1500 并发任务(30 目录×50 会话)测试 |
+| 2. 数据库增量查询 | `message-v2.ts` 游标条件改为复合列范围比较 `(time_created, id) > (?, ?)`;新增 `explainReadWindow` 测试断言命中 `message_session_time_created_id_idx` 且为区间 SEARCH(旧 OR 写法只能命中 `session_id` 前缀,扫描该会话全部索引项)。EXPLAIN 证据:新写法 `SEARCH message USING COVERING INDEX message_session_time_created_id_idx (session_id=? AND (time_created,id)>(?,?))`,旧写法仅 `(session_id=?)`。旧游标(裸 messageID)兼容与同时间戳不丢不重用例保留 |
+| 3. 后台任务恢复 | worker 队列满时不再只依赖下一次 idle:按指数退避+抖动(1s 起、封顶 30s)自动重试;提取成功但游标后仍有剩余消息(`ExtractResult.hasMore`)时通过 trailing 定时器自动续提;同会话新 idle 仍合并为 pending/scheduled;每会话延迟重试不新增 fiber 泄漏。模型/持久化失败仍保留「游标不动、等待下次 idle」语义(不自动重试,避免与 mock/真实模型队列互相消费),已在测试与注释中说明 |
+| 4. 缓存一致性 | 指纹纳入 mtime/ctime/size/ino/mode(文件类型位)与目录自身指纹,覆盖同毫秒覆盖、inode 替换、权限/类型变更;`withScopeLocks` 在 `finally` 统一失效所有参与作用域(覆盖写入失败、部分提交、迁移恢复);权限失败指纹抛出→注入安全降级为空;删除/清空/关闭开关路径保持即时失效;墓碑/用户保护/隐私隔离/符号链接检查保持不变 |
+
+#### P2(本轮完成的部分)
+
+- Token 硬预算:包装文本(声明/路径/标签)计入总预算;段落构建以「实际估算 ≤ 段预算」收缩,超预算附未展示条数;提取单条超长消息按 `Token.estimate` 裁剪,避免单条突破批次预算。
+- 缓存容量:全局 32 作用域 / 总行数 20000 / 渲染文本 16MiB,单作用域渲染缓存 8 条 / 2MiB,均按 LRU 淘汰。
+- 埋点:`extract.enqueue`(coalesced)、`extract.start`(queueWaitMs)、`scheduler.defer`(attempts/retryInMs)、`snapshot.refresh`、`extract.loadMessages`、`extract.llm.complete`、慢写 `persist.complete`(≥20ms;快路径不打日志,避免日志风暴与污染子进程 stderr)。
+- 与专项无关的修改说明:commit `da83e7442`(移除 `packages/app/octoapp/components/schedule-content.test.tsx` 重复的 `connected` 属性)是 dev 合并回退导致的既有 typecheck 失败,pre-push 全仓 typecheck 门禁阻塞;与记忆模块无关,已单独成 commit,可独立 cherry-pick/丢弃。
+
+#### P2(明确留待后续阶段,含理由)
+
+- 版本化内存快照 + 异步刷新:当前指纹校验只做 stat,实测热缓存 P95 1.38ms(200 条)/3.81ms(500 条),已满足 ≤10ms 门禁;异步刷新会引入陈旧窗口与一致性复杂度,待单作用域达数千文件或事件循环基线实测需要时再启用。
+- 异步持久化与增量索引(M04):改动面覆盖锁/事务/迁移/崩溃恢复,风险高,按原方案独立阶段交付。
+- 模型闲忙状态接入与自适应节流(M05):需评估 `ModelStatus` 实例上下文与现有 mock 测试的交互,独立阶段实现。
+- 前端分页与来源标题批量查询(M07):前端改动,独立交付。
+
+#### 验收结果
+
+- 热缓存注入 P95(改后二轮,`script/memory-bench.ts`):0 条 0.05ms、10 条 0.21ms、50 条 0.44ms、200 条 1.38ms、500 条 3.81ms(均 ≤10ms)。
+- 全局并发:1500 并发任务(等价 30 目录×50 会话)峰值并发 ≤2(默认配置),结束后 active/pending 均为 0。
+- 长会话增量查询:EXPLAIN QUERY PLAN 断言区间 SEARCH 命中复合索引,无 SCAN/临时排序;游标窗口 limit+1 条,工作量与新增消息相关。
+- 取消压测:100 轮(排队中/授予瞬间/执行中取消)结束后槽位与 waiter 均为 0。
+- 存量兼容:`test/memory/e2e.test.ts` 34 pass(含旧游标、500 轮分批、超时重试、清空/守卫/迁移等),`memory.test.ts` 138 pass / 2 基线超时失败(未改动 dev 复现),`runtime.test.ts` 18 pass。
+- 基线 flaky 修复:`memory.test.ts` 「锁超时后不执行任何无锁写入」因 `freshLock()` 与 scope 各自取 `Date.now()` 跨毫秒偶发失败(dev 上 5 次复现 2 次失败),改为单时间戳派生,现稳定通过。
+- `test/server/session-messages.test.ts`:默认 5s 超时下用例偶发超时(dev 基线同样复现);`--timeout 30000` 下 7 pass,与本次改动无关。
+- `bun typecheck`:通过。

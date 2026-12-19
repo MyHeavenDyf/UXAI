@@ -16,16 +16,36 @@ import { disabled as memoryDisabled, personalDisabled } from "./store"
 import { InstanceState } from "@/effect/instance-state"
 import { registerDisposer } from "@/effect/instance-registry"
 import * as Log from "@opencode-ai/core/util/log"
+import { PerfPrefix, perfInfo } from "@/util/perf"
 
 const log = Log.create({ service: "memory.worker" })
 
 const DEFAULT_INTERVAL_SECONDS = 5
+// 队列满/推迟后的自动恢复退避:指数增长并封顶,带抖动(避免多任务同刻重试)
+const DEFER_BASE_MS = 1_000
+const DEFER_MAX_MS = 30_000
+
+function deferDelay(attempt: number) {
+  const base = Math.min(DEFER_MAX_MS, DEFER_BASE_MS * 2 ** Math.max(0, attempt - 1))
+  const jitter = base * 0.2 * (Math.random() * 2 - 1)
+  return Math.max(200, Math.round(base + jitter))
+}
 
 // 会话提取调度状态:
 // running   该 session 的提取正在执行(single-flight:新 idle 只记 pending)
 // pending   执行期间有新 idle 到达,完成后 trailing 补跑最后一次
 // scheduled trailing 定时器在途,间隔到期后补跑
-type RunState = { running: boolean; pending: boolean; scheduled: boolean; lastRun: number; intervalMs: number }
+type RunState = {
+  running: boolean
+  pending: boolean
+  scheduled: boolean
+  lastRun: number
+  intervalMs: number
+  /** 队列满推迟的重试次数(退避用;成功运行后归零) */
+  deferAttempts: number
+  /** 最近一次入队时间(用于 extract.start 的 queueWaitMs) */
+  lastEnqueueAt: number
+}
 
 // Memory Worker:由 bootstrap 传入已解析的服务实例(共享同一个 Bus/Session/LLM),
 // 订阅 session.idle,回合完成后后台提取记忆,完全静默。
@@ -133,23 +153,20 @@ export function start(
     ) {
       const st = runs.get(sessionID)
       if (!st) return
-      // 进程级槽位:队列满时返回 undefined → 本次推迟(不排队、不丢弃;
-      // 待处理标记保留,下次自然 idle 重试,游标不动)
-      const release = yield* MemoryScheduler.acquire()
-      if (!release) {
-        MemoryScheduler.deferLog({ sessionID, reason: "queue-full" })
-        // 推迟:恢复可调度状态(不更新 lastRun,下次 idle 立即重试;游标不动)
-        st.running = false
-        return
-      }
-      const exit = yield* Effect.gen(function* () {
+      const queueWaitMs = st.lastEnqueueAt > 0 ? Math.max(0, Date.now() - st.lastEnqueueAt) : 0
+      // 进程级槽位:withPermit 以 Effect.acquireUseRelease 保证获取/释放原子化,
+      // 排队取消、授予瞬间取消、执行中取消(目录/实例销毁)均不泄漏槽位与 waiter。
+      // 队列满时返回 deferred → 退避自动重试(不依赖下一次 idle),游标不动。
+      const permit = yield* MemoryScheduler.withPermit(
+        Effect.gen(function* () {
         // 执行前复检开关:信号量排队期间 memory 可能已被关闭。
         // 经 refreshConfigState 读取(同时刷新同步守卫缓存 + off 纪元),
         // 并记录本轮的纪元快照——在途任务自此与配置关闭转换解耦
         // (旧任务不得跨关闭存活,P1-2)
-        if (Flag.OCTO_DISABLE_MEMORY) return
+        perfInfo(PerfPrefix.memory, "extract.start", { sessionID, queueWaitMs, ...MemoryScheduler.stats() })
+        if (Flag.OCTO_DISABLE_MEMORY) return { hasMore: false }
         const cfg = yield* refreshConfigState()
-        if (memoryDisabled(cfg)) return
+        if (memoryDisabled(cfg)) return { hasMore: false }
         const epochSnapshot = { global: offEpochGlobal, personal: offEpochPersonal }
         const session = yield* services.sessions
           .get(sessionID as never)
@@ -157,9 +174,9 @@ export function start(
         if (!session) {
           // 清理:会话已删除,调度状态不再需要
           runs.delete(sessionID)
-          return
+          return { hasMore: false }
         }
-        if (session.parentID) return
+        if (session.parentID) return { hasMore: false }
         // 记忆作用域独立于全局 projectID:按会话目录派生,会话/项目身份不受 memory 影响
         const scope = scopeID(session.directory)
         // 迟启用路径:启动时 personal 关闭则未写水位;首次运行补写
@@ -204,17 +221,33 @@ export function start(
               .then(() => undefined)
               .catch(() => undefined),
         }).pipe(
-          Effect.catchDefect(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0 })),
-          Effect.catch(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0 })),
+          Effect.catchDefect(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0, hasMore: false })),
+          Effect.catch(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0, hasMore: false })),
         )
 
         log.info("memory extraction done", { sessionID, parsed: result.parsed, applied: result.applied })
         if (result.skipped) log.warn("memory extraction skipped actions", { sessionID, skipped: result.skipped })
-        // 槽位必须在成功/失败/中断(目录销毁、实例销毁)全部终态归还:
-        // 旧实现用 Effect.promise + 手动 release,排队或执行中被中断会永久泄漏槽位
-      }).pipe(Effect.exit, Effect.ensuring(Effect.sync(release)))
+        return { hasMore: result.hasMore === true }
+      }).pipe(Effect.exit),
+      )
+      if (permit.deferred) {
+        // 队列满:退避自动恢复(指数退避 + 抖动封顶,不依赖下一次 idle;新 idle 仍可提前合并触发)
+        const attempts = st.deferAttempts + 1
+        st.deferAttempts = attempts
+        const retryInMs = deferDelay(attempts)
+        st.running = false
+        MemoryScheduler.deferLog({ sessionID, reason: "queue-full", attempts, retryInMs })
+        perfInfo(PerfPrefix.memory, "scheduler.defer", { sessionID, attempts, retryInMs, ...MemoryScheduler.stats() })
+        if (!st.scheduled) {
+          st.scheduled = true
+          yield* fork(timer(sessionID, retryInMs))
+        }
+        return
+      }
+      const exit = permit.value
       st.running = false
       st.lastRun = Date.now()
+      st.deferAttempts = 0
       if (Exit.isFailure(exit)) {
         // 失败不自动循环重试:pending 清空,等待下一次自然 idle(有界重试;
         // 游标未推进,下次提取自然覆盖本批消息)
@@ -223,13 +256,16 @@ export function start(
         log.warn("memory extraction failed", { sessionID, cause: String(Cause.squash(exit.cause)) })
         return
       }
-      if (st.pending) {
-        // trailing:执行期间的新 idle 在间隔到期后补跑最后一次。
+      const hasMore = exit.value.hasMore
+      if (st.pending || hasMore) {
+        // trailing:执行期间的新 idle / 游标后仍有剩余消息(hasMore)→ 间隔到期后自动续提最后一次。
         // 先置 scheduled 再 fork:delay 为 0 时 timer 可能在 fork 返回前就触发,
         // 反过来先置位会留下"有标志无定时器"的卡死状态
         st.pending = false
-        st.scheduled = true
-        yield* fork(timer(sessionID, Math.max(0, st.lastRun + st.intervalMs - Date.now())))
+        if (!st.scheduled) {
+          st.scheduled = true
+          yield* fork(timer(sessionID, Math.max(0, st.lastRun + st.intervalMs - Date.now())))
+        }
       }
     })
 
@@ -241,7 +277,15 @@ export function start(
       if (memoryDisabled(cfg)) return
       const intervalMs = (cfg?.extraction_interval_seconds ?? DEFAULT_INTERVAL_SECONDS) * 1000
 
-      const st = runs.get(sessionID) ?? { running: false, pending: false, scheduled: false, lastRun: 0, intervalMs }
+      const st = runs.get(sessionID) ?? {
+        running: false,
+        pending: false,
+        scheduled: false,
+        lastRun: 0,
+        intervalMs,
+        deferAttempts: 0,
+        lastEnqueueAt: 0,
+      }
       st.intervalMs = intervalMs
       runs.set(sessionID, st)
 
@@ -249,15 +293,23 @@ export function start(
         st.pending = true // single-flight:在途时新 idle 只记 pending
         return
       }
-      if (st.scheduled) return // 定时器已排队;增量消息由其执行时一并处理(游标增量)
+      if (st.scheduled) return // 定时器已排队(含推迟重试/续提);增量消息由其执行时一并处理(游标增量)
       const delay = st.lastRun + intervalMs - Date.now()
       if (delay > 0) {
         // trailing 节流:间隔内的 idle 不丢弃,到期补跑最后一次(先置位再 fork)
         st.scheduled = true
+        st.lastEnqueueAt = Date.now()
+        perfInfo(PerfPrefix.memory, "extract.enqueue", {
+          sessionID,
+          coalesced: true,
+          ...MemoryScheduler.stats(),
+        })
         yield* fork(timer(sessionID, delay))
         return
       }
       st.running = true
+      st.lastEnqueueAt = Date.now()
+      perfInfo(PerfPrefix.memory, "extract.enqueue", { sessionID, coalesced: false, ...MemoryScheduler.stats() })
       yield* fork(run(sessionID))
     })
 

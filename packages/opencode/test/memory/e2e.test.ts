@@ -1537,6 +1537,7 @@ describe("memory e2e: cross-session pipeline", () => {
               sessions,
             })
             expect(r1.outcome).toBe("applied")
+            expect(r1.hasMore).toBe(true) // 剩余批次/窗口外消息 → 后台据此前移自动续提
             expect(fs.existsSync(path.join(memoryDir, "topics", "batch_1.md"))).toBe(true)
             // 游标推进到批尾(不是会话尾)
             const cursor1 = persist.readCursor(scope, chat.id)
