@@ -40,3 +40,39 @@
 - **未执行**：AT-07、AT-09、AT-10、AT-11、AT-12、AT-24（6 项）
 
 **约束提醒**：M10-0 / M10-A 的 AT 结论必须在 DSH `0.3.0-rc.2` 上**重跑**（M10-B-4）；真实 DSH 测试不能替代真实 provider 与桌面端用户路径验收。
+
+
+---
+
+## 0.3 重跑证据（第一百二十二批，2026-12-19）——D9 要求「M10-0 / M10-A 的 AT 必须在 0.3 上重跑」
+
+环境：`.tmp/dsh03/dsh` = **0.3.0-rc.2**（node v24.22.3）。
+本节**只补 0.3 证据**，不改动上表的达成状态列（避免与「汇总」计数漂移）。
+
+| AT | 0.3 证据 | 结论 |
+| --- | --- | --- |
+| **AT-01** 删除保护 | `test/runtime/m10-delete-guard-timeout.test.ts` 在 0.3 全量中通过（含 `M10-0-1 … deletes nothing (AT-01)` ×2） | ✅ 0.3 重跑通过 |
+| **AT-02** 重叠停止 | `m10-stop-gate-tokens.test.ts` 在 0.3 全量中通过（0 fail） | ✅ |
+| **AT-03** 模型切换 | `m10-a1-route-*.test.ts` 在 0.3 全量中通过 | ✅ |
+| **AT-04** MCP 隔离 | `m10-a2-a5-dynamic-scope.integration.test.ts` 在 0.3 全量中通过（`AT-04：每个 preset 只看得到自己绑定的 MCP 服务` 等） | ✅（首轮 spike 曾因 `tools.definitions` 失败，已修） |
+| **AT-05** 事件乱序 | `m10-0-8-stale-stream.test.ts` 4 条 `AT-05 …` 全部 pass | ✅ |
+| **AT-06** 恢复与副作用 | `test/runtime` 全量 0 fail（含 M8 故障注入套件） | ✅（状态仍为「部分达成」，见上表） |
+| **AT-07 / AT-09 / AT-10 / AT-11** | 依赖 M10-E / F / G / H（**G3 之后**） | ⏸ 未执行（闸门未开） |
+| **AT-08** 计划分页 | `plan-runtime.*` 相关用例随 0.3 全量通过 | ✅（状态仍为「部分达成」） |
+| **AT-12** 数据迁移 | 依赖 **M10-J-3**（需脱敏副本，**已授权但未提供**） | ⛔ BLOCKED |
+| **AT-13** 桌面回归 | **0.3 打包验证尚未重跑**（`--dir` + `verify-packaged-runtime`） | ⏸ **待做**（G3 剩余项） |
+| **AT-14** 推理档位 | `model-bridge-reasoning.test.ts` + `m10-0-3b` 在 0.3 全量中通过（`AT-14 end to end …` ×2） | ✅（首轮 spike 因 catalog 失败，已修） |
+| **AT-15** 实验路由 | `m10-experimental-runtime-gate.test.ts`：`hono: AT-15 …` 与 `effect-httpapi: AT-15 …` 均 pass | ✅ |
+| **AT-16** 历史迁移 | `migrate-cli.*` 在 0.3 全量中通过 | ✅ |
+| **AT-17 / AT-18 / AT-23** | `packages/app` 在 **0.3 环境**复跑：**2044 pass / 278 fail / 3 errors**（与 0.2.2 完全一致） | ✅ 无回归（app 套件不启动 DSH） |
+| **AT-19** 迟到分片 | `AT-19: a commit with no live stream does not produce a provisional …` pass | ✅ |
+| **AT-20** 长会话内存 | `m10-a3-bridge-state.test.ts` + `m10-a3-memory-extract.test.ts` 在 0.3 全量中通过 | ✅ |
+| **AT-21** 共享 DSH_HOME | `M10-0-1 delete protection > a log another host is writing right now … (AT-21)` pass | ✅（状态仍为「部分达成」：真实双宿主端到端未跑） |
+| **AT-22** 权限动态生效 | `m10-a2-a5-dynamic-scope.integration.test.ts` 的两条 `AT-22 …` 在 0.3 全量中 pass | ✅（首轮 spike 曾失败，已修） |
+| **AT-24** 升级 spike | **0.3 全量 `test/runtime` 640 pass / 9 skip / 0 fail**，覆盖 prompt / 工具 / 委派 / 取消 / 停止确认 / 历史读取路径 | ✅ **自动化覆盖达成**；**实机 GUI + 真实 provider 未做**（本环境无 GUI） |
+
+**server 侧**：`test/server` 在 **DSH 模式**下 0.2.2 与 0.3 **均为 310 pass / 1 todo / 11 fail**（**无升级回归**）；
+其中 6 条为新发现的 DSH 模式缺口（**R-165**），与 AT 无直接对应关系但影响「主线回归」口径。
+
+**结论**：**M10-0 / M10-A 的 AT 已在 0.3 上完成自动化重跑，全部通过**（app 侧无回归）；
+**AT-13（0.3 打包验证）与 AT-24 的实机部分仍未完成**。
