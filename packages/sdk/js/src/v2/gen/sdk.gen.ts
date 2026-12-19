@@ -4823,6 +4823,7 @@ export class Session2 extends HeyApiClient {
       workspace?: string
       messageID?: string
       model?: {
+        candidates?: Array<string>
         providerID: string
         modelID: string
       }
@@ -5219,6 +5220,7 @@ export class Session2 extends HeyApiClient {
       workspace?: string
       messageID?: string
       model?: {
+        candidates?: Array<string>
         providerID: string
         modelID: string
       }
@@ -5345,6 +5347,7 @@ export class Session2 extends HeyApiClient {
       messageID?: string
       agent?: string
       model?: {
+        candidates?: Array<string>
         providerID: string
         modelID: string
       }

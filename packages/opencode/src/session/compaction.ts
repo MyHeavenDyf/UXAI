@@ -724,6 +724,7 @@ export const layer: Layer.Layer<
       const cfg = yield* config.get()
       const model = ModelRouting.isAuto(userMessage.model)
         ? (yield* ModelRouting.select(provider, cfg, {
+            candidates: userMessage.model.candidates,
             modalities: ModelRouting.modalities(input.messages),
             tools: false,
             inputTokens: 0,

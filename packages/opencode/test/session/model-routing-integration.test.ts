@@ -60,7 +60,7 @@ async function project(
         JSON.stringify({
           formatter: false,
           lsp: false,
-          modelRouting: { allowedModels: ids.map((id) => `routing/${id}`), idleTimeoutMs: 15000, ...routing },
+          modelRouting: { idleTimeoutMs: 15000, ...routing },
           provider: {
             routing: {
               npm: "@ai-sdk/openai-compatible",
@@ -91,6 +91,13 @@ async function project(
           return yield* (yield* Provider.Service).getModel(ProviderID.make("routing"), ModelID.make("a"))
         }),
       )
+      ModelStatus.registerModels(ids.map((id) => ({ providerID: "routing", modelID: id })))
+      ids.forEach((id) => {
+        const requestID = `initial-health-${id}`
+        ModelStatus.track.begin({ requestID, providerID: "routing", modelID: id, kind: "primary" })
+        ModelStatus.track.firstToken(requestID, 100)
+        ModelStatus.track.end(requestID, "success")
+      })
       const sessionID = SessionID.make("ses_routing")
       await fn({
         model,
@@ -184,13 +191,37 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       })
     }
   })
-  test("feature flag and missing explicit data/quality grants result in zero sends", async () => {
+  test("feature flag and an empty visible list result in zero sends", async () => {
     state.handler = () => success()
-    for (const routing of [{ enabled: false }, { allowedModels: [] }])
-      await project(async (input) => {
+    await project(
+      async (input) => {
         expect(Exit.isFailure(await drain(input))).toBe(true)
         expect(state.sends).toHaveLength(0)
-      }, routing)
+      },
+      { enabled: false },
+    )
+    await project(async (input) => {
+      expect(
+        Exit.isFailure(
+          await drain({ ...input, user: { ...input.user, model: { ...input.user.model, candidates: [] } } }),
+        ),
+      ).toBe(true)
+      expect(state.sends).toHaveLength(0)
+    })
+  })
+  test("visible healthy models work without candidate configuration and constrain failover", async () => {
+    state.handler = (model) => (model === "b" ? failure() : success())
+    await project(async (input) => {
+      expect(
+        Exit.isSuccess(
+          await drain({
+            ...input,
+            user: { ...input.user, model: { ...input.user.model, candidates: ["routing/b", "routing/c"] } },
+          }),
+        ),
+      ).toBe(true)
+      expect(state.sends).toEqual(["b", "c"])
+    })
   })
   test("incompatible image inputs and nested screenshots result in zero sends", async () => {
     state.handler = () => success()
@@ -203,24 +234,12 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(state.sends).toHaveLength(0)
     })
   })
-  test("unknown trial is exclusive across concurrent sessions", async () => {
-    let ready = () => {}
-    const dispatched = new Promise<void>((resolve) => {
-      ready = resolve
-    })
-    state.handler = () => {
-      ready()
-      return new Response(new ReadableStream({ start() {} }), { headers: { "content-type": "text/event-stream" } })
-    }
+  test("unknown health never dispatches automatically", async () => {
+    state.handler = () => success()
     await project(async (input) => {
-      const first = runtime.runPromise((svc) =>
-        svc.stream(input).pipe(Stream.runDrain, Effect.timeout(500), Effect.exit),
-      )
-      await dispatched
-      const second = await drain({ ...input, sessionID: "ses_other" })
-      expect(Exit.isFailure(second)).toBe(true)
-      expect(state.sends).toEqual(["a"])
-      await first
+      ModelStatus.invalidateHealth()
+      expect(Exit.isFailure(await drain(input))).toBe(true)
+      expect(state.sends).toEqual([])
     })
   })
   test("credential revocation aborts the active stream and blocks stale cached credentials", async () => {
@@ -313,18 +332,26 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(state.sends).toEqual(["a"])
     })
   }, 25000)
-  test("cancellation prevents failover and releases the unknown-trial lease", async () => {
-    state.handler = () =>
-      new Response(new ReadableStream({ start() {} }), { headers: { "content-type": "text/event-stream" } })
+  test("cancellation after dispatch prevents failover and permits a new call", async () => {
+    let ready = () => {}
+    const dispatched = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    state.handler = () => {
+      ready()
+      return new Response(new ReadableStream({ start() {} }), { headers: { "content-type": "text/event-stream" } })
+    }
     await project(async (input) => {
-      const exit = await runtime.runPromise((svc) =>
-        svc.stream(input).pipe(Stream.runDrain, Effect.timeout(150), Effect.exit),
-      )
-      expect(Exit.isFailure(exit)).toBe(true)
+      const ctrl = new AbortController()
+      const first = runtime.runPromiseExit((svc) => svc.stream(input).pipe(Stream.runDrain), { signal: ctrl.signal })
+      await dispatched
+      ctrl.abort()
+      expect(Exit.isFailure(await first)).toBe(true)
       expect(state.sends).toEqual(["a"])
       state.handler = () => success()
       expect(Exit.isSuccess(await drain(input))).toBe(true)
-      expect(state.sends).toEqual(["a", "a"])
+      expect(state.sends).toHaveLength(2)
+      expect(["a", "b", "c", "d"]).toContain(state.sends[1])
     })
   })
   test("SDK tool side effects run once; no transparent replay after execution", async () => {
@@ -369,17 +396,36 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
                 snapshot.models.map((model) => ({ providerID: model.providerID, modelID: model.id })),
               )
               const values: number[] = []
-              const req = ModelRouting.requirements(input)
-              yield* ModelRouting.select(provider, cfg, req)
+              const req = {
+                ...ModelRouting.requirements(input),
+                candidates: snapshot.models.map((model) => `${model.providerID}/${model.id}`),
+              }
+              ModelStatus.checkRoutingScope(snapshot.scope)
+              ModelStatus.invalidateHealth()
               snapshot.models.forEach((model, index) => {
                 for (let sample = 0; sample < 5; sample++) {
                   const requestID = `benchmark-${index}-${sample}`
-                  ModelStatus.track.begin({ requestID, providerID: model.providerID, modelID: model.id, kind: "primary" })
+                  ModelStatus.track.begin({
+                    requestID,
+                    providerID: model.providerID,
+                    modelID: model.id,
+                    kind: "primary",
+                  })
                   ModelStatus.track.firstToken(requestID, 100 + index)
-                  ModelStatus.track.end(requestID, "success", undefined,
-                    { durationMs: 1100 + index, outputTokens: 100, routingComparable: true })
+                  ModelStatus.track.end(requestID, "success", undefined, {
+                    durationMs: 1100 + index,
+                    outputTokens: 100,
+                    routingComparable: true,
+                  })
                 }
               })
+              expect(
+                snapshot.models.every(
+                  (model) =>
+                    ModelStatus.routingSnapshot(`${model.providerID}::${encodeURIComponent(model.id)}`)
+                      .performanceFresh,
+                ),
+              ).toBe(true)
               for (let i = 0; i < 100; i++) yield* ModelRouting.select(provider, cfg, req)
               const sequence = ModelStatus.sequence()
               for (let i = 0; i < 1000; i++) {

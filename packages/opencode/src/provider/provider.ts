@@ -2814,7 +2814,7 @@ const layer: Layer.Layer<
         )
           return []
         return Object.values(info.models).filter((model) => {
-          if (model.defaultDisabled || model.status === "deprecated") return false
+          if (model.status === "deprecated") return false
           if (authorized && !authorized.has(model.id)) return false
           if (cfg.provider?.[info.id]?.blacklist?.includes(model.id)) return false
           const whitelist = cfg.provider?.[info.id]?.whitelist

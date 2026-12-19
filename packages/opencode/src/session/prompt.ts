@@ -1733,6 +1733,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         model: {
           providerID: model.providerID,
           modelID: model.modelID,
+          candidates: "candidates" in model && model.candidates ? [...model.candidates] : undefined,
           variant,
         },
         system: input.system,
@@ -2315,6 +2316,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               sessionID,
               ModelRouting.isAuto(lastUser.model)
                 ? {
+                    candidates: lastUser.model.candidates,
                     modalities: ModelRouting.modalities(msgs),
                     tools: true,
                     inputTokens: Token.estimateValue(msgs),
@@ -2910,6 +2912,7 @@ export const defaultLayer = Layer.suspend(() =>
   ),
 )
 const ModelRef = Schema.Struct({
+  candidates: Schema.optional(Schema.Array(Schema.String)),
   providerID: ProviderID,
   modelID: ModelID,
 })

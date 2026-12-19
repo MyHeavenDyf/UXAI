@@ -754,7 +754,9 @@ export function routingSnapshot(modelKey: string, ctx?: InstanceContext) {
 export function checkRoutingScope(scope: string, ctx?: InstanceContext) {
   const current = state(ctx)
   if (!current || current.routingScope === scope) return
+  const changed = current.routingScope !== undefined
   current.routingScope = scope
+  if (!changed) return
   current.routingCooldown?.clear()
   invalidateHealth(ctx)
 }

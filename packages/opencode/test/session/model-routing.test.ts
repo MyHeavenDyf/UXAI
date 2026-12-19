@@ -71,6 +71,21 @@ describe("Auto hard filters and deterministic health tiers", () => {
       ),
     ).toHaveLength(0)
   })
+  test("unknown health and models outside the visible list are excluded", () => {
+    expect(ranked(models.map(() => ({ ...healthy, availability: "unknown" })))).toHaveLength(0)
+    expect(
+      ranked(
+        models.map(() => healthy),
+        { ...req, candidates: ["openai/b"] },
+      ).map((item) => item.model.id),
+    ).toEqual([ModelID.make("b")])
+    expect(
+      ranked(
+        models.map(() => healthy),
+        { ...req, candidates: [] },
+      ),
+    ).toHaveLength(0)
+  })
   test("vision including nested tool screenshots, tools, context and output limits never downgrade", () => {
     expect(
       ModelRouting.modalities([{ role: "tool", content: [{ output: { value: [{ type: "image-data" }] } }] }]).has(
@@ -110,9 +125,9 @@ describe("Auto hard filters and deterministic health tiers", () => {
       ),
     ).toHaveLength(0)
   })
-  test("nonblocking yellow and unknown are controlled fallbacks", () => {
+  test("nonblocking yellow remains available while unknown health is excluded", () => {
     expect(ranked(models.map(() => ({ ...healthy, availability: "busy" })))[0].tier).toBe(2)
-    expect(ranked(models.map(() => ({ ...healthy, availability: "unknown" })))[0].tier).toBe(3)
+    expect(ranked(models.map(() => ({ ...healthy, availability: "unknown" })))).toHaveLength(0)
   })
   test("settings reject invalid, fractional and out-of-range timeout values", () => {
     const decode = Schema.decodeUnknownSync(ConfigModelRouting.Info)

@@ -47,7 +47,7 @@ export const SettingsModels: Component = () => {
 
   return (
     <div data-settings-models class="flex flex-col h-full min-h-0 overflow-y-auto pb-10 sm:pb-10">
-      <Show when={routing()?.enabled !== false && (routing()?.allowedModels?.length ?? 0) > 0}>
+      <Show when={routing()?.enabled !== false}>
         <div class="flex flex-col gap-3 py-4">
           <Switch checked={routing()?.failoverEnabled !== false} onChange={(failoverEnabled) => void saveRouting({ failoverEnabled })}>
             Auto 超时自动切换

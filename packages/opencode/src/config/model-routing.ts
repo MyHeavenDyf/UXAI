@@ -12,8 +12,4 @@ export const Info = Schema.Struct({
       Schema.isMultipleOf(1000),
     ),
   ),
-  allowedModels: Schema.optional(Schema.mutable(Schema.Array(Schema.String))).annotate({
-    description:
-      "Explicitly approved provider/model IDs for Auto: data transfer and task quality must be approved before inclusion. Empty means deny all.",
-  }),
 })

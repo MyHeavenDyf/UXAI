@@ -351,3 +351,15 @@ describe("model variant", () => {
     expect(getModelVariantPreference(undefined, "max")).toBe("max")
   })
 })
+
+test("Auto sends the visible candidate list while manual models omit it", () => {
+  expect(getModelRequest({ providerID: "auto", modelID: "auto", candidates: ["p/a", "p/b"] }).model).toEqual({
+    providerID: "auto",
+    modelID: "auto",
+    candidates: ["p/a", "p/b"],
+  })
+  expect(getModelRequest({ providerID: "p", modelID: "a", candidates: ["p/b"] }).model).toEqual({
+    providerID: "p",
+    modelID: "a",
+  })
+})

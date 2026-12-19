@@ -18,6 +18,7 @@ export type Requirements = {
   inputTokens: number
   outputTokens: number
   npm?: string
+  candidates?: readonly string[]
 }
 
 /** Includes nested tool results (screenshots), without dropping or rewriting payloads. */
@@ -56,6 +57,7 @@ export function requirements(input: LLM.StreamInput): Requirements {
     inputTokens: Token.estimateValue([input.system, input.messages, input.tools]),
     outputTokens: Math.min(input.model.limit.output, 32_000),
     npm: input.model.api.npm,
+    candidates: input.user.model.candidates,
   }
 }
 
@@ -68,7 +70,9 @@ export function rank(
   attempted: ReadonlySet<string>,
   current?: string,
 ) {
+  const visible = req.candidates && new Set(req.candidates)
   const candidates = models.flatMap((model) => {
+    if (visible && !visible.has(`${model.providerID}/${model.id}`)) return []
     const key = ModelKey.make(model.providerID, model.id)
     if (attempted.has(key) || !model.capabilities.output.text || (req.tools && !model.capabilities.toolcall)) return []
     if ([...req.modalities].some((type) => type === "unsupported" || !model.capabilities.input[type])) return []
@@ -84,7 +88,7 @@ export function rank(
       return []
     const h = health(key)
     if (
-      h.availability === "unavailable" ||
+      !["available", "busy"].includes(h.availability) ||
       h.retryAfterMs > 0 ||
       [
         "PROVIDER_RATE_LIMITED",
@@ -138,16 +142,15 @@ export const select = (
     const snapshot = yield* provider.routingModels()
     const ctx = yield* InstanceState.context
     ModelStatus.checkRoutingScope(snapshot.scope, ctx)
-    const approved = new Set(cfg.modelRouting?.allowedModels ?? [])
     const candidates = rank(
-      snapshot.models.filter((model) => approved.has(`${model.providerID}/${model.id}`)),
+      snapshot.models,
       req,
       (key) => ModelStatus.routingSnapshot(key, ctx),
       attempted,
       current,
     ).filter((item) => (leased && item.key === current) || ModelStatus.routingEligible(item.key, item.tier === 3, ctx))
     if (!candidates.length)
-      return yield* Effect.fail(new Error("Auto 无符合权限、数据授权、能力或健康要求的模型，请手动选择模型"))
+      return yield* Effect.fail(new Error("Auto 无符合权限、可见性、能力或健康要求的模型，请手动选择模型"))
     return { ...candidates[0], scope: snapshot.scope }
   })
 

@@ -520,7 +520,12 @@ function MakeContent() {
   const activeModelKey = createMemo(() => {
     const m = currentModel()
     if (!m) return null
-    return { providerID: m.provider.id, modelID: m.id, variant: local.model.variant.current() }
+    return {
+      providerID: m.provider.id,
+      modelID: m.id,
+      variant: local.model.variant.current(),
+      ...("candidates" in m ? { candidates: m.candidates } : {}),
+    }
   })
 
   // ── 模型桥:Make 页选择器 → Runner 下行分发的内存桥 ──

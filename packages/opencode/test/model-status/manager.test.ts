@@ -37,6 +37,19 @@ afterEach(async () => {
 })
 
 describe("ModelStatus manager", () => {
+  test("first routing scope reuses existing healthy indicator state", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("existing-indicator-health")
+      ModelStatus.track.firstToken("existing-indicator-health", 100)
+      ModelStatus.track.end("existing-indicator-health", "success")
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("available")
+      ModelStatus.checkRoutingScope("initial-scope")
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("available")
+      ModelStatus.checkRoutingScope("changed-scope")
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("unknown")
+    })
+  })
   test("routing only trusts performance windows whose samples are explicitly comparable", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
