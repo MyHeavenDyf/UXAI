@@ -418,7 +418,72 @@ describe("传输层取消与在途", () => {
   })
 })
 
+describe("Scheduler 生命周期与在途账本", () => {
+  test("Scheduler 销毁并重建后，旧请求未收敛前不发新请求", async () => {
+    vi.useFakeTimers()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const old = createClient({
+      send: () => gate.then(() => ({ data: true, response: { status: 200, ok: true } })),
+    })
+    const perfA = createPerfLogger(old.client, { identity: IDENTITY })
+    for (let i = 0; i < 50; i++) perfA.info(PERF_PREFIX.message, "request.complete", { traceId: `a-${i}` })
+    await settle()
+    expect(old.calls.length).toBe(1)
+
+    // 旧 logger（连同 Scheduler）销毁，但旧请求仍在执行。
+    disposePerfLogger(perfA)
+
+    // 同一连接新建 logger → 新 Scheduler：必须继续受同一在途账本约束。
+    const fresh = createClient()
+    const perfB = createPerfLogger(fresh.client, { identity: IDENTITY })
+    for (let i = 0; i < 50; i++) perfB.info(PERF_PREFIX.message, "request.complete", { traceId: `b-${i}` })
+    await settle()
+    vi.advanceTimersByTime(10_000)
+    await settle()
+    expect(fresh.calls.length).toBe(0)
+
+    // 旧请求真正收敛后，新 Scheduler 才恢复发送。
+    release()
+    await settle()
+    vi.advanceTimersByTime(10_000)
+    await settle()
+    expect(fresh.calls.length).toBeGreaterThan(0)
+    disposePerfLogger(perfB)
+  })
+})
+
 describe("入口异常隔离与丢弃统计", () => {
+  test("SDK 同步抛错：不产生未处理 rejection，inflight 不永久锁定", async () => {
+    vi.useFakeTimers()
+    let shouldThrow = true
+    const { client, calls } = createClient({
+      send: () => {
+        if (shouldThrow) throw new Error("sync boom")
+        return Promise.resolve({ data: true, response: { status: 200, ok: true } })
+      },
+    })
+    const perf = createPerfLogger(client, { identity: IDENTITY })
+    const before = perfLogStats()
+
+    for (let i = 0; i < 50; i++) perf.info(PERF_PREFIX.message, "request.complete", { traceId: `t-${i}` })
+    await settle()
+    expect(calls.length).toBe(1)
+    expect(perfLogStats().transportErrors).toBe(before.transportErrors + 1)
+
+    // finally 必须已执行：inflight 释放、timer 清理，后续可以继续发送。
+    shouldThrow = false
+    for (let i = 0; i < 50; i++) perf.info(PERF_PREFIX.message, "request.complete", { traceId: `u-${i}` })
+    await settle()
+    vi.advanceTimersByTime(10_000)
+    await settle()
+    expect(calls.length).toBeGreaterThan(1)
+    expect(perfLogStats().batches).toBeGreaterThan(before.batches)
+    disposePerfLogger(perf)
+  })
+
   test("抛错的 getter / Proxy 不会影响业务调用方", async () => {
     const { client, calls } = createClient()
     const perf = createPerfLogger(client, { identity: IDENTITY })

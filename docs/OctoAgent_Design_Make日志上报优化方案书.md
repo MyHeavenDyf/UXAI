@@ -570,3 +570,38 @@ M1 可作为低风险独立 PR 尽快止血，但如现有旧接口的批次日�
   - 远端 CI 未运行；本报告以本地 typecheck + 测试为准。
   - 真实 SDK 集成测试使用子进程服务并关闭 happy-dom 同源策略，**不等价于 Electron 渲染进程内端到端验证**；Electron 传输层的取消能力仍未实测（本轮已改为不依赖它）。
 - M3 原生批量接口按约定暂不推进，待 M1 实测数据（HAR）出来后再决策。
+
+## 17. 第四轮：Scheduler 生命周期与请求创建异常边界
+
+### 17.1 建议合理性分析
+
+| # | 建议 | 结论 | 依据 |
+|---|---|---|---|
+| 1 | 同一连接的 Scheduler 销毁并重建后，旧请求未结束前不得发新请求 | **合理，已实施** | 上一轮把在途计数放在 Scheduler 上（`pendingTransports`），而 `disposePerfLogger` 会销毁 Scheduler 并从 `byIdentity` 移除；此时同一连接新建的 Scheduler 在途计数归零，会在旧请求仍执行时发出新请求——连接级单在途约束被跨生命周期击穿 |
+| 2 | 请求创建与传输注册纳入完整 try/catch/finally | **合理，已实施** | 上一轮 `client.app.log(...)` 在 `try` 之外调用：SDK 同步抛错（client 结构异常 / getter 抛错）会让 `flush` 以异常结束，`inflight` 永久为 true、`softTimeout` 泄漏，且 `void flush()` 产生未处理 Promise rejection |
+
+### 17.2 修复内容
+
+| # | 修复 | 位置 |
+|---|---|---|
+| 1 | 引入**连接级在途账本** `Ledger { pending, since, stallCounted, orphaned }`，按连接身份（无身份时按 client）保存在模块级 `ledgers` / `clientLedgers`，**生命周期独立于 Scheduler**；`schedulerFor` 先解析账本再决定是否新建 Scheduler，因此销毁重建后仍受同一账本约束；账本在「已销毁且在途归零」时才回收 | `utils/perf-log.ts` |
+| 2 | `flush` 拆为 `flush`（最外层兜底，永不 reject）+ `flushOnce`；**请求创建与传输注册移入 try**，同步抛错走 `recordFailure`；`finally` 始终清理 `softTimeout` / `controller` / `inflight` 并重新排期；`Promise.resolve(...)` 归一化非 Promise 返回值 | `utils/perf-log.ts` |
+
+### 17.3 行为变更
+
+- 传输卡死或同步抛错时，连接级在途保护**跨 Scheduler 生命周期**生效：宁可停发并计数（`stalledTransports`），也不重叠发送。
+- 同步抛错不再产生未处理 rejection，`inflight` 不会永久锁定，后续批次可继续发送。
+
+### 17.4 自测证据
+
+- 新增 2 个用例（均已验证**在上一提交 `6e00a83b7` 上会失败**，修复后通过）：
+  - 「Scheduler 销毁并重建后，旧请求未收敛前不发新请求」
+  - 「SDK 同步抛错：不产生未处理 rejection，inflight 不永久锁定」
+- `bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts ./octoapp/utils ./octoapp/context`：**435 pass / 0 fail**（单测 24 + 真实 SDK 集成 7）。
+- 全量 `./octoapp`：**2185 pass / 360 fail**；合并 dev 后、不含本轮改动的基线为 **2178 pass / 360 fail**，失败集合不变。
+- `bun run typecheck`（`packages/app`）：通过（exit 0）。
+- 真实 SDK 集成实测：`requests=1 maxInflight=1 serverAborted=0 softTimeouts=1`。
+
+### 17.5 验收结论（不变）
+
+客户端侧 M1 + M2 已完成并有自动化覆盖；**§9 量化验收仍无实测数据**（Windows/macOS 真实客户端 HAR 对照未执行、远端 CI 未运行），不得宣称性能收益数字；M3 原生批量接口待实测数据后再决策。

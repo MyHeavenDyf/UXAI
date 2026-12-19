@@ -72,6 +72,19 @@ type Entry = {
   payload: Record<string, unknown>
 }
 
+/**
+ * 连接级在途账本。**生命周期独立于 Scheduler**：Scheduler 销毁并重建（同一连接）后，
+ * 旧请求可能尚未结束，此时新 Scheduler 必须继续受同一账本约束，
+ * 否则会出现「旧请求还在跑、新请求继续发」的重叠。
+ */
+type Ledger = {
+  pending: number
+  since: number
+  stallCounted: boolean
+  /** 所属 Scheduler 已销毁；账本在在途归零后即可回收。 */
+  orphaned: boolean
+}
+
 type Scheduler = {
   identity?: string
   queue: Entry[]
@@ -85,14 +98,7 @@ type Scheduler = {
   backoffMs: number
   backoffUntil: number
   loggers: Set<LoggerState>
-  /**
-   * 底层传输尚未收敛的请求数。在途名额按「传输是否收敛」计，而不是按我们是否还在等它：
-   * 实测表明客户端 abort 后传输 promise 会 reject，但服务端请求可能仍在执行，
-   * 因此不允许在旧请求收敛前发新请求（否则会出现重叠，破坏同一连接单在途约束）。
-   */
-  pendingTransports: number
-  pendingSince: number
-  stallCounted: boolean
+  ledger: Ledger
 }
 
 type LoggerState = {
@@ -106,6 +112,9 @@ type LoggerState = {
 const byIdentity = new Map<string, Scheduler>()
 // 未提供连接身份时退回按 client 实例隔离（兼容旧调用方）。
 const byClient = new WeakMap<PerfClient, Scheduler>()
+// 在途账本按连接身份保存，跨 Scheduler 生命周期生效。
+const ledgers = new Map<string, Ledger>()
+const clientLedgers = new WeakMap<PerfClient, Ledger>()
 const loggerStates = new WeakMap<PerfLogger, LoggerState>()
 
 const counters = {
@@ -162,7 +171,22 @@ function fnv1a(value: string) {
   return (hash >>> 0).toString(16).padStart(8, "0")
 }
 
-function createScheduler(identity?: string): Scheduler {
+function ledgerFor(identity: string | undefined, client: PerfClient): Ledger {
+  if (identity) {
+    const existing = ledgers.get(identity)
+    if (existing) return existing
+    const created: Ledger = { pending: 0, since: 0, stallCounted: false, orphaned: false }
+    ledgers.set(identity, created)
+    return created
+  }
+  const existing = clientLedgers.get(client)
+  if (existing) return existing
+  const created: Ledger = { pending: 0, since: 0, stallCounted: false, orphaned: false }
+  clientLedgers.set(client, created)
+  return created
+}
+
+function createScheduler(identity: string | undefined, ledger: Ledger): Scheduler {
   return {
     identity,
     queue: [],
@@ -174,23 +198,24 @@ function createScheduler(identity?: string): Scheduler {
     backoffMs: 0,
     backoffUntil: 0,
     loggers: new Set(),
-    pendingTransports: 0,
-    pendingSince: 0,
-    stallCounted: false,
+    ledger,
   }
 }
 
 function schedulerFor(client: PerfClient, identity?: string) {
+  // 账本必须先于 Scheduler 解析：即使旧 Scheduler 已销毁，只要旧请求未收敛，
+  // 新 Scheduler 也要继承同一份在途账本。
+  const ledger = ledgerFor(identity, client)
   if (identity) {
     const existing = byIdentity.get(identity)
     if (existing && !existing.disposed) return existing
-    const created = createScheduler(identity)
+    const created = createScheduler(identity, ledger)
     byIdentity.set(identity, created)
     return created
   }
   const existing = byClient.get(client)
   if (existing && !existing.disposed) return existing
-  const created = createScheduler()
+  const created = createScheduler(undefined, ledger)
   byClient.set(client, created)
   return created
 }
@@ -277,7 +302,7 @@ function createEntry(
 }
 
 function schedule(scheduler: Scheduler, delay: number) {
-  // 不再因 inflight 而拒绝排期：flush 自身会按 pendingTransports / inflight 拦截，
+  // 不再因 inflight 而拒绝排期：flush 自身会按在途账本 / inflight 拦截，
   // 保留定时器是为了在传输卡死时仍能周期性复查并计数（否则统计会永久停更）。
   if (scheduler.timer || scheduler.disposed) return
   scheduler.timer = setTimeout(() => {
@@ -370,7 +395,22 @@ function recordFailure(scheduler: Scheduler, batch: Entry[], reason: "http" | "t
   if (reason === "aborted") counters.aborted++
 }
 
+/**
+ * 发送入口。任何同步 / 异步异常都不得产生未处理 rejection、不得让 inflight 永久锁定、
+ * 也不得泄漏 timer，因此最外层再兜一层。
+ */
 async function flush(scheduler: Scheduler) {
+  try {
+    await flushOnce(scheduler)
+  } catch {
+    counters.entryErrors++
+    scheduler.inflight = false
+    scheduler.controller = undefined
+    if (!scheduler.disposed && scheduler.queue.length > 0) schedule(scheduler, FLUSH_INTERVAL_MS)
+  }
+}
+
+async function flushOnce(scheduler: Scheduler) {
   // 唯一发送入口：disposed、空队列、关闭开关、在途、backoff、最小间隔全部在此统一拦截。
   if (scheduler.disposed || scheduler.queue.length === 0) return
   if (disabled()) {
@@ -378,11 +418,12 @@ async function flush(scheduler: Scheduler) {
     return
   }
   // 旧请求可能仍在执行（实测：客户端 abort 后传输 promise 会 reject，但服务端请求未必结束）。
-  // 因此在途名额按「传输是否收敛」计：旧请求没收敛就绝不发新请求，宁可停发也不重叠。
-  if (scheduler.pendingTransports > 0) {
-    if (!scheduler.stallCounted && Date.now() - scheduler.pendingSince > HARD_STALL_MS) {
+  // 在途名额按「传输是否收敛」计，且账本跨 Scheduler 生命周期：旧请求没收敛就绝不发新请求。
+  const ledger = scheduler.ledger
+  if (ledger.pending > 0) {
+    if (!ledger.stallCounted && Date.now() - ledger.since > HARD_STALL_MS) {
       counters.stalledTransports++
-      scheduler.stallCounted = true
+      ledger.stallCounted = true
     }
     schedule(scheduler, FLUSH_INTERVAL_MS)
     return
@@ -431,32 +472,29 @@ async function flush(scheduler: Scheduler) {
     scheduler.backoffUntil = Date.now() + scheduler.backoffMs
   }, REQUEST_TIMEOUT_MS)
 
-  const transport = batch[0]!.client.app.log(
-    {
-      service: "octo-perf",
-      level,
-      message: `${batch[0]!.prefix} event=batch count=${batch.length}`,
-      extra: {
-        batchSize: batch.length,
-        dropped,
-        // 每条事件保留自己的 traceId / level / occurredAt，不依赖 HTTP Header。
-        events: batch.map((entry) => ({
-          ...entry.payload,
-          reportDelayMs: reportedAt - entry.occurredAt,
-        })),
-      },
-    },
-    { signal: controller.signal },
-  )
-  scheduler.pendingTransports++
-  if (scheduler.pendingTransports === 1) scheduler.pendingSince = Date.now()
-  scheduler.stallCounted = false
-  void transport.then(
-    () => settleTransport(scheduler),
-    () => settleTransport(scheduler),
-  )
-
   try {
+    // 请求创建本身可能同步抛错（client 结构异常 / getter 抛错），必须与注册一起纳入 try。
+    const transport = Promise.resolve(
+      batch[0]!.client.app.log(
+        {
+          service: "octo-perf",
+          level,
+          message: `${batch[0]!.prefix} event=batch count=${batch.length}`,
+          extra: {
+            batchSize: batch.length,
+            dropped,
+            // 每条事件保留自己的 traceId / level / occurredAt，不依赖 HTTP Header。
+            events: batch.map((entry) => ({
+              ...entry.payload,
+              reportDelayMs: reportedAt - entry.occurredAt,
+            })),
+          },
+        },
+        { signal: controller.signal },
+      ),
+    )
+    registerTransport(scheduler, transport)
+
     const result = await transport
     const outcome = classifyResult(result)
     if (outcome.failed) recordFailure(scheduler, batch, "http")
@@ -480,11 +518,27 @@ async function flush(scheduler: Scheduler) {
   }
 }
 
+function registerTransport(scheduler: Scheduler, transport: Promise<unknown>) {
+  const ledger = scheduler.ledger
+  ledger.pending++
+  if (ledger.pending === 1) ledger.since = Date.now()
+  ledger.stallCounted = false
+  void transport.then(
+    () => settleTransport(scheduler),
+    () => settleTransport(scheduler),
+  )
+}
+
 function settleTransport(scheduler: Scheduler) {
-  scheduler.pendingTransports = Math.max(0, scheduler.pendingTransports - 1)
-  if (scheduler.pendingTransports > 0) return
-  scheduler.pendingSince = 0
-  scheduler.stallCounted = false
+  const ledger = scheduler.ledger
+  ledger.pending = Math.max(0, ledger.pending - 1)
+  if (ledger.pending > 0) return
+  ledger.since = 0
+  ledger.stallCounted = false
+  // 旧 Scheduler 已销毁且在途归零：账本可以回收。
+  if (ledger.orphaned && scheduler.identity && ledgers.get(scheduler.identity) === ledger) {
+    ledgers.delete(scheduler.identity)
+  }
 }
 
 function reset(scheduler: Scheduler, reason: "disable" | "dispose") {
@@ -563,6 +617,13 @@ export function disposePerfLogger(logger: PerfLogger) {
   // 销毁时尽力 abort；无论传输是否真的被取消，调度器已停止发送，不会产生重叠。
   scheduler.controller?.abort()
   scheduler.controller = undefined
+  // 账本不随 Scheduler 立即回收：只要旧请求还没收敛，同一连接新建的 Scheduler
+  // 必须继续受它约束；归零后由 settleTransport 回收。
+  const ledger = scheduler.ledger
+  ledger.orphaned = true
+  if (ledger.pending === 0 && scheduler.identity && ledgers.get(scheduler.identity) === ledger) {
+    ledgers.delete(scheduler.identity)
+  }
   if (scheduler.identity) {
     if (byIdentity.get(scheduler.identity) === scheduler) byIdentity.delete(scheduler.identity)
     return
