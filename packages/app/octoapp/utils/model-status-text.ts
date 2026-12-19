@@ -75,7 +75,12 @@ export function modelStatusLines(input: {
     if (value.inflightWaitMs !== undefined && value.inflightWaitMs >= 1_000) {
       lines.push({ key: "model.status.inflightWait", count: Math.round(value.inflightWaitMs / 1_000) })
     }
-    if (input.availability === "available" && (value.speed === undefined || value.speed === "unknown")) {
+    if (
+      input.availability === "available" &&
+      (value.speed === undefined ||
+        value.speed === "unknown" ||
+        value.performanceConfidence === "unknown")
+    ) {
       lines.push({ key: "model.status.speed.unknown" })
     }
     if (input.availability === "busy" && value.healthConfidence === "low") {

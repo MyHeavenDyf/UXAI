@@ -5,7 +5,12 @@ import { Flag } from "@opencode-ai/core/flag/flag"
 import * as Log from "@opencode-ai/core/util/log"
 import { ModelKey } from "./key"
 import { RequestTracker, type TrackedRequest } from "./tracker"
-import { SpeedTracker, detail as speedDetail, type SpeedEvaluation } from "./speed"
+import {
+  SpeedTracker,
+  detail as speedDetail,
+  type SpeedEvaluation,
+  MIN_TPS_OUTPUT_TOKENS,
+} from "./speed"
 import { compute, signature, type ComputedStatus, type DefinitiveFlag, type HealthState } from "./engine"
 import { ModelStatusConfig, type Config, type Overrides } from "./config"
 import { Event, type ModelStatus } from "./schema"
@@ -33,8 +38,13 @@ export interface State {
   checking: Set<string>
   /** Runtime latency samples per model (real calls). */
   speed: Map<string, SpeedTracker>
+  /** Comparable text/vision routing samples per model, isolated by kind. */
+  routingSpeed: Map<string, SpeedTracker>
   /** Probe latency samples per model; only consulted when probeFallback is on. */
   probeSpeed: Map<string, SpeedTracker>
+  routingScope?: string
+  minimumGeneration?: number
+  routingCooldown?: Map<string, number>
 }
 
 const states = new Map<string, State>()
@@ -127,7 +137,7 @@ const clientTracker = new RequestTracker()
  * strength of that observation. A later definitive error may supersede a
  * weaker one; a weaker one never overwrites a definitive one.
  */
-const failedRequests = new Map<string, "definitive" | "other">()
+const failedRequests = new Map<string, Map<string, "definitive" | "other">>()
 const disableListeners = new Set<(directory: string) => void>()
 
 function overridesFor(directory: string): Overrides | undefined {
@@ -181,6 +191,7 @@ function create(ctx: InstanceContext): State {
     config: ModelStatusConfig.resolve(overridesFor(ctx.directory)),
     checking: new Set(),
     speed: new Map(),
+    routingSpeed: new Map(),
     probeSpeed: new Map(),
   }
 }
@@ -194,6 +205,7 @@ function dispose(directory: string): void {
     state.statuses.clear()
     state.checking.clear()
     state.speed.clear()
+    state.routingSpeed.clear()
     state.probeSpeed.clear()
     states.delete(directory)
     if (states.size === 0 && sweepTimer) {
@@ -328,6 +340,7 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
         reason: computed.reason,
         speed: computed.speed,
         speedDetail: computed.speedDetail,
+        performanceConfidence: computed.performanceConfidence,
       })
       continue
     }
@@ -354,47 +367,90 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
   }
 }
 
+function performanceConfidence(evaluation: SpeedEvaluation | undefined, minSamples: number) {
+  if (!evaluation || evaluation.state === "unknown" || evaluation.samples < minSamples) return "unknown" as const
+  if (evaluation.routingComparable !== true) return "low" as const
+  return "high" as const
+}
+
+function speedValue(evaluation: SpeedEvaluation | undefined, minSamples: number) {
+  if (!evaluation) return undefined
+  return {
+    state: evaluation.state,
+    detail: speedDetail(evaluation),
+    confidence: performanceConfidence(evaluation, minSamples),
+  }
+}
+
 /** Runtime samples win; probe latency is only a fallback when explicitly enabled. */
-function speedInput(state: State, modelKey: string, nowMono: number): { state: SpeedEvaluation["state"]; detail?: string } | undefined {
+function speedInput(state: State, modelKey: string, nowMono: number) {
   if (!state.config.speed.enabled) return undefined
+  const minSamples = state.config.speed.minSamples
   const runtime = state.speed.get(modelKey)?.evaluate(state.config.speed, nowMono)
-  if (runtime && runtime.state !== "unknown") return { state: runtime.state, detail: speedDetail(runtime) }
-  if (!state.config.speed.probeFallback) return runtime ? { state: runtime.state, detail: speedDetail(runtime) } : undefined
+  if (runtime && runtime.state !== "unknown") return speedValue(runtime, minSamples)
+  if (!state.config.speed.probeFallback) return speedValue(runtime, minSamples)
   const probe = state.probeSpeed.get(modelKey)?.evaluate(state.config.speed, nowMono)
-  const chosen = probe ?? runtime
-  return chosen ? { state: chosen.state, detail: speedDetail(chosen) } : undefined
+  return speedValue(probe ?? runtime, minSamples)
+}
+
+function routingSpeedKey(modelKey: string, kind: "text" | "vision") {
+  return `${modelKey}\u0000${kind}`
 }
 
 function recordSpeedSample(
   state: State,
   entry: TrackedRequest,
-  metrics?: { durationMs?: number; outputTokens?: number },
+  metrics?: { durationMs?: number; outputTokens?: number; routingComparable?: boolean; kind?: "text" | "vision" },
 ): void {
   // 只统计用户可感知的请求；失败 / 取消 / 无首 token 的请求不产生样本。
   if (!state.config.speed.enabled || !entry.counted || entry.firstTokenMs === undefined) return
+  if (metrics?.routingComparable === false) return
+  const kind = metrics?.kind ?? "text"
   // 吞吐口径：只用「首 token → 结束」的生成时长。TTFT 已经作为独立信号参与判定，
   // 再算进分母会让同一段等待被算两次，长 prompt 就会被误判为生成变慢。
-  // 生成时长或 token 数不可靠时一律视为未知（不伪造为 0）。
+  // 生成时长或 token 数不可靠时一律视为未知（不伪造为 0）；短输出 TPS 不可靠，只保留 TTFT。
+  const outputTokens = metrics?.outputTokens
   const generationMs = metrics?.durationMs === undefined ? undefined : metrics.durationMs - entry.firstTokenMs
   const tokensPerSec =
-    metrics?.outputTokens !== undefined &&
-    metrics.outputTokens > 0 &&
+    outputTokens !== undefined &&
+    outputTokens >= MIN_TPS_OUTPUT_TOKENS &&
     generationMs !== undefined &&
     generationMs > 0
-      ? metrics.outputTokens / (generationMs / 1000)
+      ? outputTokens / (generationMs / 1000)
       : undefined
   if (tokensPerSec !== undefined && !Number.isFinite(tokensPerSec)) return
   // 样本时间戳用单调时钟：系统时间前跳会让样本提前过期（结论被清空），后跳会让样本长期不失效。
   const now = performance.now()
-  let tracker = state.speed.get(entry.modelKey)
-  if (!tracker) {
-    tracker = new SpeedTracker("runtime")
-    state.speed.set(entry.modelKey, tracker)
+  const sample = {
+    ttftMs: entry.firstTokenMs,
+    tokensPerSec,
+    outputTokens,
+    at: now,
+    routingComparable: metrics?.routingComparable,
   }
-  const before = tracker.evaluate(state.config.speed, now).state
-  tracker.add({ ttftMs: entry.firstTokenMs, tokensPerSec, at: now }, state.config.speed)
-  const after = tracker.evaluate(state.config.speed, now)
-  if (before !== after.state && after.state !== "unknown") {
+  let tracker: SpeedTracker | undefined
+  let before: SpeedEvaluation["state"] | undefined
+  if (kind !== "vision") {
+    tracker = state.speed.get(entry.modelKey)
+    if (!tracker) {
+      tracker = new SpeedTracker("runtime", "text")
+      state.speed.set(entry.modelKey, tracker)
+    }
+    before = tracker.evaluate(state.config.speed, now).state
+    // 全局状态速度只承载 text：vision 样本仅进入独立的 vision 路由窗口。
+    tracker.add(sample, state.config.speed)
+  }
+  if (metrics?.routingComparable === true) {
+    const routingKey = routingSpeedKey(entry.modelKey, kind)
+    let routing = state.routingSpeed.get(routingKey)
+    if (!routing) {
+      routing = new SpeedTracker("runtime", kind)
+      state.routingSpeed.set(routingKey, routing)
+    }
+    routing.add({ ...sample, routingComparable: true }, state.config.speed)
+  }
+  const after = tracker?.evaluate(state.config.speed, now)
+  if (tracker && after && before !== after.state && after.state !== "unknown") {
     log.info(after.state === "slow" ? "model-status-speed:degraded" : "model-status-speed:recovered", {
       modelKey: entry.modelKey,
       providerId: entry.providerID,
@@ -427,6 +483,7 @@ function keysOfProvider(state: State, providerID: string): string[] {
 }
 
 function applyHealth(state: State, modelKey: string, next: HealthState, options?: { publish?: boolean }): boolean {
+  if (next.generation < (state.minimumGeneration ?? 0)) return false
   const previous = state.health.get(modelKey)
   if (previous && next.generation < previous.generation) return false
   // 所有写入方都补上单调时间戳：过期判断不能依赖系统时间。
@@ -536,14 +593,45 @@ function recordSuccess(state: State, providerID: string, modelID: string): void 
 
 // ---------------------------------------------------------------- tracking
 
+function recordFailureSpeedSample(state: State, entry: TrackedRequest, kind: "timeout" | "transient"): void {
+  if (!state.config.speed.enabled || !entry.counted || entry.usedTools || entry.performanceEligible === false) return
+  const now = performance.now()
+  if (entry.speedKind !== "vision") {
+    let tracker = state.speed.get(entry.modelKey)
+    if (!tracker) {
+      tracker = new SpeedTracker("runtime", "text")
+      state.speed.set(entry.modelKey, tracker)
+    }
+    tracker.addFailure(kind, state.config.speed, now)
+  }
+  if (entry.speedKind) {
+    const routingKey = routingSpeedKey(entry.modelKey, entry.speedKind)
+    let routing = state.routingSpeed.get(routingKey)
+    if (!routing) {
+      routing = new SpeedTracker("runtime", entry.speedKind)
+      state.routingSpeed.set(routingKey, routing)
+    }
+    routing.addFailure(kind, state.config.speed, now)
+  }
+}
+
 export const track = {
   begin(
-    input: { requestID: string; sessionID?: string; providerID: string; modelID: string; kind: RequestKind; attempt?: number },
+    input: {
+      requestID: string
+      sessionID?: string
+      providerID: string
+      modelID: string
+      kind: RequestKind
+      attempt?: number
+      speedKind?: "text" | "vision"
+      performanceEligible?: boolean
+    },
     ctx?: InstanceContext,
   ): void {
     const current = state(ctx)
     if (!current) return
-    clientTracker.begin({ ...input, directory: current.directory })
+    clientTracker.begin({ ...input, directory: current.directory }).healthGeneration = current.minimumGeneration ?? 0
     log.debug("model-request:start", {
       requestID: input.requestID,
       providerId: input.providerID,
@@ -554,6 +642,9 @@ export const track = {
   sent(requestID: string, ctx?: InstanceContext): void {
     if (!state(ctx)) return
     clientTracker.sent(requestID)
+  },
+  tool(requestID: string): void {
+    clientTracker.usedTool(requestID)
   },
   firstToken(requestID: string, latencyMs: number, ctx?: InstanceContext): void {
     if (!state(ctx)) return
@@ -578,14 +669,23 @@ export const track = {
     const entry = clientTracker.get(requestID)
     clientTracker.attemptFailed(requestID)
     if (!entry || error === undefined) return
+    if ((entry.healthGeneration ?? 0) < (current.minimumGeneration ?? 0)) return
     const extracted = ModelStatusClassify.extract(error)
     const classification = ModelStatusClassify.classify(extracted)
     if (classification.kind === "ignore") return
-    const observed = failedRequests.get(requestID)
+    const observed = failedRequests.get(requestID)?.get(entry.modelKey)
     const definitive = classification.kind === "definitive"
     if (observed === "definitive") return
     if (observed && !definitive) return
-    failedRequests.set(requestID, definitive ? "definitive" : "other")
+    let byModel = failedRequests.get(requestID)
+    if (!byModel) {
+      byModel = new Map()
+      failedRequests.set(requestID, byModel)
+    }
+    byModel.set(entry.modelKey, definitive ? "definitive" : "other")
+    if (!observed && (classification.kind === "timeout" || classification.kind === "transient")) {
+      recordFailureSpeedSample(current, entry, classification.kind)
+    }
     log.info("model-request:failed", {
       requestID,
       providerId: entry.providerID,
@@ -599,7 +699,7 @@ export const track = {
     requestID: string,
     outcome?: "success" | "failed" | "cancelled",
     ctx?: InstanceContext,
-    metrics?: { durationMs?: number; outputTokens?: number },
+    metrics?: { durationMs?: number; outputTokens?: number; routingComparable?: boolean; kind?: "text" | "vision" },
   ): void {
     const current = state(ctx)
     failedRequests.delete(requestID)
@@ -615,6 +715,7 @@ export const track = {
       modelId: entry?.modelID,
     })
     if (outcome !== "success" || !entry) return
+    if ((entry.healthGeneration ?? 0) < (current.minimumGeneration ?? 0)) return
     recordSuccess(current, entry.providerID, entry.modelID)
     recordSpeedSample(current, entry, metrics)
   },
@@ -726,6 +827,70 @@ export function health(modelKey: string, ctx?: InstanceContext): HealthState | u
   return state(ctx)?.health.get(modelKey)
 }
 
+/** Internal read: same TTL and monotonic cooldown as the existing indicator. No events or I/O. */
+export function routingSnapshot(modelKey: string, ctx?: InstanceContext, kind: "text" | "vision" = "text") {
+  const current = state(ctx)
+  const status = get(modelKey, ctx)
+  const now = performance.now()
+  const speed = current?.routingSpeed
+    .get(routingSpeedKey(modelKey, kind))
+    ?.evaluate(current.config.speed, now)
+  const health = current?.health.get(modelKey)
+  const inflightWaitMs = clientTracker.pendingWait(modelKey, now, kind)
+  const localSlowReason = status?.reasonCode === "LOCAL_SPEED_SLOW" || status?.reasonCode === "LOCAL_INFLIGHT_SLOW"
+  const healthy =
+    health !== undefined &&
+    health.status === "healthy" &&
+    now - (health.checkedAtMono ?? health.checkedAt) <= (current?.config.ttlMs ?? 0)
+  const availability = localSlowReason && healthy ? "available" : (status?.availability ?? "unknown")
+  const reasonCode = localSlowReason && healthy ? "IDLE" : status?.reasonCode
+  return {
+    availability,
+    reasonCode,
+    healthConfidence: status?.healthConfidence ?? "low",
+    ttftMs: speed?.p50Ms ?? null,
+    tokensPerSecond: speed?.tokensPerSecond ?? null,
+    sampleCount: speed?.samples ?? 0,
+    performanceFresh: speed?.state !== undefined && speed.state !== "unknown" && speed.routingComparable === true,
+    performanceConfidence: speed
+      ? performanceConfidence(speed, current?.config.speed.minSamples ?? ModelStatusConfig.DEFAULTS.speed.minSamples)
+      : "unknown",
+    performanceSlow: speed?.state === "slow",
+    inflightWaitMs: Math.round(inflightWaitMs),
+    suspectedSlow: current ? inflightWaitMs >= current.config.inflightRiskMs : false,
+    retryAfterMs: Math.max(0, (health?.retryAfterMono ?? 0) - now),
+  }
+}
+
+export function checkRoutingScope(scope: string, ctx?: InstanceContext) {
+  const current = state(ctx)
+  if (!current || current.routingScope === scope) return
+  const changed = current.routingScope !== undefined
+  current.routingScope = scope
+  if (!changed) return
+  current.routingCooldown?.clear()
+  invalidateHealth(ctx)
+}
+
+export function routingEligible(key: string, ctx?: InstanceContext) {
+  const current = state(ctx)
+  if (!current) return false
+  return (current.routingCooldown?.get(key) ?? 0) <= performance.now()
+}
+
+export function acquireRouting(key: string, ctx?: InstanceContext) {
+  if (!routingEligible(key, ctx)) return
+  const current = state(ctx)!
+  let released = false
+  return (failed = false) => {
+    if (released) return
+    released = true
+    if (!failed) return
+    current.routingCooldown ??= new Map()
+    current.routingCooldown.set(key, performance.now() + 15_000)
+  }
+}
+
 export function clearDefinitive(modelKey: string, ctx?: InstanceContext): void {
   const current = state(ctx)
   if (!current) return
@@ -736,7 +901,11 @@ export function clearDefinitive(modelKey: string, ctx?: InstanceContext): void {
 export function invalidateHealth(ctx?: InstanceContext): void {
   const current = state(ctx)
   if (!current) return
+  current.minimumGeneration = nextGeneration()
   current.health.clear()
+  current.speed.clear()
+  current.routingSpeed.clear()
+  current.probeSpeed.clear()
   current.definitive.clear()
   current.checking.clear()
   recompute(current)

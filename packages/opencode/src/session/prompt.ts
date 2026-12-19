@@ -13,6 +13,7 @@ import { SessionRevert } from "./revert"
 import * as Session from "./session"
 import { Agent } from "../agent/agent"
 import { Provider } from "@/provider/provider"
+import { ModelRouting } from "./model-routing"
 import { ModelID, ProviderID } from "../provider/schema"
 import { type Tool as AITool, tool, jsonSchema, type ToolExecutionOptions, asSchema } from "ai"
 import type { JSONSchema7 } from "@ai-sdk/provider"
@@ -418,7 +419,9 @@ export const layer = Layer.effect(
 
       const ag = yield* agents.get("title")
       if (!ag) return
-      const mdl = yield* provider.getTitleModel(input.providerID, input.modelID)
+      const mdl = ModelRouting.isAuto(firstInfo.model)
+        ? yield* provider.getModel(input.providerID, input.modelID)
+        : yield* provider.getTitleModel(input.providerID, input.modelID)
       const titleModelLog = {
         sessionID: input.session.id,
         selectedProviderID: input.providerID,
@@ -440,6 +443,7 @@ export const layer = Layer.effect(
             system: [],
             small: true,
             tools: {},
+            routingDisabled: true,
             model: m,
             sessionID: input.session.id,
             retries: 2,
@@ -529,14 +533,15 @@ export const layer = Layer.effect(
       session: Session.Info
       lastUser: MessageV2.User
       msgs: MessageV2.WithParts[]
+      model?: Provider.Model
     }) {
       const sessionID = input.session.id
       if (titleTasks.has(sessionID)) return
       let handle: Fiber.Fiber<unknown, unknown> | undefined
       const fiber = yield* title({
         session: input.session,
-        modelID: input.lastUser.model.modelID,
-        providerID: input.lastUser.model.providerID,
+        modelID: input.model?.id ?? input.lastUser.model.modelID,
+        providerID: input.model?.providerID ?? input.lastUser.model.providerID,
         history: input.msgs,
       }).pipe(
         Effect.timeout(TITLE_TIMEOUT_MS),
@@ -1311,7 +1316,23 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const ctx = yield* InstanceState.context
       const promptOps = yield* ops()
       const { task: taskTool } = yield* registry.named()
-      const taskModel = task.model ? yield* getModel(task.model.providerID, task.model.modelID, sessionID) : model
+      const taskModel = task.model
+        ? yield* getModel(
+            task.model.providerID,
+            task.model.modelID,
+            sessionID,
+            ModelRouting.isAuto(task.model)
+              ? {
+                  candidates: ModelRouting.isAuto(lastUser.model) ? lastUser.model.candidates : undefined,
+                  modalities: ModelRouting.modalities(msgs),
+                  tools: true,
+                  inputTokens: Token.estimateValue(msgs),
+                  outputTokens: 1024,
+                  seed: lastUser.id,
+                }
+              : undefined,
+          )
+        : model
       const assistantMessage: MessageV2.Assistant = yield* sessions.updateMessage({
         id: MessageID.ascending(),
         role: "assistant",
@@ -1652,7 +1673,31 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       providerID: ProviderID,
       modelID: ModelID,
       sessionID: SessionID,
+      autoRequirements?: ModelRouting.Requirements,
+      current?: string,
+      onAutoSelected?: (route: { key: string; scope: string }) => void,
     ) {
+      if (ModelRouting.isAuto({ providerID, modelID })) {
+        const selected = yield* ModelRouting.select(
+          provider,
+          yield* config.get(),
+          autoRequirements ?? {
+            modalities: new Set(["text"]),
+            tools: true,
+            inputTokens: 0,
+            outputTokens: 1024,
+          },
+          new Set(),
+          current,
+        ).pipe(
+          Effect.tapError((error) => bus.publish(Session.Event.Error, {
+            sessionID, error: new NamedError.Unknown({ message: error.message }).toObject(),
+          })),
+          Effect.orDie,
+        )
+        onAutoSelected?.({ key: selected.key, scope: selected.scope })
+        return selected.model
+      }
       const exit = yield* provider.getModel(providerID, modelID).pipe(Effect.exit)
       if (Exit.isSuccess(exit)) return exit.value
       const err = Cause.squash(exit.cause)
@@ -1672,6 +1717,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const match = yield* sessions.findMessage(sessionID, (m) => m.info.role === "user" && !!m.info.model)
       if (Option.isSome(match) && match.value.info.role === "user") return match.value.info.model
       return yield* provider.defaultModel()
+    })
+
+    const sessionAutoCandidates = Effect.fnUntraced(function* (sessionID: SessionID) {
+      const msgs = yield* sessions.messages({ sessionID })
+      const match = msgs.findLast((m) => m.info.role === "user" && ModelRouting.isAuto(m.info.model))
+      return match?.info.role === "user" ? match.info.model.candidates : undefined
     })
 
     const createUserMessage = Effect.fn("SessionPrompt.createUserMessage")(function* (input: PromptInput) {
@@ -1708,6 +1759,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         model: {
           providerID: model.providerID,
           modelID: model.modelID,
+          candidates: "candidates" in model && model.candidates ? [...model.candidates] : undefined,
           variant,
         },
         system: input.system,
@@ -1898,10 +1950,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     text: `Called the Read tool with the following input: ${JSON.stringify(args)}`,
                   },
                 ]
-                const exit = yield* provider.getModel(info.model.providerID, info.model.modelID).pipe(
-                  Effect.flatMap((mdl) => execRead(args, { model: mdl })),
-                  Effect.exit,
-                )
+                const exit = yield* (ModelRouting.isAuto(info.model)
+                  ? getModel(info.model.providerID, info.model.modelID, input.sessionID, {
+                      candidates: info.model.candidates,
+                      modalities: new Set(["text"]),
+                      tools: false,
+                      inputTokens: 0,
+                      outputTokens: 1024,
+                    })
+                  : provider.getModel(info.model.providerID, info.model.modelID)
+                ).pipe(Effect.flatMap((mdl) => execRead(args, { model: mdl })), Effect.exit)
                 if (Exit.isSuccess(exit)) {
                   const result = exit.value
                   pieces.push({
@@ -2281,10 +2339,31 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           // updateMessage / processor.create / prepareRequest，标题请求会先于正式 Agent
           // 的本地准备发出并争抢 provider 连接池。改为在 handle.process 之前启动。
 
+          let routingPinnedScope: string | undefined
           const model = yield* traceStage(
             "loop.getModel",
             { sessionID, step },
-            getModel(lastUser.model.providerID, lastUser.model.modelID, sessionID),
+            getModel(
+              lastUser.model.providerID,
+              lastUser.model.modelID,
+              sessionID,
+              ModelRouting.isAuto(lastUser.model)
+                ? {
+                    candidates: lastUser.model.candidates,
+                    modalities: ModelRouting.modalities(msgs),
+                    tools: true,
+                    inputTokens: Token.estimateValue(msgs),
+                    outputTokens: 1024,
+                    seed: lastAssistant?.parentID === lastUser.id ? undefined : lastUser.id,
+                  }
+                : undefined,
+              lastAssistant
+                ? `${lastAssistant.providerID}::${encodeURIComponent(lastAssistant.modelID)}`
+                : undefined,
+              (route) => {
+                routingPinnedScope = route.scope
+              },
+            ),
           )
           const task = tasks.pop()
 
@@ -2516,7 +2595,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               yield* Deferred.await(gate).pipe(
                 // 只有主请求真的发出才启动标题；未发出（preflight 拒绝 / 早退 / 异常）
                 // 时直接退出，不会去抢主请求的资源。
-                Effect.flatMap((dispatched) => (dispatched ? startTitleTask({ session, lastUser, msgs }) : Effect.void)),
+                Effect.flatMap((dispatched) =>
+                  dispatched && !ModelRouting.isAuto(lastUser.model) ? startTitleTask({ session, lastUser, msgs, model }) : Effect.void,
+                ),
                 Effect.ignore,
                 Effect.forkIn(scope),
               )
@@ -2537,6 +2618,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 tools: request.activeTools,
                 deferredTools: request.deferredTools,
                 model,
+                routingPinned: ModelRouting.isAuto(lastUser.model)
+                  ? `${model.providerID}::${encodeURIComponent(model.id)}`
+                  : undefined,
+                routingPinnedScope,
                 toolChoice:
                   request.format.type === "json_schema" || request.studioImageGeneration ? "required" : undefined,
                 compactionAttempted: compactionAttempts,
@@ -2553,6 +2638,17 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 if (gate) Deferred.doneUnsafe(gate, Exit.succeed(false))
               })),
             )
+
+            // Resolve the Auto title model after the primary call so title does not compete with or outlive failover.
+            if (gate && ModelRouting.isAuto(lastUser.model) && (yield* Deferred.await(gate)) && !handle.message.error) {
+              const actual =
+                handle.message.providerID && handle.message.modelID
+                  ? yield* provider
+                      .getModel(handle.message.providerID, handle.message.modelID)
+                      .pipe(Effect.catch(() => Effect.succeed(model)))
+                  : model
+              yield* startTitleTask({ session, lastUser, msgs, model: actual })
+            }
 
             if (structured !== undefined) {
               handle.message.structured = structured
@@ -2653,9 +2749,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const defaultAgent = yield* agents.defaultAgent()
       const currentAgent = msgs.findLast((m) => m.info.role === "user")?.info.agent ?? defaultAgent
 
-      const model = input.model
+      const requested = input.model
         ? Provider.parseModel(input.model)
         : yield* lastModel(input.sessionID)
+      const model =
+        ModelRouting.isAuto(requested) && !("candidates" in requested && requested.candidates !== undefined)
+          ? { ...requested, candidates: yield* sessionAutoCandidates(input.sessionID) }
+          : requested
 
       const trimmedArgs = input.arguments.trim()
       const displayText = trimmedArgs ? `/${input.command} ${trimmedArgs}` : `/${input.command}`
@@ -2682,9 +2782,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         // 一致(调用方被中断而任务仍在跑)时,这里的无操作保证 busy 的所有权留在
         // 任务手里,由其 onExit 回 idle;runner 从未启动则安全回收,防止 session
         // 永久卡 busy。onExit(而非 onError)保持成功类型不并入 void。
-        Effect.onExit((exit) =>
-          Exit.isFailure(exit) ? state.settle(input.sessionID) : Effect.void
-        ),
+        Effect.onExit((exit) => (Exit.isFailure(exit) ? state.settle(input.sessionID) : Effect.void)),
       )
     })
 
@@ -2742,7 +2840,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       }
       template = template.trim()
 
-      const taskModel = yield* Effect.gen(function* () {
+      const requestedModel = yield* Effect.gen(function* () {
         if (cmd.model) return Provider.parseModel(cmd.model)
         if (cmd.agent) {
           const cmdAgent = yield* agents.get(cmd.agent)
@@ -2751,8 +2849,25 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         if (input.model) return Provider.parseModel(input.model)
         return yield* lastModel(input.sessionID)
       })
+      const taskModel =
+        ModelRouting.isAuto(requestedModel) && !("candidates" in requestedModel && requestedModel.candidates !== undefined)
+          ? { ...requestedModel, candidates: yield* sessionAutoCandidates(input.sessionID) }
+          : requestedModel
 
-      yield* getModel(taskModel.providerID, taskModel.modelID, input.sessionID)
+      yield* getModel(
+        taskModel.providerID,
+        taskModel.modelID,
+        input.sessionID,
+        ModelRouting.isAuto(taskModel)
+          ? {
+              candidates: "candidates" in taskModel ? taskModel.candidates : undefined,
+              modalities: new Set(["text"]),
+              tools: true,
+              inputTokens: 0,
+              outputTokens: 1024,
+            }
+          : undefined,
+      )
 
       const agent = yield* agents.get(agentName)
       if (!agent) {
@@ -2789,11 +2904,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         : [...templateParts, ...(input.parts ?? [])]
 
       const userAgent = isSubtask ? (input.agent ?? (yield* agents.defaultAgent())) : agentName
-      const userModel = isSubtask
+      const subtaskUserModel = isSubtask
         ? input.model
           ? Provider.parseModel(input.model)
           : yield* lastModel(input.sessionID)
         : taskModel
+      const userModel =
+        ModelRouting.isAuto(subtaskUserModel) &&
+        !("candidates" in subtaskUserModel && subtaskUserModel.candidates !== undefined)
+          ? { ...subtaskUserModel, candidates: yield* sessionAutoCandidates(input.sessionID) }
+          : subtaskUserModel
 
       yield* plugin.trigger(
         "command.execute.before",
@@ -2866,6 +2986,7 @@ export const defaultLayer = Layer.suspend(() =>
   ),
 )
 const ModelRef = Schema.Struct({
+  candidates: Schema.optional(Schema.Array(Schema.String)),
   providerID: ProviderID,
   modelID: ModelID,
 })

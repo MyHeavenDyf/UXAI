@@ -47,6 +47,7 @@ const ModelList: Component<{
   onSelect: () => void
   onExternalRisk?: (model: RiskModel) => void
   action?: JSX.Element
+  header?: JSX.Element
   model?: ModelState
   search?: boolean
   submenu?: boolean
@@ -158,6 +159,7 @@ const ModelList: Component<{
         <div data-slot="model-status-toolbar" class="flex items-center justify-end gap-1 px-2 pt-1">
           <ModelStatusRefreshButton />
         </div>
+        {props.header}
         {list}
       </div>
     )
@@ -386,6 +388,33 @@ export function ModelSelectorPopover(props: {
                         }
                       >
                         <ModelList
+                          header={
+                            <Show when={!props.provider && model.autoEnabled()}>
+                              <button
+                                type="button"
+                                data-slot="model-selector-option"
+                                disabled={!model.autoAvailable()}
+                                aria-pressed={model.current()?.provider.id === "auto" && model.current()?.id === "auto"}
+                                title={
+                                  model.autoAvailable()
+                                    ? `${model.autoLabel()}：自动选择列表中健康且能力匹配的模型`
+                                    : "暂无可选择的模型，请先连接模型"
+                                }
+                                onClick={() => {
+                                  if (!model.autoAvailable()) return
+                                  model.set({ providerID: "auto", modelID: "auto" })
+                                  props.onModelSelect?.({ providerId: "auto", modelId: "auto", isExternal: false })
+                                  setStore("submenu", null)
+                                }}
+                              >
+                                <span>{model.autoLabel()}</span>
+                                <Show when={model.current()?.provider.id === "auto" && model.current()?.id === "auto"}>
+                                  <MenuCheckmark />
+                                </Show>
+                              </button>
+                              <div role="separator" class="mx-2 my-1 border-t border-border-weak-base" />
+                            </Show>
+                          }
                           provider={props.provider}
                           model={props.model}
                           onSelect={() => {

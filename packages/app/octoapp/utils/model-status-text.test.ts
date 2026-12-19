@@ -16,6 +16,7 @@ function status(overrides: Partial<ModelStatusValue> = {}): ModelStatusValue {
     reasonCode: "IDLE",
     source: "provider_api",
     healthConfidence: "high",
+    performanceConfidence: "high",
     speed: "normal",
     sequence: 1,
     ...overrides,
@@ -70,6 +71,11 @@ describe("modelStatusLines", () => {
     ).not.toContain("model.status.speed.unknown")
   })
 
+  test("unknown performance evidence is shown even if the status payload lacks speed", () => {
+    expect(keys(status({ speed: "normal", performanceConfidence: "unknown" }), "available")).toContain(
+      "model.status.speed.unknown",
+    )
+  })
   test("a slowdown reported next to another reason keeps its own line", () => {
     const lines = modelStatusLines({
       value: status({

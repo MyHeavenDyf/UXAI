@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   cycleModelVariant,
+  getAutoLabel,
   getConfiguredAgentVariant,
   getLegacyModelVariant,
   getModelRequest,
@@ -14,6 +15,11 @@ import {
 } from "./model-variant"
 
 describe("model variant", () => {
+  test("Auto label stays plain until a real model is confirmed", () => {
+    expect(getAutoLabel(undefined)).toBe("自动选择")
+    expect(getAutoLabel("gpt-4o")).toBe("自动选择 (gpt-4o)")
+  })
+
   test("promoting a draft preserves the latest explicit effort after returning to an earlier model", () => {
     const a = { providerID: "provider", modelID: "a" }
     const b = { ...a, modelID: "b" }
@@ -349,5 +355,17 @@ describe("model variant", () => {
     expect(getModelVariantPreference("max", "low")).toBe("max")
     expect(getModelVariantPreference(undefined, "low")).toBe("low")
     expect(getModelVariantPreference(undefined, "max")).toBe("max")
+  })
+})
+
+test("Auto sends the visible candidate list while manual models omit it", () => {
+  expect(getModelRequest({ providerID: "auto", modelID: "auto", candidates: ["p/a", "p/b"] }).model).toEqual({
+    providerID: "auto",
+    modelID: "auto",
+    candidates: ["p/a", "p/b"],
+  })
+  expect(getModelRequest({ providerID: "p", modelID: "a", candidates: ["p/b"] }).model).toEqual({
+    providerID: "p",
+    modelID: "a",
   })
 })

@@ -1,6 +1,7 @@
 type AgentModel = {
   providerID: string
   modelID: string
+  candidates?: string[]
 }
 
 type Agent = {
@@ -34,9 +35,21 @@ export function getReasoningLabel(variant: string | undefined) {
   return variant.charAt(0).toUpperCase() + variant.slice(1)
 }
 
+export function getAutoLabel(modelName: string | undefined) {
+  return modelName ? `自动选择 (${modelName})` : "自动选择"
+}
+
 export function getModelRequest(selection: (AgentModel & { variant?: string }) | undefined) {
   return {
-    model: selection ? { providerID: selection.providerID, modelID: selection.modelID } : undefined,
+    model: selection
+      ? {
+          providerID: selection.providerID,
+          modelID: selection.modelID,
+          ...(selection.providerID === "auto" && selection.modelID === "auto" && selection.candidates
+            ? { candidates: selection.candidates }
+            : {}),
+        }
+      : undefined,
     variant: selection?.variant,
   }
 }
