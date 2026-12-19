@@ -83,8 +83,18 @@
 | `fs` | `@deepseek-ai/dsh-fs-*`（`fs-observation-policy`:312 / `fs-sandbox`:566） | `dsh-base` | ✅ |
 | `connection` | sdk-app 的 `connection` 行（「Share native desktop tools and model context **without starting a Web server**」） | `dsh-sdk-app` | ✅ |
 
-**仍需实机确认（S1 首步）**：四个插件**实际激活**（而非 pending）、`sessionProjections` 快照读取的具体形状、
-`workspace/changes` 事件是否已透传到我们的 SSE（通用转发按 sessionId 过滤，理论上会透传，但宿主侧无产品映射）。
+**S0 实机探测（第一百二十五批，临时挂载后已还原，未提交）**：
+在 `profile.ts` 临时追加四行挂载，跑 `test/runtime/service.integration.test.ts`（真实 DSH **0.3.0-rc.2**）：
+
+```
+24 pass / 0 fail（exit 0，16.4s）；输出中无 pending / inject / not composed 告警
+```
+
+⇒ 四行挂载**不破坏运行时**（工具面、preset、plan 工具、事件桥等 24 条断言全绿），且未见依赖缺失告警。
+**但该探测不能证明插件已激活**（pending 的插件同样静默）——**S1 首步仍需**：
+① 用控制面探针确认四个插件**实际激活**且 `sessionProjections` 里确有 `sessionStats` / `turnOutline` 单元；
+② 读投影快照的具体形状；③ 确认 `workspace/changes` 事件是否已透传到我们的 SSE（通用转发按 sessionId 过滤，
+理论上会透传，但宿主侧无产品映射）。
 
 ## 3. 分阶段（每阶段可验证）
 
