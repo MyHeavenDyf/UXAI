@@ -517,6 +517,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 | 批次 | 提交 | 摘要 |
 | --- | --- | --- |
+| 第一百三十八批（补） | (本提交) | M10-C-4 **S2 设计草案**：DSH 任务板模型实读（TeamTaskView/Action/CAS、agentTeam 投影、看板只在 Lead Session）+ 我方计划模型映射（更细状态落 overlay）+ 迁移期守卫（单一事实源/双写检测/CAS 冲突/冷会话 live:false/failure 透出）+ 4 个待裁决点 D-C4-1…4 |
 | 第一百三十八批 | (本提交) | M10-C-4 S1 前置：0.3 原生 API 实读核验（agents.get / agentTeams / goals / jobs / subagents 的方法、Agent-scoped 约束、revision CAS、冷会话 live:false 口径、注入依赖均已在 base）；明确 S1 只读且不做 UI（G2 闸门）、任务板当前很可能为空 |
 | 第一百三十五批 | `17cd69596` | D-SEC-1① / D-SEC-3② / D-SEC-4①+② 落地（desktop 窗口安全 + mock 默认 + 预览沙箱） |
 | 第一百三十六批 | `0a237a3c7` | D-SEC-5① / D-SEC-6-4① 落地（IPC 白名单 + 当前工作区根自动登记） |

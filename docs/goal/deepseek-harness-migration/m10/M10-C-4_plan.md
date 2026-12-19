@@ -132,3 +132,67 @@ DSH 用 `web_fetch`/`ask_user_question`/`todo_write`/`subagent`），已由 **M1
    需补「**双写检测**」测试（写 `team/task` 后我方 plan 表不得独立变更，反之亦然）。
 5. **D11 的落地**：`goals` 是**每 session 单例**（`get(agent)` 无 id）⇒ 多任务必须由**任务板**承载，
    并行多目标按 session 拆分——与 D11 裁决一致。
+
+
+---
+
+## 7. **S2 设计草案（写适配）**（第一百三十八批）
+
+### 7.1 DSH 任务板模型（实读 `dsh-agent-team/src/types.ts`）
+
+```ts
+type TeamTaskStatus = 'pending' | 'in_progress' | 'completed' | 'deleted'
+interface TeamTaskSnapshot { id; revision; subject; description; status; ownerId?; ownerName?; blockedBy: TeamTaskId[]; writeScopes: string[] }
+interface TeamTaskView extends Snapshot { ready: boolean; writeScopeWarnings: string[] }
+interface TeamProjection { enabled: boolean; tasks: TeamTaskView[]; failure?: string }   // 投影单元 agentTeam
+interface CreateTeamTaskRequest { subject; description; blockedBy?; writeScopes? }
+interface UpdateTeamTaskRequest { taskId; expectedRevision; action; subject?; description?; blockedBy?; writeScopes?; owner? }
+type TeamTaskAction = 'claim' | 'release' | 'edit' | 'set_dependencies' | 'complete' | 'reopen' | 'reassign' | 'delete'
+```
+
+- **权威**：`revision` 每次变更 +1，写必须带 `expectedRevision`（**CAS**）；
+- **看板只存在于 Team Lead（root）Session**（`team/task` 事件注释：*stored only in the Team Lead Session*），
+  且有 **`agentTeam` 投影单元**（`{enabled, tasks, failure?}`）⇒ **读不需要 Agent**；
+  `failure` = 第一条被拒的持久化记录 ⇒ **必须如实透出，不得当成空看板**；
+- Session 事件：`team/mode`、`team/member`(v2)、`team/task`(v2)、`team/message/queued`、`team/message/delivered`。
+
+### 7.2 映射（我方计划模型 → DSH 任务板 + 产品 overlay）
+
+| 我方概念 | DSH 权威 | 我方 overlay（产品语义，**保留自建**） |
+| --- | --- | --- |
+| 计划（plan） | **一个 Team 的任务集合**（无 plan 实体） | 计划标题/目标/里程碑/恢复策略 |
+| 步骤（step） | `TeamTask`（`subject` / `description`） | 步骤序号、展示名、证据引用 |
+| 步骤依赖 | `blockedBy: TeamTaskId[]` | — |
+| 步骤状态 | `status`（**仅 4 档**：`pending` / `in_progress` / `completed` / `deleted`） | **我方更细的状态**（失败 / 阻塞 / 取消 / 检查点 / 里程碑）——**必须落在 overlay**，不得塞进 DSH 状态 |
+| 认领 | `action: 'claim'` / `ownerId` | 认领人展示 |
+| 完成/重开 | `complete` / `reopen` | 完成收据、签收 |
+| 删除 | `delete` | 软删与审计 |
+| **审批 / 提问** | — | **全部保留**（`ctx.approval` + `ctx.userQuestions` 的产品 UI 与策略） |
+| **Evidence 与人工签收** | — | **全部保留**（只存 session `seq` 引用 + 签收，不复制内容） |
+| **副作用处置 / 提交收据幂等** | — | **全部保留**（`submit-receipt` 表；M10-A-9 的 `agent/inbox/spliced` 语义） |
+| **产品投影 / overlay** | — | **全部保留**（`overlay` / `read-model` 表） |
+| **权限规则映射** | — | **全部保留**（`permission-alias.ts` 单一事实源） |
+
+### 7.3 收敛后的工具面
+
+- 我方 9 个 `octo_plan_*` → **改为 DSH 原生工具的薄包装**（或按任务书「要么下线」逐个下线）；
+  **模型只看到一套**（今天 DSH 侧已有 `team_task_create/get/list/update`、`create_goal/get_goal/update_goal`、
+  `job_list/output/kill`、`todo_write`、`subagent`）；
+- **`apply_patch`**（M10-B-6 已把 `tool-fs.applyPatch` 设为 `false`）在本条处理：若要恢复，必须先确认写面口径。
+
+### 7.4 迁移期守卫（硬要求）
+
+1. **单一事实源**：goal / task / dispatch / todo 的权威在 **DSH 侧**；我方表**降级为只读索引**；
+2. **双写检测测试**：写 `team/task` 后我方 plan 表**不得独立变更**（反之亦然）；
+3. **CAS 冲突**：我方适配层必须处理 `expectedRevision` 失配（重读 + 重试或转人工），**不得静默覆盖**；
+4. **冷会话 / 无 Agent**：一律 `live:false`，**不得伪造空数据**；
+5. **失败透出**：`TeamProjection.failure` 必须显示为错误态，不得当成空看板。
+
+### 7.5 待产品裁决（S2 实施前）
+
+| 编号 | 问题 | 建议 |
+| --- | --- | --- |
+| **D-C4-1** | 我方更细的步骤状态（失败/阻塞/取消/检查点/里程碑）如何与 DSH 的 4 档状态共存？ | **全部落 overlay**（DSH 状态只表达 pending/in_progress/completed/deleted）；不扩 DSH 语义 |
+| **D-C4-2** | `octo_plan_*` 9 个工具：**薄包装**还是**下线**？ | **薄包装**（保留产品侧审批/证据/签收语义与模型可读性），逐步下线 |
+| **D-C4-3** | 计划（plan）与 Team 的关系：一个 plan = 一个 Team？还是一个 Team 承载多个 plan？ | **一个 Team 承载当前会话的全部任务**（与 D11「多任务由任务板承载、goal 单例」一致） |
+| **D-C4-4** | `apply_patch` 是否恢复 | **暂不恢复**（保持 M10-B-6 的 `false`），待写面口径评审 |
