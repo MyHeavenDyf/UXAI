@@ -5,6 +5,34 @@
 > 每条给出：选项、建议、**阻塞了什么**、证据位置。
 
 
+## ✅ 2026-12-19 用户裁决（第三批，第一百三十四批）
+
+用户答复：`D12-1=①不挂；D-I4-1=③；D-TM-1/2/3=拉取 dev 新代码；M10-J-3（缺脱敏副本）；GUI 环境=本机环境自测就行`
+
+| 编号 | 裁决 | 落地动作 |
+| --- | --- | --- |
+| **D12-1** | **① 不挂任何 DSH 终端包** | D12① 只接通自有 `TerminalPanel`（宿主 `/pty` 已是自有实现）；**尤其不挂模型可见的 `dsh-tool-terminal`** |
+| **D-I4-1**（R-88-B） | **③** | **取 dev 的 API 形状 + 保留「默认关」产品语义**——适配 `createPerfLogger(client, { directory, identity })` 与 `perfLogStats`/`perfConnectionKey`/`disposePerfLogger`，把 `long-task.ts` 的 `perfLogEnabled()` 改为读 dev 的等价开关；**两侧测试都保住**（真正集成时执行） |
+| **D-TM-1 / D-TM-2 / D-TM-3** | **拉取 dev 新代码** | 三个冲突面**采纳 dev 侧实现**：N-1 全局 SSE 回放/订阅时序、N-2 CORS 允许头集合、X-6 `ForkInput.title`。**⚠️ 见下方风险提示** |
+| **GUI 环境** | **本机环境自测就行** | 已用 **CDP（`127.0.0.1:9222`）**完成首次 GUI 自测（`m10/M10-GUI_self-test.md`）：AT-13 首次启动**实机达成**；主进程安全改动需**重新打包**后再回归 |
+| **M10-J-3** | 仍缺输入 | **脱敏会话副本尚未提供**，该项继续 BLOCKED |
+
+### ⚠️ D-TM-1/2/3「拉取 dev 新代码」的风险提示（不阻塞记录，但需知悉）
+
+- **D-TM-2（N-2 CORS 允许头集合，安全相关）**：dev 侧是 6 个 allow 头（含 `x-octo-trace-id`）+ 2 个 expose；
+  **本分支 R-131/R-142 的多头条（`Last-Event-ID` / `x-opencode-workspace` / `x-opencode-idempotency-key`）与
+  5 个 expose 头（`Link` / `X-Next-Cursor` / `X-Opencode-Invalid-Messages`）在单侧覆盖后会丢失**
+  ⇒ **可能打断 SSE 断点续传、工作区路由与提交幂等**。集成时需逐条核对这 8+5 个头是否被 dev 侧覆盖或需要补回。
+- **D-TM-1（N-1 全局 SSE 时序）**：dev 是「先建立实时订阅、再确定回放边界」+ `Last-Event-ID`；
+  本分支是 `EventBuffer.Frame` + `eventResponse()` + 心跳合并——**语义不同**，单侧覆盖后需回归
+  `m10-sse` / `Last-Event-ID` 相关用例与 R-71 相关行为。
+- **D-TM-3（X-6 `ForkInput.title`）**：采纳 dev 后**契约接受 `title`**，但 runtime 路径 `forkRuntimeSession`
+  仍不接受该参数 ⇒ **必须同时补 runtime 的 `title` 支持**，否则仍是静默丢弃。
+
+> 真正集成仍需**另行授权**（当前 `M10-I-4=授权试合并`）。
+
+---
+
 ## ✅ 2026-12-19 用户裁决（第二批，第一百二十八批）
 
 用户答复：`推送=授权；D-SEC-6-4=①；D-SEC-1=①；D-SEC-3②=②；D-SEC-4=①+②；D-SEC-5=①；D-TM-4=本分支；D12=①`
