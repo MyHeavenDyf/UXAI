@@ -26,6 +26,11 @@ describe("M11-0-8 双会话面覆盖", () => {
     expect(make).toContain('language.t("session.insights.entry.title")')
   })
 
+  test("make 已加载但为空 + 有错误的空态由 sessionMessagesLoaded 门控", () => {
+    expect(make).toContain("when={sessionMessagesLoaded()}")
+    expect(make).toContain("<SessionLoadErrorGate")
+  })
+
   test("C-1 变更空态区分「无法获取」与「无变更」，并说明 DSH 无工具轮次", () => {
     expect(insights).toContain("diffEmptyTextKey(session(), diffs() ?? [])")
     expect(insights).toContain('"session.review.diffUnavailable"')

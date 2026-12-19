@@ -7229,6 +7229,20 @@ onPreview={(url) => {
              </Show>
            }>
               {/* 消息列表：消息按主 session 与所有子 session 的创建时间统一排序 */}
+              <Show
+                when={sessionMessagesLoaded()}
+                fallback={
+                  // M10-0-6 / AT-18：已有 session 但消息缓存未就绪（加载中或加载失败）时，
+                  // 错误态必须可见，不能把整块对话区渲染成空白。
+                  <div class="flex-1 min-h-0">
+                    <SessionLoadErrorGate sessionID={params.id ?? ""}>
+                      <div class="size-full flex items-center justify-center">
+                        <div class="octo-spinner" />
+                      </div>
+                    </SessionLoadErrorGate>
+                  </div>
+                }
+              >
               <div class="relative flex-1 min-h-0">
               <ScrollView
                 class="h-full"
@@ -7406,6 +7420,7 @@ onPreview={(url) => {
                 content={chatContentEl}
               />
               </div>
+              </Show>
 
               {/* 输入区 */}
               <div class="shrink-0 relative" style={{ padding: "24px", background: "#fff" }}>
