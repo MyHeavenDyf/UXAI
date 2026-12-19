@@ -21,6 +21,7 @@
 | 第一百四十八批 | `439285102` | M11-0-11 C-6 exposed 声明与 `/capabilities` 路由；C-2 记录 |
 | 第一百四十九批 | `0c8eb6f4e` | M11-0-12 M10-D 收尾（D-6/D-9 实施） |
 | 第一百五十批 | `c53730e91` | M11-0-13 推理档位错误码专用 UI 映射 |
+| 第一百五十一批 | `f7a2ca639` | M11-0-15 M10-B-5 打包源固化与 Node 门槛对齐 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -36,6 +37,7 @@
 - `439285102` — M11-0-11
 - `0c8eb6f4e` — M11-0-12
 - `c53730e91` — M11-0-13（部分）
+- `f7a2ca639` — M11-0-15
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -56,7 +58,7 @@
 | M11-0-12 M10-D 收尾 | 部分完成（D-6/D-9 已实施） | `m11/M11-0-12_M10-D-closeout.md` | worker 立即写 session_id + 事件、hook 去前缀、sidebar/列表错误 UI；loadMore 防重、long-task/perf/reconciler dispose；D-10 保留 listProjections；D-5/D-2/D-4 未执行记录 |
 | M11-0-13 M10-A-1 / M10-0-5 收尾 | 部分（推理档位映射 + 决策记录） | `m11/M11-0-13_M10-A-1-M10-0-5.md` | 推理档位错误码专用 toast；D05 纯前端/刷新即丢；R-122/R-123 记录；**忙时切换提示与 make 空态 gate 未做** |
 | M11-0-14 重跑与重打包 | 未执行 | — | 需在最终 SHA 上做 |
-| M11-0-15 M10-B 遗留 | 未执行 | — | |
+| M11-0-15 M10-B 遗留 | 部分（打包源固化已实施） | `m11/M11-0-15_M10-B-leftovers.md` | OCTO_DSH_SOURCE 必填、EXPECTED_DSH=0.3.0-rc.2、Node ^24.22.3 \|\| >=26.13.1、supportsDshNode；settings-controller 未激活根因未定位（自投影兜底测试覆盖） |
 | M11-0-16 账本收口 | WIP | 本文件 | 139 批已补登；M11 台账/审计脚本已建（exit 0）；未跟踪 docs 入库、`.icons-cache.json` 忽略；DOD 第 8 行修复、#9/#10 口径纠正、R-115/R-153 状态更新；**剩余**：RELEASE_CHECKLIST §14 / FINAL_ACCEPTANCE / AT 主表 / TEST_REPORT 指针重签 |
 
 ## M11-A（dev 集成）
@@ -136,6 +138,7 @@
 | M11-0-11 | `service.integration` + `m10-experimental-runtime-gate`（真实 DSH 0.3） | 2 pass / 0 fail；opencode typecheck exit 0 |
 | M11-0-12 | schedule worker 6 pass；D-9 相关 28 pass；long-task 1 pass | app/opencode typecheck exit 0 |
 | M11-0-13 | `runtime-capability.test.ts` + `at23-i18n.test.ts` | 21 pass / 0 fail；app typecheck exit 0 |
+| M11-0-15 | opencode `process.test.ts`（Node 版本矩阵 + 进程）+ 打包脚本默认/显式源 | 5 pass；desktop/opencode typecheck exit 0 |
 | typecheck | `bun typecheck`（packages/desktop、packages/opencode） | desktop exit 0；opencode 修测试类型后 exit 0（见下轮记录） |
 
 ## 四向核对（M10 审计）
