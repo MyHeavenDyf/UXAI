@@ -506,3 +506,32 @@ M9 任务书 §19 执行记录、提交说明 `02bd77c9c`、`PROGRESS.md`、`TES
 - **`UI_PARITY.md` 实机验收环境 BLOCKED**（无 GUI / 无浏览器自动化）→ G1 的「无 P0 回归」目前只有静态 + 自动化证据（R-153）；
 - CORS：~~legacy Hono 栈预检被根 `CorsMiddleware` 短路~~ → **第二十六批发现并修复更严重的问题**：legacy instance 栈的 origin 白名单是子串匹配，攻击者可注册域名绕过、且服务端默认不鉴权 → **可跨域读取本机会话数据**（R-150 严重度上调为「高」并已修）；预检 `allowHeaders` 口径仍待 D-CORS-1；**R-154（第二十七批）**：桌面预览服务器 `ACAO: *` + `/history/**` 可被任意网站读取 → 已改为 origin 白名单；`entry.tsx` 托管判定改严格；**R-155（第二十八批，未改）**：桌面主窗口会话级 `ACAO: *` + token 注入范围（基线即存在）→ 登记为待裁决 **D-SEC-1**（需产品确认窗口内容模型 + GUI 回归）；**R-156（第二十九批，未改）**：两个 BrowserWindow `webSecurity: false` + `webviewTag: true`（根因）→ 并入 D-SEC-1；IPC 表面 120 个 handler 声明未审计；`plans` 1000 上界与 AT-08 >10000 冲突（R-151，**已实施选项③最小缓解**：丢弃显式回报；边界口径 ①/② 仍待 D-AT08-1）；~~重复 chunk 去重的兜底风险~~ → **已修**（`adapter.ts` `streamFrameKey` + `events.ts` 保留缺失值，R-152 关闭）；
 - 未执行：provider 兼容性矩阵（9 skip）、DMG / ZIP / 签名公证 / GUI 冒烟 / Windows、真实 provider 与浏览器（400px 目视、读屏）验收、DSH 0.3 上的 AT 重跑。
+
+
+---
+
+## 闸门 **G3 = 升级完成**（第一百二十四批，2026-12-19）——**达成（含 2 项已知偏差/未执行）**
+
+**达成证据**：
+
+| 项 | 结果 | 证据 |
+| --- | --- | --- |
+| 升级 spike（D-12①/D-12-1①） | **通过** | 0.3 与 0.2.2 的 `test/runtime` 全量**均 640 pass / 9 skip / 0 fail**（649 / 94，exit 0）；`m10/M10-B-3_spike-result.md` |
+| `test/server`（DSH 模式） | **无回归** | 0.2.2 与 0.3 **均 310 / 1 / 11**（两版本数字相同）；`TEST_MATRIX` §40 |
+| `packages/app`（0.3 环境） | **无回归** | **2044 / 278 / 3**（与 0.2.2 完全一致）；`TEST_MATRIX` §41 |
+| **AT 清单（D9 要求）** | **M10-0 / M10-A 全部重跑通过** | `m10/AT_CHECKLIST.md` 的「0.3 重跑证据」小节 |
+| **AT-13 打包** | **0.3 打包链路通过** | staging 0.3.0-rc.2 → `verify-runtime-resources ok` → `electron-builder --dir` → `PACKAGED_RUNTIME ok`（7 插件、无 `octo-task-bridge`）；`TEST_MATRIX` §42 |
+| **M10-B-6 护栏** | **五项全部定案** | `m10/M10-B-6_guardrails.md`（含 `startupWaitMs` 不设置的实测依据） |
+| typecheck | exit 0 | `packages/opencode`、`packages/desktop` |
+
+**已知偏差 / 未执行（按纪律标注，不以推断代替）**：
+
+1. **0.3 的 `dsh-api-settings-controller` 在我们 composition 里未激活**（`settingsController`/`modelController`/`credentialsController` 均未注册，
+   而 `llm`/`agentDefaultModel`/`typertGateway` 都在；链接进 profile `node_modules` 并改用 web-app 行 id 亦然）——
+   控制面 `GET /session/model-catalog` 靠**自投影兜底**（形状同 DSH `buildModelCatalog`，测试通过）；
+   **根因未定位**，该 profile 行当前**惰性**。
+2. **实机 GUI 验收未做**（本环境无 GUI）：AT-13 的首次启动/首条消息/模型切换/长会话恢复/持续运行，
+   以及 AT-24 的真实 provider 路径；**0.3 的 DMG 未重打**（现有 DMG 为 0.2.2 产物）。
+
+**结论**：**G3 达成** → 允许启动 **M10-C 的去重改造（M10-C-1 / M10-C-4）** 与 **M10-E（Agent Instance）**；
+**G2（M10-E 完成）之前不开发 M10-F/G/H 的任何视图**。
