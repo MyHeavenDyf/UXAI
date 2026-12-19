@@ -42,6 +42,7 @@
 | M10-I-1 固定基线与节奏 | `m10/M10-I-1.md` | **DONE（2026-12-18）** | 283/195、399 文件（UI 183 / src 98）、重叠 79；重算脚本 + `dev-sync-history.tsv` + `DEV_SYNC_MATRIX.md` §7 |
 | M10-I-2 `UI_PARITY.md` | `m10/M10-I-2_M10-I-3.md` + `UI_PARITY.md` | **DONE** | 双方 SHA `3c0271eca` / `4d1b78a07`；模块级差异 + 6 条编译/语义冲突；**全部实机验收未执行** |
 | M10-I-3 R-88 五个取舍点 | `m10/M10-I-2_M10-I-3.md` | **DONE（待裁决）** | 五点均给出事实 + 选项 + 建议，未替用户拍板 |
+| M10-B-6 **升级护栏决定**（2026-12-19） | `m10/M10-B-6_guardrails.md` | **五项全部定案** | ① 不采用 `dsh-sdk-preset`；② 不启用 `dsh-session-persistence-sqlite`；③ `tool-fs.applyPatch=false`（已实施）；④ action-cards/推荐/`tool-cordis` 全部 disabled（已实施）；⑤ **`startupWaitMs` 不设置（保持 0）**——0.3 实测启动时延中位 872ms、D-12① 由构造保证首条 prompt 不失败、设 5000 最多加 5s 时延 |
 | M10-B-3 **升级 spike 结果**（2026-12-19） | `m10/M10-B-3_spike-result.md` | **spike 通过** | **0.3 与 0.2.2 均 640 pass / 9 skip / 0 fail**（649 / 94）；profile 0.3 分支（D-12①/D-12-1①）+ 3 处 API 适配；**已知未解决**：0.3 的 `dsh-api-settings-controller` 在我们 composition 里未激活（探针证据）→ 控制面自投影兜底 |
 | M10-I-4 **试合并**（2026-12-19 授权） | `m10/M10-I-4_trial-merge.md` | **DONE（仅试合并）** | 真实冲突 **30 文件 / 97 块**（估算 63/332 的 ~29%）；**`src/runtime` 0 冲突**；X-1 旧结论更正；X-6 合并后残留语义冲突；**10 个新冲突面**（N-1/N-2 高风险）；生成物须重新生成；新增 **D-I4-1…4** 待裁决 |
 | M10-I-4 PR #1264 冲突文件 | `m10/M10-I-4_M10-I-5.md` | **预案完成（未集成）** | queue.ts 已无冲突；sync.tsx 语义冲突；instance-store 依赖本分支已删的 event-replay；perf-log 遥测默认值冲突 |
@@ -510,6 +511,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 | 批次 | 提交 | 摘要 |
 | --- | --- | --- |
+| 第一百二十批 | (本提交) | M10-B-6 护栏五项决定落账（含 startupWaitMs 不设置的实测依据：0.3 启动时延中位 872ms）；README 索引同步 |
 | 第一百一十九批 | (本提交) | DSH 模式 server 基线首次测量：0.2.2 与 0.3 均 310/1/11（升级无回归）；账本 316/1/5 实为 in-tree 口径（证据缺口）；新增 R-165（6 条 DSH 模式缺口，含 Studio 画布丢 studio_mode/幂等键） |
 | 第一百一十八批 | (本提交) | 升级 spike 结果落账：0.3 与 0.2.2 均 640/9/0（649/94）；PROGRESS/TEST_MATRIX §39 刷新（含 desktop 271/0）；README 索引与提交索引同步 |
 | 第一百一十七批 | (本提交) | D-SEC-2① + D-SEC-6 第一/二批落地（desktop 271 pass / 0 fail、typecheck 0）；R-157/R-163 状态更新；新增决策点 D-SEC-6-4（110 处调用点回归面） |
