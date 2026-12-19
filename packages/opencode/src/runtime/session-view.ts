@@ -1463,6 +1463,17 @@ export async function setRuntimeTeamTasksEnabled(sessionID: string, enabled: boo
   return runtime.control.setTeamTasksEnabled(mapping.dshSessionID, enabled)
 }
 
+/** Native goal mutation (M11-B-3, C-4 S2). */
+export async function runtimeGoalAction(
+  sessionID: string,
+  input: Parameters<AgentRuntime["control"]["goalAction"]>[1],
+) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.goalAction(mapping.dshSessionID, input)
+}
+
 /** The session's own DSH goal (M10-C-4 S1). */
 export async function getRuntimeGoal(sessionID: string) {
   const mapping = mappingFor(sessionID)

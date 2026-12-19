@@ -92,6 +92,15 @@ function statusForError(error) {
   ) {
     return 400
   }
+  if (code === 'GOAL_NOT_FOUND') return 404
+  if (code === 'GOAL_ALREADY_EXISTS' || code === 'GOAL_INVALID_TRANSITION' || code === 'GOAL_AGENT_NOT_LIVE') return 409
+  if (
+    code === 'GOAL_INVALID_EDIT' ||
+    code === 'GOAL_INVALID_MAX_ROUNDS' ||
+    code === 'GOAL_INVALID_OBJECTIVE'
+  ) {
+    return 400
+  }
   return 500
 }
 
@@ -282,6 +291,23 @@ function agentTeamService(ctx) {
     throw notMountedError('this composition mounts no agent-team service')
   }
   return teams
+}
+
+function goalService(ctx) {
+  const goals = ctx.get('goals')
+  if (
+    goals === undefined ||
+    typeof goals.create !== 'function' ||
+    typeof goals.edit !== 'function' ||
+    typeof goals.pause !== 'function' ||
+    typeof goals.resume !== 'function' ||
+    typeof goals.complete !== 'function' ||
+    typeof goals.block !== 'function' ||
+    typeof goals.clear !== 'function'
+  ) {
+    throw notMountedError('this composition mounts no goal service')
+  }
+  return goals
 }
 
 function invalidRequest(message) {
@@ -1039,6 +1065,63 @@ export function apply(ctx, config = {}) {
       if (agent === undefined) return { live: false }
       try {
         return { live: true, goal: goals.get(agent) ?? null }
+      } catch (error) {
+        throw bridgeError(error)
+      }
+    },
+    // M11-B-3 (C-4 S2): the goal write half. Goals are Agent-scoped and one per
+    // session (D11); the native service owns identity/revision/phase, while
+    // the product keeps only its display/needs-operator semantics.
+    'POST /session/goal': async (_url, body) => {
+      const sessionId = sessionIdOf(body?.sessionId)
+      const goals = goalService(ctx)
+      const agent = requireLiveAgent(ctx, sessionId)
+      const action = typeof body?.action === 'string' ? body.action : ''
+      const ref = body?.ref
+      if (
+        action !== 'create' &&
+        (typeof ref?.id !== 'string' ||
+          ref.id.length === 0 ||
+          typeof ref?.revision !== 'number' ||
+          !Number.isInteger(ref.revision) ||
+          ref.revision <= 0)
+      ) {
+        throw invalidRequest('ref { id, revision } is required')
+      }
+      try {
+        if (action === 'create') {
+          if (typeof body?.objective !== 'string' || body.objective.length === 0) {
+            throw invalidRequest('objective is required')
+          }
+          const goal = await goals.create(agent, {
+            objective: body.objective,
+            ...(body.maxGoalRounds === undefined ? {} : { maxGoalRounds: body.maxGoalRounds }),
+          })
+          return { live: true, goal }
+        }
+        if (action === 'edit') {
+          const goal = await goals.edit(agent, ref, {
+            ...(body.objective === undefined ? {} : { objective: body.objective }),
+            ...(body.maxGoalRounds === undefined ? {} : { maxGoalRounds: body.maxGoalRounds }),
+          })
+          return { live: true, goal }
+        }
+        if (action === 'pause') return { live: true, goal: await goals.pause(agent, ref) }
+        if (action === 'resume') return { live: true, goal: await goals.resume(agent, ref) }
+        if (action === 'complete') return { live: true, goal: await goals.complete(agent, ref) }
+        if (action === 'block') {
+          if (typeof body?.reason?.code !== 'string' || typeof body?.reason?.message !== 'string') {
+            throw invalidRequest('reason { code, message } is required')
+          }
+          return {
+            live: true,
+            goal: await goals.block(agent, ref, { code: body.reason.code, message: body.reason.message }),
+          }
+        }
+        if (action === 'clear') {
+          return { live: true, ref: await goals.clear(agent, ref) }
+        }
+        throw invalidRequest(`unknown goal action: ${action}`)
       } catch (error) {
         throw bridgeError(error)
       }

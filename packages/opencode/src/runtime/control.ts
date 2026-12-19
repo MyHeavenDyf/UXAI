@@ -350,6 +350,24 @@ export class ControlPlane {
     })
   }
 
+  /** Native goal mutation (M11-B-3, C-4 S2); the service owns the revision/phase. */
+  goalAction(
+    sessionId: string,
+    input: {
+      action: "create" | "edit" | "pause" | "resume" | "complete" | "block" | "clear"
+      ref?: { id: string; revision: number }
+      objective?: string
+      maxGoalRounds?: number
+      reason?: { code: string; message: string }
+    },
+  ) {
+    return this.request<{ live: true; goal?: Record<string, unknown>; ref?: { id: string; revision: number } }>(
+      "POST",
+      "/session/goal",
+      { sessionId, ...input },
+    )
+  }
+
   /** The session's own goal (M10-C-4 S1, read-only); `null` for a live session without one. */
   goal(sessionId: string) {
     return this.request<RuntimeGoal>("GET", `/session/goal?sessionId=${encodeURIComponent(sessionId)}`)

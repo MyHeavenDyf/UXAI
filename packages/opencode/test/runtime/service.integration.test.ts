@@ -1378,6 +1378,27 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     await expect(runtime.control.setTeamTasksEnabled(`ses_c4_cold_${Date.now().toString(36)}`, true)).rejects.toMatchObject({
       code: "SESSION_NOT_LIVE",
     })
+
+    // Goals are Agent-scoped and revisioned by DSH; the bridge forwards each
+    // transition with the exact ref it was given.
+    const createdGoal = await runtime.control.goalAction(sessionId, {
+      action: "create",
+      objective: "write bridge goal",
+    })
+    expect(createdGoal.live).toBe(true)
+    expect(createdGoal.goal).toMatchObject({ objective: "write bridge goal", phase: "active" })
+    const goal = createdGoal.goal as { id: string; revision: number }
+    const paused = await runtime.control.goalAction(sessionId, {
+      action: "pause",
+      ref: { id: goal.id, revision: goal.revision },
+    })
+    expect(paused.goal).toMatchObject({ phase: "paused" })
+    const pausedGoal = paused.goal as { id: string; revision: number }
+    const completed = await runtime.control.goalAction(sessionId, {
+      action: "complete",
+      ref: { id: pausedGoal.id, revision: pausedGoal.revision },
+    })
+    expect(completed.goal).toMatchObject({ phase: "complete" })
   }, 240_000)
 
   test("fires the session-idle hook and runs memory extraction for the DSH session", async () => {

@@ -23,6 +23,17 @@ const TASK = {
   writeScopeWarnings: [],
 }
 const rootAgent = { id: ROOT, session: { id: ROOT } }
+const GOAL = {
+  id: "goal-1",
+  revision: 1,
+  objective: "ship",
+  phase: "active",
+  maxGoalRounds: 8,
+  roundsStarted: 0,
+  createdAt: 1,
+  updatedAt: 1,
+  activation: "armed",
+}
 
 function composition(overrides: Record<string, unknown> = {}) {
   const calls: Array<{ method: string; args: unknown[] }> = []
@@ -39,6 +50,36 @@ function composition(overrides: Record<string, unknown> = {}) {
       },
       setEnabled: async (...args: unknown[]) => {
         calls.push({ method: "setEnabled", args })
+      },
+    },
+    goals: {
+      create: async (...args: unknown[]) => {
+        calls.push({ method: "goal.create", args })
+        return GOAL
+      },
+      edit: async (...args: unknown[]) => {
+        calls.push({ method: "goal.edit", args })
+        return GOAL
+      },
+      pause: async (...args: unknown[]) => {
+        calls.push({ method: "goal.pause", args })
+        return { ...GOAL, phase: "paused" }
+      },
+      resume: async (...args: unknown[]) => {
+        calls.push({ method: "goal.resume", args })
+        return GOAL
+      },
+      complete: async (...args: unknown[]) => {
+        calls.push({ method: "goal.complete", args })
+        return { ...GOAL, phase: "complete" }
+      },
+      block: async (...args: unknown[]) => {
+        calls.push({ method: "goal.block", args })
+        return { ...GOAL, phase: "blocked" }
+      },
+      clear: async (...args: unknown[]) => {
+        calls.push({ method: "goal.clear", args })
+        return { id: GOAL.id, revision: GOAL.revision + 1 }
       },
     },
   }
@@ -98,6 +139,7 @@ describe("M11-B-3: task-board writes go to DSH and never guess", () => {
       ["/session/team-tasks", { sessionId: "ses_cold", subject: "a", description: "b" }],
       ["/session/team-tasks/update", { sessionId: "ses_cold", taskId: "task-1", expectedRevision: 1, action: "claim" }],
       ["/session/team-tasks/enabled", { sessionId: "ses_cold", enabled: true }],
+      ["/session/goal", { sessionId: "ses_cold", action: "create", objective: "x" }],
     ] as const) {
       const result = await post(url, route, body)
       expect(result.status).toBe(409)
@@ -174,5 +216,26 @@ describe("M11-B-3: task-board writes go to DSH and never guess", () => {
     const missing = await post(url2, "/session/team-tasks", { sessionId: ROOT })
     expect(missing.status).toBe(400)
     expect(missing.body).toMatchObject({ error: { code: "INVALID_REQUEST" } })
+  }, 30_000)
+
+  test("goal writes reach the native service and transitions require a ref", async () => {
+    const { services, calls } = composition()
+    const url = await start(services)
+    const created = await post(url, "/session/goal", { sessionId: ROOT, action: "create", objective: "ship" })
+    expect(created.status).toBe(200)
+    expect(created.body).toMatchObject({ live: true, goal: { objective: "ship" } })
+    expect(calls[0]?.method).toBe("goal.create")
+
+    const paused = await post(url, "/session/goal", {
+      sessionId: ROOT,
+      action: "pause",
+      ref: { id: GOAL.id, revision: GOAL.revision },
+    })
+    expect(paused.status).toBe(200)
+    expect(calls[1]?.method).toBe("goal.pause")
+
+    const invalid = await post(url, "/session/goal", { sessionId: ROOT, action: "pause" })
+    expect(invalid.status).toBe(400)
+    expect(invalid.body).toMatchObject({ error: { code: "INVALID_REQUEST" } })
   }, 30_000)
 })
