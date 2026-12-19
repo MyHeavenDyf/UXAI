@@ -1211,3 +1211,16 @@ soak 结束后按既定顺序重跑（**替代 §36 中「未重跑」的 runtim
 
 **风险登记**：新增 **R-165**（DSH 模式 server 缺口，含 Studio 画布丢模式/幂等）。
 **口径变更**：账本的 `test/server` 数字自本节起以 **DSH 模式**为准（310 / 1 / 11），in-tree 口径（316 / 1 / 5）保留为对照。
+
+
+## 41. 第十五轮 M10 第一百二十一批：`packages/app` 在 0.3 环境下复跑（2026-12-19）
+
+| 套件 | 命令（`packages/app`） | 结果 | 退出码 |
+| --- | --- | --- | --- |
+| `packages/app` 全量 `./octoapp`（**0.3.0-rc.2 环境**） | `OCTO_DSH_BIN=<0.3 bin> OCTO_NODE_BIN=… OPENCODE_RUNTIME=dsh bun test --conditions=browser --preload ./happydom.ts ./octoapp --timeout 300000` | **2044 pass / 278 fail / 3 errors**（2322 用例 / 217 文件，45.5s） | 1 |
+
+- 与 0.2.2 口径（**2044 / 278 / 3**）**完全一致**，无新增失败；
+- 说明：`packages/app` 的用例**不启动 DSH**（UI 层），因此该复跑只证明「0.3 环境变量不引入回归」，
+  **不能替代真实 provider 与桌面端用户路径验收**；
+- 至此 **G3 剩余项**收窄为：① **AT 清单（D9）逐项在 0.3 上重跑**；② **0.3 打包验证**（`--dir` + `verify-packaged-runtime`）；
+  ③ `dsh-api-settings-controller` 未激活的处置（当前自投影兜底）。
