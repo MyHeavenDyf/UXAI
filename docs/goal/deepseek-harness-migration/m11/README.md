@@ -14,6 +14,7 @@
 | 第一百四十一批 | `77f2e4781` | M11-0-3 R-164 `local:` 收敛（共享 file-access-roots）、M11-0-4 R-163 残留（list-directory/export-zip/html-to-pdf/run-pixso-build）+ R-159 7 处 iframe 严格沙箱 |
 | 第一百四十二批 | `afc1590d6` | M11-0-6 D12① 终端面板接通（/make 与 /insight 挂 TerminalProvider + TerminalPanel + 入口 + 命令） |
 | 第一百四十三批 | `c1c651b94` | M11-0-5 R-165① Studio 画布模式与创建幂等键（DSH 路径） |
+| 第一百四十四批 | `b53ab8a19` | M11-0-7 AT-23 英文泄漏与 i18n（第一部分） |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -22,6 +23,7 @@
 - `77f2e4781` — M11-0-3、M11-0-4
 - `afc1590d6` — M11-0-6
 - `c1c651b94` — M11-0-5
+- `b53ab8a19` — M11-0-7（第一部分）
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -34,7 +36,7 @@
 | M11-0-4 R-163 残留 + R-159 残留 | 实现完成（OWN_AI 待 GUI F） | `m11/M11-0-4_R163-residuals.md` | list-directory/export-zip/html-to-pdf/run-pixso-build 已修；7 处 iframe 严格沙箱；D-SEC-4-2 仍按决定延后 |
 | M11-0-5 R-165 | 部分（① 已修） | `m11/M11-0-5_R165.md` | studio_mode / studio_creation_id 已修（真实 DSH 0.3 专项测试 1 pass）；其余 5 条未执行；新决策 D-R165-1（Studio board FK）已登记 |
 | M11-0-6 D12① 终端面板 | 实现完成（GUI 待验） | `m11/M11-0-6_D12-terminal.md` | TerminalProvider + TerminalPanel + 可见入口 + 命令；terminal-wiring 5 pass；AT-25 实机待 M11-0-14 |
-| M11-0-7 AT-23 英文/i18n | 未执行 | — | |
+| M11-0-7 AT-23 英文/i18n | 部分（第一部分完成） | `m11/M11-0-7_AT23.md` | formatElapsed/文件任务/上下文用量/C-1/会话菜单/事件流/发送失败 toast 已 i18n；定时任务组件、其余 toast、locale 策略与 GUI 待续 |
 | M11-0-8 `/insight` 覆盖与 C-1 入口 | 未执行 | — | |
 | M11-0-9 D-AT08-1① plans 上界 | 未执行 | — | |
 | M11-0-10 session-resolve header 形状 | **DONE** | `m11/M11-0-10_session-resolve.md` | 真实 DSH 集成断言通过（0.3） |
@@ -115,6 +117,7 @@
 | desktop 全量 | `bunx --bun bun@1.3.13 test --timeout 300000` | 338 pass / 0 fail |
 | D12 终端接线 | app `terminal-wiring.test.ts` + `terminal-panel.test.ts` | 5 pass + 3 pass；pty ticket/httpapi-pty 9 pass |
 | R-165① | `httpapi-bridge.test.ts -t "Studio mode and creation key"`（DSH 0.3） | 1 pass / 0 fail（修复前红：studio_mode undefined）；typecheck exit 0 |
+| AT-23 第一部分 | app `at23-i18n.test.ts` + task-center a11y/i18n + agent-task + global-sdk | 3 pass + 39 pass / 0 fail |
 | typecheck | `bun typecheck`（packages/desktop、packages/opencode） | desktop exit 0；opencode 修测试类型后 exit 0（见下轮记录） |
 
 ## 四向核对（M10 审计）
