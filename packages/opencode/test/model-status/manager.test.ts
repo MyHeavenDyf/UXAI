@@ -472,6 +472,47 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("all-failure performance evidence never yields high performance confidence", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        degraded_threshold: 10,
+        unavailable_threshold: 20,
+        speed: { min_samples: 3, consecutive_slow: 2, slow_share: 0.6 },
+      })
+      for (const id of ["timeout1", "timeout2", "timeout3"]) {
+        begin(id, { speedKind: "text", performanceEligible: true })
+        ModelStatus.track.attemptFailed(id, { code: "ETIMEDOUT", message: "request timed out" })
+        ModelStatus.track.end(id, "failed")
+      }
+      const snapshot = ModelStatus.routingSnapshot(KEY, undefined, "text")
+      expect(snapshot.performanceSlow).toBe(true)
+      expect(snapshot.performanceConfidence).toBe("unknown")
+      expect(snapshot.performanceFresh).toBe(false)
+    })
+  })
+
+  test("long-context and reasoning in-flight waits never pollute normal text or vision risk", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ inflight_risk_ms: 30 })
+      begin("seed")
+      ModelStatus.track.firstToken("seed", 100)
+      ModelStatus.track.end("seed", "success")
+      begin("long-context", { speedKind: "text", performanceEligible: false })
+      begin("reasoning", { speedKind: "text", performanceEligible: false })
+      Bun.sleepSync(60)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").suspectedSlow).toBe(false)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").suspectedSlow).toBe(false)
+      ModelStatus.track.firstToken("long-context", 100)
+      ModelStatus.track.firstToken("reasoning", 100)
+      begin("normal-text", { speedKind: "text", performanceEligible: true })
+      Bun.sleepSync(60)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").suspectedSlow).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").suspectedSlow).toBe(false)
+    })
+  })
+
   test("short output samples keep TTFT evidence but do not trigger absolute TPS slowdown", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])

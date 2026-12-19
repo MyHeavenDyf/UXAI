@@ -1081,25 +1081,47 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
                 values.push(performance.now() - started)
               }
               expect(ModelStatus.sequence()).toBe(sequence)
-              return values.sort((a, b) => a - b)
+              const sequential = values.sort((a, b) => a - b)
+              const concurrent = yield* Effect.forEach(
+                Array.from({ length: 1000 }),
+                () =>
+                  Effect.gen(function* () {
+                    const started = performance.now()
+                    yield* ModelRouting.select(provider, cfg, req)
+                    return performance.now() - started
+                  }),
+                { concurrency: 4 },
+              ).pipe(Effect.map((items) => items.sort((a, b) => a - b)))
+              expect(ModelStatus.sequence()).toBe(sequence)
+              return { sequential, concurrent }
             }),
           )
+          const p99Index = (length: number) => Math.min(length - 1, Math.max(0, Math.ceil(length * 0.99) - 1))
           console.info(
             "AUTO_ROUTING_BENCH",
             JSON.stringify({
               candidates: 64,
               health: "available",
               samplesPerModel: 5,
-              samples: samples.length,
+              samples: samples.sequential.length,
               warmup: 100,
-              p50Ms: samples[500],
-              p95Ms: samples[950],
-              maxMs: samples[999],
+              p50Ms: samples.sequential[500],
+              p95Ms: samples.sequential[950],
+              p99Ms: samples.sequential[p99Index(samples.sequential.length)],
+              maxMs: samples.sequential[samples.sequential.length - 1],
               concurrency: 1,
               sends: state.sends.length,
+              concurrent: {
+                concurrency: 4,
+                samples: samples.concurrent.length,
+                p50Ms: samples.concurrent[500],
+                p95Ms: samples.concurrent[950],
+                p99Ms: samples.concurrent[p99Index(samples.concurrent.length)],
+                maxMs: samples.concurrent[samples.concurrent.length - 1],
+              },
             }),
           )
-          expect(samples[950]).toBeLessThanOrEqual(10)
+          expect(samples.sequential[950]).toBeLessThanOrEqual(10)
           expect(state.sends).toHaveLength(0)
         },
         {},

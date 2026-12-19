@@ -168,7 +168,7 @@ export class RequestTracker {
     let longest = 0
     for (const entry of this.entries.values()) {
       if (!entry.counted || entry.modelKey !== modelKey) continue
-      if (speedKind !== undefined && entry.speedKind !== speedKind) continue
+      if (speedKind !== undefined && (entry.speedKind !== speedKind || entry.performanceEligible === false)) continue
       if (entry.state !== "active" || entry.firstTokenMs !== undefined) continue
       longest = Math.max(longest, nowMono - entry.updatedAtMono)
     }

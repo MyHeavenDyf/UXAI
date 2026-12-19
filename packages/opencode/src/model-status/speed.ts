@@ -62,6 +62,7 @@ export interface SpeedEvaluation {
   tokensPerSecond?: number
   slowShare?: number
   failures?: number
+  successSamples?: number
   source: "runtime" | "probe"
 }
 
@@ -194,6 +195,7 @@ export class SpeedTracker {
       routingComparable: this.samples.every((sample) => sample.routingComparable === true),
       slowShare: this.slowShare(config),
       failures: this.samples.length - successful.length,
+      successSamples: successful.length,
       source: this.source,
     }
   }

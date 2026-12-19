@@ -162,6 +162,29 @@ describe("Auto hard filters and deterministic health tiers", () => {
     expect(ranked([slow, normal, healthy])[0].model.id).toBe(ModelID.make("b"))
     expect(ranked([{ ...healthy, ttftMs: 50 }, normal, healthy])[0].model.id).toBe(ModelID.make("a"))
   })
+  test("exploration excludes suspectedSlow/performanceSlow candidates and falls back when all are risky", () => {
+    const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    const partial = (key: string) =>
+      key.endsWith("::c")
+        ? { ...missing, suspectedSlow: true }
+        : healthy
+    const partialOrder = (seed: string) => ModelRouting.rank(models, { ...req, seed }, partial, new Set())
+    expect(partialOrder("exp-10")[0].model.id).toBe(ModelID.make("a"))
+    // 全部正常候选缺样本时，哈希也不会落到有风险的 c。
+    const hashPool = (key: string) =>
+      key.endsWith("::c") ? { ...missing, performanceSlow: true } : missing
+    const winners = new Set(
+      Array.from({ length: 32 }, (_, index) =>
+        ModelRouting.rank(models, { ...req, seed: `risk-hash-${index}` }, hashPool, new Set())[0].model.id,
+      ),
+    )
+    expect(winners.has(ModelID.make("c"))).toBe(false)
+    expect(winners.size).toBeGreaterThan(1)
+    // 全部候选存在风险时仍按现有正常排序兜底。
+    const allRisky = ModelRouting.rank(models, { ...req, seed: "all-risk" }, () => ({ ...missing, suspectedSlow: true }), new Set())
+    expect(allRisky).toHaveLength(3)
+    expect(allRisky[0].model.id).toBe(ModelID.make("a"))
+  })
   test("cooldown filtering happens before speed and affinity calculation", () => {
     const speeds: Record<string, ModelRouting.Health> = {
       a: { ...healthy, ttftMs: 130 },

@@ -210,7 +210,7 @@ function explore(
   inputTokens: number,
 ) {
   if (!seed || !first || !sorted.length || kind === undefined || inputTokens > 16_000) return sorted
-  const green = sorted.filter((item) => item.tier < 2)
+  const green = sorted.filter((item) => item.tier < 2 && !item.suspectedSlow)
   const accumulable = green.filter((item) => !item.model.capabilities.reasoning)
   const missing = accumulable.filter((item) => item.ect === null)
   if (!missing.length) return sorted

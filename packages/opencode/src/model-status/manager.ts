@@ -368,7 +368,12 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
 }
 
 function performanceConfidence(evaluation: SpeedEvaluation | undefined, minSamples: number) {
-  if (!evaluation || evaluation.state === "unknown" || evaluation.samples < minSamples) return "unknown" as const
+  if (
+    !evaluation ||
+    evaluation.state === "unknown" ||
+    (evaluation.successSamples ?? 0) < minSamples
+  )
+    return "unknown" as const
   if (evaluation.routingComparable !== true) return "low" as const
   return "high" as const
 }
@@ -403,7 +408,14 @@ function recordSpeedSample(
   metrics?: { durationMs?: number; outputTokens?: number; routingComparable?: boolean; kind?: "text" | "vision" },
 ): void {
   // 只统计用户可感知的请求；失败 / 取消 / 无首 token 的请求不产生样本。
-  if (!state.config.speed.enabled || !entry.counted || entry.firstTokenMs === undefined) return
+  if (
+    !state.config.speed.enabled ||
+    !entry.counted ||
+    entry.firstTokenMs === undefined ||
+    entry.usedTools ||
+    entry.performanceEligible === false
+  )
+    return
   if (metrics?.routingComparable === false) return
   const kind = metrics?.kind ?? "text"
   // 吞吐口径：只用「首 token → 结束」的生成时长。TTFT 已经作为独立信号参与判定，
@@ -851,7 +863,11 @@ export function routingSnapshot(modelKey: string, ctx?: InstanceContext, kind: "
     ttftMs: speed?.p50Ms ?? null,
     tokensPerSecond: speed?.tokensPerSecond ?? null,
     sampleCount: speed?.samples ?? 0,
-    performanceFresh: speed?.state !== undefined && speed.state !== "unknown" && speed.routingComparable === true,
+    performanceFresh:
+      speed?.state !== undefined &&
+      speed.state !== "unknown" &&
+      speed.routingComparable === true &&
+      (speed.successSamples ?? 0) >= (current?.config.speed.minSamples ?? ModelStatusConfig.DEFAULTS.speed.minSamples),
     performanceConfidence: speed
       ? performanceConfidence(speed, current?.config.speed.minSamples ?? ModelStatusConfig.DEFAULTS.speed.minSamples)
       : "unknown",

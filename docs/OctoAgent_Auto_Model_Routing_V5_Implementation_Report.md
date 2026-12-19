@@ -50,6 +50,22 @@
 
 
 
+
+## 模型状态可信度最终边界修复（基于 3cbf36ddd）
+
+- **探索风险排除**：`explore` 仅在无 `suspectedSlow`/`performanceSlow` 的绿色正常候选池内执行稳定哈希与 5% 探索；全部绿色候选存在风险或无可积累样本正常候选时回退现有正常排序，仍可兜底选择，不影响可用性。
+- **性能可信度按有效成功样本**：`SpeedEvaluation` 增加 `successSamples`；失败样本仍驱动 slow/故障与 performanceSlow 判断，但 `performanceConfidence` 与 `performanceFresh` 要求有效成功样本数达到 `minSamples`，仅失败样本时保持 `unknown`，不显示高可信度。
+- **可比性与在途隔离**：`RequestTracker.pendingWait(kind)` 同时过滤 `performanceEligible=false` 的长上下文/推理请求；成功/失败性能样本也要求 `performanceEligible` 有效且未执行工具；全局健康与 60s 超时机制保留。
+- **新增专项测试**：探索排除风险候选、全风险正常兜底、全失败样本不产生 High 可信度、长上下文/推理在途等待不污染普通 text/vision 风险、历史 Text/Vision 隔离、手动选模、压缩与超时切换回归。
+- **最终验证**：model-status + routing **274 通过、1 跳过、0 失败**；压缩协同专项 **6 通过、0 失败**；前端模型状态/选择器 **67 通过、0 失败**；路由基准（64 候选）单独运行：顺序 **P50 0.553ms / P95 3.328ms / P99 12.217ms / 最大 37.754ms**，4 并发多会话 **P50 0.514ms / P95 1.317ms / P99 3.383ms / 最大 16.057ms**，P95 ≤10ms 门禁通过且 HTTP/状态事件为 0；opencode/app typecheck 通过；真实模型 Auto 文本轮 `deepseek/deepseek-v4-flash`、图片轮 `huoshan-2/deepseek-v4.1-flash` 正常，无性能样本状态为 available + performanceConfidence unknown + speed unknown。
+
+### 最终 PR 描述补充
+
+- Auto 探索/哈希分散排除 suspectedSlow/performanceSlow 候选，全风险时保留正常兜底排序。
+- 性能可信度仅由有效成功样本决定；失败样本仍参与慢速/故障判断但不虚增可信度。
+- 长上下文、推理等 `performanceEligible=false` 请求不再污染普通 text/vision 的在途风险与性能窗口。
+- 最终测试：routing/model-status 274 pass / 1 skip；compaction 6 pass；frontend 67 pass；顺序 P95 3.328ms、P99 12.217ms；4 并发 P95 1.317ms、P99 3.383ms；真实模型 text/vision Auto 正常；全仓 typecheck 通过。
+
 ## 模型状态可信度边界修复（基于 f678cb78）
 
 - **Text/Vision 隔离**：全局 `state.speed` 仅承载 text 样本，vision 成功/失败样本只进入独立 `routingSpeed[vision]`；`routingSnapshot(kind)` 按请求类型读取对应窗口；`performanceSlow` 单独驱动同类型路由降级。全局健康状态仍保留，但当 status 仅因 `LOCAL_SPEED_SLOW` / `LOCAL_INFLIGHT_SLOW` 变黄且底层健康仍为 healthy 时，routingSnapshot 对任务路由恢复为 available，不再把任务专项性能等同于 Provider 整体健康异常。
