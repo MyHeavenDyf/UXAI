@@ -52,7 +52,9 @@ export function resolveComposerDraft(
   }
   const normalTime = normal!.updatedAt ?? 0
   const recoveryTime = recovery.updatedAt ?? 0
-  if (normalTime >= recoveryTime) {
+  const materializedFromRecovery =
+    !!recovery.transactionId && normal!.recoveryTransactionId === recovery.transactionId
+  if (materializedFromRecovery || normalTime >= recoveryTime) {
     const boundTx =
       recovery.transactionId && normal!.recoveryTransactionId === recovery.transactionId
         ? recovery.transactionId

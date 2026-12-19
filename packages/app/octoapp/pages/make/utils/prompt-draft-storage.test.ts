@@ -16,10 +16,11 @@ describe("createPromptDraftStorage", () => {
     const storage = memoryStorage()
     const drafts = createPromptDraftStorage(storage)
     const doc = { type: "doc", tag: "v1" }
-    expect(drafts.save("ses_1", "/dir", doc, [{ id: "a1" }])).toBe(true)
+    const attachment = { id: "a1", filename: "a.png", mime: "image/png", size: 1, status: "done", source: "local", path: "/tmp/a.png" }
+    expect(drafts.save("ses_1", "/dir", doc, [attachment])).toBe(true)
     const loaded = drafts.load("ses_1", "/dir")
     expect(loaded?.docJSON).toEqual(doc)
-    expect(loaded?.attachments).toEqual([{ id: "a1" }])
+    expect(loaded?.attachments).toEqual([attachment])
     expect(loaded?.updatedAt).toEqual(expect.any(Number))
   })
 
@@ -36,11 +37,12 @@ describe("createPromptDraftStorage", () => {
   test("客户端重启后仍保留恢复事务绑定与附件版本", () => {
     const storage = memoryStorage()
     const first = createPromptDraftStorage(storage)
-    first.save("ses_1", "/dir", { type: "doc", tag: "restart" }, [{ id: "keep" }], "tx-1")
+    const attachment = { id: "keep", filename: "k.png", mime: "image/png", size: 1, status: "done", source: "local", path: "/tmp/k.png" }
+    first.save("ses_1", "/dir", { type: "doc", tag: "restart" }, [attachment], "tx-1")
     const restarted = createPromptDraftStorage(storage)
     expect(restarted.load("ses_1", "/dir")).toMatchObject({
       docJSON: { type: "doc", tag: "restart" },
-      attachments: [{ id: "keep" }],
+      attachments: [attachment],
       recoveryTransactionId: "tx-1",
     })
   })

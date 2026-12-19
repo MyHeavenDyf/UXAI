@@ -15,7 +15,10 @@ describe("createRevertDraftStorage", () => {
   test("readPending 不消费恢复记录，切换会话后仍完整保留文本与附件", () => {
     const storage = memoryStorage()
     const drafts = createRevertDraftStorage(storage)
-    const draft = { docJSON: { type: "doc", content: [{ type: "paragraph" }] }, attachments: [{ id: "a1", filename: "a.png" }] }
+    const draft = {
+      docJSON: { type: "doc", content: [{ type: "paragraph" }] },
+      attachments: [{ id: "a1", filename: "a.png", mime: "image/png", size: 1, status: "done", source: "local", path: "/tmp/a.png" }],
+    }
     expect(drafts.savePending("ses_1", "tx-1", draft)).toBe(true)
     expect(drafts.hasPending("ses_1")).toBe(true)
     expect(drafts.readPending("ses_1")).toMatchObject({ transactionId: "tx-1", ...draft })
@@ -47,13 +50,13 @@ describe("createRevertDraftStorage", () => {
   test("新会话恢复记录读取不删除，按目录隔离且旧事务清理不影响新事务", () => {
     const storage = memoryStorage()
     const drafts = createRevertDraftStorage(storage)
-    expect(drafts.saveNewChatRecovery("/dir-a", "tx-a", { docJSON: { type: "doc", tag: "A" }, attachments: [{ id: "a" }] })).toBe(true)
+    expect(drafts.saveNewChatRecovery("/dir-a", "tx-a", { docJSON: { type: "doc", tag: "A" }, attachments: [{ id: "a", filename: "a.png", mime: "image/png", size: 1, status: "done", source: "local", path: "/tmp/a.png" }] })).toBe(true)
     expect(drafts.saveNewChatRecovery("/dir-b", "tx-b", { docJSON: { type: "doc", tag: "B" }, attachments: [] })).toBe(true)
     expect(drafts.readNewChatRecovery("/dir-b")?.docJSON.tag).toBe("B")
     expect(drafts.readNewChatRecovery("/dir-a")).toMatchObject({
       transactionId: "tx-a",
       docJSON: { type: "doc", tag: "A" },
-      attachments: [{ id: "a" }],
+      attachments: [{ id: "a", filename: "a.png", mime: "image/png", size: 1, status: "done", source: "local", path: "/tmp/a.png" }],
     })
     drafts.clearNewChatRecovery("/dir-a", "tx-old")
     expect(drafts.readNewChatRecovery("/dir-a")?.transactionId).toBe("tx-a")

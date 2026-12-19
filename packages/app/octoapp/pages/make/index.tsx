@@ -142,8 +142,8 @@ import {
 } from "./utils/revert-evidence"
 import { createRevertDraftStorage } from "./utils/revert-draft-storage"
 import { createPromptDraftStorage } from "./utils/prompt-draft-storage"
-import { resolveComposerDraft } from "./utils/draft-recovery"
-import { isTargetUserMessagePersisted } from "./utils/message-persistence"
+import { createComposerDraftController, type RecoveryBinding } from "./utils/composer-draft-controller"
+import { isTargetUserMessagePersisted, areExpectedPartsPersisted } from "./utils/message-persistence"
 import { runWithConcurrency } from "./utils/bounded-concurrency"
 import { createMutex } from "./utils/async-mutex"
 import { isSameSessionView, type SessionView } from "./utils/session-view"
@@ -873,28 +873,18 @@ const sessionMessagesLoaded = createMemo(() => {
     ),
   )
 
-  // session 切换时清空附件（发送消息清空由 sendMessage 自身负责,见 2223 行）
-  // 同时关闭 prototype 局部编辑浮层（mask/属性编辑器/右键菜单）：它们是挂在
-  // ResultViewer 层级的单例,不随 tab 卸载而消失,需显式关闭。
-  // Fix 6: setDeltaLog([]) 也在 session 切换时清空,而非每次 store 更新时。
+  // session 切换时清空 deltaLog，并关闭 prototype 局部编辑浮层（mask/属性编辑器/右键菜单）：
+  // 它们是挂在 ResultViewer 层级的单例,不随 tab 卸载而消失,需显式关闭。
+  // 附件不再在此清空：由 hydrateComposerDraft 先 flush 旧会话完整草稿快照，再加载新会话正文和附件。
+  // Fix 6: setDeltaLog([]) 在 session 切换时清空,而非每次 store 更新时。
   createEffect(on(() => params.id, () => {
-    setAttachments([])
     setDeltaLog([])
     closePrototypePanels()
   }, { defer: true }))
 
   // 「添加至新会话区」:文件管理(仅会话视图可见)把文件带去新建对话界面挂附件。
-  // 时序关键:上面 effect 在 params.id 变化时清空 attachments,所以必须先导航后添加——
-  // 暂存文件,导航落地后由本 effect 补挂。本 effect 声明在清空 effect 之后,
-  // Solid 按创建顺序执行,同一批次内先清空、再补上,不会被清掉。
+  // 暂存文件，由 hydrateComposerDraft 在恢复新会话草稿后补挂，避免先挂后被草稿覆盖。
   let pendingNewSessionFile: ArtifactFile | undefined
-  createEffect(on(() => params.id, (id) => {
-    const file = pendingNewSessionFile
-    if (!id && file) {
-      pendingNewSessionFile = undefined
-      void addArtifactToSession(file)
-    }
-  }, { defer: true }))
 
   createEffect(on(() => params.id, (id) => {
     if (id) clearPendingGroup(groupsCtx?.namespace ?? "make")
@@ -2603,11 +2593,6 @@ const sessionMessagesLoaded = createMemo(() => {
 
   // 保存/加载 prompt：正文与附件作为同一草稿版本整体持久化
   // 新建对话草稿按工作目录隔离，避免覆盖其他工作目录的新会话草稿
-  type RecoveryBinding =
-    | { scope: "session"; sessionId: string; transactionId: string }
-    | { scope: "new-chat"; directory: string | undefined; transactionId: string }
-  let activeRecoveryBinding: RecoveryBinding | null = null
-  let currentDirectoryForPrompt: string | undefined = sdk.directory
   const promptDraftStorage = createPromptDraftStorage(localStorage, docJSONFromPlainText)
   const revertDraftStorage = createRevertDraftStorage()
   const savePendingRevertDraft = (sessionId: string, transactionId: string, draft: RevertDraft) =>
@@ -2622,50 +2607,116 @@ const sessionMessagesLoaded = createMemo(() => {
   const readNewChatRecovery = (directory: string | undefined) => revertDraftStorage.readNewChatRecovery(directory)
   const clearNewChatRecovery = (directory: string | undefined, transactionId?: string) =>
     revertDraftStorage.clearNewChatRecovery(directory, transactionId)
+  type ExpectedPersistParts = {
+    text?: string
+    texts?: readonly string[]
+    requireText?: boolean
+    manifestText?: string
+    files?: ReadonlyArray<{ filename: string; mime: string }>
+  }
   const persistWatchers = new Set<() => void>()
   onCleanup(() => {
     for (const stop of persistWatchers) stop()
     persistWatchers.clear()
   })
+  function watchMessagePersistence(input: {
+    sessionId: string
+    messageId: string
+    expectedParts: ExpectedPersistParts
+    client: typeof sdk.client
+    directory: string
+    onPersisted: () => void
+    onTimeout?: () => void
+  }) {
+    const retryDelays = [400, 1200, 2500]
+    const timeoutMs = 8000
+    let stopped = false
+    let notified = false
+    let disposeRoot: (() => void) | undefined
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined
+    const stop = () => {
+      if (stopped) return
+      stopped = true
+      persistWatchers.delete(stop)
+      if (retryTimer !== undefined) clearTimeout(retryTimer)
+      if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
+      retryTimer = undefined
+      timeoutTimer = undefined
+      disposeRoot?.()
+      disposeRoot = undefined
+    }
+    const check = () => {
+      const messages = (sync.data.message?.[input.sessionId] ?? []) as Message[]
+      const parts = (sync.data.part?.[input.messageId] ?? []) as Array<{
+        type?: string
+        text?: string
+        synthetic?: boolean
+        filename?: string
+        mime?: string
+      }>
+      return isTargetUserMessagePersisted(messages, parts, {
+        messageId: input.messageId,
+        ...input.expectedParts,
+      })
+    }
+    const finish = () => {
+      if (stopped || notified) return
+      notified = true
+      stop()
+      input.onPersisted()
+    }
+    disposeRoot = createRoot((dispose) => {
+      createEffect(() => {
+        if (check()) queueMicrotask(finish)
+      })
+      return dispose
+    })
+    persistWatchers.add(stop)
+    let attempt = 0
+    const verifyById = async () => {
+      if (stopped || notified) return
+      if (sdk.directory !== input.directory) {
+        stop()
+        return
+      }
+      try {
+        const result = await input.client.session.message({
+          sessionID: input.sessionId,
+          messageID: input.messageId,
+          directory: input.directory,
+        })
+        if (stopped || notified) return
+        const data = result.data
+        if (
+          data?.info?.id === input.messageId &&
+          data.info.role === "user" &&
+          areExpectedPartsPersisted(data.parts, input.expectedParts)
+        ) {
+          finish()
+          return
+        }
+      } catch {
+        // 未落库或瞬时失败：继续有限重试
+      }
+      if (stopped || notified) return
+      attempt++
+      if (attempt < retryDelays.length) {
+        retryTimer = setTimeout(() => void verifyById(), retryDelays[attempt])
+      }
+    }
+    retryTimer = setTimeout(() => void verifyById(), retryDelays[0])
+    timeoutTimer = setTimeout(() => {
+      if (stopped || notified) return
+      stop()
+      input.onTimeout?.()
+    }, timeoutMs)
+    return { check, stop }
+  }
 
   // promptDoc: ProseMirror doc JSON，权威源（持久化用）
   const initialPromptDraft = promptDraftStorage.load(params.id, sdk.directory)
   const [promptDoc, setPromptDoc] = createSignal<any>(initialPromptDraft?.docJSON)
-  let currentSessionIdForPrompt: string | undefined = params.id
-  let draftHydrated = false
-  let draftSaveTimer: ReturnType<typeof setTimeout> | undefined
-  const flushPromptDraftSave = () => {
-    if (draftSaveTimer !== undefined) {
-      clearTimeout(draftSaveTimer)
-      draftSaveTimer = undefined
-    }
-    if (!draftHydrated) return
-    promptDraftStorage.save(
-      currentSessionIdForPrompt,
-      currentDirectoryForPrompt,
-      promptDoc(),
-      attachments(),
-      activeRecoveryBinding?.transactionId,
-    )
-  }
-  // 正文或附件变化时整体保存当前草稿版本（防抖合并附件上传进度等连续更新）
-  createEffect(on(() => [promptDoc(), attachments()] as const, () => {
-    if (!draftHydrated) return
-    if (draftSaveTimer !== undefined) clearTimeout(draftSaveTimer)
-    draftSaveTimer = setTimeout(() => {
-      draftSaveTimer = undefined
-      if (!draftHydrated) return
-      promptDraftStorage.save(
-        currentSessionIdForPrompt,
-        currentDirectoryForPrompt,
-        promptDoc(),
-        attachments(),
-        activeRecoveryBinding?.transactionId,
-      )
-    }, 150)
-  }, { defer: true }))
-  onCleanup(() => flushPromptDraftSave())
-  // 统一首次进入、重启、会话/目录切换的草稿恢复流程
   const replaceComposerDoc = (json: any) => {
     requestAnimationFrame(() => {
       const ref = proseMirrorRef1?.isAlive() ? proseMirrorRef1 : (proseMirrorRef2?.isAlive() ? proseMirrorRef2 : undefined)
@@ -2674,41 +2725,40 @@ const sessionMessagesLoaded = createMemo(() => {
       }
     })
   }
-  function hydrateComposerDraft(sessionId: string | undefined, directory: string | undefined) {
-    if (draftHydrated) flushPromptDraftSave()
-    currentSessionIdForPrompt = sessionId
-    currentDirectoryForPrompt = directory
-    const normal = promptDraftStorage.load(sessionId, directory)
-    const recovery = sessionId ? readPendingRevertDraft(sessionId) : readNewChatRecovery(directory)
-    const resolved = resolveComposerDraft(normal, recovery)
-    const binding: RecoveryBinding | null = resolved.recoveryTransactionId
-      ? sessionId
-        ? { scope: "session", sessionId, transactionId: resolved.recoveryTransactionId }
-        : { scope: "new-chat", directory, transactionId: resolved.recoveryTransactionId }
-      : null
-    activeRecoveryBinding = binding
-    draftHydrated = false
-    batch(() => {
-      setPromptDoc(resolved.docJSON)
-      setAttachments((resolved.attachments ?? []) as Attachment[])
-    })
-    if (resolved.source === "recovery" || resolved.docJSON !== undefined || resolved.attachments.length > 0) {
-      promptDraftStorage.save(
-        sessionId,
-        directory,
-        resolved.docJSON,
-        resolved.attachments as Attachment[],
-        binding?.transactionId,
-      )
+  const draftController = createComposerDraftController({
+    promptDoc,
+    setPromptDoc,
+    attachments,
+    setAttachments,
+    storage: promptDraftStorage,
+    readPending: readPendingRevertDraft,
+    readNewChat: readNewChatRecovery,
+    onReplaceDoc: replaceComposerDoc,
+    onAfterHydrate: (sessionId) => {
+      if (!sessionId && pendingNewSessionFile) {
+        const pendingFile = pendingNewSessionFile
+        pendingNewSessionFile = undefined
+        queueMicrotask(() => {
+          void addArtifactToSession(pendingFile)
+        })
+      }
+    },
+  })
+  const clearRecoveryBinding = (binding: RecoveryBinding | null | undefined) => {
+    if (!binding) return false
+    if (binding.scope === "session") {
+      clearPendingRevertDraft(binding.sessionId, binding.transactionId)
+    } else {
+      clearNewChatRecovery(binding.directory, binding.transactionId)
     }
-    draftHydrated = true
-    replaceComposerDoc(resolved.docJSON)
+    draftController.clearBindingIf(binding.transactionId)
+    return true
   }
   createEffect(on(() => [params.id, sdk.directory] as const, ([newId, dir]) => {
-    hydrateComposerDraft(newId, dir)
+    draftController.hydrate(newId, dir)
   }, { defer: true }))
   onMount(() => {
-    hydrateComposerDraft(params.id, sdk.directory)
+    draftController.hydrate(params.id, sdk.directory)
   })
   function restoreComposerText(text: string) {
     const doc = docJSONFromPlainText(text)
@@ -3365,7 +3415,7 @@ const sessionMessagesLoaded = createMemo(() => {
         const ok = await removeSession(sdk.client, sid)
         if (!ok) {
           clearNewChatRecovery(view.directory, transactionId)
-          activeRecoveryBinding = { scope: "session", sessionId: sid, transactionId }
+          draftController.setBinding({ scope: "session", sessionId: sid, transactionId })
           if (isSessionViewCurrent(view)) {
             const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
             if (ref) ref.replaceDoc(draft.docJSON)
@@ -3376,7 +3426,7 @@ const sessionMessagesLoaded = createMemo(() => {
           return
         }
         clearPendingRevertDraft(sid, transactionId)
-        activeRecoveryBinding = null
+        draftController.setBinding(null)
         if (sdk.directory === view.directory) {
           sync.set(
             produce((draftState) => {
@@ -3397,7 +3447,7 @@ const sessionMessagesLoaded = createMemo(() => {
       }
 
       if (!isSessionViewCurrent(view)) return
-      activeRecoveryBinding = { scope: "session", sessionId: sid, transactionId }
+      draftController.setBinding({ scope: "session", sessionId: sid, transactionId })
       const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
       if (ref) ref.replaceDoc(draft.docJSON)
       else setPromptDoc(draft.docJSON)
@@ -3456,7 +3506,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const result = await executeRevertTransaction(msg)
       if (!result || !isSessionViewCurrent(view)) return
       const { draft, transactionId } = result
-      activeRecoveryBinding = { scope: "session", sessionId: sid, transactionId }
+      draftController.setBinding({ scope: "session", sessionId: sid, transactionId })
       tracker.interaction({ module: "design", name: "regenerate-message" })
 
       const mentions = extractMentionsFromDoc(docFromJSON(draft.docJSON))
@@ -4566,6 +4616,9 @@ const sessionMessagesLoaded = createMemo(() => {
     setOptimisticPatternIntent(true)
     setPatternEnded(false)
     if (sid) localStorage.removeItem(PATTERN_SUB_ENDED_LS + sid)
+    const currentBinding = draftController.binding
+    const recoveryBinding =
+      currentBinding?.scope === "session" && currentBinding.sessionId === sid ? currentBinding : null
     try {
       const dir = sdk.directory
       if (!dir) throw new Error("No directory")
@@ -4594,7 +4647,19 @@ const sessionMessagesLoaded = createMemo(() => {
 
       // 有输入直接发，无输入等用户提交
       if (userInput) {
-        sdk.client.session.prompt({ messageID: Identifier.ascending("message"), sessionID: childSession.id, agent: "ict_pattern", ...getModelRequest(modelKey), parts: [{ type: "text", text: userInput }] })
+        const patternPromptMessageID = Identifier.ascending("message")
+        const patternClient = sdk.client
+        if (recoveryBinding) {
+          watchMessagePersistence({
+            sessionId: childSession.id,
+            messageId: patternPromptMessageID,
+            expectedParts: { text: userInput },
+            client: patternClient,
+            directory: dir,
+            onPersisted: () => clearRecoveryBinding(recoveryBinding),
+          })
+        }
+        patternClient.session.prompt({ messageID: patternPromptMessageID, sessionID: childSession.id, agent: "ict_pattern", ...getModelRequest(modelKey), parts: [{ type: "text", text: userInput }] })
           .catch((err: any) => { console.error("[MakePage] prompt ict_pattern failed", err); setOptimisticPatternIntent(false); showOctoToast({ title: "发送失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" }) })
       } else {
         requestAnimationFrame(() => textareaRef?.focus())
@@ -4740,6 +4805,9 @@ const sessionMessagesLoaded = createMemo(() => {
     setOptimisticIntentResolved(true)
     setPlanEndedMap(prev => ({ ...prev, [sid]: false }))
     localStorage.removeItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + sid)
+    const currentBinding = draftController.binding
+    const recoveryBinding =
+      currentBinding?.scope === "session" && currentBinding.sessionId === sid ? currentBinding : null
 
     try {
       const dir = sdk.directory
@@ -4775,8 +4843,20 @@ const sessionMessagesLoaded = createMemo(() => {
       setPlanPhaseMap(prev => ({ ...prev, [sid]: "strategy" }))
       setUserChangedPhase(false)
       setManualStrategyFormData({})
-      sdk.client.session.prompt({
-        messageID: Identifier.ascending("message"),
+      const planPromptMessageID = Identifier.ascending("message")
+      const planClient = sdk.client
+      if (recoveryBinding) {
+        watchMessagePersistence({
+          sessionId: childSession.id,
+          messageId: planPromptMessageID,
+          expectedParts: { text: initialPrompt },
+          client: planClient,
+          directory: dir,
+          onPersisted: () => clearRecoveryBinding(recoveryBinding),
+        })
+      }
+      planClient.session.prompt({
+        messageID: planPromptMessageID,
         sessionID: childSession.id,
         agent: "octo_make_plan",
         ...getModelRequest(modelKey),
@@ -5715,14 +5795,7 @@ const sessionMessagesLoaded = createMemo(() => {
     }
     const clearPersistedRecovery = () => {
       if (!recoveryBinding) return
-      if (recoveryBinding.scope === "session") {
-        clearPendingRevertDraft(recoveryBinding.sessionId, recoveryBinding.transactionId)
-      } else {
-        clearNewChatRecovery(recoveryBinding.directory, recoveryBinding.transactionId)
-      }
-      if (activeRecoveryBinding?.transactionId === recoveryBinding.transactionId) {
-        activeRecoveryBinding = null
-      }
+      clearRecoveryBinding(recoveryBinding)
     }
     const markPersisted = () => {
       if (persistedNotified) return
@@ -5736,47 +5809,18 @@ const sessionMessagesLoaded = createMemo(() => {
       if (!isRecoveryTransactionCurrent()) return
       options?.onFailed?.()
     }
-    const watchPersisted = (
-      expectedID: string,
-      expectedParts: {
-        text?: string
-        manifestText?: string
-        files?: ReadonlyArray<{ filename: string; mime: string }>
-      },
-    ) => {
+    const watchPersisted = (expectedID: string, expectedParts: ExpectedPersistParts) => {
       if (!recoveryBinding && !options?.onPersisted) return undefined
-      let disposeRoot: (() => void) | undefined
-      let stopped = false
-      const stop = () => {
-        if (stopped) return
-        stopped = true
-        persistWatchers.delete(stop)
-        disposeRoot?.()
-        disposeRoot = undefined
-      }
-      const check = () => {
-        const messages = (sync.data.message?.[sessionId] ?? []) as Message[]
-        const parts = (sync.data.part?.[expectedID] ?? []) as Array<{
-          type?: string
-          text?: string
-          synthetic?: boolean
-          filename?: string
-          mime?: string
-        }>
-        return isTargetUserMessagePersisted(messages, parts, {
-          messageId: expectedID,
-          ...expectedParts,
-        })
-      }
-      disposeRoot = createRoot((dispose) => {
-        createEffect(() => {
-          if (check()) queueMicrotask(() => markPersisted())
-        })
-        return dispose
+      const watcher = watchMessagePersistence({
+        sessionId,
+        messageId: expectedID,
+        expectedParts,
+        client,
+        directory,
+        onPersisted: markPersisted,
       })
-      persistWatchers.add(stop)
-      stopPersistWatch = stop
-      return check
+      stopPersistWatch = watcher.stop
+      return watcher.check
     }
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
@@ -6031,6 +6075,7 @@ const sessionMessagesLoaded = createMemo(() => {
           : null
 
         const failedCmds: string[] = []
+        const commandExpectations: Array<{ messageId: string; expectedParts: ExpectedPersistParts }> = []
         for (const seg of cmdSegments) {
           if (!seg.cmd) continue
 
@@ -6068,6 +6113,19 @@ const sessionMessagesLoaded = createMemo(() => {
           })
 
           const commandMessageID = Identifier.ascending("message")
+          const expectedTexts = cmdParts
+            .filter((part) => part.type === "text")
+            .map((part) => (part as TextPartInput).text)
+            .filter((part): part is string => typeof part === "string")
+          const expectedFiles = cmdParts
+            .filter((part) => part.type === "file")
+            .map((part) => {
+              const file = part as FilePartInput
+              return {
+                filename: file.filename ?? "",
+                mime: file.mime ?? imageMimeFor(file.filename ?? "", "image/png"),
+              }
+            })
           await prepareDelivery(sessionId, baseDir, commandMessageID)
           const ok = await executeSessionCommand(
             {
@@ -6083,14 +6141,56 @@ const sessionMessagesLoaded = createMemo(() => {
             { client, isUiCurrent },
           )
           if (!ok) failedCmds.push(seg.cmd)
+          else {
+            commandExpectations.push({
+              messageId: commandMessageID,
+              expectedParts: {
+                texts: expectedTexts,
+                files: expectedFiles,
+                requireText: expectedTexts.length === 0,
+              },
+            })
+          }
         }
 
         if (isUiCurrent()) setAttachments([])
         if (failedCmds.length > 0 && isUiCurrent()) {
           restoreComposerText(failedCmds.map((cmd) => `/${cmd}`).join(" ") + (cleanPrompt ? ` ${cleanPrompt}` : ""))
         }
-        if (failedCmds.length === 0) markPersisted()
-        else if (isRecoveryTransactionCurrent()) options?.onFailed?.()
+        if (failedCmds.length > 0) {
+          if (isRecoveryTransactionCurrent()) options?.onFailed?.()
+        } else if (recoveryBinding || options?.onPersisted) {
+          if (commandExpectations.length === 0) {
+            markPersisted()
+          } else {
+            let remaining = commandExpectations.length
+            let settled = false
+            const stops: Array<() => void> = []
+            const finishAll = () => {
+              if (settled) return
+              settled = true
+              for (const stop of stops) stop()
+              markPersisted()
+            }
+            for (const expectation of commandExpectations) {
+              const watcher = watchMessagePersistence({
+                sessionId,
+                messageId: expectation.messageId,
+                expectedParts: expectation.expectedParts,
+                client,
+                directory,
+                onPersisted: () => {
+                  remaining--
+                  if (remaining === 0) finishAll()
+                },
+              })
+              stops.push(watcher.stop)
+            }
+            stopPersistWatch = () => {
+              for (const stop of stops) stop()
+            }
+          }
+        }
         // 命令已自包含执行（含技能命令流式跑回复）= 发送成功；失败命令已由上方
         // restoreComposerText + executeSessionCommand 内部 toast 处理。返回 true——
         // 否则 handleRegenerateMessage 的 !ok 会把草稿误回填输入框（命令明明执行了）
@@ -6274,12 +6374,13 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!text.trim()) return
 
     const startingNewChat = !params.id
+    const currentBinding = draftController.binding
     const submitRecoveryBinding =
-      activeRecoveryBinding &&
+      currentBinding &&
       (startingNewChat
-        ? activeRecoveryBinding.scope === "new-chat" && activeRecoveryBinding.directory === sdk.directory
-        : activeRecoveryBinding.scope === "session" && activeRecoveryBinding.sessionId === params.id)
-        ? activeRecoveryBinding
+        ? currentBinding.scope === "new-chat" && currentBinding.directory === sdk.directory
+        : currentBinding.scope === "session" && currentBinding.sessionId === params.id)
+        ? currentBinding
         : null
     const submitSendOptions: SendMessageOptions | undefined = submitRecoveryBinding
       ? { recoveryBinding: submitRecoveryBinding }
@@ -6385,8 +6486,20 @@ const sessionMessagesLoaded = createMemo(() => {
             throw new Error("Failed to sync plan session")
           }
           navigate(`/make/${session.id}`)
-          await sdk.client.session.prompt({
-            messageID: Identifier.ascending("message"),
+          const planPromptMessageID = Identifier.ascending("message")
+          const planClient = sdk.client
+          if (submitRecoveryBinding) {
+            watchMessagePersistence({
+              sessionId: childSession.id,
+              messageId: planPromptMessageID,
+              expectedParts: { text: initialPrompt },
+              client: planClient,
+              directory: dir,
+              onPersisted: () => clearRecoveryBinding(submitRecoveryBinding),
+            })
+          }
+          await planClient.session.prompt({
+            messageID: planPromptMessageID,
             sessionID: childSession.id,
             agent: "octo_make_plan",
             ...getModelRequest(capturedModelKey),
@@ -6420,8 +6533,20 @@ const sessionMessagesLoaded = createMemo(() => {
           local.session.promote(sdk.directory, session.id)
           navigate(`/make/${session.id}`)
           if (userInput2) {
-            await sdk.client.session.prompt({
-              messageID: Identifier.ascending("message"),
+            const patternPromptMessageID = Identifier.ascending("message")
+            const patternClient = sdk.client
+            if (submitRecoveryBinding) {
+              watchMessagePersistence({
+                sessionId: patternChildSession.id,
+                messageId: patternPromptMessageID,
+                expectedParts: { text: userInput2 },
+                client: patternClient,
+                directory: dir2,
+                onPersisted: () => clearRecoveryBinding(submitRecoveryBinding),
+              })
+            }
+            await patternClient.session.prompt({
+              messageID: patternPromptMessageID,
               sessionID: patternChildSession.id, agent: "ict_pattern", ...getModelRequest(capturedModelKey),
               parts: [{ type: "text", text: userInput2 }],
             })

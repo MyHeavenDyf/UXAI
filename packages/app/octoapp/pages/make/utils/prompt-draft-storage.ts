@@ -1,3 +1,5 @@
+import { sanitizeAttachmentsForDraft } from "./attachment-draft"
+
 export type StoredPromptDraft = {
   docJSON: any
   attachments: unknown[]
@@ -25,7 +27,7 @@ export function createPromptDraftStorage(
       const parsed = JSON.parse(raw) as Record<string, unknown> | null
       if (!parsed || typeof parsed !== "object") return null
       const docJSON = "doc" in parsed ? parsed.doc : "docJSON" in parsed ? parsed.docJSON : undefined
-      const attachments = Array.isArray(parsed.attachments) ? parsed.attachments : []
+      const attachments = sanitizeAttachmentsForDraft(Array.isArray(parsed.attachments) ? parsed.attachments : [])
       const updatedAt = typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0
       const recoveryTransactionId =
         typeof parsed.recoveryTransactionId === "string" && parsed.recoveryTransactionId
@@ -78,7 +80,7 @@ export function createPromptDraftStorage(
           JSON.stringify({
             v: 3,
             doc: docJSON ?? null,
-            attachments: attachments ?? [],
+            attachments: sanitizeAttachmentsForDraft(attachments ?? []),
             updatedAt: Date.now(),
             ...(recoveryTransactionId ? { recoveryTransactionId } : {}),
           }),
@@ -91,3 +93,5 @@ export function createPromptDraftStorage(
     },
   }
 }
+
+export type PromptDraftStorage = ReturnType<typeof createPromptDraftStorage>

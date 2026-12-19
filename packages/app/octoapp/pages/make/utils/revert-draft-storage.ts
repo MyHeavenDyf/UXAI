@@ -1,3 +1,5 @@
+import { sanitizeAttachmentsForDraft } from "./attachment-draft"
+
 export type StoredRevertDraft = {
   transactionId: string
   docJSON: any
@@ -20,7 +22,7 @@ export function createRevertDraftStorage(storage: StorageLike = localStorage) {
         transactionId:
           typeof parsed.transactionId === "string" && parsed.transactionId ? parsed.transactionId : "legacy",
         docJSON: parsed.docJSON,
-        attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
+        attachments: sanitizeAttachmentsForDraft(Array.isArray(parsed.attachments) ? parsed.attachments : []),
         updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
       }
     } catch {
@@ -39,7 +41,7 @@ export function createRevertDraftStorage(storage: StorageLike = localStorage) {
         JSON.stringify({
           transactionId,
           docJSON: draft.docJSON,
-          attachments: draft.attachments ?? [],
+          attachments: sanitizeAttachmentsForDraft(draft.attachments ?? []),
           updatedAt: Date.now(),
         }),
       )
