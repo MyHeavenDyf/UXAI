@@ -597,6 +597,60 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     })
     onCleanup(unsubReconnect)
 
+    const historySynced = (sessionID: string) => {
+      const store = current()[0]
+      const key = keyFor(sdk.directory, sessionID)
+      return store.message[sessionID] !== undefined && meta.limit[key] !== undefined
+    }
+    const historyComplete = (sessionID: string) => {
+      if (!historySynced(sessionID)) return false
+      const key = keyFor(sdk.directory, sessionID)
+      return meta.complete[key] === true || !meta.cursor[key]
+    }
+    const historyMore = (sessionID: string) => {
+      if (!historySynced(sessionID)) return false
+      const key = keyFor(sdk.directory, sessionID)
+      if (meta.complete[key]) return false
+      return !!meta.cursor[key]
+    }
+    const loadMoreHistory = async (sessionID: string, count?: number) => {
+      const directory = sdk.directory
+      const client = sdk.client
+      const [, setStore] = globalSync.child(directory)
+      touch(directory, setStore, sessionID)
+      const key = keyFor(directory, sessionID)
+      const step = count ?? historyMessagePageSize
+      if (meta.loading[key]) return
+      if (meta.complete[key]) return
+      const before = meta.cursor[key]
+      if (!before) return
+
+      await loadMessages({
+        directory,
+        client,
+        setStore,
+        sessionID,
+        limit: step,
+        before,
+        mode: "prepend",
+      })
+    }
+    const ensureHistoryComplete = async (sessionID: string, opts?: { pageSize?: number; maxPages?: number }) => {
+      if (!historySynced(sessionID)) return false
+      const pageSize = Math.max(1, opts?.pageSize ?? 200)
+      const maxPages = Math.max(1, opts?.maxPages ?? 200)
+      let pages = 0
+      while (historyMore(sessionID)) {
+        if (pages++ >= maxPages) return false
+        const key = keyFor(sdk.directory, sessionID)
+        const before = meta.cursor[key]
+        if (!before) break
+        await loadMoreHistory(sessionID, pageSize)
+        if (meta.cursor[key] === before) return false
+      }
+      return historyComplete(sessionID)
+    }
+
     return {
       get data() {
         return current()[0]
@@ -714,46 +768,16 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
           )
         },
         history: {
-          more(sessionID: string) {
-            const store = current()[0]
-            const key = keyFor(sdk.directory, sessionID)
-            if (store.message[sessionID] === undefined) return false
-            if (meta.limit[key] === undefined) return false
-            if (meta.complete[key]) return false
-            return !!meta.cursor[key]
-          },
+          more: historyMore,
+          complete: historyComplete,
           loading(sessionID: string) {
             const key = keyFor(sdk.directory, sessionID)
             return meta.loading[key] ?? false
           },
-          async loadMore(sessionID: string, count?: number) {
-            const directory = sdk.directory
-            const client = sdk.client
-            const [, setStore] = globalSync.child(directory)
-            touch(directory, setStore, sessionID)
-            const key = keyFor(directory, sessionID)
-            const step = count ?? historyMessagePageSize
-            if (meta.loading[key]) return
-            if (meta.complete[key]) return
-            const before = meta.cursor[key]
-            if (!before) return
-
-            await loadMessages({
-              directory,
-              client,
-              setStore,
-              sessionID,
-              limit: step,
-              before,
-              mode: "prepend",
-            })
-          },
+          loadMore: loadMoreHistory,
+          ensureComplete: ensureHistoryComplete,
         },
-        synced(sessionID: string) {
-          const store = current()[0]
-          const key = keyFor(sdk.directory, sessionID)
-          return store.message[sessionID] !== undefined && meta.limit[key] !== undefined
-        },
+        synced: historySynced,
         evict(sessionID: string, directory = sdk.directory) {
           const [, setStore] = globalSync.child(directory)
           seenFor(directory).delete(sessionID)

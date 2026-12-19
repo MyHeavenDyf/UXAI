@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   createChildSessionRestorer,
   decideCachedChildRestore,
+  mergeIdSet,
   restoreChildSessions,
   selectRestorableChildren,
   type RestorableChildSession,
@@ -11,6 +12,21 @@ const child = (input: Partial<RestorableChildSession> & { id: string }): Restora
   parentID: "parent",
   agent: "octo_make_plan",
   ...input,
+})
+
+describe("mergeIdSet", () => {
+  test("重复通知不产生新引用", () => {
+    const prev = new Set(["a"])
+    expect(mergeIdSet(prev, ["a", "a"])).toBe(prev)
+  })
+
+  test("新增 ID 合并为一次新集合", () => {
+    const prev = new Set(["a"])
+    const next = mergeIdSet(prev, ["a", "b", "c", "b"])
+    expect(next).not.toBe(prev)
+    expect([...next]).toEqual(["a", "b", "c"])
+    expect([...prev]).toEqual(["a"])
+  })
 })
 
 describe("selectRestorableChildren", () => {

@@ -6,6 +6,16 @@ export const VISIBLE_CHILD_AGENTS = new Set([
   "plan",
 ])
 
+export function mergeIdSet(prev: Set<string>, incoming: Iterable<string>): Set<string> {
+  let next: Set<string> | undefined
+  for (const id of incoming) {
+    if ((next ?? prev).has(id)) continue
+    next ??= new Set(prev)
+    next.add(id)
+  }
+  return next ?? prev
+}
+
 export type RestorableChildSession = {
   id: string
   parentID?: string
