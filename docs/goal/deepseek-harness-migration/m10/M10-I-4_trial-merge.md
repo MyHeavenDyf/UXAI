@@ -78,3 +78,24 @@
 
 > 编号说明：本节原用 `D-I4-1…4`，与既有 dev 集成决策 `D-I4-1…4`（`m10/M10-I-4_M10-I-5.md`）撞号，
 > 已于第一百二十七批改名为 `D-TM-1…4`。
+
+
+---
+
+## 8. **基线已过期（第一百二十九批，2026-12-19 04:49Z）**
+
+推送本分支后 `git fetch origin dev` 发现 **`origin/dev` 已前进 8 个提交**：
+
+```
+bd3b92db2 → 876429e37   （8 条）
+  876429e37 Merge pull request #1299 from MyHeavenDyf/docs/make-log-upload-plan-v1.1
+  fac27f77a fix(octoagent): 修复连接级 Ledger 的两个生命周期边界
+  4fe1ad999 fix(octoagent): 连接级在途账本跨 Scheduler 生命周期 + 请求创建异常边界
+  6e00a83b7 fix(octoagent): 最后一轮合入修复（生命周期/在途/隔离/统计/测试/同步 dev）
+  054993a4a merge: 同步 origin/dev 并解决 schedule-content.test.tsx 冲突
+```
+
+⇒ **本报告 §1–§7 的全部数字（30 文件 / 97 块、6 条交叉冲突对照、10 个新冲突面）都是对旧基线
+`bd3b92db2` 测得的，现已过期**；其中 `schedule-content.test.tsx` 已在 dev 侧被解决。
+按 M10-I-1 的纪律（**每次 fetch 后重算**），**必须对 `876429e37` 重跑试合并**才能作为集成依据。
+本轮已重新发起试合并（见 README 批次索引）。
