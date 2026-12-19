@@ -7,6 +7,7 @@
 > **第一百四十二批（`afc1590d6`）**：M11-0-6 D12① 终端面板接通（/make 与 /insight 挂 TerminalProvider + TerminalPanel + 可见入口 + terminal.toggle/new 命令）；terminal-wiring 5 pass、terminal-panel 3 pass、pty ticket 9 pass、app typecheck exit 0；GUI 实机待 M11-0-14。
 > **第一百四十三批（`c1c651b94`）**：M11-0-5 R-165① Studio 画布模式与创建幂等键（DSH 路径）已修（studio_mode 迁移 + 创建透传 + 确定性 id）；真实 DSH 0.3 专项测试 1 pass；其余 5 条与 D-R165-1（Studio board FK）已登记。
 > **第一百四十四批（`b53ab8a19`）**：M11-0-7 AT-23 第一部分（formatElapsed/文件任务中心/上下文用量/C-1/会话菜单/eventStream/发送失败 toast 已 i18n）；at23-i18n 3 pass，相关 39 pass；定时任务组件、其余 toast、locale 策略与 GUI 待续。
+> **第一百四十五批（`8b9bee76a`）**：M11-0-7 AT-23 定时任务组件 i18n（schedule-content/history/create-dialog，105 个 schedule.* key，日期按 locale 格式化）；at23-i18n 5 pass、schedule dialog 2 pass、sidebar 2 pass；D-I18N-1 回落策略登记。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；

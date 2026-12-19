@@ -448,6 +448,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `afc1590d6` — M11-0-6 D12① 终端面板接通（/make 与 /insight）
 - `c1c651b94` — M11-0-5 R-165① Studio 画布模式与创建幂等键（DSH 路径）
 - `b53ab8a19` — M11-0-7 AT-23 英文泄漏与 i18n（第一部分）
+- `8b9bee76a` — M11-0-7 AT-23 定时任务组件 i18n
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
@@ -527,6 +528,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 | 第一百四十二批（M11） | `afc1590d6` | M11-0-6 D12① 终端面板接通（见 `m11/README.md`） |
 | 第一百四十三批（M11） | `c1c651b94` | M11-0-5 R-165① Studio 画布模式与创建幂等键（DSH 路径）（见 `m11/README.md`） |
 | 第一百四十四批（M11） | `b53ab8a19` | M11-0-7 AT-23 英文泄漏与 i18n（第一部分）（见 `m11/README.md`） |
+| 第一百四十五批（M11） | `8b9bee76a` | M11-0-7 AT-23 定时任务组件 i18n（见 `m11/README.md`） |
 | 第一百三十九批 | `0e1196a99` | DoD 状态刷新（#3 达成 / #10 部分 / #6 实机 BLOCKED 解除 / #4 补 C-1 与 C-4 进展） |
 | 第一百三十八批（补） | (本提交) | M10-C-4 **S2 设计草案**：DSH 任务板模型实读（TeamTaskView/Action/CAS、agentTeam 投影、看板只在 Lead Session）+ 我方计划模型映射（更细状态落 overlay）+ 迁移期守卫（单一事实源/双写检测/CAS 冲突/冷会话 live:false/failure 透出）+ 4 个待裁决点 D-C4-1…4 |
 | 第一百三十八批 | (本提交) | M10-C-4 S1 前置：0.3 原生 API 实读核验（agents.get / agentTeams / goals / jobs / subagents 的方法、Agent-scoped 约束、revision CAS、冷会话 live:false 口径、注入依赖均已在 base）；明确 S1 只读且不做 UI（G2 闸门）、任务板当前很可能为空 |
