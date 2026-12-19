@@ -10,6 +10,7 @@
 > **第一百四十五批（`8b9bee76a`）**：M11-0-7 AT-23 定时任务组件 i18n（schedule-content/history/create-dialog，105 个 schedule.* key，日期按 locale 格式化）；at23-i18n 5 pass、schedule dialog 2 pass、sidebar 2 pass；D-I18N-1 回落策略登记。
 > **第一百四十六批（`c5728fefc`）**：M11-0-9 D-AT08-1① plans 上界作用于已加载窗口（默认 merge 不再按 1000 截断；显式 max 仍可回报）；AT-08 两条 test.failing 转正，plan-runtime.at08+m10 11 pass、session-task-plan.m8 9 pass；R-151 关闭。
 > **第一百四十七批（`90fdb918b`）**：M11-0-8 `/insight` 挂载 Task Plan Dock + 提交收据、`/make` 加 C-1 会话信息入口；C-1 空态区分「无法获取」/「无变更」并说明 DSH 无工具轮次；`Session.Event.Diff` 未接入已记录；m11-0-8 coverage 3 pass。
+> **第一百四十八批（`439285102`）**：M11-0-11 宿主注入 `OCTO_RUNTIME_EXPOSED`（5 项产品开放集）+ 双栈 `/experimental/runtime/capabilities` 路由；真实 DSH 2 个测试 pass；R-143 关闭、R-144 记录不可替代、R-145 已解决。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
