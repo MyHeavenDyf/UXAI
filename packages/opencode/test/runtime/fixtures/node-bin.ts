@@ -1,3 +1,5 @@
+import { supportsDshNode } from "../../../src/runtime/process"
+
 /**
  * A real Node binary new enough to host DSH (the runtime refuses older ones),
  * or `undefined` when this machine has none. Tests that spawn DSH stand-ins
@@ -10,10 +12,12 @@ export async function dshNodeBin(): Promise<string | undefined> {
     return undefined
   }
   const probe = Bun.spawnSync([bin, "-p", "process.versions.node"])
-  const [major = 0, minor = 0, patch = 0] = (probe.stdout.toString().trim() ?? "").split(".").map(Number)
-  const supported = major > 24 || (major === 24 && (minor > 9 || (minor === 9 && patch >= 0)))
+  const version = probe.stdout.toString().trim() ?? ""
+  const supported = supportsDshNode(version)
   if (!supported) {
-    console.warn(`[runtime tests] ${bin} is Node ${major}.${minor}.${patch}; DSH needs >= 24.9, skipping tests that spawn it`)
+    console.warn(
+      `[runtime tests] ${bin} is Node ${version}; DSH needs ^24.22.3 || >=26.13.1, skipping tests that spawn it`,
+    )
     return undefined
   }
   return bin

@@ -2,11 +2,25 @@ import { describe, expect, test } from "bun:test"
 import { mkdtemp } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { startDsh } from "../../src/runtime/process"
+import { startDsh, supportsDshNode } from "../../src/runtime/process"
 import { dshNodeBin } from "./fixtures/node-bin"
 
 const nodeBin = await dshNodeBin()
 const describeDsh = nodeBin ? describe : describe.skip
+
+describe("M11-0-15 DSH 0.3 Node engine gate", () => {
+  test("accepts ^24.22.3 and >=26.13.1, rejects Node 25 and older 24", () => {
+    expect(supportsDshNode("v24.22.3")).toBe(true)
+    expect(supportsDshNode("24.23.0")).toBe(true)
+    expect(supportsDshNode("v26.13.1")).toBe(true)
+    expect(supportsDshNode("v27.0.0")).toBe(true)
+    expect(supportsDshNode("v24.9.0")).toBe(false)
+    expect(supportsDshNode("v24.22.2")).toBe(false)
+    expect(supportsDshNode("v25.0.0")).toBe(false)
+    expect(supportsDshNode("v26.13.0")).toBe(false)
+    expect(supportsDshNode("not-a-version")).toBe(false)
+  })
+})
 
 /** A DSH stand-in that records its pid and then misbehaves on purpose. */
 function fakeDsh(pidFile: string, behaviour: "silent" | "garbage") {

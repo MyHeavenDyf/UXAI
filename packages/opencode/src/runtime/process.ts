@@ -31,7 +31,8 @@ export type DshProcess = {
 }
 
 const HANDSHAKE_PREFIX = "[octo-runtime] control-plane "
-const MIN_NODE: [number, number, number] = [24, 9, 0]
+/** DSH 0.3 `engines.node`; Node 25 is intentionally not supported. */
+const DSH_NODE_RANGE = "^24.22.3 || >=26.13.1"
 
 /**
  * M9-40: the child's stderr used to be accumulated for the whole lifetime of
@@ -91,8 +92,18 @@ function parseVersion(value: string): [number, number, number] | undefined {
   return [Number(match[1]), Number(match[2]), Number(match[3])]
 }
 
+/** M11-0-15: align the runtime gate with DSH 0.3's `engines.node`. */
+export function supportsDshNode(version: string): boolean {
+  const parsed = parseVersion(version)
+  if (!parsed) return false
+  const [major, minor, patch] = parsed
+  const node24 = major === 24 && (minor > 22 || (minor === 22 && patch >= 3))
+  const node26 = major > 26 || (major === 26 && (minor > 13 || (minor === 13 && patch >= 1)))
+  return node24 || node26
+}
+
 /**
- * DSH requires a real Node runtime (`engines.node >= 24.9.0`) and loads native
+ * DSH requires a real Node runtime (`engines.node ^24.22.3 || >=26.13.1`) and loads native
  * addons through V8 current-context symbols, which Bun's `node` shim and
  * Electron's Node do not provide. Verify the binary before spawning so the
  * failure is explicit instead of an opaque `Unsupported/no-context`.
@@ -114,13 +125,13 @@ export async function assertNodeRuntime(nodeBin: string): Promise<string> {
   } catch {
     throw new Error(`unable to read the Node version from ${nodeBin}: ${output.slice(0, 200)}`)
   }
-  if (parsed.bun) throw new Error(`${nodeBin} is a Bun node shim; DSH needs a real Node >= 24.9.0 (set OCTO_NODE_BIN)`)
+  if (parsed.bun)
+    throw new Error(`${nodeBin} is a Bun node shim; DSH needs a real Node ${DSH_NODE_RANGE} (set OCTO_NODE_BIN)`)
   const version = parseVersion(parsed.node ?? "")
   if (!version) throw new Error(`unable to parse the Node version from ${nodeBin}: ${parsed.node}`)
-  const [major, minor, patch] = version
-  const [minMajor, minMinor, minPatch] = MIN_NODE
-  const supported = major > minMajor || (major === minMajor && (minor > minMinor || (minor === minMinor && patch >= minPatch)))
-  if (!supported) throw new Error(`DSH requires Node >= 24.9.0, ${nodeBin} is ${parsed.node}`)
+  if (!supportsDshNode(parsed.node ?? "")) {
+    throw new Error(`DSH requires Node ${DSH_NODE_RANGE}, ${nodeBin} is ${parsed.node}`)
+  }
   return parsed.node!
 }
 

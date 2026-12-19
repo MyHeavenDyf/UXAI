@@ -10,15 +10,15 @@
  *   resources/node/bin/node
  *   resources/runtime-manifest.json
  *
- * Sources:
- *   OCTO_DSH_SOURCE  node_modules directory containing @deepseek-ai/dsh
- *                    (default: ~/dsh-spikes/S1/a/node_modules)
- *   OCTO_NODE_BIN    Node >= 24.9 binary (default: /usr/local/bin/node)
+ * Sources (reproducible build: no build-machine-private path is used):
+ *   OCTO_DSH_SOURCE  REQUIRED. Extracted node_modules directory containing
+ *                    @deepseek-ai/dsh (an ASAR directory cannot be copied).
+ *   OCTO_NODE_BIN    Node binary satisfying DSH 0.3's `^24.22.3 || >=26.13.1`
+ *                    (default: /usr/local/bin/node)
  *
  * Run: bun packages/desktop/scripts/stage-runtime-resources.ts
  */
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs"
-import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 
 const DESKTOP = resolve(import.meta.dir, "..")
@@ -31,7 +31,14 @@ const LICENSE_DEST = join(RESOURCES, "licenses")
 const DOCS = join(DESKTOP, "..", "..", "docs", "goal", "deepseek-harness-migration")
 const NOTICES = ["THIRD_PARTY_NOTICES.md", "THIRD_PARTY_PACKAGES.md"]
 
-const dshSource = resolve(process.env.OCTO_DSH_SOURCE ?? join(homedir(), "dsh-spikes", "S1", "a", "node_modules"))
+const dshSourceInput = process.env.OCTO_DSH_SOURCE
+if (!dshSourceInput) {
+  console.error(
+    "stage-runtime: set OCTO_DSH_SOURCE to the extracted node_modules containing @deepseek-ai/dsh (DSH 0.3.0-rc.2)",
+  )
+  process.exit(1)
+}
+const dshSource = resolve(dshSourceInput)
 // Homebrew nodes are symlinks into the Cellar; copy the real binary so the
 // packaged runtime does not point back at the build machine (sixth review P1-08).
 const nodeLink = resolve(process.env.OCTO_NODE_BIN ?? "/usr/local/bin/node")
@@ -63,9 +70,13 @@ const nodeInfo = JSON.parse(
 const nodeVersion = nodeInfo.version
 /** Windows cannot execute a file without the `.exe` suffix. */
 const NODE_BIN_NAME = nodeInfo.platform === "win32" ? "node.exe" : "node"
-const [major, minor] = nodeVersion.split(".").map(Number)
-if (major! < 24 || (major === 24 && minor! < 9)) {
-  console.error(`stage-runtime: DSH needs Node >= 24.9, ${nodeSource} is ${nodeVersion}`)
+const [major, minor, patch] = nodeVersion.split(".").map(Number)
+const supportedNode =
+  (major === 24 && (minor! > 22 || (minor === 22 && patch! >= 3))) ||
+  major! > 26 ||
+  (major === 26 && (minor! > 13 || (minor === 13 && patch! >= 1)))
+if (!supportedNode) {
+  console.error(`stage-runtime: DSH 0.3 needs Node ^24.22.3 || >=26.13.1, ${nodeSource} is ${nodeVersion}`)
   process.exit(1)
 }
 
@@ -74,7 +85,7 @@ const dshPkg = JSON.parse(readFileSync(join(dshSource, "@deepseek-ai", "dsh", "p
 }
 // Pin the runtime version/arch so a build machine cannot silently ship a
 // different DSH or a Node built for another architecture (sixth review P0-02).
-const EXPECTED_DSH = process.env.OCTO_DSH_VERSION ?? "0.2.2-rc.5"
+const EXPECTED_DSH = process.env.OCTO_DSH_VERSION ?? "0.3.0-rc.2"
 if (dshPkg.version !== EXPECTED_DSH) {
   console.error(`stage-runtime: expected DSH ${EXPECTED_DSH}, found ${dshPkg.version} (set OCTO_DSH_VERSION to override)`)
   process.exit(1)
