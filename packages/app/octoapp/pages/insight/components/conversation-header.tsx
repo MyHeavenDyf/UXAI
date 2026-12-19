@@ -46,6 +46,7 @@ export function ConversationHeader(
   props: {
     sidebarToggle?: JSX.Element
     panelToggle?: JSX.Element
+    terminalToggle?: JSX.Element
     context?: {
       tokens: number | undefined
       limit?: number
@@ -404,6 +405,7 @@ export function ConversationHeader(
             onCreateGroupForSession={handleMenuCreateGroupForSession}
           />
 
+          {props.terminalToggle}
           {props.panelToggle}
         </div>
       )}

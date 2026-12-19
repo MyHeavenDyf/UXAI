@@ -15,6 +15,7 @@ import { useCommand } from "@/context/command"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useTerminal } from "@/context/terminal"
+import { useSDK } from "@/context/sdk"
 import { terminalTabLabel } from "@/pages/session/terminal-label"
 import { createSizing, focusTerminalById } from "@/pages/session/helpers"
 import { getTerminalHandoff, setTerminalHandoff } from "@/pages/session/handoff"
@@ -27,6 +28,9 @@ export function TerminalPanel() {
   const language = useLanguage()
   const command = useCommand()
   const { params, view } = useSessionLayout()
+  const sdk = useSDK()
+  // D12① / M11-0-6: /make/:id and /insight/:id carry no `:dir` param.
+  const dir = createMemo(() => params.dir || sdk.directory)
 
   const opened = createMemo(() => view().terminal.opened())
   const size = createSizing()
@@ -120,13 +124,13 @@ export function TerminalPanel() {
   })
 
   createEffect(() => {
-    const dir = params.dir
-    if (!dir) return
+    const currentDir = dir()
+    if (!currentDir) return
     if (!terminal.ready()) return
     language.locale()
 
     setTerminalHandoff(
-      dir,
+      currentDir,
       terminal.all().map((pty) =>
         terminalTabLabel({
           title: pty.title,
@@ -138,9 +142,9 @@ export function TerminalPanel() {
   })
 
   const handoff = createMemo(() => {
-    const dir = params.dir
-    if (!dir) return []
-    return getTerminalHandoff(dir) ?? []
+    const currentDir = dir()
+    if (!currentDir) return []
+    return getTerminalHandoff(currentDir) ?? []
   })
 
   const all = terminal.all

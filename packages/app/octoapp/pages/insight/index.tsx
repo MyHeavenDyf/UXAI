@@ -25,6 +25,7 @@ import { Binary } from "@opencode-ai/core/util/binary"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { SDKProvider, useSDK } from "@/context/sdk"
 import { SyncProvider, useSync } from "@/context/sync"
+import { TerminalProvider } from "@/context/terminal"
 import { INSIGHT_AGENT } from "@/constants/agent"
 import { Identifier } from "@/utils/id"
 import { same } from "@/utils/same"
@@ -78,6 +79,9 @@ import {
 import { IllustrationInsightEmpty, IconSendBlue, IconStopBlue } from "./icons/illustrations"
 import { NewSessionView } from "@/components/session"
 import { SessionLoadErrorGate, SessionLoadErrorPanel } from "@/components/session-load-error"
+import { TerminalPanel } from "@/pages/session/terminal-panel"
+import { useTerminalCommands } from "@/pages/session/use-terminal-commands"
+import { TerminalToggleButton } from "@/components/terminal-toggle-button"
 import { validateInsightFile, validateFileForExternal, formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, parseUploadedFiles, isImageFile, imageMimeFor, getExt, MENTION_BLOCK_HEADER } from "./lib/upload"
 import { importFileToWorktree } from "./utils/worktree-import"
 import { installInsightDebug, type SendRecord } from "./lib/debug-observer"
@@ -165,6 +169,7 @@ export default function InsightPage() {
       {(dir) => (
         <MakeGroupsProvider namespace="insight">
           <SDKProvider directory={() => dir}>
+            <TerminalProvider>
             <SyncProvider>
             {/* 模型选择统一走 useLocal().model(SPEC-INS-010 D2):自带
                 会话级→agent 默认→全局兜底 回退链,初次进入不再"显示未选却可发送"。
@@ -183,7 +188,8 @@ export default function InsightPage() {
               </ErrorBoundary>
               <InsightNoticeHost />
             </LocalProvider>
-          </SyncProvider>
+            </SyncProvider>
+            </TerminalProvider>
           </SDKProvider>
         </MakeGroupsProvider>
       )}
@@ -254,6 +260,7 @@ function InsightCrashFallback(props: { error: unknown }) {
 }
 
 function InsightContent() {
+  useTerminalCommands()
   useSharedSessionImportContext("insight")
   const routeParams = useParams<{ id?: string }>()
   const navigate = useNavigate()
@@ -3049,6 +3056,12 @@ function InsightContent() {
                     <IconNotepad size={16} />
                   </button>
                 ) : undefined}
+                terminalToggle={
+                  <TerminalToggleButton
+                    class="flex items-center justify-center size-6 rounded-md transition-colors cursor-pointer hover:bg-black/5 active:bg-black/10"
+                    style={{ color: "var(--octo-text-secondary)" }}
+                  />
+                }
               />
 
               {/* 消息列表（autoScroll 挂在 scrollRef 容器，contentRef 挂在内容 div） */}
@@ -3266,6 +3279,7 @@ function InsightContent() {
               </div>
             </Show>
 
+            <TerminalPanel />
         </div>
 
         {/* ── 右栏:文件管理(对齐 make)────

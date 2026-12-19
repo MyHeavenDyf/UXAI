@@ -62,6 +62,10 @@ import { SDKProvider, useSDK } from "@/context/sdk"
 import { Identifier } from "@/utils/id"
 import { captureSourceSnapshot, redactDeliveryError, type SourceBaseline } from "./utils/fastui-delivery-notice"
 import { SyncProvider, useSync } from "@/context/sync"
+import { TerminalProvider } from "@/context/terminal"
+import { TerminalPanel } from "@/pages/session/terminal-panel"
+import { useTerminalCommands } from "@/pages/session/use-terminal-commands"
+import { TerminalToggleButton } from "@/components/terminal-toggle-button"
 
 import { LocalProvider, useLocal } from "@/context/local"
 import { getModelRequest } from "@/context/model-variant"
@@ -205,6 +209,7 @@ export default function MakePage() {
     <Show when={projectDir()} keyed>
       {(dir) => (
         <SDKProvider directory={() => dir}>
+          <TerminalProvider>
           <SyncProvider>
             <LocalProvider>
               <Suspense fallback={<div class="size-full bg-background-base" />}>
@@ -212,6 +217,7 @@ export default function MakePage() {
               </Suspense>
             </LocalProvider>
           </SyncProvider>
+          </TerminalProvider>
         </SDKProvider>
       )}
     </Show>
@@ -221,6 +227,7 @@ export default function MakePage() {
 let lastMakeDir: string | undefined
 
 function MakeContent() {
+  useTerminalCommands()
   const [lastOpenedPopover, setLastOpenedPopover] = createSignal<"addon" | "model">()
   useSharedSessionImportContext("design")
   const params = useParams<{ id?: string }>()
@@ -6827,6 +6834,9 @@ const sessionMessagesLoaded = createMemo(() => {
                       }}
                     />
                   </Show>
+                  <Show when={params.id}>
+                    <TerminalToggleButton class="make-icon-btn" />
+                  </Show>
                 </div>
                   <Show when={scheduleTask()}>
                     <button
@@ -7642,6 +7652,7 @@ onPreview={(url) => {
               </div>
             </Show>
 
+            <TerminalPanel />
         </div>
 
         {/* ── 拖拽分隔线（Grid 中间列） ──── */}

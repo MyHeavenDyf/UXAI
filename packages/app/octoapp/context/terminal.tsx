@@ -387,6 +387,9 @@ export const { use: useTerminal, provider: TerminalProvider } = createSimpleCont
     const sdk = useSDK()
     const server = useServer()
     const params = useParams()
+    // D12① / M11-0-6: /make/:id and /insight/:id have no `:dir` route param,
+    // so the terminal's workspace comes from the page's SDK directory instead.
+    const dir = createMemo(() => params.dir || sdk.directory)
     const cache = new Map<string, TerminalCacheEntry>()
     const scope = createMemo(() => {
       return getTerminalServerScope(server.current, server.key)
@@ -434,11 +437,11 @@ export const { use: useTerminal, provider: TerminalProvider } = createSimpleCont
       return entry.value
     }
 
-    const workspace = createMemo(() => loadWorkspace(params.dir!, params.id, scope()))
+    const workspace = createMemo(() => loadWorkspace(dir(), params.id, scope()))
 
     createEffect(
       on(
-        () => ({ dir: params.dir, id: params.id, scope: scope() }),
+        () => ({ dir: dir(), id: params.id, scope: scope() }),
         (next, prev) => {
           if (!prev?.dir) return
           if (next.dir === prev.dir && next.id === prev.id && next.scope === prev.scope) return
