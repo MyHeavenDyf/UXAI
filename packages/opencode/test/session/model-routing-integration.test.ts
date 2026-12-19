@@ -645,6 +645,62 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       { model: (id) => (id === "b" ? { modalities: { input: ["text", "image"], output: ["text"] } } : {}) },
     )
   })
+  test("pre-send local invalidation does not consume the three SDK send attempts", async () => {
+    state.handler = (model) => (model === "d" ? success() : failure())
+    await project(
+      async (input) => {
+        seedSpeed("b", "text", 100)
+        seedSpeed("c", "text", 200)
+        seedSpeed("d", "text", 300)
+        const exit = await drain({
+          ...input,
+          routingPinned: "routing::a",
+          messages: [{ role: "user", content: "x".repeat(20_000) }],
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(state.sends).toEqual(["b", "c", "d"])
+      },
+      {},
+      4,
+      false,
+      undefined,
+      {
+        model: (id) => ({
+          limit: { context: id === "a" ? 10_000 : 30_000, output: 8192 },
+        }),
+      },
+    )
+  }, 30000)
+  test("final send rejects over-capacity candidates without dispatching", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        const exit = await drain({
+          ...input,
+          messages: [{ role: "user", content: "x".repeat(4_000) }],
+        })
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(state.sends).toEqual([])
+      },
+      {},
+      2,
+      false,
+      undefined,
+      { model: () => ({ limit: { context: 1_000, output: 2_048 } }) },
+    )
+  })
+  test("final reselection enforces the original authorization scope", async () => {
+    state.handler = () => success()
+    await project(async (input) => {
+      const exit = await drain({
+        ...input,
+        routingPinned: "routing::a",
+        routingPinnedScope: "scope-before-account-change",
+      })
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect(state.sends).toEqual([])
+    })
+  })
   test("pinned route rejects scope changes without reselection", async () => {
     state.handler = () => success()
     await project(async (input) => {

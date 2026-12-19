@@ -48,6 +48,7 @@ export type StreamInput = {
   /** Concrete model already chosen by the prompt preselect for this new task. */
   routingPinned?: string
   routingPinnedScope?: string
+  routingOnDispatched?: () => void
   onModelSelected?: (model: Provider.Model) => void
   onRoutingStatus?: (attempt?: number) => Effect.Effect<void>
   trackingMessageID?: string
@@ -552,7 +553,12 @@ const live: Layer.Layer<
               })
             }
             const fail = (error: unknown) => {
-              if (failureRecorded || ModelRouting.isRoutingInvalidation(error)) return
+              if (
+                failureRecorded ||
+                ModelRouting.isRoutingInvalidation(error) ||
+                ModelRouting.isRoutingCapacityExhausted(error)
+              )
+                return
               failureRecorded = true
               ModelStatus.track.attemptFailed(requestID, error, instanceCtx)
               if (owned) close("failed")
@@ -585,6 +591,7 @@ const live: Layer.Layer<
             // 主请求已进入 Provider 请求阶段：通知调用方（标题任务据此延后启动）。
             try {
               input.onDispatched?.()
+              input.routingOnDispatched?.()
             } catch {
               // 回调异常不得影响主请求。
             }
@@ -622,7 +629,12 @@ const live: Layer.Layer<
                   // 中断（取消 / 提前结束）由 scope finalizer 收敛为 cancelled。
                   if (Cause.hasInterruptsOnly(exit.cause)) return
                   const error = Cause.squash(exit.cause)
-                  if (!ModelRouting.isLocalWait(error) && !ModelRouting.isRoutingInvalidation(error)) fail(error)
+                  if (
+                    !ModelRouting.isLocalWait(error) &&
+                    !ModelRouting.isRoutingInvalidation(error) &&
+                    !ModelRouting.isRoutingCapacityExhausted(error)
+                  )
+                    fail(error)
                 }),
               ),
             )
@@ -638,6 +650,10 @@ const live: Layer.Layer<
           Effect.gen(function* () {
             const settings = (yield* config.get()).modelRouting
             const attempted = new Set<string>()
+            let sent = 0
+            let localRetries = 0
+            const MAX_LOCAL_RESELECTIONS = 3
+            let expectedScope = input.routingPinnedScope
             const req = ModelRouting.requirements(input)
             const attempt = (spent: number): Stream.Stream<Event, unknown> =>
               Stream.unwrap(
@@ -645,11 +661,11 @@ const live: Layer.Layer<
                   const cfg = yield* config.get()
                   const timeout = settings?.idleTimeoutMs ?? 60_000
                   const budget = Math.min(3 * timeout, 600_000)
-                  if (attempted.size >= 3 || spent >= budget)
+                  if (sent >= 3 || spent >= budget)
                     return Stream.fail(new Error("Auto 恢复预算已耗尽，请重试或手动选择模型"))
                   const selected = yield* Effect.gen(function* () {
                     if (attempted.size !== 0 || !input.routingPinned)
-                      return yield* ModelRouting.select(provider, cfg, req, attempted)
+                      return yield* ModelRouting.select(provider, cfg, req, attempted, undefined, expectedScope)
                     const checked = yield* ModelRouting.validate(
                       provider,
                       cfg,
@@ -659,10 +675,15 @@ const live: Layer.Layer<
                     ).pipe(Effect.exit)
                     if (Exit.isSuccess(checked)) return checked.value
                     const error = Cause.squash(checked.cause)
-                    if (error instanceof ModelRouting.RoutingInvalidated)
-                      return yield* ModelRouting.select(provider, cfg, req, attempted)
+                    if (error instanceof ModelRouting.RoutingInvalidated) {
+                      if (localRetries >= MAX_LOCAL_RESELECTIONS)
+                        return yield* Effect.fail(new Error("Auto 本地重选次数已达上限，请重试或手动选择模型"))
+                      localRetries += 1
+                      return yield* ModelRouting.select(provider, cfg, req, attempted, undefined, expectedScope)
+                    }
                     return yield* Effect.fail(error)
                   })
+                  expectedScope = selected.scope
                   const ctx = yield* InstanceState.context
                   const release = ModelStatus.acquireRouting(selected.key, ctx)
                   if (!release) return Stream.fail(new Error("Auto 候选模型暂不可用，请重试或手动选择模型"))
@@ -699,6 +720,9 @@ const live: Layer.Layer<
                     model: selected.model,
                     retries: 0,
                     routingAttempt: watchdog,
+                    routingOnDispatched: () => {
+                      sent += 1
+                    },
                   }).pipe(
                     Stream.tap((event) => {
                       if (progressed || !ModelRouting.isProgress(event)) return Effect.void
@@ -734,7 +758,12 @@ const live: Layer.Layer<
                       })
                       // Interrupts, committed parts and executed tools never enter a new attempt.
                       if (Cause.hasInterrupts(cause) || watchdog.committed) return Stream.failCause(cause)
-                      if (error instanceof ModelRouting.RoutingInvalidated) return attempt(consumed)
+                      if (error instanceof ModelRouting.RoutingInvalidated) {
+                        if (localRetries >= MAX_LOCAL_RESELECTIONS)
+                          return Stream.fail(new Error("Auto 本地重选次数已达上限，请重试或手动选择模型"))
+                        localRetries += 1
+                        return attempt(consumed)
+                      }
                       if (settings?.failoverEnabled === false || !ModelRouting.recoverable(error))
                         return Stream.failCause(cause)
                       return attempt(consumed)

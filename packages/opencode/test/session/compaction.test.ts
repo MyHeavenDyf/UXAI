@@ -78,6 +78,7 @@ function createModel(opts: {
   input?: number
   cost?: Provider.Model["cost"]
   npm?: string
+  image?: boolean
 }): Provider.Model {
   return {
     id: "test-model",
@@ -94,7 +95,7 @@ function createModel(opts: {
       attachment: false,
       reasoning: false,
       temperature: true,
-      input: { text: true, image: false, audio: false, video: false },
+      input: { text: true, image: opts.image ?? false, audio: false, video: false },
       output: { text: true, image: false, audio: false, video: false },
     },
     api: { npm: opts.npm ?? "@ai-sdk/anthropic" },
@@ -1132,9 +1133,18 @@ describe("session.compaction.process", () => {
           })
           return msg
         }
-        await addUser(`old ${"x".repeat(80_000)}`)
+        const old = await addUser(`old ${"x".repeat(80_000)}`)
+        await svc.updatePart({
+          id: PartID.ascending(),
+          messageID: old.id,
+          sessionID: session.id,
+          type: "file",
+          mime: "image/png",
+          filename: "long.png",
+          url: `data:image/png;base64,${"a".repeat(4_000)}`,
+        })
         const msg = await addUser("hello")
-        const mdl = createModel({ context: 100_000, output: 32_000 })
+        const mdl = createModel({ context: 100_000, output: 32_000, image: true })
         let routed = 0
         const provider = ProviderTest.fake({
           model: mdl,

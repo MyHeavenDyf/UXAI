@@ -104,8 +104,19 @@ export class RoutingBlocked extends Error {
   }
 }
 
+export class RoutingCapacityExhausted extends Error {
+  constructor(message = "Auto 候选模型上下文容量不足，无法发送，请压缩上下文或手动选择更大窗口模型") {
+    super(message)
+    this.name = "ModelRoutingCapacityExhausted"
+  }
+}
+
 export function isRoutingInvalidation(error: unknown) {
   return error instanceof RoutingInvalidated
+}
+
+export function isRoutingCapacityExhausted(error: unknown) {
+  return error instanceof RoutingCapacityExhausted
 }
 
 function evaluate(
@@ -225,8 +236,11 @@ export function rank(
     if (!("candidate" in result) || attempted.has(result.candidate.key)) return []
     return [result.candidate]
   })
-  const safe = candidates.filter((item) => item.capacitySafe)
-  const pool = safe.length ? safe : candidates
+  const green = candidates.filter((item) => item.tier < 2)
+  const greenSafe = green.filter((item) => item.capacitySafe)
+  const yellowSafe = candidates.filter((item) => item.tier === 2 && item.capacitySafe)
+  const pool = greenSafe.length ? greenSafe : green.length ? green : yellowSafe.length ? yellowSafe : candidates
+  const poolSafe = pool.every((item) => item.capacitySafe)
   const topTier = Math.min(...pool.map((item) => item.tier))
   const top = pool.filter((item) => item.tier === topTier)
   const measured = top.flatMap((item) => (item.ect === null ? [] : [item.ect]))
@@ -244,8 +258,10 @@ export function rank(
     Number(a.ect === null) - Number(b.ect === null) ||
     (a.ect ?? 0) - (b.ect ?? 0) ||
     a.key.localeCompare(b.key)
-  const sorted = safe.length ? pool.sort(compare) : pool.sort((a, b) => b.usable - a.usable || compare(a, b))
-  if (!safe.length) return sorted
+  const sorted = poolSafe
+    ? pool.sort(compare)
+    : pool.sort((a, b) => a.tier - b.tier || b.usable - a.usable || compare(a, b))
+  if (!poolSafe) return sorted
   return explore(sorted, req.seed, attempted.size === 0, kind, req.inputTokens)
 }
 
@@ -255,6 +271,7 @@ export const select = (
   req: Requirements,
   attempted: ReadonlySet<string> = new Set(),
   current?: string,
+  scope?: string,
 ) =>
   Effect.gen(function* () {
     if (cfg.modelRouting?.enabled === false || !provider.routingModels)
@@ -264,6 +281,7 @@ export const select = (
     const snapshot = yield* provider.routingModels()
     const ctx = yield* InstanceState.context
     ModelStatus.checkRoutingScope(snapshot.scope, ctx)
+    if (scope !== undefined && snapshot.scope !== scope) return yield* Effect.fail(new RoutingBlocked())
     const kind = speedKind(req.modalities)
     const candidates = rank(
       snapshot.models,
@@ -314,6 +332,7 @@ export const validate = (
         return "candidate" in other && other.candidate.capacitySafe
       })
       if (safeExists) return yield* Effect.fail(new RoutingInvalidated("Auto 预选模型容量已不足，正在重新选择模型"))
+      return yield* Effect.fail(new RoutingCapacityExhausted())
     }
     return { ...candidate, scope: snapshot.scope }
   })

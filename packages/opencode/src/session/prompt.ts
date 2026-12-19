@@ -2357,7 +2357,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     seed: lastAssistant?.parentID === lastUser.id ? undefined : lastUser.id,
                   }
                 : undefined,
-              lastAssistant?.parentID === lastUser.id
+              lastAssistant
                 ? `${lastAssistant.providerID}::${encodeURIComponent(lastAssistant.modelID)}`
                 : undefined,
               (route) => {

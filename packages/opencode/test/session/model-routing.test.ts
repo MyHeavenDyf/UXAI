@@ -5,6 +5,7 @@ import { ConfigModelRouting } from "../../src/config/model-routing"
 import { ProviderTest } from "../fake/provider"
 import { ModelID } from "../../src/provider/schema"
 import { ModelStatusClassify } from "../../src/model-status/classify"
+import type { Config } from "../../src/config/config"
 
 const req: ModelRouting.Requirements = {
   modalities: new Set(["text"]),
@@ -87,6 +88,34 @@ describe("Auto hard filters and deterministic health tiers", () => {
     const exploreCount = winners.filter((id) => id === ModelID.make("c")).length
     expect(exploreCount).toBeGreaterThan(0)
     expect(exploreCount).toBeLessThan(40)
+  })
+  test("green models stay preferred over capacity-safe yellow; all-insufficient keeps health tiers", () => {
+    const cfg = {} as Config.Info
+    const small = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 10_000, output: 8192 } })
+    const large = ProviderTest.model({ id: ModelID.make("b"), limit: { context: 200_000, output: 8192 } })
+    const health = (key: string) => (key.endsWith("::a") ? healthy : { ...healthy, availability: "busy" as const })
+    const req2 = { ...req, candidates: ["openai/a", "openai/b"], inputTokens: 9_000, tools: false }
+    expect(ModelRouting.rank([small, large], req2, health, new Set(), undefined, undefined, cfg)[0].model.id).toBe(
+      ModelID.make("a"),
+    )
+    const greenUnsafe = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 200_000, output: 8192 } })
+    const yellowUnsafe = ProviderTest.model({ id: ModelID.make("b"), limit: { context: 300_000, output: 8192 } })
+    const health2 = (key: string) => (key.endsWith("::a") ? healthy : { ...healthy, availability: "busy" as const })
+    const reqAll = { ...req, candidates: ["openai/a", "openai/b"], inputTokens: 260_000, tools: false }
+    expect(
+      ModelRouting.rank([greenUnsafe, yellowUnsafe], reqAll, health2, new Set(), undefined, undefined, cfg)[0].model.id,
+    ).toBe(ModelID.make("a"))
+  })
+  test("long context without speed data keeps the healthy capacity-safe previous model", () => {
+    const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    const order = ModelRouting.rank(
+      models,
+      { ...req, inputTokens: 20_000, seed: "long-new-message" },
+      () => missing,
+      new Set(),
+      "openai::c",
+    )
+    expect(order[0].model.id).toBe(ModelID.make("c"))
   })
   test("uncomparable long-context and reasoning tasks do not run ineffective exploration", () => {
     const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
