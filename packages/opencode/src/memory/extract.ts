@@ -247,10 +247,36 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   refreshGuards?: () => Promise<void>
   /** 来源会话(worker 传入):记忆记录其 id 与标题快照,供界面展示与跳转 */
   sourceSession?: { id: string; title: string }
+  /** 权威会话状态复检(worker 传入):读取消息后调用,忙会话(流式生成中)不消费消息、不推进游标 */
+  checkBusy?: () => Effect.Effect<boolean>
 }) {
+  // 已提交批次的幂等恢复:上次记忆操作已成功落盘但游标写入失败 → 优先只重试游标写入,
+  // 禁止重新调用 LLM 再次执行 create/update/delete/merge
+  let cursor = persist.readCursor(input.scopeID, input.sessionID)
+  const pendingCursor = persist.readPendingCursor(input.scopeID, input.sessionID)
+  if (pendingCursor && pendingCursor !== cursor) {
+    const recovered = persist.writeCursor(input.scopeID, input.sessionID, pendingCursor)
+    if (!recovered.ok) {
+      log.warn("memory pending cursor recovery failed", {
+        sessionID: input.sessionID,
+        error: recovered.error,
+      })
+      return {
+        parsed: 0,
+        applied: 0,
+        outcome: "cursor-error",
+        error: "cursor",
+        hasMore: false,
+      } as ExtractResult
+    }
+    persist.clearPendingCursor(input.scopeID, input.sessionID)
+    cursor = pendingCursor
+  } else if (pendingCursor) {
+    persist.clearPendingCursor(input.scopeID, input.sessionID)
+  }
+
   // 有界增量读取(M02):数据库端 keyset,只取游标之后(或最近 BACKFILL_MAX_MESSAGES 条回填窗口)
   // 的消息,并在 SQL 层只投影 text Part——不再物化整个会话与全部 Parts。
-  const cursor = persist.readCursor(input.scopeID, input.sessionID)
   const loadStarted = performance.now()
   const page = MemoryReader.read({
     sessionID: input.sessionID,
@@ -266,6 +292,11 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     cursorStatus: page.cursorStatus,
     hasMore: page.hasMore,
   })
+  // 复检权威会话状态(读取之后):状态检查通过到实际读取之间用户重新发送消息的竞态下,
+  // 会话已繁忙 → 不消费消息、不推进游标、不调用模型
+  if (input.checkBusy && (yield* input.checkBusy())) {
+    return { parsed: 0, applied: 0, outcome: "session-busy", hasMore: false } as ExtractResult
+  }
   if (!page.enoughMessages) return { parsed: 0, applied: 0, outcome: "no-messages" } as ExtractResult
   if (page.messages.length === 0) return { parsed: 0, applied: 0, outcome: "no-new-messages" } as ExtractResult
 
@@ -279,6 +310,13 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 游标推进类终态统一附带:窗口外或批外是否还有剩余消息(后台据此自动续提)
   const remaining = page.hasMore || batch.truncated
   const partBudget = Math.max(1, input.batchTokens ?? BATCH_TOKEN_BUDGET)
+  // 游标推进:成功清除待写标记;失败记录待写游标(目标位置),下次只重试游标写入
+  const advanceCursor = (messageID: string): persist.CursorWriteResult => {
+    const result = persist.writeCursor(input.scopeID, input.sessionID, messageID)
+    if (result.ok) persist.clearPendingCursor(input.scopeID, input.sessionID)
+    else persist.writePendingCursor(input.scopeID, input.sessionID, messageID)
+    return result
+  }
 
   // 解析提取 agent
   const ag = yield* input.agent.get("memory")
@@ -338,9 +376,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
 
   if (textOnly.length === 0) {
     // 本批没有可提取的用户/助手文本(纯工具活动):推进游标避免每次 idle 重复处理
-    const advanced = lastMsg
-      ? persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
-      : { ok: true as const }
+    const advanced = lastMsg ? advanceCursor(lastMsg.info.id as never) : { ok: true as const }
     if (!advanced.ok) {
       yield* report("cursor-error", "kept(游标写入失败,等待重试)", {
         reason: "游标写入失败,不推进续提",
@@ -573,9 +609,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
         error: "all-invalid",
       } as ExtractResult
     }
-    const advanced = lastMsg
-      ? persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
-      : { ok: true as const }
+    const advanced = lastMsg ? advanceCursor(lastMsg.info.id as never) : { ok: true as const }
     if (!advanced.ok) {
       yield* report("cursor-error", "kept(游标写入失败,等待重试)", {
         response: text,
@@ -749,9 +783,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   }
 
   // 游标指向本次消息快照的最后一条消息(按 sessionID 记录)
-  const advanced = lastMsg
-    ? persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
-    : { ok: true as const }
+  const advanced = lastMsg ? advanceCursor(lastMsg.info.id as never) : { ok: true as const }
   const skipped = parsed.skipped + (parsed.actions.length - applied)
   yield* report(advanced.ok ? "applied" : "cursor-error", advanced.ok ? `advanced → ${lastMsg?.info.id ?? "-"}` : "kept(游标写入失败,等待重试)", {
     response: text,

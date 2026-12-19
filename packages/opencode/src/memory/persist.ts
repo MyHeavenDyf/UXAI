@@ -1462,6 +1462,49 @@ export function writeCursor(scopeID: MemoryScopeID, sessionID: string, messageID
   }
 }
 
+// 已提交批次的待写游标:记忆操作已成功落盘但游标写入失败时记录目标位置。
+// 下次恢复优先只重试游标写入(不重新调用 LLM 执行已完成的 create/update/delete/merge),
+// 恒等恢复:写入内存 + 磁盘 sidecar(不依赖 .cursors 目录可写),成功后清除。
+const pendingCursorKey = (scopeID: MemoryScopeID, sessionID: string) => `${scopeID}:${sessionID}`
+const pendingCursorDir = (scopeID: MemoryScopeID) => path.join(projectDir(scopeID), ".pending-cursors")
+const pendingCursorFile = (scopeID: MemoryScopeID, sessionID: string) =>
+  path.join(pendingCursorDir(scopeID), sessionID.replace(/[^A-Za-z0-9_-]/g, "_"))
+const pendingCursorMemory = new Map<string, string>()
+
+export function readPendingCursor(scopeID: MemoryScopeID, sessionID: string): string | undefined {
+  const key = pendingCursorKey(scopeID, sessionID)
+  const memory = pendingCursorMemory.get(key)
+  if (memory) return memory
+  try {
+    const file = pendingCursorFile(scopeID, sessionID)
+    if (!fs.existsSync(file)) return undefined
+    if (fs.lstatSync(file).isSymbolicLink()) return undefined // 逃逸防护
+    return fs.readFileSync(file, "utf8").trim() || undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function writePendingCursor(scopeID: MemoryScopeID, sessionID: string, messageID: string): CursorWriteResult {
+  // 内存兜底先行:即使目录不可写,同进程后续重试也能识别已提交批次并只重试游标
+  pendingCursorMemory.set(pendingCursorKey(scopeID, sessionID), messageID)
+  try {
+    fs.mkdirSync(pendingCursorDir(scopeID), { recursive: true })
+    writeFileAtomic(pendingCursorFile(scopeID, sessionID), messageID)
+    return { ok: true }
+  } catch (error) {
+    log.warn("memory pending cursor write failed", { scopeID, sessionID, error: String(error) })
+    return { ok: false, error: String(error) }
+  }
+}
+
+export function clearPendingCursor(scopeID: MemoryScopeID, sessionID: string) {
+  pendingCursorMemory.delete(pendingCursorKey(scopeID, sessionID))
+  try {
+    fs.rmSync(pendingCursorFile(scopeID, sessionID), { force: true })
+  } catch {}
+}
+
 // ---------------------------------------------------------------------------
 // 注入:只读索引(主 Agent 不维护,无指示)
 // ---------------------------------------------------------------------------
@@ -1491,6 +1534,12 @@ export function setSnapshotLimitsForTest(input: { maxScopes?: number; maxTotalRo
     maxTotalRows: input.maxTotalRows ?? SNAPSHOT_MAX_TOTAL_ROWS,
     maxBytes: input.maxBytes ?? SNAPSHOT_MAX_BYTES,
   }
+}
+
+export function resetSnapshotCacheForTest() {
+  snapshots.clear()
+  snapshotHits = 0
+  snapshotMisses = 0
 }
 
 type Snapshot = {
@@ -1617,8 +1666,25 @@ export function snapshotRows(scopeID: MemoryScopeID): readonly MemoryRow[] {
     outcome: "rebuilt",
   })
   snapshots.delete(scopeID)
+  // 单个超大作用域不得突破缓存上限:超过总字节/总行数上限时不缓存(仍返回本次结果)
+  if (bytes > snapshotLimits.maxBytes || rows.length > snapshotLimits.maxTotalRows) {
+    perfInfo(PerfPrefix.memory, "snapshot.refresh", {
+      scope: scopeID,
+      rows: rows.length,
+      bytes,
+      durationMs: elapsedMs(startedAt),
+      outcome: "skipped-oversized",
+    })
+    return rows
+  }
   snapshots.set(scopeID, { rows, signature, rendered: new Map(), bytes })
-  // LRU 回收:作用域数 / 总行数 / 实际缓存字节 任一超限都淘汰最久未用(至少保留当前)
+  enforceSnapshotLimits(scopeID)
+  return rows
+}
+
+// LRU 回收:作用域数 / 总行数 / 实际缓存字节 任一超限都淘汰最久未用(至少保留当前作用域;
+// 当前作用域的渲染缓存超限时单独清理渲染缓存)
+function enforceSnapshotLimits(current?: MemoryScopeID) {
   while (snapshots.size > 1) {
     const totals = snapshotTotals()
     if (
@@ -1628,10 +1694,14 @@ export function snapshotRows(scopeID: MemoryScopeID): readonly MemoryRow[] {
     )
       break
     const oldest = snapshots.keys().next().value
-    if (oldest === undefined || oldest === scopeID) break
+    if (oldest === undefined || oldest === current) break
     snapshots.delete(oldest)
   }
-  return rows
+  if (!current) return
+  const snapshot = snapshots.get(current)
+  if (!snapshot) return
+  // 当前作用域自身渲染缓存超限:清空渲染缓存,保证总字节不越界
+  if (snapshot.bytes + renderedBytes(snapshot) > snapshotLimits.maxBytes) snapshot.rendered.clear()
 }
 
 let snapshotHits = 0
@@ -1721,10 +1791,14 @@ function sectionOf(scopeID: MemoryScopeID, title: string, budget: number) {
   const snapshot = snapshots.get(scopeID)
   if (snapshot) {
     const entryBytes = (entry.text.length + 16) * 2
-    // 单作用域渲染缓存:条数上限 + 实际字节上限(超出即整体清空,按需重建)
-    if (snapshot.rendered.size >= RENDER_CACHE_MAX || renderedBytes(snapshot) + entryBytes > RENDER_CACHE_MAX_BYTES)
-      snapshot.rendered.clear()
-    snapshot.rendered.set(key, entry)
+    // 渲染结果上限:单条超过全局字节上限/单作用域渲染上限,或加入后超全局上限时不缓存
+    // (仍返回本次结果),防止超大渲染突破配置上限
+    const withinGlobal = snapshotTotals().bytes + entryBytes <= snapshotLimits.maxBytes
+    const withinScoped = renderedBytes(snapshot) + entryBytes <= RENDER_CACHE_MAX_BYTES
+    if (entryBytes <= RENDER_CACHE_MAX_BYTES && withinGlobal && withinScoped) {
+      if (snapshot.rendered.size >= RENDER_CACHE_MAX) snapshot.rendered.clear()
+      snapshot.rendered.set(key, entry)
+    }
   }
   return entry
 }

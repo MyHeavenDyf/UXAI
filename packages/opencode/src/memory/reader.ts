@@ -32,6 +32,27 @@ export type ReadOutput = {
   latestUser?: MessageV2.Info
 }
 
+// 已完成消息的稳定水位:排除尾部仍在流式生成的 assistant 消息(无 finish 且无 time.completed)
+// 及其对应的 parent 用户消息,保证增量读取不会消费未完成消息、不会把游标推进到它们上
+function stableMessages(messages: MessageV2.WithParts[]): MessageV2.WithParts[] {
+  let cutoff = messages.length
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const info = messages[i]!.info
+    if (info.role !== "assistant") continue
+    if (info.finish !== undefined || info.time.completed !== undefined) continue
+    cutoff = i
+    for (let j = i - 1; j >= 0; j--) {
+      const parent = messages[j]!.info
+      if (parent.role === "user" && parent.id === info.parentID) {
+        cutoff = Math.min(cutoff, j)
+        break
+      }
+    }
+  }
+  if (cutoff === messages.length) return messages
+  return messages.slice(0, cutoff)
+}
+
 export function read(input: ReadInput): ReadOutput {
   const sessionID = input.sessionID as SessionID
   const enoughMessages = MessageV2.countUpTo(sessionID, 2) >= 2
@@ -41,17 +62,25 @@ export function read(input: ReadInput): ReadOutput {
   const at = input.cursor ? MessageV2.locateMessage({ sessionID, messageID: input.cursor }) : undefined
   if (!input.cursor || !at) {
     const page = MessageV2.readWindow({ sessionID, limit: input.backfillLimit, textOnlyParts: true })
+    const messages = stableMessages(page.items)
     return {
-      messages: page.items,
+      messages,
       cursorStatus: input.cursor ? "missing" : "initial",
-      hasMore: page.more,
+      hasMore: page.more && messages.length > 0,
       enoughMessages,
       latestUser,
     }
   }
 
   const page = MessageV2.readWindow({ sessionID, after: at, limit: input.limit, textOnlyParts: true })
-  return { messages: page.items, cursorStatus: "valid", hasMore: page.more, enoughMessages, latestUser }
+  const messages = stableMessages(page.items)
+  return {
+    messages,
+    cursorStatus: "valid",
+    hasMore: page.more && messages.length > 0,
+    enoughMessages,
+    latestUser,
+  }
 }
 
 export * as MemoryReader from "./reader"

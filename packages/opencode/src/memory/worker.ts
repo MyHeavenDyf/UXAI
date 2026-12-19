@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Stream, Scope } from "effect"
+import { Cause, Effect, Exit, Option, Stream, Scope } from "effect"
 import path from "node:path"
 import os from "node:os"
 import type { Bus } from "@/bus"
@@ -75,6 +75,8 @@ export function start(
     provider: Provider.Interface
     llm: LLM.Interface
     config: Config.Interface
+    /** 权威会话状态服务(缺省时尝试从运行上下文读取,再降级到事件维护的忙闲集合) */
+    status?: SessionStatus.Interface
   },
   /** 测试注入:LLM 提取总时长超时(ms);生产默认 10min + 120s 空闲看门狗(extract 内部) */
   timeoutMs?: number,
@@ -127,7 +129,11 @@ export function start(
       }
     }
     const runs = new Map<string, RunState>()
-    // 会话忙闲状态:由 bus 的 session.status 事件维护。自动续提/定时提取执行前复检,
+    // 权威会话状态服务:显式传入优先,其次从运行时上下文获取(缺省为纯事件兜底)
+    const statusService: SessionStatus.Interface | undefined =
+      services.status ??
+      Option.getOrUndefined(yield* Effect.serviceOption(SessionStatus.Service))
+    // 会话忙闲状态:由 bus 的 session.status 事件维护(无权威服务时的兜底)。自动续提/定时提取执行前复检,
     // 流式生成中的会话不读取未完成消息、不提前推进游标(等下一个 idle 事件再触发)
     const busySessions = new Set<string>()
     // 进程级并发/队列上限由 MemoryScheduler 统一持有(跨目录共享),
@@ -172,8 +178,9 @@ export function start(
     ) {
       const st = runs.get(sessionID)
       if (!st) return
-      const queueWaitMs = st.lastEnqueueAt > 0 ? Math.max(0, Date.now() - st.lastEnqueueAt) : 0
-      // 进程级槽位:withPermit 以 Effect.acquireUseRelease 保证获取/释放原子化,
+      // 全局并发槽位的实际等待起点(排队等待时间在拿到槽位后计算)
+      const slotWaitStart = Date.now()
+      // 进程级槽位:withPermit 以 uninterruptibleMask(restore(acquire)) 保证等待可取消、
       // 排队取消、授予瞬间取消、执行中取消(目录/实例销毁)均不泄漏槽位与 waiter。
       // 队列满时返回 deferred → 退避自动重试(不依赖下一次 idle),游标不动。
       const permit = yield* MemoryScheduler.withPermit(
@@ -182,7 +189,12 @@ export function start(
         // 经 refreshConfigState 读取(同时刷新同步守卫缓存 + off 纪元),
         // 并记录本轮的纪元快照——在途任务自此与配置关闭转换解耦
         // (旧任务不得跨关闭存活,P1-2)
-        perfInfo(PerfPrefix.memory, "extract.start", { sessionID, queueWaitMs, ...MemoryScheduler.stats() })
+        const queueWaitMs = Math.max(0, Date.now() - slotWaitStart)
+        perfInfo(PerfPrefix.memory, "extract.start", {
+          sessionID,
+          queueWaitMs,
+          ...MemoryScheduler.stats(),
+        })
         if (Flag.OCTO_DISABLE_MEMORY) return { hasMore: false, cursorFailed: false, busy: false }
         const cfg = yield* refreshConfigState()
         if (memoryDisabled(cfg)) return { hasMore: false, cursorFailed: false, busy: false }
@@ -196,9 +208,18 @@ export function start(
           return { hasMore: false, cursorFailed: false, busy: false }
         }
         if (session.parentID) return { hasMore: false, cursorFailed: false, busy: false }
+        // 权威会话状态查询:优先经 SessionStatus 服务读取真实状态,缺省回退事件维护的忙闲集合
+        const checkBusy = (): Effect.Effect<boolean> =>
+          statusService
+            ? statusService.get(sessionID as never).pipe(
+                Effect.map((status) => status.type !== "idle"),
+                Effect.catchDefect(() => Effect.succeed(busySessions.has(sessionID))),
+                Effect.catch(() => Effect.succeed(busySessions.has(sessionID))),
+              )
+            : Effect.succeed(busySessions.has(sessionID))
         // 复检会话状态:正在流式生成的会话(用户重新发送消息/后台续提并发)不读取消息、
         // 不推进游标;由随后的 idle 事件再次触发
-        if (busySessions.has(sessionID)) {
+        if (yield* checkBusy()) {
           perfInfo(PerfPrefix.memory, "scheduler.defer", {
             sessionID,
             reason: "session-busy",
@@ -249,6 +270,8 @@ export function start(
             Effect.runPromise(refreshConfigState())
               .then(() => undefined)
               .catch(() => undefined),
+          // 读取消息后再复检权威会话状态,封堵「状态检查通过后、实际读取前用户重新发送消息」竞态
+          checkBusy,
         }).pipe(
           Effect.catchDefect(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0, hasMore: false, outcome: "extract-error" })),
           Effect.catch(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0, hasMore: false, outcome: "extract-error" })),
@@ -259,7 +282,7 @@ export function start(
         return {
           hasMore: result.hasMore === true,
           cursorFailed: result.outcome === "cursor-error",
-          busy: false,
+          busy: result.outcome === "session-busy",
         }
       }).pipe(Effect.exit),
       )

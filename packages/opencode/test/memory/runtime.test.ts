@@ -241,6 +241,7 @@ describe("M02: 有界增量读取", () => {
               time: { created },
               agent: "test",
               model: { providerID: "test", modelID: "test" },
+              ...(i % 2 === 1 ? { finish: "end_turn", time: { created, completed: created } } : {}),
             } as never,
           })
           .run(),
@@ -342,6 +343,63 @@ describe("M02: 有界增量读取", () => {
     // 不得退化为会话级全量扫描或临时排序
     expect(details.some((detail) => detail.trim() === "SCAN message")).toBe(false)
     expect(details.some((detail) => detail.includes("USE TEMP B-TREE"))).toBe(false)
+  })
+
+  test("稳定水位:尾部未完成 assistant 及其 parent 用户消息不被读取,完成后才读取", async () => {
+    const { MemoryReader } = await import("@/memory/reader")
+    const ids = seed({ count: 4 })
+    const now = Date.now() + 10_000
+    const uNew = MessageID.ascending()
+    const aNew = MessageID.ascending()
+    const insertMsg = (id: typeof uNew, created: number, data: Record<string, unknown>) =>
+      Database.use((db) =>
+        db
+          .insert(MessageTable)
+          .values({
+            id,
+            session_id: sessionID,
+            time_created: created,
+            time_updated: created,
+            data: data as never,
+          })
+          .run(),
+      )
+    insertMsg(uNew, now, {
+      role: "user",
+      time: { created: now },
+      agent: "test",
+      model: { providerID: "test", modelID: "test" },
+    })
+    insertMsg(aNew, now + 1, {
+      role: "assistant",
+      parentID: uNew,
+      time: { created: now + 1 },
+      agent: "test",
+      model: { providerID: "test", modelID: "test" },
+    })
+    // 仅存在未完成轮次 → 不读取、不推进
+    const blocked = MemoryReader.read({ sessionID, cursor: ids[3], limit: 40, backfillLimit: 100 })
+    expect(blocked.messages.length).toBe(0)
+    expect(blocked.hasMore).toBe(false)
+    // assistant 完成(finish 写入)后可读取整轮(user + assistant)
+    Database.use((db) =>
+      db
+        .update(MessageTable)
+        .set({
+          data: {
+            role: "assistant",
+            parentID: uNew,
+            time: { created: now + 1, completed: now + 2 },
+            finish: "end_turn",
+            agent: "test",
+            model: { providerID: "test", modelID: "test" },
+          } as never,
+        })
+        .where(Database.eq(MessageTable.id, aNew))
+        .run(),
+    )
+    const ready = MemoryReader.read({ sessionID, cursor: ids[3], limit: 40, backfillLimit: 100 })
+    expect(ready.messages.map((m) => m.info.id)).toEqual([uNew, aNew])
   })
 })
 
@@ -625,5 +683,79 @@ describe("第二轮评审回归", () => {
     await persist.ensureSince(persist.PERSONAL_SCOPE_ID)
     expect(persist.buildMergedInjection(scopeKey, 2000, true)).toContain("since_probe")
     expect(persist.snapshotStats().misses).toBe(before)
+  })
+})
+
+describe("第四轮评审回归", () => {
+  test("待写游标:写 -> 读 -> 清,恢复后不再触发 LLM;内存兜底同进程可见", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = MemoryScopeID.make(`mem_pending_cursor_${Date.now()}`)
+    try {
+      expect(persist.readPendingCursor(scope, "ses_p")).toBeUndefined()
+      expect(persist.writePendingCursor(scope, "ses_p", "msg_pending").ok).toBe(true)
+      expect(persist.readPendingCursor(scope, "ses_p")).toBe("msg_pending")
+      persist.clearPendingCursor(scope, "ses_p")
+      expect(persist.readPendingCursor(scope, "ses_p")).toBeUndefined()
+    } finally {
+      fs.rmSync(path.join(memoryDir, scope), { recursive: true, force: true })
+    }
+  })
+
+  test("缓存容量边界:超大作用域不缓存,超大渲染结果不缓存,均不突破上限", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scopeHuge = MemoryScopeID.make(`mem_oversize_${Date.now()}`)
+    const scopeTight = MemoryScopeID.make(`mem_tight_render_${Date.now()}`)
+    try {
+      fs.rmSync(path.join(memoryDir, scopeHuge), { recursive: true, force: true })
+      fs.rmSync(path.join(memoryDir, scopeTight), { recursive: true, force: true })
+      persist.resetSnapshotCacheForTest()
+      await persist.applyActions(
+        scopeHuge,
+        [{ action: "create", type: "project", topic: "huge_topic", content: "长".repeat(300), summary: "s" }] as never[],
+        Date.now(),
+      )
+      persist.setSnapshotLimitsForTest({ maxBytes: 100 })
+      // 超大作用域:仍返回注入结果,但不进入缓存
+      expect(persist.buildMergedInjection(scopeHuge, 2000, false)).toContain("huge_topic")
+      expect(persist.snapshotStats().bytes).toBeLessThanOrEqual(100)
+      expect(persist.snapshotStats().scopes).toBe(0)
+
+      // 行数据可缓存但渲染结果加入后会突破上限:渲染不缓存,总量仍不越界
+      await persist.applyActions(
+        scopeTight,
+        [{ action: "create", type: "project", topic: "tight", content: "正文", summary: "s" }] as never[],
+        Date.now(),
+      )
+      persist.setSnapshotLimitsForTest({ maxBytes: 360 })
+      expect(persist.buildMergedInjection(scopeTight, 2000, false)).toContain("tight")
+      expect(persist.snapshotStats().bytes).toBeLessThanOrEqual(360)
+      expect(persist.snapshotStats().scopes).toBe(1)
+    } finally {
+      persist.setSnapshotLimitsForTest({})
+      persist.resetSnapshotCacheForTest()
+      fs.rmSync(path.join(memoryDir, scopeHuge), { recursive: true, force: true })
+      fs.rmSync(path.join(memoryDir, scopeTight), { recursive: true, force: true })
+    }
+  })
+
+  test("确定性授予瞬间取消:释放与中断紧邻执行,不泄漏槽位与 waiter", async () => {
+    const { MemoryScheduler } = await import("@/memory/scheduler")
+    MemoryScheduler.configure({ max: 1, maxWaiters: 8 })
+    for (let i = 0; i < 20; i++) {
+      const held = await Effect.runPromise(MemoryScheduler.acquire())
+      expect(held).toBeDefined()
+      const waiter = Effect.runFork(MemoryScheduler.withPermit(Effect.never))
+      for (let spin = 0; spin < 100 && MemoryScheduler.stats().pending === 0; spin++) {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+      expect(MemoryScheduler.stats().pending).toBe(1)
+      // 同一同步步骤内:先授予槽位,再立即中断(授予瞬间取消)
+      held!()
+      const interrupt = Effect.runFork(Fiber.interrupt(waiter))
+      await Effect.runPromise(Fiber.join(interrupt))
+      expect(MemoryScheduler.stats().active).toBe(0)
+      expect(MemoryScheduler.stats().pending).toBe(0)
+    }
+    MemoryScheduler.configure({ max: 2, maxWaiters: 128 })
   })
 })

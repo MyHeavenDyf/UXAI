@@ -533,3 +533,28 @@ M01 的版本化快照（revision / epoch / LRU / 跨进程一致性）是本专
 - 热缓存注入 P95(`script/memory-bench.ts`):0 条 0.07ms、10 条 0.18ms、50 条 0.47ms、200 条 1.37ms、500 条 4.71ms
 - `bun typecheck`:通过
 - 仍保留:SQL 复合列游标查询、存量数据/旧游标兼容、墓碑/用户保护/隐私隔离/符号链接检查;未扩大至 M04 异步持久化、M07 前端分页、M05 模型闲忙节流(后续独立阶段)
+
+### 15.7 第四轮收口(PR #1305 最新评审,基于 `23d7ed887`)
+
+#### P1(已修复)
+
+| 评审项 | 处理 |
+|---|---|
+| 1. 已提交批次游标失败禁止重调 LLM | `persist` 新增待写游标 sidecar(`writePendingCursor`/`readPendingCursor`/`clearPendingCursor`,内存兜底 + `.pending-cursors/` 磁盘记录);extract 在记忆提交成功但 `writeCursor` 失败时返回 `cursor-error` 并记录目标游标;下次提取先尝试只重试游标写入,成功则清除标记并直接从新游标继续,不再调用 LLM 执行已完成的 create/update/delete/merge。新增 e2e:阻塞 `.cursors` 后一次提交四类操作,恢复后验证哨兵模型回复未被消费、游标推进、文件/墓碑/`.revision` 完全不变(未重复执行) |
+| 2. busy 检查与读取的竞态 | worker 改为优先读取权威 `SessionStatus` 服务(显式传入或运行时上下文获取,缺失时回退事件集合);extract 新增 `checkBusy` 回调,在数据库读取之后再次复检,忙则返回 `session-busy`(不消费消息、不调模型、不推进游标);`memory/reader` 增加已完成消息稳定水位:排除尾部无 `finish`/`time.completed` 的 assistant 消息及其 parent 用户消息。新增「读取后复检忙」e2e 与未完成消息水位单测 |
+
+#### P2(本轮完成)
+
+- `queueWaitMs`:worker 在拿到全局并发槽位后按 `Date.now() - slotWaitStart` 计算实际槽位等待时间并写入 `extract.start`
+- 缓存字节边界:单作用域行数据超全局字节/行数上限时不缓存;渲染结果超单作用域上限或加入后超全局上限时不缓存(仍返回本次结果),保证任何入口不突破配置上限;新增 `resetSnapshotCacheForTest` 与超大作用域/超大渲染边界单测
+- 新增确定性「槽位授予瞬间取消」测试(同一同步步骤内释放槽位后立即中断等待者,20 轮后 active/pending 均为 0)
+- 保留 SQL 复合列游标、旧游标兼容、墓碑/用户保护/隐私隔离/符号链接检查
+
+#### 本轮自测与性能
+
+- `test/memory/runtime.test.ts`:30 pass(新增稳定水位、待写游标、缓存边界、授予瞬间取消等)
+- `test/memory/e2e.test.ts`:新增 2 例通过(已提交批次幂等恢复、读取后复检忙),原有 `cursor-error` 用例更新为验证「只重试游标、不消费模型回复」
+- `test/memory/` 四文件合计:208 pass / 2 fail(2 例为 dev 基线既有锁接管 10s 超时 vs 5s 用例超时,dev 复现)
+- 热缓存注入 P95(`script/memory-bench.ts`):0 条 0.05ms、10 条 0.21ms、50 条 0.43ms、200 条 1.44ms、500 条 3.38ms
+- `bun typecheck`:通过
+- 未扩大至异步持久化、完整模型资源调度、前端分页等独立阶段
