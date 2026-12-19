@@ -130,7 +130,7 @@ const clientTracker = new RequestTracker()
  * strength of that observation. A later definitive error may supersede a
  * weaker one; a weaker one never overwrites a definitive one.
  */
-const failedRequests = new Map<string, "definitive" | "other">()
+const failedRequests = new Map<string, Map<string, "definitive" | "other">>()
 const disableListeners = new Set<(directory: string) => void>()
 
 function overridesFor(directory: string): Overrides | undefined {
@@ -586,11 +586,16 @@ export const track = {
     const extracted = ModelStatusClassify.extract(error)
     const classification = ModelStatusClassify.classify(extracted)
     if (classification.kind === "ignore") return
-    const observed = failedRequests.get(requestID)
+    const observed = failedRequests.get(requestID)?.get(entry.modelKey)
     const definitive = classification.kind === "definitive"
     if (observed === "definitive") return
     if (observed && !definitive) return
-    failedRequests.set(requestID, definitive ? "definitive" : "other")
+    let byModel = failedRequests.get(requestID)
+    if (!byModel) {
+      byModel = new Map()
+      failedRequests.set(requestID, byModel)
+    }
+    byModel.set(entry.modelKey, definitive ? "definitive" : "other")
     log.info("model-request:failed", {
       requestID,
       providerId: entry.providerID,

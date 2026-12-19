@@ -61,6 +61,7 @@ async function project(
   count = 4,
   remote = false,
   baseURL = `${state.server!.url.origin}/v1`,
+  options?: { seedHealth?: boolean; model?: (id: string) => Record<string, unknown> },
 ) {
   state.sends = []
   const ids = Array.from({ length: count }, (_, index) => (index < 4 ? String.fromCharCode(97 + index) : `m-${index}`))
@@ -85,6 +86,7 @@ async function project(
                     tool_call: true,
                     modalities: { input: ["text"], output: ["text"] },
                     limit: { context: 200000, output: 8192 },
+                    ...(options?.model?.(id) ?? {}),
                   },
                 ]),
               ),
@@ -117,12 +119,13 @@ async function project(
         }),
       )
       ModelStatus.registerModels(ids.map((id) => ({ providerID: "routing", modelID: id })))
-      ids.forEach((id) => {
-        const requestID = `initial-health-${id}`
-        ModelStatus.track.begin({ requestID, providerID: "routing", modelID: id, kind: "primary" })
-        ModelStatus.track.firstToken(requestID, 100)
-        ModelStatus.track.end(requestID, "success")
-      })
+      if (options?.seedHealth !== false)
+        ids.forEach((id) => {
+          const requestID = `initial-health-${id}`
+          ModelStatus.track.begin({ requestID, providerID: "routing", modelID: id, kind: "primary" })
+          ModelStatus.track.firstToken(requestID, 100)
+          ModelStatus.track.end(requestID, "success")
+        })
       const sessionID = SessionID.make("ses_routing")
       await fn({
         model,
@@ -137,7 +140,11 @@ async function project(
           role: "user",
           time: { created: Date.now() },
           agent: "test",
-          model: { providerID: ProviderID.make("auto"), modelID: ModelID.make("auto") },
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ids.map((id) => `routing/${id}`),
+          },
         },
       })
     },
@@ -267,11 +274,15 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(state.sends).toEqual(["a", "b"])
     })
   }, 30000)
-  test("three failures consume the only retry budget", async () => {
+  test("three failures consume the only retry budget and record each candidate", async () => {
     state.handler = () => failure()
     await project(async (input) => {
       expect(Exit.isFailure(await drain(input))).toBe(true)
       expect(state.sends).toEqual(["a", "b", "c"])
+      for (const id of ["a", "b", "c"]) {
+        expect(ModelStatus.health(`routing::${id}`)?.consecutiveFailures).toBe(1)
+        expect(ModelStatus.health(`routing::${id}`)?.errorCode).toBe("PROVIDER_ERROR_TRANSIENT")
+      }
     })
   })
   test("429 honors Retry-After and never resends to the cooling model", async () => {
@@ -344,8 +355,13 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       ).toBe(true)
       expect(state.sends).toHaveLength(0)
     })
+    await project(async (input) => {
+      const { candidates: _candidates, ...model } = input.user.model
+      expect(Exit.isFailure(await drain({ ...input, user: { ...input.user, model } }))).toBe(true)
+      expect(state.sends).toHaveLength(0)
+    })
   })
-  test("visible healthy models work without candidate configuration and constrain failover", async () => {
+  test("explicit candidate list constrains failover", async () => {
     state.handler = (model) => (model === "b" ? failure() : success())
     await project(async (input) => {
       expect(
@@ -376,6 +392,78 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       ModelStatus.invalidateHealth()
       expect(Exit.isFailure(await drain(input))).toBe(true)
       expect(state.sends).toEqual([])
+    })
+  })
+  test("all-gray cold start yields zero sends without mutating status", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        expect(ModelStatus.list().map((item) => item.availability)).toEqual(["unknown", "unknown", "unknown", "unknown"])
+        expect(Exit.isFailure(await drain(input))).toBe(true)
+        expect(state.sends).toEqual([])
+      },
+      {},
+      4,
+      false,
+      undefined,
+      { seedHealth: false },
+    )
+  })
+  test("switches to a small-output fallback model", async () => {
+    state.handler = (model) => (model === "a" ? failure() : success())
+    await project(
+      async (input) => {
+        expect(Exit.isSuccess(await drain(input))).toBe(true)
+        expect(state.sends).toEqual(["a", "b"])
+      },
+      {},
+      4,
+      false,
+      undefined,
+      { model: (id) => (id === "b" ? { limit: { context: 200000, output: 1024 } } : {}) },
+    )
+  })
+  test("long context skips untrusted speed ordering and still dispatches", async () => {
+    state.handler = () => success()
+    await project(async (input) => {
+      const exit = await drain({
+        ...input,
+        messages: [{ role: "user", content: `long ${"x".repeat(80_000)}` }],
+      })
+      expect(Exit.isSuccess(exit)).toBe(true)
+      expect(state.sends).toEqual(["a"])
+    })
+  })
+  test("concurrent sessions keep candidate scopes isolated", async () => {
+    state.handler = () => success()
+    await project(async (input) => {
+      const sessionA = SessionID.make("ses_routing_a")
+      const sessionB = SessionID.make("ses_routing_b")
+      const [a, b] = await Promise.all([
+        drain({
+          ...input,
+          sessionID: sessionA,
+          user: {
+            ...input.user,
+            id: MessageID.make("msg_routing_a"),
+            sessionID: sessionA,
+            model: { ...input.user.model, candidates: ["routing/a"] },
+          },
+        }),
+        drain({
+          ...input,
+          sessionID: sessionB,
+          user: {
+            ...input.user,
+            id: MessageID.make("msg_routing_b"),
+            sessionID: sessionB,
+            model: { ...input.user.model, candidates: ["routing/b"] },
+          },
+        }),
+      ])
+      expect(Exit.isSuccess(a)).toBe(true)
+      expect(Exit.isSuccess(b)).toBe(true)
+      expect(state.sends.sort()).toEqual(["a", "b"])
     })
   })
   test("credential revocation aborts the active stream and blocks stale cached credentials", async () => {
@@ -457,6 +545,9 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(Exit.isSuccess(await drain(input))).toBe(true)
       expect(performance.now() - started).toBeGreaterThanOrEqual(14900)
       expect(state.sends).toEqual(["a", "b"])
+      expect(ModelStatus.health("routing::a")?.consecutiveFailures).toBe(1)
+      expect(ModelStatus.health("routing::a")?.errorCode).toBe("REQUEST_TIMEOUT")
+      expect(ModelStatus.routingSnapshot("routing::a").availability).toBe("unknown")
     })
   }, 25000)
   test("visible partial output is preserved and cannot cause a second send", async () => {

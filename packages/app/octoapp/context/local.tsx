@@ -9,6 +9,7 @@ import { Persist, persisted } from "@/utils/persist"
 import {
   cycleModelVariant,
   getConfiguredAgentVariant,
+  getAutoLabel,
   getLegacyModelVariant,
   getModelRequest,
   getModelVariantPreference,
@@ -272,10 +273,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       )
     }
 
-    const autoLabel = () => {
-      const name = autoRoutedName() ?? autoCandidates()[0]?.name ?? models.list()[0]?.name
-      return name ? `自动选择 (${name})` : "自动选择"
-    }
+    const autoLabel = () => getAutoLabel(autoRoutedName())
 
     const current = () => {
       if (!savedReady()) return undefined

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   cycleModelVariant,
+  getAutoLabel,
   getConfiguredAgentVariant,
   getLegacyModelVariant,
   getModelRequest,
@@ -14,6 +15,11 @@ import {
 } from "./model-variant"
 
 describe("model variant", () => {
+  test("Auto label stays plain until a real model is confirmed", () => {
+    expect(getAutoLabel(undefined)).toBe("自动选择")
+    expect(getAutoLabel("gpt-4o")).toBe("自动选择 (gpt-4o)")
+  })
+
   test("promoting a draft preserves the latest explicit effort after returning to an earlier model", () => {
     const a = { providerID: "provider", modelID: "a" }
     const b = { ...a, modelID: "b" }

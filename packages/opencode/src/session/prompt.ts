@@ -1715,6 +1715,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       return yield* provider.defaultModel()
     })
 
+    const sessionAutoCandidates = Effect.fnUntraced(function* (sessionID: SessionID) {
+      const msgs = yield* sessions.messages({ sessionID })
+      const match = msgs.findLast((m) => m.info.role === "user" && ModelRouting.isAuto(m.info.model))
+      return match?.info.role === "user" ? match.info.model.candidates : undefined
+    })
+
     const createUserMessage = Effect.fn("SessionPrompt.createUserMessage")(function* (input: PromptInput) {
       const agentName = input.agent || (yield* agents.defaultAgent())
       const ag = yield* agents.get(agentName)
@@ -2730,9 +2736,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const defaultAgent = yield* agents.defaultAgent()
       const currentAgent = msgs.findLast((m) => m.info.role === "user")?.info.agent ?? defaultAgent
 
-      const model = input.model
+      const requested = input.model
         ? Provider.parseModel(input.model)
         : yield* lastModel(input.sessionID)
+      const model =
+        ModelRouting.isAuto(requested) && !("candidates" in requested && requested.candidates !== undefined)
+          ? { ...requested, candidates: yield* sessionAutoCandidates(input.sessionID) }
+          : requested
 
       const trimmedArgs = input.arguments.trim()
       const displayText = trimmedArgs ? `/${input.command} ${trimmedArgs}` : `/${input.command}`
@@ -2817,7 +2827,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       }
       template = template.trim()
 
-      const taskModel = yield* Effect.gen(function* () {
+      const requestedModel = yield* Effect.gen(function* () {
         if (cmd.model) return Provider.parseModel(cmd.model)
         if (cmd.agent) {
           const cmdAgent = yield* agents.get(cmd.agent)
@@ -2826,8 +2836,25 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         if (input.model) return Provider.parseModel(input.model)
         return yield* lastModel(input.sessionID)
       })
+      const taskModel =
+        ModelRouting.isAuto(requestedModel) && !("candidates" in requestedModel && requestedModel.candidates !== undefined)
+          ? { ...requestedModel, candidates: yield* sessionAutoCandidates(input.sessionID) }
+          : requestedModel
 
-      yield* getModel(taskModel.providerID, taskModel.modelID, input.sessionID)
+      yield* getModel(
+        taskModel.providerID,
+        taskModel.modelID,
+        input.sessionID,
+        ModelRouting.isAuto(taskModel)
+          ? {
+              candidates: "candidates" in taskModel ? taskModel.candidates : undefined,
+              modalities: new Set(["text"]),
+              tools: true,
+              inputTokens: 0,
+              outputTokens: 1024,
+            }
+          : undefined,
+      )
 
       const agent = yield* agents.get(agentName)
       if (!agent) {
@@ -2864,11 +2891,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         : [...templateParts, ...(input.parts ?? [])]
 
       const userAgent = isSubtask ? (input.agent ?? (yield* agents.defaultAgent())) : agentName
-      const userModel = isSubtask
+      const subtaskUserModel = isSubtask
         ? input.model
           ? Provider.parseModel(input.model)
           : yield* lastModel(input.sessionID)
         : taskModel
+      const userModel =
+        ModelRouting.isAuto(subtaskUserModel) &&
+        !("candidates" in subtaskUserModel && subtaskUserModel.candidates !== undefined)
+          ? { ...subtaskUserModel, candidates: yield* sessionAutoCandidates(input.sessionID) }
+          : subtaskUserModel
 
       yield* plugin.trigger(
         "command.execute.before",

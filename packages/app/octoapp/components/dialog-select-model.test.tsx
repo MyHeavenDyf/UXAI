@@ -27,16 +27,16 @@ const { ModelSelectorPopover, ModelTriggerLabel } = await import("./dialog-selec
 const language = await import("@/context/language")
 const i18n = await import("@opencode-ai/ui/context/i18n")
 
-async function selector(input: { available?: boolean; enabled?: boolean; provider?: string } = {}) {
+async function selector(input: { available?: boolean; enabled?: boolean; provider?: string; label?: string } = {}) {
   const [state, setState] = createStore({ providerID: "provider", modelID: "manual" })
   const selections: unknown[] = []
   const model = {
     autoEnabled: () => input.enabled !== false,
-    autoLabel: () => "自动选择 (Manual)",
+    autoLabel: () => input.label ?? "自动选择 (Manual)",
     autoAvailable: () => input.available !== false,
     current: () => ({
       id: state.modelID,
-      name: state.modelID === "auto" ? "自动选择 (Manual)" : "Manual",
+      name: state.modelID === "auto" ? (input.label ?? "自动选择 (Manual)") : "Manual",
       provider: { id: state.providerID, name: "Provider" },
     }),
     list: () => [
@@ -120,6 +120,19 @@ test("shared Insight/Design selector selects Auto in the model submenu and retur
     reopened.querySelector<HTMLButtonElement>('[data-slot="list-item"]')!.click()
     expect(view.state).toEqual({ providerID: "provider", modelID: "manual" })
     expect(view.container.textContent).toBe("Manual")
+  } finally {
+    view.dispose()
+  }
+})
+
+test("Auto stays plain until a real model is confirmed", async () => {
+  const view = await selector({ label: "自动选择" })
+  try {
+    const submenu = await view.openModels()
+    const auto = submenu.querySelector<HTMLButtonElement>('button[data-slot="model-selector-option"]')!
+    expect(auto.textContent).toBe("自动选择")
+    auto.click()
+    expect(view.container.textContent).toBe("自动选择")
   } finally {
     view.dispose()
   }

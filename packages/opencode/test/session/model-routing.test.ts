@@ -4,12 +4,14 @@ import { ModelRouting } from "../../src/session/model-routing"
 import { ConfigModelRouting } from "../../src/config/model-routing"
 import { ProviderTest } from "../fake/provider"
 import { ModelID } from "../../src/provider/schema"
+import { ModelStatusClassify } from "../../src/model-status/classify"
 
 const req: ModelRouting.Requirements = {
   modalities: new Set(["text"]),
   tools: true,
   inputTokens: 100,
   outputTokens: 1024,
+  candidates: ["openai/a", "openai/b", "openai/c"],
 }
 const healthy: ModelRouting.Health = {
   availability: "available",
@@ -42,13 +44,22 @@ describe("Auto hard filters and deterministic health tiers", () => {
       ranked([{ ...healthy, performanceFresh: false }, healthy, { ...healthy, availability: "busy" }])[0].model.id,
     ).toBe(ModelID.make("b"))
   })
-  test("freshness and missing metrics use stable keys without invented speed", () => {
-    expect(ranked([{ ...healthy, ttftMs: null }, healthy, healthy])[0].model.id).toBe(ModelID.make("a"))
+  test("freshness and missing metrics keep stable order without disabling measured speeds", () => {
+    expect(ranked([{ ...healthy, ttftMs: null }, healthy, healthy])[0].model.id).toBe(ModelID.make("b"))
+    expect(
+      ranked([{ ...healthy, ttftMs: null }, { ...healthy, ttftMs: 200 }, { ...healthy, ttftMs: 50 }]).map(
+        (item) => item.model.id,
+      ),
+    ).toEqual([ModelID.make("c"), ModelID.make("b"), ModelID.make("a")])
     expect(ranked(models.map(() => ({ ...healthy, performanceFresh: false })))[0].tier).toBe(1)
+    expect(ranked(models.map(() => ({ ...healthy, ttftMs: null })))[0].model.id).toBe(ModelID.make("a"))
   })
-  test("same tier affinity wins but never crosses tiers", () => {
-    expect(ranked([healthy, { ...healthy, ttftMs: 9999 }, healthy], req, new Set(), "openai::b")[0].model.id).toBe(
+  test("same tier affinity only applies within the comparable speed range and never crosses tiers", () => {
+    expect(ranked([healthy, { ...healthy, ttftMs: 110 }, healthy], req, new Set(), "openai::b")[0].model.id).toBe(
       ModelID.make("b"),
+    )
+    expect(ranked([healthy, { ...healthy, ttftMs: 9999 }, healthy], req, new Set(), "openai::b")[0].model.id).toBe(
+      ModelID.make("a"),
     )
     expect(
       ranked([healthy, { ...healthy, availability: "busy" }, healthy], req, new Set(), "openai::b")[0].model.id,
@@ -71,8 +82,9 @@ describe("Auto hard filters and deterministic health tiers", () => {
       ),
     ).toHaveLength(0)
   })
-  test("unknown health and models outside the visible list are excluded", () => {
+  test("unknown health, missing candidates and models outside the visible list are excluded", () => {
     expect(ranked(models.map(() => ({ ...healthy, availability: "unknown" })))).toHaveLength(0)
+    expect(ranked(models.map(() => healthy), { ...req, candidates: undefined })).toHaveLength(0)
     expect(
       ranked(
         models.map(() => healthy),
@@ -87,7 +99,7 @@ describe("Auto hard filters and deterministic health tiers", () => {
     ).toHaveLength(0)
   })
   test("unknown catalog limits reuse manual fallback while explicit limits still filter", () => {
-    const model = ProviderTest.model({ limit: { context: 0, output: 0 } })
+    const model = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 0, output: 0 } })
     expect(ModelRouting.rank([model], req, () => healthy, new Set())).toHaveLength(1)
     expect(
       ModelRouting.rank([{ ...model, limit: { context: 0, output: 512 } }], req, () => healthy, new Set()),
@@ -146,6 +158,10 @@ describe("Auto hard filters and deterministic health tiers", () => {
     expect(decode({ idleTimeoutMs: 120000 })).toEqual({ idleTimeoutMs: 120000 })
   })
   test("only explicit temporary status errors can fail over", () => {
+    expect(ModelStatusClassify.classify(ModelStatusClassify.extract(new ModelRouting.IdleTimeout()))).toEqual({
+      kind: "timeout",
+      reasonCode: "REQUEST_TIMEOUT",
+    })
     for (const statusCode of [429, 502, 503, 504]) expect(ModelRouting.recoverable({ statusCode })).toBe(true)
     for (const statusCode of [400, 401, 403, 404, 500]) expect(ModelRouting.recoverable({ statusCode })).toBe(false)
     expect(ModelRouting.recoverable(new Error("fetch failed"))).toBe(false)
@@ -188,6 +204,65 @@ describe("parsed-stream watchdog and attempt fence", () => {
     ).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
     expect(received).not.toContain("late")
     expect(ctrl.signal.aborted).toBe(true)
+  })
+  test("empty text/reasoning placeholders neither extend timeout nor block safe failover", async () => {
+    const watchdog = new ModelRouting.Watchdog(20, new AbortController())
+    watchdog.start()
+    async function* source() {
+      yield { type: "text-start", id: "t" } as never
+      yield { type: "reasoning-start", id: "r" } as never
+      yield event("text-delta", "")
+      yield event("reasoning-delta", "")
+      yield { type: "tool-input-delta", id: "c", delta: "" } as never
+      await new Promise(() => {})
+    }
+    let caught: unknown
+    try {
+      for await (const _ of watchdog.events(source())) {
+      }
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(ModelRouting.IdleTimeout)
+    expect(watchdog.committed).toBe(false)
+    expect(ModelRouting.recoverable(caught)).toBe(true)
+  })
+  test("non-empty reasoning or text commits content and prevents later failover", async () => {
+    for (const type of ["text-delta", "reasoning-delta"] as const) {
+      const watchdog = new ModelRouting.Watchdog(20, new AbortController())
+      watchdog.start()
+      async function* source() {
+        yield event(type, "visible")
+        await new Promise(() => {})
+      }
+      await expect(
+        (async () => {
+          for await (const _ of watchdog.events(source())) {
+          }
+        })(),
+      ).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+      expect(watchdog.committed).toBe(true)
+    }
+  })
+  test("tool execution pauses the watchdog and resumes timing for a post-tool stall", async () => {
+    const watchdog = new ModelRouting.Watchdog(20, new AbortController())
+    watchdog.start()
+    async function* source() {
+      watchdog.tool()
+      await Bun.sleep(40)
+      expect(watchdog.ctrl.signal.aborted).toBe(false)
+      watchdog.resume()
+      await new Promise(() => {})
+      yield event("text-delta", "late")
+    }
+    await expect(
+      (async () => {
+        for await (const _ of watchdog.events(source())) {
+        }
+      })(),
+    ).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+    expect(watchdog.committed).toBe(true)
+    expect(watchdog.ctrl.signal.aborted).toBe(true)
   })
   test("valid text and reasoning keep an attempt alive beyond its idle duration", async () => {
     const watchdog = new ModelRouting.Watchdog(30, new AbortController())
@@ -255,6 +330,7 @@ describe("parsed-stream watchdog and attempt fence", () => {
       now += timeout + 5001
       jobs.filter((job) => !job.cancelled && job.at <= now).forEach((job) => job.callback())
       await expect(wake).rejects.toThrow("连接等待已中断")
+      expect(ModelRouting.isLocalWait(sleeping.ctrl.signal.reason)).toBe(true)
       expect(ModelRouting.recoverable(sleeping.ctrl.signal.reason)).toBe(false)
     }
   })

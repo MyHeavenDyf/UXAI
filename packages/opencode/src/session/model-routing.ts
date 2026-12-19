@@ -10,6 +10,7 @@ import { Token } from "@/util/token"
 import type { LLM } from "./llm"
 
 export const AUTO = { providerID: "auto", modelID: "auto" } as const
+const AFFINITY_SPEED_TOLERANCE = 1.2
 export const isAuto = (model: { providerID: string; modelID: string }) =>
   model.providerID === AUTO.providerID && model.modelID === AUTO.modelID
 
@@ -71,9 +72,10 @@ export function rank(
   attempted: ReadonlySet<string>,
   current?: string,
 ) {
-  const visible = req.candidates && new Set(req.candidates)
+  if (req.candidates === undefined) return []
+  const visible = new Set(req.candidates)
   const candidates = models.flatMap((model) => {
-    if (visible && !visible.has(`${model.providerID}/${model.id}`)) return []
+    if (!visible.has(`${model.providerID}/${model.id}`)) return []
     const key = ModelKey.make(model.providerID, model.id)
     if (attempted.has(key) || !model.capabilities.output.text || (req.tools && !model.capabilities.toolcall)) return []
     if ([...req.modalities].some((type) => type === "unsupported" || !model.capabilities.input[type])) return []
@@ -116,14 +118,23 @@ export function rank(
         : null
     return [{ model, key, tier, ect }]
   })
-  const tier = Math.min(...candidates.map((item) => item.tier))
-  // Partial performance data must not invent an ordering between incomparable models.
-  const comparable = candidates.filter((item) => item.tier === tier).every((item) => item.ect !== null)
+  const topTier = Math.min(...candidates.map((item) => item.tier))
+  const top = candidates.filter((item) => item.tier === topTier)
+  const measured = top.flatMap((item) => (item.ect === null ? [] : [item.ect]))
+  const fastest = measured.length ? Math.min(...measured) : undefined
+  const currentItem = top.find((item) => item.key === current)
+  const affinity =
+    currentItem &&
+    (fastest === undefined ||
+      (currentItem.ect !== null && currentItem.ect <= fastest * AFFINITY_SPEED_TOLERANCE))
+      ? current
+      : undefined
   return candidates.sort(
     (a, b) =>
       a.tier - b.tier ||
-      Number(b.key === current) - Number(a.key === current) ||
-      (comparable ? (a.ect ?? 0) - (b.ect ?? 0) : 0) ||
+      Number(b.key === affinity) - Number(a.key === affinity) ||
+      Number(a.ect === null) - Number(b.ect === null) ||
+      (a.ect ?? 0) - (b.ect ?? 0) ||
       a.key.localeCompare(b.key),
   )
 }
@@ -138,6 +149,8 @@ export const select = (
   Effect.gen(function* () {
     if (cfg.modelRouting?.enabled === false || !provider.routingModels)
       return yield* Effect.fail(new Error("Auto 选模未启用，请手动选择模型"))
+    if (req.candidates === undefined)
+      return yield* Effect.fail(new Error("Auto 缺少候选范围，请重新选择模型"))
     const snapshot = yield* provider.routingModels()
     const ctx = yield* InstanceState.context
     ModelStatus.checkRoutingScope(snapshot.scope, ctx)
@@ -154,10 +167,22 @@ export const select = (
   })
 
 export class IdleTimeout extends Error {
+  readonly code = "ETIMEDOUT"
   constructor() {
     super("模型无响应，生成已中断，请重试或手动选择模型")
     this.name = "ModelRoutingIdleTimeout"
   }
+}
+
+export class LocalWaitError extends Error {
+  constructor() {
+    super("连接等待已中断，请重试")
+    this.name = "ModelRoutingLocalWait"
+  }
+}
+
+export function isLocalWait(error: unknown) {
+  return error instanceof LocalWaitError
 }
 
 export function recoverable(error: unknown) {
@@ -214,7 +239,7 @@ export class Watchdog {
     this.cancelTimer = this.clock.schedule(() => {
       this.waited = this.clock.now() - this.lastProgress
       // Event-loop suspension cannot distinguish sleep from a stalled provider. Stop, do not fan out.
-      const error = this.waited > this.timeout + 5_000 ? new Error("连接等待已中断，请重试") : new IdleTimeout()
+      const error = this.waited > this.timeout + 5_000 ? new LocalWaitError() : new IdleTimeout()
       this.reject?.(error)
       this.ctrl.abort(error)
     }, this.timeout)
@@ -225,6 +250,12 @@ export class Watchdog {
     this.committed = true
     this.paused = true
     this.cancelTimer?.()
+  }
+
+  resume() {
+    if (!this.paused || this.ctrl.signal.aborted) return
+    this.paused = false
+    this.reset()
   }
 
   assert() {
@@ -246,7 +277,11 @@ export class Watchdog {
         if (event.type === "error") throw event.error
         if (isProgress(event)) this.reset()
         // Existing Harness persists these events immediately. Never replace committed fragments.
-        if (["text-start", "reasoning-start", "tool-input-start", "tool-call", "finish-step"].includes(event.type))
+        if (
+          ((event.type === "text-delta" || event.type === "reasoning-delta") && event.text.length > 0) ||
+          (event.type === "tool-input-delta" && event.delta.length > 0) ||
+          ["tool-input-start", "tool-call", "finish-step"].includes(event.type)
+        )
           this.committed = true
         yield event
       }

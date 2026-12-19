@@ -35,6 +35,10 @@ export function getReasoningLabel(variant: string | undefined) {
   return variant.charAt(0).toUpperCase() + variant.slice(1)
 }
 
+export function getAutoLabel(modelName: string | undefined) {
+  return modelName ? `自动选择 (${modelName})` : "自动选择"
+}
+
 export function getModelRequest(selection: (AgentModel & { variant?: string }) | undefined) {
   return {
     model: selection

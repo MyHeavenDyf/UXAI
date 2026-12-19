@@ -235,9 +235,13 @@ const live: Layer.Layer<
           const execute = value.execute
           tools[name] = {
             ...value,
-            execute: (...args) => {
+            execute: async (...args) => {
               input.routingAttempt!.tool()
-              return execute(...args)
+              try {
+                return await execute(...args)
+              } finally {
+                input.routingAttempt!.resume()
+              }
             },
           }
         })
@@ -614,7 +618,8 @@ const live: Layer.Layer<
                   }
                   // 中断（取消 / 提前结束）由 scope finalizer 收敛为 cancelled。
                   if (Cause.hasInterruptsOnly(exit.cause)) return
-                  if (!(Cause.squash(exit.cause) instanceof ModelRouting.IdleTimeout)) fail(Cause.squash(exit.cause))
+                  const error = Cause.squash(exit.cause)
+                  if (!ModelRouting.isLocalWait(error)) fail(error)
                 }),
               ),
             )

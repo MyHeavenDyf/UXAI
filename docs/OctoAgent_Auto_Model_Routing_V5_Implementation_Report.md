@@ -5,7 +5,7 @@
 
 ## 本轮补全与修正（2026-12-19）
 
-- 模型选择器中的 Auto 文案改为「自动选择 (模型名)」：优先显示当前会话 Auto 最近实际使用的模型，没有历史记录时回退到首个可选模型；触发器和菜单选项保持一致。
+- 模型选择器中的 Auto 文案改为「自动选择 (模型名)」：仅当当前会话 Auto 已真实调用模型后显示实际模型名，未实际调用时只显示「自动选择」；触发器和菜单选项保持一致。
 - `modelRouting.enabled=false` 或没有可选模型时，已保存的 `auto/auto` 选择不再通过前端校验，自动回退到手动模型，避免继续发送到服务端后被拒绝。
 - 补齐遗漏的 Auto 模型解析：记忆提取改用关联 assistant 消息的真实模型解析标题模型；分享同步跳过 `auto/auto` 并收集真实的 assistant 模型；本地文本附件展开与子任务选模复用真实候选范围，避免把 `auto` 直接传给 Provider。
 - 标题任务在 Auto failover 后使用 assistant 消息上的实际模型；标题和压缩内部调用增加 `routingDisabled` 旁路，避免已解析真实模型后再次进入 Auto 选择或绕过标题重试配置。
@@ -16,6 +16,31 @@
 - 清理本地 `.gitignore` 的宽泛忽略改动，不提交 `docs/*`、`.opencode/*` 等无关未跟踪文件。
 
 自测结果：后端 `classify`、`manager`、`model-routing` 71 通过、0 失败；真实 SDK 集成 `model-routing-integration` 20 通过、1 个专用性能用例跳过、0 失败；前端模型选择器/标签页 DOM 测试 8 通过、0 失败；`packages/opencode` 与 `packages/app` 的 `bun typecheck` 均通过；`git diff --check` 通过。
+
+
+## 最后一轮收敛（PR #1306 / ca9bb6b 之后）
+
+- 速度排序：仍按健康层级优先；同一层级内，有速度数据的模型按 ECT 排序，缺速度数据的模型排在已测速模型之后，不再因单个模型缺数据导致整层退化为 modelKey 排序；当前模型亲和性只在其位于最高合格层且预计耗时不超过同层最快模型 1.2 倍（或整层均无速度数据）时生效。
+- Auto 无响应超时（`IdleTimeout`）标记为 `ETIMEDOUT` 并复用 `ModelStatus.track.attemptFailed` 记录为 `REQUEST_TIMEOUT` 故障，进入现有健康状态与冷却闭环；用户取消、休眠/事件循环阻塞产生的 `LocalWaitError` 不记录为模型故障。Model Status 的失败去重改为按 `(requestID, modelKey)` 隔离，同一次 Auto 切换中不同候选模型的失败均能正确记录，同一候选重试仍只记一次。
+- `candidates` 缺失规则改为 fail-closed：`rank` 直接返回空，`select` 明确报「Auto 缺少候选范围，请重新选择模型」；仅使用现有 Provider 目录权限/凭据/启用状态与客户端候选交集，不新增权限服务。命令压缩与命令模型路径从会话最近一次 Auto 用户消息继承既有候选范围，旧消息无候选时不扩大范围。
+- 工具执行完成后恢复 Watchdog 计时（`tool()` 暂停、`execute` finally 中 `resume()`）；工具执行仍保持 `committed=true`，执行后模型流停滞触发超时也只停止当前调用，不自动切换、不重复执行工具。
+- 空正文/空推理占位事件（`text-start`、`reasoning-start`、空 delta）不再标记已提交，也不延长超时；仅在真实非空正文/推理/tool 参数或工具调用出现后才提交并禁止自动切换。
+- 新增测试：速度缺失与亲和性范围、候选缺失零发送、Auto 超时进入健康状态、工具完成后驻留超时恢复、空占位安全切换、小输出模型切换、长上下文 Auto 压缩、全部灰灯冷启动、多会话并发隔离、Auto 标签在未调用/已确认两态。
+- 真实模型验证：使用本机已配置的 `deepseek/deepseek-v4-flash` 通过 Auto 选择路径实际发起请求，回调确认选中 `deepseek/deepseek-v4-flash`，返回文本 `pong`（临时项目隔离，未输出凭据）。
+- 最新回归：model-status 全部 12 个测试文件 **189 通过 0 失败**；routing/classify/manager 单测 **74 通过 0 失败**；真实 SDK 集成 **24 通过 1 跳过 0 失败**；compaction **102 通过 0 失败**（其中包含新增 Auto 长上下文压缩用例）；前端模型选择器/变体/状态/标签页 DOM **54 通过 0 失败**；opencode 与 app `bun typecheck` 通过，`git diff --check` 通过。额外并入 `processor-effect.test.ts` 的联合运行出现 4 项既有 Harness 计时/上下文回归失败（retry backoff 中断计时、text-start 计时、缺失 usage 估算、上下文预算早停），均属于报告前文已记录的既有失败类型，与 Auto 分支路径无关。
+
+### PR 描述建议
+
+**标题**：Auto 智能选模 V5.0：健康感知、安全超时切换与候选边界收敛
+
+**摘要**：
+- 复用现有配置、Provider 目录与 Model Status，在 Insight/Design 模型选择器增加 Auto；严格健康分层，同层按可比速度排序，亲和性限幅生效，缺速度样本不再影响整层排序。
+- Auto 调用支持首包/流式空闲超时（默认 60 秒，15–600 秒可配）、最多 3 次实际发送与统一恢复预算；工具执行暂停并恢复计时，已提交内容/工具副作用不重放；空正文/空推理占位可安全超时切换。
+- Auto 超时记录到现有 Model Status（`REQUEST_TIMEOUT`），取消/休眠/本地阻塞不误判模型故障；`candidates` 缺失时 fail-closed，不扩大权限或数据边界。
+- 复用 SessionStatus 显示两秒恢复提示，实际模型写入 assistant 消息；选择器仅在实际调用确认模型后显示「自动选择 (模型名)」，未调用时仅显示「自动选择」。
+- 标题、压缩、记忆提取、分享同步、附件读取与子任务路径补齐 Auto 解析；不新增健康服务、数据库、轮询、SSE 连接或跨模型事务。
+
+**验证**：model-status 189 pass；routing/classify/manager 74 pass；SDK 集成 24 pass / 1 skip；compaction 102 pass；前端 54 pass；opencode/app typecheck 通过；真实模型 `deepseek/deepseek-v4-flash` Auto 调用返回 `pong`；已知既有 Harness 计时类基线失败见实现报告。
 
 ## 实现范围
 
@@ -31,7 +56,7 @@
 
 ## 必须说明的安全边界
 
-按用户最新要求，不再要求配置 `modelRouting.allowedModels`。Insight / Design 在请求中自动携带当前已连接、可见、可手动选择的模型 ID，作为当前调用的候选范围；服务端将其与已有 Provider 目录权限、凭据、启用状态和能力要求取交集。初选、发送前校验、备用切换及压缩均沿用该范围，客户端提供的候选不能扩大服务端权限。
+按用户最新要求，不再要求配置 `modelRouting.allowedModels`。Insight / Design 在请求中自动携带当前已连接、可见、可手动选择的模型 ID，作为当前调用的候选范围；服务端将其与已有 Provider 目录权限、凭据、启用状态和能力要求取交集。初选、发送前校验、备用切换及压缩均沿用该范围，客户端提供的候选不能扩大服务端权限。`candidates` 缺失时 fail-closed（零候选），不会回退为服务端全量模型；仅命令压缩等内部路径会继承同一会话既有 Auto 候选范围。
 
 复用既有状态灯结果：绿色模型优先，未受阻断的黄色模型可作为次选；红色、未知灰色及冷却中的模型不自动调用。首次初始化路由作用域复用当前健康状态，后续凭据或目录作用域变更仍清理旧健康样本。已在模型管理中显式显示的默认隐藏模型可以参与候选，无需二次配置。
 
