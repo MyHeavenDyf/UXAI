@@ -157,4 +157,33 @@ describe("M11-0-7 AT-23", () => {
     ).text()
     expect(insights).not.toContain('title="会话信息"')
   })
+
+  test("定时任务 schedule.* 文案 en/zh 齐全且英文无中文", async () => {
+    const keys = Object.keys(en as Record<string, string>).filter((key) => key.startsWith("schedule."))
+    expect(keys.length).toBeGreaterThan(80)
+    for (const key of keys) {
+      const englishValue = (en as Record<string, string>)[key]
+      const chineseValue = (zh as Record<string, string>)[key]
+      expect(typeof chineseValue, `zh.ts 缺少 ${key}`).toBe("string")
+      expect(chineseValue, `zh.ts 的 ${key} 为空`).not.toBe("")
+      expect(englishValue, `en.ts 的 ${key} 仍是中文`).not.toMatch(CJK)
+    }
+  })
+
+  test("定时任务组件已接 i18n（不再硬编码关键中文）", async () => {
+    const content = await Bun.file(
+      new URL("../../components/schedule-content.tsx", import.meta.url),
+    ).text()
+    const history = await Bun.file(
+      new URL("../../components/schedule-history.tsx", import.meta.url),
+    ).text()
+    const dialog = await Bun.file(
+      new URL("../../components/schedule-create-dialog.tsx", import.meta.url),
+    ).text()
+    expect(content).toContain('language.t("schedule.title")')
+    expect(content).not.toContain('>定时任务</h1>')
+    expect(history).toContain('language.t("schedule.history.statusFilter")')
+    expect(dialog).toContain('language.t("schedule.form.name")')
+    expect(dialog).not.toContain('aria-label="任务名称"')
+  })
 })

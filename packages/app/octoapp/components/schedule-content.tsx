@@ -8,6 +8,7 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useLayout } from "@/context/layout"
 import { useProjectDir } from "@/hooks/use-project-dir"
+import { useLanguage } from "@/context/language"
 import { INSIGHT_AGENT, MAKE_AGENT } from "@/constants/agent"
 import type { ScheduleTask } from "@opencode-ai/sdk/v2/client"
 import { ScheduleCreateDialog } from "@/components/schedule-create-dialog"
@@ -18,26 +19,18 @@ import "./schedule-task-menu.css"
 
 // 定时任务管理页:列表当前工作区的任务,支持新建/删除,
 // schedule.* 事件实时刷新(任务生命周期 + 每次执行推进 next_run_at/last_run_at)。
-const DAY_LABELS = ["一", "二", "三", "四", "五", "六", "日"]
-
-function describeSchedule(schedule: ScheduleTask["schedule"]): string {
-  switch (schedule.kind) {
-    case "daily":
-      return `每天 ${schedule.time.replace(/^0/, "")}`
-    case "weekly":
-      return `每周${schedule.days.map((day) => DAY_LABELS[Number(day) - 1] ?? "").join("、")} ${schedule.time}`
-    case "monthly":
-      return `每月 ${Number(schedule.day)} 号 ${schedule.time}`
-    case "once":
-      return `单次 ${new Date(Number(schedule.run_at)).toLocaleString()}`
-    case "interval":
-      return `每 ${Number(schedule.seconds)} 秒`
-    case "cron":
-      return `cron "${schedule.expr}"`
-  }
-}
+const DAY_KEYS = [
+  "schedule.day.1",
+  "schedule.day.2",
+  "schedule.day.3",
+  "schedule.day.4",
+  "schedule.day.5",
+  "schedule.day.6",
+  "schedule.day.7",
+] as const
 
 export const ScheduleContent: Component = () => {
+  const language = useLanguage()
   const dialog = useDialog()
   const globalSDK = useGlobalSDK()
   const layout = useLayout()
@@ -70,12 +63,47 @@ export const ScheduleContent: Component = () => {
       ) ?? []
     },
   )
-  const templates = [
-    { name: "行业资讯精简周报", prompt: "整理本周行业资讯，列出关键动态、来源和影响。" },
-    { name: "竞品动态推送", prompt: "整理近期竞品动态，汇总产品更新和重要变化并注明来源。" },
-  ]
+  const describeSchedule = (schedule: ScheduleTask["schedule"]) => {
+    switch (schedule.kind) {
+      case "daily":
+        return language.t("schedule.describe.daily", { time: schedule.time.replace(/^0/, "") })
+      case "weekly":
+        return language.t("schedule.describe.weekly", {
+          days: schedule.days
+            .map((day) => {
+              const key = DAY_KEYS[Number(day) - 1]
+              return key ? language.t(key) : ""
+            })
+            .join(language.t("schedule.daySeparator")),
+          time: schedule.time,
+        })
+      case "monthly":
+        return language.t("schedule.describe.monthly", { day: Number(schedule.day), time: schedule.time })
+      case "once":
+        return language.t("schedule.describe.once", {
+          time: new Date(Number(schedule.run_at)).toLocaleString(language.intl()),
+        })
+      case "interval":
+        return language.t("schedule.describe.interval", { seconds: Number(schedule.seconds) })
+      case "cron":
+        return language.t("schedule.describe.cron", { expr: schedule.expr })
+    }
+  }
+  const templates = createMemo(() => [
+    {
+      name: language.t("schedule.template.industryNews.name"),
+      prompt: language.t("schedule.template.industryNews.prompt"),
+    },
+    {
+      name: language.t("schedule.template.competitor.name"),
+      prompt: language.t("schedule.template.competitor.prompt"),
+    },
+  ])
   const failure = (error: unknown) =>
-    showToast({ title: "操作失败", description: error instanceof Error ? error.message : String(error) })
+    showToast({
+      title: language.t("schedule.toast.failed"),
+      description: error instanceof Error ? error.message : String(error),
+    })
   const toggle = async (item: { name: string; prompt: string }, task?: ScheduleTask) => {
     const directory = projectDir()
     if (!directory) return
@@ -132,7 +160,7 @@ export const ScheduleContent: Component = () => {
       .schedule.runNow({ id: task.id })
       .catch(failure)
     if (result && typeof result === "object" && "data" in result && result.data)
-      showToast({ title: "已触发运行" })
+      showToast({ title: language.t("schedule.toast.triggered") })
   }
 
   const rename = (task: ScheduleTask) => {
@@ -146,10 +174,10 @@ export const ScheduleContent: Component = () => {
           const result = await client.schedule.rename({ id: task.id, name }).catch(() => undefined)
           const err = (result as { error?: { message?: string } } | undefined)?.error
           if (!result?.data || err) {
-            showToast({ title: "重命名失败", description: err?.message })
+            showToast({ title: language.t("schedule.toast.renameFailed"), description: err?.message })
             return
           }
-          showToast({ title: `已重命名为「${name}」` })
+          showToast({ title: language.t("schedule.toast.renamed", { name }) })
           refresh(directory)
           dialog.close()
         }}
@@ -167,10 +195,12 @@ export const ScheduleContent: Component = () => {
           const result = await client.schedule.remove({ id: task.id }).catch(() => undefined)
           const err = (result as { error?: { message?: string } } | undefined)?.error
           if (!result?.data || err) {
-            showToast({ title: "删除失败", description: err?.message })
+            showToast({ title: language.t("schedule.toast.deleteFailed"), description: err?.message })
             return
           }
-          showToast({ title: `已删除「${task.name ?? task.prompt.slice(0, 20)}」` })
+          showToast({
+            title: language.t("schedule.toast.deleted", { name: task.name ?? task.prompt.slice(0, 20) }),
+          })
           refresh(directory)
           dialog.close()
         }}
@@ -188,8 +218,8 @@ export const ScheduleContent: Component = () => {
         }}
       >
         <div class="flex min-w-0 flex-col gap-1">
-          <h1 class="text-[24px] leading-8 font-bold">定时任务</h1>
-          <p class="text-[14px] leading-[22px]">按计划自动执行任务，在任意对话中描述你想定期做的事，即可快速创建</p>
+          <h1 class="text-[24px] leading-8 font-bold">{language.t("schedule.title")}</h1>
+          <p class="text-[14px] leading-[22px]">{language.t("schedule.subtitle")}</p>
         </div>
         <div class="ml-auto flex shrink-0 items-center gap-2 text-[14px] leading-[22px]">
           <button
@@ -197,7 +227,7 @@ export const ScheduleContent: Component = () => {
             class="inline-flex h-8 min-w-[88px] items-center justify-center whitespace-nowrap rounded-full bg-[#f3f3f3] px-4 text-[rgba(25,25,25,0.9)]"
             onClick={() => openCreate()}
           >
-            手动创建
+            {language.t("schedule.create.manual")}
           </button>
           <button
             type="button"
@@ -212,7 +242,7 @@ export const ScheduleContent: Component = () => {
                 navigate(`${surface().conversationRoute}/${result.data.id}`)
             }}
           >
-            在对话中创建
+            {language.t("schedule.create.inChat")}
           </button>
         </div>
       </header>
@@ -221,7 +251,7 @@ export const ScheduleContent: Component = () => {
         style={{ "font-family": '"HarmonyOS Sans SC", var(--font-family-sans, system-ui), sans-serif' }}
       >
         <div class="flex gap-8 mb-8">
-          <For each={["已配置", "执行历史"]}>
+          <For each={[language.t("schedule.tab.configured"), language.t("schedule.tab.history")]}>
             {(label, i) => (
               <button
                 type="button"
@@ -239,8 +269,8 @@ export const ScheduleContent: Component = () => {
           </For>
         </div>
         <Show when={historyTab()}>
-          <Show when={!history.error} fallback={<p role="alert">执行历史加载失败</p>}>
-            <Show when={!history.loading || history.latest} fallback={<p role="status">加载中…</p>}>
+          <Show when={!history.error} fallback={<p role="alert">{language.t("schedule.history.failed")}</p>}>
+            <Show when={!history.loading || history.latest} fallback={<p role="status">{language.t("schedule.loading")}</p>}>
               <ScheduleHistory runs={history.latest ?? []} />
             </Show>
           </Show>
@@ -250,7 +280,7 @@ export const ScheduleContent: Component = () => {
             class="rounded-[16px] p-4 flex flex-col gap-3"
             style={{ "box-shadow": "inset 0 0 0 1px rgba(0, 0, 0, 0.1)" }}
           >
-            <Show when={state.loaded} fallback="加载中…">
+            <Show when={state.loaded} fallback={language.t("schedule.loading")}>
               <For
                 each={[
                   ...state.tasks
@@ -258,9 +288,9 @@ export const ScheduleContent: Component = () => {
                     .map((task) => ({
                       item: { name: task.name || task.prompt, prompt: task.prompt },
                       task,
-                      template: templates.some((t) => t.name === task.name && t.prompt === task.prompt),
+                      template: templates().some((t) => t.name === task.name && t.prompt === task.prompt),
                     })),
-                  ...templates
+                  ...templates()
                     .filter(
                       (t) =>
                         !state.tasks.some(
@@ -294,21 +324,21 @@ export const ScheduleContent: Component = () => {
                             <circle cx="7" cy="7" r="6" />
                             <path d="M7 3v4l2.5 2.5" stroke-linecap="round" />
                           </svg>
-                          {row.task ? describeSchedule(row.task.schedule) : "每天 9:20"}
+                          {row.task ? describeSchedule(row.task.schedule) : language.t("schedule.default.daily")}
                         </span>
                         <Show when={row.template}>
                           <span
                             class="rounded-full px-2 text-[12px] leading-5"
                             style={{ background: "rgba(0, 0, 0, 0.05)" }}
                           >
-                            任务模板
+                            {language.t("schedule.template")}
                           </span>
                         </Show>
                         <Show when={row.task && !row.template}>
                           <span
                             class="inline-flex items-center gap-2"
                             style={{ color: "rgba(0, 0, 0, 0.6)" }}
-                            title="WeLink 尚未接入，任务结果保存在执行会话中"
+                            title={language.t("schedule.welink.title")}
                           >
                             <svg
                               aria-hidden="true"
@@ -325,7 +355,8 @@ export const ScheduleContent: Component = () => {
                               <path d="M4.6 6.5h.2m2.1 0h.2m2.1 0h.2" stroke-width="1.25" />
                             </svg>
                             <span>
-                              发送至WeLink <span class="text-[12px]">（暂未接入）</span>
+                              {language.t("schedule.welink.label")}{" "}
+                              <span class="text-[12px]">{language.t("schedule.welink.notConnected")}</span>
                             </span>
                           </span>
                         </Show>
@@ -333,7 +364,7 @@ export const ScheduleContent: Component = () => {
                       <div class="flex shrink-0 items-center gap-2.5">
                         <DropdownMenu placement="bottom-start" gutter={4}>
                           <DropdownMenu.Trigger
-                            aria-label="更多操作"
+                            aria-label={language.t("schedule.more")}
                             class="schedule-task-menu-trigger grid size-6 place-items-center"
                           >
                             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
@@ -348,7 +379,7 @@ export const ScheduleContent: Component = () => {
                                 when={row.task}
                                 fallback={
                                   <DropdownMenu.Item onSelect={() => openCreate(row.item)}>
-                                    使用模板创建
+                                    {language.t("schedule.template.create")}
                                   </DropdownMenu.Item>
                                 }
                               >
@@ -357,7 +388,9 @@ export const ScheduleContent: Component = () => {
                                     <DropdownMenu.Item
                                       disabled={task().status !== "enabled"}
                                       aria-label={
-                                        task().status === "enabled" ? "立即运行" : "任务已暂停，启用后可立即运行"
+                                        task().status === "enabled"
+                                          ? language.t("schedule.runNow")
+                                          : language.t("schedule.runNow.disabled")
                                       }
                                       onSelect={() => void triggerRun(task())}
                                     >
@@ -373,15 +406,15 @@ export const ScheduleContent: Component = () => {
                                         <circle cx="8" cy="8" r="6.8" />
                                         <path d="m6.5 5 4.5 3-4.5 3z" />
                                       </svg>
-                                      立即运行
+                                      {language.t("schedule.runNow")}
                                     </DropdownMenu.Item>
                                     <DropdownMenu.Item onSelect={() => rename(task())}>
                                       <Icon name="edit" size="small" />
-                                      重命名
+                                      {language.t("schedule.rename")}
                                     </DropdownMenu.Item>
                                     <DropdownMenu.Item onSelect={() => remove(task())}>
                                       <Icon name="trash" size="small" />
-                                      删除
+                                      {language.t("schedule.delete")}
                                     </DropdownMenu.Item>
                                   </>
                                 )}
@@ -428,10 +461,11 @@ export const ScheduleContent: Component = () => {
 
 const ConfirmRemoveDialog: Component<{ onConfirm: () => void }> = (props) => {
   const dialog = useDialog()
+  const language = useLanguage()
   return (
-    <Dialog fit title="确定删除定时任务" class="schedule-remove-dialog">
+    <Dialog fit title={language.t("schedule.remove.title")} class="schedule-remove-dialog">
       <div class="flex flex-col gap-6 px-6 pb-6">
-        <p>删除后，定时任务将不可恢复</p>
+        <p>{language.t("schedule.remove.description")}</p>
         <div class="flex justify-end gap-2">
           <button
             type="button"
@@ -439,7 +473,7 @@ const ConfirmRemoveDialog: Component<{ onConfirm: () => void }> = (props) => {
             style={{ background: "#f3f3f3" }}
             onClick={() => dialog.close()}
           >
-            取消
+            {language.t("schedule.cancel")}
           </button>
           <button
             type="button"
@@ -447,7 +481,7 @@ const ConfirmRemoveDialog: Component<{ onConfirm: () => void }> = (props) => {
             style={{ background: "#0a59f7", color: "#fff" }}
             onClick={() => props.onConfirm()}
           >
-            确定
+            {language.t("schedule.confirm")}
           </button>
         </div>
       </div>
@@ -457,12 +491,13 @@ const ConfirmRemoveDialog: Component<{ onConfirm: () => void }> = (props) => {
 
 const RenameTaskDialog: Component<{ task: ScheduleTask; onConfirm: (name: string) => void }> = (props) => {
   const dialog = useDialog()
+  const language = useLanguage()
   const [name, setName] = createSignal(props.task.name ?? "")
   return (
-    <Dialog fit title="重命名定时任务" class="schedule-remove-dialog">
+    <Dialog fit title={language.t("schedule.rename.title")} class="schedule-remove-dialog">
       <div class="flex flex-col gap-6 px-6 pb-6">
         <input
-          aria-label="任务名称"
+          aria-label={language.t("schedule.rename.label")}
           class="schedule-rename-field h-8 w-full rounded-lg px-3 text-sm outline-none"
           value={name()}
           onInput={(e) => setName(e.currentTarget.value)}
@@ -474,7 +509,7 @@ const RenameTaskDialog: Component<{ task: ScheduleTask; onConfirm: (name: string
             style={{ background: "#f3f3f3" }}
             onClick={() => dialog.close()}
           >
-            取消
+            {language.t("schedule.cancel")}
           </button>
           <button
             type="button"
@@ -483,7 +518,7 @@ const RenameTaskDialog: Component<{ task: ScheduleTask; onConfirm: (name: string
             disabled={!name().trim()}
             onClick={() => props.onConfirm(name().trim())}
           >
-            确定
+            {language.t("schedule.confirm")}
           </button>
         </div>
       </div>

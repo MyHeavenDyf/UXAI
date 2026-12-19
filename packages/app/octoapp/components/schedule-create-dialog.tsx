@@ -4,6 +4,7 @@ import { Dialog } from "@opencode-ai/ui/dialog"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { usePlatform } from "@/context/platform"
 import { useModels } from "@/context/models"
+import { useLanguage } from "@/context/language"
 import { INSIGHT_AGENT } from "@/constants/agent"
 import { showToast } from "@opencode-ai/ui/toast"
 import type { ScheduleTask } from "@opencode-ai/sdk/v2/client"
@@ -14,15 +15,23 @@ import "./schedule-create-dialog.css"
 // 重复频率 + 按频率显隐的显式字段(时间/星期/几号/单次时间/间隔/表达式),
 // 缺必填字段由服务端 400 校验并回显错误信息。
 const KINDS = [
-  { value: "weekly", label: "每周" },
-  { value: "daily", label: "每天" },
-  { value: "monthly", label: "每月" },
-  { value: "once", label: "单次" },
-  { value: "interval", label: "间隔" },
-  { value: "cron", label: "Cron" },
+  { value: "weekly", label: "schedule.kind.weekly" },
+  { value: "daily", label: "schedule.kind.daily" },
+  { value: "monthly", label: "schedule.kind.monthly" },
+  { value: "once", label: "schedule.kind.once" },
+  { value: "interval", label: "schedule.kind.interval" },
+  { value: "cron", label: "schedule.kind.cron" },
 ] as const
 
-const DAY_LABELS = ["一", "二", "三", "四", "五", "六", "日"]
+const DAY_KEYS = [
+  "schedule.day.1",
+  "schedule.day.2",
+  "schedule.day.3",
+  "schedule.day.4",
+  "schedule.day.5",
+  "schedule.day.6",
+  "schedule.day.7",
+] as const
 
 const inputStyle = "schedule-create-field w-full min-w-0 px-3 h-8 text-sm rounded-lg outline-none transition-colors"
 const rowClass = "flex flex-col gap-1"
@@ -52,6 +61,7 @@ export const ScheduleCreateDialog: Component<{
   onSaved: () => void
 }> = (props) => {
   const dialog = useDialog()
+  const language = useLanguage()
   const globalSDK = useGlobalSDK()
   const models = useModels()
   const platform = usePlatform()
@@ -136,49 +146,61 @@ export const ScheduleCreateDialog: Component<{
     setSubmitting(false)
     const err = (result as { error?: { message?: string } } | undefined)?.error
     if (err || !result?.data) {
-      setError(err?.message ?? (editing() ? "保存失败,请检查填写内容" : "创建失败,请检查填写内容"))
+      setError(
+        err?.message ?? (editing() ? language.t("schedule.error.save") : language.t("schedule.error.create")),
+      )
       return
     }
-    showToast({ title: editing() ? "定时任务已保存" : "定时任务已创建" })
+    showToast({
+      title: editing() ? language.t("schedule.toast.saved") : language.t("schedule.toast.created"),
+    })
     props.onSaved()
     dialog.close()
   }
 
   return (
-    <Dialog fit title={editing() ? "编辑定时任务" : "新建定时任务"} class="schedule-create-dialog">
+    <Dialog
+      fit
+      title={editing() ? language.t("schedule.edit.title") : language.t("schedule.create.title")}
+      class="schedule-create-dialog"
+    >
       <div class="w-full flex flex-col gap-4 px-6 pb-6">
         <div class={rowClass}>
-          <FieldLabel text="任务名称" />
+          <FieldLabel text={language.t("schedule.form.name")} />
           <input
-            aria-label="任务名称"
+            aria-label={language.t("schedule.form.name")}
             class={inputStyle}
-            placeholder="例如:每周构建检查"
+            placeholder={language.t("schedule.form.namePlaceholder")}
             value={name()}
             onInput={(e) => setName(e.currentTarget.value)}
           />
         </div>
 
         <div class={rowClass}>
-          <FieldLabel text="计划时间" />
+          <FieldLabel text={language.t("schedule.form.scheduleTime")} />
           <div class="grid grid-flow-col auto-cols-fr gap-2">
             <ScheduleSelect
-              label="重复频率"
+              label={language.t("schedule.form.frequency")}
               options={KINDS.map((item) => ({
                 value: item.value,
                 label:
                   item.value === "weekly" && kind() === "weekly"
-                    ? "每周" +
-                      days()
-                        .map((day) => DAY_LABELS[day - 1])
-                        .join("、")
-                    : item.label,
+                    ? language.t("schedule.kind.weeklyWithDays", {
+                        days: days()
+                          .map((day) => {
+                            const key = DAY_KEYS[day - 1]
+                            return key ? language.t(key) : ""
+                          })
+                          .join(language.t("schedule.daySeparator")),
+                      })
+                    : language.t(item.label),
               }))}
               value={kind()}
               onChange={setKind}
             />
             <Show when={["daily", "weekly", "monthly"].includes(kind())}>
               <ScheduleSelect
-                label="执行时间"
+                label={language.t("schedule.form.runTime")}
                 options={TIME_OPTIONS}
                 value={time()}
                 onChange={setTime}
@@ -215,7 +237,7 @@ export const ScheduleCreateDialog: Component<{
                     aria-pressed={days().includes(value)}
                     onClick={() => toggleDay(value)}
                   >
-                    {DAY_LABELS[value - 1]}
+                    {DAY_KEYS[value - 1] ? language.t(DAY_KEYS[value - 1]) : ""}
                   </button>
                 )}
               </For>
@@ -224,15 +246,23 @@ export const ScheduleCreateDialog: Component<{
           <Show when={editing()}>
             <span class="text-xs" style={labelStyle}>
               {props.task!.status === "enabled"
-                ? `下次执行 ${new Date(props.task!.next_run_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}`
-                : "任务已暂停，保存后可在定时任务列表中启用"}
+                ? language.t("schedule.form.nextRun", {
+                    time: new Date(props.task!.next_run_at).toLocaleString(language.intl(), {
+                      month: "numeric",
+                      day: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      hour12: false,
+                    }),
+                  })
+                : language.t("schedule.form.pausedHint")}
             </span>
           </Show>
         </div>
 
         <Show when={kind() === "monthly"}>
           <div class={rowClass}>
-            <FieldLabel text="每月几号" required />
+            <FieldLabel text={language.t("schedule.form.monthDay")} required />
             <div class="flex items-center gap-2">
               <input
                 type="number"
@@ -243,7 +273,7 @@ export const ScheduleCreateDialog: Component<{
                 onInput={(e) => setDay(Number(e.currentTarget.value))}
               />
               <span class="text-xs shrink-0" style={labelStyle}>
-                短月缺该日自动跳过
+                {language.t("schedule.form.monthDayHint")}
               </span>
             </div>
           </div>
@@ -251,7 +281,7 @@ export const ScheduleCreateDialog: Component<{
 
         <Show when={kind() === "once"}>
           <div class={rowClass}>
-            <FieldLabel text="执行时间" required />
+            <FieldLabel text={language.t("schedule.form.runTime")} required />
             <div class="flex items-center gap-2">
               <input
                 type="datetime-local"
@@ -260,7 +290,7 @@ export const ScheduleCreateDialog: Component<{
                 onInput={(e) => setRunAt(e.currentTarget.value)}
               />
               <span class="text-xs shrink-0" style={labelStyle}>
-                须为未来时间
+                {language.t("schedule.form.futureHint")}
               </span>
             </div>
           </div>
@@ -268,7 +298,7 @@ export const ScheduleCreateDialog: Component<{
 
         <Show when={kind() === "interval"}>
           <div class={rowClass}>
-            <FieldLabel text="间隔秒数" required />
+            <FieldLabel text={language.t("schedule.form.intervalSeconds")} required />
             <div class="flex items-center gap-2">
               <input
                 type="number"
@@ -278,7 +308,7 @@ export const ScheduleCreateDialog: Component<{
                 onInput={(e) => setSeconds(Number(e.currentTarget.value))}
               />
               <span class="text-xs shrink-0" style={labelStyle}>
-                最小 60
+                {language.t("schedule.form.minIntervalHint")}
               </span>
             </div>
           </div>
@@ -286,10 +316,10 @@ export const ScheduleCreateDialog: Component<{
 
         <Show when={kind() === "cron"}>
           <div class={rowClass}>
-            <FieldLabel text="Cron 表达式" required />
+            <FieldLabel text={language.t("schedule.form.cronExpr")} required />
             <input
               class={inputStyle}
-              placeholder="分 时 日 月 周"
+              placeholder={language.t("schedule.form.cronPlaceholder")}
               value={expr()}
               onInput={(e) => setExpr(e.currentTarget.value)}
             />
@@ -297,22 +327,22 @@ export const ScheduleCreateDialog: Component<{
         </Show>
 
         <div class={rowClass}>
-          <FieldLabel text="任务结果发送至" />
+          <FieldLabel text={language.t("schedule.form.resultTarget")} />
           <ScheduleSelect
-            label="任务结果发送至"
+            label={language.t("schedule.form.resultTarget")}
             options={[
-              { value: "session", label: "任务执行会话" },
-              { value: "welink", label: "WeLink（暂未接入）", disabled: true },
+              { value: "session", label: language.t("schedule.form.targetSession") },
+              { value: "welink", label: language.t("schedule.form.targetWelink"), disabled: true },
             ]}
             value="session"
           />
         </div>
         <div class={rowClass}>
-          <FieldLabel text="模型选择" />
+          <FieldLabel text={language.t("schedule.form.model")} />
           <ScheduleSelect
-            label="模型选择"
+            label={language.t("schedule.form.model")}
             options={[
-              { value: "", label: "默认模型" },
+              { value: "", label: language.t("schedule.form.defaultModel") },
               ...visibleModels().map((m) => ({
                 value: `${m.provider.id}/${m.id}`,
                 label: `${m.provider.name} / ${m.name}`,
@@ -324,11 +354,11 @@ export const ScheduleCreateDialog: Component<{
         </div>
 
         <label class={rowClass}>
-          你希望定时任务做什么？
+          {language.t("schedule.form.promptLabel")}
           <div class="schedule-create-field flex h-[200px] flex-col gap-2 rounded-lg p-[11px]">
             <textarea
               class="min-h-0 flex-1 w-full outline-none resize-none text-[14px] leading-[22px]"
-              placeholder="描述任务内容"
+              placeholder={language.t("schedule.form.promptPlaceholder")}
               value={prompt()}
               onInput={(e) => setPrompt(e.currentTarget.value)}
             />
@@ -336,8 +366,8 @@ export const ScheduleCreateDialog: Component<{
               <button
                 type="button"
                 class="size-4 shrink-0 self-start"
-                aria-label="引用本地文件"
-                title="引用本地文件"
+                aria-label={language.t("schedule.form.attachLocal")}
+                title={language.t("schedule.form.attachLocal")}
                 onClick={async () => {
                   const files = await platform.openFilePickerDialog?.({ multiple: true })
                   if (files) setPrompt((p) => [p, ...[files].flat().map((f) => "@" + f)].join("\n"))
@@ -372,7 +402,7 @@ export const ScheduleCreateDialog: Component<{
             style={{ background: "#f3f3f3" }}
             onClick={() => dialog.close()}
           >
-            取消
+            {language.t("schedule.cancel")}
           </button>
           <button
             type="button"
@@ -381,7 +411,11 @@ export const ScheduleCreateDialog: Component<{
             disabled={!prompt().trim() || submitting()}
             onClick={() => void submit()}
           >
-            {submitting() ? (editing() ? "保存中…" : "创建中…") : "保存"}
+            {submitting()
+              ? editing()
+                ? language.t("schedule.form.saving")
+                : language.t("schedule.form.creating")
+              : language.t("schedule.form.save")}
           </button>
         </div>
       </div>

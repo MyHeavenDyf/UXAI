@@ -32,8 +32,16 @@ const sdkContext = await import("@/context/global-sdk")
 const platformContext = await import("@/context/platform")
 const modelsContext = await import("@/context/models")
 const router = await import("@solidjs/router")
+const languageContext = await import("@/context/language")
+const { dict: zh } = await import("@/i18n/zh")
 const { tracker } = await import("@/utils/tracker")
 const toast = await import("@opencode-ai/ui/toast")
+
+const translate = (key: string, params?: Record<string, string | number>) => {
+  let value = (zh as Record<string, string>)[key] ?? key
+  for (const [name, param] of Object.entries(params ?? {})) value = value.replaceAll(`{{${name}}}`, String(param))
+  return value
+}
 
 function task(extra: Partial<ScheduleTask> = {}): ScheduleTask {
   return {
@@ -90,6 +98,11 @@ async function dialogHarness(props: { task?: ScheduleTask; agent?: string } = {}
     spyOn(router, "useLocation").mockReturnValue({ pathname: "/test" } as ReturnType<typeof router.useLocation>),
     spyOn(tracker, "interaction").mockImplementation(() => {}),
     spyOn(toast, "showToast").mockImplementation(() => 0),
+    spyOn(languageContext, "useLanguage").mockReturnValue({
+      t: translate,
+      locale: () => "zh",
+      intl: () => "zh-Hans",
+    } as unknown as ReturnType<typeof languageContext.useLanguage>),
   ]
   const container = document.createElement("div")
   document.body.append(container)

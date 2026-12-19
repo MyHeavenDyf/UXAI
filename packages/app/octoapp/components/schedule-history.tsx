@@ -2,23 +2,29 @@ import { createMemo, createSignal, For, Show } from "solid-js"
 import { useNavigate } from "@solidjs/router"
 import type { ScheduleHistoryResponse } from "@opencode-ai/sdk/v2/client"
 import { MAKE_AGENT } from "@/constants/agent"
+import { useLanguage } from "@/context/language"
 import { ScheduleSelect } from "./schedule-select"
 
 const statuses = {
-  running: { label: "执行中", icon: "rgba(0,0,0,0.6)", color: "#1f55b5", background: "rgba(208,216,253,0.5)" },
-  success: { label: "执行成功", icon: "#0a59f7", color: "#0a59f7", background: "transparent" },
-  error: { label: "执行失败", icon: "rgba(0,0,0,0.6)", color: "#c7000b", background: "#fee7e8" },
-}
+  running: { label: "schedule.history.status.running", icon: "rgba(0,0,0,0.6)", color: "#1f55b5", background: "rgba(208,216,253,0.5)" },
+  success: { label: "schedule.history.status.success", icon: "#0a59f7", color: "#0a59f7", background: "transparent" },
+  error: { label: "schedule.history.status.error", icon: "rgba(0,0,0,0.6)", color: "#c7000b", background: "#fee7e8" },
+} as const
 
 function isRunStatus(value: string): value is keyof typeof statuses {
   return value === "running" || value === "success" || value === "error"
 }
 
-const formatDate = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric" })
-const formatClock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
 const compareTaskNames = new Intl.Collator("zh-CN-u-co-pinyin", { numeric: true }).compare
 
 export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
+  const language = useLanguage()
+  const formatDate = createMemo(
+    () => new Intl.DateTimeFormat(language.intl(), { year: "numeric", month: "long", day: "numeric" }),
+  )
+  const formatClock = createMemo(
+    () => new Intl.DateTimeFormat(language.intl(), { hour: "2-digit", minute: "2-digit", hour12: false }),
+  )
   const navigate = useNavigate()
   const [statusFilter, setStatusFilter] = createSignal("all")
   const [taskFilter, setTaskFilter] = createSignal("")
@@ -33,7 +39,7 @@ export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
             ...run,
             status: run.status,
             started_at: run.started_at,
-            name: run.name || "未命名任务",
+            name: run.name || language.t("schedule.history.unnamed"),
             // run 行作为审计记录保留,对应会话可能已被删除;null 视为不可跳转。
             session_id: run.session_id ?? undefined,
           },
@@ -42,7 +48,7 @@ export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
       .sort((a, b) => b.started_at - a.started_at || compareTaskNames(a.name, b.name)),
   )
   const taskOptions = createMemo(() => [
-    { value: "", label: "全部任务" },
+    { value: "", label: language.t("schedule.history.allTasks") },
     ...[...new Set(runs().map((run) => run.name))].sort(compareTaskNames).map((name) => ({ value: name, label: name })),
   ])
   const groups = createMemo(() => {
@@ -54,8 +60,8 @@ export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
       if (grouping() === "week") date.setDate(date.getDate() - ((date.getDay() + 6) % 7))
       const label =
         grouping() === "month"
-          ? `${date.getFullYear()}年${date.getMonth() + 1}月`
-          : `${formatDate.format(date)}${grouping() === "week" ? " 起的一周" : ""}`
+          ? language.t("schedule.history.month", { year: date.getFullYear(), month: date.getMonth() + 1 })
+          : `${formatDate().format(date)}${grouping() === "week" ? language.t("schedule.history.weekSuffix") : ""}`
       const group = groups.get(label)
       if (group) group.push(run)
       else groups.set(label, [run])
@@ -67,21 +73,26 @@ export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
     <div class="flex flex-col gap-6 text-[14px] leading-[22px]" style={{ color: "rgba(0, 0, 0, 0.9)" }}>
       <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2">
         <ScheduleSelect
-          label="执行状态"
+          label={language.t("schedule.history.statusFilter")}
           options={[
-            { value: "all", label: "全部" },
-            ...Object.entries(statuses).map(([value, status]) => ({ value, label: status.label })),
+            { value: "all", label: language.t("schedule.history.all") },
+            ...Object.entries(statuses).map(([value, status]) => ({ value, label: language.t(status.label) })),
           ]}
           value={statusFilter()}
           onChange={setStatusFilter}
         />
-        <ScheduleSelect label="任务筛选" options={taskOptions()} value={taskFilter()} onChange={setTaskFilter} />
+        <ScheduleSelect
+          label={language.t("schedule.history.taskFilter")}
+          options={taskOptions()}
+          value={taskFilter()}
+          onChange={setTaskFilter}
+        />
         <div class="flex w-[192px] items-center rounded-full p-0.5" style={{ background: "#f3f3f3" }}>
           <For
             each={[
-              { value: "day", label: "按天" },
-              { value: "week", label: "按周" },
-              { value: "month", label: "按月" },
+              { value: "day", label: language.t("schedule.history.group.day") },
+              { value: "week", label: language.t("schedule.history.group.week") },
+              { value: "month", label: language.t("schedule.history.group.month") },
             ]}
           >
             {(item) => (
@@ -102,7 +113,9 @@ export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
         each={groups()}
         fallback={
           <p role="status" style={{ color: "rgba(0,0,0,0.6)" }}>
-            {runs().length ? "没有符合筛选条件的记录" : "暂无执行记录"}
+            {runs().length
+              ? language.t("schedule.history.noMatch")
+              : language.t("schedule.history.empty")}
           </p>
         }
       >
@@ -165,11 +178,18 @@ export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
                         // 跳转必须落对 surface,否则在错误页面上打开会话。
                         navigate(`${run.agent === MAKE_AGENT ? "/make" : "/insight"}/${run.session_id}`)
                       }
-                      title={run.session_id ? "查看执行会话" : "执行会话已被删除"}
+                      title={
+                        run.session_id
+                          ? language.t("schedule.history.viewSession")
+                          : language.t("schedule.history.deletedSession")
+                      }
                     >
                       <div class="flex flex-wrap items-center gap-2">
                         <span>{run.name}</span>
-                        <Show when={run.status !== "success"} fallback={<span class="sr-only">执行成功</span>}>
+                        <Show
+                          when={run.status !== "success"}
+                          fallback={<span class="sr-only">{language.t("schedule.history.status.success")}</span>}
+                        >
                           <span
                             class="rounded-full px-2 text-[12px] leading-5"
                             style={{
@@ -177,7 +197,7 @@ export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
                               background: statuses[run.status].background,
                             }}
                           >
-                            {statuses[run.status].label}
+                            {language.t(statuses[run.status].label)}
                           </span>
                         </Show>
                       </div>
@@ -185,8 +205,11 @@ export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
                         dateTime={new Date(run.started_at).toISOString()}
                         style={{ color: "rgba(0,0,0,0.6)" }}
                       >
-                        定时触发 {grouping() === "day" ? "" : `${formatDate.format(run.started_at)} `}
-                        {formatClock.format(run.started_at)}
+                        {language.t("schedule.history.triggered", {
+                          time: `${
+                            grouping() === "day" ? "" : `${formatDate().format(new Date(run.started_at))} `
+                          }${formatClock().format(new Date(run.started_at))}`,
+                        })}
                       </time>
                     </button>
                   </li>
