@@ -60,7 +60,7 @@
 | **AT-07 / AT-09 / AT-10 / AT-11** | 依赖 M10-E / F / G / H（**G3 之后**） | ⏸ 未执行（闸门未开） |
 | **AT-08** 计划分页 | `plan-runtime.*` 相关用例随 0.3 全量通过 | ✅（状态仍为「部分达成」） |
 | **AT-12** 数据迁移 | 依赖 **M10-J-3**（需脱敏副本，**已授权但未提供**） | ⛔ BLOCKED |
-| **AT-13** 桌面回归 | **0.3 打包验证尚未重跑**（`--dir` + `verify-packaged-runtime`） | ⏸ **待做**（G3 剩余项） |
+| **AT-13** 桌面回归 | **0.3 打包验证已通过（第一百二十三批）**：staging（DSH **0.3.0-rc.2** + Node 24.22.3 + 7 插件）→ `verify-runtime-resources: ok` → `electron-builder --dir`（BUILD_EXIT=0）→ `PACKAGED_RUNTIME {node 24.22.3, dsh 0.3.0-rc.2, healthOk true, usesPackagedNode true, rejectsMissingToken true, dshVersionMatches true, ok true}`；随包 7 插件、不含 `octo-task-bridge` | ✅ **打包链路达成**；**首次启动/首条消息/长会话恢复的实机 GUI 部分仍未做**（本环境无 GUI） |
 | **AT-14** 推理档位 | `model-bridge-reasoning.test.ts` + `m10-0-3b` 在 0.3 全量中通过（`AT-14 end to end …` ×2） | ✅（首轮 spike 因 catalog 失败，已修） |
 | **AT-15** 实验路由 | `m10-experimental-runtime-gate.test.ts`：`hono: AT-15 …` 与 `effect-httpapi: AT-15 …` 均 pass | ✅ |
 | **AT-16** 历史迁移 | `migrate-cli.*` 在 0.3 全量中通过 | ✅ |
@@ -75,4 +75,4 @@
 其中 6 条为新发现的 DSH 模式缺口（**R-165**），与 AT 无直接对应关系但影响「主线回归」口径。
 
 **结论**：**M10-0 / M10-A 的 AT 已在 0.3 上完成自动化重跑，全部通过**（app 侧无回归）；
-**AT-13（0.3 打包验证）与 AT-24 的实机部分仍未完成**。
+**AT-13 的 0.3 打包验证已通过**（第一百二十三批）；**AT-24 与 AT-13 的实机 GUI 部分仍未完成**（本环境无 GUI）。

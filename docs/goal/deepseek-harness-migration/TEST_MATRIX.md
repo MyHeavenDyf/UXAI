@@ -1224,3 +1224,21 @@ soak 结束后按既定顺序重跑（**替代 §36 中「未重跑」的 runtim
   **不能替代真实 provider 与桌面端用户路径验收**；
 - 至此 **G3 剩余项**收窄为：① **AT 清单（D9）逐项在 0.3 上重跑**；② **0.3 打包验证**（`--dir` + `verify-packaged-runtime`）；
   ③ `dsh-api-settings-controller` 未激活的处置（当前自投影兜底）。
+
+
+## 42. 第十五轮 M10 第一百二十三批：**0.3 打包验证**（AT-13，2026-12-19）
+
+| 步骤 | 命令（`packages/desktop`） | 结果 | 退出码 |
+| --- | --- | --- | --- |
+| staging | `OCTO_DSH_SOURCE=<.tmp/dsh03/dsh/node_modules> OCTO_DSH_VERSION=0.3.0-rc.2 OCTO_NODE_BIN=<.tmp/node24> bun scripts/stage-runtime-resources.ts` | `staged Node 24.22.3 + 7 plugins`，manifest 写入 `dsh.version = 0.3.0-rc.2` | 0 |
+| 资源校验 | `bun scripts/verify-runtime-resources.ts` | `verify-runtime-resources: ok` | 0 |
+| 打包 | `OCTO_CHANNEL=dev CSC_IDENTITY_AUTO_DISCOVERY=false bun x electron-builder --config electron-builder.config.ts --dir --publish never` | DSH/Node runtime 已拷入 `.app`；ad-hoc 签名、**跳过公证**（符合不签名/不发布约束） | 0 |
+| 随包运行时校验 | `node scripts/verify-packaged-runtime.mjs --app "dist/mac-arm64/Octo Agent Dev.app"` | `PACKAGED_RUNTIME {node 24.22.3, dsh 0.3.0-rc.2, healthOk true, usesPackagedNode true, rejectsMissingToken true, packagedDshVersion 0.3.0-rc.2, dshVersionMatches true, ok true}` | 0 |
+
+- 随包 `runtime-plugins` **7 个**：`octo-agent-persona` / `octo-agent-presets` / `octo-agent-tools` /
+  `octo-mcp-bridge` / `octo-model-bridge` / `octo-runtime` / `octo-tool-bridge`；**不含 `octo-task-bridge`** ✅
+- **状态变更**：`packages/desktop/runtime/`（**gitignored**）现在暂存的是 **DSH 0.3.0-rc.2**——
+  后续任何 `package:dev` 都会打出 **0.3** 的包（与 D1「升级必做」一致）。
+- **未做**：首次启动 / 首条消息 / 模型切换 / 长会话恢复 / 持续运行的**实机 GUI 验收**（本环境无 GUI）；
+  **0.3 的 DMG 未重打**（`dist/OctoAgent-dev-unsigned.dmg` 是 **0.2.2** 产物；标准 electron-builder DMG 路径受 R-58 阻塞，
+  hdiutil 兜底可用）。

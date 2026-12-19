@@ -511,6 +511,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 | 批次 | 提交 | 摘要 |
 | --- | --- | --- |
+| 第一百二十三批 | (本提交) | 0.3 打包验证通过（AT-13）：staging 0.3.0-rc.2 → verify-runtime-resources ok → electron-builder --dir → PACKAGED_RUNTIME ok（7 插件、无 octo-task-bridge）；desktop/runtime 现暂存 0.3 |
 | 第一百二十二批 | (本提交) | D9 要求的 AT 清单在 0.3 上重跑：M10-0/M10-A 的 AT 自动化全部通过（AT-01/02/03/04/05/14/15/16/19/20/21/22 + app 侧 17/18/23 无回归）；AT-13（0.3 打包）与 AT-24 实机部分仍待做 |
 | 第一百二十一批 | (本提交) | packages/app 在 0.3 环境下复跑：2044/278/3（与 0.2.2 完全一致）；TEST_MATRIX §41；G3 剩余项收窄为 AT 清单重跑 + 0.3 打包验证 + settings-controller 处置 |
 | 第一百二十批 | (本提交) | M10-B-6 护栏五项决定落账（含 startupWaitMs 不设置的实测依据：0.3 启动时延中位 872ms）；README 索引同步 |
