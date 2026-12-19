@@ -11,8 +11,8 @@
 
 | 编号 | 裁决 | 落地动作 |
 | --- | --- | --- |
-| **D-12** | **①** 主会话直通 preset（`PresetDefinition{ id, plugins: [] }`）+ 注册完成前不放行首条 prompt | 按 `M10-B-3_spike-runbook.md` 跑 spike（AT-24）→ `M10-B-2_plan.md` 14 项 → G3 → M10-C-1/C-4 → M10-E…H |
-| **D-12-1** | **①** `system-prompt.personaPrefix` patch 为 `''`（保持 0.2.2 行为） | profile 增加该 patch 行 |
+| **D-12** | **①** 主会话直通 preset（`PresetDefinition{ id, plugins: [] }`）+ 注册完成前不放行首条 prompt | **✅ 已实施并验证（第一百一十八批）**：profile 0.3 分支写入直通 preset 行 + registry patch；**0.3 与 0.2.2 全量均 640/9/0**。**「注册完成前不放行」由构造保证**（声明式行，profile 加载即注册）。**剩余**：AT-24 实机项、`test/server`+`app` 在 0.3 上重跑、M10-B-6 护栏落账 → 然后才算 G3 |
+| **D-12-1** | **①** `system-prompt.personaPrefix` patch 为 `''`（保持 0.2.2 行为） | **✅ 已实施（第一百一十八批）**：profile 0.3 分支写入该 patch 行；0.3 全量 640/9/0 |
 | **D-SEC-2**（R-157） | **①** `prepareSidecarEnv` 同时设 `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD` | 实施 + 单测；**GUI 全路径冒烟仍 BLOCKED**（本环境无 GUI） |
 | **D-SEC-6**（R-163/R-164） | **按设计稿修**；6-1=接受（白名单外一律拒绝）、6-2=接受（`add-skill` 改主进程弹窗选目录）、6-3=保留（显式授权通道） | 第一批 B(`write-file`)+A(9 个)；第二批 C(探测)+D(`add-skill`)；**第三批 E 属 D-SEC-5，未裁决 → 暂不做** |
 | **D-AT08-1** | **①** `plans` 上界改为作用于**已加载窗口**（③「丢弃显式回报」已于第二十五批实施） | 实施 + 相邻套件 |

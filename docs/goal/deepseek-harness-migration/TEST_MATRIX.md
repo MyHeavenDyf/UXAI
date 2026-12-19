@@ -1163,3 +1163,20 @@ soak 结束后按既定顺序重跑（**替代 §36 中「未重跑」的 runtim
 - runtime：此前记录 **636 / 9 / 0（645 / 93）** → 本批 **639 / 9 / 0（648 / 94）**，**0 fail**；
 - app：数字与此前**完全一致**（失败数仍为基线 278，无新增失败）；
 - server / desktop 本批**未重跑**（沿用 §35/§36 口径）；typecheck 未重跑（本批无 TS 改动，仅脚本）。
+
+
+## 39. 第十五轮 M10 第一百一十八批：DSH 0.3 升级 spike（双版本全量，2026-12-19）
+
+授权：用户裁决 **D-12=①、D-12-1=①**。环境：`.tmp/dsh03/dsh` = **0.3.0-rc.2**（node v24.22.3）；对照 `.tmp/dsh` = 0.2.2-rc.5。
+
+| 套件 | 命令（`packages/opencode`） | 结果 | 退出码 |
+| --- | --- | --- | --- |
+| `test/runtime`（真实 DSH **0.3.0-rc.2**） | `OCTO_DSH_BIN=<0.3 bin> OCTO_NODE_BIN=… OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bun test test/runtime --timeout 300000` | **640 pass / 9 skip / 0 fail**（649 用例 / 94 文件，706.4s） | 0 |
+| `test/runtime`（真实 DSH **0.2.2-rc.5** 回归） | 同上，bin 指向 `.tmp/dsh` | **640 pass / 9 skip / 0 fail**（649 / 94，518.1s） | 0 |
+| `packages/desktop` 全量 | `bun test --timeout 300000` | **271 pass / 0 fail**（27 文件 / 664 expect，48.3s） | 0 |
+
+- **首轮 spike（未适配前）**：0.3 上 **630 pass / 9 skip / 10 fail** → 10 条全部定位并修复
+  （`tools.definitions`→`getAll` ×4、imageRequestTarget 字段、model catalog ×2、service.integration ×3）；
+- `bun typecheck`（packages/opencode）exit 0；`packages/desktop` typecheck exit 0；
+- **本批未重跑**：`test/server`、`packages/app`（沿用 §38 口径）；**AT 清单逐项勾选未做**（D9 要求 M10-0/M10-A 的 AT 在 0.3 上重跑）；
+- 详见 `m10/M10-B-3_spike-result.md`（含 settings-controller 未激活的探针证据与自投影兜底）。
