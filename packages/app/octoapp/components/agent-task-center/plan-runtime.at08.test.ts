@@ -210,12 +210,9 @@ describe("AT-08 组合场景：主会话 + 未加载子会话 + 总数 > 1600", 
 })
 
 describe("AT-08 续页（截断后继续加载）", () => {
-  // 下面两条是 AT-08 判据本身，当前**红**：`mergePlanList` 的 `PLAN_LIST_MAX`（1000）
-  // 上界作用在「已见集合」上，截断路径下继续加载永远到不了第 1001 条。
-  // 用 `test.failing` 记录「已知不满足」——它不是 skip：一旦上界与分页策略对齐、
-  // 判据成立，这两条会立刻变红提醒去掉标记。决策点见
-  // docs/goal/deepseek-harness-migration/m10/M10-AT-05_AT-08.md。
-  test.failing("保护上限截断后继续加载到耗尽：不漏不重", async () => {
+  // D-AT08-1①（M11-0-9）：上界作用于已加载窗口而非累计已见集合。这两条曾是
+  // `test.failing`（1000 上界让续页永远到不了第 1001 条），现已转正。
+  test("保护上限截断后继续加载到耗尽：不漏不重", async () => {
     const server = createServer(rows)
     const list = createList(server.client, 2)
 
@@ -229,7 +226,7 @@ describe("AT-08 续页（截断后继续加载）", () => {
     expect(new Set(ids(list.plans))).toEqual(everyId)
   })
 
-  test.failing("默认参数下总数超过保护上限（> 10000）时，续页也必须不漏不重", async () => {
+  test("默认参数下总数超过保护上限（> 10000）时，续页也必须不漏不重", async () => {
     const big = buildRows(PLAN_MAX_PAGES * PLAN_PAGE_SIZE + 2_000)
     const server = createServer(big)
     const list = createList(server.client)
@@ -246,16 +243,17 @@ describe("AT-08 续页（截断后继续加载）", () => {
   // 而界面没有任何提示（三种边界处置方案都与本条兼容）。
   test("上界丢弃必须可回报：mergePlanListWithDropped 给出被丢弃的唯一计划数", () => {
     const rows = buildRows(1_200).map(toPlan)
-    const merged = mergePlanListWithDropped([rows])
+    // 显式传入上界时，R-151 的回报契约仍然成立。
+    const merged = mergePlanListWithDropped([rows], PLAN_LIST_MAX)
     expect(merged.plans.length).toBe(PLAN_LIST_MAX)
     expect(merged.dropped).toBe(1_200 - PLAN_LIST_MAX)
     // 不截断时为 0。
     expect(mergePlanListWithDropped([buildRows(10).map(toPlan)]).dropped).toBe(0)
-    // 现有 mergePlanList 的返回值不变（characterization 仍成立）。
-    expect(mergePlanList([rows]).length).toBe(PLAN_LIST_MAX)
+    // D-AT08-1①：默认按已加载窗口合并，不丢弃累计已加载的计划。
+    expect(mergePlanList([rows]).length).toBe(1_200)
   })
 
-  test("上界现状（characterization）：截断路径的合并列表被 PLAN_LIST_MAX 截断，最旧的条目被丢弃", async () => {
+  test("D-AT08-1①（新 characterization）：续页合并保留全部已加载窗口，不再丢弃最旧一批", async () => {
     const server = createServer(rows)
     const list = createList(server.client, 2)
 
@@ -269,9 +267,9 @@ describe("AT-08 续页（截断后继续加载）", () => {
     // 游标确实走到了尽头（服务端已无更多行）……
     expect(list.more).toBeUndefined()
     expect(pages).toBeGreaterThan(0)
-    // ……但列表停在 PLAN_LIST_MAX，且丢掉的正是最旧的那批。
-    expect(list.plans).toHaveLength(PLAN_LIST_MAX)
-    expect(ids(list.plans)).toEqual(rows.slice(0, PLAN_LIST_MAX).map((row) => row.planId))
-    expect(unique(list.plans)).toBe(PLAN_LIST_MAX)
+    // ……并且列表保留服务端的全部条目，最旧的计划也还在。
+    expect(list.plans).toHaveLength(TOTAL)
+    expect(new Set(ids(list.plans))).toEqual(everyId)
+    expect(unique(list.plans)).toBe(TOTAL)
   })
 })

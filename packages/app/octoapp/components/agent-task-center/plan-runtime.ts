@@ -26,11 +26,15 @@ export const PLAN_PAGE_SIZE = 200
 export const PLAN_MAX_PAGES = 50
 
 /**
- * Ceiling on the plans the switcher keeps across paged loads (M10-D-9).
+ * Ceiling on the plans the switcher keeps in one bounded merge (M10-D-9).
  *
- * The truncated list and 「继续加载」 both merge into what is already on screen,
- * so the list used to grow for as long as the operator kept loading and never
- * dropped a plan the server had since removed. Newest first, the tail falls off.
+ * D-AT08-1① (M11-0-9): the bound applies to the loaded window, not to the
+ * cumulative seen set. `collectPlanPages` bounds one window (`PLAN_MAX_PAGES` ×
+ * `PLAN_PAGE_SIZE`); continuing to load an older window must not drop plans
+ * the operator already has on screen, or 「继续加载」 can never reach the end of
+ * the server's list. `max` remains available for callers that deliberately
+ * want a bounded merge (R-151's explicit drop reporting still works when a
+ * caller passes it).
  */
 export const PLAN_LIST_MAX = 1_000
 
@@ -42,7 +46,10 @@ export const PLAN_LIST_MAX = 1_000
  * `[onScreen, olderPage]`, so the order the operator sees never changes when a
  * page is merged in.
  */
-export function mergePlanListWithDropped(lists: readonly (readonly AgentTaskPlan[])[], max = PLAN_LIST_MAX) {
+export function mergePlanListWithDropped(
+  lists: readonly (readonly AgentTaskPlan[])[],
+  max = Number.POSITIVE_INFINITY,
+) {
   const seen = new Set<string>()
   const merged: AgentTaskPlan[] = []
   let dropped = 0
@@ -64,7 +71,7 @@ export function mergePlanListWithDropped(lists: readonly (readonly AgentTaskPlan
  * compatible with every disposal of the bound (keep it / bound the loaded
  * window / align it with the page cap), so it is not a choice between them.
  */
-export function mergePlanList(lists: readonly (readonly AgentTaskPlan[])[], max = PLAN_LIST_MAX) {
+export function mergePlanList(lists: readonly (readonly AgentTaskPlan[])[], max = Number.POSITIVE_INFINITY) {
   return mergePlanListWithDropped(lists, max).plans
 }
 

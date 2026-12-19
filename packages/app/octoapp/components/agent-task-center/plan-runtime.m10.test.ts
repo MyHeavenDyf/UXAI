@@ -29,16 +29,17 @@ describe("M10-D-9 plans 合并上界", () => {
     expect(twice.map((item) => item.planId)).toEqual(["plan_3", "plan_2", "plan_1"])
   })
 
-  test("续页合并永远不超过上界，且保留最新的计划", () => {
+  test("D-AT08-1①：续页合并作用于已加载窗口，不再按 1000 截断累计列表", () => {
     let list: AgentTaskPlan[] = []
-    // 每次续页 200 条，共 20 页 = 4000 条：旧实现会一直增长。
+    // 每次续页 200 条，共 20 页 = 4000 条：旧实现会截到 1000，新口径保留全部已加载窗口。
     for (let page = 0; page < 20; page++) {
       const older = Array.from({ length: 200 }, (_, index) => plan(page * 200 + index))
       list = mergePlanList([list, older])
-      expect(list.length).toBeLessThanOrEqual(PLAN_LIST_MAX)
+      expect(new Set(list.map((item) => item.planId)).size).toBe(list.length)
     }
-    expect(list).toHaveLength(PLAN_LIST_MAX)
+    expect(list).toHaveLength(4000)
+    expect(list.length).toBeGreaterThan(PLAN_LIST_MAX)
     expect(list[0]!.planId).toBe("plan_0")
-    expect(list[PLAN_LIST_MAX - 1]!.planId).toBe(`plan_${PLAN_LIST_MAX - 1}`)
+    expect(list[3999]!.planId).toBe("plan_3999")
   })
 })
