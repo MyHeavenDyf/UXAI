@@ -22,12 +22,12 @@
 | 第一百四十九批 | `0c8eb6f4e` | M11-0-12 M10-D 收尾（D-6/D-9 实施） |
 | 第一百五十批 | `c53730e91` | M11-0-13 推理档位错误码专用 UI 映射 |
 | 第一百五十一批 | `f7a2ca639` | M11-0-15 M10-B-5 打包源固化与 Node 门槛对齐 |
-| 第一百五十二批 | （本提交） | M11-A-1 试合并重跑（36 文件 / 133 块） |
-| 第一百五十三批 | （本提交） | M11-0-16 账本重签：RELEASE_CHECKLIST §15 / FINAL_ACCEPTANCE / AT 主表与 0.3 注 / TEST_REPORT / README 顶部 |
-| 第一百五十四批 | （本提交） | M11-B-1 D-C4-1…4 裁决记录；M11-A-2 集成决策包（D-TM/D-I4/D-I5）记录 |
+| 第一百五十二批 | `ebe8544af` | M11-A-1 试合并重跑（36 文件 / 133 块） |
+| 第一百五十三批 | `1592d125d` | M11-0-16 账本重签：RELEASE_CHECKLIST §15 / FINAL_ACCEPTANCE / AT 主表与 0.3 注 / TEST_REPORT / README 顶部 |
+| 第一百五十四批 | `67d43b238` | M11-B-1 D-C4-1…4 裁决记录；M11-A-2 集成决策包（D-TM/D-I4/D-I5）记录 |
 | 第一百五十五批 | `999899849` | M11-0-10 测试按 DSH 版本断言 agentPreset（0.2.2 无 header preset） |
 | 第一百五十六批 | `0c0ad907e` | Hono projection/log-export OpenAPI 参数对齐 |
-| 第一百五十七批 | （本提交） | M11-0-14 重跑证据：runtime 0.3/0.2.2 673/9/0、server 311/1/11 与 317/1/5、app 2075/278/3、desktop 338/0、typecheck exit 0 |
+| 第一百五十七批 | `1366ef544` | M11-0-14 重跑证据：runtime 0.3/0.2.2 673/9/0、server 311/1/11 与 317/1/5、app 2075/278/3、desktop 338/0、typecheck exit 0 |
 
 ## 提交说明索引（M11 实现类提交）
 
