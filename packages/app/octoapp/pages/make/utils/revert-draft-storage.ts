@@ -1,4 +1,8 @@
-export type StoredRevertDraft = { docJSON: any; attachments: unknown[] }
+export type StoredRevertDraft = {
+  transactionId: string
+  docJSON: any
+  attachments: unknown[]
+}
 
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">
 
@@ -12,6 +16,8 @@ export function createRevertDraftStorage(storage: StorageLike = localStorage) {
       const parsed = JSON.parse(raw) as Partial<StoredRevertDraft> | null
       if (!parsed || typeof parsed !== "object" || !parsed.docJSON) return null
       return {
+        transactionId:
+          typeof parsed.transactionId === "string" && parsed.transactionId ? parsed.transactionId : "legacy",
         docJSON: parsed.docJSON,
         attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
       }
@@ -20,9 +26,20 @@ export function createRevertDraftStorage(storage: StorageLike = localStorage) {
     }
   }
 
-  const save = (key: string, draft: { docJSON: any; attachments?: unknown[] }): boolean => {
+  const save = (
+    key: string,
+    transactionId: string,
+    draft: { docJSON: any; attachments?: unknown[] },
+  ): boolean => {
     try {
-      storage.setItem(key, JSON.stringify({ docJSON: draft.docJSON, attachments: draft.attachments ?? [] }))
+      storage.setItem(
+        key,
+        JSON.stringify({
+          transactionId,
+          docJSON: draft.docJSON,
+          attachments: draft.attachments ?? [],
+        }),
+      )
       return true
     } catch (err) {
       console.warn("[octo:make] persist revert draft failed", { key, err })
@@ -45,10 +62,24 @@ export function createRevertDraftStorage(storage: StorageLike = localStorage) {
     }
   }
 
+  const clear = (key: string, transactionId?: string): void => {
+    try {
+      if (transactionId) {
+        const current = parse(storage.getItem(key))
+        if (!current || current.transactionId !== transactionId) return
+      }
+      storage.removeItem(key)
+    } catch {}
+  }
+
   return {
-    savePending(sessionId: string, draft: { docJSON: any; attachments?: unknown[] }): boolean {
+    savePending(
+      sessionId: string,
+      transactionId: string,
+      draft: { docJSON: any; attachments?: unknown[] },
+    ): boolean {
       if (!sessionId) return false
-      return save(PENDING_REVERT_PREFIX + sessionId, draft)
+      return save(PENDING_REVERT_PREFIX + sessionId, transactionId, draft)
     },
     readPending(sessionId: string): StoredRevertDraft | null {
       if (!sessionId) return null
@@ -62,22 +93,22 @@ export function createRevertDraftStorage(storage: StorageLike = localStorage) {
         return false
       }
     },
-    clearPending(sessionId: string): void {
+    clearPending(sessionId: string, transactionId?: string): void {
       if (!sessionId) return
-      try { storage.removeItem(PENDING_REVERT_PREFIX + sessionId) } catch {}
+      clear(PENDING_REVERT_PREFIX + sessionId, transactionId)
     },
-    saveNewChatRecovery(directory: string | undefined, draft: { docJSON: any; attachments?: unknown[] }): boolean {
-      return save(NEW_CHAT_RECOVERY_PREFIX + (directory ?? ""), draft)
+    saveNewChatRecovery(
+      directory: string | undefined,
+      transactionId: string,
+      draft: { docJSON: any; attachments?: unknown[] },
+    ): boolean {
+      return save(NEW_CHAT_RECOVERY_PREFIX + (directory ?? ""), transactionId, draft)
     },
-    takeNewChatRecovery(directory: string | undefined): StoredRevertDraft | null {
-      const key = NEW_CHAT_RECOVERY_PREFIX + (directory ?? "")
-      const parsed = read(key)
-      if (!parsed) return null
-      try { storage.removeItem(key) } catch {}
-      return parsed
+    readNewChatRecovery(directory: string | undefined): StoredRevertDraft | null {
+      return read(NEW_CHAT_RECOVERY_PREFIX + (directory ?? ""))
     },
-    clearNewChatRecovery(directory: string | undefined): void {
-      try { storage.removeItem(NEW_CHAT_RECOVERY_PREFIX + (directory ?? "")) } catch {}
+    clearNewChatRecovery(directory: string | undefined, transactionId?: string): void {
+      clear(NEW_CHAT_RECOVERY_PREFIX + (directory ?? ""), transactionId)
     },
   }
 }

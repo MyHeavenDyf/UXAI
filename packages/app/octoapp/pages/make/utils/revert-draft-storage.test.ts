@@ -16,33 +16,49 @@ describe("createRevertDraftStorage", () => {
     const storage = memoryStorage()
     const drafts = createRevertDraftStorage(storage)
     const draft = { docJSON: { type: "doc", content: [{ type: "paragraph" }] }, attachments: [{ id: "a1", filename: "a.png" }] }
-    expect(drafts.savePending("ses_1", draft)).toBe(true)
+    expect(drafts.savePending("ses_1", "tx-1", draft)).toBe(true)
     expect(drafts.hasPending("ses_1")).toBe(true)
-    expect(drafts.readPending("ses_1")).toEqual(draft)
-    expect(drafts.readPending("ses_1")).toEqual(draft)
+    expect(drafts.readPending("ses_1")).toEqual({ transactionId: "tx-1", ...draft })
+    expect(drafts.readPending("ses_1")).toEqual({ transactionId: "tx-1", ...draft })
     expect(drafts.hasPending("ses_1")).toBe(true)
-    drafts.clearPending("ses_1")
+    drafts.clearPending("ses_1", "tx-1")
     expect(drafts.hasPending("ses_1")).toBe(false)
+  })
+
+  test("旧事务确认不能清理新事务的恢复记录", () => {
+    const storage = memoryStorage()
+    const drafts = createRevertDraftStorage(storage)
+    drafts.savePending("ses_1", "tx-old", { docJSON: { type: "doc", tag: "old" }, attachments: [] })
+    drafts.savePending("ses_1", "tx-new", { docJSON: { type: "doc", tag: "new" }, attachments: [] })
+    drafts.clearPending("ses_1", "tx-old")
+    expect(drafts.readPending("ses_1")?.docJSON.tag).toBe("new")
+    drafts.clearPending("ses_1", "tx-new")
+    expect(drafts.readPending("ses_1")).toBeNull()
   })
 
   test("持久化失败返回 false，调用方据此阻止破坏性回退", () => {
     const storage = memoryStorage()
     storage.setItem = () => { throw new Error("QuotaExceededError") }
     const drafts = createRevertDraftStorage(storage)
-    expect(drafts.savePending("ses_1", { docJSON: { type: "doc" }, attachments: [] })).toBe(false)
-    expect(drafts.saveNewChatRecovery("/dir", { docJSON: { type: "doc" }, attachments: [] })).toBe(false)
+    expect(drafts.savePending("ses_1", "tx-1", { docJSON: { type: "doc" }, attachments: [] })).toBe(false)
+    expect(drafts.saveNewChatRecovery("/dir", "tx-1", { docJSON: { type: "doc" }, attachments: [] })).toBe(false)
   })
 
-  test("首轮删除会话的新会话恢复记录按目录隔离，不覆盖其他工作目录草稿", () => {
+  test("新会话恢复记录读取不删除，按目录隔离且旧事务清理不影响新事务", () => {
     const storage = memoryStorage()
     const drafts = createRevertDraftStorage(storage)
-    expect(drafts.saveNewChatRecovery("/dir-a", { docJSON: { type: "doc", tag: "A" }, attachments: [{ id: "a" }] })).toBe(true)
-    expect(drafts.saveNewChatRecovery("/dir-b", { docJSON: { type: "doc", tag: "B" }, attachments: [] })).toBe(true)
-    expect(drafts.takeNewChatRecovery("/dir-b")).toEqual({ docJSON: { type: "doc", tag: "B" }, attachments: [] })
-    expect(drafts.takeNewChatRecovery("/dir-a")).toEqual({
+    expect(drafts.saveNewChatRecovery("/dir-a", "tx-a", { docJSON: { type: "doc", tag: "A" }, attachments: [{ id: "a" }] })).toBe(true)
+    expect(drafts.saveNewChatRecovery("/dir-b", "tx-b", { docJSON: { type: "doc", tag: "B" }, attachments: [] })).toBe(true)
+    expect(drafts.readNewChatRecovery("/dir-b")?.docJSON.tag).toBe("B")
+    expect(drafts.readNewChatRecovery("/dir-a")).toEqual({
+      transactionId: "tx-a",
       docJSON: { type: "doc", tag: "A" },
       attachments: [{ id: "a" }],
     })
-    expect(drafts.takeNewChatRecovery("/dir-a")).toBeNull()
+    drafts.clearNewChatRecovery("/dir-a", "tx-old")
+    expect(drafts.readNewChatRecovery("/dir-a")?.transactionId).toBe("tx-a")
+    drafts.clearNewChatRecovery("/dir-a", "tx-a")
+    expect(drafts.readNewChatRecovery("/dir-a")).toBeNull()
+    expect(drafts.readNewChatRecovery("/dir-b")?.docJSON.tag).toBe("B")
   })
 })
