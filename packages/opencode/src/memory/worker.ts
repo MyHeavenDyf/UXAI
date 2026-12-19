@@ -10,6 +10,7 @@ import type { LLM } from "@/session/llm"
 import type { Config } from "@/config/config"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { extract } from "./extract"
+import { MemoryScheduler } from "./scheduler"
 import { PERSONAL_SCOPE_ID, ensureSince, scopeID } from "./persist"
 import { disabled as memoryDisabled, personalDisabled } from "./store"
 import { InstanceState } from "@/effect/instance-state"
@@ -19,32 +20,12 @@ import * as Log from "@opencode-ai/core/util/log"
 const log = Log.create({ service: "memory.worker" })
 
 const DEFAULT_INTERVAL_SECONDS = 5
-// 不同 session 的提取可并发执行(一个慢提取不阻塞其它会话),但有上限
-const MAX_CONCURRENT_SESSIONS = 3
 
 // 会话提取调度状态:
 // running   该 session 的提取正在执行(single-flight:新 idle 只记 pending)
 // pending   执行期间有新 idle 到达,完成后 trailing 补跑最后一次
 // scheduled trailing 定时器在途,间隔到期后补跑
 type RunState = { running: boolean; pending: boolean; scheduled: boolean; lastRun: number; intervalMs: number }
-
-// 简单信号量:acquire 返回 release,超限等待
-class Limit {
-  #active = 0
-  #waiters: (() => void)[] = []
-  constructor(readonly max: number) {}
-  async acquire(): Promise<() => void> {
-    if (this.#active >= this.max) await new Promise<void>((resolve) => this.#waiters.push(resolve))
-    this.#active++
-    let released = false
-    return () => {
-      if (released) return
-      released = true
-      this.#active--
-      this.#waiters.shift()?.()
-    }
-  }
-}
 
 // Memory Worker:由 bootstrap 传入已解析的服务实例(共享同一个 Bus/Session/LLM),
 // 订阅 session.idle,回合完成后后台提取记忆,完全静默。
@@ -110,7 +91,8 @@ export function start(
       }
     }
     const runs = new Map<string, RunState>()
-    const limit = new Limit(MAX_CONCURRENT_SESSIONS)
+    // 进程级并发/队列上限由 MemoryScheduler 统一持有(跨目录共享),
+    // 不再每个实例各自 new Limit(3)——多目录并发会线性叠加且等待队列无界
 
     // 专属作用域 + 统一销毁路径:实例销毁(dispose/reload,经 registerDisposer)
     // 与调用方 Scope 关闭(层/测试 finalizer)都执行同一个 teardown——
@@ -151,7 +133,15 @@ export function start(
     ) {
       const st = runs.get(sessionID)
       if (!st) return
-      const release = yield* Effect.promise(() => limit.acquire())
+      // 进程级槽位:队列满时返回 undefined → 本次推迟(不排队、不丢弃;
+      // 待处理标记保留,下次自然 idle 重试,游标不动)
+      const release = yield* MemoryScheduler.acquire()
+      if (!release) {
+        MemoryScheduler.deferLog({ sessionID, reason: "queue-full" })
+        // 推迟:恢复可调度状态(不更新 lastRun,下次 idle 立即重试;游标不动)
+        st.running = false
+        return
+      }
       const exit = yield* Effect.gen(function* () {
         // 执行前复检开关:信号量排队期间 memory 可能已被关闭。
         // 经 refreshConfigState 读取(同时刷新同步守卫缓存 + off 纪元),
@@ -220,8 +210,9 @@ export function start(
 
         log.info("memory extraction done", { sessionID, parsed: result.parsed, applied: result.applied })
         if (result.skipped) log.warn("memory extraction skipped actions", { sessionID, skipped: result.skipped })
-      }).pipe(Effect.exit)
-      release()
+        // 槽位必须在成功/失败/中断(目录销毁、实例销毁)全部终态归还:
+        // 旧实现用 Effect.promise + 手动 release,排队或执行中被中断会永久泄漏槽位
+      }).pipe(Effect.exit, Effect.ensuring(Effect.sync(release)))
       st.running = false
       st.lastRun = Date.now()
       if (Exit.isFailure(exit)) {

@@ -104,20 +104,32 @@ const STUDIO_IMAGE_TOOLS = new Set(["jimeng_image_generate", "internel_image_gen
 // 全部无打点，导致无法归因。关闭：OPENCODE_PROMPT_TRACE=0
 const PROMPT_TRACE_ENABLED = process.env.OPENCODE_PROMPT_TRACE !== "0"
 
+// prepare.memory 每个推理 step 都会执行,默认开启时固定产出 .start + .complete 两条日志,
+// 是既有 /log 压力来源之一。成功路径按 1/N 抽样,慢操作(≥ 阈值)与异常全量保留。
+const SAMPLED_STAGES = new Set(["prepare.memory"])
+const SAMPLE_EVERY = 20
+const SLOW_MS = 20
+let sampleCounter = 0
+
 function traceSync<A>(name: string, fields: { sessionID: string; step?: number }, fn: () => A): A {
   if (!PROMPT_TRACE_ENABLED) return fn()
   const startedAt = performance.now()
-  perfInfo(PerfPrefix.prompt, `${name}.start`, { sessionID: fields.sessionID, step: fields.step })
+  const sampled = !SAMPLED_STAGES.has(name) || sampleCounter++ % SAMPLE_EVERY === 0
+  if (sampled) perfInfo(PerfPrefix.prompt, `${name}.start`, { sessionID: fields.sessionID, step: fields.step })
   try {
     const value = fn()
-    perfInfo(PerfPrefix.prompt, `${name}.complete`, {
-      sessionID: fields.sessionID,
-      step: fields.step,
-      durationMs: elapsedMs(startedAt),
-    })
+    const durationMs = elapsedMs(startedAt)
+    if (sampled || (SAMPLED_STAGES.has(name) && durationMs >= SLOW_MS))
+      perfInfo(PerfPrefix.prompt, `${name}.complete`, {
+        sessionID: fields.sessionID,
+        step: fields.step,
+        durationMs,
+        ...(sampled ? {} : { sampled: false }),
+      })
     return value
   } catch (error) {
     // 同步路径也必须有终态，否则 start 之后没有 complete 会造成「卡住」的假象。
+    // 异常路径不抽样(慢操作与异常单独保留)
     perfWarn(PerfPrefix.prompt, `${name}.error`, {
       sessionID: fields.sessionID,
       step: fields.step,
