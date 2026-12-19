@@ -483,24 +483,24 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
     }
   }
 
-  async function loadVersions(tab: ResultTab): Promise<void> {
+  async function loadVersions(tab: ResultTab, isCurrent: () => boolean = () => true): Promise<void> {
     if (!isEligible(tab)) return
     const seq = ++listGeneration
     const list = await historyStore.listVersions(tab)
-    if (seq !== listGeneration) return
+    if (seq !== listGeneration || !isCurrent()) return
     callbacks.setVersionList(() => list)
 
     const persistedId = getPersistedCurrentId(tab.filePath!)
     const persistedEntry = persistedId ? list.find((e) => e.id === persistedId) : undefined
     let currentId = persistedEntry?.id ?? list[0]?.id ?? null
-    if (seq !== listGeneration) return
+    if (seq !== listGeneration || !isCurrent()) return
     callbacks.setCurrentVersionId(() => currentId)
+    if (currentId) {
+      setPersistedCurrentId(tab.filePath!, currentId)
+    }
     const hash = await getTabFileSetHash(tab)
     if (hash) {
       lastFileHash.set(tab.filePath!, hash)
-    }
-    if (currentId) {
-      setPersistedCurrentId(tab.filePath!, currentId)
     }
   }
 

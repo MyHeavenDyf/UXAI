@@ -45,6 +45,14 @@ describe("collectWriteEditFiles", () => {
     part.state = { ...part.state, status: "completed" }
     expect(collectWriteEditFiles([part])).toEqual(["D:/p/a.html"])
   })
+
+  test("嵌套 input 字段原地变化时缓存失效", () => {
+    const part = writeToolPart("D:/p/a.html")
+    expect(collectWriteEditFiles([part])).toEqual(["D:/p/a.html"])
+    const input = part.state!.input as Record<string, unknown>
+    input.path = "D:/p/b.html"
+    expect(collectWriteEditFiles([part])).toEqual(["D:/p/b.html"])
+  })
 })
 
 describe("collectRevertedFiles", () => {
@@ -192,5 +200,13 @@ describe("execute_tool 信封形态", () => {
     recordWriteEvidence([envelopeWritePart("D:/p/a.html", false)], "m2", target)
     recordWriteEvidence([directEditPart("D:/p/a.html")], "m1", target)
     expect(target.get("D:/p/a.html")).toEqual({ msgId: "m1", existed: true })
+  })
+
+  test("信封 params 嵌套字段原地变化时路径缓存失效", () => {
+    const part = envelopeWritePart("D:/p/a.html", false)
+    expect(collectWriteEditFiles([part])).toEqual(["D:/p/a.html"])
+    const input = part.state!.input as { tool_name: string; params: { filePath: string } }
+    input.params.filePath = "D:/p/b.html"
+    expect(collectWriteEditFiles([part])).toEqual(["D:/p/b.html"])
   })
 })

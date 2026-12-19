@@ -140,6 +140,7 @@ import {
   type RevertUserMessage,
 } from "./utils/revert-evidence"
 import { runWithConcurrency } from "./utils/bounded-concurrency"
+import { createMutex } from "./utils/async-mutex"
 import { isSameSessionView, type SessionView } from "./utils/session-view"
 import { autoSaveArtifact, inferArtifactFilePath, sanitizeFilename, extractFileContent } from "./utils/artifact-auto-save"
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
@@ -1399,9 +1400,18 @@ const sessionMessagesLoaded = createMemo(() => {
     view: SessionView
   }
   let evictedResyncToken: EvictedResyncToken | null = null
-  const evictedResyncQueue = new Set<string>()
-  const evictedResyncPlan = new Set<string>()
+  const evictedResyncQueues = new Map<number, { ids: Set<string>; plans: Set<string> }>()
+  const evictedResyncAttempts = new Map<string, number>()
+  const MAX_EVICTED_RESYNC_ATTEMPTS = 2
   let evictedResyncRunning = false
+  const evictedResyncQueueFor = (generation: number) => {
+    let entry = evictedResyncQueues.get(generation)
+    if (!entry) {
+      entry = { ids: new Set(), plans: new Set() }
+      evictedResyncQueues.set(generation, entry)
+    }
+    return entry
+  }
 
   createEffect(on(() => [params.id, sdk.directory] as const, () => {
     sessionViewGeneration++
@@ -1409,27 +1419,33 @@ const sessionMessagesLoaded = createMemo(() => {
       evictedResyncToken.cancelled = true
       evictedResyncToken = null
     }
-    evictedResyncQueue.clear()
-    evictedResyncPlan.clear()
+    evictedResyncQueues.clear()
+    evictedResyncAttempts.clear()
   }, { defer: true }))
 
   async function processEvictedResync() {
     if (evictedResyncRunning) return
     evictedResyncRunning = true
     try {
-      while (evictedResyncQueue.size > 0) {
+      while (true) {
         const view = captureSessionView()
         if (!view.sid) {
-          evictedResyncQueue.clear()
-          evictedResyncPlan.clear()
+          evictedResyncQueues.clear()
+          break
+        }
+        const entry = evictedResyncQueues.get(view.generation)
+        if (!entry || entry.ids.size === 0) {
+          for (const generation of [...evictedResyncQueues.keys()]) {
+            if (generation !== view.generation) evictedResyncQueues.delete(generation)
+          }
           break
         }
         if (!evictedResyncToken || !isSessionViewCurrent(evictedResyncToken.view)) {
           evictedResyncToken = { cancelled: false, view }
         }
         const token = evictedResyncToken
-        const batchIds = [...evictedResyncQueue].slice(0, 2)
-        for (const id of batchIds) evictedResyncQueue.delete(id)
+        const batchIds = [...entry.ids].slice(0, 2)
+        for (const id of batchIds) entry.ids.delete(id)
         await runWithConcurrency(
           batchIds,
           2,
@@ -1437,21 +1453,24 @@ const sessionMessagesLoaded = createMemo(() => {
             if (token.cancelled || !isSessionViewCurrent(view)) return
             const ok = await syncChildSessionOnce(id, "evicted-resync")
             if (!ok || token.cancelled || !isSessionViewCurrent(view)) return
-            commitChildSessions([id], evictedResyncPlan.has(id) ? [id] : [])
-            evictedResyncPlan.delete(id)
+            commitChildSessions([id], entry.plans.has(id) ? [id] : [])
+            entry.plans.delete(id)
           },
           token,
           () => !token.cancelled && isSessionViewCurrent(view),
         )
         if (token.cancelled || !isSessionViewCurrent(view)) {
-          evictedResyncQueue.clear()
-          evictedResyncPlan.clear()
+          // 旧 generation 的收尾不得清空新会话队列：只移除旧 generation 的条目
+          evictedResyncQueues.delete(view.generation)
           break
         }
       }
     } finally {
       evictedResyncRunning = false
-      if (evictedResyncQueue.size > 0) void processEvictedResync()
+      const current = captureSessionView()
+      if (current.sid && (evictedResyncQueues.get(current.generation)?.ids.size ?? 0) > 0) {
+        void processEvictedResync()
+      }
     }
   }
 
@@ -1707,9 +1726,15 @@ const sessionMessagesLoaded = createMemo(() => {
       setPlanChildSessionIDs((prev) => removeIdSet(prev, missing))
     })
     if (!captureSessionView().sid) return
+    const view = captureSessionView()
+    const queue = evictedResyncQueueFor(view.generation)
     for (const id of missing) {
-      evictedResyncQueue.add(id)
-      if (planMissing.has(id)) evictedResyncPlan.add(id)
+      const attemptKey = `${view.generation}\n${id}`
+      const attempts = evictedResyncAttempts.get(attemptKey) ?? 0
+      if (attempts >= MAX_EVICTED_RESYNC_ATTEMPTS) continue
+      evictedResyncAttempts.set(attemptKey, attempts + 1)
+      queue.ids.add(id)
+      if (planMissing.has(id)) queue.plans.add(id)
     }
     void processEvictedResync()
   })
@@ -3056,7 +3081,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
   /** 回退公共执行段：server revert（消息移除 + .gitignore 外项目文件恢复）→ store 合并 →
    *  前端文件恢复/.history 清理 → 打开 tab 刷新。返回重建草稿及完整历史下的首轮判定；busy/回退失败返回 null。 */
-  async function executeRevert(msg: Message): Promise<{ draft: RevertDraft; isFirst: boolean } | null> {
+  async function executeRevertTransaction(msg: Message): Promise<{ draft: RevertDraft; isFirst: boolean } | null> {
     const tx = await prepareRevertTransaction(msg)
     if (!tx) return null
     const { guard, isUiCurrent } = tx
@@ -3164,6 +3189,7 @@ const sessionMessagesLoaded = createMemo(() => {
           for (const openTab of [...tabStore.tabs()]) {
             if (!openTab.filePath || normalizePath(openTab.filePath) !== filePath) continue
             const buffer = await api.readFileBuffer(openTab.filePath)
+            if (!isUiCurrent()) break
             if (!buffer) {
               // 末尾的删除汇总 toast 已覆盖该文件时不再逐 tab 重复提示
               if (!deletedFiles.includes(filePath)) {
@@ -3182,7 +3208,7 @@ const sessionMessagesLoaded = createMemo(() => {
         setFilesRefreshKey((k) => k + 1)
         const activeTab = tabStore.tabs().find((tab) => tab.id === tabStore.activeId())
         if (activeTab?.filePath && involved.has(normalizePath(activeTab.filePath))) {
-          await historyController.loadVersions(activeTab).catch((error) => {
+          await historyController.loadVersions(activeTab, isUiCurrent).catch((error) => {
             console.warn("[octo:make] revert history refresh failed", activeTab.filePath, error)
           })
         }
@@ -3198,50 +3224,68 @@ const sessionMessagesLoaded = createMemo(() => {
     return { draft: tx.draft, isFirst: tx.isFirst }
   }
 
+  const destructiveRevertMutex = createMutex()
+
   async function handleRevertToMessage(msg: Message) {
     const sid = params.id
     if (!sid || effectiveBusy()) return
-
-    const result = await executeRevert(msg)
-    if (!result || params.id !== sid) return
-    const { draft, isFirst } = result
-
-    if (isFirst) {
-      tracker.interaction({ module: "design", name: "revert-session-restart" })
-      const ok = await removeSession(sdk.client, sid)
-      if (!ok) return
-      sync.set(
-        produce((draftState) => {
-          const i = draftState.session.findIndex((s) => s.id === sid)
-          if (i !== -1) draftState.session.splice(i, 1)
-        }),
-      )
-      if (layout.lastSessionPerTab.make(sdk.directory) === sid) layout.lastSessionPerTab.setMake(sdk.directory, "")
-      localStorage.removeItem(PROMPT_KEY_PREFIX + sid)
-      if (params.id !== sid) return
-      saveDocJSONToStorage(undefined, draft.docJSON)
-      setPendingNewChatAttachments(draft.attachments.length > 0 ? draft.attachments : null)
-      setRevertPanelID(null)
-      navigate("/make", { replace: true })
-      showOctoToast({ title: "已回退并删除当前会话，消息已恢复到输入框" })
-      // 兜底：rAF 时序上晚于路由切换提交的全部 effect（含 :733 清空附件与上面的 pending effect），
-      // pending effect 因任何时序问题未消费时由此直接应用；两者幂等（都先置 null 再应用，先到先得）
-      requestAnimationFrame(() => {
-        const pending = pendingNewChatAttachments()
-        if (params.id) return
-        if (!pending) return
-        setPendingNewChatAttachments(null)
-        setAttachments(pending)
-      })
+    const view = captureSessionView()
+    const lock = destructiveRevertMutex.tryAcquire()
+    if (!lock) {
+      if (isSessionViewCurrent(view)) {
+        showOctoToast({ title: "操作进行中", description: "请等待当前回退操作完成", variant: "warn" })
+      }
       return
     }
+    try {
+      const result = await executeRevertTransaction(msg)
+      if (!result || !isSessionViewCurrent(view)) return
+      const { draft, isFirst } = result
 
-    const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
-    if (ref) ref.replaceDoc(draft.docJSON)
-    else setPromptDoc(draft.docJSON)
-    setAttachments(draft.attachments)
-    setRevertPanelID(null)
-    showOctoToast({ title: "已回退到此消息之前，消息已恢复到输入框" })
+      if (isFirst) {
+        tracker.interaction({ module: "design", name: "revert-session-restart" })
+        const ok = await removeSession(sdk.client, sid)
+        if (!ok) return
+        if (sdk.directory === view.directory) {
+          sync.set(
+            produce((draftState) => {
+              const i = draftState.session.findIndex((s) => s.id === sid)
+              if (i !== -1) draftState.session.splice(i, 1)
+            }),
+          )
+          if (layout.lastSessionPerTab.make(view.directory) === sid) {
+            layout.lastSessionPerTab.setMake(view.directory, "")
+          }
+          localStorage.removeItem(PROMPT_KEY_PREFIX + sid)
+        }
+        if (!isSessionViewCurrent(view)) return
+        saveDocJSONToStorage(undefined, draft.docJSON)
+        setPendingNewChatAttachments(draft.attachments.length > 0 ? draft.attachments : null)
+        setRevertPanelID(null)
+        navigate("/make", { replace: true })
+        showOctoToast({ title: "已回退并删除当前会话，消息已恢复到输入框" })
+        // 兜底：rAF 时序上晚于路由切换提交的全部 effect（含 :733 清空附件与上面的 pending effect），
+        // pending effect 因任何时序问题未消费时由此直接应用；两者幂等（都先置 null 再应用，先到先得）
+        requestAnimationFrame(() => {
+          if (sdk.directory !== view.directory || params.id) return
+          const pending = pendingNewChatAttachments()
+          if (!pending) return
+          setPendingNewChatAttachments(null)
+          setAttachments(pending)
+        })
+        return
+      }
+
+      if (!isSessionViewCurrent(view)) return
+      const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
+      if (ref) ref.replaceDoc(draft.docJSON)
+      else setPromptDoc(draft.docJSON)
+      setAttachments(draft.attachments)
+      setRevertPanelID(null)
+      showOctoToast({ title: "已回退到此消息之前，消息已恢复到输入框" })
+    } finally {
+      lock()
+    }
   }
 
 
@@ -3279,25 +3323,38 @@ const sessionMessagesLoaded = createMemo(() => {
       return
     }
 
-    const result = await executeRevert(msg)
-    if (!result || params.id !== sid) return
-    const draft = result.draft
-    tracker.interaction({ module: "design", name: "regenerate-message" })
-
-    const mentions = extractMentionsFromDoc(docFromJSON(draft.docJSON))
-    setAttachments(draft.attachments)
-    const ok = await sendMessage(sid, text, modelKey, mentions)
-    if (!ok) {
-      // 真实发送失败（sendMessage 内部已 toast；slash 命令路径已返回 true 不落此处）：草稿落回输入框，不丢消息
-      const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
-      if (ref) ref.replaceDoc(draft.docJSON)
-      else setPromptDoc(draft.docJSON)
-      setAttachments(draft.attachments)
+    const view = captureSessionView()
+    const lock = destructiveRevertMutex.tryAcquire()
+    if (!lock) {
+      if (isSessionViewCurrent(view)) {
+        showOctoToast({ title: "操作进行中", description: "请等待当前回退操作完成", variant: "warn" })
+      }
       return
     }
-    proseMirrorRef1?.clear?.()
-    proseMirrorRef2?.clear?.()
-    setPrompt("")
+    try {
+      const result = await executeRevertTransaction(msg)
+      if (!result || !isSessionViewCurrent(view)) return
+      const draft = result.draft
+      tracker.interaction({ module: "design", name: "regenerate-message" })
+
+      const mentions = extractMentionsFromDoc(docFromJSON(draft.docJSON))
+      setAttachments(draft.attachments)
+      const ok = await sendMessage(sid, text, modelKey, mentions)
+      if (!isSessionViewCurrent(view)) return
+      if (!ok) {
+        // 真实发送失败（sendMessage 内部已 toast；slash 命令路径已返回 true 不落此处）：草稿落回输入框，不丢消息
+        const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
+        if (ref) ref.replaceDoc(draft.docJSON)
+        else setPromptDoc(draft.docJSON)
+        setAttachments(draft.attachments)
+        return
+      }
+      proseMirrorRef1?.clear?.()
+      proseMirrorRef2?.clear?.()
+      setPrompt("")
+    } finally {
+      lock()
+    }
   }
 
   // 在新对话中继续(fork 分支):以该回复所属 turn 为分支点,服务端复制「会话树」到新会话并跳转。
@@ -4610,6 +4667,11 @@ const sessionMessagesLoaded = createMemo(() => {
   type HistoryLoadToken = { generation: number; cancelled: boolean; controller: AbortController }
   let historyLoadGeneration = 0
   let activeHistoryLoad: HistoryLoadToken | null = null
+  const childHistoryLoads = new Map<string, AbortController>()
+  const cancelChildHistoryLoads = () => {
+    for (const controller of childHistoryLoads.values()) controller.abort()
+    childHistoryLoads.clear()
+  }
   const isHistoryTokenActive = (token: HistoryLoadToken) =>
     !token.cancelled && !token.controller.signal.aborted && token.generation === historyLoadGeneration
   const beginHistoryLoad = () => {
@@ -4632,10 +4694,15 @@ const sessionMessagesLoaded = createMemo(() => {
       activeHistoryLoad.controller.abort()
       activeHistoryLoad = null
     }
+    cancelChildHistoryLoads()
     setHistoryLoading(false)
     setJumpToTopLoading(false)
   }
   createEffect(on(() => [params.id, sdk.directory] as const, () => cancelHistoryLoad(), { defer: true }))
+  onCleanup(() => {
+    cancelHistoryLoad()
+    cancelChildHistoryLoads()
+  })
 
   const historySessionIDs = (sid: string) => [...new Set([sid, ...childSessionIDs()])]
   const moreHistorySessionIDs = (sid: string) =>
@@ -4644,14 +4711,21 @@ const sessionMessagesLoaded = createMemo(() => {
     const sid = params.id
     const directory = sdk.directory
     if (!sid || !sync.session.history.more(childID)) return
+    const key = `${directory}\n${childID}`
+    if (childHistoryLoads.has(key)) return
+    const view = captureSessionView()
     const controller = new AbortController()
-    await sync.session.history
-      .loadMore(childID, MAKE_INITIAL_MESSAGE_PAGE, {
-        signal: controller.signal,
-        shouldContinue: () => params.id === sid && sdk.directory === directory,
-      })
-      .catch(() => {})
-    if (params.id !== sid || sdk.directory !== directory) return
+    childHistoryLoads.set(key, controller)
+    try {
+      await sync.session.history
+        .loadMore(childID, MAKE_INITIAL_MESSAGE_PAGE, {
+          signal: controller.signal,
+          shouldContinue: () => !controller.signal.aborted && isSessionViewCurrent(view),
+        })
+        .catch(() => {})
+    } finally {
+      if (childHistoryLoads.get(key) === controller) childHistoryLoads.delete(key)
+    }
   }
   const loadHistoryPageIds = async (ids: readonly string[], count: number, token: HistoryLoadToken) => {
     let loaded = 0

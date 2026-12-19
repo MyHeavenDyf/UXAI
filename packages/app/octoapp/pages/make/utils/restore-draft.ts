@@ -55,15 +55,27 @@ type ToolPathCacheEntry = {
   tool?: string
   name?: string
   stateName?: string
-  input: unknown
-  metadata: unknown
+  inputSignature: string
   path: string | null
 }
 
 const toolPathCache = new WeakMap<object, ToolPathCacheEntry>()
 
+function writeEditInputSignature(input: unknown): string {
+  if (!input || typeof input !== "object") return ""
+  const record = input as Record<string, unknown>
+  const toolName = typeof record.tool_name === "string" ? record.tool_name : ""
+  const params =
+    record.params && typeof record.params === "object"
+      ? (record.params as Record<string, unknown>)
+      : record
+  const filePath = params.path ?? params.filepath ?? params.filePath
+  return JSON.stringify([toolName, typeof filePath === "string" ? filePath : null])
+}
+
 function writeEditPath(part: RevertDraftPart): string | null {
   const state = part.state
+  const signature = writeEditInputSignature(state?.input)
   const cached = toolPathCache.get(part as object)
   if (
     cached &&
@@ -71,8 +83,7 @@ function writeEditPath(part: RevertDraftPart): string | null {
     cached.tool === part.tool &&
     cached.name === part.name &&
     cached.stateName === state?.name &&
-    cached.input === state?.input &&
-    cached.metadata === state?.metadata
+    cached.inputSignature === signature
   ) {
     return cached.path
   }
@@ -92,8 +103,7 @@ function writeEditPath(part: RevertDraftPart): string | null {
     tool: part.tool,
     name: part.name,
     stateName: state?.name,
-    input: state?.input,
-    metadata: state?.metadata,
+    inputSignature: signature,
     path,
   })
   return path
@@ -113,6 +123,7 @@ export function collectWriteEditFiles(parts: RevertDraftPart[]): string[] {
 }
 
 type ArtifactFilesCacheEntry = {
+  type?: string
   text?: string
   sessionId: string
   projectDir?: string
@@ -128,6 +139,7 @@ function artifactFilesForPart(
   const cached = artifactFilesCache.get(part as object)
   if (
     cached &&
+    cached.type === part.type &&
     cached.text === part.text &&
     cached.sessionId === opts.sessionId &&
     cached.projectDir === opts.projectDir &&
@@ -144,6 +156,7 @@ function artifactFilesForPart(
     }
   }
   artifactFilesCache.set(part as object, {
+    type: part.type,
     text: part.text,
     sessionId: opts.sessionId,
     projectDir: opts.projectDir,

@@ -385,8 +385,29 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         counts = new Map()
         pinned.set(directory, counts)
       }
-      counts.set(sessionID, (counts.get(sessionID) ?? 0) + 1)
+      const existingCount = counts.get(sessionID)
+      if (existingCount === undefined && counts.size >= SESSION_CACHE_LIMIT) {
+        return () => {}
+      }
+      counts.set(sessionID, (existingCount ?? 0) + 1)
       let released = false
+      const shrink = () => {
+        const seenSet = seen.get(directory)
+        if (!seenSet || seenSet.size <= SESSION_CACHE_LIMIT) return
+        const [store, setStore] = globalSync.child(directory, { bootstrap: false })
+        const preserve = new Set([
+          ...Object.keys(store.session_status).filter((sid) => store.session_status[sid]?.type === "busy"),
+          ...(pinned.get(directory)?.keys() ?? []),
+        ])
+        const stale: string[] = []
+        for (const id of seenSet) {
+          if (seenSet.size - stale.length <= SESSION_CACHE_LIMIT) break
+          if (preserve.has(id)) continue
+          stale.push(id)
+        }
+        for (const id of stale) seenSet.delete(id)
+        if (stale.length > 0) evict(directory, setStore, stale)
+      }
       return () => {
         if (released) return
         released = true
@@ -396,6 +417,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         if (next <= 0) currentCounts.delete(sessionID)
         else currentCounts.set(sessionID, next)
         if (currentCounts.size === 0) pinned.delete(directory)
+        if (next <= 0) shrink()
       }
     }
 
