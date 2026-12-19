@@ -57,6 +57,8 @@ const MAX_QUEUE_BYTES = 1024 * 1024
 const REQUEST_TIMEOUT_MS = 3000
 const BACKOFF_MIN_MS = 2000
 const BACKOFF_MAX_MS = 30000
+// 传输超过该时长仍未收敛视为「卡死」：停止发送并计数，绝不为了腾位置而重叠发请求。
+const HARD_STALL_MS = 30000
 // 事件序列化后还要加 reportDelayMs 等字段，字节预算留出余量。
 const ENTRY_BYTES_RESERVE = 128
 
@@ -83,6 +85,14 @@ type Scheduler = {
   backoffMs: number
   backoffUntil: number
   loggers: Set<LoggerState>
+  /**
+   * 底层传输尚未收敛的请求数。在途名额按「传输是否收敛」计，而不是按我们是否还在等它：
+   * 实测表明客户端 abort 后传输 promise 会 reject，但服务端请求可能仍在执行，
+   * 因此不允许在旧请求收敛前发新请求（否则会出现重叠，破坏同一连接单在途约束）。
+   */
+  pendingTransports: number
+  pendingSince: number
+  stallCounted: boolean
 }
 
 type LoggerState = {
@@ -103,7 +113,12 @@ const counters = {
   droppedByQueue: 0,
   droppedByTransport: 0,
   droppedOversize: 0,
+  // 关闭开关 / 销毁时清空队列造成的丢失：必须可观测，不能静默丢。
+  droppedByDisable: 0,
+  droppedByDispose: 0,
   truncated: 0,
+  // 日志入口异常（getter / Proxy / 序列化抛错）被隔离的次数。
+  entryErrors: 0,
   batches: 0,
   sentEvents: 0,
   failedBatches: 0,
@@ -111,6 +126,8 @@ const counters = {
   transportErrors: 0,
   timeouts: 0,
   aborted: 0,
+  // 传输超过硬上限仍未收敛的次数（该连接会停止发送，直到它收敛）。
+  stalledTransports: 0,
 }
 
 /** 本地诊断快照：不发 HTTP、不递归，避免日志链路自监控再次放大请求。 */
@@ -157,6 +174,9 @@ function createScheduler(identity?: string): Scheduler {
     backoffMs: 0,
     backoffUntil: 0,
     loggers: new Set(),
+    pendingTransports: 0,
+    pendingSince: 0,
+    stallCounted: false,
   }
 }
 
@@ -257,7 +277,9 @@ function createEntry(
 }
 
 function schedule(scheduler: Scheduler, delay: number) {
-  if (scheduler.timer || scheduler.inflight || scheduler.disposed) return
+  // 不再因 inflight 而拒绝排期：flush 自身会按 pendingTransports / inflight 拦截，
+  // 保留定时器是为了在传输卡死时仍能周期性复查并计数（否则统计会永久停更）。
+  if (scheduler.timer || scheduler.disposed) return
   scheduler.timer = setTimeout(() => {
     scheduler.timer = undefined
     void flush(scheduler)
@@ -338,24 +360,34 @@ function classifyResult(result: unknown) {
   return { failed: false, status }
 }
 
-function recordFailure(scheduler: Scheduler, batch: Entry[], reason: "http" | "transport" | "timeout" | "aborted") {
+function recordFailure(scheduler: Scheduler, batch: Entry[], reason: "http" | "transport" | "aborted") {
   scheduler.backoffMs = nextBackoff(scheduler.backoffMs)
   scheduler.backoffUntil = Date.now() + scheduler.backoffMs
   counters.failedBatches++
   counters.droppedByTransport += batch.length
   if (reason === "http") counters.httpErrors++
   if (reason === "transport") counters.transportErrors++
-  if (reason === "timeout") counters.timeouts++
   if (reason === "aborted") counters.aborted++
 }
 
 async function flush(scheduler: Scheduler) {
-  // 唯一发送入口：in-flight、disposed、空队列、关闭开关、backoff、最小间隔全部在此统一拦截。
-  if (scheduler.inflight || scheduler.disposed || scheduler.queue.length === 0) return
+  // 唯一发送入口：disposed、空队列、关闭开关、在途、backoff、最小间隔全部在此统一拦截。
+  if (scheduler.disposed || scheduler.queue.length === 0) return
   if (disabled()) {
-    reset(scheduler)
+    reset(scheduler, "disable")
     return
   }
+  // 旧请求可能仍在执行（实测：客户端 abort 后传输 promise 会 reject，但服务端请求未必结束）。
+  // 因此在途名额按「传输是否收敛」计：旧请求没收敛就绝不发新请求，宁可停发也不重叠。
+  if (scheduler.pendingTransports > 0) {
+    if (!scheduler.stallCounted && Date.now() - scheduler.pendingSince > HARD_STALL_MS) {
+      counters.stalledTransports++
+      scheduler.stallCounted = true
+    }
+    schedule(scheduler, FLUSH_INTERVAL_MS)
+    return
+  }
+  if (scheduler.inflight) return
   const now = Date.now()
   if (now < scheduler.backoffUntil) {
     schedule(scheduler, scheduler.backoffUntil - now)
@@ -390,38 +422,42 @@ async function flush(scheduler: Scheduler) {
   )
   const controller = new AbortController()
   scheduler.controller = controller
-  let timedOut = false
-  const timeout = setTimeout(() => {
-    timedOut = true
-    controller.abort()
+  // 超时只做「软超时」：计数并进入退避，但**不 abort 底层请求**。
+  // 实测表明客户端 abort 后传输 promise 会 reject，而服务端请求可能仍在执行，
+  // 若此时放行新请求就会重叠。取消能力不可依赖，单在途必须靠「等传输收敛」保证。
+  const softTimeout = setTimeout(() => {
+    counters.timeouts++
+    scheduler.backoffMs = nextBackoff(scheduler.backoffMs)
+    scheduler.backoffUntil = Date.now() + scheduler.backoffMs
   }, REQUEST_TIMEOUT_MS)
-  // 传输层若忽略 signal（自定义 fetch / 适配器），仍需保证 flush 一定收敛，
-  // 否则 inflight 会永久为 true、后续批次全部卡死。
-  const aborted = new Promise<never>((_, reject) => {
-    controller.signal.addEventListener("abort", () => reject(new Error("perf log request aborted")), { once: true })
-  })
+
+  const transport = batch[0]!.client.app.log(
+    {
+      service: "octo-perf",
+      level,
+      message: `${batch[0]!.prefix} event=batch count=${batch.length}`,
+      extra: {
+        batchSize: batch.length,
+        dropped,
+        // 每条事件保留自己的 traceId / level / occurredAt，不依赖 HTTP Header。
+        events: batch.map((entry) => ({
+          ...entry.payload,
+          reportDelayMs: reportedAt - entry.occurredAt,
+        })),
+      },
+    },
+    { signal: controller.signal },
+  )
+  scheduler.pendingTransports++
+  if (scheduler.pendingTransports === 1) scheduler.pendingSince = Date.now()
+  scheduler.stallCounted = false
+  void transport.then(
+    () => settleTransport(scheduler),
+    () => settleTransport(scheduler),
+  )
 
   try {
-    const result = await Promise.race([
-      batch[0]!.client.app.log(
-        {
-          service: "octo-perf",
-          level,
-          message: `${batch[0]!.prefix} event=batch count=${batch.length}`,
-          extra: {
-            batchSize: batch.length,
-            dropped,
-            // 每条事件保留自己的 traceId / level / occurredAt，不依赖 HTTP Header。
-            events: batch.map((entry) => ({
-              ...entry.payload,
-              reportDelayMs: reportedAt - entry.occurredAt,
-            })),
-          },
-        },
-        { signal: controller.signal },
-      ),
-      aborted,
-    ])
+    const result = await transport
     const outcome = classifyResult(result)
     if (outcome.failed) recordFailure(scheduler, batch, "http")
     else {
@@ -432,9 +468,9 @@ async function flush(scheduler: Scheduler) {
     }
   } catch {
     // 性能日志失败不得影响业务；失败批次不重投（尽力而为），只统计并进入退避。
-    recordFailure(scheduler, batch, scheduler.disposed ? "aborted" : timedOut ? "timeout" : "transport")
+    recordFailure(scheduler, batch, scheduler.disposed ? "aborted" : "transport")
   } finally {
-    clearTimeout(timeout)
+    clearTimeout(softTimeout)
     scheduler.controller = undefined
     scheduler.inflight = false
     if (!scheduler.disposed && scheduler.queue.length > 0) {
@@ -444,10 +480,23 @@ async function flush(scheduler: Scheduler) {
   }
 }
 
-function reset(scheduler: Scheduler) {
+function settleTransport(scheduler: Scheduler) {
+  scheduler.pendingTransports = Math.max(0, scheduler.pendingTransports - 1)
+  if (scheduler.pendingTransports > 0) return
+  scheduler.pendingSince = 0
+  scheduler.stallCounted = false
+}
+
+function reset(scheduler: Scheduler, reason: "disable" | "dispose") {
   if (scheduler.timer) {
     clearTimeout(scheduler.timer)
     scheduler.timer = undefined
+  }
+  // 队列与尚未上报的丢弃计数都要计入统计，避免销毁 / 关闭时静默丢失。
+  const lost = scheduler.queue.length + scheduler.dropped
+  if (lost > 0) {
+    if (reason === "disable") counters.droppedByDisable += lost
+    else counters.droppedByDispose += lost
   }
   scheduler.queue.length = 0
   scheduler.queueBytes = 0
@@ -475,9 +524,15 @@ export function createPerfLogger(
     // dispose 之后旧 logger 永久失效：既不重新创建调度器，也不重新入队。
     if (state.disposed || scheduler.disposed) return
     if (disabled()) return
-    const entry = createEntry(state, level, prefix, event, extra)
-    if (!entry) return
-    enqueue(scheduler, entry)
+    // 完整异常隔离：extra 可能是带 getter / Proxy 的对象，取值与序列化都可能抛错；
+    // 日志链路的任何异常都不得影响业务调用方。
+    try {
+      const entry = createEntry(state, level, prefix, event, extra)
+      if (!entry) return
+      enqueue(scheduler, entry)
+    } catch {
+      counters.entryErrors++
+    }
   }
 
   const logger: PerfLogger = {
@@ -504,7 +559,8 @@ export function disposePerfLogger(logger: PerfLogger) {
   if (scheduler.loggers.size > 0) return
 
   scheduler.disposed = true
-  reset(scheduler)
+  reset(scheduler, "dispose")
+  // 销毁时尽力 abort；无论传输是否真的被取消，调度器已停止发送，不会产生重叠。
   scheduler.controller?.abort()
   scheduler.controller = undefined
   if (scheduler.identity) {

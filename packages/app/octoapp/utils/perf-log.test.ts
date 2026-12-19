@@ -344,7 +344,7 @@ describe("SDK 结果识别", () => {
     disposePerfLogger(perf)
   })
 
-  test("传输异常与超时分别计数", async () => {
+  test("传输异常与软超时分别计数，且超时不产生重叠请求", async () => {
     vi.useFakeTimers()
     const rejecting = createClient({ send: () => Promise.reject(new Error("network")) })
     const perfA = createPerfLogger(rejecting.client, { identity: IDENTITY })
@@ -361,8 +361,102 @@ describe("SDK 结果识别", () => {
     await settle()
     vi.advanceTimersByTime(3000)
     await settle()
-    expect(hanging.calls[0]!.signal?.aborted).toBe(true)
     expect(perfLogStats().timeouts).toBe(beforeB.timeouts + 1)
+    // 软超时不 abort，也不放行新请求。
+    expect(hanging.calls[0]!.signal?.aborted).toBe(false)
+    for (let i = 0; i < 50; i++) perfB.info(PERF_PREFIX.message, "request.complete", { traceId: `u-${i}` })
+    await settle()
+    vi.advanceTimersByTime(10_000)
+    await settle()
+    expect(hanging.calls.length).toBe(1)
+    disposePerfLogger(perfB)
+  })
+})
+
+describe("传输层取消与在途", () => {
+  test("超时只做软超时：旧请求未收敛前不发新请求，卡死时计数且不重叠", async () => {
+    vi.useFakeTimers()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { client, calls } = createClient({
+      send: () => gate.then(() => ({ data: true, response: { status: 200, ok: true } })),
+    })
+    const perf = createPerfLogger(client, { identity: IDENTITY })
+    const before = perfLogStats()
+
+    for (let i = 0; i < 50; i++) perf.info(PERF_PREFIX.message, "request.complete", { traceId: `t-${i}` })
+    await settle()
+    expect(calls.length).toBe(1)
+
+    // 软超时：计数并进入退避，但**不 abort**，也不放行新请求。
+    vi.advanceTimersByTime(3000)
+    await settle()
+    expect(perfLogStats().timeouts).toBe(before.timeouts + 1)
+    expect(calls[0]!.signal?.aborted).toBe(false)
+
+    for (let i = 0; i < 50; i++) perf.info(PERF_PREFIX.message, "request.complete", { traceId: `u-${i}` })
+    await settle()
+    vi.advanceTimersByTime(10_000)
+    await settle()
+    expect(calls.length).toBe(1)
+
+    // 超过硬上限仍未收敛：计为卡死，但依然不允许重叠发送。
+    vi.advanceTimersByTime(30_000)
+    await settle()
+    expect(calls.length).toBe(1)
+    expect(perfLogStats().stalledTransports).toBeGreaterThan(before.stalledTransports)
+
+    // 旧请求真正收敛后才恢复发送。
+    release()
+    await settle()
+    vi.advanceTimersByTime(10_000)
+    await settle()
+    expect(calls.length).toBeGreaterThan(1)
+    disposePerfLogger(perf)
+  })
+})
+
+describe("入口异常隔离与丢弃统计", () => {
+  test("抛错的 getter / Proxy 不会影响业务调用方", async () => {
+    const { client, calls } = createClient()
+    const perf = createPerfLogger(client, { identity: IDENTITY })
+    const before = perfLogStats().entryErrors
+
+    const hostile = {
+      get boom() {
+        throw new Error("getter exploded")
+      },
+    }
+    expect(() => perf.info(PERF_PREFIX.message, "request.complete", hostile as Record<string, unknown>)).not.toThrow()
+    expect(perfLogStats().entryErrors).toBe(before + 1)
+
+    // 后续正常事件仍可入队并发送，日志链路不被打断。
+    for (let i = 0; i < 50; i++) perf.info(PERF_PREFIX.message, "request.complete", { traceId: `t-${i}` })
+    await settle()
+    expect(calls.length).toBe(1)
+    disposePerfLogger(perf)
+  })
+
+  test("销毁与关闭时的丢弃被统计，不静默丢失", async () => {
+    vi.useFakeTimers()
+    const a = createClient()
+    const perfA = createPerfLogger(a.client, { identity: IDENTITY })
+    const before = perfLogStats()
+
+    perfA.info(PERF_PREFIX.message, "request.complete", { traceId: "t-1" })
+    perfA.info(PERF_PREFIX.message, "request.complete", { traceId: "t-2" })
+    disposePerfLogger(perfA)
+    expect(perfLogStats().droppedByDispose).toBe(before.droppedByDispose + 2)
+
+    const b = createClient()
+    const perfB = createPerfLogger(b.client, { identity: perfConnectionKey({ url: "http://disable:4096" }) })
+    perfB.info(PERF_PREFIX.message, "request.complete", { traceId: "t-3" })
+    globalThis.localStorage?.setItem("octo-perf-log", "0")
+    vi.advanceTimersByTime(5000)
+    await settle()
+    expect(perfLogStats().droppedByDisable).toBeGreaterThan(before.droppedByDisable)
     disposePerfLogger(perfB)
   })
 })

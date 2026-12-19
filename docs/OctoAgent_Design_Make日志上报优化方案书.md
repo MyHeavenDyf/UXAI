@@ -524,3 +524,49 @@ M1 可作为低风险独立 PR 尽快止血，但如现有旧接口的批次日�
 - **Windows/macOS 真实客户端会话切换 HAR 对照未执行**：当前环境没有可复现的桌面客户端与用户侧会话数据，且 `packages/app/AGENTS.md` 明确禁止重启应用 / 服务进程。因此 §9 的量化验收（5 秒内 ≤ 2 次、降幅 ≥ 90%、P95 首屏增量 ≤ 100ms）**仍无实测数据**。
 - 真实 SDK 集成测试中，服务端运行在独立子进程、并关闭了 happy-dom 的同源策略（本包 bunfig 预加载 happy-dom 会替换全局 `Response`/`fetch`，进程内 `Bun.serve` 不可用）。它验证的是「真实 SDK + 真实 TCP + 真实 JSON 序列化」，**不等价于 Electron 渲染进程内的端到端验证**。
 - M3 原生批量接口按约定暂不推进，待 M1 实测数据（HAR）出来后再决策。
+
+## 16. 第三轮（最终）：合入阻塞修复与验收报告
+
+### 16.1 评审建议合理性分析
+
+| # | 建议 | 结论 | 依据 |
+|---|---|---|---|
+| 1 | GlobalSync 整体卸载时强制释放所有 PerfLogger 与 SDK 缓存 | **合理，已实施** | 现状只在 `children.onDispose(directory)` 里按目录淘汰；整体卸载时 `perfCache` / `sdkCache` 不清理，模块级 `byIdentity` 会继续持有 Scheduler，迟到的异步 `queryFn` 还会把缓存重建 |
+| 2 | 验证 Electron 传输层 AbortSignal 取消能力，修复「超时后旧请求仍在跑、新请求继续发」 | **合理，且实测证明比建议更严重** | 真实 SDK + 真实 TCP 实测：客户端 abort 后传输 promise 立即 reject，但服务端请求仍在执行（`requests=2, inflight=2, maxInflight=2`）。即**客户端收敛 ≠ 请求结束**，任何「abort 后放行新请求」的设计都会重叠 |
+| 3 | 日志入口完整异常隔离 | **合理，已实施** | `extra` 可能是带 getter / Proxy 的对象，`{...extra}` 展开即会抛错并冒泡到业务调用方 |
+| 4 | 真实 SDK 集成测试等待全量发送完成，验证单在途 / 无重复 / 数量一致 | **合理，已实施** | 上一轮只等首个请求，无法发现丢事件、重复或后期间隔重叠 |
+| 5 | 完善丢弃统计，避免销毁 / 关闭时静默丢失 | **合理，已实施** | `reset()` 直接清空队列，未计入任何计数 |
+| 6 | 同步 dev、解决冲突、完成 CI 与 HAR 对照 | **部分可做** | 同步 dev 与冲突可做；CI 只能以本地 typecheck + 测试替代；**Windows/macOS HAR 对照仍无法执行**（无客户端环境，且禁止重启应用 / 服务进程） |
+
+### 16.2 修复内容
+
+| # | 修复 | 位置 |
+|---|---|---|
+| 1 | `global-sync` 新增 `disposed` 标记与整体卸载 `onCleanup`：强制 dispose 全部 PerfLogger、清空 `perfCache` / `sdkCache`；卸载后 `sdkFor` 不再写缓存、`perfFor` 返回 `NOOP_PERF_LOGGER`，杜绝异步回调重建 | `context/global-sync.tsx` |
+| 2 | **取消能力不再被依赖**：超时改为「软超时」（计数 + 退避，**不 abort**）；在途名额按「底层传输是否收敛」计（`pendingTransports`），旧请求未收敛前绝不发新请求；超过 `HARD_STALL_MS = 30s` 计 `stalledTransports` 并继续停发；销毁时仍尽力 abort，但调度器已停止发送 | `utils/perf-log.ts` |
+| 3 | `send()` 整体 `try/catch` 隔离，异常计入 `entryErrors`，业务调用方永不收到日志链路异常 | `utils/perf-log.ts` |
+| 4 | 真实 SDK 集成测试新增「多 Client 全量发送完成」用例：120 事件跨 2 个 client，等待全部到达后断言事件总数一致、traceId 无重复、`maxInflight === 1`、每批只含单 client | `utils/perf-log.sdk.test.ts` |
+| 5 | `reset(scheduler, reason)` 统计销毁 / 关闭时的丢失（`droppedByDispose` / `droppedByDisable`，含尚未上报的丢弃计数） | `utils/perf-log.ts` |
+| 6 | 合并 `origin/dev`（`bd3b92db2`），解决 `schedule-content.test.tsx` 冲突：保留本分支 `logIdentity` 与 dev 的 `connected`，并去掉 dev 侧重复的 `connected` 键（对象字面量重复键会报 TS1117） | 合并提交 `054993a4a` |
+
+### 16.3 行为变更（相对上一轮）
+
+1. **超时不再 abort 底层请求**（改为软超时 + 停发）。原因见 16.1 第 2 条：取消能力不可依赖，重叠风险高于超时收益。
+2. 传输卡死（> 30s 未收敛）时该连接**停止发送**并计数，不再为了「腾位置」而重叠发送；队列继续按硬上限淘汰，丢弃量可观测。
+3. GlobalSync 整体卸载后，迟到的异步回调拿到的是空 logger，不再产生任何日志请求。
+
+### 16.4 自测证据
+
+- `bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts ./octoapp/utils ./octoapp/context`：**433 pass / 0 fail**（单测 22 + 真实 SDK 集成 7）。
+- 全量 `./octoapp`：**2183 pass / 360 fail**；合并 dev 后、不含本轮改动的基线为 **2178 pass / 360 fail**——失败集合不变，差值即本轮新增用例。
+- `bun run typecheck`（`packages/app`）：**通过（exit 0）**。合并 dev 后既有的 3 个错误已被 dev 修复，本轮未新增任何类型错误。
+- 真实 SDK 集成实测输出：`requests=1 maxInflight=1 serverAborted=0 softTimeouts=1`——旧请求挂起期间未发出第二个请求，且服务端未观察到取消（与「不依赖取消能力」的设计一致）。
+
+### 16.5 最终验收结论
+
+- **M1（真正批量）+ M2（模块内调度治理）客户端侧已完成并有自动化测试覆盖**：伪批量、保留字段覆盖、退避绕过、容量越界、序列化异常、dispose 重建、SDK 错误识别、连接级单在途、整体卸载泄漏、丢弃统计均已修复并有对应用例。
+- **未完成 / 不得宣称已验收**：
+  - §9 量化验收（5 秒内 ≤ 2 次、降幅 ≥ 90%、P95 首屏增量 ≤ 100ms）**无实测数据**——Windows/macOS 真实客户端 HAR 对照未执行。
+  - 远端 CI 未运行；本报告以本地 typecheck + 测试为准。
+  - 真实 SDK 集成测试使用子进程服务并关闭 happy-dom 同源策略，**不等价于 Electron 渲染进程内端到端验证**；Electron 传输层的取消能力仍未实测（本轮已改为不依赖它）。
+- M3 原生批量接口按约定暂不推进，待 M1 实测数据（HAR）出来后再决策。

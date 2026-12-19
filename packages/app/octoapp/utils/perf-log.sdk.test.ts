@@ -17,6 +17,7 @@ const cors = {
 const received = []
 let inflight = 0
 let maxInflight = 0
+let abortedRequests = 0
 const mode = process.env.LOG_MODE ?? "ok"
 const delay = Number(process.env.LOG_DELAY ?? "40")
 const server = Bun.serve({
@@ -25,13 +26,26 @@ const server = Bun.serve({
     const url = new URL(request.url)
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors })
     if (url.pathname === "/__stats") {
-      return Response.json({ count: received.length, maxInflight, received }, { headers: cors })
+      return Response.json({ count: received.length, maxInflight, inflight, abortedRequests, received }, { headers: cors })
     }
     if (request.method === "POST" && url.pathname === "/log") {
       inflight++
       maxInflight = Math.max(maxInflight, inflight)
       // 真实 JSON 解析：事件体若含循环引用 / BigInt，这里会直接抛错。
       received.push(await request.json())
+      if (mode === "hang") {
+        // 观察客户端 abort 是否真的传到服务端（验证传输层取消能力）。
+        const aborted = await new Promise((resolve) => {
+          const timer = setTimeout(() => resolve(false), 12000)
+          request.signal?.addEventListener("abort", () => {
+            clearTimeout(timer)
+            resolve(true)
+          }, { once: true })
+        })
+        if (aborted) abortedRequests++
+        inflight--
+        return Response.json({ aborted }, { headers: cors })
+      }
       await Bun.sleep(delay)
       inflight--
       if (mode === "error") return Response.json({ error: "server rejected" }, { status: 500, headers: cors })
@@ -43,7 +57,13 @@ const server = Bun.serve({
 console.log("PORT:" + server.port)
 `
 
-type ServerStats = { count: number; maxInflight: number; received: Array<Record<string, unknown>> }
+type ServerStats = {
+  count: number
+  maxInflight: number
+  inflight: number
+  abortedRequests: number
+  received: Array<Record<string, unknown>>
+}
 
 type Harness = {
   baseUrl: string
@@ -54,7 +74,7 @@ type Harness = {
 const harnesses: Harness[] = []
 const loggers: Array<ReturnType<typeof createPerfLogger>> = []
 
-async function startServer(mode: "ok" | "error" = "ok", delay = 40): Promise<Harness> {
+async function startServer(mode: "ok" | "error" | "hang" = "ok", delay = 40): Promise<Harness> {
   const proc = Bun.spawn(["bun", "-e", SERVER_SCRIPT], {
     stdout: "pipe",
     stderr: "pipe",
@@ -94,6 +114,13 @@ function logger(client: unknown, identity: string) {
   const created = createPerfLogger(client as Parameters<typeof createPerfLogger>[0], { identity })
   loggers.push(created)
   return created
+}
+
+function countEvents(stats: ServerStats) {
+  return stats.received.reduce(
+    (sum, body) => sum + (body.extra as { events: Array<Record<string, unknown>> }).events.length,
+    0,
+  )
 }
 
 async function waitFor(predicate: () => Promise<boolean> | boolean, timeoutMs = 8000) {
@@ -195,6 +222,64 @@ describe("真实 SDK 集成（真实 HTTP）", () => {
     await waitFor(() => perfLogStats().failedBatches > before.failedBatches)
     expect(perfLogStats().transportErrors).toBe(before.transportErrors + 1)
   })
+
+  test("多 Client 全量发送完成：全程单在途、无重复、事件数量一致", async () => {
+    const server = await startServer("ok", 30)
+    const identity = perfConnectionKey({ url: server.baseUrl })
+    const perfA = logger(clientFor(server.baseUrl), identity)
+    const perfB = logger(clientFor(server.baseUrl), identity)
+    const total = 120
+
+    for (let i = 0; i < 60; i++) perfA.info(PERF_PREFIX.message, "request.complete", { traceId: `a-${i}` })
+    for (let i = 0; i < 60; i++) perfB.info(PERF_PREFIX.message, "request.complete", { traceId: `b-${i}` })
+
+    await waitFor(async () => {
+      const stats = await server.stats()
+      return countEvents(stats) >= total
+    }, 40_000)
+
+    const stats = await server.stats()
+    const events = stats.received.flatMap(
+      (body) => (body.extra as { events: Array<Record<string, unknown>> }).events,
+    )
+    // 事件数量一致：不丢、不重。
+    expect(events.length).toBe(total)
+    const traceIds = events.map((event) => String(event.traceId))
+    expect(new Set(traceIds).size).toBe(total)
+    expect(traceIds.filter((id) => id.startsWith("a-")).length).toBe(60)
+    expect(traceIds.filter((id) => id.startsWith("b-")).length).toBe(60)
+    // 全程单在途。
+    expect(stats.maxInflight).toBe(1)
+    // 每个批次只包含同一个 client 的事件。
+    for (const body of stats.received) {
+      const batch = (body.extra as { events: Array<Record<string, unknown>> }).events
+      expect(new Set(batch.map((event) => String(event.traceId).split("-")[0])).size).toBe(1)
+    }
+  }, 60_000)
+
+  test("超时后旧请求未收敛前不发新请求（真实传输层）", async () => {
+    const server = await startServer("hang")
+    const perf = logger(clientFor(server.baseUrl), perfConnectionKey({ url: server.baseUrl }))
+    const before = perfLogStats()
+
+    for (let i = 0; i < 50; i++) perf.info(PERF_PREFIX.message, "request.complete", { traceId: `t-${i}` })
+    await waitFor(async () => (await server.stats()).count >= 1)
+
+    // 超过软超时后继续入队：旧请求仍在执行时绝不允许发出第二个请求。
+    for (let i = 0; i < 50; i++) perf.info(PERF_PREFIX.message, "request.complete", { traceId: `u-${i}` })
+    await waitFor(() => perfLogStats().timeouts > before.timeouts, 15_000)
+    await Bun.sleep(3000)
+
+    const stats = await server.stats()
+    // 核心不变量：任何时刻同一连接最多一个日志请求在途（不重叠）。
+    expect(stats.maxInflight).toBe(1)
+    expect(stats.count).toBe(1)
+    // 软超时不 abort：服务端不会观察到取消，这也是我们不依赖取消能力的原因。
+    expect(stats.abortedRequests).toBe(0)
+    console.log(
+      `[perf-log] 传输层实测: requests=${stats.count} maxInflight=${stats.maxInflight} serverAborted=${stats.abortedRequests} softTimeouts=${perfLogStats().timeouts - before.timeouts}`,
+    )
+  }, 60_000)
 
   test("成功请求计入批次与事件数", async () => {
     const server = await startServer()
