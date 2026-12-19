@@ -14,6 +14,7 @@ import { useGlobalSDK } from "./global-sdk"
 import { useSDK } from "./sdk"
 import type { Message, Part, Session } from "@opencode-ai/sdk/v2/client"
 import { SESSION_CACHE_LIMIT, dropSessionCaches, pickSessionCacheEvictions } from "./global-sync/session-cache"
+import { createSessionPinRegistry } from "./global-sync/session-pin"
 import { diffs as list, message as clean } from "@/utils/diffs"
 import { createSessionMetaLoader } from "./global-sync/session-meta"
 import { createPerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
@@ -226,7 +227,6 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     const optimistic = new Map<string, Map<string, OptimisticItem>>()
     const maxDirs = 30
     const seen = new Map<string, Set<string>>()
-    const pinned = new Map<string, Map<string, number>>()
     const [meta, setMeta] = createStore({
       limit: {} as Record<string, number>,
       cursor: {} as Record<string, string | undefined>,
@@ -362,13 +362,56 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       clearMeta(directory, sessionIDs)
     }
 
+    const pendingShrinkDirs = new Set<string>()
+    let shrinkTimer: ReturnType<typeof setTimeout> | undefined
+    let pinDisposed = false
+    const SHRINK_BATCH_SIZE = 8
+    const shrinkDirectory = (directory: string) => {
+      const seenSet = seen.get(directory)
+      if (!seenSet || seenSet.size <= SESSION_CACHE_LIMIT) return
+      const [store, setStore] = globalSync.child(directory, { bootstrap: false })
+      const preserve = new Set([
+        ...Object.keys(store.session_status).filter((sid) => store.session_status[sid]?.type === "busy"),
+        ...pinRegistry.pinnedFor(directory),
+      ])
+      const stale: string[] = []
+      for (const id of seenSet) {
+        if (stale.length >= SHRINK_BATCH_SIZE) break
+        if (seenSet.size - stale.length <= SESSION_CACHE_LIMIT) break
+        if (preserve.has(id)) continue
+        stale.push(id)
+      }
+      for (const id of stale) seenSet.delete(id)
+      if (stale.length > 0) evict(directory, setStore, stale)
+      if (stale.length > 0 && seenSet.size > SESSION_CACHE_LIMIT) scheduleShrink(directory)
+    }
+    const scheduleShrink = (directory: string) => {
+      if (pinDisposed) return
+      pendingShrinkDirs.add(directory)
+      if (shrinkTimer !== undefined) return
+      shrinkTimer = setTimeout(() => {
+        shrinkTimer = undefined
+        const dirs = [...pendingShrinkDirs]
+        pendingShrinkDirs.clear()
+        for (const dir of dirs) shrinkDirectory(dir)
+      }, 0)
+    }
+    const pinRegistry = createSessionPinRegistry({
+      onRelease: (directory) => scheduleShrink(directory),
+    })
+    onCleanup(() => {
+      pinDisposed = true
+      if (shrinkTimer !== undefined) clearTimeout(shrinkTimer)
+      pendingShrinkDirs.clear()
+    })
+
     const touch = (directory: string, setStore: Setter, sessionID: string) => {
       // LRU 驱逐同样不能删 busy/pinned session 的缓存(streaming 中被驱逐会出现与
       // trim cleanup 相同的 InsightTurn 清空问题，回退/当前视图也需要固定证据)，传入 preserve 保护。
       const [store] = globalSync.child(directory, { bootstrap: false })
       const preserve = [
         ...Object.keys(store.session_status).filter((sid) => store.session_status[sid]?.type === "busy"),
-        ...(pinned.get(directory)?.keys() ?? []),
+        ...pinRegistry.pinnedFor(directory),
       ]
       const stale = pickSessionCacheEvictions({
         seen: seenFor(directory),
@@ -379,47 +422,11 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       evict(directory, setStore, stale)
     }
 
-    const pinSession = (sessionID: string, directory = sdk.directory) => {
-      let counts = pinned.get(directory)
-      if (!counts) {
-        counts = new Map()
-        pinned.set(directory, counts)
-      }
-      const existingCount = counts.get(sessionID)
-      if (existingCount === undefined && counts.size >= SESSION_CACHE_LIMIT) {
-        return () => {}
-      }
-      counts.set(sessionID, (existingCount ?? 0) + 1)
-      let released = false
-      const shrink = () => {
-        const seenSet = seen.get(directory)
-        if (!seenSet || seenSet.size <= SESSION_CACHE_LIMIT) return
-        const [store, setStore] = globalSync.child(directory, { bootstrap: false })
-        const preserve = new Set([
-          ...Object.keys(store.session_status).filter((sid) => store.session_status[sid]?.type === "busy"),
-          ...(pinned.get(directory)?.keys() ?? []),
-        ])
-        const stale: string[] = []
-        for (const id of seenSet) {
-          if (seenSet.size - stale.length <= SESSION_CACHE_LIMIT) break
-          if (preserve.has(id)) continue
-          stale.push(id)
-        }
-        for (const id of stale) seenSet.delete(id)
-        if (stale.length > 0) evict(directory, setStore, stale)
-      }
-      return () => {
-        if (released) return
-        released = true
-        const currentCounts = pinned.get(directory)
-        if (!currentCounts) return
-        const next = (currentCounts.get(sessionID) ?? 1) - 1
-        if (next <= 0) currentCounts.delete(sessionID)
-        else currentCounts.set(sessionID, next)
-        if (currentCounts.size === 0) pinned.delete(directory)
-        if (next <= 0) shrink()
-      }
-    }
+    const pinSession = (
+      sessionID: string,
+      directory = sdk.directory,
+      mode: "view" | "evidence" = "view",
+    ) => pinRegistry.pin(sessionID, directory, mode)
 
     const fetchMessages = async (input: {
       client: typeof sdk.client
