@@ -19,6 +19,7 @@
 | 第一百四十六批 | `c5728fefc` | M11-0-9 D-AT08-1① plans 上界作用于已加载窗口 |
 | 第一百四十七批 | `90fdb918b` | M11-0-8 `/insight` 覆盖与 C-1 入口一致性 |
 | 第一百四十八批 | `439285102` | M11-0-11 C-6 exposed 声明与 `/capabilities` 路由；C-2 记录 |
+| 第一百四十九批 | `0c8eb6f4e` | M11-0-12 M10-D 收尾（D-6/D-9 实施） |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -32,6 +33,7 @@
 - `c5728fefc` — M11-0-9
 - `90fdb918b` — M11-0-8
 - `439285102` — M11-0-11
+- `0c8eb6f4e` — M11-0-12
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -49,7 +51,7 @@
 | M11-0-9 D-AT08-1① plans 上界 | DONE | `m11/M11-0-9_D-AT08-1.md` | 上界改为作用于已加载窗口；两条 test.failing 转正；R-151 关闭；11 pass + 9 pass |
 | M11-0-10 session-resolve header 形状 | **DONE** | `m11/M11-0-10_session-resolve.md` | 真实 DSH 集成断言通过（0.3） |
 | M11-0-11 C-6 exposed / C-2 | 实现完成 | `m11/M11-0-11_C6-C2.md` | 宿主注入 OCTO_RUNTIME_EXPOSED（5 项开放集）+ 双栈 `/experimental/runtime/capabilities` 路由；真实 DSH 2 个测试 pass；C-2 shell/summarize/share 与 R-144 已记录 |
-| M11-0-12 M10-D 收尾 | 未执行 | — | |
+| M11-0-12 M10-D 收尾 | 部分完成（D-6/D-9 已实施） | `m11/M11-0-12_M10-D-closeout.md` | worker 立即写 session_id + 事件、hook 去前缀、sidebar/列表错误 UI；loadMore 防重、long-task/perf/reconciler dispose；D-10 保留 listProjections；D-5/D-2/D-4 未执行记录 |
 | M11-0-13 M10-A-1 / M10-0-5 收尾 | 未执行 | — | |
 | M11-0-14 重跑与重打包 | 未执行 | — | 需在最终 SHA 上做 |
 | M11-0-15 M10-B 遗留 | 未执行 | — | |
@@ -130,6 +132,7 @@
 | D-AT08-1① | `plan-runtime.at08.test.ts` + `plan-runtime.m10.test.ts` | 11 pass / 0 fail（两条 test.failing 转正）；session-task-plan.m8 9 pass |
 | M11-0-8 | `m11-0-8-coverage.test.ts` + `at23-i18n.test.ts` | 3 pass + 5 pass；app typecheck exit 0 |
 | M11-0-11 | `service.integration` + `m10-experimental-runtime-gate`（真实 DSH 0.3） | 2 pass / 0 fail；opencode typecheck exit 0 |
+| M11-0-12 | schedule worker 6 pass；D-9 相关 28 pass；long-task 1 pass | app/opencode typecheck exit 0 |
 | typecheck | `bun typecheck`（packages/desktop、packages/opencode） | desktop exit 0；opencode 修测试类型后 exit 0（见下轮记录） |
 
 ## 四向核对（M10 审计）
