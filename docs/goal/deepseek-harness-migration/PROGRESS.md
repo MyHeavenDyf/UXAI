@@ -4,6 +4,7 @@
 > **第一百四十批（`c26e95c27`）**：M11-0-1 安全裁决包（7 条按建议执行登记）、M11-0-2 R-166 修复（8 个处理器不持久登记 + URL 校验，desktop harness 39 pass）、
 > M11-0-10 session-resolve header 形状修复（真实 DSH 集成通过）、M11-B-2 C-4 S1 只读桥接收口（在飞实现提交；真实 DSH 0.3 2 pass）。
 > **第一百四十一批（`77f2e4781`）**：M11-0-3 R-164 `local:` 收敛（共享 file-access-roots，harness L1–L7）、M11-0-4 R-163 残留（list-directory/export-zip/html-to-pdf/run-pixso-build）+ R-159 7 处 iframe 严格沙箱；desktop 全量 338 pass / 0 fail，app preview-sandbox 6 pass，typecheck exit 0。
+> **第一百四十二批（`afc1590d6`）**：M11-0-6 D12① 终端面板接通（/make 与 /insight 挂 TerminalProvider + TerminalPanel + 可见入口 + terminal.toggle/new 命令）；terminal-wiring 5 pass、terminal-panel 3 pass、pty ticket 9 pass、app typecheck exit 0；GUI 实机待 M11-0-14。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
