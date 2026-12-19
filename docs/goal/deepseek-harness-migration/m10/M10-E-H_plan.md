@@ -136,3 +136,26 @@
   **「交付物（含版本化与签收）完全自建；DSH 侧只有文件引用指引与 GUI 卡片」**（与 §5 的缺口表一致）。
 - **timeline**：`dsh-timeline` 是 **bundle**（任务树 + 进度条 + 定时报告），**任何 profile 都不默认挂载**；
   其自带任务树与产品 step 表、`todo_write` 构成**三源**，启用前必须先做冲突验证（§3 步 7 的判断成立）。
+
+
+---
+
+## 5. M10-E 前置核验（第一百二十六批，G3 达成后；静态）
+
+**native 多 Agent 服务在我们 composition（base + sdk-app）里的可用性**：
+
+| 服务键 | 提供包 | 是否被 base/sdk-app 挂载 | 结论 |
+| --- | --- | --- | --- |
+| `agentTeams` | `dsh-agent-team` | ✅ base | 可用（步 1 任务板写适配的前置） |
+| `goals` | `dsh-goal`（+ `dsh-goal-round-driver`） | ✅ base | 可用（步 3 长程续跑的前置） |
+| `subagents` | `dsh-subagent` / `dsh-agent-team`（+ `subagent-spawn-in-process` / `subagent-fork-in-process`） | ✅ base | 可用（步 2 成员与编排的前置） |
+| `sessionQuery` | `dsh-session-query-sqlite` | ✅ base | 可用（步 0 只读桥接的前置） |
+| `jobs` / `jobController` | `dsh-jobs-local`（✅ base）/ `dsh-api-job-controller`（**需确认是否被挂载**） | 部分 | **步 4 前需实测** |
+| `sessionProjections` | `dsh-session-projection` | ✅ base | 可用（步 0 / M10-C-1 共用） |
+
+**与 M10-C-1 的衔接**：M10-C-1 的 S1 正在实现**投影读取路由**（`ctx.sessionProjections` 快照）；
+M10-E 步 0 需要的 `agentTeam` / `goal` / `subagentCatalog` 投影应**复用同一条路由**，避免两处各写一份桥接。
+**顺序**：M10-C-1 落地 → M10-C-4 S1/S2（去重）→ M10-E 步 0 起。
+
+**仍需实机确认（探针，非日志）**：`agentTeams` / `goals` / `subagents` / `sessionQuery` / `jobController` 在**我们 ctx**里是否可见
+（`dsh-api-settings-controller` 的教训：包被挂载 ≠ 服务可见；且 DSH 子进程 stderr 不转发，日志不能作证据）。
