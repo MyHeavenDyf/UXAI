@@ -2365,4 +2365,116 @@ describe("memory e2e: personal memory(个人记忆,跨项目)", () => {
       ),
     60_000,
   )
+  it.live(
+    "游标写入失败返回 cursor-error 且不推进 hasMore 自动续提,恢复后幂等重试",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const chat = yield* sessions.create({ title: "cursor-fail" })
+            const u = yield* user(chat.id, "记住:cursor_fail_probe")
+            yield* assistant(chat.id, u.id)
+            const scope = persist.scopeID(chat.directory)
+            // 阻塞游标目录:把 .cursors 路径占为普通文件 → writeCursor 明确失败
+            const cursors = persist.paths(scope).cursors
+            fs.mkdirSync(path.dirname(cursors), { recursive: true })
+            fs.writeFileSync(cursors, "blocked")
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "project", topic: "cursor_fail_probe", content: "游标失败探针", summary: "s" },
+              ]),
+            )
+            const result = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(result.outcome).toBe("cursor-error")
+            expect(result.hasMore).toBe(false)
+            expect(persist.readCursor(scope, chat.id)).toBeUndefined()
+            // 恢复路径后重试:游标正常推进(幂等)
+            fs.rmSync(cursors, { force: true })
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "project", topic: "cursor_retry_ok", content: "重试成功", summary: "s" },
+              ]),
+            )
+            const retried = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(["applied", "empty-ok"]).toContain(retried.outcome ?? "")
+            expect(persist.readCursor(scope, chat.id)).toBeDefined()
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "自动续提前复检会话状态:用户重发消息(会话忙)期间不读取、不推进游标",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            yield* bootWorker()
+            const bus = yield* Bus.Service
+            const sessions = yield* Session.Service
+            const statusSvc = yield* SessionStatus.Service
+            const chat = yield* sessions.create({ title: "busy-continuation" })
+            // 60 条消息:首提回填窗口 100 条,批上限 40 → hasMore=true,自动安排续提
+            for (let i = 0; i < 30; i++) {
+              const u = yield* user(chat.id, `第${i}条:记住 busy_${i}`)
+              yield* assistant(chat.id, u.id)
+            }
+            const scope = persist.scopeID(chat.directory)
+            const cursorFile = path.join(persist.paths(scope).cursors, chat.id)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "feedback", topic: "busy_batch_1", content: "第一批", summary: "s" },
+              ]),
+            )
+            yield* bus.publish(SessionStatus.Event.Idle, { sessionID: chat.id })
+            expect(yield* waitForFile(cursorFile, 10_000)).toBe(true)
+            const firstCursor = fs.readFileSync(cursorFile, "utf8")
+
+            // 用户重新发送消息:会话进入 busy 并写入正在流式生成的消息
+            yield* statusSvc.set(chat.id, { type: "busy" })
+            const uNew = yield* user(chat.id, "用户重新发送:正在流式生成的消息")
+            yield* assistant(chat.id, uNew.id)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "feedback", topic: "busy_batch_2", content: "第二批", summary: "s" },
+              ]),
+            )
+            // 自动续提定时器(interval=2s)应复检到 busy 并跳过:3s 内游标不推进、不消费模型回复
+            yield* Effect.sleep("3 seconds")
+            expect(fs.readFileSync(cursorFile, "utf8")).toBe(firstCursor)
+            expect(yield* llm.pending).toBe(1)
+
+            // 恢复 idle 后继续推进游标
+            yield* statusSvc.set(chat.id, { type: "idle" })
+            const deadline = Date.now() + 10_000
+            while (Date.now() < deadline) {
+              if (fs.readFileSync(cursorFile, "utf8") !== firstCursor) break
+              yield* Effect.sleep("100 millis")
+            }
+            expect(fs.readFileSync(cursorFile, "utf8")).not.toBe(firstCursor)
+          }),
+        { git: true, config: (url) => providerCfg(url, { enabled: true, extraction_interval_seconds: 2 }) },
+      ),
+    60_000,
+  )
+
 })

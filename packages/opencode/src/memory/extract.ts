@@ -69,6 +69,23 @@ function truncateToTokenBudget(text: string, budgetTokens: number) {
   return text.slice(0, lo) + marker
 }
 
+// 按「整个消息批次」共享一个 Token 预算裁剪 text Part:
+// 多个 Text Part 不能各自耗尽完整预算(旧实现对每个 part 独立裁剪,一条含多个
+// 超大 part 的消息可放大数倍);预算用尽后的 part 丢弃,批次游标仍按整批推进。
+export function boundTextMessages(messages: MessageV2.WithParts[], budgetTokens: number): MessageV2.WithParts[] {
+  let remaining = Math.max(1, budgetTokens)
+  return messages.flatMap((m) => {
+    const parts = m.parts.flatMap((p) => {
+      if (p.type !== "text") return []
+      if (remaining <= 0) return []
+      const text = truncateToTokenBudget(persist.redactSecrets(p.text), remaining)
+      remaining = Math.max(0, remaining - Token.estimate(text))
+      return [{ ...p, text }]
+    })
+    return parts.length === 0 ? [] : [{ ...m, parts }]
+  })
+}
+
 type Batch = { messages: MessageV2.WithParts[]; truncated: boolean }
 
 // 从读取窗口取一个批次:按 BATCH_MAX_MESSAGES 与 Token 预算切批。
@@ -291,19 +308,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 『记住X』类指令在数据层就到不了提取模型,防记忆污染与注入。
   // 保留 user/assistant 双方文本:assistant 回复是理解用户确认/纠正的必要上下文。
   // 对已知格式的密钥做基础脱敏:用户粘贴的凭证到不了提取模型,自然不会被记住。
-  const textOnly = batch.messages.flatMap((m) => {
-    const parts = m.parts
-      .filter((p) => p.type === "text")
-      .map((p) =>
-        p.type === "text"
-          ? {
-              ...p,
-              text: truncateToTokenBudget(persist.redactSecrets(p.text), partBudget),
-            }
-          : p,
-      )
-    return parts.length === 0 ? [] : [{ ...m, parts }]
-  })
+  const textOnly = boundTextMessages(batch.messages, partBudget)
   // 分批游标:推进到本批最后一条消息(余量由下次 idle/trailing 续提)
   const lastMsg = batch.messages[batch.messages.length - 1]
 
@@ -333,7 +338,22 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
 
   if (textOnly.length === 0) {
     // 本批没有可提取的用户/助手文本(纯工具活动):推进游标避免每次 idle 重复处理
-    if (lastMsg) persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
+    const advanced = lastMsg
+      ? persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
+      : { ok: true as const }
+    if (!advanced.ok) {
+      yield* report("cursor-error", "kept(游标写入失败,等待重试)", {
+        reason: "游标写入失败,不推进续提",
+        error: advanced.error,
+      })
+      return {
+        parsed: 0,
+        applied: 0,
+        outcome: "cursor-error",
+        error: "cursor",
+        hasMore: false,
+      } as ExtractResult
+    }
     yield* report("no-text", `advanced → ${lastMsg?.info.id ?? "-"}`, { reason: "纯工具/附件批次,无可提取文本" })
     return { parsed: 0, applied: 0, outcome: "no-text", hasMore: remaining } as ExtractResult
   }
@@ -553,7 +573,23 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
         error: "all-invalid",
       } as ExtractResult
     }
-    if (lastMsg) persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
+    const advanced = lastMsg
+      ? persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
+      : { ok: true as const }
+    if (!advanced.ok) {
+      yield* report("cursor-error", "kept(游标写入失败,等待重试)", {
+        response: text,
+        reason: "游标写入失败,不推进续提",
+        error: advanced.error,
+      })
+      return {
+        parsed: 0,
+        applied: 0,
+        outcome: "cursor-error",
+        error: "cursor",
+        hasMore: false,
+      } as ExtractResult
+    }
     yield* report("empty-ok", `advanced → ${lastMsg?.info.id ?? "-"}`, {
       response: text,
       reason: "模型明确返回 []:无值得记忆的新信息",
@@ -713,9 +749,11 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   }
 
   // 游标指向本次消息快照的最后一条消息(按 sessionID 记录)
-  if (lastMsg) persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
+  const advanced = lastMsg
+    ? persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
+    : { ok: true as const }
   const skipped = parsed.skipped + (parsed.actions.length - applied)
-  yield* report("applied", `advanced → ${lastMsg?.info.id ?? "-"}`, {
+  yield* report(advanced.ok ? "applied" : "cursor-error", advanced.ok ? `advanced → ${lastMsg?.info.id ?? "-"}` : "kept(游标写入失败,等待重试)", {
     response: text,
     actions: parsed.actions.length,
     applied,
@@ -726,6 +764,16 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     version,
     paths: persist.paths(input.scopeID),
     cursorFile: `${persist.paths(input.scopeID).cursors}/${input.sessionID}`,
+    ...(advanced.ok ? {} : { reason: "游标写入失败,不推进续提", error: advanced.error }),
   })
+  if (!advanced.ok)
+    return {
+      parsed: parsed.actions.length,
+      applied,
+      skipped,
+      outcome: "cursor-error",
+      error: "cursor",
+      hasMore: false,
+    } as ExtractResult
   return { parsed: parsed.actions.length, applied, skipped, outcome: "applied", hasMore: remaining } as ExtractResult
 })

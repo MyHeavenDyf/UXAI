@@ -508,3 +508,28 @@ M01 的版本化快照（revision / epoch / LRU / 跨进程一致性）是本专
 - 基线 flaky 修复:`memory.test.ts` 「锁超时后不执行任何无锁写入」因 `freshLock()` 与 scope 各自取 `Date.now()` 跨毫秒偶发失败(dev 上 5 次复现 2 次失败),改为单时间戳派生,现稳定通过。
 - `test/server/session-messages.test.ts`:默认 5s 超时下用例偶发超时(dev 基线同样复现);`--timeout 30000` 下 7 pass,与本次改动无关。
 - `bun typecheck`:通过。
+
+### 15.6 第三轮修订(PR #1305 最新评审,基于 `05a9f85c5`)
+
+#### P1(已修复)
+
+| 评审项 | 处理 |
+|---|---|
+| 1. `withPermit` 排队阶段不可中断 | `Effect.acquireUseRelease` 会把整个 acquire 包进 `uninterruptibleMask`,慢模型占槽时排队者无法取消。改为 `Effect.uninterruptibleMask(restore => restore(acquire()).pipe(flatMap(...)))`:等待槽位在可中断区域(取消立即出队);授予后的 finalizer 注册在屏蔽区(授予瞬间取消不漏槽);业务逻辑经 `restore(effect)` 保持可中断并由 `Effect.ensuring` 归还槽位。新增「慢任务占槽时排队者 <300ms 取消」「目录销毁(Scope 关闭)立即取消并回收 waiter」测试 |
+| 2. `writeCursor` 吞异常导致自动续提重复执行 | `writeCursor` 返回 `{ok:true} \| {ok:false,error}`;extract 仅在游标写入成功后返回 `hasMore` 自动续提;写入失败返回新终态 `cursor-error`(`hasMore:false`、游标保留),worker 按指数退避有界重试(最多 3 次,超过后等下次自然 idle)。新增单测(成功/失败结果)与 e2e(阻塞 `.cursors` 路径 → `cursor-error` 且不续提,恢复后幂等重试) |
+| 3. 自动续提前复检会话状态 | worker 订阅 `session.status` 维护 busy 集合;提取/自动续提执行前复检,忙会话(用户重新发送、正在流式生成)不读取消息、不推进游标,等下一个 idle 触发;Idle 事件清理忙标记避免事件顺序误判。新增 e2e:60 条消息首批后会话置忙并追加流式消息,3s 内游标不变且不消费模型回复,恢复 idle 后继续推进 |
+
+#### P2(本轮完成)
+
+- 默认 `maxWaiters=128` 下 1500 任务排队/推迟恢复/回收测试(全部完成,deferred>0,结束后 active/pending=0);`pruneRunStates` 限制 worker 会话调度状态总量(默认 256,淘汰空闲态,保留运行/待处理/定时态),并补单测。
+- 缓存容量改为按实际字节统计:行数据(content/summary/title/session 等 UTF-16 估算)+ 渲染文本字节,总上限 16MiB,单作用域渲染缓存 2MiB;提供 `setSnapshotLimitsForTest` 以便单测低成本验证 LRU 淘汰。
+- 批次 Token 硬预算改为整个批次共享:新增 `boundTextMessages(messages, budget)`,多个 Text Part 共享剩余预算(不再各自耗尽完整预算),提取改用该函数并补单测。
+- `ensureSince` 快路径:合法水位且无遗留 `.since.*.tmp` 时只读返回,不取锁、不写盘;`withScopeLocks` 由「无条件失效所有参与作用域」改为操作前后指纹比对,仅失效实际变化的 scope(覆盖写入失败/部分提交/迁移恢复)。新增单测确认 `ensureSince` 不使个人快照失效。
+
+#### 本轮自测与性能
+
+- `test/memory/runtime.test.ts`:26 pass(新增 7 例:排队取消/目录销毁、1500 任务默认队列、状态上限淘汰、游标结果、批次多 Part 预算、字节容量 LRU、ensureSince 不失效)
+- `test/memory/` 四文件合计:202 pass / 2 fail(2 例为 dev 基线既有锁接管 10s 超时 vs 5s 用例超时,dev 复现)
+- 热缓存注入 P95(`script/memory-bench.ts`):0 条 0.07ms、10 条 0.18ms、50 条 0.47ms、200 条 1.37ms、500 条 4.71ms
+- `bun typecheck`:通过
+- 仍保留:SQL 复合列游标查询、存量数据/旧游标兼容、墓碑/用户保护/隐私隔离/符号链接检查;未扩大至 M04 异步持久化、M07 前端分页、M05 模型闲忙节流(后续独立阶段)

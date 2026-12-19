@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
-import { Effect, Fiber } from "effect"
+import { Effect, Exit, Fiber, Scope } from "effect"
 import { Global } from "@opencode-ai/core/global"
 import { Database } from "@/storage/db"
 import { MessageTable, PartTable, SessionTable } from "@/session/session.sql"
@@ -455,5 +455,175 @@ describe("M03: 进程级调度器", () => {
     expect(MemoryScheduler.stats().active).toBe(0)
     expect(MemoryScheduler.stats().pending).toBe(0)
     MemoryScheduler.configure({ max: 2, maxWaiters: 128 })
+  })
+})
+
+describe("第二轮评审回归", () => {
+  test("慢任务长期占槽时排队者可立即取消,不等待占槽任务结束", async () => {
+    const { MemoryScheduler } = await import("@/memory/scheduler")
+    MemoryScheduler.configure({ max: 1, maxWaiters: 8 })
+    const holder = Effect.runFork(MemoryScheduler.withPermit(Effect.sleep("5 seconds")))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const queued = Effect.runFork(MemoryScheduler.withPermit(Effect.sleep("5 seconds")))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(MemoryScheduler.stats().active).toBe(1)
+    expect(MemoryScheduler.stats().pending).toBe(1)
+    const started = performance.now()
+    await Effect.runPromise(Fiber.interrupt(queued))
+    expect(performance.now() - started).toBeLessThan(300)
+    expect(MemoryScheduler.stats().pending).toBe(0)
+    expect(MemoryScheduler.stats().active).toBe(1)
+    await Effect.runPromise(Fiber.interrupt(holder))
+    expect(MemoryScheduler.stats().active).toBe(0)
+    MemoryScheduler.configure({ max: 2, maxWaiters: 128 })
+  })
+
+  test("目录销毁(Scope 关闭)时排队中的提取立即取消并回收 waiter", async () => {
+    const { MemoryScheduler } = await import("@/memory/scheduler")
+    MemoryScheduler.configure({ max: 1, maxWaiters: 8 })
+    const holder = Effect.runFork(MemoryScheduler.withPermit(Effect.sleep("5 seconds")))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const scope = Effect.runSync(Scope.make())
+    await Effect.runPromise(Effect.forkIn(scope)(MemoryScheduler.withPermit(Effect.sleep("5 seconds"))))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(MemoryScheduler.stats().pending).toBe(1)
+    const started = performance.now()
+    await Effect.runPromise(Scope.close(scope, Exit.void))
+    expect(performance.now() - started).toBeLessThan(300)
+    expect(MemoryScheduler.stats().pending).toBe(0)
+    await Effect.runPromise(Fiber.interrupt(holder))
+    expect(MemoryScheduler.stats().active).toBe(0)
+    MemoryScheduler.configure({ max: 2, maxWaiters: 128 })
+  })
+
+  test("默认 maxWaiters=128:1500 个任务排队/推迟恢复/资源回收", async () => {
+    const { MemoryScheduler } = await import("@/memory/scheduler")
+    MemoryScheduler.configure({ max: 2, maxWaiters: 128 })
+    let done = 0
+    let deferred = 0
+    const runOne = (): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        for (;;) {
+          const result = yield* MemoryScheduler.withPermit(Effect.sleep("1 millis"))
+          if (result.deferred) {
+            deferred++
+            yield* Effect.sleep("2 millis")
+            continue
+          }
+          done++
+          return
+        }
+      })
+    await Effect.runPromise(Effect.all(Array.from({ length: 1500 }, () => runOne()), { concurrency: "unbounded" }))
+    expect(done).toBe(1500)
+    expect(deferred).toBeGreaterThan(0)
+    expect(MemoryScheduler.stats().active).toBe(0)
+    expect(MemoryScheduler.stats().pending).toBe(0)
+    MemoryScheduler.configure({ max: 2, maxWaiters: 128 })
+  }, 60_000)
+
+  test("会话调度状态总量受限:超过上限淘汰空闲状态,保留运行/待处理状态", async () => {
+    const { pruneRunStates, MAX_RUN_STATES } = await import("@/memory/worker")
+    const runs = new Map<string, { running: boolean; pending: boolean; scheduled: boolean }>()
+    for (let i = 0; i < MAX_RUN_STATES; i++) runs.set(`s${i}`, { running: false, pending: false, scheduled: false })
+    runs.set("active", { running: true, pending: false, scheduled: false })
+    runs.set("waiting", { running: false, pending: false, scheduled: true })
+    pruneRunStates(runs)
+    expect(runs.size).toBeLessThanOrEqual(MAX_RUN_STATES)
+    expect(runs.has("active")).toBe(true)
+    expect(runs.has("waiting")).toBe(true)
+  })
+
+  test("writeCursor 返回明确结果:成功 ok,失败 false 且不吞掉", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = MemoryScopeID.make(`mem_cursor_result_${Date.now()}`)
+    try {
+      expect(persist.writeCursor(scope, "ses_cursor_probe", "msg_1").ok).toBe(true)
+      expect(persist.readCursor(scope, "ses_cursor_probe")).toBe("msg_1")
+      // 让 .cursors 路径被普通文件占用 → mkdir 失败 → 返回失败结果
+      const cursorDir = persist.paths(scope).cursors
+      fs.rmSync(cursorDir, { recursive: true, force: true })
+      fs.mkdirSync(path.dirname(cursorDir), { recursive: true })
+      fs.writeFileSync(cursorDir, "blocked")
+      const failed = persist.writeCursor(scope, "ses_cursor_probe", "msg_2")
+      expect(failed.ok).toBe(false)
+      if (!failed.ok) expect(failed.error.length).toBeGreaterThan(0)
+      expect(persist.readCursor(scope, "ses_cursor_probe")).toBeUndefined()
+      // 恢复路径后可再次成功写入(幂等重试)
+      fs.rmSync(cursorDir, { force: true })
+      expect(persist.writeCursor(scope, "ses_cursor_probe", "msg_2").ok).toBe(true)
+      expect(persist.readCursor(scope, "ses_cursor_probe")).toBe("msg_2")
+    } finally {
+      fs.rmSync(path.join(memoryDir, scope), { recursive: true, force: true })
+    }
+  })
+
+  test("批次 Token 硬预算:多个 Text Part 共享同一预算,不各自耗尽", async () => {
+    const { boundTextMessages } = await import("@/memory/extract")
+    const msg = {
+      info: {
+        id: "msg_multi_part",
+        role: "user",
+        sessionID: "ses_x",
+        agent: "build",
+        model: { providerID: "test", modelID: "test" },
+        time: { created: 1 },
+      },
+      parts: [
+        { id: "p1", type: "text", text: "甲".repeat(200), sessionID: "ses_x", messageID: "msg_multi_part" },
+        { id: "p2", type: "text", text: "乙".repeat(200), sessionID: "ses_x", messageID: "msg_multi_part" },
+        { id: "p3", type: "text", text: "丙".repeat(200), sessionID: "ses_x", messageID: "msg_multi_part" },
+      ],
+    } as never
+    const budget = 120
+    const out = boundTextMessages([msg], budget)
+    const total = out.reduce(
+      (sum, m) => sum + m.parts.reduce((n, p) => n + (p.type === "text" ? Token.estimate(p.text) : 0), 0),
+      0,
+    )
+    expect(total).toBeLessThanOrEqual(budget)
+  })
+
+  test("缓存实际字节上限:按行数据 + 渲染文本字节淘汰 LRU", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scopeA = MemoryScopeID.make(`mem_bytes_a_${Date.now()}`)
+    const scopeB = MemoryScopeID.make(`mem_bytes_b_${Date.now()}`)
+    try {
+      fs.rmSync(path.join(memoryDir, scopeA), { recursive: true, force: true })
+      fs.rmSync(path.join(memoryDir, scopeB), { recursive: true, force: true })
+      const big = "长".repeat(200)
+      await persist.applyActions(scopeA, [{ action: "create", type: "project", topic: "big_a", content: big, summary: "s" }] as never[], Date.now())
+      await persist.applyActions(scopeB, [{ action: "create", type: "project", topic: "big_b", content: big, summary: "s" }] as never[], Date.now())
+      persist.setSnapshotLimitsForTest({ maxBytes: 1000 })
+      try {
+        persist.buildMergedInjection(scopeA, 2000, false)
+        expect(persist.snapshotStats().bytes).toBeGreaterThan(0)
+        persist.buildMergedInjection(scopeB, 2000, false)
+        expect(persist.snapshotStats().bytes).toBeLessThanOrEqual(1000)
+        expect(persist.snapshotStats().scopes).toBeGreaterThanOrEqual(1)
+      } finally {
+        persist.setSnapshotLimitsForTest({})
+      }
+    } finally {
+      fs.rmSync(path.join(memoryDir, scopeA), { recursive: true, force: true })
+      fs.rmSync(path.join(memoryDir, scopeB), { recursive: true, force: true })
+    }
+  })
+
+  test("ensureSince 已有合法水位且无遗留临时文件时不取锁、不失效个人快照", async () => {
+    const { persist } = await import("@/memory/persist")
+    await persist.applyActions(
+      persist.PERSONAL_SCOPE_ID,
+      [{ action: "create", type: "user", topic: "since_probe", content: "个人偏好", summary: "S" }] as never[],
+      Date.now(),
+    )
+    const first = await persist.ensureSince(persist.PERSONAL_SCOPE_ID)
+    expect(first.status).toBe("valid")
+    // 触发一次个人快照命中
+    expect(persist.buildMergedInjection(scopeKey, 2000, true)).toContain("since_probe")
+    const before = persist.snapshotStats().misses
+    await persist.ensureSince(persist.PERSONAL_SCOPE_ID)
+    expect(persist.buildMergedInjection(scopeKey, 2000, true)).toContain("since_probe")
+    expect(persist.snapshotStats().misses).toBe(before)
   })
 })

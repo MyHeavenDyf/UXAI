@@ -336,6 +336,17 @@ async function withScopeLocks<T>(scopeIDs: MemoryScopeID[], fn: () => T): Promis
     ...listJournalRefs(id),
   ])
   const ordered = [...new Set([...scopeIDs, ...pending.map((id) => MemoryScopeID.make(id))])].sort()
+  // 记录操作前的内容指纹:仅对实际发生变化的 scope 失效快照。
+  // 只读/空操作(如 ensureSince 已有合法水位、epoch 不匹配的整批拒绝)不产生写入,
+  // 不应使个人记忆快照失效;写入失败/部分提交/迁移恢复改动过的 scope 指纹必然不同。
+  const before = new Map<MemoryScopeID, string | null>()
+  for (const id of ordered) {
+    try {
+      before.set(id, topicsSignature(id))
+    } catch {
+      before.set(id, null)
+    }
+  }
   try {
     for (const id of ordered) {
       fs.mkdirSync(projectDir(id), { recursive: true })
@@ -352,9 +363,15 @@ async function withScopeLocks<T>(scopeIDs: MemoryScopeID[], fn: () => T): Promis
       activeLocks.splice(activeLocks.length - acquired.length, acquired.length)
     }
   } finally {
-    // 任何持锁操作(写入成功/失败/部分提交/迁移恢复)都可能改动作用域内容:
-    // 统一失效所有参与作用域的只读快照(指纹校验是权威兜底,这里覆盖同毫秒/部分失败场景)
-    for (const id of ordered) invalidateSnapshot(id)
+    // 指纹比对失效:覆盖写入成功/失败/部分提交/迁移恢复等同毫秒改动;
+    // 指纹读取异常时保守失效
+    for (const id of ordered) {
+      try {
+        if (before.get(id) !== topicsSignature(id)) invalidateSnapshot(id)
+      } catch {
+        invalidateSnapshot(id)
+      }
+    }
     // 逆序释放;releaseLock 只删除 token 仍归自己的锁文件,不删他人接管后的锁
     for (const handle of acquired.reverse()) releaseLock(handle)
   }
@@ -594,6 +611,10 @@ export function readSinceState(scopeID: MemoryScopeID): SinceState {
 //   只可能留下 .since.*.tmp 孤儿,不会留下空 .since;重入时锁内顺手清理
 // - 个人记忆未启用时调用方不应调用(见 worker 门控):不产生不必要的存储写入
 export function ensureSince(scopeID: MemoryScopeID): Promise<SinceState> {
+  // 快路径:已有合法水位且没有遗留临时文件 → 只读返回,不取锁、不写盘,
+  // 也不触发 withScopeLocks 的快照失效(调用方每次提取前都会调用)
+  const fast = readSinceState(scopeID)
+  if (fast.status === "valid" && !hasSinceTempFiles(scopeID)) return Promise.resolve(fast)
   return withProjectLock(scopeID, () => {
     // 清理上一进程异常退出可能留下的 .since.*.tmp 孤儿(锁内独占,安全;
     // 无论当前水位是否合法都执行)
@@ -612,6 +633,16 @@ export function ensureSince(scopeID: MemoryScopeID): Promise<SinceState> {
     writeFileAtomic(sinceFile(scopeID), String(Date.now()))
     return readSinceState(scopeID)
   })
+}
+
+function hasSinceTempFiles(scopeID: MemoryScopeID) {
+  try {
+    return fs
+      .readdirSync(projectDir(scopeID))
+      .some((name) => name.startsWith(".since.") && name.endsWith(".tmp"))
+  } catch {
+    return false
+  }
 }
 
 // 墓碑:记录已删除/已合并走的 topic 及删除时刻版本,迟到的旧批次 create/update
@@ -1416,11 +1447,19 @@ export function readCursor(scopeID: MemoryScopeID, sessionID: string): string | 
   }
 }
 
-export function writeCursor(scopeID: MemoryScopeID, sessionID: string, messageID: string) {
+export type CursorWriteResult = { ok: true } | { ok: false; error: string }
+
+// 游标写入返回明确结果:调用方(extract)只有在返回 ok 时才允许推进 hasMore 自动续提,
+// 写入失败时保留旧游标并由 worker 做有界退避重试(避免失败被吞后重复执行同一批次)
+export function writeCursor(scopeID: MemoryScopeID, sessionID: string, messageID: string): CursorWriteResult {
   try {
     fs.mkdirSync(cursorsDir(scopeID), { recursive: true })
     writeFileAtomic(cursorFile(scopeID, sessionID), messageID)
-  } catch {}
+    return { ok: true }
+  } catch (error) {
+    log.warn("memory cursor write failed", { scopeID, sessionID, error: String(error) })
+    return { ok: false, error: String(error) }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1438,12 +1477,29 @@ export function writeCursor(scopeID: MemoryScopeID, sessionID: string, messageID
 // 绝不使用过期快照冒充最新视图。
 const SNAPSHOT_MAX_SCOPES = 32
 const RENDER_CACHE_MAX = 8
-// 全局容量上限:作用域数 / 缓存总行数 / 渲染文本总字节,防止长会话与多目录下内存持续增长
+// 全局容量上限:作用域数 / 实际缓存字节(行数据 + 渲染文本,按 JS UTF-16 2 字节/字符估算),
+// 防止长会话与多目录下内存持续增长
 const SNAPSHOT_MAX_TOTAL_ROWS = 20_000
-const SNAPSHOT_MAX_RENDERED_BYTES = 16 * 1024 * 1024
+const SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024
 const RENDER_CACHE_MAX_BYTES = 2 * 1024 * 1024
 
-type Snapshot = { rows: readonly MemoryRow[]; signature: string; rendered: Map<string, { text: string; tokens: number }> }
+// 测试可缩短的容量上限(默认生产值)
+let snapshotLimits = { maxScopes: SNAPSHOT_MAX_SCOPES, maxTotalRows: SNAPSHOT_MAX_TOTAL_ROWS, maxBytes: SNAPSHOT_MAX_BYTES }
+export function setSnapshotLimitsForTest(input: { maxScopes?: number; maxTotalRows?: number; maxBytes?: number }) {
+  snapshotLimits = {
+    maxScopes: input.maxScopes ?? SNAPSHOT_MAX_SCOPES,
+    maxTotalRows: input.maxTotalRows ?? SNAPSHOT_MAX_TOTAL_ROWS,
+    maxBytes: input.maxBytes ?? SNAPSHOT_MAX_BYTES,
+  }
+}
+
+type Snapshot = {
+  rows: readonly MemoryRow[]
+  signature: string
+  rendered: Map<string, { text: string; tokens: number }>
+  /** 行数据缓存的估算字节(UTF-16) */
+  bytes: number
+}
 
 const snapshots = new Map<MemoryScopeID, Snapshot>()
 
@@ -1451,9 +1507,22 @@ export function invalidateSnapshot(scopeID: MemoryScopeID) {
   snapshots.delete(scopeID)
 }
 
+const rowBytes = (row: MemoryRow) =>
+  (row.topic.length +
+    row.type.length +
+    row.content.length +
+    row.summary.length +
+    (row.title?.length ?? 0) +
+    (row.source?.length ?? 0) +
+    (row.sessionId?.length ?? 0) +
+    (row.sessionTitle?.length ?? 0) +
+    // 对象/字段固定开销估算
+    160) *
+  2
+
 function renderedBytes(snapshot: Snapshot) {
   let bytes = 0
-  for (const entry of snapshot.rendered.values()) bytes += entry.text.length + 32
+  for (const entry of snapshot.rendered.values()) bytes += (entry.text.length + 16) * 2
   return bytes
 }
 
@@ -1462,7 +1531,7 @@ function snapshotTotals() {
   let bytes = 0
   for (const snapshot of snapshots.values()) {
     rows += snapshot.rows.length
-    bytes += renderedBytes(snapshot)
+    bytes += snapshot.bytes + renderedBytes(snapshot)
   }
   return { rows, bytes }
 }
@@ -1537,22 +1606,25 @@ export function snapshotRows(scopeID: MemoryScopeID): readonly MemoryRow[] {
   }
   const rows = orderedRowsFresh(scopeID)
   snapshotMisses++
+  let bytes = 0
+  for (const row of rows) bytes += rowBytes(row)
   // 只在重建(未命中)时打点:命中路径每个 step 都发生,不打点以免产生日志风暴
   perfInfo(PerfPrefix.memory, "snapshot.refresh", {
     scope: scopeID,
     rows: rows.length,
+    bytes,
     durationMs: elapsedMs(startedAt),
     outcome: "rebuilt",
   })
   snapshots.delete(scopeID)
-  snapshots.set(scopeID, { rows, signature, rendered: new Map() })
-  // LRU 回收:作用域数 / 总行数 / 渲染字节 任一超限都淘汰最久未用(至少保留当前)
+  snapshots.set(scopeID, { rows, signature, rendered: new Map(), bytes })
+  // LRU 回收:作用域数 / 总行数 / 实际缓存字节 任一超限都淘汰最久未用(至少保留当前)
   while (snapshots.size > 1) {
     const totals = snapshotTotals()
     if (
-      snapshots.size <= SNAPSHOT_MAX_SCOPES &&
-      totals.rows <= SNAPSHOT_MAX_TOTAL_ROWS &&
-      totals.bytes <= SNAPSHOT_MAX_RENDERED_BYTES
+      snapshots.size <= snapshotLimits.maxScopes &&
+      totals.rows <= snapshotLimits.maxTotalRows &&
+      totals.bytes <= snapshotLimits.maxBytes
     )
       break
     const oldest = snapshots.keys().next().value
@@ -1568,7 +1640,7 @@ let snapshotMisses = 0
 /** 快照命中统计(观测用;命中路径不打日志,避免每 step 产生日志风暴) */
 export function snapshotStats() {
   const totals = snapshotTotals()
-  return { hits: snapshotHits, misses: snapshotMisses, scopes: snapshots.size, rows: totals.rows, renderedBytes: totals.bytes }
+  return { hits: snapshotHits, misses: snapshotMisses, scopes: snapshots.size, rows: totals.rows, bytes: totals.bytes }
 }
 
 const indexLine = (row: MemoryRow) =>
@@ -1648,8 +1720,8 @@ function sectionOf(scopeID: MemoryScopeID, title: string, budget: number) {
   const entry = { text, tokens: Token.estimate(text) }
   const snapshot = snapshots.get(scopeID)
   if (snapshot) {
-    const entryBytes = entry.text.length + 32
-    // 单作用域渲染缓存:条数上限 + 字节上限(超出即整体清空,按需重建)
+    const entryBytes = (entry.text.length + 16) * 2
+    // 单作用域渲染缓存:条数上限 + 实际字节上限(超出即整体清空,按需重建)
     if (snapshot.rendered.size >= RENDER_CACHE_MAX || renderedBytes(snapshot) + entryBytes > RENDER_CACHE_MAX_BYTES)
       snapshot.rendered.clear()
     snapshot.rendered.set(key, entry)

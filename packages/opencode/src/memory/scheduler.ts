@@ -115,18 +115,23 @@ export type PermitResult<A> = { deferred: true } | { deferred: false; value: A }
 
 /**
  * 在进程级槽位内执行 effect(原子获取/释放,可取消)。
- * 使用 Effect.acquireUseRelease:acquire 与 release 注册在 uninterruptibleMask 中完成,
- * 中断(排队中 / 刚授予瞬间 / 执行中 / 目录销毁)都不会泄漏槽位或 waiter。
+ * 注意:不能用 Effect.acquireUseRelease —— 它把整个 acquire 包在 uninterruptibleMask 内,
+ * 慢模型长期占槽时排队者会变成「不可中断」,目录销毁/取消必须等槽位释放才能结束。
+ * 这里用 uninterruptibleMask + restore:
+ * - restore(acquire()) 在可中断区域等待槽位(取消立即从队列移除)
+ * - 获取成功后的注册/释放 finalizer 处于屏蔽区,授予瞬间取消也不会漏槽位
+ * - restore(effect) 让业务逻辑保持可中断,Effect.ensuring 在任何退出路径归还槽位
  * 队列满时不等待,返回 { deferred: true },由调用方安排退避重试。
  */
 export function withPermit<A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<PermitResult<A>, E, R> {
-  return Effect.acquireUseRelease(
-    acquire(),
-    (release) =>
-      release
-        ? Effect.map(effect, (value): PermitResult<A> => ({ deferred: false, value }))
-        : Effect.succeed({ deferred: true } as PermitResult<A>),
-    (release) => Effect.sync(() => release?.()),
+  return Effect.uninterruptibleMask((restore) =>
+    Effect.flatMap(restore(acquire()), (release) => {
+      if (!release) return Effect.succeed({ deferred: true } as PermitResult<A>)
+      return restore(effect).pipe(
+        Effect.map((value): PermitResult<A> => ({ deferred: false, value })),
+        Effect.ensuring(Effect.sync(() => release())),
+      )
+    }),
   )
 }
 
