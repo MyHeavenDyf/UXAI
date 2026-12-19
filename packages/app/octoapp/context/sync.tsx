@@ -201,7 +201,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     const sdk = useSDK()
     // 快照 client：sdk.client 是随 directory 变化的 getter，dispose 时必须释放创建 logger 的那一个。
     const perfClient = sdk.client
-    const perf = createPerfLogger(perfClient, sdk.directory)
+    const perf = createPerfLogger(perfClient, { directory: sdk.directory, identity: sdk.logIdentity })
 
     type Child = ReturnType<(typeof globalSync)["child"]>
     type Setter = Child[1]
@@ -216,7 +216,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     })
     onCleanup(() => {
       globalSync.setActiveDirectory(undefined)
-      disposePerfLogger(perfClient)
+      disposePerfLogger(perf)
     })
     const target = (directory?: string) => {
       if (!directory || directory === sdk.directory) return current()

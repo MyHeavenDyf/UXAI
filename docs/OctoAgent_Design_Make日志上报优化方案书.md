@@ -489,3 +489,38 @@ M1 可作为低风险独立 PR 尽快止血，但如现有旧接口的批次日�
 - `bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts ./octoapp/utils ./octoapp/context`（`packages/app`）：413 pass / 0 fail。
 - 全量 `./octoapp`：2160 pass / 336 fail；基线（stash 掉本次改动）为 2151 pass / 336 fail，失败集合不变，差值即新增的 9 个用例。
 - `bun run typecheck`（`packages/app`）：仍为 dev 上既有的 3 个错误（`schedule-content.test.tsx:64`、`make/index.tsx:2987/2988`），本次改动未新增类型错误。
+
+## 15. 第二轮：PR #1299（2e503bd）合入阻塞修复
+
+本轮按评审提出的 7 项阻塞问题修复，**不扩大服务端协议改造范围**（仍只用现有 `POST /log`，未新增 `/log/batch`）。
+
+| # | 评审问题 | 修复 | 位置 |
+|---|---|---|---|
+| 1 | 未实现连接级共享调度器 | 新增 `perfConnectionKey({ url, username?, password? })`（口令只参与 FNV-1a 摘要，不入 key/日志）；`createPerfLogger(client, { directory, identity })` 按连接身份共享调度器，`inflight` 保证同一 Renderer、同一连接最多一个请求在途；批次只取同一 client 的事件，避免混用鉴权 / directory 头 | `perf-log.ts`、`global-sdk.tsx`（暴露 `logIdentity`）、`sdk.tsx`、`sync.tsx`、`global-sync.tsx` |
+| 2 | 退避可被新日志入队绕过 | 引入 `backoffUntil` 时间戳；`flush()` 作为**唯一发送入口**统一检查 disposed / 空队列 / 关闭开关 / `backoffUntil` / 最小间隔；入队达阈值只「请求发送」，不再直接发请求 | `perf-log.ts` |
+| 3 | 队列字节容量越界 | `admit()` 改为循环淘汰直到条数与字节同时满足；单条超 `MAX_ENTRY_BYTES` 先降级摘要，仍超限则硬丢弃（`droppedOversize`）；`takeBatch()` 对超 `MAX_BATCH_BYTES` 的单条直接丢弃而不是放行 | `perf-log.ts` |
+| 4 | 入队前未做安全序列化与快照 | 入队即 `safeStringify`（循环引用 → `"[Circular]"`，BigInt → 字符串）并 `JSON.parse` 回写为纯 JSON 快照：SDK 再次 stringify 不会抛错，且入队后业务侧改对象不再污染事件 | `perf-log.ts` |
+| 5 | dispose 后旧 logger 重建队列；Long Task / GlobalSync 缓存生命周期缺失 | logger 持有自己的 `LoggerState`，dispose 后永久失效且不再查找/创建调度器；同一连接最后一个 logger 释放时才销毁调度器（清 timer、abort 在途、清队列、移出注册表）；`startLongTaskMonitor` 改为返回 `stop()` 并在 `global-sdk` 卸载时先停 observer 再 dispose；`global-sync` 新增 `perfCache`，与 `sdkCache` 同生命周期，`onDispose` 一并释放 | `perf-log.ts`、`long-task.ts`、`global-sdk.tsx`、`global-sync.tsx` |
+| 6 | SDK HTTP 错误未识别 | 新增 `classifyResult()`：SDK 默认不抛（返回 `{ data, error, response }`），显式识别 `error` / 非 2xx / `response.ok === false`；失败计数区分 `httpErrors` / `transportErrors` / `timeouts` / `aborted`，成功才计入 `batches` / `sentEvents` | `perf-log.ts` |
+| 7 | 缺少自动化测试与真实客户端对照 | 新增/扩充单测（19 用例）与**真实 SDK 集成测试**（5 用例，真实 `createOpencodeClient` + 子进程 `Bun.serve` 真实 TCP）；Windows/macOS 会话切换 HAR 对照**未执行**，见下 | `perf-log.test.ts`、`perf-log.sdk.test.ts` |
+
+### 行为变更（累计）
+
+1. 批量请求不再携带外层 `x-octo-trace-id` header，检索以事件字段 `traceId` 为准。
+2. `octo-perf-log=0` 关闭后已排队事件不再上报。
+3. 同一服务器连接的多个 SDK client 现在共享一个调度器（原先每个 client 一条队列），单批只取同一 client 的事件。
+4. 超限事件可能被摘要或硬丢弃，丢弃量在 `perfLogStats()` 中可观测。
+
+### 自测证据
+
+- `bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts ./octoapp/utils ./octoapp/context`：**428 pass / 0 fail**（较上一轮 +15：单测 9 → 19，新增真实 SDK 集成 5）。
+- 真实 SDK 集成测试覆盖：同连接双 client 合并为一次真实 `POST /log` 且 `maxInflight === 1`；循环引用 / BigInt 真实请求成功；服务端 500 在 SDK 不抛与 `throwOnError` 两种客户端下分别计入 `httpErrors` / `transportErrors`；成功计入 `batches` / `sentEvents`。
+- 为消除新增类型错误，4 个既有测试 fixture 补齐 `logIdentity`（`schedule-content`、`schedule-create-dialog`、`schedule-sidebar-section`、`studio-session-sections`）。
+- `bun run typecheck`（`packages/app`）：仍只有 dev 既有的 3 个错误（`schedule-content.test.tsx:65` 缺 `connected`、`make/index.tsx:2987/2988`），本轮未新增。
+- 组合运行 `./octoapp/utils ./octoapp/context ./octoapp/components/schedule-sidebar-section.test.tsx ./octoapp/pages/studio/studio-session-sections.test.tsx` 时后两个文件因 `@solidjs/router` 的 `useLocation` 导出解析失败而失败；**在上一提交（未含本轮改动）上复现同样 2 个失败**，属既有问题。
+
+### 阻塞项（未完成，不得宣称已验收）
+
+- **Windows/macOS 真实客户端会话切换 HAR 对照未执行**：当前环境没有可复现的桌面客户端与用户侧会话数据，且 `packages/app/AGENTS.md` 明确禁止重启应用 / 服务进程。因此 §9 的量化验收（5 秒内 ≤ 2 次、降幅 ≥ 90%、P95 首屏增量 ≤ 100ms）**仍无实测数据**。
+- 真实 SDK 集成测试中，服务端运行在独立子进程、并关闭了 happy-dom 的同源策略（本包 bunfig 预加载 happy-dom 会替换全局 `Response`/`fetch`，进程内 `Bun.serve` 不可用）。它验证的是「真实 SDK + 真实 TCP + 真实 JSON 序列化」，**不等价于 Electron 渲染进程内的端到端验证**。
+- M3 原生批量接口按约定暂不推进，待 M1 实测数据（HAR）出来后再决策。
