@@ -288,6 +288,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 | 条目 | 优先级 | 执行记录 | 状态 | 要点 |
 | --- | --- | --- | --- | --- |
+| M10-C-4 **去重**（D2 路线 A） | P1 | **`m10/M10-C-4_plan.md`**（实施计划） | **G3 已达成 → 可启动；本批完成工具面基线实测 + 收敛映射 + 单一事实源声明** | 实测模型可见 **52 个工具**；**今天没有同名双份工具**（四对差异是跨后端命名，已由 `permission-alias.ts` 统一）；真正的双份是**我方 9 个 `octo_plan_*` 与 DSH goal/team_task/jobs/todo_write 并存** → 分 S0–S4 收敛 |
 | M10-C-1 组合缺口 | P1 | `m10/M10-C-1.md` + **`m10/M10-C-1_plan.md`**（实施计划） | **G3 已达成 → 可启动；本轮完成复核 + S0 前置核验** | 事实成立（profile 只挂 base+sdk-app；`session.summarize: unsupported`、`session.diff: overlay-empty`）；实施会与 M10-B-2 的 profile 改动撞同一批行，且 0.3 下这四个插件的 id/投影未核验 |
 | M10-C-2 能力矩阵与 UI 对齐 | P1 | `m10/M10-C-2.md` | DONE | `capability.ts` 无漂移（未改）；sharePreview / shell 由「发必 501 请求」改为**解释限制**；share/unshare 隐藏；summarize 解释限制；回退面板与重新生成 tooltip 明示「仅影响显示层」；diff 为空改「当前无法获取变更」。**缺口**：diff 文案落在已下线 legacy 页（R-145）；判定依赖 `slug: dsh-` 前缀（R-144） |
 | M10-C-3 不可达能力接线 | P1 | `m10/M10-C-3_C-6.md` | 部分 | 四项均存在、均无生产调用方、代码全保留：MCP OAuth 不接线、preset 漂移建议接线但越界、cwd 切换不接线、会话搜索明确不做；**修复真缺陷**：`/session/search` 漏传 `signal` → DSH 首句 `throwIfAborted()` → 必 500 |
@@ -511,6 +512,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 | 批次 | 提交 | 摘要 |
 | --- | --- | --- |
+| 第一百二十六批 | (本提交) | M10-C-4 去重实施计划：工具面基线实测（52 个工具，真实 DSH 0.3）+ 收敛映射（goal/任务板/jobs/todo_write）+ 单一事实源声明 + S0–S4 分阶段；**未改产品代码** |
 | 第一百二十五批 | (本提交) | M10-C-1 实施计划（G3 已达成）：四个插件在 0.2.2/0.3 均存在且无模型可见工具；inject 全部可满足（base 提供 sessionProjections/commands/subprocess/fs，sdk-app 提供 connection）；分 S0–S3 阶段，硬要求「每挂一项都要有产品入口」 |
 | 第一百二十四批 | (本提交) | **闸门 G3 达成**（含 2 项已知偏差：settings-controller 未激活→自投影兜底；实机 GUI 未做）→ 允许启动 M10-C-1/C-4 与 M10-E |
 | 第一百二十三批 | (本提交) | 0.3 打包验证通过（AT-13）：staging 0.3.0-rc.2 → verify-runtime-resources ok → electron-builder --dir → PACKAGED_RUNTIME ok（7 插件、无 octo-task-bridge）；desktop/runtime 现暂存 0.3 |
