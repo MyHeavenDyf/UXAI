@@ -281,6 +281,44 @@ describe("真实 SDK 集成（真实 HTTP）", () => {
     )
   }, 60_000)
 
+  test("销毁重建后仍保持 HTTP 单在途（A→B→C）", async () => {
+    const server = await startServer("ok", 1200)
+    const identity = perfConnectionKey({ url: server.baseUrl })
+    const perfA = logger(clientFor(server.baseUrl), identity)
+
+    for (let i = 0; i < 50; i++) perfA.info(PERF_PREFIX.message, "request.complete", { traceId: `a-${i}` })
+    await waitFor(async () => (await server.stats()).count >= 1)
+
+    // A 在请求在途时销毁（不 abort）；同连接新建 B 必须被在途账本挡住。
+    disposePerfLogger(perfA)
+    loggers.splice(loggers.indexOf(perfA), 1)
+    const perfB = logger(clientFor(server.baseUrl), identity)
+    for (let i = 0; i < 50; i++) perfB.info(PERF_PREFIX.message, "request.complete", { traceId: `b-${i}` })
+    await Bun.sleep(500)
+    const blocked = await server.stats()
+    expect(blocked.count).toBe(1)
+    expect(blocked.maxInflight).toBe(1)
+
+    // A 的请求结束后 B 才能发出第二个请求。
+    await waitFor(async () => (await server.stats()).count >= 2, 15_000)
+    disposePerfLogger(perfB)
+    loggers.splice(loggers.indexOf(perfB), 1)
+
+    // B 在请求在途时销毁；C 同样必须被挡住，账本不得被提前回收。
+    const perfC = logger(clientFor(server.baseUrl), identity)
+    for (let i = 0; i < 50; i++) perfC.info(PERF_PREFIX.message, "request.complete", { traceId: `c-${i}` })
+    await Bun.sleep(500)
+    const blockedAgain = await server.stats()
+    expect(blockedAgain.count).toBe(2)
+    expect(blockedAgain.maxInflight).toBe(1)
+
+    await waitFor(async () => (await server.stats()).count >= 3, 15_000)
+    const final = await server.stats()
+    // 全程任一时刻只有一个请求在途。
+    expect(final.maxInflight).toBe(1)
+    console.log(`[perf-log] 销毁重建实测: requests=${final.count} maxInflight=${final.maxInflight}`)
+  }, 90_000)
+
   test("成功请求计入批次与事件数", async () => {
     const server = await startServer()
     const perf = logger(clientFor(server.baseUrl), perfConnectionKey({ url: server.baseUrl }))

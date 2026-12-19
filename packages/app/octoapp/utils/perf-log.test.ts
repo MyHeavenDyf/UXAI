@@ -558,9 +558,15 @@ describe("生命周期", () => {
     disposePerfLogger(perfB)
   })
 
-  test("最后一个 logger 释放后，在途请求被中止且不再重发", async () => {
+  test("销毁不再 abort：在途名额保持占用，旧请求收敛前不发新请求", async () => {
     vi.useFakeTimers()
-    const { client, calls } = createClient({ send: () => new Promise(() => {}) })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { client, calls } = createClient({
+      send: () => gate.then(() => ({ data: true, response: { status: 200, ok: true } })),
+    })
     const perf = createPerfLogger(client, { identity: IDENTITY })
 
     for (let i = 0; i < 50; i++) perf.info(PERF_PREFIX.message, "request.complete", { traceId: `t-${i}` })
@@ -569,11 +575,78 @@ describe("生命周期", () => {
 
     disposePerfLogger(perf)
     await settle()
-    expect(calls[0]!.signal?.aborted).toBe(true)
+    // 销毁不 abort：abort 会让客户端 Promise 提前收敛，而服务端请求可能仍在执行。
+    expect(calls[0]!.signal?.aborted).toBe(false)
 
+    // 同连接的新 Scheduler 仍被在途账本挡住。
+    const next = createClient()
+    const perfNext = createPerfLogger(next.client, { identity: IDENTITY })
+    for (let i = 0; i < 50; i++) perfNext.info(PERF_PREFIX.message, "request.complete", { traceId: `u-${i}` })
+    await settle()
     vi.advanceTimersByTime(30_000)
     await settle()
-    expect(calls.length).toBe(1)
+    expect(next.calls.length).toBe(0)
+
+    release()
+    await settle()
+    vi.advanceTimersByTime(10_000)
+    await settle()
+    expect(next.calls.length).toBeGreaterThan(0)
+    disposePerfLogger(perfNext)
+  })
+
+  test("A→B→C 连续 Scheduler 重建：账本不被提前回收，全程单在途", async () => {
+    vi.useFakeTimers()
+    const gates: Array<() => void> = []
+    const makeClient = () =>
+      createClient({
+        send: () =>
+          new Promise<void>((resolve) => {
+            gates.push(resolve)
+          }).then(() => ({ data: true, response: { status: 200, ok: true } })),
+      })
+
+    // A 发出请求 #1 后销毁（#1 仍在途）
+    const a = makeClient()
+    const perfA = createPerfLogger(a.client, { identity: IDENTITY })
+    for (let i = 0; i < 50; i++) perfA.info(PERF_PREFIX.message, "request.complete", { traceId: `a-${i}` })
+    await settle()
+    expect(a.calls.length).toBe(1)
+    disposePerfLogger(perfA)
+
+    // B 接管账本：#1 未收敛前不得发送
+    const b = makeClient()
+    const perfB = createPerfLogger(b.client, { identity: IDENTITY })
+    for (let i = 0; i < 50; i++) perfB.info(PERF_PREFIX.message, "request.complete", { traceId: `b-${i}` })
+    await settle()
+    vi.advanceTimersByTime(10_000)
+    await settle()
+    expect(b.calls.length).toBe(0)
+
+    // #1 收敛后 B 才能发 #2；随后 B 在 #2 在途时销毁
+    gates[0]!()
+    await settle()
+    vi.advanceTimersByTime(10_000)
+    await settle()
+    expect(b.calls.length).toBe(1)
+    disposePerfLogger(perfB)
+
+    // C 再次接管：账本若在 B 活跃期间被提前回收，这里会错误地立即发出请求。
+    const c = makeClient()
+    const perfC = createPerfLogger(c.client, { identity: IDENTITY })
+    for (let i = 0; i < 50; i++) perfC.info(PERF_PREFIX.message, "request.complete", { traceId: `c-${i}` })
+    await settle()
+    vi.advanceTimersByTime(10_000)
+    await settle()
+    expect(c.calls.length).toBe(0)
+
+    // #2 收敛后 C 才能发送，全程任一时刻只有一个在途。
+    gates[1]!()
+    await settle()
+    vi.advanceTimersByTime(10_000)
+    await settle()
+    expect(c.calls.length).toBeGreaterThan(0)
+    disposePerfLogger(perfC)
   })
 
   test("关闭开关后已排队事件被清空", async () => {

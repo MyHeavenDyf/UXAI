@@ -605,3 +605,40 @@ M1 可作为低风险独立 PR 尽快止血，但如现有旧接口的批次日�
 ### 17.5 验收结论（不变）
 
 客户端侧 M1 + M2 已完成并有自动化覆盖；**§9 量化验收仍无实测数据**（Windows/macOS 真实客户端 HAR 对照未执行、远端 CI 未运行），不得宣称性能收益数字；M3 原生批量接口待实测数据后再决策。
+
+## 18. 第五轮：连接级 Ledger 的两个生命周期边界
+
+### 18.1 建议合理性分析
+
+| # | 建议 | 结论 | 依据 |
+|---|---|---|---|
+| 1 | 新 Scheduler 接管旧 Ledger 时恢复活跃状态，修正 `orphaned` 与回收条件，禁止仍被活跃 Scheduler 引用的 Ledger 被提前删除 | **合理，已实施** | 上一轮用 `orphaned` 布尔标记：dispose 置 true、新 Scheduler 接管时**不复位**；当旧请求收敛时 `settleTransport` 会因 `orphaned` 直接把账本从 `ledgers` 删除——即使此时新 Scheduler 仍活跃引用它。之后同连接再建 Scheduler 会拿到**全新账本**（在途归零），在途保护再次失效 |
+| 2 | Scheduler 销毁时避免因主动 abort 导致客户端 Promise 提前收敛、服务端请求仍在执行而错误释放在途名额 | **合理，已实施** | 上一轮 dispose 会 `controller.abort()`；实测已证明「客户端 Promise 收敛 ≠ 服务端请求结束」，abort 恰好会提前释放名额，让同连接的新 Scheduler 发出重叠请求 |
+
+### 18.2 修复内容
+
+| # | 修复 | 位置 |
+|---|---|---|
+| 1 | `Ledger.orphaned` 改为**引用计数 `owners`**；`schedulerFor` 新建 Scheduler 时 `owners++`（接管即恢复活跃）；新增 `reclaimLedger()`，回收条件统一为「`owners === 0` 且 `pending === 0`」，dispose 与 settleTransport 都走它 | `utils/perf-log.ts` |
+| 2 | dispose **不再 abort** 在途请求：保留在途名额直到传输自然收敛；本 Scheduler 已停止发送，不会产生新请求 | `utils/perf-log.ts` |
+
+### 18.3 行为变更
+
+- 销毁 logger 不再中止在途日志请求（改为等待自然收敛 + 计数），以换取连接级单在途不被跨生命周期击穿。
+- 账本回收条件由「已销毁 + 在途归零」改为「无活跃 Scheduler 引用 + 在途归零」。
+
+### 18.4 自测证据
+
+- 新增 / 改写用例（**均已验证在上一提交 `4fe1ad9` 上会失败**，修复后通过）：
+  - 「销毁不再 abort：在途名额保持占用，旧请求收敛前不发新请求」
+  - 「A→B→C 连续 Scheduler 重建：账本不被提前回收，全程单在途」（覆盖「B 活跃期间账本被提前回收 → C 立即发送」的缺陷路径）
+  - 真实 SDK 新增「销毁重建后仍保持 HTTP 单在途（A→B→C）」：实测 `requests=3 maxInflight=1`
+- `bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts ./octoapp/utils ./octoapp/context`：**437 pass / 0 fail**（单测 25 + 真实 SDK 集成 8）。
+- 全量 `./octoapp`：**2187 pass / 360 fail**；合并 dev 后基线 **2178 pass / 360 fail**，失败集合不变。
+- `bun typecheck`（仓库根，等价 CI typecheck job）：**12/12 通过**。
+- `bun turbo test:ci test:voice:ci test:studio:ci`（等价 CI unit job）：**7/8 成功**；`opencode#test:ci` 在本机以 `Trace/BPT trap`（exit 133）原生崩溃，本轮改动不涉及 `packages/opencode`，属本机环境问题。
+
+### 18.5 合入前需要知道的两件事
+
+1. **CI 的 unit job 不覆盖本次新增测试**：`packages/app` 的 `test:ci` 只跑 `./src`，`test:studio:ci` 只跑 studio 相关路径；`octoapp/utils/perf-log*.test.ts` 不在任何 CI 任务中。若要让本轮测试进 CI，需要单独调整 `package.json` 脚本——属范围外，留作独立跟踪项。
+2. 远端 CI 结论以实际 PR 检查为准；本报告只覆盖本地等价命令。

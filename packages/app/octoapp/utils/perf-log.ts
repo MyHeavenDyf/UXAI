@@ -81,8 +81,13 @@ type Ledger = {
   pending: number
   since: number
   stallCounted: boolean
-  /** 所属 Scheduler 已销毁；账本在在途归零后即可回收。 */
-  orphaned: boolean
+  /**
+   * 仍引用该账本的活跃 Scheduler 数量。
+   * 回收条件必须是「无活跃 Scheduler 引用 且 在途归零」：
+   * 新 Scheduler 接管旧账本时必须恢复活跃状态，否则账本会被提前删除，
+   * 之后同连接再新建 Scheduler 就会拿到全新账本，在途保护再次失效。
+   */
+  owners: number
 }
 
 type Scheduler = {
@@ -175,13 +180,13 @@ function ledgerFor(identity: string | undefined, client: PerfClient): Ledger {
   if (identity) {
     const existing = ledgers.get(identity)
     if (existing) return existing
-    const created: Ledger = { pending: 0, since: 0, stallCounted: false, orphaned: false }
+    const created: Ledger = { pending: 0, since: 0, stallCounted: false, owners: 0 }
     ledgers.set(identity, created)
     return created
   }
   const existing = clientLedgers.get(client)
   if (existing) return existing
-  const created: Ledger = { pending: 0, since: 0, stallCounted: false, orphaned: false }
+  const created: Ledger = { pending: 0, since: 0, stallCounted: false, owners: 0 }
   clientLedgers.set(client, created)
   return created
 }
@@ -210,14 +215,24 @@ function schedulerFor(client: PerfClient, identity?: string) {
     const existing = byIdentity.get(identity)
     if (existing && !existing.disposed) return existing
     const created = createScheduler(identity, ledger)
+    // 接管账本即恢复活跃：引用计数 +1，账本不得再被提前回收。
+    ledger.owners++
     byIdentity.set(identity, created)
     return created
   }
   const existing = byClient.get(client)
   if (existing && !existing.disposed) return existing
   const created = createScheduler(undefined, ledger)
+  ledger.owners++
   byClient.set(client, created)
   return created
+}
+
+/** 只有「无活跃 Scheduler 引用 且 在途归零」的账本才允许回收。 */
+function reclaimLedger(scheduler: Scheduler) {
+  const ledger = scheduler.ledger
+  if (ledger.owners > 0 || ledger.pending > 0) return
+  if (scheduler.identity && ledgers.get(scheduler.identity) === ledger) ledgers.delete(scheduler.identity)
 }
 
 const encoder = new TextEncoder()
@@ -535,10 +550,7 @@ function settleTransport(scheduler: Scheduler) {
   if (ledger.pending > 0) return
   ledger.since = 0
   ledger.stallCounted = false
-  // 旧 Scheduler 已销毁且在途归零：账本可以回收。
-  if (ledger.orphaned && scheduler.identity && ledgers.get(scheduler.identity) === ledger) {
-    ledgers.delete(scheduler.identity)
-  }
+  reclaimLedger(scheduler)
 }
 
 function reset(scheduler: Scheduler, reason: "disable" | "dispose") {
@@ -614,16 +626,14 @@ export function disposePerfLogger(logger: PerfLogger) {
 
   scheduler.disposed = true
   reset(scheduler, "dispose")
-  // 销毁时尽力 abort；无论传输是否真的被取消，调度器已停止发送，不会产生重叠。
-  scheduler.controller?.abort()
+  // 销毁时**不 abort** 在途请求：实测表明 abort 会让客户端 Promise 提前收敛，
+  // 而服务端请求可能仍在执行，此时释放在途名额会让同连接的新 Scheduler 发出重叠请求。
+  // 正确做法是保留名额直到传输自然收敛；本 Scheduler 已停止发送，不会再有新请求。
   scheduler.controller = undefined
-  // 账本不随 Scheduler 立即回收：只要旧请求还没收敛，同一连接新建的 Scheduler
-  // 必须继续受它约束；归零后由 settleTransport 回收。
+  // 引用计数 -1；账本只有在「无活跃 Scheduler 引用 且 在途归零」时才回收。
   const ledger = scheduler.ledger
-  ledger.orphaned = true
-  if (ledger.pending === 0 && scheduler.identity && ledgers.get(scheduler.identity) === ledger) {
-    ledgers.delete(scheduler.identity)
-  }
+  ledger.owners = Math.max(0, ledger.owners - 1)
+  reclaimLedger(scheduler)
   if (scheduler.identity) {
     if (byIdentity.get(scheduler.identity) === scheduler) byIdentity.delete(scheduler.identity)
     return
