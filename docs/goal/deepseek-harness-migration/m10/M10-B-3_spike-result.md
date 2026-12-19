@@ -78,7 +78,7 @@ llm=true  agentDefaultModel=true  typertGateway=true
 ## 5. 后续（升级收口前）
 
 1. 定位/绕过 §3.1 的 settings-controller 未激活（当前靠自投影兜底）；
-2. 跑 `test/server` + `packages/app` 全量（0.3 与 0.2.2 各一次）确认无回归；
+2. ✅ **已跑（第一百一十九批）**：`test/server` 在 **DSH 模式**下 **0.2.2 与 0.3 均为 310 pass / 1 todo / 11 fail**——**升级无 server 回归**；11 条是既有缺陷（5 条已知 UI fallback + **6 条新发现的 DSH 模式缺口**，见 `TEST_MATRIX` §40 与 **R-165**）。**注意**：账本此前的 316/1/5 是 **in-tree** 口径，DSH 模式此前从未测过（证据缺口已补）。**`packages/app` 仍未在 0.3 上重跑**；
 3. 逐项勾选 AT 清单（D9：M10-0/M10-A 的 AT 必须在 0.3 上重跑）；
 4. M10-B-6 护栏决定落账（`applyPatch` / action-cards / 推荐 / `tool-cordis` / `startupWaitMs`）；
 5. 打包验证（`--dir` + `verify-packaged-runtime`）在 0.3 上重跑。

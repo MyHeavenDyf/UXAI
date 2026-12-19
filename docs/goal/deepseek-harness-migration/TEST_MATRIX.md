@@ -1180,3 +1180,34 @@ soak 结束后按既定顺序重跑（**替代 §36 中「未重跑」的 runtim
 - `bun typecheck`（packages/opencode）exit 0；`packages/desktop` typecheck exit 0；
 - **本批未重跑**：`test/server`、`packages/app`（沿用 §38 口径）；**AT 清单逐项勾选未做**（D9 要求 M10-0/M10-A 的 AT 在 0.3 上重跑）；
 - 详见 `m10/M10-B-3_spike-result.md`（含 settings-controller 未激活的探针证据与自投影兜底）。
+
+
+## 40. 第十五轮 M10 第一百一十九批：**DSH 模式** server 基线（首次测量，2026-12-19）
+
+**背景**：账本此前记录的 `test/server` **316 pass / 1 todo / 5 fail** 是 **in-tree 口径**（未设 `OPENCODE_RUNTIME=dsh`）。
+本次升级收口需要 DSH 模式下的真实数字，结果发现**该口径此前从未测过**（证据缺口）。
+
+| 配置 | 命令 | 结果 | 退出码 |
+| --- | --- | --- | --- |
+| **0.2.2-rc.5 + DSH 模式** | `OCTO_DSH_BIN=<0.2.2 bin> OCTO_NODE_BIN=… OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bun test test/server --timeout 300000` | **310 pass / 1 todo / 11 fail**（322 用例 / 54 文件，77.3s） | 1 |
+| **0.3.0-rc.2 + DSH 模式** | 同上，bin 指向 `.tmp/dsh03` | **310 pass / 1 todo / 11 fail**（322 / 54，91.0s） | 1 |
+| 对照：**in-tree**（不设 `OPENCODE_RUNTIME`） | `bun test test/server/httpapi-bridge.test.ts` | 25 pass / 0 fail（该文件） | 0 |
+
+⇒ **升级没有引入 server 回归**（两个版本 DSH 模式数字**完全一致**）；11 条失败是**既有缺陷**，
+其中 5 条是已知的 `HttpApi UI fallback`，**另 6 条是本次新发现的 DSH 模式产品缺口**：
+
+1. `experimental HttpApi > serves global session list through Hono bridge`
+2. `experimental HttpApi > paginates with composite cursor when sessions share the same timestamp`
+3. `session HttpApi > serves lifecycle mutation routes through Hono bridge`
+4. `session HttpApi > persists selected workspace id when creating a session`
+5. `HttpApi server > Studio board routes, creation retry keys and revisions work on both HTTP stacks`
+6. `HttpApi SDK > matches generated SDK prompt streaming through fake LLM across backends`
+
+**根因（已定位第 5 条）**：`httpapi/handlers/session.ts:341-350` 在 `runtimeEnabled()` 时走
+`createRuntimeSession({ directory, title, agent })`——**丢弃 `studio_mode` / `studio_creation_id`**
+（`Session.create` 的对应分支 `src/session/session.ts:729-742` 才有幂等 id + studio_mode 落库），
+因此 Studio 画布在 DSH 模式下**既丢模式也丢创建幂等键**；同文件的 legacy 路由有相同分支（探针：两处 `svc.create`/`Session.create` 在 DSH 模式下均未触发）。
+其余 5 条待逐条定位。
+
+**风险登记**：新增 **R-165**（DSH 模式 server 缺口，含 Studio 画布丢模式/幂等）。
+**口径变更**：账本的 `test/server` 数字自本节起以 **DSH 模式**为准（310 / 1 / 11），in-tree 口径（316 / 1 / 5）保留为对照。

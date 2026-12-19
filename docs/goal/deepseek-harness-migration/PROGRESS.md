@@ -461,7 +461,7 @@ M9 任务书 §19 执行记录、提交说明 `02bd77c9c`、`PROGRESS.md`、`TES
 | M10-J | 发布验收与账本整改（6 条） | **J-4 / J-5 / J-6 已完成**；**J-2 分项复测已完成，8h soak 已启动（进行中）**；J-1（DMG/签名/GUI/Windows）、J-3（脱敏副本对账，**需授权**）未执行 | `m10/M10-J-2.md`、`M10-J-4.md`、`M10-J-5.md`、`M10-J-6.md`、`M10-migrate-restart.md`、`M10-migrate-remigrate.md`；`TEST_MATRIX.md` §32–§36 |
 
 **当前测试口径（2026-12-18，串行，含 M10-A + M10-D + M10-C 部分 + J-4；第一百一十八批升级 spike 后刷新）**：`test/runtime`（真实 DSH）**640 pass / 9 skip / 0 fail**
-（649 用例 / 94 文件；**exit 0**；**0.2.2-rc.5 与 0.3.0-rc.2 数字相同**，见 `m10/M10-B-3_spike-result.md`；此前记录 639 / 648）；基线树 `02bd77c9c` 同命令 504 pass / 9 skip / 0 fail（513 / 66）。`test/server` **316 pass / 1 todo / 5 fail**（**只剩 UI fallback ×5**，CORS ×2 已清零；第三十二批复跑，含新增 2 条 CORS origin 用例，**无新增失败**）
+（649 用例 / 94 文件；**exit 0**；**0.2.2-rc.5 与 0.3.0-rc.2 数字相同**，见 `m10/M10-B-3_spike-result.md`；此前记录 639 / 648）；基线树 `02bd77c9c` 同命令 504 pass / 9 skip / 0 fail（513 / 66）。`test/server` **310 pass / 1 todo / 11 fail**（**DSH 模式口径**，第一百一十九批首次测量；0.2.2 与 0.3 **数字相同**；5 条为已知 UI fallback，**另 6 条为新发现的 DSH 模式缺口**（含 Studio 画布丢 `studio_mode`/幂等键，见 R-165）；**in-tree 口径仍为 316 pass / 1 todo / 5 fail**，第三十二批复跑，含新增 2 条 CORS origin 用例，**无新增失败**）
 （**干净基线 288 / 1 / 10**，无新增失败且净修 3 条；注：此前记录的基线 287/1/11 含 worktree 缺 `models-snapshot.js` 造成的伪失败）；
 `packages/app` 全量 `./octoapp` **2044 pass / 278 fail / 3 errors**（基线 1913 / 278 / 3，**无新增失败**；第三十二批复跑 pass +3 = 新增用例；**第一百一十二批 soak 后复跑：2322 用例 / 217 文件，数字完全一致**）；
 `packages/desktop` **271 pass / 0 fail**（27 文件 / 664 expect；**第一百一十七批** D-SEC-2① + D-SEC-6 第一/二批落地后复跑；此前 243 pass / 0 fail / 26 文件 / 637 expect）；opencode / app / desktop / **sdk-js** `bun typecheck` 全部通过；
