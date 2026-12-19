@@ -1413,6 +1413,12 @@ export async function getRuntimeComposition(directory?: string) {
   return runtime.control.composition()
 }
 
+/** Mounted capabilities plus the product-open dimension (M10-C-6 / M11-0-11). */
+export async function getRuntimeCapabilities(directory?: string) {
+  const runtime = await getRuntime(directory)
+  return runtime.control.capabilities()
+}
+
 /**
  * DSH's native task board for one session (M10-C-4 S1).
  *

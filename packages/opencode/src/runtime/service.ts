@@ -43,6 +43,16 @@ import { SubmitGate } from "./submit-gate"
 
 const log = Log.create({ service: "runtime" })
 
+/**
+ * DSH capabilities the product UI actually opens (M10-C-6 / M11-0-11).
+ *
+ * `agentTeams`, `jobs` and `toolResultPruner` are mounted but have no product
+ * surface yet (C-4 S1 is read-only, no UI), so they stay undeclared and
+ * `exposed` answers false. The list must change in the same batch as the
+ * product entry that opens a capability.
+ */
+const PRODUCT_EXPOSED_CAPABILITIES = ["subagents", "agentPresets", "mcpManager", "compaction", "tokenMeter"] as const
+
 export type RuntimeStatus = {
   enabled: boolean
   mode?: RuntimeMode
@@ -894,6 +904,9 @@ async function startRuntime(directory: string, route: { provider: string; model:
           OCTO_MCP_BRIDGE_TOKEN: mcpBridgeToken,
           OCTO_AGENT_BRIDGE_URL: agentBridge.url,
           OCTO_AGENT_BRIDGE_TOKEN: agentBridgeToken,
+          // M11-0-11 / R-143: declare the product-open dimension so the child's
+          // `/capabilities` reports exposed/exposedDeclared instead of nothing.
+          OCTO_RUNTIME_EXPOSED: PRODUCT_EXPOSED_CAPABILITIES.join(","),
           // The delegation tool's preset enum is fixed at materialization time;
           // the plugin compares it with the live catalog and reports drift.
           ...(delegable.length === 0 ? {} : { OCTO_AGENT_PRESET_ALLOWLIST: delegable.map((agent) => agent.name).join(",") }),

@@ -16,6 +16,7 @@ import {
 import { buildMessageViews, readTokenUsage } from "@/runtime/read-model"
 import {
   exportRuntimeSessionLog,
+  getRuntimeCapabilities,
   getRuntimeComposition,
   getRuntimeGoal,
   getRuntimeJobs,
@@ -275,6 +276,18 @@ export const RuntimeRoutes = () =>
       async (c) => {
         if (!runtimeEnabled()) return c.json(disabled(), 503)
         return c.json(await getRuntimeComposition())
+      },
+    )
+    .get(
+      "/capabilities",
+      describeRoute({
+        summary: "Mounted capabilities and the product-open dimension",
+        operationId: "runtime.capabilities",
+        responses: { 200: { description: "Capabilities", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        return c.json(await getRuntimeCapabilities())
       },
     )
     .post(

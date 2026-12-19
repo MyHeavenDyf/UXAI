@@ -298,6 +298,29 @@ describeM10("M10-0-4 experimental runtime routes", () => {
       }
     }
   }, 240_000)
+
+  test("M11-0-11: both HTTP stacks expose the product-open capability dimension", async () => {
+    const legacy = await appFor("hono")
+    const effect = await appFor("effect-httpapi")
+    const [legacyResponse, effectResponse] = await Promise.all([
+      legacy.request("/experimental/runtime/capabilities"),
+      effect.request("/experimental/runtime/capabilities"),
+    ])
+    expect(effectResponse.status).toBe(legacyResponse.status)
+    const legacyBody = (await legacyResponse.json()) as Record<string, unknown>
+    expect(await effectResponse.json()).toEqual(legacyBody)
+    expect(legacyBody).toMatchObject({ exposedDeclared: true })
+    expect(legacyBody.exposed).toMatchObject({
+      subagents: true,
+      agentPresets: true,
+      mcpManager: true,
+      compaction: true,
+      tokenMeter: true,
+      agentTeams: false,
+      jobs: false,
+      toolResultPruner: false,
+    })
+  }, 120_000)
 })
 
 describe("M10-0-4 experimental runtime routes with the switch off", () => {

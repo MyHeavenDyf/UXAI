@@ -982,10 +982,10 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       toolResultPruner: true,
       tokenMeter: true,
     })
-    // M10-C-6: the eight fields above are probes. The product-open dimension is
-    // appended; the host declares nothing yet, so nothing is exposed even
-    // though every service is mounted.
-    expect(capabilities.exposedDeclared).toBe(false)
+    // M10-C-6 / M11-0-11: the eight fields above are probes. The host now
+    // declares the product-open dimension; mounted surfaces with no product
+    // entry (agentTeams, jobs, toolResultPruner) stay undeclared.
+    expect(capabilities.exposedDeclared).toBe(true)
     expect(Object.keys(capabilities.exposed).sort()).toEqual(
       [
         "agentPresets",
@@ -998,7 +998,16 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
         "toolResultPruner",
       ].sort(),
     )
-    expect(Object.values(capabilities.exposed).every((open) => open === false)).toBe(true)
+    expect(capabilities.exposed).toMatchObject({
+      subagents: true,
+      agentPresets: true,
+      mcpManager: true,
+      compaction: true,
+      tokenMeter: true,
+      agentTeams: false,
+      jobs: false,
+      toolResultPruner: false,
+    })
   }, 120_000)
 
   test("drives a durable plan through the hosted plan tools", async () => {

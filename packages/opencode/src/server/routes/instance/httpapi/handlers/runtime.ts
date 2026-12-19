@@ -19,6 +19,7 @@ import {
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import {
   exportRuntimeSessionLog,
+  getRuntimeCapabilities,
   getRuntimeComposition,
   getRuntimeGoal,
   getRuntimeJobs,
@@ -161,6 +162,13 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const composition = yield* Effect.promise(() => getRuntimeComposition())
           return composition as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("capabilities", () =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const capabilities = yield* Effect.promise(() => getRuntimeCapabilities())
+          return capabilities as unknown as Record<string, unknown>
         }),
       )
       .handle("teamTasks", (ctx) =>

@@ -20,6 +20,7 @@ export const RuntimePaths = {
   jobs: "/experimental/runtime/session/:sessionID/jobs",
   subagentTree: "/experimental/runtime/session/:sessionID/subagent-tree",
   composition: "/experimental/runtime/composition",
+  capabilities: "/experimental/runtime/capabilities",
 } as const
 
 const RuntimeStatus = Schema.Struct({
@@ -147,6 +148,10 @@ export const RuntimeApi = HttpApi.make("runtime").add(
       }),
       HttpApiEndpoint.get("composition", RuntimePaths.composition, {
         success: described(UnknownRecord, "Composition probe"),
+        error: [RuntimeDisabledError],
+      }),
+      HttpApiEndpoint.get("capabilities", RuntimePaths.capabilities, {
+        success: described(UnknownRecord, "Mounted capabilities and product-open dimension"),
         error: [RuntimeDisabledError],
       }),
       HttpApiEndpoint.get("events", RuntimePaths.events, {
