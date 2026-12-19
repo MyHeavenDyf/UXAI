@@ -30,6 +30,7 @@
 | 第一百五十七批 | `1366ef544` | M11-0-14 重跑证据：runtime 0.3/0.2.2 673/9/0、server 311/1/11 与 317/1/5、app 2075/278/3、desktop 338/0、typecheck exit 0 |
 | 第一百五十八批 | `251a79e95` | M11-B-3 C-4 S2 原生任务板写桥（WIP：create/update/setEnabled + 冷会话/CAS 错误码） |
 | 第一百五十九批 | `812ad34dd` | M11-B-3 C-4 S2 goals 写桥（create/edit/pause/resume/complete/block/clear） |
+| 第一百六十批 | `e2cd1ab2d` | M11-0-13 /make 空态 gate（sessionMessagesLoaded + SessionLoadErrorGate） |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -50,6 +51,7 @@
 - `0c0ad907e` — Hono projection/log-export OpenAPI 参数对齐
 - `251a79e95` — M11-B-3 C-4 S2 写桥（WIP）
 - `812ad34dd` — M11-B-3 goals 写桥
+- `e2cd1ab2d` — M11-0-13 make 空态 gate
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -68,7 +70,7 @@
 | M11-0-10 session-resolve header 形状 | **DONE** | `m11/M11-0-10_session-resolve.md` | 真实 DSH 集成断言通过（0.3） |
 | M11-0-11 C-6 exposed / C-2 | 实现完成 | `m11/M11-0-11_C6-C2.md` | 宿主注入 OCTO_RUNTIME_EXPOSED（5 项开放集）+ 双栈 `/experimental/runtime/capabilities` 路由；真实 DSH 2 个测试 pass；C-2 shell/summarize/share 与 R-144 已记录 |
 | M11-0-12 M10-D 收尾 | 部分完成（D-6/D-9 已实施） | `m11/M11-0-12_M10-D-closeout.md` | worker 立即写 session_id + 事件、hook 去前缀、sidebar/列表错误 UI；loadMore 防重、long-task/perf/reconciler dispose；D-10 保留 listProjections；D-5/D-2/D-4 未执行记录 |
-| M11-0-13 M10-A-1 / M10-0-5 收尾 | 部分（推理档位映射 + 决策记录） | `m11/M11-0-13_M10-A-1-M10-0-5.md` | 推理档位错误码专用 toast；D05 纯前端/刷新即丢；R-122/R-123 记录；**忙时切换提示与 make 空态 gate 未做** |
+| M11-0-13 M10-A-1 / M10-0-5 收尾 | 部分（推理档位映射 + 决策记录 + make 空态 gate） | `m11/M11-0-13_M10-A-1-M10-0-5.md` | 推理档位错误码专用 toast；D05 纯前端/刷新即丢；R-122/R-123 记录；make 空态 gate 已接（第一百六十批）；**忙时切换提示未做** |
 | M11-0-14 重跑与重打包 | WIP（runtime/server/app/desktop/typecheck 已重跑） | `m11/M11-0-14_rerun.md` | runtime 0.3/0.2.2 673/9/0；server DSH 311/1/11、in-tree 317/1/5；desktop 338/0；app 2075/278/3（fail/errors 同基线）；typecheck exit 0；**0.3 打包/GUI/最终 SHA 重签待补** |
 | M11-0-15 M10-B 遗留 | 部分（打包源固化已实施） | `m11/M11-0-15_M10-B-leftovers.md` | OCTO_DSH_SOURCE 必填、EXPECTED_DSH=0.3.0-rc.2、Node ^24.22.3 \|\| >=26.13.1、supportsDshNode；settings-controller 未激活根因未定位（自投影兜底测试覆盖） |
 | M11-0-16 账本收口 | WIP（重签已完成，最终复验待 M11-0-14） | 本文件 | 139 批补登；M11 台账/审计脚本（exit 0）；未跟踪 docs 入库、`.icons-cache.json` 忽略；DOD 第 8 行/#9/#10/R-115/R-153 更新；**RELEASE_CHECKLIST §15、FINAL_ACCEPTANCE、AT 主表/0.3 注、TEST_REPORT 指针、README 顶部均已刷新**；最终 SHA 全量复验待 M11-0-14 |

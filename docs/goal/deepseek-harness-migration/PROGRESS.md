@@ -22,6 +22,7 @@
 > **第一百五十七批**：M11-0-14 重跑证据（runtime 0.3/0.2.2 673/9/0、server DSH 311/1/11、in-tree 317/1/5、app 2075/278/3、desktop 338/0、typecheck exit 0）；0.3 打包/GUI/最终 SHA 重签待补。
 > **第一百五十八批**：M11-B-3 C-4 S2 原生任务板写桥（WIP）：create/update/setEnabled、冷会话 SESSION_NOT_LIVE、CAS 错误码映射；stub 5 pass、真实 DSH 0.3/0.2.2 各 1 pass；产品 task-plan 写路径尚未切换。
 > **第一百五十九批**：M11-B-3 C-4 S2 goals 写桥：POST /session/goal（create/edit/pause/resume/complete/block/clear）、ref 强校验、Goal 错误码；stub 6 pass、真实 DSH 0.3/0.2.2 各 1 pass。
+> **第一百六十批**：M11-0-13 /make 已加载但为空 + 有错误空态门控（sessionMessagesLoaded + SessionLoadErrorGate）；m11-0-8-coverage 4 pass。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
