@@ -1,0 +1,90 @@
+# M11 执行台账（四向核对）
+
+- 任务书：`docs/goal/OctoAgent_DSH_M11合入收口与多Agent工作台任务书_20261219.md`
+- 分支：`exp/harness-base-switch`　起点 HEAD：`0e1196a99`
+- 状态取值：`TODO` / `WIP` / `DONE` / `BLOCKED` / `未执行`
+- 规则：任务书条目 ↔ 执行记录 ↔ 提交说明 ↔ 账本；未执行必须写明原因，不得留空。
+
+## 批次索引
+
+| 批次 | 提交 | 摘要 |
+| --- | --- | --- |
+| 第一百四十批 | `c26e95c27` | M11-0-1 安全裁决包（7 条按建议执行登记）、M11-0-2 R-166 修复（8 处理器不持久登记 + URL 校验）、M11-0-10 session-resolve header 形状修复、M11-B-2 C-4 S1 只读桥接收口（含在飞实现提交） |
+
+## M11-0（合入前收口，G1 前置）
+
+| 条目 | 状态 | 执行记录 | 备注 |
+| --- | --- | --- | --- |
+| M11-0-1 安全裁决包 | **DONE** | `m11/M11-0-1_security-decisions.md`、`m10/DECISIONS_PENDING.md` | 7 条均按任务书 §10 建议口径记录（未逐条答复，按纪律执行） |
+| M11-0-2 R-166 修复 | **DONE** | `m11/M11-0-2_R166.md` | 8 个处理器改 `assertWorkspaceRoot`（只校验不落表）；`download-resource-to-temp` 走 `assertRemoteHttpUrl`（含回环/内网拒绝）；desktop harness 39 pass |
+| M11-0-3 R-164 `local:` 收敛 | 未执行 | — | 决定已记录（限制在已授权工作区根），实现待做 |
+| M11-0-4 R-163 残留 + R-159 残留 | 未执行 | — | D-SEC-6-6 / D-SEC-4-1 决定已记录；实现待做 |
+| M11-0-5 R-165 | 未执行 | — | |
+| M11-0-6 D12① 终端面板 | 未执行 | — | |
+| M11-0-7 AT-23 英文/i18n | 未执行 | — | |
+| M11-0-8 `/insight` 覆盖与 C-1 入口 | 未执行 | — | |
+| M11-0-9 D-AT08-1① plans 上界 | 未执行 | — | |
+| M11-0-10 session-resolve header 形状 | **DONE** | `m11/M11-0-10_session-resolve.md` | 真实 DSH 集成断言通过（0.3） |
+| M11-0-11 C-6 exposed / C-2 | 未执行 | — | |
+| M11-0-12 M10-D 收尾 | 未执行 | — | |
+| M11-0-13 M10-A-1 / M10-0-5 收尾 | 未执行 | — | |
+| M11-0-14 重跑与重打包 | 未执行 | — | 需在最终 SHA 上做 |
+| M11-0-15 M10-B 遗留 | 未执行 | — | |
+| M11-0-16 账本收口 | WIP | 本文件 | 139 批已补登；M11 台账已建；未跟踪 docs 入库、`.icons-cache.json` 忽略 |
+
+## M11-A（dev 集成）
+
+| 条目 | 状态 | 备注 |
+| --- | --- | --- |
+| M11-A-1 重跑试合并 | 未执行 | |
+| M11-A-2 集成决策包 | 未执行 | |
+| M11-A-3 冲突解决与保护清单 | 未执行 | |
+| M11-A-4 dev 独有功能与依赖 | 未执行 | |
+| M11-A-5 编译/测试/回归 | 未执行 | |
+| M11-A-6 UI_PARITY 实机回填 | 未执行 | |
+| M11-A-7 正式集成（需授权） | 未执行 | 未获显式授权，不合入 dev |
+
+## M11-B（去重与 Agent Instance，G2）
+
+| 条目 | 状态 | 执行记录 | 备注 |
+| --- | --- | --- | --- |
+| M11-B-1 裁决 D-C4-1…4 | 未执行 | — | |
+| M11-B-2 C-4 S1 只读桥接 | **DONE** | `m11/M11-B-2_c4-s1.md` | 在飞实现已复核、补测试、提交；真实 DSH 0.3 通过 |
+| M11-B-3 C-4 S2 写适配 | 未执行 | — | |
+| M11-B-4 C-4 S3 清理 | 未执行 | — | |
+| M11-B-5 M10-E Agent Instance | 未执行 | — | |
+| M11-B-6 C-4 S4 / G2 验证 | 未执行 | — | |
+
+## M11-C（工作台，G2 后）
+
+M11-C-1…C-7 全部 **未执行**（G2 未达成，按闸门不开发 M10-F/G/H 视图）。
+
+## M11-D（发布前收口，G4）
+
+M11-D-1…D-7 全部 **未执行**；R-94、DMG、CI、J-3、真实 provider、重签、授权均待做。
+
+## M11-E（账本与治理）
+
+| 条目 | 状态 | 备注 |
+| --- | --- | --- |
+| M11-E-1 四向核对 | WIP | 每批随做随清；M10 审计已恢复 exit 0（见下） |
+| M11-E-2 每批记录 | WIP | 本文件 + 各执行记录 |
+| M11-E-3 决策/风险同步 | WIP | DECISIONS_PENDING 已加 M11 安全裁决包；RISK R-166 已更新 |
+| M11-E-4 未执行/BLOCKED 清单 | WIP | 本文件 |
+| M11-E-5 提交说明与批次索引 | WIP | 第一百四十批已登记 |
+
+## 测试证据（第一百四十批）
+
+| 套件 | 命令 | 结果 |
+| --- | --- | --- |
+| C-4 S1 单元 | `bunx --bun bun@1.3.13 test test/runtime/m10-c4-s1-read-bridge.test.ts`（packages/opencode） | 24 pass / 0 fail |
+| C-4 S1 真实 DSH 0.3 | `OCTO_DSH_BIN=.tmp/dsh03/.../dsh/lib/bin.js OCTO_NODE_BIN=.tmp/node24 OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime/service.integration.test.ts test/runtime/m10-experimental-runtime-gate.test.ts -t "M10-C-4 S1"` | 2 pass / 0 fail（exit 0） |
+| M11-0-10 单元 | `bunx --bun bun@1.3.13 test test/runtime/m9-preset-rules.test.ts`（packages/opencode） | 13 pass / 0 fail |
+| M11-0-10 真实 DSH 0.3 | `... test test/runtime/service.integration.test.ts -t "M11-0-10"` | 1 pass / 0 fail |
+| R-166 安全 harness | `bunx --bun bun@1.3.13 test src/main/ipc-file-security.test.ts`（packages/desktop） | 39 pass / 0 fail（含 R1–R4；修复前红 3 fail） |
+| typecheck | `bun typecheck`（packages/desktop、packages/opencode） | desktop exit 0；opencode 修测试类型后 exit 0（见下轮记录） |
+
+## 四向核对（M10 审计）
+
+- `python3 docs/goal/deepseek-harness-migration/scripts/m10-fourway-check.py`：本批前仅 139 批未落账；本批补登后目标 exit 0（见 `m10/README.md` 批次索引）。
+- M11 四向审计脚本：待建（M11-0-16 后续）。

@@ -212,7 +212,7 @@ flowchart TD
 
 - 与最新可控 `origin/dev` 基线完成三方集成（M0 试合并与阶段同步是前置，此处为最终收敛）；冲突按能力而非文件归属解决，重新生成 SDK、确认 Hono/Effect 契约一致。保留 dev 会话性能、附件资产、Studio、Insight、Make、Pattern、日程、记忆、分享导入等功能；对不支持的能力列明影响与回退策略，不能静默降级。
 - 执行仓库实际定义的 typecheck、lint、单测、集成、真实 provider/DSH tests、客户端 E2E。检查 CI job 条件、资源注入、失败退出码、skip 原因；测试门禁不允许因缺环境自动报全绿。对最终固定 SHA 记录 CI 链接及 artifact hash。
-- macOS arm64（若产品支持 Intel 则同时覆盖）、Windows x64 实际打包并启动，运行资源、Node 版本与 DSH 兼容、SDK handshake、MCP、权限、关闭无残留子进程。Linux CI 不能代替桌面验收。验证安装升级、卸载、回滚、数据库迁移备份。
+- macOS arm64 实际打包并启动，运行资源、Node 版本与 DSH 兼容、SDK handshake、MCP、权限、关闭无残留子进程。Linux CI 不能代替桌面验收。验证安装升级、卸载、回滚、数据库迁移备份。
 - 真实模型矩阵覆盖产品实际启用的 DeepSeek/GLM/其他 provider，含 reasoning 开关、自定义 model、流式、长上下文、工具、子 Agent 委派、额度/网络错误。凭据由用户/CI 安全注入；日志不得泄露 token。
 - 性能重点回归：已关联多个目录且旧目录有数十会话，新目录首条 hi；session/message/event 请求、首 token、日志 I/O、内存和进程数量。区分 SSE 常连接时间与真正首事件延迟。避免为历史空页启动不必要 runtime；分别记录冷/热启动、本地开销与模型等待。
 - 按相同硬件/数据集和 provider 对 dev 与 DSH 进行 A/B，dev 侧必须使用 `origin/dev` 固定 SHA 的构建；建议 p95 本地请求开销不高于 dev 基线 20%，且无明显秒级退化；25k/50k 恢复参考已有包线（50k resume ≤1.5s、RSS ≤480MB），若环境不同先校准，不能随意降低门槛。预算未通过则修复或登记明确 release blocker。

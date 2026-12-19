@@ -4,6 +4,25 @@
 > 纪律：未获答复前按任务书 §16「建议」执行并记录；**新决策点不静默改口径**（见各批报告）。
 > 每条给出：选项、建议、**阻塞了什么**、证据位置。
 
+## M11 启动（2026-12-19，第一百四十批）：安全裁决包按任务书 §10 建议执行
+
+> 来源：`docs/goal/OctoAgent_DSH_M11合入收口与多Agent工作台任务书_20261219.md` §2 M11-0-1 / §10.2。
+> 本轮用户未逐条答复；按任务书 §10 纪律「未答复前按建议执行并记录」，以下 7 条**按建议口径执行**并在此登记，
+> 不静默改口径。实施状态逐条更新。
+
+| 编号 | 决定（按建议） | 实施状态 | 证据 / 受影响文件 |
+| --- | --- | --- | --- |
+| **D-SEC-6-5**（R-166） | ①+② 组合：只有主进程原生对话框可持久登记根；渲染进程传入的 `baseDir` 只校验（必须是主进程对话框根 / 当前工作区根 / 本次会话授权根），**不写** `authorized-list-roots.json` | **已实施（M11-0-2，第一百四十批）** | `packages/desktop/src/main/ipc.ts` 的 `assertWorkspaceRoot`；8 个处理器改用；harness R1/R2；R-166 状态更新 |
+| **R-164** | 限制 `local:` 协议在**已授权工作区根**内（词法根 + realpath 根，拦符号链接逃逸）；预览所需历史产物/临时目录纳入允许根 | 决定已记录，实现待 M11-0-3 | `packages/desktop/src/main/windows.ts`、`preview-sandbox.ts` |
+| **D-SEC-5-1** | ②：终端输出中的本地路径走 `open-path` 白名单（不恢复 `file:` 任意打开） | 决定已记录，实现待 M11-0-4/0-13 相关项 | `open-link` / `open-path` 现有守卫 |
+| **D-SEC-6-6** | ①：`list-directory` 纳入 `currentWorkspaceRoots()` 口径，与文件 IPC 一致 | 决定已记录，实现待 M11-0-4 | `packages/desktop/src/main/ipc.ts`、`list-directory.ts` |
+| **D-SEC-1-1** | 上传端点纳入 `OCTO_AUTH_INJECT_URLS`（或服务端加 CORS）；埋点临时纳入 + 长期服务端 CORS | 决定已记录，实现待 M11-0-4 | 非鉴权域 CORS 清单 |
+| **D-SEC-4-1** | ①：7 处无 sandbox iframe 一并改严格沙箱 | 决定已记录，实现待 M11-0-4 | 7 个 iframe 文件（见任务书 §2 M11-0-4） |
+| **D-SEC-4-2** | `OWN_AI_SANDBOX` 严格化**在 GUI 回归 F 通过后**执行 | 决定已记录，暂缓实施（按建议顺序） | `preview-sandbox.ts` |
+
+> 说明：M11-0-1 要求「7 条均有明确结论或按建议执行记录」；本表即该记录。R-166 已实现并由测试验证（见 `m11/README.md`），
+> 其余 6 条的决定口径冻结，实施前不再重开。R-164 的修复必须按本决定「限制在已授权工作区根」实施，不采用「先严格沙箱」分支。
+
 
 ## ✅ 2026-12-19 用户裁决（第三批，第一百三十四批）
 
@@ -256,4 +275,3 @@ D-12=①；R-153=接受；D17=…；D-CORS-1=…；D-AT08-1=①；D-SEC-1=①+�
 | **D-SEC-4** | 原型预览 iframe 沙箱同时开 `allow-same-origin` + `allow-scripts`（R-159）：预览内容与渲染进程同源且可执行脚本，可读 `parent.api.awaitInitialization()` 的 `{url, username, password}` → 本地服务（R-157 不鉴权）→ PTY ticket → shell | ① 预览 iframe 一律 `allow-scripts`（去掉 `allow-same-origin`），跨文档通信改 `postMessage`；② 按来源分级（自家 AI 未分享保留宽松；分享/导入/外链用严格沙箱）；③ 维持现状并书面确认内容可信 | **①（长期）+ ②（过渡）**；且 **D-SEC-2 应先落地** | 预览功能可能受影响（依赖同源访问的预览需改造）；未裁决前 R-159 保持开放 | `m10/M10-SEC-4_preview-sandbox.md`；`RISK_REGISTER` R-159 |
 | **D-SEC-5** | 主进程 IPC 的外部程序与 shell 调用缺输入校验（R-160 / R-161）：`wslPath` 的 `sh -lc` 插值未转义（Windows+WSL 命令注入）；`open-link` 未校验协议、`open-path` 的 `app` 参数可执行任意程序 | ① 本轮修：`open-link` 加协议白名单（http/https，必要时 mailto）、`open-path` 的 `app` 改白名单或去掉、`wslPath` 去掉 shell 插值；② 先确认合法用法（是否需要 file://、自定义协议、指定应用）再改；③ 维持现状并登记 | **①**（但 `wslPath` 需 Windows+WSL 验证） | 渲染进程可控的外部程序/协议启动；未裁决前 R-160/R-161 保持开放 | `m10/M10-SEC-5_ipc-process-calls.md`；`RISK_REGISTER` R-160 / R-161；**第四十四批补登 R-162**（ZIP 导入 Windows 分支 PowerShell 单引号插值，`ipc.ts:1848-1853`；zip-slip 未实测） |
 | **D-SEC-6** | **IPC 文件/网络原语普遍缺校验（R-163，系统性）**：已读确认 **9 个**处理器接受渲染进程任意路径/URL 且无校验（`download-resource` / `copy-file-to` / `write-file-buffer` / `set-uploads-dir` / `save-prototype-image` / `read-file-buffer` / `stat-file` / `delete-file` / `rename-file`），另 `save-upload-image` 的 `sessionId` 未净化；**M9-27 已为 `list-directory` 建立了可复用的边界**（`list-directory.ts` 的 `authorize`：词法根 + realpath 根） | ① 把 `list-directory.ts` 的 `authorize`（已授权工作区根 + 符号链接感知）复用到这 9 个处理器，`sessionId` 走 `sanitizeSessionSegment`，`url` 拒绝 `file:`/非 http(s) 并对回环与内网定策略；② 先梳理各处理器的**直接调用方**再收紧；③ 维持现状并登记 | **①**（边界实现已存在，属漏加）——但「是否允许本机服务 URL」与各处理器的合法落点需产品确认 | 渲染进程可控的任意文件读/写与 SSRF；未裁决前 R-163 保持开放 | `m10/M10-SEC-6_ipc-file-primitives.md`（§7 实施记录、**§8 `local:` 协议按设计全盘读 R-164**）；`RISK_REGISTER` R-163 / R-164；**第五十批补登 R-164**：`local:` 协议（`windows.ts:401-470`）无根目录约束 + `ACAO: *` → 第三条任意读通道；修复属产品口径（是否限制在已授权工作区根、预览能否承受），并入本决策点 |**第四十九批已实施两项无口径的遍历修复**（`save-upload-image` 的 `sessionId` 净化、`get-pattern-index` 的 `theme`/`category` 拒绝），其余仍待裁决 |
-
