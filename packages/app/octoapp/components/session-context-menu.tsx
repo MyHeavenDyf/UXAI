@@ -105,9 +105,17 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
       const artifact = exportArtifact(session.id, await composition.logExport(session.id, format))
       if (artifact.markdown !== undefined) await navigator.clipboard?.writeText(artifact.markdown).catch(() => undefined)
       downloadArtifact(artifact.filename, artifact.blob)
-      showToast({ title: format === "zip" ? "已导出日志 ZIP" : "已导出 Markdown" })
+      showToast({
+        title:
+          format === "zip"
+            ? language.t("session.menu.exportZipDone")
+            : language.t("session.menu.exportMarkdownDone"),
+      })
     } catch (error) {
-      showToast({ title: "导出失败", description: error instanceof Error ? error.message : String(error) })
+      showToast({
+        title: language.t("session.menu.exportFailed"),
+        description: error instanceof Error ? error.message : String(error),
+      })
     } finally {
       setExporting("")
     }
@@ -250,7 +258,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 }}
               >
                 <img src={squareAndPencilPng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
-                <span data-slot="dropdown-menu-item-label">重命名</span>
+                <span data-slot="dropdown-menu-item-label">{language.t("session.menu.rename")}</span>
               </button>
             </Show>
             <button
@@ -263,7 +271,11 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
               }}
             >
               <img src={pinPng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
-              <span data-slot="dropdown-menu-item-label">{props.session && props.session.pinned ? "取消置顶聊天" : "置顶"}</span>
+                <span data-slot="dropdown-menu-item-label">
+                  {props.session && props.session.pinned
+                    ? language.t("session.menu.unpin")
+                    : language.t("session.menu.pin")}
+                </span>
             </button>
             <div style={{ height: "1px", background: "rgba(0,0,0,0.08)", margin: "2px 0" }} />
             <button
@@ -275,7 +287,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
               style={{ opacity: shareBlockReason() ? 0.5 : 1, cursor: shareBlockReason() ? "not-allowed" : undefined }}
             >
               <img src={sharePng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
-              <span data-slot="dropdown-menu-item-label">分享</span>
+                <span data-slot="dropdown-menu-item-label">{language.t("session.menu.share")}</span>
             </button>
             <Show when={portable.supported()}>
               <button
@@ -319,7 +331,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                   <img src={sessionExportIcon} width={14} height={14} alt="" draggable={false} />
                 </span>
                 <span data-slot="dropdown-menu-item-label" class="flex-1 whitespace-nowrap">
-                  导出日志 ZIP
+                  {language.t("session.menu.exportZip")}
                 </span>
               </button>
               <button
@@ -332,7 +344,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                   <img src={sessionExportIcon} width={14} height={14} alt="" draggable={false} />
                 </span>
                 <span data-slot="dropdown-menu-item-label" class="flex-1 whitespace-nowrap">
-                  复制 Markdown
+                  {language.t("session.menu.copyMarkdown")}
                 </span>
               </button>
             </Show>
@@ -346,7 +358,13 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
               }}
             >
               <img src={trashPng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
-              <span data-slot="dropdown-menu-item-label">{props.studioLayout ? props.session?.studio_mode === "board" ? "删除画布" : "删除对话" : "删除"}</span>
+                <span data-slot="dropdown-menu-item-label">
+                  {props.studioLayout
+                    ? props.session?.studio_mode === "board"
+                      ? language.t("session.menu.deleteCanvas")
+                      : language.t("session.menu.deleteConversation")
+                    : language.t("session.menu.delete")}
+                </span>
             </button>
             <Show when={props.groups}>
               <div style={{ height: "1px", background: "rgba(0,0,0,0.08)", margin: "2px 0" }} />
@@ -364,7 +382,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 >
                   <span class="flex items-center gap-2">
                     <img src={arrowRightFolderCirclePng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
-                    <span data-slot="dropdown-menu-item-label">移动到分组</span>
+                <span data-slot="dropdown-menu-item-label">{language.t("session.menu.moveToGroup")}</span>
                   </span>
                   <Icon name="chevron-right" size="small" style={{ width: "14px", height: "14px", color: "rgba(0,0,0,0.4)" }} />
                 </button>
@@ -399,7 +417,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                         when={props.groups!.length}
                         fallback={
                           <div class="flex items-center text-[14px] leading-[20px]" style={{ height: "36px", "padding-left": "8px", color: "#777777", "flex-shrink": "0" }}>
-                            暂无可移动的分组
+                {language.t("session.menu.noGroups")}
                           </div>
                         }
                       >
@@ -439,7 +457,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                       }}
                     >
                       <img src={folderLineClosePng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
-                      <span data-slot="dropdown-menu-item-label">新建分组</span>
+                <span data-slot="dropdown-menu-item-label">{language.t("session.menu.newGroup")}</span>
                     </button>
                   </div>
                 </Show>
@@ -456,7 +474,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 }}
               >
                 <img src={folderBadgePlusPng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
-                <span data-slot="dropdown-menu-item-label">移出此分组</span>
+                <span data-slot="dropdown-menu-item-label">{language.t("session.menu.removeFromGroup")}</span>
               </button>
             </Show>
           </div>

@@ -1,20 +1,40 @@
 import { Show } from "solid-js"
 import { TaskStore, type TaskItem } from "@/context/task"
+import { useLanguage } from "@/context/language"
 import { getFileIcon } from "@/pages/make/icons/file-type-icons"
 import type { ArtifactFileKind } from "@/pages/make/utils/artifact-file-api"
 
-// 类型 → 标签文案
-const typeLabel: Record<TaskItem["type"], string> = {
-  upload: "上传",
-  download: "下载",
-  archive: "归档",
+const typeKey: Record<TaskItem["type"], string> = {
+  upload: "task.file.type.upload",
+  download: "task.file.type.download",
+  archive: "task.file.type.archive",
 }
 
-// 类型 × 状态 → 状态描述文案
-const statusTextByType: Record<TaskItem["type"], Record<TaskItem["status"], string>> = {
-  upload: { pending: "解析中", in_progress: "上传中", paused: "已暂停", completed: "上传完成", error: "上传失败", cancelled: "已取消" },
-  download: { pending: "等待中", in_progress: "下载中", paused: "已暂停", completed: "下载完成", error: "下载失败", cancelled: "已取消" },
-  archive: { pending: "打包中", in_progress: "归档中", paused: "已暂停", completed: "归档完成", error: "归档失败", cancelled: "已取消" },
+const statusKey: Record<TaskItem["type"], Record<TaskItem["status"], string>> = {
+  upload: {
+    pending: "task.file.status.upload.pending",
+    in_progress: "task.file.status.upload.in_progress",
+    paused: "task.file.status.upload.paused",
+    completed: "task.file.status.upload.completed",
+    error: "task.file.status.upload.error",
+    cancelled: "task.file.status.upload.cancelled",
+  },
+  download: {
+    pending: "task.file.status.download.pending",
+    in_progress: "task.file.status.download.in_progress",
+    paused: "task.file.status.download.paused",
+    completed: "task.file.status.download.completed",
+    error: "task.file.status.download.error",
+    cancelled: "task.file.status.download.cancelled",
+  },
+  archive: {
+    pending: "task.file.status.archive.pending",
+    in_progress: "task.file.status.archive.in_progress",
+    paused: "task.file.status.archive.paused",
+    completed: "task.file.status.archive.completed",
+    error: "task.file.status.archive.error",
+    cancelled: "task.file.status.archive.cancelled",
+  },
 }
 
 // 状态描述字体色(completed/error 走主题变量，暗色主题下仍可读)
@@ -51,6 +71,7 @@ export function TaskItemRow(props: {
   onCancel: (item: TaskItem) => void
   onRemove: (item: TaskItem) => void
 }) {
+  const language = useLanguage()
   const item = () => props.item
   const progressPercent = () => Math.round(item().progress ?? 0)
   const isCompleted = () => item().status === "completed"
@@ -92,13 +113,13 @@ export function TaskItemRow(props: {
               {item().name}
             </span>
             <span class="shrink-0 flex items-center justify-center text-[10px] leading-none" style={{ width: "36px", height: "18px", "border-radius": "4px", background: "rgba(25,25,25,0.05)", color: "#191919" }}>
-              {typeLabel[item().type]}
+              {language.t(typeKey[item().type])}
             </span>
           </div>
           {/* 副行：状态描述 + 已下载/总大小（仅 hasProgress 且非终态显示大小） */}
           <div class="flex items-center gap-1 text-[12px] leading-[16px]" style={{ color: "rgba(0,0,0,0.4)" }}>
-            <span style={{ color: statusTextColor[item().status] }}>
-              {statusTextByType[item().type][item().status]}
+            <span aria-live="polite" style={{ color: statusTextColor[item().status] }}>
+              {language.t(statusKey[item().type][item().status])}
             </span>
             <Show when={totalSize() && item().hasProgress && !isTerminal()}>
               <span>·</span>
@@ -117,6 +138,7 @@ export function TaskItemRow(props: {
             <Show when={showPause()}>
               <button
                 type="button"
+                aria-label={isPaused() ? language.t("task.file.resume") : language.t("task.file.pause")}
                 disabled={item().pauseDisabled}
                 class="rounded-full transition-colors"
                 classList={{
@@ -130,6 +152,7 @@ export function TaskItemRow(props: {
             <Show when={showCancel()}>
               <button
                 type="button"
+                aria-label={language.t("task.file.cancel")}
                 disabled={item().cancelDisabled}
                 class="rounded-full transition-colors"
                 classList={{
@@ -143,6 +166,7 @@ export function TaskItemRow(props: {
             <Show when={showRemove()}>
               <button
                 type="button"
+                aria-label={language.t("task.file.remove")}
                 class="rounded-full transition-colors hover:bg-black/[0.06] cursor-pointer"
                 style={{ width: "16px", height: "16px", "background-image": "url(/task/task-cancel.svg)", "background-size": "contain", "background-repeat": "no-repeat", "background-position": "center" }}
                 onClick={() => props.onRemove(item())}

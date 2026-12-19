@@ -1,4 +1,5 @@
 import { Tooltip } from "@opencode-ai/ui/tooltip"
+import { useLanguage } from "@/context/language"
 import { ContextUsageCircle } from "./context-usage-circle"
 import "./context-usage-trigger.css"
 
@@ -10,6 +11,8 @@ export function ContextUsageTrigger(props: {
   disabled: boolean
   onCompact: () => void
 }) {
+  const language = useLanguage()
+  const unavailable = () => props.usage === undefined
   return (
     <Tooltip
       placement="top"
@@ -19,8 +22,10 @@ export function ContextUsageTrigger(props: {
       contentClass="octo-context-usage-tooltip"
       value={
         <p>
-          当前对话 Session 上下文
-          {props.usage === undefined ? "用量暂不可用" : `已使用${props.usage}%`}{" "}
+          {language.t("contextUsage.tooltip.title")}
+          {unavailable()
+            ? language.t("contextUsage.tooltip.unavailable")
+            : language.t("contextUsage.tooltip.used", { usage: props.usage! })}{" "}
           ({props.tokens?.toLocaleString(props.locale) ?? "--"}{" "}
           / {props.limit?.toLocaleString(props.locale) ?? "--"})
         </p>
@@ -33,7 +38,11 @@ export function ContextUsageTrigger(props: {
         style={{ "--border-weak-base": "rgba(0,0,0,0.1)", background: "transparent", border: "none", padding: "0" }}
         disabled={props.disabled}
         onClick={props.onCompact}
-        aria-label={props.usage === undefined ? "上下文用量暂不可用，点击压缩上下文" : `上下文已使用 ${props.usage}%，点击压缩上下文`}
+        aria-label={
+          unavailable()
+            ? language.t("contextUsage.aria.unavailable")
+            : language.t("contextUsage.aria.used", { usage: props.usage! })
+        }
       >
         <ContextUsageCircle percentage={props.usage} />
       </button>

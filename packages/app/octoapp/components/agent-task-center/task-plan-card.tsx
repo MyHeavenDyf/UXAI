@@ -174,6 +174,15 @@ export function TaskPlanCard(props: {
 }) {
   const progress = createMemo(() => planProgress(props.plan))
   const t = useTaskText(props.t)
+  const elapsedKey = {
+    second: "task.elapsed.second",
+    minute: "task.elapsed.minute",
+    hour: "task.elapsed.hour",
+  } as const
+  const elapsedText = (ms: number) => {
+    const parts = formatElapsed(ms)
+    return t("task.step.elapsed", { elapsed: t(elapsedKey[parts.unit], { value: parts.value }) })
+  }
   const active = createMemo(() => planIsActive(props.plan))
   /**
    * Lifecycle phase reported by the server. `pausing`/`resuming` mean the
@@ -652,7 +661,7 @@ export function TaskPlanCard(props: {
                   <Show when={stepElapsed(step)}>
                     {(elapsed) => (
                       <span style={{ "font-size": "11px", color: "var(--octo-text-tertiary, #999)", "flex-shrink": 0 }}>
-                        {t("task.step.elapsed", { elapsed: formatElapsed(elapsed()) })}
+                        {elapsedText(elapsed())}
                       </span>
                     )}
                   </Show>

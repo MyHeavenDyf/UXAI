@@ -1951,7 +1951,7 @@ function InsightContent() {
       sync.session.optimistic.remove({ sessionID: sessionId, messageID })
       if (opts.throwOnError) throw err
       showToast({
-        title: "发送失败",
+        title: language.t("toast.sendFailed"),
         description: errorDescription(err),
       })
     }

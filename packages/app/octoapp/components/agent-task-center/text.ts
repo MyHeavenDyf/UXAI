@@ -108,6 +108,9 @@ export const taskTextFallback = {
   // ── step row ────────────────────────────────────────────────────────────
   "task.step.attempt": "第 {{count}} 次",
   "task.step.elapsed": "已运行 {{elapsed}}",
+  "task.elapsed.second": "{{value}} 秒",
+  "task.elapsed.minute": "{{value}} 分钟",
+  "task.elapsed.hour": "{{value}} 小时",
   "task.step.orphaned": "执行进程已失联",
   "task.step.executorExited": "执行器已退出",
   "task.step.leaseExpired": "租约已过期",

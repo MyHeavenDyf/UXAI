@@ -1,3 +1,6 @@
+import { dict as en } from "@/i18n/en"
+import { dict as zh } from "@/i18n/zh"
+
 // M10-D-9: pure event-stream decisions, kept out of `global-sdk.tsx` so their
 // tests never load the provider's `.tsx` graph (loading it without the Solid
 // transform poisons the module cache for every later `.tsx` test in the process).
@@ -39,6 +42,9 @@ const EVENT_STREAM_TEXT: Record<EventStreamTextKey, { zh: string; en: string }> 
 }
 
 export function eventStreamText(key: EventStreamTextKey, locale: string) {
+  const dict = locale.toLowerCase().startsWith("zh") ? zh : en
+  const value = (dict as Record<string, string>)[key]
+  if (typeof value === "string" && value.length > 0) return value
   const entry = EVENT_STREAM_TEXT[key]
   return locale.toLowerCase().startsWith("zh") ? entry.zh : entry.en
 }

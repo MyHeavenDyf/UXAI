@@ -1,0 +1,160 @@
+import { describe, expect, test } from "bun:test"
+import { dict as en } from "@/i18n/en"
+import { dict as zh } from "@/i18n/zh"
+import { formatElapsed } from "@/context/agent-task"
+
+const CJK = /[\u4e00-\u9fff]/
+
+const newKeys = [
+  "task.elapsed.second",
+  "task.elapsed.minute",
+  "task.elapsed.hour",
+  "task.file.title",
+  "task.file.type.upload",
+  "task.file.type.download",
+  "task.file.type.archive",
+  "task.file.status.upload.pending",
+  "task.file.status.upload.in_progress",
+  "task.file.status.upload.paused",
+  "task.file.status.upload.completed",
+  "task.file.status.upload.error",
+  "task.file.status.upload.cancelled",
+  "task.file.status.download.pending",
+  "task.file.status.download.in_progress",
+  "task.file.status.download.paused",
+  "task.file.status.download.completed",
+  "task.file.status.download.error",
+  "task.file.status.download.cancelled",
+  "task.file.status.archive.pending",
+  "task.file.status.archive.in_progress",
+  "task.file.status.archive.paused",
+  "task.file.status.archive.completed",
+  "task.file.status.archive.error",
+  "task.file.status.archive.cancelled",
+  "task.file.pause",
+  "task.file.resume",
+  "task.file.cancel",
+  "task.file.remove",
+  "task.file.close",
+  "contextUsage.tooltip.title",
+  "contextUsage.tooltip.used",
+  "contextUsage.tooltip.unavailable",
+  "contextUsage.aria.used",
+  "contextUsage.aria.unavailable",
+  "session.insights.title",
+  "session.insights.tab.usage",
+  "session.insights.tab.outline",
+  "session.insights.tab.changes",
+  "session.insights.loading",
+  "session.insights.usage.empty",
+  "session.insights.usage.turns",
+  "session.insights.usage.steps",
+  "session.insights.usage.llmMs",
+  "session.insights.usage.toolMs",
+  "session.insights.usage.ttft",
+  "session.insights.usage.decodeMs",
+  "session.insights.usage.decodeTokens",
+  "session.insights.outline.empty",
+  "session.insights.outline.turn",
+  "session.insights.outline.noPrompt",
+  "session.insights.changes.empty",
+  "session.insights.export.markdown",
+  "session.insights.export.zip",
+  "session.insights.export.zipDone",
+  "session.insights.export.markdownDone",
+  "session.insights.export.failed",
+  "session.insights.turnNotLoaded.title",
+  "session.insights.turnNotLoaded.description",
+  "session.insights.close",
+  "session.header.newSession",
+  "session.header.renameFailed",
+  "session.header.moreActions",
+  "session.schedule.title",
+  "session.schedule.view",
+  "session.insights.entry.title",
+  "session.insights.entry.label",
+  "session.insights.entry.button",
+  "session.menu.rename",
+  "session.menu.unpin",
+  "session.menu.pin",
+  "session.menu.share",
+  "session.menu.exportZip",
+  "session.menu.copyMarkdown",
+  "session.menu.delete",
+  "session.menu.deleteCanvas",
+  "session.menu.deleteConversation",
+  "session.menu.moveToGroup",
+  "session.menu.noGroups",
+  "session.menu.newGroup",
+  "session.menu.removeFromGroup",
+  "session.menu.exportZipDone",
+  "session.menu.exportMarkdownDone",
+  "session.menu.exportFailed",
+  "toast.sendFailed",
+  "eventStream.lost",
+  "eventStream.restored",
+  "eventStream.offline",
+] as const
+
+describe("M11-0-7 AT-23", () => {
+  test("新增 i18n key 在 en/zh 都存在，英文值不含中文", () => {
+    for (const key of newKeys) {
+      const englishValue = (en as Record<string, string>)[key]
+      const chineseValue = (zh as Record<string, string>)[key]
+      expect(typeof englishValue, `en.ts 缺少 ${key}`).toBe("string")
+      expect(typeof chineseValue, `zh.ts 缺少 ${key}`).toBe("string")
+      expect(englishValue, `en.ts 的 ${key} 仍是中文`).not.toMatch(CJK)
+      expect(chineseValue, `zh.ts 的 ${key} 为空`).not.toBe("")
+    }
+  })
+
+  test("运行中步骤按英文单位渲染（Running for 5 s）", () => {
+    const parts = formatElapsed(5_000)
+    expect(parts).toEqual({ value: 5, unit: "second" })
+    const elapsed = en["task.elapsed.second"].replace("{{value}}", String(parts.value))
+    expect(en["task.step.elapsed"].replace("{{elapsed}}", elapsed)).toBe("Running for 5 s")
+    expect(JSON.stringify(parts)).not.toMatch(CJK)
+  })
+
+  test("原先硬编码的中文已改走 i18n", async () => {
+    const sources: Array<[string, string[]]> = [
+      [
+        "../task-list/task-list.tsx",
+        ['language.t("task.file.title")', 'language.t("task.file.close")'],
+      ],
+      [
+        "../task-list/task-item.tsx",
+        ['language.t("task.file.cancel")', 'aria-live="polite"', "aria-label={language.t("],
+      ],
+      ["../../components/context-usage-trigger.tsx", ['language.t("contextUsage.']],
+      ["../../pages/insight/components/session-insights.tsx", ['language.t("session.insights.title")']],
+      [
+        "../../pages/insight/components/conversation-header.tsx",
+        ['language.t("session.insights.entry.title")', 'language.t("session.header.moreActions")'],
+      ],
+      ["../../components/session-context-menu.tsx", ['language.t("session.menu.rename")']],
+      [
+        "../../pages/make/index.tsx",
+        ['language.t("toast.sendFailed")'],
+      ],
+      [
+        "../../pages/insight/index.tsx",
+        ['language.t("toast.sendFailed")'],
+      ],
+    ]
+    for (const [path, needles] of sources) {
+      const source = await Bun.file(new URL(path, import.meta.url)).text()
+      for (const needle of needles) expect(source, `${path} 缺少 ${needle}`).toContain(needle)
+    }
+    const taskItem = await Bun.file(new URL("../task-list/task-item.tsx", import.meta.url)).text()
+    expect(taskItem).not.toContain('upload: "上传"')
+    const contextUsage = await Bun.file(
+      new URL("../../components/context-usage-trigger.tsx", import.meta.url),
+    ).text()
+    expect(contextUsage).not.toContain("上下文用量暂不可用，点击压缩上下文")
+    const insights = await Bun.file(
+      new URL("../../pages/insight/components/session-insights.tsx", import.meta.url),
+    ).text()
+    expect(insights).not.toContain('title="会话信息"')
+  })
+})

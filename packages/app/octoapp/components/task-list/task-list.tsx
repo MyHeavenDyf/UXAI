@@ -1,6 +1,7 @@
 import { createSignal, createMemo, createEffect, Show } from "solid-js"
 import { Popover } from "@opencode-ai/ui/popover"
 import { TaskStore } from "@/context/task"
+import { useLanguage } from "@/context/language"
 import { FileTaskPanel } from "./task-panel"
 
 /**
@@ -8,6 +9,7 @@ import { FileTaskPanel } from "./task-panel"
  * above the composer (`SessionTaskPlanDock`), not next to the avatar.
  */
 export function TaskList() {
+  const language = useLanguage()
   const [shown, setShown] = createSignal(false)
   const activeCount = TaskStore.activeCount
   const total = createMemo(
@@ -32,6 +34,7 @@ export function TaskList() {
         triggerAs="button"
         triggerProps={{
           type: "button",
+          "aria-label": language.t("task.file.title"),
           class: "flex items-center justify-center rounded-[6px] transition-colors hover:bg-black/[0.06] active:bg-black/[0.10]",
           style: { width: "32px", height: "32px", cursor: "pointer" },
         }}
@@ -59,10 +62,11 @@ export function TaskList() {
         >
           <div class="flex items-center justify-between shrink-0" style={{ padding: "16px 16px 4px 16px" }}>
             <span class="text-[14px] font-semibold" style={{ color: "#191919", "line-height": "22px", padding: "8px" }}>
-              任务中心
+              {language.t("task.file.title")}
             </span>
             <button
               type="button"
+              aria-label={language.t("task.file.close")}
               class="rounded-[6px] transition-colors hover:bg-black/[0.06]"
               style={{ width: "16px", height: "16px", cursor: "pointer", "background-image": "url(/task/task-panel-close.svg)", "background-size": "contain", "background-repeat": "no-repeat", "background-position": "center" }}
               onClick={() => setShown(false)}

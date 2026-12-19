@@ -82,7 +82,7 @@ export function ConversationHeader(
     if (!v || /^New session/.test(v)) return ""
     return sessionTitle(v) ?? ""
   })
-  const displayTitle = createMemo(() => realTitle() || "新会话")
+  const displayTitle = createMemo(() => realTitle() || language.t("session.header.newSession"))
   const busy = createMemo(() => {
     const id = sessionID()
     if (!id) return false
@@ -144,7 +144,10 @@ export function ConversationHeader(
       )
       setTitle("editing", false)
     } catch (err) {
-      showToast({ title: "重命名失败", description: sessionErrorMessage(err, language.t("common.requestFailed")) })
+      showToast({
+        title: language.t("session.header.renameFailed"),
+        description: sessionErrorMessage(err, language.t("common.requestFailed")),
+      })
     } finally {
       setPending(false)
     }
@@ -350,8 +353,8 @@ export function ConversationHeader(
               type="button"
               class="flex items-center justify-center size-6 rounded-md shrink-0 cursor-pointer transition-colors hover:bg-black/5 active:bg-black/10"
               style={{ color: "var(--octo-text-secondary)" }}
-              title="定时任务"
-              aria-label="查看定时任务"
+              title={language.t("session.schedule.title")}
+              aria-label={language.t("session.schedule.view")}
               onClick={openScheduleTaskDialog}
             >
               <IconScheduleAlarm size={16} />
@@ -362,8 +365,8 @@ export function ConversationHeader(
               type="button"
               class="flex items-center justify-center h-6 px-2 rounded-md shrink-0 cursor-pointer text-12-regular transition-colors hover:bg-black/5 active:bg-black/10"
               style={{ color: "var(--octo-text-secondary)" }}
-              title="会话信息（用量 / 大纲 / 变更）"
-              aria-label="会话信息"
+              title={language.t("session.insights.entry.title")}
+              aria-label={language.t("session.insights.entry.label")}
               onClick={() => {
                 const id = sessionID()
                 if (!id) return
@@ -371,7 +374,7 @@ export function ConversationHeader(
                 dialog.show(() => <DialogSessionInsights sessionID={id} />)
               }}
             >
-              会话信息
+              {language.t("session.insights.entry.button")}
             </button>
           </Show>
           <IconButton
@@ -379,7 +382,7 @@ export function ConversationHeader(
             icon="ellipsis"
             variant="ghost"
             class="size-6 rounded-md shrink-0 cursor-pointer"
-            aria-label="更多操作"
+            aria-label={language.t("session.header.moreActions")}
             onClick={(e) => {
               setMenuTriggerEl(e.currentTarget as HTMLElement)
               setMenuPos({ x: e.clientX, y: e.clientY })

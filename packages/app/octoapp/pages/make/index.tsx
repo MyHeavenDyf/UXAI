@@ -4804,7 +4804,11 @@ const sessionMessagesLoaded = createMemo(() => {
       const request = runtimeSession ? submitQueued() : sdk.client.session.prompt(payload)
       void request.catch(err => {
         console.error("[MakePage] prompt failed", err)
-        showOctoToast({ title: "发送失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+        showOctoToast({
+          title: language.t("toast.sendFailed"),
+          description: err instanceof Error ? err.message : String(err),
+          variant: "error",
+        })
       }).finally(() => {
         // Fix 8: 自愈校验。首条消息的 SSE 事件可能落在断线重连窗口内永久丢失
         // (服务端无事件回放),而空的 message store 又被视为已加载/已缓存,

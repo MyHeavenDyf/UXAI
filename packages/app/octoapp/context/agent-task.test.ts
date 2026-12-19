@@ -201,7 +201,9 @@ describe("agent task derived state", () => {
     expect(stepOrphaned(step({ stepId: "b", status: "running", ownerPid: 1, ownerAlive: true }))).toBe(false)
     expect(stepOrphaned(step({ stepId: "c", status: "queued", ownerAlive: false }))).toBe(false)
     expect(stepElapsed(step({ stepId: "d", status: "running", claimedAt: 1_000 }), 61_000)).toBe(60_000)
-    expect(formatElapsed(60_000)).toBe("1 分钟")
+    expect(formatElapsed(5_000)).toEqual({ value: 5, unit: "second" })
+    expect(formatElapsed(60_000)).toEqual({ value: 1, unit: "minute" })
+    expect(formatElapsed(3_600_000)).toEqual({ value: 1, unit: "hour" })
   })
 
   test("a plan is active while steps can still run or wait for confirmation", () => {

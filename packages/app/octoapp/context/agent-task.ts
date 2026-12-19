@@ -368,9 +368,9 @@ export function stepElapsed(step: AgentTaskStep, now = Date.now()) {
 
 export function formatElapsed(ms: number) {
   const seconds = Math.floor(ms / 1000)
-  if (seconds < 60) return `${seconds} 秒`
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟`
-  return `${Math.floor(seconds / 3600)} 小时`
+  if (seconds < 60) return { value: seconds, unit: "second" as const }
+  if (seconds < 3600) return { value: Math.floor(seconds / 60), unit: "minute" as const }
+  return { value: Math.floor(seconds / 3600), unit: "hour" as const }
 }
 
 /** A plan needs operator attention while anything can still run or is waiting for confirmation. */

@@ -5,6 +5,7 @@ import { Button } from "@opencode-ai/ui/button"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useSDK } from "@/context/sdk"
+import { useLanguage } from "@/context/language"
 import {
   averageTtft,
   downloadArtifact,
@@ -27,6 +28,7 @@ import {
  */
 export function DialogSessionInsights(props: { sessionID: string }) {
   const sdk = useSDK()
+  const language = useLanguage()
   const dialog = useDialog()
   const composition = useRuntimeComposition()
   const [tab, setTab] = createSignal<"usage" | "outline" | "changes">("usage")
@@ -50,7 +52,10 @@ export function DialogSessionInsights(props: { sessionID: string }) {
     const anchors = Array.from(document.querySelectorAll<HTMLElement>("[data-turn-id]"))
     const target = anchors[turn - 1]
     if (!target) {
-      showToast({ title: "该轮次尚未加载", description: "请先滚动到会话开头加载更早的消息" })
+      showToast({
+        title: language.t("session.insights.turnNotLoaded.title"),
+        description: language.t("session.insights.turnNotLoaded.description"),
+      })
       return
     }
     target.scrollIntoView({ block: "start", behavior: "smooth" })
@@ -66,9 +71,17 @@ export function DialogSessionInsights(props: { sessionID: string }) {
         await navigator.clipboard?.writeText(artifact.markdown).catch(() => undefined)
       }
       downloadArtifact(artifact.filename, artifact.blob)
-      showToast({ title: format === "zip" ? "已导出日志 ZIP" : "已导出 Markdown" })
+      showToast({
+        title:
+          format === "zip"
+            ? language.t("session.insights.export.zipDone")
+            : language.t("session.insights.export.markdownDone"),
+      })
     } catch (error) {
-      showToast({ title: "导出失败", description: error instanceof Error ? error.message : String(error) })
+      showToast({
+        title: language.t("session.insights.export.failed"),
+        description: error instanceof Error ? error.message : String(error),
+      })
     } finally {
       setState("exporting", "")
     }
@@ -82,17 +95,17 @@ export function DialogSessionInsights(props: { sessionID: string }) {
   )
 
   return (
-    <Dialog title="会话信息" class="w-[560px] max-w-[90vw]">
+    <Dialog title={language.t("session.insights.title")} class="w-[560px] max-w-[90vw]">
       <div class="flex flex-col gap-3">
         <div class="flex items-center gap-2">
           <Button variant={tab() === "usage" ? "primary" : "ghost"} size="small" onClick={() => setTab("usage")}>
-            用量与耗时
+            {language.t("session.insights.tab.usage")}
           </Button>
           <Button variant={tab() === "outline" ? "primary" : "ghost"} size="small" onClick={() => setTab("outline")}>
-            会话大纲
+            {language.t("session.insights.tab.outline")}
           </Button>
           <Button variant={tab() === "changes" ? "primary" : "ghost"} size="small" onClick={() => setTab("changes")}>
-            变更
+            {language.t("session.insights.tab.changes")}
           </Button>
         </div>
 
@@ -102,19 +115,21 @@ export function DialogSessionInsights(props: { sessionID: string }) {
               when={stats()}
               fallback={
                 <p class="text-12-regular text-text-weak" role="status">
-                  {projection.loading ? "加载中…" : "当前会话暂无用量数据（运行时未提供 sessionStats 投影）"}
+                  {projection.loading
+                    ? language.t("session.insights.loading")
+                    : language.t("session.insights.usage.empty")}
                 </p>
               }
             >
               {(value) => (
                 <div class="flex flex-col">
-                  {row("轮次", String(value().turns))}
-                  {row("步骤", String(value().steps))}
-                  {row("模型耗时", formatDuration(value().llmMs))}
-                  {row("工具耗时", formatDuration(value().toolMs))}
-                  {row("首 token 平均延迟", formatDuration(averageTtft(value())))}
-                  {row("解码耗时", formatDuration(value().decodeMs))}
-                  {row("输出 token（解码计）", String(value().decodeTokens))}
+                  {row(language.t("session.insights.usage.turns"), String(value().turns))}
+                  {row(language.t("session.insights.usage.steps"), String(value().steps))}
+                  {row(language.t("session.insights.usage.llmMs"), formatDuration(value().llmMs))}
+                  {row(language.t("session.insights.usage.toolMs"), formatDuration(value().toolMs))}
+                  {row(language.t("session.insights.usage.ttft"), formatDuration(averageTtft(value())))}
+                  {row(language.t("session.insights.usage.decodeMs"), formatDuration(value().decodeMs))}
+                  {row(language.t("session.insights.usage.decodeTokens"), String(value().decodeTokens))}
                 </div>
               )}
             </Show>
@@ -125,7 +140,9 @@ export function DialogSessionInsights(props: { sessionID: string }) {
               when={(outline() ?? []).length > 0}
               fallback={
                 <p class="text-12-regular text-text-weak" role="status">
-                  {projection.loading ? "加载中…" : "当前会话暂无大纲（运行时未提供 turnOutline 投影）"}
+                  {projection.loading
+                    ? language.t("session.insights.loading")
+                    : language.t("session.insights.outline.empty")}
                 </p>
               }
             >
@@ -137,8 +154,12 @@ export function DialogSessionInsights(props: { sessionID: string }) {
                       class="flex flex-col items-start gap-0.5 rounded px-2 py-1 text-left hover:bg-black/5"
                       onClick={() => jumpToTurn(entry.turn)}
                     >
-                      <span class="text-12-medium text-text-strong">第 {entry.turn} 轮</span>
-                      <span class="text-12-regular text-text-weak truncate max-w-full">{entry.prompt || "（无提示）"}</span>
+                      <span class="text-12-medium text-text-strong">
+                        {language.t("session.insights.outline.turn", { turn: entry.turn })}
+                      </span>
+                      <span class="text-12-regular text-text-weak truncate max-w-full">
+                        {entry.prompt || language.t("session.insights.outline.noPrompt")}
+                      </span>
                       <Show when={entry.response}>
                         <span class="text-12-regular text-text-weak truncate max-w-full">{entry.response}</span>
                       </Show>
@@ -154,7 +175,9 @@ export function DialogSessionInsights(props: { sessionID: string }) {
               when={(diffs() ?? []).length > 0}
               fallback={
                 <p class="text-12-regular text-text-weak" role="status">
-                  {diffs.loading ? "加载中…" : "此会话暂无文件变更"}
+                  {diffs.loading
+                    ? language.t("session.insights.loading")
+                    : language.t("session.insights.changes.empty")}
                 </p>
               }
             >
@@ -181,13 +204,13 @@ export function DialogSessionInsights(props: { sessionID: string }) {
 
         <div class="flex items-center justify-end gap-2 pt-2">
           <Button variant="ghost" size="small" disabled={!!state.exporting} onClick={() => void exportLog("markdown")}>
-            导出 Markdown
+            {language.t("session.insights.export.markdown")}
           </Button>
           <Button variant="ghost" size="small" disabled={!!state.exporting} onClick={() => void exportLog("zip")}>
-            导出日志 ZIP
+            {language.t("session.insights.export.zip")}
           </Button>
           <Button variant="primary" size="small" onClick={() => dialog.close()}>
-            关闭
+            {language.t("session.insights.close")}
           </Button>
         </div>
       </div>
