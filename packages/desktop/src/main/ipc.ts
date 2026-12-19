@@ -1,4 +1,5 @@
 import { isSafePathSegment, sanitizeSessionSegment } from "./ipc-path-guards"
+import { assertPathUnderRoot, assertRemoteHttpUrl } from "./ipc-file-guard"
 import { execFile, execFileSync, execSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, readdirSync, statSync, globSync, createWriteStream } from "node:fs"
@@ -7,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, readdirSync
 import { mkdir, readFile, writeFile, lstat, stat, unlink, rm, copyFile, rename } from "node:fs/promises"
 import * as http from "node:http"
 import { dirname, extname, join, basename, resolve as resolvePath, sep, isAbsolute } from "node:path"
-import { homedir, tmpdir } from "node:os"
+import { homedir } from "node:os"
 import { pathToFileURL, fileURLToPath } from "node:url"
 import archiver from "archiver"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-start
@@ -157,6 +158,46 @@ function isInsightSessionWorktreePath(resolved: string): boolean {
 // 主进程被要求在某个 baseDir 下落地产物(worktree / 项目目录 / git cwd)时登记它,
 // 之后 list-directory 才允许遍历它;重启后历史产物目录仍可列,不必先再落一次产物。
 const authorizedRootsFile = () => join(app.getPath("userData"), "authorized-list-roots.json")
+
+// ── D-SEC-6①(R-163):文件类 IPC 的允许根 ────────────────────────────────
+// 渲染进程不是安全边界:read / write / delete / rename / copy / stat / exists 一律先过
+// `assertPathUnderRoot`(复用 list-directory 的 authorize:字面根 + realpath 根、符号链接感知)。
+//
+// 允许根(设计稿 §2 + OctoAgent 自有数据目录):
+//   ① 已授权工作区根 —— `authorized-list-roots.json` 登记表(主进程自己被要求在其下落地产物的 baseDir);
+//   ② `<app temp>/octo` —— 应用临时区;
+//   ③ OctoAgent 自有数据目录 —— `~/.octo`(设计/原型产物等)、octo 配置目录、uploads 根
+//      (都由主进程推导的固定目录,不是渲染进程可控的任意路径);
+//   ④ 本次会话显式授权目录 —— 用户经**主进程原生对话框**选定(6-3 显式授权通道:默认拒绝、不落盘)。
+const sessionAuthorizedFileRoots = new Set<string>()
+
+function octoConfigDir() {
+  return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "octo")
+}
+
+async function fileAccessRoots(): Promise<string[]> {
+  const appOwned = [join(app.getPath("temp"), "octo"), join(homedir(), ".octo"), octoConfigDir()]
+  const uploadsDir = getUploadsDir()
+  if (uploadsDir) appOwned.push(uploadsDir)
+  // authorize 的 realpath 根表会丢弃不存在的根 → 往尚未创建的目录写会被误拒,故先确保自有根存在。
+  await Promise.all(appOwned.map((root) => mkdir(root, { recursive: true }).catch(() => {})))
+  return [...appOwned, ...(await readAuthorizedWorkspaceRoots(authorizedRootsFile())), ...sessionAuthorizedFileRoots]
+}
+
+/** 校验渲染进程给的路径;通过则返回解析后的绝对路径(后续 I/O 用它,不要再用原始入参)。 */
+async function authorizeIpcPath(path: string): Promise<string> {
+  return assertPathUnderRoot(path, await fileAccessRoots())
+}
+
+/** 主进程原生对话框选中的目录 = 用户显式授权(6-3):记为本次会话允许根。 */
+function authorizeDialogDirectory(dir: string) {
+  sessionAuthorizedFileRoots.add(resolvePath(dir))
+}
+
+/** 主进程原生对话框选中的文件:授权它所在的目录(authorize 只能按根前缀归属)。 */
+function authorizeDialogFile(file: string) {
+  authorizeDialogDirectory(dirname(file))
+}
 
 // 网络错误可读化:fetch 把真实原因(DNS / TLS / 代理 / 连接被拒)藏在 error.cause 链里,
 // IPC 序列化只保留顶层 message("fetch failed")——展开整条 cause 链拼进 message,
@@ -490,6 +531,8 @@ export function registerIpcHandlers(deps: Deps) {
         defaultPath: opts?.defaultPath,
       })
       if (result.canceled) return null
+      // D-SEC-6①(6-3):主进程原生对话框选中的目录 = 用户显式授权,记为本次会话允许根。
+      for (const dir of result.filePaths) authorizeDialogDirectory(dir)
       return opts?.multiple ? result.filePaths : result.filePaths[0]
     },
   )
@@ -507,6 +550,8 @@ export function registerIpcHandlers(deps: Deps) {
         filters: pickerFilters(opts?.extensions),
       })
       if (result.canceled) return null
+      // D-SEC-6①(6-3):用户显式选中的文件 → 授权其所在目录(本次会话)。
+      for (const file of result.filePaths) authorizeDialogFile(file)
       return opts?.multiple ? result.filePaths : result.filePaths[0]
     },
   )
@@ -523,7 +568,10 @@ export function registerIpcHandlers(deps: Deps) {
       }
       const result = await (win ? dialog.showSaveDialog(win, dialogOpts) : dialog.showSaveDialog(dialogOpts))
       if (result.canceled) return null
-      return result.filePath ? ensureSaveDialogExtension(opts?.defaultPath, result.filePath) : null
+      const saved = result.filePath ? ensureSaveDialogExtension(opts?.defaultPath, result.filePath) : null
+      // D-SEC-6①(6-3):「另存为」的落点由用户在主进程原生对话框里确认 → 授权其所在目录(本次会话)。
+      if (saved) authorizeDialogFile(saved)
+      return saved
     },
   )
 
@@ -579,9 +627,12 @@ export function registerIpcHandlers(deps: Deps) {
   })
 
   ipcMain.handle("download-resource", async (_event: IpcMainInvokeEvent, url: string, destPath: string) => {
+    // D-SEC-6①:url 只允许 http(s)(拒绝 file: 本地读与其它协议);落点必须在允许根内。
+    const target = assertRemoteHttpUrl(url)
+    const dest = await authorizeIpcPath(destPath)
     // net.fetch 走 Chromium 网络栈(系统代理/PAC、系统证书),与渲染端/浏览器行为一致;
     // Node/undici fetch 只认启动时的环境变量代理,内网"浏览器可达、直连不通"的机器上必挂。
-    const res = await net.fetch(url).catch((err: unknown) => {
+    const res = await net.fetch(target).catch((err: unknown) => {
       const reason = describeNetworkError(err)
       log.error("[octo:worktree] download-resource failed", { url, reason })
       throw new Error(`下载失败: ${reason} (${url})`)
@@ -591,8 +642,8 @@ export function registerIpcHandlers(deps: Deps) {
       throw new Error(`下载失败: HTTP ${res.status} ${res.statusText} (${url})`)
     }
     const buf = Buffer.from(await res.arrayBuffer())
-    await mkdir(dirname(destPath), { recursive: true })
-    await writeFile(destPath, buf)
+    await mkdir(dirname(dest), { recursive: true })
+    await writeFile(dest, buf)
   })
 
   // office「下载」按钮(§下载走本地拷贝):解析某资源 URI 已落地的本地副本路径,**不拉网络**。
@@ -626,8 +677,11 @@ export function registerIpcHandlers(deps: Deps) {
   // (二进制原样、不读进内存再写),而非 readFileBuffer + writeFileBuffer 的「读+写」。与 download-resource
   // (走网络拉 S3)互补:调用方优先 resolve-materialized-path + 本拷贝,本地副本不存在时才兜底 download-resource。
   ipcMain.handle("copy-file-to", async (_event: IpcMainInvokeEvent, srcPath: string, destPath: string) => {
-    await mkdir(dirname(destPath), { recursive: true })
-    await copyFile(srcPath, destPath)
+    // D-SEC-6①:源与落点都必须在允许根内(此前是任意读 + 任意写)。
+    const src = await authorizeIpcPath(srcPath)
+    const dest = await authorizeIpcPath(destPath)
+    await mkdir(dirname(dest), { recursive: true })
+    await copyFile(src, dest)
   })
 
   // SPEC-INS-014 §4.1:把用户选的源文件**拷贝**进 worktree 预会话落地区(<baseDir>/.octo/tmps/)。
@@ -993,13 +1047,15 @@ export function registerIpcHandlers(deps: Deps) {
   )
 
   ipcMain.handle("write-file-buffer", async (_event: IpcMainInvokeEvent, path: string, buffer: ArrayBuffer) => {
-    await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, Buffer.from(buffer))
+    const target = await authorizeIpcPath(path)
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, Buffer.from(buffer))
   })
 
   ipcMain.handle("set-uploads-dir", async (_event: IpcMainInvokeEvent, dir: string) => {
-    await mkdir(dir, { recursive: true })
-    setUploadsDir(dir)
+    const target = await authorizeIpcPath(dir)
+    await mkdir(target, { recursive: true })
+    setUploadsDir(target)
   })
 
   ipcMain.handle("get-uploads-dir", async () => getUploadsDir())
@@ -1024,12 +1080,14 @@ export function registerIpcHandlers(deps: Deps) {
   // iframe 经 local:// 加载 prototype.html，相对路径自然解析到同目录 uploads/，由 local:// handler 直接读盘服务。
   ipcMain.handle("save-prototype-image", async (_event: IpcMainInvokeEvent, buffer: ArrayBuffer, dir: string) => {
     if (!dir) throw new Error("uploads dir not set")
-    await mkdir(dir, { recursive: true })
+    // D-SEC-6①:dir 由渲染进程给 → 必须落在允许根内(此前可往任意目录写图片)。
+    const target = await authorizeIpcPath(dir)
+    await mkdir(target, { recursive: true })
     const buf = Buffer.from(buffer)
     const hash = createHash("sha256").update(buf).digest("hex").slice(0, 16)
     const ext = detectImageExt(buf)
     const filename = `${hash}.${ext}`
-    const filePath = join(dir, filename)
+    const filePath = join(target, filename)
     if (!existsSync(filePath)) await writeFile(filePath, buf)
     return `uploads/${filename}`
   })
@@ -1038,9 +1096,9 @@ export function registerIpcHandlers(deps: Deps) {
   // 渲染进程不是安全边界 —— 主进程独立校验路径,避免被构造路径越权写系统文件。见 §5 / §7。
   // 两类合法目标:
   //   ① uri 产物:downloadResourceToTemp 落到 <projectDir>/.octo/<sessionId>/outputs/ 或 OS 临时目录(octo/);
-  //   ② write 工具产物(路径 C):Agent 写到任意位置的文件(如 ~/Downloads/...),不在白名单内。
-  // 因编辑器只会覆盖"它正在展示的、已落地的本地文件",白名单外只放行"已存在的普通文件"
-  // (拒绝凭空新建任意系统文件;拒绝经符号链接越权)。
+  //   ② .octo/downloads 下的产物。
+  // D-SEC-6①(6-1=接受):**白名单外一律拒绝** —— 此前「白名单外只要目标已存在且为普通文件即可写」
+  // 等于任意已存在文件覆盖写(~/.zshrc、~/.ssh/authorized_keys → 持久化向量)。符号链接拒绝保留。
   ipcMain.handle("write-file", async (_event: IpcMainInvokeEvent, path: string, content: string) => {
     const resolved = resolvePath(path)
     const tempRoot = resolvePath(join(app.getPath("temp"), "octo"))
@@ -1051,21 +1109,21 @@ export function registerIpcHandlers(deps: Deps) {
     const inDownloads = resolved.includes(`${sep}.octo${sep}downloads${sep}`)
     const inTemp = resolved === tempRoot || resolved.startsWith(tempRoot + sep)
     if (!inWorktree && !inDownloads && !inTemp) {
-      if (!existsSync(resolved)) {
-        throw new Error(`拒绝写入(白名单外且文件不存在): ${path}`)
-      }
-      const lst = await lstat(resolved)
-      if (lst.isSymbolicLink() || !lst.isFile()) {
-        throw new Error(`拒绝写入(非普通文件或为符号链接): ${path}`)
-      }
+      throw new Error(`拒绝写入(白名单外路径): ${path}`)
+    }
+    const lst = await lstat(resolved).catch(() => null)
+    if (lst?.isSymbolicLink()) {
+      throw new Error(`拒绝写入(目标为符号链接): ${path}`)
     }
     await mkdir(dirname(resolved), { recursive: true })
     await writeFile(resolved, content, "utf-8")
   })
 
   ipcMain.handle("read-file-buffer", async (_event: IpcMainInvokeEvent, path: string, strict?: boolean) => {
+    // D-SEC-6①:授权在 try 之外 —— 拒绝必须抛,不能被下面的 ENOENT 兜底吞成 null。
+    const target = await authorizeIpcPath(path)
     try {
-      const buf = await readFile(path)
+      const buf = await readFile(target)
       return toExactArrayBuffer(buf)
     } catch (error) {
       if (strict && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error
@@ -1077,8 +1135,9 @@ export function registerIpcHandlers(deps: Deps) {
   // (read-file-buffer 整份读,>1.8GiB 越 V8 ArrayBuffer / IPC 结构化克隆 ~2GB 上限,RangeError 静默成 null)。
   // 非普通文件(目录 / 不存在)返回 null。
   ipcMain.handle("stat-file", async (_event: IpcMainInvokeEvent, path: string) => {
+    const target = await authorizeIpcPath(path)
     try {
-      const s = await stat(path)
+      const s = await stat(target)
       if (!s.isFile()) return null
       return { size: s.size, mtimeMs: s.mtimeMs }
     } catch {
@@ -1130,11 +1189,28 @@ export function registerIpcHandlers(deps: Deps) {
     return result.filePaths[0]
   })
 
+  // D-SEC-6①(6-3=保留):文件类 IPC 的**显式授权通道** —— 用户在主进程原生对话框里选一个目录,
+  // 本次会话内放行(默认仍拒绝;不落盘,重启即失效,与 authorize-list-root 的持久登记区分)。
+  ipcMain.handle("authorize-file-root", async (event: IpcMainInvokeEvent) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const dialogOpts = { properties: ["openDirectory" as const], title: "选择允许读写的目录" }
+    const result = win ? await dialog.showOpenDialog(win, dialogOpts) : await dialog.showOpenDialog(dialogOpts)
+    if (result.canceled || !result.filePaths[0]) return null
+    authorizeDialogDirectory(result.filePaths[0])
+    return result.filePaths[0]
+  })
+
   // 轻量存在性检查：只 stat 不读盘，供打开前预检用（避免为判断"文件在不在"把整份文件读进内存）。
   // 语义与 read-file-buffer 对齐：仅当目标是一个存在的普通文件时返回 true，其余(不存在/是目录/无权限等)一律 false。
+  // D-SEC-6①(C 类):只回答**允许根内**的路径 —— 白名单外一律 false(不泄露存在性,也不抛,保持"预检永不抛"的既有约定)。
   ipcMain.handle("file-exists", async (_event: IpcMainInvokeEvent, path: string) => {
+    const target = await authorizeIpcPath(path).catch((err: unknown) => {
+      log.warn("[octo:path] file-exists denied", { path, reason: err instanceof Error ? err.message : String(err) })
+      return null
+    })
+    if (!target) return false
     try {
-      return (await stat(path)).isFile()
+      return (await stat(target)).isFile()
     } catch {
       return false
     }
@@ -1142,16 +1218,22 @@ export function registerIpcHandlers(deps: Deps) {
 
   // 目录存在性检查:仅当目标是一个存在的目录时返回 true(与 file-exists 对称)
   ipcMain.handle("dir-exists", async (_event: IpcMainInvokeEvent, path: string) => {
+    const target = await authorizeIpcPath(path).catch((err: unknown) => {
+      log.warn("[octo:path] dir-exists denied", { path, reason: err instanceof Error ? err.message : String(err) })
+      return null
+    })
+    if (!target) return false
     try {
-      return (await stat(path)).isDirectory()
+      return (await stat(target)).isDirectory()
     } catch {
       return false
     }
   })
 
   ipcMain.handle("delete-file", async (_event: IpcMainInvokeEvent, path: string, strict?: boolean) => {
+    const target = await authorizeIpcPath(path)
     try {
-      await unlink(path)
+      await unlink(target)
     } catch (error) {
       if (strict && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error
     }
@@ -1160,8 +1242,11 @@ export function registerIpcHandlers(deps: Deps) {
   // 原子重命名：同文件系统内 fs.rename 是原子的，供"写临时文件 → rename 到目标"模式使用，
   // 避免大文件/JSON 落盘过程中崩溃导致目标文件被截断（如 prototype data.js 本地编辑回写）。
   // 跨文件系统会失败，调用方应保证 src/dest 同目录。
+  // D-SEC-6①:源与目标都必须在允许根内(此前是任意移动/覆盖)。
   ipcMain.handle("rename-file", async (_event: IpcMainInvokeEvent, srcPath: string, destPath: string) => {
-    await rename(srcPath, destPath)
+    const src = await authorizeIpcPath(srcPath)
+    const dest = await authorizeIpcPath(destPath)
+    await rename(src, dest)
   })
 
   ipcMain.handle("read-clipboard-image", () => {
@@ -1454,19 +1539,33 @@ export function registerIpcHandlers(deps: Deps) {
   })
 
   // jk-j60099994-replace-with-60062650-main-skills-ipc-5-start
-  ipcMain.handle("add-skill", async (_event: IpcMainInvokeEvent, sourcePath: string) => {
+  // D-SEC-6②(6-2=接受):sourcePath 不再由渲染进程给 —— 改为**主进程弹窗选目录**,
+  // 目标名走 isSafePathSegment(basename),复制后仍 regenerateSkillConfig()。
+  // (此前渲染进程可指定任意目录 → 任意目录复制进 skill 目录并进入模型可见范围 = 提示注入向量。)
+  ipcMain.handle("add-skill", async (event: IpcMainInvokeEvent, sourcePath?: string) => {
     try {
+      if (sourcePath) log.warn("[octo:skill] add-skill 忽略渲染进程传入的 sourcePath", { sourcePath })
+      const win = BrowserWindow.fromWebContents(event.sender)
+      const dialogOpts = { properties: ["openDirectory" as const], title: "选择要安装的 skill 目录" }
+      const result = win ? await dialog.showOpenDialog(win, dialogOpts) : await dialog.showOpenDialog(dialogOpts)
+      if (result.canceled || !result.filePaths[0]) return { success: false, error: "未选择目录" }
+
+      const picked = result.filePaths[0]
+      const skillName = basename(picked)
+      if (!isSafePathSegment(skillName)) {
+        return { success: false, error: "skill 目录名非法" }
+      }
+
       const octoSkillDir = join(getOctoConfigPath(), "skill")
       mkdirSync(octoSkillDir, { recursive: true })
 
-      const skillName = basename(sourcePath)
       const destDir = join(octoSkillDir, skillName)
 
       if (existsSync(destDir)) {
         return { success: false, error: "同名 skill 已存在" }
       }
 
-      cpSync(sourcePath, destDir, { recursive: true })
+      cpSync(picked, destDir, { recursive: true })
 
       // 重新生成 skill_config.json（从 ~/.config/octo/skill 目录扫描）
       regenerateSkillConfig()
@@ -1841,9 +1940,12 @@ export function registerIpcHandlers(deps: Deps) {
     if (result.canceled || !result.filePaths[0]) return null
 
     const zipPath = result.filePaths[0]
+    // D-SEC-6①:用户在**主进程原生对话框**里选中的文件 = 显式授权(6-3),记为本次会话允许根;
+    // 解压落点收进允许根 `<app temp>/octo`(此前落在 OS 临时根下的裸目录)。
+    authorizeDialogFile(zipPath)
     if (readZipComment(zipPath) !== "a2ui-pattern") return []
 
-    const extractDir = join(tmpdir(), `octo-import-${Date.now()}`)
+    const extractDir = join(app.getPath("temp"), "octo", `import-${Date.now()}`)
     await mkdir(extractDir, { recursive: true })
 
     try {

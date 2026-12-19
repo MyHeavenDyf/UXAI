@@ -89,8 +89,11 @@ async function realpathRoots(roots: string[]): Promise<string[]> {
 /**
  * 校验 dirPath 是否可遍历,返回可安全遍历的 realpath 目录。
  * 目录本身不存在时返回 null(调用方按旧行为返回空数组)。
+ *
+ * 导出供 D-SEC-6① 的文件类 IPC 守卫(`ipc-file-guard.ts`)复用同一套
+ * 「字面根 + realpath 根、符号链接感知」的归属判断,避免两处各写一份边界。
  */
-async function authorize(dirPath: string, allowedRoots: string[]): Promise<string | null> {
+export async function authorize(dirPath: string, allowedRoots: string[]): Promise<string | null> {
   if (typeof dirPath !== "string" || dirPath.length === 0 || !isAbsolute(dirPath)) {
     throw new ListDirectoryDenied(`不是绝对路径: ${String(dirPath)}`)
   }

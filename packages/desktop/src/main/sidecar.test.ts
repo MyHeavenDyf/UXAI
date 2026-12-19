@@ -71,3 +71,42 @@ describe("parseCommand", () => {
     expect(Sidecar.parseCommand({ ...baseStart, storage: { mode: "legacy", env: { X: 1 } } })).toBeUndefined()
   })
 })
+
+/**
+ * D-SEC-2①（R-157）：sidecar 必须把 per-launch 密码写进**服务端真正读取的**环境变量。
+ *
+ * 服务端 `AuthMiddleware`（packages/opencode/src/server/middleware.ts:51-59）只读
+ * `Flag.OPENCODE_SERVER_PASSWORD` / `Flag.OPENCODE_SERVER_USERNAME`，而 `Flag` 在模块加载时
+ * 从 env 取值；`Server.listen` 的 `ListenOptions` 没有 username/password 字段（server.ts:51-56），
+ * 传进去的凭据被忽略。因此只有「在动态 import server 之前写进 env」这一条路能让鉴权真正生效。
+ */
+describe("prepareSidecarEnv（D-SEC-2① / R-157）", () => {
+  test("同时设 OPENCODE_SERVER_USERNAME / OPENCODE_SERVER_PASSWORD", () => {
+    const original = {
+      username: process.env.OPENCODE_SERVER_USERNAME,
+      password: process.env.OPENCODE_SERVER_PASSWORD,
+      octoUsername: process.env.OCTO_SERVER_USERNAME,
+      octoPassword: process.env.OCTO_SERVER_PASSWORD,
+    }
+    delete process.env.OPENCODE_SERVER_USERNAME
+    delete process.env.OPENCODE_SERVER_PASSWORD
+
+    Sidecar.prepareSidecarEnv("server-pass", "C:/tmp/user-data", { mode: "legacy", env: {} })
+
+    expect(process.env.OPENCODE_SERVER_USERNAME).toBe("opencode")
+    expect(process.env.OPENCODE_SERVER_PASSWORD).toBe("server-pass")
+    // 既有 OCTO_* 变量保持不变（其它消费方可能仍在读）。
+    expect(process.env.OCTO_SERVER_USERNAME).toBe("opencode")
+    expect(process.env.OCTO_SERVER_PASSWORD).toBe("server-pass")
+
+    for (const [key, value] of [
+      ["OPENCODE_SERVER_USERNAME", original.username],
+      ["OPENCODE_SERVER_PASSWORD", original.password],
+      ["OCTO_SERVER_USERNAME", original.octoUsername],
+      ["OCTO_SERVER_PASSWORD", original.octoPassword],
+    ] as const) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+})

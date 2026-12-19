@@ -207,6 +207,8 @@ const api: ElectronAPI = {
   },
   listDirectoryDetailed: (path, options) => ipcRenderer.invoke("list-directory", path, options),
   authorizeListRoot: () => ipcRenderer.invoke("authorize-list-root"),
+  // D-SEC-6①(6-3):文件类 IPC 的显式授权通道 —— 主进程弹窗选目录,本次会话放行(不落盘)。
+  authorizeFileRoot: () => ipcRenderer.invoke("authorize-file-root"),
   // Pipeline API IPC bridge — renderer 内网调用时通过此通道请求主进程 net.fetch(绕 CORS)
   pipelineRequest: (url, method, uiplusToken, body, headers) =>
     ipcRenderer.invoke("pipeline-request", url, method, uiplusToken, body, headers),

@@ -113,10 +113,17 @@ async function stop() {
   }
 }
 
-function prepareSidecarEnv(password: string, userDataPath: string, storage: SidecarStorage) {
+// D-SEC-2①（R-157）：除既有的 OCTO_* 外，必须写服务端真正读取的 OPENCODE_SERVER_*。
+// 服务端 AuthMiddleware 只读 Flag.OPENCODE_SERVER_PASSWORD / Flag.OPENCODE_SERVER_USERNAME
+// （Flag 在模块加载时从 env 取值），而 Server.listen 的 ListenOptions 没有 username/password
+// 字段 —— 只有在这里（动态 import server 之前）写 env 才能让鉴权真正生效。
+// 导出仅为单测（与 parseCommand 同）。
+export function prepareSidecarEnv(password: string, userDataPath: string, storage: SidecarStorage) {
   Object.assign(process.env, {
     OCTO_SERVER_USERNAME: "opencode",
     OCTO_SERVER_PASSWORD: password,
+    OPENCODE_SERVER_USERNAME: "opencode",
+    OPENCODE_SERVER_PASSWORD: password,
     XDG_STATE_HOME: process.env.XDG_STATE_HOME ?? userDataPath,
     ...storage.env,
   })

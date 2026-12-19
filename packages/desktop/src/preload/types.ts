@@ -363,6 +363,8 @@ export type ElectronAPI = {
   ) => Promise<ListDirectoryResult>
   /** 经原生目录选择框显式授权一个目录给 listDirectory(用户同意的唯一入口);取消返回 null */
   authorizeListRoot: () => Promise<string | null>
+  /** D-SEC-6①(6-3):文件类 IPC 的显式授权通道 —— 主进程弹窗选目录,本次会话放行(不落盘);取消返回 null */
+  authorizeFileRoot: () => Promise<string | null>
   // Pipeline API IPC bridge 类型定义
   pipelineRequest: (
     url: string,
