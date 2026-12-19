@@ -69,6 +69,62 @@ describe("runtime profile materialization", () => {
     expect((await stat(linked)).isDirectory()).toBe(true)
   })
 
+  test("targets DSH 0.3: patches the registry, adds the passthrough preset and the guardrail rows", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-profile-03-"))
+    created.push(root)
+    const pluginDir = path.join(root, "fake-plugin")
+    await Bun.write(path.join(pluginDir, "package.json"), JSON.stringify({ name: "x" }))
+
+    const result = await ensureProfile({
+      dshHome: path.join(root, "dsh-home"),
+      profile: "octo",
+      dshVersion: "0.3.0-rc.2",
+      plugins: [
+        { name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir },
+        { name: "@deepseek-ai/dsh-api-settings-controller", path: pluginDir, id: "settings-controller" },
+      ],
+      skillDirs: ["/tmp/octo-skill"],
+      mcpManager: true,
+      agentPresets: { default: "octo_make", allowed: ["octo_make"] },
+      security: { defaultPreset: "workspace-write" },
+      compaction: { thresholdRatio: 0.85, retainRatio: 0.25, headroomTokens: 16000, auto: true },
+    })
+
+    const patch = result.patch
+    // 0.3 的 sdk-app 已 insert `mcp-manager`，我们不能再 insert（id 冲突）。
+    expect(patch).not.toContain("    - id: mcp-manager")
+    // registry 在 0.3 的 base 里已存在且 disabled: true → patch 打开 + 直通 default（D-12 ①）。
+    expect(patch).toContain("- id: agent-preset-registry")
+    expect(patch).toContain("  disabled: false")
+    expect(patch).toContain('    default: "octo-passthrough"')
+    // 直通 preset：子插件列表为空，主会话的 prompt/工具面不被改写。
+    expect(patch).toContain("    - id: preset-octo-passthrough")
+    expect(patch).toContain("      name: '@deepseek-ai/dsh-agent-preset'")
+    expect(patch).toContain("        plugins: []")
+    // D-12-1 ①：sdk-app 的 system-prompt 带 personaPrefix，直通 preset 下会进主会话 prompt。
+    expect(patch).toContain("- id: system-prompt")
+    expect(patch).toContain("personaPrefix: ''")
+    // D-14：0.3 的 tool-fs 默认注册 apply_patch（applyPatch 取 edit 的值）。
+    expect(patch).toContain("- id: tool-fs")
+    expect(patch).toContain("applyPatch: false")
+    // D-15：sdk-app 默认 insert 的 action-cards / 推荐 / tool-cordis（模型可见 cordis_inspect）。
+    for (const id of ["action-cards", "creation-recommendations", "plugin-recommendations", "tool-cordis"]) {
+      expect(patch).toContain(`- id: ${id}\n  disabled: true`)
+    }
+    // 0.3 的 settings controller **不由 ensureProfile 直接写行**（它在 base/sdk-app 依赖闭包外，
+    // 裸行无法解析）；改由调用方通过 plugins[] 链接并挂载（spike 发现，第一百一十八批）。
+    expect(patch).not.toContain("id: dsh-api-settings-controller")
+    expect(patch).toContain("    - id: settings-controller")
+    expect(patch).toContain("name: '@deepseek-ai/dsh-api-settings-controller'")
+    // 我们的 skill-filesystem patch 会整段替换 config → 必须保留 sdk-app 注入的 dsh-doc 目录。
+    expect(patch).toContain("dsh-agent-preset/package.json")
+    expect(patch).toContain('"/tmp/octo-skill"')
+    // 委派仍走 allowed 列表（default 不再指向委派 agent）。
+    expect(patch).toContain("- id: tool-subagent")
+    expect(patch).toContain('      - "octo_make"')
+    expect(patch).not.toContain('default: "octo_make"')
+  })
+
   test("is idempotent", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "octo-profile-"))
     const pluginDir = path.join(root, "fake-plugin")

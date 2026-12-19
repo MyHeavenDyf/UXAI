@@ -463,7 +463,58 @@ export function apply(ctx, config = {}) {
         model: String(body.model ?? ''),
         ...(body.reasoningEffort === undefined ? {} : { reasoningEffort: body.reasoningEffort }),
       }),
-    'GET /session/model-catalog': async () => ctx.sessionController.modelCatalog(),
+    'GET /session/model-catalog': async () => {
+      // 0.3 moved the catalog from `sessionController.modelCatalog()` to
+      // `ctx.modelController.catalog()` (M10-B-2 #2).
+      const controller = ctx.get('modelController')
+      if (controller !== undefined && typeof controller.catalog === 'function') return controller.catalog()
+      if (typeof ctx.sessionController.modelCatalog === 'function') return ctx.sessionController.modelCatalog()
+      // 0.3 without a mounted `ModelController` (`dsh-api-settings-controller` mounts it only
+      // while the LLM registry and the agent default-model service are present): project the
+      // same catalog shape from the live registry so this control plane keeps answering.
+      const llm = ctx.get('llm')
+      const defaults = ctx.get('agentDefaultModel')
+      log('modelController unavailable (llm=' + (llm !== undefined) + ', agentDefaultModel=' + (defaults !== undefined) + ')')
+      if (llm === undefined) throw Object.assign(new Error('the model catalog is not composed'), { code: 'UNSUPPORTED' })
+      const groups = []
+      const failures = []
+      for (const provider of llm.listProviders()) {
+        try {
+          const entries = []
+          for (const model of await llm.listModels(provider.id)) {
+            const resolved = await llm.resolveModelInfo(provider.id, model.id)
+            const reasoning = resolved?.reasoning
+            entries.push({
+              id: model.id,
+              name: model.name,
+              ...(model.description === undefined ? {} : { description: model.description }),
+              ...(reasoning === undefined
+                ? {}
+                : {
+                    reasoning: {
+                      efforts: reasoning.efforts.map((effort) => ({
+                        id: effort.id,
+                        name: effort.name,
+                        ...(effort.description === undefined ? {} : { description: effort.description }),
+                      })),
+                      ...(reasoning.defaultEffort === undefined ? {} : { defaultEffort: reasoning.defaultEffort }),
+                    },
+                  }),
+              ...(model.badge === undefined ? {} : { badge: model.badge }),
+            })
+          }
+          if (entries.length > 0) groups.push({ id: provider.id, name: provider.name, models: entries })
+        } catch (error) {
+          failures.push({ id: provider.id, name: provider.name, message: error instanceof Error ? error.message : String(error) })
+        }
+      }
+      return {
+        default: defaults === undefined ? {} : { ...defaults.currentSelection() },
+        routableProviders: groups.map((group) => group.id),
+        groups,
+        failures,
+      }
+    },
     'GET /session/state': async (url, _body, signal) =>
       ctx.sessionController.state({ sessionId: sessionIdOf(url.searchParams.get('sessionId')) }, signal),
     'GET /session/events': async (url) => {
@@ -545,13 +596,15 @@ export function apply(ctx, config = {}) {
     'GET /tools': async (url) => {
       const tools = ctx.get('tools')
       if (tools === undefined) return { tools: [] }
+      // 0.3 replaced `definitions(scope?)` with `getAll(scope?)` (M10-B-2 #1).
+      const listTools = (scope) => (typeof tools.getAll === 'function' ? tools.getAll(scope) : tools.definitions(scope))
       const preset = url.searchParams.get('agentPreset')
-      if (!preset) return { tools: tools.definitions().map((definition) => ({ name: definition.name })) }
+      if (!preset) return { tools: listTools().map((definition) => ({ name: definition.name })) }
       const registry = ctx.get('agentPresets')
       if (registry === undefined) throw Object.assign(new Error('agent presets are not composed'), { code: 'UNSUPPORTED' })
       const scope = await registry.acquireScope(preset)
       try {
-        return { tools: tools.definitions(scope.key).map((definition) => ({ name: definition.name })) }
+        return { tools: listTools(scope.key).map((definition) => ({ name: definition.name })) }
       } finally {
         await scope[Symbol.asyncDispose]?.()
       }

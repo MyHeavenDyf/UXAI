@@ -16,7 +16,7 @@ import { Dispatch } from "./dispatch"
 import { collectRuntimeEvents } from "./event-log"
 import { extractForRuntimeSession, releaseMemorySessionState, sweepMemorySessionState } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
-import { ensureProfile } from "./profile"
+import { ensureProfile, isDsh03, readDshVersion } from "./profile"
 import { Global } from "@opencode-ai/core/global"
 import { Config } from "@/config/config"
 import { Provider } from "@/provider/provider"
@@ -776,6 +776,9 @@ async function startRuntime(directory: string, route: { provider: string; model:
       ensureHostIdentity(dshHome)
       const profile = profileFor(directory)
       const root = pluginRoot()
+      // M10-B-2: 0.3 moved several rows into the bundles and changed their shapes, so
+      // the profile is written for the DSH version this runtime actually launches.
+      const dshVersion = await readDshVersion(dshBin)
       const provider = route.provider
       const model = route.model
 
@@ -789,6 +792,7 @@ async function startRuntime(directory: string, route: { provider: string; model:
         ensureProfile({
           dshHome,
           profile,
+          dshVersion,
           ...(delegable.length === 0
             ? {}
             : { agentPresets: { default: delegable[0]!.name, allowed: delegable.map((agent) => agent.name) } }),
@@ -815,6 +819,19 @@ async function startRuntime(directory: string, route: { provider: string; model:
               path: path.join(root, "octo-agent-tools"),
               mountOnly: true,
             },
+            // 0.3's client UIs read the settings controller and `dsh-sdk-app` does not mount
+            // it. A bare row cannot be resolved (the package sits outside the base/sdk-app
+            // dependency closure), so it is linked into the profile like our own plugins and
+            // mounted under the id the web-app bundle uses (spike finding, 第一百一十八批).
+            ...(isDsh03(dshVersion)
+              ? [
+                  {
+                    name: "@deepseek-ai/dsh-api-settings-controller",
+                    path: path.join(path.resolve(dshBin, "..", "..", ".."), "dsh-api-settings-controller"),
+                    id: "settings-controller",
+                  },
+                ]
+              : []),
           ],
           mcpManager: true,
           security: { defaultPreset: "workspace-write" },

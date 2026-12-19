@@ -142,7 +142,16 @@ function createAdapter(base, token, catalog, ctx) {
     },
     providerRetryPolicy: () => undefined,
     imageRequestPricing: () => undefined,
-    imageRequestTarget: (_provider, _model, image) => ({ width: image.width, height: image.height, maxBytes: image.bytes }),
+    imageRequestTarget: (_provider, _model, image) => ({
+      width: image.width,
+      height: image.height,
+      // 0.2 reads `maxBytes`; 0.3 renamed it to `maxImageBytes` and added the preferred
+      // encoded budget `imageTargetBytes` (M10-B-2 #4). Both shapes are emitted so one
+      // adapter serves both runtimes.
+      maxBytes: image.bytes,
+      maxImageBytes: image.bytes,
+      imageTargetBytes: image.bytes,
+    }),
     /** Warm the catalog so DSH's model directory is not empty right after registration. */
     prefetchCatalog() {
       return ensureCatalog().catch((error) => log('catalog fetch failed:', String(error?.message ?? error)))

@@ -47,9 +47,43 @@ export type EnsureProfileOptions = {
     maxOverflowRetries?: number
     auto?: boolean
   }
+  /**
+   * DSH version this profile targets (e.g. `0.2.2-rc.5` / `0.3.0-rc.2`).
+   * 0.3 changed several rows the profile used to insert (they now ship in
+   * `dsh-base` / `dsh-sdk-app`), so the row shapes are version dependent.
+   */
+  dshVersion?: string
+  /**
+   * Preset id main sessions run under on DSH 0.3 (decision D-12 ①). Defaults to
+   * {@link PASSTHROUGH_PRESET_ID}.
+   */
+  passthroughPresetId?: string
 }
 
 const DEFAULT_BUNDLES = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-sdk-app"]
+
+/**
+ * D-12 ①: on DSH 0.3 every session is mounted to an agent preset, so the main
+ * session runs under a preset whose child plugin list is empty — the persona and
+ * tool mask of OctoAgent's delegation agents must not rewrite it.
+ */
+export const PASSTHROUGH_PRESET_ID = "octo-passthrough"
+
+/**
+ * `dsh-sdk-app` patches `skill-filesystem` with this custom root (the `dsh-doc`
+ * skill catalog). Our own patch replaces the whole `config`, so the entry has to
+ * be repeated or the catalog disappears (M10-B-2 #9).
+ */
+const DSH_DOC_SKILL_DIR =
+  "!!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')"
+
+/** 0.3 moved rows into the bundles and changed their shapes; everything else keeps the 0.2 rows. */
+export function isDsh03(version: string | undefined): boolean {
+  if (!version) return false
+  const [major, minor] = version.split("-")[0]!.split(".").map(Number)
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return false
+  return major > 0 || (major === 0 && minor >= 3)
+}
 
 const slug = (name: string) => name.replace(/^@/, "").replace(/[^a-zA-Z0-9]+/g, "-")
 
@@ -89,11 +123,32 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
     "      name: '@deepseek-ai/dsh-api-workspace-controller'",
     "",
   ]
-  if (options.mcpManager) {
-    // `dsh-mcp-manager` is only declared by the web-app bundle; the sdk profile
+  const dsh03 = isDsh03(options.dshVersion)
+  const passthroughId = options.passthroughPresetId ?? PASSTHROUGH_PRESET_ID
+
+  if (options.mcpManager && !dsh03) {
+    // 0.2: `dsh-mcp-manager` is only declared by the web-app bundle; the sdk profile
     // needs it explicitly, and it requires the credentials provider for
-    // `${credential:...}` templates.
+    // `${credential:...}` templates. On 0.3 `dsh-sdk-app` inserts the same id, so
+    // inserting it again would conflict (M10-B-2 #7).
     rows.push("    - id: mcp-manager", "      name: '@deepseek-ai/dsh-mcp-manager'", "      inject: [credentials]", "")
+  }
+
+  if (dsh03) {
+    rows.push(
+      // D-12 ①: main sessions run under a preset with an empty child plugin list, so
+      // 0.3's per-session preset mount cannot rewrite the prompt or the tool mask.
+      // `dsh-api-settings-controller` is **not** emitted here: it sits outside the
+      // base/sdk-app dependency closure, so a bare row cannot be resolved — the caller
+      // links it into the profile's `node_modules` through `plugins[]` instead
+      // (spike finding, 第一百一十八批).
+      "    - id: preset-octo-passthrough",
+      "      name: '@deepseek-ai/dsh-agent-preset'",
+      "      config:",
+      `        id: ${JSON.stringify(passthroughId)}`,
+      "        plugins: []",
+      "",
+    )
   }
 
   for (const plugin of options.plugins) {
@@ -101,8 +156,8 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
     rows.push(`    - id: ${plugin.id ?? slug(plugin.name)}`, `      name: '${plugin.name}'`, "")
   }
 
-  if (options.agentPresets) {
-    // `dsh-agent-preset-registry` and preset-aware `tool-subagent` rows are only
+  if (options.agentPresets && !dsh03) {
+    // 0.2: `dsh-agent-preset-registry` and preset-aware `tool-subagent` rows are only
     // declared by the web-app bundle; the sdk profile needs them explicitly.
     rows.push(
       "    - id: agent-preset-registry",
@@ -114,11 +169,49 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
   }
   for (const row of options.extraPatchRows ?? []) rows.push(row)
 
+  if (dsh03) {
+    rows.push(
+      // 0.3's base declares the registry with `disabled: true`, so the row is patched
+      // (not inserted) and pinned to the passthrough preset (M10-B-2 #8).
+      "- id: agent-preset-registry",
+      "  disabled: false",
+      "  config:",
+      `    default: ${JSON.stringify(passthroughId)}`,
+      "",
+      // D-12-1 ①: `dsh-sdk-app` gives `system-prompt` a persona prefix that would
+      // otherwise land in the main session prompt under the passthrough preset.
+      "- id: system-prompt",
+      "  config:",
+      "    personaPrefix: ''",
+      "",
+      // D-14: 0.3's `tool-fs` registers `apply_patch` by default (`applyPatch`
+      // defaults to the value of `edit`).
+      "- id: tool-fs",
+      "  config:",
+      "    applyPatch: false",
+      "",
+      // D-15: `dsh-sdk-app` inserts action cards, recommendations and `tool-cordis`
+      // (which exposes `cordis_inspect` to the model).
+      "- id: action-cards",
+      "  disabled: true",
+      "- id: creation-recommendations",
+      "  disabled: true",
+      "- id: plugin-recommendations",
+      "  disabled: true",
+      "- id: tool-cordis",
+      "  disabled: true",
+      "",
+    )
+  }
+
   if (options.skillDirs && options.skillDirs.length > 0) {
     // OctoAgent keeps skills in `~/.config/octo/skill` plus project
     // `.opencode/skill(s)` / `.claude/skills`; DSH's default roots only cover
     // `.dsh/skills` and `.agents/skills`, so they are added as custom roots.
     rows.push("- id: skill-filesystem", "  config:", "    customSkillDirs:")
+    // 0.3's sdk-app patches this row with the dsh-doc catalog; our patch replaces the
+    // whole config, so that entry has to be repeated (M10-B-2 #9).
+    if (dsh03) rows.push(`      - ${DSH_DOC_SKILL_DIR}`)
     for (const dir of options.skillDirs) rows.push(`      - ${JSON.stringify(dir)}`)
     rows.push("")
   }
@@ -198,6 +291,21 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
   }
 
   return { profileDir, patch }
+}
+
+/**
+ * Version of the DSH installation `dshBin` belongs to (`<dsh>/lib/bin.js` →
+ * `<dsh>/package.json`). Returns undefined when it cannot be read, which keeps the
+ * 0.2 row shape — the safe default, since 0.2 is what the shipped build bundles.
+ */
+export async function readDshVersion(dshBin: string): Promise<string | undefined> {
+  try {
+    const raw = await readFile(path.resolve(dshBin, "..", "..", "package.json"), "utf8")
+    const version = (JSON.parse(raw) as { version?: unknown }).version
+    return typeof version === "string" ? version : undefined
+  } catch {
+    return undefined
+  }
 }
 
 export async function readProfilePatch(dshHome: string, profile: string) {
