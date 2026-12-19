@@ -18,8 +18,19 @@ describe("mock API 开关（R-158）", () => {
     expect(mockEnabled("true", "false")).toBe(false)
   })
 
-  test("未设置时保持既有默认（开启）——默认值口径待 D-SEC-3", () => {
-    expect(mockEnabled(undefined, undefined)).toBe(true)
-    expect(mockEnabled("", undefined)).toBe(true)
+  test("未设置 / 空值一律关闭——D-SEC-3②（2026-12-19 用户裁决）", () => {
+    expect(mockEnabled(undefined, undefined)).toBe(false)
+    expect(mockEnabled("", undefined)).toBe(false)
+    expect(mockEnabled(undefined, "")).toBe(false)
+  })
+
+  test("只有显式 true 才开（大小写与空白容错）", () => {
+    expect(mockEnabled("true", undefined)).toBe(true)
+    expect(mockEnabled(undefined, "true")).toBe(true)
+    expect(mockEnabled("TRUE", undefined)).toBe(true)
+    expect(mockEnabled(" true ", undefined)).toBe(true)
+    expect(mockEnabled("1", undefined)).toBe(false)
+    expect(mockEnabled("yes", undefined)).toBe(false)
+    expect(mockEnabled("false", undefined)).toBe(false)
   })
 })

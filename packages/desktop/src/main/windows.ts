@@ -25,6 +25,7 @@ import { getBridgeConfigForSubtype } from "./bridge-config"
 import { getCustomBridge } from "./custom-bridge-registry"
 import type { TitlebarTheme } from "../preload/types"
 import { isApiPath, mockEnabled, handleMockApi } from "./mock"
+import { applyRendererCors, isAuthUrl, localCorsHeaders, rendererOrigin } from "./window-cors"
 import { CHANNEL } from "./constants"
 import { dockIcons } from "./dock-icons"
 import { insightDebugLog } from "./logging"
@@ -48,6 +49,8 @@ const isAllowedRendererPermission = (permission: string, details: unknown) => {
 }
 const apiBaseUrl = import.meta.env.VITE_OCTO_BASE_URL || process.env.VITE_OCTO_BASE_URL || "https://octo.hdesign.huawei.com"
 const webRequestAuthUrlPatterns = getWebRequestAuthUrlPatterns()
+// D-SEC-1①：唯一被回显 Access-Control-Allow-Origin 的 origin（打包态 oc://renderer，dev 态为 ELECTRON_RENDERER_URL 的 origin）
+const trustedRendererOrigin = () => rendererOrigin(rendererProtocol, rendererHost, process.env.ELECTRON_RENDERER_URL)
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -189,8 +192,8 @@ export function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      webviewTag: true,
-      webSecurity: false
+      // D-SEC-1①（R-156）：恢复同源策略；app 内没有任何 <webview> 使用，去掉 webviewTag 攻击面
+      webSecurity: true,
     },
   })
 
@@ -208,7 +211,6 @@ export function createMainWindow() {
 
   win.webContents.session.webRequest.onBeforeSendHeaders({ urls: webRequestAuthUrlPatterns }, (details, callback) => {
     const requestHeaders = details.requestHeaders
-    upsertKeyValue(requestHeaders, "Access-Control-Allow-Origin", ["*"])
     if (details.webContentsId !== win.webContents.id || !shouldInjectWebRequestAuth(details.resourceType)) {
       callback({ requestHeaders })
       return
@@ -234,11 +236,23 @@ export function createMainWindow() {
 
   win.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     const responseHeaders = details.responseHeaders ?? {}
+    // D-SEC-1①（R-155）：只在鉴权 URL 上处理；此前对会话内**所有**响应回 ACAO: *
+    if (!isAuthUrl(details.url, webRequestAuthUrlPatterns)) {
+      callback({ responseHeaders })
+      return
+    }
     if (details.webContentsId === win.webContents.id && shouldInjectWebRequestAuth(details.resourceType)) {
       void writeLocalStorageAuth(win, responseAuth(responseHeaders)).then(undefined, () => {})
     }
-    upsertKeyValue(responseHeaders, "Access-Control-Allow-Origin", ["*"])
-    upsertKeyValue(responseHeaders, "Access-Control-Allow-Headers", ["*"])
+    // Electron 的 onHeadersReceived 不带 requestHeaders：拿不到请求 Origin 时回可信 origin；
+    // 拿得到且不是可信 origin（含沙箱 iframe 的 null）则不回任何 CORS 头。
+    const requestHeaders = (details as { requestHeaders?: Record<string, string | string[]> }).requestHeaders
+    applyRendererCors(responseHeaders, {
+      url: details.url,
+      authUrlPatterns: webRequestAuthUrlPatterns,
+      trustedOrigin: trustedRendererOrigin(),
+      requestOrigin: requestHeaders ? firstHeaderValue(requestHeaders, "origin") : undefined,
+    })
     callback({ responseHeaders })
   })
 
@@ -298,8 +312,7 @@ export function createLoadingWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      webviewTag: true,
-      webSecurity: false
+      webSecurity: true,
     },
   })
 
@@ -523,7 +536,7 @@ export function registerLocalProtocol() {
         return new Response(new TextEncoder().encode(htmlStr), {
           headers: {
             "Content-Type": "text/html; charset=utf-8",
-            "Access-Control-Allow-Origin": "*",
+            ...localCorsHeaders(request.headers.get("Origin"), trustedRendererOrigin()),
             "Cache-Control": "no-store",
           },
         })
@@ -545,7 +558,7 @@ export function registerLocalProtocol() {
             "Content-Length": String(range.end - range.start + 1),
             "Content-Range": `bytes ${range.start}-${range.end}/${stat.size}`,
             "Accept-Ranges": "bytes",
-            "Access-Control-Allow-Origin": "*",
+            ...localCorsHeaders(request.headers.get("Origin"), trustedRendererOrigin()),
             "Cache-Control": "no-store",
           },
         })
@@ -561,7 +574,7 @@ export function registerLocalProtocol() {
           "Content-Type": mimeType,
           "Content-Length": String(stat.size),
           "Accept-Ranges": "bytes",
-          "Access-Control-Allow-Origin": "*",
+          ...localCorsHeaders(request.headers.get("Origin"), trustedRendererOrigin()),
           "Cache-Control": "no-store",
         },
       })

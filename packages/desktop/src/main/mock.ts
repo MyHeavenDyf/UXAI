@@ -185,15 +185,18 @@ export function isApiPath(pathname: string) {
  * `MOCK_API=false` had no effect and packaged builds served mock data.
  *
  * Runtime value wins when it is set; otherwise the build-time value applies.
- * The default (unset ⇒ enabled) is unchanged — flipping it to "only when
- * explicitly true" is option ② of D-SEC-3 and still needs a decision.
+ *
+ * D-SEC-3② (2026-12-19 用户裁决): the default flipped to **explicit `true` only**.
+ * Unset / empty / anything but `true` ⇒ mock off, so a prod build without
+ * `.env.prod` no longer serves fake data. Devs who need mock set
+ * `MOCK_API=true` (`.env` / `.env.local` / runtime env).
  */
 export function mockEnabled(
   buildValue: string | undefined = import.meta.env.MOCK_API,
   runtimeValue: string | undefined = process.env.MOCK_API,
 ) {
   const value = runtimeValue ?? buildValue ?? ""
-  return value !== "false"
+  return value.trim().toLowerCase() === "true"
 }
 
 export function handleMockApi(pathname: string, search: string): Response | null {

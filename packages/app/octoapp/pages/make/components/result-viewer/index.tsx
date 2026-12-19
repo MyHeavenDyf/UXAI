@@ -11,6 +11,7 @@ import { TableRenderer } from "./table-renderer"
 import { HtmlRenderer } from "./html-renderer"
 import { DeckRenderer } from "./deck-renderer"
 import { SvgRenderer } from "./svg-renderer"
+import { STRICT_EXTERNAL_SANDBOX, STRICT_SANDBOX } from "./preview-sandbox"
 import { ReactComponentRenderer } from "./react-component-renderer"
 import { DiagramRenderer } from "./diagram-renderer"
 import { ImageRenderer } from "./image-renderer"
@@ -894,6 +895,7 @@ archiving={featureMutex.state.archiving}
                     <Match when={tabType === "svg"}>
                       <iframe
                         src={`${pathToLocalUrl(tab.filePath || "")}?v=${combinedRefreshKey()}`}
+                        sandbox={STRICT_SANDBOX}
                         style={{ width: "100%", height: "100%", border: "none" }}
                       />
                     </Match>
@@ -916,6 +918,7 @@ archiving={featureMutex.state.archiving}
                         src={tab.absoluteFilePath?.match(/^https?:\/\//i)
                           ? tab.absoluteFilePath
                           : pathToLocalUrl(tab.absoluteFilePath || "")}
+                        sandbox={tab.absoluteFilePath?.match(/^https?:\/\//i) ? STRICT_EXTERNAL_SANDBOX : STRICT_SANDBOX}
                         style={{ width: "100%", height: "100%", border: "none" }}
                       />
                     </Match>

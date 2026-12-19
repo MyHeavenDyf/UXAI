@@ -49,6 +49,7 @@ import { getSubtypeHandler } from "../../utils/subtype-registry"
 import type { SubtypeHandlerContext } from "../../subtype-handlers/types"
 import { getA2uiDataRelativePaths } from "../../utils/prototype-utils"
 import type { ResultTab } from "./tab-store"
+import { isImportedPreviewTab, previewSandbox } from "./preview-sandbox"
 import "./inspect-panel.css"
 import "./manual-edit-panel.css"
 
@@ -1433,11 +1434,13 @@ createEffect(() => {
   })
 
   const iframeSandbox = () => {
-    // Keep desktop 3D previews isolated while loading their relative assets through local://.
-    if (props.subtype === '3d' && !props.scene3dEditing && shouldUseLocalUrl()) return "allow-scripts"
-    return shouldUseExternalUrl()
-      ? "allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
-      : "allow-same-origin allow-scripts"
+    // D-SEC-4（R-159）：分享 / 导入 / 外链一律严格沙箱（无 allow-same-origin，跨文档通信走 postMessage）；
+    // 自家 AI 未分享的预览过渡期保留宽松（裁决 ②），长期目标是一律严格（裁决 ①）。
+    return previewSandbox({
+      scene3dIsolated: props.subtype === "3d" && !props.scene3dEditing && shouldUseLocalUrl(),
+      external: shouldUseExternalUrl(),
+      imported: isImportedPreviewTab(props.tabId),
+    })
   }
 
   const [serveKey, setServeKey] = createSignal(0)
