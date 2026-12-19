@@ -16,6 +16,7 @@
 | 第一百四十三批 | `c1c651b94` | M11-0-5 R-165① Studio 画布模式与创建幂等键（DSH 路径） |
 | 第一百四十四批 | `b53ab8a19` | M11-0-7 AT-23 英文泄漏与 i18n（第一部分） |
 | 第一百四十五批 | `8b9bee76a` | M11-0-7 AT-23 定时任务组件 i18n |
+| 第一百四十六批 | `c5728fefc` | M11-0-9 D-AT08-1① plans 上界作用于已加载窗口 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -26,6 +27,7 @@
 - `c1c651b94` — M11-0-5
 - `b53ab8a19` — M11-0-7（第一部分）
 - `8b9bee76a` — M11-0-7（定时任务组件）
+- `c5728fefc` — M11-0-9
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -40,7 +42,7 @@
 | M11-0-6 D12① 终端面板 | 实现完成（GUI 待验） | `m11/M11-0-6_D12-terminal.md` | TerminalProvider + TerminalPanel + 可见入口 + 命令；terminal-wiring 5 pass；AT-25 实机待 M11-0-14 |
 | M11-0-7 AT-23 英文/i18n | 部分（任务书点名面已完成） | `m11/M11-0-7_AT23.md` | formatElapsed/文件任务/上下文用量/C-1/会话菜单/事件流/发送失败 toast/定时任务组件已 i18n；D-I18N-1 记录回落策略；**其余 insight toast 与 GUI 走查待续** |
 | M11-0-8 `/insight` 覆盖与 C-1 入口 | 未执行 | — | |
-| M11-0-9 D-AT08-1① plans 上界 | 未执行 | — | |
+| M11-0-9 D-AT08-1① plans 上界 | DONE | `m11/M11-0-9_D-AT08-1.md` | 上界改为作用于已加载窗口；两条 test.failing 转正；R-151 关闭；11 pass + 9 pass |
 | M11-0-10 session-resolve header 形状 | **DONE** | `m11/M11-0-10_session-resolve.md` | 真实 DSH 集成断言通过（0.3） |
 | M11-0-11 C-6 exposed / C-2 | 未执行 | — | |
 | M11-0-12 M10-D 收尾 | 未执行 | — | |
@@ -121,6 +123,7 @@
 | R-165① | `httpapi-bridge.test.ts -t "Studio mode and creation key"`（DSH 0.3） | 1 pass / 0 fail（修复前红：studio_mode undefined）；typecheck exit 0 |
 | AT-23 第一部分 | app `at23-i18n.test.ts` + task-center a11y/i18n + agent-task + global-sdk | 3 pass + 39 pass / 0 fail |
 | AT-23 定时任务 | `at23-i18n` 5 pass；`schedule-create-dialog` 2 pass；`schedule-sidebar-section` 2 pass | 105 个 schedule.* key 的 en/zh 检查 |
+| D-AT08-1① | `plan-runtime.at08.test.ts` + `plan-runtime.m10.test.ts` | 11 pass / 0 fail（两条 test.failing 转正）；session-task-plan.m8 9 pass |
 | typecheck | `bun typecheck`（packages/desktop、packages/opencode） | desktop exit 0；opencode 修测试类型后 exit 0（见下轮记录） |
 
 ## 四向核对（M10 审计）

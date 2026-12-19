@@ -12,6 +12,7 @@
 | AT-28 | 安全残留回归：R-166 / R-164 / R-163 残留 / R-165 / R-159 | 部分达成 | R-166（R1–R4）、R-164（L1–L7）、R-163 残留（D1/Z1–Z3/H1/X1–X2）、R-159 7 处 iframe（preview-sandbox 测试）已自动化通过；R-165① studio_mode/幂等键已修（真实 DSH 测试）；**GUI 预览/导出/PDF 待 M11-0-14**；R-165 其余 5 条与 OWN_AI_SANDBOX 未做 |
 | AT-29 | dev 集成回归（model-status/Memory/fork/CORS/SSE/授权/沙箱/消息顺序） | 未执行 | M11-A 未做 |
 | AT-30 | 去重单一事实源（双写/CAS/冷会话/failure/工具面） | 部分达成 | C-4 S1 只读桥接完成（24 单元 pass + 真实 DSH 2 pass）；S2/S3 未做 |
+| AT-08 | 计划分页（M10 AT，M11-0-9 收口） | 达成 | D-AT08-1① 上界改为作用于已加载窗口；`plan-runtime.at08` + `plan-runtime.m10` 11 pass；两条 test.failing 转正 |
 
 ## M10 AT-01…AT-24 在 M11 最终 SHA 上重跑/重签
 
