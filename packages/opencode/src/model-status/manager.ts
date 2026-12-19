@@ -35,6 +35,10 @@ export interface State {
   speed: Map<string, SpeedTracker>
   /** Probe latency samples per model; only consulted when probeFallback is on. */
   probeSpeed: Map<string, SpeedTracker>
+  routingScope?: string
+  minimumGeneration?: number
+  routingTrial?: string
+  routingCooldown?: Map<string, number>
 }
 
 const states = new Map<string, State>()
@@ -368,7 +372,7 @@ function speedInput(state: State, modelKey: string, nowMono: number): { state: S
 function recordSpeedSample(
   state: State,
   entry: TrackedRequest,
-  metrics?: { durationMs?: number; outputTokens?: number },
+  metrics?: { durationMs?: number; outputTokens?: number; routingComparable?: boolean },
 ): void {
   // 只统计用户可感知的请求；失败 / 取消 / 无首 token 的请求不产生样本。
   if (!state.config.speed.enabled || !entry.counted || entry.firstTokenMs === undefined) return
@@ -392,7 +396,7 @@ function recordSpeedSample(
     state.speed.set(entry.modelKey, tracker)
   }
   const before = tracker.evaluate(state.config.speed, now).state
-  tracker.add({ ttftMs: entry.firstTokenMs, tokensPerSec, at: now }, state.config.speed)
+  tracker.add({ ttftMs: entry.firstTokenMs, tokensPerSec, at: now, routingComparable: metrics?.routingComparable }, state.config.speed)
   const after = tracker.evaluate(state.config.speed, now)
   if (before !== after.state && after.state !== "unknown") {
     log.info(after.state === "slow" ? "model-status-speed:degraded" : "model-status-speed:recovered", {
@@ -427,6 +431,7 @@ function keysOfProvider(state: State, providerID: string): string[] {
 }
 
 function applyHealth(state: State, modelKey: string, next: HealthState, options?: { publish?: boolean }): boolean {
+  if (next.generation < (state.minimumGeneration ?? 0)) return false
   const previous = state.health.get(modelKey)
   if (previous && next.generation < previous.generation) return false
   // 所有写入方都补上单调时间戳：过期判断不能依赖系统时间。
@@ -543,7 +548,7 @@ export const track = {
   ): void {
     const current = state(ctx)
     if (!current) return
-    clientTracker.begin({ ...input, directory: current.directory })
+    clientTracker.begin({ ...input, directory: current.directory }).healthGeneration = current.minimumGeneration ?? 0
     log.debug("model-request:start", {
       requestID: input.requestID,
       providerId: input.providerID,
@@ -578,6 +583,7 @@ export const track = {
     const entry = clientTracker.get(requestID)
     clientTracker.attemptFailed(requestID)
     if (!entry || error === undefined) return
+    if ((entry.healthGeneration ?? 0) < (current.minimumGeneration ?? 0)) return
     const extracted = ModelStatusClassify.extract(error)
     const classification = ModelStatusClassify.classify(extracted)
     if (classification.kind === "ignore") return
@@ -599,7 +605,7 @@ export const track = {
     requestID: string,
     outcome?: "success" | "failed" | "cancelled",
     ctx?: InstanceContext,
-    metrics?: { durationMs?: number; outputTokens?: number },
+    metrics?: { durationMs?: number; outputTokens?: number; routingComparable?: boolean },
   ): void {
     const current = state(ctx)
     failedRequests.delete(requestID)
@@ -615,6 +621,7 @@ export const track = {
       modelId: entry?.modelID,
     })
     if (outcome !== "success" || !entry) return
+    if ((entry.healthGeneration ?? 0) < (current.minimumGeneration ?? 0)) return
     recordSuccess(current, entry.providerID, entry.modelID)
     recordSpeedSample(current, entry, metrics)
   },
@@ -726,6 +733,53 @@ export function health(modelKey: string, ctx?: InstanceContext): HealthState | u
   return state(ctx)?.health.get(modelKey)
 }
 
+/** Internal read: same TTL and monotonic cooldown as the existing indicator. No events or I/O. */
+export function routingSnapshot(modelKey: string, ctx?: InstanceContext) {
+  const current = state(ctx)
+  const status = get(modelKey, ctx)
+  const speed = current?.speed.get(modelKey)?.evaluate(current.config.speed, performance.now())
+  const health = current?.health.get(modelKey)
+  return {
+    availability: status?.availability ?? "unknown",
+    reasonCode: status?.reasonCode,
+    healthConfidence: status?.healthConfidence ?? "low",
+    ttftMs: speed?.p50Ms ?? null,
+    tokensPerSecond: speed?.tokensPerSecond ?? null,
+    sampleCount: speed?.samples ?? 0,
+    performanceFresh: speed?.state !== undefined && speed.state !== "unknown" && speed.routingComparable === true,
+    retryAfterMs: Math.max(0, (health?.retryAfterMono ?? 0) - performance.now()),
+  }
+}
+
+export function checkRoutingScope(scope: string, ctx?: InstanceContext) {
+  const current = state(ctx)
+  if (!current || current.routingScope === scope) return
+  current.routingScope = scope
+  current.routingCooldown?.clear()
+  invalidateHealth(ctx)
+}
+
+export function routingEligible(key: string, unknown: boolean, ctx?: InstanceContext) {
+  const current = state(ctx)
+  if (!current) return false
+  return (!unknown || !current.routingTrial) && (current.routingCooldown?.get(key) ?? 0) <= performance.now()
+}
+
+export function acquireRouting(key: string, unknown: boolean, ctx?: InstanceContext) {
+  if (!routingEligible(key, unknown, ctx)) return
+  const current = state(ctx)!
+  if (unknown) current.routingTrial = key
+  let released = false
+  return (failed = false) => {
+    if (released) return
+    released = true
+    if (unknown && current.routingTrial === key) current.routingTrial = undefined
+    if (!failed) return
+    current.routingCooldown ??= new Map()
+    current.routingCooldown.set(key, performance.now() + 15_000)
+  }
+}
+
 export function clearDefinitive(modelKey: string, ctx?: InstanceContext): void {
   const current = state(ctx)
   if (!current) return
@@ -736,7 +790,10 @@ export function clearDefinitive(modelKey: string, ctx?: InstanceContext): void {
 export function invalidateHealth(ctx?: InstanceContext): void {
   const current = state(ctx)
   if (!current) return
+  current.minimumGeneration = nextGeneration()
   current.health.clear()
+  current.speed.clear()
+  current.probeSpeed.clear()
   current.definitive.clear()
   current.checking.clear()
   recompute(current)

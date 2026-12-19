@@ -13,6 +13,7 @@ import { SessionRevert } from "./revert"
 import * as Session from "./session"
 import { Agent } from "../agent/agent"
 import { Provider } from "@/provider/provider"
+import { ModelRouting } from "./model-routing"
 import { ModelID, ProviderID } from "../provider/schema"
 import { type Tool as AITool, tool, jsonSchema, type ToolExecutionOptions, asSchema } from "ai"
 import type { JSONSchema7 } from "@ai-sdk/provider"
@@ -418,7 +419,9 @@ export const layer = Layer.effect(
 
       const ag = yield* agents.get("title")
       if (!ag) return
-      const mdl = yield* provider.getTitleModel(input.providerID, input.modelID)
+      const mdl = ModelRouting.isAuto(firstInfo.model)
+        ? yield* provider.getModel(input.providerID, input.modelID)
+        : yield* provider.getTitleModel(input.providerID, input.modelID)
       const titleModelLog = {
         sessionID: input.session.id,
         selectedProviderID: input.providerID,
@@ -529,14 +532,15 @@ export const layer = Layer.effect(
       session: Session.Info
       lastUser: MessageV2.User
       msgs: MessageV2.WithParts[]
+      model?: Provider.Model
     }) {
       const sessionID = input.session.id
       if (titleTasks.has(sessionID)) return
       let handle: Fiber.Fiber<unknown, unknown> | undefined
       const fiber = yield* title({
         session: input.session,
-        modelID: input.lastUser.model.modelID,
-        providerID: input.lastUser.model.providerID,
+        modelID: input.model?.id ?? input.lastUser.model.modelID,
+        providerID: input.model?.providerID ?? input.lastUser.model.providerID,
         history: input.msgs,
       }).pipe(
         Effect.timeout(TITLE_TIMEOUT_MS),
@@ -1652,7 +1656,28 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       providerID: ProviderID,
       modelID: ModelID,
       sessionID: SessionID,
+      autoRequirements?: ModelRouting.Requirements,
+      current?: string,
     ) {
+      if (ModelRouting.isAuto({ providerID, modelID })) {
+        return (yield* ModelRouting.select(
+          provider,
+          yield* config.get(),
+          autoRequirements ?? {
+            modalities: new Set(["text"]),
+            tools: true,
+            inputTokens: 0,
+            outputTokens: 1024,
+          },
+          new Set(),
+          current,
+        ).pipe(
+          Effect.tapError((error) => bus.publish(Session.Event.Error, {
+            sessionID, error: new NamedError.Unknown({ message: error.message }).toObject(),
+          })),
+          Effect.orDie,
+        )).model
+      }
       const exit = yield* provider.getModel(providerID, modelID).pipe(Effect.exit)
       if (Exit.isSuccess(exit)) return exit.value
       const err = Cause.squash(exit.cause)
@@ -2284,7 +2309,22 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           const model = yield* traceStage(
             "loop.getModel",
             { sessionID, step },
-            getModel(lastUser.model.providerID, lastUser.model.modelID, sessionID),
+            getModel(
+              lastUser.model.providerID,
+              lastUser.model.modelID,
+              sessionID,
+              ModelRouting.isAuto(lastUser.model)
+                ? {
+                    modalities: ModelRouting.modalities(msgs),
+                    tools: true,
+                    inputTokens: Token.estimateValue(msgs),
+                    outputTokens: 1024,
+                  }
+                : undefined,
+              lastAssistant?.parentID === lastUser.id
+                ? `${lastAssistant.providerID}::${encodeURIComponent(lastAssistant.modelID)}`
+                : undefined,
+            ),
           )
           const task = tasks.pop()
 
@@ -2516,7 +2556,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               yield* Deferred.await(gate).pipe(
                 // 只有主请求真的发出才启动标题；未发出（preflight 拒绝 / 早退 / 异常）
                 // 时直接退出，不会去抢主请求的资源。
-                Effect.flatMap((dispatched) => (dispatched ? startTitleTask({ session, lastUser, msgs }) : Effect.void)),
+                Effect.flatMap((dispatched) =>
+                  dispatched && !ModelRouting.isAuto(lastUser.model) ? startTitleTask({ session, lastUser, msgs, model }) : Effect.void,
+                ),
                 Effect.ignore,
                 Effect.forkIn(scope),
               )
@@ -2553,6 +2595,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 if (gate) Deferred.doneUnsafe(gate, Exit.succeed(false))
               })),
             )
+
+            // A cold Auto primary owns the single unknown-model trial lease. Run its title after that call releases it.
+            if (gate && ModelRouting.isAuto(lastUser.model) && (yield* Deferred.await(gate)) && !handle.message.error)
+              yield* startTitleTask({ session, lastUser, msgs, model })
 
             if (structured !== undefined) {
               handle.message.structured = structured
@@ -2682,9 +2728,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         // 一致(调用方被中断而任务仍在跑)时,这里的无操作保证 busy 的所有权留在
         // 任务手里,由其 onExit 回 idle;runner 从未启动则安全回收,防止 session
         // 永久卡 busy。onExit(而非 onError)保持成功类型不并入 void。
-        Effect.onExit((exit) =>
-          Exit.isFailure(exit) ? state.settle(input.sessionID) : Effect.void
-        ),
+        Effect.onExit((exit) => (Exit.isFailure(exit) ? state.settle(input.sessionID) : Effect.void)),
       )
     })
 

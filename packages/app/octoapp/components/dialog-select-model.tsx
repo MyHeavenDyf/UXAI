@@ -385,6 +385,30 @@ export function ModelSelectorPopover(props: {
                           </For>
                         }
                       >
+                        <Show when={!props.provider && model.autoEnabled()}>
+                          <button
+                            type="button"
+                            data-slot="model-selector-option"
+                            disabled={!model.autoAvailable()}
+                            aria-pressed={model.current()?.provider.id === "auto" && model.current()?.id === "auto"}
+                            title={
+                              model.autoAvailable()
+                                ? "自动选择已授权、能力匹配且响应良好的模型"
+                                : "暂无已授权且已连接的可见模型，请先配置 Auto 候选模型"
+                            }
+                            onClick={() => {
+                              if (!model.autoAvailable()) return
+                              model.set({ providerID: "auto", modelID: "auto" })
+                              props.onModelSelect?.({ providerId: "auto", modelId: "auto", isExternal: false })
+                              setStore("submenu", null)
+                            }}
+                          >
+                            <span>自动 Auto</span>
+                            <Show when={model.current()?.provider.id === "auto" && model.current()?.id === "auto"}>
+                              <MenuCheckmark />
+                            </Show>
+                          </button>
+                        </Show>
                         <ModelList
                           provider={props.provider}
                           model={props.model}

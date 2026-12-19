@@ -1,0 +1,148 @@
+import { expect, spyOn, test } from "bun:test"
+import { plugin } from "bun"
+import solid from "vite-plugin-solid"
+import { createComponent } from "solid-js"
+import { createStore } from "solid-js/store"
+import { render } from "solid-js/web"
+
+// Run separately with --conditions=browser --preload ./happydom.ts.
+const transform = solid({ hot: false }).transform
+if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
+plugin({
+  name: "model-selector-dom-test",
+  setup(build) {
+    build.onLoad({ filter: /\.(svg|png)$/ }, (args) => ({
+      contents: `export default ${JSON.stringify(args.path)}`,
+      loader: "js",
+    }))
+    build.onLoad({ filter: /\.tsx$/ }, async (args) => {
+      const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
+      if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
+        throw new Error("Solid component could not be compiled")
+      return { contents: result.code, loader: "ts" }
+    })
+  },
+})
+const { ModelSelectorPopover, ModelTriggerLabel } = await import("./dialog-select-model")
+const language = await import("@/context/language")
+const i18n = await import("@opencode-ai/ui/context/i18n")
+
+async function selector(input: { available?: boolean; enabled?: boolean; provider?: string } = {}) {
+  const [state, setState] = createStore({ providerID: "provider", modelID: "manual" })
+  const selections: unknown[] = []
+  const model = {
+    autoEnabled: () => input.enabled !== false,
+    autoAvailable: () => input.available !== false,
+    current: () => ({
+      id: state.modelID,
+      name: state.modelID === "auto" ? "自动 Auto" : "Manual",
+      provider: { id: state.providerID, name: "Provider" },
+    }),
+    list: () => [
+      {
+        id: "manual",
+        name: "Manual",
+        provider: { id: "provider", name: "Provider" },
+        limit: {},
+        capabilities: { reasoning: false, input: {} },
+      },
+    ],
+    visible: () => true,
+    set: (item: { providerID: string; modelID: string }) => setState(item),
+    variant: { list: () => [], current: () => undefined },
+  } as unknown as NonNullable<Parameters<typeof ModelSelectorPopover>[0]["model"]>
+  const spies = [
+    spyOn(language, "useLanguage").mockReturnValue({ t: (key: string) => key } as ReturnType<
+      typeof language.useLanguage
+    >),
+    spyOn(i18n, "useI18n").mockReturnValue({ t: (key: string) => key } as ReturnType<typeof i18n.useI18n>),
+  ]
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(
+    () =>
+      createComponent(ModelSelectorPopover, {
+        model,
+        provider: input.provider,
+        triggerAs: "button",
+        triggerProps: { "aria-label": "select model" },
+        onModelSelect: (item) => selections.push(item),
+        get children() {
+          return createComponent(ModelTriggerLabel, { model })
+        },
+      }),
+    container,
+  )
+  container.querySelector<HTMLButtonElement>("button")!.click()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const menu = document.querySelector('[data-component="model-selector-menu"]')!
+  expect(menu.textContent).not.toContain("自动 Auto")
+  const openModels = async () => {
+    menu.querySelector<HTMLButtonElement>('[data-slot="model-selector-row"]')!.click()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return document.querySelector('[data-component="model-selector-submenu"][data-kind="model"]')!
+  }
+  return {
+    state,
+    selections,
+    container,
+    openModels,
+    dispose() {
+      dispose()
+      container.remove()
+      spies.forEach((spy) => spy.mockRestore())
+    },
+  }
+}
+
+test("shared Insight/Design selector selects Auto in the model submenu and returns to manual", async () => {
+  const view = await selector()
+  try {
+    const submenu = await view.openModels()
+    const auto = submenu.querySelector<HTMLButtonElement>('button[data-slot="model-selector-option"]')!
+    expect(auto.textContent).toBe("自动 Auto")
+    expect(
+      auto.compareDocumentPosition(submenu.querySelector('[data-component="list"]')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    auto.click()
+    expect(view.state).toEqual({ providerID: "auto", modelID: "auto" })
+    expect(view.selections).toEqual([{ providerId: "auto", modelId: "auto", isExternal: false }])
+    expect(view.container.textContent).toBe("自动 Auto")
+    const reopened = await view.openModels()
+    expect(reopened.querySelector('[aria-pressed="true"] [data-slot="model-selector-check"]')).not.toBeNull()
+    reopened.querySelector<HTMLButtonElement>('[data-slot="list-item"]')!.click()
+    expect(view.state).toEqual({ providerID: "provider", modelID: "manual" })
+    expect(view.container.textContent).toBe("Manual")
+  } finally {
+    view.dispose()
+  }
+})
+
+test("Auto is visible but disabled without authorized available models", async () => {
+  const view = await selector({ available: false })
+  try {
+    const auto = (await view.openModels()).querySelector<HTMLButtonElement>(
+      'button[data-slot="model-selector-option"]',
+    )!
+    expect(auto.disabled).toBe(true)
+    expect(auto.title).toContain("请先配置 Auto 候选模型")
+    auto.click()
+    expect(view.state.modelID).toBe("manual")
+    expect(view.selections).toEqual([])
+  } finally {
+    view.dispose()
+  }
+})
+
+test.each([{ enabled: false }, { provider: "provider" }])(
+  "Auto respects feature flag and provider-only selectors: %j",
+  async (input) => {
+    const view = await selector(input)
+    try {
+      expect((await view.openModels()).textContent).not.toContain("自动 Auto")
+    } finally {
+      view.dispose()
+    }
+  },
+)

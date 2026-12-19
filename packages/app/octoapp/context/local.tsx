@@ -104,6 +104,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     })
 
     const validModel = (model: ModelKey) => {
+      if (model.providerID === "auto" && model.modelID === "auto") return true
       return !!models.find(model) && connected().has(model.providerID) && models.visible(model)
     }
 
@@ -250,6 +251,15 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         fallback,
       )
       if (!item) return undefined
+      if (item.providerID === "auto" && item.modelID === "auto") {
+        const approved = models.list().filter((model) => sync.data.config.modelRouting?.allowedModels?.includes(`${model.provider.id}/${model.id}`))
+        const base = approved[0] ?? models.list()[0]
+        if (!base) return undefined
+        return { ...base, id: "auto", name: "自动 Auto", isExternal: false, variants: {},
+          capabilities: { ...base.capabilities, toolcall: approved.some((model) => model.capabilities.toolcall),
+            input: { ...base.capabilities.input, image: approved.some((model) => model.capabilities.input.image) } },
+          provider: { ...base.provider, id: "auto", name: "Auto" } }
+      }
       return models.find(item)
     }
 
@@ -329,6 +339,15 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const recent = createMemo(() => models.recent.list().map(models.find).filter(Boolean))
 
     const model = {
+      autoEnabled() {
+        return sync.data.config.modelRouting?.enabled !== false
+      },
+      autoAvailable() {
+        const routing = sync.data.config.modelRouting
+        return routing?.enabled !== false && models.list().some((item) =>
+          routing?.allowedModels?.includes(`${item.provider.id}/${item.id}`) &&
+          connected().has(item.provider.id) && models.visible({ providerID: item.provider.id, modelID: item.id }))
+      },
       ready: models.ready,
       current,
       /** 指定会话的已持久化模型选择(供 LocalProvider 外部读取——如 Make 模型桥的水合)。

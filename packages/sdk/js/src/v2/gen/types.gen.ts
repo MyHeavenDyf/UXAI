@@ -1310,6 +1310,12 @@ export type Config = {
   disabled_providers?: Array<string>
   enabled_providers?: Array<string>
   model?: string
+  modelRouting?: {
+    enabled?: boolean
+    failoverEnabled?: boolean
+    idleTimeoutMs?: number
+    allowedModels?: Array<string>
+  }
   small_model?: string
   default_agent?: string
   username?: string

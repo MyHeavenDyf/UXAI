@@ -8,6 +8,7 @@ import { Plugin } from "@/plugin"
 import { Snapshot } from "@/snapshot"
 import * as Session from "./session"
 import { LLM } from "./llm"
+import { ModelRouting } from "./model-routing"
 import { MessageV2 } from "./message-v2"
 import {
   AUTOMATIC_COMPACTION_ENABLED,
@@ -214,6 +215,7 @@ export const layer: Layer.Layer<
         estimatedOutputChars: 0,
       }
       let aborted = false
+      let autoRouting = false
       // 模型状态追踪：一次 process() = 一个逻辑请求（DECISIONS D-08）。
       let activeModelRequestID: string | undefined
       const slog = log.clone().tag("session.id", input.sessionID).tag("messageID", input.assistantMessage.id)
@@ -330,6 +332,7 @@ export const layer: Layer.Layer<
       const handleEvent = Effect.fnUntraced(function* (value: StreamEvent) {
         switch (value.type) {
           case "start":
+            if (autoRouting) yield* session.updateMessage(ctx.assistantMessage)
             yield* status.set(ctx.sessionID, { type: "busy" })
             return
 
@@ -854,6 +857,7 @@ export const layer: Layer.Layer<
       })
 
       const process = Effect.fn("SessionProcessor.process")(function* (streamInput: LLM.StreamInput) {
+        autoRouting = ModelRouting.isAuto(streamInput.user.model)
         slog.info("process")
         ctx.needsCompaction = false
         ctx.shouldBreak = (yield* config.get()).experimental?.continue_loop_on_deny !== true
@@ -922,6 +926,24 @@ export const layer: Layer.Layer<
             ctx.reasoningMap = {}
             const stream = llm.stream({
               ...streamInput,
+              onModelSelected(model) {
+                ctx.model = model
+                ctx.assistantMessage.modelID = model.id
+                ctx.assistantMessage.providerID = model.providerID
+              },
+              onRoutingStatus(attempt) {
+                return status.set(
+                  ctx.sessionID,
+                  attempt === undefined
+                    ? { type: "busy" }
+                    : {
+                        type: "retry",
+                        attempt,
+                        message: "正在尝试其他可用模型…",
+                        next: Date.now(),
+                      },
+                )
+              },
               trackingMessageID: ctx.assistantMessage.id,
               modelRequest: {
                 requestID: modelRequestID,
@@ -949,6 +971,7 @@ export const layer: Layer.Layer<
             ),
             Effect.retry(
               SessionRetry.policy({
+                disabled: autoRouting,
                 provider: ctx.model.providerID,
                 parse,
                 set: (info) => {

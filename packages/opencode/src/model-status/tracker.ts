@@ -4,6 +4,8 @@ import { COUNTED_KINDS, type RequestKind } from "./reason"
 export type TrackedState = "active" | "queued"
 
 export interface TrackedRequest {
+  /** Health/config generation captured by the manager; late old-scope outcomes are ignored. */
+  healthGeneration?: number
   requestID: string
   sessionID?: string
   /** Directory that owns the request; used to clean up when an instance is disposed. */

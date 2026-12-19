@@ -1,4 +1,5 @@
 import os from "os"
+import { createHash } from "node:crypto"
 import fuzzysort from "fuzzysort"
 import { Config } from "@/config/config"
 import { mapValues, mergeDeep, omit, pickBy, sortBy } from "remeda"
@@ -31,7 +32,13 @@ import { BusEvent } from "@/bus/bus-event"
 import * as ProviderTransform from "./transform"
 import { ModelID, ProviderID } from "./schema"
 import { AuthError } from "@/session/message"
-import { modelRequestBody, modelsApiCatalog, modelsApiGeneration, modelsApiProviderUrlCached } from "@/plugin/model-headers"
+import {
+  modelRequestBody,
+  modelsApiCatalog,
+  modelsApiCatalogCached,
+  modelsApiGeneration,
+  modelsApiProviderUrlCached,
+} from "@/plugin/model-headers"
 
 const log = Log.create({ service: "provider" })
 const decodeModelsApiProvider = Schema.decodeUnknownOption(ModelsDev.Provider)
@@ -1380,6 +1387,7 @@ export function defaultModelIDs<T extends { models: Record<string, { id: string 
 }
 
 export interface Interface {
+  readonly routingModels?: () => Effect.Effect<{ models: Model[]; scope: string }>
   readonly list: () => Effect.Effect<Record<ProviderID, Info>>
   readonly getProvider: (providerID: ProviderID) => Effect.Effect<Info>
   readonly getModel: (providerID: ProviderID, modelID: ModelID) => Effect.Effect<Model>
@@ -1410,6 +1418,7 @@ export interface ProbeEndpoint {
 }
 
 interface State {
+  authGeneration: number
   remoteCatalogSignature?: string
   remoteCatalog?: Record<string, unknown>
   models: Map<string, LanguageModelV3>
@@ -1577,6 +1586,7 @@ const layer: Layer.Layer<
 
     const state = yield* InstanceState.make<State>(() =>
       Effect.gen(function* () {
+        const authGeneration = Auth.generation()
         using _ = log.time("state")
         const bridge = yield* EffectBridge.make()
         const cfg = yield* config.get()
@@ -1966,6 +1976,7 @@ const layer: Layer.Layer<
         log.info("state:deleted-providers", { deletedIDs })
 
         return {
+          authGeneration,
           models: languages,
           providers,
           sdk,
@@ -2779,7 +2790,61 @@ const layer: Layer.Layer<
       } satisfies ProbeEndpoint
     })
 
+    const routingModels = Effect.fn("Provider.routingModels")(function* () {
+      const current = yield* InstanceState.get(state)
+      const cfg = yield* config.get()
+      const envs = yield* env.all()
+      const catalog = modelsApiCatalogCached()
+      const models = Object.values(current.providers).flatMap((info) => {
+        if (typeof info.options.fetch === "function") return []
+        if (Auth.revision(info.id) > current.authGeneration) return []
+        if (cfg.disabled_providers?.includes(info.id)) return []
+        if (cfg.enabled_providers && !cfg.enabled_providers.includes(info.id)) return []
+        // A remote catalog is the server authority; stale/fallback entries never grant Auto access.
+        const remote = catalog ? Option.getOrUndefined(decodeModelsApiProvider(catalog[info.id])) : undefined
+        const authorized = remote ? new Set(Object.values(remote.models).map((model) => model.id)) : undefined
+        if (info.source === "remote" && !remote) return []
+        if (info.options.requires_api_key === true && !info.key) return []
+        if (
+          info.source !== "remote" &&
+          !info.key &&
+          info.source !== "api" &&
+          !info.options.apiKey &&
+          !info.env.some((name) => envs[name])
+        )
+          return []
+        return Object.values(info.models).filter((model) => {
+          if (model.defaultDisabled || model.status === "deprecated") return false
+          if (authorized && !authorized.has(model.id)) return false
+          if (cfg.provider?.[info.id]?.blacklist?.includes(model.id)) return false
+          const whitelist = cfg.provider?.[info.id]?.whitelist
+          return !whitelist || whitelist.includes(model.id)
+        })
+      })
+      return {
+        models,
+        // Digest is memory-only; never expose endpoints or credentials in diagnostics.
+        scope: createHash("sha256")
+          .update(
+            JSON.stringify([
+              modelsApiGeneration(),
+              current.remoteCatalogSignature,
+              cfg.provider,
+              Object.values(current.providers).map((info) => [
+                info.id,
+                info.key,
+                info.options,
+                Auth.revision(info.id),
+                info.env.map((name) => envs[name]),
+              ]),
+            ]),
+          )
+          .digest("hex"),
+      }
+    })
+
     return Service.of({
+      routingModels,
       list,
       getProvider,
       getModel,

@@ -37,6 +37,50 @@ afterEach(async () => {
 })
 
 describe("ModelStatus manager", () => {
+  test("routing only trusts performance windows whose samples are explicitly comparable", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.checkRoutingScope("comparable-window")
+      for (let index = 0; index < 5; index++) {
+        begin(`comparable-${index}`)
+        ModelStatus.track.firstToken(`comparable-${index}`, 100)
+        ModelStatus.track.end(`comparable-${index}`, "success", undefined,
+          { durationMs: 1100, outputTokens: 100, routingComparable: true })
+      }
+      expect(ModelStatus.routingSnapshot(KEY).performanceFresh).toBe(true)
+      begin("incomparable")
+      ModelStatus.track.firstToken("incomparable", 100)
+      ModelStatus.track.end("incomparable", "success", undefined,
+        { durationMs: 1100, outputTokens: 100, routingComparable: false })
+      expect(ModelStatus.routingSnapshot(KEY).performanceFresh).toBe(false)
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("available")
+    })
+  })
+  test("routing scope invalidation clears performance and fences old probe results", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.checkRoutingScope("credential-scope-a")
+      const generation = ModelStatus.nextGeneration()
+      const probe = {
+        status: "healthy" as const,
+        checkedAt: Date.now(),
+        consecutiveFailures: 0,
+        source: "provider_api" as const,
+        generation,
+      }
+      expect(ModelStatus.applyProbeResult(KEY, probe)).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("available")
+      begin("old-credential-request")
+      ModelStatus.checkRoutingScope("credential-scope-b")
+      expect(ModelStatus.applyProbeResult(KEY, probe)).toBe(false)
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("unknown")
+      ModelStatus.track.end("old-credential-request", "success")
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("unknown")
+      expect(ModelStatus.peek(directory)?.speed.size).toBe(0)
+      expect(ModelStatus.acquireRouting(KEY, true)).toBeFunction()
+      expect(ModelStatus.acquireRouting("other::model", true)).toBeUndefined()
+    })
+  })
   test("registered models start unknown", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])

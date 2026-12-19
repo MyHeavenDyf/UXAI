@@ -1,0 +1,262 @@
+import { Effect } from "effect"
+import type { Config } from "@/config/config"
+import type { Provider } from "@/provider/provider"
+import { ModelStatus } from "@/model-status/manager"
+import { ModelKey } from "@/model-status/key"
+import { ModelStatusClassify } from "@/model-status/classify"
+import { InstanceState } from "@/effect/instance-state"
+import { Token } from "@/util/token"
+import type { LLM } from "./llm"
+
+export const AUTO = { providerID: "auto", modelID: "auto" } as const
+export const isAuto = (model: { providerID: string; modelID: string }) =>
+  model.providerID === AUTO.providerID && model.modelID === AUTO.modelID
+
+export type Requirements = {
+  modalities: Set<"text" | "image" | "audio" | "video" | "pdf" | "unsupported">
+  tools: boolean
+  inputTokens: number
+  outputTokens: number
+  npm?: string
+}
+
+/** Includes nested tool results (screenshots), without dropping or rewriting payloads. */
+export function modalities(
+  value: unknown,
+  result = new Set<"text" | "image" | "audio" | "video" | "pdf" | "unsupported">(["text"]),
+) {
+  if (!value || typeof value !== "object") return result
+  if (value instanceof Uint8Array || value instanceof ArrayBuffer || value instanceof URL) return result
+  if (Array.isArray(value)) {
+    value.forEach((item) => modalities(item, result))
+    return result
+  }
+  const item = value as Record<string, unknown>
+  const mime = typeof item.mediaType === "string" ? item.mediaType : typeof item.mime === "string" ? item.mime : ""
+  if (item.type === "image" || item.type === "image-data" || item.type === "image-url" || mime.startsWith("image/"))
+    result.add("image")
+  if (mime.startsWith("audio/")) result.add("audio")
+  if (mime.startsWith("video/")) result.add("video")
+  if (mime === "application/pdf") result.add("pdf")
+  if (item.type === "file" && !/^(image|audio|video)\//.test(mime) && mime !== "application/pdf")
+    result.add("unsupported")
+  if (mime.startsWith("image/") && !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime))
+    result.add("unsupported")
+  Object.values(item).forEach((value) => {
+    if (value && typeof value === "object" && !(value instanceof Uint8Array) && !(value instanceof URL))
+      modalities(value, result)
+  })
+  return result
+}
+
+export function requirements(input: LLM.StreamInput): Requirements {
+  return {
+    modalities: modalities(input.messages),
+    tools: Object.keys(input.tools).length > 0,
+    inputTokens: Token.estimateValue([input.system, input.messages, input.tools]),
+    outputTokens: Math.min(input.model.limit.output, 32_000),
+    npm: input.model.api.npm,
+  }
+}
+
+export type Health = ReturnType<typeof ModelStatus.routingSnapshot>
+
+export function rank(
+  models: Provider.Model[],
+  req: Requirements,
+  health: (key: string) => Health,
+  attempted: ReadonlySet<string>,
+  current?: string,
+) {
+  const candidates = models.flatMap((model) => {
+    const key = ModelKey.make(model.providerID, model.id)
+    if (attempted.has(key) || !model.capabilities.output.text || (req.tools && !model.capabilities.toolcall)) return []
+    if ([...req.modalities].some((type) => type === "unsupported" || !model.capabilities.input[type])) return []
+    if (req.npm && req.npm !== model.api.npm) return []
+    // Only adapters with a controllable SDK retry budget and local tool execution participate.
+    if (!["@ai-sdk/openai-compatible", "@ai-sdk/openai", "@ai-sdk/anthropic", "@ai-sdk/google"].includes(model.api.npm))
+      return []
+    if (
+      model.limit.output < req.outputTokens ||
+      model.limit.context < req.inputTokens + req.outputTokens ||
+      (model.limit.input ?? model.limit.context) < req.inputTokens
+    )
+      return []
+    const h = health(key)
+    if (
+      h.availability === "unavailable" ||
+      h.retryAfterMs > 0 ||
+      [
+        "PROVIDER_RATE_LIMITED",
+        "AUTH_FAILED",
+        "QUOTA_EXHAUSTED",
+        "MODEL_ACCESS_DENIED",
+        "MODEL_NOT_FOUND",
+        "NETWORK_ERROR",
+      ].includes(h.reasonCode ?? "")
+    )
+      return []
+    const fresh =
+      h.performanceFresh && req.modalities.size === 1 && req.inputTokens <= 16_000 && !model.capabilities.reasoning
+    const tier =
+      h.availability === "available"
+        ? h.healthConfidence === "high" && fresh
+          ? 0
+          : 1
+        : h.availability === "busy"
+          ? 2
+          : 3
+    const ect =
+      fresh && h.ttftMs !== null && h.tokensPerSecond !== null && h.tokensPerSecond > 0
+        ? h.ttftMs + (Math.min(req.outputTokens, req.tools ? 1024 : 512) / h.tokensPerSecond) * 1000
+        : null
+    return [{ model, key, tier, ect }]
+  })
+  const tier = Math.min(...candidates.map((item) => item.tier))
+  // Partial performance data must not invent an ordering between incomparable models.
+  const comparable = candidates.filter((item) => item.tier === tier).every((item) => item.ect !== null)
+  return candidates.sort(
+    (a, b) =>
+      a.tier - b.tier ||
+      Number(b.key === current) - Number(a.key === current) ||
+      (comparable ? (a.ect ?? 0) - (b.ect ?? 0) : 0) ||
+      a.key.localeCompare(b.key),
+  )
+}
+
+export const select = (
+  provider: Provider.Interface,
+  cfg: Config.Info,
+  req: Requirements,
+  attempted: ReadonlySet<string> = new Set(),
+  current?: string,
+  leased = false,
+) =>
+  Effect.gen(function* () {
+    if (cfg.modelRouting?.enabled === false || !provider.routingModels)
+      return yield* Effect.fail(new Error("Auto 选模未启用，请手动选择模型"))
+    const snapshot = yield* provider.routingModels()
+    const ctx = yield* InstanceState.context
+    ModelStatus.checkRoutingScope(snapshot.scope, ctx)
+    const approved = new Set(cfg.modelRouting?.allowedModels ?? [])
+    const candidates = rank(
+      snapshot.models.filter((model) => approved.has(`${model.providerID}/${model.id}`)),
+      req,
+      (key) => ModelStatus.routingSnapshot(key, ctx),
+      attempted,
+      current,
+    ).filter((item) => (leased && item.key === current) || ModelStatus.routingEligible(item.key, item.tier === 3, ctx))
+    if (!candidates.length)
+      return yield* Effect.fail(new Error("Auto 无符合权限、数据授权、能力或健康要求的模型，请手动选择模型"))
+    return { ...candidates[0], scope: snapshot.scope }
+  })
+
+export class IdleTimeout extends Error {
+  constructor() {
+    super("模型无响应，生成已中断，请重试或手动选择模型")
+    this.name = "ModelRoutingIdleTimeout"
+  }
+}
+
+export function recoverable(error: unknown) {
+  if (error instanceof IdleTimeout) return true
+  const extracted = ModelStatusClassify.extract(error)
+  if (ModelStatusClassify.classify(extracted).kind === "definitive") return false
+  if (/content[_ -]?(filter|policy)|safety|refusal/i.test(`${extracted.name ?? ""} ${extracted.message ?? ""}`))
+    return false
+  return [429, 502, 503, 504].includes(extracted.statusCode ?? 0)
+}
+
+export const isProgress = (event: LLM.Event) =>
+  ((event.type === "text-delta" || event.type === "reasoning-delta") && event.text.length > 0) ||
+  (event.type === "tool-input-delta" && event.delta.length > 0)
+
+/** One timer per active model attempt. Parsed deltas alone reset the idle deadline. */
+export class Watchdog {
+  private cancelTimer: (() => void) | undefined
+  private reject: ((error: Error) => void) | undefined
+  private readonly expired = new Promise<never>((_, reject) => {
+    this.reject = reject
+  })
+  private lastProgress = 0
+  private paused = false
+  committed = false
+  waited = 0
+
+  constructor(
+    readonly timeout: number,
+    readonly ctrl: AbortController,
+    readonly valid: () => boolean = () => true,
+    readonly scope?: string,
+    private readonly clock = {
+      now: () => performance.now(),
+      schedule: (callback: () => void, ms: number) => {
+        const timer = setTimeout(callback, ms)
+        return () => clearTimeout(timer)
+      },
+    },
+  ) {
+    void this.expired.catch(() => {})
+  }
+
+  start() {
+    this.reset()
+  }
+
+  private reset() {
+    this.cancelTimer?.()
+    this.lastProgress = this.clock.now()
+    if (this.paused) return
+    this.cancelTimer = this.clock.schedule(() => {
+      this.waited = this.clock.now() - this.lastProgress
+      // Event-loop suspension cannot distinguish sleep from a stalled provider. Stop, do not fan out.
+      const error = this.waited > this.timeout + 5_000 ? new Error("连接等待已中断，请重试") : new IdleTimeout()
+      this.reject?.(error)
+      this.ctrl.abort(error)
+    }, this.timeout)
+  }
+
+  tool() {
+    this.assert()
+    this.committed = true
+    this.paused = true
+    this.cancelTimer?.()
+  }
+
+  assert() {
+    this.ctrl.signal.throwIfAborted()
+    if (!this.valid()) {
+      this.ctrl.abort()
+      throw new Error("Auto 模型权限或配置已变更，请重新选择模型")
+    }
+  }
+
+  async *events(source: AsyncIterable<LLM.Event>) {
+    const iterator = source[Symbol.asyncIterator]()
+    try {
+      while (true) {
+        const next = await Promise.race([iterator.next(), this.expired])
+        this.assert()
+        if (next.done) return
+        const event = next.value
+        if (event.type === "error") throw event.error
+        if (isProgress(event)) this.reset()
+        // Existing Harness persists these events immediately. Never replace committed fragments.
+        if (["text-start", "reasoning-start", "tool-input-start", "tool-call", "finish-step"].includes(event.type))
+          this.committed = true
+        yield event
+      }
+    } finally {
+      this.ctrl.abort()
+      this.dispose()
+      // Do not wait for a provider that ignores Abort. It has no remaining write path.
+      void iterator.return?.().catch(() => {})
+    }
+  }
+
+  dispose() {
+    this.cancelTimer?.()
+  }
+}
+
+export * as ModelRouting from "./model-routing"

@@ -11,6 +11,8 @@ import { useLanguage } from "@/context/language"
 import { useModels } from "@/context/models"
 import { SettingsList } from "./settings-list"
 import { modelListSorting } from "@/utils/provider-sort"
+import { useGlobalSync } from "@/context/global-sync"
+import { showToast } from "@opencode-ai/ui/toast"
 
 type ModelItem = ReturnType<ReturnType<typeof useModels>["list"]>[number]
 
@@ -28,6 +30,12 @@ const ListEmptyState: Component<{ message: string; filter: string }> = (props) =
 export const SettingsModels: Component = () => {
   const language = useLanguage()
   const models = useModels()
+  const sync = useGlobalSync()
+  const routing = () => sync.data.config.modelRouting
+  const saveRouting = (patch: { failoverEnabled?: boolean; idleTimeoutMs?: number }) =>
+    sync.updateConfig({ modelRouting: { ...routing(), ...patch } }).catch((error: unknown) => {
+      showToast({ title: "自动选模设置保存失败", description: error instanceof Error ? error.message : String(error) })
+    })
   const modelItems = createMemo(() => models.list())
 
   const list = useFilteredList<ModelItem>({
@@ -39,6 +47,27 @@ export const SettingsModels: Component = () => {
 
   return (
     <div data-settings-models class="flex flex-col h-full min-h-0 overflow-y-auto pb-10 sm:pb-10">
+      <Show when={routing()?.enabled !== false && (routing()?.allowedModels?.length ?? 0) > 0}>
+        <div class="flex flex-col gap-3 py-4">
+          <Switch checked={routing()?.failoverEnabled !== false} onChange={(failoverEnabled) => void saveRouting({ failoverEnabled })}>
+            Auto 超时自动切换
+          </Switch>
+          <label class="flex items-center justify-between gap-3 text-13-regular">
+            <span>无响应等待时间（15–600 秒，仅 Auto 生效）</span>
+            <input aria-label="Auto 无响应等待秒数" type="number" min="15" max="600" step="1"
+              class="w-24 rounded border border-border-base px-2 py-1"
+              value={(routing()?.idleTimeoutMs ?? 60_000) / 1000}
+              onChange={(event) => {
+                const seconds = Number(event.currentTarget.value)
+                if (!Number.isInteger(seconds) || seconds < 15 || seconds > 600) {
+                  event.currentTarget.value = String((routing()?.idleTimeoutMs ?? 60_000) / 1000)
+                  return
+                }
+                void saveRouting({ idleTimeoutMs: seconds * 1000 })
+              }} />
+          </label>
+        </div>
+      </Show>
       <div class="sticky top-0 z-10" style="background: linear-gradient(to bottom, #fff calc(100% - 12px), transparent);">
         <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", gap: "8px", padding: "12px 0" }}>
           <div style={{ "font-size": "14px", "line-height": "22px", color: "rgba(0, 0, 0, 0.9)", "font-weight": "bold" }}>

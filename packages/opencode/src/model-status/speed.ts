@@ -8,6 +8,7 @@
 export type SpeedState = "unknown" | "normal" | "slow"
 
 export interface SpeedSample {
+  routingComparable?: boolean
   /** Time to first token in ms. */
   ttftMs: number
   /** Output tokens per second, when the caller could measure it. */
@@ -38,11 +39,13 @@ export interface SpeedConfig {
 }
 
 export interface SpeedEvaluation {
+  routingComparable?: boolean
   state: SpeedState
   samples: number
   p50Ms?: number
   p90Ms?: number
   baselineMs?: number
+  tokensPerSecond?: number
   slowShare?: number
   source: "runtime" | "probe"
 }
@@ -154,6 +157,8 @@ export class SpeedTracker {
       p50Ms: percentile(sorted, 0.5),
       p90Ms: percentile(sorted, 0.9),
       baselineMs: this.baselineMs,
+      tokensPerSecond: this.baselineTps,
+      routingComparable: this.samples.every((sample) => sample.routingComparable === true),
       slowShare: this.slowShare(config),
       source: this.source,
     }
