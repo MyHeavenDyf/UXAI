@@ -6,6 +6,8 @@
 > 当前完成度以 `PROGRESS.md` 第十五轮、`TEST_MATRIX.md` §30–§31 与 `m10/AT_CHECKLIST.md` 为准；
 > 本文的「PARTIAL」结论**继续有效**（M10-E…M10-H、M10-J 其余项未完成）。
 
+> **M11 口径（2026-12-19，第一百五十二批）**：M11 进行中，**DoD 未满足、不发布**；当前状态以 `m11/README.md`、`m11/AT_CHECKLIST.md` 与 `RELEASE_CHECKLIST.md` §15 为准。M11-0-14 的最终 SHA 全量复验/重打包/GUI 尚未执行；dev 仅试合并（未授权正式集成）。
+
 
 - 分支：`exp/harness-base-switch`
 - 验收 HEAD：第九轮用户实测修复提交（`git log -1`；第八轮基线 `99afdfdb0` + 任务 UI 计划 `bf40afedc`；运行时代码与 soak 启动点无功能性差异）

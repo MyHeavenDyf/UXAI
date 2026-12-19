@@ -23,6 +23,7 @@
 | 第一百五十批 | `c53730e91` | M11-0-13 推理档位错误码专用 UI 映射 |
 | 第一百五十一批 | `f7a2ca639` | M11-0-15 M10-B-5 打包源固化与 Node 门槛对齐 |
 | 第一百五十二批 | （本提交） | M11-A-1 试合并重跑（36 文件 / 133 块） |
+| 第一百五十三批 | （本提交） | M11-0-16 账本重签：RELEASE_CHECKLIST §15 / FINAL_ACCEPTANCE / AT 主表与 0.3 注 / TEST_REPORT / README 顶部 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -60,7 +61,7 @@
 | M11-0-13 M10-A-1 / M10-0-5 收尾 | 部分（推理档位映射 + 决策记录） | `m11/M11-0-13_M10-A-1-M10-0-5.md` | 推理档位错误码专用 toast；D05 纯前端/刷新即丢；R-122/R-123 记录；**忙时切换提示与 make 空态 gate 未做** |
 | M11-0-14 重跑与重打包 | 未执行 | — | 需在最终 SHA 上做 |
 | M11-0-15 M10-B 遗留 | 部分（打包源固化已实施） | `m11/M11-0-15_M10-B-leftovers.md` | OCTO_DSH_SOURCE 必填、EXPECTED_DSH=0.3.0-rc.2、Node ^24.22.3 \|\| >=26.13.1、supportsDshNode；settings-controller 未激活根因未定位（自投影兜底测试覆盖） |
-| M11-0-16 账本收口 | WIP | 本文件 | 139 批已补登；M11 台账/审计脚本已建（exit 0）；未跟踪 docs 入库、`.icons-cache.json` 忽略；DOD 第 8 行修复、#9/#10 口径纠正、R-115/R-153 状态更新；**剩余**：RELEASE_CHECKLIST §14 / FINAL_ACCEPTANCE / AT 主表 / TEST_REPORT 指针重签 |
+| M11-0-16 账本收口 | WIP（重签已完成，最终复验待 M11-0-14） | 本文件 | 139 批补登；M11 台账/审计脚本（exit 0）；未跟踪 docs 入库、`.icons-cache.json` 忽略；DOD 第 8 行/#9/#10/R-115/R-153 更新；**RELEASE_CHECKLIST §15、FINAL_ACCEPTANCE、AT 主表/0.3 注、TEST_REPORT 指针、README 顶部均已刷新**；最终 SHA 全量复验待 M11-0-14 |
 
 ## M11-A（dev 集成）
 

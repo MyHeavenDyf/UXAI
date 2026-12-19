@@ -306,3 +306,24 @@ submit 控制面判定 + 会话级串行锁、长程任务启动自恢复 + 真�
 | 决策点 | [ ] **待答复** | D4–D11 未获答复；新增决策点见 `m10/DECISIONS_PENDING.md`（**A 阻塞级 D-12**） |
 
 **结论：不发布**（未获授权；且上表「部分 / 未执行 / BLOCKED / 待答复」项未完成）。
+
+## 15. 第十六轮 M11 收口（2026-12-19，进行中，非发布签收）
+
+> 本节只记录 M11 当前实际执行态，**不是发布签收**；历史 §9–§14 保持原样。
+> 详细条目与测试证据见 `m11/README.md`、`m11/AT_CHECKLIST.md`。
+
+| 项 | 状态 | 证据 / 缺口 |
+|---|---|---|
+| M11-0 安全残留 | **实现完成（GUI 待验）** | R-166（8 处理器不落表 + URL 校验）、R-164 `local:` 允许根、R-163 残留（list-directory/export-zip/html-to-pdf/run-pixso-build）、R-159 7 处 iframe 严格沙箱；R-165 ① studio_mode/幂等键已修，其余 5 条与 D-R165-1（Studio board FK）未做 |
+| M11-0 D12 终端 | **实现完成（GUI 待验）** | `/make` 与 `/insight` 挂 TerminalProvider/TerminalPanel/入口/命令；不挂 DSH 终端包 |
+| M11-0 AT-23 / C-1 / `/insight` | **实现完成（GUI 待验）** | formatElapsed/文件任务/上下文用量/C-1/会话菜单/eventStream/发送失败 toast/定时任务 i18n；`/insight` 挂 Dock+收据、`/make` 加 C-1 入口；`Session.Event.Diff` 未接入已记录 |
+| M11-0 D-AT08-1 | **通过** | plans 上界作用于已加载窗口；两条 `test.failing` 转正；R-151 关闭 |
+| M11-0 session-resolve / C-6 / C-2 | **实现完成** | header 形状修复；OCTO_RUNTIME_EXPOSED + 双栈 `/experimental/runtime/capabilities`；C-2 记录 |
+| M11-0 M10-D / M10-A-1 / M10-0-5 | **部分** | D-6/D-9 已实施；推理档位错误码映射已实施；D05 纯前端、R-122/R-123 记录；忙时切换 UI 提示与 make 空态 gate 未做 |
+| M11-0 M10-B 遗留 | **部分** | 打包源固化 + Node engines 对齐已实施；settings-controller 未激活根因未定位（自投影兜底测试覆盖） |
+| M11-0 账本 | **部分** | M10/M11 四向审计 exit 0；M11 台账/AT 清单建立；本表已加 M11 节；最终重签待 M11-0-14 |
+| 最终 SHA 全量复验 | **未执行** | runtime 0.3/0.2.2、server 双口径、app、desktop、typecheck、0.3 打包、CDP GUI 均待 M11-0-14 重跑 |
+| dev 集成 | **仅试合并** | M11-A-1：36 文件 / 133 块、`src/runtime` 0 冲突；未授权正式集成 |
+| M11-A/B/C/D | **未完成** | M11-A-2 之后、C-4 S2–S4、M10-E…H、R-94/DMG/CI/J-3/真实 provider 均未做 |
+
+**结论：不发布**（未获授权；M11 DoD 未满足）。

@@ -5,6 +5,7 @@
 > **未执行 / BLOCKED** = 没有证据。**不得以推断代替证据，不得把 skip 当通过。**
 > 任务书：`docs/goal/OctoAgent_DSH_M10合入前复核与多Agent工作台任务书_20261218.md` §14。
 > 基线：`exp/harness-base-switch` @ `02bd77c9c`；本轮提交：`3c0271eca`（M10-0 八条 + M10-I-1 + M10-B-1）。
+> **M11（2026-12-19 起）**：M11 新增验收 **AT-25…AT-30** 见 `m11/AT_CHECKLIST.md`；本表 AT-01…AT-24 在 M11 最终 SHA 上的重跑/重签待 **M11-0-14**（未执行）。
 
 | AT | 判据 | 状态 | 证据 / 缺口 |
 | --- | --- | --- | --- |
@@ -30,7 +31,7 @@
 | AT-20 | 长会话内存：会话删除/空闲超期后 per-session 状态释放；记忆抽取不并发全量读 | **达成（单测）** | `test/runtime/m10-a3-bridge-state.test.ts` + `m10-a3-memory-extract.test.ts` 10 pass：15 张 per-session Map（含 M9-38 的 `staleStreams`）统一释放、30min 空闲 sweep、runtime detach 注销；记忆抽取 single-flight + 30s 最小间隔 + 增量读 + 20k 缓存上限。**注**：空闲 sweep 会清掉流过期标记（R-121） |
 | AT-21 | 共享 DSH_HOME：另一宿主在飞 turn 时删除被拒或延后，日志不被毁 | **部分达成** | 单测覆盖「日志目录近期写入 → 拒绝删除 + 日志移入 `.octo-deleted` 可恢复」；**真实双宿主端到端未跑**，跨宿主真租约探测 BLOCKED（Node/Bun 无 flock，R-111） |
 | AT-22 | 权限动态生效：运行中变更 agent 权限/工具可见性后即时生效（不依赖启动快照） | **达成（真实 DSH，不重启）** | `test/runtime/m10-a2-a5-dynamic-scope.integration.test.ts`（红：两次 180s 超时；绿：5 pass）：`octo-tool-bridge` 启动快照 → 5s 差量同步，`octo-agent-presets` 5s 轮询 + composition 签名变更即重注册，`octo-agent-tools` 动态掩码（`tools/change` + 2s 轮询） |
-| AT-23 | UI 可达性：英文界面下任务中心无中文硬编码；键盘可达；状态变化有 `aria-live` | **达成（单测）** | `packages/app/octoapp/components/agent-task-center/task-center-a11y-i18n.m10.test.tsx`（改动前 0 pass / 10 fail → 修复后 agent-task-center 75 pass / 0 fail）；新增 116 个 `task.*` + 2 个 `submit.receipt.reason.*` key，脚本校验 en 零 CJK。**缺口**：真实浏览器 400px 目视与读屏实测未执行；15 个非中英 locale 无 `task.*` key（R-129） |
+| AT-23 | UI 可达性：英文界面下任务中心无中文硬编码；键盘可达；状态变化有 `aria-live` | **达成（单测）** | `packages/app/octoapp/components/agent-task-center/task-center-a11y-i18n.m10.test.tsx`（改动前 0 pass / 10 fail → 修复后 agent-task-center 75 pass / 0 fail）；新增 116 个 `task.*` + 2 个 `submit.receipt.reason.*` key，脚本校验 en 零 CJK。**M11-0-7（第一百四十四～一百四十五批）** 继续补齐 formatElapsed/文件任务/上下文用量/C-1/会话菜单/eventStream/发送失败 toast/定时任务组件 i18n（at23-i18n 5 pass）；D-I18N-1 记录非中英回落 en。**缺口**：真实浏览器 400px 目视与读屏实测、英文界面 GUI 走查未执行（AT-26/M11-0-14） |
 | AT-24 | 升级 spike：DSH `0.3.0-rc.2` 下跑通 prompt + 工具 + 委派 + 取消 + 停止确认 + 历史读取 | **未执行** | M10-B-3；M10-B-1 已给出 **N1 阻断项**（0.3 每会话挂 agent preset） |
 
 ## 汇总（截至 M10-A 批次，含未提交改动）
@@ -45,6 +46,8 @@
 ---
 
 ## 0.3 重跑证据（第一百二十二批，2026-12-19）——D9 要求「M10-0 / M10-A 的 AT 必须在 0.3 上重跑」
+
+> **M11 注（第一百五十二批）**：M11 在真实 DSH 0.3 上跑了定向测试（C-4 S1、session-resolve、Studio mode、capabilities、schedule worker 等，见 `m11/README.md`）；**AT-01…AT-24 的全量 M11 最终 SHA 重跑/重签待 M11-0-14**。
 
 环境：`.tmp/dsh03/dsh` = **0.3.0-rc.2**（node v24.22.3）。
 本节**只补 0.3 证据**，不改动上表的达成状态列（避免与「汇总」计数漂移）。

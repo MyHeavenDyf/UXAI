@@ -7,6 +7,7 @@
 
 - 分支：`exp/harness-base-switch`　基线 HEAD：`02bd77c9c`
 - 状态取值：`TODO` / `WIP` / `DONE` / `BLOCKED` / `未执行`
+- **M11（2026-12-19 起）**：M11 执行记录与四向核对见 `m11/README.md`；本文件保留 M10 批次、索引与历史记录。
 
 ## 导航（先看这 6 个）
 
