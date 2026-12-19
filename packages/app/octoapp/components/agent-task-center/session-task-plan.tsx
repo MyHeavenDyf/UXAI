@@ -130,6 +130,8 @@ function useSessionPlan(
   const [noticeState, setNoticeState] = createSignal<{ planId: string; reason?: string }>()
   /** The list was cut short by the protective page cap: the server still has more. */
   const [moreState, setMoreState] = createSignal<{ key: string; ids: string[]; cursor?: number }>()
+  /** M11-0-12 / D-9: one in-flight continuation at a time (rapid clicks must not duplicate pages). */
+  const [loadingMore, setLoadingMore] = createSignal(false)
   /** R-151: how many unique plans the client-side list bound dropped (0 when nothing was dropped). */
   const [cappedState, setCappedState] = createSignal(0)
 
@@ -467,8 +469,10 @@ function useSessionPlan(
 
         /** Continue the truncated list from the cursor the last page ended on. */
         const loadMore = async () => {
+          if (loadingMore()) return
           const state = moreState()
           if (!state) return
+          setLoadingMore(true)
           const started = ++reads
           try {
             const next = await collectPlanPages(
@@ -488,6 +492,8 @@ function useSessionPlan(
           } catch (cause) {
             if (disposed || started !== reads) return
             failRead(cause, () => void loadMore())
+          } finally {
+            if (!disposed) setLoadingMore(false)
           }
         }
 

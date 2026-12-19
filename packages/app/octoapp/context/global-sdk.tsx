@@ -54,7 +54,7 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
       server: currentServer.http,
     })
     const perf = createPerfLogger(eventSdk)
-    startLongTaskMonitor(perf)
+    const stopLongTask = startLongTaskMonitor(perf)
     const alerts = createEventStreamAlerts()
     const resume = createEventStreamResume()
     const notify = (alert: EventStreamAlert | undefined) => {
@@ -409,6 +409,7 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
       flush()
       // M10-D-9：卸载后不得再留批量上报定时器，也不得让收据 reconciler 继续轮询。
       perf.dispose()
+      stopLongTask()
       SubmitReceipts.dispose()
     })
 

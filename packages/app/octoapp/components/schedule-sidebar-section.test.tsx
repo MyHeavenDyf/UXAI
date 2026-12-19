@@ -83,7 +83,7 @@ function task(id: string, extra: Partial<ScheduleTask> = {}): ScheduleTask {
 }
 
 // 覆盖 hook(AgentSidebar 真组件 + 真事件流 + mock transport):
-//   1. history 映射的执行会话 + "Scheduled: " 标题前缀的执行中会话 → 「定时任务」分区
+//   1. history 映射的执行会话（含执行中 run，D-6 起 session_id 在创建时写入）→ 「定时任务」分区
 //   2. 映射指向已删除任务的会话不分类(闹钟入口也不该出现)
 //   3. 普通会话仍留在「最近」
 async function scheduleSidebarHarness(sessions: Session[]) {
@@ -93,6 +93,7 @@ async function scheduleSidebarHarness(sessions: Session[]) {
   const tasks = [task("sch_live")]
   const runs = [
     { id: "sru_1", task_id: "sch_live", name: "task sch_live", status: "success", started_at: 1, session_id: "ses_hist", agent: "octo_insight" },
+    { id: "sru_running", task_id: "sch_live", name: "task sch_live", status: "running", started_at: 1, session_id: "ses_running", agent: "octo_insight" },
     { id: "sru_2", task_id: "sch_deleted", name: "task sch_deleted", status: "success", started_at: 1, session_id: "ses_orphan", agent: "octo_insight" },
   ]
   const transport = Object.assign(
@@ -196,7 +197,7 @@ test("定时执行会话落「定时任务」分区,普通会话留在「最近�
     sidebarSession("ses_regular"),
     // history 映射到存活任务 → 分类
     sidebarSession("ses_hist", { title: "Scheduled: task sch_live" }),
-    // 执行中:history 尚无映射,靠 "Scheduled: " 标题前缀分类
+    // 执行中：D-6 起 worker 在会话创建时写入 run.session_id，history 已有映射
     sidebarSession("ses_running", { title: "Scheduled: task sch_live" }),
     // history 映射到已删除任务(sch_deleted 不在 tasks 里)→ 不分类,留在「最近」
     sidebarSession("ses_orphan", { title: "Scheduled: task sch_deleted" }),
@@ -208,10 +209,9 @@ test("定时执行会话落「定时任务」分区,普通会话留在「最近�
     const rows = [...value.container.querySelectorAll("[data-session-id]")].map((el) =>
       el.getAttribute("data-session-id"),
     )
-    // 分区顺序:「定时任务」(hist/running/orphan)在顶部,「最近」(regular/plain)在后。
-    // orphan 的任务已删除(bySession 无映射 → 闹钟入口不出现),但标题前缀仍把它
-    // 归入分区——执行会话的来源分类不随任务删除消失。
-    expect(rows).toEqual(["ses_hist", "ses_running", "ses_orphan", "ses_regular", "ses_plain"])
+    // 分区顺序：「定时任务」(hist/running)在顶部；「最近」(regular/orphan/plain)在后。
+    // D-6 去掉标题前缀兜底：任务已删除的 orphan 不再被归入定时任务分区。
+    expect(rows).toEqual(["ses_hist", "ses_running", "ses_regular", "ses_orphan", "ses_plain"])
     // hook 的两类数据源都被拉取
     expect(value.calls).toContain("history")
     expect(value.calls).toContain("list")

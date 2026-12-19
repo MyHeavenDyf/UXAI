@@ -15,9 +15,9 @@ const LONG_TASK_MS = 200
 let started = false
 
 export function startLongTaskMonitor(perf: PerfSink) {
-  if (started) return
-  if (!perfLogEnabled()) return
-  if (typeof PerformanceObserver === "undefined") return
+  if (started) return () => {}
+  if (!perfLogEnabled()) return () => {}
+  if (typeof PerformanceObserver === "undefined") return () => {}
   started = true
   try {
     const observer = new PerformanceObserver((list) => {
@@ -30,7 +30,13 @@ export function startLongTaskMonitor(perf: PerfSink) {
       }
     })
     observer.observe({ entryTypes: ["longtask"] })
+    return () => {
+      observer.disconnect()
+      started = false
+    }
   } catch {
     // 不支持 longtask 的环境静默跳过。
+    started = false
+    return () => {}
   }
 }

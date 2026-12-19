@@ -45,13 +45,13 @@ const forceDue = (id: ScheduleID) =>
 const dailyTask = (schedule: Schedule.Interface, prompt: string, name?: string) =>
   schedule.create({ name, prompt, schedule_kind: "daily", time: "23:59", source: "user" })
 
-const runTick = (schedule: Schedule.Interface) =>
+const runTick = (schedule: Schedule.Interface, prompts: SessionPrompt.Interface = stubPrompts) =>
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const bus = yield* Bus.Service
     const directory = yield* InstanceState.directory
     const state = { directory, active: new Set<string>(), workerScope: yield* Scope.make() }
-    yield* tick({ bus, schedule, sessions, prompts: stubPrompts }, state)
+    yield* tick({ bus, schedule, sessions, prompts }, state)
     yield* Effect.sleep(100)
     yield* Scope.close(state.workerScope, Exit.void)
   })
@@ -95,6 +95,28 @@ describe("schedule.worker", () => {
       expect(taskRuns.some((run) => run.status === "skipped")).toBe(true)
       // The young in-flight run stays untouched: reaping only targets stale rows.
       expect(taskRuns.some((run) => run.status === "running")).toBe(true)
+    }),
+  )
+
+  it.instance("records the run session before the prompt runs", () =>
+    Effect.gen(function* () {
+      const schedule = yield* Schedule.Service
+      const info = yield* dailyTask(schedule, "hello")
+      forceDue(info.id)
+      let observed: string | undefined
+      const observing: SessionPrompt.Interface = {
+        ...stubPrompts,
+        prompt: () =>
+          Effect.sync(() => {
+            observed = String(runs(info.id)[0]?.session_id ?? "")
+            return {} as MessageV2.WithParts
+          }),
+      }
+      yield* runTick(schedule, observing)
+      expect(observed).toBeTruthy()
+      const run = runs(info.id)[0]
+      expect(String(run?.session_id)).toBe(observed!)
+      expect(run?.session_id).toBeTruthy()
     }),
   )
 

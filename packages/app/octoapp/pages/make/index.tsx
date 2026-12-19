@@ -1991,6 +1991,8 @@ const sessionMessagesLoaded = createMemo(() => {
   // During session transition, keep split layout to avoid flash (messages not yet loaded)
   const gridHasContent = () => hasSessionView() || !!(params.id && !sessionMessagesLoaded())
   const [attachments, setAttachments] = createSignal<Attachment[]>([])
+  /** M11-0-12 / D-9: receipts started by this page must stop when the page unmounts. */
+  const activeReceiptReconcilers = new Set<ReturnType<typeof createReceiptReconciler>>()
   const filesById = new Map<string, File>()
   const maxAttachments = () => attachments().length >= 5
   // onboarding 版本选择支持「不选择」后 product 可为 undefined:禁用产品资产库入口并给 hover 提示(与 Insight 同一套)
@@ -3003,6 +3005,10 @@ const sessionMessagesLoaded = createMemo(() => {
   // 卸载兜底(Make→Insight/Pattern 等跨页面导航时 MakeContent 会被卸载):
   // onCleanup 不保证在浏览器刷新时执行,刷新场景由每次 mutation 即存覆盖。
   onCleanup(() => persistTabsFor(params.id, true))
+  onCleanup(() => {
+    for (const reconciler of activeReceiptReconcilers) reconciler.cancel()
+    activeReceiptReconcilers.clear()
+  })
 
   // 自动归档轮询生命周期：仅 Make 页挂载期间轮询——
   // 切走暂停(pauseArchivePolls 取消 in-flight)、切回/刷新恢复(resumeArchivePolls
@@ -4776,6 +4782,7 @@ const sessionMessagesLoaded = createMemo(() => {
       let activeReconciler: ReturnType<typeof createReceiptReconciler> | undefined
       const submitQueued = () => {
         activeReconciler?.cancel()
+        if (activeReconciler) activeReceiptReconcilers.delete(activeReconciler)
         const reconciler = createReceiptReconciler({
           sessionID: sessionId,
           messageID,
@@ -4786,6 +4793,7 @@ const sessionMessagesLoaded = createMemo(() => {
           onQueued: () => window.setTimeout(() => SubmitReceipts.clear(sessionId, messageID), 6_000),
         })
         activeReconciler = reconciler
+        activeReceiptReconcilers.add(reconciler)
         SubmitReceipts.submitting(sessionId, messageID)
         reconciler.armSubmitTimeout()
         return sdk.client.session.promptAsync(payload).then(() => {

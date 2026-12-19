@@ -12,11 +12,10 @@ import type { ScheduleTask } from "@opencode-ai/sdk/v2/client"
 //     删除后仍保留(审计),所以映射一直在;bySession 只回仍存活的任务,任务删了
 //     闹钟入口自然消失。
 //   - tasks 的 task_id → 任务对象(含 status/next_run_at/schedule,编辑弹窗直接用)。
-// 刷新:schedule.* 事件(任务生命周期 + run.finished 回填 session_id),去抖合并 +
+// 刷新:schedule.* 事件(任务生命周期 + run.session 回填 session_id),去抖合并 +
 // 单飞(刷新进行中只记脏,结束后补一次),失败进错误态而不是静默清空。
-// run 行的 session_id 在执行结束时才写入,执行中的会话查不到映射 —— 侧栏分类用
-// worker 固定的 "Scheduled: " 标题前缀兜底(新会话立刻落对分区),bySession 仍只认
-// history,闹钟入口在 run 结束后出现。
+// D-6 (M11-0-12): worker 在会话创建后立即写入 run.session_id 并发
+// `schedule.run.session`;侧栏分类只认 history 映射,不再用 "Scheduled: " 标题前缀兜底。
 
 /** 连续 schedule.* 事件(run.started / run.finished / updated 常成对到达)合并为一次刷新。 */
 const REFRESH_DEBOUNCE_MS = 200
@@ -183,8 +182,7 @@ export function useScheduleSessions(getDirectory: () => string | undefined) {
     return out
   })
 
-  const isScheduledSession = (session: { id: string; title?: string }) =>
-    bySession().has(session.id) || isScheduledTitle(session.title)
+  const isScheduledSession = (session: { id: string }) => bySession().has(session.id)
 
   return {
     bySession,
@@ -193,11 +191,4 @@ export function useScheduleSessions(getDirectory: () => string | undefined) {
     loading: createMemo(() => entry()?.loading() ?? false),
     refresh: () => entry()?.refresh(),
   }
-}
-
-// 兜底(未决):worker 只在 run 结束时把 session_id 写回 schedule_run,执行中的会话在
-// history 里查不到映射。真正去掉前缀需后端在会话创建后立刻回填 session_id 并发事件
-// (packages/opencode/src/schedule/worker.ts),不在本条可改范围 —— 见 M10-D-6 报告。
-function isScheduledTitle(title: string | undefined) {
-  return (title ?? "").startsWith("Scheduled:")
 }

@@ -159,6 +159,19 @@ export const Event = {
       error: Schema.optional(Schema.String),
     }),
   ),
+  /**
+   * M11-0-12 / D-6: the run's execution session exists from the moment the
+   * worker creates it, so the product can classify the session while it is
+   * still running instead of waiting for `schedule.run.finished`.
+   */
+  RunSession: BusEvent.define(
+    "schedule.run.session",
+    Schema.Struct({
+      taskID: ScheduleID,
+      runID: ScheduleRunID,
+      sessionID: SessionID,
+    }),
+  ),
 }
 
 export type TaskRow = typeof ScheduleTaskTable.$inferSelect

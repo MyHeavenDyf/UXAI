@@ -340,6 +340,7 @@ function createGlobalSync() {
               })
             })
             .then(() => null)
+            .finally(() => perf.dispose())
         },
       })
       .then(() => {})

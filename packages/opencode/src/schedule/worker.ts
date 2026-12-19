@@ -178,6 +178,21 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
 
   let sessionID: SessionID | undefined
   const title = `Scheduled: ${row.name ?? row.prompt.slice(0, 50)}`
+  /**
+   * D-6: record the execution session as soon as it exists. The run row is
+   * what the product's schedule index reads; waiting for RunFinished left a
+   * running session unmapped and forced a title-prefix fallback in the UI.
+   */
+  const recordSession = (id: SessionID) =>
+    Effect.gen(function* () {
+      sessionID = id
+      yield* Effect.sync(() =>
+        Database.use((db) =>
+          db.update(ScheduleRunTable).set({ session_id: id }).where(eq(ScheduleRunTable.id, runID)).run(),
+        ),
+      )
+      yield* services.bus.publish(Event.RunSession, { taskID: row.id, runID, sessionID: id })
+    })
   const exit = yield* Effect.exit(
     Effect.gen(function* () {
       // P0-08: scheduled runs use the same default runtime as every other
@@ -204,7 +219,7 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
             timeoutMs: row.timeout_ms,
           }),
         )
-        sessionID = created.sessionID as unknown as SessionID
+        yield* recordSession(created.sessionID as unknown as SessionID)
         return
       }
 
@@ -218,7 +233,7 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
         // win evaluate()'s findLast.
         permission: row.permission ?? [],
       })
-      sessionID = session.id
+      yield* recordSession(session.id)
       yield* services.prompts
         .prompt({
           sessionID: session.id,

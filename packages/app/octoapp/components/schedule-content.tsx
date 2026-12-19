@@ -36,6 +36,7 @@ export const ScheduleContent: Component = () => {
   const layout = useLayout()
   const projectDir = useProjectDir()
   const [state, setState] = createStore<{ tasks: ScheduleTask[]; loaded: boolean }>({ tasks: [], loaded: false })
+  const [listError, setListError] = createSignal<string | undefined>()
 
   // /schedule 的侧栏由 sidebarSource 分发(octo.tsx SidebarDispatchLayout):make=Design,
   // 其余=Insight。创建入口继承当前 surface 的 agent,执行会话才会出现在本 surface 的
@@ -121,10 +122,20 @@ export const ScheduleContent: Component = () => {
       .list()
       .then((result: { data?: { tasks?: ScheduleTask[] } }) => {
         if (directory !== projectDir()) return
+        const failure = (result as { error?: { message?: string } }).error
+        if (failure) {
+          setListError(failure.message ?? language.t("schedule.list.error"))
+          setState("loaded", true)
+          return
+        }
         bump((v) => v + 1)
+        setListError(undefined)
         setState({ tasks: result.data?.tasks ?? [], loaded: true })
       })
-      .catch(() => setState("loaded", true))
+      .catch((error: unknown) => {
+        setState("loaded", true)
+        setListError(error instanceof Error ? error.message : String(error))
+      })
   }
 
   createEffect(() => {
@@ -276,6 +287,29 @@ export const ScheduleContent: Component = () => {
           </Show>
         </Show>
         <Show when={!historyTab()}>
+          <Show when={listError()}>
+            <div
+              role="alert"
+              class="mb-3 flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-[13px]"
+              style={{ background: "rgba(220, 38, 38, 0.06)", color: "#DC2626" }}
+            >
+              <span>
+                {language.t("schedule.list.error")}
+                {listError() ? `: ${listError()}` : ""}
+              </span>
+              <button
+                type="button"
+                class="rounded-full px-3 py-1"
+                style={{ background: "rgba(0,0,0,0.06)" }}
+                onClick={() => {
+                  const directory = projectDir()
+                  if (directory) refresh(directory)
+                }}
+              >
+                {language.t("schedule.retry")}
+              </button>
+            </div>
+          </Show>
           <div
             class="rounded-[16px] p-4 flex flex-col gap-3"
             style={{ "box-shadow": "inset 0 0 0 1px rgba(0, 0, 0, 0.1)" }}

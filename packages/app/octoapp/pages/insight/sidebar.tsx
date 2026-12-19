@@ -27,7 +27,11 @@ export function InsightSidebar(props: { top?: JSX.Element; bottom?: JSX.Element;
   const globalSDK = useGlobalSDK()
   const projectDir = useProjectDir()
   // 定时执行会话 → 尾部「定时任务」分区(history + "Scheduled: " 标题前缀分类)
-  const { isScheduledSession } = useScheduleSessions(() => projectDir() || undefined)
+  const {
+    isScheduledSession,
+    error: scheduleError,
+    loading: scheduleLoading,
+  } = useScheduleSessions(() => projectDir() || undefined)
 
   createEffect(() => props.onWidthChange?.(width()))
 
@@ -122,6 +126,8 @@ export function InsightSidebar(props: { top?: JSX.Element; bottom?: JSX.Element;
         newButtonText="新建对话"
         trackerModule="insight"
         isScheduledSession={isScheduledSession}
+        scheduleError={scheduleError()}
+        scheduleLoading={scheduleLoading()}
         trackLoadMoreRequest={false}
         onLoadMore={(limit) => tracker.interaction({
           module: "insight",

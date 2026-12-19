@@ -78,6 +78,9 @@ export type AgentSidebarProps = {
    *  sessions leave the "最近" section and render in a dedicated "定时任务"
    *  section at the top of the sidebar (above 置顶/分组/最近; insight/design sidebars). */
   isScheduledSession?: (session: Session) => boolean
+  /** M11-0-12 / D-6: surface the schedule index's error/loading state in the sidebar. */
+  scheduleError?: Error
+  scheduleLoading?: boolean
   /** Keep matching rows from a separate data source when the primary list refreshes. */
   retainSessionOnRefresh?: (session: Session) => boolean
   /** Called after successful local deletion or a matching server deletion event. May be called more than once. */
@@ -1235,7 +1238,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
   // 「置顶/分组/最近」同级且置于最上;点击/右键/激活态与普通会话行一致;不参与
   // 拖拽排序(排序目标是「最近」列表,语义不符)。
   const renderScheduleSection = () => (
-    <Show when={scheduledSessions().length > 0}>
+    <Show when={scheduledSessions().length > 0 || props.scheduleError || props.scheduleLoading}>
       <SidebarSectionHeader
         title="定时任务"
         icon={() => <IconScheduleClock size={16} class="text-[#777777]" />}
@@ -1247,6 +1250,16 @@ export function AgentSidebar(props: AgentSidebarProps) {
         class="section-header-inline"
       />
       <Show when={!scheduleCollapsed()}>
+        <Show when={props.scheduleError}>
+          <div role="alert" class="px-3 py-1 text-xs" style={{ color: "var(--octo-danger, #d93025)" }}>
+            {language.t("schedule.sidebar.error")}
+          </div>
+        </Show>
+        <Show when={props.scheduleLoading && !props.scheduleError}>
+          <div role="status" class="px-3 py-1 text-xs" style={{ color: "var(--octo-text-tertiary, #999)" }}>
+            {language.t("schedule.sidebar.loading")}
+          </div>
+        </Show>
         <SessionList
           sessions={scheduledSessions()}
           activeSessionId={props.activeSessionId()}
