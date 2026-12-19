@@ -18,8 +18,8 @@ describe("createRevertDraftStorage", () => {
     const draft = { docJSON: { type: "doc", content: [{ type: "paragraph" }] }, attachments: [{ id: "a1", filename: "a.png" }] }
     expect(drafts.savePending("ses_1", "tx-1", draft)).toBe(true)
     expect(drafts.hasPending("ses_1")).toBe(true)
-    expect(drafts.readPending("ses_1")).toEqual({ transactionId: "tx-1", ...draft })
-    expect(drafts.readPending("ses_1")).toEqual({ transactionId: "tx-1", ...draft })
+    expect(drafts.readPending("ses_1")).toMatchObject({ transactionId: "tx-1", ...draft })
+    expect(drafts.readPending("ses_1")).toMatchObject({ transactionId: "tx-1", ...draft })
     expect(drafts.hasPending("ses_1")).toBe(true)
     drafts.clearPending("ses_1", "tx-1")
     expect(drafts.hasPending("ses_1")).toBe(false)
@@ -50,7 +50,7 @@ describe("createRevertDraftStorage", () => {
     expect(drafts.saveNewChatRecovery("/dir-a", "tx-a", { docJSON: { type: "doc", tag: "A" }, attachments: [{ id: "a" }] })).toBe(true)
     expect(drafts.saveNewChatRecovery("/dir-b", "tx-b", { docJSON: { type: "doc", tag: "B" }, attachments: [] })).toBe(true)
     expect(drafts.readNewChatRecovery("/dir-b")?.docJSON.tag).toBe("B")
-    expect(drafts.readNewChatRecovery("/dir-a")).toEqual({
+    expect(drafts.readNewChatRecovery("/dir-a")).toMatchObject({
       transactionId: "tx-a",
       docJSON: { type: "doc", tag: "A" },
       attachments: [{ id: "a" }],

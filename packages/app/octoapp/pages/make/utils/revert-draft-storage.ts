@@ -2,6 +2,7 @@ export type StoredRevertDraft = {
   transactionId: string
   docJSON: any
   attachments: unknown[]
+  updatedAt: number
 }
 
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">
@@ -20,6 +21,7 @@ export function createRevertDraftStorage(storage: StorageLike = localStorage) {
           typeof parsed.transactionId === "string" && parsed.transactionId ? parsed.transactionId : "legacy",
         docJSON: parsed.docJSON,
         attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
+        updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
       }
     } catch {
       return null
@@ -38,6 +40,7 @@ export function createRevertDraftStorage(storage: StorageLike = localStorage) {
           transactionId,
           docJSON: draft.docJSON,
           attachments: draft.attachments ?? [],
+          updatedAt: Date.now(),
         }),
       )
       return true
