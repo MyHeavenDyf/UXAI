@@ -5,6 +5,7 @@
 > M11-0-10 session-resolve header 形状修复（真实 DSH 集成通过）、M11-B-2 C-4 S1 只读桥接收口（在飞实现提交；真实 DSH 0.3 2 pass）。
 > **第一百四十一批（`77f2e4781`）**：M11-0-3 R-164 `local:` 收敛（共享 file-access-roots，harness L1–L7）、M11-0-4 R-163 残留（list-directory/export-zip/html-to-pdf/run-pixso-build）+ R-159 7 处 iframe 严格沙箱；desktop 全量 338 pass / 0 fail，app preview-sandbox 6 pass，typecheck exit 0。
 > **第一百四十二批（`afc1590d6`）**：M11-0-6 D12① 终端面板接通（/make 与 /insight 挂 TerminalProvider + TerminalPanel + 可见入口 + terminal.toggle/new 命令）；terminal-wiring 5 pass、terminal-panel 3 pass、pty ticket 9 pass、app typecheck exit 0；GUI 实机待 M11-0-14。
+> **第一百四十三批（`c1c651b94`）**：M11-0-5 R-165① Studio 画布模式与创建幂等键（DSH 路径）已修（studio_mode 迁移 + 创建透传 + 确定性 id）；真实 DSH 0.3 专项测试 1 pass；其余 5 条与 D-R165-1（Studio board FK）已登记。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；

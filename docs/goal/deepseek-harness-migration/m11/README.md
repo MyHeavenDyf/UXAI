@@ -13,6 +13,7 @@
 | 第一百四十批 | `c26e95c27` | M11-0-1 安全裁决包（7 条按建议执行登记）、M11-0-2 R-166 修复（8 处理器不持久登记 + URL 校验）、M11-0-10 session-resolve header 形状修复、M11-B-2 C-4 S1 只读桥接收口（含在飞实现提交） |
 | 第一百四十一批 | `77f2e4781` | M11-0-3 R-164 `local:` 收敛（共享 file-access-roots）、M11-0-4 R-163 残留（list-directory/export-zip/html-to-pdf/run-pixso-build）+ R-159 7 处 iframe 严格沙箱 |
 | 第一百四十二批 | `afc1590d6` | M11-0-6 D12① 终端面板接通（/make 与 /insight 挂 TerminalProvider + TerminalPanel + 入口 + 命令） |
+| 第一百四十三批 | `c1c651b94` | M11-0-5 R-165① Studio 画布模式与创建幂等键（DSH 路径） |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -20,6 +21,7 @@
 - `c26e95c27` — M11-0-1、M11-0-2、M11-0-10、M11-B-2
 - `77f2e4781` — M11-0-3、M11-0-4
 - `afc1590d6` — M11-0-6
+- `c1c651b94` — M11-0-5
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -30,7 +32,7 @@
 | M11-0-2 R-166 修复 | **DONE** | `m11/M11-0-2_R166.md` | 8 个处理器改 `assertWorkspaceRoot`（只校验不落表）；`download-resource-to-temp` 走 `assertRemoteHttpUrl`（含回环/内网拒绝）；desktop harness 39 pass |
 | M11-0-3 R-164 `local:` 收敛 | 实现完成（GUI 待验） | `m11/M11-0-3_R164.md` | 共享 `file-access-roots`；harness L1–L7 通过；GUI 预览回归待 M11-0-14 |
 | M11-0-4 R-163 残留 + R-159 残留 | 实现完成（OWN_AI 待 GUI F） | `m11/M11-0-4_R163-residuals.md` | list-directory/export-zip/html-to-pdf/run-pixso-build 已修；7 处 iframe 严格沙箱；D-SEC-4-2 仍按决定延后 |
-| M11-0-5 R-165 | 未执行 | — | |
+| M11-0-5 R-165 | 部分（① 已修） | `m11/M11-0-5_R165.md` | studio_mode / studio_creation_id 已修（真实 DSH 0.3 专项测试 1 pass）；其余 5 条未执行；新决策 D-R165-1（Studio board FK）已登记 |
 | M11-0-6 D12① 终端面板 | 实现完成（GUI 待验） | `m11/M11-0-6_D12-terminal.md` | TerminalProvider + TerminalPanel + 可见入口 + 命令；terminal-wiring 5 pass；AT-25 实机待 M11-0-14 |
 | M11-0-7 AT-23 英文/i18n | 未执行 | — | |
 | M11-0-8 `/insight` 覆盖与 C-1 入口 | 未执行 | — | |
@@ -112,6 +114,7 @@
 | R-164 / R-163 残留 / R-159 iframe | 同上（新增 L1–L7、D1、Z1–Z3、H1、X1–X2） | 53 pass / 0 fail（修复前 D1/Z1/Z2/H1/X1/X2 红）；app `preview-sandbox.test.ts` 6 pass |
 | desktop 全量 | `bunx --bun bun@1.3.13 test --timeout 300000` | 338 pass / 0 fail |
 | D12 终端接线 | app `terminal-wiring.test.ts` + `terminal-panel.test.ts` | 5 pass + 3 pass；pty ticket/httpapi-pty 9 pass |
+| R-165① | `httpapi-bridge.test.ts -t "Studio mode and creation key"`（DSH 0.3） | 1 pass / 0 fail（修复前红：studio_mode undefined）；typecheck exit 0 |
 | typecheck | `bun typecheck`（packages/desktop、packages/opencode） | desktop exit 0；opencode 修测试类型后 exit 0（见下轮记录） |
 
 ## 四向核对（M10 审计）

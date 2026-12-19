@@ -39,6 +39,7 @@
 | **R-94 处置** | 修复压缩策略重测 vs 显式接受 DOWNGRADE | 建议修复并重测 | 发布 |
 | **发布范围** | 合入 dev / tag / 发布 / 签名 / Windows | 需用户显式授权 | G4 |
 | **正式集成** | 是否授权把 dev 合入本分支/合入 dev | 需用户显式授权（试合并 ≠ 正式集成） | G1 |
+| **D-R165-1** | DSH Studio 画布会话的 board 持久化：`studio_board*` 表外键指向 in-tree `SessionTable`，DSH 会话没有该行 | (a) 建 shadow in-tree Session 行 / (b) 解除 FK、board 表按 runtime 映射校验 / (c) 明确不支持 DSH board；建议先评估 (b) 的迁移风险，当前标 BLOCKED | R-165 剩余项 |
 
 > 既有 M11-A-2 条目 D-I4-2 / D-I4-4 / D-I5-1 / D-I5-2 / D-TM-1 连带、D13 / R-119、D14、D4/D5/D7/D8/D9/D10/D11、
 > D14/D15/D16/D-DRIFT-1/D-C3-1/2/D-C6-1 已在下方 C 节与 D1–D11 执行记录中登记，不重复。

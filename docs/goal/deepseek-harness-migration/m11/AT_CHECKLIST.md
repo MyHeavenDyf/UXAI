@@ -9,7 +9,7 @@
 | AT-25 | 终端面板实机：打开/新建/关闭/拖拽/尺寸/断线重连；`/pty` ticket+origin；桌面菜单/快捷键 | 部分达成 | 接线与命令已完成（terminal-wiring 5 pass；pty ticket/httpapi-pty 9 pass）；**GUI 实机待 M11-0-14** |
 | AT-26 | 英文界面零中文泄漏（任务中心/收据/计划/文件传输/上下文用量/定时任务/C-1/错误 toast） | 未执行 | M11-0-7 未做 |
 | AT-27 | `/make` 与 `/insight` 双会话面一致性（计划 Dock/收据/C-1 入口） | 未执行 | M11-0-8 未做 |
-| AT-28 | 安全残留回归：R-166 / R-164 / R-163 残留 / R-165 / R-159 | 部分达成 | R-166（R1–R4）、R-164（L1–L7）、R-163 残留（D1/Z1–Z3/H1/X1–X2）、R-159 7 处 iframe（preview-sandbox 测试）已自动化通过；**GUI 预览/导出/PDF 待 M11-0-14**；R-165 与 OWN_AI_SANDBOX 未做 |
+| AT-28 | 安全残留回归：R-166 / R-164 / R-163 残留 / R-165 / R-159 | 部分达成 | R-166（R1–R4）、R-164（L1–L7）、R-163 残留（D1/Z1–Z3/H1/X1–X2）、R-159 7 处 iframe（preview-sandbox 测试）已自动化通过；R-165① studio_mode/幂等键已修（真实 DSH 测试）；**GUI 预览/导出/PDF 待 M11-0-14**；R-165 其余 5 条与 OWN_AI_SANDBOX 未做 |
 | AT-29 | dev 集成回归（model-status/Memory/fork/CORS/SSE/授权/沙箱/消息顺序） | 未执行 | M11-A 未做 |
 | AT-30 | 去重单一事实源（双写/CAS/冷会话/failure/工具面） | 部分达成 | C-4 S1 只读桥接完成（24 单元 pass + 真实 DSH 2 pass）；S2/S3 未做 |
 
