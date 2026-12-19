@@ -613,7 +613,12 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       if (meta.complete[key]) return false
       return !!meta.cursor[key]
     }
-    const loadMoreHistory = async (sessionID: string, count?: number) => {
+    const loadMoreHistory = async (
+      sessionID: string,
+      count?: number,
+      opts?: { shouldContinue?: () => boolean },
+    ) => {
+      if (opts?.shouldContinue && !opts.shouldContinue()) return
       const directory = sdk.directory
       const client = sdk.client
       const [, setStore] = globalSync.child(directory)
@@ -624,6 +629,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       if (meta.complete[key]) return
       const before = meta.cursor[key]
       if (!before) return
+      if (opts?.shouldContinue && !opts.shouldContinue()) return
 
       await loadMessages({
         directory,
@@ -635,17 +641,23 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         mode: "prepend",
       })
     }
-    const ensureHistoryComplete = async (sessionID: string, opts?: { pageSize?: number; maxPages?: number }) => {
+    const ensureHistoryComplete = async (
+      sessionID: string,
+      opts?: { pageSize?: number; maxPages?: number; shouldContinue?: () => boolean },
+    ) => {
       if (!historySynced(sessionID)) return false
       const pageSize = Math.max(1, opts?.pageSize ?? 200)
       const maxPages = Math.max(1, opts?.maxPages ?? 200)
       let pages = 0
-      while (historyMore(sessionID)) {
+      while (true) {
+        if (opts?.shouldContinue && !opts.shouldContinue()) return false
+        if (!historyMore(sessionID)) break
         if (pages++ >= maxPages) return false
         const key = keyFor(sdk.directory, sessionID)
         const before = meta.cursor[key]
         if (!before) break
-        await loadMoreHistory(sessionID, pageSize)
+        await loadMoreHistory(sessionID, pageSize, { shouldContinue: opts?.shouldContinue })
+        if (opts?.shouldContinue && !opts.shouldContinue()) return false
         if (meta.cursor[key] === before) return false
       }
       return historyComplete(sessionID)

@@ -1,7 +1,51 @@
+import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import type { WorkspaceKind } from "@/context/server"
+import { isVisibleUserMessage } from "./visible-message"
 import { collectRevertedFiles, recordWriteEvidence, type RevertDraftPart, type WriteEvidence } from "./restore-draft"
 
 export type RevertEvidenceMessage = { id: string }
+
+export type AuthoritativeChildSession = { id: string; parentID?: string }
+
+export function selectAuthoritativeChildSessionIDs(
+  parentID: string,
+  children: readonly AuthoritativeChildSession[] | undefined,
+): string[] {
+  const ids = new Set<string>()
+  for (const child of children ?? []) {
+    if (child?.id && child.parentID === parentID) ids.add(child.id)
+  }
+  return [...ids].sort()
+}
+
+export type RevertUserMessage = { id: string; role?: string; time?: { created?: number } }
+export type RevertVisiblePart = { type: string; synthetic?: boolean; metadata?: unknown }
+
+/** 完整历史加载后判断目标消息是否为合并时间线（主+权威子会话）的首条可见用户消息。 */
+export function isFirstVisibleUserMessage(input: {
+  sessionID: string
+  messageID: string
+  revertID?: string
+  messages: Record<string, readonly RevertUserMessage[] | undefined>
+  parts: Record<string, readonly RevertVisiblePart[] | undefined>
+  childSessionIDs?: readonly string[]
+}): boolean {
+  const visible: RevertUserMessage[] = []
+  for (const sessionID of [input.sessionID, ...(input.childSessionIDs ?? [])]) {
+    for (const message of input.messages[sessionID] ?? []) {
+      if (message.role !== "user") continue
+      if (input.revertID && message.id >= input.revertID) continue
+      const parts = input.parts[message.id] as unknown as Part[] | undefined
+      if (!isVisibleUserMessage(message as unknown as Message, parts)) continue
+      visible.push(message)
+    }
+  }
+  visible.sort(
+    (a, b) =>
+      (a.time?.created ?? 0) - (b.time?.created ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  )
+  return visible[0]?.id === input.messageID
+}
 
 export type RevertEvidence = {
   preview: Array<{ path: string; created: boolean }>

@@ -562,6 +562,8 @@ export function InsightTurn(props: {
   revertHistoryComplete?: boolean
   revertHistoryLoading?: boolean
   revertHistoryError?: string
+  /** 服务端权威子会话清单（完整历史证据就绪后传入，用于预览与执行同口径） */
+  revertEvidenceChildSessionIDs?: string[]
   onRetryRevertEvidence?: () => void
   onRevertPanelOpenChange?: (open: boolean) => void
   onRevertToMessage?: () => Promise<void> | void
@@ -1256,7 +1258,9 @@ const stateStatus = state.status as string | undefined
       revertID,
       projectDir: props.projectDir,
       kind: workspaceKind(),
-      childSessionIDs: includeChildren ? props.childSessionIDs : undefined,
+      childSessionIDs: includeChildren
+        ? (props.revertEvidenceChildSessionIDs ?? props.childSessionIDs)
+        : undefined,
       messages: msgStore,
       parts: partStore as unknown as Record<string, RevertDraftPart[] | undefined>,
     }).preview

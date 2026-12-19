@@ -16,6 +16,16 @@ export function mergeIdSet(prev: Set<string>, incoming: Iterable<string>): Set<s
   return next ?? prev
 }
 
+export function removeIdSet(prev: Set<string>, ids: Iterable<string>): Set<string> {
+  let next: Set<string> | undefined
+  for (const id of ids) {
+    if (!(next ?? prev).has(id)) continue
+    next ??= new Set(prev)
+    next.delete(id)
+  }
+  return next ?? prev
+}
+
 export type RestorableChildSession = {
   id: string
   parentID?: string

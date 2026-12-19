@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { collectRevertEvidence } from "./revert-evidence"
+import { collectRevertEvidence, isFirstVisibleUserMessage, selectAuthoritativeChildSessionIDs } from "./revert-evidence"
 import type { RevertDraftPart } from "./restore-draft"
 
 const writePart = (path: string, exists?: boolean): RevertDraftPart => ({
@@ -108,5 +108,70 @@ describe("collectRevertEvidence", () => {
       },
     })
     expect(evidence.involved).toEqual(["D:/proj/main-after.html"])
+  })
+})
+
+describe("selectAuthoritativeChildSessionIDs", () => {
+  test("只采用服务端清单中的直属子会话并去重排序", () => {
+    const children = [
+      { id: "b", parentID: "main" },
+      { id: "a", parentID: "main" },
+      { id: "a", parentID: "main" },
+      { id: "other", parentID: "someone-else" },
+      { id: "", parentID: "main" },
+    ]
+    expect(selectAuthoritativeChildSessionIDs("main", children)).toEqual(["a", "b"])
+    expect(selectAuthoritativeChildSessionIDs("main", undefined)).toEqual([])
+  })
+})
+
+describe("isFirstVisibleUserMessage", () => {
+  const textPart = [{ type: "text", text: "hi" }]
+  const userMessage = (id: string, created: number) => ({ id, role: "user", time: { created } })
+
+  test("完整历史存在更早用户消息时不是首轮", () => {
+    const messages = {
+      main: [userMessage("m1", 100), userMessage("m2", 200)],
+      child: [userMessage("m0child", 50)],
+    }
+    const parts = { m1: textPart, m2: textPart, m0child: textPart }
+    expect(
+      isFirstVisibleUserMessage({
+        sessionID: "main",
+        messageID: "m2",
+        messages,
+        parts,
+        childSessionIDs: ["child"],
+      }),
+    ).toBe(false)
+  })
+
+  test("分页只加载最近消息时会误判，需先补齐完整历史", () => {
+    const complete = { main: [userMessage("m1", 100), userMessage("m2", 200)] }
+    const paged = { main: [userMessage("m2", 200)] }
+    const parts = { m1: textPart, m2: textPart }
+    expect(isFirstVisibleUserMessage({ sessionID: "main", messageID: "m2", messages: paged, parts })).toBe(true)
+    expect(isFirstVisibleUserMessage({ sessionID: "main", messageID: "m2", messages: complete, parts })).toBe(false)
+  })
+
+  test("revertID 之后的消息不参与且隐藏压缩消息按可见性过滤", () => {
+    const messages = {
+      main: [userMessage("m0", 50), userMessage("m1", 100), userMessage("m2", 200), userMessage("m3", 300)],
+    }
+    const parts = {
+      m0: [{ type: "compaction" }],
+      m1: textPart,
+      m2: textPart,
+      m3: textPart,
+    }
+    expect(
+      isFirstVisibleUserMessage({
+        sessionID: "main",
+        messageID: "m1",
+        revertID: "m2",
+        messages,
+        parts,
+      }),
+    ).toBe(true)
   })
 })

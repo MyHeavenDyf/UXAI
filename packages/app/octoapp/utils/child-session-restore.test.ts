@@ -3,6 +3,7 @@ import {
   createChildSessionRestorer,
   decideCachedChildRestore,
   mergeIdSet,
+  removeIdSet,
   restoreChildSessions,
   selectRestorableChildren,
   type RestorableChildSession,
@@ -26,6 +27,21 @@ describe("mergeIdSet", () => {
     expect(next).not.toBe(prev)
     expect([...next]).toEqual(["a", "b", "c"])
     expect([...prev]).toEqual(["a"])
+  })
+})
+
+describe("removeIdSet", () => {
+  test("不存在 ID 时不产生新引用", () => {
+    const prev = new Set(["a"])
+    expect(removeIdSet(prev, ["b"])).toBe(prev)
+  })
+
+  test("移除 ID 返回新集合", () => {
+    const prev = new Set(["a", "b"])
+    const next = removeIdSet(prev, ["a", "x"])
+    expect(next).not.toBe(prev)
+    expect([...next]).toEqual(["b"])
+    expect([...prev]).toEqual(["a", "b"])
   })
 })
 
