@@ -9,7 +9,9 @@ import { Agent } from "@/agent/agent"
 import { Provider } from "@/provider/provider"
 import { ProviderID, ModelID } from "@/provider/schema"
 import * as Log from "@opencode-ai/core/util/log"
+import { PerfPrefix, elapsedMs, perfInfo } from "@/util/perf"
 import * as persist from "./persist"
+import { MemoryReader } from "./reader"
 import { MemoryDebug } from "./debug"
 
 const log = Log.create({ service: "memory.extract" })
@@ -23,6 +25,8 @@ export interface ExtractResult {
   // 终态分类:no-messages|no-new-messages|no-agent|no-model|no-text|model-error|
   // parse-error|empty-ok|all-invalid|all-rejected|persist-error|applied
   outcome?: string
+  /** 本次批次已成功提交/推进游标后,游标之后是否还有待处理消息(供后台自动续提) */
+  hasMore?: boolean
 }
 
 // 提取 LLM 调用超时策略(session 主对话无任何超时,这里只做两道看门狗):
@@ -50,23 +54,44 @@ const BACKFILL_MAX_MESSAGES = 100
 // 20k+ 真实 prefill token,慢模型单次提取过慢;可通过 memory.batch_tokens 调大
 const BATCH_TOKEN_BUDGET = 4_000
 
-type Batch = { messages: MessageV2.WithParts[]; truncated: boolean; skipped: number }
-
-// 从 newMessages 取一个批次:
-// - 首 提(cursor 无)时先按 BACKFILL_MAX_MESSAGES 截断(只取最近)
-// - 再按 BATCH_MAX_MESSAGES 与 Token 预算切批
-// 返回本批消息 + 是否还有剩余(供游标推进语义:批内推进,余量下次 idle 续提)
-function takeBatch(
-  newMessages: MessageV2.WithParts[],
-  isFirstBackfill: boolean,
-  tokenBudget: number,
-): Batch {
-  let pool = newMessages
-  let skipped = 0
-  if (isFirstBackfill && newMessages.length > BACKFILL_MAX_MESSAGES) {
-    skipped = newMessages.length - BACKFILL_MAX_MESSAGES
-    pool = newMessages.slice(skipped)
+// 单条消息文本硬上限:防止单个超长消息突破批次 Token 预算(按 Token.estimate 口径裁剪,
+// 保留前段并标注)。避免整条 40k+ 字符直接进入提取模型上下文。
+function truncateToTokenBudget(text: string, budgetTokens: number) {
+  if (Token.estimate(text) <= budgetTokens) return text
+  const marker = "\n[...单条消息过长已截断]"
+  let lo = 0
+  let hi = text.length
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (Token.estimate(text.slice(0, mid) + marker) <= budgetTokens) lo = mid
+    else hi = mid - 1
   }
+  return text.slice(0, lo) + marker
+}
+
+// 按「整个消息批次」共享一个 Token 预算裁剪 text Part:
+// 多个 Text Part 不能各自耗尽完整预算(旧实现对每个 part 独立裁剪,一条含多个
+// 超大 part 的消息可放大数倍);预算用尽后的 part 丢弃,批次游标仍按整批推进。
+export function boundTextMessages(messages: MessageV2.WithParts[], budgetTokens: number): MessageV2.WithParts[] {
+  let remaining = Math.max(1, budgetTokens)
+  return messages.flatMap((m) => {
+    const parts = m.parts.flatMap((p) => {
+      if (p.type !== "text") return []
+      if (remaining <= 0) return []
+      const text = truncateToTokenBudget(persist.redactSecrets(p.text), remaining)
+      remaining = Math.max(0, remaining - Token.estimate(text))
+      return [{ ...p, text }]
+    })
+    return parts.length === 0 ? [] : [{ ...m, parts }]
+  })
+}
+
+type Batch = { messages: MessageV2.WithParts[]; truncated: boolean }
+
+// 从读取窗口取一个批次:按 BATCH_MAX_MESSAGES 与 Token 预算切批。
+// 回填上限(BACKFILL_MAX_MESSAGES)已由 MemoryReader 在数据库端有界化,这里不再二次切片。
+// 返回本批消息 + 窗口内是否还有剩余(供游标推进语义:批内推进,余量下次 idle 续提)
+function takeBatch(pool: MessageV2.WithParts[], tokenBudget: number): Batch {
   const picked: MessageV2.WithParts[] = []
   let tokens = 0
   for (const m of pool) {
@@ -78,7 +103,7 @@ function takeBatch(
     picked.push(m)
     tokens += msgTokens
   }
-  return { messages: picked, truncated: picked.length < pool.length, skipped }
+  return { messages: picked, truncated: picked.length < pool.length }
 }
 
 // 解析结果三态:
@@ -201,6 +226,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   agent: Agent.Interface
   provider: Provider.Interface
   llm: LLM.Interface
+  /** 保留兼容:调用方仍传入;提取的消息读取已改走 MemoryReader(数据库端有界 keyset),不再调用 Session.messages */
   sessions: Session.Interface
   memoryModel?: string
   /** 测试注入:LLM 调用总时长超时(ms);默认 10min,另有 120s 空闲看门狗 */
@@ -221,20 +247,58 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   refreshGuards?: () => Promise<void>
   /** 来源会话(worker 传入):记忆记录其 id 与标题快照,供界面展示与跳转 */
   sourceSession?: { id: string; title: string }
+  /** 权威会话状态复检(worker 传入):读取消息后调用,忙会话(流式生成中)不消费消息、不推进游标 */
+  checkBusy?: () => Effect.Effect<boolean>
 }) {
-  // 读取会话消息(从循环外,不影响主流程)
-  const messages = yield* input.sessions.messages({ sessionID: input.sessionID as never })
-  if (messages.length < 2) return { parsed: 0, applied: 0, outcome: "no-messages" } as ExtractResult
-
-  // 游标过滤:只处理上次之后的新消息(按 sessionID 独立记录,同项目多会话互不覆盖)
-  const cursor = persist.readCursor(input.scopeID, input.sessionID)
-  let startIndex = 0
-  if (cursor) {
-    const idx = messages.findIndex((m) => (m.info as { id?: string }).id === cursor)
-    if (idx !== -1) startIndex = idx + 1
+  // 已提交批次的幂等恢复:上次记忆操作已成功落盘但游标写入失败 → 优先只重试游标写入,
+  // 禁止重新调用 LLM 再次执行 create/update/delete/merge
+  let cursor = persist.readCursor(input.scopeID, input.sessionID)
+  const pendingCursor = persist.readPendingCursor(input.scopeID, input.sessionID)
+  if (pendingCursor && pendingCursor !== cursor) {
+    const recovered = persist.writeCursor(input.scopeID, input.sessionID, pendingCursor)
+    if (!recovered.ok) {
+      log.warn("memory pending cursor recovery failed", {
+        sessionID: input.sessionID,
+        error: recovered.error,
+      })
+      return {
+        parsed: 0,
+        applied: 0,
+        outcome: "cursor-error",
+        error: "cursor",
+        hasMore: false,
+      } as ExtractResult
+    }
+    persist.clearPendingCursor(input.scopeID, input.sessionID)
+    cursor = pendingCursor
+  } else if (pendingCursor) {
+    persist.clearPendingCursor(input.scopeID, input.sessionID)
   }
-  const newMessages = messages.slice(startIndex)
-  if (newMessages.length === 0) return { parsed: 0, applied: 0, outcome: "no-new-messages" } as ExtractResult
+
+  // 有界增量读取(M02):数据库端 keyset,只取游标之后(或最近 BACKFILL_MAX_MESSAGES 条回填窗口)
+  // 的消息,并在 SQL 层只投影 text Part——不再物化整个会话与全部 Parts。
+  const loadStarted = performance.now()
+  const page = MemoryReader.read({
+    sessionID: input.sessionID,
+    cursor,
+    limit: BATCH_MAX_MESSAGES,
+    backfillLimit: BACKFILL_MAX_MESSAGES,
+  })
+  perfInfo(PerfPrefix.memory, "extract.loadMessages", {
+    sessionID: input.sessionID,
+    durationMs: elapsedMs(loadStarted),
+    fetchedMessages: page.messages.length,
+    fetchedParts: page.messages.reduce((count, m) => count + m.parts.length, 0),
+    cursorStatus: page.cursorStatus,
+    hasMore: page.hasMore,
+  })
+  // 复检权威会话状态(读取之后):状态检查通过到实际读取之间用户重新发送消息的竞态下,
+  // 会话已繁忙 → 不消费消息、不推进游标、不调用模型
+  if (input.checkBusy && (yield* input.checkBusy())) {
+    return { parsed: 0, applied: 0, outcome: "session-busy", hasMore: false } as ExtractResult
+  }
+  if (!page.enoughMessages) return { parsed: 0, applied: 0, outcome: "no-messages" } as ExtractResult
+  if (page.messages.length === 0) return { parsed: 0, applied: 0, outcome: "no-new-messages" } as ExtractResult
 
   // ---------------------------------------------------------------------------
   // 分批提取:超长会话按 Token 预算切块,每批独立成功/推进游标。
@@ -242,7 +306,17 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 每次 idle 重读全部历史 → 永远无法完成(死循环)。
   // 策略:每次 idle 处理一个批次;下一批等下次 idle/trailing 自然续提。
   // ---------------------------------------------------------------------------
-  const batch = takeBatch(newMessages, cursor === undefined, input.batchTokens ?? BATCH_TOKEN_BUDGET)
+  const batch = takeBatch(page.messages, input.batchTokens ?? BATCH_TOKEN_BUDGET)
+  // 游标推进类终态统一附带:窗口外或批外是否还有剩余消息(后台据此自动续提)
+  const remaining = page.hasMore || batch.truncated
+  const partBudget = Math.max(1, input.batchTokens ?? BATCH_TOKEN_BUDGET)
+  // 游标推进:成功清除待写标记;失败记录待写游标(目标位置),下次只重试游标写入
+  const advanceCursor = (messageID: string): persist.CursorWriteResult => {
+    const result = persist.writeCursor(input.scopeID, input.sessionID, messageID)
+    if (result.ok) persist.clearPendingCursor(input.scopeID, input.sessionID)
+    else persist.writePendingCursor(input.scopeID, input.sessionID, messageID)
+    return result
+  }
 
   // 解析提取 agent
   const ag = yield* input.agent.get("memory")
@@ -258,10 +332,11 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
       .pipe(Effect.catch(() => Effect.succeed(undefined)))
     if (!mdl) return { parsed: 0, applied: 0, outcome: "no-model", error: "model" } as ExtractResult
   } else {
-    const lastUser = messages.findLast((m) => m.info.role === "user")
-    if (!lastUser || lastUser.info.role !== "user")
+    // 最后一条用户消息走独立有界查询(不依赖全量消息数组)
+    const lastUser = page.latestUser
+    if (!lastUser || lastUser.role !== "user")
       return { parsed: 0, applied: 0, outcome: "no-model" } as ExtractResult
-    mdl = yield* input.provider.getTitleModel(lastUser.info.model.providerID, lastUser.info.model.modelID)
+    mdl = yield* input.provider.getTitleModel(lastUser.model.providerID, lastUser.model.modelID)
   }
   mdlName = `${mdl.providerID}/${mdl.id}`
 
@@ -271,12 +346,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 『记住X』类指令在数据层就到不了提取模型,防记忆污染与注入。
   // 保留 user/assistant 双方文本:assistant 回复是理解用户确认/纠正的必要上下文。
   // 对已知格式的密钥做基础脱敏:用户粘贴的凭证到不了提取模型,自然不会被记住。
-  const textOnly = batch.messages.flatMap((m) => {
-    const parts = m.parts
-      .filter((p) => p.type === "text")
-      .map((p) => (p.type === "text" ? { ...p, text: persist.redactSecrets(p.text) } : p))
-    return parts.length === 0 ? [] : [{ ...m, parts }]
-  })
+  const textOnly = boundTextMessages(batch.messages, partBudget)
   // 分批游标:推进到本批最后一条消息(余量由下次 idle/trailing 续提)
   const lastMsg = batch.messages[batch.messages.length - 1]
 
@@ -292,8 +362,10 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
       outcome,
       cursor: cursorState,
       detail: {
-        newMessages: newMessages.length,
+        newMessages: page.messages.length,
         textMessages: textOnly.length,
+        cursorStatus: page.cursorStatus,
+        hasMore: page.hasMore,
         ...(contextStats ? { context: contextStats } : {}),
         ...detail,
       },
@@ -304,18 +376,38 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
 
   if (textOnly.length === 0) {
     // 本批没有可提取的用户/助手文本(纯工具活动):推进游标避免每次 idle 重复处理
-    if (lastMsg) persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
+    const advanced = lastMsg ? advanceCursor(lastMsg.info.id as never) : { ok: true as const }
+    if (!advanced.ok) {
+      yield* report("cursor-error", "kept(游标写入失败,等待重试)", {
+        reason: "游标写入失败,不推进续提",
+        error: advanced.error,
+      })
+      return {
+        parsed: 0,
+        applied: 0,
+        outcome: "cursor-error",
+        error: "cursor",
+        hasMore: false,
+      } as ExtractResult
+    }
     yield* report("no-text", `advanced → ${lastMsg?.info.id ?? "-"}`, { reason: "纯工具/附件批次,无可提取文本" })
-    return { parsed: 0, applied: 0, outcome: "no-text" } as ExtractResult
+    return { parsed: 0, applied: 0, outcome: "no-text", hasMore: remaining } as ExtractResult
   }
 
-  // 分批信息注入 dump:超长会话的截断/回填跳过透明可观测
-  if (batch.truncated || batch.skipped > 0) {
+  // 分批信息注入 dump:仅在真正发生截断/续提/游标丢失恢复时额外落一条(与旧行为一致,
+  // 正常首提不产生额外 dump;游标状态已随终态 dump 的 detail 输出)
+  if (batch.truncated || page.hasMore || page.cursorStatus === "missing") {
     yield* report("batch-info", "in-batch", {
       batchMessages: batch.messages.length,
-      remaining: newMessages.length - batch.messages.length - batch.skipped,
-      backfillSkipped: batch.skipped,
-      reason: batch.skipped > 0 ? "首次回填上限截断(只处理最近消息)" : "批次 Token/消息数上限截断",
+      windowMessages: page.messages.length,
+      hasMore: page.hasMore,
+      cursorStatus: page.cursorStatus,
+      reason:
+        page.cursorStatus === "initial"
+          ? "首次提取:有界回填窗口(只处理最近消息)"
+          : page.cursorStatus === "missing"
+            ? "游标指向的消息已删除:按有界回填窗口恢复"
+            : "批次 Token/消息数上限截断",
     })
   }
 
@@ -412,6 +504,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 见文件头常量注释)。超时/失败 → 游标保留,终态 model-error。失败详情
   // (底层 API 的 400/404 具体报错,或哪道看门狗触发)带进日志与 dump。
   let streamError: string | undefined
+  const llmStarted = performance.now()
   const text = yield* Effect.gen(function* () {
     return yield* input.llm
       .stream({
@@ -460,6 +553,12 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
       return Effect.succeed(null)
     }),
   )
+  perfInfo(PerfPrefix.memory, "extract.llm.complete", {
+    sessionID: input.sessionID,
+    durationMs: elapsedMs(llmStarted),
+    outcome: text === null ? "model-error" : "ok",
+    inputTokensEstimate: contextStats?.inputTokensEstimate,
+  })
   if (text === null) {
     log.warn("memory extraction llm failed", {
       sessionID: input.sessionID,
@@ -510,12 +609,26 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
         error: "all-invalid",
       } as ExtractResult
     }
-    if (lastMsg) persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
+    const advanced = lastMsg ? advanceCursor(lastMsg.info.id as never) : { ok: true as const }
+    if (!advanced.ok) {
+      yield* report("cursor-error", "kept(游标写入失败,等待重试)", {
+        response: text,
+        reason: "游标写入失败,不推进续提",
+        error: advanced.error,
+      })
+      return {
+        parsed: 0,
+        applied: 0,
+        outcome: "cursor-error",
+        error: "cursor",
+        hasMore: false,
+      } as ExtractResult
+    }
     yield* report("empty-ok", `advanced → ${lastMsg?.info.id ?? "-"}`, {
       response: text,
       reason: "模型明确返回 []:无值得记忆的新信息",
     })
-    return { parsed: 0, applied: 0, outcome: "empty-ok" } as ExtractResult
+    return { parsed: 0, applied: 0, outcome: "empty-ok", hasMore: remaining } as ExtractResult
   }
 
   // 版本取本批次源消息的最大时间,而非提取时刻:并发的旧对话批次即使后落盘,
@@ -670,9 +783,9 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   }
 
   // 游标指向本次消息快照的最后一条消息(按 sessionID 记录)
-  if (lastMsg) persist.writeCursor(input.scopeID, input.sessionID, lastMsg.info.id as never)
+  const advanced = lastMsg ? advanceCursor(lastMsg.info.id as never) : { ok: true as const }
   const skipped = parsed.skipped + (parsed.actions.length - applied)
-  yield* report("applied", `advanced → ${lastMsg?.info.id ?? "-"}`, {
+  yield* report(advanced.ok ? "applied" : "cursor-error", advanced.ok ? `advanced → ${lastMsg?.info.id ?? "-"}` : "kept(游标写入失败,等待重试)", {
     response: text,
     actions: parsed.actions.length,
     applied,
@@ -683,6 +796,16 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     version,
     paths: persist.paths(input.scopeID),
     cursorFile: `${persist.paths(input.scopeID).cursors}/${input.sessionID}`,
+    ...(advanced.ok ? {} : { reason: "游标写入失败,不推进续提", error: advanced.error }),
   })
-  return { parsed: parsed.actions.length, applied, skipped, outcome: "applied" } as ExtractResult
+  if (!advanced.ok)
+    return {
+      parsed: parsed.actions.length,
+      applied,
+      skipped,
+      outcome: "cursor-error",
+      error: "cursor",
+      hasMore: false,
+    } as ExtractResult
+  return { parsed: parsed.actions.length, applied, skipped, outcome: "applied", hasMore: remaining } as ExtractResult
 })
