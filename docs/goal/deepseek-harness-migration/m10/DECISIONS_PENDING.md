@@ -45,6 +45,36 @@
 > 既有 M11-A-2 条目 D-I4-2 / D-I4-4 / D-I5-1 / D-I5-2 / D-TM-1 连带、D13 / R-119、D14、D4/D5/D7/D8/D9/D10/D11、
 > D14/D15/D16/D-DRIFT-1/D-C3-1/2/D-C6-1 已在下方 C 节与 D1–D11 执行记录中登记，不重复。
 
+## M11-B-1 裁决记录（2026-12-19，按任务书 §10 建议执行）
+
+用户未逐条答复；按「未答复前按建议执行并记录」纪律冻结以下口径，S2 按此实施：
+
+| 编号 | 裁决（按建议） | 说明 |
+| --- | --- | --- |
+| **D-C4-1** | 我方更细步骤状态（失败/阻塞/取消/检查点/里程碑）**全部落产品 overlay** | DSH 任务板状态只表达 4 档（pending/in_progress/completed/deleted）；不扩 DSH 语义 |
+| **D-C4-2** | `octo_plan_*` 9 个工具**改为薄包装**（保留审批/证据/签收语义），逐步下线 | 不一次下线；模型侧保留产品语义 |
+| **D-C4-3** | **一个 Team 承载当前会话的全部任务** | 与 D11 一致（goal 每 session 单例；多任务由任务板承载） |
+| **D-C4-4** | **暂不恢复 `apply_patch`** | 保持 `tool-fs.applyPatch=false`；待写面口径评审 |
+
+## M11-A-2 集成决策包记录（2026-12-19，按任务书 §3 建议执行）
+
+用户已答「D-TM-1/2/3=拉取 dev 新代码」；以下按任务书 §3 建议冻结实现口径（未答复项按建议执行并记录），
+具体冲突处置在 M11-A-3 执行：
+
+| 编号 | 执行口径 |
+| --- | --- |
+| **D-TM-1** | 先做语义评审；若采纳 dev 的全局 SSE 回放/订阅时序，需恢复 `event-replay.ts` / `memory/config-reload.ts` / `GLOBAL_REPLAY_SCOPE`，并同步修正 D-I4-4、回归 `m10-sse` / `Last-Event-ID`；未完成前不正式集成 |
+| **D-TM-2** | **取并集**：保留本分支 `Last-Event-ID` / `x-opencode-workspace` / `x-opencode-idempotency-key` / `Link` / `X-Next-Cursor` / `X-Opencode-Invalid-Messages`，加 dev `x-octo-trace-id`；不可单侧覆盖 |
+| **D-TM-3** | `forkRuntimeSession` 补 `title` 参数 + `setProjectionTitle`，否则「分支·标题」失效 |
+| **D-TM-4** | 以本分支为准：`model:null` 清除（已确认） |
+| **D-I4-1** | ③：取 dev API 形状 + 保留生产默认关（已确认） |
+| **D-I4-2** | ①：取 dev 性能写法 + 保留本分支 `metaError` / `sessionLoadError` / `error()` / `reconnect-resync` + dev 分页；单一实现，禁止双套 |
+| **D-I4-3** | 按 M11-A-3 顺序执行（安全/不可回退 → SSE/CORS → 前端核心 → 定时任务 → Design/Insight → 服务端其它 → 生成物） |
+| **D-I4-4** | 与 D-TM-1 联动：若恢复 `event-replay` 则随之；否则只移植 `reason` + 触发来源语义 |
+| **D-I5-1** | 先修 T1/T4（或书面接受）；采集点迁到 DSH `runtime/model-bridge.ts`；`enabled` 默认**关**（隐私/成本） |
+| **D-I5-2** | 随 dev 引入 `dialog-memory.tsx` + 手动增改 API；合入后回归 DSH 记忆路径；跨项目跳转按 dev 当前回退状态 |
+| **R-88-A…E** | D-TM-4（model:null）、D-I4-1（perf 默认）、递归索引上限/schedule 历史/fork title 按 M10-I-2/I-3 建议并记录 |
+
 
 ## ✅ 2026-12-19 用户裁决（第三批，第一百三十四批）
 

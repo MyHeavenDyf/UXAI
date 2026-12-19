@@ -16,6 +16,7 @@
 > **第一百五十一批（`f7a2ca639`）**：M11-0-15 M10-B-5 打包源固化（OCTO_DSH_SOURCE 必填、EXPECTED_DSH=0.3.0-rc.2、Node ^24.22.3 || >=26.13.1、supportsDshNode）；process.test 5 pass；settings-controller 未激活根因仍未定位（自投影兜底测试覆盖）。
 > **第一百五十二批**：M11-A-1 试合并重跑（HEAD `efc75b205` vs `origin/dev` `876429e37`）→ 36 文件 / 133 块、`src/runtime` 0 冲突、重叠 87 文件；仅试合并，未提交/未合入。
 > **第一百五十三批**：M11-0-16 账本重签（RELEASE_CHECKLIST §15、FINAL_ACCEPTANCE M11 口径、AT 主表/0.3 注、TEST_REPORT 指针、M10 README 顶部）；最终 SHA 全量复验仍待 M11-0-14。
+> **第一百五十四批**：M11-B-1 裁决记录（D-C4-1…4 按建议：overlay/薄包装/一个 Team/apply_patch 不恢复）；M11-A-2 集成决策包记录（D-TM/D-I4/D-I5 口径冻结）。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
