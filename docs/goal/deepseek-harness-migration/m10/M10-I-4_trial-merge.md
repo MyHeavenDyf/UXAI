@@ -1,0 +1,77 @@
+# M10-I-4 试合并报告（`origin/dev` → `exp/harness-base-switch`）
+
+- 日期：2026-12-19（第一百一十六批）　执行者：子代理 `trial-merge`（lead 复核）
+- 授权：用户 2026-12-19 裁决 **`M10-I-4=授权试合并`**（**仅试合并**：不解决冲突、不提交、不推送、不碰 `dev`）
+- 环境：临时 worktree `/tmp/m10-trial-merge`（detached HEAD，**已 `git merge --abort`，工作区 0 条改动，保留供复核**）
+- 原始数据：`/tmp/m10-conflict-files.txt`、`/tmp/m10-conflict-counts.tsv`、`/tmp/m10-merge-output.txt`
+
+## 1. 三个 SHA
+
+| 项 | 值 |
+| --- | --- |
+| 本分支 HEAD | `99251c230`（比任务书预期的 `3ef62193e` 多 1 个提交＝裁决落账，**仅 2 个 docs 文件**，`packages/**` 无改动） |
+| `origin/dev` | `bd3b92db2` |
+| merge-base | `aab55d6d8`（与 M10-I-2 记录一致） |
+
+## 2. 冲突总量（实测）
+
+- **冲突文件 30 个**（24 个 UU 两侧修改 + 6 个 AA 两侧新增）；**冲突块 97 个**；无 delete/delete、无二进制冲突
+- 与本会话「hunk 区间相交」估算对照：估算 63 文件 / 332 区间 → **真实 30 / 97（约 29%）**
+- **`packages/opencode/src/runtime` 实测 0 冲突**（与估算一致）⇒ **升级改造与 dev 集成互不干扰，可并行**
+
+| 目录 | 文件数 | 冲突块 |
+| --- | --- | --- |
+| `packages/app/…` | 13 | 58 |
+| `packages/opencode/src/server/…` | 10 | 22 |
+| `packages/sdk/…` | 1 | 8 |
+| `packages/desktop/…` | 1 | 2 |
+| `packages/opencode/src/runtime/…` | **0** | **0** |
+| 其它（`bun.lock`、`config.ts`、`schedule.ts`、`worker.ts`、`httpapi-bridge.test.ts`） | 5 | 7 |
+
+**Top 10**：`utils/perf-log.ts`(9)｜`sdk/js/src/v2/gen/types.gen.ts`(8)｜`components/schedule-create-dialog.tsx`(8)｜`pages/make/index.tsx`(7)｜`context/global-sdk.tsx`(7)｜`httpapi/handlers/global.ts`(5)｜`hooks/use-schedule-sessions.ts`(5)｜`components/schedule-sidebar-section.test.tsx`(5)｜`httpapi/handlers/session.ts`(4)｜`context/sync.tsx`(4)
+
+## 3. 与 M10-I-2 记录的 6 条交叉冲突对照
+
+| 条目 | 本次是否成为真实冲突 | 结论 |
+| --- | --- | --- |
+| **X-1** dev 删 `question.ask({id})` | **否（自动合并）** | **旧结论需更正**：合并结果仍保留 `id?: QuestionID`（`question/index.ts:128-129,165`），`runtime/question.ts:99` 仍可编译——「取 dev 会编译失败」在当前基线**不成立** |
+| **X-2** `model-status.tsx` 依赖 `globalSDK.connected` | **是**（`global-sdk.tsx` 7 块 + 2 个测试文件） | dev 新增 `connected` signal 与本分支 M10-D-9 的 `createEventStreamAlerts/Resume` 争用同区域；`model-status.tsx` 本身为 dev 独有新增（干净加入） |
+| **X-3** `perf-log.ts` 不导出 `perfLogEnabled` | **是**（`perf-log.ts` 9 块 AA + `long-task.ts` 2 块 AA） | ours `export function perfLogEnabled()`（override `=1/=0/DEV`）vs theirs `function disabled()`（仅 `=== "0"` 关闭）——**R-88-B 取舍点** |
+| **X-4** `permission.reply` 返回 `void → boolean` | **否（自动合并）** | dev 的 `Effect<boolean>` 已进入合并结果；本分支忽略返回值类型兼容，**404 语义复核项仍成立** |
+| **X-5** `instance/schedule.ts` 的 `model: null` 语义相反 | **是**（`instance/schedule.ts` h1 + `types.gen.ts` h7） | ours `null` 清除 vs theirs `null → undefined`（保留原值）——**R-88-A 取舍点** |
+| **X-6 / R-88-E** `ForkInput.title` 在 runtime 分支被静默丢弃 | **是（文本冲突）+ 合并后仍残留语义冲突** | `session/session.ts` 自动合入 `ForkInput.title?` 与 `forked_from` 列，而 `runtime/session-view.ts` 的 `forkRuntimeSession` 不接受该参数 ⇒ **即使解决文本冲突，runtime 路径仍静默丢弃 `title`**——**必须人决策** |
+
+## 4. **新出现的冲突面（10 项，账本此前未记录）**
+
+| 编号 | 内容 | 风险 |
+| --- | --- | --- |
+| **N-1** | **全局 SSE 回放/订阅时序重构**（`server/routes/global.ts` 3 + `httpapi/handlers/global.ts` 5 = 8 块）：dev 引入 `GLOBAL_REPLAY_SCOPE`、`MemoryConfigReload`、「先建立实时订阅再确定回放边界」与 `Last-Event-ID`；本分支为 `EventBuffer.Frame` + `eventResponse()` + 心跳合并 | **高**（两套时序语义正面冲突，非取值可解） |
+| **N-2** | **CORS 允许头集合**（`httpapi/server.ts` h1、`instance/index.ts` h1）：本分支 R-131/R-142 的多头条 vs dev 的 6 项 + `x-octo-trace-id` | **高（安全相关，不可单侧覆盖）** |
+| **N-3** | 服务端会话分页（`make/index.tsx` h3、`schedule-sidebar-section.test.tsx` h1/h3/h5、`sync.tsx` h1/h2） | 中（dev 引入 cursor 分页 + load-more 连续翻页回归） |
+| **N-4** | 定时任务弹窗新功能（文件附件、时间校验、嵌套模型 ID 解析、成功 toast、`24:00` 非法时间断言） | 中（与本分支 `model:null` 清除语义同区域） |
+| **N-5** | 本分支 M10-D-5/D-9 新增机制与 dev 同区域改动冲突（`perf-log.ts` 生命周期、`make/index.tsx` `childRestoreToasts`、`sync.tsx` `createReconnectResync`、`global-sdk.tsx` alerts/resume） | 中（此前未记账） |
+| **N-6** | `schedule/schedule.ts` 语义对撞（ours `scheduleFieldsSent` + 「不得重验已触发 once 任务」vs theirs `scheduleTouched`） | 中 |
+| **N-7** | 测试去抖窗口：本分支 `Bun.sleep(400)`（200ms 去抖）vs dev `Bun.sleep(50)` | 中（取值错误直接产生假绿/假红） |
+| **N-8** | `bun.lock` 1 块 | 低（应 `bun install` 重新生成，不手工合并） |
+| **N-9** | `test/server/httpapi-bridge.test.ts` 1 块（本分支 `boardCovers` 断言） | 低 |
+| **N-10** | `make/index.tsx` h2：dev 新增「模型桥：Make 页选择器 → Runner 下行分发的内存桥」 | 中（与本分支 runtime 模型选择路径潜在语义重叠） |
+
+## 5. 生成物处置
+
+- `packages/sdk/js/src/v2/gen/types.gen.ts` **8 块**（Top 2）→ **不要手工合并**；冲突解决后按 AGENTS.md 跑 `./packages/sdk/js/script/build.ts` 重新生成（`sdk.gen.ts` 虽自动合并成功，也应一并重生成）
+- `bun.lock` → `bun install` 重新生成
+
+## 6. 结论与后续
+
+1. 真实冲突 **30 文件 / 97 块**，远低于区间估算；**`src/runtime` 零冲突**（升级与集成可并行）；
+2. M10-I-2 的 6 条中 **4 条成为真实冲突**（X-2/X-3/X-5/X-6），**2 条自动合并**（X-1 风险不成立——**旧结论需更正**；X-4 已合入 boolean）；
+3. **X-6/R-88-E 存在合并后仍残留的语义冲突**（`title` 被 runtime 静默丢弃），**必须人决策**；
+4. **新增 10 个冲突面**，其中 **N-1（全局 SSE 时序重构）** 与 **N-2（CORS 头集合，安全相关）** 风险最高，**建议优先纳入裁决**；
+5. 本次**只做试合并**：未解决冲突、未提交、未推送、未触碰 `dev` 与主工作区。
+
+## 7. 待用户裁决（新增）
+
+- **D-I4-1**：N-1 全局 SSE 回放/订阅时序——以哪一侧为准？（本分支 `EventBuffer.Frame` 心跳合并 vs dev 的 `GLOBAL_REPLAY_SCOPE` + 先订阅后定边界）
+- **D-I4-2**：N-2 CORS 允许头集合——是否合并两侧头集合（安全相关，需评审）
+- **D-I4-3**：X-6/R-88-E `ForkInput.title`——runtime 路径是否补 `title` 支持（合并后仍静默丢弃）
+- **D-I4-4**：R-88-A（`model: null` 语义）、R-88-B（perf 遥测默认值）——试合并已确认为真实冲突，需定口径
