@@ -25,6 +25,8 @@
 | 第一百五十二批 | （本提交） | M11-A-1 试合并重跑（36 文件 / 133 块） |
 | 第一百五十三批 | （本提交） | M11-0-16 账本重签：RELEASE_CHECKLIST §15 / FINAL_ACCEPTANCE / AT 主表与 0.3 注 / TEST_REPORT / README 顶部 |
 | 第一百五十四批 | （本提交） | M11-B-1 D-C4-1…4 裁决记录；M11-A-2 集成决策包（D-TM/D-I4/D-I5）记录 |
+| 第一百五十五批 | `999899849` | M11-0-10 测试按 DSH 版本断言 agentPreset（0.2.2 无 header preset） |
+| 第一百五十六批 | `0c0ad907e` | Hono projection/log-export OpenAPI 参数对齐 |
 
 ## 提交说明索引（M11 实现类提交）
 
