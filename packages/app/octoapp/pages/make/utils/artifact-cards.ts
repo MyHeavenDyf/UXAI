@@ -55,9 +55,58 @@ export function extractLinkTitle(content: string): string {
   return filename
 }
 
-export function parseAllArtifactsFromText(text: string): Omit<OutputCard, "id" | "createdAt">[] {
+type ParsedArtifact = Omit<OutputCard, "id" | "createdAt">
+
+const PARSE_CACHE_MAX_ENTRIES = 100
+const PARSE_CACHE_MAX_CHARS = 2_000_000
+const parseCache = new Map<string, { result: ParsedArtifact[]; chars: number }>()
+let parseCacheChars = 0
+const parseCacheStats = { hits: 0, misses: 0 }
+
+function cacheGet(text: string): ParsedArtifact[] | undefined {
+  const hit = parseCache.get(text)
+  if (!hit) {
+    parseCacheStats.misses++
+    return undefined
+  }
+  parseCacheStats.hits++
+  parseCache.delete(text)
+  parseCache.set(text, hit)
+  return hit.result
+}
+
+function cacheSet(text: string, result: ParsedArtifact[]) {
+  if (text.length > PARSE_CACHE_MAX_CHARS) return
+  const existing = parseCache.get(text)
+  if (existing) {
+    parseCacheChars -= existing.chars
+    parseCache.delete(text)
+  }
+  parseCache.set(text, { result, chars: text.length })
+  parseCacheChars += text.length
+  while (parseCache.size > PARSE_CACHE_MAX_ENTRIES || parseCacheChars > PARSE_CACHE_MAX_CHARS) {
+    const oldest = parseCache.keys().next().value
+    if (oldest === undefined) break
+    const entry = parseCache.get(oldest)
+    if (entry) parseCacheChars -= entry.chars
+    parseCache.delete(oldest)
+  }
+}
+
+export function getArtifactParseCacheStatsForTest() {
+  return { ...parseCacheStats, size: parseCache.size, chars: parseCacheChars }
+}
+
+export function resetArtifactParseCacheForTest() {
+  parseCache.clear()
+  parseCacheChars = 0
+  parseCacheStats.hits = 0
+  parseCacheStats.misses = 0
+}
+
+function parseAllArtifactsFromTextUncached(text: string): ParsedArtifact[] {
   if (!/<artifact/i.test(text)) return []
-  const results: Omit<OutputCard, "id" | "createdAt">[] = []
+  const results: ParsedArtifact[] = []
 
   try {
     const parser = createArtifactParser()
@@ -115,6 +164,15 @@ export function parseAllArtifactsFromText(text: string): Omit<OutputCard, "id" |
     // ignore parse errors
   }
   return results
+}
+
+export function parseAllArtifactsFromText(text: string): ParsedArtifact[] {
+  if (!/<artifact/i.test(text)) return []
+  const cached = cacheGet(text)
+  if (cached) return cached
+  const parsed = parseAllArtifactsFromTextUncached(text)
+  cacheSet(text, parsed)
+  return parsed
 }
 
 export type ArtifactHeader = { identifier: string; title: string; type: OutputCard["type"] }

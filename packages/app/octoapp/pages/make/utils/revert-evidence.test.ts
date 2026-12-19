@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { collectRevertEvidence, isFirstVisibleUserMessage, selectAuthoritativeChildSessionIDs } from "./revert-evidence"
+import {
+  assertRevertEvidenceComplete,
+  collectRevertEvidence,
+  isFirstVisibleUserMessage,
+  selectAuthoritativeChildSessionIDs,
+} from "./revert-evidence"
 import type { RevertDraftPart } from "./restore-draft"
 
 const writePart = (path: string, exists?: boolean): RevertDraftPart => ({
@@ -122,6 +127,15 @@ describe("selectAuthoritativeChildSessionIDs", () => {
     ]
     expect(selectAuthoritativeChildSessionIDs("main", children)).toEqual(["a", "b"])
     expect(selectAuthoritativeChildSessionIDs("main", undefined)).toEqual([])
+  })
+})
+
+describe("assertRevertEvidenceComplete", () => {
+  test("任一涉及会话缺失历史即阻塞，不把缺失视为空消息", () => {
+    expect(() => assertRevertEvidenceComplete(["main", "child"], (id) => id === "main")).toThrow(
+      "回退证据缺失或缓存已失效",
+    )
+    expect(() => assertRevertEvidenceComplete(["main", "child"], () => true)).not.toThrow()
   })
 })
 

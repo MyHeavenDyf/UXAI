@@ -217,13 +217,23 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
   }
 
 
-  async function restoreFilesBefore(tab: ResultTab, cutoffMs: number): Promise<"restored" | "deleted" | "none"> {
+  async function restoreFilesBefore(
+    tab: ResultTab,
+    cutoffMs: number,
+    isCurrent: () => boolean = () => true,
+  ): Promise<"restored" | "deleted" | "none"> {
     if (!isEligible(tab)) return "none"
     const list = await historyStore.listVersions(tab)
     if (list.length === 0) return "none"
 
     const handler = getSubtypeHandler(tab.subtype)
-    const ctx = buildCtx(tab)
+    const baseCtx = buildCtx(tab)
+    const ctx: SubtypeHandlerContext = {
+      ...baseCtx,
+      updateTabContent: (id, content) => {
+        if (isCurrent()) callbacks.updateTabContent(id, content)
+      },
+    }
     const api = getDesktopApi()
     writingTabs.add(tab.id)
     try {

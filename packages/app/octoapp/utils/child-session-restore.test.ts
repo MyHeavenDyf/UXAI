@@ -296,6 +296,34 @@ describe("restoreChildSessions", () => {
     expect(calls).toBe(3)
     expect(loaded.size).toBe(0)
   })
+
+  test("并发恢复受 concurrency 限制且全部完成后才返回", async () => {
+    let active = 0
+    let maxActive = 0
+    const synced: string[] = []
+    const loaded = new Set<string>()
+    const children = Array.from({ length: 7 }, (_, i) => child({ id: `child-${i}` }))
+
+    const result = await restoreChildSessions({
+      sessionID: "parent",
+      fetchChildren: async () => ({ data: children }),
+      syncSession: async (id) => {
+        active++
+        maxActive = Math.max(maxActive, active)
+        await new Promise((resolve) => setTimeout(resolve, 2))
+        synced.push(id)
+        active--
+      },
+      isCurrent: () => true,
+      loaded,
+      concurrency: 2,
+    })
+
+    expect(maxActive).toBe(2)
+    expect(result?.failed.size).toBe(0)
+    expect(synced).toHaveLength(7)
+    expect(loaded.size).toBe(7)
+  })
 })
 
 describe("createChildSessionRestorer", () => {

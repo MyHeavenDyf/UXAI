@@ -132,8 +132,15 @@ import { SEND_TEXT_EVENT, type SendTextEventDetail, APPEND_TO_COMPOSER_EVENT, ty
 import { setAssessmentContext, harvestAssessmentReview, pauseAssessment, pendingAssessment } from "./utils/assessment-state"
 import { processMentions } from "./utils/mention-processor"
 import { buildRevertDraft, collectWriteEditFiles, revertSkillsFromConfig, type RevertDraft, type RevertDraftPart } from "./utils/restore-draft"
-import { collectRevertEvidence, isFirstVisibleUserMessage, selectAuthoritativeChildSessionIDs } from "./utils/revert-evidence"
+import {
+  assertRevertEvidenceComplete,
+  collectRevertEvidence,
+  isFirstVisibleUserMessage,
+  selectAuthoritativeChildSessionIDs,
+  type RevertUserMessage,
+} from "./utils/revert-evidence"
 import { runWithConcurrency } from "./utils/bounded-concurrency"
+import { isSameSessionView, type SessionView } from "./utils/session-view"
 import { autoSaveArtifact, inferArtifactFilePath, sanitizeFilename, extractFileContent } from "./utils/artifact-auto-save"
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
@@ -1367,6 +1374,87 @@ const sessionMessagesLoaded = createMemo(() => {
       if (planChildIds.length > 0) setPlanChildSessionIDs((prev) => mergeIdSet(prev, planChildIds))
     })
   }
+
+  // 统一视图上下文：异步回调用 directory + sessionId + generation 校验，旧会话/旧目录回调不得写新视图。
+  let sessionViewGeneration = 0
+  const captureSessionView = (): SessionView => ({
+    sid: params.id,
+    directory: sdk.directory,
+    generation: sessionViewGeneration,
+  })
+  const isSessionViewCurrent = (view: SessionView) => isSameSessionView(view, captureSessionView())
+
+  // 固定当前视图主会话与子会话缓存，避免 LRU 在加载其他会话时把正在展示的证据/消息淘汰。
+  createEffect(() => {
+    const directory = sdk.directory
+    const ids = [params.id, ...childSessionIDs()].filter((id): id is string => !!id)
+    const releases = ids.map((id) => sync.session.pin(id, directory))
+    onCleanup(() => {
+      for (const release of releases) release()
+    })
+  })
+
+  type EvictedResyncToken = {
+    cancelled: boolean
+    view: SessionView
+  }
+  let evictedResyncToken: EvictedResyncToken | null = null
+  const evictedResyncQueue = new Set<string>()
+  const evictedResyncPlan = new Set<string>()
+  let evictedResyncRunning = false
+
+  createEffect(on(() => [params.id, sdk.directory] as const, () => {
+    sessionViewGeneration++
+    if (evictedResyncToken) {
+      evictedResyncToken.cancelled = true
+      evictedResyncToken = null
+    }
+    evictedResyncQueue.clear()
+    evictedResyncPlan.clear()
+  }, { defer: true }))
+
+  async function processEvictedResync() {
+    if (evictedResyncRunning) return
+    evictedResyncRunning = true
+    try {
+      while (evictedResyncQueue.size > 0) {
+        const view = captureSessionView()
+        if (!view.sid) {
+          evictedResyncQueue.clear()
+          evictedResyncPlan.clear()
+          break
+        }
+        if (!evictedResyncToken || !isSessionViewCurrent(evictedResyncToken.view)) {
+          evictedResyncToken = { cancelled: false, view }
+        }
+        const token = evictedResyncToken
+        const batchIds = [...evictedResyncQueue].slice(0, 2)
+        for (const id of batchIds) evictedResyncQueue.delete(id)
+        await runWithConcurrency(
+          batchIds,
+          2,
+          async (id) => {
+            if (token.cancelled || !isSessionViewCurrent(view)) return
+            const ok = await syncChildSessionOnce(id, "evicted-resync")
+            if (!ok || token.cancelled || !isSessionViewCurrent(view)) return
+            commitChildSessions([id], evictedResyncPlan.has(id) ? [id] : [])
+            evictedResyncPlan.delete(id)
+          },
+          token,
+          () => !token.cancelled && isSessionViewCurrent(view),
+        )
+        if (token.cancelled || !isSessionViewCurrent(view)) {
+          evictedResyncQueue.clear()
+          evictedResyncPlan.clear()
+          break
+        }
+      }
+    } finally {
+      evictedResyncRunning = false
+      if (evictedResyncQueue.size > 0) void processEvictedResync()
+    }
+  }
+
   const toolCallMap = new Map<string, { tool: string; path?: string }>()
 
   const PLAN_CHILD_LOCALSTORAGE_PREFIX = "octo_make_plan_child:"
@@ -1572,7 +1660,17 @@ const sessionMessagesLoaded = createMemo(() => {
   const restoreChildSessionsFor = (sid: string) => {
     const generation = childRestoreGeneration
     pruneLoadedChildSessions()
-    return childSessionRestorer(`${sdk.directory}\n${sid}\n${generation}`, {
+    const pins: Array<() => void> = []
+    const releasePins = () => {
+      for (const release of pins) release()
+      pins.length = 0
+    }
+    const pinChildren = (children: readonly RestorableChildSession[]) => {
+      for (const child of children) {
+        if (child?.id) pins.push(sync.session.pin(child.id, sdk.directory))
+      }
+    }
+    const promise = childSessionRestorer(`${sdk.directory}\n${sid}\n${generation}`, {
       sessionID: sid,
       fetchChildren: async (sessionID) => {
         const result = await sdk.client.session.children({ sessionID })
@@ -1582,10 +1680,18 @@ const sessionMessagesLoaded = createMemo(() => {
       isCurrent: () => !!sdk.directory && params.id === sid && generation === childRestoreGeneration,
       loaded: loadedChildSessions,
       inflight: childSyncInflight,
+      onSelected: pinChildren,
     })
+    // 等调用方的 then 批量提交视图后再释放临时 pin；失败/取消也释放
+    promise.then(
+      () => queueMicrotask(releasePins),
+      () => releasePins(),
+    )
+    return promise
   }
 
-  // Sync Store 被 LRU/evict 清理后，同步收敛子会话视图状态并重新拉取，避免长期空白或喂给下游旧数据。
+  // Sync Store 被 LRU/evict 清理后，收敛子会话视图状态并按需入队重载；
+  // 重载有并发上限、去重、取消和 generation 校验，当前视图会话已 pin 防止淘汰循环。
   createEffect(() => {
     const ids = [...childSessionIDs()]
     const missing = ids.filter((id) => {
@@ -1600,13 +1706,12 @@ const sessionMessagesLoaded = createMemo(() => {
       setChildSessionIDs((prev) => removeIdSet(prev, missing))
       setPlanChildSessionIDs((prev) => removeIdSet(prev, missing))
     })
+    if (!captureSessionView().sid) return
     for (const id of missing) {
-      if (!params.id) continue
-      void syncChildSessionOnce(id, "evicted-resync").then((ok) => {
-        if (!ok || !params.id) return
-        commitChildSessions([id], planMissing.has(id) ? [id] : [])
-      })
+      evictedResyncQueue.add(id)
+      if (planMissing.has(id)) evictedResyncPlan.add(id)
     }
+    void processEvictedResync()
   })
 
   const sortMessages = (messages: Message[]) => messages.sort((a, b) => {
@@ -2504,16 +2609,36 @@ const sessionMessagesLoaded = createMemo(() => {
     status: RevertEvidenceStatus
     error?: string
     childSessionIDs?: string[]
+    preview?: Array<{ path: string; created: boolean }>
   }>({ messageID: null, status: "idle" })
   let revertEvidenceSeq = 0
   let revertGeneration = 0
+  let activeRevertAbort: AbortController | null = null
+  const abortActiveRevert = () => {
+    activeRevertAbort?.abort()
+    activeRevertAbort = null
+  }
+  const startRevertAbort = () => {
+    abortActiveRevert()
+    const controller = new AbortController()
+    activeRevertAbort = controller
+    return controller
+  }
+  const endRevertAbort = (controller: AbortController) => {
+    if (activeRevertAbort === controller) activeRevertAbort = null
+  }
 
   createEffect(on(() => [params.id, sdk.directory] as const, () => {
     revertGeneration++
     revertEvidenceSeq++
+    abortActiveRevert()
     if (revertPanelID()) setRevertPanelID(null)
     setRevertEvidenceState({ messageID: null, status: "idle" })
   }, { defer: true }))
+
+  createEffect(() => {
+    if (effectiveBusy()) abortActiveRevert()
+  })
 
   type RevertGuard = {
     sid: string
@@ -2584,25 +2709,31 @@ const sessionMessagesLoaded = createMemo(() => {
     )
   }
 
-  async function ensureCompleteSessionHistory(sessionID: string, shouldContinue?: () => boolean) {
-    if (shouldContinue && !shouldContinue()) return false
+  async function ensureCompleteSessionHistory(
+    sessionID: string,
+    shouldContinue?: () => boolean,
+    signal?: AbortSignal,
+  ) {
+    const cancelled = () => !!signal?.aborted || (shouldContinue ? !shouldContinue() : false)
+    if (cancelled()) return false
     if (!sync.session.synced(sessionID)) {
-      if (shouldContinue && !shouldContinue()) return false
+      if (cancelled()) return false
       await sync.session.sync(sessionID, { limit: MAKE_INITIAL_MESSAGE_PAGE })
     }
-    if (shouldContinue && !shouldContinue()) return false
-    return sync.session.history.ensureComplete(sessionID, { shouldContinue })
+    if (cancelled()) return false
+    return sync.session.history.ensureComplete(sessionID, { shouldContinue, signal })
   }
 
   async function loadCompleteRevertHistories(
     guard: RevertGuard,
     childSessionIDs: readonly string[],
     shouldContinue: () => boolean,
+    signal: AbortSignal,
   ) {
     for (const sessionID of [guard.sid, ...childSessionIDs]) {
-      if (!shouldContinue()) return false
-      const complete = await ensureCompleteSessionHistory(sessionID, shouldContinue)
-      if (!shouldContinue()) return false
+      if (signal.aborted || !shouldContinue()) return false
+      const complete = await ensureCompleteSessionHistory(sessionID, shouldContinue, signal)
+      if (signal.aborted || !shouldContinue()) return false
       if (!complete) return false
     }
     return true
@@ -2612,73 +2743,180 @@ const sessionMessagesLoaded = createMemo(() => {
     sid: string,
     guard: RevertGuard,
     isAlive: (childSessionIDs: readonly string[]) => boolean,
-  ): Promise<{ childSessions: RestorableChildSession[]; childSessionIDs: string[] } | null> {
-    if (!isAlive([])) return null
-    let sessions = await fetchAuthoritativeChildSessions(sid)
-    if (!isAlive([])) return null
-    if (!sessions) throw new Error("无法获取权威子会话清单")
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const childSessionIDs = selectAuthoritativeChildSessionIDs(sid, sessions)
-      if (!isAlive(childSessionIDs)) return null
-      const complete = await loadCompleteRevertHistories(guard, childSessionIDs, () => isAlive(childSessionIDs))
-      if (!isAlive(childSessionIDs)) return null
-      if (!complete) throw new Error("历史记录未完整加载，无法安全回退")
-      const latest = await fetchAuthoritativeChildSessions(sid)
-      if (!isAlive(childSessionIDs)) return null
-      if (!latest) throw new Error("无法获取权威子会话清单")
-      const latestIDs = selectAuthoritativeChildSessionIDs(sid, latest)
-      if (sameChildSessionIDs(childSessionIDs, latestIDs)) {
-        return { childSessions: latest, childSessionIDs: latestIDs }
-      }
-      sessions = latest
+    signal: AbortSignal,
+  ): Promise<{
+    childSessions: RestorableChildSession[]
+    childSessionIDs: string[]
+    releasePins: () => void
+  } | null> {
+    const pinReleases = new Map<string, () => void>()
+    const pin = (id: string) => {
+      if (pinReleases.has(id)) return
+      pinReleases.set(id, sync.session.pin(id, guard.directory))
     }
-    throw new Error("子会话清单持续变化，请重试")
+    const releasePins = () => {
+      for (const release of pinReleases.values()) release()
+      pinReleases.clear()
+    }
+    try {
+      if (!isAlive([]) || signal.aborted) return null
+      pin(sid)
+      let sessions = await fetchAuthoritativeChildSessions(sid)
+      if (!isAlive([]) || signal.aborted) {
+        releasePins()
+        return null
+      }
+      if (!sessions) throw new Error("无法获取权威子会话清单")
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const childSessionIDs = selectAuthoritativeChildSessionIDs(sid, sessions)
+        for (const id of childSessionIDs) pin(id)
+        if (!isAlive(childSessionIDs) || signal.aborted) {
+          releasePins()
+          return null
+        }
+        const complete = await loadCompleteRevertHistories(
+          guard,
+          childSessionIDs,
+          () => isAlive(childSessionIDs),
+          signal,
+        )
+        if (!isAlive(childSessionIDs) || signal.aborted) {
+          releasePins()
+          return null
+        }
+        if (!complete) throw new Error("历史记录未完整加载，无法安全回退")
+        const latest = await fetchAuthoritativeChildSessions(sid)
+        if (!isAlive(childSessionIDs) || signal.aborted) {
+          releasePins()
+          return null
+        }
+        if (!latest) throw new Error("无法获取权威子会话清单")
+        const latestIDs = selectAuthoritativeChildSessionIDs(sid, latest)
+        if (sameChildSessionIDs(childSessionIDs, latestIDs)) {
+          return { childSessions: latest, childSessionIDs: latestIDs, releasePins }
+        }
+        for (const id of latestIDs) pin(id)
+        sessions = latest
+      }
+      throw new Error("子会话清单持续变化，请重试")
+    } catch (err) {
+      releasePins()
+      throw err
+    }
+  }
+
+  function cloneRevertPart(part: RevertDraftPart): RevertDraftPart {
+    const state = part.state
+    if (!state) return { ...part }
+    return {
+      ...part,
+      state: {
+        ...state,
+        ...(state.input ? { input: { ...state.input } } : {}),
+        ...(state.metadata ? { metadata: { ...state.metadata } } : {}),
+      },
+    }
+  }
+
+  function captureRevertSnapshot(sid: string, childSessionIDs: readonly string[]) {
+    const messages: Record<string, readonly RevertUserMessage[]> = {}
+    const parts: Record<string, readonly RevertDraftPart[]> = {}
+    const sessionIDs = [sid, ...childSessionIDs]
+    assertRevertEvidenceComplete(
+      sessionIDs,
+      (sessionID) => sync.session.synced(sessionID) && sync.session.history.complete(sessionID),
+    )
+    for (const sessionID of sessionIDs) {
+      const list = (sync.data.message?.[sessionID] ?? []) as Message[]
+      messages[sessionID] = list.map((message) => ({
+        id: message.id,
+        role: message.role,
+        time: message.time ? { created: message.time.created } : undefined,
+      }))
+      for (const message of list) {
+        const source = (sync.data.part?.[message.id] ?? []) as RevertDraftPart[]
+        parts[message.id] = source.map(cloneRevertPart)
+      }
+    }
+    return { messages, parts }
   }
 
   async function prepareRevertEvidence(messageID: string) {
     const sid = params.id
     if (!sid) {
-      setRevertEvidenceState({ messageID, status: "ready", childSessionIDs: [] })
+      setRevertEvidenceState({ messageID, status: "ready", childSessionIDs: [], preview: [] })
       return
     }
     const guard = captureRevertGuard(sid)
     const seq = ++revertEvidenceSeq
+    const controller = startRevertAbort()
+    const signal = controller.signal
     const samePanel = () =>
       seq === revertEvidenceSeq &&
       params.id === sid &&
       sdk.directory === guard.directory &&
       revertGeneration === guard.generation
     const isAlive = (childSessionIDs: readonly string[]) =>
-      samePanel() && isRevertGuardAlive(guard, { requireIdle: true, childSessionIDs })
+      samePanel() && !signal.aborted && isRevertGuardAlive(guard, { requireIdle: true, childSessionIDs })
+    let context: Awaited<ReturnType<typeof loadRevertContext>> = null
     setRevertEvidenceState({ messageID, status: "loading" })
     try {
-      const context = await loadRevertContext(sid, guard, isAlive)
-      if (!isAlive(context?.childSessionIDs ?? [])) {
+      context = await loadRevertContext(sid, guard, isAlive, signal)
+      if (!context) {
         if (samePanel()) {
           setRevertEvidenceState({ messageID, status: "error", error: "会话状态或回退边界已变化，请重试" })
         }
         return
       }
-      if (!context) return
+      if (!isAlive(context.childSessionIDs)) {
+        if (samePanel()) {
+          setRevertEvidenceState({ messageID, status: "error", error: "会话状态或回退边界已变化，请重试" })
+        }
+        return
+      }
+      const snapshot = captureRevertSnapshot(sid, context.childSessionIDs)
+      const evidence = collectRevertEvidence({
+        sessionID: sid,
+        messageID,
+        revertID: guard.revertID,
+        projectDir: guard.projectDir,
+        kind: guard.kind,
+        childSessionIDs: context.childSessionIDs,
+        messages: snapshot.messages,
+        parts: snapshot.parts,
+      })
+      if (!evidence.targetFound) throw new Error("目标消息不存在或历史已变化")
+      if (!isAlive(context.childSessionIDs)) {
+        if (samePanel()) {
+          setRevertEvidenceState({ messageID, status: "error", error: "会话状态或回退边界已变化，请重试" })
+        }
+        return
+      }
       commitAuthoritativeChildren(sid, context.childSessions)
       setRevertEvidenceState({
         messageID,
         status: "ready",
         childSessionIDs: context.childSessionIDs,
+        preview: evidence.preview,
       })
     } catch (err) {
       if (!samePanel()) return
+      const aborted = signal.aborted || (err instanceof DOMException && err.name === "AbortError")
       setRevertEvidenceState({
         messageID,
         status: "error",
-        error: err instanceof Error ? err.message : String(err),
+        error: aborted ? "会话状态或回退边界已变化，请重试" : err instanceof Error ? err.message : String(err),
       })
+    } finally {
+      context?.releasePins()
+      endRevertAbort(controller)
     }
   }
 
   createEffect(on(revertPanelID, (id) => {
     if (!id) {
       revertEvidenceSeq++
+      abortActiveRevert()
       setRevertEvidenceState({ messageID: null, status: "idle" })
       return
     }
@@ -2692,6 +2930,7 @@ const sessionMessagesLoaded = createMemo(() => {
         loading: false,
         error: undefined as string | undefined,
         childSessionIDs: undefined as string[] | undefined,
+        preview: undefined as Array<{ path: string; created: boolean }> | undefined,
       }
     }
     const state = revertEvidenceState()
@@ -2701,6 +2940,7 @@ const sessionMessagesLoaded = createMemo(() => {
         loading: true,
         error: undefined as string | undefined,
         childSessionIDs: undefined as string[] | undefined,
+        preview: undefined as Array<{ path: string; created: boolean }> | undefined,
       }
     }
     return {
@@ -2708,15 +2948,32 @@ const sessionMessagesLoaded = createMemo(() => {
       loading: state.status === "loading",
       error: state.status === "error" ? state.error ?? "回退证据加载失败" : undefined,
       childSessionIDs: state.childSessionIDs,
+      preview: state.preview,
     }
   }
 
-  /** 回退公共执行段：server revert（消息移除 + .gitignore 外项目文件恢复）→ store 合并 →
-   *  前端文件恢复/.history 清理 → 打开 tab 刷新。返回重建草稿及完整历史下的首轮判定；busy/回退失败返回 null。 */
-  async function executeRevert(msg: Message): Promise<{ draft: RevertDraft; isFirst: boolean } | null> {
+  type RevertTransaction = {
+    guard: RevertGuard
+    view: ReturnType<typeof captureSessionView>
+    draft: RevertDraft
+    cutoff: number
+    isFirst: boolean
+    childSessionIDs: string[]
+    childSessions: RestorableChildSession[]
+    evidence: ReturnType<typeof collectRevertEvidence>
+    tabs: ResultTab[]
+    api: ReturnType<typeof getDesktopApi>
+    isUiCurrent: () => boolean
+  }
+
+  /** 独立回退事务：固定会话、目录、文件恢复上下文与完整历史证据快照。 */
+  async function prepareRevertTransaction(msg: Message): Promise<RevertTransaction | null> {
     const sid = params.id
     if (!sid || effectiveBusy()) return null
     const guard = captureRevertGuard(sid)
+    const view = captureSessionView()
+    const tabs = tabStore.tabs().map((tab) => ({ ...tab }))
+    const api = getDesktopApi()
     const draft = buildRevertDraft((sync.data.part[msg.id] ?? []) as RevertDraftPart[], revertSkills())
     const cutoff = (msg as UserMessage).time?.created ?? Date.now()
     const toast = (description: string) => {
@@ -2724,84 +2981,128 @@ const sessionMessagesLoaded = createMemo(() => {
         showOctoToast({ title: "回退失败", description, variant: "error" })
       }
     }
-
-    let context: { childSessions: RestorableChildSession[]; childSessionIDs: string[] }
+    const controller = startRevertAbort()
+    const signal = controller.signal
+    const isAlive = (childSessionIDs: readonly string[]) =>
+      !signal.aborted && isRevertGuardAlive(guard, { requireIdle: true, childSessionIDs })
+    let context: Awaited<ReturnType<typeof loadRevertContext>> = null
     try {
-      const loaded = await loadRevertContext(sid, guard, (childSessionIDs) =>
-        isRevertGuardAlive(guard, { requireIdle: true, childSessionIDs }),
-      )
-      if (!loaded) {
+      context = await loadRevertContext(sid, guard, isAlive, signal)
+      if (!context) {
         toast("会话状态或回退边界已变化，请重试")
         return null
       }
-      context = loaded
+      if (!isAlive(context.childSessionIDs)) {
+        toast("会话状态或回退边界已变化，请重试")
+        return null
+      }
+      const snapshot = captureRevertSnapshot(sid, context.childSessionIDs)
+      const evidence = collectRevertEvidence({
+        sessionID: sid,
+        messageID: msg.id,
+        revertID: guard.revertID,
+        projectDir: guard.projectDir,
+        kind: guard.kind,
+        childSessionIDs: context.childSessionIDs,
+        messages: snapshot.messages,
+        parts: snapshot.parts,
+      })
+      if (!evidence.targetFound) {
+        toast("目标消息不存在或历史已变化")
+        return null
+      }
+      const isFirst = isFirstVisibleUserMessage({
+        sessionID: sid,
+        messageID: msg.id,
+        revertID: guard.revertID,
+        messages: snapshot.messages,
+        parts: snapshot.parts,
+        childSessionIDs: context.childSessionIDs,
+      })
+      if (!isAlive(context.childSessionIDs)) {
+        toast("会话状态或回退边界已变化，请重试")
+        return null
+      }
+      commitAuthoritativeChildren(sid, context.childSessions)
+      return {
+        guard,
+        view,
+        draft,
+        cutoff,
+        isFirst,
+        childSessionIDs: context.childSessionIDs,
+        childSessions: context.childSessions,
+        evidence,
+        tabs,
+        api,
+        isUiCurrent: () => isSessionViewCurrent(view),
+      }
     } catch (err) {
       console.warn("[octo:make] revert history load failed", err)
-      toast(err instanceof Error ? err.message : "加载完整历史失败，无法安全回退")
+      const aborted = signal.aborted || (err instanceof DOMException && err.name === "AbortError")
+      toast(
+        aborted
+          ? "会话状态或回退边界已变化，请重试"
+          : err instanceof Error
+            ? err.message
+            : "加载完整历史失败，无法安全回退",
+      )
+      return null
+    } finally {
+      context?.releasePins()
+      endRevertAbort(controller)
+    }
+  }
+
+  /** 回退公共执行段：server revert（消息移除 + .gitignore 外项目文件恢复）→ store 合并 →
+   *  前端文件恢复/.history 清理 → 打开 tab 刷新。返回重建草稿及完整历史下的首轮判定；busy/回退失败返回 null。 */
+  async function executeRevert(msg: Message): Promise<{ draft: RevertDraft; isFirst: boolean } | null> {
+    const tx = await prepareRevertTransaction(msg)
+    if (!tx) return null
+    const { guard, isUiCurrent } = tx
+    const toastIfCurrent = (description: string) => {
+      if (params.id === guard.sid && sdk.directory === guard.directory) {
+        showOctoToast({ title: "回退失败", description, variant: "error" })
+      }
+    }
+    if (!isRevertGuardAlive(guard, { requireIdle: true, childSessionIDs: tx.childSessionIDs })) {
+      toastIfCurrent("会话状态或回退边界已变化，请重试")
       return null
     }
 
-    if (!isRevertGuardAlive(guard, { requireIdle: true, childSessionIDs: context.childSessionIDs })) {
-      toast("会话状态或回退边界已变化，请重试")
-      return null
-    }
-    commitAuthoritativeChildren(sid, context.childSessions)
-
-    const evidence = collectRevertEvidence({
-      sessionID: sid,
-      messageID: msg.id,
-      revertID: guard.revertID,
-      projectDir: guard.projectDir,
-      kind: guard.kind,
-      childSessionIDs: context.childSessionIDs,
-      messages: sync.data.message as unknown as Record<string, readonly { id: string }[] | undefined>,
-      parts: sync.data.part as unknown as Record<string, readonly RevertDraftPart[] | undefined>,
-    })
-    if (!evidence.targetFound) {
-      toast("目标消息不存在或历史已变化")
-      return null
-    }
-    const isFirst = isFirstVisibleUserMessage({
-      sessionID: sid,
-      messageID: msg.id,
-      revertID: guard.revertID,
-      messages: sync.data.message as unknown as Parameters<typeof isFirstVisibleUserMessage>[0]["messages"],
-      parts: sync.data.part as unknown as Parameters<typeof isFirstVisibleUserMessage>[0]["parts"],
-      childSessionIDs: context.childSessionIDs,
-    })
     const normalizePath = (p: string) => p.replace(/\\/g, "/")
-    const involved = new Set(evidence.involved)
+    const involved = new Set(tx.evidence.involved)
     // 路径 → 合并消息(主+子会话)里最早一次 write/edit 的证据:回退轮次内
     // write 新建(metadata.exists===false)的文件没有 .history 版本,兜底删除用
-    const writeEvidence = evidence.writeEvidence
-
-    if (!isRevertGuardAlive(guard, { requireIdle: true, childSessionIDs: context.childSessionIDs })) {
-      toast("会话状态或回退边界已变化，请重试")
-      return null
-    }
+    const writeEvidence = tx.evidence.writeEvidence
+    const client = sdk.client
 
     let revertResult: Awaited<ReturnType<typeof sdk.client.session.revert>>
     try {
-      revertResult = await sdk.client.session.revert({
-        sessionID: sid,
+      revertResult = await client.session.revert({
+        sessionID: guard.sid,
         messageID: msg.id,
         directory: guard.directory,
       })
     } catch (err) {
-      showOctoToast({ title: "回退失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" })
+      if (isUiCurrent()) {
+        showOctoToast({ title: "回退失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" })
+      } else {
+        console.warn("[octo:make] revert failed after session switch", err)
+      }
       return null
     }
     tracker.interaction({ module: "design", name: "revert-message" })
-    if (revertResult.data) {
+    if (revertResult.data && sdk.directory === guard.directory) {
       sync.set(
         produce((draftState) => {
-          const i = draftState.session.findIndex((s) => s.id === sid)
+          const i = draftState.session.findIndex((s) => s.id === guard.sid)
           if (i !== -1) draftState.session[i] = revertResult.data
         }),
       )
     }
 
-    const api = getDesktopApi()
+    const api = tx.api ?? getDesktopApi()
     if (api?.readFileBuffer) {
       // 本次回退实际删除的文件(.history 全版本在回退点后 → restore 删除 + 无版本兜底删除),完成后统一 toast 反馈
       const deletedFiles: string[] = []
@@ -2811,10 +3112,10 @@ const sessionMessagesLoaded = createMemo(() => {
       // revert 拿不到 patch，文件内容必须由前端用 .history 版本自己恢复/删除
       for (const filePath of involved) {
         try {
-          const realTab = tabStore.tabs().find((t) => t.filePath && normalizePath(t.filePath) === filePath)
+          const realTab = tx.tabs.find((t) => t.filePath && normalizePath(t.filePath) === filePath)
           let outcome: "restored" | "deleted" | "none"
           if (realTab) {
-            outcome = await historyController.restoreFilesBefore(realTab, cutoff)
+            outcome = await historyController.restoreFilesBefore(realTab, tx.cutoff, isUiCurrent)
           } else {
             const buffer = await api.readFileBuffer(filePath)
             const fileName = filePath.split(/[/\\]/).pop() ?? filePath
@@ -2827,7 +3128,7 @@ const sessionMessagesLoaded = createMemo(() => {
               filePath,
               createdAt: new Date(),
             }
-            outcome = await historyController.restoreFilesBefore(pseudoTab, cutoff)
+            outcome = await historyController.restoreFilesBefore(pseudoTab, tx.cutoff, isUiCurrent)
           }
           if (outcome !== "none") {
             if (outcome === "deleted") deletedFiles.push(filePath)
@@ -2846,17 +3147,20 @@ const sessionMessagesLoaded = createMemo(() => {
         } catch (error) {
           console.warn("[octo:make] revert file restore failed", filePath, error)
           restoreFailed.add(filePath)
-          showOctoToast({
-            title: "产物回退失败",
-            description: `${filePath} — ${error instanceof Error ? error.message : String(error)}`,
-            variant: "error",
-          })
+          if (isUiCurrent()) {
+            showOctoToast({
+              title: "产物回退失败",
+              description: `${filePath} — ${error instanceof Error ? error.message : String(error)}`,
+              variant: "error",
+            })
+          }
         }
       }
       for (const filePath of involved) {
         if (restoreFailed.has(filePath)) continue
         try {
-          await historyController.removeVersionsAfter({ filePath }, cutoff)
+          await historyController.removeVersionsAfter({ filePath }, tx.cutoff)
+          if (!isUiCurrent()) continue
           for (const openTab of [...tabStore.tabs()]) {
             if (!openTab.filePath || normalizePath(openTab.filePath) !== filePath) continue
             const buffer = await api.readFileBuffer(openTab.filePath)
@@ -2874,22 +3178,24 @@ const sessionMessagesLoaded = createMemo(() => {
           console.warn("[octo:make] revert file refresh failed", filePath, error)
         }
       }
-      setFilesRefreshKey((k) => k + 1)
-      const activeTab = tabStore.tabs().find((tab) => tab.id === tabStore.activeId())
-      if (activeTab?.filePath && involved.has(normalizePath(activeTab.filePath))) {
-        await historyController.loadVersions(activeTab).catch((error) => {
-          console.warn("[octo:make] revert history refresh failed", activeTab.filePath, error)
-        })
-      }
-      if (deletedFiles.length > 0) {
-        const names = deletedFiles.map((p) => p.split(/[/\\]/).pop() ?? p)
-        const description =
-          names.length > 5 ? `${names.slice(0, 5).join("、")} 等 ${names.length} 个文件` : names.join("、")
-        showOctoToast({ title: `已删除 ${deletedFiles.length} 个文件`, description })
+      if (isUiCurrent()) {
+        setFilesRefreshKey((k) => k + 1)
+        const activeTab = tabStore.tabs().find((tab) => tab.id === tabStore.activeId())
+        if (activeTab?.filePath && involved.has(normalizePath(activeTab.filePath))) {
+          await historyController.loadVersions(activeTab).catch((error) => {
+            console.warn("[octo:make] revert history refresh failed", activeTab.filePath, error)
+          })
+        }
+        if (deletedFiles.length > 0) {
+          const names = deletedFiles.map((p) => p.split(/[/\\]/).pop() ?? p)
+          const description =
+            names.length > 5 ? `${names.slice(0, 5).join("、")} 等 ${names.length} 个文件` : names.join("、")
+          showOctoToast({ title: `已删除 ${deletedFiles.length} 个文件`, description })
+        }
       }
     }
 
-    return { draft, isFirst }
+    return { draft: tx.draft, isFirst: tx.isFirst }
   }
 
   async function handleRevertToMessage(msg: Message) {
@@ -4070,7 +4376,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const result = await sdk.client.session.create({ directory: dir, parentID: sid, agent: "ict_pattern" })
       const childSession = result.data as Session | undefined
       if (!childSession) throw new Error("Failed to create ict_pattern session")
-      setChildSessionIDs((prev) => { const n = new Set(prev); n.add(childSession.id); return n })
+      commitChildSessions([childSession.id])
       setActivePatternSessionId(childSession.id)
       localStorage.setItem(PATTERN_SUB_CHILD_LS + sid, childSession.id)
       _patternSubChildCache[sid] = childSession.id
@@ -4253,16 +4559,7 @@ const sessionMessagesLoaded = createMemo(() => {
       await sync.session.sync(childSession.id, { limit: MAKE_INITIAL_MESSAGE_PAGE })
       loadedChildSessions.add(childSession.id)
       _enteringPlan = true
-      setChildSessionIDs((prev) => {
-        const next = new Set(prev)
-        next.add(childSession.id)
-        return next
-      })
-      setPlanChildSessionIDs((prev) => {
-        const next = new Set(prev)
-        next.add(childSession.id)
-        return next
-      })
+      commitChildSessions([childSession.id], [childSession.id])
       setActivePlanSessionId(childSession.id)
       localStorage.setItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + sid, childSession.id)
       _planChildSessionCache[sid] = childSession.id
@@ -4310,14 +4607,21 @@ const sessionMessagesLoaded = createMemo(() => {
   const HISTORY_LOAD_CONCURRENCY = 3
   const [historyLoading, setHistoryLoading] = createSignal(false)
   const [jumpToTopLoading, setJumpToTopLoading] = createSignal(false)
-  type HistoryLoadToken = { generation: number; cancelled: boolean }
+  type HistoryLoadToken = { generation: number; cancelled: boolean; controller: AbortController }
   let historyLoadGeneration = 0
   let activeHistoryLoad: HistoryLoadToken | null = null
   const isHistoryTokenActive = (token: HistoryLoadToken) =>
-    !token.cancelled && token.generation === historyLoadGeneration
+    !token.cancelled && !token.controller.signal.aborted && token.generation === historyLoadGeneration
   const beginHistoryLoad = () => {
-    if (activeHistoryLoad) activeHistoryLoad.cancelled = true
-    const token: HistoryLoadToken = { generation: ++historyLoadGeneration, cancelled: false }
+    if (activeHistoryLoad) {
+      activeHistoryLoad.cancelled = true
+      activeHistoryLoad.controller.abort()
+    }
+    const token: HistoryLoadToken = {
+      generation: ++historyLoadGeneration,
+      cancelled: false,
+      controller: new AbortController(),
+    }
     activeHistoryLoad = token
     return token
   }
@@ -4325,6 +4629,7 @@ const sessionMessagesLoaded = createMemo(() => {
     historyLoadGeneration++
     if (activeHistoryLoad) {
       activeHistoryLoad.cancelled = true
+      activeHistoryLoad.controller.abort()
       activeHistoryLoad = null
     }
     setHistoryLoading(false)
@@ -4339,7 +4644,13 @@ const sessionMessagesLoaded = createMemo(() => {
     const sid = params.id
     const directory = sdk.directory
     if (!sid || !sync.session.history.more(childID)) return
-    await sync.session.history.loadMore(childID, MAKE_INITIAL_MESSAGE_PAGE).catch(() => {})
+    const controller = new AbortController()
+    await sync.session.history
+      .loadMore(childID, MAKE_INITIAL_MESSAGE_PAGE, {
+        signal: controller.signal,
+        shouldContinue: () => params.id === sid && sdk.directory === directory,
+      })
+      .catch(() => {})
     if (params.id !== sid || sdk.directory !== directory) return
   }
   const loadHistoryPageIds = async (ids: readonly string[], count: number, token: HistoryLoadToken) => {
@@ -4351,16 +4662,29 @@ const sessionMessagesLoaded = createMemo(() => {
         if (!isHistoryTokenActive(token) || !sync.session.history.more(id)) return
         if (sync.session.history.loading(id)) return
         try {
-          await sync.session.history.loadMore(id, count)
+          await sync.session.history.loadMore(id, count, {
+            signal: token.controller.signal,
+            shouldContinue: () => isHistoryTokenActive(token),
+          })
           loaded++
         } catch {
-          // 单个会话失败不影响其它会话；无进展时调用方会停止循环
+          // 单个会话失败/取消不影响其它会话；无进展时调用方会停止循环
         }
       },
       token,
       () => isHistoryTokenActive(token),
     )
     return loaded
+  }
+  const PROGRESSIVE_JUMP_CHUNK = 8
+  const mountAllProgressively = async (token: HistoryLoadToken, sid: string, directory: string) => {
+    while (isHistoryTokenActive(token) && params.id === sid && sdk.directory === directory) {
+      const total = userMessages().length
+      if (mountedCount() >= total) return true
+      setMountedCount((count) => Math.min(total, count + PROGRESSIVE_JUMP_CHUNK))
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    }
+    return false
   }
   const maybeLoadHistory = () => {
     const sid = params.id
@@ -4387,8 +4711,7 @@ const sessionMessagesLoaded = createMemo(() => {
       })
   }
 
-  // 回顶部(锚点轨道 ⤒):循环拉完全部剩余历史再跳顶。数据拉取是纯 IO(渲染由渐进挂载
-  // + content-visibility + Markdown 可见才解析兜底),拉完一次性挂载全部轮次后平滑滚顶。
+  // 回顶部(锚点轨道 ⤒):循环拉完全部剩余历史后按帧渐进挂载，避免一次性挂载全部轮次阻塞主线程。
   // 视口锚定同 maybeLoadHistory(每批 prepend 后保持视觉位置,避免加载期间内容跳动)。
   const hasMoreHistory = createMemo(() => {
     const sid = params.id
@@ -4416,12 +4739,10 @@ const sessionMessagesLoaded = createMemo(() => {
         if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
       }
       if (!isHistoryTokenActive(token) || params.id !== sid || sdk.directory !== directory) return
-      setMountedCount(userMessages().length)
-      requestAnimationFrame(() => {
-        if (!isHistoryTokenActive(token) || params.id !== sid || sdk.directory !== directory) return
-        const el = chatViewportEl()
-        if (el) el.scrollTo({ top: 0, behavior: "smooth" })
-      })
+      chatViewportEl()?.scrollTo({ top: 0 })
+      const mounted = await mountAllProgressively(token, sid, directory)
+      if (!mounted || !isHistoryTokenActive(token) || params.id !== sid || sdk.directory !== directory) return
+      chatViewportEl()?.scrollTo({ top: 0 })
     } finally {
       if (activeHistoryLoad === token) {
         activeHistoryLoad = null
@@ -4565,7 +4886,7 @@ const sessionMessagesLoaded = createMemo(() => {
         if (allSessions) {
           for (const s of allSessions) {
             if ((s as any).parentID === newSid && (s as any).agent === "octo_make_plan" && !(s as any).time?.archived) {
-              setChildSessionIDs((prev) => { const next = new Set(prev); next.add(s.id); return next })
+              commitChildSessions([s.id])
               void syncChildSessionOnce(s.id, "plan-scan")
               restoredPlanSid = s.id
               break
@@ -4582,7 +4903,7 @@ const sessionMessagesLoaded = createMemo(() => {
           if (isEnded) {
             // 已退出：只保留历史记录，不恢复为活跃状态；但不能阻止后续统一子 Session 恢复。
             if (!isChildSessionLoaded(planSid)) {
-              setChildSessionIDs((prev) => { const next = new Set(prev); next.add(planSid); return next })
+              commitChildSessions([planSid])
               void syncChildSessionOnce(planSid, "plan-ended")
             }
             setPlanEndedForSession(newSid)
@@ -4591,7 +4912,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
           if (!isEnded) {
           if (!isChildSessionLoaded(planSid)) {
-            setChildSessionIDs((prev) => { const next = new Set(prev); next.add(planSid); return next })
+            commitChildSessions([planSid])
             void syncChildSessionOnce(planSid, "plan-restore")
           }
           // 检测子 session 是否已被确认
@@ -4651,7 +4972,7 @@ const sessionMessagesLoaded = createMemo(() => {
       if (allSessions) {
         for (const s of allSessions) {
           if ((s as any).parentID === newSid && (s as any).agent === "ict_pattern" && !(s as any).time?.archived) {
-            setChildSessionIDs((prev) => { const n = new Set(prev); n.add((s as any).id); return n })
+            commitChildSessions([(s as any).id])
             void syncChildSessionOnce((s as any).id, "pattern-scan")
             restoredPatternSubSid = (s as any).id
             break
@@ -4665,7 +4986,7 @@ const sessionMessagesLoaded = createMemo(() => {
         if (isPatternEnded) {
           // 已退出：只保留历史记录，不恢复为活跃状态（仍同步子 session 消息供查看）
           if (!isChildSessionLoaded(patternSid)) {
-            setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternSid); return n })
+            commitChildSessions([patternSid])
             void syncChildSessionOnce(patternSid, "pattern-ended")
           }
           setPatternEnded(true)
@@ -4674,7 +4995,7 @@ const sessionMessagesLoaded = createMemo(() => {
           // 这样 patternSubMatchScanned / moduleListScanned memo 才能重新计算，
           // 进而触发 enrich effect 恢复页面匹配弹窗 / 模块匹配弹窗数据
           if (!isChildSessionLoaded(patternSid)) {
-            setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternSid); return n })
+            commitChildSessions([patternSid])
             void syncChildSessionOnce(patternSid, "pattern-restore")
           }
           lastEnrichedPatternMatchMsgId = null
@@ -5663,22 +5984,12 @@ const sessionMessagesLoaded = createMemo(() => {
           if (!childSession) throw new Error("Failed to create plan session")
 
           _enteringPlan = true
-          setChildSessionIDs((prev) => {
-            const next = new Set(prev)
-            next.add(childSession.id)
-            return next
-          })
-          setPlanChildSessionIDs((prev) => {
-            const next = new Set(prev)
-            next.add(childSession.id)
-            return next
-          })
+          commitChildSessions([childSession.id], [childSession.id])
           setActivePlanSessionId(childSession.id)
           setPlanParentSessionId(session.id)
           setPlanEndedForSession(null)
           setPlanEndedMap(prev => ({ ...prev, [session.id]: false }))
           localStorage.removeItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + session.id)
-          setPlanChildSessionIDs((prev) => { const next = new Set(prev); next.add(childSession.id); return next })
           localStorage.setItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + session.id, childSession.id)
           _planChildSessionCache[session.id] = childSession.id
           savePlanSkillHandoff(session.id, childSession.id, skills)
@@ -5712,7 +6023,7 @@ const sessionMessagesLoaded = createMemo(() => {
           {
             lastEnrichedPatternMatchMsgId = null
             lastEnrichedModuleListMsgId = null
-            setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternChildSession.id); return n })
+            commitChildSessions([patternChildSession.id])
             setActivePatternSessionId(patternChildSession.id)
             setPatternSubParentSessionId(session.id)
             localStorage.setItem(PATTERN_SUB_CHILD_LS + session.id, patternChildSession.id)
@@ -5783,7 +6094,7 @@ const sessionMessagesLoaded = createMemo(() => {
           const existingChildId = _patternSubChildCache[sid] ?? localStorage.getItem(PATTERN_SUB_CHILD_LS + sid) ?? null
           if (existingChildId) {
             if (!isChildSessionLoaded(existingChildId)) {
-              setChildSessionIDs((prev) => { const n = new Set(prev); n.add(existingChildId); return n })
+              commitChildSessions([existingChildId])
               void syncChildSessionOnce(existingChildId, "pattern-reuse")
             }
             setActivePatternSessionId(existingChildId)
@@ -5802,7 +6113,7 @@ const sessionMessagesLoaded = createMemo(() => {
             const patternChild = await sdk.client.session.create({ directory: dir2, parentID: sid, agent: "ict_pattern" })
             const patternChildSession = patternChild.data as Session | undefined
             if (patternChildSession) {
-              setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternChildSession.id); return n })
+              commitChildSessions([patternChildSession.id])
               setActivePatternSessionId(patternChildSession.id)
               setPatternSubParentSessionId(sid)
               localStorage.setItem(PATTERN_SUB_CHILD_LS + sid, patternChildSession.id)
@@ -8057,6 +8368,7 @@ onPreview={(url) => {
                         revertHistoryLoading={revertHistoryStateFor(mountedTurns()[0].id).loading}
                         revertHistoryError={revertHistoryStateFor(mountedTurns()[0].id).error}
                         revertEvidenceChildSessionIDs={revertHistoryStateFor(mountedTurns()[0].id).childSessionIDs}
+                        revertEvidencePreview={revertHistoryStateFor(mountedTurns()[0].id).preview}
                         onRevertPanelOpenChange={(open) => setRevertPanelID(open ? mountedTurns()[0].id : (revertPanelID() === mountedTurns()[0].id ? null : revertPanelID()))}
                         onRetryRevertEvidence={() => {
                           if (revertPanelID() === mountedTurns()[0].id) void prepareRevertEvidence(mountedTurns()[0].id)
@@ -8118,6 +8430,7 @@ onPreview={(url) => {
                             revertHistoryLoading={revertHistoryStateFor(msg.id).loading}
                             revertHistoryError={revertHistoryStateFor(msg.id).error}
                             revertEvidenceChildSessionIDs={revertHistoryStateFor(msg.id).childSessionIDs}
+                            revertEvidencePreview={revertHistoryStateFor(msg.id).preview}
                             onRevertPanelOpenChange={(open) => setRevertPanelID(open ? msg.id : (revertPanelID() === msg.id ? null : revertPanelID()))}
                             onRetryRevertEvidence={() => {
                               if (revertPanelID() === msg.id) void prepareRevertEvidence(msg.id)

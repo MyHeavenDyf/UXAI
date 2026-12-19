@@ -7,6 +7,16 @@ export type RevertEvidenceMessage = { id: string }
 
 export type AuthoritativeChildSession = { id: string; parentID?: string }
 
+/** 完整回退证据要求所有涉及会话都已同步且历史完整；缺失不能当作空消息。 */
+export function assertRevertEvidenceComplete(
+  sessionIDs: readonly string[],
+  isComplete: (sessionID: string) => boolean,
+): void {
+  for (const sessionID of sessionIDs) {
+    if (!isComplete(sessionID)) throw new Error("回退证据缺失或缓存已失效，请重试")
+  }
+}
+
 export function selectAuthoritativeChildSessionIDs(
   parentID: string,
   children: readonly AuthoritativeChildSession[] | undefined,

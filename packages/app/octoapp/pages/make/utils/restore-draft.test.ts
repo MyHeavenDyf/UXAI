@@ -38,6 +38,13 @@ describe("collectWriteEditFiles", () => {
   test("路径去重", () => {
     expect(collectWriteEditFiles([writeToolPart("D:/p/a.html"), writeToolPart("D:/p/a.html")])).toEqual(["D:/p/a.html"])
   })
+
+  test("part 版本变化后缓存失效并重新计算", () => {
+    const part = writeToolPart("D:/p/a.html", "running")
+    expect(collectWriteEditFiles([part])).toEqual([])
+    part.state = { ...part.state, status: "completed" }
+    expect(collectWriteEditFiles([part])).toEqual(["D:/p/a.html"])
+  })
 })
 
 describe("collectRevertedFiles", () => {
@@ -73,6 +80,13 @@ describe("collectRevertedFiles", () => {
     expect(collectRevertedFiles([writeToolPart("D:/p/a.html"), artifactTextPart("登录页")], { sessionId: "ses_main" })).toEqual([
       "D:/p/a.html",
     ])
+  })
+
+  test("text part 内容变化后 artifact 缓存失效", () => {
+    const part = artifactTextPart("A")
+    expect(collectRevertedFiles([part], opts)).toEqual(["D:/proj/.octo/ses_main/outputs/A.html"])
+    part.text = artifactTextPart("B").text
+    expect(collectRevertedFiles([part], opts)).toEqual(["D:/proj/.octo/ses_main/outputs/B.html"])
   })
 })
 
