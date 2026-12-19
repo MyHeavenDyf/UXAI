@@ -14,6 +14,7 @@ import { useGlobalSDK } from "./global-sdk"
 import { useSDK } from "./sdk"
 import type { Message, Part, Session } from "@opencode-ai/sdk/v2/client"
 import { SESSION_CACHE_LIMIT, dropSessionCaches, pickSessionCacheEvictions } from "./global-sync/session-cache"
+import { createSessionPinRegistry } from "./global-sync/session-pin"
 import { diffs as list, message as clean } from "@/utils/diffs"
 import { createSessionMetaLoader } from "./global-sync/session-meta"
 import { createPerfLogger, disposePerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
@@ -366,13 +367,57 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       clearMeta(directory, sessionIDs)
     }
 
+    const pendingShrinkDirs = new Set<string>()
+    let shrinkTimer: ReturnType<typeof setTimeout> | undefined
+    let pinDisposed = false
+    const SHRINK_BATCH_SIZE = 8
+    const shrinkDirectory = (directory: string) => {
+      const seenSet = seen.get(directory)
+      if (!seenSet || seenSet.size <= SESSION_CACHE_LIMIT) return
+      const [store, setStore] = globalSync.child(directory, { bootstrap: false })
+      const preserve = new Set([
+        ...Object.keys(store.session_status).filter((sid) => store.session_status[sid]?.type === "busy"),
+        ...pinRegistry.pinnedFor(directory),
+      ])
+      const stale: string[] = []
+      for (const id of seenSet) {
+        if (stale.length >= SHRINK_BATCH_SIZE) break
+        if (seenSet.size - stale.length <= SESSION_CACHE_LIMIT) break
+        if (preserve.has(id)) continue
+        stale.push(id)
+      }
+      for (const id of stale) seenSet.delete(id)
+      if (stale.length > 0) evict(directory, setStore, stale)
+      if (stale.length > 0 && seenSet.size > SESSION_CACHE_LIMIT) scheduleShrink(directory)
+    }
+    const scheduleShrink = (directory: string) => {
+      if (pinDisposed) return
+      pendingShrinkDirs.add(directory)
+      if (shrinkTimer !== undefined) return
+      shrinkTimer = setTimeout(() => {
+        shrinkTimer = undefined
+        const dirs = [...pendingShrinkDirs]
+        pendingShrinkDirs.clear()
+        for (const dir of dirs) shrinkDirectory(dir)
+      }, 0)
+    }
+    const pinRegistry = createSessionPinRegistry({
+      onRelease: (directory) => scheduleShrink(directory),
+    })
+    onCleanup(() => {
+      pinDisposed = true
+      if (shrinkTimer !== undefined) clearTimeout(shrinkTimer)
+      pendingShrinkDirs.clear()
+    })
+
     const touch = (directory: string, setStore: Setter, sessionID: string) => {
-      // LRU 驱逐同样不能删 busy session 的缓存(streaming 中被驱逐会出现与
-      // trim cleanup 相同的 InsightTurn 清空问题),此处传入 preserve 保护。
+      // LRU 驱逐同样不能删 busy/pinned session 的缓存(streaming 中被驱逐会出现与
+      // trim cleanup 相同的 InsightTurn 清空问题，回退/当前视图也需要固定证据)，传入 preserve 保护。
       const [store] = globalSync.child(directory, { bootstrap: false })
-      const preserve = Object.keys(store.session_status).filter(
-        (sid) => store.session_status[sid]?.type === "busy",
-      )
+      const preserve = [
+        ...Object.keys(store.session_status).filter((sid) => store.session_status[sid]?.type === "busy"),
+        ...pinRegistry.pinnedFor(directory),
+      ]
       const stale = pickSessionCacheEvictions({
         seen: seenFor(directory),
         keep: sessionID,
@@ -382,18 +427,25 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       evict(directory, setStore, stale)
     }
 
+    const pinSession = (
+      sessionID: string,
+      directory = sdk.directory,
+      mode: "view" | "evidence" = "view",
+    ) => pinRegistry.pin(sessionID, directory, mode)
+
     const fetchMessages = async (input: {
       client: typeof sdk.client
       sessionID: string
       limit: number
       before?: string
+      signal?: AbortSignal
     }) => {
       const traceId = newPerfTraceId()
       const startedAt = performance.now()
       const messages = await retry(() =>
         input.client.session.messages(
           { sessionID: input.sessionID, limit: input.limit, before: input.before },
-          { headers: { [PERF_TRACE_HEADER]: traceId } },
+          { headers: { [PERF_TRACE_HEADER]: traceId }, ...(input.signal ? { signal: input.signal } : {}) },
         ),
       )
       const items = (messages.data ?? []).filter((x) => !!x?.info?.id)
@@ -430,14 +482,20 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       limit: number
       before?: string
       mode?: "replace" | "prepend"
+      shouldContinue?: () => boolean
+      signal?: AbortSignal
     }) => {
       const key = keyFor(input.directory, input.sessionID)
       if (meta.loading[key]) return
+      if (input.shouldContinue && !input.shouldContinue()) return
+      if (input.signal?.aborted) return
 
       setMeta("loading", key, true)
       await fetchMessages(input)
         .then((page) => {
           if (!tracked(input.directory, input.sessionID)) return
+          if (input.shouldContinue && !input.shouldContinue()) return
+          if (input.signal?.aborted) return
           const next = mergeOptimisticPage(page, getOptimistic(input.directory, input.sessionID))
           for (const messageID of next.confirmed) {
             clearOptimistic(input.directory, input.sessionID, messageID)
@@ -602,6 +660,86 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     })
     onCleanup(unsubReconnect)
 
+    const historySynced = (sessionID: string) => {
+      const store = current()[0]
+      const key = keyFor(sdk.directory, sessionID)
+      return store.message[sessionID] !== undefined && meta.limit[key] !== undefined
+    }
+    const historyComplete = (sessionID: string) => {
+      if (!historySynced(sessionID)) return false
+      const key = keyFor(sdk.directory, sessionID)
+      return meta.complete[key] === true || !meta.cursor[key]
+    }
+    const historyMore = (sessionID: string) => {
+      if (!historySynced(sessionID)) return false
+      const key = keyFor(sdk.directory, sessionID)
+      if (meta.complete[key]) return false
+      return !!meta.cursor[key]
+    }
+    const loadMoreHistory = async (
+      sessionID: string,
+      count?: number,
+      opts?: { shouldContinue?: () => boolean; signal?: AbortSignal },
+    ) => {
+      const cancelled = () =>
+        !!opts?.signal?.aborted || (opts?.shouldContinue ? !opts.shouldContinue() : false)
+      if (cancelled()) return
+      const directory = sdk.directory
+      const client = sdk.client
+      const [, setStore] = globalSync.child(directory)
+      touch(directory, setStore, sessionID)
+      const key = keyFor(directory, sessionID)
+      const step = count ?? historyMessagePageSize
+      if (meta.loading[key]) return
+      if (meta.complete[key]) return
+      const before = meta.cursor[key]
+      if (!before) return
+      if (cancelled()) return
+
+      await loadMessages({
+        directory,
+        client,
+        setStore,
+        sessionID,
+        limit: step,
+        before,
+        mode: "prepend",
+        shouldContinue: opts?.shouldContinue,
+        signal: opts?.signal,
+      })
+    }
+    const ensureHistoryComplete = async (
+      sessionID: string,
+      opts?: {
+        pageSize?: number
+        maxPages?: number
+        shouldContinue?: () => boolean
+        signal?: AbortSignal
+      },
+    ) => {
+      const cancelled = () =>
+        !!opts?.signal?.aborted || (opts?.shouldContinue ? !opts.shouldContinue() : false)
+      if (!historySynced(sessionID)) return false
+      const pageSize = Math.max(1, opts?.pageSize ?? 200)
+      const maxPages = Math.max(1, opts?.maxPages ?? 200)
+      let pages = 0
+      while (true) {
+        if (cancelled()) return false
+        if (!historyMore(sessionID)) break
+        if (pages++ >= maxPages) return false
+        const key = keyFor(sdk.directory, sessionID)
+        const before = meta.cursor[key]
+        if (!before) break
+        await loadMoreHistory(sessionID, pageSize, {
+          shouldContinue: opts?.shouldContinue,
+          signal: opts?.signal,
+        })
+        if (cancelled()) return false
+        if (meta.cursor[key] === before) return false
+      }
+      return historyComplete(sessionID)
+    }
+
     return {
       get data() {
         return current()[0]
@@ -623,6 +761,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       },
       session: {
         get: getSession,
+        pin: pinSession,
         // 轻量元数据加载：不触发消息分页，缓存命中直接返回，未命中与 syncSession 共用 in-flight。
         ensure: async (sessionID: string, opts?: { force?: boolean }) => {
           const directory = sdk.directory
@@ -719,46 +858,16 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
           )
         },
         history: {
-          more(sessionID: string) {
-            const store = current()[0]
-            const key = keyFor(sdk.directory, sessionID)
-            if (store.message[sessionID] === undefined) return false
-            if (meta.limit[key] === undefined) return false
-            if (meta.complete[key]) return false
-            return !!meta.cursor[key]
-          },
+          more: historyMore,
+          complete: historyComplete,
           loading(sessionID: string) {
             const key = keyFor(sdk.directory, sessionID)
             return meta.loading[key] ?? false
           },
-          async loadMore(sessionID: string, count?: number) {
-            const directory = sdk.directory
-            const client = sdk.client
-            const [, setStore] = globalSync.child(directory)
-            touch(directory, setStore, sessionID)
-            const key = keyFor(directory, sessionID)
-            const step = count ?? historyMessagePageSize
-            if (meta.loading[key]) return
-            if (meta.complete[key]) return
-            const before = meta.cursor[key]
-            if (!before) return
-
-            await loadMessages({
-              directory,
-              client,
-              setStore,
-              sessionID,
-              limit: step,
-              before,
-              mode: "prepend",
-            })
-          },
+          loadMore: loadMoreHistory,
+          ensureComplete: ensureHistoryComplete,
         },
-        synced(sessionID: string) {
-          const store = current()[0]
-          const key = keyFor(sdk.directory, sessionID)
-          return store.message[sessionID] !== undefined && meta.limit[key] !== undefined
-        },
+        synced: historySynced,
         evict(sessionID: string, directory = sdk.directory) {
           const [, setStore] = globalSync.child(directory)
           seenFor(directory).delete(sessionID)

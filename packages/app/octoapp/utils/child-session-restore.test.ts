@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test"
 import {
   createChildSessionRestorer,
   decideCachedChildRestore,
+  mergeIdSet,
+  removeIdSet,
   restoreChildSessions,
   selectRestorableChildren,
   type RestorableChildSession,
@@ -11,6 +13,36 @@ const child = (input: Partial<RestorableChildSession> & { id: string }): Restora
   parentID: "parent",
   agent: "octo_make_plan",
   ...input,
+})
+
+describe("mergeIdSet", () => {
+  test("重复通知不产生新引用", () => {
+    const prev = new Set(["a"])
+    expect(mergeIdSet(prev, ["a", "a"])).toBe(prev)
+  })
+
+  test("新增 ID 合并为一次新集合", () => {
+    const prev = new Set(["a"])
+    const next = mergeIdSet(prev, ["a", "b", "c", "b"])
+    expect(next).not.toBe(prev)
+    expect([...next]).toEqual(["a", "b", "c"])
+    expect([...prev]).toEqual(["a"])
+  })
+})
+
+describe("removeIdSet", () => {
+  test("不存在 ID 时不产生新引用", () => {
+    const prev = new Set(["a"])
+    expect(removeIdSet(prev, ["b"])).toBe(prev)
+  })
+
+  test("移除 ID 返回新集合", () => {
+    const prev = new Set(["a", "b"])
+    const next = removeIdSet(prev, ["a", "x"])
+    expect(next).not.toBe(prev)
+    expect([...next]).toEqual(["b"])
+    expect([...prev]).toEqual(["a", "b"])
+  })
 })
 
 describe("selectRestorableChildren", () => {
@@ -263,6 +295,34 @@ describe("restoreChildSessions", () => {
     expect(String(failure)).toContain("network down")
     expect(calls).toBe(3)
     expect(loaded.size).toBe(0)
+  })
+
+  test("并发恢复受 concurrency 限制且全部完成后才返回", async () => {
+    let active = 0
+    let maxActive = 0
+    const synced: string[] = []
+    const loaded = new Set<string>()
+    const children = Array.from({ length: 7 }, (_, i) => child({ id: `child-${i}` }))
+
+    const result = await restoreChildSessions({
+      sessionID: "parent",
+      fetchChildren: async () => ({ data: children }),
+      syncSession: async (id) => {
+        active++
+        maxActive = Math.max(maxActive, active)
+        await new Promise((resolve) => setTimeout(resolve, 2))
+        synced.push(id)
+        active--
+      },
+      isCurrent: () => true,
+      loaded,
+      concurrency: 2,
+    })
+
+    expect(maxActive).toBe(2)
+    expect(result?.failed.size).toBe(0)
+    expect(synced).toHaveLength(7)
+    expect(loaded.size).toBe(7)
   })
 })
 

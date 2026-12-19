@@ -11,7 +11,8 @@ import { IconCardTable, IconCardMindmap, IconCardJson, IconCardFile, IconCardMar
 import branchIcon from "../icons/branch.svg"
 import { createArtifactParser, isTruncatedHtml, repairTruncatedHtml } from "../utils/artifact-parser"
 import { splitOnQuestionForms, type FormSegment, type QuestionForm } from "../utils/question-form"
-import { collectRevertedFiles, buildRevertDraft, revertSkillsFromConfig, revertDocToClipboard, writeRichClipboard, type RevertDraftPart } from "../utils/restore-draft"
+import { buildRevertDraft, revertSkillsFromConfig, revertDocToClipboard, writeRichClipboard, type RevertDraftPart } from "../utils/restore-draft"
+import { collectRevertEvidence } from "../utils/revert-evidence"
 import { dedupeArtifactCards, matchStreamingArtifacts, parseAllArtifactsFromText, scanArtifactHeaders } from "../utils/artifact-cards"
 import { isHiddenCompactionTurn } from "../utils/visible-message"
 import { autoSaveArtifact, SAVEABLE_ARTIFACT_TYPES } from "../utils/artifact-auto-save"
@@ -534,6 +535,10 @@ export function InsightTurn(props: {
   projectDir?: string
   onContinue?: (card: OutputCard) => void
   onChildSession?: (subSessionID: string) => void
+  /** 子会话是否还有更早历史可补页（仅主会话 UI 使用） */
+  childSessionHasMore?: (subSessionID: string) => boolean
+  /** 子会话按需补页入口（子任务卡） */
+  onLoadMoreChildSession?: (subSessionID: string) => Promise<void> | void
   deltaLog?: DeltaLogEntry[]
   onFormSubmit?: (text: string) => void
   compactDisabled?: boolean
@@ -553,6 +558,15 @@ export function InsightTurn(props: {
   showRevert?: boolean
   showRegenerate?: boolean
   revertPanelOpen?: boolean
+  /** 回退预览/执行所需完整历史证据是否已就绪 */
+  revertHistoryComplete?: boolean
+  revertHistoryLoading?: boolean
+  revertHistoryError?: string
+  /** 服务端权威子会话清单（完整历史证据就绪后传入，用于预览与执行同口径） */
+  revertEvidenceChildSessionIDs?: string[]
+  /** 由父级从完整历史快照计算的预览，避免面板渲染再扫描 store 或受缓存淘汰影响 */
+  revertEvidencePreview?: Array<{ path: string; created: boolean }>
+  onRetryRevertEvidence?: () => void
   onRevertPanelOpenChange?: (open: boolean) => void
   onRevertToMessage?: () => Promise<void> | void
   onRegenerateMessage?: () => Promise<void> | void
@@ -583,6 +597,16 @@ export function InsightTurn(props: {
 
   // Lifted expand state for subtasks (persists across re-renders)
   const [subtaskExpandState, setSubtaskExpandState] = createStore<Record<string, boolean>>({})
+  const [childHistoryLoadingState, setChildHistoryLoadingState] = createStore<Record<string, boolean>>({})
+  const loadMoreChildHistory = async (subSessionID: string) => {
+    if (!props.onLoadMoreChildSession || childHistoryLoadingState[subSessionID]) return
+    setChildHistoryLoadingState(subSessionID, true)
+    try {
+      await props.onLoadMoreChildSession(subSessionID)
+    } finally {
+      setChildHistoryLoadingState(subSessionID, false)
+    }
+  }
 
   const userText = createMemo(() => {
     const parts = partStore?.[props.messageID] ?? []
@@ -1223,49 +1247,33 @@ const stateStatus = state.status as string | undefined
       .filter((f, i, arr) => arr.findIndex((x) => x.path === f.path) === i)
   })
 
-  // 回退面板的产物列表：此消息之后（含后续轮次与子任务子会话）write/edit 工具写入的文件 + <artifact> 标签落盘的产物，
+  // 回退面板的产物列表：仅面板打开且完整历史证据就绪后计算（与 executeRevert 共用同一证据口径），
   const revertArtifacts = createMemo((): Array<{ path: string; created: boolean }> => {
-    if (!props.onRevertToMessage) return []
-    const messages = msgStore?.[props.sessionID] ?? []
+    if (!props.revertPanelOpen || !props.onRevertToMessage) return []
+    if (props.revertHistoryComplete === false || props.revertHistoryError) return []
+    if (props.revertEvidencePreview) return props.revertEvidencePreview
     const revertID = (data.store.session as Array<{ id: string; revert?: { messageID: string } }> | undefined)
       ?.find((s) => s.id === props.sessionID)?.revert?.messageID
-    const live = revertID ? messages.filter((m) => m.id < revertID) : messages
-    const idx = live.findIndex((m) => m.id === props.messageID)
-    if (idx === -1) return []
-    const opts = { sessionId: props.sessionID, projectDir: props.projectDir, kind: workspaceKind() }
-    const beforeParts: RevertDraftPart[] = []
-    for (let i = 0; i < idx; i++) {
-      beforeParts.push(...((partStore?.[live[i].id] ?? []) as RevertDraftPart[]))
-    }
-    const parts: RevertDraftPart[] = []
-    for (let i = idx + 1; i < live.length; i++) {
-      parts.push(...((partStore?.[live[i].id] ?? []) as RevertDraftPart[]))
-    }
-    // 主会话 turn：回退同样作用于子任务子会话（executeRevert 同口径），
-    // 子会话消息 id 与主会话 ULID 时序可比，回退点前后的落盘文件分别计入证据与待回退清单
-    if (props.mainSessionID && props.sessionID === props.mainSessionID && props.childSessionIDs?.length) {
-      for (const childId of props.childSessionIDs) {
-        const childMsgs = msgStore?.[childId] ?? []
-        const liveChild = revertID ? childMsgs.filter((m) => m.id < revertID) : childMsgs
-        for (const m of liveChild) {
-          const childParts = (partStore?.[m.id] ?? []) as RevertDraftPart[]
-          if (m.id > props.messageID) parts.push(...childParts)
-          else beforeParts.push(...childParts)
-        }
-      }
-    }
-    const existedBefore = new Set(collectRevertedFiles(beforeParts, opts).map((p) => p.replace(/\\/g, "/")))
-    return collectRevertedFiles(parts, opts)
-      .filter((path) => /\.html?$/i.test(path.replace(/\\/g, "/")))
-      .map((path) => ({
-        path,
-        created: !existedBefore.has(path.replace(/\\/g, "/")),
-      }))
+    const includeChildren = !!props.mainSessionID && props.sessionID === props.mainSessionID
+    return collectRevertEvidence({
+      sessionID: props.sessionID,
+      messageID: props.messageID,
+      revertID,
+      projectDir: props.projectDir,
+      kind: workspaceKind(),
+      childSessionIDs: includeChildren
+        ? (props.revertEvidenceChildSessionIDs ?? props.childSessionIDs)
+        : undefined,
+      messages: msgStore,
+      parts: partStore as unknown as Record<string, RevertDraftPart[] | undefined>,
+    }).preview
   })
 
   const [revertPending, setRevertPending] = createSignal(false)
+  const revertEvidenceReady = () =>
+    props.revertHistoryComplete !== false && !props.revertHistoryLoading && !props.revertHistoryError
   const handleRevertConfirm = async () => {
-    if (revertPending()) return
+    if (revertPending() || !revertEvidenceReady()) return
     setRevertPending(true)
     try {
       await props.onRevertToMessage?.()
@@ -1766,6 +1774,25 @@ const stateStatus = state.status as string | undefined
                 <div style={{ color: "rgba(0,0,0,0.6)", "font-size": "12px", "line-height": "20px" }}>此操作将回退到上一次问答, 同时会删除当期会话所有内容。</div>
               </div>
             </div>
+            <Show when={props.revertHistoryLoading}>
+              <div style={{ color: "rgba(0,0,0,0.6)", "font-size": "12px", "line-height": "20px", "margin-top": "12px" }}>
+                正在加载完整回退证据…
+              </div>
+            </Show>
+            <Show when={props.revertHistoryError}>
+              <div style={{ color: "#b42318", "font-size": "12px", "line-height": "20px", "margin-top": "12px" }}>
+                回退证据加载失败：{props.revertHistoryError}
+                <Show when={props.onRetryRevertEvidence}>
+                  <button
+                    type="button"
+                    onClick={() => props.onRetryRevertEvidence?.()}
+                    style={{ color: "#0a59f7", background: "transparent", border: "none", cursor: "pointer", "margin-left": "8px", padding: "0" }}
+                  >
+                    重试
+                  </button>
+                </Show>
+              </div>
+            </Show>
             <Show when={revertArtifacts().length > 0}>
               <div style={{ width: "100%", height: "1px", background: "rgba(0,0,0,0.1)", margin: "16px 0" }} />
               <div class="flex flex-col" style={{ gap: "8px" }}>
@@ -1786,7 +1813,9 @@ const stateStatus = state.status as string | undefined
             </Show>
             <div class="flex items-center justify-end" style={{ gap: "8px", "margin-top": "16px" }}>
               <Button variant="secondary" size="small" disabled={revertPending()} onClick={() => props.onRevertPanelOpenChange?.(false)}>取消</Button>
-              <Button variant="primary" size="small" disabled={revertPending()} onClick={() => void handleRevertConfirm()}>{revertPending() ? "回退中…" : "确定"}</Button>
+              <Button variant="primary" size="small" disabled={revertPending() || !revertEvidenceReady()} onClick={() => void handleRevertConfirm()}>
+                {props.revertHistoryLoading ? "加载中…" : revertPending() ? "回退中…" : "确定"}
+              </Button>
             </div>
           </div>
         </Show>
@@ -2036,6 +2065,19 @@ const stateStatus = state.status as string | undefined
                       </For>
                     </div>
                   </Show>
+                </div>
+              </Show>
+              <Show when={childInline() && props.childSessionHasMore?.(task.subSessionID)}>
+                <div style={{ "border-top": "1px solid var(--octo-border-default)" }}>
+                  <button
+                    type="button"
+                    class="w-full px-2.5 py-1.5 text-left text-xs"
+                    style={{ color: "var(--octo-brand, #3b82f6)", background: "transparent" }}
+                    disabled={childHistoryLoadingState[task.subSessionID]}
+                    onClick={() => void loadMoreChildHistory(task.subSessionID)}
+                  >
+                    {childHistoryLoadingState[task.subSessionID] ? "加载更早记录…" : "加载更早子会话记录"}
+                  </button>
                 </div>
               </Show>
             </div>

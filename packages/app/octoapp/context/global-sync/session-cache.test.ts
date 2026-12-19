@@ -99,4 +99,16 @@ describe("app session cache", () => {
     expect(stale).toEqual(["ses_2", "ses_3"])
     expect([...seen]).toEqual(["ses_1", "ses_4"])
   })
+
+  test("preserve 超过容量时不会淘汰当前视图 pinned 会话（避免淘汰/重载死循环）", () => {
+    const seen = new Set(["ses_1", "ses_2", "ses_3"])
+    const stale = pickSessionCacheEvictions({
+      seen,
+      keep: "ses_4",
+      limit: 1,
+      preserve: ["ses_1", "ses_2", "ses_3"],
+    })
+    expect(stale).toEqual([])
+    expect(new Set(seen)).toEqual(new Set(["ses_1", "ses_2", "ses_3", "ses_4"]))
+  })
 })

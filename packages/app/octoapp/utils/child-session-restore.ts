@@ -6,6 +6,26 @@ export const VISIBLE_CHILD_AGENTS = new Set([
   "plan",
 ])
 
+export function mergeIdSet(prev: Set<string>, incoming: Iterable<string>): Set<string> {
+  let next: Set<string> | undefined
+  for (const id of incoming) {
+    if ((next ?? prev).has(id)) continue
+    next ??= new Set(prev)
+    next.add(id)
+  }
+  return next ?? prev
+}
+
+export function removeIdSet(prev: Set<string>, ids: Iterable<string>): Set<string> {
+  let next: Set<string> | undefined
+  for (const id of ids) {
+    if (!(next ?? prev).has(id)) continue
+    next ??= new Set(prev)
+    next.delete(id)
+  }
+  return next ?? prev
+}
+
 export type RestorableChildSession = {
   id: string
   parentID?: string
@@ -87,6 +107,8 @@ export type RestoreChildSessionsOptions = {
   loaded: Set<string>
   /** 同一子会话并发加载共享的 in-flight 表；失败/取消后必须清理以允许重试。 */
   inflight?: Map<string, Promise<unknown>>
+  /** 服务端清单校验/过滤完成后的可见子会话（用于调用方提前 pin 缓存或批量预登记） */
+  onSelected?: (children: RestorableChildSession[]) => void
   onDiscovered?: (child: RestorableChildSession) => void
   concurrency?: number
   retries?: number
@@ -173,6 +195,7 @@ export async function restoreChildSessions(
   if (!response || !options.isCurrent()) return null
   const children = Array.isArray(response) ? response : response.data
   const selected = selectRestorableChildren(options.sessionID, children)
+  options.onSelected?.(selected.all)
   // 不再提前标记 loaded：只有真正加载成功才标记，避免失败后被永久跳过。
   const pending = selected.all.filter((child) => !options.loaded.has(child.id))
   const failed = await syncChildren(pending, options)

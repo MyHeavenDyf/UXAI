@@ -217,13 +217,23 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
   }
 
 
-  async function restoreFilesBefore(tab: ResultTab, cutoffMs: number): Promise<"restored" | "deleted" | "none"> {
+  async function restoreFilesBefore(
+    tab: ResultTab,
+    cutoffMs: number,
+    isCurrent: () => boolean = () => true,
+  ): Promise<"restored" | "deleted" | "none"> {
     if (!isEligible(tab)) return "none"
     const list = await historyStore.listVersions(tab)
     if (list.length === 0) return "none"
 
     const handler = getSubtypeHandler(tab.subtype)
-    const ctx = buildCtx(tab)
+    const baseCtx = buildCtx(tab)
+    const ctx: SubtypeHandlerContext = {
+      ...baseCtx,
+      updateTabContent: (id, content) => {
+        if (isCurrent()) callbacks.updateTabContent(id, content)
+      },
+    }
     const api = getDesktopApi()
     writingTabs.add(tab.id)
     try {
@@ -473,24 +483,24 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
     }
   }
 
-  async function loadVersions(tab: ResultTab): Promise<void> {
+  async function loadVersions(tab: ResultTab, isCurrent: () => boolean = () => true): Promise<void> {
     if (!isEligible(tab)) return
     const seq = ++listGeneration
     const list = await historyStore.listVersions(tab)
-    if (seq !== listGeneration) return
+    if (seq !== listGeneration || !isCurrent()) return
     callbacks.setVersionList(() => list)
 
     const persistedId = getPersistedCurrentId(tab.filePath!)
     const persistedEntry = persistedId ? list.find((e) => e.id === persistedId) : undefined
     let currentId = persistedEntry?.id ?? list[0]?.id ?? null
-    if (seq !== listGeneration) return
+    if (seq !== listGeneration || !isCurrent()) return
     callbacks.setCurrentVersionId(() => currentId)
+    if (currentId) {
+      setPersistedCurrentId(tab.filePath!, currentId)
+    }
     const hash = await getTabFileSetHash(tab)
     if (hash) {
       lastFileHash.set(tab.filePath!, hash)
-    }
-    if (currentId) {
-      setPersistedCurrentId(tab.filePath!, currentId)
     }
   }
 

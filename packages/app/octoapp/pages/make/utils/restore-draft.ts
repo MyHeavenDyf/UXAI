@@ -50,29 +50,120 @@ function includesSkillInvocation(processed: string, name: string): boolean {
   return new RegExp(`(?:^|\\s)\\/${escapeRegExp(name)}(?:\\s|$)`).test(processed)
 }
 
-function toolFilePath(part: RevertDraftPart): string | undefined {
-  const input = part.state?.input
-  if (!input) return undefined
-  const filePath = (input.path ?? input.filepath ?? input.filePath ?? "") as string
-  return filePath || undefined
+type ToolPathCacheEntry = {
+  status?: string
+  tool?: string
+  name?: string
+  stateName?: string
+  inputSignature: string
+  path: string | null
+}
+
+const toolPathCache = new WeakMap<object, ToolPathCacheEntry>()
+
+function writeEditInputSignature(input: unknown): string {
+  if (!input || typeof input !== "object") return ""
+  const record = input as Record<string, unknown>
+  const toolName = typeof record.tool_name === "string" ? record.tool_name : ""
+  const params =
+    record.params && typeof record.params === "object"
+      ? (record.params as Record<string, unknown>)
+      : record
+  const filePath = params.path ?? params.filepath ?? params.filePath
+  return JSON.stringify([toolName, typeof filePath === "string" ? filePath : null])
+}
+
+function writeEditPath(part: RevertDraftPart): string | null {
+  const state = part.state
+  const signature = writeEditInputSignature(state?.input)
+  const cached = toolPathCache.get(part as object)
+  if (
+    cached &&
+    cached.status === state?.status &&
+    cached.tool === part.tool &&
+    cached.name === part.name &&
+    cached.stateName === state?.name &&
+    cached.inputSignature === signature
+  ) {
+    return cached.path
+  }
+  let path: string | null = null
+  if (part.type === "tool" && state?.status === "completed") {
+    // execute_tool(渐进式披露)包裹的 write/edit 按内层工具名与入参识别
+    const unwrapped = part.tool ? unwrapMetaTool(part.tool, state.input) : undefined
+    const toolName = (unwrapped?.tool ?? part.tool ?? part.name ?? state.name ?? "").toLowerCase()
+    if (toolName.includes("write") || toolName.includes("edit")) {
+      const input = unwrapped?.input ?? state.input
+      const raw = (input?.path ?? input?.filepath ?? input?.filePath ?? "") as string
+      path = raw || null
+    }
+  }
+  toolPathCache.set(part as object, {
+    status: state?.status,
+    tool: part.tool,
+    name: part.name,
+    stateName: state?.name,
+    inputSignature: signature,
+    path,
+  })
+  return path
 }
 
 /** 从消息 parts 收集 write/edit 工具成功写入的文件路径（与 insight-turn producedFiles 同口径） */
 export function collectWriteEditFiles(parts: RevertDraftPart[]): string[] {
   const result: string[] = []
+  const seen = new Set<string>()
   for (const part of parts) {
-    if (part.type !== "tool") continue
-    if (part.state?.status !== "completed") continue
-    // execute_tool(渐进式披露)包裹的 write/edit 按内层工具名与入参识别
-    const unwrapped = part.tool ? unwrapMetaTool(part.tool, part.state?.input) : undefined
-    const toolName = (
-      unwrapped?.tool ?? part.tool ?? part.name ?? part.state?.name ?? ""
-    ).toLowerCase()
-    if (!toolName.includes("write") && !toolName.includes("edit")) continue
-    const filePath = toolFilePath({ ...part, state: { ...part.state, input: unwrapped?.input ?? part.state?.input } })
-    if (filePath && !result.includes(filePath)) result.push(filePath)
+    const filePath = writeEditPath(part)
+    if (!filePath || seen.has(filePath)) continue
+    seen.add(filePath)
+    result.push(filePath)
   }
   return result
+}
+
+type ArtifactFilesCacheEntry = {
+  type?: string
+  text?: string
+  sessionId: string
+  projectDir?: string
+  kind?: WorkspaceKind
+  files: string[]
+}
+const artifactFilesCache = new WeakMap<object, ArtifactFilesCacheEntry>()
+
+function artifactFilesForPart(
+  part: RevertDraftPart,
+  opts: { sessionId: string; projectDir?: string; kind?: WorkspaceKind },
+): string[] {
+  const cached = artifactFilesCache.get(part as object)
+  if (
+    cached &&
+    cached.type === part.type &&
+    cached.text === part.text &&
+    cached.sessionId === opts.sessionId &&
+    cached.projectDir === opts.projectDir &&
+    cached.kind === opts.kind
+  ) {
+    return cached.files
+  }
+  const files: string[] = []
+  if (part.type === "text" && part.text && part.text.includes("<artifact") && opts.projectDir) {
+    for (const card of parseAllArtifactsFromText(part.text)) {
+      if (!SAVEABLE_ARTIFACT_TYPES.includes(card.type)) continue
+      const filePath = computeArtifactFilePath(card.title, card.type, opts.sessionId, opts.projectDir, opts.kind)
+      if (!files.includes(filePath)) files.push(filePath)
+    }
+  }
+  artifactFilesCache.set(part as object, {
+    type: part.type,
+    text: part.text,
+    sessionId: opts.sessionId,
+    projectDir: opts.projectDir,
+    kind: opts.kind,
+    files,
+  })
+  return files
 }
 
 /** 收集回退需要清理的文件：write/edit 工具路径 + <artifact> 标签落盘产物（路径推导与 autoSaveArtifact 一致——
@@ -84,13 +175,12 @@ export function collectRevertedFiles(
 ): string[] {
   const result = collectWriteEditFiles(parts)
   if (!opts.projectDir) return result
-
+  const seen = new Set(result)
   for (const part of parts) {
-    if (part.type !== "text" || !part.text || !part.text.includes("<artifact")) continue
-    for (const card of parseAllArtifactsFromText(part.text)) {
-      if (!SAVEABLE_ARTIFACT_TYPES.includes(card.type)) continue
-      const filePath = computeArtifactFilePath(card.title, card.type, opts.sessionId, opts.projectDir, opts.kind)
-      if (!result.includes(filePath)) result.push(filePath)
+    for (const filePath of artifactFilesForPart(part, opts)) {
+      if (seen.has(filePath)) continue
+      seen.add(filePath)
+      result.push(filePath)
     }
   }
   return result
