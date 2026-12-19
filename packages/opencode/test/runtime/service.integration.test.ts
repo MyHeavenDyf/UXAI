@@ -1314,7 +1314,9 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { ensureSessionMapping } = await import("../../src/runtime/session-resolve")
     const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const { isDsh03, readDshVersion } = await import("../../src/runtime/profile")
     const runtime = await getRuntime()
+    const dsh03 = isDsh03(await readDshVersion(process.env.OCTO_DSH_BIN!))
 
     const sessionId = `ses_m11_0_10_${Date.now().toString(36)}`
     await runtime.submit(sessionId, [{ type: "text", text: "preset header probe" }])
@@ -1329,13 +1331,14 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(snapshot).toBeDefined()
     const header = (snapshot as { header: Record<string, unknown> }).header
     expect(header.id).toBe(sessionId)
-    expect(typeof header.agentPreset).toBe("string")
+    if (dsh03) expect(typeof header.agentPreset).toBe("string")
+    else expect(header.agentPreset).toBeUndefined()
 
     // A raw DSH session has no product mapping yet; resolving it on demand must
     // read the preset from the nested header, not from the flat entry.
     expect(RuntimeSessionMap.get(sessionId)).toBeUndefined()
     const mapping = await ensureSessionMapping(runtime, sessionId, workspace)
-    expect(mapping?.agentPreset).toBe(header.agentPreset as string)
+    expect(mapping?.agentPreset).toBe(header.agentPreset as string | undefined)
   }, 240_000)
 
   test("fires the session-idle hook and runs memory extraction for the DSH session", async () => {
