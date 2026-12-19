@@ -291,7 +291,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 | **D12 终端面板接通**（2026-12-19 裁决①） | P2 | **`m10/M10-D12_plan.md`** | **现状复核完成，未改代码** | `TerminalPanel` 已完整实现但**未被任何文件引用**＝未接通；宿主 `/pty`（ticket+origin）与前端面板均就绪；**不需要 DSH 终端包** → 新决策点 **D12-1**（建议①不挂，尤其不挂模型可见的 `dsh-tool-terminal`） |
 | **GUI 自测**（2026-12-19 授权「本机自测」） | P2 | **`m10/M10-GUI_self-test.md`** | **CDP 可用 → GUI 验证不再 BLOCKED** | `open -a` 启动 + `127.0.0.1:9222` CDP；**AT-13 首次启动实机达成**（会话/工具调用/预览均渲染）；预览 iframe 沙箱 = ② 过渡宽松；`hasTerminalPanel=false`（D12① 未接通）；**主进程是 04:04Z 旧包 → D-SEC-1①/5①/6④ 需重新打包后回归**；截图 `/tmp/octo-gui.png` |
 | M10-C-4 **去重**（D2 路线 A） | P1 | **`m10/M10-C-4_plan.md`**（实施计划） | **G3 已达成 → 可启动；本批完成工具面基线实测 + 收敛映射 + 单一事实源声明** | 实测模型可见 **52 个工具**；**今天没有同名双份工具**（四对差异是跨后端命名，已由 `permission-alias.ts` 统一）；真正的双份是**我方 9 个 `octo_plan_*` 与 DSH goal/team_task/jobs/todo_write 并存** → 分 S0–S4 收敛 |
-| M10-C-1 组合缺口 | P1 | `m10/M10-C-1.md` + **`m10/M10-C-1_plan.md`**（实施计划） | **G3 已达成 → 可启动；本轮完成复核 + S0 前置核验** | 事实成立（profile 只挂 base+sdk-app；`session.summarize: unsupported`、`session.diff: overlay-empty`）；实施会与 M10-B-2 的 profile 改动撞同一批行，且 0.3 下这四个插件的 id/投影未核验 |
+| M10-C-1 组合缺口 | P1 | `m10/M10-C-1.md` + **`m10/M10-C-1_plan.md`** | **✅ S1+S2 已落地（第一百三十七批）** | 四插件挂载（无版本分支、无模型可见工具）+ 投影/workspace-changes/log-export 控制面与 HTTP 双实现 + **`session.diff` 改 `supported`（基于真实数据）**、`session.summarize` 保持 `unsupported`；四个产品入口全部可达；整合后 runtime 双版本 **643/9/0**。**缺口**：无工具调用的 turn 不产生 `workspace/changes` 摘要；冷会话 `live:false`；`Session.Event.Diff` 发布无自动化断言；S3 性能未量化；GUI 未覆盖这四个入口 | 事实成立（profile 只挂 base+sdk-app；`session.summarize: unsupported`、`session.diff: overlay-empty`）；实施会与 M10-B-2 的 profile 改动撞同一批行，且 0.3 下这四个插件的 id/投影未核验 |
 | M10-C-2 能力矩阵与 UI 对齐 | P1 | `m10/M10-C-2.md` | DONE | `capability.ts` 无漂移（未改）；sharePreview / shell 由「发必 501 请求」改为**解释限制**；share/unshare 隐藏；summarize 解释限制；回退面板与重新生成 tooltip 明示「仅影响显示层」；diff 为空改「当前无法获取变更」。**缺口**：diff 文案落在已下线 legacy 页（R-145）；判定依赖 `slug: dsh-` 前缀（R-144） |
 | M10-C-3 不可达能力接线 | P1 | `m10/M10-C-3_C-6.md` | 部分 | 四项均存在、均无生产调用方、代码全保留：MCP OAuth 不接线、preset 漂移建议接线但越界、cwd 切换不接线、会话搜索明确不做；**修复真缺陷**：`/session/search` 漏传 `signal` → DSH 首句 `throwIfAborted()` → 必 500 |
 | M10-C-5 审批/提问收敛 | P1 | `m10/M10-C-5.md` | DONE | 别名表实为四处；分歧路径 `[{webfetch:deny},{web_fetch:allow}]`（宿主拒、插件不掩码）→ **单一事实源** `src/runtime/permission-alias.ts` + **单侧判定**（插件经 `POST /runtime/tool/permission-mask` 转发宿主 deny），无双写 |
@@ -440,6 +440,9 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `b7fdb5480` — 监控 dsh_pid() 接入 soak-dsh-pid.sh（补提交；第一百零九批漏 add）
 - `aa21fa0d0` — D-SEC-2① + D-SEC-6 第一/二批落地（桌面端 271 pass / 0 fail；`ipc-file-guard.ts` 新增）
 - `ffcdcf4ea` — DSH 0.3 升级 spike（profile 0.3 分支 + tools.getAll / imageRequestTarget / model catalog 自投影；双版本 640/9/0）
+- `17cd69596` — D-SEC-1① / D-SEC-3② / D-SEC-4①+②（desktop 窗口安全 + mock 默认 + 预览沙箱）
+- `0a237a3c7` — D-SEC-5① / D-SEC-6-4①（IPC 外部调用白名单 + 当前工作区根自动登记）
+- `e747a2f3f` — M10-C-1 S1+S2（四插件挂载 + 投影/diff/导出 + 四个产品入口）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
@@ -514,6 +517,9 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 | 批次 | 提交 | 摘要 |
 | --- | --- | --- |
+| 第一百三十五批 | `17cd69596` | D-SEC-1① / D-SEC-3② / D-SEC-4①+② 落地（desktop 窗口安全 + mock 默认 + 预览沙箱） |
+| 第一百三十六批 | `0a237a3c7` | D-SEC-5① / D-SEC-6-4① 落地（IPC 白名单 + 当前工作区根自动登记） |
+| 第一百三十七批 | `e747a2f3f` | M10-C-1 S1+S2 落地；整合后全量重跑：runtime 双版本 643/9/0、desktop 320/0、app 2054/278/3（fail 一致） |
 | 第一百三十四批 | (本提交) | 用户第三批裁决落账（D12-1=①、D-I4-1=③、D-TM-1/2/3=拉取 dev 新代码、GUI 本机自测）；**GUI 自测经 CDP 成功**：AT-13 首次启动实机达成，附截图与 DOM 证据；含 D-TM-2 单侧覆盖的头丢失风险提示 |
 | 第一百三十三批 | (本提交) | D-SEC-6-4①（工作区根自动登记，fail-closed、拒绝家目录/系统目录、不写盘）+ D-SEC-5①（open-link 白名单 / open-path 白名单 / wslPath 去插值 / ZIP PowerShell 参数化）落地：desktop **320/0/798/31**；**新发现 R-166（7 个处理器把渲染进程可控目录持久写入已授权根登记表）** + 3 个新决策点 |
 | 第一百三十二批 | (本提交) | D-SEC-1①/D-SEC-3②/D-SEC-4①+② 落地（desktop 285/0/28 文件、app 2054/278/3 fail 未增加）；R-155/156/158/159 状态更新；新增受影响面文档与 3 个新决策点（D-SEC-1-1 / D-SEC-4-1 / D-SEC-4-2） |

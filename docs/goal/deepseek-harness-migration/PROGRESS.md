@@ -460,11 +460,11 @@ M9 任务书 §19 执行记录、提交说明 `02bd77c9c`、`PROGRESS.md`、`TES
 | M10-I | 与 dev 对齐 | **I-1 / I-2 / I-3 已完成**；**I-4 / I-5 已出预案（未集成）** | `m10/M10-I-1.md`、`M10-I-2_M10-I-3.md`、**`UI_PARITY.md`**、`m10/M10-I-4_M10-I-5.md`、`DEV_SYNC_MATRIX.md` §7–§7.1、`dev-sync-history.tsv` |
 | M10-J | 发布验收与账本整改（6 条） | **J-4 / J-5 / J-6 已完成**；**J-2 分项复测已完成，8h soak 已启动（进行中）**；J-1（DMG/签名/GUI/Windows）、J-3（脱敏副本对账，**需授权**）未执行 | `m10/M10-J-2.md`、`M10-J-4.md`、`M10-J-5.md`、`M10-J-6.md`、`M10-migrate-restart.md`、`M10-migrate-remigrate.md`；`TEST_MATRIX.md` §32–§36 |
 
-**当前测试口径（2026-12-18，串行，含 M10-A + M10-D + M10-C 部分 + J-4；第一百一十八批升级 spike 后刷新）**：`test/runtime`（真实 DSH）**640 pass / 9 skip / 0 fail**
-（649 用例 / 94 文件；**exit 0**；**0.2.2-rc.5 与 0.3.0-rc.2 数字相同**，见 `m10/M10-B-3_spike-result.md`；此前记录 639 / 648）；基线树 `02bd77c9c` 同命令 504 pass / 9 skip / 0 fail（513 / 66）。`test/server` **310 pass / 1 todo / 11 fail**（**DSH 模式口径**，第一百一十九批首次测量；0.2.2 与 0.3 **数字相同**；5 条为已知 UI fallback，**另 6 条为新发现的 DSH 模式缺口**（含 Studio 画布丢 `studio_mode`/幂等键，见 R-165）；**in-tree 口径仍为 316 pass / 1 todo / 5 fail**，第三十二批复跑，含新增 2 条 CORS origin 用例，**无新增失败**）
+**当前测试口径（2026-12-18，串行，含 M10-A + M10-D + M10-C 部分 + J-4；第一百一十八批升级 spike 后刷新）**：`test/runtime`（真实 DSH）**643 pass / 9 skip / 0 fail**
+（652 用例 / 94 文件；**exit 0**；**0.2.2-rc.5 与 0.3.0-rc.2 数字相同**；第一百三十五～一百三十七批整合后重跑，见 `TEST_MATRIX` §43；此前记录 640 / 649 → 升级 spike 时 639 / 648）；基线树 `02bd77c9c` 同命令 504 pass / 9 skip / 0 fail（513 / 66）。`test/server` **310 pass / 1 todo / 11 fail**（**DSH 模式口径**，第一百一十九批首次测量；0.2.2 与 0.3 **数字相同**；5 条为已知 UI fallback，**另 6 条为新发现的 DSH 模式缺口**（含 Studio 画布丢 `studio_mode`/幂等键，见 R-165）；**in-tree 口径仍为 316 pass / 1 todo / 5 fail**，第三十二批复跑，含新增 2 条 CORS origin 用例，**无新增失败**）
 （**干净基线 288 / 1 / 10**，无新增失败且净修 3 条；注：此前记录的基线 287/1/11 含 worktree 缺 `models-snapshot.js` 造成的伪失败）；
-`packages/app` 全量 `./octoapp` **2044 pass / 278 fail / 3 errors**（基线 1913 / 278 / 3，**无新增失败**；第三十二批复跑 pass +3 = 新增用例；**第一百一十二批 soak 后复跑：2322 用例 / 217 文件，数字完全一致**）；
-`packages/desktop` **271 pass / 0 fail**（27 文件 / 664 expect；**第一百一十七批** D-SEC-2① + D-SEC-6 第一/二批落地后复跑；此前 243 pass / 0 fail / 26 文件 / 637 expect）；opencode / app / desktop / **sdk-js** `bun typecheck` 全部通过；
+`packages/app` 全量 `./octoapp` **2054 pass / 278 fail / 3 errors**（2332 用例 / 219 文件；**fail 与 errors 与基线一致**；pass 2044 → 2054 = `sec-win` +5（预览沙箱）+ `c1-impl` +5（runtime-composition）；第一百三十五～一百三十七批整合后重跑）；
+`packages/desktop` **320 pass / 0 fail**（31 文件 / 798 expect；**第一百三十五～一百三十六批** D-SEC-1①/3②/4①+②/5①/6-4① 落地后整合重跑；此前 271 / 27 / 664 → 243 / 26 / 637）；opencode / app / desktop / **sdk-js** `bun typecheck` 全部通过；
 **注（第三十二批）**：近几批改过 adapter/events/instance CORS/make/plan-runtime/entry/i18n/preview-server，已复跑 **server 全量 316/1/5、desktop 全量 243/0、app 全量 2044/278/3（失败数与基线一致）、agent-task-center 目录 100/0、事件定向套件 24/0、三个包 typecheck 全绿**；**唯一未重跑的是全量 `test/runtime`（会拉起真实 DSH，soak 期间不跑）——636/9/0 仍是第六批数字，待 soak 结束后重跑刷新**（见 `TEST_MATRIX.md` §37）；
 **完整打包（`--dir`）验证通过**（`PACKAGED_RUNTIME ok true`，安装包不含 `octo-task-bridge`）。
 

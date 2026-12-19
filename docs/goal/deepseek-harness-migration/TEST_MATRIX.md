@@ -1242,3 +1242,24 @@ soak 结束后按既定顺序重跑（**替代 §36 中「未重跑」的 runtim
 - **未做**：首次启动 / 首条消息 / 模型切换 / 长会话恢复 / 持续运行的**实机 GUI 验收**（本环境无 GUI）；
   **0.3 的 DMG 未重打**（`dist/OctoAgent-dev-unsigned.dmg` 是 **0.2.2** 产物；标准 electron-builder DMG 路径受 R-58 阻塞，
   hdiutil 兜底可用）。
+
+
+## 43. 第十五轮 M10 第一百三十五～一百三十七批：**整合后全量重跑**（2026-12-19）
+
+三个工作流（`sec-win` 桌面窗口安全 / `sec-ipc` IPC 安全 / `c1-impl` M10-C-1）落地后，lead 在**整合后的工作树**上
+**串行重跑全部套件**（避免并发导致抖动）：
+
+| 套件 | 命令 | 结果 | 退出码 |
+| --- | --- | --- | --- |
+| `test/runtime`（真实 DSH **0.3.0-rc.2**） | `OCTO_DSH_BIN=<0.3 bin> OCTO_NODE_BIN=… OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bun test test/runtime --timeout 300000` | **643 pass / 9 skip / 0 fail**（652 用例 / 94 文件，700.1s） | 0 |
+| `test/runtime`（真实 DSH **0.2.2-rc.5**） | 同上，bin 指向 `.tmp/dsh` | **643 pass / 9 skip / 0 fail**（652 / 94） | 0 |
+| `packages/desktop` 全量 | `bun test --timeout 300000` | **320 pass / 0 fail**（31 文件 / 798 expect） | 0 |
+| `packages/app` 全量 `./octoapp` | `bun test --conditions=browser --preload ./happydom.ts ./octoapp --timeout 300000` | **2054 pass / 278 fail / 3 errors**（2332 / 219） | 1 |
+
+- typecheck：`packages/opencode` / `packages/app` / `packages/desktop` **全部 exit 0**；
+- **app 的 fail（278）与 errors（3）与基线一致**；pass 2044 → 2054 = `sec-win` +5（预览沙箱）+ `c1-impl` +5（runtime-composition）；
+- runtime 640 → **643** = M10-C-1 新增用例（投影/导出/workspace-changes 集成断言 + profile 0.3 用例）；
+- **口径**：子代理 `c1-impl` 报的 app 2049 是**未含 `sec-win` 改动**时测得；整合后以本节 **2054** 为准。
+  `c1-impl` 最后一次 0.2.2 复跑曾出现 1 次 `M10-A-1 … queued, never dropped` 超时失败（35.1s，贴近超时），
+  **本节两次整合重跑均 643/9/0**，判为负载抖动（如实记录）。
+- **本批未重跑**：`test/server`（沿用 §40 的 DSH 模式 310 / 1 / 11，两版本一致）。
