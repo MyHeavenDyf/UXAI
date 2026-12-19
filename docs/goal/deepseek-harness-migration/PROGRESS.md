@@ -20,6 +20,7 @@
 > **第一百五十五批**：M11-0-10 测试按 DSH 版本断言 agentPreset（0.3 string / 0.2.2 undefined）；修复 0.2.2 全量 1 fail。
 > **第一百五十六批**：Hono projection/log-export OpenAPI 参数对齐（SessionID.zod + query validator）；server DSH 0.3 全量 311/1/11（无新增失败，OpenAPI 用例转绿）。
 > **第一百五十七批**：M11-0-14 重跑证据（runtime 0.3/0.2.2 673/9/0、server DSH 311/1/11、in-tree 317/1/5、app 2075/278/3、desktop 338/0、typecheck exit 0）；0.3 打包/GUI/最终 SHA 重签待补。
+> **第一百五十八批**：M11-B-3 C-4 S2 原生任务板写桥（WIP）：create/update/setEnabled、冷会话 SESSION_NOT_LIVE、CAS 错误码映射；stub 5 pass、真实 DSH 0.3/0.2.2 各 1 pass；产品 task-plan 写路径尚未切换。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；

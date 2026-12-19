@@ -458,6 +458,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `f7a2ca639` — M11-0-15 M10-B-5 打包源固化与 Node 门槛对齐
 - `999899849` — M11-0-10 测试按 DSH 版本断言 agentPreset
 - `0c0ad907e` — Hono projection/log-export OpenAPI 参数对齐
+- `251a79e95` — M11-B-3 C-4 S2 原生任务板写桥（WIP）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
