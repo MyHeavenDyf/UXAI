@@ -2763,7 +2763,10 @@ const layer: Layer.Layer<
       const envs = yield* env.all()
       const resolved = resolveEndpoint(model, s, envs)
       if (!resolved.baseURL) return undefined
-      const url = `${resolved.baseURL.replace(/\/+$/, "")}/models`
+      const base = resolved.baseURL
+        .replace(/\/+$/, "")
+        .replace(/\/(?:chat\/completions|completions|responses|messages)$/i, "")
+      const url = `${base}/models`
       if (!url.startsWith("http")) return undefined
       const headers = { ...resolved.headers }
       if (resolved.apiKey && !Object.keys(headers).some((key) => key.toLowerCase() === "authorization")) {

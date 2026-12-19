@@ -42,6 +42,13 @@
 
 **验证**：model-status 189 pass；routing/classify/manager 74 pass；SDK 集成 24 pass / 1 skip；compaction 102 pass；前端 54 pass；opencode/app typecheck 通过；真实模型 `deepseek/deepseek-v4-flash` Auto 调用返回 `pong`；已知既有 Harness 计时类基线失败见实现报告。
 
+
+## 发送图片 Auto 报错修复
+
+根因：自定义 Provider 的 `baseURL` 可能配置为完整端点（如 `https://.../v1/chat/completions`）。`Provider.probeEndpoint` 直接拼接 `/models` 得到 `/v1/chat/completions/models`，返回 404 后被记为终端不可探测，模型状态长期停在 unknown；唯一声明支持图片输入的模型被健康过滤排除，导致发送图片时报「Auto 无符合权限、可见性、能力或健康要求的模型」。
+
+修复：探测模型列表前先剥离 `baseURL` 末尾的 `/chat/completions`、`/completions`、`/responses`、`/messages` 端点后缀，再拼接 `/models`。实际本机 `huoshan-2/deepseek-v4.1-flash` 探测 URL 变为 `https://.../v1/models`，真实探测返回 healthy（36 个模型）；`Provider.probeEndpoint` 回归新增完整端点用例，并新增 Auto 图片输入仅选择图片能力候选的集成测试。相关验证：provider-endpoint + manager 48 通过 0 失败；图片输入/超时/冷启动定向集成 3 通过 0 失败。
+
 ## 实现范围
 
 - 在 Insight 和 Design 共用的模型选择器中，将「自动选择模型」放在「刷新」下方，并在其下方增加细分割线，沿用会话及标签页选择持久化。默认选择规则不变，Auto 不显示独立状态灯。

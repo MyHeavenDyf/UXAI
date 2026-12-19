@@ -423,6 +423,32 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       { model: (id) => (id === "b" ? { limit: { context: 200000, output: 1024 } } : {}) },
     )
   })
+  test("image input selects only image-capable candidates", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        const exit = await drain({
+          ...input,
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "what is in this image?" },
+                { type: "file", mediaType: "image/png", data: "data:image/png;base64,AAAA" },
+              ],
+            },
+          ],
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(state.sends).toEqual(["b"])
+      },
+      {},
+      4,
+      false,
+      undefined,
+      { model: (id) => (id === "b" ? { modalities: { input: ["text", "image"], output: ["text"] } } : {}) },
+    )
+  })
   test("long context skips untrusted speed ordering and still dispatches", async () => {
     state.handler = () => success()
     await project(async (input) => {
