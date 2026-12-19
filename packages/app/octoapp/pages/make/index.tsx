@@ -1687,14 +1687,14 @@ const sessionMessagesLoaded = createMemo(() => {
     setMountedCount((count) => Math.max(count, msgs.length - idx))
   }
 
-  // 新 session 的消息首次就绪(切换会话/刷新后首载)→ 重置为尾部窗口并开始空闲回填(封顶)
+  // 首屏可能先加载出空数组，首条可见消息随后才由 SSE 到达；此时也要打开挂载窗口。
   createEffect(
     on(
-      () => [params.id, sessionMessagesLoaded()] as const,
-      ([id, loaded], prev) => {
+      () => [params.id, sessionMessagesLoaded(), userMessages().length] as const,
+      ([id, loaded, total], prev) => {
         if (!loaded) return
-        if (prev && prev[0] === id && prev[1]) return
-        setMountedCount(Math.min(userMessages().length, PROGRESSIVE_MOUNT_INITIAL))
+        if (prev && prev[0] === id && prev[1] && (mountedCount() > 0 || total === 0)) return
+        setMountedCount(Math.min(total, PROGRESSIVE_MOUNT_INITIAL))
         queueMountBackfill()
       },
     ),
