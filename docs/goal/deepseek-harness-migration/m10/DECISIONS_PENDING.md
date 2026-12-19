@@ -67,6 +67,16 @@
 
 > 说明：`M10-I-4` 授权的是**试合并**；真正集成仍需在上述裁决 + 5 个 R-88 取舍点定案后另行授权。
 
+**重跑确认（第一百三十一批，新基线 `origin/dev = 876429e37`）**：**30 文件 / 100 块**（上轮 30 / 97），
+**冲突文件集合零变化**，`src/runtime` **仍 0 冲突**；**X-1…X-6 与 N-1…N-10 全部仍成立**。
+
+- **N-9 可从待裁决清单移除**（仅 3 行注释冲突，断言本体两侧一致）；
+- **⚠️ R-88-B（既有 `D-I4-1`：perf 遥测默认值）的取舍成本已显著升级**：dev 重写了 `perf-log.ts`（+653 行，**API 形状分叉**：
+  theirs `createPerfLogger(client, { directory, identity })` + `perfLogStats/perfConnectionKey/disposePerfLogger`，
+  ours `createPerfLogger(client, directory?)` + `perfLogEnabled`），并**新增约 1000 行测试钉住新 API**
+  ⇒ 取 ours 会打断 dev 约 1000 行测试；取 theirs 会打断 ours 的 `long-task.ts` 与 `perf-log.m10.test.ts`。
+  **建议重新裁决**（原建议①「生产默认关」是在旧基线下给出的）。
+
 ### 实施中发现的新决策点（第一百三十批）
 
 | 编号 | 问题 | 建议 |

@@ -99,3 +99,42 @@ bd3b92db2 → 876429e37   （8 条）
 `bd3b92db2` 测得的，现已过期**；其中 `schedule-content.test.tsx` 已在 dev 侧被解决。
 按 M10-I-1 的纪律（**每次 fetch 后重算**），**必须对 `876429e37` 重跑试合并**才能作为集成依据。
 本轮已重新发起试合并（见 README 批次索引）。
+
+
+---
+
+## 9. **重跑结果（新基线 `origin/dev = 876429e37`，第一百三十一批）**
+
+| 项 | 值 |
+| --- | --- |
+| 本分支 HEAD | `af2083df2`（比上轮 `99251c230` 前进 **24** 个提交，含桌面端安全修复与 0.3 升级代码） |
+| `origin/dev` | `876429e37`（比上轮 `bd3b92db2` 前进 **8** 个提交） |
+| merge-base | `aab55d6d8`（**未变**） |
+| 结果 | **冲突文件 30 个（24 UU + 6 AA）/ 冲突块 100 个**（上轮 30 / 97） |
+| worktree | `/tmp/m10-trial-merge-2`（已 `merge --abort`，工作区 0 改动，保留供复核） |
+
+### 9.1 与上一轮的差异
+
+- **冲突文件集合完全相同（0 消失 / 0 新增）**——dev 的 8 个新提交**没有引入任何新冲突面，也没有消掉任何一个**；
+- **`packages/opencode/src/runtime` 仍为 0 冲突** ⇒ 「升级改造与 dev 集成互不干扰、可并行」**继续成立**；
+- 块数变化 6 处：`context/sync.tsx` 4→**7**、`context/global-sdk.tsx` 7→**8**、`context/global-sync.tsx` 2→**3**、
+  `utils/long-task.ts` 2→**3**、`desktop/src/main/ipc.ts` 2→**3**（**本分支**新增 `ipc-file-guard` 接线）、
+  `utils/perf-log.ts` 9→**5**（dev 重写 +653 行，AA 冲突覆盖整文件，单块更大）；
+- 分布：app 13/**60**、server 10/22、sdk 1/8、desktop 1/**3**、runtime **0**、其它 5/7。
+
+### 9.2 X-1…X-6 / N-1…N-10 复核结论
+
+**全部仍成立，无一条消失**；其中：
+
+| 条目 | 变化 |
+| --- | --- |
+| **X-3 / R-88-B** | **显著升级**：dev 重写 `perf-log.ts`（+653 行），**API 形状已分叉**——theirs 导出 `perfLogStats()` / `perfConnectionKey()` / `disposePerfLogger()` + `createPerfLogger(client, { directory, identity })`（**选项对象**）；ours 导出 `perfLogEnabled()` + `createPerfLogger(client, directory?)`（**位置参数**）。**dev 同时新增 `perf-log.test.ts`(666 行) + `perf-log.sdk.test.ts`(333 行) 钉住新 API** ⇒ 取 ours 会打断约 **1000 行** dev 测试；取 theirs 会打断 ours 的 `long-task.ts`（`:8` import `perfLogEnabled`）与 `perf-log.m10.test.ts`。**R-88-B 的取舍成本需重新裁决** |
+| **X-2** | **加剧**：`global-sdk.tsx` 7→8 块，`get connected()` 落在冲突区内 |
+| **N-3** | **加剧**：`sync.tsx` 4→7 块；dev 新增「分页槽位被定时执行会话占满 → 一次 load-more 连续翻页」回归测试（整体落在冲突块内） |
+| **N-9** | **降级为平凡可解**：仍 1 块，但冲突内容**仅是 ours 的 3 行注释 vs theirs 空**；`boardCovers` 断言本体在冲突块之外、两侧一致 ⇒ **可从待裁决清单移除** |
+| X-1 / X-4 / X-5 / X-6 / N-1 / N-2 / N-4 / N-5 / N-6 / N-7 / N-8 / N-10 | 结论不变（N-1 仍 8 块最高风险；N-2 仍安全相关；X-6 合并后仍残留语义冲突） |
+
+### 9.3 生成物（不变）
+
+`packages/sdk/js/src/v2/gen/types.gen.ts` **8 块**、`bun.lock` 1 块 → **重新生成，不手工合并**。
+新增提示：若 X-3 取 ours 侧，需一并处理 dev 新增的 `perf-log.test.ts` / `perf-log.sdk.test.ts` 失效问题。
