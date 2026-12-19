@@ -10,6 +10,7 @@ import { PropertyEditorPopup } from "./property-editor-popup"
 import { AnnotationPopup } from "./annotation-popup"
 import type { ModifyElementData } from "./property-editor-popup"
 import type { A2UIDocument } from "../../utils/a2ui-protocol"
+import { STRICT_SANDBOX } from "../../../make/components/result-viewer/preview-sandbox"
 import { type Annotation } from "./annotation-popup"
 import { useAnnotations, type RawRect } from "./annotation-module"
 import "../../assets/style/preview/index.css"
@@ -661,6 +662,7 @@ export function PreviewPage(props: {
         <iframe
           ref={(el) => { previewIframeRef = el }}
           src="http://127.0.0.1:51856"
+          sandbox={STRICT_SANDBOX}
           onLoad={() => {
             if (props.pendingData) sendToPreview(props.pendingData)
           }}

@@ -1,6 +1,7 @@
 import { useProjectSelection } from "@/hooks/use-project-selection"
 import { createMemo, createSignal, onCleanup, onMount, Show, For, type JSX } from "solid-js"
 import { Portal } from "solid-js/web"
+import { STRICT_SANDBOX } from "../../pages/make/components/result-viewer/preview-sandbox"
 
 export function ProductAssets(): JSX.Element {
   const selection = useProjectSelection()
@@ -32,6 +33,7 @@ export function ProductAssets(): JSX.Element {
       <iframe
         ref={(el) => (iframeRef = el)}
         src={embedUrl()}
+        sandbox={STRICT_SANDBOX}
         class="w-full h-full"
         style={{
           border: "none",

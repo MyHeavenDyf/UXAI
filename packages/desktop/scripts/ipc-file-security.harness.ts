@@ -10,7 +10,7 @@
  * 输出：把结果 JSON 写进 `IPC_SECURITY_RESULTS` 指定的文件（stdout 会被处理器里的 console.log 污染）。
  */
 import { mock } from "bun:test"
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import archiver from "archiver"
@@ -25,7 +25,14 @@ for (const dir of [userData, tempRoot, workspace, outside]) mkdirSync(dir, { rec
 process.env.XDG_CONFIG_HOME = join(root, "xdg-config")
 
 const handlers = new Map<string, (event: any, ...args: any[]) => any>()
-const dialogState: { open?: { canceled: boolean; filePaths: string[] } } = {}
+/** R-164：`local:` 协议的 handler（registerLocalProtocol 注册）。 */
+let localProtocolHandler: ((request: Request) => Promise<Response>) | undefined
+const dialogState: {
+  open?: { canceled: boolean; filePaths: string[] }
+  save?: { canceled: boolean; filePath?: string }
+} = {}
+/** M11-0-4：html-to-pdf 的隐藏窗口参数（断言严格 sandbox）。 */
+const createdWindows: Array<Record<string, unknown>> = []
 const fetched: string[] = []
 /** D-SEC-5①：记录主进程真正交给 shell 的外部调用（断言「被拒的协议/程序一次都没启动」）。 */
 const openedExternal: string[] = []
@@ -57,7 +64,7 @@ const electronMock: any = {
   },
   dialog: {
     showOpenDialog: async () => dialogState.open ?? { canceled: true, filePaths: [] },
-    showSaveDialog: async () => ({ canceled: true, filePath: undefined }),
+    showSaveDialog: async () => dialogState.save ?? { canceled: true, filePath: undefined },
   },
   net: {
     fetch: async (url: string) => {
@@ -76,11 +83,31 @@ const electronMock: any = {
     showItemInFolder: () => {},
   },
   clipboard: { readImage: () => ({ isEmpty: () => true }), writeText: () => {} },
-  BrowserWindow: { fromWebContents: () => null },
+  BrowserWindow: class {
+    static fromWebContents() {
+      return null
+    }
+    webContents = {
+      printToPDF: async () => Buffer.from("pdf"),
+      setWindowOpenHandler: () => {},
+      on: () => {},
+    }
+    constructor(options: Record<string, unknown>) {
+      createdWindows.push(options)
+    }
+    async loadURL() {}
+    destroy() {}
+  },
   Notification: class {},
   nativeTheme: { shouldUseDarkColors: false, on: () => {}, off: () => {} },
   nativeImage: { createFromPath: () => ({}), createFromDataURL: () => ({}) },
-  protocol: { handle: () => {}, registerSchemesAsPrivileged: () => {} },
+  protocol: {
+    handle: (scheme: string, handler: (request: Request) => Promise<Response>) => {
+      if (scheme === "local") localProtocolHandler = handler
+    },
+    registerSchemesAsPrivileged: () => {},
+    isProtocolHandled: () => false,
+  },
   session: {},
   screen: {},
   Menu: {},
@@ -110,6 +137,7 @@ mock.module("electron-store", () => ({ default: class { get() { return undefined
 
 const Ipc = await import("../src/main/ipc")
 const WorkspaceRoots = await import("../src/main/workspace-roots")
+const { registerLocalProtocol } = await import("../src/main/windows")
 
 const fakeEvent = { sender: { id: 1, isDestroyed: () => false, send: noop } }
 const invoke = (name: string, ...args: any[]) => {
@@ -146,6 +174,7 @@ Ipc.registerIpcHandlers({
 } as any)
 // 已授权工作区根登记表（M9-27）：主进程登记过的 baseDir 才允许。
 writeFileSync(join(userData, "authorized-list-roots.json"), JSON.stringify([workspace], null, 2), "utf-8")
+registerLocalProtocol()
 
 const victimFile = () => {
   const file = join(outside, "victim.txt")
@@ -491,6 +520,128 @@ await scenario("R4 download-resource-to-temp 公网 URL 仍可用(落盘且不�
   assert(typeof landed === "string" && existsSync(landed), `公网下载未落盘: ${String(landed)}`)
   assert(readFileSync(landed, "utf-8") === "payload", "下载内容异常")
   assert(JSON.stringify(readRootsFile()) === JSON.stringify(before), "合法下载仍改了登记表")
+})
+
+// ── R-164 / M11-0-3：local: 协议只读已授权根 ─────────────────────────────
+const localRequest = (absolute: string) => {
+  if (!localProtocolHandler) throw new Error("local: protocol handler 未注册")
+  return localProtocolHandler(new Request(`local://${absolute}`))
+}
+
+await scenario("L1 local:// 工作区根内文件可读", async () => {
+  writeFileSync(join(workspace, "inside.html"), "<h1>inside-ok</h1>", "utf-8")
+  const res = await localRequest(join(workspace, "inside.html"))
+  assert(res.status === 200, `期望 200,实际 ${res.status}`)
+  assert((await res.text()).includes("inside-ok"), "工作区内文件内容异常")
+})
+
+await scenario("L2 local:// 工作区根外文件 → 403", async () => {
+  const res = await localRequest(join(outside, "victim.txt"))
+  assert(res.status === 403, `期望 403,实际 ${res.status}`)
+  assert(!(await res.text()).includes("original"), "根外文件内容被返回")
+})
+
+await scenario("L3 local:// 根内软链指向根外 → 403", async () => {
+  const link = join(workspace, "escape-link.txt")
+  if (!existsSync(link)) symlinkSync(join(outside, "victim.txt"), link)
+  const res = await localRequest(link)
+  assert(res.status === 403, `期望 403,实际 ${res.status}`)
+})
+
+await scenario("L4 local:// 当前工作区根（非登记表）可读", async () => {
+  const res = await localRequest(join(currentWorkspace, "sub", "file.txt"))
+  assert(res.status === 200, `期望 200,实际 ${res.status}`)
+})
+
+await scenario("L5 local:// 应用自有临时区可读", async () => {
+  const dir = join(tempRoot, "octo")
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, "owned.html"), "<h1>owned-ok</h1>", "utf-8")
+  const res = await localRequest(join(dir, "owned.html"))
+  assert(res.status === 200, `期望 200,实际 ${res.status}`)
+})
+
+await scenario("L6 local:// 编码的 .. 遍历 → 拒绝", async () => {
+  if (!localProtocolHandler) throw new Error("local: protocol handler 未注册")
+  const res = await localProtocolHandler(
+    new Request(`local://${workspace}/%2e%2e/outside/victim.txt`),
+  )
+  // URL 归一化后 `..` 可能已被解析成根外路径；无论是路径检查的 400 还是根校验的 403，
+  // 都必须在读取前拒绝。
+  assert(res.status === 400 || res.status === 403, `期望 400/403,实际 ${res.status}`)
+  assert(!(await res.text()).includes("original"), "遍历读到了根外文件")
+})
+
+await scenario("L7 local:// 本次会话对话框授权目录可读", async () => {
+  const res = await localRequest(join(root, "granted", "note.txt"))
+  assert(res.status === 200, `期望 200,实际 ${res.status}`)
+})
+
+// ── M11-0-4：R-163 残留（list-directory / export-zip / html-to-pdf / run-pixso-build）──
+await scenario("D1 list-directory 当前工作区根可列（D-SEC-6-6）", async () => {
+  const result = await invoke("list-directory", join(currentWorkspace, "sub"))
+  assert(Array.isArray(result?.entries), "list-directory 未返回 entries")
+  assert(
+    result.entries.some((entry: { path: string }) => entry.path.endsWith("file.txt")),
+    "当前工作区根内的文件未被列出",
+  )
+})
+
+await scenario("Z1 export-zip 源目录在工作区外 → 拒绝", async () => {
+  await expectRejected(invoke("export-zip", { defaultName: "x.zip", sourceDir: outside }), "export-zip")
+})
+
+await scenario("Z2 export-zip files[].path 含 .. → 拒绝且不产出", async () => {
+  const target = join(root, "zipslip.zip")
+  dialogState.save = { canceled: false, filePath: target }
+  try {
+    await expectRejected(
+      invoke("export-zip", { defaultName: "zipslip.zip", files: [{ path: "../evil.txt", content: "x" }] }),
+      "export-zip(zip-slip)",
+    )
+    assert(!existsSync(target), "zip-slip 仍产出了压缩包")
+  } finally {
+    dialogState.save = undefined
+  }
+})
+
+await scenario("Z3 export-zip 当前工作区源目录仍可导出", async () => {
+  const target = join(root, "ok-export.zip")
+  dialogState.save = { canceled: false, filePath: target }
+  try {
+    const produced = await invoke("export-zip", { defaultName: "ok-export.zip", sourceDir: currentWorkspace })
+    assert(typeof produced === "string" && existsSync(produced), `合法导出未产出: ${String(produced)}`)
+  } finally {
+    dialogState.save = undefined
+  }
+})
+
+await scenario("H1 html-to-pdf 隐藏窗口使用严格 sandbox", async () => {
+  await invoke("html-to-pdf", "<h1>pdf</h1>")
+  const window = createdWindows[createdWindows.length - 1] as
+    | { webPreferences?: { sandbox?: boolean; nodeIntegration?: boolean; contextIsolation?: boolean; webSecurity?: boolean } }
+    | undefined
+  const prefs = window?.webPreferences
+  assert(prefs?.sandbox === true, "html-to-pdf 未设 sandbox: true")
+  assert(prefs?.nodeIntegration === false, "html-to-pdf 未关 nodeIntegration")
+  assert(prefs?.contextIsolation === true, "html-to-pdf 未开 contextIsolation")
+  assert(prefs?.webSecurity === true, "html-to-pdf 未开 webSecurity")
+})
+
+await scenario("X1 run-pixso-build 非 JSON 输入 → 拒绝", async () => {
+  const err = await invoke("run-pixso-build", "not json").then(
+    () => null,
+    (e: unknown) => e,
+  )
+  assert(err instanceof Error && err.message.includes("PIXSO_INPUT_REJECTED"), `期望输入拒绝,实际 ${String(err)}`)
+})
+
+await scenario("X2 run-pixso-build 非字符串输入 → 拒绝", async () => {
+  const err = await invoke("run-pixso-build", { evil: true }).then(
+    () => null,
+    (e: unknown) => e,
+  )
+  assert(err instanceof Error && err.message.includes("PIXSO_INPUT_REJECTED"), `期望输入拒绝,实际 ${String(err)}`)
 })
 
 // ── D-SEC-5①：外部程序与 shell 调用 ───────────────────────────────────────

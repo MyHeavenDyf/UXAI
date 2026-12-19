@@ -10,6 +10,7 @@ import { MindmapRenderer } from "./mindmap-renderer"
 import { HtmlRenderer } from "./html-renderer"
 import { ImageRenderer } from "./image-renderer"
 import { SourceCodeView } from "./source-code-view"
+import { STRICT_SANDBOX } from "../../../make/components/result-viewer/preview-sandbox"
 import { IllustrationResultEmpty, fileTypeIconUrl } from "../../icons/illustrations"
 import { isMindmapJSON } from "../../utils/mindmap-adapter"
 import { fetchResourceText } from "../../utils/resource-link"
@@ -446,7 +447,12 @@ function TabContent(props: { tab: ResultTab; refreshKey?: number }): JSX.Element
             </div>
           </Match>
           <Match when={mediaKind() === "pdf"}>
-            <iframe src={mediaSrc()} onLoad={() => ready("frame-load")} style={{ width: "100%", height: "100%", border: "none" }} />
+            <iframe
+              src={mediaSrc()}
+              sandbox={STRICT_SANDBOX}
+              onLoad={() => ready("frame-load")}
+              style={{ width: "100%", height: "100%", border: "none" }}
+            />
           </Match>
         </Switch>
       </Match>

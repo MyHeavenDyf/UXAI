@@ -29,6 +29,8 @@ import { applyRendererCors, isAuthUrl, localCorsHeaders, rendererOrigin } from "
 import { CHANNEL } from "./constants"
 import { dockIcons } from "./dock-icons"
 import { insightDebugLog } from "./logging"
+import { assertPathUnderRoot } from "./ipc-file-guard"
+import { fileAccessRoots } from "./file-access-roots"
 
 const root = dirname(fileURLToPath(import.meta.url))
 const rendererRoot = join(root, "../renderer")
@@ -438,6 +440,16 @@ export function registerLocalProtocol() {
     } else {
       // MacOS/Linux: normalize multiple leading slashes to single /
       absolutePath = filePath.replace(/^\/+/, "/")
+    }
+
+    // R-164 / M11-0-3: the `local:` protocol is a read channel, so it must
+    // answer only for the roots the main process already trusts (workspace,
+    // session uploads, app-owned dirs, dialog-authorized dirs). Paths outside
+    // them — and symlinks escaping them — are refused before any stat/read.
+    try {
+      await assertPathUnderRoot(absolutePath, await fileAccessRoots())
+    } catch {
+      return new Response("Forbidden", { status: 403 })
     }
 
     if (!existsSync(absolutePath)) {

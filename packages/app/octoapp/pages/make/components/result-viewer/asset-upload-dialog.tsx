@@ -4,6 +4,7 @@ import { assetUploadBaseUrl, sendFilesToAssetIframe, zipBlobToBase64 } from "../
 import { showOctoToast } from "../octo-toast"
 import { tracker } from "@/utils/tracker"
 import "../addon-menu/styles.css"
+import { STRICT_SANDBOX } from "./preview-sandbox"
 
 /**
  * 保存到资产库上传弹窗（全页面 / 局部共用）。
@@ -104,6 +105,7 @@ export function AssetUploadDialog(props: {
               <iframe
                 ref={(el) => (iframeRef = el)}
                 src={uploadSrc}
+                sandbox={STRICT_SANDBOX}
                 class="library-dialog-iframe"
                 style={{ "user-select": "none" }}
                 title={props.request.title}

@@ -8,6 +8,13 @@ import {
   powershellExpandArchiveEnv,
 } from "./ipc-process-guard"
 import { currentWorkspaceRoots, isPlausibleWorkspaceRoot } from "./workspace-roots"
+import {
+  authorizeDialogDirectory,
+  authorizeDialogFile,
+  authorizedRootsFile,
+  fileAccessRoots,
+  trustedWorkspaceRoots,
+} from "./file-access-roots"
 import { execFile, execFileSync, execSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, readdirSync, statSync, globSync, createWriteStream } from "node:fs"
@@ -162,57 +169,16 @@ function isInsightSessionWorktreePath(resolved: string): boolean {
   return i !== -1 && i + 2 < segs.length && (segs[i + 2] === "uploads" || segs[i + 2] === "outputs")
 }
 
-// list-directory 的「已授权工作区根」登记表(任务书 M9-27)。持久化在应用数据目录下:
-// 主进程被要求在某个 baseDir 下落地产物(worktree / 项目目录 / git cwd)时登记它,
-// 之后 list-directory 才允许遍历它;重启后历史产物目录仍可列,不必先再落一次产物。
-const authorizedRootsFile = () => join(app.getPath("userData"), "authorized-list-roots.json")
-
 // ── D-SEC-6①(R-163):文件类 IPC 的允许根 ────────────────────────────────
 // 渲染进程不是安全边界:read / write / delete / rename / copy / stat / exists 一律先过
 // `assertPathUnderRoot`(复用 list-directory 的 authorize:字面根 + realpath 根、符号链接感知)。
 //
-// 允许根(设计稿 §2 + OctoAgent 自有数据目录):
-//   ① 已授权工作区根 —— `authorized-list-roots.json` 登记表(主进程自己被要求在其下落地产物的 baseDir);
-//   ② `<app temp>/octo` —— 应用临时区;
-//   ③ OctoAgent 自有数据目录 —— `~/.octo`(设计/原型产物等)、octo 配置目录、uploads 根
-//      (都由主进程推导的固定目录,不是渲染进程可控的任意路径);
-//   ④ 本次会话显式授权目录 —— 用户经**主进程原生对话框**选定(6-3 显式授权通道:默认拒绝、不落盘);
-//   ⑤ **当前工作区根**(D-SEC-6-4①)—— 主进程自己向本机 sidecar 查 `GET /project` 推导
-//      (instance/workspace 状态,不是渲染进程每次调用传进来的路径);相对路径按这些根解析。
-//      白名单外(真正任意路径)仍然一律拒绝,符号链接逃逸仍然拒绝。
-const sessionAuthorizedFileRoots = new Set<string>()
-
-function octoConfigDir() {
-  return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "octo")
-}
-
-async function fileAccessRoots(): Promise<string[]> {
-  const appOwned = [join(app.getPath("temp"), "octo"), join(homedir(), ".octo"), octoConfigDir()]
-  const uploadsDir = getUploadsDir()
-  if (uploadsDir) appOwned.push(uploadsDir)
-  // authorize 的 realpath 根表会丢弃不存在的根 → 往尚未创建的目录写会被误拒,故先确保自有根存在。
-  await Promise.all(appOwned.map((root) => mkdir(root, { recursive: true }).catch(() => {})))
-  return [
-    ...appOwned,
-    ...(await readAuthorizedWorkspaceRoots(authorizedRootsFile())),
-    ...(await currentWorkspaceRoots()),
-    ...sessionAuthorizedFileRoots,
-  ]
-}
+// 允许根(设计稿 §2 + OctoAgent 自有数据目录)统一由 `file-access-roots.ts` 推导,
+// `local:` 协议(R-164)复用同一份清单,避免两条读通道口径漂移。
 
 /** 校验渲染进程给的路径;通过则返回解析后的绝对路径(后续 I/O 用它,不要再用原始入参)。 */
 async function authorizeIpcPath(path: string): Promise<string> {
   return assertPathUnderRoot(path, await fileAccessRoots(), await currentWorkspaceRoots())
-}
-
-/** 主进程原生对话框选中的目录 = 用户显式授权(6-3):记为本次会话允许根。 */
-function authorizeDialogDirectory(dir: string) {
-  sessionAuthorizedFileRoots.add(resolvePath(dir))
-}
-
-/** 主进程原生对话框选中的文件:授权它所在的目录(authorize 只能按根前缀归属)。 */
-function authorizeDialogFile(file: string) {
-  authorizeDialogDirectory(dirname(file))
 }
 
 /**
@@ -228,11 +194,27 @@ function authorizeDialogFile(file: string) {
  */
 async function assertWorkspaceRoot(dir: string): Promise<void> {
   if (!isPlausibleWorkspaceRoot(dir)) throw new Error(`拒绝访问(非法工作区根): ${String(dir)}`)
-  await assertPathUnderRoot(dir, [
-    ...(await readAuthorizedWorkspaceRoots(authorizedRootsFile())),
-    ...(await currentWorkspaceRoots()),
-    ...sessionAuthorizedFileRoots,
-  ])
+  await assertPathUnderRoot(dir, await trustedWorkspaceRoots())
+}
+
+/** R-163 (M11-0-4): a ZIP entry name must stay a relative path inside the archive. */
+function assertSafeZipEntry(name: string): string {
+  if (typeof name !== "string" || name.length === 0) throw new Error(`ZIP_ENTRY_REJECTED: ${String(name)}`)
+  const normalized = name.replace(/\\/g, "/")
+  if (
+    normalized.startsWith("/") ||
+    /^[A-Za-z]:/.test(normalized) ||
+    normalized.split("/").some((segment) => segment === "..")
+  ) {
+    throw new Error(`ZIP_ENTRY_REJECTED: ${name}`)
+  }
+  return normalized
+}
+
+function assertSafeZipFolder(folder: string): string {
+  const normalized = folder.replace(/^\/+/, "").replace(/\/+$/, "")
+  if (!normalized) return ""
+  return assertSafeZipEntry(normalized)
 }
 
 // 网络错误可读化:fetch 把真实原因(DNS / TLS / 代理 / 连接被拒)藏在 error.cause 链里,
@@ -1217,6 +1199,9 @@ export function registerIpcHandlers(deps: Deps) {
         previewDistDir(),
         ...(uploadsDir ? [uploadsDir] : []),
         ...(await readAuthorizedWorkspaceRoots(authorizedRootsFile())),
+        // D-SEC-6-6 (M11-0-4): the same current-workspace roots the file IPC
+        // guards use — list-directory and file reads must agree on the boundary.
+        ...(await currentWorkspaceRoots()),
       ]
       try {
         return await listDirectory(dirPath, roots, options ?? {})
@@ -1706,15 +1691,28 @@ export function registerIpcHandlers(deps: Deps) {
       width: 1920,
       height: 1080,
       show: false,
-      webPreferences: { offscreen: true },
+      // R-163 (M11-0-4): the hidden window renders renderer-supplied HTML, so
+      // it gets the strict sandbox (no node, no same-origin escape, no popups).
+      webPreferences: {
+        offscreen: true,
+        sandbox: true,
+        nodeIntegration: false,
+        contextIsolation: true,
+        webSecurity: true,
+      },
     })
-    await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
-    const pdfData = await win.webContents.printToPDF({
-      printBackground: true,
-      pageSize: { width: 1920 * 0.264583, height: 1080 * 0.264583 },
-    })
-    win.destroy()
-    return pdfData.buffer as ArrayBuffer
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }))
+    win.webContents.on("will-navigate", (event) => event.preventDefault())
+    try {
+      await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
+      const pdfData = await win.webContents.printToPDF({
+        printBackground: true,
+        pageSize: { width: 1920 * 0.264583, height: 1080 * 0.264583 },
+      })
+      return pdfData.buffer as ArrayBuffer
+    } finally {
+      win.destroy()
+    }
   })
 
   ipcMain.handle(
@@ -1885,6 +1883,17 @@ export function registerIpcHandlers(deps: Deps) {
 
   // 将页面转换为pixso转送码 - By WangQiang - 该注释请勿删除
   ipcMain.handle("run-pixso-build", async (_event: IpcMainInvokeEvent, input: string) => {
+    // R-163 (M11-0-4): the renderer controls this string and it is handed to an
+    // external build script. Keep it to a bounded JSON document (the product
+    // contract); anything else is refused before the script is imported.
+    if (typeof input !== "string" || input.length > 20_000_000) {
+      throw new Error("PIXSO_INPUT_REJECTED: input must be a bounded string")
+    }
+    try {
+      JSON.parse(input)
+    } catch {
+      throw new Error("PIXSO_INPUT_REJECTED: input must be valid JSON")
+    }
     const { pathToFileURL } = await import("node:url")
     const { existsSync } = await import("node:fs")
     const { join } = await import("node:path")
@@ -1925,9 +1934,22 @@ export function registerIpcHandlers(deps: Deps) {
     ) => {
       // sourceDir 不存在时：有 files 就跳过 sourceDir 继续打代码；
       // 既无 files 又无可用 sourceDir/sourceDirs → 无内容，取消。
-      const sourceDirExists = opts.sourceDir ? existsSync(opts.sourceDir) : false
-      const validSourceDirs = (opts.sourceDirs ?? []).filter((s) => existsSync(s.dir))
-      if (!opts.files?.length && !sourceDirExists && validSourceDirs.length === 0) return null
+      // R-163 (M11-0-4): every directory read by export-zip comes from the
+      // renderer, so it must be inside an allowed root first. Entries are
+      // bounded to relative paths without `..` (no zip-slip).
+      const sourceDir = opts.sourceDir ? await authorizeIpcPath(opts.sourceDir) : undefined
+      const sourceDirExists = sourceDir ? existsSync(sourceDir) : false
+      const validSourceDirs: { dir: string; destFolder: string }[] = []
+      for (const s of opts.sourceDirs ?? []) {
+        const dir = await authorizeIpcPath(s.dir)
+        if (existsSync(dir)) validSourceDirs.push({ dir, destFolder: s.destFolder })
+      }
+      const files = (opts.files ?? []).map((file) => ({
+        name: assertSafeZipEntry(file.path),
+        content: file.content,
+      }))
+      const destFolder = assertSafeZipFolder(opts.destFolder ?? "")
+      if (!files.length && !sourceDirExists && validSourceDirs.length === 0) return null
 
       const win = BrowserWindow.fromWebContents(event.sender)
       const dialogOpts = {
@@ -1941,8 +1963,6 @@ export function registerIpcHandlers(deps: Deps) {
       // 同 save-file-picker:Windows 隐藏扩展名下 filters 补不了结尾带 .xx 的改名,确认后补齐
       const destZip = ensureSaveDialogExtension(opts.defaultName, result.filePath)
       // sourceDir 在 zip 内的落点：相对路径，去前导/尾随 /；"" → 打到根（archive.directory 第二参 false）
-      const destFolder = (opts.destFolder ?? "").replace(/^\/+/, "").replace(/\/+$/, "")
-
       // archiver 合并 files + sourceDir（落到 destFolder）成一个 zip，替换原 powershell/tar + tmp workDir。
       // 三种输入都支持：仅 files / 仅 sourceDir / files + sourceDir。
       await new Promise<void>((resolve, reject) => {
@@ -1954,21 +1974,19 @@ export function registerIpcHandlers(deps: Deps) {
         archive.pipe(output)
 
         // ① files：文本文件按 path 写入 zip
-        if (opts.files) {
-          for (const file of opts.files) {
-            archive.append(Buffer.from(file.content, "utf-8"), { name: file.path })
-          }
+        for (const file of files) {
+          archive.append(Buffer.from(file.content, "utf-8"), { name: file.name })
         }
 
         // ② sourceDir：目录内容整体写入 zip 的 destFolder 下（仅当目录存在）
         //    archive.directory(src, false) → 内容打到根；传字符串 → 打到该子目录
-        if (opts.sourceDir && sourceDirExists) {
-          archive.directory(opts.sourceDir, destFolder || false)
+        if (sourceDir && sourceDirExists) {
+          archive.directory(sourceDir, destFolder || false)
         }
 
         // ②b sourceDirs：多个源目录各自落到指定 destFolder（供 pattern 侧 + make 侧 uploads 合并打包）
         for (const s of validSourceDirs) {
-          const df = (s.destFolder ?? "").replace(/^\/+/, "").replace(/\/+$/, "")
+          const df = assertSafeZipFolder(s.destFolder ?? "")
           archive.directory(s.dir, df || false)
         }
 

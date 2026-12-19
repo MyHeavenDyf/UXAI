@@ -63,3 +63,28 @@ describe("D-SEC-4：调用点接线", () => {
     expect(withoutSandbox).toEqual([])
   })
 })
+
+describe("D-SEC-4-1（M11-0-4）：7 处无 sandbox iframe 一律严格沙箱", () => {
+  // 任务书 §2 M11-0-4 点名的 7 处（library-dialog 两处）：pdf / insight result-viewer /
+  // product-assets / library-dialog ×2 / asset-upload-dialog / pattern preview。
+  const sources = [
+    "./pdf-renderer.tsx",
+    "../../../insight/components/result-viewer/index.tsx",
+    "../../../../components/assets-content/product-assets.tsx",
+    "../addon-menu/library-dialog.tsx",
+    "./asset-upload-dialog.tsx",
+    "../../../pattern/modules/preview/index.tsx",
+  ]
+
+  test("每个 iframe 都有严格沙箱（allow-scripts，无 allow-same-origin）", async () => {
+    for (const path of sources) {
+      const source = await Bun.file(new URL(path, import.meta.url)).text()
+      const iframes = source.split("<iframe").slice(1)
+      expect(iframes.length, path).toBeGreaterThan(0)
+      for (const chunk of iframes) {
+        expect(chunk.slice(0, 600).includes("sandbox="), `${path} 仍有未加 sandbox 的 iframe`).toBe(true)
+      }
+      expect(source, `${path} 未引用 STRICT_SANDBOX`).toContain("STRICT_SANDBOX")
+    }
+  })
+})

@@ -10,6 +10,7 @@ import {
   joinUrl,
   type AssetFile,
 } from "./asset-library"
+import { STRICT_SANDBOX } from "../result-viewer/preview-sandbox"
 import type { MenuSelection } from "./types"
 import { tracker } from "@/utils/tracker"
 
@@ -425,6 +426,7 @@ function LibraryDialogInner(props: LibraryDialogProps): JSX.Element {
               <iframe
                 ref={(el) => (platformIframeRef = el)}
                 src={platformSrc()}
+                sandbox={STRICT_SANDBOX}
                 class="library-dialog-iframe"
                 style={{ display: tab() === "platform" ? "block" : "none" }}
                 title="平台资产"
@@ -438,6 +440,7 @@ function LibraryDialogInner(props: LibraryDialogProps): JSX.Element {
               <iframe
                 ref={(el) => (productIframeRef = el)}
                 src={productSrc}
+                sandbox={STRICT_SANDBOX}
                 class="library-dialog-iframe"
                 style={{ display: tab() === "product" ? "block" : "none" }}
                 title="产品资产"
