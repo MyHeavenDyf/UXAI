@@ -7,12 +7,17 @@
 
 export type SpeedState = "unknown" | "normal" | "slow"
 
+const DEFAULT_ABSOLUTE_TPS_MIN = 8
+
 export interface SpeedSample {
   routingComparable?: boolean
   /** Time to first token in ms. */
   ttftMs: number
   /** Output tokens per second, when the caller could measure it. */
   tokensPerSec?: number
+  /** Provider-side timeout/transient outcome; counts as slow performance evidence, never as a speed sample. */
+  failed?: boolean
+  failureKind?: "timeout" | "transient"
   /** Monotonic timestamp (`performance.now()`); `evaluate(config, now)` must use the same clock. */
   at: number
 }
@@ -24,8 +29,10 @@ export interface SpeedConfig {
   /** A sample is slow when ttft > max(absoluteFloorMs, baseline * slowRatio). */
   slowRatio: number
   absoluteFloorMs: number
-  /** Absolute threshold used while no baseline exists (cold start). */
+  /** Sustained absolute TTFT ceiling independent of the relative baseline. */
   absoluteTtftMs: number
+  /** Sustained absolute throughput floor (tokens/s); optional for legacy/config compatibility. */
+  absoluteTpsMin?: number
   /** Share of slow samples in the window required to degrade. */
   slowShare: number
   consecutiveSlow: number
@@ -47,6 +54,7 @@ export interface SpeedEvaluation {
   baselineMs?: number
   tokensPerSecond?: number
   slowShare?: number
+  failures?: number
   source: "runtime" | "probe"
 }
 
@@ -102,14 +110,23 @@ export class SpeedTracker {
     // 已经有吞吐基线、但本次拿不到 usage：吞吐信号未知，既不能算慢也不能算正常，
     // 直接不入窗，避免绕过交叉验证把 slowShare 抬高、也避免污染基线。
     if (this.source === "runtime" && this.baselineTps !== undefined && sample.tokensPerSec === undefined) return
+    this.ingest(sample, this.isSlow(sample, config), config)
+  }
+
+  /** Provider-side timeout / temporary failure: negative performance evidence, not a speed sample. */
+  addFailure(kind: "timeout" | "transient", config: SpeedConfig, at = performance.now()): void {
+    const last = this.samples[this.samples.length - 1]
+    if (last !== undefined && at - last.at > config.staleMs) this.clear()
+    this.ingest({ ttftMs: 0, at, failed: true, failureKind: kind, routingComparable: true }, true, config)
+  }
+
+  private ingest(sample: SpeedSample, slow: boolean, config: SpeedConfig): void {
     this.samples.push(sample)
-    this.slowFlags.push(this.isSlow(sample, config))
+    this.slowFlags.push(slow)
     while (this.samples.length > config.window) {
       this.samples.shift()
       this.slowFlags.shift()
     }
-    const slow = this.slowFlags[this.slowFlags.length - 1]
-
     if (slow) {
       this.consecutiveSlow += 1
       this.consecutiveNormal = 0
@@ -123,7 +140,6 @@ export class SpeedTracker {
           this.baselineTps === undefined ? sample.tokensPerSec : this.baselineTps * 0.8 + sample.tokensPerSec * 0.2
       }
     }
-
     const required = this.source === "probe" ? config.probeConsecutiveSlow : config.consecutiveSlow
     if (this.state === "slow") {
       if (this.consecutiveNormal >= config.recoverConsecutive) this.state = "normal"
@@ -150,7 +166,8 @@ export class SpeedTracker {
       this.state = "unknown"
       return { state: "unknown", samples: this.samples.length, source: this.source }
     }
-    const sorted = this.samples.map((item) => item.ttftMs).sort((a, b) => a - b)
+    const successful = this.samples.filter((item) => !item.failed)
+    const sorted = successful.map((item) => item.ttftMs).sort((a, b) => a - b)
     return {
       state: this.state,
       samples: this.samples.length,
@@ -160,6 +177,7 @@ export class SpeedTracker {
       tokensPerSecond: this.baselineTps,
       routingComparable: this.samples.every((sample) => sample.routingComparable === true),
       slowShare: this.slowShare(config),
+      failures: this.samples.length - successful.length,
       source: this.source,
     }
   }
@@ -176,6 +194,11 @@ export class SpeedTracker {
 
   private isSlow(sample: SpeedSample, config: SpeedConfig): boolean {
     if (this.source === "probe") return sample.ttftMs > config.probeAbsoluteMs
+    // Independent sustained absolute ceilings/floors: a model that slowly drifts or starts slow
+    // cannot stay green just because its baseline has adapted to it.
+    if (sample.ttftMs > config.absoluteTtftMs) return true
+    const tpsMin = config.absoluteTpsMin ?? DEFAULT_ABSOLUTE_TPS_MIN
+    if (sample.tokensPerSec !== undefined && sample.tokensPerSec < tpsMin) return true
     const threshold =
       this.baselineMs === undefined
         ? config.absoluteTtftMs

@@ -85,6 +85,7 @@ type Candidate = {
   ect: number | null
   capacitySafe: boolean
   usable: number
+  suspectedSlow: boolean
 }
 
 type RejectKind = "blocked" | "invalid"
@@ -172,17 +173,19 @@ function evaluate(
   )
     return { reject: "invalid" }
   const fresh = h.performanceFresh && kind !== undefined && req.inputTokens <= 16_000 && !model.capabilities.reasoning
-  const tier =
+  const baseTier =
     h.availability === "available"
       ? h.healthConfidence === "high" && fresh
         ? 0
         : 1
       : 2
+  const suspectedSlow = h.suspectedSlow === true
+  const tier = suspectedSlow && baseTier === 0 ? 1 : baseTier
   const ect =
     fresh && h.ttftMs !== null && h.tokensPerSecond !== null && h.tokensPerSecond > 0
       ? h.ttftMs + (Math.min(req.outputTokens, req.tools ? 1024 : 512) / h.tokensPerSecond) * 1000
       : null
-  return { candidate: { model, key, tier, ect, capacitySafe, usable: usableTokens } }
+  return { candidate: { model, key, tier, ect, capacitySafe, usable: usableTokens, suspectedSlow } }
 }
 
 function hash(value: string) {
@@ -281,6 +284,7 @@ function sortPool(
       : undefined
   const compare = (a: Candidate, b: Candidate) =>
     a.tier - b.tier ||
+    Number(a.suspectedSlow) - Number(b.suspectedSlow) ||
     Number(b.key === affinity) - Number(a.key === affinity) ||
     Number(a.ect === null) - Number(b.ect === null) ||
     (a.ect ?? 0) - (b.ect ?? 0) ||

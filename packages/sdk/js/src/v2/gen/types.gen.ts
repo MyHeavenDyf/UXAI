@@ -152,6 +152,7 @@ export type ModelStatus = {
   retryAfter?: number
   source: "provider_api" | "runtime" | "inference" | "mixed"
   healthConfidence?: "high" | "medium" | "low"
+  performanceConfidence?: "unknown" | "low" | "medium" | "high"
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string
   inflightWaitMs?: number

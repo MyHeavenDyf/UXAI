@@ -335,6 +335,7 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
         reason: computed.reason,
         speed: computed.speed,
         speedDetail: computed.speedDetail,
+        performanceConfidence: computed.performanceConfidence,
       })
       continue
     }
@@ -361,15 +362,30 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
   }
 }
 
+function performanceConfidence(evaluation: SpeedEvaluation | undefined, minSamples: number) {
+  if (!evaluation || evaluation.state === "unknown" || evaluation.samples < minSamples) return "unknown" as const
+  if (evaluation.routingComparable !== true) return "low" as const
+  return "high" as const
+}
+
+function speedValue(evaluation: SpeedEvaluation | undefined, minSamples: number) {
+  if (!evaluation) return undefined
+  return {
+    state: evaluation.state,
+    detail: speedDetail(evaluation),
+    confidence: performanceConfidence(evaluation, minSamples),
+  }
+}
+
 /** Runtime samples win; probe latency is only a fallback when explicitly enabled. */
-function speedInput(state: State, modelKey: string, nowMono: number): { state: SpeedEvaluation["state"]; detail?: string } | undefined {
+function speedInput(state: State, modelKey: string, nowMono: number) {
   if (!state.config.speed.enabled) return undefined
+  const minSamples = state.config.speed.minSamples
   const runtime = state.speed.get(modelKey)?.evaluate(state.config.speed, nowMono)
-  if (runtime && runtime.state !== "unknown") return { state: runtime.state, detail: speedDetail(runtime) }
-  if (!state.config.speed.probeFallback) return runtime ? { state: runtime.state, detail: speedDetail(runtime) } : undefined
+  if (runtime && runtime.state !== "unknown") return speedValue(runtime, minSamples)
+  if (!state.config.speed.probeFallback) return speedValue(runtime, minSamples)
   const probe = state.probeSpeed.get(modelKey)?.evaluate(state.config.speed, nowMono)
-  const chosen = probe ?? runtime
-  return chosen ? { state: chosen.state, detail: speedDetail(chosen) } : undefined
+  return speedValue(probe ?? runtime, minSamples)
 }
 
 function routingSpeedKey(modelKey: string, kind: "text" | "vision") {
@@ -383,6 +399,7 @@ function recordSpeedSample(
 ): void {
   // 只统计用户可感知的请求；失败 / 取消 / 无首 token 的请求不产生样本。
   if (!state.config.speed.enabled || !entry.counted || entry.firstTokenMs === undefined) return
+  if (metrics?.routingComparable === false) return
   // 吞吐口径：只用「首 token → 结束」的生成时长。TTFT 已经作为独立信号参与判定，
   // 再算进分母会让同一段等待被算两次，长 prompt 就会被误判为生成变慢。
   // 生成时长或 token 数不可靠时一律视为未知（不伪造为 0）。
@@ -558,9 +575,38 @@ function recordSuccess(state: State, providerID: string, modelID: string): void 
 
 // ---------------------------------------------------------------- tracking
 
+function recordFailureSpeedSample(state: State, entry: TrackedRequest, kind: "timeout" | "transient"): void {
+  if (!state.config.speed.enabled || !entry.counted || entry.usedTools || entry.performanceEligible === false) return
+  const now = performance.now()
+  let tracker = state.speed.get(entry.modelKey)
+  if (!tracker) {
+    tracker = new SpeedTracker("runtime")
+    state.speed.set(entry.modelKey, tracker)
+  }
+  tracker.addFailure(kind, state.config.speed, now)
+  if (entry.speedKind) {
+    const routingKey = routingSpeedKey(entry.modelKey, entry.speedKind)
+    let routing = state.routingSpeed.get(routingKey)
+    if (!routing) {
+      routing = new SpeedTracker("runtime")
+      state.routingSpeed.set(routingKey, routing)
+    }
+    routing.addFailure(kind, state.config.speed, now)
+  }
+}
+
 export const track = {
   begin(
-    input: { requestID: string; sessionID?: string; providerID: string; modelID: string; kind: RequestKind; attempt?: number },
+    input: {
+      requestID: string
+      sessionID?: string
+      providerID: string
+      modelID: string
+      kind: RequestKind
+      attempt?: number
+      speedKind?: "text" | "vision"
+      performanceEligible?: boolean
+    },
     ctx?: InstanceContext,
   ): void {
     const current = state(ctx)
@@ -576,6 +622,9 @@ export const track = {
   sent(requestID: string, ctx?: InstanceContext): void {
     if (!state(ctx)) return
     clientTracker.sent(requestID)
+  },
+  tool(requestID: string): void {
+    clientTracker.usedTool(requestID)
   },
   firstToken(requestID: string, latencyMs: number, ctx?: InstanceContext): void {
     if (!state(ctx)) return
@@ -614,6 +663,9 @@ export const track = {
       failedRequests.set(requestID, byModel)
     }
     byModel.set(entry.modelKey, definitive ? "definitive" : "other")
+    if (!observed && (classification.kind === "timeout" || classification.kind === "transient")) {
+      recordFailureSpeedSample(current, entry, classification.kind)
+    }
     log.info("model-request:failed", {
       requestID,
       providerId: entry.providerID,
@@ -759,10 +811,12 @@ export function health(modelKey: string, ctx?: InstanceContext): HealthState | u
 export function routingSnapshot(modelKey: string, ctx?: InstanceContext, kind: "text" | "vision" = "text") {
   const current = state(ctx)
   const status = get(modelKey, ctx)
+  const now = performance.now()
   const speed = current?.routingSpeed
     .get(routingSpeedKey(modelKey, kind))
-    ?.evaluate(current.config.speed, performance.now())
+    ?.evaluate(current.config.speed, now)
   const health = current?.health.get(modelKey)
+  const inflightWaitMs = clientTracker.pendingWait(modelKey, now)
   return {
     availability: status?.availability ?? "unknown",
     reasonCode: status?.reasonCode,
@@ -771,7 +825,12 @@ export function routingSnapshot(modelKey: string, ctx?: InstanceContext, kind: "
     tokensPerSecond: speed?.tokensPerSecond ?? null,
     sampleCount: speed?.samples ?? 0,
     performanceFresh: speed?.state !== undefined && speed.state !== "unknown" && speed.routingComparable === true,
-    retryAfterMs: Math.max(0, (health?.retryAfterMono ?? 0) - performance.now()),
+    performanceConfidence: speed
+      ? performanceConfidence(speed, current?.config.speed.minSamples ?? ModelStatusConfig.DEFAULTS.speed.minSamples)
+      : "unknown",
+    inflightWaitMs: Math.round(inflightWaitMs),
+    suspectedSlow: current ? inflightWaitMs >= current.config.inflightRiskMs : false,
+    retryAfterMs: Math.max(0, (health?.retryAfterMono ?? 0) - now),
   }
 }
 

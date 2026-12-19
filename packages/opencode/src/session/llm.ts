@@ -531,6 +531,12 @@ const live: Layer.Layer<
             let open = true
             let failureRecorded = false
             let firstToken = false
+            const performanceRequirements = ModelRouting.requirements(input)
+            const performanceKind = ModelRouting.speedKind(performanceRequirements.modalities)
+            const performanceEligible =
+              performanceKind !== undefined &&
+              !input.model.capabilities.reasoning &&
+              performanceRequirements.inputTokens <= 16_000
             // 速度推断用的吞吐数据：只在成功收尾时使用，失败 / 取消不计入样本。
             let outputTokens: number | undefined
             let inputTokens: number | undefined
@@ -539,18 +545,17 @@ const live: Layer.Layer<
             const close = (outcome: "success" | "failed" | "cancelled") => {
               if (!open) return
               open = false
-              const kind = ModelRouting.speedKind(ModelRouting.modalities(input.messages))
               ModelStatus.track.end(requestID, outcome, instanceCtx, {
                 durationMs: Date.now() - startedAt,
                 outputTokens,
-                kind,
+                kind: performanceKind,
                 routingComparable:
                   outcome === "success" &&
                   !usedTools &&
                   inputTokens !== undefined &&
                   inputTokens <= 16_000 &&
                   !input.model.capabilities.reasoning &&
-                  kind !== undefined,
+                  performanceKind !== undefined,
               })
             }
             const fail = (error: unknown) => {
@@ -572,6 +577,8 @@ const live: Layer.Layer<
                 providerID: input.model.providerID,
                 modelID: input.model.id,
                 kind: input.modelRequest?.kind ?? inferRequestKind(input),
+                speedKind: performanceKind,
+                performanceEligible,
               },
               instanceCtx,
             )
@@ -605,7 +612,10 @@ const live: Layer.Layer<
               Stream.tap((event) =>
                 Effect.sync(() => {
                   const type = (event as { type?: string }).type
-                  if (type === "tool-call") usedTools = true
+                  if (type === "tool-call") {
+                    usedTools = true
+                    ModelStatus.track.tool(requestID)
+                  }
                   if (type === "error") {
                     fail((event as { error?: unknown }).error)
                     return

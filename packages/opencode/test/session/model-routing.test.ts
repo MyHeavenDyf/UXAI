@@ -23,6 +23,9 @@ const healthy: ModelRouting.Health = {
   tokensPerSecond: 100,
   sampleCount: 5,
   retryAfterMs: 0,
+  performanceConfidence: "high",
+  inflightWaitMs: 0,
+  suspectedSlow: false,
 }
 const models = ["a", "b", "c"].map((id) => ProviderTest.model({ id: ModelID.make(id) }))
 const ranked = (health: ModelRouting.Health[], requirements = req, attempted = new Set<string>(), current?: string) =>
@@ -145,6 +148,12 @@ describe("Auto hard filters and deterministic health tiers", () => {
       ModelRouting.rank(reasoning, { ...req, seed }, () => missing, new Set())[0].model.id
     expect(run("reason-seed-a")).toBe(ModelID.make("a"))
     expect(run("reason-seed-b")).toBe(ModelID.make("a"))
+  })
+  test("suspectedSlow temporarily demotes a fast green model behind a normal green model", () => {
+    const suspected = { ...healthy, ttftMs: 50, suspectedSlow: true }
+    const normal = { ...healthy, ttftMs: 100 }
+    expect(ranked([suspected, normal, healthy])[0].model.id).toBe(ModelID.make("b"))
+    expect(ranked([{ ...healthy, ttftMs: 50 }, normal, healthy])[0].model.id).toBe(ModelID.make("a"))
   })
   test("cooldown filtering happens before speed and affinity calculation", () => {
     const speeds: Record<string, ModelRouting.Health> = {

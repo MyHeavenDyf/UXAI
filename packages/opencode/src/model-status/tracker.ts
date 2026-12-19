@@ -23,6 +23,10 @@ export interface TrackedRequest {
   /** Monotonic counterpart of `updatedAt`; in-flight wait must not depend on the wall clock. */
   updatedAtMono: number
   firstTokenMs?: number
+  /** Comparable performance task kind; absent for auxiliary/non-LLM trackers. */
+  speedKind?: "text" | "vision"
+  performanceEligible?: boolean
+  usedTools?: boolean
 }
 
 export interface BeginInput {
@@ -33,6 +37,8 @@ export interface BeginInput {
   modelID: string
   kind: RequestKind
   attempt?: number
+  speedKind?: "text" | "vision"
+  performanceEligible?: boolean
   now?: number
   nowMono?: number
 }
@@ -74,6 +80,9 @@ export class RequestTracker {
       updatedAt: now,
       updatedAtMono: nowMono,
       firstTokenMs: undefined,
+      speedKind: input.speedKind,
+      performanceEligible: input.performanceEligible,
+      usedTools: false,
     }
     this.entries.set(input.requestID, entry)
     this.emit(entry.modelKey)
@@ -89,6 +98,13 @@ export class RequestTracker {
     if (entry.state === "active") return
     entry.state = "active"
     this.emit(entry.modelKey)
+  }
+
+  /** Tool execution time is excluded from model performance evidence. */
+  usedTool(requestID: string): void {
+    const entry = this.entries.get(requestID)
+    if (!entry) return
+    entry.usedTools = true
   }
 
   firstToken(requestID: string, latencyMs: number, now = Date.now(), nowMono = performance.now()): void {

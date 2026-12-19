@@ -48,6 +48,19 @@
 
 
 
+
+## 模型状态数据可信度轻量化优化（基于 d9ff6ae）
+
+- **绝对慢速判断**：复用 `SpeedTracker`，在相对基线/交叉验证之外独立增加 TTFT 绝对上限与 TPS 绝对下限（默认 `absoluteTtftMs=5000`、`absoluteTpsMin=10`，可通过现有 model_status 配置覆盖）；保留滑动窗口、连续慢样本、最低样本占比与恢复滞回。长期慢速模型即使基线已适应，也会因持续绝对慢速进入 slow。
+- **在途首包风险**：复用 `RequestTracker.pendingWait`，按需计算 `routingSnapshot.suspectedSlow`（默认 `inflightRiskMs=15000`，独立于现有 60s 黄灯 `inflightSlowMs`）；Auto 对 suspectedSlow 模型临时降级同层排序，不改颜色、不中止当前任务，首 token 到达后风险自动消失。
+- **服务健康与性能置信度分离**：`healthConfidence` 只反映健康来源/新鲜度；新增 `performanceConfidence`（`unknown/low/medium/high`）依据有效样本数、新鲜度与 `routingComparable` 判定。缺少性能样本时仍保持服务可用（绿色）并显示速度未知，不再把无性能样本描述为响应正常/降低服务健康置信度。
+- **负向反馈与排除项**：Provider 侧 timeout / transient 失败通过现有 `attemptFailed` 反馈，同时为状态速度与对应 text/vision 路由窗口记录失败性能样本，避免只统计成功请求的幸存者偏差；用户取消、本地网络异常、已执行工具的请求、长上下文/推理等不可比请求、上下文超限及辅助请求均不进入性能统计。正常成功样本也仅在可比时进入状态与路由速度窗口。
+- **多模态与可比性**：继续保持 text/vision 独立窗口与 `speedKind` 分类；超过 16K、reasoning、非文本/视觉模态不套用普通文本速度阈值，也不产生普通文本性能样本。
+- **Auto 交互保持**：保留权限、能力、健康、容量、冷却过滤及 95% 速度优先/5% 探索、20% 亲和性、60s 超时切换；suspectedSlow 仅在绿色同层临时降低路由优先级。
+- **真实数据校准**：本机真实模型短测样本（`deepseek/deepseek-v4-flash`、`huoshan-2/deepseek-v4.1-flash` 各 3 次）：TTFT 约 0.19–1.99s；有足够输出样本时 TPS 约 160–464 tokens/s。据此将保守初始阈值设为 TTFT 绝对慢 5s（约实测上界 2.5 倍）、TPS 绝对慢 10 tokens/s（远低于实测）、在途风险 15s（约实测 TTFT 上界 7.5 倍）；这些为可配置的初始校准值，不作为固定生产标准。
+- **验证结果**：model-status + routing 单测/集成 **266 通过、1 跳过、0 失败**（覆盖绝对慢速、恢复滞回、在途风险降级、置信度分离、负向反馈排除项、text/vision 隔离、权限/Scope 隔离、Auto 探索/亲和性/超时等）；压缩协同专项 **6 通过、0 失败**；前端模型状态/选择器测试 **67 通过、0 失败**；处理器空占位 **1 通过**；路由基准单独运行 **P50 0.522ms / P95 3.221ms / 最大 642.068ms**，P95 ≤10ms 门禁通过；opencode/app typecheck 通过。真实 Auto 复测：文本轮 `deepseek/deepseek-v4-flash`、图片轮 `huoshan-2/deepseek-v4.1-flash` 均成功，状态返回 `availability=available, healthConfidence=medium, performanceConfidence=unknown, speed=unknown`（无性能样本时正确表达）。
+- **轻量化约束**：未新增独立服务、数据库、HTTP 接口、主动推理测速、轮询、SSE、逐 Token 状态事件或额外 LLM 调用；复用现有 Model Status Manager、有界窗口与生命周期。
+
 ## 最终验收边界收敛（基于 0bea50d）
 
 - **最新 Requirements 复用**：最终发送前 `validate` 使用实际消息转换后的 Requirements 与输出预算；容量失效时 `RoutingInvalidated` 携带该最新 Requirements，外层重选仅在此失效路径更新 `req` 并使用 `safeOnly=true`，避免反复选回初选预算下看似安全、实际超限的小模型；普通 SDK 失败切换仍保留原请求预算与既有小输出模型兼容性。

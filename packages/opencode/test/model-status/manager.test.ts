@@ -51,7 +51,7 @@ describe("ModelStatus manager", () => {
     })
   })
   test("routing only trusts performance windows whose samples are explicitly comparable", async () => {
-    await withInstance(() => {
+    await withInstance((directory) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
       ModelStatus.checkRoutingScope("comparable-window")
       for (let index = 0; index < 5; index++) {
@@ -67,6 +67,10 @@ describe("ModelStatus manager", () => {
         { durationMs: 1100, outputTokens: 100, routingComparable: false })
       expect(ModelStatus.routingSnapshot(KEY).performanceFresh).toBe(true)
       expect(ModelStatus.routingSnapshot(KEY).sampleCount).toBe(5)
+      expect(
+        ModelStatus.peek(directory)?.speed.get(KEY)?.evaluate(ModelStatus.peek(directory)!.config.speed, performance.now())
+          .samples,
+      ).toBe(5)
       expect(ModelStatus.routingSnapshot(KEY).availability).toBe("available")
     })
   })
@@ -344,6 +348,103 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("in-flight first-token wait risk is exposed on demand without turning the model yellow", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ inflight_risk_ms: 30 })
+      begin("seed")
+      ModelStatus.track.firstToken("seed", 100)
+      ModelStatus.track.end("seed", "success")
+      begin("waiting")
+      Bun.sleepSync(60)
+      const status = ModelStatus.get(KEY)
+      expect(status?.availability).toBe("available")
+      expect(status?.reasonCode).toBe("IDLE")
+      expect(ModelStatus.routingSnapshot(KEY).suspectedSlow).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY).inflightWaitMs).toBeGreaterThanOrEqual(30)
+      ModelStatus.track.firstToken("waiting", 100)
+      expect(ModelStatus.routingSnapshot(KEY).suspectedSlow).toBe(false)
+    })
+  })
+
+  test("health confidence and performance confidence are evaluated separately", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        checkedAtMono: performance.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      const empty = ModelStatus.get(KEY)
+      expect(empty?.availability).toBe("available")
+      expect(empty?.healthConfidence).toBe("high")
+      expect(empty?.performanceConfidence).toBe("unknown")
+      expect(empty?.speed).toBe("unknown")
+      ModelStatus.configure({ speed: { min_samples: 3 } })
+      for (let i = 0; i < 3; i++) {
+        begin(`perf-${i}`)
+        ModelStatus.track.firstToken(`perf-${i}`, 100)
+        ModelStatus.track.end(`perf-${i}`, "success", undefined, {
+          durationMs: 1_100,
+          outputTokens: 100,
+          routingComparable: true,
+        })
+      }
+      const measured = ModelStatus.get(KEY)
+      expect(measured?.healthConfidence).toBe("medium")
+      expect(measured?.performanceConfidence).toBe("high")
+      expect(measured?.speed).toBe("normal")
+    })
+  })
+
+  test("timeouts and temporary failures contribute negative performance evidence while non-model factors are excluded", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        degraded_threshold: 10,
+        unavailable_threshold: 20,
+        speed: { min_samples: 3, consecutive_slow: 2, slow_share: 0.6, absolute_ttft_ms: 6_000 },
+      })
+      begin("fast")
+      ModelStatus.track.firstToken("fast", 100)
+      ModelStatus.track.end("fast", "success", undefined, { routingComparable: true, kind: "text" })
+      for (const id of ["timeout_1", "timeout_2"]) {
+        begin(id, { speedKind: "text", performanceEligible: true })
+        ModelStatus.track.attemptFailed(id, { code: "ETIMEDOUT", message: "request timed out" })
+        ModelStatus.track.end(id, "failed")
+      }
+      expect(ModelStatus.peek(directory)?.speed.get(KEY)?.evaluate(ModelStatus.peek(directory)!.config.speed, performance.now()).state).toBe("slow")
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").sampleCount).toBe(3)
+      begin("timeout_vision", { speedKind: "vision", performanceEligible: true })
+      ModelStatus.track.attemptFailed("timeout_vision", { code: "ETIMEDOUT", message: "request timed out" })
+      ModelStatus.track.end("timeout_vision", "failed")
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").sampleCount).toBe(1)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").sampleCount).toBe(3)
+      // tool waiting: failure must not become performance evidence
+      const before = ModelStatus.peek(directory)?.speed.get(KEY)?.evaluate(ModelStatus.peek(directory)!.config.speed, performance.now()).samples
+      begin("tool_wait", { speedKind: "text", performanceEligible: true })
+      ModelStatus.track.tool("tool_wait")
+      ModelStatus.track.attemptFailed("tool_wait", { code: "ETIMEDOUT", message: "request timed out" })
+      ModelStatus.track.end("tool_wait", "failed")
+      // user cancel, local network, context overflow and auxiliary requests are excluded too
+      for (const [id, error, overrides] of [
+        ["cancel", { name: "AbortError", aborted: true }, {}],
+        ["network", { code: "ECONNREFUSED", message: "fetch failed" }, {}],
+        ["context", { statusCode: 400, message: "context length exceeded" }, {}],
+        ["aux", { code: "ETIMEDOUT", message: "request timed out" }, { kind: "auxiliary" }],
+      ] as const) {
+        begin(id, { speedKind: "text", performanceEligible: true, ...overrides })
+        ModelStatus.track.attemptFailed(id, error)
+        ModelStatus.track.end(id, "failed")
+      }
+      const after = ModelStatus.peek(directory)?.speed.get(KEY)?.evaluate(ModelStatus.peek(directory)!.config.speed, performance.now()).samples
+      expect(after).toBe(before)
+    })
+  })
+
   test("a request without a first token turns the model yellow after the in-flight threshold", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
@@ -394,7 +495,7 @@ describe("ModelStatus manager", () => {
           recover_consecutive: 2,
           slow_ratio: 1.6,
           absolute_floor_ms: 100,
-          absolute_ttft_ms: 1_000,
+          absolute_ttft_ms: 10_000,
         },
       })
       const run = (requestID: string, ttftMs: number, generationMs: number, outputTokens: number) => {
