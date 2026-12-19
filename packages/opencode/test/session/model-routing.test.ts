@@ -88,6 +88,21 @@ describe("Auto hard filters and deterministic health tiers", () => {
     expect(exploreCount).toBeGreaterThan(0)
     expect(exploreCount).toBeLessThan(40)
   })
+  test("uncomparable long-context and reasoning tasks do not run ineffective exploration", () => {
+    const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    const long = (seed: string) =>
+      ModelRouting.rank(models, { ...req, seed, inputTokens: 20_000 }, () => missing, new Set())[0].model.id
+    expect(long("long-seed-a")).toBe(ModelID.make("a"))
+    expect(long("long-seed-b")).toBe(ModelID.make("a"))
+    const reasoning = models.map((model) => ({
+      ...model,
+      capabilities: { ...model.capabilities, reasoning: true },
+    }))
+    const run = (seed: string) =>
+      ModelRouting.rank(reasoning, { ...req, seed }, () => missing, new Set())[0].model.id
+    expect(run("reason-seed-a")).toBe(ModelID.make("a"))
+    expect(run("reason-seed-b")).toBe(ModelID.make("a"))
+  })
   test("cooldown filtering happens before speed and affinity calculation", () => {
     const speeds: Record<string, ModelRouting.Health> = {
       a: { ...healthy, ttftMs: 130 },

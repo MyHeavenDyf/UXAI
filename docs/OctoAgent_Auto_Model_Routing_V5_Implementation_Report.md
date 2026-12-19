@@ -45,6 +45,25 @@
 
 
 
+
+## 最终收敛：上下文容量与探索边界（基于 217c79f）
+
+- **容量安全约束**：复用现有 `overflow.usable`（compaction.reserved 或既有 85% 界线）与 `isOverflow` 语义，不新增阈值体系；`evaluate` 将模型输入/输出上限及压缩边界标记为 `capacitySafe`，安全候选存在时仅在安全集合内按现有速度/层级/亲和性排序；容量不足时不把容量当作排序目标，不盲目按最大窗口排序。当前模型触发压缩边界时，安全候选自然切换到容量更大的健康且能力匹配模型。
+- **容量不足走压缩**：容量检查不再在选模阶段直接丢弃全部候选；全部候选 `capacitySafe=false` 时返回可用的健康候选（按可用容量作为仅此场景的兜底排序），让现有 Processor `preflight` 返回 `compact` 进入安全压缩；压缩后 prompt loop 重新计算 `inputTokens` 并重新选模，沿用现有 `MAX_COMPACTION_ATTEMPTS` 防止无限压缩与重复恢复。
+- **探索边界收紧**：保留 FNV 稳定哈希、95% 速度优先 + 5% 探索；仅对文本/视觉可积累样本（`speedKind` 存在、`inputTokens<=16000`、候选 `!reasoning`）执行。超过 16K 上下文、reasoning 模型或不可比较模态不再持续探索；探索池仍须通过权限、能力、健康、冷却与容量安全过滤。
+- **预选失效恢复**：`routingPinned` 继续单次复用，新增 `routingPinnedScope` 随 Prompt 预选传递；发送前 `validate` 区分 `RoutingBlocked`（scope/账号/权限/授权范围变化，严格失败）与 `RoutingInvalidated`（容量、能力或健康变化），后者在原始 candidates 与 scope 内重新 `select`；最终发送前 `RoutingInvalidated` 也触发安全重选，不将本地失效误记为模型故障。`RoutingBlocked` 不重试。
+- **生命周期清理**：routingSpeed 的 text/vision 隔离窗口接入现有 `invalidateHealth`、实例 dispose 与 reset 清理；新增测试验证两类窗口同时清空且状态被移除。
+- **新增测试**：长文本/长图文（>16K + image 无探索）、小窗口→大窗口容量切换、全部候选容量不足仍可进入压缩路径、压缩后 token 降低重新选回快速模型、pinned 预选能力失效重选、pinned scope 变化严格失败、推理模型/长上下文探索关闭。
+- **最新验证**：model-status + routing 单测/集成 **251 通过、1 跳过、0 失败**；处理器空占位专项 **1 通过**；前端模型相关 DOM **54 通过、0 失败**；路由基准单独运行 **P50 0.541ms / P95 3.109ms / 最大 330.678ms**，P95 ≤10ms 门禁通过且无额外 HTTP/状态事件；opencode/app typecheck 通过；真实模型 Auto 文本轮 `deepseek/deepseek-v4-flash`、图片轮 `huoshan-2/deepseek-v4.1-flash` 均返回 `pong`。
+- **轻量化约束**：未新增服务、数据库、HTTP 接口、主动测速、轮询、SSE 或额外 LLM 分类调用；手动选模与现有超时安全切换路径未改动。
+
+### 最新 PR 描述补充
+
+- 复用现有 Harness 上下文预算与压缩边界做动态容量安全约束：容量不足时先进入既有压缩流程并在压缩后重选，不新增固定阈值或最大窗口排序。
+- 收紧探索边界：稳定哈希与 95/5 探索仅用于可积累样本场景；长上下文、深度推理、不可比较模态不再无效探索。
+- `routingPinned` 结合 `routingPinnedScope` 复用决策；预选因容量/能力/健康失效时在授权范围内安全重选，权限/scope 变化仍严格阻断。
+- 验证 text/vision 速度窗口随既有 invalidate/dispose/reset 生命周期清理；补充容量、长图文、压缩重选、预选失效与探索边界测试。实测 routing/model-status 251 pass / 1 skip，前端 54 pass，benchmark P95 3.109ms，真实模型文本/图片 Auto 均返回 pong，前后端 typecheck 通过。
+
 ## 最后一轮轻量化优化（基于 f357dc5）
 
 - **多模态动态选模与上下文**：每轮继续由实际 ModelMessage 的有效历史、工具结果与当前输入推导 `modalities/inputTokens/tools`；新增 `text -> image -> text` 完整集成测试，验证首轮文本选择纯文本模型、图片轮切换多模态模型、第三轮仍因历史保留图片上下文而选择多模态模型，用户保持 Auto。

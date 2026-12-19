@@ -101,6 +101,33 @@ describe("ModelStatus manager", () => {
       expect(ModelStatus.routingSnapshot(KEY, undefined, "text").ttftMs).toBe(100)
     })
   })
+  test("text and vision speed windows clear with existing invalidation and reset lifecycle", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.checkRoutingScope("lifecycle-window")
+      const seed = (id: string, kind: "text" | "vision", ttft: number) => {
+        begin(id)
+        ModelStatus.track.firstToken(id, ttft)
+        ModelStatus.track.end(id, "success", undefined, {
+          durationMs: ttft + 1000,
+          outputTokens: 100,
+          routingComparable: true,
+          kind,
+        })
+      }
+      for (let index = 0; index < 5; index++) seed(`life-text-${index}`, "text", 100)
+      for (let index = 0; index < 5; index++) seed(`life-vision-${index}`, "vision", 200)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").performanceFresh).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceFresh).toBe(true)
+      expect(ModelStatus.peek(directory)?.routingSpeed.size).toBe(2)
+      ModelStatus.invalidateHealth()
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").performanceFresh).toBe(false)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceFresh).toBe(false)
+      expect(ModelStatus.peek(directory)?.routingSpeed.size).toBe(0)
+      ModelStatus.reset(directory)
+      expect(ModelStatus.peek(directory)).toBeUndefined()
+    })
+  })
   test("routing scope invalidation clears performance and fences old probe results", async () => {
     await withInstance((directory) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])

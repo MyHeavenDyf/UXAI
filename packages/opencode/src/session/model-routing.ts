@@ -7,6 +7,7 @@ import { ModelKey } from "@/model-status/key"
 import { ModelStatusClassify } from "@/model-status/classify"
 import { InstanceState } from "@/effect/instance-state"
 import { Token } from "@/util/token"
+import { usable } from "./overflow"
 import type { LLM } from "./llm"
 
 export const AUTO = { providerID: "auto", modelID: "auto" } as const
@@ -82,6 +83,29 @@ type Candidate = {
   key: string
   tier: number
   ect: number | null
+  capacitySafe: boolean
+  usable: number
+}
+
+type RejectKind = "blocked" | "invalid"
+type Evaluation = { candidate: Candidate } | { reject: RejectKind }
+
+export class RoutingInvalidated extends Error {
+  constructor(message = "Auto 预选模型已失效，正在重新选择模型") {
+    super(message)
+    this.name = "ModelRoutingInvalidated"
+  }
+}
+
+export class RoutingBlocked extends Error {
+  constructor(message = "Auto 模型权限或授权范围已变更，请重试") {
+    super(message)
+    this.name = "ModelRoutingBlocked"
+  }
+}
+
+export function isRoutingInvalidation(error: unknown) {
+  return error instanceof RoutingInvalidated
 }
 
 function evaluate(
@@ -91,24 +115,34 @@ function evaluate(
   kind: SpeedKind | undefined,
   health: (key: string) => Health,
   eligible?: (key: string) => boolean,
-): Candidate | undefined {
-  if (!visible.has(`${model.providerID}/${model.id}`)) return
+  cfg?: Config.Info,
+): Evaluation {
+  if (!visible.has(`${model.providerID}/${model.id}`)) return { reject: "blocked" }
   const key = ModelKey.make(model.providerID, model.id)
-  if (eligible && !eligible(key)) return
-  if (model.isExternal) return
-  if (!model.capabilities.output.text || (req.tools && !model.capabilities.toolcall)) return
-  if ([...req.modalities].some((type) => type === "unsupported" || !model.capabilities.input[type])) return
-  if (req.npm && req.npm !== model.api.npm) return
+  if (eligible && !eligible(key)) return { reject: "invalid" }
+  if (model.isExternal) return { reject: "blocked" }
+  if (!model.capabilities.output.text || (req.tools && !model.capabilities.toolcall)) return { reject: "invalid" }
+  if ([...req.modalities].some((type) => type === "unsupported" || !model.capabilities.input[type]))
+    return { reject: "invalid" }
+  if (req.npm && req.npm !== model.api.npm) return { reject: "invalid" }
   // Only adapters with a controllable SDK retry budget and local tool execution participate.
   if (!["@ai-sdk/openai-compatible", "@ai-sdk/openai", "@ai-sdk/anthropic", "@ai-sdk/google"].includes(model.api.npm))
-    return
+    return { reject: "invalid" }
   // Catalog zero means unknown; keep the same output fallback and known limits as manual calls.
-  if (
-    (model.limit.output > 0 && model.limit.output < req.outputTokens) ||
-    (model.limit.context > 0 && model.limit.context < req.inputTokens + req.outputTokens) ||
-    ((model.limit.input ?? model.limit.context) > 0 && (model.limit.input ?? model.limit.context) < req.inputTokens)
-  )
-    return
+  if (model.limit.output > 0 && model.limit.output < req.outputTokens) return { reject: "invalid" }
+  const contextLimit = model.limit.context
+  const inputLimit = model.limit.input ?? contextLimit
+  const withinLimits =
+    (contextLimit <= 0 || contextLimit >= req.inputTokens + req.outputTokens) &&
+    (inputLimit <= 0 || inputLimit >= req.inputTokens)
+  if (!cfg && !withinLimits) return { reject: "invalid" }
+  const usableTokens = cfg && contextLimit > 0 ? usable({ cfg, model }) : contextLimit
+  const overflow =
+    cfg !== undefined &&
+    cfg.compaction?.auto !== false &&
+    contextLimit > 0 &&
+    req.inputTokens >= usableTokens
+  const capacitySafe = withinLimits && !overflow
   const h = health(key)
   if (
     !["available", "busy"].includes(h.availability) ||
@@ -122,7 +156,7 @@ function evaluate(
       "NETWORK_ERROR",
     ].includes(h.reasonCode ?? "")
   )
-    return
+    return { reject: "invalid" }
   const fresh = h.performanceFresh && kind !== undefined && req.inputTokens <= 16_000 && !model.capabilities.reasoning
   const tier =
     h.availability === "available"
@@ -134,7 +168,7 @@ function evaluate(
     fresh && h.ttftMs !== null && h.tokensPerSecond !== null && h.tokensPerSecond > 0
       ? h.ttftMs + (Math.min(req.outputTokens, req.tools ? 1024 : 512) / h.tokensPerSecond) * 1000
       : null
-  return { model, key, tier, ect }
+  return { candidate: { model, key, tier, ect, capacitySafe, usable: usableTokens } }
 }
 
 function hash(value: string) {
@@ -151,16 +185,23 @@ function pick(pool: Candidate[], seed: string, chosen: Candidate) {
   return ordered[hash(seed) % ordered.length] ?? chosen
 }
 
-function explore(sorted: Candidate[], seed: string | undefined, first: boolean) {
-  if (!seed || !first || !sorted.length) return sorted
+function explore(
+  sorted: Candidate[],
+  seed: string | undefined,
+  first: boolean,
+  kind: SpeedKind | undefined,
+  inputTokens: number,
+) {
+  if (!seed || !first || !sorted.length || kind === undefined || inputTokens > 16_000) return sorted
   const green = sorted.filter((item) => item.tier < 2)
-  if (!green.length) return sorted
-  const missing = green.filter((item) => item.ect === null)
+  const accumulable = green.filter((item) => !item.model.capabilities.reasoning)
+  const missing = accumulable.filter((item) => item.ect === null)
   if (!missing.length) return sorted
+  const measured = green.some((item) => item.ect !== null)
   const chosen =
-    missing.length === green.length
-      ? pick(green, seed, sorted[0])
-      : hash(`${seed}:explore`) % 100 < 5
+    !measured && missing.length === accumulable.length
+      ? pick(missing, seed, sorted[0])
+      : measured && hash(`${seed}:explore`) % 100 < 5
         ? pick(missing, `${seed}:pick`, sorted[0])
         : undefined
   if (!chosen) return sorted
@@ -174,17 +215,20 @@ export function rank(
   attempted: ReadonlySet<string>,
   current?: string,
   eligible?: (key: string) => boolean,
+  cfg?: Config.Info,
 ) {
   if (req.candidates === undefined) return []
   const visible = new Set(req.candidates)
   const kind = speedKind(req.modalities)
   const candidates = models.flatMap((model) => {
-    const item = evaluate(model, visible, req, kind, health, eligible)
-    if (!item || attempted.has(item.key)) return []
-    return [item]
+    const result = evaluate(model, visible, req, kind, health, eligible, cfg)
+    if (!("candidate" in result) || attempted.has(result.candidate.key)) return []
+    return [result.candidate]
   })
-  const topTier = Math.min(...candidates.map((item) => item.tier))
-  const top = candidates.filter((item) => item.tier === topTier)
+  const safe = candidates.filter((item) => item.capacitySafe)
+  const pool = safe.length ? safe : candidates
+  const topTier = Math.min(...pool.map((item) => item.tier))
+  const top = pool.filter((item) => item.tier === topTier)
   const measured = top.flatMap((item) => (item.ect === null ? [] : [item.ect]))
   const fastest = measured.length ? Math.min(...measured) : undefined
   const currentItem = top.find((item) => item.key === current)
@@ -194,15 +238,15 @@ export function rank(
       (currentItem.ect !== null && currentItem.ect <= fastest * AFFINITY_SPEED_TOLERANCE))
       ? current
       : undefined
-  const sorted = candidates.sort(
-    (a, b) =>
-      a.tier - b.tier ||
-      Number(b.key === affinity) - Number(a.key === affinity) ||
-      Number(a.ect === null) - Number(b.ect === null) ||
-      (a.ect ?? 0) - (b.ect ?? 0) ||
-      a.key.localeCompare(b.key),
-  )
-  return explore(sorted, req.seed, attempted.size === 0)
+  const compare = (a: Candidate, b: Candidate) =>
+    a.tier - b.tier ||
+    Number(b.key === affinity) - Number(a.key === affinity) ||
+    Number(a.ect === null) - Number(b.ect === null) ||
+    (a.ect ?? 0) - (b.ect ?? 0) ||
+    a.key.localeCompare(b.key)
+  const sorted = safe.length ? pool.sort(compare) : pool.sort((a, b) => b.usable - a.usable || compare(a, b))
+  if (!safe.length) return sorted
+  return explore(sorted, req.seed, attempted.size === 0, kind, req.inputTokens)
 }
 
 export const select = (
@@ -228,6 +272,7 @@ export const select = (
       attempted,
       current,
       (key) => ModelStatus.routingEligible(key, ctx),
+      cfg,
     )
     if (!candidates.length)
       return yield* Effect.fail(new Error("Auto 无符合权限、可见性、能力或健康要求的模型，请手动选择模型"))
@@ -249,20 +294,27 @@ export const validate = (
     const snapshot = yield* provider.routingModels()
     const ctx = yield* InstanceState.context
     ModelStatus.checkRoutingScope(snapshot.scope, ctx)
-    const model = snapshot.models.find((item) => ModelKey.make(item.providerID, item.id) === key)
+    if (scope !== undefined && snapshot.scope !== scope) return yield* Effect.fail(new RoutingBlocked())
+    const visible = new Set(req.candidates)
     const kind = speedKind(req.modalities)
-    const candidate = model
-      ? evaluate(
-          model,
-          new Set(req.candidates),
-          req,
-          kind,
-          (itemKey) => ModelStatus.routingSnapshot(itemKey, ctx, kind),
-          (itemKey) => ModelStatus.routingEligible(itemKey, ctx),
-        )
-      : undefined
-    if (!candidate || (scope !== undefined && snapshot.scope !== scope))
-      return yield* Effect.fail(new Error("Auto 模型授权或能力已变更，请重试"))
+    const health = (itemKey: string) => ModelStatus.routingSnapshot(itemKey, ctx, kind)
+    const eligible = (itemKey: string) => ModelStatus.routingEligible(itemKey, ctx)
+    const model = snapshot.models.find((item) => ModelKey.make(item.providerID, item.id) === key)
+    if (!model) return yield* Effect.fail(new RoutingBlocked())
+    const result = evaluate(model, visible, req, kind, health, eligible, cfg)
+    if ("reject" in result) {
+      if (result.reject === "blocked") return yield* Effect.fail(new RoutingBlocked())
+      return yield* Effect.fail(new RoutingInvalidated())
+    }
+    const candidate = result.candidate
+    if (!candidate.capacitySafe) {
+      const safeExists = snapshot.models.some((item) => {
+        if (item === model) return false
+        const other = evaluate(item, visible, req, kind, health, eligible, cfg)
+        return "candidate" in other && other.candidate.capacitySafe
+      })
+      if (safeExists) return yield* Effect.fail(new RoutingInvalidated("Auto 预选模型容量已不足，正在重新选择模型"))
+    }
     return { ...candidate, scope: snapshot.scope }
   })
 

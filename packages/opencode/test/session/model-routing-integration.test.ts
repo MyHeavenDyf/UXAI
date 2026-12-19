@@ -585,6 +585,105 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       { model: (id) => (id === "b" ? { modalities: { input: ["text", "image"], output: ["text"] } } : {}) },
     )
   })
+  test("capacity-safe selection switches to a larger model and reselects after compaction", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        seedSpeed("a", "text", 100)
+        seedSpeed("b", "text", 500)
+        const select = (inputTokens: number) =>
+          AppRuntime.runPromise(
+            Effect.gen(function* () {
+              const provider = yield* Provider.Service
+              const cfg = yield* (yield* Config.Service).get()
+              return yield* ModelRouting.select(provider, cfg, {
+                ...ModelRouting.requirements(input),
+                candidates: ["routing/a", "routing/b"],
+                tools: false,
+                inputTokens,
+              }).pipe(Effect.exit)
+            }),
+          )
+        const switched = await select(9_000)
+        expect(switched._tag === "Success" ? switched.value.model.id : undefined).toBe(ModelID.make("b"))
+        const insufficient = await select(40_000)
+        expect(insufficient._tag === "Success" ? insufficient.value.model.id : undefined).toBe(ModelID.make("b"))
+        const compacted = await select(5_000)
+        expect(compacted._tag === "Success" ? compacted.value.model.id : undefined).toBe(ModelID.make("a"))
+      },
+      {},
+      2,
+      false,
+      undefined,
+      { model: (id) => ({ limit: { context: id === "a" ? 10_000 : 30_000, output: 8192 } }) },
+    )
+  })
+  test("invalidated pinned model reselects within original candidates", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        const exit = await drain({
+          ...input,
+          routingPinned: "routing::a",
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "describe" },
+                { type: "file", mediaType: "image/png", data: "data:image/png;base64,AAAA" },
+              ],
+            },
+          ],
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(state.sends).toEqual(["b"])
+      },
+      {},
+      2,
+      false,
+      undefined,
+      { model: (id) => (id === "b" ? { modalities: { input: ["text", "image"], output: ["text"] } } : {}) },
+    )
+  })
+  test("pinned route rejects scope changes without reselection", async () => {
+    state.handler = () => success()
+    await project(async (input) => {
+      const exit = await drain({
+        ...input,
+        routingPinned: "routing::a",
+        routingPinnedScope: "stale-scope",
+      })
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect(state.sends).toEqual([])
+    })
+  })
+  test("long multimodal input keeps capability and capacity filtering without exploration", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        const exit = await drain({
+          ...input,
+          user: { ...input.user, id: MessageID.make("msg_long_image") },
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "x".repeat(80_000) },
+                { type: "file", mediaType: "image/png", data: "data:image/png;base64,AAAA" },
+              ],
+            },
+          ],
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(state.sends).toEqual(["a"])
+      },
+      {},
+      2,
+      false,
+      undefined,
+      { model: () => ({ modalities: { input: ["text", "image"], output: ["text"] } }) },
+    )
+  })
   test("pinned preselect is reused for formal selection and final validation", async () => {
     state.handler = () => success()
     await project(async (input) => {

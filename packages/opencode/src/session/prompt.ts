@@ -1675,9 +1675,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       sessionID: SessionID,
       autoRequirements?: ModelRouting.Requirements,
       current?: string,
+      onAutoSelected?: (route: { key: string; scope: string }) => void,
     ) {
       if (ModelRouting.isAuto({ providerID, modelID })) {
-        return (yield* ModelRouting.select(
+        const selected = yield* ModelRouting.select(
           provider,
           yield* config.get(),
           autoRequirements ?? {
@@ -1693,7 +1694,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             sessionID, error: new NamedError.Unknown({ message: error.message }).toObject(),
           })),
           Effect.orDie,
-        )).model
+        )
+        onAutoSelected?.({ key: selected.key, scope: selected.scope })
+        return selected.model
       }
       const exit = yield* provider.getModel(providerID, modelID).pipe(Effect.exit)
       if (Exit.isSuccess(exit)) return exit.value
@@ -2336,6 +2339,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           // updateMessage / processor.create / prepareRequest，标题请求会先于正式 Agent
           // 的本地准备发出并争抢 provider 连接池。改为在 handle.process 之前启动。
 
+          let routingPinnedScope: string | undefined
           const model = yield* traceStage(
             "loop.getModel",
             { sessionID, step },
@@ -2356,6 +2360,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               lastAssistant?.parentID === lastUser.id
                 ? `${lastAssistant.providerID}::${encodeURIComponent(lastAssistant.modelID)}`
                 : undefined,
+              (route) => {
+                routingPinnedScope = route.scope
+              },
             ),
           )
           const task = tasks.pop()
@@ -2614,6 +2621,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 routingPinned: ModelRouting.isAuto(lastUser.model)
                   ? `${model.providerID}::${encodeURIComponent(model.id)}`
                   : undefined,
+                routingPinnedScope,
                 toolChoice:
                   request.format.type === "json_schema" || request.studioImageGeneration ? "required" : undefined,
                 compactionAttempted: compactionAttempts,
