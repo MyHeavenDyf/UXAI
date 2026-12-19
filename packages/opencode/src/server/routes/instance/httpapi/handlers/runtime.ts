@@ -20,7 +20,11 @@ import { RuntimeSessionMap } from "@/runtime/session-map"
 import {
   exportRuntimeSessionLog,
   getRuntimeComposition,
+  getRuntimeGoal,
+  getRuntimeJobs,
   getRuntimeSessionProjection,
+  getRuntimeSubagentTree,
+  getRuntimeTeamTasks,
 } from "@/runtime/session-view"
 import { SUBMIT_STOPPING, SubmitGate } from "@/runtime/submit-gate"
 import { InstanceHttpApi } from "../api"
@@ -70,6 +74,19 @@ const refused = (name: string, code: string, message?: string) =>
   new RuntimeSubmitRefusedError({ error: { name, code, ...(message === undefined ? {} : { message }) } })
 const notMounted = (message: string) =>
   new RuntimeNotMountedError({ error: { name: "NotMounted", code: "runtime/not-mounted", message } })
+
+/**
+ * M10-C-4 S1: read one bridged payload. The control plane's `NOT_MOUNTED`
+ * becomes this stack's 501 envelope; an id this host does not map is the same
+ * 404 the legacy Hono routes answer.
+ */
+const bridged = <T>(read: () => Promise<T | undefined>) =>
+  Effect.promise(() =>
+    read().catch((error: { code?: string }) => {
+      if (error.code === "NOT_MOUNTED") return "not-mounted" as const
+      throw error
+    }),
+  )
 
 export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", (handlers) =>
   Effect.gen(function* () {
@@ -144,6 +161,46 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const composition = yield* Effect.promise(() => getRuntimeComposition())
           return composition as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("teamTasks", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const payload = yield* bridged(() => getRuntimeTeamTasks(sessionID))
+          if (payload === "not-mounted") return yield* Effect.fail(notMounted("this composition mounts no agent-team service"))
+          if (!payload) return yield* Effect.fail(notMapped(sessionID))
+          return payload as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("goal", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const payload = yield* bridged(() => getRuntimeGoal(sessionID))
+          if (payload === "not-mounted") return yield* Effect.fail(notMounted("this composition mounts no goal service"))
+          if (!payload) return yield* Effect.fail(notMapped(sessionID))
+          return payload as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("jobs", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const payload = yield* bridged(() => getRuntimeJobs(sessionID))
+          if (payload === "not-mounted") return yield* Effect.fail(notMounted("this composition mounts no job registry"))
+          if (!payload) return yield* Effect.fail(notMapped(sessionID))
+          return payload as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("subagentTree", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const payload = yield* bridged(() => getRuntimeSubagentTree(sessionID))
+          if (payload === "not-mounted") return yield* Effect.fail(notMounted("this composition mounts no subagent runtime"))
+          if (!payload) return yield* Effect.fail(notMapped(sessionID))
+          return payload as unknown as Record<string, unknown>
         }),
       )
       .handle("prompt", (ctx) =>

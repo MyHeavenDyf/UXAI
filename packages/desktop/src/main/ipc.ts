@@ -7,7 +7,7 @@ import {
   assertOpenPathTarget,
   powershellExpandArchiveEnv,
 } from "./ipc-process-guard"
-import { currentWorkspaceRoots } from "./workspace-roots"
+import { currentWorkspaceRoots, isPlausibleWorkspaceRoot } from "./workspace-roots"
 import { execFile, execFileSync, execSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, readdirSync, statSync, globSync, createWriteStream } from "node:fs"
@@ -213,6 +213,26 @@ function authorizeDialogDirectory(dir: string) {
 /** 主进程原生对话框选中的文件:授权它所在的目录(authorize 只能按根前缀归属)。 */
 function authorizeDialogFile(file: string) {
   authorizeDialogDirectory(dirname(file))
+}
+
+/**
+ * R-166 / D-SEC-6-5 (M11-0-2): verify a workspace directory the renderer
+ * supplied WITHOUT registering it.
+ *
+ * Registering a renderer-controlled `baseDir` in `authorized-list-roots.json`
+ * (what these handlers used to do) turns one call into permanent read/write
+ * access to any directory. Only the main-process native dialog may add a root;
+ * a renderer-supplied one must already be trusted — a dialog-authorized root,
+ * the current workspace roots the main process derived from the sidecar, or a
+ * directory the user picked in this session. Nothing is persisted.
+ */
+async function assertWorkspaceRoot(dir: string): Promise<void> {
+  if (!isPlausibleWorkspaceRoot(dir)) throw new Error(`拒绝访问(非法工作区根): ${String(dir)}`)
+  await assertPathUnderRoot(dir, [
+    ...(await readAuthorizedWorkspaceRoots(authorizedRootsFile())),
+    ...(await currentWorkspaceRoots()),
+    ...sessionAuthorizedFileRoots,
+  ])
 }
 
 // 网络错误可读化:fetch 把真实原因(DNS / TLS / 代理 / 连接被拒)藏在 error.cause 链里,
@@ -718,7 +738,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle(
     "copy-file-to-worktree",
     async (_event: IpcMainInvokeEvent, srcPath: string, baseDir: string, filename: string) => {
-      await authorizeWorkspaceRoot(baseDir, authorizedRootsFile())
+      await assertWorkspaceRoot(baseDir)
       // 布局 SOT = SPEC-INS-014 §2。`.octo`/`tmps` 与渲染端判据
       // (packages/app/octoapp/pages/insight/utils/worktree-layout.ts)受进程边界隔离、不共享常量;
       // 改这里的落点必须同步改渲染端 worktree-layout.ts 与 spec §2(v7 曾漏改渲染端 → PR #424)。
@@ -760,7 +780,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle(
     "write-file-to-worktree",
     async (_event: IpcMainInvokeEvent, buffer: ArrayBuffer, baseDir: string, filename: string) => {
-      await authorizeWorkspaceRoot(baseDir, authorizedRootsFile())
+      await assertWorkspaceRoot(baseDir)
       const dir = join(baseDir, ".octo", "tmps")
       await ensureWorktreeDir(dir)
       let safeName: string
@@ -793,7 +813,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle(
     "move-pending-upload-to-session",
     async (_event: IpcMainInvokeEvent, srcPath: string, baseDir: string, sessionId: string) => {
-      await authorizeWorkspaceRoot(baseDir, authorizedRootsFile())
+      await assertWorkspaceRoot(baseDir)
       // 布局 SOT = SPEC-INS-014 §2;`.octo`/`uploads` 落点与渲染端判据须同步(见 copy-file-to-worktree 上方注释)。
       const dir = join(baseDir, ".octo", sanitizeSessionSegment(sessionId), "uploads")
       await ensureWorktreeDir(dir)
@@ -828,7 +848,7 @@ export function registerIpcHandlers(deps: Deps) {
       subPath: string,
       filename: string,
     ) => {
-      await authorizeWorkspaceRoot(baseDir, authorizedRootsFile())
+      await assertWorkspaceRoot(baseDir)
       const uploadsRoot = join(baseDir, ".octo", sanitizeSessionSegment(sessionId), "uploads")
       const cleanSub = sanitizeUploadsSubPath(subPath)
       const targetDir = cleanSub ? join(uploadsRoot, cleanSub) : uploadsRoot
@@ -865,7 +885,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle(
     "copy-file-to-project-dir",
     async (_event: IpcMainInvokeEvent, srcPath: string, baseDir: string, relDir: string, filename: string) => {
-      await authorizeWorkspaceRoot(baseDir, authorizedRootsFile())
+      await assertWorkspaceRoot(baseDir)
       const cleanDir = sanitizeProjectRelDir(relDir)
       if (cleanDir === null) {
         const reason = `LANDING_DIR_REJECTED: ${relDir}`
@@ -905,7 +925,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle(
     "write-file-to-project-dir",
     async (_event: IpcMainInvokeEvent, buffer: ArrayBuffer, baseDir: string, relDir: string, filename: string) => {
-      await authorizeWorkspaceRoot(baseDir, authorizedRootsFile())
+      await assertWorkspaceRoot(baseDir)
       const cleanDir = sanitizeProjectRelDir(relDir)
       if (cleanDir === null) {
         const reason = `LANDING_DIR_REJECTED: ${relDir}`
@@ -950,7 +970,7 @@ export function registerIpcHandlers(deps: Deps) {
       // 允许前导 -c 配置对
       const allowedCfg = new Set(["push.default=upstream"])
       if (typeof cwd !== "string" || !isAbsolute(cwd)) throw new Error(`GIT_CWD_REJECTED: ${cwd}`)
-      await authorizeWorkspaceRoot(cwd, authorizedRootsFile())
+      await assertWorkspaceRoot(cwd)
       const rest = Array.isArray(args) ? [...args] : []
       while (rest.length >= 2 && rest[0] === "-c") {
         if (typeof rest[1] !== "string" || !allowedCfg.has(rest[1])) {
@@ -989,6 +1009,9 @@ export function registerIpcHandlers(deps: Deps) {
       baseDir?: string,
       sessionId?: string,
     ) => {
+      // R-166 / M11-0-2: only remote http(s) resources may be materialized
+      // (`file:` and other protocols are refused before anything touches disk).
+      const remoteUrl = assertRemoteHttpUrl(url)
       // 拒绝类失败响亮报错(SPEC-INS-026 §4.1):含分隔符 / `..` 的名字不静默改名。渲染端按
       // LANDING_NAME_REJECTED 前缀识别为「重试无用」,toast 提示并保留原链接供手动下载。
       let safeName: string
@@ -1003,7 +1026,7 @@ export function registerIpcHandlers(deps: Deps) {
       // baseDir 与 sessionId 都提供时落 <baseDir>/.octo/<sessionId>/outputs/(用户可见、可管理、按会话隔离);
       // 缺一不可时 fallback 走 OS 临时目录(无项目场景 / 无会话 / 纯一次性预览,非持久)。
       const persistent = !!(baseDir && baseDir.length > 0 && sessionId && sessionId.length > 0)
-      if (persistent) await authorizeWorkspaceRoot(baseDir!, authorizedRootsFile())
+      if (persistent) await assertWorkspaceRoot(baseDir!)
       const dir = persistent
         ? join(baseDir!, ".octo", sanitizeSessionSegment(sessionId!), "outputs")
         : join(app.getPath("temp"), "octo")
@@ -1044,7 +1067,7 @@ export function registerIpcHandlers(deps: Deps) {
       const destPath = collisionFreePath(dir, safeName)
       // net.fetch 走 Chromium 网络栈,理由同 download-resource;失败落 main.log(electron-log),
       // 裸 console.log 进不了 main.log,内网远程排障只有这份文件可看。
-      const res = await net.fetch(url).catch((err: unknown) => {
+      const res = await net.fetch(remoteUrl).catch((err: unknown) => {
         const reason = describeNetworkError(err)
         log.error("[octo:worktree] result-materialize-failed", { url, filename: safeName, sessionId, reason })
         throw new Error(`下载失败: ${reason} (${url})`)

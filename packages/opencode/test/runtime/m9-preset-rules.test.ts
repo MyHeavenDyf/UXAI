@@ -249,6 +249,25 @@ describe("M9-15: a child mapped on demand records its preset", () => {
     expect(mapping?.agentPreset).toBe("locked")
   }, 60_000)
 
+  test("the preset comes from a real SessionPersistenceSnapshot shape ({ header })", async () => {
+    const { ensureSessionMapping } = await import("../../src/runtime/session-resolve")
+    const mapping = await ensureSessionMapping(
+      fakeRuntime(
+        { sessionId: "dsh-resolve-snapshot", cwd: workspace, parentSessionId: "dsh-root" },
+        [
+          {
+            header: { id: "dsh-resolve-snapshot", origin: "subagent", delegationDepth: 1, agentPreset: "snapshot-preset" },
+            revision: "r1",
+          },
+        ],
+      ),
+      "dsh-resolve-snapshot",
+      workspace,
+    )
+    expect(mapping?.parentDSHSessionID).toBe("dsh-root")
+    expect(mapping?.agentPreset).toBe("snapshot-preset")
+  }, 60_000)
+
   test("a list item that carries the preset wins without a header round trip", async () => {
     const { ensureSessionMapping } = await import("../../src/runtime/session-resolve")
     let headers = 0

@@ -412,6 +412,87 @@ await scenario("W7 sidecar 报告家目录为工作区 → 不登记,仍拒绝",
   await expectRejected(invoke("read-file-buffer", "/etc/passwd"), "系统目录被当成工作区根")
 })
 
+// ── R-166 / D-SEC-6-5 (M11-0-2)：渲染进程可控 baseDir 不得持久登记 ────────
+// 修复前这 8 个处理器会把渲染进程传的任意 baseDir 写进 authorized-list-roots.json，
+// 一次调用之后该目录下的任意读/写都被放行。现在只接受已经可信的根（主进程对话框、
+// 主进程推导的当前工作区根、本次会话对话框授权），且**绝不写登记表**。
+const readRootsFile = () => JSON.parse(readFileSync(join(userData, "authorized-list-roots.json"), "utf-8")) as string[]
+
+await scenario("R1 8 个处理器传白名单外 baseDir → 全部拒绝,登记表不新增", async () => {
+  sidecarProjects.worktrees = [currentWorkspace]
+  WorkspaceRoots.setWorkspaceRootsServerInfo({ url: sidecarUrl, username: "opencode", password: "p" })
+  const before = readRootsFile()
+  const src = victimFile()
+  const buf = new TextEncoder().encode("x").buffer
+  const rejected: Array<[string, Promise<unknown>]> = [
+    ["copy-file-to-worktree", invoke("copy-file-to-worktree", src, outside, "x.txt")],
+    ["write-file-to-worktree", invoke("write-file-to-worktree", buf, outside, "x.txt")],
+    ["move-pending-upload-to-session", invoke("move-pending-upload-to-session", src, outside, "ses_1")],
+    ["copy-file-to-session-uploads", invoke("copy-file-to-session-uploads", src, outside, "ses_1", "", "x.txt")],
+    ["copy-file-to-project-dir", invoke("copy-file-to-project-dir", src, outside, "", "x.txt")],
+    ["write-file-to-project-dir", invoke("write-file-to-project-dir", buf, outside, "", "x.txt")],
+    ["git-command", invoke("git-command", outside, ["remote"])],
+    ["download-resource-to-temp", invoke("download-resource-to-temp", "https://example.com/a.bin", "r166-ns", "a.bin", outside, "ses_1")],
+  ]
+  for (const [name, promise] of rejected) await expectRejected(promise, name)
+  assert(JSON.stringify(readRootsFile()) === JSON.stringify(before), "渲染进程传入的 baseDir 被持久登记")
+  await expectRejected(invoke("read-file-buffer", victimFile()), "登记后越权读")
+  assert(!existsSync(join(outside, ".octo")), "白名单外目录被创建")
+})
+
+await scenario("R2 当前工作区根仍可用(会话落点写入成功,仍不写登记表)", async () => {
+  const before = readRootsFile()
+  const target = await invoke(
+    "write-file-to-project-dir",
+    new TextEncoder().encode("r166").buffer,
+    currentWorkspace,
+    "sub",
+    "r166.txt",
+  )
+  assert(typeof target === "string" && target.startsWith(currentWorkspace), `落点异常: ${String(target)}`)
+  assert(readFileSync(target, "utf-8") === "r166", "当前工作区根内写入失败")
+  assert(JSON.stringify(readRootsFile()) === JSON.stringify(before), "当前工作区根被持久登记")
+})
+
+await scenario("R3 download-resource-to-temp 拒绝非白名单 URL(非 http(s)/回环/内网)", async () => {
+  const beforeFetch = fetched.length
+  const before = readRootsFile()
+  const urls = [
+    "file:///etc/passwd",
+    "ftp://example.com/a.bin",
+    "http://127.0.0.1:9/a.bin",
+    "http://localhost/a.bin",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://10.0.0.1/a.bin",
+    "http://192.168.1.1/a.bin",
+    "http://[::1]/a.bin",
+  ]
+  for (const url of urls) {
+    await expectRejected(
+      invoke("download-resource-to-temp", url, `r166-${url}`, "a.bin", currentWorkspace, "ses_1"),
+      `download-resource-to-temp(${url})`,
+    )
+  }
+  assert(fetched.length === beforeFetch, "被拒 URL 仍被 fetch")
+  assert(JSON.stringify(readRootsFile()) === JSON.stringify(before), "被拒调用仍改了登记表")
+  assert(!existsSync(join(currentWorkspace, ".octo", "ses_1", "outputs")), "被拒 URL 仍落盘")
+})
+
+await scenario("R4 download-resource-to-temp 公网 URL 仍可用(落盘且不写登记表)", async () => {
+  const before = readRootsFile()
+  const landed = await invoke(
+    "download-resource-to-temp",
+    "https://example.com/r166-ok.bin",
+    "r166-ok-ns",
+    "r166-ok.bin",
+    currentWorkspace,
+    "ses_1",
+  )
+  assert(typeof landed === "string" && existsSync(landed), `公网下载未落盘: ${String(landed)}`)
+  assert(readFileSync(landed, "utf-8") === "payload", "下载内容异常")
+  assert(JSON.stringify(readRootsFile()) === JSON.stringify(before), "合法下载仍改了登记表")
+})
+
 // ── D-SEC-5①：外部程序与 shell 调用 ───────────────────────────────────────
 await scenario("P1 open-link file: 协议 → 不启动", async () => {
   WorkspaceRoots.setWorkspaceRootsServerInfo(null)

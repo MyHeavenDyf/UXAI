@@ -9,10 +9,12 @@
  *   · 相对路径（D-SEC-6-4①）：按**当前工作区根**解析后再判归属，不按主进程 cwd、也不直接拒绝；
  *   · realpath 后仍必须落在某个允许根的 realpath 内（拦「根内软链指向根外」的逃逸）。
  *
- * URL 侧只做协议白名单：`download-resource` 的目标必须是 http(s)，拒绝 `file:`（本地读）
- * 与其它协议（SSRF 面收窄到「渲染进程可控的远端地址」这一既有产品语义）。
+ * URL 侧：`download-resource` 的目标必须是 http(s)，拒绝 `file:`（本地读）与其它协议；
+ * 同时拒绝回环、链路本地与内网字面地址（M11-0-2 / R-166），把 SSRF 面从「渲染进程可控的
+ * 任意远端地址」收窄到公网地址。
  */
 import { isAbsolute, resolve } from "node:path"
+import { isIP } from "node:net"
 import { authorize } from "./list-directory"
 
 export class IpcPathDenied extends Error {
@@ -64,7 +66,27 @@ export async function assertPathUnderRoot(
   throw new IpcPathDenied(`拒绝访问(相对路径不在当前工作区根内): ${path}`)
 }
 
-/** 只允许 http(s)：拒绝 `file:`（本地任意读）与其它协议。 */
+function isLocalOrPrivateHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase()
+  if (host === "localhost" || host.endsWith(".localhost")) return true
+  const mapped = host.startsWith("::ffff:") ? host.slice("::ffff:".length) : host
+  const family = isIP(mapped)
+  if (family === 4) {
+    const [a, b] = mapped.split(".").map(Number)
+    if (a === 0 || a === 10 || a === 127) return true
+    if (a === 169 && b === 254) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    return false
+  }
+  if (family === 6) {
+    return mapped === "::1" || mapped === "::" || mapped.startsWith("fc") || mapped.startsWith("fd") || mapped.startsWith("fe80")
+  }
+  return false
+}
+
+/** 只允许公网 http(s)：拒绝 `file:`/其它协议与回环、链路本地、内网地址。 */
 export function assertRemoteHttpUrl(raw: string): string {
   let url: URL
   try {
@@ -74,6 +96,9 @@ export function assertRemoteHttpUrl(raw: string): string {
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new IpcPathDenied(`拒绝下载(仅允许 http/https): ${raw}`)
+  }
+  if (isLocalOrPrivateHost(url.hostname)) {
+    throw new IpcPathDenied(`拒绝下载(回环/内网地址): ${raw}`)
   }
   return url.toString()
 }

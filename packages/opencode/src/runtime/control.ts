@@ -50,6 +50,62 @@ export type WorkspaceFileDiff =
   | { kind: "oversized"; path: string; display: string }
 
 /**
+ * One task of DSH's native task board (M10-C-4 S1).
+ *
+ * The shape is DSH's `TeamTaskView`; `revision` is the CAS authority every
+ * mutation increments, so a consumer that later writes must compare it.
+ */
+export type RuntimeTeamTask = {
+  id: string
+  revision: number
+  subject: string
+  description: string
+  status: "pending" | "in_progress" | "completed" | "deleted"
+  blockedBy: string[]
+  writeScopes: string[]
+  ownerId?: string
+  ownerName?: string
+  ready: boolean
+  writeScopeWarnings: string[]
+}
+
+/**
+ * The read-only bridge payloads of M10-C-4 S1.
+ *
+ * `live: false` means the child holds no Agent for the session, so nothing was
+ * read: every other field is absent on purpose — an empty task list, a `null`
+ * goal or a zero capacity must never be read as data. A live session always
+ * carries its fields (a live board with no task is `tasks: []`).
+ */
+export type RuntimeTeamTasks = {
+  live: boolean
+  /** Which path answered: the root session's `agentTeam` projection, or the service. */
+  source?: "projection" | "service"
+  enabled?: boolean
+  tasks?: RuntimeTeamTask[]
+  /** The first rejected persisted Team record; the board then holds the last valid tasks. */
+  failure?: string
+}
+
+export type RuntimeGoal = {
+  live: boolean
+  /** The session's own goal; `null` for a live session without one. */
+  goal?: Record<string, unknown> | null
+}
+
+export type RuntimeJobs = {
+  live: boolean
+  jobs?: Array<Record<string, unknown>>
+}
+
+export type RuntimeSubagentTree = {
+  live: boolean
+  root?: { sessionId: string; isSelf: boolean } | null
+  /** `null` when the runtime cannot report a capacity (DSH 0.2.2). */
+  capacity?: { running: number; limit: number } | null
+}
+
+/**
  * `GET /capabilities` payload of the control-plane plugin (M10-C-6).
  *
  * The eight booleans are service probes and are unchanged; `exposed` and
@@ -242,6 +298,32 @@ export class ControlPlane {
       connection: boolean
       logExport: "mounted" | "not-mounted"
     }>("GET", "/session/composition")
+  }
+
+  /**
+   * DSH's native task board for one session (M10-C-4 S1, read-only).
+   *
+   * The board lives in the Team Lead (root) session, so a child session's read
+   * answers from its root. `live: false` means the child holds no Agent for the
+   * session — nothing was read, and no empty board is fabricated.
+   */
+  teamTasks(sessionId: string) {
+    return this.request<RuntimeTeamTasks>("GET", `/session/team-tasks?sessionId=${encodeURIComponent(sessionId)}`)
+  }
+
+  /** The session's own goal (M10-C-4 S1, read-only); `null` for a live session without one. */
+  goal(sessionId: string) {
+    return this.request<RuntimeGoal>("GET", `/session/goal?sessionId=${encodeURIComponent(sessionId)}`)
+  }
+
+  /** The process-local background jobs of one session (M10-C-4 S1, read-only). */
+  jobs(sessionId: string) {
+    return this.request<RuntimeJobs>("GET", `/session/jobs?sessionId=${encodeURIComponent(sessionId)}`)
+  }
+
+  /** The root of the session's subagent tree and the tree's capacity (M10-C-4 S1, read-only). */
+  subagentTree(sessionId: string) {
+    return this.request<RuntimeSubagentTree>("GET", `/session/subagent-tree?sessionId=${encodeURIComponent(sessionId)}`)
   }
 
   /** OctoAgent agent catalog (delegation targets) exposed to the runtime. */

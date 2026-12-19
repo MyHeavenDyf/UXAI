@@ -15,6 +15,10 @@ export const RuntimePaths = {
   events: "/experimental/runtime/session/:sessionID/events",
   projection: "/experimental/runtime/session/:sessionID/projection",
   logExport: "/experimental/runtime/session/:sessionID/log-export",
+  teamTasks: "/experimental/runtime/session/:sessionID/team-tasks",
+  goal: "/experimental/runtime/session/:sessionID/goal",
+  jobs: "/experimental/runtime/session/:sessionID/jobs",
+  subagentTree: "/experimental/runtime/session/:sessionID/subagent-tree",
   composition: "/experimental/runtime/composition",
 } as const
 
@@ -114,6 +118,31 @@ export const RuntimeApi = HttpApi.make("runtime").add(
         params: { sessionID: Schema.String },
         query: { format: Schema.optional(Schema.String) },
         success: described(UnknownRecord, "Session log export payload"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
+      }),
+      // M10-C-4 S1: the read-only bridge to DSH's native multi-agent surfaces.
+      // The payloads are DSH's own views (their fields differ between DSH
+      // versions), so they stay `UnknownRecord` — the same choice the log
+      // export and composition probes make — and the legacy Hono routes answer
+      // byte-for-byte the same body.
+      HttpApiEndpoint.get("teamTasks", RuntimePaths.teamTasks, {
+        params: { sessionID: Schema.String },
+        success: described(UnknownRecord, "DSH native task board (`live: false` for a cold session)"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
+      }),
+      HttpApiEndpoint.get("goal", RuntimePaths.goal, {
+        params: { sessionID: Schema.String },
+        success: described(UnknownRecord, "DSH native goal of one session (`live: false` for a cold session)"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
+      }),
+      HttpApiEndpoint.get("jobs", RuntimePaths.jobs, {
+        params: { sessionID: Schema.String },
+        success: described(UnknownRecord, "DSH background jobs of one session (`live: false` for a cold session)"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
+      }),
+      HttpApiEndpoint.get("subagentTree", RuntimePaths.subagentTree, {
+        params: { sessionID: Schema.String },
+        success: described(UnknownRecord, "DSH subagent tree root and capacity (`live: false` for a cold session)"),
         error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
       }),
       HttpApiEndpoint.get("composition", RuntimePaths.composition, {

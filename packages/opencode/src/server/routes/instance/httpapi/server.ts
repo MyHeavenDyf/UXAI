@@ -108,11 +108,13 @@ const cors = (corsOptions?: CorsOptions) =>
       // R-131 / R-142: headers the SDK actually sends on cross-origin requests
       // (`Last-Event-ID` for SSE resume, `x-opencode-workspace` from the SDK
       // client, `x-opencode-idempotency-key` read by the session/runtime
-      // routes). Without them a cross-origin *browser* preflight is rejected.
+      // routes, `x-octo-trace-id` from the app's perf logger). Without them a
+      // cross-origin *browser* preflight is rejected.
       allowedHeaders: [
         "Content-Type",
         "Authorization",
         "x-opencode-directory",
+        "x-octo-trace-id",
         "Accept",
         "Origin",
         "Last-Event-ID",

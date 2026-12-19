@@ -1380,6 +1380,44 @@ export async function getRuntimeComposition(directory?: string) {
   return runtime.control.composition()
 }
 
+/**
+ * DSH's native task board for one session (M10-C-4 S1).
+ *
+ * `undefined` means "not a runtime session" (the routes answer 404); a mapped
+ * session answers the control plane's payload verbatim, including `live: false`
+ * for a session the child holds no Agent for.
+ */
+export async function getRuntimeTeamTasks(sessionID: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.teamTasks(mapping.dshSessionID)
+}
+
+/** The session's own DSH goal (M10-C-4 S1). */
+export async function getRuntimeGoal(sessionID: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.goal(mapping.dshSessionID)
+}
+
+/** The process-local background jobs of one DSH session (M10-C-4 S1). */
+export async function getRuntimeJobs(sessionID: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.jobs(mapping.dshSessionID)
+}
+
+/** The root of one DSH session's subagent tree and its capacity (M10-C-4 S1). */
+export async function getRuntimeSubagentTree(sessionID: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.subagentTree(mapping.dshSessionID)
+}
+
 /** The session log export `dsh-session-log-export` serves (M10-C-1). */
 export async function exportRuntimeSessionLog(sessionID: string, format: "zip" | "markdown") {
   const mapping = mappingFor(sessionID)

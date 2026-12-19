@@ -17,7 +17,11 @@ import { buildMessageViews, readTokenUsage } from "@/runtime/read-model"
 import {
   exportRuntimeSessionLog,
   getRuntimeComposition,
+  getRuntimeGoal,
+  getRuntimeJobs,
   getRuntimeSessionProjection,
+  getRuntimeSubagentTree,
+  getRuntimeTeamTasks,
 } from "@/runtime/session-view"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { SUBMIT_STOPPING, SubmitGate } from "@/runtime/submit-gate"
@@ -73,6 +77,21 @@ const stopping = () => ({
 const idempotency = (name: "IdempotencyConflict" | "IdempotencyPending", code: string, message?: string) => ({
   error: { name, code, ...(message === undefined ? {} : { message }) },
 })
+
+const notMounted = (message: string) => ({
+  error: { name: "NotMounted", code: "runtime/not-mounted", message },
+})
+
+/**
+ * Read one payload through the control plane; a composition that mounts no
+ * such service answers 501 instead of a failed request (M10-C-4 S1).
+ */
+async function bridged<T>(read: () => Promise<T | undefined>) {
+  return read().catch((error: { code?: string }) => {
+    if (error.code === "NOT_MOUNTED") return "not-mounted" as const
+    throw error
+  })
+}
 
 export const RuntimeRoutes = () =>
   new Hono()
@@ -170,6 +189,78 @@ export const RuntimeRoutes = () =>
         if (payload === "not-mounted") {
           return c.json({ error: { name: "NotMounted", code: "runtime/not-mounted", message: "this composition mounts no session log export" } }, 501)
         }
+        if (!payload) return c.json(notMapped(sessionID), 404)
+        return c.json(payload)
+      },
+    )
+    // M10-C-4 S1: the read-only bridge to DSH's native multi-agent surfaces.
+    // The path parameter uses `SessionID.zod` like the rest of this surface, so
+    // the generated OpenAPI matches the Effect HttpApi group (`public.ts`
+    // documents every `sessionID` path parameter with the same pattern).
+    .get(
+      "/session/:sessionID/team-tasks",
+      describeRoute({
+        summary: "DSH native task board",
+        operationId: "runtime.teamTasks",
+        responses: { 200: { description: "Task board", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const payload = await bridged(() => getRuntimeTeamTasks(sessionID))
+        if (payload === "not-mounted") return c.json(notMounted("this composition mounts no agent-team service"), 501)
+        if (!payload) return c.json(notMapped(sessionID), 404)
+        return c.json(payload)
+      },
+    )
+    .get(
+      "/session/:sessionID/goal",
+      describeRoute({
+        summary: "DSH native goal of one session",
+        operationId: "runtime.goal",
+        responses: { 200: { description: "Goal", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const payload = await bridged(() => getRuntimeGoal(sessionID))
+        if (payload === "not-mounted") return c.json(notMounted("this composition mounts no goal service"), 501)
+        if (!payload) return c.json(notMapped(sessionID), 404)
+        return c.json(payload)
+      },
+    )
+    .get(
+      "/session/:sessionID/jobs",
+      describeRoute({
+        summary: "DSH background jobs of one session",
+        operationId: "runtime.jobs",
+        responses: { 200: { description: "Jobs", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const payload = await bridged(() => getRuntimeJobs(sessionID))
+        if (payload === "not-mounted") return c.json(notMounted("this composition mounts no job registry"), 501)
+        if (!payload) return c.json(notMapped(sessionID), 404)
+        return c.json(payload)
+      },
+    )
+    .get(
+      "/session/:sessionID/subagent-tree",
+      describeRoute({
+        summary: "DSH subagent tree root and capacity of one session",
+        operationId: "runtime.subagentTree",
+        responses: { 200: { description: "Subagent tree", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const payload = await bridged(() => getRuntimeSubagentTree(sessionID))
+        if (payload === "not-mounted") return c.json(notMounted("this composition mounts no subagent runtime"), 501)
         if (!payload) return c.json(notMapped(sessionID), 404)
         return c.json(payload)
       },

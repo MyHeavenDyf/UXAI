@@ -18,6 +18,7 @@ const STATIC_ALLOWED_HEADERS = [
   "Content-Type",
   "Authorization",
   "x-opencode-directory",
+  "x-octo-trace-id",
   "Accept",
   "Origin",
   "Last-Event-ID",
@@ -26,7 +27,15 @@ const STATIC_ALLOWED_HEADERS = [
 ]
 
 // R-131 / R-142：SDK 实际会发送、跨源浏览器预检必须放行的请求头。
-const SDK_REQUEST_HEADERS = ["authorization", "last-event-id", "x-opencode-workspace", "x-opencode-idempotency-key"]
+// `x-octo-trace-id` 由 app 的 perf logger（`utils/perf-log.ts`）附加在
+// session list / message 请求上；漏掉它会让整页会话数据加载失败（空白对话）。
+const SDK_REQUEST_HEADERS = [
+  "authorization",
+  "last-event-id",
+  "x-opencode-workspace",
+  "x-opencode-idempotency-key",
+  "x-octo-trace-id",
+]
 
 // 未列入白名单的头：预检响应里绝不能出现（deny-by-default 不能被回显破坏）。
 const DENIED_HEADER = "x-opencode-not-allowlisted"

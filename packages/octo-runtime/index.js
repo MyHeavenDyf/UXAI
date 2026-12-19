@@ -63,6 +63,9 @@ function statusForError(error) {
   if (code === 'PAYLOAD_TOO_LARGE') return 413
   // M10-C-1: a capability whose plugin this composition does not mount.
   if (code === 'NOT_MOUNTED') return 501
+  // M10-C-4 S1: a native multi-agent service this control plane bridges to
+  // failed without a class of its own.
+  if (code === 'BRIDGE_READ_FAILED') return 502
   return 500
 }
 
@@ -194,6 +197,76 @@ function sessionIdOf(value) {
 
 /** Events read per page when scanning a session log for `workspace/changes` announcements. */
 const CHANGES_PAGE = 5_000
+
+/**
+ * M10-C-4 S1: read-only bridge to DSH's native multi-agent surfaces.
+ *
+ * During the migration the single source of truth is the DSH side (M10-C-4 §3,
+ * M10-E-H §1): the task board (`agentTeam` projection / `ctx.agentTeams`), the
+ * goal (`ctx.goals`), the background jobs (`ctx.jobs`) and the subagent tree
+ * (`ctx.subagents`). This batch only *reads* them — no write path of our own
+ * (`task-plan` / `dispatch` / `task-registry`) is touched, and the bridge must
+ * never answer with something that can be read as data when the child holds
+ * none.
+ *
+ * Liveness is one rule for all four routes: an Agent is the only proof that
+ * the child still holds the session, so `ctx.agents.get(sessionId)` answering
+ * `undefined` (a cold session) answers `{ live: false }` and nothing else — no
+ * empty task list, no `goal: null`, no `capacity: 0` — the rule
+ * `GET /session/projection` already follows (M10-C-1).
+ *
+ * Which surface needs an Agent:
+ * - `team-tasks`, `goal` and `subagent-tree` are Agent-scoped in DSH
+ *   (`agentTeams.isEnabled(caller)` / `listTasks(caller)`, `goals.get(agent)`,
+ *   `subagents.rootOf(caller)`), so they cannot be read without one;
+ * - `jobs.list(caller?)` takes a SessionId and needs no Agent. The uniform
+ *   liveness gate still applies, so a cold session reports `live: false`
+ *   instead of a process-local job list nobody asked a live session for.
+ */
+function notMountedError(message) {
+  return Object.assign(new Error(message), { code: 'NOT_MOUNTED' })
+}
+
+/** The live Agent of one session, or `undefined` when the child holds none. */
+function liveAgentOf(ctx, sessionId) {
+  const registry = ctx.get('agents')
+  if (registry === undefined || typeof registry.get !== 'function') {
+    throw notMountedError('this composition mounts no agent registry')
+  }
+  return registry.get(sessionId)
+}
+
+/**
+ * Classify one failure of a native read.
+ *
+ * DSH's own errors (`TeamError`, `GoalError`, `SubagentError`) carry a `code`
+ * and keep it; a tree that needs a subagent provider this composition never
+ * mounted is a composition gap, not a fault; anything else must not reach the
+ * caller unclassified.
+ */
+function bridgeError(error) {
+  if (error?.code === 'CONTINUATION_UNAVAILABLE') return notMountedError(String(error?.message ?? error))
+  if (error?.code !== undefined) return error
+  return Object.assign(new Error(String(error?.message ?? error)), { code: 'BRIDGE_READ_FAILED', cause: error })
+}
+
+/**
+ * The `agentTeam` projection view of one session, or `undefined` when this
+ * composition registered no such unit (the caller then reads the service).
+ *
+ * A projection read that throws is treated as "not registered": the service
+ * reads the same folded state through its own handle, so a wire-view rejection
+ * must not hide a board the service can still answer.
+ */
+function teamProjectionOf(registry, session) {
+  try {
+    const snapshot = registry.snapshot(session, ['agentTeam'])
+    const view = snapshot?.values?.agentTeam
+    return view === undefined || view === null ? undefined : view
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Read one session log page by page and hand every event to `visit`.
@@ -800,6 +873,96 @@ export function apply(ctx, config = {}) {
         workspaceChanges: ctx.get('workspaceChanges') !== undefined,
         connection: connection !== undefined,
         logExport,
+      }
+    },
+    // M10-C-4 S1: DSH's native task board, read-only. The board exists only in
+    // the Team Lead (root) session log, so a child session's read resolves the
+    // root first and answers from the root's `agentTeam` projection; the
+    // Agent-scoped `agentTeams.listTasks` is the fallback for a composition
+    // that registered no such projection. `source` says which path answered.
+    'GET /session/team-tasks': async (url) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const teams = ctx.get('agentTeams')
+      if (teams === undefined) throw notMountedError('this composition mounts no agent-team service')
+      const agent = liveAgentOf(ctx, sessionId)
+      if (agent === undefined) return { live: false }
+      try {
+        const subagents = ctx.get('subagents')
+        const root = subagents !== undefined && typeof subagents.rootOf === 'function' ? subagents.rootOf(agent) : agent
+        const rootSession = ctx.sessions.get(root.id)
+        const registry = ctx.get('sessionProjections')
+        const projected =
+          registry !== undefined && typeof registry.snapshot === 'function' && rootSession !== undefined
+            ? teamProjectionOf(registry, rootSession)
+            : undefined
+        if (projected !== undefined) {
+          return {
+            live: true,
+            source: 'projection',
+            enabled: projected.enabled === true,
+            tasks: projected.tasks ?? [],
+            // A rejected persisted Team record is not an empty board.
+            ...(projected.failure === undefined ? {} : { failure: projected.failure }),
+          }
+        }
+        return { live: true, source: 'service', enabled: teams.isEnabled(agent) === true, tasks: teams.listTasks(agent) }
+      } catch (error) {
+        throw bridgeError(error)
+      }
+    },
+    // M10-C-4 S1: the session's own goal (`goals.get` is Agent-scoped, one
+    // goal per session — D11). A live session without a goal answers `null`.
+    'GET /session/goal': async (url) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const goals = ctx.get('goals')
+      if (goals === undefined || typeof goals.get !== 'function') {
+        throw notMountedError('this composition mounts no goal service')
+      }
+      const agent = liveAgentOf(ctx, sessionId)
+      if (agent === undefined) return { live: false }
+      try {
+        return { live: true, goal: goals.get(agent) ?? null }
+      } catch (error) {
+        throw bridgeError(error)
+      }
+    },
+    // M10-C-4 S1: the process-local background jobs of one session.
+    // `jobs.list(caller?)` takes a SessionId, so no Agent is needed to call it;
+    // the uniform liveness gate still decides whether this session may be read.
+    'GET /session/jobs': async (url) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const jobs = ctx.get('jobs')
+      if (jobs === undefined || typeof jobs.list !== 'function') {
+        throw notMountedError('this composition mounts no job registry')
+      }
+      const agent = liveAgentOf(ctx, sessionId)
+      if (agent === undefined) return { live: false }
+      try {
+        return { live: true, jobs: jobs.list(sessionId) }
+      } catch (error) {
+        throw bridgeError(error)
+      }
+    },
+    // M10-C-4 S1: the root of the session's subagent tree and the tree's
+    // shared capacity. `capacity` stays `null` when the runtime cannot report
+    // one (0.2.2's SubagentRuntime has no `capacityOf`) — never a fake 0.
+    'GET /session/subagent-tree': async (url) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const subagents = ctx.get('subagents')
+      if (subagents === undefined || typeof subagents.rootOf !== 'function') {
+        throw notMountedError('this composition mounts no subagent runtime')
+      }
+      const agent = liveAgentOf(ctx, sessionId)
+      if (agent === undefined) return { live: false }
+      try {
+        const root = subagents.rootOf(agent)
+        return {
+          live: true,
+          root: { sessionId: String(root.id), isSelf: String(root.id) === sessionId },
+          capacity: typeof subagents.capacityOf === 'function' ? subagents.capacityOf(agent) : null,
+        }
+      } catch (error) {
+        throw bridgeError(error)
       }
     },
     'GET /agents': async () => agentBridge('GET', '/runtime/agent/list'),    'GET /agents/presets/drift': async () => ctx.get('octoAgentPresets')?.drift() ?? null,

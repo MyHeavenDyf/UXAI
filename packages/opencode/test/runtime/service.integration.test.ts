@@ -1247,6 +1247,88 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     }
   }, 240_000)
 
+  test("M10-C-4 S1: the native task board, goal, jobs and subagent tree are readable", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+
+    // Composition evidence (a probe, not a capability): which native services
+    // this base + sdk-app profile really mounted.
+    const capabilities = await runtime.control.capabilities()
+    expect(capabilities.agentTeams).toBe(true)
+    expect(capabilities.jobs).toBe(true)
+    expect(capabilities.subagents).toBe(true)
+
+    const sessionId = `ses_c4_${Date.now().toString(36)}`
+    await runtime.submit(sessionId, [{ type: "text", text: "c4 bridge probe" }])
+    await runtime.wait(sessionId)
+    await new Promise((resolve) => setTimeout(resolve, 500))
+
+    // The board is read from the `agentTeam` projection of the root session,
+    // which this session is (no subagent was delegated).
+    const projection = await runtime.control.projection(sessionId)
+    expect(projection.units).toContain("agentTeam")
+    expect(projection.units).toContain("goal")
+
+    const team = await runtime.control.teamTasks(sessionId)
+    expect(team.live).toBe(true)
+    expect(team.source).toBe("projection")
+    expect(typeof team.enabled).toBe("boolean")
+    expect(Array.isArray(team.tasks)).toBe(true)
+    expect(team.failure).toBeUndefined()
+
+    // A live session without a goal answers `null`, not a missing session.
+    const goal = await runtime.control.goal(sessionId)
+    expect(goal.live).toBe(true)
+    expect(goal.goal).toBeNull()
+
+    const jobs = await runtime.control.jobs(sessionId)
+    expect(jobs.live).toBe(true)
+    expect(Array.isArray(jobs.jobs)).toBe(true)
+
+    const tree = await runtime.control.subagentTree(sessionId)
+    expect(tree.live).toBe(true)
+    expect(tree.root).toEqual({ sessionId, isSelf: true })
+    // 0.3 reports the tree capacity; 0.2.2's SubagentRuntime has no
+    // `capacityOf`, and an absent capacity must stay null instead of 0.
+    expect(tree.capacity === null || typeof tree.capacity?.limit === "number").toBe(true)
+
+    // A session the child holds no Agent for is cold: `live: false` and nothing
+    // that could be read as an empty board, a missing goal or zero capacity.
+    const cold = `ses_c4_cold_${Date.now().toString(36)}`
+    expect(await runtime.control.teamTasks(cold)).toEqual({ live: false })
+    expect(await runtime.control.goal(cold)).toEqual({ live: false })
+    expect(await runtime.control.jobs(cold)).toEqual({ live: false })
+    expect(await runtime.control.subagentTree(cold)).toEqual({ live: false })
+  }, 240_000)
+
+  test("M11-0-10: the preset is read from the persistence header's snapshot shape", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { ensureSessionMapping } = await import("../../src/runtime/session-resolve")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const runtime = await getRuntime()
+
+    const sessionId = `ses_m11_0_10_${Date.now().toString(36)}`
+    await runtime.submit(sessionId, [{ type: "text", text: "preset header probe" }])
+    await runtime.wait(sessionId)
+
+    // DSH lists `SessionPersistenceSnapshot` (`{ header, revision }`); the preset
+    // is a header field, one level below the entry (M11-0-10).
+    const persistence = await runtime.control.persistence()
+    const snapshot = persistence.sessions
+      .map((entry) => entry as Record<string, unknown>)
+      .find((entry) => (entry.header as Record<string, unknown> | undefined)?.id === sessionId)
+    expect(snapshot).toBeDefined()
+    const header = (snapshot as { header: Record<string, unknown> }).header
+    expect(header.id).toBe(sessionId)
+    expect(typeof header.agentPreset).toBe("string")
+
+    // A raw DSH session has no product mapping yet; resolving it on demand must
+    // read the preset from the nested header, not from the flat entry.
+    expect(RuntimeSessionMap.get(sessionId)).toBeUndefined()
+    const mapping = await ensureSessionMapping(runtime, sessionId, workspace)
+    expect(mapping?.agentPreset).toBe(header.agentPreset as string)
+  }, 240_000)
+
   test("fires the session-idle hook and runs memory extraction for the DSH session", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { extractForRuntimeSession } = await import("../../src/runtime/memory")

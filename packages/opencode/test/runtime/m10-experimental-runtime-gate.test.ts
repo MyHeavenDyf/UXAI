@@ -255,6 +255,49 @@ describeM10("M10-0-4 experimental runtime routes", () => {
       SubmitGate.endStop(stop)
     }, 180_000)
   }
+
+  test("M10-C-4 S1: both HTTP stacks answer the native read bridge identically", async () => {
+    const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+
+    // A mapped session the child never ran holds no Agent: both stacks must
+    // answer `live: false` and nothing else (no empty board, no `goal: null`,
+    // no zero capacity).
+    const cold = await createRuntimeSession({ directory: workspace, title: "m10 c4 cold" })
+    const coldID = RuntimeSessionMap.byOctoSession(cold.id)!.dshSessionID
+
+    const live = await createRuntimeSession({ directory: workspace, title: "m10 c4 live" })
+    const liveID = RuntimeSessionMap.byOctoSession(live.id)!.dshSessionID
+    await promptRuntimeSession(live.id, [{ type: "text", text: "c4 parity probe" }])
+    expect(await idle(liveID)).toBe(true)
+
+    const unmapped = SessionID.descending()
+    expect(RuntimeSessionMap.get(unmapped)).toBeUndefined()
+
+    const legacy = await appFor("hono")
+    const effect = await appFor("effect-httpapi")
+    for (const route of ["team-tasks", "goal", "jobs", "subagent-tree"]) {
+      for (const [label, id] of [
+        ["cold", coldID],
+        ["live", liveID],
+        ["unmapped", unmapped],
+      ] as const) {
+        const path = `/experimental/runtime/session/${id}/${route}`
+        const [legacyResponse, effectResponse] = await Promise.all([legacy.request(path), effect.request(path)])
+        const legacyBody = (await legacyResponse.json()) as Record<string, unknown>
+        expect(effectResponse.status).toBe(legacyResponse.status)
+        expect(await effectResponse.json()).toEqual(legacyBody)
+        if (label === "unmapped") {
+          expect(legacyResponse.status).toBe(404)
+          expect(legacyBody).toMatchObject({ error: { code: "session/not-mapped" } })
+          continue
+        }
+        expect(legacyResponse.status).toBe(200)
+        if (label === "cold") expect(legacyBody).toEqual({ live: false })
+        else expect(legacyBody.live).toBe(true)
+      }
+    }
+  }, 240_000)
 })
 
 describe("M10-0-4 experimental runtime routes with the switch off", () => {
@@ -284,6 +327,13 @@ describe("M10-0-4 experimental runtime routes with the switch off", () => {
             const events = await app.request(`/experimental/runtime/session/${sessionID}/events`)
             expect(events.status).toBe(503)
             expect(await events.json()).toMatchObject({ error: { code: "runtime/disabled" } })
+
+            // M10-C-4 S1: the read-only bridge must not start a runtime either.
+            for (const route of ["team-tasks", "goal", "jobs", "subagent-tree"]) {
+              const bridged = await app.request(`/experimental/runtime/session/${sessionID}/${route}`)
+              expect(bridged.status).toBe(503)
+              expect(await bridged.json()).toMatchObject({ error: { code: "runtime/disabled" } })
+            }
           },
         })
       } finally {

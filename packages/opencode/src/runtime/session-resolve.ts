@@ -17,6 +17,19 @@ function presetOf(value: unknown) {
 }
 
 /**
+ * The session header of a persistence list entry.
+ *
+ * DSH 0.2.2/0.3 list `SessionPersistenceSnapshot` (`{ header, revision, … }`),
+ * so the header fields sit one level down. The flat shape is still accepted for
+ * older stubs/providers that list the header itself.
+ */
+function headerOf(value: unknown) {
+  const record = asRecord(value)
+  const header = asRecord(record.header)
+  return Object.keys(header).length > 0 ? header : record
+}
+
+/**
  * The DSH agent preset a session's agent was composed from (M9-15).
  *
  * The pinned DSH list item exposes only `parentSessionId` and `origin`, so the
@@ -30,8 +43,11 @@ async function resolveAgentPreset(runtime: AgentRuntime, dshSessionID: string, i
   if (presetProbed.has(dshSessionID)) return undefined
   try {
     const headers = await runtime.control.persistence()
-    const header = (headers.sessions ?? []).map(asRecord).find((entry) => entry.id === dshSessionID || entry.sessionId === dshSessionID)
-    const preset = presetOf(header)
+    const snapshot = (headers.sessions ?? []).map(asRecord).find((entry) => {
+      const header = headerOf(entry)
+      return header.id === dshSessionID || entry.id === dshSessionID || entry.sessionId === dshSessionID
+    })
+    const preset = presetOf(headerOf(snapshot))
     if (preset === undefined) {
       if (presetProbed.size >= PRESET_PROBE_MEMO) presetProbed.clear()
       presetProbed.add(dshSessionID)
