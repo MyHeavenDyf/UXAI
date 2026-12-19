@@ -68,3 +68,37 @@
 3. `M10-I-4/I-5`（dev 集成：**63 文件 / 332 重叠区间**；runtime 零重叠 ⇒ 可与升级并行）；
 4. `M10-J-3`（脱敏会话副本复核，需授权）；
 5. **GUI 环境**：`UI_PARITY` 实机验收、D-SEC-2 全路径冒烟。
+
+
+---
+
+## 7. **G3 达成后的新阶段**（第一百二十四批，2026-12-19）
+
+**闸门 G3（升级完成）已达成**（证据见 `PROGRESS.md` 的 G3 小节、`m10/M10-B-3_spike-result.md`、`TEST_MATRIX` §40–§42）。
+**已解锁**：**M10-C-1 / M10-C-4（去重改造）** 与 **M10-E（Agent Instance）**；**G2（M10-E 完成）前不开发 M10-F/G/H**。
+
+### 7.1 M10-C-1 组合缺口（此前「推迟到 G3 之后」，现可启动）
+
+需要（`m10/M10-C-1.md` §2）：
+1. **profile 挂载**：`dsh-session-stats`（`sessionStats`）、`dsh-session-turn-outline`（`turnOutline`）、
+   `dsh-session-log-export`、`dsh-workspace-changes`（`session.diff`）；
+2. **产品入口**（硬要求「每挂一项都要有产品入口，不做挂了但不可达」）：用量/耗时、会话大纲、排障导出、会话 diff 视图；
+3. **能力矩阵同步**：`capability.ts` 的 `session.summarize` / `session.diff` 状态随挂载更新。
+- ✅ **0.3 包名与默认挂载已在第六十三批只读核验**（`M10-C-1.md` 末节）；**实施前需复核 0.3 下这四个插件的 id/投影是否仍不变**。
+
+### 7.2 M10-C-4 去重（D2 路线 A，任务书 §6 行 207）
+
+- 工作台建在 `ctx.goals` / `agentTeams` / `jobs` / `timeline` / deliverables 上；
+- **自有 `task-plan` / `dispatch` / `evidence` 退化为薄适配层**（保留产品侧审批、证据、签收、副作用处置、提交收据幂等）；
+- **迁移期明确单一事实源，禁止双写**；**双份工具必须收敛**（`todo_write` / `task` / `web_fetch` / `ask_user_question`）；
+- `tool-fs.applyPatch` 已在 M10-B-6 定为 `false`，**`apply_patch` 留到本条去重时处理**（`M10-B-2_plan.md` D-14）。
+
+### 7.3 M10-E（Agent Instance）
+
+G2 的前置：真实实例数据与事件查询就绪。**尚未开始**。
+
+### 7.4 仍需用户裁决 / 环境
+
+- 裁决：**D-SEC-6-4**、**D-I4-1…4**、D-SEC-1 / D-SEC-3② / D-SEC-4 / D-SEC-5、D12；
+- **M10-J-3**：已授权但**缺脱敏会话副本**；
+- **GUI 环境**：AT-13 / AT-24 的实机部分、UI_PARITY、D-SEC-2 端到端。
