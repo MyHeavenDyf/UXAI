@@ -1,5 +1,7 @@
 # M10-I-4 试合并报告（`origin/dev` → `exp/harness-base-switch`）
 
+> **M11-A-1 重跑（第一百五十二批，2026-12-19）**：当前 HEAD `efc75b205` vs `origin/dev` `876429e37` → **36 文件 / 133 块**，`src/runtime` 仍 0 冲突；详见 `m11/M11-A-1_trial-merge.md`。本报告保留为旧基线（30 文件 / 100 块）。
+
 - 日期：2026-12-19（第一百一十六批）　执行者：子代理 `trial-merge`（lead 复核）
 - 授权：用户 2026-12-19 裁决 **`M10-I-4=授权试合并`**（**仅试合并**：不解决冲突、不提交、不推送、不碰 `dev`）
 - 环境：临时 worktree `/tmp/m10-trial-merge`（detached HEAD，**已 `git merge --abort`，工作区 0 条改动，保留供复核**）
