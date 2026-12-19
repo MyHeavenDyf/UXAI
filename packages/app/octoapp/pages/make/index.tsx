@@ -804,7 +804,7 @@ const sessionMessagesLoaded = createMemo(() => {
   createEffect(
     on(
       () => [params.id, !sync.session.synced(params.id ?? "")] as const,
-      ([id, missing]) => {
+      ([id, missing], prev) => {
         if (id) {
           layout.lastSessionPerTab.setMake(sdk.directory, id)
           layout.lastSessionPerTab.setNewConversation("make", false)
@@ -828,7 +828,12 @@ const sessionMessagesLoaded = createMemo(() => {
 
         // 附件清空不在此处理：同上,Sync store 任何更新都会触发本 effect。
 
-        requestAnimationFrame(() => autoScroll.forceScrollToBottom())
+        // force 滚底只收窄到「session 切换」或「消息首次就绪」两种真正需要的时机
+        const sidChanged = !prev || prev[0] !== id
+        const justLoaded = prev ? prev[1] && !missing : true
+        if (sidChanged || justLoaded) {
+          requestAnimationFrame(() => autoScroll.forceScrollToBottom())
+        }
       },
     ),
   )
@@ -1611,18 +1616,22 @@ const sessionMessagesLoaded = createMemo(() => {
 
   // P0 性能:历史很多时首屏一次性挂载全部轮次会长时间阻塞主线程(每轮 Markdown 的
   // shiki/katex 解析跑在主线程,几十轮就是分钟级冻结)。渐进挂载:消息首次就绪时只挂
-  // 尾部窗口(默认视角在底部),更早轮次用 requestIdleCallback 空闲分批补挂;流式追加
-  // 的新消息天然落在窗口内,回填归零后全量挂载,向上 loadMore 的头前插不受影响。
+  // 尾部窗口(默认视角在底部)
+  // 流式追加的新消息天然落在窗口内;向上 loadMore 的头前插不受影响。
+ 
   const PROGRESSIVE_MOUNT_INITIAL = 8
-  const PROGRESSIVE_MOUNT_CHUNK = 4
-  const [mountedFrom, setMountedFrom] = createSignal(0)
+  const PROGRESSIVE_MOUNT_CAP = 10
+  const [mountedCount, setMountedCount] = createSignal(0)
   const mountedTurns = createMemo(() => {
     const msgs = userMessages()
-    const from = Math.min(mountedFrom(), msgs.length)
+    const from = Math.max(0, msgs.length - mountedCount())
     return from <= 0 ? msgs : msgs.slice(from)
   })
   // mountedTurns()[0] 在完整列表中的下标(fork 分叉标记按全列表下标定位)
   const mountedOffset = createMemo(() => userMessages().length - mountedTurns().length)
+
+  // 回填目标:挂载轮数补到 min(总长, CAP);流式追加使总长增长时目标自动跟随
+  const mountBackfillTarget = () => Math.min(userMessages().length, PROGRESSIVE_MOUNT_CAP)
 
   let mountBackfillHandle: number | undefined
   const cancelMountBackfill = () => {
@@ -1634,23 +1643,53 @@ const sessionMessagesLoaded = createMemo(() => {
   const queueMountBackfill = () => {
     cancelMountBackfill()
     const schedule = () =>
-      typeof requestIdleCallback === "function" ? requestIdleCallback(step) : (setTimeout(step) as unknown as number)
-    const step = () => {
+      typeof requestIdleCallback === "function"
+        ? requestIdleCallback(step)
+        : (setTimeout(() => step(undefined), 0) as unknown as number)
+    const step = (deadline?: IdleDeadline) => {
       mountBackfillHandle = undefined
-      setMountedFrom((from) => Math.max(0, from - PROGRESSIVE_MOUNT_CHUNK))
-      if (mountedFrom() > 0) mountBackfillHandle = schedule()
+      const target = mountBackfillTarget()
+      if (mountedCount() >= target) return
+      const budget = deadline ? Math.min(deadline.timeRemaining(), 12) : 6
+      const start = performance.now()
+      while (mountedCount() < target) {
+        setMountedCount((count) => count + 1)
+        if (performance.now() - start >= budget) break
+      }
+      if (mountedCount() < target) mountBackfillHandle = schedule()
     }
     mountBackfillHandle = schedule()
   }
 
-  // 新 session 的消息首次就绪(切换会话/刷新后首载)→ 重置为尾部窗口并开始空闲回填
+  let extendScheduled = false
+  const extendMountedWindow = () => {
+    const vp = chatViewportEl()
+    if (!vp || vp.scrollTop > 400) return // 只在接近顶部时展开
+    if (extendScheduled) return // 每帧最多结算一次
+    extendScheduled = true
+    requestAnimationFrame(() => {
+      extendScheduled = false
+      const total = userMessages().length
+      if (mountedCount() >= total) return
+      setMountedCount((count) => Math.min(total, count + 4))
+    })
+  }
+
+  const ensureTurnMounted = (msg: Message) => {
+    const msgs = userMessages()
+    const idx = msgs.findIndex((m) => m.id === msg.id)
+    if (idx < 0) return
+    setMountedCount((count) => Math.max(count, msgs.length - idx))
+  }
+
+  // 新 session 的消息首次就绪(切换会话/刷新后首载)→ 重置为尾部窗口并开始空闲回填(封顶)
   createEffect(
     on(
       () => [params.id, sessionMessagesLoaded()] as const,
       ([id, loaded], prev) => {
         if (!loaded) return
         if (prev && prev[0] === id && prev[1]) return
-        setMountedFrom(Math.max(0, userMessages().length - PROGRESSIVE_MOUNT_INITIAL))
+        setMountedCount(Math.min(userMessages().length, PROGRESSIVE_MOUNT_INITIAL))
         queueMountBackfill()
       },
     ),
@@ -2717,6 +2756,25 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
+  /** 源会话页面级缓存:trimSessions 只保留最新 N 个根会话,最旧的源会话会被反复逐出
+   *  store(写回的条目也会被下一次重裁剪再逐出)—— 懒加载结果缓存到这里兜底,
+   *  每 from 只发一次 HTTP 请求,不受裁剪影响。null = 服务端确认已删除。
+   *  ★ 必须声明在 forkedFromMarker 之前:该 memo 的函数体引用本 store,组件 setup
+   *  期间求值(fork 源会话 + 消息已缓存的恢复场景)会先于下方声明执行 → TDZ
+   *  ReferenceError(错误还会延迟到滚动交互时才在控制台显形)。组件体内
+   *  createMemo/createEffect 引用后文 const 是潜伏炸弹,声明必须前置。 */
+  const [forkedSourceCache, setForkedSourceCache] = createStore<Record<string, Session | null>>({})
+  createEffect(() => {
+    const marker = forkedFromMarker()
+    if (!marker || marker.source || marker.deleted) return
+    if (marker.from in forkedSourceCache) return
+    const from = marker.from
+    void sdk.client.session
+      .get({ sessionID: from, directory: sdk.directory })
+      .then((result) => setForkedSourceCache(from, result.data ?? null))
+      .catch(() => setForkedSourceCache(from, null))
+  })
+
   /** 「接续自」分割线定位:fork 复制的消息保留原始创建时间(必然早于分支会话创建时间),
    *  分支里新发的消息晚于它 —— 以此算出 fork 内容的末尾 turn 下标,分割线钉在该处。 */
   const forkedFromMarker = createMemo(() => {
@@ -2737,21 +2795,6 @@ const sessionMessagesLoaded = createMemo(() => {
       source: sync.session.get(current.forkedFrom) ?? forkedSourceCache[current.forkedFrom] ?? undefined,
       deleted: !!sync.data.deleted?.[current.forkedFrom] || forkedSourceCache[current.forkedFrom] === null,
     }
-  })
-
-  /** 源会话页面级缓存:trimSessions 只保留最新 N 个根会话,最旧的源会话会被反复逐出
-   *  store(写回的条目也会被下一次重裁剪再逐出)—— 懒加载结果缓存到这里兜底,
-   *  每 from 只发一次 HTTP 请求,不受裁剪影响。null = 服务端确认已删除。 */
-  const [forkedSourceCache, setForkedSourceCache] = createStore<Record<string, Session | null>>({})
-  createEffect(() => {
-    const marker = forkedFromMarker()
-    if (!marker || marker.source || marker.deleted) return
-    if (marker.from in forkedSourceCache) return
-    const from = marker.from
-    void sdk.client.session
-      .get({ sessionID: from, directory: sdk.directory })
-      .then((result) => setForkedSourceCache(from, result.data ?? null))
-      .catch(() => setForkedSourceCache(from, null))
   })
 
   /** 「接续自」分割线:fork 历史的底部(复制内容与新对话之间),水平居中,点击标题跳回来源会话。
@@ -2984,8 +3027,8 @@ const sessionMessagesLoaded = createMemo(() => {
             sessionId: rootSid,
             sessionTitle: sessionDisplayTitle(rootSid),
             agent: "octo_make",
-            project: selection.product?.name ?? "",
-            version: selection.version?.name ?? "",
+            project: selection?.product?.name ?? "",
+            version: selection?.version?.name ?? "",
             folder: projectDir() ?? "",
           },
           result.path,
@@ -4031,7 +4074,7 @@ const sessionMessagesLoaded = createMemo(() => {
         const el = chatViewportEl()
         if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
       }
-      setMountedFrom(0)
+      setMountedCount(userMessages().length)
       requestAnimationFrame(() => {
         const el = chatViewportEl()
         if (el) el.scrollTo({ top: 0, behavior: "smooth" })
@@ -7552,6 +7595,7 @@ onPreview={(url) => {
                 onScroll={() => {
                   autoScroll.handleScroll()
                   maybeLoadHistory()
+                  extendMountedWindow()
                 }}
                 onMouseUp={autoScroll.handleInteraction}
               >
@@ -7735,9 +7779,11 @@ onPreview={(url) => {
                 sessionID={params.id}
                 viewport={chatViewportEl}
                 content={chatContentEl}
+                mountedOffset={mountedOffset()}
                 hasMore={hasMoreHistory()}
                 jumpLoading={jumpToTopLoading()}
                 onJumpToTop={() => void jumpToTop()}
+                onEnsureTurnVisible={ensureTurnMounted}
               />
               </div>
 

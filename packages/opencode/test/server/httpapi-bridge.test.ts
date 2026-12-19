@@ -4,7 +4,9 @@ import fs from "node:fs"
 import { GlobalBus } from "@/bus/global"
 import { Global } from "@opencode-ai/core/global"
 import { BoardDocument } from "@opencode-ai/core/studio-board"
-import { Database } from "../../src/storage/db"
+import { boardTemplateContent } from "@opencode-ai/core/studio-board-template"
+import { restoreStyleTemplateUsage, styleTemplatePromptPayload, type StudioTemplateDefinition } from "@opencode-ai/core/studio-style-template"
+import { Database, eq } from "../../src/storage/db"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { StudioGenerationTable } from "../../src/studio/studio-generation.sql"
 import { Flag } from "@opencode-ai/core/flag/flag"
@@ -307,6 +309,109 @@ describe("HttpApi server", () => {
       expect(await replay.json()).toMatchObject({ revision: 2, generationID: result.generationID })
     }
   })
+  test.each(["extract_style", "preset_recipe"] as const)("Studio conversation template restoration and first import work on both HTTP stacks: %s", async (type) => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    const definition: StudioTemplateDefinition = {
+      idx: 501, title: "模板", usage_instructions: "", example_images: [], prompt_setting: "optional",
+      reference_image_setting: "optional", reference_image_count: 2,
+      ...(type === "extract_style"
+        ? { template_type: type, style_description: { overview: "水彩" } }
+        : { template_type: type, play_description: "前【主体】后", fixed_reference_images: [] }),
+    }
+    const usage = { definition, input: { custom: type === "extract_style" ? "猫" : "", mainPrompt: type === "preset_recipe" ? "猫" : "", extraPrompt: "" } }
+    const template = { id: definition.idx, prompt: styleTemplatePromptPayload(definition, usage.input) }
+    for (const client of [hono, effect]) {
+      const created = await client.request("http://localhost/session", { method: "POST", headers,
+        body: JSON.stringify({ agent: "octo_studio", studio_mode: "board" }) })
+      expect(created.status).toBe(200)
+      const session = await created.json() as { id: string }
+      const source = await seedImportGeneration(tmp.path, session.id)
+      await provideTestInstance({ directory: tmp.path, fn: async () => {
+        Database.use((db) => db.update(StudioGenerationTable).set({
+          request: { input: {
+            prompt: boardTemplateContent(usage, []).prompt, styleModel: "qwen", referenceImages: [],
+            extra: { template, userIdx: "internal-user", skipPromptRefine: true },
+          } },
+          result: { request: { args: { template } }, images: [{ id: "image", url: "https://example.test/image.png" }] },
+        }).where(eq(StudioGenerationTable.id, source.generationID)).run())
+      } })
+      const detail = await client.request(`http://localhost/studio/generations/${source.generationID}`, { headers })
+      expect(detail.status).toBe(200)
+      const result = await detail.json() as { request: unknown; restorationInput: unknown }
+      expect(result.request).toEqual({ args: { template } })
+      expect(result.restorationInput).toEqual({ referenceImages: [], extra: { template } })
+      const restored = restoreStyleTemplateUsage({ input: result.restorationInput }, definition)
+      expect(restored).toBeDefined()
+      const url = `http://localhost/studio/sessions/${session.id}/board/imports`
+      const body = { revision: 0, cardID: crypto.randomUUID(), submissionID: crypto.randomUUID(),
+        generationID: source.generationID, mediaID: "image", position: { x: 20, y: 40 }, assets: [] }
+      const rejected = await client.request(url, { method: "POST", headers, body: JSON.stringify(body) })
+      expect(rejected.status).toBe(400)
+      expect(await rejected.json()).toEqual({ name: "StudioBoardError", data: { message: "原任务模板不可用，无法恢复模板输入" } })
+      const imported = await client.request(url, { method: "POST", headers, body: JSON.stringify({ ...body, styleTemplate: restored }) })
+      expect(imported.status).toBe(200)
+      const saved = await imported.json() as { document: unknown; revision: number; generationID: string }
+      expect(saved.revision).toBe(1)
+      expect(BoardDocument.parse(saved.document).cards[0].draft.styleTemplate?.input).toEqual(usage.input)
+      const replay = await client.request(url, { method: "POST", headers, body: JSON.stringify({ ...body, styleTemplate: restored }) })
+      expect(replay.status).toBe(200)
+      expect(await replay.json()).toMatchObject(saved)
+      await provideTestInstance({ directory: tmp.path, fn: async () => {
+        Database.use((db) => db.update(StudioGenerationTable).set({
+          request: { input: { prompt: "猫", extra: { referenceImageNames: [null] } } },
+        }).where(eq(StudioGenerationTable.id, source.generationID)).run())
+      } })
+      const unrestorable = await client.request(`http://localhost/studio/generations/${source.generationID}`, { headers })
+      expect(unrestorable.status).toBe(200)
+      expect(await unrestorable.json()).toMatchObject({
+        id: source.generationID, status: "succeeded", images: [{ id: "image" }],
+        restorationError: "原任务生成输入不完整，无法恢复，请选择其他素材",
+      })
+    }
+  })
+
+  test("reference-free detail and import stay JSON encodable on both stacks, including polluted history", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    for (const client of [hono, effect]) {
+      const created = await client.request("http://localhost/session", { method: "POST", headers,
+        body: JSON.stringify({ agent: "octo_studio", studio_mode: "board" }) })
+      const session = await created.json() as { id: string }
+      for (const polluted of [false, true]) {
+        const source = await seedImportGeneration(tmp.path, session.id)
+        if (polluted) await provideTestInstance({ directory: tmp.path, fn: async () => {
+          Database.use((db) => db.update(StudioGenerationTable).set({ request: {
+            input: { prompt: "猫", styleModel: "qwen", referenceImages: ["https://example.test/image.png"] },
+            task: { input: { referenceImages: ["https://example.test/image.png"] }, request: { args: { ref_img_list: [] } } },
+          } }).where(eq(StudioGenerationTable.id, source.generationID)).run())
+        } })
+        const detail = await client.request(`http://localhost/studio/generations/${source.generationID}`, { headers })
+        expect(detail.status).toBe(200)
+        const result = await detail.json() as { restorationInput: { referenceImages?: string[] }; referenceImageUrls?: string[] }
+        expect(result.restorationInput.referenceImages ?? []).toEqual([])
+        expect(result.referenceImageUrls).toBeUndefined()
+        const body = { revision: polluted ? 1 : 0, cardID: crypto.randomUUID(), submissionID: crypto.randomUUID(),
+          generationID: source.generationID, mediaID: "image", position: { x: 20, y: 40 }, assets: [] }
+        const imported = await client.request(`http://localhost/studio/sessions/${session.id}/board/imports`, {
+          method: "POST", headers, body: JSON.stringify(body),
+        })
+        expect(imported.status).toBe(200)
+        const saved = await imported.json() as { document: unknown; generationID: string }
+        const card = BoardDocument.parse(saved.document).cards.find((item) => item.id === body.cardID)!
+        expect(card.draft.assets).toEqual([])
+        expect(card.taskLinks[0].snapshot.references).toEqual([])
+        const copied = await client.request(`http://localhost/studio/generations/${saved.generationID}`, { headers })
+        expect(copied.status).toBe(200)
+        expect((await copied.json() as { restorationInput: { referenceImages?: string[] } }).restorationInput.referenceImages ?? []).toEqual([])
+      }
+    }
+  })
+
   test("Studio board OpenAPI paths and parameters match both stacks", async () => {
     const hono = await Server.openapiHono()
     const effect = effectOpenApi()

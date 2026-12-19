@@ -18,10 +18,12 @@ export function TurnAnchorNav(props: {
   sessionID?: string
   viewport: () => HTMLElement | undefined
   content: () => HTMLElement | undefined
+  mountedOffset?: number
   /** 上方还有未加载的历史时显示「回顶部」按钮(⤒):拉完全部历史后跳顶 */
   hasMore?: boolean
   jumpLoading?: boolean
   onJumpToTop?: () => void
+  onEnsureTurnVisible?: (msg: Message) => void
 }) {
   const data = useData()
   const [state, setState] = createStore({ activeId: "", tip: null as HoverTip | null })
@@ -154,6 +156,7 @@ export function TurnAnchorNav(props: {
 
   createEffect(() => {
     props.messages.length
+    props.mountedOffset
     invalidateTurnEls()
     untrack(updateActive)
   })
@@ -164,6 +167,7 @@ export function TurnAnchorNav(props: {
     setState("activeId", msg.id)
     setState("tip", null)
     stickyClick = undefined
+    props.onEnsureTurnVisible?.(msg)
     const el = content?.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(msg.id)}"]`)
     if (!vp || !content || !el) return
     

@@ -4663,6 +4663,7 @@ function StudioPageContent() {
       module: "studio",
       name: "send-message",
       extend: JSON.stringify({
+        mode: "conversation",
         capability: nextCapability,
         aspectRatio: aspectRatio(),
         count: count(),

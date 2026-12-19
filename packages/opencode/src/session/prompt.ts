@@ -990,7 +990,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             }), opts.abortSignal),
           )
         }
-        if (toolSearch && !metaBlocked && !mcpDisabled?.has(key) && input.tools?.[key] !== false) {
+        // 内置直传白名单(octo-d2c):design 关键链路以真实 API 工具形态进请求,
+        // 与 native opencode/Claude 直调同形,消除 execute_tool 信封弱引导导致的
+        // 参数形状错误(嵌套错位静默变空参数发给服务端)。见 builtin-mcp.ts 注释。
+        if (toolSearch && !metaBlocked && !mcpDisabled?.has(key) && input.tools?.[key] !== false && !(provider && BuiltinMCP.BUILTIN_DIRECT_MCP.has(provider))) {
           deferred[key] = { name: key, description: item.description ?? key, schema: transformed, execute: wrapped }
           continue
         }
@@ -1040,10 +1043,21 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 output: `Unknown deferred tool "${name}". Available deferred tools: ${deferredNames()}. Note execute_tool expects {"tool_name": "<name>", "params": {...}} — the target tool's parameters go inside "params". Use search_tools with "select:<name>" to read its schema first.`,
               })
             }
+            // 信封守卫:嵌套错位/缺 params/缺 required 字段在分发前拦截并给出自纠
+            // 指引,不再静默以空参数调用目标工具(此前 MCP 服务端收到 {} 后报与
+            // 根因无关的内部错误)。合法调用逐字节透传,零误伤。
+            const checked = ToolSearch.guardExecuteParams(args, entry.schema)
+            if (!checked.ok) {
+              return Promise.resolve({
+                title: "execute_tool",
+                metadata: {},
+                output: checked.guidance,
+              })
+            }
             // 委托桶内已包装的 execute:权限询问(ctx.ask)、工具追踪(observe)、
             // 输出截断、插件触发等链路与直呼完全一致,元工具只做透传。
             // ENVELOPE 携带本次调用的外层入参,part input 与重放历史保持元工具形态。
-            return entry.execute(args?.params, { ...options, [ENVELOPE]: args } as ToolExecutionOptions)
+            return entry.execute(checked.params, { ...options, [ENVELOPE]: args } as ToolExecutionOptions)
           },
         })
         // 元工具的 settled 兜底建行(processor 路径)按 input.tool 查 catalog,补上
