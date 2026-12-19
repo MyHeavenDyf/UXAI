@@ -14,12 +14,17 @@ type PerfSink = {
 const LONG_TASK_MS = 200
 let started = false
 
+/**
+ * 启动监控并返回停止函数。provider 卸载 / 服务器切换时必须调用 stop()，
+ * 否则 PerformanceObserver 会随旧 perf logger 一起泄漏，继续往已 dispose 的队列里写事件。
+ */
 export function startLongTaskMonitor(perf: PerfSink) {
-  if (started) return
-  if (typeof PerformanceObserver === "undefined") return
+  if (started) return () => {}
+  if (typeof PerformanceObserver === "undefined") return () => {}
   started = true
+  let observer: PerformanceObserver | undefined
   try {
-    const observer = new PerformanceObserver((list) => {
+    observer = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
         if (entry.duration < LONG_TASK_MS) continue
         perf.warn(PERF_PREFIX.slow, "renderer.long_task", {
@@ -30,6 +35,13 @@ export function startLongTaskMonitor(perf: PerfSink) {
     })
     observer.observe({ entryTypes: ["longtask"] })
   } catch {
-    // 不支持 longtask 的环境静默跳过。
+    // 不支持 longtask 的环境静默跳过；复位标记，允许后续环境变化后重新启动。
+    started = false
+    return () => {}
+  }
+  return () => {
+    observer?.disconnect()
+    observer = undefined
+    started = false
   }
 }
