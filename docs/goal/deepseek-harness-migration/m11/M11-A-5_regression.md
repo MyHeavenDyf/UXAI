@@ -1,7 +1,7 @@
-# M11-A-5 编译 / 测试 / 回归（WIP）
+# M11-A-5 编译 / 测试 / 回归（DONE）
 
 - 日期：2026-12-20（第二百一十二批）
-- 状态：WIP — typecheck 全通过；app/server/desktop 全量、dev 功能测试与 runtime 0.3/0.2.2 全量已跑；剩余 A-4/A-6。
+- 状态：**DONE** — typecheck 全通过；app/server/desktop 全量、dev 功能测试、A-5 回归与 runtime 0.3/0.2.2 全量已跑；已知/豁免失败逐条说明，无新增未豁免失败。A-4/A-6 另行 WIP。
 - Trial 工作树：`/tmp/octo-m11-a3`；分支 `exp/m11-a3-trial`；merge `0f9721858`，后续 `e39a48aeb`/`844458da4`/`ae354b187`；未推送、未合入 `dev`。
 - Dev 基线工作树：`/tmp/octo-dev-baseline`（detached `origin/dev` `876429e37`）。
 
@@ -102,4 +102,14 @@
 - 验证：opencode / app / sdk-js / core / desktop typecheck **全部 exit 0**。
 - 该修复只在 trial 分支；A-7 未授权，尚未合入主分支。
 
-**结论：A-5 未达成（A-4/A-6 仍待）；typecheck 全通过、app 全量无合并新增失败、server in-tree 无新增、desktop 与 dev 基线一致、runtime 0.3/0.2.2 全通过；DSH 的 Studio 失败属 D-R165-1 用户豁免项。**
+## 10. 第二百二十一批：A-5 回归补测与 DoD 结论
+
+命令：`cd packages/app && bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts ./octoapp/utils/child-session-restore.m10.test.ts ./octoapp/utils/child-session-restore.test.ts ./octoapp/pages/make/utils/message-order.test.ts ./octoapp/pages/make/components/result-viewer/preview-sandbox.test.ts --timeout 300000`
+
+- **37 pass / 0 fail**（4 files，152ms）；覆盖 child-session-restore、message-order、preview-sandbox。
+- A-5 DoD 逐项：
+  1. `bun install` + `bun typecheck`（opencode / app / desktop / core / sdk-js）：**全部 exit 0**（desktop 由 `ae354b187` 修复）。
+  2. `test/runtime` 0.3 **732/9/0**、0.2.2 **732/9/0**；`test/server` DSH **337/1/13**、in-tree **345/1/5**；`packages/app` 全量 **2459/365/3**；`packages/desktop` 全量 **350/1**。
+  3. dev 新测试：model-status **190/0**；memory/fork/schedule/perf **187/0**；perf-log **38/0**；SSE/Last-Event-ID **30/0**；app schedule **5/0**；回归 **37/0**。
+  4. 基线对比：app 相对 dev 多 5 个失败均对应 main 既有失败；server in-tree 无新增；server DSH 的 3 个 Studio 用例属 D-R165-1 用户豁免，4 个 M10-C-3/5 个 UI fallback 为 main 既有；desktop 与 dev 同一 `refreshSidecarSkills` 失败；runtime 无新增。**无新增未豁免失败。**
+- **结论：A-5 DONE**（已知/豁免失败已逐条说明）；A-4/A-6 仍 WIP；A-7 未授权，trial 未合入主分支/dev。
