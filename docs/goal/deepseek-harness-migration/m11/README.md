@@ -141,6 +141,7 @@
 | 第二百六十七批 | `f1efc500f`（M11-C-2 DSH attempt） | 每个 assistant/message 记录 seq+usage，Inspector 按 step 展示；真实 DSH trace 各 1/0（31 expect）、app 全量 2105/278/3（9860 expect）；产品计划逐次 attempt 历史/AT-09/四视图未做 |
 | 第二百六十八批 | `f95492077`（M11-C-3 时间线） | 真实 DSH 事件时间线 + type 筛选 + Inspector/Timeline 双 tab；app 全量 2107/278/3（9907 expect）；产品计划事件/cursor/重连/四视图/AT-09 未做 |
 | 第二百六十九批 | `d82e7d6c8`（M11-C-3 筛选/cursor） | type/step 筛选 + nextFromSeq 加载更多；app 全量 2108/278/3（9931 expect）；产品计划事件/Agent 选择器/重连/四视图/AT-09 未做 |
+| 第二百七十批 | `3937d32fb`（M11-C-1 DAG） | 计划步骤依赖节点/边、blocked/lost/lastError、dependents、Agent 跳转与 DAG tab；app 全量 2110/278/3（9977 expect）；虚拟化/泳道/关键路径/AT-09 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -251,10 +252,10 @@
 
 | 条目 | 状态 | 备注 |
 | --- | --- | --- |
-| M11-C-1 M10-F-1 Agent Tree/DAG | 未执行 | G2 已达成；该子项未开始（M11-C 已开始 C-2/C-3） |
+| M11-C-1 M10-F-1 Agent Tree/DAG | WIP（计划依赖图首片） | 计划步骤依赖节点/边、blocked/lost/lastError、dependents 与 Agent 跳转（第二百七十批）；虚拟化、泳道、关键路径、失败影响可视化、AT-09 未做；见 `m11/M11-C-1_dag.md` |
 | M11-C-2 M10-F-2 Inspector | WIP（后端 trace + 结构化 + Inspector UI + 计划步骤证据 + DSH 每次 attempt） | G2 已达成；cursor-paged trace（第二百六十二批）、Turn/Step/Tool Call 结构化（第二百六十三批）、titlebar Inspector UI 首片（第二百六十四批）、目标/任务/步骤/等待原因（第二百六十五批）、计划步骤 attempts/checkpoints/evidence（第二百六十六批）、DSH assistant attempt（第二百六十七批）已落地；产品计划逐次 attempt 历史、完整四视图与 AT-09 未做；见 `m11/M11-C-2_inspector.md` |
 | M11-C-3 M10-F-3 协作时间线 | WIP（DSH 事件时间线 + type/step 筛选 + cursor） | 真实 DSH 事件时间线 + Inspector/Timeline 双 tab（第二百六十八批）+ type/step 筛选与 cursor 加载更多（第二百六十九批）；产品计划事件、显式跨 Agent 选择器、重连、完整四视图与 AT-09 未做；见 `m11/M11-C-3_timeline.md` |
-| M11-C-4 M10-F-4 四视图布局 | WIP（titlebar 双 tab 首片） | Inspector/Timeline tab 与选中实例保留已落地（第二百六十八批）；Agent/DAG/Deliverables 完整四视图与 AT-09 未做；见 `m11/M11-C-3_timeline.md` |
+| M11-C-4 M10-F-4 四视图布局 | WIP（titlebar 三 tab 首片） | Inspector/Timeline/DAG tab 与选中实例保留已落地（第二百六十八～二百七十批）；Deliverables 与完整四视图布局、AT-09 未做；见 `m11/M11-C-1_dag.md`、`m11/M11-C-3_timeline.md` |
 | M11-C-5 M10-G 交付与验收中心 | 未执行 | G2 已达成；该子项未开始（M11-C 已开始 C-2/C-3） |
 | M11-C-6 M10-H 用量/全局任务中心 | 未执行 | G2 已达成；该子项未开始（M11-C 已开始 C-2/C-3） |
 | M11-C-7 工作台验收（AT-07/09/10/11） | 未执行 | G2 已达成；该子项未开始（M11-C 已开始 C-2/C-3） |
@@ -298,7 +299,7 @@
 | M11-A-6 资产预览 | **BLOCKED** | 本地无产品资产/账号，资产库为空，平台资产页为占位；需产品资产数据或账号。 |
 | M11-A-6 Desktop 专项 | **未执行** | 需 Electron 原生环境（目录授权/视频/窗口安全）；headless Web 不能覆盖。 |
 | M11-B-6 G2 最终全量矩阵/签署 | **DONE** | G2 已签署（第二百六十一批）；当前代码 `dd6fcc542` 全量完成；残余 plan Dock BLOCKED、R-167 测试隔离 flake 开放；M11-C 尚未开始。 |
-| M11-C（C-1…C-7） | **WIP** | G2 已达成；M11-C-2 后端/结构化/Inspector 与 M11-C-3 时间线首片已开始（第二百六十二～二百六十八批）；C-1/C-5/C-6/C-7 与 AT-09 未执行。 |
+| M11-C（C-1…C-7） | **WIP** | G2 已达成；C-1 DAG、C-2 Inspector、C-3 时间线与 C-4 三 tab 首片已开始（第二百六十二～二百七十批）；C-5/C-6/C-7 与 AT-09 未执行。 |
 | M11-D / M11-D-4 / D-R165-1 | **不执行（用户指示）** | 2026-12-20 用户明确排除，不再计入剩余工作。 |
 
 > 结论：M11-E-4 清单已建立；G2 已签署（第二百六十一批）；M11-C-2 后端 trace 首片已开始（第二百六十二批），其余 M11-C 未执行。D-C4-7（第二百六十批）已收口 S2/S3；字面 no-step-row/物理 overlay 表拆分后置，不作为 G2 阻塞；残余 plan Dock/R-167 仍在清单中。

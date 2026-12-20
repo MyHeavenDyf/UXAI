@@ -1,0 +1,37 @@
+# M11-C-1 / M10-F-1 Agent Tree 与 DAG 同源（WIP，计划依赖图首片）
+
+- 日期：2026-12-21（第二百七十批）
+- 状态：**WIP** — 计划步骤依赖节点/边、阻塞与影响范围、Agent 跳转首片已落地；虚拟化、泳道、关键路径、失败影响可视化与 AT-09 未完成。
+- 代码：`3937d32fb`
+- 范围：`packages/app/octoapp/components/agent-task-center/{agent-dag,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
+
+## 已完成（首片）
+
+- `AgentDag` 从真实产品计划读取步骤：
+  - 节点=步骤（标题、状态、执行者）；
+  - 边=`spec.dependsOn`（显示 `from → to`）；
+  - 显示依赖、被哪些步骤依赖（影响范围）、blocked、`ownerAlive === false` 的 lost 与 lastError；
+  - 每个步骤按真实 `workerSessionID`/`runtimeInstanceID` 匹配 Agent 实例，提供「查看」跳转。
+- titlebar 工作台新增 **DAG** tab，与 Inspector/Timeline 并列；点击步骤的查看会选中对应 Agent 实例。
+- 不伪造缺失依赖、执行者或状态；无计划时显示显式空态。
+
+## 验证
+
+- app typecheck：**exit 0**。
+- `agent-dag.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 38 expect**。
+- `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 811 expect**。
+- app 全量：**2110 pass / 278 fail / 3 errors**（2388 tests / 229 files，9977 expect；已知 278 fail/3 errors 不变，新增 2 条 DAG 测试通过；主工作树含外部并发 app 改动）。
+
+## 尚未完成
+
+- **布局**：当前是依赖列表/节点列表，不是任务书要求的泳道 DAG 可视化；虚拟化与增量更新未做。
+- **分析**：并行、关键路径、失败影响范围的可视化/计算未做（当前只显示直接 dependents 与 blocked/lost 证据）。
+- **联动**：DAG 步骤可选中对应 Agent 并打开 Inspector，但“从阻塞步骤进入对应 Agent/工具调用/失败尝试、返回保留选中项”的 AT-09 完整路径未走查；Task Plan Dock/Card 联动受外部保护文件约束。
+- **四视图**：titlebar 当前为 Agent 拓扑 + Inspector/Timeline/DAG 三 tab，Deliverables 与任务书 M11-C-4 的完整四视图布局未做。
+- AT-09 未执行；M11-C-1/C-4 均不得宣称 DONE。
+
+## 下一步
+
+1. 做泳道/分层 DAG 与虚拟化，补关键路径和失败影响范围；
+2. 补 AT-09 从阻塞步骤到工具调用/失败尝试的 GUI 路径；
+3. 接入 Deliverables 并完成四视图布局。

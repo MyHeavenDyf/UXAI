@@ -572,6 +572,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百六十七批（M11-C-2）— DSH assistant attempt（seq+usage；app 全量 2105/278/3，9860 expect）
 - 第二百六十八批（M11-C-3）— DSH 事件时间线 + type 筛选 + Inspector/Timeline 双 tab（app 全量 2107/278/3，9907 expect）
 - 第二百六十九批（M11-C-3）— type/step 筛选 + cursor 加载更多（app 全量 2108/278/3，9931 expect）
+- 第二百七十批（M11-C-1）— 计划依赖 DAG 首片（app 全量 2110/278/3，9977 expect）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
