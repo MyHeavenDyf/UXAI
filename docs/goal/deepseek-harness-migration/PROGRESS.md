@@ -33,6 +33,7 @@
 > **第一百六十八批（`3cab268e1`）**：M10-E-3 Agent 拓扑改造——不按 agent 名兜底（step 节点）、无步骤 owner 保留、waiting/blocked/lost 不再显示为空闲；agent-topology 7 pass + i18n 17 pass；app typecheck exit 0。
 > **第一百六十九批（文档）**：M11-B-5 E-5 原生底座核验——`jobController` 以进程内 `ctx.jobs` 路由替代（任务书允许）；C-4 S1 单元 24 pass、真实 DSH 0.3 2 pass；M11-B-3 真实 DSH 2 pass（任务板写入 + 首次写前启用 Agent Teams）；产品侧去重写仍待 S2。
 > **第一百七十批（`fef68f6dd`）**：M11-0-7 本地文件操作/落盘失败提示 i18n——local-file-ops/materialize-notify 接受可选 translator，调用方传 `language.t`，FileFallback toast 一并处理；新增 21 个 en/zh key；local-file-ops 8 + materialize-notify 2 + at23 6 pass，insight 目录 519 pass；app typecheck exit 0。
+> **第一百七十一批（`279e254f9`）**：M11-0-7 result-viewer action-bar i18n——按钮/tooltip/aria/复制/另存/下载失败/思维导图转换失败 toast/下载选项；新增 17 个 en/zh key；at23 6 pass，insight 目录 519 pass；app typecheck exit 0。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
