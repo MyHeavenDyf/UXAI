@@ -970,6 +970,10 @@ export function apply(ctx, config = {}) {
         workspaceChanges: ctx.get('workspaceChanges') !== undefined,
         connection: connection !== undefined,
         logExport,
+        // M11-0-15: the settings-controller row is linked into the profile and
+        // registers a Typert remote service; read it at runtime instead of
+        // judging activation from the row or from an early startup probe.
+        settingsController: ctx.get('settingsController') !== undefined,
       }
     },
     // M10-C-4 S1: DSH's native task board, read-only. The board exists only in

@@ -325,6 +325,7 @@ export class ControlPlane {
       workspaceChanges: boolean
       connection: boolean
       logExport: "mounted" | "not-mounted"
+      settingsController: boolean
     }>("GET", "/session/composition")
   }
 

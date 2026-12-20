@@ -1166,7 +1166,9 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
 
   test("M10-C-1: the four composition plugins are active and their projections are readable", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
+    const { isDsh03, readDshVersion } = await import("../../src/runtime/profile")
     const runtime = await getRuntime()
+    const dsh03 = isDsh03(await readDshVersion(process.env.OCTO_DSH_BIN!))
 
     // A pending plugin is silent, so the profile row alone proves nothing.
     const composition = await runtime.control.composition()
@@ -1174,6 +1176,10 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(composition.workspaceChanges).toBe(true)
     expect(composition.connection).toBe(true)
     expect(composition.logExport).toBe("mounted")
+    // M11-0-15: on 0.3 the settings-controller is active after startup; the
+    // earlier "not activated" reading came from probing too early. 0.2.2 never
+    // mounts it (the row is 0.3-only).
+    expect(composition.settingsController).toBe(dsh03)
 
     const sessionId = `ses_c1_${Date.now().toString(36)}`
     await runtime.submit(sessionId, [{ type: "text", text: "composition probe" }])
