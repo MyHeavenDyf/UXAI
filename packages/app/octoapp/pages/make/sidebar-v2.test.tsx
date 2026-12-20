@@ -761,3 +761,133 @@ test("archived sessions dialog searches, restores, and opens archived sessions",
     document.querySelector("[data-component=dialog]")?.parentElement?.remove()
   }
 })
+
+test("renders 50 projects and expands/collapses them without directory clients", async () => {
+  const projects = Array.from({ length: 50 }, (_, index) => project(`p${index}`, `/tmp/p${index}`))
+  const [bootstrapData, setBootstrapData] = createSignal<GlobalSidebarBootstrapResponse>({
+    ...bootstrap,
+    projects,
+  })
+  const [summaries, setSummaries] = createSignal<Record<string, GlobalSidebarProjectsSummaryResponse>>({})
+  const [expanded, setExpanded] = createSignal<Set<string>>(new Set())
+  let loadSummaryCalls = 0
+  const store = {
+    bootstrap: () => bootstrapData(),
+    ready: () => true,
+    error: () => undefined,
+    enabled: (scope: string) => scope === "make",
+    projectByPath: () => undefined,
+    activity: () => ({ items: [], projects: [] }),
+    expandedProject: (id: string) => expanded().has(id),
+    setProjectExpanded: (id: string, open: boolean) => {
+      setExpanded((current) => {
+        const next = new Set(current)
+        if (open) next.add(id)
+        else next.delete(id)
+        return next
+      })
+    },
+    collapseAllProjects: () => setExpanded(new Set<string>()),
+    expandedGroup: () => false,
+    setGroupExpanded: () => {},
+    recentProjects: () => [],
+    markProjectRecent: () => {},
+    summary: (projectId: string) =>
+      summaries()[projectId] ? { data: summaries()[projectId], loading: false } : undefined,
+    loadSummary: async (projectId: string) => {
+      loadSummaryCalls += 1
+      setSummaries((current) => ({
+        ...current,
+        [projectId]: { ...summary, project: projects.find((item) => item.id === projectId) ?? project(projectId, "/tmp") },
+      }))
+    },
+    loadMoreGroups: async () => {},
+    loadMoreSessions: async () => {},
+    groupSessions: () => undefined,
+    loadGroupSessions: async () => {},
+    loadMoreGroupSessions: async () => {},
+    locateSession: async () => undefined,
+    search: async () => ({ items: [], nextCursor: undefined }),
+    moveSessionToGroup: async () => {},
+    renameGroup: async () => {},
+    dissolveGroup: async () => {},
+    updateSession: async () => session("s1"),
+    reorderSessions: async () => ({ sessionIds: [] }),
+    archivedSessions: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    createGroup: async () => group,
+    reorderGroups: async () => ({ ids: [] }),
+    reorderGroupSessions: async () => ({ sessionIds: [] }),
+    listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    draftVersion: () => 0,
+    importDraft: async () => undefined,
+    invalidate: () => {},
+    handleEvent: () => {},
+    removeProject: async (id: string) => project(id, "/tmp/removed"),
+    restoreProject: async (id: string) => project(id, "/tmp/restored"),
+    removedProjects: async () => [],
+    probeProject: async () => ({ available: true }),
+    relocateProject: async (id: string, path: string) => project(id, path),
+    refreshBootstrap: async () => {},
+  }
+  const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue(
+    store as unknown as ReturnType<typeof sidebarContext.useGlobalSidebar>,
+  )
+  const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
+    lastSessionPerTab: { setNewConversation: () => {} },
+  } as never)
+  const navigateSpy = spyOn(router, "useNavigate").mockReturnValue((() => {}) as never)
+  const locationSpy = spyOn(router, "useLocation").mockReturnValue({ pathname: "/make" } as never)
+  const dialogSpy = spyOn(dialogContext, "useDialog").mockReturnValue({
+    active: undefined,
+    show: () => {},
+    close: () => {},
+  } as never)
+  const sdkSpy = spyOn(sdkContext, "useGlobalSDK").mockReturnValue({
+    createClient: () => {
+      throw new Error("50-project sidebar must not create a directory-scoped client")
+    },
+    event: { on: () => () => {} },
+  } as never)
+  const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
+    projects: { last: () => "", touch: () => {} },
+  } as never)
+  const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(() => createComponent(MakeSidebarV2, {}), container)
+  try {
+    await Bun.sleep(0)
+    const rows = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-sidebar-project]"))
+    expect(rows.length).toBe(51)
+    const samples: number[] = []
+    for (const row of rows.slice(1)) {
+      const projectButton = row.querySelector<HTMLButtonElement>("button")!
+      const started = performance.now()
+      projectButton.click()
+      await Bun.sleep(0)
+      samples.push(performance.now() - started)
+    }
+    expect(loadSummaryCalls).toBe(50)
+    samples.sort((a, b) => a - b)
+    const p95 = samples[Math.ceil(samples.length * 0.95) - 1]
+    console.log(`[m3 ui] expand50 p95=${p95.toFixed(2)}ms`)
+    expect(p95).toBeLessThan(100)
+    const collapse = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "全部收起",
+    )
+    collapse!.click()
+    await Bun.sleep(0)
+    expect(container.querySelectorAll("[data-session-id]").length).toBe(0)
+  } finally {
+    dispose()
+    container.remove()
+    sidebarSpy.mockRestore()
+    layoutSpy.mockRestore()
+    navigateSpy.mockRestore()
+    locationSpy.mockRestore()
+    dialogSpy.mockRestore()
+    sdkSpy.mockRestore()
+    serverSpy.mockRestore()
+    platformSpy.mockRestore()
+  }
+})
