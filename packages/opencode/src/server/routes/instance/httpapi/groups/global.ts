@@ -2,6 +2,7 @@ import { Config } from "@/config/config"
 import { ConfigProvider } from "@/config/provider"
 import { BusEvent } from "@/bus/bus-event"
 import { SyncEvent } from "@/sync"
+import { SidebarSchema } from "@/sidebar/schema"
 import "@/server/event"
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiError, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
@@ -35,6 +36,7 @@ const GlobalUpgradeResult = Schema.Union([
 ])
 
 export const GlobalPaths = {
+  sidebarBootstrap: "/global/sidebar/bootstrap",
   health: "/global/health",
   event: "/global/event",
   config: "/global/config",
@@ -46,6 +48,15 @@ export const GlobalPaths = {
 export const GlobalApi = HttpApi.make("global").add(
   HttpApiGroup.make("global")
     .add(
+      HttpApiEndpoint.get("sidebarBootstrap", GlobalPaths.sidebarBootstrap, {
+        success: SidebarSchema.SidebarBootstrap,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.bootstrap",
+          summary: "Get sidebar bootstrap",
+          description: "Read the sidebar project index without initializing a workspace instance.",
+        }),
+      ),
       HttpApiEndpoint.get("updateReadiness", "/global/update-readiness", {
         success: Schema.Struct({ ready: Schema.Boolean, reason: Schema.optional(Schema.String) }),
       }),

@@ -6,6 +6,8 @@ import z from "zod"
 import { BusEvent } from "@/bus/bus-event"
 import { SyncEvent } from "@/sync"
 import { GlobalBus, GLOBAL_REPLAY_SCOPE } from "@/bus/global"
+import { SidebarBootstrap } from "@/sidebar/bootstrap"
+import { SidebarSchema } from "@/sidebar/schema"
 import { emitPendingAsks } from "@/permission/pending-registry"
 import { emitPendingAsks as emitPendingQuestionAsks } from "@/question/pending-registry"
 import { Bus } from "@/bus"
@@ -93,6 +95,25 @@ async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>
 
 export const GlobalRoutes = lazy(() =>
   new Hono()
+    .get(
+      "/sidebar/bootstrap",
+      describeRoute({
+        summary: "Get sidebar bootstrap",
+        description: "Read the sidebar project index without initializing a workspace instance.",
+        operationId: "global.sidebar.bootstrap",
+        responses: {
+          200: {
+            description: "Sidebar bootstrap data",
+            content: {
+              "application/json": {
+                schema: resolver(SidebarSchema.SidebarBootstrap.zod),
+              },
+            },
+          },
+        },
+      }),
+      async (c) => c.json(SidebarBootstrap.read()),
+    )
     .get("/update-readiness", async (c) => c.json(await AppRuntime.runPromise(getUpdateReadiness)))
     .get(
       "/health",

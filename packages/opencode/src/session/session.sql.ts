@@ -1,5 +1,7 @@
 import { sqliteTable, text, integer, index, primaryKey } from "drizzle-orm/sqlite-core"
 import { ProjectTable } from "../project/project.sql"
+import { SidebarProjectTable } from "../sidebar/project.sql"
+import type { SidebarScope } from "../sidebar/scope"
 import type { MessageV2 } from "./message-v2"
 import type { SessionMessage } from "../v2/session-message"
 import type { Snapshot } from "../snapshot"
@@ -38,6 +40,8 @@ export const SessionTable = sqliteTable(
     permission: text({ mode: "json" }).$type<Permission.Ruleset>(),
     agent: text(),
     studio_mode: text().$type<"conversation" | "board">(),
+    scope: text().$type<SidebarScope>().notNull().default("general"),
+    sidebar_project_id: text().references(() => SidebarProjectTable.id, { onDelete: "set null" }),
     sort_order: integer().notNull().default(0),
     pinned: integer().notNull().default(0),
     model: text({ mode: "json" }).$type<{
@@ -57,6 +61,14 @@ export const SessionTable = sqliteTable(
     // time_updated 排序。只有 project_id 单列索引时，查询会扫到所有目录的会话，
     // 成本随管理过的目录/会话总数线性增长。复合索引把成本收敛到当前目录。
     index("session_project_directory_updated_idx").on(table.project_id, table.directory, table.time_updated),
+    index("session_scope_sidebar_project_parent_archived_updated_idx").on(
+      table.scope,
+      table.sidebar_project_id,
+      table.parent_id,
+      table.time_archived,
+      table.time_updated,
+    ),
+    index("session_scope_updated_idx").on(table.scope, table.time_updated),
   ],
 )
 

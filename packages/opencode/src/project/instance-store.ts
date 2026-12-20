@@ -10,6 +10,7 @@ import { type InstanceContext } from "./instance-context"
 import { InstanceBootstrap } from "./bootstrap-service"
 import * as Project from "./project"
 import { elapsedMs, PerfPrefix, perfDebug, perfInfo, perfWarn } from "@/util/perf"
+import { InstanceLoadMonitor } from "./instance-load-monitor"
 
 const log = Log.create({ service: "instance-store" })
 
@@ -58,6 +59,7 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
 
     const boot = (input: LoadInput & { directory: string }) =>
       Effect.gen(function* () {
+        InstanceLoadMonitor.recordBootstrap()
         const ctx: InstanceContext =
           input.project && input.worktree
             ? {
@@ -140,6 +142,7 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
     })
 
     const load = (input: LoadInput): Effect.Effect<InstanceContext> => {
+      InstanceLoadMonitor.recordLoad()
       // 正常路径每请求固定 4 条 INFO(本次日志 240 条),降级为 DEBUG;
       // 实例创建/销毁仍保留 INFO,用于定位实例抖动。
       log.debug("load:input", { directory: input.directory, hasProject: !!input.project, hasWorktree: !!input.worktree })
