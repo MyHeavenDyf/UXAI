@@ -185,6 +185,7 @@
 | 第三百一十一批 | `a45e557e8`（M11-C-6 重启） | 后端重启前后 6 计划 ID/状态完全一致；GUI 任务中心计数不变（无代码）；跨项目/全局 Goal 总览未完 |
 | 第三百一十二批 | `87d485aa5`（M11-C-6 Goal 总览） | 项目任务中心按需读取真实 Agent goals，按 objective/phase 聚合；app 全量 2132/278/3（10581 expect）；跨项目/全局/AT-11 未做 |
 | 第三百一十三批 | `f9d00ae10`（M11-C-6 家族 Reasoning） | 家族 usage 汇总真实 reasoning；缺少任一成员显示 Unknown；app 全量 2132/278/3（10583 expect）；Cost/逐次历史/跨项目/AT-11 未做 |
+| 第三百一十四批 | `e59a8b96f`（M11-C-1 选中保留） | DAG Inspect 记录 stepId，返回 DAG 标记选中步骤；app 全量 2133/278/3（10585 expect）；虚拟化/连线/AT-09 完整路径未做 |
 
 ## 提交说明索引（M11 实现类提交）
 

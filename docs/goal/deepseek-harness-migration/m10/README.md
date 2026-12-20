@@ -616,6 +616,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第三百一十一批（M11-C-6）— 项目任务中心后端重启持久化 GUI 走查（无代码）
 - 第三百一十二批（M11-C-6）— 项目任务中心按需 Goal 总览（app 全量 2132/278/3，10581 expect）
 - 第三百一十三批（M11-C-6）— 家族 Reasoning 汇总（app 全量 2132/278/3，10583 expect）
+- 第三百一十四批（M11-C-1）— DAG 返回保留选中步骤（app 全量 2133/278/3，10585 expect）
 - `e8d3ee8dc` — M11-C-6：usage/projection 读取使用 DSH session id；真实 `/usage` 两栈测试 0.3/0.2.2 各 1/0、gate 15/0
 - `2372442f4` — M11-C：/agent-tasks 传入根实例 cwd 的 workspace directory（修复非 server cwd 计划为空）；真实 DSH GUI 走查 C-7 部分证据
 - `b4f252058` — M11-C：titlebar 工作台 tab 内容 50vh 滚动（修复小窗口 Tasks/交付内容被裁切）；Inspector 移除内层 max-height

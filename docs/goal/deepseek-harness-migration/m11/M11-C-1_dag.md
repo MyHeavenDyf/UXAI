@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百七十批）
 - 状态：**WIP** — 计划步骤依赖节点/边、阻塞与影响范围、Agent 跳转与关键路径首片已落地；虚拟化、泳道、失败影响可视化与 AT-09 未完成。
-- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）、`8a4e99371`（关键路径）、`19fcafb4b`（传递失败影响）、`1855a1b57`（分层视图）、`49414bf51`（分层列布局）、`f4aa763c0`（按 Agent 泳道）
+- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）、`8a4e99371`（关键路径）、`19fcafb4b`（传递失败影响）、`1855a1b57`（分层视图）、`49414bf51`（分层列布局）、`f4aa763c0`（按 Agent 泳道）、`e59a8b96f`（返回 DAG 保留选中步骤）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-dag,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -18,14 +18,15 @@
 - 分层视图首片：按真实 dependsOn 的依赖深度把步骤分组为 Layer，默认 Layers 视图按层显示；可切换到 List 视图（`1855a1b57`）。
 - 分层列布局：Layers 视图将各层渲染为横向列（flex columns，横向溢出滚动），节点仍保留 critical/impact/blocked/lost/Inspect；List 仍为依赖列表（`49414bf51`）。
 - 按 Agent 泳道：Lanes 视图按真实 workerAgent/spec.agent 分组（无执行者落未分配），每泳道为横向列；节点详情能力保留（`f4aa763c0`）。
+- 选中项保留：DAG Inspect 同时记录 stepId，切换视图/标签后返回 DAG 仍标记被选中的步骤；Agent 选中项沿用原状态（`e59a8b96f`）。
 - 不伪造缺失依赖、执行者或状态；无计划时显示显式空态。
 
 ## 验证
 
 - app typecheck：**exit 0**。
-- `agent-dag.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 38 expect**；DAG Inspect 切换 Inspector 与文件列表（C-5）合入后，entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**；关键路径合入后 DAG 为 **2 pass / 0 fail / 14 expect**；失败影响合入后为 **2 pass / 0 fail / 21 expect**；分层视图合入后为 **2 pass / 0 fail / 27 expect**；分层列合入后为 **2 pass / 0 fail / 28 expect**；Agent 泳道合入后为 **2 pass / 0 fail / 33 expect**。
+- `agent-dag.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 38 expect**；DAG Inspect 切换 Inspector 与文件列表（C-5）合入后，entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**；关键路径合入后 DAG 为 **2 pass / 0 fail / 14 expect**；失败影响合入后为 **2 pass / 0 fail / 21 expect**；分层视图合入后为 **2 pass / 0 fail / 27 expect**；分层列合入后为 **2 pass / 0 fail / 28 expect**；Agent 泳道合入后为 **2 pass / 0 fail / 33 expect**；选中步骤保留合入后为 **3 pass / 0 fail / 35 expect**。
 - `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 1223 expect**。
-- app 全量（Agent 泳道）：**2130 pass / 278 fail / 3 errors**（2408 tests / 232 files，10542 expect；已知 278 fail/3 errors 不变；主工作树含外部并发 app 改动）。
+- app 全量（选中步骤）：**2133 pass / 278 fail / 3 errors**（2411 tests / 232 files，10585 expect；已知 278 fail/3 errors 不变；主工作树含外部并发 app 改动）。
 - GUI 走查（见 C-7 报告）：真实 DSH 计划会话显示 `research → build`、`build → review` 节点/边；此前 `/agent-tasks` 未带 workspace directory 导致空计划，已由 `2372442f4` 修复（根实例 cwd 传入）。
 
 ## GUI 走查
