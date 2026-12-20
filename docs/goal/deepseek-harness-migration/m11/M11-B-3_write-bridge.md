@@ -81,14 +81,14 @@
 - 测试（第二百三十一批）：默认 job 路径 m10-receipt-crash **5/0**。
 - 测试（第二百三十三批）：runtime 0.3 **740/9/0**、0.2.2 **740/9/0**；server DSH **312/1/10**；opencode typecheck exit 0。
 - 测试（第二百三十三批）：runtime 0.3/0.2.2 各 **740/9/0**；server DSH **312/1/10**；M2 6c board-aware；opencode typecheck exit 0。
-- 仍限制：board SSE 为 2s 轮询，未做真实 DSH SSE e2e；jobs list/get/read/kill/start/complete/wait 桥已做，混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；board 默认 `write`（in-tree off；off 可回退）；S3、`octo_plan_*` 收敛未做。
+- 仍限制：board SSE 为 2s 轮询，未做真实 DSH SSE e2e；jobs list/get/read/kill/start/complete/wait 桥已做，混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；board 默认 `write`（in-tree off；off 可回退）；S3 仅删除 `pendingPlans`（其余未做），`octo_plan_*` 薄包装已做、逐步下线未开始。
 
 ### 下一步（尚未实现）
 
 - `task-plan`/`task-registry`/`dispatch` 产品侧写路径尚未改为只读索引/缓存；`plan.step` 仍作 overlay/cache。
 - `OPENCODE_RUNTIME_TASK_BOARD` DSH 默认 `write`（第二百三十三批；in-tree 强制 off；`off` 可回退）；legacy B06 mapping 用例显式 pin off。
 - 9 个 `octo_plan_*` 已按 board/legacy 分支薄包装；逐步下线未开始。
-- S3 清理未做；CAS 冲突后的自动重试/人工处置 UI 仍未实现；真实 DSH 0.3/0.2.2 board plan 全生命周期/双写守卫补测。
+- S3 仅删除 `pendingPlans`（其余未做）；CAS 冲突后的自动重试/人工处置 UI 仍未实现；真实 DSH 0.3/0.2.2 board plan 全生命周期/双写守卫补测。
 - 混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；job ID 已写入 dispatch 记录（第二百三十批）；accepted recovery 按 D-C4-5 以 durable message receipt 为准，m8/m10 crash 已验证。
 
 ## 尚未完成（S2 剩余）
