@@ -9,7 +9,7 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { createSignal, Show } from "solid-js"
 import type { JSX } from "solid-js"
 
-function ProjectInfoFolderMenu(props: { onArchive: () => void }): JSX.Element {
+function ProjectInfoFolderMenu(props: { onArchive: () => void; onCollapseAll?: () => void; onManageRemoved?: () => void }): JSX.Element {
   const [menuOpen, setMenuOpen] = createSignal(false)
   const platform = usePlatform()
   const sidebar = useGlobalSidebar()
@@ -99,13 +99,41 @@ function ProjectInfoFolderMenu(props: { onArchive: () => void }): JSX.Element {
             <Icon name="folder-add-left" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
             <span>默认工作区</span>
           </button>
+          <Show when={props.onCollapseAll}>
+            <button
+              type="button"
+              class="flex h-[32px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+              style={{ gap: "8px", color: "rgba(0,0,0,0.9)" }}
+              onClick={() => {
+                setMenuOpen(false)
+                props.onCollapseAll?.()
+              }}
+            >
+              <Icon name="chevron-down" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
+              <span>全部收起</span>
+            </button>
+          </Show>
+          <Show when={props.onManageRemoved}>
+            <button
+              type="button"
+              class="flex h-[32px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+              style={{ gap: "8px", color: "rgba(0,0,0,0.9)" }}
+              onClick={() => {
+                setMenuOpen(false)
+                props.onManageRemoved?.()
+              }}
+            >
+              <Icon name="folder-add-left" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
+              <span>管理已移除项目</span>
+            </button>
+          </Show>
         </div>
       </Show>
     </>
   )
 }
 
-export function ProjectInfo(props: { onOpen?: () => void; showFolderMenu?: boolean } = {}): JSX.Element {
+export function ProjectInfo(props: { onOpen?: () => void; showFolderMenu?: boolean; onCollapseAll?: () => void; onManageRemoved?: () => void } = {}): JSX.Element {
   const [visible, setVisible] = createSignal(false)
   const language = useLanguage()
   const selection = useProjectSelection({ keepFrozen: visible })
@@ -147,7 +175,11 @@ export function ProjectInfo(props: { onOpen?: () => void; showFolderMenu?: boole
               <div style={{ "font-size": "14px", "line-height": "22px", color: selection()?.product ? "#191919" : "#777777", "overflow": "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>{productName()}</div>
               <div style={{ display: "flex", "align-items": "center", "flex-shrink": "0", "margin-left": "2px", gap: "2px" }}>
                 <Show when={props.showFolderMenu}>
-                  <ProjectInfoFolderMenu onArchive={() => setVisible(true)} />
+                  <ProjectInfoFolderMenu
+                    onArchive={() => setVisible(true)}
+                    onCollapseAll={props.onCollapseAll}
+                    onManageRemoved={props.onManageRemoved}
+                  />
                 </Show>
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" width={props.showFolderMenu ? "16" : "20"} height={props.showFolderMenu ? "16" : "20"} fill="none"
                   style={{

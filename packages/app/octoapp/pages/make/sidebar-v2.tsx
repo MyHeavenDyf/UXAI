@@ -130,10 +130,11 @@ function ActivitySection() {
   )
 }
 
-function RemovedProjectsSection(props: { onRestored?: (project: SidebarProject) => void }) {
+function RemovedProjectsSection(props: { open?: boolean; onClose?: () => void; onRestored?: (project: SidebarProject) => void }) {
   const sidebar = useGlobalSidebar()
   const platform = usePlatform()
-  const [open, setOpen] = createSignal(false)
+  const [uncontrolledOpen, setUncontrolledOpen] = createSignal(false)
+  const open = () => props.open ?? uncontrolledOpen()
   const [items, setItems] = createSignal<SidebarProject[]>([])
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal<string>()
@@ -153,10 +154,17 @@ function RemovedProjectsSection(props: { onRestored?: (project: SidebarProject) 
     }
   }
   function toggle() {
-    const next = !open()
-    setOpen(next)
+    if (props.open !== undefined) {
+      props.onClose?.()
+      return
+    }
+    const next = !uncontrolledOpen()
+    setUncontrolledOpen(next)
     if (next) void load()
   }
+  createEffect(() => {
+    if (props.open) void load()
+  })
   async function relocate(project: SidebarProject) {
     if (busy()) return
     if (!platform.openDirectoryPickerDialog) {
@@ -201,15 +209,24 @@ function RemovedProjectsSection(props: { onRestored?: (project: SidebarProject) 
     }
   }
   return (
+    <Show when={props.open === undefined || props.open}>
     <div class="mx-2 mb-1">
-      <button
-        type="button"
-        class="flex h-[30px] w-full items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
-        style={{ color: "#666" }}
-        onClick={toggle}
-      >
-        已移除项目
-      </button>
+      <Show when={props.open === undefined}>
+        <button
+          type="button"
+          class="flex h-[30px] w-full items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
+          style={{ color: "#666" }}
+          onClick={toggle}
+        >
+          已移除项目
+        </button>
+      </Show>
+      <Show when={props.open !== undefined}>
+        <div class="flex h-[30px] items-center justify-between px-2 text-[12px]" style={{ color: "#666" }}>
+          <span>已移除项目</span>
+          <button type="button" class="hover:underline" onClick={props.onClose}>关闭</button>
+        </div>
+      </Show>
       <Show when={open()}>
         <div class="mt-1 flex flex-col gap-1 rounded-[8px] border border-black/10 p-1">
           <Show when={loading()}>
@@ -255,6 +272,7 @@ function RemovedProjectsSection(props: { onRestored?: (project: SidebarProject) 
         </div>
       </Show>
     </div>
+    </Show>
   )
 }
 
@@ -632,12 +650,15 @@ function SessionRow(props: {
           </div>
         }
       >
-        <div class="flex flex-col" data-session-id={props.session.id}>
-          <div class="flex items-center gap-1">
+        <div
+          class="relative flex flex-col rounded-[8px]"
+          classList={{ "bg-[rgba(10,89,247,0.08)]": active() }}
+          data-session-id={props.session.id}
+        >
+          <div class="group flex items-center gap-1">
             <button
               type="button"
               class="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
-              classList={{ "bg-[rgba(10,89,247,0.08)]": active() }}
               style={{ color: active() ? "#0A59F7" : "rgba(0,0,0,0.9)" }}
               title={props.session.title || "未命名会话"}
               onClick={open}
@@ -659,7 +680,7 @@ function SessionRow(props: {
             <button
               type="button"
               ref={(el) => { menuButton = el }}
-              class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
+              class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
               title="会话操作"
               aria-label="会话操作"
               disabled={busy()}
@@ -782,7 +803,7 @@ function GroupBlock(props: {
   }
   return (
     <div class="flex flex-col" data-group-id={props.group.id}>
-      <div class="flex items-center gap-1">
+      <div class="group flex items-center gap-1">
         <button
           type="button"
           class="flex h-[32px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
@@ -798,6 +819,13 @@ function GroupBlock(props: {
             />
           </span>
           <span class="min-w-0 flex-1 truncate">{props.group.name}</span>
+          <span class="flex shrink-0 items-center justify-center" style={{ width: "14px", height: "14px" }}>
+            <Icon
+              name={open() ? "chevron-down" : "chevron-right"}
+              size="small"
+              style={{ color: "rgba(0,0,0,0.45)" }}
+            />
+          </span>
           <Show when={Number(props.activity?.pending ?? 0) > 0}>
             <span class="shrink-0 text-[10px]" style={{ color: "#C7254E" }}>待确认 {Number(props.activity?.pending ?? 0)}</span>
           </Show>
@@ -808,7 +836,7 @@ function GroupBlock(props: {
         </button>
         <button
           type="button"
-          class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
+          class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
           title="在分组新建会话"
           aria-label="在分组新建会话"
           onClick={() => navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.projectId)}&groupId=${encodeURIComponent(props.group.id)}`)}
@@ -817,7 +845,7 @@ function GroupBlock(props: {
         </button>
         <button
           type="button"
-          class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
+          class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
           title="分组操作"
           aria-label="分组操作"
           disabled={busy()}
@@ -1098,6 +1126,7 @@ function ProjectBlock(props: {
   activity?: { running: number; pending: number }
   scope: V2Scope
   routeBase: string
+  onManageRemoved?: () => void
 }) {
   const sidebar = useGlobalSidebar()
   const dialog = useDialog()
@@ -1160,6 +1189,21 @@ function ProjectBlock(props: {
       showOctoToast({ title: "已复制路径" })
     } catch (err) {
       reportError("复制路径失败", err)
+    }
+  }
+
+  const createGroup = async () => {
+    if (busy()) return
+    const name = window.prompt("新建分组")?.trim()
+    if (!name) return
+    setMenuOpen(false)
+    setBusy(true)
+    try {
+      await sidebar.createGroup(props.project.id, props.scope, name)
+    } catch (err) {
+      reportError("新建分组失败", err)
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -1251,7 +1295,7 @@ function ProjectBlock(props: {
 
   return (
     <div class="relative flex flex-col" data-sidebar-project={props.project.id}>
-      <div class="flex items-center gap-1">
+      <div class="group flex items-center gap-1">
         <button
           type="button"
           class="flex h-[34px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
@@ -1268,6 +1312,13 @@ function ProjectBlock(props: {
             />
           </span>
           <span class="min-w-0 flex-1 truncate font-medium">{projectName(props.project)}</span>
+          <span class="flex shrink-0 items-center justify-center" style={{ width: "14px", height: "14px" }}>
+            <Icon
+              name={open() ? "chevron-down" : "chevron-right"}
+              size="small"
+              style={{ color: "rgba(0,0,0,0.45)" }}
+            />
+          </span>
           <Show when={Number(props.activity?.pending ?? 0) > 0}>
             <span class="shrink-0 text-[10px]" style={{ color: "#C7254E" }}>待确认 {Number(props.activity?.pending ?? 0)}</span>
           </Show>
@@ -1283,7 +1334,7 @@ function ProjectBlock(props: {
         </button>
         <button
           type="button"
-          class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
+          class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
           title="在该项目新建会话"
           aria-label="在该项目新建会话"
           onClick={() => {
@@ -1296,7 +1347,7 @@ function ProjectBlock(props: {
         <Show when={!isDefault()}>
           <button
             type="button"
-            class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
+            class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
             title="项目操作"
             aria-label="项目操作"
             onClick={toggleMenu}
@@ -1326,6 +1377,13 @@ function ProjectBlock(props: {
             }}
           >
             查看文件夹地址
+          </button>
+          <button
+            type="button"
+            class="flex h-[30px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+            onClick={() => void createGroup()}
+          >
+            新建分组
           </button>
           <Show when={pathAvailable() === false}>
             <div class="mb-1 rounded-[6px] px-2 py-1 text-[11px]" style={{ background: "rgba(245,166,35,0.12)", color: "#8A5A00" }}>
@@ -1364,6 +1422,18 @@ function ProjectBlock(props: {
           >
             已归档会话
           </button>
+          <Show when={props.onManageRemoved}>
+            <button
+              type="button"
+              class="flex h-[30px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+              onClick={() => {
+                setMenuOpen(false)
+                props.onManageRemoved?.()
+              }}
+            >
+              管理已移除项目
+            </button>
+          </Show>
           <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void remove()}>
             从侧栏移除
           </button>
@@ -1547,9 +1617,9 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
   const layout = useLayout()
   const platform = usePlatform()
   const server = useServer()
-  const [collapsed, setCollapsed] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
   const [openRequest, setOpenRequest] = createSignal<{ id: string; seq: number }>()
+  const [removedOpen, setRemovedOpen] = createSignal(false)
   const [hiddenNotice, setHiddenNotice] = createSignal<{ id: string; name: string }>()
   const [searchQuery, setSearchQuery] = createSignal("")
   const [includeArchived, setIncludeArchived] = createSignal(false)
@@ -1871,9 +1941,14 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
         </div>
       )}
       sectionTitle="本地文件夹"
-      collapsed={collapsed()}
-      onToggleCollapse={() => setCollapsed((value) => !value)}
+      hideSectionHeader
+      collapsed={false}
       inlineBeforeSection
+      onCollapseAll={() => {
+        sidebar.collapseAllProjects()
+        setOpenRequest(undefined)
+      }}
+      onManageRemoved={() => setRemovedOpen(true)}
       activeNav={activeNav()}
       onNavigation={(target) => {
         if (target === "skills" || target === "assets") layout.sidebarSource.set("cowork")
@@ -1987,22 +2062,13 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
                 </Show>
                 <ActivitySection />
                 <GlobalDraftSection scope={scope()} routeBase={routeBase()} />
-                <div class="mx-2 mb-1 flex items-center gap-1">
-                  <button
-                    type="button"
-                    class="flex h-[30px] items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
-                    style={{ color: "#666" }}
-                    onClick={() => {
-                      sidebar.collapseAllProjects()
-                      setOpenRequest(undefined)
-                    }}
-                  >
-                    全部收起
-                  </button>
-                </div>
-                <RemovedProjectsSection
-                  onRestored={(project) => setOpenRequest({ id: project.id, seq: Date.now() })}
-                />
+                <Show when={removedOpen()}>
+                  <RemovedProjectsSection
+                    open
+                    onClose={() => setRemovedOpen(false)}
+                    onRestored={(project) => setOpenRequest({ id: project.id, seq: Date.now() })}
+                  />
+                </Show>
                 <For each={projects()}>
                   {(project) => (
                     <ProjectBlock
@@ -2014,6 +2080,7 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
                       activity={sidebar.activity().projects.find((item) => item.projectId === project.id)}
                       scope={scope()}
                       routeBase={routeBase()}
+                      onManageRemoved={() => setRemovedOpen(true)}
                     />
                   )}
                 </For>

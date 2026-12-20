@@ -31,6 +31,18 @@ plugin({
   },
 })
 
+function clickFolderAction(container: HTMLElement, label: string) {
+  const find = () => Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+    (button) => button.textContent?.trim() === label,
+  )
+  let button = find()
+  if (!button) {
+    container.querySelector<HTMLButtonElement>('[aria-label="本地文件夹操作"]')?.click()
+    button = find()
+  }
+  button?.click()
+}
+
 const { MakeSidebarV2 } = await import("./sidebar-v2")
 const router = await import("@solidjs/router")
 const sidebarContext = await import("@/context/global-sidebar")
@@ -314,7 +326,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     onboarding: { show: () => false },
   } as never)
   const navigateSpy = spyOn(router, "useNavigate").mockReturnValue(navigate as never)
-  const locationSpy = spyOn(router, "useLocation").mockReturnValue({ pathname: "/make" } as never)
+  const locationSpy = spyOn(router, "useLocation").mockReturnValue({ pathname: "/make/s1" } as never)
   const dialogSpy = spyOn(dialogContext, "useDialog").mockReturnValue({
     active: undefined,
     show: (fn: unknown) => {
@@ -370,6 +382,8 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   try {
     await Bun.sleep(0)
     expect(container.textContent).toContain("p1")
+    expect(container.querySelector('[data-sidebar-project="p1"] [aria-label="在该项目新建会话"]')?.getAttribute("class")).toContain("opacity-0")
+    expect(container.querySelector('[data-sidebar-project="p1"] [aria-label="项目操作"]')?.getAttribute("class")).toContain("group-hover:opacity-100")
     pickerResult = null
     const navigateCountBeforeCancel = navigateCalls.length
     const addProjectButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -391,9 +405,13 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(loadSummaryCalls).toBe(1)
     expect(container.textContent).toContain("Group One")
+    expect(container.querySelector('[data-group-id="g1"] [aria-label="在分组新建会话"]')?.getAttribute("class")).toContain("opacity-0")
+    expect(container.querySelector('[data-group-id="g1"] [aria-label="分组操作"]')?.getAttribute("class")).toContain("group-hover:opacity-100")
     expect(container.textContent).toContain("定时任务")
     expect(container.textContent).toContain("s_sched")
     expect(container.textContent).toContain("s1")
+    expect(container.querySelector('[data-session-id="s1"]')?.getAttribute("class")).toContain("bg-[rgba(10,89,247,0.08)]")
+    expect(container.querySelector('[data-session-id="s1"] [aria-label="会话操作"]')?.getAttribute("class")).toContain("group-hover:opacity-100")
     expect(touchCalls).toBe(0)
 
     container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
@@ -486,10 +504,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
       sessionIds: ["gs2", "gs1"],
     })
 
-    const collapseAll = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.trim() === "全部收起",
-    )
-    collapseAll!.click()
+    clickFolderAction(container, "全部收起")
     await Bun.sleep(0)
     expect(container.querySelector('[data-session-id="s1"]')).toBeNull()
     container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] button')!.click()
@@ -567,10 +582,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(touchCalls).toBe(1)
     expect(navigateCalls.at(-1)).toBe("/make/s1")
 
-    const collapseAllFinal = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.trim() === "全部收起",
-    )
-    collapseAllFinal!.click()
+    clickFolderAction(container, "全部收起")
     await Bun.sleep(0)
     expect(container.querySelector('[data-session-id="s1"]')).toBeNull()
     expect(navigateCalls.at(-1)).toBe("/make/s1")
@@ -682,10 +694,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(confirmSpy.mock.calls.length).toBeGreaterThan(confirmsBefore)
     expect(relocateCalls.at(-1)).toEqual({ id: "p1", path: "/tmp/relocated" })
 
-    const removedToggle = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.trim() === "已移除项目",
-    )
-    removedToggle!.click()
+    clickFolderAction(container, "管理已移除项目")
     await Bun.sleep(0)
     expect(removedLoads.length).toBeGreaterThan(0)
     expect(container.querySelector('[data-removed-project="p2"]')?.textContent).toContain("p2")
@@ -1044,10 +1053,7 @@ test("renders 50 projects and expands/collapses them without directory clients",
     const p95 = samples[Math.ceil(samples.length * 0.95) - 1]
     console.log(`[m3 ui] expand50 p95=${p95.toFixed(2)}ms`)
     expect(p95).toBeLessThan(100)
-    const collapse = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.trim() === "全部收起",
-    )
-    collapse!.click()
+    clickFolderAction(container, "全部收起")
     await Bun.sleep(0)
     expect(container.querySelectorAll("[data-session-id]").length).toBe(0)
   } finally {

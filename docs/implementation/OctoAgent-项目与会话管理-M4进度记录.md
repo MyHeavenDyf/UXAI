@@ -100,3 +100,9 @@
 - 回归：V2 `8 pass / 113 expect`；新建页 12、旧侧栏 6、导航 8；app typecheck 通过。
 - 最新全量复跑（V2 会话菜单后）：`2590 pass / 39 fail / 1 error / 2629 tests`（215 files，136.32s）；仍非绿色，39/此前 364 均按用户决定登记 P1，不作为 M4-06 门禁；不宣称全量通过。
 - 真实 V2 渲染截图：解除 `ELECTRON_RUN_AS_NODE=1` 后启动 dev Electron，CDP 抓图 `docs/implementation/OctoAgent-V2侧栏-真实渲染-2026-12-20.png`；当前用户数据无分组/会话，未截到会话选中态。
+
+## V2 侧栏 UI 继续优化（2026-12-20）
+
+- 隐藏 V2 “本地文件夹” section header；移除顶部常驻“全部收起/已移除项目”，迁入顶部文件夹菜单；项目菜单补“新建分组/管理已移除项目”；项目/分组/会话操作按钮改为 hover/focus；项目/分组加 chevron；会话选中整行浅蓝底。保留搜索、新建本地文件夹/定时任务、顶部 ProjectInfo、V1 边界。
+- 真实 dev Electron CDP 截图：`docs/implementation/OctoAgent-V2侧栏-UI优化-2026-12-20.png`、`docs/implementation/OctoAgent-V2本地文件夹菜单-2026-12-20.png`。
+- 回归：V2 8 pass / 119 expect；V1 new-page 12、sidebar 6、sidebar-shell-nav 8；typecheck 通过；50 项目展开 p95 约 8.6ms。当前库无分组/会话，故真实选中态/组会话视觉未覆盖；拖拽把手（P1）未实现。

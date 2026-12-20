@@ -165,6 +165,9 @@ export type SidebarShellProps = ParentProps & {
   newButtonSuffix?: () => JSX.Element
   /** Show the schedule shortcut next to the new button. V2 puts it in headerExtra. */
   showScheduleShortcut?: boolean
+  /** V2 global section actions surfaced in the local-folder menu. */
+  onCollapseAll?: () => void
+  onManageRemoved?: () => void
   /** Content rendered between the new-session button and the divider (e.g. studio's history entry). */
   headerExtra?: () => JSX.Element
 
@@ -261,7 +264,12 @@ export function SidebarShell(props: SidebarShellProps) {
       {/* ─── Top: ProjectInfo + New button + Divider ─── */}
       <div class="shrink-0 flex flex-col px-[12px]">
         <Show when={props.showProjectInfo !== false}>
-          <ProjectInfo onOpen={() => props.onNavigation?.("project")} showFolderMenu={v2()} />
+          <ProjectInfo
+            onOpen={() => props.onNavigation?.("project")}
+            showFolderMenu={v2()}
+            onCollapseAll={props.onCollapseAll}
+            onManageRemoved={props.onManageRemoved}
+          />
         </Show>
         <div class="relative mb-2 flex h-9 items-center gap-2">
           <button
