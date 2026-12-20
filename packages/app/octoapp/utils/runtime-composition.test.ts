@@ -5,6 +5,8 @@ import {
   exportFilename,
   formatDuration,
   projectionUnit,
+  reasoningTokensFromTrace,
+  type RuntimeTrace,
   type RuntimeProjection,
   type SessionStats,
 } from "./runtime-composition"
@@ -47,5 +49,37 @@ describe("runtime composition helpers (M10-C-1)", () => {
     expect(exportFilename("ses_1", { format: "zip", filename: "session-log.zip" })).toBe("session-log.zip")
     expect(exportFilename("ses_1", { format: "zip" })).toBe("session-ses_1.zip")
     expect(exportFilename("ses_1", { format: "markdown" })).toBe("session-ses_1.md")
+  })
+
+  test("reasoning tokens sum only provider-reported reasoning values", () => {
+    const trace = {
+      trace: {
+        turns: [
+          {
+            turn: 1,
+            steps: [
+              {
+                turn: 1,
+                step: 1,
+                assistantSeqs: [1, 2],
+                attempts: [
+                  { seq: 1, usage: { reasoningTokens: 10 } },
+                  { seq: 2, usage: { reasoningTokens: 5 } },
+                ],
+                toolCallIds: [],
+              },
+            ],
+          },
+        ],
+        toolCalls: [],
+      },
+    } as unknown as RuntimeTrace
+    expect(reasoningTokensFromTrace(trace)).toBe(15)
+    expect(reasoningTokensFromTrace(undefined)).toBeUndefined()
+    expect(
+      reasoningTokensFromTrace({
+        trace: { turns: [{ turn: 1, steps: [{ turn: 1, step: 1, assistantSeqs: [], attempts: [{ seq: 1, usage: {} }], toolCallIds: [] }] }], toolCalls: [] },
+      } as unknown as RuntimeTrace),
+    ).toBeUndefined()
   })
 })

@@ -201,6 +201,21 @@ export function averageTtft(stats: SessionStats | undefined) {
   return stats.ttftMs / stats.ttftSteps
 }
 
+/** Sum provider-reported reasoning tokens from real per-assistant trace attempts. */
+export function reasoningTokensFromTrace(trace: RuntimeTrace | undefined): number | undefined {
+  const values = (trace?.trace.turns ?? [])
+    .flatMap((turn) => turn.steps)
+    .flatMap((step) => step.attempts)
+    .flatMap((attempt) => {
+      const usage = attempt.usage
+      if (usage === null || typeof usage !== "object") return []
+      const value = (usage as { reasoningTokens?: unknown }).reasoningTokens
+      return typeof value === "number" && Number.isFinite(value) ? [value] : []
+    })
+  if (values.length === 0) return undefined
+  return values.reduce((sum, value) => sum + value, 0)
+}
+
 /** Decode a base64 export payload into bytes. */
 export function decodeBase64(base64: string) {
   const binary = atob(base64)

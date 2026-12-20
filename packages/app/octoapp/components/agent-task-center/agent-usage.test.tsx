@@ -202,4 +202,14 @@ describe("agent usage", () => {
       empty.root.remove()
     }
   })
+
+  test("shows provider-reported reasoning tokens when present", () => {
+    const { root, dispose } = mount({ reasoningTokens: 42, stats })
+    try {
+      expect(root.querySelector("[data-agent-usage-reasoning]")?.textContent).toContain("42")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })

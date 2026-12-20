@@ -18,6 +18,7 @@ export type AgentUsageProps = {
   startedAt?: number
   finishedAt?: number
   firstEventAt?: number
+  reasoningTokens?: number
   loading?: boolean
   error?: string
   t?: (key: string, params?: Record<string, string | number>) => string
@@ -253,7 +254,8 @@ export function AgentUsage(props: AgentUsageProps): JSX.Element {
             </div>
           </Show>
           <div data-agent-usage-reasoning>
-            {t("task.usage.reasoning")} {t("task.inspector.unknown")}
+            {t("task.usage.reasoning")}{" "}
+            {props.reasoningTokens === undefined ? t("task.inspector.unknown") : props.reasoningTokens}
           </div>
           <div data-agent-usage-cost>
             {t("task.usage.cost")} {t("task.inspector.unknown")}

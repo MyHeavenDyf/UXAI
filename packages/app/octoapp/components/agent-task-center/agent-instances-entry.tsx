@@ -6,6 +6,7 @@ import { useLanguage } from "@/context/language"
 import type { AgentTaskList } from "@/context/agent-task"
 import {
   projectionUnit,
+  reasoningTokensFromTrace,
   type RuntimeFileContent,
   type RuntimeTokenUsage,
   type SessionStats,
@@ -427,6 +428,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     startedAt={instance().startedAt}
                     finishedAt={instance().running === true ? undefined : instance().finishedAt}
                     firstEventAt={trace()?.events[0]?.time}
+                    reasoningTokens={reasoningTokensFromTrace(trace())}
                     loading={usage.loading}
                     error={usage.error === undefined ? undefined : String(usage.error)}
                     t={props.t}
