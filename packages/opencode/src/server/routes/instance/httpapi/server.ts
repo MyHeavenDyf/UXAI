@@ -105,11 +105,12 @@ const cors = (corsOptions?: CorsOptions) =>
     HttpMiddleware.cors({
       allowedOrigins: (origin) => isAllowedCorsOrigin(origin, corsOptions),
       allowedMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-      // R-131 / R-142: headers the SDK actually sends on cross-origin requests
-      // (`Last-Event-ID` for SSE resume, `x-opencode-workspace` from the SDK
-      // client, `x-opencode-idempotency-key` read by the session/runtime
-      // routes, `x-octo-trace-id` from the app's perf logger). Without them a
-      // cross-origin *browser* preflight is rejected.
+      // R-131 / R-142: headers the SDK/app actually send on cross-origin
+      // requests (`Last-Event-ID` for SSE resume, `x-opencode-workspace` from
+      // the SDK client, `x-opencode-idempotency-key` read by the
+      // session/runtime routes, `x-octo-trace-id` from the app's perf logger,
+      // and `x-opencode-ticket` for the D12 PTY connect-token fetch). Without
+      // them a cross-origin *browser* preflight is rejected.
       allowedHeaders: [
         "Content-Type",
         "Authorization",
@@ -120,6 +121,7 @@ const cors = (corsOptions?: CorsOptions) =>
         "Last-Event-ID",
         "x-opencode-workspace",
         "x-opencode-idempotency-key",
+        "x-opencode-ticket",
       ],
       // Must stay identical to the legacy Hono instance router
       // (`routes/instance/index.ts`): the middleware overwrites a handler's

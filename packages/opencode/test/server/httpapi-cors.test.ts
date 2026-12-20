@@ -24,6 +24,7 @@ const STATIC_ALLOWED_HEADERS = [
   "Last-Event-ID",
   "x-opencode-workspace",
   "x-opencode-idempotency-key",
+  "x-opencode-ticket",
 ]
 
 // R-131 / R-142：SDK 实际会发送、跨源浏览器预检必须放行的请求头。
@@ -35,6 +36,7 @@ const SDK_REQUEST_HEADERS = [
   "x-opencode-workspace",
   "x-opencode-idempotency-key",
   "x-octo-trace-id",
+  "x-opencode-ticket",
 ]
 
 // 未列入白名单的头：预检响应里绝不能出现（deny-by-default 不能被回显破坏）。
