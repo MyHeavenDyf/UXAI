@@ -189,6 +189,34 @@ describe("agent deliverables", () => {
     }
   })
 
+  test("runs static UI checks and lists failed checks by category", () => {
+    const onCheckUi = mock(() => {})
+    const { root, dispose } = mount({
+      onCheckUi,
+      uiChecks: [
+        {
+          path: "dist/index.html",
+          checks: [
+            { id: "viewport", category: "design", passed: false },
+            { id: "heading", category: "functional", passed: true },
+          ],
+        },
+      ],
+    })
+    try {
+      const button = root.querySelector("[data-agent-deliverable-check-ui]") as HTMLButtonElement | null
+      expect(button).not.toBeNull()
+      button?.click()
+      expect(onCheckUi).toHaveBeenCalledWith(["dist/app.zip", "dist/index.html"])
+      expect(root.querySelector('[data-agent-ui-check-category="design"]')).not.toBeNull()
+      expect(root.querySelector('[data-agent-ui-check-item="viewport"]')?.getAttribute("data-passed")).toBe("false")
+      expect(root.querySelector('[data-agent-ui-check-item="heading"]')?.getAttribute("data-passed")).toBe("true")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
   test("shows an explicit empty state without plans", () => {
     const { root, dispose } = mount({ plans: [] })
     try {

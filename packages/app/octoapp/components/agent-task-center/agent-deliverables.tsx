@@ -3,6 +3,7 @@ import type { JSX } from "solid-js"
 import type { AgentTaskPlan, AgentTaskStep } from "@/context/agent-task"
 import type { RuntimeAgentInstance } from "@/utils/runtime-composition"
 import { useTaskText } from "./text"
+import type { UiCheckResult } from "./ui-consistency"
 
 export type AgentDeliverablesProps = {
   plans?: AgentTaskPlan[]
@@ -26,6 +27,10 @@ export type AgentDeliverablesProps = {
   onClosePreview?: () => void
   downloadingAll?: boolean
   onDownloadAll?: (files: string[], title: string) => void
+  uiChecks?: UiCheckResult[]
+  checkingUi?: boolean
+  uiCheckError?: string
+  onCheckUi?: (files: string[]) => void
   t?: (key: string, params?: Record<string, string | number>) => string
 }
 
@@ -74,6 +79,38 @@ const previewSrc = (preview: NonNullable<AgentDeliverablesProps["preview"]>) => 
  */
 export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
   const t = useTaskText(props.t)
+  const categoryLabel = (category: "design" | "functional" | "interaction") => {
+    switch (category) {
+      case "design":
+        return t("task.uiCheck.category.design")
+      case "functional":
+        return t("task.uiCheck.category.functional")
+      case "interaction":
+        return t("task.uiCheck.category.interaction")
+    }
+  }
+  const checkLabel = (id: string) => {
+    switch (id) {
+      case "viewport":
+        return t("task.uiCheck.viewport")
+      case "styling":
+        return t("task.uiCheck.styling")
+      case "alt":
+        return t("task.uiCheck.alt")
+      case "doctype":
+        return t("task.uiCheck.doctype")
+      case "heading":
+        return t("task.uiCheck.heading")
+      case "hover":
+        return t("task.uiCheck.hover")
+      case "focus":
+        return t("task.uiCheck.focus")
+      case "labels":
+        return t("task.uiCheck.labels")
+      default:
+        return id
+    }
+  }
   const [formStep, setFormStep] = createSignal<string>()
   const [detail, setDetail] = createSignal("")
   const plan = () => {
@@ -124,6 +161,54 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                   ? t("task.deliverables.downloading")
                   : t("task.deliverables.downloadAll")}
               </button>
+            </Show>
+            <Show when={props.onCheckUi !== undefined && planFiles(current()).some((file) => previewKind(file) === "html")}>
+              <button
+                type="button"
+                data-agent-deliverable-check-ui
+                disabled={props.checkingUi}
+                onClick={() => props.onCheckUi?.(planFiles(current()))}
+                style={{ "font-size": "10px", cursor: "pointer", "margin-top": "4px" }}
+              >
+                {props.checkingUi ? t("task.deliverables.checkingUi") : t("task.deliverables.checkUi")}
+              </button>
+            </Show>
+            <Show when={props.uiCheckError}>
+              <div data-agent-ui-check-error style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)" }}>
+                {t("task.deliverables.uiCheckError", { reason: props.uiCheckError ?? "" })}
+              </div>
+            </Show>
+            <Show when={props.uiChecks !== undefined && props.uiChecks.length > 0}>
+              <div data-agent-ui-checks style={{ "margin-top": "6px", "font-size": "11px" }}>
+                <div style={{ "font-weight": 600 }}>{t("task.deliverables.uiChecks")}</div>
+                <For each={props.uiChecks}>
+                  {(result) => (
+                    <div data-agent-ui-check={result.path}>
+                      <div>{result.path}</div>
+                      <For each={["design", "functional", "interaction"] as const}>
+                        {(category) => (
+                          <div data-agent-ui-check-category={category}>
+                            <div>{categoryLabel(category)}</div>
+                            <For each={result.checks.filter((check) => check.category === category)}>
+                              {(check) => (
+                                <div
+                                  data-agent-ui-check-item={check.id}
+                                  data-passed={check.passed ? "true" : "false"}
+                                >
+                                  {checkLabel(check.id)} ·{" "}
+                                  {check.passed
+                                    ? t("task.deliverables.uiCheckPassed")
+                                    : t("task.deliverables.uiCheckFailed")}
+                                </div>
+                              )}
+                            </For>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  )}
+                </For>
+              </div>
             </Show>
             <Show when={props.approveError}>
               <div

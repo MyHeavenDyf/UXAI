@@ -25,6 +25,7 @@ import { AgentDeliverables, previewKind } from "./agent-deliverables"
 import { AgentUsage, type AgentUsageEntry } from "./agent-usage"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
+import { checkHtmlDeliverable, type UiCheckResult } from "./ui-consistency"
 
 /** The titlebar is mounted above the per-session SyncProvider. */
 function optionalSync() {
@@ -103,6 +104,9 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   }>()
   const [previewing, setPreviewing] = createSignal<string>()
   const [previewError, setPreviewError] = createSignal<string>()
+  const [uiChecks, setUiChecks] = createSignal<UiCheckResult[]>()
+  const [checkingUi, setCheckingUi] = createSignal(false)
+  const [uiCheckError, setUiCheckError] = createSignal<string>()
   const workspaceDirectory = () =>
     props.instances?.instances.find((candidate) => candidate.delegationDepth === 0)?.cwd ??
     props.instances?.instances[0]?.cwd
@@ -288,6 +292,23 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       setDownloadingAll(false)
     }
   }
+  const checkUi = async (files: string[]) => {
+    const fileFor = props.fileFor
+    const htmlFiles = files.filter((file) => previewKind(file) === "html")
+    if (fileFor === undefined || htmlFiles.length === 0) return
+    setCheckingUi(true)
+    setUiCheckError(undefined)
+    try {
+      const results = await Promise.all(
+        htmlFiles.map(async (path) => checkHtmlDeliverable(path, (await fileFor(path, workspaceDirectory())).content)),
+      )
+      setUiChecks(results)
+    } catch (error) {
+      setUiCheckError(String(error))
+    } finally {
+      setCheckingUi(false)
+    }
+  }
   createEffect(() => {
     const instance = selected()
     const traceFor = props.traceFor
@@ -452,6 +473,10 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     onDownload={props.fileFor === undefined ? undefined : download}
                     downloadingAll={downloadingAll()}
                     onDownloadAll={props.fileFor === undefined ? undefined : downloadAll}
+                    uiChecks={uiChecks()}
+                    checkingUi={checkingUi()}
+                    uiCheckError={uiCheckError()}
+                    onCheckUi={props.fileFor === undefined ? undefined : checkUi}
                     preview={preview()}
                     previewing={previewing()}
                     previewError={previewError()}
