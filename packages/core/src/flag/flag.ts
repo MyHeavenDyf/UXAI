@@ -121,6 +121,12 @@ export const Flag = {
   get OPENCODE_RUNTIME_MODEL() {
     return process.env["OPENCODE_RUNTIME_MODEL"]
   },
+  // M11-B-3 S2: route product task-plan writes to the DSH agentTeams task
+  // board. `off` (default) keeps the legacy product task-plan write path;
+  // `shadow`/`write` are reserved for the staged adapter.
+  get OPENCODE_RUNTIME_TASK_BOARD() {
+    return process.env["OPENCODE_RUNTIME_TASK_BOARD"]
+  },
   // Per-workspace runtimes (D-066 #1): at most N live DSH processes, and idle
   // ones are reclaimed after the given milliseconds.
   get OPENCODE_RUNTIME_MAX_WORKSPACES() {

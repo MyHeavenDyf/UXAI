@@ -90,6 +90,10 @@ export type PlanStep = {
   stepId: string
   taskId: string
   spec: PlanStepSpec
+  /** DSH team task linked to this step (board-backed plans only). */
+  dshTaskId?: string
+  /** Last observed/known DSH team task revision. */
+  dshRevision?: number
   status: TaskStatus
   /** Derived: a queued step whose dependency failed or was cancelled. */
   blocked: boolean
@@ -322,6 +326,10 @@ function stepPayload(task: RuntimeTask) {
     resumeBlocked?: boolean
     /** Monotonic claim token (P0-09 attempt fencing). */
     fence?: number
+    /** DSH team task linked to this step (board-backed plans only). */
+    dshTaskId?: string
+    /** Last observed/known DSH team task revision. */
+    dshRevision?: number
     claimedAt?: number
     owner?: string
     /** Host process running the current attempt (ninth review P0-05); diagnostic only. */
@@ -404,6 +412,8 @@ function toStep(task: RuntimeTask, statuses: Map<string, TaskStatus>): PlanStep 
     stepId: spec.id,
     taskId: task.id,
     spec,
+    ...(payload.dshTaskId === undefined ? {} : { dshTaskId: payload.dshTaskId }),
+    ...(payload.dshRevision === undefined ? {} : { dshRevision: payload.dshRevision }),
     status: task.status,
     blocked,
     attempts: payload.attempts ?? 0,
