@@ -89,6 +89,7 @@
 | 第二百一十五批 | `844458da4`（trial merge） | M11-A-5 runtime 0.2.2 全量 732/9/0；0.3 重跑中 |
 | 第二百一十六批 | `844458da4`（trial merge） | M11-A-5 runtime 0.3 修复后全量 732/9/0；runtime 完成 |
 | 第二百一十七批 | `844458da4`（trial merge） | M11-A-4 dev 功能/依赖账 + UI_PARITY 处置更新；model-status 190/0 |
+| 第二百一十八批 | `cabe32575`（主分支 code HEAD） | M11-B-6 G2 报告（G2 NOT ACHIEVED）；剩余项清单 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -193,7 +194,7 @@
 | M11-B-3 C-4 S2 写适配 | WIP（任务板 + goals 写桥、写前启用、CAS 冲突回读、failure 透出、Phase 0 映射/开关、Phase 1 board plan 写适配、真实 DSH board plan 集成/依赖/fail/cancel/pause/resume/dispose、task-bridge 路由、board-aware host recovery、read merge、产品 API detail/list merge、board SSE 轮询、jobs read/kill） | `m11/M11-B-3_write-bridge.md` | 控制面 task create/update/setEnabled + goal 写桥；冷会话 409 + CAS/Goal 错误码；写前自动 `setEnabled(root, true)`，CAS 失配回读 `current` 任务；`TeamProjection.failure` 透出到实例/拓扑；Phase 0 映射/开关；Phase 1 `plan-board.ts` create/claim/complete/fail + `octo_plan_*` 按 source 路由 + board plan 直接写单写守卫 + `boardSyncState/boardFailure`；Phase 2 `cancelBoardPlan`、`interruptBoardPlan`/`resumeBoardPlan`、`disposeBoardStep` + 产品 cancel/continue/pause/dispose 路由 + task-bridge create/claim/complete/fail 路由；Phase 3 `recoverInterruptedBoardPlans` + service sweep/onExit/start；`statusBoardPlan`/`readyBoardPlan` 只读合并；产品 API detail/list 走 read merge；board SSE 2s 轮询并发布 updated；`ctx.jobs` read/kill（第二百零二批）；plan-board 20 pass、真实 DSH 0.3/0.2.2 各 **5 pass**、映射 6 pass、legacy 76 pass、S1+S2 35 pass；**flag 默认 off；`plan.step` 仍作 overlay/cache；完整 dispatch→jobs、S3、`octo_plan_*` 收敛未做** |
 | M11-B-4 C-4 S3 清理 | 未执行 | — | |
 | M11-B-5 M10-E Agent Instance | WIP（E-1/E-2 首片 + E-4 重启证据 + 状态证据 + E-3 拓扑与实例接线 + E-5 原生底座核验 + finishedAt + AT-07 后端 + failure 透出） | `m11/M11-B-5_agent-instance.md` | 稳定 `dsh:<节点>` 实例、家族/父边、投影/实例富化、双栈 `agent-instances` 路由；事件证据状态映射与 finishedAt；真实 DSH 父子/三层/catalog/stopRuntime 重启；E-3 不再按 agent 名兜底、无步骤 owner/子实例可见、真实实例层级与状态、waiting/blocked/lost 非空闲；E-5 原生服务/路由（`ctx.jobs` list/read/kill）、agentTeams 启用与 `subagent.maxDepth=2` 已验；TeamProjection.failure 透出；**starting/recovering/lost、产品侧去重写 S2、AT-07 产品 Dock 展示条件/GUI 未做** |
-| M11-B-6 C-4 S4 / G2 验证 | WIP（工具面快照 + S2 证据 + 当前 HEAD runtime/server/app/desktop 全量；全量测于 code HEAD `653ad9346`，batch 202 后待重跑） | `m11/M11-B-6_tool-surface.md` | 0.3 52 / 0.2.2 53 个工具；`team_task_*`/`goal_*`/`job_*`/`todo_write`/`subagent*` 模型可见；9 个 `octo_plan_*` 仍暴露（薄包装部分落地，S3 未收敛）；**全量 runtime 0.3/0.2.2 各 728 pass / 9 skip / 0 fail**（737 tests/101 files）；**server DSH 312/1/10、in-tree 317/1/5、app 2098/278/3、desktop 338/0、typecheck exit 0**；双写守卫/CAS/冷会话已完成；jobs read/kill 已做（目标 S1+S2 35 pass）；**G2 报告、完整 dispatch→jobs、S3 未做** |
+| M11-B-6 C-4 S4 / G2 验证 | WIP（G2 报告已出，**G2 NOT ACHIEVED**；工具面 + S2 证据 + 当前 HEAD 全量；全量测于 `653ad9346`，batch 202 后待重跑） | `m11/M11-B-6_tool-surface.md`、`m11/STAGE_REPORT_G2.md` | 0.3 52 / 0.2.2 53 个工具；`team_task_*`/`goal_*`/`job_*`/`todo_write`/`subagent*` 模型可见；9 个 `octo_plan_*` 仍暴露；全量 runtime 0.3/0.2.2 各 728/9/0；server DSH 312/1/10、in-tree 317/1/5、app 2098/278/3、desktop 338/0、typecheck exit 0；双写守卫/CAS/冷会话完成；jobs read/kill 完成；**剩余完整 dispatch→jobs、S3、`octo_plan_*` 收敛、AT-07 Dock、最终全量重跑；G2 未达成** |
 
 ## M11-C（工作台，G2 后）
 

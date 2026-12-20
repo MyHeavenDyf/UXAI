@@ -22,6 +22,8 @@
 - **版本差异**：0.3 有 `document_*` 三件套；0.2.2 有 `office_*` 三件套与 `working_directory`。两边都保留 `team_task_*`/`goal_*`/`job_*`/`octo_plan_*`。
 - **G2 仍未达成**：jobs read/kill bridge 已做，但完整 dispatch→`ctx.jobs` 接入、S3 清理、G2 报告未完成；`plan.step` 仍为 overlay/cache，尚未改为 no-step-row 方案。server DSH 10 条失败均为已知类别（5 UI fallback + Studio board + 4 M10-C-3 preset drift），无新增；app fail/errors 与上一轮相同（工作区含并发未提交 app 改动）。
 
+> **G2 报告**：`STAGE_REPORT_G2.md`（2026-12-20，第二百一十八批）给出当前证据与未达成原因；本报告不签署 G2，G2 仍为 NOT ACHIEVED。
+
 ## S2 证据（第一百八十七～二百零二批）
 
 - 任务板映射/开关（第一百八十七批）、`PlanBoard` create/claim/complete/fail（第一百八十八批）、真实 DSH 0.3/0.2.2 `M11-B-3` 5 pass（第一百八十九批）、read merge 与产品 API detail/list（第一百九十七/一百九十八批）、board SSE 轮询（第一百九十九批）已落地。
