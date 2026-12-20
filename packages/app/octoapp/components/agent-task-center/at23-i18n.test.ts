@@ -388,6 +388,14 @@ const newKeys = [
   "eventStream.offline",
   "voice.dictation",
   "voice.stopDictation",
+  "insight.tool.read",
+  "insight.tool.grep",
+  "insight.tool.glob",
+  "insight.tool.write",
+  "insight.tool.agent",
+  "insight.tool.agentDefault",
+  "insight.tool.extractDocument",
+  "insight.composer.placeholder",
 ] as const
 
 describe("M11-0-7 AT-23", () => {
@@ -548,6 +556,18 @@ describe("M11-0-7 AT-23", () => {
         "../../pages/make/components/voice-input.tsx",
         ['language.t("voice.dictation")', 'language.t("voice.stopDictation")'],
       ],
+      [
+        "../../pages/insight/components/result-viewer/tab-bar.tsx",
+        ['language.t("fileManager.title")'],
+      ],
+      [
+        "../../pages/insight/index.tsx",
+        ['language.t("insight.composer.placeholder")'],
+      ],
+      [
+        "../../pages/insight/components/insight-turn.tsx",
+        ["withInsightToolTitles(i18n, language.t)", '"insight.tool.read"'],
+      ],
     ]
     for (const [path, needles] of sources) {
       const source = await Bun.file(new URL(path, import.meta.url)).text()
@@ -587,6 +607,16 @@ describe("M11-0-7 AT-23", () => {
       new URL("../../pages/studio/studio-conversation.tsx", import.meta.url),
     ).text()
     expect(studioConversation).not.toContain(">文件管理<")
+    const insightTabBar = await Bun.file(
+      new URL("../../pages/insight/components/result-viewer/tab-bar.tsx", import.meta.url),
+    ).text()
+    expect(insightTabBar).not.toContain(">文件管理<")
+    expect(insightPage).not.toContain('"请描述您的需求..."')
+    const insightTurn = await Bun.file(
+      new URL("../../pages/insight/components/insight-turn.tsx", import.meta.url),
+    ).text()
+    expect(insightTurn).not.toContain('"读取文件"')
+    expect(insightTurn).not.toContain('"子任务分析"')
   })
 
   test("insight-turn 关键中文标签已改走 i18n", async () => {

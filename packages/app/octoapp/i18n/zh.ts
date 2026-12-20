@@ -1846,4 +1846,13 @@ export const dict = {
 
   "voice.dictation": "听写",
   "voice.stopDictation": "停止听写",
+
+  "insight.tool.read": "读取文件",
+  "insight.tool.grep": "检索内容",
+  "insight.tool.glob": "查找文件",
+  "insight.tool.write": "写入产物",
+  "insight.tool.agent": "子任务分析",
+  "insight.tool.agentDefault": "子任务分析",
+  "insight.tool.extractDocument": "提取文档正文",
+  "insight.composer.placeholder": "请描述您的需求...",
 } satisfies Partial<Record<Keys, string>>

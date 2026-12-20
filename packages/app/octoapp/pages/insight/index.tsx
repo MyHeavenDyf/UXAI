@@ -3014,7 +3014,7 @@ function InsightContent() {
                         mentionSelections={mentionSelections()}
                         setMentionSelections={setMentionSelections}
                         initialDocJSON={promptDoc()}
-                        placeholder={mcpSelection()?.preset.placeholder ?? "请描述您的需求..."}
+                        placeholder={mcpSelection()?.preset.placeholder ?? language.t("insight.composer.placeholder")}
                         onContentChange={handleComposerContentChange}
                         onInitialContent={setPrompt}
                         onSubmit={() => void handleSubmit("enter")}
@@ -3279,7 +3279,7 @@ function InsightContent() {
                     mentionSelections={mentionSelections()}
                     setMentionSelections={setMentionSelections}
                     initialDocJSON={promptDoc()}
-                    placeholder={mcpSelection()?.preset.placeholder ?? "请描述您的需求..."}
+                    placeholder={mcpSelection()?.preset.placeholder ?? language.t("insight.composer.placeholder")}
                     onContentChange={handleComposerContentChange}
                     onInitialContent={setPrompt}
                     onSubmit={() => void handleSubmit("enter")}

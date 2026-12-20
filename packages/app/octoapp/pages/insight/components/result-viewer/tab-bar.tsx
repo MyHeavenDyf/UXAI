@@ -5,6 +5,7 @@ import type { ResultTab } from "./tab-store"
 import { IconTabClose } from "../../icons"
 import { IconFolder } from "../../icons/design-files-icons"
 import { TruncatedText } from "./truncated-text"
+import { useLanguage } from "@/context/language"
 
 export function TabBar(props: {
   tabs: ResultTab[]
@@ -17,6 +18,8 @@ export function TabBar(props: {
   viewMode?: "tabs" | "files"
   onViewModeChange?: (mode: "tabs" | "files") => void
 }): JSX.Element {
+  const language = useLanguage()
+
   return (
     <div
       class="flex items-center shrink-0 px-[16px] gap-[8px]"
@@ -50,7 +53,7 @@ export function TabBar(props: {
             size={16}
             style={{ color: props.viewMode === "files" ? "var(--octo-brand)" : "#666" }}
           />
-          <span>文件管理</span>
+          <span>{language.t("fileManager.title")}</span>
         </button>
         <Show when={props.tabs.length > 0}>
           <div class="w-px h-4 shrink-0" style={{ background: "var(--octo-border-divider)", "border-radius": "999px" }} />

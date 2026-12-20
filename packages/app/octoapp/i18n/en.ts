@@ -1906,4 +1906,13 @@ export const dict = {
 
   "voice.dictation": "Dictation",
   "voice.stopDictation": "Stop dictation",
+
+  "insight.tool.read": "Read file",
+  "insight.tool.grep": "Search content",
+  "insight.tool.glob": "Find files",
+  "insight.tool.write": "Write output",
+  "insight.tool.agent": "Subtask analysis",
+  "insight.tool.agentDefault": "Subtask analysis",
+  "insight.tool.extractDocument": "Extract document text",
+  "insight.composer.placeholder": "Describe your needs...",
 }
