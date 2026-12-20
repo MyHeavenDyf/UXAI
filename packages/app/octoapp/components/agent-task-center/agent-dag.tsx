@@ -130,6 +130,9 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
   )
   const visibleSteps = (steps: readonly AgentTaskStep[]) =>
     steps.filter((step) => visibleIds().has(step.stepId))
+  const visibleEdges = createMemo(() =>
+    edges().filter((edge) => visibleIds().has(edge.from) && visibleIds().has(edge.to)),
+  )
   const agentLanes = createMemo(() => {
     const steps = plan()?.steps ?? []
     const grouped = steps.reduce((map, step) => {
@@ -265,7 +268,7 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
               </div>
             </Show>
             <div data-agent-dag-edges style={{ "margin-top": "4px" }}>
-              <For each={edges()}>
+              <For each={visibleEdges()}>
                 {(edge) => (
                   <div
                     data-agent-dag-edge={`${edge.from}:${edge.to}`}

@@ -229,10 +229,12 @@ describe("agent plan DAG", () => {
     const { root, dispose } = mount({ plans: [largePlan] })
     try {
       expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(100)
+      expect(root.querySelectorAll("[data-agent-dag-edge]")).toHaveLength(99)
       const more = root.querySelector("[data-agent-dag-show-more]") as HTMLButtonElement | null
       expect(more).not.toBeNull()
       more?.click()
       expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(120)
+      expect(root.querySelectorAll("[data-agent-dag-edge]")).toHaveLength(119)
     } finally {
       dispose()
       root.remove()
