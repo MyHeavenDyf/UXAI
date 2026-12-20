@@ -2,11 +2,12 @@
 
 - 日期：2026-12-21（第二百七十批）
 - 状态：**WIP** — 计划步骤依赖节点/边、阻塞与影响范围、Agent 跳转、关键路径、图形化 SVG 连线与 AT-09 核心路径已验证；真正虚拟化、增量更新与性能测试未完成。
-- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）、`8a4e99371`（关键路径）、`19fcafb4b`（传递失败影响）、`1855a1b57`（分层视图）、`49414bf51`（分层列布局）、`f4aa763c0`（按 Agent 泳道）、`e59a8b96f`（返回 DAG 保留选中步骤）、`60aabbcd2`（阻塞步骤进入失败依赖 Agent）、`3012d4fa5`（大规模 DAG 有界渲染）、`0670b925e`（隐藏窗口外节点边）、`8ce3d1a10`（Graph 视图/SVG 边）、`3a9bac7af`（列表窗口虚拟化）
+- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）、`8a4e99371`（关键路径）、`19fcafb4b`（传递失败影响）、`1855a1b57`（分层视图）、`49414bf51`（分层列布局）、`f4aa763c0`（按 Agent 泳道）、`e59a8b96f`（返回 DAG 保留选中步骤）、`60aabbcd2`（阻塞步骤进入失败依赖 Agent）、`3012d4fa5`（大规模 DAG 有界渲染）、`0670b925e`（隐藏窗口外节点边）、`8ce3d1a10`（Graph 视图/SVG 边）、`3a9bac7af`（列表窗口虚拟化）、`2bc7e6021`（增量更新测试）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-dag,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
 
+- 增量更新：计划追加新步骤后，列表窗口的滚动偏移与选中步骤保持；新增步骤由响应式资源更新，不重置窗口（`2bc7e6021`）。
 - 列表虚拟化：列表视图按 listScroll 只渲染 20 行窗口，滚动位置决定窗口；1000 步计划起始与滚动后均只生成 20 个节点 DOM；层/泳道/Graph 仍按 visibleCount 有界（`3a9bac7af`）。
 - Graph 视图：节点按依赖层绝对定位，dependsOn 边用 SVG line 绘制；仍受 visibleCount/visibleEdges 有界约束（`8ce3d1a10`）。
 - `AgentDag` 从真实产品计划读取步骤：

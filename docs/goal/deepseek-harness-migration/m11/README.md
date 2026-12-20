@@ -236,6 +236,7 @@
 | 第三百六十四批 | `fedf25efa`（M11-C-2 完成判定） | Inspector 真实 trace/结构化 attempt/checkpoint/evidence 与 AT-09 达成；无代码；C-4 仍 BLOCKED |
 | 第三百六十五批 | `fd093aebd`（M11-C-3 完成判定） | Agent 启动/完成真实事件 + 协作事件时间线；timeline 9/0；app 全量 2154/278/3（10949 expect）；C-3 标记 DONE；C-4 仍 BLOCKED |
 | 第三百六十六批 | `3a9bac7af`（M11-C-1 列表虚拟化） | 列表 20 行滚动窗口；1000 步测试只渲染 20 节点；app 全量 2155/278/3（10953 expect）；层/图虚拟化与增量更新未做 |
+| 第三百六十七批 | `2bc7e6021`（M11-C-1 增量测试） | 追加步骤后窗口/选中保持；DAG 8/0；app 全量 2156/278/3（10958 expect）；层/图虚拟化未做 |
 | 第三百四十八批 | `10ef870c1`（M11-C-6 计划处置集中） | Task Center 直接对 awaiting_disposition 步骤 completed/terminated/retry，与 needs-operator 回执同处；app 全量 2147/278/3（10825 expect）；Cost/历史/AT-11 未做 |
 
 ## 提交说明索引（M11 实现类提交）
