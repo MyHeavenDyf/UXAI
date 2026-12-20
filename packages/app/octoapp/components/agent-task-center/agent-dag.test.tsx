@@ -210,4 +210,32 @@ describe("agent plan DAG", () => {
       root.remove()
     }
   })
+
+  test("bounds large DAG rendering and lets the operator show more", () => {
+    const largePlan: AgentTaskPlan = {
+      ...plan,
+      steps: Array.from({ length: 120 }, (_, index) =>
+        step({
+          stepId: `s${index}`,
+          title: `s${index}`,
+          spec: {
+            id: `s${index}`,
+            title: `s${index}`,
+            ...(index === 0 ? {} : { dependsOn: [`s${index - 1}`] }),
+          },
+        }),
+      ),
+    }
+    const { root, dispose } = mount({ plans: [largePlan] })
+    try {
+      expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(100)
+      const more = root.querySelector("[data-agent-dag-show-more]") as HTMLButtonElement | null
+      expect(more).not.toBeNull()
+      more?.click()
+      expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(120)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })

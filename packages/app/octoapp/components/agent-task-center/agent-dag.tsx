@@ -27,6 +27,7 @@ const stepMatches = (step: AgentTaskStep, instance: RuntimeAgentInstance) =>
 export function AgentDag(props: AgentDagProps): JSX.Element {
   const t = useTaskText(props.t)
   const [view, setView] = createSignal<"list" | "layers" | "lanes">("layers")
+  const [visibleCount, setVisibleCount] = createSignal(100)
   const plan = () => {
     const plans = props.plans ?? []
     const instance = props.instance
@@ -124,6 +125,11 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
       .sort(([left], [right]) => left - right)
       .map(([layer, steps]) => ({ layer, steps }))
   })
+  const visibleIds = createMemo(
+    () => new Set((plan()?.steps ?? []).slice(0, visibleCount()).map((step) => step.stepId)),
+  )
+  const visibleSteps = (steps: readonly AgentTaskStep[]) =>
+    steps.filter((step) => visibleIds().has(step.stepId))
   const agentLanes = createMemo(() => {
     const steps = plan()?.steps ?? []
     const grouped = steps.reduce((map, step) => {
@@ -319,7 +325,7 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
                       <div style={{ "font-size": "10px", "font-weight": 600 }}>
                         {t("task.dag.layer", { count: group.layer })}
                       </div>
-                      <For each={group.steps}>{(step) => stepNode(step)}</For>
+                      <For each={visibleSteps(group.steps)}>{(step) => stepNode(step)}</For>
                     </div>
                   )}
                 </For>
@@ -343,14 +349,24 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
                       style={{ "min-width": "200px", flex: "1 1 200px" }}
                     >
                       <div style={{ "font-size": "10px", "font-weight": 600 }}>{group.lane}</div>
-                      <For each={group.steps}>{(step) => stepNode(step)}</For>
+                      <For each={visibleSteps(group.steps)}>{(step) => stepNode(step)}</For>
                     </div>
                   )}
                 </For>
               </div>
             </Show>
             <Show when={view() === "list"}>
-              <For each={current().steps}>{(step) => stepNode(step)}</For>
+              <For each={visibleSteps(plan()?.steps ?? [])}>{(step) => stepNode(step)}</For>
+            </Show>
+            <Show when={(plan()?.steps.length ?? 0) > visibleCount()}>
+              <button
+                type="button"
+                data-agent-dag-show-more
+                onClick={() => setVisibleCount((value) => value + 100)}
+                style={{ "font-size": "10px", cursor: "pointer", "margin-top": "6px" }}
+              >
+                {t("task.dag.showMore")}
+              </button>
             </Show>
           </>
         )}

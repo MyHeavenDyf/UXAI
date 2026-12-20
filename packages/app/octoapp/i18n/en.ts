@@ -1969,6 +1969,7 @@ export const dict = {
   "task.dag.layer": "Layer {{count}}",
   "task.dag.lanesView": "Lanes",
   "task.dag.unassigned": "Unassigned",
+  "task.dag.showMore": "Show more",
   "task.deliverables.title": "Delivery & acceptance",
   "task.deliverables.empty": "No deliverables",
   "task.deliverables.result": "Result",

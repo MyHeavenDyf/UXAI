@@ -1910,6 +1910,7 @@ export const dict = {
   "task.dag.layer": "层 {{count}}",
   "task.dag.lanesView": "泳道",
   "task.dag.unassigned": "未分配",
+  "task.dag.showMore": "显示更多",
   "task.deliverables.title": "交付与验收",
   "task.deliverables.empty": "暂无交付物",
   "task.deliverables.result": "结果",
