@@ -35,6 +35,10 @@ function optionalSync() {
 const traceSessionID = (instance: RuntimeAgentInstance) =>
   instance.productSessionID ?? (instance.id.startsWith("dsh:") ? instance.id.slice("dsh:".length) : instance.id)
 
+/** The runtime `/usage` and projection routes resolve the DSH session id. */
+const dshSessionID = (instance: RuntimeAgentInstance) =>
+  instance.id.startsWith("dsh:") ? instance.id.slice("dsh:".length) : instance.id
+
 export type AgentInstancesEntryViewProps = {
   instances?: RuntimeAgentInstances
   sessionID?: string
@@ -90,7 +94,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     () => {
       const instance = selected()
       if (instance === undefined || props.usageFor === undefined) return undefined
-      return { instanceID: instance.id, sessionID: traceSessionID(instance) }
+      return { instanceID: instance.id, sessionID: dshSessionID(instance) }
     },
     async (source) => props.usageFor?.(source.sessionID),
   )

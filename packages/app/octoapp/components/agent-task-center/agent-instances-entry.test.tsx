@@ -240,6 +240,7 @@ describe("agent instances titlebar entry", () => {
       const usageTab = root.querySelector('[data-agent-inspector-tab="usage"]') as HTMLButtonElement | null
       usageTab?.click()
       expect(await waitFor(() => root.querySelector("[data-agent-usage]") !== null)).toBe(true)
+      expect(usageFor).toHaveBeenCalledWith("a")
       expect(root.querySelector("[data-agent-usage-input]")?.textContent).toContain("10")
       expect(root.querySelector("[data-agent-usage-reasoning]")?.textContent).toContain("未知")
       const inspectorTab = root.querySelector('[data-agent-inspector-tab="inspector"]') as HTMLButtonElement | null

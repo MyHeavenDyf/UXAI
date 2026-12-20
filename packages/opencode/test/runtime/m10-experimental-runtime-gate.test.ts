@@ -433,6 +433,35 @@ describeM10("M10-0-4 experimental runtime routes", () => {
     expect(full.trace?.turns?.[0]?.steps?.[0]?.attempts?.length ?? 0).toBeGreaterThan(0)
     expect(Array.isArray(full.trace?.toolCalls)).toBe(true)
   }, 240_000)
+
+  test("M11-C-6: both HTTP stacks expose real token usage for the DSH session id", async () => {
+    const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+
+    const created = await createRuntimeSession({ directory: workspace, title: "m11 c6 usage" })
+    const mapping = RuntimeSessionMap.byOctoSession(created.id)!
+    await promptRuntimeSession(created.id, [{ type: "text", text: "c6 usage probe" }])
+    expect(await idle(mapping.dshSessionID)).toBe(true)
+
+    const legacy = await appFor("hono")
+    const effect = await appFor("effect-httpapi")
+    const bodies: Record<string, unknown> = {}
+    for (const [label, app] of [
+      ["hono", legacy],
+      ["effect-httpapi", effect],
+    ] as const) {
+      const response = await app.request(`/experimental/runtime/session/${mapping.dshSessionID}/usage`)
+      expect(response.status).toBe(200)
+      const body = (await response.json()) as {
+        usage?: { uncachedInputTokens?: number; outputTokens?: number } | null
+      }
+      expect(body.usage).not.toBeNull()
+      expect(typeof body.usage?.uncachedInputTokens).toBe("number")
+      expect(typeof body.usage?.outputTokens).toBe("number")
+      bodies[label] = body
+    }
+    expect(bodies["effect-httpapi"]).toEqual(bodies["hono"])
+  }, 240_000)
 })
 
 describe("M10-0-4 experimental runtime routes with the switch off", () => {
