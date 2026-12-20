@@ -134,6 +134,7 @@
 | 第二百六十批 | `—`（D-C4-7 收口） | S2/S3 按 D-C4-7 收口：guarded overlay/cache、字面 no-step-row/物理 overlay 表拆分后置；G2 剩余 plan Dock/R-167/签署 |
 | 第二百六十一批 | `—`（G2 签署） | G2 ACHIEVED：D-C4-7 + AT-07 标题栏证据；残余 plan Dock BLOCKED、R-167 open；M11-C 尚未开始 |
 | 第二百六十二批 | `fd2bf5ff1`（M11-C-2 首片） | 后端 trace 查询（cursor/eventState/messages，两栈同构）；真实 DSH 0.3/0.2.2 trace 各 1/0；runtime 全量 0.3/0.2.2 各 743/9/0；Inspector UI/AT-09 未做 |
+| 第二百六十三批 | `c6d4d62fe`（M11-C-2 结构化） | `trace.turns`/`trace.toolCalls` 从真实 turn/step/tool 事件构建；单测 3/0、真实 DSH trace 各 1/0（30 expect）、gate 14/0、S1 26/0、typecheck 0；Attempt/Checkpoint/Evidence/UI/AT-09 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -245,7 +246,7 @@
 | 条目 | 状态 | 备注 |
 | --- | --- | --- |
 | M11-C-1 M10-F-1 Agent Tree/DAG | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |
-| M11-C-2 M10-F-2 Inspector | WIP（后端 trace 首片） | G2 已达成；后端 cursor-paged trace 查询已落地（第二百六十二批）；Inspector UI/结构化 Turn/Tool/Attempt 与 AT-09 未做；见 `m11/M11-C-2_inspector.md` |
+| M11-C-2 M10-F-2 Inspector | WIP（后端 trace + 结构化 turn/step/tool） | G2 已达成；cursor-paged trace（第二百六十二批）与 Turn/Step/Tool Call 结构化视图（第二百六十三批）已落地；Attempt/Checkpoint/Evidence、Inspector UI 与 AT-09 未做；见 `m11/M11-C-2_inspector.md` |
 | M11-C-3 M10-F-3 协作时间线 | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |
 | M11-C-4 M10-F-4 四视图布局 | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |
 | M11-C-5 M10-G 交付与验收中心 | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |

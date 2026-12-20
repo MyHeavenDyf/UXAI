@@ -565,6 +565,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百六十批（M11-B-3/4）— D-C4-7 收口 S2/S3（guarded overlay/cache；字面 no-step-row 后置）
 - 第二百六十一批（M11-B-6）— G2 签署：D-C4-7 + AT-07 标题栏证据；残余 plan Dock/R-167；M11-C 尚未开始
 - 第二百六十二批（M11-C-2）— 后端 trace 查询首片（cursor/eventState/messages；真实 DSH 0.3/0.2.2 各 1/0）；Inspector UI/AT-09 未做
+- 第二百六十三批（M11-C-2）— trace 结构化 turns/steps/toolCalls（单测 3/0；真实 DSH 各 1/0；gate 14/0；S1 26/0）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
