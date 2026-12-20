@@ -28,6 +28,9 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
   const t = useTaskText(props.t)
   const [view, setView] = createSignal<"list" | "layers" | "lanes" | "graph">("layers")
   const [visibleCount, setVisibleCount] = createSignal(100)
+  const [listScroll, setListScroll] = createSignal(0)
+  const listRowHeight = 84
+  const listWindowSize = 20
   const plan = () => {
     const plans = props.plans ?? []
     const instance = props.instance
@@ -130,6 +133,12 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
   )
   const visibleSteps = (steps: readonly AgentTaskStep[]) =>
     steps.filter((step) => visibleIds().has(step.stepId))
+  const listVirtual = createMemo(() => {
+    const steps = plan()?.steps ?? []
+    const start = Math.max(0, Math.floor(listScroll() / listRowHeight) - 2)
+    const end = Math.min(steps.length, start + listWindowSize)
+    return { steps: steps.slice(start, end), start, total: steps.length }
+  })
   const visibleEdges = createMemo(() =>
     edges().filter((edge) => visibleIds().has(edge.from) && visibleIds().has(edge.to)),
   )
@@ -461,7 +470,28 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
               </div>
             </Show>
             <Show when={view() === "list"}>
-              <For each={visibleSteps(plan()?.steps ?? [])}>{(step) => stepNode(step)}</For>
+              <div
+                data-agent-dag-virtual-list
+                style={{ "max-height": "420px", overflow: "auto", "margin-top": "6px" }}
+                onScroll={(event) => setListScroll(event.currentTarget.scrollTop)}
+              >
+                <div style={{ position: "relative", height: `${listVirtual().total * listRowHeight}px` }}>
+                  <For each={listVirtual().steps}>
+                    {(step, index) => (
+                      <div
+                        style={{
+                          position: "absolute",
+                          top: `${(listVirtual().start + index()) * listRowHeight}px`,
+                          left: "0",
+                          right: "0",
+                        }}
+                      >
+                        {stepNode(step)}
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </div>
             </Show>
             <Show when={(plan()?.steps.length ?? 0) > visibleCount()}>
               <button

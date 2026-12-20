@@ -256,4 +256,30 @@ describe("agent plan DAG", () => {
       root.remove()
     }
   })
+
+  test("virtualizes the list view window over a large plan", async () => {
+    const largePlan: AgentTaskPlan = {
+      ...plan,
+      steps: Array.from({ length: 1000 }, (_, index) => step({ stepId: `s${index}`, title: `s${index}` })),
+    }
+    const { root, dispose } = mount({ plans: [largePlan] })
+    try {
+      const list = root.querySelector('[data-agent-dag-view="list"]') as HTMLButtonElement | null
+      list?.click()
+      const viewport = root.querySelector("[data-agent-dag-virtual-list]") as HTMLElement | null
+      expect(viewport).not.toBeNull()
+      expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(20)
+      if (viewport) {
+        viewport.scrollTop = 5000
+        viewport.dispatchEvent(new Event("scroll", { bubbles: true }))
+        await Promise.resolve()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(20)
+        expect(root.querySelector("[data-agent-dag-node]")?.getAttribute("data-agent-dag-node")).not.toBe("s0")
+      }
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })
