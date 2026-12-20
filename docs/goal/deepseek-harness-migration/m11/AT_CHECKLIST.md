@@ -7,7 +7,7 @@
 | 验收 | 内容 | 状态 | 证据 / 缺口 |
 | --- | --- | --- | --- |
 | AT-25 | 终端面板实机：打开/新建/关闭/拖拽/尺寸/断线重连；`/pty` ticket+origin；桌面菜单/快捷键 | 部分达成 | 接线与命令已完成（terminal-wiring 5 pass；pty ticket/httpapi-pty 9 pass）；**GUI 实机待 M11-0-14** |
-| AT-26 | 英文界面零中文泄漏（任务中心/收据/计划/文件传输/上下文用量/定时任务/C-1/错误 toast） | 部分达成 | 任务书点名面均已 i18n：任务中心/文件传输/上下文用量/C-1/会话菜单/eventStream/发送失败 toast/定时任务组件；**第一百六十三批** 补 `/insight` 页级 toast/notice 与崩溃兜底（31 key，at23-i18n 6 pass）；D-I18N-1 回落策略已记录；**local-file-ops/result-viewer 组件 toast、非 toast UI 与 GUI 走查待续** |
+| AT-26 | 英文界面零中文泄漏（任务中心/收据/计划/文件传输/上下文用量/定时任务/C-1/错误 toast） | 部分达成 | 任务书点名面均已 i18n：任务中心/文件传输/上下文用量/C-1/会话菜单/eventStream/发送失败 toast/定时任务组件；**第一百六十三批** 补 `/insight` 页级 toast/notice 与崩溃兜底；**第一百七十批** 补 local-file-ops/materialize-notify/FileFallback toast（21 key，local-file-ops 8 + materialize-notify 2 + at23 6 pass，insight 519 pass）；D-I18N-1 回落策略已记录；**result-viewer/action-bar 其余 toast 与非 toast 中文、file-manager 组件中文与 GUI 走查待续** |
 | AT-27 | `/make` 与 `/insight` 双会话面一致性（计划 Dock/收据/C-1 入口） | 部分达成 | insight 挂 Dock+收据、make 加 C-1 入口（m11-0-8 coverage 3 pass）；**GUI 四入口走查待 M11-0-14** |
 | AT-28 | 安全残留回归：R-166 / R-164 / R-163 残留 / R-165 / R-159 | 部分达成 | R-166（R1–R4）、R-164（L1–L7）、R-163 残留（D1/Z1–Z3/H1/X1–X2）、R-159 7 处 iframe（preview-sandbox 测试）已自动化通过；R-165① studio_mode/幂等键已修（真实 DSH 测试）；**GUI 预览/导出/PDF 待 M11-0-14**；R-165 其余 5 条与 OWN_AI_SANDBOX 未做 |
 | AT-29 | dev 集成回归（model-status/Memory/fork/CORS/SSE/授权/沙箱/消息顺序） | 未执行 | M11-A 未做 |

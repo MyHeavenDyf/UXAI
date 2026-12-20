@@ -32,6 +32,7 @@
 > **第一百六十七批（`c1e4405f7`）**：M11-B-5 实例状态证据——事件桥记录开放 tool/待决 approval/DSH turn-end kind；状态映射 waiting_approval/waiting_agent/waiting_tool/running/queued/blocked/failed/cancelled/succeeded/idle/unknown；真实 DSH root idle/子 succeeded，0.3/0.2.2 各 1 pass。
 > **第一百六十八批（`3cab268e1`）**：M10-E-3 Agent 拓扑改造——不按 agent 名兜底（step 节点）、无步骤 owner 保留、waiting/blocked/lost 不再显示为空闲；agent-topology 7 pass + i18n 17 pass；app typecheck exit 0。
 > **第一百六十九批（文档）**：M11-B-5 E-5 原生底座核验——`jobController` 以进程内 `ctx.jobs` 路由替代（任务书允许）；C-4 S1 单元 24 pass、真实 DSH 0.3 2 pass；M11-B-3 真实 DSH 2 pass（任务板写入 + 首次写前启用 Agent Teams）；产品侧去重写仍待 S2。
+> **第一百七十批（`fef68f6dd`）**：M11-0-7 本地文件操作/落盘失败提示 i18n——local-file-ops/materialize-notify 接受可选 translator，调用方传 `language.t`，FileFallback toast 一并处理；新增 21 个 en/zh key；local-file-ops 8 + materialize-notify 2 + at23 6 pass，insight 目录 519 pass；app typecheck exit 0。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
