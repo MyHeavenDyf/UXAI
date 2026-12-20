@@ -256,4 +256,73 @@ export async function failBoardStep(
   }
 }
 
+/**
+ * Finalize a board-backed cancellation: the product plan becomes cancelled,
+ * then every queued/running board task is deleted. Dependents are deleted
+ * before their dependencies because DSH refuses to delete a task that still
+ * blocks another task.
+ */
+export async function cancelBoardPlan(
+  planId: string,
+  port: PlanBoardPort = defaultPort,
+): Promise<PlanStatus> {
+  const before = TaskPlan.status(planId)
+  if (before.source !== "board") throw new Error(`plan "${planId}" is not board-backed`)
+  const sessionID = sessionOf(before)
+  const cancellable = before.steps.filter((step) => step.status === "queued" || step.status === "running")
+  const cancelled = withBoardWrite(() => TaskPlan.cancel(planId))
+  const order: PlanStep[] = []
+  const visiting = new Set<string>()
+  const visit = (step: PlanStep) => {
+    if (visiting.has(step.stepId)) return
+    visiting.add(step.stepId)
+    for (const other of cancellable) {
+      if ((other.spec.dependsOn ?? []).includes(step.stepId)) visit(other)
+    }
+    order.push(step)
+  }
+  for (const step of cancellable) visit(step)
+  for (const step of order) {
+    const current = cancelled.steps.find((candidate) => candidate.stepId === step.stepId)
+    if (!current) continue
+    const link = boardLinkOf(TaskRegistry.get(current.taskId)?.payload)
+    if (!link) {
+      updatePlan(planId, {
+        boardSyncState: "failed",
+        boardFailure: `step "${current.stepId}" has no DSH task link`,
+      })
+      continue
+    }
+    try {
+      const result = await port.updateTask(
+        sessionID,
+        boardUpdateRequest({ ...current, dshTaskId: link.dshTaskId, dshRevision: link.dshRevision }, "delete", link.dshRevision),
+      )
+      if (!result) throw new Error(`DSH task board is not live for plan "${planId}"`)
+      linkStep(current.taskId, result.task)
+    } catch (cause) {
+      // A dependent that was already terminal can still hold a blockedBy edge.
+      // Release instead of deleting so cancellation does not leave a hard
+      // failure; the plan is already cancelled in the overlay.
+      if (cause instanceof ControlPlaneError && cause.code === "TEAM_TASK_HAS_DEPENDENTS") {
+        try {
+          const released = await port.updateTask(sessionID, {
+            taskId: link.dshTaskId,
+            expectedRevision: link.dshRevision,
+            action: "release",
+          })
+          if (released) linkStep(current.taskId, released.task)
+          continue
+        } catch (releaseCause) {
+          updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(releaseCause) })
+          throw releaseCause
+        }
+      }
+      updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(cause) })
+      throw cause
+    }
+  }
+  return TaskPlan.status(planId)
+}
+
 export * as PlanBoard from "./plan-board"

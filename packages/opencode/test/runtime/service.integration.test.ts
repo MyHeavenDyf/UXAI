@@ -1503,7 +1503,9 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       "../../src/runtime/session-view"
     )
     const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
-    const { claimBoardStep, createBoardPlan, failBoardStep } = await import("../../src/runtime/plan-board")
+    const { cancelBoardPlan, claimBoardStep, createBoardPlan, failBoardStep } = await import(
+      "../../src/runtime/plan-board"
+    )
     const runtime = await getRuntime()
     const created = await createRuntimeSession({ directory: workspace, title: "m11 b3 board fail" })
     const mapping = RuntimeSessionMap.byOctoSession(created.id)!
@@ -1555,6 +1557,26 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       await new Promise((resolve) => setTimeout(resolve, 250))
     }
     expect(terminalTask?.status).toBe("pending")
+
+    const cancelPlan = await createBoardPlan({
+      title: "cancel board plan",
+      sessionID: created.id,
+      steps: [
+        { id: "a", title: "A", verify: false },
+        { id: "b", title: "B", dependsOn: ["a"], verify: false },
+      ],
+    })
+    const cancelIds = cancelPlan.steps.map((step) => step.dshTaskId!)
+    const cancelled = await cancelBoardPlan(cancelPlan.planId)
+    expect(cancelled.steps.every((step) => step.status === "cancelled")).toBe(true)
+    let remaining: Array<{ id: string; status: string }> = []
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const board = await getRuntimeTeamTasks(created.id)
+      remaining = (board?.tasks ?? []).filter((task) => cancelIds.includes(task.id) && task.status !== "deleted")
+      if (remaining.length === 0) break
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    expect(remaining).toHaveLength(0)
   }, 240_000)
 
   test("M11-B-5: agent instances carry DSH identity, route and live state; a cold instance stays unknown", async () => {

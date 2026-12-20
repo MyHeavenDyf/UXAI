@@ -1132,6 +1132,7 @@ export const TaskPlan = {
    */
   interrupt(planId: string) {
     return atomic(() => {
+    assertLegacyWrite(planId)
     // The caller confirmed the turn really stopped: the plan is now paused.
     TaskPlan.clearWaiting(planId)
     dropPlanClaims(planId)
@@ -1163,6 +1164,7 @@ export const TaskPlan = {
    */
   resume(planId: string, options: { stopConfirmed?: boolean } = {}) {
     return atomic(() => {
+    assertLegacyWrite(planId)
     const plan = requirePlan(planId)
     const current = planPayload(plan).phase
     if (current === "cancelling") {
@@ -1370,6 +1372,7 @@ export const TaskPlan = {
 
   cancel(planId: string) {
     return atomic(() => {
+    assertLegacyWrite(planId)
     const plan = requirePlan(planId)
     // A cancelled plan never continues on its own (M3).
     Dispatch.cancelPlan(planId)
@@ -1417,6 +1420,7 @@ export const TaskPlan = {
     input: { action: "completed" | "terminated" | "retry"; approver: string; detail?: string; ttlMs?: number },
   ) {
     return atomic(() => {
+      assertLegacyWrite(planId)
       requirePlan(planId)
       const task = requireStep(planId, stepId)
       const payload = stepPayload(task)

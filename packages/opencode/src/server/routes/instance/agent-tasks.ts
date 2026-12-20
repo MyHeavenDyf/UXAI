@@ -6,6 +6,7 @@ import { streamSSE } from "hono/streaming"
 import { Instance } from "@/project/instance"
 import { localOperatorIdentity } from "@/runtime/operator"
 import { TaskPlan, planIsManagedFrom } from "@/runtime/task-plan"
+import { cancelBoardPlan, isBoardPlan } from "@/runtime/plan-board"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents } from "@/runtime/agent-task-events"
 import { abortAndConfirmSession, submitRuntimePromptAsync } from "@/runtime/session-view"
@@ -58,6 +59,14 @@ function load(planId: string, directory: string) {
 function mutate<T>(run: () => T): T {
   try {
     return run()
+  } catch (error) {
+    throw new HTTPException(400, { message: error instanceof Error ? error.message : String(error) })
+  }
+}
+
+async function mutateAsync<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run()
   } catch (error) {
     throw new HTTPException(400, { message: error instanceof Error ? error.message : String(error) })
   }
@@ -263,7 +272,11 @@ export const AgentTaskRoutes = () => {
         if (!stopped) {
           return c.json({ ok: false, reason: "stop-unconfirmed", plan: TaskPlan.status(plan.planId) })
         }
-        mutate(() => TaskPlan.cancel(plan.planId))
+        if (isBoardPlan(plan.planId)) {
+          await mutateAsync(() => cancelBoardPlan(plan.planId))
+        } else {
+          mutate(() => TaskPlan.cancel(plan.planId))
+        }
         return c.json({ ok: true, plan: TaskPlan.status(plan.planId) })
       },
     )

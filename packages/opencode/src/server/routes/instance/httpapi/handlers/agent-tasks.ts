@@ -7,6 +7,7 @@ import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
 import * as InstanceState from "@/effect/instance-state"
 import { TaskPlan, planIsManagedFrom, type PlanStatus } from "@/runtime/task-plan"
+import { cancelBoardPlan, isBoardPlan } from "@/runtime/plan-board"
 import { localOperatorIdentity } from "@/runtime/operator"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents, type AgentTaskEvent } from "@/runtime/agent-task-events"
@@ -37,6 +38,9 @@ const load = (planId: string, directory: string): Effect.Effect<PlanStatus, Http
 
 const mutate = <A>(run: () => A): Effect.Effect<A, HttpApiError.BadRequest> =>
   Effect.try({ try: run, catch: () => badRequest() })
+
+const mutatePromise = <A>(run: () => Promise<A>): Effect.Effect<A, HttpApiError.BadRequest> =>
+  Effect.tryPromise({ try: run, catch: () => badRequest() })
 
 export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-tasks", (handlers) =>
   Effect.gen(function* () {
@@ -149,7 +153,11 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
           if (!stopped) {
             return { ok: false, reason: "stop-unconfirmed", plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
           }
-          yield* mutate(() => TaskPlan.cancel(plan.planId))
+          if (isBoardPlan(plan.planId)) {
+            yield* mutatePromise(() => cancelBoardPlan(plan.planId))
+          } else {
+            yield* mutate(() => TaskPlan.cancel(plan.planId))
+          }
           return { ok: true, plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
         }),
       )

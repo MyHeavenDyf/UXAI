@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import {
+  cancelBoardPlan,
   claimBoardStep,
   completeBoardStep,
   createBoardPlan,
@@ -251,5 +252,28 @@ describe("M11-B-3 board-backed plan adapter", () => {
     expect(failed.steps.find((step) => step.stepId === "build")?.status).toBe("failed")
     expect(failed.steps.find((step) => step.stepId === "test")?.blocked).toBe(true)
     expect(calls.some((call) => call.kind === "update" && call.input.action === "release")).toBe(true)
+  })
+
+  test("cancelBoardPlan deletes queued board tasks dependents first", async () => {
+    const { port, calls } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "cancel plan",
+        sessionID: "ses_test",
+        steps: [
+          { id: "build", title: "Build", verify: false },
+          { id: "test", title: "Test", dependsOn: ["build"], verify: false },
+        ],
+      },
+      port,
+    )
+    expect(() => TaskPlan.cancel(plan.planId)).toThrow("board-backed")
+    const cancelled = await cancelBoardPlan(plan.planId, port)
+    expect(cancelled.steps.every((step) => step.status === "cancelled")).toBe(true)
+    expect(cancelled.boardSyncState).not.toBe("failed")
+    const deletes = calls
+      .filter((call) => call.kind === "update" && call.input.action === "delete")
+      .map((call) => call.input.taskId)
+    expect(deletes).toEqual(["t2", "t1"])
   })
 })
