@@ -1,7 +1,7 @@
 # M11-A-3 冲突解决与不可回退清单（WIP）
 
 - 日期：2026-12-20（第二百零三批）
-- 状态：WIP — 保护清单已逐项核对；A-3 工作树已启动 dev 合并，15/39 冲突已解决、24 个待解；A-7 正式集成未授权。
+- 状态：WIP — 保护清单已逐项核对；A-3 工作树已启动 dev 合并，22/39 冲突已解决、17 个待解；A-7 正式集成未授权。
 - 被测 HEAD：`e3fbb7f76`；`origin/dev`：`876429e37`；merge-base：`aab55d6d8`。
 - 只读快照命令：`git merge-tree --write-tree --name-only origin/dev HEAD`（未改工作区、未写索引）。
   - 冲突文件 **39** 个（含生成物 `bun.lock`、`packages/sdk/js/src/v2/gen/types.gen.ts`）。
@@ -108,7 +108,7 @@
 ## 4. 结论
 
 - 保护清单已逐项定位到当前分支实现与测试；保护相关测试当前全绿。
-- 当前试合并共有 **39 个冲突文件**；A-3 工作树已解决 15/39（见 §5/§6/§7），仍未生成合并提交。
+- 当前试合并共有 **39 个冲突文件**；A-3 工作树已解决 22/39（见 §5–§8），仍未生成合并提交。
 - 下一步按上述顺序解决冲突并重跑全量；A-7 正式集成仍需用户显式授权。
 
 ## 5. 第二百零四批：冲突解决进度（A-3 工作树）
@@ -146,3 +146,16 @@
 - `components/schedule-history.tsx`：保留本分支 i18n 与 `useLanguage`；采用 dev `ScheduleSelect.wrapLongLabels`。
 - `hooks/use-schedule-sessions.ts`：按保护清单与 D-6 保留本分支共享索引增强（去抖、单飞、error/loading、refcount、`schedule.*` 事件），不采用 dev 旧版标题前缀兜底。
 - 当前剩余 **24** 个冲突文件；下一步为 schedule-create-dialog/sidebar tests、opencode schedule/worker/route、Artifact/Session、工具函数、配置与生成物。
+
+## 8. 第二百零七批：工具函数、perf、配置与递归索引（22/39）
+
+- `utils/long-task.ts`：保留本分支 `perfLogEnabled()` 门控；采用 dev 的 `let observer` + 显式 stop 返回，避免 observer 泄漏。
+- `utils/child-session-restore.ts`：保留本分支 M10-D-5 `ChildRestoreStatus` / `createChildRestoreFailures` 段。
+- `utils/perf-log.ts`：按 D-I4-1③ 采用 dev API 形状（`createPerfLogger(client, {directory, identity})`、`disposePerfLogger`、`perfConnectionKey`、`perfLogStats`、有界调度器），并保留/补回：
+  - `perfLogEnabled()`：默认生产关，`octo-perf-log=1` 开、`0` 关、DEV 构建开；`disabled()` 读取该开关；
+  - `PerfLogger.dispose()` 兼容方法与旧 `createPerfLogger(client, string)` 重载，供本分支 M10-D-9 测试与调用方过渡；
+  - 两侧 perf 测试需在合并后按 D-I4-1「两侧测试都保住」调整（dev 测试注入开关；本分支 dispose 测试保留）。
+- `config/config.ts`：采用 dev `artifact.recursive_limit`（默认 5000）。
+- `artifact-shared.ts`：`DEFAULT_MAX_RECURSIVE_FILES = 5000`（按 DECISIONS §C：采用 dev 可配置上限，保留本分支 `truncated`/竞态修复）。
+- `artifact.ts`、`httpapi/handlers/artifact.ts`：采用 dev `recursiveLimit = config.artifact?.recursive_limit ?? DEFAULT_MAX_RECURSIVE_FILES`，两后端同源。
+- 当前剩余 **17** 个冲突文件：schedule-create-dialog 及其测试、schedule-sidebar-section 测试、Insight/Make 页面/侧栏、opencode schedule/worker/route/test、session 路由与 httpapi bridge 测试、生成物。

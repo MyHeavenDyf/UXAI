@@ -78,6 +78,7 @@
 | 第二百零四批 | `exp/m11-a3-trial`（本地工作树，merge 进行中） | M11-A-3 冲突解决起步（2/39 已解决） |
 | 第二百零五批 | `exp/m11-a3-trial`（本地工作树，merge 进行中） | M11-A-3 SSE/全局状态/壳层冲突解决（12/39 已解决） |
 | 第二百零六批 | `exp/m11-a3-trial`（本地工作树，merge 进行中） | M11-A-3 定时任务前端冲突解决（15/39 已解决） |
+| 第二百零七批 | `exp/m11-a3-trial`（本地工作树，merge 进行中） | M11-A-3 工具函数/perf/配置/递归索引冲突解决（22/39 已解决） |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -167,7 +168,7 @@
 | --- | --- | --- |
 | M11-A-1 重跑试合并 | DONE（仅试合并；2026-12-20 刷新） | `m11/M11-A-1_trial-merge.md`：HEAD `199aecf3d` vs dev `876429e37` → 37 文件 / 134 块；`src/runtime` 0 冲突；上一次 36/133，旧报告 30/100；第二百零三批只读快照（HEAD `e3fbb7f76`）为 39 冲突文件（块数未重算） |
 | M11-A-2 集成决策包 | DONE（决策记录；实现待 A-3/A-4） | `m10/DECISIONS_PENDING.md` M11-A-2 节：D-TM-1…4 / D-I4-2…4 / D-I5-1/2 口径冻结 |
-| M11-A-3 冲突解决与保护清单 | WIP（保护清单已核对；A-3 工作树 15/39 冲突已解决、24 待解；A-7 未授权） | `m11/M11-A-3_conflicts.md` | 保护清单逐项定位到当前分支实现与测试；保护测试 app 159/0、desktop 46/0；工作树 `/tmp/octo-m11-a3` / 本地分支 `exp/m11-a3-trial` 进行中 merge；已解决桌面安全（`windows.ts`/`ipc.ts`）、SSE/服务端（`global.ts`/HttpApi global 采用 dev EventReplay，保留 pending 重播；CORS 并集）、客户端 SSE（resume/alerts + connected/perf identity）、壳层（schedule error/loading、memory entry、i18n）与定时任务前端（schedule-content 合并 i18n + dev running/task dialog/新会话跳转；schedule-history i18n + wrapLongLabels；use-schedule-sessions 保留本分支 D-6 共享索引）共 15 个冲突；`event-buffer.ts` 已退出生产路由但模块/测试暂留；未生成合并提交、未推送 |
+| M11-A-3 冲突解决与保护清单 | WIP（保护清单已核对；A-3 工作树 22/39 冲突已解决、17 待解；A-7 未授权） | `m11/M11-A-3_conflicts.md` | 保护清单逐项定位到当前分支实现与测试；保护测试 app 159/0、desktop 46/0；工作树 `/tmp/octo-m11-a3` / 本地分支 `exp/m11-a3-trial` 进行中 merge；已解决桌面安全、SSE/服务端（dev EventReplay + pending 重播；CORS 并集）、客户端 SSE、壳层/i18n、定时任务前端、工具函数（long-task/child-session-restore/perf-log）、配置与递归索引（`recursive_limit` 5000）共 22 个冲突；perf-log 按 D-I4-1 采用 dev API 并补默认关/兼容 dispose；`event-buffer.ts` 已退出生产路由但模块/测试暂留；未生成合并提交、未推送 |
 | M11-A-4 dev 独有功能与依赖 | 未执行 | |
 | M11-A-5 编译/测试/回归 | 未执行 | |
 | M11-A-6 UI_PARITY 实机回填 | 未执行 | |
