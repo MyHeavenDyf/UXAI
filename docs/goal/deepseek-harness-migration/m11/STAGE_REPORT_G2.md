@@ -22,7 +22,7 @@
 | M10-E Agent Instance | 后端/实例证据完成 | 稳定 `dsh:<节点>` 实例、家族/父边、投影/实例富化、双栈 `agent-instances` 路由；真实 DSH 父子/三层/catalog/stopRuntime 重启；AT-07 后端 |
 | M10-E E-5 原生底座 | 基本完成 | agentTeams/goals/subagents/session header/projections；`ctx.jobs` list/read/kill 替代 jobController；`subagent.maxDepth=2` |
 | M11-B-6 工具面 | 已有快照 | 0.3 52 / 0.2.2 53 工具；`team_task_*`/`goal_*`/`job_*`/`todo_write`/`subagent*` 模型可见；9 个 `octo_plan_*` 仍暴露 |
-| 全量测试（code HEAD `653ad9346`） | 已跑 | runtime 0.3/0.2.2 各 728/9/0；server DSH 312/1/10、in-tree 317/1/5；app 2098/278/3；desktop 338/0；typecheck exit 0（见 M11-B-6 / M11-0-14） |
+| 全量测试（code HEAD `e6577e176`） | 已跑 | runtime 0.3/0.2.2 各 739/9/0（混合 dispatch 路径）；server DSH 312/1/10、in-tree 317/1/5（主工作树；clean worktree 316/1/6 缺本地 `.opencode` fixture）；app 2094/278/3（clean HEAD；同 278 fail/3 errors）；desktop 338/0；typecheck exit 0；默认开启 m8 crash 7/0 |
 | 双写守卫/CAS/冷会话 | 完成 | 见 M11-B-3 / M11-B-6 |
 
 ## 3. G2 未达成原因（剩余项）
@@ -31,8 +31,8 @@
 2. **C-4 S3 清理未执行**：`task-plan`/`dispatch`/`task-registry` 的写入路径仍保留；`plan.step` 仍为 overlay/cache，未采用 no-step-row 设计；未清理旧表/死路径。
 3. **`octo_plan_*` 收敛未完成**：9 个 `octo_plan_*` 仍暴露（薄包装部分落地）；D-C4-2 的逐步下线未完成。
 4. **M11-B-5 AT-07 产品 Dock/GUI 未做**：产品侧 Dock 展示条件未改，`starting/recovering/lost` 未产出；AT-07 目前只有后端/实例证据，不是产品验收。
-5. **M11-B-6 G2 报告/签署**：本报告为现状报告，G2 未签署；工具面/能力面/全量证据需在最终代码 HEAD 重跑并归档。
-6. **全量矩阵口径**：server/app/desktop 全量测于 code HEAD `653ad9346`；runtime 0.3/0.2.2 在 `OCTO_DISPATCH_JOBS=1` 下各 739/9/0（748 tests/101 files，code HEAD `417d03c72`）；默认开启的 m8 crash 7/0（`e6577e176`）；server/app/desktop 尚未在当前 HEAD 重跑。
+5. **M11-B-6 G2 报告/签署**：本报告为现状报告，G2 未签署；当前 HEAD `e6577e176` 的全量矩阵已跑（见第 6 项），S2 剩余项完成后仍需在最终代码 HEAD 重跑并归档。
+6. **全量矩阵口径**：在 code HEAD `e6577e176` 重跑：runtime 0.3/0.2.2 全量各 739/9/0（混合 dispatch 路径，`OCTO_DISPATCH_JOBS=1` 于 `417d03c72`；默认开启 m8 crash 7/0 于 `e6577e176`）；server DSH 312/1/10、in-tree 317/1/5（主工作树含本地 fixture；clean worktree 316/1/6 仅缺 `prompt no-reply` provider fixture，已验证主工作树通过）；app 2094/278/3（clean HEAD，同 278 fail/3 errors；先前主工作树 2098 含未提交 app 测试）；desktop 338/0；typecheck exit 0。
 7. **A-3 试合并未集成**：`exp/m11-a3-trial` 的 39/39 冲突解决与定向/全量测试是 A 的证据，不改变主分支 G2 状态；A-7 正式集成未授权。
 
 ## 4. 结论与下一步
@@ -42,4 +42,4 @@
   1. 明确并实现 dispatch→`ctx.jobs` 落点；
   2. 执行 S3 清理，收敛 `octo_plan_*` 与 `plan.step`；
   3. 完成 M11-B-5 AT-07 产品 Dock/GUI 与 `starting/recovering/lost`；
-  4. 在最终代码 HEAD 重跑 runtime/server/app/desktop 全量并归档，更新本报告后申请 G2 签署。
+  4. 在 S2 剩余项（task-plan 写路径、octo_plan_* 收敛、S3）完成后，于最终代码 HEAD 重跑 runtime/server/app/desktop 全量并归档，更新本报告后申请 G2 签署。

@@ -1,7 +1,7 @@
 # M11-B-6 / G2 工具面快照（WIP）
 
 - 日期：2026-12-20（第一百八十、二百、二百零一批）
-- 状态：WIP（工具面快照 + S2 写适配/读合并/SSE/恢复证据 + 当前 HEAD runtime/server/app/desktop 全量与 typecheck；G2 仍缺 jobs、S3 与 G2 报告）
+- 状态：WIP（工具面快照 + S2 写适配/读合并/SSE/恢复证据 + 混合 dispatch job 默认开启 + 当前 HEAD 全量；G2 仍缺 S2 收口（task-plan 写路径、`octo_plan_*` 收敛）、S3 与 G2 报告签署）
 - 命令（`packages/opencode`，真实 DSH）：
   - 0.3：`OCTO_DSH_BIN=…/dsh03/... OCTO_NODE_BIN=…/.tmp/node24 OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime/service.integration.test.ts -t "exposes the essential DSH tool surface" --timeout 300000`
   - 0.2.2：同上，`OCTO_DSH_BIN=…/.tmp/dsh/...`
@@ -43,4 +43,16 @@
 - server in-tree 全量：**317 pass / 1 todo / 5 fail**（323 tests / 54 files，91.85s），exit 1；失败为 5 UI fallback（与基线相同）。
 - packages/app 全量：**2098 pass / 278 fail / 3 errors**（2376 tests / 225 files，45.80s），exit 1；fail/errors 与上一轮 2095/278/3 相同（+3 pass），工作区含并发未提交 app 改动。
 - packages/desktop 全量：**338 pass / 0 fail**（338 tests / 31 files，48.76s），exit 0。
+
+## 当前 HEAD 全量（第二百二十七批，code HEAD `e6577e176`）
+
+- runtime 0.3 全量：混合 dispatch job 路径下 **739 pass / 9 skip / 0 fail**（748 tests / 101 files，729.67s），exit 0（`OCTO_DISPATCH_JOBS=1`，code `417d03c72`）。
+- runtime 0.2.2 全量：**739 pass / 9 skip / 0 fail**（748 tests / 101 files，549.13s），exit 0。
+- 默认开启下 `m8-dispatch-crash`：**7 pass / 0 fail**（`e6577e176`）。
+- server DSH 0.3 全量：**312 pass / 1 todo / 10 fail**（323 tests / 54 files，203.59s），失败类别与基线相同（5 UI fallback + Studio board + 4 M10-C-3 preset drift）。
+- server in-tree 全量（主工作树，含本地 `.opencode` fixture）：**317 pass / 1 todo / 5 fail**（323 tests / 54 files，92.22s），失败为 5 UI fallback；clean worktree 为 316/1/6，仅多一条 `prompt no-reply` 因缺本地 provider fixture（主工作树单测通过），非代码回归。
+- packages/app 全量（clean HEAD）：**2094 pass / 278 fail / 3 errors**（2372 tests / 225 files，49.41s），fail/errors 与上一轮相同；先前 2098 含主工作树未提交 app 测试。
+- packages/desktop 全量（clean HEAD）：**338 pass / 0 fail**（338 tests / 31 files，49.91s）。
+- opencode typecheck exit 0。
+- 结论：当前 HEAD 无新增未豁免失败；G2 仍未达成（S2 剩余 task-plan 写路径/`octo_plan_*` 收敛、S3、AT-07、G2 签署）。
 - typecheck：app / opencode / desktop 均 exit 0。
