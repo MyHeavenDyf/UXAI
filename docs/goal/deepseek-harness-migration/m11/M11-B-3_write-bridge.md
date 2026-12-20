@@ -39,18 +39,26 @@
 - `plan-tools.ts`：`octo_plan_create` 在 flag=`write` 时创建 board plan；`claim/complete/fail` 按 plan `source` 路由到 `PlanBoard`；legacy plan 行为不变。
 - `TaskPlan`：board plan 的直接 `claim/complete/fail` 被 `withBoardWrite` 单写守卫拒绝；`PlanStatus` 增加 `source`/`boardSyncState`/`boardFailure`。
 - 测试：`m11-b3-plan-board.test.ts` **9 pass**（create/依赖、claim/complete CAS、fail release/delete、claim 回滚、stale revision、直接写拒绝、冷会话、completion 后 board 失败、依赖任务 fail 回退 release）；legacy `task-plan` + `task-registry` + `m10-c4-s1/s2` + `task-board-mapping` **76 pass**；真实 DSH 0.3 / 0.2.2 `service.integration.test.ts -t "M11-B-3"` 各 **4 pass**（board plan create/claim/complete + 依赖 blockedBy + fail→release→终态 fail + DSH 任务板状态校验）；opencode typecheck exit 0。
-- 已知限制：产品 `plan.step` 行暂保留作为 overlay/cache（不是 no-step-row 方案）；`status/ready` 读产品 cache，未实时合并 DSH；DSH 原生 `team_task_*` 直接写 board 不会更新产品 cache/SSE；`cancel/checkpoint/milestone` 仍走 legacy；host 恢复/`task-bridge` 未收口；真实 DSH 已验证 create/claim/complete/依赖/fail 回退，但 `cancel` 与终态 delete 的完整语义仍需后续确认；flag 默认 `off`。
+- 已知限制：产品 `plan.step` 行暂保留作为 overlay/cache（不是 no-step-row 方案）；`status/ready` 读产品 cache，未实时合并 DSH；DSH 原生 `team_task_*` 直接写 board 不会更新产品 cache/SSE；`checkpoint/milestone` 仍走 legacy；host 恢复/`task-bridge` 未收口；真实 DSH 已验证 create/claim/complete/依赖/fail 回退/cancel；flag 默认 `off`。
+
+## Phase 2：cancel 与单写守卫扩展（第一百九十一批）
+
+- 新增 `PlanBoard.cancelBoardPlan`：产品 `TaskPlan.cancel`（plan/step overlay）后，按依赖逆序删除 queued/running 的 DSH 任务；若 DSH 因依赖仍拒绝删除，回退 `release`，不强制删除。
+- Hono/HttpApi 产品 `cancel` 路由对 board plan 走 `cancelBoardPlan`；legacy plan 继续 `TaskPlan.cancel`。
+- `TaskPlan.interrupt` / `resume` / `cancel` / `disposeStep` 增加 board plan 单写守卫；`cancelBoardPlan` 用 `withBoardWrite` 包裹产品 cancel。
+- 测试：`m11-b3-plan-board.test.ts` **10 pass**（新增 cancel 依赖逆序删除）；真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M11-B-3"` 各 **4 pass**（新增真实 cancel）；opencode typecheck exit 0。
+- 仍限制：pause/resume/interrupt/disposeStep 对 board plan 目前被守卫拒绝（尚未 board-aware）；产品 API 读/SSE、host 恢复/`task-bridge`、jobs、S3 未做。
 
 ### 下一步（尚未实现）
 
 - **Phase 2**：产品 API 读/计划级操作 + SSE 按 source 分派；把 board plan 的 step overlay 从 `plan.step` 行迁到 plan 行 payload（可选）；实时合并 DSH 状态/处理原生写。
-- **Phase 3**：host 恢复/`task-bridge` 收口；**Phase 4**：jobs 写桥与 dispatch（暂不做）。
+- **Phase 3**：host 恢复/`task-bridge` 收口；**Phase 4**：jobs 写桥与 dispatch（暂不做）；pause/resume/interrupt/disposeStep 的 board-aware 版本待做。
 - 双写守卫补充：写 board 后 plan 表不独立变更；legacy plan 隔离；真实 DSH 0.3/0.2.2 board plan 生命周期。
 
 ## 尚未完成（S2 剩余）
 
 - **产品写适配未切换**：`task-plan.ts` / `task-registry` / `dispatch.ts` 仍写自有表；尚未改为读/写 DSH `agentTeams` / `goals` / `jobs`。
 - 产品任务板写前启用与 CAS 冲突回读已落地（第一百六十二批）；`TeamProjection.failure` 已于第一百七十九批透出到 Agent Instance 与拓扑；工具面快照已记录（第一百八十批：0.3 52 / 0.2.2 53，9 个 `octo_plan_*` 仍暴露）；`octo_plan_*` 薄包装/下线、双写守卫测试、CAS 冲突后的自动重试/人工处置 UI 仍未实现。
-- Phase 0 映射/开关已落地（第一百八十七批）；Phase 1 `plan-board` 写适配已落地（第一百八十八批，flag 默认 `off`），真实 DSH 0.3/0.2.2 create/claim/complete 各 3 pass（第一百八十九批）；但 `plan.step` 行仍作为 overlay/cache，status/ready 未实时合并 DSH，host 恢复/`task-bridge` 未收口。
+- Phase 0 映射/开关已落地（第一百八十七批）；Phase 1 `plan-board` 写适配已落地（第一百八十八批，flag 默认 `off`），真实 DSH 0.3/0.2.2 create/claim/complete 各 3 pass（第一百八十九批）；fail 依赖回退（第一百九十批）与 board cancel（第一百九十一批）已落地；但 `plan.step` 行仍作为 overlay/cache，status/ready 未实时合并 DSH，pause/resume/dispose 尚未 board-aware，host 恢复/`task-bridge` 未收口。
 - jobs 写桥未做（仅 team tasks + goals）。
 - 因此 S2 仍是 WIP；未宣称单一事实源完成，也未删除自有写路径（避免双写/断流）。
