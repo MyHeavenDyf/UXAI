@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百六十二批起；第二百八十批更新）
 - 状态：**WIP** — 后端 cursor-paged trace、结构化 Diligence、Inspector UI、计划步骤证据、DSH attempt、模型请求序列与 AT-09 核心路径已验证；产品计划逐次 attempt 历史与完整四视图仍未完成。
-- 代码：`fd2bf5ff1`（trace 端点首片）、`c6d4d62fe`（结构化 turn/step/tool view）、`bdb9a0508`（Inspector UI 首片）、`bcb1da4f6`（Inspector 目标/任务/等待原因）、`b2e385cef`（计划步骤 attempts/checkpoints/evidence）、`f1efc500f`（DSH 每次 attempt）、`b88f99fc7`（DAG Inspect 联动）、`d1f1dddaa`（模型请求序列/切换标记）、`52e2a557d`（计划/步骤恢复与状态证据）、`0f12270d5`（计划尝试历史）；`packages/opencode/src/runtime/event-log.ts`、`src/runtime/session-view.ts`、`src/server/routes/instance/runtime.ts`、`src/server/routes/instance/httpapi/{groups,handlers}/runtime.ts`、`test/runtime/m10-experimental-runtime-gate.test.ts`
+- 代码：`fd2bf5ff1`（trace 端点首片）、`c6d4d62fe`（结构化 turn/step/tool view）、`bdb9a0508`（Inspector UI 首片）、`bcb1da4f6`（Inspector 目标/任务/等待原因）、`b2e385cef`（计划步骤 attempts/checkpoints/evidence）、`f1efc500f`（DSH 每次 attempt）、`b88f99fc7`（DAG Inspect 联动）、`d1f1dddaa`（模型请求序列/切换标记）、`52e2a557d`（计划/步骤恢复与状态证据）、`0f12270d5`（计划尝试历史）、`9165e7472`（尝试证据）；`packages/opencode/src/runtime/event-log.ts`、`src/runtime/session-view.ts`、`src/server/routes/instance/runtime.ts`、`src/server/routes/instance/httpapi/{groups,handlers}/runtime.ts`、`test/runtime/m10-experimental-runtime-gate.test.ts`
 - 范围：M11-C-2 后端查询；不改受保护 app 文件，不启动前端工作台。
 
 ## 已完成（首片）

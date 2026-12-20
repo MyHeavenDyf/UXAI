@@ -629,6 +629,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第三百二十七批（M11-C-6）— 跨工作区 Global Goal overview GUI（无代码）
 - 第三百二十八批（M11-C-3）— SSE Last-Event-ID 回放（runtime gate 2/0；app 全量 2141/278/3，10719 expect）
 - 第三百三十批（M11-C-2）— 计划尝试历史（opencode task-plan 35/0；app 全量 2141/278/3，10725 expect）
+- 第三百三十一批（M11-C-2）— 尝试证据（opencode task-plan 35/0；app 全量 2141/278/3，10730 expect）
 - 第三百二十一批（M11-C-6）— 全局 Goal 读取（opencode runtime gate 2/0；app 全量 2139/278/3，10681 expect）
 - 第三百二十二批（M11-B-5）— Goal 投影读取修复与全局 Goal GUI（agent-instance 15/0）
 - 第三百二十三批（M11-C-5）— 签收文件版本（app 全量 2140/278/3，10689 expect）
