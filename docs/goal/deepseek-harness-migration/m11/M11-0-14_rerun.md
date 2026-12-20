@@ -46,3 +46,15 @@
 - packages/desktop 全量：**338 pass / 0 fail**（338 tests / 31 files，48.76s），exit 0。
 - typecheck：app / opencode / desktop 均 exit 0。
 - 当前 HEAD 仍未重打包，GUI 全路径（C-1 四入口受 onboarding gate 阻塞）、最终 SHA 重签仍待补；M11-0-14 未完成。
+
+## 6. 2026-12-20 最新 HEAD（code `8c3e2d1d9`；board 默认 write + 混合 dispatch）
+
+- runtime 0.3 全量：**740 pass / 9 skip / 0 fail**（749 tests / 101 files，729.22s），exit 0。
+- runtime 0.2.2 全量：**740 pass / 9 skip / 0 fail**（749 tests / 101 files，579.47s），exit 0。
+- server DSH 0.3 全量：**312 pass / 1 todo / 10 fail**（323 tests / 54 files，180.57s），exit 1；失败类别与基线相同（5 UI fallback + Studio board + 4 M10-C-3 preset drift）。
+- server in-tree：**317 pass / 1 todo / 5 fail**（主工作树，e6577e176 已验；board 默认对 in-tree 强制 off，相关 code 未变）。
+- packages/app：**2095 pass / 278 fail / 3 errors**（clean worktree 含 AT-07 标题栏入口；与 `e6577e176` 的 2094/278/3 同 278 fail/3 errors）。
+- packages/desktop：**338 pass / 0 fail**（clean worktree；code 未变）。
+- opencode typecheck：exit 0。
+
+仍未重打包；GUI 全路径、C-1 四入口、最终 SHA 重签仍待补；`make/index.tsx` 的副标题/输入占位中文属外部在飞；M11-0-14 未完成。
