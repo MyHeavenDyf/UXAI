@@ -39,6 +39,8 @@ describe("runtime profile materialization", () => {
     expect(patch).toContain("name: '@deepseek-ai/dsh-api-session-controller'")
     expect(patch).toContain("id: workspace-controller")
     expect(patch).toContain("id: octo-agent-ai-dsh-runtime-plugin")
+    // AT-07: the native agent tree allows one nested delegation level.
+    expect(patch).toContain("- id: subagent\n  config:\n    maxDepth: 2")
     expect(patch).toContain("- id: skill-filesystem")
     expect(patch).toContain("customSkillDirs:")
     expect(patch).toContain('"/tmp/octo-skill"')
@@ -116,6 +118,8 @@ describe("runtime profile materialization", () => {
     expect(patch).not.toContain("id: dsh-api-settings-controller")
     expect(patch).toContain("    - id: settings-controller")
     expect(patch).toContain("name: '@deepseek-ai/dsh-api-settings-controller'")
+    // AT-07: the native agent tree allows one nested delegation level.
+    expect(patch).toContain("- id: subagent\n  config:\n    maxDepth: 2")
     // 我们的 skill-filesystem patch 会整段替换 config → 必须保留 sdk-app 注入的 dsh-doc 目录。
     expect(patch).toContain("dsh-agent-preset/package.json")
     expect(patch).toContain('"/tmp/octo-skill"')

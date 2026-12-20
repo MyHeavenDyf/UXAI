@@ -20,6 +20,8 @@ describeM11B5("M11-B-5 agent instance family (real DSH)", () => {
   let stub: Server
   let workspace = ""
   let delegated = false
+  let at07ParentStarted = false
+  let at07ChildAStarted = false
   const previousCwd = process.cwd()
   const previousEnv = { ...process.env }
 
@@ -51,6 +53,93 @@ describeM11B5("M11-B-5 agent instance family (real DSH)", () => {
                         description: "instance probe child",
                         prompt: "child task for the agent instance probe",
                         agent_preset: "octo_make",
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        })
+        send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })
+        res.write("data: [DONE]\n\n")
+        res.end()
+        return
+      }
+      if (!at07ParentStarted && body.includes("at07-parent-probe")) {
+        at07ParentStarted = true
+        send({
+          id: "c",
+          object: "chat.completion.chunk",
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_at07_child_a",
+                    type: "function",
+                    function: {
+                      name: "subagent",
+                      arguments: JSON.stringify({
+                        name: "child-a",
+                        description: "AT07 child A",
+                        prompt: "at07-child-a-probe",
+                      }),
+                    },
+                  },
+                  {
+                    index: 1,
+                    id: "call_at07_child_b",
+                    type: "function",
+                    function: {
+                      name: "subagent",
+                      arguments: JSON.stringify({
+                        name: "child-b",
+                        description: "AT07 child B",
+                        prompt: "at07-child-b-probe",
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        })
+        send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })
+        res.write("data: [DONE]\n\n")
+        res.end()
+        return
+      }
+      // The parent's follow-up request contains the child prompts as tool-call
+      // arguments; a fresh child session does not contain the parent's prompt.
+      if (
+        !at07ChildAStarted &&
+        body.includes("at07-child-a-probe") &&
+        !body.includes("at07-parent-probe")
+      ) {
+        at07ChildAStarted = true
+        send({
+          id: "c",
+          object: "chat.completion.chunk",
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_at07_grandchild",
+                    type: "function",
+                    function: {
+                      name: "subagent",
+                      arguments: JSON.stringify({
+                        name: "grandchild",
+                        description: "AT07 grandchild",
+                        prompt: "at07-grandchild-probe",
                       }),
                     },
                   },
@@ -196,4 +285,111 @@ describeM11B5("M11-B-5 agent instance family (real DSH)", () => {
     expect(afterChild?.finishedAt).toBeUndefined()
     expect(afterChild?.live).not.toBe(true)
   }, 600_000)
+
+  test("AT-07: two same-preset children run in parallel, one delegates again, and the hierarchy survives restart", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { createRuntimeSession, getRuntimeAgentInstances, promptRuntimeSession } = await import(
+      "../../src/runtime/session-view"
+    )
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const runtime = await getRuntime()
+
+    const created = await createRuntimeSession({ directory: workspace, title: "m11 at07 family" })
+    const rootMapping = RuntimeSessionMap.byOctoSession(created.id)!
+    const rootSessionID = rootMapping.dshSessionID
+    await promptRuntimeSession(created.id, [{ type: "text", text: "at07-parent-probe" }], {
+      route: { provider: "octo-b5", model: "b5-model" },
+    })
+
+    type SessionItem = Record<string, unknown>
+    const list = async () => (await runtime.control.listAllSessions()) as SessionItem[]
+    let childA: SessionItem | undefined
+    let childB: SessionItem | undefined
+    let grandchild: SessionItem | undefined
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const items = await list()
+      const children = items.filter((item) => item.parentSessionId === rootSessionID)
+      for (const child of children) {
+        const nested = items.find((item) => item.parentSessionId === child.sessionId)
+        if (nested !== undefined) {
+          childA = child
+          childB = children.find((candidate) => candidate.sessionId !== child.sessionId)
+          grandchild = nested
+          break
+        }
+      }
+      if (childA !== undefined && childB !== undefined && grandchild !== undefined) break
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    expect(childA).toBeDefined()
+    expect(childB).toBeDefined()
+    expect(grandchild).toBeDefined()
+
+    let view: Awaited<ReturnType<typeof getRuntimeAgentInstances>> | undefined
+    for (let attempt = 0; attempt < 80; attempt++) {
+      view = await getRuntimeAgentInstances(created.id)
+      const settled =
+        view !== undefined &&
+        view.instances.length >= 4 &&
+        view.instances.every((item) => item.status === "succeeded" || item.status === "idle")
+      if (settled) break
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    expect(view?.rootID).toBe(`dsh:${rootSessionID}`)
+    const childAID = String(childA!.sessionId)
+    const childBID = String(childB!.sessionId)
+    const grandchildID = String(grandchild!.sessionId)
+    const rootInstance = view?.instances.find((item) => item.dshSessionID === rootSessionID)
+    const childAInstance = view?.instances.find((item) => item.dshSessionID === childAID)
+    const childBInstance = view?.instances.find((item) => item.dshSessionID === childBID)
+    const grandchildInstance = view?.instances.find((item) => item.dshSessionID === grandchildID)
+    expect(rootInstance).toBeDefined()
+    expect(childAInstance).toBeDefined()
+    expect(childBInstance).toBeDefined()
+    expect(grandchildInstance).toBeDefined()
+    // Same preset, different stable instance IDs: the two children must not be merged.
+    expect(childAInstance?.preset).toBe(childBInstance?.preset)
+    expect(childAInstance?.id).not.toBe(childBInstance?.id)
+    expect(childAInstance).toMatchObject({
+      parentDSHSessionID: rootSessionID,
+      parentInstanceID: `dsh:${rootSessionID}`,
+      origin: "subagent",
+    })
+    expect(childBInstance).toMatchObject({
+      parentDSHSessionID: rootSessionID,
+      parentInstanceID: `dsh:${rootSessionID}`,
+      origin: "subagent",
+    })
+    expect(grandchildInstance).toMatchObject({
+      parentDSHSessionID: childAID,
+      parentInstanceID: `dsh:${childAID}`,
+      origin: "subagent",
+    })
+    expect(childAInstance?.catalog).toMatchObject({ id: childAID })
+    expect(childBInstance?.catalog).toMatchObject({ id: childBID })
+    expect(childAInstance?.finishedAt).toBeNumber()
+    expect(childBInstance?.finishedAt).toBeNumber()
+    expect(grandchildInstance?.finishedAt).toBeNumber()
+
+    const beforeIDs = view!.instances.map((item) => item.id).sort()
+    const { stopRuntime } = await import("../../src/runtime/service")
+    await stopRuntime()
+    const after = await getRuntimeAgentInstances(created.id)
+    expect(after?.instances.map((item) => item.id).sort()).toEqual(beforeIDs)
+    for (const [id, parent] of [
+      [childAID, rootSessionID],
+      [childBID, rootSessionID],
+      [grandchildID, childAID],
+    ] as const) {
+      const instance = after?.instances.find((item) => item.dshSessionID === id)
+      expect(instance).toMatchObject({
+        id: `dsh:${id}`,
+        parentDSHSessionID: parent,
+        parentInstanceID: `dsh:${parent}`,
+        origin: "subagent",
+        status: "unknown",
+      })
+      expect(instance?.finishedAt).toBeUndefined()
+    }
+  }, 900_000)
 })

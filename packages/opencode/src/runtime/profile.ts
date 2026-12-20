@@ -189,6 +189,16 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
   }
   for (const row of options.extraPatchRows ?? []) rows.push(row)
 
+  // AT-07: DSH defaults `subagent.maxDepth` to 1, so a delegated child cannot
+  // delegate again. The product's agent tree needs one nested delegation level.
+  // This is a top-level patch row, after the insert list is closed.
+  rows.push(
+    "- id: subagent",
+    "  config:",
+    "    maxDepth: 2",
+    "",
+  )
+
   if (dsh03) {
     rows.push(
       // 0.3's base declares the registry with `disabled: true`, so the row is patched
