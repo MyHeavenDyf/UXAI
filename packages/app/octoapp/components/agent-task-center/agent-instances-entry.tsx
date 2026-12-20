@@ -89,6 +89,20 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [selectedStep, setSelectedStep] = createSignal<string>()
   const [tab, setTab] = createSignal<"inspector" | "timeline" | "dag" | "deliverables" | "usage">("inspector")
   const [mergeAgents, setMergeAgents] = createSignal(false)
+  const [scrollByTab, setScrollByTab] = createSignal<Record<string, number>>({})
+  let workbenchBody: HTMLDivElement | undefined
+  const rememberScroll = (key = tab()) => {
+    if (workbenchBody === undefined) return
+    setScrollByTab((previous) => ({ ...previous, [key]: workbenchBody?.scrollTop ?? 0 }))
+  }
+  const selectTab = (next: "inspector" | "timeline" | "dag" | "deliverables" | "usage") => {
+    rememberScroll()
+    setTab(next)
+  }
+  const changeShown = (next: boolean) => {
+    if (!next) rememberScroll()
+    setShown(next)
+  }
   const t = useTaskText(props.t)
   const [extraEvents, setExtraEvents] = createSignal<RuntimeTraceEvent[]>([])
   const [timelineNext, setTimelineNext] = createSignal(0)
@@ -161,6 +175,14 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     if (!shown() || tab() !== "timeline" || !mergeAgents()) return
     const timer = setInterval(() => void traceResource.refetch(), props.timelinePollMs ?? 2000)
     onCleanup(() => clearInterval(timer))
+  })
+  createEffect(() => {
+    const currentTab = tab()
+    if (!shown()) return
+    queueMicrotask(() => {
+      if (workbenchBody === undefined) return
+      workbenchBody.scrollTop = scrollByTab()[currentTab] ?? 0
+    })
   })
   const [plans, plansResource] = createResource(
     () => {
@@ -448,7 +470,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     role="tab"
                     aria-selected={tab() === "inspector"}
                     data-agent-inspector-tab="inspector"
-                    onClick={() => setTab("inspector")}
+                    onClick={() => selectTab("inspector")}
                     style={{ "font-size": "11px", cursor: "pointer" }}
                   >
                     {t("task.tabs.inspector")}
@@ -458,7 +480,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     role="tab"
                     aria-selected={tab() === "timeline"}
                     data-agent-inspector-tab="timeline"
-                    onClick={() => setTab("timeline")}
+                    onClick={() => selectTab("timeline")}
                     style={{ "font-size": "11px", cursor: "pointer" }}
                   >
                     {t("task.tabs.timeline")}
@@ -468,7 +490,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     role="tab"
                     aria-selected={tab() === "dag"}
                     data-agent-inspector-tab="dag"
-                    onClick={() => setTab("dag")}
+                    onClick={() => selectTab("dag")}
                     style={{ "font-size": "11px", cursor: "pointer" }}
                   >
                     {t("task.tabs.dag")}
@@ -478,7 +500,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     role="tab"
                     aria-selected={tab() === "deliverables"}
                     data-agent-inspector-tab="deliverables"
-                    onClick={() => setTab("deliverables")}
+                    onClick={() => selectTab("deliverables")}
                     style={{ "font-size": "11px", cursor: "pointer" }}
                   >
                     {t("task.tabs.deliverables")}
@@ -488,7 +510,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     role="tab"
                     aria-selected={tab() === "usage"}
                     data-agent-inspector-tab="usage"
-                    onClick={() => setTab("usage")}
+                    onClick={() => selectTab("usage")}
                     style={{ "font-size": "11px", cursor: "pointer" }}
                   >
                     {t("task.tabs.usage")}
@@ -496,6 +518,10 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                 </div>
                 <div
                   data-agent-workbench-body
+                  ref={(element) => {
+                    workbenchBody = element
+                  }}
+                  onScroll={() => rememberScroll()}
                   style={{ "max-height": "50vh", overflow: "auto", "margin-top": "4px" }}
                 >
                 <Show when={tab() === "inspector"}>
@@ -541,7 +567,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     onInspect={(next, stepId) => {
                       setSelected(next)
                       setSelectedStep(stepId)
-                      setTab("inspector")
+                      selectTab("inspector")
                     }}
                   />
                 </Show>
@@ -608,7 +634,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       <Show when={!props.embedded} fallback={panel()}>
         <Popover
           open={shown()}
-          onOpenChange={setShown}
+          onOpenChange={changeShown}
           triggerAs="button"
           triggerProps={{
             type: "button",

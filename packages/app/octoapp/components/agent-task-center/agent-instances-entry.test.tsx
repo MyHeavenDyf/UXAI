@@ -466,4 +466,43 @@ describe("agent instances titlebar entry", () => {
       root.remove()
     }
   })
+
+  test("keeps workbench scroll position per tab", async () => {
+    const traceFor = mock(async () => trace)
+    const plansFor = mock(async () => ({ items: [plan] }))
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(AgentInstancesEntryView, {
+          count: instances.instances.length,
+          label: "Agents",
+          title: "Agent topology",
+          sessionID: "ses_owner",
+          instances,
+          traceFor,
+          plansFor,
+        }),
+      root,
+    )
+    try {
+      const inspect = root.querySelector(
+        '[data-agent-topology-node="instance:dsh:a"] [data-agent-topology-inspect]',
+      ) as HTMLButtonElement | null
+      inspect?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-workbench-body]") !== null)).toBe(true)
+      const body = root.querySelector("[data-agent-workbench-body]") as HTMLDivElement
+      const dagTab = root.querySelector('[data-agent-inspector-tab="dag"]') as HTMLButtonElement
+      const inspectorTab = root.querySelector('[data-agent-inspector-tab="inspector"]') as HTMLButtonElement
+      body.scrollTop = 120
+      body.dispatchEvent(new Event("scroll"))
+      dagTab.click()
+      body.scrollTop = 0
+      inspectorTab.click()
+      expect(await waitFor(() => body.scrollTop === 120)).toBe(true)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })
