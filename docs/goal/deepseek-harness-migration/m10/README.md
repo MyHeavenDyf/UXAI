@@ -496,6 +496,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `cf3a0d90f` — M11-B-3 C-4 S2 task-bridge 路由到 board plan
 - `f7e798d32` — M11-B-3 C-4 S2 host recovery 跳过 board plan
 - `e3c743585` — M11-B-3 C-4 S2 board-aware host recovery
+- `b65f65910` — M11-B-3 C-4 S2 board read merge（status/ready）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
