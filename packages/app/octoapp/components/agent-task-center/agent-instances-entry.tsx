@@ -4,6 +4,7 @@ import { Popover } from "@opencode-ai/ui/popover"
 import JSZip from "jszip"
 import { useSync } from "@/context/sync"
 import { useLanguage } from "@/context/language"
+import { useModels } from "@/context/models"
 import type { AgentTaskList } from "@/context/agent-task"
 import {
   projectionUnit,
@@ -22,7 +23,7 @@ import { AgentInspector } from "./agent-inspector"
 import { AgentTimeline, planTimelineEvents } from "./agent-timeline"
 import { AgentDag } from "./agent-dag"
 import { AgentDeliverables, previewKind, resultFiles } from "./agent-deliverables"
-import { AgentUsage, type AgentUsageEntry } from "./agent-usage"
+import { AgentUsage, usageCost, type AgentUsageEntry } from "./agent-usage"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
 import { checkHtmlDeliverable, renderHtmlChecks, type UiCheckResult } from "./ui-consistency"
@@ -32,6 +33,14 @@ import { contentVersion } from "./file-version"
 function optionalSync() {
   try {
     return useSync()
+  } catch {
+    return undefined
+  }
+}
+
+function optionalModels() {
+  try {
+    return useModels()
   } catch {
     return undefined
   }
@@ -132,6 +141,11 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const workspaceDirectory = () =>
     props.instances?.instances.find((candidate) => candidate.delegationDepth === 0)?.cwd ??
     props.instances?.instances[0]?.cwd
+  const models = optionalModels()
+  const modelCost = (instance: RuntimeAgentInstance) =>
+    instance.provider === undefined || instance.model === undefined
+      ? undefined
+      : models?.find({ providerID: instance.provider, modelID: instance.model })?.cost
   const [trace, traceResource] = createResource(
     () => {
       if (mergeAgents()) {
@@ -238,11 +252,13 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
           const result = await props.usageFor?.(item.sessionID).catch(() => undefined)
           const trace = await props.traceFor?.(item.sessionID).catch(() => undefined)
           const reasoningTokens = reasoningTokensFromTrace(trace)
+          const cost = usageCost(result?.usage, modelCost(instance))
           return {
             instance,
             usage: result?.usage ?? null,
             stats: result?.stats,
             ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+            ...(cost === undefined ? {} : { cost }),
           }
         }),
       )
@@ -634,6 +650,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     finishedAt={instance().running === true ? undefined : instance().finishedAt}
                     firstEventAt={trace()?.events[0]?.time}
                     reasoningTokens={reasoningTokensFromTrace(trace())}
+                    cost={selected() === undefined ? undefined : usageCost(usage()?.usage, modelCost(selected()!))}
                     loading={usage.loading}
                     error={usage.error === undefined ? undefined : String(usage.error)}
                     t={props.t}

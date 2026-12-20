@@ -19,6 +19,7 @@ export type AgentUsageProps = {
   finishedAt?: number
   firstEventAt?: number
   reasoningTokens?: number
+  cost?: number
   loading?: boolean
   error?: string
   t?: (key: string, params?: Record<string, string | number>) => string
@@ -29,6 +30,7 @@ export type AgentUsageEntry = {
   usage?: RuntimeTokenUsage | null
   stats?: SessionStats
   reasoningTokens?: number
+  cost?: number
 }
 
 export type UsageTotals = {
@@ -37,6 +39,7 @@ export type UsageTotals = {
   cacheRead: number
   cacheWrite: number
   reasoning: number
+  cost: number
   turns: number
   steps: number
   llmMs: number
@@ -47,6 +50,7 @@ export type UsageTotals = {
   agents: number
   usageComplete: boolean
   reasoningComplete: boolean
+  costComplete: boolean
   statsComplete: boolean
 }
 
@@ -74,12 +78,43 @@ export type TaskSummary = {
   passRate?: number
 }
 
+export type ModelCostInfo = {
+  input: number
+  output: number
+  cache: { read: number; write: number }
+  experimentalOver200K?: {
+    input: number
+    output: number
+    cache: { read: number; write: number }
+  }
+}
+
+/** Standard provider price calculation; undefined when the catalog has no pricing. */
+export function usageCost(usage: RuntimeTokenUsage | null | undefined, cost: ModelCostInfo | undefined) {
+  if (usage === null || usage === undefined || cost === undefined) return undefined
+  const rates = cost.experimentalOver200K && usage.uncachedInputTokens + usage.cacheReadTokens > 200_000
+    ? cost.experimentalOver200K
+    : cost
+  return (
+    (usage.uncachedInputTokens * rates.input +
+      usage.outputTokens * rates.output +
+      usage.cacheReadTokens * rates.cache.read +
+      usage.cacheWriteTokens * rates.cache.write) /
+    1_000_000
+  )
+}
+
+export function formatCost(cost: number | undefined) {
+  return cost === undefined ? undefined : `$${cost.toFixed(6)}`
+}
+
 const emptyTotals = (): UsageTotals => ({
   input: 0,
   output: 0,
   cacheRead: 0,
   cacheWrite: 0,
   reasoning: 0,
+  cost: 0,
   turns: 0,
   steps: 0,
   llmMs: 0,
@@ -90,6 +125,7 @@ const emptyTotals = (): UsageTotals => ({
   agents: 0,
   usageComplete: true,
   reasoningComplete: true,
+  costComplete: true,
   statsComplete: true,
 })
 
@@ -118,6 +154,11 @@ function addTotals(totals: UsageTotals, entry: AgentUsageEntry) {
     totals.reasoningComplete = false
   } else {
     totals.reasoning += entry.reasoningTokens
+  }
+  if (entry.cost === undefined) {
+    totals.costComplete = false
+  } else {
+    totals.cost += entry.cost
   }
 }
 
@@ -270,7 +311,7 @@ export function AgentUsage(props: AgentUsageProps): JSX.Element {
             {props.reasoningTokens === undefined ? t("task.inspector.unknown") : props.reasoningTokens}
           </div>
           <div data-agent-usage-cost>
-            {t("task.usage.cost")} {t("task.inspector.unknown")}
+            {t("task.usage.cost")} {formatCost(props.cost) ?? t("task.inspector.unknown")}
           </div>
           <Show when={hasStats()}>
             <div data-agent-usage-turns>
@@ -310,6 +351,12 @@ export function AgentUsage(props: AgentUsageProps): JSX.Element {
                   {t("task.usage.agents")} {group.totals.agents}
                 </div>
                 <div data-agent-usage-goal-tokens>{t("task.usage.tokens")} {tokens(group.totals)}</div>
+                <div data-agent-usage-goal-cost>
+                  {t("task.usage.cost")}{" "}
+                  {group.totals.costComplete
+                    ? formatCost(group.totals.cost)
+                    : t("task.inspector.unknown")}
+                </div>
                 <div data-agent-usage-goal-timing>{t("task.usage.timing")} {timing(group.totals)}</div>
               </div>
             )}
@@ -321,6 +368,12 @@ export function AgentUsage(props: AgentUsageProps): JSX.Element {
                   {t("task.usage.agent")} {group.label ?? group.key}
                 </div>
                 <div data-agent-usage-agent-tokens>{t("task.usage.tokens")} {tokens(group.totals)}</div>
+                <div data-agent-usage-agent-cost>
+                  {t("task.usage.cost")}{" "}
+                  {group.totals.costComplete
+                    ? formatCost(group.totals.cost)
+                    : t("task.inspector.unknown")}
+                </div>
               </div>
             )}
           </For>

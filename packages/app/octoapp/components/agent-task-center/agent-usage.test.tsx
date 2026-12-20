@@ -21,7 +21,7 @@ plugin({
   },
 })
 
-const { AgentUsage, groupUsage, summarizePlans } = await import("./agent-usage")
+const { AgentUsage, groupUsage, summarizePlans, usageCost, formatCost } = await import("./agent-usage")
 
 const usage: RuntimeTokenUsage = {
   uncachedInputTokens: 10,
@@ -96,6 +96,19 @@ describe("agent usage", () => {
     }
   })
 
+  test("prices usage from model cost and leaves it unknown without pricing", () => {
+    expect(usageCost(usage, { input: 1, output: 2, cache: { read: 3, write: 4 } })).toBeCloseTo(0.0003, 9)
+    expect(usageCost(usage, undefined)).toBeUndefined()
+    expect(formatCost(0.0003)).toBe("$0.000300")
+    const { root, dispose } = mount({ usage, stats, cost: 0.0003 })
+    try {
+      expect(root.querySelector("[data-agent-usage-cost]")?.textContent).toContain("$0.000300")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
   test("aggregates family usage by Goal and Agent; a missing member makes totals unknown", () => {
     const family = [
       {
@@ -103,12 +116,14 @@ describe("agent usage", () => {
         usage,
         stats,
         reasoningTokens: 10,
+        cost: 0.001,
       },
       {
         instance: { id: "dsh:b", productSessionID: "ses_b", status: "idle", goal: { objective: "ship" } },
         usage: { uncachedInputTokens: 5, outputTokens: 6, cacheReadTokens: 7, cacheWriteTokens: 8 },
         stats,
         reasoningTokens: 20,
+        cost: 0.002,
       },
     ]
     const grouped = groupUsage(family)
@@ -122,6 +137,8 @@ describe("agent usage", () => {
         usageComplete: true,
         reasoning: 30,
         reasoningComplete: true,
+        cost: 0.003,
+        costComplete: true,
         statsComplete: true,
       },
     })
@@ -136,6 +153,7 @@ describe("agent usage", () => {
       expect(root.querySelector('[data-agent-usage-goal="ship"]')).not.toBeNull()
       expect(root.querySelector("[data-agent-usage-goal-tokens]")?.textContent).toContain("15")
       expect(root.querySelector("[data-agent-usage-goal-tokens]")?.textContent).toContain("30")
+      expect(root.querySelector("[data-agent-usage-goal-cost]")?.textContent).toContain("$0.003000")
       expect(root.querySelectorAll("[data-agent-usage-agent]")).toHaveLength(2)
     } finally {
       dispose()
