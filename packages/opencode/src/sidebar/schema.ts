@@ -216,6 +216,17 @@ export const SidebarDraftInput = Schema.Struct({
   legacyKey: Schema.optional(Schema.String),
 })
 
+export const SidebarDraftImportInput = Schema.Struct({
+  legacyKey: Schema.String,
+  scope: Scope,
+  projectId: Schema.optional(Schema.String),
+  groupId: Schema.optional(Schema.String),
+  sessionId: Schema.optional(Schema.String),
+  content: Schema.Unknown,
+  previewText: Schema.optional(Schema.String),
+  nonEmpty: Schema.optional(Schema.Boolean),
+})
+
 export const SidebarDraftAttachmentInput = Schema.Struct({
   source: Schema.Literals(["local", "upload"]),
   path: Schema.optional(Schema.String),

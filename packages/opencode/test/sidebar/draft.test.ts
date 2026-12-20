@@ -196,6 +196,52 @@ describe("sidebar drafts", () => {
     ).toThrow("A draft already exists for this session")
   })
 
+  test("hides empty session drafts from default lists but allows explicit composer lookup", () => {
+    SidebarDraft.save({
+      id: "draft-empty-session",
+      scope: "make",
+      projectId: "sbp-draft",
+      sessionId: sessionID,
+      content: { text: "", files: [] },
+      previewText: "",
+      nonEmpty: false,
+    })
+    expect(SidebarDraft.list({ scope: "make", projectId: "sbp-draft", sessionId: sessionID }).items).toHaveLength(0)
+    const explicit = SidebarDraft.list({
+      scope: "make",
+      projectId: "sbp-draft",
+      sessionId: sessionID,
+      includeEmpty: true,
+    })
+    expect(explicit.items).toHaveLength(1)
+    expect(explicit.items[0].id).toBe("draft-empty-session")
+  })
+
+  test("imports a legacy draft exactly once and preserves its target", () => {
+    const input = {
+      legacyKey: "octo:make:prompt:ses_draft",
+      scope: "make" as const,
+      projectId: "sbp-draft",
+      groupId: "grp-draft",
+      sessionId: sessionID,
+      content: { text: "legacy", files: [] },
+      previewText: "legacy",
+    }
+    const imported = SidebarDraft.importLegacy(input)
+    expect(imported.legacyKey).toBe(input.legacyKey)
+    expect(imported.projectId).toBe("sbp-draft")
+    expect(imported.groupId).toBe("grp-draft")
+    expect(imported.sessionId).toBe(sessionID)
+    const duplicate = SidebarDraft.importLegacy({
+      ...input,
+      content: { text: "changed", files: [] },
+      previewText: "changed",
+    })
+    expect(duplicate.id).toBe(imported.id)
+    expect(duplicate.content).toEqual({ text: "legacy", files: [] })
+    expect(SidebarDraft.list({ scope: "make", projectId: "sbp-draft", sessionId: sessionID }).items).toHaveLength(1)
+  })
+
   test("stores attachment bytes and blocks removal while a submission is pending", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "sidebar-attachment-"))
     const file = path.join(dir, "hello.txt")

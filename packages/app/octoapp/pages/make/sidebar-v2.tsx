@@ -385,6 +385,58 @@ function DraftSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
   )
 }
 
+function GlobalDraftSection() {
+  const sidebar = useGlobalSidebar()
+  const navigate = useNavigate()
+  const [items, setItems] = createSignal<GlobalSidebarDraftsListResponse["items"]>([])
+  const [error, setError] = createSignal<string>()
+  let loading = false
+
+  async function load() {
+    if (loading) return
+    loading = true
+    setError(undefined)
+    try {
+      const result = await sidebar.listDrafts({ scope: "make", limit: 50 })
+      setItems(result.items.filter((item) => !item.projectId && !item.groupId))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      loading = false
+    }
+  }
+
+  createEffect(() => {
+    sidebar.draftVersion()
+    void load()
+  })
+
+  return (
+    <Show when={items().length > 0 || error()}>
+      <SectionLabel total={items().length}>草稿</SectionLabel>
+      <For each={items()}>
+        {(draft) => (
+          <button
+            type="button"
+            class="flex h-[30px] w-full items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
+            style={{ color: "rgba(0,0,0,0.9)" }}
+            title={draft.previewText || "草稿"}
+            onClick={() => navigate(`/make?draft=${encodeURIComponent(draft.id)}`)}
+          >
+            <span class="min-w-0 flex-1 truncate">{draft.previewText.split("\n")[0] || "空草稿"}</span>
+            <span class="shrink-0 text-[10px]" style={{ color: "#B3B3B3" }}>
+              {new Date(Number(draft.timeUpdated)).toLocaleDateString()}
+            </span>
+          </button>
+        )}
+      </For>
+      <Show when={error()}>
+        <div class="px-3 py-1 text-[11px]" style={{ color: "#C7254E" }}>{error()}</div>
+      </Show>
+    </Show>
+  )
+}
+
 function ProjectContent(props: { summary: GlobalSidebarProjectsSummaryResponse }) {
   return (
     <div class="flex flex-col">
@@ -536,6 +588,7 @@ export function MakeSidebarV2() {
                     </div>
                   )}
                 </Show>
+                <GlobalDraftSection />
                 <button
                   type="button"
                   class="mx-2 mb-1 flex h-[30px] items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"

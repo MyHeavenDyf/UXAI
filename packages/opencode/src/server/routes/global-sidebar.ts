@@ -293,10 +293,25 @@ export const GlobalSidebarRoutes = () =>
             projectId: c.req.query("projectId") || undefined,
             groupId: c.req.query("groupId") || undefined,
             sessionId: c.req.query("sessionId") || undefined,
+            includeEmpty: c.req.query("includeEmpty") === "true",
             cursor: c.req.query("cursor"),
             limit: limit(c),
           }),
         ),
+    )
+    .post(
+      "/drafts/import",
+      describeRoute({
+        summary: "Import a legacy sidebar draft",
+        description: "Idempotently import one old client draft keyed by its legacy key.",
+        operationId: "global.sidebar.drafts.import",
+        responses: { 200: ok(SidebarSchema.SidebarDraft, "Imported draft"), ...failures },
+      }),
+      (c) =>
+        readAsync(c, async () => {
+          const input = await body(c, SidebarSchema.SidebarDraftImportInput)
+          return SidebarDraftService.importLegacy(input)
+        }),
     )
     .get(
       "/drafts/:id",

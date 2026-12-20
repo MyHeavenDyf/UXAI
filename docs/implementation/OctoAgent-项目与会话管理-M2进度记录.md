@@ -14,11 +14,11 @@
 |---|---|---|
 | M2-01 | 基本完成 | 默认工作区可作为新建目标；项目关联/恢复/置顶/改名/移除基本流程已接入 V2 侧栏和全局 API；默认工作区不可移除 |
 | M2-02 | 进行中 | 新建页已有显式目标选择、目标锁定、项目/组入口；“当前会话目录”由 `locateSession` 在进入旧 MakePage 前解析。目标切换序号、展开 B 不改 A 的专门用例仍待补 |
-| M2-03 | 进行中 | 草稿表/blob/API/客户端输入、revision、附件、草稿列表/计数/摘要已接入；旧 localStorage 导入尚未接线 |
+| M2-03 | 通过（当前范围） | 草稿表/blob/API/客户端输入、revision、附件、草稿列表/计数/摘要、旧 localStorage 导入与已有会话草稿服务端同步已接入 |
 | M2-04 | 基本完成 | 两阶段提交、确定性 session ID、request hash、messageID 去重、submission 查询/放弃、草稿 consume 已实现；命令/子会话/调度准入回归仍待补 |
 | M2-05 | 进行中 | 解散组迁移草稿、移动会话 API、页面头部全局分组调用已有；V2 侧栏与页面头部尚未共享同一份分组缓存，侧栏组操作菜单未完成 |
-| M2-06 | 进行中 | 顶部新建、项目行＋、组行＋、项目选择器、草稿列表、附件、目标锁定、无目标禁发已实现；已有会话草稿恢复尚未接入旧 MakePage |
-| M2-07 | 进行中 | 新增服务端/客户端测试均通过；命令/子会话/调度准入回归和旧 localStorage 迁移回归未补齐 |
+| M2-06 | 进行中 | 顶部新建、项目行＋、组行＋、项目选择器、全局待选位置草稿、已有会话草稿恢复、附件、目标锁定、无目标禁发已实现；发送期间新输入的 flush/导航竞态仍待补 |
+| M2-07 | 进行中 | 新增服务端/客户端测试均通过；命令/子会话/调度准入回归、目标切换序号、展开 B 不改 A 与提交 reload 对账尚未补齐 |
 
 **阶段门结论：** T01/T02/T04/T07/T08/T15/T16 中，T01/T02/T04/T08/T16 的主要路径已有实现与测试，T07/T15 仍有侧栏映射/并发缺口。按任务书“未通过不得进入搜索/灰度”，**M3 暂不开始**。
 
@@ -41,6 +41,14 @@
 - 附件：服务端保存字节到 `Global.Path.data/sidebar-drafts`，同时保留 `original_path`；草稿内容使用 `{ text, files: [{ filename, mime, url }] }` 作为稳定摘要输入。
 - 当前附件限制：每个草稿最多 5 个、单文件最多 50 MB；删除草稿/consume 时清理对应 blob；pending 草稿拒绝删除附件。
 - 新建页附件从本机文件选择路径读取；不使用目录扫描；未选择的文件不会被读取。
+
+### 旧草稿与已有会话草稿
+
+- 新增 `POST /global/sidebar/drafts/import`：按 `legacy_key` 幂等导入；第二次导入返回原记录，不覆盖内容，不重复计数。
+- `GlobalSidebarProvider` 在 V2 make scope 就绪后扫描 `octo:make:prompt:*`，将旧 ProseMirror doc 转为文本并保留 `legacyDoc`；会话草稿通过全局 `locateSession` 解析项目/组；找不到会话的旧键仍作为无目标草稿导入，避免数据丢失。
+- 全局侧栏新增“草稿”区，只展示无目标、无分组的非空新会话草稿；点击进入 `/make?draft=...`。
+- 旧 MakePage composer 在 V2 开启时按 `params.id` 读取服务端会话草稿：支持 `includeEmpty` 显式查询空草稿、恢复 `doc`/`legacyDoc`、并防抖回写服务端；冲突时提示“草稿已在其他位置更新”，不静默覆盖。旧 localStorage 仍保留作为回退。
+- 旧 localStorage 键不删除；服务端 `legacy_key` 唯一约束保证数据只导入一次。M4-02 旧侧栏兼容桥仍需处理新写入与旧侧栏的往返可见性。
 
 ### 两阶段提交与幂等
 
@@ -69,7 +77,7 @@ bunx --bun bun@1.3.13 test ./test/sidebar ./test/server/global-sidebar-bootstrap
 bun run typecheck
 ```
 
-结果：`31 pass`，`0 fail`，`413 expect()`；`read-performance.test.ts` 为 `insert≈713ms, read≈20ms`，实例引导计数为 0。
+结果：`33 pass`，`0 fail`，`433 expect()`；`read-performance.test.ts` 为 `insert≈719ms, read≈20ms`，实例引导计数为 0。
 
 新增用例覆盖：
 
@@ -87,6 +95,7 @@ bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts \
   ./octoapp/pages/make/sidebar-v2.test.tsx \
   ./octoapp/pages/make/new-page.test.tsx \
   ./octoapp/context/make-groups.test.tsx \
+  ./octoapp/context/legacy-drafts.test.ts \
   ./octoapp/components/schedule-sidebar-section.test.tsx \
   ./octoapp/pages/studio/studio-session-sections.test.tsx \
   ./octoapp/pages/studio/studio-session-thumbnail.test.tsx \
@@ -100,9 +109,9 @@ bun run typecheck
 结果：
 
 - 非 DOM 测试：`29 pass`，`0 fail`（store 8 个用例）。
-- Solid DOM 回归：`345 pass`，`0 fail`。
+- Solid DOM 回归：`346 pass`，`0 fail`（新增 legacy draft importer 用例）。
 - 新增 `new-page.test.tsx` 覆盖：无目标禁发、选择默认工作区、创建 submission、同 messageID 调用 promptAsync、导航到新会话。
-- `sidebar-v2.test.tsx` 增加项目行＋/组行＋导航断言。
+- `sidebar-v2.test.tsx` 增加全局待选位置草稿、项目行＋/组行＋导航断言。
 
 ### 全量 prompt 测试说明
 
@@ -122,8 +131,8 @@ bun run typecheck
 
 ## 5. 尚未关闭的缺口
 
-1. 已有会话的全局草稿（`draft.session_id`）尚未在旧 MakePage composer 中恢复；当前新建页遇到此类草稿会跳转到会话，但不会恢复输入内容。
-2. 旧 localStorage 草稿只导入一次尚未接线；旧侧栏兼容桥（M4-02）尚未实施。
+1. 已有会话的全局草稿已由旧 MakePage composer 读取/回写，但尚无专门针对 MakePage 的自动化集成用例；旧 MakePage 的 composer 附件仍未同步进服务端草稿。
+2. 旧 localStorage 已接入幂等导入；M4-02 旧侧栏兼容桥（V2 关闭期间新写草稿的往返可见性、旧侧栏读取新草稿）尚未实施。
 3. V2 侧栏组操作菜单（改名/解散/会话移动）未补齐；页面头部与侧栏尚未共享同一份分组缓存。
 4. 目标切换序号、展开 B 不改 A 的专门断言、命令/子会话/调度准入回归未补齐。
 5. 提交结果未知后页面 reload 的完整恢复（尤其是 pending submission 与原始消息/附件快照）仍依赖当前页面内存；服务端有 submission 查询与草稿 pending 保护。
@@ -132,7 +141,7 @@ bun run typecheck
 
 ## 6. 下一步
 
-- 先补 M2-03 的已有会话草稿恢复与旧 localStorage 导入；
-- 补 M2-05 的共享分组缓存与侧栏组操作；
-- 补 M2-02/M2-07 的目标切换顺序、准入回归与提交 reload 对账测试；
+- 补 M2-05 的共享分组缓存与侧栏组操作（含跨项目分组的正确项目归属）。
+- 补 M2-02/M2-06 的目标切换顺序、展开 B 不改 A、发送期间新输入 flush 与提交 reload 对账测试。
+- 补 M2-07 的命令/子会话/调度准入回归；旧侧栏兼容桥留到 M4-02。
 - 上述通过后再重新评估 M2 阶段门；未通过前不进入 M3 搜索/灰度。

@@ -23,6 +23,7 @@ const DraftListQuery = Schema.Struct({
   projectId: Schema.optional(Schema.String),
   groupId: Schema.optional(Schema.String),
   sessionId: Schema.optional(Schema.String),
+  includeEmpty: Schema.optional(Schema.Boolean),
   cursor: Schema.optional(Schema.String),
   limit: Schema.optional(Schema.NumberFromString),
 })
@@ -65,6 +66,7 @@ const paths = {
   reorderGroupSessions: "/global/sidebar/groups/:id/reorder-sessions",
   sessionGroup: "/global/sidebar/sessions/:sessionId/group",
   drafts: "/global/sidebar/drafts",
+  draftImport: "/global/sidebar/drafts/import",
   draft: "/global/sidebar/drafts/:id",
   consumeDraft: "/global/sidebar/drafts/:id/consume",
   draftAttachments: "/global/sidebar/drafts/:id/attachments",
@@ -222,6 +224,15 @@ export const SidebarGlobalApi = HttpApi.make("global-sidebar").add(
         OpenApi.annotations({
           identifier: "global.sidebar.drafts.list",
           summary: "List sidebar drafts",
+        }),
+      ),
+      HttpApiEndpoint.post("importDraft", paths.draftImport, {
+        payload: SidebarSchema.SidebarDraftImportInput,
+        success: SidebarSchema.SidebarDraft,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.drafts.import",
+          summary: "Import a legacy sidebar draft",
         }),
       ),
       HttpApiEndpoint.get("draft", paths.draft, {

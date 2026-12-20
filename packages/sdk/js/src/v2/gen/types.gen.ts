@@ -4739,6 +4739,7 @@ export type GlobalSidebarDraftsListData = {
     projectId?: string | null
     groupId?: string | null
     sessionId?: string | null
+    includeEmpty?: "true" | "false" | null
     cursor?: string | null
     limit?: string | null
   }
@@ -4772,6 +4773,58 @@ export type GlobalSidebarDraftsListResponses = {
 }
 
 export type GlobalSidebarDraftsListResponse = GlobalSidebarDraftsListResponses[keyof GlobalSidebarDraftsListResponses]
+
+export type GlobalSidebarDraftsImportData = {
+  body?: {
+    legacyKey: string
+    scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    projectId?: string
+    groupId?: string
+    sessionId?: string
+    content: unknown
+    previewText?: string
+    nonEmpty?: boolean
+  }
+  path?: never
+  query?: never
+  url: "/global/sidebar/drafts/import"
+}
+
+export type GlobalSidebarDraftsImportResponses = {
+  /**
+   * Success
+   */
+  200: {
+    id: string
+    scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    projectId?: string
+    groupId?: string
+    sessionId?: string
+    previewText: string
+    contentVersion: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    revision: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    nonEmpty: boolean
+    legacyKey?: string
+    pendingSubmissionId?: string
+    timeCreated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    timeUpdated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    content: unknown
+    attachments: Array<{
+      id: string
+      position: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      filename: string
+      mime?: string
+      size: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      kind?: string
+      source: string
+      originalPath?: string
+      createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }>
+  }
+}
+
+export type GlobalSidebarDraftsImportResponse =
+  GlobalSidebarDraftsImportResponses[keyof GlobalSidebarDraftsImportResponses]
 
 export type GlobalSidebarDraftsDeleteData = {
   body?: never

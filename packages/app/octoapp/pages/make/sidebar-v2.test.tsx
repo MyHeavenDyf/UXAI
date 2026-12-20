@@ -136,7 +136,28 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     },
     loadMoreGroupSessions: async () => {},
     locateSession: async () => undefined,
-    listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    listDrafts: async (args?: { projectId?: string }) =>
+      args?.projectId
+        ? { items: [], nextCursor: undefined, total: 0 }
+        : {
+            items: [
+              {
+                id: "d1",
+                scope: "make",
+                previewText: "global draft",
+                contentVersion: 1,
+                revision: 1,
+                nonEmpty: true,
+                timeCreated: 1,
+                timeUpdated: 1,
+                attachmentCount: 0,
+              },
+            ],
+            nextCursor: undefined,
+            total: 1,
+          },
+    draftVersion: () => 0,
+    importDraft: async () => undefined,
     invalidate: () => {},
     handleEvent: () => {},
     refreshBootstrap: async () => {},
@@ -173,6 +194,11 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   try {
     await Bun.sleep(0)
     expect(container.textContent).toContain("p1")
+    const globalDraft = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("global draft"),
+    )
+    globalDraft!.click()
+    expect(navigateCalls.at(-1)).toBe("/make?draft=d1")
     container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] button')!.click()
     await Bun.sleep(0)
     expect(loadSummaryCalls).toBe(1)

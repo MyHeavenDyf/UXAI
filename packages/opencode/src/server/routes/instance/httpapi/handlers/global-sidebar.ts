@@ -117,11 +117,13 @@ export const sidebarGlobalHandlers = HttpApiBuilder.group(RootHttpApi, "global.s
           projectId: ctx.query.projectId,
           groupId: ctx.query.groupId,
           sessionId: ctx.query.sessionId,
+          includeEmpty: ctx.query.includeEmpty,
           cursor: ctx.query.cursor,
           limit: ctx.query.limit,
         }),
       ),
     )
+    .handle("importDraft", (ctx) => sync(() => SidebarDraftService.importLegacy(ctx.payload)))
     .handle("draft", (ctx) =>
       sync(() => {
         const draft = SidebarDraftService.get(ctx.params.id)

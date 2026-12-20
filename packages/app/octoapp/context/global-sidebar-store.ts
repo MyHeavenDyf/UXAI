@@ -41,6 +41,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
     const [bootstrap, setBootstrap] = createSignal<GlobalSidebarBootstrapResponse>()
     const [ready, setReady] = createSignal(false)
     const [error, setError] = createSignal<string>()
+    const [draftVersion, setDraftVersion] = createSignal(0)
     const [summaries, setSummaries] = createStore<Record<string, SummaryEntry>>({})
     const [groupSessions, setGroupSessions] = createStore<Record<string, GroupSessionsEntry>>({})
     const summaryPromises = new Map<string, Promise<void>>()
@@ -78,6 +79,16 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       nonEmpty?: boolean
       legacyKey?: string
     }
+    type DraftImportInput = {
+      legacyKey: string
+      scope: DraftScope
+      projectId?: string
+      groupId?: string
+      sessionId?: string
+      content: unknown
+      previewText?: string
+      nonEmpty?: boolean
+    }
 
     async function getDraft(id: string) {
       const result = await client().drafts.get({ id })
@@ -107,10 +118,15 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       projectId?: string
       groupId?: string
       sessionId?: string
+      includeEmpty?: boolean
       cursor?: string
       limit?: number
     }) {
-      const result = await client().drafts.list({ ...input, limit: input.limit?.toString() })
+      const result = await client().drafts.list({
+        ...input,
+        limit: input.limit?.toString() as never,
+        includeEmpty: input.includeEmpty === undefined ? undefined : input.includeEmpty ? "true" : "false",
+      })
       if (!result.data) throw new Error("Sidebar draft list response is empty")
       return result.data
     }
@@ -134,6 +150,12 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
     async function removeDraftAttachment(draftId: string, attachmentId: string) {
       const result = await client().drafts.attachments.remove({ id: draftId, attachmentId })
       if (!result.data) throw new Error("Sidebar draft attachment removal is empty")
+      return result.data
+    }
+
+    async function importDraft(input: DraftImportInput) {
+      const result = await client().drafts.import(input)
+      if (!result.data) throw new Error("Sidebar draft import response is empty")
       return result.data
     }
 
@@ -364,6 +386,9 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       ) {
         const properties = (event.properties ?? {}) as { projectId?: string; scope?: string }
         invalidate(properties.projectId)
+        if (event.type === "sidebar.draft.changed" || event.type === "sidebar.group.changed") {
+          setDraftVersion((value) => value + 1)
+        }
         if (properties.projectId && properties.scope) {
           void loadSummary(properties.projectId, properties.scope, true)
         }
@@ -373,6 +398,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
     return {
       bootstrap,
       ready,
+      draftVersion,
       error,
       refreshBootstrap,
       enabled,
@@ -397,6 +423,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       consumeDraft,
       deleteDraft,
       listDrafts,
+      importDraft,
       addDraftAttachment,
       removeDraftAttachment,
       getSubmission,

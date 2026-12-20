@@ -486,11 +486,64 @@ export async function removeAttachment(draftId: string, attachmentId: string) {
   return attachmentInfo(attachment)
 }
 
+export function importLegacy(input: {
+  legacyKey: string
+  scope: SidebarScope
+  projectId?: string
+  groupId?: string
+  sessionId?: string
+  content: unknown
+  previewText?: string
+  nonEmpty?: boolean
+}) {
+  const scope = scopeOf(input.scope)
+  const target = validateTarget({
+    scope,
+    projectId: input.projectId,
+    groupId: input.groupId,
+    sessionId: input.sessionId,
+  })
+  const id = randomUUID()
+  const contentJson = JSON.stringify(input.content)
+  const preview = previewOf(input.content, input.previewText)
+  const nonEmpty = nonEmptyOf(input.content, preview, input.nonEmpty)
+  const now = Date.now()
+  Database.use((db) =>
+    db
+      .insert(SidebarDraftTable)
+      .values({
+        id,
+        scope,
+        sidebar_project_id: target.projectId ?? null,
+        group_id: input.groupId ?? null,
+        session_id: input.sessionId ? SessionID.make(input.sessionId) : null,
+        content_json: contentJson,
+        preview_text: preview,
+        content_version: 1,
+        revision: 1,
+        non_empty: nonEmpty ? 1 : 0,
+        legacy_key: input.legacyKey,
+        pending_submission_id: null,
+        time_created: now,
+        time_updated: now,
+      })
+      .onConflictDoNothing()
+      .run(),
+  )
+  const row = Database.use((db) =>
+    db.select({ id: SidebarDraftTable.id }).from(SidebarDraftTable).where(eq(SidebarDraftTable.legacy_key, input.legacyKey)).get(),
+  )
+  if (!row) throw new SidebarError("DRAFT_TARGET_INVALID", "Legacy draft could not be imported")
+  if (row.id === id) emitChanged(id, scope, target.projectId, "imported")
+  return get(row.id)!
+}
+
 export function list(input: {
   scope: string
   projectId?: string
   groupId?: string
   sessionId?: string
+  includeEmpty?: boolean
   cursor?: string
   limit?: number
 }) {
@@ -499,9 +552,9 @@ export function list(input: {
   const limit = readLimit(input.limit, 20, 100)
   const conditions = [
     eq(SidebarDraftTable.scope, scope),
-    eq(SidebarDraftTable.non_empty, 1),
     input.sessionId ? eq(SidebarDraftTable.session_id, SessionID.make(input.sessionId)) : isNull(SidebarDraftTable.session_id),
   ]
+  if (!(input.includeEmpty && input.sessionId)) conditions.push(eq(SidebarDraftTable.non_empty, 1))
   if (input.projectId) conditions.push(eq(SidebarDraftTable.sidebar_project_id, input.projectId))
   if (input.groupId) conditions.push(eq(SidebarDraftTable.group_id, input.groupId))
   return Database.use((db) => {

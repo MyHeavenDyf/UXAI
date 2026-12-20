@@ -299,6 +299,35 @@ describe("global sidebar HTTP API", () => {
       expect(missingDraft.status).toBe(400)
       expect(missingDraft.body.data.code).toBe("DRAFT_TARGET_INVALID")
 
+      const legacyKey = experimental ? "octo:make:prompt:http" : "octo:make:prompt:hono"
+      const imported = await request(target, "/global/sidebar/drafts/import", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          legacyKey,
+          scope: "make",
+          projectId: "sbp-route",
+          content: { text: "legacy draft", files: [] },
+          previewText: "legacy draft",
+        }),
+      })
+      expect(imported.status).toBe(200)
+      expect(imported.body.legacyKey).toBe(legacyKey)
+      const importedAgain = await request(target, "/global/sidebar/drafts/import", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          legacyKey,
+          scope: "make",
+          projectId: "sbp-route",
+          content: { text: "changed", files: [] },
+          previewText: "changed",
+        }),
+      })
+      expect(importedAgain.status).toBe(200)
+      expect(importedAgain.body.id).toBe(imported.body.id)
+      expect(importedAgain.body.content).toEqual({ text: "legacy draft", files: [] })
+
       const consumeId = experimental ? "draft-consume-http" : "draft-consume-hono"
       const consumedDraft = await request(target, `/global/sidebar/drafts/${consumeId}`, {
         method: "PUT",

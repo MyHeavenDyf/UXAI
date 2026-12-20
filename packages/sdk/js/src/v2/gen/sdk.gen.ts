@@ -92,6 +92,7 @@ import type {
   GlobalSidebarDraftsConsumeResponses,
   GlobalSidebarDraftsDeleteResponses,
   GlobalSidebarDraftsGetResponses,
+  GlobalSidebarDraftsImportResponses,
   GlobalSidebarDraftsListResponses,
   GlobalSidebarDraftsSaveResponses,
   GlobalSidebarGroupsCreateResponses,
@@ -1317,6 +1318,7 @@ export class Drafts extends HeyApiClient {
       projectId?: string | null
       groupId?: string | null
       sessionId?: string | null
+      includeEmpty?: "true" | "false" | null
       cursor?: string | null
       limit?: string | null
     },
@@ -1331,6 +1333,7 @@ export class Drafts extends HeyApiClient {
             { in: "query", key: "projectId" },
             { in: "query", key: "groupId" },
             { in: "query", key: "sessionId" },
+            { in: "query", key: "includeEmpty" },
             { in: "query", key: "cursor" },
             { in: "query", key: "limit" },
           ],
@@ -1341,6 +1344,51 @@ export class Drafts extends HeyApiClient {
       url: "/global/sidebar/drafts",
       ...options,
       ...params,
+    })
+  }
+
+  /**
+   * Import a legacy sidebar draft
+   */
+  public import<ThrowOnError extends boolean = false>(
+    parameters?: {
+      legacyKey?: string
+      scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      projectId?: string
+      groupId?: string
+      sessionId?: string
+      content?: unknown
+      previewText?: string
+      nonEmpty?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "body", key: "legacyKey" },
+            { in: "body", key: "scope" },
+            { in: "body", key: "projectId" },
+            { in: "body", key: "groupId" },
+            { in: "body", key: "sessionId" },
+            { in: "body", key: "content" },
+            { in: "body", key: "previewText" },
+            { in: "body", key: "nonEmpty" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<GlobalSidebarDraftsImportResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/drafts/import",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 

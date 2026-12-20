@@ -124,6 +124,10 @@ function fake(response: { summary?: typeof summary; bootstrap?: typeof bootstrap
             },
           },
           drafts: {
+            import: async (args: unknown) => {
+              calls.push({ name: "draft-import", args })
+              return { data: { id: "d1" } }
+            },
             save: async (args: { id: string; scope: string }) => {
               calls.push({ name: "draft-save", args })
               return {
@@ -297,6 +301,9 @@ describe("global sidebar store", () => {
     await store.loadSummary("p1", "make")
     store.handleEvent({ type: "sidebar.group.changed", properties: { projectId: "p1", scope: "make" } })
     await Bun.sleep(1)
+    expect(store.draftVersion()).toBe(1)
+    store.handleEvent({ type: "sidebar.draft.changed", properties: { projectId: "p1", scope: "make" } })
+    expect(store.draftVersion()).toBe(2)
     expect(harness.calls.filter((call) => call.name === "summary").length).toBeGreaterThanOrEqual(3)
     store.handleEvent({ type: "sidebar.project.changed", properties: { projectId: "p1" } })
     await Bun.sleep(1)
@@ -340,6 +347,12 @@ describe("global sidebar store", () => {
     expect(saved.revision).toBe(2)
     expect((await store.getDraft("d1")).id).toBe("d1")
     expect((await store.listDrafts({ scope: "make", projectId: "p1" })).items).toEqual([])
+    await store.importDraft({
+      legacyKey: "octo:make:prompt:legacy",
+      scope: "make",
+      content: { text: "legacy", files: [] },
+    })
+    expect(harness.calls.some((call) => call.name === "draft-import")).toBe(true)
     const attachment = await store.addDraftAttachment("d1", { source: "local", path: "/tmp/a.txt" })
     expect(attachment.id).toBe("att1")
     await store.removeDraftAttachment("d1", "att1")
