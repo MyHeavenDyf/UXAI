@@ -502,6 +502,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百批（验证，被测 HEAD `653ad9346`）— M11-B-6 当前 HEAD runtime 0.3/0.2.2 全量 728/9/0
 - 第二百零一批（验证，docs HEAD `8e93357e9`）— M11-B-6 当前 HEAD server/app/desktop 全量（DSH 312/1/10、in-tree 317/1/5、app 2098/278/3、desktop 338/0）
 - `cabe32575` — M11-B-3 C-4 S2 jobs read/kill bridge（ctx.jobs）
+- 第二百零三批（M11-A-3 准备，被测 HEAD `e3fbb7f76`）— 保护清单核对 + 试合并冲突快照（39 文件）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

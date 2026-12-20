@@ -49,3 +49,9 @@
 - 试合并仍为**只读**；正式集成需用户显式授权（当前未授权）。
 - 冲突数较旧报告上升（30→36 文件、100→133 块），主要来自 M11-0 新增的 i18n/侧栏/测试改动；`src/runtime` 仍 0 冲突。
 - 下一步按 M11-A-2 决策包（D-TM/D-I4/D-I5）与 M11-A-3 顺序处理；生成物（`sdk/types.gen.ts`、`bun.lock`）重生成，不手工合并。
+
+## 6. 2026-12-20 后续快照（HEAD `e3fbb7f76`）
+
+- `git merge-tree --write-tree --name-only origin/dev HEAD` → **39 个冲突文件**；`packages/opencode/src/runtime` 冲突 **0**。
+- 本轮未重算冲突块数；当前冲突清单与保护清单见 `M11-A-3_conflicts.md`。
+- 仍为只读试合并；未解决冲突、未提交、未推送、未合入 `dev`。
