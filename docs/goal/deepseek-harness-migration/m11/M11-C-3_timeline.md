@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百六十八、二百六十九批）
 - 状态：**WIP** — 真实 DSH 事件时间线、type/step 筛选、cursor 加载更多、时间戳产品计划事件（创建/milestone/claim/checkpoint/引用/attempt/evidence/verdict/暂停/恢复/取消）、SSE 触发刷新、Last-Event-ID 回放、跨 Agent 合并与 AT-09 核心路径已验证；Goal/Agent 启动/委派/接收等产品事件、原始 SSE 事件流、完整四视图布局尚未完成。
-- 代码：`f95492077`（时间线首片）、`d82e7d6c8`（step 筛选 + cursor 加载更多）、`f48fb6162`（时间戳产品计划事件）、`d8302f245`（Timeline 可见时 cursor 轮询）、`2c2e3ed39`（显式 Agent 选择器）、`33ed3bf7b`（SSE 触发 Timeline 刷新）、`4dbc4796a`（Last-Event-ID 回放）、`542987eb2`（跨 Agent 合并时间线）、`7ab613336`（合并视图按 Agent 筛选）、`7d716e577`（计划创建/尝试/证据/验收事件）、`e4ab74ab5`（暂停/恢复/取消生命周期事件）、`b52a08471`、`6e6e21f92`（trace Hono query 契约）（合并模式 SSE 触发）
+- 代码：`f95492077`（时间线首片）、`d82e7d6c8`（step 筛选 + cursor 加载更多）、`f48fb6162`（时间戳产品计划事件）、`d8302f245`（Timeline 可见时 cursor 轮询）、`2c2e3ed39`（显式 Agent 选择器）、`33ed3bf7b`（SSE 触发 Timeline 刷新）、`4dbc4796a`（Last-Event-ID 回放）、`542987eb2`（跨 Agent 合并时间线）、`7ab613336`（合并视图按 Agent 筛选）、`7d716e577`（计划创建/尝试/证据/验收事件）、`e4ab74ab5`（暂停/恢复/取消生命周期事件）、`b52a08471`（合并模式 SSE 触发）、`6e6e21f92`（trace Hono query 契约）、`fedf25efa`（Goal/Agent trace 标签）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-timeline,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`、`utils/runtime-composition.ts`
 
 ## 已完成（首片）
@@ -24,10 +24,10 @@
 ## 验证
 
 - app typecheck：**exit 0**。
-- `agent-timeline.test.tsx`：**3 pass / 0 fail**（真实事件渲染、type/step 筛选、cursor 回调、加载/错误/空态）；产品事件合入后 **4 pass / 0 fail**；polling 测试合入后 timeline+entry 为 **9 pass / 0 fail / 64 expect**；Agent 选择器合入后 timeline 为 **5 pass / 0 fail / 22 expect**。
+- `agent-timeline.test.tsx`：**8 pass / 0 fail / 37 expect**（Goal/Subagent 标签合入后）；原记录 **3 pass / 0 fail**（真实事件渲染、type/step 筛选、cursor 回调、加载/错误/空态）；产品事件合入后 **4 pass / 0 fail**；polling 测试合入后 timeline+entry 为 **9 pass / 0 fail / 64 expect**；Agent 选择器合入后 timeline 为 **5 pass / 0 fail / 22 expect**。
 - `agent-instances-entry.test.tsx` + `agent-inspector.test.tsx`：**6 pass / 0 fail / 43 expect**；集成用例验证 tab 切换、选中实例保留与 cursor 加载更多。
 - `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 1199 expect**。
-- app 全量（最新产品事件）：**2122 pass / 278 fail / 3 errors**（2400 tests / 232 files，10422 expect；已知 278 fail/3 errors 不变，新增 3 条时间线测试通过；主工作树含外部并发 app 改动）。
+- app 全量（Goal/Subagent trace 标签）：**2153 pass / 278 fail / 3 errors**（2431 tests / 234 files，10936 expect；已知 278 fail/3 errors 不变；主工作树含外部并发 app 改动）。
 
 ## GUI 走查
 
