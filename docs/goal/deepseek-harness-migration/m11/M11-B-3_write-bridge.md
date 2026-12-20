@@ -19,6 +19,6 @@
 ## 尚未完成（S2 剩余）
 
 - **产品写适配未切换**：`task-plan.ts` / `task-registry` / `dispatch.ts` 仍写自有表；尚未改为读/写 DSH `agentTeams` / `goals` / `jobs`。
-- 产品任务板写前启用与 CAS 冲突回读已落地（第一百六十二批）；`TeamProjection.failure` 已于第一百七十九批透出到 Agent Instance 与拓扑；`octo_plan_*` 薄包装/下线、双写守卫测试、CAS 冲突后的自动重试/人工处置 UI 仍未实现。
+- 产品任务板写前启用与 CAS 冲突回读已落地（第一百六十二批）；`TeamProjection.failure` 已于第一百七十九批透出到 Agent Instance 与拓扑；工具面快照已记录（第一百八十批：0.3 52 / 0.2.2 53，9 个 `octo_plan_*` 仍暴露）；`octo_plan_*` 薄包装/下线、双写守卫测试、CAS 冲突后的自动重试/人工处置 UI 仍未实现。
 - jobs 写桥未做（仅 team tasks + goals）。
 - 因此 S2 仍是 WIP；未宣称单一事实源完成，也未删除自有写路径（避免双写/断流）。

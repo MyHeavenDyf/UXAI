@@ -43,6 +43,7 @@
 > **第一百七十七批（`a3d9333fa`）**：M11-0-7 make 项目文件面板（design-files）i18n——panel/toolbar/preview 的删除/下载/打开/git/上传/空态/拖放/菜单/预览提示统一走 `language.t`；新增 18 个 `designFiles.*` key，复用 `fileManager.*`；时间显示改用本地 `labels.ts`；at23-i18n 6 pass，app typecheck exit 0。
 > **第一百七十八批（`153974861`）**：M11-B-5 E-3 拓扑接入真实 Agent Instance 数据——`AgentTopology` 读取 `/agent-instances`，按真实父子边展示层级、无步骤子实例可见、同 preset 兄弟不合并、plan step 会话与实例按 productSessionID 合并；状态映射 running/waiting/blocked/lost/failed/cancelled/succeeded/unknown；agent-topology 10 pass、task-center-a11y-i18n 11 pass、app typecheck exit 0。
 > **第一百七十九批（`1ee462a36`）**：M11-B-5 TeamProjection.failure 透出——Agent Instance 富化读取 `agentTeam.failure` 并原样返回，拓扑显示读取失败原因；不伪造任务；单元 11 pass、真实 DSH 0.3 1 pass、拓扑 11 pass、a11y 11 pass、app/opencode typecheck exit 0。
+> **第一百八十批（`65501bfb8`）**：M11-B-6 工具面快照——真实 DSH 0.3 52 / 0.2.2 53 个工具；`team_task_*`/`goal_*`/`job_*`/`todo_write`/`subagent*` 模型可见，9 个 `octo_plan_*` 仍暴露；两版本各 1 pass / 19 expect；G2 其余验证未做。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
