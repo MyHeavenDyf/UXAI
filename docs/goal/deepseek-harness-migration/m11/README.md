@@ -109,6 +109,7 @@
 | 第二百三十五批 | `—`（记录） | M11-0-14 最新 HEAD 记录：runtime 740/9/0、server DSH 312/1/10、app 2095/278/3；重打包/GUI/最终 SHA 待补 |
 | 第二百三十六批 | `ae2497b0e`（主分支 code） | M11-B-5 标题栏入口视图 + 2 组件测试（无 plan 实例树）；定向 14/0；app 全量 2101/278/3（同已知失败） |
 | 第二百三十七批 | `—`（A-6 走查） | trial CDP：「接续自」通过；本地斜杠 `/preview` 打开；fork UI/全局命令面板仍未打开；资产预览/Desktop 未执行 |
+| 第二百三十八批 | `—`（A-6 核对） | fork/接续自确认：make 页「在新对话中继续」调用 `session.fork`；通用 `useSessionCommands`/DialogFork 在 trial app 无调用点 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -201,7 +202,7 @@
 | M11-A-3 冲突解决与保护清单 | WIP（39/39 冲突已解决；本地 trial merge `0f9721858` + 修复 `e39a48aeb`/`844458da4`/`ae354b187`；定向/全量测试完成；A-4/A-5 DONE；A-6 WIP；A-7 未授权） | `m11/M11-A-3_conflicts.md` | 保护清单逐项定位到当前分支实现与测试；保护测试 app 159/0、desktop 46/0；工作树 `/tmp/octo-m11-a3` / 本地分支 `exp/m11-a3-trial`；39/39 冲突解决；`bun.lock` 重装、SDK 重生成；五包 typecheck exit 0（desktop 由 `ae354b187` 修复）；定向测试 schedule app 5/0、opencode worker/httpapi-bridge 39/0、SSE 30/0、perf-log 38/0；A-6 仍 WIP |
 | M11-A-4 dev 独有功能与依赖 | **DONE**（依赖/功能/测试/DSH 路径/隐私默认处置已记录；A-6 实机另列） | `m11/M11-A-4_dev-features.md` | trial merge 引入 perf/event-replay/memory/model-status/fork/Studio 等；model-status 套件 190/0；dev 功能测试 187/0；mention/persist 70/0；renderer-media 13/0；递归索引由 server in-tree 345/1/5 覆盖；DSH 路径发出 `model.status.snapshot`；D-R165-1 不做；D-A4-1 个人助手默认关、get-mac-address 仅在启用时可达、perf 默认关；A-6 仍 WIP |
 | M11-A-5 编译/测试/回归 | **DONE**（已知/豁免失败逐条说明；无新增未豁免失败） | `m11/M11-A-5_regression.md` | trial `ae354b187`：opencode/app/sdk/core/desktop typecheck **全 exit 0**；app 全量 2459/365/3 vs dev 2187/360/3（+5 为 main 既有失败，无合并新增）；server in-tree 345/1/5（无新增）；server DSH 337/1/13（5 UI fallback + 4 M10-C-3 main 既有 + Studio/D-R165-1 用户豁免）；desktop 350/1（与 dev 同一 `refreshSidecarSkills` 失败）；dev 功能测试 187/0；model-status 190/0；runtime 0.3 **732/9/0**、0.2.2 **732/9/0**；回归 child-session-restore/message-order/preview-sandbox **37/0**；A-4/A-6 另行 WIP |
-| M11-A-6 UI_PARITY 实机回填 | WIP（部分执行；「接续自」已通过；fork UI、资产预览、Desktop 专项未执行） | `m11/M11-A-6_ui-walkthrough.md` | CDP 9222 + headless Chrome + trial app/backend（in-tree、隔离 XDG、mock provider）；模型状态圆点/Tooltip/刷新/SSE 通过；Memory 入口/弹窗/新增/搜索通过；Design 会话/分享部分通过；Design「接续自」通过（新会话「分支·mock」+ 接续自引用）；本地斜杠 `/preview` 打开；全局命令面板/fork UI 仍未触发；资产入口、定时任务手动创建、Insight、Studio 画布、个人助手默认关闭通过；未发现 P0；R-153 更新为部分缓解 |
+| M11-A-6 UI_PARITY 实机回填 | WIP（部分执行；fork/接续自 UI 已通过；资产预览、Desktop 专项未执行） | `m11/M11-A-6_ui-walkthrough.md` | CDP 9222 + headless Chrome + trial app/backend（in-tree、隔离 XDG、mock provider）；模型状态圆点/Tooltip/刷新/SSE 通过；Memory 入口/弹窗/新增/搜索通过；Design 会话/分享部分通过；Design fork/接续自通过（make 页「在新对话中继续」调用 `session.fork`，新会话「分支·mock」+ 接续自引用）；本地斜杠 `/preview` 打开；通用命令面板 `session.fork`/DialogFork 在 trial app 无调用点；资产入口、定时任务手动创建、Insight、Studio 画布、个人助手默认关闭通过；未发现 P0；R-153 更新为部分缓解 |
 | M11-A-7 正式集成（需授权） | 不执行（用户指示） | 不合入 dev；正式集成不再做 |
 
 ## M11-B（去重与 Agent Instance，G2）
