@@ -284,6 +284,7 @@ function agentTeamService(ctx) {
   const teams = ctx.get('agentTeams')
   if (
     teams === undefined ||
+    typeof teams.isEnabled !== 'function' ||
     typeof teams.createTask !== 'function' ||
     typeof teams.updateTask !== 'function' ||
     typeof teams.setEnabled !== 'function'
@@ -291,6 +292,24 @@ function agentTeamService(ctx) {
     throw notMountedError('this composition mounts no agent-team service')
   }
   return teams
+}
+
+/** The root Agent of one session tree; setEnabled is root-only in DSH. */
+function teamRootOf(ctx, agent) {
+  const subagents = ctx.get('subagents')
+  return subagents !== undefined && typeof subagents.rootOf === 'function' ? subagents.rootOf(agent) : agent
+}
+
+/**
+ * M11-B-3 (C-4 S2): DSH mounts Agent Teams with `defaultEnabled: false`, so a
+ * product task write enables the board for the session's tree first. The
+ * enable is the product call the task requires: without it the native board
+ * refuses every mutation with TEAM_DISABLED.
+ */
+async function ensureTeamEnabled(ctx, teams, agent) {
+  const root = teamRootOf(ctx, agent)
+  if (teams.isEnabled(root) === true) return
+  await teams.setEnabled(root, true)
 }
 
 function goalService(ctx) {
@@ -1007,6 +1026,7 @@ export function apply(ctx, config = {}) {
         ...(Array.isArray(body.writeScopes) ? { writeScopes: body.writeScopes.map(String) } : {}),
       }
       try {
+        await ensureTeamEnabled(ctx, teams, agent)
         return { live: true, task: await teams.createTask(agent, request) }
       } catch (error) {
         throw bridgeError(error)
@@ -1036,6 +1056,7 @@ export function apply(ctx, config = {}) {
         ...(body.owner === undefined ? {} : { owner: String(body.owner) }),
       }
       try {
+        await ensureTeamEnabled(ctx, teams, agent)
         return { live: true, task: await teams.updateTask(agent, request) }
       } catch (error) {
         throw bridgeError(error)

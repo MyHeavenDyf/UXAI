@@ -70,6 +70,34 @@ export type RuntimeTeamTask = {
 }
 
 /**
+ * A CAS conflict on the native task board (M11-B-3, C-4 S2).
+ *
+ * The product never silently overwrites a task that moved underneath it. It
+ * re-reads the authoritative board and hands the current task back with the
+ * conflict so the caller can retry with the fresh revision or escalate to an
+ * operator.
+ */
+export class RuntimeTeamTaskConflict extends ControlPlaneError {
+  readonly taskId: string
+  readonly expectedRevision: number
+  readonly current: RuntimeTeamTask | undefined
+
+  constructor(input: {
+    message: string
+    status: number
+    taskId: string
+    expectedRevision: number
+    current?: RuntimeTeamTask
+  }) {
+    super(input.message, input.status, "TEAM_TASK_STALE_REVISION")
+    this.name = "RuntimeTeamTaskConflict"
+    this.taskId = input.taskId
+    this.expectedRevision = input.expectedRevision
+    this.current = input.current
+  }
+}
+
+/**
  * The read-only bridge payloads of M10-C-4 S1.
  *
  * `live: false` means the child holds no Agent for the session, so nothing was
@@ -323,7 +351,7 @@ export class ControlPlane {
   }
 
   /** CAS-mutate one task on DSH's native task board (M11-B-3, C-4 S2). */
-  updateTeamTask(
+  async updateTeamTask(
     sessionId: string,
     input: {
       taskId: string
@@ -336,10 +364,25 @@ export class ControlPlane {
       owner?: string
     },
   ) {
-    return this.request<{ live: true; task: RuntimeTeamTask }>("POST", "/session/team-tasks/update", {
-      sessionId,
-      ...input,
-    })
+    try {
+      return await this.request<{ live: true; task: RuntimeTeamTask }>("POST", "/session/team-tasks/update", {
+        sessionId,
+        ...input,
+      })
+    } catch (error) {
+      if (!(error instanceof ControlPlaneError) || error.code !== "TEAM_TASK_STALE_REVISION") throw error
+      // Re-read the authoritative board: the caller gets the task that moved,
+      // not the stale snapshot it tried to write.
+      const board = await this.teamTasks(sessionId).catch(() => undefined)
+      const current = board?.tasks?.find((task) => task.id === input.taskId)
+      throw new RuntimeTeamTaskConflict({
+        message: error.message,
+        status: error.status,
+        taskId: input.taskId,
+        expectedRevision: input.expectedRevision,
+        ...(current === undefined ? {} : { current }),
+      })
+    }
   }
 
   /** Enable/disable Agent Teams for a root session (M11-B-3, C-4 S2). */

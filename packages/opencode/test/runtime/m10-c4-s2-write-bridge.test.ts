@@ -40,6 +40,7 @@ function composition(overrides: Record<string, unknown> = {}) {
   const base: Record<string, unknown> = {
     agents: { get: (id: string) => (id === ROOT ? rootAgent : undefined) },
     agentTeams: {
+      isEnabled: () => true,
       createTask: async (...args: unknown[]) => {
         calls.push({ method: "createTask", args })
         return TASK
@@ -173,6 +174,7 @@ describe("M11-B-3: task-board writes go to DSH and never guess", () => {
   test("update forwards expectedRevision and preserves a CAS conflict code", async () => {
     const { services } = composition({
       agentTeams: {
+        isEnabled: () => true,
         createTask: async () => TASK,
         updateTask: async () => {
           throw Object.assign(new Error("stale revision"), { code: "TEAM_TASK_STALE_REVISION" })
@@ -189,6 +191,46 @@ describe("M11-B-3: task-board writes go to DSH and never guess", () => {
     })
     expect(result.status).toBe(409)
     expect(result.body).toMatchObject({ error: { code: "TEAM_TASK_STALE_REVISION" } })
+  }, 30_000)
+
+  test("a product write enables Agent Teams before its first native mutation", async () => {
+    const calls: Array<{ method: string; args: unknown[] }> = []
+    const { services } = composition({
+      agentTeams: {
+        isEnabled: () => false,
+        setEnabled: async (...args: unknown[]) => {
+          calls.push({ method: "setEnabled", args })
+        },
+        createTask: async (...args: unknown[]) => {
+          calls.push({ method: "createTask", args })
+          return TASK
+        },
+        updateTask: async (...args: unknown[]) => {
+          calls.push({ method: "updateTask", args })
+          return TASK
+        },
+      },
+    })
+    const url = await start(services)
+    const created = await post(url, "/session/team-tasks", {
+      sessionId: ROOT,
+      subject: "auto enable",
+      description: "first write",
+    })
+    expect(created.status).toBe(200)
+    expect(calls.map((call) => call.method)).toEqual(["setEnabled", "createTask"])
+    expect(calls[0]?.args[0]).toBe(rootAgent)
+    expect(calls[0]?.args[1]).toBe(true)
+
+    calls.length = 0
+    const updated = await post(url, "/session/team-tasks/update", {
+      sessionId: ROOT,
+      taskId: TASK.id,
+      expectedRevision: TASK.revision,
+      action: "claim",
+    })
+    expect(updated.status).toBe(200)
+    expect(calls.map((call) => call.method)).toEqual(["setEnabled", "updateTask"])
   }, 30_000)
 
   test("setEnabled forwards the boolean and refuses an invalid body", async () => {

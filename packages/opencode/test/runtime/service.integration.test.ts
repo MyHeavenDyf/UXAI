@@ -1366,13 +1366,21 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
 
     // The stale revision is refused with DSH's CAS code; the product can
     // re-read and retry instead of silently overwriting.
-    await expect(
-      runtime.control.updateTeamTask(sessionId, {
+    const stale = await runtime.control
+      .updateTeamTask(sessionId, {
         taskId: created.task.id,
         expectedRevision: created.task.revision,
         action: "complete",
-      }),
-    ).rejects.toMatchObject({ code: "TEAM_TASK_STALE_REVISION" })
+      })
+      .catch((error: unknown) => error)
+    expect(stale).toMatchObject({ code: "TEAM_TASK_STALE_REVISION" })
+    // The product re-read the authoritative board and hands the moved task to
+    // the caller: a CAS conflict is resolved with the fresh revision, never by
+    // overwriting it.
+    expect((stale as { current?: unknown }).current).toMatchObject({
+      id: created.task.id,
+      revision: claimed.task.revision,
+    })
 
     // A cold session never accepts a write as if it had an Agent.
     await expect(runtime.control.setTeamTasksEnabled(`ses_c4_cold_${Date.now().toString(36)}`, true)).rejects.toMatchObject({
@@ -1399,6 +1407,27 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       ref: { id: pausedGoal.id, revision: pausedGoal.revision },
     })
     expect(completed.goal).toMatchObject({ phase: "complete" })
+  }, 240_000)
+
+  test("M11-B-3: the product enables Agent Teams before its first native task write", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+    const sessionId = `ses_c4_auto_${Date.now().toString(36)}`
+    await runtime.submit(sessionId, [{ type: "text", text: "c4 auto enable probe" }])
+    await runtime.wait(sessionId)
+
+    const before = await runtime.control.teamTasks(sessionId)
+    expect(before).toMatchObject({ live: true, enabled: false })
+
+    const created = await runtime.control.createTeamTask(sessionId, {
+      subject: "auto enable",
+      description: "product write",
+    })
+    expect(created.task.subject).toBe("auto enable")
+
+    const after = await runtime.control.teamTasks(sessionId)
+    expect(after.enabled).toBe(true)
+    expect(after.tasks?.some((task) => task.id === created.task.id)).toBe(true)
   }, 240_000)
 
   test("fires the session-idle hook and runs memory extraction for the DSH session", async () => {
