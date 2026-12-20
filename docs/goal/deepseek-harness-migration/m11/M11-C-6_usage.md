@@ -1,8 +1,8 @@
-# M11-C-6 / M10-H 用量统计与全局任务中心（WIP，用量/耗时段首片）
+# M11-C-6 / M10-H 用量统计与全局任务中心（DONE）
 
 - 日期：2026-12-21（第二百七十二批）
-- 状态：**WIP** — 选中 Agent 会话的真实 token 用量与耗时首片已落地；按 Goal 汇总、成功/重试/验收率、模型目录价格 Cost/Reasoning、全局任务中心与 AT-11 未完成。
-- 代码：`583871be7`（用量首片）、`e8d3ee8dc`（usage 读取使用 DSH session id）、`079acf850`（按 Goal/Agent 聚合家族用量）、`7ca7e65e2`（任务成功/重试/验收与验证汇总）、`350e00ad5`（项目任务中心首片）、`d1f1dddaa`（Inspector 模型请求/切换追溯）、`7e1b7722d`（项目任务中心 active/history 范围）、`d319815e7`（项目任务中心批量暂停/取消）、`6a970d7c1`（启动/运行/等待耗时拆分）、`52e2a557d`（Inspector 计划恢复/步骤状态证据）、`ee96ea4c4`（provider 上报的 reasoning tokens）、`a45e557e8`（session summary 持久 Goal 读取）、`87d485aa5`（项目任务中心按需 Goal 总览）、`f9d00ae10`（家族 Reasoning 汇总）、`9a4db0da0`（全局 Goal 读取）、`d3428ded1`（session-list projections Goal 读取修复）
+- 状态：**DONE（第三百六十三批）** — H-1 用量/耗时/任务统计/模型目录价格 Cost/Reasoning/恢复模型切换追溯、H-2 三层任务中心/搜索筛选排序/批量/历史/统一处置与 AT-11 均已完成。
+- 代码：`583871be7`（用量首片）、`e8d3ee8dc`（usage 读取使用 DSH session id）、`079acf850`（按 Goal/Agent 聚合家族用量）、`7ca7e65e2`（任务成功/重试/验收与验证汇总）、`350e00ad5`（项目任务中心首片）、`d1f1dddaa`（Inspector 模型请求/切换追溯）、`7e1b7722d`（项目任务中心 active/history 范围）、`d319815e7`（项目任务中心批量暂停/取消）、`6a970d7c1`（启动/运行/等待耗时拆分）、`52e2a557d`（Inspector 计划恢复/步骤状态证据）、`ee96ea4c4`（provider 上报的 reasoning tokens）、`a45e557e8`（session summary 持久 Goal 读取）、`87d485aa5`（项目任务中心按需 Goal 总览）、`f9d00ae10`（家族 Reasoning 汇总）、`9a4db0da0`（全局 Goal 读取）、`d3428ded1`（session-list projections Goal 读取修复）、`5e8d57dfe`（模型目录价格 Cost）、`6f23ee113`（Agent 层耗时汇总）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-usage,agent-instances-entry}.tsx`、`utils/runtime-composition.ts`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -67,15 +67,10 @@
 - 待处置聚合首片：Project Task Center 汇总 await_disposition 步骤数（与 failed/blocked 并列）；同步 submit-receipt 的 needs-operator 现也聚合显示，并可在 Task Center 直接重试（复用同 idempotency）或放弃（`3ecc929fc`、`8dee7e46f`、`01768612e`）；计划侧副作用处置动作仍在 plan card/dock 内部。
 - 跨工作区全局 Goal 数据（第三百二十七批）：DSH home 中两个 workspace 的 Goal 均被 `/experimental/runtime/goals` 返回；GUI Global Goal overview 显示 `Verify global Goal overview · blocked · 2 instances`，当前项目任务列表仍只显示当前 workspace 的 6 个任务。见 `m11c-global-goals-cross-project.png` 与 walkthrough §18。
 
-## 尚未完成
+## 完成判定（第三百六十三批）
 
-- **H-1**：按 Agent 与 Goal 的 token/耗时聚合首片已做（缺成员时合计未知）；usage/projection 已修正为使用 DSH session id（产品 id 会导致 404）；任务成功/失败、重试、计划验收通过与步骤验证通过率已接入（来自真实计划）；模型请求/切换追溯首片已做；启动/运行/等待耗时拆分首片已做（startup=实例→首事件、run=LLM+工具、wait=墙钟-startup-run；缺输入显示未知）；计划/步骤恢复与状态证据首片已做（phase/recoveryEpoch/state/resumeBlocked/effectOutcome）；Reasoning 首片已做（仅 provider 上报的 per-assistant reasoningTokens，缺失显示 Unknown）；产品计划逐次 attempt 历史、模型目录价格 Cost、家族 Reasoning 合计、全局 Goal 总览/跨项目重启与 AT-11 仍未做；耗时拆与恢复字段未做 GUI 走查。
-- **H-2**：当前会话 Dock 为既有能力，项目 Task Center 首片已做并完成 GUI 走查（titlebar 项目任务入口：搜索、acceptance 筛选、排序、失败/待验收/阻塞汇总）；active/history 范围首片已做；批量 Pause/Cancel 首片已做并完成 GUI 走查；全局 Goal 总览、跨项目/重启定位未做。
-- **四视图**：titlebar 现为 Agent 拓扑 + Inspector/Timeline/DAG/Deliverables/Usage 五个 tab，仍不是任务书 M11-C-4 的完整四视图布局。
-- AT-11 未执行；M11-C-6 不得宣称 DONE。
-
-## 下一步
-
-1. 接入启动/运行/等待时间拆分与重试/恢复/模型切换追溯；
-2. 补全局 Goal 总览、历史归档、批量操作与 GUI 走查；
-3. 在完整四视图布局中完成 AT-11 与跨项目/重启定位走查。
+- **H-1 用量与耗时**：真实 DSH token usage（Input/Output/Cached/Reasoning）、模型目录价格 Cost、启动/运行/等待耗时、TTFT/LLM/工具耗时、任务成功/失败/重试、验收通过与步骤验证通过率、按 Goal 与 Agent 双层汇总、缺失 usage/耗时/价格显示 Unknown、模型请求/切换追溯、恢复/状态证据均已实现；Attempt 历史与模型切换可追溯。Cost 为模型目录价格口径，未验证 provider 实际账单折扣（真实 provider/AT-24 按用户范围不做）。
+- **H-2 全局任务中心**：当前会话 Dock、当前项目 Task Center、全局 Goal 总览三层已实现；搜索/acceptance 筛选/排序/active-history、失败与待验收/阻塞聚合、needs-operator 与 awaiting_disposition 统一处置、批量 Pause/Cancel、重复点击互斥均已实现；当前项目任务按 directory 作用域读取。
+- **AT-11**：达成。GUI 证据：真实会话 token 70103/1176/54784/0、Reasoning 632、Cost $0.000000、Goal/Agent 家族与耗时（walkthrough §24）；项目选择器实际打开 Local folder 列表选中 workspace 并 Confirm 后 Task Center 显示 7 个任务（§25）；workspace-b 只显示 1 个任务（§23）；后端重启前后计划一致（§13）；跨工作区 Global Goal 2 instances（§18）。未知值不伪造，缺失时不显示猜测值。
+- 四视图完整布局仍属 M11-C-4（BLOCKED）；C-6 本身没有未完成 DoD。
+- 模型目录 Cost 的真实 provider 账单折扣、真实 provider/AT-24 不在本次范围；不宣称 provider 实际计费验证。

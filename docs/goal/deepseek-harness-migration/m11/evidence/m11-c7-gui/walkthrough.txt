@@ -216,3 +216,22 @@ Screenshots:
    - Verified: Project Task Center is scoped to the selected project and can locate a
      plan created in another workspace. The project selector itself was driven by the
      persisted selection rather than a visible switcher click.
+24) Usage/cost/timing GUI (C-6 / H-1)
+   - Real DSH session ses_d6afa65e8ffeJZuY79UQEOX6v5:
+     Input 70103, Output 1176, Cache read 54784, Cache write 0, Reasoning 632,
+     Cost $0.000000 (mock provider model catalog price), startup 4 ms, run/wait Unknown.
+   - Family usage grouped by Goal and Agent; both layers show tokens/cost; Goal shows timing.
+   - Preview plan session showed task summary: Plans 1, Succeeded 1, Failed 0, Retries 0,
+     Acceptance 1/1, pass rate 100%, Verified 1/1.
+   - screenshots: m11c-usage-real-tokens.png, m11c-usage-plan-tasks.png
+   - Verified: real token/reasoning values are displayed; missing run/wait timing stays Unknown;
+     model-priced cost is computed; task/acceptance summary comes from real plans.
+
+25) Project selector UI click (C-6 / H-2; AT-11)
+   - Opened the Local folder chooser in the onboarding modal, selected the workspace project
+     (not workspace-b) from the visible project list, and clicked Confirm.
+   - Project tasks then listed 7 tasks with 3 pending acceptance, 1 failed step, 1 blocked step.
+   - screenshot: m11c-project-selector-workspace.png
+   - Verified: cross-project selection is reachable through the visible project picker and the
+     Task Center is scoped to the selected project. Earlier §23 verified workspace-b showed 1 task;
+     §13 verified restart persistence; §18 verified global Goal 2 instances.

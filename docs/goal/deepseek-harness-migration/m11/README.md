@@ -232,6 +232,7 @@
 | 第三百六十批 | `6e6e21f92`（M11-0-14 server DSH 复验） | server DSH 0.3 全量 317/1/5（剩余 UI fallback 503）；无 DSH 专属失败；未重打包 |
 | 第三百六十一批 | `42ba01b4d`（M11-C-5 完成判定） | C-5 G-1…G-4 全部落地，AT-10 达成；无代码；C-4 仍 BLOCKED，其他阶段未宣完成 |
 | 第三百六十二批 | `fedf25efa`（M11-C-3 trace 标签） | Goal/Agent/Subagent 真实 trace 类型加可读标签；timeline 8/0；app 全量 2153/278/3（10936 expect）；原始 SSE/四视图未做 |
+| 第三百六十三批 | `6f23ee113`（M11-C-6 完成判定） | H-1/H-2/AT-11 完成判定；真实 token/Reasoning/Cost/耗时 GUI 与项目选择器点击；app 全量 2153/278/3（10937 expect） |
 | 第三百四十八批 | `10ef870c1`（M11-C-6 计划处置集中） | Task Center 直接对 awaiting_disposition 步骤 completed/terminated/retry，与 needs-operator 回执同处；app 全量 2147/278/3（10825 expect）；Cost/历史/AT-11 未做 |
 
 ## 提交说明索引（M11 实现类提交）
