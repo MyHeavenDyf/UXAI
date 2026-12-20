@@ -1,7 +1,7 @@
 # M11-B-5 M10-E Agent Instance（E-1/E-2 首片）
 
 - 日期：2026-12-20（第一百六十五～一百六十九、一百七十五、一百七十六、一百七十八、一百七十九批）
-- 状态：WIP（实例读取模型与家族路由已落地；E-4 已有真实重启证据；E-3 拓扑已接入真实实例数据；E-5 原生底座已核验；AT-07 后端场景已验；标题栏独立实例入口已加并补组件测试；真实 DSH GUI 走查待续）
+- 状态：WIP（实例读取模型与家族路由已落地；E-4 已有真实重启证据；E-3 拓扑已接入真实实例数据；E-5 原生底座已核验；AT-07 后端场景已验；标题栏独立实例入口已加并完成真实 DSH GUI 走查（mock provider）；E-1 `starting/recovering/lost` 仍无可靠证据）
 - 范围：`packages/opencode/src/runtime/agent-instance.ts`、`session-view.ts`、Hono / HttpApi runtime 路由、测试
 
 ## 已完成（E-1 / E-2 首片）
@@ -26,6 +26,7 @@
 - **TeamProjection.failure 透出（第一百七十九批）**：Agent Instance 富化读取 `agentTeam.failure`，`RuntimeAgentInstance.teamFailure` 原样透出，不伪造任务；拓扑显示 `task.topology.teamFailure` 原因（en/zh/fallback）。
 - **AT-07 标题栏独立实例入口（第二百二十八批）**：`AgentTopology` 支持无产品 plan 的实例渲染（`plan?` + `sessionID`）；新增 `AgentInstancesEntry`，读取 `/experimental/runtime/session/:id/agent-instances`，仅在会话有实例时显示，标题栏挂载；实例树不再依赖 plan 的 `hasDelegation`。真实 AT-07 场景（无 plan）因此有产品入口。**Make Dock 的 `hasDelegation` 展示条件未改**（`session-task-plan.tsx` 属外部并发保护文件）；真实 DSH GUI 走查待 M11-0-14。
 - **AT-07 标题栏入口视图与组件测试（第二百三十六批）**：`AgentInstancesEntry` 拆为 hook 外壳与可独立挂载的 `AgentInstancesEntryView`（接受 `instances` override）；新增 `agent-instances-entry.test.tsx`，验证有 4 个实例时标题栏触发器显示计数「4」与无 plan 实例树（root、2 子、1 孙），无实例时整条入口隐藏。组件测试用轻量 Popover 桩验证触发器与面板组合；真实 Kobalte 弹层与真实 DSH GUI 走查仍待 M11-0-14。
+- **AT-07 真实 DSH GUI 走查（第二百三十九批）**：clean G2 app + 真实 DSH 0.3 backend + mock provider；发送 `at07-parent-probe`，父 Agent 并行委派 child-a/child-b，child-a 再委派 grandchild；标题栏入口显示 `Agents 4`，面板显示 4 个节点（root octo_make Idle、两个 octo-passthrough 子实例、孙实例 Succeeded），无产品 plan。修复三个产品问题：标题栏在 SyncProvider 外导致 app 崩溃（`optionalSync` + 回归测试）；入口只取一次导致计数停在 1（2s 轮询）；app 用 `instanceID` 而 backend 返回 `id` 导致拓扑折叠（改用 `id`）。证据：`evidence/b5/at07-titlebar-entry.png`。
 
 ## 测试
 
@@ -41,12 +42,13 @@
 - TeamProjection.failure：`m11-b5-agent-instance.test.ts` → **11 pass**；真实 DSH 0.3 `service.integration.test.ts -t "M11-B-5"` → **1 pass**；`agent-topology.test.tsx` → **11 pass**；`task-center-a11y-i18n.m10.test.tsx` → **11 pass**；app/opencode typecheck exit 0。
 - AT-07 独立实例入口：`agent-topology.test.tsx` → **12 pass / 0 fail**（新增无 plan 三层实例；同名兄弟分离、无步骤 owner 保留）；app typecheck exit 0；app 全量 **2095/278/3**（同 278 fail/3 errors，较 clean HEAD +1 pass）。
 - AT-07 标题栏入口组件测试：`agent-instances-entry.test.tsx` → **2 pass / 0 fail**；`agent-topology.test.tsx` → **12 pass / 0 fail**（定向合计 14/0）；app typecheck exit 0；app 全量 **2101/278/3**（主工作树含并发 app 改动；同 278 fail/3 errors，新增测试 +2 pass）。
+- AT-07 真实 DSH GUI：clean G2 app + DSH 0.3 backend；entry 3/0、topology 12/0、定向 15/0；app typecheck 0；app 全量 **2102/278/3**（同 278 fail/3 errors）；证据 `evidence/b5/at07-titlebar-entry.png`。
 - `bun typecheck`（packages/opencode）→ exit 0。
 
 ## 未完成 / 缺口
 
 - **E-1 状态枚举**：waiting_tool / waiting_agent / waiting_approval / blocked / failed / cancelled / succeeded 已按证据映射；`starting/recovering/lost` 无可靠证据；`finishedAt` 已按 turn/end 与 timing 证据填充（第一百七十五批），冷会话仍未知。
-- **E-3 拓扑改造（剩余）**：agent 名兜底、无步骤 owner 过滤、waiting/blocked/lost 非空闲已改（第一百六十八批）；已接入 `/agent-instances` 并展示无步骤子实例（第一百七十八批）；标题栏独立实例入口已加（第二百二十八批）。**plan Dock 仍受 `hasDelegation` 展示条件约束**：没有 plan 或 plan 无委派步骤时，Dock 内不显示实例树（外部并发保护文件未改）；GUI 走查归 M11-0-14。
+- **E-3 拓扑改造（剩余）**：agent 名兜底、无步骤 owner 过滤、waiting/blocked/lost 非空闲已改（第一百六十八批）；已接入 `/agent-instances` 并展示无步骤子实例（第一百七十八批）；标题栏独立实例入口已加（第二百二十八批）；真实 DSH GUI 已走查（第二百三十九批）。**plan Dock 仍受 `hasDelegation` 展示条件约束**：没有 plan 或 plan 无委派步骤时，Dock 内不显示实例树（外部并发保护文件未改）。
 - **E-4 重启恢复**：真实 `stopRuntime()` 后重读已验证身份/父边/preset 保留（第一百六十六批）；第一百七十六批验证三层父子层级在重启后保留；尚未产出 `lost` 状态，也未验证重启后 resume 子会话与主 Agent 拓扑展示。
 - **E-5 原生底座（剩余）**：`jobController` 以进程内 `ctx.jobs` 路由替代（任务书允许；list/read/kill）；原生服务读取/写入与 `agentTeams.setEnabled` 已验；完整 dispatch→jobs 与 S3 仍待 M11-B-3。
-- **AT-07**：真实 DSH 后端已验「两个同 preset 子 Agent 并行、其一继续委派、重启保持三层层级」；拓扑单测已验无步骤 owner、无步骤子实例与 waiting/blocked/lost 非空闲；产品拓扑已接入真实实例数据；标题栏独立实例入口已加并补组件测试。**剩余**：真实 DSH GUI 走查（含无 plan 场景从标题栏打开实例树）归 M11-0-14；plan Dock 的 `hasDelegation` 条件仍受保护文件约束。
+- **AT-07**：真实 DSH 后端已验「两个同 preset 子 Agent 并行、其一继续委派、重启保持三层层级」；拓扑单测已验无步骤 owner、无步骤子实例与 waiting/blocked/lost 非空闲；产品拓扑已接入真实实例数据；标题栏独立实例入口已加并补组件测试；真实 DSH GUI 走查已通过（mock provider，标题栏 `Agents 4` / 四节点无 plan 实例树）。**剩余**：`starting/recovering/lost` 无可靠证据；plan Dock 的 `hasDelegation` 条件仍受保护文件约束；GUI 重启后的层级未单独截图（后端 restart 测试已验）。

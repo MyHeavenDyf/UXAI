@@ -112,6 +112,7 @@
 > **第二百三十六批（M11-B-5）**：AT-07 标题栏入口拆出 `AgentInstancesEntryView`（接受 `instances` override）；新增 `agent-instances-entry.test.tsx`：有 4 个实例时显示计数与无 plan 实例树，无实例隐藏；定向 14/0、app typecheck 0；app 全量主工作树 2101/278/3（同 278 fail/3 errors）；真实 DSH GUI 走查与 Make Dock 仍待。
 > **第二百三十七批（M11-A-6）**：trial app CDP 实机走查——Design「接续自」通过（点击“在新对话中继续”创建新会话「分支·mock」并显示接续自引用）；本地斜杠 `/preview` 打开；全局命令面板/fork UI 仍未打开；资产预览与 Desktop 专项未执行；A-6 仍 WIP。
 > **第二百三十八批（M11-A-6 核对）**：make 页「在新对话中继续」源码即 fork 分支（`handleBranchToMessage` 调 `sdk.client.session.fork`），故 fork/接续自可触达 UI 已通过；通用 `useSessionCommands`/DialogFork 在 trial app 中没有调用点（`/make/:id` 不消费），命令面板 headless 未打开；资产预览与 Desktop 专项仍未执行。
+> **第二百三十九批（M11-B-5）**：AT-07 真实 DSH GUI 走查（clean G2 app + DSH 0.3 backend + mock provider）——标题栏 `Agents 4`、四节点无 plan 实例树；修复 SyncProvider 外崩溃（optionalSync + 回归测试）、入口不刷新（2s 轮询）、app `instanceID`/backend `id` 契约（改用 `id`）；entry 3/0、topology 12/0、定向 15/0；app typecheck 0；app 全量 2102/278/3（同 278 fail/3 errors）；G2 仍未达成。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
