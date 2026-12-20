@@ -554,6 +554,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百四十九批（M11-0-14）— D-SEC-2 server Basic auth 401/200 复验
 - 第二百五十批（M11-0-14）— AT-13 模型切换 GUI：选择 AT07 Model 2 成功
 - 第二百五十一批（M11-0-14）— AT-13 下一轮尝试：Submission unconfirmed，实际使用未证实
+- 第二百五十二批（M11-B-3）— 代码 07272aa64；TaskRegistry 状态写单写守卫；55/0、runtime 574/240/0、真实 DSH 5/5
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

@@ -1,6 +1,6 @@
 # M11-B-3 C-4 S2 原生任务板写桥（WIP）
 
-- 日期：2026-12-19（第一百五十八批）；2026-12-20（第一百六十二、一百八十七、一百八十八批）
+- 日期：2026-12-19（第一百五十八批）；2026-12-20（第一百六十二、一百八十七、一百八十八、二百五十二批）
 - 范围：`packages/octo-runtime/index.js`、`packages/opencode/src/runtime/{control,session-view}.ts`、测试
 
 ## 已完成
@@ -40,6 +40,14 @@
 - `TaskPlan`：board plan 的直接 `claim/complete/fail` 被 `withBoardWrite` 单写守卫拒绝；`PlanStatus` 增加 `source`/`boardSyncState`/`boardFailure`。
 - 测试：`m11-b3-plan-board.test.ts` **9 pass**（create/依赖、claim/complete CAS、fail release/delete、claim 回滚、stale revision、直接写拒绝、冷会话、completion 后 board 失败、依赖任务 fail 回退 release）；legacy `task-plan` + `task-registry` + `m10-c4-s1/s2` + `task-board-mapping` **76 pass**；真实 DSH 0.3 / 0.2.2 `service.integration.test.ts -t "M11-B-3"` 各 **4 pass**（board plan create/claim/complete + 依赖 blockedBy + fail→release→终态 fail + DSH 任务板状态校验）；opencode typecheck exit 0。
 - 已知限制：产品 `plan.step` 行暂保留作为 overlay/cache（不是 no-step-row 方案）；`status/ready` 读产品 cache，未实时合并 DSH；DSH 原生 `team_task_*` 直接写 board 不会更新产品 cache/SSE；`checkpoint/milestone` 仍走 legacy；host 恢复/`task-bridge` 已 board-aware（默认 write），但 legacy/task-plan overlay 写路径仍在；真实 DSH 已验证 create/claim/complete/依赖/fail 回退/cancel；DSH 默认 `write`（in-tree off；`off` 可回退）。
+
+## 第二百五十二批：TaskRegistry 状态写守卫
+
+- 将 `withBoardWrite` 守卫移到共享 `task-board-write.ts`，`TaskPlan` 继续 re-export，既有调用方不变。
+- `TaskRegistry.update` 对 board-backed plan/step 的 **status** 写入增加守卫：不在 `withBoardWrite` 内时拒绝（错误含 `board-backed`）；adapter 的 payload 元数据（dshTaskId/revision/boardSyncState）仍可写。
+- 这补上了直接 `TaskRegistry.update` 绕过 `TaskPlan` 守卫的缺口；`TaskPlan` 直接写、TaskRegistry 状态写、真实 DSH board plan 生命周期均验证。
+- 测试：`m11-b3-plan-board.test.ts` + `task-plan.test.ts` **55 pass**；in-tree runtime 全量 **574 pass / 240 skip / 0 fail**；真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M11-B-3"` 各 **5 pass**；opencode typecheck exit 0。
+- **仍未完成**：`task-plan`/`task-registry` 的字面只读索引/no-step-row 未做；adapter 仍写 overlay/cache 元数据；S3 未做。因此 S2 仍为 WIP。
 
 ## Phase 2：cancel / pause / resume 与单写守卫扩展（第一百九十一/一百九十二批）
 
@@ -81,6 +89,7 @@
 - 测试（第二百三十一批）：默认 job 路径 m10-receipt-crash **5/0**。
 - 测试（第二百三十三批）：runtime 0.3 **740/9/0**、0.2.2 **740/9/0**；server DSH **312/1/10**；opencode typecheck exit 0。
 - 测试（第二百三十三批）：runtime 0.3/0.2.2 各 **740/9/0**；server DSH **312/1/10**；M2 6c board-aware；opencode typecheck exit 0。
+- 测试（第二百五十二批）：plan-board + task-plan **55 pass**；in-tree runtime 全量 **574 pass / 240 skip / 0 fail**；真实 DSH 0.3/0.2.2 `M11-B-3` 各 **5 pass**；opencode typecheck exit 0。
 - 仍限制：board SSE 为 2s 轮询，未做真实 DSH SSE e2e；jobs list/get/read/kill/start/complete/wait 桥已做，混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；board 默认 `write`（in-tree off；off 可回退）；S3 仅删除 `pendingPlans`（其余未做），`octo_plan_*` 薄包装已做、逐步下线未开始。
 
 ### 下一步（尚未实现）
@@ -93,12 +102,12 @@
 
 ## 尚未完成（S2 剩余）
 
-- **产品写路径未降级**：`task-plan.ts`/`task-registry.ts`/`dispatch.ts` 仍写自有表；`plan.step` 仍作 overlay/cache；尚未改为读/写 DSH `agentTeams`/`goals`/`jobs` 的单一事实源。
+- **产品写路径未降级**：`task-plan.ts`/`task-registry.ts`/`dispatch.ts` 仍写自有表；`plan.step` 仍作 overlay/cache；第二百五十二批已加 TaskRegistry 状态写守卫，但字面只读索引/no-step-row 未做；尚未改为读/写 DSH `agentTeams`/`goals`/`jobs` 的单一事实源。
 - **`OPENCODE_RUNTIME_TASK_BOARD` 默认 `write`（DSH；第二百三十三批）**：in-tree 仍强制 `off`；`OCTO_RUNTIME_TASK_BOARD=off` 保留 legacy 回退；B06 legacy mapping 用例显式 pin off；legacy plan 仍走 TaskPlan（task-plan/task-registry 写路径未降级）。
 - **`octo_plan_*`**：9 个工具已按 board/legacy 分支薄包装（D-C4-2 第一阶段）；逐步下线未开始。
 - **双写守卫/CAS**：写前启用、stale revision 回读、直接写拒绝、真实 DSH board plan 生命周期已覆盖；CAS 冲突后的自动重试/人工处置 UI 未实现。
-- **S3**：未执行。
+- **S3**：未执行（仅第二百三十二批删除 `pendingPlans`）。
 - **jobs/dispatch**：混合 dispatch job 路径已默认开启（第二百二十五～二百二十六批）；job ID 已写入 dispatch 记录（第二百三十批）；accepted recovery 按 D-C4-5 以 durable message receipt 为准（第二百三十一批 m10 crash 5/0 验证）。
 - **D-C4-5**：已按建议实施混合路径；0.3/0.2.2 全量各 739/9/0，默认开启 crash tests 通过。
 - **D-C4-6（已切换，第二百三十三批）**：DSH 任务板模式默认 `write`；in-tree 强制 `off`；`OCTO_RUNTIME_TASK_BOARD=off` 保留 legacy 回退；B06 legacy mapping 显式 pin off，M2 6c board-aware；runtime 0.3/0.2.2 740/9/0，server DSH 312/1/10；task-plan/task-registry 写路径与 S3 仍待收敛。
-- 因此 S2 仍是 WIP；未宣称单一事实源完成，也未删除自有写路径（避免双写/断流）。
+- 因此 S2 仍是 WIP；未宣称单一事实源完成，也未删除自有写路径（避免双写/断流）。第二百五十二批将 TaskRegistry 状态写也纳入单写守卫。
