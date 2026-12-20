@@ -18,7 +18,7 @@
 | M2-04 | 通过（当前范围） | 两阶段提交、确定性 session ID、request hash、messageID 去重、submission 查询/放弃、草稿 consume、pending 提示、页面放弃空会话、发送响应丢失对账、双击保护与发送期间新输入保留已实现 |
 | M2-05 | 进行中 | 分组创建/改名/解散/排序、会话移入移出分组、组内会话排序已进入全局 sidebar store；页面头部与 V2 侧栏共用这些写路径，侧栏新增组操作与会话移动菜单；分组映射失败可从 toast 仅重试分组；头部显示缓存仍独立 |
 | M2-06 | 通过（当前范围） | 顶部新建、项目行＋、组行＋、项目选择器、全局待选位置草稿、已有会话草稿恢复、附件、目标锁定、无目标禁发、pending 空会话放弃、发送期间新输入保留、目标切换附件保留已实现 |
-| M2-07 | 进行中 | 新增服务端/客户端测试均通过；命令/调度准入回归通过，子会话 3 通过/1 超时；全量 prompt 套件既有 70/6 未收口，旧侧栏兼容桥留到 M4-02 |
+| M2-07 | 进行中 | 新增服务端/客户端测试均通过；命令/调度准入回归通过，子会话在延长内部等待后通过；全量 prompt 套件在 `--timeout 30000` 下为 75/1，剩余 `running task tool preserves metadata` 内层等待失败；旧侧栏兼容桥留到 M4-02 |
 
 **阶段门结论：** T01/T02/T04/T07/T08/T15/T16 的主要路径已有实现与测试；M2-05 显示缓存和 M2-07 全量准入/既有 prompt 套件失败尚未收口。按任务书“未通过不得进入搜索/灰度”，**M3 暂不开始**。
 
@@ -120,19 +120,20 @@ bun run typecheck
 
 ### 全量 prompt 测试说明
 
-`packages/opencode/test/session/prompt.test.ts` 全量运行得到 `70 pass / 6 fail`。失败为：
+`packages/opencode/test/session/prompt.test.ts` 在当前环境使用 `bunx --bun bun@1.3.13 test ./test/session/prompt.test.ts --timeout 30000` 运行得到 `75 pass / 1 fail`。已做的基线修正：
 
-- `unknown agent error includes available agent names`：测试断言错误信息包含已不存在的 `build` 名称；实际可用 agent 列表含 `octo_ai`、`octo_make` 等；单独运行同样失败，属既有测试与 agent 命名基线的偏差。
-- 5 个超时类用例（static loop、glob instance context、tool parts loop、running task metadata、title model fallback）；其中 static loop 单独运行也超过 5s 超时。新增的 submission/abandon 用例均通过。这些失败不在本次新增提交路径上。
+- `unknown agent error includes available agent names` 的错误信息断言从已不存在的 `build` 改为现存 `octo_ai`；实际可用 agent 列表包含 `octo_ai`、`octo_make` 等。
+- `failed subtask preserves metadata` 与 `running task tool preserves metadata` 的内部等待从 5s 提高到 15s，外层分别提高到 30s。
+- 失败仅剩 `running task tool preserves metadata after tool-call transition`：15s 内仍未观察到 `task` 工具 `running` 状态及 metadata，非外层超时；新增的 submission/abandon 用例均通过。
 
-**未将全量 prompt 套件作为 M2 阶段门通过证据；需要在 M2-07 单独处理或登记为既有基线问题。**
+**未将全量 prompt 套件作为 M2 阶段门通过证据；剩余 task metadata 用例需在 M2-07 继续定位或登记为既有问题。**
 
 ### M2-07 准入回归补充
 
 - 命令/斜杠入口（`-t "command"`，含 shell/skill 命令用例）：单独运行 `17 pass`、`0 fail`；首次与 schedule 并行时出现一次 beforeEach/afterEach hook 超时，单独重跑通过。
 - 调度（`test/schedule`）：`34 pass`、`0 fail`，`130 expect()`。
-- 子会话（`-t "subtask"`）：`3 pass`、`1 fail`；失败为 `failed subtask preserves metadata on error tool state` 5s 超时，单独重跑仍超时，时间随负载波动，未定位到本次提交路径相关改动。
-- 全量 prompt 套件：`70 pass / 6 fail`（unknown-agent 命名断言 + 5 个超时类）。
+- 子会话（`-t "subtask"`）：延长内部等待后，`failed subtask preserves metadata on error tool state` 在完整套件运行中通过；单独运行仍可能受负载影响。
+- 全量 prompt 套件：`--timeout 30000` 下 `75 pass / 1 fail`，剩余 `running task tool preserves metadata after tool-call transition`。
 
 ## 4. 迁移与回滚
 
@@ -153,6 +154,6 @@ bun run typecheck
 ## 6. 下一步
 
 - 补 M2-05 的头部/侧栏显示缓存统一。
-- 补 M2-07 的既有 prompt 套件超时/unknown-agent 断言处理与全量准入回归。
+- 补 M2-07 的 `running task tool preserves metadata` 失败定位与全量准入回归收口。
 - 旧侧栏兼容桥留到 M4-02。
 - 上述通过后再重新评估 M2 阶段门；未通过前不进入 M3 搜索/灰度。
