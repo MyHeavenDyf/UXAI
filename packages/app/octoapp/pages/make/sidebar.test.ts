@@ -12,6 +12,7 @@ import { join } from "node:path"
 // test:unit——其只跑 ./src——收集)。
 const SRC = readFileSync(join(import.meta.dir, "sidebar.tsx"), "utf8")
 const PAGE = readFileSync(join(import.meta.dir, "index.tsx"), "utf8")
+const INSIGHT = readFileSync(join(import.meta.dir, "../insight/index.tsx"), "utf8")
 
 describe("make 侧栏最近列表分页按显示顺序请求", () => {
   test("fetchSessionPage 传 order: \"sort_order\"", () => {
@@ -39,5 +40,25 @@ describe("M4 old sidebar compatibility bridge", () => {
     expect(PAGE).toContain("queueNewDraftSave")
     expect(PAGE).toContain("serverNewDraftGroupId")
     expect(PAGE).not.toContain('sidebar.enabled("make")')
+  })
+})
+
+describe("M4 old composer server draft closure", () => {
+  test("old MakePage syncs session/new draft attachments with the server draft", () => {
+    expect(PAGE).toContain("syncServerAttachments")
+    expect(PAGE).toContain("serverAttachmentToOld")
+    expect(PAGE).toContain("addDraftAttachment")
+    expect(PAGE).toContain("removeDraftAttachment")
+    expect(PAGE).toContain("draft.attachments")
+  })
+
+  test("old Insight composer syncs session draft text and attachments with the server draft", () => {
+    expect(INSIGHT).toContain("serverDraftId")
+    expect(INSIGHT).toContain("syncServerAttachments")
+    expect(INSIGHT).toContain("serverAttachmentToOld")
+    expect(INSIGHT).toContain("addDraftAttachment")
+    expect(INSIGHT).toContain("removeDraftAttachment")
+    expect(INSIGHT).toContain("draft.attachments")
+    expect(INSIGHT).toContain("useGlobalSidebar")
   })
 })

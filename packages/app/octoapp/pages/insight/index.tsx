@@ -25,6 +25,7 @@ import { useGlobalSync } from "@/context/global-sync"
 import { useLayout } from "@/context/layout"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { useProjectDir } from "@/hooks/use-project-dir"
+import { encodeFilePath } from "@/context/file/path"
 import { SDKProvider, useSDK } from "@/context/sdk"
 import { SyncProvider, useSync } from "@/context/sync"
 import { INSIGHT_AGENT } from "@/constants/agent"
@@ -106,7 +107,8 @@ import { isPendingUploadPath } from "./utils/worktree-layout"
 import type { InsightFile, InsightFileEntry } from "./utils/insight-file-api"
 import { mimeForName, pathToLocalUrl, fetchInsightContent } from "./utils/insight-file-api"
 import { type FileReference, type MentionSelection, type MentionSkill } from "./components/mention-popover"
-import { ProseMirrorEditor, type InsightEditorRef, type MentionAttrs } from "./components/prosemirror-editor"
+import { ProseMirrorEditor, getDocTextWithMentions, type InsightEditorRef, type MentionAttrs } from "./components/prosemirror-editor"
+import { docFromJSON } from "./components/prosemirror-editor/schema"
 import { loadSkillsFromPanel } from "@/utils/skill-config"
 import { lookupDisplayName, type SkillConfig } from "../make/components/skill-config-types"
 import { isContextEstimateForMessage, isContextEstimateForModel, resolveContextEstimateModel, getSessionContextMetrics } from "@/components/session/session-context-metrics"
@@ -278,6 +280,7 @@ function InsightSidebarSlot(props: {
 
 function InsightContent() {
   useSharedSessionImportContext("insight")
+  const sidebar = useGlobalSidebar()
   const routeParams = useParams<{ id?: string }>()
   const navigate = useNavigate()
   const sdk = useSDK()
@@ -856,6 +859,7 @@ function InsightContent() {
   }, { defer: true }))
 
   const [prompt, setPrompt] = createSignal("")
+  const [attachments, setAttachments] = createSignal<Attachment[]>([])
   type InsightPromptDoc = Exclude<Parameters<InsightEditorRef["replaceDoc"]>[0], undefined>
   const promptStorageKey = (sessionId: string | undefined) => PROMPT_KEY_PREFIX + (sessionId ?? "__draft__")
   function loadPromptDoc(sessionId: string | undefined) {
@@ -892,6 +896,157 @@ function InsightContent() {
     setPrompt(text)
     promptPersistence.schedule(currentSessionIdForPrompt, doc)
   }
+  let serverDraftId: string | undefined
+  let serverDraftRevision: number | undefined
+  let serverDraftGeneration = 0
+  let serverDraftHydrating = false
+  let serverDraftTimer: ReturnType<typeof setTimeout> | undefined
+  let serverDraftConflict = false
+
+  function applyServerDoc(doc: InsightPromptDoc, generation: number) {
+    if (!doc) return
+    serverDraftHydrating = true
+    setPromptDoc(doc)
+    const finish = () => {
+      if (generation === serverDraftGeneration) serverDraftHydrating = false
+    }
+    requestAnimationFrame(() => {
+      try {
+        const ref = pmRefWelcome?.isAlive() ? pmRefWelcome : pmRefConv?.isAlive() ? pmRefConv : undefined
+        ref?.replaceDoc(doc)
+        setPrompt(ref?.getText() ?? "")
+      } finally {
+        finish()
+      }
+    })
+  }
+
+  function promptText(doc: InsightPromptDoc | undefined) {
+    if (!doc) return ""
+    try {
+      return getDocTextWithMentions(docFromJSON(doc)).replace(/\u200b/g, "")
+    } catch {
+      return ""
+    }
+  }
+
+  function applyServerText(text: string, generation: number) {
+    serverDraftHydrating = true
+    setPrompt(text)
+    const finish = () => {
+      if (generation === serverDraftGeneration) serverDraftHydrating = false
+    }
+    requestAnimationFrame(() => {
+      try {
+        const ref = pmRefWelcome?.isAlive() ? pmRefWelcome : pmRefConv?.isAlive() ? pmRefConv : undefined
+        ref?.setContent(text, [])
+        setPrompt(ref?.getText() ?? text)
+      } finally {
+        finish()
+      }
+    })
+  }
+
+  function serverAttachmentToOld(a: {
+    id: string
+    filename: string
+    mime?: string
+    size: number | string
+    originalPath?: string
+  }): Attachment {
+    const mime = a.mime ?? "application/octet-stream"
+    const path = a.originalPath
+    return {
+      id: a.id,
+      filename: a.filename,
+      mime,
+      size: Number(a.size),
+      status: "done",
+      path,
+      previewUrl: path && mime.startsWith("image/") ? `file://${encodeFilePath(path)}` : undefined,
+    }
+  }
+
+  async function syncServerAttachments(draftId: string, generation: number) {
+    const local = attachments().filter((a) => a.status === "done" && a.path)
+    const draft = await sidebar.getDraft(draftId)
+    if (generation !== serverDraftGeneration) return
+    const server = draft.attachments ?? []
+    const serverPaths = new Set(server.map((a) => a.originalPath).filter(Boolean))
+    for (const attachment of local) {
+      if (!attachment.path || serverPaths.has(attachment.path)) continue
+      await sidebar.addDraftAttachment(draftId, {
+        source: "local",
+        path: attachment.path,
+        filename: attachment.filename,
+        mime: attachment.mime,
+      })
+      if (generation !== serverDraftGeneration) return
+    }
+    const localPaths = new Set(local.map((a) => a.path))
+    for (const attachment of server) {
+      if (!attachment.originalPath || localPaths.has(attachment.originalPath)) continue
+      await sidebar.removeDraftAttachment(draftId, attachment.id)
+      if (generation !== serverDraftGeneration) return
+    }
+  }
+
+  function queueServerSave(sessionId: string, doc: InsightPromptDoc, generation: number, delay = 400) {
+    if (serverDraftTimer) clearTimeout(serverDraftTimer)
+    serverDraftTimer = setTimeout(() => {
+      serverDraftTimer = undefined
+      void persistServerDraft(sessionId, doc, generation)
+    }, delay)
+  }
+
+  async function persistServerDraft(sessionId: string, doc: InsightPromptDoc, generation: number) {
+    if (generation !== serverDraftGeneration || params.id !== sessionId) return
+    const located = await sidebar.locateSession(sessionId, "insight")
+    if (generation !== serverDraftGeneration || params.id !== sessionId || !located) return
+    const text = prompt()
+    const content = { text, files: [], doc }
+    try {
+      if (!serverDraftId) {
+        const list = await sidebar.listDrafts({ scope: "insight", sessionId, includeEmpty: true, limit: 1 })
+        if (generation !== serverDraftGeneration) return
+        const summary = list.items[0]
+        if (summary) {
+          const found = await sidebar.getDraft(summary.id)
+          if (generation !== serverDraftGeneration) return
+          serverDraftId = found.id
+          serverDraftRevision = Number(found.revision)
+        }
+      }
+      const saved = await sidebar.saveDraft(serverDraftId ?? `draft-session-${sessionId}`, {
+        scope: "insight",
+        projectId: located.project.id,
+        groupId: located.group?.id,
+        sessionId,
+        content,
+        previewText: text.slice(0, 200),
+        baseRevision: serverDraftRevision,
+        nonEmpty: text.trim().length > 0,
+      })
+      if (generation !== serverDraftGeneration) return
+      serverDraftId = saved.id
+      serverDraftRevision = Number(saved.revision)
+      await syncServerAttachments(saved.id, generation)
+    } catch {
+      // 保留 localStorage 回退；服务端草稿冲突由刷新后的显式处理覆盖。
+    }
+  }
+  createEffect(on(promptDoc, (doc) => {
+    if (serverDraftHydrating || !doc || !params.id) return
+    queueServerSave(params.id, doc, serverDraftGeneration)
+  }, { defer: true }))
+
+  createEffect(on(attachments, () => {
+    if (serverDraftHydrating || !serverDraftId || serverDraftConflict) return
+    const generation = serverDraftGeneration
+    const id = serverDraftId
+    void syncServerAttachments(id, generation)
+  }, { defer: true }))
+
   // MCP「研究工具」chip 选择(SPEC-INS-017):非空 = 解析模式开启——若模型发起 MCP 业务调用,
   // 只能是所选工具(范围限制);是否调用由模型按用户消息判断。纯常驻:只有手动 × 才取消,
   // 无任何自动清除副作用(重复提交由模板判断规则 + 查询仪式防,非客户端状态机)。
@@ -908,7 +1063,6 @@ function InsightContent() {
   const setQueueFor = updateSessionQueue
   /** 清空当前所视 session 的队列(abort 用) */
   const clearQueue = () => clearSessionQueue(params.id)
-  const [attachments, setAttachments] = createSignal<Attachment[]>([])
   const [isDragOver, setIsDragOver] = createSignal(false)
   // 首次带附件发送会 createAndNavigate 改 params.id,触发下方 session 切换 effect 清空附件草稿。
   // 但首次发送的这批附件要留给 doSendPrompt consume,不能被 effect 抢清 → 用此 flag 标记
@@ -1396,13 +1550,81 @@ function InsightContent() {
   //   例外:首次发送触发的导航(sendingNavigation)——那批附件留给 doSendPrompt consume,跳过一次。
   // 任务卡片刷新冷却(task-refresh)不清:per task_id 全局唯一,切走再切回必须延续倒计时
   //   (否则切换 session 可绕过 3 分钟防抖,spec task-card.md §7.1)。
-  createEffect(on(() => params.id, () => {
+  createEffect(on(() => params.id, (newId) => {
+    const generation = ++serverDraftGeneration
+    if (serverDraftTimer) {
+      clearTimeout(serverDraftTimer)
+      serverDraftTimer = undefined
+    }
+    serverDraftId = undefined
+    serverDraftRevision = undefined
+    serverDraftConflict = false
     promptPersistence.flush()
     currentSessionIdForPrompt = params.id
     const doc = loadPromptDoc(params.id)
     setPromptDoc(doc)
     setPrompt("")
     setMentionSelections([])
+    serverDraftHydrating = true
+    void (async () => {
+      let applied = false
+      try {
+        let draft: Awaited<ReturnType<typeof sidebar.getDraft>> | undefined
+        if (newId) {
+          const list = await sidebar.listDrafts({ scope: "insight", sessionId: newId, includeEmpty: true, limit: 1 })
+          if (generation !== serverDraftGeneration || params.id !== newId) return
+          draft = list.items[0] ? await sidebar.getDraft(list.items[0].id) : undefined
+          if (generation !== serverDraftGeneration || params.id !== newId) return
+          if (!draft && doc) {
+            const located = await sidebar.locateSession(newId, "insight")
+            if (generation !== serverDraftGeneration || params.id !== newId) return
+            if (located) {
+              const text = promptText(doc)
+              draft = await sidebar.importDraft({
+                legacyKey: PROMPT_KEY_PREFIX + newId,
+                scope: "insight",
+                projectId: located.project.id,
+                groupId: located.group?.id,
+                sessionId: newId,
+                content: { text, files: [], doc },
+                previewText: text.slice(0, 200),
+              })
+            }
+          }
+        } else {
+          const dir = projectDir()
+          const project = dir ? sidebar.projectByPath(dir) : undefined
+          if (project) {
+            const list = await sidebar.listDrafts({ scope: "insight", projectId: project.id, limit: 1 })
+            if (generation !== serverDraftGeneration || params.id) return
+            draft = list.items[0] ? await sidebar.getDraft(list.items[0].id) : undefined
+          }
+        }
+        if (generation !== serverDraftGeneration || params.id !== newId || !draft) return
+        serverDraftId = draft.id
+        serverDraftRevision = Number(draft.revision)
+        setAttachments((draft.attachments ?? []).map(serverAttachmentToOld))
+        const content = draft.content as string | { text?: unknown; doc?: unknown; legacyDoc?: unknown } | undefined
+        const serverDoc = content && typeof content === "object" ? (content.doc ?? content.legacyDoc) : undefined
+        const serverText =
+          typeof content === "string" ? content : content && typeof content === "object" && typeof content.text === "string" ? content.text : ""
+        if (serverDoc) {
+          applyServerDoc(serverDoc as InsightPromptDoc, generation)
+          applied = true
+        } else if (serverText) {
+          applyServerText(serverText, generation)
+          applied = true
+        }
+      } catch (error) {
+        const info = (error as { code?: string; data?: { code?: string } }).code ?? (error as { data?: { code?: string } }).data?.code
+        if (info === "DRAFT_REVISION_CONFLICT") {
+          serverDraftConflict = true
+          showInsightNotice("error", "草稿已在其他位置更新，请刷新会话后重试")
+        }
+      } finally {
+        if (!applied && generation === serverDraftGeneration) serverDraftHydrating = false
+      }
+    })()
     requestAnimationFrame(() => {
       const ref = pmRefWelcome?.isAlive() ? pmRefWelcome : (pmRefConv?.isAlive() ? pmRefConv : undefined)
       ref?.replaceDoc(doc)

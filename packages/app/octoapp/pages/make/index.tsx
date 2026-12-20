@@ -2465,6 +2465,56 @@ const sessionMessagesLoaded = createMemo(() => {
   let serverDraftTimer: ReturnType<typeof setTimeout> | undefined
   let serverDraftConflict = false
 
+  function serverAttachmentToOld(a: {
+    id: string
+    filename: string
+    mime?: string
+    size: number | string
+    kind?: string
+    source?: string
+    originalPath?: string
+  }): Attachment {
+    const mime = a.mime ?? "application/octet-stream"
+    const path = a.originalPath
+    return {
+      id: a.id,
+      filename: a.filename,
+      mime,
+      size: Number(a.size),
+      status: "done",
+      source: a.source === "local" ? "local" : "external",
+      path,
+      url: path ? `file://${encodeFilePath(path)}` : undefined,
+      previewUrl: path && mime.startsWith("image/") ? `file://${encodeFilePath(path)}` : undefined,
+      kind: a.kind as Attachment["kind"],
+    }
+  }
+
+  async function syncServerAttachments(draftId: string, generation: number) {
+    const local = attachments().filter((a) => a.status === "done" && a.path)
+    const draft = await sidebar.getDraft(draftId)
+    if (generation !== serverDraftGeneration) return
+    const server = draft.attachments ?? []
+    const serverPaths = new Set(server.map((a) => a.originalPath).filter(Boolean))
+    for (const attachment of local) {
+      if (!attachment.path || serverPaths.has(attachment.path)) continue
+      await sidebar.addDraftAttachment(draftId, {
+        source: "local",
+        path: attachment.path,
+        filename: attachment.filename,
+        mime: attachment.mime,
+        kind: attachment.kind,
+      })
+      if (generation !== serverDraftGeneration) return
+    }
+    const localPaths = new Set(local.map((a) => a.path))
+    for (const attachment of server) {
+      if (!attachment.originalPath || localPaths.has(attachment.originalPath)) continue
+      await sidebar.removeDraftAttachment(draftId, attachment.id)
+      if (generation !== serverDraftGeneration) return
+    }
+  }
+
   function serverDraftText(json: any) {
     if (!json) return ""
     try {
@@ -2551,6 +2601,7 @@ const sessionMessagesLoaded = createMemo(() => {
       if (generation !== serverDraftGeneration || params.id) return
       serverDraftId = saved.id
       serverDraftRevision = Number(saved.revision)
+      await syncServerAttachments(saved.id, generation)
     } catch (error) {
       if (generation !== serverDraftGeneration || params.id) return
       const info = sidebarErrorInfo(error)
@@ -2599,6 +2650,7 @@ const sessionMessagesLoaded = createMemo(() => {
         })
         if (generation !== serverDraftGeneration) return
         serverDraftRevision = Number(saved.revision)
+        await syncServerAttachments(saved.id, generation)
         return
       }
       const saved = await sidebar.saveDraft(`draft-session-${sessionId}`, {
@@ -2613,6 +2665,7 @@ const sessionMessagesLoaded = createMemo(() => {
       if (generation !== serverDraftGeneration) return
       serverDraftId = saved.id
       serverDraftRevision = Number(saved.revision)
+      await syncServerAttachments(saved.id, generation)
     } catch (error) {
       if (generation !== serverDraftGeneration) return
       const info = sidebarErrorInfo(error)
@@ -2667,6 +2720,7 @@ const sessionMessagesLoaded = createMemo(() => {
           serverDraftId = draft.id
           serverDraftRevision = Number(draft.revision)
           serverNewDraftGroupId = draft.groupId
+          setAttachments((draft.attachments ?? []).map(serverAttachmentToOld))
           const content = draft.content as
             | string
             | { text?: unknown; doc?: unknown; legacyDoc?: unknown }
@@ -2720,6 +2774,7 @@ const sessionMessagesLoaded = createMemo(() => {
         if (draft) {
           serverDraftId = draft.id
           serverDraftRevision = Number(draft.revision)
+          setAttachments((draft.attachments ?? []).map(serverAttachmentToOld))
           const content = draft.content as
             | string
             | { text?: unknown; doc?: unknown; legacyDoc?: unknown }
@@ -2762,6 +2817,13 @@ const sessionMessagesLoaded = createMemo(() => {
     if (serverDraftHydrating) return
     if (params.id) queueServerSave(params.id, json, serverDraftGeneration)
     else queueNewDraftSave(json, serverDraftGeneration)
+  }, { defer: true }))
+
+  createEffect(on(attachments, () => {
+    if (serverDraftHydrating || !serverDraftId || serverDraftConflict) return
+    const generation = serverDraftGeneration
+    const id = serverDraftId
+    void syncServerAttachments(id, generation)
   }, { defer: true }))
 
   onCleanup(() => {
