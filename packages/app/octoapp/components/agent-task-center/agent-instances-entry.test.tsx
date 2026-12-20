@@ -89,8 +89,8 @@ const trace: RuntimeTrace = {
     ],
     toolCalls: [{ callId: "call-1", name: "bash", arguments: "ls", output: "ok" }],
   },
-  nextFromSeq: 2,
-  hasMore: false,
+  nextFromSeq: 7,
+  hasMore: true,
 }
 
 const plan: AgentTaskPlan = {
@@ -170,7 +170,16 @@ describe("agent instances titlebar entry", () => {
   })
 
   test("opens the Inspector from a topology node and renders the backend trace", async () => {
-    const traceFor = mock(async () => trace)
+    const traceFor = mock(async (_sessionID: string, fromSeq?: number) =>
+      fromSeq === undefined
+        ? trace
+        : {
+            ...trace,
+            events: [{ type: "assistant/message", seq: 8, time: 5, data: { turn: 1, step: 1 } }],
+            nextFromSeq: 9,
+            hasMore: false,
+          },
+    )
     const plansFor = mock(async () => ({ items: [plan] }))
     const root = document.createElement("div")
     document.body.appendChild(root)
@@ -207,6 +216,11 @@ describe("agent instances titlebar entry", () => {
       timelineTab?.click()
       expect(await waitFor(() => root.querySelector("[data-agent-timeline]") !== null)).toBe(true)
       expect(root.querySelector('[data-agent-timeline-type="turn/start"]')).not.toBeNull()
+      const loadMore = root.querySelector("[data-agent-timeline-load-more]") as HTMLButtonElement | null
+      expect(loadMore).not.toBeNull()
+      loadMore?.click()
+      expect(await waitFor(() => root.querySelector('[data-agent-timeline-event="8"]') !== null)).toBe(true)
+      expect(traceFor).toHaveBeenCalledWith("ses_a", 7, 500)
       const inspectorTab = root.querySelector('[data-agent-inspector-tab="inspector"]') as HTMLButtonElement | null
       inspectorTab?.click()
       expect(await waitFor(() => root.querySelector("[data-agent-inspector]") !== null)).toBe(true)

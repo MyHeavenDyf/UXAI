@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, mock, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
 import { createComponent } from "solid-js"
@@ -31,6 +31,7 @@ const trace: RuntimeTrace = {
     { type: "turn/start", seq: 4, time: 1, data: { turn: 1 } },
     { type: "tool/call", seq: 5, time: 2, data: { callId: "call-1", name: "bash" } },
     { type: "tool/result", seq: 6, time: 3, data: { message: { toolCallId: "call-1", content: [] } } },
+    { type: "step/start", seq: 7, time: 4, data: { turn: 1, step: 1 } },
   ],
   messages: [],
   trace: { turns: [], toolCalls: [] },
@@ -49,7 +50,7 @@ describe("agent timeline", () => {
   test("renders real events and filters by event type", async () => {
     const { root, dispose } = mount({ trace })
     try {
-      expect(root.querySelectorAll("[data-agent-timeline-event]")).toHaveLength(3)
+      expect(root.querySelectorAll("[data-agent-timeline-event]")).toHaveLength(4)
       const select = root.querySelector("[data-agent-timeline-filter] select") as HTMLSelectElement | null
       expect(select).not.toBeNull()
       if (select) {
@@ -59,6 +60,19 @@ describe("agent timeline", () => {
       await Bun.sleep(10)
       expect(root.querySelectorAll("[data-agent-timeline-event]")).toHaveLength(1)
       expect(root.querySelector('[data-agent-timeline-type="tool/call"]')).not.toBeNull()
+      if (select) {
+        select.value = "all"
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      }
+      const stepSelect = root.querySelector("[data-agent-timeline-step-filter]") as HTMLSelectElement | null
+      expect(stepSelect).not.toBeNull()
+      if (stepSelect) {
+        stepSelect.value = "1:1"
+        stepSelect.dispatchEvent(new Event("change", { bubbles: true }))
+      }
+      await Bun.sleep(10)
+      expect(root.querySelectorAll("[data-agent-timeline-event]")).toHaveLength(1)
+      expect(root.querySelector('[data-agent-timeline-type="step/start"]')).not.toBeNull()
     } finally {
       dispose()
       root.remove()
@@ -91,6 +105,20 @@ describe("agent timeline", () => {
     } finally {
       empty.dispose()
       empty.root.remove()
+    }
+  })
+
+  test("loads more through the cursor callback", () => {
+    const onLoadMore = mock(() => {})
+    const { root, dispose } = mount({ trace, hasMore: true, onLoadMore })
+    try {
+      const button = root.querySelector("[data-agent-timeline-load-more]") as HTMLButtonElement | null
+      expect(button).not.toBeNull()
+      button?.click()
+      expect(onLoadMore).toHaveBeenCalledTimes(1)
+    } finally {
+      dispose()
+      root.remove()
     }
   })
 })

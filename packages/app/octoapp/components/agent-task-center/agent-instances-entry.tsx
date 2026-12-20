@@ -1,10 +1,15 @@
-import { Show, createMemo, createResource, createSignal, onCleanup } from "solid-js"
+import { Show, createEffect, createMemo, createResource, createSignal, onCleanup } from "solid-js"
 import { useNavigate, useParams } from "@solidjs/router"
 import { Popover } from "@opencode-ai/ui/popover"
 import { useSync } from "@/context/sync"
 import { useLanguage } from "@/context/language"
 import type { AgentTaskList } from "@/context/agent-task"
-import type { RuntimeAgentInstance, RuntimeAgentInstances, RuntimeTrace } from "@/utils/runtime-composition"
+import type {
+  RuntimeAgentInstance,
+  RuntimeAgentInstances,
+  RuntimeTrace,
+  RuntimeTraceEvent,
+} from "@/utils/runtime-composition"
 import { AgentInspector } from "./agent-inspector"
 import { AgentTimeline } from "./agent-timeline"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
@@ -19,6 +24,9 @@ function optionalSync() {
   }
 }
 
+const traceSessionID = (instance: RuntimeAgentInstance) =>
+  instance.productSessionID ?? (instance.id.startsWith("dsh:") ? instance.id.slice("dsh:".length) : instance.id)
+
 export type AgentInstancesEntryViewProps = {
   instances?: RuntimeAgentInstances
   sessionID?: string
@@ -29,7 +37,7 @@ export type AgentInstancesEntryViewProps = {
   sessionTitle?: (sessionID: string) => string | undefined
   onOpenSession?: (sessionID: string) => void
   /** Backend trace read for the Inspector; absent in isolated mounts. */
-  traceFor?: (sessionID: string) => Promise<RuntimeTrace>
+  traceFor?: (sessionID: string, fromSeq?: number, limit?: number) => Promise<RuntimeTrace>
   /** Plan read for the Inspector; absent in isolated mounts. */
   plansFor?: (sessionIDs: string[]) => Promise<AgentTaskList>
 }
@@ -44,13 +52,16 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [selected, setSelected] = createSignal<RuntimeAgentInstance>()
   const [tab, setTab] = createSignal<"inspector" | "timeline">("inspector")
   const t = useTaskText(props.t)
+  const [extraEvents, setExtraEvents] = createSignal<RuntimeTraceEvent[]>([])
+  const [timelineNext, setTimelineNext] = createSignal(0)
+  const [timelineHasMore, setTimelineHasMore] = createSignal(false)
+  const [timelineLoading, setTimelineLoading] = createSignal(false)
+  const [timelineError, setTimelineError] = createSignal<string>()
   const [trace] = createResource(
     () => {
       const instance = selected()
       if (instance === undefined || props.traceFor === undefined) return undefined
-      const sessionID =
-        instance.productSessionID ?? (instance.id.startsWith("dsh:") ? instance.id.slice("dsh:".length) : instance.id)
-      return { instanceID: instance.id, sessionID }
+      return { instanceID: instance.id, sessionID: traceSessionID(instance) }
     },
     async (source) => props.traceFor?.(source.sessionID),
   )
@@ -65,6 +76,37 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     },
     async (source) => props.plansFor?.(source.sessionIDs),
   )
+  createEffect(() => {
+    const page = trace()
+    setExtraEvents([])
+    setTimelineNext(page?.nextFromSeq ?? 0)
+    setTimelineHasMore(page?.hasMore ?? false)
+    setTimelineError(undefined)
+  })
+  const timelineEvents = () => [...(trace()?.events ?? []), ...extraEvents()]
+  const loadMore = async () => {
+    const instance = selected()
+    if (
+      instance === undefined ||
+      props.traceFor === undefined ||
+      timelineLoading() ||
+      !timelineHasMore()
+    ) {
+      return
+    }
+    setTimelineLoading(true)
+    setTimelineError(undefined)
+    try {
+      const page = await props.traceFor(traceSessionID(instance), timelineNext(), 500)
+      setExtraEvents([...extraEvents(), ...page.events])
+      setTimelineNext(page.nextFromSeq)
+      setTimelineHasMore(page.hasMore)
+    } catch (error) {
+      setTimelineError(String(error))
+    } finally {
+      setTimelineLoading(false)
+    }
+  }
   return (
     <Show when={props.count > 0}>
       <Popover
@@ -144,6 +186,11 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                 <Show when={tab() === "timeline"}>
                   <AgentTimeline
                     trace={trace()}
+                    events={timelineEvents()}
+                    hasMore={timelineHasMore()}
+                    loadingMore={timelineLoading()}
+                    onLoadMore={props.traceFor === undefined ? undefined : loadMore}
+                    loadMoreError={timelineError()}
                     loading={trace.loading}
                     error={trace.error === undefined ? undefined : String(trace.error)}
                     t={props.t}

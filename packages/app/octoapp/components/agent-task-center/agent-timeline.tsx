@@ -5,6 +5,11 @@ import { useTaskText } from "./text"
 
 export type AgentTimelineProps = {
   trace?: RuntimeTrace
+  events?: RuntimeTraceEvent[]
+  hasMore?: boolean
+  loadingMore?: boolean
+  onLoadMore?: () => void
+  loadMoreError?: string
   loading?: boolean
   error?: string
   t?: (key: string, params?: Record<string, string | number>) => string
@@ -24,6 +29,13 @@ const timeLabel = (time: number | undefined) => {
   const date = new Date(time)
   return Number.isNaN(date.getTime()) ? String(time) : date.toISOString()
 }
+const eventStep = (event: RuntimeTraceEvent) => {
+  const data = event.data
+  if (typeof data !== "object" || data === null) return undefined
+  const turn = (data as { turn?: unknown }).turn
+  const step = (data as { step?: unknown }).step
+  return typeof turn === "number" && typeof step === "number" ? `${turn}:${step}` : undefined
+}
 
 /**
  * M11-C-3 first slice: real DSH events in log order, filterable by event type.
@@ -35,16 +47,24 @@ const timeLabel = (time: number | undefined) => {
 export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
   const t = useTaskText(props.t)
   const [typeFilter, setTypeFilter] = createSignal("all")
+  const [stepFilter, setStepFilter] = createSignal("all")
+  const allEvents = () => props.events ?? props.trace?.events ?? []
   const types = createMemo(() => [
     ...new Set(
-      (props.trace?.events ?? [])
+      allEvents()
         .map((event) => event.type)
         .filter((type): type is string => typeof type === "string"),
     ),
   ])
+  const steps = createMemo(() => [
+    ...new Set(allEvents().map(eventStep).filter((step): step is string => step !== undefined)),
+  ])
   const events = createMemo(() => {
-    const all = props.trace?.events ?? []
-    return typeFilter() === "all" ? all : all.filter((event) => event.type === typeFilter())
+    return allEvents().filter(
+      (event) =>
+        (typeFilter() === "all" || event.type === typeFilter()) &&
+        (stepFilter() === "all" || eventStep(event) === stepFilter()),
+    )
   })
   return (
     <div data-agent-timeline style={{ "margin-top": "8px" }}>
@@ -81,6 +101,16 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
                 <option value="all">{t("task.timeline.all")}</option>
                 <For each={types()}>{(type) => <option value={type}>{type}</option>}</For>
               </select>
+              <span style={{ "font-size": "11px" }}>{t("task.timeline.stepFilter")}</span>
+              <select
+                data-agent-timeline-step-filter
+                value={stepFilter()}
+                onChange={(event) => setStepFilter(event.currentTarget.value)}
+                style={{ "font-size": "11px" }}
+              >
+                <option value="all">{t("task.timeline.allSteps")}</option>
+                <For each={steps()}>{(step) => <option value={step}>{step}</option>}</For>
+              </select>
             </div>
             <Show
               when={events().length > 0}
@@ -108,7 +138,26 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
                 )}
               </For>
             </Show>
-        </>
+            <Show when={props.onLoadMore !== undefined && props.hasMore === true}>
+              <button
+                type="button"
+                data-agent-timeline-load-more
+                disabled={props.loadingMore}
+                onClick={() => props.onLoadMore?.()}
+                style={{ "margin-top": "6px", "font-size": "11px", cursor: "pointer" }}
+              >
+                {props.loadingMore ? t("task.timeline.loadingMore") : t("task.timeline.loadMore")}
+              </button>
+            </Show>
+            <Show when={props.loadMoreError}>
+              <div
+                data-agent-timeline-load-more-error
+                style={{ "margin-top": "4px", "font-size": "11px", color: "var(--octo-danger, #d93025)" }}
+              >
+                {t("task.timeline.error", { reason: props.loadMoreError ?? "" })}
+              </div>
+            </Show>
+          </>
       </Show>
     </div>
   )
