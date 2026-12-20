@@ -1450,6 +1450,53 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(after.tasks?.some((task) => task.id === created.task.id)).toBe(true)
   }, 240_000)
 
+  test("M11-B-3: a board-backed plan creates, claims and completes DSH tasks", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { createRuntimeSession, promptRuntimeSession, getRuntimeAgentInstances, getRuntimeTeamTasks } = await import(
+      "../../src/runtime/session-view"
+    )
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const { claimBoardStep, completeBoardStep, createBoardPlan } = await import("../../src/runtime/plan-board")
+    const runtime = await getRuntime()
+    const created = await createRuntimeSession({ directory: workspace, title: "m11 b3 board plan" })
+    const mapping = RuntimeSessionMap.byOctoSession(created.id)!
+    await promptRuntimeSession(created.id, [{ type: "text", text: "board plan probe" }], {
+      route: { provider: "octo-service", model: "service-model" },
+    })
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const view = await getRuntimeAgentInstances(created.id)
+      const instance = view?.instances.find((item) => item.dshSessionID === mapping.dshSessionID)
+      if (instance?.status === "idle") break
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+
+    const plan = await createBoardPlan({
+      title: "board plan",
+      sessionID: created.id,
+      steps: [{ id: "build", title: "Build", verify: false }],
+    })
+    expect(plan.source).toBe("board")
+    expect(plan.boardSyncState).toBe("linked")
+    expect(plan.steps[0].dshTaskId).toBeString()
+
+    const claimed = await claimBoardStep(plan.planId, "build", { workerSessionID: created.id })
+    expect(claimed.ok).toBe(true)
+    if (!claimed.ok) throw new Error("claim failed")
+    const claimedBoard = await getRuntimeTeamTasks(created.id)
+    expect(claimedBoard?.tasks?.find((task) => task.id === plan.steps[0].dshTaskId)?.status).toBe("in_progress")
+    const completed = await completeBoardStep(plan.planId, "build", { fence: claimed.fence })
+    expect(completed.steps[0].status).toBe("succeeded")
+
+    let boardTask: { status?: string } | undefined
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const board = await getRuntimeTeamTasks(created.id)
+      boardTask = board?.tasks?.find((task) => task.id === plan.steps[0].dshTaskId)
+      if (boardTask?.status === "completed") break
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    expect(boardTask?.status).toBe("completed")
+  }, 240_000)
+
   test("M11-B-5: agent instances carry DSH identity, route and live state; a cold instance stays unknown", async () => {
     const { createRuntimeSession, promptRuntimeSession, getRuntimeAgentInstances } = await import(
       "../../src/runtime/session-view"
