@@ -4,7 +4,7 @@
 - 基线：`dev @ f9d9c89f974d9adbf7686bb612b00c48006ad58f`
 - 工作分支：`feat/octoagent-project-session-mgmt`
 - 固定运行时：`bun@1.3.13`
-- 本阶段进度提交：`832acd24c`、`f94ddfb46`、`f24be90f5`、`5636a1e7b`、`558c0b5cd`、`1950e7c02`（M3-07 提交号见本轮记录）
+- 本阶段进度提交：`832acd24c`、`f94ddfb46`、`f24be90f5`、`5636a1e7b`、`558c0b5cd`、`1950e7c02`、`eb49ae4ee`
 - 工作区：保留全部原有未跟踪文件；未 push；未删除或改写历史表/历史会话
 - 范围：M3-01..M3-07。**M3 阶段门通过（当前范围）。** 验收证据见 `docs/implementation/OctoAgent-项目与会话管理-M3验收记录.md`。
 
