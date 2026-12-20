@@ -7,6 +7,7 @@ import { useTaskText } from "./text"
 
 export type TaskCenterSort = "newest" | "failed" | "pending"
 export type TaskCenterAcceptance = "all" | AgentTaskAcceptance
+export type TaskCenterScope = "all" | "active" | "history"
 
 const STATUSES = ["queued", "running", "succeeded", "failed", "cancelled"] as const
 const ACCEPTANCES = ["pending", "accepted", "rejected", "partial", "cancelled"] as const
@@ -17,9 +18,12 @@ export function filterTaskPlans(
   query: string,
   acceptance: TaskCenterAcceptance,
   sort: TaskCenterSort,
+  scope: TaskCenterScope = "all",
 ) {
   const needle = query.trim().toLowerCase()
   const filtered = plans.filter((plan) => {
+    if (scope === "active" && plan.acceptance !== "pending") return false
+    if (scope === "history" && plan.acceptance === "pending" && plan.phase !== "cancelled") return false
     if (acceptance !== "all" && plan.acceptance !== acceptance) return false
     if (needle.length === 0) return true
     return (plan.title ?? plan.planId).toLowerCase().includes(needle) || plan.planId.toLowerCase().includes(needle)
@@ -62,8 +66,12 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
   const [query, setQuery] = createSignal("")
   const [acceptance, setAcceptance] = createSignal<TaskCenterAcceptance>("all")
   const [sort, setSort] = createSignal<TaskCenterSort>("newest")
-  const summary = createMemo(() => summarizeTaskCenter(props.plans ?? []))
-  const items = createMemo(() => filterTaskPlans(props.plans ?? [], query(), acceptance(), sort()))
+  const [scope, setScope] = createSignal<TaskCenterScope>("all")
+  const scopedPlans = createMemo(() =>
+    filterTaskPlans(props.plans ?? [], "", "all", "newest", scope()),
+  )
+  const summary = createMemo(() => summarizeTaskCenter(scopedPlans()))
+  const items = createMemo(() => filterTaskPlans(props.plans ?? [], query(), acceptance(), sort(), scope()))
   return (
     <div
       data-global-task-center
@@ -106,6 +114,17 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
         >
           <option value="all">{t("task.center.allAcceptance")}</option>
           <For each={ACCEPTANCES}>{(value) => <option value={value}>{t(`task.acceptance.${value}`)}</option>}</For>
+        </select>
+        <select
+          aria-label={t("task.center.scope")}
+          data-global-task-scope
+          value={scope()}
+          onChange={(event) => setScope(event.currentTarget.value as TaskCenterScope)}
+          style={{ "font-size": "11px" }}
+        >
+          <option value="all">{t("task.center.all")}</option>
+          <option value="active">{t("task.center.active")}</option>
+          <option value="history">{t("task.center.history")}</option>
         </select>
         <select
           aria-label={t("task.center.sort")}

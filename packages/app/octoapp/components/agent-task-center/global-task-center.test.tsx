@@ -87,6 +87,8 @@ describe("global task center", () => {
     expect(filterTaskPlans(plans, "", "all", "failed").map((plan) => plan.planId)).toEqual(["c", "a", "b"])
     expect(filterTaskPlans(plans, "", "all", "pending").map((plan) => plan.planId)[0]).toBe("a")
     expect(filterTaskPlans(plans, "", "all", "newest").map((plan) => plan.planId)).toEqual(["a", "b", "c"])
+    expect(filterTaskPlans(plans, "", "all", "newest", "active").map((plan) => plan.planId)).toEqual(["a"])
+    expect(filterTaskPlans(plans, "", "all", "newest", "history").map((plan) => plan.planId)).toEqual(["b", "c"])
     expect(summarizeTaskCenter(plans)).toEqual({
       total: 3,
       pendingAcceptance: 1,
@@ -101,6 +103,7 @@ describe("global task center", () => {
       expect(root.querySelector("[data-global-task-summary]")?.textContent).toContain("3")
       expect(root.querySelector("[data-global-task-summary]")?.textContent).toContain("1")
       expect(root.querySelectorAll("[data-global-task]")).toHaveLength(3)
+      expect(root.querySelector("[data-global-task-scope]")).not.toBeNull()
       expect(root.querySelector('[data-global-task="a"]')?.textContent).toContain("Release")
       expect(root.querySelector('[data-global-task="a"] [data-global-task-count="failed"]')?.textContent).toContain("1")
       expect(root.querySelector('[data-global-task="a"] [data-global-task-blocked]')?.textContent).toContain("1")
