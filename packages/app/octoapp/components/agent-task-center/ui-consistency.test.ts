@@ -27,6 +27,19 @@ describe("static HTML UI checks", () => {
     ])
   })
 
+  test("requires a label for each input rather than one label for the document", () => {
+    const partial = checkHtmlDeliverable(
+      "dist/index.html",
+      '<!doctype html><html lang="en"><head><title>Form</title><style>:hover{}</style></head><body><h1>Form</h1><label for="name">Name</label><input id="name"><input name="email"></body></html>',
+    )
+    expect(partial.checks.find((check) => check.id === "labels")?.passed).toBe(false)
+    const labelled = checkHtmlDeliverable(
+      "dist/index.html",
+      '<!doctype html><html lang="en"><head><title>Form</title><style>:hover{}</style></head><body><h1>Form</h1><label>Name <input name="name"></label><input aria-label="Email"></body></html>',
+    )
+    expect(labelled.checks.find((check) => check.id === "labels")?.passed).toBe(true)
+  })
+
   test("lists real failures and leaves optional controls alone", () => {
     const result = checkHtmlDeliverable(
       "dist/index.html",

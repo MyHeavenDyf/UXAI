@@ -24,9 +24,20 @@ const inputTags = (html: string) =>
 const imagesHaveAlt = (html: string) =>
   imageTags(html).every((tag) => /\balt\s*=\s*["'][^"']*["']/i.test(tag))
 
-const inputsHaveLabels = (html: string) =>
-  inputTags(html).every((tag) => /\baria-label\s*=\s*["'][^"']+["']/i.test(tag)) ||
-  /<label\b[^>]*\bfor\s*=\s*["'][^"']+["']/i.test(html)
+const inputsHaveLabels = (html: string) => {
+  const tags = inputTags(html)
+  if (tags.length === 0) return true
+  const forIds = new Set(
+    [...html.matchAll(/<label\b[^>]*\bfor\s*=\s*["']([^"']+)["']/gi)].map((match) => match[1]),
+  )
+  const wrapped = [...html.matchAll(/<label\b[^>]*>([\s\S]*?)<\/label>/gi)].map((match) => match[1] ?? "")
+  return tags.every((tag) => {
+    if (/\baria-label(?:ledby)?\s*=\s*["'][^"']+["']/i.test(tag)) return true
+    const id = tag.match(/\bid\s*=\s*["']([^"']+)["']/i)?.[1]
+    if (id !== undefined && forIds.has(id)) return true
+    return wrapped.some((fragment) => fragment.includes(tag))
+  })
+}
 
 const hasControls = (html: string) => /<(?:button|a|input|select|textarea)\b/i.test(html)
 const buttonTags = (html: string) => [...html.matchAll(/<button\b[^>]*>/gi)].map((match) => match[0])
