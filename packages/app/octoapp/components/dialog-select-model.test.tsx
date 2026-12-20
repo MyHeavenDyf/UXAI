@@ -32,11 +32,11 @@ async function selector(input: { available?: boolean; enabled?: boolean; provide
   const selections: unknown[] = []
   const model = {
     autoEnabled: () => input.enabled !== false,
-    autoLabel: () => input.label ?? "自动选择 (Manual)",
+    autoLabel: () => input.label ?? "自动 (Manual)",
     autoAvailable: () => input.available !== false,
     current: () => ({
       id: state.modelID,
-      name: state.modelID === "auto" ? (input.label ?? "自动选择 (Manual)") : "Manual",
+      name: state.modelID === "auto" ? (input.label ?? "自动 (Manual)") : "Manual",
       provider: { id: state.providerID, name: "Provider" },
     }),
     list: () => [
@@ -77,7 +77,7 @@ async function selector(input: { available?: boolean; enabled?: boolean; provide
   container.querySelector<HTMLButtonElement>("button")!.click()
   await new Promise((resolve) => setTimeout(resolve, 20))
   const menu = document.querySelector('[data-component="model-selector-menu"]')!
-  expect(menu.textContent).not.toContain("自动选择")
+  expect(menu.textContent).not.toContain("自动")
   const openModels = async () => {
     menu.querySelector<HTMLButtonElement>('[data-slot="model-selector-row"]')!.click()
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -101,7 +101,7 @@ test("shared Insight/Design selector selects Auto in the model submenu and retur
   try {
     const submenu = await view.openModels()
     const auto = submenu.querySelector<HTMLButtonElement>('button[data-slot="model-selector-option"]')!
-    expect(auto.textContent).toBe("自动选择 (Manual)")
+    expect(auto.textContent).toBe("自动 (Manual)")
     expect(
       submenu.querySelector('[data-slot="model-status-toolbar"]')!.compareDocumentPosition(auto) &
         Node.DOCUMENT_POSITION_FOLLOWING,
@@ -114,7 +114,7 @@ test("shared Insight/Design selector selects Auto in the model submenu and retur
     auto.click()
     expect(view.state).toEqual({ providerID: "auto", modelID: "auto" })
     expect(view.selections).toEqual([{ providerId: "auto", modelId: "auto", isExternal: false }])
-    expect(view.container.textContent).toBe("自动选择 (Manual)")
+    expect(view.container.textContent).toBe("自动 (Manual)")
     const reopened = await view.openModels()
     expect(reopened.querySelector('[aria-pressed="true"] [data-slot="model-selector-check"]')).not.toBeNull()
     reopened.querySelector<HTMLButtonElement>('[data-slot="list-item"]')!.click()
@@ -126,13 +126,13 @@ test("shared Insight/Design selector selects Auto in the model submenu and retur
 })
 
 test("Auto stays plain until a real model is confirmed", async () => {
-  const view = await selector({ label: "自动选择" })
+  const view = await selector({ label: "自动" })
   try {
     const submenu = await view.openModels()
     const auto = submenu.querySelector<HTMLButtonElement>('button[data-slot="model-selector-option"]')!
-    expect(auto.textContent).toBe("自动选择")
+    expect(auto.textContent).toBe("自动")
     auto.click()
-    expect(view.container.textContent).toBe("自动选择")
+    expect(view.container.textContent).toBe("自动")
   } finally {
     view.dispose()
   }
@@ -159,7 +159,7 @@ test.each([{ enabled: false }, { provider: "provider" }])(
   async (input) => {
     const view = await selector(input)
     try {
-      expect((await view.openModels()).textContent).not.toContain("自动选择")
+      expect((await view.openModels()).textContent).not.toContain("自动")
     } finally {
       view.dispose()
     }

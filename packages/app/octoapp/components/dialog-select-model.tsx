@@ -397,7 +397,7 @@ export function ModelSelectorPopover(props: {
                                 aria-pressed={model.current()?.provider.id === "auto" && model.current()?.id === "auto"}
                                 title={
                                   model.autoAvailable()
-                                    ? `${model.autoLabel()}：自动选择列表中健康且能力匹配的模型`
+                                    ? `${model.autoLabel()}：从列表中健康且能力匹配的模型里自动匹配`
                                     : "暂无可选择的模型，请先连接模型"
                                 }
                                 onClick={() => {

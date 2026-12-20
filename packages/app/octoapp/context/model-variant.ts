@@ -36,7 +36,7 @@ export function getReasoningLabel(variant: string | undefined) {
 }
 
 export function getAutoLabel(modelName: string | undefined) {
-  return modelName ? `自动选择 (${modelName})` : "自动选择"
+  return modelName ? `自动 (${modelName})` : "自动"
 }
 
 export function getModelRequest(selection: (AgentModel & { variant?: string }) | undefined) {

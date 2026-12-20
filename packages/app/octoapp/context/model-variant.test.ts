@@ -16,8 +16,8 @@ import {
 
 describe("model variant", () => {
   test("Auto label stays plain until a real model is confirmed", () => {
-    expect(getAutoLabel(undefined)).toBe("自动选择")
-    expect(getAutoLabel("gpt-4o")).toBe("自动选择 (gpt-4o)")
+    expect(getAutoLabel(undefined)).toBe("自动")
+    expect(getAutoLabel("gpt-4o")).toBe("自动 (gpt-4o)")
   })
 
   test("promoting a draft preserves the latest explicit effort after returning to an earlier model", () => {
