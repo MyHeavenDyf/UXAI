@@ -8,6 +8,7 @@ import { displayAssetParts } from "../utils/asset-references"
 import { createEffect, createMemo, For, Show } from "solid-js"
 import type { JSX } from "solid-js"
 import { useProjectDir } from "@/hooks/use-project-dir"
+import { useLanguage } from "@/context/language"
 import { materializeUriCardToOutputs } from "../utils/local-resource"
 import { notifyMaterializeFailure } from "../utils/materialize-notify"
 import { OutputEntryCard } from "./output-entry-card"
@@ -196,6 +197,7 @@ export function InsightTurn(props: {
 }): JSX.Element {
   const data = useData()
   const i18n = useI18n()
+  const language = useLanguage()
   const shownParts = createMemo(() => displayAssetParts(data.store.part[props.messageID] ?? []))
   const displayParts = new Proxy(data.store.part, { get: (_parts, key) => key === props.messageID ? shownParts() : Reflect.get(data.store.part, key) })
   const displayData = new Proxy(data.store, { get: (_store, key) => key === "part" ? displayParts : Reflect.get(data.store, key) })
@@ -483,7 +485,7 @@ export function InsightTurn(props: {
       if (!dir || !props.sessionID) continue
       eagerMaterializedCardIds.add(card.id)
       void materializeUriCardToOutputs(card, dir, props.sessionID).then((r) => {
-        notifyMaterializeFailure(r)
+        notifyMaterializeFailure(r, language.t)
         // 身份转正(§6.2):pending 期间点开的 tab 此刻才拿到磁盘路径,绑定后与「文件管理打开
         // 同一文件」的 tab 合并。不绑就会双开 —— 那正是 PR #445 的症状。
         if (r.ok) props.onMaterialized?.(r.cardId, r.path)
@@ -501,7 +503,7 @@ export function InsightTurn(props: {
     eagerMaterializedCardIds.delete(card.id)
     eagerMaterializedCardIds.add(card.id)
     void materializeUriCardToOutputs(card, dir, props.sessionID).then((r) => {
-      notifyMaterializeFailure(r)
+      notifyMaterializeFailure(r, language.t)
       props.onFilesRefresh?.()
     })
   }

@@ -15,10 +15,45 @@ export const REVEAL_NOT_FOUND_HINT = "文件可能已被移动、重命名或删
 // 与 OPEN_FAILED_HINT 的「无关联应用」语义无关,单列更准。
 export const OPEN_OR_REVEAL_FAILED_HINT = "文件及其所在目录均无法打开,请确认路径是否正确"
 
-export async function openFileLocally(filePath: string): Promise<void> {
+type LocalFileTextKey =
+  | "toast.insight.desktopCapabilityMissing.title"
+  | "toast.insight.desktopCapabilityMissing.description"
+  | "toast.insight.openFileFailed.title"
+  | "toast.insight.openFileFailed.description"
+  | "toast.insight.noApp.description"
+  | "toast.insight.revealFailed.title"
+  | "toast.insight.revealFailed.description"
+  | "toast.insight.openOrRevealFailed.description"
+  | "toast.insight.uploadUnavailable.title"
+  | "toast.insight.uploadUnavailable.description"
+  | "toast.insight.uploadDone.title"
+  | "toast.insight.uploadDone.description"
+  | "toast.insight.uploadPartial.title"
+  | "toast.insight.uploadPartial.description"
+
+export type LocalFileTranslate = (key: LocalFileTextKey, params?: Record<string, string | number | boolean>) => string
+
+function text(
+  t: LocalFileTranslate | undefined,
+  key: LocalFileTextKey,
+  fallback: string,
+  params?: Record<string, string | number | boolean>,
+) {
+  if (t) return t(key, params)
+  if (!params) return fallback
+  return fallback.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, name: string) => String(params[name] ?? ""))
+}
+
+export async function openFileLocally(filePath: string, t?: LocalFileTranslate): Promise<void> {
   const api = getDesktopApi()
   if (typeof api?.openPath !== "function") {
-    showToast({ title: "桌面端能力缺失", description: "缺少 window.api.openPath", variant: "error" })
+    showToast({
+      title: text(t, "toast.insight.desktopCapabilityMissing.title", "桌面端能力缺失"),
+      description: text(t, "toast.insight.desktopCapabilityMissing.description", "缺少 window.api.{{api}}", {
+        api: "openPath",
+      }),
+      variant: "error",
+    })
     return
   }
   console.log("[octo:path] open-local", { filePath })
@@ -26,19 +61,33 @@ export async function openFileLocally(filePath: string): Promise<void> {
     const r = (await api.openPath(filePath)) as unknown as string | undefined
     if (typeof r === "string" && r.length > 0) {
       console.error("[octo:path] open-failed", { filePath, reason: r })
-      showToast({ title: "无法打开文件", description: OPEN_FAILED_HINT, variant: "error" })
+      showToast({
+        title: text(t, "toast.insight.openFileFailed.title", "无法打开文件"),
+        description: text(t, "toast.insight.openFileFailed.description", OPEN_FAILED_HINT),
+        variant: "error",
+      })
     }
   } catch (err) {
     console.error("[octo:path] open-failed", { filePath, err })
-    showToast({ title: "无法打开文件", description: err instanceof Error ? err.message : String(err), variant: "error" })
+    showToast({
+      title: text(t, "toast.insight.openFileFailed.title", "无法打开文件"),
+      description: err instanceof Error ? err.message : String(err),
+      variant: "error",
+    })
   }
 }
 
 // 文件不存在时主进程回 { ok: false },不 throw —— 详见 packages/desktop/src/main/ipc.ts 的 show-item-in-folder。
-export async function revealFileInFolder(filePath: string): Promise<void> {
+export async function revealFileInFolder(filePath: string, t?: LocalFileTranslate): Promise<void> {
   const api = getDesktopApi()
   if (typeof api?.showItemInFolder !== "function") {
-    showToast({ title: "桌面端能力缺失", description: "缺少 window.api.showItemInFolder", variant: "error" })
+    showToast({
+      title: text(t, "toast.insight.desktopCapabilityMissing.title", "桌面端能力缺失"),
+      description: text(t, "toast.insight.desktopCapabilityMissing.description", "缺少 window.api.{{api}}", {
+        api: "showItemInFolder",
+      }),
+      variant: "error",
+    })
     return
   }
   console.log("[octo:path] reveal-local", { filePath })
@@ -46,11 +95,19 @@ export async function revealFileInFolder(filePath: string): Promise<void> {
     const r = await api.showItemInFolder(filePath)
     if (r && r.ok === false) {
       console.error("[octo:path] reveal-failed", { filePath, reason: r.reason })
-      showToast({ title: "无法定位文件", description: REVEAL_NOT_FOUND_HINT, variant: "error" })
+      showToast({
+        title: text(t, "toast.insight.revealFailed.title", "无法定位文件"),
+        description: text(t, "toast.insight.revealFailed.description", REVEAL_NOT_FOUND_HINT),
+        variant: "error",
+      })
     }
   } catch (err) {
     console.error("[octo:path] reveal-failed", { filePath, err })
-    showToast({ title: "无法定位文件", description: err instanceof Error ? err.message : String(err), variant: "error" })
+    showToast({
+      title: text(t, "toast.insight.revealFailed.title", "无法定位文件"),
+      description: err instanceof Error ? err.message : String(err),
+      variant: "error",
+    })
   }
 }
 
@@ -60,10 +117,20 @@ export async function revealFileInFolder(filePath: string): Promise<void> {
 // 三条路都走不通才报错。不复用 openFileLocally:它在失败时即弹"无法打开文件",而这里期望
 // fallback 成功时不打扰用户。shell.openPath 约定为空串=成功、非空串=错误说明,仅 IPC 层异常才
 // reject,故 reject 也归一为非空串参与 fallback 判定。
-export async function openFileOrReveal(filePath: string, parentDir?: string): Promise<void> {
+export async function openFileOrReveal(
+  filePath: string,
+  parentDir?: string,
+  t?: LocalFileTranslate,
+): Promise<void> {
   const api = getDesktopApi()
   if (typeof api?.openPath !== "function") {
-    showToast({ title: "桌面端能力缺失", description: "缺少 window.api.openPath", variant: "error" })
+    showToast({
+      title: text(t, "toast.insight.desktopCapabilityMissing.title", "桌面端能力缺失"),
+      description: text(t, "toast.insight.desktopCapabilityMissing.description", "缺少 window.api.{{api}}", {
+        api: "openPath",
+      }),
+      variant: "error",
+    })
     return
   }
   // parentDir 缺省时从目标路径推一个(external_directory 传权威值;read 权限 metadata 空时兜底),
@@ -91,7 +158,11 @@ export async function openFileOrReveal(filePath: string, parentDir?: string): Pr
     if (typeof dirResult !== "string" || dirResult.length === 0) return
   }
   console.error("[octo:path] open-or-reveal-failed", { filePath, reason: openResult })
-  showToast({ title: "无法打开文件", description: OPEN_OR_REVEAL_FAILED_HINT, variant: "error" })
+  showToast({
+    title: text(t, "toast.insight.openFileFailed.title", "无法打开文件"),
+    description: text(t, "toast.insight.openOrRevealFailed.description", OPEN_OR_REVEAL_FAILED_HINT),
+    variant: "error",
+  })
 }
 
 // SPEC-INS-014 §10.1:文件管理面板的"上传"——脱离对话框也能往 .octo/<sessionId>/uploads/ 塞文件。
@@ -102,6 +173,7 @@ export async function copyFilesToSessionUploads(
   files: File[],
   baseDir: string,
   sessionId: string,
+  t?: LocalFileTranslate,
 ): Promise<{ ok: number; failed: number }> {
   const api = getDesktopApi()
   if (
@@ -110,7 +182,11 @@ export async function copyFilesToSessionUploads(
     typeof api?.getPathForFile !== "function" ||
     typeof api?.copyFileToWorktree !== "function"
   ) {
-    showToast({ title: "无法上传", description: "未选择项目目录或当前非桌面端环境", variant: "error" })
+    showToast({
+      title: text(t, "toast.insight.uploadUnavailable.title", "无法上传"),
+      description: text(t, "toast.insight.uploadUnavailable.description", "未选择项目目录或当前非桌面端环境"),
+      variant: "error",
+    })
     return { ok: 0, failed: files.length }
   }
   let ok = 0
@@ -144,7 +220,20 @@ export async function copyFilesToSessionUploads(
       console.error("[octo:worktree] upload-copy failed", { srcPath, filename: file.name, err })
     }
   }
-  if (ok > 0) showToast({ title: "上传完成", description: `已导入 ${ok} 个文件`, variant: "success", duration: 2000 })
-  if (failed > 0) showToast({ title: "部分文件未能上传", description: `${failed} 个文件失败`, variant: "error" })
+  if (ok > 0) {
+    showToast({
+      title: text(t, "toast.insight.uploadDone.title", "上传完成"),
+      description: text(t, "toast.insight.uploadDone.description", "已导入 {{count}} 个文件", { count: ok }),
+      variant: "success",
+      duration: 2000,
+    })
+  }
+  if (failed > 0) {
+    showToast({
+      title: text(t, "toast.insight.uploadPartial.title", "部分文件未能上传"),
+      description: text(t, "toast.insight.uploadPartial.description", "{{count}} 个文件失败", { count: failed }),
+      variant: "error",
+    })
+  }
   return { ok, failed }
 }

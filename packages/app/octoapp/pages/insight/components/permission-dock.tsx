@@ -136,7 +136,7 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
     const target = typeof meta === "string" && meta ? meta : pattern.replace(/[\\/]\*$/, "")
     const parentDir = typeof parentMeta === "string" && parentMeta ? parentMeta : undefined
     console.log("[octo:permission] open", { permissionID: perm.id, target, parentDir })
-    void openFileOrReveal(target, parentDir)
+    void openFileOrReveal(target, parentDir, language.t)
   }
 
   return (

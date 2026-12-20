@@ -3,6 +3,7 @@ import { Portal } from "solid-js/web"
 import { createStore } from "solid-js/store"
 import type { JSX } from "solid-js"
 import { showToast } from "@opencode-ai/ui/toast"
+import { useLanguage } from "@/context/language"
 import { tabLocalPath, type ResultTab, type TabViewMode } from "./tab-store"
 import { TabBar } from "./tab-bar"
 import { ActionBar } from "./action-bar"
@@ -17,7 +18,7 @@ import { fetchResourceText } from "../../utils/resource-link"
 import { attachmentMediaKind } from "../../utils/output-type"
 import { defaultFilename as defaultLocalFilename, saveDialogName } from "../../utils/local-file"
 import { describeResourceError } from "../../utils/local-resource"
-import { openFileLocally, revealFileInFolder, NO_APP_HINT } from "../../utils/local-file-ops"
+import { openFileLocally, revealFileInFolder } from "../../utils/local-file-ops"
 import { decodeHtmlBytes } from "@opencode-ai/core/bridge-scripts"
 import { MarkdownEditor } from "../markdown-editor"
 import { MarkdownPreview } from "../markdown-editor/markdown-preview"
@@ -555,10 +556,17 @@ function missingDesktopApi(required: ApiKey[]): string[] {
   if (!api) return required.slice()
   return required.filter((k) => typeof (api as Record<string, unknown>)[k] !== "function")
 }
-function notifyMissingApi(missing: string[]): void {
+type MissingApiTranslate = (
+  key: "toast.insight.desktopCapabilityMissing.title" | "toast.insight.desktopCapabilityMissing.description",
+  params?: Record<string, string | number | boolean>,
+) => string
+
+function notifyMissingApi(missing: string[], t?: MissingApiTranslate): void {
   showToast({
-    title: "桌面端能力缺失",
-    description: `缺少 window.api.${missing.join(" / ")},请联系开发团队补齐桌面壳`,
+    title: t ? t("toast.insight.desktopCapabilityMissing.title") : "桌面端能力缺失",
+    description: t
+      ? t("toast.insight.desktopCapabilityMissing.description", { api: missing.join(" / ") })
+      : `缺少 window.api.${missing.join(" / ")},请联系开发团队补齐桌面壳`,
     variant: "error",
   })
 }
@@ -570,6 +578,7 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
   // 选了项目目录且有会话就把 MCP 文件落进 <projectDir>/.octo/<sessionId>/outputs/ 持久保留;否则走 OS 临时目录。
   const projectDir = useProjectDir()
   const params = useParams<{ id?: string }>()
+  const language = useLanguage()
 
   // 文件类型维度:优先取文件名扩展名,兜底 mimeType,供打点区分用户在不同类型文件上的操作偏好
   function trackFileType(): string {
@@ -591,7 +600,7 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
     if (isPath()) {
       setOpenBusy(true)
       try {
-        await openFileLocally(props.tab.filePath!)
+        await openFileLocally(props.tab.filePath!, language.t)
       } finally {
         setOpenBusy(false)
       }
@@ -600,7 +609,7 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
     if (!props.tab.uri) return
     const missing = missingDesktopApi(["downloadResourceToTemp", "openPath"])
     if (missing.length > 0) {
-      notifyMissingApi(missing)
+      notifyMissingApi(missing, language.t)
       return
     }
     const api = getDesktopApi()!
@@ -623,12 +632,16 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
       const openResult = (await api.openPath!(localPath)) as unknown as string | undefined
       if (typeof openResult === "string" && openResult.length > 0) {
         console.error("[octo:office] open-failed", { localPath, reason: openResult })
-        showToast({ title: "无法打开文件", description: NO_APP_HINT, variant: "error" })
+        showToast({
+          title: language.t("toast.insight.openFileFailed.title"),
+          description: language.t("toast.insight.noApp.description"),
+          variant: "error",
+        })
       }
     } catch (err) {
       console.error("[octo:office] open-failed", { uri: props.tab.uri, err })
       showToast({
-        title: "无法打开文件",
+        title: language.t("toast.insight.openFileFailed.title"),
         description: err instanceof Error ? err.message : String(err),
         variant: "error",
       })
@@ -644,7 +657,7 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
     tracker.interaction({ module: "insight", name: "file-save-as", extend: JSON.stringify({ fileType: trackFileType() }) })
     const missing = missingDesktopApi(["saveFilePicker", "resolveMaterializedPath", "copyFileTo", "downloadResource"])
     if (missing.length > 0) {
-      notifyMissingApi(missing)
+      notifyMissingApi(missing, language.t)
       return
     }
     const api = getDesktopApi()!
@@ -671,11 +684,11 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
         await api.downloadResource!(props.tab.uri, chosen)
       }
       console.log("[octo:office] saveas-ok", { destPath: chosen, source: localPath ? "local-copy" : "web" })
-      showToast({ description: "已下载", variant: "success", duration: 2000 })
+      showToast({ description: language.t("toast.insight.saved"), variant: "success", duration: 2000 })
     } catch (err) {
       console.error("[octo:office] saveas-failed", { uri: props.tab.uri, err })
       showToast({
-        title: "下载失败",
+        title: language.t("toast.insight.downloadFailed.title"),
         description: err instanceof Error ? err.message : String(err),
         variant: "error",
       })
@@ -690,13 +703,13 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
     if (revealBusy()) return
     tracker.interaction({ module: "insight", name: "file-reveal-folder", extend: JSON.stringify({ fileType: trackFileType() }) })
     if (isPath()) {
-      await revealFileInFolder(props.tab.filePath!)
+      await revealFileInFolder(props.tab.filePath!, language.t)
       return
     }
     if (!props.tab.uri) return
     const missing = missingDesktopApi(["downloadResourceToTemp", "showItemInFolder"])
     if (missing.length > 0) {
-      notifyMissingApi(missing)
+      notifyMissingApi(missing, language.t)
       return
     }
     const api = getDesktopApi()!
@@ -707,11 +720,11 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
       // 幂等键传 uri(资源身份),不传 tab.id —— 见 utils/local-resource.ts 文件头。
       const localPath = await api.downloadResourceToTemp!(props.tab.uri, props.tab.uri, fname, projectDir() || undefined, params.id)
       console.log("[octo:office] reveal-show", { localPath })
-      await revealFileInFolder(localPath)
+      await revealFileInFolder(localPath, language.t)
     } catch (err) {
       console.error("[octo:office] reveal-failed", { uri: props.tab.uri, err })
       showToast({
-        title: "无法定位文件",
+        title: language.t("toast.insight.revealFailed.title"),
         description: err instanceof Error ? err.message : String(err),
         variant: "error",
       })
@@ -721,7 +734,7 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
   }
 
   const iconUrl = () => fileTypeIconUrl(props.tab.fileName ?? "", props.tab.mimeType ?? "")
-  const displayName = () => props.tab.fileName || props.tab.title || "文件"
+  const displayName = () => props.tab.fileName || props.tab.title || language.t("insight.file.fallback")
 
   return (
     <div

@@ -127,4 +127,14 @@ describe("openFileOrReveal fallback 链", () => {
     expect(toasts).toHaveLength(1)
     expect(toasts[0].title).toBe("桌面端能力缺失")
   })
+
+  it("uses the supplied translator for the final failure toast", async () => {
+    openPathImpl = async () => "error"
+    showItemImpl = async () => ({ ok: false, reason: "not-found" })
+    await openFileOrReveal(FILE, DIR, (key) => `T:${key}`)
+
+    expect(toasts).toHaveLength(1)
+    expect(toasts[0].title).toBe("T:toast.insight.openFileFailed.title")
+    expect(toasts[0].description).toBe("T:toast.insight.openOrRevealFailed.description")
+  })
 })

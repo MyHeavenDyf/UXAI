@@ -22,6 +22,7 @@ import { Spinner } from "@opencode-ai/ui/spinner"
 import { tracker } from "@/utils/tracker"
 import { beginInsightOperation, trackInsight, uploadStatus } from "../../utils/interaction-tracking"
 import { useParams } from "@solidjs/router"
+import { useLanguage } from "@/context/language"
 import {
   fetchInsightFiles,
   toInsightFile,
@@ -163,6 +164,7 @@ function FileManagerInner(props: {
   const sdk = useSDK()
   const local = useLocal()
   const dialog = useDialog()
+  const language = useLanguage()
   const fileStore = createInsightFileStore()
   const store = () => fileStore.store
   const [isDragOver, setIsDragOver] = createSignal(false)
@@ -728,7 +730,7 @@ function FileManagerInner(props: {
     tracker.interaction({ module: "insight", name: "files-add-to-session" })
   }
   function handleOpenInExplorer(file: InsightFile) {
-    void revealFileInFolder(file.path)
+    void revealFileInFolder(file.path, language.t)
     tracker.interaction({ module: "insight", name: "files-open-in-explorer" })
   }
 

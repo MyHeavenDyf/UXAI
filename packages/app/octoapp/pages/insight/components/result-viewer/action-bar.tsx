@@ -7,7 +7,7 @@ import { stripCodeFence } from "../../utils/detect"
 import { isMindmapJSON, uxrJsonToOctoWhiteboard } from "../../utils/mindmap-adapter"
 import { getDesktopApi } from "../../lib/electron-api"
 import { ensureLocalMarkdownFile } from "../../utils/local-resource"
-import { openFileLocally, revealFileInFolder } from "../../utils/local-file-ops"
+import { openFileLocally, revealFileInFolder, type LocalFileTranslate } from "../../utils/local-file-ops"
 import { showToast } from "@opencode-ai/ui/toast"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { TruncatedText } from "./truncated-text"
@@ -15,6 +15,7 @@ import { tracker } from "@/utils/tracker"
 import { trackInsight } from "../../utils/interaction-tracking"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { useParams } from "@solidjs/router"
+import { useLanguage } from "@/context/language"
 import { ArchiveDialogs, type ArchiveTarget } from "../archive-flow"
 import { archiveFileSizeError } from "../../utils/archive-size"
 import { extOf, extOfUri } from "../../utils/output-type"
@@ -139,18 +140,22 @@ function tabToArchiveTarget(getTab: () => ResultTab, projectDir: string, session
 
 // uri md 卡「文件夹」:SPEC-INS-014 v2 后 uri md 产物落在可见的 .octo/<sessionId>/outputs,
 // 先命中/落地本地工作副本(与预览、编辑同一份),再在文件管理器定位。
-async function revealUriLocal(tab: ResultTab, dir: string, sessionId: string) {
+async function revealUriLocal(tab: ResultTab, dir: string, sessionId: string, t?: LocalFileTranslate) {
   let path: string
   try {
     path = (await ensureLocalMarkdownFile(tab, dir, sessionId)).path
   } catch (err) {
     console.error("[octo:office] reveal-failed", { uri: tab.uri, err })
-    showToast({ title: "无法定位文件", description: err instanceof Error ? err.message : String(err), variant: "error" })
+    showToast({
+      title: t ? t("toast.insight.revealFailed.title") : "无法定位文件",
+      description: err instanceof Error ? err.message : String(err),
+      variant: "error",
+    })
     return
   }
   console.log("[octo:office] reveal-show", { localPath: path })
   // 落地成功不代表还在:本地工作副本也可能被用户从磁盘移走,故定位仍走带存在性校验的共享实现。
-  await revealFileInFolder(path)
+  await revealFileInFolder(path, t)
 }
 
 // uri 源「另存为」:始终从 url 重新拉 MCP 原始版本(不取本地工作副本/编辑后内容),
@@ -269,6 +274,7 @@ export function ActionBar(props: {
 }): JSX.Element {
   const projectDir = useProjectDir()
   const params = useParams<{ id?: string }>()
+  const language = useLanguage()
   // content 已就绪:加载成 string 即可(含空文件 content="");URI fetch 未完成时仍为 undefined → 禁用。
   // 不再用 length > 0:空 md 文件加载后 content="",但复制/下载/归档/编辑均应可用(用户要编辑空文件加内容)。
   const ready = () => typeof props.tab.content === "string"
@@ -403,11 +409,11 @@ export function ActionBar(props: {
             <Show when={props.tab.source === "path" && props.tab.filePath}>
               <ActionBtn icon={<IconActionOpen size={14} />} label="本地打开" onClick={() => {
                 trackInsight("file-open-in-app", { fileType: props.tab.filePath!.match(/\.([a-z0-9]{1,16})$/i)?.[1]?.toLowerCase() ?? "unknown", source: "result-toolbar" })
-                void openFileLocally(props.tab.filePath!)
+                void openFileLocally(props.tab.filePath!, language.t)
               }} />
               <ActionBtn icon={<IconActionFolder size={14} />} label="文件夹" onClick={() => {
                 trackInsight("file-reveal-folder", { fileType: props.tab.filePath!.match(/\.([a-z0-9]{1,16})$/i)?.[1]?.toLowerCase() ?? "unknown", source: "result-toolbar" })
-                void revealFileInFolder(props.tab.filePath!)
+                void revealFileInFolder(props.tab.filePath!, language.t)
               }} />
             </Show>
             <Show when={canEdit()}>
@@ -426,7 +432,7 @@ export function ActionBar(props: {
                 label="文件夹"
                 onClick={() => {
                   tracker.interaction({ module: "insight", name: "file-reveal-folder", extend: JSON.stringify({ fileType: "md" }) })
-                  void revealUriLocal(props.tab, projectDir() || "", params.id ?? "")
+                  void revealUriLocal(props.tab, projectDir() || "", params.id ?? "", language.t)
                 }}
               />
             </Show>
