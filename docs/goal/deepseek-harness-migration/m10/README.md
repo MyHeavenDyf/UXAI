@@ -492,6 +492,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `e538dcd59` — M11-B-3 C-4 S2 fail 依赖回退与真实 DSH 验证
 - `fc2ce898b` — M11-B-3 C-4 S2 board plan cancel 与单写守卫扩展
 - `32fed472c` — M11-B-3 C-4 S2 board plan pause/resume 适配
+- `b750172d8` — M11-B-3 C-4 S2 board plan dispose 适配
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

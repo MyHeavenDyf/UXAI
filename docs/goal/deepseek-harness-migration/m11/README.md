@@ -64,6 +64,7 @@
 | 第一百九十批 | `e538dcd59` | M11-B-3 C-4 S2 fail 依赖回退与真实 DSH 验证（0.3/0.2.2 各 4 pass） |
 | 第一百九十一批 | `fc2ce898b` | M11-B-3 C-4 S2 board plan cancel 与单写守卫扩展 |
 | 第一百九十二批 | `32fed472c` | M11-B-3 C-4 S2 board plan pause/resume 适配 |
+| 第一百九十三批 | `b750172d8` | M11-B-3 C-4 S2 board plan dispose 适配 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -116,6 +117,7 @@
 - `e538dcd59` — M11-B-3 C-4 S2 fail 依赖回退与真实 DSH 验证
 - `fc2ce898b` — M11-B-3 C-4 S2 board plan cancel 与单写守卫扩展
 - `32fed472c` — M11-B-3 C-4 S2 board plan pause/resume 适配
+- `b750172d8` — M11-B-3 C-4 S2 board plan dispose 适配
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -157,7 +159,7 @@
 | --- | --- | --- | --- |
 | M11-B-1 裁决 D-C4-1…4 | DONE（按建议执行记录） | `m10/DECISIONS_PENDING.md` M11-B-1 节 | 全部落 overlay / octo_plan_* 薄包装 / 一个 Team / apply_patch 不恢复；S2 按此实施 |
 | M11-B-2 C-4 S1 只读桥接 | **DONE** | `m11/M11-B-2_c4-s1.md` | 在飞实现已复核、补测试、提交；真实 DSH 0.3 通过 |
-| M11-B-3 C-4 S2 写适配 | WIP（任务板 + goals 写桥、写前启用、CAS 冲突回读、failure 透出、Phase 0 映射/开关、Phase 1 board plan 写适配、真实 DSH board plan 集成/依赖/fail/cancel/pause/resume） | `m11/M11-B-3_write-bridge.md` | 控制面 task create/update/setEnabled + goal 写桥；冷会话 409 + CAS/Goal 错误码；写前自动 `setEnabled(root, true)`，CAS 失配回读 `current` 任务；`TeamProjection.failure` 透出到实例/拓扑；Phase 0 映射/开关；Phase 1 `plan-board.ts` create/claim/complete/fail + `octo_plan_*` 按 source 路由 + board plan 直接写单写守卫 + `boardSyncState/boardFailure`；Phase 2 `cancelBoardPlan` + 产品 cancel 路由 + `interruptBoardPlan`/`resumeBoardPlan` + 产品 continue/pause 路由 + interrupt/resume/cancel/dispose 单写守卫；stub 7 pass、真实 DSH 0.3/0.2.2 各 **4 pass**、映射 6 pass、plan-board 11 pass、legacy 76 pass；**flag 默认 off；`plan.step` 仍作 overlay/cache；status/ready 未实时合并 DSH；disposeStep 尚未 board-aware；host 恢复/task-bridge 未收口；jobs 未做** |
+| M11-B-3 C-4 S2 写适配 | WIP（任务板 + goals 写桥、写前启用、CAS 冲突回读、failure 透出、Phase 0 映射/开关、Phase 1 board plan 写适配、真实 DSH board plan 集成/依赖/fail/cancel/pause/resume/dispose） | `m11/M11-B-3_write-bridge.md` | 控制面 task create/update/setEnabled + goal 写桥；冷会话 409 + CAS/Goal 错误码；写前自动 `setEnabled(root, true)`，CAS 失配回读 `current` 任务；`TeamProjection.failure` 透出到实例/拓扑；Phase 0 映射/开关；Phase 1 `plan-board.ts` create/claim/complete/fail + `octo_plan_*` 按 source 路由 + board plan 直接写单写守卫 + `boardSyncState/boardFailure`；Phase 2 `cancelBoardPlan`、`interruptBoardPlan`/`resumeBoardPlan`、`disposeBoardStep` + 产品 cancel/continue/pause/dispose 路由 + 单写守卫；stub 7 pass、真实 DSH 0.3/0.2.2 各 **4 pass**、映射 6 pass、plan-board 13 pass、legacy 76 pass；**flag 默认 off；`plan.step` 仍作 overlay/cache；status/ready 未实时合并 DSH；host 恢复/task-bridge 未收口；jobs/S3 未做** |
 | M11-B-4 C-4 S3 清理 | 未执行 | — | |
 | M11-B-5 M10-E Agent Instance | WIP（E-1/E-2 首片 + E-4 重启证据 + 状态证据 + E-3 拓扑与实例接线 + E-5 原生底座核验 + finishedAt + AT-07 后端 + failure 透出） | `m11/M11-B-5_agent-instance.md` | 稳定 `dsh:<节点>` 实例、家族/父边、投影/实例富化、双栈 `agent-instances` 路由；事件证据状态映射与 finishedAt；真实 DSH 父子/三层/catalog/stopRuntime 重启；E-3 不再按 agent 名兜底、无步骤 owner/子实例可见、真实实例层级与状态、waiting/blocked/lost 非空闲；E-5 原生服务/路由、agentTeams 启用与 `subagent.maxDepth=2` 已验；TeamProjection.failure 透出；**starting/recovering/lost、产品侧去重写 S2、AT-07 产品 Dock 展示条件/GUI 未做** |
 | M11-B-6 C-4 S4 / G2 验证 | WIP（工具面快照） | `m11/M11-B-6_tool-surface.md` | 0.3 52 / 0.2.2 53 个工具；`team_task_*`/`goal_*`/`job_*`/`todo_write`/`subagent*` 模型可见；9 个 `octo_plan_*` 仍暴露（S3 未收敛）；**全量回归、双写守卫、CAS、冷会话、capabilities/exposed、G2 报告未做** |
@@ -222,7 +224,7 @@
 | M11-B-3 写前启用 / CAS 回读 | `m10-c4-s2-write-bridge.test.ts`；真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M11-B-3"` | 7 pass；各 2 pass（enabled false→true、stale current）；typecheck exit 0 |
 | M11-B-3 Phase 0 映射/开关 | `task-board-mapping.test.ts`；`task-plan.test.ts` + `task-registry.test.ts` + `m10-c4-s1-read-bridge.test.ts` + `m10-c4-s2-write-bridge.test.ts` | 6 pass；70 pass；opencode typecheck exit 0 |
 | M11-B-3 Phase 1 board plan | `m11-b3-plan-board.test.ts`；`task-plan` + `task-registry` + `m10-c4-s1/s2` + `task-board-mapping` | 8 pass；76 pass；opencode typecheck exit 0 |
-| M11-B-3 board plan 真实 DSH | 真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M11-B-3"` | 各 4 pass（create/claim/complete + 依赖 blockedBy + fail→release→终态 fail + cancel + interrupt/resume）；opencode typecheck exit 0 |
+| M11-B-3 board plan 真实 DSH | 真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M11-B-3"` | 各 4 pass（create/claim/complete + 依赖 blockedBy + fail→release→终态 fail + cancel + interrupt/resume + dispose completed）；opencode typecheck exit 0 |
 | M11-0-7 insight 页 toast | `at23-i18n.test.ts` | 6 pass（新增 31 个 key 与源级无中文断言）；app typecheck exit 0 |
 | M11-0-7 本地文件/落盘提示 | `local-file-ops.test.ts`、`materialize-notify.test.ts`、`at23-i18n.test.ts`；insight 目录全量 | 8 + 2 + 6 pass；insight 519 pass / 0 fail；app typecheck exit 0 |
 | M11-0-7 action-bar | `at23-i18n.test.ts`；insight 目录全量 | 6 pass；insight 519 pass / 0 fail；app typecheck exit 0 |
