@@ -245,6 +245,8 @@ export type PlanStatus = {
   waiting?: { reason: string; retryAt: number; count?: number }
   /** The plan cannot be continued automatically and needs the user (M8-07). */
   blocked?: { reason: string; at: number }
+  /** Timestamped operator lifecycle events (pause/resume/cancel). */
+  lifecycle?: Array<{ type: "paused" | "resumed" | "cancelled"; at: number }>
 }
 
 export type ClaimResult =
@@ -357,6 +359,7 @@ function planPayload(task: RuntimeTask) {
     source?: "legacy" | "board"
     boardSyncState?: "pending" | "linked" | "failed"
     boardFailure?: string
+    lifecycle?: Array<{ type: "paused" | "resumed" | "cancelled"; at: number }>
   }
 }
 
@@ -751,6 +754,7 @@ export const TaskPlan = {
       recoveryEpoch: typeof payload.recoveryEpoch === "number" ? payload.recoveryEpoch : 0,
       ...(payload.waiting === undefined ? {} : { waiting: payload.waiting }),
       ...(payload.blocked === undefined ? {} : { blocked: payload.blocked }),
+      ...(payload.lifecycle?.length ? { lifecycle: payload.lifecycle } : {}),
     }
   },
 
@@ -1189,7 +1193,15 @@ export const TaskPlan = {
     Dispatch.cancelPlan(planId)
     // Pausing stops new claims; the running attempts stay until their stop is
     // confirmed (B02), so the plan enters `pausing`, not `paused`.
-    TaskRegistry.update(planId, { payload: { ...planPayload(plan), paused: true, phase: "pausing" } })
+    const payload = planPayload(plan)
+    TaskRegistry.update(planId, {
+      payload: {
+        ...payload,
+        paused: true,
+        phase: "pausing",
+        lifecycle: [...(payload.lifecycle ?? []), { type: "paused", at: Date.now() }],
+      },
+    })
     publishAfterCommit({ planId, type: "updated", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return TaskPlan.status(planId)
     })
@@ -1259,7 +1271,13 @@ export const TaskPlan = {
     }
     dropPlanClaims(planId)
     const { requeued, blocked } = requeueRunning(planId)
-    const base = { ...planPayload(plan), paused: false, phase: "running" as const }
+    const resumePayload = planPayload(plan)
+    const base = {
+      ...resumePayload,
+      paused: false,
+      phase: "running" as const,
+      lifecycle: [...(resumePayload.lifecycle ?? []), { type: "resumed" as const, at: Date.now() }],
+    }
     // M9-07: an operator continue that requeues work opens a new recovery
     // generation; the dispatch record of the previous one is already terminal.
     TaskRegistry.update(planId, {
@@ -1461,7 +1479,14 @@ export const TaskPlan = {
     // M9-08: a cancelled plan is final; the pause flag must not survive it, or
     // the product would offer "continue" on a plan nobody may resume.
     const { paused: _paused, ...rest } = planPayload(plan)
-    TaskRegistry.update(planId, { status: "cancelled", payload: { ...rest, phase: "cancelled" } })
+    TaskRegistry.update(planId, {
+      status: "cancelled",
+      payload: {
+        ...rest,
+        phase: "cancelled",
+        lifecycle: [...(rest.lifecycle ?? []), { type: "cancelled", at: Date.now() }],
+      },
+    })
     publishAfterCommit({ planId, type: "cancelled", ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }) })
     return TaskPlan.status(planId)
     })

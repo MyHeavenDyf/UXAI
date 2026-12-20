@@ -128,6 +128,7 @@ export type AgentTaskPlan = {
   phase?: "running" | "pausing" | "paused" | "resuming" | "cancelling" | "cancelled"
   /** The plan cannot be continued automatically and needs the user (M8-07). */
   blocked?: { reason: string; at: number }
+  lifecycle?: Array<{ type: "paused" | "resumed" | "cancelled"; at: number }>
   /** Recovery generation; a new one opens every time work is requeued (B08). */
   recoveryEpoch?: number
 }

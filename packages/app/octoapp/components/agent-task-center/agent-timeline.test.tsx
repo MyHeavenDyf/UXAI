@@ -227,6 +227,10 @@ describe("agent timeline", () => {
     const richPlan: AgentTaskPlan = {
       ...plan,
       createdAt: 5,
+      lifecycle: [
+        { type: "paused", at: 35 },
+        { type: "resumed", at: 38 },
+      ],
       steps: [
         {
           ...plan.steps[0]!,
@@ -249,6 +253,8 @@ describe("agent timeline", () => {
       "plan.milestone",
       "step.checkpoint",
       "step.claim",
+      "plan.paused",
+      "plan.resumed",
       "step.attempt",
       "step.evidence",
       "step.attempt",

@@ -48,6 +48,9 @@ export type PlanTimelineEvent = {
   id: string
   type:
     | "plan.created"
+    | "plan.paused"
+    | "plan.resumed"
+    | "plan.cancelled"
     | "plan.milestone"
     | "step.checkpoint"
     | "step.claim"
@@ -82,6 +85,14 @@ export function planTimelineEvents(plans: readonly AgentTaskPlan[]): PlanTimelin
             ...(plan.title === undefined ? {} : { planTitle: plan.title }),
           },
         ]),
+    ...(plan.lifecycle ?? []).map((event, index) => ({
+      id: `lifecycle:${plan.planId}:${index}:${event.at}`,
+      type: event.type === "paused" ? ("plan.paused" as const) : event.type === "resumed" ? ("plan.resumed" as const) : ("plan.cancelled" as const),
+      at: event.at,
+      planId: plan.planId,
+      ...(plan.title === undefined ? {} : { planTitle: plan.title }),
+      data: event,
+    })),
     ...plan.milestones.map((milestone, index) => ({
       id: `milestone:${plan.planId}:${index}`,
       type: "plan.milestone" as const,
@@ -203,6 +214,12 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
     switch (type) {
       case "plan.created":
         return t("task.timeline.planCreated")
+      case "plan.paused":
+        return t("task.timeline.planPaused")
+      case "plan.resumed":
+        return t("task.timeline.planResumed")
+      case "plan.cancelled":
+        return t("task.timeline.planCancelled")
       case "plan.milestone":
         return t("task.timeline.planMilestone")
       case "step.checkpoint":

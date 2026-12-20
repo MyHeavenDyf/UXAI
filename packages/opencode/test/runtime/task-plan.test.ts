@@ -708,11 +708,13 @@ describe("pause / resume", () => {
 
     const paused = TaskPlan.pause(plan.planId)
     expect(paused.paused).toBe(true)
+    expect(paused.lifecycle?.map((event) => event.type)).toEqual(["paused"])
     expect(TaskPlan.ready(plan.planId)).toEqual([])
     expect(TaskPlan.claim(plan.planId, "a")).toEqual({ ok: false, reason: "blocked" })
 
     const resumed = TaskPlan.resume(plan.planId)
     expect(resumed.status.paused).toBeUndefined()
+    expect(resumed.status.lifecycle?.map((event) => event.type)).toEqual(["paused", "resumed"])
     expect(TaskPlan.ready(plan.planId).map((step) => step.stepId)).toEqual(["a"])
     expect(TaskPlan.claim(plan.planId, "a").ok).toBe(true)
   })
