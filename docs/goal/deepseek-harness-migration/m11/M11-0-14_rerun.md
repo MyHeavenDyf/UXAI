@@ -1,7 +1,7 @@
 # M11-0-14 重跑与重打包（进行中）
 
-- 日期：2026-12-19（第一百五十五～一百五十六批）；2026-12-20 刷新（第二百五十一批）
-- HEAD：`0c0ad907e`（原记录）/ `199aecf3d`（2026-12-20 刷新）/ `409c02a2d`（第二百四十四批）/ `48d556617`（第二百四十九批当前产品代码）
+- 日期：2026-12-19（第一百五十五～一百五十六批）；2026-12-20 刷新（第二百五十一批）；2026-12-21（第二百五十六批）
+- HEAD：`0c0ad907e`（原记录）/ `199aecf3d`（2026-12-20 刷新）/ `409c02a2d`（第二百四十四批）/ `48d556617`（第二百四十九批）/ `41fb1bcc7`（第二百五十六批当前产品代码）
 - 环境：`.tmp/dsh03/dsh` = DSH `0.3.0-rc.2`，`.tmp/dsh` = DSH `0.2.2-rc.5`，`.tmp/node24` = Node `24.22.3`，bun `1.3.13`
 
 ## 1. 已重跑（本轮）
@@ -101,3 +101,13 @@
 - 结果：composer 出现 `Submission unconfirmed, reconciling automatically…`，等待 15 秒仍无新 assistant 回复，prompt 文本从 composer 消失；未见后端模型调用错误日志。证据 `evidence/m11-0-14/at13-model-turn-unconfirmed.png`。
 - 判断：当前 clean DSH 会话的 agent/model bridge 可能仍只接受原配置模型；临时把第二模型只加到 provider 配置不足以完成端到端切换。**这是测试夹具/agent 配置限制的观察，不据此判定产品缺陷**。
 - 结论：AT-13 模型切换的 **UI 选择**已验证；**下一轮实际使用新模型仍未证实**，AT-13 全路径未完成。测试配置与 mock provider 已恢复，未改仓库代码。
+
+
+## 11. 当前 HEAD 全量复验（第二百五十六批，产品代码 `41fb1bcc7`）
+
+- runtime 0.3 / 0.2.2 全量：各 **741 pass / 9 skip / 0 fail**（750 tests / 101 files；702.43s / 520.46s）。
+- server DSH 0.3：**312 pass / 1 todo / 10 fail**（323 tests / 54 files，91.79s，已知基线类别）；server in-tree：**317 pass / 1 todo / 5 fail**（323 tests / 54 files，77.14s，已知 5 UI fallback）。
+- app 全量：**2102 pass / 278 fail / 3 errors**（2380 tests / 226 files，46.17s；主工作树含外部并发 app 改动，已知基线）；desktop 全量：**338 pass / 0 fail**（338 tests / 31 files，48.98s）。
+- typecheck：opencode / app / ui / desktop 均 exit 0。
+- 证据：`m11/evidence/m11-b6/full-matrix-41fb1bcc7.txt`；G2 报告与 M11-B-6 报告已同步当前 HEAD。
+- 结论：当前代码 HEAD 全量无新增失败；重打包、最终 GUI 全路径、最终 SHA 重签仍未执行；G2 仍 NOT ACHIEVED（S2/S3、AT-07 E-1 `starting`、plan Dock 残余）。

@@ -1,0 +1,10 @@
+M11-B-6 / G2 current-HEAD full matrix (2026-12-21, product code 41fb1bcc7)
+Runtime full (DSH 0.3): 741 pass / 9 skip / 0 fail (750 tests / 101 files, 702.43s), exit 0
+Runtime full (DSH 0.2.2): 741 pass / 9 skip / 0 fail (750 tests / 101 files, 520.46s), exit 0
+Server full (DSH 0.3): 312 pass / 1 todo / 10 fail (323 tests / 54 files, 91.79s), exit 1; known baseline failures (5 UI fallback + Studio board + 4 M10-C-3 preset drift)
+Server full (in-tree): 317 pass / 1 todo / 5 fail (323 tests / 54 files, 77.14s), exit 1; known 5 UI fallback
+App full: 2102 pass / 278 fail / 3 errors (2380 tests / 226 files, 46.17s), exit 1; known baseline failures, main worktree includes external app changes
+Desktop full: 338 pass / 0 fail (338 tests / 31 files, 48.98s), exit 0
+Typecheck: opencode 0; app 0; ui 0; desktop 0
+Runtime full command note: set OCTO_DSH_BIN / OCTO_NODE_BIN / OPENCODE_RUNTIME=dsh / OPENCODE_RUNTIME_NODE_BIN / OPENCODE_RUNTIME_DSH_HOME / OCTO_TOOL_BRIDGE_TEST=1; do NOT set global OPENCODE_RUNTIME_DSH_BIN (integration tests set it themselves; the route unconfigured test expects it unset). The first 0.3 run with the global var had 1 route test failure; clean rerun is 741/9/0.
+G2 status: NOT ACHIEVED (remaining S2 literal read-only/no-step-row, S3, AT-07 E-1 starting, plan Dock protected-file residual, final signoff).

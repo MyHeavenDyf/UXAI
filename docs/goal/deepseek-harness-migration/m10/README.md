@@ -558,6 +558,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百五十三批（M11-E-4）— 未执行/BLOCKED 清单建立（G2 仍未达成）
 - 第二百五十四批（M11-B-5）— 代码 cbd586b57；E-1 lost 映射；B-5 13/0、runtime 575/240/0、真实 DSH 各 2/0
 - 第二百五十五批（M11-B-5）— 代码 41fb1bcc7；E-1 recovering 映射；B-5 13/0、runtime 575/240/0、真实 DSH 各 2/0
+- 第二百五十六批（M11-B-6）— 当前 HEAD 全量：runtime 741/9/0、server 312/1/10、in-tree 317/1/5、app 2102/278/3、desktop 338/0
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
