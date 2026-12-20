@@ -13,6 +13,7 @@ import type {
 import { AgentInspector } from "./agent-inspector"
 import { AgentTimeline } from "./agent-timeline"
 import { AgentDag } from "./agent-dag"
+import { AgentDeliverables } from "./agent-deliverables"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
 
@@ -51,7 +52,7 @@ export type AgentInstancesEntryViewProps = {
 export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [shown, setShown] = createSignal(false)
   const [selected, setSelected] = createSignal<RuntimeAgentInstance>()
-  const [tab, setTab] = createSignal<"inspector" | "timeline" | "dag">("inspector")
+  const [tab, setTab] = createSignal<"inspector" | "timeline" | "dag" | "deliverables">("inspector")
   const t = useTaskText(props.t)
   const [extraEvents, setExtraEvents] = createSignal<RuntimeTraceEvent[]>([])
   const [timelineNext, setTimelineNext] = createSignal(0)
@@ -182,6 +183,16 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                   >
                     {t("task.tabs.dag")}
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab() === "deliverables"}
+                    data-agent-inspector-tab="deliverables"
+                    onClick={() => setTab("deliverables")}
+                    style={{ "font-size": "11px", cursor: "pointer" }}
+                  >
+                    {t("task.tabs.deliverables")}
+                  </button>
                 </div>
                 <Show when={tab() === "inspector"}>
                   <AgentInspector
@@ -215,6 +226,9 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     t={props.t}
                     onInspect={(next) => setSelected(next)}
                   />
+                </Show>
+                <Show when={tab() === "deliverables"}>
+                  <AgentDeliverables plans={plans()?.items} instance={instance()} t={props.t} />
                 </Show>
               </>
             )}

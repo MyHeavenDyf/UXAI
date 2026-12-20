@@ -13,7 +13,7 @@ if (typeof transform !== "function") throw new Error("Solid transform is unavail
 plugin({
   name: "agent-instances-entry-dom-test",
   setup(build) {
-    build.onLoad({ filter: /agent-(?:instances-entry|topology|inspector|timeline|dag)\.tsx$/ }, async (args) => {
+    build.onLoad({ filter: /agent-(?:instances-entry|topology|inspector|timeline|dag|deliverables)\.tsx$/ }, async (args) => {
       const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
       if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
         throw new Error("Solid view could not be compiled")
@@ -111,7 +111,8 @@ const plan: AgentTaskPlan = {
       maxAttempts: 3,
       verificationRequired: true,
       checkpoints: [{ at: 1 }],
-      verification: { passed: true, kind: "manual", detail: "verified", evidence: "ev-1" },
+      verification: { passed: true, kind: "manual", detail: "verified", evidence: "ev-1", approver: "alice" },
+      result: { files: ["dist/app.zip"] },
       resumeBlocked: false,
       workerSessionID: "ses_a",
     },
@@ -224,6 +225,13 @@ describe("agent instances titlebar entry", () => {
       const dagTab = root.querySelector('[data-agent-inspector-tab="dag"]') as HTMLButtonElement | null
       dagTab?.click()
       expect(await waitFor(() => root.querySelector('[data-agent-dag-node="build"]') !== null)).toBe(true)
+      const deliverablesTab = root.querySelector(
+        '[data-agent-inspector-tab="deliverables"]',
+      ) as HTMLButtonElement | null
+      deliverablesTab?.click()
+      expect(await waitFor(() => root.querySelector('[data-agent-deliverable="build"]') !== null)).toBe(true)
+      expect(root.querySelector("[data-agent-deliverable-result]")?.textContent).toContain("dist/app.zip")
+      expect(root.querySelector("[data-agent-deliverable-approver]")?.textContent).toContain("alice")
       const inspectorTab = root.querySelector('[data-agent-inspector-tab="inspector"]') as HTMLButtonElement | null
       inspectorTab?.click()
       expect(await waitFor(() => root.querySelector("[data-agent-inspector]") !== null)).toBe(true)

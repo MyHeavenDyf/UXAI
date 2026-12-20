@@ -1,0 +1,103 @@
+import { describe, expect, test } from "bun:test"
+import { plugin } from "bun"
+import solid from "vite-plugin-solid"
+import { createComponent } from "solid-js"
+import { render } from "solid-js/web"
+import type { AgentTaskPlan, AgentTaskStep } from "../../context/agent-task"
+import type { RuntimeAgentInstance } from "../../utils/runtime-composition"
+
+const transform = solid({ hot: false }).transform
+if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
+plugin({
+  name: "agent-deliverables-dom-test",
+  setup(build) {
+    build.onLoad({ filter: /agent-deliverables\.tsx$/ }, async (args) => {
+      const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
+      if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string") {
+        throw new Error("Solid view could not be compiled")
+      }
+      return { contents: result.code, loader: "ts" }
+    })
+  },
+})
+
+const { AgentDeliverables } = await import("./agent-deliverables")
+
+const step = (input: Partial<AgentTaskStep> & { stepId: string; title: string }): AgentTaskStep => ({
+  taskId: `task:${input.stepId}`,
+  spec: { id: input.stepId, title: input.title },
+  status: "succeeded",
+  blocked: false,
+  attempts: 1,
+  maxAttempts: 1,
+  verificationRequired: true,
+  checkpoints: [],
+  resumeBlocked: false,
+  ...input,
+})
+
+const plan: AgentTaskPlan = {
+  planId: "plan-1",
+  title: "Release",
+  sessionID: "ses_owner",
+  acceptance: "accepted",
+  milestones: [],
+  counts: { queued: 0, running: 0, succeeded: 1, failed: 0, cancelled: 0 },
+  steps: [
+    step({
+      stepId: "build",
+      title: "build",
+      workerSessionID: "ses_a",
+      result: { files: ["dist/app.zip"] },
+      verification: {
+        passed: true,
+        kind: "manual",
+        detail: "verified",
+        evidence: "ev-1",
+        evidenceId: "evidence-1",
+        approver: "alice",
+      },
+    }),
+    step({ stepId: "review", title: "review" }),
+  ],
+}
+
+const instance: RuntimeAgentInstance = { id: "dsh:a", productSessionID: "ses_a", status: "succeeded" }
+
+const mount = (props: Partial<Parameters<typeof AgentDeliverables>[0]>) => {
+  const root = document.createElement("div")
+  document.body.appendChild(root)
+  const dispose = render(
+    () => createComponent(AgentDeliverables, { plans: [plan], instance, ...props }),
+    root,
+  )
+  return { root, dispose }
+}
+
+describe("agent deliverables", () => {
+  test("renders plan step results, acceptance evidence and sign-off", () => {
+    const { root, dispose } = mount({})
+    try {
+      expect(root.querySelector('[data-agent-deliverable="build"]')).not.toBeNull()
+      expect(root.querySelector("[data-agent-deliverable-result]")?.textContent).toContain("dist/app.zip")
+      expect(root.querySelector("[data-agent-deliverable-acceptance]")?.textContent).toContain("verified")
+      expect(root.querySelector("[data-agent-deliverable-evidence]")?.textContent).toContain("ev-1")
+      expect(root.querySelector("[data-agent-deliverable-approver]")?.textContent).toContain("alice")
+      expect(root.querySelector('[data-agent-deliverable="review"] [data-agent-deliverable-empty]')).not.toBeNull()
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("shows an explicit empty state without plans", () => {
+    const { root, dispose } = mount({ plans: [] })
+    try {
+      expect(root.querySelector("[data-agent-deliverables-empty]")).not.toBeNull()
+      expect(root.querySelector("[data-agent-deliverable]")).toBeNull()
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+})

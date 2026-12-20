@@ -1,0 +1,136 @@
+import { For, Show } from "solid-js"
+import type { JSX } from "solid-js"
+import type { AgentTaskPlan, AgentTaskStep } from "@/context/agent-task"
+import type { RuntimeAgentInstance } from "@/utils/runtime-composition"
+import { useTaskText } from "./text"
+
+export type AgentDeliverablesProps = {
+  plans?: AgentTaskPlan[]
+  instance?: RuntimeAgentInstance
+  t?: (key: string, params?: Record<string, string | number>) => string
+}
+
+const stepMatches = (step: AgentTaskStep, instance: RuntimeAgentInstance) =>
+  (instance.productSessionID !== undefined && step.workerSessionID === instance.productSessionID) ||
+  (instance.runtimeInstanceID !== undefined && step.runtimeInstanceID === instance.runtimeInstanceID)
+
+const clip = (value: string, max = 1000) => (value.length > max ? `${value.slice(0, max)}…` : value)
+const jsonText = (value: unknown) => {
+  try {
+    return clip(JSON.stringify(value) ?? String(value))
+  } catch {
+    return clip(String(value))
+  }
+}
+
+/**
+ * M11-C-5 first slice: plan step results and acceptance evidence.
+ *
+ * File/prototype/version deliverables, automatic UI consistency checks and
+ * the merge/disposition center remain open work; this view only shows what the
+ * real plan step already recorded.
+ */
+export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
+  const t = useTaskText(props.t)
+  const plan = () => {
+    const plans = props.plans ?? []
+    const instance = props.instance
+    if (instance !== undefined) {
+      const matched = plans.find((candidate) => candidate.steps.some((step) => stepMatches(step, instance)))
+      if (matched) return matched
+      const owned = plans.find(
+        (candidate) => instance.productSessionID !== undefined && candidate.sessionID === instance.productSessionID,
+      )
+      if (owned) return owned
+    }
+    return plans[0]
+  }
+  return (
+    <div data-agent-deliverables style={{ "margin-top": "8px" }}>
+      <div style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>
+        {t("task.deliverables.title")}
+      </div>
+      <Show
+        when={plan()}
+        fallback={
+          <div data-agent-deliverables-empty style={{ "margin-top": "6px", "font-size": "11px" }}>
+            {t("task.deliverables.empty")}
+          </div>
+        }
+      >
+        {(current) => (
+          <>
+            <div data-agent-deliverables-plan style={{ "margin-top": "4px", "font-size": "11px", "font-weight": 600 }}>
+              {current().title ?? current().planId}
+            </div>
+            <div style={{ "font-size": "11px" }}>
+              {t("task.deliverables.acceptance")} {current().acceptance}
+            </div>
+            <For each={current().steps}>
+              {(step) => (
+                <div
+                  data-agent-deliverable={step.stepId}
+                  style={{
+                    "margin-top": "6px",
+                    "padding-top": "6px",
+                    "border-top": "1px solid var(--octo-border-divider, rgba(0,0,0,0.06))",
+                    "font-size": "11px",
+                  }}
+                >
+                  <div style={{ "font-weight": 600 }}>
+                    {step.spec.title} · {step.status}
+                  </div>
+                  <Show when={step.result !== undefined}>
+                    <div data-agent-deliverable-result>
+                      {t("task.deliverables.result")} {jsonText(step.result)}
+                    </div>
+                  </Show>
+                  <Show when={step.verification}>
+                    {(verification) => (
+                      <div data-agent-deliverable-acceptance>
+                        <div>
+                          {t("task.deliverables.acceptance")}{" "}
+                          {verification().passed ? t("task.inspector.passed") : t("task.inspector.failed")}
+                          {verification().kind !== undefined ? ` · ${verification().kind}` : ""}
+                        </div>
+                        <Show when={verification().detail}>
+                          <div style={{ "white-space": "pre-wrap" }}>{clip(verification().detail ?? "")}</div>
+                        </Show>
+                        <Show when={verification().command}>
+                          <div style={{ "white-space": "pre-wrap" }}>{clip(verification().command ?? "")}</div>
+                        </Show>
+                        <Show when={verification().evidence}>
+                          <div data-agent-deliverable-evidence>
+                            {t("task.inspector.evidence")} {verification().evidence}
+                          </div>
+                        </Show>
+                        <Show when={verification().evidenceId}>
+                          <div data-agent-deliverable-evidence-id>
+                            {t("task.inspector.evidence")} {verification().evidenceId}
+                          </div>
+                        </Show>
+                        <Show when={verification().approver}>
+                          <div data-agent-deliverable-approver>
+                            {t("task.deliverables.approver")} {verification().approver}
+                          </div>
+                        </Show>
+                      </div>
+                    )}
+                  </Show>
+                  <Show when={step.lastError}>
+                    <div data-agent-deliverable-last-error>
+                      {t("task.inspector.lastError")} {step.lastError}
+                    </div>
+                  </Show>
+                  <Show when={step.result === undefined && step.verification === undefined}>
+                    <div data-agent-deliverable-empty>{t("task.deliverables.empty")}</div>
+                  </Show>
+                </div>
+              )}
+            </For>
+          </>
+        )}
+      </Show>
+    </div>
+  )
+}
