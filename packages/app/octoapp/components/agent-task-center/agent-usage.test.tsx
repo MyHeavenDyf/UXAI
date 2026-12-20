@@ -155,6 +155,7 @@ describe("agent usage", () => {
       expect(root.querySelector("[data-agent-usage-goal-tokens]")?.textContent).toContain("30")
       expect(root.querySelector("[data-agent-usage-goal-cost]")?.textContent).toContain("$0.003000")
       expect(root.querySelectorAll("[data-agent-usage-agent]")).toHaveLength(2)
+      expect(root.querySelector("[data-agent-usage-agent-timing]")?.textContent).toContain("耗时")
     } finally {
       dispose()
       root.remove()

@@ -374,6 +374,9 @@ export function AgentUsage(props: AgentUsageProps): JSX.Element {
                     ? formatCost(group.totals.cost)
                     : t("task.inspector.unknown")}
                 </div>
+                <div data-agent-usage-agent-timing>
+                  {t("task.usage.timing")} {timing(group.totals)}
+                </div>
               </div>
             )}
           </For>
