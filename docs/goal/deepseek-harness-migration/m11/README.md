@@ -104,7 +104,7 @@
 | M11-0-2 R-166 修复 | **DONE** | `m11/M11-0-2_R166.md` | 8 个处理器改 `assertWorkspaceRoot`（只校验不落表）；`download-resource-to-temp` 走 `assertRemoteHttpUrl`（含回环/内网拒绝）；desktop harness 39 pass |
 | M11-0-3 R-164 `local:` 收敛 | 实现完成（GUI 待验） | `m11/M11-0-3_R164.md` | 共享 `file-access-roots`；harness L1–L7 通过；GUI 预览回归待 M11-0-14 |
 | M11-0-4 R-163 残留 + R-159 残留 | 实现完成（OWN_AI 待 GUI F） | `m11/M11-0-4_R163-residuals.md` | list-directory/export-zip/html-to-pdf/run-pixso-build 已修；7 处 iframe 严格沙箱；D-SEC-4-2 仍按决定延后 |
-| M11-0-5 R-165 | 部分（①② 已修） | `m11/M11-0-5_R165.md` | ① studio_mode/幂等键已修（真实 DSH 0.3 1 pass）；② DSH 会话 workspaceID 持久化已修（in-tree/DSH 0.3 定向各 1 pass）；③④⑤⑥ 未执行（③ 已定位为测试环境 provider/model 解析问题）；D-R165-1 **用户指示不做** |
+| M11-0-5 R-165 | 部分（①② 已修） | `m11/M11-0-5_R165.md` | ① studio_mode/幂等键已修（真实 DSH 0.3 1 pass）；② DSH 会话 workspaceID 持久化已修（in-tree/DSH 0.3 定向各 1 pass）；③④⑤⑥ 未执行（③ 已定位：未物化 DSH 会话 rename 返回 session not found）；D-R165-1 **用户指示不做** |
 | M11-0-6 D12① 终端面板 | 实现完成（GUI 待验） | `m11/M11-0-6_D12-terminal.md` | TerminalProvider + TerminalPanel + 可见入口 + 命令；terminal-wiring 5 pass；AT-25 实机待 M11-0-14 |
 | M11-0-7 AT-23 英文/i18n | 部分（任务书点名面 + insight 页级 toast + 本地文件/落盘提示 + result-viewer/file-manager/上传校验 + make 项目文件面板已完成） | `m11/M11-0-7_AT23.md` | formatElapsed/文件任务/上下文用量/C-1/会话菜单/事件流/发送失败 toast/定时任务组件/insight 页级 toast+崩溃兜底/local-file-ops/materialize-notify/FileFallback/action-bar/result-viewer index/file-manager/上传校验文案/make design-files 已 i18n；D-I18N-1 记录回落策略；**make 页 index.tsx 仍用 err.message、make 其它组件、GUI 走查待续** |
 | M11-0-8 `/insight` 覆盖与 C-1 入口 | 实现完成（GUI 待验） | `m11/M11-0-8_insight-coverage.md` | insight 挂 Dock+收据；make 加 C-1 入口；空态区分 unavailable/no changes + DSH 无工具说明；Session.Event.Diff 未接入已记录 |

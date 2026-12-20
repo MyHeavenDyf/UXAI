@@ -47,6 +47,7 @@
 > **M11-A-1 刷新（2026-12-20，HEAD `199aecf3d`）**：`origin/dev` `876429e37` 试合并 → **37 文件 / 134 块**；`src/runtime` 仍 0 冲突；新增 1 个冲突文件 `httpapi-bridge.test.ts`；仅试合并，未解决冲突、未提交、未推送、未合入。
 > **app 全量刷新（2026-12-20，HEAD `199aecf3d`）**：**2095 pass / 278 fail / 3 errors**（2373 用例 / 225 文件，45.35s）；fail/errors 与上一次 2075/278/3 相同；工作区含并发未提交 app 改动。
 > **第一百八十一批（`5ff53f82c`）**：M11-0-5 R-165②——DSH 会话 workspaceID 持久化：`runtime_session_map.workspace_id` + `Session.Info.workspaceID`；Hono/HttpApi 创建透传 `?workspace=`；in-tree/DSH 0.3 定向各 1 pass，session-map 6 pass，opencode typecheck exit 0。
+> **R-165③ 定位（2026-12-20）**：配置测试 provider 后，lifecycle 测试在 `renameRuntimeSession` 失败：未物化的 DSH 会话 rename 返回 `session not found`；这是产品缺口（创建后尚未 prompt 的 DSH 会话生命周期），不是单纯测试环境问题。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
