@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百六十八、二百六十九批）
 - 状态：**WIP** — 真实 DSH 事件时间线、type/step 筛选、cursor 加载更多与时间戳产品计划事件已落地；计划创建/验收等无时间戳事件、显式跨 Agent 选择器、断线重连、完整四视图布局与 AT-09 尚未完成。
-- 代码：`f95492077`（时间线首片）、`d82e7d6c8`（step 筛选 + cursor 加载更多）、`f48fb6162`（时间戳产品计划事件）、`d8302f245`（Timeline 可见时 cursor 轮询）
+- 代码：`f95492077`（时间线首片）、`d82e7d6c8`（step 筛选 + cursor 加载更多）、`f48fb6162`（时间戳产品计划事件）、`d8302f245`（Timeline 可见时 cursor 轮询）、`2c2e3ed39`（显式 Agent 选择器）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-timeline,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`、`utils/runtime-composition.ts`
 
 ## 已完成（首片）
@@ -17,13 +17,14 @@
 - 时间线读取的是后端 `trace.events`；不在前端重建日志。
 - 产品计划事件首片：从真实计划读取带时间戳的 milestone、step checkpoint、step claim；在 Timeline 单独 Product events 区按时间顺序展示；无真实时间戳的事件（如 plan 创建/acceptance/evidence）不合成、不展示。
 - Cursor 轮询首片：Timeline tab 可见且面板打开时每 2s 从 `nextFromSeq` 读取；成功后才推进 cursor，新增事件按 seq 去重；失败保持 cursor 下轮重试；load-more 仍受 loading 互斥。不是 SSE/Last-Event-ID。
+- 显式 Agent 选择器首片：Timeline 头部列出真实实例，选择后切换当前 Agent 并重新读取 trace/plans；不合成 Agent 选项（`2c2e3ed39`）。
 
 ## 验证
 
 - app typecheck：**exit 0**。
-- `agent-timeline.test.tsx`：**3 pass / 0 fail**（真实事件渲染、type/step 筛选、cursor 回调、加载/错误/空态）；产品事件合入后 **4 pass / 0 fail**；polling 测试合入后 timeline+entry 为 **9 pass / 0 fail / 64 expect**。
+- `agent-timeline.test.tsx`：**3 pass / 0 fail**（真实事件渲染、type/step 筛选、cursor 回调、加载/错误/空态）；产品事件合入后 **4 pass / 0 fail**；polling 测试合入后 timeline+entry 为 **9 pass / 0 fail / 64 expect**；Agent 选择器合入后 timeline 为 **5 pass / 0 fail / 22 expect**。
 - `agent-instances-entry.test.tsx` + `agent-inspector.test.tsx`：**6 pass / 0 fail / 43 expect**；集成用例验证 tab 切换、选中实例保留与 cursor 加载更多。
-- `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 1151 expect**。
+- `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 1199 expect**。
 - app 全量（最新产品事件）：**2122 pass / 278 fail / 3 errors**（2400 tests / 232 files，10422 expect；已知 278 fail/3 errors 不变，新增 3 条时间线测试通过；主工作树含外部并发 app 改动）。
 
 ## GUI 走查

@@ -173,6 +173,7 @@
 | 第二百九十九批 | `f8625e2f6`（M11-C-5 文件下载） | Deliverables 每个 result 文件可下载，认证 /file/content，错误可见；app 全量 2126/278/3（10497 expect）；版本/原型/自动验收/AT-10 未做 |
 | 第三百批 | `f8625e2f6`（M11-C-5 下载 GUI 走查） | 3 个下载按钮；缺失文件 0 字节无错误，真实 31 字节文件下载一致；新增 R-169；无代码改动 |
 | 第三百零一批 | `1855a1b57`（M11-C-1/C-2 失败路径 GUI） | 阻塞计划 task_mxw9ndj6_85530a28：research failed、build blocked；DAG 3 节点/3 层/2 impact；Inspector failed 1/1/state/lastError/autoContinue；AT-09 仍有缺口；无代码 |
+| 第三百零二批 | `2c2e3ed39`（M11-C-3 Agent 选择器） | Timeline 真实实例选择器切换 Agent；app 全量 2127/278/3（10503 expect）；无时间戳事件/SSE/AT-09 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -285,7 +286,7 @@
 | --- | --- | --- |
 | M11-C-1 M10-F-1 Agent Tree/DAG | WIP（计划依赖图首片 + GUI 走查） | 计划步骤依赖节点/边、blocked/lost/lastError、dependents 与 Agent 跳转（第二百七十批）；DAG Inspect 联动 Inspector（第二百七十九批）；真实 DSH GUI 显示 research→build→review（第二百七十五批，修复 plan directory 缺口）；虚拟化、泳道、关键路径、失败影响可视化、AT-09 未做；见 `m11/M11-C-1_dag.md` |
 | M11-C-2 M10-F-2 Inspector | WIP（后端 trace + 结构化 + Inspector UI + 计划步骤证据 + DSH 每次 attempt） | G2 已达成；cursor-paged trace（第二百六十二批）、Turn/Step/Tool Call 结构化（第二百六十三批）、titlebar Inspector UI 首片（第二百六十四批）、目标/任务/步骤/等待原因（第二百六十五批）、计划步骤 attempts/checkpoints/evidence（第二百六十六批）、DSH assistant attempt（第二百六十七批）、DAG Inspect 联动（第二百七十九批）、Inspector 模型请求/切换（第二百八十批）、计划/步骤恢复与状态证据（第二百九十批）已落地；产品计划逐次 attempt 历史、完整四视图与 AT-09 未做；见 `m11/M11-C-2_inspector.md` |
-| M11-C-3 M10-F-3 协作时间线 | WIP（DSH 事件时间线 + type/step 筛选 + cursor） | 真实 DSH 事件时间线 + Inspector/Timeline 双 tab（第二百六十八批）+ type/step 筛选与 cursor 加载更多（第二百六十九批）；时间戳产品事件首片（第二百九十一批）；cursor 轮询首片（第二百九十二批）；无时间戳计划事件、显式跨 Agent 选择器、SSE/Last-Event-ID 重连、完整四视图与 AT-09 未做；见 `m11/M11-C-3_timeline.md` |
+| M11-C-3 M10-F-3 协作时间线 | WIP（DSH 事件时间线 + type/step 筛选 + cursor） | 真实 DSH 事件时间线 + Inspector/Timeline 双 tab（第二百六十八批）+ type/step 筛选与 cursor 加载更多（第二百六十九批）；时间戳产品事件首片（第二百九十一批）；cursor 轮询首片（第二百九十二批）；显式 Agent 选择器（第三百零二批）；无时间戳计划事件、SSE/Last-Event-ID 重连、完整四视图与 AT-09 未做；见 `m11/M11-C-3_timeline.md` |
 | M11-C-4 M10-F-4 四视图布局 | WIP；完整布局 BLOCKED（受保护 `pages/make/index.tsx`） | Agent 拓扑 + Inspector/Timeline/DAG/Deliverables/Usage tab 与选中实例保留已落地（第二百六十八～二百七十二批）；legacy SessionSidePanel 的 Workbench 组件级首片（第二百九十五批），但当前 `/make` 路由不挂载该侧栏，CDP 确认不可达（第二百九十六批，R-168）；需 owner 解锁受保护 MakePage 后接线；完整四视图布局与 AT-09 未做；见 `m11/M11-C-4_fourview.md` |
 | M11-C-5 M10-G 交付与验收中心 | WIP（计划步骤交付/验收首片 + GUI 走查） | 计划步骤 result、验收结论、evidence、approver 与 Deliverables tab（第二百七十一批）；result.files 文件列表（第二百七十九批）；成功步骤人工签收（第二百八十三批，第二百八十四批 GUI 走查）；签收表单 approve/reject + 说明（第二百八十五批，第二百八十六批 GUI 走查）；真实 DSH 计划会话显示步骤与「No deliverables」空态（第二百七十五批）；文件/原型/版本交付物、自动 UI 验收、签收流程、合并处置中心与 AT-10 未做；见 `m11/M11-C-5_deliverables.md` |
 | M11-C-6 M10-H 用量/全局任务中心 | WIP（会话用量 + 家族 Goal/Agent 聚合 + 任务验收汇总 + 项目任务中心首片） | 真实 token 用量、turns/steps/LLM/工具/TTFT/decode 与 Usage tab（第二百七十二批）；usage 读取改用 DSH session id（第二百七十三批）；按 Goal/Agent 聚合（第二百七十四批）；任务成功/失败、重试、验收通过与步骤验证通过率（第二百七十六批）；项目任务中心搜索/筛选/排序/失败与待验收汇总（第二百七十七批，第二百七十八批 GUI 走查）；模型请求/切换追溯（第二百八十批）；计划/步骤恢复证据（第二百九十批）；active/history 范围首片（第二百八十一批）；批量 Pause/Cancel 首片（第二百八十七批，第二百八十八批 GUI 走查）；启动/运行/等待耗时分拆首片（第二百八十九批）；重试/恢复完整追溯、Cost/Reasoning、全局 Goal 总览/跨项目重启与 AT-11 未做；见 `m11/M11-C-6_usage.md` |
