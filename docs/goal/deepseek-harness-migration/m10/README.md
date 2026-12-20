@@ -487,6 +487,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `2b493673e` — M11-0-7 主壳/侧栏/onboarding i18n
 - `8ac535f37` — M11-0-7 studio 侧栏/列表 i18n
 - `3d8e9df63` — M11-B-3 C-4 S2 Phase 0：任务板映射与开关
+- `0c93c98b3` — M11-B-3 C-4 S2 Phase 1：board plan 写适配
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
