@@ -41,6 +41,8 @@ export const AgentTaskApprovePayload = Schema.Struct({
   exitCode: Schema.optional(Schema.Number),
   detail: Schema.optional(Schema.String),
   evidence: Schema.optional(Schema.String),
+  /** Content versions of the step's result files at sign-off time. */
+  files: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   /** Product user id signing off the verdict (required for manual). */
   approver: Schema.String,
 })

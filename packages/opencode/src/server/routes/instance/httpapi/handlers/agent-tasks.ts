@@ -224,6 +224,7 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
             ...(ctx.payload.exitCode === undefined ? {} : { exitCode: ctx.payload.exitCode }),
             ...(ctx.payload.detail === undefined ? {} : { detail: ctx.payload.detail }),
             ...(ctx.payload.evidence === undefined ? {} : { evidence: ctx.payload.evidence }),
+            ...(ctx.payload.files === undefined ? {} : { files: ctx.payload.files }),
           }
           // B15: the approver is the host's local operator, never a name the
           // client typed. `ctx.payload.approver` is accepted for wire

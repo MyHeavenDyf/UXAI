@@ -21,6 +21,8 @@ export type AgentTaskVerification = {
   /** Trusted host evidence id (D-099); side-effect completions carry one. */
   evidenceId?: string
   approver?: string
+  /** Content versions of the step's result files at sign-off time. */
+  files?: Record<string, string>
 }
 
 export type AgentTaskStep = {

@@ -1929,6 +1929,7 @@ export const dict = {
   "task.deliverables.previewing": "预览中…",
   "task.deliverables.previewError": "预览失败：{{reason}}",
   "task.deliverables.closePreview": "关闭预览",
+  "task.deliverables.signedFiles": "签收文件版本",
   "task.deliverables.downloadAll": "下载全部（ZIP）",
   "task.deliverables.checkUi": "检查 UI",
   "task.deliverables.checkingUi": "检查中…",

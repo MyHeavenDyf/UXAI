@@ -21,11 +21,12 @@ import type {
 import { AgentInspector } from "./agent-inspector"
 import { AgentTimeline, planTimelineEvents } from "./agent-timeline"
 import { AgentDag } from "./agent-dag"
-import { AgentDeliverables, previewKind } from "./agent-deliverables"
+import { AgentDeliverables, previewKind, resultFiles } from "./agent-deliverables"
 import { AgentUsage, type AgentUsageEntry } from "./agent-usage"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
 import { checkHtmlDeliverable, type UiCheckResult } from "./ui-consistency"
+import { contentVersion } from "./file-version"
 
 /** The titlebar is mounted above the per-session SyncProvider. */
 function optionalSync() {
@@ -64,6 +65,7 @@ export type AgentInstancesEntryViewProps = {
     stepId: string,
     passed: boolean,
     detail: string,
+    files?: Record<string, string>,
     directory?: string,
   ) => Promise<void>
   /** Cursor polling interval while the Timeline tab is visible. */
@@ -215,7 +217,22 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     setApproving(stepId)
     setApproveError(undefined)
     try {
-      await props.approveFor(planId, stepId, passed, detail, workspaceDirectory())
+      const plan = plans()?.items.find((candidate) => candidate.planId === planId)
+      const step = plan?.steps.find((candidate) => candidate.stepId === stepId)
+      const files = step === undefined ? [] : resultFiles(step.result)
+      const fileFor = props.fileFor
+      const versions =
+        fileFor === undefined || files.length === 0
+          ? undefined
+          : Object.fromEntries(
+              await Promise.all(
+                files.map(async (path) => {
+                  const content = await fileFor(path, workspaceDirectory())
+                  return [path, await contentVersion(content.content, content.encoding)] as const
+                }),
+              ),
+            )
+      await props.approveFor(planId, stepId, passed, detail, versions, workspaceDirectory())
       await plansResource.refetch()
     } catch (error) {
       setApproveError(String(error))
@@ -645,8 +662,8 @@ export function AgentInstancesEntry(
       approveFor={
         composition === undefined
           ? undefined
-          : (planId, stepId, passed, detail, directory) =>
-              composition.approveTaskStep(planId, stepId, passed, detail, directory).then(() => undefined)
+          : (planId, stepId, passed, detail, files, directory) =>
+              composition.approveTaskStep(planId, stepId, passed, detail, files, directory).then(() => undefined)
       }
       fileFor={
         composition === undefined

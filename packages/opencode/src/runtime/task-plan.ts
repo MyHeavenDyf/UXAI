@@ -87,6 +87,8 @@ export type Verification = {
   evidenceId?: string
   /** Product user who signed off a manual verdict (never the model). */
   approver?: string
+  /** Content versions of the step's result files at sign-off time. */
+  files?: Record<string, string>
 }
 
 /** A passing verdict needs traceable evidence, not just a boolean (sixth review P0-04). */

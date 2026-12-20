@@ -44,6 +44,7 @@ const ApprovePayloadSchema = z.object({
   exitCode: z.number().optional(),
   detail: z.string().optional(),
   evidence: z.string().optional(),
+  files: z.record(z.string(), z.string()).optional(),
   approver: z.string(),
 })
 
@@ -404,6 +405,7 @@ export const AgentTaskRoutes = () => {
           ...(payload.exitCode === undefined ? {} : { exitCode: payload.exitCode }),
           ...(payload.detail === undefined ? {} : { detail: payload.detail }),
           ...(payload.evidence === undefined ? {} : { evidence: payload.evidence }),
+          ...(payload.files === undefined ? {} : { files: payload.files }),
         }
         // B15: the approver is the host's local operator, never a name the
         // client typed. `payload.approver` is accepted for wire compatibility

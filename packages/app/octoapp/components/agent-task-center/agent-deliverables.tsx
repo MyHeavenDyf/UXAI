@@ -47,7 +47,7 @@ const jsonText = (value: unknown) => {
   }
 }
 
-const resultFiles = (value: unknown): string[] => {
+export const resultFiles = (value: unknown): string[] => {
   if (value === null || typeof value !== "object") return []
   const files = (value as { files?: unknown }).files
   return Array.isArray(files) ? files.filter((file): file is string => typeof file === "string") : []
@@ -355,6 +355,23 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                         <Show when={verification().approver}>
                           <div data-agent-deliverable-approver>
                             {t("task.deliverables.approver")} {verification().approver}
+                          </div>
+                        </Show>
+                        <Show
+                          when={
+                            verification().files !== undefined &&
+                            Object.keys(verification().files ?? {}).length > 0
+                          }
+                        >
+                          <div data-agent-deliverable-signed-files>
+                            <div>{t("task.deliverables.signedFiles")}</div>
+                            <For each={Object.entries(verification().files ?? {})}>
+                              {([path, version]) => (
+                                <div data-agent-deliverable-signed-file={path}>
+                                  {path} @ {version}
+                                </div>
+                              )}
+                            </For>
                           </div>
                         </Show>
                       </div>

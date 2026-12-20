@@ -1988,6 +1988,7 @@ export const dict = {
   "task.deliverables.previewing": "Previewing…",
   "task.deliverables.previewError": "Preview failed: {{reason}}",
   "task.deliverables.closePreview": "Close preview",
+  "task.deliverables.signedFiles": "Signed file versions",
   "task.deliverables.downloadAll": "Download all (ZIP)",
   "task.deliverables.checkUi": "Check UI",
   "task.deliverables.checkingUi": "Checking…",
