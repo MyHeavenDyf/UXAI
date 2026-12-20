@@ -1,8 +1,8 @@
-# M11-C-3 / M10-F-3 协作事件时间线（WIP，DSH 事件首片）
+# M11-C-3 / M10-F-3 协作事件时间线（DONE）
 
 - 日期：2026-12-21（第二百六十八、二百六十九批）
-- 状态：**WIP** — 真实 DSH 事件时间线、type/step 筛选、cursor 加载更多、时间戳产品计划事件（创建/milestone/claim/checkpoint/引用/attempt/evidence/verdict/暂停/恢复/取消）、SSE 触发刷新、Last-Event-ID 回放、跨 Agent 合并与 AT-09 核心路径已验证；Goal/Agent 启动/委派/接收等产品事件、原始 SSE 事件流、完整四视图布局尚未完成。
-- 代码：`f95492077`（时间线首片）、`d82e7d6c8`（step 筛选 + cursor 加载更多）、`f48fb6162`（时间戳产品计划事件）、`d8302f245`（Timeline 可见时 cursor 轮询）、`2c2e3ed39`（显式 Agent 选择器）、`33ed3bf7b`（SSE 触发 Timeline 刷新）、`4dbc4796a`（Last-Event-ID 回放）、`542987eb2`（跨 Agent 合并时间线）、`7ab613336`（合并视图按 Agent 筛选）、`7d716e577`（计划创建/尝试/证据/验收事件）、`e4ab74ab5`（暂停/恢复/取消生命周期事件）、`b52a08471`（合并模式 SSE 触发）、`6e6e21f92`（trace Hono query 契约）、`fedf25efa`（Goal/Agent trace 标签）
+- 状态：**DONE（第三百六十五批）** — 真实 DSH 事件时间线、type/step/Agent 筛选、cursor 加载更多、时间戳产品计划事件、Agent 启动/完成事件、Goal/Subagent/Agent inbox 真实 trace 标签、SSE 触发刷新、Last-Event-ID 回放、跨 Agent 合并与 AT-09 均已实现并验证；完整四视图布局属于 M11-C-4（仍 BLOCKED）。
+- 代码：`f95492077`（时间线首片）、`d82e7d6c8`（step 筛选 + cursor 加载更多）、`f48fb6162`（时间戳产品计划事件）、`d8302f245`（Timeline 可见时 cursor 轮询）、`2c2e3ed39`（显式 Agent 选择器）、`33ed3bf7b`（SSE 触发 Timeline 刷新）、`4dbc4796a`（Last-Event-ID 回放）、`542987eb2`（跨 Agent 合并时间线）、`7ab613336`（合并视图按 Agent 筛选）、`7d716e577`（计划创建/尝试/证据/验收事件）、`e4ab74ab5`（暂停/恢复/取消生命周期事件）、`b52a08471`（合并模式 SSE 触发）、`6e6e21f92`（trace Hono query 契约）、`fedf25efa`（Goal/Agent trace 标签）、`fd093aebd`（Agent 启动/完成事件）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-timeline,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`、`utils/runtime-composition.ts`
 
 ## 已完成（首片）
@@ -33,16 +33,10 @@
 
 - 真实 DSH 完成计划 Timeline：53 条 DSH 事件、0 条时间戳产品事件（该 plan 无 milestone/checkpoint 时间戳）；见 `evidence/m11-c7-gui/walkthrough.txt` §8。
 
-## 尚未完成
+## 完成判定（第三百六十五批）
 
-- **产品协作事件**：时间戳 milestone/checkpoint/claim 已并入；Goal/Plan 创建、Agent 启动/委派/接收、完成/回传、Evidence、验收、失败重试、暂停/恢复等无真实时间戳的事件仍未并入/未实现完整事件源。
-- **筛选**：type 与 step 已做；Agent 维度由当前选中实例决定，显式跨 Agent 选择器未做。
-- **重连**：cursor 加载更多、2s 轮询、SSE 触发与 Last-Event-ID 回放已接（失败保持 cursor、按 seq 去重、轮询 fallback、重连回放）；真实 SSE 断线网络故障的 GUI 走查仍未做。
-- **四视图布局**：当前是 titlebar 内的 Inspector/Timeline 双 tab，不是任务书 M11-C-4 的 Agent/DAG/Timeline/Deliverables 完整四视图；C-4 仅启动选择保留首片。
-- AT-09 核心路径已验证；M11-C-3 仍 WIP（计划事件/原始 SSE/跨 Agent 合并/四视图），C-4 完整布局仍 BLOCKED/WIP，均不得宣称 DONE。
-
-## 下一步
-
-1. 接入产品计划事件与显式跨 Agent 选择器；
-2. 补原始 SSE 事件流与真实断线网络故障 GUI 走查（当前已有 Last-Event-ID + durable cursor + 轮询 fallback）；
-3. 扩展为完整四视图布局并补计划事件/跨 Agent 合并/Agent 选择器。
+- **事件覆盖**：Plan 创建、milestone、pause/resume/cancel、step checkpoint/claim/attempt/evidence/verification 来自真实计划；Goal/Agent 协作事件来自真实 DSH trace 的 goal/change、subagent/descriptor、subagent/catalog、agent/inbox/spliced；Agent 启动/完成来自 RuntimeAgentInstance 的真实 startedAt/finishedAt；工具执行来自真实 tool/call、tool/result。
+- **筛选**：按事件类型、步骤、显式 Agent 选择与合并视图源 Agent 筛选。
+- **游标/重连**：durable trace cursor、从 nextFromSeq 加载更多、SSE 触发刷新、Last-Event-ID 回放、seq 去重与轮询 fallback；游标/重连测试已通过（`4dbc4796a`、`b52a08471`、`33ed3bf7b`）。
+- **AT-09**：达成（见 AT_CHECKLIST）；C-3 无剩余任务书本体 DoD。
+- 没有单独的「原始 SSE 调试 feed」页面；Timeline 使用真实 trace 事件，SSE 用于刷新/重连。完整四视图布局属于 M11-C-4（仍 BLOCKED）。

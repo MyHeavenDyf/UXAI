@@ -662,6 +662,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第三百六十二批（M11-C-3）— Goal/Agent trace 标签（app 全量 2153/278/3，10936 expect）
 - 第三百六十三批（M11-C-6）— C-6 DONE / AT-11 达成（app 全量 2153/278/3，10937 expect）
 - 第三百六十四批（M11-C-2）— C-2 DONE / AT-09 达成（无代码）
+- 第三百六十五批（M11-C-3）— C-3 DONE；Agent 启动/完成事件（app 全量 2154/278/3，10949 expect）
 - 第三百四十八批（M11-C-6）— Task Center 计划侧处置（app 全量 2147/278/3，10825 expect）
 - 第三百二十一批（M11-C-6）— 全局 Goal 读取（opencode runtime gate 2/0；app 全量 2139/278/3，10681 expect）
 - 第三百二十二批（M11-B-5）— Goal 投影读取修复与全局 Goal GUI（agent-instance 15/0）
