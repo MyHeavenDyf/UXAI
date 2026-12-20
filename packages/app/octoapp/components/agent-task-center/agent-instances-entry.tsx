@@ -343,6 +343,12 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     trace={trace()}
                     events={timelineEvents()}
                     planEvents={planTimelineEvents(plans()?.items ?? [])}
+                    instances={props.instances?.instances}
+                    selectedInstanceID={selected()?.id}
+                    onSelectInstance={(next) => {
+                      setSelected(next)
+                      setShown(true)
+                    }}
                     hasMore={timelineHasMore()}
                     loadingMore={timelineLoading()}
                     onLoadMore={props.traceFor === undefined ? undefined : loadMore}

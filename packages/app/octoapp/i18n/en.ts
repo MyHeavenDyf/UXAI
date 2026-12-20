@@ -1941,6 +1941,7 @@ export const dict = {
   "task.timeline.title": "Event timeline",
   "task.timeline.all": "All",
   "task.timeline.filter": "Type",
+  "task.timeline.agent": "Agent",
   "task.timeline.stepFilter": "Step",
   "task.timeline.productEvents": "Product events",
   "task.timeline.planMilestone": "Milestone",

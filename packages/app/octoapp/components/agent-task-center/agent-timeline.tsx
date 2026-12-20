@@ -1,13 +1,16 @@
 import { For, Show, createMemo, createSignal } from "solid-js"
 import type { JSX } from "solid-js"
 import type { AgentTaskPlan } from "@/context/agent-task"
-import type { RuntimeTrace, RuntimeTraceEvent } from "@/utils/runtime-composition"
+import type { RuntimeAgentInstance, RuntimeTrace, RuntimeTraceEvent } from "@/utils/runtime-composition"
 import { useTaskText } from "./text"
 
 export type AgentTimelineProps = {
   trace?: RuntimeTrace
   events?: RuntimeTraceEvent[]
   planEvents?: PlanTimelineEvent[]
+  instances?: RuntimeAgentInstance[]
+  selectedInstanceID?: string
+  onSelectInstance?: (instance: RuntimeAgentInstance) => void
   hasMore?: boolean
   loadingMore?: boolean
   onLoadMore?: () => void
@@ -168,6 +171,26 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
       <Show when={!props.loading && !props.error ? props.trace : undefined}>
         <>
             <div data-agent-timeline-filter style={{ "margin-top": "6px", display: "flex", gap: "6px", "align-items": "center" }}>
+              <Show when={(props.instances?.length ?? 0) > 0}>
+                <span style={{ "font-size": "11px" }}>{t("task.timeline.agent")}</span>
+                <select
+                  data-agent-timeline-agent
+                  value={props.selectedInstanceID ?? ""}
+                  onChange={(event) => {
+                    const instance = props.instances?.find((candidate) => candidate.id === event.currentTarget.value)
+                    if (instance !== undefined) props.onSelectInstance?.(instance)
+                  }}
+                  style={{ "font-size": "11px" }}
+                >
+                  <For each={props.instances}>
+                    {(instance) => (
+                      <option value={instance.id}>
+                        {instance.title ?? instance.agent ?? instance.id}
+                      </option>
+                    )}
+                  </For>
+                </select>
+              </Show>
               <span style={{ "font-size": "11px" }}>{t("task.timeline.filter")}</span>
               <select
                 value={typeFilter()}

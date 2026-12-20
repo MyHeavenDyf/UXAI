@@ -1882,6 +1882,7 @@ export const dict = {
   "task.timeline.title": "事件时间线",
   "task.timeline.all": "全部",
   "task.timeline.filter": "类型",
+  "task.timeline.agent": "Agent",
   "task.timeline.stepFilter": "步骤",
   "task.timeline.productEvents": "产品事件",
   "task.timeline.planMilestone": "里程碑",

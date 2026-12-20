@@ -3,7 +3,7 @@ import { plugin } from "bun"
 import solid from "vite-plugin-solid"
 import { createComponent } from "solid-js"
 import { render } from "solid-js/web"
-import type { RuntimeTrace } from "../../utils/runtime-composition"
+import type { RuntimeAgentInstance, RuntimeTrace } from "../../utils/runtime-composition"
 import type { AgentTaskPlan } from "../../context/agent-task"
 
 const transform = solid({ hot: false }).transform
@@ -155,6 +155,27 @@ describe("agent timeline", () => {
       expect(events[1]?.getAttribute("data-agent-timeline-plan-event-type")).toBe("step.checkpoint")
       expect(events[2]?.getAttribute("data-agent-timeline-plan-event-type")).toBe("step.claim")
       expect(root.querySelector("[data-agent-timeline-plan-events]")?.textContent).toContain("Release")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("switches the timeline agent through an explicit selector", () => {
+    const onSelectInstance = mock(() => {})
+    const instances: RuntimeAgentInstance[] = [
+      { id: "dsh:a", title: "Agent A", status: "running" },
+      { id: "dsh:b", title: "Agent B", status: "idle" },
+    ]
+    const { root, dispose } = mount({ trace, instances, selectedInstanceID: "dsh:a", onSelectInstance })
+    try {
+      const selector = root.querySelector("[data-agent-timeline-agent]") as HTMLSelectElement | null
+      expect(selector).not.toBeNull()
+      if (selector) {
+        selector.value = "dsh:b"
+        selector.dispatchEvent(new Event("change", { bubbles: true }))
+      }
+      expect(onSelectInstance).toHaveBeenCalledWith(instances[1])
     } finally {
       dispose()
       root.remove()
