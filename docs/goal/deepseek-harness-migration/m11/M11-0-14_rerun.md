@@ -63,3 +63,4 @@
 - 第二百四十批：C-1 四入口 GUI 走查——`/make` 与 `/insight` 的会话信息弹窗、Usage/Outline/Changes 页签与 Markdown/ZIP 导出可达；Usage/Outline 因当前 DSH 不提供 `sessionStats`/`turnOutline` projection 显示真实空态。
 - 第二百四十一批：D12 终端面板 GUI 部分走查——`/make` 可打开 `Terminal 1` 面板与 `Terminal input`，但输入命令无可见输出；AT-25 未通过，待 in-tree/打包后的 Electron 实机复验。
 - 第二百四十二批：AT-23 英文 GUI 复走查——`/make` 文件管理页签显示 `File manager`，听写按钮 aria 为 `Dictation`；但 `make/index.tsx` 的输入占位仍为中文（外部在飞受保护文件），AT-26 英文界面零中文泄漏仍未达成。
+- 第二百四十三批：D12 终端 CORS 预检修复（`x-opencode-ticket` 加入两套 CORS 栈 allowHeaders）；AT-25 GUI 在 clean G2 app + DSH 0.3 / headless CDP 下通过打开/新建/关闭/拖拽/尺寸/断线重连；打包后 Electron 复验仍待。

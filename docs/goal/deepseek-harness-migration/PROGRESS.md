@@ -116,6 +116,7 @@
 > **第二百四十批（M11-0-8）**：C-1 四入口 GUI 走查——`/make` 与 `/insight` 的会话信息弹窗、Usage/Outline/Changes 页签及 Markdown/ZIP 导出可达；实际下载 Markdown 1346 B 与 log ZIP 17772 B；Usage/Outline 因 DSH 不提供 `sessionStats`/`turnOutline` projection 显示真实空态；`Session.Event.Diff` 实时刷新仍未接入。
 > **第二百四十一批（M11-0-6）**：D12 终端面板 GUI 部分走查（clean G2 app + DSH backend）——`Toggle terminal` 打开 `Terminal 1` 面板与 `Terminal input`，输入命令无可见输出；AT-25 未通过，待 in-tree/打包后 Electron 实机复验；不宣称 D12 GUI 完成。
 > **第二百四十二批（M11-0-7）**：英文界面泄漏修复——make 文件管理页签、insight 文件管理面板标题、studio 画布标签改走 `fileManager.title`；voice 听写 tooltip/aria 改走新增 `voice.dictation`/`voice.stopDictation`；at23 9/0 + voice 14/0；app typecheck 0；app full 2102/278/3（同已知）；GUI `/make` 显示 `File manager` 与 `Dictation`；`make/index.tsx` 输入占位仍中文（外部在飞受保护文件），AT-26 仍未达成。
+> **第二百四十三批（M11-0-6）**：D12 终端 CORS 修复——两套 CORS 栈 allowHeaders 补 `x-opencode-ticket`（origin 白名单不变、无 `*`）；`httpapi-cors` + `httpapi-listen` + `pty/ticket` 15/0；opencode typecheck 0；clean G2 app + DSH 0.3 下 AT-25 GUI 通过：shell 命令输出、新建/关闭、拖拽排序、尺寸拖拽、WebSocket 断线重连；打包后 Electron 复验仍待 M11-0-14。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 

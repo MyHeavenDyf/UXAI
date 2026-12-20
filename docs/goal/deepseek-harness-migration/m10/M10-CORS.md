@@ -303,3 +303,7 @@ Received: "https://opencode.ai.attacker.example"   ← 攻击者可注册的域�
 
 **范围声明（未审计）**：`packages/desktop/src/main/ipc.ts` 共 **120 个 IPC handler**，本轮**未逐个审计**；
 抽样可见部分路径校验（`isAbsolute`、`tempRoot` 包含、git cwd 校验），但全量审计属范围外，建议单独立项。
+
+## M11-0-6 后续（第二百四十三批）
+
+D12 终端的 `connect-token` 请求携带 `x-opencode-ticket`，原先两套 CORS 栈的静态 `allowHeaders` 都未包含它，跨源渲染器预检被拒（终端空白）。第二百四十三批（`409c02a2d`）在两套栈的 `allowHeaders` 末尾加入该头；origin 白名单与 deny-by-default 断言不变。`httpapi-cors` 的静态列表精确断言与 SDK_REQUEST_HEADERS 已同步；`httpapi-cors` + `httpapi-listen` + `pty/ticket` 15/0。详细证据见 `m11/M11-0-6_D12-terminal.md`。

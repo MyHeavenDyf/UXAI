@@ -1,0 +1,11 @@
+D12 terminal CORS preflight failure (before fix; clean G2 app + DSH 0.3 backend)
+Origin: http://127.0.0.1:4444
+API: http://127.0.0.1:4096
+Browser error: Access to fetch at 'http://127.0.0.1:4096/pty/<pty>/connect-token?directory=...' from origin 'http://127.0.0.1:4444' has been blocked by CORS policy: Request header field x-opencode-ticket is not allowed by Access-Control-Allow-Headers in preflight response.
+Result: terminal panel opened with Terminal input but no visible shell/output.
+
+After allowing x-opencode-ticket in both CORS stacks:
+- connect-token -> 200; WebSocket /pty/<pty>/connect?...&ticket=... opens.
+- echo d12-terminal-ok -> d12-terminal-ok (screenshot terminal-live-command.png).
+- new/close, tab drag reorder, resize drag, and WebSocket disconnect/reconnect all verified; reconnect echo d12-reconnect-ok -> d12-reconnect-ok (screenshot terminal-reconnect.png).
+- host note: the test machine's ~/.zshrc has a pre-existing parse error (line 18); unrelated to the product.
