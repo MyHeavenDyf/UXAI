@@ -15,6 +15,9 @@ export type AgentUsageProps = {
   stats?: SessionStats
   family?: AgentUsageEntry[]
   plans?: AgentTaskPlan[]
+  startedAt?: number
+  finishedAt?: number
+  firstEventAt?: number
   loading?: boolean
   error?: string
   t?: (key: string, params?: Record<string, string | number>) => string
@@ -184,6 +187,24 @@ export function AgentUsage(props: AgentUsageProps): JSX.Element {
   const hasFamily = () => (props.family?.length ?? 0) > 0
   const taskSummary = createMemo(() => summarizePlans(props.plans ?? []))
   const hasPlans = () => (props.plans?.length ?? 0) > 0
+  const wallMs = () =>
+    props.startedAt !== undefined && props.finishedAt !== undefined && props.finishedAt >= props.startedAt
+      ? props.finishedAt - props.startedAt
+      : undefined
+  const startupMs = () =>
+    props.startedAt !== undefined && props.firstEventAt !== undefined && props.firstEventAt >= props.startedAt
+      ? props.firstEventAt - props.startedAt
+      : undefined
+  const runMs = () => (props.stats === undefined ? undefined : props.stats.llmMs + props.stats.toolMs)
+  const waitMs = () => {
+    const wall = wallMs()
+    const startup = startupMs()
+    const run = runMs()
+    if (wall === undefined || startup === undefined || run === undefined) return undefined
+    return Math.max(0, wall - startup - run)
+  }
+  const durationOrUnknown = (value: number | undefined) =>
+    value === undefined ? t("task.inspector.unknown") : formatDuration(value)
   const tokens = (totals: UsageTotals) =>
     totals.usageComplete
       ? `${t("task.usage.input")} ${totals.input} · ${t("task.usage.output")} ${totals.output} · ${t("task.usage.cacheRead")} ${totals.cacheRead} · ${t("task.usage.cacheWrite")} ${totals.cacheWrite}`
@@ -289,6 +310,23 @@ export function AgentUsage(props: AgentUsageProps): JSX.Element {
               </div>
             )}
           </For>
+        </div>
+      </Show>
+      <Show when={startupMs() !== undefined || runMs() !== undefined || wallMs() !== undefined}>
+        <div data-agent-usage-timing-breakdown style={{ "margin-top": "8px", "font-size": "11px" }}>
+          <div style={{ "font-weight": 600 }}>{t("task.usage.timing")}</div>
+          <div data-agent-usage-startup>
+            {t("task.usage.startup")} {durationOrUnknown(startupMs())}
+          </div>
+          <div data-agent-usage-run>
+            {t("task.usage.run")} {durationOrUnknown(runMs())}
+          </div>
+          <div data-agent-usage-wait>
+            {t("task.usage.wait")} {durationOrUnknown(waitMs())}
+          </div>
+          <div data-agent-usage-wall>
+            {t("task.usage.wall")} {durationOrUnknown(wallMs())}
+          </div>
         </div>
       </Show>
       <Show when={hasPlans()}>

@@ -327,6 +327,9 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     stats={usage()?.stats}
                     family={familyUsage()}
                     plans={plans()?.items}
+                    startedAt={instance().startedAt}
+                    finishedAt={instance().running === true ? undefined : instance().finishedAt}
+                    firstEventAt={trace()?.events[0]?.time}
                     loading={usage.loading}
                     error={usage.error === undefined ? undefined : String(usage.error)}
                     t={props.t}

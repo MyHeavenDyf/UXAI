@@ -80,6 +80,8 @@ export type RuntimeAgentInstance = {
   model?: string
   cwd?: string
   delegationDepth?: number
+  startedAt?: number
+  finishedAt?: number
   runtimeInstanceID?: string
   currentStep?: { turn: number; step: number }
   goal?: { objective?: string; phase?: string }

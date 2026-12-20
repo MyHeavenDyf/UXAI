@@ -156,6 +156,24 @@ describe("agent usage", () => {
     }
   })
 
+  test("derives startup/run/wait from real instance wall time and session stats", () => {
+    const { root, dispose } = mount({
+      stats,
+      startedAt: 1000,
+      finishedAt: 5000,
+      firstEventAt: 1500,
+    })
+    try {
+      expect(root.querySelector("[data-agent-usage-startup]")?.textContent).toContain("500 ms")
+      expect(root.querySelector("[data-agent-usage-run]")?.textContent).toContain("2.0 s")
+      expect(root.querySelector("[data-agent-usage-wait]")?.textContent).toContain("1.5 s")
+      expect(root.querySelector("[data-agent-usage-wall]")?.textContent).toContain("4.0 s")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
   test("shows loading, error and empty states without inventing usage", () => {
     const loading = mount({ loading: true })
     try {
