@@ -13,7 +13,7 @@
 | ID | 状态 | 结论 |
 |---|---|---|
 | M2-01 | 基本完成 | 默认工作区可作为新建目标；项目关联/恢复/置顶/改名/移除基本流程已接入 V2 侧栏和全局 API；默认工作区不可移除 |
-| M2-02 | 进行中 | 新建页已有显式目标选择、目标锁定、项目/组入口；“当前会话目录”由 `locateSession` 在进入旧 MakePage 前解析。目标切换序号、展开 B 不改 A 的专门用例仍待补 |
+| M2-02 | 通过（当前范围） | 新建页已有显式目标选择、目标锁定、顶部/项目/组入口；目标切换保留文字并清空分组；项目关联使用目标切换序号，旧关联结果不能覆盖新选择；侧栏展开不 touch 当前项目；会话目录由 `locateSession` 在进入旧 MakePage 前解析 |
 | M2-03 | 通过（当前范围） | 草稿表/blob/API/客户端输入、revision、附件、草稿列表/计数/摘要、旧 localStorage 导入与已有会话草稿服务端同步已接入 |
 | M2-04 | 基本完成 | 两阶段提交、确定性 session ID、request hash、messageID 去重、submission 查询/放弃、草稿 consume、pending 提示、页面放弃空会话、发送响应丢失后的提交对账已实现；命令/子会话/调度准入回归仍待补 |
 | M2-05 | 进行中 | 分组创建/改名/解散/排序、会话移入移出分组、组内会话排序已进入全局 sidebar store；页面头部与 V2 侧栏共用这些写路径，侧栏新增组操作与会话移动菜单；分组映射失败可从 toast 仅重试分组；头部显示缓存仍独立 |
@@ -113,10 +113,10 @@ bun run typecheck
 结果：
 
 - 非 DOM 测试：`30 pass`，`0 fail`（store 9 个用例）。
-- Solid DOM 回归：全量 `348` 个用例，`347 pass`、`1 fail`；失败项是既有 Studio board 测试 `restoring a temporary card draft starts autosave`，单独运行通过，未发现与本次侧栏改动相关。新增侧栏/新建页/对账用例通过。
+- Solid DOM 回归：全量 `350` 个用例，`349 pass`、`1 fail`；失败项是既有 Studio board 测试 `restoring a temporary card draft starts autosave`，单独运行通过，未发现与本次侧栏改动相关。新增侧栏/新建页/目标切换/对账用例通过。
 - 新增 `new-page.test.tsx` 覆盖：无目标禁发、选择默认工作区、创建 submission、同 messageID 调用 promptAsync、导航到新会话。
-- `sidebar-v2.test.tsx` 增加全局待选位置草稿、项目/组入口、分组改名/解散、会话移入分组断言。
-- `new-page.test.tsx` 增加 pending submission 空会话放弃、promptAsync 丢响应后 submission 对账用例；`context/make-groups.test.tsx` 验证头部写操作经共享 store；`global-sidebar-store.test.ts` 验证分组/会话映射写路径。
+- `sidebar-v2.test.tsx` 增加全局待选位置草稿、项目/组入口、分组改名/解散、会话移入分组断言，并断言展开不调用目标目录 touch。
+- `new-page.test.tsx` 增加 pending submission 空会话放弃、promptAsync 丢响应后 submission 对账、目标切换保留文字/清空分组、旧项目关联结果不覆盖新选择用例；`context/make-groups.test.tsx` 验证头部写操作经共享 store；`global-sidebar-store.test.ts` 验证分组/会话映射写路径。
 
 ### 全量 prompt 测试说明
 
@@ -139,13 +139,13 @@ bun run typecheck
 1. 已有会话的全局草稿已由旧 MakePage composer 读取/回写，但尚无专门针对 MakePage 的自动化集成用例；旧 MakePage 的 composer 附件仍未同步进服务端草稿。
 2. 旧 localStorage 已接入幂等导入；M4-02 旧侧栏兼容桥（V2 关闭期间新写草稿的往返可见性、旧侧栏读取新草稿）尚未实施。
 3. V2 侧栏组操作/会话移动菜单已补齐，写路径共享；分组映射失败 toast 可只重试分组；头部完整组列表与侧栏分页摘要仍是两份显示缓存。
-4. 目标切换序号、展开 B 不改 A 的专门断言、命令/子会话/调度准入回归未补齐。
+4. 命令/子会话/调度准入回归未补齐。
 5. 提交结果未知后页面 reload 的完整恢复仍有限：pending 提示与放弃空会话已实现，但若草稿被更新到更高 revision，原始提交文本/附件快照没有服务端保存，重试只能依赖当前草稿内容。
 7. 全量 prompt 套件存在上述既有失败/超时，需在 M2-07 处理或登记豁免。
 
 ## 6. 下一步
 
 - 补 M2-05 的头部/侧栏显示缓存统一。
-- 补 M2-02/M2-06 的目标切换顺序、展开 B 不改 A、发送期间新输入 flush 与提交 reload 对账测试。
+- 补 M2-06 的发送期间新输入 flush 与提交 reload 对账测试。
 - 补 M2-07 的命令/子会话/调度准入回归；旧侧栏兼容桥留到 M4-02。
 - 上述通过后再重新评估 M2 阶段门；未通过前不进入 M3 搜索/灰度。

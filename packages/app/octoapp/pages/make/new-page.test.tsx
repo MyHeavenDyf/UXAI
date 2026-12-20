@@ -266,6 +266,7 @@ function mountPage(options: {
   store: unknown
   client?: unknown
   search?: Record<string, string>
+  platform?: unknown
 }) {
   const navigateCalls: string[] = []
   const spies = [
@@ -276,7 +277,7 @@ function mountPage(options: {
     spyOn(layoutContext, "useLayout").mockReturnValue({
       lastSessionPerTab: { setNewConversation: () => {} },
     } as never),
-    spyOn(platformContext, "usePlatform").mockReturnValue({} as never),
+    spyOn(platformContext, "usePlatform").mockReturnValue((options.platform ?? {}) as never),
     spyOn(router, "useNavigate").mockReturnValue(((to: string) => {
       navigateCalls.push(to)
     }) as never),
@@ -334,6 +335,85 @@ test("new session page reconciles a lost prompt response before navigating", asy
     await Bun.sleep(20)
     expect(page.navigateCalls.at(-1)).toBe("/make/ses_new")
     expect(page.container.textContent).not.toContain("network lost")
+  } finally {
+    page.dispose()
+  }
+})
+
+test("switching the target keeps text and clears the group selection", async () => {
+  const store = {
+    bootstrap: () => bootstrap,
+    error: () => undefined,
+    saveDraft: async (id: string) => ({ id, revision: 1, scope: "make", content: { text: "" } }),
+    loadSummary: async () => {},
+    loadGroupSessions: async () => {},
+    groupSessions: () => ({ data: { group: { id: "g1", name: "Group One" } } }),
+    associateProject: async () => undefined,
+  }
+  const page = mountPage({ store, search: { projectId: "p1", groupId: "g1" } })
+  try {
+    await Bun.sleep(0)
+    expect(page.container.textContent).toContain("Group One")
+    const textarea = page.container.querySelector<HTMLTextAreaElement>("textarea")!
+    textarea.value = "keep me"
+    textarea.dispatchEvent(new Event("input", { bubbles: true }))
+    await Bun.sleep(0)
+    const currentTarget = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("Group One"),
+    )
+    currentTarget!.click()
+    await Bun.sleep(0)
+    const defaultTarget = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.includes("默认工作区"),
+    )
+    defaultTarget!.click()
+    await Bun.sleep(0)
+    expect(textarea.value).toBe("keep me")
+    expect(page.container.textContent).not.toContain("Group One")
+    expect(page.container.textContent).toContain("默认工作区")
+  } finally {
+    page.dispose()
+  }
+})
+
+test("a stale project association cannot replace a newer target selection", async () => {
+  let resolveAssociation: ((value: unknown) => void) | undefined
+  const association = new Promise((resolve) => {
+    resolveAssociation = resolve
+  })
+  const withSecondProject: GlobalSidebarBootstrapResponse = {
+    ...bootstrap,
+    projects: [project("p1", "/tmp/a"), project("p2", "/tmp/p2")],
+  }
+  const store = {
+    bootstrap: () => withSecondProject,
+    error: () => undefined,
+    saveDraft: async (id: string) => ({ id, revision: 1, scope: "make", content: { text: "" } }),
+    loadSummary: async () => {},
+    loadGroupSessions: async () => {},
+    groupSessions: () => undefined,
+    associateProject: async () => association,
+  }
+  const page = mountPage({
+    store,
+    platform: { openDirectoryPickerDialog: async () => "/tmp/p2" },
+  })
+  try {
+    await Bun.sleep(0)
+    const newProject = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("新建项目"),
+    )
+    newProject!.click()
+    await Bun.sleep(0)
+    const p1 = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("p1"),
+    )
+    p1!.click()
+    await Bun.sleep(0)
+    resolveAssociation!({ status: "created", project: project("p2", "/tmp/p2") })
+    await Bun.sleep(0)
+    expect(page.container.textContent).toContain("p1")
+    expect(page.container.textContent).not.toContain("p2")
   } finally {
     page.dispose()
   }

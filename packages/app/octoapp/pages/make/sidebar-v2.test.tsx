@@ -116,6 +116,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   }
   let loadSummaryCalls = 0
   let loadGroupCalls = 0
+  let touchCalls = 0
   const moveCalls: unknown[] = []
   const renameCalls: unknown[] = []
   const dissolveCalls: unknown[] = []
@@ -194,7 +195,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     event: { on: () => () => {} },
   } as never)
   const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
-    projects: { last: () => "", touch: () => {} },
+    projects: { last: () => "", touch: () => {
+      touchCalls += 1
+    } },
   } as never)
   const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({
     openDirectoryPickerDialog: async () => null,
@@ -218,6 +221,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(loadSummaryCalls).toBe(1)
     expect(container.textContent).toContain("Group One")
     expect(container.textContent).toContain("s1")
+    expect(touchCalls).toBe(0)
 
     container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="在该项目新建会话"]')!.click()
     expect(navigateCalls.at(-1)).toBe("/make?projectId=p1")
@@ -252,10 +256,12 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(dissolveCalls[0]).toMatchObject({ projectId: "p1", groupId: "g1", scope: "make" })
 
+    expect(touchCalls).toBe(0)
     const sessionButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "s1",
     )
     sessionButton!.click()
+    expect(touchCalls).toBe(1)
     expect(navigateCalls.at(-1)).toBe("/make/s1")
   } finally {
     dispose()

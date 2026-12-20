@@ -64,6 +64,7 @@ export function MakeV2NewPage() {
   const [lockedSessionId, setLockedSessionId] = createSignal<string>()
   const [busyProject, setBusyProject] = createSignal(false)
   let saveTimer: ReturnType<typeof setTimeout> | undefined
+  let targetGeneration = 0
   let savingPromise: Promise<void> | undefined
 
   const boot = () => sidebar.bootstrap()
@@ -87,6 +88,13 @@ export function MakeV2NewPage() {
     return project.kind === "default" ? `${project.path} · 应用管理` : project.path
   }
   const canSend = () => !!target() && (!!text().trim() || !!attachments().length) && !sending() && !saving()
+  const selectProject = (id: string) => {
+    targetGeneration += 1
+    setProjectId(id)
+    setGroupId(undefined)
+    setSelectorOpen(false)
+    scheduleSave()
+  }
   const sendableAttachments = () => attachments().filter((attachment) => !!attachment.originalPath)
   const fileUrl = (attachment: DraftAttachment) => `file://${encodeFilePath(attachment.originalPath!)}`
   const fileParts = () =>
@@ -204,6 +212,7 @@ export function MakeV2NewPage() {
 
   async function addProject() {
     if (busyProject()) return
+    const generation = targetGeneration
     if (!platform.openDirectoryPickerDialog) {
       showOctoToast({ title: "无法选择文件夹", description: "当前环境不支持目录选择", variant: "error" })
       return
@@ -213,14 +222,12 @@ export function MakeV2NewPage() {
       const result = await platform.openDirectoryPickerDialog({ title: "新建项目", multiple: false })
       if (typeof result !== "string" || !result) return
       const associated = await sidebar.associateProject(result)
+      if (generation !== targetGeneration) return
       if (associated.status === "hidden") {
         showOctoToast({ title: "项目已移除", description: "请先在侧栏恢复该项目", variant: "error" })
         return
       }
-      setProjectId(associated.project.id)
-      setGroupId(undefined)
-      setSelectorOpen(false)
-      scheduleSave()
+      selectProject(associated.project.id)
     } catch (err) {
       showOctoToast({ title: "无法关联项目", description: errorText(err), variant: "error" })
     } finally {
@@ -449,12 +456,7 @@ export function MakeV2NewPage() {
                 <button
                   type="button"
                   class="flex h-[36px] items-center gap-2 rounded-[8px] px-3 text-left text-[12px] hover:bg-black/5"
-                  onClick={() => {
-                    setProjectId(project.id)
-                    setGroupId(undefined)
-                    setSelectorOpen(false)
-                    scheduleSave()
-                  }}
+                  onClick={() => selectProject(project.id)}
                 >
                   <span class="min-w-0 flex-1 truncate">{projectName(project)}</span>
                   <span class="max-w-[280px] truncate text-[10px]" style={{ color: "#999" }}>{project.path}</span>
