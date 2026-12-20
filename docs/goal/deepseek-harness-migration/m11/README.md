@@ -209,6 +209,7 @@
 | 第三百三十六批 | `542987eb2`（M11-C-3 跨 Agent 合并） | Timeline All agents 合并家族 trace、排序并标源 Agent；app 全量 2143/278/3（10750 expect）；原始 SSE/四视图/合并 GUI 未做 |
 | 第三百三十七批 | `7ab613336`（M11-C-3 合并筛选） | 合并模式按源 Agent 过滤，与 step/type 叠加；app 全量 2143/278/3（10755 expect）；原始 SSE/四视图/合并 GUI 未做 |
 | 第三百三十八批 | `3ce48a169`（M11-C-4 滚动保留） | workbench 按 tab 记忆并恢复滚动，选中项保留；app 全量 2144/278/3（10757 expect）；完整四视图仍 BLOCKED 于受保护 make/index |
+| 第三百三十九批 | `7d716e577`（M11-C-3 计划事件扩展） | PlanStatus/Verification/evidence 带时间戳，Timeline 显示创建/尝试/证据/验收事件；app 全量 2145/278/3（10774 expect）；Goal/Agent/暂停等事件与四视图未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
