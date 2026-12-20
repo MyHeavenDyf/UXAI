@@ -179,6 +179,7 @@
 | 第三百零五批 | `fe2433476`（M11-C-5 预览 GUI） | 真实 DSH 预览计划：2 个预览按钮，HTML srcdoc 与 PNG data URL 内容为真；无代码 |
 | 第三百零六批 | `49414bf51`（M11-C-1 分层列） | Layers 横向列布局；app 全量 2128/278/3（10525 expect）；虚拟化/图形化连线/AT-09 未做 |
 | 第三百零七批 | `ee96ea4c4`（M11-C-6 Reasoning） | 真实 trace attempt reasoningTokens 汇总；app 全量 2130/278/3（10529 expect）；Cost/家族/逐次历史/AT-11 未做 |
+| 第三百零八批 | `f4aa763c0`（M11-C-1 Agent 泳道） | Lanes 按 workerAgent/spec.agent 分泳道；app 全量 2130/278/3（10542 expect）；虚拟化/图形化连线/AT-09 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
