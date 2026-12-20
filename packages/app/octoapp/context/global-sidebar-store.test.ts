@@ -751,6 +751,80 @@ describe("global sidebar store", () => {
     expect(active).toBe(0)
   })
 
+  test("uses the shared two-request cap for load-more and group-session reads", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    const projects = Array.from({ length: 20 }, (_, index) => `cap-${index}`)
+    await Promise.all(projects.map((id) => store.loadSummary(id, "make")))
+    let active = 0
+    let maximum = 0
+    harness.sdk.client.global.sidebar.projects.groups = (async () => {
+      active += 1
+      maximum = Math.max(maximum, active)
+      await Bun.sleep(5)
+      active -= 1
+      return { data: { items: [group("g2", "Group 2")], nextCursor: undefined, total: 2 } }
+    }) as never
+    await Promise.all(projects.map((id) => store.loadMoreGroups(id, "make")))
+    expect(maximum).toBe(2)
+
+    let groupActive = 0
+    let groupMaximum = 0
+    harness.sdk.client.global.sidebar.groups.sessions = (async () => {
+      groupActive += 1
+      groupMaximum = Math.max(groupMaximum, groupActive)
+      await Bun.sleep(5)
+      groupActive -= 1
+      return { data: { group: group("g1", "Group 1"), items: [session("gs1", "g1")], nextCursor: "group-session-next", total: 2 } }
+    }) as never
+    await Promise.all(
+      Array.from({ length: 20 }, (_, index) => store.loadGroupSessions(`cap-group-${index}`, "make")),
+    )
+    expect(groupMaximum).toBe(2)
+  })
+
+  test("coalesces forced summary refreshes while one is already in flight", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    let calls = 0
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    harness.sdk.client.global.sidebar.projects.summary = (async () => {
+      calls += 1
+      if (calls === 1) await gate
+      return { data: summary }
+    }) as never
+    const first = store.loadSummary("p1", "make")
+    const queuedOne = store.loadSummary("p1", "make", true)
+    const queuedTwo = store.loadSummary("p1", "make", true)
+    release!()
+    await Promise.all([first, queuedOne, queuedTwo])
+    await Bun.sleep(10)
+    expect(calls).toBe(2)
+  })
+
+  test("ignores a stale session load-more after a summary refresh", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    await store.loadSummary("p1", "make")
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    harness.sdk.client.global.sidebar.projects.sessions = (async () => {
+      await gate
+      return { data: { items: [session("s2")], nextCursor: undefined, total: 2 } }
+    }) as never
+    const page = store.loadMoreSessions("p1", "make", "recent")
+    const refresh = store.loadSummary("p1", "make", true)
+    release!()
+    await Promise.all([page, refresh])
+    expect(store.summary("p1", "make")?.data?.recent.items.map((item) => item.id)).toEqual(["s1"])
+    expect(store.summary("p1", "make")?.loadingMore).toBe(false)
+  })
+
   test("ignores stale load-more responses after invalidation", async () => {
     const harness = fake({})
     const store = createGlobalSidebarStore(harness.sdk)

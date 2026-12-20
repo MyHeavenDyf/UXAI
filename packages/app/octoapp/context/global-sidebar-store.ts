@@ -89,6 +89,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
     const [summaries, setSummaries] = createStore<Record<string, SummaryEntry>>({})
     const [groupSessions, setGroupSessions] = createStore<Record<string, GroupSessionsEntry>>({})
     const summaryPromises = new Map<string, Promise<void>>()
+    const summaryRefreshQueued = new Set<string>()
     const groupPromises = new Map<string, Promise<void>>()
     const summaryGenerations = new Map<string, number>()
     const groupGenerations = new Map<string, number>()
@@ -650,10 +651,18 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       touch(summaryAccess, key)
       if (!force && summaries[key]?.data && !summaries[key]?.stale) return
       const existing = summaryPromises.get(key)
-      if (existing) return existing
+      if (existing) {
+        if (force || summaries[key]?.stale) summaryRefreshQueued.add(key)
+        return existing
+      }
       const generation = (summaryGenerations.get(key) ?? 0) + 1
       summaryGenerations.set(key, generation)
-      setSummaries(key, { ...(summaries[key] ?? { loading: false }), loading: true, error: undefined })
+      setSummaries(key, {
+        ...(summaries[key] ?? { loading: false }),
+        loading: true,
+        loadingMore: false,
+        error: undefined,
+      })
       const promise = (async () => {
         await acquireSummarySlot()
         try {
@@ -673,6 +682,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       summaryPromises.set(key, promise)
       await promise.finally(() => {
         if (summaryPromises.get(key) === promise) summaryPromises.delete(key)
+        if (summaryRefreshQueued.delete(key)) void loadSummary(projectId, scope, true)
       })
     }
 
@@ -681,10 +691,12 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       touch(summaryAccess, key)
       const entry = summaries[key]
       const cursor = entry?.data?.groups.nextCursor
-      if (!entry?.data || !cursor || entry.loadingMore) return
+      if (!entry?.data || !cursor || entry.loadingMore || entry.loading) return
       const generation = summaryGenerations.get(key) ?? 0
       setSummaries(key, { ...entry, loadingMore: true })
+      await acquireSummarySlot()
       try {
+        if (summaryGenerations.get(key) !== generation) return
         const result = await client().projects.groups({ projectId, scope, cursor, limit: "20" })
         if (summaryGenerations.get(key) !== generation) return
         if (!result.data) throw new Error("Sidebar group page response is empty")
@@ -705,6 +717,8 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       } catch (err) {
         if (summaryGenerations.get(key) !== generation) return
         setSummaries(key, { ...(summaries[key] ?? entry), loadingMore: false, error: errorText(err) })
+      } finally {
+        releaseSummarySlot()
       }
     }
 
@@ -713,10 +727,12 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       touch(summaryAccess, key)
       const entry = summaries[key]
       const page = entry?.data?.[section]
-      if (!entry?.data || !page || !page.nextCursor || entry.loadingMore) return
+      if (!entry?.data || !page || !page.nextCursor || entry.loadingMore || entry.loading) return
       const generation = summaryGenerations.get(key) ?? 0
       setSummaries(key, { ...entry, loadingMore: true })
+      await acquireSummarySlot()
       try {
+        if (summaryGenerations.get(key) !== generation) return
         const result = await client().projects.sessions({
           projectId,
           scope,
@@ -724,6 +740,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
           cursor: page.nextCursor,
           limit: "20",
         })
+        if (summaryGenerations.get(key) !== generation) return
         if (!result.data) throw new Error("Sidebar session page response is empty")
         const current = summaries[key]?.data ?? entry.data
         setSummaries(key, {
@@ -739,7 +756,10 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
           loadingMore: false,
         })
       } catch (err) {
+        if (summaryGenerations.get(key) !== generation) return
         setSummaries(key, { ...(summaries[key] ?? entry), loadingMore: false, error: errorText(err) })
+      } finally {
+        releaseSummarySlot()
       }
     }
 
@@ -753,7 +773,9 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       groupGenerations.set(key, generation)
       setGroupSessions(key, { ...(groupSessions[key] ?? { loading: false }), loading: true, error: undefined })
       const promise = (async () => {
+        await acquireSummarySlot()
         try {
+          if (groupGenerations.get(key) !== generation) return
           const result = await client().groups.sessions({ groupId, scope, limit: "5" })
           if (groupGenerations.get(key) !== generation) return
           if (!result.data) throw new Error("Sidebar group sessions response is empty")
@@ -766,6 +788,8 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
             loading: false,
             error: errorText(err),
           })
+        } finally {
+          releaseSummarySlot()
         }
       })()
       groupPromises.set(key, promise)
@@ -782,7 +806,9 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       if (!entry?.data || !cursor || entry.loadingMore) return
       const generation = groupGenerations.get(key) ?? 0
       setGroupSessions(key, { ...entry, loadingMore: true })
+      await acquireSummarySlot()
       try {
+        if (groupGenerations.get(key) !== generation) return
         const result = await client().groups.sessions({ groupId, scope, cursor, limit: "20" })
         if (groupGenerations.get(key) !== generation) return
         if (!result.data) throw new Error("Sidebar group sessions response is empty")
@@ -801,6 +827,8 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       } catch (err) {
         if (groupGenerations.get(key) !== generation) return
         setGroupSessions(key, { ...(groupSessions[key] ?? entry), loadingMore: false, error: errorText(err) })
+      } finally {
+        releaseSummarySlot()
       }
     }
 
