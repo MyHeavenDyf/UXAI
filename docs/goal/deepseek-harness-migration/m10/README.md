@@ -611,6 +611,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第三百零六批（M11-C-1）— DAG 分层列布局（app 全量 2128/278/3，10525 expect）
 - 第三百零七批（M11-C-6）— Reasoning tokens（app 全量 2130/278/3，10529 expect）
 - 第三百零八批（M11-C-1）— DAG Agent 泳道（app 全量 2130/278/3，10542 expect）
+- 第三百零九批（M11-C-5）— 全部结果 ZIP 下载（app 全量 2131/278/3，10548 expect）
 - `e8d3ee8dc` — M11-C-6：usage/projection 读取使用 DSH session id；真实 `/usage` 两栈测试 0.3/0.2.2 各 1/0、gate 15/0
 - `2372442f4` — M11-C：/agent-tasks 传入根实例 cwd 的 workspace directory（修复非 server cwd 计划为空）；真实 DSH GUI 走查 C-7 部分证据
 - `b4f252058` — M11-C：titlebar 工作台 tab 内容 50vh 滚动（修复小窗口 Tasks/交付内容被裁切）；Inspector 移除内层 max-height
