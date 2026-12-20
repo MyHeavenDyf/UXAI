@@ -152,6 +152,7 @@
 | 第二百七十八批 | `350e00ad5`（M11-C-6 项目任务中心 GUI 走查） | 真实 DSH 计划会话：Project tasks 显示计划/汇总，搜索 no-match 与 AT07 恢复；全局 Goal 总览/历史/批量/AT-11 未做 |
 | 第二百七十九批 | `b88f99fc7`（M11-C DAG/交付联动） | DAG Inspect 切换 Inspector；Deliverables 列 result.files；app 全量 2119/278/3（10252 expect）；AT-09/AT-10 完整路径未做 |
 | 第二百八十批 | `d1f1dddaa`（M11-C-6 模型请求追溯） | Inspector 列出真实 request/header 模型请求并标记相邻切换；app 全量 2119/278/3（10264 expect）；重试/恢复完整追溯、启动/运行/等待、AT-09/11 未做 |
+| 第二百八十一批 | `7e1b7722d`（M11-C-6 历史范围） | 项目任务中心 all/active/history 范围与随范围汇总；app 全量 2119/278/3（10283 expect）；批量/全局 Goal 总览/AT-11 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -267,7 +268,7 @@
 | M11-C-3 M10-F-3 协作时间线 | WIP（DSH 事件时间线 + type/step 筛选 + cursor） | 真实 DSH 事件时间线 + Inspector/Timeline 双 tab（第二百六十八批）+ type/step 筛选与 cursor 加载更多（第二百六十九批）；产品计划事件、显式跨 Agent 选择器、重连、完整四视图与 AT-09 未做；见 `m11/M11-C-3_timeline.md` |
 | M11-C-4 M10-F-4 四视图布局 | WIP（titlebar 五 tab 首片） | Agent 拓扑 + Inspector/Timeline/DAG/Deliverables/Usage tab 与选中实例保留已落地（第二百六十八～二百七十二批）；完整四视图布局（左侧导航/中间对话/右侧详情）与 AT-09 未做；见 `m11/M11-C-1_dag.md`、`m11/M11-C-3_timeline.md`、`m11/M11-C-5_deliverables.md`、`m11/M11-C-6_usage.md` |
 | M11-C-5 M10-G 交付与验收中心 | WIP（计划步骤交付/验收首片 + GUI 走查） | 计划步骤 result、验收结论、evidence、approver 与 Deliverables tab（第二百七十一批）；result.files 文件列表（第二百七十九批）；真实 DSH 计划会话显示步骤与「No deliverables」空态（第二百七十五批）；文件/原型/版本交付物、自动 UI 验收、签收流程、合并处置中心与 AT-10 未做；见 `m11/M11-C-5_deliverables.md` |
-| M11-C-6 M10-H 用量/全局任务中心 | WIP（会话用量 + 家族 Goal/Agent 聚合 + 任务验收汇总 + 项目任务中心首片） | 真实 token 用量、turns/steps/LLM/工具/TTFT/decode 与 Usage tab（第二百七十二批）；usage 读取改用 DSH session id（第二百七十三批）；按 Goal/Agent 聚合（第二百七十四批）；任务成功/失败、重试、验收通过与步骤验证通过率（第二百七十六批）；项目任务中心搜索/筛选/排序/失败与待验收汇总（第二百七十七批，第二百七十八批 GUI 走查）；模型请求/切换追溯（第二百八十批）；启动/运行/等待拆分、Cost/Reasoning、全局 Goal 总览/历史/批量与 AT-11 未做；见 `m11/M11-C-6_usage.md` |
+| M11-C-6 M10-H 用量/全局任务中心 | WIP（会话用量 + 家族 Goal/Agent 聚合 + 任务验收汇总 + 项目任务中心首片） | 真实 token 用量、turns/steps/LLM/工具/TTFT/decode 与 Usage tab（第二百七十二批）；usage 读取改用 DSH session id（第二百七十三批）；按 Goal/Agent 聚合（第二百七十四批）；任务成功/失败、重试、验收通过与步骤验证通过率（第二百七十六批）；项目任务中心搜索/筛选/排序/失败与待验收汇总（第二百七十七批，第二百七十八批 GUI 走查）；模型请求/切换追溯（第二百八十批）；active/history 范围首片（第二百八十一批）；启动/运行/等待拆分、Cost/Reasoning、全局 Goal 总览/批量与 AT-11 未做；见 `m11/M11-C-6_usage.md` |
 | M11-C-7 工作台验收（AT-07/09/10/11） | WIP（真实 DSH GUI 部分走查） | AT-07 已有 M11-B 签收；本轮走查 Inspector/Timeline/DAG/Deliverables/Usage（第二百七十五批），发现并修复 `/agent-tasks` workspace directory 缺口；AT-09/AT-10/AT-11 完整路径、性能、跨项目/重启未完成；见 `m11/M11-C-7_acceptance.md` |
 
 > 第二百六十二批：M11-C-2 后端 trace 查询首片已落地（WIP；Inspector UI、Turn/Tool/Attempt 结构化与 AT-09 未做）；C-1/C-3…C-7 未执行。

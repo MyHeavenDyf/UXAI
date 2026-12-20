@@ -154,6 +154,7 @@
 > **第二百七十八批（M11-C-6 / 项目任务中心 GUI 走查）**：代码 `350e00ad5`；真实 DSH 计划会话走查 titlebar Project tasks：显示 AT07 delivery plan、Tasks 1/Pending acceptance 1、失败/阻塞汇总；搜索不存在标题显示 no-match，搜索 AT07 恢复；acceptance 筛选与排序控件可见；组件测试/app 全量维持上一批（global task 3/0、i18n 11/0、app 2119/278/3）；H-2 仍 WIP（全局 Goal 总览/历史/批量/跨项目重启/AT-11 未做）。
 > **第二百七十九批（M11-C / DAG 联动与交付文件）**：代码 `b88f99fc7`；DAG 步骤 Inspect 选中真实 Agent 并切换 Inspector tab；Deliverables 将 `step.result.files` 字符串路径列为交付文件；app typecheck 0、entry+DAG+deliverables 8/0（57 expect）、app 全量 2119/278/3（2397 tests/232 files，10252 expect；已知 278 fail/3 errors 不变）；M11-C-1/C-2/C-5 仍 WIP（AT-09/AT-10 完整路径、文件版本/下载/原型、签收等未做）。
 > **第二百八十批（M11-C-6 / Inspector 模型请求追溯）**：代码 `d1f1dddaa`；Inspector 读取真实 `request/header` 事件，按 seq 列出 provider/model；相邻 provider/model 变化标记「切换」；缺失显示未知；app typecheck 0、inspector+entry 6/0（66 expect）、i18n 11/0（1027 expect）、app 全量 2119/278/3（2397 tests/232 files，10264 expect；已知 278 fail/3 errors 不变）；M11-C-2/C-6 仍 WIP（产品计划逐次 attempt 历史、重试/恢复完整追溯、AT-09/AT-11、完整四视图未做）。
+> **第二百八十一批（M11-C-6 / 项目任务中心历史范围）**：代码 `7e1b7722d`；项目任务中心增加 all/active/history 范围（按真实 acceptance 与 cancelled phase 过滤），汇总随范围变化，与搜索/acceptance 筛选/排序组合；app typecheck 0、global task 3/0（19 expect）、i18n 11/0（1043 expect）、app 全量 2119/278/3（2397 tests/232 files，10283 expect；已知 278 fail/3 errors 不变）；M11-C-6 仍 WIP（批量操作、全局 Goal 总览、跨项目/重启、AT-11 未做）。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
