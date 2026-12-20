@@ -21,6 +21,12 @@ export const RuntimeSessionMapTable = sqliteTable(
      * so the product keeps the mode next to the session mapping.
      */
     studio_mode: text().$type<"conversation" | "board">(),
+    /**
+     * Product workspace selected when the session was created (M11-0-5 / R-165).
+     * A DSH session has no in-tree Session row, so the mapping is its durable
+     * home for the selected workspace.
+     */
+    workspace_id: text(),
     title: text(),
     /**
      * DSH parent session of a delegated child session. Plan authorization walks

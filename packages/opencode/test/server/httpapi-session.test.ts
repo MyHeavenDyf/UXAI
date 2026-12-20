@@ -25,6 +25,8 @@ import { Database } from "@/storage/db"
 import { SessionMessageTable, SessionTable } from "@/session/session.sql"
 import { SessionMessage } from "../../src/v2/session-message"
 import { Modelv2 } from "../../src/v2/model"
+import { runtimeEnabled } from "@/runtime/service"
+import { RuntimeSessionMap } from "@/runtime/session-map"
 import * as DateTime from "effect/DateTime"
 import * as Log from "@opencode-ai/core/util/log"
 import { eq } from "drizzle-orm"
@@ -627,17 +629,21 @@ describe("session HttpApi", () => {
         })
 
         expect(created).toMatchObject({ id: created.id, workspaceID: workspace.id })
-        expect(
-          yield* Effect.sync(() =>
-            Database.use((db) =>
-              db
-                .select({ workspaceID: SessionTable.workspace_id })
-                .from(SessionTable)
-                .where(eq(SessionTable.id, created.id))
-                .get(),
+        if (runtimeEnabled()) {
+          expect(yield* Effect.sync(() => RuntimeSessionMap.get(created.id)?.workspaceID)).toBe(workspace.id)
+        } else {
+          expect(
+            yield* Effect.sync(() =>
+              Database.use((db) =>
+                db
+                  .select({ workspaceID: SessionTable.workspace_id })
+                  .from(SessionTable)
+                  .where(eq(SessionTable.id, created.id))
+                  .get(),
+              ),
             ),
-          ),
-        ).toEqual({ workspaceID: workspace.id })
+          ).toEqual({ workspaceID: workspace.id })
+        }
       }),
     ),
   )

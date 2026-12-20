@@ -55,6 +55,29 @@ describe("runtime session map", () => {
     expect(all[0]).toMatchObject({ directory: "/tmp/b", agent: "octo_code", migrated: true, createdAt: 1000 })
   })
 
+  test("persists the selected workspace and keeps it when a later upsert omits it", () => {
+    RuntimeSessionMap.upsert({
+      dshSessionID: "ses_dsh_workspace",
+      octoSessionID: "ses_octo_workspace",
+      directory: "/tmp/workspace",
+      workspaceID: "wrk_selected",
+      migrated: false,
+    })
+    expect(RuntimeSessionMap.get("ses_dsh_workspace")?.workspaceID).toBe("wrk_selected")
+
+    RuntimeSessionMap.upsert({
+      dshSessionID: "ses_dsh_workspace",
+      octoSessionID: "ses_octo_workspace",
+      directory: "/tmp/workspace",
+      title: "renamed",
+      migrated: false,
+    })
+    expect(RuntimeSessionMap.get("ses_dsh_workspace")).toMatchObject({
+      workspaceID: "wrk_selected",
+      title: "renamed",
+    })
+  })
+
   test("removes a mapping", () => {
     RuntimeSessionMap.upsert({ dshSessionID: "ses_dsh_3", octoSessionID: "ses_octo_3", directory: "/tmp/c", migrated: false })
     RuntimeSessionMap.remove("ses_dsh_3")

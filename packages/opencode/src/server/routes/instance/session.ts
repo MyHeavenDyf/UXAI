@@ -522,6 +522,7 @@ export const SessionRoutes = lazy(() =>
             directory: Instance.directory,
             title: body.title,
             agent: body.agent,
+            workspace: c.req.query("workspace"),
             ...(body.studio_mode === undefined ? {} : { studio_mode: body.studio_mode }),
             ...(body.studio_creation_id === undefined ? {} : { studio_creation_id: body.studio_creation_id }),
           })

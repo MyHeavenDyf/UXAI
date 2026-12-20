@@ -8,6 +8,7 @@ export type RuntimeSessionMapping = {
   directory: string
   agent?: string
   studioMode?: "conversation" | "board"
+  workspaceID?: string
   title?: string
   /** DSH session that delegated to this one, when it is a child session. */
   parentDSHSessionID?: string
@@ -32,6 +33,7 @@ const toMapping = (row: typeof RuntimeSessionMapTable.$inferSelect): RuntimeSess
   directory: row.directory,
   ...(row.agent === null ? {} : { agent: row.agent }),
   ...(row.studio_mode === null || row.studio_mode === undefined ? {} : { studioMode: row.studio_mode }),
+  ...(row.workspace_id === null || row.workspace_id === undefined ? {} : { workspaceID: row.workspace_id }),
   ...(row.title === null ? {} : { title: row.title }),
   ...(row.parent_dsh_session_id === null || row.parent_dsh_session_id === undefined
     ? {}
@@ -63,6 +65,7 @@ export const RuntimeSessionMap = {
           directory: input.directory,
           agent: input.agent ?? null,
           studio_mode: input.studioMode ?? null,
+          workspace_id: input.workspaceID ?? null,
           title: input.title ?? null,
           parent_dsh_session_id: input.parentDSHSessionID ?? null,
           agent_preset: input.agentPreset ?? null,
@@ -83,6 +86,7 @@ export const RuntimeSessionMap = {
             // plan authorization walks (M8 B-02).
             ...(input.agent === undefined ? {} : { agent: input.agent }),
             ...(input.studioMode === undefined ? {} : { studio_mode: input.studioMode }),
+            ...(input.workspaceID === undefined ? {} : { workspace_id: input.workspaceID }),
             ...(input.title === undefined ? {} : { title: input.title }),
             ...(input.parentDSHSessionID === undefined ? {} : { parent_dsh_session_id: input.parentDSHSessionID }),
             ...(input.agentPreset === undefined ? {} : { agent_preset: input.agentPreset }),

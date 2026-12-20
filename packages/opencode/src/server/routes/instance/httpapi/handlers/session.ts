@@ -341,7 +341,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return HttpServerResponse.jsonUnsafe(item, { headers: invalidMessagesHeaders(inspected.invalid) })
     })
 
-    const create = Effect.fn("SessionHttpApi.create")(function* (ctx: { payload?: Session.CreateInput }) {
+    const create = Effect.fn("SessionHttpApi.create")(function* (ctx: {
+      payload?: Session.CreateInput
+      query: { workspace?: string }
+    }) {
       if (runtimeEnabled()) {
         // Default runtime (phase 9): create in DSH and map to a product id.
         const directory = (yield* InstanceState.context).directory
@@ -350,6 +353,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
             directory,
             title: ctx.payload?.title,
             agent: ctx.payload?.agent,
+            workspace: ctx.query.workspace,
             ...(ctx.payload?.studio_mode === undefined ? {} : { studio_mode: ctx.payload.studio_mode }),
             ...(ctx.payload?.studio_creation_id === undefined
               ? {}
@@ -365,7 +369,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       request: HttpServerRequest.HttpServerRequest
     }) {
       const body = yield* Effect.orDie(ctx.request.text)
-      if (body.trim().length === 0) return yield* create({})
+      const url = Option.getOrElse(HttpServerRequest.toURL(ctx.request), () => new URL(ctx.request.url, "http://localhost"))
+      const workspace = url.searchParams.get("workspace") ?? undefined
+      if (body.trim().length === 0) return yield* create({ query: { workspace } })
 
       const json = yield* Effect.try({
         try: () => JSON.parse(body) as unknown,
@@ -374,7 +380,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       const payload = yield* Schema.decodeUnknownEffect(Session.CreateInput)(json).pipe(
         Effect.mapError(() => new HttpApiError.BadRequest({})),
       )
-      return yield* create({ payload })
+      return yield* create({ payload, query: { workspace } })
     })
 
     const remove = Effect.fn("SessionHttpApi.remove")(function* (ctx: { params: { sessionID: SessionID } }) {

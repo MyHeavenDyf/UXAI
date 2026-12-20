@@ -205,6 +205,7 @@ function buildSessionInfo(mapping: RuntimeSessionMapping, input: SessionInfoInpu
     pinned: false,
     ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
     ...(mapping.studioMode === undefined ? {} : { studio_mode: mapping.studioMode }),
+    ...(mapping.workspaceID === undefined ? {} : { workspaceID: mapping.workspaceID }),
     ...(parent === undefined ? {} : { parentID: SessionID.make(parent.octoSessionID) }),
   } as unknown as Session.Info
 }
@@ -225,6 +226,8 @@ export async function createRuntimeSession(input: {
   agent?: string
   studio_mode?: "conversation" | "board"
   studio_creation_id?: string
+  /** Product workspace selected on creation (R-165). */
+  workspace?: string
 }) {
   const directory = input.directory ?? process.cwd()
   const studioMode = input.agent === "octo_studio" ? (input.studio_mode ?? "conversation") : undefined
@@ -254,6 +257,7 @@ export async function createRuntimeSession(input: {
     directory,
     ...(input.agent === undefined ? {} : { agent: input.agent }),
     ...(studioMode === undefined ? {} : { studioMode }),
+    ...(input.workspace === undefined ? {} : { workspaceID: input.workspace }),
     ...(input.title === undefined ? {} : { title: input.title }),
     migrated: false,
   })
