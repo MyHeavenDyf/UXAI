@@ -498,6 +498,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `e3c743585` — M11-B-3 C-4 S2 board-aware host recovery
 - `b65f65910` — M11-B-3 C-4 S2 board read merge（status/ready）
 - `ea2b60991` — M11-B-3 C-4 S2 产品 API detail/list read merge
+- `f34ae459a` — M11-B-3 C-4 S2 board SSE 轮询（按 source）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

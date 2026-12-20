@@ -53,6 +53,7 @@
 - **第一百九十六批**：`PlanBoardPort` 增加 `readTasks`（默认 `getRuntimeTeamTasks`）；新增 `recoverInterruptedBoardPlans`：只恢复 board live 的计划，`in_progress` 任务先 `release`、`pending` 直接 requeue、`completed`/`deleted` 不猜测；冷 board 记录 `deferred`，不 requeue 产品 step；`lostRunningSteps` 只读判定丢失的 attempts；service sweep/onExit/start 调用 board recovery。
 - **第一百九十七批**：新增 `statusBoardPlan` / `readyBoardPlan` 只读合并：DSH board 状态映射到产品 view（`in_progress`/`completed`/`pending`/`deleted`），重算 `blocked`/`counts`，不写回产品 cache；`boardRead` 暴露 `live`/`cold`/`failed` 与 `boardReadFailure`，step 暴露 `boardStatus`；`octo_plan_status` / `octo_plan_ready` 与 task-bridge GET status/ready 对 board plan 走合并读取。
 - **第一百九十八批**：产品 API（Hono / HttpApi）plan detail 与 list 对 board plan 走 `statusBoardPlan` 只读合并；detail 先沿用 ownership 校验；legacy plan 保持原读。
+- **第一百九十九批**：board plan 的 SSE 每 2s 读取 `statusBoardPlan`，按 `boardPlanSignature` 检测变化并发布 `updated`；Hono 通过 `AgentTaskEvents.publish` 复用事件监听，HttpApi 直接合并 board poll stream；原生 `team_task_*` 写可经 SSE 触达客户端，legacy plan 保持原事件流。
 - 测试（第一百九十一/一百九十二批）：`m11-b3-plan-board.test.ts` **11 pass**（cancel 依赖逆序删除、interrupt/resume release）；真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M11-B-3"` 各 **4 pass**（含真实 cancel 与 interrupt/resume）；opencode typecheck exit 0。
 - 测试（第一百九十三批）：`m11-b3-plan-board.test.ts` **13 pass**（新增 dispose completed 与 pending→claim→complete）；真实 DSH 0.3/0.2.2 `M11-B-3` 各 **4 pass**（含真实 dispose completed）；opencode typecheck exit 0。
 - 测试（第一百九十四批）：真实 DSH 0.3/0.2.2 `M11-B-3` 各 **5 pass**（新增 task-bridge create/claim/complete/fail）；`m8-b05-bridges.test.ts` **25 pass**；opencode typecheck exit 0。
@@ -60,7 +61,8 @@
 - 测试（第一百九十六批）：`m11-b3-plan-board.test.ts` **16 pass**（新增 board-aware recovery release/cold defer）；`task-plan.test.ts` + `repro-recovery.test.ts` **45 pass / 5 skip**；真实 DSH 0.3 `M11-B-3` **5 pass**；opencode typecheck exit 0。
 - 测试（第一百九十七批）：`m11-b3-plan-board.test.ts` **19 pass**（新增 status 合并、native release/deletion、冷 board）；真实 DSH 0.3/0.2.2 `M11-B-3` 各 **5 pass**（含原生 board 写后的 read merge）；opencode typecheck exit 0。
 - 测试（第一百九十八批）：agent-tasks 服务端 **24 pass**；plan-board **19 pass**；read-bridge **24 pass**；opencode typecheck exit 0。
-- 仍限制：产品 API SSE 仍按产品事件流（未按 source 分派）；jobs、S3、`octo_plan_*` 收敛未做。
+- 测试（第一百九十九批）：plan-board **20 pass**（新增 `boardPlanSignature` 变化）；agent-tasks 服务端 **24 pass**；opencode typecheck exit 0。
+- 仍限制：board SSE 为 2s 轮询，未做真实 DSH SSE e2e；jobs、S3、`octo_plan_*` 收敛未做。
 
 ### 下一步（尚未实现）
 
@@ -72,6 +74,6 @@
 
 - **产品写适配未切换**：`task-plan.ts` / `task-registry` / `dispatch.ts` 仍写自有表；尚未改为读/写 DSH `agentTeams` / `goals` / `jobs`。
 - 产品任务板写前启用与 CAS 冲突回读已落地（第一百六十二批）；`TeamProjection.failure` 已于第一百七十九批透出到 Agent Instance 与拓扑；工具面快照已记录（第一百八十批：0.3 52 / 0.2.2 53，9 个 `octo_plan_*` 仍暴露）；`octo_plan_*` 薄包装/下线、双写守卫测试、CAS 冲突后的自动重试/人工处置 UI 仍未实现。
-- Phase 0 映射/开关已落地（第一百八十七批）；Phase 1 `plan-board` 写适配已落地（第一百八十八批，flag 默认 `off`），真实 DSH 0.3/0.2.2 create/claim/complete 各 3 pass（第一百八十九批）；fail 依赖回退（第一百九十批）、board cancel（第一百九十一批）、board pause/resume（第一百九十二批）、board dispose（第一百九十三批）、task-bridge 路由（第一百九十四批）、host recovery 跳过（第一百九十五批）、board-aware host recovery（第一百九十六批）、status/ready read merge（第一百九十七批）、产品 API detail/list read merge（第一百九十八批）已落地；但 `plan.step` 行仍作为 overlay/cache，产品 API SSE 尚未按 source 分派。
+- Phase 0 映射/开关已落地（第一百八十七批）；Phase 1 `plan-board` 写适配已落地（第一百八十八批，flag 默认 `off`），真实 DSH 0.3/0.2.2 create/claim/complete 各 3 pass（第一百八十九批）；fail 依赖回退（第一百九十批）、board cancel（第一百九十一批）、board pause/resume（第一百九十二批）、board dispose（第一百九十三批）、task-bridge 路由（第一百九十四批）、host recovery 跳过（第一百九十五批）、board-aware host recovery（第一百九十六批）、status/ready read merge（第一百九十七批）、产品 API detail/list read merge（第一百九十八批）、board SSE 轮询（第一百九十九批）已落地；但 `plan.step` 行仍作为 overlay/cache，jobs/S3/`octo_plan_*` 收敛未做。
 - jobs 写桥未做（仅 team tasks + goals）。
 - 因此 S2 仍是 WIP；未宣称单一事实源完成，也未删除自有写路径（避免双写/断流）。
