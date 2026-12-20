@@ -1,0 +1,225 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import {
+  claimBoardStep,
+  completeBoardStep,
+  createBoardPlan,
+  failBoardStep,
+  isBoardPlan,
+  type PlanBoardPort,
+} from "../../src/runtime/plan-board"
+import { TaskPlan } from "../../src/runtime/task-plan"
+import type { RuntimeTeamTask } from "../../src/runtime/control"
+import { resetDatabase } from "../fixture/db"
+
+type Call =
+  | { kind: "create"; sessionID: string; input: Record<string, unknown> }
+  | { kind: "update"; sessionID: string; input: Record<string, unknown> }
+
+function task(id: string, revision: number): RuntimeTeamTask {
+  return { id, revision, subject: id, description: id, status: "pending" } as unknown as RuntimeTeamTask
+}
+
+function stubPort(options: { failUpdate?: (input: Record<string, unknown>) => boolean; failCreate?: boolean } = {}) {
+  const calls: Call[] = []
+  const tasks = new Map<string, RuntimeTeamTask>()
+  let next = 1
+  const port: PlanBoardPort = {
+    async createTask(sessionID, input) {
+      calls.push({ kind: "create", sessionID, input: input as Record<string, unknown> })
+      if (options.failCreate) return undefined
+      const id = `t${next++}`
+      const created = task(id, 0)
+      tasks.set(id, created)
+      return { live: true, task: created }
+    },
+    async updateTask(sessionID, input) {
+      calls.push({ kind: "update", sessionID, input: input as Record<string, unknown> })
+      if (options.failUpdate?.(input as Record<string, unknown>)) throw new Error("stale board revision")
+      const current = tasks.get(input.taskId)
+      if (!current) throw new Error(`unknown board task ${input.taskId}`)
+      const updated = task(current.id, current.revision + 1)
+      tasks.set(current.id, updated)
+      return { live: true, task: updated }
+    },
+  }
+  return { port, calls, tasks }
+}
+
+describe("M11-B-3 board-backed plan adapter", () => {
+  beforeEach(async () => {
+    await resetDatabase()
+  })
+
+  afterEach(async () => {
+    await resetDatabase()
+  })
+
+  test("createBoardPlan creates DSH tasks in dependency order and links dependencies", async () => {
+    const { port, calls } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "board plan",
+        sessionID: "ses_test",
+        steps: [
+          { id: "build", title: "Build", prompt: "Build it", verify: false },
+          { id: "test", title: "Test", dependsOn: ["build"], verify: false },
+        ],
+      },
+      port,
+    )
+
+    expect(plan.source).toBe("board")
+    expect(plan.boardSyncState).toBe("linked")
+    expect(isBoardPlan(plan.planId)).toBe(true)
+    expect(plan.steps.find((step) => step.stepId === "build")?.dshTaskId).toBe("t1")
+    expect(plan.steps.find((step) => step.stepId === "test")?.dshTaskId).toBe("t2")
+    expect(calls.filter((call) => call.kind === "create")).toHaveLength(2)
+    expect(calls.find((call) => call.kind === "update" && call.input.action === "set_dependencies")?.input).toMatchObject({
+      taskId: "t2",
+      expectedRevision: 0,
+      action: "set_dependencies",
+      blockedBy: ["t1"],
+    })
+  })
+
+  test("claim/complete use CAS revisions and keep the product overlay in sync", async () => {
+    const { port, calls } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "complete plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "build", { workerSessionID: "ses_test" }, port)
+    expect(claimed.ok).toBe(true)
+    if (!claimed.ok) throw new Error("claim failed")
+    expect(calls.find((call) => call.kind === "update" && call.input.action === "claim")?.input).toMatchObject({
+      taskId: "t1",
+      expectedRevision: 0,
+      action: "claim",
+    })
+
+    const completed = await completeBoardStep(
+      plan.planId,
+      "build",
+      { result: { ok: true }, fence: claimed.fence },
+      {},
+      port,
+    )
+    expect(completed.steps[0].status).toBe("succeeded")
+    expect(calls.find((call) => call.kind === "update" && call.input.action === "complete")?.input).toMatchObject({
+      taskId: "t1",
+      expectedRevision: 1,
+      action: "complete",
+    })
+  })
+
+  test("fail releases or deletes the board task and keeps the failure in the overlay", async () => {
+    const { port, calls } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "fail plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "build", { workerSessionID: "ses_test" }, port)
+    if (!claimed.ok) throw new Error("claim failed")
+    const failed = await failBoardStep(plan.planId, "build", "boom", undefined, claimed.fence, {}, port)
+    expect(failed.steps[0].status).toBe("failed")
+    expect(failed.steps[0].lastError).toBe("boom")
+    expect(calls.some((call) => call.kind === "update" && call.input.action === "delete")).toBe(true)
+  })
+
+  test("a refused product claim releases the board claim", async () => {
+    const { port, calls } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "blocked plan",
+        sessionID: "ses_test",
+        steps: [
+          { id: "build", title: "Build", verify: false },
+          { id: "test", title: "Test", dependsOn: ["build"], verify: false },
+        ],
+      },
+      port,
+    )
+    const refused = await claimBoardStep(plan.planId, "test", { workerSessionID: "ses_test" }, port)
+    expect(refused.ok).toBe(false)
+    expect(calls.some((call) => call.kind === "update" && call.input.action === "release")).toBe(true)
+    expect(TaskPlan.status(plan.planId).steps.find((step) => step.stepId === "test")?.status).toBe("queued")
+  })
+
+  test("a stale board revision is surfaced without claiming the product step", async () => {
+    const { port } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "stale plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    const conflictPort = stubPort({ failUpdate: () => true })
+    await expect(claimBoardStep(plan.planId, "build", { workerSessionID: "ses_test" }, conflictPort.port)).rejects.toThrow(
+      "stale board revision",
+    )
+    expect(TaskPlan.status(plan.planId).steps[0].status).toBe("queued")
+  })
+
+  test("direct product writes to a board-backed plan are rejected", async () => {
+    const { port } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "guard plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    expect(() => TaskPlan.claim(plan.planId, "build")).toThrow("board-backed")
+    const claimed = await claimBoardStep(plan.planId, "build", { workerSessionID: "ses_test" }, port)
+    expect(claimed.ok).toBe(true)
+  })
+
+  test("a cold board fails create closed and marks the plan failed", async () => {
+    const { port } = stubPort({ failCreate: true })
+    await expect(
+      createBoardPlan(
+        {
+          title: "cold plan",
+          sessionID: "ses_test",
+          steps: [{ id: "build", title: "Build", verify: false }],
+        },
+        port,
+      ),
+    ).rejects.toThrow('DSH task board is not live for plan')
+    const plan = TaskPlan.list().items.find((candidate) => candidate.title === "cold plan")
+    expect(plan).toBeDefined()
+    expect(TaskPlan.status(plan!.planId).boardSyncState).toBe("failed")
+  })
+
+  test("a board failure after product completion is visible on the plan", async () => {
+    const { port } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "complete failure plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "build", { workerSessionID: "ses_test" }, port)
+    if (!claimed.ok) throw new Error("claim failed")
+    const failing = stubPort({ failUpdate: () => true })
+    await expect(
+      completeBoardStep(plan.planId, "build", { fence: claimed.fence }, {}, failing.port),
+    ).rejects.toThrow("stale board revision")
+    const status = TaskPlan.status(plan.planId)
+    expect(status.boardSyncState).toBe("failed")
+    expect(status.steps[0].status).toBe("succeeded")
+  })
+})

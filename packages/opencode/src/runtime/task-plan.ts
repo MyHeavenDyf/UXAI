@@ -35,6 +35,30 @@ function atomic<T>(run: () => T): T {
   return Database.transaction((() => run()) as never, { behavior: "immediate" }) as T
 }
 
+let boardWriteDepth = 0
+
+/**
+ * Allow the board adapter to update the product overlay. Direct product writes
+ * to a board-backed plan are rejected so the DSH task board stays the single
+ * writer for step status.
+ */
+export function withBoardWrite<T>(run: () => T): T {
+  boardWriteDepth += 1
+  try {
+    return run()
+  } finally {
+    boardWriteDepth -= 1
+  }
+}
+
+function assertLegacyWrite(planId: string) {
+  if (boardWriteDepth > 0) return
+  const plan = requirePlan(planId)
+  if (planPayload(plan).source === "board") {
+    throw new Error(`plan "${planId}" is board-backed; write through the DSH task board adapter`)
+  }
+}
+
 export type PlanStepSpec = {
   /** Unique within the plan; also the step's stable task id suffix. */
   id: string
@@ -162,6 +186,11 @@ const STOPPING: readonly PlanPhase[] = ["pausing", "resuming", "cancelling"]
 
 export type PlanStatus = {
   planId: string
+  /** Where this plan's step authority lives. Absent means legacy. */
+  source?: "legacy" | "board"
+  /** DSH task-board sync state for board-backed plans. */
+  boardSyncState?: "pending" | "linked" | "failed"
+  boardFailure?: string
   title?: string
   sessionID?: string
   /** Operator paused the plan; ready steps are not claimable until resume. */
@@ -294,6 +323,9 @@ function planPayload(task: RuntimeTask) {
     autoContinueEpoch?: number
     recoveryEpoch?: number
     blocked?: { reason: string; at: number }
+    source?: "legacy" | "board"
+    boardSyncState?: "pending" | "linked" | "failed"
+    boardFailure?: string
   }
 }
 
@@ -660,6 +692,9 @@ export const TaskPlan = {
     const phase: PlanPhase = payload.phase ?? (payload.paused === true ? "paused" : "running")
     return {
       planId,
+      ...(payload.source === undefined ? {} : { source: payload.source }),
+      ...(payload.boardSyncState === undefined ? {} : { boardSyncState: payload.boardSyncState }),
+      ...(payload.boardFailure === undefined ? {} : { boardFailure: payload.boardFailure }),
       phase,
       ...(payload.paused === true ? { paused: true } : {}),
       ...(plan.title === undefined ? {} : { title: plan.title }),
@@ -713,6 +748,7 @@ export const TaskPlan = {
     } = {},
   ): ClaimResult {
     return atomic(() => {
+    assertLegacyWrite(planId)
     const plan = requirePlan(planId)
     const planState = planPayload(plan)
     // Nothing may be claimed while a stop is unconfirmed (M8-04).
@@ -832,6 +868,7 @@ export const TaskPlan = {
     options: { requireEvidence?: boolean } = {},
   ): PlanStatus {
     return atomic(() => {
+    assertLegacyWrite(planId)
     const task = requireStep(planId, stepId)
     const payload = stepPayload(task)
     // P1-05 (fifth review): once a step was claimed the fence is mandatory, so a
@@ -977,6 +1014,7 @@ export const TaskPlan = {
     options: { effectOutcome?: "not-started" | "unknown" | "applied" } = {},
   ): PlanStatus {
     return atomic(() => {
+    assertLegacyWrite(planId)
     const task = requireStep(planId, stepId)
     // P1-01 (sixth review): a late fail must not overwrite a succeeded/cancelled
     // step, and an unclaimed step has no fence to fail against.

@@ -3,6 +3,8 @@ import * as Tool from "@/tool/tool"
 import { TaskPlan, authorizePlanAccess, type PlanActor } from "./task-plan"
 import { RuntimeSessionMap } from "./session-map"
 import { RuntimeTurns } from "./runtime-registry"
+import { claimBoardStep, completeBoardStep, createBoardPlan, failBoardStep, isBoardPlan } from "./plan-board"
+import { taskBoardMode } from "./task-board"
 
 /**
  * Durable plan tools, hosted by OctoAgent and exposed to DeepSeek Harness
@@ -125,7 +127,13 @@ export const OctoPlanCreateTool = Tool.define("octo_plan_create", Effect.succeed
       const actor = actorOf(ctx)
       if (actor.octoSessionID === undefined) return yield* refuse("plan tools refuse a caller without a product session")
       // The plan is owned by the caller's product session (B06).
-      return yield* ok("创建任务计划", TaskPlan.create({ title: params.title, steps: params.steps as never, sessionID: actor.octoSessionID }))
+      const value =
+        taskBoardMode() === "write"
+          ? yield* Effect.promise(() =>
+              createBoardPlan({ title: params.title, steps: params.steps as never, sessionID: actor.octoSessionID }),
+            )
+          : TaskPlan.create({ title: params.title, steps: params.steps as never, sessionID: actor.octoSessionID })
+      return yield* ok("创建任务计划", value)
     }),
 }))
 
@@ -166,13 +174,17 @@ export const OctoPlanClaimTool = Tool.define("octo_plan_claim", Effect.succeed({
       // attempt even when the session holds several claims.
       const mapping = RuntimeSessionMap.byOctoSession(ctx.sessionID)
       const position = mapping === undefined ? undefined : RuntimeTurns.get(mapping.dshSessionID)
+      const input = {
+        owner: ctx.agent,
+        workerSessionID: ctx.sessionID,
+        ...(position === undefined ? {} : { turn: position.turn, step: position.step }),
+      }
+      const value = isBoardPlan(params.planId)
+        ? yield* Effect.promise(() => claimBoardStep(params.planId, params.stepId, input))
+        : TaskPlan.claim(params.planId, params.stepId, input)
       return yield* ok(
         "领取步骤",
-        TaskPlan.claim(params.planId, params.stepId, {
-          owner: ctx.agent,
-          workerSessionID: ctx.sessionID,
-          ...(position === undefined ? {} : { turn: position.turn, step: position.step }),
-        }),
+        value,
       )
     }),
 }))
@@ -185,18 +197,19 @@ export const OctoPlanCompleteTool = Tool.define("octo_plan_complete", Effect.suc
     Effect.gen(function* () {
       const reason = denied(params.planId, ctx)
       if (reason !== undefined) return yield* refuse(reason)
+      const input = {
+        ...(params.result === undefined ? {} : { result: params.result as Record<string, unknown> }),
+        ...(params.verification === undefined ? {} : { verification: params.verification as never }),
+        fence: params.fence,
+      }
+      const value = isBoardPlan(params.planId)
+        ? yield* Effect.promise(() =>
+            completeBoardStep(params.planId, params.stepId, input, { requireEvidence: true }),
+          )
+        : TaskPlan.complete(params.planId, params.stepId, input, { requireEvidence: true })
       return yield* ok(
         "完成步骤",
-        TaskPlan.complete(
-          params.planId,
-          params.stepId,
-          {
-            ...(params.result === undefined ? {} : { result: params.result as Record<string, unknown> }),
-            ...(params.verification === undefined ? {} : { verification: params.verification as never }),
-            fence: params.fence,
-          },
-          { requireEvidence: true },
-        ),
+        value,
       )
     }),
 }))
@@ -209,7 +222,12 @@ export const OctoPlanFailTool = Tool.define("octo_plan_fail", Effect.succeed({
     Effect.gen(function* () {
       const reason = denied(params.planId, ctx)
       if (reason !== undefined) return yield* refuse(reason)
-      return yield* ok("步骤失败", TaskPlan.fail(params.planId, params.stepId, params.error, undefined, params.fence))
+      const value = isBoardPlan(params.planId)
+        ? yield* Effect.promise(() =>
+            failBoardStep(params.planId, params.stepId, params.error, undefined, params.fence),
+          )
+        : TaskPlan.fail(params.planId, params.stepId, params.error, undefined, params.fence)
+      return yield* ok("步骤失败", value)
     }),
 }))
 
