@@ -1,8 +1,8 @@
 # M11-C-3 / M10-F-3 协作事件时间线（WIP，DSH 事件首片）
 
 - 日期：2026-12-21（第二百六十八、二百六十九批）
-- 状态：**WIP** — 真实 DSH 事件时间线、type/step 筛选、cursor 加载更多、时间戳产品计划事件与 AT-09 核心路径已验证；计划创建/验收等无时间戳事件、SSE/Last-Event-ID、完整四视图布局尚未完成。
-- 代码：`f95492077`（时间线首片）、`d82e7d6c8`（step 筛选 + cursor 加载更多）、`f48fb6162`（时间戳产品计划事件）、`d8302f245`（Timeline 可见时 cursor 轮询）、`2c2e3ed39`（显式 Agent 选择器）
+- 状态：**WIP** — 真实 DSH 事件时间线、type/step 筛选、cursor 加载更多、时间戳产品计划事件、SSE 触发刷新与 AT-09 核心路径已验证；计划创建/验收等无时间戳事件、Last-Event-ID 回放、完整四视图布局尚未完成。
+- 代码：`f95492077`（时间线首片）、`d82e7d6c8`（step 筛选 + cursor 加载更多）、`f48fb6162`（时间戳产品计划事件）、`d8302f245`（Timeline 可见时 cursor 轮询）、`2c2e3ed39`（显式 Agent 选择器）、`33ed3bf7b`（SSE 触发 Timeline 刷新）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-timeline,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`、`utils/runtime-composition.ts`
 
 ## 已完成（首片）
@@ -16,7 +16,8 @@
 - titlebar 工作台在选中 Agent 实例后提供 **Inspector / Timeline** 两个 tab；切换 tab 保留同一选中实例（C-4 的选择保留首片）。
 - 时间线读取的是后端 `trace.events`；不在前端重建日志。
 - 产品计划事件首片：从真实计划读取带时间戳的 milestone、step checkpoint、step claim；在 Timeline 单独 Product events 区按时间顺序展示；无真实时间戳的事件（如 plan 创建/acceptance/evidence）不合成、不展示。
-- Cursor 轮询首片：Timeline tab 可见且面板打开时每 2s 从 `nextFromSeq` 读取；成功后才推进 cursor，新增事件按 seq 去重；失败保持 cursor 下轮重试；load-more 仍受 loading 互斥。不是 SSE/Last-Event-ID。
+- Cursor 轮询首片：Timeline tab 可见且面板打开时每 2s 从 `nextFromSeq` 读取；成功后才推进 cursor，新增事件按 seq 去重；失败保持 cursor 下轮重试；load-more 仍受 loading 互斥。
+- SSE 触发首片：RuntimeComposition 以认证头读取既有 DSH runtime SSE；收到事件后立即按 durable trace cursor 刷新 Timeline，2s 轮询保留为 fallback；SSE 连接在离开 Timeline/卸载时 abort；未实现 Last-Event-ID 回放和原始 SSE 事件流（`33ed3bf7b`）。
 - 显式 Agent 选择器首片：Timeline 头部列出真实实例，选择后切换当前 Agent 并重新读取 trace/plans；不合成 Agent 选项（`2c2e3ed39`）。
 
 ## 验证
@@ -35,12 +36,12 @@
 
 - **产品协作事件**：时间戳 milestone/checkpoint/claim 已并入；Goal/Plan 创建、Agent 启动/委派/接收、完成/回传、Evidence、验收、失败重试、暂停/恢复等无真实时间戳的事件仍未并入/未实现完整事件源。
 - **筛选**：type 与 step 已做；Agent 维度由当前选中实例决定，显式跨 Agent 选择器未做。
-- **重连**：cursor 加载更多与 2s 轮询首片已接（失败保持 cursor、按 seq 去重）；SSE/Last-Event-ID 口径未实现，不能宣称完整断线重连。
+- **重连**：cursor 加载更多、2s 轮询与 SSE 触发首片已接（失败保持 cursor、按 seq 去重、轮询 fallback）；Last-Event-ID 回放未实现，不能宣称完整断线重连。
 - **四视图布局**：当前是 titlebar 内的 Inspector/Timeline 双 tab，不是任务书 M11-C-4 的 Agent/DAG/Timeline/Deliverables 完整四视图；C-4 仅启动选择保留首片。
-- AT-09 核心路径已验证；M11-C-3 仍 WIP（计划事件/SSE/Agent 选择器/四视图），C-4 完整布局仍 BLOCKED/WIP，均不得宣称 DONE。
+- AT-09 核心路径已验证；M11-C-3 仍 WIP（计划事件/Last-Event-ID/跨 Agent 合并/四视图），C-4 完整布局仍 BLOCKED/WIP，均不得宣称 DONE。
 
 ## 下一步
 
 1. 接入产品计划事件与显式跨 Agent 选择器；
-2. 接入断线重连（与 Last-Event-ID/SSE 口径一致）；
-3. 扩展为完整四视图布局并补计划事件/SSE/Agent 选择器。
+2. 补 Last-Event-ID 回放与完整断线重连（当前 SSE 触发 + durable cursor + 轮询 fallback）；
+3. 扩展为完整四视图布局并补计划事件/跨 Agent 合并/Agent 选择器。
