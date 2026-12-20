@@ -4,6 +4,11 @@ import { Popover } from "@opencode-ai/ui/popover"
 import { useSync } from "@/context/sync"
 import { useLanguage } from "@/context/language"
 import type { AgentTaskList } from "@/context/agent-task"
+import {
+  projectionUnit,
+  type RuntimeTokenUsage,
+  type SessionStats,
+} from "@/utils/runtime-composition"
 import type {
   RuntimeAgentInstance,
   RuntimeAgentInstances,
@@ -14,6 +19,7 @@ import { AgentInspector } from "./agent-inspector"
 import { AgentTimeline } from "./agent-timeline"
 import { AgentDag } from "./agent-dag"
 import { AgentDeliverables } from "./agent-deliverables"
+import { AgentUsage } from "./agent-usage"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
 
@@ -42,6 +48,8 @@ export type AgentInstancesEntryViewProps = {
   traceFor?: (sessionID: string, fromSeq?: number, limit?: number) => Promise<RuntimeTrace>
   /** Plan read for the Inspector; absent in isolated mounts. */
   plansFor?: (sessionIDs: string[]) => Promise<AgentTaskList>
+  /** Usage/stats read for the selected agent; absent in isolated mounts. */
+  usageFor?: (sessionID: string) => Promise<{ usage: RuntimeTokenUsage | null; stats?: SessionStats }>
 }
 
 /**
@@ -52,7 +60,7 @@ export type AgentInstancesEntryViewProps = {
 export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [shown, setShown] = createSignal(false)
   const [selected, setSelected] = createSignal<RuntimeAgentInstance>()
-  const [tab, setTab] = createSignal<"inspector" | "timeline" | "dag" | "deliverables">("inspector")
+  const [tab, setTab] = createSignal<"inspector" | "timeline" | "dag" | "deliverables" | "usage">("inspector")
   const t = useTaskText(props.t)
   const [extraEvents, setExtraEvents] = createSignal<RuntimeTraceEvent[]>([])
   const [timelineNext, setTimelineNext] = createSignal(0)
@@ -77,6 +85,14 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       return sessionIDs.length === 0 ? undefined : { instanceID: instance.id, sessionIDs }
     },
     async (source) => props.plansFor?.(source.sessionIDs),
+  )
+  const [usage] = createResource(
+    () => {
+      const instance = selected()
+      if (instance === undefined || props.usageFor === undefined) return undefined
+      return { instanceID: instance.id, sessionID: traceSessionID(instance) }
+    },
+    async (source) => props.usageFor?.(source.sessionID),
   )
   createEffect(() => {
     const page = trace()
@@ -193,6 +209,16 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                   >
                     {t("task.tabs.deliverables")}
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab() === "usage"}
+                    data-agent-inspector-tab="usage"
+                    onClick={() => setTab("usage")}
+                    style={{ "font-size": "11px", cursor: "pointer" }}
+                  >
+                    {t("task.tabs.usage")}
+                  </button>
                 </div>
                 <Show when={tab() === "inspector"}>
                   <AgentInspector
@@ -229,6 +255,15 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                 </Show>
                 <Show when={tab() === "deliverables"}>
                   <AgentDeliverables plans={plans()?.items} instance={instance()} t={props.t} />
+                </Show>
+                <Show when={tab() === "usage"}>
+                  <AgentUsage
+                    usage={usage()?.usage}
+                    stats={usage()?.stats}
+                    loading={usage.loading}
+                    error={usage.error === undefined ? undefined : String(usage.error)}
+                    t={props.t}
+                  />
                 </Show>
               </>
             )}
@@ -296,6 +331,23 @@ export function AgentInstancesEntry(
       onOpenSession={props.onOpenSession ?? ((id) => navigate?.(`/make/${id}`))}
       traceFor={composition === undefined ? undefined : (sessionID) => composition.trace(sessionID)}
       plansFor={composition === undefined ? undefined : (sessionIDs) => composition.agentTasks(sessionIDs)}
+      usageFor={
+        composition === undefined
+          ? undefined
+          : async (sessionID) => {
+              const [usage, projection] = await Promise.all([
+                composition.usage(sessionID),
+                composition.projection(sessionID, "sessionStats").catch(() => undefined),
+              ])
+              return {
+                usage: usage.usage,
+                stats:
+                  projection === undefined
+                    ? undefined
+                    : projectionUnit<SessionStats>(projection, "sessionStats"),
+              }
+            }
+      }
     />
   )
 }

@@ -13,7 +13,7 @@ if (typeof transform !== "function") throw new Error("Solid transform is unavail
 plugin({
   name: "agent-instances-entry-dom-test",
   setup(build) {
-    build.onLoad({ filter: /agent-(?:instances-entry|topology|inspector|timeline|dag|deliverables)\.tsx$/ }, async (args) => {
+    build.onLoad({ filter: /agent-(?:instances-entry|topology|inspector|timeline|dag|deliverables|usage)\.tsx$/ }, async (args) => {
       const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
       if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
         throw new Error("Solid view could not be compiled")
@@ -182,6 +182,10 @@ describe("agent instances titlebar entry", () => {
           },
     )
     const plansFor = mock(async () => ({ items: [plan] }))
+    const usageFor = mock(async () => ({
+      usage: { uncachedInputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 40 },
+      stats: { turns: 2, steps: 3, llmMs: 1500, toolMs: 500, ttftMs: 400, ttftSteps: 2, decodeMs: 0, decodeTokens: 100 },
+    }))
     const root = document.createElement("div")
     document.body.appendChild(root)
     const dispose = render(
@@ -194,6 +198,7 @@ describe("agent instances titlebar entry", () => {
           instances,
           traceFor,
           plansFor,
+          usageFor,
         }),
       root,
     )
@@ -232,6 +237,11 @@ describe("agent instances titlebar entry", () => {
       expect(await waitFor(() => root.querySelector('[data-agent-deliverable="build"]') !== null)).toBe(true)
       expect(root.querySelector("[data-agent-deliverable-result]")?.textContent).toContain("dist/app.zip")
       expect(root.querySelector("[data-agent-deliverable-approver]")?.textContent).toContain("alice")
+      const usageTab = root.querySelector('[data-agent-inspector-tab="usage"]') as HTMLButtonElement | null
+      usageTab?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-usage]") !== null)).toBe(true)
+      expect(root.querySelector("[data-agent-usage-input]")?.textContent).toContain("10")
+      expect(root.querySelector("[data-agent-usage-reasoning]")?.textContent).toContain("未知")
       const inspectorTab = root.querySelector('[data-agent-inspector-tab="inspector"]') as HTMLButtonElement | null
       inspectorTab?.click()
       expect(await waitFor(() => root.querySelector("[data-agent-inspector]") !== null)).toBe(true)

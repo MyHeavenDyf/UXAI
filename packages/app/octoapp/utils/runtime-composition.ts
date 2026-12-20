@@ -24,6 +24,14 @@ export type SessionStats = {
   decodeTokens: number
 }
 
+/** DSH token-usage projection; reasoning/cost are not exposed by this projection. */
+export type RuntimeTokenUsage = {
+  uncachedInputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+}
+
 /** One entry of the `turnOutline` projection unit. */
 export type TurnOutlineEntry = {
   turn: number
@@ -258,6 +266,11 @@ export function useRuntimeComposition() {
     trace(sessionID: string, fromSeq = 0, limit = 500) {
       return request<RuntimeTrace>(
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/trace?fromSeq=${fromSeq}&limit=${limit}`,
+      )
+    },
+    usage(sessionID: string) {
+      return request<{ usage: RuntimeTokenUsage | null }>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/usage`,
       )
     },
     agentTasks(sessionIDs: readonly string[], limit = 200) {
