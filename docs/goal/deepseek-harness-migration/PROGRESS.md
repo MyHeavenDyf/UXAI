@@ -101,6 +101,7 @@
 > **第二百二十六批（M11-B-3）**：混合 dispatch job 路径**默认开启**（`OCTO_DISPATCH_JOBS=0` 可关闭）；runtime 0.3 全量 **739/9/0**、0.2.2 全量 **739/9/0**（各 748 tests/101 files）；默认开启 `m8-dispatch-crash` 7/0；S1+S2 42/0、opencode typecheck exit 0；G2 仍未达成（剩余 task-plan 写路径、S3、octo_plan_* 收敛、AT-07 Dock、最终全量重跑）。
 > **第二百二十七批（M11-B-6）**：code HEAD `e6577e176` clean HEAD 全量：runtime 0.3/0.2.2 各 739/9/0（混合 dispatch 路径）；server DSH 312/1/10、in-tree 317/1/5（主工作树；clean 316/1/6 缺本地 provider fixture）；app 2094/278/3（同 278 fail/3 errors）；desktop 338/0；typecheck exit 0；默认开启 m8 crash 7/0；G2 仍未达成（S2 剩余 task-plan 写路径/octo_plan_* 收敛、S3、AT-07 Dock、G2 签署）。
 > **第二百二十八批（M11-B-5）**：AT-07 标题栏独立实例入口 `AgentInstancesEntry`（无 plan 显示真实实例树；`AgentTopology` 支持无 plan 渲染）；`agent-topology` 12/0、app typecheck exit 0、app 全量 2095/278/3（同 278 fail/3 errors，+1 pass）；plan Dock `hasDelegation` 仍受外部保护文件约束；真实 DSH GUI 走查待 M11-0-14；G2 仍未达成。
+> **第二百二十九批（M11-B-3 验证）**：`OPENCODE_RUNTIME_TASK_BOARD=write` 下 runtime 0.3 全量 **735/9/4**（mapping 默认断言 + M2 委派 6c + B06 task bridge 2 条）；登记 D-C4-6，**board 默认仍 off，不切换**；M11-B-3 文档收口；G2 仍未达成。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；

@@ -59,6 +59,7 @@
 - **第二百二十三批**：jobs get/wait 桥（`GET /session/jobs/get`、`GET /session/jobs/wait`，wait 上限 25s）与宿主 `job`/`waitJob`/`getRuntimeJob`/`waitRuntimeJob`；S1 的 `jobs.list/get/readAt` 读取面补齐；冷会话 `live:false`、未知/外部 job 走 JOB_* 映射；S1+S2 **40 pass**；opencode typecheck exit 0。**仍非完整 dispatch→jobs**：dispatch 仍用产品侧队列/幂等/消息收据。
 - **第二百二十五批**：D-C4-5 混合路径落地（flag `OCTO_DISPATCH_JOBS=1`）：prompt job 通过 session log 找到 `requestId` 对应 message，detail 返回 `accepted:<messageId>[:reused]`；宿主 `submitAutoContinueViaJob` 先走 job，任何失败回退产品 `submit`；S1+S2 **42 pass**；opencode typecheck exit 0；真实 DSH 0.3 `m8-dispatch-crash` **7/0**、`m10-receipt-crash` **5/0**（flag=1）。**默认仍 off**：待 0.2.2/全量 runtime 验证后再切换默认。
 - **第二百二十六批**：混合 dispatch job 路径**默认开启**（`OCTO_DISPATCH_JOBS=0` 可关闭）。验证：runtime 0.3 全量 **739/9/0**（748 tests/101 files）、0.2.2 全量 **739/9/0**（748 tests/101 files）；默认开启下 `m8-dispatch-crash` **7/0**；S1+S2 **42/0**；opencode typecheck exit 0。
+- **第二百二十九批（验证，不切换）**：`OPENCODE_RUNTIME_TASK_BOARD=write` 下 runtime 0.3 全量 **735/9/4**（748 tests/101 files，751.11s）；失败为 mapping 默认 off 断言、M2 委派 6c 迟到结果、B06 task bridge 2 条。**默认仍 `off`**；登记 D-C4-6，待迁移 B06/legacy 与 M2 行为后再评估切换。
 - 测试（第一百九十一/一百九十二批）：`m11-b3-plan-board.test.ts` **11 pass**（cancel 依赖逆序删除、interrupt/resume release）；真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M11-B-3"` 各 **4 pass**（含真实 cancel 与 interrupt/resume）；opencode typecheck exit 0。
 - 测试（第一百九十三批）：`m11-b3-plan-board.test.ts` **13 pass**（新增 dispose completed 与 pending→claim→complete）；真实 DSH 0.3/0.2.2 `M11-B-3` 各 **4 pass**（含真实 dispose completed）；opencode typecheck exit 0。
 - 测试（第一百九十四批）：真实 DSH 0.3/0.2.2 `M11-B-3` 各 **5 pass**（新增 task-bridge create/claim/complete/fail）；`m8-b05-bridges.test.ts` **25 pass**；opencode typecheck exit 0。
@@ -72,19 +73,25 @@
 - 测试（第二百二十三批）：`m10-c4-s1-read-bridge.test.ts` 新增 jobs get/wait；S1+S2 **40 pass**；opencode typecheck exit 0。
 - 测试（第二百二十五批）：S1+S2 **42 pass**；真实 DSH 0.3 `m8-dispatch-crash` **7/0** + `m10-receipt-crash` **5/0**（`OCTO_DISPATCH_JOBS=1`）；opencode typecheck exit 0。
 - 测试（第二百二十六批）：runtime 0.3 **739/9/0**、0.2.2 **739/9/0**（各 748 tests/101 files）；默认开启 `m8-dispatch-crash` **7/0**；S1+S2 **42/0**；opencode typecheck exit 0。
+- 测试（第二百二十九批）：`OPENCODE_RUNTIME_TASK_BOARD=write` runtime 0.3 **735/9/4**；**不切换默认**。
 - 仍限制：board SSE 为 2s 轮询，未做真实 DSH SSE e2e；jobs list/get/read/kill/start/complete/wait 桥已做，混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；S3、`octo_plan_*` 收敛未做。
 
 ### 下一步（尚未实现）
 
-- **Phase 2**：产品 API 读/计划级操作 + SSE 按 source 分派；把 board plan 的 step overlay 从 `plan.step` 行迁到 plan 行 payload（可选）；实时合并 DSH 状态/处理原生写。
-- **Phase 3**：host 恢复/`task-bridge` 收口；**Phase 4**：jobs start/complete 桥已做，dispatch 迁移（收据/恢复语义）待做；pause/resume/interrupt/disposeStep 的 board-aware 版本待做。
-- 双写守卫补充：写 board 后 plan 表不独立变更；legacy plan 隔离；真实 DSH 0.3/0.2.2 board plan 生命周期。
+- `task-plan`/`task-registry`/`dispatch` 产品侧写路径尚未改为只读索引/缓存；`plan.step` 仍作 overlay/cache。
+- `OPENCODE_RUNTIME_TASK_BOARD` 仍默认 `off`（DSH runtime；in-tree 强制 off）；`write` 全量 735/9/4，D-C4-6 暂不切换。
+- 9 个 `octo_plan_*` 已按 board/legacy 分支薄包装；逐步下线未开始。
+- S3 清理未做；CAS 冲突后的自动重试/人工处置 UI 仍未实现；真实 DSH 0.3/0.2.2 board plan 全生命周期/双写守卫补测。
+- 混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；job ID 尚未写入 dispatch 记录，收据恢复语义需进一步收敛。
 
 ## 尚未完成（S2 剩余）
 
-- **产品写适配未切换**：`task-plan.ts` / `task-registry` / `dispatch.ts` 仍写自有表；尚未改为读/写 DSH `agentTeams` / `goals` / `jobs`。
-- 产品任务板写前启用与 CAS 冲突回读已落地（第一百六十二批）；`TeamProjection.failure` 已于第一百七十九批透出到 Agent Instance 与拓扑；工具面快照已记录（第一百八十批：0.3 52 / 0.2.2 53，9 个 `octo_plan_*` 仍暴露）；`octo_plan_*` 薄包装/下线、双写守卫测试、CAS 冲突后的自动重试/人工处置 UI 仍未实现。
-- Phase 0 映射/开关已落地（第一百八十七批）；Phase 1 `plan-board` 写适配已落地（第一百八十八批，flag 默认 `off`），真实 DSH 0.3/0.2.2 create/claim/complete 各 3 pass（第一百八十九批）；fail 依赖回退（第一百九十批）、board cancel（第一百九十一批）、board pause/resume（第一百九十二批）、board dispose（第一百九十三批）、task-bridge 路由（第一百九十四批）、host recovery 跳过（第一百九十五批）、board-aware host recovery（第一百九十六批）、status/ready read merge（第一百九十七批）、产品 API detail/list read merge（第一百九十八批）、board SSE 轮询（第一百九十九批）、jobs read/kill 桥（第二百零二批）已落地；但 `plan.step` 行仍作为 overlay/cache，完整 dispatch→jobs 接入/S3/`octo_plan_*` 收敛未做。
-- jobs read/kill/start/complete/get/wait 桥已做（第二百零二/二百二十二/二百二十三批）；完整 dispatch→jobs 接入未做（自动继续 dispatch 仍为产品侧队列/幂等/消息收据；job ID 尚未进入 dispatch 记录）。
-- **D-C4-5（已按建议实施）**：dispatch→`ctx.jobs` 的迁移语义（进程内作业注册表 vs 跨重启幂等/消息收据恢复）。按建议混合：DSH job 执行 prompt（`requestId`=幂等键），产品 dispatch 保留消息收据/幂等账本；混合路径**默认开启**（`OCTO_DISPATCH_JOBS=0` 可关闭）；0.3/0.2.2 全量各 739/9/0，默认开启 crash tests 通过。
+- **产品写路径未降级**：`task-plan.ts`/`task-registry.ts`/`dispatch.ts` 仍写自有表；`plan.step` 仍作 overlay/cache；尚未改为读/写 DSH `agentTeams`/`goals`/`jobs` 的单一事实源。
+- **`OPENCODE_RUNTIME_TASK_BOARD` 默认 `off`**：board plan 适配已落地并经真实 DSH 0.3/0.2.2 集成验证；`write` 全量 735/9/4（mapping 默认断言 + M2 委派 6c + B06 task bridge 2 条），D-C4-6 暂不切换；legacy plan 仍走 TaskPlan。
+- **`octo_plan_*`**：9 个工具已按 board/legacy 分支薄包装（D-C4-2 第一阶段）；逐步下线未开始。
+- **双写守卫/CAS**：写前启用、stale revision 回读、直接写拒绝、真实 DSH board plan 生命周期已覆盖；CAS 冲突后的自动重试/人工处置 UI 未实现。
+- **S3**：未执行。
+- **jobs/dispatch**：混合 dispatch job 路径已默认开启（第二百二十五～二百二十六批）；job ID 尚未写入 dispatch 记录，`recoverAcceptedGeneration` 的消息收据恢复语义需细化。
+- **D-C4-5**：已按建议实施混合路径；0.3/0.2.2 全量各 739/9/0，默认开启 crash tests 通过。
+- **D-C4-6（暂不切换）**：DSH 任务板模式保持默认 `off`；`OPENCODE_RUNTIME_TASK_BOARD=write` 全量 735/9/4（mapping 默认断言 + M2 委派 6c + B06 task bridge 2 条），待迁移 B06/legacy 与 M2 行为并更新默认断言后再评估。
 - 因此 S2 仍是 WIP；未宣称单一事实源完成，也未删除自有写路径（避免双写/断流）。
