@@ -1328,8 +1328,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   tools: true,
                   inputTokens: Token.estimateValue(msgs),
                   outputTokens: 1024,
-                  seed: lastUser.id,
+                  seed: undefined,
                 }
+              : undefined,
+            ModelRouting.isAuto(task.model)
+              ? `${model.providerID}::${encodeURIComponent(model.id)}`
               : undefined,
           )
         : model
@@ -2276,6 +2279,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         // 3 次契约计数,超限后续跑一步回灌的场景(巨型 skill 重读)仍可再压,三次用尽
         // 才诚实拒绝。新一轮用户消息自然重置。
         let compactionAttempts = 0
+        let autoExplored = false
         const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
         let estimateAfterAutoCompaction: MessageV2.CompactionPart | undefined
 
@@ -2340,6 +2344,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           // 的本地准备发出并争抢 provider 连接池。改为在 handle.process 之前启动。
 
           let routingPinnedScope: string | undefined
+          const autoSeed =
+            ModelRouting.isAuto(lastUser.model) && !lastAssistant && !autoExplored ? sessionID : undefined
           const model = yield* traceStage(
             "loop.getModel",
             { sessionID, step },
@@ -2354,7 +2360,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     tools: true,
                     inputTokens: Token.estimateValue(msgs),
                     outputTokens: 1024,
-                    seed: lastAssistant?.parentID === lastUser.id ? undefined : lastUser.id,
+                    seed: autoSeed,
                   }
                 : undefined,
               lastAssistant
@@ -2365,6 +2371,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               },
             ),
           )
+          if (autoSeed) autoExplored = true
           const task = tasks.pop()
 
           if (task?.type === "subtask") {

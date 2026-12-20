@@ -675,8 +675,9 @@ const live: Layer.Layer<
                   if (sent >= 3 || spent >= budget)
                     return Stream.fail(new Error("Auto 恢复预算已耗尽，请重试或手动选择模型"))
                   const selected = yield* Effect.gen(function* () {
+                    const selectionReq = input.routingPinned ? { ...req, seed: undefined } : req
                     if (attempted.size !== 0 || !input.routingPinned)
-                      return yield* ModelRouting.select(provider, cfg, req, attempted, undefined, expectedScope, true)
+                      return yield* ModelRouting.select(provider, cfg, selectionReq, attempted, undefined, expectedScope, true)
                     const checked = yield* ModelRouting.validate(
                       provider,
                       cfg,
@@ -691,7 +692,15 @@ const live: Layer.Layer<
                         return yield* Effect.fail(new Error("Auto 本地重选次数已达上限，请重试或手动选择模型"))
                       localRetries += 1
                       if (error.requirements) req = error.requirements
-                      return yield* ModelRouting.select(provider, cfg, req, attempted, undefined, expectedScope, true)
+                      return yield* ModelRouting.select(
+                        provider,
+                        cfg,
+                        input.routingPinned ? { ...req, seed: undefined } : req,
+                        attempted,
+                        undefined,
+                        expectedScope,
+                        true,
+                      )
                     }
                     return yield* Effect.fail(error)
                   })

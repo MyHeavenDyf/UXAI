@@ -11,7 +11,8 @@ import { usable } from "./overflow"
 import type { LLM } from "./llm"
 
 export const AUTO = { providerID: "auto", modelID: "auto" } as const
-const AFFINITY_SPEED_TOLERANCE = 1.2
+const SPEED_SWITCH_RATIO = 0.2
+const SPEED_SWITCH_MIN_SAVING_MS = 2_000
 export const isAuto = (model: { providerID: string; modelID: string }) =>
   model.providerID === AUTO.providerID && model.modelID === AUTO.modelID
 
@@ -62,7 +63,7 @@ export function requirements(input: LLM.StreamInput): Requirements {
     outputTokens: Math.min(ProviderTransform.maxOutputTokens(input.model), 1024),
     npm: input.model.api.npm,
     candidates: input.user.model.candidates,
-    seed: input.user.id,
+    seed: input.sessionID,
   }
 }
 
@@ -271,29 +272,31 @@ function sortPool(
   kind: SpeedKind | undefined,
   attempted: ReadonlySet<string>,
 ) {
-  const topTier = Math.min(...pool.map((item) => item.tier))
-  const top = pool.filter((item) => item.tier === topTier)
-  const measured = top.flatMap((item) => (item.ect === null ? [] : [item.ect]))
-  const fastest = measured.length ? Math.min(...measured) : undefined
-  const currentItem = top.find((item) => item.key === current)
-  const affinity =
-    currentItem &&
-    (fastest === undefined ||
-      (currentItem.ect !== null && currentItem.ect <= fastest * AFFINITY_SPEED_TOLERANCE))
-      ? current
-      : undefined
   const compare = (a: Candidate, b: Candidate) =>
     a.tier - b.tier ||
     Number(a.suspectedSlow) - Number(b.suspectedSlow) ||
-    Number(b.key === affinity) - Number(a.key === affinity) ||
     Number(a.ect === null) - Number(b.ect === null) ||
     (a.ect ?? 0) - (b.ect ?? 0) ||
     a.key.localeCompare(b.key)
   const sorted = poolSafe
-    ? pool.sort(compare)
+    ? [...pool].sort(compare)
     : pool.sort((a, b) => a.tier - b.tier || b.usable - a.usable || compare(a, b))
   if (!poolSafe) return sorted
-  return explore(sorted, req.seed, attempted.size === 0, kind, req.inputTokens)
+  const currentItem = current ? pool.find((item) => item.key === current) : undefined
+  let result = sorted
+  if (currentItem && !currentItem.suspectedSlow) {
+    const winner = sorted[0]
+    const credible = currentItem.ect !== null && winner.ect !== null
+    const switchForSpeed =
+      credible &&
+      winner.ect! < currentItem.ect! * (1 - SPEED_SWITCH_RATIO) &&
+      currentItem.ect! - winner.ect! >= SPEED_SWITCH_MIN_SAVING_MS
+    if (currentItem.key !== winner.key && !switchForSpeed) {
+      result = [currentItem, ...sorted.filter((item) => item.key !== currentItem.key)]
+    }
+  }
+  if (current) return result
+  return explore(result, req.seed, attempted.size === 0, kind, req.inputTokens)
 }
 
 export const select = (

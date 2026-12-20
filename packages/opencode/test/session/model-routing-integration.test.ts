@@ -131,7 +131,7 @@ async function project(
           ModelStatus.track.firstToken(requestID, 100)
           ModelStatus.track.end(requestID, "success")
         })
-      const sessionID = SessionID.make("ses_routing")
+      const sessionID = SessionID.make("ses_routing_0")
       await fn({
         model,
         sessionID,
@@ -832,6 +832,38 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       })
       expect(Exit.isSuccess(exit)).toBe(true)
       expect(state.sends).toEqual(["a"])
+    })
+  })
+  test("same session keeps the same model across 20 ordinary text messages without speed samples", async () => {
+    state.handler = () => success()
+    await project(async (input) => {
+      for (let index = 0; index < 20; index++) {
+        const exit = await drain({
+          ...input,
+          user: { ...input.user, id: MessageID.make(`msg_same_session_${index}`) },
+          messages: [{ role: "user", content: `turn ${index}` }],
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+      }
+      expect(state.sends).toHaveLength(20)
+      expect(new Set(state.sends).size).toBe(1)
+      expect(state.sends[0]).toBe("a")
+    })
+  })
+  test("different new sessions still distribute model selection", async () => {
+    state.handler = () => success()
+    await project(async (input) => {
+      for (let index = 0; index < 16; index++) {
+        const sessionID = SessionID.make(`ses_new_session_${index}`)
+        const exit = await drain({
+          ...input,
+          sessionID,
+          user: { ...input.user, id: MessageID.make(`msg_new_session_${index}`), sessionID },
+          messages: [{ role: "user", content: "hello" }],
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+      }
+      expect(new Set(state.sends).size).toBeGreaterThan(1)
     })
   })
   test("concurrent sessions keep candidate scopes isolated", async () => {

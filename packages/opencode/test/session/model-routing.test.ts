@@ -70,12 +70,12 @@ describe("Auto hard filters and deterministic health tiers", () => {
       ranked([healthy, { ...healthy, availability: "busy" }, healthy], req, new Set(), "openai::b")[0].model.id,
     ).toBe(ModelID.make("a"))
   })
-  test("all green models without speed samples use stable user message hashing", () => {
+  test("all green models without speed samples use stable session hashing", () => {
     const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
     const run = (seed: string) =>
       ModelRouting.rank(models, { ...req, seed }, () => missing, new Set())[0].model.id
-    expect(run("msg-hash-a")).toBe(run("msg-hash-a"))
-    const seen = new Set(Array.from({ length: 32 }, (_, index) => run(`msg-hash-${index}`)))
+    expect(run("ses-hash-a")).toBe(run("ses-hash-a"))
+    const seen = new Set(Array.from({ length: 32 }, (_, index) => run(`ses-hash-${index}`)))
     expect(seen.size).toBeGreaterThan(1)
     expect(seen.has(ModelID.make("a"))).toBe(true)
   })
@@ -155,6 +155,103 @@ describe("Auto hard filters and deterministic health tiers", () => {
     const normal = { ...healthy, ttftMs: 100 }
     expect(ranked([suspected, normal, healthy])[0].model.id).toBe(ModelID.make("b"))
     expect(ranked([{ ...healthy, ttftMs: 50 }, normal, healthy])[0].model.id).toBe(ModelID.make("a"))
+  })
+  test("session affinity keeps current unless a credible speed advantage saves >20% and >=2s", () => {
+    const speedReq = { ...req, tools: false, outputTokens: 1 }
+    const at = (current: number, candidate: number, currentKey = "openai::b") =>
+      ModelRouting.rank(
+        models,
+        speedReq,
+        (key) => {
+          if (key.endsWith("::a")) return { ...healthy, ttftMs: candidate }
+          if (key.endsWith("::b")) return { ...healthy, ttftMs: current }
+          return { ...healthy, ttftMs: 9999 }
+        },
+        new Set(),
+        currentKey,
+      )[0].model.id
+    // 轻微波动（约 10%）与节省不足 2s 的明显加速都不切换
+    expect(at(2_000, 1_800)).toBe(ModelID.make("b"))
+    expect(at(2_000, 1_500)).toBe(ModelID.make("b"))
+    // 超过 20% 且预计节省 >=2s 才切换
+    expect(at(4_000, 1_000)).toBe(ModelID.make("a"))
+  })
+  test("performance unknown or risky current model never blocks normal switching", () => {
+    const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    const currentMissing = ModelRouting.rank(
+      models,
+      { ...req, seed: "ses-affinity" },
+      (key) => (key.endsWith("::b") ? missing : healthy),
+      new Set(),
+      "openai::b",
+    )[0].model.id
+    expect(currentMissing).toBe(ModelID.make("b"))
+    // 有效会话亲和性不会被探索覆盖
+    const noExploreOverride = ModelRouting.rank(
+      models,
+      { ...req, seed: "ses_routing_0" },
+      () => missing,
+      new Set(),
+      "openai::b",
+    )[0].model.id
+    expect(noExploreOverride).toBe(ModelID.make("b"))
+    // 当前模型有明确性能异常时不保留亲和性
+    const risky = ModelRouting.rank(
+      models,
+      req,
+      (key) => (key.endsWith("::b") ? { ...healthy, ttftMs: 50, performanceSlow: true } : healthy),
+      new Set(),
+      "openai::b",
+    )[0].model.id
+    expect(risky).toBe(ModelID.make("a"))
+  })
+  test("current affinity yields to capacity, health and multimodal capability changes", () => {
+    const cfg = {} as Config.Info
+    const small = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 10_000, output: 8192 } })
+    const large = ProviderTest.model({ id: ModelID.make("b"), limit: { context: 200_000, output: 8192 } })
+    const capacity = ModelRouting.rank(
+      [small, large],
+      { ...req, candidates: ["openai/a", "openai/b"], inputTokens: 9_000, tools: false },
+      (key) => (key.endsWith("::a") ? healthy : { ...healthy, ttftMs: 500 }),
+      new Set(),
+      "openai::a",
+      undefined,
+      cfg,
+    )[0].model.id
+    expect(capacity).toBe(ModelID.make("b"))
+    const health = ranked(
+      [
+        { ...healthy, availability: "unavailable" },
+        { ...healthy, ttftMs: 500 },
+        { ...healthy, availability: "unavailable" },
+      ],
+      req,
+      new Set(),
+      "openai::a",
+    )[0].model.id
+    expect(health).toBe(ModelID.make("b"))
+    const visionModels = [
+      ProviderTest.model({ id: ModelID.make("a") }),
+      ProviderTest.model({
+        id: ModelID.make("b"),
+        capabilities: {
+          ...ProviderTest.model().capabilities,
+          input: { ...ProviderTest.model().capabilities.input, image: true },
+        },
+      }),
+    ]
+    const vision = ModelRouting.rank(
+      visionModels,
+      {
+        ...req,
+        candidates: ["openai/a", "openai/b"],
+        modalities: new Set(["text", "image"]),
+      },
+      () => healthy,
+      new Set(),
+      "openai::a",
+    )[0].model.id
+    expect(vision).toBe(ModelID.make("b"))
   })
   test("task-specific performanceSlow demotes only within the matching routing snapshot", () => {
     const slow = { ...healthy, ttftMs: 50, performanceSlow: true }
