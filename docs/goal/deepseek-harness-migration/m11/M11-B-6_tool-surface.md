@@ -1,7 +1,7 @@
 # M11-B-6 / G2 工具面快照（WIP）
 
-- 日期：2026-12-20（第一百八十、二百批）
-- 状态：WIP（工具面快照 + S2 写适配/读合并/SSE/恢复证据 + 当前 HEAD runtime 0.3 全量；G2 仍缺 jobs、S3、server/app 当前 HEAD 全量与 G2 报告）
+- 日期：2026-12-20（第一百八十、二百、二百零一批）
+- 状态：WIP（工具面快照 + S2 写适配/读合并/SSE/恢复证据 + 当前 HEAD runtime/server/app/desktop 全量与 typecheck；G2 仍缺 jobs、S3 与 G2 报告）
 - 命令（`packages/opencode`，真实 DSH）：
   - 0.3：`OCTO_DSH_BIN=…/dsh03/... OCTO_NODE_BIN=…/.tmp/node24 OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime/service.integration.test.ts -t "exposes the essential DSH tool surface" --timeout 300000`
   - 0.2.2：同上，`OCTO_DSH_BIN=…/.tmp/dsh/...`
@@ -20,7 +20,7 @@
 - **原生 multi-agent 工具在 0.3 与 0.2.2 都模型可见**：`team_task_create/list/get/update`、`get_goal/create_goal/update_goal`、`subagent`/`subagent_fork`/`send_message`/`list_agents`/`wait_agent`、`todo_write`、`job_kill/job_list/job_output`。
 - **产品计划工具仍有 9 个 `octo_plan_*` 暴露**：create/claim/complete/fail/status/ready 已按 board source 做薄包装，cancel 为 plan 级 `beginCancel`，checkpoint/milestone 保持 overlay；D-C4-2 的「逐步下线/S3 收敛」尚未实施；工具面尚未收敛到单一原生面。
 - **版本差异**：0.3 有 `document_*` 三件套；0.2.2 有 `office_*` 三件套与 `working_directory`。两边都保留 `team_task_*`/`goal_*`/`job_*`/`octo_plan_*`。
-- **G2 仍未达成**：jobs 写桥/`ctx.jobs` 接入 dispatch、S3 清理、当前 HEAD 的 server/app 全量回归、G2 报告未完成；`plan.step` 仍为 overlay/cache，尚未改为 no-step-row 方案。
+- **G2 仍未达成**：jobs 写桥/`ctx.jobs` 接入 dispatch、S3 清理、G2 报告未完成；`plan.step` 仍为 overlay/cache，尚未改为 no-step-row 方案。server DSH 10 条失败均为已知类别（5 UI fallback + Studio board + 4 M10-C-3 preset drift），无新增；app fail/errors 与上一轮相同（工作区含并发未提交 app 改动）。
 
 ## S2 证据（第一百八十七～一百九十九批）
 
@@ -30,9 +30,13 @@
 - 测试：stub `m11-b3-plan-board.test.ts` **20 pass**；真实 DSH `M11-B-3` 0.3/0.2.2 各 **5 pass**；`m8-b05-bridges.test.ts` **25 pass**；agent-tasks 服务端 **24 pass**；`m11-b3-plan-board` + `task-plan` **54 pass**；opencode typecheck exit 0。
 - `plan.step` 仍保留作为 overlay/cache；`octo_plan_*` 9 个工具仍暴露；S3 清理与逐步下线未做。
 
-## 当前 HEAD 全量（第二百批）
+## 当前 HEAD 全量（第二百/二百零一批）
 
-- HEAD：`653ad9346`。
+- 被测 code HEAD：`653ad9346`；第二百零一批的 server/app/desktop 在文档 HEAD `8e93357e9` 上重跑（代码未变）。
 - runtime 0.3 全量：`OCTO_DSH_BIN=.tmp/dsh03/... OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime --timeout 300000` → **728 pass / 9 skip / 0 fail**（737 tests / 101 files，718.19s），exit 0。
 - runtime 0.2.2 全量：同上命令，`OCTO_DSH_BIN=.tmp/dsh/...` → **728 pass / 9 skip / 0 fail**（737 tests / 101 files，545.90s），exit 0。
-- server DSH / in-tree、packages/app 当前 HEAD 全量：尚未重跑；上一轮 M11-0-14 基线为 server DSH **311/1/11**、in-tree **317/1/5**、app **2095/278/3**（app 工作区含并发未提交改动）。
+- server DSH 0.3 全量：**312 pass / 1 todo / 10 fail**（323 tests / 54 files，92.55s），exit 1；失败为 5 UI fallback + Studio board + 4 M10-C-3 preset drift（上一轮基线 311/1/11，无新增，少 1 条）。
+- server in-tree 全量：**317 pass / 1 todo / 5 fail**（323 tests / 54 files，91.85s），exit 1；失败为 5 UI fallback（与基线相同）。
+- packages/app 全量：**2098 pass / 278 fail / 3 errors**（2376 tests / 225 files，45.80s），exit 1；fail/errors 与上一轮 2095/278/3 相同（+3 pass），工作区含并发未提交 app 改动。
+- packages/desktop 全量：**338 pass / 0 fail**（338 tests / 31 files，48.76s），exit 0。
+- typecheck：app / opencode / desktop 均 exit 0。

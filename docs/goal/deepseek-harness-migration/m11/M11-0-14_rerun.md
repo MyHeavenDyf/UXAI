@@ -36,9 +36,13 @@
 - runtime 双版本、server 双口径、desktop、typecheck 的当前结果已刷新；无新增失败（server 11/5 为基线已知）。
 - **M11-0-14 未完成**：0.3 打包、GUI 与最终 SHA 重签待补。
 
-## 5. 2026-12-20 后续（M11-B S2 收口后，当前 HEAD `653ad9346`）
+## 5. 2026-12-20 后续（M11-B S2 收口后，code HEAD `653ad9346`；server/app/desktop 在 docs HEAD `8e93357e9` 重跑）
 
 - runtime 0.3 全量：`OCTO_DSH_BIN=.tmp/dsh03/... OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime --timeout 300000` → **728 pass / 9 skip / 0 fail**（737 tests / 101 files，718.19s），exit 0。
 - runtime 0.2.2 全量：同上，`OCTO_DSH_BIN=.tmp/dsh/...` → **728 pass / 9 skip / 0 fail**（737 tests / 101 files，545.90s），exit 0。
-- server DSH / in-tree、packages/app 尚未在当前 HEAD 重跑；上方 311/1/11、317/1/5、2095/278/3 为上一轮基线（app 工作区含并发未提交改动）。
+- server DSH 0.3 全量：**312 pass / 1 todo / 10 fail**（323 tests / 54 files，92.55s），exit 1；失败为 5 UI fallback + Studio board + 4 M10-C-3 preset drift（上一轮基线 311/1/11，无新增，少 1 条）。
+- server in-tree 全量：**317 pass / 1 todo / 5 fail**（323 tests / 54 files，91.85s），exit 1；失败为 5 UI fallback（与基线相同）。
+- packages/app 全量：**2098 pass / 278 fail / 3 errors**（2376 tests / 225 files，45.80s），exit 1；fail/errors 与上一轮 2095/278/3 相同（+3 pass），工作区含并发未提交 app 改动。
+- packages/desktop 全量：**338 pass / 0 fail**（338 tests / 31 files，48.76s），exit 0。
+- typecheck：app / opencode / desktop 均 exit 0。
 - 当前 HEAD 仍未重打包，GUI 全路径（C-1 四入口受 onboarding gate 阻塞）、最终 SHA 重签仍待补；M11-0-14 未完成。

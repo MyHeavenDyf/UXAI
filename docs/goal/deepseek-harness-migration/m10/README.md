@@ -500,6 +500,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `ea2b60991` — M11-B-3 C-4 S2 产品 API detail/list read merge
 - `f34ae459a` — M11-B-3 C-4 S2 board SSE 轮询（按 source）
 - 第二百批（验证，被测 HEAD `653ad9346`）— M11-B-6 当前 HEAD runtime 0.3/0.2.2 全量 728/9/0
+- 第二百零一批（验证，docs HEAD `8e93357e9`）— M11-B-6 当前 HEAD server/app/desktop 全量（DSH 312/1/10、in-tree 317/1/5、app 2098/278/3、desktop 338/0）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
