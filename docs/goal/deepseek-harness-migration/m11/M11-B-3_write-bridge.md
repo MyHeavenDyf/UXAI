@@ -39,7 +39,7 @@
 - `plan-tools.ts`：`octo_plan_create` 在 flag=`write` 时创建 board plan；`claim/complete/fail` 按 plan `source` 路由到 `PlanBoard`；legacy plan 行为不变。
 - `TaskPlan`：board plan 的直接 `claim/complete/fail` 被 `withBoardWrite` 单写守卫拒绝；`PlanStatus` 增加 `source`/`boardSyncState`/`boardFailure`。
 - 测试：`m11-b3-plan-board.test.ts` **9 pass**（create/依赖、claim/complete CAS、fail release/delete、claim 回滚、stale revision、直接写拒绝、冷会话、completion 后 board 失败、依赖任务 fail 回退 release）；legacy `task-plan` + `task-registry` + `m10-c4-s1/s2` + `task-board-mapping` **76 pass**；真实 DSH 0.3 / 0.2.2 `service.integration.test.ts -t "M11-B-3"` 各 **4 pass**（board plan create/claim/complete + 依赖 blockedBy + fail→release→终态 fail + DSH 任务板状态校验）；opencode typecheck exit 0。
-- 已知限制：产品 `plan.step` 行暂保留作为 overlay/cache（不是 no-step-row 方案）；`status/ready` 读产品 cache，未实时合并 DSH；DSH 原生 `team_task_*` 直接写 board 不会更新产品 cache/SSE；`checkpoint/milestone` 仍走 legacy；host 恢复/`task-bridge` 未收口；真实 DSH 已验证 create/claim/complete/依赖/fail 回退/cancel；DSH 默认 `write`（in-tree off；`off` 可回退）。
+- 已知限制：产品 `plan.step` 行暂保留作为 overlay/cache（不是 no-step-row 方案）；`status/ready` 读产品 cache，未实时合并 DSH；DSH 原生 `team_task_*` 直接写 board 不会更新产品 cache/SSE；`checkpoint/milestone` 仍走 legacy；host 恢复/`task-bridge` 已 board-aware（默认 write），但 legacy/task-plan overlay 写路径仍在；真实 DSH 已验证 create/claim/complete/依赖/fail 回退/cancel；DSH 默认 `write`（in-tree off；`off` 可回退）。
 
 ## Phase 2：cancel / pause / resume 与单写守卫扩展（第一百九十一/一百九十二批）
 
