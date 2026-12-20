@@ -1636,6 +1636,29 @@ export async function killRuntimeJob(sessionID: string, jobId: string) {
   return runtime.control.killJob(mapping.dshSessionID, jobId)
 }
 
+/** Start the native job that represents a dispatch action (M11-B-3, C-4 S2). */
+export async function startRuntimeJob(
+  sessionID: string,
+  input: { kind?: string; label?: string; prompt?: string; requestId?: string } = {},
+) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.startJob(mapping.dshSessionID, input)
+}
+
+/** Settle a host-owned dispatch job (M11-B-3, C-4 S2). */
+export async function completeRuntimeJob(
+  sessionID: string,
+  jobId: string,
+  input: { status?: "completed" | "failed"; detail?: string; result?: string } = {},
+) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.completeJob(mapping.dshSessionID, jobId, input)
+}
+
 /** The root of one DSH session's subagent tree and its capacity (M10-C-4 S1). */
 export async function getRuntimeSubagentTree(sessionID: string) {
   const mapping = mappingFor(sessionID)

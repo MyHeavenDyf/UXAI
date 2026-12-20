@@ -37,6 +37,9 @@ const GOAL = {
 
 function composition(overrides: Record<string, unknown> = {}) {
   const calls: Array<{ method: string; args: unknown[] }> = []
+  const state: {
+    hooks?: { cancel: (reason?: string) => void; done: Promise<unknown> }
+  } = {}
   const base: Record<string, unknown> = {
     agents: { get: (id: string) => (id === ROOT ? rootAgent : undefined) },
     agentTeams: {
@@ -84,6 +87,16 @@ function composition(overrides: Record<string, unknown> = {}) {
       },
     },
     jobs: {
+      start: (spec: {
+        run: (job: { id: string; append: (text: string) => void; updateProgress: (line: string) => void }) => {
+          cancel: (reason?: string) => void
+          done: Promise<unknown>
+        }
+      }) => {
+        calls.push({ method: "jobs.start", args: [spec] })
+        state.hooks = spec.run({ id: "dispatch-1", append() {}, updateProgress() {} })
+        return "dispatch-1"
+      },
       list: (...args: unknown[]) => {
         calls.push({ method: "jobs.list", args })
         return []
@@ -98,7 +111,7 @@ function composition(overrides: Record<string, unknown> = {}) {
       },
     },
   }
-  return { services: { ...base, ...overrides }, calls }
+  return { services: { ...base, ...overrides }, calls, state }
 }
 
 const open: Array<{ close: () => void }> = []
@@ -116,6 +129,7 @@ async function start(services: Record<string, unknown> = composition().services)
     get: (name: string) => services[name],
     sessions: { get: (id: string) => (id === ROOT ? { id: ROOT } : undefined) },
     sessionPersistence: {},
+    sessionController: services.sessionController,
   }
   const written: string[] = []
   const original = process.stderr.write.bind(process.stderr)
@@ -363,5 +377,83 @@ describe("M11-B-3: background jobs read/kill through ctx.jobs", () => {
     const kill = await post(url, "/session/jobs/kill", { sessionId: ROOT, jobId: "bash-1" })
     expect(kill.status).toBe(501)
     expect(kill.body).toMatchObject({ error: { code: "NOT_MOUNTED" } })
+  }, 30_000)
+
+  test("start creates a native prompt job and settles when the prompt is accepted", async () => {
+    const promptCalls: unknown[] = []
+    const { services, calls, state } = composition({
+      sessionController: {
+        prompt: async (request: unknown) => {
+          promptCalls.push({ request })
+          return { accepted: true }
+        },
+      },
+    })
+    const url = await start(services)
+    const started = await post(url, "/session/jobs/start", {
+      sessionId: ROOT,
+      kind: "dispatch",
+      label: "continue plan",
+      prompt: "continue",
+      requestId: "req-1",
+    })
+    expect(started.status).toBe(200)
+    expect(started.body).toEqual({ live: true, jobId: "dispatch-1" })
+    expect(calls[0]).toMatchObject({
+      method: "jobs.start",
+      args: [{ kind: "dispatch", label: "continue plan", owner: ROOT }],
+    })
+    expect(await state.hooks?.done).toEqual({ status: "completed", detail: "accepted" })
+    expect(promptCalls).toHaveLength(1)
+    expect(promptCalls[0]).toMatchObject({
+      request: {
+        sessionId: ROOT,
+        requestId: "req-1",
+        mode: "queue",
+        content: [{ type: "text", text: "continue" }],
+      },
+    })
+
+    const cold = await post(url, "/session/jobs/start", { sessionId: "ses_cold", prompt: "continue" })
+    expect(cold.status).toBe(409)
+    expect(cold.body).toMatchObject({ error: { code: "SESSION_NOT_LIVE" } })
+  }, 30_000)
+
+  test("a host-owned job settles through complete; unknown jobs are explicit", async () => {
+    const { services, calls, state } = composition()
+    const url = await start(services)
+    const started = await post(url, "/session/jobs/start", { sessionId: ROOT, label: "host dispatch" })
+    expect(started.status).toBe(200)
+    expect(started.body).toEqual({ live: true, jobId: "dispatch-1" })
+    expect(calls[0]).toMatchObject({
+      method: "jobs.start",
+      args: [{ kind: "dispatch", label: "host dispatch", owner: ROOT }],
+    })
+    const completed = await post(url, "/session/jobs/complete", {
+      sessionId: ROOT,
+      jobId: "dispatch-1",
+      status: "completed",
+      result: "ok",
+    })
+    expect(completed.status).toBe(200)
+    expect(completed.body).toEqual({ live: true, jobId: "dispatch-1", status: "completed" })
+    expect(await state.hooks?.done).toEqual({ status: "completed", result: "ok" })
+
+    const again = await post(url, "/session/jobs/complete", { sessionId: ROOT, jobId: "dispatch-1" })
+    expect(again.status).toBe(404)
+    expect(again.body).toMatchObject({ error: { code: "JOB_NOT_FOUND" } })
+    const cold = await post(url, "/session/jobs/complete", { sessionId: "ses_cold", jobId: "dispatch-1" })
+    expect(cold.status).toBe(409)
+    expect(cold.body).toMatchObject({ error: { code: "SESSION_NOT_LIVE" } })
+  }, 30_000)
+
+  test("a missing job registry is NOT_MOUNTED for start and complete", async () => {
+    const url = await start({ agents: { get: () => rootAgent } })
+    const startResult = await post(url, "/session/jobs/start", { sessionId: ROOT, prompt: "x" })
+    expect(startResult.status).toBe(501)
+    expect(startResult.body).toMatchObject({ error: { code: "NOT_MOUNTED" } })
+    const complete = await post(url, "/session/jobs/complete", { sessionId: ROOT, jobId: "dispatch-1" })
+    expect(complete.status).toBe(501)
+    expect(complete.body).toMatchObject({ error: { code: "NOT_MOUNTED" } })
   }, 30_000)
 })

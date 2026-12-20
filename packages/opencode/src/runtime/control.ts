@@ -136,6 +136,17 @@ export type RuntimeJobKill = {
   outcome?: "requested" | "already-finished"
 }
 
+export type RuntimeJobStart = {
+  live: true
+  jobId: string
+}
+
+export type RuntimeJobComplete = {
+  live: true
+  jobId: string
+  status: "completed" | "failed"
+}
+
 export type RuntimeSubagentTree = {
   live: boolean
   root?: { sessionId: string; isSelf: boolean } | null
@@ -443,6 +454,23 @@ export class ControlPlane {
   /** Stop one background job on a human's behalf (M11-B-3). */
   killJob(sessionId: string, jobId: string) {
     return this.request<RuntimeJobKill>("POST", "/session/jobs/kill", { sessionId, jobId })
+  }
+
+  /** Start the native job that represents a dispatch action (M11-B-3, C-4 S2). */
+  startJob(
+    sessionId: string,
+    input: { kind?: string; label?: string; prompt?: string; requestId?: string } = {},
+  ) {
+    return this.request<RuntimeJobStart>("POST", "/session/jobs/start", { sessionId, ...input })
+  }
+
+  /** Settle a host-owned dispatch job (M11-B-3, C-4 S2). */
+  completeJob(
+    sessionId: string,
+    jobId: string,
+    input: { status?: "completed" | "failed"; detail?: string; result?: string } = {},
+  ) {
+    return this.request<RuntimeJobComplete>("POST", "/session/jobs/complete", { sessionId, jobId, ...input })
   }
 
   /** The root of the session's subagent tree and the tree's capacity (M10-C-4 S1, read-only). */

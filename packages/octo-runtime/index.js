@@ -14,7 +14,7 @@
  * @module @octo-agent-ai/dsh-runtime-plugin
  */
 
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 
 export const name = 'octo-runtime'
@@ -656,6 +656,8 @@ export function apply(ctx, config = {}) {
   }
   const host = config.host ?? '127.0.0.1'
   const requestedPort = config.port ?? 0
+  /** Host-owned dispatch jobs that settle through POST /session/jobs/complete. */
+  const pendingDispatchJobs = new Map()
 
   /** @type {Set<{ res: import('node:http').ServerResponse, sessionId?: string }>} */
   const subscribers = new Set()
@@ -1216,6 +1218,108 @@ export function apply(ctx, config = {}) {
       } catch (error) {
         throw bridgeError(error)
       }
+    },
+    // M11-B-3 (C-4 S2): create the native job that represents a dispatch
+    // action. With a prompt the job owns the DSH prompt admission (idempotent
+    // by requestId) and settles when the prompt is accepted; without one the
+    // host owns the work and settles it through /session/jobs/complete.
+    'POST /session/jobs/start': async (_url, body) => {
+      const sessionId = sessionIdOf(body?.sessionId)
+      const jobs = ctx.get('jobs')
+      if (jobs === undefined || typeof jobs.start !== 'function') {
+        throw notMountedError('this composition mounts no job registry')
+      }
+      const agent = requireLiveAgent(ctx, sessionId)
+      const kind = typeof body?.kind === 'string' && body.kind.length > 0 ? body.kind : 'dispatch'
+      const label = typeof body?.label === 'string' && body.label.length > 0 ? body.label : 'task dispatch'
+      const prompt = typeof body?.prompt === 'string' && body.prompt.length > 0 ? body.prompt : undefined
+      const requestId =
+        typeof body?.requestId === 'string' && body.requestId.length > 0 ? body.requestId : randomUUID()
+      const controller = new AbortController()
+      let settle
+      const done = new Promise((resolve) => {
+        settle = resolve
+      })
+      let settled = false
+      const finish = (outcome) => {
+        if (settled) return
+        settled = true
+        settle(outcome)
+      }
+      let jobId
+      const hooks = {
+        cancel: (reason) => {
+          controller.abort()
+          finish({
+            status: 'killed',
+            ...(typeof reason === 'string' && reason.length > 0 ? { detail: reason } : {}),
+          })
+          if (jobId !== undefined) pendingDispatchJobs.delete(jobId)
+        },
+        done,
+      }
+      try {
+        jobId = jobs.start({
+          kind,
+          label,
+          owner: agent.id,
+          run: () => {
+            if (prompt !== undefined) {
+              const controllerSvc = ctx.sessionController
+              if (controllerSvc === undefined || typeof controllerSvc.prompt !== 'function') {
+                finish({ status: 'failed', detail: 'session controller unavailable' })
+                return hooks
+              }
+              Promise.resolve()
+                .then(() =>
+                  controllerSvc.prompt(
+                    {
+                      sessionId,
+                      requestId,
+                      mode: 'queue',
+                      content: [{ type: 'text', text: prompt }],
+                    },
+                    controller.signal,
+                  ),
+                )
+                .then((value) => {
+                  if (!controller.signal.aborted) {
+                    finish({ status: 'completed', detail: value?.accepted === true ? 'accepted' : 'not accepted' })
+                  }
+                })
+                .catch((error) => {
+                  if (!controller.signal.aborted) finish({ status: 'failed', detail: String(error?.message ?? error) })
+                })
+            }
+            return hooks
+          },
+        })
+      } catch (error) {
+        throw bridgeError(error)
+      }
+      if (prompt === undefined) pendingDispatchJobs.set(jobId, { finish })
+      return { live: true, jobId }
+    },
+    'POST /session/jobs/complete': async (_url, body) => {
+      const sessionId = sessionIdOf(body?.sessionId)
+      const jobId = jobIdOf(body?.jobId)
+      const jobs = ctx.get('jobs')
+      if (jobs === undefined || typeof jobs.start !== 'function') {
+        throw notMountedError('this composition mounts no job registry')
+      }
+      requireLiveAgent(ctx, sessionId)
+      const entry = pendingDispatchJobs.get(jobId)
+      if (entry === undefined) {
+        throw Object.assign(new Error(`unknown dispatch job ${jobId}`), { code: 'JOB_NOT_FOUND' })
+      }
+      pendingDispatchJobs.delete(jobId)
+      const status = body?.status === 'failed' ? 'failed' : 'completed'
+      entry.finish({
+        status,
+        ...(typeof body?.detail === 'string' && body.detail.length > 0 ? { detail: body.detail } : {}),
+        ...(typeof body?.result === 'string' ? { result: body.result } : {}),
+      })
+      return { live: true, jobId, status }
     },
     // M10-C-4 S1: the root of the session's subagent tree and the tree's
     // shared capacity. `capacity` stays `null` when the runtime cannot report
