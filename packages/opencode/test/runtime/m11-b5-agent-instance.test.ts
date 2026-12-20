@@ -193,6 +193,32 @@ describe("M11-B-5 / M10-E agent instance enrichment", () => {
   })
 })
 
+describe("M11-B-5 / M10-E finishedAt evidence", () => {
+  test("finishedAt comes from the last DSH turn end and is suppressed while a turn is active", () => {
+    expect(
+      buildAgentInstance({ dshSessionID: "ses_1", live: true, lastTurnEnd: { kind: "completed", at: 1234 } })
+        .finishedAt,
+    ).toBe(1234)
+    expect(
+      buildAgentInstance({
+        dshSessionID: "ses_2",
+        live: true,
+        running: false,
+        timing: { lastTurnCompleted: true, lastTurnEndedAt: 5678 },
+      }).finishedAt,
+    ).toBe(5678)
+    expect(
+      buildAgentInstance({
+        dshSessionID: "ses_3",
+        live: true,
+        running: true,
+        timing: { active: { since: 1, through: 2 }, lastTurnEndedAt: 5678 },
+      }).finishedAt,
+    ).toBeUndefined()
+    expect(buildAgentInstance({ dshSessionID: "ses_4", live: false }).finishedAt).toBeUndefined()
+  })
+})
+
 describe("M11-B-5 / M10-E agent instance status evidence", () => {
   test("waiting states come from open calls and pending approvals", () => {
     expect(

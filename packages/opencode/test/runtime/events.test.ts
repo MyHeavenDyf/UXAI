@@ -22,6 +22,7 @@ describe("runtime event mapping", () => {
       seq: 10,
       turn: 1,
       reason: { kind: "aborted" },
+      time: 1,
     })
   })
 

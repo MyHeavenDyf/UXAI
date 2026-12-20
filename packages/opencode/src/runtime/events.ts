@@ -3,7 +3,7 @@
 export type RuntimeEvent =
   | { type: "session.status"; sessionId: string; status: "running" | "idle" }
   | { type: "turn.started"; sessionId: string; seq: number; turn: number }
-  | { type: "turn.ended"; sessionId: string; seq: number; turn: number; reason: unknown }
+  | { type: "turn.ended"; sessionId: string; seq: number; turn: number; reason: unknown; time?: number }
   | { type: "step.started"; sessionId: string; seq: number; turn: number; step: number }
   | { type: "step.ended"; sessionId: string; seq: number; turn: number; step: number }
   | { type: "message.committed"; sessionId: string; seq: number; role: string; message: unknown; event?: unknown }
@@ -59,7 +59,14 @@ export function fromSessionEvent(sessionId: string, event: unknown): RuntimeEven
     case "turn/start":
       return { type: "turn.started", sessionId, seq, turn: Number(data.turn ?? 0) }
     case "turn/end":
-      return { type: "turn.ended", sessionId, seq, turn: Number(data.turn ?? 0), reason: data.reason ?? null }
+      return {
+        type: "turn.ended",
+        sessionId,
+        seq,
+        turn: Number(data.turn ?? 0),
+        reason: data.reason ?? null,
+        ...(typeof record.time === "number" ? { time: record.time } : {}),
+      }
     case "step/start":
       return { type: "step.started", sessionId, seq, turn: Number(data.turn ?? 0), step: Number(data.step ?? 0) }
     case "step/end":

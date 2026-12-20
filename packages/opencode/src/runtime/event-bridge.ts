@@ -82,7 +82,7 @@ type BridgeState = {
 export type RuntimeSessionActivity = {
   openToolCalls: Array<{ callId: string; name: string }>
   pendingApprovals: number
-  lastTurnEnd?: { turn?: number; kind?: string }
+  lastTurnEnd?: { turn?: number; kind?: string; at?: number }
 }
 
 /**
@@ -530,7 +530,7 @@ function readExitCode(
   /** DSH approval ids awaiting a decision, per session (approval/asked/decided). */
   const pendingApprovals = new Map<string, Set<string>>()
   /** DSH's own last turn/end kind, per session; cleared when a new turn starts. */
-  const lastTurnEnd = new Map<string, { turn?: number; kind?: string }>()
+  const lastTurnEnd = new Map<string, { turn?: number; kind?: string; at?: number }>()
   /** DSH event time of the latest committed user message (turn start for the UI). */
   const lastUserTime = new Map<string, number>()
   /**
@@ -947,6 +947,7 @@ function readExitCode(
       lastTurnEnd.set(event.sessionId, {
         ...(typeof event.turn === "number" ? { turn: event.turn } : {}),
         ...(kind.length > 0 ? { kind } : {}),
+        at: typeof event.time === "number" ? event.time : Date.now(),
       })
       pendingApprovals.delete(event.sessionId)
       const mapping = RuntimeSessionMap.get(event.sessionId)

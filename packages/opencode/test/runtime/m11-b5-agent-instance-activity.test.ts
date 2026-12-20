@@ -46,19 +46,19 @@ describe("M11-B-5 runtime session activity", () => {
       emit({ type: "tool.result", sessionId, seq: 5, callId: "c1", message: {} })
       expect(runtimeSessionActivity(sessionId)).toEqual({ openToolCalls: [], pendingApprovals: 0 })
 
-      emit({ type: "turn.ended", sessionId, seq: 6, turn: 1, reason: { kind: "error" } })
-      expect(runtimeSessionActivity(sessionId)?.lastTurnEnd).toEqual({ turn: 1, kind: "error" })
+      emit({ type: "turn.ended", sessionId, seq: 6, turn: 1, reason: { kind: "error" }, time: 1234 })
+      expect(runtimeSessionActivity(sessionId)?.lastTurnEnd).toEqual({ turn: 1, kind: "error", at: 1234 })
 
       // A new turn clears the previous terminal kind and stale approvals.
       emit({ type: "raw", sessionId, seq: 7, eventType: "approval/asked", data: { id: "ap2", toolName: "bash" } })
       emit({ type: "turn.started", sessionId, seq: 8, turn: 2 })
       expect(runtimeSessionActivity(sessionId)).toEqual({ openToolCalls: [], pendingApprovals: 0 })
 
-      emit({ type: "turn.ended", sessionId, seq: 9, turn: 2, reason: { kind: "completed" } })
+      emit({ type: "turn.ended", sessionId, seq: 9, turn: 2, reason: { kind: "completed" }, time: 2345 })
       expect(runtimeSessionActivity(sessionId)).toEqual({
         openToolCalls: [],
         pendingApprovals: 0,
-        lastTurnEnd: { turn: 2, kind: "completed" },
+        lastTurnEnd: { turn: 2, kind: "completed", at: 2345 },
       })
     } finally {
       detach()

@@ -162,6 +162,7 @@ describeM11B5("M11-B-5 agent instance family (real DSH)", () => {
     const rootInstance = view?.instances.find((item) => item.dshSessionID === rootMapping.dshSessionID)
     expect(rootInstance).toBeDefined()
     expect(rootInstance?.status).toBe("idle")
+    expect(rootInstance?.finishedAt).toBeNumber()
     expect(childInstance).toMatchObject({
       id: `dsh:${childSessionID}`,
       dshSessionID: childSessionID,
@@ -170,6 +171,7 @@ describeM11B5("M11-B-5 agent instance family (real DSH)", () => {
       origin: "subagent",
       status: "succeeded",
     })
+    expect(childInstance?.finishedAt).toBeNumber()
     expect(childInstance?.catalog).toMatchObject({ id: childSessionID })
 
     const before: RuntimeAgentInstance[] = view!.instances
@@ -191,6 +193,7 @@ describeM11B5("M11-B-5 agent instance family (real DSH)", () => {
       preset: beforeChild.preset,
       status: "unknown",
     })
+    expect(afterChild?.finishedAt).toBeUndefined()
     expect(afterChild?.live).not.toBe(true)
   }, 600_000)
 })

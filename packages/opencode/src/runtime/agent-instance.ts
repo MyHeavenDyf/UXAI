@@ -64,6 +64,7 @@ export type AgentInstanceTask = {
 export type AgentInstanceTurnEnd = {
   turn?: number
   kind?: string
+  at?: number
 }
 
 /** Raw facts collected for one DSH session before the tree is assembled. */
@@ -389,6 +390,9 @@ export function agentInstanceStatus(fact: AgentInstanceFacts): AgentInstanceStat
 /** One product-facing instance built from the facts above. */
 export function buildAgentInstance(fact: AgentInstanceFacts): RuntimeAgentInstance {
   const status = agentInstanceStatus(fact)
+  const finishedAt =
+    fact.lastTurnEnd?.at ??
+    (fact.timing?.active === undefined ? fact.timing?.lastTurnEndedAt : undefined)
   return {
     id: agentInstanceID(fact.dshSessionID),
     dshSessionID: fact.dshSessionID,
@@ -413,6 +417,7 @@ export function buildAgentInstance(fact: AgentInstanceFacts): RuntimeAgentInstan
       ? {}
       : { currentStep: { turn: fact.currentTurn ?? 0, step: fact.currentStep ?? 0 } }),
     ...(fact.createdAt === undefined ? {} : { startedAt: fact.createdAt }),
+    ...(finishedAt === undefined ? {} : { finishedAt }),
     ...(fact.timing?.active === undefined ? {} : { heartbeatAt: fact.timing.active.through }),
     ...(fact.updatedAt === undefined ? {} : { updatedAt: fact.updatedAt }),
     ...(fact.live === undefined ? {} : { live: fact.live }),
