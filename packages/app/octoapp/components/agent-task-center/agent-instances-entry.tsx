@@ -1,6 +1,7 @@
 import { Show, createEffect, createMemo, createResource, createSignal, onCleanup } from "solid-js"
 import { useNavigate, useParams } from "@solidjs/router"
 import { Popover } from "@opencode-ai/ui/popover"
+import JSZip from "jszip"
 import { useSync } from "@/context/sync"
 import { useLanguage } from "@/context/language"
 import type { AgentTaskList } from "@/context/agent-task"
@@ -91,6 +92,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [approveError, setApproveError] = createSignal<string>()
   const [downloading, setDownloading] = createSignal<string>()
   const [downloadError, setDownloadError] = createSignal<string>()
+  const [downloadingAll, setDownloadingAll] = createSignal(false)
   const [preview, setPreview] = createSignal<{
     path: string
     kind: "html" | "image"
@@ -249,6 +251,33 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       setPreviewError(String(error))
     } finally {
       setPreviewing(undefined)
+    }
+  }
+  const downloadAll = async (files: string[], title: string) => {
+    if (props.fileFor === undefined || files.length === 0) return
+    setDownloadingAll(true)
+    setDownloadError(undefined)
+    try {
+      const zip = new JSZip()
+      for (const path of files) {
+        const file = await props.fileFor(path, workspaceDirectory())
+        const bytes =
+          file.type === "binary" || file.encoding === "base64"
+            ? Uint8Array.from(atob(file.content), (char) => char.charCodeAt(0))
+            : new TextEncoder().encode(file.content)
+        zip.file(path, bytes)
+      }
+      const blob = await zip.generateAsync({ type: "blob" })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement("a")
+      link.href = url
+      link.download = `${title.replace(/[^a-zA-Z0-9._-]+/g, "-") || "deliverables"}.zip`
+      link.click()
+      URL.revokeObjectURL(url)
+    } catch (error) {
+      setDownloadError(String(error))
+    } finally {
+      setDownloadingAll(false)
     }
   }
   createEffect(() => {
@@ -411,6 +440,8 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     downloading={downloading()}
                     downloadError={downloadError()}
                     onDownload={props.fileFor === undefined ? undefined : download}
+                    downloadingAll={downloadingAll()}
+                    onDownloadAll={props.fileFor === undefined ? undefined : downloadAll}
                     preview={preview()}
                     previewing={previewing()}
                     previewError={previewError()}

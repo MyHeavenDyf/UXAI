@@ -267,6 +267,7 @@ export const taskTextFallback = {
   "task.deliverables.previewing": "预览中…",
   "task.deliverables.previewError": "预览失败：{{reason}}",
   "task.deliverables.closePreview": "关闭预览",
+  "task.deliverables.downloadAll": "下载全部（ZIP）",
   "task.usage.title": "用量与耗时",
   "task.usage.input": "输入",
   "task.usage.output": "输出",

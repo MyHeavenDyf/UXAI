@@ -175,6 +175,20 @@ describe("agent deliverables", () => {
     }
   })
 
+  test("downloads all plan result files through the ZIP callback", () => {
+    const onDownloadAll = mock(() => {})
+    const { root, dispose } = mount({ onDownloadAll })
+    try {
+      const button = root.querySelector("[data-agent-deliverable-download-all]") as HTMLButtonElement | null
+      expect(button).not.toBeNull()
+      button?.click()
+      expect(onDownloadAll).toHaveBeenCalledWith(["dist/app.zip", "dist/index.html"], "Release")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
   test("shows an explicit empty state without plans", () => {
     const { root, dispose } = mount({ plans: [] })
     try {

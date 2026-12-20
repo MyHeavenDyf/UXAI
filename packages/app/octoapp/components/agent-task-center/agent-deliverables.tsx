@@ -24,6 +24,8 @@ export type AgentDeliverablesProps = {
   previewError?: string
   onPreview?: (file: string) => void
   onClosePreview?: () => void
+  downloadingAll?: boolean
+  onDownloadAll?: (files: string[], title: string) => void
   t?: (key: string, params?: Record<string, string | number>) => string
 }
 
@@ -45,6 +47,10 @@ const resultFiles = (value: unknown): string[] => {
   const files = (value as { files?: unknown }).files
   return Array.isArray(files) ? files.filter((file): file is string => typeof file === "string") : []
 }
+
+const planFiles = (plan: AgentTaskPlan) => [
+  ...new Set(plan.steps.flatMap((step) => resultFiles(step.result))),
+]
 
 export const previewKind = (file: string): "html" | "image" | undefined => {
   const lower = file.split("?")[0]?.toLowerCase() ?? file.toLowerCase()
@@ -104,6 +110,21 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
             <div style={{ "font-size": "11px" }}>
               {t("task.deliverables.acceptance")} {current().acceptance}
             </div>
+            <Show when={props.onDownloadAll !== undefined && planFiles(current()).length > 0}>
+              <button
+                type="button"
+                data-agent-deliverable-download-all
+                disabled={props.downloadingAll}
+                onClick={() =>
+                  props.onDownloadAll?.(planFiles(current()), current().title ?? current().planId)
+                }
+                style={{ "font-size": "10px", cursor: "pointer", "margin-top": "4px" }}
+              >
+                {props.downloadingAll
+                  ? t("task.deliverables.downloading")
+                  : t("task.deliverables.downloadAll")}
+              </button>
+            </Show>
             <Show when={props.approveError}>
               <div
                 data-agent-deliverable-sign-off-error
