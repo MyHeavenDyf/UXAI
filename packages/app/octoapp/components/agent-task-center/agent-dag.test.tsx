@@ -154,7 +154,18 @@ describe("agent plan DAG", () => {
       ) as HTMLButtonElement | null
       expect(button).not.toBeNull()
       button?.click()
-      expect(onInspect).toHaveBeenCalledWith(instances[1])
+      expect(onInspect).toHaveBeenCalledWith(instances[1], "review")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("marks the selected plan step when the DAG is shown again", () => {
+    const { root, dispose } = mount({ selectedStep: "review" })
+    try {
+      expect(root.querySelector('[data-agent-dag-node="review"]')?.getAttribute("data-agent-dag-selected")).toBe("true")
+      expect(root.querySelector('[data-agent-dag-node="build"]')?.getAttribute("data-agent-dag-selected")).toBeNull()
     } finally {
       dispose()
       root.remove()

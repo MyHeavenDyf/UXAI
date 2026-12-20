@@ -8,8 +8,9 @@ export type AgentDagProps = {
   plans?: AgentTaskPlan[]
   instance?: RuntimeAgentInstance
   instances?: RuntimeAgentInstance[]
+  selectedStep?: string
   t?: (key: string, params?: Record<string, string | number>) => string
-  onInspect?: (instance: RuntimeAgentInstance) => void
+  onInspect?: (instance: RuntimeAgentInstance, stepId: string) => void
 }
 
 const stepMatches = (step: AgentTaskStep, instance: RuntimeAgentInstance) =>
@@ -139,6 +140,7 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
     return (
                   <div
                     data-agent-dag-node={step.stepId}
+                    data-agent-dag-selected={props.selectedStep === step.stepId ? "true" : undefined}
                     data-agent-dag-critical={criticalPath().critical.has(step.stepId) ? "true" : undefined}
                     data-agent-dag-impacted={impactedSteps().has(step.stepId) ? "true" : undefined}
                     style={{
@@ -146,6 +148,9 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
                       "padding-top": "6px",
                       "border-top": "1px solid var(--octo-border-divider, rgba(0,0,0,0.06))",
                       "font-size": "11px",
+                      ...(props.selectedStep === step.stepId
+                        ? { outline: "1px solid var(--octo-brand, #0a59f7)", "border-radius": "4px" }
+                        : {}),
                     }}
                   >
                     <div style={{ "font-weight": 600 }}>
@@ -194,7 +199,7 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
                         <button
                           type="button"
                           data-agent-dag-inspect
-                          onClick={() => props.onInspect?.(matched())}
+                          onClick={() => props.onInspect?.(matched(), step.stepId)}
                           style={{
                             border: "none",
                             background: "transparent",

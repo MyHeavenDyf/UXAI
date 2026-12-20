@@ -81,6 +81,7 @@ export type AgentInstancesEntryViewProps = {
 export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [shown, setShown] = createSignal(props.embedded ?? false)
   const [selected, setSelected] = createSignal<RuntimeAgentInstance>()
+  const [selectedStep, setSelectedStep] = createSignal<string>()
   const [tab, setTab] = createSignal<"inspector" | "timeline" | "dag" | "deliverables" | "usage">("inspector")
   const t = useTaskText(props.t)
   const [extraEvents, setExtraEvents] = createSignal<RuntimeTraceEvent[]>([])
@@ -430,9 +431,11 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     plans={plans()?.items}
                     instance={instance()}
                     instances={props.instances?.instances}
+                    selectedStep={selectedStep()}
                     t={props.t}
-                    onInspect={(next) => {
+                    onInspect={(next, stepId) => {
                       setSelected(next)
+                      setSelectedStep(stepId)
                       setTab("inspector")
                     }}
                   />
