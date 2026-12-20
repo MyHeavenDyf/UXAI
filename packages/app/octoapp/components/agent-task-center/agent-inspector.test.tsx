@@ -27,8 +27,13 @@ const instance: RuntimeAgentInstance = {
   productSessionID: "ses_a",
   preset: "octo_make",
   agent: "octo_make",
-  status: "running",
+  status: "waiting_tool",
   live: true,
+  provider: "octo-m10",
+  model: "m10-model",
+  goal: { objective: "ship the inspector", phase: "active" },
+  currentTask: { id: "task-1", subject: "build", status: "in_progress" },
+  currentStep: { turn: 1, step: 1 },
 }
 
 const trace: RuntimeTrace = {
@@ -76,6 +81,11 @@ describe("agent inspector", () => {
     const { root, dispose } = mount({ trace })
     try {
       expect(root.querySelector("[data-agent-inspector-instance]")).not.toBeNull()
+      expect(root.querySelector("[data-agent-inspector-model]")?.textContent).toContain("octo-m10")
+      expect(root.querySelector("[data-agent-inspector-goal]")?.textContent).toContain("ship the inspector")
+      expect(root.querySelector("[data-agent-inspector-task]")?.textContent).toContain("build")
+      expect(root.querySelector("[data-agent-inspector-current-step]")).not.toBeNull()
+      expect(root.querySelector("[data-agent-inspector-waiting]")).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-turn="1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-step="1:1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-tool-call="call-1"]')).not.toBeNull()

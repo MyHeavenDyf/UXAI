@@ -67,6 +67,11 @@ export type RuntimeAgentInstance = {
   live?: boolean
   running?: boolean
   queued?: boolean
+  provider?: string
+  model?: string
+  currentStep?: { turn: number; step: number }
+  goal?: { objective?: string; phase?: string }
+  currentTask?: { id: string; subject: string; status: string; revision?: number }
   teamFailure?: string
 }
 

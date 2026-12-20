@@ -25,6 +25,19 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
   const t = useTaskText(props.t)
   const label = () => props.instance.title ?? props.instance.agent ?? props.instance.preset ?? props.instance.id
   const status = () => props.instance.status || t("task.inspector.unknown")
+  const model = () => [props.instance.provider, props.instance.model].filter(Boolean).join(" / ")
+  const waitingReason = () => {
+    switch (props.instance.status) {
+      case "waiting_tool":
+        return t("task.inspector.waitingTool")
+      case "waiting_agent":
+        return t("task.inspector.waitingAgent")
+      case "waiting_approval":
+        return t("task.inspector.waitingApproval")
+      default:
+        return undefined
+    }
+  }
   return (
     <div
       data-agent-inspector
@@ -59,6 +72,30 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
         <div style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
           {t("task.inspector.status")} {status()}
         </div>
+        <div data-agent-inspector-model style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
+          {t("task.inspector.model")} {model() || t("task.inspector.unknown")}
+        </div>
+        <div data-agent-inspector-goal style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
+          {t("task.inspector.goal")} {props.instance.goal?.objective ?? t("task.inspector.unknown")}
+          {props.instance.goal?.phase !== undefined ? ` · ${props.instance.goal.phase}` : ""}
+        </div>
+        <div data-agent-inspector-task style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
+          {t("task.inspector.currentTask")} {props.instance.currentTask?.subject ?? t("task.inspector.unknown")}
+          {props.instance.currentTask?.status !== undefined ? ` · ${props.instance.currentTask.status}` : ""}
+        </div>
+        <div data-agent-inspector-current-step style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
+          {t("task.inspector.currentStep")}{" "}
+          {props.instance.currentStep
+            ? `${t("task.inspector.turn", { turn: props.instance.currentStep.turn })} · ${t("task.inspector.step", {
+                step: props.instance.currentStep.step,
+              })}`
+            : t("task.inspector.unknown")}
+        </div>
+        <Show when={waitingReason()}>
+          <div data-agent-inspector-waiting style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
+            {t("task.inspector.waitingReason")} {waitingReason()}
+          </div>
+        </Show>
       </div>
       <Show when={props.loading}>
         <div data-agent-inspector-loading style={{ "margin-top": "6px", "font-size": "11px" }}>
