@@ -1,0 +1,137 @@
+import { describe, expect, mock, test } from "bun:test"
+import { plugin } from "bun"
+import solid from "vite-plugin-solid"
+import { createComponent } from "solid-js"
+import { render } from "solid-js/web"
+import type { JSX } from "solid-js"
+import type { AgentTaskPlan, AgentTaskStep } from "../../context/agent-task"
+
+mock.module("@opencode-ai/ui/popover", () => ({
+  Popover: (props: { trigger?: JSX.Element; children?: JSX.Element }): JSX.Element => [props.trigger, props.children],
+}))
+mock.module("./agent-topology", () => ({ optionalRuntimeComposition: () => undefined }))
+
+const transform = solid({ hot: false }).transform
+if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
+plugin({
+  name: "global-task-center-dom-test",
+  setup(build) {
+    build.onLoad({ filter: /global-task-center\.tsx$/ }, async (args) => {
+      const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
+      if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string") {
+        throw new Error("Solid view could not be compiled")
+      }
+      return { contents: result.code, loader: "ts" }
+    })
+  },
+})
+
+const { GlobalTaskCenterView, filterTaskPlans, summarizeTaskCenter } = await import("./global-task-center")
+
+const step = (input: Partial<AgentTaskStep> & { stepId: string; title: string }): AgentTaskStep => ({
+  taskId: `task:${input.stepId}`,
+  spec: { id: input.stepId, title: input.title },
+  status: "queued",
+  blocked: false,
+  attempts: 0,
+  maxAttempts: 1,
+  verificationRequired: false,
+  checkpoints: [],
+  resumeBlocked: false,
+  ...input,
+})
+
+const planA: AgentTaskPlan = {
+  planId: "a",
+  title: "Release",
+  sessionID: "ses_owner",
+  acceptance: "pending",
+  milestones: [],
+  counts: { queued: 1, running: 0, succeeded: 0, failed: 1, cancelled: 0 },
+  steps: [step({ stepId: "a1", title: "blocked step", blocked: true })],
+  revision: 3,
+}
+const planB: AgentTaskPlan = {
+  planId: "b",
+  title: "Docs",
+  sessionID: "ses_owner",
+  acceptance: "accepted",
+  milestones: [],
+  counts: { queued: 0, running: 0, succeeded: 2, failed: 0, cancelled: 0 },
+  steps: [],
+  revision: 2,
+}
+const planC: AgentTaskPlan = {
+  planId: "c",
+  title: "Fix",
+  sessionID: "ses_owner",
+  acceptance: "rejected",
+  milestones: [],
+  counts: { queued: 0, running: 0, succeeded: 0, failed: 2, cancelled: 0 },
+  steps: [],
+  revision: 1,
+}
+const plans = [planA, planB, planC]
+
+const mount = (props: Partial<Parameters<typeof GlobalTaskCenterView>[0]>) => {
+  const root = document.createElement("div")
+  document.body.appendChild(root)
+  const dispose = render(() => createComponent(GlobalTaskCenterView, { plans, ...props }), root)
+  return { root, dispose }
+}
+
+describe("global task center", () => {
+  test("filters by search/acceptance and sorts by failures or pending work", () => {
+    expect(filterTaskPlans(plans, "rel", "all", "newest").map((plan) => plan.planId)).toEqual(["a"])
+    expect(filterTaskPlans(plans, "", "accepted", "newest").map((plan) => plan.planId)).toEqual(["b"])
+    expect(filterTaskPlans(plans, "", "all", "failed").map((plan) => plan.planId)).toEqual(["c", "a", "b"])
+    expect(filterTaskPlans(plans, "", "all", "pending").map((plan) => plan.planId)[0]).toBe("a")
+    expect(filterTaskPlans(plans, "", "all", "newest").map((plan) => plan.planId)).toEqual(["a", "b", "c"])
+    expect(summarizeTaskCenter(plans)).toEqual({
+      total: 3,
+      pendingAcceptance: 1,
+      failedSteps: 3,
+      blockedSteps: 1,
+    })
+  })
+
+  test("renders real plan rows and failure/pending aggregation", () => {
+    const { root, dispose } = mount({})
+    try {
+      expect(root.querySelector("[data-global-task-summary]")?.textContent).toContain("3")
+      expect(root.querySelector("[data-global-task-summary]")?.textContent).toContain("1")
+      expect(root.querySelectorAll("[data-global-task]")).toHaveLength(3)
+      expect(root.querySelector('[data-global-task="a"]')?.textContent).toContain("Release")
+      expect(root.querySelector('[data-global-task="a"] [data-global-task-count="failed"]')?.textContent).toContain("1")
+      expect(root.querySelector('[data-global-task="a"] [data-global-task-blocked]')?.textContent).toContain("1")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("shows loading, error and empty states", () => {
+    const loading = mount({ loading: true })
+    try {
+      expect(loading.root.querySelector("[data-global-task-loading]")).not.toBeNull()
+      expect(loading.root.querySelector("[data-global-task]")).toBeNull()
+    } finally {
+      loading.dispose()
+      loading.root.remove()
+    }
+    const error = mount({ error: "boom" })
+    try {
+      expect(error.root.querySelector("[data-global-task-error]")?.textContent).toContain("boom")
+    } finally {
+      error.dispose()
+      error.root.remove()
+    }
+    const empty = mount({ plans: [] })
+    try {
+      expect(empty.root.querySelector("[data-global-task-empty]")).not.toBeNull()
+    } finally {
+      empty.dispose()
+      empty.root.remove()
+    }
+  })
+})

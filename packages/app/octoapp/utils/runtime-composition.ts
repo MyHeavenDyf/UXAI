@@ -282,5 +282,11 @@ export function useRuntimeComposition() {
         `/agent-tasks?${query.toString()}`,
       )
     },
+    agentTaskList(limit = 200, directory?: string, acceptance?: string) {
+      const query = new URLSearchParams({ limit: String(limit) })
+      if (directory !== undefined && directory.length > 0) query.set("directory", directory)
+      if (acceptance !== undefined && acceptance.length > 0 && acceptance !== "all") query.set("acceptance", acceptance)
+      return request<AgentTaskList>(`/agent-tasks?${query.toString()}`)
+    },
   }
 }

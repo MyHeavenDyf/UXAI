@@ -13,6 +13,7 @@ import { useCommand } from "@/context/command"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { TaskList } from "@/components/task-list"
 import { AgentInstancesEntry } from "@/components/agent-task-center/agent-instances-entry"
+import { GlobalTaskCenterEntry } from "@/components/agent-task-center/global-task-center"
 import { AvatarComponent } from "@/components/avatar-component"
 // jk-j60099994-replace-with-titlebar-simple-1-start
 // jk-j60099994-replace-with-titlebar-simple-1-end
@@ -450,6 +451,7 @@ export function TitlebarSimple() {
           </Show>
         </div>
         <AgentInstancesEntry />
+        <GlobalTaskCenterEntry directory={projectDir()} />
         <TaskList />
         <AvatarComponent class="header-user-icon" />
         <Show when={windows()}>
