@@ -53,6 +53,12 @@
 - 预览计划 `task_mxwa0pvc_5c9a6ae8`：Deliverables 点击 Check UI 后显示 1 个 HTML 文件、设计/功能/交互 3 个分类、8 项检查；viewport 与 stylesheet 未通过，alt/doctype/heading/hover/focus/labels 通过，无检查错误。
 - 这是静态源码检查，不是设计系统比对或浏览器渲染验收；见 `evidence/m11-c7-gui/walkthrough.txt` §15 与 `m11c-uicheck.png`。
 
+## GUI 签收文件版本走查
+
+- 预览计划 `task_mxwa0pvc_5c9a6ae8`：签收 Preview 后显示签收版本 `dist/index.html @ 6321da3fcdb94533`、`dist/preview.png @ 431ced6916a2a21a`，当前版本匹配。
+- 修改 `dist/index.html` 后点击 Check versions：该文件显示 `Current 6e5f1573329713bb · Changed`；`dist/preview.png` 仍匹配且无 Changed。
+- 这验证了签收版本保存与当前版本变化标记；多版本证据隔离/历史、拒绝后处置与合并入口仍未做。见 `evidence/m11-c7-gui/walkthrough.txt` §17 与 `m11c-version-{signed,changed}.png`。
+
 ## 尚未完成
 
 - **G-1 交付物**：结果文件可下载、HTML/图片可预览、全部结果可打包 ZIP 下载；文件版本/版本隔离、源码包语义与 ZIP 真实 GUI 下载未做。

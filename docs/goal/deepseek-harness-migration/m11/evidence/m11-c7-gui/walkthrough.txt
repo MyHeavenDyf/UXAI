@@ -144,3 +144,13 @@ Screenshots:
    - screenshot: m11c-global-goals.png
    - Verified: global read across mapped sessions and its GUI. Not independently verified:
      switching between distinct projects or a full AT-11 cross-project/restart walk.
+17) Signed file versions and changed-content marker GUI (preview plan task_mxwa0pvc_5c9a6ae8)
+   - Signed off the Preview step with detail "versioned signoff"; backend stored
+     signed files: dist/index.html @ 6321da3fcdb94533, dist/preview.png @ 431ced6916a2a21a.
+   - Deliverables showed both signed versions and matching Current versions; no error.
+   - Changed dist/index.html on disk, then clicked Check versions:
+     dist/index.html @ 6321da3fcdb94533 · Current 6e5f1573329713bb · Changed;
+     dist/preview.png stayed Current 431ced6916a2a21a with no Changed marker.
+   - screenshots: m11c-version-signed.png, m11c-version-changed.png
+   - This verifies stored sign-off file versions and current-version change marking;
+     multi-version evidence isolation/history and rejection/disposition remain open.
