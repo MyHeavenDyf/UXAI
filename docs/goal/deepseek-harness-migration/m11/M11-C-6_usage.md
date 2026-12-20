@@ -1,7 +1,7 @@
 # M11-C-6 / M10-H 用量统计与全局任务中心（WIP，用量/耗时段首片）
 
 - 日期：2026-12-21（第二百七十二批）
-- 状态：**WIP** — 选中 Agent 会话的真实 token 用量与耗时首片已落地；按 Goal 汇总、成功/重试/验收率、真实 Cost/Reasoning、全局任务中心与 AT-11 未完成。
+- 状态：**WIP** — 选中 Agent 会话的真实 token 用量与耗时首片已落地；按 Goal 汇总、成功/重试/验收率、模型目录价格 Cost/Reasoning、全局任务中心与 AT-11 未完成。
 - 代码：`583871be7`（用量首片）、`e8d3ee8dc`（usage 读取使用 DSH session id）、`079acf850`（按 Goal/Agent 聚合家族用量）、`7ca7e65e2`（任务成功/重试/验收与验证汇总）、`350e00ad5`（项目任务中心首片）、`d1f1dddaa`（Inspector 模型请求/切换追溯）、`7e1b7722d`（项目任务中心 active/history 范围）、`d319815e7`（项目任务中心批量暂停/取消）、`6a970d7c1`（启动/运行/等待耗时拆分）、`52e2a557d`（Inspector 计划恢复/步骤状态证据）、`ee96ea4c4`（provider 上报的 reasoning tokens）、`a45e557e8`（session summary 持久 Goal 读取）、`87d485aa5`（项目任务中心按需 Goal 总览）、`f9d00ae10`（家族 Reasoning 汇总）、`9a4db0da0`（全局 Goal 读取）、`d3428ded1`（session-list projections Goal 读取修复）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-usage,agent-instances-entry}.tsx`、`utils/runtime-composition.ts`、`text.ts`、`i18n/{en,zh}.ts`
 
@@ -62,13 +62,14 @@
 - GUI Project tasks -> Global goals 显示 `Global Goal overview` 与真实行 `Verify global Goal overview · blocked · 1 instances`；无 error/empty。
 - 见 `evidence/m11-c7-gui/walkthrough.txt` §16 与 `m11c-global-goals.png`。
 - 跨项目切换、完整 AT-11 重启路径仍未验证。
+- 费用：优先使用 model catalog 的 input/output/cache 价格（含 >200k 档）计算 selected 与按 Goal/Agent 汇总的 Cost；缺 model/价格时保持 Unknown，任一成员缺失则汇总 Unknown（`5e8d57dfe`）。这是模型目录价格口径，不是 provider 实际账单折扣。
 - 项目作用域：将持久选择切到 workspace-b 后，Project Task Center 只显示该 workspace 的 1 个计划（`AT07 preview plan`），不显示 workspace-A 的 6 个计划；全局 Goal 2 instances 另见 walkthrough §18（第三百五十二批，无代码）。
 - 待处置聚合首片：Project Task Center 汇总 await_disposition 步骤数（与 failed/blocked 并列）；同步 submit-receipt 的 needs-operator 现也聚合显示，并可在 Task Center 直接重试（复用同 idempotency）或放弃（`3ecc929fc`、`8dee7e46f`、`01768612e`）；计划侧副作用处置动作仍在 plan card/dock 内部。
 - 跨工作区全局 Goal 数据（第三百二十七批）：DSH home 中两个 workspace 的 Goal 均被 `/experimental/runtime/goals` 返回；GUI Global Goal overview 显示 `Verify global Goal overview · blocked · 2 instances`，当前项目任务列表仍只显示当前 workspace 的 6 个任务。见 `m11c-global-goals-cross-project.png` 与 walkthrough §18。
 
 ## 尚未完成
 
-- **H-1**：按 Agent 与 Goal 的 token/耗时聚合首片已做（缺成员时合计未知）；usage/projection 已修正为使用 DSH session id（产品 id 会导致 404）；任务成功/失败、重试、计划验收通过与步骤验证通过率已接入（来自真实计划）；模型请求/切换追溯首片已做；启动/运行/等待耗时拆分首片已做（startup=实例→首事件、run=LLM+工具、wait=墙钟-startup-run；缺输入显示未知）；计划/步骤恢复与状态证据首片已做（phase/recoveryEpoch/state/resumeBlocked/effectOutcome）；Reasoning 首片已做（仅 provider 上报的 per-assistant reasoningTokens，缺失显示 Unknown）；产品计划逐次 attempt 历史、真实 Cost、家族 Reasoning 合计、全局 Goal 总览/跨项目重启与 AT-11 仍未做；耗时拆与恢复字段未做 GUI 走查。
+- **H-1**：按 Agent 与 Goal 的 token/耗时聚合首片已做（缺成员时合计未知）；usage/projection 已修正为使用 DSH session id（产品 id 会导致 404）；任务成功/失败、重试、计划验收通过与步骤验证通过率已接入（来自真实计划）；模型请求/切换追溯首片已做；启动/运行/等待耗时拆分首片已做（startup=实例→首事件、run=LLM+工具、wait=墙钟-startup-run；缺输入显示未知）；计划/步骤恢复与状态证据首片已做（phase/recoveryEpoch/state/resumeBlocked/effectOutcome）；Reasoning 首片已做（仅 provider 上报的 per-assistant reasoningTokens，缺失显示 Unknown）；产品计划逐次 attempt 历史、模型目录价格 Cost、家族 Reasoning 合计、全局 Goal 总览/跨项目重启与 AT-11 仍未做；耗时拆与恢复字段未做 GUI 走查。
 - **H-2**：当前会话 Dock 为既有能力，项目 Task Center 首片已做并完成 GUI 走查（titlebar 项目任务入口：搜索、acceptance 筛选、排序、失败/待验收/阻塞汇总）；active/history 范围首片已做；批量 Pause/Cancel 首片已做并完成 GUI 走查；全局 Goal 总览、跨项目/重启定位未做。
 - **四视图**：titlebar 现为 Agent 拓扑 + Inspector/Timeline/DAG/Deliverables/Usage 五个 tab，仍不是任务书 M11-C-4 的完整四视图布局。
 - AT-11 未执行；M11-C-6 不得宣称 DONE。
