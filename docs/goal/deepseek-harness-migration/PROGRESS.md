@@ -98,6 +98,7 @@
 > **第二百二十三批（补）**：登记 D-C4-5（dispatch→`ctx.jobs` 迁移语义：建议混合——job 执行 prompt，产品 dispatch 保留消息收据/幂等账本）；未裁决前不替换 dispatch 事实源；G2 仍未达成。
 > **第二百二十四批（M11-A-4）**：mention/persist 70/0、renderer-media 13/0；递归索引由 server in-tree 345/1/5 覆盖；登记 D-A4-1（个人助手默认关、get-mac-address 仅启用时可达、perf 默认关）；**A-4 DONE**；A-6 仍 WIP，A-7 未授权。
 > **第二百二十五批（M11-B-3）**：按 D-C4-5 建议实现混合 dispatch job 路径（flag `OCTO_DISPATCH_JOBS=1`，默认 off）：prompt job 通过 session log 回报 `accepted:<messageId>[:reused]`，宿主 `submitAutoContinueViaJob` 失败回退产品 submit；S1+S2 42/0、opencode typecheck exit 0；真实 DSH 0.3 `m8-dispatch-crash` 7/0 + `m10-receipt-crash` 5/0（flag=1）；默认切换待 0.2.2/全量验证；G2 仍未达成。
+> **第二百二十六批（M11-B-3）**：混合 dispatch job 路径**默认开启**（`OCTO_DISPATCH_JOBS=0` 可关闭）；runtime 0.3 全量 **739/9/0**、0.2.2 全量 **739/9/0**（各 748 tests/101 files）；默认开启 `m8-dispatch-crash` 7/0；S1+S2 42/0、opencode typecheck exit 0；G2 仍未达成（剩余 task-plan 写路径、S3、octo_plan_* 收敛、AT-07 Dock、最终全量重跑）。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
