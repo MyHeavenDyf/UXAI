@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百六十二批起；第二百八十批更新）
 - 状态：**WIP** — 后端 cursor-paged trace、结构化 Diligence、Inspector UI、计划步骤证据、DSH attempt、模型请求序列与 AT-09 核心路径已验证；产品计划逐次 attempt 历史与完整四视图仍未完成。
-- 代码：`fd2bf5ff1`（trace 端点首片）、`c6d4d62fe`（结构化 turn/step/tool view）、`bdb9a0508`（Inspector UI 首片）、`bcb1da4f6`（Inspector 目标/任务/等待原因）、`b2e385cef`（计划步骤 attempts/checkpoints/evidence）、`f1efc500f`（DSH 每次 attempt）、`b88f99fc7`（DAG Inspect 联动）、`d1f1dddaa`（模型请求序列/切换标记）、`52e2a557d`（计划/步骤恢复与状态证据）、`0f12270d5`（计划尝试历史）、`9165e7472`（尝试证据）；`packages/opencode/src/runtime/event-log.ts`、`src/runtime/session-view.ts`、`src/server/routes/instance/runtime.ts`、`src/server/routes/instance/httpapi/{groups,handlers}/runtime.ts`、`test/runtime/m10-experimental-runtime-gate.test.ts`
+- 代码：`fd2bf5ff1`（trace 端点首片）、`c6d4d62fe`（结构化 turn/step/tool view）、`bdb9a0508`（Inspector UI 首片）、`bcb1da4f6`（Inspector 目标/任务/等待原因）、`b2e385cef`（计划步骤 attempts/checkpoints/evidence）、`f1efc500f`（DSH 每次 attempt）、`b88f99fc7`（DAG Inspect 联动）、`d1f1dddaa`（模型请求序列/切换标记）、`52e2a557d`（计划/步骤恢复与状态证据）、`0f12270d5`（计划尝试历史）、`9165e7472`（尝试证据）、`b26ffc6ad`（尝试 checkpoint 关联）；`packages/opencode/src/runtime/event-log.ts`、`src/runtime/session-view.ts`、`src/server/routes/instance/runtime.ts`、`src/server/routes/instance/httpapi/{groups,handlers}/runtime.ts`、`test/runtime/m10-experimental-runtime-gate.test.ts`
 - 范围：M11-C-2 后端查询；不改受保护 app 文件，不启动前端工作台。
 
 ## 已完成（首片）
@@ -43,7 +43,7 @@
 - Inspector 已实现 titlebar 入口、身份/状态/模型、目标/任务/步骤/等待原因、对话、turn/step、tool call、错误/加载/空态、计划步骤 attempts/checkpoints/evidence、DSH 每次 assistant attempt（seq+usage）、模型请求序列/切换标记与计划 attemptHistory（fence/outcome/error）；AT-09 核心路径已验证，完整四视图布局仍缺。
 - 后端目前提供真实事件页 + message 视图 + Turn/Step/Tool Call 结构化视图；Attempt 分组、Checkpoint/Evidence 的稳定引用尚未实现（不把 assistant/message 伪造为 Attempt）。
 - M11-C-3 时间线已有 DSH 事件筛选/cursor；C-4 仍是 titlebar 五 tab，不是完整四视图；C-5/C-6 已有首片；C-7 已有真实 DSH GUI 部分走查；AT-09 核心路径已验证，AT-10/AT-11 仍未完成。
-- AT-09 核心路径已验证；M11-C-2 仍 WIP（attempt 与 checkpoint/evidence 的逐次关联/四视图）。
+- AT-09 核心路径已验证；M11-C-2 仍 WIP（完整四视图/GUI）。
 
 ## 下一步
 
