@@ -60,6 +60,7 @@
 > **第一百八十六批（`8ac535f37`）**：M11-0-7 studio 侧栏/列表 i18n——空白画布、移出分组/新分组、画布/对话列表失败与重试、加载更多、区域调整 aria、加载中/暂无对话改走 `language.t`；新增 12 个 `studio.*` key；at23 9 pass、studio 13 pass，app typecheck exit 0。studio 侧栏自有中文已补；`make/index.tsx` 外部在飞仍在。
 > **第一百八十七批（`3d8e9df63`）**：M11-B-3 C-4 S2 Phase 0——新增 `OPENCODE_RUNTIME_TASK_BOARD`（off/shadow/write，默认 off；in-tree 强制 off）、`task-board.ts` 纯映射（5→4 状态/create/依赖/CAS/link helper）、`PlanStep` optional `dshTaskId/dshRevision`；task-board-mapping 6 pass、task-plan/registry/m10-c4-s1/s2 70 pass，opencode typecheck exit 0。flag 默认 off，当前行为未变；Phase 1 异步 `plan-board` 写适配待做。
 > **第一百八十八批（`0c93c98b3`）**：M11-B-3 C-4 S2 Phase 1——新增 `plan-board.ts`（create/claim/complete/fail 异步适配、DSH board 为 step 权威、CAS、claim 回滚、fail release/delete、boardSyncState/boardFailure）；`octo_plan_create/claim/complete/fail` 按 flag/source 路由；board plan 直接写被 `withBoardWrite` 守卫拒绝；PlanStatus 增加 source/boardSyncState/boardFailure。m11-b3-plan-board 8 pass、legacy 76 pass，opencode typecheck exit 0。flag 默认 off；`plan.step` 仍作 overlay/cache；status/ready 未实时合并 DSH；host 恢复/task-bridge/jobs/S3 未做。
+> **第一百八十九批（`962f2bc02`）**：M11-B-3 C-4 S2 真实 DSH 集成——`service.integration.test.ts` 新增 board plan create/claim/complete，并校验 DSH 任务板状态；真实 DSH 0.3 与 0.2.2 的 M11-B-3 各 3 pass；opencode typecheck exit 0。fail/依赖真实 DSH、产品 API/host 恢复/task-bridge/jobs/S3 仍未做。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；

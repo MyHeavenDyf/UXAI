@@ -38,8 +38,8 @@
   - `failBoardStep`：产品 fail 后按 overlay 映射 `release`（可重试/等待确认）或 `delete`（终态），并写回 revision。
 - `plan-tools.ts`：`octo_plan_create` 在 flag=`write` 时创建 board plan；`claim/complete/fail` 按 plan `source` 路由到 `PlanBoard`；legacy plan 行为不变。
 - `TaskPlan`：board plan 的直接 `claim/complete/fail` 被 `withBoardWrite` 单写守卫拒绝；`PlanStatus` 增加 `source`/`boardSyncState`/`boardFailure`。
-- 测试：`m11-b3-plan-board.test.ts` **8 pass**（create/依赖、claim/complete CAS、fail release/delete、claim 回滚、stale revision、直接写拒绝、冷会话、completion 后 board 失败）；legacy `task-plan` + `task-registry` + `m10-c4-s1/s2` + `task-board-mapping` **76 pass**；opencode typecheck exit 0。
-- 已知限制：产品 `plan.step` 行暂保留作为 overlay/cache（不是 no-step-row 方案）；`status/ready` 读产品 cache，未实时合并 DSH；DSH 原生 `team_task_*` 直接写 board 不会更新产品 cache/SSE；`cancel/checkpoint/milestone` 仍走 legacy；host 恢复/`task-bridge` 未收口；未做真实 DSH board plan 集成；flag 默认 `off`。
+- 测试：`m11-b3-plan-board.test.ts` **8 pass**（create/依赖、claim/complete CAS、fail release/delete、claim 回滚、stale revision、直接写拒绝、冷会话、completion 后 board 失败）；legacy `task-plan` + `task-registry` + `m10-c4-s1/s2` + `task-board-mapping` **76 pass**；真实 DSH 0.3 / 0.2.2 `service.integration.test.ts -t "M11-B-3"` 各 **3 pass**（新增 board plan create/claim/complete + DSH 任务板状态校验）；opencode typecheck exit 0。
+- 已知限制：产品 `plan.step` 行暂保留作为 overlay/cache（不是 no-step-row 方案）；`status/ready` 读产品 cache，未实时合并 DSH；DSH 原生 `team_task_*` 直接写 board 不会更新产品 cache/SSE；`cancel/checkpoint/milestone` 仍走 legacy；host 恢复/`task-bridge` 未收口；真实 DSH 只覆盖 create/claim/complete，fail/release/delete/依赖的真实 DSH 语义未测；flag 默认 `off`。
 
 ### 下一步（尚未实现）
 
@@ -51,6 +51,6 @@
 
 - **产品写适配未切换**：`task-plan.ts` / `task-registry` / `dispatch.ts` 仍写自有表；尚未改为读/写 DSH `agentTeams` / `goals` / `jobs`。
 - 产品任务板写前启用与 CAS 冲突回读已落地（第一百六十二批）；`TeamProjection.failure` 已于第一百七十九批透出到 Agent Instance 与拓扑；工具面快照已记录（第一百八十批：0.3 52 / 0.2.2 53，9 个 `octo_plan_*` 仍暴露）；`octo_plan_*` 薄包装/下线、双写守卫测试、CAS 冲突后的自动重试/人工处置 UI 仍未实现。
-- Phase 0 映射/开关已落地（第一百八十七批）；Phase 1 `plan-board` 写适配已落地（第一百八十八批，flag 默认 `off`），但 `plan.step` 行仍作为 overlay/cache，status/ready 未实时合并 DSH，host 恢复/`task-bridge` 未收口。
+- Phase 0 映射/开关已落地（第一百八十七批）；Phase 1 `plan-board` 写适配已落地（第一百八十八批，flag 默认 `off`），真实 DSH 0.3/0.2.2 create/claim/complete 各 3 pass（第一百八十九批）；但 `plan.step` 行仍作为 overlay/cache，status/ready 未实时合并 DSH，host 恢复/`task-bridge` 未收口。
 - jobs 写桥未做（仅 team tasks + goals）。
 - 因此 S2 仍是 WIP；未宣称单一事实源完成，也未删除自有写路径（避免双写/断流）。
