@@ -134,3 +134,13 @@ Screenshots:
      interaction: hover Passed, focus Passed, form labels Passed.
    - This is a static HTML source check (failures shown), not a design-system comparison or browser rendering acceptance.
    - screenshot: m11c-uicheck.png
+16) Global Goal overview GUI (H-2; session ses_d6ac8e1f9ffe7L9ULxdiioOPZM)
+   - A mock-model turn called the real DSH create_goal tool; the goal became
+     "Verify global Goal overview" at phase blocked (round-limit, max 1 round).
+   - After fixing goal parsing to read summary.projections.values.goal, the
+     Hono/HttpApi /experimental/runtime/goals endpoint returned the mapped goal.
+   - GUI Project tasks -> Global goals showed "Global Goal overview" and the real row
+     "Verify global Goal overview · blocked · 1 instances"; no error or empty state.
+   - screenshot: m11c-global-goals.png
+   - Verified: global read across mapped sessions and its GUI. Not independently verified:
+     switching between distinct projects or a full AT-11 cross-project/restart walk.

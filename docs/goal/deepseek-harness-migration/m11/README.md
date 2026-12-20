@@ -193,6 +193,7 @@
 | 第三百一十九批 | `0670b925e`（M11-C-1 边窗口） | 隐藏有界窗口外节点的边；app 全量 2139/278/3（10681 expect）；真虚拟化/图形化连线/性能未做 |
 | 第三百二十批 | `0670b925e`（M11-C-5 UI 检查 GUI） | 真实预览计划：8 项静态检查、3 分类，2 项未通过 6 项通过；无代码；设计系统/浏览器验收/版本/AT-10 未做 |
 | 第三百二十一批 | `9a4db0da0`（M11-C-6 全局 Goal） | 双栈 `/experimental/runtime/goals` 读取 mapped session summary 持久 goal；任务中心 Goals 改为全局集合；app 全量 2139/278/3（10681 expect）；跨项目/全局 GUI/AT-11 未做 |
+| 第三百二十二批 | `d3428ded1`（M11-B-5 Goal 形状） | summary.projections.values.goal 读取修复；opencode agent-instance 15/0（67 expect）；真实 Goal 全局 GUI 显示 blocked/1 instances；跨项目切换/AT-11 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -256,6 +257,7 @@
 - `3b8be9ef3` — M11-C-5 R-169 下载前文件存在校验
 - `a45e557e8` — M11-B-5 session summary 持久 Goal 读取
 - `0670b925e` — M11-C-1 DAG 边窗口过滤
+- `d3428ded1` — M11-B-5 Reading goal from session-list projections
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
