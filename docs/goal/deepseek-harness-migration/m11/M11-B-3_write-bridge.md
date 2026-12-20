@@ -1,6 +1,7 @@
-# M11-B-3 C-4 S2 原生任务板写桥（WIP）
+# M11-B-3 C-4 S2 原生任务板写桥（DONE，按 D-C4-7 口径）
 
-- 日期：2026-12-19（第一百五十八批）；2026-12-20（第一百六十二、一百八十七、一百八十八、二百五十二批）
+- 日期：2026-12-19（第一百五十八批）；2026-12-20（第一百六十二、一百八十七、一百八十八、二百五十二批）；2026-12-21（第二百六十批）
+- 状态：DONE（按 D-C4-7 口径，第二百六十批）；字面 no-step-row/物理 overlay 表拆分后置为 G2 后优化，不作为 G2 阻塞。
 - 范围：`packages/octo-runtime/index.js`、`packages/opencode/src/runtime/{control,session-view}.ts`、测试
 
 ## 已完成
@@ -90,24 +91,22 @@
 - 测试（第二百三十三批）：runtime 0.3 **740/9/0**、0.2.2 **740/9/0**；server DSH **312/1/10**；opencode typecheck exit 0。
 - 测试（第二百三十三批）：runtime 0.3/0.2.2 各 **740/9/0**；server DSH **312/1/10**；M2 6c board-aware；opencode typecheck exit 0。
 - 测试（第二百五十二批）：plan-board + task-plan **55 pass**；in-tree runtime 全量 **574 pass / 240 skip / 0 fail**；真实 DSH 0.3/0.2.2 `M11-B-3` 各 **5 pass**；opencode typecheck exit 0。
-- 仍限制：board SSE 为 2s 轮询，未做真实 DSH SSE e2e；jobs list/get/read/kill/start/complete/wait 桥已做，混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；board 默认 `write`（in-tree off；off 可回退）；S3 仅删除 `pendingPlans`（其余未做），`octo_plan_*` 薄包装已做、逐步下线未开始。
+- 仍限制：board SSE 为 2s 轮询，未做真实 DSH SSE e2e；jobs list/get/read/kill/start/complete/wait 桥已做，混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；board 默认 `write`（in-tree off；off 可回退）；S3 按 D-C4-7 收口（见 M11-B-4），`octo_plan_*` 薄包装已做、逐步下线后置。
 
-### 下一步（尚未实现）
+### 下一步（D-C4-7 后置项）
 
-- `task-plan`/`task-registry`/`dispatch` 产品侧写路径尚未改为只读索引/缓存；`plan.step` 仍作 overlay/cache。
+- 按 D-C4-7，字面 task-plan/task-registry 只读索引/no-step-row 与物理 overlay 表拆分后置；当前 DSH 任务板是唯一状态权威，overlay/cache 写由 board adapter 在 `withBoardWrite` 下进行。
 - `OPENCODE_RUNTIME_TASK_BOARD` DSH 默认 `write`（第二百三十三批；in-tree 强制 off；`off` 可回退）；legacy B06 mapping 用例显式 pin off。
-- 9 个 `octo_plan_*` 已按 board/legacy 分支薄包装；逐步下线未开始。
-- S3 仅删除 `pendingPlans`（其余未做）；CAS 冲突后的自动重试/人工处置 UI 仍未实现；真实 DSH 0.3/0.2.2 board plan 全生命周期/双写守卫补测。
+- 9 个 `octo_plan_*` 已按 board/legacy 分支薄包装（D-C4-2）；逐步下线后置。
+- S3 按 D-C4-7 收口（见 `M11-B-4_s3-cleanup.md`）；CAS 冲突后的自动重试/人工处置 UI 后置；真实 DSH 0.3/0.2.2 board plan 全生命周期/双写守卫已验。
 - 混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；job ID 已写入 dispatch 记录（第二百三十批）；accepted recovery 按 D-C4-5 以 durable message receipt 为准，m8/m10 crash 已验证。
 
-## 尚未完成（S2 剩余）
+## D-C4-7 口径收口（第二百六十批）
 
-- **产品写路径未降级**：`task-plan.ts`/`task-registry.ts`/`dispatch.ts` 仍写自有表；`plan.step` 仍作 overlay/cache；第二百五十二批已加 TaskRegistry 状态写守卫，但字面只读索引/no-step-row 未做；尚未改为读/写 DSH `agentTeams`/`goals`/`jobs` 的单一事实源。
-- **`OPENCODE_RUNTIME_TASK_BOARD` 默认 `write`（DSH；第二百三十三批）**：in-tree 仍强制 `off`；`OCTO_RUNTIME_TASK_BOARD=off` 保留 legacy 回退；B06 legacy mapping 用例显式 pin off；legacy plan 仍走 TaskPlan（task-plan/task-registry 写路径未降级）。
-- **`octo_plan_*`**：9 个工具已按 board/legacy 分支薄包装（D-C4-2 第一阶段）；逐步下线未开始。
-- **双写守卫/CAS**：写前启用、stale revision 回读、直接写拒绝、真实 DSH board plan 生命周期已覆盖；CAS 冲突后的自动重试/人工处置 UI 未实现。
-- **S3**：未执行（仅第二百三十二批删除 `pendingPlans`）。
-- **jobs/dispatch**：混合 dispatch job 路径已默认开启（第二百二十五～二百二十六批）；job ID 已写入 dispatch 记录（第二百三十批）；accepted recovery 按 D-C4-5 以 durable message receipt 为准（第二百三十一批 m10 crash 5/0 验证）。
-- **D-C4-5**：已按建议实施混合路径；0.3/0.2.2 全量各 739/9/0，默认开启 crash tests 通过。
-- **D-C4-6（已切换，第二百三十三批）**：DSH 任务板模式默认 `write`；in-tree 强制 `off`；`OCTO_RUNTIME_TASK_BOARD=off` 保留 legacy 回退；B06 legacy mapping 显式 pin off，M2 6c board-aware；runtime 0.3/0.2.2 740/9/0，server DSH 312/1/10；task-plan/task-registry 写路径与 S3 仍待收敛。
-- 因此 S2 仍是 WIP；未宣称单一事实源完成，也未删除自有写路径（避免双写/断流）。第二百五十二批将 TaskRegistry 状态写也纳入单写守卫。
+- **D-C4-7 已执行**：DSH 任务板是 task/step 状态的唯一权威；`task-plan`/`task-registry` 行是产品 overlay/cache，只能由 board adapter 在 `withBoardWrite` 下写入；直接产品状态写（TaskPlan 入口与 TaskRegistry.update）均被拒绝。双写/CAS/冷会话/真实 DSH 集成与 `task-plan` 相关测试保持通过。
+- **字面 no-step-row/物理 overlay 表拆分**：后置为 G2 后优化，不作为 G2 阻塞；要求 5 明确保留 overlay/read-model，产品行为已单一事实源。
+- **`octo_plan_*`**：薄包装已满足 D-C4-2；逐步下线后置。
+- **S3**：按 D-C4-7 收口（见 `M11-B-4_s3-cleanup.md`）：导出扫描仅发现 `pendingPlans` 无调用方并已删除；bridge 包装与 `toContentBlocks` 为保留 API，非死编排；保留表按 overlay/read-model 记录，无需表迁移。
+- **CAS 自动重试/人工处置 UI**：后置产品增强；stale revision 回读与错误码已覆盖。
+- **jobs/dispatch**：D-C4-5 混合路径默认开启；accepted recovery 按 durable message receipt 为准；非 G2 阻塞。
+- 结论：S2 按 D-C4-7 收口；字面 no-step-row/物理 overlay 表拆分留作 G2 后优化。

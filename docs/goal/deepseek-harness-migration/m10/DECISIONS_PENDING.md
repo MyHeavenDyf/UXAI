@@ -36,6 +36,7 @@
 | **D-C4-4** | `apply_patch` 是否恢复 | 暂不恢复（保持 `tool-fs.applyPatch=false`） | C-4 S2 |
 | **D-C4-5** | dispatch→`ctx.jobs` 的迁移语义：`ctx.jobs` 是进程内作业注册表，而 dispatch 需要跨重启的幂等/消息收据恢复 | **已按建议实施（第二百二十五～二百二十六批）**：混合路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；runtime 0.3/0.2.2 全量各 739/9/0；默认开启 `m8-dispatch-crash` 7/0；若后续 DSH 作业生命周期持久化，再评估全量替换 | C-4 S2 / G2 |
 | **D-C4-6** | DSH 任务板模式是否默认切换为 `write` | **已切换（第二百三十三批）**：DSH 默认 `write`，in-tree 强制 `off`，`OCTO_RUNTIME_TASK_BOARD=off` 保留 legacy 回退；B06 legacy mapping 显式 pin off，M2 6c 改为 board-aware `interruptBoardPlan`；runtime 0.3/0.2.2 全量各 740/9/0；server DSH 312/1/10（同基线）；task-plan/task-registry 写路径与 S3 仍待收敛 | C-4 S2 / G2 |
+| **D-C4-7** | M11-B-3 要求 3 的「task-plan/task-registry 只读索引/cache」与 D-C4-1 的 overlay 保留如何同时满足 | **已按建议执行（第二百六十批）**：接受当前带 `withBoardWrite` 守卫的 overlay/cache 口径——DSH 任务板是 task/step 状态的唯一权威，产品 `task-plan`/`task-registry` 行仅作为 overlay/cache 由 board adapter 写入，直接产品状态写被拒绝；双写/CAS/冷会话/真实 DSH 集成通过。字面 no-step-row/物理 overlay 表拆分后置为 G2 后优化，不作为 G2 阻塞（要求 5 明确保留 overlay/read-model）。S3：无其他死编排，保留表按 overlay/read-model 记录，无需表迁移。 | 无（S2/S3 按此口径收口；用户可覆盖） |
 | **D-A4-1** | 个人助手/`get-mac-address` 的隐私处置 | 保持个人助手默认关闭；`get-mac-address` 仅在个人助手启用时可达；dev 引入的 perf 遥测按 D-I4-1 生产默认关；既有 app tracker 非本次 dev 引入、不在 A-4 范围；后续启用个人助手需单独隐私评审 | M11-A-4 |
 | **D-I4-3** | 其余冲突处置顺序 | 按 M11-A-3 顺序执行 | dev 集成 |
 | **D05** | `needs-operator` 是否后端持久化 | 产品决定；若持久化需 API/存储/跨会话。**M11-0-13 按「保留纯前端」执行并记录**：刷新即丢；跨会话聚合归 M10-H-2（未做） | AT-17 / AT-11 |

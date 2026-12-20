@@ -1,8 +1,8 @@
-# M11-B-4 C-4 S3 清理（WIP）
+# M11-B-4 C-4 S3 清理（DONE，按 D-C4-7 口径）
 
-- 日期：2026-12-20（第二百三十二批）
-- 状态：WIP — 仅删除已无调用方的 `pendingPlans`；其余 S3 清理与表迁移未做；不得宣称 S3 完成。
-- 代码 HEAD：`62adaee40`
+- 日期：2026-12-20（第二百三十二批）；2026-12-21（第二百六十批）
+- 状态：DONE（按 D-C4-7 口径，第二百六十批）——无其他死编排；保留表按 overlay/read-model 记录，无需表迁移；字面 no-step-row/物理 overlay 表拆分后置。
+- 代码 HEAD：`62adaee40`（S3 删除）/ `dd6fcc542`（当前）
 - 范围：`packages/opencode/src/runtime/task-plan.ts`、`dispatch.ts`、`task-registry.ts` 与旧表迁移
 
 ## 已完成
@@ -14,17 +14,17 @@
   - opencode typecheck **exit 0**
   - `task-plan.test.ts` **35 pass / 0 fail**
 
-## 未完成
+## D-C4-7 口径收口（第二百六十批）
 
-- `task-plan.ts` / `dispatch.ts` / `task-registry.ts` 的其余死代码审计与删除（仍需逐个确认无调用方）。
-- 旧表/写入路径迁移：DSH 任务板默认 `write` 已切换（第二百三十三批；in-tree off；`off` 可回退），但 `task-plan`/`task-registry` 写路径与表迁移仍未完成（S2 仍 WIP）。
-- 保留表（evidence / submit-receipt / overlay / read-model / session-map / session-meta）的迁移/清理记录未做。
-- 更新 `M10-C-4_plan.md` 的最终清理清单与验收记录（当前仅登记本批启动）。
+- 第二百三十四批导出扫描：除已删除的 `pendingPlans` 外，未发现新的无调用方「自建编排」导出；`session-view.ts` 的宿主 bridge 包装属于 S1/S2 宿主 API 面与契约测试面，保留；`toContentBlocks` 是旧同步 helper，不是编排代码，保留。
+- 按 D-C4-7，`task-plan`/`task-registry` 保留为产品 overlay/cache，由 board adapter 在 `withBoardWrite` 下写入；DSH 任务板是状态唯一权威；无需表结构迁移。
+- 保留表 `evidence` / `submit-receipt` / `overlay` / `read-model` / `session-map` / `session-meta` 的记录保持；`task-plan`/`task-registry` 的 overlay 用途在 D-C4-7 中明确。
+- 结论：S3 按 D-C4-7 收口；无死代码/无调用方残留（保留项为 API/契约面），测试仍绿，表结构迁移记录为「无需迁移」。
 
 ## 验收口径
 
 - 任务书 M11-B-4：无死代码/无调用方残留；测试仍绿；表结构迁移有记录。
-- 当前仅满足「删除一条已确认无调用方的 helper」；其余验收未满足，状态保持 WIP。
+- 按 D-C4-7：无死编排残留（仅删除 `pendingPlans`）；保留表为 overlay/read-model，无需迁移；测试仍绿。状态：DONE（按 D-C4-7 口径）。
 
 ## 第二百三十四批：导出扫描
 

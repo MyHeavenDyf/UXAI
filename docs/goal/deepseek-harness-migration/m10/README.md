@@ -562,6 +562,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百五十七批（M11-B-5）— 代码 dd6fcc542；E-1 starting 映射；B-5 14/0、in-tree runtime 576/240/0、真实 DSH B-5 各 2/0
 - 第二百五十八批（M11-B-6）— 当前 HEAD 全量：runtime 742/9/0、server DSH 311/1/11（1 条隔离 flake）、in-tree 317/1/5、app 2102/278/3、desktop 338/0
 - 第二百五十九批（M11-E-3）— R-167：server DSH JSON parity 隔离 flake 登记
+- 第二百六十批（M11-B-3/4）— D-C4-7 收口 S2/S3（guarded overlay/cache；字面 no-step-row 后置）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

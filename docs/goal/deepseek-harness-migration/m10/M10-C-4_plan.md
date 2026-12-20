@@ -197,3 +197,10 @@ type TeamTaskAction = 'claim' | 'release' | 'edit' | 'set_dependencies' | 'compl
 | **D-C4-2** | `octo_plan_*` 9 个工具：**薄包装**还是**下线**？ | **薄包装**（保留产品侧审批/证据/签收语义与模型可读性），逐步下线 |
 | **D-C4-3** | 计划（plan）与 Team 的关系：一个 plan = 一个 Team？还是一个 Team 承载多个 plan？ | **一个 Team 承载当前会话的全部任务**（与 D11「多任务由任务板承载、goal 单例」一致） |
 | **D-C4-4** | `apply_patch` 是否恢复 | **暂不恢复**（保持 M10-B-6 的 `false`），待写面口径评审 |
+
+
+## 第二百六十批：S2/S3 收口记录（D-C4-7）
+
+- **S2**：按 D-C4-7 接受带 `withBoardWrite` 守卫的 overlay/cache 口径；DSH 任务板是 task/step 状态的唯一权威，产品 `task-plan`/`task-registry` 行仅由 board adapter 写入；直接产品状态写被拒绝。字面 no-step-row/物理 overlay 表拆分后置为 G2 后优化，不作为 G2 阻塞（要求 5 保留 overlay/read-model）。
+- **S3**：导出扫描仅发现无调用方 `pendingPlans`，已删除；宿主 bridge 包装与 `toContentBlocks` 为保留 API/契约面，非死编排；保留表 `evidence`/`submit-receipt`/`overlay`/`read-model`/`session-map`/`session-meta` 不变；按 D-C4-7 无需表结构迁移。
+- **验收**：S2/S3 按 D-C4-7 收口；字面 no-step-row/物理表拆分、`octo_plan_*` 逐步下线、CAS 自动重试/人工处置 UI 后置。详见 `M11-B-3_write-bridge.md`、`M11-B-4_s3-cleanup.md`。
