@@ -88,6 +88,7 @@
 > **第二百一十四批（M11-A-5）**：runtime 0.3 全量 731/9/1（741 tests/101 files）；唯一失败为 B-10 测试被 dev model-status 的 `model.status.snapshot` 干扰，已过滤无关事件并定向通过（`844458da4`）；D-R165-1 Studio FK 按用户指示不做，3 个 dev Studio 用例归入豁免；runtime 0.2.2 全量进行中；A-5 未达成。
 > **第二百一十五批（M11-A-5）**：runtime 0.2.2 全量 **732 pass / 9 skip / 0 fail**（741 tests/101 files，556.60s，exit 0）；runtime 0.3 在 B-10 测试修复后重跑中；其余全量与 desktop typecheck 待收口。
 > **第二百一十六批（M11-A-5）**：runtime 0.3 修复后全量 **732 pass / 9 skip / 0 fail**（741 tests/101 files，662.41s，exit 0）；0.3/0.2.2 均比 main 基线多 4 个测试且全部通过；D-R165-1 Studio FK 豁免；剩余 desktop typecheck 与 A-4/A-6。
+> **第二百一十七批（M11-A-4）**：新增 dev 功能/依赖账（M11-A-4_dev-features.md）；model-status 套件 **190/0**（13 files）；更新 UI_PARITY 处置（model-status/Memory/fork/Studio/个人助手/分享/递归索引/perf）；A-6 实机与隐私结论待做；trial 未合入 dev。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；

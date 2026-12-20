@@ -88,6 +88,7 @@
 | 第二百一十四批 | `844458da4`（trial merge 后修复） | M11-A-5 runtime 0.3 全量 + B-10 测试适配；0.2.2 WIP |
 | 第二百一十五批 | `844458da4`（trial merge） | M11-A-5 runtime 0.2.2 全量 732/9/0；0.3 重跑中 |
 | 第二百一十六批 | `844458da4`（trial merge） | M11-A-5 runtime 0.3 修复后全量 732/9/0；runtime 完成 |
+| 第二百一十七批 | `844458da4`（trial merge） | M11-A-4 dev 功能/依赖账 + UI_PARITY 处置更新；model-status 190/0 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -178,7 +179,7 @@
 | M11-A-1 重跑试合并 | DONE（仅试合并；2026-12-20 刷新） | `m11/M11-A-1_trial-merge.md`：HEAD `199aecf3d` vs dev `876429e37` → 37 文件 / 134 块；`src/runtime` 0 冲突；上一次 36/133，旧报告 30/100；第二百零三批只读快照（HEAD `e3fbb7f76`）为 39 冲突文件（块数未重算） |
 | M11-A-2 集成决策包 | DONE（决策记录；实现待 A-3/A-4） | `m10/DECISIONS_PENDING.md` M11-A-2 节：D-TM-1…4 / D-I4-2…4 / D-I5-1/2 口径冻结 |
 | M11-A-3 冲突解决与保护清单 | WIP（39/39 冲突已解决；本地 trial merge `0f9721858` + 修复 `e39a48aeb`；定向测试通过、全量验证未完成；A-7 未授权） | `m11/M11-A-3_conflicts.md` | 保护清单逐项定位到当前分支实现与测试；保护测试 app 159/0、desktop 46/0；工作树 `/tmp/octo-m11-a3` / 本地分支 `exp/m11-a3-trial`；39/39 冲突解决；`bun.lock` 重装、SDK 重生成；opencode/app/sdk typecheck exit 0；desktop typecheck 仍失败（clean worktree 项目引用/声明消费）；定向测试：schedule app 5/0、opencode worker/httpapi-bridge 39/0、SSE event-buffer/global-event-resume/event-replay 30/0、perf-log 38/0（D-I4-1 注入开关）；全量测试与 A-4/A-5/A-6 待做 |
-| M11-A-4 dev 独有功能与依赖 | WIP（dev 功能随 trial merge 引入；DSH 路径/测试核验进行中；Studio/DSH 交叉缺口已登记 D-R165-1 豁免） | `m11/M11-A-3_conflicts.md` | trial merge 已引入 dev 的 perf/event-replay/memory/model-status/fork/Studio 等；187 个 dev 功能测试通过；DSH 下 Studio board 会话未建 SQLite session 行导致 3 个 dev Studio 用例失败，属 D-R165-1（用户 2026-12-20 明确不做，不计入剩余） |
+| M11-A-4 dev 独有功能与依赖 | WIP（依赖/功能已引入并跑测试；UI_PARITY 处置已更新；A-6 实机与隐私结论待做） | `m11/M11-A-4_dev-features.md` | trial merge 引入 perf/event-replay/memory/model-status/fork/Studio 等；model-status 套件 190/0（13 files）；dev 功能测试 187/0；DSH 路径发出 `model.status.snapshot`；D-R165-1 Studio FK 按用户指示不做；个人助手默认关、分享默认隐藏；UI 实测待 A-6 |
 | M11-A-5 编译/测试/回归 | WIP（typecheck + app/server/desktop/dev 功能测试 + runtime 0.3/0.2.2 完成；剩余 desktop typecheck 与 A-4/A-6） | `m11/M11-A-5_regression.md` | trial `844458da4`：opencode/app/sdk/core typecheck exit 0；desktop 失败（项目引用/声明消费）；app 全量 2459/365/3 vs dev 2187/360/3（+5 为 main 既有失败，无合并新增）；server in-tree 345/1/5（无新增）；server DSH 337/1/13（5 UI fallback + 4 M10-C-3 main 既有 + Studio/D-R165-1 用户豁免）；desktop 350/1（与 dev 同一 `refreshSidecarSkills` 失败）；dev 功能测试 187/0；runtime 0.3 **732/9/0**、0.2.2 **732/9/0**（各 741 tests/101 files） |
 | M11-A-6 UI_PARITY 实机回填 | 未执行 | |
 | M11-A-7 正式集成（需授权） | 不执行（用户指示） | 不合入 dev；正式集成不再做 |

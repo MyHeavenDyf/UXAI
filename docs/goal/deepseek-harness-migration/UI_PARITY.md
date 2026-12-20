@@ -357,3 +357,22 @@ npm ls -g --depth=0            # → brew / corepack / npm / opencode-* / pnpm�
 1. `bun install` 后在两个工作树（本分支 / `origin/dev`）分别启动桌面 dev（`packages/opencode`: `bun run --conditions=browser ./src/index.ts serve --port 4096`；`packages/app`: `bun dev -- --port 4444`）；
 2. 按各模块「最小验证步骤」逐条走查并截图；
 3. 把截图/日志路径填回本表「截图/日志」栏，并把「实测」栏由「未执行」改为实测结论。
+
+---
+
+## M11-A-4 处置更新（2026-12-20，第二百一十七批）
+
+Trial merge `0f9721858` / 后续 `844458da4` 已把 dev 功能引入本地 trial 分支（未合入 dev）。本轮不改变「实测」栏仍为未执行的结论，仅更新处置：
+
+| 模块 | 处置 | 证据 |
+| --- | --- | --- |
+| model-status | 引入（服务端/前端/DSH 事件）；UI 圆点/Tooltip/刷新待 A-6 | 服务端 model-status 套件 190/0；DSH runtime 全量 732/9/0；DSH 路径发出 `model.status.snapshot` |
+| Memory | 引入；侧栏入口/弹窗待 A-6 | memory 测试 187/0 内；runtime 全量含 memory 测试 |
+| Design fork/接续自 | 引入；`forkRuntimeSession` 支持 `title`；UI 待 A-6 | fork 测试 10/0；A-5 runtime 全量 |
+| Studio | 引入；DSH board FK 属 D-R165-1（用户明确不做） | in-tree server 通过；A-5 |
+| 个人助手 | 代码随 dev 引入，默认关闭；隐私/合规评审待 A-6 | `settings.tsx` `cloudSyncPush: false`；`get-mac-address` 存在 |
+| 分享 | 默认隐藏；隐私评审待 A-6 | `features.share ?? false`；runtime `share: false` |
+| 递归索引 | 引入可配置 `artifact.recursive_limit`（默认 5000） | A-5 server in-tree 345/1/5 |
+| perf 遥测 | 引入 dev API，生产默认关（D-I4-1） | perf-log 38/0；`perfLogEnabled()` |
+
+**A-6 仍需执行**：用 CDP（`127.0.0.1:9222`）逐模块走查并回填「实测」栏；个人助手/分享/get-mac-address 的隐私结论需单独确认。
