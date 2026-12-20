@@ -28,6 +28,7 @@
 - 人工签收 GUI（同一完成计划会话）：初始 3 个签收按钮；点击 Research 后 POST approve 成功，Research 显示 `Acceptance passed · manual`、`Signed off in workbench`、`Signed by local-operator:blue-zone-mac`，按钮数 3→2，无错误。
 - 签收表单 GUI（同会话）：Build 填写 `build sign-off note` 后 Confirm -> passed/manual，按钮 2→1；Review 填写 `review rejected` 后 Reject -> failed/manual，按钮 1→0，无错误。
 - 阻塞计划 DAG/Inspector GUI：research failed 1/1、build blocked、review queued；DAG 显示 Failure impact 2: build, review / Failure impact 1: review、Blocked、lastError；Inspect 切到 Inspector 显示 phase/autoContinue/state/lastError 与真实 turns/tools；AT-09 有失败路径证据但未完成。
+- HTML/图片预览 GUI（预览计划 task_mxwa0pvc_5c9a6ae8）：2 个预览按钮；HTML iframe srcdoc、图片 PNG data URL 均为真实文件内容，无错误。
 - 结果文件下载缺失保护 GUI（同会话）：存在文件下载 31 字节；删除后显示 `file not found` 错误且无 0 字节下载；见 §11。
 - 结果文件下载 GUI（同会话）：Deliverables 3 个下载按钮；缺失文件首次下载 0 字节无错误；写入真实 31 字节文件后下载得到 31 字节；登记 R-169。
 - 分层 DAG 与 Usage GUI（同会话）：DAG 3 节点/3 层/critical path 3，List 切换正常；Usage Startup 1 ms，Run/Wait/Total Unknown（无 stats/finishedAt，不编造）；Timeline 53 事件、0 时间戳产品事件；未触发失败/阻塞步骤（AT-09 仍未完成）。

@@ -101,3 +101,9 @@ Screenshots:
    - After removing the file, clicking Download showed
      "Download failed: Error: file not found: dist/research.md" and produced no 0-byte download.
    - screenshot: m11c-download-strict.png
+12) Result HTML/image preview GUI (real DSH preview plan task_mxwa0pvc_5c9a6ae8)
+   - Deliverables showed 2 preview buttons (dist/index.html, dist/preview.png) and no preview error.
+   - HTML click rendered an iframe whose srcdoc contained the real 82-byte index.html content.
+   - Image click rendered an img with data:image/png;base64,... from the real preview.png.
+   - screenshots: m11c-preview-html.png, m11c-preview-image.png
+   - remaining C-5: file versions, source/ZIP, version isolation, automatic UI checks, merge/disposition, AT-10.

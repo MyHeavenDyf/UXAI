@@ -38,6 +38,12 @@
 - R-169 修复 GUI：已存在文件下载 31 字节无错误；删除文件后点击下载显示 `Download failed: Error: file not found: dist/research.md`，未产生 0 字节下载；见 `evidence/m11-c7-gui/walkthrough.txt` §11 与 `m11c-download-strict.png`。
 - 见 `evidence/m11-c7-gui/walkthrough.txt` §9 与 `m11c-download.png`。
 
+## GUI 预览走查
+
+- 真实 DSH 预览计划 `task_mxwa0pvc_5c9a6ae8`（session `ses_d6af03b78ffeQ9F605Q0qhij26`）：Deliverables 显示 2 个预览按钮；HTML 点击后 iframe srcdoc 为真实 `dist/index.html` 内容；图片点击后 `img` 的 src 为真实 PNG base64 data URL；无预览错误。
+- 见 `evidence/m11-c7-gui/walkthrough.txt` §12 与 `m11c-preview-html.png`、`m11c-preview-image.png`。
+- 文件版本、源码包/ZIP、版本隔离、自动 UI 验收、合并/处置与 AT-10 仍未完成。
+
 ## 尚未完成
 
 - **G-1 交付物**：结果文件可下载，HTML/图片可内联预览；源码包、ZIP、文件版本/版本隔离尚未接入；预览未做 GUI 走查。
