@@ -1,7 +1,7 @@
 # M11-A-3 冲突解决与不可回退清单（WIP）
 
 - 日期：2026-12-20（第二百零三批）
-- 状态：WIP — 保护清单已逐项核对；A-3 工作树已启动 dev 合并，2/39 冲突已解决、37 个待解；A-7 正式集成未授权。
+- 状态：WIP — 保护清单已逐项核对；A-3 工作树已启动 dev 合并，12/39 冲突已解决、27 个待解；A-7 正式集成未授权。
 - 被测 HEAD：`e3fbb7f76`；`origin/dev`：`876429e37`；merge-base：`aab55d6d8`。
 - 只读快照命令：`git merge-tree --write-tree --name-only origin/dev HEAD`（未改工作区、未写索引）。
   - 冲突文件 **39** 个（含生成物 `bun.lock`、`packages/sdk/js/src/v2/gen/types.gen.ts`）。
@@ -108,7 +108,7 @@
 ## 4. 结论
 
 - 保护清单已逐项定位到当前分支实现与测试；保护相关测试当前全绿。
-- 当前试合并共有 **39 个冲突文件**；A-3 工作树已解决 2/39（见 §5），仍未生成合并提交。
+- 当前试合并共有 **39 个冲突文件**；A-3 工作树已解决 12/39（见 §5/§6），仍未生成合并提交。
 - 下一步按上述顺序解决冲突并重跑全量；A-7 正式集成仍需用户显式授权。
 
 ## 5. 第二百零四批：冲突解决进度（A-3 工作树）
@@ -120,3 +120,22 @@
   - `packages/desktop/src/main/ipc.ts`：保留本分支安全加固的 `list-directory`（白名单边界 / 异步 / 结构化截断）与 `authorize-list-root` / `authorize-file-root`；保留 dev 的非冲突改动（如 model-status 的 `networkInterfaces`）；丢弃 dev 的旧版简单 `list-directory` 及其 `readdir`/`tmpdir` import。
 - 未运行工作树测试（尚无 node_modules 且 merge 未完成）；主工作树保护相关测试仍为 app 159/0、desktop 46/0。A-3 完成后需在合并结果上重跑全量。
 - 下一步：继续按风险顺序处理 SSE/全局状态、应用壳/侧栏、定时任务、Artifact/Session、工具函数与生成物。
+
+## 6. 第二百零五批：SSE/全局状态与壳层冲突解决（12/39）
+
+按 D-TM-1（用户答「拉取 dev 新代码」）与 D-TM-2（CORS 取并集）继续解决；工作树 merge 仍 in progress，未提交、未推送。
+
+- **SSE/服务端（采用 dev 实现，保留本分支 pending 询问重播）**
+  - `packages/opencode/src/server/routes/global.ts`：采用 dev 的 `streamEvents(c, subscribe)` + `Last-Event-ID` + `EventReplay` 回放/订阅时序；保留本分支 `emitPendingAsks`/`emitPendingQuestionAsks` 重播（在 dev 的 subscribe 路径中）；移除本分支 `EventBuffer` 使用。
+  - `packages/opencode/src/server/routes/instance/httpapi/handlers/global.ts`：整体采用 dev 的 Effect Stream/EventReplay 实现（含 pending 询问重播）。
+  - `httpapi/server.ts` 与 `instance/index.ts`：CORS 按 D-TM-2 取并集，保留本分支 9 个 allow 头与 5 个 expose 头（含 dev 的 `x-octo-trace-id`）。
+- **SSE/客户端（本分支能力 + dev 新能力）**
+  - `context/global-sdk.tsx`：保留本分支 `resume`（onSseEvent/Last-Event-ID）、`alerts` 与 `SubmitReceipts`；采用 dev 的 perf identity、`connected` 信号与 `disposePerfLogger`；清理时同时释放 `SubmitReceipts`。
+  - `context/global-sync.tsx`：保留 `directoryTargets`；采用 dev 的 `perfFor` 共享 logger（移除单次 `perf.dispose()`）；queue log 保留本分支 DEV 条件。
+  - `context/sync.tsx`：合并 dev 的 `initial` 计数与 `perfClient`/`disposePerfLogger`；保留本分支 `error`/`metaError`、`x-opencode-invalid-messages` 与 `reconnectResync`。
+- **应用壳/侧栏/i18n**
+  - `components/agent-sidebar.tsx`：保留本分支 schedule error/loading 与 i18n；接入 dev `showMemoryEntry`。
+  - `components/project-info.tsx`：采用 dev 的 `Show when={selection()?.product}` 条件；版本文案改用本分支 i18n `sidebar.currentVersion`。
+  - `components/sidebar-shell.tsx`：合并 dev `resolveNavItems`/memory 导航项/`showMemoryEntry`；导航标签保留本分支 i18n key；新增 `sidebar.memory` 中英文 key。
+- **遗留**：`event-buffer.ts` 已不在生产 SSE 路由中使用（EventReplay 为唯一生产缓冲）；模块与测试暂留，按 D-TM-1 连带/S3 再决定删除或迁移，禁止双写。
+- 当前剩余 **27** 个冲突文件；下一步为定时任务、Artifact/Session、工具函数、配置与生成物。
