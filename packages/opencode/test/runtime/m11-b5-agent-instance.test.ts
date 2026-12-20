@@ -131,6 +131,55 @@ describe("M11-B-5 / M10-E agent instance family and status", () => {
     expect(missing.startedAt).toBeUndefined()
   })
 
+  test("a live non-seeded subagent without turn evidence is starting; roots/seeded stay idle", () => {
+    const starting = buildAgentInstance({
+      dshSessionID: "ses_starting",
+      live: true,
+      origin: "subagent",
+      isSeeded: false,
+      createdAt: 1,
+      catalog: { id: "ses_starting" },
+    })
+    expect(starting.status).toBe("starting")
+    expect(buildAgentInstance({ dshSessionID: "ses_root_start", live: true, createdAt: 1 }).status).toBe("idle")
+    expect(
+      buildAgentInstance({
+        dshSessionID: "ses_seeded_start",
+        live: true,
+        origin: "subagent",
+        isSeeded: true,
+        createdAt: 1,
+        catalog: { id: "ses_seeded_start" },
+      })
+        .status,
+    ).toBe("idle")
+    expect(
+      buildAgentInstance({
+        dshSessionID: "ses_turn_start",
+        live: true,
+        origin: "subagent",
+        createdAt: 1,
+        currentTurn: 1,
+        catalog: { id: "ses_turn_start" },
+      })
+        .status,
+    ).toBe("idle")
+    expect(
+      buildAgentInstance({
+        dshSessionID: "ses_running_start",
+        live: true,
+        origin: "subagent",
+        createdAt: 1,
+        running: true,
+        catalog: { id: "ses_running_start" },
+      })
+        .status,
+    ).toBe("running")
+    expect(
+      buildAgentInstance({ dshSessionID: "ses_cold_start", origin: "subagent", createdAt: 1 }).status,
+    ).toBe("unknown")
+  })
+
   test("plan worker flags cover lost and recovering without mislabeling the owner", () => {
     const flags = agentInstancePlanFlags(
       [

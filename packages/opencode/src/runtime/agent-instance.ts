@@ -395,6 +395,7 @@ export function agentInstanceStatus(fact: AgentInstanceFacts): AgentInstanceStat
     if (fact.running === true || fact.timing?.active !== undefined) return "running"
     if (fact.queued === true) return "queued"
     if (fact.planRecovering === true) return "recovering"
+    if (isStartingSubagent(fact)) return "starting"
   }
   const kind = fact.lastTurnEnd?.kind
   if (kind === "blocked" || fact.goal?.phase === "blocked") return "blocked"
@@ -404,6 +405,30 @@ export function agentInstanceStatus(fact: AgentInstanceFacts): AgentInstanceStat
   if (active) return "idle"
   if (fact.planRecovering === true) return "recovering"
   return "unknown"
+}
+
+/**
+ * A live, non-seeded subagent with no turn evidence is still in its startup
+ * window: DSH has created/listed the session, but it has not started or ended
+ * a turn. Roots, seeded children and children with any turn/timing evidence
+ * stay idle/terminal instead. The parent's catalog entry is required as
+ * evidence that DSH knows this child; a cold session never becomes starting.
+ */
+function isStartingSubagent(fact: AgentInstanceFacts) {
+  return (
+    fact.live === true &&
+    fact.origin === "subagent" &&
+    fact.isSeeded !== true &&
+    fact.createdAt !== undefined &&
+    fact.catalog !== undefined &&
+    fact.running !== true &&
+    fact.queued !== true &&
+    fact.currentTurn === undefined &&
+    fact.currentStep === undefined &&
+    fact.lastTurnEnd === undefined &&
+    fact.timing?.active === undefined &&
+    fact.timing?.lastTurnEndedAt === undefined
+  )
 }
 
 /**
