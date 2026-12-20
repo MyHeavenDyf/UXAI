@@ -241,6 +241,7 @@
 | 第三百六十九批 | `d687d8924`（M11-C-7 长 trace 测试） | 2000 事件合成长 trace 全量渲染/筛选通过；timeline 10/0；app 全量 2157/278/3（10960 expect）；真实长会话/C-4 仍未做 |
 | 第三百七十批 | `857cc8636`（M11-C-1 大计划虚拟化） | >500 步自动 20 行虚拟列表；DAG 9/0；app 全量 2158/278/3（10967 expect）；C-1 因受保护 Dock/Card 联动标记 BLOCKED |
 | 第三百七十一批 | `857cc8636`（C 状态表收口） | 状态表更新：C-1 BLOCKED、C-2/C-3/C-5/C-6 DONE、C-4 BLOCKED、C-7 BLOCKED；无代码 |
+| 第三百七十二批 | `857cc8636`（M11-0-14 0.2.2 复验） | runtime DSH 0.2.2 全量 749/9/0；sdk-js typecheck 0；未重打包/最终 GUI 未做 |
 | 第三百四十八批 | `10ef870c1`（M11-C-6 计划处置集中） | Task Center 直接对 awaiting_disposition 步骤 completed/terminated/retry，与 needs-operator 回执同处；app 全量 2147/278/3（10825 expect）；Cost/历史/AT-11 未做 |
 
 ## 提交说明索引（M11 实现类提交）

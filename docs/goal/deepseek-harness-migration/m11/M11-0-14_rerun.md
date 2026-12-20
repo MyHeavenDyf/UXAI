@@ -144,3 +144,9 @@
 - 结果：**749 pass / 9 skip / 0 fail**（758 tests / 102 files，690.17s），exit 0。
 - 环境备注：首次未设置 `OCTO_NODE_BIN` 时全部启动测试因系统 Node 20.20.2 被拒绝（597/18/125）；设置 Node 24 后重跑通过，失败均为环境原因，不计入代码回归。
 - 未重打包、未执行最终 SHA GUI/桌面检查；M11-0-14 仍未完成。
+
+## 11. 2026-12-21 runtime DSH 0.2.2 与 sdk-js typecheck（第三百七十二批，code `857cc8636`）
+
+- `OCTO_DSH_BIN=.tmp/dsh/... OCTO_NODE_BIN=.tmp/node24 OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bun test test/runtime --timeout 300000`：**749 pass / 9 skip / 0 fail**（758 tests / 102 files，517.09s），exit 0。
+- `packages/sdk/js` `bun typecheck`：exit 0。
+- 仍未重打包、未执行最终 SHA GUI/Desktop 检查；M11-0-14 仍未完成。
