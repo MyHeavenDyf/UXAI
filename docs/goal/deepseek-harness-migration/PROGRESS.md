@@ -217,6 +217,7 @@
 > **第三百四十二批（M11-C-6 / 待处置步骤聚合）**：代码 `3ecc929fc`；summarizeTaskCenter 统计 state=awaiting_disposition 步骤，Project Task Center 与 failed/blocked 并列显示；app typecheck 0、task-center 5/0（30 expect）、app 全量 2145/278/3（2423 tests/234 files，10800 expect；已知 278 fail/3 errors 不变）；submit-receipt needs-operator 聚合与完整 AT-11 未做。
 > **第三百四十三批（M11-C-6 / needs-operator 回执聚合）**：代码 `8dee7e46f`；SubmitReceipts 增加响应式 needs-operator 计数，Project Task Center 与 awaiting_disposition 并列显示；app typecheck 0、task-center 6/0（31 expect）、app 全量 2146/278/3（2424 tests/234 files，10805 expect；已知 278 fail/3 errors 不变）；动作仍在 dock，统一处置中心与完整 AT-11 未做。
 > **第三百四十四批（M11-C-6 / needs-operator 回执动作）**：代码 `01768612e`；Task Center 列出 needs-operator 回执（session/message/error），可重试（复用同 idempotency key）或放弃（清除）；app typecheck 0、task-center 6/0（34 expect）、app 全量 2146/278/3（2424 tests/234 files，10816 expect；已知 278 fail/3 errors 不变）；计划侧副作用处置动作仍在 plan card/dock，统一处置中心与完整 AT-11 未做。
+> **第三百四十五批（M11-E-4 / 未执行与 BLOCKED 清单刷新）**：无代码；按当前实现更新 M11-E-4：C-1/C-2/C-3/C-5/C-6/C-7 仍 WIP 并列出各自残余；C-4 完整布局仍 BLOCKED 于受保护 `pages/make/index.tsx`（R-168）；plan Dock/R-167 开放；M11-D/M11-D-4/D-R165-1 按用户指示不执行；未满足 DoD 不得宣称 DONE。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 

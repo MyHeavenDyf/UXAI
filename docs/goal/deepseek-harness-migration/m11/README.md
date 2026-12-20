@@ -215,6 +215,7 @@
 | 第三百四十二批 | `3ecc929fc`（M11-C-6 待处置聚合） | Project Task Center 汇总 awaiting_disposition 步骤数；app 全量 2145/278/3（10800 expect）；submit-receipt 聚合/完整 AT-11 未做 |
 | 第三百四十三批 | `8dee7e46f`（M11-C-6 needs-operator 聚合） | Task Center 显示跨会话 needs-operator 回执数（动作仍在 dock）；app 全量 2146/278/3（10805 expect）；统一处置中心/完整 AT-11 未做 |
 | 第三百四十四批 | `01768612e`（M11-C-6 回执动作） | Task Center 中重试（同幂等键）/放弃 needs-operator 回执；app 全量 2146/278/3（10816 expect）；计划侧副作用处置未集中、完整 AT-11 未做 |
+| 第三百四十五批 | `01768612e`（M11-E-4 清单） | 更新 M11-E-4 未执行/BLOCKED 清单到当前 C-1…C-7 状态；无代码 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -363,7 +364,7 @@
 | M11-E-4 未执行/BLOCKED 清单 | DONE | 见下清单（随批更新） |
 | M11-E-5 提交说明与批次索引 | WIP | 第一百四十批已登记 |
 
-### M11-E-4 未执行 / BLOCKED 清单（第二百五十三批）
+### M11-E-4 未执行 / BLOCKED 清单（第三百四十五批）
 
 | 条目 | 状态 | 原因 / 解除条件 |
 | --- | --- | --- |
@@ -376,10 +377,16 @@
 | M11-A-6 资产预览 | **BLOCKED** | 本地无产品资产/账号，资产库为空，平台资产页为占位；需产品资产数据或账号。 |
 | M11-A-6 Desktop 专项 | **未执行** | 需 Electron 原生环境（目录授权/视频/窗口安全）；headless Web 不能覆盖。 |
 | M11-B-6 G2 最终全量矩阵/签署 | **DONE** | G2 已签署（第二百六十一批）；当前代码 `dd6fcc542` 全量完成；残余 plan Dock BLOCKED、R-167 测试隔离 flake 开放；M11-C 尚未开始。 |
-| M11-C（C-1…C-7） | **WIP** | G2 已达成；C-1 DAG、C-2 Inspector、C-3 时间线、C-4 五 tab、C-5 交付验收、C-6 用量首片已开始（第二百六十二～二百七十二批）；C-7 与 AT-09/AT-10/AT-11 未执行。 |
+| M11-C-1 DAG | **WIP** | 真实节点/边/阻塞传播/关键路径/Layers/Lanes/List、100 节点有界与 Show more、选中保留、AT-09 核心路径已有；真正虚拟化、图形连线、增量更新、性能测试未完成。 |
+| M11-C-2 Inspector | **WIP** | 真实 trace/工具/消息/模型请求、计划 attempts/checkpoints/evidence、attemptHistory（fence/outcome/evidence/checkpoints）与 GUI 尝试历史已有；完整四视图与逐次 checkpoint/evidence GUI 未完成。 |
+| M11-C-3 Timeline | **WIP** | 真实 DSH trace、type/step/Agent 过滤、cursor、SSE 触发、Last-Event-ID 回放、跨 Agent 合并与源 Agent 过滤、计划创建/尝试/证据/verdict/lifecycle 产品事件已有；Goal/Agent 启动/委派/接收等产品事件、原始 SSE 流、合并模式 GUI、完整四视图未完成。 |
+| M11-C-4 四视图布局 | **BLOCKED** | embedded Workbench 组件、按 tab 滚动保留与选中保留已有；当前 `/make` 由受保护 `pages/make/index.tsx` 渲染，未挂载四视图；R-168 开放，需 owner 解锁或确认替代挂载点。 |
+| M11-C-5 交付验收 | **WIP** | 结果文件/预览/ZIP、签收记录 SHA-256 文件版本、Changed 标记、历史验收、重新签收、历史文件变化、Agent/尝试归属、静态 UI 检查已有；源码包语义、拒绝后处置/合并入口、设计系统/浏览器自动验收、AT-10 未完成。 |
+| M11-C-6 用量与任务中心 | **WIP** | 真实 usage/goal 分组/耗时/Reasoning、项目任务中心搜索筛选排序批量、全局 Goal（含跨 workspace 2 instances）、待处置与 needs-operator 回执计数/动作已有；实际 Cost、历史归档细节、项目切换完整 GUI、跨项目/重启 AT-11 未完成。 |
+| M11-C-7 验收 | **WIP** | AT-07/09 核心路径、AT-10/AT-11 部分 GUI 证据；AT-10/AT-11 完整路径、长会话性能、真实 DSH 数据全路径未完成；真实 provider 按用户范围排除。 |
 | M11-D / M11-D-4 / D-R165-1 | **不执行（用户指示）** | 2026-12-20 用户明确排除，不再计入剩余工作。 |
 
-> 结论：M11-E-4 清单已建立；G2 已签署（第二百六十一批）；M11-C-2 后端 trace 首片已开始（第二百六十二批），其余 M11-C 未执行。D-C4-7（第二百六十批）已收口 S2/S3；字面 no-step-row/物理 overlay 表拆分后置，不作为 G2 阻塞；残余 plan Dock/R-167 仍在清单中。
+> 结论（第三百四十五批）：G2 已签署；M11-C 已从首片推进到 C-1…C-6 的核心路径与多轮 GUI/单测证据，但 C-1/C-2/C-3/C-5/C-6/C-7 仍为 WIP，C-4 完整布局 BLOCKED 于受保护 `pages/make/index.tsx`（R-168）；M11-D、M11-D-4 与 D-R165-1 按用户指示不执行。D-C4-7 已收口 S2/S3；plan Dock 与 R-167 仍开放。未满足 DoD 不得宣称 DONE。
 
 ## 测试证据（第一百四十批）
 
