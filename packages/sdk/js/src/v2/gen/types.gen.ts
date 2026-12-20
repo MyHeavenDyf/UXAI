@@ -5,17 +5,6 @@ export type ClientOptions = {
 }
 
 export type Event =
-  | EventSkillUsed
-  | EventModelStatusUpdated
-  | EventModelStatusSnapshot
-  | EventModelStatusCheckStarted
-  | EventModelStatusCheckCompleted
-  | EventTuiPromptAppend
-  | EventTuiCommandExecute
-  | EventTuiToastShow1
-  | EventTuiSessionSelect
-  | EventServerConnected
-  | EventGlobalDisposed
   | EventServerInstanceDisposed
   | EventFileEdited
   | EventFileWatcherUpdated
@@ -29,6 +18,11 @@ export type Event =
   | EventInstallationUpdated
   | EventInstallationUpdateAvailable
   | EventProviderUpdated
+  | EventSkillUsed
+  | EventModelStatusUpdated
+  | EventModelStatusSnapshot
+  | EventModelStatusCheckStarted
+  | EventModelStatusCheckCompleted
   | EventQuestionAsked
   | EventQuestionReplied
   | EventQuestionRejected
@@ -39,6 +33,10 @@ export type Event =
   | EventSessionCompactionEstimated
   | EventScheduleRunStarted
   | EventScheduleRunFinished
+  | EventTuiPromptAppend
+  | EventTuiCommandExecute
+  | EventTuiToastShow1
+  | EventTuiSessionSelect
   | EventMcpToolsChanged
   | EventMcpBrowserOpenFailed
   | EventCommandExecuted
@@ -90,6 +88,13 @@ export type Event =
   | EventScheduleUpdated
   | EventScheduleDeleted
   | EventSchedulePaused
+  | EventSidebarProjectChanged
+  | EventSidebarGroupChanged
+  | EventSidebarMappingChanged
+  | EventSidebarDraftChanged
+  | EventSidebarSubmissionChanged
+  | EventServerConnected
+  | EventGlobalDisposed
 
 export type OAuth = {
   type: "oauth"
@@ -116,102 +121,34 @@ export type WellKnownAuth = {
 
 export type Auth = OAuth | ApiAuth | WellKnownAuth
 
-export type ModelStatus = {
-  modelKey: string
-  providerId: string
-  providerInstanceId: string
-  modelId: string
-  availability: "available" | "busy" | "unavailable" | "unknown"
-  activeRequests: number
-  queuedRequests: number
-  checkedAt: number
-  updatedAt: number
-  latencyMs?: number
-  reasonCode?:
-    | "IDLE"
-    | "LOCAL_REQUEST_ACTIVE"
-    | "LOCAL_REQUEST_QUEUED"
-    | "PROVIDER_BUSY"
-    | "PROVIDER_RATE_LIMITED"
-    | "HIGH_LATENCY"
-    | "AUTH_FAILED"
-    | "QUOTA_EXHAUSTED"
-    | "MODEL_NOT_FOUND"
-    | "MODEL_ACCESS_DENIED"
-    | "MODEL_NOT_LISTED"
-    | "LOCAL_SPEED_SLOW"
-    | "LOCAL_INFLIGHT_SLOW"
-    | "PROVIDER_UNAVAILABLE"
-    | "NETWORK_ERROR"
-    | "REQUEST_TIMEOUT"
-    | "PROVIDER_ERROR_TRANSIENT"
-    | "CHECKING"
-    | "STATUS_STALE"
-    | "STATUS_UNKNOWN"
-  reason?: string
-  retryAfter?: number
-  source: "provider_api" | "runtime" | "inference" | "mixed"
-  healthConfidence?: "high" | "medium" | "low"
-  performanceConfidence?: "unknown" | "low" | "medium" | "high"
-  speed?: "unknown" | "normal" | "slow"
-  speedDetail?: string
-  inflightWaitMs?: number
-  sequence: number
+export type SidebarProject = {
+  id: string
+  kind: "default" | "linked"
+  baseProjectId: string
+  displayName?: string
+  path: string
+  pathKey: string
+  pinned: boolean
+  position: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  hiddenAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  timeCreated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  timeUpdated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
 }
 
-export type EventTuiPromptAppend = {
-  id: string
-  type: "tui.prompt.append"
-  properties: {
-    text: string
+export type SidebarBootstrap = {
+  enabledScopes: Array<"make" | "insight" | "studio" | "pattern" | "general" | "legacy">
+  defaultProject: SidebarProject
+  projects: Array<SidebarProject>
+  conflicts: {
+    count: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   }
-}
-
-export type EventTuiCommandExecute = {
-  id: string
-  type: "tui.command.execute"
-  properties: {
-    command:
-      | "session.list"
-      | "session.new"
-      | "session.share"
-      | "session.interrupt"
-      | "session.compact"
-      | "session.page.up"
-      | "session.page.down"
-      | "session.line.up"
-      | "session.line.down"
-      | "session.half.page.up"
-      | "session.half.page.down"
-      | "session.first"
-      | "session.last"
-      | "prompt.clear"
-      | "prompt.submit"
-      | "agent.cycle"
-      | string
+  migration: {
+    state: "pending" | "running" | "done" | "failed"
+    startedAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    completedAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    error?: string
   }
-}
-
-export type EventTuiToastShow = {
-  id: string
-  type: "tui.toast.show"
-  properties: {
-    title?: string
-    message: string
-    variant: "info" | "success" | "warning" | "error"
-    duration?: number
-  }
-}
-
-export type EventTuiSessionSelect = {
-  id: string
-  type: "tui.session.select"
-  properties: {
-    /**
-     * Session ID to navigate to
-     */
-    sessionID: string
-  }
+  version: string
 }
 
 export type PermissionRequest = {
@@ -305,6 +242,49 @@ export type ApiError = {
   }
 }
 
+export type ModelStatus = {
+  modelKey: string
+  providerId: string
+  providerInstanceId: string
+  modelId: string
+  availability: "available" | "busy" | "unavailable" | "unknown"
+  activeRequests: number
+  queuedRequests: number
+  checkedAt: number
+  updatedAt: number
+  latencyMs?: number
+  reasonCode?:
+    | "IDLE"
+    | "LOCAL_REQUEST_ACTIVE"
+    | "LOCAL_REQUEST_QUEUED"
+    | "PROVIDER_BUSY"
+    | "PROVIDER_RATE_LIMITED"
+    | "HIGH_LATENCY"
+    | "AUTH_FAILED"
+    | "QUOTA_EXHAUSTED"
+    | "MODEL_NOT_FOUND"
+    | "MODEL_ACCESS_DENIED"
+    | "MODEL_NOT_LISTED"
+    | "LOCAL_SPEED_SLOW"
+    | "LOCAL_INFLIGHT_SLOW"
+    | "PROVIDER_UNAVAILABLE"
+    | "NETWORK_ERROR"
+    | "REQUEST_TIMEOUT"
+    | "PROVIDER_ERROR_TRANSIENT"
+    | "CHECKING"
+    | "STATUS_STALE"
+    | "STATUS_UNKNOWN"
+  reason?: string
+  retryAfter?: number
+  source: "provider_api" | "runtime" | "inference" | "mixed"
+  healthConfidence?: "high" | "medium" | "low"
+  performanceConfidence?: "unknown" | "low" | "medium" | "high"
+  speed?: "unknown" | "normal" | "slow"
+  speedDetail?: string
+  inflightWaitMs?: number
+  sequence: number
+}
+
 export type QuestionOption = {
   /**
    * Display text (1-5 words, concise)
@@ -395,6 +375,61 @@ export type SessionStatus =
   | {
       type: "busy"
     }
+
+export type EventTuiPromptAppend = {
+  id: string
+  type: "tui.prompt.append"
+  properties: {
+    text: string
+  }
+}
+
+export type EventTuiCommandExecute = {
+  id: string
+  type: "tui.command.execute"
+  properties: {
+    command:
+      | "session.list"
+      | "session.new"
+      | "session.share"
+      | "session.interrupt"
+      | "session.compact"
+      | "session.page.up"
+      | "session.page.down"
+      | "session.line.up"
+      | "session.line.down"
+      | "session.half.page.up"
+      | "session.half.page.down"
+      | "session.first"
+      | "session.last"
+      | "prompt.clear"
+      | "prompt.submit"
+      | "agent.cycle"
+      | string
+  }
+}
+
+export type EventTuiToastShow = {
+  id: string
+  type: "tui.toast.show"
+  properties: {
+    title?: string
+    message: string
+    variant: "info" | "success" | "warning" | "error"
+    duration?: number
+  }
+}
+
+export type EventTuiSessionSelect = {
+  id: string
+  type: "tui.session.select"
+  properties: {
+    /**
+     * Session ID to navigate to
+     */
+    sessionID: string
+  }
+}
 
 export type Project = {
   id: string
@@ -815,6 +850,8 @@ export type Session = {
   title: string
   agent?: string
   studio_mode?: "conversation" | "board"
+  scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+  sidebar_project_id?: string
   category?: "dev" | "design" | "prototype" | "analysis" | "creative" | "planning" | "subagent"
   model?: {
     id: string
@@ -907,17 +944,6 @@ export type GlobalEvent = {
   project?: string
   workspace?: string
   payload:
-    | EventSkillUsed
-    | EventModelStatusUpdated
-    | EventModelStatusSnapshot
-    | EventModelStatusCheckStarted
-    | EventModelStatusCheckCompleted
-    | EventTuiPromptAppend
-    | EventTuiCommandExecute
-    | EventTuiToastShow
-    | EventTuiSessionSelect
-    | EventServerConnected
-    | EventGlobalDisposed
     | EventServerInstanceDisposed
     | EventFileEdited
     | EventFileWatcherUpdated
@@ -931,6 +957,11 @@ export type GlobalEvent = {
     | EventInstallationUpdated
     | EventInstallationUpdateAvailable
     | EventProviderUpdated
+    | EventSkillUsed
+    | EventModelStatusUpdated
+    | EventModelStatusSnapshot
+    | EventModelStatusCheckStarted
+    | EventModelStatusCheckCompleted
     | EventQuestionAsked
     | EventQuestionReplied
     | EventQuestionRejected
@@ -941,6 +972,10 @@ export type GlobalEvent = {
     | EventSessionCompactionEstimated
     | EventScheduleRunStarted
     | EventScheduleRunFinished
+    | EventTuiPromptAppend
+    | EventTuiCommandExecute
+    | EventTuiToastShow
+    | EventTuiSessionSelect
     | EventMcpToolsChanged
     | EventMcpBrowserOpenFailed
     | EventCommandExecuted
@@ -992,6 +1027,13 @@ export type GlobalEvent = {
     | EventScheduleUpdated
     | EventScheduleDeleted
     | EventSchedulePaused
+    | EventSidebarProjectChanged
+    | EventSidebarGroupChanged
+    | EventSidebarMappingChanged
+    | EventSidebarDraftChanged
+    | EventSidebarSubmissionChanged
+    | EventServerConnected
+    | EventGlobalDisposed
     | SyncEventMessageUpdated
     | SyncEventMessageRemoved
     | SyncEventMessagePartUpdated
@@ -1424,6 +1466,7 @@ export type Config = {
     manual_min_interval_ms?: number
     max_request_age_ms?: number
     inflight_slow_ms?: number
+    inflight_risk_ms?: number
     sweep_ms?: number
     speed?: {
       enabled?: boolean
@@ -1435,6 +1478,7 @@ export type Config = {
       slow_ratio?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       absolute_floor_ms?: number
       absolute_ttft_ms?: number
+      absolute_tps_min?: number
       /**
        * Share of slow samples required to degrade, 0 < value <= 1 (default: 0.6)
        */
@@ -1455,6 +1499,36 @@ export type Config = {
     continue_loop_on_deny?: boolean
     mcp_timeout?: number
   }
+}
+
+export type SidebarGroup = {
+  id: string
+  projectId: string
+  scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+  name: string
+  position: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  sessionCount: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  draftCount: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  timeCreated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  timeUpdated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+}
+
+export type SidebarSession = {
+  id: string
+  projectId: string
+  groupId?: string
+  scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+  section: "root" | "pinned" | "scheduled" | "recent" | "group" | "archived"
+  title: string
+  agent?: string
+  directory: string
+  pinned: boolean
+  sortOrder: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  scheduled: boolean
+  archived: boolean
+  timeCreated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  timeUpdated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  timeArchived?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
 }
 
 export type StudioPermissionError = {
@@ -1617,6 +1691,8 @@ export type GlobalSession = {
   title: string
   agent?: string
   studio_mode?: "conversation" | "board"
+  scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+  sidebar_project_id?: string
   category?: "dev" | "design" | "prototype" | "analysis" | "creative" | "planning" | "subagent"
   model?: {
     id: string
@@ -2125,6 +2201,8 @@ export type Session9 = {
   title: string
   agent?: string
   studio_mode?: "conversation" | "board"
+  scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+  sidebar_project_id?: string
   category?: "dev" | "design" | "prototype" | "analysis" | "creative" | "planning" | "subagent"
   model?: {
     id: string
@@ -2227,6 +2305,9 @@ export type SyncEventSessionUpdated11 = {
       }
       title?: string
       agent?: string
+      studio_mode?: "conversation" | "board"
+      scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      sidebar_project_id?: string
       model?: {
         id: string
         providerID: string
@@ -2341,6 +2422,9 @@ export type SyncEventSessionUpdated = {
       }
       title?: string | null
       agent?: string | null
+      studio_mode?: "conversation" | "board" | null
+      scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy" | null
+      sidebar_project_id?: string | null
       model?: {
         id: string
         providerID: string
@@ -2824,70 +2908,6 @@ export type SyncEventSchedulePaused = {
   }
 }
 
-export type EventSkillUsed = {
-  id: string
-  type: "skill.used"
-  properties: {
-    skillName: string
-  }
-}
-
-export type EventModelStatusUpdated = {
-  id: string
-  type: "model.status.updated"
-  properties: {
-    modelKey: string
-    status: ModelStatus
-    sequence: number
-  }
-}
-
-export type EventModelStatusSnapshot = {
-  id: string
-  type: "model.status.snapshot"
-  properties: {
-    models: Array<ModelStatus>
-    sequence: number
-    reason: "init" | "config-changed" | "check-batch-completed" | "reconnect"
-  }
-}
-
-export type EventModelStatusCheckStarted = {
-  id: string
-  type: "model.status.check.started"
-  properties: {
-    providerInstanceId: string
-    taskId: string
-    manual: boolean
-  }
-}
-
-export type EventModelStatusCheckCompleted = {
-  id: string
-  type: "model.status.check.completed"
-  properties: {
-    providerInstanceId: string
-    taskId: string
-    result: "success" | "failed" | "reused" | "cancelled"
-  }
-}
-
-export type EventServerConnected = {
-  id: string
-  type: "server.connected"
-  properties: {
-    [key: string]: unknown
-  }
-}
-
-export type EventGlobalDisposed = {
-  id: string
-  type: "global.disposed"
-  properties: {
-    [key: string]: unknown
-  }
-}
-
 export type EventServerInstanceDisposed = {
   id: string
   type: "server.instance.disposed"
@@ -3005,6 +3025,54 @@ export type EventProviderUpdated = {
   type: "provider.updated"
   properties: {
     [key: string]: unknown
+  }
+}
+
+export type EventSkillUsed = {
+  id: string
+  type: "skill.used"
+  properties: {
+    skillName: string
+  }
+}
+
+export type EventModelStatusUpdated = {
+  id: string
+  type: "model.status.updated"
+  properties: {
+    modelKey: string
+    status: ModelStatus
+    sequence: number
+  }
+}
+
+export type EventModelStatusSnapshot = {
+  id: string
+  type: "model.status.snapshot"
+  properties: {
+    models: Array<ModelStatus>
+    sequence: number
+    reason: "init" | "config-changed" | "check-batch-completed" | "reconnect"
+  }
+}
+
+export type EventModelStatusCheckStarted = {
+  id: string
+  type: "model.status.check.started"
+  properties: {
+    providerInstanceId: string
+    taskId: string
+    manual: boolean
+  }
+}
+
+export type EventModelStatusCheckCompleted = {
+  id: string
+  type: "model.status.check.completed"
+  properties: {
+    providerInstanceId: string
+    taskId: string
+    result: "success" | "failed" | "reused" | "cancelled"
   }
 }
 
@@ -3680,6 +3748,74 @@ export type EventSchedulePaused = {
   }
 }
 
+export type EventSidebarProjectChanged = {
+  id: string
+  type: "sidebar.project.changed"
+  properties: {
+    projectId: string
+    action: string
+  }
+}
+
+export type EventSidebarGroupChanged = {
+  id: string
+  type: "sidebar.group.changed"
+  properties: {
+    projectId: string
+    scope: string
+    groupId: string
+    action: string
+  }
+}
+
+export type EventSidebarMappingChanged = {
+  id: string
+  type: "sidebar.mapping.changed"
+  properties: {
+    projectId: string
+    scope: string
+    sessionId: string
+    groupId?: string
+    action: string
+  }
+}
+
+export type EventSidebarDraftChanged = {
+  id: string
+  type: "sidebar.draft.changed"
+  properties: {
+    draftId: string
+    scope: string
+    projectId?: string
+    action: string
+  }
+}
+
+export type EventSidebarSubmissionChanged = {
+  id: string
+  type: "sidebar.submission.changed"
+  properties: {
+    submissionId: string
+    state: string
+  }
+}
+
+export type EventServerConnected = {
+  id: string
+  type: "server.connected"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
+export type EventGlobalDisposed = {
+  id: string
+  type: "global.disposed"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
 export type SessionInfo = {
   id: string
   parentID?: string
@@ -4013,6 +4149,24 @@ export type AppLogResponses = {
 
 export type AppLogResponse = AppLogResponses[keyof AppLogResponses]
 
+export type GlobalSidebarBootstrapData = {
+  body?: never
+  path?: never
+  query?: {
+    scope?: string | null
+  }
+  url: "/global/sidebar/bootstrap"
+}
+
+export type GlobalSidebarBootstrapResponses = {
+  /**
+   * SidebarBootstrap
+   */
+  200: SidebarBootstrap
+}
+
+export type GlobalSidebarBootstrapResponse = GlobalSidebarBootstrapResponses[keyof GlobalSidebarBootstrapResponses]
+
 export type GlobalUpdateReadinessData = {
   body?: never
   path?: never
@@ -4187,6 +4341,434 @@ export type GlobalUpgradeResponses = {
 }
 
 export type GlobalUpgradeResponse = GlobalUpgradeResponses[keyof GlobalUpgradeResponses]
+
+export type GlobalSidebarProjectsRemovedData = {
+  body?: never
+  path?: never
+  query?: never
+  url: "/global/sidebar/projects/removed"
+}
+
+export type GlobalSidebarProjectsRemovedResponses = {
+  /**
+   * Success
+   */
+  200: Array<SidebarProject>
+}
+
+export type GlobalSidebarProjectsRemovedResponse =
+  GlobalSidebarProjectsRemovedResponses[keyof GlobalSidebarProjectsRemovedResponses]
+
+export type GlobalSidebarProjectsSummaryData = {
+  body?: never
+  path: {
+    projectId: string
+  }
+  query?: {
+    scope?: string | null
+    limit?: string | null
+  }
+  url: "/global/sidebar/projects/{projectId}/summary"
+}
+
+export type GlobalSidebarProjectsSummaryResponses = {
+  /**
+   * Success
+   */
+  200: {
+    project: SidebarProject
+    groups: {
+      items: Array<SidebarGroup>
+      nextCursor?: string
+      total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }
+    groupCount: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    draftCount: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    pinned: {
+      items: Array<SidebarSession>
+      nextCursor?: string
+      total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }
+    scheduled: {
+      items: Array<SidebarSession>
+      nextCursor?: string
+      total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }
+    recent: {
+      items: Array<SidebarSession>
+      nextCursor?: string
+      total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }
+    activity: {
+      running: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      pending: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }
+  }
+}
+
+export type GlobalSidebarProjectsSummaryResponse =
+  GlobalSidebarProjectsSummaryResponses[keyof GlobalSidebarProjectsSummaryResponses]
+
+export type GlobalSidebarProjectsGroupsData = {
+  body?: never
+  path: {
+    projectId: string
+  }
+  query?: {
+    scope?: string | null
+    cursor?: string | null
+    limit?: string | null
+  }
+  url: "/global/sidebar/projects/{projectId}/groups"
+}
+
+export type GlobalSidebarProjectsGroupsResponses = {
+  /**
+   * Success
+   */
+  200: {
+    items: Array<SidebarGroup>
+    nextCursor?: string
+    total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type GlobalSidebarProjectsGroupsResponse =
+  GlobalSidebarProjectsGroupsResponses[keyof GlobalSidebarProjectsGroupsResponses]
+
+export type GlobalSidebarProjectsSessionsData = {
+  body?: never
+  path: {
+    projectId: string
+  }
+  query?: {
+    scope?: string | null
+    section?: string | null
+    cursor?: string | null
+    limit?: string | null
+  }
+  url: "/global/sidebar/projects/{projectId}/sessions"
+}
+
+export type GlobalSidebarProjectsSessionsResponses = {
+  /**
+   * Success
+   */
+  200: {
+    items: Array<SidebarSession>
+    nextCursor?: string
+    total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type GlobalSidebarProjectsSessionsResponse =
+  GlobalSidebarProjectsSessionsResponses[keyof GlobalSidebarProjectsSessionsResponses]
+
+export type GlobalSidebarGroupsSessionsData = {
+  body?: never
+  path: {
+    groupId: string
+  }
+  query?: {
+    scope?: string | null
+    cursor?: string | null
+    limit?: string | null
+  }
+  url: "/global/sidebar/groups/{groupId}/sessions"
+}
+
+export type GlobalSidebarGroupsSessionsResponses = {
+  /**
+   * Success
+   */
+  200: {
+    group: SidebarGroup
+    items: Array<SidebarSession>
+    nextCursor?: string
+    total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type GlobalSidebarGroupsSessionsResponse =
+  GlobalSidebarGroupsSessionsResponses[keyof GlobalSidebarGroupsSessionsResponses]
+
+export type GlobalSidebarSessionsLocateData = {
+  body?: never
+  path: {
+    sessionId: string
+  }
+  query?: {
+    scope?: string | null
+  }
+  url: "/global/sidebar/sessions/{sessionId}"
+}
+
+export type GlobalSidebarSessionsLocateResponses = {
+  /**
+   * Success
+   */
+  200: {
+    project: SidebarProject
+    session: SidebarSession
+    group?: SidebarGroup
+    section: "root" | "pinned" | "scheduled" | "recent" | "group" | "archived"
+  }
+}
+
+export type GlobalSidebarSessionsLocateResponse =
+  GlobalSidebarSessionsLocateResponses[keyof GlobalSidebarSessionsLocateResponses]
+
+export type GlobalSidebarSearchData = {
+  body?: never
+  path?: never
+  query?: {
+    scope?: string | null
+    q?: string | null
+    type?: string | null
+    cursor?: string | null
+    limit?: string | null
+  }
+  url: "/global/sidebar/search"
+}
+
+export type GlobalSidebarSearchResponses = {
+  /**
+   * Success
+   */
+  200: {
+    items: Array<{
+      type: "project" | "group" | "session"
+      id: string
+      title: string
+      projectId?: string
+      projectName?: string
+      groupId?: string
+      scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      path?: string
+    }>
+    nextCursor?: string
+  }
+}
+
+export type GlobalSidebarSearchResponse = GlobalSidebarSearchResponses[keyof GlobalSidebarSearchResponses]
+
+export type GlobalSidebarActivityData = {
+  body?: never
+  path?: never
+  query?: {
+    scope?: string | null
+  }
+  url: "/global/sidebar/activity"
+}
+
+export type GlobalSidebarActivityResponses = {
+  /**
+   * Success
+   */
+  200: {
+    items: Array<{
+      sessionId: string
+      projectId: string
+      groupId?: string
+      scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      state: "pending" | "running"
+      kind?: "permission" | "question" | "status"
+      requestIDs: Array<string>
+    }>
+    projects: Array<{
+      projectId: string
+      running: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      pending: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }>
+  }
+}
+
+export type GlobalSidebarActivityResponse = GlobalSidebarActivityResponses[keyof GlobalSidebarActivityResponses]
+
+export type GlobalSidebarConflictsData = {
+  body?: never
+  path?: never
+  query?: never
+  url: "/global/sidebar/conflicts"
+}
+
+export type GlobalSidebarConflictsResponses = {
+  /**
+   * Success
+   */
+  200: Array<{
+    pathKey: string
+    projectIDs: Array<string>
+  }>
+}
+
+export type GlobalSidebarConflictsResponse = GlobalSidebarConflictsResponses[keyof GlobalSidebarConflictsResponses]
+
+export type GlobalSidebarProjectsProbeData = {
+  body?: never
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/projects/{id}/probe"
+}
+
+export type GlobalSidebarProjectsProbeResponses = {
+  /**
+   * Success
+   */
+  200: {
+    available: boolean
+    reason?: string
+  }
+}
+
+export type GlobalSidebarProjectsProbeResponse =
+  GlobalSidebarProjectsProbeResponses[keyof GlobalSidebarProjectsProbeResponses]
+
+export type GlobalSidebarGroupsCreateData = {
+  body?: {
+    projectId: string
+    scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    name: string
+  }
+  path?: never
+  query?: never
+  url: "/global/sidebar/groups"
+}
+
+export type GlobalSidebarGroupsCreateResponses = {
+  /**
+   * SidebarGroup
+   */
+  200: SidebarGroup
+}
+
+export type GlobalSidebarGroupsCreateResponse =
+  GlobalSidebarGroupsCreateResponses[keyof GlobalSidebarGroupsCreateResponses]
+
+export type GlobalSidebarGroupsRenameData = {
+  body?: {
+    projectId: string
+    scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    name: string
+  }
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/groups/{id}"
+}
+
+export type GlobalSidebarGroupsRenameResponses = {
+  /**
+   * SidebarGroup
+   */
+  200: SidebarGroup
+}
+
+export type GlobalSidebarGroupsRenameResponse =
+  GlobalSidebarGroupsRenameResponses[keyof GlobalSidebarGroupsRenameResponses]
+
+export type GlobalSidebarGroupsReorderData = {
+  body?: {
+    projectId: string
+    scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    ids: Array<string>
+  }
+  path?: never
+  query?: never
+  url: "/global/sidebar/groups/reorder"
+}
+
+export type GlobalSidebarGroupsReorderResponses = {
+  /**
+   * Success
+   */
+  200: {
+    ids: Array<string>
+  }
+}
+
+export type GlobalSidebarGroupsReorderResponse =
+  GlobalSidebarGroupsReorderResponses[keyof GlobalSidebarGroupsReorderResponses]
+
+export type GlobalSidebarGroupsDissolveData = {
+  body?: {
+    projectId: string
+    scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+  }
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/groups/{id}/dissolve"
+}
+
+export type GlobalSidebarGroupsDissolveResponses = {
+  /**
+   * Success
+   */
+  200: {
+    groupId: string
+    sessionIds: Array<string>
+    draftIds: Array<string>
+  }
+}
+
+export type GlobalSidebarGroupsDissolveResponse =
+  GlobalSidebarGroupsDissolveResponses[keyof GlobalSidebarGroupsDissolveResponses]
+
+export type GlobalSidebarGroupsReorderSessionsData = {
+  body?: {
+    projectId: string
+    scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    sessionIds: Array<string>
+  }
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/groups/{id}/reorder-sessions"
+}
+
+export type GlobalSidebarGroupsReorderSessionsResponses = {
+  /**
+   * Success
+   */
+  200: {
+    sessionIds: Array<string>
+  }
+}
+
+export type GlobalSidebarGroupsReorderSessionsResponse =
+  GlobalSidebarGroupsReorderSessionsResponses[keyof GlobalSidebarGroupsReorderSessionsResponses]
+
+export type GlobalSidebarSessionsGroupData = {
+  body?: {
+    scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    projectId: string
+    groupId: string | null
+  }
+  path: {
+    sessionId: string
+  }
+  query?: never
+  url: "/global/sidebar/sessions/{sessionId}/group"
+}
+
+export type GlobalSidebarSessionsGroupResponses = {
+  /**
+   * Success
+   */
+  200: {
+    sessionId: string
+    groupId: string | null
+  }
+}
+
+export type GlobalSidebarSessionsGroupResponse =
+  GlobalSidebarSessionsGroupResponses[keyof GlobalSidebarSessionsGroupResponses]
 
 export type GlobalStudioPermissionsCheckData = {
   body?: {
@@ -6831,6 +7413,7 @@ export type SessionCreateData = {
     }
     permission?: PermissionRuleset
     workspaceID?: string
+    scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
   }
   path?: never
   query?: {

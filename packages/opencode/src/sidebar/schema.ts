@@ -4,27 +4,222 @@ import { withStatics } from "@/util/schema"
 
 export const Scope = Schema.Literals(["make", "insight", "studio", "pattern", "general", "legacy"])
 
+export const SessionSection = Schema.Literals(["root", "pinned", "scheduled", "recent", "group", "archived"])
+export type SessionSection = Schema.Schema.Type<typeof SessionSection>
+
 export const SidebarProject = Schema.Struct({
   id: Schema.String,
   kind: Schema.Literals(["default", "linked"]),
   baseProjectId: Schema.String,
   displayName: Schema.optional(Schema.String),
   path: Schema.String,
+  pathKey: Schema.String,
   pinned: Schema.Boolean,
   position: Schema.Number,
+  hiddenAt: Schema.optional(Schema.Number),
+  timeCreated: Schema.Number,
+  timeUpdated: Schema.Number,
 }).annotate({ identifier: "SidebarProject" })
+
+export const SidebarGroup = Schema.Struct({
+  id: Schema.String,
+  projectId: Schema.String,
+  scope: Scope,
+  name: Schema.String,
+  position: Schema.Number,
+  sessionCount: Schema.Number,
+  draftCount: Schema.Number,
+  timeCreated: Schema.Number,
+  timeUpdated: Schema.Number,
+}).annotate({ identifier: "SidebarGroup" })
+
+export const SidebarSession = Schema.Struct({
+  id: Schema.String,
+  projectId: Schema.String,
+  groupId: Schema.optional(Schema.String),
+  scope: Scope,
+  section: SessionSection,
+  title: Schema.String,
+  agent: Schema.optional(Schema.String),
+  directory: Schema.String,
+  pinned: Schema.Boolean,
+  sortOrder: Schema.Number,
+  scheduled: Schema.Boolean,
+  archived: Schema.Boolean,
+  timeCreated: Schema.Number,
+  timeUpdated: Schema.Number,
+  timeArchived: Schema.optional(Schema.Number),
+}).annotate({ identifier: "SidebarSession" })
+
+export const SidebarGroupPage = Schema.Struct({
+  items: Schema.Array(SidebarGroup),
+  nextCursor: Schema.optional(Schema.String),
+  total: Schema.Number,
+})
+
+export const SidebarSessionPage = Schema.Struct({
+  items: Schema.Array(SidebarSession),
+  nextCursor: Schema.optional(Schema.String),
+  total: Schema.Number,
+})
+
+export const SidebarActivityCounts = Schema.Struct({
+  running: Schema.Number,
+  pending: Schema.Number,
+})
+
+export const SidebarProjectSummary = Schema.Struct({
+  project: SidebarProject,
+  groups: SidebarGroupPage,
+  groupCount: Schema.Number,
+  draftCount: Schema.Number,
+  pinned: SidebarSessionPage,
+  scheduled: SidebarSessionPage,
+  recent: SidebarSessionPage,
+  activity: SidebarActivityCounts,
+})
+
+export const SidebarGroupSessions = Schema.Struct({
+  group: SidebarGroup,
+  items: Schema.Array(SidebarSession),
+  nextCursor: Schema.optional(Schema.String),
+  total: Schema.Number,
+})
+
+export const SidebarLocate = Schema.Struct({
+  project: SidebarProject,
+  session: SidebarSession,
+  group: Schema.optional(SidebarGroup),
+  section: SessionSection,
+})
+
+export const SidebarSearchItem = Schema.Struct({
+  type: Schema.Literals(["project", "group", "session"]),
+  id: Schema.String,
+  title: Schema.String,
+  projectId: Schema.optional(Schema.String),
+  projectName: Schema.optional(Schema.String),
+  groupId: Schema.optional(Schema.String),
+  scope: Schema.optional(Scope),
+  path: Schema.optional(Schema.String),
+})
+
+export const SidebarSearchPage = Schema.Struct({
+  items: Schema.Array(SidebarSearchItem),
+  nextCursor: Schema.optional(Schema.String),
+})
+
+export const SidebarActivityItem = Schema.Struct({
+  sessionId: Schema.String,
+  projectId: Schema.String,
+  groupId: Schema.optional(Schema.String),
+  scope: Scope,
+  state: Schema.Literals(["pending", "running"]),
+  kind: Schema.optional(Schema.Literals(["permission", "question", "status"])),
+  requestIDs: Schema.Array(Schema.String),
+})
+
+export const SidebarActivity = Schema.Struct({
+  items: Schema.Array(SidebarActivityItem),
+  projects: Schema.Array(
+    Schema.Struct({
+      projectId: Schema.String,
+      running: Schema.Number,
+      pending: Schema.Number,
+    }),
+  ),
+})
+
+export const SidebarConflict = Schema.Struct({
+  pathKey: Schema.String,
+  projectIDs: Schema.Array(Schema.String),
+})
+
+export const SidebarProbe = Schema.Struct({
+  available: Schema.Boolean,
+  reason: Schema.optional(Schema.String),
+})
+
+export const SidebarConflictList = Schema.Array(SidebarConflict)
+export const SidebarRemovedProjects = Schema.Array(SidebarProject)
 
 export const SidebarBootstrap = Schema.Struct({
   enabledScopes: Schema.Array(Scope),
   defaultProject: Schema.NullOr(SidebarProject),
   projects: Schema.Array(SidebarProject),
+  conflicts: Schema.Struct({ count: Schema.Number }),
   migration: Schema.Struct({
     state: Schema.Literals(["pending", "running", "done", "failed"]),
+    startedAt: Schema.optional(Schema.Number),
+    completedAt: Schema.optional(Schema.Number),
+    error: Schema.optional(Schema.String),
   }),
   version: Schema.String,
 })
   .annotate({ identifier: "SidebarBootstrap" })
   .pipe(withStatics((s) => ({ zod: zod(s) })))
+
+export const SidebarGroupCreateInput = Schema.Struct({
+  projectId: Schema.String,
+  scope: Scope,
+  name: Schema.String,
+})
+
+export const SidebarGroupRenameInput = Schema.Struct({
+  projectId: Schema.String,
+  scope: Scope,
+  name: Schema.String,
+})
+
+export const SidebarGroupReorderInput = Schema.Struct({
+  projectId: Schema.String,
+  scope: Scope,
+  ids: Schema.Array(Schema.String),
+})
+
+export const SidebarGroupDissolveInput = Schema.Struct({
+  projectId: Schema.String,
+  scope: Scope,
+})
+
+export const SidebarGroupReorderSessionsInput = Schema.Struct({
+  projectId: Schema.String,
+  scope: Scope,
+  sessionIds: Schema.Array(Schema.String),
+})
+
+export const SidebarSessionGroupInput = Schema.Struct({
+  scope: Scope,
+  projectId: Schema.String,
+  groupId: Schema.NullOr(Schema.String),
+})
+
+export const SidebarGroupDissolveResult = Schema.Struct({
+  groupId: Schema.String,
+  sessionIds: Schema.Array(Schema.String),
+  draftIds: Schema.Array(Schema.String),
+})
+
+export const SidebarSessionGroupResult = Schema.Struct({
+  sessionId: Schema.String,
+  groupId: Schema.NullOr(Schema.String),
+})
+
+export const SidebarGroupReorderResult = Schema.Struct({
+  ids: Schema.Array(Schema.String),
+})
+
+export const SidebarGroupReorderSessionsResult = Schema.Struct({
+  sessionIds: Schema.Array(Schema.String),
+})
+
+export const SidebarErrorBody = Schema.Struct({
+  name: Schema.Literal("SidebarError"),
+  data: Schema.Struct({
+    code: Schema.String,
+    message: Schema.String,
+  }),
+})
 
 export type SidebarBootstrap = Schema.Schema.Type<typeof SidebarBootstrap>
 

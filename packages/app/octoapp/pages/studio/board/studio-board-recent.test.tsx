@@ -30,6 +30,7 @@ function session(id: string, updated: number, mode: Session["studio_mode"] = "bo
     directory: "/test",
     version: "test",
     agent: "octo_studio",
+    scope: "studio",
     studio_mode: mode,
     pinned: false,
     sort_order: 0,

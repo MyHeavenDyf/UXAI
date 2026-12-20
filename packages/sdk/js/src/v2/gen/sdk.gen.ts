@@ -84,6 +84,23 @@ import type {
   GlobalDisposeResponses,
   GlobalEventResponses,
   GlobalHealthResponses,
+  GlobalSidebarActivityResponses,
+  GlobalSidebarBootstrapResponses,
+  GlobalSidebarConflictsResponses,
+  GlobalSidebarGroupsCreateResponses,
+  GlobalSidebarGroupsDissolveResponses,
+  GlobalSidebarGroupsRenameResponses,
+  GlobalSidebarGroupsReorderResponses,
+  GlobalSidebarGroupsReorderSessionsResponses,
+  GlobalSidebarGroupsSessionsResponses,
+  GlobalSidebarProjectsGroupsResponses,
+  GlobalSidebarProjectsProbeResponses,
+  GlobalSidebarProjectsRemovedResponses,
+  GlobalSidebarProjectsSessionsResponses,
+  GlobalSidebarProjectsSummaryResponses,
+  GlobalSidebarSearchResponses,
+  GlobalSidebarSessionsGroupResponses,
+  GlobalSidebarSessionsLocateResponses,
   GlobalStudioPermissionsCheckErrors,
   GlobalStudioPermissionsCheckResponses,
   GlobalUpdateReadinessResponses,
@@ -670,6 +687,508 @@ export class App extends HeyApiClient {
   }
 }
 
+export class Projects extends HeyApiClient {
+  /**
+   * List removed sidebar projects
+   */
+  public removed<ThrowOnError extends boolean = false>(options?: Options<never, ThrowOnError>) {
+    return (options?.client ?? this.client).get<GlobalSidebarProjectsRemovedResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/projects/removed",
+      ...options,
+    })
+  }
+
+  /**
+   * Get project sidebar summary
+   */
+  public summary<ThrowOnError extends boolean = false>(
+    parameters: {
+      projectId: string
+      scope?: string | null
+      limit?: string | null
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "projectId" },
+            { in: "query", key: "scope" },
+            { in: "query", key: "limit" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<GlobalSidebarProjectsSummaryResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/projects/{projectId}/summary",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * List project groups
+   */
+  public groups<ThrowOnError extends boolean = false>(
+    parameters: {
+      projectId: string
+      scope?: string | null
+      cursor?: string | null
+      limit?: string | null
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "projectId" },
+            { in: "query", key: "scope" },
+            { in: "query", key: "cursor" },
+            { in: "query", key: "limit" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<GlobalSidebarProjectsGroupsResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/projects/{projectId}/groups",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * List project sessions
+   */
+  public sessions<ThrowOnError extends boolean = false>(
+    parameters: {
+      projectId: string
+      scope?: string | null
+      section?: string | null
+      cursor?: string | null
+      limit?: string | null
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "projectId" },
+            { in: "query", key: "scope" },
+            { in: "query", key: "section" },
+            { in: "query", key: "cursor" },
+            { in: "query", key: "limit" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<GlobalSidebarProjectsSessionsResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/projects/{projectId}/sessions",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Probe one sidebar project path
+   */
+  public probe<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "id" }] }])
+    return (options?.client ?? this.client).post<GlobalSidebarProjectsProbeResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/projects/{id}/probe",
+      ...options,
+      ...params,
+    })
+  }
+}
+
+export class Groups extends HeyApiClient {
+  /**
+   * List group sessions
+   */
+  public sessions<ThrowOnError extends boolean = false>(
+    parameters: {
+      groupId: string
+      scope?: string | null
+      cursor?: string | null
+      limit?: string | null
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "groupId" },
+            { in: "query", key: "scope" },
+            { in: "query", key: "cursor" },
+            { in: "query", key: "limit" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<GlobalSidebarGroupsSessionsResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/groups/{groupId}/sessions",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Create a sidebar group
+   */
+  public create<ThrowOnError extends boolean = false>(
+    parameters?: {
+      projectId?: string
+      scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      name?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "body", key: "projectId" },
+            { in: "body", key: "scope" },
+            { in: "body", key: "name" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<GlobalSidebarGroupsCreateResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/groups",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Rename a sidebar group
+   */
+  public rename<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      projectId?: string
+      scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      name?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "body", key: "projectId" },
+            { in: "body", key: "scope" },
+            { in: "body", key: "name" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<GlobalSidebarGroupsRenameResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/groups/{id}",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Reorder sidebar groups
+   */
+  public reorder<ThrowOnError extends boolean = false>(
+    parameters?: {
+      projectId?: string
+      scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      ids?: Array<string>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "body", key: "projectId" },
+            { in: "body", key: "scope" },
+            { in: "body", key: "ids" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<GlobalSidebarGroupsReorderResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/groups/reorder",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Dissolve a sidebar group
+   */
+  public dissolve<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      projectId?: string
+      scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "body", key: "projectId" },
+            { in: "body", key: "scope" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<GlobalSidebarGroupsDissolveResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/groups/{id}/dissolve",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Reorder sessions in a group
+   */
+  public reorderSessions<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      projectId?: string
+      scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      sessionIds?: Array<string>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "body", key: "projectId" },
+            { in: "body", key: "scope" },
+            { in: "body", key: "sessionIds" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<GlobalSidebarGroupsReorderSessionsResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/groups/{id}/reorder-sessions",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
+export class Sessions extends HeyApiClient {
+  /**
+   * Locate a sidebar session
+   */
+  public locate<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionId: string
+      scope?: string | null
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionId" },
+            { in: "query", key: "scope" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<GlobalSidebarSessionsLocateResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/sessions/{sessionId}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Move a session into or out of a group
+   */
+  public group<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionId: string
+      scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      projectId?: string
+      groupId?: string | null
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionId" },
+            { in: "body", key: "scope" },
+            { in: "body", key: "projectId" },
+            { in: "body", key: "groupId" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).put<GlobalSidebarSessionsGroupResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/sessions/{sessionId}/group",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
+export class Sidebar extends HeyApiClient {
+  /**
+   * Get sidebar bootstrap
+   *
+   * Read the sidebar project index without initializing a workspace instance.
+   */
+  public bootstrap<ThrowOnError extends boolean = false>(
+    parameters?: {
+      scope?: string | null
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "query", key: "scope" }] }])
+    return (options?.client ?? this.client).get<GlobalSidebarBootstrapResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/bootstrap",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Search sidebar titles
+   */
+  public search<ThrowOnError extends boolean = false>(
+    parameters?: {
+      scope?: string | null
+      q?: string | null
+      type?: string | null
+      cursor?: string | null
+      limit?: string | null
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "scope" },
+            { in: "query", key: "q" },
+            { in: "query", key: "type" },
+            { in: "query", key: "cursor" },
+            { in: "query", key: "limit" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<GlobalSidebarSearchResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/search",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Get sidebar activity
+   */
+  public activity<ThrowOnError extends boolean = false>(
+    parameters?: {
+      scope?: string | null
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "query", key: "scope" }] }])
+    return (options?.client ?? this.client).get<GlobalSidebarActivityResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/activity",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * List sidebar path conflicts
+   */
+  public conflicts<ThrowOnError extends boolean = false>(options?: Options<never, ThrowOnError>) {
+    return (options?.client ?? this.client).get<GlobalSidebarConflictsResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/conflicts",
+      ...options,
+    })
+  }
+
+  private _projects?: Projects
+  get projects(): Projects {
+    return (this._projects ??= new Projects({ client: this.client }))
+  }
+
+  private _groups?: Groups
+  get groups(): Groups {
+    return (this._groups ??= new Groups({ client: this.client }))
+  }
+
+  private _sessions?: Sessions
+  get sessions(): Sessions {
+    return (this._sessions ??= new Sessions({ client: this.client }))
+  }
+}
+
 export class Config extends HeyApiClient {
   /**
    * Get global configuration
@@ -850,6 +1369,11 @@ export class Global extends HeyApiClient {
         ...params.headers,
       },
     })
+  }
+
+  private _sidebar?: Sidebar
+  get sidebar(): Sidebar {
+    return (this._sidebar ??= new Sidebar({ client: this.client }))
   }
 
   private _config?: Config
@@ -4332,6 +4856,7 @@ export class Session2 extends HeyApiClient {
       }
       permission?: PermissionRuleset
       workspaceID?: string
+      scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4350,6 +4875,7 @@ export class Session2 extends HeyApiClient {
             { in: "body", key: "model" },
             { in: "body", key: "permission" },
             { in: "body", key: "workspaceID" },
+            { in: "body", key: "scope" },
           ],
         },
       ],
@@ -8188,7 +8714,7 @@ export class Studio2 extends HeyApiClient {
   }
 }
 
-export class Sessions extends HeyApiClient {
+export class Sessions2 extends HeyApiClient {
   /**
    * List insight sessions (paged)
    *
@@ -8458,9 +8984,9 @@ export class ChatMigration extends HeyApiClient {
 }
 
 export class Insight extends HeyApiClient {
-  private _sessions?: Sessions
-  get sessions(): Sessions {
-    return (this._sessions ??= new Sessions({ client: this.client }))
+  private _sessions?: Sessions2
+  get sessions(): Sessions2 {
+    return (this._sessions ??= new Sessions2({ client: this.client }))
   }
 
   private _files?: Files

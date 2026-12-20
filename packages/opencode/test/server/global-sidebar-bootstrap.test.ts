@@ -3,7 +3,8 @@ import os from "node:os"
 import path from "node:path"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Database } from "@/storage/db"
-import { ProjectTable } from "@/project/project.sql"
+import { SidebarProjectPathTable, SidebarProjectTable } from "@/sidebar/project.sql"
+import { normalizeSidebarPath } from "@/sidebar/path"
 import { ProjectID } from "@/project/schema"
 import { InstanceLoadMonitor } from "@/project/instance-load-monitor"
 import { Server } from "@/server/server"
@@ -11,26 +12,40 @@ import { resetDatabase } from "../fixture/db"
 
 const original = Flag.OPENCODE_EXPERIMENTAL_HTTPAPI
 
-const projectIDs = Array.from({ length: 50 }, (_, index) => ProjectID.make(`m0-sidebar-project-${index}`))
+const projectIDs = Array.from({ length: 50 }, (_, index) => `m1-sidebar-project-${index}`)
 
 function seedProjects() {
   const now = Date.now()
-  Database.use((db) =>
-    db
-      .insert(ProjectTable)
+  Database.use((db) => {
+    const paths = projectIDs.map((id, index) => path.join(os.tmpdir(), "octo-m0-missing-project", String(index)))
+    const keys = paths.map((item) => normalizeSidebarPath(item).pathKey)
+    db.insert(SidebarProjectTable)
       .values(
         projectIDs.map((id, index) => ({
           id,
-          worktree: path.join(os.tmpdir(), "octo-m0-missing-project", String(index)),
-          vcs: null,
-          name: `M0 project ${index}`,
+          kind: "linked" as const,
+          base_project_id: ProjectID.global,
+          display_name: `M1 project ${index}`,
+          pinned: 0,
+          position: index,
+          hidden_at: null,
           time_created: now + index,
           time_updated: now + index,
-          sandboxes: [],
         })),
       )
-      .run(),
-  )
+      .run()
+    db.insert(SidebarProjectPathTable)
+      .values(
+        projectIDs.map((id, index) => ({
+          sidebar_project_id: id,
+          path: paths[index],
+          path_key: keys[index],
+          is_primary: 1,
+          time_created: now + index,
+        })),
+      )
+      .run()
+  })
 }
 
 function app(experimental: boolean) {

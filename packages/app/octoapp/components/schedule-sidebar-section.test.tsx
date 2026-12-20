@@ -56,6 +56,7 @@ function sidebarSession(id: string, extra: Partial<Session> = {}): Session {
     title: id,
     version: "test",
     agent: "octo_insight",
+    scope: "insight",
     pinned: false,
     sort_order: 0,
     time: { created: 1, updated: 1 },

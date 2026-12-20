@@ -10,6 +10,7 @@ import { EventApi } from "./event"
 import { ExperimentalApi } from "./groups/experimental"
 import { FileApi } from "./groups/file"
 import { GlobalApi } from "./groups/global"
+import { SidebarGlobalApi } from "./groups/global-sidebar"
 import { InstanceApi } from "./groups/instance"
 import { McpApi } from "./groups/mcp"
 import { ModelStatusApi } from "./groups/model-status"
@@ -38,6 +39,7 @@ const SyncEventSchemas = SyncEvent.effectPayloads()
 export const RootHttpApi = HttpApi.make("opencode-root")
   .addHttpApi(ControlApi)
   .addHttpApi(GlobalApi)
+  .addHttpApi(SidebarGlobalApi)
   .addHttpApi(StudioGlobalApi)
 
 export const InstanceHttpApi = HttpApi.make("opencode-instance")

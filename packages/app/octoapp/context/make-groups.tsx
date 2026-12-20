@@ -1,6 +1,7 @@
 import {
   createContext,
   createEffect,
+  createMemo,
   createSignal,
   on,
   useContext,
@@ -8,10 +9,14 @@ import {
   type ParentProps,
   type Setter,
 } from "solid-js"
+import { createStore, produce, reconcile, type SetStoreFunction } from "solid-js/store"
+import { useParams } from "@solidjs/router"
 import { useGlobalSync } from "@/context/global-sync"
+import { useGlobalSDK } from "@/context/global-sdk"
+import { useGlobalSidebar } from "@/context/global-sidebar"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { useMakeGroups, type MakeGroup } from "@/hooks/use-make-groups"
-import { useSessionGroups, type SessionGroupMapping } from "@/hooks/use-session-groups"
+import { useSessionGroups, getMappingStore, type SessionGroupMapping } from "@/hooks/use-session-groups"
 import {
   setPendingGroup,
   consumePendingGroup,
@@ -136,4 +141,178 @@ export function MakeGroupsProvider(props: ParentProps<{ namespace?: string; dir?
   }
 
   return <MakeGroupsContext.Provider value={value}>{props.children}</MakeGroupsContext.Provider>
+}
+
+/**
+ * Groups provider for the global sidebar API. It never opens a project
+ * instance: it resolves the sidebar project from the global bootstrap index and
+ * reads/writes groups through `/global/sidebar`.
+ */
+export function GlobalMakeGroupsProvider(props: ParentProps<{ namespace?: string; dir?: () => string | undefined }>) {
+  const namespace = props.namespace ?? "make"
+  const projectDir = useProjectDir()
+  const globalSDK = useGlobalSDK()
+  const sidebar = useGlobalSidebar()
+  const params = useParams<{ id?: string }>()
+  const { groups, setGroups } = getGlobalGroupStore(namespace)
+  const { mapping, setMapping } = getMappingStore(namespace)
+  const [expandedGroups, setExpandedGroups] = getExpandedGroupsSignal(namespace)
+  const directory = () => (props.dir ?? projectDir)()
+  const project = createMemo(() => sidebar.projectByPath(directory() ?? ""))
+  const client = () => globalSDK.client.global.sidebar
+  const scope = namespace as "make" | "insight" | "studio"
+
+  async function loadGroups(projectId: string) {
+    const result = await client().projects.groups({ projectId, scope, limit: "100" })
+    if (!result.data) return
+    setGroups(
+      reconcile(
+        result.data.items.map((group) => ({
+          id: group.id,
+          name: group.name,
+          created_at: group.timeCreated as number,
+        })),
+        { key: "id" },
+      ),
+    )
+  }
+
+  const projectId = () => project()?.id
+
+  createEffect(() => {
+    const id = projectId()
+    setGroups(reconcile([], { key: "id" }))
+    setMapping(reconcile({}))
+    if (id) void loadGroups(id)
+  })
+
+  createEffect(() => {
+    const id = params.id
+    const pid = projectId()
+    if (!id || !pid) return
+    void sidebar.locateSession(id, scope).then((result) => {
+      if (params.id !== id) return
+      if (result?.session.groupId) {
+        setMapping(id, { groupId: result.session.groupId, position: 0 })
+        return
+      }
+      setMapping(produce((draft) => { delete draft[id] }))
+    })
+  })
+
+  const groupProjectId = () => {
+    const id = projectId()
+    if (!id) throw new Error("No sidebar project is selected")
+    return id
+  }
+
+  const addGroup = async (name: string) => {
+    const id = groupProjectId()
+    const result = await client().groups.create({ projectId: id, scope, name })
+    if (!result.data) return undefined
+    await loadGroups(id)
+    return result.data.id
+  }
+
+  const renameGroup = async (groupId: string, name: string) => {
+    const id = groupProjectId()
+    await client().groups.rename({ id: groupId, projectId: id, scope, name })
+    await loadGroups(id)
+  }
+
+  const removeGroup = async (groupId: string) => {
+    const id = groupProjectId()
+    await client().groups.dissolve({ id: groupId, projectId: id, scope })
+    await loadGroups(id)
+  }
+
+  const moveGroup = async (sourceId: string, targetId: string, position: "before" | "after") => {
+    const id = groupProjectId()
+    const current = groups.map((group) => group.id)
+    const sourceIndex = current.indexOf(sourceId)
+    const targetIndex = current.indexOf(targetId)
+    if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return
+    const next = [...current]
+    next.splice(sourceIndex, 1)
+    const insert = targetIndex - (sourceIndex < targetIndex ? 1 : 0) + (position === "after" ? 1 : 0)
+    next.splice(insert, 0, sourceId)
+    await client().groups.reorder({ projectId: id, scope, ids: next })
+    await loadGroups(id)
+  }
+
+  const moveSessionToGroup = async (sessionId: string, groupId: string, position?: number) => {
+    const id = groupProjectId()
+    await client().sessions.group({ sessionId, scope, projectId: id, groupId })
+    setMapping(sessionId, { groupId, position: position ?? 0 })
+    await loadGroups(id)
+  }
+
+  const removeSessionFromGroup = async (sessionId: string) => {
+    const id = groupProjectId()
+    await client().sessions.group({ sessionId, scope, projectId: id, groupId: null })
+    setMapping(produce((draft) => { delete draft[sessionId] }))
+    await loadGroups(id)
+  }
+
+  const clearGroup = (groupId: string) => {
+    setMapping(produce((draft) => {
+      for (const [sessionId, value] of Object.entries(draft)) {
+        if (value.groupId === groupId) delete draft[sessionId]
+      }
+    }))
+  }
+
+  const reorderGroupSessions = async (groupId: string, sessionIds: string[]) => {
+    const id = groupProjectId()
+    await client().groups.reorderSessions({ id: groupId, projectId: id, scope, sessionIds })
+    setMapping(produce((draft) => {
+      for (const [index, sessionId] of sessionIds.entries()) {
+        if (draft[sessionId]) draft[sessionId] = { groupId, position: index }
+      }
+    }))
+  }
+
+  const sessionIdsOfGroup = (groupId: string) =>
+    Object.entries(mapping)
+      .filter(([, value]) => value.groupId === groupId)
+      .map(([sessionId]) => sessionId)
+
+  const expandGroup = (groupId: string) =>
+    setExpandedGroups((prev) => {
+      if (prev.has(groupId)) return prev
+      const next = new Set(prev)
+      next.add(groupId)
+      return next
+    })
+
+  const value: MakeGroupsContextValue = {
+    namespace,
+    groups,
+    addGroup,
+    renameGroup,
+    removeGroup,
+    moveGroup,
+    mapping,
+    moveSessionToGroup,
+    removeSessionFromGroup,
+    clearGroup,
+    reorderGroupSessions,
+    sessionIdsOfGroup,
+    expandedGroups,
+    setExpandedGroups,
+    expandGroup,
+  }
+
+  return <MakeGroupsContext.Provider value={value}>{props.children}</MakeGroupsContext.Provider>
+}
+
+const globalGroupStores = new Map<string, { groups: MakeGroup[]; setGroups: SetStoreFunction<MakeGroup[]> }>()
+function getGlobalGroupStore(namespace: string) {
+  let store = globalGroupStores.get(namespace)
+  if (!store) {
+    const [groups, setGroups] = createStore<MakeGroup[]>([])
+    store = { groups, setGroups }
+    globalGroupStores.set(namespace, store)
+  }
+  return store
 }

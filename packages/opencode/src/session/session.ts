@@ -32,6 +32,9 @@ import { NonNegativeInt, optionalOmitUndefined, withStatics } from "@/util/schem
 import * as CategoryQuery from "./session-category-query"
 import { CATEGORY_VALUES } from "./session-category"
 import { gcStudioHistoryThumbnails, snapshotSessionMedia } from "@/studio/studio-history-service"
+import { SessionTarget } from "@/sidebar/resolver"
+import { SidebarSchema } from "@/sidebar/schema"
+import type { SidebarScope } from "@/sidebar/scope"
 
 const log = Log.create({ service: "session" })
 
@@ -74,6 +77,8 @@ export function fromRow(row: SessionRow, category?: string): Info {
     title: row.title,
     agent: row.agent ?? undefined,
     studio_mode: row.studio_mode ?? (row.agent === "octo_studio" ? "conversation" : undefined),
+    scope: row.scope ?? "general",
+    sidebar_project_id: row.sidebar_project_id ?? undefined,
     category: CATEGORY_VALUES.has(category ?? "") ? (category as Info["category"]) : undefined,
     model: row.model
       ? {
@@ -111,6 +116,8 @@ export function toRow(info: Info) {
     title: info.title,
     agent: info.agent,
     studio_mode: info.studio_mode,
+    scope: info.scope,
+    sidebar_project_id: info.sidebar_project_id ?? null,
     model: info.model,
     version: info.version,
     share_url: info.share?.url,
@@ -192,6 +199,8 @@ export const Info = Schema.Struct({
   title: Schema.String,
   agent: optionalOmitUndefined(Schema.String),
   studio_mode: optionalOmitUndefined(Schema.Literals(["conversation", "board"])),
+  scope: SidebarSchema.Scope,
+  sidebar_project_id: optionalOmitUndefined(Schema.String),
   category: optionalOmitUndefined(Schema.Union([
     Schema.Literal("dev"),
     Schema.Literal("design"),
@@ -242,6 +251,7 @@ export const CreateInput = Schema.optional(
     model: Schema.optional(Model),
     permission: Schema.optional(Permission.Ruleset),
     workspaceID: Schema.optional(WorkspaceID),
+    scope: Schema.optional(SidebarSchema.Scope),
   }),
 ).pipe(withStatics((s) => ({ zod: zod(s) })))
 export type CreateInput = Types.DeepMutable<Schema.Schema.Type<typeof CreateInput>>
@@ -315,6 +325,9 @@ const UpdatedInfo = Schema.Struct({
   share: Schema.optional(UpdatedShare),
   title: Schema.optional(Schema.NullOr(Schema.String)),
   agent: Schema.optional(Schema.NullOr(Schema.String)),
+  studio_mode: Schema.optional(Schema.Literals(["conversation", "board"])),
+  scope: Schema.optional(Schema.NullOr(SidebarSchema.Scope)),
+  sidebar_project_id: Schema.optional(Schema.NullOr(Schema.String)),
   model: Schema.optional(Schema.NullOr(Model)),
   version: Schema.optional(Schema.NullOr(Schema.String)),
   time: Schema.optional(UpdatedTime),
@@ -477,6 +490,7 @@ export interface Interface {
     model?: Schema.Schema.Type<typeof Model>
     permission?: Permission.Ruleset
     workspaceID?: WorkspaceID
+    scope?: SidebarScope
   }) => Effect.Effect<Info>
   readonly fork: (input: { sessionID: SessionID; messageID?: MessageID; title?: string }) => Effect.Effect<Info, NotFound>
   readonly touch: (sessionID: SessionID) => Effect.Effect<void>
@@ -563,11 +577,19 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       parentID?: SessionID
       forkedFrom?: SessionID
       workspaceID?: WorkspaceID
+      scope?: SidebarScope
       directory: string
       path?: string
       permission?: Permission.Ruleset
     }) {
       const ctx = yield* InstanceState.context
+      const target = SessionTarget.resolveSessionTarget({
+        agent: input.agent,
+        parentID: input.parentID,
+        forkedFrom: input.forkedFrom,
+        scope: input.scope,
+        directory: input.directory,
+      })
       const result: Info = {
         id: SessionID.descending(input.id),
         slug: Slug.create(),
@@ -581,6 +603,8 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         title: input.title ?? createDefaultTitle(!!input.parentID),
         agent: input.agent,
         studio_mode: input.agent === "octo_studio" ? (input.studio_mode ?? "conversation") : undefined,
+        scope: target.scope,
+        sidebar_project_id: target.sidebarProjectId,
         model: input.model,
         permission: input.permission,
         time: {
@@ -735,6 +759,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       model?: Schema.Schema.Type<typeof Model>
       permission?: Permission.Ruleset
       workspaceID?: WorkspaceID
+      scope?: SidebarScope
     }) {
       const ctx = yield* InstanceState.context
       const workspace = yield* InstanceState.workspaceID
@@ -763,6 +788,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         model: input?.model,
         permission: input?.permission,
         workspaceID: input?.workspaceID ?? workspace,
+        scope: input?.scope,
       })
     })
 

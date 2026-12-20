@@ -14,6 +14,7 @@ const info = {
   summary: undefined,
   share: undefined,
   title: "Test session",
+  scope: "general",
   version: "1.0.0",
   time: {
     created: 1,

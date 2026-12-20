@@ -33,6 +33,7 @@ function session(id: string, updated = Date.now() - 150_000): Session {
     directory: "/test",
     version: "test",
     agent: "octo_studio",
+    scope: "studio",
     studio_mode: "board",
     pinned: false,
     sort_order: 0,

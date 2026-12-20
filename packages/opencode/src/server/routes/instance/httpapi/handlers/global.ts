@@ -217,7 +217,7 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     })
 
     return handlers
-      .handle("sidebarBootstrap", () => Effect.succeed(SidebarBootstrap.read()))
+      .handle("sidebarBootstrap", (ctx: { query: { scope?: string } }) => Effect.succeed(SidebarBootstrap.read({ scope: ctx.query.scope })))
       .handle("updateReadiness", () => getUpdateReadiness)
       .handle("health", health)
       .handleRaw("event", event)

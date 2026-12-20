@@ -3,6 +3,7 @@ import { ConfigProvider } from "@/config/provider"
 import { BusEvent } from "@/bus/bus-event"
 import { SyncEvent } from "@/sync"
 import { SidebarSchema } from "@/sidebar/schema"
+import "@/sidebar/events"
 import "@/server/event"
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiError, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
@@ -49,6 +50,7 @@ export const GlobalApi = HttpApi.make("global").add(
   HttpApiGroup.make("global")
     .add(
       HttpApiEndpoint.get("sidebarBootstrap", GlobalPaths.sidebarBootstrap, {
+        query: Schema.Struct({ scope: Schema.optional(Schema.String) }),
         success: SidebarSchema.SidebarBootstrap,
       }).annotateMerge(
         OpenApi.annotations({
