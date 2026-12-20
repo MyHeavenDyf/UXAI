@@ -362,6 +362,18 @@ const newKeys = [
   "session.delete.kindTitle",
   "session.delete.kindConfirm",
   "session.delete.failed",
+  "studio.emptyCanvas",
+  "studio.removedFromGroup",
+  "studio.newGroup",
+  "studio.boardListFailed",
+  "studio.loadMoreConversations",
+  "studio.resizeAria",
+  "studio.retry",
+  "studio.loadMoreBoards",
+  "studio.conversationListFailed",
+  "studio.conversationList",
+  "studio.loadingConversations",
+  "studio.noConversations",
   "uploadError.empty",
   "uploadError.tooLarge",
   "uploadError.filenameEmpty",
@@ -503,6 +515,21 @@ describe("M11-0-7 AT-23", () => {
         "../../pages/insight/sidebar.tsx",
         ['language.t("sidebar.recent")'],
       ],
+      [
+        "../../pages/studio/sidebar.tsx",
+        [
+          'language.t("studio.boardListFailed")',
+          'language.t("studio.loadMoreConversations")',
+          'language.t("studio.retry")',
+        ],
+      ],
+      [
+        "../../pages/studio/studio-session-gallery.tsx",
+        [
+          'language.t("studio.conversationListFailed")',
+          'language.t("studio.noConversations")',
+        ],
+      ],
     ]
     for (const [path, needles] of sources) {
       const source = await Bun.file(new URL(path, import.meta.url)).text()
@@ -594,6 +621,39 @@ describe("M11-0-7 AT-23", () => {
       ],
       ["../../pages/make/sidebar.tsx", ['newButtonText="新建对话"', 'sectionTitle="最近"']],
       ["../../pages/insight/sidebar.tsx", ['newButtonText="新建对话"', 'sectionTitle="最近"']],
+    ]
+    for (const [path, needles] of checks) {
+      const source = await Bun.file(new URL(path, import.meta.url)).text()
+      for (const needle of needles) {
+        expect(source, `${path} 仍含硬编码 ${needle}`).not.toContain(needle)
+      }
+    }
+  })
+
+  test("studio 侧栏/列表关键中文已改走 i18n", async () => {
+    const checks: Array<[string, string[]]> = [
+      [
+        "../../pages/studio/sidebar.tsx",
+        [
+          'title="空白画布"',
+          '"已移出分组"',
+          '"新分组"',
+          '"画布列表加载失败，请重试"',
+          '"加载更多对话"',
+          'aria-label="调整对话和画布区域高度"',
+          '"加载更多画布"',
+        ],
+      ],
+      [
+        "../../pages/studio/studio-session-gallery.tsx",
+        [
+          '"对话列表加载失败，请重试"',
+          'aria-label="对话列表"',
+          '"正在加载对话…"',
+          '"加载更多对话"',
+          '"暂无对话"',
+        ],
+      ],
     ]
     for (const [path, needles] of checks) {
       const source = await Bun.file(new URL(path, import.meta.url)).text()

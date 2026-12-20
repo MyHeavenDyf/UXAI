@@ -168,7 +168,7 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
                     </svg>
                   }
                 >
-                  <span title="空白画布" class="studio-sidebar-empty-cover" />
+                  <span title={language.t("studio.emptyCanvas")} class="studio-sidebar-empty-cover" />
                 </Show>
               }
             >
@@ -198,7 +198,7 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
         }}
         onRemoveFromGroup={async (session) => {
           await groups?.removeSessionFromGroup(session.id)
-          showToast({ title: "已移出分组" })
+          showToast({ title: language.t("studio.removedFromGroup") })
         }}
         onReorderGroupSessions={async (id, source, target, position) => {
           const ids = Object.entries(groups?.mapping ?? {})
@@ -211,7 +211,7 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
           await groups?.reorderGroupSessions(id, ids)
         }}
         onCreateGroupForSession={async (session) => {
-          const id = await groups?.addGroup("新分组", session.studio_mode ?? "conversation")
+          const id = await groups?.addGroup(language.t("studio.newGroup"), session.studio_mode ?? "conversation")
           if (!id) return
           await groups?.moveSessionToGroup(session.id, id)
           groups?.expandGroup(id)
@@ -343,6 +343,7 @@ export function StudioSessionSections(props: {
   directory: string
   sdk: Pick<ReturnType<typeof useGlobalSDK>, "url" | "createClient">
 }) {
+  const language = useLanguage()
   const [state, setState] = createStore({
     height: 469,
     split: 230,
@@ -412,7 +413,7 @@ export function StudioSessionSections(props: {
       })
       .catch((error: unknown) => {
         if (current !== token) return
-        setState("error", boardErrorMessage(error, "画布列表加载失败，请重试"))
+        setState("error", boardErrorMessage(error, language.t("studio.boardListFailed")))
       })
     if (current === token) setState("loading", false)
   }
@@ -455,7 +456,9 @@ export function StudioSessionSections(props: {
               disabled={props.api.loading()}
               onClick={props.api.loadMore}
             >
-              {props.api.loading() ? "加载中…" : "加载更多对话"}
+              {props.api.loading()
+                ? language.t("sidebar.loadingMore")
+                : language.t("studio.loadMoreConversations")}
             </button>
           </Show>
         }
@@ -464,7 +467,7 @@ export function StudioSessionSections(props: {
         <div
           class="studio-sidebar-split"
           role="separator"
-          aria-label="调整对话和画布区域高度"
+          aria-label={language.t("studio.resizeAria")}
           aria-orientation="horizontal"
           aria-valuemin={Math.round(minimum())}
           aria-valuemax={Math.round(state.height - minimum() - 9)}
@@ -524,7 +527,7 @@ export function StudioSessionSections(props: {
               <div role="status" class="text-xs p-2">
                 {state.error}
                 <button type="button" onClick={() => void loadBoards()}>
-                  重试
+                  {language.t("studio.retry")}
                 </button>
               </div>
             </Show>
@@ -535,7 +538,9 @@ export function StudioSessionSections(props: {
                 disabled={state.loading}
                 onClick={() => void loadBoards()}
               >
-                {state.loading ? "加载中…" : "加载更多画布"}
+                {state.loading
+                  ? language.t("sidebar.loadingMore")
+                  : language.t("studio.loadMoreBoards")}
               </button>
             </Show>
           </>

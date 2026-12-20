@@ -4,6 +4,7 @@ import type { BoardSessionPage } from "./board/studio-board-header"
 import type { ThumbnailMap } from "./session-thumbnail"
 import { StudioSessionThumbnail } from "./studio-session-thumbnail"
 import { boardErrorMessage } from "./board/studio-board-api"
+import { useLanguage } from "@/context/language"
 
 export function StudioSessionGallery(props: {
   scope: string
@@ -14,6 +15,7 @@ export function StudioSessionGallery(props: {
   mediaURL: (value?: string) => string | undefined
   onOpen: (id: string) => void
 }) {
+  const language = useLanguage()
   const [state, setState] = createStore({
     sessions: [] as BoardSessionPage["sessions"],
     cursor: undefined as string | undefined,
@@ -41,7 +43,7 @@ export function StudioSessionGallery(props: {
         props.loadThumbnails(sessions)
       })
       .catch((error: unknown) => {
-        if (current === token) setState("error", boardErrorMessage(error, "对话列表加载失败，请重试"))
+        if (current === token) setState("error", boardErrorMessage(error, language.t("studio.conversationListFailed")))
       })
     if (current === token) setState("loading", false)
   }
@@ -58,7 +60,7 @@ export function StudioSessionGallery(props: {
   return (
     <div
       class="studio-session-gallery"
-      aria-label="对话列表"
+      aria-label={language.t("studio.conversationList")}
       aria-busy={state.loading}
       onScroll={(event) => {
         if (
@@ -91,23 +93,23 @@ export function StudioSessionGallery(props: {
       </div>
       <div class="studio-board-gallery-status">
         <Show when={state.loading}>
-          <span role="status">正在加载对话…</span>
+          <span role="status">{language.t("studio.loadingConversations")}</span>
         </Show>
         <Show when={state.error}>
           <span role="status">
             {state.error}
             <button type="button" onClick={() => void load(state.cursor)}>
-              重试
+              {language.t("studio.retry")}
             </button>
           </span>
         </Show>
         <Show when={!state.loading && !state.error && state.cursor}>
           <button type="button" onClick={() => void load(state.cursor)}>
-            加载更多对话
+            {language.t("studio.loadMoreConversations")}
           </button>
         </Show>
         <Show when={!state.loading && !state.error && !state.sessions.length}>
-          <span>暂无对话</span>
+          <span>{language.t("studio.noConversations")}</span>
         </Show>
       </div>
     </div>

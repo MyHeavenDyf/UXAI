@@ -121,9 +121,16 @@ async function sidebarHarness(
     spyOn(syncContext, "useGlobalSync").mockReturnValue({ child: () => [child, setChild] } as unknown as ReturnType<
       typeof syncContext.useGlobalSync
     >),
-    spyOn(languageContext, "useLanguage").mockReturnValue({ t: (key: string) => key } as unknown as ReturnType<
-      typeof languageContext.useLanguage
-    >),
+    spyOn(languageContext, "useLanguage").mockReturnValue({
+      t: (key: string) =>
+        key === "studio.loadMoreConversations"
+          ? "加载更多对话"
+          : key === "studio.loadMoreBoards"
+            ? "加载更多画布"
+            : key === "studio.retry"
+              ? "重试"
+              : key,
+    } as unknown as ReturnType<typeof languageContext.useLanguage>),
     spyOn(layoutContext, "useLayout").mockReturnValue({} as ReturnType<typeof layoutContext.useLayout>),
     spyOn(platformContext, "usePlatform").mockReturnValue({ platform: "web" } as ReturnType<
       typeof platformContext.usePlatform
@@ -476,6 +483,10 @@ test("Studio retains boards only in the current directory and clears only the de
 })
 
 test("board list HTTP failures retain rows and cursor, and retry through the real SDK", async () => {
+  const languageSpy = spyOn(languageContext, "useLanguage").mockReturnValue({
+    t: (key: string) =>
+      key === "studio.retry" ? "重试" : key === "studio.loadMoreBoards" ? "加载更多画布" : key,
+  } as unknown as ReturnType<typeof languageContext.useLanguage>)
   const [state, setState] = createStore({ sessions: [] as Session[] })
   const cursors: (string | null)[] = []
   const appends: Session[][] = []
@@ -563,5 +574,6 @@ test("board list HTTP failures retain rows and cursor, and retry through the rea
   } finally {
     unmount()
     container.remove()
+    languageSpy.mockRestore()
   }
 })
