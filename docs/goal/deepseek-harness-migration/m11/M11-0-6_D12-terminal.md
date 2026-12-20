@@ -1,6 +1,6 @@
 # M11-0-6 D12① 终端面板接通
 
-- 日期：2026-12-19（第一百四十二批）
+- 日期：2026-12-19（第一百四十二批）；2026-12-20 刷新（第二百四十一批）
 - 依据：D12①（接通）/ D12-1①（不挂任何 DSH 终端包）；`m10/M10-D12_plan.md`
 - 代码：
   - `packages/app/octoapp/context/terminal.tsx`
@@ -31,3 +31,11 @@
 
 - **GUI 实机（AT-25）未执行**：打开/新建/关闭/拖拽/尺寸/断线重连需重打包后验证（M11-0-14）。
 - 主进程无改动，但渲染进程改动仍需打包后验证。
+
+## GUI 走查（第二百四十一批，进行中）
+
+- 环境：clean G2 app + 真实 DSH 0.3 backend；会话 `ses_d6c3076b3ffeFICRFFkTPVqOmG`。
+- 点击 `/make` header 的 `Toggle terminal` 后，`Terminal 1` 面板打开，存在终端输入 `textarea[aria-label="Terminal input"]`；截图 `evidence/m11-0-14/terminal-panel.png`。
+- 面板内聚焦输入 `echo d12-terminal-ok` 并回车后，无可见 shell 提示/输出；面板保持空白，`xterm` 节点未出现。
+- 当前不能判定 AT-25 通过：可能为 DSH/headless 环境下的 PTY 渲染/连接问题，也可能为终端服务缺口；需在 in-tree/打包后或 Electron 实机复验打开/新建/关闭/拖拽/尺寸/断线重连。
+- **AT-25 仍未通过；D12 GUI 打开路径仅部分执行。**

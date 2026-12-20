@@ -61,3 +61,4 @@
 - 第二百三十六批（code `ae2497b0e`）补 AT-07 标题栏入口组件测试 2/0；app 全量主工作树 **2101/278/3**（同 278 fail/3 errors；clean worktree 未重跑）。
 - 第二百三十九批（code `d1eb65561`）AT-07 真实 DSH GUI 走查与 SyncProvider/刷新/id 契约修复；app 全量主工作树 **2102/278/3**（同 278 fail/3 errors）。
 - 第二百四十批：C-1 四入口 GUI 走查——`/make` 与 `/insight` 的会话信息弹窗、Usage/Outline/Changes 页签与 Markdown/ZIP 导出可达；Usage/Outline 因当前 DSH 不提供 `sessionStats`/`turnOutline` projection 显示真实空态。
+- 第二百四十一批：D12 终端面板 GUI 部分走查——`/make` 可打开 `Terminal 1` 面板与 `Terminal input`，但输入命令无可见输出；AT-25 未通过，待 in-tree/打包后的 Electron 实机复验。

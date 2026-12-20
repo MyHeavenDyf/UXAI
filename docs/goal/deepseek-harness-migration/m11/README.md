@@ -112,6 +112,7 @@
 | 第二百三十八批 | `—`（A-6 核对） | fork/接续自确认：make 页「在新对话中继续」调用 `session.fork`；通用 `useSessionCommands`/DialogFork 在 trial app 无调用点 |
 | 第二百三十九批 | `d1eb65561`（主分支 code） | AT-07 真实 DSH GUI：SyncProvider 崩溃、入口刷新、`id` 契约修复；标题栏 Agents 4；app 2102/278/3 |
 | 第二百四十批 | `—`（M11-0-8 GUI） | C-1 会话信息在 `/make` 与 `/insight` 走查；Usage/Outline/Changes 与 Markdown/ZIP 导出可达 |
+| 第二百四十一批 | `—`（M11-0-6 GUI） | 终端面板打开；Terminal input 存在；输入命令无可见输出；AT-25 未通过 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -183,7 +184,7 @@
 | M11-0-3 R-164 `local:` 收敛 | 实现完成（GUI 待验） | `m11/M11-0-3_R164.md` | 共享 `file-access-roots`；harness L1–L7 通过；GUI 预览回归待 M11-0-14 |
 | M11-0-4 R-163 残留 + R-159 残留 | 实现完成（OWN_AI 待 GUI F） | `m11/M11-0-4_R163-residuals.md` | list-directory/export-zip/html-to-pdf/run-pixso-build 已修；7 处 iframe 严格沙箱；D-SEC-4-2 仍按决定延后 |
 | M11-0-5 R-165 | 定向验证 6/6（①②③④⑤ 已修；⑥ 需 provider/model 配置） | `m11/M11-0-5_R165.md` | ① studio_mode/幂等键已修；② workspaceID 持久化已修；③ 未物化 DSH 会话 rename/fork/archive 已修；④⑤ 全局列表合并保留 `limit + 1`，复合游标分页已修；⑥ prompt streaming 在真实 DSH 0.3 + fake LLM provider 下 1 pass（需 `OPENCODE_RUNTIME_PROVIDER/MODEL`）；全量 server 待有效 provider fixture 重跑；D-R165-1 **用户指示不做** |
-| M11-0-6 D12① 终端面板 | 实现完成（GUI 待验） | `m11/M11-0-6_D12-terminal.md` | TerminalProvider + TerminalPanel + 可见入口 + 命令；terminal-wiring 5 pass；AT-25 实机待 M11-0-14 |
+| M11-0-6 D12① 终端面板 | 实现完成；GUI 面板可打开，AT-25 未通过 | `m11/M11-0-6_D12-terminal.md` | TerminalProvider + TerminalPanel + 可见入口 + 命令；terminal-wiring 5 pass；第二百四十一批 DSH/headless 打开 `Terminal 1` 面板与 `Terminal input`，输入命令无可见输出；AT-25 待 in-tree/打包/Electron 复验 |
 | M11-0-7 AT-23 英文/i18n | 部分（任务书点名面 + insight 页级 toast + 本地文件/落盘提示 + result-viewer/file-manager/上传校验 + make 项目文件面板 + make 会话回合 + 主壳/侧栏/onboarding + studio 侧栏/列表已完成） | `m11/M11-0-7_AT23.md` | formatElapsed/文件任务/上下文用量/C-1/会话菜单/事件流/发送失败 toast/定时任务组件/insight 页级 toast+崩溃兜底/local-file-ops/materialize-notify/FileFallback/action-bar/result-viewer index/file-manager/上传校验文案/make design-files/make insight-turn/主壳/侧栏/onboarding/studio 侧栏/列表已 i18n（第一百八十五/一百八十六批新增 51+12 key）；**GUI 复走查确认主壳/侧栏/onboarding 英文（`/tmp/octo-gui-en-after.png`）**；D-I18N-1 记录回落策略；**make 页 index.tsx 的副标题/占位仍中文（外部在飞）、make 其它组件、GUI 全路径待续** |
 | M11-0-8 `/insight` 覆盖与 C-1 入口 | 实现完成；C-1 四入口 GUI 已走查 | `m11/M11-0-8_insight-coverage.md` | insight 挂 Dock+收据；make 加 C-1 入口；空态区分 unavailable/no changes + DSH 无工具说明；Session.Event.Diff 未接入已记录；GUI：`/make` 与 `/insight` 会话信息弹窗、三个页签、Markdown/ZIP 导出实际可用；Usage/Outline 因 DSH 不提供 projection 显示真实空态 |
 | M11-0-9 D-AT08-1① plans 上界 | DONE | `m11/M11-0-9_D-AT08-1.md` | 上界改为作用于已加载窗口；两条 test.failing 转正；R-151 关闭；11 pass + 9 pass |

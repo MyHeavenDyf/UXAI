@@ -114,6 +114,7 @@
 > **第二百三十八批（M11-A-6 核对）**：make 页「在新对话中继续」源码即 fork 分支（`handleBranchToMessage` 调 `sdk.client.session.fork`），故 fork/接续自可触达 UI 已通过；通用 `useSessionCommands`/DialogFork 在 trial app 中没有调用点（`/make/:id` 不消费），命令面板 headless 未打开；资产预览与 Desktop 专项仍未执行。
 > **第二百三十九批（M11-B-5）**：AT-07 真实 DSH GUI 走查（clean G2 app + DSH 0.3 backend + mock provider）——标题栏 `Agents 4`、四节点无 plan 实例树；修复 SyncProvider 外崩溃（optionalSync + 回归测试）、入口不刷新（2s 轮询）、app `instanceID`/backend `id` 契约（改用 `id`）；entry 3/0、topology 12/0、定向 15/0；app typecheck 0；app 全量 2102/278/3（同 278 fail/3 errors）；G2 仍未达成。
 > **第二百四十批（M11-0-8）**：C-1 四入口 GUI 走查——`/make` 与 `/insight` 的会话信息弹窗、Usage/Outline/Changes 页签及 Markdown/ZIP 导出可达；实际下载 Markdown 1346 B 与 log ZIP 17772 B；Usage/Outline 因 DSH 不提供 `sessionStats`/`turnOutline` projection 显示真实空态；`Session.Event.Diff` 实时刷新仍未接入。
+> **第二百四十一批（M11-0-6）**：D12 终端面板 GUI 部分走查（clean G2 app + DSH backend）——`Toggle terminal` 打开 `Terminal 1` 面板与 `Terminal input`，输入命令无可见输出；AT-25 未通过，待 in-tree/打包后 Electron 实机复验；不宣称 D12 GUI 完成。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
