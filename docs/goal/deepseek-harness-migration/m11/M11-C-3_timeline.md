@@ -1,7 +1,7 @@
 # M11-C-3 / M10-F-3 协作事件时间线（WIP，DSH 事件首片）
 
 - 日期：2026-12-21（第二百六十八、二百六十九批）
-- 状态：**WIP** — 真实 DSH 事件时间线、type/step 筛选、cursor 加载更多与时间戳产品计划事件已落地；计划创建/验收等无时间戳事件、显式跨 Agent 选择器、断线重连、完整四视图布局与 AT-09 尚未完成。
+- 状态：**WIP** — 真实 DSH 事件时间线、type/step 筛选、cursor 加载更多、时间戳产品计划事件与 AT-09 核心路径已验证；计划创建/验收等无时间戳事件、SSE/Last-Event-ID、完整四视图布局尚未完成。
 - 代码：`f95492077`（时间线首片）、`d82e7d6c8`（step 筛选 + cursor 加载更多）、`f48fb6162`（时间戳产品计划事件）、`d8302f245`（Timeline 可见时 cursor 轮询）、`2c2e3ed39`（显式 Agent 选择器）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-timeline,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`、`utils/runtime-composition.ts`
 
@@ -37,10 +37,10 @@
 - **筛选**：type 与 step 已做；Agent 维度由当前选中实例决定，显式跨 Agent 选择器未做。
 - **重连**：cursor 加载更多与 2s 轮询首片已接（失败保持 cursor、按 seq 去重）；SSE/Last-Event-ID 口径未实现，不能宣称完整断线重连。
 - **四视图布局**：当前是 titlebar 内的 Inspector/Timeline 双 tab，不是任务书 M11-C-4 的 Agent/DAG/Timeline/Deliverables 完整四视图；C-4 仅启动选择保留首片。
-- AT-09 未执行；M11-C-3/C-4 均不得宣称 DONE。
+- AT-09 核心路径已验证；M11-C-3 仍 WIP（计划事件/SSE/Agent 选择器/四视图），C-4 完整布局仍 BLOCKED/WIP，均不得宣称 DONE。
 
 ## 下一步
 
 1. 接入产品计划事件与显式跨 Agent 选择器；
 2. 接入断线重连（与 Last-Event-ID/SSE 口径一致）；
-3. 扩展为 Agent/DAG/Timeline/Deliverables 四视图并做 AT-09 GUI 走查。
+3. 扩展为完整四视图布局并补计划事件/SSE/Agent 选择器。

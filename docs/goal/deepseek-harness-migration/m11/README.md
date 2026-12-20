@@ -186,6 +186,7 @@
 | 第三百一十二批 | `87d485aa5`（M11-C-6 Goal 总览） | 项目任务中心按需读取真实 Agent goals，按 objective/phase 聚合；app 全量 2132/278/3（10581 expect）；跨项目/全局/AT-11 未做 |
 | 第三百一十三批 | `f9d00ae10`（M11-C-6 家族 Reasoning） | 家族 usage 汇总真实 reasoning；缺少任一成员显示 Unknown；app 全量 2132/278/3（10583 expect）；Cost/逐次历史/跨项目/AT-11 未做 |
 | 第三百一十四批 | `e59a8b96f`（M11-C-1 选中保留） | DAG Inspect 记录 stepId，返回 DAG 标记选中步骤；app 全量 2133/278/3（10585 expect）；虚拟化/连线/AT-09 完整路径未做 |
+| 第三百一十五批 | `60aabbcd2`（M11-C-1/C-2 AT-09） | blocked build 可 Inspect failed research Agent；Inspector 显示失败/tool calls，返回 DAG 保留 build 选中；app 全量 2134/278/3（10587 expect）；C-4 四视图/滚动保留未做 |
 
 ## 提交说明索引（M11 实现类提交）
 

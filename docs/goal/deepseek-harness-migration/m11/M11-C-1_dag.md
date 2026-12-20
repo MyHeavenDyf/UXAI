@@ -1,8 +1,8 @@
 # M11-C-1 / M10-F-1 Agent Tree 与 DAG 同源（WIP，计划依赖图首片）
 
 - 日期：2026-12-21（第二百七十批）
-- 状态：**WIP** — 计划步骤依赖节点/边、阻塞与影响范围、Agent 跳转与关键路径首片已落地；虚拟化、泳道、失败影响可视化与 AT-09 未完成。
-- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）、`8a4e99371`（关键路径）、`19fcafb4b`（传递失败影响）、`1855a1b57`（分层视图）、`49414bf51`（分层列布局）、`f4aa763c0`（按 Agent 泳道）、`e59a8b96f`（返回 DAG 保留选中步骤）
+- 状态：**WIP** — 计划步骤依赖节点/边、阻塞与影响范围、Agent 跳转、关键路径与 AT-09 核心路径已验证；虚拟化、性能与图形化连线未完成。
+- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）、`8a4e99371`（关键路径）、`19fcafb4b`（传递失败影响）、`1855a1b57`（分层视图）、`49414bf51`（分层列布局）、`f4aa763c0`（按 Agent 泳道）、`e59a8b96f`（返回 DAG 保留选中步骤）、`60aabbcd2`（阻塞步骤进入失败依赖 Agent）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-dag,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -19,6 +19,7 @@
 - 分层列布局：Layers 视图将各层渲染为横向列（flex columns，横向溢出滚动），节点仍保留 critical/impact/blocked/lost/Inspect；List 仍为依赖列表（`49414bf51`）。
 - 按 Agent 泳道：Lanes 视图按真实 workerAgent/spec.agent 分组（无执行者落未分配），每泳道为横向列；节点详情能力保留（`f4aa763c0`）。
 - 选中项保留：DAG Inspect 同时记录 stepId，切换视图/标签后返回 DAG 仍标记被选中的步骤；Agent 选中项沿用原状态（`e59a8b96f`）。
+- 阻塞步骤跳转：blocked 步骤没有 worker 实例时，可 Inspect 其 failed/cancelled 依赖的 Agent；blocked build 因此能进入 failed research 的 Inspector（`60aabbcd2`）。
 - 不伪造缺失依赖、执行者或状态；无计划时显示显式空态。
 
 ## 验证
@@ -32,23 +33,23 @@
 ## GUI 走查
 
 - 真实 DSH 完成计划（titlebar Agents → Inspect → DAG）：3 个节点、3 个依赖层、`Critical path 3 steps`；List 切换后 3 节点/0 层，Layers 可恢复；见 `evidence/m11-c7-gui/walkthrough.txt` §8 与 `m11c-dag-layers.png`。
-- 该会话没有失败/阻塞步骤，因此 failure impact 未在 GUI 中触发；AT-09 仍未完成。
+- 该会话没有失败/阻塞步骤，因此 failure impact 未在 GUI 中触发；失败/阻塞计划另用 blocked plan 验证（见下）。
 
 ## 失败/阻塞计划 GUI
 
 - 真实 DSH 计划 `task_mxw9ndj6_85530a28`：research failed、build blocked、review queued；DAG 3 节点/3 层/critical path 3；1 个 blocked、2 个 impacted；research 显示 `Failure impact 2: build, review` 与 lastError，build 显示 `Failure impact 1: review` 与 Blocked；见 `evidence/m11-c7-gui/walkthrough.txt` §10 与 `m11c-blocked-dag*.png`。
-- DAG Inspect research 切到 Inspector，显示 failed 1/1、State failed、lastError；AT-09 有失败路径证据但未完整走完。
+- DAG Inspect research 切到 Inspector，显示 failed 1/1、State failed、lastError；随后用 blocked build 完成 AT-09 核心路径（build blocked -> research Agent -> 工具调用/失败尝试 -> 返回保留 build 选中）。
 
 ## 尚未完成
 
 - **布局**：已有 Layers（依赖深度列）/Lanes（Agent 泳道）/List 切换；虚拟化、图形化连线与增量更新未做。
 - **分析**：关键路径已计算并标记；failure impact 已按依赖递归传递并标记 impacted；泳道/并行布局的可视化仍未做。
-- **联动**：DAG 步骤可选中对应 Agent 并打开 Inspector，但“从阻塞步骤进入对应 Agent/工具调用/失败尝试、返回保留选中项”的 AT-09 完整路径未走查；Task Plan Dock/Card 联动受外部保护文件约束。
+- **联动**：DAG 步骤可选中对应 Agent 并打开 Inspector；blocked 步骤 via failed dependency 进入对应失败 Agent 的 AT-09 核心路径已 GUI 验证；Task Plan Dock/Card 联动仍受外部保护文件约束。
 - **四视图**：titlebar 当前为 Agent 拓扑 + Inspector/Timeline/DAG 三 tab，Deliverables 与任务书 M11-C-4 的完整四视图布局未做。
-- AT-09 未执行；M11-C-1/C-4 均不得宣称 DONE。
+- AT-09 核心路径已达并通过 GUI 验证；虚拟化/性能与 C-4 布局未完成，M11-C-1/C-4 不得宣称 DONE。
 
 ## 下一步
 
 1. 做泳道/分层 DAG 与虚拟化，补失败影响范围可视化；
-2. 补 AT-09 从阻塞步骤到工具调用/失败尝试的 GUI 路径；
+2. 补 DAG 虚拟化、图形化连线与性能测试；
 3. 接入 Deliverables 并完成四视图布局。

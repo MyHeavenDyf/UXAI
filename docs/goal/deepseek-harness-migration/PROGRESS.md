@@ -188,6 +188,7 @@
 > **第三百一十二批（M11-C-6 / Goal 总览首片）**：代码 `87d485aa5`；项目任务中心增加 Goals 开关，按需读取当前项目最多 20 个计划 session family 的真实 Agent Instance goals，按 instance id 去重并按 objective/phase 聚合；缺失显示空/加载/错误；app typecheck 0、global-task-center 5/0（30 expect）、i18n 11/0（1255 expect）、app 全量 2132/278/3（2410 tests/232 files，10581 expect；已知 278 fail/3 errors 不变）；跨项目/全局 Goal 总览、AT-11 仍未完成。
 > **第三百一十三批（M11-C-6 / 家族 Reasoning）**：代码 `f9d00ae10`；family usage 为每个实例读取 trace 并汇总真实 reasoning，任一成员缺少时该 Goal/Agent 汇总显示 Unknown；选中 Agent 仍显示真实值；app typecheck 0、agent-usage 6/0（39 expect）、app 全量 2132/278/3（2410 tests/232 files，10583 expect；已知 278 fail/3 errors 不变）；M11-C-6 仍 WIP（Cost/逐次历史/跨项目/AT-11 未做）。
 > **第三百一十四批（M11-C-1 / 返回 DAG 保留选中步骤）**：代码 `e59a8b96f`；DAG Inspect 同时传 stepId，视图保留 selectedStep 并在回到 DAG 时给出可见标记；app typecheck 0、dag 3/0（35 expect）、app 全量 2133/278/3（2411 tests/232 files，10585 expect；已知 278 fail/3 errors 不变）；M11-C-1 仍 WIP（虚拟化/图形化连线/AT-09 完整 GUI 路径未做）。
+> **第三百一十五批（M11-C-1/C-2 / AT-09 阻塞步骤 Inspect）**：代码 `60aabbcd2`；blocked 步骤无 worker 时可 Inspect 其 failed/cancelled 依赖 Agent；真实 blocked plan GUI：build blocked -> research failed Agent，Inspector 显示 failed 1/1、lastError、真实 turns 与 octo_plan_create/claim/fail 工具调用，返回 DAG 后 build 保留选中；app typecheck 0、dag 4/0（37 expect）、app 全量 2134/278/3（2412 tests/232 files，10587 expect；已知 278 fail/3 errors 不变）；AT-09 核心路径已验证（C-4 滚动/过滤/四视图未验证）；AT-10/11 未完成。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 

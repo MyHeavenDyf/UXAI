@@ -1,7 +1,7 @@
 # M11-C-7 工作台验收（WIP，真实 DSH GUI 部分走查）
 
-- 日期：2026-12-21（第二百七十五批）
-- 状态：**WIP** — 已在真实 DSH 0.3 会话上走查 titlebar 工作台的 Inspector/Timeline/DAG/Deliverables/Usage；AT-09/AT-10/AT-11 的完整 GUI 路径仍是未完成。
+- 日期：2026-12-21（第二百七十五批起；第三百一十五批更新 AT-09）
+- 状态：**WIP** — 已在真实 DSH 0.3 会话上走查 titlebar 工作台的 Inspector/Timeline/DAG/Deliverables/Usage；AT-09 核心路径已验证，AT-10/AT-11 与 C-4 滚动/过滤/完整四视图仍未完成。
 - 代码：`2372442f4`（workspace directory 修复）、`b4f252058`（tab 内容滚动）；UI 首片见 `fd2bf5ff1`、`c6d4d62fe`、`bdb9a0508`、`f95492077`、`3937d32fb`、`4b766469c`、`079acf850` 等
 - 证据：`m11/evidence/m11-c7-gui/walkthrough.txt` 与同目录截图
 
@@ -27,7 +27,8 @@
 - 走查发现 469px 高窗口下 Usage Tasks 在折叠区外；`b4f252058` 将 tab 内容放入 50vh 滚动容器（Inspector 取消内层 max-height）；复测 scrollHeight 613/clientHeight 235，Tasks 可达。
 - 人工签收 GUI（同一完成计划会话）：初始 3 个签收按钮；点击 Research 后 POST approve 成功，Research 显示 `Acceptance passed · manual`、`Signed off in workbench`、`Signed by local-operator:blue-zone-mac`，按钮数 3→2，无错误。
 - 签收表单 GUI（同会话）：Build 填写 `build sign-off note` 后 Confirm -> passed/manual，按钮 2→1；Review 填写 `review rejected` 后 Reject -> failed/manual，按钮 1→0，无错误。
-- 阻塞计划 DAG/Inspector GUI：research failed 1/1、build blocked、review queued；DAG 显示 Failure impact 2: build, review / Failure impact 1: review、Blocked、lastError；Inspect 切到 Inspector 显示 phase/autoContinue/state/lastError 与真实 turns/tools；AT-09 有失败路径证据但未完成。
+- 阻塞计划 DAG/Inspector GUI：research failed 1/1、build blocked、review queued；DAG 显示 Failure impact 2: build, review / Failure impact 1: review、Blocked、lastError；Inspect 切到 Inspector 显示 phase/autoContinue/state/lastError 与真实 turns/tools；AT-09 有失败路径证据。
+- AT-09 核心路径 GUI（第三百一十五批）：DAG 的 blocked build 可 Inspect 其失败依赖 research 的 Agent；Inspector 显示 Research failed、Attempts 1/1、State failed、lastError、2 个真实 turn 与 `octo_plan_create`/`octo_plan_claim`/`octo_plan_fail` 工具调用；返回 DAG（List）后 build 仍带选中标记。见 §14 与 `m11c-at09-{blocked-inspector,inspector,selected-list}.png`。
 - HTML/图片预览 GUI（预览计划 task_mxwa0pvc_5c9a6ae8）：2 个预览按钮；HTML iframe srcdoc、图片 PNG data URL 均为真实文件内容，无错误。
 - 结果文件下载缺失保护 GUI（同会话）：存在文件下载 31 字节；删除后显示 `file not found` 错误且无 0 字节下载；见 §11。
 - 结果文件下载 GUI（同会话）：Deliverables 3 个下载按钮；缺失文件首次下载 0 字节无错误；写入真实 31 字节文件后下载得到 31 字节；登记 R-169。
@@ -42,13 +43,13 @@
 
 ## 尚未验证
 
-- **AT-09 完整路径**：从阻塞步骤进入对应 Agent/工具调用/失败尝试，返回后保留选中项、滚动位置与过滤条件。
+- **AT-09 的 C-4 面**：关闭后保留滚动位置与过滤条件、完整四视图布局；AT-09 核心路径已由 blocked build -> failed dependency Agent -> tool calls/failure -> 返回保留选中项验证。
 - **AT-10 完整路径**：文件/原型/图片/源码包/ZIP 交付物与版本、自动 UI 一致性验收、人工签收与合并/处置入口。
-- **AT-11 完整路径**：全局任务中心三层结构、按 Goal 汇总的成功/重试/验收率、跨项目/重启后定位与归档。
+- **AT-11 完整路径**：全局任务中心三层结构、按 Goal 汇总的成功/重试/验收率、跨项目/重启后定位与归档；当前项目 Goal 总览首片已做。
 - 产品计划事件时间线、断线重连/实时更新、长会话与大规模节点性能。
 - C-4 的左侧导航/中间对话/右侧四视图完整布局。
 - AT-07 的已签收证据仍来自 M11-B；本轮未重做 AT-07 重启路径。
 
 ## 结论
 
-- C-7 仍为 **WIP**；AT-09/AT-10/AT-11 不得宣称达成，M11-C 不得宣称 DONE。
+- C-7 仍为 **WIP**；AT-09 核心路径已验证（仍缺 C-4 滚动/过滤/完整四视图），AT-10/AT-11 不得宣称达成，M11-C 不得宣称 DONE。
