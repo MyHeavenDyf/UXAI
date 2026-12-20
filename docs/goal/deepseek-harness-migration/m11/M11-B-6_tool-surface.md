@@ -20,7 +20,7 @@
 - **原生 multi-agent 工具在 0.3 与 0.2.2 都模型可见**：`team_task_create/list/get/update`、`get_goal/create_goal/update_goal`、`subagent`/`subagent_fork`/`send_message`/`list_agents`/`wait_agent`、`todo_write`、`job_kill/job_list/job_output`。
 - **产品计划工具仍有 9 个 `octo_plan_*` 暴露**：create/claim/complete/fail/status/ready 已按 board source 做薄包装，cancel 为 plan 级 `beginCancel`，checkpoint/milestone 保持 overlay；D-C4-2 的「逐步下线/S3 收敛」尚未实施；工具面尚未收敛到单一原生面。
 - **版本差异**：0.3 有 `document_*` 三件套；0.2.2 有 `office_*` 三件套与 `working_directory`。两边都保留 `team_task_*`/`goal_*`/`job_*`/`octo_plan_*`。
-- **G2 仍未达成**：jobs read/kill 与 start/complete bridge 已做（第二百二十二批），但完整 dispatch→`ctx.jobs` 接入、S3 清理、G2 报告未完成；`plan.step` 仍为 overlay/cache，尚未改为 no-step-row 方案。server DSH 10 条失败均为已知类别（5 UI fallback + Studio board + 4 M10-C-3 preset drift），无新增；app fail/errors 与上一轮相同（工作区含并发未提交 app 改动）。
+- **G2 仍未达成**：jobs read/kill、start/complete（第二百二十二批）与 get/wait（第二百二十三批）桥已做，但完整 dispatch→`ctx.jobs` 接入、S3 清理、G2 报告未完成；`plan.step` 仍为 overlay/cache，尚未改为 no-step-row 方案。server DSH 10 条失败均为已知类别（5 UI fallback + Studio board + 4 M10-C-3 preset drift），无新增；app fail/errors 与上一轮相同（工作区含并发未提交 app 改动）。
 
 > **G2 报告**：`STAGE_REPORT_G2.md`（2026-12-20，第二百一十八批）给出当前证据与未达成原因；本报告不签署 G2，G2 仍为 NOT ACHIEVED。
 

@@ -522,6 +522,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百二十批（M11-A-5）— desktop typecheck 修复；五包 typecheck 全通过
 - 第二百二十一批（M11-A-5）— 回归 37/0；A-5 DONE
 - 第二百二十二批（M11-B-3）— jobs start/complete 桥；S1+S2 38/0；完整 dispatch→jobs 仍待
+- 第二百二十三批（M11-B-3）— jobs get/wait 桥；S1+S2 40/0；完整 dispatch→jobs 仍待
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
