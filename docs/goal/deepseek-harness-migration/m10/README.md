@@ -525,6 +525,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百二十三批（M11-B-3）— jobs get/wait 桥；S1+S2 40/0；完整 dispatch→jobs 仍待
 - 第二百二十三批（补）— 登记 D-C4-5 dispatch→jobs 迁移语义；未裁决前不替换 dispatch 事实源
 - 第二百二十四批（M11-A-4）— 补测 70/0 + renderer-media 13/0；D-A4-1；A-4 DONE
+- 第二百二十五批（M11-B-3）— 混合 dispatch job 路径（flag 默认 off）；0.3 crash tests 7/0 + 5/0；S1+S2 42/0
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
