@@ -46,6 +46,7 @@
 > **第一百八十批（`65501bfb8`）**：M11-B-6 工具面快照——真实 DSH 0.3 52 / 0.2.2 53 个工具；`team_task_*`/`goal_*`/`job_*`/`todo_write`/`subagent*` 模型可见，9 个 `octo_plan_*` 仍暴露；两版本各 1 pass / 19 expect；G2 其余验证未做。
 > **M11-A-1 刷新（2026-12-20，HEAD `199aecf3d`）**：`origin/dev` `876429e37` 试合并 → **37 文件 / 134 块**；`src/runtime` 仍 0 冲突；新增 1 个冲突文件 `httpapi-bridge.test.ts`；仅试合并，未解决冲突、未提交、未推送、未合入。
 > **app 全量刷新（2026-12-20，HEAD `199aecf3d`）**：**2095 pass / 278 fail / 3 errors**（2373 用例 / 225 文件，45.35s）；fail/errors 与上一次 2075/278/3 相同；工作区含并发未提交 app 改动。
+> **第一百八十一批（`5ff53f82c`）**：M11-0-5 R-165②——DSH 会话 workspaceID 持久化：`runtime_session_map.workspace_id` + `Session.Info.workspaceID`；Hono/HttpApi 创建透传 `?workspace=`；in-tree/DSH 0.3 定向各 1 pass，session-map 6 pass，opencode typecheck exit 0。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
