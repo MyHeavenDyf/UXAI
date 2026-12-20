@@ -1,7 +1,8 @@
-# M11-0-14 重跑与重打包（进行中）
+# M11-0-14 重跑与重打包（BLOCKED：最终 SHA 依赖 C-4/C-1/C-7；用户范围不做最终打包）
 
 - 日期：2026-12-19（第一百五十五～一百五十六批）；2026-12-20 刷新（第二百五十一批）；2026-12-21（第二百五十六批）
 - HEAD：`0c0ad907e`（原记录）/ `199aecf3d`（2026-12-20 刷新）/ `409c02a2d`（第二百四十四批）/ `48d556617`（第二百四十九批）/ `41fb1bcc7`（第二百五十六批当前产品代码）
+- 状态：**BLOCKED** — 当前 HEAD 重跑数据已齐（runtime 0.3/0.2.2 749/9/0、server 317/1/5、desktop 338/0、app 2158/278/3、sdk/app/opencode/desktop typecheck 0）；最终 SHA 重打包、最终 SHA GUI/Desktop 检查未执行；最终打包/发布授权按用户范围不做。
 - 环境：`.tmp/dsh03/dsh` = DSH `0.3.0-rc.2`，`.tmp/dsh` = DSH `0.2.2-rc.5`，`.tmp/node24` = Node `24.22.3`，bun `1.3.13`
 
 ## 1. 已重跑（本轮）
@@ -80,6 +81,7 @@
 
 ## 8. D-SEC-2 server auth 复验（第二百四十九批，产品代码 `48d556617`）
 
+- 状态：**BLOCKED** — 当前 HEAD 重跑数据已齐（runtime 0.3/0.2.2 749/9/0、server 317/1/5、desktop 338/0、app 2158/278/3、sdk/app/opencode/desktop typecheck 0）；最终 SHA 重打包、最终 SHA GUI/Desktop 检查未执行；最终打包/发布授权按用户范围不做。
 - 环境：clean G2 backend + DSH 0.3；`OPENCODE_SERVER_PASSWORD` 设置、`OPENCODE_SERVER_USERNAME=opencode`。
 - `GET /config`：无凭据 **401**、错误凭据 **401**、正确 Basic **200**。
 - `GET /session?directory=/private/tmp/octo-at07/workspace`：无凭据 **401**、正确 Basic **200**，返回会话列表（含 `ses_d6c3076b3ffeFICRFFkTPVqOmG`）。
