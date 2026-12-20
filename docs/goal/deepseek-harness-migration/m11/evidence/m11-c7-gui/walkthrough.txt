@@ -126,3 +126,11 @@ Screenshots:
      Inspect remains available on Research and Build.
    - Verified AT-09 core path. Not verified here: C-4 close/scroll/filter retention and full four-view layout.
    - screenshots: m11c-at09-blocked-inspector.png, m11c-at09-inspector.png, m11c-at09-selected-list.png
+15) Static UI consistency checks GUI (preview plan task_mxwa0pvc_5c9a6ae8)
+   - Deliverables showed Check UI for dist/index.html; click -> no UI-check error.
+   - Results: 1 HTML file, 3 categories (design/functional/interaction), 8 checks:
+     design: viewport Failed, stylesheet Failed, image alt Passed;
+     functional: doctype Passed, main heading Passed;
+     interaction: hover Passed, focus Passed, form labels Passed.
+   - This is a static HTML source check (failures shown), not a design-system comparison or browser rendering acceptance.
+   - screenshot: m11c-uicheck.png

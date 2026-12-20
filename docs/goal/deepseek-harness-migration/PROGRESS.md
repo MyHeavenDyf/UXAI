@@ -193,6 +193,7 @@
 > **第三百一十七批（M11-C-3 / SSE 触发 Timeline 刷新）**：代码 `33ed3bf7b`；RuntimeComposition 以认证头消费既有 DSH runtime SSE；收到事件后按 durable trace cursor 立即刷新 Timeline，2s 轮询保留为 fallback；离开/卸载时 abort；app typecheck 0、entry 7/0（55 expect）、app 全量 2138/278/3（2416 tests/233 files，10672 expect；已知 278 fail/3 errors 不变）；M11-C-3 仍 WIP（Last-Event-ID 回放/原始 SSE/跨 Agent/四视图未做）。
 > **第三百一十八批（M11-C-1 / DAG 大规模有界渲染）**：代码 `3012d4fa5`；默认只渲染前 100 个步骤，Show more 每次加 100；Layers/Lanes/List 均受控，选中/Inspect 保持；边列表暂未虚拟化；app typecheck 0、dag 5/0（40 expect）、app 全量 2139/278/3（2417 tests/233 files，10679 expect；已知 278 fail/3 errors 不变）；M11-C-1 仍 WIP（真正虚拟化/图形化连线/性能测试未做）。
 > **第三百一十九批（M11-C-1 / DAG 边窗口过滤）**：代码 `0670b925e`；visibleEdges 仅保留两端都在当前 100 节点窗口内的边，Show more 后随节点出现；app typecheck 0、dag 5/0（42 expect）、app 全量 2139/278/3（2417 tests/233 files，10681 expect；已知 278 fail/3 errors 不变）；M11-C-1 仍 WIP（真正虚拟化/图形化连线/性能测试未做）。
+> **第三百二十批（M11-C-5 / 静态 UI 检查 GUI）**：代码 `0670b925e`（未改）；真实预览计划 `task_mxwa0pvc_5c9a6ae8`：Deliverables 点击 Check UI，显示 1 个 HTML、3 分类、8 项；viewport/stylesheet 未通过，alt/doctype/heading/hover/focus/labels 通过，无检查错误；证据 `m11c-uicheck.png`、walkthrough §15；静态源码检查不是设计系统/浏览器渲染验收，AT-10 未完成。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 

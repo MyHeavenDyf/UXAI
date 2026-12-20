@@ -46,6 +46,11 @@
 - 见 `evidence/m11-c7-gui/walkthrough.txt` §12 与 `m11c-preview-html.png`、`m11c-preview-image.png`。
 - 文件版本、源码包/ZIP、版本隔离、自动 UI 验收、合并/处置与 AT-10 仍未完成。
 
+## GUI 静态 UI 检查走查
+
+- 预览计划 `task_mxwa0pvc_5c9a6ae8`：Deliverables 点击 Check UI 后显示 1 个 HTML 文件、设计/功能/交互 3 个分类、8 项检查；viewport 与 stylesheet 未通过，alt/doctype/heading/hover/focus/labels 通过，无检查错误。
+- 这是静态源码检查，不是设计系统比对或浏览器渲染验收；见 `evidence/m11-c7-gui/walkthrough.txt` §15 与 `m11c-uicheck.png`。
+
 ## 尚未完成
 
 - **G-1 交付物**：结果文件可下载、HTML/图片可预览、全部结果可打包 ZIP 下载；文件版本/版本隔离、源码包语义与 ZIP 真实 GUI 下载未做。
