@@ -229,14 +229,22 @@ export function downloadArtifact(filename: string, blob: Blob) {
 export function useRuntimeComposition() {
   const server = useServer()
 
-  const request = async <T,>(path: string): Promise<T> => {
+  const request = async <T,>(
+    path: string,
+    init?: { method?: "GET" | "POST"; body?: unknown },
+  ): Promise<T> => {
     const current = server.current
     if (!current) throw new Error("no server available")
     const headers: Record<string, string> = {}
     if (current.http.password) {
       headers.authorization = `Basic ${authTokenFromCredentials({ username: current.http.username, password: current.http.password })}`
     }
-    const response = await fetch(new URL(path, current.http.url), { headers })
+    if (init?.body !== undefined) headers["content-type"] = "application/json"
+    const response = await fetch(new URL(path, current.http.url), {
+      method: init?.method ?? "GET",
+      headers,
+      ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    })
     if (!response.ok) {
       const body = (await response.json().catch(() => undefined)) as { error?: { message?: string } } | undefined
       throw new Error(body?.error?.message ?? `request failed (${response.status})`)
@@ -287,6 +295,23 @@ export function useRuntimeComposition() {
       if (directory !== undefined && directory.length > 0) query.set("directory", directory)
       if (acceptance !== undefined && acceptance.length > 0 && acceptance !== "all") query.set("acceptance", acceptance)
       return request<AgentTaskList>(`/agent-tasks?${query.toString()}`)
+    },
+    approveTaskStep(planId: string, stepId: string, directory?: string) {
+      const query = new URLSearchParams()
+      if (directory !== undefined && directory.length > 0) query.set("directory", directory)
+      const suffix = query.toString().length > 0 ? `?${query.toString()}` : ""
+      return request<{ ok: boolean; plan: unknown }>(
+        `/agent-tasks/${encodeURIComponent(planId)}/steps/${encodeURIComponent(stepId)}/approve${suffix}`,
+        {
+          method: "POST",
+          body: {
+            passed: true,
+            kind: "manual",
+            detail: "Signed off in workbench",
+            approver: "local",
+          },
+        },
+      )
     },
   }
 }

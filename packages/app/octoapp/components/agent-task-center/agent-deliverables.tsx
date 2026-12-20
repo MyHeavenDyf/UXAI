@@ -7,6 +7,9 @@ import { useTaskText } from "./text"
 export type AgentDeliverablesProps = {
   plans?: AgentTaskPlan[]
   instance?: RuntimeAgentInstance
+  approving?: string
+  approveError?: string
+  onApprove?: (planId: string, stepId: string) => void
   t?: (key: string, params?: Record<string, string | number>) => string
 }
 
@@ -72,6 +75,14 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
             <div style={{ "font-size": "11px" }}>
               {t("task.deliverables.acceptance")} {current().acceptance}
             </div>
+            <Show when={props.approveError}>
+              <div
+                data-agent-deliverable-sign-off-error
+                style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)" }}
+              >
+                {t("task.deliverables.signOffError", { reason: props.approveError ?? "" })}
+              </div>
+            </Show>
             <For each={current().steps}>
               {(step) => (
                 <div
@@ -134,6 +145,19 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                     <div data-agent-deliverable-last-error>
                       {t("task.inspector.lastError")} {step.lastError}
                     </div>
+                  </Show>
+                  <Show when={step.status === "succeeded" && step.verification === undefined && props.onApprove !== undefined}>
+                    <button
+                      type="button"
+                      data-agent-deliverable-sign-off
+                      disabled={props.approving === step.stepId}
+                      onClick={() => props.onApprove?.(current().planId, step.stepId)}
+                      style={{ "font-size": "11px", "margin-top": "4px", cursor: "pointer" }}
+                    >
+                      {props.approving === step.stepId
+                        ? t("task.deliverables.signingOff")
+                        : t("task.deliverables.signOff")}
+                    </button>
                   </Show>
                   <Show when={step.result === undefined && step.verification === undefined}>
                     <div data-agent-deliverable-empty>{t("task.deliverables.empty")}</div>

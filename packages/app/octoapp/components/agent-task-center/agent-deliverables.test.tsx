@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, mock, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
 import { createComponent } from "solid-js"
@@ -76,7 +76,8 @@ const mount = (props: Partial<Parameters<typeof AgentDeliverables>[0]>) => {
 
 describe("agent deliverables", () => {
   test("renders plan step results, acceptance evidence and sign-off", () => {
-    const { root, dispose } = mount({})
+    const onApprove = mock(() => {})
+    const { root, dispose } = mount({ onApprove })
     try {
       expect(root.querySelector('[data-agent-deliverable="build"]')).not.toBeNull()
       expect(root.querySelector("[data-agent-deliverable-result]")?.textContent).toContain("dist/app.zip")
@@ -85,6 +86,12 @@ describe("agent deliverables", () => {
       expect(root.querySelector("[data-agent-deliverable-evidence]")?.textContent).toContain("ev-1")
       expect(root.querySelector("[data-agent-deliverable-approver]")?.textContent).toContain("alice")
       expect(root.querySelector('[data-agent-deliverable="review"] [data-agent-deliverable-empty]')).not.toBeNull()
+      const signOff = root.querySelector(
+        '[data-agent-deliverable="review"] [data-agent-deliverable-sign-off]',
+      ) as HTMLButtonElement | null
+      expect(signOff).not.toBeNull()
+      signOff?.click()
+      expect(onApprove).toHaveBeenCalledWith("plan-1", "review")
     } finally {
       dispose()
       root.remove()

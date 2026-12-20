@@ -54,6 +54,8 @@ export type AgentInstancesEntryViewProps = {
   plansFor?: (sessionIDs: string[], directory?: string) => Promise<AgentTaskList>
   /** Usage/stats read for the selected agent; absent in isolated mounts. */
   usageFor?: (sessionID: string) => Promise<{ usage: RuntimeTokenUsage | null; stats?: SessionStats }>
+  /** Manual sign-off write for a succeeded plan step; absent in isolated mounts. */
+  approveFor?: (planId: string, stepId: string, directory?: string) => Promise<void>
 }
 
 /**
@@ -71,6 +73,11 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [timelineHasMore, setTimelineHasMore] = createSignal(false)
   const [timelineLoading, setTimelineLoading] = createSignal(false)
   const [timelineError, setTimelineError] = createSignal<string>()
+  const [approving, setApproving] = createSignal<string>()
+  const [approveError, setApproveError] = createSignal<string>()
+  const workspaceDirectory = () =>
+    props.instances?.instances.find((candidate) => candidate.delegationDepth === 0)?.cwd ??
+    props.instances?.instances[0]?.cwd
   const [trace] = createResource(
     () => {
       const instance = selected()
@@ -79,17 +86,16 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     },
     async (source) => props.traceFor?.(source.sessionID),
   )
-  const [plans] = createResource(
+  const [plans, plansResource] = createResource(
     () => {
       const instance = selected()
       if (instance === undefined || props.plansFor === undefined) return undefined
       const sessionIDs = [props.sessionID, instance.productSessionID].filter(
         (sessionID): sessionID is string => sessionID !== undefined,
       )
-      const directory =
-        props.instances?.instances.find((candidate) => candidate.delegationDepth === 0)?.cwd ??
-        props.instances?.instances[0]?.cwd
-      return sessionIDs.length === 0 ? undefined : { instanceID: instance.id, sessionIDs, directory }
+      return sessionIDs.length === 0
+        ? undefined
+        : { instanceID: instance.id, sessionIDs, directory: workspaceDirectory() }
     },
     async (source) => props.plansFor?.(source.sessionIDs, source.directory),
   )
@@ -149,6 +155,19 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       setTimelineError(String(error))
     } finally {
       setTimelineLoading(false)
+    }
+  }
+  const approve = async (planId: string, stepId: string) => {
+    if (props.approveFor === undefined) return
+    setApproving(stepId)
+    setApproveError(undefined)
+    try {
+      await props.approveFor(planId, stepId, workspaceDirectory())
+      await plansResource.refetch()
+    } catch (error) {
+      setApproveError(String(error))
+    } finally {
+      setApproving(undefined)
     }
   }
   return (
@@ -287,7 +306,14 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                   />
                 </Show>
                 <Show when={tab() === "deliverables"}>
-                  <AgentDeliverables plans={plans()?.items} instance={instance()} t={props.t} />
+                  <AgentDeliverables
+                    plans={plans()?.items}
+                    instance={instance()}
+                    approving={approving()}
+                    approveError={approveError()}
+                    onApprove={props.approveFor === undefined ? undefined : approve}
+                    t={props.t}
+                  />
                 </Show>
                 <Show when={tab() === "usage"}>
                   <AgentUsage
@@ -387,6 +413,12 @@ export function AgentInstancesEntry(
                     : projectionUnit<SessionStats>(projection, "sessionStats"),
               }
             }
+      }
+      approveFor={
+        composition === undefined
+          ? undefined
+          : (planId, stepId, directory) =>
+              composition.approveTaskStep(planId, stepId, directory).then(() => undefined)
       }
     />
   )
