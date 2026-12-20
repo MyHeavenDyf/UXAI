@@ -25,6 +25,7 @@
 - 完成计划（`ses_d6b2fa3a5ffefrVwXQDczozNAJ`，mock provider 驱动 create/claim/complete，步骤 verify:false）：计划 acceptance accepted、3/3 succeeded；Deliverables 显示 accepted 与 dist/research.md、dist/build.md、dist/review.md；Usage Tasks 显示 Plans 1、Succeeded 3、Acceptance 1/1、100%、Verified 0/0；无 verification verdict/人工签收验证。
 - 环境：app `:4444`、backend `:4096`、真实 DSH 0.3、AT-07 mock provider `:9999`（只提供 model 响应）、Chrome CDP `:9222`；未触碰受保护的外部 app 文件。
 - 走查发现 469px 高窗口下 Usage Tasks 在折叠区外；`b4f252058` 将 tab 内容放入 50vh 滚动容器（Inspector 取消内层 max-height）；复测 scrollHeight 613/clientHeight 235，Tasks 可达。
+- 人工签收 GUI（同一完成计划会话）：初始 3 个签收按钮；点击 Research 后 POST approve 成功，Research 显示 `Acceptance passed · manual`、`Signed off in workbench`、`Signed by local-operator:blue-zone-mac`，按钮数 3→2，无错误。
 
 ## 走查发现并修复
 

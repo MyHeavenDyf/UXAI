@@ -155,6 +155,7 @@
 | 第二百八十一批 | `7e1b7722d`（M11-C-6 历史范围） | 项目任务中心 all/active/history 范围与随范围汇总；app 全量 2119/278/3（10283 expect）；批量/全局 Goal 总览/AT-11 未做 |
 | 第二百八十二批 | `b4f252058`（M11-C 完成计划 GUI + tab 滚动） | 完成计划 accepted 3/3、Deliverables 文件、Usage Tasks 100%；tab 50vh 滚动；app 全量 2119/278/3（10284 expect）；verify:false 无签收验证 |
 | 第二百八十三批 | `99f2e1daa`（M11-C-5 人工签收） | 成功且无 verdict 的步骤提供签收按钮，POST approve 后刷新计划；app 全量 2119/278/3（10298 expect）；GUI 签收/版本交付/AT-10 未做 |
+| 第二百八十四批 | `99f2e1daa`（M11-C-5 签收 GUI 走查） | 真实 DSH 完成计划：Research 签收后显示 manual/approver，按钮 3→2，无错误；版本交付/自动验收/AT-10 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -269,7 +270,7 @@
 | M11-C-2 M10-F-2 Inspector | WIP（后端 trace + 结构化 + Inspector UI + 计划步骤证据 + DSH 每次 attempt） | G2 已达成；cursor-paged trace（第二百六十二批）、Turn/Step/Tool Call 结构化（第二百六十三批）、titlebar Inspector UI 首片（第二百六十四批）、目标/任务/步骤/等待原因（第二百六十五批）、计划步骤 attempts/checkpoints/evidence（第二百六十六批）、DSH assistant attempt（第二百六十七批）、DAG Inspect 联动（第二百七十九批）、Inspector 模型请求/切换（第二百八十批）已落地；产品计划逐次 attempt 历史、完整四视图与 AT-09 未做；见 `m11/M11-C-2_inspector.md` |
 | M11-C-3 M10-F-3 协作时间线 | WIP（DSH 事件时间线 + type/step 筛选 + cursor） | 真实 DSH 事件时间线 + Inspector/Timeline 双 tab（第二百六十八批）+ type/step 筛选与 cursor 加载更多（第二百六十九批）；产品计划事件、显式跨 Agent 选择器、重连、完整四视图与 AT-09 未做；见 `m11/M11-C-3_timeline.md` |
 | M11-C-4 M10-F-4 四视图布局 | WIP（titlebar 五 tab 首片） | Agent 拓扑 + Inspector/Timeline/DAG/Deliverables/Usage tab 与选中实例保留已落地（第二百六十八～二百七十二批）；完整四视图布局（左侧导航/中间对话/右侧详情）与 AT-09 未做；见 `m11/M11-C-1_dag.md`、`m11/M11-C-3_timeline.md`、`m11/M11-C-5_deliverables.md`、`m11/M11-C-6_usage.md` |
-| M11-C-5 M10-G 交付与验收中心 | WIP（计划步骤交付/验收首片 + GUI 走查） | 计划步骤 result、验收结论、evidence、approver 与 Deliverables tab（第二百七十一批）；result.files 文件列表（第二百七十九批）；成功步骤人工签收（第二百八十三批）；真实 DSH 计划会话显示步骤与「No deliverables」空态（第二百七十五批）；文件/原型/版本交付物、自动 UI 验收、签收流程、合并处置中心与 AT-10 未做；见 `m11/M11-C-5_deliverables.md` |
+| M11-C-5 M10-G 交付与验收中心 | WIP（计划步骤交付/验收首片 + GUI 走查） | 计划步骤 result、验收结论、evidence、approver 与 Deliverables tab（第二百七十一批）；result.files 文件列表（第二百七十九批）；成功步骤人工签收（第二百八十三批，第二百八十四批 GUI 走查）；真实 DSH 计划会话显示步骤与「No deliverables」空态（第二百七十五批）；文件/原型/版本交付物、自动 UI 验收、签收流程、合并处置中心与 AT-10 未做；见 `m11/M11-C-5_deliverables.md` |
 | M11-C-6 M10-H 用量/全局任务中心 | WIP（会话用量 + 家族 Goal/Agent 聚合 + 任务验收汇总 + 项目任务中心首片） | 真实 token 用量、turns/steps/LLM/工具/TTFT/decode 与 Usage tab（第二百七十二批）；usage 读取改用 DSH session id（第二百七十三批）；按 Goal/Agent 聚合（第二百七十四批）；任务成功/失败、重试、验收通过与步骤验证通过率（第二百七十六批）；项目任务中心搜索/筛选/排序/失败与待验收汇总（第二百七十七批，第二百七十八批 GUI 走查）；模型请求/切换追溯（第二百八十批）；active/history 范围首片（第二百八十一批）；启动/运行/等待拆分、Cost/Reasoning、全局 Goal 总览/批量与 AT-11 未做；见 `m11/M11-C-6_usage.md` |
 | M11-C-7 工作台验收（AT-07/09/10/11） | WIP（真实 DSH GUI 部分走查） | AT-07 已有 M11-B 签收；本轮走查 Inspector/Timeline/DAG/Deliverables/Usage（第二百七十五批），发现并修复 `/agent-tasks` workspace directory 缺口；AT-09/AT-10/AT-11 完整路径、性能、跨项目/重启未完成；见 `m11/M11-C-7_acceptance.md` |
 

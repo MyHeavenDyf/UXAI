@@ -42,3 +42,11 @@ Screenshots:
      Tasks section; now body scrollHeight 613/clientHeight 235 and the Tasks section is reachable.
    - screenshots: completed-plan-dag.png, completed-plan-deliverables.png, completed-plan-usage-tasks.png
    - note: verify:false steps auto-accepted; no verification verdict/human sign-off tested in this session.
+5) Manual sign-off GUI (same completed plan session)
+   - Deliverables showed 3 sign-off buttons (Research/Build/Review succeeded, no verdict).
+   - Clicked Research sign-off: POST /agent-tasks/.../steps/research/approve succeeded.
+   - After refetch: acceptance accepted; Research shows "Acceptance passed · manual",
+     "Signed off in workbench", "Signed by local-operator:blue-zone-mac"; sign-off count dropped
+     from 3 to 2; no sign-off error. Screenshot: completed-plan-signoff.png.
+   - This verifies the G-3 manual sign-off first slice; sign-off form/version isolation and file
+     versions/download/prototype/automatic UI acceptance remain pending.
