@@ -413,4 +413,57 @@ describe("agent instances titlebar entry", () => {
       expect(streamSignal?.aborted).toBe(true)
     }
   })
+
+  test("merges family traces when All agents is enabled", async () => {
+    const traceFor = mock(async (sessionID: string, fromSeq?: number) => {
+      if (fromSeq !== undefined) return { ...trace, sessionID, events: [], nextFromSeq: 7, hasMore: false }
+      if (sessionID === "ses_b") {
+        return {
+          ...trace,
+          sessionID,
+          events: [{ type: "assistant/message", seq: 1, time: 5, data: { turn: 1, step: 1 } }],
+          nextFromSeq: 2,
+          hasMore: false,
+        }
+      }
+      return { ...trace, sessionID }
+    })
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(AgentInstancesEntryView, {
+          count: instances.instances.length,
+          label: "Agents",
+          title: "Agent topology",
+          sessionID: "ses_owner",
+          instances,
+          traceFor,
+          timelinePollMs: 100000,
+        }),
+      root,
+    )
+    try {
+      const inspect = root.querySelector(
+        '[data-agent-topology-node="instance:dsh:a"] [data-agent-topology-inspect]',
+      ) as HTMLButtonElement | null
+      inspect?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-inspector]") !== null)).toBe(true)
+      const timelineTab = root.querySelector('[data-agent-inspector-tab="timeline"]') as HTMLButtonElement | null
+      timelineTab?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-timeline-merge-agents]") !== null)).toBe(true)
+      const merge = root.querySelector("[data-agent-timeline-merge-agents]") as HTMLButtonElement | null
+      merge?.click()
+      expect(
+        await waitFor(
+          () => root.querySelector("[data-agent-timeline-merge-agents]")?.getAttribute("aria-pressed") === "true",
+        ),
+      ).toBe(true)
+      expect(await waitFor(() => root.querySelector('[data-agent-timeline-type="assistant/message"]') !== null)).toBe(true)
+      expect(traceFor.mock.calls.some((call) => call[0] === "ses_b")).toBe(true)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })

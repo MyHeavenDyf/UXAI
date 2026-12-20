@@ -181,4 +181,32 @@ describe("agent timeline", () => {
       root.remove()
     }
   })
+
+  test("offers merged family mode and labels the source agent", () => {
+    const onToggleMergeAgents = mock(() => {})
+    const instances: RuntimeAgentInstance[] = [
+      { id: "dsh:a", title: "Agent A", status: "running" },
+      { id: "dsh:b", title: "Agent B", status: "idle" },
+    ]
+    const mergedTrace: RuntimeTrace = {
+      ...trace,
+      events: [{ type: "turn/start", seq: 1, time: 1, agentID: "dsh:b" }],
+    }
+    const { root, dispose } = mount({
+      trace: mergedTrace,
+      instances,
+      selectedInstanceID: "dsh:a",
+      mergeAgents: false,
+      onToggleMergeAgents,
+    })
+    try {
+      expect(root.querySelector("[data-agent-timeline-merge-agents]")?.getAttribute("aria-pressed")).toBe("false")
+      expect(root.querySelector("[data-agent-timeline-event]")?.textContent).toContain("Agent B")
+      ;(root.querySelector("[data-agent-timeline-merge-agents]") as HTMLButtonElement | null)?.click()
+      expect(onToggleMergeAgents).toHaveBeenCalledTimes(1)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })

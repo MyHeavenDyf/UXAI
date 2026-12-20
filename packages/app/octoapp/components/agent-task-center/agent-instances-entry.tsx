@@ -88,6 +88,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [selected, setSelected] = createSignal<RuntimeAgentInstance>()
   const [selectedStep, setSelectedStep] = createSignal<string>()
   const [tab, setTab] = createSignal<"inspector" | "timeline" | "dag" | "deliverables" | "usage">("inspector")
+  const [mergeAgents, setMergeAgents] = createSignal(false)
   const t = useTaskText(props.t)
   const [extraEvents, setExtraEvents] = createSignal<RuntimeTraceEvent[]>([])
   const [timelineNext, setTimelineNext] = createSignal(0)
@@ -117,14 +118,50 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const workspaceDirectory = () =>
     props.instances?.instances.find((candidate) => candidate.delegationDepth === 0)?.cwd ??
     props.instances?.instances[0]?.cwd
-  const [trace] = createResource(
+  const [trace, traceResource] = createResource(
     () => {
+      if (mergeAgents()) {
+        const list = props.instances?.instances ?? []
+        if (props.traceFor === undefined || list.length === 0) return undefined
+        return { merged: true as const, sessions: list.map((instance) => ({ instanceID: instance.id, sessionID: traceSessionID(instance) })) }
+      }
       const instance = selected()
       if (instance === undefined || props.traceFor === undefined) return undefined
-      return { instanceID: instance.id, sessionID: traceSessionID(instance) }
+      return { merged: false as const, instanceID: instance.id, sessionID: traceSessionID(instance) }
     },
-    async (source) => props.traceFor?.(source.sessionID),
+    async (source) => {
+      if (source.merged) {
+        const pages = await Promise.all(
+          source.sessions.map(async (session) => ({
+            session,
+            page: await props.traceFor?.(session.sessionID).catch(() => undefined),
+          })),
+        )
+        const events = pages
+          .flatMap(({ session, page }) =>
+            (page?.events ?? []).map((event) => ({ ...event, agentID: session.instanceID })),
+          )
+          .sort((left, right) => (left.time ?? 0) - (right.time ?? 0) || (left.seq ?? 0) - (right.seq ?? 0))
+        return {
+          sessionID: "family",
+          dshSessionID: "family",
+          fromSeq: 0,
+          limit: 0,
+          events,
+          messages: [],
+          trace: { turns: [], toolCalls: [] },
+          nextFromSeq: 0,
+          hasMore: false,
+        } satisfies RuntimeTrace
+      }
+      return props.traceFor?.(source.sessionID)
+    },
   )
+  createEffect(() => {
+    if (!shown() || tab() !== "timeline" || !mergeAgents()) return
+    const timer = setInterval(() => void traceResource.refetch(), props.timelinePollMs ?? 2000)
+    onCleanup(() => clearInterval(timer))
+  })
   const [plans, plansResource] = createResource(
     () => {
       const instance = selected()
@@ -195,6 +232,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const loadMore = async () => {
     const instance = selected()
     if (
+      mergeAgents() ||
       instance === undefined ||
       props.traceFor === undefined ||
       timelineLoading() ||
@@ -348,7 +386,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   createEffect(() => {
     const instance = selected()
     const traceFor = props.traceFor
-    if (!shown() || tab() !== "timeline" || instance === undefined || traceFor === undefined) return
+    if (!shown() || tab() !== "timeline" || mergeAgents() || instance === undefined || traceFor === undefined) return
     const sessionID = traceSessionID(instance)
     let inFlight = false
     const refresh = () => {
@@ -482,9 +520,11 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                       setSelected(next)
                       setShown(true)
                     }}
-                    hasMore={timelineHasMore()}
+                    mergeAgents={mergeAgents()}
+                    onToggleMergeAgents={() => setMergeAgents((previous) => !previous)}
+                    hasMore={mergeAgents() ? false : timelineHasMore()}
                     loadingMore={timelineLoading()}
-                    onLoadMore={props.traceFor === undefined ? undefined : loadMore}
+                    onLoadMore={props.traceFor === undefined || mergeAgents() ? undefined : loadMore}
                     loadMoreError={timelineError()}
                     loading={trace.loading}
                     error={trace.error === undefined ? undefined : String(trace.error)}

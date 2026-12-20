@@ -11,6 +11,8 @@ export type AgentTimelineProps = {
   instances?: RuntimeAgentInstance[]
   selectedInstanceID?: string
   onSelectInstance?: (instance: RuntimeAgentInstance) => void
+  mergeAgents?: boolean
+  onToggleMergeAgents?: () => void
   hasMore?: boolean
   loadingMore?: boolean
   onLoadMore?: () => void
@@ -145,6 +147,10 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
         return t("task.timeline.stepClaim")
     }
   }
+  const agentLabel = (id: string) => {
+    const instance = props.instances?.find((candidate) => candidate.id === id)
+    return instance?.title ?? instance?.agent ?? id
+  }
   return (
     <div data-agent-timeline style={{ "margin-top": "8px" }}>
       <div style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>
@@ -191,6 +197,17 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
                   </For>
                 </select>
               </Show>
+              <Show when={(props.instances?.length ?? 0) > 1}>
+                <button
+                  type="button"
+                  data-agent-timeline-merge-agents
+                  aria-pressed={props.mergeAgents === true}
+                  onClick={() => props.onToggleMergeAgents?.()}
+                  style={{ "font-size": "11px", cursor: "pointer" }}
+                >
+                  {t("task.timeline.mergeAgents")}
+                </button>
+              </Show>
               <span style={{ "font-size": "11px" }}>{t("task.timeline.filter")}</span>
               <select
                 value={typeFilter()}
@@ -228,6 +245,10 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
                   >
                     <div style={{ "font-weight": 600 }}>
                       {event.type ?? t("task.inspector.unknown")} · #{event.seq ?? "—"}
+                      <Show when={event.agentID !== undefined}>
+                        {" "}
+                        · {agentLabel(event.agentID ?? "")}
+                      </Show>
                     </div>
                     <div style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>{timeLabel(event.time)}</div>
                     <Show when={event.data !== undefined}>

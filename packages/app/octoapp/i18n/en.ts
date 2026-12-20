@@ -1944,6 +1944,7 @@ export const dict = {
   "task.timeline.all": "All",
   "task.timeline.filter": "Type",
   "task.timeline.agent": "Agent",
+  "task.timeline.mergeAgents": "All agents",
   "task.timeline.stepFilter": "Step",
   "task.timeline.productEvents": "Product events",
   "task.timeline.planMilestone": "Milestone",

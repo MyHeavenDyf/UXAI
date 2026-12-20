@@ -172,6 +172,8 @@ export type RuntimeTraceEvent = {
   seq?: number
   time?: number
   data?: unknown
+  /** Set only when Timeline merges traces from several family agents. */
+  agentID?: string
 }
 
 /** The Inspector trace page returned by the experimental runtime surface. */
