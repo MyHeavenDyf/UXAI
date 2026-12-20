@@ -80,6 +80,7 @@
 > **第二百零六批（M11-A-3 工作树）**：继续解决定时任务前端冲突，累计 15/39（剩余 24）；`schedule-content` 保留本分支 i18n/listError 并接入 dev `runningTaskIds`/`now`/`openTaskDialog`/运行中禁用语义/新会话跳转，新增 `schedule.runNow.onceDone`/`running` 与 `schedule.toast.running*` i18n；`schedule-history` 保留 i18n 并接入 `wrapLongLabels`；`use-schedule-sessions` 保留本分支 D-6 共享索引；merge 仍 in progress。
 > **第二百零七批（M11-A-3 工作树）**：继续解决工具函数/perf/配置与递归索引，累计 22/39（剩余 17）；long-task 保留默认关门控 + dev stop；child-session-restore 保留 M10-D-5 段；perf-log 按 D-I4-1 采用 dev API 并补 `perfLogEnabled`/兼容 dispose/旧签名；config 采用 `artifact.recursive_limit`；artifact-shared 采用 5000，artifact 两后端使用 `recursiveLimit`；merge 仍 in progress。
 > **第二百零八批（M11-A-3 工作树）**：继续解决 Insight/Make 页面与定时任务服务端，累计 29/39（剩余 10）；侧栏保留 schedule error/loading；Insight index 保留 i18n notify + dev 早退；Make index 保留 M10-D-5 并接入 dev 模型桥/分页；schedule.ts 保留 P1-39；worker 合并 DSH runtime 主路径 + legacy 默认模型解析；merge 仍 in progress。
+> **第二百零九批（M11-A-3 工作树）**：继续解决 schedule-create-dialog 与测试，累计 32/39（剩余 7）；dialog 采用 dev 附件/目的地/时间校验/模型 ID 切分 + 保留本分支 i18n，新增 schedule.form.* key；测试保留本分支 language/zh 桩与 D-6 断言，接入 dev 时间校验/分页 harness；merge 仍 in progress。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；

@@ -80,6 +80,7 @@
 | 第二百零六批 | `exp/m11-a3-trial`（本地工作树，merge 进行中） | M11-A-3 定时任务前端冲突解决（15/39 已解决） |
 | 第二百零七批 | `exp/m11-a3-trial`（本地工作树，merge 进行中） | M11-A-3 工具函数/perf/配置/递归索引冲突解决（22/39 已解决） |
 | 第二百零八批 | `exp/m11-a3-trial`（本地工作树，merge 进行中） | M11-A-3 Insight/Make 页面与定时任务服务端冲突解决（29/39 已解决） |
+| 第二百零九批 | `exp/m11-a3-trial`（本地工作树，merge 进行中） | M11-A-3 schedule-create-dialog 与测试冲突解决（32/39 已解决） |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -169,7 +170,7 @@
 | --- | --- | --- |
 | M11-A-1 重跑试合并 | DONE（仅试合并；2026-12-20 刷新） | `m11/M11-A-1_trial-merge.md`：HEAD `199aecf3d` vs dev `876429e37` → 37 文件 / 134 块；`src/runtime` 0 冲突；上一次 36/133，旧报告 30/100；第二百零三批只读快照（HEAD `e3fbb7f76`）为 39 冲突文件（块数未重算） |
 | M11-A-2 集成决策包 | DONE（决策记录；实现待 A-3/A-4） | `m10/DECISIONS_PENDING.md` M11-A-2 节：D-TM-1…4 / D-I4-2…4 / D-I5-1/2 口径冻结 |
-| M11-A-3 冲突解决与保护清单 | WIP（保护清单已核对；A-3 工作树 29/39 冲突已解决、10 待解；A-7 未授权） | `m11/M11-A-3_conflicts.md` | 保护清单逐项定位到当前分支实现与测试；保护测试 app 159/0、desktop 46/0；工作树 `/tmp/octo-m11-a3` / 本地分支 `exp/m11-a3-trial` 进行中 merge；已解决桌面安全、SSE/服务端、客户端 SSE、壳层/i18n、定时任务前端、工具函数/perf、配置/递归索引、Insight/Make 页面与 schedule worker/route 共 29 个冲突；保留 M10-D-5 child restore、P1-39 once 任务修复、DSH runtime 主路径，接入 dev 模型桥/分页/默认模型；`event-buffer.ts` 已退出生产路由但模块/测试暂留；未生成合并提交、未推送 |
+| M11-A-3 冲突解决与保护清单 | WIP（保护清单已核对；A-3 工作树 32/39 冲突已解决、7 待解；A-7 未授权） | `m11/M11-A-3_conflicts.md` | 保护清单逐项定位到当前分支实现与测试；保护测试 app 159/0、desktop 46/0；工作树 `/tmp/octo-m11-a3` / 本地分支 `exp/m11-a3-trial` 进行中 merge；已解决桌面安全、SSE/服务端、客户端 SSE、壳层/i18n、定时任务前端、工具函数/perf、配置/递归索引、Insight/Make 页面、schedule worker/route、schedule-create-dialog 与测试共 32 个冲突；保留 M10-D-5、P1-39、D-6 分类，接入 dev 附件/目的地/时间校验/模型桥/分页；`event-buffer.ts` 已退出生产路由但模块/测试暂留；未生成合并提交、未推送 |
 | M11-A-4 dev 独有功能与依赖 | 未执行 | |
 | M11-A-5 编译/测试/回归 | 未执行 | |
 | M11-A-6 UI_PARITY 实机回填 | 未执行 | |

@@ -1,7 +1,7 @@
 # M11-A-3 冲突解决与不可回退清单（WIP）
 
 - 日期：2026-12-20（第二百零三批）
-- 状态：WIP — 保护清单已逐项核对；A-3 工作树已启动 dev 合并，29/39 冲突已解决、10 个待解；A-7 正式集成未授权。
+- 状态：WIP — 保护清单已逐项核对；A-3 工作树已启动 dev 合并，32/39 冲突已解决、7 个待解；A-7 正式集成未授权。
 - 被测 HEAD：`e3fbb7f76`；`origin/dev`：`876429e37`；merge-base：`aab55d6d8`。
 - 只读快照命令：`git merge-tree --write-tree --name-only origin/dev HEAD`（未改工作区、未写索引）。
   - 冲突文件 **39** 个（含生成物 `bun.lock`、`packages/sdk/js/src/v2/gen/types.gen.ts`）。
@@ -108,7 +108,7 @@
 ## 4. 结论
 
 - 保护清单已逐项定位到当前分支实现与测试；保护相关测试当前全绿。
-- 当前试合并共有 **39 个冲突文件**；A-3 工作树已解决 29/39（见 §5–§9），仍未生成合并提交。
+- 当前试合并共有 **39 个冲突文件**；A-3 工作树已解决 32/39（见 §5–§10），仍未生成合并提交。
 - 下一步按上述顺序解决冲突并重跑全量；A-7 正式集成仍需用户显式授权。
 
 ## 5. 第二百零四批：冲突解决进度（A-3 工作树）
@@ -169,3 +169,14 @@
 - `packages/opencode/src/schedule/schedule.ts`：保留本分支 P1-39 修复（重发未变更 spec 时不重新校验已执行的 `once` 任务/不移动 next run）；`scheduleFieldsSent` 与 `candidate`/`sameSpec` 逻辑保留。
 - `packages/opencode/src/schedule/worker.ts`：按 DECISIONS 合并——保留 DSH runtime 主路径与 D-6 `recordSession`；legacy 路径建会话前解析默认模型（dev）；legacy prompt parts 带 `agent` 解析；标题与 `once` 暂停逻辑保留。
 - 当前剩余 **10** 个冲突文件：`schedule-create-dialog.tsx` 及测试、`schedule-sidebar-section.test.tsx`、`instance/schedule.ts`、`httpapi/handlers/session.ts`、`instance/session.ts`、`test/schedule/worker.test.ts`、`test/server/httpapi-bridge.test.ts`、`bun.lock`、`sdk/types.gen.ts`。
+
+## 10. 第二百零九批：schedule-create-dialog 与测试（32/39）
+
+- `components/schedule-create-dialog.tsx`：
+  - 采用 dev 的附件（`splitTrailingFileAttachments`/`AttachmentIcon`）、结果目的地（`RESULT_DESTINATIONS` 多选）、时间校验、模型 ID 含 `/` 切分、创建成功 toast region；
+  - 保留本分支 i18n（标题、表单、按钮、错误、toast、下次执行/暂停提示）；
+  - 新增/使用 i18n key：`schedule.form.invalidTime`、`attachments`、`removeAttachment`、`removeDestination`、`selectDestination`、`notConnected`、`targetWelinkShort`；
+  - `showScheduleCreatedToast(title)` 改为接收本地化标题。
+- `components/schedule-create-dialog.test.tsx`：保留本分支 language/zh 翻译测试桩；接入 dev `sdk.connected`/`logIdentity`、时间校验（24:00 拒绝、9:23 归一）与默认模型注释。
+- `components/schedule-sidebar-section.test.tsx`：保留本分支 D-6 断言（仅 history 映射分类、去标题前缀兜底、running 映射、200ms 去抖 400ms 等待）；接入 dev 分页 harness（`pages`/`fetchSessionPage`）与「执行会话占满分页槽位」回归测试。
+- 当前剩余 **7** 个冲突文件：`instance/schedule.ts`、`httpapi/handlers/session.ts`、`instance/session.ts`、`test/schedule/worker.test.ts`、`test/server/httpapi-bridge.test.ts`、`bun.lock`、`sdk/types.gen.ts`。
