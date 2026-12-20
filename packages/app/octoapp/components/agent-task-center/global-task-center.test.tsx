@@ -207,10 +207,19 @@ describe("global task center", () => {
 
   test("aggregates needs-operator submit receipts", () => {
     SubmitReceipts.reset()
+    let retried = 0
+    SubmitReceipts.start("ses_owner", "msg-1", () => {
+      retried += 1
+    })
     SubmitReceipts.needsOperator("ses_owner", "msg-1", "automatic reconciliation gave up")
     const { root, dispose } = mount({})
     try {
       expect(root.querySelector("[data-global-task-center-needs-operator]")?.textContent).toContain("1")
+      expect(root.querySelector('[data-global-task-needs-operator="msg-1"]')).not.toBeNull()
+      ;(root.querySelector("[data-global-task-needs-operator-retry]") as HTMLButtonElement | null)?.click()
+      expect(retried).toBe(1)
+      ;(root.querySelector("[data-global-task-needs-operator-clear]") as HTMLButtonElement | null)?.click()
+      expect(root.querySelector('[data-global-task-needs-operator="msg-1"]')).toBeNull()
     } finally {
       dispose()
       root.remove()

@@ -130,6 +130,9 @@ export const SubmitReceipts = {
   needsOperatorCount() {
     return store.items.filter((item) => item.status === "needs-operator").length
   },
+  needsOperatorItems() {
+    return store.items.filter((item) => item.status === "needs-operator")
+  },
   reset() {
     setStore("items", [])
   },

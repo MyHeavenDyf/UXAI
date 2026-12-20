@@ -2081,6 +2081,8 @@ export const dict = {
   "task.center.blockedSteps": "Blocked steps",
   "task.center.dispositionSteps": "Awaiting disposition",
   "task.center.needsOperator": "Needs-operator receipts",
+  "task.center.receiptRetry": "Retry",
+  "task.center.receiptDiscard": "Discard",
   "task.center.pause": "Pause",
   "task.center.cancel": "Cancel",
   "task.center.selected": "Selected {{count}}",

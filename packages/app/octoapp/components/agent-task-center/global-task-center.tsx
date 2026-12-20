@@ -114,6 +114,7 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
   )
   const summary = createMemo(() => summarizeTaskCenter(scopedPlans()))
   const needsOperatorReceipts = () => SubmitReceipts.needsOperatorCount()
+  const needsOperatorItems = () => SubmitReceipts.needsOperatorItems()
   const items = createMemo(() => filterTaskPlans(props.plans ?? [], query(), acceptance(), sort(), scope()))
   const toggle = (planId: string, checked: boolean) => {
     setSelected((previous) => {
@@ -277,6 +278,48 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
           <div data-global-task-center-needs-operator>
             {t("task.center.needsOperator")} {needsOperatorReceipts()}
           </div>
+          <Show when={needsOperatorItems().length > 0}>
+            <div data-global-task-center-needs-operator-list style={{ "margin-top": "4px" }}>
+              <For each={needsOperatorItems()}>
+                {(receipt) => (
+                  <div
+                    data-global-task-needs-operator={receipt.messageID}
+                    style={{
+                      "margin-top": "4px",
+                      padding: "4px",
+                      border: "1px solid var(--octo-border-divider, rgba(0,0,0,0.08))",
+                      "border-radius": "6px",
+                    }}
+                  >
+                    <div>
+                      {receipt.sessionID} · {receipt.messageID}
+                    </div>
+                    <div style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>{receipt.error ?? "—"}</div>
+                    <div style={{ display: "flex", gap: "6px", "margin-top": "3px" }}>
+                      <Show when={receipt.retry !== undefined}>
+                        <button
+                          type="button"
+                          data-global-task-needs-operator-retry
+                          onClick={() => SubmitReceipts.get(receipt.sessionID, receipt.messageID)?.retry?.()}
+                          style={{ "font-size": "11px", cursor: "pointer" }}
+                        >
+                          {t("task.center.receiptRetry")}
+                        </button>
+                      </Show>
+                      <button
+                        type="button"
+                        data-global-task-needs-operator-clear
+                        onClick={() => SubmitReceipts.clear(receipt.sessionID, receipt.messageID)}
+                        style={{ "font-size": "11px", cursor: "pointer" }}
+                      >
+                        {t("task.center.receiptDiscard")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
         </div>
         <Show when={props.onPause !== undefined || props.onCancel !== undefined}>
           <div
