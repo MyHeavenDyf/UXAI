@@ -80,6 +80,28 @@ describe("M11-B-5 / M10-E agent instance facts", () => {
       live: false,
     })
   })
+
+  test("reads the session summary's durable goal without the live projection", () => {
+    const facts = agentInstanceFacts({
+      headers: [{ id: "ses_goal", createdAt: 1 }],
+      summaries: [
+        {
+          sessionId: "ses_goal",
+          updatedAt: 20,
+          goal: {
+            goal: { id: "goal-1", objective: "Ship the workbench", phase: "active", revision: 2, maxGoalRounds: 4 },
+            roundsStarted: 1,
+            createdAt: 2,
+            updatedAt: 20,
+          },
+        },
+      ],
+      mappings: [],
+    })
+    expect(facts.find((fact) => fact.dshSessionID === "ses_goal")).toMatchObject({
+      goal: { objective: "Ship the workbench", phase: "active" },
+    })
+  })
 })
 
 describe("M11-B-5 / M10-E agent instance family and status", () => {

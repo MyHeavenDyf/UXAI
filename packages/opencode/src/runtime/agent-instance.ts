@@ -296,6 +296,16 @@ export function agentInstanceFacts(input: {
       const header = headers.get(id)
       const summary = summaries.get(id)
       const mapping = mappings.get(id)
+      const summaryGoal = asRecord(asRecord(summary?.goal).goal)
+      const goalObjective = stringOf(summaryGoal.objective)
+      const goalPhase = stringOf(summaryGoal.phase)
+      const goal =
+        goalObjective === undefined && goalPhase === undefined
+          ? undefined
+          : {
+              ...(goalObjective === undefined ? {} : { objective: goalObjective }),
+              ...(goalPhase === undefined ? {} : { phase: goalPhase }),
+            }
       const origin = stringOf(header?.origin) ?? stringOf(summary?.origin)
       const headerParent = stringOf(header?.parentSession)
       const summaryParent = stringOf(summary?.parentSessionId)
@@ -328,6 +338,7 @@ export function agentInstanceFacts(input: {
         ...(mapping?.model === undefined ? {} : { model: mapping.model }),
         ...(live === undefined ? {} : { live }),
         ...(running === undefined ? {} : { running }),
+        ...(goal === undefined ? {} : { goal }),
         ...(createdAt === undefined ? {} : { createdAt }),
         ...(updatedAt === undefined ? {} : { updatedAt }),
       }
