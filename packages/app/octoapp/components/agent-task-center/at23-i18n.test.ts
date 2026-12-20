@@ -257,6 +257,59 @@ const newKeys = [
   "designFiles.gitUnavailable",
   "designFiles.tooLargeToPreview",
   "designFiles.downloadForFullContent",
+  "insightTurn.status.deepThinking",
+  "insightTurn.status.generating",
+  "insightTurn.status.thinking",
+  "insightTurn.status.tool",
+  "insightTurn.files",
+  "insightTurn.collapse",
+  "insightTurn.expandRemaining",
+  "insightTurn.thinkingProcess",
+  "insightTurn.durationLabel",
+  "insightTurn.artifact.htmlFragment",
+  "insightTurn.task.subtask",
+  "insightTurn.moduleList",
+  "insightTurn.patternMatch",
+  "insightTurn.contextCompressed",
+  "insightTurn.preview",
+  "insightTurn.copied",
+  "insightTurn.copyMessage",
+  "insightTurn.revertToBeforeTurn",
+  "insightTurn.revertConfirmTitle",
+  "insightTurn.revertConfirmDescription",
+  "insightTurn.revertWillDelete",
+  "insightTurn.revertWillModify",
+  "insightTurn.confirm",
+  "insightTurn.revertPending",
+  "insightTurn.compacting",
+  "insightTurn.compactFailed",
+  "insightTurn.compactIncomplete",
+  "insightTurn.task.running",
+  "insightTurn.task.done",
+  "insightTurn.task.cancelled",
+  "insightTurn.task.error",
+  "insightTurn.task.outputs",
+  "insightTurn.task.outputResult",
+  "insightTurn.error.auth",
+  "insightTurn.error.contextLimit",
+  "insightTurn.error.generate",
+  "insightTurn.error.capacity",
+  "insightTurn.error.capacityBefore",
+  "insightTurn.error.compact",
+  "insightTurn.error.capacityAfter",
+  "insightTurn.copyReply",
+  "insightTurn.regenerate",
+  "insightTurn.regenerateNotice",
+  "insightTurn.waitingContent",
+  "insightTurn.generatingEllipsis",
+  "insightTurn.queued",
+  "insightTurn.executed",
+  "insightTurn.retrying",
+  "insightTurn.slow",
+  "insightTurn.slowHint",
+  "insightTurn.abort",
+  "insightTurn.duration.seconds",
+  "insightTurn.duration.minutesSeconds",
   "uploadError.empty",
   "uploadError.tooLarge",
   "uploadError.filenameEmpty",
@@ -333,6 +386,15 @@ describe("M11-0-7 AT-23", () => {
         "../../pages/make/components/design-files/preview-pane.tsx",
         ['language.t("designFiles.tooLargeToPreview",', "timeAgoLabel("],
       ],
+      [
+        "../../pages/make/components/insight-turn.tsx",
+        [
+          'language.t("insightTurn.status.deepThinking")',
+          'language.t("insightTurn.contextCompressed")',
+          'language.t("insightTurn.copyReply")',
+          'language.t("insightTurn.error.capacityBefore")',
+        ],
+      ],
     ]
     for (const [path, needles] of sources) {
       const source = await Bun.file(new URL(path, import.meta.url)).text()
@@ -357,6 +419,26 @@ describe("M11-0-7 AT-23", () => {
       new URL("../../pages/make/components/design-files/design-files-toolbar.tsx", import.meta.url),
     ).text()
     expect(designToolbar).not.toContain('title="当前仅支持')
+  })
+
+  test("insight-turn 关键中文标签已改走 i18n", async () => {
+    const source = await Bun.file(new URL("../../pages/make/components/insight-turn.tsx", import.meta.url)).text()
+    for (const needle of [
+      '"生成中"',
+      '"复制消息"',
+      '"涉及文件"',
+      '"上下文已自动压缩，继续生成"',
+      '"回退到本轮对话前"',
+      '"认证失败"',
+      '"中止对话"',
+      '"HTML 片段"',
+      '"子任务"',
+    ]) {
+      expect(source, `insight-turn 仍含硬编码 ${needle}`).not.toContain(needle)
+    }
+    expect(source).toContain('language.t("insightTurn.status.generating")')
+    expect(source).toContain('language.t("insightTurn.copyMessage")')
+    expect(source).toContain('language.t("insightTurn.files")')
   })
 
   test("定时任务 schedule.* 文案 en/zh 齐全且英文无中文", async () => {

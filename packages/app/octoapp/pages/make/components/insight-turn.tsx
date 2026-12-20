@@ -209,11 +209,13 @@ function formatDeltaTime(ms: number): string {
   })
 }
 
-function formatBlockTime(secs: number): string {
-  if (secs < 60) return `${secs}秒`
+type InsightTranslate = ReturnType<typeof useLanguage>["t"]
+
+function formatBlockTime(secs: number, t: InsightTranslate): string {
+  if (secs < 60) return t("insightTurn.duration.seconds", { count: secs })
   const m = Math.floor(secs / 60)
   const s = secs % 60
-  return `${m}分${s}秒`
+  return t("insightTurn.duration.minutesSeconds", { minutes: m, seconds: s })
 }
 
 // ── Internal: WaitingPill ──────────────────────────────────
@@ -236,18 +238,19 @@ function WaitingPill(props: {
   msgStore: Record<string, Message[]>
   subtasks: SubtaskInfo[]
 }): JSX.Element {
+  const language = useLanguage()
   const statusLabel = createMemo(() => {
     const parts = props.parts
     const toolParts = parts.filter((p) => p.type === "tool")
     const hasText = parts.some((p) => p.type === "text")
     const hasReasoning = props.deltaLog.some(e => e.sessionID !== props.sessionID && e.field === "reasoning")
-    if (hasReasoning) return "深度思考中"
-    if (hasText) return "生成中"
-    if (toolParts.length === 0) return "思考中"
+    if (hasReasoning) return language.t("insightTurn.status.deepThinking")
+    if (hasText) return language.t("insightTurn.status.generating")
+    if (toolParts.length === 0) return language.t("insightTurn.status.thinking")
     const lastTool = toolParts[toolParts.length - 1] as Record<string, unknown>
     const state = lastTool.state as Record<string, unknown> | undefined
-    if (!state?.output) return "执行工具中"
-    return "生成中"
+    if (!state?.output) return language.t("insightTurn.status.tool")
+    return language.t("insightTurn.status.generating")
   })
 
   const accumulatedText = createMemo(() => {
@@ -379,6 +382,7 @@ function WaitingPill(props: {
 const PRODUCED_FILES_MAX_VISIBLE = 3
 
 function ProducedFilesList(props: { files: Array<{ path: string; name: string }>; onOpenFile?: (path: string) => void }): JSX.Element {
+  const language = useLanguage()
   const [expanded, setExpanded] = createSignal(false)
   const hasOverflow = createMemo(() => props.files.length > PRODUCED_FILES_MAX_VISIBLE)
   const visibleFiles = createMemo(() =>
@@ -396,12 +400,18 @@ function ProducedFilesList(props: { files: Array<{ path: string; name: string }>
       >
         <div class="flex items-center">
           <span class="text-[11px]" style={{ color: "var(--octo-text-secondary)" }}>
-            涉及文件
+            {language.t("insightTurn.files")}
           </span>
           <Show when={hasOverflow()}>
             <button
               type="button"
-              title={expanded() ? "收起" : `展开剩余 ${props.files.length - PRODUCED_FILES_MAX_VISIBLE} 项`}
+              title={
+                expanded()
+                  ? language.t("insightTurn.collapse")
+                  : language.t("insightTurn.expandRemaining", {
+                      count: props.files.length - PRODUCED_FILES_MAX_VISIBLE,
+                    })
+              }
               onClick={() => setExpanded(!expanded())}
               style={{
                 "margin-left": "auto",
@@ -451,6 +461,7 @@ function ProducedFilesList(props: { files: Array<{ path: string; name: string }>
 // ── Internal: ReasoningCollapsed ───────────────────────────
 
 function ReasoningCollapsed(props: { texts: string[]; duration: string }): JSX.Element {
+  const language = useLanguage()
   const [open, setOpen] = createSignal(false)
   return (
     <div style={{ width: "100%" }}>
@@ -472,9 +483,11 @@ function ReasoningCollapsed(props: { texts: string[]; duration: string }): JSX.E
           "text-align": "left",
         }}
       >
-        <span style={{ "flex-shrink": 0 }}>思考过程</span>
+        <span style={{ "flex-shrink": 0 }}>{language.t("insightTurn.thinkingProcess")}</span>
         <Show when={props.duration}>
-          <span style={{ "flex-shrink": 0, color: "#191919" }}>（用时{props.duration}）</span>
+          <span style={{ "flex-shrink": 0, color: "#191919" }}>
+            {language.t("insightTurn.durationLabel", { duration: props.duration })}
+          </span>
         </Show>
         <span
           style={{
@@ -817,9 +830,13 @@ export function InsightTurn(props: {
     if (completed < start) return ""
     const secs = Math.round((completed - start) / 1000)
     if (secs < 0) return ""
-    const duration = secs < 60
-      ? `${secs} 秒`
-      : `${Math.floor(secs / 60)} 分 ${secs % 60} 秒`
+    const duration =
+      secs < 60
+        ? language.t("insightTurn.duration.seconds", { count: secs })
+        : language.t("insightTurn.duration.minutesSeconds", {
+            minutes: Math.floor(secs / 60),
+            seconds: secs % 60,
+          })
 
     let agent = lastMsg.agent
     if (agent === 'octo_ai' || agent === 'octo_make' || agent === 'octo_make_plan' || agent === 'octo_design') agent = 'Octo_Design'
@@ -968,10 +985,10 @@ const stateStatus = state.status as string | undefined
         }
         if (artifactOutputs.length === 0
             && /<(?:div|section|style|nav|header|main|article|form|table|html)\b/i.test(outputStr)) {
-          artifactOutputs.push({ identifier: "degraded", title: "HTML 片段", content: outputStr })
+          artifactOutputs.push({ identifier: "degraded", title: language.t("insightTurn.artifact.htmlFragment"), content: outputStr })
         }
         tasks.push({
-          taskDescription: (input.description as string) ?? (input.prompt as string)?.slice(0, 60) ?? "子任务",
+          taskDescription: (input.description as string) ?? (input.prompt as string)?.slice(0, 60) ?? language.t("insightTurn.task.subtask"),
           subSessionID: "",
           status: isCancelled ? "cancelled" : isError ? "error" : hasOutput ? "done" : "running",
           textParts: [],
@@ -993,7 +1010,7 @@ const stateStatus = state.status as string | undefined
           }
         }
         if (artifactOutputs.length === 0 && /<(?:div|section|style|nav|header|footer|main|article|form|table)\b/i.test(resultContent)) {
-          artifactOutputs.push({ identifier: "raw-fragment", title: "HTML 片段", content: resultContent })
+          artifactOutputs.push({ identifier: "raw-fragment", title: language.t("insightTurn.artifact.htmlFragment"), content: resultContent })
         }
         const proseOnly = resultContent.replace(/<artifact[\s\S]*?<\/artifact>/gi, "").trim()
         if (proseOnly.length > 0) textParts.push(proseOnly.length > 500 ? proseOnly.slice(0, 500) + "…" : proseOnly)
@@ -1033,7 +1050,7 @@ const stateStatus = state.status as string | undefined
                   if (!subtaskArtifactSeen(artifactOutputs, id, content)) {
                     artifactOutputs.push({
                       identifier: id,
-                      title: filePath.split(/[/\\]/).pop()?.replace(/\.html?$/i, "") ?? "HTML 片段",
+                      title: filePath.split(/[/\\]/).pop()?.replace(/\.html?$/i, "") ?? language.t("insightTurn.artifact.htmlFragment"),
                       content,
                     })
                   }
@@ -1045,7 +1062,7 @@ const stateStatus = state.status as string | undefined
       }
 
       tasks.push({
-        taskDescription: (input.description as string) ?? (input.prompt as string)?.slice(0, 60) ?? "子任务",
+        taskDescription: (input.description as string) ?? (input.prompt as string)?.slice(0, 60) ?? language.t("insightTurn.task.subtask"),
         subSessionID,
         status: isCancelled ? "cancelled" : isError ? "error" : hasOutput ? "done" : "running",
         textParts,
@@ -1085,13 +1102,13 @@ const stateStatus = state.status as string | undefined
     // ict_pattern agent：标签内容由 scanner 解析，prose 只输出引导提示语；
     // 标签外的额外文字（含弱模型未按格式输出的纯文字）归入 reasoningTexts
     if (isPatternAgentTurn()) {
-      if (hasModuleList) return "已结合页面规范与业务需求生成模块列表，请在下方选择需要使用的模块模板。"
-      if (hasPatternMatch) return "已根据你的需求匹配到候选页面布局，请在上方选择最合适的典型页面模板。"
+      if (hasModuleList) return language.t("insightTurn.moduleList")
+      if (hasPatternMatch) return language.t("insightTurn.patternMatch")
       return ""
     }
     if (prose) return prose
-    if (hasModuleList) return "已结合页面规范与业务需求生成模块列表，请在下方选择需要使用的模块模板。"
-    if (hasPatternMatch) return "已根据你的需求匹配到候选页面布局，请在下方选择最合适的典型页面模板。"
+    if (hasModuleList) return language.t("insightTurn.moduleList")
+    if (hasPatternMatch) return language.t("insightTurn.patternMatch")
     return ""
   })
 
@@ -1633,7 +1650,7 @@ const stateStatus = state.status as string | undefined
       {/* 自动压缩回填轮:不显示用户气泡,以分割线提示续跑 */}
       <Show when={isReplayTurn()}>
         <div data-slot="session-turn-compaction">
-          <MessageDivider label="上下文已自动压缩，继续生成" />
+          <MessageDivider label={language.t("insightTurn.contextCompressed")} />
         </div>
       </Show>
       {/* 用户消息气泡（右侧对齐）+ hover 回退图标 / 确认面板 — task 子会话的 task prompt 不是用户输入,不显示气泡 */}
@@ -1648,7 +1665,7 @@ const stateStatus = state.status as string | undefined
                     when={att.url && att.mime?.startsWith("image/")}
                     fallback={
                     <div
-                      title="点击预览"
+                      title={language.t("insightTurn.preview")}
                       onClick={() => props.onOpenAttachment?.(att)}
                       class="break-words flex items-center"
                       style={{
@@ -1670,7 +1687,7 @@ const stateStatus = state.status as string | undefined
                     }
                   >
                   <div
-                    title="点击预览"
+                    title={language.t("insightTurn.preview")}
                     onClick={() => props.onOpenAttachment?.(att)}
                     style={{ width: "80px", height: "80px", "border-radius": "8px", overflow: "hidden", "flex-shrink": "0", "background-color": "rgba(0,0,0,0.05)", cursor: "pointer" }}
                   >
@@ -1706,23 +1723,35 @@ const stateStatus = state.status as string | undefined
         </div>
         <Show when={!props.revertPanelOpen}>
           <div class="octo-revert-icon-row">
-            <Tooltip value={copied() ? "已复制" : "复制消息"} placement="bottom" gutter={4} arrow flip={false}>
+            <Tooltip
+              value={copied() ? language.t("insightTurn.copied") : language.t("insightTurn.copyMessage")}
+              placement="bottom"
+              gutter={4}
+              arrow
+              flip={false}
+            >
               <button
                 type="button"
                 class="octo-revert-icon-btn"
-                aria-label="复制消息"
+                aria-label={language.t("insightTurn.copyMessage")}
                 onClick={() => void handleCopyMessage()}
               >
                 {copied() ? <IconCheckmark size={16} /> : <IconCopy size={16} />}
               </button>
             </Tooltip>
             <Show when={props.onRevertToMessage && props.showRevert}>
-              <Tooltip value="回退到本轮对话前" placement="bottom" gutter={4} arrow flip={false}>
+              <Tooltip
+                value={language.t("insightTurn.revertToBeforeTurn")}
+                placement="bottom"
+                gutter={4}
+                arrow
+                flip={false}
+              >
                 <button
                   type="button"
                   class="octo-revert-icon-btn"
                   disabled={!props.canRevert}
-                  aria-label="回退到本轮对话前"
+                  aria-label={language.t("insightTurn.revertToBeforeTurn")}
                   onClick={() => props.onRevertPanelOpenChange?.(true)}
                 >
                   <IconUndo size={16} />
@@ -1745,8 +1774,12 @@ const stateStatus = state.status as string | undefined
             <div class="flex items-start" style={{ gap: "8px" }}>
               <IconWarn size={14} style={{ "flex-shrink": "0", "margin-top": "3px" }} />
               <div>
-                <div style={{ color: "rgba(0,0,0,0.9)", "font-size": "14px", "line-height": "22px" }}>确定要回退到此步骤并重新开始吗?</div>
-                <div style={{ color: "rgba(0,0,0,0.6)", "font-size": "12px", "line-height": "20px" }}>此操作将回退到上一次问答, 同时会删除当期会话所有内容。</div>
+                <div style={{ color: "rgba(0,0,0,0.9)", "font-size": "14px", "line-height": "22px" }}>
+                  {language.t("insightTurn.revertConfirmTitle")}
+                </div>
+                <div style={{ color: "rgba(0,0,0,0.6)", "font-size": "12px", "line-height": "20px" }}>
+                  {language.t("insightTurn.revertConfirmDescription")}
+                </div>
                 <Show when={displayOnlyNotice()}>
                   {(key) => (
                     <div style={{ color: "rgba(0,0,0,0.6)", "font-size": "12px", "line-height": "20px" }}>{language.t(key())}</div>
@@ -1766,15 +1799,23 @@ const stateStatus = state.status as string | undefined
                           {artifact.path.split(/[/\\]/).pop()}
                         </span>
                       </div>
-                      <span style={{ color: "rgba(0,0,0,0.6)", "font-size": "14px", "line-height": "22px", "flex-shrink": "0" }}>{artifact.created ? "将被删除" : "将被修改"}</span>
+                      <span style={{ color: "rgba(0,0,0,0.6)", "font-size": "14px", "line-height": "22px", "flex-shrink": "0" }}>
+                        {artifact.created
+                          ? language.t("insightTurn.revertWillDelete")
+                          : language.t("insightTurn.revertWillModify")}
+                      </span>
                     </div>
                   )}
                 </For>
               </div>
             </Show>
             <div class="flex items-center justify-end" style={{ gap: "8px", "margin-top": "16px" }}>
-              <Button variant="secondary" size="small" disabled={revertPending()} onClick={() => props.onRevertPanelOpenChange?.(false)}>取消</Button>
-              <Button variant="primary" size="small" disabled={revertPending()} onClick={() => void handleRevertConfirm()}>{revertPending() ? "回退中…" : "确定"}</Button>
+              <Button variant="secondary" size="small" disabled={revertPending()} onClick={() => props.onRevertPanelOpenChange?.(false)}>
+                {language.t("common.cancel")}
+              </Button>
+              <Button variant="primary" size="small" disabled={revertPending()} onClick={() => void handleRevertConfirm()}>
+                {revertPending() ? language.t("insightTurn.revertPending") : language.t("insightTurn.confirm")}
+              </Button>
             </div>
           </div>
         </Show>
@@ -1793,7 +1834,7 @@ const stateStatus = state.status as string | undefined
             }}
           >
             <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#3b82f6" }} />
-            <span class="text-sm" style={{ color: "#6e737a" }}>正在压缩上下文…</span>
+            <span class="text-sm" style={{ color: "#6e737a" }}>{language.t("insightTurn.compacting")}</span>
           </div>
         </Show>
         <Show when={compacted()}>
@@ -1802,7 +1843,7 @@ const stateStatus = state.status as string | undefined
           </div>
         </Show>
         <Show when={compactionFailed()}>
-          <MakeErrorNotice class="mx-3" title="上下文压缩失败">
+          <MakeErrorNotice class="mx-3" title={language.t("insightTurn.compactFailed")}>
             <Show when={compactionError()?.message}>
               <div style={{ "user-select": "text" }}>{compactionError()!.message}</div>
             </Show>
@@ -1818,7 +1859,7 @@ const stateStatus = state.status as string | undefined
               color: "#7a4f00",
             }}
           >
-            上下文压缩未完成（可能已超时或中断）
+            {language.t("insightTurn.compactIncomplete")}
           </div>
         </Show>
       </Show>
@@ -1940,28 +1981,28 @@ const stateStatus = state.status as string | undefined
                 <Show when={task.status === "running"}>
                   <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(59,130,246,0.1)", color: "#3b82f6" }}>
                     <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#3b82f6" }} />
-                    运行中
+                    {language.t("insightTurn.task.running")}
                   </span>
                 </Show>
                 <Show when={task.status === "done"}>
                   <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(34,197,94,0.1)", color: "#22c55e" }}>
-                    完成
+                    {language.t("insightTurn.task.done")}
                   </span>
                 </Show>
                 <Show when={task.status === "cancelled"}>
                   <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(156,163,175,0.1)", color: "#6b7280" }}>
-                    已中止
+                    {language.t("insightTurn.task.cancelled")}
                   </span>
                 </Show>
                 <Show when={task.status === "error"}>
                   <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(0,0,0,0.05)", color: "rgba(0,0,0,0.6)" }}>
-                    错误
+                    {language.t("insightTurn.task.error")}
                   </span>
                 </Show>
                 {/* childInline 时产物由子会话 turn 完整展示,卡片头不再显示输出计数 */}
                 <Show when={task.artifactOutputs.length > 0 && !childInline()}>
                   <span class="text-[11px]" style={{ color: "var(--octo-text-disabled)" }}>
-                    {task.artifactOutputs.length} 输出
+                    {language.t("insightTurn.task.outputs", { count: task.artifactOutputs.length })}
                   </span>
                 </Show>
               </button>
@@ -1979,7 +2020,9 @@ const stateStatus = state.status as string | undefined
                   {/* Artifact outputs — clickable preview cards */}
                   <Show when={task.artifactOutputs.length > 0}>
                     <div class="px-2.5 py-1.5 flex flex-col gap-1.5" style={{ "border-top": task.textParts.length > 0 ? "1px solid var(--octo-border-default)" : "none" }}>
-                      <div class="text-[10px] mb-1" style={{ color: "var(--octo-text-disabled)" }}>输出结果</div>
+                      <div class="text-[10px] mb-1" style={{ color: "var(--octo-text-disabled)" }}>
+                        {language.t("insightTurn.task.outputResult")}
+                      </div>
                       <For each={task.artifactOutputs}>
                         {(artifact) => {
                           const outputCard: OutputCard = {
@@ -2043,10 +2086,10 @@ const stateStatus = state.status as string | undefined
           class="mx-3"
           title={
             assistantError()!.name === "ProviderAuthError"
-              ? "认证失败"
+              ? language.t("insightTurn.error.auth")
               : assistantError()!.name === "ContextOverflowError"
-                ? "上下文超出提示"
-                : "生成出错"
+                ? language.t("insightTurn.error.contextLimit")
+                : language.t("insightTurn.error.generate")
           }
         >
           <Show
@@ -2057,9 +2100,9 @@ const stateStatus = state.status as string | undefined
               </Show>
             }
           >
-            <div style={{ "user-select": "text" }}>系统的单次处理能力已满。</div>
+            <div style={{ "user-select": "text" }}>{language.t("insightTurn.error.capacity")}</div>
             <div>
-              请进行“
+              {language.t("insightTurn.error.capacityBefore")}
               <button
                 type="button"
                 class="border-0 bg-transparent p-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
@@ -2067,9 +2110,9 @@ const stateStatus = state.status as string | undefined
                 disabled={props.compactDisabled}
                 onClick={props.onCompact}
               >
-                上下文压缩
+                {language.t("insightTurn.error.compact")}
               </button>
-              ”，或新建对话。
+              {language.t("insightTurn.error.capacityAfter")}
             </div>
           </Show>
         </MakeErrorNotice>
@@ -2126,11 +2169,17 @@ const stateStatus = state.status as string | undefined
             </div>
           </Show>
           <Show when={replyCopyable()}>
-            <Tooltip value={replyCopied() ? "已复制" : "复制回复"} placement="bottom" gutter={4} arrow flip={false}>
+            <Tooltip
+              value={replyCopied() ? language.t("insightTurn.copied") : language.t("insightTurn.copyReply")}
+              placement="bottom"
+              gutter={4}
+              arrow
+              flip={false}
+            >
               <button
                 type="button"
                 class="octo-revert-icon-btn"
-                aria-label="复制回复"
+                aria-label={language.t("insightTurn.copyReply")}
                 onClick={() => void handleCopyReply()}
               >
                 {replyCopied() ? <IconCheckmark size={16} /> : <IconCopy size={16} />}
@@ -2138,12 +2187,20 @@ const stateStatus = state.status as string | undefined
             </Tooltip>
           </Show>
           <Show when={regeneratable()}>
-            <Tooltip value={displayOnlyNotice() ? `点击将重新生成内容，此会话后的内容都将被覆盖，请谨慎操作。${language.t(displayOnlyNotice()!)}` : "点击将重新生成内容，此会话后的内容都将被覆盖，请谨慎操作。"} placement="bottom" gutter={4} arrow flip={false}>
+            <Tooltip
+              value={`${language.t("insightTurn.regenerateNotice")}${
+                displayOnlyNotice() ? language.t(displayOnlyNotice()!) : ""
+              }`}
+              placement="bottom"
+              gutter={4}
+              arrow
+              flip={false}
+            >
               <button
                 type="button"
                 class="octo-revert-icon-btn"
                 disabled={regenPending()}
-                aria-label="重新生成"
+                aria-label={language.t("insightTurn.regenerate")}
                 onClick={() => void handleRegenerate()}
               >
                 <IconRedo size={16} />
@@ -2189,7 +2246,7 @@ const stateStatus = state.status as string | undefined
                 <div class="flex flex-col min-w-0 flex-1" style={{ gap: "0" }}>
                   <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{genCard.title}</span>
                   <span style={{ color: "#777", "font-size": "12px", "line-height": "22px" }}>
-                    {isPartial ? "等待内容…" : "生成中…"}
+                    {isPartial ? language.t("insightTurn.waitingContent") : language.t("insightTurn.generatingEllipsis")}
                   </span>
                 </div>
                 <span
@@ -2197,7 +2254,7 @@ const stateStatus = state.status as string | undefined
                   style={{ background: "rgba(59,130,246,0.1)", color: "#3b82f6" }}
                 >
                   <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#3b82f6" }} />
-                  {isPartial ? "排队中" : "生成中"}
+                  {isPartial ? language.t("insightTurn.queued") : language.t("insightTurn.status.generating")}
                 </span>
               </div>
             </div>
@@ -2209,7 +2266,7 @@ const stateStatus = state.status as string | undefined
       <Show when={showGenerating() && stableStreamingCards().length > 0 && props.elapsedText}>
         <div class="mx-3">
           <span class="text-xs tabular-nums" style={{ color: "#6e737a" }}>
-            已执行 {props.elapsedText}
+            {language.t("insightTurn.executed", { duration: props.elapsedText ?? "" })}
           </span>
         </div>
       </Show>
@@ -2227,10 +2284,10 @@ const stateStatus = state.status as string | undefined
             }}>
               <span class="text-sm" style={{ color: accent ? "#b34700" : "#6e737a" }}>
                 {props.status.type === "retry"
-                  ? `连接中断，正在重试（第 ${props.status.attempt} 次）...`
+                  ? language.t("insightTurn.retrying", { attempt: props.status.attempt })
                   : bt >= 180
-                    ? `模型超过 ${formatBlockTime(bt)} 没有响应，建议重新请求`
-                    : "模型响应较慢，请耐心等待..."
+                    ? language.t("insightTurn.slow", { duration: formatBlockTime(bt, language.t) })
+                    : language.t("insightTurn.slowHint")
                 }
               </span>
               <Show when={bt >= 180 && props.onAbort}>
@@ -2240,7 +2297,7 @@ const stateStatus = state.status as string | undefined
                   onClick={props.onAbort}
                   class="text-sm"
                 >
-                  中止对话
+                  {language.t("insightTurn.abort")}
                 </Button>
               </Show>
             </div>
