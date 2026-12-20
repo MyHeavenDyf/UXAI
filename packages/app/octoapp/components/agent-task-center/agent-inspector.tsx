@@ -96,8 +96,6 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
         "margin-top": "8px",
         "border-top": "1px solid var(--octo-border-divider, rgba(0,0,0,0.10))",
         "padding-top": "8px",
-        "max-height": "420px",
-        "overflow": "auto",
       }}
     >
       <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", gap: "8px" }}>

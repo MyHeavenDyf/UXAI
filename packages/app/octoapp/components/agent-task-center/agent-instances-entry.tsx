@@ -246,6 +246,10 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     {t("task.tabs.usage")}
                   </button>
                 </div>
+                <div
+                  data-agent-workbench-body
+                  style={{ "max-height": "50vh", overflow: "auto", "margin-top": "4px" }}
+                >
                 <Show when={tab() === "inspector"}>
                   <AgentInspector
                     instance={instance()}
@@ -296,6 +300,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     t={props.t}
                   />
                 </Show>
+                </div>
               </>
             )}
           </Show>

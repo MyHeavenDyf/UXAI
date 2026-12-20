@@ -217,6 +217,7 @@ describe("agent instances titlebar entry", () => {
       expect(inspect).not.toBeNull()
       inspect?.click()
       expect(await waitFor(() => root.querySelector("[data-agent-inspector]") !== null)).toBe(true)
+      expect(root.querySelector("[data-agent-workbench-body]")).not.toBeNull()
       expect(traceFor).toHaveBeenCalledWith("ses_a")
       expect(await waitFor(() => root.querySelector('[data-agent-inspector-turn="1"]') !== null)).toBe(true)
       expect(root.querySelector('[data-agent-inspector-turn="1"]')).not.toBeNull()
