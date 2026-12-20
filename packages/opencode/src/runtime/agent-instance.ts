@@ -98,6 +98,12 @@ export type AgentInstanceFacts = {
   currentTask?: AgentInstanceTask
   /** The native Team projection's persisted-state failure, when DSH reports one. */
   teamFailure?: string
+  /**
+   * The product plan step this instance is executing was a running attempt
+   * whose owner process is gone. This is product execution evidence, not a
+   * DSH lifecycle field; it lets E-1 report `lost` for a lost plan worker.
+   */
+  planLost?: boolean
 }
 
 export type RuntimeAgentInstance = {
@@ -371,6 +377,7 @@ export function agentInstanceFamily(facts: readonly AgentInstanceFacts[], reques
  *   instance is unknown unless its durable turn/end proves otherwise.
  */
 export function agentInstanceStatus(fact: AgentInstanceFacts): AgentInstanceStatus {
+  if (fact.planLost === true) return "lost"
   const active = fact.live === true || fact.running === true || fact.timing?.active !== undefined
   if (active) {
     if ((fact.pendingApprovals ?? 0) > 0) return "waiting_approval"
@@ -389,6 +396,32 @@ export function agentInstanceStatus(fact: AgentInstanceFacts): AgentInstanceStat
   if (kind === "completed" && fact.origin === "subagent") return "succeeded"
   if (active) return "idle"
   return "unknown"
+}
+
+/**
+ * Product-plan evidence for E-1 `lost`: a running step whose owner process is
+ * gone can no longer be executed by that worker. Only the step's actual worker
+ * session is marked; the plan owner is not lost just because a delegated
+ * worker died. A step without an explicit worker executes in the plan owner
+ * session, so the owner is the worker in that case.
+ */
+export function agentInstancePlanLostSessions(
+  plans: readonly {
+    sessionID?: string
+    steps: readonly { workerSessionID?: string; status: string; ownerAlive?: boolean }[]
+  }[],
+  productSessionIDs: Iterable<string>,
+): Set<string> {
+  const wanted = new Set(productSessionIDs)
+  const lost = new Set<string>()
+  for (const plan of plans) {
+    for (const step of plan.steps) {
+      if (step.status !== "running" || step.ownerAlive !== false) continue
+      const worker = step.workerSessionID ?? plan.sessionID
+      if (worker !== undefined && wanted.has(worker)) lost.add(worker)
+    }
+  }
+  return lost
 }
 
 /** One product-facing instance built from the facts above. */

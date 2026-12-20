@@ -284,6 +284,23 @@ describeM11B5("M11-B-5 agent instance family (real DSH)", () => {
     })
     expect(afterChild?.finishedAt).toBeUndefined()
     expect(afterChild?.live).not.toBe(true)
+
+    // E-1 lost: a running plan step whose worker process is gone marks that
+    // worker's instance lost, even when its DSH session is cold/unknown.
+    const { TaskPlan } = await import("../../src/runtime/task-plan")
+    const { TaskRegistry } = await import("../../src/runtime/task-registry")
+    const plan = TaskPlan.create({
+      title: "lost plan worker",
+      sessionID: created.id,
+      steps: [{ id: "build", title: "Build", prompt: "build it", verify: false }],
+    })
+    const step = plan.steps[0]
+    expect(TaskPlan.claim(plan.planId, step.stepId, { workerSessionID: created.id }).ok).toBe(true)
+    const task = TaskRegistry.get(step.taskId)!
+    TaskRegistry.update(step.taskId, { payload: { ...(task.payload ?? {}), ownerPid: 999999 } })
+    const lostView = await getRuntimeAgentInstances(created.id)
+    const rootLost = lostView?.instances.find((item) => item.dshSessionID === rootMapping.dshSessionID)
+    expect(rootLost?.status).toBe("lost")
   }, 600_000)
 
   test("AT-07: two same-preset children run in parallel, one delegates again, and the hierarchy survives restart", async () => {

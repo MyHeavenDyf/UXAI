@@ -3,6 +3,7 @@ import {
   agentInstanceEnrichment,
   agentInstanceFacts,
   agentInstanceFamily,
+  agentInstancePlanLostSessions,
   agentInstanceStatus,
   buildAgentInstance,
 } from "../../src/runtime/agent-instance"
@@ -128,6 +129,33 @@ describe("M11-B-5 / M10-E agent instance family and status", () => {
     expect(missing).toMatchObject({ id: "dsh:ses_unknown", status: "unknown" })
     expect(missing.live).toBeUndefined()
     expect(missing.startedAt).toBeUndefined()
+  })
+
+  test("a running plan step with a dead owner marks only its worker as lost", () => {
+    const lost = agentInstancePlanLostSessions(
+      [
+        {
+          sessionID: "octo_owner",
+          steps: [{ workerSessionID: "octo_worker", status: "running", ownerAlive: false }],
+        },
+        {
+          sessionID: "octo_owner_2",
+          steps: [{ status: "running", ownerAlive: false }],
+        },
+        {
+          sessionID: "octo_owner_3",
+          steps: [{ workerSessionID: "octo_worker_3", status: "queued", ownerAlive: false }],
+        },
+        {
+          sessionID: "octo_owner_4",
+          steps: [{ workerSessionID: "octo_worker_4", status: "running", ownerAlive: true }],
+        },
+      ],
+      ["octo_owner", "octo_worker", "octo_owner_2", "octo_owner_3", "octo_worker_3", "octo_owner_4", "octo_worker_4"],
+    )
+    expect([...lost].sort()).toEqual(["octo_owner_2", "octo_worker"])
+    expect(agentInstanceStatus({ dshSessionID: "ses_lost", live: true, running: true, planLost: true })).toBe("lost")
+    expect(agentInstanceStatus({ dshSessionID: "ses_ok", live: true, running: true })).toBe("running")
   })
 })
 

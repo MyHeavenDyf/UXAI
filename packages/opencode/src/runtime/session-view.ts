@@ -22,9 +22,10 @@ import { SessionMeta } from "./session-meta"
 import { removeProjection } from "./read-model"
 import { Database } from "@/storage/db"
 import { RuntimeTaskTable } from "./task-registry.sql"
+import { TaskRegistry } from "./task-registry"
 import { and, eq, or } from "drizzle-orm"
 import { Dispatch } from "./dispatch"
-import { forgetSessionClaims } from "./task-plan"
+import { TaskPlan, forgetSessionClaims } from "./task-plan"
 import { RuntimeInstances, RuntimeTurns } from "./runtime-registry"
 import { runtimeSessionActivity } from "./event-bridge"
 import {
@@ -32,6 +33,7 @@ import {
   agentInstanceFacts,
   agentInstanceFamily,
   agentInstanceID,
+  agentInstancePlanLostSessions,
   buildAgentInstance,
   type AgentInstanceCatalogEntry,
   type AgentInstanceFacts,
@@ -1480,6 +1482,15 @@ export async function getRuntimeAgentInstances(sessionID: string) {
     }
   }
   const byID = new Map(facts.map((fact) => [fact.dshSessionID, fact]))
+  const productSessionIDs = new Set(
+    facts.flatMap((fact) => (fact.productSessionID === undefined ? [] : [fact.productSessionID])),
+  )
+  const planLostSessions = agentInstancePlanLostSessions(
+    TaskRegistry.list()
+      .filter((task) => task.kind === "plan" && task.sessionID !== undefined && productSessionIDs.has(task.sessionID))
+      .map((task) => TaskPlan.status(task.id)),
+    productSessionIDs,
+  )
   const enrich = new Map<string, Partial<AgentInstanceFacts>>()
   const catalogs = new Map<string, AgentInstanceCatalogEntry[]>()
   const tasks: Array<{
@@ -1538,6 +1549,7 @@ export async function getRuntimeAgentInstances(sessionID: string) {
       const activity = runtimeSessionActivity(id)
       return buildAgentInstance({
         ...fact,
+        ...(fact.productSessionID !== undefined && planLostSessions.has(fact.productSessionID) ? { planLost: true } : {}),
         ...(enrich.get(id) ?? {}),
         ...(activity === undefined
           ? {}
