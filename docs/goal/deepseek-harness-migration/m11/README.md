@@ -83,6 +83,7 @@
 | 第二百零九批 | `exp/m11-a3-trial`（本地工作树，merge 进行中） | M11-A-3 schedule-create-dialog 与测试冲突解决（32/39 已解决） |
 | 第二百一十批 | `0f9721858`（本地 trial merge） | M11-A-3 39/39 冲突解决 + 本地 trial merge；验证 WIP |
 | 第二百一十一批 | `e39a48aeb`（trial merge 后修复） | M11-A-3 trial merge 定向验证（schedule/HTTP/SSE/perf）；全量 WIP |
+| 第二百一十二批 | `e39a48aeb`（trial merge） | M11-A-5 app 全量对比与 typecheck；全量矩阵 WIP |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -173,8 +174,8 @@
 | M11-A-1 重跑试合并 | DONE（仅试合并；2026-12-20 刷新） | `m11/M11-A-1_trial-merge.md`：HEAD `199aecf3d` vs dev `876429e37` → 37 文件 / 134 块；`src/runtime` 0 冲突；上一次 36/133，旧报告 30/100；第二百零三批只读快照（HEAD `e3fbb7f76`）为 39 冲突文件（块数未重算） |
 | M11-A-2 集成决策包 | DONE（决策记录；实现待 A-3/A-4） | `m10/DECISIONS_PENDING.md` M11-A-2 节：D-TM-1…4 / D-I4-2…4 / D-I5-1/2 口径冻结 |
 | M11-A-3 冲突解决与保护清单 | WIP（39/39 冲突已解决；本地 trial merge `0f9721858` + 修复 `e39a48aeb`；定向测试通过、全量验证未完成；A-7 未授权） | `m11/M11-A-3_conflicts.md` | 保护清单逐项定位到当前分支实现与测试；保护测试 app 159/0、desktop 46/0；工作树 `/tmp/octo-m11-a3` / 本地分支 `exp/m11-a3-trial`；39/39 冲突解决；`bun.lock` 重装、SDK 重生成；opencode/app/sdk typecheck exit 0；desktop typecheck 仍失败（clean worktree 项目引用/声明消费）；定向测试：schedule app 5/0、opencode worker/httpapi-bridge 39/0、SSE event-buffer/global-event-resume/event-replay 30/0、perf-log 38/0（D-I4-1 注入开关）；全量测试与 A-4/A-5/A-6 待做 |
-| M11-A-4 dev 独有功能与依赖 | 未执行 | |
-| M11-A-5 编译/测试/回归 | 未执行 | |
+| M11-A-4 dev 独有功能与依赖 | WIP（dev 功能随 trial merge 引入；DSH 路径/测试核验未完成） | `m11/M11-A-3_conflicts.md` | trial merge 已引入 dev 的 perf/event-replay/memory/model-status/fork/Studio 等；A-4 逐项核验未做 |
+| M11-A-5 编译/测试/回归 | WIP（typecheck + app 全量对比完成；其余全量未跑） | `m11/M11-A-5_regression.md` | trial `e39a48aeb`：opencode/app/sdk/core typecheck exit 0；desktop 失败（项目引用/声明消费）；app 全量 2459/365/3 vs dev 2187/360/3（+5 为 main 既有失败，无合并新增；修 7 个 dev 基线失败）；定向测试 5/0、39/0、30/0、38/0；opencode/server/desktop/runtime 全量未跑 |
 | M11-A-6 UI_PARITY 实机回填 | 未执行 | |
 | M11-A-7 正式集成（需授权） | 不执行（用户指示） | 不合入 dev；正式集成不再做 |
 

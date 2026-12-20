@@ -83,6 +83,7 @@
 > **第二百零九批（M11-A-3 工作树）**：继续解决 schedule-create-dialog 与测试，累计 32/39（剩余 7）；dialog 采用 dev 附件/目的地/时间校验/模型 ID 切分 + 保留本分支 i18n，新增 schedule.form.* key；测试保留本分支 language/zh 桩与 D-6 断言，接入 dev 时间校验/分页 harness；merge 仍 in progress。
 > **第二百一十批（M11-A-3 工作树）**：剩余 7 个冲突全部解决（39/39）；`bun.lock` 重装、SDK 重新生成；生成本地 trial merge commit `0f9721858`（`exp/m11-a3-trial`，未推送/未合入 dev）；opencode/app/sdk typecheck exit 0；desktop typecheck 仍失败（clean worktree 项目引用/app 源路径解析）；schedule app 测试 5/5；全量测试、perf/SSE 测试适配、A-4/A-5/A-6 待做。
 > **第二百一十一批（M11-A-3 trial merge 验证）**：追加 `e39a48aeb`（perf 测试注入 `octo-perf-log=1`，D-I4-1 两侧测试保留）；定向测试：schedule app 5/0、opencode worker/httpapi-bridge 39/0、SSE event-buffer/global-event-resume/event-replay 30/0、perf-log 38/0；opencode/app/sdk typecheck exit 0；desktop typecheck 仍失败（项目引用/声明消费问题，已回退 paths 试验）；全量测试与 A-4/A-5/A-6 待做。
+> **第二百一十二批（M11-A-5）**：trial merge `e39a48aeb` app 全量 2459 pass/365 fail/3 errors（2824 tests/246 files）；dev 基线 2187/360/3（2547/207），main 基线 2098/278/3（2376/225）；相对 dev 多 5 个失败均对应 main 既有失败，无合并新增，另修 7 个 dev 基线失败；core typecheck exit 0；opencode/server/desktop/runtime 全量未跑；desktop typecheck 项目引用问题待处理。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
