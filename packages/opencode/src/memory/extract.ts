@@ -8,6 +8,7 @@ import { Session } from "@/session/session"
 import { Agent } from "@/agent/agent"
 import { Provider } from "@/provider/provider"
 import { ProviderID, ModelID } from "@/provider/schema"
+import { ModelRouting } from "@/session/model-routing"
 import * as Log from "@opencode-ai/core/util/log"
 import * as persist from "./persist"
 import { MemoryDebug } from "./debug"
@@ -261,7 +262,18 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     const lastUser = messages.findLast((m) => m.info.role === "user")
     if (!lastUser || lastUser.info.role !== "user")
       return { parsed: 0, applied: 0, outcome: "no-model" } as ExtractResult
-    mdl = yield* input.provider.getTitleModel(lastUser.info.model.providerID, lastUser.info.model.modelID)
+    const ref = ModelRouting.isAuto(lastUser.info.model)
+      ? (() => {
+          const assistant =
+            messages.findLast((m) => m.info.role === "assistant" && m.info.parentID === lastUser.info.id) ??
+            messages.findLast((m) => m.info.role === "assistant")
+          return assistant?.info.role === "assistant"
+            ? { providerID: assistant.info.providerID, modelID: assistant.info.modelID }
+            : undefined
+        })()
+      : { providerID: lastUser.info.model.providerID, modelID: lastUser.info.model.modelID }
+    if (!ref) return { parsed: 0, applied: 0, outcome: "no-model" } as ExtractResult
+    mdl = yield* input.provider.getTitleModel(ref.providerID, ref.modelID)
   }
   mdlName = `${mdl.providerID}/${mdl.id}`
 

@@ -39,6 +39,12 @@ const NETWORK_CODES = new Set([
 
 const TIMEOUT_CODES = new Set(["ETIMEDOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"])
 
+/** A reset is eligible for bounded Auto recovery; DNS/offline and certificate failures are not. */
+export function isConnectionReset(input: ErrorInput) {
+  if (input.code) return ["ECONNRESET", "UND_ERR_SOCKET", "ConnectionClosed"].includes(input.code)
+  return /client network socket disconnected before secure TLS connection was established/i.test(input.message ?? "")
+}
+
 const NETWORK_MESSAGE =
   /fetch failed|failed to fetch|network[-_\s]?error|getaddrinfo|econnrefused|econnreset|enotfound|eai_again|socket hang up|connection (?:refused|reset|lost)|offline|proxy/i
 
@@ -164,7 +170,7 @@ export function classify(input: ErrorInput, now = Date.now()): Classification {
   if (QUOTA_MESSAGE.test(message)) return { kind: "definitive", reasonCode: "QUOTA_EXHAUSTED", scope: "account" }
   if (BUSY_MESSAGE.test(message)) return { kind: "busy", reasonCode: "PROVIDER_BUSY" }
   if (TIMEOUT_MESSAGE.test(message)) return { kind: "timeout", reasonCode: "REQUEST_TIMEOUT" }
-  if (NETWORK_MESSAGE.test(message)) return { kind: "network", reasonCode: "NETWORK_ERROR" }
+  if (isConnectionReset(input) || NETWORK_MESSAGE.test(message)) return { kind: "network", reasonCode: "NETWORK_ERROR" }
 
   return { kind: "unknown", reasonCode: "STATUS_UNKNOWN" }
 }
