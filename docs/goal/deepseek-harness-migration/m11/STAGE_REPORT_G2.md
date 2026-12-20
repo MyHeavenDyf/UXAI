@@ -1,7 +1,7 @@
 # STAGE_REPORT_G2（M11-B / G2 验证报告）
 
 - 日期：2026-12-20（第二百一十八批）
-- 分支：`exp/harness-base-switch`；产品代码 HEAD `e6577e176`（hybrid dispatch default-on 后）
+- 分支：`exp/harness-base-switch`；产品代码 HEAD `c26b1210f`（dispatch.job_id 后）
 - **结论：G2 未达成（NOT ACHIEVED）**。M11-C（M10-F/G/H）继续不开发。
 - 说明：`exp/m11-a3-trial` 是独立的 A-3 试合并分支（39/39 冲突已解，未合入本分支/未合入 dev）；本报告只针对主分支的 M11-B / G2 证据，A-3 证据见 `M11-A-3_conflicts.md` / `M11-A-5_regression.md`。
 
@@ -32,7 +32,7 @@
 3. **`octo_plan_*` 收敛未完成**：9 个 `octo_plan_*` 仍暴露（薄包装部分落地）；D-C4-2 的逐步下线未完成。
 4. **M11-B-5 AT-07 产品验收未完成**：服务端/实例证据与标题栏独立实例入口已加（第二百二十八批）；`starting/recovering/lost` 仍无可靠证据；真实 DSH GUI 走查（含无 plan 实例树）未做；plan Dock 的 `hasDelegation` 条件仍受外部保护文件约束。
 5. **M11-B-6 G2 报告/签署**：本报告为现状报告，G2 未签署；当前 HEAD `e6577e176` 的全量矩阵已跑（见第 6 项），S2 剩余项完成后仍需在最终代码 HEAD 重跑并归档。
-6. **全量矩阵口径**：在 code HEAD `e6577e176` 重跑：runtime 0.3/0.2.2 全量各 739/9/0（混合 dispatch 路径，`OCTO_DISPATCH_JOBS=1` 于 `417d03c72`；默认开启 m8 crash 7/0 于 `e6577e176`）；server DSH 312/1/10、in-tree 317/1/5（主工作树含本地 fixture；clean worktree 316/1/6 仅缺 `prompt no-reply` provider fixture，已验证主工作树通过）；app 2094/278/3（clean HEAD，同 278 fail/3 errors；先前主工作树 2098 含未提交 app 测试）；desktop 338/0；typecheck exit 0。
+6. **全量矩阵口径**：最后一次全量在 code HEAD `e6577e176`：runtime 0.3/0.2.2 全量各 739/9/0（混合 dispatch 路径，`OCTO_DISPATCH_JOBS=1` 于 `417d03c72`；默认开启 m8 crash 7/0 于 `e6577e176`）；server DSH 312/1/10、in-tree 317/1/5（主工作树含本地 fixture；clean worktree 316/1/6 仅缺 `prompt no-reply` provider fixture，已验证主工作树通过）；app 2094/278/3（clean HEAD，同 278 fail/3 errors；先前主工作树 2098 含未提交 app 测试）；desktop 338/0；typecheck exit 0。之后新增 AT-07 标题栏入口（`1a7393717`；app 2095/278/3）与 dispatch.job_id（`c26b1210f`；m8-reliability 54/0 + S1+S2 42/0 + m8 crash exit 0），尚未在 `c26b1210f` 重跑全量。
 7. **A-3 试合并未集成**：`exp/m11-a3-trial` 的 39/39 冲突解决与定向/全量测试是 A 的证据，不改变主分支 G2 状态；A-7 正式集成未授权。
 
 ## 4. 结论与下一步

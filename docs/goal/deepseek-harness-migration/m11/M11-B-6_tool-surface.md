@@ -55,4 +55,5 @@
 - packages/desktop 全量（clean HEAD）：**338 pass / 0 fail**（338 tests / 31 files，49.91s）。
 - opencode typecheck exit 0。
 - 结论：当前 HEAD 无新增未豁免失败；G2 仍未达成（S2 剩余 task-plan 写路径/`octo_plan_*` 收敛、S3、AT-07 产品验收、G2 签署）。
+- 之后代码 HEAD `c26b1210f` 新增 AT-07 标题栏入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）；定向测试通过，最终全量待 S2 收口后重跑。
 - typecheck：app / opencode / desktop 均 exit 0。
