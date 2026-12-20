@@ -5,20 +5,25 @@ describe("static HTML UI checks", () => {
   test("reports the real static facts of a complete prototype", () => {
     const result = checkHtmlDeliverable(
       "dist/index.html",
-      `<!doctype html><html><head><meta name="viewport" content="width=device-width"><title>Demo</title>
+      `<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width"><title>Demo</title>
       <style>button:hover{color:red} button:focus{outline:1px solid blue}</style></head>
-      <body><h1>Demo</h1><img src="a.png" alt="A"><button>Go</button><input aria-label="Name"></body></html>`,
+      <body><h1>Demo</h1><img src="a.png" alt="A"><button type="button">Go</button><input aria-label="Name"></body></html>`,
     )
     expect(result.checks.every((check) => check.passed)).toBe(true)
     expect(result.checks.map((check) => check.id)).toEqual([
       "viewport",
       "styling",
       "alt",
+      "lang",
+      "reduced-motion",
       "doctype",
+      "title",
       "heading",
+      "duplicate-ids",
       "hover",
       "focus",
       "labels",
+      "button-type",
     ])
   })
 
@@ -31,11 +36,14 @@ describe("static HTML UI checks", () => {
       "viewport",
       "styling",
       "alt",
+      "lang",
       "doctype",
+      "title",
       "heading",
       "hover",
       "focus",
       "labels",
+      "button-type",
     ])
     expect(
       checkHtmlDeliverable("dist/plain.html", "<!doctype html><html><body><h1>Static</h1></body></html>").checks,

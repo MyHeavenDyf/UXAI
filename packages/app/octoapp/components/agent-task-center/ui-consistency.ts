@@ -29,6 +29,16 @@ const inputsHaveLabels = (html: string) =>
   /<label\b[^>]*\bfor\s*=\s*["'][^"']+["']/i.test(html)
 
 const hasControls = (html: string) => /<(?:button|a|input|select|textarea)\b/i.test(html)
+const buttonTags = (html: string) => [...html.matchAll(/<button\b[^>]*>/gi)].map((match) => match[0])
+const buttonsHaveType = (html: string) =>
+  buttonTags(html).every((tag) => /\btype\s*=\s*["'](?:button|submit|reset)["']/i.test(tag))
+const ids = (html: string) => [...html.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi)].map((match) => match[1])
+const idsAreUnique = (html: string) => {
+  const values = ids(html)
+  return values.length === new Set(values).size
+}
+const hasMotion = (html: string) => /(?:transition|animation)\s*:/i.test(html)
+const respectsReducedMotion = (html: string) => !hasMotion(html) || /prefers-reduced-motion/i.test(html)
 
 /** Run static checks on one HTML deliverable. Missing optional controls do not fail. */
 export function checkHtmlDeliverable(path: string, html: string): UiCheckResult {
@@ -39,11 +49,16 @@ export function checkHtmlDeliverable(path: string, html: string): UiCheckResult 
       { id: "viewport", category: "design", passed: /<meta\b[^>]*name\s*=\s*["']viewport["']/i.test(html) },
       { id: "styling", category: "design", passed: /<style\b/i.test(lower) || /rel\s*=\s*["']stylesheet["']/i.test(html) },
       { id: "alt", category: "design", passed: imagesHaveAlt(html) },
+      { id: "lang", category: "design", passed: /<html\b[^>]*\blang\s*=/i.test(html) },
+      { id: "reduced-motion", category: "design", passed: respectsReducedMotion(html) },
       { id: "doctype", category: "functional", passed: /<!doctype\s+html/i.test(html) },
+      { id: "title", category: "functional", passed: /<title\b[^>]*>[\s\S]*?\S[\s\S]*?<\/title>/i.test(html) },
       { id: "heading", category: "functional", passed: /<h1\b[^>]*>[\s\S]*?\S[\s\S]*?<\/h1>/i.test(html) },
+      { id: "duplicate-ids", category: "functional", passed: idsAreUnique(html) },
       { id: "hover", category: "interaction", passed: hasControls(html) ? /:hover\b/i.test(html) : true },
       { id: "focus", category: "interaction", passed: hasControls(html) ? /:focus(?:-visible)?\b/i.test(html) : true },
       { id: "labels", category: "interaction", passed: inputsHaveLabels(html) },
+      { id: "button-type", category: "interaction", passed: buttonsHaveType(html) },
     ],
   }
 }
