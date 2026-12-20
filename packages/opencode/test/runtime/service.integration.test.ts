@@ -297,6 +297,19 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     for (const name of ["bash", "read", "write", "edit", "glob", "grep", "todo_write", "subagent"]) {
       expect(names.has(name)).toBe(true)
     }
+    // The native multi-agent surface must stay model-visible on both DSH
+    // versions; the tool-surface snapshot records the complete list.
+    for (const name of [
+      "team_task_create",
+      "team_task_list",
+      "team_task_get",
+      "team_task_update",
+      "get_goal",
+      "create_goal",
+      "update_goal",
+    ]) {
+      expect(names.has(name)).toBe(true)
+    }
     // Bridged OctoAgent tools are registered for the agents that may use them.
     // `websearch` depends on the provider (only opencode/EXA expose it), so a
     // generic provider like this test's does not show it. Insight-only tools
