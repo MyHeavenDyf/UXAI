@@ -33,6 +33,7 @@
 | 第一百六十批 | `e2cd1ab2d` | M11-0-13 /make 空态 gate（sessionMessagesLoaded + SessionLoadErrorGate） |
 | 第一百六十一批 | `3e0b3cad0` | M11-0-13 忙时模型切换「待生效」提示（双栈 queued-route 路由 + /make /insight composer + i18n） |
 | 第一百六十二批 | `cae401692` | M11-B-3 C-4 S2 写适配（产品写前启用 Team + CAS 冲突回读真实任务） |
+| 第一百六十三批 | `ccc9e5c9c` | M11-0-7 `/insight` 页附件/压缩/上下文 toast 与崩溃兜底 i18n |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -56,6 +57,7 @@
 - `e2cd1ab2d` — M11-0-13 make 空态 gate
 - `3e0b3cad0` — M11-0-13 忙时模型切换待生效提示（queued-route 路由 + 双会话面 composer）
 - `cae401692` — M11-B-3 C-4 S2 写前启用 Team + CAS 冲突回读
+- `ccc9e5c9c` — M11-0-7 insight 页 toast / 崩溃兜底 i18n
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -68,7 +70,7 @@
 | M11-0-4 R-163 残留 + R-159 残留 | 实现完成（OWN_AI 待 GUI F） | `m11/M11-0-4_R163-residuals.md` | list-directory/export-zip/html-to-pdf/run-pixso-build 已修；7 处 iframe 严格沙箱；D-SEC-4-2 仍按决定延后 |
 | M11-0-5 R-165 | 部分（① 已修） | `m11/M11-0-5_R165.md` | studio_mode / studio_creation_id 已修（真实 DSH 0.3 专项测试 1 pass）；其余 5 条未执行；新决策 D-R165-1（Studio board FK）已登记 |
 | M11-0-6 D12① 终端面板 | 实现完成（GUI 待验） | `m11/M11-0-6_D12-terminal.md` | TerminalProvider + TerminalPanel + 可见入口 + 命令；terminal-wiring 5 pass；AT-25 实机待 M11-0-14 |
-| M11-0-7 AT-23 英文/i18n | 部分（任务书点名面已完成） | `m11/M11-0-7_AT23.md` | formatElapsed/文件任务/上下文用量/C-1/会话菜单/事件流/发送失败 toast/定时任务组件已 i18n；D-I18N-1 记录回落策略；**其余 insight toast 与 GUI 走查待续** |
+| M11-0-7 AT-23 英文/i18n | 部分（任务书点名面 + insight 页级 toast 已完成） | `m11/M11-0-7_AT23.md` | formatElapsed/文件任务/上下文用量/C-1/会话菜单/事件流/发送失败 toast/定时任务组件/insight 页级 toast+崩溃兜底已 i18n；D-I18N-1 记录回落策略；**local-file-ops/result-viewer 组件 toast、非 toast UI 与 GUI 走查待续** |
 | M11-0-8 `/insight` 覆盖与 C-1 入口 | 实现完成（GUI 待验） | `m11/M11-0-8_insight-coverage.md` | insight 挂 Dock+收据；make 加 C-1 入口；空态区分 unavailable/no changes + DSH 无工具说明；Session.Event.Diff 未接入已记录 |
 | M11-0-9 D-AT08-1① plans 上界 | DONE | `m11/M11-0-9_D-AT08-1.md` | 上界改为作用于已加载窗口；两条 test.failing 转正；R-151 关闭；11 pass + 9 pass |
 | M11-0-10 session-resolve header 形状 | **DONE** | `m11/M11-0-10_session-resolve.md` | 真实 DSH 集成断言通过（0.3） |
@@ -158,6 +160,7 @@
 | M11-0-13 | `runtime-capability.test.ts` + `at23-i18n.test.ts` | 21 pass / 0 fail；app typecheck exit 0 |
 | M11-0-13 忙时切换提示 | app `queued-model-switch.test.ts`；真实 DSH 0.3 `m10-a1-route-intent.test.ts` + `m10-experimental-runtime-gate.test.ts` | 5 pass；4 pass；12 pass（双栈 queued-route 200/404/503）；opencode/app typecheck exit 0 |
 | M11-B-3 写前启用 / CAS 回读 | `m10-c4-s2-write-bridge.test.ts`；真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M11-B-3"` | 7 pass；各 2 pass（enabled false→true、stale current）；typecheck exit 0 |
+| M11-0-7 insight 页 toast | `at23-i18n.test.ts` | 6 pass（新增 31 个 key 与源级无中文断言）；app typecheck exit 0 |
 | M11-0-15 | opencode `process.test.ts`（Node 版本矩阵 + 进程）+ 打包脚本默认/显式源 | 5 pass；desktop/opencode typecheck exit 0 |
 | typecheck | `bun typecheck`（packages/desktop、packages/opencode） | desktop exit 0；opencode 修测试类型后 exit 0（见下轮记录） |
 

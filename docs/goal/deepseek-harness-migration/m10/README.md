@@ -463,6 +463,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `e2cd1ab2d` — M11-0-13 /make 空态 gate
 - `3e0b3cad0` — M11-0-13 忙时模型切换待生效提示（双栈 queued-route + 双会话面 composer）
 - `cae401692` — M11-B-3 C-4 S2 写前启用 Team + CAS 冲突回读
+- `ccc9e5c9c` — M11-0-7 insight 页 toast / 崩溃兜底 i18n
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
