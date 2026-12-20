@@ -46,7 +46,14 @@ const eventStep = (event: RuntimeTraceEvent) => {
 
 export type PlanTimelineEvent = {
   id: string
-  type: "plan.milestone" | "step.checkpoint" | "step.claim"
+  type:
+    | "plan.created"
+    | "plan.milestone"
+    | "step.checkpoint"
+    | "step.claim"
+    | "step.attempt"
+    | "step.evidence"
+    | "step.verification"
   at: number
   planId: string
   planTitle?: string
@@ -64,6 +71,17 @@ const timestampOf = (value: unknown) => {
 /** Timestamped product plan events; events without a real timestamp are not invented. */
 export function planTimelineEvents(plans: readonly AgentTaskPlan[]): PlanTimelineEvent[] {
   const events = plans.flatMap((plan) => [
+    ...(plan.createdAt === undefined
+      ? []
+      : [
+          {
+            id: `created:${plan.planId}`,
+            type: "plan.created" as const,
+            at: plan.createdAt,
+            planId: plan.planId,
+            ...(plan.title === undefined ? {} : { planTitle: plan.title }),
+          },
+        ]),
     ...plan.milestones.map((milestone, index) => ({
       id: `milestone:${plan.planId}:${index}`,
       type: "plan.milestone" as const,
@@ -103,6 +121,48 @@ export function planTimelineEvents(plans: readonly AgentTaskPlan[]): PlanTimelin
               data: { workerAgent: step.workerAgent, workerSessionID: step.workerSessionID },
             },
           ]),
+      ...(step.attemptHistory ?? []).map((attempt, index) => ({
+        id: `attempt:${plan.planId}:${step.stepId}:${index}:${attempt.at}`,
+        type: "step.attempt" as const,
+        at: attempt.at,
+        planId: plan.planId,
+        ...(plan.title === undefined ? {} : { planTitle: plan.title }),
+        stepId: step.stepId,
+        stepTitle: step.spec.title,
+        data: attempt,
+      })),
+      ...(step.attemptHistory ?? []).flatMap((attempt, attemptIndex) =>
+        (attempt.evidence ?? []).flatMap((evidence, evidenceIndex) => {
+          if (evidence.at === undefined) return []
+          return [
+            {
+              id: `evidence:${plan.planId}:${step.stepId}:${attemptIndex}:${evidenceIndex}:${evidence.evidenceId}`,
+              type: "step.evidence" as const,
+              at: evidence.at,
+              planId: plan.planId,
+              ...(plan.title === undefined ? {} : { planTitle: plan.title }),
+              stepId: step.stepId,
+              stepTitle: step.spec.title,
+              data: evidence,
+            },
+          ]
+        }),
+      ),
+      ...[step.verification, ...(step.verificationHistory ?? [])].flatMap((verification, index) => {
+        if (verification?.at === undefined) return []
+        return [
+          {
+            id: `verification:${plan.planId}:${step.stepId}:${verification.at}:${index}`,
+            type: "step.verification" as const,
+            at: verification.at,
+            planId: plan.planId,
+            ...(plan.title === undefined ? {} : { planTitle: plan.title }),
+            stepId: step.stepId,
+            stepTitle: step.spec.title,
+            data: verification,
+          },
+        ]
+      }),
     ]),
   ])
   return events.sort((a, b) => a.at - b.at)
@@ -141,12 +201,20 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
   })
   const planEventLabel = (type: PlanTimelineEvent["type"]) => {
     switch (type) {
+      case "plan.created":
+        return t("task.timeline.planCreated")
       case "plan.milestone":
         return t("task.timeline.planMilestone")
       case "step.checkpoint":
         return t("task.timeline.stepCheckpoint")
       case "step.claim":
         return t("task.timeline.stepClaim")
+      case "step.attempt":
+        return t("task.timeline.stepAttempt")
+      case "step.evidence":
+        return t("task.timeline.stepEvidence")
+      case "step.verification":
+        return t("task.timeline.stepVerification")
     }
   }
   const agentLabel = (id: string) => {

@@ -222,4 +222,37 @@ describe("agent timeline", () => {
       root.remove()
     }
   })
+
+  test("renders plan creation, attempts, evidence and verification in time order", () => {
+    const richPlan: AgentTaskPlan = {
+      ...plan,
+      createdAt: 5,
+      steps: [
+        {
+          ...plan.steps[0]!,
+          attemptHistory: [
+            { fence: 1, outcome: "failed", at: 40, error: "retry" },
+            {
+              fence: 2,
+              outcome: "succeeded",
+              at: 50,
+              evidence: [{ evidenceId: "ev-1", kind: "command", exitCode: 0, at: 45 }],
+            },
+          ],
+          verification: { passed: true, kind: "manual", detail: "verified", at: 60 },
+        },
+      ],
+    }
+    const events = planTimelineEvents([richPlan])
+    expect(events.map((event) => event.type)).toEqual([
+      "plan.created",
+      "plan.milestone",
+      "step.checkpoint",
+      "step.claim",
+      "step.attempt",
+      "step.evidence",
+      "step.attempt",
+      "step.verification",
+    ])
+  })
 })

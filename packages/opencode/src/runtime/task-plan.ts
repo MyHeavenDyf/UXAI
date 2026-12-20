@@ -72,6 +72,8 @@ export type PlanStepSpec = {
 
 export type Verification = {
   passed: boolean
+  /** When this verdict was recorded. */
+  at?: number
   /** Where the verdict came from; command/test verdicts need command + exitCode. */
   kind?: "command" | "test" | "manual" | "external"
   command?: string
@@ -106,6 +108,7 @@ function evidenceSummary(planId: string, stepId: string, fence: number | undefin
     kind: row.kind,
     ...(row.command === undefined ? {} : { command: row.command }),
     ...(row.exitCode === undefined ? {} : { exitCode: row.exitCode }),
+    at: row.createdAt,
   }))
 }
 
@@ -148,7 +151,7 @@ export type PlanStep = {
     outcome: "succeeded" | "failed"
     at: number
     error?: string
-    evidence?: Array<{ evidenceId: string; kind: string; command?: string; exitCode?: number }>
+    evidence?: Array<{ evidenceId: string; kind: string; command?: string; exitCode?: number; at?: number }>
     checkpoints?: unknown[]
   }>
   /** True when a side-effect step was interrupted and must be confirmed before it runs again. */
@@ -208,6 +211,8 @@ const STOPPING: readonly PlanPhase[] = ["pausing", "resuming", "cancelling"]
 
 export type PlanStatus = {
   planId: string
+  /** Creation time of the plan task. */
+  createdAt: number
   /** Where this plan's step authority lives. Absent means legacy. */
   source?: "legacy" | "board"
   /** DSH task-board sync state for board-backed plans. */
@@ -387,7 +392,7 @@ function stepPayload(task: RuntimeTask) {
     outcome: "succeeded" | "failed"
     at: number
     error?: string
-    evidence?: Array<{ evidenceId: string; kind: string; command?: string; exitCode?: number }>
+    evidence?: Array<{ evidenceId: string; kind: string; command?: string; exitCode?: number; at?: number }>
     checkpoints?: unknown[]
   }>
     resumeBlocked?: boolean
@@ -729,6 +734,7 @@ export const TaskPlan = {
     const phase: PlanPhase = payload.phase ?? (payload.paused === true ? "paused" : "running")
     return {
       planId,
+      createdAt: plan.createdAt,
       ...(payload.source === undefined ? {} : { source: payload.source }),
       ...(payload.boardSyncState === undefined ? {} : { boardSyncState: payload.boardSyncState }),
       ...(payload.boardFailure === undefined ? {} : { boardFailure: payload.boardFailure }),
@@ -981,6 +987,7 @@ export const TaskPlan = {
         ...(verification.evidence === undefined ? { evidence: evidence.evidenceId } : {}),
       }
     }
+    if (verification !== undefined) verification = { ...verification, at: verification.at ?? Date.now() }
     // P0-09: a step that declared `verify` cannot be completed without a
     // verdict — execution success alone is not acceptance.
     if (spec.verify !== false && verification === undefined) {
@@ -1423,6 +1430,7 @@ export const TaskPlan = {
       ...verification,
       kind: verification.kind ?? "manual",
       approver: approver.trim(),
+      at: Date.now(),
     }
     if (verdict.passed === true && !verificationHasEvidence(verdict)) {
       throw new Error(`verification for step "${stepId}" needs a detail or an evidence reference`)

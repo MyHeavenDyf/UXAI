@@ -13,6 +13,7 @@ export type AgentTaskAcceptance = "pending" | "accepted" | "rejected" | "partial
 
 export type AgentTaskVerification = {
   passed: boolean
+  at?: number
   kind?: "command" | "test" | "manual" | "external"
   command?: string
   exitCode?: number
@@ -52,7 +53,7 @@ export type AgentTaskStep = {
     outcome: "succeeded" | "failed"
     at: number
     error?: string
-    evidence?: Array<{ evidenceId: string; kind: string; command?: string; exitCode?: number }>
+    evidence?: Array<{ evidenceId: string; kind: string; command?: string; exitCode?: number; at?: number }>
     checkpoints?: unknown[]
   }>
   resumeBlocked: boolean
@@ -105,6 +106,7 @@ export type AgentTaskMilestone = { name: string; data?: Record<string, unknown>;
 
 export type AgentTaskPlan = {
   planId: string
+  createdAt?: number
   title?: string
   sessionID?: string
   paused?: boolean

@@ -46,6 +46,8 @@ describe("durable task plan", () => {
 
     expect(order).toEqual(["build", "test", "publish"])
     expect(status.acceptance).toBe("accepted")
+    expect(status.createdAt).toBeGreaterThan(0)
+    expect(status.steps[0]?.verification?.at).toBeGreaterThan(0)
     expect(status.counts.succeeded).toBe(3)
     expect(status.steps.every((step) => step.verification?.passed === true)).toBe(true)
   })
@@ -624,6 +626,7 @@ describe("trusted execution evidence (D-099)", () => {
       command: "deploy.sh --prod",
       exitCode: 0,
     })
+    expect(status.steps[0]?.attemptHistory?.[0]?.evidence?.[0]?.at).toBeGreaterThan(0)
     expect(status.steps[0]?.attemptHistory?.[0]?.checkpoints).toHaveLength(1)
   })
 
