@@ -95,6 +95,9 @@ describe("agent plan DAG", () => {
     const { root, dispose } = mount({})
     try {
       expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(5)
+      expect(root.querySelectorAll("[data-agent-dag-layer]")).toHaveLength(4)
+      expect(root.querySelector('[data-agent-dag-layer="1"]')?.textContent ?? "").toContain("build")
+      expect(root.querySelector('[data-agent-dag-layer="1"]')?.textContent ?? "").toContain("docs")
       expect(root.querySelector('[data-agent-dag-edge="build:review"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-dag-edge="review:deploy"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-dag-node="review"] [data-agent-dag-depends-on]')?.textContent).toContain(
@@ -123,6 +126,11 @@ describe("agent plan DAG", () => {
       expect(root.querySelector('[data-agent-dag-node="deploy"]')?.getAttribute("data-agent-dag-critical")).toBe("true")
       expect(root.querySelector('[data-agent-dag-node="publish"]')?.getAttribute("data-agent-dag-critical")).toBe("true")
       expect(root.querySelector('[data-agent-dag-node="docs"]')?.getAttribute("data-agent-dag-critical")).toBeNull()
+      const listToggle = root.querySelector('[data-agent-dag-view="list"]') as HTMLButtonElement | null
+      expect(listToggle).not.toBeNull()
+      listToggle?.click()
+      expect(root.querySelectorAll("[data-agent-dag-layer]")).toHaveLength(0)
+      expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(5)
     } finally {
       dispose()
       root.remove()

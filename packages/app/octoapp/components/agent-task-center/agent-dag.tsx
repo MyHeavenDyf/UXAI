@@ -1,4 +1,4 @@
-import { For, Show, createMemo } from "solid-js"
+import { For, Show, createMemo, createSignal } from "solid-js"
 import type { JSX } from "solid-js"
 import type { AgentTaskPlan, AgentTaskStep } from "@/context/agent-task"
 import type { RuntimeAgentInstance } from "@/utils/runtime-composition"
@@ -25,6 +25,7 @@ const stepMatches = (step: AgentTaskStep, instance: RuntimeAgentInstance) =>
  */
 export function AgentDag(props: AgentDagProps): JSX.Element {
   const t = useTaskText(props.t)
+  const [view, setView] = createSignal<"list" | "layers">("layers")
   const plan = () => {
     const plans = props.plans ?? []
     const instance = props.instance
@@ -108,49 +109,25 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
         )
         .map((step) => step.stepId),
     )
-    return { critical, pathLength }
+    return { critical, pathLength, depth }
+  })
+  const layers = createMemo(() => {
+    const steps = plan()?.steps ?? []
+    const depth = criticalPath().depth
+    const grouped = steps.reduce((map, step) => {
+      const layer = depth.get(step.stepId) ?? 0
+      map.set(layer, [...(map.get(layer) ?? []), step])
+      return map
+    }, new Map<number, AgentTaskStep[]>())
+    return [...grouped.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([layer, steps]) => ({ layer, steps }))
   })
   const instanceOf = (step: AgentTaskStep) =>
     props.instances?.find((instance) => stepMatches(step, instance))
-  return (
-    <div data-agent-dag style={{ "margin-top": "8px" }}>
-      <div style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>
-        {t("task.dag.title")}
-      </div>
-      <Show
-        when={plan()}
-        fallback={
-          <div data-agent-dag-empty style={{ "margin-top": "6px", "font-size": "11px" }}>
-            {t("task.dag.empty")}
-          </div>
-        }
-      >
-        {(current) => (
-          <>
-            <div data-agent-dag-plan style={{ "margin-top": "4px", "font-size": "11px", "font-weight": 600 }}>
-              {current().title ?? current().planId}
-            </div>
-            <Show when={criticalPath().pathLength > 0}>
-              <div data-agent-dag-critical-path style={{ "margin-top": "2px", "font-size": "10px" }}>
-                {t("task.dag.criticalPath", { count: criticalPath().pathLength })}
-              </div>
-            </Show>
-            <div data-agent-dag-edges style={{ "margin-top": "4px" }}>
-              <For each={edges()}>
-                {(edge) => (
-                  <div
-                    data-agent-dag-edge={`${edge.from}:${edge.to}`}
-                    style={{ "font-size": "10px", color: "var(--octo-text-tertiary, #9a9a9a)" }}
-                  >
-                    {edge.from} → {edge.to}
-                  </div>
-                )}
-              </For>
-            </div>
-            <For each={current().steps}>
-              {(step) => {
-                const instance = () => instanceOf(step)
-                return (
+  const stepNode = (step: AgentTaskStep) => {
+    const instance = () => instanceOf(step)
+    return (
                   <div
                     data-agent-dag-node={step.stepId}
                     data-agent-dag-critical={criticalPath().critical.has(step.stepId) ? "true" : undefined}
@@ -223,9 +200,78 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
                       )}
                     </Show>
                   </div>
-                )
-              }}
-            </For>
+    )
+  }
+  return (
+    <div data-agent-dag style={{ "margin-top": "8px" }}>
+      <div style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>
+        {t("task.dag.title")}
+      </div>
+      <Show
+        when={plan()}
+        fallback={
+          <div data-agent-dag-empty style={{ "margin-top": "6px", "font-size": "11px" }}>
+            {t("task.dag.empty")}
+          </div>
+        }
+      >
+        {(current) => (
+          <>
+            <div data-agent-dag-plan style={{ "margin-top": "4px", "font-size": "11px", "font-weight": 600 }}>
+              {current().title ?? current().planId}
+            </div>
+            <Show when={criticalPath().pathLength > 0}>
+              <div data-agent-dag-critical-path style={{ "margin-top": "2px", "font-size": "10px" }}>
+                {t("task.dag.criticalPath", { count: criticalPath().pathLength })}
+              </div>
+            </Show>
+            <div data-agent-dag-edges style={{ "margin-top": "4px" }}>
+              <For each={edges()}>
+                {(edge) => (
+                  <div
+                    data-agent-dag-edge={`${edge.from}:${edge.to}`}
+                    style={{ "font-size": "10px", color: "var(--octo-text-tertiary, #9a9a9a)" }}
+                  >
+                    {edge.from} → {edge.to}
+                  </div>
+                )}
+              </For>
+            </div>
+            <div data-agent-dag-view-toggle style={{ "margin-top": "4px", display: "flex", gap: "6px" }}>
+              <button
+                type="button"
+                data-agent-dag-view="list"
+                aria-pressed={view() === "list"}
+                onClick={() => setView("list")}
+                style={{ "font-size": "10px", cursor: "pointer" }}
+              >
+                {t("task.dag.listView")}
+              </button>
+              <button
+                type="button"
+                data-agent-dag-view="layers"
+                aria-pressed={view() === "layers"}
+                onClick={() => setView("layers")}
+                style={{ "font-size": "10px", cursor: "pointer" }}
+              >
+                {t("task.dag.layersView")}
+              </button>
+            </div>
+            <Show
+              when={view() === "layers"}
+              fallback={<For each={current().steps}>{(step) => stepNode(step)}</For>}
+            >
+              <For each={layers()}>
+                {(group) => (
+                  <div data-agent-dag-layer={group.layer} style={{ "margin-top": "6px" }}>
+                    <div style={{ "font-size": "10px", "font-weight": 600 }}>
+                      {t("task.dag.layer", { count: group.layer })}
+                    </div>
+                    <For each={group.steps}>{(step) => stepNode(step)}</For>
+                  </div>
+                )}
+              </For>
+            </Show>
           </>
         )}
       </Show>
