@@ -382,7 +382,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 
 | 条目 | 任务书内容（摘要） | 状态 | 闸门 / 阻塞 |
 | --- | --- | --- | --- |
-| M10-E-1 | 实例模型：稳定 ID、preset、父实例、产品会话、runtime 实例、实际 provider/model、当前步骤、startedAt/finishedAt/heartbeatAt；状态枚举 ≥12 种 | **部分（M11-B-5 第一百六十五批）** | 稳定 ID/父子/preset/产品会话/runtime 实例/route/当前步骤/startedAt/heartbeatAt/updatedAt + 粗粒度状态（running/queued/idle/unknown）；waiting_*/blocked/failed/lost/succeeded/cancelled 与 finishedAt 待事件级推导（`m11/M11-B-5_agent-instance.md`） |
+| M10-E-1 | 实例模型：稳定 ID、preset、父实例、产品会话、runtime 实例、实际 provider/model、当前步骤、startedAt/finishedAt/heartbeatAt；状态枚举 ≥12 种 | **部分（M11-B-5 第一百六十五/一百六十七批）** | 稳定 ID/父子/preset/产品会话/runtime 实例/route/当前步骤/startedAt/heartbeatAt/updatedAt；状态按事件证据映射 waiting_approval/waiting_agent/waiting_tool/running/queued/blocked/failed/cancelled/succeeded/idle/unknown；starting/recovering/lost 与 finishedAt 仍缺可靠证据（`m11/M11-B-5_agent-instance.md`） |
 | M10-E-2 | 数据来源：session header（`parentSession`/`origin`/`delegationDepth`/`agentPreset`/`isSeeded`/`cwd`；列表项是 `parentSessionId`）+ `subagentCatalog` + `subagentTiming`（准活跃度）+ `agentTeam`/`goal` projection + `RuntimeInstances`；**缺失字段保持未知** | **部分（M11-B-5 第一百六十五批）** | header/列表/映射 + subagentTiming/Catalog/goal/agentTeam（ownerId 当前任务）+ RuntimeInstances/RuntimeTurns 已接入；普通 fork 不误入 Agent 树；缺失字段保持未知；真实 DSH 0.3/0.2.2 各 1 pass |
 | M10-E-3 | 拓扑改造：`agent-topology.tsx:29-66` 不再按 agent 名兜底、不再过滤无步骤 owner、同名实例分离；等待/阻塞/失联不得显示为空闲 | **未执行** | G3（依赖 E-1/E-2） |
 | M10-E-4 | 重启可恢复：身份与父子关系在 runtime 重启后可恢复（依赖 M9-15 映射扩展） | **部分（M11-B-5 第一百六十六批）** | 真实 DSH 0.3/0.2.2：`subagent` 委派子会话后 `stopRuntime()` 重读，实例 ID/父子边/preset 保留，冷实例 `unknown` 非 live（`m11/M11-B-5_agent-instance.md`）；lost 状态与重启后 resume 未做 |
@@ -467,6 +467,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `822dcb66e` — M11-0-15 settings-controller 运行期激活探针
 - `0f1dfab83` — M11-B-5 M10-E Agent Instance 读取模型（E-1/E-2 首片）
 - `b11e24c65` — M11-B-5 真实 DSH 父子实例 / 重启恢复测试
+- `c1e4405f7` — M11-B-5 实例状态证据（事件桥活动跟踪）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
