@@ -2015,6 +2015,7 @@ export const dict = {
   "task.deliverables.currentVersion": "Current",
   "task.deliverables.versionChanged": "Changed",
   "task.deliverables.downloadAll": "Download all (ZIP)",
+  "task.deliverables.downloadSource": "Download source",
   "task.deliverables.checkUi": "Check UI",
   "task.deliverables.checkingUi": "Checking…",
   "task.deliverables.uiCheckError": "UI check failed: {{reason}}",

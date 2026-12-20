@@ -263,6 +263,24 @@ describe("agent deliverables", () => {
     }
   })
 
+  test("downloads a source package without ZIP archives", () => {
+    const onDownloadAll = mock(() => {})
+    const { root, dispose } = mount({ onDownloadAll })
+    try {
+      const button = root.querySelector("[data-agent-deliverable-download-source]") as HTMLButtonElement | null
+      expect(button).not.toBeNull()
+      button?.click()
+      expect(onDownloadAll).toHaveBeenCalledWith(
+        ["dist/index.html"],
+        "Release-source",
+        expect.objectContaining({ planId: "plan-1", title: "Release" }),
+      )
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
   test("marks a signed file whose current content version changed", () => {
     const onCheckVersions = mock(() => {})
     const { root, dispose } = mount({

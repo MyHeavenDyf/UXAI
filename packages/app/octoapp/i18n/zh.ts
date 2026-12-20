@@ -1956,6 +1956,7 @@ export const dict = {
   "task.deliverables.currentVersion": "当前版本",
   "task.deliverables.versionChanged": "版本已变化",
   "task.deliverables.downloadAll": "下载全部（ZIP）",
+  "task.deliverables.downloadSource": "下载源码包",
   "task.deliverables.checkUi": "检查 UI",
   "task.deliverables.checkingUi": "检查中…",
   "task.deliverables.uiCheckError": "UI 检查失败：{{reason}}",

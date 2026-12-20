@@ -180,7 +180,7 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
         return t("task.deliverables.kind.file")
     }
   }
-  const manifestFor = (plan: AgentTaskPlan): DeliverableManifest => ({
+  const manifestFor = (plan: AgentTaskPlan, onlyFiles?: string[]): DeliverableManifest => ({
     planId: plan.planId,
     title: plan.title ?? plan.planId,
     ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }),
@@ -194,11 +194,13 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
         status: step.status,
         ...(step.workerAgent === undefined ? {} : { agent: step.workerAgent }),
         ...(last === undefined || last.fence === undefined ? {} : { attempt: last.fence }),
-        files: resultFiles(step.result).map((path) => ({
+        files: resultFiles(step.result)
+          .filter((path) => onlyFiles === undefined || onlyFiles.includes(path))
+          .map((path) => ({
           path,
           kind: deliverableKind(path),
-          ...(step.verification?.files?.[path] === undefined ? {} : { signedVersion: step.verification.files[path] }),
-        })),
+            ...(step.verification?.files?.[path] === undefined ? {} : { signedVersion: step.verification.files[path] }),
+          })),
         ...(step.verification === undefined
           ? {}
           : {
@@ -260,6 +262,31 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                 {props.downloadingAll
                   ? t("task.deliverables.downloading")
                   : t("task.deliverables.downloadAll")}
+              </button>
+            </Show>
+            <Show
+              when={
+                props.onDownloadAll !== undefined &&
+                planFiles(current()).some((file) => deliverableKind(file) !== "zip")
+              }
+            >
+              <button
+                type="button"
+                data-agent-deliverable-download-source
+                disabled={props.downloadingAll}
+                onClick={() => {
+                  const files = planFiles(current()).filter((file) => deliverableKind(file) !== "zip")
+                  props.onDownloadAll?.(
+                    files,
+                    `${current().title ?? current().planId}-source`,
+                    manifestFor(current(), files),
+                  )
+                }}
+                style={{ "font-size": "10px", cursor: "pointer", "margin-top": "4px" }}
+              >
+                {props.downloadingAll
+                  ? t("task.deliverables.downloading")
+                  : t("task.deliverables.downloadSource")}
               </button>
             </Show>
             <Show when={props.onCheckUi !== undefined && planFiles(current()).some((file) => previewKind(file) === "html")}>
