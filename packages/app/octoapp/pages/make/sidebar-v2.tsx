@@ -6,6 +6,7 @@ import type {
   SidebarGroup,
   SidebarProject,
   SidebarSession,
+  Session,
 } from "@opencode-ai/sdk/v2/client"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, type JSX } from "solid-js"
 import { useLocation, useNavigate } from "@solidjs/router"
@@ -13,6 +14,10 @@ import { SidebarShell } from "@/components/sidebar-shell"
 import { IconScheduleClock } from "@/components/schedule-icons"
 import { Icon } from "@opencode-ai/ui/icon"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
+import { useGlobalSDK } from "@/context/global-sdk"
+import { DialogDeleteSession } from "@/components/dialog-delete-session"
+import { SessionContextMenu } from "@/components/session-context-menu"
+import { useSessionDelete } from "@/hooks/use-session-delete"
 import { DialogArchivedSessions } from "./dialog-archived-sessions"
 import { DialogProjectOnboarding } from "@/components/dialog-project-onboarding"
 import folderLinePng from "@/pages/_shell/icons/Folder_line.png"
@@ -376,10 +381,16 @@ function SessionRow(props: {
   const navigate = useNavigate()
   const location = useLocation()
   const server = useServer()
+  const globalSDK = useGlobalSDK()
+  const dialog = useDialog()
+  const removeSession = useSessionDelete()
   const sharedHere = () =>
     shared && sidebar.projectByPath(server.projects.last())?.id === props.session.projectId ? shared : undefined
   const [menuOpen, setMenuOpen] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
+  const [renaming, setRenaming] = createSignal(false)
+  const [renameDraft, setRenameDraft] = createSignal("")
+  let menuButton: HTMLButtonElement | undefined
   const active = () => location.pathname === `${props.routeBase}/${props.session.id}`
   const canMove = () => !!props.session.groupId || (props.groups?.length ?? 0) > 0
   const index = () => (props.siblings ?? []).findIndex((item) => item.id === props.session.id)
@@ -394,6 +405,36 @@ function SessionRow(props: {
   }
   const reportError = (title: string, err: unknown) => {
     showOctoToast({ title, description: err instanceof Error ? err.message : String(err), variant: "error" })
+  }
+  const legacySession = (): Session => ({
+    id: props.session.id,
+    slug: props.session.id,
+    projectID: props.session.projectId,
+    directory: props.session.directory,
+    title: props.session.title,
+    agent: props.session.agent,
+    scope: props.session.scope,
+    sidebar_project_id: props.session.projectId,
+    version: "0",
+    time: {
+      created: Number(props.session.timeCreated),
+      updated: Number(props.session.timeUpdated),
+      ...(props.session.archived && props.session.timeArchived
+        ? { archived: Number(props.session.timeArchived) }
+        : {}),
+    },
+    sort_order: props.session.sortOrder,
+    pinned: props.session.pinned,
+  })
+  const sessionGroupMapping = () =>
+    props.session.groupId
+      ? { [props.session.id]: { groupId: props.session.groupId, position: index() >= 0 ? index() : 0 } }
+      : undefined
+  const nextSession = () => {
+    const list = props.siblings ?? []
+    const position = list.findIndex((item) => item.id === props.session.id)
+    if (position < 0) return undefined
+    return list[position + 1] ?? list[position - 1]
   }
   const move = async (groupId: string | null) => {
     if (busy()) return
@@ -410,6 +451,21 @@ function SessionRow(props: {
       reportError("移动会话失败", err)
     } finally {
       setBusy(false)
+    }
+  }
+  const createGroupForSession = async () => {
+    if (busy()) return
+    const name = window.prompt("新建分组")?.trim()
+    if (!name) return
+    setMenuOpen(false)
+    try {
+      const groupId = sharedHere()
+        ? await sharedHere()!.addGroup(name)
+        : (await sidebar.createGroup(props.session.projectId, props.scope, name)).id
+      if (!groupId) return
+      await move(groupId)
+    } catch (err) {
+      reportError("新建分组失败", err)
     }
   }
   const togglePin = async () => {
@@ -461,111 +517,197 @@ function SessionRow(props: {
       setBusy(false)
     }
   }
+  const startRename = () => {
+    setMenuOpen(false)
+    setRenameDraft(props.session.title || "未命名会话")
+    setRenaming(true)
+  }
+  const cancelRename = () => {
+    setRenaming(false)
+    setRenameDraft("")
+  }
+  const saveRename = async () => {
+    if (busy()) return
+    const draft = renameDraft().trim()
+    const current = props.session.title || "未命名会话"
+    if (!draft || draft === current) {
+      cancelRename()
+      return
+    }
+    setBusy(true)
+    try {
+      const client = globalSDK.createClient({ directory: props.session.directory })
+      await client.session.update({ sessionID: props.session.id, title: draft })
+      window.dispatchEvent(new CustomEvent("octo:session-renamed", { detail: { sessionID: props.session.id, title: draft } }))
+      await sidebar.loadSummary(props.session.projectId, props.scope, true)
+      cancelRename()
+    } catch (err) {
+      reportError("重命名失败", err)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const deleteSession = async () => {
+    if (busy()) return
+    const next = nextSession()
+    setBusy(true)
+    try {
+      const client = globalSDK.createClient({ directory: props.session.directory })
+      const ok = await removeSession(client, props.session.id)
+      if (!ok) return
+      await sidebar.loadSummary(props.session.projectId, props.scope, true)
+      if (active()) {
+        if (next) navigate(`${props.routeBase}/${next.id}`)
+        else navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.session.projectId)}`)
+      }
+    } catch (err) {
+      reportError("删除会话失败", err)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const handleDelete = () => {
+    setMenuOpen(false)
+    dialog.show(() => (
+      <DialogDeleteSession
+        name={props.session.title || "未命名会话"}
+        onDelete={deleteSession}
+      />
+    ))
+  }
+  const copySession = async () => {
+    if (busy()) return
+    setBusy(true)
+    setMenuOpen(false)
+    try {
+      const client = globalSDK.createClient({ directory: props.session.directory })
+      const result = await client.session.fork({
+        sessionID: props.session.id,
+        title: `复制·${props.session.title || "未命名会话"}`,
+        directory: props.session.directory,
+      })
+      if (!result.data) throw new Error("创建复制会话失败")
+      sidebar.markProjectRecent(props.session.projectId)
+      server.projects.touch(props.session.directory)
+      navigate(`${props.routeBase}/${result.data.id}`)
+    } catch (err) {
+      reportError("复制会话失败", err)
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
-    <div class="flex flex-col" data-session-id={props.session.id}>
-      <div class="flex items-center gap-1">
-        <button
-          type="button"
-          class="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
-          classList={{ "bg-[rgba(10,89,247,0.08)]": active() }}
-          style={{ color: active() ? "#0A59F7" : "rgba(0,0,0,0.9)" }}
-          title={props.session.title || "未命名会话"}
-          onClick={open}
-        >
-          <Icon
-            name="bubble-5"
-            size="normal"
-            class="shrink-0"
-            style={{ color: active() ? "#0A59F7" : "rgba(0,0,0,0.5)" }}
-          />
-          <Show when={props.session.pinned}>
-            <span class="shrink-0 text-[10px]" style={{ color: "#F5A623" }}>★</span>
-          </Show>
-          <span class="min-w-0 flex-1 truncate">{props.session.title || "未命名会话"}</span>
-          <Show when={props.session.scheduled}>
-            <span class="shrink-0 text-[10px]" style={{ color: "#999" }}>◷</span>
-          </Show>
-        </button>
-        <button
-          type="button"
-          class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
-          title="会话操作"
-          aria-label="会话操作"
-          disabled={busy()}
-          onClick={() => setMenuOpen((value) => !value)}
-        >
-          <Icon name="ellipsis" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
-        </button>
-      </div>
-      <Show when={active()}>
-        <span
-          aria-hidden="true"
-          class="absolute right-[12px] top-1/2 rounded-l-[3px] pointer-events-none"
-          style={{ height: "24px", width: "3px", background: "#0A59F7", transform: "translateY(-50%)" }}
-        />
-      </Show>
-      <Show when={menuOpen()}>
-        <div class="mx-2 mb-1 flex flex-col rounded-[8px] border border-black/10 p-1">
-          <button
-            type="button"
-            class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
-            onClick={() => void togglePin()}
-          >
-            {props.session.pinned ? "取消置顶" : "置顶会话"}
-          </button>
-          <Show when={props.onReorder && (props.siblings?.length ?? 0) > 1}>
+    <>
+      <Show
+        when={!renaming()}
+        fallback={
+          <div class="w-full rounded-[8px] flex items-center" style={{ height: "36px", padding: "0 24px 0 40px" }}>
+            <input
+              aria-label="重命名会话"
+              value={renameDraft()}
+              onInput={(event) => setRenameDraft(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                event.stopPropagation()
+                if (event.key === "Enter") {
+                  event.preventDefault()
+                  void saveRename()
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault()
+                  cancelRename()
+                }
+              }}
+              onBlur={() => void saveRename()}
+              class="w-full text-[12px] leading-[20px]"
+              style={{
+                color: active() ? "#0A59F7" : "rgba(0,0,0,0.9)",
+                border: "1px solid #0a59f7",
+                "border-radius": "6px",
+                padding: "4px",
+                background: "transparent",
+                outline: "none",
+              }}
+              ref={(el) => { requestAnimationFrame(() => el?.focus()) }}
+            />
+          </div>
+        }
+      >
+        <div class="flex flex-col" data-session-id={props.session.id}>
+          <div class="flex items-center gap-1">
             <button
               type="button"
-              class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5 disabled:opacity-40"
-              disabled={!canMoveOrder(-1)}
-              onClick={() => void moveOrder(-1)}
+              class="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
+              classList={{ "bg-[rgba(10,89,247,0.08)]": active() }}
+              style={{ color: active() ? "#0A59F7" : "rgba(0,0,0,0.9)" }}
+              title={props.session.title || "未命名会话"}
+              onClick={open}
             >
-              上移
+              <Icon
+                name="bubble-5"
+                size="normal"
+                class="shrink-0"
+                style={{ color: active() ? "#0A59F7" : "rgba(0,0,0,0.5)" }}
+              />
+              <Show when={props.session.pinned}>
+                <span class="shrink-0 text-[10px]" style={{ color: "#F5A623" }}>★</span>
+              </Show>
+              <span class="min-w-0 flex-1 truncate">{props.session.title || "未命名会话"}</span>
+              <Show when={props.session.scheduled}>
+                <span class="shrink-0 text-[10px]" style={{ color: "#999" }}>◷</span>
+              </Show>
             </button>
             <button
               type="button"
-              class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5 disabled:opacity-40"
-              disabled={!canMoveOrder(1)}
-              onClick={() => void moveOrder(1)}
+              ref={(el) => { menuButton = el }}
+              class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
+              title="会话操作"
+              aria-label="会话操作"
+              disabled={busy()}
+              onClick={() => setMenuOpen((value) => !value)}
             >
-              下移
+              <Icon name="ellipsis" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
             </button>
-          </Show>
-          <button
-            type="button"
-            class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
-            style={{ color: "#C7254E" }}
-            onClick={() => void archive()}
-          >
-            归档会话
-          </button>
-          <Show when={canMove()}>
-            <Show when={props.session.groupId}>
-              <button
-                type="button"
-                class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
-                onClick={() => void move(null)}
-              >
-                移出分组
-              </button>
-            </Show>
-            <For each={props.groups ?? []}>
-              {(group) => (
-                <Show when={group.id !== props.session.groupId}>
-                  <button
-                    type="button"
-                    class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
-                    onClick={() => void move(group.id)}
-                  >
-                    移到 {group.name}
-                  </button>
-                </Show>
-              )}
-            </For>
+          </div>
+          <Show when={active()}>
+            <span
+              aria-hidden="true"
+              class="absolute right-[12px] top-1/2 rounded-l-[3px] pointer-events-none"
+              style={{ height: "24px", width: "3px", background: "#0A59F7", transform: "translateY(-50%)" }}
+            />
           </Show>
         </div>
       </Show>
-    </div>
+      <Show when={menuOpen()}>
+        <SessionContextMenu
+          show={menuOpen()}
+          x={0}
+          y={0}
+          session={legacySession()}
+          hasMessages
+          groups={props.groups}
+          sessionGroupMapping={sessionGroupMapping()}
+          trackerModule={props.scope}
+          triggerEl={() => menuButton}
+          onClose={() => setMenuOpen(false)}
+          onRename={() => {
+            setMenuOpen(false)
+            startRename()
+          }}
+          onTogglePin={() => void togglePin()}
+          onViewSchedule={props.session.scheduled ? () => navigate("/schedule") : undefined}
+          onCopy={() => void copySession()}
+          onArchive={() => void archive()}
+          onMoveUp={props.onReorder ? () => void moveOrder(-1) : undefined}
+          onMoveDown={props.onReorder ? () => void moveOrder(1) : undefined}
+          canMoveUp={canMoveOrder(-1)}
+          canMoveDown={canMoveOrder(1)}
+          onDelete={handleDelete}
+          onMoveToGroup={(_, groupId) => void move(groupId)}
+          onRemoveFromGroup={() => void move(null)}
+          onCreateGroupForSession={() => void createGroupForSession()}
+        />
+      </Show>
+    </>
   )
 }
 
@@ -1702,7 +1844,7 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
             <span aria-hidden="true" style={{ width: "1px", height: "14px", background: "rgba(0,0,0,0.1)", "flex-shrink": "0" }} />
             <button
               type="button"
-              class="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
+              class="flex h-[30px] shrink-0 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
               style={{ color: "rgba(0,0,0,0.9)" }}
               onClick={() => navigate("/schedule")}
             >

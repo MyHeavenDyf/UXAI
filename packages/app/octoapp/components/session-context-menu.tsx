@@ -36,6 +36,13 @@ export type SessionContextMenuProps = {
   onClose: () => void
   onRename: (session: Session) => void
   onTogglePin: (session: Session) => void
+  /** V2 optional actions. The V1 sidebar leaves these undefined. */
+  onCopy?: (session: Session) => void
+  onArchive?: (session: Session) => void
+  onMoveUp?: (session: Session) => void
+  onMoveDown?: (session: Session) => void
+  canMoveUp?: boolean
+  canMoveDown?: boolean
   onViewSchedule?: () => void
   onDelete: (session: Session) => void
   onMoveToGroup?: (session: Session, groupId: string) => void
@@ -232,6 +239,20 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 <span data-slot="dropdown-menu-item-label">重命名</span>
               </button>
             </Show>
+            <Show when={props.onCopy}>
+              <button
+                data-slot="dropdown-menu-item"
+                class="flex items-center gap-2"
+                onClick={() => {
+                  const s = props.session
+                  if (!s) return
+                  props.onCopy?.(s)
+                }}
+              >
+                <Icon name="copy" size="small" style={{ width: "14px", height: "14px", color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />
+                <span data-slot="dropdown-menu-item-label">复制</span>
+              </button>
+            </Show>
             <button
               data-slot="dropdown-menu-item"
               class="flex items-center gap-2"
@@ -244,6 +265,38 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
               <img src={pinPng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
               <span data-slot="dropdown-menu-item-label">{props.session && props.session.pinned ? "取消置顶聊天" : "置顶"}</span>
             </button>
+            <Show when={props.onMoveUp || props.onMoveDown}>
+              <Show when={props.onMoveUp}>
+                <button
+                  data-slot="dropdown-menu-item"
+                  class="flex items-center gap-2"
+                  disabled={props.canMoveUp === false}
+                  style={{ opacity: props.canMoveUp === false ? 0.4 : 1, cursor: props.canMoveUp === false ? "not-allowed" : undefined }}
+                  onClick={() => {
+                    const s = props.session
+                    if (!s || props.canMoveUp === false) return
+                    props.onMoveUp?.(s)
+                  }}
+                >
+                  <span data-slot="dropdown-menu-item-label">上移</span>
+                </button>
+              </Show>
+              <Show when={props.onMoveDown}>
+                <button
+                  data-slot="dropdown-menu-item"
+                  class="flex items-center gap-2"
+                  disabled={props.canMoveDown === false}
+                  style={{ opacity: props.canMoveDown === false ? 0.4 : 1, cursor: props.canMoveDown === false ? "not-allowed" : undefined }}
+                  onClick={() => {
+                    const s = props.session
+                    if (!s || props.canMoveDown === false) return
+                    props.onMoveDown?.(s)
+                  }}
+                >
+                  <span data-slot="dropdown-menu-item-label">下移</span>
+                </button>
+              </Show>
+            </Show>
             <Show when={props.onViewSchedule}>
               <button
                 type="button"
@@ -298,6 +351,20 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 <span data-slot="dropdown-menu-item-label" class="flex-1 whitespace-nowrap">
                   {language.t("session.portable.import") || "导入"}
                 </span>
+              </button>
+            </Show>
+            <Show when={props.onArchive}>
+              <button
+                data-slot="dropdown-menu-item"
+                class="flex items-center gap-2"
+                onClick={() => {
+                  const s = props.session
+                  if (!s) return
+                  props.onArchive?.(s)
+                }}
+              >
+                <Icon name="archive" size="small" style={{ width: "14px", height: "14px", color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />
+                <span data-slot="dropdown-menu-item-label">归档</span>
               </button>
             </Show>
             <button

@@ -42,6 +42,7 @@ const { PermissionDialog } = await import("@/components/permission-dialog")
 const { DialogArchivedSessions } = await import("./dialog-archived-sessions")
 const serverContext = await import("@/context/server")
 const platformContext = await import("@/context/platform")
+const globalSyncContext = await import("@/context/global-sync")
 
 const project = (id: string, path: string, kind: "default" | "linked" = "linked"): SidebarProject => ({
   id,
@@ -122,7 +123,7 @@ const groupSessions: GlobalSidebarGroupsSessionsResponse = {
   total: 2,
 }
 
-test("read-only V2 sidebar expands projects and groups without opening a directory-scoped client", async () => {
+test("read-only V2 sidebar expands projects and groups without opening a directory-scoped client; explicit V1 actions may", async () => {
   const [summaryData, setSummaryData] = createSignal<GlobalSidebarProjectsSummaryResponse>()
   const [groupData, setGroupData] = createSignal<GlobalSidebarGroupsSessionsResponse>()
   const [bootstrapData, setBootstrapData] = createSignal(bootstrap)
@@ -321,9 +322,28 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     },
     close: () => {},
   } as never)
+  let allowSdkClient = false
+  const sdkCreateCalls: unknown[] = []
+  const forkCalls: unknown[] = []
+  const sessionRenameCalls: unknown[] = []
+  const sdkClient = {
+    session: {
+      fork: async (input: unknown) => {
+        forkCalls.push(input)
+        return { data: { id: "copy1" } }
+      },
+      update: async (input: unknown) => {
+        sessionRenameCalls.push(input)
+        return { data: { id: "s1", title: "Renamed" } }
+      },
+      delete: async () => ({ data: true }),
+    },
+  }
   const sdkSpy = spyOn(sdkContext, "useGlobalSDK").mockReturnValue({
-    createClient: () => {
-      throw new Error("read-only sidebar must not create a directory-scoped client")
+    createClient: (input: unknown) => {
+      sdkCreateCalls.push(input)
+      if (!allowSdkClient) throw new Error("read-only sidebar must not create a directory-scoped client")
+      return sdkClient
     },
     event: { on: () => () => {} },
   } as never)
@@ -336,6 +356,11 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     openDirectoryPickerDialog: async () => pickerResult,
   } as never)
   const languageSpy = spyOn(languageContext, "useLanguage").mockReturnValue({ t: (key: string) => key } as never)
+  const globalSyncSpy = spyOn(globalSyncContext, "useGlobalSync").mockReturnValue({
+    data: { path: { home: "/tmp", config: "" } },
+    child: () => [{ session_status: {} }, () => {}],
+  } as never)
+  const paramsSpy = spyOn(router, "useParams").mockReturnValue({} as never)
   const promptSpy = spyOn(window, "prompt").mockReturnValue("Renamed")
   const confirmSpy = spyOn(window, "confirm").mockReturnValue(true)
 
@@ -372,8 +397,17 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(touchCalls).toBe(0)
 
     container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
-    const pinSession = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.trim() === "置顶会话",
+    const menuLabels = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).map((button) =>
+      button.textContent?.trim(),
+    )
+    expect(menuLabels).toContain("重命名")
+    expect(menuLabels).toContain("复制")
+    expect(menuLabels).toContain("分享")
+    expect(menuLabels).toContain("归档")
+    expect(menuLabels).toContain("删除")
+    expect(menuLabels).toContain("移动到分组")
+    const pinSession = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "置顶",
     )
     pinSession!.click()
     await Bun.sleep(0)
@@ -383,7 +417,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     })
 
     container.querySelector<HTMLButtonElement>('[data-session-id="s2"] [aria-label="会话操作"]')!.click()
-    const moveSessionUp = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+    const moveSessionUp = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "上移",
     )
     moveSessionUp!.click()
@@ -396,8 +430,8 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     })
 
     container.querySelector<HTMLButtonElement>('[data-session-id="s2"] [aria-label="会话操作"]')!.click()
-    const archiveSession = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.trim() === "归档会话",
+    const archiveSession = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "归档",
     )
     archiveSession!.click()
     await Bun.sleep(0)
@@ -440,7 +474,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(loadGroupCalls).toBeGreaterThanOrEqual(1)
     expect(container.textContent).toContain("gs1")
     container.querySelector<HTMLButtonElement>('[data-session-id="gs2"] [aria-label="会话操作"]')!.click()
-    const moveGroupSessionUp = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+    const moveGroupSessionUp = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "上移",
     )
     moveGroupSessionUp!.click()
@@ -464,11 +498,50 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(touchCalls).toBe(0)
 
     container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
-    const moveToGroup = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
-      button.textContent?.includes("移到 Group One"),
+    const moveToGroupTrigger = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("移动到分组"),
+    )
+    moveToGroupTrigger!.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }))
+    await Bun.sleep(0)
+    const contextMenu = document.querySelector<HTMLElement>("[data-context-menu]")
+    const moveToGroup = Array.from(contextMenu!.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("Group One"),
     )
     moveToGroup!.click()
     expect(moveCalls[0]).toMatchObject({ projectId: "p1", scope: "make", sessionId: "s1", groupId: "g1" })
+    await Bun.sleep(0)
+
+    allowSdkClient = true
+    const createsBeforeCopy = sdkCreateCalls.length
+    container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
+    await Bun.sleep(0)
+    const copySession = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "复制",
+    )
+    copySession!.click()
+    await Bun.sleep(0)
+    expect(sdkCreateCalls.length).toBe(createsBeforeCopy + 1)
+    expect(forkCalls[0]).toMatchObject({ sessionID: "s1", title: "复制·s1", directory: "/tmp/a" })
+    expect(navigateCalls.at(-1)).toBe("/make/copy1")
+
+    container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
+    await Bun.sleep(0)
+    const sessionRenameAction = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "重命名",
+    )
+    sessionRenameAction!.click()
+    await Bun.sleep(0)
+    const renameInput = container.querySelector<HTMLInputElement>('input[aria-label="重命名会话"]')
+    expect(renameInput).not.toBeNull()
+    renameInput!.value = "Renamed"
+    renameInput!.dispatchEvent(new Event("input", { bubbles: true }))
+    renameInput!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    await Bun.sleep(0)
+    expect(sessionRenameCalls[0]).toMatchObject({ sessionID: "s1", title: "Renamed" })
+    expect(container.querySelector('input[aria-label="重命名会话"]')).toBeNull()
+    allowSdkClient = false
+    touchCalls = 0
+
     container.querySelector<HTMLButtonElement>('[aria-label="在分组新建会话"]')!.click()
     expect(navigateCalls.at(-1)).toBe("/make?projectId=p1&groupId=g1")
     container.querySelector<HTMLButtonElement>('[data-group-id="g1"] [aria-label="分组操作"]')!.click()
@@ -669,6 +742,8 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     sdkSpy.mockRestore()
     serverSpy.mockRestore()
     platformSpy.mockRestore()
+    globalSyncSpy.mockRestore()
+    paramsSpy.mockRestore()
     try {
       languageSpy.mockRestore()
     } catch {}
@@ -1303,6 +1378,11 @@ test("V2 sidebar scopes project, draft, and group reads to insight", async () =>
   } as never)
   const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
   const languageSpy = spyOn(languageContext, "useLanguage").mockReturnValue({ t: (key: string) => key } as never)
+  const globalSyncSpy = spyOn(globalSyncContext, "useGlobalSync").mockReturnValue({
+    data: { path: { home: "/tmp", config: "" } },
+    child: () => [{ session_status: {} }, () => {}],
+  } as never)
+  const paramsSpy = spyOn(router, "useParams").mockReturnValue({} as never)
   const container = document.createElement("div")
   document.body.append(container)
   const dispose = render(
@@ -1319,8 +1399,8 @@ test("V2 sidebar scopes project, draft, and group reads to insight", async () =>
     expect(container.textContent).toContain("记忆")
     container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
     await Bun.sleep(0)
-    const pin = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.trim() === "置顶会话",
+    const pin = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "置顶",
     )
     pin!.click()
     await Bun.sleep(0)
@@ -1337,6 +1417,8 @@ test("V2 sidebar scopes project, draft, and group reads to insight", async () =>
     serverSpy.mockRestore()
     platformSpy.mockRestore()
     try {
+      globalSyncSpy.mockRestore()
+      paramsSpy.mockRestore()
       languageSpy.mockRestore()
     } catch {}
   }
