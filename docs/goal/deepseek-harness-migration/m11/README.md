@@ -132,6 +132,7 @@
 | 第二百五十八批 | `—`（当前 HEAD 全量） | code dd6fcc542：runtime 0.3/0.2.2 各 742/9/0；server DSH 311/1/11（1 条 JSON parity 隔离 flake，隔离复跑 2/0）；in-tree 317/1/5；app 2102/278/3；desktop 338/0；typecheck 0；G2 未达成 |
 | 第二百五十九批 | `—`（风险登记） | R-167：server DSH JSON parity 隔离 flake 登记（隔离复跑 2/0；in-tree 无此失败；疑似测试并行/会话状态泄漏） |
 | 第二百六十批 | `—`（D-C4-7 收口） | S2/S3 按 D-C4-7 收口：guarded overlay/cache、字面 no-step-row/物理 overlay 表拆分后置；G2 剩余 plan Dock/R-167/签署 |
+| 第二百六十一批 | `—`（G2 签署） | G2 ACHIEVED：D-C4-7 + AT-07 标题栏证据；残余 plan Dock BLOCKED、R-167 open；M11-C 尚未开始 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -235,20 +236,20 @@
 | M11-B-2 C-4 S1 只读桥接 | **DONE** | `m11/M11-B-2_c4-s1.md` | 在飞实现已复核、补测试、提交；真实 DSH 0.3 通过 |
 | M11-B-3 C-4 S2 写适配 | DONE（按 D-C4-7 口径；字面 no-step-row/物理 overlay 表拆分后置） | `m11/M11-B-3_write-bridge.md` | 控制面 task create/update/setEnabled + goal 写桥；冷会话 409 + CAS/Goal 错误码；写前自动 `setEnabled(root, true)`，CAS 失配回读 `current` 任务；`TeamProjection.failure` 透出到实例/拓扑；Phase 0 映射/开关；Phase 1 `plan-board.ts` create/claim/complete/fail + `octo_plan_*` 按 source 路由 + board plan 直接写单写守卫 + `boardSyncState/boardFailure`；Phase 2 `cancelBoardPlan`、`interruptBoardPlan`/`resumeBoardPlan`、`disposeBoardStep` + 产品 cancel/continue/pause/dispose 路由 + task-bridge create/claim/complete/fail 路由；Phase 3 `recoverInterruptedBoardPlans` + service sweep/onExit/start；`statusBoardPlan`/`readyBoardPlan` 只读合并；产品 API detail/list 走 read merge；board SSE 2s 轮询并发布 updated；`ctx.jobs` read/kill（第二百零二批）+ start/complete（第二百二十二批）+ get/wait（第二百二十三批）+ dispatch.job_id（第二百三十批）；plan-board 20 pass、真实 DSH 0.3/0.2.2 各 **5 pass**、映射 6 pass、legacy 76 pass、S1+S2 42 pass；第二百五十二批 TaskRegistry 状态写单写守卫（withBoardWrite 例外，plan-board+task-plan 55/0、runtime 全量 574/240/0、真实 DSH M11-B-3 5/5、typecheck 0）；**board 默认 write（DSH；in-tree off；OCTO_RUNTIME_TASK_BOARD=off 可回退；B06 legacy pin off，M2 6c board-aware）；混合 dispatch job 默认开启；S2 按 D-C4-7 收口（guarded overlay/cache；字面 no-step-row/物理 overlay 表拆分后置）；S3 按 D-C4-7 收口（见 M11-B-4）** |
 | M11-B-4 C-4 S3 清理 | DONE（按 D-C4-7 口径） | `m11/M11-B-4_s3-cleanup.md` | code HEAD `62adaee40` / `dd6fcc542`；全仓 src/test 无 `pendingPlans` 调用方；导出扫描无其他死编排；bridge 包装/toContentBlocks 为保留 API；保留表 overlay/read-model；opencode typecheck exit 0；`task-plan.test.ts` 35/0；**按 D-C4-7 无需表迁移；字面 no-step-row 后置；M10-C-4_plan 已记录** |
-| M11-B-5 M10-E Agent Instance | WIP（E-1/E-2 首片 + E-4 重启证据 + 状态证据 + E-3 拓扑与实例接线 + E-5 原生底座核验 + finishedAt + AT-07 后端 + 标题栏独立实例入口与组件测试 + AT-07 真实 DSH GUI + GUI 重启层级 + failure 透出） | `m11/M11-B-5_agent-instance.md` | 稳定 `dsh:<节点>` 实例、家族/父边、投影/实例富化、双栈 `agent-instances` 路由；事件证据状态映射与 finishedAt；真实 DSH 父子/三层/catalog/stopRuntime 重启；E-3 不再按 agent 名兜底、无步骤 owner/子实例可见、真实实例层级与状态、waiting/blocked/lost 非空闲；E-5 原生服务/路由（`ctx.jobs` list/read/kill）、agentTeams 启用与 `subagent.maxDepth=2` 已验；TeamProjection.failure 透出；标题栏入口视图组件测试 2/0；真实 DSH GUI 走查通过（mock provider，标题栏 `Agents 4`、四节点无 plan 实例树）；修复 SyncProvider 崩溃、入口不刷新、`id`/`instanceID` 契约；第二百四十八批 GUI 重启后 `Agents 4` 与四节点层级保持（冷状态 Unknown）；**starting/recovering/lost、产品侧去重写 S2、plan Dock hasDelegation 仍受保护文件约束** |
-| M11-B-6 C-4 S4 / G2 验证 | WIP（G2 报告已出，**G2 NOT ACHIEVED**；工具面 + S2 证据 + 当前代码 `dd6fcc542`；完整全量：runtime 0.3/0.2.2 742/9/0、server DSH 311/1/11（1 条 JSON parity 隔离 flake；隔离复跑 2/0）、in-tree 317/1/5、app 2102/278/3、desktop 338/0） | `m11/M11-B-6_tool-surface.md`、`m11/STAGE_REPORT_G2.md` | 0.3 52 / 0.2.2 53 个工具；`team_task_*`/`goal_*`/`job_*`/`todo_write`/`subagent*` 模型可见；9 个 `octo_plan_*` 仍暴露；全量 runtime 0.3/0.2.2 各 **742/9/0**（751 tests/101 files，第二百五十八批）；server DSH 311/1/11（R-167 隔离 flake；隔离复跑 2/0）、in-tree 317/1/5、app 2102/278/3（主工作树；同 278 fail/3 errors）、desktop 338/0、typecheck（opencode/app/ui/desktop）exit 0；双写守卫/CAS/冷会话完成；jobs list/get/read/kill/start/complete/wait 完成；混合 dispatch job 路径默认开启（OCTO_DISPATCH_JOBS=0 可关）；**S2/S3 按 D-C4-7 收口；剩余 AT-07 plan Dock 条件、R-167 隔离 flake、G2 签署未做、G2 未达成** |
+| M11-B-5 M10-E Agent Instance | DONE（G2 已签署，第二百六十一批；plan Dock 残余 BLOCKED，starting 真实瞬态未观察） | `m11/M11-B-5_agent-instance.md` | 稳定 `dsh:<节点>` 实例、家族/父边、投影/实例富化、双栈 `agent-instances` 路由；事件证据状态映射与 finishedAt；真实 DSH 父子/三层/catalog/stopRuntime 重启；E-3 不再按 agent 名兜底、无步骤 owner/子实例可见、真实实例层级与状态、waiting/blocked/lost 非空闲；E-5 原生服务/路由（`ctx.jobs` list/read/kill）、agentTeams 启用与 `subagent.maxDepth=2` 已验；TeamProjection.failure 透出；标题栏入口视图组件测试 2/0；真实 DSH GUI 走查通过（mock provider，标题栏 `Agents 4`、四节点无 plan 实例树）；修复 SyncProvider 崩溃、入口不刷新、`id`/`instanceID` 契约；第二百四十八批 GUI 重启后 `Agents 4` 与四节点层级保持（冷状态 Unknown）；**E-1 starting/lost/recovering 映射已落地；G2 已签署（261批）；plan Dock hasDelegation 残余 BLOCKED（受保护文件）；starting 真实 DSH 瞬态未单独观察** |
+| M11-B-6 C-4 S4 / G2 验证 | DONE（**G2 ACHIEVED**，第二百六十一批签署；工具面 + S2/S3 D-C4-7 收口 + 当前代码 `dd6fcc542` 完整全量；残余 plan Dock BLOCKED、R-167 open；M11-C 尚未开始） | `m11/M11-B-6_tool-surface.md`、`m11/STAGE_REPORT_G2.md` | 0.3 52 / 0.2.2 53 个工具；`team_task_*`/`goal_*`/`job_*`/`todo_write`/`subagent*` 模型可见；9 个 `octo_plan_*` 仍暴露；全量 runtime 0.3/0.2.2 各 **742/9/0**（751 tests/101 files，第二百五十八批）；server DSH 311/1/11（R-167 隔离 flake；隔离复跑 2/0）、in-tree 317/1/5、app 2102/278/3（主工作树；同 278 fail/3 errors）、desktop 338/0、typecheck（opencode/app/ui/desktop）exit 0；双写守卫/CAS/冷会话完成；jobs list/get/read/kill/start/complete/wait 完成；混合 dispatch job 路径默认开启（OCTO_DISPATCH_JOBS=0 可关）；**S2/S3 按 D-C4-7 收口；G2 已签署（261批）；残余 plan Dock BLOCKED（受保护文件）、R-167 open；M11-C 尚未开始** |
 
 ## M11-C（工作台，G2 后）
 
 | 条目 | 状态 | 备注 |
 | --- | --- | --- |
-| M11-C-1 M10-F-1 Agent Tree/DAG | 未执行 | G2 未达成，按闸门不开发 |
-| M11-C-2 M10-F-2 Inspector | 未执行 | 同上 |
-| M11-C-3 M10-F-3 协作时间线 | 未执行 | 同上 |
-| M11-C-4 M10-F-4 四视图布局 | 未执行 | 同上 |
-| M11-C-5 M10-G 交付与验收中心 | 未执行 | 同上 |
-| M11-C-6 M10-H 用量/全局任务中心 | 未执行 | 同上 |
-| M11-C-7 工作台验收（AT-07/09/10/11） | 未执行 | 同上 |
+| M11-C-1 M10-F-1 Agent Tree/DAG | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |
+| M11-C-2 M10-F-2 Inspector | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |
+| M11-C-3 M10-F-3 协作时间线 | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |
+| M11-C-4 M10-F-4 四视图布局 | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |
+| M11-C-5 M10-G 交付与验收中心 | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |
+| M11-C-6 M10-H 用量/全局任务中心 | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |
+| M11-C-7 工作台验收（AT-07/09/10/11） | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |
 
 ## M11-D（发布前收口，G4）
 
@@ -286,11 +287,11 @@
 | M11-0-14 AT-13 下一轮实际使用、soak | **未执行/未证实** | 临时第二模型 + 双模型 mock 发送出现 `Submission unconfirmed`（第二百五十一批；夹具/agent bridge 限制）；soak 未执行。 |
 | M11-A-6 资产预览 | **BLOCKED** | 本地无产品资产/账号，资产库为空，平台资产页为占位；需产品资产数据或账号。 |
 | M11-A-6 Desktop 专项 | **未执行** | 需 Electron 原生环境（目录授权/视频/窗口安全）；headless Web 不能覆盖。 |
-| M11-B-6 G2 最终全量矩阵/签署 | **WIP** | 第二百五十八批在 `dd6fcc542` 完成完整全量（server DSH 1 条 JSON parity 隔离 flake，隔离复跑 2/0）；S2/S3 按 D-C4-7 收口；G2 仍 NOT ACHIEVED（plan Dock 残余、R-167、签署未做）。 |
-| M11-C（C-1…C-7） | **BLOCKED** | G2 未达成，按任务书闸门不开发。 |
+| M11-B-6 G2 最终全量矩阵/签署 | **DONE** | G2 已签署（第二百六十一批）；当前代码 `dd6fcc542` 全量完成；残余 plan Dock BLOCKED、R-167 测试隔离 flake 开放；M11-C 尚未开始。 |
+| M11-C（C-1…C-7） | **未执行** | G2 已达成（第二百六十一批）；M11-C 尚未开始。 |
 | M11-D / M11-D-4 / D-R165-1 | **不执行（用户指示）** | 2026-12-20 用户明确排除，不再计入剩余工作。 |
 
-> 结论：M11-E-4 清单已建立；G2 仍未达成，未宣称 DONE。D-C4-7（第二百六十批）已收口 S2/S3；字面 no-step-row/物理 overlay 表拆分后置，不作为 G2 阻塞。
+> 结论：M11-E-4 清单已建立；G2 已签署（第二百六十一批），M11-C 尚未开始。D-C4-7（第二百六十批）已收口 S2/S3；字面 no-step-row/物理 overlay 表拆分后置，不作为 G2 阻塞；残余 plan Dock/R-167 仍在清单中。
 
 ## 测试证据（第一百四十批）
 

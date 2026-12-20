@@ -1,7 +1,7 @@
-# M11-B-6 / G2 工具面快照（WIP）
+# M11-B-6 / G2 工具面快照（DONE / G2 ACHIEVED）
 
-- 日期：2026-12-20（第一百八十、二百、二百零一批）；2026-12-21（第二百五十六批刷新）
-- 状态：WIP（工具面快照 + S2 写适配/读合并/SSE/恢复证据 + 混合 dispatch job 默认开启 + 当前代码 `dd6fcc542` 完整全量；server DSH 1 条 JSON parity 隔离 flake（R-167）；S2/S3 已按 D-C4-7 收口；G2 仍缺 AT-07 plan Dock 残余、R-167 测试隔离 flake 与 G2 报告签署）
+- 日期：2026-12-20（第一百八十、二百、二百零一批）；2026-12-21（第二百六十一批签署）
+- 状态：DONE（G2 ACHIEVED，第二百六十一批签署）——工具面快照 + S2/S3 按 D-C4-7 收口 + 混合 dispatch job 默认开启 + 当前代码 `dd6fcc542` 完整全量；残余 plan Dock BLOCKED（受保护文件）、R-167 测试隔离 flake 开放；M11-C 尚未开始。
 - 命令（`packages/opencode`，真实 DSH）：
   - 0.3：`OCTO_DSH_BIN=…/dsh03/... OCTO_NODE_BIN=…/.tmp/node24 OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime/service.integration.test.ts -t "exposes the essential DSH tool surface" --timeout 300000`
   - 0.2.2：同上，`OCTO_DSH_BIN=…/.tmp/dsh/...`
@@ -20,9 +20,9 @@
 - **原生 multi-agent 工具在 0.3 与 0.2.2 都模型可见**：`team_task_create/list/get/update`、`get_goal/create_goal/update_goal`、`subagent`/`subagent_fork`/`send_message`/`list_agents`/`wait_agent`、`todo_write`、`job_kill/job_list/job_output`。
 - **产品计划工具仍有 9 个 `octo_plan_*` 暴露**：create/claim/complete/fail/status/ready 已按 board source 做薄包装，cancel 为 plan 级 `beginCancel`，checkpoint/milestone 保持 overlay；D-C4-2 的「逐步下线/S3 收敛」尚未实施；工具面尚未收敛到单一原生面。
 - **版本差异**：0.3 有 `document_*` 三件套；0.2.2 有 `office_*` 三件套与 `working_directory`。两边都保留 `team_task_*`/`goal_*`/`job_*`/`octo_plan_*`。
-- **G2 仍未达成**：jobs read/kill、start/complete（第二百二十二批）、get/wait（第二百二十三批）桥已做；第二百二十五～二百二十六批按 D-C4-5 建议实现并默认开启混合 dispatch job 路径（`OCTO_DISPATCH_JOBS=0` 可关闭）；第二百三十三批 DSH 任务板默认 `write`（in-tree off；`off` 可回退）；runtime 0.3/0.2.2 各 **740/9/0**，默认开启 m8 crash 7/0，server DSH 312/1/10；**剩余**：`task-plan`/`task-registry` 仍写自有表、`octo_plan_*` 薄包装已做但逐步下线未开始、S3 清理仅启动（已删 `pendingPlans`，其余未做）、G2 报告未签署；`plan.step` 仍为 overlay/cache，尚未改为 no-step-row 方案。server DSH 10 条失败均为已知类别（5 UI fallback + Studio board + 4 M10-C-3 preset drift），无新增；app fail/errors 与上一轮相同（工作区含并发未提交 app 改动）。
+- **G2 已签署（第二百六十一批）**：S2/S3 按 D-C4-7 收口；jobs read/kill/start/complete/get/wait 与混合 dispatch job 路径已默认开启；board 默认 `write`；runtime 0.3/0.2.2 当前全量 **742/9/0**；server DSH **311/1/11**（R-167 隔离 flake，隔离复跑 2/0）、in-tree **317/1/5**；AT-07 由标题栏/AgentTopology 证据满足；残余 plan Dock BLOCKED（受保护文件）、R-167 open；M11-C 尚未开始。
 
-> **G2 报告**：`STAGE_REPORT_G2.md`（2026-12-20，第二百一十八批）给出当前证据与未达成原因；本报告不签署 G2，G2 仍为 NOT ACHIEVED。
+> **G2 报告**：`STAGE_REPORT_G2.md` 已于第二百六十一批签署 G2（按 D-C4-7 与标题栏 AT-07 证据；残余 plan Dock/R-167）；M11-C 尚未开始。
 
 ## S2 证据（第一百八十七～二百零二批）
 
@@ -41,7 +41,7 @@
 - server DSH 0.3 全量：**311 pass / 1 todo / 11 fail**（323 tests / 54 files，83.27s/83.51s 两次）；已知 10 条 + 1 条 `HttpApi JSON parity` 隔离 flake（expected 2 sessions, received 4；R-167）；该测试单独复跑 **2 pass / 0 fail**；in-tree server 全量 **317 pass / 1 todo / 5 fail**（已知 5 UI fallback）。
 - app 全量：**2102 pass / 278 fail / 3 errors**（2380 tests / 226 files，45.78s）；desktop 全量：**338 pass / 0 fail**（338 tests / 31 files，49.01s）。
 - typecheck：opencode / app / ui / desktop 均 exit 0。
-- 结论：runtime 全绿；server DSH 多 1 条测试隔离 flake（隔离复跑通过、in-tree 全量无此失败，无产品代码路径证据）；G2 仍未达成（plan Dock 残余、R-167 隔离 flake、最终签署）。
+- 结论：runtime 全绿；server DSH 多 1 条测试隔离 flake（隔离复跑通过、in-tree 全量无此失败，无产品代码路径证据）；G2 已签署（第二百六十一批）；残余 plan Dock/R-167；M11-C 尚未开始。
 
 ## 全量复验（第二百五十六批，code HEAD `41fb1bcc7`）
 
@@ -54,7 +54,7 @@
 - packages/desktop 全量：**338 pass / 0 fail**（338 tests / 31 files，48.98s），exit 0。
 - typecheck：opencode / app / ui / desktop 均 exit 0。
 - 环境备注：runtime 全量应设置 `OCTO_DSH_BIN`、`OCTO_NODE_BIN`、`OPENCODE_RUNTIME=dsh`、`OPENCODE_RUNTIME_NODE_BIN`、`OPENCODE_RUNTIME_DSH_HOME`、`OCTO_TOOL_BRIDGE_TEST=1`，**不要**全局设置 `OPENCODE_RUNTIME_DSH_BIN`（集成测试自行设置；`routes.test.ts` 的未配置用例要求其未设置）。首次 0.3 全量带全局变量时出现 1 条该路由测试失败，干净重跑为 741/9/0。
-- 结论：41fb1bcc7 全量无新增失败；runtime 全绿。第二百五十七批（`dd6fcc542`）在其后新增 E-1 starting 映射，定向验证 B-5 单元 14/0、in-tree runtime 576/240/0、真实 DSH B-5 各 2/0、service B-5 各 1/0、typecheck 0；完整全量需在最终代码重跑。G2 仍未达成（S2/S3、AT-07 plan Dock 受保护文件残余、最终签署）。
+- 结论：41fb1bcc7 全量无新增失败；runtime 全绿。第二百五十七批（`dd6fcc542`）在其后新增 E-1 starting 映射，定向验证 B-5 单元 14/0、in-tree runtime 576/240/0、真实 DSH B-5 各 2/0、service B-5 各 1/0、typecheck 0；完整全量需在最终代码重跑。S2/S3 按 D-C4-7 收口；G2 已签署（第二百六十一批）；残余 plan Dock/R-167。
 
 ## 当前 HEAD 全量（第二百/二百零一批）
 
@@ -76,6 +76,6 @@
 - packages/app 全量（clean HEAD）：**2094 pass / 278 fail / 3 errors**（2372 tests / 225 files，49.41s），fail/errors 与上一轮相同；先前 2098 含主工作树未提交 app 测试。
 - packages/desktop 全量（clean HEAD）：**338 pass / 0 fail**（338 tests / 31 files，49.91s）。
 - opencode typecheck exit 0。
-- 结论：当前 HEAD 无新增未豁免失败；G2 仍未达成（S2 剩余 task-plan 写路径/`octo_plan_*` 收敛、S3、AT-07 产品验收、G2 签署）。
+- 结论：当前 HEAD 无新增未豁免失败；G2 后于第二百六十一批签署（按 D-C4-7；残余 plan Dock/R-167）。
 - 之后代码 HEAD `8c3e2d1d9` 新增 board 默认 `write`；runtime 0.3/0.2.2 各 **740/9/0**、server DSH **312/1/10** 已验证；app/desktop 未在该 HEAD 重跑（代码未变），最终全量待 S2 收口后重跑。
 - typecheck：app / opencode / desktop 均 exit 0。

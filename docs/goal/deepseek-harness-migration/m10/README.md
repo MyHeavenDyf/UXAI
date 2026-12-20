@@ -563,6 +563,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百五十八批（M11-B-6）— 当前 HEAD 全量：runtime 742/9/0、server DSH 311/1/11（1 条隔离 flake）、in-tree 317/1/5、app 2102/278/3、desktop 338/0
 - 第二百五十九批（M11-E-3）— R-167：server DSH JSON parity 隔离 flake 登记
 - 第二百六十批（M11-B-3/4）— D-C4-7 收口 S2/S3（guarded overlay/cache；字面 no-step-row 后置）
+- 第二百六十一批（M11-B-6）— G2 签署：D-C4-7 + AT-07 标题栏证据；残余 plan Dock/R-167；M11-C 尚未开始
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

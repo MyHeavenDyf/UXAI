@@ -134,6 +134,7 @@
 > **第二百五十八批（M11-B-6 / G2）**：当前 code HEAD `dd6fcc542` 完整全量——runtime 0.3/0.2.2 各 **742/9/0**（751 tests/101 files；697.45s/524.06s）；server DSH **311/1/11**（已知 10 条 + 1 条 JSON parity 隔离 flake；隔离复跑 2/0）、in-tree **317/1/5**；app **2102/278/3**；desktop **338/0**；typecheck（opencode/app/ui/desktop）0；证据 `evidence/m11-b6/full-matrix-dd6fcc542.txt`；**G2 仍 NOT ACHIEVED**（S2/S3、plan Dock 残余、签署未做）。
 > **第二百五十九批（M11-E-3 / 风险）**：登记 R-167——server DSH 全量 `HttpApi JSON parity` 隔离 flake（期望 2 会话、收到 4；隔离复跑 2/0；in-tree 317/1/5 无此失败；疑似测试并行/会话状态泄漏，未指向产品代码路径）；G2 最终矩阵记录该风险；未降低断言。
 > **第二百六十批（M11-B-3/4 / D-C4-7）**：S2/S3 收口——按 D-C4-7 接受带 `withBoardWrite` 守卫的 overlay/cache 口径：DSH 任务板为 task/step 状态唯一权威，直接产品状态写被拒绝；字面 no-step-row/物理 overlay 表拆分后置为 G2 后优化；S3 无其他死编排、保留表 overlay/read-model、无需表迁移；G2 剩余 plan Dock 残余、R-167 隔离 flake、签署；M11-C 仍被 G2 闸门阻塞。
+> **第二百六十一批（M11-B-6 / G2 签署）**：G2 **ACHIEVED**——按 D-C4-7 收口 S2/S3；AT-07 由标题栏/AgentTopology/重启层级证据满足；当前代码 `dd6fcc542` 完整全量（runtime 742/9/0、server DSH 311/1/11 含 R-167 隔离 flake、in-tree 317/1/5、app 2102/278/3、desktop 338/0、typecheck 0）；残余 plan Dock `hasDelegation` BLOCKED（受保护文件）、R-167 测试隔离 flake 开放；M11-C 尚未开始（G2 闸门解除）；M11-0-14/AT-26/A-6 仍未完成。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 

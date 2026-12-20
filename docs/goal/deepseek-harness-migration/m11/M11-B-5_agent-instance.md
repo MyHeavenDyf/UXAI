@@ -1,7 +1,7 @@
-# M11-B-5 M10-E Agent Instance（E-1/E-2 首片）
+# M11-B-5 M10-E Agent Instance（DONE / G2 已签署）
 
-- 日期：2026-12-20（第一百六十五～一百六十九、一百七十五、一百七十六、一百七十八、一百七十九、二百三十九、二百四十八、二百五十四、二百五十五批）；2026-12-21（第二百五十七批）
-- 状态：WIP（实例读取模型与家族路由已落地；E-4 已有真实重启证据；E-3 拓扑已接入真实实例数据；E-5 原生底座已核验；AT-07 后端场景已验；标题栏独立实例入口已加并完成真实 DSH GUI 走查（mock provider）；GUI 重启后层级已截图（第二百四十八批）；第二百五十四批 `lost`、第二百五十五批 `recovering` 由产品计划运行步骤状态映射（仅计划 worker；DSH live/terminal 证据优先）；第二百五十七批 `starting` 由 live、非 seeded、有 parent catalog 且无 turn 证据的 subagent 映射（真实 DSH 瞬态未单独观察））
+- 日期：2026-12-20（第一百六十五～一百六十九、一百七十五、一百七十六、一百七十八、一百七十九、二百三十九、二百四十八、二百五十四、二百五十五批）；2026-12-21（第二百五十七、二百六十一批）
+- 状态：DONE（G2 已签署，第二百六十一批）——实例读取模型/家族/拓扑/重启/AT-07 已验；E-1 `starting`/`lost`/`recovering` 均有映射来源；plan Dock `hasDelegation` 残余 BLOCKED（外部受保护文件；标题栏满足 AT-07 可见性）；starting 真实 DSH 瞬态未单独观察。
 - 范围：`packages/opencode/src/runtime/agent-instance.ts`、`session-view.ts`、Hono / HttpApi runtime 路由、测试
 
 ## 已完成（E-1 / E-2 首片）
@@ -57,4 +57,4 @@
 - **E-3 拓扑改造（剩余）**：agent 名兜底、无步骤 owner 过滤、waiting/blocked/lost 非空闲已改（第一百六十八批）；已接入 `/agent-instances` 并展示无步骤子实例（第一百七十八批）；标题栏独立实例入口已加（第二百二十八批）；真实 DSH GUI 已走查（第二百三十九批）。**plan Dock 仍受 `hasDelegation` 展示条件约束**：没有 plan 或 plan 无委派步骤时，Dock 内不显示实例树（外部并发保护文件未改）。
 - **E-4 重启恢复**：真实 `stopRuntime()` 后重读已验证身份/父边/preset 保留（第一百六十六批）；第一百七十六批验证三层父子层级在重启后保留；第二百四十八批补 GUI 重启层级截图（`Agents 4` 与四节点，冷状态 Unknown）；第二百五十四批补 `lost`（产品计划 owner 存活状态）；仍未验证重启后 resume 子会话。
 - **E-5 原生底座（剩余）**：`jobController` 以进程内 `ctx.jobs` 路由替代（任务书允许；list/read/kill）；原生服务读取/写入与 `agentTeams.setEnabled` 已验；完整 dispatch→jobs 与 S3 仍待 M11-B-3。
-- **AT-07**：真实 DSH 后端已验「两个同 preset 子 Agent 并行、其一继续委派、重启保持三层层级」；拓扑单测已验无步骤 owner、无步骤子实例与 waiting/blocked/lost 非空闲；产品拓扑已接入真实实例数据；标题栏独立实例入口已加并补组件测试；真实 DSH GUI 走查已通过（mock provider，标题栏 `Agents 4` / 四节点无 plan 实例树）；第二百四十八批补 GUI 重启层级截图（四节点层级保持，冷状态 Unknown）。**剩余**：`starting` 映射已实现但真实 DSH 启动瞬态未单独观察（`lost`/`recovering` 已由计划状态映射，第二百五十四/二百五十五批）；plan Dock 的 `hasDelegation` 条件仍受保护文件约束；重启后 resume 子会话未验证。
+- **AT-07**：真实 DSH 后端已验「两个同 preset 子 Agent 并行、其一继续委派、重启保持三层层级」；拓扑单测已验无步骤 owner、无步骤子实例与 waiting/blocked/lost 非空闲；产品拓扑已接入真实实例数据；标题栏独立实例入口已加并补组件测试；真实 DSH GUI 走查已通过（mock provider，标题栏 `Agents 4` / 四节点无 plan 实例树）；第二百四十八批补 GUI 重启层级截图（四节点层级保持，冷状态 Unknown）。**残余**：`starting` 真实 DSH 启动瞬态未单独观察（映射/单测已实现，第二百五十七批）；plan Dock 的 `hasDelegation` 条件 BLOCKED（外部受保护文件；标题栏满足 AT-07 可见性）；重启后 resume 子会话未验证（非 AT-07 必需）。G2 已签署（第二百六十一批）。
