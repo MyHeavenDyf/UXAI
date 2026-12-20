@@ -62,6 +62,8 @@ export type AgentInstancesEntryViewProps = {
     detail: string,
     directory?: string,
   ) => Promise<void>
+  /** Cursor polling interval while the Timeline tab is visible. */
+  timelinePollMs?: number
 }
 
 /**
@@ -140,6 +142,18 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     setTimelineError(undefined)
   })
   const timelineEvents = () => [...(trace()?.events ?? []), ...extraEvents()]
+  const appendTimelineEvents = (incoming: RuntimeTraceEvent[]) => {
+    setExtraEvents((previous) => {
+      const seen = new Set<number>()
+      for (const event of [...(trace()?.events ?? []), ...previous]) {
+        if (event.seq !== undefined) seen.add(event.seq)
+      }
+      return [
+        ...previous,
+        ...incoming.filter((event) => event.seq === undefined || !seen.has(event.seq)),
+      ]
+    })
+  }
   const loadMore = async () => {
     const instance = selected()
     if (
@@ -154,7 +168,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     setTimelineError(undefined)
     try {
       const page = await props.traceFor(traceSessionID(instance), timelineNext(), 500)
-      setExtraEvents([...extraEvents(), ...page.events])
+      appendTimelineEvents(page.events)
       setTimelineNext(page.nextFromSeq)
       setTimelineHasMore(page.hasMore)
     } catch (error) {
@@ -176,6 +190,29 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       setApproving(undefined)
     }
   }
+  createEffect(() => {
+    const instance = selected()
+    const traceFor = props.traceFor
+    if (!shown() || tab() !== "timeline" || instance === undefined || traceFor === undefined) return
+    const sessionID = traceSessionID(instance)
+    let inFlight = false
+    const timer = setInterval(() => {
+      if (inFlight || timelineLoading() || !shown() || tab() !== "timeline" || selected()?.id !== instance.id) return
+      inFlight = true
+      void traceFor(sessionID, timelineNext(), 500)
+        .then((page) => {
+          if (selected()?.id !== instance.id) return
+          appendTimelineEvents(page.events)
+          setTimelineNext(page.nextFromSeq)
+          setTimelineHasMore(page.hasMore)
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = false
+        })
+    }, props.timelinePollMs ?? 2000)
+    onCleanup(() => clearInterval(timer))
+  })
   return (
     <Show when={props.count > 0}>
       <Popover
@@ -214,7 +251,14 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
             t={props.t}
             sessionTitle={props.sessionTitle}
             onOpenSession={props.onOpenSession}
-            onInspect={props.traceFor === undefined ? undefined : (instance) => setSelected(instance)}
+            onInspect={
+              props.traceFor === undefined
+                ? undefined
+                : (instance) => {
+                    setSelected(instance)
+                    setShown(true)
+                  }
+            }
           />
           <Show when={selected()}>
             {(instance) => (

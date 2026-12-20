@@ -291,4 +291,46 @@ describe("agent instances titlebar entry", () => {
       root.remove()
     }
   })
+
+  test("polls the timeline cursor while the timeline tab is visible", async () => {
+    const traceFor = mock(async (_sessionID: string, fromSeq?: number) =>
+      fromSeq === undefined
+        ? trace
+        : {
+            ...trace,
+            events: [{ type: "assistant/message", seq: 8, time: 5, data: { turn: 1, step: 1 } }],
+            nextFromSeq: 9,
+            hasMore: false,
+          },
+    )
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(AgentInstancesEntryView, {
+          count: instances.instances.length,
+          label: "Agents",
+          title: "Agent topology",
+          sessionID: "ses_owner",
+          instances,
+          traceFor,
+          timelinePollMs: 20,
+        }),
+      root,
+    )
+    try {
+      const inspect = root.querySelector(
+        '[data-agent-topology-node="instance:dsh:a"] [data-agent-topology-inspect]',
+      ) as HTMLButtonElement | null
+      inspect?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-inspector]") !== null)).toBe(true)
+      const timelineTab = root.querySelector('[data-agent-inspector-tab="timeline"]') as HTMLButtonElement | null
+      timelineTab?.click()
+      expect(await waitFor(() => root.querySelector('[data-agent-timeline-event="8"]') !== null)).toBe(true)
+      expect(traceFor).toHaveBeenCalledWith("ses_a", 7, 500)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })
