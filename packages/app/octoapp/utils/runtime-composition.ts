@@ -252,6 +252,16 @@ export function useRuntimeComposition() {
     return (await response.json()) as T
   }
 
+  const taskAction = (planId: string, action: "pause" | "cancel", directory?: string) => {
+    const query = new URLSearchParams()
+    if (directory !== undefined && directory.length > 0) query.set("directory", directory)
+    const suffix = query.toString().length > 0 ? `?${query.toString()}` : ""
+    return request<{ ok: boolean; plan: unknown }>(
+      `/agent-tasks/${encodeURIComponent(planId)}/${action}${suffix}`,
+      { method: "POST" },
+    )
+  }
+
   return {
     projection(sessionID: string, unit: string) {
       return request<RuntimeProjection>(
@@ -312,6 +322,12 @@ export function useRuntimeComposition() {
           },
         },
       )
+    },
+    pauseTask(planId: string, directory?: string) {
+      return taskAction(planId, "pause", directory)
+    },
+    cancelTask(planId: string, directory?: string) {
+      return taskAction(planId, "cancel", directory)
     },
   }
 }

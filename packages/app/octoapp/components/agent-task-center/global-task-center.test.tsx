@@ -137,4 +137,31 @@ describe("global task center", () => {
       empty.root.remove()
     }
   })
+
+  test("selects plans and runs one batch pause action", async () => {
+    const onPause = mock(async () => {})
+    const onRefresh = mock(() => {})
+    const { root, dispose } = mount({ onPause, onRefresh })
+    try {
+      const checkbox = root.querySelector(
+        '[data-global-task="a"] [data-global-task-select]',
+      ) as HTMLInputElement | null
+      expect(checkbox).not.toBeNull()
+      if (checkbox) {
+        checkbox.checked = true
+        checkbox.dispatchEvent(new Event("change", { bubbles: true }))
+      }
+      const pause = root.querySelector("[data-global-task-pause]") as HTMLButtonElement | null
+      expect(pause).not.toBeNull()
+      expect(pause?.disabled).toBe(false)
+      pause?.click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(onPause).toHaveBeenCalledWith(["a"])
+      expect(onRefresh).toHaveBeenCalled()
+      expect((root.querySelector("[data-global-task-pause]") as HTMLButtonElement).disabled).toBe(true)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })

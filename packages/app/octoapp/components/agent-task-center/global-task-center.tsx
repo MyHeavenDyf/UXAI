@@ -57,7 +57,9 @@ export type GlobalTaskCenterViewProps = {
   loading?: boolean
   error?: string
   t?: (key: string, params?: Record<string, string | number>) => string
-  onRefresh?: () => void
+  onPause?: (planIds: string[]) => Promise<void>
+  onCancel?: (planIds: string[]) => Promise<void>
+  onRefresh?: () => void | Promise<void>
 }
 
 /** Project-level task center view; the surrounding entry owns the API read. */
@@ -67,11 +69,38 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
   const [acceptance, setAcceptance] = createSignal<TaskCenterAcceptance>("all")
   const [sort, setSort] = createSignal<TaskCenterSort>("newest")
   const [scope, setScope] = createSignal<TaskCenterScope>("all")
+  const [selected, setSelected] = createSignal<Set<string>>(new Set())
+  const [acting, setActing] = createSignal<"pause" | "cancel">()
+  const [actionError, setActionError] = createSignal<string>()
   const scopedPlans = createMemo(() =>
     filterTaskPlans(props.plans ?? [], "", "all", "newest", scope()),
   )
   const summary = createMemo(() => summarizeTaskCenter(scopedPlans()))
   const items = createMemo(() => filterTaskPlans(props.plans ?? [], query(), acceptance(), sort(), scope()))
+  const toggle = (planId: string, checked: boolean) => {
+    setSelected((previous) => {
+      const next = new Set(previous)
+      if (checked) next.add(planId)
+      else next.delete(planId)
+      return next
+    })
+  }
+  const runAction = async (action: "pause" | "cancel") => {
+    const planIds = [...selected()]
+    const callback = action === "pause" ? props.onPause : props.onCancel
+    if (planIds.length === 0 || callback === undefined || acting() !== undefined) return
+    setActing(action)
+    setActionError(undefined)
+    try {
+      await callback(planIds)
+      setSelected(new Set<string>())
+      await props.onRefresh?.()
+    } catch (error) {
+      setActionError(String(error))
+    } finally {
+      setActing(undefined)
+    }
+  }
   return (
     <div
       data-global-task-center
@@ -164,6 +193,41 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
             {summary().blockedSteps}
           </div>
         </div>
+        <Show when={props.onPause !== undefined || props.onCancel !== undefined}>
+          <div
+            data-global-task-actions
+            style={{ "margin-top": "6px", display: "flex", gap: "6px", "align-items": "center", "font-size": "11px" }}
+          >
+            <span>{t("task.center.selected", { count: selected().size })}</span>
+            <Show when={props.onPause !== undefined}>
+              <button
+                type="button"
+                data-global-task-pause
+                disabled={selected().size === 0 || acting() !== undefined}
+                onClick={() => void runAction("pause")}
+                style={{ "font-size": "11px", cursor: "pointer" }}
+              >
+                {acting() === "pause" ? t("task.center.working") : t("task.center.pause")}
+              </button>
+            </Show>
+            <Show when={props.onCancel !== undefined}>
+              <button
+                type="button"
+                data-global-task-cancel
+                disabled={selected().size === 0 || acting() !== undefined}
+                onClick={() => void runAction("cancel")}
+                style={{ "font-size": "11px", cursor: "pointer" }}
+              >
+                {acting() === "cancel" ? t("task.center.working") : t("task.center.cancel")}
+              </button>
+            </Show>
+          </div>
+        </Show>
+        <Show when={actionError()}>
+          <div data-global-task-action-error style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)" }}>
+            {t("task.center.actionError", { reason: actionError() ?? "" })}
+          </div>
+        </Show>
         <div data-global-task-list style={{ "margin-top": "6px" }}>
           <For each={items()}>
             {(plan) => (
@@ -176,7 +240,16 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
                   "font-size": "11px",
                 }}
               >
-                <div style={{ "font-weight": 600, "overflow-wrap": "anywhere" }}>{plan.title ?? plan.planId}</div>
+                <div style={{ display: "flex", gap: "6px", "align-items": "center" }}>
+                  <input
+                    type="checkbox"
+                    aria-label={plan.title ?? plan.planId}
+                    data-global-task-select={plan.planId}
+                    checked={selected().has(plan.planId)}
+                    onChange={(event) => toggle(plan.planId, event.currentTarget.checked)}
+                  />
+                  <div style={{ "font-weight": 600, "overflow-wrap": "anywhere" }}>{plan.title ?? plan.planId}</div>
+                </div>
                 <div data-global-task-acceptance-value>{t(`task.acceptance.${plan.acceptance}`)}</div>
                 <div style={{ display: "flex", gap: "6px", "flex-wrap": "wrap" }}>
                   <For each={STATUSES}>
@@ -246,7 +319,23 @@ export function GlobalTaskCenterEntry(props: GlobalTaskCenterEntryProps): JSX.El
         loading={plans.loading}
         error={plans.error === undefined ? undefined : String(plans.error)}
         t={props.t}
-        onRefresh={() => setTick((value) => value + 1)}
+        onPause={
+          composition === undefined
+            ? undefined
+            : async (planIds) => {
+                await Promise.all(planIds.map((planId) => composition.pauseTask(planId, props.directory)))
+              }
+        }
+        onCancel={
+          composition === undefined
+            ? undefined
+            : async (planIds) => {
+                await Promise.all(planIds.map((planId) => composition.cancelTask(planId, props.directory)))
+              }
+        }
+        onRefresh={() => {
+          setTick((value) => value + 1)
+        }}
       />
     </Popover>
   )
