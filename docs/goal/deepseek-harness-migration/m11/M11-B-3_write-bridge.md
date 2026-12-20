@@ -48,9 +48,11 @@
 - `TaskPlan.interrupt` / `resume` / `cancel` / `disposeStep` 增加 board plan 单写守卫；`cancelBoardPlan` 用 `withBoardWrite` 包裹产品 cancel。
 - **第一百九十二批**：新增 `interruptBoardPlan` / `resumeBoardPlan`——产品 requeue 后对 running 的 DSH 任务执行 `release`；resume 用 `TaskPlan.resume` 返回的 `requeued`/`blocked` 步骤；Hono/HttpApi 产品 continue/pause 路由对 board plan 走 adapter，legacy plan 保持 `TaskPlan`。
 - **第一百九十三批**：新增 `disposeBoardStep`——`completed` 用 operator attestation 完成 DSH 任务；DSH 只允许 in-progress 任务 complete，pending 任务先 `claim` 再 `complete`；`terminated`/`retry` 保持 board task pending；Hono/HttpApi 产品 dispose 路由对 board plan 走 adapter，legacy plan 保持 `TaskPlan.disposeStep`。
+- **第一百九十四批**：`task-bridge` 的 create 在 flag=`write` 时走 `createBoardPlan`，claim/complete/fail 对 board plan 走 `PlanBoard`；legacy plan 保持 `TaskPlan`。真实 DSH 通过 task-bridge 创建并驱动 board plan。
 - 测试（第一百九十一/一百九十二批）：`m11-b3-plan-board.test.ts` **11 pass**（cancel 依赖逆序删除、interrupt/resume release）；真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M11-B-3"` 各 **4 pass**（含真实 cancel 与 interrupt/resume）；opencode typecheck exit 0。
 - 测试（第一百九十三批）：`m11-b3-plan-board.test.ts` **13 pass**（新增 dispose completed 与 pending→claim→complete）；真实 DSH 0.3/0.2.2 `M11-B-3` 各 **4 pass**（含真实 dispose completed）；opencode typecheck exit 0。
-- 仍限制：产品 API 读/SSE、host 恢复/`task-bridge`、jobs、S3、`status/ready` 实时合并 DSH 未做。
+- 测试（第一百九十四批）：真实 DSH 0.3/0.2.2 `M11-B-3` 各 **5 pass**（新增 task-bridge create/claim/complete/fail）；`m8-b05-bridges.test.ts` **25 pass**；opencode typecheck exit 0。
+- 仍限制：产品 API 读/SSE、host 恢复（service 侧）、jobs、S3、`status/ready` 实时合并 DSH 未做。
 
 ### 下一步（尚未实现）
 
@@ -62,6 +64,6 @@
 
 - **产品写适配未切换**：`task-plan.ts` / `task-registry` / `dispatch.ts` 仍写自有表；尚未改为读/写 DSH `agentTeams` / `goals` / `jobs`。
 - 产品任务板写前启用与 CAS 冲突回读已落地（第一百六十二批）；`TeamProjection.failure` 已于第一百七十九批透出到 Agent Instance 与拓扑；工具面快照已记录（第一百八十批：0.3 52 / 0.2.2 53，9 个 `octo_plan_*` 仍暴露）；`octo_plan_*` 薄包装/下线、双写守卫测试、CAS 冲突后的自动重试/人工处置 UI 仍未实现。
-- Phase 0 映射/开关已落地（第一百八十七批）；Phase 1 `plan-board` 写适配已落地（第一百八十八批，flag 默认 `off`），真实 DSH 0.3/0.2.2 create/claim/complete 各 3 pass（第一百八十九批）；fail 依赖回退（第一百九十批）、board cancel（第一百九十一批）、board pause/resume（第一百九十二批）、board dispose（第一百九十三批）已落地；但 `plan.step` 行仍作为 overlay/cache，status/ready 未实时合并 DSH，host 恢复/`task-bridge` 未收口。
+- Phase 0 映射/开关已落地（第一百八十七批）；Phase 1 `plan-board` 写适配已落地（第一百八十八批，flag 默认 `off`），真实 DSH 0.3/0.2.2 create/claim/complete 各 3 pass（第一百八十九批）；fail 依赖回退（第一百九十批）、board cancel（第一百九十一批）、board pause/resume（第一百九十二批）、board dispose（第一百九十三批）、task-bridge 路由（第一百九十四批）已落地；但 `plan.step` 行仍作为 overlay/cache，status/ready 未实时合并 DSH，host 恢复（service 侧）未收口。
 - jobs 写桥未做（仅 team tasks + goals）。
 - 因此 S2 仍是 WIP；未宣称单一事实源完成，也未删除自有写路径（避免双写/断流）。
