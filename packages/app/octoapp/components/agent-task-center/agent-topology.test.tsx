@@ -111,9 +111,9 @@ describe("agent topology", () => {
       rootID: "dsh:root",
       requestedID: "dsh:root",
       instances: [
-        { instanceID: "dsh:root", productSessionID: "ses_owner", preset: "octo-passthrough", status: "idle", live: true },
+        { id: "dsh:root", productSessionID: "ses_owner", preset: "octo-passthrough", status: "idle", live: true },
         {
-          instanceID: "dsh:a",
+          id: "dsh:a",
           productSessionID: "ses_a",
           parentInstanceID: "dsh:root",
           preset: "octo_make",
@@ -121,7 +121,7 @@ describe("agent topology", () => {
           status: "succeeded",
         },
         {
-          instanceID: "dsh:b",
+          id: "dsh:b",
           productSessionID: "ses_b",
           parentInstanceID: "dsh:root",
           preset: "octo_make",
@@ -129,7 +129,7 @@ describe("agent topology", () => {
           status: "succeeded",
         },
         {
-          instanceID: "dsh:g",
+          id: "dsh:g",
           productSessionID: "ses_g",
           preset: "octo_make",
           parentInstanceID: "dsh:a",
@@ -168,9 +168,9 @@ describe("agent topology", () => {
       rootID: "dsh:root",
       requestedID: "dsh:root",
       instances: [
-        { instanceID: "dsh:root", productSessionID: "ses_owner", preset: "octo-passthrough", status: "idle", live: true },
+        { id: "dsh:root", productSessionID: "ses_owner", preset: "octo-passthrough", status: "idle", live: true },
         {
-          instanceID: "dsh:a",
+          id: "dsh:a",
           productSessionID: "ses_a",
           parentInstanceID: "dsh:root",
           preset: "octo_make",
@@ -178,7 +178,7 @@ describe("agent topology", () => {
           status: "running",
         },
         {
-          instanceID: "dsh:b",
+          id: "dsh:b",
           productSessionID: "ses_b",
           parentInstanceID: "dsh:root",
           preset: "octo_make",
@@ -186,7 +186,7 @@ describe("agent topology", () => {
           status: "waiting_tool",
         },
         {
-          instanceID: "dsh:g",
+          id: "dsh:g",
           productSessionID: "ses_g",
           parentInstanceID: "dsh:a",
           preset: "octo_make",
@@ -226,9 +226,9 @@ describe("agent topology", () => {
         rootID: "dsh:root",
         requestedID: "dsh:root",
         instances: [
-          { instanceID: "dsh:root", productSessionID: "ses_owner", status: "idle" },
-          { instanceID: "dsh:child", productSessionID: "ses_child", agent: "octo_code", status: "waiting_tool" },
-          { instanceID: "dsh:lost", productSessionID: "ses_lost", status: "lost" },
+          { id: "dsh:root", productSessionID: "ses_owner", status: "idle" },
+          { id: "dsh:child", productSessionID: "ses_child", agent: "octo_code", status: "waiting_tool" },
+          { id: "dsh:lost", productSessionID: "ses_lost", status: "lost" },
         ],
       },
     )
@@ -245,11 +245,11 @@ describe("agent topology", () => {
       rootID: "dsh:root",
       requestedID: "dsh:root",
       instances: [
-        { instanceID: "dsh:root", productSessionID: "ses_owner", status: "idle" },
-        { instanceID: "dsh:failed", status: "failed" },
-        { instanceID: "dsh:cancelled", status: "cancelled" },
-        { instanceID: "dsh:succeeded", status: "succeeded" },
-        { instanceID: "dsh:unknown", status: "unknown" },
+        { id: "dsh:root", productSessionID: "ses_owner", status: "idle" },
+        { id: "dsh:failed", status: "failed" },
+        { id: "dsh:cancelled", status: "cancelled" },
+        { id: "dsh:succeeded", status: "succeeded" },
+        { id: "dsh:unknown", status: "unknown" },
       ],
     })
     expect(nodes.map((node) => node.status)).toEqual(["idle", "failed", "cancelled", "succeeded", "unknown"])
@@ -347,20 +347,20 @@ describe("agent topology", () => {
         requestedID: "dsh:root",
         instances: [
           {
-            instanceID: "dsh:root",
+            id: "dsh:root",
             productSessionID: "ses_owner",
             status: "idle",
             teamFailure: 'team task "task-2" revision is not contiguous',
           },
           {
-            instanceID: "dsh:a",
+            id: "dsh:a",
             productSessionID: "ses_a",
             parentInstanceID: "dsh:root",
             agent: "octo_make",
             status: "succeeded",
           },
           {
-            instanceID: "dsh:g",
+            id: "dsh:g",
             productSessionID: "ses_g",
             parentInstanceID: "dsh:a",
             agent: "octo_make",

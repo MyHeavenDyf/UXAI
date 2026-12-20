@@ -28,15 +28,15 @@ mock.module("@opencode-ai/ui/popover", () => ({
   Popover: (props: { trigger?: JSX.Element; children?: JSX.Element }): JSX.Element => [props.trigger, props.children],
 }))
 
-const { AgentInstancesEntryView } = await import("./agent-instances-entry")
+const { AgentInstancesEntry, AgentInstancesEntryView } = await import("./agent-instances-entry")
 
 const instances: RuntimeAgentInstances = {
   rootID: "dsh:root",
   requestedID: "dsh:root",
   instances: [
-    { instanceID: "dsh:root", productSessionID: "ses_owner", preset: "octo-passthrough", status: "idle", live: true },
+    { id: "dsh:root", productSessionID: "ses_owner", preset: "octo-passthrough", status: "idle", live: true },
     {
-      instanceID: "dsh:a",
+      id: "dsh:a",
       productSessionID: "ses_a",
       parentInstanceID: "dsh:root",
       preset: "octo_make",
@@ -44,7 +44,7 @@ const instances: RuntimeAgentInstances = {
       status: "running",
     },
     {
-      instanceID: "dsh:b",
+      id: "dsh:b",
       productSessionID: "ses_b",
       parentInstanceID: "dsh:root",
       preset: "octo_make",
@@ -52,7 +52,7 @@ const instances: RuntimeAgentInstances = {
       status: "waiting_tool",
     },
     {
-      instanceID: "dsh:g",
+      id: "dsh:g",
       productSessionID: "ses_g",
       parentInstanceID: "dsh:a",
       preset: "octo_make",
@@ -100,6 +100,28 @@ describe("agent instances titlebar entry", () => {
     try {
       expect(root.querySelector("[data-agent-instances-entry]")).toBeNull()
       expect(root.textContent).toBe("")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("mounts in the titlebar without a SyncProvider", () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(AgentInstancesEntry, {
+          sessionID: "ses_owner",
+          instances,
+          language: { t: (key: string) => key },
+          onOpenSession: () => {},
+        }),
+      root,
+    )
+    try {
+      expect(root.querySelector("[data-agent-instances-entry]")).not.toBeNull()
+      expect(root.querySelectorAll("[data-agent-topology-node]")).toHaveLength(4)
     } finally {
       dispose()
       root.remove()

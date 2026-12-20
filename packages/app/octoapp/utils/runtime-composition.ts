@@ -56,7 +56,7 @@ export type RuntimeQueuedRoute = {
 
 /** One member of the DSH agent family, as the Agent Instance route reports it. */
 export type RuntimeAgentInstance = {
-  instanceID: string
+  id: string
   productSessionID?: string
   parentInstanceID?: string
   parentDSHSessionID?: string

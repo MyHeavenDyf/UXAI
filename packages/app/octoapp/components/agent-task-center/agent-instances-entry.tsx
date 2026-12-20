@@ -1,10 +1,19 @@
-import { Show, createMemo, createResource, createSignal } from "solid-js"
+import { Show, createMemo, createResource, createSignal, onCleanup } from "solid-js"
 import { useNavigate, useParams } from "@solidjs/router"
 import { Popover } from "@opencode-ai/ui/popover"
 import { useSync } from "@/context/sync"
 import { useLanguage } from "@/context/language"
 import type { RuntimeAgentInstances } from "@/utils/runtime-composition"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
+
+/** The titlebar is mounted above the per-session SyncProvider. */
+function optionalSync() {
+  try {
+    return useSync()
+  } catch {
+    return undefined
+  }
+}
 
 export type AgentInstancesEntryViewProps = {
   instances?: RuntimeAgentInstances
@@ -75,28 +84,43 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
  * so the titlebar exposes the same instance tree independently of the Dock.
  * It is hidden when the runtime has no agent instances for the session.
  */
-export function AgentInstancesEntry(props: { sessionID?: string; instances?: RuntimeAgentInstances } = {}) {
-  const params = useParams()
-  const navigate = useNavigate()
-  const language = useLanguage()
-  const sync = useSync()
+export function AgentInstancesEntry(
+  props: {
+    sessionID?: string
+    instances?: RuntimeAgentInstances
+    /** Test/isolated mounts can supply the surrounding titlebar contexts. */
+    language?: { t: (key: string, params?: Record<string, string | number>) => string }
+    onOpenSession?: (sessionID: string) => void
+  } = {},
+) {
+  const params = props.sessionID === undefined ? useParams() : undefined
+  const navigate = props.onOpenSession === undefined ? useNavigate() : undefined
+  const language = props.language ?? (useLanguage() as { t: (key: string, params?: Record<string, string | number>) => string })
+  const sync = optionalSync()
   const composition = props.instances === undefined ? optionalRuntimeComposition() : undefined
   const sessionID = () => {
     if (props.sessionID !== undefined) return props.sessionID
-    const id = params.id
+    const id = params?.id
     return typeof id === "string" && id.length > 0 ? id : undefined
   }
+  const [tick, setTick] = createSignal(0)
+  if (props.instances === undefined && composition !== undefined) {
+    const timer = setInterval(() => setTick((value) => value + 1), 2000)
+    onCleanup(() => clearInterval(timer))
+  }
   const [instances] = createResource(
-    () => (props.instances === undefined && composition !== undefined ? sessionID() : undefined),
-    async (id) => {
-      if (composition === undefined) return undefined
-      return composition.agentInstances(id).catch(() => undefined)
+    () => {
+      if (props.instances !== undefined || composition === undefined) return undefined
+      const id = sessionID()
+      if (id === undefined) return undefined
+      return { id, tick: tick() }
     },
+    async (source) => composition?.agentInstances(source.id).catch(() => undefined),
   )
   const runtime = () => props.instances ?? instances()
   const count = createMemo(() => runtime()?.instances.length ?? 0)
   const sessionTitle = (id: string) => {
-    const info = sync.session.get(id)
+    const info = sync?.session.get(id)
     return info ? (info.title ?? id) : undefined
   }
   return (
@@ -108,7 +132,7 @@ export function AgentInstancesEntry(props: { sessionID?: string; instances?: Run
       title={language.t("task.topology.title")}
       t={language.t}
       sessionTitle={sessionTitle}
-      onOpenSession={(id) => navigate(`/make/${id}`)}
+      onOpenSession={props.onOpenSession ?? ((id) => navigate?.(`/make/${id}`))}
     />
   )
 }

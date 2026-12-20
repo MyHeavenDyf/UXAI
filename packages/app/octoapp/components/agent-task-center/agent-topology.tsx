@@ -169,10 +169,10 @@ export function buildAgentTopology(plan: TopologyPlan, runtime?: RuntimeAgentIns
   const instanceStatus = new Map<string, TopologyNodeStatus>()
   for (const instance of runtime?.instances ?? []) {
     const key =
-      instance.instanceID === runtime?.rootID || instance.productSessionID === plan.sessionID
+      instance.id === runtime?.rootID || instance.productSessionID === plan.sessionID
         ? "owner"
         : (instance.productSessionID === undefined ? undefined : nodeBySession.get(instance.productSessionID)) ??
-          `instance:${instance.instanceID}`
+          `instance:${instance.id}`
     let node = nodes.get(key)
     if (node === undefined) {
       node = { key, steps: [], status: "idle", running: false }
@@ -187,11 +187,11 @@ export function buildAgentTopology(plan: TopologyPlan, runtime?: RuntimeAgentIns
       const agent = instance.agent ?? instance.preset
       if (agent !== undefined) node.agent = agent
     }
-    instanceNodeKey.set(instance.instanceID, key)
+    instanceNodeKey.set(instance.id, key)
     instanceStatus.set(key, instanceNodeStatus(instance.status))
   }
   for (const instance of runtime?.instances ?? []) {
-    const key = instanceNodeKey.get(instance.instanceID)
+    const key = instanceNodeKey.get(instance.id)
     if (key === undefined || key === "owner") continue
     const node = nodes.get(key)
     if (node === undefined) continue
