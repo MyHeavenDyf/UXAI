@@ -1716,6 +1716,7 @@ function ReasoningPartDisplay(
   },
 ) {
   const data = useData()
+  const i18n = useI18n()
   const part = () => props.part as ReasoningPart
   const streaming = createMemo(
     () =>
@@ -1769,16 +1770,16 @@ function ReasoningPartDisplay(
           fallback={
             <>
               <Show when={props.opening}>
-                <TextShimmer text="深度思考" />
+                <TextShimmer text={i18n.t("ui.messagePart.reasoning.thinking")} />
               </Show>
               <PacedMarkdown text={text()} cacheKey={part().id} streaming={streaming()} />
             </>
           }
         >
           <button data-slot="reasoning-part-header" onClick={() => setOpen((v) => !v)}>
-            <span data-slot="reasoning-part-title">已深度思考</span>
+            <span data-slot="reasoning-part-title">{i18n.t("ui.messagePart.reasoning.thought")}</span>
             <Show when={duration()}>
-              <span data-slot="reasoning-part-duration">（用时{duration()}）</span>
+              <span data-slot="reasoning-part-duration">{i18n.t("ui.messagePart.reasoning.duration", { duration: duration() })}</span>
             </Show>
             <span data-slot="reasoning-part-chevron" data-open={open() || undefined}>
               <Icon name="chevron-down" size="small" />

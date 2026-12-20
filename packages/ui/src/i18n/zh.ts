@@ -65,6 +65,9 @@ export const dict = {
 
   "ui.messagePart.questions.dismissed": "问题已忽略",
   "ui.messagePart.compaction": "会话已压缩",
+  "ui.messagePart.reasoning.thinking": "深度思考",
+  "ui.messagePart.reasoning.thought": "已深度思考",
+  "ui.messagePart.reasoning.duration": "（用时{{duration}}）",
   "ui.messagePart.context.read.one": "{{count}} 次读取",
   "ui.messagePart.context.read.other": "{{count}} 次读取",
   "ui.messagePart.context.search.one": "{{count}} 次搜索",

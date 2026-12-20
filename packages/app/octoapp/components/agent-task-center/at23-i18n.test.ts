@@ -576,6 +576,14 @@ describe("M11-0-7 AT-23", () => {
         "../../../../ui/src/components/markdown.tsx",
         ['i18n.t("ui.markdown.expandCode")', 'i18n.t("ui.markdown.collapseCode")'],
       ],
+      [
+        "../../../../ui/src/components/message-part.tsx",
+        [
+          'i18n.t("ui.messagePart.reasoning.thinking")',
+          'i18n.t("ui.messagePart.reasoning.thought")',
+          'i18n.t("ui.messagePart.reasoning.duration"',
+        ],
+      ],
     ]
     for (const [path, needles] of sources) {
       const source = await Bun.file(new URL(path, import.meta.url)).text()
@@ -633,6 +641,9 @@ describe("M11-0-7 AT-23", () => {
     const uiMarkdown = await Bun.file(new URL("../../../../ui/src/components/markdown.tsx", import.meta.url)).text()
     expect(uiMarkdown).not.toContain('label.textContent = "展开"')
     expect(uiMarkdown).not.toContain('label.textContent = "收起"')
+    expect(uiMessagePart).not.toContain('<TextShimmer text="深度思考" />')
+    expect(uiMessagePart).not.toContain(">已深度思考<")
+    expect(uiMessagePart).not.toContain("（用时{duration()}）")
   })
 
   test("insight-turn 关键中文标签已改走 i18n", async () => {
