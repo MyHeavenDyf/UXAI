@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
-import { createComponent, createSignal } from "solid-js"
+import { createComponent, createSignal, onMount } from "solid-js"
 import { render } from "solid-js/web"
 import type {
   GlobalSidebarActivityResponse,
@@ -39,6 +39,7 @@ const dialogContext = await import("@opencode-ai/ui/context/dialog")
 const sdkContext = await import("@/context/global-sdk")
 const languageContext = await import("@/context/language")
 const { PermissionDialog } = await import("@/components/permission-dialog")
+const { DialogArchivedSessions } = await import("./dialog-archived-sessions")
 const serverContext = await import("@/context/server")
 const platformContext = await import("@/context/platform")
 
@@ -92,22 +93,33 @@ const bootstrap: GlobalSidebarBootstrapResponse = {
   version: "1",
 }
 
+const groupTwo: SidebarGroup = {
+  ...group,
+  id: "g2",
+  name: "Group Two",
+  position: 1,
+}
+
 const summary: GlobalSidebarProjectsSummaryResponse = {
   project: project("p1", "/tmp/a"),
-  groups: { items: [group], nextCursor: undefined, total: 1 },
-  groupCount: 1,
+  groups: { items: [group, groupTwo], nextCursor: undefined, total: 2 },
+  groupCount: 2,
   draftCount: 0,
   pinned: { items: [], nextCursor: undefined, total: 0 },
-  scheduled: { items: [], nextCursor: undefined, total: 0 },
-  recent: { items: [session("s1")], nextCursor: undefined, total: 1 },
+  scheduled: {
+    items: [{ ...session("s_sched"), scheduled: true, section: "scheduled" }],
+    nextCursor: undefined,
+    total: 1,
+  },
+  recent: { items: [session("s1"), session("s2")], nextCursor: undefined, total: 2 },
   activity: { running: 0, pending: 0 },
 }
 
 const groupSessions: GlobalSidebarGroupsSessionsResponse = {
   group,
-  items: [session("gs1")],
+  items: [session("gs1"), session("gs2")],
   nextCursor: undefined,
-  total: 1,
+  total: 2,
 }
 
 test("read-only V2 sidebar expands projects and groups without opening a directory-scoped client", async () => {
@@ -138,6 +150,12 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   const restoreCalls: string[] = []
   const relocateCalls: Array<{ id: string; path: string }> = []
   const removedLoads: number[] = []
+  const sessionUpdateCalls: unknown[] = []
+  const sessionReorderCalls: unknown[] = []
+  const createGroupCalls: unknown[] = []
+  const reorderGroupCalls: unknown[] = []
+  const reorderGroupSessionCalls: unknown[] = []
+  const dialogShows: unknown[] = []
   const store = {
     bootstrap: () => bootstrapData(),
     ready: () => true,
@@ -215,6 +233,27 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     moveSessionToGroup: async (projectId: string, scope: string, sessionId: string, groupId: string | null) => {
       moveCalls.push({ projectId, scope, sessionId, groupId })
     },
+    updateSession: async (sessionId: string, input: unknown) => {
+      sessionUpdateCalls.push({ sessionId, input })
+      return { ...session(sessionId), ...(input as object) }
+    },
+    reorderSessions: async (input: { sessionIds: string[] }) => {
+      sessionReorderCalls.push(input)
+      return { sessionIds: input.sessionIds }
+    },
+    archivedSessions: async () => ({ items: [{ ...session("s_arch"), archived: true }], nextCursor: undefined, total: 1 }),
+    createGroup: async (projectId: string, scope: string, name: string) => {
+      createGroupCalls.push({ projectId, scope, name })
+      return { ...group, id: "g-new", name }
+    },
+    reorderGroups: async (projectId: string, scope: string, ids: string[]) => {
+      reorderGroupCalls.push({ projectId, scope, ids })
+      return { ids }
+    },
+    reorderGroupSessions: async (projectId: string, scope: string, groupId: string, sessionIds: string[]) => {
+      reorderGroupSessionCalls.push({ projectId, scope, groupId, sessionIds })
+      return { sessionIds }
+    },
     renameGroup: async (projectId: string, groupId: string, scope: string, name: string) => {
       renameCalls.push({ projectId, groupId, scope, name })
     },
@@ -274,7 +313,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   const locationSpy = spyOn(router, "useLocation").mockReturnValue({ pathname: "/make" } as never)
   const dialogSpy = spyOn(dialogContext, "useDialog").mockReturnValue({
     active: undefined,
-    show: () => {},
+    show: (fn: unknown) => {
+      dialogShows.push(fn)
+    },
     close: () => {},
   } as never)
   const sdkSpy = spyOn(sdkContext, "useGlobalSDK").mockReturnValue({
@@ -309,8 +350,68 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(loadSummaryCalls).toBe(1)
     expect(container.textContent).toContain("Group One")
+    expect(container.textContent).toContain("定时任务")
+    expect(container.textContent).toContain("s_sched")
     expect(container.textContent).toContain("s1")
     expect(touchCalls).toBe(0)
+
+    container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
+    const pinSession = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "置顶会话",
+    )
+    pinSession!.click()
+    await Bun.sleep(0)
+    expect(sessionUpdateCalls[0]).toMatchObject({
+      sessionId: "s1",
+      input: { scope: "make", projectId: "p1", pinned: true },
+    })
+
+    container.querySelector<HTMLButtonElement>('[data-session-id="s2"] [aria-label="会话操作"]')!.click()
+    const moveSessionUp = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "上移",
+    )
+    moveSessionUp!.click()
+    await Bun.sleep(0)
+    expect(sessionReorderCalls[0]).toMatchObject({
+      scope: "make",
+      projectId: "p1",
+      section: "recent",
+      sessionIds: ["s2", "s1"],
+    })
+
+    container.querySelector<HTMLButtonElement>('[data-session-id="s2"] [aria-label="会话操作"]')!.click()
+    const archiveSession = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "归档会话",
+    )
+    archiveSession!.click()
+    await Bun.sleep(0)
+    expect(sessionUpdateCalls.at(-1)).toMatchObject({
+      sessionId: "s2",
+      input: { scope: "make", projectId: "p1", archived: true },
+    })
+
+    promptSpy.mockReturnValueOnce("New Group")
+    container.querySelector<HTMLButtonElement>('[aria-label="新建分组"]')!.click()
+    await Bun.sleep(0)
+    expect(createGroupCalls[0]).toMatchObject({ projectId: "p1", scope: "make", name: "New Group" })
+
+    container.querySelector<HTMLButtonElement>('[data-group-id="g2"] [aria-label="分组操作"]')!.click()
+    const moveGroupUp = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "上移分组",
+    )
+    moveGroupUp!.click()
+    await Bun.sleep(0)
+    expect(reorderGroupCalls[0]).toMatchObject({
+      projectId: "p1",
+      scope: "make",
+      ids: ["g2", "g1"],
+    })
+
+    const memoryButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "记忆",
+    )
+    memoryButton!.click()
+    expect(dialogShows).toHaveLength(1)
 
     container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="在该项目新建会话"]')!.click()
     expect(navigateCalls.at(-1)).toBe("/make?projectId=p1")
@@ -322,6 +423,18 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(loadGroupCalls).toBeGreaterThanOrEqual(1)
     expect(container.textContent).toContain("gs1")
+    container.querySelector<HTMLButtonElement>('[data-session-id="gs2"] [aria-label="会话操作"]')!.click()
+    const moveGroupSessionUp = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "上移",
+    )
+    moveGroupSessionUp!.click()
+    await Bun.sleep(0)
+    expect(reorderGroupSessionCalls[0]).toMatchObject({
+      projectId: "p1",
+      scope: "make",
+      groupId: "g1",
+      sessionIds: ["gs2", "gs1"],
+    })
 
     const collapseAll = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "全部收起",
@@ -508,6 +621,13 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
 
     container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="项目操作"]')!.click()
     await Bun.sleep(0)
+    const archivedEntry = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "已归档会话",
+    )
+    archivedEntry!.click()
+    expect(dialogShows).toHaveLength(2)
+    container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="项目操作"]')!.click()
+    await Bun.sleep(0)
     const blockedRemove = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "从侧栏移除",
     )
@@ -567,5 +687,77 @@ test("permission dialog shows the task, project, and original directory", () => 
   } finally {
     dispose()
     languageSpy.mockRestore()
+  }
+})
+
+test("archived sessions dialog searches, restores, and opens archived sessions", async () => {
+  const sidebarContext = await import("@/context/global-sidebar")
+  const dialog = dialogContext.useDialog
+  const archived = [
+    { ...session("arch-1"), title: "Archived One", archived: true, section: "archived" as const },
+    { ...session("arch-2"), title: "Archived Two", archived: true, section: "archived" as const },
+  ]
+  const updateCalls: unknown[] = []
+  const navigateCalls: string[] = []
+  const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue({
+    archivedSessions: async () => ({ items: archived, nextCursor: undefined, total: 2 }),
+    updateSession: async (sessionId: string, input: unknown) => {
+      updateCalls.push({ sessionId, input })
+      return { ...session(sessionId), archived: false }
+    },
+  } as never)
+  const navigateSpy = spyOn(router, "useNavigate").mockReturnValue(((to: string) => navigateCalls.push(to)) as never)
+  const confirmSpy = spyOn(window, "confirm").mockReturnValue(true)
+  const container = document.createElement("div")
+  document.body.append(container)
+  const Host = () => {
+    const dialogApi = dialog()
+    onMount(() =>
+      dialogApi.show(() =>
+        createComponent(DialogArchivedSessions, { projectId: "p1", projectName: "Project One" }),
+      ),
+    )
+    return null
+  }
+  const dispose = render(
+    () => createComponent(dialogContext.DialogProvider, { children: (() => createComponent(Host, {})) as never }),
+    container,
+  )
+  try {
+    await Bun.sleep(30)
+    expect(document.body.textContent).toContain("Archived One")
+    expect(document.body.textContent).toContain("Archived Two")
+    const search = document.body.querySelector<HTMLInputElement>('input[aria-label="搜索已归档会话"]')!
+    search.value = "Two"
+    search.dispatchEvent(new Event("input", { bubbles: true }))
+    await Bun.sleep(0)
+    expect(document.body.textContent).not.toContain("Archived One")
+    expect(document.body.textContent).toContain("Archived Two")
+    const restore = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "恢复",
+    )
+    restore!.click()
+    await Bun.sleep(0)
+    expect(updateCalls[0]).toMatchObject({
+      sessionId: "arch-2",
+      input: { scope: "make", projectId: "p1", archived: false },
+    })
+    expect(document.body.textContent).not.toContain("Archived Two")
+    search.value = ""
+    search.dispatchEvent(new Event("input", { bubbles: true }))
+    await Bun.sleep(0)
+    const open = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "打开",
+    )
+    open!.click()
+    await Bun.sleep(0)
+    expect(navigateCalls.at(-1)).toBe("/make/arch-1")
+  } finally {
+    dispose()
+    container.remove()
+    sidebarSpy.mockRestore()
+    navigateSpy.mockRestore()
+    confirmSpy.mockRestore()
+    document.querySelector("[data-component=dialog]")?.parentElement?.remove()
   }
 })

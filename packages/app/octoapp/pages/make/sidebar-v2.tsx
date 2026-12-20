@@ -7,9 +7,11 @@ import type {
   SidebarProject,
   SidebarSession,
 } from "@opencode-ai/sdk/v2/client"
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, type JSX } from "solid-js"
 import { useLocation, useNavigate } from "@solidjs/router"
 import { SidebarShell } from "@/components/sidebar-shell"
+import { useDialog } from "@opencode-ai/ui/context/dialog"
+import { DialogArchivedSessions } from "./dialog-archived-sessions"
 import { useGlobalSidebar } from "@/context/global-sidebar"
 import { useLayout } from "@/context/layout"
 import { useMakeGroupsContext } from "@/context/make-groups"
@@ -340,19 +342,28 @@ function SearchPanel(props: {
   )
 }
 
-function SectionLabel(props: { children: string; total?: number }) {
+function SectionLabel(props: { children: string; total?: number; action?: JSX.Element }) {
   return (
     <div class="flex items-center gap-1 px-3 pt-2 pb-1 text-[11px] leading-4" style={{ color: "#999" }}>
       <span>{props.children}</span>
       <Show when={props.total !== undefined}>
         <span>{props.total}</span>
       </Show>
+      <Show when={props.action}>
+        <span class="ml-auto">{props.action}</span>
+      </Show>
     </div>
   )
 }
 
-function SessionRow(props: { session: SidebarSession; groups?: SidebarGroup[] }) {
+function SessionRow(props: {
+  session: SidebarSession
+  groups?: SidebarGroup[]
+  siblings?: SidebarSession[]
+  onReorder?: (ids: string[]) => Promise<void> | void
+}) {
   const sidebar = useGlobalSidebar()
+  const shared = useMakeGroupsContext()
   const navigate = useNavigate()
   const location = useLocation()
   const server = useServer()
@@ -360,23 +371,81 @@ function SessionRow(props: { session: SidebarSession; groups?: SidebarGroup[] })
   const [busy, setBusy] = createSignal(false)
   const active = () => location.pathname === `/make/${props.session.id}`
   const canMove = () => !!props.session.groupId || (props.groups?.length ?? 0) > 0
+  const index = () => (props.siblings ?? []).findIndex((item) => item.id === props.session.id)
+  const canMoveOrder = (delta: number) => {
+    const target = index() + delta
+    return index() >= 0 && target >= 0 && target < (props.siblings?.length ?? 0)
+  }
   const open = () => {
     sidebar.markProjectRecent(props.session.projectId)
     if (props.session.directory) server.projects.touch(props.session.directory)
     navigate(`/make/${props.session.id}`)
+  }
+  const reportError = (title: string, err: unknown) => {
+    showOctoToast({ title, description: err instanceof Error ? err.message : String(err), variant: "error" })
   }
   const move = async (groupId: string | null) => {
     if (busy()) return
     setBusy(true)
     setMenuOpen(false)
     try {
-      await sidebar.moveSessionToGroup(props.session.projectId, "make", props.session.id, groupId)
+      if (shared) {
+        if (groupId) await shared.moveSessionToGroup(props.session.id, groupId)
+        else await shared.removeSessionFromGroup(props.session.id)
+      } else {
+        await sidebar.moveSessionToGroup(props.session.projectId, "make", props.session.id, groupId)
+      }
     } catch (err) {
-      showOctoToast({
-        title: "移动会话失败",
-        description: err instanceof Error ? err.message : String(err),
-        variant: "error",
+      reportError("移动会话失败", err)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const togglePin = async () => {
+    if (busy()) return
+    setBusy(true)
+    setMenuOpen(false)
+    try {
+      await sidebar.updateSession(props.session.id, {
+        scope: "make",
+        projectId: props.session.projectId,
+        pinned: !props.session.pinned,
       })
+    } catch (err) {
+      reportError("置顶会话失败", err)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const moveOrder = async (delta: number) => {
+    if (busy() || !props.onReorder || !canMoveOrder(delta)) return
+    const ids = (props.siblings ?? []).map((item) => item.id)
+    const [id] = ids.splice(index(), 1)
+    ids.splice(index() + delta, 0, id)
+    setBusy(true)
+    setMenuOpen(false)
+    try {
+      await props.onReorder(ids)
+    } catch (err) {
+      reportError("调整会话顺序失败", err)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const archive = async () => {
+    if (busy()) return
+    if (!window.confirm(`归档会话“${props.session.title || "未命名会话"}”？`)) return
+    setBusy(true)
+    setMenuOpen(false)
+    try {
+      await sidebar.updateSession(props.session.id, {
+        scope: "make",
+        projectId: props.session.projectId,
+        archived: true,
+      })
+      if (active()) navigate(`/make?projectId=${encodeURIComponent(props.session.projectId)}`)
+    } catch (err) {
+      reportError("归档会话失败", err)
     } finally {
       setBusy(false)
     }
@@ -400,43 +469,76 @@ function SessionRow(props: { session: SidebarSession; groups?: SidebarGroup[] })
             <span class="shrink-0 text-[10px]" style={{ color: "#999" }}>◷</span>
           </Show>
         </button>
-        <Show when={canMove()}>
-          <button
-            type="button"
-            class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
-            title="会话操作"
-            aria-label="会话操作"
-            disabled={busy()}
-            onClick={() => setMenuOpen((value) => !value)}
-          >
-            ⋯
-          </button>
-        </Show>
+        <button
+          type="button"
+          class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
+          title="会话操作"
+          aria-label="会话操作"
+          disabled={busy()}
+          onClick={() => setMenuOpen((value) => !value)}
+        >
+          ⋯
+        </button>
       </div>
       <Show when={menuOpen()}>
         <div class="mx-2 mb-1 flex flex-col rounded-[8px] border border-black/10 p-1">
-          <Show when={props.session.groupId}>
+          <button
+            type="button"
+            class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+            onClick={() => void togglePin()}
+          >
+            {props.session.pinned ? "取消置顶" : "置顶会话"}
+          </button>
+          <Show when={props.onReorder && (props.siblings?.length ?? 0) > 1}>
             <button
               type="button"
-              class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
-              onClick={() => void move(null)}
+              class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5 disabled:opacity-40"
+              disabled={!canMoveOrder(-1)}
+              onClick={() => void moveOrder(-1)}
             >
-              移出分组
+              上移
+            </button>
+            <button
+              type="button"
+              class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5 disabled:opacity-40"
+              disabled={!canMoveOrder(1)}
+              onClick={() => void moveOrder(1)}
+            >
+              下移
             </button>
           </Show>
-          <For each={props.groups ?? []}>
-            {(group) => (
-              <Show when={group.id !== props.session.groupId}>
-                <button
-                  type="button"
-                  class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
-                  onClick={() => void move(group.id)}
-                >
-                  移到 {group.name}
-                </button>
-              </Show>
-            )}
-          </For>
+          <button
+            type="button"
+            class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+            style={{ color: "#C7254E" }}
+            onClick={() => void archive()}
+          >
+            归档会话
+          </button>
+          <Show when={canMove()}>
+            <Show when={props.session.groupId}>
+              <button
+                type="button"
+                class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+                onClick={() => void move(null)}
+              >
+                移出分组
+              </button>
+            </Show>
+            <For each={props.groups ?? []}>
+              {(group) => (
+                <Show when={group.id !== props.session.groupId}>
+                  <button
+                    type="button"
+                    class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+                    onClick={() => void move(group.id)}
+                  >
+                    移到 {group.name}
+                  </button>
+                </Show>
+              )}
+            </For>
+          </Show>
         </div>
       </Show>
     </div>
@@ -446,14 +548,22 @@ function SessionRow(props: { session: SidebarSession; groups?: SidebarGroup[] })
 function GroupBlock(props: {
   group: SidebarGroup
   projectId: string
+  groups: SidebarGroup[]
   activity?: { running: number; pending: number }
+  onMove?: (direction: -1 | 1) => Promise<void> | void
 }) {
   const sidebar = useGlobalSidebar()
+  const shared = useMakeGroupsContext()
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
   const entry = () => sidebar.groupSessions(props.group.id, "make")
   const open = () => sidebar.expandedGroup(props.group.id)
+  const index = () => props.groups.findIndex((item) => item.id === props.group.id)
+  const canMove = (direction: -1 | 1) => {
+    const target = index() + direction
+    return index() >= 0 && target >= 0 && target < props.groups.length
+  }
   const toggle = () => {
     const next = !open()
     sidebar.setGroupExpanded(props.group.id, next)
@@ -469,7 +579,8 @@ function GroupBlock(props: {
     setBusy(true)
     setMenuOpen(false)
     try {
-      await sidebar.renameGroup(props.projectId, props.group.id, "make", name)
+      if (shared) await shared.renameGroup(props.group.id, name)
+      else await sidebar.renameGroup(props.projectId, props.group.id, "make", name)
     } catch (err) {
       showOctoToast({
         title: "重命名分组失败",
@@ -486,7 +597,8 @@ function GroupBlock(props: {
     setBusy(true)
     setMenuOpen(false)
     try {
-      await sidebar.dissolveGroup(props.projectId, props.group.id, "make")
+      if (shared) await shared.removeGroup(props.group.id)
+      else await sidebar.dissolveGroup(props.projectId, props.group.id, "make")
     } catch (err) {
       showOctoToast({
         title: "解散分组失败",
@@ -538,6 +650,24 @@ function GroupBlock(props: {
       </div>
       <Show when={menuOpen()}>
         <div class="mx-2 mb-1 flex flex-col rounded-[8px] border border-black/10 p-1">
+          <Show when={props.onMove && props.groups.length > 1}>
+            <button
+              type="button"
+              class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5 disabled:opacity-40"
+              disabled={!canMove(-1)}
+              onClick={() => void props.onMove?.(-1)}
+            >
+              上移分组
+            </button>
+            <button
+              type="button"
+              class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5 disabled:opacity-40"
+              disabled={!canMove(1)}
+              onClick={() => void props.onMove?.(1)}
+            >
+              下移分组
+            </button>
+          </Show>
           <button
             type="button"
             class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
@@ -568,6 +698,11 @@ function GroupBlock(props: {
               <SessionRow
                 session={session}
                 groups={sidebar.summary(props.projectId, "make")?.data?.groups.items ?? []}
+                siblings={entry()?.data?.items ?? []}
+                onReorder={async (ids) => {
+                  if (shared) await shared.reorderGroupSessions(props.group.id, ids)
+                  else await sidebar.reorderGroupSessions(props.projectId, "make", props.group.id, ids)
+                }}
               />
             )}
           </For>
@@ -599,7 +734,23 @@ function PageSection(props: {
   return (
     <Show when={page().items.length > 0}>
       <SectionLabel total={Number(page().total)}>{props.label}</SectionLabel>
-      <For each={page().items}>{(session) => <SessionRow session={session} groups={props.summary.groups.items} />}</For>
+      <For each={page().items}>
+        {(session) => (
+          <SessionRow
+            session={session}
+            groups={props.summary.groups.items}
+            siblings={page().items}
+            onReorder={async (ids) => {
+              await sidebar.reorderSessions({
+                scope: "make",
+                projectId: props.summary.project.id,
+                section: props.section,
+                sessionIds: ids,
+              })
+            }}
+          />
+        )}
+      </For>
       <Show when={page().nextCursor}>
         <button
           type="button"
@@ -630,11 +781,10 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
     }
     return { pending, running }
   }
-  const sharedGroups = () => {
+  const groups = () => {
     if (!shared || !shared.groups.length) return summary().groups.items
     if (sidebar.projectByPath(server.projects.last())?.id !== summary().project.id) return summary().groups.items
-    const visible = summary().groups.items.length
-    return shared.groups.slice(0, visible).map((group) => {
+    return shared.groups.map((group) => {
       const known = summary().groups.items.find((item) => item.id === group.id)
       return {
         id: group.id,
@@ -649,14 +799,81 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
       }
     })
   }
+  const visibleGroups = () => {
+    if (!shared || !shared.groups.length) return summary().groups.items
+    if (sidebar.projectByPath(server.projects.last())?.id !== summary().project.id) return summary().groups.items
+    return groups().slice(0, summary().groups.items.length)
+  }
+  const createGroup = async () => {
+    const name = window.prompt("新建分组")?.trim()
+    if (!name) return
+    try {
+      if (shared) await shared.addGroup(name)
+      else await sidebar.createGroup(summary().project.id, "make", name)
+    } catch (err) {
+      showOctoToast({
+        title: "新建分组失败",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
+    }
+  }
+  const moveGroup = async (group: SidebarGroup, direction: -1 | 1) => {
+    const list = groups()
+    const index = list.findIndex((item) => item.id === group.id)
+    const target = list[index + direction]
+    if (index < 0 || !target) return
+    try {
+      if (shared) {
+        await shared.moveGroup(group.id, target.id, direction < 0 ? "before" : "after")
+        return
+      }
+      const ids = list.map((item) => item.id)
+      const [id] = ids.splice(index, 1)
+      ids.splice(index + direction, 0, id)
+      await sidebar.reorderGroups(summary().project.id, "make", ids)
+    } catch (err) {
+      showOctoToast({
+        title: "调整分组顺序失败",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
+    }
+  }
   return (
-    <Show when={Number(summary().groupCount) > 0}>
-      <SectionLabel total={Number(summary().groupCount)}>分组</SectionLabel>
-      <For each={sharedGroups()}>
-        {(group) => (
-          <GroupBlock group={group} projectId={summary().project.id} activity={groupActivity(group.id)} />
-        )}
-      </For>
+    <>
+      <SectionLabel
+        total={Number(summary().groupCount)}
+        action={
+          <button
+            type="button"
+            class="flex h-[20px] w-[20px] items-center justify-center rounded-[5px] text-[14px] hover:bg-black/5"
+            title="新建分组"
+            aria-label="新建分组"
+            onClick={() => void createGroup()}
+          >
+            ＋
+          </button>
+        }
+      >
+        分组
+      </SectionLabel>
+      <Show
+        when={visibleGroups().length > 0}
+        fallback={<div class="px-3 py-1 text-[11px]" style={{ color: "#999" }}>暂无分组</div>}
+      >
+        <For each={visibleGroups()}>
+          {(group) => (
+            <GroupBlock
+              group={group}
+              projectId={summary().project.id}
+              groups={groups()}
+              activity={groupActivity(group.id)}
+              onMove={(direction) => moveGroup(group, direction)}
+            />
+          )}
+        </For>
+      </Show>
       <Show when={summary().groups.nextCursor}>
         <button
           type="button"
@@ -670,7 +887,7 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
             : `显示更多分组（共 ${Number(summary().groups.total)} 个）`}
         </button>
       </Show>
-    </Show>
+    </>
   )
 }
 
@@ -683,6 +900,7 @@ function ProjectBlock(props: {
   activity?: { running: number; pending: number }
 }) {
   const sidebar = useGlobalSidebar()
+  const dialog = useDialog()
   const navigate = useNavigate()
   const server = useServer()
   const platform = usePlatform()
@@ -901,6 +1119,18 @@ function ProjectBlock(props: {
           </button>
           <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void relocate()}>
             重新定位
+          </button>
+          <button
+            type="button"
+            class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5"
+            onClick={() => {
+              setMenuOpen(false)
+              dialog.show(() => (
+                <DialogArchivedSessions projectId={props.project.id} projectName={projectName(props.project)} />
+              ))
+            }}
+          >
+            已归档会话
           </button>
           <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void remove()}>
             从侧栏移除

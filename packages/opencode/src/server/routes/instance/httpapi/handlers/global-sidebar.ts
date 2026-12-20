@@ -179,5 +179,16 @@ export const sidebarGlobalHandlers = HttpApiBuilder.group(RootHttpApi, "global.s
           ...ctx.payload,
         }),
       ),
+    )
+    .handle("sessionUpdate", (ctx) =>
+      async(() =>
+        SidebarQuery.updateSession({
+          sessionId: ctx.params.sessionId,
+          ...ctx.payload,
+        }),
+      ),
+    )
+    .handle("sessionReorder", (ctx) =>
+      async(async () => ({ sessionIds: await SidebarQuery.reorderSessions(ctx.payload) })),
     ),
 )

@@ -4,6 +4,7 @@ import type {
   GlobalSidebarGroupsSessionsResponse,
   GlobalSidebarProjectsProbeResponse,
   GlobalSidebarProjectsRemovedResponse,
+  GlobalSidebarProjectsSessionsResponse,
   GlobalSidebarProjectsSummaryResponse,
   GlobalSidebarSearchResponse,
   SidebarProject,
@@ -493,6 +494,53 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       return result.data
     }
 
+    async function updateSession(
+      sessionId: string,
+      input: {
+        scope: DraftScope
+        projectId: string
+        pinned?: boolean
+        sortOrder?: number
+        archived?: boolean
+      },
+    ) {
+      const result = await client().sessions.update({ sessionId, ...input })
+      if (!result.data) throw new Error("Sidebar session update response is empty")
+      invalidateSummary(input.projectId)
+      await loadSummary(input.projectId, input.scope, true)
+      return result.data
+    }
+
+    async function reorderSessions(input: {
+      scope: DraftScope
+      projectId: string
+      section: "pinned" | "scheduled" | "recent"
+      sessionIds: string[]
+    }) {
+      const result = await client().sessions.reorder(input)
+      if (!result.data) throw new Error("Sidebar session reorder response is empty")
+      invalidateSummary(input.projectId)
+      await loadSummary(input.projectId, input.scope, true)
+      return result.data
+    }
+
+    async function archivedSessions(input: {
+      scope: DraftScope
+      projectId: string
+      cursor?: string
+      limit?: number
+    }): Promise<GlobalSidebarProjectsSessionsResponse> {
+      const result = await client().projects.sessions({
+        scope: input.scope,
+        projectId: input.projectId,
+        section: "archived",
+        cursor: input.cursor,
+        limit: input.limit ? String(input.limit) : undefined,
+      })
+      if (!result.data) throw new Error("Sidebar archived sessions response is empty")
+      return result.data
+    }
+
     function invalidate(projectId?: string) {
       const summaryKeys = new Set([...Object.keys(summaries), ...summaryPromises.keys()])
       const groupKeys = new Set([...Object.keys(groupSessions), ...groupPromises.keys()])
@@ -915,6 +963,17 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
         if (properties.projectId && properties.scope) {
           void loadSummary(properties.projectId, properties.scope, true)
         }
+        return
+      }
+      if (event.type === "sidebar.session.changed") {
+        const properties = (event.properties ?? {}) as { projectId?: string; scope?: string; sessionId?: string }
+        if (properties.sessionId && properties.scope) {
+          invalidateGroupsForSession(properties.sessionId, properties.scope)
+        }
+        if (properties.projectId) invalidateSummary(properties.projectId)
+        if (properties.projectId && properties.scope) {
+          void loadSummary(properties.projectId, properties.scope, true)
+        }
       }
     }
 
@@ -951,6 +1010,9 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       loadGroupSessions,
       loadMoreGroupSessions,
       locateSession,
+      updateSession,
+      reorderSessions,
+      archivedSessions,
       search,
       invalidate,
       handleEvent,

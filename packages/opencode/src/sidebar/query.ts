@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { AppRuntime } from "@/effect/app-runtime"
+import { GlobalBus } from "@/bus/global"
 import { listPendingAsks as permissionPending } from "@/permission/pending-registry"
 import { listPendingAsks as questionPending } from "@/question/pending-registry"
 import { ScheduleRunTable } from "@/schedule/schedule.sql"
@@ -13,6 +14,7 @@ import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { decodeCursor, page, readLimit } from "./cursor"
 import { SidebarDraftTable } from "./draft.sql"
 import { SidebarError } from "./error"
+import { SidebarEvent } from "./events"
 import { getStatus } from "./migration-service"
 import { SidebarProjectIndex } from "./project"
 import { SidebarProjectPathTable, SidebarProjectTable } from "./project.sql"
@@ -53,6 +55,7 @@ function projectName(project: { displayName?: string; path: string }) {
 function sessionSelect() {
   return {
     id: SessionTable.id,
+    parent_id: SessionTable.parent_id,
     project_id: SessionTable.sidebar_project_id,
     group_id: SessionGroupMappingTable.group_id,
     scope: SessionTable.scope,
@@ -70,6 +73,7 @@ function sessionSelect() {
 
 type SessionRow = {
   id: string
+  parent_id: string | null
   project_id: string | null
   group_id: string | null
   scope: SidebarScope
@@ -109,6 +113,38 @@ function sessionCount(db: TxOrDb, conditions: SQL[]) {
   return Number(
     db.select({ count: sql<number>`count(*)` }).from(SessionTable).where(and(...conditions)).get()?.count ?? 0,
   )
+}
+
+function emitSession(projectId: string, scope: SidebarScope, sessionId: string, action: string) {
+  GlobalBus.emit("event", {
+    directory: "global",
+    project: projectId,
+    payload: {
+      type: SidebarEvent.Event.SessionChanged.type,
+      properties: { projectId, scope, sessionId, action },
+    },
+  })
+}
+
+function requireRootSession(input: { sessionId: string; projectId: string; scope: SidebarScope; allowArchived?: boolean }) {
+  const row = Database.use((db) =>
+    db
+      .select(sessionSelect())
+      .from(SessionTable)
+      .leftJoin(SessionGroupMappingTable, eq(SessionGroupMappingTable.session_id, SessionTable.id))
+      .where(eq(SessionTable.id, SessionID.make(input.sessionId)))
+      .get(),
+  ) as SessionRow | undefined
+  if (!row) throw new SidebarError("SESSION_TARGET_MISMATCH", "Session does not exist")
+  if (row.parent_id) throw new SidebarError("SESSION_NOT_ROOT", "Only root sessions can be updated")
+  if (row.scope !== input.scope) throw new SidebarError("SESSION_SCOPE_MISMATCH", "Session belongs to another scope")
+  if (row.project_id !== input.projectId) {
+    throw new SidebarError("SESSION_TARGET_MISMATCH", "Session belongs to another project")
+  }
+  if (!input.allowArchived && row.time_archived) {
+    throw new SidebarError("SESSION_TARGET_MISMATCH", "Archived sessions cannot be updated")
+  }
+  return row
 }
 
 function rootConditions(input: { projectId: string; scope: SidebarScope; section: Section }): SQL[] {
@@ -383,6 +419,105 @@ export function sessionLocation(input: { sessionId: string; scope?: string }) {
     group: group ? readGroup(Database.Client(), group, project.id) : undefined,
     section,
   }
+}
+
+export async function updateSession(input: {
+  sessionId: string
+  scope: string
+  projectId: string
+  pinned?: boolean
+  sortOrder?: number
+  archived?: boolean
+}) {
+  const scope = requireScope(input.scope)
+  const project = requireProject(input.projectId)
+  const row = requireRootSession({ sessionId: input.sessionId, projectId: project.id, scope, allowArchived: true })
+  if (input.archived === true && (input.pinned !== undefined || input.sortOrder !== undefined)) {
+    throw new SidebarError("INVALID_BODY", "Archived sessions cannot be pinned or sorted")
+  }
+  if ((input.pinned !== undefined || input.sortOrder !== undefined) && row.time_archived && input.archived !== true) {
+    throw new SidebarError("SESSION_TARGET_MISMATCH", "Archived sessions cannot be pinned or sorted")
+  }
+  if (input.sortOrder !== undefined && (!Number.isInteger(input.sortOrder) || input.sortOrder < 0)) {
+    throw new SidebarError("INVALID_BODY", "sortOrder must be a non-negative integer")
+  }
+  if (input.pinned === undefined && input.sortOrder === undefined && input.archived === undefined) {
+    return sessionLocation({ sessionId: input.sessionId, scope }).session
+  }
+  const sessionId = SessionID.make(input.sessionId)
+  Database.transaction((db) => {
+    const updates: Partial<typeof SessionTable.$inferInsert> = {}
+    if (input.pinned !== undefined) updates.pinned = input.pinned ? 1 : 0
+    if (input.sortOrder !== undefined) updates.sort_order = input.sortOrder
+    if (input.archived !== undefined) updates.time_archived = input.archived ? Date.now() : null
+    if (Object.keys(updates).length) {
+      db.update(SessionTable).set(updates).where(eq(SessionTable.id, sessionId)).run()
+    }
+  })
+  const action =
+    input.archived !== undefined
+      ? input.archived
+        ? "archived"
+        : "unarchived"
+      : input.pinned !== undefined
+        ? input.pinned
+          ? "pinned"
+          : "unpinned"
+        : input.sortOrder !== undefined
+          ? "sorted"
+          : "updated"
+  emitSession(project.id, scope, input.sessionId, action)
+  return sessionLocation({ sessionId: input.sessionId, scope }).session
+}
+
+export async function reorderSessions(input: {
+  scope: string
+  projectId: string
+  section: "pinned" | "scheduled" | "recent"
+  sessionIds: readonly string[]
+}) {
+  const scope = requireScope(input.scope)
+  const project = requireProject(input.projectId)
+  if (input.section !== "pinned" && input.section !== "scheduled" && input.section !== "recent") {
+    throw new SidebarError("INVALID_BODY", "Invalid session section")
+  }
+  if (new Set(input.sessionIds).size !== input.sessionIds.length) {
+    throw new SidebarError("INVALID_BODY", "Session order must not contain duplicates")
+  }
+  const rows = input.sessionIds.length
+    ? (Database.use((db) =>
+        db
+          .select(sessionSelect())
+          .from(SessionTable)
+          .leftJoin(SessionGroupMappingTable, eq(SessionGroupMappingTable.session_id, SessionTable.id))
+          .where(inArray(SessionTable.id, input.sessionIds.map((id) => SessionID.make(id))))
+          .all(),
+      ) as SessionRow[])
+    : []
+  if (rows.length !== input.sessionIds.length) {
+    throw new SidebarError("SESSION_TARGET_MISMATCH", "Session order contains an unknown session")
+  }
+  for (const row of rows) {
+    if (row.parent_id) throw new SidebarError("SESSION_NOT_ROOT", "Only root sessions can be sorted")
+    if (row.scope !== scope) throw new SidebarError("SESSION_SCOPE_MISMATCH", "Session belongs to another scope")
+    if (row.project_id !== project.id) throw new SidebarError("SESSION_TARGET_MISMATCH", "Session belongs to another project")
+    if (row.time_archived) throw new SidebarError("SESSION_TARGET_MISMATCH", "Archived sessions cannot be sorted")
+    if (row.group_id) throw new SidebarError("SESSION_TARGET_MISMATCH", "Grouped sessions must be sorted inside their group")
+    const section = row.pinned ? "pinned" : row.scheduled ? "scheduled" : "recent"
+    if (section !== input.section) {
+      throw new SidebarError("SESSION_TARGET_MISMATCH", "Session belongs to another section")
+    }
+  }
+  Database.transaction((db) => {
+    for (const [index, id] of input.sessionIds.entries()) {
+      db.update(SessionTable)
+        .set({ sort_order: index })
+        .where(eq(SessionTable.id, SessionID.make(id)))
+        .run()
+    }
+  })
+  if (input.sessionIds[0]) emitSession(project.id, scope, input.sessionIds[0], "reordered")
+  return input.sessionIds
 }
 
 export function search(input: {

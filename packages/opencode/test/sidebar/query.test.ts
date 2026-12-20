@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { Database } from "@/storage/db"
+import { GlobalBus } from "@/bus/global"
 import { ProjectTable } from "@/project/project.sql"
 import { ProjectID } from "@/project/schema"
 import { SessionTable } from "@/session/session.sql"
@@ -246,6 +247,157 @@ describe("global sidebar read queries", () => {
     )
     expect(fixture.projectPath).toContain("read-project")
     void fixture.hiddenPath
+  })
+
+  test("updates pin, sort, archive and root section order without loading instances", async () => {
+    seed()
+    InstanceLoadMonitor.reset()
+    const pinned = await SidebarQuery.updateSession({
+      sessionId: "ses-recent",
+      scope: "make",
+      projectId: "sbp-read",
+      pinned: true,
+    })
+    expect(pinned.pinned).toBe(true)
+    expect(pinned.section).toBe("pinned")
+    const unpinned = await SidebarQuery.updateSession({
+      sessionId: "ses-pinned",
+      scope: "make",
+      projectId: "sbp-read",
+      pinned: false,
+    })
+    expect(unpinned.pinned).toBe(false)
+    const sorted = await SidebarQuery.updateSession({
+      sessionId: "ses-recent",
+      scope: "make",
+      projectId: "sbp-read",
+      sortOrder: 2,
+    })
+    expect(sorted.sortOrder).toBe(2)
+    const archived = await SidebarQuery.updateSession({
+      sessionId: "ses-recent",
+      scope: "make",
+      projectId: "sbp-read",
+      archived: true,
+    })
+    expect(archived.archived).toBe(true)
+    expect(archived.section).toBe("archived")
+    expect(
+      (await SidebarQuery.projectSessions({ projectId: "sbp-read", scope: "make", section: "archived" })).items.map(
+        (item) => item.id,
+      ),
+    ).toContain("ses-recent")
+
+    await expect(
+      SidebarQuery.updateSession({
+        sessionId: "ses-recent",
+        scope: "make",
+        projectId: "sbp-read",
+        pinned: true,
+      }),
+    ).rejects.toMatchObject({ code: "SESSION_TARGET_MISMATCH" })
+    await expect(
+      SidebarQuery.updateSession({ sessionId: "ses-child", scope: "make", projectId: "sbp-read", pinned: true }),
+    ).rejects.toMatchObject({ code: "SESSION_NOT_ROOT" })
+    await expect(
+      SidebarQuery.updateSession({ sessionId: "ses-insight", scope: "make", projectId: "sbp-read", pinned: true }),
+    ).rejects.toMatchObject({ code: "SESSION_SCOPE_MISMATCH" })
+    const unarchived = await SidebarQuery.updateSession({
+      sessionId: "ses-recent",
+      scope: "make",
+      projectId: "sbp-read",
+      archived: false,
+    })
+    expect(unarchived.archived).toBe(false)
+    await expect(
+      SidebarQuery.updateSession({ sessionId: "ses-pinned", scope: "make", projectId: "sbp-read", sortOrder: -1 }),
+    ).rejects.toMatchObject({ code: "INVALID_BODY" })
+
+    const reordered = await SidebarQuery.reorderSessions({
+      scope: "make",
+      projectId: "sbp-read",
+      section: "scheduled",
+      sessionIds: ["ses-scheduled-run", "ses-scheduled-title"],
+    })
+    expect(reordered).toEqual(["ses-scheduled-run", "ses-scheduled-title"])
+    const scheduled = SidebarQuery.projectSessions({ projectId: "sbp-read", scope: "make", section: "scheduled" })
+    expect(scheduled.items.map((item) => item.id)).toEqual(["ses-scheduled-run", "ses-scheduled-title"])
+    await expect(
+      SidebarQuery.reorderSessions({
+        scope: "make",
+        projectId: "sbp-read",
+        section: "pinned",
+        sessionIds: ["ses-grouped"],
+      }),
+    ).rejects.toMatchObject({ code: "SESSION_TARGET_MISMATCH" })
+    await expect(
+      SidebarQuery.reorderSessions({
+        scope: "make",
+        projectId: "sbp-read",
+        section: "pinned",
+        sessionIds: ["ses-archived"],
+      }),
+    ).rejects.toMatchObject({ code: "SESSION_TARGET_MISMATCH" })
+    await expect(
+      SidebarQuery.reorderSessions({
+        scope: "make",
+        projectId: "sbp-read",
+        section: "recent",
+        sessionIds: ["ses-child"],
+      }),
+    ).rejects.toMatchObject({ code: "SESSION_NOT_ROOT" })
+    await expect(
+      SidebarQuery.reorderSessions({
+        scope: "make",
+        projectId: "sbp-read",
+        section: "recent",
+        sessionIds: ["ses-scheduled-run"],
+      }),
+    ).rejects.toMatchObject({ code: "SESSION_TARGET_MISMATCH" })
+    await expect(
+      SidebarQuery.reorderSessions({
+        scope: "make",
+        projectId: "sbp-read",
+        section: "scheduled",
+        sessionIds: ["ses-scheduled-run", "ses-scheduled-run"],
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_BODY" })
+    await expect(
+      SidebarQuery.reorderSessions({
+        scope: "make",
+        projectId: "sbp-read",
+        section: "scheduled",
+        sessionIds: ["ses-missing"],
+      }),
+    ).rejects.toMatchObject({ code: "SESSION_TARGET_MISMATCH" })
+    expect(InstanceLoadMonitor.snapshot()).toEqual({ loads: 0, bootstraps: 0 })
+  })
+
+  test("emits sidebar session change events for pin and reorder writes", async () => {
+    seed()
+    const events: Array<{ payload?: { type?: string; properties?: Record<string, unknown> } }> = []
+    const handler = (event: { payload?: { type?: string; properties?: Record<string, unknown> } }) => {
+      if (event.payload?.type === "sidebar.session.changed") events.push(event)
+    }
+    GlobalBus.on("event", handler)
+    try {
+      await SidebarQuery.updateSession({
+        sessionId: "ses-recent",
+        scope: "make",
+        projectId: "sbp-read",
+        pinned: true,
+      })
+      await SidebarQuery.reorderSessions({
+        scope: "make",
+        projectId: "sbp-read",
+        section: "scheduled",
+        sessionIds: ["ses-scheduled-run", "ses-scheduled-title"],
+      })
+      expect(events.some((event) => event.payload?.properties?.action === "pinned")).toBe(true)
+      expect(events.some((event) => event.payload?.properties?.action === "reordered")).toBe(true)
+    } finally {
+      GlobalBus.off("event", handler)
+    }
   })
 
   test("search stays inside the scope and excludes archived or hidden projects", async () => {

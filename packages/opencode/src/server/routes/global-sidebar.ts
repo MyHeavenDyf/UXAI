@@ -526,6 +526,38 @@ export const GlobalSidebarRoutes = () =>
           }),
         ),
     )
+    .patch(
+      "/sessions/:sessionId",
+      describeRoute({
+        summary: "Update a sidebar session",
+        description: "Pin, unpin, sort, or archive one root session after checking project and scope ownership.",
+        operationId: "global.sidebar.sessions.update",
+        responses: { 200: ok(SidebarSchema.SidebarSession, "Updated session"), ...failures },
+      }),
+      (c) =>
+        readAsync(c, async () =>
+          SidebarQuery.updateSession({
+            sessionId: c.req.param("sessionId"),
+            ...(await body(c, SidebarSchema.SidebarSessionUpdateInput)),
+          }),
+        ),
+    )
+    .post(
+      "/sessions/reorder",
+      describeRoute({
+        summary: "Reorder root sessions",
+        description: "Reorder sessions inside one root section after checking project, scope, and section ownership.",
+        operationId: "global.sidebar.sessions.reorder",
+        responses: { 200: ok(SidebarSchema.SidebarSessionReorderResult, "Session order"), ...failures },
+      }),
+      (c) =>
+        readAsync(c, async () => {
+          const sessionIds = await SidebarQuery.reorderSessions(
+            await body(c, SidebarSchema.SidebarSessionReorderInput),
+          )
+          return { sessionIds }
+        }),
+    )
     .post(
       "/projects/:id/probe",
       describeRoute({

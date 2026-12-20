@@ -115,6 +115,8 @@ import type {
   GlobalSidebarSearchResponses,
   GlobalSidebarSessionsGroupResponses,
   GlobalSidebarSessionsLocateResponses,
+  GlobalSidebarSessionsReorderResponses,
+  GlobalSidebarSessionsUpdateResponses,
   GlobalSidebarSubmissionsAbandonResponses,
   GlobalSidebarSubmissionsGetResponses,
   GlobalStudioPermissionsCheckErrors,
@@ -1228,6 +1230,47 @@ export class Sessions extends HeyApiClient {
   }
 
   /**
+   * Pin, sort, or archive a sidebar session
+   */
+  public update<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionId: string
+      scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      projectId?: string
+      pinned?: boolean
+      sortOrder?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      archived?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionId" },
+            { in: "body", key: "scope" },
+            { in: "body", key: "projectId" },
+            { in: "body", key: "pinned" },
+            { in: "body", key: "sortOrder" },
+            { in: "body", key: "archived" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<GlobalSidebarSessionsUpdateResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/sessions/{sessionId}",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
    * Move a session into or out of a group
    */
   public group<ThrowOnError extends boolean = false>(
@@ -1254,6 +1297,43 @@ export class Sessions extends HeyApiClient {
     )
     return (options?.client ?? this.client).put<GlobalSidebarSessionsGroupResponses, unknown, ThrowOnError>({
       url: "/global/sidebar/sessions/{sessionId}/group",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Reorder sessions in a root section
+   */
+  public reorder<ThrowOnError extends boolean = false>(
+    parameters?: {
+      scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      projectId?: string
+      section?: "pinned" | "scheduled" | "recent"
+      sessionIds?: Array<string>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "body", key: "scope" },
+            { in: "body", key: "projectId" },
+            { in: "body", key: "section" },
+            { in: "body", key: "sessionIds" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<GlobalSidebarSessionsReorderResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/sessions/reorder",
       ...options,
       ...params,
       headers: {

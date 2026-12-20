@@ -297,6 +297,21 @@ function fake(response: { summary?: typeof summary; bootstrap?: typeof bootstrap
               calls.push({ name: "locate", args })
               return { data: { project: project("p1", "/tmp/a"), session: session("s1", "g1"), section: "group" } }
             },
+            update: async (args: { sessionId: string; pinned?: boolean; sortOrder?: number; archived?: boolean }) => {
+              calls.push({ name: "session-update", args })
+              return {
+                data: {
+                  ...session(args.sessionId),
+                  pinned: args.pinned ?? false,
+                  sortOrder: args.sortOrder ?? 0,
+                  archived: args.archived ?? false,
+                },
+              }
+            },
+            reorder: async (args: { sessionIds: string[] }) => {
+              calls.push({ name: "session-reorder", args })
+              return { data: { sessionIds: args.sessionIds } }
+            },
           },
         },
       },
@@ -782,6 +797,68 @@ describe("global sidebar store", () => {
     await store.loadGroupSessions("g1", "make")
     store.invalidate()
     expect(store.groupSessions("g1", "make")).toBeUndefined()
+  })
+
+  test("updates sessions, reorders sections, and lists archived sessions", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    const pinned = await store.updateSession("s1", {
+      scope: "make",
+      projectId: "p1",
+      pinned: true,
+      sortOrder: 2,
+    })
+    expect(pinned.pinned).toBe(true)
+    expect(pinned.sortOrder).toBe(2)
+    const reordered = await store.reorderSessions({
+      scope: "make",
+      projectId: "p1",
+      section: "recent",
+      sessionIds: ["s2", "s1"],
+    })
+    expect(reordered.sessionIds).toEqual(["s2", "s1"])
+    const archived = await store.updateSession("s1", {
+      scope: "make",
+      projectId: "p1",
+      archived: true,
+    })
+    expect(archived.archived).toBe(true)
+    const list = await store.archivedSessions({ scope: "make", projectId: "p1" })
+    expect(list.items.map((item) => item.id)).toEqual(["s2"])
+    expect(harness.calls.find((call) => call.name === "session-update")?.args).toMatchObject({
+      sessionId: "s1",
+      scope: "make",
+      projectId: "p1",
+      pinned: true,
+      sortOrder: 2,
+    })
+    expect(harness.calls.find((call) => call.name === "session-reorder")?.args).toEqual({
+      scope: "make",
+      projectId: "p1",
+      section: "recent",
+      sessionIds: ["s2", "s1"],
+    })
+    expect(
+      harness.calls.filter((call) => call.name === "sessions").some((call) => {
+        return (call.args as { section?: string }).section === "archived"
+      }),
+    ).toBe(true)
+    expect(harness.counts().instanceCalls).toBe(0)
+  })
+
+  test("routes sidebar session changes to summary and group caches", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    await store.loadSummary("p1", "make")
+    await store.loadGroupSessions("g1", "make")
+    store.handleEvent({
+      type: "sidebar.session.changed",
+      properties: { projectId: "p1", scope: "make", sessionId: "gs1" },
+    })
+    await Bun.sleep(1)
+    expect(store.groupSessions("g1", "make")).toBeUndefined()
+    expect(store.summary("p1", "make")?.data).toBeDefined()
+    expect(harness.counts().instanceCalls).toBe(0)
   })
 
 })

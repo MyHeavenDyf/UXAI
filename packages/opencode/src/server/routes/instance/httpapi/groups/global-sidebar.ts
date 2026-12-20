@@ -67,6 +67,8 @@ const paths = {
   dissolveGroup: "/global/sidebar/groups/:id/dissolve",
   reorderGroupSessions: "/global/sidebar/groups/:id/reorder-sessions",
   sessionGroup: "/global/sidebar/sessions/:sessionId/group",
+  sessionUpdate: "/global/sidebar/sessions/:sessionId",
+  sessionReorder: "/global/sidebar/sessions/reorder",
   drafts: "/global/sidebar/drafts",
   draftImport: "/global/sidebar/drafts/import",
   draft: "/global/sidebar/drafts/:id",
@@ -378,6 +380,25 @@ export const SidebarGlobalApi = HttpApi.make("global-sidebar").add(
         OpenApi.annotations({
           identifier: "global.sidebar.sessions.group",
           summary: "Move a session into or out of a group",
+        }),
+      ),
+      HttpApiEndpoint.patch("sessionUpdate", paths.sessionUpdate, {
+        params: SessionId,
+        payload: SidebarSchema.SidebarSessionUpdateInput,
+        success: SidebarSchema.SidebarSession,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.sessions.update",
+          summary: "Pin, sort, or archive a sidebar session",
+        }),
+      ),
+      HttpApiEndpoint.post("sessionReorder", paths.sessionReorder, {
+        payload: SidebarSchema.SidebarSessionReorderInput,
+        success: SidebarSchema.SidebarSessionReorderResult,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.sessions.reorder",
+          summary: "Reorder sessions in a root section",
         }),
       ),
     )

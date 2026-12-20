@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { eq } from "drizzle-orm"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Database } from "@/storage/db"
 import { ProjectTable } from "@/project/project.sql"
@@ -203,6 +204,84 @@ describe("global sidebar HTTP API", () => {
       const wrongScope = await request(target, "/global/sidebar/sessions/ses_route_grouped?scope=insight")
       expect(wrongScope.status).toBe(400)
       expect(wrongScope.body.data.code).toBe("SESSION_SCOPE_MISMATCH")
+
+      Database.use((db) => {
+        const at = Date.now()
+        db.insert(SessionTable)
+          .values([
+            {
+              id: SessionID.make("ses_route_recent_a"),
+              project_id: projectID,
+              slug: "route-recent-a",
+              directory: projectPath,
+              title: "Route Recent A",
+              version: "test",
+              agent: "octo_make",
+              scope: "make",
+              sidebar_project_id: "sbp-route",
+              pinned: 0,
+              sort_order: 3,
+              time_created: at,
+              time_updated: at,
+            },
+            {
+              id: SessionID.make("ses_route_recent_b"),
+              project_id: projectID,
+              slug: "route-recent-b",
+              directory: projectPath,
+              title: "Route Recent B",
+              version: "test",
+              agent: "octo_make",
+              scope: "make",
+              sidebar_project_id: "sbp-route",
+              pinned: 0,
+              sort_order: 4,
+              time_created: at,
+              time_updated: at,
+            },
+          ])
+          .run()
+      })
+      const reorderedSessions = await request(target, "/global/sidebar/sessions/reorder", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          scope: "make",
+          projectId: "sbp-route",
+          section: "recent",
+          sessionIds: ["ses_route_recent_b", "ses_route_recent_a"],
+        }),
+      })
+      expect(reorderedSessions.status).toBe(200)
+      expect(reorderedSessions.body.sessionIds).toEqual(["ses_route_recent_b", "ses_route_recent_a"])
+      const updatedSession = await request(target, "/global/sidebar/sessions/ses_route_recent_a", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scope: "make", projectId: "sbp-route", pinned: true, sortOrder: 1 }),
+      })
+      expect(updatedSession.status).toBe(200)
+      expect(updatedSession.body.pinned).toBe(true)
+      expect(updatedSession.body.sortOrder).toBe(1)
+      const archivedSession = await request(target, "/global/sidebar/sessions/ses_route_recent_b", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scope: "make", projectId: "sbp-route", archived: true }),
+      })
+      expect(archivedSession.status).toBe(200)
+      expect(archivedSession.body.archived).toBe(true)
+      const archivedList = await request(
+        target,
+        "/global/sidebar/projects/sbp-route/sessions?scope=make&section=archived",
+      )
+      expect(archivedList.status).toBe(200)
+      expect(archivedList.body.items.map((item: { id: string }) => item.id)).toContain("ses_route_recent_b")
+      const wrongScopeSession = await request(target, "/global/sidebar/sessions/ses_route_recent_b", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scope: "insight", projectId: "sbp-route", pinned: true }),
+      })
+      expect(wrongScopeSession.status).toBe(400)
+      expect(wrongScopeSession.body.data.code).toBe("SESSION_SCOPE_MISMATCH")
 
       await using workspace = await tmpdir({ git: true })
       const associated = await request(target, "/global/sidebar/projects", {
@@ -432,6 +511,10 @@ describe("global sidebar HTTP API", () => {
       })
       expect(dissolved.status).toBe(200)
       expect(dissolved.body.sessionIds).toContain(sessionID)
+      Database.use((db) => {
+        db.delete(SessionTable).where(eq(SessionTable.id, SessionID.make("ses_route_recent_a"))).run()
+        db.delete(SessionTable).where(eq(SessionTable.id, SessionID.make("ses_route_recent_b"))).run()
+      })
       expect(InstanceLoadMonitor.snapshot()).toEqual({ loads: 0, bootstraps: 0 })
     }
   })

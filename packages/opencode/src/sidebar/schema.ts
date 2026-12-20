@@ -337,6 +337,25 @@ export const SidebarSessionGroupInput = Schema.Struct({
   groupId: Schema.NullOr(Schema.String),
 })
 
+export const SidebarSessionUpdateInput = Schema.Struct({
+  scope: Scope,
+  projectId: Schema.String,
+  pinned: Schema.optional(Schema.Boolean),
+  sortOrder: Schema.optional(Schema.Number),
+  archived: Schema.optional(Schema.Boolean),
+})
+
+export const SidebarSessionReorderInput = Schema.Struct({
+  scope: Scope,
+  projectId: Schema.String,
+  section: Schema.Literals(["pinned", "scheduled", "recent"]),
+  sessionIds: Schema.Array(Schema.String),
+})
+
+export const SidebarSessionReorderResult = Schema.Struct({
+  sessionIds: Schema.Array(Schema.String),
+})
+
 export const SidebarGroupDissolveResult = Schema.Struct({
   groupId: Schema.String,
   sessionIds: Schema.Array(Schema.String),

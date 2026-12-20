@@ -28,6 +28,15 @@ export const Event = {
       action: Schema.String,
     }),
   ),
+  SessionChanged: BusEvent.define(
+    "sidebar.session.changed",
+    Schema.Struct({
+      projectId: Schema.String,
+      scope: Schema.String,
+      sessionId: Schema.String,
+      action: Schema.String,
+    }),
+  ),
   DraftChanged: BusEvent.define(
     "sidebar.draft.changed",
     Schema.Struct({
