@@ -67,6 +67,7 @@
 - 第二百四十五批：Insight 英文 UI 修复（工具标题/占位/文件管理页签；code `0d30049f3`）；`/insight` 终端按钮与 shell 命令通过，headless Ctrl+Backquote 未打开、桌面菜单/真实键盘待复验。
 - 第二百四十六批：UI 包消息/代码「展开/收起」i18n（code `4cb77353a`）；GUI `/insight` 显示 `Expand message`；`make/index.tsx` 占位仍中文、AT-26 仍未达成。
 - 第二百四十七批：UI 包 reasoning 标题 i18n（code `48d556617`）；UI 37/0、at23 9/0、app full 2102/278/3；当前 GUI 会话未出现 reasoning part，未单独复验该标题。
+- 第二百四十八批：AT-07 GUI 重启层级复验——clean G2 app + DSH 0.3，backend stop/start 后重载 app，标题栏 `Agents 4`、四节点父子层级保留，冷状态 `Unknown · 0 steps`；此后端 restart 证据由 GUI 截图关闭；仍未验证重启后 resume 子会话。
 
 ## 7. CORS 修复后 server 复验（第二百四十四批，code `409c02a2d`）
 

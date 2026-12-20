@@ -121,6 +121,7 @@
 > **第二百四十五批（M11-0-7 / M11-0-6）**：Insight 英文泄漏修复（code `0d30049f3`）——工具标题改 app i18n、输入占位 `insight.composer.placeholder`、result-viewer 文件管理页签 `fileManager.title`；at23 9/0、app typecheck 0、app full 2102/278/3（同已知）；GUI `/insight` 显示 `File manager` 与 `Describe your needs...`，无 `文件管理`/`请描述您的需求`/`子任务分析`（UI 消息「展开」仍中文）。`/insight` 终端按钮与 shell 命令通过（`terminal-insight.png`）；headless Ctrl+Backquote 快捷键未打开，桌面菜单/真实键盘待复验。
 > **第二百四十六批（M11-0-7）**：UI 包消息/代码展开收起 i18n（code `4cb77353a`）——CollapsibleBubble 用 `ui.message.expand`/`collapse`，markdown 代码块用新增 `ui.markdown.expandCode`/`collapseCode`；UI tests 37/0、markdown 13/0、at23 9/0；UI/app typecheck 0；app full 2102/278/3（同已知）；GUI `/insight` 正文无 `展开`/`收起`，显示 `Expand message`；`make/index.tsx` 占位仍中文（外部受保护文件），AT-26 仍未达成。
 > **第二百四十七批（M11-0-7）**：UI reasoning 标题 i18n（code `48d556617`）——`深度思考/已深度思考/用时` 改走 `ui.messagePart.reasoning.thinking/thought/duration`；UI 37/0、at23 9/0；UI/app typecheck 0；app full 2102/278/3（同已知）；UI 组件扫描剩余中文仅注释/SVG id；当前 GUI 会话未出现 reasoning part；`make/index.tsx` 占位仍中文，AT-26 仍未达成。
+> **第二百四十八批（M11-B-5 / AT-07）**：GUI 重启层级复验——clean G2 app + DSH 0.3 backend；实时会话（Agents 4、四节点）后停止/重启 backend，重载 app；标题栏仍 `Agents 4`，四节点父子层级/preset/会话 ID 保留；冷实例状态按口径 `Unknown · 0 steps`；证据 `evidence/b5/at07-restart.png`；重启后 resume 子会话仍未验证；`starting/recovering/lost` 与 plan Dock 条件仍待。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
