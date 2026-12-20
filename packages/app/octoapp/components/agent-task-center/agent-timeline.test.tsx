@@ -190,17 +190,30 @@ describe("agent timeline", () => {
     ]
     const mergedTrace: RuntimeTrace = {
       ...trace,
-      events: [{ type: "turn/start", seq: 1, time: 1, agentID: "dsh:b" }],
+      events: [
+        { type: "turn/start", seq: 1, time: 1, agentID: "dsh:a" },
+        { type: "turn/start", seq: 2, time: 2, agentID: "dsh:b" },
+      ],
     }
     const { root, dispose } = mount({
       trace: mergedTrace,
       instances,
       selectedInstanceID: "dsh:a",
-      mergeAgents: false,
+      mergeAgents: true,
       onToggleMergeAgents,
     })
     try {
-      expect(root.querySelector("[data-agent-timeline-merge-agents]")?.getAttribute("aria-pressed")).toBe("false")
+      expect(root.querySelector("[data-agent-timeline-merge-agents]")?.getAttribute("aria-pressed")).toBe("true")
+      expect(root.querySelectorAll("[data-agent-timeline-event]")).toHaveLength(2)
+      expect(root.textContent ?? "").toContain("Agent A")
+      expect(root.textContent ?? "").toContain("Agent B")
+      const agentFilter = root.querySelector("[data-agent-timeline-agent-filter]") as HTMLSelectElement | null
+      expect(agentFilter).not.toBeNull()
+      if (agentFilter) {
+        agentFilter.value = "dsh:b"
+        agentFilter.dispatchEvent(new Event("change", { bubbles: true }))
+      }
+      expect(root.querySelectorAll("[data-agent-timeline-event]")).toHaveLength(1)
       expect(root.querySelector("[data-agent-timeline-event]")?.textContent).toContain("Agent B")
       ;(root.querySelector("[data-agent-timeline-merge-agents]") as HTMLButtonElement | null)?.click()
       expect(onToggleMergeAgents).toHaveBeenCalledTimes(1)

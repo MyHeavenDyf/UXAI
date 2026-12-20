@@ -119,6 +119,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
   const t = useTaskText(props.t)
   const [typeFilter, setTypeFilter] = createSignal("all")
   const [stepFilter, setStepFilter] = createSignal("all")
+  const [agentFilter, setAgentFilter] = createSignal("all")
   const allEvents = () => props.events ?? props.trace?.events ?? []
   const types = createMemo(() => [
     ...new Set(
@@ -134,7 +135,8 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
     return allEvents().filter(
       (event) =>
         (typeFilter() === "all" || event.type === typeFilter()) &&
-        (stepFilter() === "all" || eventStep(event) === stepFilter()),
+        (stepFilter() === "all" || eventStep(event) === stepFilter()) &&
+        (props.mergeAgents !== true || agentFilter() === "all" || event.agentID === agentFilter()),
     )
   })
   const planEventLabel = (type: PlanTimelineEvent["type"]) => {
@@ -207,6 +209,22 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
                 >
                   {t("task.timeline.mergeAgents")}
                 </button>
+              </Show>
+              <Show when={props.mergeAgents === true && (props.instances?.length ?? 0) > 1}>
+                <span style={{ "font-size": "11px" }}>{t("task.timeline.agent")}</span>
+                <select
+                  data-agent-timeline-agent-filter
+                  value={agentFilter()}
+                  onChange={(event) => setAgentFilter(event.currentTarget.value)}
+                  style={{ "font-size": "11px" }}
+                >
+                  <option value="all">{t("task.timeline.all")}</option>
+                  <For each={props.instances}>
+                    {(instance) => (
+                      <option value={instance.id}>{instance.title ?? instance.agent ?? instance.id}</option>
+                    )}
+                  </For>
+                </select>
               </Show>
               <span style={{ "font-size": "11px" }}>{t("task.timeline.filter")}</span>
               <select
