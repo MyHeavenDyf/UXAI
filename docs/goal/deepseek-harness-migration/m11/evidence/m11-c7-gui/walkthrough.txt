@@ -24,3 +24,10 @@ Not verified (C-7 remains WIP):
 Screenshots:
    agents-4-topology.png (4-agent topology)
    plan-inspector.png, plan-timeline.png, plan-dag.png, plan-deliverables.png, plan-usage.png
+3) Project task center (H-2 first slice; session ses_d6b4701e2ffefGRAqG8cZs4TtE)
+   - titlebar entry "Project tasks" present; opening it shows a real plan and summary:
+     Tasks 1 · Pending acceptance 1; Failed steps 0 · Blocked steps 0.
+   - plan row: AT07 delivery plan / In progress / Waiting 3 / Running 0 / Succeeded 0 / Failed 0 / Cancelled 0.
+   - search "zzz-no-such-task" hides the plan and shows no-match; search "AT07" restores it.
+   - screenshot: project-tasks.png
+   - H-2 still WIP: global Goal overview, history archive, batch actions, cross-project/restart.

@@ -17,6 +17,7 @@
 - 家族用量聚合：读取同一 Agent 家族每个实例的 usage/stats，按 Goal 与 Agent 分组汇总 token（input/output/cache read/cache write）与耗时（turns/steps/LLM/tool/TTFT/decode）；任一成员缺少 usage 或 stats 时，对应合计显示「未知」，不把已知值当成完整总量。
 - 任务/验收汇总：从真实计划统计 succeeded/failed、步骤重试（attempts 超过首次的部分）、计划 acceptance（accepted/decided）、步骤验证通过率（passed/verified）；无决定时显示「未知」，不推算。
 - H-2 项目任务中心首片：titlebar 入口读取项目全部真实计划；支持标题/计划 ID 搜索、acceptance 筛选、最新/失败最多/待处理优先排序；汇总任务数、待验收、失败步骤、阻塞步骤；计划行显示 acceptance 与真实状态计数；加载/错误/空态显式。
+- H-2 GUI 走查（C-7 报告）：titlebar Project tasks 入口显示真实计划、汇总与状态计数；搜索无匹配时隐藏计划并显示 no-match，搜索 AT07 恢复显示。
 
 ## 验证
 
@@ -30,7 +31,7 @@
 ## 尚未完成
 
 - **H-1**：按 Agent 与 Goal 的 token/耗时聚合首片已做（缺成员时合计未知）；usage/projection 已修正为使用 DSH session id（产品 id 会导致 404）；任务成功/失败、重试、计划验收通过与步骤验证通过率已接入（来自真实计划）；启动/运行/等待时间拆分、重试/恢复/模型切换追溯、真实 Cost/Reasoning 仍未做。
-- **H-2**：当前会话 Dock 为既有能力，项目 Task Center 首片已做（titlebar 项目任务入口：搜索、acceptance 筛选、排序、失败/待验收/阻塞汇总）；全局 Goal 总览、历史归档、批量操作、跨项目/重启定位未做；项目任务入口本轮只有组件测试，未做 GUI 走查。
+- **H-2**：当前会话 Dock 为既有能力，项目 Task Center 首片已做并完成 GUI 走查（titlebar 项目任务入口：搜索、acceptance 筛选、排序、失败/待验收/阻塞汇总）；全局 Goal 总览、历史归档、批量操作、跨项目/重启定位未做。
 - **四视图**：titlebar 现为 Agent 拓扑 + Inspector/Timeline/DAG/Deliverables/Usage 五个 tab，仍不是任务书 M11-C-4 的完整四视图布局。
 - AT-11 未执行；M11-C-6 不得宣称 DONE。
 

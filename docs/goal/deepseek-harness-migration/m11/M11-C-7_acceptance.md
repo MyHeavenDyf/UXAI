@@ -19,6 +19,9 @@
   - DAG 显示真实节点与依赖边；
   - Deliverables 显示计划步骤；queued 且无 result/verification 的步骤显示「No deliverables」；
   - Usage 显示真实家族用量。
+- 项目任务中心（H-2 首片，同上计划会话）：
+  - titlebar `Project tasks` 入口显示 `AT07 delivery plan`、`Tasks 1 · Pending acceptance 1`、`Failed steps 0 · Blocked steps 0`；
+  - 搜索不存在的标题显示 no-match，搜索 `AT07` 恢复计划；acceptance 筛选与排序控件可见。
 - 环境：app `:4444`、backend `:4096`、真实 DSH 0.3、AT-07 mock provider `:9999`（只提供 model 响应）、Chrome CDP `:9222`；未触碰受保护的外部 app 文件。
 
 ## 走查发现并修复
