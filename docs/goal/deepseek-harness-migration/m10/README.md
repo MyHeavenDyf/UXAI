@@ -530,6 +530,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百二十七批（M11-B-6）— clean HEAD 全量：runtime 739/9/0、server DSH 312/1/10、in-tree 317/1/5、app 2094/278/3、desktop 338/0
 - 第二百二十八批（M11-B-5）— AT-07 标题栏独立实例入口；agent-topology 12/0；app 2095/278/3；GUI 走查待续
 - 第二百二十九批（M11-B-3）— board write 全量 735/9/4；D-C4-6 保持 off；不切换默认
+- 第二百三十批（M11-B-3）— dispatch.job_id 记录 + migration；m8-reliability 54/0；S1+S2 42/0
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
