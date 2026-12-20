@@ -115,6 +115,7 @@
 | 第二百四十一批 | `—`（M11-0-6 GUI） | 终端面板打开；Terminal input 存在；输入命令无可见输出；AT-25 未通过 |
 | 第二百四十二批 | `20e49ac19`（i18n 修复） | make 文件管理页签/voice 听写/insight/studio 标签 i18n；GUI 显示 File manager + Dictation；AT-26 仍受保护 make 页阻塞 |
 | 第二百四十三批 | `409c02a2d`（CORS 修复） | D12 终端预检允许 x-opencode-ticket；终端命令/新建/关闭/拖拽/尺寸/重连通过 |
+| 第二百四十四批 | `409c02a2d`（server 复验） | CORS 修复后 server DSH 312/1/10、in-tree 317/1/5（已知失败不变）；CORS 定向 15/0 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -194,7 +195,7 @@
 | M11-0-11 C-6 exposed / C-2 | 实现完成 | `m11/M11-0-11_C6-C2.md` | 宿主注入 OCTO_RUNTIME_EXPOSED（5 项开放集）+ 双栈 `/experimental/runtime/capabilities` 路由；真实 DSH 2 个测试 pass；C-2 shell/summarize/share 与 R-144 已记录 |
 | M11-0-12 M10-D 收尾 | 部分完成（D-6/D-9 已实施） | `m11/M11-0-12_M10-D-closeout.md` | worker 立即写 session_id + 事件、hook 去前缀、sidebar/列表错误 UI；loadMore 防重、long-task/perf/reconciler dispose；D-10 保留 listProjections；D-5/D-2/D-4 未执行记录 |
 | M11-0-13 M10-A-1 / M10-0-5 收尾 | 部分（推理档位映射 + 决策记录 + make 空态 gate + 忙时切换提示） | `m11/M11-0-13_M10-A-1-M10-0-5.md` | 推理档位错误码专用 toast；D05 纯前端/刷新即丢；R-122/R-123 记录；make 空态 gate 已接（第一百六十批）；忙时切换「待生效」提示已接（第一百六十一批，双栈 queued-route + 双 composer）；**排队仍仅内存** |
-| M11-0-14 重跑与重打包 | WIP（最新 HEAD 全量已重跑；现有 0.3 包验证 + CDP GUI 部分走查/复走查；重打包/GUI 全路径/最终 SHA 待补） | `m11/M11-0-14_rerun.md` | code HEAD `d1eb65561`（board 默认 write + 混合 dispatch + AT-07 修复）；runtime 0.3/0.2.2 各 **740/9/0**（749 tests/101 files）；server DSH **312/1/10**（同基线）、in-tree **317/1/5**（主工作树，code 未变）；app **2102/278/3**（主工作树含并发 app 改动；同 278 fail/3 errors；clean worktree 未重跑）、desktop **338/0**；typecheck exit 0；现有 `Octo Agent Dev.app`（0.3.0-rc.2 / Node 24.22.3）`verify-packaged-runtime` **ok**；CDP GUI 部分走查完成，主壳/侧栏/onboarding 英文（`/tmp/octo-gui-en-after.png`）；`make/index.tsx` 的副标题/占位仍中文（外部在飞）；**studio 侧栏/列表已补 i18n（第一百八十六批）**；C-1 四入口 GUI 已走查（第二百四十批；Usage/Outline 真实空态）；D12 terminal AT-25 GUI 已通过（第二百四十三批；clean G2+DSH/headless）；**当前 HEAD 重打包/GUI 全路径/最终 SHA 重签待补** |
+| M11-0-14 重跑与重打包 | WIP（最新 HEAD 全量已重跑；现有 0.3 包验证 + CDP GUI 部分走查/复走查；重打包/GUI 全路径/最终 SHA 待补） | `m11/M11-0-14_rerun.md` | code HEAD `409c02a2d`（board 默认 write、混合 dispatch、AT-07、i18n、D12 CORS）；runtime 0.3/0.2.2 各 **740/9/0**（749 tests/101 files）；server DSH **312/1/10**（同基线；CORS 修复后第二百四十四批复验）、in-tree **317/1/5**（同基线）；app **2102/278/3**（主工作树含并发 app 改动；同 278 fail/3 errors；clean worktree 未重跑）、desktop **338/0**；typecheck exit 0；现有 `Octo Agent Dev.app`（0.3.0-rc.2 / Node 24.22.3）`verify-packaged-runtime` **ok**；CDP GUI 部分走查完成，主壳/侧栏/onboarding 英文（`/tmp/octo-gui-en-after.png`）；`make/index.tsx` 的副标题/占位仍中文（外部在飞）；**studio 侧栏/列表已补 i18n（第一百八十六批）**；C-1 四入口 GUI 已走查（第二百四十批；Usage/Outline 真实空态）；D12 terminal AT-25 GUI 已通过（第二百四十三批；clean G2+DSH/headless）；**当前 HEAD 重打包/GUI 全路径/最终 SHA 重签待补** |
 | M11-0-15 M10-B 遗留 | **DONE**（打包源固化 + settings-controller 证实激活） | `m11/M11-0-15_M10-B-leftovers.md` | OCTO_DSH_SOURCE 必填、EXPECTED_DSH=0.3.0-rc.2、Node ^24.22.3 \|\| >=26.13.1、supportsDshNode；`/session/composition` 探针显示 0.3 运行期 `settingsController=true`（旧 false 为启动早期假阴性），0.2.2 不挂载 |
 | M11-0-16 账本收口 | WIP（重签已完成，最终复验待 M11-0-14） | 本文件 | 139 批补登；M11 台账/审计脚本（exit 0）；未跟踪 docs 入库、`.icons-cache.json` 忽略；DOD 第 8 行/#9/#10/R-115/R-153 更新；**RELEASE_CHECKLIST §15、FINAL_ACCEPTANCE、AT 主表/0.3 注、TEST_REPORT 指针、README 顶部均已刷新**；最终 SHA 全量复验待 M11-0-14 |
 
@@ -272,6 +273,7 @@
 | desktop 全量 | `bunx --bun bun@1.3.13 test --timeout 300000` | 338 pass / 0 fail |
 | D12 终端接线 | app `terminal-wiring.test.ts` + `terminal-panel.test.ts` | 5 pass + 3 pass；pty ticket/httpapi-pty 9 pass |
 | D12 终端 CORS 预检 | `httpapi-cors.test.ts` + `httpapi-listen.test.ts` + `pty/ticket.test.ts` | 15 pass / 0 fail；opencode typecheck 0；GUI AT-25 六项手势通过 |
+| M11-0-14 server 复验（CORS 后） | server DSH 0.3 + in-tree 全量 | 312/1/10 + 317/1/5（同已知）；CORS 定向 15/0；opencode typecheck 0 |
 | R-165① | `httpapi-bridge.test.ts -t "Studio mode and creation key"`（DSH 0.3） | 1 pass / 0 fail（修复前红：studio_mode undefined）；typecheck exit 0 |
 | AT-23 第一部分 | app `at23-i18n.test.ts` + task-center a11y/i18n + agent-task + global-sdk | 3 pass + 39 pass / 0 fail |
 | AT-23 定时任务 | `at23-i18n` 5 pass；`schedule-create-dialog` 2 pass；`schedule-sidebar-section` 2 pass | 105 个 schedule.* key 的 en/zh 检查 |

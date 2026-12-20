@@ -1,7 +1,7 @@
 # M11-0-14 重跑与重打包（进行中）
 
-- 日期：2026-12-19（第一百五十五～一百五十六批）；2026-12-20 刷新（HEAD `199aecf3d`）
-- HEAD：`0c0ad907e`（原记录）/ `199aecf3d`（2026-12-20 刷新）
+- 日期：2026-12-19（第一百五十五～一百五十六批）；2026-12-20 刷新（第二百四十四批）
+- HEAD：`0c0ad907e`（原记录）/ `199aecf3d`（2026-12-20 刷新）/ `409c02a2d`（第二百四十四批当前产品代码）
 - 环境：`.tmp/dsh03/dsh` = DSH `0.3.0-rc.2`，`.tmp/dsh` = DSH `0.2.2-rc.5`，`.tmp/node24` = Node `24.22.3`，bun `1.3.13`
 
 ## 1. 已重跑（本轮）
@@ -64,3 +64,12 @@
 - 第二百四十一批：D12 终端面板 GUI 部分走查——`/make` 可打开 `Terminal 1` 面板与 `Terminal input`，但输入命令无可见输出；AT-25 未通过，待 in-tree/打包后的 Electron 实机复验。
 - 第二百四十二批：AT-23 英文 GUI 复走查——`/make` 文件管理页签显示 `File manager`，听写按钮 aria 为 `Dictation`；但 `make/index.tsx` 的输入占位仍为中文（外部在飞受保护文件），AT-26 英文界面零中文泄漏仍未达成。
 - 第二百四十三批：D12 终端 CORS 预检修复（`x-opencode-ticket` 加入两套 CORS 栈 allowHeaders）；AT-25 GUI 在 clean G2 app + DSH 0.3 / headless CDP 下通过打开/新建/关闭/拖拽/尺寸/断线重连；打包后 Electron 复验仍待。
+
+## 7. CORS 修复后 server 复验（第二百四十四批，code `409c02a2d`）
+
+- 目的：D12 终端修复给两套 CORS allowHeaders 增加 `x-opencode-ticket` 后，确认 server 全量无新增失败。
+- DSH 0.3 全量：**312 pass / 1 todo / 10 fail**（323 tests / 54 files，86.75s），exit 1；失败仍为已知 5 UI fallback + Studio board + 4 M10-C-3 preset drift。
+- in-tree 全量：**317 pass / 1 todo / 5 fail**（323 tests / 54 files，76.50s），exit 1；失败仍为 5 UI fallback。
+- 定向 CORS/PTY：`httpapi-cors` + `httpapi-listen` + `pty/ticket` **15 pass / 0 fail**；`packages/opencode` typecheck exit 0。
+- 环境备注：server DSH 全量需要同时设置 `OPENCODE_RUNTIME_DSH_BIN`、`OPENCODE_RUNTIME_NODE_BIN`、`OPENCODE_RUNTIME_DSH_HOME`；只设置 `OCTO_DSH_BIN` 时 lifecycle 测试会报缺 runtime 配置（前文简写命令不足以启动 server DSH runtime）。in-tree 全量不依赖这些变量。
+- 结论：CORS 修复在 server 两栈无回归；M11-0-14 仍因未重打包/最终 GUI/最终 SHA 未完成。

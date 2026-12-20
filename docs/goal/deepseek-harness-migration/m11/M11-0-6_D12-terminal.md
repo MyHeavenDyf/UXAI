@@ -1,6 +1,6 @@
 # M11-0-6 D12① 终端面板接通
 
-- 日期：2026-12-19（第一百四十二批）；2026-12-20 刷新（第二百四十一、二百四十三批）
+- 日期：2026-12-19（第一百四十二批）；2026-12-20 刷新（第二百四十一、二百四十三、二百四十四批）
 - 依据：D12①（接通）/ D12-1①（不挂任何 DSH 终端包）；`m10/M10-D12_plan.md`
 - 代码：
   - `packages/app/octoapp/context/terminal.tsx`
@@ -29,6 +29,7 @@
 - `packages/app`：`terminal-wiring.test.ts` **5 pass / 0 fail**；`terminal-panel.test.ts` **3 pass / 0 fail**。
 - `packages/opencode`：`test/pty/ticket.test.ts` + `test/server/httpapi-pty.test.ts` **9 pass / 0 fail**。
 - `packages/opencode`（第二百四十三批）：`httpapi-cors.test.ts` + `httpapi-listen.test.ts` + `test/pty/ticket.test.ts` **15 pass / 0 fail**；`httpapi-cors` 的静态 allowHeaders 精确断言已包含 `x-opencode-ticket`，且仍拒绝未白名单头/不使用 `*`。
+- server 全量复验（第二百四十四批，code `409c02a2d`）：DSH 0.3 **312/1/10**、in-tree **317/1/5**；失败仍为已知类别，无新增；细节见 `M11-0-14_rerun.md` §7。
 - `bun typecheck`（packages/app）→ exit 0。
 - `bun typecheck`（packages/opencode，第二百四十三批）→ exit 0。
 
