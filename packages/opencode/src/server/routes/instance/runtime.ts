@@ -495,6 +495,7 @@ export const RuntimeRoutes = () =>
         responses: { 200: { description: "Trace page", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
       }),
       validator("param", z.object({ sessionID: SessionID.zod })),
+      validator("query", z.object({ fromSeq: z.string().optional(), limit: z.coerce.number().optional() })),
       async (c) => {
         if (!runtimeEnabled()) return c.json(disabled(), 503)
         const { sessionID } = c.req.valid("param")
