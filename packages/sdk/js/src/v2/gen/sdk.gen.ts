@@ -101,6 +101,8 @@ import type {
   GlobalSidebarGroupsReorderResponses,
   GlobalSidebarGroupsReorderSessionsResponses,
   GlobalSidebarGroupsSessionsResponses,
+  GlobalSidebarMigrationImportLegacyResponses,
+  GlobalSidebarMigrationRetryResponses,
   GlobalSidebarProjectsAssociateResponses,
   GlobalSidebarProjectsGroupsResponses,
   GlobalSidebarProjectsProbeResponses,
@@ -1345,6 +1347,51 @@ export class Sessions extends HeyApiClient {
   }
 }
 
+export class Migration extends HeyApiClient {
+  /**
+   * Import legacy project order once per source
+   */
+  public importLegacy<ThrowOnError extends boolean = false>(
+    parameters?: {
+      source?: string
+      paths?: Array<string>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "body", key: "source" },
+            { in: "body", key: "paths" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<GlobalSidebarMigrationImportLegacyResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/migration/import-legacy",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Retry unfinished sidebar migration steps
+   */
+  public retry<ThrowOnError extends boolean = false>(options?: Options<never, ThrowOnError>) {
+    return (options?.client ?? this.client).post<GlobalSidebarMigrationRetryResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/migration/retry",
+      ...options,
+    })
+  }
+}
+
 export class Attachments extends HeyApiClient {
   /**
    * Add a draft attachment
@@ -1764,6 +1811,11 @@ export class Sidebar extends HeyApiClient {
   private _sessions?: Sessions
   get sessions(): Sessions {
     return (this._sessions ??= new Sessions({ client: this.client }))
+  }
+
+  private _migration?: Migration
+  get migration(): Migration {
+    return (this._migration ??= new Migration({ client: this.client }))
   }
 
   private _drafts?: Drafts

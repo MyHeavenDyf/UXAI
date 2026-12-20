@@ -55,6 +55,8 @@ const paths = {
   activity: "/global/sidebar/activity",
   conflicts: "/global/sidebar/conflicts",
   probe: "/global/sidebar/projects/:id/probe",
+  migrationRetry: "/global/sidebar/migration/retry",
+  migrationImportLegacy: "/global/sidebar/migration/import-legacy",
   associateProject: "/global/sidebar/projects",
   updateProject: "/global/sidebar/projects/:id",
   reorderProjects: "/global/sidebar/projects/reorder",
@@ -164,6 +166,23 @@ export const SidebarGlobalApi = HttpApi.make("global-sidebar").add(
         OpenApi.annotations({
           identifier: "global.sidebar.conflicts",
           summary: "List sidebar path conflicts",
+        }),
+      ),
+      HttpApiEndpoint.post("migrationImportLegacy", paths.migrationImportLegacy, {
+        payload: SidebarSchema.SidebarLegacyProjectOrderInput,
+        success: SidebarSchema.SidebarLegacyProjectOrderResult,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.migration.importLegacy",
+          summary: "Import legacy project order once per source",
+        }),
+      ),
+      HttpApiEndpoint.post("migrationRetry", paths.migrationRetry, {
+        success: SidebarSchema.SidebarMigration,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.migration.retry",
+          summary: "Retry unfinished sidebar migration steps",
         }),
       ),
       HttpApiEndpoint.post("probe", paths.probe, {

@@ -2459,6 +2459,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }, { defer: true }))
   let serverDraftId: string | undefined
   let serverDraftRevision: number | undefined
+  let serverNewDraftGroupId: string | undefined
   let serverDraftGeneration = 0
   let serverDraftHydrating = false
   let serverDraftTimer: ReturnType<typeof setTimeout> | undefined
@@ -2508,8 +2509,64 @@ const sessionMessagesLoaded = createMemo(() => {
     }, delay)
   }
 
+  function queueNewDraftSave(json: any, generation: number, delay = 400) {
+    if (serverDraftTimer) clearTimeout(serverDraftTimer)
+    serverDraftTimer = setTimeout(() => {
+      serverDraftTimer = undefined
+      void persistNewDraft(json, generation)
+    }, delay)
+  }
+
+  async function persistNewDraft(json: any, generation: number) {
+    if (generation !== serverDraftGeneration || params.id || serverDraftConflict) return
+    const dir = projectDir()
+    const project = dir ? sidebar.projectByPath(dir) : undefined
+    if (!project) return
+    const text = serverDraftText(json)
+    const content = { text, files: [], doc: json }
+    const previewText = text.slice(0, 200)
+    const nonEmpty = text.trim().length > 0
+    try {
+      if (!serverDraftId) {
+        const list = await sidebar.listDrafts({ scope: "make", projectId: project.id, limit: 1 })
+        if (generation !== serverDraftGeneration || params.id) return
+        const summary = list.items[0]
+        if (summary) {
+          const found = await sidebar.getDraft(summary.id)
+          if (generation !== serverDraftGeneration || params.id) return
+          serverDraftId = found.id
+          serverDraftRevision = Number(found.revision)
+          serverNewDraftGroupId = found.groupId
+        }
+      }
+      const saved = await sidebar.saveDraft(serverDraftId ?? `draft-new-${project.id}`, {
+        scope: "make",
+        projectId: project.id,
+        groupId: serverNewDraftGroupId,
+        content,
+        previewText,
+        nonEmpty,
+        baseRevision: serverDraftRevision,
+      })
+      if (generation !== serverDraftGeneration || params.id) return
+      serverDraftId = saved.id
+      serverDraftRevision = Number(saved.revision)
+    } catch (error) {
+      if (generation !== serverDraftGeneration || params.id) return
+      const info = sidebarErrorInfo(error)
+      if (info.code === "DRAFT_REVISION_CONFLICT") {
+        serverDraftConflict = true
+        showOctoToast({
+          title: "草稿已在其他位置更新",
+          description: "当前输入仍保留在本地，请刷新后重试",
+          variant: "error",
+        })
+      }
+    }
+  }
+
   async function persistServerDraft(sessionId: string, json: any, generation: number, retried = false) {
-    if (generation !== serverDraftGeneration || params.id !== sessionId || !sidebar.enabled("make")) return
+    if (generation !== serverDraftGeneration || params.id !== sessionId) return
     if (serverDraftConflict) return
     const located = await sidebar.locateSession(sessionId, "make")
     if (generation !== serverDraftGeneration || params.id !== sessionId || !located) return
@@ -2592,9 +2649,44 @@ const sessionMessagesLoaded = createMemo(() => {
     }
     serverDraftId = undefined
     serverDraftRevision = undefined
+    serverNewDraftGroupId = undefined
     serverDraftConflict = false
-    if (!newId || !sidebar.enabled("make")) {
-      serverDraftHydrating = false
+    if (!newId) {
+      serverDraftHydrating = true
+      void (async () => {
+        try {
+          const dir = projectDir()
+          const project = dir ? sidebar.projectByPath(dir) : undefined
+          if (!project) return
+          const list = await sidebar.listDrafts({ scope: "make", projectId: project.id, limit: 1 })
+          if (generation !== serverDraftGeneration || params.id) return
+          const summary = list.items[0]
+          if (!summary) return
+          const draft = await sidebar.getDraft(summary.id)
+          if (generation !== serverDraftGeneration || params.id || !draft) return
+          serverDraftId = draft.id
+          serverDraftRevision = Number(draft.revision)
+          serverNewDraftGroupId = draft.groupId
+          const content = draft.content as
+            | string
+            | { text?: unknown; doc?: unknown; legacyDoc?: unknown }
+            | undefined
+          const serverDoc =
+            content && typeof content === "object" ? (content.doc ?? content.legacyDoc) : undefined
+          const serverText =
+            typeof content === "string"
+              ? content
+              : content && typeof content === "object" && typeof content.text === "string"
+                ? content.text
+                : ""
+          if (serverDoc) applyServerDoc(serverDoc, generation)
+          else if (serverText) applyServerDoc(docJSONFromPlainText(serverText), generation)
+        } catch {
+          // Keep the old localStorage composer when the global draft read fails.
+        } finally {
+          if (generation === serverDraftGeneration) serverDraftHydrating = false
+        }
+      })()
       return
     }
     serverDraftHydrating = true
@@ -2667,9 +2759,9 @@ const sessionMessagesLoaded = createMemo(() => {
   }, { defer: true }))
 
   createEffect(on(promptDoc, (json) => {
-    if (!sidebar.enabled("make") || !params.id) return
     if (serverDraftHydrating) return
-    queueServerSave(params.id, json, serverDraftGeneration)
+    if (params.id) queueServerSave(params.id, json, serverDraftGeneration)
+    else queueNewDraftSave(json, serverDraftGeneration)
   }, { defer: true }))
 
   onCleanup(() => {

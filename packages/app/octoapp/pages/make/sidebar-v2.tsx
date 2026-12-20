@@ -1310,6 +1310,7 @@ export function MakeSidebarV2() {
   const location = useLocation()
   const layout = useLayout()
   const platform = usePlatform()
+  const server = useServer()
   const [collapsed, setCollapsed] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
   const [openRequest, setOpenRequest] = createSignal<{ id: string; seq: number }>()
@@ -1322,11 +1323,46 @@ export function MakeSidebarV2() {
   const [searchExpanded, setSearchExpanded] = createSignal<Set<string>>(new Set())
   const [searchLoading, setSearchLoading] = createSignal(false)
   const [searchError, setSearchError] = createSignal<string>()
+  const [migrationRetrying, setMigrationRetrying] = createSignal(false)
+  const [migrationDetails, setMigrationDetails] = createSignal(false)
   let searchGeneration = 0
   let searchTimer: ReturnType<typeof setTimeout> | undefined
   let searchScroll: HTMLDivElement | undefined
   let savedSearchScroll = 0
   const boot = () => sidebar.bootstrap()
+  const migration = () => boot()?.migration
+  const retryMigration = async () => {
+    if (migrationRetrying()) return
+    setMigrationRetrying(true)
+    try {
+      await sidebar.retryMigration()
+    } catch (err) {
+      showOctoToast({
+        title: "项目索引更新失败",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
+    } finally {
+      setMigrationRetrying(false)
+    }
+  }
+  createEffect(() => {
+    const state = migration()?.state
+    if (state !== "pending" && state !== "running") return
+    const timer = setTimeout(() => void sidebar.refreshBootstrap(), 1000)
+    onCleanup(() => clearTimeout(timer))
+  })
+  let legacyProjectsImported = false
+  createEffect(() => {
+    if (legacyProjectsImported || !sidebar.ready() || !sidebar.enabled("make")) return
+    legacyProjectsImported = true
+    const paths = server.projects
+      .list()
+      .map((project) => project.worktree)
+      .filter((item): item is string => typeof item === "string" && item.length > 0)
+    if (paths.length === 0) return
+    void sidebar.importLegacyProjectOrder({ source: "server.projects.v3", paths }).catch(() => {})
+  })
   const projects = () => {
     const current = boot()
     if (!current) return []
@@ -1610,9 +1646,63 @@ export function MakeSidebarV2() {
                 }
               >
                 <>
-                <Show when={boot() && boot()!.migration.state !== "done"}>
+                <Show
+                  when={migration() && (migration()!.state !== "done" || (migration()!.conflicts?.length ?? 0) > 0)}
+                >
                   <div class="mx-2 mb-2 rounded-[8px] px-2 py-2 text-[11px]" style={{ background: "rgba(245,166,35,0.12)", color: "#8A5A00" }}>
-                    {boot()!.migration.state === "failed" ? "项目索引更新失败，请稍后重试。" : "正在准备项目索引…"}
+                    <Show
+                      when={migration()!.state === "failed"}
+                      fallback={
+                        <Show
+                          when={migration()!.state === "done"}
+                          fallback={<span>正在准备项目索引…</span>}
+                        >
+                          <div class="flex items-center gap-2">
+                            <span class="min-w-0 flex-1">
+                              项目索引已更新：新增项目 {Number(migration()!.projects?.stats?.created ?? 0)}，关联会话{" "}
+                              {Number(migration()!.links?.stats?.sessionsLinked ?? 0)}，待核对{" "}
+                              {migration()!.conflicts?.length ?? 0}
+                            </span>
+                            <button
+                              type="button"
+                              class="shrink-0 hover:underline"
+                              style={{ color: "#0A59F7" }}
+                              onClick={() => setMigrationDetails((value) => !value)}
+                            >
+                              {migrationDetails() ? "收起" : "查看"}
+                            </button>
+                          </div>
+                          <Show when={migrationDetails()}>
+                            <div class="mt-1 flex flex-col gap-0.5">
+                              <For each={(migration()!.conflicts ?? []).slice(0, 20)}>
+                                {(conflict) => (
+                                  <span class="truncate">
+                                    {conflict.kind}
+                                    {conflict.sessionID ? ` · ${conflict.sessionID}` : ""}
+                                    {conflict.pathKey ? ` · ${conflict.pathKey}` : ""}
+                                  </span>
+                                )}
+                              </For>
+                            </div>
+                          </Show>
+                        </Show>
+                      }
+                    >
+                      <div class="flex items-center gap-2">
+                        <span class="min-w-0 flex-1">
+                          项目索引更新失败：{migration()!.error ?? "请重试"}
+                        </span>
+                        <button
+                          type="button"
+                          class="shrink-0 hover:underline disabled:opacity-40"
+                          style={{ color: "#0A59F7" }}
+                          disabled={migrationRetrying()}
+                          onClick={() => void retryMigration()}
+                        >
+                          {migrationRetrying() ? "重试中…" : "重试"}
+                        </button>
+                      </div>
+                    </Show>
                   </div>
                 </Show>
                 <Show when={boot() && Number(boot()!.conflicts.count) > 0}>

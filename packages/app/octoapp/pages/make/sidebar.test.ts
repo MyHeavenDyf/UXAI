@@ -11,6 +11,7 @@ import { join } from "node:path"
 // 同属源码扫描式回归防线(octoapp 测试按需运行,不被 packages/app 的
 // test:unit——其只跑 ./src——收集)。
 const SRC = readFileSync(join(import.meta.dir, "sidebar.tsx"), "utf8")
+const PAGE = readFileSync(join(import.meta.dir, "index.tsx"), "utf8")
 
 describe("make 侧栏最近列表分页按显示顺序请求", () => {
   test("fetchSessionPage 传 order: \"sort_order\"", () => {
@@ -21,5 +22,19 @@ describe("make 侧栏最近列表分页按显示顺序请求", () => {
     const fetcher = SRC.slice(SRC.indexOf("fetchSessionPage"), SRC.indexOf("fetchPinnedSessions"))
     expect(fetcher).toMatch(/directory:\s*dir/)
     expect(fetcher).toMatch(/agent:\s*"octo_make"/)
+  })
+})
+
+describe("M4 old sidebar compatibility bridge", () => {
+  test("old sidebar exposes the default workspace entry", () => {
+    expect(SRC).toContain("默认工作区")
+    expect(SRC).toContain("server.projects.touch")
+  })
+
+  test("old composer restores server new and session drafts even when V2 is disabled", () => {
+    expect(PAGE).toContain("persistNewDraft")
+    expect(PAGE).toContain("queueNewDraftSave")
+    expect(PAGE).toContain("serverNewDraftGroupId")
+    expect(PAGE).not.toContain('sidebar.enabled("make")')
   })
 })

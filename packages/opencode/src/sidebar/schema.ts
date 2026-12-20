@@ -145,17 +145,70 @@ export const SidebarProbe = Schema.Struct({
 export const SidebarConflictList = Schema.Array(SidebarConflict)
 export const SidebarRemovedProjects = Schema.Array(SidebarProject)
 
+export const SidebarMigrationConflict = Schema.Struct({
+  kind: Schema.String,
+  sessionID: Schema.optional(Schema.String),
+  groupID: Schema.optional(Schema.String),
+  pathKey: Schema.optional(Schema.String),
+  projectIDs: Schema.optional(Schema.Array(Schema.String)),
+  detail: Schema.optional(Schema.String),
+})
+
+export const SidebarMigrationScopeStats = Schema.Struct({
+  roots: Schema.Number,
+  children: Schema.Number,
+  inherited: Schema.Number,
+  legacy: Schema.Number,
+  conflicts: Schema.Number,
+  missingParents: Schema.Number,
+})
+
+export const SidebarMigrationProjectStats = Schema.Struct({
+  candidates: Schema.Number,
+  created: Schema.Number,
+  reused: Schema.Number,
+  conflicts: Schema.Number,
+})
+
+export const SidebarMigrationLinkStats = Schema.Struct({
+  sessionsLinked: Schema.Number,
+  childrenLinked: Schema.Number,
+  groupsLinked: Schema.Number,
+  conflicts: Schema.Number,
+})
+
+export const SidebarMigration = Schema.Struct({
+  state: Schema.Literals(["pending", "running", "done", "failed"]),
+  startedAt: Schema.optional(Schema.Number),
+  completedAt: Schema.optional(Schema.Number),
+  error: Schema.optional(Schema.String),
+  scope: Schema.optional(
+    Schema.Struct({
+      skipped: Schema.Boolean,
+      stats: Schema.optional(SidebarMigrationScopeStats),
+    }),
+  ),
+  projects: Schema.optional(
+    Schema.Struct({
+      skipped: Schema.Boolean,
+      stats: Schema.optional(SidebarMigrationProjectStats),
+    }),
+  ),
+  links: Schema.optional(
+    Schema.Struct({
+      skipped: Schema.Boolean,
+      stats: Schema.optional(SidebarMigrationLinkStats),
+    }),
+  ),
+  conflicts: Schema.optional(Schema.Array(SidebarMigrationConflict)),
+})
+
 export const SidebarBootstrap = Schema.Struct({
   enabledScopes: Schema.Array(Scope),
   defaultProject: Schema.NullOr(SidebarProject),
   projects: Schema.Array(SidebarProject),
   conflicts: Schema.Struct({ count: Schema.Number }),
-  migration: Schema.Struct({
-    state: Schema.Literals(["pending", "running", "done", "failed"]),
-    startedAt: Schema.optional(Schema.Number),
-    completedAt: Schema.optional(Schema.Number),
-    error: Schema.optional(Schema.String),
-  }),
+  migration: SidebarMigration,
   version: Schema.String,
 })
   .annotate({ identifier: "SidebarBootstrap" })
@@ -329,6 +382,19 @@ export const SidebarGroupReorderSessionsInput = Schema.Struct({
   projectId: Schema.String,
   scope: Scope,
   sessionIds: Schema.Array(Schema.String),
+})
+
+export const SidebarLegacyProjectOrderInput = Schema.Struct({
+  source: Schema.String,
+  paths: Schema.Array(Schema.String),
+})
+
+export const SidebarLegacyProjectOrderResult = Schema.Struct({
+  source: Schema.String,
+  skipped: Schema.Boolean,
+  imported: Schema.Number,
+  created: Schema.Number,
+  missing: Schema.Array(Schema.String),
 })
 
 export const SidebarSessionGroupInput = Schema.Struct({

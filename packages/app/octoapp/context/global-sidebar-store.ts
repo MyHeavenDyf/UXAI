@@ -222,6 +222,20 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       }
     }
 
+    async function importLegacyProjectOrder(input: { source: string; paths: string[] }) {
+      const result = await client().migration.importLegacy(input)
+      if (!result.data) throw new Error("Sidebar legacy project import response is empty")
+      if (!result.data.skipped) await refreshBootstrap(true)
+      return result.data
+    }
+
+    async function retryMigration() {
+      const result = await client().migration.retry()
+      if (!result.data) throw new Error("Sidebar migration retry response is empty")
+      await refreshBootstrap(true)
+      return result.data
+    }
+
     async function refreshActivity() {
       if (activityPromise) return activityPromise
       const scopes = bootstrap()?.enabledScopes ?? []
@@ -997,6 +1011,8 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       refreshActivity,
       error,
       refreshBootstrap,
+      retryMigration,
+      importLegacyProjectOrder,
       reconcile,
       setActiveProjects,
       setActiveGroups,

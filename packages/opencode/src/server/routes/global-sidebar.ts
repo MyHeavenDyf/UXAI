@@ -7,6 +7,7 @@ import { SidebarError } from "@/sidebar/error"
 import { SidebarSubmission as SidebarSubmissionService } from "@/sidebar/submission"
 import { SidebarGroup as SidebarGroupService } from "@/sidebar/group"
 import { SidebarProjectIndex } from "@/sidebar/project"
+import { SidebarMigrationService } from "@/sidebar/migration-service"
 import { SidebarQuery } from "@/sidebar/query"
 import { SidebarSchema } from "@/sidebar/schema"
 import { zod as effectZod } from "@/util/effect-zod"
@@ -556,6 +557,35 @@ export const GlobalSidebarRoutes = () =>
             await body(c, SidebarSchema.SidebarSessionReorderInput),
           )
           return { sessionIds }
+        }),
+    )
+    .post(
+      "/migration/import-legacy",
+      describeRoute({
+        summary: "Import legacy project order",
+        description: "Import the old ordered project paths once per source without overwriting later user ordering.",
+        operationId: "global.sidebar.migration.importLegacy",
+        responses: { 200: ok(SidebarSchema.SidebarLegacyProjectOrderResult, "Legacy project order"), ...failures },
+      }),
+      (c) =>
+        readAsync(c, async () =>
+          SidebarProjectIndex.importLegacyProjectOrder(
+            await body(c, SidebarSchema.SidebarLegacyProjectOrderInput),
+          ),
+        ),
+    )
+    .post(
+      "/migration/retry",
+      describeRoute({
+        summary: "Retry the sidebar migration",
+        description: "Re-run only unfinished sidebar migration steps without replacing existing user data.",
+        operationId: "global.sidebar.migration.retry",
+        responses: { 200: ok(SidebarSchema.SidebarMigration, "Migration status"), ...failures },
+      }),
+      (c) =>
+        readAsync(c, async () => {
+          await SidebarMigrationService.start()
+          return SidebarQuery.migrationStatus()
         }),
     )
     .post(

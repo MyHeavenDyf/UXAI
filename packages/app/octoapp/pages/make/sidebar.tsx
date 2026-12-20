@@ -1,4 +1,7 @@
 import { useGlobalSDK } from "@/context/global-sdk"
+import { useGlobalSidebar } from "@/context/global-sidebar"
+import { useServer } from "@/context/server"
+import { useNavigate } from "@solidjs/router"
 import { GroupedSidebar } from "@/components/grouped-sidebar"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { useScheduleSessions } from "@/hooks/use-schedule-sessions"
@@ -8,7 +11,16 @@ const PAGE_SIZE = 30
 
 export function MakeSidebar() {
   const globalSDK = useGlobalSDK()
+  const sidebar = useGlobalSidebar()
+  const server = useServer()
+  const navigate = useNavigate()
   const projectDir = useProjectDir()
+  const openDefaultWorkspace = () => {
+    const project = sidebar.bootstrap()?.defaultProject
+    if (!project) return
+    server.projects.touch(project.path)
+    navigate("/make")
+  }
   // 定时执行会话 → 尾部「定时任务」分区(与 insight 侧栏同一套分类)
   const { isScheduledSession } = useScheduleSessions(() => projectDir() || undefined)
 
@@ -74,6 +86,18 @@ export function MakeSidebar() {
       isScheduledSession={isScheduledSession}
       sidebarSourceKey="make"
       inlineBeforeSection
+      headerExtra={() => (
+        <div class="px-2 pb-1">
+          <button
+            type="button"
+            class="flex h-[30px] w-full items-center rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
+            style={{ color: "#0A59F7" }}
+            onClick={openDefaultWorkspace}
+          >
+            默认工作区
+          </button>
+        </div>
+      )}
     />
   )
 }

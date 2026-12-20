@@ -148,6 +148,43 @@ export type SidebarBootstrap = {
     startedAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     completedAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     error?: string
+    scope?: {
+      skipped: boolean
+      stats?: {
+        roots: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        children: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        inherited: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        legacy: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        conflicts: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        missingParents: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      }
+    }
+    projects?: {
+      skipped: boolean
+      stats?: {
+        candidates: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        created: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        reused: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        conflicts: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      }
+    }
+    links?: {
+      skipped: boolean
+      stats?: {
+        sessionsLinked: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        childrenLinked: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        groupsLinked: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        conflicts: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      }
+    }
+    conflicts?: Array<{
+      kind: string
+      sessionID?: string
+      groupID?: string
+      pathKey?: string
+      projectIDs?: Array<string>
+      detail?: string
+    }>
   }
   version: string
 }
@@ -4644,6 +4681,91 @@ export type GlobalSidebarConflictsResponses = {
 }
 
 export type GlobalSidebarConflictsResponse = GlobalSidebarConflictsResponses[keyof GlobalSidebarConflictsResponses]
+
+export type GlobalSidebarMigrationImportLegacyData = {
+  body?: {
+    source: string
+    paths: Array<string>
+  }
+  path?: never
+  query?: never
+  url: "/global/sidebar/migration/import-legacy"
+}
+
+export type GlobalSidebarMigrationImportLegacyResponses = {
+  /**
+   * Success
+   */
+  200: {
+    source: string
+    skipped: boolean
+    imported: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    created: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    missing: Array<string>
+  }
+}
+
+export type GlobalSidebarMigrationImportLegacyResponse =
+  GlobalSidebarMigrationImportLegacyResponses[keyof GlobalSidebarMigrationImportLegacyResponses]
+
+export type GlobalSidebarMigrationRetryData = {
+  body?: never
+  path?: never
+  query?: never
+  url: "/global/sidebar/migration/retry"
+}
+
+export type GlobalSidebarMigrationRetryResponses = {
+  /**
+   * Success
+   */
+  200: {
+    state: "pending" | "running" | "done" | "failed"
+    startedAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    completedAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    error?: string
+    scope?: {
+      skipped: boolean
+      stats?: {
+        roots: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        children: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        inherited: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        legacy: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        conflicts: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        missingParents: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      }
+    }
+    projects?: {
+      skipped: boolean
+      stats?: {
+        candidates: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        created: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        reused: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        conflicts: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      }
+    }
+    links?: {
+      skipped: boolean
+      stats?: {
+        sessionsLinked: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        childrenLinked: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        groupsLinked: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        conflicts: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      }
+    }
+    conflicts?: Array<{
+      kind: string
+      sessionID?: string
+      groupID?: string
+      pathKey?: string
+      projectIDs?: Array<string>
+      detail?: string
+    }>
+  }
+}
+
+export type GlobalSidebarMigrationRetryResponse =
+  GlobalSidebarMigrationRetryResponses[keyof GlobalSidebarMigrationRetryResponses]
 
 export type GlobalSidebarProjectsProbeData = {
   body?: never

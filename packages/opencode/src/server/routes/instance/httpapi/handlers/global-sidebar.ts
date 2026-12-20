@@ -6,6 +6,7 @@ import { SidebarError } from "@/sidebar/error"
 import { SidebarSubmission as SidebarSubmissionService } from "@/sidebar/submission"
 import { SidebarGroup as SidebarGroupService } from "@/sidebar/group"
 import { SidebarProjectIndex } from "@/sidebar/project"
+import { SidebarMigrationService } from "@/sidebar/migration-service"
 import { SidebarQuery } from "@/sidebar/query"
 import { RootHttpApi } from "../api"
 
@@ -101,6 +102,15 @@ export const sidebarGlobalHandlers = HttpApiBuilder.group(RootHttpApi, "global.s
     .handle("activity", (ctx) => async(() => SidebarQuery.activity({ scope: ctx.query.scope })))
     .handle("conflicts", () => sync(() => SidebarQuery.conflicts()))
     .handle("probe", (ctx) => async(() => SidebarProjectIndex.probe(ctx.params.id)))
+    .handle("migrationImportLegacy", (ctx) =>
+      async(() => SidebarProjectIndex.importLegacyProjectOrder(ctx.payload)),
+    )
+    .handle("migrationRetry", () =>
+      async(async () => {
+        await SidebarMigrationService.start()
+        return SidebarQuery.migrationStatus()
+      }),
+    )
     .handle("associateProject", (ctx) => async(() => SidebarProjectIndex.associate(ctx.payload)))
     .handle("updateProject", (ctx) => sync(() => SidebarProjectIndex.update(ctx.params.id, ctx.payload)))
     .handle("reorderProjects", (ctx) =>

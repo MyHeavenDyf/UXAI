@@ -87,6 +87,36 @@ describe("sidebar project index", () => {
     )
   })
 
+  test("imports the legacy project order once per source and preserves later user ordering", async () => {
+    await using alpha = await tmpdir({ git: true })
+    await using beta = await tmpdir({ git: true })
+    const missing = "/tmp/octo-legacy-missing-project"
+    const first = await SidebarProjectIndex.importLegacyProjectOrder({
+      source: "test-source",
+      paths: [beta.path, alpha.path, missing],
+    })
+    expect(first.created).toBe(2)
+    expect(first.imported).toBe(2)
+    expect(first.missing).toEqual([missing])
+    const normal = () =>
+      SidebarProjectIndex.list()
+        .filter((project) => project.kind === "linked" && !project.pinned)
+        .sort((a, b) => a.position - b.position)
+        .map((project) => project.path)
+    expect(normal()).toEqual([beta.path, alpha.path])
+    const ids = SidebarProjectIndex.list()
+      .filter((project) => project.kind === "linked")
+      .map((project) => project.id)
+    SidebarProjectIndex.reorder("normal", [...ids].reverse())
+    expect(normal()).toEqual([alpha.path, beta.path])
+    const again = await SidebarProjectIndex.importLegacyProjectOrder({
+      source: "test-source",
+      paths: [beta.path, alpha.path],
+    })
+    expect(again.skipped).toBe(true)
+    expect(normal()).toEqual([alpha.path, beta.path])
+  })
+
   test("relocates a project while retaining the old path and linked history", async () => {
     await using alpha = await tmpdir({ git: true })
     await using beta = await tmpdir({ git: true })

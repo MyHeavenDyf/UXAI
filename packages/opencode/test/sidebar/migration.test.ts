@@ -349,6 +349,19 @@ describe("sidebar migration prototype", () => {
     rollback.$client.close()
   })
 
+  test("retries only the failed migration step and reports reusable stats", async () => {
+    const db = init(file)
+    const first = applyMigration(db, { defaultWorkspacePath })
+    expect(first.projects.skipped).toBe(false)
+    run(db, "UPDATE sidebar_migration SET state = 'failed' WHERE name = 'project_seed_v1'")
+    const retry = applyMigration(db, { defaultWorkspacePath })
+    expect(retry.scope.skipped).toBe(true)
+    expect(retry.projects.skipped).toBe(false)
+    expect(retry.links.skipped).toBe(true)
+    expect(retry.projects.stats?.reused).toBe(3)
+    expect(retry.projects.stats?.created).toBe(0)
+  })
+
   test("does not merge two historical projects that resolve to the same path", async () => {
     const db = init(file)
     const projA = path.join(root, "project-a")

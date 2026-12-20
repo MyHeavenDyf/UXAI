@@ -1,0 +1,68 @@
+# OctoAgent 项目与会话管理 M4 进度记录
+
+- 日期：2026-12-20
+- 基线：`dev @ f9d9c89f974d9adbf7686bb612b00c48006ad58f`
+- 工作分支：`feat/octoagent-project-session-mgmt`
+- 固定运行时：`bun@1.3.13`
+- 本阶段进度提交：`（M4-01..M4-03 提交号见本轮记录）`
+- 工作区：保留全部原有未跟踪文件；未 push；未删除或改写历史表/历史会话
+- 范围：M4-01..M4-03 当前范围完成；M4-04..M4-06 未完成。**M4 阶段门尚未关闭。**
+
+## 1. 结论
+
+| ID | 状态 | 结论 |
+|---|---|---|
+| M4-01 | 通过（当前范围） | 迁移服务返回步骤统计/冲突，bootstrap 可见；失败状态可重试且只重跑未完成步骤；V2 侧栏显示迁移统计/失败项并提供重试；迁移保持可重入与历史数据不覆盖 |
+| M4-02 | 通过（当前范围） | 旧侧栏新增默认工作区入口；旧 MakePage 在 V2 关闭时仍同步服务端会话草稿并恢复新会话草稿；旧项目顺序按来源一次性导入且不覆盖后续用户排序；旧 key 仍按 `legacy_key` 幂等保留 |
+| M4-03 | 通过（当前范围） | `OCTO_SIDEBAR_V2_SCOPES` 按 scope 开关；关闭/开启往返后项目/分组/草稿/会话不丢失、不重复；回退到空列表时旧侧栏继续可用 |
+| M4-04 | 未完成 | Insight 作用域的服务端全局 API 支持已存在；Insight V2 侧栏/目标选择与回归尚未启用，不得视为完成 |
+| M4-05 | 豁免（用户明确） | 用户 2026-12-20 明确 Windows/UNC 双平台证据不需要做；不宣称 Windows/UNC 通过；M4-06 发布说明记录该豁免 |
+| M4-06 | 未完成 | 全量验收、性能对照、实施报告、SDK 重建记录与发布说明未完成 |
+
+**阶段门结论：未关闭。** 当前完成 M4-01..M4-03；M4-05 按用户指示豁免；M4-04 与 M4-06 未完成，不得宣布 M4 通过。
+
+## 2. M4-01 实施
+
+- `migration-service` 状态保留最近一次 `MigrationResult`；`SidebarQuery.migrationStatus()` 统一输出步骤、统计与冲突，bootstrap 与重试共用。
+- `SidebarMigration` 增加 `scope/projects/links` 步骤结果与 `conflicts` 列表；统计包含根/子会话、legacy、缺失父级、项目候选/新建/复用、会话/子会话/分组链接数。
+- `POST /global/sidebar/migration/retry` 与对应 HttpApi endpoint 已接入；重试只运行 state 非 done 的步骤，marker 为 done 的步骤继续跳过。
+- V2 侧栏迁移提示从“正在准备/失败”扩展为：运行中、失败错误与重试、完成后新增项目/关联会话/待核对冲突数，并可展开查看冲突类型。
+- 迁移运行中每 1 秒刷新 bootstrap；完成后停止轮询。迁移状态不改变执行目录，也不加载任何实例。
+- 迁移测试覆盖失败 marker 只重跑项目种子步骤、复用统计；路由测试覆盖重试与统计不触发实例加载。
+
+## 3. M4-02 实施
+
+- `SidebarProjectIndex.importLegacyProjectOrder`：按 `source` 写 `legacy_project_order_v1:<source>` 一次性 marker；只新增缺失项目，按旧路径顺序重排普通项目区；隐藏项目不恢复；后续同源调用直接 skipped。
+- V2 侧栏在就绪且启用时读取旧 `server.projects` 有序路径并调用 `migration/import-legacy`；旧项目顺序不会在后续用户手动排序后再次覆盖。
+- 旧 `MakeSidebar` 增加“默认工作区”入口；点击 touch 默认项目目录并回到 `/make`，旧侧栏能列出默认工作区会话。
+- 旧 MakePage 去掉 `sidebar.enabled("make")` 的草稿同步门控；V2 关闭时仍读取/保存服务端会话草稿。
+- 旧 MakePage 新增新会话服务端草稿桥：按当前项目列出无 session 草稿、恢复内容与目标分组、保存回原 draft；本地旧 key 作为回退保留。
+- 旧 key 导入仍由既有 `legacy_key` 唯一约束保证只导入一次；本次未删除旧 key，未双写新草稿主存储。
+
+## 4. M4-03 实施
+
+- `enabledScopes()` 对 `OCTO_SIDEBAR_V2_SCOPES` 做去重与非法值过滤；空值表示全部回退到旧侧栏。
+- 路由测试模拟开启 → 写新项目/分组/草稿 → 关闭 → 再开启：项目、分组、草稿、会话均保持，无重复；全程实例加载计数为 0。
+- 回退边界：关闭只改变读取入口，不删除 `sidebar_*` 表/列/历史；旧侧栏继续读旧表与旧的实例会话 API。
+- 版本降级说明待 M4-06 汇总；当前不改变数据格式，不要求降级清理。
+
+## 5. 测试与证据
+
+- 服务端侧栏：`bunx --bun bun@1.3.13 test ./test/sidebar --timeout 30000` → `39 pass / 0 fail`，`528 expect()`。
+- 服务端全局路由：`bunx --bun bun@1.3.13 test ./test/server/global-sidebar-read.test.ts --timeout 30000` → `4 pass / 0 fail`，`238 expect()`；含 50 项目 15k 会话、迁移重试、旧项目顺序导入、V2 开关往返与 0 实例断言。
+- 客户端非 DOM 定向：`global-sidebar-store.test.ts`、`legacy-drafts.test.ts`、`pages/make/sidebar.test.ts` → `28 pass / 0 fail`，`141 expect()`。
+- 客户端 DOM 定向：`sidebar-v2.test.tsx`、`new-page.test.tsx` → `15 pass / 0 fail`，`117 expect()`；V2 6 个测试覆盖迁移失败/重试/详情、旧项目顺序导入、50 项目与旧能力。
+- 服务端/客户端 typecheck 通过；SDK 已由 `./packages/sdk/js/script/build.ts` 重新生成。
+- 扩展 `./octoapp` 全量基础测试另有 39 个与本次侧栏改动无关的既有 Studio/Insight/预览/设置记忆类失败（2579 pass），未计入 M4-01..03 结论，需在 M4-06 全量验收中单独核对；不以此宣称全量通过。
+
+## 6. 迁移与回退
+
+- `sidebar_migration` 新增 marker 不删除旧 marker；项目种子/链接/scope 步骤保持 done 幂等。
+- 旧项目顺序导入失败时 marker 为 failed，可再次调用重试；已创建项目和用户后续排序不会被同源再次覆盖。
+- 旧 MakePage 新草稿恢复只读取/写回既有 `sidebar_draft`，不改变消息历史；本地 localStorage 旧 key 保留为回退。
+- 关闭 V2 开关不回滚/不删除任何新表数据；重新开启继续使用原项目、组、草稿、会话。
+
+## 7. 剩余
+
+- M4-04：Insight 作用域启用（V2 侧栏、目标选择、草稿/提交/映射回归，旧 Insight 侧栏与 Studio/Pattern 隔离）。
+- M4-06：全量验收、性能对照、实施报告、SDK 重建与发布说明；关闭已登记的 Studio/Insight 既有测试失败核对。

@@ -14,6 +14,7 @@ import { Server } from "@/server/server"
 import { resetDatabase } from "../fixture/db"
 import { tmpdir } from "../fixture/fixture"
 import { SidebarSubmission } from "@/sidebar/submission"
+import { SidebarMigrationService } from "@/sidebar/migration-service"
 import { trackPendingAsk as trackPermission, clearPendingAsks as clearPermissions } from "@/permission/pending-registry"
 import { PermissionID } from "@/permission/schema"
 
@@ -293,6 +294,22 @@ describe("global sidebar HTTP API", () => {
       expect(associated.body.status).toBe("created")
       const projectId = associated.body.project.id
 
+      const legacyOrder = await request(target, "/global/sidebar/migration/import-legacy", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ source: `route-test-${experimental}`, paths: [workspace.path] }),
+      })
+      expect(legacyOrder.status).toBe(200)
+      expect(legacyOrder.body.imported).toBe(1)
+      expect(legacyOrder.body.created).toBe(0)
+      const legacyOrderAgain = await request(target, "/global/sidebar/migration/import-legacy", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ source: `route-test-${experimental}`, paths: [workspace.path] }),
+      })
+      expect(legacyOrderAgain.status).toBe(200)
+      expect(legacyOrderAgain.body.skipped).toBe(true)
+
       const updated = await request(target, `/global/sidebar/projects/${projectId}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
@@ -518,6 +535,78 @@ describe("global sidebar HTTP API", () => {
       expect(InstanceLoadMonitor.snapshot()).toEqual({ loads: 0, bootstraps: 0 })
     }
   })
+  test("keeps new project/group/draft/session data across V2 switch off and on", async () => {
+    const previous = process.env.OCTO_SIDEBAR_V2_SCOPES
+    try {
+      process.env.OCTO_SIDEBAR_V2_SCOPES = "make"
+      const target = app(false)
+      const enabled = await request(target, "/global/sidebar/bootstrap?scope=make")
+      expect(enabled.body.enabledScopes).toEqual(["make"])
+      const draft = await request(target, "/global/sidebar/drafts/draft-switch-1", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          scope: "make",
+          projectId: "sbp-route",
+          content: { text: "switch roundtrip", files: [] },
+          previewText: "switch roundtrip",
+        }),
+      })
+      expect(draft.status).toBe(200)
+      const group = await request(target, "/global/sidebar/groups", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ projectId: "sbp-route", scope: "make", name: "Switch Group" }),
+      })
+      expect(group.status).toBe(200)
+      const draftId = draft.body.id
+
+      delete process.env.OCTO_SIDEBAR_V2_SCOPES
+      const off = await request(target, "/global/sidebar/bootstrap?scope=make")
+      expect(off.body.enabledScopes).toEqual([])
+      expect(off.body.projects.some((project: { id: string }) => project.id === "sbp-route")).toBe(true)
+      const draftOff = await request(target, `/global/sidebar/drafts/${draftId}`)
+      expect(draftOff.status).toBe(200)
+      const groupsOff = await request(target, "/global/sidebar/projects/sbp-route/groups?scope=make")
+      expect(groupsOff.body.items.some((item: { name: string }) => item.name === "Switch Group")).toBe(true)
+
+      process.env.OCTO_SIDEBAR_V2_SCOPES = "make"
+      const on = await request(target, "/global/sidebar/bootstrap?scope=make")
+      expect(on.body.enabledScopes).toEqual(["make"])
+      expect(on.body.projects.some((project: { id: string }) => project.id === "sbp-route")).toBe(true)
+      expect(on.body.projects.filter((project: { id: string }) => project.id === "sbp-route").length).toBe(1)
+      const draftOn = await request(target, `/global/sidebar/drafts/${draftId}`)
+      expect(draftOn.status).toBe(200)
+      const groupsOn = await request(target, "/global/sidebar/projects/sbp-route/groups?scope=make")
+      expect(groupsOn.body.items.filter((item: { name: string }) => item.name === "Switch Group").length).toBe(1)
+      const sessions = await request(target, "/global/sidebar/projects/sbp-route/sessions?scope=make&section=root")
+      expect(sessions.body.items.some((item: { id: string }) => item.id === "ses_route_read")).toBe(true)
+      expect(InstanceLoadMonitor.snapshot()).toEqual({ loads: 0, bootstraps: 0 })
+    } finally {
+      if (previous === undefined) delete process.env.OCTO_SIDEBAR_V2_SCOPES
+      else process.env.OCTO_SIDEBAR_V2_SCOPES = previous
+    }
+  })
+
+  test("retries sidebar migration and exposes step stats without loading instances", async () => {
+    for (const experimental of [false, true]) {
+      SidebarMigrationService.resetForTests()
+      InstanceLoadMonitor.reset()
+      const target = app(experimental)
+      const retry = await request(target, "/global/sidebar/migration/retry", { method: "POST" })
+      expect(retry.status).toBe(200)
+      expect(retry.body.state).toBe("done")
+      expect(retry.body.projects?.stats?.candidates).toBeGreaterThanOrEqual(0)
+      expect(retry.body.links?.stats?.sessionsLinked).toBeGreaterThanOrEqual(0)
+      const bootstrap = await request(target, "/global/sidebar/bootstrap?scope=make")
+      expect(bootstrap.status).toBe(200)
+      expect(bootstrap.body.migration.state).toBe("done")
+      expect(bootstrap.body.migration.projects).toBeDefined()
+      expect(bootstrap.body.migration.conflicts).toBeDefined()
+      expect(InstanceLoadMonitor.snapshot()).toEqual({ loads: 0, bootstraps: 0 })
+    }
+  })
+
   test("blocks project removal while a permission request is pending", async () => {
     for (const experimental of [false, true]) {
       const permissionID = PermissionID.ascending()

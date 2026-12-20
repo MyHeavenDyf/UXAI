@@ -10,6 +10,7 @@ type Status = {
   startedAt?: number
   completedAt?: number
   error?: string
+  result?: MigrationResult
 }
 
 let status: Status = { state: "pending" }
@@ -25,7 +26,7 @@ export function start() {
   const promise = (async () => {
     try {
       const result = await runMigration()
-      status = { ...status, state: "done", completedAt: Date.now() }
+      status = { ...status, state: "done", completedAt: Date.now(), result }
       log.info("sidebar migration complete", {
         migrated: !result.scope.skipped || !result.projects.skipped || !result.links.skipped,
       })

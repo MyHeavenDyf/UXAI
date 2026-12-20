@@ -181,6 +181,62 @@ function groupConditions(input: { projectId: string; scope: SidebarScope; groupI
   ]
 }
 
+export function migrationStatus() {
+const status = getStatus()
+const result = status.result
+const migration = {
+  state: status.state,
+  startedAt: status.startedAt,
+  completedAt: status.completedAt,
+  error: status.error,
+  ...(result
+    ? {
+        scope: {
+          skipped: result.scope.skipped,
+          stats: result.scope.stats
+            ? {
+                roots: result.scope.stats.roots,
+                children: result.scope.stats.children,
+                inherited: result.scope.stats.inherited,
+                legacy: result.scope.stats.legacy,
+                conflicts: result.scope.stats.conflicts.length,
+                missingParents: result.scope.stats.missingParents.length,
+              }
+            : undefined,
+        },
+        projects: {
+          skipped: result.projects.skipped,
+          stats: result.projects.stats
+            ? {
+                candidates: result.projects.stats.candidates,
+                created: result.projects.stats.created,
+                reused: result.projects.stats.reused,
+                conflicts: result.projects.stats.conflicts.length,
+              }
+            : undefined,
+        },
+        links: {
+          skipped: result.links.skipped,
+          stats: result.links.stats
+            ? {
+                sessionsLinked: result.links.stats.sessionsLinked,
+                childrenLinked: result.links.stats.childrenLinked,
+                groupsLinked: result.links.stats.groupsLinked,
+                conflicts: result.links.stats.conflicts.length,
+              }
+            : undefined,
+        },
+        conflicts: [
+          ...(result.scope.stats?.conflicts ?? []),
+          ...(result.projects.stats?.conflicts ?? []),
+          ...(result.links.stats?.conflicts ?? []),
+        ],
+      }
+    : {}),
+}
+  return migration
+}
+
 export function bootstrap(input?: { scope?: string }) {
   optionalScope(input?.scope)
   const all = SidebarProjectIndex.list()
@@ -194,18 +250,12 @@ export function bootstrap(input?: { scope?: string }) {
         a.timeCreated - b.timeCreated ||
         a.id.localeCompare(b.id),
     )
-  const status = getStatus()
   return {
     enabledScopes: enabledScopes(),
     defaultProject,
     projects,
     conflicts: { count: SidebarProjectIndex.findPathConflicts().length },
-    migration: {
-      state: status.state,
-      startedAt: status.startedAt,
-      completedAt: status.completedAt,
-      error: status.error,
-    },
+    migration: migrationStatus(),
     version: InstallationVersion,
   }
 }

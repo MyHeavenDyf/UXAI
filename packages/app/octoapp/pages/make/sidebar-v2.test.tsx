@@ -302,6 +302,8 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
       return project(id, path)
     },
     refreshBootstrap: async () => {},
+    retryMigration: async () => ({ state: "done" }),
+    importLegacyProjectOrder: async () => ({ source: "server.projects.v3", skipped: true, imported: 0, created: 0, missing: [] }),
   }
   const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue(
     store as unknown as ReturnType<typeof sidebarContext.useGlobalSidebar>,
@@ -325,7 +327,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     event: { on: () => () => {} },
   } as never)
   const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
-    projects: { last: () => lastDirectory(), touch: () => {
+    projects: { last: () => lastDirectory(), list: () => [], touch: () => {
       touchCalls += 1
     } },
   } as never)
@@ -849,7 +851,7 @@ test("renders 50 projects and expands/collapses them without directory clients",
     event: { on: () => () => {} },
   } as never)
   const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
-    projects: { last: () => "", touch: () => {} },
+    projects: { last: () => "", list: () => [], touch: () => {} },
   } as never)
   const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
   const container = document.createElement("div")
@@ -878,6 +880,224 @@ test("renders 50 projects and expands/collapses them without directory clients",
     collapse!.click()
     await Bun.sleep(0)
     expect(container.querySelectorAll("[data-session-id]").length).toBe(0)
+  } finally {
+    dispose()
+    container.remove()
+    sidebarSpy.mockRestore()
+    layoutSpy.mockRestore()
+    navigateSpy.mockRestore()
+    locationSpy.mockRestore()
+    dialogSpy.mockRestore()
+    sdkSpy.mockRestore()
+    serverSpy.mockRestore()
+    platformSpy.mockRestore()
+  }
+})
+
+test("shows migration failure, retries, and exposes stats and conflicts", async () => {
+  const [bootData, setBootData] = createSignal<GlobalSidebarBootstrapResponse>({
+    ...bootstrap,
+    migration: { state: "failed", error: "boom" },
+  })
+  let retryCalls = 0
+  const store = {
+    bootstrap: () => bootData(),
+    ready: () => true,
+    error: () => undefined,
+    enabled: (scope: string) => scope === "make",
+    projectByPath: () => undefined,
+    activity: () => ({ items: [], projects: [] }),
+    expandedProject: () => false,
+    setProjectExpanded: () => {},
+    collapseAllProjects: () => {},
+    expandedGroup: () => false,
+    setGroupExpanded: () => {},
+    recentProjects: () => [],
+    markProjectRecent: () => {},
+    summary: () => undefined,
+    loadSummary: async () => {},
+    loadMoreGroups: async () => {},
+    loadMoreSessions: async () => {},
+    groupSessions: () => undefined,
+    loadGroupSessions: async () => {},
+    loadMoreGroupSessions: async () => {},
+    locateSession: async () => undefined,
+    search: async () => ({ items: [], nextCursor: undefined }),
+    moveSessionToGroup: async () => {},
+    renameGroup: async () => {},
+    dissolveGroup: async () => {},
+    updateSession: async () => session("s1"),
+    reorderSessions: async () => ({ sessionIds: [] }),
+    archivedSessions: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    createGroup: async () => group,
+    reorderGroups: async () => ({ ids: [] }),
+    reorderGroupSessions: async () => ({ sessionIds: [] }),
+    listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    draftVersion: () => 0,
+    importDraft: async () => undefined,
+    invalidate: () => {},
+    handleEvent: () => {},
+    removeProject: async (id: string) => project(id, "/tmp/removed"),
+    restoreProject: async (id: string) => project(id, "/tmp/restored"),
+    removedProjects: async () => [],
+    probeProject: async () => ({ available: true }),
+    relocateProject: async (id: string, path: string) => project(id, path),
+    refreshBootstrap: async () => {},
+    importLegacyProjectOrder: async () => ({ source: "server.projects.v3", skipped: true, imported: 0, created: 0, missing: [] }),
+    retryMigration: async () => {
+      retryCalls += 1
+      setBootData({
+        ...bootstrap,
+        migration: {
+          state: "done",
+          projects: { skipped: false, stats: { candidates: 3, created: 3, reused: 0, conflicts: 0 } },
+          links: { skipped: false, stats: { sessionsLinked: 2, childrenLinked: 0, groupsLinked: 1, conflicts: 0 } },
+          conflicts: [{ kind: "group_agent_conflict", sessionID: "ses-1" }],
+        },
+      })
+      return { state: "done" }
+    },
+  }
+  const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue(
+    store as unknown as ReturnType<typeof sidebarContext.useGlobalSidebar>,
+  )
+  const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
+    lastSessionPerTab: { setNewConversation: () => {} },
+  } as never)
+  const navigateSpy = spyOn(router, "useNavigate").mockReturnValue((() => {}) as never)
+  const locationSpy = spyOn(router, "useLocation").mockReturnValue({ pathname: "/make" } as never)
+  const dialogSpy = spyOn(dialogContext, "useDialog").mockReturnValue({
+    active: undefined,
+    show: () => {},
+    close: () => {},
+  } as never)
+  const sdkSpy = spyOn(sdkContext, "useGlobalSDK").mockReturnValue({
+    createClient: () => {
+      throw new Error("migration banner must not create a directory-scoped client")
+    },
+    event: { on: () => () => {} },
+  } as never)
+  const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
+    projects: { last: () => "", list: () => [], touch: () => {} },
+  } as never)
+  const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(() => createComponent(MakeSidebarV2, {}), container)
+  try {
+    await Bun.sleep(0)
+    expect(container.textContent).toContain("项目索引更新失败：boom")
+    const retry = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "重试",
+    )
+    retry!.click()
+    await Bun.sleep(0)
+    expect(retryCalls).toBe(1)
+    expect(container.textContent).toContain("新增项目 3")
+    expect(container.textContent).toContain("待核对 1")
+    const details = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "查看",
+    )
+    details!.click()
+    expect(container.textContent).toContain("group_agent_conflict")
+  } finally {
+    dispose()
+    container.remove()
+    sidebarSpy.mockRestore()
+    layoutSpy.mockRestore()
+    navigateSpy.mockRestore()
+    locationSpy.mockRestore()
+    dialogSpy.mockRestore()
+    sdkSpy.mockRestore()
+    serverSpy.mockRestore()
+    platformSpy.mockRestore()
+  }
+})
+
+test("imports the old project order once when the V2 sidebar becomes ready", async () => {
+  const imports: Array<{ source: string; paths: string[] }> = []
+  const store = {
+    bootstrap: () => bootstrap,
+    ready: () => true,
+    error: () => undefined,
+    enabled: (scope: string) => scope === "make",
+    projectByPath: () => undefined,
+    activity: () => ({ items: [], projects: [] }),
+    expandedProject: () => false,
+    setProjectExpanded: () => {},
+    collapseAllProjects: () => {},
+    expandedGroup: () => false,
+    setGroupExpanded: () => {},
+    recentProjects: () => [],
+    markProjectRecent: () => {},
+    summary: () => undefined,
+    loadSummary: async () => {},
+    loadMoreGroups: async () => {},
+    loadMoreSessions: async () => {},
+    groupSessions: () => undefined,
+    loadGroupSessions: async () => {},
+    loadMoreGroupSessions: async () => {},
+    locateSession: async () => undefined,
+    search: async () => ({ items: [], nextCursor: undefined }),
+    moveSessionToGroup: async () => {},
+    renameGroup: async () => {},
+    dissolveGroup: async () => {},
+    updateSession: async () => session("s1"),
+    reorderSessions: async () => ({ sessionIds: [] }),
+    archivedSessions: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    createGroup: async () => group,
+    reorderGroups: async () => ({ ids: [] }),
+    reorderGroupSessions: async () => ({ sessionIds: [] }),
+    listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    draftVersion: () => 0,
+    importDraft: async () => undefined,
+    invalidate: () => {},
+    handleEvent: () => {},
+    removeProject: async (id: string) => project(id, "/tmp/removed"),
+    restoreProject: async (id: string) => project(id, "/tmp/restored"),
+    removedProjects: async () => [],
+    probeProject: async () => ({ available: true }),
+    relocateProject: async (id: string, path: string) => project(id, path),
+    refreshBootstrap: async () => {},
+    retryMigration: async () => ({ state: "done" }),
+    importLegacyProjectOrder: async (input: { source: string; paths: string[] }) => {
+      imports.push(input)
+      return { source: input.source, skipped: false, imported: 2, created: 0, missing: [] }
+    },
+  }
+  const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue(
+    store as unknown as ReturnType<typeof sidebarContext.useGlobalSidebar>,
+  )
+  const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
+    lastSessionPerTab: { setNewConversation: () => {} },
+  } as never)
+  const navigateSpy = spyOn(router, "useNavigate").mockReturnValue((() => {}) as never)
+  const locationSpy = spyOn(router, "useLocation").mockReturnValue({ pathname: "/make" } as never)
+  const dialogSpy = spyOn(dialogContext, "useDialog").mockReturnValue({
+    active: undefined,
+    show: () => {},
+    close: () => {},
+  } as never)
+  const sdkSpy = spyOn(sdkContext, "useGlobalSDK").mockReturnValue({
+    createClient: () => {
+      throw new Error("legacy project import must not create a directory-scoped client")
+    },
+    event: { on: () => () => {} },
+  } as never)
+  const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
+    projects: {
+      last: () => "",
+      list: () => [{ worktree: "/tmp/old-a" }, { worktree: "/tmp/old-b" }],
+      touch: () => {},
+    },
+  } as never)
+  const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(() => createComponent(MakeSidebarV2, {}), container)
+  try {
+    await Bun.sleep(0)
+    expect(imports).toEqual([{ source: "server.projects.v3", paths: ["/tmp/old-a", "/tmp/old-b"] }])
   } finally {
     dispose()
     container.remove()

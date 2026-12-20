@@ -12,6 +12,7 @@ import { SidebarError } from "./error"
 import { SidebarEvent } from "./events"
 import { normalizeSidebarPath } from "./path"
 import { SidebarProjectPathTable, SidebarProjectTable } from "./project.sql"
+import { SidebarMigrationTable } from "./submission.sql"
 
 export type SidebarProjectInfo = {
   id: string
@@ -417,6 +418,93 @@ export function findPathConflicts() {
         projectIDs: list.map((item) => item.project.id),
       }))
   })
+}
+
+export type LegacyProjectOrderResult = {
+  source: string
+  skipped: boolean
+  imported: number
+  created: number
+  missing: string[]
+}
+
+export async function importLegacyProjectOrder(input: {
+  source: string
+  paths: readonly string[]
+}): Promise<LegacyProjectOrderResult> {
+  const source = input.source.trim()
+  if (!source) throw new SidebarError("INVALID_BODY", "A legacy source key is required")
+  const marker = `legacy_project_order_v1:${source}`
+  const existing = Database.use((db) =>
+    db.select().from(SidebarMigrationTable).where(eq(SidebarMigrationTable.name, marker)).get(),
+  )
+  if (existing?.state === "done") {
+    return { source, skipped: true, imported: 0, created: 0, missing: [] }
+  }
+  const startedAt = Date.now()
+  Database.use((db) =>
+    db
+      .insert(SidebarMigrationTable)
+      .values({ name: marker, state: "running", started_at: startedAt, updated_at: startedAt })
+      .onConflictDoUpdate({
+        target: SidebarMigrationTable.name,
+        set: { state: "running", started_at: startedAt, completed_at: null, updated_at: startedAt },
+      })
+      .run(),
+  )
+  try {
+    const seen = new Set<string>()
+    const oldIDs: string[] = []
+    const missing: string[] = []
+    let created = 0
+    for (const path of input.paths) {
+      const normalized = normalizeSidebarPath(path)
+      if (!normalized.pathKey || seen.has(normalized.pathKey)) continue
+      seen.add(normalized.pathKey)
+      try {
+        const result = await associate({ path })
+        if (result.status === "created") created += 1
+        if (result.status !== "hidden" && result.project.kind === "linked") oldIDs.push(result.project.id)
+      } catch {
+        missing.push(path)
+      }
+    }
+    const visible = list()
+    const normal = visible.filter((project) => project.kind === "linked" && !project.pinned)
+    const normalIDs = new Set(normal.map((project) => project.id))
+    const ordered = oldIDs.filter((id) => normalIDs.has(id))
+    const orderedSet = new Set(ordered)
+    const remaining = normal.map((project) => project.id).filter((id) => !orderedSet.has(id))
+    if (normal.length > 0) reorder("normal", [...ordered, ...remaining])
+    const result: LegacyProjectOrderResult = { source, skipped: false, imported: ordered.length, created, missing }
+    Database.use((db) =>
+      db
+        .update(SidebarMigrationTable)
+        .set({
+          state: "done",
+          stats_json: JSON.stringify(result),
+          completed_at: Date.now(),
+          updated_at: Date.now(),
+        })
+        .where(eq(SidebarMigrationTable.name, marker))
+        .run(),
+    )
+    return result
+  } catch (error) {
+    Database.use((db) =>
+      db
+        .update(SidebarMigrationTable)
+        .set({
+          state: "failed",
+          last_error: error instanceof Error ? error.message : String(error),
+          completed_at: Date.now(),
+          updated_at: Date.now(),
+        })
+        .where(eq(SidebarMigrationTable.name, marker))
+        .run(),
+    )
+    throw error
+  }
 }
 
 export async function probe(id: string) {
