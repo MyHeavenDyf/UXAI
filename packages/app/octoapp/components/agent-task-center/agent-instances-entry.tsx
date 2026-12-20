@@ -581,7 +581,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                   <AgentTimeline
                     trace={trace()}
                     events={timelineEvents()}
-                    planEvents={planTimelineEvents(plans()?.items ?? [])}
+                    planEvents={planTimelineEvents(plans()?.items ?? [], props.instances?.instances ?? [])}
                     instances={props.instances?.instances}
                     selectedInstanceID={selected()?.id}
                     onSelectInstance={(next) => {

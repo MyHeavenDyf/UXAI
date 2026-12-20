@@ -286,4 +286,29 @@ describe("agent timeline", () => {
       "step.verification",
     ])
   })
+
+  test("adds Agent start and finish only from real instance timestamps", () => {
+    const events = planTimelineEvents([plan], [
+      { id: "dsh:a", status: "running", startedAt: 40, title: "worker" },
+      { id: "dsh:b", status: "idle", startedAt: 41, finishedAt: 70, agent: "reviewer" },
+    ])
+    expect(events.filter((event) => event.agentID === "dsh:a").map((event) => event.type)).toEqual([
+      "agent.started",
+    ])
+    expect(events.filter((event) => event.agentID === "dsh:b").map((event) => event.type)).toEqual([
+      "agent.started",
+      "agent.finished",
+    ])
+    const { root, dispose } = mount({ trace, planEvents: events, instances: [
+      { id: "dsh:a", status: "running", startedAt: 40, title: "worker" },
+      { id: "dsh:b", status: "idle", startedAt: 41, finishedAt: 70, agent: "reviewer" },
+    ] })
+    try {
+      expect(root.querySelector('[data-agent-timeline-plan-event-type="agent.started"]')?.textContent).toContain("Agent 启动")
+      expect(root.querySelector('[data-agent-timeline-plan-event-type="agent.finished"]')?.textContent).toContain("Agent 完成")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })

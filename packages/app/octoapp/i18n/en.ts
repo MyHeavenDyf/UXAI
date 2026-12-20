@@ -1958,6 +1958,8 @@ export const dict = {
   "task.timeline.stepCheckpoint": "Checkpoint",
   "task.timeline.stepClaim": "Claim",
   "task.timeline.allSteps": "All steps",
+  "task.timeline.agentStarted": "Agent started",
+  "task.timeline.agentFinished": "Agent finished",
   "task.timeline.goalChange": "Goal change",
   "task.timeline.agentInbox": "Agent inbox",
   "task.timeline.subagentDescriptor": "Subagent descriptor",

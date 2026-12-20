@@ -57,11 +57,15 @@ export type PlanTimelineEvent = {
     | "step.attempt"
     | "step.evidence"
     | "step.verification"
+    | "agent.started"
+    | "agent.finished"
   at: number
-  planId: string
+  planId?: string
   planTitle?: string
   stepId?: string
   stepTitle?: string
+  agentID?: string
+  agentLabel?: string
   data?: unknown
 }
 
@@ -72,7 +76,10 @@ const timestampOf = (value: unknown) => {
 }
 
 /** Timestamped product plan events; events without a real timestamp are not invented. */
-export function planTimelineEvents(plans: readonly AgentTaskPlan[]): PlanTimelineEvent[] {
+export function planTimelineEvents(
+  plans: readonly AgentTaskPlan[],
+  instances: readonly RuntimeAgentInstance[] = [],
+): PlanTimelineEvent[] {
   const events = plans.flatMap((plan) => [
     ...(plan.createdAt === undefined
       ? []
@@ -176,7 +183,33 @@ export function planTimelineEvents(plans: readonly AgentTaskPlan[]): PlanTimelin
       }),
     ]),
   ])
-  return events.sort((a, b) => a.at - b.at)
+  return [
+    ...events,
+    ...instances.flatMap((instance) => [
+      ...(instance.startedAt === undefined
+        ? []
+        : [
+            {
+              id: `agent-start:${instance.id}`,
+              type: "agent.started" as const,
+              at: instance.startedAt,
+              agentID: instance.id,
+              agentLabel: instance.title ?? instance.agent ?? instance.id,
+            },
+          ]),
+      ...(instance.finishedAt === undefined
+        ? []
+        : [
+            {
+              id: `agent-finish:${instance.id}`,
+              type: "agent.finished" as const,
+              at: instance.finishedAt,
+              agentID: instance.id,
+              agentLabel: instance.title ?? instance.agent ?? instance.id,
+            },
+          ]),
+    ]),
+  ].sort((a, b) => a.at - b.at)
 }
 
 /**
@@ -246,6 +279,10 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
         return t("task.timeline.stepEvidence")
       case "step.verification":
         return t("task.timeline.stepVerification")
+      case "agent.started":
+        return t("task.timeline.agentStarted")
+      case "agent.finished":
+        return t("task.timeline.agentFinished")
     }
   }
   const agentLabel = (id: string) => {
@@ -388,7 +425,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
                       style={{ "margin-top": "6px", "font-size": "11px" }}
                     >
                       <div style={{ "font-weight": 600 }}>
-                        {planEventLabel(event.type)} · {event.planTitle ?? event.planId}
+                        {planEventLabel(event.type)} · {event.planTitle ?? event.planId ?? event.agentLabel}
                         {event.stepTitle === undefined ? "" : ` · ${event.stepTitle}`}
                       </div>
                       <div style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>{timeLabel(event.at)}</div>

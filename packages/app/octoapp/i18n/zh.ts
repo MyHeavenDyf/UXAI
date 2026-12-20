@@ -1899,6 +1899,8 @@ export const dict = {
   "task.timeline.stepCheckpoint": "检查点",
   "task.timeline.stepClaim": "领取",
   "task.timeline.allSteps": "全部步骤",
+  "task.timeline.agentStarted": "Agent 启动",
+  "task.timeline.agentFinished": "Agent 完成",
   "task.timeline.goalChange": "Goal 变更",
   "task.timeline.agentInbox": "Agent 收件箱",
   "task.timeline.subagentDescriptor": "Subagent 描述",
