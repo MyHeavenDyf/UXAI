@@ -93,6 +93,11 @@ const plan: AgentTaskPlan = {
   title: "Release",
   sessionID: "ses_owner",
   acceptance: "pending",
+  phase: "running",
+  recoveryEpoch: 2,
+  autoContinue: "submitted",
+  waiting: { reason: "rate-limit", retryAt: 123, count: 4 },
+  blocked: { reason: "route-unknown", at: 456 },
   milestones: [],
   counts: { queued: 0, running: 1, succeeded: 0, failed: 0, cancelled: 0 },
   steps: [
@@ -106,9 +111,11 @@ const plan: AgentTaskPlan = {
       maxAttempts: 3,
       verificationRequired: true,
       lastError: "retry",
+      state: "recovering",
+      resumeBlocked: true,
+      effectOutcome: "unknown",
       checkpoints: [{ at: 1, note: "checkpoint" }],
       verification: { passed: true, kind: "manual", detail: "verified", evidence: "ev-1", evidenceId: "evidence-1" },
-      resumeBlocked: false,
       workerSessionID: "ses_a",
     },
   ],
@@ -140,6 +147,14 @@ describe("agent inspector", () => {
       expect(root.querySelector('[data-agent-inspector-tool-call="call-1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-message="message-1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-plan-step="build"]')).not.toBeNull()
+      expect(root.querySelector("[data-agent-inspector-phase]")?.textContent).toContain("running")
+      expect(root.querySelector("[data-agent-inspector-recovery-epoch]")?.textContent).toContain("2")
+      expect(root.querySelector("[data-agent-inspector-auto-continue]")?.textContent).toContain("submitted")
+      expect(root.querySelector("[data-agent-inspector-plan-waiting]")?.textContent).toContain("rate-limit")
+      expect(root.querySelector("[data-agent-inspector-plan-blocked]")?.textContent).toContain("route-unknown")
+      expect(root.querySelector("[data-agent-inspector-step-state]")?.textContent).toContain("recovering")
+      expect(root.querySelector("[data-agent-inspector-resume-blocked]")).not.toBeNull()
+      expect(root.querySelector("[data-agent-inspector-effect-outcome]")?.textContent).toContain("unknown")
       expect(root.querySelector('[data-agent-inspector-model-request="10"]')?.textContent).toContain("model-a")
       expect(root.querySelector('[data-agent-inspector-model-request="11"]')?.textContent).toContain("model-b")
       expect(

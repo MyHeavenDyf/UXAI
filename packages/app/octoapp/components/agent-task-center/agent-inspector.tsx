@@ -164,6 +164,36 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
               <div style={{ "font-size": "11px" }}>
                 {t("task.inspector.planAcceptance")} {entry().plan.acceptance}
               </div>
+              <Show when={entry().plan.phase}>
+                <div data-agent-inspector-phase>
+                  {t("task.inspector.phase")} {entry().plan.phase}
+                </div>
+              </Show>
+              <Show when={(entry().plan.recoveryEpoch ?? 0) > 0}>
+                <div data-agent-inspector-recovery-epoch>
+                  {t("task.inspector.recoveryEpoch")} {entry().plan.recoveryEpoch}
+                </div>
+              </Show>
+              <Show when={entry().plan.autoContinue}>
+                <div data-agent-inspector-auto-continue>
+                  {t("task.inspector.autoContinue")} {entry().plan.autoContinue}
+                </div>
+              </Show>
+              <Show when={entry().plan.waiting}>
+                {(waiting) => (
+                  <div data-agent-inspector-plan-waiting>
+                    {t("task.inspector.planWaiting")} {waiting().reason}
+                    <Show when={waiting().count !== undefined}> · {waiting().count}</Show>
+                  </div>
+                )}
+              </Show>
+              <Show when={entry().plan.blocked}>
+                {(blocked) => (
+                  <div data-agent-inspector-plan-blocked>
+                    {t("task.inspector.planBlocked")} {blocked().reason}
+                  </div>
+                )}
+              </Show>
               <Show when={entry().step}>
                 {(step) => (
                   <div data-agent-inspector-plan-step={step().stepId} style={{ "margin-top": "4px", "font-size": "11px" }}>
@@ -173,6 +203,19 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
                     <div data-agent-inspector-attempts>
                       {t("task.inspector.attempts")} {step().attempts}/{step().maxAttempts}
                     </div>
+                    <Show when={step().state}>
+                      <div data-agent-inspector-step-state>
+                        {t("task.inspector.stepState")} {step().state}
+                      </div>
+                    </Show>
+                    <Show when={step().resumeBlocked}>
+                      <div data-agent-inspector-resume-blocked>{t("task.inspector.resumeBlocked")}</div>
+                    </Show>
+                    <Show when={step().effectOutcome}>
+                      <div data-agent-inspector-effect-outcome>
+                        {t("task.inspector.effectOutcome")} {step().effectOutcome}
+                      </div>
+                    </Show>
                     <Show when={step().lastError}>
                       <div data-agent-inspector-last-error>
                         {t("task.inspector.lastError")} {step().lastError}
