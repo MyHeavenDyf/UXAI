@@ -533,6 +533,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百三十批（M11-B-3）— dispatch.job_id 记录 + migration；m8-reliability 54/0；S1+S2 42/0
 - 第二百三十批（补）— G2 报告标注最新 HEAD c26b1210f；全量仍为 e6577e176；最终全量待重跑
 - 第二百三十一批（M11-B-3 验证）— 默认 job 路径 m10-receipt-crash 5/0；accepted recovery 说明收口
+- 第二百三十二批（M11-B-4）— S3 启动：删除无调用方 pendingPlans；task-plan 35/0；其余未做
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

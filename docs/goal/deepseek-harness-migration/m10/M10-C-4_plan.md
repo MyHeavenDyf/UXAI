@@ -85,6 +85,7 @@ DSH 用 `web_fetch`/`ask_user_question`/`todo_write`/`subagent`），已由 **M1
   （或按任务书「要么下线」逐个下线）；`dispatch` 接 `jobs`。
 - **S3 清理**：`task-plan.ts` / `dispatch.ts` 中已无调用方的代码删除（**不删测试、不降断言**），
   表迁移（保留 `evidence` / `submit-receipt` / `overlay` / `read-model` / `session-map` / `session-meta`）。
+  - 2026-12-20（第二百三十二批）：启动 S3，删除无调用方 `pendingPlans`（task-plan 35/0、opencode typecheck exit 0）；其余死代码/旧表迁移/写入路径清理未做。
 - **S4 验证**：`test/runtime` 全量（0.3 与 0.2.2）+ `packages/app` 全量 + 工具面快照对比（**工具数与名单必须显式记录**）。
 
 ## 5. 风险与未执行
