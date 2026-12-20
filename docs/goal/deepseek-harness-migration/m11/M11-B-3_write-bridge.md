@@ -72,7 +72,7 @@
 - 测试（第二百二十三批）：`m10-c4-s1-read-bridge.test.ts` 新增 jobs get/wait；S1+S2 **40 pass**；opencode typecheck exit 0。
 - 测试（第二百二十五批）：S1+S2 **42 pass**；真实 DSH 0.3 `m8-dispatch-crash` **7/0** + `m10-receipt-crash` **5/0**（`OCTO_DISPATCH_JOBS=1`）；opencode typecheck exit 0。
 - 测试（第二百二十六批）：runtime 0.3 **739/9/0**、0.2.2 **739/9/0**（各 748 tests/101 files）；默认开启 `m8-dispatch-crash` **7/0**；S1+S2 **42/0**；opencode typecheck exit 0。
-- 仍限制：board SSE 为 2s 轮询，未做真实 DSH SSE e2e；jobs list/get/read/kill/start/complete/wait 桥已做，混合 dispatch job 路径已实现但默认 off；S3、`octo_plan_*` 收敛未做。
+- 仍限制：board SSE 为 2s 轮询，未做真实 DSH SSE e2e；jobs list/get/read/kill/start/complete/wait 桥已做，混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；S3、`octo_plan_*` 收敛未做。
 
 ### 下一步（尚未实现）
 

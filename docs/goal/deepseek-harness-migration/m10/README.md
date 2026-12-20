@@ -528,6 +528,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百二十五批（M11-B-3）— 混合 dispatch job 路径（flag 默认 off）；0.3 crash tests 7/0 + 5/0；S1+S2 42/0
 - 第二百二十六批（M11-B-3）— 混合 dispatch job 默认开启；runtime 0.3/0.2.2 各 739/9/0；默认 m8 crash 7/0
 - 第二百二十七批（M11-B-6）— clean HEAD 全量：runtime 739/9/0、server DSH 312/1/10、in-tree 317/1/5、app 2094/278/3、desktop 338/0
+- 第二百二十八批（M11-B-5）— AT-07 标题栏独立实例入口；agent-topology 12/0；app 2095/278/3；GUI 走查待续
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

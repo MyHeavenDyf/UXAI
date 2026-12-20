@@ -54,5 +54,5 @@
 - packages/app 全量（clean HEAD）：**2094 pass / 278 fail / 3 errors**（2372 tests / 225 files，49.41s），fail/errors 与上一轮相同；先前 2098 含主工作树未提交 app 测试。
 - packages/desktop 全量（clean HEAD）：**338 pass / 0 fail**（338 tests / 31 files，49.91s）。
 - opencode typecheck exit 0。
-- 结论：当前 HEAD 无新增未豁免失败；G2 仍未达成（S2 剩余 task-plan 写路径/`octo_plan_*` 收敛、S3、AT-07、G2 签署）。
+- 结论：当前 HEAD 无新增未豁免失败；G2 仍未达成（S2 剩余 task-plan 写路径/`octo_plan_*` 收敛、S3、AT-07 产品验收、G2 签署）。
 - typecheck：app / opencode / desktop 均 exit 0。

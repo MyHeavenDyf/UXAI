@@ -30,7 +30,7 @@
 1. **C-4 S2 的 dispatch→`ctx.jobs` 混合路径已默认开启，但 S2 其余项未完成**：第二百二十五～二百二十六批按 D-C4-5 建议实现并默认开启（prompt job 通过 `sessionController.prompt` 入队并回报 `accepted:<messageId>[:reused]`，产品 dispatch 保留消息收据/幂等账本；`OCTO_DISPATCH_JOBS=0` 可关闭）；runtime 0.3/0.2.2 全量各 739/9/0；默认开启 m8 crash 7/0。**剩余**：`task-plan`/`task-registry` 仍写自有表（未降级为只读索引）、`octo_plan_*` 未完成薄包装/逐步下线、S3 清理未做。任务书 S2 仍未完全满足。
 2. **C-4 S3 清理未执行**：`task-plan`/`dispatch`/`task-registry` 的写入路径仍保留；`plan.step` 仍为 overlay/cache，未采用 no-step-row 设计；未清理旧表/死路径。
 3. **`octo_plan_*` 收敛未完成**：9 个 `octo_plan_*` 仍暴露（薄包装部分落地）；D-C4-2 的逐步下线未完成。
-4. **M11-B-5 AT-07 产品 Dock/GUI 未做**：产品侧 Dock 展示条件未改，`starting/recovering/lost` 未产出；AT-07 目前只有后端/实例证据，不是产品验收。
+4. **M11-B-5 AT-07 产品验收未完成**：服务端/实例证据与标题栏独立实例入口已加（第二百二十八批）；`starting/recovering/lost` 仍无可靠证据；真实 DSH GUI 走查（含无 plan 实例树）未做；plan Dock 的 `hasDelegation` 条件仍受外部保护文件约束。
 5. **M11-B-6 G2 报告/签署**：本报告为现状报告，G2 未签署；当前 HEAD `e6577e176` 的全量矩阵已跑（见第 6 项），S2 剩余项完成后仍需在最终代码 HEAD 重跑并归档。
 6. **全量矩阵口径**：在 code HEAD `e6577e176` 重跑：runtime 0.3/0.2.2 全量各 739/9/0（混合 dispatch 路径，`OCTO_DISPATCH_JOBS=1` 于 `417d03c72`；默认开启 m8 crash 7/0 于 `e6577e176`）；server DSH 312/1/10、in-tree 317/1/5（主工作树含本地 fixture；clean worktree 316/1/6 仅缺 `prompt no-reply` provider fixture，已验证主工作树通过）；app 2094/278/3（clean HEAD，同 278 fail/3 errors；先前主工作树 2098 含未提交 app 测试）；desktop 338/0；typecheck exit 0。
 7. **A-3 试合并未集成**：`exp/m11-a3-trial` 的 39/39 冲突解决与定向/全量测试是 A 的证据，不改变主分支 G2 状态；A-7 正式集成未授权。
