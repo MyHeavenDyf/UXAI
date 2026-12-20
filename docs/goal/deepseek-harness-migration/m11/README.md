@@ -140,6 +140,7 @@
 | 第二百六十六批 | `b2e385cef`（M11-C-2 Inspector 计划段） | `/agent-tasks` 读取计划；步骤 attempts/max、lastError、verification、evidence、checkpoints；app 全量 2105/278/3（expect 9850）；每次 Attempt 历史/AT-09/四视图未做 |
 | 第二百六十七批 | `f1efc500f`（M11-C-2 DSH attempt） | 每个 assistant/message 记录 seq+usage，Inspector 按 step 展示；真实 DSH trace 各 1/0（31 expect）、app 全量 2105/278/3（9860 expect）；产品计划逐次 attempt 历史/AT-09/四视图未做 |
 | 第二百六十八批 | `f95492077`（M11-C-3 时间线） | 真实 DSH 事件时间线 + type 筛选 + Inspector/Timeline 双 tab；app 全量 2107/278/3（9907 expect）；产品计划事件/cursor/重连/四视图/AT-09 未做 |
+| 第二百六十九批 | `d82e7d6c8`（M11-C-3 筛选/cursor） | type/step 筛选 + nextFromSeq 加载更多；app 全量 2108/278/3（9931 expect）；产品计划事件/Agent 选择器/重连/四视图/AT-09 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -252,7 +253,7 @@
 | --- | --- | --- |
 | M11-C-1 M10-F-1 Agent Tree/DAG | 未执行 | G2 已达成；该子项未开始（M11-C 已开始 C-2/C-3） |
 | M11-C-2 M10-F-2 Inspector | WIP（后端 trace + 结构化 + Inspector UI + 计划步骤证据 + DSH 每次 attempt） | G2 已达成；cursor-paged trace（第二百六十二批）、Turn/Step/Tool Call 结构化（第二百六十三批）、titlebar Inspector UI 首片（第二百六十四批）、目标/任务/步骤/等待原因（第二百六十五批）、计划步骤 attempts/checkpoints/evidence（第二百六十六批）、DSH assistant attempt（第二百六十七批）已落地；产品计划逐次 attempt 历史、完整四视图与 AT-09 未做；见 `m11/M11-C-2_inspector.md` |
-| M11-C-3 M10-F-3 协作时间线 | WIP（DSH 事件时间线首片） | 真实 DSH 事件时间线 + type 筛选 + Inspector/Timeline 双 tab（第二百六十八批）；产品计划事件、Agent/步骤筛选、cursor/重连、完整四视图与 AT-09 未做；见 `m11/M11-C-3_timeline.md` |
+| M11-C-3 M10-F-3 协作时间线 | WIP（DSH 事件时间线 + type/step 筛选 + cursor） | 真实 DSH 事件时间线 + Inspector/Timeline 双 tab（第二百六十八批）+ type/step 筛选与 cursor 加载更多（第二百六十九批）；产品计划事件、显式跨 Agent 选择器、重连、完整四视图与 AT-09 未做；见 `m11/M11-C-3_timeline.md` |
 | M11-C-4 M10-F-4 四视图布局 | WIP（titlebar 双 tab 首片） | Inspector/Timeline tab 与选中实例保留已落地（第二百六十八批）；Agent/DAG/Deliverables 完整四视图与 AT-09 未做；见 `m11/M11-C-3_timeline.md` |
 | M11-C-5 M10-G 交付与验收中心 | 未执行 | G2 已达成；该子项未开始（M11-C 已开始 C-2/C-3） |
 | M11-C-6 M10-H 用量/全局任务中心 | 未执行 | G2 已达成；该子项未开始（M11-C 已开始 C-2/C-3） |
