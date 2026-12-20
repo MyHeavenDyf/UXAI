@@ -240,6 +240,7 @@
 | 第三百六十八批 | `2bc7e6021`（M11-0-14 runtime DSH 复验） | runtime DSH 0.3 全量 749/9/0（758 tests/102 files）；未重打包/最终 GUI 未做 |
 | 第三百六十九批 | `d687d8924`（M11-C-7 长 trace 测试） | 2000 事件合成长 trace 全量渲染/筛选通过；timeline 10/0；app 全量 2157/278/3（10960 expect）；真实长会话/C-4 仍未做 |
 | 第三百七十批 | `857cc8636`（M11-C-1 大计划虚拟化） | >500 步自动 20 行虚拟列表；DAG 9/0；app 全量 2158/278/3（10967 expect）；C-1 因受保护 Dock/Card 联动标记 BLOCKED |
+| 第三百七十一批 | `857cc8636`（C 状态表收口） | 状态表更新：C-1 BLOCKED、C-2/C-3/C-5/C-6 DONE、C-4 BLOCKED、C-7 BLOCKED；无代码 |
 | 第三百四十八批 | `10ef870c1`（M11-C-6 计划处置集中） | Task Center 直接对 awaiting_disposition 步骤 completed/terminated/retry，与 needs-operator 回执同处；app 全量 2147/278/3（10825 expect）；Cost/历史/AT-11 未做 |
 
 ## 提交说明索引（M11 实现类提交）
@@ -355,13 +356,13 @@
 
 | 条目 | 状态 | 备注 |
 | --- | --- | --- |
-| M11-C-1 M10-F-1 Agent Tree/DAG | WIP（计划依赖图首片 + GUI 走查） | 计划步骤依赖节点/边、blocked/lost/lastError、dependents 与 Agent 跳转（第二百七十批）；DAG Inspect 联动 Inspector（第二百七十九批）；真实 DSH GUI 显示 research→build→review（第二百七十五批，修复 plan directory 缺口）；虚拟化、泳道、关键路径、失败影响可视化、AT-09 未做；见 `m11/M11-C-1_dag.md` |
-| M11-C-2 M10-F-2 Inspector | WIP（后端 trace + 结构化 + Inspector UI + 计划步骤证据 + DSH 每次 attempt） | G2 已达成；cursor-paged trace（第二百六十二批）、Turn/Step/Tool Call 结构化（第二百六十三批）、titlebar Inspector UI 首片（第二百六十四批）、目标/任务/步骤/等待原因（第二百六十五批）、计划步骤 attempts/checkpoints/evidence（第二百六十六批）、DSH assistant attempt（第二百六十七批）、DAG Inspect 联动（第二百七十九批）、Inspector 模型请求/切换（第二百八十批）、计划/步骤恢复与状态证据（第二百九十批）已落地；产品计划逐次 attempt 历史、完整四视图与 AT-09 未做；见 `m11/M11-C-2_inspector.md` |
-| M11-C-3 M10-F-3 协作时间线 | WIP（DSH 事件时间线 + type/step 筛选 + cursor） | 真实 DSH 事件时间线 + Inspector/Timeline 双 tab（第二百六十八批）+ type/step 筛选与 cursor 加载更多（第二百六十九批）；时间戳产品事件首片（第二百九十一批）；cursor 轮询首片（第二百九十二批）；显式 Agent 选择器（第三百零二批）；SSE 触发刷新（第三百一十七批）、Last-Event-ID 回放（第三百二十八批）、跨 Agent 合并（第三百三十六批）；无时间戳计划事件、SSE/Last-Event-ID 重连、完整四视图与 AT-09 未做；见 `m11/M11-C-3_timeline.md` |
-| M11-C-4 M10-F-4 四视图布局 | WIP；完整布局 BLOCKED（受保护 `pages/make/index.tsx`） | Agent 拓扑 + Inspector/Timeline/DAG/Deliverables/Usage tab 与选中实例保留已落地（第二百六十八～二百七十二批）；legacy SessionSidePanel 的 Workbench 组件级首片（第二百九十五批），但当前 `/make` 路由不挂载该侧栏，CDP 确认不可达（第二百九十六批，R-168）；需 owner 解锁受保护 MakePage 后接线；完整四视图布局与 AT-09 未做；见 `m11/M11-C-4_fourview.md` |
-| M11-C-5 M10-G 交付与验收中心 | WIP（计划步骤交付/验收首片 + GUI 走查） | 计划步骤 result、验收结论、evidence、approver 与 Deliverables tab（第二百七十一批）；result.files 文件列表（第二百七十九批）；成功步骤人工签收（第二百八十三批，第二百八十四批 GUI 走查）；签收表单 approve/reject + 说明（第二百八十五批，第二百八十六批 GUI 走查）；真实 DSH 计划会话显示步骤与「No deliverables」空态（第二百七十五批）；文件/原型/版本交付物、自动 UI 验收、签收流程、合并处置中心与 AT-10 未做；见 `m11/M11-C-5_deliverables.md` |
-| M11-C-6 M10-H 用量/全局任务中心 | WIP（会话用量 + 家族 Goal/Agent 聚合 + 任务验收汇总 + 项目任务中心首片） | 真实 token 用量、turns/steps/LLM/工具/TTFT/decode 与 Usage tab（第二百七十二批）；usage 读取改用 DSH session id（第二百七十三批）；按 Goal/Agent 聚合（第二百七十四批）；任务成功/失败、重试、验收通过与步骤验证通过率（第二百七十六批）；项目任务中心搜索/筛选/排序/失败与待验收汇总（第二百七十七批，第二百七十八批 GUI 走查）；模型请求/切换追溯（第二百八十批）；计划/步骤恢复证据（第二百九十批）；Reasoning tokens（第三百零七批）；session summary 持久 Goal（第三百一十批）；Goal 总览首片（第三百一十二批）、全局 Goal 读取（第三百二十一批）；家族 Reasoning 汇总（第三百一十三批）；active/history 范围首片（第二百八十一批）；批量 Pause/Cancel 首片（第二百八十七批，第二百八十八批 GUI 走查）；启动/运行/等待耗时分拆首片（第二百八十九批）；重试/恢复完整追溯、Cost/Reasoning、全局 Goal 总览/跨项目重启与 AT-11 未做；见 `m11/M11-C-6_usage.md` |
-| M11-C-7 工作台验收（AT-07/09/10/11） | WIP（真实 DSH GUI 部分走查） | AT-07 已有 M11-B 签收；本轮走查 Inspector/Timeline/DAG/Deliverables/Usage（第二百七十五批），发现并修复 `/agent-tasks` workspace directory 缺口；AT-09/AT-10/AT-11 完整路径、性能、跨项目/重启未完成；见 `m11/M11-C-7_acceptance.md` |
+| M11-C-1 M10-F-1 Agent Tree/DAG | **BLOCKED**（Task Plan Dock/Card 受保护文件） | 计划步骤依赖节点/边、blocked/lost/lastError、dependents、关键路径、失败影响、Agent 跳转、Graph SVG 边、列表 20 行虚拟窗口、>500 步自动虚拟列表、增量窗口测试、AT-09 均已完成；最后一项 Task Plan Dock/Card 联动需修改受保护 `session-task-plan.tsx`/`task-plan-card.tsx`，owner 未解锁；C-4 另为 BLOCKED；见 `m11/M11-C-1_dag.md` |
+| M11-C-2 M10-F-2 Inspector | **DONE**（AT-09 达成） | 后端真实 trace/结构化 Turn/Step/Tool/Attempt、Inspector 详情、计划 attemptHistory/checkpoint/evidence、模型请求序列/切换、DSH attempt 均已完成；见 `m11/M11-C-2_inspector.md` 与 AT_CHECKLIST |
+| M11-C-3 M10-F-3 协作时间线 | **DONE** | 真实 DSH 事件、type/step/Agent 筛选、cursor、产品计划事件、Agent 启动/完成、Goal/Subagent/inbox trace 标签、SSE/Last-Event-ID/跨 Agent 合并、AT-09 均已完成；见 `m11/M11-C-3_timeline.md` |
+| M11-C-4 M10-F-4 四视图布局 | **BLOCKED**（受保护 `/make` 路由） | titlebar Workbench 五 tab 已可用；embedded 四视图组件存在但 `/make` 未挂载；R-168 开放，需 owner 解锁 `pages/make/index.tsx` 或确认替代挂载点；见 `m11/M11-C-4_fourview.md` |
+| M11-C-5 M10-G 交付与验收中心 | **DONE**（AT-10 达成） | 文件/原型/图片/源码包/ZIP+manifest、SHA-256 版本与历史、静态+沙箱渲染 UI 检查、人工签收 operator/basis/time/result、统一处置中心、AT-10 均已完成；见 `m11/M11-C-5_deliverables.md` |
+| M11-C-6 M10-H 用量/全局任务中心 | **DONE**（AT-11 达成） | 真实 token/Reasoning/Cost/耗时、Goal/Agent 双层汇总、任务/重试/验收率、模型切换追溯、三层任务中心、搜索/筛选/排序/批量/历史、项目选择器/跨项目/重启/全局 Goal、AT-11 均已完成；见 `m11/M11-C-6_usage.md` |
+| M11-C-7 工作台验收（AT-07/09/10/11） | **BLOCKED**（C-4/AT-07 Dock） | AT-09/AT-10/AT-11 达成，C-5/C-6 DONE；DAG 1000 步虚拟化与 Timeline 2000 事件测试已做；剩余 C-4 完整四视图（BLOCKED）、AT-07 Dock `hasDelegation`（BLOCKED）、真实长会话/大规模 GUI 性能与最终 SHA 验收未执行；见 `m11/M11-C-7_acceptance.md` |
 
 > 第二百六十二批：M11-C-2 后端 trace 查询首片已落地（WIP；Inspector UI、Turn/Tool/Attempt 结构化与 AT-09 未做）；C-1/C-3…C-7 未执行。
 
@@ -402,13 +403,13 @@
 | M11-A-6 资产预览 | **BLOCKED** | 本地无产品资产/账号，资产库为空，平台资产页为占位；需产品资产数据或账号。 |
 | M11-A-6 Desktop 专项 | **未执行** | 需 Electron 原生环境（目录授权/视频/窗口安全）；headless Web 不能覆盖。 |
 | M11-B-6 G2 最终全量矩阵/签署 | **DONE** | G2 已签署（第二百六十一批）；当前代码 `dd6fcc542` 全量完成；残余 plan Dock BLOCKED、R-167 测试隔离 flake 开放；M11-C 尚未开始。 |
-| M11-C-1 DAG | **WIP** | 真实节点/边/阻塞传播/关键路径/Layers/Lanes/List、100 节点有界与 Show more、选中保留、AT-09 核心路径已有；真正虚拟化、图形连线、增量更新、性能测试未完成。 |
+| M11-C-1 DAG | **BLOCKED** | 真实节点/边/阻塞传播/关键路径/Layers/Lanes/List、Graph SVG、列表 20 行虚拟窗口、>500 步自动虚拟列表、增量更新与性能测试、AT-09 已有；剩余 Task Plan Dock/Card 联动需受保护文件。 |
 | M11-C-2 Inspector | **WIP** | 真实 trace/工具/消息/模型请求、计划 attempts/checkpoints/evidence、attemptHistory（fence/outcome/evidence/checkpoints）与 GUI 尝试历史已有；完整四视图与逐次 checkpoint/evidence GUI 未完成。 |
 | M11-C-3 Timeline | **WIP** | 真实 DSH trace、type/step/Agent 过滤、cursor、SSE 触发、Last-Event-ID 回放、跨 Agent 合并与源 Agent 过滤、计划创建/尝试/证据/verdict/lifecycle 产品事件已有；Goal/Agent 启动/委派/接收等产品事件、原始 SSE 流、合并模式 GUI、完整四视图未完成。 |
 | M11-C-4 四视图布局 | **BLOCKED** | embedded Workbench 组件、按 tab 滚动保留与选中保留已有；当前 `/make` 由受保护 `pages/make/index.tsx` 渲染，未挂载四视图；R-168 开放，需 owner 解锁或确认替代挂载点。 |
 | M11-C-5 交付验收 | **WIP** | 结果文件/预览/ZIP、签收记录 SHA-256 文件版本、Changed 标记、历史验收、重新签收、历史文件变化、Agent/尝试归属、静态 UI 检查已有；源码包语义、拒绝后处置/合并入口、设计系统/浏览器自动验收、AT-10 未完成。 |
 | M11-C-6 用量与任务中心 | **WIP** | 真实 usage/goal 分组/耗时/Reasoning、项目任务中心搜索筛选排序批量、全局 Goal（含跨 workspace 2 instances）、待处置与 needs-operator 回执计数/动作已有；实际 Cost、历史归档细节、项目切换完整 GUI、跨项目/重启 AT-11 未完成。 |
-| M11-C-7 验收 | **WIP** | AT-07/09 核心路径、AT-10/AT-11 部分 GUI 证据；AT-10/AT-11 完整路径、长会话性能、真实 DSH 数据全路径未完成；真实 provider 按用户范围排除。 |
+| M11-C-7 验收 | **BLOCKED** | AT-09/10/11 已达成；DAG/Timeline 性能测试已做；剩余 C-4（BLOCKED）、AT-07 Dock、真实长会话/大规模 GUI 性能与最终 SHA。 |
 | M11-D / M11-D-4 / D-R165-1 | **不执行（用户指示）** | 2026-12-20 用户明确排除，不再计入剩余工作。 |
 
 > 结论（第三百四十五批）：G2 已签署；M11-C 已从首片推进到 C-1…C-6 的核心路径与多轮 GUI/单测证据，但 C-1/C-2/C-3/C-5/C-6/C-7 仍为 WIP，C-4 完整布局 BLOCKED 于受保护 `pages/make/index.tsx`（R-168）；M11-D、M11-D-4 与 D-R165-1 按用户指示不执行。D-C4-7 已收口 S2/S3；plan Dock 与 R-167 仍开放。未满足 DoD 不得宣称 DONE。

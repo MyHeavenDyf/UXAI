@@ -1,7 +1,7 @@
-# M11-C-7 工作台验收（WIP，真实 DSH GUI 部分走查）
+# M11-C-7 工作台验收（BLOCKED：C-4/AT-07 Dock）
 
 - 日期：2026-12-21（第二百七十五批起；第三百一十五批更新 AT-09）
-- 状态：**WIP** — 真实 DSH 0.3 GUI 已走查 Inspector/Timeline/DAG/Deliverables/Usage；AT-09/AT-10/AT-11 均已达成；C-5/C-6 已 DONE；剩余 C-4 完整四视图（BLOCKED）、AT-07 Dock `hasDelegation`（BLOCKED）、真实长会话/大规模性能与最终 SHA 验收。
+- 状态：**BLOCKED** — 真实 DSH 0.3 GUI 已走查 Inspector/Timeline/DAG/Deliverables/Usage；AT-09/AT-10/AT-11 均已达成；C-5/C-6 已 DONE；剩余 C-4 完整四视图（BLOCKED）、AT-07 Dock `hasDelegation`（BLOCKED）、真实长会话/大规模 GUI 性能与最终 SHA 验收（未执行）。
 - 代码：`2372442f4`（workspace directory 修复）、`b4f252058`（tab 内容滚动）；UI 首片见 `fd2bf5ff1`、`c6d4d62fe`、`bdb9a0508`、`f95492077`、`3937d32fb`、`4b766469c`、`079acf850` 等
 - 证据：`m11/evidence/m11-c7-gui/walkthrough.txt` 与同目录截图
 
@@ -54,5 +54,5 @@
 
 ## 结论
 
-- **M11-C-7 仍为 WIP**：AT-09/AT-10/AT-11 已达成，C-5/C-6 已 DONE；剩余工作集中在 C-4 完整四视图（BLOCKED）、AT-07 Dock `hasDelegation`（BLOCKED）、真实长会话/大规模性能与最终 SHA 验收。
+- **M11-C-7 标记 BLOCKED**：AT-09/AT-10/AT-11 已达成，C-5/C-6 已 DONE；剩余 C-4 完整四视图（BLOCKED）、AT-07 Dock `hasDelegation`（BLOCKED）、真实长会话/大规模 GUI 性能与最终 SHA 验收未执行。
 - 不宣称 M11-C 整体 DONE；C-1 仍需层/泳道/Graph 虚拟化与 Task Plan Dock/Card 联动，C-4 仍 BLOCKED。

@@ -668,6 +668,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第三百六十八批（M11-0-14）— runtime DSH 0.3 全量 749/9/0
 - 第三百六十九批（M11-C-7）— 2000 事件长 trace 测试（app 全量 2157/278/3，10960 expect）
 - 第三百七十批（M11-C-1）— >500 步自动虚拟列表；C-1 BLOCKED（Dock/Card 受保护）（app 全量 2158/278/3，10967 expect）
+- 第三百七十一批（M11-C）— C 状态表收口（C-1/C-4/C-7 BLOCKED；C-2/C-3/C-5/C-6 DONE）
 - 第三百四十八批（M11-C-6）— Task Center 计划侧处置（app 全量 2147/278/3，10825 expect）
 - 第三百二十一批（M11-C-6）— 全局 Goal 读取（opencode runtime gate 2/0；app 全量 2139/278/3，10681 expect）
 - 第三百二十二批（M11-B-5）— Goal 投影读取修复与全局 Goal GUI（agent-instance 15/0）

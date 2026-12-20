@@ -242,6 +242,7 @@
 > **第三百六十八批（M11-0-14 / runtime DSH 0.3 复验）**：代码 `2bc7e6021`（未改）；runtime DSH 0.3 全量 **749 pass / 9 skip / 0 fail**（758 tests/102 files，690.17s）；首次未设 OCTO_NODE_BIN 的失败为系统 Node 20 环境原因，重跑通过；未重打包/最终 GUI 未做。
 > **第三百六十九批（M11-C-7 / 长 trace 性能测试）**：代码 `d687d8924`；Timeline 2000 事件合成长 trace 全部渲染并保留 type 筛选；app typecheck 0、timeline 10/0（43 expect）、app 全量 2157/278/3（2435 tests/234 files，10960 expect；已知 278 fail/3 errors 不变）；C-7 更新为 AT-09/10/11 已达成，剩余 C-4（BLOCKED）、AT-07 Dock、真实长会话与最终 SHA。
 > **第三百七十批（M11-C-1 / 大计划自动虚拟列表）**：代码 `857cc8636`；>500 步计划默认使用 20 行列表虚拟窗口（Layers/Lanes/Graph 仅用于 <=500 步有界视图）；DAG 9/0（59 expect），app typecheck 0，app 全量 2158/278/3（2436 tests/234 files，10967 expect；已知 278 fail/3 errors 不变）；C-1 唯一剩余 Task Plan Dock/Card 联动受保护文件约束，标记 BLOCKED；C-4 另为 BLOCKED。
+> **第三百七十一批（M11-C / 状态表收口）**：代码 `857cc8636`（未改）；README 状态表更新为 C-1 BLOCKED（Dock/Card 受保护文件）、C-2 DONE、C-3 DONE、C-4 BLOCKED、C-5 DONE、C-6 DONE、C-7 BLOCKED（C-4/AT-07 Dock）；C-7 报告标注 BLOCKED；无新测试；C 阶段剩余均为受保护文件/最终 SHA 阻塞或未执行。
 > **第三百四十八批（M11-C-6 / Task Center 计划侧处置）**：代码 `10ef870c1`；composition 增加 disposeTaskStep，Task Center 列出 awaiting_disposition 步骤并支持 completed（需 detail）/terminated/retry；计划侧处置与 needs-operator 回执动作同处项目 Task Center；app typecheck 0、task-center 7/0（38 expect）、app 全量 2147/278/3（2425 tests/234 files，10825 expect；已知 278 fail/3 errors 不变）；Cost/历史归档/完整 AT-11 未做。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
