@@ -1,7 +1,7 @@
 # M11-A-5 编译 / 测试 / 回归（WIP）
 
 - 日期：2026-12-20（第二百一十二批）
-- 状态：WIP — typecheck 与 app 全量已跑；opencode/server/desktop/runtime 全量未跑。
+- 状态：WIP — typecheck、app/server/desktop 全量与 dev 功能测试已跑；runtime 0.3/0.2.2 全量未跑。
 - Trial 工作树：`/tmp/octo-m11-a3`；分支 `exp/m11-a3-trial`；merge `0f9721858`，后续 `e39a48aeb`；未推送、未合入 `dev`。
 - Dev 基线工作树：`/tmp/octo-dev-baseline`（detached `origin/dev` `876429e37`）。
 
@@ -38,11 +38,49 @@
 - opencode `event-buffer.test.ts` + `global-event-resume.test.ts` + `event-replay.test.ts`：**30 pass / 0 fail**。
 - app `perf-log.test.ts` + `perf-log.sdk.test.ts` + `perf-log.m10.test.ts`：**38 pass / 0 fail**（D-I4-1 注入 opt-in 开关）。
 
-## 4. 尚未完成
+## 4. OpenCode dev 功能测试
 
-- opencode 全量、server（DSH 与 in-tree）、desktop 全量、runtime 0.3/0.2.2 全量尚未在 trial merge 结果上重跑。
+命令：`cd packages/opencode && bunx --bun bun@1.3.13 test test/config/provider-model-status.test.ts test/config/model-status-config.test.ts test/server/model-status-routes.test.ts test/memory/memory.test.ts test/session/fork.test.ts test/schedule/schedule.test.ts test/util/perf.test.ts --timeout 300000`
+
+- **187 pass / 0 fail**（7 files，26.63s，exit 0）。
+- 覆盖 model-status 配置/路由、Memory、fork（含自定义 title）、schedule、perf。
+
+## 5. Server 全量
+
+命令：`cd packages/opencode && bunx --bun bun@1.3.13 test test/server --timeout 300000`
+
+| 对象 | 结果 | 测试/文件 | 退出码 |
+| --- | --- | --- | --- |
+| Trial DSH（`OPENCODE_RUNTIME=dsh` + DSH bin/node/home） | **337 pass / 1 todo / 13 fail** | 351 tests / 56 files | 1 |
+| Trial in-tree（`OPENCODE_RUNTIME=in-tree`） | **345 pass / 1 todo / 5 fail** | 351 tests / 56 files | 1 |
+| main DSH `653ad9346`（第二百零一批） | 312 pass / 1 todo / 10 fail | 323 tests / 54 files | 1 |
+| main in-tree | 317 pass / 1 todo / 5 fail | 323 tests / 54 files | 1 |
+| dev DSH `876429e37` | **283 pass / 1 todo / 12 fail** | 296 tests / 46 files | 1 |
+
+结论：
+
+- Trial in-tree 只有 5 个已知 UI fallback 失败，**无新增失败**。
+- Trial DSH 的 13 个失败：5 UI fallback + Studio board（main 既有）+ 3 个 dev Studio conversation template/reference-free 用例 + 4 M10-C-3（main 既有）。
+- 3 个 dev Studio 用例在 in-tree 通过、在 DSH 失败；根因是 `runtimeEnabled()` 下 `POST /session` 走 DSH、未创建 Studio 需要的 SQLite session 行，`seedImportGeneration` 外键失败。属于 **DSH runtime 与 Studio board 产品会话的交叉缺口**，不是单纯测试噪声；需在 A-4/A-5 修复或登记。
+- 相对 dev DSH，trial 修掉 7 个 dev 基线失败，新增 8 个失败（Studio board + 3 Studio + 4 M10-C-3，其中 Studio board/M10-C-3 为 main 既有失败）。
+
+## 6. Desktop 全量
+
+命令：`cd packages/desktop && bunx --bun bun@1.3.13 test --timeout 300000`
+
+| 对象 | 结果 | 测试/文件 | 退出码 |
+| --- | --- | --- | --- |
+| Trial `e39a48aeb` | **350 pass / 1 fail** | 351 tests / 32 files | 1 |
+| dev `876429e37` | **217 pass / 1 fail** | 218 tests / 21 files | 1 |
+| main `653ad9346`（第二百零一批） | 338 pass / 0 fail | 338 tests / 31 files | 0 |
+
+- Trial 与 dev 的同一失败：`refreshSidecarSkills > 非 2xx 响应不 throw(降级只 log)`；为 dev 基线既有失败，不是合并新增。
+
+## 7. 尚未完成
+
+- runtime 0.3/0.2.2 全量尚未在 trial merge 结果上重跑。
 - desktop typecheck 项目引用/声明消费问题。
 - A-4 的 model-status/Memory/fork/Studio 新能力等 dev 功能与 DSH 路径覆盖核验。
 - A-6 UI_PARITY 实机走查。
 
-**结论：A-5 未达成；当前 app 全量无合并新增失败，但全量矩阵与 A-4/A-6 仍需继续。**
+**结论：A-5 未达成；app 全量无合并新增失败、server in-tree 无新增、desktop 与 dev 基线一致；但 DSH 下 3 个 Studio 用例失败、runtime 全量与 A-4/A-6 仍需继续。**
