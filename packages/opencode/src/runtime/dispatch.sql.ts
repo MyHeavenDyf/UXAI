@@ -25,6 +25,8 @@ export const RuntimeDispatchTable = sqliteTable(
     attempts: integer().notNull().default(0),
     receipt: text(),
     error: text(),
+    /** DSH job executing this attempt (M11-B-3 mixed dispatch path). */
+    job_id: text(),
     /** When a failed dispatch may be retried. */
     retry_at: integer(),
     /** Token of the attempt that currently holds the record (M7-3 fencing). */

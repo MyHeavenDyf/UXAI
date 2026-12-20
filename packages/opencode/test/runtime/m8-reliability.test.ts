@@ -280,6 +280,18 @@ describe("M8-01 dispatch ownership", () => {
     expect(Dispatch.get(first.record.actionId)).toMatchObject({ status: "pending", attempts: 1 })
   })
 
+  test("M11-B-3: a dispatch records the DSH job executing the attempt, fenced by its owner", () => {
+    const { record, owner } = begin("plan_m8_job")
+    expect(Dispatch.dispatching(record.actionId, owner)).toBe(true)
+    expect(Dispatch.job(record.actionId, owner, "job-1")).toBe(true)
+    expect(Dispatch.get(record.actionId)).toMatchObject({ jobId: "job-1", status: "dispatching", owner })
+
+    // A stale attempt cannot replace the job that the current attempt recorded.
+    expect(Dispatch.job(record.actionId, "not-the-owner", "job-2")).toBe(false)
+    expect(Dispatch.job(record.actionId, owner, "")).toBe(false)
+    expect(Dispatch.get(record.actionId)?.jobId).toBe("job-1")
+  })
+
   test("a late callback of a superseded attempt cannot touch the record before the new attempt dispatches", () => {
     const first = begin("plan_m8_fence")
     expect(Dispatch.dispatching(first.record.actionId, first.owner, -1_000)).toBe(true)

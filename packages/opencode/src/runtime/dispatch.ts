@@ -47,6 +47,8 @@ export type DispatchRecord = {
   reconciliations: number
   receipt?: string
   error?: string
+  /** The DSH job that executes this attempt, when the mixed dispatch path runs. */
+  jobId?: string
   retryAt?: number
   /** Token of the attempt that currently holds the record (fencing). */
   owner?: string
@@ -67,6 +69,7 @@ const toRecord = (row: typeof RuntimeDispatchTable.$inferSelect): DispatchRecord
   reconciliations: row.reconciliations,
   ...(row.receipt === null ? {} : { receipt: row.receipt }),
   ...(row.error === null ? {} : { error: row.error }),
+  ...(row.job_id === null ? {} : { jobId: row.job_id }),
   ...(row.retry_at === null ? {} : { retryAt: row.retry_at }),
   ...(row.owner === null ? {} : { owner: row.owner }),
   ...(row.lease_expires_at === null ? {} : { leaseExpiresAt: row.lease_expires_at }),
@@ -292,6 +295,19 @@ export const Dispatch = {
       from: ["pending"],
       owner: requireOwner(owner, "dispatching"),
       set: { status: "dispatching", owner, lease_expires_at: Date.now() + leaseMs },
+    })
+  },
+
+  /**
+   * Record the DSH job executing this attempt (M11-B-3 mixed dispatch path).
+   * The owner token fences a late job start of a superseded attempt.
+   */
+  job(actionId: string, owner: string, jobId: string) {
+    if (jobId.length === 0) return false
+    return transition(actionId, {
+      from: ["pending", "dispatching"],
+      owner: requireOwner(owner, "job"),
+      set: { job_id: jobId },
     })
   },
 

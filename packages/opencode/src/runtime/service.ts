@@ -211,6 +211,7 @@ async function submitAutoContinueViaJob(
   dshSessionID: string,
   text: string,
   idempotencyKey: string,
+  onStarted?: (jobId: string) => void,
 ): Promise<{ messageId: string; reused?: boolean } | undefined> {
   try {
     const started = await control.startJob(dshSessionID, {
@@ -220,6 +221,11 @@ async function submitAutoContinueViaJob(
       requestId: idempotencyKey,
     })
     if (started?.live !== true || typeof started.jobId !== "string") return undefined
+    try {
+      onStarted?.(started.jobId)
+    } catch (error) {
+      log.warn("auto-continue job id could not be recorded", { error: String(error) })
+    }
     const waited = await control.waitJob(dshSessionID, started.jobId, 10_000)
     if (waited?.live !== true || waited.job === undefined) return undefined
     const detail = typeof waited.job.detail === "string" ? waited.job.detail : ""
@@ -361,7 +367,21 @@ export async function continueRecoveredPlan(planId: string, directory?: string) 
       try {
         const jobReceipt =
           process.env.OCTO_DISPATCH_JOBS !== "0"
-            ? await submitAutoContinueViaJob(target.runtime.control, dshSessionID, text, record.idempotencyKey)
+            ? await submitAutoContinueViaJob(
+                target.runtime.control,
+                dshSessionID,
+                text,
+                record.idempotencyKey,
+                (jobId) => {
+                  if (!Dispatch.job(record.actionId, token, jobId)) {
+                    log.warn("auto-continue job id was not recorded", {
+                      planId,
+                      actionId: record.actionId,
+                      jobId,
+                    })
+                  }
+                },
+              )
             : undefined
         const receipt =
           jobReceipt ?? (await target.runtime.submit(dshSessionID, [{ type: "text", text }], record.idempotencyKey))
