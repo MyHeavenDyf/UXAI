@@ -136,6 +136,7 @@
 | 第二百六十二批 | `fd2bf5ff1`（M11-C-2 首片） | 后端 trace 查询（cursor/eventState/messages，两栈同构）；真实 DSH 0.3/0.2.2 trace 各 1/0；runtime 全量 0.3/0.2.2 各 743/9/0；Inspector UI/AT-09 未做 |
 | 第二百六十三批 | `c6d4d62fe`（M11-C-2 结构化） | `trace.turns`/`trace.toolCalls` 从真实 turn/step/tool 事件构建；单测 3/0、真实 DSH trace 各 1/0（30 expect）、gate 14/0、S1 26/0、typecheck 0；Attempt/Checkpoint/Evidence/UI/AT-09 未做 |
 | 第二百六十四批 | `bdb9a0508`（M11-C-2 Inspector UI） | titlebar 拓扑「查看」+ `AgentInspector` 身份/状态/turn/step/tool/messages；app 全量 2105/278/3（+3 pass，已知 fail/errors 不变）；Attempt/Checkpoint/Evidence/AT-09/四视图未做 |
+| 第二百六十五批 | `bcb1da4f6`（M11-C-2 Inspector 元数据） | 模型、当前目标、当前任务、当前步骤、等待原因；app 全量 2105/278/3（expect 9800）；Checkpoint/Evidence/Attempt/AT-09/四视图未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -247,7 +248,7 @@
 | 条目 | 状态 | 备注 |
 | --- | --- | --- |
 | M11-C-1 M10-F-1 Agent Tree/DAG | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |
-| M11-C-2 M10-F-2 Inspector | WIP（后端 trace + 结构化 + Inspector UI 首片） | G2 已达成；cursor-paged trace（第二百六十二批）、Turn/Step/Tool Call 结构化（第二百六十三批）、titlebar Inspector UI 首片（第二百六十四批）已落地；Attempt/Checkpoint/Evidence、当前目标/等待原因、完整四视图与 AT-09 未做；见 `m11/M11-C-2_inspector.md` |
+| M11-C-2 M10-F-2 Inspector | WIP（后端 trace + 结构化 + Inspector UI 首片） | G2 已达成；cursor-paged trace（第二百六十二批）、Turn/Step/Tool Call 结构化（第二百六十三批）、titlebar Inspector UI 首片（第二百六十四批）、目标/任务/步骤/等待原因（第二百六十五批）已落地；Attempt/Checkpoint/Evidence、完整四视图与 AT-09 未做；见 `m11/M11-C-2_inspector.md` |
 | M11-C-3 M10-F-3 协作时间线 | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |
 | M11-C-4 M10-F-4 四视图布局 | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |
 | M11-C-5 M10-G 交付与验收中心 | 未执行 | G2 已达成（第二百六十一批）；M11-C 尚未开始 |
