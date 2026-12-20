@@ -51,6 +51,7 @@
 > **第一百八十二批（`4702a212d`）**：M11-0-5 R-165③——未物化 DSH 会话生命周期：rename 404 时更新产品映射/标题锁；空会话 fork 生成新未物化会话并继承 agent/workspace/title；archive 保留调用方时间戳；单会话读取含归档。DSH 0.3/in-tree lifecycle 各 1 pass，真实 DSH archive service 1 pass，opencode typecheck exit 0。
 > **server 全量尝试（2026-12-20）**：以 `test/test-model` 直跑 `test/server` 在 provider 依赖测试处挂起，已终止；未计入结果，待用有效 provider fixture 重跑。
 > **第一百八十三批（`3994b59af`）**：M11-0-5 R-165④⑤——Hono/HttpApi 全局会话列表合并 DSH 会话时保留 `limit + 1`，修复 DSH 模式不返回 `x-next-cursor`；in-tree/DSH 全局列表与复合游标测试各 2 pass，opencode typecheck exit 0。R-165 仅剩 ⑥ prompt streaming。
+> **R-165⑥ 定向验证（2026-12-20）**：真实 DSH 0.3 + fake LLM provider 下 `httpapi-sdk.test.ts -t "matches generated SDK prompt streaming through fake LLM across backends"` → 1 pass；需 `OPENCODE_RUNTIME_PROVIDER/MODEL` 选中测试 provider。R-165 6/6 定向验证通过；全量 server 待有效 provider fixture 重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
