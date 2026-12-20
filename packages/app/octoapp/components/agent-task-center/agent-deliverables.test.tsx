@@ -91,7 +91,32 @@ describe("agent deliverables", () => {
       ) as HTMLButtonElement | null
       expect(signOff).not.toBeNull()
       signOff?.click()
-      expect(onApprove).toHaveBeenCalledWith("plan-1", "review")
+      const detail = root.querySelector("[data-agent-deliverable-sign-off-detail]") as HTMLTextAreaElement | null
+      expect(detail).not.toBeNull()
+      if (detail) {
+        detail.value = "looks good"
+        detail.dispatchEvent(new Event("input", { bubbles: true }))
+      }
+      const confirm = root.querySelector("[data-agent-deliverable-sign-off-confirm]") as HTMLButtonElement | null
+      expect(confirm).not.toBeNull()
+      confirm?.click()
+      expect(onApprove).toHaveBeenCalledWith("plan-1", "review", true, "looks good")
+
+      const signOffAgain = root.querySelector(
+        '[data-agent-deliverable="review"] [data-agent-deliverable-sign-off]',
+      ) as HTMLButtonElement | null
+      signOffAgain?.click()
+      const rejectDetail = root.querySelector(
+        "[data-agent-deliverable-sign-off-detail]",
+      ) as HTMLTextAreaElement | null
+      if (rejectDetail) {
+        rejectDetail.value = "not good"
+        rejectDetail.dispatchEvent(new Event("input", { bubbles: true }))
+      }
+      const reject = root.querySelector("[data-agent-deliverable-sign-off-reject]") as HTMLButtonElement | null
+      expect(reject).not.toBeNull()
+      reject?.click()
+      expect(onApprove).toHaveBeenCalledWith("plan-1", "review", false, "not good")
     } finally {
       dispose()
       root.remove()

@@ -55,7 +55,13 @@ export type AgentInstancesEntryViewProps = {
   /** Usage/stats read for the selected agent; absent in isolated mounts. */
   usageFor?: (sessionID: string) => Promise<{ usage: RuntimeTokenUsage | null; stats?: SessionStats }>
   /** Manual sign-off write for a succeeded plan step; absent in isolated mounts. */
-  approveFor?: (planId: string, stepId: string, directory?: string) => Promise<void>
+  approveFor?: (
+    planId: string,
+    stepId: string,
+    passed: boolean,
+    detail: string,
+    directory?: string,
+  ) => Promise<void>
 }
 
 /**
@@ -157,12 +163,12 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       setTimelineLoading(false)
     }
   }
-  const approve = async (planId: string, stepId: string) => {
+  const approve = async (planId: string, stepId: string, passed: boolean, detail: string) => {
     if (props.approveFor === undefined) return
     setApproving(stepId)
     setApproveError(undefined)
     try {
-      await props.approveFor(planId, stepId, workspaceDirectory())
+      await props.approveFor(planId, stepId, passed, detail, workspaceDirectory())
       await plansResource.refetch()
     } catch (error) {
       setApproveError(String(error))
@@ -417,8 +423,8 @@ export function AgentInstancesEntry(
       approveFor={
         composition === undefined
           ? undefined
-          : (planId, stepId, directory) =>
-              composition.approveTaskStep(planId, stepId, directory).then(() => undefined)
+          : (planId, stepId, passed, detail, directory) =>
+              composition.approveTaskStep(planId, stepId, passed, detail, directory).then(() => undefined)
       }
     />
   )

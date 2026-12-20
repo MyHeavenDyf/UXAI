@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js"
+import { For, Show, createSignal } from "solid-js"
 import type { JSX } from "solid-js"
 import type { AgentTaskPlan, AgentTaskStep } from "@/context/agent-task"
 import type { RuntimeAgentInstance } from "@/utils/runtime-composition"
@@ -9,7 +9,7 @@ export type AgentDeliverablesProps = {
   instance?: RuntimeAgentInstance
   approving?: string
   approveError?: string
-  onApprove?: (planId: string, stepId: string) => void
+  onApprove?: (planId: string, stepId: string, passed: boolean, detail: string) => void
   t?: (key: string, params?: Record<string, string | number>) => string
 }
 
@@ -41,6 +41,8 @@ const resultFiles = (value: unknown): string[] => {
  */
 export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
   const t = useTaskText(props.t)
+  const [formStep, setFormStep] = createSignal<string>()
+  const [detail, setDetail] = createSignal("")
   const plan = () => {
     const plans = props.plans ?? []
     const instance = props.instance
@@ -147,17 +149,62 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                     </div>
                   </Show>
                   <Show when={step.status === "succeeded" && step.verification === undefined && props.onApprove !== undefined}>
-                    <button
-                      type="button"
-                      data-agent-deliverable-sign-off
-                      disabled={props.approving === step.stepId}
-                      onClick={() => props.onApprove?.(current().planId, step.stepId)}
-                      style={{ "font-size": "11px", "margin-top": "4px", cursor: "pointer" }}
+                    <Show
+                      when={formStep() === step.stepId}
+                      fallback={
+                        <button
+                          type="button"
+                          data-agent-deliverable-sign-off
+                          disabled={props.approving === step.stepId}
+                          onClick={() => {
+                            setDetail("")
+                            setFormStep(step.stepId)
+                          }}
+                          style={{ "font-size": "11px", "margin-top": "4px", cursor: "pointer" }}
+                        >
+                          {props.approving === step.stepId
+                            ? t("task.deliverables.signingOff")
+                            : t("task.deliverables.signOff")}
+                        </button>
+                      }
                     >
-                      {props.approving === step.stepId
-                        ? t("task.deliverables.signingOff")
-                        : t("task.deliverables.signOff")}
-                    </button>
+                      <div data-agent-deliverable-sign-off-form style={{ "margin-top": "4px" }}>
+                        <textarea
+                          data-agent-deliverable-sign-off-detail
+                          aria-label={t("task.deliverables.signOffDetail")}
+                          placeholder={t("task.deliverables.signOffDetail")}
+                          value={detail()}
+                          onInput={(event) => setDetail(event.currentTarget.value)}
+                          style={{ width: "100%", "min-height": "36px", "font-size": "11px" }}
+                        />
+                        <div style={{ display: "flex", gap: "6px", "margin-top": "3px" }}>
+                          <button
+                            type="button"
+                            data-agent-deliverable-sign-off-confirm
+                            disabled={props.approving === step.stepId}
+                            onClick={() => {
+                              props.onApprove?.(current().planId, step.stepId, true, detail())
+                              setFormStep(undefined)
+                            }}
+                            style={{ "font-size": "11px", cursor: "pointer" }}
+                          >
+                            {t("task.deliverables.confirmSignOff")}
+                          </button>
+                          <button
+                            type="button"
+                            data-agent-deliverable-sign-off-reject
+                            disabled={props.approving === step.stepId}
+                            onClick={() => {
+                              props.onApprove?.(current().planId, step.stepId, false, detail())
+                              setFormStep(undefined)
+                            }}
+                            style={{ "font-size": "11px", cursor: "pointer" }}
+                          >
+                            {t("task.deliverables.reject")}
+                          </button>
+                        </div>
+                      </div>
+                    </Show>
                   </Show>
                   <Show when={step.result === undefined && step.verification === undefined}>
                     <div data-agent-deliverable-empty>{t("task.deliverables.empty")}</div>

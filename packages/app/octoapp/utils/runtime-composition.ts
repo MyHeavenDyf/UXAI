@@ -296,7 +296,7 @@ export function useRuntimeComposition() {
       if (acceptance !== undefined && acceptance.length > 0 && acceptance !== "all") query.set("acceptance", acceptance)
       return request<AgentTaskList>(`/agent-tasks?${query.toString()}`)
     },
-    approveTaskStep(planId: string, stepId: string, directory?: string) {
+    approveTaskStep(planId: string, stepId: string, passed = true, detail?: string, directory?: string) {
       const query = new URLSearchParams()
       if (directory !== undefined && directory.length > 0) query.set("directory", directory)
       const suffix = query.toString().length > 0 ? `?${query.toString()}` : ""
@@ -305,9 +305,9 @@ export function useRuntimeComposition() {
         {
           method: "POST",
           body: {
-            passed: true,
+            passed,
             kind: "manual",
-            detail: "Signed off in workbench",
+            detail: detail ?? (passed ? "Signed off in workbench" : "Rejected in workbench"),
             approver: "local",
           },
         },
