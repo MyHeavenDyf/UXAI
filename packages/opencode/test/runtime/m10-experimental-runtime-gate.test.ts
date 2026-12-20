@@ -398,6 +398,7 @@ describeM10("M10-0-4 experimental runtime routes", () => {
         dshSessionID?: string
         events: Array<{ seq?: number }>
         messages?: unknown[]
+        trace?: { turns?: unknown[]; toolCalls?: unknown[] }
         nextFromSeq?: number
       }
       expect(page.sessionID).toBe(mapping.dshSessionID)
@@ -405,6 +406,8 @@ describeM10("M10-0-4 experimental runtime routes", () => {
       expect(page.events.length).toBe(1)
       expect(typeof page.events[0]?.seq).toBe("number")
       expect(Array.isArray(page.messages)).toBe(true)
+      expect(Array.isArray(page.trace?.turns)).toBe(true)
+      expect(Array.isArray(page.trace?.toolCalls)).toBe(true)
       expect(typeof page.nextFromSeq).toBe("number")
       firstPages[label] = page
 
@@ -417,6 +420,17 @@ describeM10("M10-0-4 experimental runtime routes", () => {
       expect(nextPage.events[0]?.seq ?? -1).toBeGreaterThanOrEqual(page.nextFromSeq ?? 0)
     }
     expect(firstPages["effect-httpapi"]).toEqual(firstPages["hono"])
+
+    const fullResponse = await legacy.request(
+      `/experimental/runtime/session/${mapping.dshSessionID}/trace?fromSeq=0&limit=1000`,
+    )
+    expect(fullResponse.status).toBe(200)
+    const full = (await fullResponse.json()) as {
+      trace?: { turns?: Array<{ steps?: unknown[] }>; toolCalls?: unknown[] }
+    }
+    expect(full.trace?.turns?.length ?? 0).toBeGreaterThan(0)
+    expect(full.trace?.turns?.[0]?.steps?.length ?? 0).toBeGreaterThan(0)
+    expect(Array.isArray(full.trace?.toolCalls)).toBe(true)
   }, 240_000)
 })
 

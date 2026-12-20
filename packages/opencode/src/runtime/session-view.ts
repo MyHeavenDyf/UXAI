@@ -17,6 +17,7 @@ import { materializeStudioSessionParts } from "@/studio/studio-history-service"
 import { toWithParts } from "./memory"
 import { HISTORY_PAGE, collectRuntimeEvents, readSessionEvents } from "./event-log"
 import { buildMessageViews, getProjection, refreshSessionProjection, setProjectionTitle } from "./read-model"
+import { buildTraceView } from "./trace-view"
 import { MessageOverlay } from "./overlay"
 import { SessionMeta } from "./session-meta"
 import { removeProjection } from "./read-model"
@@ -1446,6 +1447,7 @@ export async function getRuntimeSessionTrace(sessionID: string, fromSeq = 0, lim
     events: page.events,
     eventState: page.eventState,
     messages: buildMessageViews(page.events),
+    trace: buildTraceView(page.events),
     nextFromSeq: typeof last?.seq === "number" ? last.seq + 1 : fromSeq,
     hasMore: page.events.length >= limit,
   }

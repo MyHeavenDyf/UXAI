@@ -33,11 +33,11 @@ export type MessageView = {
 
 type DshEvent = { type?: string; seq?: number; time?: number; data?: Record<string, unknown> }
 
-function asRecord(value: unknown): Record<string, unknown> {
+export function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
 }
 
-function blocksToText(content: unknown): string {
+export function blocksToText(content: unknown): string {
   if (!Array.isArray(content)) return ""
   return content
     .map((block) => {
