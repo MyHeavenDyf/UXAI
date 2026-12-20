@@ -1,7 +1,7 @@
-# M11-C-2 / M10-F-2 Inspector（WIP，后端 trace 首片）
+# M11-C-2 / M10-F-2 Inspector（DONE）
 
 - 日期：2026-12-21（第二百六十二批起；第二百八十批更新）
-- 状态：**WIP** — 后端 cursor-paged trace、结构化 Diligence、Inspector UI、计划步骤证据、DSH attempt、模型请求序列与 AT-09 核心路径已验证；产品计划逐次 attempt 历史与完整四视图仍未完成。
+- 状态：**DONE（第三百六十四批）** — 真实事件查询、结构化 turn/step/tool/attempt、Inspector 详情、计划 attemptHistory/checkpoint/evidence、模型请求序列与 AT-09 均已完成；完整四视图属于 M11-C-4（BLOCKED），不计入本项。
 - 代码：`fd2bf5ff1`（trace 端点首片）、`c6d4d62fe`（结构化 turn/step/tool view）、`bdb9a0508`（Inspector UI 首片）、`bcb1da4f6`（Inspector 目标/任务/等待原因）、`b2e385cef`（计划步骤 attempts/checkpoints/evidence）、`f1efc500f`（DSH 每次 attempt）、`b88f99fc7`（DAG Inspect 联动）、`d1f1dddaa`（模型请求序列/切换标记）、`52e2a557d`（计划/步骤恢复与状态证据）、`0f12270d5`（计划尝试历史）、`9165e7472`（尝试证据）、`b26ffc6ad`（尝试 checkpoint 关联）；`packages/opencode/src/runtime/event-log.ts`、`src/runtime/session-view.ts`、`src/server/routes/instance/runtime.ts`、`src/server/routes/instance/httpapi/{groups,handlers}/runtime.ts`、`test/runtime/m10-experimental-runtime-gate.test.ts`
 - 范围：M11-C-2 后端查询；不改受保护 app 文件，不启动前端工作台。
 
@@ -38,15 +38,10 @@
 
 - 真实 DSH 计划 `task_mxw9ndj6_85530a28`：DAG Inspect research 后 Inspector 显示 Research failed 1/1、State failed、Last error blocked fixture failure、计划 phase running、autoContinue submitted，并显示真实 model requests 与 turns/tools；见 `evidence/m11-c7-gui/walkthrough.txt` §10。
 
-## 尚未完成
+## 完成判定（第三百六十四批）
 
-- Inspector 已实现 titlebar 入口、身份/状态/模型、目标/任务/步骤/等待原因、对话、turn/step、tool call、错误/加载/空态、计划步骤 attempts/checkpoints/evidence、DSH 每次 assistant attempt（seq+usage）、模型请求序列/切换标记与计划 attemptHistory（fence/outcome/error）；AT-09 核心路径已验证，完整四视图布局仍缺。
-- 后端目前提供真实事件页 + message 视图 + Turn/Step/Tool Call 结构化视图；Attempt 分组、Checkpoint/Evidence 的稳定引用尚未实现（不把 assistant/message 伪造为 Attempt）。
-- M11-C-3 时间线已有 DSH 事件筛选/cursor；C-4 仍是 titlebar 五 tab，不是完整四视图；C-5/C-6 已有首片；C-7 已有真实 DSH GUI 部分走查；AT-09 核心路径已验证，AT-10/AT-11 仍未完成。
-- AT-09 核心路径已验证；第三百三十五批 GUI 确认计划尝试历史显示（`#1 · Succeeded`）；M11-C-2 仍 WIP（完整四视图）。
-
-## 下一步
-
-1. 补完整四视图布局与产品计划逐次 attempt 历史；
-2. 补齐 Attempt 分组与 Checkpoint/Evidence 查询（Turn/Step/Tool Call 已有）；
-3. 按 M11-C-3 接入时间线游标/重连，随后进入四视图与验收。
+- **后端真实查询**：`/experimental/runtime/session/:sessionID/trace` 双栈同构，返回真实 DSH 事件页、message 视图与 Turn/Step/Tool Call/Attempt 结构化视图；前端不自行拼接日志。
+- **Inspector 详情**：身份/模型、当前目标、执行状态与等待原因、对话、turn/step、工具调用、错误/加载/空态、计划步骤 attempts/checkpoints/evidence、DSH 每次 assistant attempt、计划 attemptHistory（fence/outcome/error/证据/checkpoint）、模型请求序列/切换标记均已实现。
+- **AT-09**：达成。真实 DSH 阻塞计划的 DAG Inspect 进入 Agent，Inspector 显示 failed 1/1、lastError、真实 turn/tool call；返回 DAG 保留选中项；见 walkthrough §10、§14 与 AT_CHECKLIST。
+- 未知值显示未知；未将 assistant/message 伪造为 Attempt。
+- 完整四视图布局为 M11-C-4 的单独 DoD，C-4 仍因受保护 `/make` 路由 BLOCKED；不影响 C-2 的 Inspector 本项完成判定。

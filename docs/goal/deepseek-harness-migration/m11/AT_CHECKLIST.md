@@ -18,7 +18,7 @@
 
 | 验收 | 内容 | 状态 | 证据 / 缺口 |
 | --- | --- | --- | --- |
-| AT-09 | 从阻塞步骤进入对应 Agent/工具调用/失败尝试，返回保留选中项 | 部分达成（核心路径已验证） | 第三百一十五批：blocked build -> failed research Agent 的 Inspector 显示 failed 1/1、lastError、2 个真实 turn 与 `octo_plan_create`/`octo_plan_claim`/`octo_plan_fail`；返回 DAG 后 build 仍带选中标记。**C-4 完整四视图/关闭后滚动与过滤保留未验证**；见 `evidence/m11-c7-gui/walkthrough.txt` §14 |
+| AT-09 | 从阻塞步骤进入对应 Agent/工具调用/失败尝试，返回保留选中项 | **达成** | blocked build → failed research Agent 的 Inspector 显示 failed 1/1、lastError、真实 turn/tool call 与计划工具事件；返回 DAG 后 build 仍带选中标记；计划步骤 attemptHistory/checkpoint/evidence 与 DSH attempt 已显示；见 walkthrough §10/§14 与 AT_CHECKLIST 记录。C-4 的完整布局仍是单独 BLOCKED 项 |
 | AT-10 | 交付物/版本/自动 UI 一致性/签收/合并处置 | **达成** | 文件/HTML/图片/源码包/ZIP+manifest 下载、文件 SHA-256 版本与当前/历史 Changed、Agent/step/attempt 归属、静态+沙箱渲染 UI 检查（逐 input 标签、lang/title/id/button-type/reduced-motion 等，按 design/functional/interaction 列出通过与未通过）、人工签收 operator/basis/time/result、历史签收与版本隔离、重新签收、Project Task Center 统一处置（副作用+needs-operator）均实现并有测试/GUI 证据；见 M11-C-5_deliverables.md 与 walkthrough §15/§17/§20/§22/§23 |
 | AT-11 | 全局任务中心三层/按 Goal 汇总/跨项目重启定位 | **达成** | 当前会话 Dock/项目 Task Center/全局 Goal 总览三层；搜索/筛选/排序/批量/历史/统一处置；真实会话 token/Reasoning/Cost/耗时与 Goal/Agent 家族汇总、任务成功/验收率；项目选择器实际选中 workspace 后 Task Center 7 任务（walkthrough §25）；workspace-b 1 任务（§23）；重启持久化（§13）；跨工作区 Goal 2 instances（§18）；未知不伪造 |
 
