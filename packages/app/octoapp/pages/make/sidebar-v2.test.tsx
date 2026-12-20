@@ -310,6 +310,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   )
   const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
     lastSessionPerTab: { setNewConversation: () => {} },
+    onboarding: { show: () => false },
   } as never)
   const navigateSpy = spyOn(router, "useNavigate").mockReturnValue(navigate as never)
   const locationSpy = spyOn(router, "useLocation").mockReturnValue({ pathname: "/make" } as never)
@@ -329,11 +330,12 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
     projects: { last: () => lastDirectory(), list: () => [], touch: () => {
       touchCalls += 1
-    } },
+    }, lastSelection: () => undefined },
   } as never)
   const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({
     openDirectoryPickerDialog: async () => pickerResult,
   } as never)
+  const languageSpy = spyOn(languageContext, "useLanguage").mockReturnValue({ t: (key: string) => key } as never)
   const promptSpy = spyOn(window, "prompt").mockReturnValue("Renamed")
   const confirmSpy = spyOn(window, "confirm").mockReturnValue(true)
 
@@ -346,7 +348,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     pickerResult = null
     const navigateCountBeforeCancel = navigateCalls.length
     const addProjectButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.trim() === "＋ 新建项目",
+      (button) => button.textContent?.trim() === "新建本地文件夹",
     )
     addProjectButton!.click()
     await Bun.sleep(0)
@@ -356,6 +358,10 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     )
     globalDraft!.click()
     expect(navigateCalls.at(-1)).toBe("/make?draft=d1")
+    container.querySelector<HTMLButtonElement>('[aria-label="本地文件夹操作"]')!.click()
+    await Bun.sleep(0)
+    expect(container.textContent).toContain("归档到代码仓")
+    expect(container.textContent).toContain("查看文件夹地址")
     container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] button')!.click()
     await Bun.sleep(0)
     expect(loadSummaryCalls).toBe(1)
@@ -467,14 +473,14 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(navigateCalls.at(-1)).toBe("/make?projectId=p1&groupId=g1")
     container.querySelector<HTMLButtonElement>('[data-group-id="g1"] [aria-label="分组操作"]')!.click()
     const renameAction = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.trim() === "重命名分组",
+      (button) => button.textContent?.trim() === "重命名",
     )
     renameAction!.click()
     await Bun.sleep(0)
     expect(renameCalls[0]).toMatchObject({ projectId: "p1", groupId: "g1", scope: "make", name: "Renamed" })
     container.querySelector<HTMLButtonElement>('[data-group-id="g1"] [aria-label="分组操作"]')!.click()
     const dissolveAction = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.trim() === "解散分组",
+      (button) => button.textContent?.trim() === "移除分组",
     )
     dissolveAction!.click()
     await Bun.sleep(0)
@@ -663,6 +669,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     sdkSpy.mockRestore()
     serverSpy.mockRestore()
     platformSpy.mockRestore()
+    try {
+      languageSpy.mockRestore()
+    } catch {}
   }
 })
 
@@ -920,6 +929,7 @@ test("renders 50 projects and expands/collapses them without directory clients",
   )
   const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
     lastSessionPerTab: { setNewConversation: () => {} },
+    onboarding: { show: () => false },
   } as never)
   const navigateSpy = spyOn(router, "useNavigate").mockReturnValue((() => {}) as never)
   const locationSpy = spyOn(router, "useLocation").mockReturnValue({ pathname: "/make" } as never)
@@ -935,9 +945,10 @@ test("renders 50 projects and expands/collapses them without directory clients",
     event: { on: () => () => {} },
   } as never)
   const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
-    projects: { last: () => "", list: () => [], touch: () => {} },
+    projects: { last: () => "", list: () => [], touch: () => {}, lastSelection: () => undefined },
   } as never)
   const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
+  const languageSpy = spyOn(languageContext, "useLanguage").mockReturnValue({ t: (key: string) => key } as never)
   const container = document.createElement("div")
   document.body.append(container)
   const dispose = render(() => createComponent(MakeSidebarV2, {}), container)
@@ -975,6 +986,9 @@ test("renders 50 projects and expands/collapses them without directory clients",
     sdkSpy.mockRestore()
     serverSpy.mockRestore()
     platformSpy.mockRestore()
+    try {
+      languageSpy.mockRestore()
+    } catch {}
   }
 })
 
@@ -1047,6 +1061,7 @@ test("shows migration failure, retries, and exposes stats and conflicts", async 
   )
   const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
     lastSessionPerTab: { setNewConversation: () => {} },
+    onboarding: { show: () => false },
   } as never)
   const navigateSpy = spyOn(router, "useNavigate").mockReturnValue((() => {}) as never)
   const locationSpy = spyOn(router, "useLocation").mockReturnValue({ pathname: "/make" } as never)
@@ -1062,9 +1077,10 @@ test("shows migration failure, retries, and exposes stats and conflicts", async 
     event: { on: () => () => {} },
   } as never)
   const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
-    projects: { last: () => "", list: () => [], touch: () => {} },
+    projects: { last: () => "", list: () => [], touch: () => {}, lastSelection: () => undefined },
   } as never)
   const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
+  const languageSpy = spyOn(languageContext, "useLanguage").mockReturnValue({ t: (key: string) => key } as never)
   const container = document.createElement("div")
   document.body.append(container)
   const dispose = render(() => createComponent(MakeSidebarV2, {}), container)
@@ -1095,6 +1111,9 @@ test("shows migration failure, retries, and exposes stats and conflicts", async 
     sdkSpy.mockRestore()
     serverSpy.mockRestore()
     platformSpy.mockRestore()
+    try {
+      languageSpy.mockRestore()
+    } catch {}
   }
 })
 
@@ -1154,6 +1173,7 @@ test("imports the old project order once when the V2 sidebar becomes ready", asy
   )
   const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
     lastSessionPerTab: { setNewConversation: () => {} },
+    onboarding: { show: () => false },
   } as never)
   const navigateSpy = spyOn(router, "useNavigate").mockReturnValue((() => {}) as never)
   const locationSpy = spyOn(router, "useLocation").mockReturnValue({ pathname: "/make" } as never)
@@ -1173,9 +1193,11 @@ test("imports the old project order once when the V2 sidebar becomes ready", asy
       last: () => "",
       list: () => [{ worktree: "/tmp/old-a" }, { worktree: "/tmp/old-b" }],
       touch: () => {},
+      lastSelection: () => undefined,
     },
   } as never)
   const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
+  const languageSpy = spyOn(languageContext, "useLanguage").mockReturnValue({ t: (key: string) => key } as never)
   const container = document.createElement("div")
   document.body.append(container)
   const dispose = render(() => createComponent(MakeSidebarV2, {}), container)
@@ -1193,6 +1215,9 @@ test("imports the old project order once when the V2 sidebar becomes ready", asy
     sdkSpy.mockRestore()
     serverSpy.mockRestore()
     platformSpy.mockRestore()
+    try {
+      languageSpy.mockRestore()
+    } catch {}
   }
 })
 
@@ -1258,6 +1283,7 @@ test("V2 sidebar scopes project, draft, and group reads to insight", async () =>
   )
   const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
     lastSessionPerTab: { setNewConversation: () => {} },
+    onboarding: { show: () => false },
   } as never)
   const navigateSpy = spyOn(router, "useNavigate").mockReturnValue((() => {}) as never)
   const locationSpy = spyOn(router, "useLocation").mockReturnValue({ pathname: "/insight" } as never)
@@ -1273,9 +1299,10 @@ test("V2 sidebar scopes project, draft, and group reads to insight", async () =>
     event: { on: () => () => {} },
   } as never)
   const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
-    projects: { last: () => "", list: () => [], touch: () => {} },
+    projects: { last: () => "", list: () => [], touch: () => {}, lastSelection: () => undefined },
   } as never)
   const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
+  const languageSpy = spyOn(languageContext, "useLanguage").mockReturnValue({ t: (key: string) => key } as never)
   const container = document.createElement("div")
   document.body.append(container)
   const dispose = render(
@@ -1309,5 +1336,8 @@ test("V2 sidebar scopes project, draft, and group reads to insight", async () =>
     sdkSpy.mockRestore()
     serverSpy.mockRestore()
     platformSpy.mockRestore()
+    try {
+      languageSpy.mockRestore()
+    } catch {}
   }
 })

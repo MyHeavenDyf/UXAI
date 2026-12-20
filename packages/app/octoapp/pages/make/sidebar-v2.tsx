@@ -10,8 +10,14 @@ import type {
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, type JSX } from "solid-js"
 import { useLocation, useNavigate } from "@solidjs/router"
 import { SidebarShell } from "@/components/sidebar-shell"
+import { IconScheduleClock } from "@/components/schedule-icons"
+import { Icon } from "@opencode-ai/ui/icon"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { DialogArchivedSessions } from "./dialog-archived-sessions"
+import { DialogProjectOnboarding } from "@/components/dialog-project-onboarding"
+import folderLinePng from "@/pages/_shell/icons/Folder_line.png"
+import folderLineClosePng from "@/pages/_shell/icons/Folder_line_close.png"
+import folderOpenedPng from "@/pages/_shell/icons/ic_bpit_floder_opened.png"
 import { useGlobalSidebar } from "@/context/global-sidebar"
 import { useLayout } from "@/context/layout"
 import { useMakeGroupsContext } from "@/context/make-groups"
@@ -466,6 +472,12 @@ function SessionRow(props: {
           title={props.session.title || "未命名会话"}
           onClick={open}
         >
+          <Icon
+            name="bubble-5"
+            size="normal"
+            class="shrink-0"
+            style={{ color: active() ? "#0A59F7" : "rgba(0,0,0,0.5)" }}
+          />
           <Show when={props.session.pinned}>
             <span class="shrink-0 text-[10px]" style={{ color: "#F5A623" }}>★</span>
           </Show>
@@ -482,9 +494,16 @@ function SessionRow(props: {
           disabled={busy()}
           onClick={() => setMenuOpen((value) => !value)}
         >
-          ⋯
+          <Icon name="ellipsis" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
         </button>
       </div>
+      <Show when={active()}>
+        <span
+          aria-hidden="true"
+          class="absolute right-[12px] top-1/2 rounded-l-[3px] pointer-events-none"
+          style={{ height: "24px", width: "3px", background: "#0A59F7", transform: "translateY(-50%)" }}
+        />
+      </Show>
       <Show when={menuOpen()}>
         <div class="mx-2 mb-1 flex flex-col rounded-[8px] border border-black/10 p-1">
           <button
@@ -628,7 +647,14 @@ function GroupBlock(props: {
           style={{ color: "rgba(0,0,0,0.9)" }}
           onClick={toggle}
         >
-          <span class="shrink-0 text-[10px]" style={{ color: "#777" }}>{open() ? "▾" : "▸"}</span>
+          <span class="flex shrink-0 items-center justify-center" style={{ width: "20px", height: "20px" }}>
+            <img
+              src={open() ? folderOpenedPng : folderLinePng}
+              style={{ width: "20px", height: "20px", "flex-shrink": "0" }}
+              alt=""
+              draggable={false}
+            />
+          </span>
           <span class="min-w-0 flex-1 truncate">{props.group.name}</span>
           <Show when={Number(props.activity?.pending ?? 0) > 0}>
             <span class="shrink-0 text-[10px]" style={{ color: "#C7254E" }}>待确认 {Number(props.activity?.pending ?? 0)}</span>
@@ -645,7 +671,7 @@ function GroupBlock(props: {
           aria-label="在分组新建会话"
           onClick={() => navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.projectId)}&groupId=${encodeURIComponent(props.group.id)}`)}
         >
-          ＋
+          <Icon name="plus" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
         </button>
         <button
           type="button"
@@ -655,11 +681,21 @@ function GroupBlock(props: {
           disabled={busy()}
           onClick={() => setMenuOpen((value) => !value)}
         >
-          ⋯
+          <Icon name="ellipsis" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
         </button>
       </div>
       <Show when={menuOpen()}>
         <div class="mx-2 mb-1 flex flex-col rounded-[8px] border border-black/10 p-1">
+          <button
+            type="button"
+            class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+            onClick={() => {
+              setMenuOpen(false)
+              navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.projectId)}&groupId=${encodeURIComponent(props.group.id)}`)
+            }}
+          >
+            新建对话
+          </button>
           <Show when={props.onMove && props.groups.length > 1}>
             <button
               type="button"
@@ -683,7 +719,7 @@ function GroupBlock(props: {
             class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
             onClick={() => void rename()}
           >
-            重命名分组
+            重命名
           </button>
           <button
             type="button"
@@ -691,7 +727,7 @@ function GroupBlock(props: {
             style={{ color: "#C7254E" }}
             onClick={() => void dissolve()}
           >
-            解散分组
+            移除分组
           </button>
         </div>
       </Show>
@@ -1081,7 +1117,14 @@ function ProjectBlock(props: {
           title={props.project.path}
           onClick={toggle}
         >
-          <span class="shrink-0 text-[10px]" style={{ color: "#777" }}>{open() ? "▾" : "▸"}</span>
+          <span class="flex shrink-0 items-center justify-center" style={{ width: "20px", height: "20px" }}>
+            <img
+              src={open() ? folderOpenedPng : folderLinePng}
+              style={{ width: "20px", height: "20px", "flex-shrink": "0" }}
+              alt=""
+              draggable={false}
+            />
+          </span>
           <span class="min-w-0 flex-1 truncate font-medium">{projectName(props.project)}</span>
           <Show when={Number(props.activity?.pending ?? 0) > 0}>
             <span class="shrink-0 text-[10px]" style={{ color: "#C7254E" }}>待确认 {Number(props.activity?.pending ?? 0)}</span>
@@ -1106,7 +1149,7 @@ function ProjectBlock(props: {
             navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.project.id)}`)
           }}
         >
-          ＋
+          <Icon name="plus" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
         </button>
         <Show when={!isDefault()}>
           <button
@@ -1116,12 +1159,32 @@ function ProjectBlock(props: {
             aria-label="项目操作"
             onClick={toggleMenu}
           >
-            ⋯
+            <Icon name="ellipsis" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
           </button>
         </Show>
       </div>
       <Show when={menuOpen()}>
         <div class="absolute right-0 top-[32px] z-20 flex w-[168px] flex-col rounded-[8px] border border-black/10 bg-white p-1 shadow-lg">
+          <button
+            type="button"
+            class="flex h-[30px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+            onClick={() => {
+              setMenuOpen(false)
+              dialog.show(() => <DialogProjectOnboarding onSelect={() => {}} />)
+            }}
+          >
+            归档到代码仓
+          </button>
+          <button
+            type="button"
+            class="flex h-[30px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+            onClick={() => {
+              setMenuOpen(false)
+              void platform.openPath?.(props.project.path)
+            }}
+          >
+            查看文件夹地址
+          </button>
           <Show when={pathAvailable() === false}>
             <div class="mb-1 rounded-[6px] px-2 py-1 text-[11px]" style={{ background: "rgba(245,166,35,0.12)", color: "#8A5A00" }}>
               路径不可用：{pathReason() ?? "目录不存在或不可访问"}
@@ -1570,7 +1633,7 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
     }
     setBusy(true)
     try {
-      const result = await platform.openDirectoryPickerDialog({ title: "新建项目", multiple: false })
+      const result = await platform.openDirectoryPickerDialog({ title: "新建本地文件夹", multiple: false })
       if (typeof result !== "string" || !result) return
       const associated = await sidebar.associateProject(result)
       if (associated.status === "hidden") {
@@ -1580,7 +1643,7 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
       setOpenRequest({ id: associated.project.id, seq: Date.now() })
     } catch (err) {
       showOctoToast({
-        title: "无法关联项目",
+        title: "无法新建本地文件夹",
         description: err instanceof Error ? err.message : String(err),
         variant: "error",
       })
@@ -1614,7 +1677,9 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
   }
   return (
     <SidebarShell
-      showProjectInfo={props.showProjectInfo ?? false}
+      variant="v2"
+      showScheduleShortcut={false}
+      showProjectInfo={props.showProjectInfo ?? true}
       showMemoryEntry
       newButtonText="新建对话"
       onNewClick={newSession}
@@ -1622,24 +1687,48 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
         searchScroll = el
       }}
       headerExtra={() => (
-        <div class="relative mb-2">
-          <input
-            type="search"
-            placeholder="搜索项目、分组、会话"
-            aria-label="搜索项目、分组、会话"
-            value={searchQuery()}
-            onInput={(event) => updateSearch(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape") return
-              event.preventDefault()
-              closeSearch()
-              event.currentTarget.blur()
-            }}
-            class="h-[32px] w-full rounded-[8px] border border-black/10 px-3 text-[12px] outline-none"
-          />
+        <div class="flex flex-col gap-2">
+          <div class="flex items-center gap-1 px-1">
+            <button
+              type="button"
+              class="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5 disabled:opacity-40"
+              style={{ color: "rgba(0,0,0,0.9)" }}
+              disabled={busy()}
+              onClick={() => void addProject()}
+            >
+              <Icon name="folder-add-left" size="normal" class="shrink-0" />
+              <span class="truncate">新建本地文件夹</span>
+            </button>
+            <span aria-hidden="true" style={{ width: "1px", height: "14px", background: "rgba(0,0,0,0.1)", "flex-shrink": "0" }} />
+            <button
+              type="button"
+              class="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
+              style={{ color: "rgba(0,0,0,0.9)" }}
+              onClick={() => navigate("/schedule")}
+            >
+              <IconScheduleClock size={20} class="shrink-0" />
+              <span class="truncate">定时任务</span>
+            </button>
+          </div>
+          <div class="relative mb-2">
+            <input
+              type="search"
+              placeholder="搜索项目、分组、会话"
+              aria-label="搜索项目、分组、会话"
+              value={searchQuery()}
+              onInput={(event) => updateSearch(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return
+                event.preventDefault()
+                closeSearch()
+                event.currentTarget.blur()
+              }}
+              class="h-[32px] w-full rounded-[8px] border border-black/10 px-3 text-[12px] outline-none"
+            />
+          </div>
         </div>
       )}
-      sectionTitle="项目"
+      sectionTitle="本地文件夹"
       collapsed={collapsed()}
       onToggleCollapse={() => setCollapsed((value) => !value)}
       inlineBeforeSection
@@ -1767,15 +1856,6 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
                     }}
                   >
                     全部收起
-                  </button>
-                  <button
-                    type="button"
-                    class="flex h-[30px] flex-1 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
-                    style={{ color: "#0A59F7" }}
-                    disabled={busy()}
-                    onClick={() => void addProject()}
-                  >
-                    ＋ 新建项目
                   </button>
                 </div>
                 <RemovedProjectsSection

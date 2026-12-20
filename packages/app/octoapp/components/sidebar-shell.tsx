@@ -146,6 +146,8 @@ const NAV_TARGET: Record<string, "skills" | "assets" | "design_system" | "best_p
 }
 
 export type SidebarShellProps = ParentProps & {
+  /** Visual variant. V1 is the legacy sidebar; V2 implements the new sidebar design. */
+  variant?: "v1" | "v2"
   onNavigation?: (target: "project" | "skills" | "assets" | "design_system" | "best_practices" | "schedule" | "settings" | "update") => void
   /** Show ProjectInfo at top. Default true. */
   showProjectInfo?: boolean
@@ -161,6 +163,8 @@ export type SidebarShellProps = ParentProps & {
   onNewClick?: () => void
   /** Content rendered at the right edge of the new-session button row (e.g. a drawer toggle). */
   newButtonSuffix?: () => JSX.Element
+  /** Show the schedule shortcut next to the new button. V2 puts it in headerExtra. */
+  showScheduleShortcut?: boolean
   /** Content rendered between the new-session button and the divider (e.g. studio's history entry). */
   headerExtra?: () => JSX.Element
 
@@ -230,14 +234,15 @@ export function SidebarShell(props: SidebarShellProps) {
 
   const collapsed = () => props.collapsed
   type NavItem = NonNullable<SidebarShellProps["navItems"]>[number]
+  const v2 = () => props.variant === "v2"
   const navItems = () =>
     resolveNavItems<NavItem>({
       custom: props.navItems,
       defaults: DEFAULT_NAV_ITEMS as unknown as readonly NavItem[],
       showMemoryEntry: !!props.showMemoryEntry,
-    })
+    }).map((item) => (v2() && item.key === "skill_market" ? { ...item, label: "技能 & 专家" } : item))
   const showScheduleShortcut = () =>
-    props.showBottomNav !== false && !props.newButtonSuffix && navItems().some((item) => item.key === "schedule" && !item.hidden)
+    props.showScheduleShortcut !== false && props.showBottomNav !== false && !props.newButtonSuffix && navItems().some((item) => item.key === "schedule" && !item.hidden)
   const [settingsActive, setSettingsActive] = createSignal(false)
   const [memoryActive, setMemoryActive] = createSignal(false)
 
@@ -256,17 +261,29 @@ export function SidebarShell(props: SidebarShellProps) {
       {/* ─── Top: ProjectInfo + New button + Divider ─── */}
       <div class="shrink-0 flex flex-col px-[12px]">
         <Show when={props.showProjectInfo !== false}>
-          <ProjectInfo onOpen={() => props.onNavigation?.("project")} />
+          <ProjectInfo onOpen={() => props.onNavigation?.("project")} showFolderMenu={v2()} />
         </Show>
         <div class="relative mb-2 flex h-9 items-center gap-2">
           <button
             type="button"
-            class="flex min-w-0 flex-1 items-center gap-2 text-left font-medium transition-colors hover:bg-[rgba(25,25,25,0.06)]"
-            classList={{ "rounded-lg": showScheduleShortcut(), "rounded-full": !showScheduleShortcut() }}
-            style={{ height: "36px", padding: "0 12px", color: "#191919", "font-size": "12px", "line-height": "20px" }}
+            class="flex min-w-0 flex-1 items-center gap-2 text-left font-medium transition-colors"
+            classList={{
+              "hover:bg-[rgba(10,89,247,0.12)]": v2(),
+              "hover:bg-[rgba(25,25,25,0.06)]": !v2(),
+              "rounded-lg": showScheduleShortcut(),
+              "rounded-full": !showScheduleShortcut(),
+            }}
+            style={{
+              height: "36px",
+              padding: "0 12px",
+              color: v2() ? "#0A59F7" : "#191919",
+              background: v2() ? "rgba(10,89,247,0.08)" : undefined,
+              "font-size": "12px",
+              "line-height": "20px",
+            }}
             onClick={props.onNewClick}
           >
-            <Icon name={props.newButtonIcon ?? "plus"} size="normal" class="shrink-0" />
+            <Icon name={props.newButtonIcon ?? (v2() ? "edit" : "plus")} size="normal" class="shrink-0" />
             <span>{props.newButtonText ?? "新建对话"}</span>
           </button>
           <Show when={showScheduleShortcut()}>
@@ -371,7 +388,9 @@ export function SidebarShell(props: SidebarShellProps) {
                   }}
                   title={item.label}
                   classList={{
-                    "w-full relative flex items-center gap-[12px] px-[12px] rounded-[4px] transition-colors text-[12px] leading-[20px]": true,
+                    "w-full relative flex items-center px-[12px] rounded-[4px] transition-colors text-[12px] leading-[20px]": true,
+                    "gap-[8px]": v2(),
+                    "gap-[12px]": !v2(),
                   }}
                   style={{
                     height: "36px",
@@ -417,7 +436,11 @@ export function SidebarShell(props: SidebarShellProps) {
         <button
           type="button"
           title="设置"
-          class="w-full relative flex items-center gap-[12px] px-[12px] rounded-[4px] transition-colors text-[12px] leading-[20px]"
+          classList={{
+            "w-full relative flex items-center px-[12px] rounded-[4px] transition-colors text-[12px] leading-[20px]": true,
+            "gap-[8px]": v2(),
+            "gap-[12px]": !v2(),
+          }}
           style={{
             height: "36px",
             background: settingsActive() ? "rgba(10, 89, 247, 0.08)" : "transparent",
