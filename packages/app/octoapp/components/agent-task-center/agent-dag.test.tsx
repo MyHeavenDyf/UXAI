@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
-import { createComponent } from "solid-js"
+import { createComponent, createSignal } from "solid-js"
 import { render } from "solid-js/web"
 import type { AgentTaskPlan, AgentTaskStep } from "../../context/agent-task"
 import type { RuntimeAgentInstance } from "../../utils/runtime-composition"
@@ -276,6 +276,42 @@ describe("agent plan DAG", () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(20)
         expect(root.querySelector("[data-agent-dag-node]")?.getAttribute("data-agent-dag-node")).not.toBe("s0")
+      }
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("preserves the virtual window and selected step across plan updates", async () => {
+    const largePlan: AgentTaskPlan = {
+      ...plan,
+      steps: Array.from({ length: 1000 }, (_, index) => step({ stepId: `s${index}`, title: `s${index}` })),
+    }
+    const [plans, setPlans] = createSignal<AgentTaskPlan[]>([largePlan])
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () => createComponent(AgentDag, { plans: plans(), selectedStep: "s60" }),
+      root,
+    )
+    try {
+      const list = root.querySelector('[data-agent-dag-view="list"]') as HTMLButtonElement | null
+      list?.click()
+      const viewport = root.querySelector("[data-agent-dag-virtual-list]") as HTMLElement | null
+      expect(viewport).not.toBeNull()
+      if (viewport) {
+        viewport.scrollTop = 5000
+        viewport.dispatchEvent(new Event("scroll", { bubbles: true }))
+        await Promise.resolve()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(root.querySelector('[data-agent-dag-node="s60"]')?.getAttribute("data-agent-dag-selected")).toBe("true")
+        setPlans([{ ...largePlan, steps: [...largePlan.steps, step({ stepId: "new", title: "new" })] }])
+        await Promise.resolve()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(20)
+        expect(viewport.scrollTop).toBe(5000)
+        expect(root.querySelector('[data-agent-dag-node="s60"]')?.getAttribute("data-agent-dag-selected")).toBe("true")
       }
     } finally {
       dispose()
