@@ -73,3 +73,89 @@ export function checkHtmlDeliverable(path: string, html: string): UiCheckResult 
     ],
   }
 }
+
+/**
+ * Browser-rendering checks over a sandboxed, script-disabled srcdoc iframe.
+ * These complement the static rules with the rendered DOM (accessible control
+ * names and a horizontal-overflow smoke check). If no browser DOM exists the
+ * caller still keeps the static result.
+ */
+export async function renderHtmlChecks(path: string, html: string): Promise<UiCheckResult> {
+  if (typeof document === "undefined") return { path, checks: [] }
+  const iframe = document.createElement("iframe")
+  iframe.setAttribute("sandbox", "allow-same-origin")
+  iframe.setAttribute("aria-hidden", "true")
+  iframe.style.position = "fixed"
+  iframe.style.left = "-9999px"
+  iframe.style.width = "1024px"
+  iframe.style.height = "768px"
+  iframe.srcdoc = html
+  const loaded = new Promise<void>((resolve) => {
+    iframe.addEventListener("load", () => resolve(), { once: true })
+  })
+  document.body.appendChild(iframe)
+  await Promise.race([loaded, new Promise<void>((resolve) => setTimeout(resolve, 1000))])
+  try {
+    const doc = iframe.contentDocument
+    if (doc === null) {
+      return {
+        path,
+        checks: [
+          { id: "render-body", category: "functional", passed: false },
+          { id: "render-heading", category: "design", passed: false },
+          { id: "render-controls", category: "interaction", passed: false },
+          { id: "render-overflow", category: "design", passed: false },
+        ],
+      }
+    }
+    const visible = (element: Element | null) =>
+      element !== null &&
+      !element.hasAttribute("hidden") &&
+      element.getAttribute("aria-hidden") !== "true"
+    const controlName = (element: Element) => {
+      if (element.textContent?.trim()) return true
+      for (const attribute of ["aria-label", "aria-labelledby", "title"]) {
+        if (element.getAttribute(attribute)?.trim()) return true
+      }
+      const id = element.getAttribute("id")
+      if (
+        id &&
+        [...doc.getElementsByTagName("label")].some((label) => label.getAttribute("for") === id)
+      )
+        return true
+      let parent = element.parentElement
+      while (parent !== null) {
+        if (parent.tagName === "LABEL") return true
+        parent = parent.parentElement
+      }
+      return false
+    }
+    const controls = ["button", "a", "input", "select", "textarea"].flatMap((selector) => [
+      ...doc.getElementsByTagName(selector),
+    ])
+    return {
+      path,
+      checks: [
+        {
+          id: "render-body",
+          category: "functional",
+          passed: visible(doc.body) && (doc.body?.textContent?.trim().length ?? 0) > 0,
+        },
+        { id: "render-heading", category: "design", passed: visible(doc.getElementsByTagName("h1")[0] ?? null) },
+        {
+          id: "render-controls",
+          category: "interaction",
+          passed: controls.every(controlName),
+        },
+        {
+          id: "render-overflow",
+          category: "design",
+          passed:
+            doc.documentElement.scrollWidth <= doc.documentElement.clientWidth + 1,
+        },
+      ],
+    }
+  } finally {
+    iframe.remove()
+  }
+}

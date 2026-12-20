@@ -25,7 +25,7 @@ import { AgentDeliverables, previewKind, resultFiles } from "./agent-deliverable
 import { AgentUsage, type AgentUsageEntry } from "./agent-usage"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
-import { checkHtmlDeliverable, type UiCheckResult } from "./ui-consistency"
+import { checkHtmlDeliverable, renderHtmlChecks, type UiCheckResult } from "./ui-consistency"
 import { contentVersion } from "./file-version"
 
 /** The titlebar is mounted above the per-session SyncProvider. */
@@ -402,7 +402,14 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     setUiCheckError(undefined)
     try {
       const results = await Promise.all(
-        htmlFiles.map(async (path) => checkHtmlDeliverable(path, (await fileFor(path, workspaceDirectory())).content)),
+        htmlFiles.map(async (path) => {
+          const content = (await fileFor(path, workspaceDirectory())).content
+          const [staticResult, renderResult] = await Promise.all([
+            Promise.resolve(checkHtmlDeliverable(path, content)),
+            renderHtmlChecks(path, content),
+          ])
+          return { path, checks: [...staticResult.checks, ...renderResult.checks] }
+        }),
       )
       setUiChecks(results)
     } catch (error) {

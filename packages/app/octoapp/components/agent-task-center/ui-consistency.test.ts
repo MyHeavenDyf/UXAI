@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { checkHtmlDeliverable } from "./ui-consistency"
+import { checkHtmlDeliverable, renderHtmlChecks } from "./ui-consistency"
 
 describe("static HTML UI checks", () => {
   test("reports the real static facts of a complete prototype", () => {
@@ -38,6 +38,25 @@ describe("static HTML UI checks", () => {
       '<!doctype html><html lang="en"><head><title>Form</title><style>:hover{}</style></head><body><h1>Form</h1><label>Name <input name="name"></label><input aria-label="Email"></body></html>',
     )
     expect(labelled.checks.find((check) => check.id === "labels")?.passed).toBe(true)
+  })
+
+  test("uses a sandboxed rendered iframe for DOM-level checks", async () => {
+    const result = await renderHtmlChecks(
+      "dist/index.html",
+      '<!doctype html><html lang="en"><head><title>Demo</title><style>:hover{}</style></head><body><h1>Demo</h1><button type="button">Go</button><input aria-label="Name"></body></html>',
+    )
+    expect(result.checks.every((check) => check.passed)).toBe(true)
+    expect(result.checks.map((check) => check.id)).toEqual([
+      "render-body",
+      "render-heading",
+      "render-controls",
+      "render-overflow",
+    ])
+    const unnamed = await renderHtmlChecks(
+      "dist/index.html",
+      '<!doctype html><html lang="en"><head><title>Demo</title></head><body><h1>Demo</h1><button type="button"></button></body></html>',
+    )
+    expect(unnamed.checks.find((check) => check.id === "render-controls")?.passed).toBe(false)
   })
 
   test("lists real failures and leaves optional controls alone", () => {

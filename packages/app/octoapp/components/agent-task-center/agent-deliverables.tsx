@@ -107,16 +107,34 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
         return t("task.uiCheck.styling")
       case "alt":
         return t("task.uiCheck.alt")
+      case "lang":
+        return t("task.uiCheck.lang")
+      case "reduced-motion":
+        return t("task.uiCheck.reducedMotion")
       case "doctype":
         return t("task.uiCheck.doctype")
+      case "title":
+        return t("task.uiCheck.title")
       case "heading":
         return t("task.uiCheck.heading")
+      case "duplicate-ids":
+        return t("task.uiCheck.duplicateIds")
       case "hover":
         return t("task.uiCheck.hover")
       case "focus":
         return t("task.uiCheck.focus")
       case "labels":
         return t("task.uiCheck.labels")
+      case "button-type":
+        return t("task.uiCheck.buttonType")
+      case "render-body":
+        return t("task.uiCheck.renderBody")
+      case "render-heading":
+        return t("task.uiCheck.renderHeading")
+      case "render-controls":
+        return t("task.uiCheck.renderControls")
+      case "render-overflow":
+        return t("task.uiCheck.renderOverflow")
       default:
         return id
     }
