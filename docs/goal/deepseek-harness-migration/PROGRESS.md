@@ -58,6 +58,7 @@
 > **第一百八十五批（`2b493673e`）**：M11-0-7 主壳/侧栏/onboarding i18n——导航、新建/定时/置顶/分组、空态/加载更多、会话菜单、折叠图标、项目版本、onboarding 项目/版本/本地文件夹/代码仓、删除会话弹窗全部改走 `language.t`；新增 51 个 `sidebar.*`/`onboarding.*`/`session.delete.*` key；at23 8 pass、schedule 2 pass、studio 13 pass、source 18 pass，app typecheck exit 0。GUI 发现的主壳/侧栏/onboarding 中文已补，待复走查；`make/index.tsx` 外部在飞、studio 侧栏自有中文仍在。
 > **GUI 复走查（2026-12-20）**：英文 locale 下主壳/侧栏/onboarding 已英文（`Current version`/`New chat`/`Scheduled tasks`/`Groups`/`Select project & version`/`Local folder`/`Repository`/`Confirm`）；`make/index.tsx` 的副标题「描述需求，开始生成原型」与输入占位仍中文（外部在飞）；studio 侧栏自有中文仍在。截图 `/tmp/octo-gui-en-after.png`；未确认弹窗、未改用户数据；已关闭启动的 Electron 并恢复 locale。C-1 四入口仍受 onboarding gate 阻塞。
 > **第一百八十六批（`8ac535f37`）**：M11-0-7 studio 侧栏/列表 i18n——空白画布、移出分组/新分组、画布/对话列表失败与重试、加载更多、区域调整 aria、加载中/暂无对话改走 `language.t`；新增 12 个 `studio.*` key；at23 9 pass、studio 13 pass，app typecheck exit 0。studio 侧栏自有中文已补；`make/index.tsx` 外部在飞仍在。
+> **第一百八十七批（`3d8e9df63`）**：M11-B-3 C-4 S2 Phase 0——新增 `OPENCODE_RUNTIME_TASK_BOARD`（off/shadow/write，默认 off；in-tree 强制 off）、`task-board.ts` 纯映射（5→4 状态/create/依赖/CAS/link helper）、`PlanStep` optional `dshTaskId/dshRevision`；task-board-mapping 6 pass、task-plan/registry/m10-c4-s1/s2 70 pass，opencode typecheck exit 0。flag 默认 off，当前行为未变；Phase 1 异步 `plan-board` 写适配待做。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；

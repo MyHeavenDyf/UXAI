@@ -1,6 +1,6 @@
 # M11-B-3 C-4 S2 原生任务板写桥（WIP）
 
-- 日期：2026-12-19（第一百五十八批）；2026-12-20（第一百六十二批）
+- 日期：2026-12-19（第一百五十八批）；2026-12-20（第一百六十二、一百八十七批）
 - 范围：`packages/octo-runtime/index.js`、`packages/opencode/src/runtime/{control,session-view}.ts`、测试
 
 ## 已完成
@@ -16,9 +16,29 @@
 - **写前启用 + CAS 冲突回读（第一百六十二批）**：原生任务板写路由（create/update）在首次写入前调用 `agentTeams.setEnabled(root, true)`（`setEnabled` 为 root-only，经 `subagents.rootOf` 解析）；`control.updateTeamTask` 捕获 `TEAM_TASK_STALE_REVISION` 后重读任务板，把 `current` 任务与期望 revision 一并交给调用方（不静默覆盖）。
 - 测试：`m10-c4-s2-write-bridge.test.ts` **7 pass**（stub 边界，含写前启用）；真实 DSH 0.3 与 0.2.2 `service.integration.test.ts -t "M11-B-3"` 各 **2 pass**（setEnabled/create/claim/stale CAS + current/cold + goal create/pause/complete + 自动启用）。
 
+## Phase 0：映射与开关（第一百八十七批）
+
+- 新增 `OPENCODE_RUNTIME_TASK_BOARD`（`off` / `shadow` / `write`，默认 `off`；in-tree 强制 `off`）。
+- 新增 `packages/opencode/src/runtime/task-board.ts` 纯映射：
+  - 5 档产品状态/overlay（blocked/resumeBlocked/awaiting_confirmation/awaiting_disposition）→ DSH 4 档；
+  - create 请求（`spec.title` / `spec.prompt ?? spec.title`）；
+  - 依赖映射（产品 stepId → DSH task id，缺链接抛错）；
+  - CAS update 请求（`taskId` / `expectedRevision` / `action`）；
+  - `dshTaskId` / `dshRevision` 链接读写 helper。
+- `PlanStep` / `stepPayload` 增加 optional `dshTaskId` / `dshRevision`（仅存在时展开；legacy 行为不变）。
+- 测试：`task-board-mapping.test.ts` **6 pass**；`task-plan.test.ts` + `task-registry.test.ts` + `m10-c4-s1-read-bridge.test.ts` + `m10-c4-s2-write-bridge.test.ts` **70 pass**；opencode typecheck exit 0。
+- 口径：终态失败暂映射 `deleted`（避免原生 `team_task_*` 再 claim），真实 DSH delete/reopen 语义需在下一阶段实机确认后再冻结。
+
+### 下一步（设计已收敛，尚未实现）
+
+- **Phase 1**：新增异步 `plan-board.ts`，把 `octo_plan_create/claim/complete/fail` 等 9 个工具按 plan `source` 路由到 board（flag=`write` 时新计划走 board）；board plan 不建 `plan.step` 行，step overlay 放 plan 行 payload；create 先写 pending 再建 board 任务，依赖用 `set_dependencies` 二次写入；CAS 冲突不静默覆盖。
+- **Phase 2**：产品 API 读/计划级操作 + SSE 按 source 分派；**Phase 3**：host 恢复/`task-bridge` 收口；**Phase 4**：jobs 写桥与 dispatch（暂不做）。
+- 双写守卫测试：写 board 后 plan 表不独立变更；写 plan 表必须经过 board；CAS 冲突/冷会话/`TeamProjection.failure`；legacy plan 隔离。
+
 ## 尚未完成（S2 剩余）
 
 - **产品写适配未切换**：`task-plan.ts` / `task-registry` / `dispatch.ts` 仍写自有表；尚未改为读/写 DSH `agentTeams` / `goals` / `jobs`。
 - 产品任务板写前启用与 CAS 冲突回读已落地（第一百六十二批）；`TeamProjection.failure` 已于第一百七十九批透出到 Agent Instance 与拓扑；工具面快照已记录（第一百八十批：0.3 52 / 0.2.2 53，9 个 `octo_plan_*` 仍暴露）；`octo_plan_*` 薄包装/下线、双写守卫测试、CAS 冲突后的自动重试/人工处置 UI 仍未实现。
+- Phase 0 映射/开关已落地（第一百八十七批）；Phase 1 异步 `plan-board` 适配尚未实现，flag 默认 `off`，所以当前行为未变。
 - jobs 写桥未做（仅 team tasks + goals）。
 - 因此 S2 仍是 WIP；未宣称单一事实源完成，也未删除自有写路径（避免双写/断流）。
