@@ -111,6 +111,9 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [uiChecks, setUiChecks] = createSignal<UiCheckResult[]>()
   const [checkingUi, setCheckingUi] = createSignal(false)
   const [uiCheckError, setUiCheckError] = createSignal<string>()
+  const [currentVersions, setCurrentVersions] = createSignal<Record<string, string>>()
+  const [checkingVersions, setCheckingVersions] = createSignal(false)
+  const [versionError, setVersionError] = createSignal<string>()
   const workspaceDirectory = () =>
     props.instances?.instances.find((candidate) => candidate.delegationDepth === 0)?.cwd ??
     props.instances?.instances[0]?.cwd
@@ -212,6 +215,18 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       setTimelineLoading(false)
     }
   }
+  const versionsOf = async (files: string[]) => {
+    const fileFor = props.fileFor
+    if (fileFor === undefined || files.length === 0) return undefined
+    return Object.fromEntries(
+      await Promise.all(
+        files.map(async (path) => {
+          const content = await fileFor(path, workspaceDirectory())
+          return [path, await contentVersion(content.content, content.encoding)] as const
+        }),
+      ),
+    )
+  }
   const approve = async (planId: string, stepId: string, passed: boolean, detail: string) => {
     if (props.approveFor === undefined) return
     setApproving(stepId)
@@ -220,18 +235,8 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       const plan = plans()?.items.find((candidate) => candidate.planId === planId)
       const step = plan?.steps.find((candidate) => candidate.stepId === stepId)
       const files = step === undefined ? [] : resultFiles(step.result)
-      const fileFor = props.fileFor
-      const versions =
-        fileFor === undefined || files.length === 0
-          ? undefined
-          : Object.fromEntries(
-              await Promise.all(
-                files.map(async (path) => {
-                  const content = await fileFor(path, workspaceDirectory())
-                  return [path, await contentVersion(content.content, content.encoding)] as const
-                }),
-              ),
-            )
+      const versions = await versionsOf(files)
+      if (versions !== undefined) setCurrentVersions((previous) => ({ ...previous, ...versions }))
       await props.approveFor(planId, stepId, passed, detail, versions, workspaceDirectory())
       await plansResource.refetch()
     } catch (error) {
@@ -326,6 +331,18 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       setUiCheckError(String(error))
     } finally {
       setCheckingUi(false)
+    }
+  }
+  const checkVersions = async (files: string[]) => {
+    setCheckingVersions(true)
+    setVersionError(undefined)
+    try {
+      const versions = await versionsOf(files)
+      if (versions !== undefined) setCurrentVersions((previous) => ({ ...previous, ...versions }))
+    } catch (error) {
+      setVersionError(String(error))
+    } finally {
+      setCheckingVersions(false)
     }
   }
   createEffect(() => {
@@ -504,6 +521,10 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     checkingUi={checkingUi()}
                     uiCheckError={uiCheckError()}
                     onCheckUi={props.fileFor === undefined ? undefined : checkUi}
+                    currentVersions={currentVersions()}
+                    checkingVersions={checkingVersions()}
+                    versionError={versionError()}
+                    onCheckVersions={props.fileFor === undefined ? undefined : checkVersions}
                     preview={preview()}
                     previewing={previewing()}
                     previewError={previewError()}

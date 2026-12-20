@@ -31,6 +31,10 @@ export type AgentDeliverablesProps = {
   checkingUi?: boolean
   uiCheckError?: string
   onCheckUi?: (files: string[]) => void
+  currentVersions?: Record<string, string>
+  checkingVersions?: boolean
+  versionError?: string
+  onCheckVersions?: (files: string[]) => void
   t?: (key: string, params?: Record<string, string | number>) => string
 }
 
@@ -172,6 +176,24 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
               >
                 {props.checkingUi ? t("task.deliverables.checkingUi") : t("task.deliverables.checkUi")}
               </button>
+            </Show>
+            <Show when={props.onCheckVersions !== undefined && planFiles(current()).length > 0}>
+              <button
+                type="button"
+                data-agent-deliverable-check-versions
+                disabled={props.checkingVersions}
+                onClick={() => props.onCheckVersions?.(planFiles(current()))}
+                style={{ "font-size": "10px", cursor: "pointer", "margin-top": "4px" }}
+              >
+                {props.checkingVersions
+                  ? t("task.deliverables.checkingVersions")
+                  : t("task.deliverables.checkVersions")}
+              </button>
+            </Show>
+            <Show when={props.versionError}>
+              <div data-agent-version-error style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)" }}>
+                {t("task.deliverables.versionError", { reason: props.versionError ?? "" })}
+              </div>
             </Show>
             <Show when={props.uiCheckError}>
               <div data-agent-ui-check-error style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)" }}>
@@ -366,11 +388,31 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                           <div data-agent-deliverable-signed-files>
                             <div>{t("task.deliverables.signedFiles")}</div>
                             <For each={Object.entries(verification().files ?? {})}>
-                              {([path, version]) => (
-                                <div data-agent-deliverable-signed-file={path}>
-                                  {path} @ {version}
-                                </div>
-                              )}
+                              {([path, version]) => {
+                                const current = () => props.currentVersions?.[path]
+                                return (
+                                  <div
+                                    data-agent-deliverable-signed-file={path}
+                                    data-agent-deliverable-version-stale={
+                                      current() !== undefined && current() !== version ? "true" : undefined
+                                    }
+                                  >
+                                    {path} @ {version}
+                                    <Show when={current() !== undefined}>
+                                      <span data-agent-deliverable-current-version>
+                                        {" "}
+                                        · {t("task.deliverables.currentVersion")} {current()}
+                                      </span>
+                                    </Show>
+                                    <Show when={current() !== undefined && current() !== version}>
+                                      <span data-agent-deliverable-version-changed>
+                                        {" "}
+                                        · {t("task.deliverables.versionChanged")}
+                                      </span>
+                                    </Show>
+                                  </div>
+                                )
+                              }}
                             </For>
                           </div>
                         </Show>

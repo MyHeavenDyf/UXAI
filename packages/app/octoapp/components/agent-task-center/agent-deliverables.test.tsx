@@ -221,6 +221,28 @@ describe("agent deliverables", () => {
     }
   })
 
+  test("marks a signed file whose current content version changed", () => {
+    const onCheckVersions = mock(() => {})
+    const { root, dispose } = mount({
+      onCheckVersions,
+      currentVersions: { "dist/index.html": "deadbeefdeadbeef" },
+    })
+    try {
+      const signed = root.querySelector(
+        '[data-agent-deliverable-signed-file="dist/index.html"]',
+      ) as HTMLElement | null
+      expect(signed?.getAttribute("data-agent-deliverable-version-stale")).toBe("true")
+      expect(signed?.textContent ?? "").toContain("deadbeefdeadbeef")
+      const button = root.querySelector("[data-agent-deliverable-check-versions]") as HTMLButtonElement | null
+      expect(button).not.toBeNull()
+      button?.click()
+      expect(onCheckVersions).toHaveBeenCalledWith(["dist/app.zip", "dist/index.html"])
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
   test("shows an explicit empty state without plans", () => {
     const { root, dispose } = mount({ plans: [] })
     try {
