@@ -68,6 +68,16 @@ export const previewKind = (file: string): "html" | "image" | undefined => {
   return undefined
 }
 
+export const deliverableKind = (file: string): "prototype" | "image" | "zip" | "source" | "file" => {
+  const lower = file.split("?")[0]?.toLowerCase() ?? file.toLowerCase()
+  if (lower.endsWith(".zip")) return "zip"
+  const preview = previewKind(file)
+  if (preview === "html") return "prototype"
+  if (preview === "image") return "image"
+  if (/\.(?:jsx?|tsx?|css|scss|vue|svelte|json|md|txt|xml|ya?ml|toml|sh)$/.test(lower)) return "source"
+  return "file"
+}
+
 const previewSrc = (preview: NonNullable<AgentDeliverablesProps["preview"]>) => {
   const mime = preview.mimeType ?? (preview.kind === "html" ? "text/html" : "image/png")
   if (preview.encoding === "base64") return `data:${mime};base64,${preview.content}`
@@ -137,6 +147,20 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
         return t("task.uiCheck.renderOverflow")
       default:
         return id
+    }
+  }
+  const fileKindLabel = (kind: ReturnType<typeof deliverableKind>) => {
+    switch (kind) {
+      case "prototype":
+        return t("task.deliverables.kind.prototype")
+      case "image":
+        return t("task.deliverables.kind.image")
+      case "zip":
+        return t("task.deliverables.kind.zip")
+      case "source":
+        return t("task.deliverables.kind.source")
+      default:
+        return t("task.deliverables.kind.file")
     }
   }
   const [formStep, setFormStep] = createSignal<string>()
@@ -351,8 +375,14 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                     <div data-agent-deliverable-files>
                       <For each={resultFiles(step.result)}>
                         {(file) => (
-                          <div data-agent-deliverable-file>
+                          <div data-agent-deliverable-file data-agent-deliverable-kind={deliverableKind(file)}>
                             <span>{file}</span>
+                            <span
+                              data-agent-deliverable-kind-label
+                              style={{ "font-size": "10px", color: "var(--octo-text-tertiary, #9a9a9a)", "margin-left": "6px" }}
+                            >
+                              {fileKindLabel(deliverableKind(file))}
+                            </span>
                             <Show when={props.onDownload !== undefined}>
                               <button
                                 type="button"

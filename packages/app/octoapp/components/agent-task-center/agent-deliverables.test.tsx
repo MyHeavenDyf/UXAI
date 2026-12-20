@@ -94,6 +94,12 @@ describe("agent deliverables", () => {
       expect(root.querySelector("[data-agent-deliverable-attempt]")?.textContent).toContain("1/1")
       expect(root.querySelector("[data-agent-deliverable-result]")?.textContent).toContain("dist/app.zip")
       expect(root.querySelector("[data-agent-deliverable-file]")?.textContent).toContain("dist/app.zip")
+      expect(
+        root.querySelector('[data-agent-deliverable-file][data-agent-deliverable-kind="zip"]')?.textContent,
+      ).toContain("ZIP")
+      expect(
+        root.querySelector('[data-agent-deliverable-file][data-agent-deliverable-kind="prototype"]')?.textContent,
+      ).toContain("原型")
       expect(root.querySelector("[data-agent-deliverable-acceptance]")?.textContent).toContain("verified")
       expect(root.querySelector("[data-agent-deliverable-evidence]")?.textContent).toContain("ev-1")
       expect(root.querySelector("[data-agent-deliverable-approver]")?.textContent).toContain("alice")
