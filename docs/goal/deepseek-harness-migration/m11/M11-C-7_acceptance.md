@@ -1,7 +1,7 @@
 # M11-C-7 工作台验收（WIP，真实 DSH GUI 部分走查）
 
 - 日期：2026-12-21（第二百七十五批起；第三百一十五批更新 AT-09）
-- 状态：**WIP** — 已在真实 DSH 0.3 会话上走查 titlebar 工作台的 Inspector/Timeline/DAG/Deliverables/Usage；AT-09 核心路径已验证，AT-10/AT-11 与 C-4 滚动/过滤/完整四视图仍未完成。
+- 状态：**WIP** — 真实 DSH 0.3 GUI 已走查 Inspector/Timeline/DAG/Deliverables/Usage；AT-09/AT-10/AT-11 均已达成；C-5/C-6 已 DONE；剩余 C-4 完整四视图（BLOCKED）、AT-07 Dock `hasDelegation`（BLOCKED）、真实长会话/大规模性能与最终 SHA 验收。
 - 代码：`2372442f4`（workspace directory 修复）、`b4f252058`（tab 内容滚动）；UI 首片见 `fd2bf5ff1`、`c6d4d62fe`、`bdb9a0508`、`f95492077`、`3937d32fb`、`4b766469c`、`079acf850` 等
 - 证据：`m11/evidence/m11-c7-gui/walkthrough.txt` 与同目录截图
 
@@ -45,12 +45,14 @@
 ## 尚未验证
 
 - **AT-09 的 C-4 面**：关闭后保留滚动位置与过滤条件、完整四视图布局；AT-09 核心路径已由 blocked build -> failed dependency Agent -> tool calls/failure -> 返回保留选中项验证。
-- **AT-10 完整路径**：文件/原型/图片/ZIP 交付物、签收文件版本、Changed、重新签收与历史 GUI 已做；源码包语义、多版本证据隔离/历史、设计系统/浏览器自动验收与合并/处置入口未完成。
-- **AT-11 完整路径**：全局任务中心三层结构、按 Goal 汇总的成功/重试/验收率、跨项目/重启后定位与归档；全局 Goal 读取与 GUI 已做（真实 Goal `Verify global Goal overview`），跨项目切换仍未验证。
-- 产品计划事件时间线、断线重连/实时更新、长会话与大规模节点性能。
-- C-4 的左侧导航/中间对话/右侧四视图完整布局。
-- AT-07 的已签收证据仍来自 M11-B；本轮未重做 AT-07 重启路径。
+- **AT-10**：已达成（C-5 DONE）；见 C-5 报告与 AT_CHECKLIST。
+- **AT-11**：已达成（C-6 DONE）；跨项目选择器点击、重启持久化、全局 Goal 2 instances 与真实 token/费用/耗时 GUI 已验。
+- **AT-07**：Dock `hasDelegation` 受保护文件约束仍 BLOCKED；本轮未重做 AT-07 重启路径。
+- **性能**：DAG 1000 步列表虚拟化/增量窗口测试已通过；Timeline 2000 事件合成长 trace 测试通过（`d687d8924`）；真实长会话与大规模节点 GUI/性能仍未执行。
+- **C-4**：左侧导航/中间对话/右侧 Agent/DAG/Timeline/Deliverables 完整四视图仍 BLOCKED（受保护 `/make` 路由未挂载，R-168）。
+- 最终 SHA 重打包与最终 SHA GUI 全路径仍未执行（M11-0-14）。
 
 ## 结论
 
-- C-7 仍为 **WIP**；AT-09 核心路径已验证（仍缺 C-4 滚动/过滤/完整四视图），AT-10/AT-11 不得宣称达成，M11-C 不得宣称 DONE。
+- **M11-C-7 仍为 WIP**：AT-09/AT-10/AT-11 已达成，C-5/C-6 已 DONE；剩余工作集中在 C-4 完整四视图（BLOCKED）、AT-07 Dock `hasDelegation`（BLOCKED）、真实长会话/大规模性能与最终 SHA 验收。
+- 不宣称 M11-C 整体 DONE；C-1 仍需层/泳道/Graph 虚拟化与 Task Plan Dock/Card 联动，C-4 仍 BLOCKED。
