@@ -267,6 +267,7 @@ function LocalFileTabBody(props: {
   onCanvasState?: (state: "loading" | "error" | "ready") => void
 }): JSX.Element {
   const review = useHtmlReview()
+  const language = useLanguage()
   const [resource, { refetch, mutate }] = createResource(
     // source 必须是可按值比较的结构:返回新对象会让 createResource 每次 effect 都重跑,
     // 而 onCacheContent 回写又会换 props.tab 对象 → 死循环。故只放三个原始值。
@@ -274,7 +275,7 @@ function LocalFileTabBody(props: {
     async (src) => {
       const api = getDesktopApi()
       if (typeof api?.readFileBuffer !== "function") {
-        throw new Error("缺少 window.api.readFileBuffer,无法读取本地产物")
+        throw new Error(language.t("resultViewer.readBufferUnavailable"))
       }
       console.log("[octo:local] read start", { path: src.path })
       const buf = await api.readFileBuffer(src.path)
@@ -462,10 +463,11 @@ function TabContent(props: { tab: ResultTab; refreshKey?: number }): JSX.Element
 }
 
 function ResourceLoading(): JSX.Element {
+  const language = useLanguage()
   return (
     <div class="flex items-center justify-center h-full">
       <div class="text-sm" style={{ color: "var(--octo-text-secondary)" }}>
-        正在加载结果…
+        {language.t("resultViewer.loading")}
       </div>
     </div>
   )
@@ -476,12 +478,13 @@ function ResourceErrorFallback(props: {
   error: unknown
   onRetry: () => void
 }): JSX.Element {
+  const language = useLanguage()
   // 剥掉 [octo:name-rejected] 这类机器标记再展示(§4.1 拒绝类失败的原因文案本身是中文可读的)
   const message = () => describeResourceError(props.error)
   return (
     <div class="flex flex-col items-center justify-center h-full gap-3 px-8 text-center">
       <div class="text-sm" style={{ color: "var(--octo-text-secondary)" }}>
-        加载失败
+        {language.t("resultViewer.loadFailed")}
       </div>
       <div class="text-xs" style={{ color: "var(--octo-text-disabled)" }}>
         {message()}
@@ -493,24 +496,28 @@ function ResourceErrorFallback(props: {
           class="px-3 py-1 text-xs rounded"
           style={{ border: "1px solid var(--octo-border-default)", color: "var(--octo-text-primary)" }}
         >
-          重试
+          {language.t("resultViewer.retry")}
         </button>
         <Show when={props.tab.uri}>
           <button
             type="button"
             onClick={() =>
               navigator.clipboard.writeText(props.tab.uri!).then(
-                () => showToast({ description: "已复制到剪贴板", variant: "success", duration: 2000 }),
+                () => showToast({ description: language.t("toast.insight.copiedToClipboard"), variant: "success", duration: 2000 }),
                 (err) => {
                   console.error("[octo:resource] copy-link-failed", { err })
-                  showToast({ title: "复制失败", description: "请重试或手动选择文本复制", variant: "error" })
+                  showToast({
+                    title: language.t("resultViewer.copyFailed.title"),
+                    description: language.t("resultViewer.copyFailed.description"),
+                    variant: "error",
+                  })
                 },
               )
             }
             class="px-3 py-1 text-xs rounded"
             style={{ border: "1px solid var(--octo-border-default)", color: "var(--octo-text-primary)" }}
           >
-            复制链接
+            {language.t("resultViewer.copyLink")}
           </button>
         </Show>
       </div>
@@ -525,10 +532,11 @@ function PathErrorFallback(props: {
   error: unknown
   onRetry: () => void
 }): JSX.Element {
+  const language = useLanguage()
   const message = () => describeResourceError(props.error)
   return (
     <div class="flex flex-col items-center justify-center h-full gap-3 px-8 text-center">
-      <div class="text-sm" style={{ color: "var(--octo-text-secondary)" }}>读取本地文件失败</div>
+      <div class="text-sm" style={{ color: "var(--octo-text-secondary)" }}>{language.t("resultViewer.readLocalFailed")}</div>
       <div class="text-xs break-all" style={{ color: "var(--octo-text-disabled)" }}>
         {props.path ?? props.tab.filePath}
       </div>
@@ -539,7 +547,7 @@ function PathErrorFallback(props: {
         class="px-3 py-1 text-xs rounded mt-1"
         style={{ border: "1px solid var(--octo-border-default)", color: "var(--octo-text-primary)" }}
       >
-        重试
+        {language.t("resultViewer.retry")}
       </button>
     </div>
   )
@@ -749,13 +757,13 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
         </div>
 
         <div style={{ "font-size": "14px", color: "var(--octo-text-secondary, #6b7280)", "margin-bottom": "20px", "text-align": "center" }}>
-          文档已生成完成，可选择以下方式查看
+          {language.t("resultViewer.doneHint")}
         </div>
 
         <div style={{ width: "100%", "max-width": "400px", height: "1px", background: "linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.07) 50%, transparent 100%)", "margin-bottom": "20px" }} />
 
         <Show when={props.tab.uri || isPath()} fallback={
-          <div style={{ "font-size": "13px", color: "var(--octo-text-disabled)" }}>无文件地址，无法打开 / 下载</div>
+          <div style={{ "font-size": "13px", color: "var(--octo-text-disabled)" }}>{language.t("resultViewer.noFileAddress")}</div>
         }>
           <div style={{ display: "flex", gap: "12px", "flex-wrap": "wrap", "justify-content": "center" }}>
             {/* path 源的可执行/库类(canOpenLocally=false)隐藏"本地打开",只留"文件夹打开" */}
@@ -771,7 +779,7 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
                   <path d="M5.5 14.5h5" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/>
                   <path d="M8 12v2.5" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/>
                 </svg>
-                {openBusy() ? "打开中…" : "本地打开"}
+                {openBusy() ? language.t("resultViewer.opening") : language.t("actionBar.openLocal")}
               </button>
             </Show>
             <button
@@ -781,7 +789,7 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
               style={{ height: "32px", padding: "0 16px", "border-radius": "4px", border: "1px solid rgba(243,243,243,1)", background: "rgba(243,243,243,1)", color: "rgba(10,89,247,1)", "font-size": "13px", cursor: revealBusy() ? "not-allowed" : "pointer", opacity: revealBusy() ? 0.5 : 1, display: "flex", "align-items": "center", gap: "6px" }}
             >
               <img src={folderBlueUrl} width={14} height={12} alt="" aria-hidden="true" />
-              {revealBusy() ? "定位中…" : "文件夹打开"}
+              {revealBusy() ? language.t("resultViewer.locating") : language.t("resultViewer.revealInFolder")}
             </button>
             {/* 另存为仅 uri 源(远程产物 downloadResource);path 源文件已在本地,用"文件夹打开"代替,见 §2.6 差异表 */}
             <Show when={!isPath()}>
@@ -795,7 +803,7 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
                   <path d="M8 2v8M5 7.5l3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
                   <path d="M2.5 11.5v1A1.5 1.5 0 004 14h8a1.5 1.5 0 001.5-1.5v-1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
                 </svg>
-                {downloadBusy() ? "保存中…" : "下载"}
+                {downloadBusy() ? language.t("resultViewer.saving") : language.t("actionBar.download")}
               </button>
             </Show>
           </div>
@@ -806,11 +814,12 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
 }
 
 function ResultViewerEmpty(): JSX.Element {
+  const language = useLanguage()
   return (
     <div class="flex flex-col items-center justify-center h-full gap-2 text-center px-8">
       <IllustrationResultEmpty width={80} height={80} />
-      <div class="text-[13px]" style={{ color: "var(--octo-text-secondary)" }}>对话产出将在这里展示</div>
-      <div class="text-[12px]" style={{ color: "var(--octo-text-disabled)" }}>点击左侧输出卡片即可打开</div>
+      <div class="text-[13px]" style={{ color: "var(--octo-text-secondary)" }}>{language.t("resultViewer.empty.title")}</div>
+      <div class="text-[12px]" style={{ color: "var(--octo-text-disabled)" }}>{language.t("resultViewer.empty.hint")}</div>
     </div>
   )
 }
