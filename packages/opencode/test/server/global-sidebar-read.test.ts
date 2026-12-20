@@ -99,6 +99,22 @@ function seed() {
           time_created: now,
           time_updated: now + 1,
         },
+        {
+          id: SessionID.make("ses_route_archived"),
+          project_id: projectID,
+          slug: "route-archived",
+          directory: projectPath,
+          title: "Route Archived",
+          version: "test",
+          agent: "octo_make",
+          scope: "make",
+          sidebar_project_id: "sbp-route",
+          pinned: 0,
+          sort_order: 2,
+          time_created: now,
+          time_updated: now + 2,
+          time_archived: now + 3,
+        },
       ])
       .run()
     db.insert(SessionGroupMappingTable)
@@ -159,6 +175,18 @@ describe("global sidebar HTTP API", () => {
         "ses_route_grouped",
         sessionID,
       ])
+      const archivedSearch = await request(
+        target,
+        "/global/sidebar/search?scope=make&q=Route%20Archived&type=session",
+      )
+      expect(archivedSearch.status).toBe(200)
+      expect(archivedSearch.body.items).toEqual([])
+      const includeArchived = await request(
+        target,
+        "/global/sidebar/search?scope=make&q=Route%20Archived&type=session&includeArchived=true",
+      )
+      expect(includeArchived.status).toBe(200)
+      expect(includeArchived.body.items.map((item: { id: string }) => item.id)).toEqual(["ses_route_archived"])
 
       const located = await request(target, "/global/sidebar/sessions/ses_route_grouped?scope=make")
       expect(located.status).toBe(200)

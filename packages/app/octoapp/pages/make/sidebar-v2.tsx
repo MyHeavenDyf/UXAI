@@ -1,11 +1,12 @@
 import type {
   GlobalSidebarDraftsListResponse,
   GlobalSidebarProjectsSummaryResponse,
+  GlobalSidebarSearchResponse,
   SidebarGroup,
   SidebarProject,
   SidebarSession,
 } from "@opencode-ai/sdk/v2/client"
-import { For, Show, createEffect, createSignal } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { useLocation, useNavigate } from "@solidjs/router"
 import { SidebarShell } from "@/components/sidebar-shell"
 import { useGlobalSidebar } from "@/context/global-sidebar"
@@ -26,6 +27,113 @@ const NAV_ROUTES: Record<string, string> = {
 function projectName(project: SidebarProject, fallback = "默认工作区") {
   if (project.kind === "default") return project.displayName ?? fallback
   return project.displayName ?? project.path.split(/[\\/]/).filter(Boolean).at(-1) ?? project.id
+}
+
+type SidebarSearchItem = GlobalSidebarSearchResponse["items"][number]
+
+type SidebarSearchGroup = {
+  id: string
+  name: string
+  path?: string
+  projects: SidebarSearchItem[]
+  groups: SidebarSearchItem[]
+  sessions: SidebarSearchItem[]
+}
+
+function SearchPanel(props: {
+  groups: SidebarSearchGroup[]
+  expanded: Set<string>
+  updating: boolean
+  error?: string
+  includeArchived: boolean
+  onIncludeArchived: (value: boolean) => void
+  onToggle: (projectId: string) => void
+  onOpenProject: (group: SidebarSearchGroup) => void
+  onOpenGroup: (item: SidebarSearchItem) => void
+  onOpenSession: (item: SidebarSearchItem) => void
+  onRetry: () => void
+}) {
+  return (
+    <div class="flex flex-col gap-1">
+      <label class="mx-2 flex items-center gap-2 text-[11px]" style={{ color: "#666" }}>
+        <input
+          type="checkbox"
+          checked={props.includeArchived}
+          onChange={(event) => props.onIncludeArchived(event.currentTarget.checked)}
+        />
+        <span>包含已归档</span>
+      </label>
+      <Show when={props.updating}>
+        <div class="mx-2 mb-1 rounded-[8px] px-2 py-2 text-[11px]" style={{ background: "rgba(10,89,247,0.08)", color: "#0A59F7" }}>
+          正在更新搜索结果
+        </div>
+      </Show>
+      <Show when={props.error}>
+        <div class="mx-2 mb-1 flex items-center gap-2 rounded-[8px] px-2 py-2 text-[11px]" style={{ background: "rgba(199,37,78,0.08)", color: "#C7254E" }}>
+          <span class="min-w-0 flex-1">{props.error}</span>
+          <button type="button" class="shrink-0 hover:underline" onClick={props.onRetry}>重试</button>
+        </div>
+      </Show>
+      <Show when={!props.updating && !props.error && props.groups.length === 0}>
+        <div class="px-3 py-2 text-[12px]" style={{ color: "#999" }}>没有匹配的项目、分组或会话</div>
+      </Show>
+      <For each={props.groups}>
+        {(group) => (
+          <div class="flex flex-col" data-search-project={group.id}>
+            <button
+              type="button"
+              class="flex h-[34px] min-w-0 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
+              onClick={() => props.onToggle(group.id)}
+            >
+              <span class="shrink-0 text-[10px]" style={{ color: "#777" }}>{props.expanded.has(group.id) ? "▾" : "▸"}</span>
+              <span class="min-w-0 flex-1 truncate font-medium">{group.name}</span>
+              <Show when={group.path}>
+                <span class="max-w-[120px] truncate text-[10px]" style={{ color: "#999" }}>{group.path}</span>
+              </Show>
+            </button>
+            <Show when={props.expanded.has(group.id)}>
+              <div class="ml-4 flex flex-col gap-1">
+                <Show when={group.projects.length > 0}>
+                  <button
+                    type="button"
+                    class="flex h-[30px] min-w-0 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
+                    onClick={() => props.onOpenProject(group)}
+                  >
+                    <span class="shrink-0 text-[10px]" style={{ color: "#0A59F7" }}>项目</span>
+                    <span class="min-w-0 flex-1 truncate">{group.name}</span>
+                  </button>
+                </Show>
+                <For each={group.groups}>
+                  {(item) => (
+                    <button
+                      type="button"
+                      class="flex h-[30px] min-w-0 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
+                      onClick={() => props.onOpenGroup(item)}
+                    >
+                      <span class="shrink-0 text-[10px]" style={{ color: "#8A5A00" }}>分组</span>
+                      <span class="min-w-0 flex-1 truncate">{item.title}</span>
+                    </button>
+                  )}
+                </For>
+                <For each={group.sessions}>
+                  {(item) => (
+                    <button
+                      type="button"
+                      class="flex h-[30px] min-w-0 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
+                      onClick={() => props.onOpenSession(item)}
+                    >
+                      <span class="shrink-0 text-[10px]" style={{ color: "#555" }}>会话</span>
+                      <span class="min-w-0 flex-1 truncate">{item.title || "未命名会话"}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
+        )}
+      </For>
+    </div>
+  )
 }
 
 function SectionLabel(props: { children: string; total?: number }) {
@@ -642,12 +750,179 @@ export function MakeSidebarV2() {
   const [busy, setBusy] = createSignal(false)
   const [openRequest, setOpenRequest] = createSignal<{ id: string; seq: number }>()
   const [hiddenNotice, setHiddenNotice] = createSignal<{ id: string; name: string }>()
+  const [searchQuery, setSearchQuery] = createSignal("")
+  const [includeArchived, setIncludeArchived] = createSignal(false)
+  const [searchProjectItems, setSearchProjectItems] = createSignal<SidebarSearchItem[]>([])
+  const [searchGroupItems, setSearchGroupItems] = createSignal<SidebarSearchItem[]>([])
+  const [searchSessionItems, setSearchSessionItems] = createSignal<SidebarSearchItem[]>([])
+  const [searchExpanded, setSearchExpanded] = createSignal<Set<string>>(new Set())
+  const [searchLoading, setSearchLoading] = createSignal(false)
+  const [searchError, setSearchError] = createSignal<string>()
+  let searchGeneration = 0
+  let searchTimer: ReturnType<typeof setTimeout> | undefined
+  let searchScroll: HTMLDivElement | undefined
+  let savedSearchScroll = 0
   const boot = () => sidebar.bootstrap()
   const projects = () => {
     const current = boot()
     if (!current) return []
     return [current.defaultProject, ...current.projects].filter((project): project is SidebarProject => !!project)
   }
+  const searchActive = () => searchQuery().trim().length > 0
+  const searchUpdating = () => searchLoading() || (!!boot() && boot()!.migration.state !== "done")
+  const searchGroups = createMemo<SidebarSearchGroup[]>(() => {
+    const groups = new Map<string, SidebarSearchGroup>()
+    const ensure = (projectId: string, name: string, path?: string) => {
+      let entry = groups.get(projectId)
+      if (!entry) {
+        entry = { id: projectId, name: name || "未命名项目", path, projects: [], groups: [], sessions: [] }
+        groups.set(projectId, entry)
+      }
+      if (!entry.name && name) entry.name = name
+      if (!entry.path && path) entry.path = path
+      return entry
+    }
+    for (const item of searchProjectItems()) {
+      ensure(item.projectId ?? item.id, item.projectName ?? item.title, item.path).projects.push(item)
+    }
+    for (const item of searchGroupItems()) {
+      if (!item.projectId) continue
+      ensure(item.projectId, item.projectName ?? "", item.path).groups.push(item)
+    }
+    for (const item of searchSessionItems()) {
+      if (!item.projectId) continue
+      ensure(item.projectId, item.projectName ?? "", item.path).sessions.push(item)
+    }
+    return [...groups.values()]
+  })
+
+  async function runSearch(q: string, archived: boolean, generation: number) {
+    const [projectPage, groupPage, sessionPage] = await Promise.all([
+      sidebar.search({ scope: "make", q, type: "project", includeArchived: archived, limit: 50 }),
+      sidebar.search({ scope: "make", q, type: "group", includeArchived: archived, limit: 50 }),
+      sidebar.search({ scope: "make", q, type: "session", includeArchived: archived, limit: 50 }),
+    ])
+    if (generation !== searchGeneration) return
+    if (!projectPage || !groupPage || !sessionPage) {
+      setSearchProjectItems([])
+      setSearchGroupItems([])
+      setSearchSessionItems([])
+      setSearchError("搜索失败，请重试")
+      setSearchLoading(false)
+      return
+    }
+    setSearchProjectItems(projectPage.items)
+    setSearchGroupItems(groupPage.items)
+    setSearchSessionItems(sessionPage.items)
+    setSearchError(undefined)
+    setSearchLoading(false)
+  }
+
+  createEffect(() => {
+    const q = searchQuery().trim()
+    const archived = includeArchived()
+    if (searchTimer) clearTimeout(searchTimer)
+    const generation = ++searchGeneration
+    if (!q) {
+      setSearchProjectItems([])
+      setSearchGroupItems([])
+      setSearchSessionItems([])
+      setSearchLoading(false)
+      setSearchError(undefined)
+      setSearchExpanded(new Set<string>())
+      return
+    }
+    setSearchLoading(true)
+    setSearchError(undefined)
+    searchTimer = setTimeout(() => void runSearch(q, archived, generation), 150)
+  })
+
+  onCleanup(() => {
+    if (searchTimer) clearTimeout(searchTimer)
+    searchGeneration += 1
+  })
+
+  function updateSearch(value: string) {
+    if (!searchQuery().trim() && value.trim()) savedSearchScroll = searchScroll?.scrollTop ?? 0
+    if (!value.trim() && searchQuery().trim()) {
+      setTimeout(() => {
+        if (searchScroll) searchScroll.scrollTop = savedSearchScroll
+      }, 0)
+    }
+    setSearchQuery(value)
+  }
+
+  function closeSearch() {
+    if (searchTimer) clearTimeout(searchTimer)
+    searchGeneration += 1
+    setSearchQuery("")
+    setSearchExpanded(new Set<string>())
+    setTimeout(() => {
+      if (searchScroll) searchScroll.scrollTop = savedSearchScroll
+    }, 0)
+  }
+
+  function toggleSearchProject(id: string) {
+    setSearchExpanded((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  async function ensureGroupVisible(projectId: string, groupId?: string) {
+    if (!groupId) return
+    await sidebar.loadSummary(projectId, "make")
+    for (let i = 0; i < 20; i++) {
+      const summary = sidebar.summary(projectId, "make")?.data
+      if (!summary) return
+      if (summary.groups.items.some((group) => group.id === groupId)) return
+      if (!summary.groups.nextCursor) return
+      await sidebar.loadMoreGroups(projectId, "make")
+    }
+  }
+
+  function openProjectResult(group: SidebarSearchGroup) {
+    closeSearch()
+    sidebar.setProjectExpanded(group.id, true)
+    setOpenRequest({ id: group.id, seq: Date.now() })
+  }
+
+  async function openGroupResult(item: SidebarSearchItem) {
+    if (!item.projectId) return
+    const groupId = item.groupId ?? item.id
+    closeSearch()
+    sidebar.setProjectExpanded(item.projectId, true)
+    setOpenRequest({ id: item.projectId, seq: Date.now() })
+    sidebar.setGroupExpanded(groupId, true)
+    await ensureGroupVisible(item.projectId, groupId)
+    await sidebar.loadGroupSessions(groupId, "make")
+  }
+
+  function openSessionResult(item: SidebarSearchItem) {
+    if (!item.projectId) return
+    closeSearch()
+    sidebar.setProjectExpanded(item.projectId, true)
+    setOpenRequest({ id: item.projectId, seq: Date.now() })
+    if (item.groupId) {
+      sidebar.setGroupExpanded(item.groupId, true)
+      void ensureGroupVisible(item.projectId, item.groupId)
+      void sidebar.loadGroupSessions(item.groupId, "make")
+    }
+    navigate(`/make/${item.id}`)
+  }
+
+  function retrySearch() {
+    const q = searchQuery().trim()
+    if (!q) return
+    if (searchTimer) clearTimeout(searchTimer)
+    const generation = ++searchGeneration
+    setSearchError(undefined)
+    setSearchLoading(true)
+    void runSearch(q, includeArchived(), generation)
+  }
+
   const activeNav = () => {
     if (location.pathname === "/skills") return "skill_market"
     if (location.pathname === "/assets") return "knowledge_base"
@@ -712,6 +987,27 @@ export function MakeSidebarV2() {
       showMemoryEntry
       newButtonText="新建对话"
       onNewClick={newSession}
+      listScrollRef={(el) => {
+        searchScroll = el
+      }}
+      headerExtra={() => (
+        <div class="relative mb-2">
+          <input
+            type="search"
+            placeholder="搜索项目、分组、会话"
+            aria-label="搜索项目、分组、会话"
+            value={searchQuery()}
+            onInput={(event) => updateSearch(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return
+              event.preventDefault()
+              closeSearch()
+              event.currentTarget.blur()
+            }}
+            class="h-[32px] w-full rounded-[8px] border border-black/10 px-3 text-[12px] outline-none"
+          />
+        </div>
+      )}
       sectionTitle="项目"
       collapsed={collapsed()}
       onToggleCollapse={() => setCollapsed((value) => !value)}
@@ -731,7 +1027,25 @@ export function MakeSidebarV2() {
           <Show
             when={sidebar.error()}
             fallback={
-              <>
+              <Show
+                when={!searchActive()}
+                fallback={
+                  <SearchPanel
+                    groups={searchGroups()}
+                    expanded={searchExpanded()}
+                    updating={searchUpdating()}
+                    error={searchError()}
+                    includeArchived={includeArchived()}
+                    onIncludeArchived={(value) => setIncludeArchived(value)}
+                    onToggle={toggleSearchProject}
+                    onOpenProject={openProjectResult}
+                    onOpenGroup={(item) => void openGroupResult(item)}
+                    onOpenSession={openSessionResult}
+                    onRetry={retrySearch}
+                  />
+                }
+              >
+                <>
                 <Show when={boot() && boot()!.migration.state !== "done"}>
                   <div class="mx-2 mb-2 rounded-[8px] px-2 py-2 text-[11px]" style={{ background: "rgba(245,166,35,0.12)", color: "#8A5A00" }}>
                     {boot()!.migration.state === "failed" ? "项目索引更新失败，请稍后重试。" : "正在准备项目索引…"}
@@ -792,7 +1106,8 @@ export function MakeSidebarV2() {
                 <Show when={projects().length === 0 && boot()?.migration.state === "done"}>
                   <div class="px-3 py-2 text-[12px]" style={{ color: "#999" }}>暂无项目</div>
                 </Show>
-              </>
+                </>
+              </Show>
             }
           >
             <div class="px-3 py-2 text-[12px]" style={{ color: "#C7254E" }}>

@@ -110,6 +110,7 @@ const groupSessions: GlobalSidebarGroupsSessionsResponse = {
 test("read-only V2 sidebar expands projects and groups without opening a directory-scoped client", async () => {
   const [summaryData, setSummaryData] = createSignal<GlobalSidebarProjectsSummaryResponse>()
   const [groupData, setGroupData] = createSignal<GlobalSidebarGroupsSessionsResponse>()
+  const [bootstrapData, setBootstrapData] = createSignal(bootstrap)
   const [expandedProjects, setExpandedProjects] = createSignal<Set<string>>(new Set())
   const [expandedGroups, setExpandedGroups] = createSignal<Set<string>>(new Set())
   const navigateCalls: string[] = []
@@ -122,8 +123,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   const moveCalls: unknown[] = []
   const renameCalls: unknown[] = []
   const dissolveCalls: unknown[] = []
+  const searchCalls: Array<{ type: string; includeArchived?: boolean }> = []
   const store = {
-    bootstrap: () => bootstrap,
+    bootstrap: () => bootstrapData(),
     ready: () => true,
     error: () => undefined,
     enabled: (scope: string) => scope === "make",
@@ -163,6 +165,38 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     },
     loadMoreGroupSessions: async () => {},
     locateSession: async () => undefined,
+    search: async (input: { type: string; includeArchived?: boolean }) => {
+      searchCalls.push(input)
+      const items =
+        input.type === "project"
+          ? [{ type: "project", id: "p1", title: "Project One", projectId: "p1", projectName: "Project One", path: "/tmp/a" }]
+          : input.type === "group"
+            ? [
+                {
+                  type: "group",
+                  id: "g1",
+                  title: "Old Group",
+                  projectId: "p1",
+                  projectName: "Project One",
+                  groupId: "g1",
+                  scope: "make",
+                  path: "/tmp/a",
+                },
+              ]
+            : [
+                {
+                  type: "session",
+                  id: "ses_search",
+                  title: "Old Search Session",
+                  projectId: "p1",
+                  projectName: "Project One",
+                  groupId: "g1",
+                  scope: "make",
+                  path: "/tmp/a",
+                },
+              ]
+      return { items, nextCursor: undefined }
+    },
     moveSessionToGroup: async (projectId: string, scope: string, sessionId: string, groupId: string | null) => {
       moveCalls.push({ projectId, scope, sessionId, groupId })
     },
@@ -306,6 +340,54 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(container.querySelector('[data-session-id="s1"]')).toBeNull()
     expect(navigateCalls.at(-1)).toBe("/make/s1")
+
+    const searchInput = container.querySelector<HTMLInputElement>('input[placeholder="搜索项目、分组、会话"]')!
+    searchInput.value = "Old"
+    searchInput.dispatchEvent(new Event("input", { bubbles: true }))
+    await Bun.sleep(220)
+    expect(searchCalls.filter((call) => call.includeArchived === false)).toHaveLength(3)
+    expect(container.textContent).toContain("Project One")
+
+    const searchProject = container.querySelector<HTMLButtonElement>('[data-search-project="p1"] button')!
+    searchProject.click()
+    await Bun.sleep(0)
+    expect(container.textContent).toContain("Old Group")
+    expect(container.textContent).toContain("Old Search Session")
+    expect(store.expandedProject("p1")).toBe(false)
+
+    searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    await Bun.sleep(0)
+    expect(container.textContent).not.toContain("Old Search Session")
+    expect(container.querySelector('[data-session-id="s1"]')).toBeNull()
+
+    searchInput.value = "Old"
+    searchInput.dispatchEvent(new Event("input", { bubbles: true }))
+    await Bun.sleep(220)
+    const includeArchived = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    includeArchived.checked = true
+    includeArchived.dispatchEvent(new Event("change", { bubbles: true }))
+    await Bun.sleep(220)
+    expect(searchCalls.some((call) => call.includeArchived === true)).toBe(true)
+
+    container.querySelector<HTMLButtonElement>('[data-search-project="p1"] button')!.click()
+    await Bun.sleep(0)
+    const groupLoadsBefore = loadGroupCalls
+    const searchSession = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("Old Search Session"),
+    )
+    searchSession!.click()
+    await Bun.sleep(0)
+    expect(navigateCalls.at(-1)).toBe("/make/ses_search")
+    expect(store.expandedProject("p1")).toBe(true)
+    expect(store.expandedGroup("g1")).toBe(true)
+    expect(loadGroupCalls).toBeGreaterThan(groupLoadsBefore)
+    expect(touchCalls).toBe(1)
+
+    setBootstrapData({ ...bootstrap, migration: { state: "running" } })
+    searchInput.value = "Old"
+    searchInput.dispatchEvent(new Event("input", { bubbles: true }))
+    await Bun.sleep(220)
+    expect(container.textContent).toContain("正在更新搜索结果")
   } finally {
     dispose()
     container.remove()

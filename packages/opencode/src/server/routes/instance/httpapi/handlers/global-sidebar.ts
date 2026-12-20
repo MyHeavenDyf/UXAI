@@ -92,6 +92,7 @@ export const sidebarGlobalHandlers = HttpApiBuilder.group(RootHttpApi, "global.s
           scope: ctx.query.scope,
           q: ctx.query.q,
           type,
+          includeArchived: ctx.query.includeArchived,
           cursor: ctx.query.cursor,
           limit: ctx.query.limit,
         })

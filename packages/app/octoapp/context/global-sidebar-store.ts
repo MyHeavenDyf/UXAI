@@ -2,6 +2,7 @@ import type {
   GlobalSidebarBootstrapResponse,
   GlobalSidebarGroupsSessionsResponse,
   GlobalSidebarProjectsSummaryResponse,
+  GlobalSidebarSearchResponse,
   GlobalSidebarSessionsLocateResponse,
   SidebarGroup,
   SidebarSession,
@@ -420,6 +421,29 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       }
     }
 
+    async function search(input: {
+      scope: string
+      q: string
+      type: "project" | "group" | "session"
+      includeArchived?: boolean
+      cursor?: string
+      limit?: number
+    }): Promise<GlobalSidebarSearchResponse | undefined> {
+      try {
+        const result = await client().search({
+          scope: input.scope,
+          q: input.q,
+          type: input.type,
+          includeArchived: input.includeArchived ? "true" : undefined,
+          cursor: input.cursor,
+          limit: input.limit ? String(input.limit) : undefined,
+        })
+        return result.data
+      } catch {
+        return undefined
+      }
+    }
+
     function enabled(scope: string) {
       return bootstrap()?.enabledScopes.includes(scope as never) === true
     }
@@ -470,6 +494,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       loadGroupSessions,
       loadMoreGroupSessions,
       locateSession,
+      search,
       invalidate,
       handleEvent,
       associateProject,

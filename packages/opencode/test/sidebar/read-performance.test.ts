@@ -150,3 +150,25 @@ describe("global sidebar read performance baseline", () => {
     console.log(`[sidebar perf] insert=${Math.round(insertMs)}ms read=${Math.round(elapsedMs)}ms`)
   })
 })
+
+test("searches 15k session titles within the p95 budget", async () => {
+  const insertMs = seed()
+  InstanceLoadMonitor.reset()
+  const samples: number[] = []
+  for (let i = 0; i < 20; i++) {
+    const started = performance.now()
+    const result = SidebarQuery.search({
+      scope: "make",
+      q: `Session ${i * 700}`,
+      type: "session",
+      limit: 20,
+    })
+    samples.push(performance.now() - started)
+    expect(result.items.length).toBeGreaterThanOrEqual(0)
+  }
+  samples.sort((a, b) => a - b)
+  const p95 = samples[Math.ceil(samples.length * 0.95) - 1]
+  console.log(`[sidebar perf] search insert=${Math.round(insertMs)}ms p95=${p95.toFixed(2)}ms`)
+  expect(InstanceLoadMonitor.snapshot()).toEqual({ loads: 0, bootstraps: 0 })
+  expect(p95).toBeLessThan(100)
+})

@@ -1582,6 +1582,7 @@ export class Sidebar extends HeyApiClient {
       scope?: string | null
       q?: string | null
       type?: string | null
+      includeArchived?: "true" | "false" | null
       cursor?: string | null
       limit?: string | null
     },
@@ -1595,6 +1596,7 @@ export class Sidebar extends HeyApiClient {
             { in: "query", key: "scope" },
             { in: "query", key: "q" },
             { in: "query", key: "type" },
+            { in: "query", key: "includeArchived" },
             { in: "query", key: "cursor" },
             { in: "query", key: "limit" },
           ],

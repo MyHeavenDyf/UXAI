@@ -389,6 +389,7 @@ export function search(input: {
   scope?: string
   q?: string
   type: "project" | "group" | "session"
+  includeArchived?: boolean
   cursor?: string
   limit?: number
 }) {
@@ -520,7 +521,7 @@ export function search(input: {
     eq(SessionTable.scope, scope),
     isNull(SidebarProjectTable.hidden_at),
     isNull(SessionTable.parent_id),
-    isNull(SessionTable.time_archived),
+    ...(input.includeArchived ? [] : [isNull(SessionTable.time_archived)]),
     contains(SessionTable.title, query),
   ]
   const total = Number(

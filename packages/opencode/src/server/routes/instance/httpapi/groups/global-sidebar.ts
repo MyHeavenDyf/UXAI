@@ -31,6 +31,7 @@ const SearchQuery = Schema.Struct({
   scope: Schema.optional(Schema.String),
   q: Schema.optional(Schema.String),
   type: Schema.optional(Schema.String),
+  includeArchived: Schema.optional(Schema.Boolean),
   cursor: Schema.optional(Schema.String),
   limit: Schema.optional(Schema.NumberFromString),
 })

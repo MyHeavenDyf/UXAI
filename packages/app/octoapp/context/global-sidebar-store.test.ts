@@ -235,6 +235,10 @@ function fake(response: { summary?: typeof summary; bootstrap?: typeof bootstrap
               }
             },
           },
+          search: async (args: unknown) => {
+            calls.push({ name: "search", args })
+            return { data: { items: [], nextCursor: undefined } }
+          },
           sessions: {
             group: async (args: { sessionId: string; groupId: string | null }) => {
               calls.push({ name: "session-group", args })
@@ -441,5 +445,26 @@ describe("global sidebar store", () => {
     expect(store.ready()).toBe(true)
     expect(store.error()).toContain("empty")
     expect(store.bootstrap()).toBeUndefined()
+  })
+
+  test("forwards archived title search filters to the global API", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    const result = await store.search({
+      scope: "make",
+      q: "Old",
+      type: "session",
+      includeArchived: true,
+      limit: 50,
+    })
+    expect(result).toEqual({ items: [], nextCursor: undefined })
+    expect(harness.calls.find((call) => call.name === "search")?.args).toMatchObject({
+      scope: "make",
+      q: "Old",
+      type: "session",
+      includeArchived: "true",
+      limit: "50",
+    })
+    expect(harness.counts().instanceCalls).toBe(0)
   })
 })

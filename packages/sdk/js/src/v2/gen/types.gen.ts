@@ -4525,6 +4525,7 @@ export type GlobalSidebarSearchData = {
     scope?: string | null
     q?: string | null
     type?: string | null
+    includeArchived?: "true" | "false" | null
     cursor?: string | null
     limit?: string | null
   }

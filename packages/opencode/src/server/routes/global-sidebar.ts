@@ -253,6 +253,7 @@ export const GlobalSidebarRoutes = () =>
             scope: c.req.query("scope"),
             q: c.req.query("q"),
             type,
+            includeArchived: c.req.query("includeArchived") === "true",
             cursor: c.req.query("cursor"),
             limit: limit(c),
           })
