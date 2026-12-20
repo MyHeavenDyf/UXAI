@@ -1,8 +1,8 @@
 # M11-C-1 / M10-F-1 Agent Tree 与 DAG 同源（WIP，计划依赖图首片）
 
 - 日期：2026-12-21（第二百七十批）
-- 状态：**WIP** — 计划步骤依赖节点/边、阻塞与影响范围、Agent 跳转首片已落地；虚拟化、泳道、关键路径、失败影响可视化与 AT-09 未完成。
-- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）
+- 状态：**WIP** — 计划步骤依赖节点/边、阻塞与影响范围、Agent 跳转与关键路径首片已落地；虚拟化、泳道、失败影响可视化与 AT-09 未完成。
+- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）、`8a4e99371`（关键路径）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-dag,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -13,26 +13,27 @@
   - 显示依赖、被哪些步骤依赖（影响范围）、blocked、`ownerAlive === false` 的 lost 与 lastError；
   - 每个步骤按真实 `workerSessionID`/`runtimeInstanceID` 匹配 Agent 实例，提供「查看」跳转。
 - titlebar 工作台新增 **DAG** tab，与 Inspector/Timeline 并列；点击步骤的查看会选中对应 Agent 实例，并切换到 Inspector tab（C-2 联动首片）。
+- 关键路径首片：按真实 `spec.dependsOn` 计算每个步骤的依赖深度与后继高度，最长依赖链上的步骤标记为 critical 并显示路径长度；并行/独立步骤不标记（`8a4e99371`）。
 - 不伪造缺失依赖、执行者或状态；无计划时显示显式空态。
 
 ## 验证
 
 - app typecheck：**exit 0**。
-- `agent-dag.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 38 expect**；DAG Inspect 切换 Inspector 与文件列表（C-5）合入后，entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**。
-- `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 811 expect**。
-- app 全量（最新联动）：**2119 pass / 278 fail / 3 errors**（2397 tests / 232 files，10252 expect；已知 278 fail/3 errors 不变，新增 2 条 DAG 测试通过；主工作树含外部并发 app 改动）。
+- `agent-dag.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 38 expect**；DAG Inspect 切换 Inspector 与文件列表（C-5）合入后，entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**；关键路径合入后 DAG 为 **2 pass / 0 fail / 14 expect**。
+- `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 1159 expect**。
+- app 全量（关键路径）：**2123 pass / 278 fail / 3 errors**（2401 tests / 232 files，10438 expect；已知 278 fail/3 errors 不变；主工作树含外部并发 app 改动）。
 - GUI 走查（见 C-7 报告）：真实 DSH 计划会话显示 `research → build`、`build → review` 节点/边；此前 `/agent-tasks` 未带 workspace directory 导致空计划，已由 `2372442f4` 修复（根实例 cwd 传入）。
 
 ## 尚未完成
 
 - **布局**：当前是依赖列表/节点列表，不是任务书要求的泳道 DAG 可视化；虚拟化与增量更新未做。
-- **分析**：并行、关键路径、失败影响范围的可视化/计算未做（当前只显示直接 dependents 与 blocked/lost 证据）。
+- **分析**：关键路径已计算并标记；并行/失败影响范围的可视化仍未做（当前只显示直接 dependents 与 blocked/lost 证据）。
 - **联动**：DAG 步骤可选中对应 Agent 并打开 Inspector，但“从阻塞步骤进入对应 Agent/工具调用/失败尝试、返回保留选中项”的 AT-09 完整路径未走查；Task Plan Dock/Card 联动受外部保护文件约束。
 - **四视图**：titlebar 当前为 Agent 拓扑 + Inspector/Timeline/DAG 三 tab，Deliverables 与任务书 M11-C-4 的完整四视图布局未做。
 - AT-09 未执行；M11-C-1/C-4 均不得宣称 DONE。
 
 ## 下一步
 
-1. 做泳道/分层 DAG 与虚拟化，补关键路径和失败影响范围；
+1. 做泳道/分层 DAG 与虚拟化，补失败影响范围可视化；
 2. 补 AT-09 从阻塞步骤到工具调用/失败尝试的 GUI 路径；
 3. 接入 Deliverables 并完成四视图布局。

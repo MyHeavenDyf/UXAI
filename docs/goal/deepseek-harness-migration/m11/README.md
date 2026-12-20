@@ -164,6 +164,7 @@
 | 第二百九十批 | `52e2a557d`（M11-C-6 恢复证据） | Inspector 显示 phase/recoveryEpoch/autoContinue/waiting/blocked 与步骤 state/resumeBlocked/effectOutcome；app 全量 2121/278/3（10400 expect）；逐次 attempt/Cost/全局 Goal/AT-11 未做 |
 | 第二百九十一批 | `f48fb6162`（M11-C-3 产品时间线） | 时间戳 milestone/checkpoint/claim 产品事件；app 全量 2122/278/3（10422 expect）；无时间戳事件/重连/完整四视图/AT-09 未做 |
 | 第二百九十二批 | `d8302f245`（M11-C-3 轮询） | Timeline 可见时每 2s 从 nextFromSeq 轮询，成功推进/seq 去重/失败保持 cursor；app 全量 2123/278/3（10425 expect）；不是 SSE/Last-Event-ID |
+| 第二百九十三批 | `8a4e99371`（M11-C-1 关键路径） | 按真实 dependsOn 标记最长依赖链；app 全量 2123/278/3（10438 expect）；泳道/虚拟化/失败影响/AT-09 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
