@@ -416,8 +416,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         if (payload.pinned !== undefined) {
           info = yield* Effect.promise(() => pinRuntimeSession(ctx.params.sessionID, payload.pinned!))
         }
-        if (payload.time?.archived !== undefined) {
-          info = yield* Effect.promise(() => archiveRuntimeSession(ctx.params.sessionID, payload.time!.archived !== 0))
+        const archived = payload.time?.archived
+        if (archived !== undefined) {
+          info = yield* Effect.promise(() => archiveRuntimeSession(ctx.params.sessionID, archived))
         }
         if (payload.sort_order !== undefined) {
           info = yield* Effect.promise(() => setRuntimeSessionSortOrder(ctx.params.sessionID, payload.sort_order!))

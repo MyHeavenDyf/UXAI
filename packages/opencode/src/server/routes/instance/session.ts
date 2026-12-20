@@ -647,7 +647,7 @@ export const SessionRoutes = lazy(() =>
           if (updates.title !== undefined) info = await renameRuntimeSession(sessionID, updates.title)
           if (updates.pinned !== undefined) info = await pinRuntimeSession(sessionID, updates.pinned)
           if (updates.time?.archived !== undefined) {
-            info = await archiveRuntimeSession(sessionID, updates.time.archived !== 0)
+            info = await archiveRuntimeSession(sessionID, updates.time.archived)
           }
           if (updates.sort_order !== undefined) {
             info = await setRuntimeSessionSortOrder(sessionID, updates.sort_order)

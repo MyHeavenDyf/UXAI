@@ -558,7 +558,9 @@ export async function mergeRuntimeSessions<T extends { id: string; time: { updat
 export async function getRuntimeSessionInfo(octoSessionID: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  const infos = await listRuntimeSessionInfos({ directory: mapping.directory })
+  // A single-session lookup must still find an archived session; list views
+  // filter archived rows explicitly, and archive/pin/sort return this info.
+  const infos = await listRuntimeSessionInfos({ directory: mapping.directory, archived: true })
   return infos.find((info) => info.id === octoSessionID)
 }
 
@@ -1654,7 +1656,16 @@ export async function renameRuntimeSession(octoSessionID: string, title: string)
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  await runtime.control.sessionRename(mapping.dshSessionID, title)
+  try {
+    await runtime.control.sessionRename(mapping.dshSessionID, title)
+  } catch (error) {
+    const missing =
+      error instanceof ControlPlaneError && (error.status === 404 || error.code === "session/not-found")
+    // A session created through the product has no DSH log until its first
+    // prompt. Its title still has to survive, so an absent DSH row is expected
+    // only while the mapping says nothing was materialized.
+    if (!missing || mapping.materialized) throw error
+  }
   // The list prefers the projection title, so a rename must update it too —
   // and lock it, or DSH's own title generation overwrites the explicit rename.
   setProjectionTitle(mapping.dshSessionID, title, {
@@ -1703,6 +1714,37 @@ export async function forkRuntimeSession(octoSessionID: string, input: { atSeq?:
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
 
+  // An empty product session has no DSH log to fork. A fork of it is another
+  // empty session, not a DSH error.
+  if (mapping.materialized !== true && input.atSeq === undefined && input.messageID === undefined) {
+    const sessionID = SessionID.descending()
+    RuntimeSessionMap.upsert({
+      dshSessionID: sessionID,
+      octoSessionID: sessionID,
+      directory: mapping.directory,
+      ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
+      ...(mapping.workspaceID === undefined ? {} : { workspaceID: mapping.workspaceID }),
+      ...(mapping.title === undefined ? {} : { title: mapping.title }),
+      migrated: false,
+    })
+    const created = RuntimeSessionMap.get(sessionID)!
+    const inherited = created.title
+    if (inherited !== undefined) {
+      setProjectionTitle(sessionID, inherited, {
+        octoSessionID: created.octoSessionID,
+        directory: created.directory,
+        ...(created.agent === undefined ? {} : { agent: created.agent }),
+        migrated: created.migrated,
+        createdAt: created.createdAt,
+      })
+    }
+    return buildSessionInfo(created, {
+      projectID: await resolveProjectID(created.directory),
+      title: inherited ?? "Forked session",
+      updatedAt: Date.now(),
+    })
+  }
+
   let atSeq = input.atSeq
   if (input.messageID !== undefined) {
     atSeq = await messageSeq(octoSessionID, mapping.dshSessionID, input.messageID)
@@ -1723,6 +1765,7 @@ export async function forkRuntimeSession(octoSessionID: string, input: { atSeq?:
     octoSessionID: SessionID.descending(),
     directory: mapping.directory,
     ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
+    ...(mapping.workspaceID === undefined ? {} : { workspaceID: mapping.workspaceID }),
     migrated: false,
   })
   const created = RuntimeSessionMap.get(dshSessionID)!
@@ -1999,10 +2042,14 @@ export async function unrevertRuntimeSession(octoSessionID: string) {
 
 
 /** Archive/unarchive a DSH session (product-side metadata). */
-export async function archiveRuntimeSession(octoSessionID: string, archived: boolean) {
+export async function archiveRuntimeSession(octoSessionID: string, archived: boolean | number | null) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  SessionMeta.upsert(mapping.dshSessionID, { archivedAt: archived ? Date.now() : null })
+  // The product's `time.archived` is the caller's timestamp (or 0/null to
+  // unarchive); only the boolean API form needs a fresh timestamp.
+  const archivedAt =
+    typeof archived === "number" ? (archived === 0 ? null : archived) : archived ? Date.now() : null
+  SessionMeta.upsert(mapping.dshSessionID, { archivedAt })
   return getRuntimeSessionInfo(octoSessionID)
 }
 
