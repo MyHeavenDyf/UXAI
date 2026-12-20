@@ -1,6 +1,7 @@
-import { For, Show, createMemo } from "solid-js"
+import { For, Show, createMemo, createResource } from "solid-js"
 import type { JSX } from "solid-js"
 import type { AgentTaskStatus } from "@/context/agent-task"
+import { useRuntimeComposition, type RuntimeAgentInstances } from "@/utils/runtime-composition"
 import type { RuntimePlan, RuntimeStep } from "./plan-runtime"
 import { useTaskText, type TaskTextKey } from "./text"
 
@@ -12,7 +13,16 @@ const statusKey: Record<AgentTaskStatus, TaskTextKey> = {
   cancelled: "task.status.cancelled",
 }
 
-export type TopologyNodeStatus = "running" | "idle" | "waiting" | "blocked" | "lost"
+export type TopologyNodeStatus =
+  | "running"
+  | "idle"
+  | "waiting"
+  | "blocked"
+  | "lost"
+  | "failed"
+  | "cancelled"
+  | "succeeded"
+  | "unknown"
 
 const nodeStatusKey: Record<TopologyNodeStatus, TaskTextKey> = {
   running: "task.topology.running",
@@ -20,6 +30,37 @@ const nodeStatusKey: Record<TopologyNodeStatus, TaskTextKey> = {
   waiting: "task.topology.waiting",
   blocked: "task.topology.blocked",
   lost: "task.topology.lost",
+  failed: "task.topology.failed",
+  cancelled: "task.topology.cancelled",
+  succeeded: "task.topology.succeeded",
+  unknown: "task.topology.unknown",
+}
+
+/** A DSH instance status is evidence for the node; unknown values stay unknown. */
+function instanceNodeStatus(status: string): TopologyNodeStatus {
+  switch (status) {
+    case "running":
+      return "running"
+    case "waiting_tool":
+    case "waiting_agent":
+    case "waiting_approval":
+    case "queued":
+      return "waiting"
+    case "blocked":
+      return "blocked"
+    case "lost":
+      return "lost"
+    case "failed":
+      return "failed"
+    case "cancelled":
+      return "cancelled"
+    case "succeeded":
+      return "succeeded"
+    case "idle":
+      return "idle"
+    default:
+      return "unknown"
+  }
 }
 
 /**
@@ -34,6 +75,8 @@ const nodeStatusKey: Record<TopologyNodeStatus, TaskTextKey> = {
 export type TopologyNode = {
   /** Stable key: `owner`, `session:<id>` or `step:<stepId>` (never an agent name). */
   key: string
+  /** The parent node's stable key, when the server reports a real edge. */
+  parentKey?: string
   /** Product session that runs the node, when the server reports one. */
   sessionID?: string
   /** Agent preset the executor really runs as. */
@@ -82,8 +125,9 @@ function nodeStatusOf(steps: TopologyNode["steps"]): TopologyNodeStatus {
   return "idle"
 }
 
-export function buildAgentTopology(plan: RuntimePlan): TopologyNode[] {
+export function buildAgentTopology(plan: RuntimePlan, runtime?: RuntimeAgentInstances): TopologyNode[] {
   const nodes = new Map<string, TopologyNode>()
+  const nodeBySession = new Map<string, string>()
   nodes.set("owner", {
     key: "owner",
     steps: [],
@@ -91,6 +135,7 @@ export function buildAgentTopology(plan: RuntimePlan): TopologyNode[] {
     running: false,
     ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }),
   })
+  if (plan.sessionID !== undefined) nodeBySession.set(plan.sessionID, "owner")
   for (const step of plan.steps) {
     const key = nodeKeyOf(plan, step)
     let node = nodes.get(key)
@@ -104,6 +149,8 @@ export function buildAgentTopology(plan: RuntimePlan): TopologyNode[] {
       }
       nodes.set(key, node)
     }
+    if (key !== "owner") node.parentKey = "owner"
+    if (node.sessionID !== undefined) nodeBySession.set(node.sessionID, key)
     // The nodes are built here, so they are ours to fill in.
     if (node.agent === undefined && step.workerAgent !== undefined) node.agent = step.workerAgent
     node.steps.push({
@@ -115,12 +162,73 @@ export function buildAgentTopology(plan: RuntimePlan): TopologyNode[] {
       ...(step.ownerAlive === undefined ? {} : { ownerAlive: step.ownerAlive }),
     })
   }
+  const instanceNodeKey = new Map<string, string>()
+  const instanceStatus = new Map<string, TopologyNodeStatus>()
+  for (const instance of runtime?.instances ?? []) {
+    const key =
+      instance.instanceID === runtime?.rootID || instance.productSessionID === plan.sessionID
+        ? "owner"
+        : (instance.productSessionID === undefined ? undefined : nodeBySession.get(instance.productSessionID)) ??
+          `instance:${instance.instanceID}`
+    let node = nodes.get(key)
+    if (node === undefined) {
+      node = { key, steps: [], status: "idle", running: false }
+      if (instance.productSessionID !== undefined) {
+        node.sessionID = instance.productSessionID
+        nodeBySession.set(instance.productSessionID, key)
+      }
+      const agent = instance.agent ?? instance.preset
+      if (agent !== undefined) node.agent = agent
+      nodes.set(key, node)
+    } else if (node.agent === undefined) {
+      const agent = instance.agent ?? instance.preset
+      if (agent !== undefined) node.agent = agent
+    }
+    instanceNodeKey.set(instance.instanceID, key)
+    instanceStatus.set(key, instanceNodeStatus(instance.status))
+  }
+  for (const instance of runtime?.instances ?? []) {
+    const key = instanceNodeKey.get(instance.instanceID)
+    if (key === undefined || key === "owner") continue
+    const node = nodes.get(key)
+    if (node === undefined) continue
+    const parentKey =
+      instance.parentInstanceID === undefined ? undefined : instanceNodeKey.get(instance.parentInstanceID)
+    if (parentKey !== undefined) node.parentKey = parentKey
+  }
   for (const node of nodes.values()) {
     node.status = nodeStatusOf(node.steps)
     node.running = node.status === "running"
   }
-  // The owner stays visible even when every step runs in a delegated session.
-  return [...nodes.values()]
+  // A real instance status is evidence; an idle/unknown instance must not hide
+  // a waiting/blocked/lost step that the plan overlay still proves.
+  for (const [key, status] of instanceStatus) {
+    const node = nodes.get(key)
+    if (node === undefined) continue
+    if (node.steps.length > 0 && (status === "idle" || status === "unknown")) continue
+    node.status = status
+    node.running = status === "running"
+  }
+  // Depth-first order by real parent edges. A node whose parent is missing
+  // stays a root rather than inventing an edge.
+  const children = new Map<string | undefined, TopologyNode[]>()
+  for (const node of nodes.values()) {
+    const parent = node.parentKey !== undefined && nodes.has(node.parentKey) ? node.parentKey : undefined
+    const list = children.get(parent) ?? []
+    list.push(node)
+    children.set(parent, list)
+  }
+  const ordered: TopologyNode[] = []
+  const visited = new Set<string>()
+  const visit = (node: TopologyNode) => {
+    if (visited.has(node.key)) return
+    visited.add(node.key)
+    ordered.push(node)
+    for (const child of children.get(node.key) ?? []) visit(child)
+  }
+  for (const root of children.get(undefined) ?? []) visit(root)
+  for (const node of nodes.values()) visit(node)
+  return ordered
 }
 
 const statusColor = (status: AgentTaskStatus) =>
@@ -137,9 +245,24 @@ const nodeStatusColor = (status: TopologyNodeStatus) =>
     ? "var(--octo-brand, #0a59f7)"
     : status === "waiting"
       ? "var(--octo-warning, #b26a00)"
-      : status === "blocked" || status === "lost"
+      : status === "blocked" || status === "lost" || status === "failed" || status === "cancelled"
         ? "var(--octo-danger, #d93025)"
-        : "var(--octo-text-tertiary, #9a9a9a)"
+        : status === "succeeded"
+          ? "var(--octo-success, #1a9c5b)"
+          : "var(--octo-text-tertiary, #9a9a9a)"
+
+/**
+ * The task center is also rendered standalone (tests, isolated mounts) without
+ * the app's ServerProvider. A missing provider simply means "no live instance
+ * data"; it must not make the pure plan topology unrenderable.
+ */
+function optionalRuntimeComposition() {
+  try {
+    return useRuntimeComposition()
+  } catch {
+    return undefined
+  }
+}
 
 export function AgentTopology(props: {
   plan: RuntimePlan
@@ -151,7 +274,28 @@ export function AgentTopology(props: {
   onOpenSession?: (sessionID: string) => void
 }): JSX.Element {
   const t = useTaskText(props.t)
-  const nodes = createMemo(() => buildAgentTopology(props.plan))
+  const composition = optionalRuntimeComposition()
+  const [instances] = createResource(
+    () => (composition !== undefined && props.plan.sessionID !== undefined ? props.plan.sessionID : undefined),
+    async (sessionID) => {
+      if (composition === undefined) return undefined
+      return composition.agentInstances(sessionID).catch(() => undefined)
+    },
+  )
+  const nodes = createMemo(() => buildAgentTopology(props.plan, instances()))
+  const depthOf = (node: TopologyNode) => {
+    let depth = 0
+    let parentKey = node.parentKey
+    const seen = new Set<string>()
+    while (parentKey !== undefined && !seen.has(parentKey)) {
+      seen.add(parentKey)
+      const parent = nodes().find((candidate) => candidate.key === parentKey)
+      if (parent === undefined) break
+      depth += 1
+      parentKey = parent.parentKey
+    }
+    return depth
+  }
   return (
     <div
       data-agent-topology
@@ -168,13 +312,21 @@ export function AgentTopology(props: {
           const known = () => node.sessionID !== undefined && props.sessionTitle?.(node.sessionID) !== undefined
           const label = () =>
             node.sessionID === undefined
-              ? (node.agent ?? (node.key.startsWith("step:") ? t("task.topology.unassigned") : t("task.topology.mainAgent")))
+              ? (node.agent ??
+                (node.key.startsWith("step:") || node.key.startsWith("instance:")
+                  ? t("task.topology.unassigned")
+                  : t("task.topology.mainAgent")))
               : (props.sessionTitle?.(node.sessionID) ?? node.sessionID)
           const stateLabel = () => t(nodeStatusKey[node.status])
           return (
             <div
               data-agent-topology-node={node.key}
-              style={{ "margin-top": "6px", "padding-top": "6px", "border-top": "1px solid var(--octo-border-divider, rgba(0,0,0,0.06))" }}
+              style={{
+                "margin-top": "6px",
+                "margin-left": `${depthOf(node) * 12}px`,
+                "padding-top": "6px",
+                "border-top": "1px solid var(--octo-border-divider, rgba(0,0,0,0.06))",
+              }}
             >
               <div style={{ display: "flex", "align-items": "center", gap: "6px", "flex-wrap": "wrap" }}>
                 <span

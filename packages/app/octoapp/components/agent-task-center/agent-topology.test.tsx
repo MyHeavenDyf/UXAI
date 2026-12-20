@@ -99,6 +99,107 @@ describe("agent topology", () => {
     expect(nodes[0]).toMatchObject({ key: "owner", sessionID: "ses_owner", steps: [], status: "idle" })
   })
 
+  test("shows the real DSH instance hierarchy, including no-step children", () => {
+    const nodes = buildAgentTopology(plan([]), {
+      rootID: "dsh:root",
+      requestedID: "dsh:root",
+      instances: [
+        { instanceID: "dsh:root", productSessionID: "ses_owner", preset: "octo-passthrough", status: "idle", live: true },
+        {
+          instanceID: "dsh:a",
+          productSessionID: "ses_a",
+          parentInstanceID: "dsh:root",
+          preset: "octo_make",
+          agent: "octo_make",
+          status: "succeeded",
+        },
+        {
+          instanceID: "dsh:b",
+          productSessionID: "ses_b",
+          parentInstanceID: "dsh:root",
+          preset: "octo_make",
+          agent: "octo_make",
+          status: "succeeded",
+        },
+        {
+          instanceID: "dsh:g",
+          productSessionID: "ses_g",
+          preset: "octo_make",
+          parentInstanceID: "dsh:a",
+          status: "succeeded",
+        },
+      ],
+    })
+    expect(nodes.map((node) => node.key)).toEqual([
+      "owner",
+      "instance:dsh:a",
+      "instance:dsh:g",
+      "instance:dsh:b",
+    ])
+    expect(nodes[0]).toMatchObject({ key: "owner", steps: [], status: "idle" })
+    expect(nodes[1]).toMatchObject({
+      key: "instance:dsh:a",
+      parentKey: "owner",
+      agent: "octo_make",
+      status: "succeeded",
+      steps: [],
+    })
+    expect(nodes[2]).toMatchObject({
+      key: "instance:dsh:g",
+      parentKey: "instance:dsh:a",
+      status: "succeeded",
+    })
+    expect(nodes[3]).toMatchObject({
+      key: "instance:dsh:b",
+      parentKey: "owner",
+      agent: "octo_make",
+    })
+  })
+
+  test("merges a plan step with its real instance and keeps waiting/blocked/lost", () => {
+    const nodes = buildAgentTopology(
+      plan([
+        step({
+          stepId: "delegate",
+          title: "委派",
+          status: "running",
+          workerSessionID: "ses_child",
+          workerAgent: "octo_code",
+        }),
+      ]),
+      {
+        rootID: "dsh:root",
+        requestedID: "dsh:root",
+        instances: [
+          { instanceID: "dsh:root", productSessionID: "ses_owner", status: "idle" },
+          { instanceID: "dsh:child", productSessionID: "ses_child", agent: "octo_code", status: "waiting_tool" },
+          { instanceID: "dsh:lost", productSessionID: "ses_lost", status: "lost" },
+        ],
+      },
+    )
+    const byKey = new Map(nodes.map((node) => [node.key, node]))
+    expect(byKey.get("session:ses_child")).toMatchObject({
+      status: "waiting",
+      steps: [{ stepId: "delegate" }],
+    })
+    expect(byKey.get("instance:dsh:lost")?.status).toBe("lost")
+  })
+
+  test("maps terminal and unknown instance statuses without calling them idle", () => {
+    const nodes = buildAgentTopology(plan([]), {
+      rootID: "dsh:root",
+      requestedID: "dsh:root",
+      instances: [
+        { instanceID: "dsh:root", productSessionID: "ses_owner", status: "idle" },
+        { instanceID: "dsh:failed", status: "failed" },
+        { instanceID: "dsh:cancelled", status: "cancelled" },
+        { instanceID: "dsh:succeeded", status: "succeeded" },
+        { instanceID: "dsh:unknown", status: "unknown" },
+      ],
+    })
+    expect(nodes.map((node) => node.status)).toEqual(["idle", "failed", "cancelled", "succeeded", "unknown"])
+  })
+
   test("waiting, blocked and lost nodes are never presented as idle", () => {
     const nodes = buildAgentTopology(
       plan([

@@ -54,6 +54,28 @@ export type RuntimeQueuedRoute = {
   queued: { provider: string; model: string; reasoningEffort?: string } | null
 }
 
+/** One member of the DSH agent family, as the Agent Instance route reports it. */
+export type RuntimeAgentInstance = {
+  instanceID: string
+  productSessionID?: string
+  parentInstanceID?: string
+  parentDSHSessionID?: string
+  preset?: string
+  agent?: string
+  title?: string
+  status: string
+  live?: boolean
+  running?: boolean
+  queued?: boolean
+}
+
+/** The family returned by `GET /experimental/runtime/session/:id/agent-instances`. */
+export type RuntimeAgentInstances = {
+  rootID?: string
+  requestedID: string
+  instances: RuntimeAgentInstance[]
+}
+
 /** Read one projection unit out of a snapshot; `undefined` when it is absent. */
 export function projectionUnit<T>(snapshot: RuntimeProjection | undefined, unit: string): T | undefined {
   const value = snapshot?.values?.[unit]
@@ -151,6 +173,11 @@ export function useRuntimeComposition() {
     queuedRoute(sessionID: string) {
       return request<RuntimeQueuedRoute>(
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/queued-route`,
+      )
+    },
+    agentInstances(sessionID: string) {
+      return request<RuntimeAgentInstances>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/agent-instances`,
       )
     },
   }

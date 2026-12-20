@@ -1712,6 +1712,10 @@ export const dict = {
   "task.topology.waiting": "等待中",
   "task.topology.blocked": "已阻塞",
   "task.topology.lost": "已失联",
+  "task.topology.failed": "已失败",
+  "task.topology.cancelled": "已取消",
+  "task.topology.succeeded": "已完成",
+  "task.topology.unknown": "未知",
   "task.topology.unassigned": "未分配",
   "task.topology.summary": "{{state}} · {{count}} 步",
 

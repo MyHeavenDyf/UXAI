@@ -1771,6 +1771,10 @@ export const dict = {
   "task.topology.waiting": "Waiting",
   "task.topology.blocked": "Blocked",
   "task.topology.lost": "Lost",
+  "task.topology.failed": "Failed",
+  "task.topology.cancelled": "Cancelled",
+  "task.topology.succeeded": "Succeeded",
+  "task.topology.unknown": "Unknown",
   "task.topology.unassigned": "Unassigned",
   "task.topology.summary": "{{state}} · {{count}} steps",
 
