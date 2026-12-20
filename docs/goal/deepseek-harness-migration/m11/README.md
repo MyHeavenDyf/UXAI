@@ -55,6 +55,7 @@
 | 第一百八十一批 | `5ff53f82c` | M11-0-5 R-165② DSH 会话持久化 workspaceID |
 | 第一百八十二批 | `4702a212d` | M11-0-5 R-165③ 未物化 DSH 会话生命周期 |
 | 第一百八十三批 | `3994b59af` | M11-0-5 R-165④⑤ 全局会话列表与复合游标分页 |
+| 第一百八十四批 | `7afd53e83` | M11-0-7 make 会话回合（insight-turn）i18n |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -98,6 +99,7 @@
 - `5ff53f82c` — M11-0-5 R-165② DSH 会话持久化 workspaceID
 - `4702a212d` — M11-0-5 R-165③ 未物化 DSH 会话生命周期
 - `3994b59af` — M11-0-5 R-165④⑤ 全局会话列表与复合游标分页
+- `7afd53e83` — M11-0-7 make 会话回合（insight-turn）i18n
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -110,7 +112,7 @@
 | M11-0-4 R-163 残留 + R-159 残留 | 实现完成（OWN_AI 待 GUI F） | `m11/M11-0-4_R163-residuals.md` | list-directory/export-zip/html-to-pdf/run-pixso-build 已修；7 处 iframe 严格沙箱；D-SEC-4-2 仍按决定延后 |
 | M11-0-5 R-165 | 定向验证 6/6（①②③④⑤ 已修；⑥ 需 provider/model 配置） | `m11/M11-0-5_R165.md` | ① studio_mode/幂等键已修；② workspaceID 持久化已修；③ 未物化 DSH 会话 rename/fork/archive 已修；④⑤ 全局列表合并保留 `limit + 1`，复合游标分页已修；⑥ prompt streaming 在真实 DSH 0.3 + fake LLM provider 下 1 pass（需 `OPENCODE_RUNTIME_PROVIDER/MODEL`）；全量 server 待有效 provider fixture 重跑；D-R165-1 **用户指示不做** |
 | M11-0-6 D12① 终端面板 | 实现完成（GUI 待验） | `m11/M11-0-6_D12-terminal.md` | TerminalProvider + TerminalPanel + 可见入口 + 命令；terminal-wiring 5 pass；AT-25 实机待 M11-0-14 |
-| M11-0-7 AT-23 英文/i18n | 部分（任务书点名面 + insight 页级 toast + 本地文件/落盘提示 + result-viewer/file-manager/上传校验 + make 项目文件面板已完成） | `m11/M11-0-7_AT23.md` | formatElapsed/文件任务/上下文用量/C-1/会话菜单/事件流/发送失败 toast/定时任务组件/insight 页级 toast+崩溃兜底/local-file-ops/materialize-notify/FileFallback/action-bar/result-viewer index/file-manager/上传校验文案/make design-files 已 i18n；D-I18N-1 记录回落策略；**make 页 index.tsx 仍用 err.message、make 其它组件、GUI 走查待续** |
+| M11-0-7 AT-23 英文/i18n | 部分（任务书点名面 + insight 页级 toast + 本地文件/落盘提示 + result-viewer/file-manager/上传校验 + make 项目文件面板 + make 会话回合已完成） | `m11/M11-0-7_AT23.md` | formatElapsed/文件任务/上下文用量/C-1/会话菜单/事件流/发送失败 toast/定时任务组件/insight 页级 toast+崩溃兜底/local-file-ops/materialize-notify/FileFallback/action-bar/result-viewer index/file-manager/上传校验文案/make design-files/make insight-turn 已 i18n（新增 53 个 `insightTurn.*` key）；D-I18N-1 记录回落策略；**make 页 index.tsx 仍用 err.message、make 其它组件、GUI 走查待续** |
 | M11-0-8 `/insight` 覆盖与 C-1 入口 | 实现完成（GUI 待验） | `m11/M11-0-8_insight-coverage.md` | insight 挂 Dock+收据；make 加 C-1 入口；空态区分 unavailable/no changes + DSH 无工具说明；Session.Event.Diff 未接入已记录 |
 | M11-0-9 D-AT08-1① plans 上界 | DONE | `m11/M11-0-9_D-AT08-1.md` | 上界改为作用于已加载窗口；两条 test.failing 转正；R-151 关闭；11 pass + 9 pass |
 | M11-0-10 session-resolve header 形状 | **DONE** | `m11/M11-0-10_session-resolve.md` | 真实 DSH 集成断言通过（0.3） |
@@ -225,6 +227,7 @@
 | M11-0-5 R-165⑥ prompt streaming | 真实 DSH 0.3 `httpapi-sdk.test.ts -t "matches generated SDK prompt streaming through fake LLM across backends"`（test provider） | 1 pass；需 `OPENCODE_RUNTIME_PROVIDER/MODEL` |
 | app 全量（2026-12-20 刷新） | `bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts ./octoapp --timeout 300000` | 2095 pass / 278 fail / 3 errors（2373 用例 / 225 文件，45.35s）；fail/errors 与上一次相同 |
 | M11-0-7 make design-files | `at23-i18n.test.ts`（新增 18 key + 源级接线断言） | 6 pass；app typecheck exit 0 |
+| M11-0-7 make insight-turn | `at23-i18n.test.ts`（新增 53 个 `insightTurn.*` key、源级接线与硬编码回归） | 7 pass；app typecheck exit 0 |
 | M11-0-15 | opencode `process.test.ts`（Node 版本矩阵 + 进程）+ 打包脚本默认/显式源 | 5 pass；desktop/opencode typecheck exit 0 |
 | typecheck | `bun typecheck`（packages/desktop、packages/opencode） | desktop exit 0；opencode 修测试类型后 exit 0（见下轮记录） |
 

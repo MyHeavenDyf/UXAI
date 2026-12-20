@@ -53,6 +53,7 @@
 > **第一百八十三批（`3994b59af`）**：M11-0-5 R-165④⑤——Hono/HttpApi 全局会话列表合并 DSH 会话时保留 `limit + 1`，修复 DSH 模式不返回 `x-next-cursor`；in-tree/DSH 全局列表与复合游标测试各 2 pass，opencode typecheck exit 0。R-165 仅剩 ⑥ prompt streaming。
 > **R-165⑥ 定向验证（2026-12-20）**：真实 DSH 0.3 + fake LLM provider 下 `httpapi-sdk.test.ts -t "matches generated SDK prompt streaming through fake LLM across backends"` → 1 pass；需 `OPENCODE_RUNTIME_PROVIDER/MODEL` 选中测试 provider。R-165 6/6 定向验证通过；全量 server 待有效 provider fixture 重跑。
 > **0.3 包验证（2026-12-20）**：现有 `packages/desktop/dist/mac-arm64/Octo Agent Dev.app` 为 DSH 0.3.0-rc.2 / Node 24.22.3；`verify-packaged-runtime` ok（usesPackagedNode/healthOk/rejectsMissingToken/dshVersionMatches 均 true）；`verify-runtime-resources` ok。当前 HEAD 重打包仍待做。
+> **第一百八十四批（`7afd53e83`）**：M11-0-7 make 会话回合（insight-turn）i18n——状态、涉及文件、思考过程、复制/回退、压缩、任务状态、错误与慢响应等改走 `language.t`；新增 53 个 `insightTurn.*` key；at23-i18n 7 pass，app typecheck exit 0。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
