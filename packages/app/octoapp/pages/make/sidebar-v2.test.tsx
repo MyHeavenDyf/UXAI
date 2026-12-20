@@ -4,6 +4,7 @@ import solid from "vite-plugin-solid"
 import { createComponent, createSignal } from "solid-js"
 import { render } from "solid-js/web"
 import type {
+  GlobalSidebarActivityResponse,
   GlobalSidebarBootstrapResponse,
   GlobalSidebarGroupsSessionsResponse,
   GlobalSidebarProjectsSummaryResponse,
@@ -36,6 +37,8 @@ const sidebarContext = await import("@/context/global-sidebar")
 const layoutContext = await import("@/context/layout")
 const dialogContext = await import("@opencode-ai/ui/context/dialog")
 const sdkContext = await import("@/context/global-sdk")
+const languageContext = await import("@/context/language")
+const { PermissionDialog } = await import("@/components/permission-dialog")
 const serverContext = await import("@/context/server")
 const platformContext = await import("@/context/platform")
 
@@ -111,6 +114,10 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   const [summaryData, setSummaryData] = createSignal<GlobalSidebarProjectsSummaryResponse>()
   const [groupData, setGroupData] = createSignal<GlobalSidebarGroupsSessionsResponse>()
   const [bootstrapData, setBootstrapData] = createSignal(bootstrap)
+  const [activityData, setActivityData] = createSignal<{
+    items: GlobalSidebarActivityResponse["items"]
+    projects: { projectId: string; running: number; pending: number }[]
+  }>({ items: [], projects: [] })
   const [expandedProjects, setExpandedProjects] = createSignal<Set<string>>(new Set())
   const [expandedGroups, setExpandedGroups] = createSignal<Set<string>>(new Set())
   const navigateCalls: string[] = []
@@ -130,6 +137,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     error: () => undefined,
     enabled: (scope: string) => scope === "make",
     projectByPath: () => undefined,
+    activity: () => activityData(),
     expandedProject: (id: string) => expandedProjects().has(id),
     setProjectExpanded: (id: string, open: boolean) => {
       setExpandedProjects((current) => {
@@ -388,6 +396,47 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     searchInput.dispatchEvent(new Event("input", { bubbles: true }))
     await Bun.sleep(220)
     expect(container.textContent).toContain("正在更新搜索结果")
+
+    searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    await Bun.sleep(0)
+    setActivityData({
+      items: [
+        {
+          sessionId: "ses-pending",
+          projectId: "p1",
+          groupId: "g1",
+          scope: "make",
+          title: "Pending task",
+          directory: "/tmp/a",
+          state: "pending",
+          kind: "permission",
+          requestIDs: ["req-1"],
+        },
+        {
+          sessionId: "ses-running",
+          projectId: "p1",
+          scope: "insight",
+          title: "Running task",
+          directory: "/tmp/b",
+          state: "running",
+          kind: "status",
+          requestIDs: [],
+        },
+      ],
+      projects: [{ projectId: "p1", running: 1, pending: 1 }],
+    })
+    await Bun.sleep(0)
+    expect(container.textContent).toContain("后台任务")
+    expect(container.textContent).toContain("权限待确认")
+    expect(container.textContent).toContain("Pending task")
+    expect(container.textContent).toContain("Running task")
+    expect(container.querySelector('[data-sidebar-project="p1"]')?.textContent).toContain("待确认 1")
+    expect(container.querySelector('[data-sidebar-project="p1"]')?.textContent).toContain("运行 1")
+    expect(container.querySelector('[data-group-id="g1"]')?.textContent).toContain("待确认 1")
+
+    container.querySelector<HTMLButtonElement>('[data-activity-session="ses-running"]')!.click()
+    expect(navigateCalls.at(-1)).toBe("/insight/ses-running")
+    expect(touchCalls).toBe(2)
   } finally {
     dispose()
     container.remove()
@@ -399,5 +448,39 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     sdkSpy.mockRestore()
     serverSpy.mockRestore()
     platformSpy.mockRestore()
+  }
+})
+
+
+test("permission dialog shows the task, project, and original directory", () => {
+  const languageSpy = spyOn(languageContext, "useLanguage").mockReturnValue({
+    t: (key: string) => key,
+  } as never)
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(
+    () =>
+      createComponent(PermissionDialog, {
+        request: {
+          id: "per_1",
+          sessionID: "ses_1",
+          permission: "read",
+          patterns: ["*"],
+          metadata: {},
+          always: [],
+        } as never,
+        responding: false,
+        onDecide: () => {},
+        context: { task: "Task A", project: "Project A", directory: "/tmp/a" },
+      }),
+    container,
+  )
+  try {
+    expect(container.textContent).toContain("Task A")
+    expect(container.textContent).toContain("Project A")
+    expect(container.textContent).toContain("/tmp/a")
+  } finally {
+    dispose()
+    languageSpy.mockRestore()
   }
 })

@@ -318,6 +318,10 @@ describe("global sidebar read queries", () => {
     })
     expect(activity.items.map((item) => item.sessionId).sort()).toEqual(["ses-pinned", "ses-recent"])
     expect(activity.items.every((item) => item.state === "pending")).toBe(true)
+    expect(activity.items.find((item) => item.sessionId === "ses-pinned")).toMatchObject({
+      title: "Pinned root",
+      directory: "/tmp/octo-read-project",
+    })
     expect(InstanceLoadMonitor.snapshot()).toEqual({ loads: 0, bootstraps: 0 })
   })
 

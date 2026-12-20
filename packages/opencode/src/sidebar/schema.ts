@@ -114,6 +114,8 @@ export const SidebarActivityItem = Schema.Struct({
   projectId: Schema.String,
   groupId: Schema.optional(Schema.String),
   scope: Scope,
+  title: Schema.String,
+  directory: Schema.String,
   state: Schema.Literals(["pending", "running"]),
   kind: Schema.optional(Schema.Literals(["permission", "question", "status"])),
   requestIDs: Schema.Array(Schema.String),

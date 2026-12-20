@@ -596,15 +596,23 @@ export async function activity(input: { scope?: string }) {
         id: SessionTable.id,
         project_id: SessionTable.sidebar_project_id,
         scope: SessionTable.scope,
+        title: SessionTable.title,
+        directory: SessionTable.directory,
       })
       .from(SessionTable)
       .where(inArray(SessionTable.id, ids))
       .all(),
   )
-  const linked = new Map<SessionID, { projectId: string; scope: SidebarScope }>(
+  const linked = new Map<
+    SessionID,
+    { projectId: string; scope: SidebarScope; title: string; directory: string }
+  >(
     rows
       .filter((row) => row.project_id && row.scope === scope)
-      .map((row) => [row.id, { projectId: row.project_id!, scope: row.scope }]),
+      .map((row) => [
+        row.id,
+        { projectId: row.project_id!, scope: row.scope, title: row.title ?? "", directory: row.directory ?? "" },
+      ]),
   )
   const groupRows = linked.size
     ? Database.use((db) =>
@@ -627,6 +635,8 @@ export async function activity(input: { scope?: string }) {
       projectId: string
       groupId?: string
       scope: SidebarScope
+      title: string
+      directory: string
       state: "pending" | "running"
       kind?: "permission" | "question" | "status"
       requestIDs: string[]
@@ -640,6 +650,8 @@ export async function activity(input: { scope?: string }) {
       projectId: target.projectId,
       groupId: groups.get(sessionID),
       scope: target.scope,
+      title: target.title,
+      directory: target.directory,
       state: "pending",
       kind: entry.kinds.has("permission") ? "permission" : "question",
       requestIDs: entry.requestIDs,
@@ -654,6 +666,8 @@ export async function activity(input: { scope?: string }) {
       projectId: target.projectId,
       groupId: groups.get(sessionID),
       scope: target.scope,
+      title: target.title,
+      directory: target.directory,
       state: "running",
       kind: "status",
       requestIDs: [],

@@ -239,6 +239,43 @@ function fake(response: { summary?: typeof summary; bootstrap?: typeof bootstrap
             calls.push({ name: "search", args })
             return { data: { items: [], nextCursor: undefined } }
           },
+          activity: async (args: { scope: string }) => {
+            calls.push({ name: "activity", args })
+            return {
+              data:
+                args.scope === "insight"
+                  ? {
+                      items: [
+                        {
+                          sessionId: "ses-running",
+                          projectId: "p1",
+                          scope: "insight",
+                          title: "Running task",
+                          directory: "/tmp/a",
+                          state: "running",
+                          kind: "status",
+                          requestIDs: [],
+                        },
+                      ],
+                      projects: [{ projectId: "p1", running: 1, pending: 0 }],
+                    }
+                  : {
+                      items: [
+                        {
+                          sessionId: "ses-pending",
+                          projectId: "p1",
+                          scope: "make",
+                          title: "Pending task",
+                          directory: "/tmp/a",
+                          state: "pending",
+                          kind: "permission",
+                          requestIDs: ["req-1"],
+                        },
+                      ],
+                      projects: [{ projectId: "p1", running: 0, pending: 1 }],
+                    },
+            }
+          },
           sessions: {
             group: async (args: { sessionId: string; groupId: string | null }) => {
               calls.push({ name: "session-group", args })
@@ -445,6 +482,30 @@ describe("global sidebar store", () => {
     expect(store.ready()).toBe(true)
     expect(store.error()).toContain("empty")
     expect(store.bootstrap()).toBeUndefined()
+  })
+
+  test("aggregates activity across enabled scopes and refreshes on events", async () => {
+    const harness = fake({
+      bootstrap: {
+        ...bootstrap,
+        enabledScopes: ["make", "insight"],
+      } as never,
+    })
+    const store = createGlobalSidebarStore(harness.sdk)
+    await store.refreshBootstrap()
+    await store.refreshActivity()
+    expect(store.activity().items.map((item) => item.sessionId)).toEqual(["ses-pending", "ses-running"])
+    expect(store.activity().items.find((item) => item.sessionId === "ses-running")?.title).toBe("Running task")
+    expect(store.activity().projects.find((item) => item.projectId === "p1")).toEqual({
+      projectId: "p1",
+      running: 1,
+      pending: 1,
+    })
+    const activityCalls = harness.calls.filter((call) => call.name === "activity").length
+    expect(activityCalls).toBe(2)
+    store.handleEvent({ type: "permission.asked" })
+    await Bun.sleep(150)
+    expect(harness.calls.filter((call) => call.name === "activity").length).toBeGreaterThan(activityCalls)
   })
 
   test("forwards archived title search filters to the global API", async () => {

@@ -23,6 +23,8 @@ export interface PermissionDialogProps {
   hint?: string
   /** 点击某条路径时触发(通常打开对应本地文件);缺省则路径不可点。 */
   onOpenPath?: (pattern: string) => void
+  /** 审批绑定的任务、项目与实际目录。 */
+  context?: { task?: string; project?: string; directory?: string }
 }
 
 export function PermissionDialog(props: PermissionDialogProps) {
@@ -106,6 +108,41 @@ export function PermissionDialog(props: PermissionDialogProps) {
           <span>{props.hint || toolDescription()}</span>
         </Show>
       </div>
+
+      <Show when={props.context && (props.context.task || props.context.project || props.context.directory)}>
+        <div
+          data-component="permission-context"
+          style={{
+            "font-size": "12px",
+            "line-height": "18px",
+            color: "#191919",
+            background: "#f7f7f7",
+            "border-radius": "8px",
+            padding: "8px 10px",
+            "margin-bottom": "12px",
+            "word-break": "break-word",
+          }}
+        >
+          <Show when={props.context?.task}>
+            <div>
+              <span style={{ color: "#777" }}>{language.t("settings.permissions.tool.task.title")}：</span>
+              {props.context?.task}
+            </div>
+          </Show>
+          <Show when={props.context?.project}>
+            <div>
+              <span style={{ color: "#777" }}>{language.t("command.category.project")}：</span>
+              {props.context?.project}
+            </div>
+          </Show>
+          <Show when={props.context?.directory}>
+            <div>
+              <span style={{ color: "#777" }}>{language.t("settings.general.projectDir")}：</span>
+              {props.context?.directory}
+            </div>
+          </Show>
+        </div>
+      </Show>
 
       {/* Patterns / File paths */}
       <Show when={props.request.patterns.length > 0}>

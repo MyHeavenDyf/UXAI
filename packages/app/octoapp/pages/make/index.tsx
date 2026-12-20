@@ -7336,6 +7336,19 @@ const sessionMessagesLoaded = createMemo(() => {
     })
   })
 
+  const permissionContext = createMemo(() => {
+    const request = permissionRequest()
+    const target = request ? sync.data.session.find((item) => item.id === request.sessionID) : undefined
+    const task = sessionTitle(target?.title ?? overrideTitle() ?? info()?.title ?? sessionInfoMirror()?.title) || "未命名会话"
+    const project = sidebar.projectByPath(sdk.directory)
+    const projectLabel = project
+      ? project.kind === "default"
+        ? (project.displayName ?? "默认工作区")
+        : (project.displayName ?? project.path.split(/[\\/]/).filter(Boolean).at(-1) ?? project.id)
+      : sdk.directory
+    return { task, project: projectLabel, directory: sdk.directory }
+  })
+
   const [permissionResponding, setPermissionResponding] = createSignal(false)
 
   // 404 = 该 ask 在服务端已不存在(被中断清理/已应答):本地撤掉弹框,
@@ -8059,6 +8072,7 @@ onPreview={(url) => {
                         request={request}
                         responding={permissionResponding()}
                         onDecide={decidePermission}
+                        context={permissionContext()}
                       />
                     </div>
                   )}

@@ -4572,6 +4572,8 @@ export type GlobalSidebarActivityResponses = {
       projectId: string
       groupId?: string
       scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      title: string
+      directory: string
       state: "pending" | "running"
       kind?: "permission" | "question" | "status"
       requestIDs: Array<string>

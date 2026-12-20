@@ -1,4 +1,5 @@
 import type {
+  GlobalSidebarActivityResponse,
   GlobalSidebarBootstrapResponse,
   GlobalSidebarGroupsSessionsResponse,
   GlobalSidebarProjectsSummaryResponse,
@@ -12,6 +13,11 @@ import { createSignal } from "solid-js"
 import type { useGlobalSDK } from "./global-sdk"
 
 type Section = "pinned" | "scheduled" | "recent"
+
+type ActivitySnapshot = {
+  items: GlobalSidebarActivityResponse["items"]
+  projects: { projectId: string; running: number; pending: number }[]
+}
 
 type SummaryEntry = {
   data?: GlobalSidebarProjectsSummaryResponse
@@ -43,12 +49,15 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
     const [ready, setReady] = createSignal(false)
     const [error, setError] = createSignal<string>()
     const [draftVersion, setDraftVersion] = createSignal(0)
+    const [activity, setActivity] = createSignal<ActivitySnapshot>({ items: [], projects: [] })
     const [summaries, setSummaries] = createStore<Record<string, SummaryEntry>>({})
     const [groupSessions, setGroupSessions] = createStore<Record<string, GroupSessionsEntry>>({})
     const summaryPromises = new Map<string, Promise<void>>()
     const groupPromises = new Map<string, Promise<void>>()
     const summaryGenerations = new Map<string, number>()
     let bootstrapGeneration = 0
+    let activityGeneration = 0
+    let activityTimer: ReturnType<typeof setTimeout> | undefined
 
     const client = () => globalSDK.client.global.sidebar
 
@@ -66,6 +75,49 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
         setError(errorText(err))
         setReady(true)
       }
+    }
+
+    async function refreshActivity() {
+      const scopes = bootstrap()?.enabledScopes ?? []
+      const generation = ++activityGeneration
+      if (!scopes.length) {
+        setActivity({ items: [], projects: [] })
+        return
+      }
+      try {
+        const pages = await Promise.all(scopes.map((scope) => client().activity({ scope })))
+        if (generation !== activityGeneration) return
+        if (pages.some((page) => !page.data)) return
+        const responses = pages.map((page) => page.data!)
+        const items = responses
+          .flatMap((page) => page.items)
+          .toSorted(
+            (a, b) =>
+              Number(b.state === "pending") - Number(a.state === "pending") ||
+              a.projectId.localeCompare(b.projectId) ||
+              a.sessionId.localeCompare(b.sessionId),
+          )
+        const projects = new Map<string, { projectId: string; running: number; pending: number }>()
+        for (const page of responses) {
+          for (const project of page.projects) {
+            const current = projects.get(project.projectId) ?? { projectId: project.projectId, running: 0, pending: 0 }
+            current.running += Number(project.running)
+            current.pending += Number(project.pending)
+            projects.set(project.projectId, current)
+          }
+        }
+        setActivity({ items, projects: [...projects.values()] })
+      } catch {
+        // Keep the last available activity snapshot; the next event or focus refresh retries.
+      }
+    }
+
+    function scheduleActivityRefresh() {
+      if (activityTimer) return
+      activityTimer = setTimeout(() => {
+        activityTimer = undefined
+        void refreshActivity()
+      }, 100)
     }
 
     type DraftScope = "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
@@ -457,7 +509,22 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
     }
 
     function handleEvent(event: { type: string; properties?: unknown }) {
+      if (
+        event.type === "session.status" ||
+        event.type === "session.idle" ||
+        event.type === "session.created" ||
+        event.type === "session.deleted" ||
+        event.type === "permission.asked" ||
+        event.type === "permission.replied" ||
+        event.type === "question.asked" ||
+        event.type === "question.replied" ||
+        event.type === "question.rejected"
+      ) {
+        scheduleActivityRefresh()
+        return
+      }
       if (event.type === "sidebar.project.changed") {
+        scheduleActivityRefresh()
         void refreshBootstrap()
         invalidate()
         return
@@ -482,6 +549,8 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       bootstrap,
       ready,
       draftVersion,
+      activity,
+      refreshActivity,
       error,
       refreshBootstrap,
       enabled,

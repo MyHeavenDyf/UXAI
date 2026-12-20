@@ -34,12 +34,14 @@ export const { use: useGlobalSidebar, provider: GlobalSidebarProvider } = create
       setView("recentProjects", (ids) => [id, ...ids.filter((item) => item !== id)].slice(0, 8))
     }
     const unsub = globalSDK.event.listen((event) => {
-      if (event.name !== "global") return
       store.handleEvent(event.details)
     })
     onCleanup(unsub)
     onMount(() => {
-      void store.refreshBootstrap()
+      void store.refreshBootstrap().then(() => store.refreshActivity())
+      const focus = () => void store.refreshActivity()
+      window.addEventListener("focus", focus)
+      onCleanup(() => window.removeEventListener("focus", focus))
     })
     let legacyImported = false
     createEffect(() => {

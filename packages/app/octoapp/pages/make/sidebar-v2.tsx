@@ -1,4 +1,5 @@
 import type {
+  GlobalSidebarActivityResponse,
   GlobalSidebarDraftsListResponse,
   GlobalSidebarProjectsSummaryResponse,
   GlobalSidebarSearchResponse,
@@ -30,6 +31,7 @@ function projectName(project: SidebarProject, fallback = "默认工作区") {
 }
 
 type SidebarSearchItem = GlobalSidebarSearchResponse["items"][number]
+type SidebarActivityItem = GlobalSidebarActivityResponse["items"][number]
 
 type SidebarSearchGroup = {
   id: string
@@ -38,6 +40,80 @@ type SidebarSearchGroup = {
   projects: SidebarSearchItem[]
   groups: SidebarSearchItem[]
   sessions: SidebarSearchItem[]
+}
+
+function activityModule(scope: string) {
+  if (scope === "make") return "Make"
+  if (scope === "insight") return "Insight"
+  if (scope === "studio") return "Studio"
+  if (scope === "pattern") return "Pattern"
+  if (scope === "general") return "General"
+  if (scope === "legacy") return "Legacy"
+  return scope
+}
+
+function activityRoute(scope: string, sessionId: string) {
+  const id = encodeURIComponent(sessionId)
+  if (scope === "insight") return `/insight/${id}`
+  if (scope === "studio") return `/studio/${id}`
+  if (scope === "pattern") return `/pattern/${id}`
+  return `/make/${id}`
+}
+
+function activityStateLabel(item: SidebarActivityItem) {
+  if (item.state !== "pending") return "运行中"
+  if (item.kind === "question") return "问题待确认"
+  if (item.kind === "permission") return "权限待确认"
+  return "待确认"
+}
+
+function ActivitySection() {
+  const sidebar = useGlobalSidebar()
+  const navigate = useNavigate()
+  const server = useServer()
+  const items = () => sidebar.activity().items
+  const projectLabel = (projectId: string) => {
+    const current = sidebar.bootstrap()
+    if (!current) return projectId
+    const project = [current.defaultProject, ...current.projects].find((item) => item?.id === projectId)
+    return project ? projectName(project) : projectId
+  }
+  const open = (item: SidebarActivityItem) => {
+    if (item.directory) server.projects.touch(item.directory)
+    navigate(activityRoute(item.scope, item.sessionId))
+  }
+  return (
+    <Show when={items().length > 0}>
+      <SectionLabel total={items().length}>后台任务</SectionLabel>
+      <For each={items()}>
+        {(item) => (
+          <button
+            type="button"
+            class="mx-1 mb-1 flex min-w-0 flex-col gap-0.5 rounded-[8px] px-2 py-1.5 text-left transition-colors hover:bg-black/5"
+            data-activity-session={item.sessionId}
+            title={`${item.title || "未命名会话"} · ${projectLabel(item.projectId)} · ${item.directory}`}
+            onClick={() => open(item)}
+          >
+            <span class="flex min-w-0 items-center gap-1">
+              <span
+                class="shrink-0 text-[10px] font-medium"
+                style={{ color: item.state === "pending" ? "#C7254E" : "#0A59F7" }}
+              >
+                {activityStateLabel(item)}
+              </span>
+              <span class="shrink-0 text-[10px]" style={{ color: "#8A5A00" }}>
+                {activityModule(item.scope)}
+              </span>
+              <span class="min-w-0 flex-1 truncate text-[12px]">{item.title || "未命名会话"}</span>
+            </span>
+            <span class="truncate text-[10px]" style={{ color: "#999" }}>
+              {projectLabel(item.projectId)} · {item.directory}
+            </span>
+          </button>
+        )}
+      </For>
+    </Show>
+  )
 }
 
 function SearchPanel(props: {
@@ -239,7 +315,11 @@ function SessionRow(props: { session: SidebarSession; groups?: SidebarGroup[] })
   )
 }
 
-function GroupBlock(props: { group: SidebarGroup; projectId: string }) {
+function GroupBlock(props: {
+  group: SidebarGroup
+  projectId: string
+  activity?: { running: number; pending: number }
+}) {
   const sidebar = useGlobalSidebar()
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = createSignal(false)
@@ -300,6 +380,12 @@ function GroupBlock(props: { group: SidebarGroup; projectId: string }) {
         >
           <span class="shrink-0 text-[10px]" style={{ color: "#777" }}>{open() ? "▾" : "▸"}</span>
           <span class="min-w-0 flex-1 truncate">{props.group.name}</span>
+          <Show when={Number(props.activity?.pending ?? 0) > 0}>
+            <span class="shrink-0 text-[10px]" style={{ color: "#C7254E" }}>待确认 {Number(props.activity?.pending ?? 0)}</span>
+          </Show>
+          <Show when={Number(props.activity?.running ?? 0) > 0}>
+            <span class="shrink-0 text-[10px]" style={{ color: "#0A59F7" }}>运行 {Number(props.activity?.running ?? 0)}</span>
+          </Show>
           <span class="shrink-0 text-[11px]" style={{ color: "#999" }}>{Number(props.group.sessionCount)}</span>
         </button>
         <button
@@ -406,6 +492,16 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
   const server = useServer()
   const shared = useMakeGroupsContext()
   const summary = () => props.summary
+  const groupActivity = (groupId: string) => {
+    let pending = 0
+    let running = 0
+    for (const item of sidebar.activity().items) {
+      if (item.groupId !== groupId) continue
+      if (item.state === "pending") pending += 1
+      else running += 1
+    }
+    return { pending, running }
+  }
   const sharedGroups = () => {
     if (!shared || !shared.groups.length) return summary().groups.items
     if (sidebar.projectByPath(server.projects.last())?.id !== summary().project.id) return summary().groups.items
@@ -428,7 +524,11 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
   return (
     <Show when={Number(summary().groupCount) > 0}>
       <SectionLabel total={Number(summary().groupCount)}>分组</SectionLabel>
-      <For each={sharedGroups()}>{(group) => <GroupBlock group={group} projectId={summary().project.id} />}</For>
+      <For each={sharedGroups()}>
+        {(group) => (
+          <GroupBlock group={group} projectId={summary().project.id} activity={groupActivity(group.id)} />
+        )}
+      </For>
       <Show when={summary().groups.nextCursor}>
         <button
           type="button"
@@ -452,6 +552,7 @@ function ProjectBlock(props: {
   onToggle: () => void
   onOpen: () => void
   openRequest?: { id: string; seq: number }
+  activity?: { running: number; pending: number }
 }) {
   const sidebar = useGlobalSidebar()
   const navigate = useNavigate()
@@ -529,6 +630,12 @@ function ProjectBlock(props: {
         >
           <span class="shrink-0 text-[10px]" style={{ color: "#777" }}>{open() ? "▾" : "▸"}</span>
           <span class="min-w-0 flex-1 truncate font-medium">{projectName(props.project)}</span>
+          <Show when={Number(props.activity?.pending ?? 0) > 0}>
+            <span class="shrink-0 text-[10px]" style={{ color: "#C7254E" }}>待确认 {Number(props.activity?.pending ?? 0)}</span>
+          </Show>
+          <Show when={Number(props.activity?.running ?? 0) > 0}>
+            <span class="shrink-0 text-[10px]" style={{ color: "#0A59F7" }}>运行 {Number(props.activity?.running ?? 0)}</span>
+          </Show>
           <Show when={props.project.pinned}>
             <span class="shrink-0 text-[10px]" style={{ color: "#F5A623" }}>★</span>
           </Show>
@@ -1069,6 +1176,7 @@ export function MakeSidebarV2() {
                     </div>
                   )}
                 </Show>
+                <ActivitySection />
                 <GlobalDraftSection />
                 <div class="mx-2 mb-1 flex items-center gap-1">
                   <button
@@ -1100,6 +1208,7 @@ export function MakeSidebarV2() {
                       onToggle={() => sidebar.setProjectExpanded(project.id, !sidebar.expandedProject(project.id))}
                       onOpen={() => sidebar.setProjectExpanded(project.id, true)}
                       openRequest={openRequest()}
+                      activity={sidebar.activity().projects.find((item) => item.projectId === project.id)}
                     />
                   )}
                 </For>
