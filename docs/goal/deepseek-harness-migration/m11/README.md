@@ -214,6 +214,7 @@
 | 第三百四十一批 | `9e300f3ad`（M11-C-5 交付归属） | 交付步骤显示 Agent 与尝试序号；app 全量 2145/278/3（10796 expect）；源码包/拒绝处置/合并/AT-10 未做 |
 | 第三百四十二批 | `3ecc929fc`（M11-C-6 待处置聚合） | Project Task Center 汇总 awaiting_disposition 步骤数；app 全量 2145/278/3（10800 expect）；submit-receipt 聚合/完整 AT-11 未做 |
 | 第三百四十三批 | `8dee7e46f`（M11-C-6 needs-operator 聚合） | Task Center 显示跨会话 needs-operator 回执数（动作仍在 dock）；app 全量 2146/278/3（10805 expect）；统一处置中心/完整 AT-11 未做 |
+| 第三百四十四批 | `01768612e`（M11-C-6 回执动作） | Task Center 中重试（同幂等键）/放弃 needs-operator 回执；app 全量 2146/278/3（10816 expect）；计划侧副作用处置未集中、完整 AT-11 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
