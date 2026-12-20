@@ -32,6 +32,7 @@
 | 第一百五十九批 | `812ad34dd` | M11-B-3 C-4 S2 goals 写桥（create/edit/pause/resume/complete/block/clear） |
 | 第一百六十批 | `e2cd1ab2d` | M11-0-13 /make 空态 gate（sessionMessagesLoaded + SessionLoadErrorGate） |
 | 第一百六十一批 | `3e0b3cad0` | M11-0-13 忙时模型切换「待生效」提示（双栈 queued-route 路由 + /make /insight composer + i18n） |
+| 第一百六十二批 | `cae401692` | M11-B-3 C-4 S2 写适配（产品写前启用 Team + CAS 冲突回读真实任务） |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -54,6 +55,7 @@
 - `812ad34dd` — M11-B-3 goals 写桥
 - `e2cd1ab2d` — M11-0-13 make 空态 gate
 - `3e0b3cad0` — M11-0-13 忙时模型切换待生效提示（queued-route 路由 + 双会话面 composer）
+- `cae401692` — M11-B-3 C-4 S2 写前启用 Team + CAS 冲突回读
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -95,7 +97,7 @@
 | --- | --- | --- | --- |
 | M11-B-1 裁决 D-C4-1…4 | DONE（按建议执行记录） | `m10/DECISIONS_PENDING.md` M11-B-1 节 | 全部落 overlay / octo_plan_* 薄包装 / 一个 Team / apply_patch 不恢复；S2 按此实施 |
 | M11-B-2 C-4 S1 只读桥接 | **DONE** | `m11/M11-B-2_c4-s1.md` | 在飞实现已复核、补测试、提交；真实 DSH 0.3 通过 |
-| M11-B-3 C-4 S2 写适配 | WIP（任务板 + goals 写桥已落地） | `m11/M11-B-3_write-bridge.md` | 控制面 task create/update/setEnabled + goal create/edit/pause/resume/complete/block/clear；冷会话 409 + CAS/Goal 错误码；stub 6 pass、真实 DSH 0.3/0.2.2 各 1 pass；**产品 task-plan/task-registry 写路径尚未切换** |
+| M11-B-3 C-4 S2 写适配 | WIP（任务板 + goals 写桥、写前启用、CAS 冲突回读） | `m11/M11-B-3_write-bridge.md` | 控制面 task create/update/setEnabled + goal 写桥；冷会话 409 + CAS/Goal 错误码；写前自动 `setEnabled(root, true)`，CAS 失配回读 `current` 任务；stub 7 pass、真实 DSH 0.3/0.2.2 各 2 pass；**产品 task-plan/task-registry 写路径尚未切换** |
 | M11-B-4 C-4 S3 清理 | 未执行 | — | |
 | M11-B-5 M10-E Agent Instance | 未执行 | — | |
 | M11-B-6 C-4 S4 / G2 验证 | 未执行 | — | |
@@ -155,6 +157,7 @@
 | M11-0-12 | schedule worker 6 pass；D-9 相关 28 pass；long-task 1 pass | app/opencode typecheck exit 0 |
 | M11-0-13 | `runtime-capability.test.ts` + `at23-i18n.test.ts` | 21 pass / 0 fail；app typecheck exit 0 |
 | M11-0-13 忙时切换提示 | app `queued-model-switch.test.ts`；真实 DSH 0.3 `m10-a1-route-intent.test.ts` + `m10-experimental-runtime-gate.test.ts` | 5 pass；4 pass；12 pass（双栈 queued-route 200/404/503）；opencode/app typecheck exit 0 |
+| M11-B-3 写前启用 / CAS 回读 | `m10-c4-s2-write-bridge.test.ts`；真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M11-B-3"` | 7 pass；各 2 pass（enabled false→true、stale current）；typecheck exit 0 |
 | M11-0-15 | opencode `process.test.ts`（Node 版本矩阵 + 进程）+ 打包脚本默认/显式源 | 5 pass；desktop/opencode typecheck exit 0 |
 | typecheck | `bun typecheck`（packages/desktop、packages/opencode） | desktop exit 0；opencode 修测试类型后 exit 0（见下轮记录） |
 

@@ -24,6 +24,7 @@
 > **第一百五十九批**：M11-B-3 C-4 S2 goals 写桥：POST /session/goal（create/edit/pause/resume/complete/block/clear）、ref 强校验、Goal 错误码；stub 6 pass、真实 DSH 0.3/0.2.2 各 1 pass。
 > **第一百六十批**：M11-0-13 /make 已加载但为空 + 有错误空态门控（sessionMessagesLoaded + SessionLoadErrorGate）；m11-0-8-coverage 4 pass。
 > **第一百六十一批（`3e0b3cad0`）**：M11-0-13 忙时模型切换「待生效」提示（`getRuntimeQueuedRoute` + Hono/HttpApi 双栈 `queued-route`，/make 两处与 /insight composer 提示，en/zh key）；app queued-model-switch 5 pass、真实 DSH 0.3 m10-a1-route-intent 4 pass 与 m10-experimental-runtime-gate 12 pass；typecheck exit 0。
+> **第一百六十二批（`cae401692`）**：M11-B-3 C-4 S2 写适配继续——任务板 create/update 写前调用 `agentTeams.setEnabled(root, true)`；CAS `TEAM_TASK_STALE_REVISION` 后重读任务板并把 `current` 任务交还调用方（不静默覆盖）；stub 7 pass，真实 DSH 0.3/0.2.2 各 2 pass；opencode typecheck exit 0。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
