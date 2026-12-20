@@ -124,7 +124,8 @@
 | 第二百五十批 | `—`（AT-13 GUI 复验） | 模型切换：composer 菜单选择 `AT07 Model 2` 成功；未发新 turn、soak 未执行 |
 | 第二百五十一批 | `—`（AT-13 下一轮尝试） | 第二模型 mock 支持后发送：出现 `Submission unconfirmed`，无新回复；实际使用未证实（夹具/agent bridge 限制） |
 | 第二百五十二批 | `07272aa64`（单写守卫） | TaskRegistry 状态写对 board-backed plan/step 拒绝（withBoardWrite 例外）；plan-board+task-plan 55/0、runtime 全量 574/240/0、真实 DSH M11-B-3 5/5、typecheck 0 |
-| 第二百五十三批 | `—`（M11-E-4 清单） | 汇总当前未执行/BLOCKED：S2 字面只读/no-step-row、S3、E-1 starting/recovering/lost、plan Dock/AT-26 受保护文件、A-6 资产/Desktop、M11-0-14 最终、M11-C 闸门 |
+| 第二百五十三批 | `—`（M11-E-4 清单） | 汇总当前未执行/BLOCKED：S2 字面只读/no-step-row、S3、E-1 starting/recovering（254 后 lost 已映射）、plan Dock/AT-26 受保护文件、A-6 资产/Desktop、M11-0-14 最终、M11-C 闸门 |
+| 第二百五十四批 | `cbd586b57`（E-1 lost） | 产品计划运行步骤 owner 退出时，仅将实际 worker 标 `lost`；B-5 单测 13/0、in-tree runtime 575/240/0、真实 DSH B-5 各 2/0；starting/recovering 仍 BLOCKED |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -273,7 +274,7 @@
 | --- | --- | --- |
 | M11-B-3 S2 字面只读索引/no-step-row | **未执行** | 当前 DSH 任务板为权威，`task-plan`/`task-registry` 仍保留 overlay/cache 行；第二百五十二批已把 TaskRegistry 状态写纳入 `withBoardWrite` 单写守卫，但字面只读、no-step-row、overlay 元数据清理未做。S2 仍 WIP。 |
 | M11-B-4 S3 清理 | **未执行** | 仅第二百三十二批删除 `pendingPlans`；其余旧表/写入路径未迁移；需先完成 S2 收口与旧表方案。 |
-| M11-B-5 E-1 `starting/recovering/lost` | **BLOCKED** | DSH 0.3 的 agent/team 状态只暴露 idle/running 与任务板 4 档；`provisioning` 仅历史 roster，`recovering/lost` 无可靠原生信号。产品侧不伪造；需 DSH 新信号或产品决策。 |
+| M11-B-5 E-1 `starting/recovering` | **BLOCKED** | DSH 0.3 的 agent/team 状态只暴露 idle/running 与任务板 4 档；`provisioning` 仅历史 roster，`starting/recovering` 无可靠原生信号。`lost` 已由产品计划运行步骤 owner 存活状态映射（第二百五十四批；仅计划 worker，无计划会话仍 unknown）。产品侧不伪造。 |
 | M11-B-5 plan Dock `hasDelegation` | **BLOCKED** | 需编辑外部并发受保护文件 `session-task-plan.tsx`；标题栏独立实例入口已满足 AT-07「主 Agent 无直接步骤仍可见」的可见性证据。 |
 | M11-0-7 AT-26 make 中文占位 | **BLOCKED** | `make/index.tsx` 属外部并发受保护文件；副标题/输入占位仍中文。 |
 | M11-0-14 D-SEC-2 Desktop per-launch/renderer、D-SEC-1① B/C/F/H | **未执行** | 需打包后 Electron 复验；server 级 Basic auth 401/200 已验证（第二百四十九批）。 |
@@ -349,6 +350,7 @@
 | M11-B-5 TeamProjection.failure | `m11-b5-agent-instance.test.ts`；真实 DSH 0.3 `service.integration.test.ts -t "M11-B-5"`；app 拓扑/a11y | 单元 11 pass；真实 DSH 1 pass；拓扑 11 pass；a11y 11 pass；app/opencode typecheck exit 0 |
 | M11-B-5 AT-07 标题栏入口组件 | app `agent-instances-entry.test.tsx`、`agent-topology.test.tsx` | 入口 2 pass（有实例显示计数与无 plan 实例树、无实例隐藏）；拓扑 12 pass；定向 14/0；app typecheck exit 0；app 全量 2101/278/3（同已知失败） |
 | M11-B-5 AT-07 GUI 重启层级 | clean G2 app + DSH 0.3 backend | backend stop/start 后重载 app：`Agents 4`、四节点父子层级保留；冷状态 `Unknown`；证据 `at07-restart.png` |
+| M11-B-5 E-1 lost | `m11-b5-agent-instance.test.ts` + activity；in-tree runtime 全量；真实 DSH 0.3/0.2.2 B-5 集成 | 13/0；575/240/0；各 2/0（含计划 lost worker）；typecheck 0 |
 | M11-0-14 D-SEC-2 auth | clean G2 backend + DSH 0.3；`OPENCODE_SERVER_PASSWORD` | `/config`/`/session`：无/错凭据 401、正确 Basic 200；Desktop per-launch 待复验 |
 | M11-0-14 AT-13 模型切换 | clean G2 app + DSH 0.3；临时第二模型 config | 模型菜单选择 `AT07 Model 2` 成功；未发新 turn；soak 未执行；证据 `at13-model-switch.png` |
 | M11-0-14 AT-13 下一轮 | clean G2 app + DSH 0.3；临时第二模型 + 双模型 mock | 发送后 `Submission unconfirmed`，无新回复；UI 切换不等于端到端使用；证据 `at13-model-turn-unconfirmed.png` |
