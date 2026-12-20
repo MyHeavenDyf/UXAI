@@ -570,6 +570,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百六十五批（M11-C-2）— Inspector 元数据（模型/目标/任务/步骤/等待原因；app 全量 2105/278/3，9800 expect）
 - 第二百六十六批（M11-C-2）— Inspector 计划段（attempts/checkpoints/evidence；app 全量 2105/278/3，9850 expect）
 - 第二百六十七批（M11-C-2）— DSH assistant attempt（seq+usage；app 全量 2105/278/3，9860 expect）
+- 第二百六十八批（M11-C-3）— DSH 事件时间线 + type 筛选 + Inspector/Timeline 双 tab（app 全量 2107/278/3，9907 expect）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
