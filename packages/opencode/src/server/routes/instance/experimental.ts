@@ -446,7 +446,10 @@ export const ExperimentalRoutes = lazy(() =>
                 directory: query.directory,
                 search: query.search,
                 roots: queryBoolean(query.roots),
-                limit,
+                // The in-tree query already fetched `limit + 1` rows to detect a
+                // next page; the runtime merge must keep that extra row too, or
+                // `hasMore` below can never be true in DSH mode.
+                limit: limit + 1,
                 ...(query.archived === undefined ? {} : { archived: queryBoolean(query.archived) }),
                 ...(query.pinned === undefined ? {} : { pinned: queryBoolean(query.pinned) ?? undefined }),
                 ...(query.order === undefined ? {} : { order: query.order }),
