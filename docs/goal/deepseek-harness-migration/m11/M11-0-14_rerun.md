@@ -121,3 +121,13 @@
 - typecheck：opencode / app / ui / desktop 均 exit 0。
 - 证据：`m11/evidence/m11-b6/full-matrix-dd6fcc542.txt`；M11-B-6/G2 报告已同步当前代码。
 - 结论：runtime 全绿；server DSH 多 1 条测试隔离 flake（隔离复跑通过、in-tree 全量无此失败，无产品代码路径证据）；重打包、最终 GUI 全路径、最终 SHA 重签仍未执行；G2 仍 NOT ACHIEVED（S2/S3、AT-07 plan Dock 残余）。
+
+## 8. 2026-12-21 复验（第三百五十九批，code `6e6e21f92`）
+
+- `packages/opencode` typecheck：exit 0。
+- `test/server` in-tree 全量（未设置 DSH env）：**317 pass / 1 todo / 5 fail**（323 tests / 54 files，95.89s），exit 1；5 条仍为 UI fallback 503（缺失嵌入式 UI 资产），与既有 in-tree 基线一致。
+- 本次修复的 route-parameter 失败：legacy Hono `/experimental/runtime/session/:sessionID/trace` 未声明 `fromSeq`/`limit` query，与 Effect HttpApi contract 不一致；补 query validator 后 `httpapi-bridge` route-parameter 定向测试 **1 pass / 0 fail**，server 全量从 316/1/6 变为 317/1/5。
+- `test/runtime`（未设置 DSH env）：**581 pass / 242 skip / 0 fail**（823 tests / 102 files，40.89s），exit 0；这是 in-tree 口径，不替代 0.3/0.2.2 DSH 全量。
+- `packages/desktop` typecheck：exit 0；desktop 全量 **338 pass / 0 fail / 816 expect**（31 files，49.09s），exit 0。
+- `packages/app` 最近一次全量（签收时间批）：**2152 pass / 278 fail / 3 errors**（2430 tests / 234 files，10914 expect）；app 仍含外部并发改动。
+- 未重打包、未执行最终 SHA GUI 全路径、未执行 D-SEC-2/D-SEC-1① Desktop 检查；server DSH 0.3 全量未在本批重跑。M11-0-14 仍未完成。
