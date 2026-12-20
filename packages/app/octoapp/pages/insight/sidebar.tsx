@@ -7,6 +7,7 @@ import { useScheduleSessions } from "@/hooks/use-schedule-sessions"
 import { tracker } from "@/utils/tracker"
 import { trackInsight } from "./utils/interaction-tracking"
 import type { Session } from "@opencode-ai/sdk/v2/client"
+import { useLanguage } from "@/context/language"
 
 export const SIDEBAR_WIDTH_KEY = "octo:insight:sidebar-width"
 export const SIDEBAR_MIN_W = 200
@@ -23,6 +24,7 @@ export function initialSidebarWidth(): number {
 }
 
 export function InsightSidebar(props: { top?: JSX.Element; bottom?: JSX.Element; onWidthChange?: (w: number) => void }): JSX.Element {
+  const language = useLanguage()
   const [width, setWidth] = createSignal(initialSidebarWidth())
   const globalSDK = useGlobalSDK()
   const projectDir = useProjectDir()
@@ -122,8 +124,8 @@ export function InsightSidebar(props: { top?: JSX.Element; bottom?: JSX.Element;
         buildSessionRoute={(s: Session) => `/insight/${s.id}`}
         buildNewRoute={() => "/insight"}
         buildDeleteFallback={() => "/insight"}
-        sectionTitle="最近"
-        newButtonText="新建对话"
+        sectionTitle={language.t("sidebar.recent")}
+        newButtonText={language.t("sidebar.newChat")}
         trackerModule="insight"
         isScheduledSession={isScheduledSession}
         scheduleError={scheduleError()}

@@ -2,8 +2,10 @@ import { DialogProjectOnboarding } from "@/components/dialog-project-onboarding"
 import { useProjectSelection } from "@/hooks/use-project-selection"
 import { createSignal, Show } from "solid-js"
 import type { JSX } from "solid-js"
+import { useLanguage } from "@/context/language"
 
 export function ProjectInfo(props: { onOpen?: () => void } = {}): JSX.Element {
+  const language = useLanguage()
   const [visible, setVisible] = createSignal(false)
   const selection = useProjectSelection({ keepFrozen: visible })
 
@@ -55,7 +57,9 @@ export function ProjectInfo(props: { onOpen?: () => void } = {}): JSX.Element {
             <div style={{ "font-size": "12px", "line-height": "20px", color: "rgba(0,0,0,0.6)", "margin-top": "4px", display: "flex", "align-items": "center" }}>
               <span style={{ "overflow": "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>{domainProductLine()}</span>
               <span style={{ display: "inline-block", "margin-left": "4px", "margin-right": "4px", width: "1px", height: "10px", background: "rgba(0,0,0,0.1)" }}></span>
-              <span style={{ "overflow": "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>当前版本：{versionLabel()}</span>
+              <span style={{ "overflow": "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
+                {language.t("sidebar.currentVersion", { version: versionLabel() })}
+              </span>
             </div>
           </div>
         </div>

@@ -1,4 +1,5 @@
 import { Show, For, Index, Match, Switch, createEffect, createSignal, onCleanup, type JSX } from "solid-js"
+import { useLanguage } from "@/context/language"
 
 export function ScrollableText(props: { text: string; hovered: boolean }) {
   const [isTruncated, setIsTruncated] = createSignal(false)
@@ -184,8 +185,9 @@ export type SessionListItemProps = {
 
 export function SessionListItem(props: SessionListItemProps) {
   const notification = useNotification()
+  const language = useLanguage()
   const isRenaming = () => props.renamingId === props.session.id
-  const title = () => sessionTitle(props.session.title) || "无标题"
+  const title = () => sessionTitle(props.session.title) || language.t("sidebar.untitled")
 
   const [isTruncated, setIsTruncated] = createSignal(false)
   const [isHovered, setIsHovered] = createSignal(false)
@@ -479,6 +481,7 @@ export type SessionListProps = {
  * ```
  */
 export function SessionList(props: SessionListProps) {
+  const language = useLanguage()
   return (
     <div class="flex flex-col mb-[2px]">
       <Show
@@ -496,7 +499,9 @@ export function SessionList(props: SessionListProps) {
               when={props.itemsDraggable && !props.isOnboarding}
               fallback={
                 <div class="pl-[40px] pr-[8px] py-[5px] text-[12px] leading-[20px]" style={{ color: "var(--octo-text-secondary, #777777)" }}>
-                  {props.isOnboarding ? "请先选择项目目录" : (props.emptyText ?? "暂无对话")}
+                  {props.isOnboarding
+                    ? language.t("sidebar.selectProjectDir")
+                    : (props.emptyText ?? language.t("sidebar.noChats"))}
                 </div>
               }
             >
@@ -516,8 +521,8 @@ export function SessionList(props: SessionListProps) {
                 onDrop={(e) => { e.preventDefault(); props.onEmptyDrop?.(e) }}
               >
                 {props.plainEmptyDropZone
-                  ? (props.emptyText ?? "暂无对话")
-                  : <span class="text-[12px]" style={{ color: "rgba(0,0,0,0.35)" }}>拖拽到此处</span>
+                  ? (props.emptyText ?? language.t("sidebar.noChats"))
+                  : <span class="text-[12px]" style={{ color: "rgba(0,0,0,0.35)" }}>{language.t("sidebar.dragHere")}</span>
                 }
               </div>
             </Show>
@@ -615,7 +620,7 @@ export function SessionList(props: SessionListProps) {
               class="w-full text-left rounded-[8px] text-[12px] leading-[20px] transition-colors flex items-center hover:bg-surface-base-hover disabled:opacity-60"
               style={{ height: "36px", padding: "0 24px 0 40px", color: "rgba(0,0,0,0.6)" }}
             >
-              {props.loadingMore ? "加载中…" : "加载更多"}
+              {props.loadingMore ? language.t("sidebar.loadingMore") : language.t("sidebar.loadMore")}
             </button>
           </Show>
         </Show>

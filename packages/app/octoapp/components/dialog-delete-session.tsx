@@ -5,7 +5,7 @@ import { Button } from "@opencode-ai/ui/button"
 import { useLanguage } from "@/context/language"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 
-export function DialogDeleteSession(props: { name: string; kind?: "画布" | "对话"; onDelete: () => Promise<unknown> }) {
+export function DialogDeleteSession(props: { name: string; kind?: string; onDelete: () => Promise<unknown> }) {
   const language = useLanguage()
   const dialog = useDialog()
 
@@ -13,16 +13,16 @@ export function DialogDeleteSession(props: { name: string; kind?: "画布" | "�
   const handleDelete = async () => {
     if (state.busy) return
     setState({ busy: true, error: "" })
-    await props.onDelete().then(() => dialog.close()).catch((error: unknown) => setState("error", error instanceof Error ? error.message : "删除失败，请重试"))
+    await props.onDelete().then(() => dialog.close()).catch((error: unknown) => setState("error", error instanceof Error ? error.message : language.t("session.delete.failed")))
     setState("busy", false)
   }
 
   return (
-    <Dialog title={props.kind ? `确定删除该${props.kind}吗` : language.t("session.delete.title")} fit class="delete-dialog">
+    <Dialog title={props.kind ? language.t("session.delete.kindTitle", { kind: props.kind }) : language.t("session.delete.title")} fit class="delete-dialog">
       <div class="flex flex-col gap-4">
         <div class="flex flex-col gap-1">
           <span class="text-14-regular text-text-strong">
-            {props.kind ? `删除后，该${props.kind}将从列表中消失。此操作不可撤销。` : language.t("session.delete.confirm", { name: props.name })}
+            {props.kind ? language.t("session.delete.kindConfirm", { kind: props.kind }) : language.t("session.delete.confirm", { name: props.name })}
           </span>
         </div>
         <Show when={state.error}><p role="alert">{state.error}</p></Show>

@@ -124,7 +124,7 @@ async function scheduleSidebarHarness(sessions: Session[]) {
     spyOn(syncContext, "useGlobalSync").mockReturnValue({ child: () => [createStoreCompat(), () => {}] } as unknown as ReturnType<
       typeof syncContext.useGlobalSync
     >),
-    spyOn(languageContext, "useLanguage").mockReturnValue({ t: (key: string) => key } as unknown as ReturnType<
+    spyOn(languageContext, "useLanguage").mockReturnValue({ t: (key: string) => key === "sidebar.schedule" ? "定时任务" : key } as unknown as ReturnType<
       typeof languageContext.useLanguage
     >),
     spyOn(layoutContext, "useLayout").mockReturnValue({} as ReturnType<typeof layoutContext.useLayout>),

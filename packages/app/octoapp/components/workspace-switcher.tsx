@@ -187,7 +187,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
           overflow: "hidden",
         }}
       >
-        <Show when={props.value} fallback={<span class="text-text-weak text-[14px]">选择文件夹</span>}>
+        <Show when={props.value} fallback={<span class="text-text-weak text-[14px]">{language.t("onboarding.selectFolder")}</span>}>
           <span
             class="text-[14px] font-mono text-text-base overflow-hidden truncate"
             style={{
@@ -243,7 +243,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" class="shrink-0">
                 <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
               </svg>
-              <span class="octo-ws-item-name">选择文件夹</span>
+              <span class="octo-ws-item-name">{language.t("onboarding.selectFolder")}</span>
             </button>
           </div>
         </Portal>

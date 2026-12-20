@@ -6,6 +6,7 @@ import type { JSX } from "solid-js"
 import type { Domain, ProductLine, Product, Version } from "@/network/types"
 
 import { fetchVersions, topVersion, cancelTopVersion } from "@/network/pipelineRequest"
+import { useLanguage } from "@/context/language"
 interface ProjectInfoDialogContentProps {
   domain?: Domain
   productLine?: ProductLine
@@ -29,6 +30,7 @@ function PinIcon(props: { filled: boolean }) {
 const versionEmptyHintStyle = { padding: "12px 16px", "text-align": "center", color: "rgba(0,0,0,0.4)", "font-size": "13px" } as const
 
 export function ProjectInfoDialogContent(props: ProjectInfoDialogContentProps): JSX.Element {
+  const language = useLanguage()
   const [store, setStore] = createStore({
     domain: props.domain,
     productLine: props.productLine,
@@ -97,7 +99,7 @@ export function ProjectInfoDialogContent(props: ProjectInfoDialogContentProps): 
         </Show>
         <span style={{ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>{o.name}</span>
         <Show when={o.isEnd}>
-          <span class="closed-label">已结项</span>
+          <span class="closed-label">{language.t("onboarding.closed")}</span>
         </Show>
         <span
           class="pin-action-icon"
@@ -110,11 +112,11 @@ export function ProjectInfoDialogContent(props: ProjectInfoDialogContentProps): 
     )
   }
 
-  const versionNoDataContent = <div style={versionEmptyHintStyle}>无数据</div>
+  const versionNoDataContent = <div style={versionEmptyHintStyle}>{language.t("onboarding.noData")}</div>
 
   const versionEmptyContent = () =>
     versionOptions.loading
-      ? <div style={versionEmptyHintStyle}>加载中...</div>
+      ? <div style={versionEmptyHintStyle}>{language.t("onboarding.loading")}</div>
       : versionNoDataContent
 
   const versionSelectTriggerStyle = {
@@ -153,7 +155,7 @@ export function ProjectInfoDialogContent(props: ProjectInfoDialogContentProps): 
         value={(o) => String(o.id)}
         label={(o) => o.name}
         children={versionItemContent}
-        placeholder="选择版本"
+        placeholder={language.t("onboarding.selectVersion")}
         emptyContent={versionEmptyContent()}
         disabled={props.disabled}
         allowDuplicateSelectionEvents={false}

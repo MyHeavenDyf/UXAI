@@ -2,6 +2,7 @@ import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
 import { Portal } from "solid-js/web"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { tracker } from "@/utils/tracker"
+import { useLanguage } from "@/context/language"
 
 // 关联代码仓弹窗:根据所选本地文件夹检测是否已配置 git remote origin,
 // 已配置则只读展示 URL;未配置则让用户输入地址后调用后端完成 git init + remote add。
@@ -19,6 +20,7 @@ type RemoteStatus = "loading" | "found" | "not-found" | "no-directory"
 
 export function DialogRepoAssociate(props: DialogRepoAssociateProps) {
   const globalSDK = useGlobalSDK()
+  const language = useLanguage()
 
   // status: 控制弹窗内容切换;existingRemote: 已有远程地址(只读展示);repoUrl: 用户输入的新地址
   const [status, setStatus] = createSignal<RemoteStatus>("loading")
@@ -81,7 +83,7 @@ export function DialogRepoAssociate(props: DialogRepoAssociateProps) {
             ? err.message
             : typeof err === "string"
               ? err
-              : "关联代码仓失败"
+              : language.t("onboarding.repoFailed")
         setError(message)
       })
       .finally(() => setSubmitting(false))
@@ -141,7 +143,7 @@ export function DialogRepoAssociate(props: DialogRepoAssociateProps) {
           class="flex flex-col"
           role="dialog"
           aria-modal="true"
-          aria-label="关联代码仓"
+          aria-label={language.t("onboarding.repo")}
           style={{
             width: "452px",
             "box-sizing": "border-box",
@@ -152,26 +154,26 @@ export function DialogRepoAssociate(props: DialogRepoAssociateProps) {
           }}
         >
           <div style={{ "font-weight": 500, "font-size": "18px", "line-height": "24px", color: "var(--octo-text-base, #191919)" }}>
-            关联代码仓
+            {language.t("onboarding.repo")}
           </div>
 
           {/* 内容区:预留 min-height 避免 loading → found/not-found 切换时弹窗高度闪变 */}
           <div style={{ "min-height": "108px", width: "100%" }}>
             <Show when={status() === "no-directory"}>
               <div style={{ "font-size": "14px", "line-height": "20px", color: "var(--octo-text-weak, rgba(0,0,0,0.45))", "margin-top": "16px", "text-align": "left", width: "100%" }}>
-                请先选择关联本地文件夹
+                {language.t("onboarding.selectFolderFirst")}
               </div>
             </Show>
 
             <Show when={status() === "loading"}>
               <div style={{ "font-size": "14px", "line-height": "20px", color: "var(--octo-text-weak, rgba(0,0,0,0.45))", "margin-top": "16px", "text-align": "left", width: "100%" }}>
-                正在检测代码仓...
+                {language.t("onboarding.detectingRepo")}
               </div>
             </Show>
 
             <Show when={status() === "found"}>
               <div style={{ "font-weight": 500, "font-size": "14px", "line-height": "20px", "text-align": "left", "margin-top": "16px", width: "100%", color: "var(--octo-text-base, #191919)" }}>
-                当前代码仓地址
+                {language.t("onboarding.currentRepo")}
               </div>
               <div
                 style={{
@@ -198,7 +200,7 @@ export function DialogRepoAssociate(props: DialogRepoAssociateProps) {
             <Show when={status() === "not-found"}>
               <div style={{ "font-weight": 500, "font-size": "14px", "line-height": "20px", "text-align": "left", "margin-top": "16px", width: "100%", color: "var(--octo-text-base, #191919)" }}>
                 <span style={{ color: "var(--octo-danger, #ef4444)", "font-size": "12px", "margin-right": "2px" }} aria-hidden="true">*</span>
-                <span>关联代码仓地址</span>
+                <span>{language.t("onboarding.repoAddress")}</span>
               </div>
 
               <input
@@ -209,7 +211,7 @@ export function DialogRepoAssociate(props: DialogRepoAssociateProps) {
                 }}
                 onFocus={() => setInputFocused(true)}
                 onBlur={() => setInputFocused(false)}
-                placeholder="请输入代码仓地址"
+                placeholder={language.t("onboarding.repoPlaceholder")}
                 aria-required="true"
                 aria-invalid={showFormatError()}
                 class="w-full"
@@ -231,7 +233,7 @@ export function DialogRepoAssociate(props: DialogRepoAssociateProps) {
 
               <div style={{ width: "100%", "min-height": "20px", display: "flex", "align-items": "center", gap: "4px", "margin-top": "4px" }}>
                 <Show when={showFormatError()}>
-                  <span style={{ "font-size": "12px", color: "var(--octo-danger, #ef4444)" }}>地址格式不正确，请输入有效的代码仓地址</span>
+                  <span style={{ "font-size": "12px", color: "var(--octo-danger, #ef4444)" }}>{language.t("onboarding.invalidRepo")}</span>
                 </Show>
                 <Show when={error()}>
                   <span style={{ "font-size": "12px", color: "var(--octo-danger, #ef4444)" }}>{error()}</span>
@@ -256,7 +258,7 @@ export function DialogRepoAssociate(props: DialogRepoAssociateProps) {
                 cursor: "pointer",
               }}
             >
-              取消
+              {language.t("onboarding.cancel")}
             </button>
             <button
               type="button"
@@ -274,8 +276,8 @@ export function DialogRepoAssociate(props: DialogRepoAssociateProps) {
                 cursor: canConfirm() ? "pointer" : "default",
               }}
             >
-              <Show when={submitting()} fallback="确定">
-                关联中...
+              <Show when={submitting()} fallback={language.t("onboarding.confirm")}>
+                {language.t("onboarding.associating")}
               </Show>
             </button>
           </div>

@@ -12,8 +12,10 @@ import { usePermission } from "@/context/permission"
 import { useLayout } from "@/context/layout"
 import { SidebarShell } from "@/components/sidebar-shell"
 import { SessionList } from "@/components/session-list"
+import { useLanguage } from "@/context/language"
 
 export function OctoSidebar() {
+  const language = useLanguage()
   const globalSDK = useGlobalSDK()
   const globalSync = useGlobalSync()
   const navigate = useNavigate()
@@ -164,7 +166,7 @@ export function OctoSidebar() {
 
   return (
     <SidebarShell
-      newButtonText="新建对话"
+      newButtonText={language.t("sidebar.newChat")}
       onNewClick={newSession}
       sectionTitle="Octo Insight"
       sectionIcon={() => <img src="/insightIcon.svg" alt="" style={{ width: "20px", height: "20px" }} />}

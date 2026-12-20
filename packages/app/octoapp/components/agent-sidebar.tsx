@@ -1033,7 +1033,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
     const mod = props.trackerModule ?? "session"
     tracker.interaction({ module: mod, name: "move-session-to-group" })
     if (session.pinned) void togglePin(session.id, { skipRestore: true })
-    void Promise.resolve(props.onMoveToGroup?.(session, groupId)).catch((error: unknown) => showToast({ title: "移动分组失败", description: error instanceof Error ? error.message : String(error) }))
+    void Promise.resolve(props.onMoveToGroup?.(session, groupId)).catch((error: unknown) => showToast({ title: language.t("sidebar.moveGroupFailed"), description: error instanceof Error ? error.message : String(error) }))
     closeContextMenu()
   }
 
@@ -1046,7 +1046,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
       await globalSDK.createClient({ directory: session.directory }).session.update({ sessionID: session.id, sort_order: order }, { throwOnError: true })
       const index = sessionList.findIndex((item) => item.id === session.id)
       if (index >= 0) setSessionList(index, "sort_order", order)
-    }).catch((error: unknown) => showToast({ title: "移出分组失败", description: error instanceof Error ? error.message : String(error) }))
+    }).catch((error: unknown) => showToast({ title: language.t("sidebar.removeGroupFailed"), description: error instanceof Error ? error.message : String(error) }))
   }
 
   function handleCreateGroupForSession(session: Session) {
@@ -1065,13 +1065,13 @@ export function AgentSidebar(props: AgentSidebarProps) {
 
   function startRename(session: Session) {
     setRenamingId(session.id)
-    setRenameDraft(sessionTitle(session.title) || "无标题")
+    setRenameDraft(sessionTitle(session.title) || language.t("sidebar.untitled"))
   }
 
   async function saveRename(session: Session) {
     const draft = renameDraft().trim()
     if (!draft || !session.id) { setRenamingId(null); return }
-    if (draft === (sessionTitle(session.title) || "无标题")) { setRenamingId(null); return }
+    if (draft === (sessionTitle(session.title) || language.t("sidebar.untitled"))) { setRenamingId(null); return }
     const idx = sessionList.findIndex((s) => s.id === session.id)
     if (idx >= 0) setSessionList(idx, "title", draft)
     setRenamingId(null)
@@ -1082,7 +1082,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
       await client.session.update({ sessionID: session.id, title: draft })
       window.dispatchEvent(new CustomEvent("octo:session-renamed", { detail: { sessionID: session.id, title: draft } }))
     } catch (err) {
-      showToast({ title: "重命名失败", description: err instanceof Error ? err.message : String(err) })
+      showToast({ title: language.t("sidebar.renameFailed"), description: err instanceof Error ? err.message : String(err) })
       if (idx >= 0) setSessionList(idx, "title", session.title)
     }
     // If renamed session is the active one, scroll to it
@@ -1149,7 +1149,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
     dialog.show(() => (
       <DialogDeleteSession
         name={sessionTitle(session.title) ?? language.t("command.session.new")}
-        kind={props.studioLayout ? session.studio_mode === "board" ? "画布" : "对话" : undefined}
+        kind={props.studioLayout ? session.studio_mode === "board" ? language.t("sidebar.canvas") : language.t("sidebar.conversation") : undefined}
         onDelete={() => deleteSession(session)}
       />
     ))
@@ -1240,7 +1240,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
   const renderScheduleSection = () => (
     <Show when={scheduledSessions().length > 0 || props.scheduleError || props.scheduleLoading}>
       <SidebarSectionHeader
-        title="定时任务"
+        title={language.t("sidebar.schedule")}
         icon={() => <IconScheduleClock size={16} class="text-[#777777]" />}
         collapsed={scheduleCollapsed()}
         onToggleCollapse={() => {
@@ -1266,7 +1266,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
           stable={stable() || (!!props.showFirstPageEarly && scheduledSessions().length > 0)}
           hoverOnActive
           leading={() => <IconScheduleClock size={16} class="text-[rgba(0,0,0,0.6)]" />}
-          emptyText="暂无定时任务"
+          emptyText={language.t("sidebar.noScheduledTasks")}
           onSessionClick={handleSessionClick}
           onSessionContextMenu={handleSessionContextMenu}
           onSessionActionClick={handleSessionContextMenu}
@@ -1282,7 +1282,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
         onNavigation={props.onNavigation}
         showProjectInfo={props.showProjectInfo}
         showBottomNav={props.showBottomNav}
-        newButtonText={props.newButtonText ?? "新建对话"}
+        newButtonText={props.newButtonText ?? language.t("sidebar.newChat")}
         onNewClick={newSession}
         sectionTitle={props.sectionTitle}
         hideSectionHeader={!!props.renderRecent}
@@ -1313,7 +1313,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
                 }}
               >
                 <SidebarSectionHeader
-                  title="置顶"
+                  title={language.t("sidebar.pinned")}
                   collapsed={pinnedCollapsed()}
                   onToggleCollapse={() => {
                     tracker.interaction({ module: props.trackerModule ?? "session", name: "toggle-pinned-section" })

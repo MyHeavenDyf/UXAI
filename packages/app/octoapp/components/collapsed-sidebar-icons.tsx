@@ -4,6 +4,7 @@ import { ProjectInfo } from "@/components/project-info"
 import { IconSkill, IconSettings } from "@/pages/_shell/icons"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { DialogSettings } from "@/components/dialog-settings"
+import { useLanguage } from "@/context/language"
 
 type IconName = ComponentProps<typeof Icon>["name"]
 
@@ -64,6 +65,7 @@ export type CollapsedSidebarIconsProps = {
  */
 export function CollapsedSidebarIcons(props: CollapsedSidebarIconsProps) {
   const dialog = useDialog()
+  const language = useLanguage()
 
   const showProject = () => props.showProject ?? true
   const showConversation = () => props.showConversation ?? true
@@ -107,7 +109,7 @@ export function CollapsedSidebarIcons(props: CollapsedSidebarIconsProps) {
               props.onConversationClick()
             }
           }}
-          title={props.conversationTitle ?? "新建对话"}
+          title={props.conversationTitle ?? language.t("sidebar.newChat")}
         >
           <Icon name={props.conversationIcon ?? "plus"} size="normal" />
         </button>
@@ -159,7 +161,7 @@ export function CollapsedSidebarIcons(props: CollapsedSidebarIconsProps) {
               props.onSkillsClick()
             }
           }}
-          title={props.skillsTitle ?? "技能库"}
+          title={props.skillsTitle ?? language.t("sidebar.skills")}
         >
           <IconSkill size={20} />
         </button>
@@ -175,7 +177,7 @@ export function CollapsedSidebarIcons(props: CollapsedSidebarIconsProps) {
             e.stopPropagation()
             props.onSettingsClick?.() ?? dialog.show(() => <DialogSettings />)
           }}
-          title={props.settingsTitle ?? "设置"}
+          title={props.settingsTitle ?? language.t("sidebar.settings")}
         >
           <IconSettings size={20} />
         </button>

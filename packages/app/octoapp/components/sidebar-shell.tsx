@@ -13,6 +13,7 @@ import {
   IconSchedule, IconSchedule1,
 } from "@/pages/_shell/icons"
 import { ScheduleBadge } from "@/components/schedule-badge"
+import { useLanguage } from "@/context/language"
 
 type IconName = ComponentProps<typeof Icon>["name"]
 
@@ -121,11 +122,11 @@ export function SidebarSectionHeader(props: {
 
 // ── NAV_ITEMS config ──
 const DEFAULT_NAV_ITEMS = [
-  { key: "schedule", label: "定时任务", Icon: IconSchedule, IconActive: IconSchedule1, trailingIcon: ScheduleBadge },
-  { key: "design_system", label: "设计系统", Icon: IconDesignSystem, IconActive: IconDesignSystem1 /*, trailingIcon: NavTrailingBetaIcon */ },
-  { key: "skill_market", label: "技能库", Icon: IconSkill, IconActive: IconSkill1 },
-  { key: "knowledge_base", label: "资产库", Icon: IconAsset, IconActive: IconAsset1 },
-  { key: "best_practice", label: "优秀实践", Icon: IconPractice, IconActive: IconPractice1 /*, trailingIcon: NavTrailingIcon */ },
+  { key: "schedule", label: "sidebar.schedule", Icon: IconSchedule, IconActive: IconSchedule1, trailingIcon: ScheduleBadge },
+  { key: "design_system", label: "sidebar.designSystem", Icon: IconDesignSystem, IconActive: IconDesignSystem1 /*, trailingIcon: NavTrailingBetaIcon */ },
+  { key: "skill_market", label: "sidebar.skills", Icon: IconSkill, IconActive: IconSkill1 },
+  { key: "knowledge_base", label: "sidebar.assets", Icon: IconAsset, IconActive: IconAsset1 },
+  { key: "best_practice", label: "sidebar.bestPractices", Icon: IconPractice, IconActive: IconPractice1 /*, trailingIcon: NavTrailingIcon */ },
 ] as const
 
 const NAV_TARGET: Record<string, "skills" | "assets" | "design_system" | "best_practices" | "schedule"> = {
@@ -216,9 +217,12 @@ export type SidebarShellProps = ParentProps & {
  */
 export function SidebarShell(props: SidebarShellProps) {
   const dialog = useDialog()
+  const language = useLanguage()
 
   const collapsed = () => props.collapsed
   const navItems = () => props.navItems ?? DEFAULT_NAV_ITEMS as unknown as SidebarShellProps["navItems"]
+  const navLabel = (item: { label: string }) =>
+    item.label.startsWith("sidebar.") ? language.t(item.label as never) : item.label
   const [settingsActive, setSettingsActive] = createSignal(false)
 
   return (
@@ -246,7 +250,7 @@ export function SidebarShell(props: SidebarShellProps) {
             onClick={props.onNewClick}
           >
             <Icon name={props.newButtonIcon ?? "plus"} size="normal" class="shrink-0" />
-            <span>{props.newButtonText ?? "新建对话"}</span>
+            <span>{props.newButtonText ?? language.t("sidebar.newChat")}</span>
           </button>
           <Show when={props.showBottomNav !== false && !props.newButtonSuffix && navItems()?.some(item => item.key === "schedule" && !item.hidden)}>
             <span
@@ -261,7 +265,7 @@ export function SidebarShell(props: SidebarShellProps) {
                 <circle cx="10" cy="10" r="6.6" />
                 <path d="M10 5.6v4.6l3 2.8M3.3 4.7l2-2M14.7 2.7l2 2M5.8 15.4l-1.6 1.8M14.2 15.4l1.6 1.8" />
               </svg>
-              <span>定时任务</span>
+              <span>{language.t("sidebar.schedule")}</span>
             </button>
           </Show>
           <Show when={props.newButtonSuffix}>
@@ -334,7 +338,7 @@ export function SidebarShell(props: SidebarShellProps) {
                     if (navTarget) props.onNavigation?.(navTarget)
                     props.onNavClick?.(item.key)
                   }}
-                  title={item.label}
+                  title={navLabel(item)}
                   classList={{
                     "w-full relative flex items-center gap-[12px] px-[12px] rounded-[4px] transition-colors text-[12px] leading-[20px]": true,
                   }}
@@ -353,7 +357,7 @@ export function SidebarShell(props: SidebarShellProps) {
                     </Show>
                   </span>
                   <span class="flex items-center gap-[4px] min-w-0 flex-1">
-                    <span class="truncate min-w-0">{item.label}</span>
+                    <span class="truncate min-w-0">{navLabel(item)}</span>
                     <Show when={item.trailingIcon}>
                       <span class="flex items-center shrink-0">{item.trailingIcon?.()}</span>
                     </Show>
@@ -381,7 +385,7 @@ export function SidebarShell(props: SidebarShellProps) {
       <div class="relative shrink-0 px-[12px] pb-[24px]" style={{ "padding-top": "0" }}>
         <button
           type="button"
-          title="设置"
+          title={language.t("sidebar.settings")}
           class="w-full relative flex items-center gap-[12px] px-[12px] rounded-[4px] transition-colors text-[12px] leading-[20px]"
           style={{
             height: "36px",
@@ -407,7 +411,7 @@ export function SidebarShell(props: SidebarShellProps) {
               <IconSettings1 size={20} />
             </Show>
           </span>
-          <span class="truncate">设置</span>
+          <span class="truncate">{language.t("sidebar.settings")}</span>
           <Show when={settingsActive()}>
             <span
               class="absolute right-0 top-1/2 rounded-l-[3px]"

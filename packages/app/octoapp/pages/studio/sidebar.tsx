@@ -250,7 +250,7 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
             }}
           />
         )}
-        sectionTitle="最近"
+        sectionTitle={language.t("sidebar.recent")}
         trackerModule="studio"
         showProjectInfo={false}
         showBottomNav={false}

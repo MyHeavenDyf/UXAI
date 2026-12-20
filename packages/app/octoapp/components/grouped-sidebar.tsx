@@ -19,6 +19,7 @@ import { tracker } from "@/utils/tracker"
 import folderLinePng from "@/pages/_shell/icons/Folder_line.png"
 import folderLineClosePng from "@/pages/_shell/icons/Folder_line_close.png"
 import folderOpenedPng from "@/pages/_shell/icons/ic_bpit_floder_opened.png"
+import { useLanguage } from "@/context/language"
 
 export type GroupedSidebarProps = Omit<
   AgentSidebarProps,
@@ -45,6 +46,7 @@ const groupExpandedByNamespace = new Map<string, boolean>()
 const expandedGroupsByNamespace = new Map<string, Set<string>>()
 
 export function GroupedSidebar(props: GroupedSidebarProps) {
+  const language = useLanguage()
   const location = useLocation()
   const navigate = useNavigate()
   const globalSync = useGlobalSync()
@@ -105,8 +107,8 @@ export function GroupedSidebar(props: GroupedSidebarProps) {
   const handleRenameGroup = (group: MakeGroup) => {
     dialog.show(() => (
       <DialogCreateGroup
-        title="编辑对话分组"
-        actionLabel="创建分组"
+        title={language.t("sidebar.editGroup")}
+        actionLabel={language.t("sidebar.createGroup")}
         initialName={group.name}
         existingNames={groups.map(g => g.name)}
         onCreate={(name) => { tracker.interaction({ module: props.trackerModule ?? "session", name: "rename-group" }); return renameGroup(group.id, name) }}
@@ -220,7 +222,7 @@ export function GroupedSidebar(props: GroupedSidebarProps) {
         return (
         <>
           <SidebarSectionHeader
-            title="分组"
+            title={language.t("sidebar.groups")}
             class="section-header-inline"
             collapsed={recentCollapsed()}
             onToggleCollapse={() => { tracker.interaction({ module: props.trackerModule ?? "session", name: "toggle-group-section" }); setRecentCollapsed(v => !v) }}
@@ -237,7 +239,7 @@ export function GroupedSidebar(props: GroupedSidebarProps) {
                 when={groups.length}
                 fallback={
                   <div class="flex items-center text-[12px] leading-[20px]" style={{ height: "36px", "padding-left": "12px", color: "var(--octo-text-secondary, #777777)" }}>
-                    暂无对话分组
+                    {language.t("sidebar.noGroups")}
                   </div>
                 }
               >
@@ -355,7 +357,7 @@ export function GroupedSidebar(props: GroupedSidebarProps) {
                           sessions={getGroupSessions(group.id)}
                           activeSessionId={api.activeSessionId()}
                           stable={api.stable() || (!!props.showFirstPageEarly && getGroupSessions(group.id).length > 0)}
-                          emptyText="暂无对话"
+                          emptyText={language.t("sidebar.noChats")}
                           hoverOnActive
                           leading={api.renderLeading}
                           onSessionClick={api.onSessionClick}
@@ -389,7 +391,7 @@ export function GroupedSidebar(props: GroupedSidebarProps) {
                     setGroupExpanded(true)
                     props.onShowMoreGroups?.()
                   }}>
-                    查看更多
+                    {language.t("sidebar.viewMore")}
                   </div>
                 </Show>
               </Show>

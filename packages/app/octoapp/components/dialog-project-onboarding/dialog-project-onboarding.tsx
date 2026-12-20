@@ -14,6 +14,7 @@ import { tracker } from "@/utils/tracker"
 import { addUserProject } from "@/network/pipelineRequest"
 import { getUser } from "@/context/auth"
 import type { Domain, ProductLine, Product, Version, VersionMember } from "@/network/types"
+import { useLanguage } from "@/context/language"
 
 interface DialogProjectOnboardingProps {
   onSelect: (data: { directory: string; domain?: Domain; productLine?: ProductLine; product?: Product; version?: Version }) => void
@@ -24,6 +25,7 @@ const joinNickNames = (list?: VersionMember[] | null) =>
   list?.map((m) => (m.nickName ?? "").trim()).filter(Boolean).join(",") || undefined
 
 export function DialogProjectOnboarding(props: DialogProjectOnboardingProps) {
+  const language = useLanguage()
   const globalSync = useGlobalSync()
   const server = useServer()
   const globalSDK = useGlobalSDK()
@@ -162,8 +164,8 @@ export function DialogProjectOnboarding(props: DialogProjectOnboardingProps) {
       >
         <Splash class="w-[80px] h-[80px]" />
         <img src="/octo-agent.png" alt="Octo Agent" style={{ width: "212px", height: "42px", "margin-top": "20px" }} />
-        <div style={{ "font-weight": 500, "font-size": "16px", "line-height": "24px", "letter-spacing": "2px", "text-align": "center", color: "rgba(110, 115, 122, 1)", "margin-top": "4px" }}>您的全能设计与调研专家</div>
-        <div style={{ "font-weight": 500, "font-size": "16px", "line-height": "19px", "text-align": "left", "margin-top": "40px", width: "100%" }}>选择项目&版本</div>
+        <div style={{ "font-weight": 500, "font-size": "16px", "line-height": "24px", "letter-spacing": "2px", "text-align": "center", color: "rgba(110, 115, 122, 1)", "margin-top": "4px" }}>{language.t("onboarding.tagline")}</div>
+        <div style={{ "font-weight": 500, "font-size": "16px", "line-height": "19px", "text-align": "left", "margin-top": "40px", width: "100%" }}>{language.t("onboarding.selectProjectVersion")}</div>
         <div style={{ width: "100%", height: "40px", "margin-top": "4px" }}>
           <ProjectInfoDialogContent
             domain={selections.domain}
@@ -182,7 +184,7 @@ export function DialogProjectOnboarding(props: DialogProjectOnboardingProps) {
         <div style={{ "font-weight": 500, "font-size": "16px", "line-height": "19px", "text-align": "left", "margin-top": "16px", width: "100%", color: "var(--octo-text-base, #191919)", display: "flex", "align-items": "center", "justify-content": "space-between" }}>
           <div style={{ display: "flex", "align-items": "center" }}>
             <span style={{ color: "var(--octo-danger, #ef4444)", "font-size": "12px", "margin-right": "2px" }} aria-hidden="true">*</span>
-            <span>关联本地文件夹</span>
+            <span>{language.t("onboarding.localFolder")}</span>
           </div>
           {/* 点击后弹出关联代码仓弹窗,检测/关联当前所选目录的远程仓库 */}
           <button
@@ -199,7 +201,7 @@ export function DialogProjectOnboarding(props: DialogProjectOnboardingProps) {
               padding: "0",
             }}
           >
-            关联代码仓
+            {language.t("onboarding.repo")}
           </button>
         </div>
 
@@ -220,7 +222,7 @@ export function DialogProjectOnboarding(props: DialogProjectOnboardingProps) {
               <circle cx="10" cy="10" r="8.5" stroke="var(--octo-danger, #ef4444)" stroke-width="1.5" />
               <path d="M7.5 7.5L12.5 12.5M12.5 7.5L7.5 12.5" stroke="var(--octo-danger, #ef4444)" stroke-width="1.5" stroke-linecap="square" />
             </svg>
-            <span id="dir-error" role="alert" style={{ "font-size": "12px", color: "var(--octo-danger, #ef4444)" }}>未选择关联本地文件夹</span>
+            <span id="dir-error" role="alert" style={{ "font-size": "12px", color: "var(--octo-danger, #ef4444)" }}>{language.t("onboarding.noLocalFolder")}</span>
           </Show>
         </div>
         <button
@@ -233,7 +235,7 @@ export function DialogProjectOnboarding(props: DialogProjectOnboardingProps) {
             cursor: hasDirectory() ? "pointer" : "default",
           }}
         >
-          确定
+          {language.t("onboarding.confirm")}
         </button>
         {/* 关联代码仓弹窗:传入当前所选目录,确认后暂存 repoUrl 并关闭 */}
         <Show when={repoDialogOpen()}>

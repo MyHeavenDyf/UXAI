@@ -4,6 +4,7 @@ import { Icon } from "@opencode-ai/ui/icon"
 import type { MakeGroup } from "@/hooks/use-make-groups"
 import trashPng from "@/pages/_shell/icons/trash.png"
 import squareAndPencilPng from "@/pages/_shell/icons/square_and_pencil.png"
+import { useLanguage } from "@/context/language"
 
 export type GroupContextMenuProps = {
   show: boolean
@@ -26,6 +27,7 @@ export type GroupContextMenuProps = {
  * delegate to callbacks.
  */
 export function GroupContextMenu(props: GroupContextMenuProps) {
+  const language = useLanguage()
   const [menuStyle, setMenuStyle] = createSignal<{ left: string; top: string; visibility: "visible" | "hidden" }>({
     left: "0px",
     top: "0px",
@@ -122,7 +124,7 @@ export function GroupContextMenu(props: GroupContextMenuProps) {
               }}
             >
               <Icon name="plus" size="small" style={{ width: "14px", height: "14px", "flex-shrink": "0", color: "rgba(0,0,0,0.6)" }} />
-              <span data-slot="dropdown-menu-item-label">新建对话</span>
+              <span data-slot="dropdown-menu-item-label">{language.t("sidebar.newChat")}</span>
             </button>
             <button
               data-slot="dropdown-menu-item"
@@ -135,7 +137,7 @@ export function GroupContextMenu(props: GroupContextMenuProps) {
               }}
             >
               <img src={squareAndPencilPng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
-              <span data-slot="dropdown-menu-item-label">重命名</span>
+              <span data-slot="dropdown-menu-item-label">{language.t("sidebar.groupRename")}</span>
             </button>
             <button
               data-slot="dropdown-menu-item"
@@ -148,7 +150,7 @@ export function GroupContextMenu(props: GroupContextMenuProps) {
               }}
             >
               <img src={trashPng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
-              <span data-slot="dropdown-menu-item-label">移除对话分组</span>
+              <span data-slot="dropdown-menu-item-label">{language.t("sidebar.groupRemove")}</span>
             </button>
           </div>
         </div>

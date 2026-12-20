@@ -3,10 +3,12 @@ import { GroupedSidebar } from "@/components/grouped-sidebar"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { useScheduleSessions } from "@/hooks/use-schedule-sessions"
 import type { Session } from "@opencode-ai/sdk/v2/client"
+import { useLanguage } from "@/context/language"
 
 const PAGE_SIZE = 30
 
 export function MakeSidebar() {
+  const language = useLanguage()
   const globalSDK = useGlobalSDK()
   const projectDir = useProjectDir()
   // 定时执行会话 → 尾部「定时任务」分区(与 insight 侧栏同一套分类)
@@ -72,8 +74,8 @@ export function MakeSidebar() {
       buildSessionRoute={(s: Session) => `/make/${s.id}`}
       buildNewRoute={() => "/make"}
       buildDeleteFallback={() => "/make"}
-      sectionTitle="最近"
-      newButtonText="新建对话"
+      sectionTitle={language.t("sidebar.recent")}
+      newButtonText={language.t("sidebar.newChat")}
       trackerModule="design"
       isScheduledSession={isScheduledSession}
       scheduleError={scheduleError()}

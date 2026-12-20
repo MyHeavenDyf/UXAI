@@ -310,6 +310,58 @@ const newKeys = [
   "insightTurn.abort",
   "insightTurn.duration.seconds",
   "insightTurn.duration.minutesSeconds",
+  "sidebar.newChat",
+  "sidebar.schedule",
+  "sidebar.designSystem",
+  "sidebar.skills",
+  "sidebar.assets",
+  "sidebar.bestPractices",
+  "sidebar.settings",
+  "sidebar.groups",
+  "sidebar.noGroups",
+  "sidebar.recent",
+  "sidebar.noChats",
+  "sidebar.noScheduledTasks",
+  "sidebar.pinned",
+  "sidebar.canvas",
+  "sidebar.conversation",
+  "sidebar.untitled",
+  "sidebar.moveGroupFailed",
+  "sidebar.removeGroupFailed",
+  "sidebar.renameFailed",
+  "sidebar.selectProjectDir",
+  "sidebar.dragHere",
+  "sidebar.loadingMore",
+  "sidebar.loadMore",
+  "sidebar.viewMore",
+  "sidebar.editGroup",
+  "sidebar.createGroup",
+  "sidebar.groupRename",
+  "sidebar.groupRemove",
+  "sidebar.currentVersion",
+  "onboarding.tagline",
+  "onboarding.selectProjectVersion",
+  "onboarding.localFolder",
+  "onboarding.repo",
+  "onboarding.repoFailed",
+  "onboarding.noLocalFolder",
+  "onboarding.confirm",
+  "onboarding.selectFolderFirst",
+  "onboarding.detectingRepo",
+  "onboarding.currentRepo",
+  "onboarding.repoAddress",
+  "onboarding.repoPlaceholder",
+  "onboarding.invalidRepo",
+  "onboarding.cancel",
+  "onboarding.associating",
+  "onboarding.closed",
+  "onboarding.noData",
+  "onboarding.loading",
+  "onboarding.selectVersion",
+  "onboarding.selectFolder",
+  "session.delete.kindTitle",
+  "session.delete.kindConfirm",
+  "session.delete.failed",
   "uploadError.empty",
   "uploadError.tooLarge",
   "uploadError.filenameEmpty",
@@ -395,6 +447,62 @@ describe("M11-0-7 AT-23", () => {
           'language.t("insightTurn.error.capacityBefore")',
         ],
       ],
+      [
+        "../../components/sidebar-shell.tsx",
+        ['language.t("sidebar.schedule")', 'language.t("sidebar.settings")', 'language.t("sidebar.newChat")'],
+      ],
+      [
+        "../../components/agent-sidebar.tsx",
+        ['language.t("sidebar.schedule")', 'language.t("sidebar.newChat")', 'language.t("sidebar.untitled")'],
+      ],
+      [
+        "../../components/session-list.tsx",
+        ['language.t("sidebar.noChats")', 'language.t("sidebar.loadMore")'],
+      ],
+      [
+        "../../components/grouped-sidebar.tsx",
+        ['language.t("sidebar.groups")', 'language.t("sidebar.noGroups")'],
+      ],
+      [
+        "../../components/group-context-menu.tsx",
+        ['language.t("sidebar.groupRename")'],
+      ],
+      [
+        "../../components/collapsed-sidebar-icons.tsx",
+        ['language.t("sidebar.skills")'],
+      ],
+      [
+        "../../components/project-info.tsx",
+        ['language.t("sidebar.currentVersion"'],
+      ],
+      [
+        "../../components/dialog-project-onboarding/dialog-project-onboarding.tsx",
+        ['language.t("onboarding.selectProjectVersion")', 'language.t("onboarding.localFolder")'],
+      ],
+      [
+        "../../components/dialog-project-onboarding/dialog-repo-associate.tsx",
+        ['language.t("onboarding.repo")', 'language.t("onboarding.detectingRepo")'],
+      ],
+      [
+        "../../components/dialog-project-onboarding/project-info-dialog-content.tsx",
+        ['language.t("onboarding.selectVersion")'],
+      ],
+      [
+        "../../components/workspace-switcher.tsx",
+        ['language.t("onboarding.selectFolder")'],
+      ],
+      [
+        "../../pages/_shell/sidebar.tsx",
+        ['language.t("sidebar.newChat")'],
+      ],
+      [
+        "../../pages/make/sidebar.tsx",
+        ['language.t("sidebar.recent")'],
+      ],
+      [
+        "../../pages/insight/sidebar.tsx",
+        ['language.t("sidebar.recent")'],
+      ],
     ]
     for (const [path, needles] of sources) {
       const source = await Bun.file(new URL(path, import.meta.url)).text()
@@ -439,6 +547,60 @@ describe("M11-0-7 AT-23", () => {
     expect(source).toContain('language.t("insightTurn.status.generating")')
     expect(source).toContain('language.t("insightTurn.copyMessage")')
     expect(source).toContain('language.t("insightTurn.files")')
+  })
+
+  test("主壳/侧栏/onboarding 关键中文标签已改走 i18n", async () => {
+    const checks: Array<[string, string[]]> = [
+      [
+        "../../components/sidebar-shell.tsx",
+        ['label: "定时任务"', '>新建对话<', 'title="设置"', '<span class="truncate">设置</span>'],
+      ],
+      [
+        "../../components/agent-sidebar.tsx",
+        ['title="定时任务"', 'emptyText="暂无定时任务"', 'title="置顶"', '"无标题"'],
+      ],
+      [
+        "../../components/session-list.tsx",
+        ['?? "暂无对话"', '"请先选择项目目录"', '"拖拽到此处"', '"加载中…"', '"加载更多"'],
+      ],
+      [
+        "../../components/grouped-sidebar.tsx",
+        ['"暂无对话分组"', 'title="分组"', 'emptyText="暂无对话"'],
+      ],
+      [
+        "../../components/group-context-menu.tsx",
+        ['>新建对话<', '>重命名<', '>移除对话分组<'],
+      ],
+      [
+        "../../components/collapsed-sidebar-icons.tsx",
+        ['?? "新建对话"', '?? "技能库"', '?? "设置"'],
+      ],
+      ["../../components/project-info.tsx", ["当前版本："]],
+      [
+        "../../components/dialog-project-onboarding/dialog-project-onboarding.tsx",
+        ['>选择项目&版本<', '>关联本地文件夹<', '>未选择关联本地文件夹<', '>确定<'],
+      ],
+      [
+        "../../components/dialog-project-onboarding/dialog-repo-associate.tsx",
+        [
+          '"关联代码仓失败"',
+          'placeholder="请输入代码仓地址"',
+          '>请先选择关联本地文件夹<',
+          '>正在检测代码仓...<',
+          '>地址格式不正确，请输入有效的代码仓地址<',
+          '>取消<',
+          '>关联中...<',
+        ],
+      ],
+      ["../../pages/make/sidebar.tsx", ['newButtonText="新建对话"', 'sectionTitle="最近"']],
+      ["../../pages/insight/sidebar.tsx", ['newButtonText="新建对话"', 'sectionTitle="最近"']],
+    ]
+    for (const [path, needles] of checks) {
+      const source = await Bun.file(new URL(path, import.meta.url)).text()
+      for (const needle of needles) {
+        expect(source, `${path} 仍含硬编码 ${needle}`).not.toContain(needle)
+      }
+    }
   })
 
   test("定时任务 schedule.* 文案 en/zh 齐全且英文无中文", async () => {
