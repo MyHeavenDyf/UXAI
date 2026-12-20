@@ -200,6 +200,7 @@
 | 第三百二十六批 | `e04b45a6b`（M11-C-5 历史验收） | 反复签收保留 verificationHistory（approver/detail/files）并在 Deliverables 显示；opencode task-plan 35/0；app 全量 2141/278/3（10719 expect）；拒绝处置/源码/合并/AT-10 未做 |
 | 第三百二十七批 | `e04b45a6b`（M11-C-6 跨工作区 Goal） | 两个 workspace 的 Goal 聚合进入 Global Goal overview（2 instances）；无代码；项目切换/AT-11 完整路径未做 |
 | 第三百二十八批 | `4dbc4796a`（M11-C-3 Last-Event-ID） | 双栈 SSE id + Last-Event-ID 回放，客户端重连携带；app 全量 2141/278/3（10719 expect）；原始 SSE/跨 Agent/四视图未做 |
+| 第三百三十批 | `0f12270d5`（M11-C-2 尝试历史） | 计划 complete/fail 写 attemptHistory，Inspector 显示；opencode task-plan 35/0；app 全量 2141/278/3（10725 expect）；逐次 evidence/四视图/GUI 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
