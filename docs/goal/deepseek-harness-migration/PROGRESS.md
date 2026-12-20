@@ -66,6 +66,7 @@
 > **第一百九十二批（`32fed472c`）**：M11-B-3 C-4 S2 board pause/resume——新增 `interruptBoardPlan`/`resumeBoardPlan`，产品 requeue 后对 running 的 DSH 任务 release；Hono/HttpApi 产品 continue/pause 路由对 board plan 走 adapter；stub plan-board 11 pass、真实 DSH 0.3/0.2.2 M11-B-3 各 4 pass（含 interrupt/resume），opencode typecheck exit 0。disposeStep board-aware、产品 API 读/SSE、host 恢复/task-bridge/jobs/S3 仍未做。
 > **第一百九十三批（`b750172d8`）**：M11-B-3 C-4 S2 board dispose——新增 `disposeBoardStep`：completed 用 operator attestation 完成 DSH 任务，pending 先 claim 再 complete；terminated/retry 保持 board pending；Hono/HttpApi 产品 dispose 路由对 board plan 走 adapter；stub plan-board 13 pass、真实 DSH 0.3/0.2.2 M11-B-3 各 4 pass（含 dispose completed），opencode typecheck exit 0。产品 API 读/SSE、host 恢复/task-bridge/jobs/S3 仍未做。
 > **第一百九十四批（`cf3a0d90f`）**：M11-B-3 C-4 S2 task-bridge 路由——create 在 flag=write 时走 `createBoardPlan`，claim/complete/fail 对 board plan 走 `PlanBoard`；真实 DSH 通过 task-bridge 创建并驱动 board plan；真实 DSH 0.3/0.2.2 M11-B-3 各 5 pass，stub plan-board 13 pass、m8-b05-bridges 25 pass，opencode typecheck exit 0。产品 API 读/SSE、host 恢复（service 侧）、jobs/S3 仍未做。
+> **第一百九十五批（`f7e798d32`）**：M11-B-3 C-4 S2 host recovery——`recoverInterruptedPlans` 跳过 `source=board` 的计划，避免第二写入与 board 任务滞留 in_progress；board-aware host recovery 留待 Phase 3（先确认 board live 再 release）。stub plan-board 14 pass、task-plan 35 pass，opencode typecheck exit 0。产品 API 读/SSE、board-aware host recovery、jobs/S3 仍未做。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
