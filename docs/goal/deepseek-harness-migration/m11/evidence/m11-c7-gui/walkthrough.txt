@@ -61,3 +61,11 @@ Screenshots:
    - Plan acceptance stayed accepted because the steps were created with verify:false; the reject verdict is
      visible on the step but not required by plan acceptance.
    - screenshot: completed-plan-signoff-form.png
+7) Project task center batch pause/cancel GUI
+   - Selected AT07 delivery plan (task_mxw6mp45_c6e7d0b4), clicked Pause: POST pause succeeded,
+     selected count returned to 0, no action error; server plan phase= paused, acceptance pending.
+   - Selected AT07 completed plan (task_mxw7hj1f_c36ddc28), clicked Cancel: POST cancel succeeded,
+     selected count returned to 0, no action error; server plan acceptance=cancelled, phase=cancelled.
+   - screenshot: project-tasks-batch.png
+   - H-2 still WIP: global Goal overview, cross-project/restart, GUI history scope; batch pause/cancel
+     now has GUI evidence.

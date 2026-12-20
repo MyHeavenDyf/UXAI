@@ -27,6 +27,7 @@
 - 走查发现 469px 高窗口下 Usage Tasks 在折叠区外；`b4f252058` 将 tab 内容放入 50vh 滚动容器（Inspector 取消内层 max-height）；复测 scrollHeight 613/clientHeight 235，Tasks 可达。
 - 人工签收 GUI（同一完成计划会话）：初始 3 个签收按钮；点击 Research 后 POST approve 成功，Research 显示 `Acceptance passed · manual`、`Signed off in workbench`、`Signed by local-operator:blue-zone-mac`，按钮数 3→2，无错误。
 - 签收表单 GUI（同会话）：Build 填写 `build sign-off note` 后 Confirm -> passed/manual，按钮 2→1；Review 填写 `review rejected` 后 Reject -> failed/manual，按钮 1→0，无错误。
+- 项目任务中心批量操作 GUI：选中 AT07 delivery plan 点 Pause -> 选中归零、无错误、服务端 phase=paused；选中 AT07 completed plan 点 Cancel -> 选中归零、无错误、服务端 acceptance=cancelled、phase=cancelled。
 
 ## 走查发现并修复
 

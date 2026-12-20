@@ -22,6 +22,7 @@
 - 模型切换追溯首片：Inspector 按真实 `request/header` 事件列出 provider/model 请求序列并标记相邻切换（`d1f1dddaa`）。
 - 项目任务中心 active/history 范围：all/active/history 按真实 acceptance 与 cancelled phase 过滤；汇总随范围变化；与搜索/acceptance 筛选/排序组合使用。
 - 项目任务中心批量操作首片：计划勾选 + 已选计数；Pause/Cancel 调用真实 POST `/agent-tasks/:planId/pause|cancel`（带 workspace directory）；执行中禁用，成功后清空选择并刷新，失败显示错误。
+- 批量操作 GUI 走查（C-7 报告）：选中 AT07 delivery plan 点 Pause，选中计数归零、无错误，服务端 phase=paused；选中 AT07 completed plan 点 Cancel，选中计数归零、无错误，服务端 acceptance=cancelled、phase=cancelled。
 
 ## 验证
 
@@ -35,7 +36,7 @@
 ## 尚未完成
 
 - **H-1**：按 Agent 与 Goal 的 token/耗时聚合首片已做（缺成员时合计未知）；usage/projection 已修正为使用 DSH session id（产品 id 会导致 404）；任务成功/失败、重试、计划验收通过与步骤验证通过率已接入（来自真实计划）；模型请求/切换追溯首片已做；启动/运行/等待时间拆分、重试/恢复完整追溯、真实 Cost/Reasoning 仍未做。
-- **H-2**：当前会话 Dock 为既有能力，项目 Task Center 首片已做并完成 GUI 走查（titlebar 项目任务入口：搜索、acceptance 筛选、排序、失败/待验收/阻塞汇总）；active/history 范围首片已做；批量 Pause/Cancel 首片已做（组件测试，未 GUI 走查）；全局 Goal 总览、跨项目/重启定位未做。
+- **H-2**：当前会话 Dock 为既有能力，项目 Task Center 首片已做并完成 GUI 走查（titlebar 项目任务入口：搜索、acceptance 筛选、排序、失败/待验收/阻塞汇总）；active/history 范围首片已做；批量 Pause/Cancel 首片已做并完成 GUI 走查；全局 Goal 总览、跨项目/重启定位未做。
 - **四视图**：titlebar 现为 Agent 拓扑 + Inspector/Timeline/DAG/Deliverables/Usage 五个 tab，仍不是任务书 M11-C-4 的完整四视图布局。
 - AT-11 未执行；M11-C-6 不得宣称 DONE。
 
