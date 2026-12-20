@@ -175,6 +175,7 @@
 | 第三百零一批 | `1855a1b57`（M11-C-1/C-2 失败路径 GUI） | 阻塞计划 task_mxw9ndj6_85530a28：research failed、build blocked；DAG 3 节点/3 层/2 impact；Inspector failed 1/1/state/lastError/autoContinue；AT-09 仍有缺口；无代码 |
 | 第三百零二批 | `2c2e3ed39`（M11-C-3 Agent 选择器） | Timeline 真实实例选择器切换 Agent；app 全量 2127/278/3（10503 expect）；无时间戳事件/SSE/AT-09 未做 |
 | 第三百零三批 | `3b8be9ef3`（M11-C-5 R-169） | 下载前文件存在校验；缺失显示错误且无 0 字节；app 全量 2127/278/3（10503 expect）；版本/原型/自动验收/AT-10 未做 |
+| 第三百零四批 | `fe2433476`（M11-C-5 预览） | HTML 严格沙箱 iframe + 图片内联预览；app 全量 2128/278/3（10524 expect）；版本/源码/ZIP/自动验收/AT-10 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
