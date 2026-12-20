@@ -38,32 +38,94 @@ function SectionLabel(props: { children: string; total?: number }) {
   )
 }
 
-function SessionRow(props: { session: SidebarSession }) {
+function SessionRow(props: { session: SidebarSession; groups?: SidebarGroup[] }) {
+  const sidebar = useGlobalSidebar()
   const navigate = useNavigate()
   const location = useLocation()
   const server = useServer()
+  const [menuOpen, setMenuOpen] = createSignal(false)
+  const [busy, setBusy] = createSignal(false)
   const active = () => location.pathname === `/make/${props.session.id}`
+  const canMove = () => !!props.session.groupId || (props.groups?.length ?? 0) > 0
   const open = () => {
     if (props.session.directory) server.projects.touch(props.session.directory)
     navigate(`/make/${props.session.id}`)
   }
+  const move = async (groupId: string | null) => {
+    if (busy()) return
+    setBusy(true)
+    setMenuOpen(false)
+    try {
+      await sidebar.moveSessionToGroup(props.session.projectId, "make", props.session.id, groupId)
+    } catch (err) {
+      showOctoToast({
+        title: "移动会话失败",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
-    <button
-      type="button"
-      class="flex h-[30px] w-full items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
-      classList={{ "bg-[rgba(10,89,247,0.08)]": active() }}
-      style={{ color: active() ? "#0A59F7" : "rgba(0,0,0,0.9)" }}
-      title={props.session.title || "未命名会话"}
-      onClick={open}
-    >
-      <Show when={props.session.pinned}>
-        <span class="shrink-0 text-[10px]" style={{ color: "#F5A623" }}>★</span>
+    <div class="flex flex-col" data-session-id={props.session.id}>
+      <div class="flex items-center gap-1">
+        <button
+          type="button"
+          class="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
+          classList={{ "bg-[rgba(10,89,247,0.08)]": active() }}
+          style={{ color: active() ? "#0A59F7" : "rgba(0,0,0,0.9)" }}
+          title={props.session.title || "未命名会话"}
+          onClick={open}
+        >
+          <Show when={props.session.pinned}>
+            <span class="shrink-0 text-[10px]" style={{ color: "#F5A623" }}>★</span>
+          </Show>
+          <span class="min-w-0 flex-1 truncate">{props.session.title || "未命名会话"}</span>
+          <Show when={props.session.scheduled}>
+            <span class="shrink-0 text-[10px]" style={{ color: "#999" }}>◷</span>
+          </Show>
+        </button>
+        <Show when={canMove()}>
+          <button
+            type="button"
+            class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
+            title="会话操作"
+            aria-label="会话操作"
+            disabled={busy()}
+            onClick={() => setMenuOpen((value) => !value)}
+          >
+            ⋯
+          </button>
+        </Show>
+      </div>
+      <Show when={menuOpen()}>
+        <div class="mx-2 mb-1 flex flex-col rounded-[8px] border border-black/10 p-1">
+          <Show when={props.session.groupId}>
+            <button
+              type="button"
+              class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+              onClick={() => void move(null)}
+            >
+              移出分组
+            </button>
+          </Show>
+          <For each={props.groups ?? []}>
+            {(group) => (
+              <Show when={group.id !== props.session.groupId}>
+                <button
+                  type="button"
+                  class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+                  onClick={() => void move(group.id)}
+                >
+                  移到 {group.name}
+                </button>
+              </Show>
+            )}
+          </For>
+        </div>
       </Show>
-      <span class="min-w-0 flex-1 truncate">{props.session.title || "未命名会话"}</span>
-      <Show when={props.session.scheduled}>
-        <span class="shrink-0 text-[10px]" style={{ color: "#999" }}>◷</span>
-      </Show>
-    </button>
+    </div>
   )
 }
 
@@ -71,14 +133,54 @@ function GroupBlock(props: { group: SidebarGroup; projectId: string }) {
   const sidebar = useGlobalSidebar()
   const navigate = useNavigate()
   const [open, setOpen] = createSignal(false)
+  const [menuOpen, setMenuOpen] = createSignal(false)
+  const [busy, setBusy] = createSignal(false)
   const entry = () => sidebar.groupSessions(props.group.id, "make")
   const toggle = () => {
     const next = !open()
     setOpen(next)
     if (next) void sidebar.loadGroupSessions(props.group.id, "make")
   }
+  createEffect(() => {
+    if (open() && !entry()) void sidebar.loadGroupSessions(props.group.id, "make")
+  })
+  const rename = async () => {
+    if (busy()) return
+    const name = window.prompt("重命名分组", props.group.name)?.trim()
+    if (!name) return
+    setBusy(true)
+    setMenuOpen(false)
+    try {
+      await sidebar.renameGroup(props.projectId, props.group.id, "make", name)
+    } catch (err) {
+      showOctoToast({
+        title: "重命名分组失败",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+  const dissolve = async () => {
+    if (busy()) return
+    if (!window.confirm("解散分组？组内会话将回到项目。")) return
+    setBusy(true)
+    setMenuOpen(false)
+    try {
+      await sidebar.dissolveGroup(props.projectId, props.group.id, "make")
+    } catch (err) {
+      showOctoToast({
+        title: "解散分组失败",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
-    <div class="flex flex-col">
+    <div class="flex flex-col" data-group-id={props.group.id}>
       <div class="flex items-center gap-1">
         <button
           type="button"
@@ -99,7 +201,36 @@ function GroupBlock(props: { group: SidebarGroup; projectId: string }) {
         >
           ＋
         </button>
+        <button
+          type="button"
+          class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
+          title="分组操作"
+          aria-label="分组操作"
+          disabled={busy()}
+          onClick={() => setMenuOpen((value) => !value)}
+        >
+          ⋯
+        </button>
       </div>
+      <Show when={menuOpen()}>
+        <div class="mx-2 mb-1 flex flex-col rounded-[8px] border border-black/10 p-1">
+          <button
+            type="button"
+            class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+            onClick={() => void rename()}
+          >
+            重命名分组
+          </button>
+          <button
+            type="button"
+            class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+            style={{ color: "#C7254E" }}
+            onClick={() => void dissolve()}
+          >
+            解散分组
+          </button>
+        </div>
+      </Show>
       <Show when={open()}>
         <div class="flex flex-col pl-4">
           <Show when={entry()?.loading}>
@@ -108,7 +239,14 @@ function GroupBlock(props: { group: SidebarGroup; projectId: string }) {
           <Show when={entry()?.error}>
             <div class="px-3 py-1 text-[11px]" style={{ color: "#C7254E" }}>{entry()!.error}</div>
           </Show>
-          <For each={entry()?.data?.items ?? []}>{(session) => <SessionRow session={session} />}</For>
+          <For each={entry()?.data?.items ?? []}>
+            {(session) => (
+              <SessionRow
+                session={session}
+                groups={sidebar.summary(props.projectId, "make")?.data?.groups.items ?? []}
+              />
+            )}
+          </For>
           <Show when={entry()?.data?.nextCursor}>
             <button
               type="button"
@@ -137,7 +275,7 @@ function PageSection(props: {
   return (
     <Show when={page().items.length > 0}>
       <SectionLabel total={Number(page().total)}>{props.label}</SectionLabel>
-      <For each={page().items}>{(session) => <SessionRow session={session} />}</For>
+      <For each={page().items}>{(session) => <SessionRow session={session} groups={props.summary.groups.items} />}</For>
       <Show when={page().nextCursor}>
         <button
           type="button"

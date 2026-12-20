@@ -169,3 +169,95 @@ test("new session page requires a target and sends one submission through create
     searchSpy.mockRestore()
   }
 })
+
+test("new session page can abandon an empty pending session", async () => {
+  const abandonCalls: string[] = []
+  const store = {
+    bootstrap: () => bootstrap,
+    error: () => undefined,
+    getDraft: async (id: string) => ({
+      id,
+      scope: "make",
+      projectId: "default",
+      revision: 1,
+      content: { text: "pending", files: [] },
+      attachments: [],
+      pendingSubmissionId: "sub1",
+      previewText: "pending",
+      contentVersion: 1,
+      nonEmpty: true,
+      timeCreated: 1,
+      timeUpdated: 1,
+    }),
+    getSubmission: async (id: string) => ({
+      id,
+      scope: "make",
+      sidebarProjectId: "default",
+      directory: "/home",
+      state: "session_created",
+      sessionId: "ses_old",
+      firstMessageId: "msg_old",
+      requestHash: "hash",
+      timeCreated: 1,
+      timeUpdated: 1,
+    }),
+    abandonSubmission: async (id: string) => {
+      abandonCalls.push(id)
+      return {
+        id,
+        scope: "make",
+        sidebarProjectId: "default",
+        directory: "/home",
+        state: "aborted",
+        sessionId: "ses_old",
+        requestHash: "hash",
+        timeCreated: 1,
+        timeUpdated: 2,
+      }
+    },
+    saveDraft: async () => {
+      throw new Error("abandon should not save the draft")
+    },
+    loadSummary: async () => {},
+    loadGroupSessions: async () => {},
+    groupSessions: () => undefined,
+    listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    associateProject: async () => undefined,
+  }
+  const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue(store as never)
+  const sdkSpy = spyOn(sdkContext, "useGlobalSDK").mockReturnValue({
+    createClient: () => {
+      throw new Error("abandon should not create a directory client")
+    },
+  } as never)
+  const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
+    lastSessionPerTab: { setNewConversation: () => {} },
+  } as never)
+  const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
+  const navigateSpy = spyOn(router, "useNavigate").mockReturnValue((() => {}) as never)
+  const searchSpy = spyOn(router, "useSearchParams").mockReturnValue([{ draft: "d1" }, () => {}] as never)
+
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(() => createComponent(MakeV2NewPage, {}), container)
+  try {
+    await Bun.sleep(0)
+    expect(container.textContent).toContain("上次发送结果尚未确认")
+    const abandon = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "放弃空会话",
+    )
+    abandon!.click()
+    await Bun.sleep(0)
+    expect(abandonCalls).toEqual(["sub1"])
+    expect(container.textContent).not.toContain("上次发送结果尚未确认")
+  } finally {
+    dispose()
+    container.remove()
+    sidebarSpy.mockRestore()
+    sdkSpy.mockRestore()
+    layoutSpy.mockRestore()
+    platformSpy.mockRestore()
+    navigateSpy.mockRestore()
+    searchSpy.mockRestore()
+  }
+})

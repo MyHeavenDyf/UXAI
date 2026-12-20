@@ -206,6 +206,64 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       return result.data
     }
 
+    async function refreshScope(projectId: string, scope: string) {
+      invalidate(projectId)
+      await loadSummary(projectId, scope, true)
+    }
+
+    async function createGroup(projectId: string, scope: DraftScope, name: string) {
+      const result = await client().groups.create({ projectId, scope, name })
+      if (!result.data) throw new Error("Sidebar group create response is empty")
+      await refreshScope(projectId, scope)
+      return result.data
+    }
+
+    async function renameGroup(projectId: string, groupId: string, scope: DraftScope, name: string) {
+      const result = await client().groups.rename({ id: groupId, projectId, scope, name })
+      if (!result.data) throw new Error("Sidebar group rename response is empty")
+      await refreshScope(projectId, scope)
+      return result.data
+    }
+
+    async function dissolveGroup(projectId: string, groupId: string, scope: DraftScope) {
+      const result = await client().groups.dissolve({ id: groupId, projectId, scope })
+      if (!result.data) throw new Error("Sidebar group dissolve response is empty")
+      setDraftVersion((value) => value + 1)
+      await refreshScope(projectId, scope)
+      return result.data
+    }
+
+    async function reorderGroups(projectId: string, scope: DraftScope, ids: string[]) {
+      const result = await client().groups.reorder({ projectId, scope, ids })
+      if (!result.data) throw new Error("Sidebar group reorder response is empty")
+      await refreshScope(projectId, scope)
+      return result.data
+    }
+
+    async function moveSessionToGroup(
+      projectId: string,
+      scope: DraftScope,
+      sessionId: string,
+      groupId: string | null,
+    ) {
+      const result = await client().sessions.group({ sessionId, scope, projectId, groupId })
+      if (!result.data) throw new Error("Sidebar session group response is empty")
+      await refreshScope(projectId, scope)
+      return result.data
+    }
+
+    async function reorderGroupSessions(
+      projectId: string,
+      scope: DraftScope,
+      groupId: string,
+      sessionIds: string[],
+    ) {
+      const result = await client().groups.reorderSessions({ id: groupId, projectId, scope, sessionIds })
+      if (!result.data) throw new Error("Sidebar group session reorder response is empty")
+      await refreshScope(projectId, scope)
+      return result.data
+    }
+
     function invalidate(projectId?: string) {
       if (!projectId) {
         setSummaries({})
@@ -219,6 +277,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
           }
         }),
       )
+      setGroupSessions({})
     }
 
     async function loadSummary(projectId: string, scope: string, force = false) {
@@ -418,6 +477,12 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       reorderProjects,
       removeProject,
       restoreProject,
+      createGroup,
+      renameGroup,
+      dissolveGroup,
+      reorderGroups,
+      moveSessionToGroup,
+      reorderGroupSessions,
       getDraft,
       saveDraft,
       consumeDraft,

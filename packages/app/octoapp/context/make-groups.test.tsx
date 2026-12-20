@@ -55,7 +55,7 @@ test("global Make groups provider wires header operations to the global sidebar 
             },
           },
           groups: {
-            create: async (args: { name: string }) => {
+            create: async (args: { name: string; projectId?: string; scope?: string }) => {
               calls.push({ name: "create", args })
               const created = group("g3", args.name)
               groups = [...groups, created]
@@ -65,7 +65,7 @@ test("global Make groups provider wires header operations to the global sidebar 
               calls.push({ name: "rename", args })
               return { data: group("g1", "Renamed") }
             },
-            dissolve: async (args: { id: string }) => {
+            dissolve: async (args: { id: string; projectId?: string; scope?: string }) => {
               calls.push({ name: "dissolve", args })
               groups = groups.filter((item) => item.id !== args.id)
               return { data: { groupId: args.id, sessionIds: [], draftIds: [] } }
@@ -92,6 +92,18 @@ test("global Make groups provider wires header operations to the global sidebar 
   }
   const sidebar = {
     projectByPath: () => ({ id: "p1", kind: "linked", path: "/tmp/a" }),
+    createGroup: async (projectId: string, scope: string, name: string) =>
+      (await sdk.client.global.sidebar.groups.create({ projectId, scope, name })).data,
+    renameGroup: async (projectId: string, groupId: string, scope: string, name: string) =>
+      (await sdk.client.global.sidebar.groups.rename({ id: groupId, projectId, scope, name })).data,
+    dissolveGroup: async (projectId: string, groupId: string, scope: string) =>
+      (await sdk.client.global.sidebar.groups.dissolve({ id: groupId, projectId, scope })).data,
+    reorderGroups: async (projectId: string, scope: string, ids: string[]) =>
+      (await sdk.client.global.sidebar.groups.reorder({ projectId, scope, ids })).data,
+    moveSessionToGroup: async (projectId: string, scope: string, sessionId: string, groupId: string | null) =>
+      (await sdk.client.global.sidebar.sessions.group({ projectId, scope, sessionId, groupId })).data,
+    reorderGroupSessions: async (projectId: string, scope: string, groupId: string, sessionIds: string[]) =>
+      (await sdk.client.global.sidebar.groups.reorderSessions({ id: groupId, projectId, scope, sessionIds })).data,
     locateSession: async () => ({
       project: { id: "p1", kind: "linked", path: "/tmp/a" },
       session: { id: "s1", projectId: "p1", groupId: "g1", scope: "make", section: "group", title: "s1" },

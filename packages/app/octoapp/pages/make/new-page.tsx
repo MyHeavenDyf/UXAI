@@ -49,6 +49,7 @@ export function MakeV2NewPage() {
   const [loading, setLoading] = createSignal(!!searchParams.draft)
   const [attachments, setAttachments] = createSignal<DraftAttachment[]>([])
   const [loadError, setLoadError] = createSignal<string>()
+  const [abandoning, setAbandoning] = createSignal(false)
   const [saving, setSaving] = createSignal(false)
   const [saveError, setSaveError] = createSignal<string>()
   const [selectorOpen, setSelectorOpen] = createSignal(!searchParams.projectId)
@@ -269,6 +270,27 @@ export function MakeV2NewPage() {
     }
   }
 
+  async function abandonPending() {
+    const id = submissionId()
+    if (!id || abandoning()) return
+    setAbandoning(true)
+    try {
+      await sidebar.abandonSubmission(id)
+      setSubmissionId(undefined)
+      setFirstMessageId(undefined)
+      setSubmittedText(undefined)
+      setSubmittedFileParts(undefined)
+      setLockedSessionId(undefined)
+      setSendError(undefined)
+      setSelectorOpen(true)
+      showOctoToast({ title: "已放弃空会话", description: "可以重新选择工作位置" })
+    } catch (err) {
+      setSendError(errorText(err))
+    } finally {
+      setAbandoning(false)
+    }
+  }
+
   async function send() {
     if (sending()) return
     const project = target()
@@ -377,6 +399,28 @@ export function MakeV2NewPage() {
         </div>
         <Show when={targetPath()}>
           <div class="truncate text-[11px]" style={{ color: "#777" }} title={targetPath()}>{targetPath()}</div>
+        </Show>
+        <Show when={lockedSessionId() && submissionId()}>
+          <div class="flex flex-wrap items-center gap-2 rounded-[10px] px-3 py-2 text-[11px]" style={{ background: "rgba(245,166,35,0.12)", color: "#8A5A00" }}>
+            <span class="min-w-0 flex-1">上次发送结果尚未确认；已创建会话，但首条消息可能还未被接受。</span>
+            <button
+              type="button"
+              class="shrink-0 hover:underline"
+              style={{ color: "#0A59F7" }}
+              onClick={() => navigate(`/make/${lockedSessionId()}`)}
+            >
+              打开会话
+            </button>
+            <button
+              type="button"
+              class="shrink-0 hover:underline"
+              style={{ color: "#C7254E" }}
+              disabled={abandoning()}
+              onClick={() => void abandonPending()}
+            >
+              放弃空会话
+            </button>
+          </div>
         </Show>
         <Show when={!lockedSessionId() && selectorOpen()}>
           <div class="flex flex-col rounded-[12px] border border-black/10 p-2">

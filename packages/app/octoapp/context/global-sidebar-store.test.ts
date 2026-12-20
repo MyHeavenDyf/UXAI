@@ -118,6 +118,26 @@ function fake(response: { summary?: typeof summary; bootstrap?: typeof bootstrap
             },
           },
           groups: {
+            create: async (args: unknown) => {
+              calls.push({ name: "group-create", args })
+              return { data: { id: "g3", projectId: "p1", scope: "make", name: "New", position: 2, sessionCount: 0, draftCount: 0, timeCreated: 1, timeUpdated: 1 } }
+            },
+            rename: async (args: unknown) => {
+              calls.push({ name: "group-rename", args })
+              return { data: { id: "g1", projectId: "p1", scope: "make", name: "Renamed" } }
+            },
+            dissolve: async (args: unknown) => {
+              calls.push({ name: "group-dissolve", args })
+              return { data: { groupId: "g1", sessionIds: [], draftIds: [] } }
+            },
+            reorder: async (args: unknown) => {
+              calls.push({ name: "group-reorder", args })
+              return { data: { ids: ["g2", "g1"] } }
+            },
+            reorderSessions: async (args: unknown) => {
+              calls.push({ name: "group-reorder-sessions", args })
+              return { data: { sessionIds: ["s2", "s1"] } }
+            },
             sessions: async (args: { cursor?: string }) => {
               calls.push({ name: "groupSessions", args })
               return { data: groupSessionPages[args.cursor ? 1 : 0] }
@@ -216,6 +236,10 @@ function fake(response: { summary?: typeof summary; bootstrap?: typeof bootstrap
             },
           },
           sessions: {
+            group: async (args: { sessionId: string; groupId: string | null }) => {
+              calls.push({ name: "session-group", args })
+              return { data: { sessionId: args.sessionId, groupId: args.groupId } }
+            },
             locate: async (args: unknown) => {
               calls.push({ name: "locate", args })
               return { data: { project: project("p1", "/tmp/a"), session: session("s1", "g1"), section: "group" } }
@@ -363,6 +387,49 @@ describe("global sidebar store", () => {
     expect(harness.calls.some((call) => call.name === "draft-save")).toBe(true)
     expect(harness.calls.some((call) => call.name === "draft-attachment-add")).toBe(true)
     expect(harness.calls.some((call) => call.name === "submission-abandon")).toBe(true)
+    expect(harness.counts().instanceCalls).toBe(0)
+  })
+
+  test("routes group and session mapping mutations through the shared store", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    await store.refreshBootstrap()
+    await store.createGroup("p1", "make", "New")
+    await store.renameGroup("p1", "g1", "make", "Renamed")
+    await store.dissolveGroup("p1", "g1", "make")
+    await store.reorderGroups("p1", "make", ["g2", "g1"])
+    await store.moveSessionToGroup("p1", "make", "s1", "g2")
+    await store.reorderGroupSessions("p1", "make", "g1", ["s2", "s1"])
+    expect(harness.calls.find((call) => call.name === "group-create")?.args).toMatchObject({
+      projectId: "p1",
+      scope: "make",
+      name: "New",
+    })
+    expect(harness.calls.find((call) => call.name === "group-rename")?.args).toMatchObject({
+      id: "g1",
+      projectId: "p1",
+      scope: "make",
+      name: "Renamed",
+    })
+    expect(harness.calls.find((call) => call.name === "group-dissolve")?.args).toMatchObject({
+      id: "g1",
+      projectId: "p1",
+      scope: "make",
+    })
+    expect(harness.calls.find((call) => call.name === "session-group")?.args).toMatchObject({
+      sessionId: "s1",
+      projectId: "p1",
+      scope: "make",
+      groupId: "g2",
+    })
+    expect(harness.calls.find((call) => call.name === "group-reorder-sessions")?.args).toMatchObject({
+      id: "g1",
+      projectId: "p1",
+      scope: "make",
+      sessionIds: ["s2", "s1"],
+    })
+    expect(store.draftVersion()).toBe(1)
+    expect(store.summary("p1", "make")?.data).toBeDefined()
     expect(harness.counts().instanceCalls).toBe(0)
   })
 

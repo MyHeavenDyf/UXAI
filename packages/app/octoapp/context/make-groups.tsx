@@ -208,21 +208,20 @@ export function GlobalMakeGroupsProvider(props: ParentProps<{ namespace?: string
 
   const addGroup = async (name: string) => {
     const id = groupProjectId()
-    const result = await client().groups.create({ projectId: id, scope, name })
-    if (!result.data) return undefined
+    const created = await sidebar.createGroup(id, scope, name)
     await loadGroups(id)
-    return result.data.id
+    return created.id
   }
 
   const renameGroup = async (groupId: string, name: string) => {
     const id = groupProjectId()
-    await client().groups.rename({ id: groupId, projectId: id, scope, name })
+    await sidebar.renameGroup(id, groupId, scope, name)
     await loadGroups(id)
   }
 
   const removeGroup = async (groupId: string) => {
     const id = groupProjectId()
-    await client().groups.dissolve({ id: groupId, projectId: id, scope })
+    await sidebar.dissolveGroup(id, groupId, scope)
     await loadGroups(id)
   }
 
@@ -236,20 +235,20 @@ export function GlobalMakeGroupsProvider(props: ParentProps<{ namespace?: string
     next.splice(sourceIndex, 1)
     const insert = targetIndex - (sourceIndex < targetIndex ? 1 : 0) + (position === "after" ? 1 : 0)
     next.splice(insert, 0, sourceId)
-    await client().groups.reorder({ projectId: id, scope, ids: next })
+    await sidebar.reorderGroups(id, scope, next)
     await loadGroups(id)
   }
 
   const moveSessionToGroup = async (sessionId: string, groupId: string, position?: number) => {
     const id = groupProjectId()
-    await client().sessions.group({ sessionId, scope, projectId: id, groupId })
+    await sidebar.moveSessionToGroup(id, scope, sessionId, groupId)
     setMapping(sessionId, { groupId, position: position ?? 0 })
     await loadGroups(id)
   }
 
   const removeSessionFromGroup = async (sessionId: string) => {
     const id = groupProjectId()
-    await client().sessions.group({ sessionId, scope, projectId: id, groupId: null })
+    await sidebar.moveSessionToGroup(id, scope, sessionId, null)
     setMapping(produce((draft) => { delete draft[sessionId] }))
     await loadGroups(id)
   }
@@ -264,7 +263,7 @@ export function GlobalMakeGroupsProvider(props: ParentProps<{ namespace?: string
 
   const reorderGroupSessions = async (groupId: string, sessionIds: string[]) => {
     const id = groupProjectId()
-    await client().groups.reorderSessions({ id: groupId, projectId: id, scope, sessionIds })
+    await sidebar.reorderGroupSessions(id, scope, groupId, sessionIds)
     setMapping(produce((draft) => {
       for (const [index, sessionId] of sessionIds.entries()) {
         if (draft[sessionId]) draft[sessionId] = { groupId, position: index }

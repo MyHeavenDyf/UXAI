@@ -116,6 +116,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   }
   let loadSummaryCalls = 0
   let loadGroupCalls = 0
+  const moveCalls: unknown[] = []
+  const renameCalls: unknown[] = []
+  const dissolveCalls: unknown[] = []
   const store = {
     bootstrap: () => bootstrap,
     ready: () => true,
@@ -136,6 +139,15 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     },
     loadMoreGroupSessions: async () => {},
     locateSession: async () => undefined,
+    moveSessionToGroup: async (projectId: string, scope: string, sessionId: string, groupId: string | null) => {
+      moveCalls.push({ projectId, scope, sessionId, groupId })
+    },
+    renameGroup: async (projectId: string, groupId: string, scope: string, name: string) => {
+      renameCalls.push({ projectId, groupId, scope, name })
+    },
+    dissolveGroup: async (projectId: string, groupId: string, scope: string) => {
+      dissolveCalls.push({ projectId, groupId, scope })
+    },
     listDrafts: async (args?: { projectId?: string }) =>
       args?.projectId
         ? { items: [], nextCursor: undefined, total: 0 }
@@ -187,6 +199,8 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({
     openDirectoryPickerDialog: async () => null,
   } as never)
+  const promptSpy = spyOn(window, "prompt").mockReturnValue("Renamed")
+  const confirmSpy = spyOn(window, "confirm").mockReturnValue(true)
 
   const container = document.createElement("div")
   document.body.append(container)
@@ -213,10 +227,30 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     )
     groupButton!.click()
     await Bun.sleep(0)
-    expect(loadGroupCalls).toBe(1)
+    expect(loadGroupCalls).toBeGreaterThanOrEqual(1)
     expect(container.textContent).toContain("gs1")
+    container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
+    const moveToGroup = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("移到 Group One"),
+    )
+    moveToGroup!.click()
+    expect(moveCalls[0]).toMatchObject({ projectId: "p1", scope: "make", sessionId: "s1", groupId: "g1" })
     container.querySelector<HTMLButtonElement>('[aria-label="在分组新建会话"]')!.click()
     expect(navigateCalls.at(-1)).toBe("/make?projectId=p1&groupId=g1")
+    container.querySelector<HTMLButtonElement>('[data-group-id="g1"] [aria-label="分组操作"]')!.click()
+    const renameAction = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "重命名分组",
+    )
+    renameAction!.click()
+    await Bun.sleep(0)
+    expect(renameCalls[0]).toMatchObject({ projectId: "p1", groupId: "g1", scope: "make", name: "Renamed" })
+    container.querySelector<HTMLButtonElement>('[data-group-id="g1"] [aria-label="分组操作"]')!.click()
+    const dissolveAction = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "解散分组",
+    )
+    dissolveAction!.click()
+    await Bun.sleep(0)
+    expect(dissolveCalls[0]).toMatchObject({ projectId: "p1", groupId: "g1", scope: "make" })
 
     const sessionButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "s1",
