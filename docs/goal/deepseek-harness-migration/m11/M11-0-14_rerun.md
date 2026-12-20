@@ -58,3 +58,4 @@
 - opencode typecheck：exit 0。
 
 仍未重打包；GUI 全路径、C-1 四入口、最终 SHA 重签仍待补；`make/index.tsx` 的副标题/输入占位中文属外部在飞；M11-0-14 未完成。
+- 第二百三十六批（code `ae2497b0e`）补 AT-07 标题栏入口组件测试 2/0；app 全量主工作树 **2101/278/3**（同 278 fail/3 errors；clean worktree 未重跑）。

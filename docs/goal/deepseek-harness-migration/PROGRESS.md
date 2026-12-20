@@ -109,6 +109,7 @@
 > **第二百三十三批（补）**：AT-30 状态更新：dispatch→jobs 混合默认开启、board 默认 write（D-C4-6）、S3 仅删除 `pendingPlans`；`task-plan`/`task-registry` 写路径与 `octo_plan_*` 逐步下线未做，AT-30 仍未达成。
 > **第二百三十四批（M11-B-4）**：S3 导出扫描——`src/runtime` 顶层导出中除已删 `pendingPlans` 外无新的无调用方编排导出；`session-view` bridge 包装按 S1/S2 宿主 API 保留，`toContentBlocks` 暂留待评估；S3 仍 WIP（旧表/写入路径迁移未做）。
 > **第二百三十五批（M11-0-14）**：最新 HEAD `8c3e2d1d9` 记录——runtime 0.3/0.2.2 各 740/9/0、server DSH 312/1/10、app 2095/278/3、desktop 338/0、typecheck 0；重打包/GUI 全路径/C-1 四入口/最终 SHA 仍待补；M11-0-14 未完成。
+> **第二百三十六批（M11-B-5）**：AT-07 标题栏入口拆出 `AgentInstancesEntryView`（接受 `instances` override）；新增 `agent-instances-entry.test.tsx`：有 4 个实例时显示计数与无 plan 实例树，无实例隐藏；定向 14/0、app typecheck 0；app 全量主工作树 2101/278/3（同 278 fail/3 errors）；真实 DSH GUI 走查与 Make Dock 仍待。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
