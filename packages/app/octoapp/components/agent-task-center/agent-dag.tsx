@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js"
+import { For, Show, createMemo } from "solid-js"
 import type { JSX } from "solid-js"
 import type { AgentTaskPlan, AgentTaskStep } from "@/context/agent-task"
 import type { RuntimeAgentInstance } from "@/utils/runtime-composition"
@@ -46,6 +46,48 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
     (plan()?.steps ?? [])
       .filter((step) => step.spec.dependsOn?.includes(stepId) === true)
       .map((step) => step.stepId)
+  const criticalPath = createMemo(() => {
+    const steps = plan()?.steps ?? []
+    const byId = new Map(steps.map((step) => [step.stepId, step]))
+    const depth = new Map<string, number>()
+    const height = new Map<string, number>()
+    const depthVisiting = new Set<string>()
+    const heightVisiting = new Set<string>()
+    const depthOf = (stepId: string): number => {
+      const cached = depth.get(stepId)
+      if (cached !== undefined) return cached
+      if (depthVisiting.has(stepId)) return 0
+      depthVisiting.add(stepId)
+      const dependencies = byId.get(stepId)?.spec.dependsOn ?? []
+      const value = dependencies.length === 0 ? 1 : Math.max(...dependencies.map(depthOf)) + 1
+      depthVisiting.delete(stepId)
+      depth.set(stepId, value)
+      return value
+    }
+    const heightOf = (stepId: string): number => {
+      const cached = height.get(stepId)
+      if (cached !== undefined) return cached
+      if (heightVisiting.has(stepId)) return 0
+      heightVisiting.add(stepId)
+      const children = steps.filter((step) => step.spec.dependsOn?.includes(stepId) === true)
+      const value = children.length === 0 ? 1 : Math.max(...children.map((step) => heightOf(step.stepId))) + 1
+      heightVisiting.delete(stepId)
+      height.set(stepId, value)
+      return value
+    }
+    steps.map((step) => depthOf(step.stepId))
+    steps.map((step) => heightOf(step.stepId))
+    const pathLength = Math.max(0, ...steps.map((step) => depth.get(step.stepId) ?? 0))
+    const critical = new Set(
+      steps
+        .filter(
+          (step) =>
+            (depth.get(step.stepId) ?? 0) + (height.get(step.stepId) ?? 0) - 1 === pathLength,
+        )
+        .map((step) => step.stepId),
+    )
+    return { critical, pathLength }
+  })
   const instanceOf = (step: AgentTaskStep) =>
     props.instances?.find((instance) => stepMatches(step, instance))
   return (
@@ -66,6 +108,11 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
             <div data-agent-dag-plan style={{ "margin-top": "4px", "font-size": "11px", "font-weight": 600 }}>
               {current().title ?? current().planId}
             </div>
+            <Show when={criticalPath().pathLength > 0}>
+              <div data-agent-dag-critical-path style={{ "margin-top": "2px", "font-size": "10px" }}>
+                {t("task.dag.criticalPath", { count: criticalPath().pathLength })}
+              </div>
+            </Show>
             <div data-agent-dag-edges style={{ "margin-top": "4px" }}>
               <For each={edges()}>
                 {(edge) => (
@@ -84,6 +131,7 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
                 return (
                   <div
                     data-agent-dag-node={step.stepId}
+                    data-agent-dag-critical={criticalPath().critical.has(step.stepId) ? "true" : undefined}
                     style={{
                       "margin-top": "6px",
                       "padding-top": "6px",
@@ -93,6 +141,9 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
                   >
                     <div style={{ "font-weight": 600 }}>
                       {step.spec.title} · {step.status}
+                      <Show when={criticalPath().critical.has(step.stepId)}>
+                        <span data-agent-dag-critical-label> {t("task.dag.critical")}</span>
+                      </Show>
                     </div>
                     <div style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
                       {t("task.dag.worker")} {step.workerAgent ?? step.spec.agent ?? "—"}

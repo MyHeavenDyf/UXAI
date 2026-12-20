@@ -238,6 +238,8 @@ export const taskTextFallback = {
   "task.dag.blocked": "阻塞",
   "task.dag.lost": "失联",
   "task.dag.lastError": "最近错误",
+  "task.dag.criticalPath": "关键路径 {{count}} 步",
+  "task.dag.critical": "关键",
   "task.deliverables.title": "交付与验收",
   "task.deliverables.empty": "暂无交付物",
   "task.deliverables.result": "结果",

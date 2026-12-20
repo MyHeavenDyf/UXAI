@@ -66,6 +66,7 @@ const plan: AgentTaskPlan = {
       title: "deploy",
       spec: { id: "deploy", title: "deploy", dependsOn: ["review"] },
     }),
+    step({ stepId: "docs", title: "docs" }),
   ],
 }
 
@@ -88,7 +89,7 @@ describe("agent plan DAG", () => {
   test("renders step nodes, dependsOn edges, blocked evidence and dependents", () => {
     const { root, dispose } = mount({})
     try {
-      expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(3)
+      expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(4)
       expect(root.querySelector('[data-agent-dag-edge="build:review"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-dag-edge="review:deploy"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-dag-node="review"] [data-agent-dag-depends-on]')?.textContent).toContain(
@@ -101,6 +102,11 @@ describe("agent plan DAG", () => {
       expect(root.querySelector('[data-agent-dag-node="review"] [data-agent-dag-last-error]')?.textContent).toContain(
         "needs review",
       )
+      expect(root.querySelector("[data-agent-dag-critical-path]")?.textContent).toContain("3")
+      expect(root.querySelector('[data-agent-dag-node="build"]')?.getAttribute("data-agent-dag-critical")).toBe("true")
+      expect(root.querySelector('[data-agent-dag-node="review"]')?.getAttribute("data-agent-dag-critical")).toBe("true")
+      expect(root.querySelector('[data-agent-dag-node="deploy"]')?.getAttribute("data-agent-dag-critical")).toBe("true")
+      expect(root.querySelector('[data-agent-dag-node="docs"]')?.getAttribute("data-agent-dag-critical")).toBeNull()
     } finally {
       dispose()
       root.remove()
