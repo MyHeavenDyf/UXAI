@@ -22,9 +22,38 @@ import { extOf, extOfUri } from "../../utils/output-type"
 import { getLargeArchiveFile } from "../../utils/archive-utils"
 import { HtmlReviewActions } from "./html-review"
 
-function copyToClipboard(text: string) {
+type ActionBarTextKey =
+  | "toast.insight.copiedToClipboard"
+  | "toast.insight.desktopCapabilityMissing.title"
+  | "toast.insight.desktopCapabilityMissing.description"
+  | "toast.insight.savedAs"
+  | "toast.insight.downloadFailed.title"
+  | "toast.insight.convertFailed.title"
+  | "toast.insight.convertFailed.description"
+  | "toast.insight.revealFailed.title"
+  | "actionBar.openLocal"
+  | "actionBar.folder"
+  | "actionBar.copy"
+  | "actionBar.refreshPreview"
+  | "actionBar.download"
+  | "actionBar.fullscreen"
+  | "actionBar.exitFullscreen"
+  | "actionBar.preview"
+  | "actionBar.code"
+  | "actionBar.archive"
+  | "actionBar.archivePreviewOnly"
+  | "actionBar.originalFormat"
+  | "actionBar.octoWhiteboardFormat"
+
+type ActionBarTranslate = (key: ActionBarTextKey, params?: Record<string, string | number | boolean>) => string
+
+function copyToClipboard(text: string, t?: ActionBarTranslate) {
   navigator.clipboard.writeText(text).then(() => {
-    showToast({ description: "已复制到剪贴板", variant: "success", duration: 2000 })
+    showToast({
+      description: t ? t("toast.insight.copiedToClipboard") : "已复制到剪贴板",
+      variant: "success",
+      duration: 2000,
+    })
   }).catch(console.error)
 }
 
@@ -160,11 +189,17 @@ async function revealUriLocal(tab: ResultTab, dir: string, sessionId: string, t?
 
 // uri 源「另存为」:始终从 url 重新拉 MCP 原始版本(不取本地工作副本/编辑后内容),
 // 让用户另存到任意目录 —— 对应「要原件就重新下载」的常规心智(与 file 类型「另存为」同义)。见 §3。
-async function downloadOriginal(tab: ResultTab, projectBase: string) {
+async function downloadOriginal(tab: ResultTab, projectBase: string, t?: ActionBarTranslate) {
   if (!tab.uri) return
   const api = getDesktopApi()
   if (typeof api?.saveFilePicker !== "function" || typeof api?.downloadResource !== "function") {
-    showToast({ title: "桌面端能力缺失", description: "缺少 saveFilePicker / downloadResource", variant: "error" })
+    showToast({
+      title: t ? t("toast.insight.desktopCapabilityMissing.title") : "桌面端能力缺失",
+      description: t
+        ? t("toast.insight.desktopCapabilityMissing.description", { api: "saveFilePicker / downloadResource" })
+        : "缺少 saveFilePicker / downloadResource",
+      variant: "error",
+    })
     return
   }
   const fname = sanitizeFilename(tab.fileName || tab.title || "download")
@@ -175,10 +210,14 @@ async function downloadOriginal(tab: ResultTab, projectBase: string) {
     console.log("[octo:resource] download-original-start", { uri: tab.uri, destPath: chosen })
     await api.downloadResource(tab.uri, chosen)
     console.log("[octo:resource] download-original-ok", { destPath: chosen })
-    showToast({ description: "已另存", variant: "success", duration: 2000 })
+    showToast({ description: t ? t("toast.insight.savedAs") : "已另存", variant: "success", duration: 2000 })
   } catch (err) {
     console.error("[octo:resource] download-original-failed", { uri: tab.uri, err })
-    showToast({ title: "下载失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+    showToast({
+      title: t ? t("toast.insight.downloadFailed.title") : "下载失败",
+      description: err instanceof Error ? err.message : String(err),
+      variant: "error",
+    })
   }
 }
 
@@ -186,20 +225,26 @@ type DownloadOption = { label: string; format: string; onClick: () => void }
 
 // 思维导图 → Octo 内网白板导入 JSON:转换后另存为 <base>_octo.json,与「原始格式」的 <base>.json 不撞名。
 // 内容违约(非导图 shape)理论上到不了这里(仅 mindmap 卡 / 嗅探为导图的 json 卡给此项),兜底给专业文案。
-function downloadOctoWhiteboard(content: string, base: string) {
+function downloadOctoWhiteboard(content: string, base: string, t?: ActionBarTranslate) {
   const octo = uxrJsonToOctoWhiteboard(stripCodeFence(content), base)
   if (!octo) {
-    showToast({ title: "转换失败", description: "当前内容不是有效的思维导图结构,无法转换为 Octo 白板格式", variant: "error" })
+    showToast({
+      title: t ? t("toast.insight.convertFailed.title") : "转换失败",
+      description: t
+        ? t("toast.insight.convertFailed.description")
+        : "当前内容不是有效的思维导图结构,无法转换为 Octo 白板格式",
+      variant: "error",
+    })
     return
   }
   downloadBlob(JSON.stringify(octo, null, 2), `${base}_octo.json`, "application/json;charset=utf-8")
 }
 
-function octoWhiteboardOption(base: string, content: string): DownloadOption {
+function octoWhiteboardOption(base: string, content: string, t?: ActionBarTranslate): DownloadOption {
   return {
-    label: "Octo 白板格式",
+    label: t ? t("actionBar.octoWhiteboardFormat") : "Octo 白板格式",
     format: "octo-whiteboard",
-    onClick: () => downloadOctoWhiteboard(content, base),
+    onClick: () => downloadOctoWhiteboard(content, base, t),
   }
 }
 
@@ -208,14 +253,15 @@ function octoWhiteboardOption(base: string, content: string): DownloadOption {
 // §7:原 table 卡独有的「导出 Markdown / CSV / Excel」多格式菜单**已随 table 退役删除,不迁到
 // markdown 卡**——一篇 markdown 可含 N 张表,导出到单个 csv 没有合理语义(xlsx 可多 sheet、
 // csv 不能;拆成多文件是另一个产品决策)。没有站得住的做法就不做,需要时另立需求。
-function downloadOptions(tab: ResultTab): DownloadOption[] {
+function downloadOptions(tab: ResultTab, t?: ActionBarTranslate): DownloadOption[] {
   const base = sanitizeFilename(tab.fileName?.replace(/\.[^.]+$/, "") || tab.title)
   const content = tab.content ?? ""
+  const originalFormat = t ? t("actionBar.originalFormat") : "原始格式"
   switch (tab.type) {
     case "html":
       return [
         {
-          label: "原始格式",
+          label: originalFormat,
           format: "html",
           onClick: () =>
             downloadBlob(stripCodeFence(content), `${base}.html`, "text/html;charset=utf-8"),
@@ -224,7 +270,7 @@ function downloadOptions(tab: ResultTab): DownloadOption[] {
     case "json":
       return [
         {
-          label: "原始格式",
+          label: originalFormat,
           format: "json",
           onClick: () =>
             downloadBlob(stripCodeFence(content), `${base}.json`, "application/json;charset=utf-8"),
@@ -232,14 +278,14 @@ function downloadOptions(tab: ResultTab): DownloadOption[] {
         // json 卡内容恰为思维导图 shape 时提供 Octo 白板导出 —— 与「渲染成 markmap」判定同源
         // (isMindmapJSON),口径一致。§4.2 后这是导图的**唯一**判定方式:不再有 mindmap 类型,
         // 也不看 business_type,一律看内容。
-        ...(isMindmapJSON(content) ? [octoWhiteboardOption(base, content)] : []),
+        ...(isMindmapJSON(content) ? [octoWhiteboardOption(base, content, t)] : []),
       ]
     case "code": {
       // 代码/纯文本(路径 C):保留原始文件名与扩展名下载
       const name = sanitizeFilename(tab.fileName || `${base}.txt`)
       return [
         {
-          label: "原始格式",
+          label: originalFormat,
           format: name.split(".").pop() || "txt",
           onClick: () => downloadBlob(content, name, "text/plain;charset=utf-8"),
         },
@@ -248,7 +294,7 @@ function downloadOptions(tab: ResultTab): DownloadOption[] {
     default:
       return [
         {
-          label: "原始格式",
+          label: originalFormat,
           format: "md",
           onClick: () => downloadBlob(content, `${base}.md`, "text/markdown;charset=utf-8"),
         },
@@ -330,8 +376,8 @@ export function ActionBar(props: {
   const archiveTitle = () => {
     const e = archiveSizeError()
     if (e) return e
-    if (props.tab.type === "html" && props.viewMode === "source") return "请切换到预览视图后再归档"
-    return "归档"
+    if (props.tab.type === "html" && props.viewMode === "source") return language.t("actionBar.archivePreviewOnly")
+    return language.t("actionBar.archive")
   }
 
   function handleArchiveClick() {
@@ -346,7 +392,7 @@ export function ActionBar(props: {
       const tab = props.tab
       const filename = tab.fileName || sanitizeFilename(tab.title) || "download"
       if (tab.content != null && ["html", "markdown", "json", "code"].includes(tab.type)) {
-        downloadOptions(tab)[0]?.onClick()
+        downloadOptions(tab, language.t)[0]?.onClick()
         return
       }
       const api = getDesktopApi()
@@ -374,7 +420,10 @@ export function ActionBar(props: {
         if (res.ok) downloadBytes(new Uint8Array(await res.arrayBuffer()), filename, res.headers.get("content-type") || mime)
       }
     } catch (err) {
-      showToast({ title: "下载失败", description: err instanceof Error ? err.message : String(err) })
+      showToast({
+        title: language.t("toast.insight.downloadFailed.title"),
+        description: err instanceof Error ? err.message : String(err),
+      })
     }
   }
 
@@ -407,11 +456,11 @@ export function ActionBar(props: {
         <div class="flex items-center gap-0.5">
           <Show when={showActions()}>
             <Show when={props.tab.source === "path" && props.tab.filePath}>
-              <ActionBtn icon={<IconActionOpen size={14} />} label="本地打开" onClick={() => {
+              <ActionBtn icon={<IconActionOpen size={14} />} label={language.t("actionBar.openLocal")} onClick={() => {
                 trackInsight("file-open-in-app", { fileType: props.tab.filePath!.match(/\.([a-z0-9]{1,16})$/i)?.[1]?.toLowerCase() ?? "unknown", source: "result-toolbar" })
                 void openFileLocally(props.tab.filePath!, language.t)
               }} />
-              <ActionBtn icon={<IconActionFolder size={14} />} label="文件夹" onClick={() => {
+              <ActionBtn icon={<IconActionFolder size={14} />} label={language.t("actionBar.folder")} onClick={() => {
                 trackInsight("file-reveal-folder", { fileType: props.tab.filePath!.match(/\.([a-z0-9]{1,16})$/i)?.[1]?.toLowerCase() ?? "unknown", source: "result-toolbar" })
                 void revealFileInFolder(props.tab.filePath!, language.t)
               }} />
@@ -419,7 +468,7 @@ export function ActionBar(props: {
             <Show when={canEdit()}>
               <ActionBtn
                 icon={<IconEditPencil size={14} />}
-                label="编辑"
+                label={language.t("common.edit")}
                 onClick={() => {
                   tracker.interaction({ module: "insight", name: "md-edit-open", extend: JSON.stringify({ source: props.tab.source }) })
                   props.onEdit!()
@@ -429,7 +478,7 @@ export function ActionBar(props: {
             <Show when={canRevealUri()}>
               <ActionBtn
                 icon={<IconActionFolder size={14} />}
-                label="文件夹"
+                label={language.t("actionBar.folder")}
                 onClick={() => {
                   tracker.interaction({ module: "insight", name: "file-reveal-folder", extend: JSON.stringify({ fileType: "md" }) })
                   void revealUriLocal(props.tab, projectDir() || "", params.id ?? "", language.t)
@@ -438,12 +487,12 @@ export function ActionBar(props: {
             </Show>
             <ActionBtn
               icon={<IconActionCopy size={14} />}
-              label="复制"
+              label={language.t("actionBar.copy")}
               disabled={!ready()}
               onClick={() => {
                 if (!ready()) return
                 tracker.interaction({ module: "insight", name: "result-copy-content", extend: JSON.stringify({ tabType: props.tab.type, viewMode: props.viewMode }) })
-                copyToClipboard(props.tab.content!)
+                copyToClipboard(props.tab.content!, language.t)
               }}
             />
             <HtmlReviewActions tab={props.tab} working={props.working} loadState={props.canvasLoadState} />
@@ -467,7 +516,7 @@ export function ActionBar(props: {
               }}
               style={{ width: "60px", height: "32px", "border-radius": "20px", background: "#0A59F7", color: "#FFFFFF", "font-size": "14px", "line-height": "22px", "flex-shrink": "0" }}
             >
-              归档
+              {language.t("actionBar.archive")}
             </button>
           </Tooltip>
           </Show>
@@ -480,8 +529,8 @@ export function ActionBar(props: {
       <div class="octo-action-bar shrink-0">
         <div class="octo-action-bar-left">
           <Show when={props.onRefresh}>
-            <Tooltip value="刷新预览" placement="top">
-              <button type="button" class="octo-action-btn octo-action-btn-refresh" onClick={props.onRefresh} aria-label="刷新预览">
+            <Tooltip value={language.t("actionBar.refreshPreview")} placement="top">
+              <button type="button" class="octo-action-btn octo-action-btn-refresh" onClick={props.onRefresh} aria-label={language.t("actionBar.refreshPreview")}>
                 <IconRefresh size={16} />
               </button>
             </Tooltip>
@@ -490,7 +539,7 @@ export function ActionBar(props: {
         <div class="octo-action-bar-right">
           <div class="octo-action-bar-fixed">
             <HtmlReviewActions tab={props.tab} working={props.working} loadState={props.canvasLoadState} />
-            <Tooltip value="下载" placement="top">
+            <Tooltip value={language.t("actionBar.download")} placement="top">
               <button
                 type="button"
                 class="octo-action-btn octo-action-btn-download"
@@ -500,16 +549,16 @@ export function ActionBar(props: {
                 }}
               >
                 <IconActionDownload size={16} />
-                <span>下载</span>
+                <span>{language.t("actionBar.download")}</span>
               </button>
             </Tooltip>
             <Show when={props.onFocusModeToggle}>
-              <Tooltip value={props.focusMode ? "退出全屏" : "全屏"} placement="top">
+              <Tooltip value={props.focusMode ? language.t("actionBar.exitFullscreen") : language.t("actionBar.fullscreen")} placement="top">
                 <button
                   type="button"
                   class="octo-action-btn"
                   onClick={props.onFocusModeToggle}
-                  aria-label={props.focusMode ? "退出全屏" : "全屏"}
+                  aria-label={props.focusMode ? language.t("actionBar.exitFullscreen") : language.t("actionBar.fullscreen")}
                 >
                   <Show when={props.focusMode} fallback={
                     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
@@ -539,6 +588,7 @@ export function ActionBar(props: {
 
 // 预览/代码 分段切换(仅 html/markdown,及内容为导图 shape 的 json)
 function ViewModeToggle(props: { mode: TabViewMode; onSet: (mode: TabViewMode) => void }): JSX.Element {
+  const language = useLanguage()
   const seg = (mode: TabViewMode, label: string) => {
     const active = () => props.mode === mode
     return (
@@ -562,8 +612,8 @@ function ViewModeToggle(props: { mode: TabViewMode; onSet: (mode: TabViewMode) =
       class="flex items-center gap-0.5 p-0.5 rounded-lg"
       style={{ background: "var(--octo-surface-hover, #f1f1f1)" }}
     >
-      {seg("preview", "预览")}
-      {seg("source", "代码")}
+      {seg("preview", language.t("actionBar.preview"))}
+      {seg("source", language.t("actionBar.code"))}
     </div>
   )
 }
@@ -571,6 +621,7 @@ function ViewModeToggle(props: { mode: TabViewMode; onSet: (mode: TabViewMode) =
 function DownloadMenu(props: { tab: ResultTab; disabled?: boolean }): JSX.Element {
   const [open, setOpen] = createSignal(false)
   const projectDir = useProjectDir()
+  const language = useLanguage()
   let containerRef: HTMLDivElement | undefined
 
   const onDocClick = (e: MouseEvent) => {
@@ -584,14 +635,14 @@ function DownloadMenu(props: { tab: ResultTab; disabled?: boolean }): JSX.Elemen
   // 其余类型沿用按当前内容导出/转格式。
   const options = (): DownloadOption[] =>
     props.tab.source === "uri" && props.tab.type === "markdown"
-      ? [{ label: "原始格式", format: "original", onClick: () => void downloadOriginal(props.tab, projectDir() || "") }]
-      : downloadOptions(props.tab)
+      ? [{ label: language.t("actionBar.originalFormat"), format: "original", onClick: () => void downloadOriginal(props.tab, projectDir() || "", language.t) }]
+      : downloadOptions(props.tab, language.t)
 
   return (
     <div class="relative" ref={(el) => (containerRef = el)}>
       <ActionBtn
         icon={<IconActionDownload size={14} />}
-        label="下载"
+        label={language.t("actionBar.download")}
         disabled={props.disabled}
         onClick={() => !props.disabled && setOpen((v) => !v)}
       />
