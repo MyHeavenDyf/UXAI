@@ -105,6 +105,7 @@
 > **第二百三十批（M11-B-3）**：dispatch 记录新增 `runtime_dispatch.job_id`（迁移 `20261220180000_runtime_dispatch_job`）；`Dispatch.job` 按 owner fence 记录执行 attempt 的 DSH job；混合 dispatch 在 `startJob` 返回后写入 job ID；m8-reliability 54/0、S1+S2 42/0、m8 crash exit 0、opencode typecheck exit 0；G2 仍未达成（S2 其余项）。
 > **第二百三十一批（M11-B-3 验证）**：默认 job 路径下 `m10-receipt-crash` **5/0**；accepted recovery 按 D-C4-5 继续以 durable message receipt 为准（job ID 为执行句柄），不重做收据恢复语义；G2 仍未达成。
 > **第二百三十二批（M11-B-4）**：S3 启动——删除 `task-plan.ts` 已无调用方的 `pendingPlans`；不删测试/不降断言；task-plan 35/0、opencode typecheck exit 0；其余 S3 清理与旧表/写入路径迁移未做；G2 仍未达成。
+> **第二百三十三批（M11-B-3）**：DSH 任务板模式默认从 `off` 切换为 `write`（in-tree 强制 off；`OCTO_RUNTIME_TASK_BOARD=off` 保留 legacy 回退）；B06 legacy mapping 显式 pin off，M2 6c 改用 board-aware `interruptBoardPlan`；runtime 0.3 **740/9/0**（749 tests/101 files，729.22s）、0.2.2 **740/9/0**（579.47s）；server DSH **312/1/10**（同基线）；opencode typecheck exit 0；D-C4-6 切换记录；G2 仍未达成（task-plan/task-registry 写路径、octo_plan_* 收敛、S3 未完成）。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 

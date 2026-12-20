@@ -1,7 +1,7 @@
 # STAGE_REPORT_G2（M11-B / G2 验证报告）
 
 - 日期：2026-12-20（第二百一十八批）
-- 分支：`exp/harness-base-switch`；产品代码 HEAD `c26b1210f`（dispatch.job_id 后）
+- 分支：`exp/harness-base-switch`；产品代码 HEAD `8c3e2d1d9`（board 默认 write 后）
 - **结论：G2 未达成（NOT ACHIEVED）**。M11-C（M10-F/G/H）继续不开发。
 - 说明：`exp/m11-a3-trial` 是独立的 A-3 试合并分支（39/39 冲突已解，未合入本分支/未合入 dev）；本报告只针对主分支的 M11-B / G2 证据，A-3 证据见 `M11-A-3_conflicts.md` / `M11-A-5_regression.md`。
 
@@ -18,7 +18,7 @@
 | S2 单写守卫/CAS/冷会话 | 完成（产品侧 board plan） | board plan 直接写拒绝、`withBoardWrite`、CAS/Goal 错误码、冷会话 409 |
 | S2 read merge | 完成 | `statusBoardPlan`/`readyBoardPlan`；产品 API detail/list 走 read merge |
 | S2 board SSE | 部分完成（轮询） | 2s 轮询 `statusBoardPlan`，按 `boardPlanSignature` 发布 updated；未做真实 DSH SSE e2e |
-| S2 jobs 控制 | 完成（混合 dispatch 默认开启） | `GET /session/jobs` + read/kill/start/complete/get/wait 桥；第二百二十五～二百二十六批 D-C4-5 混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；S1+S2 42 pass；runtime 0.3/0.2.2 全量各 739/9/0；默认开启 m8 crash 7/0 |
+| S2 jobs 控制 | 完成（混合 dispatch 默认开启；board 默认 write） | `GET /session/jobs` + read/kill/start/complete/get/wait 桥；第二百二十五～二百二十六批 D-C4-5 混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；第二百三十三批 DSH 任务板默认 `write`（in-tree off；`off` 可回退）；S1+S2 42 pass；runtime 0.3/0.2.2 全量各 **740/9/0**；默认开启 m8 crash 7/0；server DSH 312/1/10 |
 | M10-E Agent Instance | 后端/实例证据完成 | 稳定 `dsh:<节点>` 实例、家族/父边、投影/实例富化、双栈 `agent-instances` 路由；真实 DSH 父子/三层/catalog/stopRuntime 重启；AT-07 后端 |
 | M10-E E-5 原生底座 | 基本完成 | agentTeams/goals/subagents/session header/projections；`ctx.jobs` list/read/kill 替代 jobController；`subagent.maxDepth=2` |
 | M11-B-6 工具面 | 已有快照 | 0.3 52 / 0.2.2 53 工具；`team_task_*`/`goal_*`/`job_*`/`todo_write`/`subagent*` 模型可见；9 个 `octo_plan_*` 仍暴露 |
@@ -27,12 +27,12 @@
 
 ## 3. G2 未达成原因（剩余项）
 
-1. **C-4 S2 的 dispatch→`ctx.jobs` 混合路径已默认开启，但 S2 其余项未完成**：第二百二十五～二百二十六批按 D-C4-5 建议实现并默认开启（prompt job 通过 `sessionController.prompt` 入队并回报 `accepted:<messageId>[:reused]`，产品 dispatch 保留消息收据/幂等账本；`OCTO_DISPATCH_JOBS=0` 可关闭）；runtime 0.3/0.2.2 全量各 739/9/0；默认开启 m8 crash 7/0；dispatch.job_id 已写入（第二百三十批）。**剩余**：`task-plan`/`task-registry` 仍写自有表（未降级为只读索引）、`octo_plan_*` 薄包装已做但逐步下线未开始、S3 清理未做。accepted recovery 按 D-C4-5 以消息收据为准（m8 crash 7/0 + m10 receipt crash 5/0）。**另外，`OPENCODE_RUNTIME_TASK_BOARD=write` 全量 735/9/4，board 默认切换未通过（D-C4-6 保持 off）。**
+1. **C-4 S2 的 dispatch→`ctx.jobs` 混合路径与 board 默认 `write` 已开启，但 S2 其余项未完成**：第二百二十五～二百二十六批按 D-C4-5 建议实现混合 dispatch job 并默认开启（prompt job 通过 `sessionController.prompt` 入队并回报 `accepted:<messageId>[:reused]`，产品 dispatch 保留消息收据/幂等账本；`OCTO_DISPATCH_JOBS=0` 可关闭）；第二百三十三批 DSH 任务板模式默认 `write`（in-tree 强制 off；`OCTO_RUNTIME_TASK_BOARD=off` 保留 legacy 回退；B06 legacy mapping 显式 pin off，M2 6c 改 board-aware interrupt）；runtime 0.3/0.2.2 全量各 **740/9/0**；server DSH 312/1/10（同基线）；默认开启 m8 crash 7/0；dispatch.job_id 已写入（第二百三十批）。**剩余**：`task-plan`/`task-registry` 仍写自有表（未降级为只读索引）、`octo_plan_*` 薄包装已做但逐步下线未开始、S3 清理未做。accepted recovery 按 D-C4-5 以消息收据为准（m8 crash 7/0 + m10 receipt crash 5/0）。
 2. **C-4 S3 清理仅启动**：已删除无调用方 `pendingPlans`（第二百三十二批；task-plan 35/0、typecheck 0）；其余 `task-plan`/`dispatch`/`task-registry` 写入路径仍保留；`plan.step` 仍为 overlay/cache，未采用 no-step-row 设计；旧表/死路径未清理。
 3. **`octo_plan_*` 收敛未完成**：9 个 `octo_plan_*` 仍暴露（薄包装部分落地）；D-C4-2 的逐步下线未完成。
 4. **M11-B-5 AT-07 产品验收未完成**：服务端/实例证据与标题栏独立实例入口已加（第二百二十八批）；`starting/recovering/lost` 仍无可靠证据；真实 DSH GUI 走查（含无 plan 实例树）未做；plan Dock 的 `hasDelegation` 条件仍受外部保护文件约束。
 5. **M11-B-6 G2 报告/签署**：本报告为现状报告，G2 未签署；当前 HEAD `e6577e176` 的全量矩阵已跑（见第 6 项），S2 剩余项完成后仍需在最终代码 HEAD 重跑并归档。
-6. **全量矩阵口径**：最后一次全量在 code HEAD `e6577e176`：runtime 0.3/0.2.2 全量各 739/9/0（混合 dispatch 路径，`OCTO_DISPATCH_JOBS=1` 于 `417d03c72`；默认开启 m8 crash 7/0 于 `e6577e176`）；server DSH 312/1/10、in-tree 317/1/5（主工作树含本地 fixture；clean worktree 316/1/6 仅缺 `prompt no-reply` provider fixture，已验证主工作树通过）；app 2094/278/3（clean HEAD，同 278 fail/3 errors；先前主工作树 2098 含未提交 app 测试）；desktop 338/0；typecheck exit 0。之后新增 AT-07 标题栏入口（`1a7393717`；app 2095/278/3）与 dispatch.job_id（`c26b1210f`；m8-reliability 54/0 + S1+S2 42/0 + m8 crash exit 0），尚未在 `c26b1210f` 重跑全量。
+6. **全量矩阵口径**：最后一次完整 runtime/server/app/desktop 全量在 code HEAD `e6577e176`：runtime 0.3/0.2.2 各 739/9/0（混合 dispatch 路径，`OCTO_DISPATCH_JOBS=1` 于 `417d03c72`；默认开启 m8 crash 7/0 于 `e6577e176`）；server DSH 312/1/10、in-tree 317/1/5（主工作树含本地 fixture；clean worktree 316/1/6 仅缺 `prompt no-reply` provider fixture，已验证主工作树通过）；app 2094/278/3（clean HEAD，同 278 fail/3 errors；先前主工作树 2098 含未提交 app 测试）；desktop 338/0；typecheck exit 0。之后 AT-07 标题栏入口（`1a7393717`；app 2095/278/3）与 board 默认 `write`（`8c3e2d1d9`）已定向验证：runtime 0.3/0.2.2 各 **740/9/0**（749 tests/101 files）、server DSH **312/1/10**；app/desktop 未在 `8c3e2d1d9` 重跑（代码未变），最终全量待 S2/S3 收口后重跑。
 7. **A-3 试合并未集成**：`exp/m11-a3-trial` 的 39/39 冲突解决与定向/全量测试是 A 的证据，不改变主分支 G2 状态；A-7 正式集成未授权。
 
 ## 4. 结论与下一步

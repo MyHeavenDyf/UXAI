@@ -35,7 +35,7 @@
 | **D-C4-3** | 计划（plan）与 Team 的关系 | 一个 Team 承载当前会话的全部任务（D11 一致） | C-4 S2 |
 | **D-C4-4** | `apply_patch` 是否恢复 | 暂不恢复（保持 `tool-fs.applyPatch=false`） | C-4 S2 |
 | **D-C4-5** | dispatch→`ctx.jobs` 的迁移语义：`ctx.jobs` 是进程内作业注册表，而 dispatch 需要跨重启的幂等/消息收据恢复 | **已按建议实施（第二百二十五～二百二十六批）**：混合路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；runtime 0.3/0.2.2 全量各 739/9/0；默认开启 `m8-dispatch-crash` 7/0；若后续 DSH 作业生命周期持久化，再评估全量替换 | C-4 S2 / G2 |
-| **D-C4-6** | DSH 任务板模式是否默认切换为 `write` | 暂不切换，保持 `off`：`OPENCODE_RUNTIME_TASK_BOARD=write` 下 runtime 0.3 全量 735/9/4（mapping 默认断言 + M2 委派 6c 迟到结果 + B06 task bridge 2 条）；先迁移 B06/legacy 与 M2 行为并更新默认断言，再评估切换 | C-4 S2 / G2 |
+| **D-C4-6** | DSH 任务板模式是否默认切换为 `write` | **已切换（第二百三十三批）**：DSH 默认 `write`，in-tree 强制 `off`，`OCTO_RUNTIME_TASK_BOARD=off` 保留 legacy 回退；B06 legacy mapping 显式 pin off，M2 6c 改为 board-aware `interruptBoardPlan`；runtime 0.3/0.2.2 全量各 740/9/0；server DSH 312/1/10（同基线）；task-plan/task-registry 写路径与 S3 仍待收敛 | C-4 S2 / G2 |
 | **D-A4-1** | 个人助手/`get-mac-address` 的隐私处置 | 保持个人助手默认关闭；`get-mac-address` 仅在个人助手启用时可达；dev 引入的 perf 遥测按 D-I4-1 生产默认关；既有 app tracker 非本次 dev 引入、不在 A-4 范围；后续启用个人助手需单独隐私评审 | M11-A-4 |
 | **D-I4-3** | 其余冲突处置顺序 | 按 M11-A-3 顺序执行 | dev 集成 |
 | **D05** | `needs-operator` 是否后端持久化 | 产品决定；若持久化需 API/存储/跨会话。**M11-0-13 按「保留纯前端」执行并记录**：刷新即丢；跨会话聚合归 M10-H-2（未做） | AT-17 / AT-11 |

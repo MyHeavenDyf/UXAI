@@ -18,7 +18,7 @@
 
 ## Phase 0：映射与开关（第一百八十七批）
 
-- 新增 `OPENCODE_RUNTIME_TASK_BOARD`（`off` / `shadow` / `write`，默认 `off`；in-tree 强制 `off`）。
+- 新增 `OPENCODE_RUNTIME_TASK_BOARD`（`off` / `shadow` / `write`；DSH 默认 `write`，in-tree 强制 `off`；`OCTO_RUNTIME_TASK_BOARD=off` 可回退；第二百三十三批切换）。
 - 新增 `packages/opencode/src/runtime/task-board.ts` 纯映射：
   - 5 档产品状态/overlay（blocked/resumeBlocked/awaiting_confirmation/awaiting_disposition）→ DSH 4 档；
   - create 请求（`spec.title` / `spec.prompt ?? spec.title`）；
@@ -39,7 +39,7 @@
 - `plan-tools.ts`：`octo_plan_create` 在 flag=`write` 时创建 board plan；`claim/complete/fail` 按 plan `source` 路由到 `PlanBoard`；legacy plan 行为不变。
 - `TaskPlan`：board plan 的直接 `claim/complete/fail` 被 `withBoardWrite` 单写守卫拒绝；`PlanStatus` 增加 `source`/`boardSyncState`/`boardFailure`。
 - 测试：`m11-b3-plan-board.test.ts` **9 pass**（create/依赖、claim/complete CAS、fail release/delete、claim 回滚、stale revision、直接写拒绝、冷会话、completion 后 board 失败、依赖任务 fail 回退 release）；legacy `task-plan` + `task-registry` + `m10-c4-s1/s2` + `task-board-mapping` **76 pass**；真实 DSH 0.3 / 0.2.2 `service.integration.test.ts -t "M11-B-3"` 各 **4 pass**（board plan create/claim/complete + 依赖 blockedBy + fail→release→终态 fail + DSH 任务板状态校验）；opencode typecheck exit 0。
-- 已知限制：产品 `plan.step` 行暂保留作为 overlay/cache（不是 no-step-row 方案）；`status/ready` 读产品 cache，未实时合并 DSH；DSH 原生 `team_task_*` 直接写 board 不会更新产品 cache/SSE；`checkpoint/milestone` 仍走 legacy；host 恢复/`task-bridge` 未收口；真实 DSH 已验证 create/claim/complete/依赖/fail 回退/cancel；flag 默认 `off`。
+- 已知限制：产品 `plan.step` 行暂保留作为 overlay/cache（不是 no-step-row 方案）；`status/ready` 读产品 cache，未实时合并 DSH；DSH 原生 `team_task_*` 直接写 board 不会更新产品 cache/SSE；`checkpoint/milestone` 仍走 legacy；host 恢复/`task-bridge` 未收口；真实 DSH 已验证 create/claim/complete/依赖/fail 回退/cancel；DSH 默认 `write`（in-tree off；`off` 可回退）。
 
 ## Phase 2：cancel / pause / resume 与单写守卫扩展（第一百九十一/一百九十二批）
 
@@ -62,6 +62,7 @@
 - **第二百二十九批（验证，不切换）**：`OPENCODE_RUNTIME_TASK_BOARD=write` 下 runtime 0.3 全量 **735/9/4**（748 tests/101 files，751.11s）；失败为 mapping 默认 off 断言、M2 委派 6c 迟到结果、B06 task bridge 2 条。**默认仍 `off`**；登记 D-C4-6，待迁移 B06/legacy 与 M2 行为后再评估切换。
 - **第二百三十批**：dispatch 记录新增 `runtime_dispatch.job_id`（迁移 `20261220180000_runtime_dispatch_job`）；`Dispatch.job` 按 owner fence 记录执行该 attempt 的 DSH job；混合 dispatch 在 `startJob` 返回后立即写入 job ID。m8-reliability **54/0**、S1+S2 **42/0**、m8 dispatch crash exit 0、opencode typecheck exit 0。**仍非完整单一事实源**：产品 task-plan 写路径仍在；accepted recovery 按 D-C4-5 继续以 durable message receipt 为准（job ID 为执行句柄）。
 - **第二百三十一批（验证）**：默认 job 路径下 `m10-receipt-crash` **5/0**；accepted recovery 仍按 D-C4-5 以 durable message receipt 为准，job ID 为执行句柄；不重做收据恢复语义。
+- **第二百三十三批**：DSH 任务板模式默认从 `off` 切换为 `write`（in-tree 强制 `off`；`OCTO_RUNTIME_TASK_BOARD=off` 保留 legacy 回退）；B06 legacy mapping 用例显式 pin `off`，M2 6c 改用 board-aware `interruptBoardPlan`；runtime 0.3 **740/9/0**（749 tests/101 files，729.22s）、0.2.2 **740/9/0**（579.47s）；server DSH **312/1/10**（同基线）；opencode typecheck exit 0。
 - 测试（第一百九十一/一百九十二批）：`m11-b3-plan-board.test.ts` **11 pass**（cancel 依赖逆序删除、interrupt/resume release）；真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M11-B-3"` 各 **4 pass**（含真实 cancel 与 interrupt/resume）；opencode typecheck exit 0。
 - 测试（第一百九十三批）：`m11-b3-plan-board.test.ts` **13 pass**（新增 dispose completed 与 pending→claim→complete）；真实 DSH 0.3/0.2.2 `M11-B-3` 各 **4 pass**（含真实 dispose completed）；opencode typecheck exit 0。
 - 测试（第一百九十四批）：真实 DSH 0.3/0.2.2 `M11-B-3` 各 **5 pass**（新增 task-bridge create/claim/complete/fail）；`m8-b05-bridges.test.ts` **25 pass**；opencode typecheck exit 0。
@@ -78,12 +79,14 @@
 - 测试（第二百二十九批）：`OPENCODE_RUNTIME_TASK_BOARD=write` runtime 0.3 **735/9/4**；**不切换默认**。
 - 测试（第二百三十批）：m8-reliability **54/0**；S1+S2 **42/0**；默认开启 m8 dispatch crash exit 0；opencode typecheck exit 0。
 - 测试（第二百三十一批）：默认 job 路径 m10-receipt-crash **5/0**。
-- 仍限制：board SSE 为 2s 轮询，未做真实 DSH SSE e2e；jobs list/get/read/kill/start/complete/wait 桥已做，混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；S3、`octo_plan_*` 收敛未做。
+- 测试（第二百三十三批）：runtime 0.3 **740/9/0**、0.2.2 **740/9/0**；server DSH **312/1/10**；opencode typecheck exit 0。
+- 测试（第二百三十三批）：runtime 0.3/0.2.2 各 **740/9/0**；server DSH **312/1/10**；M2 6c board-aware；opencode typecheck exit 0。
+- 仍限制：board SSE 为 2s 轮询，未做真实 DSH SSE e2e；jobs list/get/read/kill/start/complete/wait 桥已做，混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；board 默认 `write`（in-tree off；off 可回退）；S3、`octo_plan_*` 收敛未做。
 
 ### 下一步（尚未实现）
 
 - `task-plan`/`task-registry`/`dispatch` 产品侧写路径尚未改为只读索引/缓存；`plan.step` 仍作 overlay/cache。
-- `OPENCODE_RUNTIME_TASK_BOARD` 仍默认 `off`（DSH runtime；in-tree 强制 off）；`write` 全量 735/9/4，D-C4-6 暂不切换。
+- `OPENCODE_RUNTIME_TASK_BOARD` DSH 默认 `write`（第二百三十三批；in-tree 强制 off；`off` 可回退）；legacy B06 mapping 用例显式 pin off。
 - 9 个 `octo_plan_*` 已按 board/legacy 分支薄包装；逐步下线未开始。
 - S3 清理未做；CAS 冲突后的自动重试/人工处置 UI 仍未实现；真实 DSH 0.3/0.2.2 board plan 全生命周期/双写守卫补测。
 - 混合 dispatch job 路径默认开启（`OCTO_DISPATCH_JOBS=0` 可关闭）；job ID 已写入 dispatch 记录（第二百三十批）；accepted recovery 按 D-C4-5 以 durable message receipt 为准，m8/m10 crash 已验证。
@@ -91,11 +94,11 @@
 ## 尚未完成（S2 剩余）
 
 - **产品写路径未降级**：`task-plan.ts`/`task-registry.ts`/`dispatch.ts` 仍写自有表；`plan.step` 仍作 overlay/cache；尚未改为读/写 DSH `agentTeams`/`goals`/`jobs` 的单一事实源。
-- **`OPENCODE_RUNTIME_TASK_BOARD` 默认 `off`**：board plan 适配已落地并经真实 DSH 0.3/0.2.2 集成验证；`write` 全量 735/9/4（mapping 默认断言 + M2 委派 6c + B06 task bridge 2 条），D-C4-6 暂不切换；legacy plan 仍走 TaskPlan。
+- **`OPENCODE_RUNTIME_TASK_BOARD` 默认 `write`（DSH；第二百三十三批）**：in-tree 仍强制 `off`；`OCTO_RUNTIME_TASK_BOARD=off` 保留 legacy 回退；B06 legacy mapping 用例显式 pin off；legacy plan 仍走 TaskPlan（task-plan/task-registry 写路径未降级）。
 - **`octo_plan_*`**：9 个工具已按 board/legacy 分支薄包装（D-C4-2 第一阶段）；逐步下线未开始。
 - **双写守卫/CAS**：写前启用、stale revision 回读、直接写拒绝、真实 DSH board plan 生命周期已覆盖；CAS 冲突后的自动重试/人工处置 UI 未实现。
 - **S3**：未执行。
 - **jobs/dispatch**：混合 dispatch job 路径已默认开启（第二百二十五～二百二十六批）；job ID 已写入 dispatch 记录（第二百三十批）；accepted recovery 按 D-C4-5 以 durable message receipt 为准（第二百三十一批 m10 crash 5/0 验证）。
 - **D-C4-5**：已按建议实施混合路径；0.3/0.2.2 全量各 739/9/0，默认开启 crash tests 通过。
-- **D-C4-6（暂不切换）**：DSH 任务板模式保持默认 `off`；`OPENCODE_RUNTIME_TASK_BOARD=write` 全量 735/9/4（mapping 默认断言 + M2 委派 6c + B06 task bridge 2 条），待迁移 B06/legacy 与 M2 行为并更新默认断言后再评估。
+- **D-C4-6（已切换，第二百三十三批）**：DSH 任务板模式默认 `write`；in-tree 强制 `off`；`OCTO_RUNTIME_TASK_BOARD=off` 保留 legacy 回退；B06 legacy mapping 显式 pin off，M2 6c board-aware；runtime 0.3/0.2.2 740/9/0，server DSH 312/1/10；task-plan/task-registry 写路径与 S3 仍待收敛。
 - 因此 S2 仍是 WIP；未宣称单一事实源完成，也未删除自有写路径（避免双写/断流）。
