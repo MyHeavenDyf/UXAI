@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百七十一批）
 - 状态：**WIP** — 计划步骤 result、验收结论、Evidence、签收人与结果文件下载首片已落地；文件版本/原型/图片/源码包/ZIP 交付物、自动 UI 一致性检查、合并/处置中心与 AT-10 未完成。
-- 代码：`4b766469c`、`b88f99fc7`（result.files 文件列表）、`99f2e1daa`（成功步骤人工签收）、`3304f59c8`（签收表单 approve/reject + 说明）、`f8625e2f6`（结果文件下载）、`3b8be9ef3`（下载前文件存在校验 / R-169）、`fe2433476`（HTML/图片预览）、`f4ea44e6f`（全部结果打包 ZIP 下载）、`d18b0da32`（静态 UI 一致性检查）、`3b0a1864d`（签收记录文件版本）、`b265cb40a`（当前版本变化标记）、`e04b45a6b`（历史验收记录）、`37d4e71b7`（历史验收文件变化标记）、`68724a086`（重新签收）、`9e300f3ad`（Agent/尝试归属）、`41849e462`（静态 UI 检查扩展）、`4f26f8d33`（逐输入标签校验）、`16d1e5a65`（沙箱渲染 DOM 检查）
+- 代码：`4b766469c`、`b88f99fc7`（result.files 文件列表）、`99f2e1daa`（成功步骤人工签收）、`3304f59c8`（签收表单 approve/reject + 说明）、`f8625e2f6`（结果文件下载）、`3b8be9ef3`（下载前文件存在校验 / R-169）、`fe2433476`（HTML/图片预览）、`f4ea44e6f`（全部结果打包 ZIP 下载）、`d18b0da32`（静态 UI 一致性检查）、`3b0a1864d`（签收记录文件版本）、`b265cb40a`（当前版本变化标记）、`e04b45a6b`（历史验收记录）、`37d4e71b7`（历史验收文件变化标记）、`68724a086`（重新签收）、`9e300f3ad`（Agent/尝试归属）、`41849e462`（静态 UI 检查扩展）、`4f26f8d33`（逐输入标签校验）、`16d1e5a65`（沙箱渲染 DOM 检查）、`e3ebc70d7`（交付类型分类）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-deliverables,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -21,6 +21,7 @@
 - 版本变化标记：Deliverables 可重新读取当前结果文件并计算同口径版本；已签收文件行显示当前版本，若与签收版本不同则标 Changed/版本已变化；签收与 Check versions 都刷新当前版本，错误可见。尚未做同一步骤多版本证据隔离/历史（`b265cb40a`）。
 - 历史验收记录：再次签收时把被替换的 Verification 移入 verificationHistory（保留 approver/detail/files），当前 verdict 独立；Deliverables 显示历史验收记录及其文件版本；旧签收证据不被覆盖（`e04b45a6b`）。
 - 历史文件变化标记：历史验收记录中的文件也显示当前版本并在内容变化时标 Changed，避免把旧签收误当当前验收（`37d4e71b7`）。
+- 交付类型：结果文件标为 prototype/image/ZIP-source/source/file；HTML 为原型、图片为 image、zip 为 ZIP/源码包、源码扩展名为 source（`e3ebc70d7`）。
 - GUI 走查（第三百五十一批）：用完整原型 HTML 在 Deliverables 点 Check UI，design/functional/interaction 共 17 项全部通过，包含 Rendered heading/body/control names/Horizontal overflow；见 `m11c-render-ui-checks.png` 与 walkthrough §22。
 - 渲染 DOM 检查：用 sandboxed、无脚本的 srcdoc iframe 渲染结果 HTML，检查渲染正文、可访问名称（controls）、横向溢出与 h1 可见性，并与静态检查合并；新增检查项 i18n（`16d1e5a65`）。
 - 逐输入标签校验：修正“文档中任一 label 即视为所有输入已标记”的误判；每个 input 必须是 aria-label/aria-labelledby、按 id 对应的 label[for]、或包裹在 label 内（`4f26f8d33`）。
@@ -34,9 +35,9 @@
 ## 验证
 
 - app typecheck：**exit 0**。
-- `agent-deliverables.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 40 expect**；文件列表/DAG 联动合入后 entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**；人工签收合入后 deliverables+entry 为 **6 pass / 0 fail / 51 expect**；表单合入后为 **6 pass / 0 fail / 55 expect**；文件下载合入后 deliverables 为 **3 pass / 0 fail / 18 expect**；预览合入后 deliverables 为 **4 pass / 0 fail / 23 expect**；ZIP 下载合入后为 **5 pass / 0 fail / 25 expect**；静态 UI 检查合入后 ui-consistency+deliverables 为 **8 pass / 0 fail / 34 expect**；文件版本合入后 file-version+deliverables 为 **7 pass / 0 fail / 34 expect**；版本变化标记后为 **8 pass / 0 fail / 38 expect**；历史验收合入后 opencode task-plan **35 pass / 0 fail / 180 expect**；历史文件变化标记后 deliverables **7 pass / 0 fail / 39 expect**；重新签收后 **7 pass / 0 fail / 40 expect**；Agent/尝试归属后 **7 pass / 0 fail / 42 expect**；静态检查扩展后 ui-consistency **2 pass / 0 fail / 4 expect**；逐输入标签校验后 **3 pass / 0 fail / 6 expect**；渲染 DOM 检查后 **4 pass / 0 fail / 9 expect**。
+- `agent-deliverables.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 40 expect**；文件列表/DAG 联动合入后 entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**；人工签收合入后 deliverables+entry 为 **6 pass / 0 fail / 51 expect**；表单合入后为 **6 pass / 0 fail / 55 expect**；文件下载合入后 deliverables 为 **3 pass / 0 fail / 18 expect**；预览合入后 deliverables 为 **4 pass / 0 fail / 23 expect**；ZIP 下载合入后为 **5 pass / 0 fail / 25 expect**；静态 UI 检查合入后 ui-consistency+deliverables 为 **8 pass / 0 fail / 34 expect**；文件版本合入后 file-version+deliverables 为 **7 pass / 0 fail / 34 expect**；版本变化标记后为 **8 pass / 0 fail / 38 expect**；历史验收合入后 opencode task-plan **35 pass / 0 fail / 180 expect**；历史文件变化标记后 deliverables **7 pass / 0 fail / 39 expect**；重新签收后 **7 pass / 0 fail / 40 expect**；Agent/尝试归属后 **7 pass / 0 fail / 42 expect**；静态检查扩展后 ui-consistency **2 pass / 0 fail / 4 expect**；逐输入标签校验后 **3 pass / 0 fail / 6 expect**；渲染 DOM 检查后 **4 pass / 0 fail / 9 expect**；交付类型后 deliverables **7 pass / 0 fail / 44 expect**。
 - `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 1323 expect**。
-- app 全量（沙箱渲染 DOM 检查）：**2149 pass / 278 fail / 3 errors**（2427 tests / 234 files，10866 expect；已知 278 fail/3 errors 不变；主工作树含外部并发 app 改动）。
+- app 全量（交付类型）：**2150 pass / 278 fail / 3 errors**（2428 tests / 234 files，10893 expect；已知 278 fail/3 errors 不变；主工作树含外部并发 app 改动）。
 - GUI 走查（见 C-7 报告）：真实 DSH 计划会话的 Deliverables 显示计划步骤；queued 且无 result/verification 的步骤显示「No deliverables」；此前 `/agent-tasks` 未带 workspace directory 导致空计划，已由 `2372442f4` 修复。
 - 完成计划 GUI 走查（`ses_d6b2fa3a5ffefrVwXQDczozNAJ`）：plan acceptance accepted，3 步 succeeded，Deliverables 显示 dist/research.md、dist/build.md、dist/review.md；步骤 verify:false。
 - 人工签收 GUI 走查（同会话，one-click 版本）：初始 3 个签收按钮；点击 Research 签收后 POST approve 成功，重新读取计划，Research 显示 `Acceptance passed · manual`、`Signed off in workbench`、`Signed by local-operator:blue-zone-mac`，签收按钮从 3 变 2，无错误。

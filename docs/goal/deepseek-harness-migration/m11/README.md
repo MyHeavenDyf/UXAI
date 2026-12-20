@@ -223,6 +223,7 @@
 | 第三百五十一批 | `16d1e5a65`（M11-C-5 UI 检查 GUI） | 真实预览原型 Check UI 的 17 项静态+渲染检查全部通过；无代码；设计系统专项/AT-10 未做 |
 | 第三百五十二批 | `16d1e5a65`（M11-C-6 项目作用域 GUI） | 切到 workspace-b 后 Task Center 只显示其 1 个计划；无代码；项目选择器 UI 点击/完整 AT-11 未做 |
 | 第三百五十三批 | `5e8d57dfe`（M11-C-6 Cost） | 按 model catalog 价格计算 selected/Goal/Agent Cost，缺价 Unknown；app 全量 2150/278/3（10871 expect）；provider 实际账单/完整 AT-11 未验证 |
+| 第三百五十四批 | `e3ebc70d7`（M11-C-5 交付类型） | 结果文件标为 prototype/image/ZIP-source/source/file；app 全量 2150/278/3（10893 expect）；源码包语义/拒绝处置/合并/AT-10 未做 |
 | 第三百四十八批 | `10ef870c1`（M11-C-6 计划处置集中） | Task Center 直接对 awaiting_disposition 步骤 completed/terminated/retry，与 needs-operator 回执同处；app 全量 2147/278/3（10825 expect）；Cost/历史/AT-11 未做 |
 
 ## 提交说明索引（M11 实现类提交）
