@@ -35,6 +35,34 @@ function telemetry() {
 }
 
 const roots: string[] = []
+
+// The handlers under test now read their user-visible copy through
+// `language.t`; these tests execute the real function bodies, so they supply
+// the same Chinese copy the product showed before the i18n change.
+const fileManagerText: Record<string, string> = {
+  "fileManager.toast.uploadDone": "上传完成",
+  "fileManager.toast.uploadFailed": "上传失败",
+  "fileManager.toast.uploadFailedWithName": "上传失败：{{name}}（{{message}}）",
+  "fileManager.toast.readFileFailed": "无法读取文件：{{name}}",
+  "fileManager.toast.folderNameUnknown": "无法识别文件夹名",
+  "fileManager.toast.downloadDone": "下载完成",
+  "fileManager.toast.downloadFailed": "下载失败",
+  "fileManager.toast.deleted": "已删除",
+  "fileManager.toast.deletedCount": "{{count}} 个文件",
+  "fileManager.toast.deleteFailed": "删除失败",
+  "fileManager.toast.uploaded": "Uploaded",
+}
+
+const language = {
+  t: (key: string, params?: Record<string, string | number | boolean>) => {
+    let message = fileManagerText[key] ?? key
+    for (const [name, value] of Object.entries(params ?? {})) {
+      message = message.replace(new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}`, "g"), String(value))
+    }
+    return message
+  },
+}
+
 afterEach(async () => {
   for (const item of [...TaskStore.items()]) TaskStore.remove(item)
   await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })))
@@ -74,7 +102,7 @@ test("file upload emits one successful result even if UI refresh subsequently fa
   const upload = handler<(file: File) => Promise<void>>(file, "uploadSingleFile", {
     ...captured, props: { sessionId: "original" }, checkExternalFile: (file: File) => file.name !== "rejected",
     uploadPath, tryStreamUpload: async (_file: File, destination: string) => { destinations.push(destination); return true },
-    showToast: () => {}, refresh: async () => { throw new Error("refresh only") },
+    showToast: () => {}, refresh: async () => { throw new Error("refresh only") }, language,
   })
   await upload(new File(["hello"], "allowed.txt"))
   await upload(new File(["hello"], "rejected"))
@@ -90,13 +118,13 @@ test("multi-file picker and drop send one Design toast per successful file for t
   const captured = telemetry()
   const uploadSingleFile = handler(file, "uploadSingleFile", {
     ...captured, props: { sessionId: "original" }, checkExternalFile: (file: File) => file.name !== "rejected",
-    uploadPath: () => "", tryStreamUpload: async () => true, showToast, refresh: async () => {},
+    uploadPath: () => "", tryStreamUpload: async () => true, showToast, refresh: async () => {}, language,
   })
-  const showUploadedFiles = handler(file, "showUploadedFiles", { showOctoToast })
+  const showUploadedFiles = handler(file, "showUploadedFiles", { showOctoToast, language })
   const upload = handler<(files: File[]) => Promise<void>>(file, "handleUpload", { uploadSingleFile, showUploadedFiles })
   const processFileEntry = handler(file, "processFileEntry", {
     ...captured, props: { sessionId: "original" }, getFileFromEntry: handler(file, "getFileFromEntry", {}),
-    uploadSingleFile, showToast,
+    uploadSingleFile, showToast, language,
   })
   const drop = handler<(entries: FileSystemFileEntry[]) => Promise<void>>(file, "processEntries", {
     processFileEntry, showUploadedFiles,
@@ -133,7 +161,7 @@ test("delete records API success before UI callbacks and classifies partial and 
   const dependencies = {
     ...captured, uploadStatus, props: { sessionId: "original", onCloseTabsByPath: () => { throw new Error("UI only") } },
     sdk: { url: "", directory: "" }, fileStore: { deleteFile: () => {}, clearSelection: () => {} }, showToast: () => {},
-    deleteInsightFile: async () => {}, deleteInsightBatch: async () => ({ deleted: 1 }),
+    deleteInsightFile: async () => {}, deleteInsightBatch: async () => ({ deleted: 1 }), language,
   }
   await handler<(file: { path: string }) => Promise<void>>("../components/file-manager/index.tsx", "doDelete", dependencies)({ path: "private.txt" })
   await handler<(paths: string[]) => Promise<void>>("../components/file-manager/index.tsx", "doBatchDelete", dependencies)(["a", "b"])
@@ -193,7 +221,7 @@ test("folder upload reports filtered files as partial in streaming and fallback 
       },
       sdk: { url: "", directory: "" }, readFileAsBase64: async () => "eA==",
       uploadInsightFolder: async () => ({ name: "folder", fileCount: 1 }),
-      showFolderUploadResult: () => {}, showToast: () => {}, refresh: async () => {},
+      showFolderUploadResult: () => {}, showToast: () => {}, refresh: async () => {}, language,
     })
     const files = ["allowed", "rejected"].map((name) => Object.assign(new File(["x"], name), { webkitRelativePath: `folder/${name}` }))
     await upload(files)

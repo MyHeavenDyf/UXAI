@@ -8,9 +8,11 @@ import type { JSX } from "solid-js"
 import { Popover as Kobalte } from "@kobalte/core/popover"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { IconRefresh, IconFilter, IconUpload, IconDownload, IconFolder, IconFile } from "../../icons/design-files-icons"
-import { kindLabel, type InsightFileKind } from "../../utils/insight-file-api"
+import type { InsightFileKind } from "../../utils/insight-file-api"
 import type { createInsightFileStore, GroupMode } from "../../utils/insight-file-store"
 import { trackInsight } from "../../utils/interaction-tracking"
+import { useLanguage } from "@/context/language"
+import { fileKindLabel } from "./labels"
 
 interface ToolbarProps {
   fileStore: ReturnType<typeof createInsightFileStore>
@@ -24,6 +26,7 @@ interface ToolbarProps {
 export function FileManagerToolbar(props: ToolbarProps): JSX.Element {
   const [filterOpen, setFilterOpen] = createSignal(false)
   const [uploadOpen, setUploadOpen] = createSignal(false)
+  const language = useLanguage()
   const store = () => props.fileStore.store
   const hasSelection = createMemo(() => store().selected.size > 0)
   const deletableCount = createMemo(() => store().selected.size)
@@ -35,9 +38,9 @@ export function FileManagerToolbar(props: ToolbarProps): JSX.Element {
 
   const filterButtonText = createMemo(() => {
     const size = store().kindFilter.size
-    if (size === 0) return "按类型筛选"
-    if (size === 1) return kindLabel(Array.from(store().kindFilter)[0])
-    return `已选 ${size} 类`
+    if (size === 0) return language.t("fileManager.filterByKind")
+    if (size === 1) return fileKindLabel(Array.from(store().kindFilter)[0], language.t)
+    return language.t("fileManager.selectedKinds", { count: size })
   })
 
   return (
@@ -51,7 +54,7 @@ export function FileManagerToolbar(props: ToolbarProps): JSX.Element {
           onClick={() => props.onRefresh()}
           disabled={store().loading}
           class="p-1.5 rounded-md hover:bg-[var(--octo-surface-hover)] transition-colors"
-          title="刷新"
+          title={language.t("fileManager.refresh")}
         >
           <Show when={store().loading} fallback={<IconRefresh size={16} />}>
             <Spinner class="size-[16px]" />
@@ -75,8 +78,8 @@ export function FileManagerToolbar(props: ToolbarProps): JSX.Element {
             gap: "4px",
           }}
         >
-          <GroupModeButton active={store().groupMode === "kind"} label="类型" onClick={() => selectGroupMode("kind")} />
-          <GroupModeButton active={store().groupMode === "modified"} label="修改时间" onClick={() => selectGroupMode("modified")} />
+          <GroupModeButton active={store().groupMode === "kind"} label={language.t("fileManager.column.kind")} onClick={() => selectGroupMode("kind")} />
+          <GroupModeButton active={store().groupMode === "modified"} label={language.t("fileManager.column.modified")} onClick={() => selectGroupMode("modified")} />
         </div>
 
         <div class="shrink-0" style={{ width: "1px", height: "10px", "border-radius": "9px", background: "var(--octo-border-input)", margin: "0 8px" }} />
@@ -97,7 +100,7 @@ export function FileManagerToolbar(props: ToolbarProps): JSX.Element {
               style={{ "box-shadow": "0 4px 12px rgba(0,0,0,0.16)", "background-color": "var(--octo-surface-page)" }}
             >
               <div class="flex items-center justify-between px-3 shrink-0" style={{ "border-bottom": "1px solid var(--octo-border-divider)", height: "28px" }}>
-                <span style={{ "font-size": "12px", "line-height": "20px", color: "var(--octo-text-secondary)" }}>按类型筛选</span>
+                <span style={{ "font-size": "12px", "line-height": "20px", color: "var(--octo-text-secondary)" }}>{language.t("fileManager.filterByKind")}</span>
                 <Show when={store().kindFilter.size > 0}>
                   <button
                     type="button"
@@ -108,13 +111,13 @@ export function FileManagerToolbar(props: ToolbarProps): JSX.Element {
                     class="hover:underline"
                     style={{ "font-size": "12px", "line-height": "20px", cursor: "pointer", color: "var(--octo-brand)" }}
                   >
-                    清除
+                    {language.t("fileManager.clear")}
                   </button>
                 </Show>
               </div>
               <Show
                 when={props.fileStore.availableKinds().length > 0}
-                fallback={<div class="px-3 py-2" style={{ "font-size": "12px", "line-height": "20px", color: "var(--octo-text-secondary)" }}>暂无可筛选类型</div>}
+                fallback={<div class="px-3 py-2" style={{ "font-size": "12px", "line-height": "20px", color: "var(--octo-text-secondary)" }}>{language.t("fileManager.noKinds")}</div>}
               >
                 <ul class="flex flex-col gap-1 pt-1">
                   <For each={props.fileStore.availableKinds()}>
@@ -133,7 +136,7 @@ export function FileManagerToolbar(props: ToolbarProps): JSX.Element {
                             }}
                             style={{ width: "16px", height: "16px", "border-radius": "2px", border: "1px solid var(--octo-border-input)", cursor: "pointer", "accent-color": "var(--octo-brand)" }}
                           />
-                          <span>{kindLabel(kind as InsightFileKind)}</span>
+                          <span>{fileKindLabel(kind as InsightFileKind, language.t)}</span>
                           <span class="ml-auto" style={{ color: "var(--octo-text-secondary)" }}>
                             {props.fileStore.kindCounts().get(kind as InsightFileKind) ?? 0}
                           </span>
@@ -158,7 +161,7 @@ export function FileManagerToolbar(props: ToolbarProps): JSX.Element {
             style={{ "font-size": "14px", "line-height": "22px", color: "var(--octo-text-primary)" }}
           >
             <IconDownload size={16} />
-            <span>下载 ({store().selected.size})</span>
+            <span>{language.t("fileManager.downloadCount", { count: store().selected.size })}</span>
           </button>
           {/* 批量删除作用于全部选中文件(上传+生成);无可删项则不显示 */}
           <Show when={deletableCount() > 0}>
@@ -168,7 +171,7 @@ export function FileManagerToolbar(props: ToolbarProps): JSX.Element {
               class="flex items-center gap-1 px-2 py-1 rounded transition-colors cursor-pointer"
               style={{ "font-size": "14px", "line-height": "22px", color: "var(--octo-danger, #dc2626)" }}
             >
-              <span>删除 ({deletableCount()})</span>
+              <span>{language.t("fileManager.deleteCount", { count: deletableCount() })}</span>
             </button>
           </Show>
         </Show>
@@ -180,10 +183,10 @@ export function FileManagerToolbar(props: ToolbarProps): JSX.Element {
             type="button"
             class="flex items-center gap-1 px-2 py-1 rounded transition-colors"
             style={{ height: "32px", "font-size": "14px", "line-height": "22px", cursor: "pointer", color: uploadOpen() ? "var(--octo-brand)" : "var(--octo-text-primary)" }}
-            title="上传"
+            title={language.t("fileManager.upload")}
           >
             <IconUpload size={16} />
-            <span>上传</span>
+            <span>{language.t("fileManager.upload")}</span>
           </Kobalte.Trigger>
           <Kobalte.Portal>
             <Kobalte.Content
@@ -197,7 +200,7 @@ export function FileManagerToolbar(props: ToolbarProps): JSX.Element {
                 style={{ height: "36px", "border-radius": "var(--octo-radius-md)", "font-size": "14px", "line-height": "22px", color: "var(--octo-text-primary)" }}
               >
                 <IconFolder size={16} />
-                <span>上传文件夹</span>
+                <span>{language.t("fileManager.uploadFolder")}</span>
               </button>
               <button
                 type="button"
@@ -206,7 +209,7 @@ export function FileManagerToolbar(props: ToolbarProps): JSX.Element {
                 style={{ height: "36px", "border-radius": "var(--octo-radius-md)", "font-size": "14px", "line-height": "22px", color: "var(--octo-text-primary)" }}
               >
                 <IconFile size={16} />
-                <span>上传文件</span>
+                <span>{language.t("fileManager.uploadFile")}</span>
               </button>
             </Kobalte.Content>
           </Kobalte.Portal>

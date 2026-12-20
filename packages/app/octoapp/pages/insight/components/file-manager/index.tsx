@@ -33,20 +33,18 @@ import {
   uploadInsightFile,
   uploadInsightFolder,
   pathToLocalUrl,
-  kindLabel,
   formatFileSize,
-  formatTimeAgo,
   type InsightFile,
   type InsightFileEntry,
   type InsightFolderUploadFile,
 } from "../../utils/insight-file-api"
 import {
   createInsightFileStore,
-  MODIFIED_SECTION_LABELS,
   type GroupMode,
   type ModifiedSection,
   type SortKey,
 } from "../../utils/insight-file-store"
+import { fileKindLabel, modifiedSectionLabel, timeAgoLabel, type FileManagerTranslate } from "./labels"
 import { revealFileInFolder } from "../../utils/local-file-ops"
 import { getDesktopApi } from "../../lib/electron-api"
 import { getFileIcon } from "../../icons/file-type-icons"
@@ -109,18 +107,34 @@ function insightFileToArchiveTarget(file: InsightFile, sdkUrl: string, sdkDirect
 // 文件夹上传结果汇总 toast:流式分支(逐文件可能部分成功)与 base64 分支(单请求原子)共用。
 // 空文件夹(total===0 → okCount=0、errors=[])走 errors.length===0 分支,产出「上传完成 / folderName (0 个文件)」。
 // 多个错误时 toast 只放首条 + 计数,完整列表 console.warn 便于排查。
-function showFolderUploadResult(folderName: string, okCount: number, total: number, errors: string[]) {
+function showFolderUploadResult(
+  folderName: string,
+  okCount: number,
+  total: number,
+  errors: string[],
+  t: FileManagerTranslate,
+) {
   if (errors.length === 0) {
-    showToast({ title: "上传完成", description: `${folderName} (${okCount} 个文件)`, variant: "success", duration: 2000 })
+    showToast({
+      title: t("fileManager.toast.uploadDone"),
+      description: t("fileManager.toast.folderUploadDone", { folder: folderName, count: okCount }),
+      variant: "success",
+      duration: 2000,
+    })
     return
   }
   if (errors.length > 1) console.warn("[octo:files] folder-upload partial failures", { folderName, okCount, total, errors })
-  const summary = errors.length > 1 ? `${errors[0]} 等 ${errors.length} 个错误` : errors[0]
+  const summary =
+    errors.length > 1 ? t("fileManager.toast.errors", { first: errors[0], count: errors.length }) : errors[0]
   if (okCount > 0) {
-    showToast({ title: "部分上传失败", description: `${okCount}/${total} 成功;${summary}`, variant: "error" })
+    showToast({
+      title: t("fileManager.toast.uploadPartial"),
+      description: t("fileManager.toast.folderUploadPartial", { ok: okCount, total, summary }),
+      variant: "error",
+    })
     return
   }
-  showToast({ title: "上传失败", description: summary, variant: "error" })
+  showToast({ title: t("fileManager.toast.uploadFailed"), description: summary, variant: "error" })
 }
 
 export function InsightFileManager(props: {
@@ -183,7 +197,10 @@ function FileManagerInner(props: {
     if (!local.model.current()?.isExternal) return true
     const err = validateFileForExternal(file)
     if (err) {
-      showInsightNotice("info", `上传失败：${file.name}（${err.message}）`)
+      showInsightNotice(
+        "info",
+        language.t("fileManager.toast.uploadFailedWithName", { name: file.name, message: err.message }),
+      )
       return false
     }
     return true
@@ -261,7 +278,7 @@ function FileManagerInner(props: {
     if (file.size > BASE64_FALLBACK_MAX) {
       return Promise.reject(
         new Error(
-          `该文件超过 ${formatFileSize(BASE64_FALLBACK_MAX)},无法通过当前方式上传。请先将文件保存到本地磁盘,再从本地拖入或选择上传。`,
+          language.t("fileManager.tooLarge", { limit: formatFileSize(BASE64_FALLBACK_MAX) }),
         ),
       )
     }
@@ -370,12 +387,22 @@ function FileManagerInner(props: {
       }
       finish("success", { successCount: 1 })
       if (onSuccess) onSuccess(file.name)
-      else showToast({ title: "上传完成", description: file.name, variant: "success", duration: 2000 })
+      else
+        showToast({
+          title: language.t("fileManager.toast.uploadDone"),
+          description: file.name,
+          variant: "success",
+          duration: 2000,
+        })
       await refresh()
       props.onFilesRefresh?.()
     } catch (err) {
       finish("failure", { reason: "upload" })
-      showToast({ title: "上传失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+      showToast({
+        title: language.t("fileManager.toast.uploadFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
     }
   }
 
@@ -402,7 +429,11 @@ function FileManagerInner(props: {
     }
     if (!folderName) {
       finish("failure", { reason: "folder-name" })
-      showToast({ title: "上传失败", description: "无法识别文件夹名", variant: "error" })
+      showToast({
+        title: language.t("fileManager.toast.uploadFailed"),
+        description: language.t("fileManager.toast.folderNameUnknown"),
+        variant: "error",
+      })
       return
     }
     const currentPath = uploadPath()
@@ -417,7 +448,7 @@ function FileManagerInner(props: {
       const streamed = await tryStreamFolderUpload(entries, folderName, currentPath)
       if (streamed) {
         finish(uploadStatus(files.length, streamed.okCount, files.length - entries.length), { successCount: streamed.okCount, rejectedCount: files.length - entries.length })
-        showFolderUploadResult(streamed.finalFolderName, streamed.okCount, entries.length, streamed.errors)
+        showFolderUploadResult(streamed.finalFolderName, streamed.okCount, entries.length, streamed.errors, language.t)
         await refresh()
         props.onFilesRefresh?.()
         return
@@ -431,12 +462,16 @@ function FileManagerInner(props: {
       const result = await uploadInsightFolder(sdk.url, sdk.directory, props.sessionId, folderName, fileEntries, currentPath)
       finish(uploadStatus(files.length, result.fileCount, files.length - entries.length), { successCount: result.fileCount, rejectedCount: files.length - entries.length })
       // result.name 是服务端撞名解析后的最终文件夹名(如 "myFolder (1)"),与流式分支的 streamed.finalFolderName 对称。
-      showFolderUploadResult(result.name, result.fileCount, entries.length, [])
+      showFolderUploadResult(result.name, result.fileCount, entries.length, [], language.t)
       await refresh()
       props.onFilesRefresh?.()
     } catch (err) {
       finish("failure", { reason: "upload" })
-      showToast({ title: "上传失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+      showToast({
+        title: language.t("fileManager.toast.uploadFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
     }
   }
 
@@ -514,7 +549,7 @@ function FileManagerInner(props: {
   }
   function showUploadedFiles(fileNames: string[]) {
     for (const name of fileNames) {
-      showOctoToast({ title: "Uploaded", description: name, deduplicate: false })
+      showOctoToast({ title: language.t("fileManager.toast.uploaded"), description: name, deduplicate: false })
     }
   }
   async function processDirectoryEntry(dirEntry: FileSystemDirectoryEntry) {
@@ -549,7 +584,13 @@ function FileManagerInner(props: {
       const streamed = await tryStreamFolderUpload(filteredEntries, folderName, currentPath)
       if (streamed) {
         finish(uploadStatus(entries.length, streamed.okCount, entries.length - filteredEntries.length), { count: entries.length, successCount: streamed.okCount, rejectedCount: entries.length - filteredEntries.length })
-        showFolderUploadResult(streamed.finalFolderName, streamed.okCount, filteredEntries.length, streamed.errors)
+        showFolderUploadResult(
+          streamed.finalFolderName,
+          streamed.okCount,
+          filteredEntries.length,
+          streamed.errors,
+          language.t,
+        )
         await refresh()
         props.onFilesRefresh?.()
         return
@@ -562,19 +603,27 @@ function FileManagerInner(props: {
       }
       const result = await uploadInsightFolder(sdk.url, sdk.directory, props.sessionId, folderName, fileEntries, currentPath)
       finish(uploadStatus(entries.length, result.fileCount, entries.length - filteredEntries.length), { count: entries.length, successCount: result.fileCount, rejectedCount: entries.length - filteredEntries.length })
-      showFolderUploadResult(result.name, result.fileCount, filteredEntries.length, [])
+      showFolderUploadResult(result.name, result.fileCount, filteredEntries.length, [], language.t)
       await refresh()
       props.onFilesRefresh?.()
     } catch (err) {
       finish("failure", { reason: "upload" })
-      showToast({ title: "上传失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+      showToast({
+        title: language.t("fileManager.toast.uploadFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
     }
   }
   async function processFileEntry(fileEntry: FileSystemFileEntry, onSuccess?: (fileName: string) => void) {
     const finish = beginInsightOperation("files-upload", { sessionId: props.sessionId, kind: "file", method: "drop", count: 1 })
     const file = await getFileFromEntry(fileEntry).catch(() => {
       finish("failure", { reason: "read-entry" })
-      showToast({ title: "上传失败", description: `无法读取文件：${fileEntry.name}`, variant: "error" })
+      showToast({
+        title: language.t("fileManager.toast.uploadFailed"),
+        description: language.t("fileManager.toast.readFileFailed", { name: fileEntry.name }),
+        variant: "error",
+      })
       return undefined
     })
     if (!file) return
@@ -621,7 +670,12 @@ function FileManagerInner(props: {
         const filePath = await api.saveFilePicker({ defaultPath: file.name })
         if (!filePath) return
         await api.writeFileBuffer!(filePath, await blob.arrayBuffer())
-        showToast({ title: "下载完成", description: file.name, variant: "success", duration: 2000 })
+        showToast({
+          title: language.t("fileManager.toast.downloadDone"),
+          description: file.name,
+          variant: "success",
+          duration: 2000,
+        })
         tracker.interaction({ module: "insight", name: "files-download-file" })
         return
       }
@@ -631,10 +685,19 @@ function FileManagerInner(props: {
       a.download = file.name
       a.click()
       URL.revokeObjectURL(url)
-      showToast({ title: "下载完成", description: file.name, variant: "success", duration: 2000 })
+      showToast({
+        title: language.t("fileManager.toast.downloadDone"),
+        description: file.name,
+        variant: "success",
+        duration: 2000,
+      })
       tracker.interaction({ module: "insight", name: "files-download-file" })
     } catch (err) {
-      showToast({ title: "下载失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+      showToast({
+        title: language.t("fileManager.toast.downloadFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
     }
   }
 
@@ -651,18 +714,22 @@ function FileManagerInner(props: {
       URL.revokeObjectURL(url)
       tracker.interaction({ module: "insight", name: "files-batch-download", extend: JSON.stringify({ count: files.length }) })
     } catch (err) {
-      showToast({ title: "下载失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+      showToast({
+        title: language.t("fileManager.toast.downloadFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
     }
   }
 
   // ── 删除 ────────────────────────────────────────────────────────
   function showDeleteDialog(body: JSX.Element, onConfirm: () => void) {
     dialog.show(() => (
-      <Dialog title="删除文件" fit class="delete-file-dialog">
+      <Dialog title={language.t("fileManager.deleteTitle")} fit class="delete-file-dialog">
         {body}
         <div class="flex justify-end gap-2" style={{ "margin-top": "12px" }}>
-          <Button variant="ghost" size="large" class="delete-dialog-btn" onClick={() => dialog.close()}>取消</Button>
-          <Button variant="primary" size="large" class="delete-dialog-btn delete-dialog-btn-primary" onClick={() => { onConfirm(); dialog.close() }}>删除</Button>
+          <Button variant="ghost" size="large" class="delete-dialog-btn" onClick={() => dialog.close()}>{language.t("common.cancel")}</Button>
+          <Button variant="primary" size="large" class="delete-dialog-btn delete-dialog-btn-primary" onClick={() => { onConfirm(); dialog.close() }}>{language.t("fileManager.menu.delete")}</Button>
         </div>
       </Dialog>
     ))
@@ -670,7 +737,7 @@ function FileManagerInner(props: {
 
   function handleDelete(file: InsightFile) {
     showDeleteDialog(
-      <span class="text-[14px] leading-[22px]" style={{ color: "var(--octo-text-primary)" }}>确定删除 {file.name}?</span>,
+      <span class="text-[14px] leading-[22px]" style={{ color: "var(--octo-text-primary)" }}>{language.t("fileManager.deleteConfirmFile", { name: file.name })}</span>,
       () => void doDelete(file),
     )
   }
@@ -683,11 +750,20 @@ function FileManagerInner(props: {
       fileStore.deleteFile(file.path)
       props.onCloseTabsByPath?.([file.path])
       props.onRemoveAttachmentsByPath?.([file.path])
-      showToast({ title: "已删除", description: file.name, variant: "success", duration: 2000 })
+      showToast({
+        title: language.t("fileManager.toast.deleted"),
+        description: file.name,
+        variant: "success",
+        duration: 2000,
+      })
       props.onFilesRefresh?.()
     } catch (err) {
       finish("failure", { reason: "delete" })
-      showToast({ title: "删除失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+      showToast({
+        title: language.t("fileManager.toast.deleteFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
     }
   }
 
@@ -695,7 +771,7 @@ function FileManagerInner(props: {
     const files = Array.from(store().selected)
     if (files.length === 0) return
     showDeleteDialog(
-      <span class="text-[14px] leading-[22px]" style={{ color: "var(--octo-text-primary)" }}>确定删除选中的 {files.length} 个文件?</span>,
+      <span class="text-[14px] leading-[22px]" style={{ color: "var(--octo-text-primary)" }}>{language.t("fileManager.deleteConfirmSelected", { count: files.length })}</span>,
       () => void doBatchDelete(files),
     )
   }
@@ -710,11 +786,20 @@ function FileManagerInner(props: {
       fileStore.clearSelection()
       props.onCloseTabsByPath?.(paths)
       props.onRemoveAttachmentsByPath?.(paths)
-      showToast({ title: "已删除", description: `${result.deleted} 个文件`, variant: "success", duration: 2000 })
+      showToast({
+        title: language.t("fileManager.toast.deleted"),
+        description: language.t("fileManager.toast.deletedCount", { count: result.deleted }),
+        variant: "success",
+        duration: 2000,
+      })
       props.onFilesRefresh?.()
     } catch (err) {
       finish("failure", { reason: "delete" })
-      showToast({ title: "删除失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+      showToast({
+        title: language.t("fileManager.toast.deleteFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
     }
   }
 
@@ -804,21 +889,21 @@ function FileManagerInner(props: {
             style={{ background: "var(--octo-brand-a8)", border: "2px dashed var(--octo-brand)" }}
           >
             <img src={emptyFolderPng} style={{ width: "52px", height: "52px", "user-select": "none", "-webkit-user-drag": "none" }} alt="" draggable={false} />
-            <span class="text-[16px]" style={{ color: "var(--octo-text-primary)", "line-height": "24px", "margin-top": "12px" }}>释放鼠标上传文件</span>
+            <span class="text-[16px]" style={{ color: "var(--octo-text-primary)", "line-height": "24px", "margin-top": "12px" }}>{language.t("fileManager.dropToUpload")}</span>
           </div>
         </Show>
 
         <Switch>
         <Match when={store().error}>
           <div class="flex flex-col items-center justify-center flex-1 min-h-0 gap-2" style={{ "font-size": "14px", "line-height": "22px", color: "var(--octo-text-primary)" }}>
-            <span>加载文件列表失败</span>
+            <span>{language.t("fileManager.loadFailed")}</span>
             <button
               type="button"
               onClick={handleRefresh}
               class="flex items-center justify-center gap-2 transition-colors"
               style={{ background: "var(--octo-brand)", color: "white", "border-radius": "var(--octo-radius-sm)", height: "32px", width: "108px", "font-size": "14px", "line-height": "22px", cursor: "pointer" }}
             >
-              重试
+              {language.t("fileManager.retry")}
             </button>
           </div>
         </Match>
@@ -894,6 +979,7 @@ function FileTable(props: {
   onOpenInExplorer: (file: InsightFile) => void
 }): JSX.Element {
   const store = () => props.fileStore.store
+  const language = useLanguage()
   let selectAllRef!: HTMLInputElement
   // indeterminate 是 DOM 属性(非标准 attribute),ref 回调只在挂载跑一次无法响应;
   // 用 createEffect 跟踪 somePageSelected() 变化,选中部分行时实时刷新半选状态。
@@ -915,14 +1001,14 @@ function FileTable(props: {
             />
           </th>
           <th class="px-4 py-2 text-left" style={{ width: "45%", "border-bottom": "1px solid var(--octo-border-divider)" }}>
-            <span class="flex items-center gap-1" style={{ color: "var(--octo-text-primary)", "font-weight": "normal" }}>名称</span>
+            <span class="flex items-center gap-1" style={{ color: "var(--octo-text-primary)", "font-weight": "normal" }}>{language.t("fileManager.column.name")}</span>
           </th>
           <th class="px-4 py-2 text-left" style={{ width: "30%", "border-bottom": "1px solid var(--octo-border-divider)" }}>
-            <button type="button" onClick={() => props.onHeaderSort("kind")} class="flex items-center gap-1 transition-colors hover:text-[var(--octo-brand)]" style={{ color: "var(--octo-text-primary)", "font-weight": "normal" }}>类型</button>
+            <button type="button" onClick={() => props.onHeaderSort("kind")} class="flex items-center gap-1 transition-colors hover:text-[var(--octo-brand)]" style={{ color: "var(--octo-text-primary)", "font-weight": "normal" }}>{language.t("fileManager.column.kind")}</button>
           </th>
           <th class="px-4 py-2 text-left" style={{ width: "25%", "border-bottom": "1px solid var(--octo-border-divider)" }}>
             <button type="button" onClick={() => props.onHeaderSort("mtime")} class="flex items-center gap-1 transition-colors hover:text-[var(--octo-brand)]" style={{ color: "var(--octo-text-primary)", "font-weight": "normal", "min-width": "0" }}>
-              <span style={{ "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis", "min-width": "0" }}>修改时间</span>
+              <span style={{ "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis", "min-width": "0" }}>{language.t("fileManager.column.modified")}</span>
               <IconSortArrow size={14} dir={store().sortDir} active={store().sortKey === "mtime"} />
             </button>
           </th>
@@ -932,14 +1018,14 @@ function FileTable(props: {
       <tbody>
         {/* 顶层按生成和上传分段，子文件夹只显示当前分类。 */}
         <Show when={props.fileStore.isTopLevel()}>
-          <SectionHeaderRow title="生成文件" collapsed={store().collapsedGenerated} onToggle={() => {
+          <SectionHeaderRow title={language.t("fileManager.section.generated")} collapsed={store().collapsedGenerated} onToggle={() => {
             props.fileStore.toggleGeneratedSection()
             trackInsight("files-section-toggle", { section: "generated", action: store().collapsedGenerated ? "close" : "open" })
           }} />
           <Show when={!store().collapsedGenerated}>
             <GroupedRows computed={props.fileStore.generated} fileStore={props.fileStore} onOpen={props.onOpen} onAddToSession={props.onAddToSession} onDownload={props.onDownload} onDelete={props.onDelete} onArchive={props.onArchive} onOpenInExplorer={props.onOpenInExplorer} onNavigateFolder={(folder) => props.fileStore.navigateToFolder(folder, "outputs")} />
           </Show>
-          <SectionHeaderRow title="上传文件" collapsed={store().collapsedUploaded} onToggle={() => {
+          <SectionHeaderRow title={language.t("fileManager.section.uploaded")} collapsed={store().collapsedUploaded} onToggle={() => {
             props.fileStore.toggleUploadedSection()
             trackInsight("files-section-toggle", { section: "uploaded", action: store().collapsedUploaded ? "close" : "open" })
           }} />
@@ -981,13 +1067,14 @@ function GroupedRows(props: {
   onNavigateFolder?: (folder: InsightFile) => void
 }): JSX.Element {
   const groupMode = (): GroupMode => props.fileStore.store.groupMode
+  const language = useLanguage()
   return (
     <Switch>
       <Match when={groupMode() === "kind"}>
         <For each={props.computed.kindGroupEntries()}>
           {([kind, files]) => (
             <>
-              <SubGroupHeaderRow label={kindLabel(kind)} />
+              <SubGroupHeaderRow label={fileKindLabel(kind, language.t)} />
               <For each={files}>{(file) => <FileRow file={file} selected={props.fileStore.store.selected.has(file.path)} store={props.fileStore} onOpen={props.onOpen} onAddToSession={props.onAddToSession} onDownload={props.onDownload} onDelete={props.onDelete} onArchive={props.onArchive} onOpenInExplorer={props.onOpenInExplorer} onNavigateFolder={props.onNavigateFolder} />}</For>
             </>
           )}
@@ -997,7 +1084,7 @@ function GroupedRows(props: {
         <For each={props.computed.visibleModifiedSections()}>
           {(section: ModifiedSection) => (
             <>
-              <SubGroupHeaderRow label={MODIFIED_SECTION_LABELS[section]} />
+              <SubGroupHeaderRow label={modifiedSectionLabel(section, language.t)} />
               <For each={props.computed.modifiedGroups()[section]}>
                 {(file) => <FileRow file={file} selected={props.fileStore.store.selected.has(file.path)} store={props.fileStore} onOpen={props.onOpen} onAddToSession={props.onAddToSession} onDownload={props.onDownload} onDelete={props.onDelete} onArchive={props.onArchive} onOpenInExplorer={props.onOpenInExplorer} onNavigateFolder={props.onNavigateFolder} />}
               </For>
@@ -1035,6 +1122,7 @@ function FileRow(props: {
 }): JSX.Element {
   const [menuOpen, setMenuOpen] = createSignal(false)
   const [imageError, setImageError] = createSignal(false)
+  const language = useLanguage()
   const { request: requestAddToSession, gate: addToSessionGate } = useUploadRiskGate({ module: "insight" })
   // 归档大小校验每行算一次(createMemo),供 MenuItem 的 disabled / disabledHint 共用,避免各调一次。
   const archiveSizeErr = createMemo(() => archiveFileSizeError(props.file.size))
@@ -1093,8 +1181,8 @@ function FileRow(props: {
           </div>
         </div>
       </td>
-      <td class="px-4 text-[14px] leading-[22px]" style={{ color: "var(--octo-text-primary)", "vertical-align": "middle", "border-bottom": "1px solid var(--octo-border-divider)" }}>{kindLabel(props.file.kind)}</td>
-      <td class="px-4 text-[14px] leading-[22px]" style={{ color: "var(--octo-text-primary)", "vertical-align": "middle", "border-bottom": "1px solid var(--octo-border-divider)", "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis" }}>{formatTimeAgo(props.file.mtime)}</td>
+      <td class="px-4 text-[14px] leading-[22px]" style={{ color: "var(--octo-text-primary)", "vertical-align": "middle", "border-bottom": "1px solid var(--octo-border-divider)" }}>{fileKindLabel(props.file.kind, language.t)}</td>
+      <td class="px-4 text-[14px] leading-[22px]" style={{ color: "var(--octo-text-primary)", "vertical-align": "middle", "border-bottom": "1px solid var(--octo-border-divider)", "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis" }}>{timeAgoLabel(props.file.mtime, language.t)}</td>
       <td class="w-[60px] px-4" style={{ "vertical-align": "middle", "border-bottom": "1px solid var(--octo-border-divider)" }}>
         <Kobalte open={menuOpen()} onOpenChange={setMenuOpen} modal={false} placement="bottom-end" gutter={4}>
           <Kobalte.Trigger
@@ -1115,24 +1203,24 @@ function FileRow(props: {
               {/* 五项操作(对齐 Design):添加至会话区 / 在标签页中打开 / 打开所在文件夹 / 下载 / 删除 */}
               <Show when={props.onAddToSession && !props.file.isFolder}>
                 <MenuItem
-                  label="添加至会话区"
+                  label={language.t("fileManager.menu.addToSession")}
                   onClick={() => { setMenuOpen(false); requestAddToSession(() => props.onAddToSession!(props.file)) }}
                 />
                 <MenuDivider />
               </Show>
               <Show when={!props.file.isFolder}>
-                <MenuItem label="在标签页中打开" onClick={() => { props.onOpen(props.file); setMenuOpen(false) }} />
+                <MenuItem label={language.t("fileManager.menu.openInTab")} onClick={() => { props.onOpen(props.file); setMenuOpen(false) }} />
               </Show>
-              <MenuItem label="打开所在文件夹" onClick={() => { props.onOpenInExplorer(props.file); setMenuOpen(false) }} />
+              <MenuItem label={language.t("fileManager.menu.openFolder")} onClick={() => { props.onOpenInExplorer(props.file); setMenuOpen(false) }} />
               <Show when={!props.file.isFolder}>
-                <MenuItem label="下载" onClick={() => { props.onDownload(props.file); setMenuOpen(false) }} />
+                <MenuItem label={language.t("fileManager.menu.download")} onClick={() => { props.onDownload(props.file); setMenuOpen(false) }} />
                 <Show when={props.onArchive && props.file.kind !== "html"}>
-                  <MenuItem label="归档" disabled={archiveSizeErr() !== null} disabledHint={archiveSizeErr() ?? undefined} onClick={() => { props.onArchive!(props.file); setMenuOpen(false) }} />
+                  <MenuItem label={language.t("fileManager.menu.archive")} disabled={archiveSizeErr() !== null} disabledHint={archiveSizeErr() ?? undefined} onClick={() => { props.onArchive!(props.file); setMenuOpen(false) }} />
                 </Show>
               </Show>
               <Show when={props.onDelete}>
                 <MenuDivider />
-                <MenuItem label="删除" danger onClick={() => { props.onDelete!(props.file); setMenuOpen(false) }} />
+                <MenuItem label={language.t("fileManager.menu.delete")} danger onClick={() => { props.onDelete!(props.file); setMenuOpen(false) }} />
               </Show>
             </Kobalte.Content>
           </Kobalte.Portal>
@@ -1183,11 +1271,12 @@ function EmptyFilesState(props: {
   onUploadFolder: () => void
 }): JSX.Element {
   const [uploadOpen, setUploadOpen] = createSignal(false)
+  const language = useLanguage()
   return (
     <>
       <img src={emptyPng} style={{ width: "150px", height: "150px" }} alt="" draggable={false} />
-      <span class="text-[14px] leading-[22px]" style={{ color: "var(--octo-text-secondary)", "margin-bottom": "20px" }}>暂无文件</span>
-      <span class="text-[14px] leading-[22px]" style={{ color: "var(--octo-text-primary)", "margin-bottom": "20px" }}>点击上传或拖入本地文件，统一管理会话文件</span>
+      <span class="text-[14px] leading-[22px]" style={{ color: "var(--octo-text-secondary)", "margin-bottom": "20px" }}>{language.t("fileManager.emptyTitle")}</span>
+      <span class="text-[14px] leading-[22px]" style={{ color: "var(--octo-text-primary)", "margin-bottom": "20px" }}>{language.t("fileManager.emptyHint")}</span>
       <Kobalte open={uploadOpen()} onOpenChange={setUploadOpen} modal={false} placement="bottom" gutter={4}>
         <Kobalte.Trigger
           as="button"
@@ -1209,7 +1298,7 @@ function EmptyFilesState(props: {
           onMouseUp={(e) => { e.currentTarget.style.setProperty("background-color", "var(--octo-brand-hover)") }}
         >
           <IconUpload size={16} />
-          <span>上传文件</span>
+          <span>{language.t("fileManager.uploadFile")}</span>
         </Kobalte.Trigger>
         <Kobalte.Portal>
           <Kobalte.Content
@@ -1223,7 +1312,7 @@ function EmptyFilesState(props: {
               style={{ height: "36px", "border-radius": "var(--octo-radius-md)", "font-size": "14px", "line-height": "22px", color: "var(--octo-text-primary)" }}
             >
               <IconFolder size={16} />
-              <span>上传文件夹</span>
+              <span>{language.t("fileManager.uploadFolder")}</span>
             </button>
             <button
               type="button"
@@ -1232,7 +1321,7 @@ function EmptyFilesState(props: {
               style={{ height: "36px", "border-radius": "var(--octo-radius-md)", "font-size": "14px", "line-height": "22px", color: "var(--octo-text-primary)" }}
             >
               <IconFile size={16} />
-              <span>上传文件</span>
+              <span>{language.t("fileManager.uploadFile")}</span>
             </button>
           </Kobalte.Content>
         </Kobalte.Portal>
@@ -1242,10 +1331,11 @@ function EmptyFilesState(props: {
 }
 
 function NoSessionEmpty(): JSX.Element {
+  const language = useLanguage()
   return (
     <div class="flex flex-col items-center justify-center h-full text-center px-8" style={{ background: "var(--octo-surface-page)" }}>
       <img src={emptyPng} style={{ width: "150px", height: "150px" }} alt="" draggable={false} />
-      <span class="text-[14px] leading-[22px]" style={{ color: "var(--octo-text-secondary)" }}>新建或进入一个会话后，这里会显示会话的文件</span>
+      <span class="text-[14px] leading-[22px]" style={{ color: "var(--octo-text-secondary)" }}>{language.t("fileManager.noSession")}</span>
     </div>
   )
 }

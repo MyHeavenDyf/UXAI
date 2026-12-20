@@ -4,6 +4,7 @@
 import { For, Show } from "solid-js"
 import type { JSX } from "solid-js"
 import { IconChevronDown } from "../../icons/design-files-icons"
+import { useLanguage } from "@/context/language"
 
 interface BreadcrumbProps {
   currentPath: string
@@ -11,6 +12,7 @@ interface BreadcrumbProps {
 }
 
 export function Breadcrumb(props: BreadcrumbProps): JSX.Element {
+  const language = useLanguage()
   const segments = () => props.currentPath.split("/").filter(Boolean)
 
   return (
@@ -24,7 +26,7 @@ export function Breadcrumb(props: BreadcrumbProps): JSX.Element {
         class="hover:text-[var(--octo-brand)] transition-colors cursor-pointer font-medium"
         style={{ color: "var(--octo-text-primary)" }}
       >
-        文件管理
+        {language.t("fileManager.title")}
       </button>
 
       <For each={segments()}>
