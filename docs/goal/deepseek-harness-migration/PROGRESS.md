@@ -214,6 +214,7 @@
 > **第三百三十九批（M11-C-3 / 计划创建与尝试/证据/验收事件）**：代码 `7d716e577`；PlanStatus 新增 createdAt，Verification 与 attempt evidence 带真实时间戳；Timeline 合并计划创建、步骤尝试、证据、verdict 事件并按时间排序；opencode typecheck 0、task-plan 35/0（186 expect）、app typecheck 0、timeline 7/0（31 expect）、app 全量 2145/278/3（2423 tests/234 files，10774 expect；已知 278 fail/3 errors 不变）；Goal/Agent/委派/暂停恢复产品事件、原始 SSE、四视图未做。
 > **第三百四十批（M11-C-3 / 计划暂停恢复取消事件）**：代码 `e4ab74ab5`；plan payload 记录 paused/resumed/cancelled 时间戳，PlanStatus 暴露 lifecycle，Timeline 显示为产品事件；opencode typecheck 0、task-plan 35/0（188 expect）、app typecheck 0、timeline 7/0（31 expect）、app 全量 2145/278/3（2423 tests/234 files，10786 expect；已知 278 fail/3 errors 不变）；Goal/Agent/委派/接收事件、原始 SSE、四视图未做。
 > **第三百四十一批（M11-C-5 / 交付 Agent 与尝试归属）**：代码 `9e300f3ad`；每个交付步骤显示对应 Agent 和最近尝试序号（无 attemptHistory 时显示 attempts/max）；app typecheck 0、deliverables 7/0（42 expect）、app 全量 2145/278/3（2423 tests/234 files，10796 expect；已知 278 fail/3 errors 不变）；源码包语义/拒绝处置/合并/AT-10 未做。
+> **第三百四十二批（M11-C-6 / 待处置步骤聚合）**：代码 `3ecc929fc`；summarizeTaskCenter 统计 state=awaiting_disposition 步骤，Project Task Center 与 failed/blocked 并列显示；app typecheck 0、task-center 5/0（30 expect）、app 全量 2145/278/3（2423 tests/234 files，10800 expect；已知 278 fail/3 errors 不变）；submit-receipt needs-operator 聚合与完整 AT-11 未做。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 

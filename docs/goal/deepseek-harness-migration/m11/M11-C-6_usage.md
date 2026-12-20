@@ -62,6 +62,7 @@
 - GUI Project tasks -> Global goals 显示 `Global Goal overview` 与真实行 `Verify global Goal overview · blocked · 1 instances`；无 error/empty。
 - 见 `evidence/m11-c7-gui/walkthrough.txt` §16 与 `m11c-global-goals.png`。
 - 跨项目切换、完整 AT-11 重启路径仍未验证。
+- 待处置聚合首片：Project Task Center 汇总 await_disposition 步骤数（与 failed/blocked 并列）；尚未聚合同步 submit-receipt needs-operator（`3ecc929fc`）。
 - 跨工作区全局 Goal 数据（第三百二十七批）：DSH home 中两个 workspace 的 Goal 均被 `/experimental/runtime/goals` 返回；GUI Global Goal overview 显示 `Verify global Goal overview · blocked · 2 instances`，当前项目任务列表仍只显示当前 workspace 的 6 个任务。见 `m11c-global-goals-cross-project.png` 与 walkthrough §18。
 
 ## 尚未完成

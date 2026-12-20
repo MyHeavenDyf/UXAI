@@ -212,6 +212,7 @@
 | 第三百三十九批 | `7d716e577`（M11-C-3 计划事件扩展） | PlanStatus/Verification/evidence 带时间戳，Timeline 显示创建/尝试/证据/验收事件；app 全量 2145/278/3（10774 expect）；Goal/Agent/暂停等事件与四视图未做 |
 | 第三百四十批 | `e4ab74ab5`（M11-C-3 生命周期事件） | plan 记录 paused/resumed/cancelled 并进入 Timeline；opencode task-plan 35/0；app 全量 2145/278/3（10786 expect）；Goal/Agent/委派/接收与四视图未做 |
 | 第三百四十一批 | `9e300f3ad`（M11-C-5 交付归属） | 交付步骤显示 Agent 与尝试序号；app 全量 2145/278/3（10796 expect）；源码包/拒绝处置/合并/AT-10 未做 |
+| 第三百四十二批 | `3ecc929fc`（M11-C-6 待处置聚合） | Project Task Center 汇总 awaiting_disposition 步骤数；app 全量 2145/278/3（10800 expect）；submit-receipt 聚合/完整 AT-11 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
