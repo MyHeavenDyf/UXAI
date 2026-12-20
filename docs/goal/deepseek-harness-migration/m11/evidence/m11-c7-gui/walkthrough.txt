@@ -167,3 +167,9 @@ Screenshots:
    - Verified: global Goal read aggregates mapped goals from two workspaces.
      Not verified: switching the project selector to the second workspace and
      a full AT-11 cross-project/restart task-center path.
+19) SSE Last-Event-ID replay (M11-C-3)
+   - curl -N -H 'Last-Event-ID: 38' against a real session's /events returned
+     ids 39, 40, 41, 42 (message.committed, message.committed, step.ended, turn.ended)
+     before keeping the live stream open; see m11c-sse-last-event-id.txt.
+   - The app event reader now reconnects with the last received id; Timeline still
+     refreshes from its durable trace cursor and keeps polling as fallback.

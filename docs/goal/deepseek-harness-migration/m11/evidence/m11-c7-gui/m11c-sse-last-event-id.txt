@@ -1,0 +1,16 @@
+M11-C-3 SSE Last-Event-ID replay (2026-12-21)
+Request:
+  curl -N -H 'Last-Event-ID: 38' \
+    http://127.0.0.1:4096/experimental/runtime/session/ses_d6af9a366ffe4kBJVh04FXhHdH/events
+Response:
+  HTTP 200 text/event-stream
+  event: runtime.connected
+  id: 39, event: message.committed
+  id: 40, event: message.committed
+  id: 41, event: step.ended
+  id: 42, event: turn.ended
+  (then live stream remains open)
+Verification:
+  - ids 39..42 are real durable events after Last-Event-ID=38 (from the blocked session's log)
+  - Hono and Effect HttpApi both send id for seq events and replay from Last-Event-ID
+  - the app event reader reconnects with Last-Event-ID and still refreshes the durable trace cursor
