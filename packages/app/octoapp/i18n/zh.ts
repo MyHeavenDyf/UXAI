@@ -1853,6 +1853,8 @@ export const dict = {
   "task.inspector.planAcceptance": "验收",
   "task.inspector.planStep": "计划步骤",
   "task.inspector.attempts": "尝试",
+  "task.inspector.attempt": "尝试 {{seq}}",
+  "task.inspector.usage": "用量",
   "task.inspector.checkpoints": "检查点",
   "task.inspector.verification": "验证",
   "task.inspector.evidence": "证据",

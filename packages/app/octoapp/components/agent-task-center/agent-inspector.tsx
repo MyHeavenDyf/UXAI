@@ -239,6 +239,19 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
                             {t("task.inspector.step", { step: step.step })} ·{" "}
                             {t("task.inspector.assistants", { count: step.assistantSeqs.length })} ·{" "}
                             {t("task.inspector.tools", { count: step.toolCallIds.length })}
+                            <For each={step.attempts}>
+                              {(attempt) => (
+                                <div
+                                  data-agent-inspector-attempt={`${turn.turn}:${step.step}:${attempt.seq}`}
+                                  style={{ "margin-left": "8px", "font-size": "10px", color: "var(--octo-text-tertiary, #9a9a9a)" }}
+                                >
+                                  {t("task.inspector.attempt", { seq: attempt.seq })}
+                                  <Show when={attempt.usage !== undefined}>
+                                    {" "}· {t("task.inspector.usage")} {jsonText(attempt.usage)}
+                                  </Show>
+                                </div>
+                              )}
+                            </For>
                           </div>
                         )}
                       </For>

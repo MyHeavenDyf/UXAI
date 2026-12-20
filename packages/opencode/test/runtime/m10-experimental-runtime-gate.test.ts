@@ -426,10 +426,11 @@ describeM10("M10-0-4 experimental runtime routes", () => {
     )
     expect(fullResponse.status).toBe(200)
     const full = (await fullResponse.json()) as {
-      trace?: { turns?: Array<{ steps?: unknown[] }>; toolCalls?: unknown[] }
+      trace?: { turns?: Array<{ steps?: Array<{ attempts?: unknown[] }> }>; toolCalls?: unknown[] }
     }
     expect(full.trace?.turns?.length ?? 0).toBeGreaterThan(0)
     expect(full.trace?.turns?.[0]?.steps?.length ?? 0).toBeGreaterThan(0)
+    expect(full.trace?.turns?.[0]?.steps?.[0]?.attempts?.length ?? 0).toBeGreaterThan(0)
     expect(Array.isArray(full.trace?.toolCalls)).toBe(true)
   }, 240_000)
 })

@@ -58,7 +58,15 @@ const trace: RuntimeTrace = {
     turns: [
       {
         turn: 1,
-        steps: [{ turn: 1, step: 1, assistantSeqs: [1], toolCallIds: ["call-1"] }],
+        steps: [
+          {
+            turn: 1,
+            step: 1,
+            assistantSeqs: [1],
+            attempts: [{ seq: 1, usage: { outputTokens: 3 } }],
+            toolCallIds: ["call-1"],
+          },
+        ],
       },
     ],
     toolCalls: [{ callId: "call-1", name: "bash", arguments: "ls", output: "ok", isError: false }],
@@ -114,6 +122,7 @@ describe("agent inspector", () => {
       expect(root.querySelector("[data-agent-inspector-current-step]")).not.toBeNull()
       expect(root.querySelector("[data-agent-inspector-waiting]")).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-turn="1"]')).not.toBeNull()
+      expect(root.querySelector('[data-agent-inspector-attempt="1:1:1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-step="1:1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-tool-call="call-1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-message="message-1"]')).not.toBeNull()

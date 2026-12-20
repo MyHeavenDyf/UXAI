@@ -6,6 +6,7 @@ export type TraceStep = {
   startSeq?: number
   endSeq?: number
   assistantSeqs: number[]
+  attempts: Array<{ seq: number; usage?: unknown }>
   toolCallIds: string[]
   usage?: unknown
 }
@@ -49,7 +50,7 @@ function ensureTurn(turns: Map<number, TraceTurn>, turn: number) {
 function ensureStep(turn: TraceTurn, step: number) {
   const existing = turn.steps.find((item) => item.step === step)
   if (existing) return existing
-  const created: TraceStep = { turn: turn.turn, step, assistantSeqs: [], toolCallIds: [] }
+  const created: TraceStep = { turn: turn.turn, step, assistantSeqs: [], attempts: [], toolCallIds: [] }
   turn.steps.push(created)
   return created
 }
@@ -105,7 +106,10 @@ export function buildTraceView(events: readonly unknown[]): TraceView {
     }
     if (type === "assistant/message" && turn !== undefined && step !== undefined) {
       const view = ensureStep(ensureTurn(turns, turn), step)
-      if (seq !== undefined) view.assistantSeqs.push(seq)
+      if (seq !== undefined) {
+        view.assistantSeqs.push(seq)
+        view.attempts.push({ seq, ...(data.usage === undefined ? {} : { usage: data.usage }) })
+      }
       view.usage = data.usage
       currentTurn = turn
       currentStep = { turn, step }

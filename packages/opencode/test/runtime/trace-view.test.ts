@@ -30,6 +30,7 @@ describe("M11-C-2 trace view", () => {
       startSeq: 2,
       endSeq: 6,
       assistantSeqs: [5],
+      attempts: [{ seq: 5, usage: { outputTokens: 3 } }],
       toolCallIds: ["call-1"],
       usage: { outputTokens: 3 },
     })

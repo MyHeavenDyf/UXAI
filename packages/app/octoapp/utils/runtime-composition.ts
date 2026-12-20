@@ -91,6 +91,7 @@ export type RuntimeTraceStep = {
   startSeq?: number
   endSeq?: number
   assistantSeqs: number[]
+  attempts: Array<{ seq: number; usage?: unknown }>
   toolCallIds: string[]
   usage?: unknown
 }
