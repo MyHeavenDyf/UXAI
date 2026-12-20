@@ -216,6 +216,7 @@
 | 第三百四十三批 | `8dee7e46f`（M11-C-6 needs-operator 聚合） | Task Center 显示跨会话 needs-operator 回执数（动作仍在 dock）；app 全量 2146/278/3（10805 expect）；统一处置中心/完整 AT-11 未做 |
 | 第三百四十四批 | `01768612e`（M11-C-6 回执动作） | Task Center 中重试（同幂等键）/放弃 needs-operator 回执；app 全量 2146/278/3（10816 expect）；计划侧副作用处置未集中、完整 AT-11 未做 |
 | 第三百四十五批 | `01768612e`（M11-E-4 清单） | 更新 M11-E-4 未执行/BLOCKED 清单到当前 C-1…C-7 状态；无代码 |
+| 第三百四十六批 | `41849e462`（M11-C-5 静态 UI 检查扩展） | 新增 lang/title/重复 id/button type/reduced-motion 检查；app 全量 2146/278/3（10816 expect）；浏览器渲染/设计系统自动验收未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
