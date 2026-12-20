@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { and, desc, eq, sql } from "drizzle-orm"
 import { Database } from "@/storage/db"
 import { RuntimeTaskTable } from "./task-registry.sql"
+import { isBoardWriteActive } from "./task-board-write"
 
 /** Newest creation time handed out by this process; keeps `created_at` strictly increasing. */
 let lastCreatedAt = 0
@@ -44,6 +45,14 @@ const toTask = (row: typeof RuntimeTaskTable.$inferSelect): RuntimeTask => ({
   ...(row.started_at === null ? {} : { startedAt: row.started_at }),
   ...(row.finished_at === null ? {} : { finishedAt: row.finished_at }),
 })
+
+function isBoardBackedTask(task: RuntimeTask) {
+  if (task.kind === "plan") return task.payload?.source === "board"
+  const planId = task.payload?.planId
+  if (typeof planId !== "string") return false
+  const plan = TaskRegistry.get(planId)
+  return plan?.kind === "plan" && plan.payload?.source === "board"
+}
 
 /**
  * Durable task registry (phase 7). Every state change is written before the
@@ -96,6 +105,9 @@ export const TaskRegistry = {
     lastUpdatedAt = now
     const current = TaskRegistry.get(id)
     if (!current) return undefined
+    if (patch.status !== undefined && !isBoardWriteActive() && isBoardBackedTask(current)) {
+      throw new Error(`task "${id}" belongs to a board-backed plan; write through the DSH task board adapter`)
+    }
     const terminal = patch.status === "succeeded" || patch.status === "failed" || patch.status === "cancelled"
     Database.use((db) =>
       db

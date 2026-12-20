@@ -209,6 +209,8 @@ describe("M11-B-3 board-backed plan adapter", () => {
       port,
     )
     expect(() => TaskPlan.claim(plan.planId, "build")).toThrow("board-backed")
+    expect(() => TaskRegistry.update(plan.steps[0].taskId, { status: "running" })).toThrow("board-backed")
+    expect(() => TaskRegistry.update(plan.planId, { status: "cancelled" })).toThrow("board-backed")
     const claimed = await claimBoardStep(plan.planId, "build", { workerSessionID: "ses_test" }, port)
     expect(claimed.ok).toBe(true)
   })

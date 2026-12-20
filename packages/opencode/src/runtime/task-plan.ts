@@ -7,6 +7,9 @@ import { AgentTaskEvents } from "./agent-task-events"
 import { RuntimeSessionMap } from "./session-map"
 import { RuntimeInstances } from "./runtime-registry"
 import { Dispatch } from "./dispatch"
+import { isBoardWriteActive } from "./task-board-write"
+
+export { withBoardWrite } from "./task-board-write"
 
 /**
  * Run a check-then-write mutation atomically across processes sharing this
@@ -35,24 +38,8 @@ function atomic<T>(run: () => T): T {
   return Database.transaction((() => run()) as never, { behavior: "immediate" }) as T
 }
 
-let boardWriteDepth = 0
-
-/**
- * Allow the board adapter to update the product overlay. Direct product writes
- * to a board-backed plan are rejected so the DSH task board stays the single
- * writer for step status.
- */
-export function withBoardWrite<T>(run: () => T): T {
-  boardWriteDepth += 1
-  try {
-    return run()
-  } finally {
-    boardWriteDepth -= 1
-  }
-}
-
 function assertLegacyWrite(planId: string) {
-  if (boardWriteDepth > 0) return
+  if (isBoardWriteActive()) return
   const plan = requirePlan(planId)
   if (planPayload(plan).source === "board") {
     throw new Error(`plan "${planId}" is board-backed; write through the DSH task board adapter`)
