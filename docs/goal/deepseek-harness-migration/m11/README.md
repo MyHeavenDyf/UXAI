@@ -227,6 +227,7 @@
 | 第三百五十五批 | `ac41b595a`（M11-C-5 ZIP manifest） | Download all ZIP 加入 manifest.json（plan/step/agent/attempt/文件类型/签收版本）；app 全量 2150/278/3（10893 expect）；真实源码包/拒绝处置/合并/AT-10 未做 |
 | 第三百五十六批 | `8ce3d1a10`（M11-C-1 图形 DAG） | 新 Graph 视图按层绝对定位并用 SVG 画 dependsOn 边，仍有界；app 全量 2151/278/3（10902 expect）；真正虚拟化/增量/性能未做 |
 | 第三百五十七批 | `b1e1c1f4b`（M11-C-5 源码包下载） | Download source 只打包非 zip 源码/原型/图片并过滤 manifest；app 全量 2152/278/3（10908 expect）；拒绝处置/AT-10 未做 |
+| 第三百五十八批 | `42ba01b4d`（M11-C-5 签收时间） | 当前/历史验收显示真实时间戳，manifest 带 at；app 全量 2152/278/3（10914 expect）；拒绝处置/AT-10 未做 |
 | 第三百四十八批 | `10ef870c1`（M11-C-6 计划处置集中） | Task Center 直接对 awaiting_disposition 步骤 completed/terminated/retry，与 needs-operator 回执同处；app 全量 2147/278/3（10825 expect）；Cost/历史/AT-11 未做 |
 
 ## 提交说明索引（M11 实现类提交）
