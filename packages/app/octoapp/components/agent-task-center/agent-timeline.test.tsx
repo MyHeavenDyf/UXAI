@@ -311,4 +311,22 @@ describe("agent timeline", () => {
       root.remove()
     }
   })
+
+  test("renders a long trace session without dropping events", () => {
+    const events = Array.from({ length: 2000 }, (_, index) => ({
+      type: "step/start",
+      seq: index,
+      time: index,
+      data: { turn: 1, step: index },
+    }))
+    const { root, dispose } = mount({ trace: { ...trace, events } })
+    try {
+      expect(root.querySelectorAll("[data-agent-timeline-event]")).toHaveLength(2000)
+      const select = root.querySelector("[data-agent-timeline-filter] select") as HTMLSelectElement | null
+      expect(select).not.toBeNull()
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })
