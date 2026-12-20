@@ -622,4 +622,11 @@ export async function readyBoardPlan(planId: string, port: PlanBoardPort = defau
   )
 }
 
+/** A cheap change detector for a board-backed plan's read view. */
+export function boardPlanSignature(status: PlanStatus): string {
+  return `${status.boardRead ?? "unknown"}|${status.steps
+    .map((step) => `${step.stepId}:${step.status}:${step.boardStatus ?? "-"}`)
+    .join("|")}`
+}
+
 export * as PlanBoard from "./plan-board"

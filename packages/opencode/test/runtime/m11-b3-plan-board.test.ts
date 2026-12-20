@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import {
+  boardPlanSignature,
   cancelBoardPlan,
   claimBoardStep,
   completeBoardStep,
@@ -530,5 +531,22 @@ describe("M11-B-3 board-backed plan adapter", () => {
     const status = await statusBoardPlan(plan.planId, port)
     expect(status.boardRead).toBe("cold")
     expect(status.steps[0].status).toBe("running")
+  })
+
+  test("boardPlanSignature changes when the read view changes", async () => {
+    const { port, tasks } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "signature plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    const before = boardPlanSignature(await statusBoardPlan(plan.planId, port))
+    const taskId = plan.steps[0].dshTaskId!
+    tasks.set(taskId, { ...tasks.get(taskId)!, status: "completed" })
+    const after = boardPlanSignature(await statusBoardPlan(plan.planId, port))
+    expect(after).not.toBe(before)
   })
 })

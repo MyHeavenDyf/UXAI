@@ -7,6 +7,7 @@ import { Instance } from "@/project/instance"
 import { localOperatorIdentity } from "@/runtime/operator"
 import { TaskPlan, planIsManagedFrom } from "@/runtime/task-plan"
 import {
+  boardPlanSignature,
   cancelBoardPlan,
   disposeBoardStep,
   interruptBoardPlan,
@@ -170,6 +171,35 @@ export const AgentTaskRoutes = () => {
           const unsubscribe = AgentTaskEvents.forPlan(plan.planId, (event) => {
             void stream.writeSSE({ event: event.type, data: JSON.stringify(event) })
           })
+          let boardPoll: ReturnType<typeof setInterval> | undefined
+          if (isBoardPlan(plan.planId)) {
+            let lastSignature: string | undefined
+            const pollBoard = async () => {
+              try {
+                const merged = await statusBoardPlan(plan.planId)
+                const next = boardPlanSignature(merged)
+                if (lastSignature === undefined) {
+                  lastSignature = next
+                  return
+                }
+                if (next === lastSignature) return
+                lastSignature = next
+                // Native team_task_* writes do not pass through TaskPlan's event
+                // publisher. A board-aware read change is surfaced on the same
+                // SSE channel so the client refetches the merged snapshot.
+                AgentTaskEvents.publish({
+                  planId: plan.planId,
+                  type: "updated",
+                  ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }),
+                })
+              } catch {
+                // The snapshot carries boardRead/boardReadFailure; a failed poll
+                // must not tear down the event stream.
+              }
+            }
+            void pollBoard()
+            boardPoll = setInterval(() => void pollBoard(), 2_000)
+          }
           const heartbeat = setInterval(() => {
             void stream.writeSSE({
               event: "ping",
@@ -178,6 +208,7 @@ export const AgentTaskRoutes = () => {
           }, 15_000)
           stream.onAbort(() => {
             clearInterval(heartbeat)
+            if (boardPoll !== undefined) clearInterval(boardPoll)
             unsubscribe()
             done()
           })

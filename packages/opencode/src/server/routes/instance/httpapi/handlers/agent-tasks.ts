@@ -8,6 +8,7 @@ import { InstanceHttpApi } from "../api"
 import * as InstanceState from "@/effect/instance-state"
 import { TaskPlan, planIsManagedFrom, type PlanStatus } from "@/runtime/task-plan"
 import {
+  boardPlanSignature,
   cancelBoardPlan,
   disposeBoardStep,
   interruptBoardPlan,
@@ -237,17 +238,52 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
         "events",
         Effect.fn("AgentTaskHttpApi.events")(function* (ctx: { params: { planId: string } }) {
           const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
+          let boardSignature: string | undefined
+          if (isBoardPlan(plan.planId)) {
+            const initial = yield* Effect.promise(() => statusBoardPlan(plan.planId).catch(() => undefined))
+            if (initial !== undefined) boardSignature = boardPlanSignature(initial)
+          }
           const events = Stream.callback<AgentTaskEvent>((queue) => {
             const unsubscribe = AgentTaskEvents.forPlan(plan.planId, (event) => Queue.offerUnsafe(queue, event))
             return Effect.sync(() => unsubscribe())
           })
+          const boardPoll = isBoardPlan(plan.planId)
+            ? Stream.tick("2 seconds").pipe(
+                Stream.drop(1),
+                Stream.mapEffect((): Effect.Effect<AgentTaskEvent | undefined> =>
+                  Effect.promise(async (): Promise<AgentTaskEvent | undefined> => {
+                    const merged = await statusBoardPlan(plan.planId).catch(() => undefined)
+                    if (merged === undefined) return undefined
+                    const next = boardPlanSignature(merged)
+                    if (boardSignature === undefined) {
+                      boardSignature = next
+                      return undefined
+                    }
+                    if (next === boardSignature) return undefined
+                    boardSignature = next
+                    return {
+                      planId: plan.planId,
+                      type: "updated" as const,
+                      at: Date.now(),
+                      ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }),
+                    }
+                  }),
+                ),
+                Stream.filter((event): event is AgentTaskEvent => event !== undefined),
+              )
+            : Stream.empty
           const heartbeat = Stream.tick("15 seconds").pipe(
             Stream.drop(1),
             Stream.map(() => ({ planId: plan.planId, type: "ping" as const, at: Date.now() })),
           )
           return HttpServerResponse.stream(
             Stream.make({ planId: plan.planId, type: "agent-task.connected" as const, at: Date.now() }).pipe(
-              Stream.concat(events.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }))),
+              Stream.concat(
+                events.pipe(
+                  Stream.merge(boardPoll, { haltStrategy: "left" }),
+                  Stream.merge(heartbeat, { haltStrategy: "left" }),
+                ),
+              ),
               Stream.map((event) => sseEvent(event.type, event)),
               Stream.pipeThroughChannel(Sse.encode()),
               Stream.encodeText,
