@@ -167,6 +167,7 @@
 > **第二百九十一批（M11-C-3 / 时间戳产品计划事件）**：代码 `f48fb6162`；从真实计划读取带时间戳 milestone/step checkpoint/step claim，Timeline 新增 Product events 区按时间展示；无真实时间戳的事件不合成；app typecheck 0、timeline+entry 8/0（61 expect）、i18n 11/0（1151 expect）、app 全量 2122/278/3（2400 tests/232 files，10422 expect；已知 278 fail/3 errors 不变）；M11-C-3 仍 WIP（无时间戳计划事件/重连/完整四视图/AT-09 未做）。
 > **第二百九十二批（M11-C-3 / Timeline cursor 轮询）**：代码 `d8302f245`；Timeline tab 可见且面板打开时每 2s 从真实 `nextFromSeq` 读取；成功推进 cursor，新增事件按 seq 去重，失败保持 cursor 下轮重试；load-more 与轮询互斥；app typecheck 0、timeline+entry 9/0（64 expect）、app 全量 2123/278/3（2401 tests/232 files，10425 expect；已知 278 fail/3 errors 不变）；M11-C-3 仍 WIP（轮询不是 SSE/Last-Event-ID，无时间戳计划事件/显式跨 Agent/完整四视图/AT-09 未做）。
 > **第二百九十三批（M11-C-1 / DAG 关键路径）**：代码 `8a4e99371`；按真实 `spec.dependsOn` 计算依赖深度与后继高度，最长链步骤标记 critical 并显示路径长度；并行/独立步骤不标记；app typecheck 0、dag 2/0（14 expect）、i18n 11/0（1159 expect）、app 全量 2123/278/3（2401 tests/232 files，10438 expect；已知 278 fail/3 errors 不变）；M11-C-1 仍 WIP（泳道/虚拟化/失败影响可视化/AT-09 未做）。
+> **第二百九十四批（M11-C-1 / DAG 传递失败影响）**：代码 `19fcafb4b`；failed/blocked/lost 步骤按真实 dependsOn 递归计算下游，标记 impacted 并显示数量/id；独立分支不标记；app typecheck 0、dag 2/0（21 expect）、i18n 11/0（1163 expect）、app 全量 2123/278/3（2401 tests/232 files，10449 expect；已知 278 fail/3 errors 不变）；M11-C-1 仍 WIP（泳道/分层/虚拟化/AT-09 未做）。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
