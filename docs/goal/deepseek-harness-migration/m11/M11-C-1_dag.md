@@ -1,7 +1,7 @@
 # M11-C-1 / M10-F-1 Agent Tree 与 DAG 同源（WIP，计划依赖图首片）
 
 - 日期：2026-12-21（第二百七十批）
-- 状态：**WIP** — 计划步骤依赖节点/边、阻塞与影响范围、Agent 跳转、关键路径、图形化 SVG 连线与 AT-09 核心路径已验证；真正虚拟化、增量更新与性能测试未完成。
+- 状态：**WIP** — 节点/边、关键路径、失败影响、Agent 跳转、图形化 SVG 连线、列表窗口虚拟化、增量更新与性能测试已验证；层/泳道/Graph 滚动窗口虚拟化未完成；Task Plan Dock/Card 联动受保护文件约束；C-4 完整布局仍 BLOCKED。
 - 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）、`8a4e99371`（关键路径）、`19fcafb4b`（传递失败影响）、`1855a1b57`（分层视图）、`49414bf51`（分层列布局）、`f4aa763c0`（按 Agent 泳道）、`e59a8b96f`（返回 DAG 保留选中步骤）、`60aabbcd2`（阻塞步骤进入失败依赖 Agent）、`3012d4fa5`（大规模 DAG 有界渲染）、`0670b925e`（隐藏窗口外节点边）、`8ce3d1a10`（Graph 视图/SVG 边）、`3a9bac7af`（列表窗口虚拟化）、`2bc7e6021`（增量更新测试）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-dag,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
@@ -46,11 +46,10 @@
 
 ## 尚未完成
 
-- **布局**：已有 Layers（依赖深度列）/Lanes（Agent 泳道）/List 切换与 100 节点有界渲染；真正的虚拟化、图形化连线与增量更新未做。
-- **分析**：关键路径已计算并标记；failure impact 已按依赖递归传递并标记 impacted；泳道/并行布局的可视化仍未做。
-- **联动**：DAG 步骤可选中对应 Agent 并打开 Inspector；blocked 步骤 via failed dependency 进入对应失败 Agent 的 AT-09 核心路径已 GUI 验证；Task Plan Dock/Card 联动仍受外部保护文件约束。
-- **四视图**：titlebar 当前为 Agent 拓扑 + Inspector/Timeline/DAG 三 tab，Deliverables 与任务书 M11-C-4 的完整四视图布局未做。
-- AT-09 核心路径已达并通过 GUI 验证；虚拟化/性能与 C-4 布局未完成，M11-C-1/C-4 不得宣称 DONE。
+- **布局虚拟化**：List 已按 20 行滚动窗口虚拟化并有 1000 步性能测试；Layers（依赖深度列）/Lanes（Agent 泳道）/Graph 仍是 visibleCount/visibleEdges 有界渲染，未做滚动窗口虚拟化。
+- **联动**：DAG 步骤可选中对应 Agent 并打开 Inspector；AT-09 核心路径已 GUI 验证；Task Plan Dock/Card 联动仍受外部保护文件约束，AI 不得修改/暂存。
+- **四视图**：titlebar 当前为 Agent 拓扑 + Inspector/Timeline/DAG/Deliverables/Usage 五 tab，完整四视图布局属于 M11-C-4 且仍 BLOCKED。
+- 性能测试已覆盖 1000 步列表（初始/滚动后均 20 个节点 DOM）；增量更新测试验证追加步骤后滚动偏移与选中步骤保持。C-1 尚未满足全部布局虚拟化与 Dock/Card 联动 DoD，不得宣称 DONE。
 
 ## 下一步
 

@@ -137,3 +137,10 @@
 - 命令使用 `OPENCODE_RUNTIME_DSH_BIN=.tmp/dsh03/...`、`OPENCODE_RUNTIME_NODE_BIN=.tmp/node24`、`OPENCODE_RUNTIME_DSH_HOME=$(mktemp -d ...)`；`test/server` 全量 **317 pass / 1 todo / 5 fail**（323 tests / 54 files，90.85s），exit 1。
 - 5 条失败均为与 in-tree 相同的 UI fallback 503（缺失嵌入 UI 资产）；本次未出现 DSH 模式专属失败（Studio board / preset drift 等此前失败项未复现）。
 - 该结果仅证明当前 HEAD 的 server DSH 0.3 口径无新增失败；未重打包、未跑最终 SHA GUI/桌面检查。
+
+## 10. 2026-12-21 runtime DSH 0.3 全量复验（第三百六十八批，code `2bc7e6021`）
+
+- 命令：`OCTO_DSH_BIN=.tmp/dsh03/... OCTO_NODE_BIN=.tmp/node24 OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bun test test/runtime --timeout 300000`。
+- 结果：**749 pass / 9 skip / 0 fail**（758 tests / 102 files，690.17s），exit 0。
+- 环境备注：首次未设置 `OCTO_NODE_BIN` 时全部启动测试因系统 Node 20.20.2 被拒绝（597/18/125）；设置 Node 24 后重跑通过，失败均为环境原因，不计入代码回归。
+- 未重打包、未执行最终 SHA GUI/桌面检查；M11-0-14 仍未完成。
