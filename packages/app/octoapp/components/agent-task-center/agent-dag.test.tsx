@@ -240,4 +240,20 @@ describe("agent plan DAG", () => {
       root.remove()
     }
   })
+
+  test("renders a graphical DAG with SVG dependency edges", () => {
+    const { root, dispose } = mount({})
+    try {
+      const graph = root.querySelector('[data-agent-dag-view="graph"]') as HTMLButtonElement | null
+      expect(graph).not.toBeNull()
+      graph?.click()
+      expect(root.querySelector("[data-agent-dag-graph]")).not.toBeNull()
+      expect(root.querySelector('[data-agent-dag-graph-edge="build:review"]')).not.toBeNull()
+      expect(root.querySelector('[data-agent-dag-graph-edge="review:deploy"]')).not.toBeNull()
+      expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(5)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })

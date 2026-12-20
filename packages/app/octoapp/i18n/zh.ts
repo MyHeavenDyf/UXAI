@@ -1918,6 +1918,7 @@ export const dict = {
   "task.dag.listView": "列表",
   "task.dag.layersView": "分层",
   "task.dag.layer": "层 {{count}}",
+  "task.dag.graphView": "图",
   "task.dag.lanesView": "泳道",
   "task.dag.unassigned": "未分配",
   "task.dag.showMore": "显示更多",

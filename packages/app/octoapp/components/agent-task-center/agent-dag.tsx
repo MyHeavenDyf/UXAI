@@ -26,7 +26,7 @@ const stepMatches = (step: AgentTaskStep, instance: RuntimeAgentInstance) =>
  */
 export function AgentDag(props: AgentDagProps): JSX.Element {
   const t = useTaskText(props.t)
-  const [view, setView] = createSignal<"list" | "layers" | "lanes">("layers")
+  const [view, setView] = createSignal<"list" | "layers" | "lanes" | "graph">("layers")
   const [visibleCount, setVisibleCount] = createSignal(100)
   const plan = () => {
     const plans = props.plans ?? []
@@ -133,6 +133,41 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
   const visibleEdges = createMemo(() =>
     edges().filter((edge) => visibleIds().has(edge.from) && visibleIds().has(edge.to)),
   )
+  const graphLayout = createMemo(() => {
+    const columnWidth = 220
+    const rowHeight = 64
+    const nodeWidth = 190
+    const nodeHeight = 44
+    const padding = 12
+    const groups = layers()
+    const positions = new Map<string, { x: number; y: number }>()
+    let maxRows = 0
+    groups.forEach((group, column) => {
+      maxRows = Math.max(maxRows, group.steps.length)
+      group.steps.forEach((step, row) => {
+        positions.set(step.stepId, { x: padding + column * columnWidth, y: padding + row * rowHeight })
+      })
+    })
+    return {
+      positions,
+      nodeWidth,
+      nodeHeight,
+      width: padding * 2 + Math.max(1, groups.length) * columnWidth,
+      height: padding * 2 + Math.max(1, maxRows) * rowHeight,
+    }
+  })
+  const graphEdge = (edge: { from: string; to: string }) => {
+    const layout = graphLayout()
+    const from = layout.positions.get(edge.from)
+    const to = layout.positions.get(edge.to)
+    if (from === undefined || to === undefined) return undefined
+    return {
+      x1: from.x + layout.nodeWidth,
+      y1: from.y + layout.nodeHeight / 2,
+      x2: to.x,
+      y2: to.y + layout.nodeHeight / 2,
+    }
+  }
   const agentLanes = createMemo(() => {
     const steps = plan()?.steps ?? []
     const grouped = steps.reduce((map, step) => {
@@ -307,6 +342,15 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
               >
                 {t("task.dag.lanesView")}
               </button>
+              <button
+                type="button"
+                data-agent-dag-view="graph"
+                aria-pressed={view() === "graph"}
+                onClick={() => setView("graph")}
+                style={{ "font-size": "10px", cursor: "pointer" }}
+              >
+                {t("task.dag.graphView")}
+              </button>
             </div>
             <Show when={view() === "layers"}>
               <div
@@ -356,6 +400,64 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
                     </div>
                   )}
                 </For>
+              </div>
+            </Show>
+            <Show when={view() === "graph"}>
+              <div
+                data-agent-dag-graph
+                style={{ "overflow-x": "auto", "margin-top": "6px" }}
+              >
+                <div
+                  style={{
+                    position: "relative",
+                    width: `${graphLayout().width}px`,
+                    height: `${graphLayout().height}px`,
+                  }}
+                >
+                  <svg
+                    width={graphLayout().width}
+                    height={graphLayout().height}
+                    style={{ position: "absolute", inset: "0", "pointer-events": "none" }}
+                  >
+                    <For each={visibleEdges()}>
+                      {(edge) => {
+                        const line = graphEdge(edge)
+                        return line === undefined ? null : (
+                          <line
+                            data-agent-dag-graph-edge={`${edge.from}:${edge.to}`}
+                            x1={line.x1}
+                            y1={line.y1}
+                            x2={line.x2}
+                            y2={line.y2}
+                            stroke="var(--octo-text-tertiary, #9a9a9a)"
+                            stroke-width="1.5"
+                          />
+                        )
+                      }}
+                    </For>
+                  </svg>
+                  <For each={layers()}>
+                    {(group) => (
+                      <For each={visibleSteps(group.steps)}>
+                        {(step) => {
+                          const position = graphLayout().positions.get(step.stepId)
+                          return position === undefined ? null : (
+                            <div
+                              style={{
+                                position: "absolute",
+                                left: `${position.x}px`,
+                                top: `${position.y}px`,
+                                width: `${graphLayout().nodeWidth}px`,
+                              }}
+                            >
+                              {stepNode(step)}
+                            </div>
+                          )
+                        }}
+                      </For>
+                    )}
+                  </For>
+                </div>
               </div>
             </Show>
             <Show when={view() === "list"}>
