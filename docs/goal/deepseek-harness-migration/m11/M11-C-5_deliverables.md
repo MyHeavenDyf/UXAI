@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百七十一批）
 - 状态：**WIP** — 计划步骤 result、验收结论、Evidence 与签收人首片已落地；文件/原型/图片/源码包/ZIP 交付物与版本、自动 UI 一致性检查、合并/处置中心与 AT-10 未完成。
-- 代码：`4b766469c`、`b88f99fc7`（result.files 文件列表）
+- 代码：`4b766469c`、`b88f99fc7`（result.files 文件列表）、`99f2e1daa`（成功步骤人工签收）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-deliverables,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -14,15 +14,16 @@
   - 人工签收人 `approver`；
   - lastError。
 - `step.result.files` 中的字符串文件路径单独列为交付文件；当前只列路径，文件版本/下载/原型预览未接入。
+- 成功且无 verification verdict 的步骤提供「签收」操作：POST `/agent-tasks/:planId/steps/:stepId/approve`（带 workspace directory），成功后重新读取真实计划；签收中禁用按钮，失败显示错误。
 - 无 result/verification 的步骤显示显式空态；无计划时显示显式空态；不伪造交付物。
 - titlebar 工作台新增 **Deliverables** tab，与 Inspector/Timeline/DAG 并列；当前 titlebar 已具备四个工作台视图入口（Agent 拓扑 + Inspector/Timeline/DAG/Deliverables）。
 
 ## 验证
 
 - app typecheck：**exit 0**。
-- `agent-deliverables.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 40 expect**；文件列表与 DAG 联动合入后，entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**。
-- `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 835 expect**。
-- app 全量（最新联动）：**2119 pass / 278 fail / 3 errors**（2397 tests / 232 files，10252 expect；已知 278 fail/3 errors 不变，新增 2 条交付测试通过；主工作树含外部并发 app 改动）。
+- `agent-deliverables.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 40 expect**；文件列表/DAG 联动合入后 entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**；人工签收合入后 deliverables+entry 为 **6 pass / 0 fail / 51 expect**。
+- `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 1055 expect**。
+- app 全量（最新签收）：**2119 pass / 278 fail / 3 errors**（2397 tests / 232 files，10298 expect；已知 278 fail/3 errors 不变，新增 2 条交付测试通过；主工作树含外部并发 app 改动）。
 - GUI 走查（见 C-7 报告）：真实 DSH 计划会话的 Deliverables 显示计划步骤；queued 且无 result/verification 的步骤显示「No deliverables」；此前 `/agent-tasks` 未带 workspace directory 导致空计划，已由 `2372442f4` 修复。
 - 完成计划 GUI 走查（`ses_d6b2fa3a5ffefrVwXQDczozNAJ`）：plan acceptance accepted，3 步 succeeded，Deliverables 显示 dist/research.md、dist/build.md、dist/review.md；步骤 verify:false，本轮无 verification verdict/人工签收验证。
 
@@ -30,7 +31,7 @@
 
 - **G-1 交付物**：文件、原型预览、图片、源码包、ZIP 的文件级交付物与版本尚未接入；当前只有计划步骤的 result/verification/evidence 数据。
 - **G-2 自动验收**：设计规范/功能完整性/交互状态覆盖等 UI 一致性检查未做；当前只显示计划步骤已有验收结论。
-- **G-3 人工签收**：仅显示已有 approver；签收表单/新旧版本隔离与操作流程未接入。
+- **G-3 人工签收**：成功步骤的签收操作已接入（POST approve，成功后刷新）；本轮只有组件测试，未做 GUI 走查；签收表单/新旧版本隔离未做。
 - **G-4 合并入口**：与副作用处置/needs-operator 的统一处置中心未做。
 - **四视图布局**：titlebar 已有四个工作台 tab，但不是任务书 M11-C-4 的左侧导航/中间对话/右侧四视图完整布局；C-4 仍 WIP。
 - AT-10 未执行；M11-C-5/C-4 均不得宣称 DONE。
