@@ -19,7 +19,7 @@ import { AgentInspector } from "./agent-inspector"
 import { AgentTimeline } from "./agent-timeline"
 import { AgentDag } from "./agent-dag"
 import { AgentDeliverables } from "./agent-deliverables"
-import { AgentUsage } from "./agent-usage"
+import { AgentUsage, type AgentUsageEntry } from "./agent-usage"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
 
@@ -97,6 +97,25 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       return { instanceID: instance.id, sessionID: dshSessionID(instance) }
     },
     async (source) => props.usageFor?.(source.sessionID),
+  )
+  const [familyUsage] = createResource(
+    () => {
+      const list = props.instances?.instances
+      if (list === undefined || props.usageFor === undefined || selected() === undefined) return undefined
+      return list.map((instance) => ({ instanceID: instance.id, sessionID: dshSessionID(instance) }))
+    },
+    async (source) => {
+      const list = props.instances?.instances ?? []
+      const entries: Array<AgentUsageEntry | undefined> = await Promise.all(
+        source.map(async (item): Promise<AgentUsageEntry | undefined> => {
+          const instance = list.find((candidate) => candidate.id === item.instanceID)
+          if (instance === undefined) return undefined
+          const result = await props.usageFor?.(item.sessionID).catch(() => undefined)
+          return { instance, usage: result?.usage ?? null, stats: result?.stats }
+        }),
+      )
+      return entries.filter((entry): entry is AgentUsageEntry => entry !== undefined)
+    },
   )
   createEffect(() => {
     const page = trace()
@@ -264,6 +283,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                   <AgentUsage
                     usage={usage()?.usage}
                     stats={usage()?.stats}
+                    family={familyUsage()}
                     loading={usage.loading}
                     error={usage.error === undefined ? undefined : String(usage.error)}
                     t={props.t}

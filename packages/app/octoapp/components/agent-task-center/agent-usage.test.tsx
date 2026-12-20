@@ -20,7 +20,7 @@ plugin({
   },
 })
 
-const { AgentUsage } = await import("./agent-usage")
+const { AgentUsage, groupUsage } = await import("./agent-usage")
 
 const usage: RuntimeTokenUsage = {
   uncachedInputTokens: 10,
@@ -63,6 +63,39 @@ describe("agent usage", () => {
       expect(root.querySelector("[data-agent-usage-decode]")?.textContent).toContain("100")
       expect(root.querySelector("[data-agent-usage-reasoning]")?.textContent).toContain("未知")
       expect(root.querySelector("[data-agent-usage-cost]")?.textContent).toContain("未知")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("aggregates family usage by Goal and Agent; a missing member makes totals unknown", () => {
+    const family = [
+      {
+        instance: { id: "dsh:a", productSessionID: "ses_a", status: "running", goal: { objective: "ship" } },
+        usage,
+        stats,
+      },
+      {
+        instance: { id: "dsh:b", productSessionID: "ses_b", status: "idle", goal: { objective: "ship" } },
+        usage: { uncachedInputTokens: 5, outputTokens: 6, cacheReadTokens: 7, cacheWriteTokens: 8 },
+        stats,
+      },
+    ]
+    const grouped = groupUsage(family)
+    expect(grouped.byGoal).toHaveLength(1)
+    expect(grouped.byGoal[0]).toMatchObject({
+      key: "ship",
+      totals: { agents: 2, input: 15, output: 26, usageComplete: true, statsComplete: true },
+    })
+    expect(grouped.byAgent).toHaveLength(2)
+    expect(groupUsage([family[0]!, { ...family[1]!, usage: null }]).byGoal[0]?.totals.usageComplete).toBe(false)
+
+    const { root, dispose } = mount({ family })
+    try {
+      expect(root.querySelector('[data-agent-usage-goal="ship"]')).not.toBeNull()
+      expect(root.querySelector("[data-agent-usage-goal-tokens]")?.textContent).toContain("15")
+      expect(root.querySelectorAll("[data-agent-usage-agent]")).toHaveLength(2)
     } finally {
       dispose()
       root.remove()
