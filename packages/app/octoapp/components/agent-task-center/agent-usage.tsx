@@ -7,12 +7,14 @@ import {
   type RuntimeTokenUsage,
   type SessionStats,
 } from "@/utils/runtime-composition"
+import type { AgentTaskPlan } from "@/context/agent-task"
 import { useTaskText } from "./text"
 
 export type AgentUsageProps = {
   usage?: RuntimeTokenUsage | null
   stats?: SessionStats
   family?: AgentUsageEntry[]
+  plans?: AgentTaskPlan[]
   loading?: boolean
   error?: string
   t?: (key: string, params?: Record<string, string | number>) => string
@@ -46,6 +48,23 @@ export type UsageGroup = {
   label?: string
   totals: UsageTotals
   entries: AgentUsageEntry[]
+}
+
+export type TaskSummary = {
+  plans: number
+  succeeded: number
+  failed: number
+  cancelled: number
+  retries: number
+  accepted: number
+  rejected: number
+  partial: number
+  pending: number
+  cancelledAcceptance: number
+  decided: number
+  verified: number
+  verifiedPassed: number
+  passRate?: number
 }
 
 const emptyTotals = (): UsageTotals => ({
@@ -114,6 +133,44 @@ export function groupUsage(entries: readonly AgentUsageEntry[]) {
   return { byGoal: [...byGoal.values()], byAgent: [...byAgent.values()] }
 }
 
+/** Real plan counts/acceptance and step verification; a missing decision stays unknown. */
+export function summarizePlans(plans: readonly AgentTaskPlan[]): TaskSummary {
+  const steps = plans.flatMap((plan) => plan.steps)
+  const counts = plans.reduce(
+    (sum, plan) => ({
+      succeeded: sum.succeeded + plan.counts.succeeded,
+      failed: sum.failed + plan.counts.failed,
+      cancelled: sum.cancelled + plan.counts.cancelled,
+    }),
+    { succeeded: 0, failed: 0, cancelled: 0 },
+  )
+  const acceptance = plans.reduce(
+    (sum, plan) => ({
+      ...sum,
+      [plan.acceptance]: sum[plan.acceptance] + 1,
+    }),
+    { accepted: 0, rejected: 0, partial: 0, pending: 0, cancelled: 0 },
+  )
+  const verified = steps.filter((step) => step.verification !== undefined)
+  const verifiedPassed = verified.filter((step) => step.verification?.passed === true).length
+  const retries = steps.reduce((sum, step) => sum + Math.max(0, step.attempts - 1), 0)
+  const decided = acceptance.accepted + acceptance.rejected + acceptance.partial
+  return {
+    plans: plans.length,
+    ...counts,
+    retries,
+    accepted: acceptance.accepted,
+    rejected: acceptance.rejected,
+    partial: acceptance.partial,
+    pending: acceptance.pending,
+    cancelledAcceptance: acceptance.cancelled,
+    decided,
+    verified: verified.length,
+    verifiedPassed,
+    ...(decided > 0 ? { passRate: acceptance.accepted / decided } : {}),
+  }
+}
+
 /**
  * M11-C-6 first slice: real session token usage and timing for the selected
  * agent. Reasoning/cost are not exposed by the DSH tokenUsage projection and
@@ -125,6 +182,8 @@ export function AgentUsage(props: AgentUsageProps): JSX.Element {
   const hasStats = () => props.stats !== undefined
   const groups = createMemo(() => groupUsage(props.family ?? []))
   const hasFamily = () => (props.family?.length ?? 0) > 0
+  const taskSummary = createMemo(() => summarizePlans(props.plans ?? []))
+  const hasPlans = () => (props.plans?.length ?? 0) > 0
   const tokens = (totals: UsageTotals) =>
     totals.usageComplete
       ? `${t("task.usage.input")} ${totals.input} · ${t("task.usage.output")} ${totals.output} · ${t("task.usage.cacheRead")} ${totals.cacheRead} · ${t("task.usage.cacheWrite")} ${totals.cacheWrite}`
@@ -230,6 +289,38 @@ export function AgentUsage(props: AgentUsageProps): JSX.Element {
               </div>
             )}
           </For>
+        </div>
+      </Show>
+      <Show when={hasPlans()}>
+        <div data-agent-usage-tasks style={{ "margin-top": "8px", "font-size": "11px" }}>
+          <div style={{ "font-weight": 600 }}>{t("task.usage.tasks")}</div>
+          <div data-agent-usage-task-plans>
+            {t("task.usage.plans")} {taskSummary().plans}
+          </div>
+          <div data-agent-usage-task-success>
+            {t("task.usage.success")} {taskSummary().succeeded}
+          </div>
+          <div data-agent-usage-task-failed>
+            {t("task.usage.failed")} {taskSummary().failed}
+          </div>
+          <div data-agent-usage-task-retries>
+            {t("task.usage.retries")} {taskSummary().retries}
+          </div>
+          <div data-agent-usage-task-acceptance>
+            {t("task.usage.acceptance")}{" "}
+            {taskSummary().decided > 0
+              ? `${taskSummary().accepted}/${taskSummary().decided}`
+              : t("task.inspector.unknown")}
+          </div>
+          <div data-agent-usage-task-pass-rate>
+            {t("task.usage.passRate")}{" "}
+            {taskSummary().passRate === undefined
+              ? t("task.inspector.unknown")
+              : `${Math.round(taskSummary().passRate! * 100)}%`}
+          </div>
+          <div data-agent-usage-task-verified>
+            {t("task.usage.verified")} {taskSummary().verifiedPassed}/{taskSummary().verified}
+          </div>
         </div>
       </Show>
     </div>

@@ -4,6 +4,7 @@ import solid from "vite-plugin-solid"
 import { createComponent } from "solid-js"
 import { render } from "solid-js/web"
 import type { RuntimeTokenUsage, SessionStats } from "../../utils/runtime-composition"
+import type { AgentTaskPlan, AgentTaskStep } from "../../context/agent-task"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -20,7 +21,7 @@ plugin({
   },
 })
 
-const { AgentUsage, groupUsage } = await import("./agent-usage")
+const { AgentUsage, groupUsage, summarizePlans } = await import("./agent-usage")
 
 const usage: RuntimeTokenUsage = {
   uncachedInputTokens: 10,
@@ -38,6 +39,32 @@ const stats: SessionStats = {
   ttftSteps: 2,
   decodeMs: 0,
   decodeTokens: 100,
+}
+
+const step = (input: Partial<AgentTaskStep> & { stepId: string; title: string }): AgentTaskStep => ({
+  taskId: `task:${input.stepId}`,
+  spec: { id: input.stepId, title: input.title },
+  status: "queued",
+  blocked: false,
+  attempts: 0,
+  maxAttempts: 1,
+  verificationRequired: false,
+  checkpoints: [],
+  resumeBlocked: false,
+  ...input,
+})
+
+const plan: AgentTaskPlan = {
+  planId: "plan-1",
+  title: "Release",
+  sessionID: "ses_owner",
+  acceptance: "accepted",
+  milestones: [],
+  counts: { queued: 0, running: 0, succeeded: 2, failed: 1, cancelled: 0 },
+  steps: [
+    step({ stepId: "build", title: "build", attempts: 2, verification: { passed: true } }),
+    step({ stepId: "review", title: "review", attempts: 1, verification: { passed: false } }),
+  ],
 }
 
 const mount = (props: Partial<Parameters<typeof AgentUsage>[0]>) => {
@@ -96,6 +123,33 @@ describe("agent usage", () => {
       expect(root.querySelector('[data-agent-usage-goal="ship"]')).not.toBeNull()
       expect(root.querySelector("[data-agent-usage-goal-tokens]")?.textContent).toContain("15")
       expect(root.querySelectorAll("[data-agent-usage-agent]")).toHaveLength(2)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("summarizes task counts, retries, acceptance and verification from plans", () => {
+    const summary = summarizePlans([plan])
+    expect(summary).toMatchObject({
+      plans: 1,
+      succeeded: 2,
+      failed: 1,
+      retries: 1,
+      accepted: 1,
+      decided: 1,
+      passRate: 1,
+      verified: 2,
+      verifiedPassed: 1,
+    })
+    const { root, dispose } = mount({ plans: [plan] })
+    try {
+      expect(root.querySelector("[data-agent-usage-tasks]")).not.toBeNull()
+      expect(root.querySelector("[data-agent-usage-task-success]")?.textContent).toContain("2")
+      expect(root.querySelector("[data-agent-usage-task-failed]")?.textContent).toContain("1")
+      expect(root.querySelector("[data-agent-usage-task-retries]")?.textContent).toContain("1")
+      expect(root.querySelector("[data-agent-usage-task-pass-rate]")?.textContent).toContain("100%")
+      expect(root.querySelector("[data-agent-usage-task-verified]")?.textContent).toContain("1/2")
     } finally {
       dispose()
       root.remove()
