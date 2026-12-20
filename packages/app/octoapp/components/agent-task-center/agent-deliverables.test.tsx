@@ -90,6 +90,8 @@ describe("agent deliverables", () => {
     const { root, dispose } = mount({ onApprove })
     try {
       expect(root.querySelector('[data-agent-deliverable="build"]')).not.toBeNull()
+      expect(root.querySelector("[data-agent-deliverable-agent]")?.textContent).toContain("dsh:a")
+      expect(root.querySelector("[data-agent-deliverable-attempt]")?.textContent).toContain("1/1")
       expect(root.querySelector("[data-agent-deliverable-result]")?.textContent).toContain("dist/app.zip")
       expect(root.querySelector("[data-agent-deliverable-file]")?.textContent).toContain("dist/app.zip")
       expect(root.querySelector("[data-agent-deliverable-acceptance]")?.textContent).toContain("verified")

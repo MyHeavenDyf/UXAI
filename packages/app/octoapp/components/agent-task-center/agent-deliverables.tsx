@@ -83,6 +83,12 @@ const previewSrc = (preview: NonNullable<AgentDeliverablesProps["preview"]>) => 
  */
 export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
   const t = useTaskText(props.t)
+  const agentLabel = (step: AgentTaskStep) =>
+    props.instance?.title ?? props.instance?.agent ?? step.workerAgent ?? props.instance?.id ?? "—"
+  const attemptLabel = (step: AgentTaskStep) => {
+    const last = step.attemptHistory?.at(-1)
+    return last === undefined ? `${step.attempts}/${step.maxAttempts}` : `#${last.fence ?? "—"}`
+  }
   const categoryLabel = (category: "design" | "functional" | "interaction") => {
     switch (category) {
       case "design":
@@ -308,6 +314,16 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                   <div style={{ "font-weight": 600 }}>
                     {step.spec.title} · {step.status}
                   </div>
+                  <Show when={props.instance !== undefined || step.workerAgent !== undefined}>
+                    <div data-agent-deliverable-attribution>
+                      <div data-agent-deliverable-agent>
+                        {t("task.deliverables.agent")} {agentLabel(step)}
+                      </div>
+                      <div data-agent-deliverable-attempt>
+                        {t("task.deliverables.attempt")} {attemptLabel(step)}
+                      </div>
+                    </div>
+                  </Show>
                   <Show when={step.result !== undefined}>
                     <div data-agent-deliverable-result>
                       {t("task.deliverables.result")} {jsonText(step.result)}

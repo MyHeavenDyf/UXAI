@@ -280,6 +280,8 @@ export const taskTextFallback = {
   "task.deliverables.previewError": "预览失败：{{reason}}",
   "task.deliverables.closePreview": "关闭预览",
   "task.deliverables.signedFiles": "签收文件版本",
+  "task.deliverables.agent": "Agent",
+  "task.deliverables.attempt": "尝试",
   "task.deliverables.verificationHistory": "历史验收记录",
   "task.deliverables.checkVersions": "检查版本",
   "task.deliverables.checkingVersions": "检查版本中…",
