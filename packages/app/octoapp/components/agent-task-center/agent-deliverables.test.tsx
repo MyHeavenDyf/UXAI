@@ -80,6 +80,7 @@ describe("agent deliverables", () => {
     try {
       expect(root.querySelector('[data-agent-deliverable="build"]')).not.toBeNull()
       expect(root.querySelector("[data-agent-deliverable-result]")?.textContent).toContain("dist/app.zip")
+      expect(root.querySelector("[data-agent-deliverable-file]")?.textContent).toContain("dist/app.zip")
       expect(root.querySelector("[data-agent-deliverable-acceptance]")?.textContent).toContain("verified")
       expect(root.querySelector("[data-agent-deliverable-evidence]")?.textContent).toContain("ev-1")
       expect(root.querySelector("[data-agent-deliverable-approver]")?.textContent).toContain("alice")

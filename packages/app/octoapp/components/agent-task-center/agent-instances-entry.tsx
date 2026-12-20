@@ -276,7 +276,10 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     instance={instance()}
                     instances={props.instances?.instances}
                     t={props.t}
-                    onInspect={(next) => setSelected(next)}
+                    onInspect={(next) => {
+                      setSelected(next)
+                      setTab("inspector")
+                    }}
                   />
                 </Show>
                 <Show when={tab() === "deliverables"}>

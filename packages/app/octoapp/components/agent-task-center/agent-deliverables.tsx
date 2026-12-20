@@ -23,6 +23,12 @@ const jsonText = (value: unknown) => {
   }
 }
 
+const resultFiles = (value: unknown): string[] => {
+  if (value === null || typeof value !== "object") return []
+  const files = (value as { files?: unknown }).files
+  return Array.isArray(files) ? files.filter((file): file is string => typeof file === "string") : []
+}
+
 /**
  * M11-C-5 first slice: plan step results and acceptance evidence.
  *
@@ -83,6 +89,13 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                   <Show when={step.result !== undefined}>
                     <div data-agent-deliverable-result>
                       {t("task.deliverables.result")} {jsonText(step.result)}
+                    </div>
+                  </Show>
+                  <Show when={resultFiles(step.result).length > 0}>
+                    <div data-agent-deliverable-files>
+                      <For each={resultFiles(step.result)}>
+                        {(file) => <div data-agent-deliverable-file>{file}</div>}
+                      </For>
                     </div>
                   </Show>
                   <Show when={step.verification}>

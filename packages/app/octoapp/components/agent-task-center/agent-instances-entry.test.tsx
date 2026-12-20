@@ -238,6 +238,13 @@ describe("agent instances titlebar entry", () => {
       const dagTab = root.querySelector('[data-agent-inspector-tab="dag"]') as HTMLButtonElement | null
       dagTab?.click()
       expect(await waitFor(() => root.querySelector('[data-agent-dag-node="build"]') !== null)).toBe(true)
+      const dagInspect = root.querySelector(
+        '[data-agent-dag-node="build"] [data-agent-dag-inspect]',
+      ) as HTMLButtonElement | null
+      expect(dagInspect).not.toBeNull()
+      dagInspect?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-inspector]") !== null)).toBe(true)
+      expect(root.querySelector('[data-agent-inspector-tab="inspector"]')?.getAttribute("aria-selected")).toBe("true")
       const deliverablesTab = root.querySelector(
         '[data-agent-inspector-tab="deliverables"]',
       ) as HTMLButtonElement | null
