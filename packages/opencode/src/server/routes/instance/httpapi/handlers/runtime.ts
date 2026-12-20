@@ -29,6 +29,7 @@ import {
   getRuntimeSessionTrace,
   getRuntimeSubagentTree,
   getRuntimeTeamTasks,
+  listRuntimeGoals,
 } from "@/runtime/session-view"
 import { SUBMIT_STOPPING, SubmitGate } from "@/runtime/submit-gate"
 import { InstanceHttpApi } from "../api"
@@ -106,6 +107,14 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           const runtime = yield* runtimeFor()
           const list = yield* Effect.promise(() => runtime.list())
           return { items: [...list.items] as Array<Record<string, unknown>> }
+        }),
+      )
+      .handle("goals", () =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const payload = yield* bridged(() => listRuntimeGoals())
+          if (payload === "not-mounted") return yield* Effect.fail(notMounted("this composition mounts no goal service"))
+          return { items: payload as unknown as Array<Record<string, unknown>> }
         }),
       )
       .handle("messages", (ctx) =>

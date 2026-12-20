@@ -26,6 +26,7 @@ import {
   getRuntimeSessionTrace,
   getRuntimeSubagentTree,
   getRuntimeTeamTasks,
+  listRuntimeGoals,
 } from "@/runtime/session-view"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { SUBMIT_STOPPING, SubmitGate } from "@/runtime/submit-gate"
@@ -121,6 +122,20 @@ export const RuntimeRoutes = () =>
       const list = await runtime.list()
       return c.json(list)
     },
+    )
+    .get(
+      "/goals",
+      describeRoute({
+        summary: "DSH durable goals across mapped sessions",
+        operationId: "runtime.goals",
+        responses: { 200: { description: "Goals", content: { "application/json": { schema: resolver(z.object({ items: z.array(z.record(z.string(), z.unknown())) })) } } } },
+      }),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const payload = await bridged(() => listRuntimeGoals())
+        if (payload === "not-mounted") return c.json(notMounted("this composition mounts no goal service"), 501)
+        return c.json({ items: payload })
+      },
     )
     .get(
       "/session/:sessionID/messages",

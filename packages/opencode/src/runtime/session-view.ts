@@ -1594,6 +1594,40 @@ export async function getRuntimeAgentInstances(sessionID: string) {
   }
 }
 
+/**
+ * H-2 global Goal overview source: read the durable goal of every mapped DSH
+ * session from one DSH home, without starting a projection read per session.
+ * A summary's goal is enough; a session without a goal is omitted.
+ */
+export async function listRuntimeGoals() {
+  const mappings = RuntimeSessionMap.list()
+  const first = mappings[0]
+  if (first === undefined) return []
+  const runtime = await runtimeForSession(first.dshSessionID, first.directory)
+  const [persistence, summaries] = await Promise.all([
+    runtime.control.persistence(),
+    runtime.control.listAllSessions(),
+  ])
+  const facts = agentInstanceFacts({
+    headers: persistence.sessions ?? [],
+    summaries,
+    mappings,
+  })
+  return facts.flatMap((fact) =>
+    fact.goal === undefined
+      ? []
+      : [
+          {
+            dshSessionID: fact.dshSessionID,
+            ...(fact.productSessionID === undefined ? {} : { productSessionID: fact.productSessionID }),
+            ...(fact.title === undefined ? {} : { title: fact.title }),
+            ...(fact.agent === undefined ? {} : { agent: fact.agent }),
+            goal: fact.goal,
+          },
+        ],
+  )
+}
+
 /** Create one task on DSH's native task board (M11-B-3, C-4 S2). */
 export async function createRuntimeTeamTask(
   sessionID: string,

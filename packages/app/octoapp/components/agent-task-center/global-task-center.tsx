@@ -374,21 +374,11 @@ export function GlobalTaskCenterEntry(props: GlobalTaskCenterEntryProps): JSX.El
     async (source) => composition?.agentTaskList(200, source.directory).then((page) => page.items),
   )
   const [goals] = createResource(
-    () => (goalTick() > 0 ? { tick: goalTick(), plans: plans() ?? [] } : undefined),
-    async (source) => {
+    () => (goalTick() > 0 ? { tick: goalTick() } : undefined),
+    async () => {
       if (composition === undefined) return []
-      const sessionIDs = [
-        ...new Set(
-          source.plans.flatMap((plan) => (plan.sessionID === undefined ? [] : [plan.sessionID])),
-        ),
-      ].slice(0, 20)
-      const families = await Promise.all(
-        sessionIDs.map((sessionID) => composition.agentInstances(sessionID).catch(() => undefined)),
-      )
-      const instances = new Map(
-        families.flatMap((family) => family?.instances ?? []).map((instance) => [instance.id, instance]),
-      )
-      return summarizeGoals([...instances.values()])
+      const page = await composition.goals()
+      return summarizeGoals(page.items)
     },
   )
   if (composition === undefined) return null

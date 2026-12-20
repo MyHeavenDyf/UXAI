@@ -112,6 +112,15 @@ export type RuntimeAgentInstances = {
   instances: RuntimeAgentInstance[]
 }
 
+/** One durable goal returned by the global Goal overview read. */
+export type RuntimeGoalEntry = {
+  dshSessionID: string
+  productSessionID?: string
+  title?: string
+  agent?: string
+  goal: { objective?: string; phase?: string }
+}
+
 /** One step of the backend-built Inspector trace. */
 export type RuntimeTraceStep = {
   turn: number
@@ -350,6 +359,9 @@ export function useRuntimeComposition() {
           }
         }
       })
+    },
+    goals() {
+      return request<{ items: RuntimeGoalEntry[] }>("/experimental/runtime/goals")
     },
     usage(sessionID: string) {
       return request<{ usage: RuntimeTokenUsage | null }>(

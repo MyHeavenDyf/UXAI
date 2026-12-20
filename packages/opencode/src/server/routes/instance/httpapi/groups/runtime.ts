@@ -8,6 +8,7 @@ import { described } from "./metadata"
 export const RuntimePaths = {
   status: "/experimental/runtime/status",
   sessions: "/experimental/runtime/sessions",
+  goals: "/experimental/runtime/goals",
   messages: "/experimental/runtime/session/:sessionID/messages",
   usage: "/experimental/runtime/session/:sessionID/usage",
   prompt: "/experimental/runtime/session/:sessionID/prompt",
@@ -87,6 +88,10 @@ export const RuntimeApi = HttpApi.make("runtime").add(
       }),
       HttpApiEndpoint.get("sessions", RuntimePaths.sessions, {
         success: described(Schema.Struct({ items: Schema.Array(UnknownRecord) }), "DSH sessions"),
+      }),
+      HttpApiEndpoint.get("goals", RuntimePaths.goals, {
+        success: described(Schema.Struct({ items: Schema.Array(UnknownRecord) }), "DSH durable goals across mapped sessions"),
+        error: [RuntimeDisabledError, RuntimeNotMountedError],
       }),
       HttpApiEndpoint.get("messages", RuntimePaths.messages, {
         params: { sessionID: Schema.String },
