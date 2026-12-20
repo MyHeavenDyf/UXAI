@@ -617,6 +617,12 @@ describe("trusted execution evidence (D-099)", () => {
       exitCode: 0,
       evidenceId: evidence.evidenceId,
     })
+    expect(status.steps[0]?.attemptHistory?.[0]?.evidence?.[0]).toMatchObject({
+      evidenceId: evidence.evidenceId,
+      kind: "command",
+      command: "deploy.sh --prod",
+      exitCode: 0,
+    })
   })
 
   test("rejects mismatched commands and stale evidence fences", () => {

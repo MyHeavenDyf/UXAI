@@ -1925,6 +1925,7 @@ export const dict = {
   "task.inspector.planStep": "Plan step",
   "task.inspector.attempts": "Attempts",
   "task.inspector.attemptHistory": "Plan attempt history",
+  "task.inspector.attemptEvidence": "Attempt evidence",
   "task.inspector.attempt": "Attempt {{seq}}",
   "task.inspector.usage": "Usage",
   "task.inspector.checkpoints": "Checkpoints",

@@ -214,6 +214,12 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
                                 ? t("task.status.succeeded")
                                 : t("task.status.failed")}
                               {attempt.error === undefined ? "" : ` · ${attempt.error}`}
+                              <Show when={(attempt.evidence?.length ?? 0) > 0}>
+                                <div data-agent-inspector-attempt-evidence>
+                                  {t("task.inspector.attemptEvidence")}{" "}
+                                  {attempt.evidence?.map((evidence) => evidence.evidenceId).join(", ")}
+                                </div>
+                              </Show>
                             </div>
                           )}
                         </For>

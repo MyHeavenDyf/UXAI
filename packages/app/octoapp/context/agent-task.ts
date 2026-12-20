@@ -47,7 +47,13 @@ export type AgentTaskStep = {
   result?: Record<string, unknown>
   verification?: AgentTaskVerification
   verificationHistory?: AgentTaskVerification[]
-  attemptHistory?: Array<{ fence?: number; outcome: "succeeded" | "failed"; at: number; error?: string }>
+  attemptHistory?: Array<{
+    fence?: number
+    outcome: "succeeded" | "failed"
+    at: number
+    error?: string
+    evidence?: Array<{ evidenceId: string; kind: string; command?: string; exitCode?: number }>
+  }>
   resumeBlocked: boolean
   /**
    * Step-level execution state (M3): the interruption states the server derives

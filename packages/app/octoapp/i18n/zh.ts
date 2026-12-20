@@ -1866,6 +1866,7 @@ export const dict = {
   "task.inspector.planStep": "计划步骤",
   "task.inspector.attempts": "尝试",
   "task.inspector.attemptHistory": "计划尝试记录",
+  "task.inspector.attemptEvidence": "尝试证据",
   "task.inspector.attempt": "尝试 {{seq}}",
   "task.inspector.usage": "用量",
   "task.inspector.checkpoints": "检查点",

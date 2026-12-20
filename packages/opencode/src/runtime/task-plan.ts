@@ -99,6 +99,16 @@ export function verificationHasEvidence(verification: Verification): boolean {
   return Boolean(verification.detail?.trim()) || Boolean(verification.evidence?.trim())
 }
 
+function evidenceSummary(planId: string, stepId: string, fence: number | undefined) {
+  if (fence === undefined) return []
+  return Evidence.forStep(planId, stepId, fence).map((row) => ({
+    evidenceId: row.evidenceId,
+    kind: row.kind,
+    ...(row.command === undefined ? {} : { command: row.command }),
+    ...(row.exitCode === undefined ? {} : { exitCode: row.exitCode }),
+  }))
+}
+
 export type PlanStep = {
   stepId: string
   taskId: string
@@ -123,7 +133,13 @@ export type PlanStep = {
   /** Prior acceptance verdicts, preserved when a new verdict replaces the current one. */
   verificationHistory?: Verification[]
   /** Per-attempt completion/failure outcomes; missing when no attempt has settled. */
-  attemptHistory?: Array<{ fence?: number; outcome: "succeeded" | "failed"; at: number; error?: string }>
+  attemptHistory?: Array<{
+    fence?: number
+    outcome: "succeeded" | "failed"
+    at: number
+    error?: string
+    evidence?: Array<{ evidenceId: string; kind: string; command?: string; exitCode?: number }>
+  }>
   /** True when a side-effect step was interrupted and must be confirmed before it runs again. */
   resumeBlocked: boolean
   /**
@@ -355,7 +371,13 @@ function stepPayload(task: RuntimeTask) {
     checkpoints?: unknown[]
     verification?: Verification
     verificationHistory?: Verification[]
-    attemptHistory?: Array<{ fence?: number; outcome: "succeeded" | "failed"; at: number; error?: string }>
+    attemptHistory?: Array<{
+    fence?: number
+    outcome: "succeeded" | "failed"
+    at: number
+    error?: string
+    evidence?: Array<{ evidenceId: string; kind: string; command?: string; exitCode?: number }>
+  }>
     resumeBlocked?: boolean
     /** Monotonic claim token (P0-09 attempt fencing). */
     fence?: number
@@ -978,6 +1000,7 @@ export const TaskPlan = {
             ...(payload.fence === undefined ? {} : { fence: payload.fence }),
             outcome: "succeeded",
             at: Date.now(),
+            evidence: evidenceSummary(planId, stepId, payload.fence),
           },
         ],
       },
@@ -1069,6 +1092,7 @@ export const TaskPlan = {
             outcome: "failed",
             at: Date.now(),
             error,
+            evidence: evidenceSummary(planId, stepId, payload.fence),
           },
         ],
         ...(unresolved ? { resumeBlocked: true } : {}),
