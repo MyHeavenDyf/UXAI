@@ -37,6 +37,7 @@ const layoutContext = await import("@/context/layout")
 const dialogContext = await import("@opencode-ai/ui/context/dialog")
 const sdkContext = await import("@/context/global-sdk")
 const serverContext = await import("@/context/server")
+const platformContext = await import("@/context/platform")
 
 const project = (id: string, path: string, kind: "default" | "linked" = "linked"): SidebarProject => ({
   id,
@@ -109,9 +110,9 @@ const groupSessions: GlobalSidebarGroupsSessionsResponse = {
 test("read-only V2 sidebar expands projects and groups without opening a directory-scoped client", async () => {
   const [summaryData, setSummaryData] = createSignal<GlobalSidebarProjectsSummaryResponse>()
   const [groupData, setGroupData] = createSignal<GlobalSidebarGroupsSessionsResponse>()
-  let navigated: string | undefined
+  const navigateCalls: string[] = []
   const navigate = (to: string) => {
-    navigated = to
+    navigateCalls.push(to)
   }
   let loadSummaryCalls = 0
   let loadGroupCalls = 0
@@ -135,6 +136,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     },
     loadMoreGroupSessions: async () => {},
     locateSession: async () => undefined,
+    listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
     invalidate: () => {},
     handleEvent: () => {},
     refreshBootstrap: async () => {},
@@ -159,7 +161,10 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     event: { on: () => () => {} },
   } as never)
   const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
-    projects: { last: () => "" },
+    projects: { last: () => "", touch: () => {} },
+  } as never)
+  const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({
+    openDirectoryPickerDialog: async () => null,
   } as never)
 
   const container = document.createElement("div")
@@ -174,6 +179,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(container.textContent).toContain("Group One")
     expect(container.textContent).toContain("s1")
 
+    container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="在该项目新建会话"]')!.click()
+    expect(navigateCalls.at(-1)).toBe("/make?projectId=p1")
+
     const groupButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
       button.textContent?.includes("Group One"),
     )
@@ -181,12 +189,14 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(loadGroupCalls).toBe(1)
     expect(container.textContent).toContain("gs1")
+    container.querySelector<HTMLButtonElement>('[aria-label="在分组新建会话"]')!.click()
+    expect(navigateCalls.at(-1)).toBe("/make?projectId=p1&groupId=g1")
 
     const sessionButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "s1",
     )
     sessionButton!.click()
-    expect(navigated).toBe("/make/s1")
+    expect(navigateCalls.at(-1)).toBe("/make/s1")
   } finally {
     dispose()
     container.remove()
@@ -197,5 +207,6 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     dialogSpy.mockRestore()
     sdkSpy.mockRestore()
     serverSpy.mockRestore()
+    platformSpy.mockRestore()
   }
 })

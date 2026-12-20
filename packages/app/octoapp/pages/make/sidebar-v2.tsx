@@ -1,14 +1,18 @@
 import type {
+  GlobalSidebarDraftsListResponse,
   GlobalSidebarProjectsSummaryResponse,
   SidebarGroup,
   SidebarProject,
   SidebarSession,
 } from "@opencode-ai/sdk/v2/client"
-import { For, Show, createSignal } from "solid-js"
+import { For, Show, createEffect, createSignal } from "solid-js"
 import { useLocation, useNavigate } from "@solidjs/router"
 import { SidebarShell } from "@/components/sidebar-shell"
 import { useGlobalSidebar } from "@/context/global-sidebar"
 import { useLayout } from "@/context/layout"
+import { usePlatform } from "@/context/platform"
+import { useServer } from "@/context/server"
+import { showOctoToast } from "./components/octo-toast"
 
 const NAV_ROUTES: Record<string, string> = {
   skill_market: "/skills",
@@ -37,7 +41,12 @@ function SectionLabel(props: { children: string; total?: number }) {
 function SessionRow(props: { session: SidebarSession }) {
   const navigate = useNavigate()
   const location = useLocation()
+  const server = useServer()
   const active = () => location.pathname === `/make/${props.session.id}`
+  const open = () => {
+    if (props.session.directory) server.projects.touch(props.session.directory)
+    navigate(`/make/${props.session.id}`)
+  }
   return (
     <button
       type="button"
@@ -45,7 +54,7 @@ function SessionRow(props: { session: SidebarSession }) {
       classList={{ "bg-[rgba(10,89,247,0.08)]": active() }}
       style={{ color: active() ? "#0A59F7" : "rgba(0,0,0,0.9)" }}
       title={props.session.title || "未命名会话"}
-      onClick={() => navigate(`/make/${props.session.id}`)}
+      onClick={open}
     >
       <Show when={props.session.pinned}>
         <span class="shrink-0 text-[10px]" style={{ color: "#F5A623" }}>★</span>
@@ -58,8 +67,9 @@ function SessionRow(props: { session: SidebarSession }) {
   )
 }
 
-function GroupBlock(props: { group: SidebarGroup }) {
+function GroupBlock(props: { group: SidebarGroup; projectId: string }) {
   const sidebar = useGlobalSidebar()
+  const navigate = useNavigate()
   const [open, setOpen] = createSignal(false)
   const entry = () => sidebar.groupSessions(props.group.id, "make")
   const toggle = () => {
@@ -69,16 +79,27 @@ function GroupBlock(props: { group: SidebarGroup }) {
   }
   return (
     <div class="flex flex-col">
-      <button
-        type="button"
-        class="flex h-[32px] w-full items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
-        style={{ color: "rgba(0,0,0,0.9)" }}
-        onClick={toggle}
-      >
-        <span class="shrink-0 text-[10px]" style={{ color: "#777" }}>{open() ? "▾" : "▸"}</span>
-        <span class="min-w-0 flex-1 truncate">{props.group.name}</span>
-        <span class="shrink-0 text-[11px]" style={{ color: "#999" }}>{Number(props.group.sessionCount)}</span>
-      </button>
+      <div class="flex items-center gap-1">
+        <button
+          type="button"
+          class="flex h-[32px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
+          style={{ color: "rgba(0,0,0,0.9)" }}
+          onClick={toggle}
+        >
+          <span class="shrink-0 text-[10px]" style={{ color: "#777" }}>{open() ? "▾" : "▸"}</span>
+          <span class="min-w-0 flex-1 truncate">{props.group.name}</span>
+          <span class="shrink-0 text-[11px]" style={{ color: "#999" }}>{Number(props.group.sessionCount)}</span>
+        </button>
+        <button
+          type="button"
+          class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
+          title="在分组新建会话"
+          aria-label="在分组新建会话"
+          onClick={() => navigate(`/make?projectId=${encodeURIComponent(props.projectId)}&groupId=${encodeURIComponent(props.group.id)}`)}
+        >
+          ＋
+        </button>
+      </div>
       <Show when={open()}>
         <div class="flex flex-col pl-4">
           <Show when={entry()?.loading}>
@@ -138,7 +159,7 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
   return (
     <Show when={Number(summary().groupCount) > 0}>
       <SectionLabel total={Number(summary().groupCount)}>分组</SectionLabel>
-      <For each={summary().groups.items}>{(group) => <GroupBlock group={group} />}</For>
+      <For each={summary().groups.items}>{(group) => <GroupBlock group={group} projectId={summary().project.id} />}</For>
       <Show when={summary().groups.nextCursor}>
         <button
           type="button"
@@ -156,33 +177,127 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
   )
 }
 
-function ProjectBlock(props: { project: SidebarProject }) {
+function ProjectBlock(props: {
+  project: SidebarProject
+  openRequest?: { id: string; seq: number }
+}) {
   const sidebar = useGlobalSidebar()
+  const navigate = useNavigate()
   const [open, setOpen] = createSignal(false)
+  const [menuOpen, setMenuOpen] = createSignal(false)
+  const [busy, setBusy] = createSignal(false)
   const entry = () => sidebar.summary(props.project.id, "make")
+  const isDefault = () => props.project.kind === "default"
   const toggle = () => {
     const next = !open()
     setOpen(next)
     if (next) void sidebar.loadSummary(props.project.id, "make")
   }
+
+  createEffect(() => {
+    const request = props.openRequest
+    if (!request || request.id !== props.project.id) return
+    setOpen(true)
+    void sidebar.loadSummary(props.project.id, "make")
+  })
+
+  const reportError = (title: string, err: unknown) => {
+    showOctoToast({ title, description: err instanceof Error ? err.message : String(err), variant: "error" })
+  }
+
+  const togglePin = async () => {
+    if (busy()) return
+    setBusy(true)
+    setMenuOpen(false)
+    try {
+      await sidebar.updateProject(props.project.id, { pinned: !props.project.pinned })
+    } catch (err) {
+      reportError("更新项目失败", err)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const rename = async () => {
+    const value = window.prompt("修改项目显示名", projectName(props.project))
+    if (value === null) return
+    setMenuOpen(false)
+    setBusy(true)
+    try {
+      await sidebar.updateProject(props.project.id, { displayName: value.trim() })
+    } catch (err) {
+      reportError("重命名项目失败", err)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async () => {
+    if (!window.confirm("从侧栏移除项目？本地文件、会话和草稿会保留。")) return
+    setMenuOpen(false)
+    setBusy(true)
+    try {
+      await sidebar.removeProject(props.project.id)
+    } catch (err) {
+      reportError("移除项目失败", err)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
-    <div class="flex flex-col" data-sidebar-project={props.project.id}>
-      <button
-        type="button"
-        class="flex h-[34px] w-full items-center gap-2 rounded-[8px] px-2 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
-        style={{ color: "rgba(0,0,0,0.9)" }}
-        title={props.project.path}
-        onClick={toggle}
-      >
-        <span class="shrink-0 text-[10px]" style={{ color: "#777" }}>{open() ? "▾" : "▸"}</span>
-        <span class="min-w-0 flex-1 truncate font-medium">{projectName(props.project)}</span>
-        <Show when={props.project.pinned}>
-          <span class="shrink-0 text-[10px]" style={{ color: "#F5A623" }}>★</span>
+    <div class="relative flex flex-col" data-sidebar-project={props.project.id}>
+      <div class="flex items-center gap-1">
+        <button
+          type="button"
+          class="flex h-[34px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
+          style={{ color: "rgba(0,0,0,0.9)" }}
+          title={props.project.path}
+          onClick={toggle}
+        >
+          <span class="shrink-0 text-[10px]" style={{ color: "#777" }}>{open() ? "▾" : "▸"}</span>
+          <span class="min-w-0 flex-1 truncate font-medium">{projectName(props.project)}</span>
+          <Show when={props.project.pinned}>
+            <span class="shrink-0 text-[10px]" style={{ color: "#F5A623" }}>★</span>
+          </Show>
+          <Show when={props.project.hiddenAt}>
+            <span class="shrink-0 text-[10px]" style={{ color: "#999" }}>已隐藏</span>
+          </Show>
+        </button>
+        <button
+          type="button"
+          class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
+          title="在该项目新建会话"
+          aria-label="在该项目新建会话"
+          onClick={() => navigate(`/make?projectId=${encodeURIComponent(props.project.id)}`)}
+        >
+          ＋
+        </button>
+        <Show when={!isDefault()}>
+          <button
+            type="button"
+            class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
+            title="项目操作"
+            aria-label="项目操作"
+            onClick={() => setMenuOpen((value) => !value)}
+          >
+            ⋯
+          </button>
         </Show>
-        <Show when={props.project.hiddenAt}>
-          <span class="shrink-0 text-[10px]" style={{ color: "#999" }}>已隐藏</span>
-        </Show>
-      </button>
+      </div>
+      <Show when={menuOpen()}>
+        <div class="absolute right-0 top-[32px] z-20 flex w-[128px] flex-col rounded-[8px] border border-black/10 bg-white p-1 shadow-lg">
+          <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void togglePin()}>
+            {props.project.pinned ? "取消置顶" : "置顶项目"}
+          </button>
+          <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void rename()}>
+            修改显示名
+          </button>
+          <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void remove()}>
+            从侧栏移除
+          </button>
+        </div>
+      </Show>
       <Show when={open()}>
         <div class="flex flex-col pl-3">
           <Show when={entry()?.loading && !entry()?.data}>
@@ -202,9 +317,7 @@ function ProjectBlock(props: { project: SidebarProject }) {
             </div>
           </Show>
           <Show when={entry()?.data}>
-            {(data) => (
-              <ProjectContent summary={data()} />
-            )}
+            {(data) => <ProjectContent summary={data()} />}
           </Show>
         </div>
       </Show>
@@ -212,9 +325,70 @@ function ProjectBlock(props: { project: SidebarProject }) {
   )
 }
 
+function DraftSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) {
+  const sidebar = useGlobalSidebar()
+  const navigate = useNavigate()
+  const [items, setItems] = createSignal<GlobalSidebarDraftsListResponse["items"]>([])
+  const [error, setError] = createSignal<string>()
+  let loading = false
+
+  async function load() {
+    if (loading) return
+    loading = true
+    setError(undefined)
+    try {
+      const result = await sidebar.listDrafts({ scope: "make", projectId: props.summary.project.id, limit: 20 })
+      setItems(result.items)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      loading = false
+    }
+  }
+
+  createEffect(() => {
+    Number(props.summary.draftCount)
+    void load()
+  })
+
+  const groupName = (id: string | undefined) => {
+    if (!id) return undefined
+    return props.summary.groups.items.find((group) => group.id === id)?.name ?? id
+  }
+
+  return (
+    <Show when={Number(props.summary.draftCount) > 0 || items().length > 0}>
+      <SectionLabel total={Number(props.summary.draftCount)}>草稿</SectionLabel>
+      <For each={items()}>
+        {(draft) => (
+          <button
+            type="button"
+            class="flex h-[30px] w-full items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
+            style={{ color: "rgba(0,0,0,0.9)" }}
+            title={draft.previewText || "草稿"}
+            onClick={() => navigate(`/make?draft=${encodeURIComponent(draft.id)}`)}
+          >
+            <span class="min-w-0 flex-1 truncate">{draft.previewText.split("\n")[0] || "附件草稿"}</span>
+            <Show when={groupName(draft.groupId)}>
+              <span class="max-w-[80px] shrink-0 truncate text-[10px]" style={{ color: "#999" }}>{groupName(draft.groupId)}</span>
+            </Show>
+            <span class="shrink-0 text-[10px]" style={{ color: "#B3B3B3" }}>
+              {new Date(Number(draft.timeUpdated)).toLocaleDateString()}
+            </span>
+          </button>
+        )}
+      </For>
+      <Show when={error()}>
+        <div class="px-3 py-1 text-[11px]" style={{ color: "#C7254E" }}>{error()}</div>
+      </Show>
+    </Show>
+  )
+}
+
 function ProjectContent(props: { summary: GlobalSidebarProjectsSummaryResponse }) {
   return (
     <div class="flex flex-col">
+      <DraftSection summary={props.summary} />
       <GroupSection summary={props.summary} />
       <PageSection section="pinned" label="置顶" summary={props.summary} total={Number(props.summary.pinned.total)} />
       <PageSection
@@ -244,11 +418,16 @@ export function MakeSidebarV2() {
   const navigate = useNavigate()
   const location = useLocation()
   const layout = useLayout()
+  const platform = usePlatform()
   const [collapsed, setCollapsed] = createSignal(false)
+  const [busy, setBusy] = createSignal(false)
+  const [openRequest, setOpenRequest] = createSignal<{ id: string; seq: number }>()
+  const [hiddenNotice, setHiddenNotice] = createSignal<{ id: string; name: string }>()
   const boot = () => sidebar.bootstrap()
   const projects = () => {
     const current = boot()
-    return current ? [current.defaultProject, ...current.projects] : []
+    if (!current) return []
+    return [current.defaultProject, ...current.projects].filter((project): project is SidebarProject => !!project)
   }
   const activeNav = () => {
     if (location.pathname === "/skills") return "skill_market"
@@ -258,6 +437,52 @@ export function MakeSidebarV2() {
     if (location.pathname === "/schedule") return "schedule"
     return null
   }
+  const addProject = async () => {
+    if (busy()) return
+    if (!platform.openDirectoryPickerDialog) {
+      showOctoToast({ title: "无法选择文件夹", description: "当前环境不支持目录选择", variant: "error" })
+      return
+    }
+    setBusy(true)
+    try {
+      const result = await platform.openDirectoryPickerDialog({ title: "新建项目", multiple: false })
+      if (typeof result !== "string" || !result) return
+      const associated = await sidebar.associateProject(result)
+      if (associated.status === "hidden") {
+        setHiddenNotice({ id: associated.project.id, name: projectName(associated.project) })
+        return
+      }
+      setOpenRequest({ id: associated.project.id, seq: Date.now() })
+    } catch (err) {
+      showOctoToast({
+        title: "无法关联项目",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const restoreNotice = async () => {
+    const notice = hiddenNotice()
+    if (!notice || busy()) return
+    setBusy(true)
+    try {
+      await sidebar.restoreProject(notice.id)
+      setHiddenNotice(undefined)
+      setOpenRequest({ id: notice.id, seq: Date.now() })
+    } catch (err) {
+      showOctoToast({
+        title: "恢复项目失败",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const newSession = () => {
     layout.lastSessionPerTab.setNewConversation("make", true)
     navigate("/make")
@@ -298,8 +523,30 @@ export function MakeSidebarV2() {
                     发现 {Number(boot()!.conflicts.count)} 组同路径项目，暂未自动合并。
                   </div>
                 </Show>
+                <Show when={hiddenNotice()}>
+                  {(notice) => (
+                    <div class="mx-2 mb-1 flex items-center gap-2 rounded-[8px] px-2 py-2 text-[11px]" style={{ background: "rgba(245,166,35,0.12)", color: "#8A5A00" }}>
+                      <span class="min-w-0 flex-1 truncate">已移除：{notice().name}</span>
+                      <button type="button" class="shrink-0 hover:underline" style={{ color: "#0A59F7" }} onClick={() => void restoreNotice()}>
+                        恢复
+                      </button>
+                      <button type="button" class="shrink-0 hover:underline" onClick={() => setHiddenNotice(undefined)}>
+                        关闭
+                      </button>
+                    </div>
+                  )}
+                </Show>
+                <button
+                  type="button"
+                  class="mx-2 mb-1 flex h-[30px] items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
+                  style={{ color: "#0A59F7" }}
+                  disabled={busy()}
+                  onClick={() => void addProject()}
+                >
+                  ＋ 新建项目
+                </button>
                 <For each={projects()}>
-                  {(project) => <ProjectBlock project={project} />}
+                  {(project) => <ProjectBlock project={project} openRequest={openRequest()} />}
                 </For>
                 <Show when={projects().length === 0 && boot()?.migration.state === "done"}>
                   <div class="px-3 py-2 text-[12px]" style={{ color: "#999" }}>暂无项目</div>

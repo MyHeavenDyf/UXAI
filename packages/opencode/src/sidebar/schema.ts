@@ -159,6 +159,132 @@ export const SidebarBootstrap = Schema.Struct({
   .annotate({ identifier: "SidebarBootstrap" })
   .pipe(withStatics((s) => ({ zod: zod(s) })))
 
+export const SidebarDraftAttachment = Schema.Struct({
+  id: Schema.String,
+  position: Schema.Number,
+  filename: Schema.String,
+  mime: Schema.optional(Schema.String),
+  size: Schema.Number,
+  kind: Schema.optional(Schema.String),
+  source: Schema.String,
+  originalPath: Schema.optional(Schema.String),
+  createdAt: Schema.Number,
+})
+
+const DraftFields = {
+  id: Schema.String,
+  scope: Scope,
+  projectId: Schema.optional(Schema.String),
+  groupId: Schema.optional(Schema.String),
+  sessionId: Schema.optional(Schema.String),
+  previewText: Schema.String,
+  contentVersion: Schema.Number,
+  revision: Schema.Number,
+  nonEmpty: Schema.Boolean,
+  legacyKey: Schema.optional(Schema.String),
+  pendingSubmissionId: Schema.optional(Schema.String),
+  timeCreated: Schema.Number,
+  timeUpdated: Schema.Number,
+}
+
+export const SidebarDraft = Schema.Struct({
+  ...DraftFields,
+  content: Schema.Unknown,
+  attachments: Schema.Array(SidebarDraftAttachment),
+})
+
+export const SidebarDraftSummary = Schema.Struct({
+  ...DraftFields,
+  attachmentCount: Schema.Number,
+})
+
+export const SidebarDraftList = Schema.Struct({
+  items: Schema.Array(SidebarDraftSummary),
+  nextCursor: Schema.optional(Schema.String),
+  total: Schema.Number,
+})
+
+export const SidebarDraftInput = Schema.Struct({
+  scope: Scope,
+  projectId: Schema.optional(Schema.String),
+  groupId: Schema.optional(Schema.String),
+  sessionId: Schema.optional(Schema.String),
+  content: Schema.Unknown,
+  previewText: Schema.optional(Schema.String),
+  baseRevision: Schema.optional(Schema.Number),
+  nonEmpty: Schema.optional(Schema.Boolean),
+  legacyKey: Schema.optional(Schema.String),
+})
+
+export const SidebarDraftAttachmentInput = Schema.Struct({
+  source: Schema.Literals(["local", "upload"]),
+  path: Schema.optional(Schema.String),
+  filename: Schema.optional(Schema.String),
+  mime: Schema.optional(Schema.String),
+  kind: Schema.optional(Schema.String),
+  dataBase64: Schema.optional(Schema.String),
+})
+
+export const SidebarSubmission = Schema.Struct({
+  id: Schema.String,
+  draftId: Schema.optional(Schema.String),
+  draftRevision: Schema.optional(Schema.Number),
+  scope: Scope,
+  sidebarProjectId: Schema.String,
+  targetGroupId: Schema.optional(Schema.String),
+  directory: Schema.String,
+  firstMessageId: Schema.optional(Schema.String),
+  sessionId: Schema.optional(Schema.String),
+  messageId: Schema.optional(Schema.String),
+  state: Schema.Literals([
+    "session_created",
+    "message_accepted",
+    "running",
+    "completed",
+    "failed",
+    "interrupted",
+    "aborted",
+  ]),
+  requestHash: Schema.String,
+  errorCode: Schema.optional(Schema.String),
+  timeCreated: Schema.Number,
+  timeUpdated: Schema.Number,
+})
+
+export const SidebarDraftConsumeInput = Schema.Struct({
+  revision: Schema.Number,
+  submissionId: Schema.optional(Schema.String),
+  sessionId: Schema.optional(Schema.String),
+})
+
+export const SidebarDraftConsumeResult = Schema.Struct({
+  draft: Schema.optional(SidebarDraft),
+})
+
+export const SidebarProjectAssociateInput = Schema.Struct({
+  path: Schema.String,
+})
+
+export const SidebarProjectUpdateInput = Schema.Struct({
+  displayName: Schema.optional(Schema.String),
+  pinned: Schema.optional(Schema.Boolean),
+})
+
+export const SidebarProjectReorderInput = Schema.Struct({
+  zone: Schema.Literals(["pinned", "normal"]),
+  ids: Schema.Array(Schema.String),
+})
+
+export const SidebarProjectAssociateResult = Schema.Struct({
+  status: Schema.Literals(["created", "existing", "hidden"]),
+  project: SidebarProject,
+})
+
+export const SidebarProjectReorderResult = Schema.Struct({
+  zone: Schema.Literals(["pinned", "normal"]),
+  ids: Schema.Array(Schema.String),
+})
+
 export const SidebarGroupCreateInput = Schema.Struct({
   projectId: Schema.String,
   scope: Scope,

@@ -18,6 +18,14 @@ const ProjectSessionsQuery = Schema.Struct({
   cursor: Schema.optional(Schema.String),
   limit: Schema.optional(Schema.NumberFromString),
 })
+const DraftListQuery = Schema.Struct({
+  scope: Schema.String,
+  projectId: Schema.optional(Schema.String),
+  groupId: Schema.optional(Schema.String),
+  sessionId: Schema.optional(Schema.String),
+  cursor: Schema.optional(Schema.String),
+  limit: Schema.optional(Schema.NumberFromString),
+})
 const SearchQuery = Schema.Struct({
   scope: Schema.optional(Schema.String),
   q: Schema.optional(Schema.String),
@@ -30,6 +38,9 @@ const GroupId = Schema.Struct({ groupId: Schema.String })
 const SessionId = Schema.Struct({ sessionId: Schema.String })
 const ProbeId = Schema.Struct({ id: Schema.String })
 const IdParam = Schema.Struct({ id: Schema.String })
+const DraftId = Schema.Struct({ id: Schema.String })
+const SubmissionId = Schema.Struct({ id: Schema.String })
+const DraftAttachmentId = Schema.Struct({ id: Schema.String, attachmentId: Schema.String })
 
 const paths = {
   removed: "/global/sidebar/projects/removed",
@@ -42,12 +53,24 @@ const paths = {
   activity: "/global/sidebar/activity",
   conflicts: "/global/sidebar/conflicts",
   probe: "/global/sidebar/projects/:id/probe",
+  associateProject: "/global/sidebar/projects",
+  updateProject: "/global/sidebar/projects/:id",
+  reorderProjects: "/global/sidebar/projects/reorder",
+  removeProject: "/global/sidebar/projects/:id/remove",
+  restoreProject: "/global/sidebar/projects/:id/restore",
   createGroup: "/global/sidebar/groups",
   renameGroup: "/global/sidebar/groups/:id",
   reorderGroups: "/global/sidebar/groups/reorder",
   dissolveGroup: "/global/sidebar/groups/:id/dissolve",
   reorderGroupSessions: "/global/sidebar/groups/:id/reorder-sessions",
   sessionGroup: "/global/sidebar/sessions/:sessionId/group",
+  drafts: "/global/sidebar/drafts",
+  draft: "/global/sidebar/drafts/:id",
+  consumeDraft: "/global/sidebar/drafts/:id/consume",
+  draftAttachments: "/global/sidebar/drafts/:id/attachments",
+  draftAttachment: "/global/sidebar/drafts/:id/attachments/:attachmentId",
+  submission: "/global/sidebar/submissions/:id",
+  abandonSubmission: "/global/sidebar/submissions/:id/abandon",
 } as const
 
 export const SidebarGlobalApi = HttpApi.make("global-sidebar").add(
@@ -144,6 +167,136 @@ export const SidebarGlobalApi = HttpApi.make("global-sidebar").add(
         OpenApi.annotations({
           identifier: "global.sidebar.projects.probe",
           summary: "Probe one sidebar project path",
+        }),
+      ),
+      HttpApiEndpoint.post("associateProject", paths.associateProject, {
+        payload: SidebarSchema.SidebarProjectAssociateInput,
+        success: SidebarSchema.SidebarProjectAssociateResult,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.projects.associate",
+          summary: "Associate a sidebar project",
+        }),
+      ),
+      HttpApiEndpoint.patch("updateProject", paths.updateProject, {
+        params: ProbeId,
+        payload: SidebarSchema.SidebarProjectUpdateInput,
+        success: SidebarSchema.SidebarProject,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.projects.update",
+          summary: "Update a sidebar project",
+        }),
+      ),
+      HttpApiEndpoint.post("reorderProjects", paths.reorderProjects, {
+        payload: SidebarSchema.SidebarProjectReorderInput,
+        success: SidebarSchema.SidebarProjectReorderResult,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.projects.reorder",
+          summary: "Reorder sidebar projects",
+        }),
+      ),
+      HttpApiEndpoint.post("removeProject", paths.removeProject, {
+        params: ProbeId,
+        success: SidebarSchema.SidebarProject,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.projects.remove",
+          summary: "Remove a sidebar project",
+        }),
+      ),
+      HttpApiEndpoint.post("restoreProject", paths.restoreProject, {
+        params: ProbeId,
+        success: SidebarSchema.SidebarProject,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.projects.restore",
+          summary: "Restore a sidebar project",
+        }),
+      ),
+      HttpApiEndpoint.get("drafts", paths.drafts, {
+        query: DraftListQuery,
+        success: SidebarSchema.SidebarDraftList,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.drafts.list",
+          summary: "List sidebar drafts",
+        }),
+      ),
+      HttpApiEndpoint.get("draft", paths.draft, {
+        params: DraftId,
+        success: SidebarSchema.SidebarDraft,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.drafts.get",
+          summary: "Read a sidebar draft",
+        }),
+      ),
+      HttpApiEndpoint.post("addDraftAttachment", paths.draftAttachments, {
+        params: DraftId,
+        payload: SidebarSchema.SidebarDraftAttachmentInput,
+        success: SidebarSchema.SidebarDraftAttachment,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.drafts.attachments.add",
+          summary: "Add a draft attachment",
+        }),
+      ),
+      HttpApiEndpoint.delete("removeDraftAttachment", paths.draftAttachment, {
+        params: DraftAttachmentId,
+        success: SidebarSchema.SidebarDraftAttachment,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.drafts.attachments.remove",
+          summary: "Remove a draft attachment",
+        }),
+      ),
+      HttpApiEndpoint.post("consumeDraft", paths.consumeDraft, {
+        params: DraftId,
+        payload: SidebarSchema.SidebarDraftConsumeInput,
+        success: SidebarSchema.SidebarDraftConsumeResult,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.drafts.consume",
+          summary: "Consume a submitted draft revision",
+        }),
+      ),
+      HttpApiEndpoint.post("abandonSubmission", paths.abandonSubmission, {
+        params: SubmissionId,
+        success: SidebarSchema.SidebarSubmission,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.submissions.abandon",
+          summary: "Abandon an empty created session",
+        }),
+      ),
+      HttpApiEndpoint.get("submission", paths.submission, {
+        params: SubmissionId,
+        success: SidebarSchema.SidebarSubmission,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.submissions.get",
+          summary: "Read a submission",
+        }),
+      ),
+      HttpApiEndpoint.put("saveDraft", paths.draft, {
+        params: DraftId,
+        payload: SidebarSchema.SidebarDraftInput,
+        success: SidebarSchema.SidebarDraft,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.drafts.save",
+          summary: "Save a sidebar draft",
+        }),
+      ),
+      HttpApiEndpoint.delete("deleteDraft", paths.draft, {
+        params: DraftId,
+        success: SidebarSchema.SidebarDraft,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.drafts.delete",
+          summary: "Discard a sidebar draft",
         }),
       ),
       HttpApiEndpoint.post("createGroup", paths.createGroup, {

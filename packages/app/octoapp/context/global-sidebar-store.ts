@@ -66,6 +66,124 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       }
     }
 
+    type DraftScope = "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    type DraftSaveInput = {
+      scope: DraftScope
+      projectId?: string
+      groupId?: string
+      sessionId?: string
+      content: unknown
+      previewText?: string
+      baseRevision?: number
+      nonEmpty?: boolean
+      legacyKey?: string
+    }
+
+    async function getDraft(id: string) {
+      const result = await client().drafts.get({ id })
+      if (!result.data) throw new Error("Sidebar draft response is empty")
+      return result.data
+    }
+
+    async function saveDraft(id: string, input: DraftSaveInput) {
+      const result = await client().drafts.save({ id, ...input })
+      if (!result.data) throw new Error("Sidebar draft save response is empty")
+      return result.data
+    }
+
+    async function consumeDraft(id: string, input: { revision: number; submissionId?: string; sessionId?: string }) {
+      const result = await client().drafts.consume({ id, ...input })
+      return result.data
+    }
+
+    async function deleteDraft(id: string) {
+      const result = await client().drafts.delete({ id })
+      if (!result.data) throw new Error("Sidebar draft delete response is empty")
+      return result.data
+    }
+
+    async function listDrafts(input: {
+      scope: DraftScope
+      projectId?: string
+      groupId?: string
+      sessionId?: string
+      cursor?: string
+      limit?: number
+    }) {
+      const result = await client().drafts.list({ ...input, limit: input.limit?.toString() })
+      if (!result.data) throw new Error("Sidebar draft list response is empty")
+      return result.data
+    }
+
+    async function addDraftAttachment(
+      draftId: string,
+      input: {
+        source: "local" | "upload"
+        path?: string
+        filename?: string
+        mime?: string
+        kind?: string
+        dataBase64?: string
+      },
+    ) {
+      const result = await client().drafts.attachments.add({ id: draftId, ...input })
+      if (!result.data) throw new Error("Sidebar draft attachment response is empty")
+      return result.data
+    }
+
+    async function removeDraftAttachment(draftId: string, attachmentId: string) {
+      const result = await client().drafts.attachments.remove({ id: draftId, attachmentId })
+      if (!result.data) throw new Error("Sidebar draft attachment removal is empty")
+      return result.data
+    }
+
+    async function getSubmission(id: string) {
+      const result = await client().submissions.get({ id })
+      if (!result.data) throw new Error("Sidebar submission response is empty")
+      return result.data
+    }
+
+    async function abandonSubmission(id: string) {
+      const result = await client().submissions.abandon({ id })
+      if (!result.data) throw new Error("Sidebar submission abandon response is empty")
+      return result.data
+    }
+
+    async function associateProject(path: string) {
+      const result = await client().projects.associate({ path })
+      if (!result.data) throw new Error("Sidebar project association response is empty")
+      await refreshBootstrap()
+      return result.data
+    }
+
+    async function updateProject(id: string, input: { displayName?: string; pinned?: boolean }) {
+      const result = await client().projects.update({ id, ...input })
+      if (!result.data) throw new Error("Sidebar project update response is empty")
+      await refreshBootstrap()
+      return result.data
+    }
+
+    async function reorderProjects(zone: "pinned" | "normal", ids: string[]) {
+      const result = await client().projects.reorder({ zone, ids })
+      if (!result.data) throw new Error("Sidebar project reorder response is empty")
+      await refreshBootstrap()
+      return result.data
+    }
+
+    async function removeProject(id: string) {
+      const result = await client().projects.remove({ id })
+      if (!result.data) throw new Error("Sidebar project removal response is empty")
+      await refreshBootstrap()
+      return result.data
+    }
+
+    async function restoreProject(id: string) {
+      const result = await client().projects.restore({ id })
+      if (!result.data) throw new Error("Sidebar project restore response is empty")
+      await refreshBootstrap()
+      return result.data
+    }
+
     function invalidate(projectId?: string) {
       if (!projectId) {
         setSummaries({})
@@ -239,7 +357,11 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
         invalidate()
         return
       }
-      if (event.type === "sidebar.group.changed" || event.type === "sidebar.mapping.changed") {
+      if (
+        event.type === "sidebar.group.changed" ||
+        event.type === "sidebar.mapping.changed" ||
+        event.type === "sidebar.draft.changed"
+      ) {
         const properties = (event.properties ?? {}) as { projectId?: string; scope?: string }
         invalidate(properties.projectId)
         if (properties.projectId && properties.scope) {
@@ -265,5 +387,19 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       locateSession,
       invalidate,
       handleEvent,
+      associateProject,
+      updateProject,
+      reorderProjects,
+      removeProject,
+      restoreProject,
+      getDraft,
+      saveDraft,
+      consumeDraft,
+      deleteDraft,
+      listDrafts,
+      addDraftAttachment,
+      removeDraftAttachment,
+      getSubmission,
+      abandonSubmission,
     }
 }

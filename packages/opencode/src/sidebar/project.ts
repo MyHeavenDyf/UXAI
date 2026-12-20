@@ -75,6 +75,12 @@ export function get(id: string): SidebarProjectInfo | undefined {
   return Database.use((db) => readOne(db, id))
 }
 
+function mustGet(id: string) {
+  const project = get(id)
+  if (!project) throw new SidebarError("METADATA_SERVER_UNAVAILABLE", "Sidebar project index is missing")
+  return project
+}
+
 export function list(input?: { includeHidden?: boolean }): SidebarProjectInfo[] {
   return Database.use((db) => {
     const rows = db
@@ -244,10 +250,10 @@ export function update(id: string, input: { displayName?: string | null; pinned?
     emitChanged(id, "renamed")
   }
   if (input.pinned !== undefined) setPinned(id, input.pinned)
-  return get(id)
+  return mustGet(id)
 }
 
-export function reorder(zone: "pinned" | "normal", ids: string[]) {
+export function reorder(zone: "pinned" | "normal", ids: readonly string[]) {
   const result = Database.transaction((db) => {
     const expected = zoneProjects(db, zone === "pinned").filter((project) => project.hidden_at === null)
     const expectedIDs = new Set(expected.map((project) => project.id))
@@ -279,7 +285,7 @@ export function remove(id: string) {
   const project = Database.use((db) => db.select().from(SidebarProjectTable).where(eq(SidebarProjectTable.id, id)).get())
   if (!project) throw new SidebarError("PROJECT_NOT_FOUND", "Sidebar project not found")
   if (project.kind === "default") throw new SidebarError("PROJECT_DEFAULT_IMMUTABLE", "Default workspace cannot be removed")
-  if (project.hidden_at !== null) return get(id)
+  if (project.hidden_at !== null) return mustGet(id)
   Database.use((db) =>
     db
       .update(SidebarProjectTable)
@@ -288,14 +294,14 @@ export function remove(id: string) {
       .run(),
   )
   emitChanged(id, "removed")
-  return get(id)
+  return mustGet(id)
 }
 
 export function restore(id: string) {
   const project = Database.use((db) => db.select().from(SidebarProjectTable).where(eq(SidebarProjectTable.id, id)).get())
   if (!project) throw new SidebarError("PROJECT_NOT_FOUND", "Sidebar project not found")
   if (project.kind === "default") throw new SidebarError("PROJECT_DEFAULT_IMMUTABLE", "Default workspace is always visible")
-  if (project.hidden_at === null) return get(id)
+  if (project.hidden_at === null) return mustGet(id)
   Database.use((db) =>
     db
       .update(SidebarProjectTable)
@@ -304,7 +310,7 @@ export function restore(id: string) {
       .run(),
   )
   emitChanged(id, "restored")
-  return get(id)
+  return mustGet(id)
 }
 
 export function findPathConflicts() {

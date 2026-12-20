@@ -2,7 +2,9 @@ import type { Schema } from "effect"
 import { Hono, type Context } from "hono"
 import { describeRoute, resolver } from "hono-openapi"
 import type { ContentfulStatusCode } from "hono/utils/http-status"
+import { SidebarDraft as SidebarDraftService } from "@/sidebar/draft"
 import { SidebarError } from "@/sidebar/error"
+import { SidebarSubmission as SidebarSubmissionService } from "@/sidebar/submission"
 import { SidebarGroup as SidebarGroupService } from "@/sidebar/group"
 import { SidebarProjectIndex } from "@/sidebar/project"
 import { SidebarQuery } from "@/sidebar/query"
@@ -74,6 +76,66 @@ export const GlobalSidebarRoutes = () =>
         responses: { 200: ok(SidebarSchema.SidebarBootstrap, "Sidebar bootstrap data"), ...failures },
       }),
       (c) => read(c, () => SidebarQuery.bootstrap({ scope: c.req.query("scope") })),
+    )
+    .post(
+      "/projects",
+      describeRoute({
+        summary: "Associate a sidebar project",
+        description: "Validate one directory, normalize its path, and create, restore, or locate the sidebar project.",
+        operationId: "global.sidebar.projects.associate",
+        responses: { 200: ok(SidebarSchema.SidebarProjectAssociateResult, "Associated project"), ...failures },
+      }),
+      (c) =>
+        readAsync(c, async () =>
+          SidebarProjectIndex.associate(await body(c, SidebarSchema.SidebarProjectAssociateInput)),
+        ),
+    )
+    .post(
+      "/projects/reorder",
+      describeRoute({
+        summary: "Reorder sidebar projects",
+        description: "Reorder the complete visible set of one project zone.",
+        operationId: "global.sidebar.projects.reorder",
+        responses: { 200: ok(SidebarSchema.SidebarProjectReorderResult, "Project order"), ...failures },
+      }),
+      (c) =>
+        readAsync(c, async () => {
+          const input = await body(c, SidebarSchema.SidebarProjectReorderInput)
+          return { zone: input.zone, ids: SidebarProjectIndex.reorder(input.zone, input.ids) }
+        }),
+    )
+    .patch(
+      "/projects/:id",
+      describeRoute({
+        summary: "Update a sidebar project",
+        description: "Rename a project or move it between the pinned and normal zones.",
+        operationId: "global.sidebar.projects.update",
+        responses: { 200: ok(SidebarSchema.SidebarProject, "Updated project"), ...failures },
+      }),
+      (c) =>
+        readAsync(c, async () =>
+          SidebarProjectIndex.update(c.req.param("id"), await body(c, SidebarSchema.SidebarProjectUpdateInput)),
+        ),
+    )
+    .post(
+      "/projects/:id/remove",
+      describeRoute({
+        summary: "Remove a sidebar project",
+        description: "Soft-hide a project while preserving sessions, files, and drafts.",
+        operationId: "global.sidebar.projects.remove",
+        responses: { 200: ok(SidebarSchema.SidebarProject, "Removed project"), ...failures },
+      }),
+      (c) => read(c, () => SidebarProjectIndex.remove(c.req.param("id"))),
+    )
+    .post(
+      "/projects/:id/restore",
+      describeRoute({
+        summary: "Restore a sidebar project",
+        description: "Restore a soft-hidden project and its existing history.",
+        operationId: "global.sidebar.projects.restore",
+        responses: { 200: ok(SidebarSchema.SidebarProject, "Restored project"), ...failures },
+      }),
+      (c) => read(c, () => SidebarProjectIndex.restore(c.req.param("id"))),
     )
     .get(
       "/projects/removed",
@@ -215,6 +277,128 @@ export const GlobalSidebarRoutes = () =>
         responses: { 200: ok(SidebarSchema.SidebarConflictList, "Path conflicts"), ...failures },
       }),
       (c) => read(c, () => SidebarQuery.conflicts()),
+    )
+    .get(
+      "/drafts",
+      describeRoute({
+        summary: "List sidebar drafts",
+        description: "List non-empty drafts for a scope and optional target container.",
+        operationId: "global.sidebar.drafts.list",
+        responses: { 200: ok(SidebarSchema.SidebarDraftList, "Sidebar drafts"), ...failures },
+      }),
+      (c) =>
+        read(c, () =>
+          SidebarDraftService.list({
+            scope: c.req.query("scope") ?? "",
+            projectId: c.req.query("projectId") || undefined,
+            groupId: c.req.query("groupId") || undefined,
+            sessionId: c.req.query("sessionId") || undefined,
+            cursor: c.req.query("cursor"),
+            limit: limit(c),
+          }),
+        ),
+    )
+    .get(
+      "/drafts/:id",
+      describeRoute({
+        summary: "Read a sidebar draft",
+        description: "Restore a single draft's content and attachment metadata.",
+        operationId: "global.sidebar.drafts.get",
+        responses: { 200: ok(SidebarSchema.SidebarDraft, "Sidebar draft"), ...failures },
+      }),
+      (c) =>
+        read(c, () => {
+          const draft = SidebarDraftService.get(c.req.param("id"))
+          if (!draft) throw new SidebarError("DRAFT_TARGET_INVALID", "Draft not found")
+          return draft
+        }),
+    )
+    .put(
+      "/drafts/:id",
+      describeRoute({
+        summary: "Save a sidebar draft",
+        description: "Create or update a draft with revision checking and target validation.",
+        operationId: "global.sidebar.drafts.save",
+        responses: { 200: ok(SidebarSchema.SidebarDraft, "Saved draft"), ...failures },
+      }),
+      (c) =>
+        readAsync(c, async () => {
+          const input = await body(c, SidebarSchema.SidebarDraftInput)
+          return SidebarDraftService.save({ id: c.req.param("id"), ...input })
+        }),
+    )
+    .delete(
+      "/drafts/:id",
+      describeRoute({
+        summary: "Discard a sidebar draft",
+        description: "Discard a draft unless it still has a pending submission.",
+        operationId: "global.sidebar.drafts.delete",
+        responses: { 200: ok(SidebarSchema.SidebarDraft, "Discarded draft"), ...failures },
+      }),
+      (c) => read(c, () => SidebarDraftService.remove(c.req.param("id"))),
+    )
+    .post(
+      "/drafts/:id/attachments",
+      describeRoute({
+        summary: "Add a draft attachment",
+        description: "Store attachment bytes and metadata before a draft is submitted.",
+        operationId: "global.sidebar.drafts.attachments.add",
+        responses: { 200: ok(SidebarSchema.SidebarDraftAttachment, "Draft attachment"), ...failures },
+      }),
+      (c) =>
+        readAsync(c, async () => {
+          const input = await body(c, SidebarSchema.SidebarDraftAttachmentInput)
+          return SidebarDraftService.addAttachment(c.req.param("id"), input)
+        }),
+    )
+    .delete(
+      "/drafts/:id/attachments/:attachmentId",
+      describeRoute({
+        summary: "Remove a draft attachment",
+        operationId: "global.sidebar.drafts.attachments.remove",
+        responses: { 200: ok(SidebarSchema.SidebarDraftAttachment, "Removed attachment"), ...failures },
+      }),
+      (c) =>
+        readAsync(c, () => SidebarDraftService.removeAttachment(c.req.param("id"), c.req.param("attachmentId"))),
+    )
+    .post(
+      "/drafts/:id/consume",
+      describeRoute({
+        summary: "Consume a submitted draft revision",
+        description: "Clear the submitted revision, or keep and bind a newer revision to the created session.",
+        operationId: "global.sidebar.drafts.consume",
+        responses: { 200: ok(SidebarSchema.SidebarDraftConsumeResult, "Draft consumption result"), ...failures },
+      }),
+      (c) =>
+        readAsync(c, async () => {
+          const input = await body(c, SidebarSchema.SidebarDraftConsumeInput)
+          return { draft: SidebarDraftService.consume(c.req.param("id"), input) }
+        }),
+    )
+    .get(
+      "/submissions/:id",
+      describeRoute({
+        summary: "Read a submission",
+        description: "Reconcile a session-creation submission without initializing a workspace instance.",
+        operationId: "global.sidebar.submissions.get",
+        responses: { 200: ok(SidebarSchema.SidebarSubmission, "Submission state"), ...failures },
+      }),
+      (c) =>
+        read(c, () => {
+          const submission = SidebarSubmissionService.get(c.req.param("id"))
+          if (!submission) throw new SidebarError("SUBMISSION_NOT_FOUND", "Submission not found")
+          return submission
+        }),
+    )
+    .post(
+      "/submissions/:id/abandon",
+      describeRoute({
+        summary: "Abandon an empty created session",
+        description: "Delete an empty session created for a submission, mark the submission aborted, and clear draft pending.",
+        operationId: "global.sidebar.submissions.abandon",
+        responses: { 200: ok(SidebarSchema.SidebarSubmission, "Abandoned submission"), ...failures },
+      }),
+      (c) => read(c, () => SidebarSubmissionService.abandon(c.req.param("id"))),
     )
     .post(
       "/groups",

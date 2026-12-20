@@ -1,0 +1,137 @@
+# OctoAgent 项目与会话管理 M2 进度记录
+
+- 日期：2026-12-20
+- 基线：`dev @ f9d9c89f974d9adbf7686bb612b00c48006ad58f`
+- 工作分支：`feat/octoagent-project-session-mgmt`
+- 固定运行时：`bun@1.3.13`
+- 工作区：保留全部原有未跟踪文件；未 push；未删除或改写历史表/历史会话
+- 范围：M2-01..M2-07 的实施进度。**阶段门未通过，本记录不把 M2 标记为完成。**
+
+## 1. 结论
+
+| ID | 状态 | 结论 |
+|---|---|---|
+| M2-01 | 基本完成 | 默认工作区可作为新建目标；项目关联/恢复/置顶/改名/移除基本流程已接入 V2 侧栏和全局 API；默认工作区不可移除 |
+| M2-02 | 进行中 | 新建页已有显式目标选择、目标锁定、项目/组入口；“当前会话目录”由 `locateSession` 在进入旧 MakePage 前解析。目标切换序号、展开 B 不改 A 的专门用例仍待补 |
+| M2-03 | 进行中 | 草稿表/blob/API/客户端输入、revision、附件、草稿列表/计数/摘要已接入；旧 localStorage 导入尚未接线 |
+| M2-04 | 基本完成 | 两阶段提交、确定性 session ID、request hash、messageID 去重、submission 查询/放弃、草稿 consume 已实现；命令/子会话/调度准入回归仍待补 |
+| M2-05 | 进行中 | 解散组迁移草稿、移动会话 API、页面头部全局分组调用已有；V2 侧栏与页面头部尚未共享同一份分组缓存，侧栏组操作菜单未完成 |
+| M2-06 | 进行中 | 顶部新建、项目行＋、组行＋、项目选择器、草稿列表、附件、目标锁定、无目标禁发已实现；已有会话草稿恢复尚未接入旧 MakePage |
+| M2-07 | 进行中 | 新增服务端/客户端测试均通过；命令/子会话/调度准入回归和旧 localStorage 迁移回归未补齐 |
+
+**阶段门结论：** T01/T02/T04/T07/T08/T15/T16 中，T01/T02/T04/T08/T16 的主要路径已有实现与测试，T07/T15 仍有侧栏映射/并发缺口。按任务书“未通过不得进入搜索/灰度”，**M3 暂不开始**。
+
+## 2. 已实施内容
+
+### 目标选择与页面上下文
+
+- 新建会话页 `MakeV2NewPage` 使用显式目标；顶部、项目行＋、组行＋进入下一级入口。
+- 无目标时发送按钮禁用；选中项目后可发送；默认工作区可作为目标。
+- 切换项目会清空原分组选择并保留文字；附件随草稿保存。
+- 会话创建成功后锁定目标与首次提交文本/文件；重试复用已分配会话和 messageID。
+- `MakeRoute` 在进入 `/make/:id` 前通过全局 `locateSession` 解析会话目录并 touch，再交给旧 MakePage；该路径只做全局读取和目标目录执行，不用于侧栏列表读取。
+- 旧侧栏在 scope 关闭时保持原实现。
+
+### 草稿
+
+- `sidebar_draft` / `sidebar_draft_attachment` 已接线；支持 revision、冲突 409、非空过滤、pending submission 保护。
+- 草稿 API：`GET/PUT/DELETE /global/sidebar/drafts/:id`、列表、consume、附件上传/删除、submission 查询/放弃。
+- 草稿客户端 store 方法已接入；V2 侧栏项目内展示非空草稿摘要、分组和修改时间。
+- 附件：服务端保存字节到 `Global.Path.data/sidebar-drafts`，同时保留 `original_path`；草稿内容使用 `{ text, files: [{ filename, mime, url }] }` 作为稳定摘要输入。
+- 当前附件限制：每个草稿最多 5 个、单文件最多 50 MB；删除草稿/consume 时清理对应 blob；pending 草稿拒绝删除附件。
+- 新建页附件从本机文件选择路径读取；不使用目录扫描；未选择的文件不会被读取。
+
+### 两阶段提交与幂等
+
+- `session.create` 接受 `submissionId/draftId/draftRevision/firstMessageId/scope`；会话 ID 为 `ses_<submissionId 去连字符>`，重复提交返回同一会话。
+- `sidebar_submission` 记录 request hash；hash 覆盖目录、scope、parentID、agent、消息文本和文件摘要。
+- 消息 ID 去重在公共 prompt 准入处检查；同 ID 返回已有用户消息，不重复启动 loop。
+- 相同 ID 但消息内容/目标不同返回 409 `SUBMISSION_KEY_CONFLICT`。
+- prompt 接受已接受消息后，清理已提交草稿 revision；若草稿已有更新 revision，则保留并绑定到新会话。
+- `GET /global/sidebar/submissions/:id` 只读对账，不初始化实例。
+- 空会话放弃：仅 `session_created` / 已接受但零消息时可放弃；事务内删除空会话、标记 `aborted`、清 pending；有消息则拒绝。
+- 新增错误码 `SUBMISSION_NOT_FOUND`（404）。
+
+### 分组与页面头部
+
+- 解散组继续使用事务并迁移组内草稿到项目根。
+- 新建会话后在目标组写入会话映射；映射失败只提示“会话已保存在项目中”，不重复创建会话；当前重试需要再次操作，尚未提供独立重试按钮。
+- Make 页面头部在 V2 开启时继续走全局分组 API。
+
+## 3. 测试与验证
+
+### 服务端
+
+```bash
+cd packages/opencode
+bunx --bun bun@1.3.13 test ./test/sidebar ./test/server/global-sidebar-bootstrap.test.ts ./test/server/global-sidebar-read.test.ts
+bun run typecheck
+```
+
+结果：`31 pass`，`0 fail`，`413 expect()`；`read-performance.test.ts` 为 `insert≈713ms, read≈20ms`，实例引导计数为 0。
+
+新增用例覆盖：
+
+- 草稿保存/分页/更新/非空过滤/revision 冲突/pending 删除保护；
+- 附件字节保存、pending 拒绝删除、附件移除；
+- submission 创建幂等、prompt messageID 去重、同 ID 内容冲突、草稿消费、空会话放弃；
+- Hono/HttpApi 双后端的草稿 consume、submission 查询、附件上传/移除。
+
+### 客户端
+
+```bash
+cd packages/app
+bunx --bun bun@1.3.13 test ./octoapp/context/global-sidebar-store.test.ts ./octoapp/hooks/use-session-pin.test.ts ./octoapp/pages/layout/helpers.test.ts ./octoapp/components/agent-sidebar.test.ts ./octoapp/pages/make/sidebar.test.ts
+bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts \
+  ./octoapp/pages/make/sidebar-v2.test.tsx \
+  ./octoapp/pages/make/new-page.test.tsx \
+  ./octoapp/context/make-groups.test.tsx \
+  ./octoapp/components/schedule-sidebar-section.test.tsx \
+  ./octoapp/pages/studio/studio-session-sections.test.tsx \
+  ./octoapp/pages/studio/studio-session-thumbnail.test.tsx \
+  ./octoapp/pages/studio/board/studio-board-gallery.test.tsx \
+  ./octoapp/pages/studio/board/studio-board-header.test.tsx \
+  ./octoapp/pages/studio/board/studio-board-recent.test.tsx \
+  ./octoapp/pages/studio/board/studio-board-submission.test.tsx
+bun run typecheck
+```
+
+结果：
+
+- 非 DOM 测试：`29 pass`，`0 fail`（store 8 个用例）。
+- Solid DOM 回归：`345 pass`，`0 fail`。
+- 新增 `new-page.test.tsx` 覆盖：无目标禁发、选择默认工作区、创建 submission、同 messageID 调用 promptAsync、导航到新会话。
+- `sidebar-v2.test.tsx` 增加项目行＋/组行＋导航断言。
+
+### 全量 prompt 测试说明
+
+`packages/opencode/test/session/prompt.test.ts` 全量运行得到 `70 pass / 6 fail`。失败为：
+
+- `unknown agent error includes available agent names`：测试断言错误信息包含已不存在的 `build` 名称；实际可用 agent 列表含 `octo_ai`、`octo_make` 等；单独运行同样失败，属既有测试与 agent 命名基线的偏差。
+- 5 个超时类用例（static loop、glob instance context、tool parts loop、running task metadata、title model fallback）；其中 static loop 单独运行也超过 5s 超时。新增的 submission/abandon 用例均通过。这些失败不在本次新增提交路径上。
+
+**未将全量 prompt 套件作为 M2 阶段门通过证据；需要在 M2-07 单独处理或登记为既有基线问题。**
+
+## 4. 迁移与回滚
+
+- 未删除旧表/旧列/历史会话；只新增/使用 `sidebar_*` 表与既有 session/group 新列。
+- 关闭 `OCTO_SIDEBAR_V2_SCOPES` 即回到旧 Make 侧栏；旧侧栏仍读原数据路径。
+- 新草稿/附件写入独立表与 `Global.Path.data/sidebar-drafts` 目录；回退代码不会删除新表或 blob，但旧侧栏不会读取它们。
+- 新建页只在实际创建会话/发送消息时进入目录实例；侧栏展开/搜索/读取仍不触发实例。
+
+## 5. 尚未关闭的缺口
+
+1. 已有会话的全局草稿（`draft.session_id`）尚未在旧 MakePage composer 中恢复；当前新建页遇到此类草稿会跳转到会话，但不会恢复输入内容。
+2. 旧 localStorage 草稿只导入一次尚未接线；旧侧栏兼容桥（M4-02）尚未实施。
+3. V2 侧栏组操作菜单（改名/解散/会话移动）未补齐；页面头部与侧栏尚未共享同一份分组缓存。
+4. 目标切换序号、展开 B 不改 A 的专门断言、命令/子会话/调度准入回归未补齐。
+5. 提交结果未知后页面 reload 的完整恢复（尤其是 pending submission 与原始消息/附件快照）仍依赖当前页面内存；服务端有 submission 查询与草稿 pending 保护。
+6. 分组映射失败目前只提示并允许后续重试，没有独立“重试移入分组”按钮。
+7. 全量 prompt 套件存在上述既有失败/超时，需在 M2-07 处理或登记豁免。
+
+## 6. 下一步
+
+- 先补 M2-03 的已有会话草稿恢复与旧 localStorage 导入；
+- 补 M2-05 的共享分组缓存与侧栏组操作；
+- 补 M2-02/M2-07 的目标切换顺序、准入回归与提交 reload 对账测试；
+- 上述通过后再重新评估 M2 阶段门；未通过前不进入 M3 搜索/灰度。

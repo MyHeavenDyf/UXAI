@@ -1,7 +1,9 @@
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { HttpServerResponse } from "effect/unstable/http"
+import { SidebarDraft as SidebarDraftService } from "@/sidebar/draft"
 import { SidebarError } from "@/sidebar/error"
+import { SidebarSubmission as SidebarSubmissionService } from "@/sidebar/submission"
 import { SidebarGroup as SidebarGroupService } from "@/sidebar/group"
 import { SidebarProjectIndex } from "@/sidebar/project"
 import { SidebarQuery } from "@/sidebar/query"
@@ -98,6 +100,52 @@ export const sidebarGlobalHandlers = HttpApiBuilder.group(RootHttpApi, "global.s
     .handle("activity", (ctx) => async(() => SidebarQuery.activity({ scope: ctx.query.scope })))
     .handle("conflicts", () => sync(() => SidebarQuery.conflicts()))
     .handle("probe", (ctx) => async(() => SidebarProjectIndex.probe(ctx.params.id)))
+    .handle("associateProject", (ctx) => async(() => SidebarProjectIndex.associate(ctx.payload)))
+    .handle("updateProject", (ctx) => sync(() => SidebarProjectIndex.update(ctx.params.id, ctx.payload)))
+    .handle("reorderProjects", (ctx) =>
+      sync(() => ({
+        zone: ctx.payload.zone,
+        ids: SidebarProjectIndex.reorder(ctx.payload.zone, ctx.payload.ids),
+      })),
+    )
+    .handle("removeProject", (ctx) => sync(() => SidebarProjectIndex.remove(ctx.params.id)))
+    .handle("restoreProject", (ctx) => sync(() => SidebarProjectIndex.restore(ctx.params.id)))
+    .handle("drafts", (ctx) =>
+      sync(() =>
+        SidebarDraftService.list({
+          scope: ctx.query.scope,
+          projectId: ctx.query.projectId,
+          groupId: ctx.query.groupId,
+          sessionId: ctx.query.sessionId,
+          cursor: ctx.query.cursor,
+          limit: ctx.query.limit,
+        }),
+      ),
+    )
+    .handle("draft", (ctx) =>
+      sync(() => {
+        const draft = SidebarDraftService.get(ctx.params.id)
+        if (!draft) throw new SidebarError("DRAFT_TARGET_INVALID", "Draft not found")
+        return draft
+      }),
+    )
+    .handle("saveDraft", (ctx) => sync(() => SidebarDraftService.save({ id: ctx.params.id, ...ctx.payload })))
+    .handle("consumeDraft", (ctx) => sync(() => ({ draft: SidebarDraftService.consume(ctx.params.id, ctx.payload) })))
+    .handle("addDraftAttachment", (ctx) =>
+      async(() => SidebarDraftService.addAttachment(ctx.params.id, ctx.payload)),
+    )
+    .handle("removeDraftAttachment", (ctx) =>
+      async(() => SidebarDraftService.removeAttachment(ctx.params.id, ctx.params.attachmentId)),
+    )
+    .handle("submission", (ctx) =>
+      sync(() => {
+        const submission = SidebarSubmissionService.get(ctx.params.id)
+        if (!submission) throw new SidebarError("SUBMISSION_NOT_FOUND", "Submission not found")
+        return submission
+      }),
+    )
+    .handle("abandonSubmission", (ctx) => sync(() => SidebarSubmissionService.abandon(ctx.params.id)))
+    .handle("deleteDraft", (ctx) => sync(() => SidebarDraftService.remove(ctx.params.id)))
     .handle("createGroup", (ctx) => sync(() => SidebarGroupService.create(ctx.payload)))
     .handle("renameGroup", (ctx) =>
       sync(() => SidebarGroupService.rename({ id: ctx.params.id, ...ctx.payload })),

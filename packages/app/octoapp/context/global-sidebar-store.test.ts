@@ -96,11 +96,119 @@ function fake(response: { summary?: typeof summary; bootstrap?: typeof bootstrap
               calls.push({ name: "sessions", args })
               return { data: sessionPage }
             },
+            associate: async (args: { path: string }) => {
+              calls.push({ name: "associate", args })
+              return { data: { status: "created", project: project("p3", args.path) } }
+            },
+            update: async (args: unknown) => {
+              calls.push({ name: "update", args })
+              return { data: project("p1", "/tmp/a") }
+            },
+            reorder: async (args: { zone: "pinned" | "normal"; ids: string[] }) => {
+              calls.push({ name: "reorder", args })
+              return { data: { zone: args.zone, ids: args.ids } }
+            },
+            remove: async (args: unknown) => {
+              calls.push({ name: "remove", args })
+              return { data: project("p1", "/tmp/a") }
+            },
+            restore: async (args: unknown) => {
+              calls.push({ name: "restore", args })
+              return { data: project("p1", "/tmp/a") }
+            },
           },
           groups: {
             sessions: async (args: { cursor?: string }) => {
               calls.push({ name: "groupSessions", args })
               return { data: groupSessionPages[args.cursor ? 1 : 0] }
+            },
+          },
+          drafts: {
+            save: async (args: { id: string; scope: string }) => {
+              calls.push({ name: "draft-save", args })
+              return {
+                data: {
+                  id: args.id,
+                  scope: args.scope,
+                  previewText: "draft",
+                  contentVersion: 1,
+                  revision: 2,
+                  nonEmpty: true,
+                  timeCreated: 1,
+                  timeUpdated: 1,
+                  content: { text: "draft", files: [] },
+                  attachments: [],
+                },
+              }
+            },
+            get: async (args: { id: string }) => {
+              calls.push({ name: "draft-get", args })
+              return { data: { id: args.id, scope: "make", previewText: "draft", revision: 1 } }
+            },
+            list: async (args: unknown) => {
+              calls.push({ name: "draft-list", args })
+              return { data: { items: [], nextCursor: undefined, total: 0 } }
+            },
+            delete: async (args: unknown) => {
+              calls.push({ name: "draft-delete", args })
+              return { data: { id: "d1" } }
+            },
+            consume: async (args: unknown) => {
+              calls.push({ name: "draft-consume", args })
+              return { data: { draft: undefined } }
+            },
+            attachments: {
+              add: async (args: { id: string; source: string }) => {
+                calls.push({ name: "draft-attachment-add", args })
+                return {
+                  data: {
+                    id: "att1",
+                    position: 0,
+                    filename: "a.txt",
+                    mime: "text/plain",
+                    size: 1,
+                    kind: "file",
+                    source: args.source,
+                    createdAt: 1,
+                  },
+                }
+              },
+              remove: async (args: unknown) => {
+                calls.push({ name: "draft-attachment-remove", args })
+                return { data: { id: "att1", position: 0, filename: "a.txt", size: 1, source: "local", createdAt: 1 } }
+              },
+            },
+          },
+          submissions: {
+            get: async (args: { id: string }) => {
+              calls.push({ name: "submission-get", args })
+              return {
+                data: {
+                  id: args.id,
+                  scope: "make",
+                  sidebarProjectId: "p1",
+                  directory: "/tmp/a",
+                  state: "session_created",
+                  requestHash: "hash",
+                  timeCreated: 1,
+                  timeUpdated: 1,
+                },
+              }
+            },
+            abandon: async (args: { id: string }) => {
+              calls.push({ name: "submission-abandon", args })
+              return {
+                data: {
+                  id: args.id,
+                  scope: "make",
+                  sidebarProjectId: "p1",
+                  directory: "/tmp/a",
+                  state: "aborted",
+                  requestHash: "hash",
+                  timeCreated: 1,
+                  timeUpdated: 2,
+                },
+              }
             },
           },
           sessions: {
@@ -193,6 +301,55 @@ describe("global sidebar store", () => {
     store.handleEvent({ type: "sidebar.project.changed", properties: { projectId: "p1" } })
     await Bun.sleep(1)
     expect(harness.counts().bootstrapCalls).toBeGreaterThanOrEqual(2)
+    expect(harness.counts().instanceCalls).toBe(0)
+  })
+
+  test("mutates projects through the global API and refreshes the bootstrap index", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    await store.refreshBootstrap()
+    const associated = await store.associateProject("/tmp/new-project")
+    expect(associated.status).toBe("created")
+    expect(harness.calls.find((call) => call.name === "associate")?.args).toMatchObject({ path: "/tmp/new-project" })
+    await store.updateProject("p1", { displayName: "Renamed", pinned: true })
+    expect(harness.calls.find((call) => call.name === "update")?.args).toMatchObject({
+      id: "p1",
+      displayName: "Renamed",
+      pinned: true,
+    })
+    await store.reorderProjects("pinned", ["p1"])
+    expect(harness.calls.find((call) => call.name === "reorder")?.args).toMatchObject({
+      zone: "pinned",
+      ids: ["p1"],
+    })
+    await store.removeProject("p1")
+    await store.restoreProject("p1")
+    expect(harness.calls.filter((call) => call.name === "bootstrap").length).toBeGreaterThanOrEqual(6)
+    expect(harness.counts().instanceCalls).toBe(0)
+  })
+
+  test("uses the global draft and submission APIs without a directory client", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    const saved = await store.saveDraft("d1", {
+      scope: "make",
+      projectId: "p1",
+      content: { text: "draft", files: [] },
+      previewText: "draft",
+    })
+    expect(saved.revision).toBe(2)
+    expect((await store.getDraft("d1")).id).toBe("d1")
+    expect((await store.listDrafts({ scope: "make", projectId: "p1" })).items).toEqual([])
+    const attachment = await store.addDraftAttachment("d1", { source: "local", path: "/tmp/a.txt" })
+    expect(attachment.id).toBe("att1")
+    await store.removeDraftAttachment("d1", "att1")
+    await store.consumeDraft("d1", { revision: 1 })
+    const submission = await store.getSubmission("sub1")
+    expect(submission.state).toBe("session_created")
+    expect((await store.abandonSubmission("sub1")).state).toBe("aborted")
+    expect(harness.calls.some((call) => call.name === "draft-save")).toBe(true)
+    expect(harness.calls.some((call) => call.name === "draft-attachment-add")).toBe(true)
+    expect(harness.calls.some((call) => call.name === "submission-abandon")).toBe(true)
     expect(harness.counts().instanceCalls).toBe(0)
   })
 

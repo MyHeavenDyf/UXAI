@@ -83,6 +83,43 @@ describe("sidebar project index", () => {
     )
   })
 
+  test("keeps the default workspace fixed and always visible", () => {
+    const now = Date.now()
+    Database.use((db) => {
+      db.insert(SidebarProjectTable)
+        .values({
+          id: "default",
+          kind: "default",
+          base_project_id: ProjectID.global,
+          display_name: null,
+          pinned: 0,
+          position: 0,
+          hidden_at: null,
+          time_created: now,
+          time_updated: now,
+        })
+        .run()
+      db.insert(SidebarProjectPathTable)
+        .values({
+          sidebar_project_id: "default",
+          path: "/tmp/octo-default-workspace",
+          path_key: normalizeSidebarPath("/tmp/octo-default-workspace").pathKey,
+          is_primary: 1,
+          time_created: now,
+        })
+        .run()
+    })
+    expect(SidebarProjectIndex.get("default")?.kind).toBe("default")
+    expect(SidebarProjectIndex.list().find((project) => project.id === "default")?.path).toBe(
+      "/tmp/octo-default-workspace",
+    )
+    expect(() => SidebarProjectIndex.remove("default")).toThrow("Default workspace cannot be removed")
+    expect(() => SidebarProjectIndex.update("default", { displayName: "Renamed" })).toThrow(
+      "Default workspace is fixed",
+    )
+    expect(() => SidebarProjectIndex.restore("default")).toThrow("Default workspace is always visible")
+  })
+
   test("does not guess or merge two active projects with the same canonical path", async () => {
     await using alpha = await tmpdir({ git: true })
     const first = await SidebarProjectIndex.associate({ path: alpha.path })

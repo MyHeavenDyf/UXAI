@@ -33,6 +33,9 @@ import * as CategoryQuery from "./session-category-query"
 import { CATEGORY_VALUES } from "./session-category"
 import { gcStudioHistoryThumbnails, snapshotSessionMedia } from "@/studio/studio-history-service"
 import { SessionTarget } from "@/sidebar/resolver"
+import { SidebarDraft } from "@/sidebar/draft"
+import { SidebarSubmission } from "@/sidebar/submission"
+import { SidebarError } from "@/sidebar/error"
 import { SidebarSchema } from "@/sidebar/schema"
 import type { SidebarScope } from "@/sidebar/scope"
 
@@ -252,6 +255,10 @@ export const CreateInput = Schema.optional(
     permission: Schema.optional(Permission.Ruleset),
     workspaceID: Schema.optional(WorkspaceID),
     scope: Schema.optional(SidebarSchema.Scope),
+    submissionId: Schema.optional(Schema.String),
+    draftId: Schema.optional(Schema.String),
+    draftRevision: Schema.optional(Schema.Number),
+    firstMessageId: Schema.optional(MessageID),
   }),
 ).pipe(withStatics((s) => ({ zod: zod(s) })))
 export type CreateInput = Types.DeepMutable<Schema.Schema.Type<typeof CreateInput>>
@@ -491,6 +498,10 @@ export interface Interface {
     permission?: Permission.Ruleset
     workspaceID?: WorkspaceID
     scope?: SidebarScope
+    submissionId?: string
+    draftId?: string
+    draftRevision?: number
+    firstMessageId?: MessageID
   }) => Effect.Effect<Info>
   readonly fork: (input: { sessionID: SessionID; messageID?: MessageID; title?: string }) => Effect.Effect<Info, NotFound>
   readonly touch: (sessionID: SessionID) => Effect.Effect<void>
@@ -760,6 +771,10 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       permission?: Permission.Ruleset
       workspaceID?: WorkspaceID
       scope?: SidebarScope
+      submissionId?: string
+      draftId?: string
+      draftRevision?: number
+      firstMessageId?: MessageID
     }) {
       const ctx = yield* InstanceState.context
       const workspace = yield* InstanceState.workspaceID
@@ -767,18 +782,88 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         input?.agent === "octo_studio" && input.studio_mode === "board" && input.studio_creation_id
           ? SessionID.make(`ses_${input.studio_creation_id.replaceAll("-", "")}`)
           : undefined
-      const existing = creationID ? CategoryQuery.getWithCategory(creationID) : null
-      if (existing) {
-        if (
-          existing.directory !== ctx.directory ||
-          existing.agent !== "octo_studio" ||
-          existing.studio_mode !== "board"
-        )
-          throw new Error("画布创建标识不属于当前目录")
-        return existing
+
+      let submissionSessionID: SessionID | undefined
+      if (input?.submissionId) {
+        const target = SessionTarget.resolveSessionTarget({
+          agent: input.agent,
+          parentID: input.parentID,
+          forkedFrom: undefined,
+          scope: input.scope,
+          directory: ctx.directory,
+        })
+        if (!target.sidebarProjectId) {
+          throw new SidebarError("DRAFT_TARGET_INVALID", "A submission requires a sidebar project target")
+        }
+        const draft = input.draftId ? SidebarDraft.get(input.draftId) : undefined
+        if (input.draftId) {
+          if (!draft) throw new SidebarError("DRAFT_TARGET_INVALID", "Draft does not exist")
+          if (input.draftRevision !== undefined && draft.revision !== input.draftRevision) {
+            throw new SidebarError("DRAFT_REVISION_CONFLICT", "Draft revision changed before submission")
+          }
+          if (draft.scope !== target.scope) {
+            throw new SidebarError("DRAFT_TARGET_INVALID", "Draft scope does not match the session target")
+          }
+          if (draft.projectId && draft.projectId !== target.sidebarProjectId) {
+            throw new SidebarError("DRAFT_TARGET_INVALID", "Draft project does not match the session target")
+          }
+        }
+        const message = draft
+          ? SidebarSubmission.contentFingerprint(draft.content)
+          : `first-message:${input.firstMessageId ?? ""}`
+        const hash = SidebarSubmission.requestHash({
+          directory: ctx.directory,
+          scope: target.scope,
+          parentID: input.parentID ? String(input.parentID) : undefined,
+          agent: input.agent,
+          message,
+        })
+        const submission = SidebarSubmission.open({
+          id: input.submissionId,
+          draftId: input.draftId,
+          draftRevision: input.draftRevision,
+          scope: target.scope,
+          sidebarProjectId: target.sidebarProjectId,
+          targetGroupId: draft?.groupId,
+          directory: ctx.directory,
+          firstMessageId: input.firstMessageId ? String(input.firstMessageId) : undefined,
+          requestHash: hash,
+        })
+        if (input.draftId) SidebarDraft.bindSubmission(input.draftId, input.submissionId)
+        if (submission.sessionId) {
+          const attached = CategoryQuery.getWithCategory(SessionID.make(submission.sessionId))
+          if (attached) {
+            if (attached.directory !== ctx.directory) {
+              throw new SidebarError("SUBMISSION_TARGET_CHANGED", "Submission session belongs to another directory")
+            }
+            return attached
+          }
+        }
+        submissionSessionID = SessionID.make(`ses_${input.submissionId.replaceAll("-", "")}`)
       }
-      return yield* createNext({
-        id: creationID,
+
+      const requestedID = creationID ?? submissionSessionID
+      const existing = requestedID ? CategoryQuery.getWithCategory(requestedID) : null
+      if (existing) {
+        if (creationID) {
+          if (
+            existing.directory !== ctx.directory ||
+            existing.agent !== "octo_studio" ||
+            existing.studio_mode !== "board"
+          )
+            throw new Error("画布创建标识不属于当前目录")
+          return existing
+        }
+        if (input?.submissionId) {
+          if (existing.directory !== ctx.directory) {
+            throw new SidebarError("SUBMISSION_TARGET_CHANGED", "Submission session belongs to another directory")
+          }
+          SidebarSubmission.attachSession(input.submissionId, existing.id)
+          return existing
+        }
+      }
+      const result = yield* createNext({
+        id: requestedID,
         parentID: input?.parentID,
         directory: ctx.directory,
         path: sessionPath(ctx.worktree, ctx.directory),
@@ -790,6 +875,8 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         workspaceID: input?.workspaceID ?? workspace,
         scope: input?.scope,
       })
+      if (input?.submissionId) SidebarSubmission.attachSession(input.submissionId, result.id)
+      return result
     })
 
     /** 截止线元组:消息时间在 fork 复制时原样保留(时间序 = 原始时间序),所有截止比较统一用 (time, id) 元组。 */

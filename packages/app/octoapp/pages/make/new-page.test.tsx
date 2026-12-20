@@ -1,0 +1,171 @@
+import { expect, spyOn, test } from "bun:test"
+import { plugin } from "bun"
+import solid from "vite-plugin-solid"
+import { createComponent } from "solid-js"
+import { render } from "solid-js/web"
+import type { GlobalSidebarBootstrapResponse, SidebarProject } from "@opencode-ai/sdk/v2/client"
+
+const transform = solid({ hot: false }).transform
+if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
+plugin({
+  name: "make-v2-new-page-dom",
+  setup(build) {
+    build.onLoad({ filter: /\.(svg|png)$/ }, (args) => ({
+      contents: `export default ${JSON.stringify(args.path)}`,
+      loader: "js",
+    }))
+    build.onLoad({ filter: /\.tsx$/ }, async (args) => {
+      const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
+      if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
+        throw new Error("Solid compilation failed")
+      return { contents: result.code, loader: "ts" }
+    })
+  },
+})
+
+const { MakeV2NewPage } = await import("./new-page")
+const router = await import("@solidjs/router")
+const sidebarContext = await import("@/context/global-sidebar")
+const layoutContext = await import("@/context/layout")
+const platformContext = await import("@/context/platform")
+const sdkContext = await import("@/context/global-sdk")
+
+const project = (id: string, path: string, kind: "default" | "linked" = "linked"): SidebarProject => ({
+  id,
+  kind,
+  baseProjectId: id,
+  displayName: id,
+  path,
+  pathKey: path,
+  pinned: false,
+  position: 0,
+  hiddenAt: undefined,
+  timeCreated: 1,
+  timeUpdated: 1,
+})
+
+const bootstrap: GlobalSidebarBootstrapResponse = {
+  enabledScopes: ["make"],
+  defaultProject: { ...project("default", "/home", "default"), displayName: undefined },
+  projects: [project("p1", "/tmp/a")],
+  conflicts: { count: 0 },
+  migration: { state: "done" },
+  version: "1",
+}
+
+test("new session page requires a target and sends one submission through create then prompt_async", async () => {
+  const sessionCalls: unknown[] = []
+  const promptCalls: unknown[] = []
+  const draftCalls: unknown[] = []
+  const navigateCalls: string[] = []
+  const fakeClient = {
+    session: {
+      create: async (input: unknown) => {
+        sessionCalls.push(input)
+        return { data: { id: "ses_new" } }
+      },
+      promptAsync: async (input: unknown) => {
+        promptCalls.push(input)
+        return { data: undefined }
+      },
+    },
+    global: {
+      sidebar: {
+        sessions: {
+          group: async () => ({ data: { sessionId: "ses_new", groupId: null } }),
+        },
+      },
+    },
+  }
+  const store = {
+    bootstrap: () => bootstrap,
+    error: () => undefined,
+    saveDraft: async (id: string, input: unknown) => {
+      draftCalls.push({ id, input })
+      return { id, revision: 1, scope: "make", content: { text: "hello" } }
+    },
+    loadSummary: async () => {},
+    loadGroupSessions: async () => {},
+    groupSessions: () => undefined,
+    getDraft: async () => undefined,
+    getSubmission: async () => undefined,
+    associateProject: async () => undefined,
+  }
+  const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue(store as never)
+  const sdkSpy = spyOn(sdkContext, "useGlobalSDK").mockReturnValue({
+    createClient: () => fakeClient,
+  } as never)
+  const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
+    lastSessionPerTab: { setNewConversation: () => {} },
+  } as never)
+  const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
+  const navigateSpy = spyOn(router, "useNavigate").mockReturnValue(((to: string) => {
+    navigateCalls.push(to)
+  }) as never)
+  const searchSpy = spyOn(router, "useSearchParams").mockReturnValue([
+    {},
+    () => {},
+  ] as never)
+
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(() => createComponent(MakeV2NewPage, {}), container)
+  try {
+    await Bun.sleep(0)
+    const sendButton = () =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.trim() === "发送")!
+    expect(sendButton().disabled).toBe(true)
+
+    const defaultButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("默认工作区"),
+    )!
+    defaultButton.click()
+    await Bun.sleep(0)
+
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!
+    textarea.value = "hello"
+    textarea.dispatchEvent(new Event("input", { bubbles: true }))
+    await Bun.sleep(0)
+    expect(sendButton().disabled).toBe(false)
+
+    sendButton().click()
+    await Bun.sleep(20)
+    expect(draftCalls).toHaveLength(1)
+    expect(draftCalls[0]).toMatchObject({
+      input: {
+        scope: "make",
+        projectId: "default",
+        content: { text: "hello", files: [] },
+        baseRevision: undefined,
+      },
+    })
+    expect(sessionCalls).toHaveLength(1)
+    expect(sessionCalls[0]).toMatchObject({
+      directory: "/home",
+      agent: "octo_make",
+      scope: "make",
+      draftId: expect.any(String),
+      draftRevision: 1,
+      submissionId: expect.any(String),
+      firstMessageId: expect.any(String),
+    })
+    expect(promptCalls).toHaveLength(1)
+    expect(promptCalls[0]).toMatchObject({
+      sessionID: "ses_new",
+      agent: "octo_make",
+      messageID: (sessionCalls[0] as { firstMessageId: string }).firstMessageId,
+      submissionId: (sessionCalls[0] as { submissionId: string }).submissionId,
+      parts: [{ type: "text", text: "hello" }],
+    })
+    expect(navigateCalls).toEqual(["/make/ses_new"])
+  } finally {
+    dispose()
+    container.remove()
+    sidebarSpy.mockRestore()
+    sdkSpy.mockRestore()
+    layoutSpy.mockRestore()
+    platformSpy.mockRestore()
+    navigateSpy.mockRestore()
+    searchSpy.mockRestore()
+  }
+})

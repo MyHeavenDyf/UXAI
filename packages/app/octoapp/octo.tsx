@@ -55,6 +55,7 @@ import { insightDevRoutes } from "@/pages/insight/__dev/routes"
 import { installConsoleObjectSerializer } from "@/pages/insight/lib/console-serialize"
 if (!import.meta.env.DEV) installConsoleObjectSerializer()
 import { MakeSidebar } from "@/pages/make/sidebar"
+import { MakeV2NewPage } from "@/pages/make/new-page"
 import { MakeSidebarV2 } from "@/pages/make/sidebar-v2"
 import { PatternSidebar } from "@/pages/pattern/modules/sidebar/sidebar"
 import { InsightSidebar } from "@/pages/insight/sidebar"
@@ -280,6 +281,44 @@ function PatternSidebarLayout(props: ParentProps) {
         {props.children}
       </div>
     </div>
+  )
+}
+
+function MakeRoute() {
+  const sidebar = useGlobalSidebar()
+  const server = useServer()
+  const params = useParams<{ id?: string }>()
+  const [resolved, setResolved] = createSignal(false)
+  createEffect(() => {
+    const id = params.id
+    setResolved(false)
+    if (!id || !sidebar.enabled("make")) {
+      setResolved(true)
+      return
+    }
+    let cancelled = false
+    void sidebar.locateSession(id, "make").then((located) => {
+      if (cancelled) return
+      if (located?.session.directory) server.projects.touch(located.session.directory)
+      setResolved(true)
+    })
+    onCleanup(() => {
+      cancelled = true
+    })
+  })
+  return (
+    <Show
+      when={resolved()}
+      fallback={
+        <div class="flex h-full w-full items-center justify-center text-[12px]" style={{ color: "#999" }}>
+          加载中…
+        </div>
+      }
+    >
+      <Show when={sidebar.enabled("make") && !params.id} fallback={<MakePage />}>
+        <MakeV2NewPage />
+      </Show>
+    </Show>
   )
 }
 
@@ -819,7 +858,7 @@ export function AppInterface(props: {
                   {/* DEV-ONLY:静态段 /insight/__dev 优先于 :id?,且仅 dev 注册(守卫见上方 insightDevRoutesOrNone) */}
                   {insightDevRoutesOrNone()}
                   <Route path="/insight/:id?" component={InsightPage} />
-                  <Route path="/make/:id?" component={MakePage} />
+                  <Route path="/make/:id?" component={MakeRoute} />
                   <Route path="/pattern/:id?" component={PatternPage} />
                   <Route path="/skills" component={SkillsPage} />
                   <Route path="/assets" component={AssetsPage} />

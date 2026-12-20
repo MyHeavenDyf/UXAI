@@ -16,6 +16,7 @@ export type SidebarErrorCode =
   | "DRAFT_TARGET_INVALID"
   | "DRAFT_PENDING_SUBMISSION"
   | "SUBMISSION_KEY_CONFLICT"
+  | "SUBMISSION_NOT_FOUND"
   | "SUBMISSION_TARGET_CHANGED"
   | "MIGRATION_IN_PROGRESS"
   | "METADATA_SERVER_UNAVAILABLE"
@@ -31,7 +32,8 @@ const statusFor = (code: SidebarErrorCode) => {
     code === "PROJECT_NOT_FOUND" ||
     code === "PROJECT_REMOVED" ||
     code === "GROUP_NOT_FOUND" ||
-    code === "SESSION_TARGET_MISMATCH"
+    code === "SESSION_TARGET_MISMATCH" ||
+    code === "SUBMISSION_NOT_FOUND"
   )
     return 404
   if (

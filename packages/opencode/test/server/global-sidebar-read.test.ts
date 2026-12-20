@@ -11,6 +11,8 @@ import { normalizeSidebarPath } from "@/sidebar/path"
 import { InstanceLoadMonitor } from "@/project/instance-load-monitor"
 import { Server } from "@/server/server"
 import { resetDatabase } from "../fixture/db"
+import { tmpdir } from "../fixture/fixture"
+import { SidebarSubmission } from "@/sidebar/submission"
 
 const original = Flag.OPENCODE_EXPERIMENTAL_HTTPAPI
 const projectID = ProjectID.make("proj-route-read")
@@ -170,6 +172,161 @@ describe("global sidebar HTTP API", () => {
       const wrongScope = await request(target, "/global/sidebar/sessions/ses_route_grouped?scope=insight")
       expect(wrongScope.status).toBe(400)
       expect(wrongScope.body.data.code).toBe("SESSION_SCOPE_MISMATCH")
+
+      await using workspace = await tmpdir({ git: true })
+      const associated = await request(target, "/global/sidebar/projects", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: workspace.path }),
+      })
+      expect(associated.status).toBe(200)
+      expect(associated.body.status).toBe("created")
+      const projectId = associated.body.project.id
+
+      const updated = await request(target, `/global/sidebar/projects/${projectId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ displayName: "API Project", pinned: true }),
+      })
+      expect(updated.status).toBe(200)
+      expect(updated.body.pinned).toBe(true)
+      expect(updated.body.displayName).toBe("API Project")
+
+      const reordered = await request(target, "/global/sidebar/projects/reorder", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ zone: "pinned", ids: [projectId] }),
+      })
+      expect(reordered.status).toBe(200)
+      expect(reordered.body.ids).toEqual([projectId])
+
+      const removed = await request(target, `/global/sidebar/projects/${projectId}/remove`, { method: "POST" })
+      expect(removed.status).toBe(200)
+      expect(removed.body.hiddenAt).toBeDefined()
+      const restored = await request(target, `/global/sidebar/projects/${projectId}/restore`, { method: "POST" })
+      expect(restored.status).toBe(200)
+      expect(restored.body.hiddenAt == null).toBe(true)
+
+      const duplicate = await request(target, "/global/sidebar/projects", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: workspace.path }),
+      })
+      expect(duplicate.status).toBe(200)
+      expect(duplicate.body.status).toBe("existing")
+      expect(duplicate.body.project.id).toBe(projectId)
+      const unpinned = await request(target, `/global/sidebar/projects/${projectId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pinned: false }),
+      })
+      expect(unpinned.status).toBe(200)
+      expect(unpinned.body.pinned).toBe(false)
+
+      const draftId = experimental ? "draft-api-http" : "draft-api-hono"
+      const savedDraft = await request(target, `/global/sidebar/drafts/${draftId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          scope: "make",
+          projectId: "sbp-route",
+          groupId: "grp-route",
+          content: { text: "hello draft" },
+          previewText: "hello draft",
+        }),
+      })
+      expect(savedDraft.status).toBe(200)
+      expect(savedDraft.body.revision).toBe(1)
+      expect(savedDraft.body.projectId).toBe("sbp-route")
+      const draftList = await request(
+        target,
+        "/global/sidebar/drafts?scope=make&projectId=sbp-route&groupId=grp-route",
+      )
+      expect(draftList.status).toBe(200)
+      expect(draftList.body.items.map((item: { id: string }) => item.id)).toContain(draftId)
+      const readDraft = await request(target, `/global/sidebar/drafts/${draftId}`)
+      expect(readDraft.status).toBe(200)
+      expect(readDraft.body.content).toEqual({ text: "hello draft" })
+
+      const attachmentPath = `${workspace.path}/attachment.txt`
+      await Bun.write(attachmentPath, "hello")
+      const attachment = await request(target, `/global/sidebar/drafts/${draftId}/attachments`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ source: "local", path: attachmentPath }),
+      })
+      expect(attachment.status).toBe(200)
+      expect(attachment.body.filename).toBe("attachment.txt")
+      const withAttachment = await request(target, `/global/sidebar/drafts/${draftId}`)
+      expect(withAttachment.body.attachments).toHaveLength(1)
+      const removedAttachment = await request(
+        target,
+        `/global/sidebar/drafts/${draftId}/attachments/${attachment.body.id}`,
+        { method: "DELETE" },
+      )
+      expect(removedAttachment.status).toBe(200)
+      const afterAttachment = await request(target, `/global/sidebar/drafts/${draftId}`)
+      expect(afterAttachment.body.attachments).toHaveLength(0)
+
+      const updatedDraft = await request(target, `/global/sidebar/drafts/${draftId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          scope: "make",
+          projectId: "sbp-route",
+          groupId: "grp-route",
+          content: { text: "updated draft" },
+          previewText: "updated draft",
+          baseRevision: 1,
+        }),
+      })
+      expect(updatedDraft.status).toBe(200)
+      expect(updatedDraft.body.revision).toBe(2)
+      const staleDraft = await request(target, `/global/sidebar/drafts/${draftId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          scope: "make",
+          content: { text: "stale" },
+          baseRevision: 1,
+        }),
+      })
+      expect(staleDraft.status).toBe(409)
+      expect(staleDraft.body.data.code).toBe("DRAFT_REVISION_CONFLICT")
+      const deletedDraft = await request(target, `/global/sidebar/drafts/${draftId}`, { method: "DELETE" })
+      expect(deletedDraft.status).toBe(200)
+      const missingDraft = await request(target, `/global/sidebar/drafts/${draftId}`)
+      expect(missingDraft.status).toBe(400)
+      expect(missingDraft.body.data.code).toBe("DRAFT_TARGET_INVALID")
+
+      const consumeId = experimental ? "draft-consume-http" : "draft-consume-hono"
+      const consumedDraft = await request(target, `/global/sidebar/drafts/${consumeId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scope: "make", content: { text: "consume me" } }),
+      })
+      expect(consumedDraft.status).toBe(200)
+      const consumed = await request(target, `/global/sidebar/drafts/${consumeId}/consume`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ revision: 1 }),
+      })
+      expect(consumed.status).toBe(200)
+      const consumedAgain = await request(target, `/global/sidebar/drafts/${consumeId}`)
+      expect(consumedAgain.status).toBe(400)
+
+      const submissionId = experimental ? "submission-http" : "submission-hono"
+      SidebarSubmission.open({
+        id: submissionId,
+        scope: "make",
+        sidebarProjectId: "sbp-route",
+        directory: projectPath,
+        requestHash: "route-test-hash",
+      })
+      const submission = await request(target, `/global/sidebar/submissions/${submissionId}`)
+      expect(submission.status).toBe(200)
+      expect(submission.body.state).toBe("session_created")
+      expect(submission.body.sidebarProjectId).toBe("sbp-route")
 
       const created = await request(target, "/global/sidebar/groups", {
         method: "POST",

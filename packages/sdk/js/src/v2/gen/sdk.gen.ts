@@ -87,20 +87,34 @@ import type {
   GlobalSidebarActivityResponses,
   GlobalSidebarBootstrapResponses,
   GlobalSidebarConflictsResponses,
+  GlobalSidebarDraftsAttachmentsAddResponses,
+  GlobalSidebarDraftsAttachmentsRemoveResponses,
+  GlobalSidebarDraftsConsumeResponses,
+  GlobalSidebarDraftsDeleteResponses,
+  GlobalSidebarDraftsGetResponses,
+  GlobalSidebarDraftsListResponses,
+  GlobalSidebarDraftsSaveResponses,
   GlobalSidebarGroupsCreateResponses,
   GlobalSidebarGroupsDissolveResponses,
   GlobalSidebarGroupsRenameResponses,
   GlobalSidebarGroupsReorderResponses,
   GlobalSidebarGroupsReorderSessionsResponses,
   GlobalSidebarGroupsSessionsResponses,
+  GlobalSidebarProjectsAssociateResponses,
   GlobalSidebarProjectsGroupsResponses,
   GlobalSidebarProjectsProbeResponses,
   GlobalSidebarProjectsRemovedResponses,
+  GlobalSidebarProjectsRemoveResponses,
+  GlobalSidebarProjectsReorderResponses,
+  GlobalSidebarProjectsRestoreResponses,
   GlobalSidebarProjectsSessionsResponses,
   GlobalSidebarProjectsSummaryResponses,
+  GlobalSidebarProjectsUpdateResponses,
   GlobalSidebarSearchResponses,
   GlobalSidebarSessionsGroupResponses,
   GlobalSidebarSessionsLocateResponses,
+  GlobalSidebarSubmissionsAbandonResponses,
+  GlobalSidebarSubmissionsGetResponses,
   GlobalStudioPermissionsCheckErrors,
   GlobalStudioPermissionsCheckResponses,
   GlobalUpdateReadinessResponses,
@@ -810,6 +824,130 @@ export class Projects extends HeyApiClient {
       ...params,
     })
   }
+
+  /**
+   * Associate a sidebar project
+   */
+  public associate<ThrowOnError extends boolean = false>(
+    parameters?: {
+      path?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "body", key: "path" }] }])
+    return (options?.client ?? this.client).post<GlobalSidebarProjectsAssociateResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/projects",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Update a sidebar project
+   */
+  public update<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      displayName?: string
+      pinned?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "body", key: "displayName" },
+            { in: "body", key: "pinned" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<GlobalSidebarProjectsUpdateResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/projects/{id}",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Reorder sidebar projects
+   */
+  public reorder<ThrowOnError extends boolean = false>(
+    parameters?: {
+      zone?: "pinned" | "normal"
+      ids?: Array<string>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "body", key: "zone" },
+            { in: "body", key: "ids" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<GlobalSidebarProjectsReorderResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/projects/reorder",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Remove a sidebar project
+   */
+  public remove<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "id" }] }])
+    return (options?.client ?? this.client).post<GlobalSidebarProjectsRemoveResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/projects/{id}/remove",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Restore a sidebar project
+   */
+  public restore<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "id" }] }])
+    return (options?.client ?? this.client).post<GlobalSidebarProjectsRestoreResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/projects/{id}/restore",
+      ...options,
+      ...params,
+    })
+  }
 }
 
 export class Groups extends HeyApiClient {
@@ -1092,6 +1230,282 @@ export class Sessions extends HeyApiClient {
   }
 }
 
+export class Attachments extends HeyApiClient {
+  /**
+   * Add a draft attachment
+   */
+  public add<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      source?: "local" | "upload"
+      path?: string
+      filename?: string
+      mime?: string
+      kind?: string
+      dataBase64?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "body", key: "source" },
+            { in: "body", key: "path" },
+            { in: "body", key: "filename" },
+            { in: "body", key: "mime" },
+            { in: "body", key: "kind" },
+            { in: "body", key: "dataBase64" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<GlobalSidebarDraftsAttachmentsAddResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/drafts/{id}/attachments",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Remove a draft attachment
+   */
+  public remove<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      attachmentId: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "path", key: "attachmentId" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).delete<
+      GlobalSidebarDraftsAttachmentsRemoveResponses,
+      unknown,
+      ThrowOnError
+    >({
+      url: "/global/sidebar/drafts/{id}/attachments/{attachmentId}",
+      ...options,
+      ...params,
+    })
+  }
+}
+
+export class Drafts extends HeyApiClient {
+  /**
+   * List sidebar drafts
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters: {
+      scope: string
+      projectId?: string | null
+      groupId?: string | null
+      sessionId?: string | null
+      cursor?: string | null
+      limit?: string | null
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "scope" },
+            { in: "query", key: "projectId" },
+            { in: "query", key: "groupId" },
+            { in: "query", key: "sessionId" },
+            { in: "query", key: "cursor" },
+            { in: "query", key: "limit" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<GlobalSidebarDraftsListResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/drafts",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Discard a sidebar draft
+   */
+  public delete<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "id" }] }])
+    return (options?.client ?? this.client).delete<GlobalSidebarDraftsDeleteResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/drafts/{id}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Read a sidebar draft
+   */
+  public get<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "id" }] }])
+    return (options?.client ?? this.client).get<GlobalSidebarDraftsGetResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/drafts/{id}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Save a sidebar draft
+   */
+  public save<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      projectId?: string
+      groupId?: string
+      sessionId?: string
+      content?: unknown
+      previewText?: string
+      baseRevision?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      nonEmpty?: boolean
+      legacyKey?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "body", key: "scope" },
+            { in: "body", key: "projectId" },
+            { in: "body", key: "groupId" },
+            { in: "body", key: "sessionId" },
+            { in: "body", key: "content" },
+            { in: "body", key: "previewText" },
+            { in: "body", key: "baseRevision" },
+            { in: "body", key: "nonEmpty" },
+            { in: "body", key: "legacyKey" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).put<GlobalSidebarDraftsSaveResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/drafts/{id}",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Consume a submitted draft revision
+   */
+  public consume<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      revision?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      submissionId?: string
+      sessionId?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "body", key: "revision" },
+            { in: "body", key: "submissionId" },
+            { in: "body", key: "sessionId" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<GlobalSidebarDraftsConsumeResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/drafts/{id}/consume",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  private _attachments?: Attachments
+  get attachments(): Attachments {
+    return (this._attachments ??= new Attachments({ client: this.client }))
+  }
+}
+
+export class Submissions extends HeyApiClient {
+  /**
+   * Abandon an empty created session
+   */
+  public abandon<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "id" }] }])
+    return (options?.client ?? this.client).post<GlobalSidebarSubmissionsAbandonResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/submissions/{id}/abandon",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Read a submission
+   */
+  public get<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "id" }] }])
+    return (options?.client ?? this.client).get<GlobalSidebarSubmissionsGetResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/submissions/{id}",
+      ...options,
+      ...params,
+    })
+  }
+}
+
 export class Sidebar extends HeyApiClient {
   /**
    * Get sidebar bootstrap
@@ -1186,6 +1600,16 @@ export class Sidebar extends HeyApiClient {
   private _sessions?: Sessions
   get sessions(): Sessions {
     return (this._sessions ??= new Sessions({ client: this.client }))
+  }
+
+  private _drafts?: Drafts
+  get drafts(): Drafts {
+    return (this._drafts ??= new Drafts({ client: this.client }))
+  }
+
+  private _submissions?: Submissions
+  get submissions(): Submissions {
+    return (this._submissions ??= new Submissions({ client: this.client }))
   }
 }
 
@@ -4857,6 +5281,10 @@ export class Session2 extends HeyApiClient {
       permission?: PermissionRuleset
       workspaceID?: string
       scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      submissionId?: string
+      draftId?: string
+      draftRevision?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      firstMessageId?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4876,6 +5304,10 @@ export class Session2 extends HeyApiClient {
             { in: "body", key: "permission" },
             { in: "body", key: "workspaceID" },
             { in: "body", key: "scope" },
+            { in: "body", key: "submissionId" },
+            { in: "body", key: "draftId" },
+            { in: "body", key: "draftRevision" },
+            { in: "body", key: "firstMessageId" },
           ],
         },
       ],
@@ -5361,6 +5793,7 @@ export class Session2 extends HeyApiClient {
       format?: OutputFormat
       system?: string
       variant?: string
+      submissionId?: string
       extra?: {
         [key: string]: unknown
       }
@@ -5384,6 +5817,7 @@ export class Session2 extends HeyApiClient {
             { in: "body", key: "format" },
             { in: "body", key: "system" },
             { in: "body", key: "variant" },
+            { in: "body", key: "submissionId" },
             { in: "body", key: "extra" },
             { in: "body", key: "parts" },
           ],
@@ -5758,6 +6192,7 @@ export class Session2 extends HeyApiClient {
       format?: OutputFormat
       system?: string
       variant?: string
+      submissionId?: string
       extra?: {
         [key: string]: unknown
       }
@@ -5781,6 +6216,7 @@ export class Session2 extends HeyApiClient {
             { in: "body", key: "format" },
             { in: "body", key: "system" },
             { in: "body", key: "variant" },
+            { in: "body", key: "submissionId" },
             { in: "body", key: "extra" },
             { in: "body", key: "parts" },
           ],

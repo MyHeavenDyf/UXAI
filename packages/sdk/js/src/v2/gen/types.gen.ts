@@ -13,6 +13,11 @@ export type Event =
   | EventMessagePartDelta
   | EventPermissionAsked
   | EventPermissionReplied
+  | EventSidebarProjectChanged
+  | EventSidebarGroupChanged
+  | EventSidebarMappingChanged
+  | EventSidebarDraftChanged
+  | EventSidebarSubmissionChanged
   | EventSessionDiff
   | EventSessionError
   | EventInstallationUpdated
@@ -88,11 +93,6 @@ export type Event =
   | EventScheduleUpdated
   | EventScheduleDeleted
   | EventSchedulePaused
-  | EventSidebarProjectChanged
-  | EventSidebarGroupChanged
-  | EventSidebarMappingChanged
-  | EventSidebarDraftChanged
-  | EventSidebarSubmissionChanged
   | EventServerConnected
   | EventGlobalDisposed
 
@@ -952,6 +952,11 @@ export type GlobalEvent = {
     | EventMessagePartDelta
     | EventPermissionAsked
     | EventPermissionReplied
+    | EventSidebarProjectChanged
+    | EventSidebarGroupChanged
+    | EventSidebarMappingChanged
+    | EventSidebarDraftChanged
+    | EventSidebarSubmissionChanged
     | EventSessionDiff
     | EventSessionError
     | EventInstallationUpdated
@@ -1027,11 +1032,6 @@ export type GlobalEvent = {
     | EventScheduleUpdated
     | EventScheduleDeleted
     | EventSchedulePaused
-    | EventSidebarProjectChanged
-    | EventSidebarGroupChanged
-    | EventSidebarMappingChanged
-    | EventSidebarDraftChanged
-    | EventSidebarSubmissionChanged
     | EventServerConnected
     | EventGlobalDisposed
     | SyncEventMessageUpdated
@@ -2978,6 +2978,58 @@ export type EventPermissionReplied = {
   }
 }
 
+export type EventSidebarProjectChanged = {
+  id: string
+  type: "sidebar.project.changed"
+  properties: {
+    projectId: string
+    action: string
+  }
+}
+
+export type EventSidebarGroupChanged = {
+  id: string
+  type: "sidebar.group.changed"
+  properties: {
+    projectId: string
+    scope: string
+    groupId: string
+    action: string
+  }
+}
+
+export type EventSidebarMappingChanged = {
+  id: string
+  type: "sidebar.mapping.changed"
+  properties: {
+    projectId: string
+    scope: string
+    sessionId: string
+    groupId?: string
+    action: string
+  }
+}
+
+export type EventSidebarDraftChanged = {
+  id: string
+  type: "sidebar.draft.changed"
+  properties: {
+    draftId: string
+    scope: string
+    projectId?: string
+    action: string
+  }
+}
+
+export type EventSidebarSubmissionChanged = {
+  id: string
+  type: "sidebar.submission.changed"
+  properties: {
+    submissionId: string
+    state: string
+  }
+}
+
 export type EventSessionDiff = {
   id: string
   type: "session.diff"
@@ -3745,58 +3797,6 @@ export type EventSchedulePaused = {
   properties: {
     taskID: string
     reason: "expired" | "completed"
-  }
-}
-
-export type EventSidebarProjectChanged = {
-  id: string
-  type: "sidebar.project.changed"
-  properties: {
-    projectId: string
-    action: string
-  }
-}
-
-export type EventSidebarGroupChanged = {
-  id: string
-  type: "sidebar.group.changed"
-  properties: {
-    projectId: string
-    scope: string
-    groupId: string
-    action: string
-  }
-}
-
-export type EventSidebarMappingChanged = {
-  id: string
-  type: "sidebar.mapping.changed"
-  properties: {
-    projectId: string
-    scope: string
-    sessionId: string
-    groupId?: string
-    action: string
-  }
-}
-
-export type EventSidebarDraftChanged = {
-  id: string
-  type: "sidebar.draft.changed"
-  properties: {
-    draftId: string
-    scope: string
-    projectId?: string
-    action: string
-  }
-}
-
-export type EventSidebarSubmissionChanged = {
-  id: string
-  type: "sidebar.submission.changed"
-  properties: {
-    submissionId: string
-    state: string
   }
 }
 
@@ -4625,6 +4625,483 @@ export type GlobalSidebarProjectsProbeResponses = {
 
 export type GlobalSidebarProjectsProbeResponse =
   GlobalSidebarProjectsProbeResponses[keyof GlobalSidebarProjectsProbeResponses]
+
+export type GlobalSidebarProjectsAssociateData = {
+  body?: {
+    path: string
+  }
+  path?: never
+  query?: never
+  url: "/global/sidebar/projects"
+}
+
+export type GlobalSidebarProjectsAssociateResponses = {
+  /**
+   * Success
+   */
+  200: {
+    status: "created" | "existing" | "hidden"
+    project: SidebarProject
+  }
+}
+
+export type GlobalSidebarProjectsAssociateResponse =
+  GlobalSidebarProjectsAssociateResponses[keyof GlobalSidebarProjectsAssociateResponses]
+
+export type GlobalSidebarProjectsUpdateData = {
+  body?: {
+    displayName?: string
+    pinned?: boolean
+  }
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/projects/{id}"
+}
+
+export type GlobalSidebarProjectsUpdateResponses = {
+  /**
+   * SidebarProject
+   */
+  200: SidebarProject
+}
+
+export type GlobalSidebarProjectsUpdateResponse =
+  GlobalSidebarProjectsUpdateResponses[keyof GlobalSidebarProjectsUpdateResponses]
+
+export type GlobalSidebarProjectsReorderData = {
+  body?: {
+    zone: "pinned" | "normal"
+    ids: Array<string>
+  }
+  path?: never
+  query?: never
+  url: "/global/sidebar/projects/reorder"
+}
+
+export type GlobalSidebarProjectsReorderResponses = {
+  /**
+   * Success
+   */
+  200: {
+    zone: "pinned" | "normal"
+    ids: Array<string>
+  }
+}
+
+export type GlobalSidebarProjectsReorderResponse =
+  GlobalSidebarProjectsReorderResponses[keyof GlobalSidebarProjectsReorderResponses]
+
+export type GlobalSidebarProjectsRemoveData = {
+  body?: never
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/projects/{id}/remove"
+}
+
+export type GlobalSidebarProjectsRemoveResponses = {
+  /**
+   * SidebarProject
+   */
+  200: SidebarProject
+}
+
+export type GlobalSidebarProjectsRemoveResponse =
+  GlobalSidebarProjectsRemoveResponses[keyof GlobalSidebarProjectsRemoveResponses]
+
+export type GlobalSidebarProjectsRestoreData = {
+  body?: never
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/projects/{id}/restore"
+}
+
+export type GlobalSidebarProjectsRestoreResponses = {
+  /**
+   * SidebarProject
+   */
+  200: SidebarProject
+}
+
+export type GlobalSidebarProjectsRestoreResponse =
+  GlobalSidebarProjectsRestoreResponses[keyof GlobalSidebarProjectsRestoreResponses]
+
+export type GlobalSidebarDraftsListData = {
+  body?: never
+  path?: never
+  query: {
+    scope: string
+    projectId?: string | null
+    groupId?: string | null
+    sessionId?: string | null
+    cursor?: string | null
+    limit?: string | null
+  }
+  url: "/global/sidebar/drafts"
+}
+
+export type GlobalSidebarDraftsListResponses = {
+  /**
+   * Success
+   */
+  200: {
+    items: Array<{
+      id: string
+      scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      projectId?: string
+      groupId?: string
+      sessionId?: string
+      previewText: string
+      contentVersion: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      revision: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      nonEmpty: boolean
+      legacyKey?: string
+      pendingSubmissionId?: string
+      timeCreated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      timeUpdated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      attachmentCount: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }>
+    nextCursor?: string
+    total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type GlobalSidebarDraftsListResponse = GlobalSidebarDraftsListResponses[keyof GlobalSidebarDraftsListResponses]
+
+export type GlobalSidebarDraftsDeleteData = {
+  body?: never
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/drafts/{id}"
+}
+
+export type GlobalSidebarDraftsDeleteResponses = {
+  /**
+   * Success
+   */
+  200: {
+    id: string
+    scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    projectId?: string
+    groupId?: string
+    sessionId?: string
+    previewText: string
+    contentVersion: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    revision: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    nonEmpty: boolean
+    legacyKey?: string
+    pendingSubmissionId?: string
+    timeCreated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    timeUpdated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    content: unknown
+    attachments: Array<{
+      id: string
+      position: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      filename: string
+      mime?: string
+      size: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      kind?: string
+      source: string
+      originalPath?: string
+      createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }>
+  }
+}
+
+export type GlobalSidebarDraftsDeleteResponse =
+  GlobalSidebarDraftsDeleteResponses[keyof GlobalSidebarDraftsDeleteResponses]
+
+export type GlobalSidebarDraftsGetData = {
+  body?: never
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/drafts/{id}"
+}
+
+export type GlobalSidebarDraftsGetResponses = {
+  /**
+   * Success
+   */
+  200: {
+    id: string
+    scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    projectId?: string
+    groupId?: string
+    sessionId?: string
+    previewText: string
+    contentVersion: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    revision: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    nonEmpty: boolean
+    legacyKey?: string
+    pendingSubmissionId?: string
+    timeCreated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    timeUpdated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    content: unknown
+    attachments: Array<{
+      id: string
+      position: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      filename: string
+      mime?: string
+      size: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      kind?: string
+      source: string
+      originalPath?: string
+      createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }>
+  }
+}
+
+export type GlobalSidebarDraftsGetResponse = GlobalSidebarDraftsGetResponses[keyof GlobalSidebarDraftsGetResponses]
+
+export type GlobalSidebarDraftsSaveData = {
+  body?: {
+    scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    projectId?: string
+    groupId?: string
+    sessionId?: string
+    content: unknown
+    previewText?: string
+    baseRevision?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    nonEmpty?: boolean
+    legacyKey?: string
+  }
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/drafts/{id}"
+}
+
+export type GlobalSidebarDraftsSaveResponses = {
+  /**
+   * Success
+   */
+  200: {
+    id: string
+    scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    projectId?: string
+    groupId?: string
+    sessionId?: string
+    previewText: string
+    contentVersion: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    revision: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    nonEmpty: boolean
+    legacyKey?: string
+    pendingSubmissionId?: string
+    timeCreated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    timeUpdated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    content: unknown
+    attachments: Array<{
+      id: string
+      position: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      filename: string
+      mime?: string
+      size: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      kind?: string
+      source: string
+      originalPath?: string
+      createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }>
+  }
+}
+
+export type GlobalSidebarDraftsSaveResponse = GlobalSidebarDraftsSaveResponses[keyof GlobalSidebarDraftsSaveResponses]
+
+export type GlobalSidebarDraftsAttachmentsAddData = {
+  body?: {
+    source: "local" | "upload"
+    path?: string
+    filename?: string
+    mime?: string
+    kind?: string
+    dataBase64?: string
+  }
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/drafts/{id}/attachments"
+}
+
+export type GlobalSidebarDraftsAttachmentsAddResponses = {
+  /**
+   * Success
+   */
+  200: {
+    id: string
+    position: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    filename: string
+    mime?: string
+    size: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    kind?: string
+    source: string
+    originalPath?: string
+    createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type GlobalSidebarDraftsAttachmentsAddResponse =
+  GlobalSidebarDraftsAttachmentsAddResponses[keyof GlobalSidebarDraftsAttachmentsAddResponses]
+
+export type GlobalSidebarDraftsAttachmentsRemoveData = {
+  body?: never
+  path: {
+    id: string
+    attachmentId: string
+  }
+  query?: never
+  url: "/global/sidebar/drafts/{id}/attachments/{attachmentId}"
+}
+
+export type GlobalSidebarDraftsAttachmentsRemoveResponses = {
+  /**
+   * Success
+   */
+  200: {
+    id: string
+    position: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    filename: string
+    mime?: string
+    size: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    kind?: string
+    source: string
+    originalPath?: string
+    createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type GlobalSidebarDraftsAttachmentsRemoveResponse =
+  GlobalSidebarDraftsAttachmentsRemoveResponses[keyof GlobalSidebarDraftsAttachmentsRemoveResponses]
+
+export type GlobalSidebarDraftsConsumeData = {
+  body?: {
+    revision: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    submissionId?: string
+    sessionId?: string
+  }
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/drafts/{id}/consume"
+}
+
+export type GlobalSidebarDraftsConsumeResponses = {
+  /**
+   * Success
+   */
+  200: {
+    draft?: {
+      id: string
+      scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+      projectId?: string
+      groupId?: string
+      sessionId?: string
+      previewText: string
+      contentVersion: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      revision: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      nonEmpty: boolean
+      legacyKey?: string
+      pendingSubmissionId?: string
+      timeCreated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      timeUpdated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      content: unknown
+      attachments: Array<{
+        id: string
+        position: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        filename: string
+        mime?: string
+        size: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        kind?: string
+        source: string
+        originalPath?: string
+        createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      }>
+    }
+  }
+}
+
+export type GlobalSidebarDraftsConsumeResponse =
+  GlobalSidebarDraftsConsumeResponses[keyof GlobalSidebarDraftsConsumeResponses]
+
+export type GlobalSidebarSubmissionsAbandonData = {
+  body?: never
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/submissions/{id}/abandon"
+}
+
+export type GlobalSidebarSubmissionsAbandonResponses = {
+  /**
+   * Success
+   */
+  200: {
+    id: string
+    draftId?: string
+    draftRevision?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    sidebarProjectId: string
+    targetGroupId?: string
+    directory: string
+    firstMessageId?: string
+    sessionId?: string
+    messageId?: string
+    state: "session_created" | "message_accepted" | "running" | "completed" | "failed" | "interrupted" | "aborted"
+    requestHash: string
+    errorCode?: string
+    timeCreated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    timeUpdated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type GlobalSidebarSubmissionsAbandonResponse =
+  GlobalSidebarSubmissionsAbandonResponses[keyof GlobalSidebarSubmissionsAbandonResponses]
+
+export type GlobalSidebarSubmissionsGetData = {
+  body?: never
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/submissions/{id}"
+}
+
+export type GlobalSidebarSubmissionsGetResponses = {
+  /**
+   * Success
+   */
+  200: {
+    id: string
+    draftId?: string
+    draftRevision?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    scope: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    sidebarProjectId: string
+    targetGroupId?: string
+    directory: string
+    firstMessageId?: string
+    sessionId?: string
+    messageId?: string
+    state: "session_created" | "message_accepted" | "running" | "completed" | "failed" | "interrupted" | "aborted"
+    requestHash: string
+    errorCode?: string
+    timeCreated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    timeUpdated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type GlobalSidebarSubmissionsGetResponse =
+  GlobalSidebarSubmissionsGetResponses[keyof GlobalSidebarSubmissionsGetResponses]
 
 export type GlobalSidebarGroupsCreateData = {
   body?: {
@@ -7414,6 +7891,10 @@ export type SessionCreateData = {
     permission?: PermissionRuleset
     workspaceID?: string
     scope?: "make" | "insight" | "studio" | "pattern" | "general" | "legacy"
+    submissionId?: string
+    draftId?: string
+    draftRevision?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    firstMessageId?: string
   }
   path?: never
   query?: {
@@ -7893,6 +8374,7 @@ export type SessionPromptData = {
     format?: OutputFormat
     system?: string
     variant?: string
+    submissionId?: string
     extra?: {
       [key: string]: unknown
     }
@@ -8263,6 +8745,7 @@ export type SessionPromptAsyncData = {
     format?: OutputFormat
     system?: string
     variant?: string
+    submissionId?: string
     extra?: {
       [key: string]: unknown
     }
