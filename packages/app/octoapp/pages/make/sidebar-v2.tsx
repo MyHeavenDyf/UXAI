@@ -10,6 +10,7 @@ import { useLocation, useNavigate } from "@solidjs/router"
 import { SidebarShell } from "@/components/sidebar-shell"
 import { useGlobalSidebar } from "@/context/global-sidebar"
 import { useLayout } from "@/context/layout"
+import { useMakeGroupsContext } from "@/context/make-groups"
 import { usePlatform } from "@/context/platform"
 import { useServer } from "@/context/server"
 import { showOctoToast } from "./components/octo-toast"
@@ -293,11 +294,32 @@ function PageSection(props: {
 
 function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) {
   const sidebar = useGlobalSidebar()
+  const server = useServer()
+  const shared = useMakeGroupsContext()
   const summary = () => props.summary
+  const sharedGroups = () => {
+    if (!shared || !shared.groups.length) return summary().groups.items
+    if (sidebar.projectByPath(server.projects.last())?.id !== summary().project.id) return summary().groups.items
+    const visible = summary().groups.items.length
+    return shared.groups.slice(0, visible).map((group) => {
+      const known = summary().groups.items.find((item) => item.id === group.id)
+      return {
+        id: group.id,
+        projectId: summary().project.id,
+        scope: "make" as const,
+        name: group.name,
+        position: known?.position ?? 0,
+        sessionCount: known?.sessionCount ?? 0,
+        draftCount: known?.draftCount ?? 0,
+        timeCreated: known?.timeCreated ?? group.created_at,
+        timeUpdated: known?.timeUpdated ?? group.created_at,
+      }
+    })
+  }
   return (
     <Show when={Number(summary().groupCount) > 0}>
       <SectionLabel total={Number(summary().groupCount)}>分组</SectionLabel>
-      <For each={summary().groups.items}>{(group) => <GroupBlock group={group} projectId={summary().project.id} />}</For>
+      <For each={sharedGroups()}>{(group) => <GroupBlock group={group} projectId={summary().project.id} />}</For>
       <Show when={summary().groups.nextCursor}>
         <button
           type="button"
