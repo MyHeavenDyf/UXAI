@@ -86,7 +86,7 @@ import { TerminalPanel } from "@/pages/session/terminal-panel"
 import { useTerminalCommands } from "@/pages/session/use-terminal-commands"
 import { TerminalToggleButton } from "@/components/terminal-toggle-button"
 import { reasoningEffortRefusalOf } from "@/utils/runtime-capability"
-import { validateInsightFile, validateFileForExternal, formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, parseUploadedFiles, isImageFile, imageMimeFor, getExt, MENTION_BLOCK_HEADER } from "./lib/upload"
+import { validateInsightFile, validateFileForExternal, externalUploadErrorMessage, insightUploadErrorMessage, formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, parseUploadedFiles, isImageFile, imageMimeFor, getExt, MENTION_BLOCK_HEADER } from "./lib/upload"
 import { importFileToWorktree } from "./utils/worktree-import"
 import { installInsightDebug, type SendRecord } from "./lib/debug-observer"
 import { getDesktopApi } from "./lib/electron-api"
@@ -2312,7 +2312,10 @@ function InsightContent() {
           if (err) {
             showInsightNotice(
               "info",
-              language.t("toast.insight.uploadFailed", { name: file.name, message: err.message }),
+              language.t("toast.insight.uploadFailed", {
+                name: file.name,
+                message: externalUploadErrorMessage(err, language.t),
+              }),
             )
             return false
           }
@@ -2349,7 +2352,7 @@ function InsightContent() {
         })
         setAttachments((prev) => [
           ...prev,
-          { id, filename: file.name, mime, size: file.size, status: "error", error: validationErr.message, retriable: false },
+          { id, filename: file.name, mime, size: file.size, status: "error", error: insightUploadErrorMessage(validationErr, language.t), retriable: false },
         ])
         continue
       }

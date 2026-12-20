@@ -5,6 +5,9 @@ import {
   imageMimeFor,
   isExtractableDocFile,
   isTextInlineFile,
+  externalUploadErrorMessage,
+  insightUploadErrorMessage,
+  UploadError,
   validateFile,
   validateInsightFile,
   validateFileForExternal,
@@ -27,6 +30,31 @@ describe("Insight 附件格式与 Design 对齐", () => {
 
   test("外网模型仍拒绝白名单外格式", () => {
     expect(validateFileForExternal(new File(["content"], "data.csv"))?.code).toBe("EXT_NOT_ALLOWED")
+  })
+})
+
+describe("上传校验错误文案 i18n", () => {
+  const t = (key: string, params?: Record<string, string | number | boolean>) =>
+    `${key}:${JSON.stringify(params ?? {})}`
+
+  test("外网规则按错误码给出本地化文案", () => {
+    expect(externalUploadErrorMessage(new UploadError("FILE_INVALID", "文件为空"), t)).toBe("uploadError.empty:{}")
+    expect(externalUploadErrorMessage(new UploadError("FILE_TOO_LARGE", "文件超过 2MB 上限"), t)).toBe(
+      'uploadError.tooLarge:{"limit":2}',
+    )
+    expect(externalUploadErrorMessage(new UploadError("FILENAME_EMPTY", "文件名为空"), t)).toBe(
+      "uploadError.filenameEmpty:{}",
+    )
+    expect(externalUploadErrorMessage(new UploadError("EXT_NOT_ALLOWED", "不支持的格式"), t)).toBe(
+      'uploadError.externalUnsupported:{"exts":".txt, .html, .md, .png, .jpg, .jpeg"}',
+    )
+  })
+
+  test("普通 insight 规则使用 100MB 上限并保留未知错误文案", () => {
+    expect(insightUploadErrorMessage(new UploadError("FILE_TOO_LARGE", "文件超过 100MB 上限"), t)).toBe(
+      'uploadError.tooLarge:{"limit":100}',
+    )
+    expect(insightUploadErrorMessage(new UploadError("NETWORK", "network down"), t)).toBe("network down")
   })
 })
 

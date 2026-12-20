@@ -51,7 +51,7 @@ import { getFileIcon } from "../../icons/file-type-icons"
 import emptyPng from "../../icons/empty.png"
 import emptyFolderPng from "../../icons/empty_folder.png"
 import { IconChevronDown, IconSortArrow, IconTableEllipsis, IconUpload, IconFolder, IconFile } from "../../icons/design-files-icons"
-import { validateFileForExternal } from "../../lib/upload"
+import { externalUploadErrorMessage, validateFileForExternal } from "../../lib/upload"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { FileManagerToolbar } from "./toolbar"
 import { useUploadRiskGate } from "@/components/upload-risk-gate"
@@ -199,7 +199,10 @@ function FileManagerInner(props: {
     if (err) {
       showInsightNotice(
         "info",
-        language.t("fileManager.toast.uploadFailedWithName", { name: file.name, message: err.message }),
+        language.t("fileManager.toast.uploadFailedWithName", {
+          name: file.name,
+          message: externalUploadErrorMessage(err, language.t),
+        }),
       )
       return false
     }

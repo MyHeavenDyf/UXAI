@@ -14,7 +14,7 @@ import { useGlobalSDK } from "@/context/global-sdk"
 import { useSDK } from "@/context/sdk"
 import { useLocal } from "@/context/local"
 import { showInsightNotice } from "@/pages/insight/components/insight-notice"
-import { validateFileForExternal } from "@/pages/insight/lib/upload"
+import { externalUploadErrorMessage, validateFileForExternal } from "@/pages/insight/lib/upload"
 import { useUploadRiskGate } from "@/components/upload-risk-gate"
 import { tracker } from "@/utils/tracker"
 import {
@@ -143,7 +143,13 @@ export function DesignFilesPanel(props: Props): JSX.Element {
     if (!local.model.current()?.isExternal) return true
     const err = validateFileForExternal(file)
     if (err) {
-      showInsightNotice("info", `上传失败：${file.name}（${err.message}）`)
+      showInsightNotice(
+        "info",
+        language.t("toast.insight.uploadFailed", {
+          name: file.name,
+          message: externalUploadErrorMessage(err, language.t),
+        }),
+      )
       return false
     }
     return true

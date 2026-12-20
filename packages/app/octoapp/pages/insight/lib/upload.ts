@@ -139,6 +139,47 @@ export function validateInsightFile(file: File): UploadError | null {
   return error?.code === "EXT_NOT_ALLOWED" ? null : error
 }
 
+type UploadErrorTextKey =
+  | "uploadError.empty"
+  | "uploadError.tooLarge"
+  | "uploadError.filenameEmpty"
+  | "uploadError.unsupported"
+  | "uploadError.externalUnsupported"
+
+export type UploadErrorTranslate = (
+  key: UploadErrorTextKey,
+  params?: Record<string, string | number | boolean>,
+) => string
+
+/**
+ * Localized client-validation message for the external-model upload rules.
+ * The validation functions themselves stay message-only; the UI chooses the
+ * locale at the point where it would show the error.
+ */
+export function externalUploadErrorMessage(error: UploadError, t: UploadErrorTranslate): string {
+  if (error.code === "FILE_INVALID") return t("uploadError.empty")
+  if (error.code === "FILE_TOO_LARGE") {
+    return t("uploadError.tooLarge", { limit: Math.round(EXTERNAL_MAX_UPLOAD_SIZE / 1024 / 1024) })
+  }
+  if (error.code === "FILENAME_EMPTY") return t("uploadError.filenameEmpty")
+  if (error.code === "EXT_NOT_ALLOWED") {
+    return t("uploadError.externalUnsupported", {
+      exts: EXTERNAL_ALLOWED_EXT.map((ext) => `.${ext}`).join(", "),
+    })
+  }
+  return error.message
+}
+
+/** Localized client-validation message for the regular insight upload rules. */
+export function insightUploadErrorMessage(error: UploadError, t: UploadErrorTranslate): string {
+  if (error.code === "FILE_INVALID") return t("uploadError.empty")
+  if (error.code === "FILE_TOO_LARGE") {
+    return t("uploadError.tooLarge", { limit: Math.round(MAX_UPLOAD_SIZE / 1024 / 1024) })
+  }
+  if (error.code === "FILENAME_EMPTY") return t("uploadError.filenameEmpty")
+  return error.message
+}
+
 // 业务错误码 → 客户端语义。spec §业务错误码
 function mapErrorCode(code: number, message: string | null): UploadError {
   const msg = message ?? ""
