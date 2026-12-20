@@ -36,6 +36,7 @@
 | 第一百六十三批 | `ccc9e5c9c` | M11-0-7 `/insight` 页附件/压缩/上下文 toast 与崩溃兜底 i18n |
 | 第一百六十四批 | `822dcb66e` | M11-0-15 澄清 settings-controller 在 0.3 运行期已激活（/session/composition 探针） |
 | 第一百六十五批 | `0f1dfab83` | M11-B-5 M10-E Agent Instance 读取模型首片（E-1/E-2：稳定家族、header/投影/实例数据、双栈路由） |
+| 第一百六十六批 | `b11e24c65` | M11-B-5 真实 DSH 父子实例 / catalog / 重启恢复集成测试 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -62,6 +63,7 @@
 - `ccc9e5c9c` — M11-0-7 insight 页 toast / 崩溃兜底 i18n
 - `822dcb66e` — M11-0-15 settings-controller 运行期激活探针
 - `0f1dfab83` — M11-B-5 M10-E Agent Instance 读取模型（E-1/E-2 首片）
+- `b11e24c65` — M11-B-5 真实 DSH 父子实例 / 重启恢复测试
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -105,7 +107,7 @@
 | M11-B-2 C-4 S1 只读桥接 | **DONE** | `m11/M11-B-2_c4-s1.md` | 在飞实现已复核、补测试、提交；真实 DSH 0.3 通过 |
 | M11-B-3 C-4 S2 写适配 | WIP（任务板 + goals 写桥、写前启用、CAS 冲突回读） | `m11/M11-B-3_write-bridge.md` | 控制面 task create/update/setEnabled + goal 写桥；冷会话 409 + CAS/Goal 错误码；写前自动 `setEnabled(root, true)`，CAS 失配回读 `current` 任务；stub 7 pass、真实 DSH 0.3/0.2.2 各 2 pass；**产品 task-plan/task-registry 写路径尚未切换** |
 | M11-B-4 C-4 S3 清理 | 未执行 | — | |
-| M11-B-5 M10-E Agent Instance | WIP（E-1/E-2 首片） | `m11/M11-B-5_agent-instance.md` | 稳定 `dsh:<节点>` 实例、家族/父边（仅 subagent origin）、header/列表/映射 + subagentTiming/Catalog/goal/agentTeam 富化；`GET /experimental/runtime/session/:sessionID/agent-instances` 双栈；状态只报 running/queued/idle/unknown，冷会话 unknown；**E-3 拓扑、E-4 真实重启、E-5 jobController、AT-07 未做** |
+| M11-B-5 M10-E Agent Instance | WIP（E-1/E-2 首片 + E-4 重启证据） | `m11/M11-B-5_agent-instance.md` | 稳定 `dsh:<节点>` 实例、家族/父边（仅 subagent origin）、header/列表/映射 + subagentTiming/Catalog/goal/agentTeam 富化；`GET /experimental/runtime/session/:sessionID/agent-instances` 双栈；状态只报 running/queued/idle/unknown，冷会话 unknown；真实 DSH 父子/catalog/stopRuntime 重启身份验证；**E-3 拓扑、E-5 jobController、AT-07 未做** |
 | M11-B-6 C-4 S4 / G2 验证 | 未执行 | — | |
 
 ## M11-C（工作台，G2 后）
@@ -167,6 +169,7 @@
 | M11-0-7 insight 页 toast | `at23-i18n.test.ts` | 6 pass（新增 31 个 key 与源级无中文断言）；app typecheck exit 0 |
 | M11-0-15 settings-controller 探针 | 真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M10-C-1: the four composition plugins"` | 各 1 pass（`settingsController === isDsh03`）；opencode typecheck exit 0 |
 | M11-B-5 Agent Instance 首片 | `m11-b5-agent-instance.test.ts`；真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M11-B-5"`；`m10-experimental-runtime-gate.test.ts -t "M11-B-5"` | 单元 6 pass；各 1 pass；双栈 1 pass + switch-off 2 pass；opencode typecheck exit 0 |
+| M11-B-5 父子 / 重启 | 真实 DSH 0.3/0.2.2 `m11-b5-agent-instance.integration.test.ts` | 各 1 pass（`subagent` 真实委派；父子身份/catalog/stopRuntime 后身份与父边保留） |
 | M11-0-15 | opencode `process.test.ts`（Node 版本矩阵 + 进程）+ 打包脚本默认/显式源 | 5 pass；desktop/opencode typecheck exit 0 |
 | typecheck | `bun typecheck`（packages/desktop、packages/opencode） | desktop exit 0；opencode 修测试类型后 exit 0（见下轮记录） |
 

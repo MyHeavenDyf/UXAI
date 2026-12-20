@@ -28,6 +28,7 @@
 > **第一百六十三批（`ccc9e5c9c`）**：M11-0-7 `/insight` 页附件/压缩/上下文 toast 与崩溃兜底 i18n（31 个 `toast.insight.*` / `insight.crash.*` key）；at23-i18n 6 pass；app typecheck exit 0。
 > **第一百六十四批（`822dcb66e`）**：M11-0-15 澄清 `dsh-api-settings-controller` 在 0.3 运行期已激活（`/session/composition` 探针，0.2.2 不挂载）；DOD #3 / R-115 已知偏差关闭；真实 DSH 0.3/0.2.2 各 1 pass。
 > **第一百六十五批（`0f1dfab83`）**：M11-B-5 M10-E Agent Instance 读取模型首片（E-1/E-2）——稳定 `dsh:<节点>` 实例、家族/父边、header/列表/映射 + subagentTiming/Catalog/goal/agentTeam 富化；`GET /experimental/runtime/session/:sessionID/agent-instances` 双栈；状态只报 running/queued/idle/unknown（冷会话 unknown）；单元 6 pass、真实 DSH 0.3/0.2.2 各 1 pass、双栈 parity 1 pass。
+> **第一百六十六批（`b11e24c65`）**：M11-B-5 真实 DSH 父子实例 / catalog / 重启恢复测试（`subagent` 真实委派；父子身份、catalog、`stopRuntime()` 后身份/父边/preset 保留、冷实例 unknown）；0.3/0.2.2 各 1 pass。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
