@@ -212,7 +212,23 @@ describe("agent deliverables", () => {
       const button = root.querySelector("[data-agent-deliverable-download-all]") as HTMLButtonElement | null
       expect(button).not.toBeNull()
       button?.click()
-      expect(onDownloadAll).toHaveBeenCalledWith(["dist/app.zip", "dist/index.html"], "Release")
+      expect(onDownloadAll).toHaveBeenCalledWith(
+        ["dist/app.zip", "dist/index.html"],
+        "Release",
+        expect.objectContaining({
+          planId: "plan-1",
+          title: "Release",
+          steps: expect.arrayContaining([
+            expect.objectContaining({
+              stepId: "build",
+              files: expect.arrayContaining([
+                expect.objectContaining({ path: "dist/app.zip", kind: "zip" }),
+                expect.objectContaining({ path: "dist/index.html", kind: "prototype" }),
+              ]),
+            }),
+          ]),
+        }),
+      )
     } finally {
       dispose()
       root.remove()

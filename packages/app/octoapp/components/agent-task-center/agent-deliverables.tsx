@@ -5,6 +5,23 @@ import type { RuntimeAgentInstance } from "@/utils/runtime-composition"
 import { useTaskText } from "./text"
 import type { UiCheckResult } from "./ui-consistency"
 
+export type DeliverableManifest = {
+  planId: string
+  title: string
+  sessionID?: string
+  acceptance: AgentTaskPlan["acceptance"]
+  exportedAt: string
+  steps: Array<{
+    stepId: string
+    title: string
+    status: string
+    agent?: string
+    attempt?: number
+    files: Array<{ path: string; kind: ReturnType<typeof deliverableKind>; signedVersion?: string }>
+    verification?: { passed: boolean; approver?: string; detail?: string }
+  }>
+}
+
 export type AgentDeliverablesProps = {
   plans?: AgentTaskPlan[]
   instance?: RuntimeAgentInstance
@@ -26,7 +43,7 @@ export type AgentDeliverablesProps = {
   onPreview?: (file: string) => void
   onClosePreview?: () => void
   downloadingAll?: boolean
-  onDownloadAll?: (files: string[], title: string) => void
+  onDownloadAll?: (files: string[], title: string, manifest?: DeliverableManifest) => void
   uiChecks?: UiCheckResult[]
   checkingUi?: boolean
   uiCheckError?: string
@@ -163,6 +180,37 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
         return t("task.deliverables.kind.file")
     }
   }
+  const manifestFor = (plan: AgentTaskPlan): DeliverableManifest => ({
+    planId: plan.planId,
+    title: plan.title ?? plan.planId,
+    ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }),
+    acceptance: plan.acceptance,
+    exportedAt: new Date().toISOString(),
+    steps: plan.steps.map((step) => {
+      const last = step.attemptHistory?.at(-1)
+      return {
+        stepId: step.stepId,
+        title: step.spec.title,
+        status: step.status,
+        ...(step.workerAgent === undefined ? {} : { agent: step.workerAgent }),
+        ...(last === undefined || last.fence === undefined ? {} : { attempt: last.fence }),
+        files: resultFiles(step.result).map((path) => ({
+          path,
+          kind: deliverableKind(path),
+          ...(step.verification?.files?.[path] === undefined ? {} : { signedVersion: step.verification.files[path] }),
+        })),
+        ...(step.verification === undefined
+          ? {}
+          : {
+              verification: {
+                passed: step.verification.passed,
+                ...(step.verification.approver === undefined ? {} : { approver: step.verification.approver }),
+                ...(step.verification.detail === undefined ? {} : { detail: step.verification.detail }),
+              },
+            }),
+      }
+    }),
+  })
   const [formStep, setFormStep] = createSignal<string>()
   const [detail, setDetail] = createSignal("")
   const plan = () => {
@@ -205,7 +253,7 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                 data-agent-deliverable-download-all
                 disabled={props.downloadingAll}
                 onClick={() =>
-                  props.onDownloadAll?.(planFiles(current()), current().title ?? current().planId)
+                  props.onDownloadAll?.(planFiles(current()), current().title ?? current().planId, manifestFor(current()))
                 }
                 style={{ "font-size": "10px", cursor: "pointer", "margin-top": "4px" }}
               >

@@ -22,7 +22,7 @@ import type {
 import { AgentInspector } from "./agent-inspector"
 import { AgentTimeline, planTimelineEvents } from "./agent-timeline"
 import { AgentDag } from "./agent-dag"
-import { AgentDeliverables, previewKind, resultFiles } from "./agent-deliverables"
+import { AgentDeliverables, previewKind, resultFiles, type DeliverableManifest } from "./agent-deliverables"
 import { AgentUsage, usageCost, type AgentUsageEntry } from "./agent-usage"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
@@ -383,7 +383,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       setPreviewing(undefined)
     }
   }
-  const downloadAll = async (files: string[], title: string) => {
+  const downloadAll = async (files: string[], title: string, manifest?: DeliverableManifest) => {
     if (props.fileFor === undefined || files.length === 0) return
     setDownloadingAll(true)
     setDownloadError(undefined)
@@ -397,6 +397,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
             : new TextEncoder().encode(file.content)
         zip.file(path, bytes)
       }
+      if (manifest !== undefined) zip.file("manifest.json", JSON.stringify(manifest, null, 2))
       const blob = await zip.generateAsync({ type: "blob" })
       const url = URL.createObjectURL(blob)
       const link = document.createElement("a")
