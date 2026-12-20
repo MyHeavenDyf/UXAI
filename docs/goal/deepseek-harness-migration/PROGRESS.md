@@ -1,6 +1,7 @@
 # 进度
 
 > **M11（2026-12-19 起）**：按 `docs/goal/OctoAgent_DSH_M11合入收口与多Agent工作台任务书_20261219.md` 推进；执行记录与四向核对见 `m11/README.md`。
+> **范围调整（用户 2026-12-20）**：M11-D 整阶段不做；M11-D-4（缺脱敏副本）与 M11-0-5 的 D-R165-1（Studio board FK）不做；M11-A-7 正式集成不做（不合入 dev、不推送、不打 tag、不发布、不签名）。其余 M11-0/A/B/C/E 继续。
 > **第一百四十批（`c26e95c27`）**：M11-0-1 安全裁决包（7 条按建议执行登记）、M11-0-2 R-166 修复（8 个处理器不持久登记 + URL 校验，desktop harness 39 pass）、
 > M11-0-10 session-resolve header 形状修复（真实 DSH 集成通过）、M11-B-2 C-4 S1 只读桥接收口（在飞实现提交；真实 DSH 0.3 2 pass）。
 > **第一百四十一批（`77f2e4781`）**：M11-0-3 R-164 `local:` 收敛（共享 file-access-roots，harness L1–L7）、M11-0-4 R-163 残留（list-directory/export-zip/html-to-pdf/run-pixso-build）+ R-159 7 处 iframe 严格沙箱；desktop 全量 338 pass / 0 fail，app preview-sandbox 6 pass，typecheck exit 0。

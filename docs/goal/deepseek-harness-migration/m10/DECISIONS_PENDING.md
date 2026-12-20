@@ -39,7 +39,7 @@
 | **R-94 处置** | 修复压缩策略重测 vs 显式接受 DOWNGRADE | 建议修复并重测 | 发布 |
 | **发布范围** | 合入 dev / tag / 发布 / 签名 / Windows | 需用户显式授权 | G4 |
 | **正式集成** | 是否授权把 dev 合入本分支/合入 dev | 需用户显式授权（试合并 ≠ 正式集成） | G1 |
-| **D-R165-1** | DSH Studio 画布会话的 board 持久化：`studio_board*` 表外键指向 in-tree `SessionTable`，DSH 会话没有该行 | (a) 建 shadow in-tree Session 行 / (b) 解除 FK、board 表按 runtime 映射校验 / (c) 明确不支持 DSH board；建议先评估 (b) 的迁移风险，当前标 BLOCKED | R-165 剩余项 |
+| **D-R165-1** | DSH Studio 画布会话的 board 持久化：`studio_board*` 表外键指向 in-tree `SessionTable`，DSH 会话没有该行 | **不执行（用户指示 2026-12-20）**：不需要 shadow Session / FK 改造 / DSH board 支持；不再阻塞，也不计入剩余工作 | R-165 剩余项 |
 | **D-I18N-1** | 16 个非中英 locale 的 `task.*` / `schedule.*` 翻译策略（M11-0-7） | 执行口径：语言加载器以 `en` 为基础字典，缺失 key 回落英文（不是中文）；M11 不逐 locale 补 16 份翻译。与 M10 D-15「② 回落中文」不同，已显式登记 | 无（已记录执行口径） |
 
 > 既有 M11-A-2 条目 D-I4-2 / D-I4-4 / D-I5-1 / D-I5-2 / D-TM-1 连带、D13 / R-119、D14、D4/D5/D7/D8/D9/D10/D11、

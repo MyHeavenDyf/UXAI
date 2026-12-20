@@ -20,7 +20,7 @@
 | AT-09 | 工作台联动：从阻塞步骤进入对应 Agent、工具调用与失败尝试；返回时保留选中项 | **未执行** | M10-F（G2 之后） |
 | AT-10 | 交付追溯：原型验收失败后修复并生成新版本；新旧版本证据与签收记录不混用 | **未执行** | M10-G（G2 之后） |
 | AT-11 | 全局处置：离开原会话、切换工作区、重启客户端后仍可定位待处理任务；重复点击只产生一次动作 | **未执行** | M10-H（G2 之后） |
-| AT-12 | 数据迁移：脱敏副本对账会话/消息/附件/任务/映射并验证回滚 | **未执行** | M10-J-3（需授权的脱敏数据库副本） |
+| AT-12 | 数据迁移：脱敏副本对账会话/消息/附件/任务/映射并验证回滚 | **不执行（用户指示）** | M10-J-3 / M11-D-4；用户 2026-12-20 明确不需要脱敏副本，不做 |
 | AT-13 | 桌面回归：记录当前 SHA、安装包、首次启动、首条消息、模型切换、长会话恢复与持续运行结果 | **部分达成** | 完整打包（`--dir`）已验证：staging / build-node / verify-runtime-resources / electron-vite / electron-builder / verify-packaged-runtime 全 exit 0，`PACKAGED_RUNTIME {node 24.22.3, dsh 0.2.2-rc.5, healthOk true, ok true}`；`packages/desktop` 241 pass / 0 fail。**缺口**：DMG / ZIP / 签名公证 / **GUI 冒烟与用户路径（首次启动、首条消息、模型切换、长会话恢复、持续运行）未执行** |
 | AT-14 | 推理档位：带 reasoning 的模型在 UI 选档后请求体可观测到差异；不支持时返回可诊断错误 | **达成（单测 + 真实 DSH e2e）** | `test/runtime/model-bridge-reasoning.test.ts`（7 条）+ `m10-0-3b-session-variant.test.ts`；红：选 high 后 `reasoning_effort=undefined`；绿：请求体可观测差异、未知档位 400 `UNSUPPORTED_REASONING_EFFORT` / `session/reasoning-effort-unavailable` |
 | AT-15 | 实验路由：DSH 模式下停止中的会话无法经 `/experimental/runtime` 入队 | **达成（两后端）** | `test/runtime/m10-experimental-runtime-gate.test.ts` 10 pass（Hono + Effect HttpApi）；红：两后端均 200 |
@@ -32,13 +32,14 @@
 | AT-21 | 共享 DSH_HOME：另一宿主在飞 turn 时删除被拒或延后，日志不被毁 | **部分达成** | 单测覆盖「日志目录近期写入 → 拒绝删除 + 日志移入 `.octo-deleted` 可恢复」；**真实双宿主端到端未跑**，跨宿主真租约探测 BLOCKED（Node/Bun 无 flock，R-111） |
 | AT-22 | 权限动态生效：运行中变更 agent 权限/工具可见性后即时生效（不依赖启动快照） | **达成（真实 DSH，不重启）** | `test/runtime/m10-a2-a5-dynamic-scope.integration.test.ts`（红：两次 180s 超时；绿：5 pass）：`octo-tool-bridge` 启动快照 → 5s 差量同步，`octo-agent-presets` 5s 轮询 + composition 签名变更即重注册，`octo-agent-tools` 动态掩码（`tools/change` + 2s 轮询） |
 | AT-23 | UI 可达性：英文界面下任务中心无中文硬编码；键盘可达；状态变化有 `aria-live` | **达成（单测）** | `packages/app/octoapp/components/agent-task-center/task-center-a11y-i18n.m10.test.tsx`（改动前 0 pass / 10 fail → 修复后 agent-task-center 75 pass / 0 fail）；新增 116 个 `task.*` + 2 个 `submit.receipt.reason.*` key，脚本校验 en 零 CJK。**M11-0-7（第一百四十四～一百四十五批）** 继续补齐 formatElapsed/文件任务/上下文用量/C-1/会话菜单/eventStream/发送失败 toast/定时任务组件 i18n（at23-i18n 5 pass）；D-I18N-1 记录非中英回落 en。**第一百六十三批** 补 `/insight` 页级 toast/notice 与崩溃兜底；**第一百七十批** 补 local-file-ops/materialize-notify/FileFallback；**第一百七十一批** 补 action-bar；**第一百七十二批** 补 result-viewer 组件剩余文案；**第一百七十三批** 补 file-manager；**第一百七十四批** 补上传校验错误文案（5 key，upload+file-manager+at23 84 pass、insight 521 pass）；make 页 index.tsx 仍用 err.message、make 其它组件仍待续。**缺口**：真实浏览器 400px 目视与读屏实测、英文界面 GUI 走查未执行（AT-26/M11-0-14） |
-| AT-24 | 升级 spike：DSH `0.3.0-rc.2` 下跑通 prompt + 工具 + 委派 + 取消 + 停止确认 + 历史读取 | **未执行** | M10-B-3；M10-B-1 已给出 **N1 阻断项**（0.3 每会话挂 agent preset） |
+| AT-24 | 升级 spike：DSH `0.3.0-rc.2` 下跑通 prompt + 工具 + 委派 + 取消 + 停止确认 + 历史读取 | **部分达成（自动化覆盖；真实 provider 按用户指示不做）** | 0.3 全量 runtime 与升级 spike 自动化覆盖见 0.3 小节；M11-D-5 真实 provider 部分用户 2026-12-20 明确不做 |
 
 ## 汇总（截至 M10-A 批次，含未提交改动）
 
 - **达成**：AT-01、AT-02、AT-03、AT-04、AT-05、AT-08、AT-14、AT-15、AT-16、AT-17、AT-18、AT-19、AT-20、AT-22、AT-23（15 项）
-- **部分达成**：AT-06、AT-07、AT-13、AT-21（4 项）
-- **未执行**：AT-09、AT-10、AT-11、AT-12、AT-24（5 项）
+- **部分达成**：AT-06、AT-07、AT-13、AT-21、AT-24（5 项）
+- **未执行**：AT-09、AT-10、AT-11（3 项）
+- **不执行（用户指示）**：AT-12（1 项；M11-D-4）
 
 **约束提醒**：M10-0 / M10-A 的 AT 结论必须在 DSH `0.3.0-rc.2` 上**重跑**（M10-B-4）；真实 DSH 测试不能替代真实 provider 与桌面端用户路径验收。
 

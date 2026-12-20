@@ -5,6 +5,7 @@
 - 状态取值：`TODO` / `WIP` / `DONE` / `BLOCKED` / `未执行`
 - 规则：任务书条目 ↔ 执行记录 ↔ 提交说明 ↔ 账本；未执行必须写明原因，不得留空。
 - 验收清单：`m11/AT_CHECKLIST.md`；四向审计：`scripts/m11-fourway-check.py`。
+- **范围调整（用户 2026-12-20）**：**M11-D 整阶段不做**；M11-D-4（缺脱敏副本）与 M11-0-5 的 D-R165-1（Studio board FK）不做；**M11-A-7 正式集成不做**（不合入 dev、不推送、不打 tag、不发布、不签名）。其余 M11-0/A/B/C/E 条目继续。
 
 ## 批次索引
 
@@ -93,7 +94,7 @@
 | M11-0-2 R-166 修复 | **DONE** | `m11/M11-0-2_R166.md` | 8 个处理器改 `assertWorkspaceRoot`（只校验不落表）；`download-resource-to-temp` 走 `assertRemoteHttpUrl`（含回环/内网拒绝）；desktop harness 39 pass |
 | M11-0-3 R-164 `local:` 收敛 | 实现完成（GUI 待验） | `m11/M11-0-3_R164.md` | 共享 `file-access-roots`；harness L1–L7 通过；GUI 预览回归待 M11-0-14 |
 | M11-0-4 R-163 残留 + R-159 残留 | 实现完成（OWN_AI 待 GUI F） | `m11/M11-0-4_R163-residuals.md` | list-directory/export-zip/html-to-pdf/run-pixso-build 已修；7 处 iframe 严格沙箱；D-SEC-4-2 仍按决定延后 |
-| M11-0-5 R-165 | 部分（① 已修） | `m11/M11-0-5_R165.md` | studio_mode / studio_creation_id 已修（真实 DSH 0.3 专项测试 1 pass）；其余 5 条未执行；新决策 D-R165-1（Studio board FK）已登记 |
+| M11-0-5 R-165 | 部分（① 已修） | `m11/M11-0-5_R165.md` | studio_mode / studio_creation_id 已修（真实 DSH 0.3 专项测试 1 pass）；其余 5 条未执行；新决策 D-R165-1（Studio board FK）已登记，**用户指示不做** |
 | M11-0-6 D12① 终端面板 | 实现完成（GUI 待验） | `m11/M11-0-6_D12-terminal.md` | TerminalProvider + TerminalPanel + 可见入口 + 命令；terminal-wiring 5 pass；AT-25 实机待 M11-0-14 |
 | M11-0-7 AT-23 英文/i18n | 部分（任务书点名面 + insight 页级 toast + 本地文件/落盘提示 + result-viewer/file-manager/上传校验已完成） | `m11/M11-0-7_AT23.md` | formatElapsed/文件任务/上下文用量/C-1/会话菜单/事件流/发送失败 toast/定时任务组件/insight 页级 toast+崩溃兜底/local-file-ops/materialize-notify/FileFallback/action-bar/result-viewer index/file-manager/上传校验文案已 i18n；D-I18N-1 记录回落策略；**make 页 index.tsx 仍用 err.message、make 其它组件、GUI 走查待续** |
 | M11-0-8 `/insight` 覆盖与 C-1 入口 | 实现完成（GUI 待验） | `m11/M11-0-8_insight-coverage.md` | insight 挂 Dock+收据；make 加 C-1 入口；空态区分 unavailable/no changes + DSH 无工具说明；Session.Event.Diff 未接入已记录 |
@@ -116,7 +117,7 @@
 | M11-A-4 dev 独有功能与依赖 | 未执行 | |
 | M11-A-5 编译/测试/回归 | 未执行 | |
 | M11-A-6 UI_PARITY 实机回填 | 未执行 | |
-| M11-A-7 正式集成（需授权） | 未执行 | 未获显式授权，不合入 dev |
+| M11-A-7 正式集成（需授权） | 不执行（用户指示） | 不合入 dev；正式集成不再做 |
 
 ## M11-B（去重与 Agent Instance，G2）
 
@@ -143,15 +144,17 @@
 
 ## M11-D（发布前收口，G4）
 
+> **用户 2026-12-20 明确：M11-D 不需要做。以下全部标为「不执行（用户指示）」，不再计入剩余工作。**
+
 | 条目 | 状态 | 备注 |
 | --- | --- | --- |
-| M11-D-1 R-94 soak DOWNGRADE | 未执行 | |
-| M11-D-2 R-58 DMG/签名/Windows | 未执行 | |
-| M11-D-3 CI 实跑 | 未执行 | |
-| M11-D-4 M10-J-3 / AT-12 脱敏副本 | 未执行（BLOCKED：缺脱敏副本） | |
-| M11-D-5 真实 provider / AT-24 | 未执行 | |
-| M11-D-6 最终全量回归与重签 | 未执行 | |
-| M11-D-7 发布范围与授权 | 未执行（需显式授权） | |
+| M11-D-1 R-94 soak DOWNGRADE | 不执行（用户指示） | |
+| M11-D-2 R-58 DMG/签名/Windows | 不执行（用户指示） | |
+| M11-D-3 CI 实跑 | 不执行（用户指示） | |
+| M11-D-4 M10-J-3 / AT-12 脱敏副本 | 不执行（用户指示） | 不再需要脱敏副本 |
+| M11-D-5 真实 provider / AT-24 | 不执行（用户指示） | 真实 provider 部分不做；AT-24 自动化覆盖保留 |
+| M11-D-6 最终全量回归与重签 | 不执行（用户指示） | |
+| M11-D-7 发布范围与授权 | 不执行（用户指示） | 不合入 dev、不推送、不打 tag、不发布、不签名 |
 
 ## M11-E（账本与治理）
 
