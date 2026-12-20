@@ -68,6 +68,21 @@ type BridgeState = {
   sessions: () => string[]
   forget: (sessionId: string) => void
   sweep: (cutoff: number) => number
+  activity: (sessionId: string) => RuntimeSessionActivity | undefined
+}
+
+/**
+ * What the host can prove about an active DSH session right now (M11-B-5).
+ *
+ * `openToolCalls` and `pendingApprovals` come from the live event stream, so
+ * they can tell a running agent that is waiting from one that is working.
+ * `lastTurnEnd` carries DSH's own turn/end kind (completed / error / aborted /
+ * blocked …) for the instance status; it is not a product guess.
+ */
+export type RuntimeSessionActivity = {
+  openToolCalls: Array<{ callId: string; name: string }>
+  pendingApprovals: number
+  lastTurnEnd?: { turn?: number; kind?: string }
 }
 
 /**
@@ -83,6 +98,15 @@ const attachedBridges = new Set<BridgeState>()
 /** DSH sessions that still own state in at least one attached bridge. */
 export function trackedSessionState() {
   return [...new Set([...attachedBridges].flatMap((bridge) => bridge.sessions()))]
+}
+
+/** The live activity evidence of one DSH session, when a bridge has seen it. */
+export function runtimeSessionActivity(dshSessionID: string) {
+  for (const bridge of attachedBridges) {
+    const activity = bridge.activity(dshSessionID)
+    if (activity !== undefined) return activity
+  }
+  return undefined
 }
 
 /** Release every per-session entry of a deleted session (M10-A-3). */
@@ -503,6 +527,10 @@ function readExitCode(
   const compactionEvents = new Map<string, unknown[]>()
   /** Last DSH status seen per session, to avoid duplicate/initial-idle product events. */
   const runtimeStatuses = new Map<string, "running" | "idle">()
+  /** DSH approval ids awaiting a decision, per session (approval/asked/decided). */
+  const pendingApprovals = new Map<string, Set<string>>()
+  /** DSH's own last turn/end kind, per session; cleared when a new turn starts. */
+  const lastTurnEnd = new Map<string, { turn?: number; kind?: string }>()
   /** DSH event time of the latest committed user message (turn start for the UI). */
   const lastUserTime = new Map<string, number>()
   /**
@@ -541,6 +569,8 @@ function readExitCode(
     turnToolEvents,
     compactionEvents,
     runtimeStatuses,
+    pendingApprovals,
+    lastTurnEnd,
     lastUserTime,
     lastBoundary,
     lastRowCreated,
@@ -557,6 +587,17 @@ function readExitCode(
       const expired = [...sessionActivity].filter(([, at]) => at < cutoff).map(([sessionId]) => sessionId)
       for (const sessionId of expired) forgetSession(sessionId)
       return expired.length
+    },
+    activity: (sessionId) => {
+      const calls = toolCalls.get(sessionId)
+      const pending = pendingApprovals.get(sessionId)?.size ?? 0
+      const ended = lastTurnEnd.get(sessionId)
+      if (calls === undefined && pending === 0 && ended === undefined) return undefined
+      return {
+        openToolCalls: calls === undefined ? [] : [...calls].map(([callId, call]) => ({ callId, name: call.name })),
+        pendingApprovals: pending,
+        ...(ended === undefined ? {} : { lastTurnEnd: ended }),
+      }
     },
   }
 
@@ -603,6 +644,8 @@ function readExitCode(
       compactionEvents.delete(event.sessionId)
       activeAssistantEvent.delete(event.sessionId)
       lastAssistantHadError.delete(event.sessionId)
+      pendingApprovals.delete(event.sessionId)
+      lastTurnEnd.delete(event.sessionId)
       // Claims made in this turn record the position, so a later tool call can
       // be tied to the attempt that started it (M2).
       RuntimeTurns.set(event.sessionId, event.turn, 0)
@@ -634,6 +677,16 @@ function readExitCode(
       return
     }
     if (event.type === "raw") {
+      if (event.eventType === "approval/asked" || event.eventType === "approval/decided") {
+        const data = asRecord(event.data)
+        const id = typeof data.id === "string" ? data.id : undefined
+        const set = pendingApprovals.get(event.sessionId) ?? new Set<string>()
+        if (event.eventType === "approval/asked") set.add(id ?? `seq:${event.seq}`)
+        else if (id === undefined) set.clear()
+        else set.delete(id)
+        if (set.size > 0) pendingApprovals.set(event.sessionId, set)
+        else pendingApprovals.delete(event.sessionId)
+      }
       const mapping = RuntimeSessionMap.get(event.sessionId)
       if (!mapping) return
       if (event.eventType === "todo/write") {
@@ -889,10 +942,15 @@ function readExitCode(
     }
 
     if (event.type === "turn.ended") {
-      const mapping = RuntimeSessionMap.get(event.sessionId)
-      if (!mapping) return
       const reason = asRecord((event as { reason?: unknown }).reason)
       const kind = typeof reason.kind === "string" ? reason.kind : ""
+      lastTurnEnd.set(event.sessionId, {
+        ...(typeof event.turn === "number" ? { turn: event.turn } : {}),
+        ...(kind.length > 0 ? { kind } : {}),
+      })
+      pendingApprovals.delete(event.sessionId)
+      const mapping = RuntimeSessionMap.get(event.sessionId)
+      if (!mapping) return
       // AT19: a quota or network failure is a wait, not a failure. The plan
       // keeps its goal and checkpoint and is continued again after a backoff;
       // nothing is failed and no limit is worked around.

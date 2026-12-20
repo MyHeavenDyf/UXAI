@@ -149,20 +149,26 @@ describeM11B5("M11-B-5 agent instance family (real DSH)", () => {
     const child = await childOf(rootMapping.dshSessionID)
     expect(child).toBeDefined()
     const childSessionID = String(child!.sessionId)
-    // Give the child turn time to settle; the instance stays visible either way.
-    await new Promise((resolve) => setTimeout(resolve, 500))
 
-    const view = await getRuntimeAgentInstances(created.id)
+    let view: Awaited<ReturnType<typeof getRuntimeAgentInstances>> | undefined
+    let childInstance: RuntimeAgentInstance | undefined
+    for (let attempt = 0; attempt < 40; attempt++) {
+      view = await getRuntimeAgentInstances(created.id)
+      childInstance = view?.instances.find((item) => item.dshSessionID === childSessionID)
+      if (childInstance?.status === "succeeded") break
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
     expect(view?.rootID).toBe(`dsh:${rootMapping.dshSessionID}`)
     const rootInstance = view?.instances.find((item) => item.dshSessionID === rootMapping.dshSessionID)
-    const childInstance = view?.instances.find((item) => item.dshSessionID === childSessionID)
     expect(rootInstance).toBeDefined()
+    expect(rootInstance?.status).toBe("idle")
     expect(childInstance).toMatchObject({
       id: `dsh:${childSessionID}`,
       dshSessionID: childSessionID,
       parentDSHSessionID: rootMapping.dshSessionID,
       parentInstanceID: `dsh:${rootMapping.dshSessionID}`,
       origin: "subagent",
+      status: "succeeded",
     })
     expect(childInstance?.catalog).toMatchObject({ id: childSessionID })
 

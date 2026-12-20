@@ -3,6 +3,7 @@ import {
   agentInstanceEnrichment,
   agentInstanceFacts,
   agentInstanceFamily,
+  agentInstanceStatus,
   buildAgentInstance,
 } from "../../src/runtime/agent-instance"
 
@@ -189,5 +190,74 @@ describe("M11-B-5 / M10-E agent instance enrichment", () => {
       goal: undefined,
       tasks: [],
     })
+  })
+})
+
+describe("M11-B-5 / M10-E agent instance status evidence", () => {
+  test("waiting states come from open calls and pending approvals", () => {
+    expect(
+      agentInstanceStatus({
+        dshSessionID: "ses_a",
+        live: true,
+        running: true,
+        pendingApprovals: 1,
+        openToolCalls: [{ callId: "c1", name: "bash" }],
+      }),
+    ).toBe("waiting_approval")
+    expect(
+      agentInstanceStatus({
+        dshSessionID: "ses_b",
+        live: true,
+        running: true,
+        openToolCalls: [{ callId: "c1", name: "wait_agent" }],
+      }),
+    ).toBe("waiting_agent")
+    expect(
+      agentInstanceStatus({
+        dshSessionID: "ses_c",
+        live: true,
+        running: true,
+        openToolCalls: [{ callId: "c1", name: "bash" }],
+      }),
+    ).toBe("waiting_tool")
+    // A cold session never shows a live waiting state from stale evidence.
+    expect(
+      agentInstanceStatus({
+        dshSessionID: "ses_d",
+        live: false,
+        running: false,
+        openToolCalls: [{ callId: "c1", name: "bash" }],
+      }),
+    ).toBe("unknown")
+  })
+
+  test("DSH turn/end kinds and a blocked goal map to exact terminal states", () => {
+    expect(agentInstanceStatus({ dshSessionID: "ses_1", live: true, lastTurnEnd: { kind: "completed" } })).toBe("idle")
+    expect(
+      agentInstanceStatus({
+        dshSessionID: "ses_2",
+        live: true,
+        origin: "subagent",
+        lastTurnEnd: { kind: "completed" },
+      }),
+    ).toBe("succeeded")
+    expect(agentInstanceStatus({ dshSessionID: "ses_3", live: true, lastTurnEnd: { kind: "error" } })).toBe("failed")
+    expect(agentInstanceStatus({ dshSessionID: "ses_4", live: true, lastTurnEnd: { kind: "interrupted" } })).toBe(
+      "failed",
+    )
+    expect(agentInstanceStatus({ dshSessionID: "ses_5", live: true, lastTurnEnd: { kind: "aborted" } })).toBe(
+      "cancelled",
+    )
+    expect(agentInstanceStatus({ dshSessionID: "ses_6", live: true, lastTurnEnd: { kind: "blocked" } })).toBe(
+      "blocked",
+    )
+    expect(agentInstanceStatus({ dshSessionID: "ses_7", live: true, goal: { phase: "blocked" } })).toBe("blocked")
+  })
+
+  test("queued and idle require a live session; no evidence stays unknown", () => {
+    expect(agentInstanceStatus({ dshSessionID: "ses_q", live: true, running: false, queued: true })).toBe("queued")
+    expect(agentInstanceStatus({ dshSessionID: "ses_i", live: true, running: false })).toBe("idle")
+    expect(agentInstanceStatus({ dshSessionID: "ses_u" })).toBe("unknown")
+    expect(agentInstanceStatus({ dshSessionID: "ses_cold", live: false, running: false })).toBe("unknown")
   })
 })

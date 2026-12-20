@@ -26,6 +26,7 @@ import { and, eq, or } from "drizzle-orm"
 import { Dispatch } from "./dispatch"
 import { forgetSessionClaims } from "./task-plan"
 import { RuntimeInstances, RuntimeTurns } from "./runtime-registry"
+import { runtimeSessionActivity } from "./event-bridge"
 import {
   agentInstanceEnrichment,
   agentInstanceFacts,
@@ -1527,9 +1528,17 @@ export async function getRuntimeAgentInstances(sessionID: string) {
       if (fact === undefined) throw new Error(`agent instance fact ${id} disappeared`)
       const runtimeInstance = RuntimeInstances.forSession(id)
       const turn = RuntimeTurns.get(id)
+      const activity = runtimeSessionActivity(id)
       return buildAgentInstance({
         ...fact,
         ...(enrich.get(id) ?? {}),
+        ...(activity === undefined
+          ? {}
+          : {
+              openToolCalls: activity.openToolCalls,
+              pendingApprovals: activity.pendingApprovals,
+              ...(activity.lastTurnEnd === undefined ? {} : { lastTurnEnd: activity.lastTurnEnd }),
+            }),
         ...(runtimeInstance === undefined ? {} : { runtimeInstanceID: runtimeInstance.instanceID }),
         ...(turn === undefined ? {} : { currentTurn: turn.turn, currentStep: turn.step }),
       })

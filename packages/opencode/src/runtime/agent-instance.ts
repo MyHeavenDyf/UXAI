@@ -60,6 +60,12 @@ export type AgentInstanceTask = {
   revision?: number
 }
 
+/** DSH's own turn/end kind, as the event bridge saw it. */
+export type AgentInstanceTurnEnd = {
+  turn?: number
+  kind?: string
+}
+
 /** Raw facts collected for one DSH session before the tree is assembled. */
 export type AgentInstanceFacts = {
   dshSessionID: string
@@ -80,6 +86,9 @@ export type AgentInstanceFacts = {
   live?: boolean
   running?: boolean
   queued?: boolean
+  openToolCalls?: Array<{ callId: string; name: string }>
+  pendingApprovals?: number
+  lastTurnEnd?: AgentInstanceTurnEnd
   createdAt?: number
   updatedAt?: number
   timing?: AgentInstanceTiming
@@ -345,22 +354,41 @@ export function agentInstanceFamily(facts: readonly AgentInstanceFacts[], reques
 }
 
 /**
- * One product-facing instance. The status is only what the sources prove:
- * running comes from DSH's session summary, queued from its current queue,
- * idle from a live session with nothing queued; everything else is unknown.
- * Finer waiting/blocked/failed states need event-level evidence and are never
- * guessed here — a cold session is not idle.
+ * The status the evidence proves (M11-B-5 / E-1).
+ *
+ * - waiting_approval / waiting_agent / waiting_tool come from the live tool
+ *   calls and approval ids the event bridge holds for the session;
+ * - running comes from DSH's summary or an active timing window, queued from
+ *   its current queue;
+ * - blocked / failed / cancelled / succeeded come from DSH's own turn/end kind
+ *   (and a blocked goal), never from a guess about what an error might mean;
+ * - idle is reserved for a live session with nothing outstanding; a cold
+ *   instance is unknown unless its durable turn/end proves otherwise.
  */
+export function agentInstanceStatus(fact: AgentInstanceFacts): AgentInstanceStatus {
+  const active = fact.live === true || fact.running === true || fact.timing?.active !== undefined
+  if (active) {
+    if ((fact.pendingApprovals ?? 0) > 0) return "waiting_approval"
+    const open = fact.openToolCalls ?? []
+    if (open.some((call) => call.name === "wait_agent" || call.name === "subagent" || call.name === "subagent_fork")) {
+      return "waiting_agent"
+    }
+    if (open.length > 0) return "waiting_tool"
+    if (fact.running === true || fact.timing?.active !== undefined) return "running"
+    if (fact.queued === true) return "queued"
+  }
+  const kind = fact.lastTurnEnd?.kind
+  if (kind === "blocked" || fact.goal?.phase === "blocked") return "blocked"
+  if (kind === "error" || kind === "interrupted") return "failed"
+  if (kind === "aborted") return "cancelled"
+  if (kind === "completed" && fact.origin === "subagent") return "succeeded"
+  if (active) return "idle"
+  return "unknown"
+}
+
+/** One product-facing instance built from the facts above. */
 export function buildAgentInstance(fact: AgentInstanceFacts): RuntimeAgentInstance {
-  const running = fact.running === true || fact.timing?.active !== undefined
-  const status: AgentInstanceStatus =
-    running === true
-      ? "running"
-      : fact.live === true
-        ? fact.queued === true
-          ? "queued"
-          : "idle"
-        : "unknown"
+  const status = agentInstanceStatus(fact)
   return {
     id: agentInstanceID(fact.dshSessionID),
     dshSessionID: fact.dshSessionID,
