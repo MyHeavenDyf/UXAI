@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百七十二批）
 - 状态：**WIP** — 选中 Agent 会话的真实 token 用量与耗时首片已落地；按 Goal 汇总、成功/重试/验收率、真实 Cost/Reasoning、全局任务中心与 AT-11 未完成。
-- 代码：`583871be7`（用量首片）、`e8d3ee8dc`（usage 读取使用 DSH session id）
+- 代码：`583871be7`（用量首片）、`e8d3ee8dc`（usage 读取使用 DSH session id）、`079acf850`（按 Goal/Agent 聚合家族用量）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-usage,agent-instances-entry}.tsx`、`utils/runtime-composition.ts`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -14,24 +14,25 @@
   - Reasoning 与 Cost：DSH `tokenUsage` projection 未提供，显示「未知」，不推算。
 - titlebar 工作台新增 **Usage** tab，与 Inspector/Timeline/DAG/Deliverables 并列；读取选中 Agent 会话的 usage 与 `sessionStats` projection。
 - 加载/错误/空态不伪造用量。
+- 家族用量聚合：读取同一 Agent 家族每个实例的 usage/stats，按 Goal 与 Agent 分组汇总 token（input/output/cache read/cache write）与耗时（turns/steps/LLM/tool/TTFT/decode）；任一成员缺少 usage 或 stats 时，对应合计显示「未知」，不把已知值当成完整总量。
 
 ## 验证
 
 - app typecheck：**exit 0**。
-- `agent-usage.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 53 expect**。
-- `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 903 expect**。
+- `agent-usage.test.tsx` + `agent-instances-entry.test.tsx`：**7 pass / 0 fail / 61 expect**。
+- `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 927 expect**。
 - 真实 DSH `/usage` 路由测试（两栈）：0.3 **1 pass / 0 fail / 10 expect**、0.2.2 **1 pass / 0 fail / 10 expect**；完整 gate **15 pass / 0 fail**（205 expect）。
-- app 全量：**2114 pass / 278 fail / 3 errors**（2392 tests / 231 files，10102 expect；已知 278 fail/3 errors 不变，新增 2 条用量测试通过；主工作树含外部并发 app 改动）。
+- app 全量：**2115 pass / 278 fail / 3 errors**（2393 tests / 231 files，10133 expect；已知 278 fail/3 errors 不变，新增 2 条用量测试通过；主工作树含外部并发 app 改动）。
 
 ## 尚未完成
 
-- **H-1**：按 Agent 与 Goal 双层汇总未做；usage/projection 已修正为使用 DSH session id（产品 id 会导致 404）；任务成功/重试数、验收通过率、启动/运行/等待时间拆分未接入；真实 Cost/Reasoning 未提供；重试/恢复/模型切换追溯未做。
+- **H-1**：按 Agent 与 Goal 的 token/耗时聚合首片已做（缺成员时合计未知）；usage/projection 已修正为使用 DSH session id（产品 id 会导致 404）；任务成功/重试数、验收通过率、启动/运行/等待时间拆分未接入；真实 Cost/Reasoning 未提供；重试/恢复/模型切换追溯未做。
 - **H-2**：全局任务中心三层结构（当前会话 Dock / 当前项目 Task Center / 全局 Goal 总览）、搜索/筛选/排序、失败与待确认聚合、历史归档、批量操作未做；当前只有选中会话的 Usage tab。
 - **四视图**：titlebar 现为 Agent 拓扑 + Inspector/Timeline/DAG/Deliverables/Usage 五个 tab，仍不是任务书 M11-C-4 的完整四视图布局。
 - AT-11 未执行；M11-C-6 不得宣称 DONE。
 
 ## 下一步
 
-1. 接入按 Agent/Goal 的汇总与任务成功/重试/验收率；
+1. 接入任务成功/重试/验收率与启动/运行/等待时间拆分；
 2. 做全局任务中心三层结构与筛选/聚合；
 3. 在完整四视图布局中完成 AT-11 与跨项目/重启定位走查。
