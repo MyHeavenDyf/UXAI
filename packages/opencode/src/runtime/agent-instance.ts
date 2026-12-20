@@ -153,6 +153,12 @@ function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
 }
 
+/** DSH goal projections wrap the goal under `goal`; direct test inputs may not. */
+function goalRecordOf(value: unknown): Record<string, unknown> {
+  const record = asRecord(value)
+  return record.goal !== undefined ? asRecord(record.goal) : record
+}
+
 function stringOf(value: unknown) {
   return typeof value === "string" && value.length > 0 ? value : undefined
 }
@@ -216,7 +222,7 @@ export function agentInstanceEnrichment(values: Record<string, unknown> | undefi
   const catalog = Array.isArray(data.subagentCatalog)
     ? data.subagentCatalog.map(catalogEntryOf).filter((entry): entry is AgentInstanceCatalogEntry => entry !== undefined)
     : []
-  const goalRecord = asRecord(data.goal)
+  const goalRecord = goalRecordOf(data.goal)
   const objective = stringOf(goalRecord.objective)
   const phase = stringOf(goalRecord.phase)
   const goal =
@@ -296,9 +302,11 @@ export function agentInstanceFacts(input: {
       const header = headers.get(id)
       const summary = summaries.get(id)
       const mapping = mappings.get(id)
-      const summaryGoal = asRecord(asRecord(summary?.goal).goal)
-      const goalObjective = stringOf(summaryGoal.objective)
-      const goalPhase = stringOf(summaryGoal.phase)
+      const summaryGoal = asRecord(summary?.goal)
+      const projectedGoal = asRecord(asRecord(asRecord(summary?.projections).values).goal)
+      const goalRecord = goalRecordOf(Object.keys(summaryGoal).length > 0 ? summaryGoal : projectedGoal)
+      const goalObjective = stringOf(goalRecord.objective)
+      const goalPhase = stringOf(goalRecord.phase)
       const goal =
         goalObjective === undefined && goalPhase === undefined
           ? undefined

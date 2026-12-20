@@ -102,6 +102,30 @@ describe("M11-B-5 / M10-E agent instance facts", () => {
       goal: { objective: "Ship the workbench", phase: "active" },
     })
   })
+
+  test("reads a goal nested in the session list projections", () => {
+    const facts = agentInstanceFacts({
+      headers: [{ id: "ses_goal", createdAt: 1 }],
+      summaries: [
+        {
+          sessionId: "ses_goal",
+          updatedAt: 20,
+          projections: {
+            values: {
+              goal: {
+                goal: { id: "goal-2", objective: "Verify global Goal overview", phase: "blocked", revision: 2 },
+                roundsStarted: 1,
+              },
+            },
+          },
+        },
+      ],
+      mappings: [],
+    })
+    expect(facts.find((fact) => fact.dshSessionID === "ses_goal")).toMatchObject({
+      goal: { objective: "Verify global Goal overview", phase: "blocked" },
+    })
+  })
 })
 
 describe("M11-B-5 / M10-E agent instance family and status", () => {
