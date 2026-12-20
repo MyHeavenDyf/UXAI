@@ -1960,6 +1960,7 @@ export const dict = {
   "task.dag.lastError": "Last error",
   "task.dag.criticalPath": "Critical path {{count}} steps",
   "task.dag.critical": "Critical",
+  "task.dag.impact": "Failure impact",
   "task.deliverables.title": "Delivery & acceptance",
   "task.deliverables.empty": "No deliverables",
   "task.deliverables.result": "Result",

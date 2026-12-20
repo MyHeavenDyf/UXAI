@@ -46,6 +46,28 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
     (plan()?.steps ?? [])
       .filter((step) => step.spec.dependsOn?.includes(stepId) === true)
       .map((step) => step.stepId)
+  const failed = (step: AgentTaskStep) =>
+    step.blocked || step.ownerAlive === false || step.status === "failed"
+  const impact = (stepId: string): string[] => {
+    const collected = new Set<string>()
+    const visit = (id: string) => {
+      dependents(id).forEach((dependent) => {
+        if (collected.has(dependent)) return
+        collected.add(dependent)
+        visit(dependent)
+      })
+    }
+    visit(stepId)
+    return [...collected]
+  }
+  const impactedSteps = createMemo(
+    () =>
+      new Set(
+        (plan()?.steps ?? [])
+          .filter(failed)
+          .flatMap((step) => impact(step.stepId)),
+      ),
+  )
   const criticalPath = createMemo(() => {
     const steps = plan()?.steps ?? []
     const byId = new Map(steps.map((step) => [step.stepId, step]))
@@ -132,6 +154,7 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
                   <div
                     data-agent-dag-node={step.stepId}
                     data-agent-dag-critical={criticalPath().critical.has(step.stepId) ? "true" : undefined}
+                    data-agent-dag-impacted={impactedSteps().has(step.stepId) ? "true" : undefined}
                     style={{
                       "margin-top": "6px",
                       "padding-top": "6px",
@@ -156,6 +179,12 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
                     <Show when={dependents(step.stepId).length > 0}>
                       <div data-agent-dag-blocks>
                         {t("task.dag.blocks")} {dependents(step.stepId).join(", ")}
+                      </div>
+                    </Show>
+                    <Show when={failed(step)}>
+                      <div data-agent-dag-impact>
+                        {t("task.dag.impact")} {impact(step.stepId).length}
+                        {impact(step.stepId).length === 0 ? "" : `: ${impact(step.stepId).join(", ")}`}
                       </div>
                     </Show>
                     <Show when={step.blocked}>
