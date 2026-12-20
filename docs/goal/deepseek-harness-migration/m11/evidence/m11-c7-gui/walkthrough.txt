@@ -107,3 +107,8 @@ Screenshots:
    - Image click rendered an img with data:image/png;base64,... from the real preview.png.
    - screenshots: m11c-preview-html.png, m11c-preview-image.png
    - remaining C-5: file versions, source/ZIP, version isolation, automatic UI checks, merge/disposition, AT-10.
+13) Project Task Center backend-restart persistence (M11-C-6 / AT-11 partial)
+   - API /agent-tasks?directory=... before restart: 6 plans; after backend stop/start: identical plan IDs, titles, acceptance and phase (diff exit 0).
+   - GUI Project tasks after restart still showed 6 tasks: pending acceptance 3, failed 1, blocked steps 1; failed count, block counts and acceptance per plan unchanged.
+   - evidence: m11c-restart-after.png, m11c-restart-tasks-before.txt, m11c-restart-tasks-after.txt
+   - not yet verified: cross-project switching/global Goal overview; AT-11 remains incomplete.

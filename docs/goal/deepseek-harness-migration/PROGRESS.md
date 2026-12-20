@@ -184,6 +184,7 @@
 > **第三百零八批（M11-C-1 / Agent 泳道）**：代码 `f4aa763c0`；Lanes 视图按真实 workerAgent/spec.agent 分组，无执行者落未分配，每泳道为横向列；Layers/List 保留，节点 critical/impact/blocked/lost/Inspect 保留；app typecheck 0、dag 2/0（33 expect）、i18n 11/0（1223 expect）、app 全量 2130/278/3（2408 tests/232 files，10542 expect；已知 278 fail/3 errors 不变）；M11-C-1 仍 WIP（虚拟化/图形化连线/AT-09 未做）。
 > **第三百零九批（M11-C-5 / 全部结果 ZIP 下载）**：代码 `f4ea44e6f`；Deliverables 提供 Download all (ZIP)，通过认证 fileFor 读取每个结果文件并按相对路径打包；错误复用下载错误；app typecheck 0、deliverables 5/0（25 expect）、i18n 11/0（1227 expect）、app 全量 2131/278/3（2409 tests/232 files，10548 expect；已知 278 fail/3 errors 不变）；M11-C-5 仍 WIP（版本/源码/自动验收/合并/AT-10 未做）。
 > **第三百一十批（M11-B-5 / session summary Goal）**：代码 `a45e557e8`；AgentInstanceFacts 读取 summary.goal.goal 的 objective/phase，缺失保持为空，live projection 仍可覆盖；opencode typecheck 0、agent-instance 14/0（66 expect）；Goal 数据更可用，但 M11-C-6 全局 Goal 总览 UI/跨项目重启仍未做。
+> **第三百一十一批（M11-C-6 / 项目任务中心重启持久化）**：代码 `a45e557e8`（未改）；后端停止/重启前后 `/agent-tasks` 6 个计划 ID/标题/acceptance/phase 一致（diff exit 0），重启后 GUI Project tasks 计数仍为 pending acceptance 3、failed 1、blocked steps 1；证据 `m11c-restart-after.png`、`m11c-restart-tasks-{before,after}.txt`、walkthrough §13；跨项目切换、全局 Goal 总览与 AT-11 仍未完成。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 

@@ -45,6 +45,13 @@
 
 - 真实 DSH 阻塞计划：Inspector 显示计划 phase running、autoContinue submitted、步骤 failed 1/1 与 lastError；恢复字段在真实失败路径可见；见 `evidence/m11-c7-gui/walkthrough.txt` §10。
 
+## GUI 重启持久化走查
+
+- 后端停止/重启前后，`/agent-tasks?directory=/tmp/octo-at07/workspace` 均返回 6 个计划，计划 ID/标题/acceptance/phase 完全一致（diff exit 0）。
+- 重启后 GUI Project tasks 仍显示 6 个任务，pending acceptance 3、failed 1、blocked steps 1，列表与计数不变。
+- 见 `evidence/m11-c7-gui/walkthrough.txt` §13、`m11c-restart-after.png` 与 `m11c-restart-tasks-{before,after}.txt`。
+- 跨项目切换与全局 Goal 总览仍未验证；AT-11 仍不完整。
+
 ## 尚未完成
 
 - **H-1**：按 Agent 与 Goal 的 token/耗时聚合首片已做（缺成员时合计未知）；usage/projection 已修正为使用 DSH session id（产品 id 会导致 404）；任务成功/失败、重试、计划验收通过与步骤验证通过率已接入（来自真实计划）；模型请求/切换追溯首片已做；启动/运行/等待耗时拆分首片已做（startup=实例→首事件、run=LLM+工具、wait=墙钟-startup-run；缺输入显示未知）；计划/步骤恢复与状态证据首片已做（phase/recoveryEpoch/state/resumeBlocked/effectOutcome）；Reasoning 首片已做（仅 provider 上报的 per-assistant reasoningTokens，缺失显示 Unknown）；产品计划逐次 attempt 历史、真实 Cost、家族 Reasoning 合计、全局 Goal 总览/跨项目重启与 AT-11 仍未做；耗时拆与恢复字段未做 GUI 走查。

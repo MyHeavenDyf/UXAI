@@ -182,6 +182,7 @@
 | 第三百零八批 | `f4aa763c0`（M11-C-1 Agent 泳道） | Lanes 按 workerAgent/spec.agent 分泳道；app 全量 2130/278/3（10542 expect）；虚拟化/图形化连线/AT-09 未做 |
 | 第三百零九批 | `f4ea44e6f`（M11-C-5 ZIP） | 全部结果文件打包 ZIP 下载；app 全量 2131/278/3（10548 expect）；版本/源码/自动验收/AT-10 未做 |
 | 第三百一十批 | `a45e557e8`（M11-B-5 Goal） | AgentInstanceFacts 读取 session summary 持久 Goal；opencode typecheck 0、agent-instance 14/0（66 expect）；C-6 全局 Goal 总览 UI 仍未做 |
+| 第三百一十一批 | `a45e557e8`（M11-C-6 重启） | 后端重启前后 6 计划 ID/状态完全一致；GUI 任务中心计数不变（无代码）；跨项目/全局 Goal 总览未完 |
 
 ## 提交说明索引（M11 实现类提交）
 
