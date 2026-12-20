@@ -568,6 +568,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百六十三批（M11-C-2）— trace 结构化 turns/steps/toolCalls（单测 3/0；真实 DSH 各 1/0；gate 14/0；S1 26/0）
 - 第二百六十四批（M11-C-2）— Inspector UI 首片（titlebar 查看；app 全量 2105/278/3，+3 pass，已知 fail/errors 不变）
 - 第二百六十五批（M11-C-2）— Inspector 元数据（模型/目标/任务/步骤/等待原因；app 全量 2105/278/3，9800 expect）
+- 第二百六十六批（M11-C-2）— Inspector 计划段（attempts/checkpoints/evidence；app 全量 2105/278/3，9850 expect）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
