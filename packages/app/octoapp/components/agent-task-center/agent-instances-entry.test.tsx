@@ -292,6 +292,30 @@ describe("agent instances titlebar entry", () => {
     }
   })
 
+  test("renders the workbench inline when embedded", () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(AgentInstancesEntry, {
+          sessionID: "ses_owner",
+          instances,
+          language: { t: (key: string) => key },
+          onOpenSession: () => {},
+          embedded: true,
+        }),
+      root,
+    )
+    try {
+      expect(root.querySelector("[data-agent-instances-panel]")).not.toBeNull()
+      expect(root.querySelector("[data-agent-instances-entry]")).toBeNull()
+      expect(root.querySelectorAll("[data-agent-topology-node]")).toHaveLength(4)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
   test("polls the timeline cursor while the timeline tab is visible", async () => {
     const traceFor = mock(async (_sessionID: string, fromSeq?: number) =>
       fromSeq === undefined

@@ -174,6 +174,8 @@ export const taskTextFallback = {
   "task.topology.unassigned": "未分配",
   "task.topology.summary": "{{state}} · {{count}} 步",
   "task.topology.inspect": "查看",
+  "task.topology.empty": "当前会话没有 Agent",
+  "task.workbench.title": "工作台",
 
   // ── agent inspector ─────────────────────────────────────────────────────
   "task.inspector.title": "Agent 详情",

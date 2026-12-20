@@ -24,6 +24,7 @@ import { useSync } from "@/context/sync"
 import { useResponsiveBreakpoints } from "@/components/responsive-layout"
 import { createFileTabListSync } from "@/pages/session/file-tab-scroll"
 import { FileTabContent } from "@/pages/session/file-tabs"
+import { AgentInstancesEntry } from "@/components/agent-task-center/agent-instances-entry"
 import { createOpenSessionFileTab, createSessionTabs, getTabReorderIndex, type Sizing } from "@/pages/session/helpers"
 import { setSessionHandoff } from "@/pages/session/handoff"
 import { useSessionLayout } from "@/pages/session/session-layout"
@@ -144,6 +145,7 @@ export function SessionSidePanel(props: {
     normalizeTab,
     review: reviewTab,
     hasReview: props.canReview,
+    workbench: () => true,
   })
   const contextOpen = tabState.contextOpen
   const openedTabs = tabState.openedTabs
@@ -286,6 +288,9 @@ export function SessionSidePanel(props: {
                           </div>
                         </Tabs.Trigger>
                       </Show>
+                      <Tabs.Trigger value="workbench">
+                        <div>{language.t("task.workbench.title")}</div>
+                      </Tabs.Trigger>
                       <SortableProvider ids={openedTabs()}>
                         <For each={openedTabs()}>{(tab) => <SortableTab tab={tab} onTabClose={tabs().close} />}</For>
                       </SortableProvider>
@@ -340,6 +345,14 @@ export function SessionSidePanel(props: {
                       </Show>
                     </Tabs.Content>
                   </Show>
+
+                  <Tabs.Content value="workbench" class="flex flex-col h-full overflow-hidden contain-strict">
+                    <Show when={activeTab() === "workbench"}>
+                      <div class="relative pt-2 flex-1 min-h-0 overflow-auto">
+                        <AgentInstancesEntry sessionID={params.id} embedded />
+                      </div>
+                    </Show>
+                  </Tabs.Content>
 
                   <Show when={activeFileTab()} keyed>
                     {(tab) => <FileTabContent tab={tab} />}

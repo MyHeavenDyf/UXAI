@@ -1896,6 +1896,8 @@ export const dict = {
   "task.topology.unassigned": "Unassigned",
   "task.topology.summary": "{{state}} · {{count}} steps",
   "task.topology.inspect": "Inspect",
+  "task.topology.empty": "No agents in this session",
+  "task.workbench.title": "Workbench",
   "task.inspector.title": "Agent inspector",
   "task.inspector.close": "Close",
   "task.inspector.identity": "Instance",

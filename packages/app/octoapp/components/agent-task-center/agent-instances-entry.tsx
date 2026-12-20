@@ -64,6 +64,8 @@ export type AgentInstancesEntryViewProps = {
   ) => Promise<void>
   /** Cursor polling interval while the Timeline tab is visible. */
   timelinePollMs?: number
+  /** Render the workbench panel inline (right side panel) instead of a titlebar popover. */
+  embedded?: boolean
 }
 
 /**
@@ -72,7 +74,7 @@ export type AgentInstancesEntryViewProps = {
  * exported so the standalone AT-07 entry can be mounted without a live server.
  */
 export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
-  const [shown, setShown] = createSignal(false)
+  const [shown, setShown] = createSignal(props.embedded ?? false)
   const [selected, setSelected] = createSignal<RuntimeAgentInstance>()
   const [tab, setTab] = createSignal<"inspector" | "timeline" | "dag" | "deliverables" | "usage">("inspector")
   const t = useTaskText(props.t)
@@ -213,31 +215,9 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     }, props.timelinePollMs ?? 2000)
     onCleanup(() => clearInterval(timer))
   })
-  return (
-    <Show when={props.count > 0}>
-      <Popover
-        open={shown()}
-        onOpenChange={setShown}
-        triggerAs="button"
-        triggerProps={{
-          type: "button",
-          "aria-label": props.title,
-          class:
-            "flex items-center justify-center rounded-[6px] transition-colors hover:bg-black/[0.06] active:bg-black/[0.10]",
-          style: { height: "32px", padding: "0 8px", cursor: "pointer", "font-size": "12px", gap: "4px" },
-        }}
-        trigger={
-          <span data-agent-instances-entry style={{ display: "inline-flex", "align-items": "center", gap: "4px" }}>
-            <span>{props.label}</span>
-            <span style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>{props.count}</span>
-          </span>
-        }
-        class="[&_[data-slot=popover-body]]:p-0 w-[320px] max-w-[calc(100vw-40px)] rounded-xl"
-        gutter={4}
-        placement="bottom-end"
-      >
-        <div
-          data-agent-instances-panel
+  const panel = () => (
+    <div
+      data-agent-instances-panel
           style={{
             background: "#fff",
             "border-radius": "12px",
@@ -384,8 +364,44 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
               </>
             )}
           </Show>
-        </div>
-      </Popover>
+    </div>
+  )
+  return (
+    <Show
+      when={props.count > 0}
+      fallback={
+        <Show when={props.embedded}>
+          <div data-agent-workbench-empty style={{ padding: "12px", "font-size": "11px" }}>
+            {t("task.topology.empty")}
+          </div>
+        </Show>
+      }
+    >
+      <Show when={!props.embedded} fallback={panel()}>
+        <Popover
+          open={shown()}
+          onOpenChange={setShown}
+          triggerAs="button"
+          triggerProps={{
+            type: "button",
+            "aria-label": props.title,
+            class:
+              "flex items-center justify-center rounded-[6px] transition-colors hover:bg-black/[0.06] active:bg-black/[0.10]",
+            style: { height: "32px", padding: "0 8px", cursor: "pointer", "font-size": "12px", gap: "4px" },
+          }}
+          trigger={
+            <span data-agent-instances-entry style={{ display: "inline-flex", "align-items": "center", gap: "4px" }}>
+              <span>{props.label}</span>
+              <span style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>{props.count}</span>
+            </span>
+          }
+          class="[&_[data-slot=popover-body]]:p-0 w-[320px] max-w-[calc(100vw-40px)] rounded-xl"
+          gutter={4}
+          placement="bottom-end"
+        >
+          {panel()}
+        </Popover>
+      </Show>
     </Show>
   )
 }
@@ -403,6 +419,8 @@ export function AgentInstancesEntry(
     /** Test/isolated mounts can supply the surrounding titlebar contexts. */
     language?: { t: (key: string, params?: Record<string, string | number>) => string }
     onOpenSession?: (sessionID: string) => void
+    /** Render the workbench inline instead of as a titlebar popover. */
+    embedded?: boolean
   } = {},
 ) {
   const params = props.sessionID === undefined ? useParams() : undefined
@@ -440,6 +458,7 @@ export function AgentInstancesEntry(
       instances={runtime()}
       sessionID={sessionID()}
       count={count()}
+      embedded={props.embedded}
       label={language.t("task.topology.entry")}
       title={language.t("task.topology.title")}
       t={language.t}

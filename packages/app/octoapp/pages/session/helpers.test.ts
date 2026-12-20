@@ -178,4 +178,26 @@ describe("createSessionTabs", () => {
       dispose()
     })
   })
+
+  test("keeps the workbench tab out of file tabs and makes it active", () => {
+    createRoot((dispose) => {
+      const [state] = createStore({
+        active: "workbench" as string | undefined,
+        all: ["file://src/a.ts", "workbench"],
+      })
+      const tabs = createMemo(() => ({ active: () => state.active, all: () => state.all }))
+      const result = createSessionTabs({
+        tabs,
+        pathFromTab: (tab) => (tab.startsWith("file://") ? tab.slice("file://".length) : undefined),
+        normalizeTab: (tab) => (tab.startsWith("file://") ? `norm:${tab.slice("file://".length)}` : tab),
+        workbench: () => true,
+      })
+
+      expect(result.activeTab()).toBe("workbench")
+      expect(result.workbenchOpen()).toBe(true)
+      expect(result.openedTabs()).toEqual(["norm:src/a.ts"])
+      expect(result.activeFileTab()).toBeUndefined()
+      dispose()
+    })
+  })
 })
