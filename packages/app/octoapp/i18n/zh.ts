@@ -1822,6 +1822,7 @@ export const dict = {
   "task.action.force": "确认恢复",
 
   "task.topology.title": "Agent 拓扑",
+  "task.topology.entry": "Agent",
   "task.topology.mainAgent": "主 Agent",
   "task.topology.running": "运行中",
   "task.topology.idle": "空闲",

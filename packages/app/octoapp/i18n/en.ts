@@ -1881,6 +1881,7 @@ export const dict = {
   "task.action.force": "Confirm and resume",
 
   "task.topology.title": "Agent topology",
+  "task.topology.entry": "Agents",
   "task.topology.mainAgent": "Main agent",
   "task.topology.running": "Running",
   "task.topology.idle": "Idle",

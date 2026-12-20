@@ -52,6 +52,13 @@ const mount = (input: AgentTaskPlan, props: Partial<Parameters<typeof AgentTopol
   return { root, dispose }
 }
 
+const mountInstances = (props: Partial<Parameters<typeof AgentTopology>[0]>) => {
+  const root = document.createElement("div")
+  document.body.appendChild(root)
+  const dispose = render(() => createComponent(AgentTopology, props), root)
+  return { root, dispose }
+}
+
 describe("agent topology", () => {
   test("groups steps by the executor the server reports", () => {
     const nodes = buildAgentTopology(
@@ -154,6 +161,54 @@ describe("agent topology", () => {
       parentKey: "owner",
       agent: "octo_make",
     })
+  })
+
+  test("shows the real DSH instance hierarchy with no product plan", () => {
+    const instances = {
+      rootID: "dsh:root",
+      requestedID: "dsh:root",
+      instances: [
+        { instanceID: "dsh:root", productSessionID: "ses_owner", preset: "octo-passthrough", status: "idle", live: true },
+        {
+          instanceID: "dsh:a",
+          productSessionID: "ses_a",
+          parentInstanceID: "dsh:root",
+          preset: "octo_make",
+          agent: "octo_make",
+          status: "running",
+        },
+        {
+          instanceID: "dsh:b",
+          productSessionID: "ses_b",
+          parentInstanceID: "dsh:root",
+          preset: "octo_make",
+          agent: "octo_make",
+          status: "waiting_tool",
+        },
+        {
+          instanceID: "dsh:g",
+          productSessionID: "ses_g",
+          parentInstanceID: "dsh:a",
+          preset: "octo_make",
+          status: "succeeded",
+        },
+      ],
+    }
+    const nodes = buildAgentTopology({ sessionID: "ses_owner", steps: [] }, instances)
+    expect(nodes.map((node) => node.key)).toEqual(["owner", "instance:dsh:a", "instance:dsh:g", "instance:dsh:b"])
+    expect(nodes[1]).toMatchObject({ key: "instance:dsh:a", parentKey: "owner", status: "running" })
+    expect(nodes[2]).toMatchObject({ key: "instance:dsh:g", parentKey: "instance:dsh:a", status: "succeeded" })
+    expect(nodes[3]).toMatchObject({ key: "instance:dsh:b", parentKey: "owner", status: "waiting" })
+
+    const { root, dispose } = mountInstances({ sessionID: "ses_owner", instances })
+    try {
+      expect(root.textContent).toContain("Agent 拓扑")
+      expect(root.querySelectorAll("[data-agent-topology-node]")).toHaveLength(4)
+      expect(root.querySelector('[data-agent-topology-node="instance:dsh:g"]')).not.toBeNull()
+    } finally {
+      dispose()
+      root.remove()
+    }
   })
 
   test("merges a plan step with its real instance and keeps waiting/blocked/lost", () => {

@@ -24,6 +24,9 @@ export type TopologyNodeStatus =
   | "succeeded"
   | "unknown"
 
+/** The plan fields the topology reads; an instance-only view has no steps. */
+type TopologyPlan = Pick<RuntimePlan, "sessionID" | "steps">
+
 const nodeStatusKey: Record<TopologyNodeStatus, TaskTextKey> = {
   running: "task.topology.running",
   idle: "task.topology.idle",
@@ -101,7 +104,7 @@ export type TopologyNode = {
  * else the plan owner. Two steps with the same agent name but no reported
  * session must not be merged into one executor.
  */
-function nodeKeyOf(plan: RuntimePlan, step: RuntimeStep) {
+function nodeKeyOf(plan: TopologyPlan, step: RuntimeStep) {
   if (step.workerSessionID !== undefined && step.workerSessionID !== plan.sessionID) return `session:${step.workerSessionID}`
   if (step.workerSessionID === undefined && step.workerAgent !== undefined) return `step:${step.stepId}`
   return "owner"
@@ -125,7 +128,7 @@ function nodeStatusOf(steps: TopologyNode["steps"]): TopologyNodeStatus {
   return "idle"
 }
 
-export function buildAgentTopology(plan: RuntimePlan, runtime?: RuntimeAgentInstances): TopologyNode[] {
+export function buildAgentTopology(plan: TopologyPlan, runtime?: RuntimeAgentInstances): TopologyNode[] {
   const nodes = new Map<string, TopologyNode>()
   const nodeBySession = new Map<string, string>()
   nodes.set("owner", {
@@ -256,7 +259,7 @@ const nodeStatusColor = (status: TopologyNodeStatus) =>
  * the app's ServerProvider. A missing provider simply means "no live instance
  * data"; it must not make the pure plan topology unrenderable.
  */
-function optionalRuntimeComposition() {
+export function optionalRuntimeComposition() {
   try {
     return useRuntimeComposition()
   } catch {
@@ -265,7 +268,9 @@ function optionalRuntimeComposition() {
 }
 
 export function AgentTopology(props: {
-  plan: RuntimePlan
+  plan?: RuntimePlan
+  /** Session to read instances for when there is no product plan (AT-07 instance entry). */
+  sessionID?: string
   /** Override the live `/agent-instances` read (tests and isolated mounts). */
   instances?: RuntimeAgentInstances
   /** Translator of the surrounding app; the topology falls back to the live provider, then to the source text. */
@@ -277,15 +282,16 @@ export function AgentTopology(props: {
 }): JSX.Element {
   const t = useTaskText(props.t)
   const composition = optionalRuntimeComposition()
+  const topologyPlan = (): TopologyPlan => props.plan ?? { sessionID: props.sessionID, steps: [] }
   const [instances] = createResource(
-    () => (composition !== undefined && props.plan.sessionID !== undefined ? props.plan.sessionID : undefined),
+    () => (composition !== undefined && topologyPlan().sessionID !== undefined ? topologyPlan().sessionID : undefined),
     async (sessionID) => {
       if (composition === undefined) return undefined
       return composition.agentInstances(sessionID).catch(() => undefined)
     },
   )
   const runtime = () => props.instances ?? instances()
-  const nodes = createMemo(() => buildAgentTopology(props.plan, runtime()))
+  const nodes = createMemo(() => buildAgentTopology(topologyPlan(), runtime()))
   const teamFailure = () =>
     runtime()
       ?.instances.find((instance) => instance.teamFailure !== undefined)
