@@ -1,7 +1,7 @@
 # M11-B-6 / G2 工具面快照（DONE / G2 ACHIEVED）
 
 - 日期：2026-12-20（第一百八十、二百、二百零一批）；2026-12-21（第二百六十一批签署）
-- 状态：DONE（G2 ACHIEVED，第二百六十一批签署）——工具面快照 + S2/S3 按 D-C4-7 收口 + 混合 dispatch job 默认开启 + 当前代码 `dd6fcc542` 完整全量；残余 plan Dock BLOCKED（受保护文件）、R-167 测试隔离 flake 开放；M11-C 尚未开始。
+- 状态：DONE（G2 ACHIEVED，第二百六十一批签署）——工具面快照 + S2/S3 按 D-C4-7 收口 + 混合 dispatch job 默认开启 + 当前代码 `dd6fcc542` 完整全量；残余 plan Dock BLOCKED（受保护文件）、R-167 测试隔离 flake 开放；M11-C 签署时尚未开始；第二百六十二批已开始 M11-C-2 后端 trace 首片。
 - 命令（`packages/opencode`，真实 DSH）：
   - 0.3：`OCTO_DSH_BIN=…/dsh03/... OCTO_NODE_BIN=…/.tmp/node24 OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime/service.integration.test.ts -t "exposes the essential DSH tool surface" --timeout 300000`
   - 0.2.2：同上，`OCTO_DSH_BIN=…/.tmp/dsh/...`
@@ -20,9 +20,9 @@
 - **原生 multi-agent 工具在 0.3 与 0.2.2 都模型可见**：`team_task_create/list/get/update`、`get_goal/create_goal/update_goal`、`subagent`/`subagent_fork`/`send_message`/`list_agents`/`wait_agent`、`todo_write`、`job_kill/job_list/job_output`。
 - **产品计划工具仍有 9 个 `octo_plan_*` 暴露**：create/claim/complete/fail/status/ready 已按 board source 做薄包装，cancel 为 plan 级 `beginCancel`，checkpoint/milestone 保持 overlay；D-C4-2 的「逐步下线/S3 收敛」尚未实施；工具面尚未收敛到单一原生面。
 - **版本差异**：0.3 有 `document_*` 三件套；0.2.2 有 `office_*` 三件套与 `working_directory`。两边都保留 `team_task_*`/`goal_*`/`job_*`/`octo_plan_*`。
-- **G2 已签署（第二百六十一批）**：S2/S3 按 D-C4-7 收口；jobs read/kill/start/complete/get/wait 与混合 dispatch job 路径已默认开启；board 默认 `write`；runtime 0.3/0.2.2 当前全量 **742/9/0**；server DSH **311/1/11**（R-167 隔离 flake，隔离复跑 2/0）、in-tree **317/1/5**；AT-07 由标题栏/AgentTopology 证据满足；残余 plan Dock BLOCKED（受保护文件）、R-167 open；M11-C 尚未开始。
+- **G2 已签署（第二百六十一批）**：S2/S3 按 D-C4-7 收口；jobs read/kill/start/complete/get/wait 与混合 dispatch job 路径已默认开启；board 默认 `write`；runtime 0.3/0.2.2 当前全量 **742/9/0**；server DSH **311/1/11**（R-167 隔离 flake，隔离复跑 2/0）、in-tree **317/1/5**；AT-07 由标题栏/AgentTopology 证据满足；残余 plan Dock BLOCKED（受保护文件）、R-167 open；M11-C 签署时尚未开始；第二百六十二批已开始 M11-C-2 后端 trace 首片。
 
-> **G2 报告**：`STAGE_REPORT_G2.md` 已于第二百六十一批签署 G2（按 D-C4-7 与标题栏 AT-07 证据；残余 plan Dock/R-167）；M11-C 尚未开始。
+> **G2 报告**：`STAGE_REPORT_G2.md` 已于第二百六十一批签署 G2（按 D-C4-7 与标题栏 AT-07 证据；残余 plan Dock/R-167）；M11-C 签署时尚未开始；第二百六十二批已开始 M11-C-2 后端 trace 首片。
 
 ## S2 证据（第一百八十七～二百零二批）
 
@@ -41,7 +41,7 @@
 - server DSH 0.3 全量：**311 pass / 1 todo / 11 fail**（323 tests / 54 files，83.27s/83.51s 两次）；已知 10 条 + 1 条 `HttpApi JSON parity` 隔离 flake（expected 2 sessions, received 4；R-167）；该测试单独复跑 **2 pass / 0 fail**；in-tree server 全量 **317 pass / 1 todo / 5 fail**（已知 5 UI fallback）。
 - app 全量：**2102 pass / 278 fail / 3 errors**（2380 tests / 226 files，45.78s）；desktop 全量：**338 pass / 0 fail**（338 tests / 31 files，49.01s）。
 - typecheck：opencode / app / ui / desktop 均 exit 0。
-- 结论：runtime 全绿；server DSH 多 1 条测试隔离 flake（隔离复跑通过、in-tree 全量无此失败，无产品代码路径证据）；G2 已签署（第二百六十一批）；残余 plan Dock/R-167；M11-C 尚未开始。
+- 结论：runtime 全绿；server DSH 多 1 条测试隔离 flake（隔离复跑通过、in-tree 全量无此失败，无产品代码路径证据）；G2 已签署（第二百六十一批）；残余 plan Dock/R-167；M11-C 签署时尚未开始；第二百六十二批已开始 M11-C-2 后端 trace 首片。
 
 ## 全量复验（第二百五十六批，code HEAD `41fb1bcc7`）
 
