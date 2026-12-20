@@ -63,10 +63,17 @@ const JOB = {
 const rootAgent = { id: ROOT, session: { id: ROOT } }
 const childAgent = { id: CHILD, session: { id: CHILD } }
 
-type Calls = { jobsList: string[]; projection: string[]; listTasks: number; goalGet: number }
+type Calls = {
+  jobsList: string[]
+  jobsGet: string[]
+  jobsWait: string[]
+  projection: string[]
+  listTasks: number
+  goalGet: number
+}
 
 function composition(overrides: Record<string, unknown> = {}) {
-  const calls: Calls = { jobsList: [], projection: [], listTasks: 0, goalGet: 0 }
+  const calls: Calls = { jobsList: [], jobsGet: [], jobsWait: [], projection: [], listTasks: 0, goalGet: 0 }
   const base: Record<string, unknown> = {
     agents: {
       get: (id: string) => (id === ROOT ? rootAgent : id === CHILD ? childAgent : undefined),
@@ -92,6 +99,14 @@ function composition(overrides: Record<string, unknown> = {}) {
       list: (caller?: string) => {
         calls.jobsList.push(String(caller))
         return [JOB]
+      },
+      get: (jobId: string, caller?: string) => {
+        calls.jobsGet.push(`${jobId}:${String(caller)}`)
+        return JOB
+      },
+      wait: async (jobId: string, timeoutMs: number, caller?: string) => {
+        calls.jobsWait.push(`${jobId}:${timeoutMs}:${String(caller)}`)
+        return JOB
       },
     },
     sessionProjections: {
@@ -306,6 +321,45 @@ describe("M10-C-4 S1: a live session answers the real shapes", () => {
     expect(status).toBe(200)
     expect(body).toEqual({ live: true, jobs: [JOB] })
     expect(calls.jobsList).toEqual([ROOT])
+  }, 30_000)
+
+  test("one job and its settlement are read for the session id; a cold session is live:false", async () => {
+    const { services, calls } = composition()
+    const url = await start(services)
+    const got = await read(url, `/session/jobs/get?sessionId=${ROOT}&jobId=bash-1`)
+    expect(got.status).toBe(200)
+    expect(got.body).toEqual({ live: true, job: JOB })
+    const waited = await read(url, `/session/jobs/wait?sessionId=${ROOT}&jobId=bash-1&timeoutMs=50`)
+    expect(waited.status).toBe(200)
+    expect(waited.body).toEqual({ live: true, job: JOB })
+    expect(calls.jobsGet).toEqual([`bash-1:${ROOT}`])
+    expect(calls.jobsWait).toEqual([`bash-1:50:${ROOT}`])
+
+    const cold = await read(url, `/session/jobs/get?sessionId=ses_cold&jobId=bash-1`)
+    expect(cold.status).toBe(200)
+    expect(cold.body).toEqual({ live: false })
+    const coldWait = await read(url, `/session/jobs/wait?sessionId=ses_cold&jobId=bash-1`)
+    expect(coldWait.status).toBe(200)
+    expect(coldWait.body).toEqual({ live: false })
+    expect(calls.jobsGet).toHaveLength(1)
+    expect(calls.jobsWait).toHaveLength(1)
+  }, 30_000)
+
+  test("jobs get/wait refuse a missing registry and an invalid wait bound", async () => {
+    const { services } = composition({ jobs: undefined })
+    const url = await start(services)
+    const got = await read(url, `/session/jobs/get?sessionId=${ROOT}&jobId=bash-1`)
+    expect(got.status).toBe(501)
+    expect(got.body).toMatchObject({ error: { code: "NOT_MOUNTED" } })
+    const waited = await read(url, `/session/jobs/wait?sessionId=${ROOT}&jobId=bash-1`)
+    expect(waited.status).toBe(501)
+    expect(waited.body).toMatchObject({ error: { code: "NOT_MOUNTED" } })
+
+    const { services: live } = composition()
+    const url2 = await start(live)
+    const invalid = await read(url2, `/session/jobs/wait?sessionId=${ROOT}&jobId=bash-1&timeoutMs=0`)
+    expect(invalid.status).toBe(400)
+    expect(invalid.body).toMatchObject({ error: { code: "INVALID_REQUEST" } })
   }, 30_000)
 
   test("the subagent tree names the root and reports the tree capacity", async () => {

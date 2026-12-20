@@ -1628,6 +1628,22 @@ export async function readRuntimeJob(sessionID: string, jobId: string, from = 0)
   return runtime.control.jobRead(mapping.dshSessionID, jobId, from)
 }
 
+/** One background job projection (M10-C-4 S1). */
+export async function getRuntimeJob(sessionID: string, jobId: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.job(mapping.dshSessionID, jobId)
+}
+
+/** Wait for one background job to settle or time out (M11-B-3). */
+export async function waitRuntimeJob(sessionID: string, jobId: string, timeoutMs = 10_000) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.waitJob(mapping.dshSessionID, jobId, timeoutMs)
+}
+
 /** Stop one background job on a human's behalf (M11-B-3). */
 export async function killRuntimeJob(sessionID: string, jobId: string) {
   const mapping = mappingFor(sessionID)

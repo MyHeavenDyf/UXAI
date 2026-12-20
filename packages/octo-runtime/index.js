@@ -1205,6 +1205,41 @@ export function apply(ctx, config = {}) {
         throw bridgeError(error)
       }
     },
+    'GET /session/jobs/get': async (url) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const jobId = jobIdOf(url.searchParams.get('jobId'))
+      const jobs = ctx.get('jobs')
+      if (jobs === undefined || typeof jobs.get !== 'function') {
+        throw notMountedError('this composition mounts no job registry')
+      }
+      const agent = liveAgentOf(ctx, sessionId)
+      if (agent === undefined) return { live: false }
+      try {
+        return { live: true, job: jobs.get(jobId, sessionId) }
+      } catch (error) {
+        throw bridgeError(error)
+      }
+    },
+    'GET /session/jobs/wait': async (url) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const jobId = jobIdOf(url.searchParams.get('jobId'))
+      const timeoutRaw = url.searchParams.get('timeoutMs')
+      const timeoutMs = timeoutRaw === null || timeoutRaw === '' ? 10_000 : Number(timeoutRaw)
+      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+        throw invalidRequest('timeoutMs must be a positive finite number')
+      }
+      const jobs = ctx.get('jobs')
+      if (jobs === undefined || typeof jobs.wait !== 'function') {
+        throw notMountedError('this composition mounts no job registry')
+      }
+      const agent = liveAgentOf(ctx, sessionId)
+      if (agent === undefined) return { live: false }
+      try {
+        return { live: true, job: await jobs.wait(jobId, Math.min(timeoutMs, 25_000), sessionId) }
+      } catch (error) {
+        throw bridgeError(error)
+      }
+    },
     'POST /session/jobs/kill': async (_url, body) => {
       const sessionId = sessionIdOf(body?.sessionId)
       const jobId = jobIdOf(body?.jobId)

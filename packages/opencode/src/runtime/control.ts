@@ -131,6 +131,11 @@ export type RuntimeJobRead = {
   read?: Record<string, unknown>
 }
 
+export type RuntimeJobView = {
+  live: boolean
+  job?: Record<string, unknown>
+}
+
 export type RuntimeJobKill = {
   live: boolean
   outcome?: "requested" | "already-finished"
@@ -448,6 +453,22 @@ export class ControlPlane {
     return this.request<RuntimeJobRead>(
       "GET",
       `/session/jobs/read?sessionId=${encodeURIComponent(sessionId)}&jobId=${encodeURIComponent(jobId)}&from=${from}`,
+    )
+  }
+
+  /** One background job projection (M10-C-4 S1). */
+  job(sessionId: string, jobId: string) {
+    return this.request<RuntimeJobView>(
+      "GET",
+      `/session/jobs/get?sessionId=${encodeURIComponent(sessionId)}&jobId=${encodeURIComponent(jobId)}`,
+    )
+  }
+
+  /** Wait for one background job to settle or time out (M11-B-3). */
+  waitJob(sessionId: string, jobId: string, timeoutMs = 10_000) {
+    return this.request<RuntimeJobView>(
+      "GET",
+      `/session/jobs/wait?sessionId=${encodeURIComponent(sessionId)}&jobId=${encodeURIComponent(jobId)}&timeoutMs=${timeoutMs}`,
     )
   }
 
