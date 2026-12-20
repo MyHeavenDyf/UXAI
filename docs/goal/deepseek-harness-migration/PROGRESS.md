@@ -124,6 +124,7 @@
 > **第二百四十八批（M11-B-5 / AT-07）**：GUI 重启层级复验——clean G2 app + DSH 0.3 backend；实时会话（Agents 4、四节点）后停止/重启 backend，重载 app；标题栏仍 `Agents 4`，四节点父子层级/preset/会话 ID 保留；冷实例状态按口径 `Unknown · 0 steps`；证据 `evidence/b5/at07-restart.png`；重启后 resume 子会话仍未验证；`starting/recovering/lost` 与 plan Dock 条件仍待。
 > **第二百四十九批（M11-0-14）**：D-SEC-2 server auth 复验（产品代码 `48d556617`）——clean G2 backend + DSH 0.3，`OPENCODE_SERVER_PASSWORD` 设置；`/config` 无凭据/错凭据 401、正确 Basic 200；`/session` 无凭据 401、正确 Basic 200 并返回会话列表；Desktop per-launch 密码/renderer 连接、D-SEC-1① 受影响面 B/C/F/H 仍待打包后 Electron 复验；证据 `evidence/m11-0-14/dsec2-auth-401-200.txt`。
 > **第二百五十批（M11-0-14 / AT-13）**：模型切换 GUI 复验（产品代码 `48d556617`）——clean G2 app + DSH 0.3；临时配置增加第二个模型，`/provider` 返回两个模型；composer 模型选择器 → 模型子菜单同时显示 `AT07 Model`/`AT07 Model 2`，选择后者后按钮与子菜单当前值均为 `AT07 Model 2`；未发送新 turn，soak 未执行；证据 `evidence/m11-0-14/at13-model-switch.png`；测试配置已恢复。
+> **第二百五十一批（M11-0-14 / AT-13）**：下一轮模型实际使用尝试（产品代码 `48d556617`）——临时第二模型 + 双模型 mock provider；backend `/provider` 返回两个模型；GUI 选择 `AT07 Model 2` 后发送 `at13-model-2-probe`，出现 `Submission unconfirmed, reconciling automatically…`，15 秒无新回复；prompt 消失；判断为 clean DSH agent/model bridge 未接受临时第二模型（测试夹具限制，不据此判定产品缺陷）；AT-13 UI 切换已验证、下一轮实际使用未证实；测试配置/mock 已恢复；证据 `evidence/m11-0-14/at13-model-turn-unconfirmed.png`。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 

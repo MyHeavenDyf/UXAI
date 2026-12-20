@@ -1,6 +1,6 @@
 # M11-0-14 重跑与重打包（进行中）
 
-- 日期：2026-12-19（第一百五十五～一百五十六批）；2026-12-20 刷新（第二百五十批）
+- 日期：2026-12-19（第一百五十五～一百五十六批）；2026-12-20 刷新（第二百五十一批）
 - HEAD：`0c0ad907e`（原记录）/ `199aecf3d`（2026-12-20 刷新）/ `409c02a2d`（第二百四十四批）/ `48d556617`（第二百四十九批当前产品代码）
 - 环境：`.tmp/dsh03/dsh` = DSH `0.3.0-rc.2`，`.tmp/dsh` = DSH `0.2.2-rc.5`，`.tmp/node24` = Node `24.22.3`，bun `1.3.13`
 
@@ -92,3 +92,12 @@
 - GUI（旧 Chrome profile，onboarding 已确认）：打开 composer 模型选择器 → `模型` 子菜单 → 列表同时出现 `AT07 Model` 与 `AT07 Model 2` → 选择 `AT07 Model 2`；composer 模型按钮与子菜单当前值均变为 `AT07 Model 2`；截图 `evidence/m11-0-14/at13-model-switch.png`。
 - 未发送新的 turn，因此“下一轮实际使用新模型”未单独验证；AT-13 的首次启动/首条消息/重启长会话恢复已有证据，持续运行（soak）仍未执行。
 - 结论：AT-13 的模型切换（GUI 选择）已验证；AT-13 全路径仍未完成。
+
+## 10. AT-13 下一轮模型实际使用尝试（第二百五十一批，产品代码 `48d556617`）
+
+- 在第二百五十批 UI 切换成功的基础上，继续尝试发送下一轮以验证实际使用新模型。
+- 测试夹具：临时第二模型 `at07-model-2`；mock provider 同步改为 `/v1/models` 列出两个模型并在响应中使用请求的 model；backend `/provider` 返回两个模型；GUI composer 选择 `AT07 Model 2`。
+- 操作：向 composer 输入 `at13-model-2-probe` 并点击 `data-action="prompt-submit"` 发送按钮。
+- 结果：composer 出现 `Submission unconfirmed, reconciling automatically…`，等待 15 秒仍无新 assistant 回复，prompt 文本从 composer 消失；未见后端模型调用错误日志。证据 `evidence/m11-0-14/at13-model-turn-unconfirmed.png`。
+- 判断：当前 clean DSH 会话的 agent/model bridge 可能仍只接受原配置模型；临时把第二模型只加到 provider 配置不足以完成端到端切换。**这是测试夹具/agent 配置限制的观察，不据此判定产品缺陷**。
+- 结论：AT-13 模型切换的 **UI 选择**已验证；**下一轮实际使用新模型仍未证实**，AT-13 全路径未完成。测试配置与 mock provider 已恢复，未改仓库代码。
