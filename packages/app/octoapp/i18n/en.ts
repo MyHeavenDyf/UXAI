@@ -1904,6 +1904,8 @@ export const dict = {
   "task.inspector.goal": "Goal",
   "task.inspector.currentTask": "Current task",
   "task.inspector.currentStep": "Current step",
+  "task.inspector.modelRequests": "Model requests",
+  "task.inspector.modelSwitch": "Switch",
   "task.inspector.waitingReason": "Waiting reason",
   "task.inspector.waitingTool": "Waiting for tool",
   "task.inspector.waitingAgent": "Waiting for agent",

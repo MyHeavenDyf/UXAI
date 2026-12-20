@@ -1845,6 +1845,8 @@ export const dict = {
   "task.inspector.goal": "目标",
   "task.inspector.currentTask": "当前任务",
   "task.inspector.currentStep": "当前步骤",
+  "task.inspector.modelRequests": "模型请求",
+  "task.inspector.modelSwitch": "切换",
   "task.inspector.waitingReason": "等待原因",
   "task.inspector.waitingTool": "等待工具",
   "task.inspector.waitingAgent": "等待子 Agent",

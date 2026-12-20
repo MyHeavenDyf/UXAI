@@ -63,6 +63,32 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
     const owned = plans.find((plan) => product !== undefined && plan.sessionID === product)
     return owned === undefined ? undefined : { plan: owned, step: undefined }
   }
+  const modelRequests = () => {
+    const requests = (props.trace?.events ?? []).flatMap((event) => {
+      if (event.type !== "request/header") return []
+      const config = (
+        event.data as
+          | { header?: { config?: { provider?: unknown; model?: unknown } } }
+          | undefined
+      )?.header?.config
+      return [
+        {
+          seq: event.seq,
+          provider: typeof config?.provider === "string" ? config.provider : undefined,
+          model: typeof config?.model === "string" ? config.model : undefined,
+        },
+      ]
+    })
+    return requests.map((request, index) => {
+      const previous = requests[index - 1]
+      return {
+        ...request,
+        switched:
+          previous !== undefined &&
+          (previous.provider !== request.provider || previous.model !== request.model),
+      }
+    })
+  }
   return (
     <div
       data-agent-inspector
@@ -197,6 +223,24 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
           )}
         </Show>
       </section>
+      <Show when={modelRequests().length > 0}>
+        <section data-agent-inspector-model-requests style={{ "margin-top": "8px" }}>
+          <div style={{ "font-size": "11px", "font-weight": 600 }}>{t("task.inspector.modelRequests")}</div>
+          <For each={modelRequests()}>
+            {(request) => (
+              <div
+                data-agent-inspector-model-request={request.seq}
+                data-agent-inspector-model-switch={request.switched ? "true" : undefined}
+                style={{ "font-size": "11px", color: "var(--octo-text-tertiary, #9a9a9a)" }}
+              >
+                #{request.seq} {request.provider ?? t("task.inspector.unknown")} /{" "}
+                {request.model ?? t("task.inspector.unknown")}
+                <Show when={request.switched}> {t("task.inspector.modelSwitch")}</Show>
+              </div>
+            )}
+          </For>
+        </section>
+      </Show>
       <Show when={props.loading}>
         <div data-agent-inspector-loading style={{ "margin-top": "6px", "font-size": "11px" }}>
           {t("task.inspector.loading")}

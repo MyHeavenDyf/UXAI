@@ -42,7 +42,20 @@ const trace: RuntimeTrace = {
   dshSessionID: "dsh:a",
   fromSeq: 0,
   limit: 500,
-  events: [],
+  events: [
+    {
+      type: "request/header",
+      seq: 10,
+      time: 10,
+      data: { header: { config: { provider: "octo-m10", model: "model-a" } } },
+    },
+    {
+      type: "request/header",
+      seq: 11,
+      time: 11,
+      data: { header: { config: { provider: "octo-m10", model: "model-b" } } },
+    },
+  ],
   messages: [
     { id: "message-1", role: "user", seq: 1, time: 1, text: "probe" },
     {
@@ -127,6 +140,18 @@ describe("agent inspector", () => {
       expect(root.querySelector('[data-agent-inspector-tool-call="call-1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-message="message-1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-plan-step="build"]')).not.toBeNull()
+      expect(root.querySelector('[data-agent-inspector-model-request="10"]')?.textContent).toContain("model-a")
+      expect(root.querySelector('[data-agent-inspector-model-request="11"]')?.textContent).toContain("model-b")
+      expect(
+        root
+          .querySelector('[data-agent-inspector-model-request="10"]')
+          ?.getAttribute("data-agent-inspector-model-switch"),
+      ).toBeNull()
+      expect(
+        root
+          .querySelector('[data-agent-inspector-model-request="11"]')
+          ?.getAttribute("data-agent-inspector-model-switch"),
+      ).toBe("true")
       expect(root.querySelector("[data-agent-inspector-attempts]")?.textContent).toContain("2/3")
       expect(root.querySelector("[data-agent-inspector-checkpoints]")?.textContent).toContain("1")
       expect(root.querySelector("[data-agent-inspector-evidence]")?.textContent).toContain("ev-1")
