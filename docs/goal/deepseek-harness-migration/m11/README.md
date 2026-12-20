@@ -168,6 +168,7 @@
 | 第二百九十四批 | `19fcafb4b`（M11-C-1 失败影响） | failed/blocked/lost 递归下游并标记 impacted；app 全量 2123/278/3（10449 expect）；泳道/虚拟化/AT-09 未做 |
 | 第二百九十五批 | `01837dd9c`（M11-C-4 右侧工作台） | session 右侧 Workbench tab + embedded AgentInstancesEntry；app 全量 2125/278/3（10464 expect）；GUI/完整四视图/AT-09 未做 |
 | 第二百九十六批 | `01837dd9c`（M11-C-4 可达性复验） | CDP 走查 `/make`：无 Workbench tab，legacy 侧栏未被 MakePage 挂载；新增 R-168；完整布局 BLOCKED（保护文件），本轮无代码 |
+| 第二百九十七批 | `1855a1b57`（M11-C-1 分层视图） | 按依赖深度分组 Layers/List 切换；app 全量 2125/278/3（10482 expect）；虚拟化/泳道列/AT-09 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
