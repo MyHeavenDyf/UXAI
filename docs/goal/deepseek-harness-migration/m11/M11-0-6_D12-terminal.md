@@ -1,6 +1,6 @@
 # M11-0-6 D12① 终端面板接通
 
-- 日期：2026-12-19（第一百四十二批）；2026-12-20 刷新（第二百四十一、二百四十三、二百四十四批）
+- 日期：2026-12-19（第一百四十二批）；2026-12-20 刷新（第二百四十一、二百四十三、二百四十四、二百四十五批）
 - 依据：D12①（接通）/ D12-1①（不挂任何 DSH 终端包）；`m10/M10-D12_plan.md`
 - 代码：
   - `packages/app/octoapp/context/terminal.tsx`
@@ -20,7 +20,7 @@
 2. **目录来源**：`/make/:id` 与 `/insight/:id` 没有 `:dir` 路由参数，`TerminalProvider` 与 `TerminalPanel` 改用 `params.dir || sdk.directory`，保证终端按当前项目目录工作、handoff 生效。
 3. **面板**：两个会话页的会话列底部渲染 `<TerminalPanel />`（高度 0 收起，不占布局）。
 4. **入口**：`/make` header 与 `/insight` `ConversationHeader` 各加一个可见的终端按钮（`TerminalToggleButton`）。
-5. **命令**：`useTerminalCommands` 注册 `terminal.toggle`（ctrl+`）与 `terminal.new`（ctrl+alt+t）；桌面菜单 `terminal.toggle` 通过 `command.trigger` 命中。
+5. **命令**：`useTerminalCommands` 注册 `terminal.toggle`（Ctrl+Backquote）与 `terminal.new`（Ctrl+Alt+T）；桌面菜单 `terminal.toggle` 通过 `command.trigger` 命中。
 6. **不挂 DSH 终端包**：未引入 `dsh-terminal*` / `dsh-tool-terminal`（D12-1①）。
 7. `/pty` ticket + origin 链路：`connectToken` → `x-opencode-ticket` → WebSocket；断线重连沿用 `retry`。**第二百四十三批**修复跨源预检：两套 CORS 栈的静态 `allowHeaders` 补上 `x-opencode-ticket`（未放宽 origin 白名单、未使用 `*`）；否则 dev/跨源渲染器的 `connect-token` 请求被预检拒绝，终端空白。
 
@@ -57,3 +57,8 @@
   - 断线重连：对 `/pty/.../connect` WebSocket 执行 `close(4001)` 后，客户端用新 ticket 重连同一 PTY（新 socket，cursor 231）；`echo d12-reconnect-ok` 输出 `d12-reconnect-ok`（`terminal-reconnect.png`）。
 - 主机 `~/.zshrc` 第 18 行有既有 parse error（非产品问题），不影响 shell 提示与命令执行。
 - **AT-25 结论**：clean G2 app + DSH 0.3 下通过；打包后 Electron 复验仍待 M11-0-14。
+
+## Insight 终端复验（第二百四十五批）
+
+- `/insight/ses_d6c3076b3ffeFICRFFkTPVqOmG` 头部的可见 `Toggle terminal` 按钮打开 `Terminal 1`；`echo d12-insight-open-ok` 输出 `d12-insight-open-ok`（`evidence/m11-0-6/terminal-insight.png`）。D12 在两个目标会话页均可打开并有 shell。
+- headless 下用 CDP 发送 Ctrl+Backquote 未打开终端（面板保持收起）；随后按钮可打开。`terminal.toggle` / `terminal.new` 的注册仍由 `terminal-wiring.test.ts` 覆盖；桌面菜单/真实键盘快捷键仍需 Electron 实机复验。

@@ -547,6 +547,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百四十二批（M11-0-7）— 代码 20e49ac19；make 文件管理页签/voice 听写/insight/studio 标签 i18n；AT-23 GUI File manager/Dictation
 - 第二百四十三批（M11-0-6）— 代码 409c02a2d；PTY ticket CORS 预检修复；AT-25 终端全套手势通过
 - 第二百四十四批（M11-0-14）— CORS 修复后 server 全量复验：DSH 312/1/10、in-tree 317/1/5（同已知）
+- 第二百四十五批（M11-0-7/0-6）— 代码 0d30049f3；Insight 工具标题/占位/文件管理页签 i18n；/insight 终端按钮通过
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
