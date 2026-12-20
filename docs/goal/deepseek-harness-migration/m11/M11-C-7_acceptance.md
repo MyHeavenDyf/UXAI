@@ -32,6 +32,7 @@
 - HTML/图片预览 GUI（预览计划 task_mxwa0pvc_5c9a6ae8）：2 个预览按钮；HTML iframe srcdoc、图片 PNG data URL 均为真实文件内容，无错误。
 - 结果文件下载缺失保护 GUI（同会话）：存在文件下载 31 字节；删除后显示 `file not found` 错误且无 0 字节下载；见 §11。
 - 结果文件下载 GUI（同会话）：Deliverables 3 个下载按钮；缺失文件首次下载 0 字节无错误；写入真实 31 字节文件后下载得到 31 字节；登记 R-169。
+- 静态 UI 检查首片（第三百一十六批）：Deliverables 可对 HTML 交付运行静态检查并按设计/功能/交互分类展示通过/未通过；当前仅单元/组件测试，未做 GUI 走查，也不是自动设计系统验收。
 - 分层 DAG 与 Usage GUI（同会话）：DAG 3 节点/3 层/critical path 3，List 切换正常；Usage Startup 1 ms，Run/Wait/Total Unknown（无 stats/finishedAt，不编造）；Timeline 53 事件、0 时间戳产品事件；未触发失败/阻塞步骤（AT-09 仍未完成）。
 - 项目任务中心批量操作 GUI：选中 AT07 delivery plan 点 Pause -> 选中归零、无错误、服务端 phase=paused；选中 AT07 completed plan 点 Cancel -> 选中归零、无错误、服务端 acceptance=cancelled、phase=cancelled。
 
