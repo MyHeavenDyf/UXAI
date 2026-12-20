@@ -46,6 +46,7 @@ export type AgentTaskStep = {
   checkpoints: unknown[]
   result?: Record<string, unknown>
   verification?: AgentTaskVerification
+  verificationHistory?: AgentTaskVerification[]
   resumeBlocked: boolean
   /**
    * Step-level execution state (M3): the interruption states the server derives

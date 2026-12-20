@@ -120,6 +120,8 @@ export type PlanStep = {
   checkpoints: unknown[]
   result?: Record<string, unknown>
   verification?: Verification
+  /** Prior acceptance verdicts, preserved when a new verdict replaces the current one. */
+  verificationHistory?: Verification[]
   /** True when a side-effect step was interrupted and must be confirmed before it runs again. */
   resumeBlocked: boolean
   /**
@@ -350,6 +352,7 @@ function stepPayload(task: RuntimeTask) {
     lastError?: string
     checkpoints?: unknown[]
     verification?: Verification
+    verificationHistory?: Verification[]
     resumeBlocked?: boolean
     /** Monotonic claim token (P0-09 attempt fencing). */
     fence?: number
@@ -450,6 +453,7 @@ function toStep(task: RuntimeTask, statuses: Map<string, TaskStatus>): PlanStep 
     checkpoints: payload.checkpoints ?? [],
     ...(task.result === undefined ? {} : { result: task.result }),
     ...(payload.verification === undefined ? {} : { verification: payload.verification }),
+    ...(payload.verificationHistory?.length ? { verificationHistory: payload.verificationHistory } : {}),
     resumeBlocked: payload.resumeBlocked === true,
     // M3: explicit interruption states on top of the task machine's statuses.
     state:
@@ -1359,7 +1363,11 @@ export const TaskPlan = {
       throw new Error(`verification for step "${stepId}" needs a detail or an evidence reference`)
     }
     const payload = stepPayload(task)
-    TaskRegistry.update(task.id, { payload: { ...payload, verification: verdict } })
+    const verificationHistory =
+      payload.verification === undefined
+        ? payload.verificationHistory
+        : [...(payload.verificationHistory ?? []), payload.verification]
+    TaskRegistry.update(task.id, { payload: { ...payload, verification: verdict, verificationHistory } })
     publishAfterCommit({ planId, type: "approved", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
     return TaskPlan.status(planId)
     })

@@ -58,6 +58,15 @@ const plan: AgentTaskPlan = {
         approver: "alice",
         files: { "dist/index.html": "2cf24dba5fb0a30e" },
       },
+      verificationHistory: [
+        {
+          passed: false,
+          kind: "manual",
+          detail: "earlier rejection",
+          approver: "bob",
+          files: { "dist/index.html": "1111111111111111" },
+        },
+      ],
     }),
     step({ stepId: "review", title: "review" }),
   ],
@@ -88,6 +97,12 @@ describe("agent deliverables", () => {
       expect(root.querySelector("[data-agent-deliverable-approver]")?.textContent).toContain("alice")
       expect(root.querySelector("[data-agent-deliverable-signed-file]")?.textContent).toContain(
         "dist/index.html @ 2cf24dba5fb0a30e",
+      )
+      expect(root.querySelector("[data-agent-deliverable-verification-history]")?.textContent).toContain(
+        "earlier rejection",
+      )
+      expect(root.querySelector('[data-agent-deliverable-history-file="dist/index.html"]')?.textContent).toContain(
+        "1111111111111111",
       )
       expect(root.querySelector('[data-agent-deliverable="review"] [data-agent-deliverable-empty]')).not.toBeNull()
       const signOff = root.querySelector(

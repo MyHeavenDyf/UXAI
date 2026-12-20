@@ -416,6 +416,25 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                             </For>
                           </div>
                         </Show>
+                        <Show when={(step.verificationHistory?.length ?? 0) > 0}>
+                          <div data-agent-deliverable-verification-history>
+                            <div>{t("task.deliverables.verificationHistory")}</div>
+                            <For each={step.verificationHistory}>
+                              {(prior) => (
+                                <div data-agent-deliverable-verification-history-item>
+                                  {prior.approver ?? "—"} · {prior.detail ?? "—"}
+                                  <For each={Object.entries(prior.files ?? {})}>
+                                    {([path, version]) => (
+                                      <div data-agent-deliverable-history-file={path}>
+                                        {path} @ {version}
+                                      </div>
+                                    )}
+                                  </For>
+                                </div>
+                              )}
+                            </For>
+                          </div>
+                        </Show>
                       </div>
                     )}
                   </Show>
