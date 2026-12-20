@@ -203,6 +203,7 @@
 | 第三百三十批 | `0f12270d5`（M11-C-2 尝试历史） | 计划 complete/fail 写 attemptHistory，Inspector 显示；opencode task-plan 35/0；app 全量 2141/278/3（10725 expect）；逐次 evidence/四视图/GUI 未做 |
 | 第三百三十一批 | `9165e7472`（M11-C-2 尝试证据） | 已结算尝试附带 fence 的 evidence id/kind/command/exitCode，Inspector 显示；opencode task-plan 35/0；app 全量 2141/278/3（10730 expect）；逐次 checkpoint/四视图/GUI 未做 |
 | 第三百三十二批 | `b26ffc6ad`（M11-C-2 尝试 checkpoint） | checkpoint 记录 fence，attemptHistory 关联该次 checkpoint，Inspector 显示数量；opencode task-plan 35/0；app 全量 2141/278/3（10731 expect）；四视图/GUI 未做 |
+| 第三百三十三批 | `37d4e71b7`（M11-C-5 历史文件变化） | 历史验收文件显示当前版本，变化标 Changed；app 全量 2141/278/3（10733 expect）；拒绝处置/源码/合并/AT-10 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 

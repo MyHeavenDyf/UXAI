@@ -205,6 +205,7 @@
 > **第三百三十批（M11-C-2 / 计划尝试历史）**：代码 `0f12270d5`；complete/fail 将 fence/outcome/time（失败含 error）追加到 attemptHistory；Inspector 显示已结算计划尝试；opencode typecheck 0、task-plan 35/0（181 expect）、app typecheck 0、inspector 2/0（37 expect）、app 全量 2141/278/3（2419 tests/234 files，10725 expect；已知 278 fail/3 errors 不变）；逐次 checkpoint/evidence 关联、四视图与 GUI 未做。
 > **第三百三十一批（M11-C-2 / 尝试证据）**：代码 `9165e7472`；complete/fail 的 attemptHistory 附带该 fence 的 host evidence（id/kind/command/exitCode），Inspector 显示；opencode typecheck 0、task-plan 35/0（182 expect）、app typecheck 0、inspector 2/0（38 expect）、app 全量 2141/278/3（2419 tests/234 files，10730 expect；已知 278 fail/3 errors 不变）；逐次 checkpoint 关联/四视图/GUI 未做。
 > **第三百三十二批（M11-C-2 / 尝试 checkpoint 关联）**：代码 `b26ffc6ad`；checkpoint 记录 attempt fence，attemptHistory 记录该 fence 的 checkpoints；Inspector 显示每条尝试的 checkpoint 数；opencode typecheck 0、task-plan 35/0（183 expect）、app typecheck 0、inspector 2/0（39 expect）、app 全量 2141/278/3（2419 tests/234 files，10731 expect；已知 278 fail/3 errors 不变）；M11-C-2 仍 WIP（完整四视图/GUI 未做）。
+> **第三百三十三批（M11-C-5 / 历史验收文件变化标记）**：代码 `37d4e71b7`；历史 verification 中的文件也显示当前版本，内容变化时标 Changed；app typecheck 0、deliverables 7/0（39 expect）、app 全量 2141/278/3（2419 tests/234 files，10733 expect；已知 278 fail/3 errors 不变）；M11-C-5 仍 WIP（拒绝处置/源码/合并/AT-10 未做）。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 

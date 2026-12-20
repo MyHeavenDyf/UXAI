@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百七十一批）
 - 状态：**WIP** — 计划步骤 result、验收结论、Evidence、签收人与结果文件下载首片已落地；文件版本/原型/图片/源码包/ZIP 交付物、自动 UI 一致性检查、合并/处置中心与 AT-10 未完成。
-- 代码：`4b766469c`、`b88f99fc7`（result.files 文件列表）、`99f2e1daa`（成功步骤人工签收）、`3304f59c8`（签收表单 approve/reject + 说明）、`f8625e2f6`（结果文件下载）、`3b8be9ef3`（下载前文件存在校验 / R-169）、`fe2433476`（HTML/图片预览）、`f4ea44e6f`（全部结果打包 ZIP 下载）、`d18b0da32`（静态 UI 一致性检查）、`3b0a1864d`（签收记录文件版本）、`b265cb40a`（当前版本变化标记）、`e04b45a6b`（历史验收记录）
+- 代码：`4b766469c`、`b88f99fc7`（result.files 文件列表）、`99f2e1daa`（成功步骤人工签收）、`3304f59c8`（签收表单 approve/reject + 说明）、`f8625e2f6`（结果文件下载）、`3b8be9ef3`（下载前文件存在校验 / R-169）、`fe2433476`（HTML/图片预览）、`f4ea44e6f`（全部结果打包 ZIP 下载）、`d18b0da32`（静态 UI 一致性检查）、`3b0a1864d`（签收记录文件版本）、`b265cb40a`（当前版本变化标记）、`e04b45a6b`（历史验收记录）、`37d4e71b7`（历史验收文件变化标记）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-deliverables,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -20,6 +20,7 @@
 - 签收文件版本首片：人工签收前计算每个结果文件的 SHA-256 前缀（前 8 字节）并随 Verification.files 保存；Hono/HttpApi approve payload 接受 files；Deliverables 显示已签收文件及版本（`3b0a1864d`）。
 - 版本变化标记：Deliverables 可重新读取当前结果文件并计算同口径版本；已签收文件行显示当前版本，若与签收版本不同则标 Changed/版本已变化；签收与 Check versions 都刷新当前版本，错误可见。尚未做同一步骤多版本证据隔离/历史（`b265cb40a`）。
 - 历史验收记录：再次签收时把被替换的 Verification 移入 verificationHistory（保留 approver/detail/files），当前 verdict 独立；Deliverables 显示历史验收记录及其文件版本；旧签收证据不被覆盖（`e04b45a6b`）。
+- 历史文件变化标记：历史验收记录中的文件也显示当前版本并在内容变化时标 Changed，避免把旧签收误当当前验收（`37d4e71b7`）。
 - 成功且无 verification verdict 的步骤提供「签收」操作：打开内联表单，填写说明后可确认签收（passed:true）或驳回（passed:false）；POST `/agent-tasks/:planId/steps/:stepId/approve`（带 workspace directory）；成功后重新读取真实计划；签收中禁用按钮，失败显示错误。
 - 无 result/verification 的步骤显示显式空态；无计划时显示显式空态；不伪造交付物。
 - titlebar 工作台新增 **Deliverables** tab，与 Inspector/Timeline/DAG 并列；当前 titlebar 已具备四个工作台视图入口（Agent 拓扑 + Inspector/Timeline/DAG/Deliverables）。
@@ -27,9 +28,9 @@
 ## 验证
 
 - app typecheck：**exit 0**。
-- `agent-deliverables.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 40 expect**；文件列表/DAG 联动合入后 entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**；人工签收合入后 deliverables+entry 为 **6 pass / 0 fail / 51 expect**；表单合入后为 **6 pass / 0 fail / 55 expect**；文件下载合入后 deliverables 为 **3 pass / 0 fail / 18 expect**；预览合入后 deliverables 为 **4 pass / 0 fail / 23 expect**；ZIP 下载合入后为 **5 pass / 0 fail / 25 expect**；静态 UI 检查合入后 ui-consistency+deliverables 为 **8 pass / 0 fail / 34 expect**；文件版本合入后 file-version+deliverables 为 **7 pass / 0 fail / 34 expect**；版本变化标记后为 **8 pass / 0 fail / 38 expect**；历史验收合入后 opencode task-plan **35 pass / 0 fail / 180 expect**。
+- `agent-deliverables.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 40 expect**；文件列表/DAG 联动合入后 entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**；人工签收合入后 deliverables+entry 为 **6 pass / 0 fail / 51 expect**；表单合入后为 **6 pass / 0 fail / 55 expect**；文件下载合入后 deliverables 为 **3 pass / 0 fail / 18 expect**；预览合入后 deliverables 为 **4 pass / 0 fail / 23 expect**；ZIP 下载合入后为 **5 pass / 0 fail / 25 expect**；静态 UI 检查合入后 ui-consistency+deliverables 为 **8 pass / 0 fail / 34 expect**；文件版本合入后 file-version+deliverables 为 **7 pass / 0 fail / 34 expect**；版本变化标记后为 **8 pass / 0 fail / 38 expect**；历史验收合入后 opencode task-plan **35 pass / 0 fail / 180 expect**；历史文件变化标记后 deliverables **7 pass / 0 fail / 39 expect**。
 - `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 1323 expect**。
-- app 全量（历史验收记录）：**2141 pass / 278 fail / 3 errors**（2419 tests / 234 files，10719 expect；已知 278 fail/3 errors 不变；主工作树含外部并发 app 改动）。
+- app 全量（历史文件变化标记）：**2141 pass / 278 fail / 3 errors**（2419 tests / 234 files，10733 expect；已知 278 fail/3 errors 不变；主工作树含外部并发 app 改动）。
 - GUI 走查（见 C-7 报告）：真实 DSH 计划会话的 Deliverables 显示计划步骤；queued 且无 result/verification 的步骤显示「No deliverables」；此前 `/agent-tasks` 未带 workspace directory 导致空计划，已由 `2372442f4` 修复。
 - 完成计划 GUI 走查（`ses_d6b2fa3a5ffefrVwXQDczozNAJ`）：plan acceptance accepted，3 步 succeeded，Deliverables 显示 dist/research.md、dist/build.md、dist/review.md；步骤 verify:false。
 - 人工签收 GUI 走查（同会话，one-click 版本）：初始 3 个签收按钮；点击 Research 签收后 POST approve 成功，重新读取计划，Research 显示 `Acceptance passed · manual`、`Signed off in workbench`、`Signed by local-operator:blue-zone-mac`，签收按钮从 3 变 2，无错误。
@@ -64,7 +65,7 @@
 
 - **G-1 交付物**：结果文件可下载、HTML/图片可预览、全部结果可打包 ZIP 下载；文件版本/版本隔离、源码包语义与 ZIP 真实 GUI 下载未做。
 - **G-2 自动验收**：静态 UI 检查首片已做（设计/功能/交互分类列出通过与未通过、不伪造）；设计系统比对、浏览器渲染/真实交互验收与自动完整验收未做；未做 GUI 走查。
-- **G-3 人工签收**：one-click 签收与 approve/reject 表单均已做真实 DSH GUI 走查；签收文件版本（SHA-256 前缀）已保存并显示，当前版本变化会标 Changed；同一步骤多版本证据历史已保存并显示；签收表单的拒绝后处置/合并入口未做；历史验收未做 GUI 走查。
+- **G-3 人工签收**：one-click 签收与 approve/reject 表单均已做真实 DSH GUI 走查；签收文件版本（SHA-256 前缀）已保存并显示，当前版本变化会标 Changed；同一步骤多版本证据历史已保存并显示，历史文件变化也会标 Changed；签收表单的拒绝后处置/合并入口未做；历史验收未做 GUI 走查。
 - **G-4 合并入口**：与副作用处置/needs-operator 的统一处置中心未做。
 - **四视图布局**：titlebar 已有四个工作台 tab，但不是任务书 M11-C-4 的左侧导航/中间对话/右侧四视图完整布局；C-4 仍 WIP。
 - AT-10 未执行；M11-C-5/C-4 均不得宣称 DONE。
