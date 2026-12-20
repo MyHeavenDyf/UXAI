@@ -196,3 +196,12 @@ Screenshots:
    - screenshot: m11c-attempt-history.png
    - Verified: product plan settled attempt history is visible in the real GUI.
      Evidence/checkpoint display paths are covered by unit tests.
+22) UI consistency checks: static + sandboxed render DOM GUI (preview plan)
+   - Replaced dist/index.html with a complete prototype (lang, viewport, title,
+     stylesheet, hover/focus, reduced-motion, h1, image alt, typed button, labelled input).
+   - Deliverables Check UI reported all 17 checks passing in design/functional/
+     interaction categories, including: Rendered heading, Horizontal overflow,
+     Rendered body, Rendered control names.
+   - screenshot: m11c-render-ui-checks.png
+   - Verified: the real GUI runs both static source checks and the sandboxed
+     rendered-DOM checks and lowers them into the categorized result list.

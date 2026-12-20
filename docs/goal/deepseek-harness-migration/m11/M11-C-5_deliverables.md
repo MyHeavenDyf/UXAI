@@ -21,6 +21,7 @@
 - 版本变化标记：Deliverables 可重新读取当前结果文件并计算同口径版本；已签收文件行显示当前版本，若与签收版本不同则标 Changed/版本已变化；签收与 Check versions 都刷新当前版本，错误可见。尚未做同一步骤多版本证据隔离/历史（`b265cb40a`）。
 - 历史验收记录：再次签收时把被替换的 Verification 移入 verificationHistory（保留 approver/detail/files），当前 verdict 独立；Deliverables 显示历史验收记录及其文件版本；旧签收证据不被覆盖（`e04b45a6b`）。
 - 历史文件变化标记：历史验收记录中的文件也显示当前版本并在内容变化时标 Changed，避免把旧签收误当当前验收（`37d4e71b7`）。
+- GUI 走查（第三百五十一批）：用完整原型 HTML 在 Deliverables 点 Check UI，design/functional/interaction 共 17 项全部通过，包含 Rendered heading/body/control names/Horizontal overflow；见 `m11c-render-ui-checks.png` 与 walkthrough §22。
 - 渲染 DOM 检查：用 sandboxed、无脚本的 srcdoc iframe 渲染结果 HTML，检查渲染正文、可访问名称（controls）、横向溢出与 h1 可见性，并与静态检查合并；新增检查项 i18n（`16d1e5a65`）。
 - 逐输入标签校验：修正“文档中任一 label 即视为所有输入已标记”的误判；每个 input 必须是 aria-label/aria-labelledby、按 id 对应的 label[for]、或包裹在 label 内（`4f26f8d33`）。
 - 静态 UI 检查扩展：新增 html lang、title、重复 id、button type、prefers-reduced-motion 检查，继续按 design/functional/interaction 逐项列出 pass/fail（`41849e462`）。
