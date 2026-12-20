@@ -463,7 +463,7 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                       {t("task.inspector.lastError")} {step.lastError}
                     </div>
                   </Show>
-                  <Show when={step.status === "succeeded" && step.verification === undefined && props.onApprove !== undefined}>
+                  <Show when={step.status === "succeeded" && props.onApprove !== undefined}>
                     <Show
                       when={formStep() === step.stepId}
                       fallback={
@@ -479,7 +479,9 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                         >
                           {props.approving === step.stepId
                             ? t("task.deliverables.signingOff")
-                            : t("task.deliverables.signOff")}
+                            : step.verification === undefined
+                              ? t("task.deliverables.signOff")
+                              : t("task.deliverables.resign")}
                         </button>
                       }
                     >

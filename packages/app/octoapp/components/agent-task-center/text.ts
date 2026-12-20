@@ -258,6 +258,7 @@ export const taskTextFallback = {
   "task.deliverables.acceptance": "验收",
   "task.deliverables.approver": "签收人",
   "task.deliverables.signOff": "签收",
+  "task.deliverables.resign": "重新签收",
   "task.deliverables.confirmSignOff": "确认签收",
   "task.deliverables.reject": "驳回",
   "task.deliverables.signOffDetail": "签收说明",

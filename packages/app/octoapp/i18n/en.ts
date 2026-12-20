@@ -1978,6 +1978,7 @@ export const dict = {
   "task.deliverables.acceptance": "Acceptance",
   "task.deliverables.approver": "Signed by",
   "task.deliverables.signOff": "Sign off",
+  "task.deliverables.resign": "Re-sign",
   "task.deliverables.confirmSignOff": "Confirm sign-off",
   "task.deliverables.reject": "Reject",
   "task.deliverables.signOffDetail": "Sign-off note",
