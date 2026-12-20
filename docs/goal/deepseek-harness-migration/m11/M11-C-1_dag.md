@@ -21,6 +21,7 @@
 - `agent-dag.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 38 expect**。
 - `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 811 expect**。
 - app 全量：**2110 pass / 278 fail / 3 errors**（2388 tests / 229 files，9977 expect；已知 278 fail/3 errors 不变，新增 2 条 DAG 测试通过；主工作树含外部并发 app 改动）。
+- GUI 走查（见 C-7 报告）：真实 DSH 计划会话显示 `research → build`、`build → review` 节点/边；此前 `/agent-tasks` 未带 workspace directory 导致空计划，已由 `2372442f4` 修复（根实例 cwd 传入）。
 
 ## 尚未完成
 

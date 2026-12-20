@@ -1,0 +1,41 @@
+# M11-C-7 工作台验收（WIP，真实 DSH GUI 部分走查）
+
+- 日期：2026-12-21（第二百七十五批）
+- 状态：**WIP** — 已在真实 DSH 0.3 会话上走查 titlebar 工作台的 Inspector/Timeline/DAG/Deliverables/Usage；AT-09/AT-10/AT-11 的完整 GUI 路径仍是未完成。
+- 代码：`2372442f4`（workspace directory 修复）；UI 首片见 `fd2bf5ff1`、`c6d4d62fe`、`bdb9a0508`、`f95492077`、`3937d32fb`、`4b766469c`、`079acf850` 等
+- 证据：`m11/evidence/m11-c7-gui/walkthrough.txt` 与同目录截图
+
+## 已验证（真实 DSH）
+
+- 4 Agent 家族会话（`ses_d6b4ab2f8ffeuGMu4C327eEzqq`）：
+  - titlebar Agent topology 显示 4 个实例并打开；
+  - Inspector 显示真实 model/status；
+  - Timeline 读取真实 DSH 事件（本会话 42 条，首屏 `loadMore=false`）；
+  - 无计划时 DAG/Deliverables 显式空态；
+  - Usage 读取真实 `/usage`（tokenUsage projection）与 `sessionStats`。
+- 计划会话（`ses_d6b4701e2ffefGRAqG8cZs4TtE`）：
+  - 通过 `octo_plan_create` 创建 `AT07 delivery plan`（research → build → review）；
+  - Inspector 显示计划与 acceptance；
+  - DAG 显示真实节点与依赖边；
+  - Deliverables 显示计划步骤；queued 且无 result/verification 的步骤显示「No deliverables」；
+  - Usage 显示真实家族用量。
+- 环境：app `:4444`、backend `:4096`、真实 DSH 0.3、AT-07 mock provider `:9999`（只提供 model 响应）、Chrome CDP `:9222`；未触碰受保护的外部 app 文件。
+
+## 走查发现并修复
+
+- `/agent-tasks` 按 workspace `directory` 过滤；titlebar 之前只传 `sessionIDs`，非 server cwd 的工作区会得到空计划，导致 DAG/Deliverables 误显空态。
+- 修复 `2372442f4`：从根 Agent 实例的 `cwd` 取 workspace directory，作为 `directory` query 传给 `/agent-tasks`；入口测试断言该参数。
+- 修复后重新走查，计划节点、依赖边与 Deliverables 步骤出现。
+
+## 尚未验证
+
+- **AT-09 完整路径**：从阻塞步骤进入对应 Agent/工具调用/失败尝试，返回后保留选中项、滚动位置与过滤条件。
+- **AT-10 完整路径**：文件/原型/图片/源码包/ZIP 交付物与版本、自动 UI 一致性验收、人工签收与合并/处置入口。
+- **AT-11 完整路径**：全局任务中心三层结构、按 Goal 汇总的成功/重试/验收率、跨项目/重启后定位与归档。
+- 产品计划事件时间线、断线重连/实时更新、长会话与大规模节点性能。
+- C-4 的左侧导航/中间对话/右侧四视图完整布局。
+- AT-07 的已签收证据仍来自 M11-B；本轮未重做 AT-07 重启路径。
+
+## 结论
+
+- C-7 仍为 **WIP**；AT-09/AT-10/AT-11 不得宣称达成，M11-C 不得宣称 DONE。

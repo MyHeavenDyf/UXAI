@@ -1,0 +1,26 @@
+M11-C-7 GUI partial walkthrough (2026-12-21)
+Harness: app vite :4444, backend :4096, 真实 DSH 0.3 会话，AT-07 mock provider :9999 仅提供 model 响应，Chrome CDP :9222.
+Sessions:
+1) ses_d6b4ab2f8ffeuGMu4C327eEzqq - 4 agent family (root + 3 delegated)
+   - Agent topology opened; Agents 4 / topology nodes 4.
+   - Inspector showed real model/status; Timeline showed real DSH events; loadMore=false (all 42 events in first page).
+   - DAG empty (no plan) / Deliverables empty (no plan) / Usage showed real session token and timing data.
+2) ses_d6b4701e2ffefGRAqG8cZs4TtE - plan session via octo_plan_create
+   - Inspector showed plan "AT07 delivery plan" and plan acceptance state.
+   - DAG nodes true / empty false; edges: research → build, build → review.
+   - Deliverables steps rendered; each queued step "No deliverables" (no result/verification yet).
+   - Usage true with family data.
+Bug found and fixed in code 2372442f4:
+   /agent-tasks scopes plans by workspace directory; titlebar passed only sessionIDs, so for a
+   session outside the server cwd the plan query returned empty and DAG/Deliverables stayed empty.
+   The entry now passes the root agent instance cwd as the directory query. After reload, the plan
+   appears in DAG and Deliverables.
+Not verified (C-7 remains WIP):
+   - blocked step → tool call → failed attempt click-through and selection retention;
+   - file/prototype deliverable versions, automatic UI consistency acceptance, human sign-off;
+   - product plan event timeline, reconnect/live updates;
+   - global task center/Goal overview; long-session/performance; cross-project/restart;
+   - AT-09/AT-10/AT-11 full acceptance.
+Screenshots:
+   agents-4-topology.png (4-agent topology)
+   plan-inspector.png, plan-timeline.png, plan-dag.png, plan-deliverables.png, plan-usage.png

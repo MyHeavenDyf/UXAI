@@ -22,6 +22,7 @@
 - `agent-deliverables.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 40 expect**。
 - `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 835 expect**。
 - app 全量：**2112 pass / 278 fail / 3 errors**（2390 tests / 230 files，10012 expect；已知 278 fail/3 errors 不变，新增 2 条交付测试通过；主工作树含外部并发 app 改动）。
+- GUI 走查（见 C-7 报告）：真实 DSH 计划会话的 Deliverables 显示计划步骤；queued 且无 result/verification 的步骤显示「No deliverables」；此前 `/agent-tasks` 未带 workspace directory 导致空计划，已由 `2372442f4` 修复。
 
 ## 尚未完成
 
