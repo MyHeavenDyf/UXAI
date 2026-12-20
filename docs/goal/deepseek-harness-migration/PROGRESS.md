@@ -49,6 +49,7 @@
 > **第一百八十一批（`5ff53f82c`）**：M11-0-5 R-165②——DSH 会话 workspaceID 持久化：`runtime_session_map.workspace_id` + `Session.Info.workspaceID`；Hono/HttpApi 创建透传 `?workspace=`；in-tree/DSH 0.3 定向各 1 pass，session-map 6 pass，opencode typecheck exit 0。
 > **R-165③ 定位（2026-12-20）**：配置测试 provider 后，lifecycle 测试在 `renameRuntimeSession` 失败：未物化的 DSH 会话 rename 返回 `session not found`；这是产品缺口（创建后尚未 prompt 的 DSH 会话生命周期），不是单纯测试环境问题。
 > **第一百八十二批（`4702a212d`）**：M11-0-5 R-165③——未物化 DSH 会话生命周期：rename 404 时更新产品映射/标题锁；空会话 fork 生成新未物化会话并继承 agent/workspace/title；archive 保留调用方时间戳；单会话读取含归档。DSH 0.3/in-tree lifecycle 各 1 pass，真实 DSH archive service 1 pass，opencode typecheck exit 0。
+> **server 全量尝试（2026-12-20）**：以 `test/test-model` 直跑 `test/server` 在 provider 依赖测试处挂起，已终止；未计入结果，待用有效 provider fixture 重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；

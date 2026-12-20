@@ -26,6 +26,7 @@
 - `packages/app` 全量已跑（2095/278/3，fail/errors 与上一次一致）；工作区含另一并发工作流的未提交 app 改动，结果需注明口径。
 - 0.3 `--dir` 打包 + `verify-packaged-runtime`（本轮仅验证 staged runtime 为 `0.3.0-rc.2` / Node `24.22.3`，未重新打包）。
 - CDP GUI 全路径（AT-13、D-SEC-2、D-SEC-1 受影响面、C-1 四入口、D12 终端、AT-23/26 英文、AT-27 双页）。
+- server 全量（含 R-165②③ 修复后）待用有效 provider fixture 重跑；本轮以 `test/test-model` 直跑在 provider 依赖测试处挂起，已终止，未计入结果。
 - AT-01…AT-24 在 M11 最终 SHA 上重跑/重签；最终 SHA 尚未固定（M11-B/C/D 未做）。
 - M11-D 发布项（R-94 / DMG / 签名 / Windows / 真实 provider / AT-24）按用户 2026-12-20 指示不做。
 
