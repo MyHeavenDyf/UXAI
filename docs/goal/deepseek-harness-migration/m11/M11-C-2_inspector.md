@@ -43,7 +43,7 @@
 - Inspector 已实现 titlebar 入口、身份/状态/模型、目标/任务/步骤/等待原因、对话、turn/step、tool call、错误/加载/空态、计划步骤 attempts/checkpoints/evidence、DSH 每次 assistant attempt（seq+usage）、模型请求序列/切换标记与计划 attemptHistory（fence/outcome/error）；AT-09 核心路径已验证，完整四视图布局仍缺。
 - 后端目前提供真实事件页 + message 视图 + Turn/Step/Tool Call 结构化视图；Attempt 分组、Checkpoint/Evidence 的稳定引用尚未实现（不把 assistant/message 伪造为 Attempt）。
 - M11-C-3 时间线已有 DSH 事件筛选/cursor；C-4 仍是 titlebar 五 tab，不是完整四视图；C-5/C-6 已有首片；C-7 已有真实 DSH GUI 部分走查；AT-09 核心路径已验证，AT-10/AT-11 仍未完成。
-- AT-09 核心路径已验证；M11-C-2 仍 WIP（完整四视图/GUI）。
+- AT-09 核心路径已验证；第三百三十五批 GUI 确认计划尝试历史显示（`#1 · Succeeded`）；M11-C-2 仍 WIP（完整四视图）。
 
 ## 下一步
 

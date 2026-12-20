@@ -633,6 +633,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第三百三十二批（M11-C-2）— 尝试 checkpoint 关联（opencode task-plan 35/0；app 全量 2141/278/3，10731 expect）
 - 第三百三十三批（M11-C-5）— 历史验收文件变化标记（app 全量 2141/278/3，10733 expect）
 - 第三百三十四批（M11-C-5）— 重新签收与历史 GUI（app 全量 2141/278/3，10738 expect）
+- 第三百三十五批（M11-C-2）— 尝试历史 GUI（无代码）
 - 第三百二十一批（M11-C-6）— 全局 Goal 读取（opencode runtime gate 2/0；app 全量 2139/278/3，10681 expect）
 - 第三百二十二批（M11-B-5）— Goal 投影读取修复与全局 Goal GUI（agent-instance 15/0）
 - 第三百二十三批（M11-C-5）— 签收文件版本（app 全量 2140/278/3，10689 expect）

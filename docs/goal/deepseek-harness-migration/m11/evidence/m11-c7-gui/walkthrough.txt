@@ -188,3 +188,11 @@ Screenshots:
    - Verified: UI re-sign populates verificationHistory and old file versions are
      marked changed. Rejection/disposition, merge, source semantics and AT-10
      remain open.
+21) Plan attempt history GUI (C-2)
+   - Prompted at07-preview-plan-probe in a fresh session (ses_d6aa9354cffeDMJ40lVxdPQdil)
+     and opened the resulting plan task_mxwcshg6_8fa11696 in Inspector.
+   - Plan step Preview succeeded; Plan attempt history showed "#1 · Succeeded";
+     Attempts 0/1, Checkpoints 0. No evidence rows were recorded for this probe.
+   - screenshot: m11c-attempt-history.png
+   - Verified: product plan settled attempt history is visible in the real GUI.
+     Evidence/checkpoint display paths are covered by unit tests.
