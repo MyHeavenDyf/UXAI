@@ -1,12 +1,13 @@
 # M11-C-1 / M10-F-1 Agent Tree 与 DAG 同源（WIP，计划依赖图首片）
 
 - 日期：2026-12-21（第二百七十批）
-- 状态：**WIP** — 计划步骤依赖节点/边、阻塞与影响范围、Agent 跳转、关键路径与 AT-09 核心路径已验证；虚拟化、性能与图形化连线未完成。
-- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）、`8a4e99371`（关键路径）、`19fcafb4b`（传递失败影响）、`1855a1b57`（分层视图）、`49414bf51`（分层列布局）、`f4aa763c0`（按 Agent 泳道）、`e59a8b96f`（返回 DAG 保留选中步骤）、`60aabbcd2`（阻塞步骤进入失败依赖 Agent）、`3012d4fa5`（大规模 DAG 有界渲染）、`0670b925e`（隐藏窗口外节点边）
+- 状态：**WIP** — 计划步骤依赖节点/边、阻塞与影响范围、Agent 跳转、关键路径、图形化 SVG 连线与 AT-09 核心路径已验证；真正虚拟化、增量更新与性能测试未完成。
+- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）、`8a4e99371`（关键路径）、`19fcafb4b`（传递失败影响）、`1855a1b57`（分层视图）、`49414bf51`（分层列布局）、`f4aa763c0`（按 Agent 泳道）、`e59a8b96f`（返回 DAG 保留选中步骤）、`60aabbcd2`（阻塞步骤进入失败依赖 Agent）、`3012d4fa5`（大规模 DAG 有界渲染）、`0670b925e`（隐藏窗口外节点边）、`8ce3d1a10`（Graph 视图/SVG 边）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-dag,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
 
+- Graph 视图：节点按依赖层绝对定位，dependsOn 边用 SVG line 绘制；仍受 visibleCount/visibleEdges 有界约束（`8ce3d1a10`）。
 - `AgentDag` 从真实产品计划读取步骤：
   - 节点=步骤（标题、状态、执行者）；
   - 边=`spec.dependsOn`（显示 `from → to`）；

@@ -653,6 +653,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第三百五十三批（M11-C-6）— 模型目录价格 Cost（app 全量 2150/278/3，10871 expect）
 - 第三百五十四批（M11-C-5）— 交付类型分类（app 全量 2150/278/3，10893 expect）
 - 第三百五十五批（M11-C-5）— ZIP manifest（app 全量 2150/278/3，10893 expect）
+- 第三百五十六批（M11-C-1）— 图形 DAG 视图（app 全量 2151/278/3，10902 expect）
 - 第三百四十八批（M11-C-6）— Task Center 计划侧处置（app 全量 2147/278/3，10825 expect）
 - 第三百二十一批（M11-C-6）— 全局 Goal 读取（opencode runtime gate 2/0；app 全量 2139/278/3，10681 expect）
 - 第三百二十二批（M11-B-5）— Goal 投影读取修复与全局 Goal GUI（agent-instance 15/0）

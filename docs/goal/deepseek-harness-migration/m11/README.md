@@ -225,6 +225,7 @@
 | 第三百五十三批 | `5e8d57dfe`（M11-C-6 Cost） | 按 model catalog 价格计算 selected/Goal/Agent Cost，缺价 Unknown；app 全量 2150/278/3（10871 expect）；provider 实际账单/完整 AT-11 未验证 |
 | 第三百五十四批 | `e3ebc70d7`（M11-C-5 交付类型） | 结果文件标为 prototype/image/ZIP-source/source/file；app 全量 2150/278/3（10893 expect）；源码包语义/拒绝处置/合并/AT-10 未做 |
 | 第三百五十五批 | `ac41b595a`（M11-C-5 ZIP manifest） | Download all ZIP 加入 manifest.json（plan/step/agent/attempt/文件类型/签收版本）；app 全量 2150/278/3（10893 expect）；真实源码包/拒绝处置/合并/AT-10 未做 |
+| 第三百五十六批 | `8ce3d1a10`（M11-C-1 图形 DAG） | 新 Graph 视图按层绝对定位并用 SVG 画 dependsOn 边，仍有界；app 全量 2151/278/3（10902 expect）；真正虚拟化/增量/性能未做 |
 | 第三百四十八批 | `10ef870c1`（M11-C-6 计划处置集中） | Task Center 直接对 awaiting_disposition 步骤 completed/terminated/retry，与 needs-operator 回执同处；app 全量 2147/278/3（10825 expect）；Cost/历史/AT-11 未做 |
 
 ## 提交说明索引（M11 实现类提交）
