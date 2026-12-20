@@ -141,6 +141,8 @@ export const dict: Record<string, string> = {
 
   "ui.message.expand": "Expand message",
   "ui.message.collapse": "Collapse message",
+  "ui.markdown.expandCode": "Expand code",
+  "ui.markdown.collapseCode": "Collapse code",
   "ui.message.copy": "Copy",
   "ui.message.copyMessage": "Copy message",
   "ui.message.forkMessage": "Fork to new session",

@@ -120,6 +120,8 @@ export function escapeInlineHtml(text: string): string {
 type CopyLabels = {
   copy: string
   copied: string
+  expand: string
+  collapse: string
 }
 
 const urlPattern = /^https?:\/\/[^\s<>()`"']+$/
@@ -215,7 +217,7 @@ function setCopyState(button: HTMLButtonElement, labels: CopyLabels, copied: boo
   if (label) label.textContent = labels.copy
 }
 
-function createExpandContainer() {
+function createExpandContainer(labels: CopyLabels) {
   const container = document.createElement("div")
   container.setAttribute("data-slot", "markdown-code-expand-container")
   const button = document.createElement("button")
@@ -223,7 +225,7 @@ function createExpandContainer() {
   button.setAttribute("data-slot", "markdown-code-expand")
   const label = document.createElement("span")
   label.setAttribute("data-slot", "markdown-code-expand-label")
-  label.textContent = "展开"
+  label.textContent = labels.expand
   button.appendChild(label)
   button.appendChild(createIcon(iconPaths.chevronDown, "expand-icon"))
   container.appendChild(button)
@@ -261,7 +263,7 @@ function ensureCodeWrapper(
     scrollWrapper.appendChild(block)
     wrapper.appendChild(scrollWrapper)
 
-    wrapper.appendChild(createExpandContainer())
+    wrapper.appendChild(createExpandContainer(labels))
     return
   }
 
@@ -303,7 +305,7 @@ function ensureCodeWrapper(
   }
 
   if (!parent.querySelector(':scope > [data-slot="markdown-code-expand-container"]')) {
-    parent.appendChild(createExpandContainer())
+    parent.appendChild(createExpandContainer(labels))
   }
 }
 
@@ -411,7 +413,7 @@ function updateCodeExpandState(root: HTMLElement) {
   }
 }
 
-function setupCodeExpandHandlers(root: HTMLDivElement, onToggle: (expanded: boolean) => void) {
+function setupCodeExpandHandlers(root: HTMLDivElement, labels: CopyLabels, onToggle: (expanded: boolean) => void) {
   const observer = new ResizeObserver(() => updateCodeExpandState(root))
   observer.observe(root)
 
@@ -426,11 +428,11 @@ function setupCodeExpandHandlers(root: HTMLDivElement, onToggle: (expanded: bool
     if (isExpanded) {
       wrapper.removeAttribute("data-expanded")
       const label = wrapper.querySelector('[data-slot="markdown-code-expand-label"]')
-      if (label) label.textContent = "展开"
+      if (label) label.textContent = labels.expand
     } else {
       wrapper.setAttribute("data-expanded", "true")
       const label = wrapper.querySelector('[data-slot="markdown-code-expand-label"]')
-      if (label) label.textContent = "收起"
+      if (label) label.textContent = labels.collapse
     }
     onToggle(!isExpanded)
   }
@@ -526,6 +528,8 @@ export function Markdown(
     const labels = {
       copy: i18n.t("ui.message.copy"),
       copied: i18n.t("ui.message.copied"),
+      expand: i18n.t("ui.markdown.expandCode"),
+      collapse: i18n.t("ui.markdown.collapseCode"),
     }
     const previewLabel = i18n.t("ui.message.previewFile")
     const temp = document.createElement("div")
@@ -551,7 +555,7 @@ export function Markdown(
         ) {
           toEl.setAttribute("data-expanded", "true")
           const label = toEl.querySelector('[data-slot="markdown-code-expand-label"]')
-          if (label) label.textContent = "收起"
+          if (label) label.textContent = labels.collapse
         }
         if (fromEl.isEqualNode(toEl)) return false
         return true
@@ -563,11 +567,11 @@ export function Markdown(
     if (!copyCleanup)
       copyCleanup = setupCodeCopy(
         container,
-        () => ({ copy: i18n.t("ui.message.copy"), copied: i18n.t("ui.message.copied") }),
+        () => labels,
         () => local.onCodeCopy?.(),
       )
     if (!expandCleanup)
-      expandCleanup = setupCodeExpandHandlers(container, (expanded) => local.onCodeToggle?.(expanded))
+      expandCleanup = setupCodeExpandHandlers(container, labels, (expanded) => local.onCodeToggle?.(expanded))
   })
 
   onCleanup(() => {

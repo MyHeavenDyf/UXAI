@@ -105,6 +105,7 @@ const COLLAPSIBLE_MASK_HEIGHT = 60
 function CollapsibleBubble(props: { children: JSX.Element; maskGradient?: string }): JSX.Element {
   const [expanded, setExpanded] = createSignal(false)
   const [needsExpand, setNeedsExpand] = createSignal(false)
+  const i18n = useI18n()
   let contentRef: HTMLDivElement | undefined
 
   const maskGradient = () =>
@@ -170,7 +171,7 @@ function CollapsibleBubble(props: { children: JSX.Element; maskGradient?: string
                 "line-height": "22px",
               }}
             >
-              <span>收起</span>
+              <span>{i18n.t("ui.message.collapse")}</span>
               <span style={{ display: "inline-flex", "align-items": "center", transform: "rotate(180deg)" }}>
                 {ChevronIcon}
               </span>
@@ -211,7 +212,7 @@ function CollapsibleBubble(props: { children: JSX.Element; maskGradient?: string
             "z-index": "1",
           }}
         >
-          <span>展开</span>
+          <span>{i18n.t("ui.message.expand")}</span>
           <span style={{ display: "inline-flex", "align-items": "center" }}>
             {ChevronIcon}
           </span>

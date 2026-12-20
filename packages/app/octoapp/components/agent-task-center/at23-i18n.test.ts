@@ -568,6 +568,14 @@ describe("M11-0-7 AT-23", () => {
         "../../pages/insight/components/insight-turn.tsx",
         ["withInsightToolTitles(i18n, language.t)", '"insight.tool.read"'],
       ],
+      [
+        "../../../../ui/src/components/message-part.tsx",
+        ['i18n.t("ui.message.expand")', 'i18n.t("ui.message.collapse")'],
+      ],
+      [
+        "../../../../ui/src/components/markdown.tsx",
+        ['i18n.t("ui.markdown.expandCode")', 'i18n.t("ui.markdown.collapseCode")'],
+      ],
     ]
     for (const [path, needles] of sources) {
       const source = await Bun.file(new URL(path, import.meta.url)).text()
@@ -617,6 +625,14 @@ describe("M11-0-7 AT-23", () => {
     ).text()
     expect(insightTurn).not.toContain('"读取文件"')
     expect(insightTurn).not.toContain('"子任务分析"')
+    const uiMessagePart = await Bun.file(
+      new URL("../../../../ui/src/components/message-part.tsx", import.meta.url),
+    ).text()
+    expect(uiMessagePart).not.toContain("<span>展开</span>")
+    expect(uiMessagePart).not.toContain("<span>收起</span>")
+    const uiMarkdown = await Bun.file(new URL("../../../../ui/src/components/markdown.tsx", import.meta.url)).text()
+    expect(uiMarkdown).not.toContain('label.textContent = "展开"')
+    expect(uiMarkdown).not.toContain('label.textContent = "收起"')
   })
 
   test("insight-turn 关键中文标签已改走 i18n", async () => {
