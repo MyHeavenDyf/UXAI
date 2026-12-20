@@ -96,3 +96,8 @@ Screenshots:
      Last error blocked fixture failure; plan phase running, auto continue submitted;
      model requests and turns/tools are present. AT-09 has failure path evidence but is not complete.
    - screenshots: m11c-blocked-dag.png, m11c-blocked-dag-bottom.png, m11c-blocked-inspector.png
+11) Result file download with missing-file guard (R-169 fix)
+   - Existing dist/research.md downloaded 31 bytes, no error.
+   - After removing the file, clicking Download showed
+     "Download failed: Error: file not found: dist/research.md" and produced no 0-byte download.
+   - screenshot: m11c-download-strict.png

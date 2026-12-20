@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百七十一批）
 - 状态：**WIP** — 计划步骤 result、验收结论、Evidence、签收人与结果文件下载首片已落地；文件版本/原型/图片/源码包/ZIP 交付物、自动 UI 一致性检查、合并/处置中心与 AT-10 未完成。
-- 代码：`4b766469c`、`b88f99fc7`（result.files 文件列表）、`99f2e1daa`（成功步骤人工签收）、`3304f59c8`（签收表单 approve/reject + 说明）、`f8625e2f6`（结果文件下载）
+- 代码：`4b766469c`、`b88f99fc7`（result.files 文件列表）、`99f2e1daa`（成功步骤人工签收）、`3304f59c8`（签收表单 approve/reject + 说明）、`f8625e2f6`（结果文件下载）、`3b8be9ef3`（下载前文件存在校验 / R-169）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-deliverables,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -13,7 +13,7 @@
   - `evidence`/`evidenceId`；
   - 人工签收人 `approver`；
   - lastError。
-- `step.result.files` 中的字符串文件路径单独列为交付文件；每条文件可下载（`/file/content` 读取，文本/二进制均走认证客户端），下载失败显示错误；文件版本/原型预览未接入。
+- `step.result.files` 中的字符串文件路径单独列为交付文件；每条文件可下载（`/file/content` 读取，文本/二进制均走认证客户端），下载前校验父目录存在同名 file 节点，缺失时显示错误且不产生 0 字节文件；文件版本/原型预览未接入。
 - 成功且无 verification verdict 的步骤提供「签收」操作：打开内联表单，填写说明后可确认签收（passed:true）或驳回（passed:false）；POST `/agent-tasks/:planId/steps/:stepId/approve`（带 workspace directory）；成功后重新读取真实计划；签收中禁用按钮，失败显示错误。
 - 无 result/verification 的步骤显示显式空态；无计划时显示显式空态；不伪造交付物。
 - titlebar 工作台新增 **Deliverables** tab，与 Inspector/Timeline/DAG 并列；当前 titlebar 已具备四个工作台视图入口（Agent 拓扑 + Inspector/Timeline/DAG/Deliverables）。
@@ -33,7 +33,8 @@
 
 - 真实 DSH 完成计划的 Deliverables 显示 3 个文件下载按钮、无错误。
 - 首次下载时工作区尚无 `dist/research.md`：`/file/content` 返回空 text，浏览器下载 0 字节且无 UI 错误；写入 31 字节真实文件后再次下载，得到 31 字节且内容一致。
-- 发现风险 **R-169**：缺失结果文件与合法空文件在下载路径上不可区分。
+- 初版发现风险 **R-169**：缺失结果文件与合法空文件在下载路径上不可区分。
+- R-169 修复 GUI：已存在文件下载 31 字节无错误；删除文件后点击下载显示 `Download failed: Error: file not found: dist/research.md`，未产生 0 字节下载；见 `evidence/m11-c7-gui/walkthrough.txt` §11 与 `m11c-download-strict.png`。
 - 见 `evidence/m11-c7-gui/walkthrough.txt` §9 与 `m11c-download.png`。
 
 ## 尚未完成
