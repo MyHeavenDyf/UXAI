@@ -111,7 +111,7 @@
 | M11-0-11 C-6 exposed / C-2 | 实现完成 | `m11/M11-0-11_C6-C2.md` | 宿主注入 OCTO_RUNTIME_EXPOSED（5 项开放集）+ 双栈 `/experimental/runtime/capabilities` 路由；真实 DSH 2 个测试 pass；C-2 shell/summarize/share 与 R-144 已记录 |
 | M11-0-12 M10-D 收尾 | 部分完成（D-6/D-9 已实施） | `m11/M11-0-12_M10-D-closeout.md` | worker 立即写 session_id + 事件、hook 去前缀、sidebar/列表错误 UI；loadMore 防重、long-task/perf/reconciler dispose；D-10 保留 listProjections；D-5/D-2/D-4 未执行记录 |
 | M11-0-13 M10-A-1 / M10-0-5 收尾 | 部分（推理档位映射 + 决策记录 + make 空态 gate + 忙时切换提示） | `m11/M11-0-13_M10-A-1-M10-0-5.md` | 推理档位错误码专用 toast；D05 纯前端/刷新即丢；R-122/R-123 记录；make 空态 gate 已接（第一百六十批）；忙时切换「待生效」提示已接（第一百六十一批，双栈 queued-route + 双 composer）；**排队仍仅内存** |
-| M11-0-14 重跑与重打包 | WIP（runtime/server/app/desktop/typecheck 已重跑） | `m11/M11-0-14_rerun.md` | runtime 0.3/0.2.2 673/9/0；server DSH 311/1/11、in-tree 317/1/5；desktop 338/0；app 2075/278/3（fail/errors 同基线）；typecheck exit 0；**0.3 打包/GUI/最终 SHA 重签待补** |
+| M11-0-14 重跑与重打包 | WIP（runtime/server/app/desktop/typecheck 已重跑；2026-12-20 app 刷新） | `m11/M11-0-14_rerun.md` | runtime 0.3/0.2.2 673/9/0；server DSH 311/1/11、in-tree 317/1/5；desktop 338/0；app **2095/278/3**（fail/errors 与上一次 2075/278/3 相同）；typecheck exit 0；**0.3 打包/GUI/最终 SHA 重签待补** |
 | M11-0-15 M10-B 遗留 | **DONE**（打包源固化 + settings-controller 证实激活） | `m11/M11-0-15_M10-B-leftovers.md` | OCTO_DSH_SOURCE 必填、EXPECTED_DSH=0.3.0-rc.2、Node ^24.22.3 \|\| >=26.13.1、supportsDshNode；`/session/composition` 探针显示 0.3 运行期 `settingsController=true`（旧 false 为启动早期假阴性），0.2.2 不挂载 |
 | M11-0-16 账本收口 | WIP（重签已完成，最终复验待 M11-0-14） | 本文件 | 139 批补登；M11 台账/审计脚本（exit 0）；未跟踪 docs 入库、`.icons-cache.json` 忽略；DOD 第 8 行/#9/#10/R-115/R-153 更新；**RELEASE_CHECKLIST §15、FINAL_ACCEPTANCE、AT 主表/0.3 注、TEST_REPORT 指针、README 顶部均已刷新**；最终 SHA 全量复验待 M11-0-14 |
 
@@ -119,7 +119,7 @@
 
 | 条目 | 状态 | 备注 |
 | --- | --- | --- |
-| M11-A-1 重跑试合并 | DONE（仅试合并） | `m11/M11-A-1_trial-merge.md`：HEAD `efc75b205` vs dev `876429e37` → 36 文件 / 133 块；`src/runtime` 0 冲突；旧报告 30/100 |
+| M11-A-1 重跑试合并 | DONE（仅试合并；2026-12-20 刷新） | `m11/M11-A-1_trial-merge.md`：HEAD `199aecf3d` vs dev `876429e37` → 37 文件 / 134 块；`src/runtime` 0 冲突；上一次 36/133，旧报告 30/100 |
 | M11-A-2 集成决策包 | DONE（决策记录；实现待 A-3/A-4） | `m10/DECISIONS_PENDING.md` M11-A-2 节：D-TM-1…4 / D-I4-2…4 / D-I5-1/2 口径冻结 |
 | M11-A-3 冲突解决与保护清单 | 未执行 | |
 | M11-A-4 dev 独有功能与依赖 | 未执行 | |
@@ -213,6 +213,7 @@
 | M11-B-5 E-3 实例接线 | app `agent-topology.test.tsx`、`task-center-a11y-i18n.m10.test.tsx` | 拓扑 10 pass（真实层级/无步骤子实例/状态）；a11y+i18n 11 pass；app typecheck exit 0 |
 | M11-B-5 TeamProjection.failure | `m11-b5-agent-instance.test.ts`；真实 DSH 0.3 `service.integration.test.ts -t "M11-B-5"`；app 拓扑/a11y | 单元 11 pass；真实 DSH 1 pass；拓扑 11 pass；a11y 11 pass；app/opencode typecheck exit 0 |
 | M11-B-6 工具面 | 真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "exposes the essential DSH tool surface"` | 0.3 52 tools / 0.2.2 53 tools；各 1 pass / 19 expect |
+| app 全量（2026-12-20 刷新） | `bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts ./octoapp --timeout 300000` | 2095 pass / 278 fail / 3 errors（2373 用例 / 225 文件，45.35s）；fail/errors 与上一次相同 |
 | M11-0-7 make design-files | `at23-i18n.test.ts`（新增 18 key + 源级接线断言） | 6 pass；app typecheck exit 0 |
 | M11-0-15 | opencode `process.test.ts`（Node 版本矩阵 + 进程）+ 打包脚本默认/显式源 | 5 pass；desktop/opencode typecheck exit 0 |
 | typecheck | `bun typecheck`（packages/desktop、packages/opencode） | desktop exit 0；opencode 修测试类型后 exit 0（见下轮记录） |
