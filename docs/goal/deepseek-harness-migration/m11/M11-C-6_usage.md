@@ -35,6 +35,10 @@
 - 真实 DSH `/usage` 路由测试（两栈）：0.3 **1 pass / 0 fail / 10 expect**、0.2.2 **1 pass / 0 fail / 10 expect**；完整 gate **15 pass / 0 fail**（205 expect）。
 - app 全量：**2121 pass / 278 fail / 3 errors**（2399 tests / 232 files，10400 expect；已知 278 fail/3 errors 不变，新增 2 条用量测试通过；主工作树含外部并发 app 改动）。
 
+## GUI 走查
+
+- 真实 DSH 完成计划（titlebar Usage）：Input/Output/Cache 0、Reasoning/Cost Unknown、Goal Unknown；Timing Startup 1 ms，Run/Wait/Total Unknown（该会话没有 sessionStats/finishedAt，未编造）；见 `evidence/m11-c7-gui/walkthrough.txt` §8 与 `m11c-usage-timing.png`。
+
 ## 尚未完成
 
 - **H-1**：按 Agent 与 Goal 的 token/耗时聚合首片已做（缺成员时合计未知）；usage/projection 已修正为使用 DSH session id（产品 id 会导致 404）；任务成功/失败、重试、计划验收通过与步骤验证通过率已接入（来自真实计划）；模型请求/切换追溯首片已做；启动/运行/等待耗时拆分首片已做（startup=实例→首事件、run=LLM+工具、wait=墙钟-startup-run；缺输入显示未知）；计划/步骤恢复与状态证据首片已做（phase/recoveryEpoch/state/resumeBlocked/effectOutcome）；产品计划逐次 attempt 历史、真实 Cost/Reasoning、全局 Goal 总览/跨项目重启与 AT-11 仍未做；耗时拆与恢复字段未做 GUI 走查。

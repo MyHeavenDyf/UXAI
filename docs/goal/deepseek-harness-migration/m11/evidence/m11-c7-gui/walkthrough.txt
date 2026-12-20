@@ -69,3 +69,13 @@ Screenshots:
    - screenshot: project-tasks-batch.png
    - H-2 still WIP: global Goal overview, cross-project/restart, GUI history scope; batch pause/cancel
      now has GUI evidence.
+8) Layered DAG and usage timing (titlebar workbench, real DSH completed plan)
+   - Agents -> Inspect -> DAG: 3 nodes, 3 dependency layers, "Critical path 3 steps";
+     List toggle showed 3 nodes / 0 layers; Layers restored.
+   - Usage: Input/Output/Cache read/write 0, Reasoning/Cost Unknown; Family Goal Unknown;
+     Timing Startup 1 ms, Run Unknown, Wait Unknown, Total Unknown. This session had no
+     sessionStats/finishedAt data, so run/wait/total were not invented.
+   - Timeline: 53 real DSH events, 0 timestamped product events (this plan has no
+     milestone/checkpoint timestamps).
+   - screenshot: m11c-dag-layers.png, m11c-usage-timing.png
+   - no failure-impact or blocked-step case in this session; AT-09/AT-10/AT-11 still incomplete.

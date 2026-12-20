@@ -26,6 +26,11 @@
 - app 全量（分层视图）：**2125 pass / 278 fail / 3 errors**（2403 tests / 232 files，10482 expect；已知 278 fail/3 errors 不变；主工作树含外部并发 app 改动）。
 - GUI 走查（见 C-7 报告）：真实 DSH 计划会话显示 `research → build`、`build → review` 节点/边；此前 `/agent-tasks` 未带 workspace directory 导致空计划，已由 `2372442f4` 修复（根实例 cwd 传入）。
 
+## GUI 走查
+
+- 真实 DSH 完成计划（titlebar Agents → Inspect → DAG）：3 个节点、3 个依赖层、`Critical path 3 steps`；List 切换后 3 节点/0 层，Layers 可恢复；见 `evidence/m11-c7-gui/walkthrough.txt` §8 与 `m11c-dag-layers.png`。
+- 该会话没有失败/阻塞步骤，因此 failure impact 未在 GUI 中触发；AT-09 仍未完成。
+
 ## 尚未完成
 
 - **布局**：已有按依赖深度的 Layers/List 切换，但 Layers 仍是分组列表，不是虚拟化泳道列/图形化 DAG；虚拟化与增量更新未做。

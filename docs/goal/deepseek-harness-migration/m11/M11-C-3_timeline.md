@@ -26,6 +26,10 @@
 - `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 1151 expect**。
 - app 全量（最新产品事件）：**2122 pass / 278 fail / 3 errors**（2400 tests / 232 files，10422 expect；已知 278 fail/3 errors 不变，新增 3 条时间线测试通过；主工作树含外部并发 app 改动）。
 
+## GUI 走查
+
+- 真实 DSH 完成计划 Timeline：53 条 DSH 事件、0 条时间戳产品事件（该 plan 无 milestone/checkpoint 时间戳）；见 `evidence/m11-c7-gui/walkthrough.txt` §8。
+
 ## 尚未完成
 
 - **产品协作事件**：时间戳 milestone/checkpoint/claim 已并入；Goal/Plan 创建、Agent 启动/委派/接收、完成/回传、Evidence、验收、失败重试、暂停/恢复等无真实时间戳的事件仍未并入/未实现完整事件源。
