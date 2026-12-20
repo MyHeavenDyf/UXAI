@@ -6,7 +6,9 @@ import { useLanguage } from "@/context/language"
 import type { AgentTaskList } from "@/context/agent-task"
 import type { RuntimeAgentInstance, RuntimeAgentInstances, RuntimeTrace } from "@/utils/runtime-composition"
 import { AgentInspector } from "./agent-inspector"
+import { AgentTimeline } from "./agent-timeline"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
+import { useTaskText } from "./text"
 
 /** The titlebar is mounted above the per-session SyncProvider. */
 function optionalSync() {
@@ -40,6 +42,8 @@ export type AgentInstancesEntryViewProps = {
 export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [shown, setShown] = createSignal(false)
   const [selected, setSelected] = createSignal<RuntimeAgentInstance>()
+  const [tab, setTab] = createSignal<"inspector" | "timeline">("inspector")
+  const t = useTaskText(props.t)
   const [trace] = createResource(
     () => {
       const instance = selected()
@@ -103,15 +107,49 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
           />
           <Show when={selected()}>
             {(instance) => (
-              <AgentInspector
-                instance={instance()}
-                trace={trace()}
-                plans={plans()?.items}
-                loading={trace.loading}
-                error={trace.error === undefined ? undefined : String(trace.error)}
-                t={props.t}
-                onClose={() => setSelected(undefined)}
-              />
+              <>
+                <div data-agent-inspector-tabs role="tablist" style={{ "margin-top": "8px", display: "flex", gap: "8px" }}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab() === "inspector"}
+                    data-agent-inspector-tab="inspector"
+                    onClick={() => setTab("inspector")}
+                    style={{ "font-size": "11px", cursor: "pointer" }}
+                  >
+                    {t("task.tabs.inspector")}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab() === "timeline"}
+                    data-agent-inspector-tab="timeline"
+                    onClick={() => setTab("timeline")}
+                    style={{ "font-size": "11px", cursor: "pointer" }}
+                  >
+                    {t("task.tabs.timeline")}
+                  </button>
+                </div>
+                <Show when={tab() === "inspector"}>
+                  <AgentInspector
+                    instance={instance()}
+                    trace={trace()}
+                    plans={plans()?.items}
+                    loading={trace.loading}
+                    error={trace.error === undefined ? undefined : String(trace.error)}
+                    t={props.t}
+                    onClose={() => setSelected(undefined)}
+                  />
+                </Show>
+                <Show when={tab() === "timeline"}>
+                  <AgentTimeline
+                    trace={trace()}
+                    loading={trace.loading}
+                    error={trace.error === undefined ? undefined : String(trace.error)}
+                    t={props.t}
+                  />
+                </Show>
+              </>
             )}
           </Show>
         </div>

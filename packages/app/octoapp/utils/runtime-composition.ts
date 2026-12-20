@@ -129,13 +129,21 @@ export type RuntimeTraceMessage = {
   tool?: { callId: string; name: string; arguments: string; output?: string; isError?: boolean }
 }
 
+/** One raw DSH event in a trace page. */
+export type RuntimeTraceEvent = {
+  type?: string
+  seq?: number
+  time?: number
+  data?: unknown
+}
+
 /** The Inspector trace page returned by the experimental runtime surface. */
 export type RuntimeTrace = {
   sessionID: string
   dshSessionID: string
   fromSeq: number
   limit: number
-  events: unknown[]
+  events: RuntimeTraceEvent[]
   eventState?: unknown
   messages: RuntimeTraceMessage[]
   trace: { turns: RuntimeTraceTurn[]; toolCalls: RuntimeTraceToolCall[] }

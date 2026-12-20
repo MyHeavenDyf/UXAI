@@ -13,7 +13,7 @@ if (typeof transform !== "function") throw new Error("Solid transform is unavail
 plugin({
   name: "agent-instances-entry-dom-test",
   setup(build) {
-    build.onLoad({ filter: /agent-(?:instances-entry|topology|inspector)\.tsx$/ }, async (args) => {
+    build.onLoad({ filter: /agent-(?:instances-entry|topology|inspector|timeline)\.tsx$/ }, async (args) => {
       const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
       if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
         throw new Error("Solid view could not be compiled")
@@ -67,7 +67,10 @@ const trace: RuntimeTrace = {
   dshSessionID: "dsh:a",
   fromSeq: 0,
   limit: 500,
-  events: [],
+  events: [
+    { type: "turn/start", seq: 4, time: 1, data: { turn: 1 } },
+    { type: "tool/call", seq: 5, time: 2, data: { callId: "call-1", name: "bash" } },
+  ],
   messages: [{ id: "message-1", role: "assistant", seq: 1, time: 1, text: "done" }],
   trace: {
     turns: [
@@ -199,6 +202,15 @@ describe("agent instances titlebar entry", () => {
       expect(root.querySelector('[data-agent-inspector-attempt="1:1:1"]')).not.toBeNull()
       expect(plansFor).toHaveBeenCalledWith(["ses_owner", "ses_a"])
       expect(await waitFor(() => root.querySelector('[data-agent-inspector-plan-step="build"]') !== null)).toBe(true)
+      const timelineTab = root.querySelector('[data-agent-inspector-tab="timeline"]') as HTMLButtonElement | null
+      expect(timelineTab).not.toBeNull()
+      timelineTab?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-timeline]") !== null)).toBe(true)
+      expect(root.querySelector('[data-agent-timeline-type="turn/start"]')).not.toBeNull()
+      const inspectorTab = root.querySelector('[data-agent-inspector-tab="inspector"]') as HTMLButtonElement | null
+      inspectorTab?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-inspector]") !== null)).toBe(true)
+      expect(root.querySelector('[data-agent-inspector-turn="1"]')).not.toBeNull()
     } finally {
       dispose()
       root.remove()
