@@ -1,8 +1,8 @@
-# M11-C-1 / M10-F-1 Agent Tree 与 DAG 同源（WIP，计划依赖图首片）
+# M11-C-1 / M10-F-1 Agent Tree 与 DAG 同源（BLOCKED：Task Plan Dock/Card 联动受保护文件）
 
 - 日期：2026-12-21（第二百七十批）
-- 状态：**WIP** — 节点/边、关键路径、失败影响、Agent 跳转、图形化 SVG 连线、列表窗口虚拟化、增量更新与性能测试已验证；层/泳道/Graph 滚动窗口虚拟化未完成；Task Plan Dock/Card 联动受保护文件约束；C-4 完整布局仍 BLOCKED。
-- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）、`8a4e99371`（关键路径）、`19fcafb4b`（传递失败影响）、`1855a1b57`（分层视图）、`49414bf51`（分层列布局）、`f4aa763c0`（按 Agent 泳道）、`e59a8b96f`（返回 DAG 保留选中步骤）、`60aabbcd2`（阻塞步骤进入失败依赖 Agent）、`3012d4fa5`（大规模 DAG 有界渲染）、`0670b925e`（隐藏窗口外节点边）、`8ce3d1a10`（Graph 视图/SVG 边）、`3a9bac7af`（列表窗口虚拟化）、`2bc7e6021`（增量更新测试）
+- 状态：**BLOCKED** — 节点/边、关键路径、失败影响、Agent 跳转、图形化 SVG 连线、列表窗口虚拟化、>500 步自动虚拟列表、增量更新与性能测试已验证；Task Plan Dock/Card 联动需修改受保护 `session-task-plan.tsx`/`task-plan-card.tsx`，owner 未解锁；C-4 完整布局另为 BLOCKED。
+- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）、`8a4e99371`（关键路径）、`19fcafb4b`（传递失败影响）、`1855a1b57`（分层视图）、`49414bf51`（分层列布局）、`f4aa763c0`（按 Agent 泳道）、`e59a8b96f`（返回 DAG 保留选中步骤）、`60aabbcd2`（阻塞步骤进入失败依赖 Agent）、`3012d4fa5`（大规模 DAG 有界渲染）、`0670b925e`（隐藏窗口外节点边）、`8ce3d1a10`（Graph 视图/SVG 边）、`3a9bac7af`（列表窗口虚拟化）、`2bc7e6021`（增量更新测试）、`857cc8636`（>500 步自动虚拟列表）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-dag,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -44,15 +44,11 @@
 - 真实 DSH 计划 `task_mxw9ndj6_85530a28`：research failed、build blocked、review queued；DAG 3 节点/3 层/critical path 3；1 个 blocked、2 个 impacted；research 显示 `Failure impact 2: build, review` 与 lastError，build 显示 `Failure impact 1: review` 与 Blocked；见 `evidence/m11-c7-gui/walkthrough.txt` §10 与 `m11c-blocked-dag*.png`。
 - DAG Inspect research 切到 Inspector，显示 failed 1/1、State failed、lastError；随后用 blocked build 完成 AT-09 核心路径（build blocked -> research Agent -> 工具调用/失败尝试 -> 返回保留 build 选中）。
 
-## 尚未完成
+## 阻塞与剩余
 
-- **布局虚拟化**：List 已按 20 行滚动窗口虚拟化并有 1000 步性能测试；Layers（依赖深度列）/Lanes（Agent 泳道）/Graph 仍是 visibleCount/visibleEdges 有界渲染，未做滚动窗口虚拟化。
-- **联动**：DAG 步骤可选中对应 Agent 并打开 Inspector；AT-09 核心路径已 GUI 验证；Task Plan Dock/Card 联动仍受外部保护文件约束，AI 不得修改/暂存。
-- **四视图**：titlebar 当前为 Agent 拓扑 + Inspector/Timeline/DAG/Deliverables/Usage 五 tab，完整四视图布局属于 M11-C-4 且仍 BLOCKED。
-- 性能测试已覆盖 1000 步列表（初始/滚动后均 20 个节点 DOM）；增量更新测试验证追加步骤后滚动偏移与选中步骤保持。C-1 尚未满足全部布局虚拟化与 Dock/Card 联动 DoD，不得宣称 DONE。
-
-## 下一步
-
-1. 做泳道/分层 DAG 与虚拟化，补失败影响范围可视化；
-2. 补 DAG 虚拟化、图形化连线与性能测试；
-3. 接入 Deliverables 并完成四视图布局。
+- **Task Plan Dock/Card 联动（BLOCKED）**：需要修改受保护并发文件 `session-task-plan.tsx` / `task-plan-card.tsx`；本工作流不得编辑/暂存，需 owner 解锁或提供替代接口。
+- **大规模虚拟化已交付**：>500 步自动进入 20 行列表虚拟窗口；1000 步默认/滚动后均只生成 20 个节点 DOM；<=500 步保留 Layers/Lanes/Graph 有界视图。
+- **增量更新已测**：追加新步骤后滚动偏移与选中步骤保持。
+- **性能测试**：1000 步 DAG 列表虚拟化测试；AT-09 由 C-2/C-3 的联动证据覆盖。
+- **C-4 完整四视图布局**：独立 BLOCKED 项（受保护 `/make` 路由）。
+- C-1 本项 DoD 除受保护 Dock/Card 联动外已完成；不宣称 DONE。
