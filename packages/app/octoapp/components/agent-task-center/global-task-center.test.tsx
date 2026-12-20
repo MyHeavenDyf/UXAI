@@ -5,6 +5,7 @@ import { createComponent } from "solid-js"
 import { render } from "solid-js/web"
 import type { JSX } from "solid-js"
 import type { AgentTaskPlan, AgentTaskStep } from "../../context/agent-task"
+import { SubmitReceipts } from "../../context/submit-receipt"
 
 mock.module("@opencode-ai/ui/popover", () => ({
   Popover: (props: { trigger?: JSX.Element; children?: JSX.Element }): JSX.Element => [props.trigger, props.children],
@@ -201,6 +202,19 @@ describe("global task center", () => {
     } finally {
       dispose()
       root.remove()
+    }
+  })
+
+  test("aggregates needs-operator submit receipts", () => {
+    SubmitReceipts.reset()
+    SubmitReceipts.needsOperator("ses_owner", "msg-1", "automatic reconciliation gave up")
+    const { root, dispose } = mount({})
+    try {
+      expect(root.querySelector("[data-global-task-center-needs-operator]")?.textContent).toContain("1")
+    } finally {
+      dispose()
+      root.remove()
+      SubmitReceipts.reset()
     }
   })
 })

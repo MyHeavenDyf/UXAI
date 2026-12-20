@@ -2080,6 +2080,7 @@ export const dict = {
   "task.center.failedSteps": "Failed steps",
   "task.center.blockedSteps": "Blocked steps",
   "task.center.dispositionSteps": "Awaiting disposition",
+  "task.center.needsOperator": "Needs-operator receipts",
   "task.center.pause": "Pause",
   "task.center.cancel": "Cancel",
   "task.center.selected": "Selected {{count}}",

@@ -2,6 +2,7 @@ import { For, Show, createMemo, createResource, createSignal } from "solid-js"
 import type { JSX } from "solid-js"
 import { Popover } from "@opencode-ai/ui/popover"
 import type { AgentTaskAcceptance, AgentTaskPlan } from "@/context/agent-task"
+import { SubmitReceipts } from "@/context/submit-receipt"
 import { optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
 
@@ -112,6 +113,7 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
     filterTaskPlans(props.plans ?? [], "", "all", "newest", scope()),
   )
   const summary = createMemo(() => summarizeTaskCenter(scopedPlans()))
+  const needsOperatorReceipts = () => SubmitReceipts.needsOperatorCount()
   const items = createMemo(() => filterTaskPlans(props.plans ?? [], query(), acceptance(), sort(), scope()))
   const toggle = (planId: string, checked: boolean) => {
     setSelected((previous) => {
@@ -271,6 +273,9 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
           </div>
           <div data-global-task-center-disposition>
             {t("task.center.dispositionSteps")} {summary().awaitingDispositionSteps}
+          </div>
+          <div data-global-task-center-needs-operator>
+            {t("task.center.needsOperator")} {needsOperatorReceipts()}
           </div>
         </div>
         <Show when={props.onPause !== undefined || props.onCancel !== undefined}>

@@ -127,6 +127,9 @@ export const SubmitReceipts = {
     const index = indexOf(sessionID, messageID)
     return index === -1 ? undefined : store.items[index]
   },
+  needsOperatorCount() {
+    return store.items.filter((item) => item.status === "needs-operator").length
+  },
   reset() {
     setStore("items", [])
   },

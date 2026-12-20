@@ -2021,6 +2021,7 @@ export const dict = {
   "task.center.failedSteps": "失败步骤",
   "task.center.blockedSteps": "阻塞步骤",
   "task.center.dispositionSteps": "待处置步骤",
+  "task.center.needsOperator": "需人工处理回执",
   "task.center.pause": "暂停",
   "task.center.cancel": "取消",
   "task.center.selected": "已选 {{count}}",
