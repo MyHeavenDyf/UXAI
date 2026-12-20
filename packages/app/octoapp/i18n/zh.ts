@@ -1924,6 +1924,7 @@ export const dict = {
   "task.dag.listView": "列表",
   "task.dag.layersView": "分层",
   "task.dag.layer": "层 {{count}}",
+  "task.dag.largePlan": "大计划：列表虚拟化",
   "task.dag.graphView": "图",
   "task.dag.lanesView": "泳道",
   "task.dag.unassigned": "未分配",

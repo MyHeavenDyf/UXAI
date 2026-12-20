@@ -31,6 +31,7 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
   const [listScroll, setListScroll] = createSignal(0)
   const listRowHeight = 84
   const listWindowSize = 20
+  const largePlan = () => (plan()?.steps.length ?? 0) > 500
   const plan = () => {
     const plans = props.plans ?? []
     const instance = props.instance
@@ -288,6 +289,30 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
                   </div>
     )
   }
+  const virtualList = () => (
+    <div
+      data-agent-dag-virtual-list
+      style={{ "max-height": "420px", overflow: "auto", "margin-top": "6px" }}
+      onScroll={(event) => setListScroll(event.currentTarget.scrollTop)}
+    >
+      <div style={{ position: "relative", height: `${listVirtual().total * listRowHeight}px` }}>
+        <For each={listVirtual().steps}>
+          {(step, index) => (
+            <div
+              style={{
+                position: "absolute",
+                top: `${(listVirtual().start + index()) * listRowHeight}px`,
+                left: "0",
+                right: "0",
+              }}
+            >
+              {stepNode(step)}
+            </div>
+          )}
+        </For>
+      </div>
+    </div>
+  )
   return (
     <div data-agent-dag style={{ "margin-top": "8px" }}>
       <div style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>
@@ -361,6 +386,10 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
                 {t("task.dag.graphView")}
               </button>
             </div>
+            <Show
+              when={largePlan()}
+              fallback={
+                <>
             <Show when={view() === "layers"}>
               <div
                 data-agent-dag-layers
@@ -469,29 +498,14 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
                 </div>
               </div>
             </Show>
-            <Show when={view() === "list"}>
-              <div
-                data-agent-dag-virtual-list
-                style={{ "max-height": "420px", overflow: "auto", "margin-top": "6px" }}
-                onScroll={(event) => setListScroll(event.currentTarget.scrollTop)}
-              >
-                <div style={{ position: "relative", height: `${listVirtual().total * listRowHeight}px` }}>
-                  <For each={listVirtual().steps}>
-                    {(step, index) => (
-                      <div
-                        style={{
-                          position: "absolute",
-                          top: `${(listVirtual().start + index()) * listRowHeight}px`,
-                          left: "0",
-                          right: "0",
-                        }}
-                      >
-                        {stepNode(step)}
-                      </div>
-                    )}
-                  </For>
-                </div>
+            <Show when={view() === "list"}>{virtualList()}</Show>
+                </>
+              }
+            >
+              <div data-agent-dag-large-plan style={{ "margin-top": "6px", "font-size": "10px" }}>
+                {t("task.dag.largePlan")}
               </div>
+              {virtualList()}
             </Show>
             <Show when={(plan()?.steps.length ?? 0) > visibleCount()}>
               <button

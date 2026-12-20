@@ -1983,6 +1983,7 @@ export const dict = {
   "task.dag.listView": "List",
   "task.dag.layersView": "Layers",
   "task.dag.layer": "Layer {{count}}",
+  "task.dag.largePlan": "Large plan: virtualized list",
   "task.dag.graphView": "Graph",
   "task.dag.lanesView": "Lanes",
   "task.dag.unassigned": "Unassigned",

@@ -318,4 +318,20 @@ describe("agent plan DAG", () => {
       root.remove()
     }
   })
+
+  test("auto-selects the virtual list for plans over 500 steps", () => {
+    const largePlan: AgentTaskPlan = {
+      ...plan,
+      steps: Array.from({ length: 1000 }, (_, index) => step({ stepId: `s${index}`, title: `s${index}` })),
+    }
+    const { root, dispose } = mount({ plans: [largePlan] })
+    try {
+      expect(root.querySelector("[data-agent-dag-large-plan]")).not.toBeNull()
+      expect(root.querySelector("[data-agent-dag-virtual-list]")).not.toBeNull()
+      expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(20)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })
