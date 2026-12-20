@@ -22,6 +22,7 @@ export const RuntimePaths = {
   composition: "/experimental/runtime/composition",
   capabilities: "/experimental/runtime/capabilities",
   queuedRoute: "/experimental/runtime/session/:sessionID/queued-route",
+  agentInstances: "/experimental/runtime/session/:sessionID/agent-instances",
 } as const
 
 const RuntimeStatus = Schema.Struct({
@@ -159,6 +160,11 @@ export const RuntimeApi = HttpApi.make("runtime").add(
         params: { sessionID: Schema.String },
         success: described(UnknownRecord, "Model switch queued for a busy session's next turn"),
         error: [RuntimeDisabledError, RuntimeSessionNotMappedError],
+      }),
+      HttpApiEndpoint.get("agentInstances", RuntimePaths.agentInstances, {
+        params: { sessionID: Schema.String },
+        success: described(UnknownRecord, "Agent instances of one session family"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
       }),
       HttpApiEndpoint.get("events", RuntimePaths.events, {
         params: { sessionID: Schema.String },

@@ -16,6 +16,7 @@ import {
 import { buildMessageViews, readTokenUsage } from "@/runtime/read-model"
 import {
   exportRuntimeSessionLog,
+  getRuntimeAgentInstances,
   getRuntimeCapabilities,
   getRuntimeComposition,
   getRuntimeGoal,
@@ -305,6 +306,23 @@ export const RuntimeRoutes = () =>
         if (!runtimeEnabled()) return c.json(disabled(), 503)
         const { sessionID } = c.req.valid("param")
         const payload = getRuntimeQueuedRoute(sessionID)
+        if (!payload) return c.json(notMapped(sessionID), 404)
+        return c.json(payload)
+      },
+    )
+    .get(
+      "/session/:sessionID/agent-instances",
+      describeRoute({
+        summary: "Agent instances of one session family",
+        operationId: "runtime.agentInstances",
+        responses: { 200: { description: "Agent instances", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const payload = await bridged(() => getRuntimeAgentInstances(sessionID))
+        if (payload === "not-mounted") return c.json(notMounted("this composition mounts no agent registry"), 501)
         if (!payload) return c.json(notMapped(sessionID), 404)
         return c.json(payload)
       },

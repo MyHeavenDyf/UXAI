@@ -327,6 +327,51 @@ describeM10("M10-0-4 experimental runtime routes", () => {
       toolResultPruner: false,
     })
   }, 120_000)
+
+  test("M11-B-5: both HTTP stacks expose the mapped session's agent instances", async () => {
+    const { createRuntimeSession } = await import("../../src/runtime/session-view")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const legacy = await appFor("hono")
+    const effect = await appFor("effect-httpapi")
+
+    const created = await createRuntimeSession({ directory: workspace, title: "m11 b5 route" })
+    const dshSessionID = RuntimeSessionMap.byOctoSession(created.id)!.dshSessionID
+    const unmapped = SessionID.descending()
+    const path = (id: string) => `/experimental/runtime/session/${id}/agent-instances`
+
+    const [legacyResponse, effectResponse] = await Promise.all([
+      legacy.request(path(dshSessionID)),
+      effect.request(path(dshSessionID)),
+    ])
+    const legacyBody = (await legacyResponse.json()) as Record<string, unknown>
+    expect(effectResponse.status).toBe(legacyResponse.status)
+    expect(await effectResponse.json()).toEqual(legacyBody)
+    expect(legacyResponse.status).toBe(200)
+    expect(legacyBody).toMatchObject({
+      requestedID: `dsh:${dshSessionID}`,
+      rootID: `dsh:${dshSessionID}`,
+    })
+    const instances = legacyBody.instances as Array<Record<string, unknown>>
+    // A mapped but never-materialized session keeps its durable identity and is
+    // not shown as idle/live.
+    expect(
+      instances.some(
+        (item) =>
+          item.id === `dsh:${dshSessionID}` &&
+          item.dshSessionID === dshSessionID &&
+          item.productSessionID === created.id &&
+          item.status === "unknown",
+      ),
+    ).toBe(true)
+
+    const [legacyMissing, effectMissing] = await Promise.all([
+      legacy.request(path(unmapped)),
+      effect.request(path(unmapped)),
+    ])
+    expect(effectMissing.status).toBe(legacyMissing.status)
+    expect(legacyMissing.status).toBe(404)
+    expect(await effectMissing.json()).toEqual(await legacyMissing.json())
+  }, 240_000)
 })
 
 describe("M10-0-4 experimental runtime routes with the switch off", () => {
@@ -358,7 +403,14 @@ describe("M10-0-4 experimental runtime routes with the switch off", () => {
             expect(await events.json()).toMatchObject({ error: { code: "runtime/disabled" } })
 
             // M10-C-4 S1: the read-only bridge must not start a runtime either.
-            for (const route of ["team-tasks", "goal", "jobs", "subagent-tree", "queued-route"]) {
+            for (const route of [
+              "team-tasks",
+              "goal",
+              "jobs",
+              "subagent-tree",
+              "queued-route",
+              "agent-instances",
+            ]) {
               const bridged = await app.request(`/experimental/runtime/session/${sessionID}/${route}`)
               expect(bridged.status).toBe(503)
               expect(await bridged.json()).toMatchObject({ error: { code: "runtime/disabled" } })

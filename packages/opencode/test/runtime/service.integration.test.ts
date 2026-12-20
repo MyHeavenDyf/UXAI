@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { createServer, type Server } from "node:http"
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises"
 import { spawn } from "node:child_process"
 import os from "node:os"
 import path from "node:path"
+import type { RuntimeAgentInstance } from "../../src/runtime/agent-instance"
 
 const DSH_BIN = process.env.OCTO_DSH_BIN
 const describeService = DSH_BIN ? describe : describe.skip
@@ -1434,6 +1435,55 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     const after = await runtime.control.teamTasks(sessionId)
     expect(after.enabled).toBe(true)
     expect(after.tasks?.some((task) => task.id === created.task.id)).toBe(true)
+  }, 240_000)
+
+  test("M11-B-5: agent instances carry DSH identity, route and live state; a cold instance stays unknown", async () => {
+    const { createRuntimeSession, promptRuntimeSession, getRuntimeAgentInstances } = await import(
+      "../../src/runtime/session-view"
+    )
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const { isDsh03, readDshVersion } = await import("../../src/runtime/profile")
+    const dsh03 = isDsh03(await readDshVersion(process.env.OCTO_DSH_BIN!))
+
+    const created = await createRuntimeSession({ directory: workspace, title: "m11 b5 instance" })
+    const mapping = RuntimeSessionMap.byOctoSession(created.id)!
+    await promptRuntimeSession(created.id, [{ type: "text", text: "instance probe" }], {
+      route: { provider: "octo-service", model: "service-model" },
+    })
+
+    let instance: RuntimeAgentInstance | undefined
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const view = await getRuntimeAgentInstances(created.id)
+      instance = view?.instances.find((item) => item.dshSessionID === mapping.dshSessionID)
+      if (instance?.status === "idle") break
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    expect(instance).toMatchObject({
+      id: `dsh:${mapping.dshSessionID}`,
+      dshSessionID: mapping.dshSessionID,
+      productSessionID: created.id,
+      provider: "octo-service",
+      model: "service-model",
+      status: "idle",
+      live: true,
+      running: false,
+    })
+    // DSH canonicalizes the session's cwd (the temp dir may be a symlink).
+    expect(await realpath(instance!.cwd!)).toBe(await realpath(workspace))
+    expect(instance?.startedAt).toBeGreaterThan(0)
+    if (dsh03) expect(instance?.preset).toBeString()
+    else expect(instance?.preset).toBeUndefined()
+
+    // E-4: the durable identity survives without a live agent; it must never
+    // be presented as an idle, live instance.
+    const cold = await createRuntimeSession({ directory: workspace, title: "m11 b5 cold" })
+    const coldView = await getRuntimeAgentInstances(cold.id)
+    const coldInstance = coldView?.instances.find((item) => item.productSessionID === cold.id)
+    expect(coldInstance).toMatchObject({
+      id: `dsh:${RuntimeSessionMap.byOctoSession(cold.id)!.dshSessionID}`,
+      status: "unknown",
+    })
+    expect(coldInstance?.live).not.toBe(true)
   }, 240_000)
 
   test("fires the session-idle hook and runs memory extraction for the DSH session", async () => {

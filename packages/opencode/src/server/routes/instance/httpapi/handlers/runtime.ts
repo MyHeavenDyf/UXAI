@@ -21,6 +21,7 @@ import {
   exportRuntimeSessionLog,
   getRuntimeCapabilities,
   getRuntimeComposition,
+  getRuntimeAgentInstances,
   getRuntimeGoal,
   getRuntimeJobs,
   getRuntimeQueuedRoute,
@@ -176,6 +177,15 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
         Effect.gen(function* () {
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const payload = getRuntimeQueuedRoute(ctx.params.sessionID)
+          if (!payload) return yield* Effect.fail(notMapped(ctx.params.sessionID))
+          return payload as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("agentInstances", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const payload = yield* bridged(() => getRuntimeAgentInstances(ctx.params.sessionID))
+          if (payload === "not-mounted") return yield* Effect.fail(notMounted("this composition mounts no agent registry"))
           if (!payload) return yield* Effect.fail(notMapped(ctx.params.sessionID))
           return payload as unknown as Record<string, unknown>
         }),

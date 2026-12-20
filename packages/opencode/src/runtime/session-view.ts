@@ -26,6 +26,15 @@ import { and, eq, or } from "drizzle-orm"
 import { Dispatch } from "./dispatch"
 import { forgetSessionClaims } from "./task-plan"
 import { RuntimeInstances, RuntimeTurns } from "./runtime-registry"
+import {
+  agentInstanceEnrichment,
+  agentInstanceFacts,
+  agentInstanceFamily,
+  agentInstanceID,
+  buildAgentInstance,
+  type AgentInstanceCatalogEntry,
+  type AgentInstanceFacts,
+} from "./agent-instance"
 import { Evidence } from "./evidence"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Todo } from "@/session/todo"
@@ -1431,6 +1440,101 @@ export async function getRuntimeTeamTasks(sessionID: string) {
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   return runtime.control.teamTasks(mapping.dshSessionID)
+}
+
+/**
+ * M11-B-5 / M10-E (E-1 / E-2): the Agent Instances of one session's family.
+ *
+ * The identity facts come from DSH's session headers/list summaries and the
+ * product mapping; the live projections enrich timing, catalog, goal and task
+ * ownership. A cold instance stays visible with its durable identity, but its
+ * status is `unknown` — never `idle`. `undefined` means the id is not a mapped
+ * runtime session and the routes answer 404.
+ */
+export async function getRuntimeAgentInstances(sessionID: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  const [persistence, summaries] = await Promise.all([
+    runtime.control.persistence(),
+    runtime.control.listAllSessions(),
+  ])
+  const facts = agentInstanceFacts({
+    headers: persistence.sessions ?? [],
+    summaries,
+    mappings: RuntimeSessionMap.list(),
+  })
+  const family = agentInstanceFamily(facts, mapping.dshSessionID)
+  if (family.ids.length === 0) {
+    return {
+      rootID: undefined,
+      requestedID: agentInstanceID(mapping.dshSessionID),
+      instances: [],
+    }
+  }
+  const byID = new Map(facts.map((fact) => [fact.dshSessionID, fact]))
+  const enrich = new Map<string, Partial<AgentInstanceFacts>>()
+  const catalogs = new Map<string, AgentInstanceCatalogEntry[]>()
+  const tasks: Array<{
+    id: string
+    subject: string
+    status: string
+    revision?: number
+    ownerId?: string
+  }> = []
+
+  await Promise.all(
+    family.ids.map(async (id) => {
+      const fact = byID.get(id)
+      if (fact?.live !== true) return
+      const [projection, state] = await Promise.all([
+        runtime.control
+          .projection(id, "subagentTiming,subagentCatalog,goal,agentTeam")
+          .catch(() => undefined),
+        runtime.control.state(id).catch(() => undefined),
+      ])
+      const enriched = agentInstanceEnrichment(projection?.values as Record<string, unknown> | undefined)
+      if (enriched.catalog.length > 0) catalogs.set(id, enriched.catalog)
+      tasks.push(...enriched.tasks)
+      enrich.set(id, {
+        ...(enriched.timing === undefined ? {} : { timing: enriched.timing }),
+        ...(enriched.goal === undefined ? {} : { goal: enriched.goal }),
+        queued: (state?.queue?.length ?? 0) > 0 || (state?.pendingInput?.length ?? 0) > 0,
+      })
+    }),
+  )
+
+  for (const id of family.ids) {
+    const parent = byID.get(id)?.parentDSHSessionID
+    if (parent === undefined) continue
+    const entry = catalogs.get(parent)?.find((candidate) => candidate.id === id)
+    if (entry !== undefined) enrich.set(id, { ...(enrich.get(id) ?? {}), catalog: entry })
+  }
+
+  for (const id of family.ids) {
+    const owned = tasks.filter((task) => task.ownerId === id)
+    const current = owned.find((task) => task.status === "in_progress") ?? owned[owned.length - 1]
+    if (current === undefined) continue
+    const { ownerId: _ownerId, ...task } = current
+    enrich.set(id, { ...(enrich.get(id) ?? {}), currentTask: task })
+  }
+
+  return {
+    rootID: family.rootID === undefined ? undefined : agentInstanceID(family.rootID),
+    requestedID: agentInstanceID(mapping.dshSessionID),
+    instances: family.ids.map((id) => {
+      const fact = byID.get(id)
+      if (fact === undefined) throw new Error(`agent instance fact ${id} disappeared`)
+      const runtimeInstance = RuntimeInstances.forSession(id)
+      const turn = RuntimeTurns.get(id)
+      return buildAgentInstance({
+        ...fact,
+        ...(enrich.get(id) ?? {}),
+        ...(runtimeInstance === undefined ? {} : { runtimeInstanceID: runtimeInstance.instanceID }),
+        ...(turn === undefined ? {} : { currentTurn: turn.turn, currentStep: turn.step }),
+      })
+    }),
+  }
 }
 
 /** Create one task on DSH's native task board (M11-B-3, C-4 S2). */
