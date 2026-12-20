@@ -24,7 +24,8 @@
 ## 3. 未执行 / 待做
 
 - `packages/app` 全量已跑（2095/278/3，fail/errors 与上一次一致）；工作区含另一并发工作流的未提交 app 改动，结果需注明口径。
-- 0.3 `--dir` 打包 + `verify-packaged-runtime`（本轮仅验证 staged runtime 为 `0.3.0-rc.2` / Node `24.22.3`，未重新打包）。
+- **现有 0.3 包验证通过（2026-12-20）**：`dist/mac-arm64/Octo Agent Dev.app` 为 DSH `0.3.0-rc.2` / Node `24.22.3`；`node scripts/verify-packaged-runtime.mjs --app …` → `PACKAGED_RUNTIME {... "usesPackagedNode":true,"healthOk":true,"rejectsMissingToken":true,"dshVersionMatches":true,"ok":true}`；`bun scripts/verify-runtime-resources.ts` → ok。
+- 当前 HEAD 尚未重新打包（现有包早于 HEAD，且工作区含并发 app 改动）；最终 SHA 重打包仍待做。
 - CDP GUI 全路径（AT-13、D-SEC-2、D-SEC-1 受影响面、C-1 四入口、D12 终端、AT-23/26 英文、AT-27 双页）。
 - server 全量（含 R-165②③ 修复后）待用有效 provider fixture 重跑；本轮以 `test/test-model` 直跑在 provider 依赖测试处挂起，已终止，未计入结果。
 - AT-01…AT-24 在 M11 最终 SHA 上重跑/重签；最终 SHA 尚未固定（M11-B/C/D 未做）。
