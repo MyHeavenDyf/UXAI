@@ -478,6 +478,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `64a1a317d` — M11-B-5 AT-07 原生嵌套委派与三层实例树
 - `a3d9333fa` — M11-0-7 make 项目文件面板 i18n
 - `153974861` — M11-B-5 E-3 拓扑接入真实 Agent Instance 数据
+- `1ee462a36` — M11-B-5 TeamProjection.failure 透出到 Agent Instance/拓扑
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
