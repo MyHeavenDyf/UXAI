@@ -130,4 +130,10 @@
 - `test/runtime`（未设置 DSH env）：**581 pass / 242 skip / 0 fail**（823 tests / 102 files，40.89s），exit 0；这是 in-tree 口径，不替代 0.3/0.2.2 DSH 全量。
 - `packages/desktop` typecheck：exit 0；desktop 全量 **338 pass / 0 fail / 816 expect**（31 files，49.09s），exit 0。
 - `packages/app` 最近一次全量（签收时间批）：**2152 pass / 278 fail / 3 errors**（2430 tests / 234 files，10914 expect）；app 仍含外部并发改动。
-- 未重打包、未执行最终 SHA GUI 全路径、未执行 D-SEC-2/D-SEC-1① Desktop 检查；server DSH 0.3 全量未在本批重跑。M11-0-14 仍未完成。
+- 未重打包、未执行最终 SHA GUI 全路径、未执行 D-SEC-2/D-SEC-1① Desktop 检查。M11-0-14 仍未完成。
+
+## 9. 2026-12-21 server DSH 0.3 复验（第三百六十批）
+
+- 命令使用 `OPENCODE_RUNTIME_DSH_BIN=.tmp/dsh03/...`、`OPENCODE_RUNTIME_NODE_BIN=.tmp/node24`、`OPENCODE_RUNTIME_DSH_HOME=$(mktemp -d ...)`；`test/server` 全量 **317 pass / 1 todo / 5 fail**（323 tests / 54 files，90.85s），exit 1。
+- 5 条失败均为与 in-tree 相同的 UI fallback 503（缺失嵌入 UI 资产）；本次未出现 DSH 模式专属失败（Studio board / preset drift 等此前失败项未复现）。
+- 该结果仅证明当前 HEAD 的 server DSH 0.3 口径无新增失败；未重打包、未跑最终 SHA GUI/桌面检查。
