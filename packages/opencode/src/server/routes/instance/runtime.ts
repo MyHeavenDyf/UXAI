@@ -20,6 +20,7 @@ import {
   getRuntimeComposition,
   getRuntimeGoal,
   getRuntimeJobs,
+  getRuntimeQueuedRoute,
   getRuntimeSessionProjection,
   getRuntimeSubagentTree,
   getRuntimeTeamTasks,
@@ -290,6 +291,22 @@ export const RuntimeRoutes = () =>
       async (c) => {
         if (!runtimeEnabled()) return c.json(disabled(), 503)
         return c.json(await getRuntimeCapabilities())
+      },
+    )
+    .get(
+      "/session/:sessionID/queued-route",
+      describeRoute({
+        summary: "Model switch queued for a busy session's next turn",
+        operationId: "runtime.queuedRoute",
+        responses: { 200: { description: "Queued route", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const payload = getRuntimeQueuedRoute(sessionID)
+        if (!payload) return c.json(notMapped(sessionID), 404)
+        return c.json(payload)
       },
     )
     .post(

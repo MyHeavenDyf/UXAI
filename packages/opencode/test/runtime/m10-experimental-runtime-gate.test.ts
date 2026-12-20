@@ -276,7 +276,7 @@ describeM10("M10-0-4 experimental runtime routes", () => {
 
     const legacy = await appFor("hono")
     const effect = await appFor("effect-httpapi")
-    for (const route of ["team-tasks", "goal", "jobs", "subagent-tree"]) {
+    for (const route of ["team-tasks", "goal", "jobs", "subagent-tree", "queued-route"]) {
       for (const [label, id] of [
         ["cold", coldID],
         ["live", liveID],
@@ -293,6 +293,12 @@ describeM10("M10-0-4 experimental runtime routes", () => {
           continue
         }
         expect(legacyResponse.status).toBe(200)
+        if (route === "queued-route") {
+          // M11-0-13: nothing is queued for a fresh session; an unmapped id is
+          // refused above like every other read route.
+          expect(legacyBody).toEqual({ queued: null })
+          continue
+        }
         if (label === "cold") expect(legacyBody).toEqual({ live: false })
         else expect(legacyBody.live).toBe(true)
       }
@@ -352,7 +358,7 @@ describe("M10-0-4 experimental runtime routes with the switch off", () => {
             expect(await events.json()).toMatchObject({ error: { code: "runtime/disabled" } })
 
             // M10-C-4 S1: the read-only bridge must not start a runtime either.
-            for (const route of ["team-tasks", "goal", "jobs", "subagent-tree"]) {
+            for (const route of ["team-tasks", "goal", "jobs", "subagent-tree", "queued-route"]) {
               const bridged = await app.request(`/experimental/runtime/session/${sessionID}/${route}`)
               expect(bridged.status).toBe(503)
               expect(await bridged.json()).toMatchObject({ error: { code: "runtime/disabled" } })

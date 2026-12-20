@@ -1544,4 +1544,6 @@ export const dict = {
   "make.childRestore.failed.children": "有 {{count}} 个子会话存在但没能加载出来，它们的历史记录暂时不可见。",
   "make.childRestore.failed.query": "子会话列表没能加载出来，它们的历史记录暂时不可见。",
   "make.childRestore.failed.retry": "重试",
+
+  "session.modelSwitchQueued": "已切换到 {{model}}，将在下一轮对话生效",
 } satisfies Partial<Record<Keys, string>>

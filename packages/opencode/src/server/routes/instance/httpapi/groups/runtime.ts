@@ -21,6 +21,7 @@ export const RuntimePaths = {
   subagentTree: "/experimental/runtime/session/:sessionID/subagent-tree",
   composition: "/experimental/runtime/composition",
   capabilities: "/experimental/runtime/capabilities",
+  queuedRoute: "/experimental/runtime/session/:sessionID/queued-route",
 } as const
 
 const RuntimeStatus = Schema.Struct({
@@ -153,6 +154,11 @@ export const RuntimeApi = HttpApi.make("runtime").add(
       HttpApiEndpoint.get("capabilities", RuntimePaths.capabilities, {
         success: described(UnknownRecord, "Mounted capabilities and product-open dimension"),
         error: [RuntimeDisabledError],
+      }),
+      HttpApiEndpoint.get("queuedRoute", RuntimePaths.queuedRoute, {
+        params: { sessionID: Schema.String },
+        success: described(UnknownRecord, "Model switch queued for a busy session's next turn"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError],
       }),
       HttpApiEndpoint.get("events", RuntimePaths.events, {
         params: { sessionID: Schema.String },

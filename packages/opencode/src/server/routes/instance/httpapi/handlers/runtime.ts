@@ -23,6 +23,7 @@ import {
   getRuntimeComposition,
   getRuntimeGoal,
   getRuntimeJobs,
+  getRuntimeQueuedRoute,
   getRuntimeSessionProjection,
   getRuntimeSubagentTree,
   getRuntimeTeamTasks,
@@ -169,6 +170,14 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const capabilities = yield* Effect.promise(() => getRuntimeCapabilities())
           return capabilities as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("queuedRoute", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const payload = getRuntimeQueuedRoute(ctx.params.sessionID)
+          if (!payload) return yield* Effect.fail(notMapped(ctx.params.sessionID))
+          return payload as unknown as Record<string, unknown>
         }),
       )
       .handle("teamTasks", (ctx) =>

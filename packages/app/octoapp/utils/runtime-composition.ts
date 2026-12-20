@@ -49,6 +49,11 @@ export type RuntimeLogExport = {
   base64?: string
 }
 
+/** A model switch the runtime queued for a busy session's next turn (R-120). */
+export type RuntimeQueuedRoute = {
+  queued: { provider: string; model: string; reasoningEffort?: string } | null
+}
+
 /** Read one projection unit out of a snapshot; `undefined` when it is absent. */
 export function projectionUnit<T>(snapshot: RuntimeProjection | undefined, unit: string): T | undefined {
   const value = snapshot?.values?.[unit]
@@ -141,6 +146,11 @@ export function useRuntimeComposition() {
     logExport(sessionID: string, format: "zip" | "markdown") {
       return request<RuntimeLogExport>(
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/log-export?format=${format}`,
+      )
+    },
+    queuedRoute(sessionID: string) {
+      return request<RuntimeQueuedRoute>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/queued-route`,
       )
     },
   }

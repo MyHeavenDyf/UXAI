@@ -81,6 +81,7 @@ import { NewSessionView } from "@/components/session"
 import { SessionLoadErrorGate, SessionLoadErrorPanel } from "@/components/session-load-error"
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
 import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
+import { QueuedModelSwitchHint } from "@/components/queued-model-switch-hint"
 import { TerminalPanel } from "@/pages/session/terminal-panel"
 import { useTerminalCommands } from "@/pages/session/use-terminal-commands"
 import { TerminalToggleButton } from "@/components/terminal-toggle-button"
@@ -3206,6 +3207,7 @@ function InsightContent() {
                 >
                   {/* 附件条在胶囊内部顶部:单行横向滚动,不撑开胶囊 */}
                   <SubmitReceiptStatus sessionID={params.id} t={language.t} />
+                  <QueuedModelSwitchHint sessionID={params.id} busy={isBusy()} t={language.t} />
                   <AttachmentBar
                     attachments={attachments()}
                     onRemove={removeAttachment}

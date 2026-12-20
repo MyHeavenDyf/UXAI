@@ -1474,6 +1474,16 @@ export async function runtimeGoalAction(
   return runtime.control.goalAction(mapping.dshSessionID, input)
 }
 
+/**
+ * The model switch a busy session queued for its next turn (M11-0-13 / R-120).
+ * `null` means nothing is pending; an unmapped id answers `undefined`.
+ */
+export function getRuntimeQueuedRoute(sessionID: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  return { queued: queuedPromptRoute(mapping.dshSessionID) ?? null }
+}
+
 /** The session's own DSH goal (M10-C-4 S1). */
 export async function getRuntimeGoal(sessionID: string) {
   const mapping = mappingFor(sessionID)

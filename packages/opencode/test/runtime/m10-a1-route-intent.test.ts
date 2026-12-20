@@ -136,7 +136,7 @@ describeA1("M10-A-1 model switch intent vs. the route that really runs", () => {
 
   test("a switch requested while the session is busy is queued, never dropped", async () => {
     const { runtimeForPrompt, queuedPromptRoute } = await import("../../src/runtime/service")
-    const { createRuntimeSession, submitRuntimePromptAsync, promptRuntimeSession } = await import(
+    const { createRuntimeSession, submitRuntimePromptAsync, promptRuntimeSession, getRuntimeQueuedRoute } = await import(
       "../../src/runtime/session-view"
     )
     const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
@@ -167,6 +167,8 @@ describeA1("M10-A-1 model switch intent vs. the route that really runs", () => {
     expect(busy.model).toBe("m-shared")
     // …and the switch is neither dropped nor silent.
     expect(queuedPromptRoute(mappingA.dshSessionID)).toEqual({ provider: "octo-a1", model: "m-next" })
+    // The product reads the same queue back through the mapped product id.
+    expect(getRuntimeQueuedRoute(a.id)).toEqual({ queued: { provider: "octo-a1", model: "m-next" } })
 
     expect(await waitFor(async () => !(await running(mappingA.dshSessionID)))).toBe(true)
     // The turn that was already running really ran on M.
@@ -176,6 +178,7 @@ describeA1("M10-A-1 model switch intent vs. the route that really runs", () => {
     await promptRuntimeSession(a.id, [{ type: "text", text: "A-AFTER-SWITCH" }])
     expect(modelsFor("A-AFTER-SWITCH")).toEqual(["m-next"])
     expect(queuedPromptRoute(mappingA.dshSessionID)).toBeUndefined()
+    expect(getRuntimeQueuedRoute(a.id)).toEqual({ queued: null })
     expect(RuntimeSessionMap.get(mappingA.dshSessionID)?.model).toBe("m-next")
 
     // B never asked for anything else and keeps running on M.

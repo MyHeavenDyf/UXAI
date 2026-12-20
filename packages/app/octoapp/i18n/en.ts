@@ -1604,4 +1604,6 @@ export const dict = {
     "{{count}} child session(s) exist but could not be loaded; their history is not shown yet.",
   "make.childRestore.failed.query": "The child session list could not be loaded; their history is not shown yet.",
   "make.childRestore.failed.retry": "Retry",
+
+  "session.modelSwitchQueued": "Switching to {{model}} — takes effect on the next turn",
 }

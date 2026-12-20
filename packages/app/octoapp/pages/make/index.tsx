@@ -111,6 +111,7 @@ import { encodeFilePath } from "@/context/file/path"
 import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, type UserAttachment } from "./components/insight-turn"
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
 import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
+import { QueuedModelSwitchHint } from "@/components/queued-model-switch-hint"
 import { TurnAnchorNav } from "./components/turn-anchor-nav"
 import { type ToolCallInfo, toolFamily } from "./components/tool-call-card"
 import { MakeQuestionDock } from "./components/make-question-dock"
@@ -7062,6 +7063,7 @@ const sessionMessagesLoaded = createMemo(() => {
                     </Show>
 
                     <SubmitReceiptStatus sessionID={params.id} t={language.t} />
+                    <QueuedModelSwitchHint sessionID={params.id} busy={effectiveBusy()} t={language.t} />
                     <AttachmentBar
                       attachments={attachments()}
                       onRemove={removeAttachment}
@@ -7555,6 +7557,7 @@ onPreview={(url) => {
                   </Show>
 
                   <SubmitReceiptStatus sessionID={params.id} t={language.t} />
+                  <QueuedModelSwitchHint sessionID={params.id} busy={effectiveBusy()} t={language.t} />
                   <AttachmentBar
                     attachments={attachments()}
                     onRemove={removeAttachment}
