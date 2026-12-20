@@ -1,0 +1,36 @@
+# M11-C-6 / M10-H 用量统计与全局任务中心（WIP，用量/耗时段首片）
+
+- 日期：2026-12-21（第二百七十二批）
+- 状态：**WIP** — 选中 Agent 会话的真实 token 用量与耗时首片已落地；按 Goal 汇总、成功/重试/验收率、真实 Cost/Reasoning、全局任务中心与 AT-11 未完成。
+- 代码：`583871be7`
+- 范围：`packages/app/octoapp/components/agent-task-center/{agent-usage,agent-instances-entry}.tsx`、`utils/runtime-composition.ts`、`text.ts`、`i18n/{en,zh}.ts`
+
+## 已完成（首片）
+
+- `RuntimeComposition.usage()` 读取真实 `/experimental/runtime/session/:id/usage`。
+- `AgentUsage` 展示：
+  - token：Input（uncached）、Output、Cache read、Cache write；
+  - 会话耗时：turns、steps、LLM 时间、工具时间、TTFT（平均值）、decode tokens；
+  - Reasoning 与 Cost：DSH `tokenUsage` projection 未提供，显示「未知」，不推算。
+- titlebar 工作台新增 **Usage** tab，与 Inspector/Timeline/DAG/Deliverables 并列；读取选中 Agent 会话的 usage 与 `sessionStats` projection。
+- 加载/错误/空态不伪造用量。
+
+## 验证
+
+- app typecheck：**exit 0**。
+- `agent-usage.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 53 expect**。
+- `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 903 expect**。
+- app 全量：**2114 pass / 278 fail / 3 errors**（2392 tests / 231 files，10101 expect；已知 278 fail/3 errors 不变，新增 2 条用量测试通过；主工作树含外部并发 app 改动）。
+
+## 尚未完成
+
+- **H-1**：按 Agent 与 Goal 双层汇总未做；任务成功/重试数、验收通过率、启动/运行/等待时间拆分未接入；真实 Cost/Reasoning 未提供；重试/恢复/模型切换追溯未做。
+- **H-2**：全局任务中心三层结构（当前会话 Dock / 当前项目 Task Center / 全局 Goal 总览）、搜索/筛选/排序、失败与待确认聚合、历史归档、批量操作未做；当前只有选中会话的 Usage tab。
+- **四视图**：titlebar 现为 Agent 拓扑 + Inspector/Timeline/DAG/Deliverables/Usage 五个 tab，仍不是任务书 M11-C-4 的完整四视图布局。
+- AT-11 未执行；M11-C-6 不得宣称 DONE。
+
+## 下一步
+
+1. 接入按 Agent/Goal 的汇总与任务成功/重试/验收率；
+2. 做全局任务中心三层结构与筛选/聚合；
+3. 在完整四视图布局中完成 AT-11 与跨项目/重启定位走查。
