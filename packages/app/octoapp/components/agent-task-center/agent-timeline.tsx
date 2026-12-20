@@ -187,6 +187,20 @@ export function planTimelineEvents(plans: readonly AgentTaskPlan[]): PlanTimelin
  * product plan events are merged in a separate section.
  */
 export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
+  const eventTypeLabel = (type: string | undefined) => {
+    switch (type) {
+      case "goal/change":
+        return t("task.timeline.goalChange")
+      case "agent/inbox/spliced":
+        return t("task.timeline.agentInbox")
+      case "subagent/descriptor":
+        return t("task.timeline.subagentDescriptor")
+      case "subagent/catalog":
+        return t("task.timeline.subagentCatalog")
+      default:
+        return type
+    }
+  }
   const t = useTaskText(props.t)
   const [typeFilter, setTypeFilter] = createSignal("all")
   const [stepFilter, setStepFilter] = createSignal("all")
@@ -347,7 +361,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
                     style={{ "margin-top": "6px", "font-size": "11px" }}
                   >
                     <div style={{ "font-weight": 600 }}>
-                      {event.type ?? t("task.inspector.unknown")} · #{event.seq ?? "—"}
+                      {eventTypeLabel(event.type) ?? t("task.inspector.unknown")} · #{event.seq ?? "—"}
                       <Show when={event.agentID !== undefined}>
                         {" "}
                         · {agentLabel(event.agentID ?? "")}

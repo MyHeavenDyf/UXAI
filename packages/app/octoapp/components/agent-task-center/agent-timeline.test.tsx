@@ -103,6 +103,31 @@ describe("agent timeline", () => {
     }
   })
 
+  test("labels goal and subagent trace events while preserving the raw type", () => {
+    const { root, dispose } = mount({
+      trace: {
+        ...trace,
+        events: [
+          { type: "goal/change", seq: 1, time: 1, data: { goal: "ship" } },
+          { type: "subagent/descriptor", seq: 2, time: 2, data: { agentID: "child" } },
+          { type: "agent/inbox/spliced", seq: 3, time: 3, data: { count: 1 } },
+        ],
+      },
+    })
+    try {
+      const events = [...root.querySelectorAll("[data-agent-timeline-event]")]
+      expect(events).toHaveLength(3)
+      expect(events[0]?.textContent).toContain("Goal 变更")
+      expect(events[1]?.textContent).toContain("Subagent 描述")
+      expect(events[2]?.textContent).toContain("Agent 收件箱")
+      expect(events[0]?.getAttribute("data-agent-timeline-type")).toBe("goal/change")
+      expect(events[1]?.textContent).toContain("child")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
   test("shows loading, error and empty states without synthesizing events", () => {
     const loading = mount({ loading: true })
     try {
