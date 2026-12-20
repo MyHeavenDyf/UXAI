@@ -1,8 +1,8 @@
 # M11-C-2 / M10-F-2 Inspector（WIP，后端 trace 首片）
 
-- 日期：2026-12-21（第二百六十二批）
-- 状态：**WIP** — 后端 cursor-paged 真实 DSH 事件查询首片已落地；Inspector UI、Turn/Tool Call/Attempt 结构化视图与 AT-09 尚未完成。
-- 代码：`fd2bf5ff1`（trace 端点首片）、`c6d4d62fe`（结构化 turn/step/tool view）、`bdb9a0508`（Inspector UI 首片）、`bcb1da4f6`（Inspector 目标/任务/等待原因）、`b2e385cef`（计划步骤 attempts/checkpoints/evidence）、`f1efc500f`（DSH 每次 attempt）；`packages/opencode/src/runtime/event-log.ts`、`src/runtime/session-view.ts`、`src/server/routes/instance/runtime.ts`、`src/server/routes/instance/httpapi/{groups,handlers}/runtime.ts`、`test/runtime/m10-experimental-runtime-gate.test.ts`
+- 日期：2026-12-21（第二百六十二批起；第二百八十批更新）
+- 状态：**WIP** — 后端 cursor-paged trace、结构化 Diligence、Inspector UI、计划步骤证据、DSH attempt 与模型请求序列已落地；产品计划逐次 attempt 历史、AT-09 与完整四视图仍未完成。
+- 代码：`fd2bf5ff1`（trace 端点首片）、`c6d4d62fe`（结构化 turn/step/tool view）、`bdb9a0508`（Inspector UI 首片）、`bcb1da4f6`（Inspector 目标/任务/等待原因）、`b2e385cef`（计划步骤 attempts/checkpoints/evidence）、`f1efc500f`（DSH 每次 attempt）、`b88f99fc7`（DAG Inspect 联动）、`d1f1dddaa`（模型请求序列/切换标记）；`packages/opencode/src/runtime/event-log.ts`、`src/runtime/session-view.ts`、`src/server/routes/instance/runtime.ts`、`src/server/routes/instance/httpapi/{groups,handlers}/runtime.ts`、`test/runtime/m10-experimental-runtime-gate.test.ts`
 - 范围：M11-C-2 后端查询；不改受保护 app 文件，不启动前端工作台。
 
 ## 已完成（首片）
@@ -15,6 +15,8 @@
 - DSH 每次 attempt：`TraceStep.attempts` 从每个真实 `assistant/message` 记录 `{ seq, usage }`；Inspector 在 step 下逐个展示 attempt seq 与 usage；未知事件不生成 attempt。
 - Inspector 计划段：`RuntimeComposition.agentTasks` 读取 `/agent-tasks`；按 `workerSessionID`/`runtimeInstanceID` 匹配实例的计划步骤，展示计划/步骤、`attempts/maxAttempts`、lastError、verification、evidence/evidenceId 与 checkpoints 列表；无匹配步骤保持显式空态。
 - Inspector UI 首片：titlebar Agent 拓扑的节点在真实 `traceFor` 可用时显示「查看」；`AgentInspector` 展示实例身份/状态、provider/model、当前目标、当前任务、当前步骤、等待原因、turn/step、tool call（参数/输出/错误）与后端 `messages`；加载/错误/空态不伪造 trace；`RuntimeComposition.trace` 直连真实 trace 端点；i18n 文案在 text/en/zh。
+- 模型请求追溯（C-6 H-1 首片）：Inspector 读取真实 `request/header` 事件，按 seq 列出 provider/model；相邻请求 provider/model 变化标记为「切换」；缺失 provider/model 显示未知，不合成请求。
+- DAG 步骤 Inspect 现在选中真实 Agent 并切到 Inspector tab（`b88f99fc7`）；真实 DSH GUI 走查见 `m11/M11-C-7_acceptance.md` 与 `m11/evidence/m11-c7-gui/`。
 - 结构化 `trace`：`buildTraceView` 从真实 `turn/start`、`step/start`、`assistant/message`、`tool/call`、`tool/result` 事件构建 `trace.turns`（含 steps、assistantSeqs、toolCallIds）与 `trace.toolCalls`（call/result seq、name、arguments、output、isError）；结果早于调用（窗口截断）时保留空 name/无 callSeq，不伪造调用头；未知事件不标为 Attempt。
 
 ## 验证
@@ -33,9 +35,9 @@
 
 ## 尚未完成
 
-- Inspector UI 首片已实现（titlebar Agent 拓扑入口；身份/状态/模型、当前目标/任务/步骤/等待原因、对话、turn/step、tool call、错误/加载/空态）；计划步骤 attempts/checkpoints/evidence 已展示；DSH 每次 assistant attempt（seq+usage）已展示；产品计划逐次 attempt 历史仍只有 attempts 计数/max，AT-09 与完整四视图布局仍缺。
+- Inspector 已实现 titlebar 入口、身份/状态/模型、目标/任务/步骤/等待原因、对话、turn/step、tool call、错误/加载/空态、计划步骤 attempts/checkpoints/evidence、DSH 每次 assistant attempt（seq+usage）与模型请求序列/切换标记；产品计划逐次 attempt 历史仍只有计数/max，AT-09 与完整四视图布局仍缺。
 - 后端目前提供真实事件页 + message 视图 + Turn/Step/Tool Call 结构化视图；Attempt 分组、Checkpoint/Evidence 的稳定引用尚未实现（不把 assistant/message 伪造为 Attempt）。
-- M11-C-3 时间线的筛选/断线重连、M11-C-4 四视图布局、M11-C-5 交付验收、M11-C-6 用量/全局任务中心、M11-C-7 AT-07/09/10/11 验收均未开始。
+- M11-C-3 时间线已有 DSH 事件筛选/cursor；C-4 仍是 titlebar 五 tab，不是完整四视图；C-5/C-6 已有首片；C-7 只有真实 DSH GUI 部分走查；AT-09/AT-10/AT-11 的完整路径仍未完成。
 - AT-09 未执行；M11-C-2 不得宣称 DONE。
 
 ## 下一步
