@@ -34,7 +34,7 @@
 
 ## 当前 HEAD 全量（第二百/二百零一批）
 
-- 被测 code HEAD：`653ad9346`；第二百零一批的 server/app/desktop 在文档 HEAD `8e93357e9` 上重跑（代码未变）。
+- 被测 code HEAD：`653ad9346`；第二百零一批的 server/app/desktop 在文档 HEAD `8e93357e9` 上重跑（代码未变）。第二百零二批 jobs read/kill bridge 在该全量之后，已由 S1+S2 35 pass 与 opencode typecheck 覆盖；全量待 S2 收口后重跑。
 - runtime 0.3 全量：`OCTO_DSH_BIN=.tmp/dsh03/... OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime --timeout 300000` → **728 pass / 9 skip / 0 fail**（737 tests / 101 files，718.19s），exit 0。
 - runtime 0.2.2 全量：同上命令，`OCTO_DSH_BIN=.tmp/dsh/...` → **728 pass / 9 skip / 0 fail**（737 tests / 101 files，545.90s），exit 0。
 - server DSH 0.3 全量：**312 pass / 1 todo / 10 fail**（323 tests / 54 files，92.55s），exit 1；失败为 5 UI fallback + Studio board + 4 M10-C-3 preset drift（上一轮基线 311/1/11，无新增，少 1 条）。

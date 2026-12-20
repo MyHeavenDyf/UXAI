@@ -36,7 +36,7 @@
 - runtime 双版本、server 双口径、desktop、typecheck 的当前结果已刷新；无新增失败（server 11/5 为基线已知）。
 - **M11-0-14 未完成**：0.3 打包、GUI 与最终 SHA 重签待补。
 
-## 5. 2026-12-20 后续（M11-B S2 收口后，code HEAD `653ad9346`；server/app/desktop 在 docs HEAD `8e93357e9` 重跑）
+## 5. 2026-12-20 后续（M11-B S2 收口后，code HEAD `653ad9346`；server/app/desktop 在 docs HEAD `8e93357e9` 重跑；第二百零二批 jobs bridge 之后未重跑全量）
 
 - runtime 0.3 全量：`OCTO_DSH_BIN=.tmp/dsh03/... OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime --timeout 300000` → **728 pass / 9 skip / 0 fail**（737 tests / 101 files，718.19s），exit 0。
 - runtime 0.2.2 全量：同上，`OCTO_DSH_BIN=.tmp/dsh/...` → **728 pass / 9 skip / 0 fail**（737 tests / 101 files，545.90s），exit 0。
