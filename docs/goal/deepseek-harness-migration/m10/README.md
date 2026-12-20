@@ -536,6 +536,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百三十二批（M11-B-4）— S3 启动：删除无调用方 pendingPlans；task-plan 35/0；其余未做
 - 第二百三十三批（M11-B-3）— board 默认 write（DSH）；runtime 740/9/0；server DSH 312/1/10；D-C4-6 切换
 - 第二百三十三批（补）— AT-30 状态更新；仍为部分达成
+- 第二百三十四批（M11-B-4）— S3 导出扫描；仅 pendingPlans 为无调用方编排；bridge 包装保留
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

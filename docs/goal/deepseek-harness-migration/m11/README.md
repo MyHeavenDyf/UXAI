@@ -105,6 +105,7 @@
 | 第二百三十一批 | `—`（验证） | 默认 job 路径 m10-receipt-crash 5/0；accepted recovery 以 message receipt 为准 |
 | 第二百三十二批 | `62adaee40`（主分支 code） | M11-B-4 S3 启动：删除无调用方 `pendingPlans`；task-plan 35/0；typecheck 0 |
 | 第二百三十三批 | `8c3e2d1d9`（主分支 code） | M11-B-3 board 默认 `write`（DSH）；runtime 0.3/0.2.2 各 740/9/0；server DSH 312/1/10 |
+| 第二百三十四批 | `—`（审计） | M11-B-4 S3 导出扫描：仅 `pendingPlans` 为无调用方编排；bridge 包装保留；S3 仍 WIP |
 
 ## 提交说明索引（M11 实现类提交）
 

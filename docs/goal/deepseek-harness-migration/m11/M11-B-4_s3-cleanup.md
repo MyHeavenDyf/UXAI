@@ -25,3 +25,10 @@
 
 - 任务书 M11-B-4：无死代码/无调用方残留；测试仍绿；表结构迁移有记录。
 - 当前仅满足「删除一条已确认无调用方的 helper」；其余验收未满足，状态保持 WIP。
+
+## 第二百三十四批：导出扫描
+
+- 对 `src/runtime/*.ts` 的顶层导出做全仓调用方扫描：除已删除的 `pendingPlans` 外，未发现新的无调用方「自建编排」导出。
+- `session-view.ts` 的宿主 bridge 包装（`startRuntimeJob`/`waitRuntimeJob`/`readRuntimeJob`/`completeRuntimeJob`/`killRuntimeJob`/`runtimeGoalAction`/`runtimeParentSessionForDSH`/`setRuntimeTeamTasksEnabled`）当前产品路径没有直接调用，但属于 S1/S2 宿主 API 面与契约测试面，**保留**，不按死代码删除。
+- `toContentBlocks` 是旧同步转换 helper，现有提示路径使用 `toContentBlocksWithAttachments`；本轮不删除（不是编排代码，且可能是公共 API），留待后续评估。
+- 结论：S3 仍未完成；剩余为旧表/写入路径迁移、`M10-C-4_plan.md` 最终清理记录，以及上面保留项是否转为内部实现的评估。
