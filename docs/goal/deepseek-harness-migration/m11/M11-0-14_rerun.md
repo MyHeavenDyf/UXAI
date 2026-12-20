@@ -66,6 +66,7 @@
 - 第二百四十三批：D12 终端 CORS 预检修复（`x-opencode-ticket` 加入两套 CORS 栈 allowHeaders）；AT-25 GUI 在 clean G2 app + DSH 0.3 / headless CDP 下通过打开/新建/关闭/拖拽/尺寸/断线重连；打包后 Electron 复验仍待。
 - 第二百四十五批：Insight 英文 UI 修复（工具标题/占位/文件管理页签；code `0d30049f3`）；`/insight` 终端按钮与 shell 命令通过，headless Ctrl+Backquote 未打开、桌面菜单/真实键盘待复验。
 - 第二百四十六批：UI 包消息/代码「展开/收起」i18n（code `4cb77353a`）；GUI `/insight` 显示 `Expand message`；`make/index.tsx` 占位仍中文、AT-26 仍未达成。
+- 第二百四十七批：UI 包 reasoning 标题 i18n（code `48d556617`）；UI 37/0、at23 9/0、app full 2102/278/3；当前 GUI 会话未出现 reasoning part，未单独复验该标题。
 
 ## 7. CORS 修复后 server 复验（第二百四十四批，code `409c02a2d`）
 
