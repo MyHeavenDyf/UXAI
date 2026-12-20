@@ -200,6 +200,38 @@ export function autoContinuePrompt(plan: { planId: string; title?: string }) {
   )
 }
 
+/**
+ * D-C4-5 hybrid: execute the auto-continue prompt as a DSH job while the
+ * product dispatch record keeps the durable message receipt. The job's detail
+ * carries `accepted:<messageId>` when the admitted message can be found in the
+ * session log; an unavailable job path falls back to the product submit.
+ */
+async function submitAutoContinueViaJob(
+  control: AgentRuntime["control"],
+  dshSessionID: string,
+  text: string,
+  idempotencyKey: string,
+): Promise<{ messageId: string; reused?: boolean } | undefined> {
+  try {
+    const started = await control.startJob(dshSessionID, {
+      kind: "dispatch",
+      label: "auto-continue",
+      prompt: text,
+      requestId: idempotencyKey,
+    })
+    if (started?.live !== true || typeof started.jobId !== "string") return undefined
+    const waited = await control.waitJob(dshSessionID, started.jobId, 10_000)
+    if (waited?.live !== true || waited.job === undefined) return undefined
+    const detail = typeof waited.job.detail === "string" ? waited.job.detail : ""
+    const match = /^accepted:([^:]+)(:reused)?$/.exec(detail)
+    if (match === null || match[1] === undefined) return undefined
+    return { messageId: match[1], ...(match[2] === undefined ? {} : { reused: true }) }
+  } catch (error) {
+    log.warn("auto-continue job path unavailable; falling back to submit", { error: String(error) })
+    return undefined
+  }
+}
+
 /** Ask the owning session to continue a plan the sweep just recovered. */
 export async function continueRecoveredPlan(planId: string, directory?: string) {
   if (process.env.OCTO_TASK_AUTO_CONTINUE === "0") return
@@ -327,7 +359,12 @@ export async function continueRecoveredPlan(planId: string, directory?: string) 
       // marker; every other path has to release it here (M7-3).
       let handed = false
       try {
-        const receipt = await target.runtime.submit(dshSessionID, [{ type: "text", text }], record.idempotencyKey)
+        const jobReceipt =
+          process.env.OCTO_DISPATCH_JOBS === "1"
+            ? await submitAutoContinueViaJob(target.runtime.control, dshSessionID, text, record.idempotencyKey)
+            : undefined
+        const receipt =
+          jobReceipt ?? (await target.runtime.submit(dshSessionID, [{ type: "text", text }], record.idempotencyKey))
         handed = true
         if ((receipt as { reused?: boolean } | undefined)?.reused === true) {
           // An earlier attempt enqueued this turn: the busy marker this call

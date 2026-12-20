@@ -405,6 +405,35 @@ async function scanEvents(ctx, sessionId, visit) {
 }
 
 /**
+ * Find the user message admitted for one prompt request. The session
+ * controller records the requestId on the durable user message, so the job
+ * can expose a verifiable message id while remaining the executor
+ * (D-C4-5 hybrid dispatch).
+ */
+async function findPromptMessageId(ctx, sessionId, requestId) {
+  let found
+  try {
+    await scanEvents(ctx, sessionId, (event) => {
+      if (found !== undefined) return
+      if (event?.type === 'agent/inbox/spliced') {
+        for (const message of event.data?.inserted ?? []) {
+          if (message?.source?.rpcId === requestId) {
+            found = message.id
+            return
+          }
+        }
+      }
+      if (event?.type === 'user/message' && event.data?.source?.rpcId === requestId) {
+        found = event.data.id
+      }
+    })
+  } catch {
+    return undefined
+  }
+  return found
+}
+
+/**
  * Dispatch one request through the Connection fetch registry the
  * `dsh-session-log-export` plugin registers its routes on (M10-C-1).
  *
@@ -1306,8 +1335,9 @@ export function apply(ctx, config = {}) {
                 return hooks
               }
               Promise.resolve()
-                .then(() =>
-                  controllerSvc.prompt(
+                .then(async () => {
+                  const existing = await findPromptMessageId(ctx, sessionId, requestId)
+                  const value = await controllerSvc.prompt(
                     {
                       sessionId,
                       requestId,
@@ -1315,11 +1345,30 @@ export function apply(ctx, config = {}) {
                       content: [{ type: 'text', text: prompt }],
                     },
                     controller.signal,
-                  ),
-                )
-                .then((value) => {
+                  )
+                  return { existing, value }
+                })
+                .then(async ({ existing, value }) => {
+                  if (controller.signal.aborted) return
+                  let messageId = existing
+                  if (value?.accepted === true) {
+                    for (let attempt = 0; attempt < 5 && messageId === undefined; attempt += 1) {
+                      messageId = await findPromptMessageId(ctx, sessionId, requestId)
+                      if (messageId === undefined && attempt < 4) {
+                        await new Promise((resolve) => setTimeout(resolve, 25))
+                      }
+                    }
+                  }
                   if (!controller.signal.aborted) {
-                    finish({ status: 'completed', detail: value?.accepted === true ? 'accepted' : 'not accepted' })
+                    finish({
+                      status: 'completed',
+                      detail:
+                        messageId !== undefined
+                          ? `accepted:${messageId}${existing !== undefined ? ':reused' : ''}`
+                          : value?.accepted === true
+                            ? 'accepted'
+                            : 'not accepted',
+                    })
                   }
                 })
                 .catch((error) => {

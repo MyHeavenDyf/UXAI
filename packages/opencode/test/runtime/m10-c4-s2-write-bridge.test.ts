@@ -128,7 +128,7 @@ async function start(services: Record<string, unknown> = composition().services)
     },
     get: (name: string) => services[name],
     sessions: { get: (id: string) => (id === ROOT ? { id: ROOT } : undefined) },
-    sessionPersistence: {},
+    sessionPersistence: services.sessionPersistence ?? {},
     sessionController: services.sessionController,
   }
   const written: string[] = []
@@ -417,6 +417,65 @@ describe("M11-B-3: background jobs read/kill through ctx.jobs", () => {
     const cold = await post(url, "/session/jobs/start", { sessionId: "ses_cold", prompt: "continue" })
     expect(cold.status).toBe(409)
     expect(cold.body).toMatchObject({ error: { code: "SESSION_NOT_LIVE" } })
+  }, 30_000)
+
+  test("a prompt job marks an existing message as reused", async () => {
+    const { services, state } = composition({
+      sessionController: {
+        prompt: async () => ({ accepted: true }),
+      },
+      sessionPersistence: {
+        open: async () => ({
+          read: async () => ({
+            events: [
+              {
+                type: "agent/inbox/spliced",
+                data: { inserted: [{ id: "msg_a6", source: { rpcId: "req-a6" } }] },
+              },
+            ],
+          }),
+          close: async () => {},
+        }),
+      },
+    })
+    const url = await start(services)
+    const started = await post(url, "/session/jobs/start", {
+      sessionId: ROOT,
+      prompt: "continue",
+      requestId: "req-a6",
+    })
+    expect(started.status).toBe(200)
+    expect(await state.hooks?.done).toEqual({ status: "completed", detail: "accepted:msg_a6:reused" })
+  }, 30_000)
+
+  test("a prompt job exposes a newly admitted message id in its detail", async () => {
+    let admitted = false
+    const { services, state } = composition({
+      sessionController: {
+        prompt: async () => {
+          admitted = true
+          return { accepted: true }
+        },
+      },
+      sessionPersistence: {
+        open: async () => ({
+          read: async () => ({
+            events: admitted
+              ? [{ type: "user/message", data: { id: "msg_new", source: { rpcId: "req-new" } } }]
+              : [],
+          }),
+          close: async () => {},
+        }),
+      },
+    })
+    const url = await start(services)
+    const started = await post(url, "/session/jobs/start", {
+      sessionId: ROOT,
+      prompt: "continue",
+      requestId: "req-new",
+    })
+    expect(started.status).toBe(200)
+    expect(await state.hooks?.done).toEqual({ status: "completed", detail: "accepted:msg_new" })
   }, 30_000)
 
   test("a host-owned job settles through complete; unknown jobs are explicit", async () => {
