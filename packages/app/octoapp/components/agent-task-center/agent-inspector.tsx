@@ -203,6 +203,22 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
                     <div data-agent-inspector-attempts>
                       {t("task.inspector.attempts")} {step().attempts}/{step().maxAttempts}
                     </div>
+                    <Show when={(step().attemptHistory?.length ?? 0) > 0}>
+                      <div data-agent-inspector-attempt-history>
+                        <div>{t("task.inspector.attemptHistory")}</div>
+                        <For each={step().attemptHistory}>
+                          {(attempt, index) => (
+                            <div data-agent-inspector-attempt-history-item>
+                              #{attempt.fence ?? index() + 1} ·{" "}
+                              {attempt.outcome === "succeeded"
+                                ? t("task.status.succeeded")
+                                : t("task.status.failed")}
+                              {attempt.error === undefined ? "" : ` · ${attempt.error}`}
+                            </div>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
                     <Show when={step().state}>
                       <div data-agent-inspector-step-state>
                         {t("task.inspector.stepState")} {step().state}

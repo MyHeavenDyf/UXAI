@@ -122,6 +122,8 @@ export type PlanStep = {
   verification?: Verification
   /** Prior acceptance verdicts, preserved when a new verdict replaces the current one. */
   verificationHistory?: Verification[]
+  /** Per-attempt completion/failure outcomes; missing when no attempt has settled. */
+  attemptHistory?: Array<{ fence?: number; outcome: "succeeded" | "failed"; at: number; error?: string }>
   /** True when a side-effect step was interrupted and must be confirmed before it runs again. */
   resumeBlocked: boolean
   /**
@@ -353,6 +355,7 @@ function stepPayload(task: RuntimeTask) {
     checkpoints?: unknown[]
     verification?: Verification
     verificationHistory?: Verification[]
+    attemptHistory?: Array<{ fence?: number; outcome: "succeeded" | "failed"; at: number; error?: string }>
     resumeBlocked?: boolean
     /** Monotonic claim token (P0-09 attempt fencing). */
     fence?: number
@@ -454,6 +457,7 @@ function toStep(task: RuntimeTask, statuses: Map<string, TaskStatus>): PlanStep 
     ...(task.result === undefined ? {} : { result: task.result }),
     ...(payload.verification === undefined ? {} : { verification: payload.verification }),
     ...(payload.verificationHistory?.length ? { verificationHistory: payload.verificationHistory } : {}),
+    ...(payload.attemptHistory?.length ? { attemptHistory: payload.attemptHistory } : {}),
     resumeBlocked: payload.resumeBlocked === true,
     // M3: explicit interruption states on top of the task machine's statuses.
     state:
@@ -965,7 +969,18 @@ export const TaskPlan = {
     TaskRegistry.update(task.id, {
       status: "succeeded",
       result: input.result ?? {},
-      payload: { ...payload, ...(verification ? { verification } : {}) },
+      payload: {
+        ...payload,
+        ...(verification ? { verification } : {}),
+        attemptHistory: [
+          ...(payload.attemptHistory ?? []),
+          {
+            ...(payload.fence === undefined ? {} : { fence: payload.fence }),
+            outcome: "succeeded",
+            at: Date.now(),
+          },
+        ],
+      },
     })
     dropClaim(planId, stepId, payload.fence)
     publishAfterCommit({ planId, type: "updated", ...(task.sessionID === undefined ? {} : { sessionID: task.sessionID }) })
@@ -1047,6 +1062,15 @@ export const TaskPlan = {
         lastError: error,
         ...(verification ? { verification } : {}),
         ...(effectOutcome === undefined ? {} : { effectOutcome }),
+        attemptHistory: [
+          ...(payload.attemptHistory ?? []),
+          {
+            ...(payload.fence === undefined ? {} : { fence: payload.fence }),
+            outcome: "failed",
+            at: Date.now(),
+            error,
+          },
+        ],
         ...(unresolved ? { resumeBlocked: true } : {}),
         ...(needsDisposition ? { needsDisposition: true } : {}),
       },

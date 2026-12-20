@@ -115,6 +115,10 @@ const plan: AgentTaskPlan = {
       resumeBlocked: true,
       effectOutcome: "unknown",
       checkpoints: [{ at: 1, note: "checkpoint" }],
+      attemptHistory: [
+        { fence: 1, outcome: "failed", at: 1, error: "retry" },
+        { fence: 2, outcome: "succeeded", at: 2 },
+      ],
       verification: { passed: true, kind: "manual", detail: "verified", evidence: "ev-1", evidenceId: "evidence-1" },
       workerSessionID: "ses_a",
     },
@@ -168,6 +172,8 @@ describe("agent inspector", () => {
           ?.getAttribute("data-agent-inspector-model-switch"),
       ).toBe("true")
       expect(root.querySelector("[data-agent-inspector-attempts]")?.textContent).toContain("2/3")
+      expect(root.querySelector("[data-agent-inspector-attempt-history]")?.textContent).toContain("retry")
+      expect(root.querySelectorAll("[data-agent-inspector-attempt-history-item]")).toHaveLength(2)
       expect(root.querySelector("[data-agent-inspector-checkpoints]")?.textContent).toContain("1")
       expect(root.querySelector("[data-agent-inspector-evidence]")?.textContent).toContain("ev-1")
       expect(root.textContent).toContain("bash")

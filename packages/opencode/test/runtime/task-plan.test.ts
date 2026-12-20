@@ -414,6 +414,7 @@ describe("agent task API support", () => {
       approver: "user_42",
     })
     expect(status.acceptance).toBe("accepted")
+    expect(status.steps[0]?.attemptHistory).toMatchObject([{ outcome: "succeeded", fence: 1 }])
     const rejected = TaskPlan.approveStep(plan.planId, "a", { passed: false, detail: "QA recheck" }, "user_43")
     expect(rejected.steps[0]?.verificationHistory).toHaveLength(2)
     expect(rejected.steps[0]?.verificationHistory?.[0]).toMatchObject({
