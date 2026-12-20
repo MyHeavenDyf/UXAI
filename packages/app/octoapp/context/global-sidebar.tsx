@@ -30,6 +30,8 @@ export const { use: useGlobalSidebar, provider: GlobalSidebarProvider } = create
       setView("expandedGroups", (ids) => (open ? (ids.includes(id) ? ids : [...ids, id]) : ids.filter((item) => item !== id)))
     }
     const recentProjects = () => view.recentProjects
+    createEffect(() => store.setActiveProjects(view.expandedProjects))
+    createEffect(() => store.setActiveGroups(view.expandedGroups))
     const markProjectRecent = (id: string) => {
       setView("recentProjects", (ids) => [id, ...ids.filter((item) => item !== id)].slice(0, 8))
     }
@@ -40,8 +42,13 @@ export const { use: useGlobalSidebar, provider: GlobalSidebarProvider } = create
     onMount(() => {
       void store.refreshBootstrap().then(() => store.refreshActivity())
       const focus = () => void store.refreshActivity()
+      const online = () => void store.reconcile()
       window.addEventListener("focus", focus)
-      onCleanup(() => window.removeEventListener("focus", focus))
+      window.addEventListener("online", online)
+      onCleanup(() => {
+        window.removeEventListener("focus", focus)
+        window.removeEventListener("online", online)
+      })
     })
     let legacyImported = false
     createEffect(() => {

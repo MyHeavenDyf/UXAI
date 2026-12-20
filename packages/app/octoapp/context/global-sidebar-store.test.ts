@@ -554,4 +554,234 @@ describe("global sidebar store", () => {
     })
     expect(harness.counts().instanceCalls).toBe(0)
   })
+  test("evicts inactive summary and group caches while keeping expanded entries", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    await store.refreshBootstrap()
+    await store.refreshActivity()
+    store.handleEvent({ type: "sidebar.draft.changed", properties: { projectId: "p1", scope: "make" } })
+    await Bun.sleep(1)
+    expect(store.activity().items).toHaveLength(1)
+    expect(store.draftVersion()).toBe(1)
+    harness.calls.length = 0
+    const ids = Array.from({ length: 50 }, (_, index) => `lp-${index}`)
+    store.setActiveProjects(ids)
+    await Promise.all(ids.map((id) => store.loadSummary(id, "make")))
+    expect(harness.calls.filter((call) => call.name === "summary")).toHaveLength(50)
+    store.setActiveProjects([])
+    expect(store.summary("lp-0", "make")).toBeUndefined()
+    expect(store.summary("lp-49", "make")?.data).toBeDefined()
+
+    const groups = Array.from({ length: 50 }, (_, index) => `lg-${index}`)
+    store.setActiveGroups(groups)
+    await Promise.all(groups.map((id) => store.loadGroupSessions(id, "make")))
+    store.setActiveGroups([])
+    expect(store.groupSessions("lg-0", "make")).toBeUndefined()
+    expect(store.groupSessions("lg-49", "make")?.data).toBeDefined()
+    expect(store.activity().items).toHaveLength(1)
+    expect(store.draftVersion()).toBe(1)
+    expect(harness.counts().instanceCalls).toBe(0)
+  })
+
+  test("ignores an invalidated summary response", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    const original = harness.sdk.client.global.sidebar.projects.summary
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let first = true
+    harness.sdk.client.global.sidebar.projects.summary = (async (args: unknown) => {
+      if (first) {
+        first = false
+        await gate
+        return { data: summary }
+      }
+      return original(args as never)
+    }) as never
+    const pending = store.loadSummary("p1", "make")
+    store.invalidate("p1")
+    release!()
+    await pending
+    expect(store.summary("p1", "make")).toBeUndefined()
+    await store.loadSummary("p1", "make")
+    expect(store.summary("p1", "make")?.data).toBeDefined()
+  })
+
+  test("evicts inactive summaries when the item budget is exceeded", async () => {
+    const sessions = Array.from({ length: 600 }, (_, index) => session(`big-${index}`))
+    const big = {
+      ...summary,
+      recent: { items: sessions, nextCursor: "big-next", total: sessions.length },
+    }
+    const harness = fake({ summary: big })
+    const store = createGlobalSidebarStore(harness.sdk)
+    await store.loadSummary("big-1", "make")
+    await store.loadSummary("big-2", "make")
+    expect(store.summary("big-1", "make")).toBeUndefined()
+    expect(store.summary("big-2", "make")?.data).toBeDefined()
+  })
+
+  test("merges in-flight bootstrap, search, and reconnect reconciliation", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    await Promise.all([store.refreshBootstrap(), store.refreshBootstrap()])
+    expect(harness.counts().bootstrapCalls).toBe(1)
+
+    let searchCalls = 0
+    let releaseSearch: (() => void) | undefined
+    const searchGate = new Promise<void>((resolve) => {
+      releaseSearch = resolve
+    })
+    harness.sdk.client.global.sidebar.search = (async () => {
+      searchCalls += 1
+      await searchGate
+      return { data: { items: [], nextCursor: undefined } }
+    }) as never
+    const firstSearch = store.search({ scope: "make", q: "x", type: "session" })
+    const secondSearch = store.search({ scope: "make", q: "x", type: "session" })
+    releaseSearch!()
+    await Promise.all([firstSearch, secondSearch])
+    expect(searchCalls).toBe(1)
+
+    store.setActiveProjects(["p1"])
+    await store.loadSummary("p1", "make")
+    await store.loadSummary("p2", "make")
+    harness.calls.length = 0
+    store.handleEvent({ type: "server.connected", properties: { resumed: false } })
+    await Bun.sleep(250)
+    expect(harness.calls.some((call) => call.name === "bootstrap")).toBe(true)
+    expect(harness.calls.some((call) => call.name === "activity")).toBe(true)
+    expect(harness.calls.some((call) => call.name === "summary")).toBe(true)
+    expect(store.summary("p2", "make")?.stale).toBe(true)
+    await store.loadSummary("p2", "make")
+    expect(store.summary("p2", "make")?.stale).toBe(false)
+  })
+
+  test("invalidates only source and target group caches on mapping changes", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    harness.sdk.client.global.sidebar.groups.sessions = (async (args: { groupId: string }) => {
+      return {
+        data: {
+          group: { ...group("group-" + args.groupId, "Group " + args.groupId), id: args.groupId },
+          items: [session("gs-" + args.groupId, args.groupId)],
+          nextCursor: undefined,
+          total: 1,
+        },
+      }
+    }) as never
+    await store.loadGroupSessions("g1", "make")
+    await store.loadGroupSessions("g2", "make")
+    await store.loadGroupSessions("g3", "make")
+    expect(store.groupSessions("g3", "make")?.data).toBeDefined()
+
+    await store.moveSessionToGroup("p1", "make", "gs-g1", "g2")
+    expect(store.groupSessions("g1", "make")).toBeUndefined()
+    expect(store.groupSessions("g2", "make")).toBeUndefined()
+    expect(store.groupSessions("g3", "make")).toBeDefined()
+
+    await store.loadGroupSessions("g1", "make")
+    await store.loadGroupSessions("g2", "make")
+    await store.loadGroupSessions("g3", "make")
+    store.handleEvent({
+      type: "sidebar.mapping.changed",
+      properties: { projectId: "p1", scope: "make", sessionId: "gs-g1", groupId: "g2" },
+    })
+    await Bun.sleep(1)
+    expect(store.groupSessions("g1", "make")).toBeUndefined()
+    expect(store.groupSessions("g2", "make")).toBeUndefined()
+    expect(store.groupSessions("g3", "make")).toBeDefined()
+    expect(store.summary("p1", "make")?.data).toBeDefined()
+  })
+
+  test("merges concurrent activity requests", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    await store.refreshBootstrap()
+    const original = harness.sdk.client.global.sidebar.activity
+    let calls = 0
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    harness.sdk.client.global.sidebar.activity = (async (args: { scope: string }) => {
+      calls += 1
+      await gate
+      return original(args)
+    }) as never
+    const first = store.refreshActivity()
+    const second = store.refreshActivity()
+    release!()
+    await Promise.all([first, second])
+    expect(calls).toBe(1)
+    expect(store.activity().items).toHaveLength(1)
+  })
+
+  test("limits background summary requests to two", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    let active = 0
+    let maximum = 0
+    harness.sdk.client.global.sidebar.projects.summary = (async () => {
+      active += 1
+      maximum = Math.max(maximum, active)
+      await Bun.sleep(5)
+      active -= 1
+      return { data: summary }
+    }) as never
+    await Promise.all(Array.from({ length: 20 }, (_, index) => store.loadSummary(`limit-${index}`, "make")))
+    expect(maximum).toBe(2)
+    expect(active).toBe(0)
+  })
+
+  test("ignores stale load-more responses after invalidation", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    await store.loadSummary("p1", "make")
+    await store.loadGroupSessions("g1", "make")
+    let releaseGroups: (() => void) | undefined
+    const groupGate = new Promise<void>((resolve) => {
+      releaseGroups = resolve
+    })
+    harness.sdk.client.global.sidebar.projects.groups = (async () => {
+      await groupGate
+      return { data: { items: [group("g2", "Group 2")], nextCursor: undefined, total: 2 } }
+    }) as never
+    const groupPage = store.loadMoreGroups("p1", "make")
+    store.invalidate("p1")
+    releaseGroups!()
+    await groupPage
+    expect(store.summary("p1", "make")).toBeUndefined()
+
+    await store.loadGroupSessions("g1", "make")
+    let releaseSessions: (() => void) | undefined
+    const sessionGate = new Promise<void>((resolve) => {
+      releaseSessions = resolve
+    })
+    harness.sdk.client.global.sidebar.groups.sessions = (async () => {
+      await sessionGate
+      return { data: { group: group("g1", "Group 1"), items: [session("gs2")], nextCursor: undefined, total: 2 } }
+    }) as never
+    const sessionPage = store.loadMoreGroupSessions("g1", "make")
+    store.invalidate("p1")
+    expect(store.groupSessions("g1", "make")).toBeUndefined()
+    releaseSessions!()
+    await sessionPage
+    expect(store.groupSessions("g1", "make")).toBeUndefined()
+  })
+
+  test("clears group caches on project and full invalidation", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    await store.loadGroupSessions("g1", "make")
+    expect(store.groupSessions("g1", "make")?.data).toBeDefined()
+    store.invalidate("p1")
+    expect(store.groupSessions("g1", "make")).toBeUndefined()
+    await store.loadGroupSessions("g1", "make")
+    store.invalidate()
+    expect(store.groupSessions("g1", "make")).toBeUndefined()
+  })
+
 })
