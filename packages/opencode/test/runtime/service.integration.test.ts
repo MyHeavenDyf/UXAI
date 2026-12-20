@@ -1503,9 +1503,8 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       "../../src/runtime/session-view"
     )
     const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
-    const { cancelBoardPlan, claimBoardStep, createBoardPlan, failBoardStep } = await import(
-      "../../src/runtime/plan-board"
-    )
+    const { cancelBoardPlan, claimBoardStep, createBoardPlan, failBoardStep, interruptBoardPlan, resumeBoardPlan } =
+      await import("../../src/runtime/plan-board")
     const runtime = await getRuntime()
     const created = await createRuntimeSession({ directory: workspace, title: "m11 b3 board fail" })
     const mapping = RuntimeSessionMap.byOctoSession(created.id)!
@@ -1577,6 +1576,28 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       await new Promise((resolve) => setTimeout(resolve, 250))
     }
     expect(remaining).toHaveLength(0)
+
+    const pausePlan = await createBoardPlan({
+      title: "pause board plan",
+      sessionID: created.id,
+      steps: [{ id: "pause", title: "Pause", verify: false }],
+    })
+    const pauseTaskId = pausePlan.steps[0].dshTaskId!
+    const pauseClaim = await claimBoardStep(pausePlan.planId, "pause", { workerSessionID: created.id })
+    if (!pauseClaim.ok) throw new Error("pause claim failed")
+    const interrupted = await interruptBoardPlan(pausePlan.planId)
+    expect(interrupted.phase).toBe("paused")
+    expect(interrupted.steps[0].status).toBe("queued")
+    let pauseBoardTask: { status?: string } | undefined
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const board = await getRuntimeTeamTasks(created.id)
+      pauseBoardTask = board?.tasks?.find((task) => task.id === pauseTaskId)
+      if (pauseBoardTask?.status === "pending") break
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    expect(pauseBoardTask?.status).toBe("pending")
+    const resumed = await resumeBoardPlan(pausePlan.planId)
+    expect(resumed.phase).toBe("running")
   }, 240_000)
 
   test("M11-B-5: agent instances carry DSH identity, route and live state; a cold instance stays unknown", async () => {

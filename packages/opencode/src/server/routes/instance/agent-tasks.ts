@@ -6,7 +6,7 @@ import { streamSSE } from "hono/streaming"
 import { Instance } from "@/project/instance"
 import { localOperatorIdentity } from "@/runtime/operator"
 import { TaskPlan, planIsManagedFrom } from "@/runtime/task-plan"
-import { cancelBoardPlan, isBoardPlan } from "@/runtime/plan-board"
+import { cancelBoardPlan, interruptBoardPlan, isBoardPlan, resumeBoardPlan } from "@/runtime/plan-board"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents } from "@/runtime/agent-task-events"
 import { abortAndConfirmSession, submitRuntimePromptAsync } from "@/runtime/session-view"
@@ -210,7 +210,11 @@ export const AgentTaskRoutes = () => {
           return c.json({ ok: false, reason: "stop-unconfirmed", plan: TaskPlan.status(plan.planId) })
         }
         // The stop was confirmed above: only then may the attempts be requeued.
-        mutate(() => TaskPlan.resume(plan.planId, { stopConfirmed: true }))
+        if (isBoardPlan(plan.planId)) {
+          await mutateAsync(() => resumeBoardPlan(plan.planId))
+        } else {
+          mutate(() => TaskPlan.resume(plan.planId, { stopConfirmed: true }))
+        }
         if (mapping) {
           const text =
             `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
@@ -247,7 +251,11 @@ export const AgentTaskRoutes = () => {
         }
         // The aborted turn leaves its steps "running" in the store: settle them
         // so a paused plan does not keep showing attempts nobody executes.
-        mutate(() => TaskPlan.interrupt(plan.planId))
+        if (isBoardPlan(plan.planId)) {
+          await mutateAsync(() => interruptBoardPlan(plan.planId))
+        } else {
+          mutate(() => TaskPlan.interrupt(plan.planId))
+        }
         return c.json({ ok: true, plan: TaskPlan.status(plan.planId) })
       },
     )

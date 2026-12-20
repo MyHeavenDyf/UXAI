@@ -7,7 +7,7 @@ import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
 import * as InstanceState from "@/effect/instance-state"
 import { TaskPlan, planIsManagedFrom, type PlanStatus } from "@/runtime/task-plan"
-import { cancelBoardPlan, isBoardPlan } from "@/runtime/plan-board"
+import { cancelBoardPlan, interruptBoardPlan, isBoardPlan, resumeBoardPlan } from "@/runtime/plan-board"
 import { localOperatorIdentity } from "@/runtime/operator"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents, type AgentTaskEvent } from "@/runtime/agent-task-events"
@@ -105,7 +105,11 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
             return { ok: false, reason: "stop-unconfirmed", plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
           }
           // The stop was confirmed above: only then may the attempts be requeued.
-          yield* mutate(() => TaskPlan.resume(plan.planId, { stopConfirmed: true }))
+          if (isBoardPlan(plan.planId)) {
+            yield* mutatePromise(() => resumeBoardPlan(plan.planId))
+          } else {
+            yield* mutate(() => TaskPlan.resume(plan.planId, { stopConfirmed: true }))
+          }
           if (mapping) {
             const text =
               `检测到未完成的任务计划 ${plan.planId}（${plan.title ?? "未命名"}）。` +
@@ -137,7 +141,11 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
           }
           // Settle the attempts the aborted turn left "running", so a paused
           // plan does not keep showing steps nobody executes.
-          yield* mutate(() => TaskPlan.interrupt(plan.planId))
+          if (isBoardPlan(plan.planId)) {
+            yield* mutatePromise(() => interruptBoardPlan(plan.planId))
+          } else {
+            yield* mutate(() => TaskPlan.interrupt(plan.planId))
+          }
           return { ok: true, plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
         }),
       )

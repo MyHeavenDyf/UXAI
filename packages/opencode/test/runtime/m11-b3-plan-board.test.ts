@@ -5,7 +5,9 @@ import {
   completeBoardStep,
   createBoardPlan,
   failBoardStep,
+  interruptBoardPlan,
   isBoardPlan,
+  resumeBoardPlan,
   type PlanBoardPort,
 } from "../../src/runtime/plan-board"
 import { TaskPlan } from "../../src/runtime/task-plan"
@@ -275,5 +277,27 @@ describe("M11-B-3 board-backed plan adapter", () => {
       .filter((call) => call.kind === "update" && call.input.action === "delete")
       .map((call) => call.input.taskId)
     expect(deletes).toEqual(["t2", "t1"])
+  })
+
+  test("interrupt and resume release running board tasks", async () => {
+    const { port, calls } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "pause plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "build", { workerSessionID: "ses_test" }, port)
+    if (!claimed.ok) throw new Error("claim failed")
+    expect(() => TaskPlan.interrupt(plan.planId)).toThrow("board-backed")
+    const interrupted = await interruptBoardPlan(plan.planId, port)
+    expect(interrupted.steps[0].status).toBe("queued")
+    expect(interrupted.phase).toBe("paused")
+    expect(calls.some((call) => call.kind === "update" && call.input.action === "release")).toBe(true)
+    expect(() => TaskPlan.resume(plan.planId, { stopConfirmed: true })).toThrow("board-backed")
+    const resumed = await resumeBoardPlan(plan.planId, port)
+    expect(resumed.phase).toBe("running")
   })
 })

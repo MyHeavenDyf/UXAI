@@ -325,4 +325,65 @@ export async function cancelBoardPlan(
   return TaskPlan.status(planId)
 }
 
+/**
+ * Settle a pause: the product requeues the aborted attempts, then the board
+ * releases the same running tasks back to pending.
+ */
+export async function interruptBoardPlan(
+  planId: string,
+  port: PlanBoardPort = defaultPort,
+): Promise<PlanStatus> {
+  const before = TaskPlan.status(planId)
+  if (before.source !== "board") throw new Error(`plan "${planId}" is not board-backed`)
+  const sessionID = sessionOf(before)
+  const result = withBoardWrite(() => TaskPlan.interrupt(planId))
+  for (const stepId of [...result.requeued, ...result.blocked]) {
+    const current = result.status.steps.find((step) => step.stepId === stepId)
+    if (!current) continue
+    const link = linkOf(current)
+    try {
+      const released = await port.updateTask(sessionID, {
+        taskId: link.dshTaskId,
+        expectedRevision: link.dshRevision,
+        action: "release",
+      })
+      if (!released) throw new Error(`DSH task board is not live for plan "${planId}"`)
+      linkStep(current.taskId, released.task)
+    } catch (cause) {
+      updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(cause) })
+      throw cause
+    }
+  }
+  return TaskPlan.status(planId)
+}
+
+/** Continue a paused plan: requeue the product attempts and release the board tasks. */
+export async function resumeBoardPlan(
+  planId: string,
+  port: PlanBoardPort = defaultPort,
+): Promise<PlanStatus> {
+  const before = TaskPlan.status(planId)
+  if (before.source !== "board") throw new Error(`plan "${planId}" is not board-backed`)
+  const sessionID = sessionOf(before)
+  const resumed = withBoardWrite(() => TaskPlan.resume(planId, { stopConfirmed: true }))
+  for (const stepId of [...resumed.requeued, ...resumed.blocked]) {
+    const current = resumed.status.steps.find((candidate) => candidate.stepId === stepId)
+    if (!current) continue
+    const link = linkOf(current)
+    try {
+      const released = await port.updateTask(sessionID, {
+        taskId: link.dshTaskId,
+        expectedRevision: link.dshRevision,
+        action: "release",
+      })
+      if (!released) throw new Error(`DSH task board is not live for plan "${planId}"`)
+      linkStep(current.taskId, released.task)
+    } catch (cause) {
+      updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(cause) })
+      throw cause
+    }
+  }
+  return TaskPlan.status(planId)
+}
+
 export * as PlanBoard from "./plan-board"
