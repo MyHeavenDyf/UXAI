@@ -248,6 +248,11 @@ describe("agent deliverables", () => {
       ) as HTMLElement | null
       expect(signed?.getAttribute("data-agent-deliverable-version-stale")).toBe("true")
       expect(signed?.textContent ?? "").toContain("deadbeefdeadbeef")
+      const history = root.querySelector(
+        '[data-agent-deliverable-history-file="dist/index.html"]',
+      ) as HTMLElement | null
+      expect(history?.getAttribute("data-agent-deliverable-history-stale")).toBe("true")
+      expect(history?.textContent ?? "").toContain("deadbeefdeadbeef")
       const button = root.querySelector("[data-agent-deliverable-check-versions]") as HTMLButtonElement | null
       expect(button).not.toBeNull()
       button?.click()

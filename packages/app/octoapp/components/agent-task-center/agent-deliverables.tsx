@@ -424,11 +424,31 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                                 <div data-agent-deliverable-verification-history-item>
                                   {prior.approver ?? "—"} · {prior.detail ?? "—"}
                                   <For each={Object.entries(prior.files ?? {})}>
-                                    {([path, version]) => (
-                                      <div data-agent-deliverable-history-file={path}>
-                                        {path} @ {version}
-                                      </div>
-                                    )}
+                                    {([path, version]) => {
+                                      const current = () => props.currentVersions?.[path]
+                                      return (
+                                        <div
+                                          data-agent-deliverable-history-file={path}
+                                          data-agent-deliverable-history-stale={
+                                            current() !== undefined && current() !== version ? "true" : undefined
+                                          }
+                                        >
+                                          {path} @ {version}
+                                          <Show when={current() !== undefined}>
+                                            <span data-agent-deliverable-history-current>
+                                              {" "}
+                                              · {t("task.deliverables.currentVersion")} {current()}
+                                            </span>
+                                          </Show>
+                                          <Show when={current() !== undefined && current() !== version}>
+                                            <span data-agent-deliverable-history-changed>
+                                              {" "}
+                                              · {t("task.deliverables.versionChanged")}
+                                            </span>
+                                          </Show>
+                                        </div>
+                                      )
+                                    }}
                                   </For>
                                 </div>
                               )}
