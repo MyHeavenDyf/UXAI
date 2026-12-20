@@ -116,6 +116,134 @@ function ActivitySection() {
   )
 }
 
+function RemovedProjectsSection(props: { onRestored?: (project: SidebarProject) => void }) {
+  const sidebar = useGlobalSidebar()
+  const platform = usePlatform()
+  const [open, setOpen] = createSignal(false)
+  const [items, setItems] = createSignal<SidebarProject[]>([])
+  const [loading, setLoading] = createSignal(false)
+  const [error, setError] = createSignal<string>()
+  const [busy, setBusy] = createSignal<string>()
+  function reportError(title: string, err: unknown) {
+    showOctoToast({ title, description: err instanceof Error ? err.message : String(err), variant: "error" })
+  }
+  async function load() {
+    setLoading(true)
+    setError(undefined)
+    try {
+      setItems(await sidebar.removedProjects())
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
+    }
+  }
+  function toggle() {
+    const next = !open()
+    setOpen(next)
+    if (next) void load()
+  }
+  async function relocate(project: SidebarProject) {
+    if (busy()) return
+    if (!platform.openDirectoryPickerDialog) {
+      reportError("无法重新定位", new Error("当前环境不支持目录选择"))
+      return
+    }
+    const picked = await platform.openDirectoryPickerDialog({ title: "重新定位项目", multiple: false })
+    if (typeof picked !== "string" || !picked) return
+    if (!window.confirm(`将“${projectName(project)}”重新定位到 ${picked}？旧路径会保留为历史路径，现有会话和草稿不变。`)) return
+    setBusy(project.id)
+    try {
+      await sidebar.relocateProject(project.id, picked)
+      showOctoToast({ title: "项目已重新定位", description: "旧路径已保留，现有会话和草稿未改动" })
+      await load()
+    } catch (err) {
+      reportError("重新定位项目失败", err)
+    } finally {
+      setBusy(undefined)
+    }
+  }
+  async function restore(project: SidebarProject) {
+    if (busy()) return
+    setBusy(project.id)
+    try {
+      const probe = await sidebar.probeProject(project.id).catch(() => undefined)
+      if (probe && !probe.available) {
+        showOctoToast({
+          title: "项目路径不可用",
+          description: probe.reason ?? "请重新定位后再恢复",
+          variant: "warn",
+          action: { label: "重新定位", onClick: () => void relocate(project) },
+        })
+        return
+      }
+      const restored = await sidebar.restoreProject(project.id)
+      props.onRestored?.(restored)
+      await load()
+    } catch (err) {
+      reportError("恢复项目失败", err)
+    } finally {
+      setBusy(undefined)
+    }
+  }
+  return (
+    <div class="mx-2 mb-1">
+      <button
+        type="button"
+        class="flex h-[30px] w-full items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
+        style={{ color: "#666" }}
+        onClick={toggle}
+      >
+        已移除项目
+      </button>
+      <Show when={open()}>
+        <div class="mt-1 flex flex-col gap-1 rounded-[8px] border border-black/10 p-1">
+          <Show when={loading()}>
+            <div class="px-2 py-1 text-[11px]" style={{ color: "#999" }}>加载中…</div>
+          </Show>
+          <Show when={error()}>
+            <div class="flex items-center gap-2 px-2 py-1 text-[11px]" style={{ color: "#C7254E" }}>
+              <span class="min-w-0 flex-1 truncate">{error()}</span>
+              <button type="button" class="shrink-0 hover:underline" onClick={() => void load()}>重试</button>
+            </div>
+          </Show>
+          <Show when={!loading() && !error() && items().length === 0}>
+            <div class="px-2 py-1 text-[11px]" style={{ color: "#999" }}>没有已移除项目</div>
+          </Show>
+          <For each={items()}>
+            {(project) => (
+              <div class="flex flex-col gap-0.5 rounded-[6px] px-2 py-1.5" data-removed-project={project.id}>
+                <span class="truncate text-[12px]">{projectName(project)}</span>
+                <span class="truncate text-[10px]" style={{ color: "#999" }}>{project.path}</span>
+                <span class="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    class="text-[11px] hover:underline"
+                    style={{ color: "#0A59F7" }}
+                    disabled={busy() === project.id}
+                    onClick={() => void restore(project)}
+                  >
+                    恢复
+                  </button>
+                  <button
+                    type="button"
+                    class="text-[11px] hover:underline"
+                    style={{ color: "#0A59F7" }}
+                    disabled={busy() === project.id}
+                    onClick={() => void relocate(project)}
+                  >
+                    重新定位
+                  </button>
+                </span>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+    </div>
+  )
+}
+
 function SearchPanel(props: {
   groups: SidebarSearchGroup[]
   expanded: Set<string>
@@ -556,8 +684,13 @@ function ProjectBlock(props: {
 }) {
   const sidebar = useGlobalSidebar()
   const navigate = useNavigate()
+  const server = useServer()
+  const platform = usePlatform()
   const [menuOpen, setMenuOpen] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
+  const [pathAvailable, setPathAvailable] = createSignal<boolean>()
+  const [pathReason, setPathReason] = createSignal<string>()
+  const [checkingPath, setCheckingPath] = createSignal(false)
   const entry = () => sidebar.summary(props.project.id, "make")
   const isDefault = () => props.project.kind === "default"
   const open = () => props.open
@@ -576,6 +709,64 @@ function ProjectBlock(props: {
 
   const reportError = (title: string, err: unknown) => {
     showOctoToast({ title, description: err instanceof Error ? err.message : String(err), variant: "error" })
+  }
+
+  const checkPath = async () => {
+    setCheckingPath(true)
+    try {
+      const result = await sidebar.probeProject(props.project.id)
+      setPathAvailable(result.available)
+      setPathReason(result.reason)
+    } catch (err) {
+      setPathAvailable(false)
+      setPathReason(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCheckingPath(false)
+    }
+  }
+
+  const toggleMenu = () => {
+    const next = !menuOpen()
+    setMenuOpen(next)
+    if (next) {
+      setPathAvailable(undefined)
+      setPathReason(undefined)
+      void checkPath()
+    }
+  }
+
+  const copyPath = async () => {
+    try {
+      if (platform.writeClipboardText) await platform.writeClipboardText(props.project.path)
+      else await navigator.clipboard.writeText(props.project.path)
+      showOctoToast({ title: "已复制路径" })
+    } catch (err) {
+      reportError("复制路径失败", err)
+    }
+  }
+
+  const relocate = async () => {
+    if (busy()) return
+    if (!platform.openDirectoryPickerDialog) {
+      reportError("无法重新定位", new Error("当前环境不支持目录选择"))
+      return
+    }
+    const picked = await platform.openDirectoryPickerDialog({ title: "重新定位项目", multiple: false })
+    if (typeof picked !== "string" || !picked) return
+    if (!window.confirm(`将“${projectName(props.project)}”重新定位到 ${picked}？旧路径会保留为历史路径，现有会话和草稿不变。`)) return
+    setMenuOpen(false)
+    setBusy(true)
+    try {
+      await sidebar.relocateProject(props.project.id, picked)
+      showOctoToast({ title: "项目已重新定位", description: "旧路径已保留，现有会话和草稿未改动" })
+      setPathAvailable(true)
+      setPathReason(undefined)
+      props.onOpen()
+    } catch (err) {
+      reportError("重新定位项目失败", err)
+    } finally {
+      setBusy(false)
+    }
   }
 
   const togglePin = async () => {
@@ -606,11 +797,33 @@ function ProjectBlock(props: {
   }
 
   const remove = async () => {
+    const counts = sidebar.activity().projects.find((item) => item.projectId === props.project.id)
+    if (counts && (Number(counts.pending) > 0 || Number(counts.running) > 0)) {
+      const active = sidebar.activity().items.filter((item) => item.projectId === props.project.id)
+      const target = active.find((item) => item.state === "pending") ?? active[0]
+      showOctoToast({
+        title: "项目仍有活动任务",
+        description: `待确认 ${Number(counts.pending)} / 运行中 ${Number(counts.running)}，请先处理后再移除。`,
+        variant: "warn",
+        action: target
+          ? {
+              label: "查看任务",
+              onClick: () => {
+                if (target.directory) server.projects.touch(target.directory)
+                navigate(activityRoute(target.scope, target.sessionId))
+              },
+            }
+          : undefined,
+      })
+      return
+    }
     if (!window.confirm("从侧栏移除项目？本地文件、会话和草稿会保留。")) return
+    const current = sidebar.projectByPath(server.projects.last())
     setMenuOpen(false)
     setBusy(true)
     try {
       await sidebar.removeProject(props.project.id)
+      if (current?.id === props.project.id) navigate("/make?projectId=default")
     } catch (err) {
       reportError("移除项目失败", err)
     } finally {
@@ -661,19 +874,33 @@ function ProjectBlock(props: {
             class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
             title="项目操作"
             aria-label="项目操作"
-            onClick={() => setMenuOpen((value) => !value)}
+            onClick={toggleMenu}
           >
             ⋯
           </button>
         </Show>
       </div>
       <Show when={menuOpen()}>
-        <div class="absolute right-0 top-[32px] z-20 flex w-[128px] flex-col rounded-[8px] border border-black/10 bg-white p-1 shadow-lg">
+        <div class="absolute right-0 top-[32px] z-20 flex w-[168px] flex-col rounded-[8px] border border-black/10 bg-white p-1 shadow-lg">
+          <Show when={pathAvailable() === false}>
+            <div class="mb-1 rounded-[6px] px-2 py-1 text-[11px]" style={{ background: "rgba(245,166,35,0.12)", color: "#8A5A00" }}>
+              路径不可用：{pathReason() ?? "目录不存在或不可访问"}
+            </div>
+          </Show>
+          <Show when={checkingPath()}>
+            <div class="px-2 py-1 text-[11px]" style={{ color: "#999" }}>正在检查路径…</div>
+          </Show>
           <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void togglePin()}>
             {props.project.pinned ? "取消置顶" : "置顶项目"}
           </button>
           <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void rename()}>
             修改显示名
+          </button>
+          <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void copyPath()}>
+            复制路径
+          </button>
+          <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void relocate()}>
+            重新定位
           </button>
           <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void remove()}>
             从侧栏移除
@@ -1200,6 +1427,9 @@ export function MakeSidebarV2() {
                     ＋ 新建项目
                   </button>
                 </div>
+                <RemovedProjectsSection
+                  onRestored={(project) => setOpenRequest({ id: project.id, seq: Date.now() })}
+                />
                 <For each={projects()}>
                   {(project) => (
                     <ProjectBlock

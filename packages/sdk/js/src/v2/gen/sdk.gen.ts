@@ -104,6 +104,7 @@ import type {
   GlobalSidebarProjectsAssociateResponses,
   GlobalSidebarProjectsGroupsResponses,
   GlobalSidebarProjectsProbeResponses,
+  GlobalSidebarProjectsRelocateResponses,
   GlobalSidebarProjectsRemovedResponses,
   GlobalSidebarProjectsRemoveResponses,
   GlobalSidebarProjectsReorderResponses,
@@ -930,6 +931,39 @@ export class Projects extends HeyApiClient {
       url: "/global/sidebar/projects/{id}/remove",
       ...options,
       ...params,
+    })
+  }
+
+  /**
+   * Relocate a sidebar project
+   */
+  public relocate<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      path?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "body", key: "path" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<GlobalSidebarProjectsRelocateResponses, unknown, ThrowOnError>({
+      url: "/global/sidebar/projects/{id}/relocate",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 

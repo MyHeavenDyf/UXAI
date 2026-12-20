@@ -116,6 +116,18 @@ function fake(response: { summary?: typeof summary; bootstrap?: typeof bootstrap
               calls.push({ name: "restore", args })
               return { data: project("p1", "/tmp/a") }
             },
+            removed: async () => {
+              calls.push({ name: "removed" })
+              return { data: [{ ...project("p2", "/tmp/b"), hiddenAt: 1 }] }
+            },
+            probe: async (args: unknown) => {
+              calls.push({ name: "probe", args })
+              return { data: { available: true } }
+            },
+            relocate: async (args: { id: string; path: string }) => {
+              calls.push({ name: "relocate", args })
+              return { data: project(args.id, args.path) }
+            },
           },
           groups: {
             create: async (args: unknown) => {
@@ -506,6 +518,20 @@ describe("global sidebar store", () => {
     store.handleEvent({ type: "permission.asked" })
     await Bun.sleep(150)
     expect(harness.calls.filter((call) => call.name === "activity").length).toBeGreaterThan(activityCalls)
+  })
+
+  test("lists removed projects, probes paths, and relocates with bootstrap refresh", async () => {
+    const harness = fake({})
+    const store = createGlobalSidebarStore(harness.sdk)
+    const removed = await store.removedProjects()
+    expect(removed.map((item) => item.id)).toEqual(["p2"])
+    await expect(store.probeProject("p1")).resolves.toEqual({ available: true })
+    const relocated = await store.relocateProject("p1", "/tmp/c")
+    expect(relocated.path).toBe("/tmp/c")
+    expect(harness.calls.some((call) => call.name === "removed")).toBe(true)
+    expect(harness.calls.find((call) => call.name === "probe")?.args).toEqual({ id: "p1" })
+    expect(harness.calls.find((call) => call.name === "relocate")?.args).toEqual({ id: "p1", path: "/tmp/c" })
+    expect(harness.counts().instanceCalls).toBe(0)
   })
 
   test("forwards archived title search filters to the global API", async () => {

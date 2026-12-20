@@ -125,7 +125,27 @@ export const GlobalSidebarRoutes = () =>
         operationId: "global.sidebar.projects.remove",
         responses: { 200: ok(SidebarSchema.SidebarProject, "Removed project"), ...failures },
       }),
-      (c) => read(c, () => SidebarProjectIndex.remove(c.req.param("id"))),
+      (c) =>
+        readAsync(c, async () => {
+          const id = c.req.param("id")
+          if (await SidebarQuery.projectHasActiveTasks(id)) {
+            throw new SidebarError("PROJECT_BUSY", "Project has running or pending tasks")
+          }
+          return SidebarProjectIndex.remove(id)
+        }),
+    )
+    .post(
+      "/projects/:id/relocate",
+      describeRoute({
+        summary: "Relocate a sidebar project",
+        description: "Move a linked sidebar project to another directory while keeping its history and old path.",
+        operationId: "global.sidebar.projects.relocate",
+        responses: { 200: ok(SidebarSchema.SidebarProject, "Relocated project"), ...failures },
+      }),
+      (c) =>
+        readAsync(c, async () =>
+          SidebarProjectIndex.relocate(c.req.param("id"), await body(c, SidebarSchema.SidebarProjectRelocateInput)),
+        ),
     )
     .post(
       "/projects/:id/restore",

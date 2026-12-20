@@ -2,11 +2,15 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { afterAll } from "bun:test"
+import { eq } from "drizzle-orm"
 import { Database } from "@/storage/db"
 import { ProjectID } from "@/project/schema"
 import { InstanceLoadMonitor } from "@/project/instance-load-monitor"
 import { SidebarProjectIndex } from "@/sidebar/project"
 import { SidebarProjectPathTable, SidebarProjectTable } from "@/sidebar/project.sql"
+import { SessionTable } from "@/session/session.sql"
+import { SessionID } from "@/session/schema"
+import { SessionGroupTable } from "@/session/session-group.sql"
 import { normalizeSidebarPath } from "@/sidebar/path"
 import { resetDatabase } from "../fixture/db"
 import { tmpdir } from "../fixture/fixture"
@@ -83,7 +87,88 @@ describe("sidebar project index", () => {
     )
   })
 
-  test("keeps the default workspace fixed and always visible", () => {
+  test("relocates a project while retaining the old path and linked history", async () => {
+    await using alpha = await tmpdir({ git: true })
+    await using beta = await tmpdir({ git: true })
+    await using gamma = await tmpdir({ git: true })
+    const a = await SidebarProjectIndex.associate({ path: alpha.path })
+    const b = await SidebarProjectIndex.associate({ path: beta.path })
+    await expect(
+      SidebarProjectIndex.relocate(a.project.id, { path: beta.path }),
+    ).rejects.toMatchObject({ code: "PROJECT_PATH_CONFLICT" })
+    expect(SidebarProjectIndex.get(a.project.id)?.id).toBe(a.project.id)
+
+    const now = Date.now()
+    Database.use((db) => {
+      db.insert(SessionGroupTable)
+        .values({
+          id: "grp-relocate",
+          project_id: a.project.baseProjectId,
+          directory: alpha.path,
+          namespace: "make",
+          sidebar_project_id: a.project.id,
+          name: "Relocate group",
+          position: 0,
+          time_created: now,
+          time_updated: now,
+        })
+        .run()
+      db.insert(SessionTable)
+        .values({
+          id: SessionID.make("ses_relocate"),
+          project_id: a.project.baseProjectId,
+          slug: "relocate",
+          directory: alpha.path,
+          title: "Relocate session",
+          version: "test",
+          agent: "octo_make",
+          scope: "make",
+          sidebar_project_id: a.project.id,
+          pinned: 0,
+          sort_order: 0,
+          time_created: now,
+          time_updated: now,
+        })
+        .run()
+    })
+
+    InstanceLoadMonitor.reset()
+    const moved = await SidebarProjectIndex.relocate(a.project.id, { path: gamma.path })
+    expect(moved.id).toBe(a.project.id)
+    expect(moved.path).toBe(gamma.path)
+    expect(moved.baseProjectId).not.toBe(a.project.baseProjectId)
+
+    const paths = Database.use((db) =>
+      db.select().from(SidebarProjectPathTable).where(eq(SidebarProjectPathTable.sidebar_project_id, a.project.id)).all(),
+    )
+    expect(
+      paths.find((item) => item.path_key === normalizeSidebarPath(alpha.path).pathKey)?.is_primary,
+    ).toBe(0)
+    expect(
+      paths.find((item) => item.path_key === normalizeSidebarPath(gamma.path).pathKey)?.is_primary,
+    ).toBe(1)
+
+    const group = Database.use((db) =>
+      db.select().from(SessionGroupTable).where(eq(SessionGroupTable.sidebar_project_id, a.project.id)).get(),
+    )
+    expect(group?.id).toBe("grp-relocate")
+    const session = Database.use((db) =>
+      db.select().from(SessionTable).where(eq(SessionTable.sidebar_project_id, a.project.id)).get(),
+    )
+    expect(session?.id).toBe(SessionID.make("ses_relocate"))
+    expect(InstanceLoadMonitor.snapshot()).toEqual({ loads: 0, bootstraps: 0 })
+    expect(b.project.id).toBeDefined()
+  })
+
+  test("probes a project path and reports offline paths", async () => {
+    await using alpha = await tmpdir({ git: true })
+    const a = await SidebarProjectIndex.associate({ path: alpha.path })
+    expect(await SidebarProjectIndex.probe(a.project.id)).toEqual({ available: true })
+    await fs.rm(alpha.path, { recursive: true, force: true })
+    expect(await SidebarProjectIndex.probe(a.project.id)).toMatchObject({ available: false })
+  })
+
+  test("keeps the default workspace fixed and always visible", async () => {
     const now = Date.now()
     Database.use((db) => {
       db.insert(SidebarProjectTable)
@@ -118,6 +203,9 @@ describe("sidebar project index", () => {
       "Default workspace is fixed",
     )
     expect(() => SidebarProjectIndex.restore("default")).toThrow("Default workspace is always visible")
+    await expect(SidebarProjectIndex.relocate("default", { path: "/tmp/not-relocatable" })).rejects.toMatchObject({
+      code: "PROJECT_DEFAULT_IMMUTABLE",
+    })
   })
 
   test("does not guess or merge two active projects with the same canonical path", async () => {

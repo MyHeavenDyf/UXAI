@@ -109,7 +109,15 @@ export const sidebarGlobalHandlers = HttpApiBuilder.group(RootHttpApi, "global.s
         ids: SidebarProjectIndex.reorder(ctx.payload.zone, ctx.payload.ids),
       })),
     )
-    .handle("removeProject", (ctx) => sync(() => SidebarProjectIndex.remove(ctx.params.id)))
+    .handle("removeProject", (ctx) =>
+      async(async () => {
+        if (await SidebarQuery.projectHasActiveTasks(ctx.params.id)) {
+          throw new SidebarError("PROJECT_BUSY", "Project has running or pending tasks")
+        }
+        return SidebarProjectIndex.remove(ctx.params.id)
+      }),
+    )
+    .handle("relocateProject", (ctx) => async(() => SidebarProjectIndex.relocate(ctx.params.id, ctx.payload)))
     .handle("restoreProject", (ctx) => sync(() => SidebarProjectIndex.restore(ctx.params.id)))
     .handle("drafts", (ctx) =>
       sync(() =>

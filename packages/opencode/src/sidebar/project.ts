@@ -281,6 +281,89 @@ export function reorder(zone: "pinned" | "normal", ids: readonly string[]) {
 
 // Active-task blocking is completed in M3-04. This basic service only changes
 // visibility and never touches sessions, files, or drafts.
+export async function relocate(id: string, input: { path: string }): Promise<SidebarProjectInfo> {
+  const project = get(id)
+  if (!project) throw new SidebarError("PROJECT_NOT_FOUND", "Sidebar project not found")
+  if (project.kind === "default") throw new SidebarError("PROJECT_DEFAULT_IMMUTABLE", "Default workspace cannot be relocated")
+  const normalized = normalizeSidebarPath(input.path)
+  if (normalized.pathKey === project.pathKey) return project
+  try {
+    const stat = await fs.stat(normalized.path)
+    if (!stat.isDirectory()) throw new Error("not a directory")
+    await fs.access(normalized.path, constants.R_OK)
+  } catch {
+    throw new SidebarError("PROJECT_PATH_UNAVAILABLE", "The selected folder is unavailable")
+  }
+  const duplicate = Database.use((db) => duplicateResult(db, normalized.pathKey))
+  if (duplicate && duplicate.project.id !== id) {
+    throw new SidebarError("PROJECT_PATH_CONFLICT", "The selected folder is already associated with another project")
+  }
+  const base = await AppRuntime.runPromise(
+    Project.Service.use((service) => service.fromDirectory(normalized.path, { discover: false })),
+  )
+  const result = Database.transaction((db) => {
+    const current = db.select().from(SidebarProjectTable).where(eq(SidebarProjectTable.id, id)).get()
+    if (!current) throw new SidebarError("PROJECT_NOT_FOUND", "Sidebar project not found")
+    const raced = duplicateResult(db, normalized.pathKey)
+    if (raced && raced.project.id !== id) {
+      throw new SidebarError("PROJECT_PATH_CONFLICT", "The selected folder is already associated with another project")
+    }
+    const old = primaryPath(db, id)
+    if (old && old.path_key !== normalized.pathKey) {
+      db.update(SidebarProjectPathTable)
+        .set({ is_primary: 0 })
+        .where(
+          and(
+            eq(SidebarProjectPathTable.sidebar_project_id, id),
+            eq(SidebarProjectPathTable.path_key, old.path_key),
+          ),
+        )
+        .run()
+    }
+    const existing = db
+      .select()
+      .from(SidebarProjectPathTable)
+      .where(
+        and(
+          eq(SidebarProjectPathTable.sidebar_project_id, id),
+          eq(SidebarProjectPathTable.path_key, normalized.pathKey),
+        ),
+      )
+      .get()
+    const now = Date.now()
+    if (existing) {
+      db.update(SidebarProjectPathTable)
+        .set({ path: normalized.path, is_primary: 1 })
+        .where(
+          and(
+            eq(SidebarProjectPathTable.sidebar_project_id, id),
+            eq(SidebarProjectPathTable.path_key, normalized.pathKey),
+          ),
+        )
+        .run()
+    } else {
+      db.insert(SidebarProjectPathTable)
+        .values({
+          sidebar_project_id: id,
+          path: normalized.path,
+          path_key: normalized.pathKey,
+          is_primary: 1,
+          time_created: now,
+        })
+        .run()
+    }
+    db.update(SidebarProjectTable)
+      .set({ base_project_id: base.project.id, time_updated: now })
+      .where(eq(SidebarProjectTable.id, id))
+      .run()
+    const updated = readOne(db, id)
+    if (!updated) throw new SidebarError("METADATA_SERVER_UNAVAILABLE", "Project index write failed")
+    return updated
+  })
+  emitChanged(id, "relocated")
+  return result
+}
+
 export function remove(id: string) {
   const project = Database.use((db) => db.select().from(SidebarProjectTable).where(eq(SidebarProjectTable.id, id)).get())
   if (!project) throw new SidebarError("PROJECT_NOT_FOUND", "Sidebar project not found")

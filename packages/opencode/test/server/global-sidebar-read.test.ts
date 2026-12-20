@@ -13,6 +13,8 @@ import { Server } from "@/server/server"
 import { resetDatabase } from "../fixture/db"
 import { tmpdir } from "../fixture/fixture"
 import { SidebarSubmission } from "@/sidebar/submission"
+import { trackPendingAsk as trackPermission, clearPendingAsks as clearPermissions } from "@/permission/pending-registry"
+import { PermissionID } from "@/permission/schema"
 
 const original = Flag.OPENCODE_EXPERIMENTAL_HTTPAPI
 const projectID = ProjectID.make("proj-route-read")
@@ -146,6 +148,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  clearPermissions()
   Flag.OPENCODE_EXPERIMENTAL_HTTPAPI = original
   await resetDatabase()
 })
@@ -250,6 +253,23 @@ describe("global sidebar HTTP API", () => {
       })
       expect(unpinned.status).toBe(200)
       expect(unpinned.body.pinned).toBe(false)
+
+      await using relocatedWorkspace = await tmpdir({ git: true })
+      const relocated = await request(target, `/global/sidebar/projects/${projectId}/relocate`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: relocatedWorkspace.path }),
+      })
+      expect(relocated.status).toBe(200)
+      expect(relocated.body.path).toBe(relocatedWorkspace.path)
+      const relocatedDuplicate = await request(target, "/global/sidebar/projects", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: relocatedWorkspace.path }),
+      })
+      expect(relocatedDuplicate.status).toBe(200)
+      expect(relocatedDuplicate.body.status).toBe("existing")
+      expect(relocatedDuplicate.body.project.id).toBe(projectId)
 
       const draftId = experimental ? "draft-api-http" : "draft-api-hono"
       const savedDraft = await request(target, `/global/sidebar/drafts/${draftId}`, {
@@ -415,4 +435,33 @@ describe("global sidebar HTTP API", () => {
       expect(InstanceLoadMonitor.snapshot()).toEqual({ loads: 0, bootstraps: 0 })
     }
   })
+  test("blocks project removal while a permission request is pending", async () => {
+    for (const experimental of [false, true]) {
+      const permissionID = PermissionID.ascending()
+      trackPermission(permissionID, {
+        directory: projectPath,
+        project: projectID,
+        info: {
+          id: permissionID,
+          sessionID,
+          permission: "read",
+          patterns: ["*"],
+          metadata: {},
+          always: [],
+        },
+      })
+      const target = app(experimental)
+      const blocked = await request(target, "/global/sidebar/projects/sbp-route/remove", { method: "POST" })
+      expect(blocked.status).toBe(409)
+      expect(blocked.body.data.code).toBe("PROJECT_BUSY")
+      clearPermissions()
+      const removed = await request(target, "/global/sidebar/projects/sbp-route/remove", { method: "POST" })
+      expect(removed.status).toBe(200)
+      expect(removed.body.hiddenAt).toBeNumber()
+      const restored = await request(target, "/global/sidebar/projects/sbp-route/restore", { method: "POST" })
+      expect(restored.status).toBe(200)
+      expect(restored.body.hiddenAt ?? null).toBeNull()
+    }
+  })
+
 })

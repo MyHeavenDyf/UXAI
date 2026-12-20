@@ -2,8 +2,11 @@ import type {
   GlobalSidebarActivityResponse,
   GlobalSidebarBootstrapResponse,
   GlobalSidebarGroupsSessionsResponse,
+  GlobalSidebarProjectsProbeResponse,
+  GlobalSidebarProjectsRemovedResponse,
   GlobalSidebarProjectsSummaryResponse,
   GlobalSidebarSearchResponse,
+  SidebarProject,
   GlobalSidebarSessionsLocateResponse,
   SidebarGroup,
   SidebarSession,
@@ -42,6 +45,11 @@ function errorText(error: unknown) {
     if (typeof data?.message === "string") return data.message
   }
   return error instanceof Error ? error.message : String(error)
+}
+
+function responseError(error: unknown, fallback: string) {
+  const message = errorText(error)
+  return new Error(message && message !== "undefined" ? message : fallback)
 }
 
 export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalSDK>) {
@@ -247,7 +255,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
 
     async function removeProject(id: string) {
       const result = await client().projects.remove({ id })
-      if (!result.data) throw new Error("Sidebar project removal response is empty")
+      if (!result.data) throw responseError(result.error, "Sidebar project removal response is empty")
       await refreshBootstrap()
       return result.data
     }
@@ -255,6 +263,25 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
     async function restoreProject(id: string) {
       const result = await client().projects.restore({ id })
       if (!result.data) throw new Error("Sidebar project restore response is empty")
+      await refreshBootstrap()
+      return result.data
+    }
+
+    async function removedProjects(): Promise<GlobalSidebarProjectsRemovedResponse> {
+      const result = await client().projects.removed()
+      if (!result.data) throw new Error("Sidebar removed project response is empty")
+      return result.data
+    }
+
+    async function probeProject(id: string): Promise<GlobalSidebarProjectsProbeResponse> {
+      const result = await client().projects.probe({ id })
+      if (!result.data) throw new Error("Sidebar project probe response is empty")
+      return result.data
+    }
+
+    async function relocateProject(id: string, path: string): Promise<SidebarProject> {
+      const result = await client().projects.relocate({ id, path })
+      if (!result.data) throw responseError(result.error, "Sidebar project relocate response is empty")
       await refreshBootstrap()
       return result.data
     }
@@ -571,6 +598,9 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       reorderProjects,
       removeProject,
       restoreProject,
+      removedProjects,
+      probeProject,
+      relocateProject,
       createGroup,
       renameGroup,
       dissolveGroup,

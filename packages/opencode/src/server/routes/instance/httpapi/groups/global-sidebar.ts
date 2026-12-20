@@ -59,6 +59,7 @@ const paths = {
   updateProject: "/global/sidebar/projects/:id",
   reorderProjects: "/global/sidebar/projects/reorder",
   removeProject: "/global/sidebar/projects/:id/remove",
+  relocateProject: "/global/sidebar/projects/:id/relocate",
   restoreProject: "/global/sidebar/projects/:id/restore",
   createGroup: "/global/sidebar/groups",
   renameGroup: "/global/sidebar/groups/:id",
@@ -207,6 +208,16 @@ export const SidebarGlobalApi = HttpApi.make("global-sidebar").add(
         OpenApi.annotations({
           identifier: "global.sidebar.projects.remove",
           summary: "Remove a sidebar project",
+        }),
+      ),
+      HttpApiEndpoint.post("relocateProject", paths.relocateProject, {
+        params: ProbeId,
+        payload: SidebarSchema.SidebarProjectRelocateInput,
+        success: SidebarSchema.SidebarProject,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.sidebar.projects.relocate",
+          summary: "Relocate a sidebar project",
         }),
       ),
       HttpApiEndpoint.post("restoreProject", paths.restoreProject, {

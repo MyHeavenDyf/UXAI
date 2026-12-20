@@ -699,6 +699,25 @@ export async function activity(input: { scope?: string }) {
   }
 }
 
+export async function projectHasActiveTasks(projectId: string) {
+  const statuses = await AppRuntime.runPromise(SessionStatus.Service.use((service) => service.listAll()))
+  const pending = new Set<SessionID>([
+    ...permissionPending().map((ask) => ask.info.sessionID),
+    ...questionPending().map((ask) => ask.info.sessionID),
+  ])
+  const ids = [...new Set<SessionID>([...statuses.keys(), ...pending])]
+  if (ids.length === 0) return false
+  const rows = Database.use((db) =>
+    db
+      .select({ id: SessionTable.id })
+      .from(SessionTable)
+      .where(and(eq(SessionTable.sidebar_project_id, projectId), inArray(SessionTable.id, ids)))
+      .limit(1)
+      .all(),
+  )
+  return rows.length > 0
+}
+
 export async function projectSummary(input: {
   projectId: string
   scope: string | undefined

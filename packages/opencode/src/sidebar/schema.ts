@@ -278,6 +278,10 @@ export const SidebarProjectAssociateInput = Schema.Struct({
   path: Schema.String,
 })
 
+export const SidebarProjectRelocateInput = Schema.Struct({
+  path: Schema.String,
+})
+
 export const SidebarProjectUpdateInput = Schema.Struct({
   displayName: Schema.optional(Schema.String),
   pinned: Schema.optional(Schema.Boolean),

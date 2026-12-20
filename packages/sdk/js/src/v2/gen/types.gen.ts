@@ -4715,6 +4715,27 @@ export type GlobalSidebarProjectsRemoveResponses = {
 export type GlobalSidebarProjectsRemoveResponse =
   GlobalSidebarProjectsRemoveResponses[keyof GlobalSidebarProjectsRemoveResponses]
 
+export type GlobalSidebarProjectsRelocateData = {
+  body?: {
+    path: string
+  }
+  path: {
+    id: string
+  }
+  query?: never
+  url: "/global/sidebar/projects/{id}/relocate"
+}
+
+export type GlobalSidebarProjectsRelocateResponses = {
+  /**
+   * SidebarProject
+   */
+  200: SidebarProject
+}
+
+export type GlobalSidebarProjectsRelocateResponse =
+  GlobalSidebarProjectsRelocateResponses[keyof GlobalSidebarProjectsRelocateResponses]
+
 export type GlobalSidebarProjectsRestoreData = {
   body?: never
   path: {

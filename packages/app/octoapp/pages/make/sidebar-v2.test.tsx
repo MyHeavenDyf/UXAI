@@ -120,6 +120,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   }>({ items: [], projects: [] })
   const [expandedProjects, setExpandedProjects] = createSignal<Set<string>>(new Set())
   const [expandedGroups, setExpandedGroups] = createSignal<Set<string>>(new Set())
+  const [pathProbe, setPathProbe] = createSignal<{ available: boolean; reason?: string }>({ available: true })
+  const [lastDirectory, setLastDirectory] = createSignal("")
+  let pickerResult: string | null = null
   const navigateCalls: string[] = []
   const navigate = (to: string) => {
     navigateCalls.push(to)
@@ -131,12 +134,16 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   const renameCalls: unknown[] = []
   const dissolveCalls: unknown[] = []
   const searchCalls: Array<{ type: string; includeArchived?: boolean }> = []
+  const removeCalls: string[] = []
+  const restoreCalls: string[] = []
+  const relocateCalls: Array<{ id: string; path: string }> = []
+  const removedLoads: number[] = []
   const store = {
     bootstrap: () => bootstrapData(),
     ready: () => true,
     error: () => undefined,
     enabled: (scope: string) => scope === "make",
-    projectByPath: () => undefined,
+    projectByPath: (path: string) => (path === "/tmp/a" ? project("p1", "/tmp/a") : undefined),
     activity: () => activityData(),
     expandedProject: (id: string) => expandedProjects().has(id),
     setProjectExpanded: (id: string, open: boolean) => {
@@ -238,6 +245,23 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     importDraft: async () => undefined,
     invalidate: () => {},
     handleEvent: () => {},
+    removeProject: async (id: string) => {
+      removeCalls.push(id)
+      return project(id, "/tmp/removed")
+    },
+    restoreProject: async (id: string) => {
+      restoreCalls.push(id)
+      return { ...project(id, "/tmp/removed"), hiddenAt: undefined }
+    },
+    removedProjects: async () => {
+      removedLoads.push(1)
+      return [{ ...project("p2", "/tmp/removed"), hiddenAt: 123 }]
+    },
+    probeProject: async () => pathProbe(),
+    relocateProject: async (id: string, path: string) => {
+      relocateCalls.push({ id, path })
+      return project(id, path)
+    },
     refreshBootstrap: async () => {},
   }
   const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue(
@@ -260,12 +284,12 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     event: { on: () => () => {} },
   } as never)
   const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
-    projects: { last: () => "", touch: () => {
+    projects: { last: () => lastDirectory(), touch: () => {
       touchCalls += 1
     } },
   } as never)
   const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({
-    openDirectoryPickerDialog: async () => null,
+    openDirectoryPickerDialog: async () => pickerResult,
   } as never)
   const promptSpy = spyOn(window, "prompt").mockReturnValue("Renamed")
   const confirmSpy = spyOn(window, "confirm").mockReturnValue(true)
@@ -436,6 +460,67 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
 
     container.querySelector<HTMLButtonElement>('[data-activity-session="ses-running"]')!.click()
     expect(navigateCalls.at(-1)).toBe("/insight/ses-running")
+    expect(touchCalls).toBe(2)
+
+    setPathProbe({ available: false, reason: "目录不存在或不可访问" })
+    pickerResult = null
+    container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="项目操作"]')!.click()
+    await Bun.sleep(0)
+    expect(container.textContent).toContain("路径不可用")
+    const projectRelocate = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "重新定位",
+    )
+    projectRelocate!.click()
+    await Bun.sleep(0)
+    expect(relocateCalls).toHaveLength(0)
+    const confirmsBefore = confirmSpy.mock.calls.length
+    pickerResult = "/tmp/relocated"
+    projectRelocate!.click()
+    await Bun.sleep(0)
+    expect(confirmSpy.mock.calls.length).toBeGreaterThan(confirmsBefore)
+    expect(relocateCalls.at(-1)).toEqual({ id: "p1", path: "/tmp/relocated" })
+
+    const removedToggle = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "已移除项目",
+    )
+    removedToggle!.click()
+    await Bun.sleep(0)
+    expect(removedLoads.length).toBeGreaterThan(0)
+    expect(container.querySelector('[data-removed-project="p2"]')?.textContent).toContain("p2")
+
+    setPathProbe({ available: false, reason: "目录不存在或不可访问" })
+    const restore = container.querySelector<HTMLButtonElement>('[data-removed-project="p2"] button')!
+    restore.click()
+    await Bun.sleep(0)
+    expect(restoreCalls).toHaveLength(0)
+    setPathProbe({ available: true })
+    restore.click()
+    await Bun.sleep(0)
+    expect(restoreCalls).toContain("p2")
+
+    pickerResult = "/tmp/relocated-removed"
+    const removedRelocate = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[data-removed-project="p2"] button'),
+    ).find((button) => button.textContent?.trim() === "重新定位")
+    removedRelocate!.click()
+    await Bun.sleep(0)
+    expect(relocateCalls.at(-1)).toEqual({ id: "p2", path: "/tmp/relocated-removed" })
+
+    container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="项目操作"]')!.click()
+    await Bun.sleep(0)
+    const blockedRemove = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "从侧栏移除",
+    )
+    blockedRemove!.click()
+    await Bun.sleep(0)
+    expect(removeCalls).toHaveLength(0)
+
+    setActivityData({ items: [], projects: [] })
+    setLastDirectory("/tmp/a")
+    blockedRemove!.click()
+    await Bun.sleep(0)
+    expect(removeCalls).toContain("p1")
+    expect(navigateCalls.at(-1)).toBe("/make?projectId=default")
     expect(touchCalls).toBe(2)
   } finally {
     dispose()
