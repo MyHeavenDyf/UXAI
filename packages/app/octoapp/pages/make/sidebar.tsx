@@ -1,8 +1,6 @@
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSidebar } from "@/context/global-sidebar"
 import { useServer } from "@/context/server"
-import { usePlatform } from "@/context/platform"
-import { showOctoToast } from "./components/octo-toast"
 import { useNavigate } from "@solidjs/router"
 import { GroupedSidebar } from "@/components/grouped-sidebar"
 import { useProjectDir } from "@/hooks/use-project-dir"
@@ -15,7 +13,6 @@ export function MakeSidebar() {
   const globalSDK = useGlobalSDK()
   const sidebar = useGlobalSidebar()
   const server = useServer()
-  const platform = usePlatform()
   const navigate = useNavigate()
   const projectDir = useProjectDir()
   const openDefaultWorkspace = () => {
@@ -23,29 +20,6 @@ export function MakeSidebar() {
     if (!project) return
     server.projects.touch(project.path)
     navigate("/make")
-  }
-  const addProject = async () => {
-    if (!platform.openDirectoryPickerDialog) {
-      showOctoToast({ title: "无法选择文件夹", description: "当前环境不支持目录选择", variant: "error" })
-      return
-    }
-    const picked = await platform.openDirectoryPickerDialog({ title: "新建项目", multiple: false })
-    if (typeof picked !== "string" || !picked) return
-    try {
-      const result = await sidebar.associateProject(picked)
-      if (result.status === "hidden") {
-        showOctoToast({ title: "项目已从侧栏移除", description: "请在项目菜单的已移除项目中恢复" })
-        return
-      }
-      server.projects.touch(result.project.path)
-      navigate("/make")
-    } catch (err) {
-      showOctoToast({
-        title: "无法关联项目",
-        description: err instanceof Error ? err.message : String(err),
-        variant: "error",
-      })
-    }
   }
   // 定时执行会话 → 尾部「定时任务」分区(与 insight 侧栏同一套分类)
   const { isScheduledSession } = useScheduleSessions(() => projectDir() || undefined)
@@ -121,14 +95,6 @@ export function MakeSidebar() {
             onClick={openDefaultWorkspace}
           >
             默认工作区
-          </button>
-          <button
-            type="button"
-            class="flex h-[30px] w-full items-center rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
-            style={{ color: "#0A59F7" }}
-            onClick={() => void addProject()}
-          >
-            ＋ 新建项目
           </button>
         </div>
       )}

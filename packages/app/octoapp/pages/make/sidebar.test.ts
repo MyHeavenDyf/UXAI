@@ -27,12 +27,13 @@ describe("make 侧栏最近列表分页按显示顺序请求", () => {
 })
 
 describe("M4 old sidebar compatibility bridge", () => {
-  test("old sidebar exposes the default workspace and new project entries", () => {
+  test("old sidebar exposes only the default workspace entry, not project creation", () => {
     expect(SRC).toContain("默认工作区")
     expect(SRC).toContain("server.projects.touch")
-    expect(SRC).toContain("＋ 新建项目")
-    expect(SRC).toContain("openDirectoryPickerDialog")
-    expect(SRC).toContain("associateProject")
+    expect(SRC).not.toContain("＋ 新建项目")
+    expect(SRC).not.toContain("openDirectoryPickerDialog")
+    expect(SRC).not.toContain("associateProject")
+    expect(SRC).not.toContain("usePlatform")
   })
 
   test("old composer restores server new and session drafts even when V2 is disabled", () => {
