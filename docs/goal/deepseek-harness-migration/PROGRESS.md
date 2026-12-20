@@ -169,6 +169,7 @@
 > **第二百九十三批（M11-C-1 / DAG 关键路径）**：代码 `8a4e99371`；按真实 `spec.dependsOn` 计算依赖深度与后继高度，最长链步骤标记 critical 并显示路径长度；并行/独立步骤不标记；app typecheck 0、dag 2/0（14 expect）、i18n 11/0（1159 expect）、app 全量 2123/278/3（2401 tests/232 files，10438 expect；已知 278 fail/3 errors 不变）；M11-C-1 仍 WIP（泳道/虚拟化/失败影响可视化/AT-09 未做）。
 > **第二百九十四批（M11-C-1 / DAG 传递失败影响）**：代码 `19fcafb4b`；failed/blocked/lost 步骤按真实 dependsOn 递归计算下游，标记 impacted 并显示数量/id；独立分支不标记；app typecheck 0、dag 2/0（21 expect）、i18n 11/0（1163 expect）、app 全量 2123/278/3（2401 tests/232 files，10449 expect；已知 278 fail/3 errors 不变）；M11-C-1 仍 WIP（泳道/分层/虚拟化/AT-09 未做）。
 > **第二百九十五批（M11-C-4 / session 右侧工作台）**：代码 `01837dd9c`；session 右侧面板新增 Workbench 固定 tab，内联渲染完整 AgentInstancesEntry（embedded 跳过 titlebar popover/trigger，空会话显示空态）；titlebar 五 tab 保留；app typecheck 0、helpers+entry 18/0（77 expect）、i18n 11/0（1171 expect）、app 全量 2125/278/3（2403 tests/232 files，10464 expect；已知 278 fail/3 errors 不变）；M11-C-4 仍 WIP（GUI 走查/完整四视图布局/AT-09 未做）。
+> **第二百九十六批（M11-C-4 / 可达性复验与 BLOCKED）**：代码 `01837dd9c`（未改）；设置 1400×900 并打开 review panel layout 后 CDP 走查 `/make/ses_d6b2fa3a5ffefrVwXQDczozNAJ`，页面仍无 Workbench tab、无 `[data-agent-instances-panel]`；确认 `SessionSidePanel` 仅被 legacy `src/pages/session.tsx` 引用，当前 MakePage 使用自己的 ResultViewer+VersionPanel，不挂载侧栏；因此 C-4 完整四视图 BLOCKED 于受保护 `pages/make/index.tsx`，已登记 R-168，不编辑保护文件；app 测试维持上一批（app 全量 2125/278/3，10464 expect）。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
