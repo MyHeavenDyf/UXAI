@@ -28,6 +28,7 @@ export type AgentUsageEntry = {
   instance: RuntimeAgentInstance
   usage?: RuntimeTokenUsage | null
   stats?: SessionStats
+  reasoningTokens?: number
 }
 
 export type UsageTotals = {
@@ -35,6 +36,7 @@ export type UsageTotals = {
   output: number
   cacheRead: number
   cacheWrite: number
+  reasoning: number
   turns: number
   steps: number
   llmMs: number
@@ -44,6 +46,7 @@ export type UsageTotals = {
   decodeTokens: number
   agents: number
   usageComplete: boolean
+  reasoningComplete: boolean
   statsComplete: boolean
 }
 
@@ -76,6 +79,7 @@ const emptyTotals = (): UsageTotals => ({
   output: 0,
   cacheRead: 0,
   cacheWrite: 0,
+  reasoning: 0,
   turns: 0,
   steps: 0,
   llmMs: 0,
@@ -85,6 +89,7 @@ const emptyTotals = (): UsageTotals => ({
   decodeTokens: 0,
   agents: 0,
   usageComplete: true,
+  reasoningComplete: true,
   statsComplete: true,
 })
 
@@ -108,6 +113,11 @@ function addTotals(totals: UsageTotals, entry: AgentUsageEntry) {
     totals.ttftMs += entry.stats.ttftMs
     totals.ttftSteps += entry.stats.ttftSteps
     totals.decodeTokens += entry.stats.decodeTokens
+  }
+  if (entry.reasoningTokens === undefined) {
+    totals.reasoningComplete = false
+  } else {
+    totals.reasoning += entry.reasoningTokens
   }
 }
 
@@ -207,9 +217,11 @@ export function AgentUsage(props: AgentUsageProps): JSX.Element {
   const durationOrUnknown = (value: number | undefined) =>
     value === undefined ? t("task.inspector.unknown") : formatDuration(value)
   const tokens = (totals: UsageTotals) =>
-    totals.usageComplete
+    `${totals.usageComplete
       ? `${t("task.usage.input")} ${totals.input} · ${t("task.usage.output")} ${totals.output} · ${t("task.usage.cacheRead")} ${totals.cacheRead} · ${t("task.usage.cacheWrite")} ${totals.cacheWrite}`
-      : t("task.inspector.unknown")
+      : t("task.inspector.unknown")} · ${t("task.usage.reasoning")} ${
+      totals.reasoningComplete ? totals.reasoning : t("task.inspector.unknown")
+    }`
   const timing = (totals: UsageTotals) =>
     totals.statsComplete
       ? `${t("task.usage.turns")} ${totals.turns} · ${t("task.usage.steps")} ${totals.steps} · ${t("task.usage.llm")} ${formatDuration(totals.llmMs)} · ${t("task.usage.tools")} ${formatDuration(totals.toolMs)} · ${t("task.usage.ttft")} ${formatDuration(totals.ttftSteps > 0 ? totals.ttftMs / totals.ttftSteps : undefined)}`

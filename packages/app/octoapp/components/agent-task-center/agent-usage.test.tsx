@@ -102,26 +102,40 @@ describe("agent usage", () => {
         instance: { id: "dsh:a", productSessionID: "ses_a", status: "running", goal: { objective: "ship" } },
         usage,
         stats,
+        reasoningTokens: 10,
       },
       {
         instance: { id: "dsh:b", productSessionID: "ses_b", status: "idle", goal: { objective: "ship" } },
         usage: { uncachedInputTokens: 5, outputTokens: 6, cacheReadTokens: 7, cacheWriteTokens: 8 },
         stats,
+        reasoningTokens: 20,
       },
     ]
     const grouped = groupUsage(family)
     expect(grouped.byGoal).toHaveLength(1)
     expect(grouped.byGoal[0]).toMatchObject({
       key: "ship",
-      totals: { agents: 2, input: 15, output: 26, usageComplete: true, statsComplete: true },
+      totals: {
+        agents: 2,
+        input: 15,
+        output: 26,
+        usageComplete: true,
+        reasoning: 30,
+        reasoningComplete: true,
+        statsComplete: true,
+      },
     })
     expect(grouped.byAgent).toHaveLength(2)
     expect(groupUsage([family[0]!, { ...family[1]!, usage: null }]).byGoal[0]?.totals.usageComplete).toBe(false)
+    expect(
+      groupUsage([family[0]!, { ...family[1]!, reasoningTokens: undefined }]).byGoal[0]?.totals.reasoningComplete,
+    ).toBe(false)
 
     const { root, dispose } = mount({ family })
     try {
       expect(root.querySelector('[data-agent-usage-goal="ship"]')).not.toBeNull()
       expect(root.querySelector("[data-agent-usage-goal-tokens]")?.textContent).toContain("15")
+      expect(root.querySelector("[data-agent-usage-goal-tokens]")?.textContent).toContain("30")
       expect(root.querySelectorAll("[data-agent-usage-agent]")).toHaveLength(2)
     } finally {
       dispose()

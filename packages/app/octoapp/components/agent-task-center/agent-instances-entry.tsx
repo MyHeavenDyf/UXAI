@@ -147,7 +147,14 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
           const instance = list.find((candidate) => candidate.id === item.instanceID)
           if (instance === undefined) return undefined
           const result = await props.usageFor?.(item.sessionID).catch(() => undefined)
-          return { instance, usage: result?.usage ?? null, stats: result?.stats }
+          const trace = await props.traceFor?.(item.sessionID).catch(() => undefined)
+          const reasoningTokens = reasoningTokensFromTrace(trace)
+          return {
+            instance,
+            usage: result?.usage ?? null,
+            stats: result?.stats,
+            ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+          }
         }),
       )
       return entries.filter((entry): entry is AgentUsageEntry => entry !== undefined)
