@@ -130,6 +130,7 @@
 | 第二百五十六批 | `—`（当前 HEAD 全量复验） | code 41fb1bcc7：runtime 0.3/0.2.2 各 741/9/0；server DSH 312/1/10、in-tree 317/1/5；app 2102/278/3；desktop 338/0；typecheck 全 0；G2 仍 NOT ACHIEVED |
 | 第二百五十七批 | `dd6fcc542`（E-1 starting） | live 非 seeded 有 catalog 无 turn 证据 subagent 标 starting；B-5 14/0、in-tree runtime 576/240/0、真实 DSH B-5 各 2/0、service 各 1/0、typecheck 0；真实 DSH 瞬态未观察 |
 | 第二百五十八批 | `—`（当前 HEAD 全量） | code dd6fcc542：runtime 0.3/0.2.2 各 742/9/0；server DSH 311/1/11（1 条 JSON parity 隔离 flake，隔离复跑 2/0）；in-tree 317/1/5；app 2102/278/3；desktop 338/0；typecheck 0；G2 未达成 |
+| 第二百五十九批 | `—`（风险登记） | R-167：server DSH JSON parity 隔离 flake 登记（隔离复跑 2/0；in-tree 无此失败；疑似测试并行/会话状态泄漏） |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -268,7 +269,7 @@
 | --- | --- | --- |
 | M11-E-1 四向核对 | WIP | 每批随做随清；M10 审计已恢复 exit 0（见下） |
 | M11-E-2 每批记录 | WIP | 本文件 + 各执行记录 |
-| M11-E-3 决策/风险同步 | WIP | DECISIONS_PENDING 已加 M11 安全裁决包；RISK R-166 已更新 |
+| M11-E-3 决策/风险同步 | WIP | DECISIONS_PENDING 已加 M11 安全裁决包；RISK R-166 已更新；R-167（server DSH JSON parity 隔离 flake）已登记 |
 | M11-E-4 未执行/BLOCKED 清单 | DONE | 见下清单（随批更新） |
 | M11-E-5 提交说明与批次索引 | WIP | 第一百四十批已登记 |
 

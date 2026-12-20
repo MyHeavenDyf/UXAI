@@ -132,6 +132,7 @@
 > **第二百五十六批（M11-B-6 / G2）**：当前 code HEAD `41fb1bcc7` 完整全量复验——runtime 0.3/0.2.2 各 **741/9/0**（750 tests/101 files；702.43s/520.46s）；server DSH **312/1/10**、in-tree **317/1/5**；app **2102/278/3**；desktop **338/0**；typecheck（opencode/app/ui/desktop）均 0；已知失败类别与基线相同，无新增；runtime 全量不全局设置 `OPENCODE_RUNTIME_DSH_BIN`（集成测试自设，避免 routes.test 未配置用例环境泄漏）；证据 `evidence/m11-b6/full-matrix-41fb1bcc7.txt`；**G2 仍 NOT ACHIEVED**（S2/S3、plan Dock 残余、最终代码全量、签署未做）。
 > **第二百五十七批（M11-B-5 / E-1）**：`starting` 映射（code `dd6fcc542`）——live、非 seeded、有 parent catalog、且无 running/queued/currentTurn/currentStep/lastTurnEnd/timing 证据的 subagent 标 `starting`；root/seeded/turn-bearing/cold 不标；B-5 单测 14/0、in-tree runtime 576/240/0、真实 DSH 0.3/0.2.2 B-5 集成各 2/0、service B-5 各 1/0、typecheck 0；真实 DSH 启动瞬态未单独观察；完整全量测于 41fb1bcc7，最终代码需重跑。
 > **第二百五十八批（M11-B-6 / G2）**：当前 code HEAD `dd6fcc542` 完整全量——runtime 0.3/0.2.2 各 **742/9/0**（751 tests/101 files；697.45s/524.06s）；server DSH **311/1/11**（已知 10 条 + 1 条 JSON parity 隔离 flake；隔离复跑 2/0）、in-tree **317/1/5**；app **2102/278/3**；desktop **338/0**；typecheck（opencode/app/ui/desktop）0；证据 `evidence/m11-b6/full-matrix-dd6fcc542.txt`；**G2 仍 NOT ACHIEVED**（S2/S3、plan Dock 残余、签署未做）。
+> **第二百五十九批（M11-E-3 / 风险）**：登记 R-167——server DSH 全量 `HttpApi JSON parity` 隔离 flake（期望 2 会话、收到 4；隔离复跑 2/0；in-tree 317/1/5 无此失败；疑似测试并行/会话状态泄漏，未指向产品代码路径）；G2 最终矩阵记录该风险；未降低断言。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 

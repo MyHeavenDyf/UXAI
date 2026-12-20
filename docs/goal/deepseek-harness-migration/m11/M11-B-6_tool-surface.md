@@ -1,7 +1,7 @@
 # M11-B-6 / G2 工具面快照（WIP）
 
 - 日期：2026-12-20（第一百八十、二百、二百零一批）；2026-12-21（第二百五十六批刷新）
-- 状态：WIP（工具面快照 + S2 写适配/读合并/SSE/恢复证据 + 混合 dispatch job 默认开启 + 当前代码 `dd6fcc542` 完整全量；server DSH 1 条 JSON parity 隔离 flake；G2 仍缺 S2 字面只读/no-step-row 收口（task-plan 写路径、`octo_plan_*` 收敛）、S3、AT-07 plan Dock 残余与 G2 报告签署）
+- 状态：WIP（工具面快照 + S2 写适配/读合并/SSE/恢复证据 + 混合 dispatch job 默认开启 + 当前代码 `dd6fcc542` 完整全量；server DSH 1 条 JSON parity 隔离 flake（R-167）；G2 仍缺 S2 字面只读/no-step-row 收口（task-plan 写路径、`octo_plan_*` 收敛）、S3、AT-07 plan Dock 残余与 G2 报告签署）
 - 命令（`packages/opencode`，真实 DSH）：
   - 0.3：`OCTO_DSH_BIN=…/dsh03/... OCTO_NODE_BIN=…/.tmp/node24 OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime/service.integration.test.ts -t "exposes the essential DSH tool surface" --timeout 300000`
   - 0.2.2：同上，`OCTO_DSH_BIN=…/.tmp/dsh/...`
@@ -38,7 +38,7 @@
 
 - 证据：`evidence/m11-b6/full-matrix-dd6fcc542.txt`。
 - runtime 0.3/0.2.2 全量：各 **742 pass / 9 skip / 0 fail**（751 tests / 101 files；697.45s / 524.06s），exit 0。
-- server DSH 0.3 全量：**311 pass / 1 todo / 11 fail**（323 tests / 54 files，83.27s/83.51s 两次）；已知 10 条 + 1 条 `HttpApi JSON parity` 隔离 flake（expected 2 sessions, received 4）；该测试单独复跑 **2 pass / 0 fail**；in-tree server 全量 **317 pass / 1 todo / 5 fail**（已知 5 UI fallback）。
+- server DSH 0.3 全量：**311 pass / 1 todo / 11 fail**（323 tests / 54 files，83.27s/83.51s 两次）；已知 10 条 + 1 条 `HttpApi JSON parity` 隔离 flake（expected 2 sessions, received 4；R-167）；该测试单独复跑 **2 pass / 0 fail**；in-tree server 全量 **317 pass / 1 todo / 5 fail**（已知 5 UI fallback）。
 - app 全量：**2102 pass / 278 fail / 3 errors**（2380 tests / 226 files，45.78s）；desktop 全量：**338 pass / 0 fail**（338 tests / 31 files，49.01s）。
 - typecheck：opencode / app / ui / desktop 均 exit 0。
 - 结论：runtime 全绿；server DSH 多 1 条测试隔离 flake（隔离复跑通过、in-tree 全量无此失败，无产品代码路径证据）；G2 仍未达成（S2/S3、AT-07 plan Dock 残余、最终签署）。
