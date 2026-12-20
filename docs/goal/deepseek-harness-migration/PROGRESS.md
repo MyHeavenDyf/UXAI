@@ -30,6 +30,7 @@
 > **第一百六十五批（`0f1dfab83`）**：M11-B-5 M10-E Agent Instance 读取模型首片（E-1/E-2）——稳定 `dsh:<节点>` 实例、家族/父边、header/列表/映射 + subagentTiming/Catalog/goal/agentTeam 富化；`GET /experimental/runtime/session/:sessionID/agent-instances` 双栈；状态只报 running/queued/idle/unknown（冷会话 unknown）；单元 6 pass、真实 DSH 0.3/0.2.2 各 1 pass、双栈 parity 1 pass。
 > **第一百六十六批（`b11e24c65`）**：M11-B-5 真实 DSH 父子实例 / catalog / 重启恢复测试（`subagent` 真实委派；父子身份、catalog、`stopRuntime()` 后身份/父边/preset 保留、冷实例 unknown）；0.3/0.2.2 各 1 pass。
 > **第一百六十七批（`c1e4405f7`）**：M11-B-5 实例状态证据——事件桥记录开放 tool/待决 approval/DSH turn-end kind；状态映射 waiting_approval/waiting_agent/waiting_tool/running/queued/blocked/failed/cancelled/succeeded/idle/unknown；真实 DSH root idle/子 succeeded，0.3/0.2.2 各 1 pass。
+> **第一百六十八批（`3cab268e1`）**：M10-E-3 Agent 拓扑改造——不按 agent 名兜底（step 节点）、无步骤 owner 保留、waiting/blocked/lost 不再显示为空闲；agent-topology 7 pass + i18n 17 pass；app typecheck exit 0。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
