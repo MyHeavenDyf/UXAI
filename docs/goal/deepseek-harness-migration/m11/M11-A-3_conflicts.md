@@ -1,7 +1,7 @@
 # M11-A-3 冲突解决与不可回退清单（WIP）
 
 - 日期：2026-12-20（第二百零三批）
-- 状态：WIP — 保护清单已逐项核对；A-3 工作树已启动 dev 合并，32/39 冲突已解决、7 个待解；A-7 正式集成未授权。
+- 状态：WIP — 保护清单已逐项核对；A-3 工作树 39/39 冲突已解决并生成局部 trial merge commit；验证未完成；A-7 正式集成未授权。
 - 被测 HEAD：`e3fbb7f76`；`origin/dev`：`876429e37`；merge-base：`aab55d6d8`。
 - 只读快照命令：`git merge-tree --write-tree --name-only origin/dev HEAD`（未改工作区、未写索引）。
   - 冲突文件 **39** 个（含生成物 `bun.lock`、`packages/sdk/js/src/v2/gen/types.gen.ts`）。
@@ -108,7 +108,7 @@
 ## 4. 结论
 
 - 保护清单已逐项定位到当前分支实现与测试；保护相关测试当前全绿。
-- 当前试合并共有 **39 个冲突文件**；A-3 工作树已解决 32/39（见 §5–§10），仍未生成合并提交。
+- 当前试合并共有 **39 个冲突文件**；A-3 工作树已解决 39/39（见 §5–§11），已生成本地 trial merge commit `0f9721858`（未推送、未合入 `dev`）。
 - 下一步按上述顺序解决冲突并重跑全量；A-7 正式集成仍需用户显式授权。
 
 ## 5. 第二百零四批：冲突解决进度（A-3 工作树）
@@ -180,3 +180,16 @@
 - `components/schedule-create-dialog.test.tsx`：保留本分支 language/zh 翻译测试桩；接入 dev `sdk.connected`/`logIdentity`、时间校验（24:00 拒绝、9:23 归一）与默认模型注释。
 - `components/schedule-sidebar-section.test.tsx`：保留本分支 D-6 断言（仅 history 映射分类、去标题前缀兜底、running 映射、200ms 去抖 400ms 等待）；接入 dev 分页 harness（`pages`/`fetchSessionPage`）与「执行会话占满分页槽位」回归测试。
 - 当前剩余 **7** 个冲突文件：`instance/schedule.ts`、`httpapi/handlers/session.ts`、`instance/session.ts`、`test/schedule/worker.test.ts`、`test/server/httpapi-bridge.test.ts`、`bun.lock`、`sdk/types.gen.ts`。
+
+## 11. 第二百一十批：A-3 冲突全部解决 + 本地 trial merge
+
+- **39/39 冲突已解决**；`bun.lock` 重装（`bunx --bun bun@1.3.13 install`，5051 packages），`sdk/types.gen.ts`/`sdk.gen.ts` 由 `packages/sdk/js/script/build.ts` 重新生成（exit 0）。
+- 已生成本地 trial merge commit **`0f9721858`**（分支 `exp/m11-a3-trial`，工作树 `/tmp/octo-m11-a3`）；**未推送、未合入 `dev`、未打 tag**。
+- 本轮新增解决：`instance/schedule.ts` 保留 `model:null` 清除语义；`httpapi/handlers/session.ts` 合并 dev traceId + 本分支 DSH runtime 投影/`inspectMessages`/非法行头（三个出口均过 `inspectMessages`），fork 传 `title`；`instance/session.ts` 运行时分 fork 传 `title`；`runtime/session-view.ts` `forkRuntimeSession` 支持 `title` 并写 projection title；`worker.test.ts`/`service.integration.test.ts` 补 provider/默认模型测试接线；`httpapi-bridge.test.ts` 保留 board cover 注释；生成物重生成。
+- 验证结果（trial merge 后）：
+  - **opencode typecheck：exit 0**；
+  - **app typecheck：exit 0**；
+  - **sdk typecheck：exit 0**；
+  - **desktop typecheck：仍失败**（clean worktree 下 desktop 项目引用把 app 源文件按 desktop tsconfig 解析，`@/*` 别名无法解析；主工作区 desktop typecheck 为 exit 0，需后续处理项目引用/声明消费）；
+  - app `schedule-create-dialog.test.tsx` + `schedule-sidebar-section.test.tsx`：**5 pass / 0 fail**（分页回归已按 D-6 改为 history 映射，不再依赖标题前缀）。
+- 尚未完成：desktop typecheck 修复、全量测试、perf 测试开关/断言适配（D-I4-1 两侧测试）、`event-buffer`/`global-event-resume` 与 EventReplay 的回归口径、A-4/A-5/A-6；A-7 正式集成仍需授权。

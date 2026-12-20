@@ -81,6 +81,7 @@
 > **第二百零七批（M11-A-3 工作树）**：继续解决工具函数/perf/配置与递归索引，累计 22/39（剩余 17）；long-task 保留默认关门控 + dev stop；child-session-restore 保留 M10-D-5 段；perf-log 按 D-I4-1 采用 dev API 并补 `perfLogEnabled`/兼容 dispose/旧签名；config 采用 `artifact.recursive_limit`；artifact-shared 采用 5000，artifact 两后端使用 `recursiveLimit`；merge 仍 in progress。
 > **第二百零八批（M11-A-3 工作树）**：继续解决 Insight/Make 页面与定时任务服务端，累计 29/39（剩余 10）；侧栏保留 schedule error/loading；Insight index 保留 i18n notify + dev 早退；Make index 保留 M10-D-5 并接入 dev 模型桥/分页；schedule.ts 保留 P1-39；worker 合并 DSH runtime 主路径 + legacy 默认模型解析；merge 仍 in progress。
 > **第二百零九批（M11-A-3 工作树）**：继续解决 schedule-create-dialog 与测试，累计 32/39（剩余 7）；dialog 采用 dev 附件/目的地/时间校验/模型 ID 切分 + 保留本分支 i18n，新增 schedule.form.* key；测试保留本分支 language/zh 桩与 D-6 断言，接入 dev 时间校验/分页 harness；merge 仍 in progress。
+> **第二百一十批（M11-A-3 工作树）**：剩余 7 个冲突全部解决（39/39）；`bun.lock` 重装、SDK 重新生成；生成本地 trial merge commit `0f9721858`（`exp/m11-a3-trial`，未推送/未合入 dev）；opencode/app/sdk typecheck exit 0；desktop typecheck 仍失败（clean worktree 项目引用/app 源路径解析）；schedule app 测试 5/5；全量测试、perf/SSE 测试适配、A-4/A-5/A-6 待做。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
