@@ -190,6 +190,7 @@
 | 第三百一十六批 | `d18b0da32`（M11-C-5 UI 检查） | 静态 HTML UI 检查按设计/功能/交互分类展示通过与未通过；app 全量 2137/278/3（10664 expect）；设计系统/浏览器验收/版本/AT-10 未做 |
 | 第三百一十七批 | `33ed3bf7b`（M11-C-3 SSE 触发） | 以既有 runtime SSE 触发 durable cursor 刷新 Timeline，轮询 fallback；app 全量 2138/278/3（10672 expect）；Last-Event-ID 回放/跨 Agent/四视图未做 |
 | 第三百一十八批 | `3012d4fa5`（M11-C-1 有界渲染） | DAG 默认 100 节点 + Show more；app 全量 2139/278/3（10679 expect）；真虚拟化/图形化连线/性能未做 |
+| 第三百一十九批 | `0670b925e`（M11-C-1 边窗口） | 隐藏有界窗口外节点的边；app 全量 2139/278/3（10681 expect）；真虚拟化/图形化连线/性能未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -252,6 +253,7 @@
 - `cabe32575` — M11-B-3 C-4 S2 jobs read/kill bridge（ctx.jobs）
 - `3b8be9ef3` — M11-C-5 R-169 下载前文件存在校验
 - `a45e557e8` — M11-B-5 session summary 持久 Goal 读取
+- `0670b925e` — M11-C-1 DAG 边窗口过滤
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）

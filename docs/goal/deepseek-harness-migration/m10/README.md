@@ -621,11 +621,13 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第三百一十六批（M11-C-5）— 静态 UI 一致性检查（app 全量 2137/278/3，10664 expect）
 - 第三百一十七批（M11-C-3）— SSE 触发 Timeline 刷新（app 全量 2138/278/3，10672 expect）
 - 第三百一十八批（M11-C-1）— DAG 大规模有界渲染（app 全量 2139/278/3，10679 expect）
+- 第三百一十九批（M11-C-1）— DAG 边窗口过滤（app 全量 2139/278/3，10681 expect）
 - `e8d3ee8dc` — M11-C-6：usage/projection 读取使用 DSH session id；真实 `/usage` 两栈测试 0.3/0.2.2 各 1/0、gate 15/0
 - `2372442f4` — M11-C：/agent-tasks 传入根实例 cwd 的 workspace directory（修复非 server cwd 计划为空）；真实 DSH GUI 走查 C-7 部分证据
 - `b4f252058` — M11-C：titlebar 工作台 tab 内容 50vh 滚动（修复小窗口 Tasks/交付内容被裁切）；Inspector 移除内层 max-height
 - `3b8be9ef3` — M11-C-5：下载前通过 `/file` 父目录校验结果文件存在（R-169 下载路径；缺失显示错误不产生 0 字节）
 - `a45e557e8` — M11-B-5：AgentInstanceFacts 读取 session summary 持久 Goal（缺失保持为空）
+- `0670b925e` — M11-C-1：DAG 有界渲染窗口外的边不显示
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
