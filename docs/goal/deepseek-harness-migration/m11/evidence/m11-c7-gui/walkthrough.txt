@@ -205,3 +205,14 @@ Screenshots:
    - screenshot: m11c-render-ui-checks.png
    - Verified: the real GUI runs both static source checks and the sandboxed
      rendered-DOM checks and lowers them into the categorized result list.
+23) Project-scoped Task Center after switching to workspace B (H-2 / AT-11)
+   - workspace-b has its own plan task_mxwe3918_ec571178 (AT07 preview plan).
+   - Restored the persisted project selection to workspace-b (localStorage lastProject),
+     then opened Project tasks. The Task Center showed exactly one task:
+     "AT07 preview plan · Accepted · Succeeded 1". The six workspace-A plans were not listed.
+   - Global Goal overview was separately verified with 2 instances across both workspaces
+     (walkthrough §18).
+   - screenshot: m11c-project-switch.png
+   - Verified: Project Task Center is scoped to the selected project and can locate a
+     plan created in another workspace. The project selector itself was driven by the
+     persisted selection rather than a visible switcher click.
