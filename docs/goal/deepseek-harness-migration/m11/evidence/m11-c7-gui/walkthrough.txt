@@ -50,3 +50,14 @@ Screenshots:
      from 3 to 2; no sign-off error. Screenshot: completed-plan-signoff.png.
    - This verifies the G-3 manual sign-off first slice; sign-off form/version isolation and file
      versions/download/prototype/automatic UI acceptance remain pending.
+6) Sign-off form GUI (same completed plan session)
+   - Deliverables had 2 sign-off buttons (Research already signed in step 5).
+   - Build: opened inline form, entered "build sign-off note", Confirm sign-off -> POST approve,
+     after refetch Build shows "Acceptance passed · manual / build sign-off note / Signed by local-operator:blue-zone-mac";
+     buttons 2 -> 1.
+   - Review: opened form, entered "review rejected", Reject -> POST approve passed:false; after refetch
+     Review shows "Acceptance failed · manual / review rejected / Signed by local-operator:blue-zone-mac";
+     buttons 1 -> 0; no error.
+   - Plan acceptance stayed accepted because the steps were created with verify:false; the reject verdict is
+     visible on the step but not required by plan acceptance.
+   - screenshot: completed-plan-signoff-form.png

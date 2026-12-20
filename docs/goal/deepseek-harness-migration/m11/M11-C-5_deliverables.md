@@ -26,13 +26,14 @@
 - app 全量（最新表单）：**2119 pass / 278 fail / 3 errors**（2397 tests / 232 files，10314 expect；已知 278 fail/3 errors 不变，新增 2 条交付测试通过；主工作树含外部并发 app 改动）。
 - GUI 走查（见 C-7 报告）：真实 DSH 计划会话的 Deliverables 显示计划步骤；queued 且无 result/verification 的步骤显示「No deliverables」；此前 `/agent-tasks` 未带 workspace directory 导致空计划，已由 `2372442f4` 修复。
 - 完成计划 GUI 走查（`ses_d6b2fa3a5ffefrVwXQDczozNAJ`）：plan acceptance accepted，3 步 succeeded，Deliverables 显示 dist/research.md、dist/build.md、dist/review.md；步骤 verify:false。
-- 人工签收 GUI 走查（同会话，one-click 版本）：初始 3 个签收按钮；点击 Research 签收后 POST approve 成功，重新读取计划，Research 显示 `Acceptance passed · manual`、`Signed off in workbench`、`Signed by local-operator:blue-zone-mac`，签收按钮从 3 变 2，无错误；表单/驳回路径尚未做 GUI 走查。
+- 人工签收 GUI 走查（同会话，one-click 版本）：初始 3 个签收按钮；点击 Research 签收后 POST approve 成功，重新读取计划，Research 显示 `Acceptance passed · manual`、`Signed off in workbench`、`Signed by local-operator:blue-zone-mac`，签收按钮从 3 变 2，无错误。
+- 签收表单 GUI 走查（同会话）：Build 打开表单填写 `build sign-off note` 后 Confirm -> `Acceptance passed · manual`，按钮 2→1；Review 填写 `review rejected` 后 Reject -> `Acceptance failed · manual`，按钮 1→0，无错误；验证表单、说明、驳回服务端均生效。
 
 ## 尚未完成
 
 - **G-1 交付物**：文件、原型预览、图片、源码包、ZIP 的文件级交付物与版本尚未接入；当前只有计划步骤的 result/verification/evidence 数据。
 - **G-2 自动验收**：设计规范/功能完整性/交互状态覆盖等 UI 一致性检查未做；当前只显示计划步骤已有验收结论。
-- **G-3 人工签收**：one-click 签收已完成真实 DSH GUI 走查；签收表单 approve/reject + 说明已实现并组件测试，表单/驳回 GUI 与新旧版本隔离未做。
+- **G-3 人工签收**：one-click 签收与 approve/reject 表单均已做真实 DSH GUI 走查；新旧版本隔离、签收表单的拒绝后处置/合并入口未做。
 - **G-4 合并入口**：与副作用处置/needs-operator 的统一处置中心未做。
 - **四视图布局**：titlebar 已有四个工作台 tab，但不是任务书 M11-C-4 的左侧导航/中间对话/右侧四视图完整布局；C-4 仍 WIP。
 - AT-10 未执行；M11-C-5/C-4 均不得宣称 DONE。
