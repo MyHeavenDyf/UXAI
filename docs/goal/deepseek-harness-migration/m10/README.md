@@ -575,6 +575,8 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百七十批（M11-C-1）— 计划依赖 DAG 首片（app 全量 2110/278/3，9977 expect）
 - 第二百七十一批（M11-C-5）— 交付/验收首片（app 全量 2112/278/3，10012 expect）
 - 第二百七十二批（M11-C-6）— 用量/耗时段首片（app 全量 2114/278/3，10101 expect）
+- 第二百七十三批（M11-C-6）— usage 读取 DSH id 修复（真实 usage 路由各 1/0、gate 15/0；app 全量 2114/278/3，10102 expect）
+- `e8d3ee8dc` — M11-C-6：usage/projection 读取使用 DSH session id；真实 `/usage` 两栈测试 0.3/0.2.2 各 1/0、gate 15/0
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

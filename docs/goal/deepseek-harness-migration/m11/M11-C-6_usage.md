@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百七十二批）
 - 状态：**WIP** — 选中 Agent 会话的真实 token 用量与耗时首片已落地；按 Goal 汇总、成功/重试/验收率、真实 Cost/Reasoning、全局任务中心与 AT-11 未完成。
-- 代码：`583871be7`
+- 代码：`583871be7`（用量首片）、`e8d3ee8dc`（usage 读取使用 DSH session id）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-usage,agent-instances-entry}.tsx`、`utils/runtime-composition.ts`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -20,11 +20,12 @@
 - app typecheck：**exit 0**。
 - `agent-usage.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 53 expect**。
 - `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 903 expect**。
-- app 全量：**2114 pass / 278 fail / 3 errors**（2392 tests / 231 files，10101 expect；已知 278 fail/3 errors 不变，新增 2 条用量测试通过；主工作树含外部并发 app 改动）。
+- 真实 DSH `/usage` 路由测试（两栈）：0.3 **1 pass / 0 fail / 10 expect**、0.2.2 **1 pass / 0 fail / 10 expect**；完整 gate **15 pass / 0 fail**（205 expect）。
+- app 全量：**2114 pass / 278 fail / 3 errors**（2392 tests / 231 files，10102 expect；已知 278 fail/3 errors 不变，新增 2 条用量测试通过；主工作树含外部并发 app 改动）。
 
 ## 尚未完成
 
-- **H-1**：按 Agent 与 Goal 双层汇总未做；任务成功/重试数、验收通过率、启动/运行/等待时间拆分未接入；真实 Cost/Reasoning 未提供；重试/恢复/模型切换追溯未做。
+- **H-1**：按 Agent 与 Goal 双层汇总未做；usage/projection 已修正为使用 DSH session id（产品 id 会导致 404）；任务成功/重试数、验收通过率、启动/运行/等待时间拆分未接入；真实 Cost/Reasoning 未提供；重试/恢复/模型切换追溯未做。
 - **H-2**：全局任务中心三层结构（当前会话 Dock / 当前项目 Task Center / 全局 Goal 总览）、搜索/筛选/排序、失败与待确认聚合、历史归档、批量操作未做；当前只有选中会话的 Usage tab。
 - **四视图**：titlebar 现为 Agent 拓扑 + Inspector/Timeline/DAG/Deliverables/Usage 五个 tab，仍不是任务书 M11-C-4 的完整四视图布局。
 - AT-11 未执行；M11-C-6 不得宣称 DONE。
