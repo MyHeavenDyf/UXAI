@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百六十二批起；第二百八十批更新）
 - 状态：**WIP** — 后端 cursor-paged trace、结构化 Diligence、Inspector UI、计划步骤证据、DSH attempt 与模型请求序列已落地；产品计划逐次 attempt 历史、AT-09 与完整四视图仍未完成。
-- 代码：`fd2bf5ff1`（trace 端点首片）、`c6d4d62fe`（结构化 turn/step/tool view）、`bdb9a0508`（Inspector UI 首片）、`bcb1da4f6`（Inspector 目标/任务/等待原因）、`b2e385cef`（计划步骤 attempts/checkpoints/evidence）、`f1efc500f`（DSH 每次 attempt）、`b88f99fc7`（DAG Inspect 联动）、`d1f1dddaa`（模型请求序列/切换标记）；`packages/opencode/src/runtime/event-log.ts`、`src/runtime/session-view.ts`、`src/server/routes/instance/runtime.ts`、`src/server/routes/instance/httpapi/{groups,handlers}/runtime.ts`、`test/runtime/m10-experimental-runtime-gate.test.ts`
+- 代码：`fd2bf5ff1`（trace 端点首片）、`c6d4d62fe`（结构化 turn/step/tool view）、`bdb9a0508`（Inspector UI 首片）、`bcb1da4f6`（Inspector 目标/任务/等待原因）、`b2e385cef`（计划步骤 attempts/checkpoints/evidence）、`f1efc500f`（DSH 每次 attempt）、`b88f99fc7`（DAG Inspect 联动）、`d1f1dddaa`（模型请求序列/切换标记）、`52e2a557d`（计划/步骤恢复与状态证据）；`packages/opencode/src/runtime/event-log.ts`、`src/runtime/session-view.ts`、`src/server/routes/instance/runtime.ts`、`src/server/routes/instance/httpapi/{groups,handlers}/runtime.ts`、`test/runtime/m10-experimental-runtime-gate.test.ts`
 - 范围：M11-C-2 后端查询；不改受保护 app 文件，不启动前端工作台。
 
 ## 已完成（首片）
@@ -16,6 +16,7 @@
 - Inspector 计划段：`RuntimeComposition.agentTasks` 读取 `/agent-tasks`；按 `workerSessionID`/`runtimeInstanceID` 匹配实例的计划步骤，展示计划/步骤、`attempts/maxAttempts`、lastError、verification、evidence/evidenceId 与 checkpoints 列表；无匹配步骤保持显式空态。
 - Inspector UI 首片：titlebar Agent 拓扑的节点在真实 `traceFor` 可用时显示「查看」；`AgentInspector` 展示实例身份/状态、provider/model、当前目标、当前任务、当前步骤、等待原因、turn/step、tool call（参数/输出/错误）与后端 `messages`；加载/错误/空态不伪造 trace；`RuntimeComposition.trace` 直连真实 trace 端点；i18n 文案在 text/en/zh。
 - 模型请求追溯（C-6 H-1 首片）：Inspector 读取真实 `request/header` 事件，按 seq 列出 provider/model；相邻请求 provider/model 变化标记为「切换」；缺失 provider/model 显示未知，不合成请求。
+- 计划/步骤恢复证据：Inspector 显示计划的 phase/recoveryEpoch/autoContinue/waiting/blocked 与步骤真实 state/resumeBlocked/effectOutcome（`52e2a557d`）。
 - DAG 步骤 Inspect 现在选中真实 Agent 并切到 Inspector tab（`b88f99fc7`）；真实 DSH GUI 走查见 `m11/M11-C-7_acceptance.md` 与 `m11/evidence/m11-c7-gui/`。
 - 结构化 `trace`：`buildTraceView` 从真实 `turn/start`、`step/start`、`assistant/message`、`tool/call`、`tool/result` 事件构建 `trace.turns`（含 steps、assistantSeqs、toolCallIds）与 `trace.toolCalls`（call/result seq、name、arguments、output、isError）；结果早于调用（窗口截断）时保留空 name/无 callSeq，不伪造调用头；未知事件不标为 Attempt。
 
