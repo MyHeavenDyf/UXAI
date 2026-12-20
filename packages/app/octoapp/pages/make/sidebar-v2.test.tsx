@@ -343,6 +343,14 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   try {
     await Bun.sleep(0)
     expect(container.textContent).toContain("p1")
+    pickerResult = null
+    const navigateCountBeforeCancel = navigateCalls.length
+    const addProjectButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "＋ 新建项目",
+    )
+    addProjectButton!.click()
+    await Bun.sleep(0)
+    expect(navigateCalls.length).toBe(navigateCountBeforeCancel)
     const globalDraft = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
       button.textContent?.includes("global draft"),
     )
