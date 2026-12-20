@@ -83,6 +83,20 @@ function composition(overrides: Record<string, unknown> = {}) {
         return { id: GOAL.id, revision: GOAL.revision + 1 }
       },
     },
+    jobs: {
+      list: (...args: unknown[]) => {
+        calls.push({ method: "jobs.list", args })
+        return []
+      },
+      readAt: (...args: unknown[]) => {
+        calls.push({ method: "jobs.readAt", args })
+        return { chunks: [], next: 0, lossy: false, job: { id: "bash-1", status: "running" } }
+      },
+      kill: (...args: unknown[]) => {
+        calls.push({ method: "jobs.kill", args })
+        return "requested"
+      },
+    },
   }
   return { services: { ...base, ...overrides }, calls }
 }
@@ -128,6 +142,13 @@ async function post(url: string, route: string, body: unknown) {
     method: "POST",
     headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
     body: JSON.stringify(body),
+  })
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> }
+}
+
+async function get(url: string, route: string) {
+  const response = await fetch(url + route, {
+    headers: { authorization: `Bearer ${TOKEN}` },
   })
   return { status: response.status, body: (await response.json()) as Record<string, unknown> }
 }
@@ -279,5 +300,68 @@ describe("M11-B-3: task-board writes go to DSH and never guess", () => {
     const invalid = await post(url, "/session/goal", { sessionId: ROOT, action: "pause" })
     expect(invalid.status).toBe(400)
     expect(invalid.body).toMatchObject({ error: { code: "INVALID_REQUEST" } })
+  }, 30_000)
+})
+
+describe("M11-B-3: background jobs read/kill through ctx.jobs", () => {
+  test("read forwards the job id, offset and caller; a cold session is live:false", async () => {
+    const { services, calls } = composition()
+    const url = await start(services)
+    const read = await get(url, `/session/jobs/read?sessionId=${ROOT}&jobId=bash-1&from=5`)
+    expect(read.status).toBe(200)
+    expect(read.body).toMatchObject({ live: true, read: { chunks: [], next: 0, lossy: false } })
+    expect(calls[0]).toMatchObject({ method: "jobs.readAt", args: ["bash-1", 5, ROOT] })
+
+    const cold = await get(url, `/session/jobs/read?sessionId=ses_cold&jobId=bash-1`)
+    expect(cold.status).toBe(200)
+    expect(cold.body).toEqual({ live: false })
+    expect(calls).toHaveLength(1)
+  }, 30_000)
+
+  test("kill requires a live session and forwards the caller and reason", async () => {
+    const { services, calls } = composition()
+    const url = await start(services)
+    const killed = await post(url, "/session/jobs/kill", { sessionId: ROOT, jobId: "bash-1" })
+    expect(killed.status).toBe(200)
+    expect(killed.body).toEqual({ live: true, outcome: "requested" })
+    expect(calls[0]).toMatchObject({
+      method: "jobs.kill",
+      args: ["bash-1", ROOT, "cancelled by the user"],
+    })
+
+    const cold = await post(url, "/session/jobs/kill", { sessionId: "ses_cold", jobId: "bash-1" })
+    expect(cold.status).toBe(409)
+    expect(cold.body).toMatchObject({ error: { code: "SESSION_NOT_LIVE" } })
+    expect(calls).toHaveLength(1)
+  }, 30_000)
+
+  test("missing job id and a foreign job are explicit", async () => {
+    const { services } = composition()
+    const url = await start(services)
+    const missing = await post(url, "/session/jobs/kill", { sessionId: ROOT })
+    expect(missing.status).toBe(400)
+    expect(missing.body).toMatchObject({ error: { code: "INVALID_REQUEST" } })
+
+    const { services: foreignServices } = composition({
+      jobs: {
+        kill: () => {
+          throw Object.assign(new Error("foreign job"), { code: "JOB_FOREIGN_SESSION" })
+        },
+      },
+    })
+    const url2 = await start(foreignServices)
+    const foreign = await post(url2, "/session/jobs/kill", { sessionId: ROOT, jobId: "bash-1" })
+    expect(foreign.status).toBe(404)
+    expect(foreign.body).toMatchObject({ error: { code: "JOB_FOREIGN_SESSION" } })
+  }, 30_000)
+
+  test("a missing job registry is NOT_MOUNTED for read and kill", async () => {
+    const url = await start({ agents: { get: () => rootAgent } })
+    const read = await get(url, `/session/jobs/read?sessionId=${ROOT}&jobId=bash-1`)
+    expect(read.status).toBe(501)
+    expect(read.body).toMatchObject({ error: { code: "NOT_MOUNTED" } })
+    const kill = await post(url, "/session/jobs/kill", { sessionId: ROOT, jobId: "bash-1" })
+    expect(kill.status).toBe(501)
+    expect(kill.body).toMatchObject({ error: { code: "NOT_MOUNTED" } })
   }, 30_000)
 })

@@ -126,6 +126,16 @@ export type RuntimeJobs = {
   jobs?: Array<Record<string, unknown>>
 }
 
+export type RuntimeJobRead = {
+  live: boolean
+  read?: Record<string, unknown>
+}
+
+export type RuntimeJobKill = {
+  live: boolean
+  outcome?: "requested" | "already-finished"
+}
+
 export type RuntimeSubagentTree = {
   live: boolean
   root?: { sessionId: string; isSelf: boolean } | null
@@ -420,6 +430,19 @@ export class ControlPlane {
   /** The process-local background jobs of one session (M10-C-4 S1, read-only). */
   jobs(sessionId: string) {
     return this.request<RuntimeJobs>("GET", `/session/jobs?sessionId=${encodeURIComponent(sessionId)}`)
+  }
+
+  /** Retained output of one background job (M11-B-3). */
+  jobRead(sessionId: string, jobId: string, from = 0) {
+    return this.request<RuntimeJobRead>(
+      "GET",
+      `/session/jobs/read?sessionId=${encodeURIComponent(sessionId)}&jobId=${encodeURIComponent(jobId)}&from=${from}`,
+    )
+  }
+
+  /** Stop one background job on a human's behalf (M11-B-3). */
+  killJob(sessionId: string, jobId: string) {
+    return this.request<RuntimeJobKill>("POST", "/session/jobs/kill", { sessionId, jobId })
   }
 
   /** The root of the session's subagent tree and the tree's capacity (M10-C-4 S1, read-only). */

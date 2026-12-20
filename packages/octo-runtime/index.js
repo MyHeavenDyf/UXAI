@@ -94,6 +94,15 @@ function statusForError(error) {
   }
   if (code === 'GOAL_NOT_FOUND') return 404
   if (code === 'GOAL_ALREADY_EXISTS' || code === 'GOAL_INVALID_TRANSITION' || code === 'GOAL_AGENT_NOT_LIVE') return 409
+  if (code === 'JOB_NOT_FOUND' || code === 'JOB_FOREIGN_SESSION') return 404
+  if (
+    code === 'JOB_OWNER_NOT_LIVE' ||
+    code === 'JOB_LIMIT_REACHED' ||
+    code === 'JOB_CONTROLLER_UNAVAILABLE'
+  ) {
+    return 409
+  }
+  if (code === 'JOB_OWNER_REGISTRY_UNAVAILABLE') return 501
   if (
     code === 'GOAL_INVALID_EDIT' ||
     code === 'GOAL_INVALID_MAX_ROUNDS' ||
@@ -227,6 +236,11 @@ function contentBlocksOf(event) {
 
 function sessionIdOf(value) {
   if (typeof value !== 'string' || value.length === 0) throw Object.assign(new Error('sessionId is required'), { code: 'INVALID_REQUEST' })
+  return value
+}
+
+function jobIdOf(value) {
+  if (typeof value !== 'string' || value.length === 0) throw Object.assign(new Error('jobId is required'), { code: 'INVALID_REQUEST' })
   return value
 }
 
@@ -1164,6 +1178,41 @@ export function apply(ctx, config = {}) {
       if (agent === undefined) return { live: false }
       try {
         return { live: true, jobs: jobs.list(sessionId) }
+      } catch (error) {
+        throw bridgeError(error)
+      }
+    },
+    // M11-B-3 (C-4 S2): read retained output and kill a background job through
+    // the in-process registry (the jobController replacement the task book
+    // allows). A cold session is never treated as a job owner.
+    'GET /session/jobs/read': async (url) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const jobId = jobIdOf(url.searchParams.get('jobId'))
+      const fromRaw = url.searchParams.get('from')
+      const from = fromRaw === null || fromRaw === '' ? 0 : Number(fromRaw)
+      if (!Number.isInteger(from) || from < 0) throw invalidRequest('from must be a non-negative integer')
+      const jobs = ctx.get('jobs')
+      if (jobs === undefined || typeof jobs.readAt !== 'function') {
+        throw notMountedError('this composition mounts no job registry')
+      }
+      const agent = liveAgentOf(ctx, sessionId)
+      if (agent === undefined) return { live: false }
+      try {
+        return { live: true, read: jobs.readAt(jobId, from, sessionId) }
+      } catch (error) {
+        throw bridgeError(error)
+      }
+    },
+    'POST /session/jobs/kill': async (_url, body) => {
+      const sessionId = sessionIdOf(body?.sessionId)
+      const jobId = jobIdOf(body?.jobId)
+      const jobs = ctx.get('jobs')
+      if (jobs === undefined || typeof jobs.kill !== 'function') {
+        throw notMountedError('this composition mounts no job registry')
+      }
+      requireLiveAgent(ctx, sessionId)
+      try {
+        return { live: true, outcome: jobs.kill(jobId, sessionId, 'cancelled by the user') }
       } catch (error) {
         throw bridgeError(error)
       }

@@ -1620,6 +1620,22 @@ export async function getRuntimeJobs(sessionID: string) {
   return runtime.control.jobs(mapping.dshSessionID)
 }
 
+/** Retained output of one background job (M11-B-3). */
+export async function readRuntimeJob(sessionID: string, jobId: string, from = 0) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.jobRead(mapping.dshSessionID, jobId, from)
+}
+
+/** Stop one background job on a human's behalf (M11-B-3). */
+export async function killRuntimeJob(sessionID: string, jobId: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.killJob(mapping.dshSessionID, jobId)
+}
+
 /** The root of one DSH session's subagent tree and its capacity (M10-C-4 S1). */
 export async function getRuntimeSubagentTree(sessionID: string) {
   const mapping = mappingFor(sessionID)
