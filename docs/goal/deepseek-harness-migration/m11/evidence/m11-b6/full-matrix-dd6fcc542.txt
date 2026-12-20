@@ -1,0 +1,12 @@
+M11-B-6 / G2 full matrix (2026-12-21, product code dd6fcc542)
+Runtime full (DSH 0.3): 742 pass / 9 skip / 0 fail (751 tests / 101 files, 697.45s), exit 0
+Runtime full (DSH 0.2.2): 742 pass / 9 skip / 0 fail (751 tests / 101 files, 524.06s), exit 0
+Server full (DSH 0.3): 311 pass / 1 todo / 11 fail (323 tests / 54 files, 83.27s/83.51s on two runs), exit 1
+  - known baseline 10 failures + 1 extra: HttpApi JSON parity > matches legacy JSON shape for session read endpoints (expected 2 sessions, received 4)
+  - isolated rerun of httpapi-json-parity.test.ts: 2 pass / 0 fail (47 expects)
+  - in-tree server full: 317 pass / 1 todo / 5 fail (323 tests / 54 files, 77.43s), known 5 UI fallback
+App full: 2102 pass / 278 fail / 3 errors (2380 tests / 226 files, 45.78s), known baseline; main worktree includes external app changes
+Desktop full: 338 pass / 0 fail (338 tests / 31 files, 49.01s), exit 0
+Typecheck: opencode 0; app 0; ui 0; desktop 0
+Note: the extra server DSH failure is not reproduced in isolation and does not occur in the in-tree full run; suspected test isolation/parallelism, no product code path indicated. Baseline at 41fb1bcc7 was server DSH 312/1/10.
+G2 status: NOT ACHIEVED (S2 literal read-only/no-step-row, S3, AT-07 plan Dock residual, final signoff).

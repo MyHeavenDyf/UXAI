@@ -111,3 +111,13 @@
 - typecheck：opencode / app / ui / desktop 均 exit 0。
 - 证据：`m11/evidence/m11-b6/full-matrix-41fb1bcc7.txt`；G2 报告与 M11-B-6 报告已同步当前 HEAD。
 - 结论：当前代码 HEAD 全量无新增失败；重打包、最终 GUI 全路径、最终 SHA 重签仍未执行；G2 仍 NOT ACHIEVED（S2/S3、AT-07 E-1 `starting`、plan Dock 残余）。
+
+
+## 12. 当前 HEAD 全量复验（第二百五十八批，产品代码 `dd6fcc542`）
+
+- runtime 0.3 / 0.2.2 全量：各 **742 pass / 9 skip / 0 fail**（751 tests / 101 files；697.45s / 524.06s）。
+- server DSH 0.3：**311 pass / 1 todo / 11 fail**（323 tests / 54 files，83.27s/83.51s 两次；已知 10 条 + 1 条 `HttpApi JSON parity` 隔离 flake；该测试单独复跑 **2 pass / 0 fail**）；server in-tree：**317 pass / 1 todo / 5 fail**（323 tests / 54 files，77.43s，已知 5 UI fallback）。
+- app 全量：**2102 pass / 278 fail / 3 errors**（2380 tests / 226 files，45.78s；主工作树含外部并发 app 改动，已知基线）；desktop 全量：**338 pass / 0 fail**（338 tests / 31 files，49.01s）。
+- typecheck：opencode / app / ui / desktop 均 exit 0。
+- 证据：`m11/evidence/m11-b6/full-matrix-dd6fcc542.txt`；M11-B-6/G2 报告已同步当前代码。
+- 结论：runtime 全绿；server DSH 多 1 条测试隔离 flake（隔离复跑通过、in-tree 全量无此失败，无产品代码路径证据）；重打包、最终 GUI 全路径、最终 SHA 重签仍未执行；G2 仍 NOT ACHIEVED（S2/S3、AT-07 plan Dock 残余）。
