@@ -1,7 +1,15 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import * as Log from "@opencode-ai/core/util/log"
 import { TaskPlan, authorizePlanAccess, type PlanActor } from "./task-plan"
-import { claimBoardStep, completeBoardStep, createBoardPlan, failBoardStep, isBoardPlan } from "./plan-board"
+import {
+  claimBoardStep,
+  completeBoardStep,
+  createBoardPlan,
+  failBoardStep,
+  isBoardPlan,
+  readyBoardPlan,
+  statusBoardPlan,
+} from "./plan-board"
 import { taskBoardMode } from "./task-board"
 import { TaskRegistry, type TaskStatus } from "./task-registry"
 import { RuntimeSessionMap } from "./session-map"
@@ -173,7 +181,7 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
       }
       if (route === "GET /runtime/task/plan/status") {
         if (!authorize()) return
-        json(res, 200, TaskPlan.status(planId))
+        json(res, 200, isBoardPlan(planId) ? await statusBoardPlan(planId) : TaskPlan.status(planId))
         return
       }
       if (route === "GET /runtime/task/plan/ready") {
@@ -181,7 +189,7 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
         // No `force` here: an interrupted side-effect step stays confirmation
         // gated and can only be released by the product API (`forceStep`).
         // The model must not be able to authorize its own replay (B01).
-        json(res, 200, { steps: TaskPlan.ready(planId) })
+        json(res, 200, { steps: isBoardPlan(planId) ? await readyBoardPlan(planId) : TaskPlan.ready(planId) })
         return
       }
       if (route === "POST /runtime/task/plan/claim") {

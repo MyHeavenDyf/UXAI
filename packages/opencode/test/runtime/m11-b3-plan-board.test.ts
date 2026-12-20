@@ -8,8 +8,10 @@ import {
   failBoardStep,
   interruptBoardPlan,
   isBoardPlan,
+  readyBoardPlan,
   recoverInterruptedBoardPlans,
   resumeBoardPlan,
+  statusBoardPlan,
   type PlanBoardPort,
 } from "../../src/runtime/plan-board"
 import { TaskPlan, recoverInterruptedPlans } from "../../src/runtime/task-plan"
@@ -465,5 +467,68 @@ describe("M11-B-3 board-backed plan adapter", () => {
     expect(recovered.deferred).toContain(plan.planId)
     expect(TaskPlan.status(plan.planId).steps[0].status).toBe("running")
     expect(calls.some((call) => call.kind === "update" && call.input.action === "release")).toBe(false)
+  })
+
+  test("statusBoardPlan merges completed DSH tasks without writing the product cache", async () => {
+    const { port, tasks } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "read merge plan",
+        sessionID: "ses_test",
+        steps: [
+          { id: "build", title: "Build", verify: false },
+          { id: "test", title: "Test", dependsOn: ["build"], verify: false },
+        ],
+      },
+      port,
+    )
+    const buildId = plan.steps[0].dshTaskId!
+    const buildTask = tasks.get(buildId)!
+    tasks.set(buildId, { ...buildTask, status: "completed" })
+    const merged = await statusBoardPlan(plan.planId, port)
+    expect(merged.boardRead).toBe("live")
+    expect(merged.steps[0].status).toBe("succeeded")
+    expect(merged.steps[1].blocked).toBe(false)
+    expect(merged.counts.succeeded).toBe(1)
+    expect(TaskPlan.status(plan.planId).steps[0].status).toBe("queued")
+    const ready = await readyBoardPlan(plan.planId, port)
+    expect(ready.map((step) => step.stepId)).toContain("test")
+  })
+
+  test("statusBoardPlan reflects a native release and deletion", async () => {
+    const { port, tasks } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "read release plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "build", { workerSessionID: "ses_test" }, port)
+    if (!claimed.ok) throw new Error("claim failed")
+    const taskId = plan.steps[0].dshTaskId!
+    const boardTask = tasks.get(taskId)!
+    tasks.set(taskId, { ...boardTask, status: "pending" })
+    expect((await statusBoardPlan(plan.planId, port)).steps[0].status).toBe("queued")
+    tasks.set(taskId, { ...boardTask, status: "deleted" })
+    expect((await statusBoardPlan(plan.planId, port)).steps[0].status).toBe("cancelled")
+  })
+
+  test("statusBoardPlan reports a cold board without merging", async () => {
+    const { port } = stubPort({ boardLive: false })
+    const plan = await createBoardPlan(
+      {
+        title: "read cold plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "build", { workerSessionID: "ses_test" }, port)
+    if (!claimed.ok) throw new Error("claim failed")
+    const status = await statusBoardPlan(plan.planId, port)
+    expect(status.boardRead).toBe("cold")
+    expect(status.steps[0].status).toBe("running")
   })
 })

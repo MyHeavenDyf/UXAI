@@ -1452,11 +1452,13 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
 
   test("M11-B-3: a board-backed plan creates, claims and completes DSH tasks", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
-    const { createRuntimeSession, promptRuntimeSession, getRuntimeAgentInstances, getRuntimeTeamTasks } = await import(
-      "../../src/runtime/session-view"
-    )
+    const { createRuntimeSession, promptRuntimeSession, getRuntimeAgentInstances, getRuntimeTeamTasks, updateRuntimeTeamTask } =
+      await import("../../src/runtime/session-view")
     const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
-    const { claimBoardStep, completeBoardStep, createBoardPlan } = await import("../../src/runtime/plan-board")
+    const { claimBoardStep, completeBoardStep, createBoardPlan, statusBoardPlan } = await import(
+      "../../src/runtime/plan-board"
+    )
+    const { TaskPlan } = await import("../../src/runtime/task-plan")
     const runtime = await getRuntime()
     const created = await createRuntimeSession({ directory: workspace, title: "m11 b3 board plan" })
     const mapping = RuntimeSessionMap.byOctoSession(created.id)!
@@ -1495,6 +1497,34 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       await new Promise((resolve) => setTimeout(resolve, 250))
     }
     expect(boardTask?.status).toBe("completed")
+
+    // A native DSH board write (not through PlanBoard) must be visible on the
+    // read view without the product cache being rewritten by the read.
+    const nativePlan = await createBoardPlan({
+      title: "native board read",
+      sessionID: created.id,
+      steps: [{ id: "native", title: "Native", verify: false }],
+    })
+    const nativeId = nativePlan.steps[0].dshTaskId!
+    const nativeBoard = await getRuntimeTeamTasks(created.id)
+    const nativeTask = nativeBoard?.tasks?.find((task) => task.id === nativeId)
+    if (!nativeTask) throw new Error("native board task missing")
+    const nativeClaim = await updateRuntimeTeamTask(created.id, {
+      taskId: nativeTask.id,
+      expectedRevision: nativeTask.revision,
+      action: "claim",
+    })
+    if (!nativeClaim) throw new Error("native claim failed")
+    const nativeComplete = await updateRuntimeTeamTask(created.id, {
+      taskId: nativeTask.id,
+      expectedRevision: nativeClaim.task.revision,
+      action: "complete",
+    })
+    if (!nativeComplete) throw new Error("native complete failed")
+    const merged = await statusBoardPlan(nativePlan.planId)
+    expect(merged.boardRead).toBe("live")
+    expect(merged.steps[0].status).toBe("succeeded")
+    expect(TaskPlan.status(nativePlan.planId).steps[0].status).toBe("queued")
   }, 240_000)
 
   test("M11-B-3: board plan dependencies and fail transitions stay on the DSH board", async () => {

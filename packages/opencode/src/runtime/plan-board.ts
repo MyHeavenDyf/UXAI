@@ -542,4 +542,84 @@ export async function recoverInterruptedBoardPlans(
   return { plans: candidates.length, resumed: recovered.resumed, deferred, failed }
 }
 
+/**
+ * Read-only merge of the product overlay with the DSH board. The board is the
+ * authority for step status; the overlay keeps the detailed failure/blocked/
+ * verification/attempt data. Nothing is written back, so a native board write
+ * is visible without creating a second writer.
+ */
+export async function statusBoardPlan(
+  planId: string,
+  port: PlanBoardPort = defaultPort,
+): Promise<PlanStatus> {
+  const status = TaskPlan.status(planId)
+  if (status.source !== "board") return status
+  const readTasks = port.readTasks
+  if (readTasks === undefined) {
+    return { ...status, boardRead: "failed", boardReadFailure: "DSH task board read is not available" }
+  }
+  let board: RuntimeTeamTasks | undefined
+  try {
+    board = await readTasks(sessionOf(status))
+  } catch (cause) {
+    return { ...status, boardRead: "failed", boardReadFailure: failureMessage(cause) }
+  }
+  if (board === undefined || board.live !== true) return { ...status, boardRead: "cold" }
+  const tasks = new Map((board.tasks ?? []).map((task) => [task.id, task]))
+  const merged = status.steps.map((step) => {
+    const task = step.dshTaskId === undefined ? undefined : tasks.get(step.dshTaskId)
+    if (task === undefined) return step
+    const next = { ...step, boardStatus: task.status }
+    if (task.status === "in_progress" && next.status === "queued") {
+      return { ...next, status: "running" as const, state: "running" as const }
+    }
+    if (task.status === "completed" && (next.status === "queued" || next.status === "running")) {
+      return { ...next, status: "succeeded" as const, state: "succeeded" as const }
+    }
+    if (task.status === "pending" && next.status === "running") {
+      return { ...next, status: "queued" as const, state: "queued" as const }
+    }
+    if (task.status === "deleted" && (next.status === "queued" || next.status === "running")) {
+      return { ...next, status: "cancelled" as const, state: "cancelled" as const }
+    }
+    return next
+  })
+  const byId = new Map(merged.map((step) => [step.stepId, step]))
+  const steps = merged.map((step) => ({
+    ...step,
+    blocked:
+      step.status === "queued" &&
+      (step.spec.dependsOn ?? []).some((dependency) => {
+        const dependencyStatus = byId.get(dependency)?.status
+        return dependencyStatus === "failed" || dependencyStatus === "cancelled"
+      }),
+  }))
+  const counts = { ...status.counts }
+  for (const key of Object.keys(counts)) counts[key as keyof typeof counts] = 0
+  for (const step of steps) counts[step.status] += 1
+  return {
+    ...status,
+    steps,
+    counts,
+    boardRead: "live",
+    ...(board.failure === undefined ? {} : { boardReadFailure: board.failure }),
+  }
+}
+
+/** Board-aware ready list: dependencies are evaluated on the merged view. */
+export async function readyBoardPlan(planId: string, port: PlanBoardPort = defaultPort): Promise<PlanStep[]> {
+  const status = await statusBoardPlan(planId, port)
+  if (status.source !== "board") return TaskPlan.ready(planId)
+  if (status.paused === true || ["pausing", "resuming", "cancelling"].includes(status.phase)) return []
+  const byId = new Map(status.steps.map((step) => [step.stepId, step]))
+  return status.steps.filter(
+    (step) =>
+      step.status === "queued" &&
+      !step.blocked &&
+      step.confirmationExpired !== true &&
+      !step.resumeBlocked &&
+      (step.spec.dependsOn ?? []).every((dependency) => byId.get(dependency)?.status === "succeeded"),
+  )
+}
+
 export * as PlanBoard from "./plan-board"

@@ -3,7 +3,15 @@ import * as Tool from "@/tool/tool"
 import { TaskPlan, authorizePlanAccess, type PlanActor } from "./task-plan"
 import { RuntimeSessionMap } from "./session-map"
 import { RuntimeTurns } from "./runtime-registry"
-import { claimBoardStep, completeBoardStep, createBoardPlan, failBoardStep, isBoardPlan } from "./plan-board"
+import {
+  claimBoardStep,
+  completeBoardStep,
+  createBoardPlan,
+  failBoardStep,
+  isBoardPlan,
+  readyBoardPlan,
+  statusBoardPlan,
+} from "./plan-board"
 import { taskBoardMode } from "./task-board"
 
 /**
@@ -144,7 +152,10 @@ export const OctoPlanStatusTool = Tool.define("octo_plan_status", Effect.succeed
     Effect.gen(function* () {
       const reason = denied(params.planId, ctx)
       if (reason !== undefined) return yield* refuse(reason)
-      return yield* ok("读取任务计划", TaskPlan.status(params.planId))
+      const value = isBoardPlan(params.planId)
+        ? yield* Effect.promise(() => statusBoardPlan(params.planId))
+        : TaskPlan.status(params.planId)
+      return yield* ok("读取任务计划", value)
     }),
 }))
 
@@ -156,7 +167,10 @@ export const OctoPlanReadyTool = Tool.define("octo_plan_ready", Effect.succeed({
       const reason = denied(params.planId, ctx)
       if (reason !== undefined) return yield* refuse(reason)
       // No force: a confirmation-gated step is not offered (B01).
-      return yield* ok("可领取步骤", { steps: TaskPlan.ready(params.planId) })
+      const steps = isBoardPlan(params.planId)
+        ? yield* Effect.promise(() => readyBoardPlan(params.planId))
+        : TaskPlan.ready(params.planId)
+      return yield* ok("可领取步骤", { steps })
     }),
 }))
 

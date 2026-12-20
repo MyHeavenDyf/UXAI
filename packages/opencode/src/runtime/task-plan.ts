@@ -118,6 +118,8 @@ export type PlanStep = {
   dshTaskId?: string
   /** Last observed/known DSH team task revision. */
   dshRevision?: number
+  /** Last DSH board status observed by a read-only merge (never persisted by the read). */
+  boardStatus?: "pending" | "in_progress" | "completed" | "deleted"
   status: TaskStatus
   /** Derived: a queued step whose dependency failed or was cancelled. */
   blocked: boolean
@@ -191,6 +193,10 @@ export type PlanStatus = {
   /** DSH task-board sync state for board-backed plans. */
   boardSyncState?: "pending" | "linked" | "failed"
   boardFailure?: string
+  /** Read-only merge result: the board answered, was cold, or failed to read. */
+  boardRead?: "live" | "cold" | "failed"
+  /** A board read failure (or a rejected persisted Team record) surfaced by a read. */
+  boardReadFailure?: string
   title?: string
   sessionID?: string
   /** Operator paused the plan; ready steps are not claimable until resume. */
