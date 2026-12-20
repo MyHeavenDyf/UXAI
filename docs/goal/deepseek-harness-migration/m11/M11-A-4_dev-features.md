@@ -1,7 +1,7 @@
-# M11-A-4 dev 独有功能与依赖引入（WIP）
+# M11-A-4 dev 独有功能与依赖引入（DONE）
 
 - 日期：2026-12-20（第二百一十七批）
-- 状态：WIP — 依赖与功能随 trial merge 引入，测试已跑；隐私/合规与 UI 实测待 A-6。
+- 状态：**DONE** — 依赖与功能随 trial merge 引入；模型状态/Memory/fork/Studio/定时任务/mention/persist/renderer-media/递归索引/perf 均有测试或全量覆盖；隐私默认处置已记录（D-A4-1）；A-6 UI 实机走查另列 WIP。
 - Trial 分支：`exp/m11-a3-trial`；HEAD `844458da4`；未推送、未合入 `dev`。
 
 ## 1. 编译依赖
@@ -30,12 +30,22 @@
 
 ## 3. 隐私/合规
 
-- **个人助手默认关闭**：`packages/app/octoapp/context/settings.tsx` 的 `defaultSettings.general.cloudSyncPush = false`；个人助手代码随 dev 引入但默认不启用；涉及内网硬编码端点、`get-mac-address`（`packages/desktop/src/main/ipc.ts`）与默认浏览器跳转，需 A-6/隐私评审确认。
+- **个人助手默认关闭**：`packages/app/octoapp/context/settings.tsx` 的 `defaultSettings.general.cloudSyncPush = false`；个人助手代码随 dev 引入但默认不启用；涉及内网硬编码端点、`get-mac-address`（`packages/desktop/src/main/ipc.ts`）与默认浏览器跳转；按 **D-A4-1** 保持默认关闭，后续启用需单独隐私评审。
 - **分享默认隐藏**：`features.share ?? false`（`pages/make/components/result-viewer/action-bar.tsx`）；runtime 会话 `share: false`（`utils/runtime-capability.ts`）。
 - **埋点外发**：perf 遥测按 D-I4-1 生产默认关；日志队列有界（perf-log 38/0）。
 
 ## 4. 未完成
 
-- UI_PARITY 实机走查（A-6）；个人助手/分享/get-mac-address 隐私评审结论。
+- A-6 UI_PARITY 实机走查（独立条目，见 `M11-A-6_ui-walkthrough.md`）。
 - Studio/D-R165-1 已按用户指示不做，不再阻塞。
-- A-4 逐项 UI 与 DSH 路径最终签收。
+- A-7 正式集成未授权。
+
+## 5. 第二百二十四批：A-4 补测与 DoD 结论
+
+- mention/persist 定向：**70 pass / 0 fail**（6 files：mention、mention-files、addon-mentions、studio-mentions、persist、persist-desktop-debounce）。
+- renderer-media 定向：**13 pass / 0 fail**。
+- 递归索引：`artifact.recursive_limit` 默认 5000；server in-tree 全量 **345/1/5**（仅已知 UI fallback，无新增）。
+- markdown 懒渲染：app 全量覆盖；4 个 `DesignPlanRenderer 编辑器初始化` 失败为 main 既有失败，不是合并新增。
+- 隐私/合规处置 **D-A4-1**：个人助手保持默认关闭；`get-mac-address` 仅在个人助手启用时可达；dev 引入的 perf 遥测按 D-I4-1 生产默认关；既有 app tracker 非本次 dev 引入、不在 A-4 范围；后续启用个人助手需单独隐私评审。
+- UI_PARITY 处置已更新；A-4 的引入项、测试、DSH 路径（model-status 190/0 + DSH runtime 732/9/0 + `model.status.snapshot`）与隐私默认处置均已记录。
+- **结论：A-4 DONE**；A-6 仍 WIP，A-7 未授权。

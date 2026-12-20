@@ -1,7 +1,7 @@
 # M11-A-3 冲突解决与不可回退清单（WIP）
 
 - 日期：2026-12-20（第二百零三批）
-- 状态：WIP — 保护清单已逐项核对；A-3 工作树 39/39 冲突已解决并生成局部 trial merge commit；定向/全量验证通过；**A-5 DONE**；A-4/A-6 仍 WIP；A-7 正式集成未授权。
+- 状态：WIP — 保护清单已逐项核对；A-3 工作树 39/39 冲突已解决并生成局部 trial merge commit；定向/全量验证通过；**A-4/A-5 DONE**；A-6 仍 WIP；A-7 正式集成未授权。
 - 被测 HEAD：`e3fbb7f76`；`origin/dev`：`876429e37`；merge-base：`aab55d6d8`。
 - 只读快照命令：`git merge-tree --write-tree --name-only origin/dev HEAD`（未改工作区、未写索引）。
   - 冲突文件 **39** 个（含生成物 `bun.lock`、`packages/sdk/js/src/v2/gen/types.gen.ts`）。
