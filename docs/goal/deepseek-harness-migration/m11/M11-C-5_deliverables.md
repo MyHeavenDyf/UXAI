@@ -29,6 +29,13 @@
 - 人工签收 GUI 走查（同会话，one-click 版本）：初始 3 个签收按钮；点击 Research 签收后 POST approve 成功，重新读取计划，Research 显示 `Acceptance passed · manual`、`Signed off in workbench`、`Signed by local-operator:blue-zone-mac`，签收按钮从 3 变 2，无错误。
 - 签收表单 GUI 走查（同会话）：Build 打开表单填写 `build sign-off note` 后 Confirm -> `Acceptance passed · manual`，按钮 2→1；Review 填写 `review rejected` 后 Reject -> `Acceptance failed · manual`，按钮 1→0，无错误；验证表单、说明、驳回服务端均生效。
 
+## GUI 下载走查
+
+- 真实 DSH 完成计划的 Deliverables 显示 3 个文件下载按钮、无错误。
+- 首次下载时工作区尚无 `dist/research.md`：`/file/content` 返回空 text，浏览器下载 0 字节且无 UI 错误；写入 31 字节真实文件后再次下载，得到 31 字节且内容一致。
+- 发现风险 **R-169**：缺失结果文件与合法空文件在下载路径上不可区分。
+- 见 `evidence/m11-c7-gui/walkthrough.txt` §9 与 `m11c-download.png`。
+
 ## 尚未完成
 
 - **G-1 交付物**：结果文件可下载；原型预览、图片、源码包、ZIP 与文件版本/版本隔离尚未接入；当前只有计划步骤的 result/verification/evidence 数据；本轮下载未做 GUI 走查。

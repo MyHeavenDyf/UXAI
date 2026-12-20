@@ -173,6 +173,7 @@
 > **第二百九十七批（M11-C-1 / DAG 分层视图）**：代码 `1855a1b57`；按真实 dependsOn 依赖深度分层，默认 Layers 分组显示，可切 List；关键路径/失败影响/阻塞证据/Inspect 保留；app typecheck 0、dag 2/0（27 expect）、i18n 11/0（1183 expect）、app 全量 2125/278/3（2403 tests/232 files，10482 expect；已知 278 fail/3 errors 不变）；M11-C-1 仍 WIP（虚拟化/泳道列/AT-09 未做）。
 > **第二百九十八批（M11-C-1/C-6 分层 DAG 与 Usage GUI 走查）**：代码 `1855a1b57`（未改）；真实 DSH 完成计划（titlebar Agents → Inspect → DAG）显示 3 节点/3 层/critical path 3，List→Layers 切换正常；Usage Input/Output/Cache 0、Reasoning/Cost/Goal Unknown，Timing Startup 1 ms、Run/Wait/Total Unknown（无 sessionStats/finishedAt，不编造）；Timeline 53 DSH 事件、0 时间戳产品事件；该会话无失败/阻塞步骤，AT-09 仍未完成；app 测试维持上一批（2125/278/3，10482 expect）。
 > **第二百九十九批（M11-C-5 / 结果文件下载）**：代码 `f8625e2f6`；Deliverables 的 result 文件每条可下载（`/file/content` 认证读取，文本/二进制 Blob，失败显示错误）；容器传 workspace directory；app typecheck 0、deliverables 3/0（18 expect）、i18n 11/0（1195 expect）、app 全量 2126/278/3（2404 tests/232 files，10497 expect；已知 278 fail/3 errors 不变）；M11-C-5 仍 WIP（版本/原型/自动验收/合并/AT-10 未做）。
+> **第三百批（M11-C-5 / 结果文件下载 GUI 走查）**：代码 `f8625e2f6`（未改）；真实 DSH 完成计划 Deliverables 显示 3 个下载按钮，无错误；首次工作区缺失 `dist/research.md` 时 `/file/content` 返回空 text，下载 0 字节且无错误；写入 31 字节真实文件后下载得到 31 字节且内容一致；新增 R-169（缺失 vs 空文件不可区分）；app 测试维持上一批（2126/278/3，10497 expect）。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 

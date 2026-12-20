@@ -79,3 +79,11 @@ Screenshots:
      milestone/checkpoint timestamps).
    - screenshot: m11c-dag-layers.png, m11c-usage-timing.png
    - no failure-impact or blocked-step case in this session; AT-09/AT-10/AT-11 still incomplete.
+9) Deliverables result file download GUI (titlebar workbench, same completed plan)
+   - Agents -> Inspect -> Deliverables showed 3 download buttons, no download error.
+   - First click (workspace dist/research.md did not exist yet) produced a 0-byte research.md
+     in the download directory; /file/content returned {"type":"text","content":""} and no UI error.
+   - After writing a 31-byte dist/research.md in the workspace, click produced 31-byte
+     research.md with the matching content; no error.
+   - screenshot: m11c-download.png
+   - finding R-169: missing result file is indistinguishable from an empty file on download.
