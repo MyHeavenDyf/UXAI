@@ -1,6 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import * as Log from "@opencode-ai/core/util/log"
 import { TaskPlan, authorizePlanAccess, type PlanActor } from "./task-plan"
+import { claimBoardStep, completeBoardStep, createBoardPlan, failBoardStep, isBoardPlan } from "./plan-board"
+import { taskBoardMode } from "./task-board"
 import { TaskRegistry, type TaskStatus } from "./task-registry"
 import { RuntimeSessionMap } from "./session-map"
 
@@ -159,7 +161,13 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
         json(
           res,
           200,
-          TaskPlan.create({ title: input.title, steps: input.steps as never, sessionID: mapping.octoSessionID }),
+          taskBoardMode() === "write"
+            ? await createBoardPlan({
+                title: input.title,
+                steps: input.steps as never,
+                sessionID: mapping.octoSessionID,
+              })
+            : TaskPlan.create({ title: input.title, steps: input.steps as never, sessionID: mapping.octoSessionID }),
         )
         return
       }
@@ -180,17 +188,14 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
         if (!authorize()) return
         // `force` is deliberately not read from the body (B01): claiming a
         // confirmation-gated step is refused until the product releases it.
-        json(
-          res,
-          200,
-          TaskPlan.claim(planId, String(body.stepId), {
+        const input = {
             ...(typeof body.owner === "string" ? { owner: body.owner } : {}),
             // The caller is the executing session; evidence binding uses it.
             ...(mapping ? { workerSessionID: mapping.octoSessionID } : {}),
             ...(typeof body.turn === "number" ? { turn: body.turn } : {}),
             ...(typeof body.step === "number" ? { step: body.step } : {}),
-          }),
-        )
+        }
+        json(res, 200, isBoardPlan(planId) ? await claimBoardStep(planId, String(body.stepId), input) : TaskPlan.claim(planId, String(body.stepId), input))
         return
       }
       if (route === "POST /runtime/task/plan/complete") {
@@ -198,22 +203,22 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
         json(
           res,
           200,
-          TaskPlan.complete(planId, String(body.stepId), body as never, { requireEvidence: true }),
+          isBoardPlan(planId)
+            ? await completeBoardStep(planId, String(body.stepId), body as never, { requireEvidence: true })
+            : TaskPlan.complete(planId, String(body.stepId), body as never, { requireEvidence: true }),
         )
         return
       }
       if (route === "POST /runtime/task/plan/fail") {
         if (!authorize()) return
+        const error = String(body.error ?? "unknown error")
+        const fence = typeof body.fence === "number" ? body.fence : undefined
         json(
           res,
           200,
-          TaskPlan.fail(
-            planId,
-            String(body.stepId),
-            String(body.error ?? "unknown error"),
-            undefined,
-            typeof body.fence === "number" ? body.fence : undefined,
-          ),
+          isBoardPlan(planId)
+            ? await failBoardStep(planId, String(body.stepId), error, undefined, fence)
+            : TaskPlan.fail(planId, String(body.stepId), error, undefined, fence),
         )
         return
       }

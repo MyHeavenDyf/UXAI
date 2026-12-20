@@ -1630,6 +1630,94 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(disposed.steps[0].status).toBe("succeeded")
   }, 240_000)
 
+  test("M11-B-3: task-bridge creates and drives a board-backed plan", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { createRuntimeSession, promptRuntimeSession, getRuntimeAgentInstances, getRuntimeTeamTasks } = await import(
+      "../../src/runtime/session-view"
+    )
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const { startTaskBridge } = await import("../../src/runtime/task-bridge")
+    const runtime = await getRuntime()
+    const created = await createRuntimeSession({ directory: workspace, title: "m11 b3 task bridge" })
+    const mapping = RuntimeSessionMap.byOctoSession(created.id)!
+    await promptRuntimeSession(created.id, [{ type: "text", text: "task bridge probe" }], {
+      route: { provider: "octo-service", model: "service-model" },
+    })
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const view = await getRuntimeAgentInstances(created.id)
+      const instance = view?.instances.find((item) => item.dshSessionID === mapping.dshSessionID)
+      if (instance?.status === "idle") break
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+
+    const previous = process.env.OPENCODE_RUNTIME_TASK_BOARD
+    process.env.OPENCODE_RUNTIME_TASK_BOARD = "write"
+    const bridge = await startTaskBridge({ token: "board-plan-test" })
+    try {
+      const call = async (path: string, body: Record<string, unknown>) => {
+        const response = await fetch(`${bridge.url}${path}`, {
+          method: "POST",
+          headers: { authorization: "Bearer board-plan-test", "content-type": "application/json" },
+          body: JSON.stringify({ sessionId: mapping.dshSessionID, ...body }),
+        })
+        const payload = (await response.json()) as Record<string, unknown>
+        if (!response.ok) throw new Error(`task-bridge ${path} failed: ${JSON.stringify(payload)}`)
+        return payload
+      }
+      const plan = await call("/runtime/task/plan/create", {
+        title: "bridge board plan",
+        steps: [
+          { id: "build", title: "Build", verify: false },
+          { id: "test", title: "Test", verify: false },
+        ],
+      })
+      expect(plan.source).toBe("board")
+      const planId = String(plan.planId)
+      const buildId = (plan.steps as Array<{ stepId: string; dshTaskId?: string }>).find(
+        (step) => step.stepId === "build",
+      )?.dshTaskId
+      expect(buildId).toBeString()
+
+      const claimed = await call("/runtime/task/plan/claim", { planId, stepId: "build" })
+      expect(claimed.ok).toBe(true)
+      const fence = claimed.fence as number
+      const completed = await call("/runtime/task/plan/complete", {
+        planId,
+        stepId: "build",
+        fence,
+        result: {},
+        verification: { passed: true, kind: "manual", detail: "bridge attested", approver: "operator" },
+      })
+      expect((completed.steps as Array<{ stepId: string; status: string }>).find((step) => step.stepId === "build")?.status).toBe(
+        "succeeded",
+      )
+      const testClaim = await call("/runtime/task/plan/claim", { planId, stepId: "test" })
+      expect(testClaim.ok).toBe(true)
+      const failed = await call("/runtime/task/plan/fail", {
+        planId,
+        stepId: "test",
+        error: "bridge failure",
+        fence: testClaim.fence,
+      })
+      expect((failed.steps as Array<{ stepId: string; status: string }>).find((step) => step.stepId === "test")?.status).toBe(
+        "failed",
+      )
+
+      let buildTask: { status?: string } | undefined
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const board = await getRuntimeTeamTasks(created.id)
+        buildTask = board?.tasks?.find((task) => task.id === buildId)
+        if (buildTask?.status === "completed") break
+        await new Promise((resolve) => setTimeout(resolve, 250))
+      }
+      expect(buildTask?.status).toBe("completed")
+    } finally {
+      await bridge.close()
+      if (previous === undefined) delete process.env.OPENCODE_RUNTIME_TASK_BOARD
+      else process.env.OPENCODE_RUNTIME_TASK_BOARD = previous
+    }
+  }, 240_000)
+
   test("M11-B-5: agent instances carry DSH identity, route and live state; a cold instance stays unknown", async () => {
     const { createRuntimeSession, promptRuntimeSession, getRuntimeAgentInstances } = await import(
       "../../src/runtime/session-view"
