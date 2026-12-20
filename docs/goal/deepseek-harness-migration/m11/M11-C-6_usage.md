@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百七十二批）
 - 状态：**WIP** — 选中 Agent 会话的真实 token 用量与耗时首片已落地；按 Goal 汇总、成功/重试/验收率、真实 Cost/Reasoning、全局任务中心与 AT-11 未完成。
-- 代码：`583871be7`（用量首片）、`e8d3ee8dc`（usage 读取使用 DSH session id）、`079acf850`（按 Goal/Agent 聚合家族用量）、`7ca7e65e2`（任务成功/重试/验收与验证汇总）、`350e00ad5`（项目任务中心首片）、`d1f1dddaa`（Inspector 模型请求/切换追溯）、`7e1b7722d`（项目任务中心 active/history 范围）、`d319815e7`（项目任务中心批量暂停/取消）、`6a970d7c1`（启动/运行/等待耗时拆分）、`52e2a557d`（Inspector 计划恢复/步骤状态证据）、`ee96ea4c4`（provider 上报的 reasoning tokens）、`a45e557e8`（session summary 持久 Goal 读取）
+- 代码：`583871be7`（用量首片）、`e8d3ee8dc`（usage 读取使用 DSH session id）、`079acf850`（按 Goal/Agent 聚合家族用量）、`7ca7e65e2`（任务成功/重试/验收与验证汇总）、`350e00ad5`（项目任务中心首片）、`d1f1dddaa`（Inspector 模型请求/切换追溯）、`7e1b7722d`（项目任务中心 active/history 范围）、`d319815e7`（项目任务中心批量暂停/取消）、`6a970d7c1`（启动/运行/等待耗时拆分）、`52e2a557d`（Inspector 计划恢复/步骤状态证据）、`ee96ea4c4`（provider 上报的 reasoning tokens）、`a45e557e8`（session summary 持久 Goal 读取）、`87d485aa5`（项目任务中心按需 Goal 总览）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-usage,agent-instances-entry}.tsx`、`utils/runtime-composition.ts`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -24,6 +24,7 @@
 - 恢复/重试证据首片：Inspector 计划段显示 phase、recoveryEpoch、autoContinue、waiting、blocked；步骤显示真实 state、resumeBlocked、effectOutcome（`52e2a557d`）。
 - Reasoning 首片：从真实 per-assistant trace attempt usage 汇总 `reasoningTokens`；provider 未上报时保持 Unknown，不估算；当前选中 Agent 的 Usage 显示真实值（`ee96ea4c4`）。
 - Goal 数据前置：AgentInstanceFacts 先读取 session summary 的持久 goal（objective/phase），缺失仍为空；live projection 仍可覆盖（`a45e557e8`）。
+- Goal 总览首片：项目任务中心提供 Goals 开关，按需读取当前项目的 Agent Instance goals（最多 20 个计划 session family，按 instance id 去重），按 objective/phase 聚合，缺失为空并显示 loading/error/empty；覆盖当前项目范围（`87d485aa5`）。
 - 项目任务中心 active/history 范围：all/active/history 按真实 acceptance 与 cancelled phase 过滤；汇总随范围变化；与搜索/acceptance 筛选/排序组合使用。
 - 项目任务中心批量操作首片：计划勾选 + 已选计数；Pause/Cancel 调用真实 POST `/agent-tasks/:planId/pause|cancel`（带 workspace directory）；执行中禁用，成功后清空选择并刷新，失败显示错误。
 - 批量操作 GUI 走查（C-7 报告）：选中 AT07 delivery plan 点 Pause，选中计数归零、无错误，服务端 phase=paused；选中 AT07 completed plan 点 Cancel，选中计数归零、无错误，服务端 acceptance=cancelled、phase=cancelled。
@@ -31,11 +32,11 @@
 ## 验证
 
 - app typecheck：**exit 0**。
-- `agent-usage.test.tsx` + `agent-instances-entry.test.tsx`：**9 pass / 0 fail / 76 expect**；Inspector 恢复字段合入后 inspector+entry 为 **6 pass / 0 fail / 75 expect**；Reasoning 合入后 runtime-composition+usage 为 **12 pass / 0 fail / 56 expect**；Goal summary 合入后 opencode typecheck 0、agent-instance **14 pass / 0 fail / 66 expect**。
+- `agent-usage.test.tsx` + `agent-instances-entry.test.tsx`：**9 pass / 0 fail / 76 expect**；Inspector 恢复字段合入后 inspector+entry 为 **6 pass / 0 fail / 75 expect**；Reasoning 合入后 runtime-composition+usage 为 **12 pass / 0 fail / 56 expect**；Goal summary 合入后 opencode typecheck 0、agent-instance **14 pass / 0 fail / 66 expect**；Goal overview 合入后 global-task-center 为 **5 pass / 0 fail / 30 expect**。
 - `global-task-center.test.tsx`：**4 pass / 0 fail / 25 expect**。
-- `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 1199 expect**。
+- `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 1255 expect**。
 - 真实 DSH `/usage` 路由测试（两栈）：0.3 **1 pass / 0 fail / 10 expect**、0.2.2 **1 pass / 0 fail / 10 expect**；完整 gate **15 pass / 0 fail**（205 expect）。
-- app 全量（Reasoning）：**2130 pass / 278 fail / 3 errors**（2408 tests / 232 files，10529 expect；已知 278 fail/3 errors 不变，新增 2 条用量测试通过；主工作树含外部并发 app 改动）。
+- app 全量（Goal overview）：**2132 pass / 278 fail / 3 errors**（2410 tests / 232 files，10581 expect；已知 278 fail/3 errors 不变，新增 2 条用量测试通过；主工作树含外部并发 app 改动）。
 
 ## GUI 走查
 
