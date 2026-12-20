@@ -232,6 +232,7 @@
 > **第三百五十八批（M11-C-5 / 签收时间）**：代码 `42ba01b4d`；当前 Verification 与历史验收记录显示真实时间戳，manifest 的 verification 记录 at；app typecheck 0、deliverables 8/0（48 expect）、app 全量 2152/278/3（2430 tests/234 files，10914 expect；已知 278 fail/3 errors 不变）；拒绝处置/AT-10 未做。
 > **第三百五十九批（M11-C-3 / trace OpenAPI query）**：代码 `6e6e21f92`；Hono trace 补 fromSeq/limit query validator 与 Effect contract 对齐，route-parameter 1/0；server in-tree 317/1 todo/5 fail（UI fallback 503 基线）、opencode runtime in-tree 581/242 skip/0、desktop 338/0（816 expect），typecheck opencode/desktop 0；未重打包、未跑 server DSH 0.3；M11-0-14 仍未完成。
 > **第三百六十批（M11-0-14 / server DSH 0.3 复验）**：代码 `6e6e21f92`（未改）；`test/server` DSH 0.3 全量（临时 DSH_HOME、node24）**317 pass / 1 todo / 5 fail**，5 条均为 UI fallback 503；此前 Studio board / preset drift 未复现；未重打包/最终 SHA GUI 未做。
+> **第三百六十一批（M11-C-5 / AT-10 完成判定）**：代码 `42ba01b4d`（C-5 最后代码提交，未改）；G-1 交付物/版本、G-2 静态+渲染 UI 检查、G-3 人工签收/历史/版本隔离、G-4 统一处置中心均已落地；AT-10 标记达成，M11-C-5 标记 DONE；无新测试；C-4 仍因受保护路由 BLOCKED，C-6/C-7 等仍未完成。
 > **第三百四十八批（M11-C-6 / Task Center 计划侧处置）**：代码 `10ef870c1`；composition 增加 disposeTaskStep，Task Center 列出 awaiting_disposition 步骤并支持 completed（需 detail）/terminated/retry；计划侧处置与 needs-operator 回执动作同处项目 Task Center；app typecheck 0、task-center 7/0（38 expect）、app 全量 2147/278/3（2425 tests/234 files，10825 expect；已知 278 fail/3 errors 不变）；Cost/历史归档/完整 AT-11 未做。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。

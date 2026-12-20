@@ -230,6 +230,7 @@
 | 第三百五十八批 | `42ba01b4d`（M11-C-5 签收时间） | 当前/历史验收显示真实时间戳，manifest 带 at；app 全量 2152/278/3（10914 expect）；拒绝处置/AT-10 未做 |
 | 第三百五十九批 | `6e6e21f92`（M11-C-3 trace OpenAPI） | Hono trace 补 fromSeq/limit query validator；server in-tree 317/1/5（UI fallback 503 基线）、runtime 581/242/0（in-tree）、desktop 338/0；未重打包 |
 | 第三百六十批 | `6e6e21f92`（M11-0-14 server DSH 复验） | server DSH 0.3 全量 317/1/5（剩余 UI fallback 503）；无 DSH 专属失败；未重打包 |
+| 第三百六十一批 | `42ba01b4d`（M11-C-5 完成判定） | C-5 G-1…G-4 全部落地，AT-10 达成；无代码；C-4 仍 BLOCKED，其他阶段未宣完成 |
 | 第三百四十八批 | `10ef870c1`（M11-C-6 计划处置集中） | Task Center 直接对 awaiting_disposition 步骤 completed/terminated/retry，与 needs-operator 回执同处；app 全量 2147/278/3（10825 expect）；Cost/历史/AT-11 未做 |
 
 ## 提交说明索引（M11 实现类提交）

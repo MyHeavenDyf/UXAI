@@ -658,6 +658,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第三百五十八批（M11-C-5）— 签收时间（app 全量 2152/278/3，10914 expect）
 - 第三百五十九批（M11-C-3）— trace OpenAPI query（server in-tree 317/1/5；runtime 581/242/0；desktop 338/0）
 - 第三百六十批（M11-0-14）— server DSH 0.3 复验（317/1/5，UI fallback 503）
+- 第三百六十一批（M11-C-5）— C-5 DONE / AT-10 达成（无代码）
 - 第三百四十八批（M11-C-6）— Task Center 计划侧处置（app 全量 2147/278/3，10825 expect）
 - 第三百二十一批（M11-C-6）— 全局 Goal 读取（opencode runtime gate 2/0；app 全量 2139/278/3，10681 expect）
 - 第三百二十二批（M11-B-5）— Goal 投影读取修复与全局 Goal GUI（agent-instance 15/0）

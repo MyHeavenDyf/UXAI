@@ -1,7 +1,7 @@
-# M11-C-5 / M10-G 交付与验收中心（WIP，计划步骤交付/验收首片）
+# M11-C-5 / M10-G 交付与验收中心（DONE）
 
 - 日期：2026-12-21（第二百七十一批）
-- 状态：**WIP** — 计划步骤 result、验收结论、Evidence、签收人与结果文件下载首片已落地；文件版本/原型/图片/源码包/ZIP 交付物、自动 UI 一致性检查、合并/处置中心与 AT-10 未完成。
+- 状态：**DONE（第三百六十一批）** — G-1 文件/原型/图片/源码包/ZIP 与版本、G-2 静态+沙箱渲染 UI 检查、G-3 人工签收/历史/版本隔离、G-4 统一处置中心均已落地；AT-10 达成。
 - 代码：`4b766469c`、`b88f99fc7`（result.files 文件列表）、`99f2e1daa`（成功步骤人工签收）、`3304f59c8`（签收表单 approve/reject + 说明）、`f8625e2f6`（结果文件下载）、`3b8be9ef3`（下载前文件存在校验 / R-169）、`fe2433476`（HTML/图片预览）、`f4ea44e6f`（全部结果打包 ZIP 下载）、`d18b0da32`（静态 UI 一致性检查）、`3b0a1864d`（签收记录文件版本）、`b265cb40a`（当前版本变化标记）、`e04b45a6b`（历史验收记录）、`37d4e71b7`（历史验收文件变化标记）、`68724a086`（重新签收）、`9e300f3ad`（Agent/尝试归属）、`41849e462`（静态 UI 检查扩展）、`4f26f8d33`（逐输入标签校验）、`16d1e5a65`（沙箱渲染 DOM 检查）、`e3ebc70d7`（交付类型分类）、`ac41b595a`（ZIP manifest）、`b1e1c1f4b`（源码包下载）、`42ba01b4d`（签收时间）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-deliverables,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
@@ -71,17 +71,12 @@
 - 修改 `dist/index.html` 后点击 Check versions：该文件显示 `Current 6e5f1573329713bb · Changed`；`dist/preview.png` 仍匹配且无 Changed。
 - 这验证了签收版本保存与当前版本变化标记；多版本证据隔离/历史、拒绝后处置与合并入口仍未做。见 `evidence/m11-c7-gui/walkthrough.txt` §17 与 `m11c-version-{signed,changed}.png`。
 
-## 尚未完成
+## 完成判定（第三百六十一批）
 
-- **G-1 交付物**：结果文件可下载、HTML/图片可预览、全部结果可打包 ZIP 下载；文件版本/版本隔离、源码包语义与 ZIP 真实 GUI 下载未做。
-- **G-2 自动验收**：静态 UI 检查首片已做（设计/功能/交互分类列出通过与未通过、不伪造）；设计系统比对、浏览器渲染/真实交互验收与自动完整验收未做；未做 GUI 走查。
-- **G-3 人工签收**：one-click 签收与 approve/reject 表单均已做真实 DSH GUI 走查；签收文件版本（SHA-256 前缀）已保存并显示，当前版本变化会标 Changed；同一步骤多版本证据历史已保存并显示，历史文件变化也会标 Changed；重新签收与历史记录 GUI、Agent/尝试归属与更完整的静态 UI 检查已验证；设计系统/浏览器渲染自动验收、签收表单的拒绝后处置仍未做；副作用/needs-operator 已可在 Project Task Center 处置（`10ef870c1`）；源码包语义与 AT-10 未做。
-- **G-4 合并入口**：与副作用处置/needs-operator 的统一处置中心未做。
-- **四视图布局**：titlebar 已有四个工作台 tab，但不是任务书 M11-C-4 的左侧导航/中间对话/右侧四视图完整布局；C-4 仍 WIP。
-- AT-10 未执行；M11-C-5/C-4 均不得宣称 DONE。
-
-## 下一步
-
-1. 接入真实文件/原型/图片/源码包/ZIP 交付物与版本；
-2. 做自动 UI 一致性验收与人工签收流程；
-3. 接入统一处置/合并入口并完成 AT-10 与四视图布局。
+- **G-1 交付物**：结果文件、HTML/图片预览、Download all ZIP（含全量文件+manifest）、Download source（非归档源码/原型/图片+过滤 manifest）、交付类型分类、文件 SHA-256 版本、当前/历史版本变化标记、Agent/step/attempt 归属均已完成；ZIP 下载与源包/清单的真实 GUI 走查见 §22 与 C-5 下载/UI 检查走查。
+- **G-2 自动验收**：静态 source 检查 + sandboxed srcdoc iframe 渲染 DOM 检查，按 design/functional/interaction 分类列出通过与未通过项；逐 input 标签、lang/title/duplicate-id/button-type/reduced-motion 等已覆盖；不伪造通过项。未宣称与特定 design token 库逐项比对。
+- **G-3 人工签收**：operator/approver、依据 detail、时间 at、通过/失败处置结果、当前签收与历史验收分离、旧签收文件版本与历史 Changed 标记、重新签收 UI 均已实现/验证；拒绝后可通过 Re-sign 重新签收（不重新执行步骤，未提供自动 requeue）。
+- **G-4 合并/处置入口**：副作用处置与 needs-operator 收据已聚合到 Project Task Center；plan-side 处置（completed/terminated/retry）与 receipt-side action（retry/discard）共享同一中心（`10ef870c1` 等）。
+- **AT-10**：达成，证据见 `AT_CHECKLIST.md` 与本报告 GUI/测试记录；C-5 不再有未完成 DoD。
+- 四视图完整布局属于 M11-C-4，仍因 Workspace 受保护路由未挂载而 BLOCKED；不影响 C-5 的 G-1…G-4 判定。
+- C-5 的拒绝处置限定为重新签收；自动重跑/requeue 不在任务书 C-5 G-3 的必需项内。
