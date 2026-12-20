@@ -135,8 +135,27 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
   })
   const instanceOf = (step: AgentTaskStep) =>
     props.instances?.find((instance) => stepMatches(step, instance))
+  const failedDependencyInstance = (
+    step: AgentTaskStep,
+    seen: Set<string> = new Set(),
+  ): RuntimeAgentInstance | undefined => {
+    if (seen.has(step.stepId)) return undefined
+    seen.add(step.stepId)
+    return (step.spec.dependsOn ?? []).flatMap((dependencyId) => {
+      const dependency = plan()?.steps.find((candidate) => candidate.stepId === dependencyId)
+      if (dependency === undefined) return []
+      const direct = instanceOf(dependency)
+      if (direct !== undefined && (dependency.status === "failed" || dependency.status === "cancelled")) {
+        return [direct]
+      }
+      const nested = failedDependencyInstance(dependency, seen)
+      return nested === undefined ? [] : [nested]
+    })[0]
+  }
+  const inspectInstance = (step: AgentTaskStep) =>
+    instanceOf(step) ?? (step.blocked ? failedDependencyInstance(step) : undefined)
   const stepNode = (step: AgentTaskStep) => {
-    const instance = () => instanceOf(step)
+    const instance = () => inspectInstance(step)
     return (
                   <div
                     data-agent-dag-node={step.stepId}

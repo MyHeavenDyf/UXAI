@@ -171,4 +171,43 @@ describe("agent plan DAG", () => {
       root.remove()
     }
   })
+
+  test("a blocked step whose dependency failed can inspect the failed dependency's agent", () => {
+    const fallbackPlan: AgentTaskPlan = {
+      ...plan,
+      steps: [
+        step({
+          stepId: "research",
+          title: "research",
+          status: "failed",
+          workerSessionID: "ses_b",
+          workerAgent: "octo_review",
+        }),
+        step({
+          stepId: "build",
+          title: "build",
+          status: "queued",
+          blocked: true,
+          spec: { id: "build", title: "build", dependsOn: ["research"] },
+        }),
+      ],
+    }
+    const onInspect = mock(() => {})
+    const { root, dispose } = mount({
+      plans: [fallbackPlan],
+      instance: instances[1],
+      onInspect,
+    })
+    try {
+      const button = root.querySelector(
+        '[data-agent-dag-node="build"] [data-agent-dag-inspect]',
+      ) as HTMLButtonElement | null
+      expect(button).not.toBeNull()
+      button?.click()
+      expect(onInspect).toHaveBeenCalledWith(instances[1], "build")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })
