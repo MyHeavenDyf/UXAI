@@ -343,11 +343,14 @@ export function DesignFilesPanel(props: Props): JSX.Element {
       props.onCloseTabsByPath?.([file.path])
       props.onRemoveAttachmentsByPath?.([file.path])
 
-      showOctoToast({ title: "Deleted", description: file.name })
+      showOctoToast({ title: language.t("fileManager.toast.deleted"), description: file.name })
       tracker.interaction({ module: "design", name: "files-delete-file" })
       props.onFilesRefresh?.()
     } catch (err) {
-      showOctoToast({ title: "Delete failed", description: err instanceof Error ? err.message : String(err) })
+      showOctoToast({
+        title: language.t("fileManager.toast.deleteFailed"),
+        description: err instanceof Error ? err.message : String(err),
+      })
     }
   }
 
@@ -397,11 +400,17 @@ export function DesignFilesPanel(props: Props): JSX.Element {
       props.onCloseTabsByPath?.(paths)
       props.onRemoveAttachmentsByPath?.(paths)
 
-      showOctoToast({ title: "Deleted", description: `${result.deleted} files deleted` })
+      showOctoToast({
+        title: language.t("fileManager.toast.deleted"),
+        description: language.t("fileManager.toast.deletedCount", { count: result.deleted }),
+      })
       tracker.interaction({ module: "design", name: "files-batch-delete", extend: JSON.stringify({ count: result.deleted }) })
       props.onFilesRefresh?.()
     } catch (err) {
-      showOctoToast({ title: "Delete failed", description: err instanceof Error ? err.message : String(err) })
+      showOctoToast({
+        title: language.t("fileManager.toast.deleteFailed"),
+        description: err instanceof Error ? err.message : String(err),
+      })
     }
   }
 
@@ -419,7 +428,10 @@ export function DesignFilesPanel(props: Props): JSX.Element {
       URL.revokeObjectURL(url)
       tracker.interaction({ module: "design", name: "files-batch-download", extend: JSON.stringify({ count: files.length }) })
     } catch (err) {
-      showOctoToast({ title: "Download failed", description: err instanceof Error ? err.message : String(err) })
+      showOctoToast({
+        title: language.t("fileManager.toast.downloadFailed"),
+        description: err instanceof Error ? err.message : String(err),
+      })
     }
   }
 
@@ -434,7 +446,10 @@ export function DesignFilesPanel(props: Props): JSX.Element {
       URL.revokeObjectURL(url)
       tracker.interaction({ module: "design", name: "files-download-folder" })
     } catch (err) {
-      showOctoToast({ title: "下载失败", description: err instanceof Error ? err.message : String(err) })
+      showOctoToast({
+        title: language.t("fileManager.toast.downloadFailed"),
+        description: err instanceof Error ? err.message : String(err),
+      })
     }
   }
 
@@ -451,7 +466,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
         })
         if (!filePath) return
         await (window as any).api.writeFileBuffer(filePath, await blob.arrayBuffer())
-        showOctoToast({ title: "下载完成", description: file.name })
+        showOctoToast({ title: language.t("fileManager.toast.downloadDone"), description: file.name })
         tracker.interaction({ module: "design", name: "files-download-file" })
         return
       }
@@ -462,10 +477,13 @@ export function DesignFilesPanel(props: Props): JSX.Element {
       a.download = file.name
       a.click()
       URL.revokeObjectURL(url)
-      showOctoToast({ title: "下载完成", description: file.name })
+      showOctoToast({ title: language.t("fileManager.toast.downloadDone"), description: file.name })
       tracker.interaction({ module: "design", name: "files-download-file" })
     } catch (err) {
-      showOctoToast({ title: "下载失败", description: err instanceof Error ? err.message : String(err) })
+      showOctoToast({
+        title: language.t("fileManager.toast.downloadFailed"),
+        description: err instanceof Error ? err.message : String(err),
+      })
     }
   }
 
@@ -483,7 +501,11 @@ export function DesignFilesPanel(props: Props): JSX.Element {
   const handleOpenInExplorer = (file: ArtifactFile) => {
     const api = (window as any).api
     if (typeof api?.showItemInFolder !== "function") {
-      showOctoToast({ title: "打开失败", description: "当前环境不支持此操作", variant: "error" })
+      showOctoToast({
+        title: language.t("designFiles.openFailed"),
+        description: language.t("designFiles.unsupported"),
+        variant: "error",
+      })
       return
     }
     api.showItemInFolder(file.path)
@@ -517,12 +539,16 @@ export function DesignFilesPanel(props: Props): JSX.Element {
     try {
       const result = await runGit(["pull", "--rebase"])
       if (result?.ok) {
-        showOctoToast({ title: "拉取完成", description: result.stdout.trim().split("\n")[0] || undefined })
+        showOctoToast({ title: language.t("designFiles.pullDone"), description: result.stdout.trim().split("\n")[0] || undefined })
         tracker.interaction({ module: "design", name: "files-git-pull" })
         await refresh()
         props.onFilesRefresh?.()
       } else {
-        showOctoToast({ title: "拉取失败", description: result ? result.stderr.trim() || `exit ${result.code}` : "当前环境不支持此操作", variant: "error" })
+        showOctoToast({
+          title: language.t("designFiles.pullFailed"),
+          description: result ? result.stderr.trim() || `exit ${result.code}` : language.t("designFiles.unsupported"),
+          variant: "error",
+        })
       }
     } finally {
       setGitBusy(null)
@@ -536,26 +562,42 @@ export function DesignFilesPanel(props: Props): JSX.Element {
     try {
       const addResult = await runGit(["add", "."])
       if (!addResult?.ok) {
-        showOctoToast({ title: "提交失败", description: addResult ? addResult.stderr.trim() || `exit ${addResult.code}` : "当前环境不支持此操作", variant: "error" })
+        showOctoToast({
+          title: language.t("designFiles.commitFailed"),
+          description: addResult ? addResult.stderr.trim() || `exit ${addResult.code}` : language.t("designFiles.unsupported"),
+          variant: "error",
+        })
         return
       }
       const commitResult = await runGit(["commit", "-m", "octoagent commit"])
       if (!commitResult) {
-        showOctoToast({ title: "提交失败", description: "当前环境不支持此操作", variant: "error" })
+        showOctoToast({
+          title: language.t("designFiles.commitFailed"),
+          description: language.t("designFiles.unsupported"),
+          variant: "error",
+        })
         return
       }
       // nothing to commit:本地无新变更(可能存在未推送提交),继续 push
       if (!commitResult.ok && !/nothing to commit/i.test(commitResult.stderr + commitResult.stdout)) {
-        showOctoToast({ title: "提交失败", description: commitResult.stderr.trim() || `exit ${commitResult.code}`, variant: "error" })
+        showOctoToast({
+          title: language.t("designFiles.commitFailed"),
+          description: commitResult.stderr.trim() || `exit ${commitResult.code}`,
+          variant: "error",
+        })
         return
       }
       // push.default=upstream
       const pushResult = await runGit(["-c", "push.default=upstream", "push"])
       if (!pushResult?.ok) {
-        showOctoToast({ title: "推送失败", description: pushResult ? pushResult.stderr.trim() || `exit ${pushResult.code}` : "当前环境不支持此操作", variant: "error" })
+        showOctoToast({
+          title: language.t("designFiles.pushFailed"),
+          description: pushResult ? pushResult.stderr.trim() || `exit ${pushResult.code}` : language.t("designFiles.unsupported"),
+          variant: "error",
+        })
         return
       }
-      showOctoToast({ title: "提交完成" })
+      showOctoToast({ title: language.t("designFiles.commitDone") })
       tracker.interaction({ module: "design", name: "files-git-commit-push" })
       await refresh()
       props.onFilesRefresh?.()
@@ -588,7 +630,10 @@ export function DesignFilesPanel(props: Props): JSX.Element {
         }
         if (!srcPath) {
           failedCount++
-          showOctoToast({ title: "Upload failed", description: `无法获取文件路径:${file.name}` })
+          showOctoToast({
+            title: language.t("designFiles.uploadFailed"),
+            description: language.t("designFiles.pathUnavailable", { name: file.name }),
+          })
           continue
         }
         try {
@@ -597,11 +642,17 @@ export function DesignFilesPanel(props: Props): JSX.Element {
           tracker.interaction({ module: "design", name: "files-upload-file", extend: JSON.stringify({ count: 1 }) })
         } catch (err) {
           failedCount++
-          showOctoToast({ title: "Upload failed", description: err instanceof Error ? err.message : String(err) })
+          showOctoToast({
+            title: language.t("designFiles.uploadFailed"),
+            description: err instanceof Error ? err.message : String(err),
+          })
         }
       }
       if (okCount > 0) {
-        showOctoToast({ title: "Uploaded", description: `${okCount} 个文件` })
+        showOctoToast({
+          title: language.t("designFiles.uploaded"),
+          description: language.t("designFiles.fileCount", { count: okCount }),
+        })
       }
       if (okCount > 0) {
         await refresh()
@@ -625,7 +676,10 @@ export function DesignFilesPanel(props: Props): JSX.Element {
         }
         if (!srcPath) {
           failedCount++
-          showOctoToast({ title: "Upload failed", description: `无法获取文件路径:${file.name}` })
+          showOctoToast({
+            title: language.t("designFiles.uploadFailed"),
+            description: language.t("designFiles.pathUnavailable", { name: file.name }),
+          })
           continue
         }
         try {
@@ -634,11 +688,17 @@ export function DesignFilesPanel(props: Props): JSX.Element {
           tracker.interaction({ module: "design", name: "files-upload-file", extend: JSON.stringify({ count: 1 }) })
         } catch (err) {
           failedCount++
-          showOctoToast({ title: "Upload failed", description: err instanceof Error ? err.message : String(err) })
+          showOctoToast({
+            title: language.t("designFiles.uploadFailed"),
+            description: err instanceof Error ? err.message : String(err),
+          })
         }
       }
       if (okCount > 0) {
-        showOctoToast({ title: "Uploaded", description: `${okCount} 个文件` })
+        showOctoToast({
+          title: language.t("designFiles.uploaded"),
+          description: language.t("designFiles.fileCount", { count: okCount }),
+        })
       }
       if (okCount > 0) {
         await refresh()
@@ -662,12 +722,15 @@ export function DesignFilesPanel(props: Props): JSX.Element {
             currentPath,
             projectScope() ? "project" : undefined,
           )
-          showOctoToast({ title: "Uploaded", description: result.name })
+          showOctoToast({ title: language.t("designFiles.uploaded"), description: result.name })
           tracker.interaction({ module: "design", name: "files-upload-file", extend: JSON.stringify({ count: 1 }) })
           await refresh()
           props.onFilesRefresh?.()
         } catch (err) {
-          showOctoToast({ title: "Upload failed", description: err instanceof Error ? err.message : String(err) })
+          showOctoToast({
+            title: language.t("designFiles.uploadFailed"),
+            description: err instanceof Error ? err.message : String(err),
+          })
         }
       }
       reader.readAsDataURL(file)
@@ -722,7 +785,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
         }
       }
       if (hasDir && isExternal()) {
-        showInsightNotice("info", "外网模型不支持上传文件夹，请逐个上传文件")
+        showInsightNotice("info", language.t("designFiles.externalNoFolderUpload"))
         if (entries.length === 0) return
       }
       request(() => void processEntries(entries))
@@ -781,12 +844,18 @@ export function DesignFilesPanel(props: Props): JSX.Element {
         currentPath,
         projectScope() ? "project" : undefined,
       )
-      showOctoToast({ title: "Uploaded folder", description: `${folderName} (${result.fileCount} files)` })
+      showOctoToast({
+        title: language.t("designFiles.uploadedFolder"),
+        description: language.t("fileManager.toast.folderUploadDone", { folder: folderName, count: result.fileCount }),
+      })
       tracker.interaction({ module: "design", name: "files-upload-folder", extend: JSON.stringify({ fileCount: result.fileCount }) })
       await refresh()
       props.onFilesRefresh?.()
     } catch (err) {
-      showOctoToast({ title: "Upload failed", description: err instanceof Error ? err.message : String(err) })
+      showOctoToast({
+            title: language.t("designFiles.uploadFailed"),
+            description: err instanceof Error ? err.message : String(err),
+          })
     }
   }
 
@@ -815,13 +884,16 @@ export function DesignFilesPanel(props: Props): JSX.Element {
       if (srcPath) {
         try {
           await desktopApi.copyFileToProjectDir(srcPath, baseDir, currentPath, file.name)
-          showOctoToast({ title: "Uploaded", description: file.name })
+          showOctoToast({ title: language.t("designFiles.uploaded"), description: file.name })
           tracker.interaction({ module: "design", name: "files-upload-file", extend: JSON.stringify({ count: 1 }) })
           await refresh()
           props.onFilesRefresh?.()
           return
         } catch (err) {
-          showOctoToast({ title: "Upload failed", description: err instanceof Error ? err.message : String(err) })
+          showOctoToast({
+            title: language.t("designFiles.uploadFailed"),
+            description: err instanceof Error ? err.message : String(err),
+          })
           return
         }
       }
@@ -840,13 +912,16 @@ export function DesignFilesPanel(props: Props): JSX.Element {
       if (srcPath) {
         try {
           await desktopApi.copyFileToSessionUploads(srcPath, baseDir, props.sessionId, currentPath, file.name)
-          showOctoToast({ title: "Uploaded", description: file.name })
+          showOctoToast({ title: language.t("designFiles.uploaded"), description: file.name })
           tracker.interaction({ module: "design", name: "files-upload-file", extend: JSON.stringify({ count: 1 }) })
           await refresh()
           props.onFilesRefresh?.()
           return
         } catch (err) {
-          showOctoToast({ title: "Upload failed", description: err instanceof Error ? err.message : String(err) })
+          showOctoToast({
+            title: language.t("designFiles.uploadFailed"),
+            description: err instanceof Error ? err.message : String(err),
+          })
           return
         }
       }
@@ -863,11 +938,14 @@ export function DesignFilesPanel(props: Props): JSX.Element {
         currentPath,
         projectScope() ? "project" : undefined,
       )
-      showOctoToast({ title: "Uploaded", description: result.name })
+      showOctoToast({ title: language.t("designFiles.uploaded"), description: result.name })
       await refresh()
       props.onFilesRefresh?.()
     } catch (err) {
-      showOctoToast({ title: "Upload failed", description: err instanceof Error ? err.message : String(err) })
+      showOctoToast({
+            title: language.t("designFiles.uploadFailed"),
+            description: err instanceof Error ? err.message : String(err),
+          })
     }
   }
 
@@ -902,14 +980,14 @@ export function DesignFilesPanel(props: Props): JSX.Element {
   const handleFolderUpload = async (files: FileList) => {
     if (!files || files.length === 0) return
     if (isExternal()) {
-      showInsightNotice("info", "外网模型不支持上传文件夹，请逐个上传文件")
+      showInsightNotice("info", language.t("designFiles.externalNoFolderUpload"))
       return
     }
 
     const firstFile = files[0]
     const folderName = firstFile.webkitRelativePath?.split("/")[0]
     if (!folderName) {
-      showOctoToast({ title: "Upload failed", description: "Could not determine folder name" })
+      showOctoToast({ title: language.t("designFiles.uploadFailed"), description: language.t("designFiles.folderNameUnknown") })
       return
     }
 
@@ -939,12 +1017,18 @@ export function DesignFilesPanel(props: Props): JSX.Element {
         currentPath,
         projectScope() ? "project" : undefined,
       )
-      showOctoToast({ title: "Uploaded folder", description: `${folderName} (${result.fileCount} files)` })
+      showOctoToast({
+        title: language.t("designFiles.uploadedFolder"),
+        description: language.t("fileManager.toast.folderUploadDone", { folder: folderName, count: result.fileCount }),
+      })
       tracker.interaction({ module: "design", name: "files-upload-folder", extend: JSON.stringify({ fileCount: result.fileCount }) })
       await refresh()
       props.onFilesRefresh?.()
     } catch (err) {
-      showOctoToast({ title: "Upload failed", description: err instanceof Error ? err.message : String(err) })
+      showOctoToast({
+            title: language.t("designFiles.uploadFailed"),
+            description: err instanceof Error ? err.message : String(err),
+          })
     }
   }
 
@@ -985,9 +1069,9 @@ export function DesignFilesPanel(props: Props): JSX.Element {
         pushGroup(fileStore.generated, "generated", false)
         return rows
       }
-      rows.push({ type: "section", key: "s:top:generated", title: "生成文件", collapsed: fileStore.store.collapsedGenerated, onToggle: () => fileStore.toggleGeneratedSection() })
+      rows.push({ type: "section", key: "s:top:generated", title: language.t("fileManager.section.generated"), collapsed: fileStore.store.collapsedGenerated, onToggle: () => fileStore.toggleGeneratedSection() })
       if (!fileStore.store.collapsedGenerated) pushGroup(fileStore.generated, "generated", false)
-      rows.push({ type: "section", key: "s:top:uploaded", title: "上传文件", collapsed: fileStore.store.collapsedUploaded, onToggle: () => fileStore.toggleUploadedSection() })
+      rows.push({ type: "section", key: "s:top:uploaded", title: language.t("fileManager.section.uploaded"), collapsed: fileStore.store.collapsedUploaded, onToggle: () => fileStore.toggleUploadedSection() })
       if (!fileStore.store.collapsedUploaded) pushGroup(fileStore.uploaded, "uploaded", true)
       return rows
     }
@@ -1036,7 +1120,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
                 class="text-[16px]"
                 style={{ color: "#191919", "line-height": "24px", "margin-top": "12px" }}
               >
-                释放鼠标上传文件
+                {language.t("fileManager.dropToUpload")}
               </span>
             </div>
           </Show>
@@ -1099,7 +1183,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
                 }}
                 disabled={fileStore.store.loading}
                 class="flex items-center justify-center p-0 bg-transparent transition-colors cursor-pointer active:text-[#0a59f7]"
-                title="Refresh"
+                title={language.t("fileManager.refresh")}
               >
                 <Show when={fileStore.store.loading} fallback={<IconRefresh size={16} />}>
                   <Spinner class="size-[16px]" />
@@ -1119,7 +1203,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
                   }}
                   disabled={fileStore.store.loading}
                   class="flex items-center justify-center p-0 bg-transparent transition-colors cursor-pointer active:text-[#0a59f7]"
-                  title="Refresh"
+                  title={language.t("fileManager.refresh")}
                 >
                   <Show when={fileStore.store.loading} fallback={<IconRefresh size={16} />}>
                     <Spinner class="size-[16px]" />
@@ -1132,7 +1216,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
                   class="text-[14px] leading-[22px]"
                   style={{ color: "#666", "margin-bottom": "20px" }}
                 >
-                  暂无文件
+                  {language.t("fileManager.emptyTitle")}
                 </span>
                 <span
                   class="text-[14px] leading-[22px]"
@@ -1209,7 +1293,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
 
           <Show when={!fileStore.isTopLevel() && !fileStore.store.loading && fileStore.store.generatedFiles.length === 0 && fileStore.store.uploadedFiles.length === 0}>
             <div class="flex flex-col items-center justify-center h-full gap-3 text-center px-8">
-              <span class="text-[12px]" style={{ color: "var(--octo-text-secondary)" }}>暂无文件</span>
+              <span class="text-[12px]" style={{ color: "var(--octo-text-secondary)" }}>{language.t("fileManager.emptyTitle")}</span>
               <Kobalte open={emptyUploadOpen()} onOpenChange={setEmptyUploadOpen} modal={false} placement="bottom" gutter={4}>
                 <Kobalte.Trigger
                   as="button"
@@ -1575,7 +1659,7 @@ function FileRow(props: {
                   class="w-full h-[36px] px-3 rounded-[8px] text-left text-[14px] leading-[22px] hover:bg-[#eee] transition-colors"
                   style={{ color: "rgba(0,0,0,0.9)" }}
                 >
-                  添加至会话区
+                  {props.language.t("fileManager.menu.addToSession")}
                 </button>
                 <div style={{ height: "1px", background: "rgba(0, 0, 0, 0.1)", margin: "4px 0" }} />
               </Show>
@@ -1589,7 +1673,7 @@ function FileRow(props: {
                   class="w-full h-[36px] px-3 rounded-[8px] text-left text-[14px] leading-[22px] hover:bg-[#eee] transition-colors"
                   style={{ color: "rgba(0,0,0,0.9)" }}
                 >
-                  在标签页中打开
+                  {props.language.t("fileManager.menu.openInTab")}
                 </button>
               </Show>
               <Show when={typeof (window as any).api?.showItemInFolder === "function"}>
@@ -1602,7 +1686,7 @@ function FileRow(props: {
                   class="w-full h-[36px] px-3 rounded-[8px] text-left text-[14px] leading-[22px] hover:bg-[#eee] transition-colors"
                   style={{ color: "rgba(0,0,0,0.9)" }}
                 >
-                  打开所在文件夹
+                  {props.language.t("fileManager.menu.openInFolder")}
                 </button>
               </Show>
               <Show when={props.onDownload}>
@@ -1615,7 +1699,7 @@ function FileRow(props: {
                   class="w-full h-[36px] px-3 rounded-[8px] text-left text-[14px] leading-[22px] hover:bg-[#eee] transition-colors"
                   style={{ color: "rgba(0,0,0,0.9)" }}
                 >
-                  下载
+                  {props.language.t("designFiles.download")}
                 </button>
               </Show>
               <Show when={props.onDelete}>
@@ -1629,7 +1713,7 @@ function FileRow(props: {
                   class="w-full h-[36px] px-3 rounded-[8px] text-left text-[14px] leading-[22px] hover:bg-[#eee] transition-colors"
                   style={{ color: "#E02128", "margin-bottom": "4px" }}
                 >
-                  删除
+                  {props.language.t("fileManager.menu.delete")}
                 </button>
               </Show>
             </Kobalte.Content>

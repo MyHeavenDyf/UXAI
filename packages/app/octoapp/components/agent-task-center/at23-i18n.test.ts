@@ -239,6 +239,24 @@ const newKeys = [
   "fileManager.toast.readFileFailed",
   "fileManager.toast.uploaded",
   "fileManager.tooLarge",
+  "designFiles.openFailed",
+  "designFiles.unsupported",
+  "designFiles.pullDone",
+  "designFiles.pullFailed",
+  "designFiles.commitFailed",
+  "designFiles.commitDone",
+  "designFiles.pushFailed",
+  "designFiles.uploadFailed",
+  "designFiles.uploaded",
+  "designFiles.uploadedFolder",
+  "designFiles.pathUnavailable",
+  "designFiles.fileCount",
+  "designFiles.folderNameUnknown",
+  "designFiles.externalNoFolderUpload",
+  "designFiles.deleteUploadedOnly",
+  "designFiles.gitUnavailable",
+  "designFiles.tooLargeToPreview",
+  "designFiles.downloadForFullContent",
   "uploadError.empty",
   "uploadError.tooLarge",
   "uploadError.filenameEmpty",
@@ -298,6 +316,23 @@ describe("M11-0-7 AT-23", () => {
         "../../pages/insight/index.tsx",
         ['language.t("toast.sendFailed")'],
       ],
+      [
+        "../../pages/make/components/design-files/design-files-panel.tsx",
+        [
+          'language.t("designFiles.uploadFailed")',
+          'language.t("fileManager.dropToUpload")',
+          'props.language.t("fileManager.menu.openInTab")',
+          'language.t("fileManager.toast.folderUploadDone",',
+        ],
+      ],
+      [
+        "../../pages/make/components/design-files/design-files-toolbar.tsx",
+        ['language.t("designFiles.gitUnavailable")'],
+      ],
+      [
+        "../../pages/make/components/design-files/preview-pane.tsx",
+        ['language.t("designFiles.tooLargeToPreview",', "timeAgoLabel("],
+      ],
     ]
     for (const [path, needles] of sources) {
       const source = await Bun.file(new URL(path, import.meta.url)).text()
@@ -313,6 +348,15 @@ describe("M11-0-7 AT-23", () => {
       new URL("../../pages/insight/components/session-insights.tsx", import.meta.url),
     ).text()
     expect(insights).not.toContain('title="会话信息"')
+    const designPanel = await Bun.file(
+      new URL("../../pages/make/components/design-files/design-files-panel.tsx", import.meta.url),
+    ).text()
+    expect(designPanel).not.toContain('showInsightNotice("info", "外网模型')
+    expect(designPanel).not.toContain('title: "Upload failed"')
+    const designToolbar = await Bun.file(
+      new URL("../../pages/make/components/design-files/design-files-toolbar.tsx", import.meta.url),
+    ).text()
+    expect(designToolbar).not.toContain('title="当前仅支持')
   })
 
   test("定时任务 schedule.* 文案 en/zh 齐全且英文无中文", async () => {

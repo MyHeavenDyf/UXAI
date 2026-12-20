@@ -1,10 +1,12 @@
 import { createResource, Show, Switch, Match, createSignal, createEffect, createMemo, onCleanup } from "solid-js"
 import type { JSX } from "solid-js"
 import type { ArtifactFile, ArtifactScope } from "../../utils/artifact-file-api"
-import { fetchArtifactContent, getArtifactServeUrl, pathToLocalUrl, isElectronDesktop, formatFileSize, formatTimeAgo } from "../../utils/artifact-file-api"
+import { fetchArtifactContent, getArtifactServeUrl, pathToLocalUrl, isElectronDesktop, formatFileSize } from "../../utils/artifact-file-api"
 import { Icon } from "@opencode-ai/ui/icon"
 import { Button } from "@opencode-ai/ui/button"
+import { useLanguage } from "@/context/language"
 import { highlightCode, getLanguageFromFilename } from "../../utils/code-highlight"
+import { timeAgoLabel } from "./labels"
 
 interface Props {
   file: ArtifactFile
@@ -21,6 +23,7 @@ interface Props {
 const MAX_CODE_PREVIEW_BYTES = 512 * 1024
 
 export function PreviewPane(props: Props): JSX.Element {
+  const language = useLanguage()
   const isCodeKind = () => props.file.kind === "code" || props.file.mime.startsWith("application/") || props.file.mime === "text/plain"
   const isOversizedCode = () => isCodeKind() && props.file.size > MAX_CODE_PREVIEW_BYTES
 
@@ -195,10 +198,10 @@ export function PreviewPane(props: Props): JSX.Element {
                 fallback={
                   <div class="flex flex-col items-center justify-center gap-2 p-6 text-center">
                     <span class="text-[12px]" style={{ color: "var(--octo-text-secondary)" }}>
-                      文件过大（{formatFileSize(props.file.size)}），无法预览
+                      {language.t("designFiles.tooLargeToPreview", { size: formatFileSize(props.file.size) })}
                     </span>
                     <span class="text-[12px]" style={{ color: "var(--octo-text-tertiary)" }}>
-                      请点击下方"下载"查看完整内容
+                      {language.t("designFiles.downloadForFullContent")}
                     </span>
                   </div>
                 }
@@ -227,8 +230,8 @@ export function PreviewPane(props: Props): JSX.Element {
 
       {/* 按钮区域 */}
       <div class="flex gap-2 px-3 py-2 shrink-0">
-        <Button size="small" onClick={props.onOpen}>打开</Button>
-        <Button size="small" onClick={props.onDownload}>下载</Button>
+        <Button size="small" onClick={props.onOpen}>{language.t("common.open")}</Button>
+        <Button size="small" onClick={props.onDownload}>{language.t("designFiles.download")}</Button>
       </div>
 
       {/* 文件名 */}
@@ -238,7 +241,7 @@ export function PreviewPane(props: Props): JSX.Element {
 
       {/* 信息行 */}
       <div class="px-3 py-1 shrink-0 text-[11px]" style={{ color: "var(--octo-text-secondary)" }}>
-        {formatTimeAgo(props.file.mtime)} · {formatFileSize(props.file.size)}
+        {timeAgoLabel(props.file.mtime, language.t)} · {formatFileSize(props.file.size)}
       </div>
     </div>
   )

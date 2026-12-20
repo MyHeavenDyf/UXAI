@@ -258,7 +258,7 @@ export function DesignFilesToolbar(props: ToolbarProps): JSX.Element {
                 color: canDelete() ? undefined : "#C9C9C9",
                 cursor: canDelete() ? "pointer" : "not-allowed"
               }}
-              title={!canDelete() ? "当前仅支持删除上传文件" : undefined}
+              title={!canDelete() ? language.t("designFiles.deleteUploadedOnly") : undefined}
             >
               <span class="toolbar-btn-text">{language.t("designFiles.batchDelete")}</span>
             </button>
@@ -278,7 +278,7 @@ export function DesignFilesToolbar(props: ToolbarProps): JSX.Element {
               color: gitDisabled() ? "#C9C9C9" : "rgba(0, 0, 0, 0.9)",
               cursor: pullRunning() ? "progress" : gitDisabled() ? "not-allowed" : "pointer",
             }}
-            title={!props.gitEnabled?.() ? "当前工作区不是代码仓或未关联远程仓库" : undefined}
+            title={!props.gitEnabled?.() ? language.t("designFiles.gitUnavailable") : undefined}
           >
             <Show when={pullRunning()} fallback={<Icon name="download" size="small" style={{ width: "16px", height: "16px", "flex-shrink": "0" }} />}>
               <Spinner class="size-[16px]" />
@@ -297,7 +297,7 @@ export function DesignFilesToolbar(props: ToolbarProps): JSX.Element {
               color: gitDisabled() ? "#C9C9C9" : "rgba(0, 0, 0, 0.9)",
               cursor: pushRunning() ? "progress" : gitDisabled() ? "not-allowed" : "pointer",
             }}
-            title={!props.gitEnabled?.() ? "当前工作区不是代码仓或未关联远程仓库" : undefined}
+            title={!props.gitEnabled?.() ? language.t("designFiles.gitUnavailable") : undefined}
           >
             <Show when={pushRunning()} fallback={<Icon name="upload" size="small" style={{ width: "16px", height: "16px", "flex-shrink": "0" }} />}>
               <Spinner class="size-[16px]" />
