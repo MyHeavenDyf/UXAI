@@ -1,0 +1,6 @@
+C-1 GUI export check (2026-12-20, clean G2 app + DSH 0.3 backend)
+Session: ses_d6c3076b3ffeFICRFFkTPVqOmG
+Export Markdown -> session-ses_d6c3076b3ffeFICRFFkTPVqOmG.md (1346 bytes)
+Export log ZIP -> dsh-session-ses_d6c3076b3ffeFICRFFkTPVqOmG.zip (17772 bytes)
+Markdown head: "# [Workspace]: /private/tmp/octo-at07/work" (includes the user prompt, assistant text, and subagent tool calls)
+ZIP: session.v4.jsonl (62039 bytes)

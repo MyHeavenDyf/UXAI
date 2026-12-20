@@ -542,6 +542,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百三十七批（M11-A-6）— trial CDP：「接续自」通过；斜杠 /preview 打开；fork UI 仍未触发
 - 第二百三十八批（M11-A-6 核对）— make 页按钮即 fork 分支；通用 DialogFork 无调用点
 - 第二百三十九批（M11-B-5）— 代码 d1eb65561；AT-07 真实 DSH GUI；SyncProvider/刷新/id 契约修复；Agents 4
+- 第二百四十批（M11-0-8）— C-1 会话信息 GUI（/make、/insight）；页签/导出走查；Usage/Outline 真实空态
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
