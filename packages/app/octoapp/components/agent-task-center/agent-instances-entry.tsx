@@ -177,6 +177,24 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     onCleanup(() => clearInterval(timer))
   })
   createEffect(() => {
+    if (!shown() || tab() !== "timeline" || !mergeAgents() || props.eventsFor === undefined) return
+    const list = props.instances?.instances ?? []
+    if (list.length === 0) return
+    const controllers = list.map(() => new AbortController())
+    let inFlight = false
+    const refresh = () => {
+      if (inFlight) return
+      inFlight = true
+      void Promise.resolve(traceResource.refetch()).finally(() => {
+        inFlight = false
+      })
+    }
+    list.forEach((instance, index) => {
+      void props.eventsFor?.(traceSessionID(instance), refresh, controllers[index]!.signal).catch(() => undefined)
+    })
+    onCleanup(() => controllers.forEach((controller) => controller.abort()))
+  })
+  createEffect(() => {
     const currentTab = tab()
     if (!shown()) return
     queueMicrotask(() => {

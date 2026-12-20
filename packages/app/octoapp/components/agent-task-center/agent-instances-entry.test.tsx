@@ -428,6 +428,7 @@ describe("agent instances titlebar entry", () => {
       }
       return { ...trace, sessionID }
     })
+    const eventsFor = mock((_sessionID: string, _onEvent: () => void, _signal: AbortSignal) => new Promise<void>(() => {}))
     const root = document.createElement("div")
     document.body.appendChild(root)
     const dispose = render(
@@ -439,6 +440,7 @@ describe("agent instances titlebar entry", () => {
           sessionID: "ses_owner",
           instances,
           traceFor,
+          eventsFor,
           timelinePollMs: 100000,
         }),
       root,
@@ -461,6 +463,7 @@ describe("agent instances titlebar entry", () => {
       ).toBe(true)
       expect(await waitFor(() => root.querySelector('[data-agent-timeline-type="assistant/message"]') !== null)).toBe(true)
       expect(traceFor.mock.calls.some((call) => call[0] === "ses_b")).toBe(true)
+      expect(await waitFor(() => eventsFor.mock.calls.some((call) => call[0] === "ses_b"))).toBe(true)
     } finally {
       dispose()
       root.remove()
