@@ -337,28 +337,50 @@ export function useRuntimeComposition() {
       if (current.http.password) {
         headers.authorization = `Basic ${authTokenFromCredentials({ username: current.http.username, password: current.http.password })}`
       }
-      return fetch(new URL(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/events`, current.http.url), {
-        headers,
-        ...(signal === undefined ? {} : { signal }),
-      }).then(async (response) => {
-        if (!response.ok) throw new Error(`event stream failed (${response.status})`)
-        const reader = response.body?.getReader()
-        if (reader === undefined) return
-        const decoder = new TextDecoder()
-        let buffer = ""
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          buffer += decoder.decode(value, { stream: true })
-          let separator = buffer.indexOf("\n\n")
-          while (separator >= 0) {
-            const block = buffer.slice(0, separator)
-            buffer = buffer.slice(separator + 2)
-            if (!block.includes("event: ping") && /^data:/m.test(block)) onEvent()
-            separator = buffer.indexOf("\n\n")
+      const aborted = () => signal?.aborted === true
+      const connect = async () => {
+        let lastEventId: string | undefined
+        while (!aborted()) {
+          let response: Response
+          try {
+            response = await fetch(
+              new URL(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/events`, current.http.url),
+              {
+                headers: {
+                  ...headers,
+                  ...(lastEventId === undefined ? {} : { "last-event-id": lastEventId }),
+                },
+                ...(signal === undefined ? {} : { signal }),
+              },
+            )
+          } catch (error) {
+            if (aborted()) return
+            throw error
           }
+          if (!response.ok) throw new Error(`event stream failed (${response.status})`)
+          const reader = response.body?.getReader()
+          if (reader === undefined) return
+          const decoder = new TextDecoder()
+          let buffer = ""
+          while (!aborted()) {
+            const { done, value } = await reader.read()
+            if (done) break
+            buffer += decoder.decode(value, { stream: true })
+            let separator = buffer.indexOf("\n\n")
+            while (separator >= 0) {
+              const block = buffer.slice(0, separator)
+              buffer = buffer.slice(separator + 2)
+              const idLine = block.split("\n").find((line) => line.startsWith("id:"))
+              if (idLine !== undefined) lastEventId = idLine.slice(3).trim()
+              if (!block.includes("event: ping") && /^data:/m.test(block)) onEvent()
+              separator = buffer.indexOf("\n\n")
+            }
+          }
+          if (aborted()) return
+          await new Promise((resolve) => setTimeout(resolve, 1000))
         }
-      })
+      }
+      return connect()
     },
     goals() {
       return request<{ items: RuntimeGoalEntry[] }>("/experimental/runtime/goals")

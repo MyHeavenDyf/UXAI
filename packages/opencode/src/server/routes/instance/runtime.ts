@@ -29,6 +29,7 @@ import {
   listRuntimeGoals,
 } from "@/runtime/session-view"
 import { RuntimeSessionMap } from "@/runtime/session-map"
+import { fromSessionEvent, type RuntimeEvent } from "@/runtime/events"
 import { SUBMIT_STOPPING, SubmitGate } from "@/runtime/submit-gate"
 
 /**
@@ -442,10 +443,38 @@ export const RuntimeRoutes = () =>
       const mapping = RuntimeSessionMap.get(sessionID)
       if (!mapping) return c.json(notMapped(sessionID), 404)
       const runtime = await runtimeForSession(sessionID, mapping.directory)
+      const rawLastEventId = c.req.header("last-event-id") ?? c.req.query("lastEventId")
+      const parsedLastEventId = rawLastEventId === undefined ? Number.NaN : Number(rawLastEventId)
+      const lastEventId = Number.isFinite(parsedLastEventId) && parsedLastEventId >= 0 ? parsedLastEventId : undefined
       return streamSSE(c, async (stream) => {
+        const pending: RuntimeEvent[] = []
+        let replaying = lastEventId !== undefined
+        let lastSent = lastEventId ?? -1
+        const write = async (event: RuntimeEvent) => {
+          const seq = "seq" in event && typeof event.seq === "number" ? event.seq : undefined
+          if (seq !== undefined) {
+            if (seq <= lastSent) return
+            lastSent = seq
+          }
+          await stream.writeSSE({
+            ...(seq === undefined ? {} : { id: String(seq) }),
+            data: JSON.stringify(event),
+            event: event.type,
+          })
+        }
         const unsubscribe = runtime.subscribe(sessionID, (event) => {
-          void stream.writeSSE({ data: JSON.stringify(event), event: event.type })
+          if (replaying) {
+            pending.push(event)
+            return
+          }
+          void write(event)
         })
+        if (lastEventId !== undefined) {
+          const page = await runtime.control.events(sessionID, lastEventId + 1, 1000)
+          for (const raw of page.events) await write(fromSessionEvent(sessionID, raw))
+        }
+        replaying = false
+        for (const event of pending) await write(event)
         const heartbeat = setInterval(() => {
           void stream.writeSSE({ data: "", event: "ping" })
         }, 15_000)

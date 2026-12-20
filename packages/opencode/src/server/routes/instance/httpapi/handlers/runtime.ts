@@ -17,6 +17,7 @@ import {
   runtimeStatus,
 } from "@/runtime/service"
 import { RuntimeSessionMap } from "@/runtime/session-map"
+import { fromSessionEvent } from "@/runtime/events"
 import {
   exportRuntimeSessionLog,
   getRuntimeCapabilities,
@@ -40,12 +41,18 @@ import {
   RuntimeSubmitRefusedError,
 } from "../groups/runtime"
 
-const sseEvent = (event: string, data: unknown): Sse.Event => ({
-  _tag: "Event",
-  event,
-  id: undefined,
-  data: typeof data === "string" ? data : JSON.stringify(data),
-})
+const sseEvent = (event: string, data: unknown): Sse.Event => {
+  const seq =
+    typeof data === "object" && data !== null && "seq" in data
+      ? (data as { seq?: unknown }).seq
+      : undefined
+  return {
+    _tag: "Event",
+    event,
+    id: typeof seq === "number" ? String(seq) : undefined,
+    data: typeof data === "string" ? data : JSON.stringify(data),
+  }
+}
 
 /**
  * M10-0-4: the same guards as the legacy Hono routes, with the same envelopes.
@@ -335,8 +342,27 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           const mapping = RuntimeSessionMap.get(sessionID)
           if (!mapping) return HttpServerResponse.jsonUnsafe(notMappedPayload(sessionID), { status: 404 })
           const runtime = yield* Effect.promise(() => runtimeForSession(sessionID, mapping.directory))
+          const request = yield* HttpServerRequest.HttpServerRequest
+          const rawLastEventId = request.headers["last-event-id"]
+          const parsedLastEventId = rawLastEventId === undefined ? Number.NaN : Number(rawLastEventId)
+          const lastEventId =
+            Number.isFinite(parsedLastEventId) && parsedLastEventId >= 0 ? parsedLastEventId : undefined
+          const replay =
+            lastEventId === undefined
+              ? []
+              : (yield* Effect.promise(() => runtime.control.events(sessionID, lastEventId + 1, 1000))).events.map(
+                  (raw) => fromSessionEvent(sessionID, raw),
+                )
+          let lastSent = lastEventId ?? -1
+          for (const event of replay) {
+            if ("seq" in event && typeof event.seq === "number") lastSent = Math.max(lastSent, event.seq)
+          }
           const events = Stream.callback<{ type: string }>((queue) => {
             const unsubscribe = runtime.subscribe(sessionID, (event) => {
+              if ("seq" in event && typeof event.seq === "number") {
+                if (event.seq <= lastSent) return
+                lastSent = event.seq
+              }
               Queue.offerUnsafe(queue, event)
             })
             return Effect.sync(() => unsubscribe())
@@ -347,6 +373,7 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           )
           return HttpServerResponse.stream(
             Stream.make({ type: "runtime.connected" }).pipe(
+              Stream.concat(Stream.fromIterable(replay)),
               Stream.concat(events.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }))),
               Stream.map((event) => sseEvent(event.type, event)),
               Stream.pipeThroughChannel(Sse.encode()),
