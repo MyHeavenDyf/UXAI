@@ -75,6 +75,7 @@
 | 第二百零一批 | `8e93357e9`（文档 HEAD；code 653ad9346） | M11-B-6 当前 HEAD server/app/desktop 全量与 typecheck |
 | 第二百零二批 | `cabe32575` | M11-B-3 C-4 S2 jobs read/kill bridge（ctx.jobs） |
 | 第二百零三批 | `e3fbb7f76`（被测 HEAD） | M11-A-3 保护清单与当前试合并冲突快照 |
+| 第二百零四批 | `exp/m11-a3-trial`（本地工作树，merge 进行中） | M11-A-3 冲突解决起步（2/39 已解决） |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -164,7 +165,7 @@
 | --- | --- | --- |
 | M11-A-1 重跑试合并 | DONE（仅试合并；2026-12-20 刷新） | `m11/M11-A-1_trial-merge.md`：HEAD `199aecf3d` vs dev `876429e37` → 37 文件 / 134 块；`src/runtime` 0 冲突；上一次 36/133，旧报告 30/100；第二百零三批只读快照（HEAD `e3fbb7f76`）为 39 冲突文件（块数未重算） |
 | M11-A-2 集成决策包 | DONE（决策记录；实现待 A-3/A-4） | `m10/DECISIONS_PENDING.md` M11-A-2 节：D-TM-1…4 / D-I4-2…4 / D-I5-1/2 口径冻结 |
-| M11-A-3 冲突解决与保护清单 | WIP（保护清单已核对；当前 39 个冲突文件未解决；A-7 未授权） | `m11/M11-A-3_conflicts.md` | 保护清单逐项定位到当前分支实现与测试；保护测试 app 159/0、desktop 46/0；冲突按安全/SSE/壳/定时/Artifact/工具/生成物分组；未解决冲突、未生成合并提交 |
+| M11-A-3 冲突解决与保护清单 | WIP（保护清单已核对；A-3 工作树 2/39 冲突已解决、37 待解；A-7 未授权） | `m11/M11-A-3_conflicts.md` | 保护清单逐项定位到当前分支实现与测试；保护测试 app 159/0、desktop 46/0；工作树 `/tmp/octo-m11-a3` / 本地分支 `exp/m11-a3-trial` 进行中 merge；已解决 `windows.ts`（import 并集）与 `ipc.ts`（保留安全加固 list-directory/authorize 处理器，保留 dev 非冲突改动）；未生成合并提交、未推送 |
 | M11-A-4 dev 独有功能与依赖 | 未执行 | |
 | M11-A-5 编译/测试/回归 | 未执行 | |
 | M11-A-6 UI_PARITY 实机回填 | 未执行 | |
