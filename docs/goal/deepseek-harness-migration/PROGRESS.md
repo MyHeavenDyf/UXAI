@@ -77,6 +77,7 @@
 > **第二百零三批（M11-A-3 准备）**：M11-A-3 保护清单与当前试合并冲突快照——`git merge-tree` 只读快照（HEAD `e3fbb7f76` vs dev `876429e37`）39 个冲突文件、`src/runtime` 0；保护清单逐项定位实现/测试；app 保护集合 159 pass/0 fail（20 files）、desktop 46 pass/0 fail（5 files）；当前 39 个冲突未解决、A-7 未授权。新增 `m11/M11-A-3_conflicts.md`。
 > **第二百零四批（M11-A-3 工作树）**：在 `/tmp/octo-m11-a3`（本地分支 `exp/m11-a3-trial`）启动 `origin/dev` merge；已解决 2/39 冲突（`windows.ts` import 并集；`ipc.ts` 保留安全加固 list-directory/authorize 处理器与 dev 非冲突改动），37 个待解；merge in progress，未生成合并提交、未推送、未合入 dev；工作树测试待 merge 完成后重跑。
 > **第二百零五批（M11-A-3 工作树）**：继续解决 SSE/全局状态与壳层冲突，累计 12/39（剩余 27）；服务端 SSE 采用 dev `EventReplay`/`Last-Event-ID`（保留本分支 pending 询问重播），CORS 按 D-TM-2 取并集；客户端保留 `resume`/alerts/SubmitReceipts，接入 dev `connected`/perf identity；壳层合并 schedule error/loading、memory entry、i18n 与 `sidebar.memory` 新 key；`event-buffer.ts` 退出生产路由但模块/测试暂留；merge 仍 in progress。
+> **第二百零六批（M11-A-3 工作树）**：继续解决定时任务前端冲突，累计 15/39（剩余 24）；`schedule-content` 保留本分支 i18n/listError 并接入 dev `runningTaskIds`/`now`/`openTaskDialog`/运行中禁用语义/新会话跳转，新增 `schedule.runNow.onceDone`/`running` 与 `schedule.toast.running*` i18n；`schedule-history` 保留 i18n 并接入 `wrapLongLabels`；`use-schedule-sessions` 保留本分支 D-6 共享索引；merge 仍 in progress。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；

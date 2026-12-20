@@ -1,7 +1,7 @@
 # M11-A-3 冲突解决与不可回退清单（WIP）
 
 - 日期：2026-12-20（第二百零三批）
-- 状态：WIP — 保护清单已逐项核对；A-3 工作树已启动 dev 合并，12/39 冲突已解决、27 个待解；A-7 正式集成未授权。
+- 状态：WIP — 保护清单已逐项核对；A-3 工作树已启动 dev 合并，15/39 冲突已解决、24 个待解；A-7 正式集成未授权。
 - 被测 HEAD：`e3fbb7f76`；`origin/dev`：`876429e37`；merge-base：`aab55d6d8`。
 - 只读快照命令：`git merge-tree --write-tree --name-only origin/dev HEAD`（未改工作区、未写索引）。
   - 冲突文件 **39** 个（含生成物 `bun.lock`、`packages/sdk/js/src/v2/gen/types.gen.ts`）。
@@ -108,7 +108,7 @@
 ## 4. 结论
 
 - 保护清单已逐项定位到当前分支实现与测试；保护相关测试当前全绿。
-- 当前试合并共有 **39 个冲突文件**；A-3 工作树已解决 12/39（见 §5/§6），仍未生成合并提交。
+- 当前试合并共有 **39 个冲突文件**；A-3 工作树已解决 15/39（见 §5/§6/§7），仍未生成合并提交。
 - 下一步按上述顺序解决冲突并重跑全量；A-7 正式集成仍需用户显式授权。
 
 ## 5. 第二百零四批：冲突解决进度（A-3 工作树）
@@ -139,3 +139,10 @@
   - `components/sidebar-shell.tsx`：合并 dev `resolveNavItems`/memory 导航项/`showMemoryEntry`；导航标签保留本分支 i18n key；新增 `sidebar.memory` 中英文 key。
 - **遗留**：`event-buffer.ts` 已不在生产 SSE 路由中使用（EventReplay 为唯一生产缓冲）；模块与测试暂留，按 D-TM-1 连带/S3 再决定删除或迁移，禁止双写。
 - 当前剩余 **27** 个冲突文件；下一步为定时任务、Artifact/Session、工具函数、配置与生成物。
+
+## 7. 第二百零六批：定时任务前端冲突（15/39）
+
+- `components/schedule-content.tsx`：保留本分支 i18n（标题/按钮/toast/模板）、`listError` 与 historyTab 行为；采用 dev 的 `runningTaskIds`、`now` 定时刷新、`openTaskDialog`/`{...options}`、运行中/单次任务已执行的菜单禁用语义、新会话跳转与 `SCHEDULE_CREATED_TOAST_REGION`；新增 `schedule.runNow.onceDone`、`schedule.runNow.running`、`schedule.toast.running`、`schedule.toast.runningDescription` 中英文 key。
+- `components/schedule-history.tsx`：保留本分支 i18n 与 `useLanguage`；采用 dev `ScheduleSelect.wrapLongLabels`。
+- `hooks/use-schedule-sessions.ts`：按保护清单与 D-6 保留本分支共享索引增强（去抖、单飞、error/loading、refcount、`schedule.*` 事件），不采用 dev 旧版标题前缀兜底。
+- 当前剩余 **24** 个冲突文件；下一步为 schedule-create-dialog/sidebar tests、opencode schedule/worker/route、Artifact/Session、工具函数、配置与生成物。
