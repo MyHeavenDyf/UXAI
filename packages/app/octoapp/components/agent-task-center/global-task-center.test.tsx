@@ -226,4 +226,36 @@ describe("global task center", () => {
       SubmitReceipts.reset()
     }
   })
+
+  test("disposes an awaiting-disposition plan step from the task center", async () => {
+    const onDispose = mock(async () => {})
+    const onRefresh = mock(() => {})
+    const { root, dispose } = mount({ onDispose, onRefresh })
+    try {
+      const detail = root.querySelector(
+        '[data-global-task-disposition="a:a2"] [data-global-task-disposition-detail]',
+      ) as HTMLTextAreaElement | null
+      expect(detail).not.toBeNull()
+      if (detail) {
+        detail.value = "effect confirmed"
+        detail.dispatchEvent(new Event("input", { bubbles: true }))
+      }
+      const completed = root.querySelector(
+        '[data-global-task-disposition="a:a2"] [data-global-task-disposition-completed]',
+      ) as HTMLButtonElement | null
+      completed?.click()
+      expect(await (async () => {
+        for (let attempt = 0; attempt < 20 && onDispose.mock.calls.length === 0; attempt += 1) await Bun.sleep(5)
+        return onDispose.mock.calls.length > 0
+      })()).toBe(true)
+      expect(onDispose).toHaveBeenCalledWith("a", "a2", { action: "completed", detail: "effect confirmed" })
+      expect(await (async () => {
+        for (let attempt = 0; attempt < 20 && onRefresh.mock.calls.length === 0; attempt += 1) await Bun.sleep(5)
+        return onRefresh.mock.calls.length > 0
+      })()).toBe(true)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })

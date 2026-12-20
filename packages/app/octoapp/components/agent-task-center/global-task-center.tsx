@@ -91,6 +91,11 @@ export type GlobalTaskCenterViewProps = {
   t?: (key: string, params?: Record<string, string | number>) => string
   onPause?: (planIds: string[]) => Promise<void>
   onCancel?: (planIds: string[]) => Promise<void>
+  onDispose?: (
+    planId: string,
+    stepId: string,
+    input: { action: "completed" | "terminated" | "retry"; detail?: string },
+  ) => Promise<void> | void
   onRefresh?: () => void | Promise<void>
   goals?: GoalSummary[]
   goalsLoading?: boolean
@@ -109,6 +114,9 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
   const [showGoals, setShowGoals] = createSignal(false)
   const [acting, setActing] = createSignal<"pause" | "cancel">()
   const [actionError, setActionError] = createSignal<string>()
+  const [dispositionDetails, setDispositionDetails] = createSignal<Record<string, string>>({})
+  const [dispositionBusy, setDispositionBusy] = createSignal<string>()
+  const [dispositionError, setDispositionError] = createSignal<string>()
   const scopedPlans = createMemo(() =>
     filterTaskPlans(props.plans ?? [], "", "all", "newest", scope()),
   )
@@ -116,6 +124,35 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
   const needsOperatorReceipts = () => SubmitReceipts.needsOperatorCount()
   const needsOperatorItems = () => SubmitReceipts.needsOperatorItems()
   const items = createMemo(() => filterTaskPlans(props.plans ?? [], query(), acceptance(), sort(), scope()))
+  const dispositionSteps = createMemo(() =>
+    scopedPlans().flatMap((plan) =>
+      plan.steps
+        .filter((step) => step.state === "awaiting_disposition")
+        .map((step) => ({ plan, step })),
+    ),
+  )
+  const disposeStep = async (
+    planId: string,
+    stepId: string,
+    action: "completed" | "terminated" | "retry",
+  ) => {
+    if (props.onDispose === undefined) return
+    const key = `${planId}:${stepId}`
+    setDispositionBusy(key)
+    setDispositionError(undefined)
+    try {
+      const detail = dispositionDetails()[key]?.trim()
+      await props.onDispose(planId, stepId, {
+        action,
+        ...(detail === undefined || detail.length === 0 ? {} : { detail }),
+      })
+      await props.onRefresh?.()
+    } catch (error) {
+      setDispositionError(String(error))
+    } finally {
+      setDispositionBusy(undefined)
+    }
+  }
   const toggle = (planId: string, checked: boolean) => {
     setSelected((previous) => {
       const next = new Set(previous)
@@ -321,6 +358,78 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
             </div>
           </Show>
         </div>
+        <Show when={props.onDispose !== undefined && dispositionSteps().length > 0}>
+          <div data-global-task-center-disposition-list style={{ "margin-top": "6px" }}>
+            <div style={{ "font-weight": 600 }}>{t("task.center.dispositionTitle")}</div>
+            <Show when={dispositionError()}>
+              <div data-global-task-disposition-error style={{ color: "var(--octo-danger, #d93025)" }}>
+                {dispositionError()}
+              </div>
+            </Show>
+            <For each={dispositionSteps()}>
+              {({ plan, step }) => {
+                const key = `${plan.planId}:${step.stepId}`
+                return (
+                  <div
+                    data-global-task-disposition={key}
+                    style={{
+                      "margin-top": "4px",
+                      padding: "4px",
+                      border: "1px solid var(--octo-border-divider, rgba(0,0,0,0.08))",
+                      "border-radius": "6px",
+                    }}
+                  >
+                    <div>
+                      {plan.title ?? plan.planId} · {step.spec.title}
+                    </div>
+                    <Show when={step.lastError}>
+                      <div style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>{step.lastError}</div>
+                    </Show>
+                    <textarea
+                      data-global-task-disposition-detail
+                      aria-label={t("task.disposition.detail.label")}
+                      placeholder={t("task.disposition.detail.placeholder")}
+                      value={dispositionDetails()[key] ?? ""}
+                      onInput={(event) =>
+                        setDispositionDetails((previous) => ({ ...previous, [key]: event.currentTarget.value }))
+                      }
+                      style={{ width: "100%", "min-height": "30px", "font-size": "11px" }}
+                    />
+                    <div style={{ display: "flex", gap: "6px", "margin-top": "3px" }}>
+                      <button
+                        type="button"
+                        data-global-task-disposition-completed
+                        disabled={dispositionBusy() === key}
+                        onClick={() => void disposeStep(plan.planId, step.stepId, "completed")}
+                        style={{ "font-size": "11px", cursor: "pointer" }}
+                      >
+                        {t("task.disposition.action.completed")}
+                      </button>
+                      <button
+                        type="button"
+                        data-global-task-disposition-terminated
+                        disabled={dispositionBusy() === key}
+                        onClick={() => void disposeStep(plan.planId, step.stepId, "terminated")}
+                        style={{ "font-size": "11px", cursor: "pointer" }}
+                      >
+                        {t("task.disposition.action.terminated")}
+                      </button>
+                      <button
+                        type="button"
+                        data-global-task-disposition-retry
+                        disabled={dispositionBusy() === key}
+                        onClick={() => void disposeStep(plan.planId, step.stepId, "retry")}
+                        style={{ "font-size": "11px", cursor: "pointer" }}
+                      >
+                        {t("task.disposition.action.retry")}
+                      </button>
+                    </div>
+                  </div>
+                )
+              }}
+            </For>
+          </div>
+        </Show>
         <Show when={props.onPause !== undefined || props.onCancel !== undefined}>
           <div
             data-global-task-actions
@@ -461,6 +570,13 @@ export function GlobalTaskCenterEntry(props: GlobalTaskCenterEntryProps): JSX.El
             ? undefined
             : async (planIds) => {
                 await Promise.all(planIds.map((planId) => composition.pauseTask(planId, props.directory)))
+              }
+        }
+        onDispose={
+          composition === undefined
+            ? undefined
+            : async (planId, stepId, input) => {
+                await composition.disposeTaskStep(planId, stepId, input, props.directory)
               }
         }
         onCancel={

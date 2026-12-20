@@ -436,6 +436,20 @@ export function useRuntimeComposition() {
     cancelTask(planId: string, directory?: string) {
       return taskAction(planId, "cancel", directory)
     },
+    disposeTaskStep(
+      planId: string,
+      stepId: string,
+      input: { action: "completed" | "terminated" | "retry"; detail?: string },
+      directory?: string,
+    ) {
+      const query = new URLSearchParams()
+      if (directory !== undefined && directory.length > 0) query.set("directory", directory)
+      const suffix = query.toString().length > 0 ? `?${query.toString()}` : ""
+      return request<{ ok: boolean; plan: unknown }>(
+        `/agent-tasks/${encodeURIComponent(planId)}/steps/${encodeURIComponent(stepId)}/dispose${suffix}`,
+        { method: "POST", body: input },
+      )
+    },
     fileContent(path: string, directory?: string) {
       const normalized = path.replaceAll("\\", "/")
       const slash = normalized.lastIndexOf("/")

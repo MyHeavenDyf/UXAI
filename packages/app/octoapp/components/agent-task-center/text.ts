@@ -360,6 +360,7 @@ export const taskTextFallback = {
   "task.center.failedSteps": "失败步骤",
   "task.center.blockedSteps": "阻塞步骤",
   "task.center.dispositionSteps": "待处置步骤",
+  "task.center.dispositionTitle": "步骤处置",
   "task.center.needsOperator": "需人工处理回执",
   "task.center.receiptRetry": "重试",
   "task.center.receiptDiscard": "放弃",
