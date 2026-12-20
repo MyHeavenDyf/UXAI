@@ -173,3 +173,18 @@ Screenshots:
      before keeping the live stream open; see m11c-sse-last-event-id.txt.
    - The app event reader now reconnects with the last received id; Timeline still
      refreshes from its durable trace cursor and keeps polling as fallback.
+20) Re-signing and verification history GUI (preview plan task_mxwa0pvc_5c9a6ae8)
+   - With the current signed preview still present, Deliverables now exposes Re-sign
+     for a succeeded step instead of hiding the form.
+   - Re-signed the Preview step with detail "second signoff" after dist/index.html
+     had changed. The current sign-off became:
+     dist/index.html @ 6e5f1573329713bb (Current 6e5f1573329713bb);
+     dist/preview.png @ 431ced6916a2a21a (Current 431ced6916a2a21a).
+   - Verification history retained the replaced verdict:
+     local-operator:blue-zone-mac · versioned signoff;
+     dist/index.html @ 6321da3fcdb94533 · Current 6e5f1573329713bb · Changed;
+     dist/preview.png @ 431ced6916a2a21a · Current 431ced6916a2a21a.
+   - screenshot: m11c-verification-history.png
+   - Verified: UI re-sign populates verificationHistory and old file versions are
+     marked changed. Rejection/disposition, merge, source semantics and AT-10
+     remain open.
