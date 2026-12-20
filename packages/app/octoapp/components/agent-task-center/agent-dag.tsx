@@ -261,16 +261,30 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
               when={view() === "layers"}
               fallback={<For each={current().steps}>{(step) => stepNode(step)}</For>}
             >
-              <For each={layers()}>
-                {(group) => (
-                  <div data-agent-dag-layer={group.layer} style={{ "margin-top": "6px" }}>
-                    <div style={{ "font-size": "10px", "font-weight": 600 }}>
-                      {t("task.dag.layer", { count: group.layer })}
+              <div
+                data-agent-dag-layers
+                style={{
+                  display: "flex",
+                  gap: "8px",
+                  "overflow-x": "auto",
+                  "align-items": "flex-start",
+                  "margin-top": "6px",
+                }}
+              >
+                <For each={layers()}>
+                  {(group) => (
+                    <div
+                      data-agent-dag-layer={group.layer}
+                      style={{ "min-width": "200px", flex: "1 1 200px" }}
+                    >
+                      <div style={{ "font-size": "10px", "font-weight": 600 }}>
+                        {t("task.dag.layer", { count: group.layer })}
+                      </div>
+                      <For each={group.steps}>{(step) => stepNode(step)}</For>
                     </div>
-                    <For each={group.steps}>{(step) => stepNode(step)}</For>
-                  </div>
-                )}
-              </For>
+                  )}
+                </For>
+              </div>
             </Show>
           </>
         )}

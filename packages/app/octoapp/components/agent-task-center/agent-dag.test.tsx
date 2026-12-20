@@ -96,6 +96,7 @@ describe("agent plan DAG", () => {
     try {
       expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(5)
       expect(root.querySelectorAll("[data-agent-dag-layer]")).toHaveLength(4)
+      expect(root.querySelector("[data-agent-dag-layers]")).not.toBeNull()
       expect(root.querySelector('[data-agent-dag-layer="1"]')?.textContent ?? "").toContain("build")
       expect(root.querySelector('[data-agent-dag-layer="1"]')?.textContent ?? "").toContain("docs")
       expect(root.querySelector('[data-agent-dag-edge="build:review"]')).not.toBeNull()
