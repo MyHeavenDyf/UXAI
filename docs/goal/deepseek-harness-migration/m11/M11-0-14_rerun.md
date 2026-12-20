@@ -35,3 +35,10 @@
 
 - runtime 双版本、server 双口径、desktop、typecheck 的当前结果已刷新；无新增失败（server 11/5 为基线已知）。
 - **M11-0-14 未完成**：0.3 打包、GUI 与最终 SHA 重签待补。
+
+## 5. 2026-12-20 后续（M11-B S2 收口后，当前 HEAD `653ad9346`）
+
+- runtime 0.3 全量：`OCTO_DSH_BIN=.tmp/dsh03/... OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime --timeout 300000` → **728 pass / 9 skip / 0 fail**（737 tests / 101 files，718.19s），exit 0。
+- runtime 0.2.2 全量：同上，`OCTO_DSH_BIN=.tmp/dsh/...` → **728 pass / 9 skip / 0 fail**（737 tests / 101 files，545.90s），exit 0。
+- server DSH / in-tree、packages/app 尚未在当前 HEAD 重跑；上方 311/1/11、317/1/5、2095/278/3 为上一轮基线（app 工作区含并发未提交改动）。
+- 当前 HEAD 仍未重打包，GUI 全路径（C-1 四入口受 onboarding gate 阻塞）、最终 SHA 重签仍待补；M11-0-14 未完成。

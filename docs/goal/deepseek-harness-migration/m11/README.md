@@ -71,6 +71,7 @@
 | 第一百九十七批 | `b65f65910` | M11-B-3 C-4 S2 board read merge（status/ready） |
 | 第一百九十八批 | `ea2b60991` | M11-B-3 C-4 S2 产品 API detail/list read merge |
 | 第一百九十九批 | `f34ae459a` | M11-B-3 C-4 S2 board SSE 轮询（按 source） |
+| 第二百批 | `653ad9346`（被测 HEAD） | M11-B-6 当前 HEAD runtime 0.3/0.2.2 全量（各 728/9/0） |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -149,7 +150,7 @@
 | M11-0-11 C-6 exposed / C-2 | 实现完成 | `m11/M11-0-11_C6-C2.md` | 宿主注入 OCTO_RUNTIME_EXPOSED（5 项开放集）+ 双栈 `/experimental/runtime/capabilities` 路由；真实 DSH 2 个测试 pass；C-2 shell/summarize/share 与 R-144 已记录 |
 | M11-0-12 M10-D 收尾 | 部分完成（D-6/D-9 已实施） | `m11/M11-0-12_M10-D-closeout.md` | worker 立即写 session_id + 事件、hook 去前缀、sidebar/列表错误 UI；loadMore 防重、long-task/perf/reconciler dispose；D-10 保留 listProjections；D-5/D-2/D-4 未执行记录 |
 | M11-0-13 M10-A-1 / M10-0-5 收尾 | 部分（推理档位映射 + 决策记录 + make 空态 gate + 忙时切换提示） | `m11/M11-0-13_M10-A-1-M10-0-5.md` | 推理档位错误码专用 toast；D05 纯前端/刷新即丢；R-122/R-123 记录；make 空态 gate 已接（第一百六十批）；忙时切换「待生效」提示已接（第一百六十一批，双栈 queued-route + 双 composer）；**排队仍仅内存** |
-| M11-0-14 重跑与重打包 | WIP（runtime/server/app/desktop/typecheck 已重跑；2026-12-20 app 刷新 + 现有 0.3 包验证 + CDP GUI 部分走查/复走查） | `m11/M11-0-14_rerun.md` | runtime 0.3/0.2.2 673/9/0；server DSH 311/1/11、in-tree 317/1/5；desktop 338/0；app **2095/278/3**（fail/errors 与上一次 2075/278/3 相同）；typecheck exit 0；现有 `Octo Agent Dev.app`（0.3.0-rc.2 / Node 24.22.3）`verify-packaged-runtime` **ok**；CDP 9222 可连，`/make` 停在 onboarding 弹窗；**复走查确认主壳/侧栏/onboarding 英文（`/tmp/octo-gui-en-after.png`）**；`make/index.tsx` 的副标题/占位仍中文（外部在飞）；**studio 侧栏/列表已补 i18n（第一百八十六批）**；**当前 HEAD 重打包/GUI 全路径/C-1 四入口/最终 SHA 重签待补** |
+| M11-0-14 重跑与重打包 | WIP（runtime 当前 HEAD 0.3/0.2.2 全量已重跑；server/app 上一轮基线；现有 0.3 包验证 + CDP GUI 部分走查/复走查） | `m11/M11-0-14_rerun.md` | **当前 HEAD `653ad9346` runtime 0.3/0.2.2 各 728/9/0**（737 tests/101 files；718.19s / 545.90s，exit 0）；上一轮 server DSH 311/1/11、in-tree 317/1/5、desktop 338/0、app **2095/278/3**（app 工作区含并发未提交改动）；typecheck exit 0；现有 `Octo Agent Dev.app`（0.3.0-rc.2 / Node 24.22.3）`verify-packaged-runtime` **ok**；CDP 9222 可连，`/make` 停在 onboarding 弹窗；**复走查确认主壳/侧栏/onboarding 英文（`/tmp/octo-gui-en-after.png`）**；`make/index.tsx` 的副标题/占位仍中文（外部在飞）；**studio 侧栏/列表已补 i18n（第一百八十六批）**；**当前 HEAD 重打包/GUI 全路径/C-1 四入口/最终 SHA 重签待补** |
 | M11-0-15 M10-B 遗留 | **DONE**（打包源固化 + settings-controller 证实激活） | `m11/M11-0-15_M10-B-leftovers.md` | OCTO_DSH_SOURCE 必填、EXPECTED_DSH=0.3.0-rc.2、Node ^24.22.3 \|\| >=26.13.1、supportsDshNode；`/session/composition` 探针显示 0.3 运行期 `settingsController=true`（旧 false 为启动早期假阴性），0.2.2 不挂载 |
 | M11-0-16 账本收口 | WIP（重签已完成，最终复验待 M11-0-14） | 本文件 | 139 批补登；M11 台账/审计脚本（exit 0）；未跟踪 docs 入库、`.icons-cache.json` 忽略；DOD 第 8 行/#9/#10/R-115/R-153 更新；**RELEASE_CHECKLIST §15、FINAL_ACCEPTANCE、AT 主表/0.3 注、TEST_REPORT 指针、README 顶部均已刷新**；最终 SHA 全量复验待 M11-0-14 |
 
@@ -174,7 +175,7 @@
 | M11-B-3 C-4 S2 写适配 | WIP（任务板 + goals 写桥、写前启用、CAS 冲突回读、failure 透出、Phase 0 映射/开关、Phase 1 board plan 写适配、真实 DSH board plan 集成/依赖/fail/cancel/pause/resume/dispose、task-bridge 路由、board-aware host recovery、read merge、产品 API detail/list merge、board SSE 轮询） | `m11/M11-B-3_write-bridge.md` | 控制面 task create/update/setEnabled + goal 写桥；冷会话 409 + CAS/Goal 错误码；写前自动 `setEnabled(root, true)`，CAS 失配回读 `current` 任务；`TeamProjection.failure` 透出到实例/拓扑；Phase 0 映射/开关；Phase 1 `plan-board.ts` create/claim/complete/fail + `octo_plan_*` 按 source 路由 + board plan 直接写单写守卫 + `boardSyncState/boardFailure`；Phase 2 `cancelBoardPlan`、`interruptBoardPlan`/`resumeBoardPlan`、`disposeBoardStep` + 产品 cancel/continue/pause/dispose 路由 + task-bridge create/claim/complete/fail 路由；Phase 3 `recoverInterruptedBoardPlans` + service sweep/onExit/start；`statusBoardPlan`/`readyBoardPlan` 只读合并；产品 API detail/list 走 read merge；board SSE 2s 轮询并发布 updated；plan-board 20 pass、真实 DSH 0.3/0.2.2 各 **5 pass**、映射 6 pass、legacy 76 pass；**flag 默认 off；`plan.step` 仍作 overlay/cache；jobs/S3/`octo_plan_*` 收敛未做** |
 | M11-B-4 C-4 S3 清理 | 未执行 | — | |
 | M11-B-5 M10-E Agent Instance | WIP（E-1/E-2 首片 + E-4 重启证据 + 状态证据 + E-3 拓扑与实例接线 + E-5 原生底座核验 + finishedAt + AT-07 后端 + failure 透出） | `m11/M11-B-5_agent-instance.md` | 稳定 `dsh:<节点>` 实例、家族/父边、投影/实例富化、双栈 `agent-instances` 路由；事件证据状态映射与 finishedAt；真实 DSH 父子/三层/catalog/stopRuntime 重启；E-3 不再按 agent 名兜底、无步骤 owner/子实例可见、真实实例层级与状态、waiting/blocked/lost 非空闲；E-5 原生服务/路由、agentTeams 启用与 `subagent.maxDepth=2` 已验；TeamProjection.failure 透出；**starting/recovering/lost、产品侧去重写 S2、AT-07 产品 Dock 展示条件/GUI 未做** |
-| M11-B-6 C-4 S4 / G2 验证 | WIP（工具面快照） | `m11/M11-B-6_tool-surface.md` | 0.3 52 / 0.2.2 53 个工具；`team_task_*`/`goal_*`/`job_*`/`todo_write`/`subagent*` 模型可见；9 个 `octo_plan_*` 仍暴露（S3 未收敛）；**全量回归、双写守卫、CAS、冷会话、capabilities/exposed、G2 报告未做** |
+| M11-B-6 C-4 S4 / G2 验证 | WIP（工具面快照 + S2 证据 + 当前 HEAD runtime 全量） | `m11/M11-B-6_tool-surface.md` | 0.3 52 / 0.2.2 53 个工具；`team_task_*`/`goal_*`/`job_*`/`todo_write`/`subagent*` 模型可见；9 个 `octo_plan_*` 仍暴露（薄包装部分落地，S3 未收敛）；**当前 HEAD runtime 0.3/0.2.2 各 728 pass / 9 skip / 0 fail**（737 tests/101 files，718.19s / 545.90s，exit 0）；双写守卫/CAS/冷会话已完成；**server DSH/in-tree、packages/app 当前 HEAD 全量、G2 报告、jobs/S3 未做** |
 
 ## M11-C（工作台，G2 后）
 
@@ -242,6 +243,8 @@
 | M11-B-3 read merge | `m11-b3-plan-board.test.ts`；真实 DSH 0.3/0.2.2 `M11-B-3` | 19 pass；各 5 pass（含原生 board 写后的 read merge）；opencode typecheck exit 0 |
 | M11-B-3 产品 API read merge | agent-tasks 服务端；plan-board；read-bridge | 24 pass；19 pass；24 pass；opencode typecheck exit 0 |
 | M11-B-3 board SSE 轮询 | plan-board；agent-tasks 服务端 | 20 pass；24 pass；opencode typecheck exit 0 |
+| M11-B-6 runtime 0.3 全量（当前 HEAD） | `test/runtime` 0.3，HEAD `653ad9346` | 728 pass / 9 skip / 0 fail（737 tests / 101 files，718.19s），exit 0 |
+| M11-B-6 runtime 0.2.2 全量（当前 HEAD） | `test/runtime` 0.2.2，HEAD `653ad9346` | 728 pass / 9 skip / 0 fail（737 tests / 101 files，545.90s），exit 0 |
 | M11-0-7 insight 页 toast | `at23-i18n.test.ts` | 6 pass（新增 31 个 key 与源级无中文断言）；app typecheck exit 0 |
 | M11-0-7 本地文件/落盘提示 | `local-file-ops.test.ts`、`materialize-notify.test.ts`、`at23-i18n.test.ts`；insight 目录全量 | 8 + 2 + 6 pass；insight 519 pass / 0 fail；app typecheck exit 0 |
 | M11-0-7 action-bar | `at23-i18n.test.ts`；insight 目录全量 | 6 pass；insight 519 pass / 0 fail；app typecheck exit 0 |

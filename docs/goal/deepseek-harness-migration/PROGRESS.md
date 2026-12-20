@@ -71,6 +71,7 @@
 > **第一百九十七批（`b65f65910`）**：M11-B-3 C-4 S2 board read merge——新增 `statusBoardPlan`/`readyBoardPlan`，DSH board 状态映射到产品 view，重算 blocked/counts，不写回产品 cache；`boardRead`/`boardStatus` 暴露；`octo_plan_status`/`octo_plan_ready` 与 task-bridge GET status/ready 走合并读取；真实 DSH 测试验证原生 board 写后 read view 可见；stub plan-board 19 pass、真实 DSH 0.3/0.2.2 M11-B-3 各 5 pass，opencode typecheck exit 0。产品 API（UI 读/SSE）、jobs/S3 仍未做。
 > **第一百九十八批（`ea2b60991`）**：M11-B-3 C-4 S2 产品 API detail/list read merge——Hono/HttpApi plan detail 与 list 对 board plan 走 `statusBoardPlan`；detail 沿用 ownership 校验；legacy 保持；agent-tasks 服务端 24 pass、plan-board 19 pass、read-bridge 24 pass，opencode typecheck exit 0。产品 API SSE、jobs/S3 仍未做。
 > **第一百九十九批（`f34ae459a`）**：M11-B-3 C-4 S2 board SSE 轮询——board plan 的 SSE 每 2s 读 `statusBoardPlan`，按 `boardPlanSignature` 变化发布 `updated`；Hono 走 AgentTaskEvents，HttpApi 合并 board poll stream；legacy 保持；plan-board 20 pass、agent-tasks 服务端 24 pass，opencode typecheck exit 0。board SSE 为轮询、未做真实 DSH SSE e2e；jobs/S3 仍未做。
+> **第二百批（验证，被测 HEAD `653ad9346`）**：M11-B-6 当前 HEAD runtime 全量——0.3 与 0.2.2 均 **728 pass / 9 skip / 0 fail**（737 tests / 101 files；718.19s / 545.90s，exit 0）；M11-B-6 文档补 S2 证据与当前 HEAD 结果；M11-0-14 补当前 HEAD runtime 证据。server DSH/in-tree、packages/app 当前 HEAD 全量、G2 报告、jobs/S3 仍未完成。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
