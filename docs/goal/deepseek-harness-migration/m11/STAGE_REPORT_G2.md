@@ -27,7 +27,7 @@
 
 ## 3. G2 未达成原因（剩余项）
 
-1. **C-4 S2 完整 dispatch→`ctx.jobs` 接入未做**：jobs start/complete/get/wait 桥已提供（prompt job 通过 `sessionController.prompt` 入队，host-owned job 可结算），但自动继续 dispatch 仍用产品侧队列/幂等/消息收据；job ID 尚未写入 dispatch 记录，`recoverAcceptedGeneration` 的消息收据恢复语义需重做。任务书 S2 的 jobs 写桥要求仍未完全满足。
+1. **C-4 S2 完整 dispatch→`ctx.jobs` 接入未做**：jobs start/complete/get/wait 桥已提供（prompt job 通过 `sessionController.prompt` 入队，host-owned job 可结算），但自动继续 dispatch 仍用产品侧队列/幂等/消息收据；job ID 尚未写入 dispatch 记录，`recoverAcceptedGeneration` 的消息收据恢复语义需重做。**D-C4-5 待裁决**（建议混合：job 执行 prompt，产品 dispatch 保留消息收据/幂等账本）；未裁决前未替换 dispatch 事实源。任务书 S2 的 jobs 写桥要求仍未完全满足。
 2. **C-4 S3 清理未执行**：`task-plan`/`dispatch`/`task-registry` 的写入路径仍保留；`plan.step` 仍为 overlay/cache，未采用 no-step-row 设计；未清理旧表/死路径。
 3. **`octo_plan_*` 收敛未完成**：9 个 `octo_plan_*` 仍暴露（薄包装部分落地）；D-C4-2 的逐步下线未完成。
 4. **M11-B-5 AT-07 产品 Dock/GUI 未做**：产品侧 Dock 展示条件未改，`starting/recovering/lost` 未产出；AT-07 目前只有后端/实例证据，不是产品验收。

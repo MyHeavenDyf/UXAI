@@ -82,4 +82,5 @@
 - 产品任务板写前启用与 CAS 冲突回读已落地（第一百六十二批）；`TeamProjection.failure` 已于第一百七十九批透出到 Agent Instance 与拓扑；工具面快照已记录（第一百八十批：0.3 52 / 0.2.2 53，9 个 `octo_plan_*` 仍暴露）；`octo_plan_*` 薄包装/下线、双写守卫测试、CAS 冲突后的自动重试/人工处置 UI 仍未实现。
 - Phase 0 映射/开关已落地（第一百八十七批）；Phase 1 `plan-board` 写适配已落地（第一百八十八批，flag 默认 `off`），真实 DSH 0.3/0.2.2 create/claim/complete 各 3 pass（第一百八十九批）；fail 依赖回退（第一百九十批）、board cancel（第一百九十一批）、board pause/resume（第一百九十二批）、board dispose（第一百九十三批）、task-bridge 路由（第一百九十四批）、host recovery 跳过（第一百九十五批）、board-aware host recovery（第一百九十六批）、status/ready read merge（第一百九十七批）、产品 API detail/list read merge（第一百九十八批）、board SSE 轮询（第一百九十九批）、jobs read/kill 桥（第二百零二批）已落地；但 `plan.step` 行仍作为 overlay/cache，完整 dispatch→jobs 接入/S3/`octo_plan_*` 收敛未做。
 - jobs read/kill/start/complete/get/wait 桥已做（第二百零二/二百二十二/二百二十三批）；完整 dispatch→jobs 接入未做（自动继续 dispatch 仍为产品侧队列/幂等/消息收据；job ID 尚未进入 dispatch 记录）。
+- **D-C4-5（待裁决）**：dispatch→`ctx.jobs` 的迁移语义（进程内作业注册表 vs 跨重启幂等/消息收据恢复）。建议混合：DSH job 执行 prompt（`requestId`=幂等键），产品 dispatch 保留消息收据/幂等账本；未裁决前不静默替换 dispatch 事实源，dispatch 迁移未开始。
 - 因此 S2 仍是 WIP；未宣称单一事实源完成，也未删除自有写路径（避免双写/断流）。
