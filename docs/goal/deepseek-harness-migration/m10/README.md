@@ -601,6 +601,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百九十六批（M11-C-4）— 可达性复验：/make 不挂载 legacy 侧栏，完整四视图 BLOCKED（保护文件）；新增 R-168（无代码）
 - 第二百九十七批（M11-C-1）— DAG 分层 Layers/List 视图（app 全量 2125/278/3，10482 expect）
 - 第二百九十八批（M11-C-1/C-6）— 分层 DAG/Usage 真实 DSH GUI 走查（Time/Run/Wait Unknown；无代码）
+- 第二百九十九批（M11-C-5）— Deliverables 结果文件下载（app 全量 2126/278/3，10497 expect）
 - `e8d3ee8dc` — M11-C-6：usage/projection 读取使用 DSH session id；真实 `/usage` 两栈测试 0.3/0.2.2 各 1/0、gate 15/0
 - `2372442f4` — M11-C：/agent-tasks 传入根实例 cwd 的 workspace directory（修复非 server cwd 计划为空）；真实 DSH GUI 走查 C-7 部分证据
 - `b4f252058` — M11-C：titlebar 工作台 tab 内容 50vh 滚动（修复小窗口 Tasks/交付内容被裁切）；Inspector 移除内层 max-height

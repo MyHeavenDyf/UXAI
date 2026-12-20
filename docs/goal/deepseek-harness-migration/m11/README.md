@@ -170,6 +170,7 @@
 | 第二百九十六批 | `01837dd9c`（M11-C-4 可达性复验） | CDP 走查 `/make`：无 Workbench tab，legacy 侧栏未被 MakePage 挂载；新增 R-168；完整布局 BLOCKED（保护文件），本轮无代码 |
 | 第二百九十七批 | `1855a1b57`（M11-C-1 分层视图） | 按依赖深度分组 Layers/List 切换；app 全量 2125/278/3（10482 expect）；虚拟化/泳道列/AT-09 未做 |
 | 第二百九十八批 | `1855a1b57`（M11-C-1/C-6 GUI 走查） | 真实 DSH 完成计划：DAG 3 节点/3 层/critical path 3，List 切换；Usage Startup 1ms、Run/Wait/Total Unknown；Timeline 53 事件/0 产品事件；无代码改动 |
+| 第二百九十九批 | `f8625e2f6`（M11-C-5 文件下载） | Deliverables 每个 result 文件可下载，认证 /file/content，错误可见；app 全量 2126/278/3（10497 expect）；版本/原型/自动验收/AT-10 未做 |
 
 ## 提交说明索引（M11 实现类提交）
 
