@@ -1770,6 +1770,11 @@ export function recoverInterruptedPlans(options: { instanceID?: string } = {}) {
   const resumed: Array<{ planId: string; requeued: string[]; blocked: string[] }> = []
   const plans = TaskRegistry.list().filter((task) => task.kind === PLAN_KIND)
   for (const plan of plans) {
+    // Board-backed plans are owned by DSH's task board. Requeueing them here
+    // would be a second writer and would leave the board task in_progress;
+    // host recovery for board plans must release the board task first (see
+    // M11-B-3 Phase 3). Until then, skipping is safer than bypassing the board.
+    if (planPayload(plan).source === "board") continue
     const status = TaskPlan.status(plan.id)
     if (status.paused === true) continue
     if (!status.steps.some((step) => step.status === "running")) continue

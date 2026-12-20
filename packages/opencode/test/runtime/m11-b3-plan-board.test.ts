@@ -11,7 +11,8 @@ import {
   resumeBoardPlan,
   type PlanBoardPort,
 } from "../../src/runtime/plan-board"
-import { TaskPlan } from "../../src/runtime/task-plan"
+import { TaskPlan, recoverInterruptedPlans } from "../../src/runtime/task-plan"
+import { TaskRegistry } from "../../src/runtime/task-registry"
 import { ControlPlaneError, type RuntimeTeamTask } from "../../src/runtime/control"
 import { resetDatabase } from "../fixture/db"
 
@@ -379,5 +380,25 @@ describe("M11-B-3 board-backed plan adapter", () => {
     expect(calls.filter((call) => call.kind === "update").map((call) => call.input.action)).toEqual(
       expect.arrayContaining(["claim", "complete"]),
     )
+  })
+
+  test("host recovery skips board-backed plans instead of requeueing them", async () => {
+    const { port } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "recovery plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "build", { workerSessionID: "ses_test" }, port)
+    if (!claimed.ok) throw new Error("claim failed")
+    const step = TaskRegistry.list().find((task) => task.id === `${plan.planId}:build`)!
+    TaskRegistry.update(step.id, {
+      payload: { ...(step.payload as object), leaseExpiresAt: Date.now() - 1_000 } as never,
+    })
+    expect(recoverInterruptedPlans().resumed.map((entry) => entry.planId)).not.toContain(plan.planId)
+    expect(TaskPlan.status(plan.planId).steps[0].status).toBe("running")
   })
 })
