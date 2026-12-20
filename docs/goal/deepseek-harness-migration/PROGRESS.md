@@ -41,6 +41,7 @@
 > **第一百七十五批（`0cdfd8382`）**：M11-B-5 E-1 finishedAt——events 保留 turn/end durable time，event-bridge 记录 at，实例 finishedAt 取 lastTurnEnd.at / 非 active 的 timing.lastTurnEndedAt；真实 DSH root/子有值，重启后冷实例未知；单元 26 pass，真实 DSH 0.3/0.2.2 各 1 pass。
 > **第一百七十六批（`64a1a317d`）**：M11-B-5 AT-07 后端——profile `subagent.maxDepth=2`；真实 DSH 父 Agent 并行委派两个同 preset 子 Agent，子 A 再委派孙 Agent，验证三层实例树与 stopRuntime 后层级保留；真实 DSH 0.3/0.2.2 各 2 pass，profile 4 pass，dynamic scope 5 pass，composition 1 pass。
 > **第一百七十七批（`a3d9333fa`）**：M11-0-7 make 项目文件面板（design-files）i18n——panel/toolbar/preview 的删除/下载/打开/git/上传/空态/拖放/菜单/预览提示统一走 `language.t`；新增 18 个 `designFiles.*` key，复用 `fileManager.*`；时间显示改用本地 `labels.ts`；at23-i18n 6 pass，app typecheck exit 0。
+> **第一百七十八批（`153974861`）**：M11-B-5 E-3 拓扑接入真实 Agent Instance 数据——`AgentTopology` 读取 `/agent-instances`，按真实父子边展示层级、无步骤子实例可见、同 preset 兄弟不合并、plan step 会话与实例按 productSessionID 合并；状态映射 running/waiting/blocked/lost/failed/cancelled/succeeded/unknown；agent-topology 10 pass、task-center-a11y-i18n 11 pass、app typecheck exit 0。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；

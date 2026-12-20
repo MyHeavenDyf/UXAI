@@ -384,7 +384,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 | --- | --- | --- | --- |
 | M10-E-1 | 实例模型：稳定 ID、preset、父实例、产品会话、runtime 实例、实际 provider/model、当前步骤、startedAt/finishedAt/heartbeatAt；状态枚举 ≥12 种 | **部分（M11-B-5 第一百六十五/一百六十七/一百七十五批）** | 稳定 ID/父子/preset/产品会话/runtime 实例/route/当前步骤/startedAt/finishedAt/heartbeatAt/updatedAt；finishedAt 取 turn/end durable time 或非 active 的 timing.lastTurnEndedAt；状态按事件证据映射 waiting_approval/waiting_agent/waiting_tool/running/queued/blocked/failed/cancelled/succeeded/idle/unknown；starting/recovering/lost 仍缺可靠证据（`m11/M11-B-5_agent-instance.md`） |
 | M10-E-2 | 数据来源：session header（`parentSession`/`origin`/`delegationDepth`/`agentPreset`/`isSeeded`/`cwd`；列表项是 `parentSessionId`）+ `subagentCatalog` + `subagentTiming`（准活跃度）+ `agentTeam`/`goal` projection + `RuntimeInstances`；**缺失字段保持未知** | **部分（M11-B-5 第一百六十五批）** | header/列表/映射 + subagentTiming/Catalog/goal/agentTeam（ownerId 当前任务）+ RuntimeInstances/RuntimeTurns 已接入；普通 fork 不误入 Agent 树；缺失字段保持未知；真实 DSH 0.3/0.2.2 各 1 pass |
-| M10-E-3 | 拓扑改造：`agent-topology.tsx:29-66` 不再按 agent 名兜底、不再过滤无步骤 owner、同名实例分离；等待/阻塞/失联不得显示为空闲 | **部分（M11-B-5 第一百六十八批）** | agent 名兜底改为 `step:<stepId>`、无步骤 owner 保留、waiting/blocked/lost 由步骤证据映射；agent-topology 7 pass；**尚未接入 `/agent-instances` 真实实例数据与无步骤子实例** |
+| M10-E-3 | 拓扑改造：`agent-topology.tsx:29-66` 不再按 agent 名兜底、不再过滤无步骤 owner、同名实例分离；等待/阻塞/失联不得显示为空闲 | **部分（M11-B-5 第一百六十八/一百七十八批）** | agent 名兜底改为 `step:<stepId>`、无步骤 owner 保留、waiting/blocked/lost 由步骤证据映射（agent-topology 7 pass）；**第一百七十八批** 接入 `/agent-instances`，按真实父子边展示层级、无步骤子实例可见、同 preset 兄弟不合并、实例状态映射为 running/waiting/blocked/lost/failed/cancelled/succeeded/unknown（agent-topology 10 pass）；**剩余**：plan Dock 的 `hasDelegation` 展示条件仍会隐藏无 plan 的真实实例树；GUI 走查待 M11-0-14 |
 | M10-E-4 | 重启可恢复：身份与父子关系在 runtime 重启后可恢复（依赖 M9-15 映射扩展） | **部分（M11-B-5 第一百六十六/一百七十六批）** | 真实 DSH 0.3/0.2.2：`subagent` 委派子会话后 `stopRuntime()` 重读，实例 ID/父子边/preset 保留，冷实例 `unknown` 非 live；第一百七十六批验证三层父子层级重启后保留（`m11/M11-B-5_agent-instance.md`）；lost 状态与重启后 resume 未做 |
 | M10-E-5 | 底座（D2 已定：DSH 原生）：映射到 `ctx.agentTeams` / `ctx.goals` / `ctx.subagents` / session header；OctoAgent 侧只保留产品语义；缺口按附录 D.9 决定「扩 DSH 插件」或「保留自建」，**不得默认双写** | **部分（M11-B-5 第一百六十九/一百七十六批）** | `agentTeams`/`goals`/`subagents`/session header/projections 由 C-4 S1 与 Agent Instance 使用；`jobController` 未单独挂载，采用任务书允许的进程内 `ctx.jobs` 路由；profile 补 `subagent.maxDepth=2`（DSH 默认 1），真实 DSH 验证三层实例树；C-4 S1 单元 24 + 真实 DSH 2 pass；M11-B-3 真实 DSH 2 pass（写入 + 首次写前 setEnabled）；**产品侧去重写路径仍待 M11-B-3 S2** |
 | M10-F-1 | Agent Tree 与 DAG 同源：节点=步骤、连线=`dependsOn`、泳道=Agent；并行/关键路径/失败影响范围/阻塞原因；大规模虚拟化与增量更新 | **未执行** | **G2**（M10-E 完成） |
@@ -398,7 +398,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 | M10-H-1 | 用量与耗时：Input/Output/Cached/Reasoning、实际 Cost、启动/运行/等待时间、TTFT、工具耗时、成功/重试数、验收通过率；按 Agent 与 Goal 双层汇总；**缺失 usage 显示「未知」，不得推算** | **未执行** | G2 |
 | M10-H-2 | 全局任务中心：三层结构（会话 Dock / 项目 Task Center / 全局 Goal 总览）；搜索、筛选、排序、失败与待确认聚合、历史归档、批量操作；复用现有会话与任务中心；**重复点击只产生一次动作** | **未执行** | G2 |
 
-**验收对应**：AT-07（E）、AT-09（F）、AT-10（G）、AT-11（H）——均 **未执行**（见 `m10/AT_CHECKLIST.md`）。
+**验收对应**：AT-07（E）**部分达成**；AT-09（F）、AT-10（G）、AT-11（H）**未执行**（见 `m10/AT_CHECKLIST.md`）。
 
 ---
 
@@ -477,6 +477,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `0cdfd8382` — M11-B-5 E-1 finishedAt 证据
 - `64a1a317d` — M11-B-5 AT-07 原生嵌套委派与三层实例树
 - `a3d9333fa` — M11-0-7 make 项目文件面板 i18n
+- `153974861` — M11-B-5 E-3 拓扑接入真实 Agent Instance 数据
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

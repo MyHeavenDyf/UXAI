@@ -1,7 +1,7 @@
 # M11-B-5 M10-E Agent Instance（E-1/E-2 首片）
 
-- 日期：2026-12-20（第一百六十五～一百六十九、一百七十五、一百七十六批）
-- 状态：WIP（实例读取模型与家族路由已落地；E-4 已有真实重启证据；E-3 拓扑规则首片已改；E-5 原生底座已核验；AT-07 后端场景已验，产品拓扑实例接线/GUI 待续）
+- 日期：2026-12-20（第一百六十五～一百六十九、一百七十五、一百七十六、一百七十八批）
+- 状态：WIP（实例读取模型与家族路由已落地；E-4 已有真实重启证据；E-3 拓扑已接入真实实例数据；E-5 原生底座已核验；AT-07 后端场景已验，产品 Dock 展示条件/GUI 待续）
 - 范围：`packages/opencode/src/runtime/agent-instance.ts`、`session-view.ts`、Hono / HttpApi runtime 路由、测试
 
 ## 已完成（E-1 / E-2 首片）
@@ -19,6 +19,7 @@
 - **E-4 重启恢复证据（第一百六十六批）**：真实 DSH 下通过 `subagent` 工具委派子会话，验证父子实例与 parent edge、子实例 catalog 条目；`stopRuntime()` 后重新读取，实例 ID、父子边与 preset 保留，冷实例状态 `unknown` 且非 live。
 - **状态证据（第一百六十七批）**：事件桥新增开放 tool call、待决 approval（`approval/asked`/`approval/decided`）与 DSH turn/end kind 的活动记录（新 turn 清除旧终态与 pending，session 删除/过期释放）；实例状态按上述证据映射，真实 DSH 中 root 为 `idle`、完成委派的子实例为 `succeeded`。
 - **E-3 拓扑改造首片（第一百六十八批）**：`agent-topology.tsx` 不再按 agent 名兜底（无 workerSessionID 的步骤改为 `step:<stepId>` 独立节点）；owner 即使无直接步骤也保留；节点状态按步骤证据映射 `running/idle/waiting/blocked/lost`（queued、等待确认、失联不再显示为空闲）；新增 `task.topology.waiting/blocked/lost/unassigned` en/zh 与 fallback。尚未接入 `/agent-instances` 实例数据。
+- **E-3 实例数据接线（第一百七十八批）**：`AgentTopology` 自动读取 `/experimental/runtime/session/:id/agent-instances`，按真实 `parentInstanceID` 展示实例层级；无步骤子实例也可见，同 preset 兄弟实例不合并；plan step 会话与真实实例按 `productSessionID` 合并；实例状态映射为 `running/waiting/blocked/lost/failed/cancelled/succeeded/unknown`，缺失父边不伪造。无 provider 的独立渲染/测试回落为纯 plan 拓扑。
 - **E-5 原生底座（第一百六十九批核验，第一百七十六批补嵌套委派）**：`agentTeams`/`goals`/`subagents`/session header/projections 已由 C-4 S1 只读桥接与 Agent Instance 使用；`jobController` 未单独挂载，按任务书允许的替代方案使用进程内 `ctx.jobs` 路由（`GET /session/jobs`）；`agentTeams` 默认关闭由任务板首次写入前的 `setEnabled(root, true)` 解锁（M11-B-3）；profile 补 `subagent.maxDepth=2`（DSH 默认 1），允许 AT-07 的「子 Agent 再委派一层」。产品侧 `task-plan`/`dispatch`/`task-registry` 的去重写路径仍待 M11-B-3 S2。
 - **E-1 finishedAt（第一百七十五批）**：`turn/end` 的 durable time 经事件映射保留，事件桥 `lastTurnEnd.at` 记录；实例 `finishedAt` 优先取该值，否则在非 active 时取 `timing.lastTurnEndedAt`；运行中不伪造，冷会话重启后仍未知。真实 DSH root/子实例均验证有值，`stopRuntime()` 后冷实例 `finishedAt` 未知。
 - **AT-07 后端场景（第一百七十六批）**：真实 DSH 同一父 Agent 在一个 assistant 消息里并行发起两个同 preset 子 Agent；子 A 再委派孙 Agent（`subagent.maxDepth=2`）；验证三个层级稳定实例 ID、父子边、同级实例不合并、父会话 catalog 条目；`stopRuntime()` 后三层身份/父边保留、冷实例 `unknown`。
@@ -33,12 +34,13 @@
 - E-5 核验：`m10-c4-s1-read-bridge.test.ts` → **24 pass**；真实 DSH 0.3 `service.integration.test.ts` + `m10-experimental-runtime-gate.test.ts -t "M10-C-4 S1"` → **2 pass**；真实 DSH 0.3 `service.integration.test.ts -t "M11-B-3"` → **2 pass**（任务板写入 + 首次写入前启用 Agent Teams）。
 - finishedAt：`m11-b5-agent-instance.test.ts` + activity + `events.test.ts` + `event-bridge.test.ts` → **26 pass**；真实 DSH 0.3/0.2.2 `m11-b5-agent-instance.integration.test.ts` → 各 **1 pass**；opencode typecheck exit 0。
 - AT-07 后端：真实 DSH 0.3/0.2.2 `m11-b5-agent-instance.integration.test.ts` → 各 **2 pass**（含三层实例树）；`profile.test.ts` → **4 pass**（maxDepth 行）；`m10-a2-a5-dynamic-scope.integration.test.ts` → **5 pass**；`service.integration.test.ts -t "M10-C-1: the four composition plugins"` → **1 pass**；opencode typecheck exit 0。
+- E-3 实例接线：`agent-topology.test.tsx` → **10 pass**（含真实实例层级/无步骤子实例/状态映射）；`task-center-a11y-i18n.m10.test.tsx` → **11 pass**；app typecheck exit 0。
 - `bun typecheck`（packages/opencode）→ exit 0。
 
 ## 未完成 / 缺口
 
 - **E-1 状态枚举**：waiting_tool / waiting_agent / waiting_approval / blocked / failed / cancelled / succeeded 已按证据映射；`starting/recovering/lost` 无可靠证据；`finishedAt` 已按 turn/end 与 timing 证据填充（第一百七十五批），冷会话仍未知。
-- **E-3 拓扑改造（剩余）**：agent 名兜底、无步骤 owner 过滤、waiting/blocked/lost 非空闲已改（第一百六十八批）；尚未接入 `/agent-instances` 真实实例数据（节点状态仍由 plan step 证据推导），也未展示无步骤子实例。
+- **E-3 拓扑改造（剩余）**：agent 名兜底、无步骤 owner 过滤、waiting/blocked/lost 非空闲已改（第一百六十八批）；已接入 `/agent-instances` 并展示无步骤子实例（第一百七十八批）。**仍受 plan Dock 的 `hasDelegation` 展示条件约束**：没有 plan 或 plan 无委派步骤时，真实实例树不会在 Dock 显示；GUI 走查归 M11-0-14。
 - **E-4 重启恢复**：真实 `stopRuntime()` 后重读已验证身份/父边/preset 保留（第一百六十六批）；第一百七十六批验证三层父子层级在重启后保留；尚未产出 `lost` 状态，也未验证重启后 resume 子会话与主 Agent 拓扑展示。
 - **E-5 原生底座（剩余）**：`jobController` 以进程内 `ctx.jobs` 路由替代（任务书允许）；原生服务读取/写入与 `agentTeams.setEnabled` 已验；产品侧去重写路径仍待 M11-B-3 S2。
-- **AT-07**：真实 DSH 后端已验「两个同 preset 子 Agent 并行、其一继续委派、重启保持三层层级」；拓扑单测已验无步骤 owner 与 waiting/blocked/lost 非空闲。**剩余**：产品拓扑仍读 plan step，尚未接入 `/agent-instances` 实例数据；GUI 走查归 M11-0-14。
+- **AT-07**：真实 DSH 后端已验「两个同 preset 子 Agent 并行、其一继续委派、重启保持三层层级」；拓扑单测已验无步骤 owner、无步骤子实例与 waiting/blocked/lost 非空闲；产品拓扑已接入真实实例数据。**剩余**：真实 AT-07 场景没有 plan，Dock 的 `hasDelegation` 会隐藏拓扑，需要 M11-C 或单独实例入口；GUI 走查归 M11-0-14。

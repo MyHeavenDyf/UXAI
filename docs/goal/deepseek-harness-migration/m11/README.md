@@ -49,6 +49,7 @@
 | 第一百七十五批 | `0cdfd8382` | M11-B-5 E-1 finishedAt 证据（turn/end durable time + timing fallback） |
 | 第一百七十六批 | `64a1a317d` | M11-B-5 AT-07 原生嵌套委派与三层实例树（subagent.maxDepth=2 + 真实 DSH） |
 | 第一百七十七批 | `a3d9333fa` | M11-0-7 make 项目文件面板（design-files）i18n |
+| 第一百七十八批 | `153974861` | M11-B-5 E-3 拓扑接入真实 Agent Instance 数据 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -86,6 +87,7 @@
 - `0cdfd8382` — M11-B-5 E-1 finishedAt 证据
 - `64a1a317d` — M11-B-5 AT-07 原生嵌套委派与三层实例树
 - `a3d9333fa` — M11-0-7 make 项目文件面板 i18n
+- `153974861` — M11-B-5 E-3 拓扑接入真实 Agent Instance 数据
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -129,7 +131,7 @@
 | M11-B-2 C-4 S1 只读桥接 | **DONE** | `m11/M11-B-2_c4-s1.md` | 在飞实现已复核、补测试、提交；真实 DSH 0.3 通过 |
 | M11-B-3 C-4 S2 写适配 | WIP（任务板 + goals 写桥、写前启用、CAS 冲突回读） | `m11/M11-B-3_write-bridge.md` | 控制面 task create/update/setEnabled + goal 写桥；冷会话 409 + CAS/Goal 错误码；写前自动 `setEnabled(root, true)`，CAS 失配回读 `current` 任务；stub 7 pass、真实 DSH 0.3/0.2.2 各 2 pass；**产品 task-plan/task-registry 写路径尚未切换** |
 | M11-B-4 C-4 S3 清理 | 未执行 | — | |
-| M11-B-5 M10-E Agent Instance | WIP（E-1/E-2 首片 + E-4 重启证据 + 状态证据 + E-3 拓扑首片 + E-5 原生底座核验 + finishedAt + AT-07 后端） | `m11/M11-B-5_agent-instance.md` | 稳定 `dsh:<节点>` 实例、家族/父边、投影/实例富化、双栈 `agent-instances` 路由；事件证据状态映射与 finishedAt；真实 DSH 父子/三层/catalog/stopRuntime 重启；E-3 不再按 agent 名兜底、无步骤 owner 可见、waiting/blocked/lost 非空闲；E-5 原生服务/路由、agentTeams 启用与 `subagent.maxDepth=2` 已验；**E-3 实例数据接线、starting/recovering/lost、产品侧去重写 S2、AT-07 产品拓扑/GUI 未做** |
+| M11-B-5 M10-E Agent Instance | WIP（E-1/E-2 首片 + E-4 重启证据 + 状态证据 + E-3 拓扑与实例接线 + E-5 原生底座核验 + finishedAt + AT-07 后端） | `m11/M11-B-5_agent-instance.md` | 稳定 `dsh:<节点>` 实例、家族/父边、投影/实例富化、双栈 `agent-instances` 路由；事件证据状态映射与 finishedAt；真实 DSH 父子/三层/catalog/stopRuntime 重启；E-3 不再按 agent 名兜底、无步骤 owner/子实例可见、真实实例层级与状态、waiting/blocked/lost 非空闲；E-5 原生服务/路由、agentTeams 启用与 `subagent.maxDepth=2` 已验；**starting/recovering/lost、产品侧去重写 S2、AT-07 产品 Dock 展示条件/GUI 未做** |
 | M11-B-6 C-4 S4 / G2 验证 | 未执行 | — | |
 
 ## M11-C（工作台，G2 后）
@@ -204,6 +206,7 @@
 | M11-B-5 E-5 原生底座 | `m10-c4-s1-read-bridge.test.ts`；真实 DSH 0.3 C-4 S1 双栈 + M11-B-3 | 单元 24 pass；真实 DSH C-4 S1 2 pass；M11-B-3 2 pass（任务板写入/首次写前启用 Team） |
 | M11-B-5 E-1 finishedAt | `m11-b5-agent-instance.test.ts` + activity + events + event-bridge；真实 DSH 0.3/0.2.2 集成 | 单元 26 pass；真实 DSH 各 1 pass；opencode typecheck exit 0 |
 | M11-B-5 AT-07 后端 | 真实 DSH 0.3/0.2.2 `m11-b5-agent-instance.integration.test.ts`；`profile.test.ts`；`m10-a2-a5-dynamic-scope.integration.test.ts`；`service.integration.test.ts -t "M10-C-1"` | 真实 DSH 各 2 pass；profile 4 pass；dynamic scope 5 pass；composition 1 pass；opencode typecheck exit 0 |
+| M11-B-5 E-3 实例接线 | app `agent-topology.test.tsx`、`task-center-a11y-i18n.m10.test.tsx` | 拓扑 10 pass（真实层级/无步骤子实例/状态）；a11y+i18n 11 pass；app typecheck exit 0 |
 | M11-0-7 make design-files | `at23-i18n.test.ts`（新增 18 key + 源级接线断言） | 6 pass；app typecheck exit 0 |
 | M11-0-15 | opencode `process.test.ts`（Node 版本矩阵 + 进程）+ 打包脚本默认/显式源 | 5 pass；desktop/opencode typecheck exit 0 |
 | typecheck | `bun typecheck`（packages/desktop、packages/opencode） | desktop exit 0；opencode 修测试类型后 exit 0（见下轮记录） |
