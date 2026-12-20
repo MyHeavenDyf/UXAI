@@ -164,6 +164,14 @@ describe("B06 task bridge keeps DSH ids and product ids apart", () => {
   const elsewhere = path.join(root, "b06-other-workspace")
   let bridge: { url: string; close: () => Promise<void> } | undefined
   const token = "repro-b06-token"
+  // B06 maps a cold session that has no live DSH runtime; it exercises the
+  // legacy TaskPlan path. The board-backed bridge path is covered by the
+  // real-DSH board tests, so pin this describe to legacy mode explicitly.
+  let previousBoardMode: string | undefined
+
+  beforeAll(() => {
+    previousBoardMode = process.env.OPENCODE_RUNTIME_TASK_BOARD
+  })
 
   const call = async (route: string, body?: Record<string, unknown>) => {
     const response = await fetch(`${bridge!.url}${route}`, {
@@ -175,6 +183,7 @@ describe("B06 task bridge keeps DSH ids and product ids apart", () => {
   }
 
   beforeEach(async () => {
+    process.env.OPENCODE_RUNTIME_TASK_BOARD = "off"
     const { resetDatabase } = await import("../fixture/db")
     await resetDatabase()
     const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
@@ -199,6 +208,8 @@ describe("B06 task bridge keeps DSH ids and product ids apart", () => {
     bridge = undefined
     const { resetDatabase } = await import("../fixture/db")
     await resetDatabase()
+    if (previousBoardMode === undefined) delete process.env.OPENCODE_RUNTIME_TASK_BOARD
+    else process.env.OPENCODE_RUNTIME_TASK_BOARD = previousBoardMode
   })
 
   // B06 复现：缺陷修复后把 test.failing 改为 test

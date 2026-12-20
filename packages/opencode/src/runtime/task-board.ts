@@ -23,13 +23,15 @@ export type BoardLink = {
 }
 
 /**
- * Default is `off`: no product write path changes until the staged adapter is
- * complete. The in-tree runtime never uses the DSH task board.
+ * Default is `write` for the DSH runtime: task/goal writes go to the DSH task
+ * board, with the product tables kept as overlay/read-model. The in-tree
+ * runtime never uses the DSH task board. `off` remains an explicit legacy
+ * escape hatch.
  */
 export function taskBoardMode(input: { flag?: string; runtime?: "dsh" | "in-tree" } = {}): TaskBoardMode {
   const runtime = input.runtime ?? (Flag.OPENCODE_RUNTIME === "dsh" ? "dsh" : "in-tree")
   if (runtime !== "dsh") return "off"
-  const raw = (input.flag ?? Flag.OPENCODE_RUNTIME_TASK_BOARD ?? "off").trim().toLowerCase()
+  const raw = (input.flag ?? Flag.OPENCODE_RUNTIME_TASK_BOARD ?? "write").trim().toLowerCase()
   if (raw === "write") return "write"
   if (raw === "shadow") return "shadow"
   return "off"

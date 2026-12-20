@@ -29,8 +29,8 @@ function step(overrides: Partial<BoardStep> = {}): BoardStep {
 }
 
 describe("M11-B-3 task board mapping", () => {
-  test("task board mode is off by default and never on in-tree", () => {
-    expect(taskBoardMode({ flag: undefined, runtime: "dsh" })).toBe("off")
+  test("task board mode defaults to write on DSH and is never on in-tree", () => {
+    expect(taskBoardMode({ flag: undefined, runtime: "dsh" })).toBe("write")
     expect(taskBoardMode({ flag: "write", runtime: "dsh" })).toBe("write")
     expect(taskBoardMode({ flag: "shadow", runtime: "dsh" })).toBe("shadow")
     expect(taskBoardMode({ flag: "write", runtime: "in-tree" })).toBe("off")

@@ -604,6 +604,7 @@ describeM2("M2 委派验收（真实 DSH）", () => {
     const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
     const { TaskPlan } = await import("../../src/runtime/task-plan")
     const { Evidence } = await import("../../src/runtime/evidence")
+    const { isBoardPlan, interruptBoardPlan } = await import("../../src/runtime/plan-board")
     await getRuntime()
 
     scripts.set(
@@ -704,8 +705,13 @@ describeM2("M2 委派验收（真实 DSH）", () => {
     expect(Evidence.forStep(planId, "step-a")).toEqual([])
 
     // 宿主把这次 attempt 打断重排（等价于进程被杀后的恢复路径）。
-    const interrupted = TaskPlan.interrupt(planId)
-    expect(interrupted.requeued).toContain("step-a")
+    if (isBoardPlan(planId)) {
+      const interrupted = await interruptBoardPlan(planId)
+      expect(interrupted.steps.find((step) => step.stepId === "step-a")?.status).toBe("queued")
+    } else {
+      const interrupted = TaskPlan.interrupt(planId)
+      expect(interrupted.requeued).toContain("step-a")
+    }
 
     // 重试子代理领取新 attempt（fence 2），此时旧命令仍在跑。
     const repaired = await waitFor(
