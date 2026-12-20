@@ -1766,7 +1766,7 @@ function lostAttempts(planId: string, instanceID?: string) {
  * log it and, if enabled, ask the owning session to continue. The caller runs
  * this once per process.
  */
-export function recoverInterruptedPlans(options: { instanceID?: string } = {}) {
+export function recoverInterruptedPlans(options: { instanceID?: string; planIds?: ReadonlySet<string> } = {}) {
   const resumed: Array<{ planId: string; requeued: string[]; blocked: string[] }> = []
   const plans = TaskRegistry.list().filter((task) => task.kind === PLAN_KIND)
   for (const plan of plans) {
@@ -1774,7 +1774,9 @@ export function recoverInterruptedPlans(options: { instanceID?: string } = {}) {
     // would be a second writer and would leave the board task in_progress;
     // host recovery for board plans must release the board task first (see
     // M11-B-3 Phase 3). Until then, skipping is safer than bypassing the board.
-    if (planPayload(plan).source === "board") continue
+    if (options.planIds !== undefined) {
+      if (!options.planIds.has(plan.id)) continue
+    } else if (planPayload(plan).source === "board") continue
     const status = TaskPlan.status(plan.id)
     if (status.paused === true) continue
     if (!status.steps.some((step) => step.status === "running")) continue
@@ -1794,6 +1796,27 @@ export function recoverInterruptedPlans(options: { instanceID?: string } = {}) {
     resumed.push({ planId: plan.id, requeued: result.requeued, blocked: result.blocked })
   }
   return { plans: plans.length, resumed }
+}
+
+/**
+ * The running attempts recovery would requeue, without writing anything.
+ * The board adapter uses this to release the DSH task first; the product
+ * requeue only happens after the board accepted the release.
+ */
+export function lostRunningSteps(planId: string, instanceID?: string) {
+  const status = TaskPlan.status(planId)
+  const requeued: string[] = []
+  const blocked: string[] = []
+  if (status.paused === true) return { requeued, blocked }
+  const lost = lostAttempts(planId, instanceID)
+  if (lost.size === 0) return { requeued, blocked }
+  for (const step of status.steps) {
+    if (step.status !== "running") continue
+    if (!lost.has(step.stepId)) continue
+    if (step.spec.sideEffect === true) blocked.push(step.stepId)
+    else requeued.push(step.stepId)
+  }
+  return { requeued, blocked }
 }
 
 /**

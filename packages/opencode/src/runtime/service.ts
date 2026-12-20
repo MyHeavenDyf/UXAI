@@ -37,6 +37,7 @@ import {
   stalledPlans,
   TaskPlan,
 } from "./task-plan"
+import { recoverInterruptedBoardPlans } from "./plan-board"
 import { attachRuntimeEventBridge, releaseSessionState, sweepSessionState } from "./event-bridge"
 import { RUNTIME_CAPABILITY_MATRIX } from "./capability"
 import { SubmitGate } from "./submit-gate"
@@ -156,6 +157,9 @@ function scheduleLeaseSweep() {
       // Continue the recovered plans from the runtime that owns them (B08).
       for (const entry of recovered.resumed) void continueRecoveredPlan(entry.planId)
     }
+    void recoverInterruptedBoardPlans()
+      .then(continueRecoveredBoard)
+      .catch((error) => log.warn("board-backed task recovery failed", { error: String(error) }))
     // Dispatches whose backoff ran out (a submit that failed, a host that
     // restarted mid-flight) are retried here instead of waiting for a restart.
     for (const record of Dispatch.due()) void continueRecoveredPlan(record.planId)
@@ -171,6 +175,14 @@ function scheduleLeaseSweep() {
     if (released + releasedLogs > 0) log.info("released idle session state", { bridge: released, memory: releasedLogs })
   }, LEASE_SWEEP_MS)
   leaseTimer.unref?.()
+}
+
+function continueRecoveredBoard(recovered: Awaited<ReturnType<typeof recoverInterruptedBoardPlans>>) {
+  if (recovered.resumed.length > 0) {
+    log.info("recovered board-backed task claims", { resumed: recovered.resumed })
+    for (const entry of recovered.resumed) void continueRecoveredPlan(entry.planId)
+  }
+  if (recovered.failed.length > 0) log.warn("board-backed task recovery failed", { failed: recovered.failed })
 }
 
 /**
@@ -928,6 +940,9 @@ async function startRuntime(directory: string, route: { provider: string; model:
           log.info("recovered task plans after the runtime exited", { resumed: recovered.resumed })
           for (const entry of recovered.resumed) void continueRecoveredPlan(entry.planId)
         }
+        void recoverInterruptedBoardPlans({ instanceID: runtimeInstanceID })
+          .then(continueRecoveredBoard)
+          .catch((error) => log.warn("board-backed task recovery failed", { error: String(error) }))
       })
       started.onSessionIdle((sessionID) => {
         // An async submit marked this runtime busy; idle is per session.
@@ -998,6 +1013,13 @@ async function startRuntime(directory: string, route: { provider: string; model:
       // is safe to run on every runtime start.
       const recovery = recoverInterruptedPlans()
       if (recovery.resumed.length > 0) log.info("recovered interrupted task plans", { resumed: recovery.resumed })
+      const boardRecovery = await recoverInterruptedBoardPlans({ instanceID: runtimeInstanceID })
+      if (boardRecovery.resumed.length > 0) {
+        log.info("recovered board-backed interrupted task plans", { resumed: boardRecovery.resumed })
+      }
+      if (boardRecovery.failed.length > 0) {
+        log.warn("board-backed task recovery failed", { failed: boardRecovery.failed })
+      }
       if (process.env.OCTO_TASK_AUTO_CONTINUE !== "0") {
         // Interrupted plans (a step was running) and stalled plans (queued steps,
         // nothing running) both continue without the user typing "continue".

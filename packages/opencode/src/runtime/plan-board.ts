@@ -1,5 +1,5 @@
 import type { AgentRuntime } from "./adapter"
-import { createRuntimeTeamTask, updateRuntimeTeamTask } from "./session-view"
+import { createRuntimeTeamTask, getRuntimeTeamTasks, updateRuntimeTeamTask } from "./session-view"
 import {
   boardCreateRequest,
   boardDependencyUpdate,
@@ -8,9 +8,18 @@ import {
   toBoardStatus,
   withBoardLink,
 } from "./task-board"
-import { TaskPlan, withBoardWrite, type ClaimResult, type PlanStatus, type PlanStep, type PlanStepSpec } from "./task-plan"
+import {
+  TaskPlan,
+  lostRunningSteps,
+  recoverInterruptedPlans,
+  withBoardWrite,
+  type ClaimResult,
+  type PlanStatus,
+  type PlanStep,
+  type PlanStepSpec,
+} from "./task-plan"
 import { TaskRegistry } from "./task-registry"
-import { ControlPlaneError, type RuntimeTeamTask } from "./control"
+import { ControlPlaneError, type RuntimeTeamTask, type RuntimeTeamTasks } from "./control"
 
 type CreateTaskInput = Parameters<AgentRuntime["control"]["createTeamTask"]>[1]
 type UpdateTaskInput = Parameters<AgentRuntime["control"]["updateTeamTask"]>[1]
@@ -25,11 +34,14 @@ export type PlanBoardPort = {
     input: CreateTaskInput,
   ) => Promise<{ live: true; task: RuntimeTeamTask } | undefined>
   updateTask: (sessionID: string, input: UpdateTaskInput) => Promise<{ live: true; task: RuntimeTeamTask } | undefined>
+  /** Read the board for host recovery; absent in tests that only exercise writes. */
+  readTasks?: (sessionID: string) => Promise<RuntimeTeamTasks | undefined>
 }
 
 const defaultPort: PlanBoardPort = {
   createTask: (sessionID, input) => createRuntimeTeamTask(sessionID, input),
   updateTask: (sessionID, input) => updateRuntimeTeamTask(sessionID, input),
+  readTasks: (sessionID) => getRuntimeTeamTasks(sessionID),
 }
 
 export function isBoardPlan(planId: string): boolean {
@@ -442,6 +454,92 @@ export async function disposeBoardStep(
     updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(cause) })
     throw cause
   }
+}
+
+/**
+ * Host recovery for board-backed plans. The DSH board is the step authority,
+ * so a lost attempt is only requeued after the board accepted the release.
+ * A cold board is deferred instead of guessed; the next sweep retries it.
+ */
+export async function recoverInterruptedBoardPlans(
+  options: { instanceID?: string; port?: PlanBoardPort } = {},
+) {
+  const port = options.port ?? defaultPort
+  const candidates = TaskPlan.list({ limit: 200 }).items.filter(
+    (status) => status.source === "board" && status.steps.some((step) => step.status === "running"),
+  )
+  const live: string[] = []
+  const deferred: string[] = []
+  const failed: Array<{ planId: string; error: string }> = []
+  const readTasks = port.readTasks
+  if (readTasks === undefined) {
+    return { plans: candidates.length, resumed: [], deferred: candidates.map((status) => status.planId), failed }
+  }
+  for (const status of candidates) {
+    const sessionID = status.sessionID
+    if (sessionID === undefined) {
+      deferred.push(status.planId)
+      continue
+    }
+    let board: RuntimeTeamTasks | undefined
+    try {
+      board = await readTasks(sessionID)
+    } catch (cause) {
+      failed.push({ planId: status.planId, error: failureMessage(cause) })
+      continue
+    }
+    if (board === undefined || board.live !== true) {
+      deferred.push(status.planId)
+      continue
+    }
+    const lost = lostRunningSteps(status.planId, options.instanceID)
+    if (lost.requeued.length === 0 && lost.blocked.length === 0) continue
+    const tasks = new Map((board.tasks ?? []).map((task) => [task.id, task]))
+    let released = true
+    for (const stepId of [...lost.requeued, ...lost.blocked]) {
+      const step = status.steps.find((candidate) => candidate.stepId === stepId)
+      if (step === undefined) continue
+      const link = boardLinkOf(TaskRegistry.get(step.taskId)?.payload)
+      if (link === undefined) {
+        failed.push({ planId: status.planId, error: `step "${stepId}" has no DSH task link` })
+        released = false
+        break
+      }
+      const task = tasks.get(link.dshTaskId)
+      if (task === undefined || task.status === "completed" || task.status === "deleted") {
+        failed.push({ planId: status.planId, error: `board task "${link.dshTaskId}" is ${task?.status ?? "missing"}` })
+        released = false
+        break
+      }
+      if (task.status === "pending") continue
+      try {
+        const result = await port.updateTask(sessionID, {
+          taskId: link.dshTaskId,
+          expectedRevision: link.dshRevision,
+          action: "release",
+        })
+        if (result === undefined) {
+          failed.push({ planId: status.planId, error: `DSH task board is not live for plan "${status.planId}"` })
+          released = false
+          break
+        }
+        linkStep(step.taskId, result.task)
+      } catch (cause) {
+        failed.push({ planId: status.planId, error: failureMessage(cause) })
+        released = false
+        break
+      }
+    }
+    if (released) live.push(status.planId)
+  }
+  if (live.length === 0) return { plans: candidates.length, resumed: [], deferred, failed }
+  const recovered = withBoardWrite(() =>
+    recoverInterruptedPlans({
+      ...(options.instanceID === undefined ? {} : { instanceID: options.instanceID }),
+      planIds: new Set(live),
+    }),
+  )
+  return { plans: candidates.length, resumed: recovered.resumed, deferred, failed }
 }
 
 export * as PlanBoard from "./plan-board"

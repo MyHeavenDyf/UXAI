@@ -8,6 +8,7 @@ import {
   failBoardStep,
   interruptBoardPlan,
   isBoardPlan,
+  recoverInterruptedBoardPlans,
   resumeBoardPlan,
   type PlanBoardPort,
 } from "../../src/runtime/plan-board"
@@ -20,11 +21,17 @@ type Call =
   | { kind: "create"; sessionID: string; input: Record<string, unknown> }
   | { kind: "update"; sessionID: string; input: Record<string, unknown> }
 
-function task(id: string, revision: number): RuntimeTeamTask {
-  return { id, revision, subject: id, description: id, status: "pending" } as unknown as RuntimeTeamTask
+function task(id: string, revision: number, status: RuntimeTeamTask["status"] = "pending"): RuntimeTeamTask {
+  return { id, revision, subject: id, description: id, status } as unknown as RuntimeTeamTask
 }
 
-function stubPort(options: { failUpdate?: (input: Record<string, unknown>) => boolean; failCreate?: boolean } = {}) {
+function stubPort(
+  options: {
+    failUpdate?: (input: Record<string, unknown>) => boolean
+    failCreate?: boolean
+    boardLive?: boolean
+  } = {},
+) {
   const calls: Call[] = []
   const tasks = new Map<string, RuntimeTeamTask>()
   let next = 1
@@ -42,9 +49,22 @@ function stubPort(options: { failUpdate?: (input: Record<string, unknown>) => bo
       if (options.failUpdate?.(input as Record<string, unknown>)) throw new Error("stale board revision")
       const current = tasks.get(input.taskId)
       if (!current) throw new Error(`unknown board task ${input.taskId}`)
-      const updated = task(current.id, current.revision + 1)
+      const status =
+        input.action === "claim"
+          ? "in_progress"
+          : input.action === "release"
+            ? "pending"
+            : input.action === "complete"
+              ? "completed"
+              : input.action === "delete"
+                ? "deleted"
+                : current.status
+      const updated = task(current.id, current.revision + 1, status)
       tasks.set(current.id, updated)
       return { live: true, task: updated }
+    },
+    async readTasks() {
+      return { live: options.boardLive ?? true, tasks: [...tasks.values()] }
     },
   }
   return { port, calls, tasks }
@@ -400,5 +420,50 @@ describe("M11-B-3 board-backed plan adapter", () => {
     })
     expect(recoverInterruptedPlans().resumed.map((entry) => entry.planId)).not.toContain(plan.planId)
     expect(TaskPlan.status(plan.planId).steps[0].status).toBe("running")
+  })
+
+  test("host recovery releases a board task before requeueing the product step", async () => {
+    const { port, calls } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "board recovery plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "build", { workerSessionID: "ses_test" }, port)
+    if (!claimed.ok) throw new Error("claim failed")
+    const step = TaskRegistry.list().find((task) => task.id === `${plan.planId}:build`)!
+    TaskRegistry.update(step.id, {
+      payload: { ...(step.payload as object), leaseExpiresAt: Date.now() - 1_000 } as never,
+    })
+    const recovered = await recoverInterruptedBoardPlans({ port })
+    expect(recovered.resumed.map((entry) => entry.planId)).toContain(plan.planId)
+    expect(TaskPlan.status(plan.planId).steps[0].status).toBe("queued")
+    expect(calls.some((call) => call.kind === "update" && call.input.action === "release")).toBe(true)
+  })
+
+  test("host recovery defers a cold board instead of requeueing", async () => {
+    const { port, calls } = stubPort({ boardLive: false })
+    const plan = await createBoardPlan(
+      {
+        title: "cold recovery plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "build", { workerSessionID: "ses_test" }, port)
+    if (!claimed.ok) throw new Error("claim failed")
+    const step = TaskRegistry.list().find((task) => task.id === `${plan.planId}:build`)!
+    TaskRegistry.update(step.id, {
+      payload: { ...(step.payload as object), leaseExpiresAt: Date.now() - 1_000 } as never,
+    })
+    const recovered = await recoverInterruptedBoardPlans({ port })
+    expect(recovered.resumed).toEqual([])
+    expect(recovered.deferred).toContain(plan.planId)
+    expect(TaskPlan.status(plan.planId).steps[0].status).toBe("running")
+    expect(calls.some((call) => call.kind === "update" && call.input.action === "release")).toBe(false)
   })
 })
