@@ -1,11 +1,13 @@
 import { For, Show } from "solid-js"
 import type { JSX } from "solid-js"
+import type { AgentTaskPlan } from "@/context/agent-task"
 import type { RuntimeAgentInstance, RuntimeTrace } from "@/utils/runtime-composition"
 import { useTaskText } from "./text"
 
 export type AgentInspectorProps = {
   instance: RuntimeAgentInstance
   trace?: RuntimeTrace
+  plans?: AgentTaskPlan[]
   loading?: boolean
   error?: string
   t?: (key: string, params?: Record<string, string | number>) => string
@@ -13,6 +15,14 @@ export type AgentInspectorProps = {
 }
 
 const clip = (value: string, max = 2000) => (value.length > max ? `${value.slice(0, max)}…` : value)
+const jsonText = (value: unknown) => {
+  if (typeof value === "string") return clip(value, 500)
+  try {
+    return clip(JSON.stringify(value) ?? String(value), 500)
+  } catch {
+    return clip(String(value), 500)
+  }
+}
 
 /**
  * M11-C-2 Inspector read surface.
@@ -37,6 +47,21 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
       default:
         return undefined
     }
+  }
+  const matchPlan = () => {
+    const plans = props.plans ?? []
+    const product = props.instance.productSessionID
+    const runtime = props.instance.runtimeInstanceID
+    for (const plan of plans) {
+      const step = plan.steps.find(
+        (item) =>
+          (product !== undefined && item.workerSessionID === product) ||
+          (runtime !== undefined && item.runtimeInstanceID === runtime),
+      )
+      if (step) return { plan, step }
+    }
+    const owned = plans.find((plan) => product !== undefined && plan.sessionID === product)
+    return owned === undefined ? undefined : { plan: owned, step: undefined }
   }
   return (
     <div
@@ -97,6 +122,81 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
           </div>
         </Show>
       </div>
+      <section data-agent-inspector-plan style={{ "margin-top": "8px" }}>
+        <div style={{ "font-size": "11px", "font-weight": 600 }}>{t("task.inspector.plan")}</div>
+        <Show
+          when={matchPlan()}
+          fallback={
+            <div data-agent-inspector-plan-empty style={{ "font-size": "11px" }}>
+              {t("task.inspector.noPlanStep")}
+            </div>
+          }
+        >
+          {(entry) => (
+            <>
+              <div data-agent-inspector-plan-title style={{ "font-size": "11px" }}>
+                {entry().plan.title ?? entry().plan.planId}
+              </div>
+              <div style={{ "font-size": "11px" }}>
+                {t("task.inspector.planAcceptance")} {entry().plan.acceptance}
+              </div>
+              <Show when={entry().step}>
+                {(step) => (
+                  <div data-agent-inspector-plan-step={step().stepId} style={{ "margin-top": "4px", "font-size": "11px" }}>
+                    <div>
+                      {t("task.inspector.planStep")} {step().spec.title} · {step().status}
+                    </div>
+                    <div data-agent-inspector-attempts>
+                      {t("task.inspector.attempts")} {step().attempts}/{step().maxAttempts}
+                    </div>
+                    <Show when={step().lastError}>
+                      <div data-agent-inspector-last-error>
+                        {t("task.inspector.lastError")} {step().lastError}
+                      </div>
+                    </Show>
+                    <Show when={step().verification}>
+                      {(verification) => (
+                        <div data-agent-inspector-verification>
+                          <div>
+                            {t("task.inspector.verification")}{" "}
+                            {verification().passed ? t("task.inspector.passed") : t("task.inspector.failed")}
+                          </div>
+                          <Show when={verification().detail}>
+                            <div style={{ "white-space": "pre-wrap" }}>{clip(verification().detail ?? "")}</div>
+                          </Show>
+                          <Show when={verification().command}>
+                            <div style={{ "white-space": "pre-wrap" }}>{clip(verification().command ?? "")}</div>
+                          </Show>
+                          <Show when={verification().evidence}>
+                            <div data-agent-inspector-evidence>
+                              {t("task.inspector.evidence")} {verification().evidence}
+                            </div>
+                          </Show>
+                          <Show when={verification().evidenceId}>
+                            <div data-agent-inspector-evidence-id>
+                              {t("task.inspector.evidence")} {verification().evidenceId}
+                            </div>
+                          </Show>
+                        </div>
+                      )}
+                    </Show>
+                    <div data-agent-inspector-checkpoints>
+                      {t("task.inspector.checkpoints")} {step().checkpoints.length}
+                    </div>
+                    <For each={step().checkpoints}>
+                      {(checkpoint, index) => (
+                        <div data-agent-inspector-checkpoint={index()} style={{ "white-space": "pre-wrap" }}>
+                          {jsonText(checkpoint)}
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                )}
+              </Show>
+            </>
+          )}
+        </Show>
+      </section>
       <Show when={props.loading}>
         <div data-agent-inspector-loading style={{ "margin-top": "6px", "font-size": "11px" }}>
           {t("task.inspector.loading")}

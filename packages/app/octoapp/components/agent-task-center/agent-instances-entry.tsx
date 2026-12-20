@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "@solidjs/router"
 import { Popover } from "@opencode-ai/ui/popover"
 import { useSync } from "@/context/sync"
 import { useLanguage } from "@/context/language"
+import type { AgentTaskList } from "@/context/agent-task"
 import type { RuntimeAgentInstance, RuntimeAgentInstances, RuntimeTrace } from "@/utils/runtime-composition"
 import { AgentInspector } from "./agent-inspector"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
@@ -27,6 +28,8 @@ export type AgentInstancesEntryViewProps = {
   onOpenSession?: (sessionID: string) => void
   /** Backend trace read for the Inspector; absent in isolated mounts. */
   traceFor?: (sessionID: string) => Promise<RuntimeTrace>
+  /** Plan read for the Inspector; absent in isolated mounts. */
+  plansFor?: (sessionIDs: string[]) => Promise<AgentTaskList>
 }
 
 /**
@@ -46,6 +49,17 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       return { instanceID: instance.id, sessionID }
     },
     async (source) => props.traceFor?.(source.sessionID),
+  )
+  const [plans] = createResource(
+    () => {
+      const instance = selected()
+      if (instance === undefined || props.plansFor === undefined) return undefined
+      const sessionIDs = [props.sessionID, instance.productSessionID].filter(
+        (sessionID): sessionID is string => sessionID !== undefined,
+      )
+      return sessionIDs.length === 0 ? undefined : { instanceID: instance.id, sessionIDs }
+    },
+    async (source) => props.plansFor?.(source.sessionIDs),
   )
   return (
     <Show when={props.count > 0}>
@@ -92,6 +106,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
               <AgentInspector
                 instance={instance()}
                 trace={trace()}
+                plans={plans()?.items}
                 loading={trace.loading}
                 error={trace.error === undefined ? undefined : String(trace.error)}
                 t={props.t}
@@ -161,6 +176,7 @@ export function AgentInstancesEntry(
       sessionTitle={sessionTitle}
       onOpenSession={props.onOpenSession ?? ((id) => navigate?.(`/make/${id}`))}
       traceFor={composition === undefined ? undefined : (sessionID) => composition.trace(sessionID)}
+      plansFor={composition === undefined ? undefined : (sessionIDs) => composition.agentTasks(sessionIDs)}
     />
   )
 }

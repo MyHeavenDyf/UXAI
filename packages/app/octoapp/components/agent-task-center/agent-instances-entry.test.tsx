@@ -3,6 +3,7 @@ import { plugin } from "bun"
 import solid from "vite-plugin-solid"
 import { createComponent, type JSX } from "solid-js"
 import { render } from "solid-js/web"
+import type { AgentTaskPlan } from "../../context/agent-task"
 import type { RuntimeAgentInstances, RuntimeTrace } from "../../utils/runtime-composition"
 
 // Bun's default JSX transform is React's; compile the two Solid views used by
@@ -81,6 +82,31 @@ const trace: RuntimeTrace = {
   hasMore: false,
 }
 
+const plan: AgentTaskPlan = {
+  planId: "plan-1",
+  title: "Release",
+  sessionID: "ses_owner",
+  acceptance: "pending",
+  milestones: [],
+  counts: { queued: 0, running: 1, succeeded: 0, failed: 0, cancelled: 0 },
+  steps: [
+    {
+      stepId: "build",
+      taskId: "task:build",
+      spec: { id: "build", title: "build" },
+      status: "running",
+      blocked: false,
+      attempts: 2,
+      maxAttempts: 3,
+      verificationRequired: true,
+      checkpoints: [{ at: 1 }],
+      verification: { passed: true, kind: "manual", detail: "verified", evidence: "ev-1" },
+      resumeBlocked: false,
+      workerSessionID: "ses_a",
+    },
+  ],
+}
+
 const waitFor = async (check: () => boolean, timeout = 2000) => {
   const deadline = Date.now() + timeout
   while (!check() && Date.now() < deadline) await Bun.sleep(10)
@@ -134,6 +160,7 @@ describe("agent instances titlebar entry", () => {
 
   test("opens the Inspector from a topology node and renders the backend trace", async () => {
     const traceFor = mock(async () => trace)
+    const plansFor = mock(async () => ({ items: [plan] }))
     const root = document.createElement("div")
     document.body.appendChild(root)
     const dispose = render(
@@ -145,6 +172,7 @@ describe("agent instances titlebar entry", () => {
           sessionID: "ses_owner",
           instances,
           traceFor,
+          plansFor,
         }),
       root,
     )
@@ -160,6 +188,8 @@ describe("agent instances titlebar entry", () => {
       expect(root.querySelector('[data-agent-inspector-turn="1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-tool-call="call-1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-message="message-1"]')).not.toBeNull()
+      expect(plansFor).toHaveBeenCalledWith(["ses_owner", "ses_a"])
+      expect(await waitFor(() => root.querySelector('[data-agent-inspector-plan-step="build"]') !== null)).toBe(true)
     } finally {
       dispose()
       root.remove()

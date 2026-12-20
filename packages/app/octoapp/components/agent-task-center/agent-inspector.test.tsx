@@ -3,6 +3,7 @@ import { plugin } from "bun"
 import solid from "vite-plugin-solid"
 import { createComponent } from "solid-js"
 import { render } from "solid-js/web"
+import type { AgentTaskPlan } from "../../context/agent-task"
 import type { RuntimeAgentInstance, RuntimeTrace } from "../../utils/runtime-composition"
 
 const transform = solid({ hot: false }).transform
@@ -66,6 +67,32 @@ const trace: RuntimeTrace = {
   hasMore: false,
 }
 
+const plan: AgentTaskPlan = {
+  planId: "plan-1",
+  title: "Release",
+  sessionID: "ses_owner",
+  acceptance: "pending",
+  milestones: [],
+  counts: { queued: 0, running: 1, succeeded: 0, failed: 0, cancelled: 0 },
+  steps: [
+    {
+      stepId: "build",
+      taskId: "task:build",
+      spec: { id: "build", title: "build" },
+      status: "running",
+      blocked: false,
+      attempts: 2,
+      maxAttempts: 3,
+      verificationRequired: true,
+      lastError: "retry",
+      checkpoints: [{ at: 1, note: "checkpoint" }],
+      verification: { passed: true, kind: "manual", detail: "verified", evidence: "ev-1", evidenceId: "evidence-1" },
+      resumeBlocked: false,
+      workerSessionID: "ses_a",
+    },
+  ],
+}
+
 const mount = (props: Partial<Parameters<typeof AgentInspector>[0]>) => {
   const root = document.createElement("div")
   document.body.appendChild(root)
@@ -78,7 +105,7 @@ const mount = (props: Partial<Parameters<typeof AgentInspector>[0]>) => {
 
 describe("agent inspector", () => {
   test("renders backend turns, tool calls and messages", () => {
-    const { root, dispose } = mount({ trace })
+    const { root, dispose } = mount({ trace, plans: [plan] })
     try {
       expect(root.querySelector("[data-agent-inspector-instance]")).not.toBeNull()
       expect(root.querySelector("[data-agent-inspector-model]")?.textContent).toContain("octo-m10")
@@ -90,6 +117,10 @@ describe("agent inspector", () => {
       expect(root.querySelector('[data-agent-inspector-step="1:1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-tool-call="call-1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-message="message-1"]')).not.toBeNull()
+      expect(root.querySelector('[data-agent-inspector-plan-step="build"]')).not.toBeNull()
+      expect(root.querySelector("[data-agent-inspector-attempts]")?.textContent).toContain("2/3")
+      expect(root.querySelector("[data-agent-inspector-checkpoints]")?.textContent).toContain("1")
+      expect(root.querySelector("[data-agent-inspector-evidence]")?.textContent).toContain("ev-1")
       expect(root.textContent).toContain("bash")
       expect(root.textContent).toContain("ok")
     } finally {

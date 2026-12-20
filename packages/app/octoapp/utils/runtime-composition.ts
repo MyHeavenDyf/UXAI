@@ -10,6 +10,7 @@
  */
 import { useServer } from "@/context/server"
 import { authTokenFromCredentials } from "@/utils/server"
+import type { AgentTaskList } from "@/context/agent-task"
 
 /** `sessionStats` projection unit (whole-log counts and wall times). */
 export type SessionStats = {
@@ -69,6 +70,7 @@ export type RuntimeAgentInstance = {
   queued?: boolean
   provider?: string
   model?: string
+  runtimeInstanceID?: string
   currentStep?: { turn: number; step: number }
   goal?: { objective?: string; phase?: string }
   currentTask?: { id: string; subject: string; status: string; revision?: number }
@@ -247,6 +249,11 @@ export function useRuntimeComposition() {
     trace(sessionID: string, fromSeq = 0, limit = 500) {
       return request<RuntimeTrace>(
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/trace?fromSeq=${fromSeq}&limit=${limit}`,
+      )
+    },
+    agentTasks(sessionIDs: readonly string[], limit = 200) {
+      return request<AgentTaskList>(
+        `/agent-tasks?sessionIDs=${encodeURIComponent(sessionIDs.join(","))}&limit=${limit}`,
       )
     },
   }
