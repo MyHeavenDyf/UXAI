@@ -13,6 +13,17 @@ export type AgentDeliverablesProps = {
   downloading?: string
   downloadError?: string
   onDownload?: (file: string) => void
+  preview?: {
+    path: string
+    kind: "html" | "image"
+    content: string
+    encoding?: "base64"
+    mimeType?: string
+  }
+  previewing?: string
+  previewError?: string
+  onPreview?: (file: string) => void
+  onClosePreview?: () => void
   t?: (key: string, params?: Record<string, string | number>) => string
 }
 
@@ -33,6 +44,19 @@ const resultFiles = (value: unknown): string[] => {
   if (value === null || typeof value !== "object") return []
   const files = (value as { files?: unknown }).files
   return Array.isArray(files) ? files.filter((file): file is string => typeof file === "string") : []
+}
+
+export const previewKind = (file: string): "html" | "image" | undefined => {
+  const lower = file.split("?")[0]?.toLowerCase() ?? file.toLowerCase()
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) return "html"
+  if (/\.(png|jpe?g|gif|webp|svg|bmp)$/.test(lower)) return "image"
+  return undefined
+}
+
+const previewSrc = (preview: NonNullable<AgentDeliverablesProps["preview"]>) => {
+  const mime = preview.mimeType ?? (preview.kind === "html" ? "text/html" : "image/png")
+  if (preview.encoding === "base64") return `data:${mime};base64,${preview.content}`
+  return `data:${mime};charset=utf-8,${encodeURIComponent(preview.content)}`
 }
 
 /**
@@ -96,6 +120,52 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                 {t("task.deliverables.downloadError", { reason: props.downloadError ?? "" })}
               </div>
             </Show>
+            <Show when={props.previewError}>
+              <div
+                data-agent-deliverable-preview-error
+                style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)" }}
+              >
+                {t("task.deliverables.previewError", { reason: props.previewError ?? "" })}
+              </div>
+            </Show>
+            <Show when={props.preview}>
+              {(preview) => (
+                <div data-agent-deliverable-preview style={{ "margin-top": "6px", "font-size": "11px" }}>
+                  <div style={{ display: "flex", "align-items": "center", gap: "6px" }}>
+                    <span style={{ "font-weight": 600 }}>{preview().path}</span>
+                    <Show when={props.onClosePreview !== undefined}>
+                      <button
+                        type="button"
+                        data-agent-deliverable-preview-close
+                        onClick={() => props.onClosePreview?.()}
+                        style={{ "font-size": "10px", cursor: "pointer" }}
+                      >
+                        {t("task.deliverables.closePreview")}
+                      </button>
+                    </Show>
+                  </div>
+                  <Show
+                    when={preview().kind === "html"}
+                    fallback={
+                      <img
+                        data-agent-deliverable-preview-image
+                        src={previewSrc(preview())}
+                        alt={preview().path}
+                        style={{ "max-width": "100%", "max-height": "240px", "margin-top": "4px" }}
+                      />
+                    }
+                  >
+                    <iframe
+                      data-agent-deliverable-preview-frame
+                      title={preview().path}
+                      sandbox="allow-scripts"
+                      srcdoc={preview().content}
+                      style={{ width: "100%", height: "260px", border: "1px solid var(--octo-border-divider)", "margin-top": "4px" }}
+                    />
+                  </Show>
+                </div>
+              )}
+            </Show>
             <For each={current().steps}>
               {(step) => (
                 <div
@@ -132,6 +202,19 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                                 {props.downloading === file
                                   ? t("task.deliverables.downloading")
                                   : t("task.deliverables.download")}
+                              </button>
+                            </Show>
+                            <Show when={props.onPreview !== undefined && previewKind(file) !== undefined}>
+                              <button
+                                type="button"
+                                data-agent-deliverable-preview-button
+                                disabled={props.previewing === file}
+                                onClick={() => props.onPreview?.(file)}
+                                style={{ "font-size": "10px", cursor: "pointer", "margin-left": "4px" }}
+                              >
+                                {props.previewing === file
+                                  ? t("task.deliverables.previewing")
+                                  : t("task.deliverables.preview")}
                               </button>
                             </Show>
                           </div>

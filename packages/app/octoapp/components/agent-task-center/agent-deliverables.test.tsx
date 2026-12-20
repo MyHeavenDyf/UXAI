@@ -48,7 +48,7 @@ const plan: AgentTaskPlan = {
       stepId: "build",
       title: "build",
       workerSessionID: "ses_a",
-      result: { files: ["dist/app.zip"] },
+      result: { files: ["dist/app.zip", "dist/index.html"] },
       verification: {
         passed: true,
         kind: "manual",
@@ -146,6 +146,32 @@ describe("agent deliverables", () => {
     } finally {
       failed.dispose()
       failed.root.remove()
+    }
+  })
+
+  test("previews an HTML result file and closes the preview", () => {
+    const onPreview = mock(() => {})
+    const onClosePreview = mock(() => {})
+    const { root, dispose } = mount({
+      onPreview,
+      onClosePreview,
+      preview: { path: "dist/index.html", kind: "html", content: "<h1>Preview</h1>" },
+    })
+    try {
+      const buttons = root.querySelectorAll("[data-agent-deliverable-preview-button]")
+      expect(buttons).toHaveLength(1)
+      const preview = buttons[0] as HTMLButtonElement | undefined
+      preview?.click()
+      expect(onPreview).toHaveBeenCalledWith("dist/index.html")
+      const frame = root.querySelector("[data-agent-deliverable-preview-frame]")
+      expect(frame).not.toBeNull()
+      expect(frame?.getAttribute("srcdoc")).toContain("Preview")
+      const close = root.querySelector("[data-agent-deliverable-preview-close]") as HTMLButtonElement | null
+      close?.click()
+      expect(onClosePreview).toHaveBeenCalled()
+    } finally {
+      dispose()
+      root.remove()
     }
   })
 

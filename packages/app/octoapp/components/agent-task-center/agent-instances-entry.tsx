@@ -19,7 +19,7 @@ import type {
 import { AgentInspector } from "./agent-inspector"
 import { AgentTimeline, planTimelineEvents } from "./agent-timeline"
 import { AgentDag } from "./agent-dag"
-import { AgentDeliverables } from "./agent-deliverables"
+import { AgentDeliverables, previewKind } from "./agent-deliverables"
 import { AgentUsage, type AgentUsageEntry } from "./agent-usage"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
@@ -90,6 +90,15 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [approveError, setApproveError] = createSignal<string>()
   const [downloading, setDownloading] = createSignal<string>()
   const [downloadError, setDownloadError] = createSignal<string>()
+  const [preview, setPreview] = createSignal<{
+    path: string
+    kind: "html" | "image"
+    content: string
+    encoding?: "base64"
+    mimeType?: string
+  }>()
+  const [previewing, setPreviewing] = createSignal<string>()
+  const [previewError, setPreviewError] = createSignal<string>()
   const workspaceDirectory = () =>
     props.instances?.instances.find((candidate) => candidate.delegationDepth === 0)?.cwd ??
     props.instances?.instances[0]?.cwd
@@ -218,6 +227,27 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       setDownloadError(String(error))
     } finally {
       setDownloading(undefined)
+    }
+  }
+  const previewFile = async (path: string) => {
+    if (props.fileFor === undefined) return
+    setPreviewing(path)
+    setPreviewError(undefined)
+    try {
+      const file = await props.fileFor(path, workspaceDirectory())
+      const kind = previewKind(path)
+      if (kind === undefined) return
+      setPreview({
+        path,
+        kind,
+        content: file.content,
+        ...(file.encoding === undefined ? {} : { encoding: file.encoding }),
+        ...(file.mimeType === undefined ? {} : { mimeType: file.mimeType }),
+      })
+    } catch (error) {
+      setPreviewError(String(error))
+    } finally {
+      setPreviewing(undefined)
     }
   }
   createEffect(() => {
@@ -380,6 +410,11 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     downloading={downloading()}
                     downloadError={downloadError()}
                     onDownload={props.fileFor === undefined ? undefined : download}
+                    preview={preview()}
+                    previewing={previewing()}
+                    previewError={previewError()}
+                    onPreview={props.fileFor === undefined ? undefined : previewFile}
+                    onClosePreview={() => setPreview(undefined)}
                     t={props.t}
                   />
                 </Show>
