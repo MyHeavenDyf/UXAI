@@ -1,0 +1,119 @@
+import { describe, expect, test } from "bun:test"
+import { plugin } from "bun"
+import solid from "vite-plugin-solid"
+import { createComponent } from "solid-js"
+import { render } from "solid-js/web"
+import type { RuntimeAgentInstance, RuntimeTrace } from "../../utils/runtime-composition"
+
+const transform = solid({ hot: false }).transform
+if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
+plugin({
+  name: "agent-inspector-dom-test",
+  setup(build) {
+    build.onLoad({ filter: /agent-inspector\.tsx$/ }, async (args) => {
+      const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
+      if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string") {
+        throw new Error("Solid view could not be compiled")
+      }
+      return { contents: result.code, loader: "ts" }
+    })
+  },
+})
+
+const { AgentInspector } = await import("./agent-inspector")
+
+const instance: RuntimeAgentInstance = {
+  id: "dsh:a",
+  productSessionID: "ses_a",
+  preset: "octo_make",
+  agent: "octo_make",
+  status: "running",
+  live: true,
+}
+
+const trace: RuntimeTrace = {
+  sessionID: "ses_a",
+  dshSessionID: "dsh:a",
+  fromSeq: 0,
+  limit: 500,
+  events: [],
+  messages: [
+    { id: "message-1", role: "user", seq: 1, time: 1, text: "probe" },
+    {
+      id: "tool-message-1",
+      role: "tool",
+      seq: 2,
+      time: 2,
+      text: "",
+      tool: { callId: "call-1", name: "bash", arguments: "ls", output: "ok" },
+    },
+  ],
+  trace: {
+    turns: [
+      {
+        turn: 1,
+        steps: [{ turn: 1, step: 1, assistantSeqs: [1], toolCallIds: ["call-1"] }],
+      },
+    ],
+    toolCalls: [{ callId: "call-1", name: "bash", arguments: "ls", output: "ok", isError: false }],
+  },
+  nextFromSeq: 3,
+  hasMore: false,
+}
+
+const mount = (props: Partial<Parameters<typeof AgentInspector>[0]>) => {
+  const root = document.createElement("div")
+  document.body.appendChild(root)
+  const dispose = render(
+    () => createComponent(AgentInspector, { instance, ...props }),
+    root,
+  )
+  return { root, dispose }
+}
+
+describe("agent inspector", () => {
+  test("renders backend turns, tool calls and messages", () => {
+    const { root, dispose } = mount({ trace })
+    try {
+      expect(root.querySelector("[data-agent-inspector-instance]")).not.toBeNull()
+      expect(root.querySelector('[data-agent-inspector-turn="1"]')).not.toBeNull()
+      expect(root.querySelector('[data-agent-inspector-step="1:1"]')).not.toBeNull()
+      expect(root.querySelector('[data-agent-inspector-tool-call="call-1"]')).not.toBeNull()
+      expect(root.querySelector('[data-agent-inspector-message="message-1"]')).not.toBeNull()
+      expect(root.textContent).toContain("bash")
+      expect(root.textContent).toContain("ok")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("shows loading, error and empty states without inventing a trace", () => {
+    const loading = mount({ loading: true })
+    try {
+      expect(loading.root.querySelector("[data-agent-inspector-loading]")).not.toBeNull()
+      expect(loading.root.querySelector("[data-agent-inspector-turns]")).toBeNull()
+    } finally {
+      loading.dispose()
+      loading.root.remove()
+    }
+
+    const error = mount({ error: "boom" })
+    try {
+      expect(error.root.querySelector("[data-agent-inspector-error]")?.textContent).toContain("boom")
+      expect(error.root.querySelector("[data-agent-inspector-turns]")).toBeNull()
+    } finally {
+      error.dispose()
+      error.root.remove()
+    }
+
+    const empty = mount({})
+    try {
+      expect(empty.root.querySelector("[data-agent-inspector-empty]")).not.toBeNull()
+      expect(empty.root.querySelector("[data-agent-inspector-turns]")).toBeNull()
+    } finally {
+      empty.dispose()
+      empty.root.remove()
+    }
+  })
+})

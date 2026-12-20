@@ -77,6 +77,64 @@ export type RuntimeAgentInstances = {
   instances: RuntimeAgentInstance[]
 }
 
+/** One step of the backend-built Inspector trace. */
+export type RuntimeTraceStep = {
+  turn: number
+  step: number
+  startSeq?: number
+  endSeq?: number
+  assistantSeqs: number[]
+  toolCallIds: string[]
+  usage?: unknown
+}
+
+/** One turn of the backend-built Inspector trace. */
+export type RuntimeTraceTurn = {
+  turn: number
+  startSeq?: number
+  endSeq?: number
+  reason?: unknown
+  steps: RuntimeTraceStep[]
+}
+
+/** One paired or orphan tool call of the backend-built Inspector trace. */
+export type RuntimeTraceToolCall = {
+  callId: string
+  name: string
+  arguments: string
+  callSeq?: number
+  resultSeq?: number
+  output?: string
+  isError?: boolean
+  error?: unknown
+  turn?: number
+  step?: number
+}
+
+/** One backend-built conversation message in a trace page. */
+export type RuntimeTraceMessage = {
+  id: string
+  role: "user" | "assistant" | "tool"
+  seq: number
+  time: number
+  text: string
+  tool?: { callId: string; name: string; arguments: string; output?: string; isError?: boolean }
+}
+
+/** The Inspector trace page returned by the experimental runtime surface. */
+export type RuntimeTrace = {
+  sessionID: string
+  dshSessionID: string
+  fromSeq: number
+  limit: number
+  events: unknown[]
+  eventState?: unknown
+  messages: RuntimeTraceMessage[]
+  trace: { turns: RuntimeTraceTurn[]; toolCalls: RuntimeTraceToolCall[] }
+  nextFromSeq: number
+  hasMore: boolean
+}
+
 /** Read one projection unit out of a snapshot; `undefined` when it is absent. */
 export function projectionUnit<T>(snapshot: RuntimeProjection | undefined, unit: string): T | undefined {
   const value = snapshot?.values?.[unit]
@@ -179,6 +237,11 @@ export function useRuntimeComposition() {
     agentInstances(sessionID: string) {
       return request<RuntimeAgentInstances>(
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/agent-instances`,
+      )
+    },
+    trace(sessionID: string, fromSeq = 0, limit = 500) {
+      return request<RuntimeTrace>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/trace?fromSeq=${fromSeq}&limit=${limit}`,
       )
     },
   }

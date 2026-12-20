@@ -3,7 +3,8 @@ import { useNavigate, useParams } from "@solidjs/router"
 import { Popover } from "@opencode-ai/ui/popover"
 import { useSync } from "@/context/sync"
 import { useLanguage } from "@/context/language"
-import type { RuntimeAgentInstances } from "@/utils/runtime-composition"
+import type { RuntimeAgentInstance, RuntimeAgentInstances, RuntimeTrace } from "@/utils/runtime-composition"
+import { AgentInspector } from "./agent-inspector"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
 
 /** The titlebar is mounted above the per-session SyncProvider. */
@@ -24,6 +25,8 @@ export type AgentInstancesEntryViewProps = {
   t?: (key: string, params?: Record<string, string | number>) => string
   sessionTitle?: (sessionID: string) => string | undefined
   onOpenSession?: (sessionID: string) => void
+  /** Backend trace read for the Inspector; absent in isolated mounts. */
+  traceFor?: (sessionID: string) => Promise<RuntimeTrace>
 }
 
 /**
@@ -33,6 +36,17 @@ export type AgentInstancesEntryViewProps = {
  */
 export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [shown, setShown] = createSignal(false)
+  const [selected, setSelected] = createSignal<RuntimeAgentInstance>()
+  const [trace] = createResource(
+    () => {
+      const instance = selected()
+      if (instance === undefined || props.traceFor === undefined) return undefined
+      const sessionID =
+        instance.productSessionID ?? (instance.id.startsWith("dsh:") ? instance.id.slice("dsh:".length) : instance.id)
+      return { instanceID: instance.id, sessionID }
+    },
+    async (source) => props.traceFor?.(source.sessionID),
+  )
   return (
     <Show when={props.count > 0}>
       <Popover
@@ -71,7 +85,20 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
             t={props.t}
             sessionTitle={props.sessionTitle}
             onOpenSession={props.onOpenSession}
+            onInspect={props.traceFor === undefined ? undefined : (instance) => setSelected(instance)}
           />
+          <Show when={selected()}>
+            {(instance) => (
+              <AgentInspector
+                instance={instance()}
+                trace={trace()}
+                loading={trace.loading}
+                error={trace.error === undefined ? undefined : String(trace.error)}
+                t={props.t}
+                onClose={() => setSelected(undefined)}
+              />
+            )}
+          </Show>
         </div>
       </Popover>
     </Show>
@@ -133,6 +160,7 @@ export function AgentInstancesEntry(
       t={language.t}
       sessionTitle={sessionTitle}
       onOpenSession={props.onOpenSession ?? ((id) => navigate?.(`/make/${id}`))}
+      traceFor={composition === undefined ? undefined : (sessionID) => composition.trace(sessionID)}
     />
   )
 }

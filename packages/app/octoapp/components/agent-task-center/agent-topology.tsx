@@ -1,7 +1,11 @@
 import { For, Show, createMemo, createResource } from "solid-js"
 import type { JSX } from "solid-js"
 import type { AgentTaskStatus } from "@/context/agent-task"
-import { useRuntimeComposition, type RuntimeAgentInstances } from "@/utils/runtime-composition"
+import {
+  useRuntimeComposition,
+  type RuntimeAgentInstance,
+  type RuntimeAgentInstances,
+} from "@/utils/runtime-composition"
 import type { RuntimePlan, RuntimeStep } from "./plan-runtime"
 import { useTaskText, type TaskTextKey } from "./text"
 
@@ -279,6 +283,8 @@ export function AgentTopology(props: {
   sessionTitle?: (sessionID: string) => string | undefined
   /** Opens a real session. A node whose session the store does not know is not clickable. */
   onOpenSession?: (sessionID: string) => void
+  /** Opens the M11-C-2 Inspector for the node's real agent instance. */
+  onInspect?: (instance: RuntimeAgentInstance) => void
 }): JSX.Element {
   const t = useTaskText(props.t)
   const composition = optionalRuntimeComposition()
@@ -345,6 +351,22 @@ export function AgentTopology(props: {
                   : t("task.topology.mainAgent")))
               : (props.sessionTitle?.(node.sessionID) ?? node.sessionID)
           const stateLabel = () => t(nodeStatusKey[node.status])
+          const inspect = () => {
+            const list = runtime()?.instances ?? []
+            if (node.key.startsWith("instance:")) {
+              return list.find((item) => `instance:${item.id}` === node.key)
+            }
+            if (node.key === "owner") {
+              return list.find(
+                (item) =>
+                  item.id === runtime()?.rootID ||
+                  (node.sessionID !== undefined && item.productSessionID === node.sessionID),
+              )
+            }
+            return node.sessionID === undefined
+              ? undefined
+              : list.find((item) => item.productSessionID === node.sessionID)
+          }
           return (
             <div
               data-agent-topology-node={node.key}
@@ -409,6 +431,25 @@ export function AgentTopology(props: {
                     count: node.steps.length,
                   })}
                 </span>
+                <Show when={props.onInspect !== undefined ? inspect() : undefined}>
+                  {(instance) => (
+                    <button
+                      type="button"
+                      data-agent-topology-inspect
+                      onClick={() => props.onInspect?.(instance())}
+                      style={{
+                        border: "none",
+                        background: "transparent",
+                        padding: 0,
+                        cursor: "pointer",
+                        "font-size": "11px",
+                        color: "var(--octo-brand, #0a59f7)",
+                      }}
+                    >
+                      {t("task.topology.inspect")}
+                    </button>
+                  )}
+                </Show>
               </div>
               <div style={{ "margin-top": "2px" }}>
                 <For each={node.steps}>

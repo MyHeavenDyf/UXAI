@@ -1,0 +1,173 @@
+import { For, Show } from "solid-js"
+import type { JSX } from "solid-js"
+import type { RuntimeAgentInstance, RuntimeTrace } from "@/utils/runtime-composition"
+import { useTaskText } from "./text"
+
+export type AgentInspectorProps = {
+  instance: RuntimeAgentInstance
+  trace?: RuntimeTrace
+  loading?: boolean
+  error?: string
+  t?: (key: string, params?: Record<string, string | number>) => string
+  onClose?: () => void
+}
+
+const clip = (value: string, max = 2000) => (value.length > max ? `${value.slice(0, max)}…` : value)
+
+/**
+ * M11-C-2 Inspector read surface.
+ *
+ * Identity and status come from the Agent Instance route; the conversation,
+ * turns/steps and tool calls come from the backend trace query. Unknown values
+ * stay unknown and an empty page is never rendered as a completed turn.
+ */
+export function AgentInspector(props: AgentInspectorProps): JSX.Element {
+  const t = useTaskText(props.t)
+  const label = () => props.instance.title ?? props.instance.agent ?? props.instance.preset ?? props.instance.id
+  const status = () => props.instance.status || t("task.inspector.unknown")
+  return (
+    <div
+      data-agent-inspector
+      style={{
+        "margin-top": "8px",
+        "border-top": "1px solid var(--octo-border-divider, rgba(0,0,0,0.10))",
+        "padding-top": "8px",
+        "max-height": "420px",
+        "overflow": "auto",
+      }}
+    >
+      <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", gap: "8px" }}>
+        <div style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>
+          {t("task.inspector.title")}
+        </div>
+        <Show when={props.onClose}>
+          <button
+            type="button"
+            data-agent-inspector-close
+            onClick={() => props.onClose?.()}
+            style={{ "font-size": "11px", color: "var(--octo-text-tertiary, #9a9a9a)", cursor: "pointer" }}
+          >
+            {t("task.inspector.close")}
+          </button>
+        </Show>
+      </div>
+      <div data-agent-inspector-instance={props.instance.id} style={{ "margin-top": "4px", "font-size": "12px" }}>
+        <div>{label()}</div>
+        <div style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
+          {t("task.inspector.identity")} {props.instance.id}
+        </div>
+        <div style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
+          {t("task.inspector.status")} {status()}
+        </div>
+      </div>
+      <Show when={props.loading}>
+        <div data-agent-inspector-loading style={{ "margin-top": "6px", "font-size": "11px" }}>
+          {t("task.inspector.loading")}
+        </div>
+      </Show>
+      <Show when={!props.loading && props.error}>
+        <div
+          data-agent-inspector-error
+          style={{ "margin-top": "6px", "font-size": "11px", color: "var(--octo-danger, #d93025)" }}
+        >
+          {t("task.inspector.error", { reason: props.error ?? "" })}
+        </div>
+      </Show>
+      <Show when={!props.loading && !props.error && !props.trace}>
+        <div data-agent-inspector-empty style={{ "margin-top": "6px", "font-size": "11px" }}>
+          {t("task.inspector.empty")}
+        </div>
+      </Show>
+      <Show when={!props.loading && !props.error ? props.trace : undefined}>
+        {(trace) => (
+          <>
+            <section data-agent-inspector-turns style={{ "margin-top": "8px" }}>
+              <div style={{ "font-size": "11px", "font-weight": 600 }}>{t("task.inspector.turns")}</div>
+              <Show
+                when={(trace().trace.turns?.length ?? 0) > 0}
+                fallback={<div style={{ "font-size": "11px" }}>{t("task.inspector.empty")}</div>}
+              >
+                <For each={trace().trace.turns}>
+                  {(turn) => (
+                    <div data-agent-inspector-turn={turn.turn} style={{ "margin-top": "4px" }}>
+                      <div style={{ "font-size": "11px", "font-weight": 600 }}>
+                        {t("task.inspector.turn", { turn: turn.turn })}
+                      </div>
+                      <For each={turn.steps}>
+                        {(step) => (
+                          <div
+                            data-agent-inspector-step={`${turn.turn}:${step.step}`}
+                            style={{ "margin-left": "8px", "font-size": "11px" }}
+                          >
+                            {t("task.inspector.step", { step: step.step })} ·{" "}
+                            {t("task.inspector.assistants", { count: step.assistantSeqs.length })} ·{" "}
+                            {t("task.inspector.tools", { count: step.toolCallIds.length })}
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  )}
+                </For>
+              </Show>
+            </section>
+            <section data-agent-inspector-tool-calls style={{ "margin-top": "8px" }}>
+              <div style={{ "font-size": "11px", "font-weight": 600 }}>{t("task.inspector.toolCalls")}</div>
+              <Show
+                when={(trace().trace.toolCalls?.length ?? 0) > 0}
+                fallback={<div style={{ "font-size": "11px" }}>{t("task.inspector.empty")}</div>}
+              >
+                <For each={trace().trace.toolCalls}>
+                  {(call) => (
+                    <div data-agent-inspector-tool-call={call.callId} style={{ "margin-top": "4px", "font-size": "11px" }}>
+                      <div>{t("task.inspector.toolCall", { name: call.name || t("task.inspector.unknown") })}</div>
+                      <Show when={call.arguments}>
+                        <div style={{ "white-space": "pre-wrap" }}>{clip(call.arguments)}</div>
+                      </Show>
+                      <Show when={call.output !== undefined}>
+                        <div style={{ "white-space": "pre-wrap" }}>{clip(call.output ?? "")}</div>
+                      </Show>
+                      <Show when={call.isError}>
+                        <div data-agent-inspector-tool-error style={{ color: "var(--octo-danger, #d93025)" }}>
+                          {t("task.inspector.toolError")}
+                        </div>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </Show>
+            </section>
+            <section data-agent-inspector-messages style={{ "margin-top": "8px" }}>
+              <div style={{ "font-size": "11px", "font-weight": 600 }}>{t("task.inspector.messages")}</div>
+              <Show
+                when={(trace().messages?.length ?? 0) > 0}
+                fallback={<div style={{ "font-size": "11px" }}>{t("task.inspector.empty")}</div>}
+              >
+                <For each={trace().messages}>
+                  {(message) => (
+                    <div
+                      data-agent-inspector-message={message.id}
+                      style={{ "margin-top": "4px", "font-size": "11px" }}
+                    >
+                      <div style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
+                        {message.role} · #{message.seq}
+                      </div>
+                      <div style={{ "white-space": "pre-wrap" }}>{clip(message.text)}</div>
+                      <Show when={message.tool}>
+                        {(tool) => (
+                          <div style={{ "white-space": "pre-wrap" }}>
+                            {tool().name} · {clip(tool().arguments)}
+                            {tool().output !== undefined ? `\n${clip(tool().output ?? "")}` : ""}
+                          </div>
+                        )}
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </Show>
+            </section>
+          </>
+        )}
+      </Show>
+    </div>
+  )
+}

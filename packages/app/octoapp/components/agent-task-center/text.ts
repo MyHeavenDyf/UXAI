@@ -173,6 +173,26 @@ export const taskTextFallback = {
   "task.topology.teamFailure": "Team 状态读取失败：{{reason}}",
   "task.topology.unassigned": "未分配",
   "task.topology.summary": "{{state}} · {{count}} 步",
+  "task.topology.inspect": "查看",
+
+  // ── agent inspector ─────────────────────────────────────────────────────
+  "task.inspector.title": "Agent 详情",
+  "task.inspector.close": "关闭",
+  "task.inspector.identity": "实例",
+  "task.inspector.status": "状态",
+  "task.inspector.loading": "正在读取 trace…",
+  "task.inspector.error": "Trace 不可用：{{reason}}",
+  "task.inspector.empty": "暂无 trace 数据",
+  "task.inspector.turns": "轮次",
+  "task.inspector.toolCalls": "工具调用",
+  "task.inspector.messages": "消息",
+  "task.inspector.turn": "轮次 {{turn}}",
+  "task.inspector.step": "步骤 {{step}}",
+  "task.inspector.assistants": "assistant 消息 {{count}}",
+  "task.inspector.tools": "工具 {{count}}",
+  "task.inspector.toolCall": "工具调用 {{name}}",
+  "task.inspector.toolError": "工具错误",
+  "task.inspector.unknown": "未知",
 } as const
 
 export type TaskTextKey = keyof typeof taskTextFallback

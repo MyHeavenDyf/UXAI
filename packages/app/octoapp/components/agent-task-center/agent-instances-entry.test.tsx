@@ -3,7 +3,7 @@ import { plugin } from "bun"
 import solid from "vite-plugin-solid"
 import { createComponent, type JSX } from "solid-js"
 import { render } from "solid-js/web"
-import type { RuntimeAgentInstances } from "../../utils/runtime-composition"
+import type { RuntimeAgentInstances, RuntimeTrace } from "../../utils/runtime-composition"
 
 // Bun's default JSX transform is React's; compile the two Solid views used by
 // the titlebar entry exactly like the other task-center DOM tests.
@@ -12,7 +12,7 @@ if (typeof transform !== "function") throw new Error("Solid transform is unavail
 plugin({
   name: "agent-instances-entry-dom-test",
   setup(build) {
-    build.onLoad({ filter: /agent-(?:instances-entry|topology)\.tsx$/ }, async (args) => {
+    build.onLoad({ filter: /agent-(?:instances-entry|topology|inspector)\.tsx$/ }, async (args) => {
       const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
       if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
         throw new Error("Solid view could not be compiled")
@@ -61,6 +61,32 @@ const instances: RuntimeAgentInstances = {
   ],
 }
 
+const trace: RuntimeTrace = {
+  sessionID: "ses_a",
+  dshSessionID: "dsh:a",
+  fromSeq: 0,
+  limit: 500,
+  events: [],
+  messages: [{ id: "message-1", role: "assistant", seq: 1, time: 1, text: "done" }],
+  trace: {
+    turns: [
+      {
+        turn: 1,
+        steps: [{ turn: 1, step: 1, assistantSeqs: [1], toolCallIds: ["call-1"] }],
+      },
+    ],
+    toolCalls: [{ callId: "call-1", name: "bash", arguments: "ls", output: "ok" }],
+  },
+  nextFromSeq: 2,
+  hasMore: false,
+}
+
+const waitFor = async (check: () => boolean, timeout = 2000) => {
+  const deadline = Date.now() + timeout
+  while (!check() && Date.now() < deadline) await Bun.sleep(10)
+  return check()
+}
+
 const mount = (input: { count: number; instances?: RuntimeAgentInstances }) => {
   const root = document.createElement("div")
   document.body.appendChild(root)
@@ -100,6 +126,40 @@ describe("agent instances titlebar entry", () => {
     try {
       expect(root.querySelector("[data-agent-instances-entry]")).toBeNull()
       expect(root.textContent).toBe("")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("opens the Inspector from a topology node and renders the backend trace", async () => {
+    const traceFor = mock(async () => trace)
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(AgentInstancesEntryView, {
+          count: instances.instances.length,
+          label: "Agents",
+          title: "Agent topology",
+          sessionID: "ses_owner",
+          instances,
+          traceFor,
+        }),
+      root,
+    )
+    try {
+      const inspect = root.querySelector(
+        '[data-agent-topology-node="instance:dsh:a"] [data-agent-topology-inspect]',
+      ) as HTMLButtonElement | null
+      expect(inspect).not.toBeNull()
+      inspect?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-inspector]") !== null)).toBe(true)
+      expect(traceFor).toHaveBeenCalledWith("ses_a")
+      expect(await waitFor(() => root.querySelector('[data-agent-inspector-turn="1"]') !== null)).toBe(true)
+      expect(root.querySelector('[data-agent-inspector-turn="1"]')).not.toBeNull()
+      expect(root.querySelector('[data-agent-inspector-tool-call="call-1"]')).not.toBeNull()
+      expect(root.querySelector('[data-agent-inspector-message="message-1"]')).not.toBeNull()
     } finally {
       dispose()
       root.remove()
