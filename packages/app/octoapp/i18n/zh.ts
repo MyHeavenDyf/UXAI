@@ -1908,6 +1908,8 @@ export const dict = {
   "task.dag.listView": "列表",
   "task.dag.layersView": "分层",
   "task.dag.layer": "层 {{count}}",
+  "task.dag.lanesView": "泳道",
+  "task.dag.unassigned": "未分配",
   "task.deliverables.title": "交付与验收",
   "task.deliverables.empty": "暂无交付物",
   "task.deliverables.result": "结果",

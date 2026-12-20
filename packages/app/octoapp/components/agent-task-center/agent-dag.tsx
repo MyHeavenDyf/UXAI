@@ -25,7 +25,7 @@ const stepMatches = (step: AgentTaskStep, instance: RuntimeAgentInstance) =>
  */
 export function AgentDag(props: AgentDagProps): JSX.Element {
   const t = useTaskText(props.t)
-  const [view, setView] = createSignal<"list" | "layers">("layers")
+  const [view, setView] = createSignal<"list" | "layers" | "lanes">("layers")
   const plan = () => {
     const plans = props.plans ?? []
     const instance = props.instance
@@ -122,6 +122,15 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
     return [...grouped.entries()]
       .sort(([left], [right]) => left - right)
       .map(([layer, steps]) => ({ layer, steps }))
+  })
+  const agentLanes = createMemo(() => {
+    const steps = plan()?.steps ?? []
+    const grouped = steps.reduce((map, step) => {
+      const lane = step.workerAgent ?? step.spec.agent ?? t("task.dag.unassigned")
+      map.set(lane, [...(map.get(lane) ?? []), step])
+      return map
+    }, new Map<string, AgentTaskStep[]>())
+    return [...grouped.entries()].map(([lane, steps]) => ({ lane, steps }))
   })
   const instanceOf = (step: AgentTaskStep) =>
     props.instances?.find((instance) => stepMatches(step, instance))
@@ -256,11 +265,17 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
               >
                 {t("task.dag.layersView")}
               </button>
+              <button
+                type="button"
+                data-agent-dag-view="lanes"
+                aria-pressed={view() === "lanes"}
+                onClick={() => setView("lanes")}
+                style={{ "font-size": "10px", cursor: "pointer" }}
+              >
+                {t("task.dag.lanesView")}
+              </button>
             </div>
-            <Show
-              when={view() === "layers"}
-              fallback={<For each={current().steps}>{(step) => stepNode(step)}</For>}
-            >
+            <Show when={view() === "layers"}>
               <div
                 data-agent-dag-layers
                 style={{
@@ -285,6 +300,33 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
                   )}
                 </For>
               </div>
+            </Show>
+            <Show when={view() === "lanes"}>
+              <div
+                data-agent-dag-lanes
+                style={{
+                  display: "flex",
+                  gap: "8px",
+                  "overflow-x": "auto",
+                  "align-items": "flex-start",
+                  "margin-top": "6px",
+                }}
+              >
+                <For each={agentLanes()}>
+                  {(group) => (
+                    <div
+                      data-agent-dag-lane={group.lane}
+                      style={{ "min-width": "200px", flex: "1 1 200px" }}
+                    >
+                      <div style={{ "font-size": "10px", "font-weight": 600 }}>{group.lane}</div>
+                      <For each={group.steps}>{(step) => stepNode(step)}</For>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <Show when={view() === "list"}>
+              <For each={current().steps}>{(step) => stepNode(step)}</For>
             </Show>
           </>
         )}

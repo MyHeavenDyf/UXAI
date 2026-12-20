@@ -132,6 +132,13 @@ describe("agent plan DAG", () => {
       listToggle?.click()
       expect(root.querySelectorAll("[data-agent-dag-layer]")).toHaveLength(0)
       expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(5)
+      const lanesToggle = root.querySelector('[data-agent-dag-view="lanes"]') as HTMLButtonElement | null
+      expect(lanesToggle).not.toBeNull()
+      lanesToggle?.click()
+      expect(root.querySelector("[data-agent-dag-lanes]")).not.toBeNull()
+      expect(root.querySelectorAll("[data-agent-dag-lane]")).toHaveLength(3)
+      expect(root.querySelector('[data-agent-dag-lane="octo_make"]')?.textContent ?? "").toContain("build")
+      expect(root.querySelector('[data-agent-dag-lane="octo_review"]')?.textContent ?? "").toContain("review")
     } finally {
       dispose()
       root.remove()
