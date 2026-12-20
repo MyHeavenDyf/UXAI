@@ -35,7 +35,15 @@ const instances: RuntimeAgentInstances = {
   rootID: "dsh:root",
   requestedID: "dsh:root",
   instances: [
-    { id: "dsh:root", productSessionID: "ses_owner", preset: "octo-passthrough", status: "idle", live: true },
+    {
+      id: "dsh:root",
+      productSessionID: "ses_owner",
+      preset: "octo-passthrough",
+      status: "idle",
+      live: true,
+      cwd: "/tmp/workspace",
+      delegationDepth: 0,
+    },
     {
       id: "dsh:a",
       productSessionID: "ses_a",
@@ -215,7 +223,7 @@ describe("agent instances titlebar entry", () => {
       expect(root.querySelector('[data-agent-inspector-tool-call="call-1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-message="message-1"]')).not.toBeNull()
       expect(root.querySelector('[data-agent-inspector-attempt="1:1:1"]')).not.toBeNull()
-      expect(plansFor).toHaveBeenCalledWith(["ses_owner", "ses_a"])
+      expect(plansFor).toHaveBeenCalledWith(["ses_owner", "ses_a"], "/tmp/workspace")
       expect(await waitFor(() => root.querySelector('[data-agent-inspector-plan-step="build"]') !== null)).toBe(true)
       const timelineTab = root.querySelector('[data-agent-inspector-tab="timeline"]') as HTMLButtonElement | null
       expect(timelineTab).not.toBeNull()

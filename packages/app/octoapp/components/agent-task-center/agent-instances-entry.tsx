@@ -51,7 +51,7 @@ export type AgentInstancesEntryViewProps = {
   /** Backend trace read for the Inspector; absent in isolated mounts. */
   traceFor?: (sessionID: string, fromSeq?: number, limit?: number) => Promise<RuntimeTrace>
   /** Plan read for the Inspector; absent in isolated mounts. */
-  plansFor?: (sessionIDs: string[]) => Promise<AgentTaskList>
+  plansFor?: (sessionIDs: string[], directory?: string) => Promise<AgentTaskList>
   /** Usage/stats read for the selected agent; absent in isolated mounts. */
   usageFor?: (sessionID: string) => Promise<{ usage: RuntimeTokenUsage | null; stats?: SessionStats }>
 }
@@ -86,9 +86,12 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       const sessionIDs = [props.sessionID, instance.productSessionID].filter(
         (sessionID): sessionID is string => sessionID !== undefined,
       )
-      return sessionIDs.length === 0 ? undefined : { instanceID: instance.id, sessionIDs }
+      const directory =
+        props.instances?.instances.find((candidate) => candidate.delegationDepth === 0)?.cwd ??
+        props.instances?.instances[0]?.cwd
+      return sessionIDs.length === 0 ? undefined : { instanceID: instance.id, sessionIDs, directory }
     },
-    async (source) => props.plansFor?.(source.sessionIDs),
+    async (source) => props.plansFor?.(source.sessionIDs, source.directory),
   )
   const [usage] = createResource(
     () => {
@@ -354,7 +357,11 @@ export function AgentInstancesEntry(
       sessionTitle={sessionTitle}
       onOpenSession={props.onOpenSession ?? ((id) => navigate?.(`/make/${id}`))}
       traceFor={composition === undefined ? undefined : (sessionID) => composition.trace(sessionID)}
-      plansFor={composition === undefined ? undefined : (sessionIDs) => composition.agentTasks(sessionIDs)}
+      plansFor={
+        composition === undefined
+          ? undefined
+          : (sessionIDs, directory) => composition.agentTasks(sessionIDs, 200, directory)
+      }
       usageFor={
         composition === undefined
           ? undefined

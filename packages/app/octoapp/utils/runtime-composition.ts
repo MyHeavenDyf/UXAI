@@ -78,6 +78,8 @@ export type RuntimeAgentInstance = {
   queued?: boolean
   provider?: string
   model?: string
+  cwd?: string
+  delegationDepth?: number
   runtimeInstanceID?: string
   currentStep?: { turn: number; step: number }
   goal?: { objective?: string; phase?: string }
@@ -273,9 +275,11 @@ export function useRuntimeComposition() {
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/usage`,
       )
     },
-    agentTasks(sessionIDs: readonly string[], limit = 200) {
+    agentTasks(sessionIDs: readonly string[], limit = 200, directory?: string) {
+      const query = new URLSearchParams({ sessionIDs: sessionIDs.join(","), limit: String(limit) })
+      if (directory !== undefined && directory.length > 0) query.set("directory", directory)
       return request<AgentTaskList>(
-        `/agent-tasks?sessionIDs=${encodeURIComponent(sessionIDs.join(","))}&limit=${limit}`,
+        `/agent-tasks?${query.toString()}`,
       )
     },
   }
