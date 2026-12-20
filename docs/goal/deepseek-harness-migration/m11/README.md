@@ -208,6 +208,7 @@
 | 第三百三十五批 | `b26ffc6ad`（M11-C-2 尝试历史 GUI） | 真实新预览计划 Inspector 显示 `#1 · Succeeded` 尝试历史；无代码；四视图未做 |
 | 第三百三十六批 | `542987eb2`（M11-C-3 跨 Agent 合并） | Timeline All agents 合并家族 trace、排序并标源 Agent；app 全量 2143/278/3（10750 expect）；原始 SSE/四视图/合并 GUI 未做 |
 | 第三百三十七批 | `7ab613336`（M11-C-3 合并筛选） | 合并模式按源 Agent 过滤，与 step/type 叠加；app 全量 2143/278/3（10755 expect）；原始 SSE/四视图/合并 GUI 未做 |
+| 第三百三十八批 | `3ce48a169`（M11-C-4 滚动保留） | workbench 按 tab 记忆并恢复滚动，选中项保留；app 全量 2144/278/3（10757 expect）；完整四视图仍 BLOCKED 于受保护 make/index |
 
 ## 提交说明索引（M11 实现类提交）
 
