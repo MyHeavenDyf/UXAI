@@ -1,6 +1,6 @@
 # M11-0-14 重跑与重打包（进行中）
 
-- 日期：2026-12-19（第一百五十五～一百五十六批）；2026-12-20 刷新（第二百四十四批）
+- 日期：2026-12-19（第一百五十五～一百五十六批）；2026-12-20 刷新（第二百五十批）
 - HEAD：`0c0ad907e`（原记录）/ `199aecf3d`（2026-12-20 刷新）/ `409c02a2d`（第二百四十四批）/ `48d556617`（第二百四十九批当前产品代码）
 - 环境：`.tmp/dsh03/dsh` = DSH `0.3.0-rc.2`，`.tmp/dsh` = DSH `0.2.2-rc.5`，`.tmp/node24` = Node `24.22.3`，bun `1.3.13`
 
@@ -85,3 +85,10 @@
 - `GET /session?directory=/private/tmp/octo-at07/workspace`：无凭据 **401**、正确 Basic **200**，返回会话列表（含 `ses_d6c3076b3ffeFICRFFkTPVqOmG`）。
 - 证据：`evidence/m11-0-14/dsec2-auth-401-200.txt`。
 - 结论：server 级 Basic auth 401/200 已验证；Desktop per-launch 密码/renderer 连接、D-SEC-1① 受影响面 B/C/F/H 仍待打包后 Electron 复验。
+
+## 9. AT-13 模型切换 GUI 复验（第二百五十批，产品代码 `48d556617`）
+
+- 测试环境：clean G2 app + DSH 0.3；临时在 `/tmp/octo-at07/config/opencode/config.json` 的 `octo-at07` provider 增加第二个模型 `at07-model-2`；backend `/provider` 返回两个模型；测试后已恢复配置，未改仓库代码。
+- GUI（旧 Chrome profile，onboarding 已确认）：打开 composer 模型选择器 → `模型` 子菜单 → 列表同时出现 `AT07 Model` 与 `AT07 Model 2` → 选择 `AT07 Model 2`；composer 模型按钮与子菜单当前值均变为 `AT07 Model 2`；截图 `evidence/m11-0-14/at13-model-switch.png`。
+- 未发送新的 turn，因此“下一轮实际使用新模型”未单独验证；AT-13 的首次启动/首条消息/重启长会话恢复已有证据，持续运行（soak）仍未执行。
+- 结论：AT-13 的模型切换（GUI 选择）已验证；AT-13 全路径仍未完成。
