@@ -1,7 +1,7 @@
 # M11-B-6 / G2 工具面快照（WIP）
 
 - 日期：2026-12-20（第一百八十、二百、二百零一批）；2026-12-21（第二百五十六批刷新）
-- 状态：WIP（工具面快照 + S2 写适配/读合并/SSE/恢复证据 + 混合 dispatch job 默认开启 + 当前 HEAD `41fb1bcc7` 全量；G2 仍缺 S2 字面只读/no-step-row 收口（task-plan 写路径、`octo_plan_*` 收敛）、S3、AT-07 E-1 `starting`/plan Dock 残余与 G2 报告签署）
+- 状态：WIP（工具面快照 + S2 写适配/读合并/SSE/恢复证据 + 混合 dispatch job 默认开启 + 完整全量测于 `41fb1bcc7`；当前代码 `dd6fcc542` 仅 B-5 starting 定向；G2 仍缺 S2 字面只读/no-step-row 收口（task-plan 写路径、`octo_plan_*` 收敛）、S3、AT-07 plan Dock 残余与 G2 报告签署）
 - 命令（`packages/opencode`，真实 DSH）：
   - 0.3：`OCTO_DSH_BIN=…/dsh03/... OCTO_NODE_BIN=…/.tmp/node24 OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime/service.integration.test.ts -t "exposes the essential DSH tool surface" --timeout 300000`
   - 0.2.2：同上，`OCTO_DSH_BIN=…/.tmp/dsh/...`
@@ -34,7 +34,7 @@
 - jobs 测试：`m10-c4-s2-write-bridge.test.ts` **11 pass**；S1+S2 **35 pass**；opencode typecheck exit 0。
 - `plan.step` 仍保留作为 overlay/cache；`octo_plan_*` 9 个工具仍暴露；S3 清理与逐步下线未做。
 
-## 当前 HEAD 全量（第二百五十六批，code HEAD `41fb1bcc7`）
+## 全量复验（第二百五十六批，code HEAD `41fb1bcc7`）
 
 - 证据：`evidence/m11-b6/full-matrix-41fb1bcc7.txt`。
 - runtime 0.3 全量：**741 pass / 9 skip / 0 fail**（750 tests / 101 files，702.43s），exit 0。
@@ -45,7 +45,7 @@
 - packages/desktop 全量：**338 pass / 0 fail**（338 tests / 31 files，48.98s），exit 0。
 - typecheck：opencode / app / ui / desktop 均 exit 0。
 - 环境备注：runtime 全量应设置 `OCTO_DSH_BIN`、`OCTO_NODE_BIN`、`OPENCODE_RUNTIME=dsh`、`OPENCODE_RUNTIME_NODE_BIN`、`OPENCODE_RUNTIME_DSH_HOME`、`OCTO_TOOL_BRIDGE_TEST=1`，**不要**全局设置 `OPENCODE_RUNTIME_DSH_BIN`（集成测试自行设置；`routes.test.ts` 的未配置用例要求其未设置）。首次 0.3 全量带全局变量时出现 1 条该路由测试失败，干净重跑为 741/9/0。
-- 结论：当前 code HEAD 无新增失败；runtime 全绿。G2 仍未达成（S2/S3、AT-07 E-1 `starting`、plan Dock 受保护文件残余、最终签署）；若后续代码变化需重跑最终矩阵。
+- 结论：41fb1bcc7 全量无新增失败；runtime 全绿。第二百五十七批（`dd6fcc542`）在其后新增 E-1 starting 映射，定向验证 B-5 单元 14/0、in-tree runtime 576/240/0、真实 DSH B-5 各 2/0、service B-5 各 1/0、typecheck 0；完整全量需在最终代码重跑。G2 仍未达成（S2/S3、AT-07 plan Dock 受保护文件残余、最终签署）。
 
 ## 当前 HEAD 全量（第二百/二百零一批）
 
