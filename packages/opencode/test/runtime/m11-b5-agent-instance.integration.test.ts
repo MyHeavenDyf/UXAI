@@ -285,10 +285,23 @@ describeM11B5("M11-B-5 agent instance family (real DSH)", () => {
     expect(afterChild?.finishedAt).toBeUndefined()
     expect(afterChild?.live).not.toBe(true)
 
-    // E-1 lost: a running plan step whose worker process is gone marks that
-    // worker's instance lost, even when its DSH session is cold/unknown.
+    // E-1 recovering/lost: a running plan step with a live owner marks the
+    // worker recovering while DSH is cold; a later dead-owner step marks lost.
     const { TaskPlan } = await import("../../src/runtime/task-plan")
     const { TaskRegistry } = await import("../../src/runtime/task-registry")
+    const recoveryPlan = TaskPlan.create({
+      title: "recovering plan worker",
+      sessionID: created.id,
+      steps: [{ id: "build", title: "Build", prompt: "build it", verify: false }],
+    })
+    const recoveryStep = recoveryPlan.steps[0]
+    expect(TaskPlan.claim(recoveryPlan.planId, recoveryStep.stepId, { workerSessionID: created.id }).ok).toBe(true)
+    const recoveryTask = TaskRegistry.get(recoveryStep.taskId)!
+    TaskRegistry.update(recoveryStep.taskId, { payload: { ...(recoveryTask.payload ?? {}), attempts: 1 } })
+    const recoveryView = await getRuntimeAgentInstances(created.id)
+    const rootRecovering = recoveryView?.instances.find((item) => item.dshSessionID === rootMapping.dshSessionID)
+    expect(rootRecovering?.status).toBe("recovering")
+
     const plan = TaskPlan.create({
       title: "lost plan worker",
       sessionID: created.id,

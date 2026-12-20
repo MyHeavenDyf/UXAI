@@ -3,7 +3,7 @@ import {
   agentInstanceEnrichment,
   agentInstanceFacts,
   agentInstanceFamily,
-  agentInstancePlanLostSessions,
+  agentInstancePlanFlags,
   agentInstanceStatus,
   buildAgentInstance,
 } from "../../src/runtime/agent-instance"
@@ -131,30 +131,62 @@ describe("M11-B-5 / M10-E agent instance family and status", () => {
     expect(missing.startedAt).toBeUndefined()
   })
 
-  test("a running plan step with a dead owner marks only its worker as lost", () => {
-    const lost = agentInstancePlanLostSessions(
+  test("plan worker flags cover lost and recovering without mislabeling the owner", () => {
+    const flags = agentInstancePlanFlags(
       [
         {
           sessionID: "octo_owner",
-          steps: [{ workerSessionID: "octo_worker", status: "running", ownerAlive: false }],
+          steps: [{ workerSessionID: "octo_worker", status: "running", state: "recovering", ownerAlive: false }],
         },
         {
           sessionID: "octo_owner_2",
-          steps: [{ status: "running", ownerAlive: false }],
+          steps: [{ status: "running", state: "recovering", ownerAlive: false }],
         },
         {
           sessionID: "octo_owner_3",
-          steps: [{ workerSessionID: "octo_worker_3", status: "queued", ownerAlive: false }],
+          steps: [{ workerSessionID: "octo_worker_3", status: "queued", state: "queued", ownerAlive: false }],
         },
         {
           sessionID: "octo_owner_4",
-          steps: [{ workerSessionID: "octo_worker_4", status: "running", ownerAlive: true }],
+          steps: [{ workerSessionID: "octo_worker_4", status: "running", state: "running", ownerAlive: true }],
+        },
+        {
+          sessionID: "octo_owner_5",
+          steps: [{ workerSessionID: "octo_worker_5", status: "running", state: "recovering" }],
+        },
+        {
+          sessionID: "octo_owner_6",
+          steps: [{ workerSessionID: "octo_worker_6", status: "queued", state: "queued_after_interruption" }],
         },
       ],
-      ["octo_owner", "octo_worker", "octo_owner_2", "octo_owner_3", "octo_worker_3", "octo_owner_4", "octo_worker_4"],
+      [
+        "octo_owner",
+        "octo_worker",
+        "octo_owner_2",
+        "octo_owner_3",
+        "octo_worker_3",
+        "octo_owner_4",
+        "octo_worker_4",
+        "octo_owner_5",
+        "octo_worker_5",
+        "octo_owner_6",
+        "octo_worker_6",
+      ],
     )
-    expect([...lost].sort()).toEqual(["octo_owner_2", "octo_worker"])
+    expect([...flags.keys()].sort()).toEqual(["octo_owner_2", "octo_worker", "octo_worker_5", "octo_worker_6"])
+    expect(flags.get("octo_worker")).toEqual({ planLost: true })
+    expect(flags.get("octo_owner_2")).toEqual({ planLost: true })
+    expect(flags.get("octo_worker_5")).toEqual({ planRecovering: true })
+    expect(flags.get("octo_worker_6")).toEqual({ planRecovering: true })
+    expect(flags.get("octo_owner_5")).toBeUndefined()
     expect(agentInstanceStatus({ dshSessionID: "ses_lost", live: true, running: true, planLost: true })).toBe("lost")
+    expect(agentInstanceStatus({ dshSessionID: "ses_rec", planRecovering: true })).toBe("recovering")
+    expect(agentInstanceStatus({ dshSessionID: "ses_rec_live", live: true, running: true, planRecovering: true })).toBe(
+      "running",
+    )
+    expect(agentInstanceStatus({ dshSessionID: "ses_rec_idle", live: true, running: false, planRecovering: true })).toBe(
+      "recovering",
+    )
     expect(agentInstanceStatus({ dshSessionID: "ses_ok", live: true, running: true })).toBe("running")
   })
 })

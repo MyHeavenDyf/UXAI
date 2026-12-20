@@ -33,7 +33,7 @@ import {
   agentInstanceFacts,
   agentInstanceFamily,
   agentInstanceID,
-  agentInstancePlanLostSessions,
+  agentInstancePlanFlags,
   buildAgentInstance,
   type AgentInstanceCatalogEntry,
   type AgentInstanceFacts,
@@ -1485,7 +1485,7 @@ export async function getRuntimeAgentInstances(sessionID: string) {
   const productSessionIDs = new Set(
     facts.flatMap((fact) => (fact.productSessionID === undefined ? [] : [fact.productSessionID])),
   )
-  const planLostSessions = agentInstancePlanLostSessions(
+  const planFlags = agentInstancePlanFlags(
     TaskRegistry.list()
       .filter((task) => task.kind === "plan" && task.sessionID !== undefined && productSessionIDs.has(task.sessionID))
       .map((task) => TaskPlan.status(task.id)),
@@ -1547,9 +1547,10 @@ export async function getRuntimeAgentInstances(sessionID: string) {
       const runtimeInstance = RuntimeInstances.forSession(id)
       const turn = RuntimeTurns.get(id)
       const activity = runtimeSessionActivity(id)
+      const plan = fact.productSessionID === undefined ? undefined : planFlags.get(fact.productSessionID)
       return buildAgentInstance({
         ...fact,
-        ...(fact.productSessionID !== undefined && planLostSessions.has(fact.productSessionID) ? { planLost: true } : {}),
+        ...(plan ?? {}),
         ...(enrich.get(id) ?? {}),
         ...(activity === undefined
           ? {}

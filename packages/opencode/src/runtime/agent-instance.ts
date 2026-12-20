@@ -104,6 +104,12 @@ export type AgentInstanceFacts = {
    * DSH lifecycle field; it lets E-1 report `lost` for a lost plan worker.
    */
   planLost?: boolean
+  /**
+   * The product plan step this instance is executing is waiting for recovery
+   * (a running retry or an interrupted queued step). This is product execution
+   * evidence; DSH live/terminal evidence still takes precedence.
+   */
+  planRecovering?: boolean
 }
 
 export type RuntimeAgentInstance = {
@@ -388,6 +394,7 @@ export function agentInstanceStatus(fact: AgentInstanceFacts): AgentInstanceStat
     if (open.length > 0) return "waiting_tool"
     if (fact.running === true || fact.timing?.active !== undefined) return "running"
     if (fact.queued === true) return "queued"
+    if (fact.planRecovering === true) return "recovering"
   }
   const kind = fact.lastTurnEnd?.kind
   if (kind === "blocked" || fact.goal?.phase === "blocked") return "blocked"
@@ -395,6 +402,7 @@ export function agentInstanceStatus(fact: AgentInstanceFacts): AgentInstanceStat
   if (kind === "aborted") return "cancelled"
   if (kind === "completed" && fact.origin === "subagent") return "succeeded"
   if (active) return "idle"
+  if (fact.planRecovering === true) return "recovering"
   return "unknown"
 }
 
@@ -405,23 +413,35 @@ export function agentInstanceStatus(fact: AgentInstanceFacts): AgentInstanceStat
  * worker died. A step without an explicit worker executes in the plan owner
  * session, so the owner is the worker in that case.
  */
-export function agentInstancePlanLostSessions(
+export function agentInstancePlanFlags(
   plans: readonly {
     sessionID?: string
-    steps: readonly { workerSessionID?: string; status: string; ownerAlive?: boolean }[]
+    steps: readonly {
+      workerSessionID?: string
+      status: string
+      state: string
+      ownerAlive?: boolean
+    }[]
   }[],
   productSessionIDs: Iterable<string>,
-): Set<string> {
+): Map<string, { planLost?: true; planRecovering?: true }> {
   const wanted = new Set(productSessionIDs)
-  const lost = new Set<string>()
+  const flags = new Map<string, { planLost?: true; planRecovering?: true }>()
   for (const plan of plans) {
     for (const step of plan.steps) {
-      if (step.status !== "running" || step.ownerAlive !== false) continue
       const worker = step.workerSessionID ?? plan.sessionID
-      if (worker !== undefined && wanted.has(worker)) lost.add(worker)
+      if (worker === undefined || !wanted.has(worker)) continue
+      const current = flags.get(worker) ?? {}
+      if (step.status === "running" && step.ownerAlive === false) {
+        flags.set(worker, { ...current, planLost: true })
+        continue
+      }
+      if (step.state === "recovering" || step.state === "queued_after_interruption") {
+        flags.set(worker, { ...current, planRecovering: true })
+      }
     }
   }
-  return lost
+  return flags
 }
 
 /** One product-facing instance built from the facts above. */
