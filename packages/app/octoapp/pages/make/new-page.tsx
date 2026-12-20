@@ -79,7 +79,21 @@ export function MakeV2NewPage() {
   const projects = () => {
     const current = boot()
     if (!current) return []
-    return [current.defaultProject, ...current.projects].filter((project): project is SidebarProject => !!project)
+    const seen = new Set<string>()
+    const all = [current.defaultProject, ...current.projects].filter((project): project is SidebarProject => {
+      if (!project || seen.has(project.id)) return false
+      seen.add(project.id)
+      return true
+    })
+    const defaultProject = all.find((project) => project.kind === "default")
+    const rest = all.filter((project) => project.id !== defaultProject?.id)
+    const recent = sidebar.recentProjects()
+    const recentSet = new Set(recent)
+    const recentItems = recent
+      .map((id) => rest.find((project) => project.id === id))
+      .filter((project): project is SidebarProject => !!project)
+    const otherItems = rest.filter((project) => !recentSet.has(project.id))
+    return [...(defaultProject ? [defaultProject] : []), ...recentItems, ...otherItems]
   }
   const target = () => projects().find((project) => project.id === projectId())
   const targetGroup = () => (groupId() ? sidebar.groupSessions(groupId()!, "make")?.data?.group : undefined)
@@ -101,6 +115,7 @@ export function MakeV2NewPage() {
     setProjectId(id)
     setGroupId(undefined)
     setSelectorOpen(false)
+    sidebar.markProjectRecent(id)
     scheduleSave()
   }
   const sendableAttachments = () => attachments().filter((attachment) => !!attachment.originalPath)
@@ -211,7 +226,9 @@ export function MakeV2NewPage() {
 
   createEffect(() => {
     const id = projectId()
-    if (id) void sidebar.loadSummary(id, "make")
+    if (!id) return
+    sidebar.markProjectRecent(id)
+    void sidebar.loadSummary(id, "make")
   })
 
   onCleanup(() => {

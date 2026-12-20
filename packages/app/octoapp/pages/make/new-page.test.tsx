@@ -80,6 +80,8 @@ test("new session page requires a target and sends one submission through create
   const store = {
     bootstrap: () => bootstrap,
     error: () => undefined,
+    recentProjects: () => [],
+    markProjectRecent: () => {},
     saveDraft: async (id: string, input: unknown) => {
       draftCalls.push({ id, input })
       return { id, revision: 1, scope: "make", content: { text: "hello" } }
@@ -175,6 +177,8 @@ test("new session page can abandon an empty pending session", async () => {
   const store = {
     bootstrap: () => bootstrap,
     error: () => undefined,
+    recentProjects: () => [],
+    markProjectRecent: () => {},
     getDraft: async (id: string) => ({
       id,
       scope: "make",
@@ -269,8 +273,16 @@ function mountPage(options: {
   platform?: unknown
 }) {
   const navigateCalls: string[] = []
+  const store = {
+    recentProjects: () => [],
+    markProjectRecent: () => {},
+    expandedProject: () => false,
+    setProjectExpanded: () => {},
+    collapseAllProjects: () => {},
+    ...(options.store as Record<string, unknown>),
+  }
   const spies = [
-    spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue(options.store as never),
+    spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue(store as never),
     spyOn(sdkContext, "useGlobalSDK").mockReturnValue({
       createClient: () => options.client,
     } as never),
@@ -586,6 +598,40 @@ test("double-clicking send starts one session and one prompt", async () => {
     expect(promptCalls).toHaveLength(1)
     resolvePrompt!()
     await Bun.sleep(0)
+  } finally {
+    page.dispose()
+  }
+})
+
+test("the target selector orders explicitly recent projects before the rest", async () => {
+  const recentCalls: string[] = []
+  const recentBootstrap: GlobalSidebarBootstrapResponse = {
+    ...bootstrap,
+    projects: [project("p1", "/tmp/a"), project("p2", "/tmp/b")],
+  }
+  const store = {
+    bootstrap: () => recentBootstrap,
+    error: () => undefined,
+    recentProjects: () => ["p2"],
+    markProjectRecent: (id: string) => recentCalls.push(id),
+    loadSummary: async () => {},
+    loadGroupSessions: async () => {},
+    listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+  }
+  const page = mountPage({ store })
+  try {
+    await Bun.sleep(0)
+    const labels = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button"))
+      .map((button) => button.textContent ?? "")
+      .filter((text) => text.includes("p1") || text.includes("p2"))
+    expect(labels[0]).toContain("p2")
+    expect(labels[1]).toContain("p1")
+
+    const p1 = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("p1"),
+    )
+    p1!.click()
+    expect(recentCalls).toContain("p1")
   } finally {
     page.dispose()
   }

@@ -49,6 +49,7 @@ function SessionRow(props: { session: SidebarSession; groups?: SidebarGroup[] })
   const active = () => location.pathname === `/make/${props.session.id}`
   const canMove = () => !!props.session.groupId || (props.groups?.length ?? 0) > 0
   const open = () => {
+    sidebar.markProjectRecent(props.session.projectId)
     if (props.session.directory) server.projects.touch(props.session.directory)
     navigate(`/make/${props.session.id}`)
   }
@@ -133,13 +134,13 @@ function SessionRow(props: { session: SidebarSession; groups?: SidebarGroup[] })
 function GroupBlock(props: { group: SidebarGroup; projectId: string }) {
   const sidebar = useGlobalSidebar()
   const navigate = useNavigate()
-  const [open, setOpen] = createSignal(false)
   const [menuOpen, setMenuOpen] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
   const entry = () => sidebar.groupSessions(props.group.id, "make")
+  const open = () => sidebar.expandedGroup(props.group.id)
   const toggle = () => {
     const next = !open()
-    setOpen(next)
+    sidebar.setGroupExpanded(props.group.id, next)
     if (next) void sidebar.loadGroupSessions(props.group.id, "make")
   }
   createEffect(() => {
@@ -339,25 +340,28 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
 
 function ProjectBlock(props: {
   project: SidebarProject
+  open: boolean
+  onToggle: () => void
+  onOpen: () => void
   openRequest?: { id: string; seq: number }
 }) {
   const sidebar = useGlobalSidebar()
   const navigate = useNavigate()
-  const [open, setOpen] = createSignal(false)
   const [menuOpen, setMenuOpen] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
   const entry = () => sidebar.summary(props.project.id, "make")
   const isDefault = () => props.project.kind === "default"
+  const open = () => props.open
   const toggle = () => {
     const next = !open()
-    setOpen(next)
+    props.onToggle()
     if (next) void sidebar.loadSummary(props.project.id, "make")
   }
 
   createEffect(() => {
     const request = props.openRequest
     if (!request || request.id !== props.project.id) return
-    setOpen(true)
+    props.onOpen()
     void sidebar.loadSummary(props.project.id, "make")
   })
 
@@ -429,7 +433,10 @@ function ProjectBlock(props: {
           class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
           title="在该项目新建会话"
           aria-label="在该项目新建会话"
-          onClick={() => navigate(`/make?projectId=${encodeURIComponent(props.project.id)}`)}
+          onClick={() => {
+            sidebar.markProjectRecent(props.project.id)
+            navigate(`/make?projectId=${encodeURIComponent(props.project.id)}`)
+          }}
         >
           ＋
         </button>
@@ -749,17 +756,38 @@ export function MakeSidebarV2() {
                   )}
                 </Show>
                 <GlobalDraftSection />
-                <button
-                  type="button"
-                  class="mx-2 mb-1 flex h-[30px] items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
-                  style={{ color: "#0A59F7" }}
-                  disabled={busy()}
-                  onClick={() => void addProject()}
-                >
-                  ＋ 新建项目
-                </button>
+                <div class="mx-2 mb-1 flex items-center gap-1">
+                  <button
+                    type="button"
+                    class="flex h-[30px] items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
+                    style={{ color: "#666" }}
+                    onClick={() => {
+                      sidebar.collapseAllProjects()
+                      setOpenRequest(undefined)
+                    }}
+                  >
+                    全部收起
+                  </button>
+                  <button
+                    type="button"
+                    class="flex h-[30px] flex-1 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
+                    style={{ color: "#0A59F7" }}
+                    disabled={busy()}
+                    onClick={() => void addProject()}
+                  >
+                    ＋ 新建项目
+                  </button>
+                </div>
                 <For each={projects()}>
-                  {(project) => <ProjectBlock project={project} openRequest={openRequest()} />}
+                  {(project) => (
+                    <ProjectBlock
+                      project={project}
+                      open={sidebar.expandedProject(project.id)}
+                      onToggle={() => sidebar.setProjectExpanded(project.id, !sidebar.expandedProject(project.id))}
+                      onOpen={() => sidebar.setProjectExpanded(project.id, true)}
+                      openRequest={openRequest()}
+                    />
+                  )}
                 </For>
                 <Show when={projects().length === 0 && boot()?.migration.state === "done"}>
                   <div class="px-3 py-2 text-[12px]" style={{ color: "#999" }}>暂无项目</div>

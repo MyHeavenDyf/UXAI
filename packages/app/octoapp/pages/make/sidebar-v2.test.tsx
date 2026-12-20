@@ -110,6 +110,8 @@ const groupSessions: GlobalSidebarGroupsSessionsResponse = {
 test("read-only V2 sidebar expands projects and groups without opening a directory-scoped client", async () => {
   const [summaryData, setSummaryData] = createSignal<GlobalSidebarProjectsSummaryResponse>()
   const [groupData, setGroupData] = createSignal<GlobalSidebarGroupsSessionsResponse>()
+  const [expandedProjects, setExpandedProjects] = createSignal<Set<string>>(new Set())
+  const [expandedGroups, setExpandedGroups] = createSignal<Set<string>>(new Set())
   const navigateCalls: string[] = []
   const navigate = (to: string) => {
     navigateCalls.push(to)
@@ -126,6 +128,27 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     error: () => undefined,
     enabled: (scope: string) => scope === "make",
     projectByPath: () => undefined,
+    expandedProject: (id: string) => expandedProjects().has(id),
+    setProjectExpanded: (id: string, open: boolean) => {
+      setExpandedProjects((current) => {
+        const next = new Set(current)
+        if (open) next.add(id)
+        else next.delete(id)
+        return next
+      })
+    },
+    collapseAllProjects: () => setExpandedProjects(new Set<string>()),
+    expandedGroup: (id: string) => expandedGroups().has(id),
+    setGroupExpanded: (id: string, open: boolean) => {
+      setExpandedGroups((current) => {
+        const next = new Set(current)
+        if (open) next.add(id)
+        else next.delete(id)
+        return next
+      })
+    },
+    recentProjects: () => [],
+    markProjectRecent: () => {},
     summary: () => (summaryData() ? { data: summaryData(), loading: false } : undefined),
     loadSummary: async () => {
       loadSummaryCalls += 1
@@ -233,6 +256,18 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(loadGroupCalls).toBeGreaterThanOrEqual(1)
     expect(container.textContent).toContain("gs1")
+
+    const collapseAll = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "全部收起",
+    )
+    collapseAll!.click()
+    await Bun.sleep(0)
+    expect(container.querySelector('[data-session-id="s1"]')).toBeNull()
+    container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] button')!.click()
+    await Bun.sleep(0)
+    expect(container.textContent).toContain("gs1")
+    expect(touchCalls).toBe(0)
+
     container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
     const moveToGroup = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
       button.textContent?.includes("移到 Group One"),
@@ -262,6 +297,14 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     )
     sessionButton!.click()
     expect(touchCalls).toBe(1)
+    expect(navigateCalls.at(-1)).toBe("/make/s1")
+
+    const collapseAllFinal = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "全部收起",
+    )
+    collapseAllFinal!.click()
+    await Bun.sleep(0)
+    expect(container.querySelector('[data-session-id="s1"]')).toBeNull()
     expect(navigateCalls.at(-1)).toBe("/make/s1")
   } finally {
     dispose()

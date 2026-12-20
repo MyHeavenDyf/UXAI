@@ -1,5 +1,7 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { createEffect, onCleanup, onMount } from "solid-js"
+import { createStore } from "solid-js/store"
+import { persisted } from "@/utils/persist"
 import { useGlobalSDK } from "./global-sdk"
 import { createGlobalSidebarStore } from "./global-sidebar-store"
 import { importLegacyMakeDrafts } from "./legacy-drafts"
@@ -12,6 +14,25 @@ export const { use: useGlobalSidebar, provider: GlobalSidebarProvider } = create
   init: () => {
     const globalSDK = useGlobalSDK()
     const store = createGlobalSidebarStore(globalSDK)
+    const [view, setView] = createStore<{ expandedProjects: string[]; expandedGroups: string[]; recentProjects: string[] }>({
+      expandedProjects: [],
+      expandedGroups: [],
+      recentProjects: [],
+    })
+    const [, , , viewReady] = persisted("octo.sidebar.view", [view, setView])
+    const expandedProject = (id: string) => view.expandedProjects.includes(id)
+    const setProjectExpanded = (id: string, open: boolean) => {
+      setView("expandedProjects", (ids) => (open ? (ids.includes(id) ? ids : [...ids, id]) : ids.filter((item) => item !== id)))
+    }
+    const collapseAllProjects = () => setView("expandedProjects", [])
+    const expandedGroup = (id: string) => view.expandedGroups.includes(id)
+    const setGroupExpanded = (id: string, open: boolean) => {
+      setView("expandedGroups", (ids) => (open ? (ids.includes(id) ? ids : [...ids, id]) : ids.filter((item) => item !== id)))
+    }
+    const recentProjects = () => view.recentProjects
+    const markProjectRecent = (id: string) => {
+      setView("recentProjects", (ids) => [id, ...ids.filter((item) => item !== id)].slice(0, 8))
+    }
     const unsub = globalSDK.event.listen((event) => {
       if (event.name !== "global") return
       store.handleEvent(event.details)
@@ -30,7 +51,17 @@ export const { use: useGlobalSidebar, provider: GlobalSidebarProvider } = create
       legacyImported = true
       void importLegacyMakeDrafts(store)
     })
-    return store
+    return {
+      ...store,
+      expandedProject,
+      setProjectExpanded,
+      collapseAllProjects,
+      expandedGroup,
+      setGroupExpanded,
+      recentProjects,
+      markProjectRecent,
+      viewReady,
+    }
   },
 })
 
