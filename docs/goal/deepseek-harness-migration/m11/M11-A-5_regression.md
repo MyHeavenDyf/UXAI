@@ -13,7 +13,7 @@
 | app | `bunx --bun bun@1.3.13 typecheck` | exit 0 |
 | sdk-js | `bunx --bun bun@1.3.13 typecheck` | exit 0 |
 | core | `bunx --bun bun@1.3.13 typecheck` | exit 0 |
-| desktop | `bunx --bun bun@1.3.13 typecheck` | exit 2（clean worktree 项目引用把 app 源文件按 desktop tsconfig 解析，`@/*` 别名无法解析；试补 paths 后仅剩 `Window.api`/ElectronAPI 与 `fetch.preconnect` 环境差异，已回退；判断为项目引用/声明消费问题，非本次合并源码错误） |
+| desktop | `bunx --bun bun@1.3.13 typecheck` | exit 2（clean worktree 项目引用把 app 源文件按 desktop tsconfig 解析，`@/*` 别名无法解析；试补 paths 后仅剩 `Window.api`/ElectronAPI 与 `fetch.preconnect` 环境差异；再加 `disableSourceOfProjectReferenceRedirect` 仍为同 4 个错误，已回退；判断为项目引用/声明消费问题，非本次合并源码错误） |
 
 ## 2. App 全量对比
 
