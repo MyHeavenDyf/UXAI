@@ -4,6 +4,7 @@ import {
   claimBoardStep,
   completeBoardStep,
   createBoardPlan,
+  disposeBoardStep,
   failBoardStep,
   interruptBoardPlan,
   isBoardPlan,
@@ -299,5 +300,84 @@ describe("M11-B-3 board-backed plan adapter", () => {
     expect(() => TaskPlan.resume(plan.planId, { stopConfirmed: true })).toThrow("board-backed")
     const resumed = await resumeBoardPlan(plan.planId, port)
     expect(resumed.phase).toBe("running")
+  })
+
+  test("dispose completed attests a side-effect step and completes the board task", async () => {
+    const { port, calls } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "dispose plan",
+        sessionID: "ses_test",
+        steps: [{ id: "deploy", title: "Deploy", sideEffect: true, verify: true }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "deploy", { workerSessionID: "ses_test" }, port)
+    if (!claimed.ok) throw new Error("claim failed")
+    const failed = await failBoardStep(
+      plan.planId,
+      "deploy",
+      "unknown effect",
+      undefined,
+      claimed.fence,
+      { effectOutcome: "unknown" },
+      port,
+    )
+    expect(failed.steps[0].state).toBe("awaiting_disposition")
+    const disposed = await disposeBoardStep(
+      plan.planId,
+      "deploy",
+      { action: "completed", approver: "operator", detail: "attested" },
+      port,
+    )
+    expect(disposed.steps[0].status).toBe("succeeded")
+    expect(calls.some((call) => call.kind === "update" && call.input.action === "complete")).toBe(true)
+  })
+
+  test("dispose completed claims a pending board task before completing it", async () => {
+    const { port, calls } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "dispose claim plan",
+        sessionID: "ses_test",
+        steps: [{ id: "deploy", title: "Deploy", sideEffect: true, verify: true }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "deploy", { workerSessionID: "ses_test" }, port)
+    if (!claimed.ok) throw new Error("claim failed")
+    await failBoardStep(
+      plan.planId,
+      "deploy",
+      "unknown effect",
+      undefined,
+      claimed.fence,
+      { effectOutcome: "unknown" },
+      port,
+    )
+    let inProgress = false
+    const fallbackPort: PlanBoardPort = {
+      ...port,
+      async updateTask(sessionID, input) {
+        if (input.action === "claim") {
+          inProgress = true
+          return port.updateTask(sessionID, input)
+        }
+        if (input.action === "complete" && !inProgress) {
+          throw new ControlPlaneError("only an in-progress task can complete", 409, "TEAM_TASK_INVALID_TRANSITION")
+        }
+        return port.updateTask(sessionID, input)
+      },
+    }
+    const disposed = await disposeBoardStep(
+      plan.planId,
+      "deploy",
+      { action: "completed", approver: "operator", detail: "attested" },
+      fallbackPort,
+    )
+    expect(disposed.steps[0].status).toBe("succeeded")
+    expect(calls.filter((call) => call.kind === "update").map((call) => call.input.action)).toEqual(
+      expect.arrayContaining(["claim", "complete"]),
+    )
   })
 })

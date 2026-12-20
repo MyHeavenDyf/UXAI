@@ -386,4 +386,62 @@ export async function resumeBoardPlan(
   return TaskPlan.status(planId)
 }
 
+/**
+ * Operator disposition for a failed side-effect step. `completed` attests the
+ * external effect happened, so the board task is completed; `terminated` and
+ * `retry` keep the board task pending (the overlay carries the decision).
+ */
+export async function disposeBoardStep(
+  planId: string,
+  stepId: string,
+  input: Parameters<typeof TaskPlan.disposeStep>[2],
+  port: PlanBoardPort = defaultPort,
+): Promise<PlanStatus> {
+  const before = TaskPlan.status(planId)
+  if (before.source !== "board") throw new Error(`plan "${planId}" is not board-backed`)
+  const sessionID = sessionOf(before)
+  const step = stepOf(before, stepId)
+  const link = linkOf(step)
+  const after = withBoardWrite(() => TaskPlan.disposeStep(planId, stepId, input))
+  if (input.action !== "completed") return TaskPlan.status(planId)
+  const disposed = stepOf(after, stepId)
+  try {
+    const result = await port.updateTask(
+      sessionID,
+      boardUpdateRequest({ ...disposed, dshTaskId: link.dshTaskId, dshRevision: link.dshRevision }, "complete", link.dshRevision),
+    )
+    if (!result) throw new Error(`DSH task board is not live for plan "${planId}"`)
+    linkStep(disposed.taskId, result.task)
+    return TaskPlan.status(planId)
+  } catch (cause) {
+    // DSH only completes an in-progress task. A failed side-effect task is
+    // pending so it can keep its dependents blocked; claim it first, then
+    // complete it as the operator's attestation.
+    if (cause instanceof ControlPlaneError && cause.code === "TEAM_TASK_INVALID_TRANSITION") {
+      try {
+        const claimed = await port.updateTask(sessionID, {
+          taskId: link.dshTaskId,
+          expectedRevision: link.dshRevision,
+          action: "claim",
+        })
+        if (!claimed) throw new Error(`DSH task board is not live for plan "${planId}"`)
+        linkStep(disposed.taskId, claimed.task)
+        const completed = await port.updateTask(sessionID, {
+          taskId: link.dshTaskId,
+          expectedRevision: claimed.task.revision,
+          action: "complete",
+        })
+        if (!completed) throw new Error(`DSH task board is not live for plan "${planId}"`)
+        linkStep(disposed.taskId, completed.task)
+        return TaskPlan.status(planId)
+      } catch (claimCause) {
+        updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(claimCause) })
+        throw claimCause
+      }
+    }
+    updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(cause) })
+    throw cause
+  }
+}
+
 export * as PlanBoard from "./plan-board"

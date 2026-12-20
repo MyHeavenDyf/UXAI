@@ -1503,8 +1503,15 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       "../../src/runtime/session-view"
     )
     const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
-    const { cancelBoardPlan, claimBoardStep, createBoardPlan, failBoardStep, interruptBoardPlan, resumeBoardPlan } =
-      await import("../../src/runtime/plan-board")
+    const {
+      cancelBoardPlan,
+      claimBoardStep,
+      createBoardPlan,
+      disposeBoardStep,
+      failBoardStep,
+      interruptBoardPlan,
+      resumeBoardPlan,
+    } = await import("../../src/runtime/plan-board")
     const runtime = await getRuntime()
     const created = await createRuntimeSession({ directory: workspace, title: "m11 b3 board fail" })
     const mapping = RuntimeSessionMap.byOctoSession(created.id)!
@@ -1598,6 +1605,29 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(pauseBoardTask?.status).toBe("pending")
     const resumed = await resumeBoardPlan(pausePlan.planId)
     expect(resumed.phase).toBe("running")
+
+    const disposePlan = await createBoardPlan({
+      title: "dispose board plan",
+      sessionID: created.id,
+      steps: [{ id: "deploy", title: "Deploy", sideEffect: true, verify: true }],
+    })
+    const disposeClaim = await claimBoardStep(disposePlan.planId, "deploy", { workerSessionID: created.id })
+    if (!disposeClaim.ok) throw new Error("dispose claim failed")
+    const disposeFailed = await failBoardStep(
+      disposePlan.planId,
+      "deploy",
+      "unknown effect",
+      undefined,
+      disposeClaim.fence,
+      { effectOutcome: "unknown" },
+    )
+    expect(disposeFailed.steps[0].state).toBe("awaiting_disposition")
+    const disposed = await disposeBoardStep(disposePlan.planId, "deploy", {
+      action: "completed",
+      approver: "operator",
+      detail: "attested",
+    })
+    expect(disposed.steps[0].status).toBe("succeeded")
   }, 240_000)
 
   test("M11-B-5: agent instances carry DSH identity, route and live state; a cold instance stays unknown", async () => {

@@ -7,7 +7,13 @@ import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
 import * as InstanceState from "@/effect/instance-state"
 import { TaskPlan, planIsManagedFrom, type PlanStatus } from "@/runtime/task-plan"
-import { cancelBoardPlan, interruptBoardPlan, isBoardPlan, resumeBoardPlan } from "@/runtime/plan-board"
+import {
+  cancelBoardPlan,
+  disposeBoardStep,
+  interruptBoardPlan,
+  isBoardPlan,
+  resumeBoardPlan,
+} from "@/runtime/plan-board"
 import { localOperatorIdentity } from "@/runtime/operator"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents, type AgentTaskEvent } from "@/runtime/agent-task-events"
@@ -171,17 +177,20 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
       )
       .handle("dispose", (ctx) =>
         Effect.gen(function* () {
-          yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
+          const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
           // M8-05: the operator decides; the approver is the host's local
           // identity, never a name the client typed.
-          yield* mutate(() =>
-            TaskPlan.disposeStep(ctx.params.planId, ctx.params.stepId, {
-              action: ctx.payload.action,
-              approver: localOperatorIdentity(),
-              ...(ctx.payload.detail === undefined ? {} : { detail: ctx.payload.detail }),
-            }),
-          )
-          return { ok: true, plan: TaskPlan.status(ctx.params.planId) as unknown as Record<string, unknown> }
+          const input = {
+            action: ctx.payload.action,
+            approver: localOperatorIdentity(),
+            ...(ctx.payload.detail === undefined ? {} : { detail: ctx.payload.detail }),
+          }
+          if (isBoardPlan(plan.planId)) {
+            yield* mutatePromise(() => disposeBoardStep(plan.planId, ctx.params.stepId, input))
+          } else {
+            yield* mutate(() => TaskPlan.disposeStep(plan.planId, ctx.params.stepId, input))
+          }
+          return { ok: true, plan: TaskPlan.status(plan.planId) as unknown as Record<string, unknown> }
         }),
       )
       .handle("force", (ctx) =>

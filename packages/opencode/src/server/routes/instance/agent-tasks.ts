@@ -6,7 +6,13 @@ import { streamSSE } from "hono/streaming"
 import { Instance } from "@/project/instance"
 import { localOperatorIdentity } from "@/runtime/operator"
 import { TaskPlan, planIsManagedFrom } from "@/runtime/task-plan"
-import { cancelBoardPlan, interruptBoardPlan, isBoardPlan, resumeBoardPlan } from "@/runtime/plan-board"
+import {
+  cancelBoardPlan,
+  disposeBoardStep,
+  interruptBoardPlan,
+  isBoardPlan,
+  resumeBoardPlan,
+} from "@/runtime/plan-board"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents } from "@/runtime/agent-task-events"
 import { abortAndConfirmSession, submitRuntimePromptAsync } from "@/runtime/session-view"
@@ -300,18 +306,21 @@ export const AgentTaskRoutes = () => {
       }),
       validator("json", DisposePayloadSchema),
       async (c) => {
-        load(c.req.param("planId"), Instance.directory)
+        const plan = load(c.req.param("planId"), Instance.directory)
         const payload = c.req.valid("json")
         // M8-05: the operator decides; the approver is the host's local
         // identity, never a name the client typed.
-        mutate(() =>
-          TaskPlan.disposeStep(c.req.param("planId"), c.req.param("stepId"), {
-            action: payload.action,
-            approver: localOperatorIdentity(),
-            ...(payload.detail === undefined ? {} : { detail: payload.detail }),
-          }),
-        )
-        return c.json({ ok: true, plan: TaskPlan.status(c.req.param("planId")) })
+        const input = {
+          action: payload.action,
+          approver: localOperatorIdentity(),
+          ...(payload.detail === undefined ? {} : { detail: payload.detail }),
+        }
+        if (isBoardPlan(plan.planId)) {
+          await mutateAsync(() => disposeBoardStep(plan.planId, c.req.param("stepId"), input))
+        } else {
+          mutate(() => TaskPlan.disposeStep(plan.planId, c.req.param("stepId"), input))
+        }
+        return c.json({ ok: true, plan: TaskPlan.status(plan.planId) })
       },
     )
     .post(
