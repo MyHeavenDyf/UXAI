@@ -179,6 +179,7 @@
 > **第三百零三批（M11-C-5 / R-169 下载前文件校验）**：代码 `3b8be9ef3`；下载前用 `/file` 列父目录并校验同名 file 节点；缺失抛错，UI 显示 `Download failed: Error: file not found: dist/research.md`；存在文件下载 31 字节，删除后无 0 字节下载；app typecheck 0、app 全量 2127/278/3（2405 tests/232 files，10503 expect）；R-169 关闭；M11-C-5 仍 WIP（版本/原型/自动验收/合并/AT-10 未做）。
 > **第三百零四批（M11-C-5 / HTML 与图片预览）**：代码 `fe2433476`；Deliverables 识别 .html/.htm 与图片结果文件，HTML 以 `sandbox="allow-scripts"` srcdoc iframe 内联，图片按 base64/text 内联；预览失败可显示、可关闭；app typecheck 0、deliverables 4/0（23 expect）、i18n 11/0（1215 expect）、app 全量 2128/278/3（2406 tests/232 files，10524 expect；已知 278 fail/3 errors 不变）；M11-C-5 仍 WIP（版本/源码/ZIP/自动验收/合并/AT-10 未做）。
 > **第三百零五批（M11-C-5 / HTML 与图片预览 GUI）**：代码 `fe2433476`（未改）；真实 DSH 预览计划 `task_mxwa0pvc_5c9a6ae8`（session `ses_d6af03b78ffeQ9F605Q0qhij26`）：Deliverables 2 个预览按钮；HTML iframe srcdoc 为真实 index.html 内容，图片为真实 PNG base64 data URL，无错误；app 测试维持上一批（2128/278/3，10524 expect）；M11-C-5 仍 WIP（版本/源码/ZIP/自动验收/合并/AT-10 未做）。
+> **第三百零六批（M11-C-1 / DAG 分层列布局）**：代码 `49414bf51`；Layers 视图将依赖层渲染为横向列并支持横向滚动；节点保留 critical/impact/blocked/lost/Inspect，List 仍为依赖列表；app typecheck 0、dag 2/0（28 expect）、app 全量 2128/278/3（2406 tests/232 files，10525 expect；已知 278 fail/3 errors 不变）；M11-C-1 仍 WIP（虚拟化/图形化连线/AT-09 未做）。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 

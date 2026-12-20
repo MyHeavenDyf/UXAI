@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百七十批）
 - 状态：**WIP** — 计划步骤依赖节点/边、阻塞与影响范围、Agent 跳转与关键路径首片已落地；虚拟化、泳道、失败影响可视化与 AT-09 未完成。
-- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）、`8a4e99371`（关键路径）、`19fcafb4b`（传递失败影响）、`1855a1b57`（分层视图）
+- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）、`8a4e99371`（关键路径）、`19fcafb4b`（传递失败影响）、`1855a1b57`（分层视图）、`49414bf51`（分层列布局）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-dag,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -15,15 +15,16 @@
 - titlebar 工作台新增 **DAG** tab，与 Inspector/Timeline 并列；点击步骤的查看会选中对应 Agent 实例，并切换到 Inspector tab（C-2 联动首片）。
 - 关键路径首片：按真实 `spec.dependsOn` 计算每个步骤的依赖深度与后继高度，最长依赖链上的步骤标记为 critical 并显示路径长度；并行/独立步骤不标记（`8a4e99371`）。
 - 失败影响范围首片：failed/blocked/lost 步骤递归计算全部下游步骤，标记 impacted 并显示数量与 id；独立分支不受影响（`19fcafb4b`）。
-- 分层视图首片：按真实 dependsOn 的依赖深度把步骤分组为 Layer，默认 Layers 视图按层显示；可切换到 List 视图；分层仍为分组列表，非虚拟化泳道列（`1855a1b57`）。
+- 分层视图首片：按真实 dependsOn 的依赖深度把步骤分组为 Layer，默认 Layers 视图按层显示；可切换到 List 视图（`1855a1b57`）。
+- 分层列布局：Layers 视图将各层渲染为横向列（flex columns，横向溢出滚动），节点仍保留 critical/impact/blocked/lost/Inspect；List 仍为依赖列表（`49414bf51`）。
 - 不伪造缺失依赖、执行者或状态；无计划时显示显式空态。
 
 ## 验证
 
 - app typecheck：**exit 0**。
-- `agent-dag.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 38 expect**；DAG Inspect 切换 Inspector 与文件列表（C-5）合入后，entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**；关键路径合入后 DAG 为 **2 pass / 0 fail / 14 expect**；失败影响合入后为 **2 pass / 0 fail / 21 expect**；分层视图合入后为 **2 pass / 0 fail / 27 expect**。
+- `agent-dag.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 38 expect**；DAG Inspect 切换 Inspector 与文件列表（C-5）合入后，entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**；关键路径合入后 DAG 为 **2 pass / 0 fail / 14 expect**；失败影响合入后为 **2 pass / 0 fail / 21 expect**；分层视图合入后为 **2 pass / 0 fail / 27 expect**；分层列合入后为 **2 pass / 0 fail / 28 expect**。
 - `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 1183 expect**。
-- app 全量（分层视图）：**2125 pass / 278 fail / 3 errors**（2403 tests / 232 files，10482 expect；已知 278 fail/3 errors 不变；主工作树含外部并发 app 改动）。
+- app 全量（分层列）：**2128 pass / 278 fail / 3 errors**（2406 tests / 232 files，10525 expect；已知 278 fail/3 errors 不变；主工作树含外部并发 app 改动）。
 - GUI 走查（见 C-7 报告）：真实 DSH 计划会话显示 `research → build`、`build → review` 节点/边；此前 `/agent-tasks` 未带 workspace directory 导致空计划，已由 `2372442f4` 修复（根实例 cwd 传入）。
 
 ## GUI 走查
@@ -38,7 +39,7 @@
 
 ## 尚未完成
 
-- **布局**：已有按依赖深度的 Layers/List 切换，但 Layers 仍是分组列表，不是虚拟化泳道列/图形化 DAG；虚拟化与增量更新未做。
+- **布局**：已有按依赖深度的 Layers/List 切换，Layers 为横向分层列；虚拟化、图形化连线与增量更新未做。
 - **分析**：关键路径已计算并标记；failure impact 已按依赖递归传递并标记 impacted；泳道/并行布局的可视化仍未做。
 - **联动**：DAG 步骤可选中对应 Agent 并打开 Inspector，但“从阻塞步骤进入对应 Agent/工具调用/失败尝试、返回保留选中项”的 AT-09 完整路径未走查；Task Plan Dock/Card 联动受外部保护文件约束。
 - **四视图**：titlebar 当前为 Agent 拓扑 + Inspector/Timeline/DAG 三 tab，Deliverables 与任务书 M11-C-4 的完整四视图布局未做。
