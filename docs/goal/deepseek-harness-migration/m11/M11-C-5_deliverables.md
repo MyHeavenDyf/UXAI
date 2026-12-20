@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百七十一批）
 - 状态：**WIP** — 计划步骤 result、验收结论、Evidence、签收人与结果文件下载首片已落地；文件版本/原型/图片/源码包/ZIP 交付物、自动 UI 一致性检查、合并/处置中心与 AT-10 未完成。
-- 代码：`4b766469c`、`b88f99fc7`（result.files 文件列表）、`99f2e1daa`（成功步骤人工签收）、`3304f59c8`（签收表单 approve/reject + 说明）、`f8625e2f6`（结果文件下载）、`3b8be9ef3`（下载前文件存在校验 / R-169）、`fe2433476`（HTML/图片预览）、`f4ea44e6f`（全部结果打包 ZIP 下载）、`d18b0da32`（静态 UI 一致性检查）、`3b0a1864d`（签收记录文件版本）、`b265cb40a`（当前版本变化标记）、`e04b45a6b`（历史验收记录）、`37d4e71b7`（历史验收文件变化标记）、`68724a086`（重新签收）、`9e300f3ad`（Agent/尝试归属）、`41849e462`（静态 UI 检查扩展）
+- 代码：`4b766469c`、`b88f99fc7`（result.files 文件列表）、`99f2e1daa`（成功步骤人工签收）、`3304f59c8`（签收表单 approve/reject + 说明）、`f8625e2f6`（结果文件下载）、`3b8be9ef3`（下载前文件存在校验 / R-169）、`fe2433476`（HTML/图片预览）、`f4ea44e6f`（全部结果打包 ZIP 下载）、`d18b0da32`（静态 UI 一致性检查）、`3b0a1864d`（签收记录文件版本）、`b265cb40a`（当前版本变化标记）、`e04b45a6b`（历史验收记录）、`37d4e71b7`（历史验收文件变化标记）、`68724a086`（重新签收）、`9e300f3ad`（Agent/尝试归属）、`41849e462`（静态 UI 检查扩展）、`4f26f8d33`（逐输入标签校验）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-deliverables,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -21,6 +21,7 @@
 - 版本变化标记：Deliverables 可重新读取当前结果文件并计算同口径版本；已签收文件行显示当前版本，若与签收版本不同则标 Changed/版本已变化；签收与 Check versions 都刷新当前版本，错误可见。尚未做同一步骤多版本证据隔离/历史（`b265cb40a`）。
 - 历史验收记录：再次签收时把被替换的 Verification 移入 verificationHistory（保留 approver/detail/files），当前 verdict 独立；Deliverables 显示历史验收记录及其文件版本；旧签收证据不被覆盖（`e04b45a6b`）。
 - 历史文件变化标记：历史验收记录中的文件也显示当前版本并在内容变化时标 Changed，避免把旧签收误当当前验收（`37d4e71b7`）。
+- 逐输入标签校验：修正“文档中任一 label 即视为所有输入已标记”的误判；每个 input 必须是 aria-label/aria-labelledby、按 id 对应的 label[for]、或包裹在 label 内（`4f26f8d33`）。
 - 静态 UI 检查扩展：新增 html lang、title、重复 id、button type、prefers-reduced-motion 检查，继续按 design/functional/interaction 逐项列出 pass/fail（`41849e462`）。
 - 交付归属：每个交付步骤显示对应 Agent 与最近一次尝试序号（无 attemptHistory 时显示 attempts/max），当前 Agent/步骤/尝试关联可见（`9e300f3ad`）。
 - 重新签收：已成功且有当前 verdict 的步骤显示 Re-sign，可替换当前签收；被替换的 verdict 进入 verificationHistory。GUI 走查确认替换后当前版本为新文件版本，历史旧版本显示 Changed（`68724a086`）。
@@ -31,7 +32,7 @@
 ## 验证
 
 - app typecheck：**exit 0**。
-- `agent-deliverables.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 40 expect**；文件列表/DAG 联动合入后 entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**；人工签收合入后 deliverables+entry 为 **6 pass / 0 fail / 51 expect**；表单合入后为 **6 pass / 0 fail / 55 expect**；文件下载合入后 deliverables 为 **3 pass / 0 fail / 18 expect**；预览合入后 deliverables 为 **4 pass / 0 fail / 23 expect**；ZIP 下载合入后为 **5 pass / 0 fail / 25 expect**；静态 UI 检查合入后 ui-consistency+deliverables 为 **8 pass / 0 fail / 34 expect**；文件版本合入后 file-version+deliverables 为 **7 pass / 0 fail / 34 expect**；版本变化标记后为 **8 pass / 0 fail / 38 expect**；历史验收合入后 opencode task-plan **35 pass / 0 fail / 180 expect**；历史文件变化标记后 deliverables **7 pass / 0 fail / 39 expect**；重新签收后 **7 pass / 0 fail / 40 expect**；Agent/尝试归属后 **7 pass / 0 fail / 42 expect**；静态检查扩展后 ui-consistency **2 pass / 0 fail / 4 expect**。
+- `agent-deliverables.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 40 expect**；文件列表/DAG 联动合入后 entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**；人工签收合入后 deliverables+entry 为 **6 pass / 0 fail / 51 expect**；表单合入后为 **6 pass / 0 fail / 55 expect**；文件下载合入后 deliverables 为 **3 pass / 0 fail / 18 expect**；预览合入后 deliverables 为 **4 pass / 0 fail / 23 expect**；ZIP 下载合入后为 **5 pass / 0 fail / 25 expect**；静态 UI 检查合入后 ui-consistency+deliverables 为 **8 pass / 0 fail / 34 expect**；文件版本合入后 file-version+deliverables 为 **7 pass / 0 fail / 34 expect**；版本变化标记后为 **8 pass / 0 fail / 38 expect**；历史验收合入后 opencode task-plan **35 pass / 0 fail / 180 expect**；历史文件变化标记后 deliverables **7 pass / 0 fail / 39 expect**；重新签收后 **7 pass / 0 fail / 40 expect**；Agent/尝试归属后 **7 pass / 0 fail / 42 expect**；静态检查扩展后 ui-consistency **2 pass / 0 fail / 4 expect**；逐输入标签校验后 **3 pass / 0 fail / 6 expect**。
 - `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 1323 expect**。
 - app 全量（交付归属）：**2145 pass / 278 fail / 3 errors**（2423 tests / 234 files，10796 expect；已知 278 fail/3 errors 不变；主工作树含外部并发 app 改动）。
 - GUI 走查（见 C-7 报告）：真实 DSH 计划会话的 Deliverables 显示计划步骤；queued 且无 result/verification 的步骤显示「No deliverables」；此前 `/agent-tasks` 未带 workspace directory 导致空计划，已由 `2372442f4` 修复。

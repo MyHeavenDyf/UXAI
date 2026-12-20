@@ -218,6 +218,7 @@
 | 第三百四十五批 | `01768612e`（M11-E-4 清单） | 更新 M11-E-4 未执行/BLOCKED 清单到当前 C-1…C-7 状态；无代码 |
 | 第三百四十六批 | `41849e462`（M11-C-5 静态 UI 检查扩展） | 新增 lang/title/重复 id/button type/reduced-motion 检查；app 全量 2146/278/3（10816 expect）；浏览器渲染/设计系统自动验收未做 |
 | 第三百四十七批 | `b52a08471`（M11-C-3 合并模式 SSE） | 合并模式订阅家族 SSE 触发快照 refetch，轮询保留 fallback；app 全量 2146/278/3（10817 expect）；原始 SSE/四视图/合并 GUI 未做 |
+| 第三百四十九批 | `4f26f8d33`（M11-C-5 逐输入标签） | 修正静态检查中一个 label 覆盖全部 inputs 的误判；新增 mixed label 测试；app 全量 2148/278/3（10827 expect）；浏览器渲染/AT-10 未做 |
 | 第三百四十八批 | `10ef870c1`（M11-C-6 计划处置集中） | Task Center 直接对 awaiting_disposition 步骤 completed/terminated/retry，与 needs-operator 回执同处；app 全量 2147/278/3（10825 expect）；Cost/历史/AT-11 未做 |
 
 ## 提交说明索引（M11 实现类提交）

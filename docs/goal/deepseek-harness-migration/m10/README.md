@@ -646,6 +646,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第三百四十五批（M11-E-4）— 未执行/BLOCKED 清单刷新（无代码）
 - 第三百四十六批（M11-C-5）— 静态 UI 检查扩展（app 全量 2146/278/3，10816 expect）
 - 第三百四十七批（M11-C-3）— 合并时间线 SSE 触发（app 全量 2146/278/3，10817 expect）
+- 第三百四十九批（M11-C-5）— 逐输入标签校验（app 全量 2148/278/3，10827 expect）
 - 第三百四十八批（M11-C-6）— Task Center 计划侧处置（app 全量 2147/278/3，10825 expect）
 - 第三百二十一批（M11-C-6）— 全局 Goal 读取（opencode runtime gate 2/0；app 全量 2139/278/3，10681 expect）
 - 第三百二十二批（M11-B-5）— Goal 投影读取修复与全局 Goal GUI（agent-instance 15/0）
@@ -657,6 +658,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `a45e557e8` — M11-B-5：AgentInstanceFacts 读取 session summary 持久 Goal（缺失保持为空）
 - `0670b925e` — M11-C-1：DAG 有界渲染窗口外的边不显示
 - `d3428ded1` — M11-B-5：从 session-list projections 读取 DSH Goal
+- `4f26f8d33` — M11-C-5：静态 UI 检查逐输入标签校验（修正一个 label 覆盖全部 input 的误判）
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
