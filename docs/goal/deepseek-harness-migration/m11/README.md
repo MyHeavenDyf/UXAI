@@ -102,6 +102,7 @@
 | 第二百二十八批 | `1a7393717`（主分支 code） | M11-B-5 AT-07 标题栏独立实例入口；agent-topology 12/0；app typecheck 0；app 2095/278/3 |
 | 第二百二十九批 | `—`（验证，不切换） | board write 全量 735/9/4；D-C4-6 保持 off；M11-B-3 文档收口 |
 | 第二百三十批 | `c26b1210f`（主分支 code） | dispatch.job_id 记录 + migration；m8-reliability 54/0；S1+S2 42/0；m8 crash exit 0 |
+| 第二百三十一批 | `—`（验证） | 默认 job 路径 m10-receipt-crash 5/0；accepted recovery 以 message receipt 为准 |
 
 ## 提交说明索引（M11 实现类提交）
 

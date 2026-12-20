@@ -27,7 +27,7 @@
 
 ## 3. G2 未达成原因（剩余项）
 
-1. **C-4 S2 的 dispatch→`ctx.jobs` 混合路径已默认开启，但 S2 其余项未完成**：第二百二十五～二百二十六批按 D-C4-5 建议实现并默认开启（prompt job 通过 `sessionController.prompt` 入队并回报 `accepted:<messageId>[:reused]`，产品 dispatch 保留消息收据/幂等账本；`OCTO_DISPATCH_JOBS=0` 可关闭）；runtime 0.3/0.2.2 全量各 739/9/0；默认开启 m8 crash 7/0；dispatch.job_id 已写入（第二百三十批）。**剩余**：`task-plan`/`task-registry` 仍写自有表（未降级为只读索引）、`octo_plan_*` 薄包装已做但逐步下线未开始、S3 清理未做、`recoverAcceptedGeneration` 收据恢复语义待收敛。**另外，`OPENCODE_RUNTIME_TASK_BOARD=write` 全量 735/9/4，board 默认切换未通过（D-C4-6 保持 off）。**
+1. **C-4 S2 的 dispatch→`ctx.jobs` 混合路径已默认开启，但 S2 其余项未完成**：第二百二十五～二百二十六批按 D-C4-5 建议实现并默认开启（prompt job 通过 `sessionController.prompt` 入队并回报 `accepted:<messageId>[:reused]`，产品 dispatch 保留消息收据/幂等账本；`OCTO_DISPATCH_JOBS=0` 可关闭）；runtime 0.3/0.2.2 全量各 739/9/0；默认开启 m8 crash 7/0；dispatch.job_id 已写入（第二百三十批）。**剩余**：`task-plan`/`task-registry` 仍写自有表（未降级为只读索引）、`octo_plan_*` 薄包装已做但逐步下线未开始、S3 清理未做。accepted recovery 按 D-C4-5 以消息收据为准（m8 crash 7/0 + m10 receipt crash 5/0）。**另外，`OPENCODE_RUNTIME_TASK_BOARD=write` 全量 735/9/4，board 默认切换未通过（D-C4-6 保持 off）。**
 2. **C-4 S3 清理未执行**：`task-plan`/`dispatch`/`task-registry` 的写入路径仍保留；`plan.step` 仍为 overlay/cache，未采用 no-step-row 设计；未清理旧表/死路径。
 3. **`octo_plan_*` 收敛未完成**：9 个 `octo_plan_*` 仍暴露（薄包装部分落地）；D-C4-2 的逐步下线未完成。
 4. **M11-B-5 AT-07 产品验收未完成**：服务端/实例证据与标题栏独立实例入口已加（第二百二十八批）；`starting/recovering/lost` 仍无可靠证据；真实 DSH GUI 走查（含无 plan 实例树）未做；plan Dock 的 `hasDelegation` 条件仍受外部保护文件约束。
