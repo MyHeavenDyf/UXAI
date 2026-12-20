@@ -25,7 +25,7 @@
 - **AT-07 后端场景（第一百七十六批）**：真实 DSH 同一父 Agent 在一个 assistant 消息里并行发起两个同 preset 子 Agent；子 A 再委派孙 Agent（`subagent.maxDepth=2`）；验证三个层级稳定实例 ID、父子边、同级实例不合并、父会话 catalog 条目；`stopRuntime()` 后三层身份/父边保留、冷实例 `unknown`。
 - **TeamProjection.failure 透出（第一百七十九批）**：Agent Instance 富化读取 `agentTeam.failure`，`RuntimeAgentInstance.teamFailure` 原样透出，不伪造任务；拓扑显示 `task.topology.teamFailure` 原因（en/zh/fallback）。
 - **AT-07 标题栏独立实例入口（第二百二十八批）**：`AgentTopology` 支持无产品 plan 的实例渲染（`plan?` + `sessionID`）；新增 `AgentInstancesEntry`，读取 `/experimental/runtime/session/:id/agent-instances`，仅在会话有实例时显示，标题栏挂载；实例树不再依赖 plan 的 `hasDelegation`。真实 AT-07 场景（无 plan）因此有产品入口。**Make Dock 的 `hasDelegation` 展示条件未改**（`session-task-plan.tsx` 属外部并发保护文件）；真实 DSH GUI 走查待 M11-0-14。
-- **AT-07 标题栏入口视图与组件测试（第二百三十六批）**：`AgentInstancesEntry` 拆为 hook 外壳与可独立挂载的 `AgentInstancesEntryView`（接受 `instances` override）；新增 `agent-instances-entry.test.tsx`，验证有 4 个实例时标题栏触发器显示计数「4」与无 plan 实例树（root、2 子、1 孙），无实例时整条入口隐藏。真实 DSH GUI 走查仍待 M11-0-14。
+- **AT-07 标题栏入口视图与组件测试（第二百三十六批）**：`AgentInstancesEntry` 拆为 hook 外壳与可独立挂载的 `AgentInstancesEntryView`（接受 `instances` override）；新增 `agent-instances-entry.test.tsx`，验证有 4 个实例时标题栏触发器显示计数「4」与无 plan 实例树（root、2 子、1 孙），无实例时整条入口隐藏。组件测试用轻量 Popover 桩验证触发器与面板组合；真实 Kobalte 弹层与真实 DSH GUI 走查仍待 M11-0-14。
 
 ## 测试
 
