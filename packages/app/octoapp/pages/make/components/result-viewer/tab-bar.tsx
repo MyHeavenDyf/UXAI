@@ -4,6 +4,7 @@ import type { ResultTab } from "./tab-store"
 import { IconTabClose, IconCardPlan } from "../../icons"
 import { IconFolder } from "../../icons/design-files-icons"
 import { IconNotepad } from "@/pages/_shell/icons"
+import { useLanguage } from "@/context/language"
 
 export function TabBar(props: {
   tabs: ResultTab[]
@@ -21,6 +22,8 @@ export function TabBar(props: {
   /** 右侧面板以抽屉展开时显示的收起回调,提供则在头部右侧渲染收起按钮 */
   onCollapseDrawer?: () => void
 }): JSX.Element {
+  const language = useLanguage()
+
   return (
     <div
       class="flex items-center shrink-0 gap-2 px-6 py-3"
@@ -52,7 +55,7 @@ export function TabBar(props: {
             size={16}
             style={{ color: props.viewMode === "files" ? "#0a59f7" : "#666" }}
           />
-          <span>文件管理</span>
+          <span>{language.t("fileManager.title")}</span>
         </button>
 
         {/* 设计规划入口 — plan artifact 存在时出现,点击切换到 plan 模式 */}

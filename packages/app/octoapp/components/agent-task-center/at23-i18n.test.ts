@@ -386,6 +386,8 @@ const newKeys = [
   "eventStream.lost",
   "eventStream.restored",
   "eventStream.offline",
+  "voice.dictation",
+  "voice.stopDictation",
 ] as const
 
 describe("M11-0-7 AT-23", () => {
@@ -530,6 +532,22 @@ describe("M11-0-7 AT-23", () => {
           'language.t("studio.noConversations")',
         ],
       ],
+      [
+        "../../pages/make/components/result-viewer/tab-bar.tsx",
+        ['language.t("fileManager.title")'],
+      ],
+      [
+        "../../pages/insight/index.tsx",
+        ['language.t("fileManager.title")'],
+      ],
+      [
+        "../../pages/studio/studio-conversation.tsx",
+        ['language.t("fileManager.title")'],
+      ],
+      [
+        "../../pages/make/components/voice-input.tsx",
+        ['language.t("voice.dictation")', 'language.t("voice.stopDictation")'],
+      ],
     ]
     for (const [path, needles] of sources) {
       const source = await Bun.file(new URL(path, import.meta.url)).text()
@@ -554,6 +572,21 @@ describe("M11-0-7 AT-23", () => {
       new URL("../../pages/make/components/design-files/design-files-toolbar.tsx", import.meta.url),
     ).text()
     expect(designToolbar).not.toContain('title="当前仅支持')
+    const makeTabBar = await Bun.file(
+      new URL("../../pages/make/components/result-viewer/tab-bar.tsx", import.meta.url),
+    ).text()
+    expect(makeTabBar).not.toContain(">文件管理<")
+    const makeVoiceInput = await Bun.file(
+      new URL("../../pages/make/components/voice-input.tsx", import.meta.url),
+    ).text()
+    expect(makeVoiceInput).not.toContain('"听写"')
+    expect(makeVoiceInput).not.toContain('"停止听写"')
+    const insightPage = await Bun.file(new URL("../../pages/insight/index.tsx", import.meta.url)).text()
+    expect(insightPage).not.toContain('title="文件管理"')
+    const studioConversation = await Bun.file(
+      new URL("../../pages/studio/studio-conversation.tsx", import.meta.url),
+    ).text()
+    expect(studioConversation).not.toContain(">文件管理<")
   })
 
   test("insight-turn 关键中文标签已改走 i18n", async () => {

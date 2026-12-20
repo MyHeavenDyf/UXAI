@@ -3,6 +3,7 @@ import { IconButton } from "@opencode-ai/ui/icon-button"
 import { TooltipKeybind } from "@opencode-ai/ui/tooltip"
 import { showOctoToast } from "./octo-toast"
 import { getSpeechRecognitionCtor } from "@/utils/runtime-adapters"
+import { useLanguage } from "@/context/language"
 import { getDesktopApi } from "../lib/electron-api"
 import "./voice-input.css"
 
@@ -541,9 +542,11 @@ export function VoiceWave(props: { input: VoiceInput; class?: string }) {
 }
 
 export function VoiceInputButton(props: { input: VoiceInput; disabled?: boolean }) {
+  const language = useLanguage()
+
   return (
     <>
-      <TooltipKeybind placement="top" title={props.input.recording() ? "停止听写" : "听写"} keybind={props.input.recording() ? "Esc" : "Ctrl+Shift+D"} arrow contentClass="make-voice-tooltip">
+      <TooltipKeybind placement="top" title={props.input.recording() ? language.t("voice.stopDictation") : language.t("voice.dictation")} keybind={props.input.recording() ? "Esc" : "Ctrl+Shift+D"} arrow contentClass="make-voice-tooltip">
         <IconButton
           data-action="prompt-voice"
           icon={props.input.recording() ? "stop-rounded" : "mic"}
@@ -553,7 +556,7 @@ export function VoiceInputButton(props: { input: VoiceInput; disabled?: boolean 
           data-recording={props.input.recording() ? "true" : undefined}
           onClick={() => void props.input.toggle()}
           disabled={!props.input.recording() && props.disabled}
-          aria-label={props.input.recording() ? "停止听写" : "听写"}
+          aria-label={props.input.recording() ? language.t("voice.stopDictation") : language.t("voice.dictation")}
         />
       </TooltipKeybind>
     </>

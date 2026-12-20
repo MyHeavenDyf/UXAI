@@ -3114,7 +3114,7 @@ function InsightContent() {
                   <button
                     type="button"
                     onClick={toggleFilesPanel}
-                    title="文件管理"
+                    title={language.t("fileManager.title")}
                     class="flex items-center justify-center size-6 rounded-md transition-colors cursor-pointer hover:bg-black/5 active:bg-black/10"
                     style={{ color: "var(--octo-text-secondary)" }}
                   >

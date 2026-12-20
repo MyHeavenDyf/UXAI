@@ -1903,4 +1903,7 @@ export const dict = {
   "make.childRestore.failed.retry": "Retry",
 
   "session.modelSwitchQueued": "Switching to {{model}} — takes effect on the next turn",
+
+  "voice.dictation": "Dictation",
+  "voice.stopDictation": "Stop dictation",
 }

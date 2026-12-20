@@ -1843,4 +1843,7 @@ export const dict = {
   "make.childRestore.failed.retry": "重试",
 
   "session.modelSwitchQueued": "已切换到 {{model}}，将在下一轮对话生效",
+
+  "voice.dictation": "听写",
+  "voice.stopDictation": "停止听写",
 } satisfies Partial<Record<Keys, string>>
