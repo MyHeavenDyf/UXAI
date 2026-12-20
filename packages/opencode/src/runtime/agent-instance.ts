@@ -96,6 +96,8 @@ export type AgentInstanceFacts = {
   catalog?: AgentInstanceCatalogEntry
   goal?: AgentInstanceGoal
   currentTask?: AgentInstanceTask
+  /** The native Team projection's persisted-state failure, when DSH reports one. */
+  teamFailure?: string
 }
 
 export type RuntimeAgentInstance = {
@@ -127,6 +129,7 @@ export type RuntimeAgentInstance = {
   catalog?: AgentInstanceCatalogEntry
   goal?: AgentInstanceGoal
   currentTask?: AgentInstanceTask
+  teamFailure?: string
 }
 
 /** The stable instance id of one DSH session. */
@@ -212,6 +215,7 @@ export function agentInstanceEnrichment(values: Record<string, unknown> | undefi
           ...(phase === undefined ? {} : { phase }),
         }
   const team = asRecord(data.agentTeam)
+  const teamFailure = stringOf(team.failure)
   const tasks = Array.isArray(team.tasks)
     ? team.tasks
         .map((value) => {
@@ -230,7 +234,7 @@ export function agentInstanceEnrichment(values: Record<string, unknown> | undefi
         })
         .filter((task): task is NonNullable<typeof task> => task !== undefined)
     : []
-  return { timing, catalog, goal, tasks }
+  return { timing, catalog, goal, tasks, ...(teamFailure === undefined ? {} : { teamFailure }) }
 }
 
 export type AgentInstanceTaskWithOwner = AgentInstanceTask & { ownerId?: string }
@@ -428,6 +432,7 @@ export function buildAgentInstance(fact: AgentInstanceFacts): RuntimeAgentInstan
     ...(fact.catalog === undefined ? {} : { catalog: fact.catalog }),
     ...(fact.goal === undefined ? {} : { goal: fact.goal }),
     ...(fact.currentTask === undefined ? {} : { currentTask: fact.currentTask }),
+    ...(fact.teamFailure === undefined ? {} : { teamFailure: fact.teamFailure }),
   }
 }
 

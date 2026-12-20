@@ -1500,6 +1500,7 @@ export async function getRuntimeAgentInstances(sessionID: string) {
       enrich.set(id, {
         ...(enriched.timing === undefined ? {} : { timing: enriched.timing }),
         ...(enriched.goal === undefined ? {} : { goal: enriched.goal }),
+        ...(enriched.teamFailure === undefined ? {} : { teamFailure: enriched.teamFailure }),
         queued: (state?.queue?.length ?? 0) > 0 || (state?.pendingInput?.length ?? 0) > 0,
       })
     }),

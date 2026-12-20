@@ -1716,6 +1716,7 @@ export const dict = {
   "task.topology.cancelled": "已取消",
   "task.topology.succeeded": "已完成",
   "task.topology.unknown": "未知",
+  "task.topology.teamFailure": "Team 状态读取失败：{{reason}}",
   "task.topology.unassigned": "未分配",
   "task.topology.summary": "{{state}} · {{count}} 步",
 

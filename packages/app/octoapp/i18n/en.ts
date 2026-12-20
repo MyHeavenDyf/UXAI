@@ -1775,6 +1775,7 @@ export const dict = {
   "task.topology.cancelled": "Cancelled",
   "task.topology.succeeded": "Succeeded",
   "task.topology.unknown": "Unknown",
+  "task.topology.teamFailure": "Team state failed: {{reason}}",
   "task.topology.unassigned": "Unassigned",
   "task.topology.summary": "{{state}} · {{count}} steps",
 

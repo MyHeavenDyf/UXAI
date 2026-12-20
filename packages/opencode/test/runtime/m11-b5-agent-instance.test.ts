@@ -191,6 +191,16 @@ describe("M11-B-5 / M10-E agent instance enrichment", () => {
       tasks: [],
     })
   })
+
+  test("surfaces a persisted Team projection failure without inventing tasks", () => {
+    const failure = 'team task "task-2" revision is not contiguous'
+    const enriched = agentInstanceEnrichment({ agentTeam: { failure, tasks: [] } })
+    expect(enriched.teamFailure).toBe(failure)
+    expect(enriched.tasks).toEqual([])
+
+    const instance = buildAgentInstance({ dshSessionID: "ses_root", teamFailure: failure })
+    expect(instance.teamFailure).toBe(failure)
+  })
 })
 
 describe("M11-B-5 / M10-E finishedAt evidence", () => {

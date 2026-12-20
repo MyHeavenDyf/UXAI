@@ -266,6 +266,8 @@ function optionalRuntimeComposition() {
 
 export function AgentTopology(props: {
   plan: RuntimePlan
+  /** Override the live `/agent-instances` read (tests and isolated mounts). */
+  instances?: RuntimeAgentInstances
   /** Translator of the surrounding app; the topology falls back to the live provider, then to the source text. */
   t?: (key: string, params?: Record<string, string | number>) => string
   /** Title of a session the store knows; `undefined` when it does not know it. */
@@ -282,7 +284,12 @@ export function AgentTopology(props: {
       return composition.agentInstances(sessionID).catch(() => undefined)
     },
   )
-  const nodes = createMemo(() => buildAgentTopology(props.plan, instances()))
+  const runtime = () => props.instances ?? instances()
+  const nodes = createMemo(() => buildAgentTopology(props.plan, runtime()))
+  const teamFailure = () =>
+    runtime()
+      ?.instances.find((instance) => instance.teamFailure !== undefined)
+      ?.teamFailure
   const depthOf = (node: TopologyNode) => {
     let depth = 0
     let parentKey = node.parentKey
@@ -307,6 +314,20 @@ export function AgentTopology(props: {
       }}
     >
       <div style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>{t("task.topology.title")}</div>
+      <Show when={teamFailure()}>
+        {(reason) => (
+          <div
+            data-agent-topology-failure
+            style={{
+              "margin-top": "4px",
+              "font-size": "11px",
+              color: "var(--octo-danger, #d93025)",
+            }}
+          >
+            {t("task.topology.teamFailure", { reason: reason() })}
+          </div>
+        )}
+      </Show>
       <For each={nodes()}>
         {(node) => {
           const known = () => node.sessionID !== undefined && props.sessionTitle?.(node.sessionID) !== undefined

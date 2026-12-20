@@ -67,6 +67,7 @@ export type RuntimeAgentInstance = {
   live?: boolean
   running?: boolean
   queued?: boolean
+  teamFailure?: string
 }
 
 /** The family returned by `GET /experimental/runtime/session/:id/agent-instances`. */

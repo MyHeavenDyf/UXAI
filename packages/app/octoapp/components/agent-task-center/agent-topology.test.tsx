@@ -284,4 +284,44 @@ describe("agent topology", () => {
       root.remove()
     }
   })
+
+  test("renders the real instance hierarchy and a Team projection failure", () => {
+    const { root, dispose } = mount(plan([]), {
+      instances: {
+        rootID: "dsh:root",
+        requestedID: "dsh:root",
+        instances: [
+          {
+            instanceID: "dsh:root",
+            productSessionID: "ses_owner",
+            status: "idle",
+            teamFailure: 'team task "task-2" revision is not contiguous',
+          },
+          {
+            instanceID: "dsh:a",
+            productSessionID: "ses_a",
+            parentInstanceID: "dsh:root",
+            agent: "octo_make",
+            status: "succeeded",
+          },
+          {
+            instanceID: "dsh:g",
+            productSessionID: "ses_g",
+            parentInstanceID: "dsh:a",
+            agent: "octo_make",
+            status: "succeeded",
+          },
+        ],
+      },
+    })
+    try {
+      expect(root.textContent).toContain('Team 状态读取失败：team task "task-2" revision is not contiguous')
+      expect(root.querySelectorAll("[data-agent-topology-node]")).toHaveLength(3)
+      expect(root.querySelector('[data-agent-topology-node="instance:dsh:g"]')).not.toBeNull()
+      expect(root.textContent).toContain("已完成")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })
