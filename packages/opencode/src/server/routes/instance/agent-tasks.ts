@@ -12,6 +12,7 @@ import {
   interruptBoardPlan,
   isBoardPlan,
   resumeBoardPlan,
+  statusBoardPlan,
 } from "@/runtime/plan-board"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { AgentTaskEvents } from "@/runtime/agent-task-events"
@@ -60,6 +61,14 @@ function load(planId: string, directory: string) {
   }
   if (!ownedBy(plan, directory)) throw new HTTPException(404, { message: "Task plan not found" })
   return plan
+}
+
+async function loadMerged(planId: string, directory: string) {
+  const plan = load(planId, directory)
+  if (!isBoardPlan(plan.planId)) return plan
+  const merged = await statusBoardPlan(plan.planId)
+  if (!ownedBy(merged, directory)) throw new HTTPException(404, { message: "Task plan not found" })
+  return merged
 }
 
 function mutate<T>(run: () => T): T {
@@ -128,7 +137,10 @@ export const AgentTaskRoutes = () => {
             directory: Instance.directory,
           }),
         )
-        return c.json(page)
+        const items = await Promise.all(
+          page.items.map((item) => (item.source === "board" ? statusBoardPlan(item.planId) : item)),
+        )
+        return c.json({ ...page, items })
       },
     )
     .get(
@@ -141,7 +153,7 @@ export const AgentTaskRoutes = () => {
           ...errors(404),
         },
       }),
-      async (c) => c.json(load(c.req.param("planId"), Instance.directory)),
+      async (c) => c.json(await loadMerged(c.req.param("planId"), Instance.directory)),
     )
     .get(
       "/:planId/events",

@@ -13,6 +13,7 @@ import {
   interruptBoardPlan,
   isBoardPlan,
   resumeBoardPlan,
+  statusBoardPlan,
 } from "@/runtime/plan-board"
 import { localOperatorIdentity } from "@/runtime/operator"
 import { RuntimeSessionMap } from "@/runtime/session-map"
@@ -40,6 +41,15 @@ const load = (planId: string, directory: string): Effect.Effect<PlanStatus, Http
     const plan = yield* Effect.try({ try: () => TaskPlan.status(planId), catch: () => notFound() })
     if (!ownedBy(plan, directory)) yield* Effect.fail(notFound())
     return plan
+  })
+
+const loadMerged = (planId: string, directory: string): Effect.Effect<PlanStatus, HttpApiError.NotFound> =>
+  Effect.gen(function* () {
+    const plan = yield* load(planId, directory)
+    if (!isBoardPlan(plan.planId)) return plan
+    const merged = yield* Effect.tryPromise({ try: () => statusBoardPlan(plan.planId), catch: () => notFound() })
+    if (!ownedBy(merged, directory)) return yield* Effect.fail(notFound())
+    return merged
   })
 
 const mutate = <A>(run: () => A): Effect.Effect<A, HttpApiError.BadRequest> =>
@@ -72,12 +82,15 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
               directory: dir,
             }),
           )
-          return { items: page.items as unknown as Array<Record<string, unknown>>, ...(page.cursor === undefined ? {} : { cursor: page.cursor }) }
+          const items = yield* Effect.promise(() =>
+            Promise.all(page.items.map((item) => (item.source === "board" ? statusBoardPlan(item.planId) : Promise.resolve(item)))),
+          )
+          return { items: items as unknown as Array<Record<string, unknown>>, ...(page.cursor === undefined ? {} : { cursor: page.cursor }) }
         }),
       )
       .handle("detail", (ctx) =>
         Effect.gen(function* () {
-          const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
+          const plan = yield* loadMerged(ctx.params.planId, (yield* InstanceState.context).directory)
           return plan as unknown as Record<string, unknown>
         }),
       )
