@@ -117,6 +117,7 @@
 | 第二百四十三批 | `409c02a2d`（CORS 修复） | D12 终端预检允许 x-opencode-ticket；终端命令/新建/关闭/拖拽/尺寸/重连通过 |
 | 第二百四十四批 | `409c02a2d`（server 复验） | CORS 修复后 server DSH 312/1/10、in-tree 317/1/5（已知失败不变）；CORS 定向 15/0 |
 | 第二百四十五批 | `0d30049f3`（i18n 修复） | Insight 工具标题/占位/文件管理页签 i18n；`/insight` 终端按钮与命令通过；Ctrl+Backquote 在 headless 未验证 |
+| 第二百四十六批 | `4cb77353a`（i18n 修复） | UI 消息/代码展开收起 i18n；GUI `/insight` 显示 Expand message；make 占位仍受保护文件阻塞 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -189,7 +190,7 @@
 | M11-0-4 R-163 残留 + R-159 残留 | 实现完成（OWN_AI 待 GUI F） | `m11/M11-0-4_R163-residuals.md` | list-directory/export-zip/html-to-pdf/run-pixso-build 已修；7 处 iframe 严格沙箱；D-SEC-4-2 仍按决定延后 |
 | M11-0-5 R-165 | 定向验证 6/6（①②③④⑤ 已修；⑥ 需 provider/model 配置） | `m11/M11-0-5_R165.md` | ① studio_mode/幂等键已修；② workspaceID 持久化已修；③ 未物化 DSH 会话 rename/fork/archive 已修；④⑤ 全局列表合并保留 `limit + 1`，复合游标分页已修；⑥ prompt streaming 在真实 DSH 0.3 + fake LLM provider 下 1 pass（需 `OPENCODE_RUNTIME_PROVIDER/MODEL`）；全量 server 待有效 provider fixture 重跑；D-R165-1 **用户指示不做** |
 | M11-0-6 D12① 终端面板 | 实现完成；AT-25 GUI 通过（clean G2 app + DSH 0.3 / headless CDP）；打包后 Electron 复验待 M11-0-14 | `m11/M11-0-6_D12-terminal.md` | TerminalProvider + TerminalPanel + 可见入口 + 命令；terminal-wiring 5 pass；第二百四十一批发现终端空白；第二百四十三批定位 CORS 预检拒绝 `x-opencode-ticket`，两套 CORS 栈补头后终端可用：命令输出、新建/关闭、拖拽排序、尺寸拖拽、WebSocket 断线重连均通过；第二百四十五批 `/insight` 按钮与 shell 命令通过；Ctrl+Backquote 在 headless 未打开，桌面菜单/真实快捷键待复验；打包后复验待 M11-0-14 |
-| M11-0-7 AT-23 英文/i18n | 部分（任务书点名面 + insight 页级 toast + 本地文件/落盘提示 + result-viewer/file-manager/上传校验 + make 项目文件面板 + make 会话回合 + 主壳/侧栏/onboarding + studio 侧栏/列表 + 第二百四十二批 make 标签/voice + 第二百四十五批 Insight 工具标题/占位/文件管理页签已完成） | `m11/M11-0-7_AT23.md` | formatElapsed/文件任务/上下文用量/C-1/会话菜单/事件流/发送失败 toast/定时任务组件/insight 页级 toast+崩溃兜底/local-file-ops/materialize-notify/FileFallback/action-bar/result-viewer index/file-manager/上传校验文案/make design-files/make insight-turn/主壳/侧栏/onboarding/studio 侧栏/列表已 i18n（第一百八十五/一百八十六批新增 51+12 key）；**GUI 复走查确认主壳/侧栏/onboarding 英文（`/tmp/octo-gui-en-after.png`）**；第二百四十二批 make 文件管理页签/voice/insight/studio 标签 i18n（code `20e49ac19`；at23 9/0、voice 14/0、app 2102/278/3、typecheck 0），GUI `/make` 显示 `File manager` 与 `Dictation`；第二百四十五批 Insight 工具标题/占位/页签 i18n（code `0d30049f3`；at23 9/0、app 2102/278/3、typecheck 0），GUI 显示 `File manager` 与 `Describe your needs...`；D-I18N-1 记录回落策略；**make 页 index.tsx 的副标题/占位仍中文（外部在飞）；UI 消息「展开」仍中文；AT-26 仍未达成；GUI 全路径待续** |
+| M11-0-7 AT-23 英文/i18n | 部分（任务书点名面 + insight 页级 toast + 本地文件/落盘提示 + result-viewer/file-manager/上传校验 + make 项目文件面板 + make 会话回合 + 主壳/侧栏/onboarding + studio 侧栏/列表 + 第二百四十二批 make 标签/voice + 第二百四十五批 Insight 工具标题/占位/文件管理页签 + 第二百四十六批 UI 展开/收起已完成） | `m11/M11-0-7_AT23.md` | formatElapsed/文件任务/上下文用量/C-1/会话菜单/事件流/发送失败 toast/定时任务组件/insight 页级 toast+崩溃兜底/local-file-ops/materialize-notify/FileFallback/action-bar/result-viewer index/file-manager/上传校验文案/make design-files/make insight-turn/主壳/侧栏/onboarding/studio 侧栏/列表已 i18n（第一百八十五/一百八十六批新增 51+12 key）；**GUI 复走查确认主壳/侧栏/onboarding 英文（`/tmp/octo-gui-en-after.png`）**；第二百四十二批 make 文件管理页签/voice/insight/studio 标签 i18n（code `20e49ac19`；at23 9/0、voice 14/0、app 2102/278/3、typecheck 0），GUI `/make` 显示 `File manager` 与 `Dictation`；第二百四十五批 Insight 工具标题/占位/页签 i18n（code `0d30049f3`；at23 9/0、app 2102/278/3、typecheck 0），GUI 显示 `File manager` 与 `Describe your needs...`；第二百四十六批 UI 消息/代码展开收起 i18n（code `4cb77353a`；UI 37/0、markdown 13/0、at23 9/0、app full 2102/278/3、UI/app typecheck 0），GUI 显示 `Expand message`；D-I18N-1 记录回落策略；**make 页 index.tsx 的副标题/占位仍中文（外部在飞）；AT-26 仍未达成；GUI 全路径待续** |
 | M11-0-8 `/insight` 覆盖与 C-1 入口 | 实现完成；C-1 四入口 GUI 已走查 | `m11/M11-0-8_insight-coverage.md` | insight 挂 Dock+收据；make 加 C-1 入口；空态区分 unavailable/no changes + DSH 无工具说明；Session.Event.Diff 未接入已记录；GUI：`/make` 与 `/insight` 会话信息弹窗、三个页签、Markdown/ZIP 导出实际可用；Usage/Outline 因 DSH 不提供 projection 显示真实空态 |
 | M11-0-9 D-AT08-1① plans 上界 | DONE | `m11/M11-0-9_D-AT08-1.md` | 上界改为作用于已加载窗口；两条 test.failing 转正；R-151 关闭；11 pass + 9 pass |
 | M11-0-10 session-resolve header 形状 | **DONE** | `m11/M11-0-10_session-resolve.md` | 真实 DSH 集成断言通过（0.3） |
@@ -331,6 +332,7 @@
 | M11-0-7 studio 侧栏/列表 | `at23-i18n.test.ts`（新增 12 个 `studio.*` key、源级接线与硬编码回归）；`studio-session-sections` | at23 9 pass；studio 13 pass；app typecheck exit 0 |
 | M11-0-7 make 标签/voice | `at23-i18n.test.ts` + `voice-input.test.ts`；app 全量 | at23 9 pass + voice 14 pass；app full 2102/278/3；typecheck exit 0；GUI `/make` File manager + Dictation |
 | M11-0-7 Insight 标签/占位 | `at23-i18n.test.ts`；app 全量 | at23 9 pass；app full 2102/278/3；typecheck exit 0；GUI `/insight` File manager + Describe your needs... |
+| M11-0-7 UI 展开/收起 | `packages/ui` `markdown.test.ts` + UI 全量；`at23-i18n.test.ts` | UI 37 pass + markdown 13 pass；at23 9 pass；app full 2102/278/3；UI/app typecheck 0；GUI `/insight` Expand message |
 | M11-0-15 | opencode `process.test.ts`（Node 版本矩阵 + 进程）+ 打包脚本默认/显式源 | 5 pass；desktop/opencode typecheck exit 0 |
 | typecheck | `bun typecheck`（packages/desktop、packages/opencode） | desktop exit 0；opencode 修测试类型后 exit 0（见下轮记录） |
 
