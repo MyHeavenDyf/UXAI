@@ -209,6 +209,7 @@
 > **第三百三十四批（M11-C-5 / 重新签收与历史 GUI）**：代码 `68724a086`；已成功且有 verdict 的步骤显示 Re-sign，可替换当前签收并保留 verificationHistory；真实预览计划重签后当前文件版本为 `6e5f1573329713bb`，历史旧版本 `6321da3fcdb94533` 显示 Changed；证据 `m11c-verification-history.png`、walkthrough §20；app typecheck 0、deliverables 7/0（40 expect）、app 全量 2141/278/3（2419 tests/234 files，10738 expect；已知 278 fail/3 errors 不变）；拒绝处置/源码/合并/AT-10 未做。
 > **第三百三十五批（M11-C-2 / 尝试历史 GUI）**：代码 `b26ffc6ad`（未改）；新 session `ses_d6aa9354cffeDMJ40lVxdPQdil` 的预览计划 `task_mxwcshg6_8fa11696` 在 Inspector 显示 `Plan attempt history #1 · Succeeded`（Attempts 0/1、Checkpoints 0）；证据 `m11c-attempt-history.png`、walkthrough §21；C-2 仍 WIP（完整四视图）；evidence/checkpoint 属单元测试覆盖。
 > **第三百三十六批（M11-C-3 / 跨 Agent 合并时间线）**：代码 `542987eb2`；家族多实例时 Timeline 提供 All agents，合并各实例 trace，按 time/seq 排序并标注源 Agent；合并模式轮询家族快照；app typecheck 0、timeline 6/0（25 expect）、entry 8/0（60 expect）、app 全量 2143/278/3（2421 tests/234 files，10750 expect；已知 278 fail/3 errors 不变）；原始 SSE/四视图/合并 GUI 未做。
+> **第三百三十七批（M11-C-3 / 合并时间线按 Agent 筛选）**：代码 `7ab613336`；合并模式新增源 Agent 过滤，可与 step/type 过滤叠加；app typecheck 0、timeline 6/0（30 expect）、app 全量 2143/278/3（2421 tests/234 files，10755 expect；已知 278 fail/3 errors 不变）；原始 SSE/四视图/合并 GUI 未做。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
