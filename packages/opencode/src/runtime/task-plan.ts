@@ -1676,14 +1676,6 @@ export function clearAutoContinue(planId: string) {
   })
 }
 
-/** Plans that still have queued or running steps. */
-export function pendingPlans() {
-  return TaskRegistry.list()
-    .filter((task) => task.kind === PLAN_KIND)
-    .map((task) => TaskPlan.status(task.id))
-    .filter((status) => status.steps.some((step) => step.status === "queued" || step.status === "running"))
-}
-
 /** Whether a process on this host is still running; other users' processes count as alive. */
 function processAlive(pid: number) {
   try {
