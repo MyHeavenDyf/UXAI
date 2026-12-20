@@ -120,6 +120,7 @@
 | 第二百四十六批 | `4cb77353a`（i18n 修复） | UI 消息/代码展开收起 i18n；GUI `/insight` 显示 Expand message；make 占位仍受保护文件阻塞 |
 | 第二百四十七批 | `48d556617`（i18n 修复） | UI reasoning 标题 i18n；UI 37/0、at23 9/0、app full 2102/278/3；make 占位仍阻塞 AT-26 |
 | 第二百四十八批 | `—`（AT-07 GUI 复验） | backend 重启后 GUI 层级保持：Agents 4、四节点；冷状态 Unknown；证据 at07-restart.png |
+| 第二百四十九批 | `—`（D-SEC-2 复验） | server Basic auth 401/200：/config 与 /session 无凭据/错凭据 401、正确凭据 200 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -199,7 +200,7 @@
 | M11-0-11 C-6 exposed / C-2 | 实现完成 | `m11/M11-0-11_C6-C2.md` | 宿主注入 OCTO_RUNTIME_EXPOSED（5 项开放集）+ 双栈 `/experimental/runtime/capabilities` 路由；真实 DSH 2 个测试 pass；C-2 shell/summarize/share 与 R-144 已记录 |
 | M11-0-12 M10-D 收尾 | 部分完成（D-6/D-9 已实施） | `m11/M11-0-12_M10-D-closeout.md` | worker 立即写 session_id + 事件、hook 去前缀、sidebar/列表错误 UI；loadMore 防重、long-task/perf/reconciler dispose；D-10 保留 listProjections；D-5/D-2/D-4 未执行记录 |
 | M11-0-13 M10-A-1 / M10-0-5 收尾 | 部分（推理档位映射 + 决策记录 + make 空态 gate + 忙时切换提示） | `m11/M11-0-13_M10-A-1-M10-0-5.md` | 推理档位错误码专用 toast；D05 纯前端/刷新即丢；R-122/R-123 记录；make 空态 gate 已接（第一百六十批）；忙时切换「待生效」提示已接（第一百六十一批，双栈 queued-route + 双 composer）；**排队仍仅内存** |
-| M11-0-14 重跑与重打包 | WIP（最新 HEAD 全量已重跑；现有 0.3 包验证 + CDP GUI 部分走查/复走查；重打包/GUI 全路径/最终 SHA 待补） | `m11/M11-0-14_rerun.md` | code HEAD `409c02a2d`（board 默认 write、混合 dispatch、AT-07、i18n、D12 CORS）；runtime 0.3/0.2.2 各 **740/9/0**（749 tests/101 files）；server DSH **312/1/10**（同基线；CORS 修复后第二百四十四批复验）、in-tree **317/1/5**（同基线）；app **2102/278/3**（主工作树含并发 app 改动；同 278 fail/3 errors；clean worktree 未重跑）、desktop **338/0**；typecheck exit 0；现有 `Octo Agent Dev.app`（0.3.0-rc.2 / Node 24.22.3）`verify-packaged-runtime` **ok**；CDP GUI 部分走查完成，主壳/侧栏/onboarding 英文（`/tmp/octo-gui-en-after.png`）；`make/index.tsx` 的副标题/占位仍中文（外部在飞）；**studio 侧栏/列表已补 i18n（第一百八十六批）**；C-1 四入口 GUI 已走查（第二百四十批；Usage/Outline 真实空态）；D12 terminal AT-25 GUI 已通过（第二百四十三批；clean G2+DSH/headless）；**当前 HEAD 重打包/GUI 全路径/最终 SHA 重签待补** |
+| M11-0-14 重跑与重打包 | WIP（最新 HEAD 全量已重跑；现有 0.3 包验证 + CDP GUI 部分走查/复走查；重打包/GUI 全路径/最终 SHA 待补） | `m11/M11-0-14_rerun.md` | code HEAD `48d556617`（board 默认 write、混合 dispatch、AT-07、D12 CORS、Insight/UI i18n）；runtime 0.3/0.2.2 各 **740/9/0**（749 tests/101 files）；server DSH **312/1/10**（同基线；CORS 修复后第二百四十四批复验）、in-tree **317/1/5**（同基线）；app **2102/278/3**（主工作树含并发 app 改动；同 278 fail/3 errors；clean worktree 未重跑）、desktop **338/0**；typecheck exit 0；现有 `Octo Agent Dev.app`（0.3.0-rc.2 / Node 24.22.3）`verify-packaged-runtime` **ok**；CDP GUI 部分走查完成，主壳/侧栏/onboarding 英文（`/tmp/octo-gui-en-after.png`）；`make/index.tsx` 的副标题/占位仍中文（外部在飞）；**studio 侧栏/列表已补 i18n（第一百八十六批）**；C-1 四入口 GUI 已走查（第二百四十批；Usage/Outline 真实空态）；D12 terminal AT-25 GUI 已通过（第二百四十三批；clean G2+DSH/headless）；D-SEC-2 server Basic auth 401/200 已验证（第二百四十九批；Desktop per-launch/D-SEC-1① 待打包后复验）；**当前 HEAD 重打包/GUI 全路径/最终 SHA 重签待补** |
 | M11-0-15 M10-B 遗留 | **DONE**（打包源固化 + settings-controller 证实激活） | `m11/M11-0-15_M10-B-leftovers.md` | OCTO_DSH_SOURCE 必填、EXPECTED_DSH=0.3.0-rc.2、Node ^24.22.3 \|\| >=26.13.1、supportsDshNode；`/session/composition` 探针显示 0.3 运行期 `settingsController=true`（旧 false 为启动早期假阴性），0.2.2 不挂载 |
 | M11-0-16 账本收口 | WIP（重签已完成，最终复验待 M11-0-14） | 本文件 | 139 批补登；M11 台账/审计脚本（exit 0）；未跟踪 docs 入库、`.icons-cache.json` 忽略；DOD 第 8 行/#9/#10/R-115/R-153 更新；**RELEASE_CHECKLIST §15、FINAL_ACCEPTANCE、AT 主表/0.3 注、TEST_REPORT 指针、README 顶部均已刷新**；最终 SHA 全量复验待 M11-0-14 |
 
@@ -323,6 +324,7 @@
 | M11-B-5 TeamProjection.failure | `m11-b5-agent-instance.test.ts`；真实 DSH 0.3 `service.integration.test.ts -t "M11-B-5"`；app 拓扑/a11y | 单元 11 pass；真实 DSH 1 pass；拓扑 11 pass；a11y 11 pass；app/opencode typecheck exit 0 |
 | M11-B-5 AT-07 标题栏入口组件 | app `agent-instances-entry.test.tsx`、`agent-topology.test.tsx` | 入口 2 pass（有实例显示计数与无 plan 实例树、无实例隐藏）；拓扑 12 pass；定向 14/0；app typecheck exit 0；app 全量 2101/278/3（同已知失败） |
 | M11-B-5 AT-07 GUI 重启层级 | clean G2 app + DSH 0.3 backend | backend stop/start 后重载 app：`Agents 4`、四节点父子层级保留；冷状态 `Unknown`；证据 `at07-restart.png` |
+| M11-0-14 D-SEC-2 auth | clean G2 backend + DSH 0.3；`OPENCODE_SERVER_PASSWORD` | `/config`/`/session`：无/错凭据 401、正确 Basic 200；Desktop per-launch 待复验 |
 | M11-B-6 工具面 | 真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "exposes the essential DSH tool surface"` | 0.3 52 tools / 0.2.2 53 tools；各 1 pass / 19 expect |
 | M11-0-5 R-165② workspaceID | `httpapi-session.test.ts -t "persists selected workspace id"`（in-tree + DSH 0.3）；`session-map.test.ts` | 各 1 pass；session-map 6 pass；opencode typecheck exit 0 |
 | M11-0-5 R-165③ lifecycle | `httpapi-session.test.ts -t "serves lifecycle mutation routes through Hono bridge"`（in-tree + DSH 0.3）；真实 DSH `service.integration.test.ts -t "archives, pins, lists children/todos and deletes a DSH session"` | 各 1 pass；真实 DSH archive service 1 pass；opencode typecheck exit 0 |

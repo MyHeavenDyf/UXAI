@@ -1,7 +1,7 @@
 # STAGE_REPORT_G2（M11-B / G2 验证报告）
 
-- 日期：2026-12-20（第二百一十八批）
-- 分支：`exp/harness-base-switch`；产品代码 HEAD `d1eb65561`（AT-07 真实 DSH GUI 修复后）
+- 日期：2026-12-20（第二百一十八批起；第二百四十九批刷新）
+- 分支：`exp/harness-base-switch`；产品代码 HEAD `48d556617`（AT-07、D12 CORS、Insight/UI i18n 修复后）
 - **结论：G2 未达成（NOT ACHIEVED）**。M11-C（M10-F/G/H）继续不开发。
 - 说明：`exp/m11-a3-trial` 是独立的 A-3 试合并分支（39/39 冲突已解，未合入本分支/未合入 dev）；本报告只针对主分支的 M11-B / G2 证据，A-3 证据见 `M11-A-3_conflicts.md` / `M11-A-5_regression.md`。
 

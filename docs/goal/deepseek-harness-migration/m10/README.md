@@ -551,6 +551,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百四十六批（M11-0-7）— 代码 4cb77353a；UI 消息/代码展开收起 i18n；GUI Expand message
 - 第二百四十七批（M11-0-7）— 代码 48d556617；UI reasoning 标题 i18n；UI 37/0、at23 9/0
 - 第二百四十八批（M11-B-5）— GUI 重启后 Agents 4 与四节点层级保留；冷状态 Unknown
+- 第二百四十九批（M11-0-14）— D-SEC-2 server Basic auth 401/200 复验
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

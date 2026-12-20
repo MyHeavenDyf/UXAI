@@ -1,7 +1,7 @@
 # M11-0-14 重跑与重打包（进行中）
 
 - 日期：2026-12-19（第一百五十五～一百五十六批）；2026-12-20 刷新（第二百四十四批）
-- HEAD：`0c0ad907e`（原记录）/ `199aecf3d`（2026-12-20 刷新）/ `409c02a2d`（第二百四十四批当前产品代码）
+- HEAD：`0c0ad907e`（原记录）/ `199aecf3d`（2026-12-20 刷新）/ `409c02a2d`（第二百四十四批）/ `48d556617`（第二百四十九批当前产品代码）
 - 环境：`.tmp/dsh03/dsh` = DSH `0.3.0-rc.2`，`.tmp/dsh` = DSH `0.2.2-rc.5`，`.tmp/node24` = Node `24.22.3`，bun `1.3.13`
 
 ## 1. 已重跑（本轮）
@@ -77,3 +77,11 @@
 - 定向 CORS/PTY：`httpapi-cors` + `httpapi-listen` + `pty/ticket` **15 pass / 0 fail**；`packages/opencode` typecheck exit 0。
 - 环境备注：server DSH 全量需要同时设置 `OPENCODE_RUNTIME_DSH_BIN`、`OPENCODE_RUNTIME_NODE_BIN`、`OPENCODE_RUNTIME_DSH_HOME`；只设置 `OCTO_DSH_BIN` 时 lifecycle 测试会报缺 runtime 配置（前文简写命令不足以启动 server DSH runtime）。in-tree 全量不依赖这些变量。
 - 结论：CORS 修复在 server 两栈无回归；M11-0-14 仍因未重打包/最终 GUI/最终 SHA 未完成。
+
+## 8. D-SEC-2 server auth 复验（第二百四十九批，产品代码 `48d556617`）
+
+- 环境：clean G2 backend + DSH 0.3；`OPENCODE_SERVER_PASSWORD` 设置、`OPENCODE_SERVER_USERNAME=opencode`。
+- `GET /config`：无凭据 **401**、错误凭据 **401**、正确 Basic **200**。
+- `GET /session?directory=/private/tmp/octo-at07/workspace`：无凭据 **401**、正确 Basic **200**，返回会话列表（含 `ses_d6c3076b3ffeFICRFFkTPVqOmG`）。
+- 证据：`evidence/m11-0-14/dsec2-auth-401-200.txt`。
+- 结论：server 级 Basic auth 401/200 已验证；Desktop per-launch 密码/renderer 连接、D-SEC-1① 受影响面 B/C/F/H 仍待打包后 Electron 复验。

@@ -1,0 +1,10 @@
+D-SEC-2 server auth verification (2026-12-20, clean G2 backend, DSH 0.3)
+Server env: OPENCODE_SERVER_PASSWORD set (test password; not stored here), OPENCODE_SERVER_USERNAME=opencode
+GET /config:
+  no credentials -> 401
+  wrong credentials -> 401
+  correct Basic credentials -> 200
+GET /session?directory=/private/tmp/octo-at07/workspace:
+  no credentials -> 401
+  correct Basic credentials -> 200 (returned the AT-07 session list, including ses_d6c3076b3ffeFICRFFkTPVqOmG)
+Note: server-level Basic auth 401/200 verified. Desktop per-launch password / renderer connection and D-SEC-1(1) affected GUI surfaces still require packaged Electron verification.
