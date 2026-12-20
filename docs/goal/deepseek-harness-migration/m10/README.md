@@ -44,7 +44,7 @@
 | M10-I-2 `UI_PARITY.md` | `m10/M10-I-2_M10-I-3.md` + `UI_PARITY.md` | **DONE** | 双方 SHA `3c0271eca` / `4d1b78a07`；模块级差异 + 6 条编译/语义冲突；**全部实机验收未执行** |
 | M10-I-3 R-88 五个取舍点 | `m10/M10-I-2_M10-I-3.md` | **DONE（待裁决）** | 五点均给出事实 + 选项 + 建议，未替用户拍板 |
 | M10-B-6 **升级护栏决定**（2026-12-19） | `m10/M10-B-6_guardrails.md` | **五项全部定案** | ① 不采用 `dsh-sdk-preset`；② 不启用 `dsh-session-persistence-sqlite`；③ `tool-fs.applyPatch=false`（已实施）；④ action-cards/推荐/`tool-cordis` 全部 disabled（已实施）；⑤ **`startupWaitMs` 不设置（保持 0）**——0.3 实测启动时延中位 872ms、D-12① 由构造保证首条 prompt 不失败、设 5000 最多加 5s 时延 |
-| M10-B-3 **升级 spike 结果**（2026-12-19） | `m10/M10-B-3_spike-result.md` | **spike 通过** | **0.3 与 0.2.2 均 640 pass / 9 skip / 0 fail**（649 / 94）；profile 0.3 分支（D-12①/D-12-1①）+ 3 处 API 适配；**已知未解决**：0.3 的 `dsh-api-settings-controller` 在我们 composition 里未激活（探针证据）→ 控制面自投影兜底 |
+| M10-B-3 **升级 spike 结果**（2026-12-19） | `m10/M10-B-3_spike-result.md` | **spike 通过** | **0.3 与 0.2.2 均 640 pass / 9 skip / 0 fail**（649 / 94）；profile 0.3 分支（D-12①/D-12-1①）+ 3 处 API 适配；**已知未解决**：0.3 的 `dsh-api-settings-controller` 在我们 composition 里未激活（探针证据）→ 控制面自投影兜底（**M11-0-15 第一百六十四批已澄清：运行期激活，旧探针为启动早期假阴性**） |
 | M10-I-4 **试合并**（2026-12-19 授权） | `m10/M10-I-4_trial-merge.md` | **DONE（仅试合并）** | 真实冲突 **30 文件 / 97 块**（估算 63/332 的 ~29%）；**`src/runtime` 0 冲突**；X-1 旧结论更正；X-6 合并后残留语义冲突；**10 个新冲突面**（N-1/N-2 高风险）；生成物须重新生成；新增 **D-I4-1…4** 待裁决 |
 | M10-I-4 PR #1264 冲突文件 | `m10/M10-I-4_M10-I-5.md` | **预案完成（未集成）** | queue.ts 已无冲突；sync.tsx 语义冲突；instance-store 依赖本分支已删的 event-replay；perf-log 遥测默认值冲突 |
 | M10-I-5 缺失文件与在收敛的线 | `m10/M10-I-4_M10-I-5.md` | **预案完成（未集成）** | model-status 62 个 dev 独有文件、默认 60s 外发探测、采集点需迁到 DSH `runtime/model-bridge.ts` |
@@ -464,6 +464,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `3e0b3cad0` — M11-0-13 忙时模型切换待生效提示（双栈 queued-route + 双会话面 composer）
 - `cae401692` — M11-B-3 C-4 S2 写前启用 Team + CAS 冲突回读
 - `ccc9e5c9c` — M11-0-7 insight 页 toast / 崩溃兜底 i18n
+- `822dcb66e` — M11-0-15 settings-controller 运行期激活探针
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

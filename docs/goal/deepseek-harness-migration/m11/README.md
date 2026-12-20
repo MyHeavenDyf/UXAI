@@ -34,6 +34,7 @@
 | 第一百六十一批 | `3e0b3cad0` | M11-0-13 忙时模型切换「待生效」提示（双栈 queued-route 路由 + /make /insight composer + i18n） |
 | 第一百六十二批 | `cae401692` | M11-B-3 C-4 S2 写适配（产品写前启用 Team + CAS 冲突回读真实任务） |
 | 第一百六十三批 | `ccc9e5c9c` | M11-0-7 `/insight` 页附件/压缩/上下文 toast 与崩溃兜底 i18n |
+| 第一百六十四批 | `822dcb66e` | M11-0-15 澄清 settings-controller 在 0.3 运行期已激活（/session/composition 探针） |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -58,6 +59,7 @@
 - `3e0b3cad0` — M11-0-13 忙时模型切换待生效提示（queued-route 路由 + 双会话面 composer）
 - `cae401692` — M11-B-3 C-4 S2 写前启用 Team + CAS 冲突回读
 - `ccc9e5c9c` — M11-0-7 insight 页 toast / 崩溃兜底 i18n
+- `822dcb66e` — M11-0-15 settings-controller 运行期激活探针
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -78,7 +80,7 @@
 | M11-0-12 M10-D 收尾 | 部分完成（D-6/D-9 已实施） | `m11/M11-0-12_M10-D-closeout.md` | worker 立即写 session_id + 事件、hook 去前缀、sidebar/列表错误 UI；loadMore 防重、long-task/perf/reconciler dispose；D-10 保留 listProjections；D-5/D-2/D-4 未执行记录 |
 | M11-0-13 M10-A-1 / M10-0-5 收尾 | 部分（推理档位映射 + 决策记录 + make 空态 gate + 忙时切换提示） | `m11/M11-0-13_M10-A-1-M10-0-5.md` | 推理档位错误码专用 toast；D05 纯前端/刷新即丢；R-122/R-123 记录；make 空态 gate 已接（第一百六十批）；忙时切换「待生效」提示已接（第一百六十一批，双栈 queued-route + 双 composer）；**排队仍仅内存** |
 | M11-0-14 重跑与重打包 | WIP（runtime/server/app/desktop/typecheck 已重跑） | `m11/M11-0-14_rerun.md` | runtime 0.3/0.2.2 673/9/0；server DSH 311/1/11、in-tree 317/1/5；desktop 338/0；app 2075/278/3（fail/errors 同基线）；typecheck exit 0；**0.3 打包/GUI/最终 SHA 重签待补** |
-| M11-0-15 M10-B 遗留 | 部分（打包源固化已实施） | `m11/M11-0-15_M10-B-leftovers.md` | OCTO_DSH_SOURCE 必填、EXPECTED_DSH=0.3.0-rc.2、Node ^24.22.3 \|\| >=26.13.1、supportsDshNode；settings-controller 未激活根因未定位（自投影兜底测试覆盖） |
+| M11-0-15 M10-B 遗留 | **DONE**（打包源固化 + settings-controller 证实激活） | `m11/M11-0-15_M10-B-leftovers.md` | OCTO_DSH_SOURCE 必填、EXPECTED_DSH=0.3.0-rc.2、Node ^24.22.3 \|\| >=26.13.1、supportsDshNode；`/session/composition` 探针显示 0.3 运行期 `settingsController=true`（旧 false 为启动早期假阴性），0.2.2 不挂载 |
 | M11-0-16 账本收口 | WIP（重签已完成，最终复验待 M11-0-14） | 本文件 | 139 批补登；M11 台账/审计脚本（exit 0）；未跟踪 docs 入库、`.icons-cache.json` 忽略；DOD 第 8 行/#9/#10/R-115/R-153 更新；**RELEASE_CHECKLIST §15、FINAL_ACCEPTANCE、AT 主表/0.3 注、TEST_REPORT 指针、README 顶部均已刷新**；最终 SHA 全量复验待 M11-0-14 |
 
 ## M11-A（dev 集成）
@@ -161,6 +163,7 @@
 | M11-0-13 忙时切换提示 | app `queued-model-switch.test.ts`；真实 DSH 0.3 `m10-a1-route-intent.test.ts` + `m10-experimental-runtime-gate.test.ts` | 5 pass；4 pass；12 pass（双栈 queued-route 200/404/503）；opencode/app typecheck exit 0 |
 | M11-B-3 写前启用 / CAS 回读 | `m10-c4-s2-write-bridge.test.ts`；真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M11-B-3"` | 7 pass；各 2 pass（enabled false→true、stale current）；typecheck exit 0 |
 | M11-0-7 insight 页 toast | `at23-i18n.test.ts` | 6 pass（新增 31 个 key 与源级无中文断言）；app typecheck exit 0 |
+| M11-0-15 settings-controller 探针 | 真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M10-C-1: the four composition plugins"` | 各 1 pass（`settingsController === isDsh03`）；opencode typecheck exit 0 |
 | M11-0-15 | opencode `process.test.ts`（Node 版本矩阵 + 进程）+ 打包脚本默认/显式源 | 5 pass；desktop/opencode typecheck exit 0 |
 | typecheck | `bun typecheck`（packages/desktop、packages/opencode） | desktop exit 0；opencode 修测试类型后 exit 0（见下轮记录） |
 

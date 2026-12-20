@@ -1,6 +1,6 @@
 # M11-0-15 M10-B 遗留
 
-- 日期：2026-12-19（第一百五十一批）
+- 日期：2026-12-19（第一百五十一批）；2026-12-20（第一百六十四批）
 
 ## M10-B-5 打包源固化（已实施）
 
@@ -13,9 +13,10 @@
   - `process.test.ts` → **5 pass / 0 fail**（含 Node 版本矩阵）；desktop/opencode typecheck exit 0。
 - 必配变量已写入脚本头注释：`OCTO_DSH_SOURCE`（解压后的 node_modules）与 `OCTO_NODE_BIN`（Node 满足 engines）。
 
-## `dsh-api-settings-controller` 未激活（根因仍未定位，已知偏差）
+## `dsh-api-settings-controller` 激活（已澄清，第一百六十四批）
 
-- 现状：profile 有 `settings-controller` 行、包已链接进 profile `node_modules`、依赖（llm/agentDefaultModel/typertGateway/settings/credentials 等）均存在；0.3 spike 探针仍为 `settingsController=false`（M10-B-3 §3.1）。
-- 本轮未找到根因（0.3 侧行为或 composition 缺 settings-domain provider 仍需 DSH 侧确认）；按任务书「若无法激活，记录已知偏差并确保自投影兜底有测试覆盖」处理。
-- 自投影兜底：`packages/opencode/test/runtime/model-bridge.integration.test.ts` 的「the DSH model catalog lists the bridged models」覆盖（真实 DSH 下 catalog 由自投影生成）。
-- 该偏差保留在 DOD #3 / R-115 的已知偏差中；不静默改口径。
+- `/session/composition` 新增运行期探针 `settingsController: ctx.get('settingsController') !== undefined`；真实 DSH 0.3 运行期返回 `true`，说明 profile 行、包链接（profile `node_modules` 软链）与依赖闭包（llm/agentDefaultModel/typertGateway/settings/credentials 等）都成立。
+- 此前 0.3 spike 的 `settingsController=false` 是启动早期探针的时序假阴性（M10-B-3 §3.1），不是插件未激活；0.2.2 的 profile 不发射这个 0.3 专属行，探针为 `false` 属版本范围。测试断言 `settingsController === isDsh03(dshVersion)`。
+- 测试：真实 DSH 0.3 与 0.2.2 `service.integration.test.ts -t "M10-C-1: the four composition plugins"` 各 **1 pass**；opencode typecheck exit 0。
+- 自投影兜底仍保留（不是该服务的替代）：`packages/opencode/test/runtime/model-bridge.integration.test.ts` 的「the DSH model catalog lists the bridged models」继续覆盖模型目录自投影。
+- DOD #3 / R-115 的「settings-controller 未激活」已知偏差据此关闭，不静默改口径。

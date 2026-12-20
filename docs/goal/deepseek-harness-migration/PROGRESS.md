@@ -26,6 +26,7 @@
 > **第一百六十一批（`3e0b3cad0`）**：M11-0-13 忙时模型切换「待生效」提示（`getRuntimeQueuedRoute` + Hono/HttpApi 双栈 `queued-route`，/make 两处与 /insight composer 提示，en/zh key）；app queued-model-switch 5 pass、真实 DSH 0.3 m10-a1-route-intent 4 pass 与 m10-experimental-runtime-gate 12 pass；typecheck exit 0。
 > **第一百六十二批（`cae401692`）**：M11-B-3 C-4 S2 写适配继续——任务板 create/update 写前调用 `agentTeams.setEnabled(root, true)`；CAS `TEAM_TASK_STALE_REVISION` 后重读任务板并把 `current` 任务交还调用方（不静默覆盖）；stub 7 pass，真实 DSH 0.3/0.2.2 各 2 pass；opencode typecheck exit 0。
 > **第一百六十三批（`ccc9e5c9c`）**：M11-0-7 `/insight` 页附件/压缩/上下文 toast 与崩溃兜底 i18n（31 个 `toast.insight.*` / `insight.crash.*` key）；at23-i18n 6 pass；app typecheck exit 0。
+> **第一百六十四批（`822dcb66e`）**：M11-0-15 澄清 `dsh-api-settings-controller` 在 0.3 运行期已激活（`/session/composition` 探针，0.2.2 不挂载）；DOD #3 / R-115 已知偏差关闭；真实 DSH 0.3/0.2.2 各 1 pass。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
