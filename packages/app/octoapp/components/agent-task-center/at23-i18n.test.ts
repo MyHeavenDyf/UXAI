@@ -95,6 +95,37 @@ const newKeys = [
   "toast.reasoningEffort.title",
   "toast.reasoningEffort.description",
   "toast.reasoningEffort.none",
+  "toast.insight.errorCopied",
+  "toast.insight.tryAgain",
+  "toast.insight.compact.done",
+  "toast.insight.compact.failed",
+  "toast.insight.attached",
+  "toast.insight.attachmentLimit.title",
+  "toast.insight.attachmentLimit.description",
+  "toast.insight.attachmentAdded",
+  "toast.insight.addFailed",
+  "toast.insight.originalReadFailed",
+  "toast.insight.imageCompressFailed",
+  "toast.insight.imageCompressReadFailed",
+  "toast.insight.imageTooLarge.title",
+  "toast.insight.imageTooLarge.description",
+  "toast.insight.imageCompressWriteFailed",
+  "toast.insight.createSessionFailed",
+  "toast.insight.assetMigrateFailed",
+  "toast.insight.skillFailed.title",
+  "toast.insight.skillFailed.description",
+  "toast.insight.compactInProgress.title",
+  "toast.insight.compactInProgress.description",
+  "toast.insight.noCompactSession",
+  "toast.insight.compactUnavailable.title",
+  "toast.insight.compactUnavailable.description",
+  "toast.insight.maxUploadFiles",
+  "toast.insight.fileNotFound",
+  "toast.insight.uploadFailed",
+  "insight.crash.title",
+  "insight.crash.copied",
+  "insight.crash.copy",
+  "insight.crash.retry",
   "eventStream.lost",
   "eventStream.restored",
   "eventStream.offline",
@@ -189,5 +220,25 @@ describe("M11-0-7 AT-23", () => {
     expect(history).toContain('language.t("schedule.history.statusFilter")')
     expect(dialog).toContain('language.t("schedule.form.name")')
     expect(dialog).not.toContain('aria-label="任务名称"')
+  })
+
+  test("/insight 页附件、压缩、上下文提示已走 i18n（无硬编码中文 toast）", async () => {
+    const source = await Bun.file(new URL("../../pages/insight/index.tsx", import.meta.url)).text()
+    for (const key of [
+      "toast.insight.errorCopied",
+      "toast.insight.compact.done",
+      "toast.insight.compact.failed",
+      "toast.insight.attachmentAdded",
+      "toast.insight.imageTooLarge.title",
+      "toast.insight.skillFailed.title",
+      "toast.insight.maxUploadFiles",
+      "toast.insight.uploadFailed",
+    ]) {
+      expect(source, `insight 页缺少 ${key}`).toContain(`language.t("${key}"`)
+    }
+    expect(source).not.toContain('title: "错误信息已复制"')
+    expect(source).not.toContain('showToast({ title: "已添加附件"')
+    expect(source).not.toContain("请保持上传文件不超过10个")
+    expect(source).not.toContain("上传失败：")
   })
 })

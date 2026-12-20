@@ -240,23 +240,24 @@ let lastInsightDir: string | undefined
 // 「复制错误」= lastError(),让用户在崩溃态(console 够不着)也能一键带出,用于问题排查。
 function InsightCrashFallback(props: { error: unknown }) {
   recordError("boundary", props.error)
+  const language = useLanguage()
   const [copied, setCopied] = createSignal(false)
   const message = (props.error as { message?: string })?.message ?? String(props.error)
   const onCopy = () => {
     copyLastError(1)
     setCopied(true)
-    showToast({ title: "错误信息已复制" })
+    showToast({ title: language.t("toast.insight.errorCopied") })
   }
   return (
     <div style={{ padding: "32px", display: "flex", "flex-direction": "column", gap: "12px", "max-width": "640px", margin: "0 auto" }}>
-      <div style={{ "font-size": "16px", "font-weight": "600" }}>页面出错了</div>
+      <div style={{ "font-size": "16px", "font-weight": "600" }}>{language.t("insight.crash.title")}</div>
       <div style={{ "font-size": "13px", color: "#666", "word-break": "break-word" }}>{message}</div>
       <div style={{ display: "flex", gap: "8px" }}>
         <button type="button" onClick={onCopy} style={{ padding: "6px 14px", "border-radius": "6px", border: "1px solid #ccc", cursor: "pointer" }}>
-          {copied() ? "已复制 ✓" : "复制错误"}
+          {copied() ? language.t("insight.crash.copied") : language.t("insight.crash.copy")}
         </button>
         <button type="button" onClick={() => location.reload()} style={{ padding: "6px 14px", "border-radius": "6px", border: "1px solid #ccc", cursor: "pointer" }}>
-          刷新重试
+          {language.t("insight.crash.retry")}
         </button>
       </div>
     </div>
@@ -701,16 +702,24 @@ function InsightContent() {
       const info = result.data?.info
       if (info && isSuccessfulCompaction(info)) {
         finish("success")
-        showOctoToast({ title: "上下文压缩完成" })
+        showOctoToast({ title: language.t("toast.insight.compact.done") })
         return
       }
       const error = info?.error ?? result.error
       finish(isMessageAbortedError(error) ? "cancelled" : "failure", { reason: "command-result" })
-      showOctoToast({ title: "上下文压缩失败", description: contextCommandErrorMessage(error) ?? "请稍后重试", variant: "error" })
+      showOctoToast({
+        title: language.t("toast.insight.compact.failed"),
+        description: contextCommandErrorMessage(error) ?? language.t("toast.insight.tryAgain"),
+        variant: "error",
+      })
     } catch (error) {
       finish(isMessageAbortedError(error) ? "cancelled" : "failure", { reason: "command-request" })
       console.error(`[InsightPage] command /${command} failed`, error)
-      showOctoToast({ title: "上下文压缩失败", description: sessionErrorMessage(error, "请稍后重试"), variant: "error" })
+      showOctoToast({
+        title: language.t("toast.insight.compact.failed"),
+        description: sessionErrorMessage(error, language.t("toast.insight.tryAgain")),
+        variant: "error",
+      })
     } finally {
       setContextCommandPending(false)
     }
@@ -1269,11 +1278,14 @@ function InsightContent() {
    *  同口径改走自动压缩(对齐 design 页 2026-11 修复),不再「图片过大」一拒了之。 */
   function addInsightFileToSession(file: InsightFile) {
     if (attachments().some((a) => a.path === file.path)) {
-      showToast({ title: "已添加", description: file.name })
+      showToast({ title: language.t("toast.insight.attached"), description: file.name })
       return
     }
     if (maxAttachments()) {
-      showToast({ title: "附件数量已达上限", description: `最多 ${MAX_ATTACHMENTS} 个附件` })
+      showToast({
+        title: language.t("toast.insight.attachmentLimit.title"),
+        description: language.t("toast.insight.attachmentLimit.description", { count: MAX_ATTACHMENTS }),
+      })
       return
     }
     if (isImageFile(file.name) && file.size > INSIGHT_IMAGE_MAX) {
@@ -1291,7 +1303,7 @@ function InsightContent() {
       path: file.path,
       ...(file.kind === "image" ? { previewUrl: pathToLocalUrl(file.path) } : {}),
     }])
-    showToast({ title: "已添加附件", description: file.name, variant: "success", duration: 2000 })
+    showToast({ title: language.t("toast.insight.attachmentAdded"), description: file.name, variant: "success", duration: 2000 })
   }
 
   /** 超限产物图添加至会话:读盘成 File → 复用上传链路 compressOversizedImage(压缩 → 重新导入换新路径)。
@@ -1300,7 +1312,11 @@ function InsightContent() {
   async function addOversizedInsightImageToSession(file: InsightFile) {
     const raw = await readInsightImageFile(file)
     if (!raw) {
-      showToast({ title: "添加失败", description: "读取原图失败，无法自动压缩", variant: "error" })
+      showToast({
+        title: language.t("toast.insight.addFailed"),
+        description: language.t("toast.insight.originalReadFailed"),
+        variant: "error",
+      })
       return
     }
     const id = crypto.randomUUID()
@@ -1340,17 +1356,32 @@ function InsightContent() {
     if (size === undefined || size <= INSIGHT_IMAGE_MAX) return
     const raw = await readInsightImageFile({ name: selection.filename, path: selection.path })
     if (!raw) {
-      showToast({ title: "图片压缩失败", description: `${selection.filename} 读取原图失败，将以原路径引用`, variant: "error" })
+      showToast({
+        title: language.t("toast.insight.imageCompressFailed"),
+        description: language.t("toast.insight.imageCompressReadFailed", { filename: selection.filename }),
+        variant: "error",
+      })
       return
     }
     const compressed = await compressImageWithNotice(raw, INSIGHT_IMAGE_MAX)
     if (!compressed) {
-      showToast({ title: "图片过大", description: `${selection.filename} 超过 ${Math.round(INSIGHT_IMAGE_MAX / 1024 / 1024)}MB 上限且无法自动压缩，请压缩后重新添加`, variant: "error" })
+      showToast({
+        title: language.t("toast.insight.imageTooLarge.title"),
+        description: language.t("toast.insight.imageTooLarge.description", {
+          filename: selection.filename,
+          limit: Math.round(INSIGHT_IMAGE_MAX / 1024 / 1024),
+        }),
+        variant: "error",
+      })
       return
     }
     const dest = await importFileToWorktree({ filename: compressed.name, file: compressed }, { baseDir: projectDir(), api: getDesktopApi() })
     if (!dest) {
-      showToast({ title: "图片压缩失败", description: "压缩产物写入失败，将以原路径引用", variant: "error" })
+      showToast({
+        title: language.t("toast.insight.imageCompressFailed"),
+        description: language.t("toast.insight.imageCompressWriteFailed"),
+        variant: "error",
+      })
       return
     }
     tracker.interaction({ module: "insight", name: "image-auto-compress", extend: JSON.stringify({ before: raw.size, after: compressed.size, format: compressed.type }) })
@@ -1520,7 +1551,7 @@ function InsightContent() {
     } catch (err) {
       console.error("[InsightPage] session.create failed", err)
       showToast({
-        title: "新建会话失败",
+        title: language.t("toast.insight.createSessionFailed"),
         description: errorDescription(err),
       })
     }
@@ -1537,7 +1568,7 @@ function InsightContent() {
       if (data?.message) return data.message
     }
     if (err instanceof Error) return err.message
-    return "请稍后重试"
+    return language.t("toast.insight.tryAgain")
   }
 
   // 发送后"无反馈"探测:promptAsync 成功返回后启动,NO_FEEDBACK_WATCHDOG_MS 内若 session
@@ -1594,7 +1625,10 @@ function InsightContent() {
       const files = await migrateAssetMentions(
         opts.mentions.files, projectDir(), sessionId, getDesktopApi()!.movePendingUploadToSession!, movedAssetRoots,
       ).catch(error => {
-        showToast({ title: "资产迁移失败", description: error instanceof Error ? error.message : String(error) })
+        showToast({
+          title: language.t("toast.insight.assetMigrateFailed"),
+          description: error instanceof Error ? error.message : String(error),
+        })
         if (params.id === sessionId && !prompt().trim()) {
           setComposerContent(text, queuedMentions({ text, skills: opts.mentions?.skills, files: opts.mentions?.files }))
         }
@@ -1752,8 +1786,10 @@ function InsightContent() {
     }
     if (failedSkills.length) {
       showToast({
-        title: "技能未生效",
-        description: `${failedSkills.map((n) => `「${n}」`).join("")}的技能内容读取失败,本轮未纳入上下文`,
+        title: language.t("toast.insight.skillFailed.title"),
+        description: language.t("toast.insight.skillFailed.description", {
+          skills: failedSkills.map((name) => `「${name}」`).join(""),
+        }),
         variant: "error",
         duration: 4000,
       })
@@ -2054,18 +2090,24 @@ function InsightContent() {
     if (!text || hasUploadingAttachments() || assetsPending()) return
 
     if (sessionSettling()) {
-      showToast({ title: "上下文压缩正在处理中", description: "请等待压缩或终止完成后再发送。" })
+      showToast({
+        title: language.t("toast.insight.compactInProgress.title"),
+        description: language.t("toast.insight.compactInProgress.description"),
+      })
       return
     }
 
     const contextCommand = insightContextCommandName(text)
     if (contextCommand) {
       if (!params.id) {
-        showToast({ title: "当前没有可压缩的对话" })
+        showToast({ title: language.t("toast.insight.noCompactSession") })
         return
       }
       if (contextCompactionDisabled()) {
-        showOctoToast({ title: "暂时无法压缩", description: "请等待当前回复结束后再试。" })
+        showOctoToast({
+          title: language.t("toast.insight.compactUnavailable.title"),
+          description: language.t("toast.insight.compactUnavailable.description"),
+        })
         return
       }
       clearComposers()
@@ -2268,7 +2310,10 @@ function InsightContent() {
           const compressible = file.size > INSIGHT_IMAGE_MAX && ["png", "jpg", "jpeg"].includes(getExt(file.name))
           const err = compressible ? null : validateFileForExternal(file)
           if (err) {
-            showInsightNotice("info", `上传失败：${file.name}（${err.message}）`)
+            showInsightNotice(
+              "info",
+              language.t("toast.insight.uploadFailed", { name: file.name, message: err.message }),
+            )
             return false
           }
           return true
@@ -2277,7 +2322,7 @@ function InsightContent() {
     const slots = MAX_ATTACHMENTS - attachments().length
     // 超过 10 个:提示并截断到剩余槽位(单次超额取前 N 个);已满则只提示不新增
     if (accepted.length > slots) {
-      showToast("请保持上传文件不超过10个或分多轮对话处理")
+      showToast(language.t("toast.insight.maxUploadFiles", { count: MAX_ATTACHMENTS }))
     }
     if (slots <= 0) return
     const toAdd = accepted.slice(0, slots)
@@ -2531,7 +2576,12 @@ function InsightContent() {
     if (card.source === "path" && card.filePath) {
       const api = getDesktopApi()
       if (api?.fileExists && !(await api.fileExists(card.filePath))) {
-        showToast({ title: "文件不存在", description: card.fileName ?? card.title, variant: "error", duration: 3000 })
+        showToast({
+          title: language.t("toast.insight.fileNotFound"),
+          description: card.fileName ?? card.title,
+          variant: "error",
+          duration: 3000,
+        })
         return
       }
     }
