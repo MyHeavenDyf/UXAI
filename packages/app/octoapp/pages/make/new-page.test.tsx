@@ -53,6 +53,11 @@ const bootstrap: GlobalSidebarBootstrapResponse = {
   version: "1",
 }
 
+const insightBootstrap: GlobalSidebarBootstrapResponse = {
+  ...bootstrap,
+  enabledScopes: ["insight"],
+}
+
 test("new session page requires a target and sends one submission through create then prompt_async", async () => {
   const sessionCalls: unknown[] = []
   const promptCalls: unknown[] = []
@@ -172,6 +177,116 @@ test("new session page requires a target and sends one submission through create
   }
 })
 
+
+test("new session page targets octo_insight and creates with the insight scope", async () => {
+  const sessionCalls: unknown[] = []
+  const promptCalls: unknown[] = []
+  const draftCalls: unknown[] = []
+  const navigateCalls: string[] = []
+  const layoutCalls: Array<{ scope: string; value: boolean }> = []
+  const fakeClient = {
+    session: {
+      create: async (input: unknown) => {
+        sessionCalls.push(input)
+        return { data: { id: "ses_insight_new" } }
+      },
+      promptAsync: async (input: unknown) => {
+        promptCalls.push(input)
+        return { data: undefined }
+      },
+    },
+    global: {
+      sidebar: {
+        sessions: {
+          group: async () => ({ data: { sessionId: "ses_insight_new", groupId: null } }),
+        },
+      },
+    },
+  }
+  const store = {
+    bootstrap: () => insightBootstrap,
+    error: () => undefined,
+    recentProjects: () => [],
+    markProjectRecent: () => {},
+    saveDraft: async (id: string, input: unknown) => {
+      draftCalls.push({ id, input })
+      return { id, revision: 1, scope: "insight", content: { text: "hello insight" } }
+    },
+    loadSummary: async () => {},
+    loadGroupSessions: async () => {},
+    groupSessions: () => undefined,
+    getDraft: async () => undefined,
+    getSubmission: async () => undefined,
+    associateProject: async () => undefined,
+  }
+  const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue(store as never)
+  const sdkSpy = spyOn(sdkContext, "useGlobalSDK").mockReturnValue({
+    createClient: () => fakeClient,
+  } as never)
+  const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
+    lastSessionPerTab: {
+      setNewConversation: (scope: string, value: boolean) => layoutCalls.push({ scope, value }),
+    },
+  } as never)
+  const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
+  const navigateSpy = spyOn(router, "useNavigate").mockReturnValue(((to: string) => {
+    navigateCalls.push(to)
+  }) as never)
+  const searchSpy = spyOn(router, "useSearchParams").mockReturnValue([{}, () => {}] as never)
+
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(
+    () => createComponent(MakeV2NewPage, { scope: "insight" as const, routeBase: "/insight", agent: "octo_insight" }),
+    container,
+  )
+  try {
+    await Bun.sleep(0)
+    const defaultButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("默认工作区"),
+    )!
+    expect(defaultButton.textContent).not.toContain("应用管理")
+    defaultButton.click()
+    await Bun.sleep(0)
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!
+    textarea.value = "hello insight"
+    textarea.dispatchEvent(new Event("input", { bubbles: true }))
+    await Bun.sleep(0)
+    const sendButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "发送",
+    )!
+    sendButton.click()
+    await Bun.sleep(20)
+    expect(draftCalls[0]).toMatchObject({
+      input: { scope: "insight", projectId: "default", content: { text: "hello insight", files: [] } },
+    })
+    expect(sessionCalls[0]).toMatchObject({
+      directory: "/home",
+      agent: "octo_insight",
+      scope: "insight",
+      submissionId: expect.any(String),
+      firstMessageId: expect.any(String),
+    })
+    expect(promptCalls[0]).toMatchObject({
+      sessionID: "ses_insight_new",
+      agent: "octo_insight",
+      messageID: (sessionCalls[0] as { firstMessageId: string }).firstMessageId,
+      submissionId: (sessionCalls[0] as { submissionId: string }).submissionId,
+    })
+    expect(layoutCalls).toEqual([{ scope: "insight", value: true }])
+    expect(navigateCalls).toEqual(["/insight/ses_insight_new"])
+  } finally {
+    dispose()
+    container.remove()
+    sidebarSpy.mockRestore()
+    sdkSpy.mockRestore()
+    layoutSpy.mockRestore()
+    platformSpy.mockRestore()
+    navigateSpy.mockRestore()
+    searchSpy.mockRestore()
+  }
+})
+
 test("new session page can abandon an empty pending session", async () => {
   const abandonCalls: string[] = []
   const store = {
@@ -271,6 +386,7 @@ function mountPage(options: {
   client?: unknown
   search?: Record<string, string>
   platform?: unknown
+  props?: { scope?: "make" | "insight"; routeBase?: string; agent?: string }
 }) {
   const navigateCalls: string[] = []
   const store = {
@@ -297,7 +413,7 @@ function mountPage(options: {
   ]
   const container = document.createElement("div")
   document.body.append(container)
-  const dispose = render(() => createComponent(MakeV2NewPage, {}), container)
+  const dispose = render(() => createComponent(MakeV2NewPage, options.props ?? {}), container)
   return {
     container,
     navigateCalls,
@@ -596,6 +712,116 @@ test("double-clicking send starts one session and one prompt", async () => {
     await Bun.sleep(20)
     expect(createCalls).toHaveLength(1)
     expect(promptCalls).toHaveLength(1)
+    resolvePrompt!()
+    await Bun.sleep(0)
+  } finally {
+    page.dispose()
+  }
+})
+
+
+test("a stale insight project association cannot replace a newer target selection", async () => {
+  let resolveAssociation: ((value: unknown) => void) | undefined
+  const association = new Promise((resolve) => {
+    resolveAssociation = resolve
+  })
+  const withSecondProject: GlobalSidebarBootstrapResponse = {
+    ...insightBootstrap,
+    projects: [project("p1", "/tmp/a"), project("p2", "/tmp/p2")],
+  }
+  const store = {
+    bootstrap: () => withSecondProject,
+    error: () => undefined,
+    saveDraft: async (id: string) => ({ id, revision: 1, scope: "insight", content: { text: "" } }),
+    loadSummary: async () => {},
+    loadGroupSessions: async () => {},
+    groupSessions: () => undefined,
+    associateProject: async () => association,
+  }
+  const page = mountPage({
+    store,
+    platform: { openDirectoryPickerDialog: async () => "/tmp/p2" },
+    props: { scope: "insight", routeBase: "/insight", agent: "octo_insight" },
+  })
+  try {
+    await Bun.sleep(0)
+    const newProject = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("新建项目"),
+    )
+    newProject!.click()
+    await Bun.sleep(0)
+    const p1 = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("p1"),
+    )
+    p1!.click()
+    await Bun.sleep(0)
+    resolveAssociation!({ status: "created", project: project("p2", "/tmp/p2") })
+    await Bun.sleep(0)
+    expect(page.container.textContent).toContain("p1")
+    expect(page.container.textContent).not.toContain("p2")
+  } finally {
+    page.dispose()
+  }
+})
+
+test("double-clicking insight send starts one session and one prompt", async () => {
+  let resolvePrompt: (() => void) | undefined
+  const promptPromise = new Promise<void>((resolve) => {
+    resolvePrompt = resolve
+  })
+  const createCalls: unknown[] = []
+  const promptCalls: unknown[] = []
+  const client = {
+    session: {
+      create: async (input: unknown) => {
+        createCalls.push(input)
+        return { data: { id: "ses_insight_new" } }
+      },
+      promptAsync: async (input: unknown) => {
+        promptCalls.push(input)
+        return promptPromise
+      },
+    },
+  }
+  const store = {
+    bootstrap: () => insightBootstrap,
+    error: () => undefined,
+    saveDraft: async (id: string) => ({ id, revision: 1, scope: "insight", content: { text: "" } }),
+    loadSummary: async () => {},
+    loadGroupSessions: async () => {},
+    groupSessions: () => undefined,
+    getDraft: async () => {
+      throw new Error("draft was consumed")
+    },
+    listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    associateProject: async () => undefined,
+  }
+  const page = mountPage({
+    store,
+    client,
+    props: { scope: "insight", routeBase: "/insight", agent: "octo_insight" },
+  })
+  try {
+    await Bun.sleep(0)
+    const defaultButton = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("默认工作区"),
+    )
+    defaultButton!.click()
+    await Bun.sleep(0)
+    const textarea = page.container.querySelector<HTMLTextAreaElement>("textarea")!
+    textarea.value = "hello insight"
+    textarea.dispatchEvent(new Event("input", { bubbles: true }))
+    await Bun.sleep(0)
+    const sendButton = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "发送",
+    )
+    sendButton!.click()
+    sendButton!.click()
+    await Bun.sleep(20)
+    expect(createCalls).toHaveLength(1)
+    expect(createCalls[0]).toMatchObject({ scope: "insight", agent: "octo_insight" })
+    expect(promptCalls).toHaveLength(1)
+    expect(promptCalls[0]).toMatchObject({ agent: "octo_insight" })
     resolvePrompt!()
     await Bun.sleep(0)
   } finally {

@@ -1119,3 +1119,119 @@ test("imports the old project order once when the V2 sidebar becomes ready", asy
     platformSpy.mockRestore()
   }
 })
+
+test("V2 sidebar scopes project, draft, and group reads to insight", async () => {
+  const draftScopes: string[] = []
+  const summaryScopes: string[] = []
+  const sessionUpdates: Array<{ id: string; scope: string }> = []
+  const store = {
+    bootstrap: () => bootstrap,
+    ready: () => true,
+    error: () => undefined,
+    enabled: (scope: string) => scope === "insight",
+    projectByPath: () => undefined,
+    activity: () => ({ items: [], projects: [] }),
+    expandedProject: (id: string) => id === "p1",
+    setProjectExpanded: () => {},
+    collapseAllProjects: () => {},
+    expandedGroup: () => false,
+    setGroupExpanded: () => {},
+    recentProjects: () => [],
+    markProjectRecent: () => {},
+    summary: (projectId: string, scope?: string) => {
+      if (scope) summaryScopes.push(scope)
+      return projectId === "p1" ? { data: summary, loading: false } : undefined
+    },
+    loadSummary: async () => {},
+    loadMoreGroups: async () => {},
+    loadMoreSessions: async () => {},
+    groupSessions: () => undefined,
+    loadGroupSessions: async () => {},
+    loadMoreGroupSessions: async () => {},
+    locateSession: async () => undefined,
+    search: async () => ({ items: [], nextCursor: undefined }),
+    moveSessionToGroup: async () => {},
+    renameGroup: async () => {},
+    dissolveGroup: async () => {},
+    updateSession: async (id: string, input: { scope?: string }) => {
+      if (input.scope) sessionUpdates.push({ id, scope: input.scope })
+      return session(id)
+    },
+    reorderSessions: async () => ({ sessionIds: [] }),
+    archivedSessions: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    createGroup: async () => group,
+    reorderGroups: async () => ({ ids: [] }),
+    reorderGroupSessions: async () => ({ sessionIds: [] }),
+    listDrafts: async (input: { scope?: string }) => {
+      if (input.scope) draftScopes.push(input.scope)
+      return { items: [], nextCursor: undefined, total: 0 }
+    },
+    draftVersion: () => 0,
+    importDraft: async () => undefined,
+    invalidate: () => {},
+    handleEvent: () => {},
+    removeProject: async (id: string) => project(id, "/tmp/removed"),
+    restoreProject: async (id: string) => project(id, "/tmp/restored"),
+    removedProjects: async () => [],
+    probeProject: async () => ({ available: true }),
+    relocateProject: async (id: string, path: string) => project(id, path),
+    refreshBootstrap: async () => {},
+  }
+  const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue(
+    store as unknown as ReturnType<typeof sidebarContext.useGlobalSidebar>,
+  )
+  const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
+    lastSessionPerTab: { setNewConversation: () => {} },
+  } as never)
+  const navigateSpy = spyOn(router, "useNavigate").mockReturnValue((() => {}) as never)
+  const locationSpy = spyOn(router, "useLocation").mockReturnValue({ pathname: "/insight" } as never)
+  const dialogSpy = spyOn(dialogContext, "useDialog").mockReturnValue({
+    active: undefined,
+    show: () => {},
+    close: () => {},
+  } as never)
+  const sdkSpy = spyOn(sdkContext, "useGlobalSDK").mockReturnValue({
+    createClient: () => {
+      throw new Error("Insight V2 sidebar must not create a directory-scoped client")
+    },
+    event: { on: () => () => {} },
+  } as never)
+  const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
+    projects: { last: () => "", list: () => [], touch: () => {} },
+  } as never)
+  const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(
+    () => createComponent(MakeSidebarV2, { scope: "insight" as const, routeBase: "/insight" }),
+    container,
+  )
+  try {
+    await Bun.sleep(0)
+    expect(container.textContent).toContain("p1")
+    expect(summaryScopes.length).toBeGreaterThan(0)
+    expect(summaryScopes.every((scope) => scope === "insight")).toBe(true)
+    expect(draftScopes.length).toBeGreaterThanOrEqual(2)
+    expect(draftScopes.every((scope) => scope === "insight")).toBe(true)
+    expect(container.textContent).toContain("记忆")
+    container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
+    await Bun.sleep(0)
+    const pin = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "置顶会话",
+    )
+    pin!.click()
+    await Bun.sleep(0)
+    expect(sessionUpdates[0]).toEqual({ id: "s1", scope: "insight" })
+  } finally {
+    dispose()
+    container.remove()
+    sidebarSpy.mockRestore()
+    layoutSpy.mockRestore()
+    navigateSpy.mockRestore()
+    locationSpy.mockRestore()
+    dialogSpy.mockRestore()
+    sdkSpy.mockRestore()
+    serverSpy.mockRestore()
+    platformSpy.mockRestore()
+  }
+})

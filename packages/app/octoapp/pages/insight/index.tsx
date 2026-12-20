@@ -13,10 +13,13 @@ import {
   onCleanup,
   onMount,
   Show,
+  type JSX,
 } from "solid-js"
 import { createStore, produce } from "solid-js/store"
+import { Dynamic } from "solid-js/web"
 import { useNavigate, useParams } from "@solidjs/router"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { useGlobalSidebar } from "@/context/global-sidebar"
 import { getMappingStore } from "@/hooks/use-session-groups"
 import { useGlobalSync } from "@/context/global-sync"
 import { useLayout } from "@/context/layout"
@@ -48,8 +51,8 @@ import { useUploadRiskGate } from "@/components/upload-risk-gate"
 import { AttachmentBar, type Attachment } from "./components/attachment-bar"
 import { InsightNoticeHost, showInsightNotice } from "./components/insight-notice"
 import { ConversationHeader } from "./components/conversation-header"
-import { InsightSidebar, initialSidebarWidth } from "./sidebar"
-import { MakeGroupsProvider, useMakeGroupsContext, consumePendingGroup, clearPendingGroup } from "@/context/make-groups"
+import { InsightSidebar, InsightV2Sidebar, initialSidebarWidth } from "./sidebar"
+import { GlobalMakeGroupsProvider, MakeGroupsProvider, useMakeGroupsContext, consumePendingGroup, clearPendingGroup } from "@/context/make-groups"
 import { SidebarFooter } from "./components/sidebar-footer"
 import { ProjectInfo } from "@/components/project-info"
 import { InsightTurn, type OutputCard, type UserAttachment } from "./components/insight-turn"
@@ -143,6 +146,7 @@ function contextCommandErrorMessage(error: unknown) {
  * 内层 InsightContent：所有业务逻辑，可读写 useSync() / useSDK()。
  */
 export default function InsightPage() {
+  const sidebar = useGlobalSidebar()
   // 数据/事件层、建会话、列表三处必须用同一个目录(= 用户所选目录),否则白屏 / 列表空。
   // 关键事实(已核对服务端):event.directory = AppFileSystem.resolve(客户端传入 directory),
   // 与 VCS worktree 无关(instance-store.ts boot:ctx.directory = input.directory);session.list
@@ -163,7 +167,10 @@ export default function InsightPage() {
   return (
     <Show when={projectDir()} keyed>
       {(dir) => (
-        <MakeGroupsProvider namespace="insight">
+        <Dynamic
+          component={sidebar.enabled("insight") ? GlobalMakeGroupsProvider : MakeGroupsProvider}
+          namespace="insight"
+        >
           <SDKProvider directory={() => dir}>
             <SyncProvider>
             {/* 模型选择统一走 useLocal().model(SPEC-INS-010 D2):自带
@@ -185,7 +192,7 @@ export default function InsightPage() {
             </LocalProvider>
           </SyncProvider>
           </SDKProvider>
-        </MakeGroupsProvider>
+        </Dynamic>
       )}
     </Show>
   )
@@ -250,6 +257,22 @@ function InsightCrashFallback(props: { error: unknown }) {
         </button>
       </div>
     </div>
+  )
+}
+
+function InsightSidebarSlot(props: {
+  top?: JSX.Element
+  bottom?: JSX.Element
+  onWidthChange?: (width: number) => void
+}) {
+  const sidebar = useGlobalSidebar()
+  return (
+    <Show
+      when={sidebar.enabled("insight")}
+      fallback={<InsightSidebar {...props} />}
+    >
+      <InsightV2Sidebar onWidthChange={props.onWidthChange} />
+    </Show>
   )
 }
 
@@ -2815,13 +2838,13 @@ function InsightContent() {
             octo-agent 同位置注入的是同事 fcd100b 那套简版 ProjectInfo(在 project-selector/),
             两仓注入物不同但 InsightSidebar 接口相同,不影响同步。*/}
         <Show when={!sidebarCollapsed()}>
-          <InsightSidebar top={<ProjectInfo onOpen={() => trackInsight("navigation-open", { sessionId: params.id, target: "project", source: "sidebar" })} />} bottom={<SidebarFooter />} onWidthChange={setSidebarW} />
+          <InsightSidebarSlot top={<ProjectInfo onOpen={() => trackInsight("navigation-open", { sessionId: params.id, target: "project", source: "sidebar" })} />} bottom={<SidebarFooter />} onWidthChange={setSidebarW} />
         </Show>
         {/* 窄屏左侧栏抽屉:经汉堡唤出,贴左侧;透明点击层兜住抽屉外点击 → 点空白/导航/再点汉堡都关闭。 */}
         <Show when={sidebarCollapsed() && sidebarOverlayOpen()}>
           <div class="absolute inset-0 z-20" onClick={() => setSidebarOverlayOpen(false)} />
           <div class="absolute left-0 top-0 bottom-0 z-30" style={{ "box-shadow": "8px 0 24px rgba(0,0,0,0.12)" }}>
-            <InsightSidebar top={<ProjectInfo onOpen={() => trackInsight("navigation-open", { sessionId: params.id, target: "project", source: "sidebar" })} />} bottom={<SidebarFooter />} onWidthChange={setSidebarW} />
+            <InsightSidebarSlot top={<ProjectInfo onOpen={() => trackInsight("navigation-open", { sessionId: params.id, target: "project", source: "sidebar" })} />} bottom={<SidebarFooter />} onWidthChange={setSidebarW} />
           </div>
         </Show>
 

@@ -81,6 +81,7 @@ import { LoginController } from "@/components/dialog-login"
 // jk-j60099994-replace-with-60062650-octo-1-end
 
 const InsightPage = lazy(() => import("@/pages/insight"))
+import { InsightV2NewPage } from "@/pages/insight/v2-new-page"
 const MakePage = lazy(() => import("@/pages/make"))
 const PatternPage = lazy(() => import("@/pages/pattern"))
 const SkillsPage = lazy(() => import("@/pages/skills"))
@@ -317,6 +318,44 @@ function MakeRoute() {
     >
       <Show when={sidebar.enabled("make") && !params.id} fallback={<MakePage />}>
         <MakeV2NewPage />
+      </Show>
+    </Show>
+  )
+}
+
+function InsightRoute() {
+  const sidebar = useGlobalSidebar()
+  const server = useServer()
+  const params = useParams<{ id?: string }>()
+  const [resolved, setResolved] = createSignal(false)
+  createEffect(() => {
+    const id = params.id
+    setResolved(false)
+    if (!id || !sidebar.enabled("insight")) {
+      setResolved(true)
+      return
+    }
+    let cancelled = false
+    void sidebar.locateSession(id, "insight").then((located) => {
+      if (cancelled) return
+      if (located?.session.directory) server.projects.touch(located.session.directory)
+      setResolved(true)
+    })
+    onCleanup(() => {
+      cancelled = true
+    })
+  })
+  return (
+    <Show
+      when={resolved()}
+      fallback={
+        <div class="flex h-full w-full items-center justify-center text-[12px]" style={{ color: "#999" }}>
+          加载中…
+        </div>
+      }
+    >
+      <Show when={sidebar.enabled("insight") && !params.id} fallback={<InsightPage />}>
+        <InsightV2NewPage />
       </Show>
     </Show>
   )
@@ -857,7 +896,7 @@ export function AppInterface(props: {
                   <Route path="/cowork" component={() => <Navigate href="/insight" />} />
                   {/* DEV-ONLY:静态段 /insight/__dev 优先于 :id?,且仅 dev 注册(守卫见上方 insightDevRoutesOrNone) */}
                   {insightDevRoutesOrNone()}
-                  <Route path="/insight/:id?" component={InsightPage} />
+                  <Route path="/insight/:id?" component={InsightRoute} />
                   <Route path="/make/:id?" component={MakeRoute} />
                   <Route path="/pattern/:id?" component={PatternPage} />
                   <Route path="/skills" component={SkillsPage} />

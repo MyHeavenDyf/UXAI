@@ -4,7 +4,7 @@ import { createStore } from "solid-js/store"
 import { persisted } from "@/utils/persist"
 import { useGlobalSDK } from "./global-sdk"
 import { createGlobalSidebarStore } from "./global-sidebar-store"
-import { importLegacyMakeDrafts } from "./legacy-drafts"
+import { importLegacyDrafts } from "./legacy-drafts"
 
 export { createGlobalSidebarStore } from "./global-sidebar-store"
 
@@ -50,15 +50,17 @@ export const { use: useGlobalSidebar, provider: GlobalSidebarProvider } = create
         window.removeEventListener("online", online)
       })
     })
-    let legacyImported = false
+    const legacyImported = new Set<"make" | "insight">()
     createEffect(() => {
-      if (!store.ready() || !store.enabled("make")) {
-        legacyImported = false
-        return
+      for (const scope of ["make", "insight"] as const) {
+        if (!store.ready() || !store.enabled(scope)) {
+          legacyImported.delete(scope)
+          continue
+        }
+        if (legacyImported.has(scope)) continue
+        legacyImported.add(scope)
+        void importLegacyDrafts(store, scope)
       }
-      if (legacyImported) return
-      legacyImported = true
-      void importLegacyMakeDrafts(store)
     })
     return {
       ...store,

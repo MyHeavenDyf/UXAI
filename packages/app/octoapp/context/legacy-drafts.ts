@@ -1,7 +1,11 @@
 import type { createGlobalSidebarStore } from "./global-sidebar-store"
 
-const MAKE_PROMPT_PREFIX = "octo:make:prompt:"
+const PROMPT_PREFIXES = {
+  make: "octo:make:prompt:",
+  insight: "octo:insight:prompt:",
+} as const
 
+type LegacyScope = keyof typeof PROMPT_PREFIXES
 type LegacySidebarStore = Pick<ReturnType<typeof createGlobalSidebarStore>, "importDraft" | "locateSession">
 
 function nodeText(node: unknown): string {
@@ -44,12 +48,13 @@ function legacyContent(raw: string) {
   return { text: raw, doc: undefined }
 }
 
-export async function importLegacyMakeDrafts(sidebar: LegacySidebarStore) {
+export async function importLegacyDrafts(sidebar: LegacySidebarStore, scope: LegacyScope) {
+  const prefix = PROMPT_PREFIXES[scope]
   if (typeof localStorage === "undefined") return { imported: 0, skipped: 0, failed: 0 }
   const keys: string[] = []
   for (let index = 0; index < localStorage.length; index += 1) {
     const key = localStorage.key(index)
-    if (key?.startsWith(MAKE_PROMPT_PREFIX)) keys.push(key)
+    if (key?.startsWith(prefix)) keys.push(key)
   }
   let imported = 0
   let skipped = 0
@@ -65,13 +70,13 @@ export async function importLegacyMakeDrafts(sidebar: LegacySidebarStore) {
       skipped += 1
       continue
     }
-    const suffix = key.slice(MAKE_PROMPT_PREFIX.length)
+    const suffix = key.slice(prefix.length)
     const sessionId = suffix === "__draft__" ? undefined : suffix
-    const located = sessionId ? await sidebar.locateSession(sessionId, "make") : undefined
+    const located = sessionId ? await sidebar.locateSession(sessionId, scope) : undefined
     try {
       await sidebar.importDraft({
         legacyKey: key,
-        scope: "make",
+        scope,
         projectId: located?.project.id,
         groupId: located?.group?.id,
         sessionId: located ? sessionId : undefined,
@@ -88,4 +93,8 @@ export async function importLegacyMakeDrafts(sidebar: LegacySidebarStore) {
     }
   }
   return { imported, skipped, failed }
+}
+
+export async function importLegacyMakeDrafts(sidebar: LegacySidebarStore) {
+  return importLegacyDrafts(sidebar, "make")
 }

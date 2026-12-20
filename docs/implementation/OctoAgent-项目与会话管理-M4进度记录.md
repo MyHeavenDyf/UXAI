@@ -4,9 +4,9 @@
 - 基线：`dev @ f9d9c89f974d9adbf7686bb612b00c48006ad58f`
 - 工作分支：`feat/octoagent-project-session-mgmt`
 - 固定运行时：`bun@1.3.13`
-- 本阶段进度提交：`87955e1a3`、`f5d44b0fa`
+- 本阶段进度提交：`87955e1a3`、`f5d44b0fa`、`（M4-04 提交号见本轮记录）`
 - 工作区：保留全部原有未跟踪文件；未 push；未删除或改写历史表/历史会话
-- 范围：M4-01..M4-03 与 M4-05（当前系统 macOS）完成；M4-04 与 M4-06 未完成。**M4 阶段门尚未关闭。**
+- 范围：M4-01..M4-05 当前范围完成；M4-06 未完成。**M4 阶段门尚未关闭。**
 
 ## 1. 结论
 
@@ -15,11 +15,11 @@
 | M4-01 | 通过（当前范围） | 迁移服务返回步骤统计/冲突，bootstrap 可见；失败状态可重试且只重跑未完成步骤；V2 侧栏显示迁移统计/失败项并提供重试；迁移保持可重入与历史数据不覆盖 |
 | M4-02 | 通过（当前范围） | 旧侧栏新增默认工作区入口；旧 MakePage 在 V2 关闭时仍同步服务端会话草稿并恢复新会话草稿；旧项目顺序按来源一次性导入且不覆盖后续用户排序；旧 key 仍按 `legacy_key` 幂等保留 |
 | M4-03 | 通过（当前范围） | `OCTO_SIDEBAR_V2_SCOPES` 按 scope 开关；关闭/开启往返后项目/分组/草稿/会话不丢失、不重复；回退到空列表时旧侧栏继续可用 |
-| M4-04 | 未完成 | Insight 作用域的服务端全局 API 支持已存在；Insight V2 侧栏/目标选择与回归尚未启用，不得视为完成 |
+| M4-04 | 通过（当前范围） | Insight 已启用 V2 侧栏与 V2 新建页：作用域化的项目/草稿/会话/分组读取、`octo_insight` 目标与提交、全局分组 provider、旧 key 导入、跨项目分组写保护；服务端 Insight 作用域与跨 scope 拒绝已验证；Design 回归通过 |
 | M4-05 | 通过（当前系统 macOS） | 用户先明确 Windows/UNC 实机证据不需要，后要求在当前系统完成专项验证；已完成 macOS T09/T10 路径/目录验证、桌面构建与 dev 打包；不宣称 Windows 实机通过 |
 | M4-06 | 未完成 | 全量验收、性能对照、实施报告、SDK 重建记录与发布说明未完成 |
 
-**阶段门结论：未关闭。** 当前完成 M4-01..M4-03、M4-05（当前系统 macOS）；M4-04 与 M4-06 未完成，不得宣布 M4 通过。
+**阶段门结论：未关闭。** 当前完成 M4-01..M4-05 当前范围；M4-06 未完成，不得宣布 M4 通过。
 
 ## 2. M4-01 实施
 
@@ -62,6 +62,15 @@
 - 旧 MakePage 新草稿恢复只读取/写回既有 `sidebar_draft`，不改变消息历史；本地 localStorage 旧 key 保留为回退。
 - 关闭 V2 开关不回滚/不删除任何新表数据；重新开启继续使用原项目、组、草稿、会话。
 
+## 5.1 M4-04 Insight 作用域
+
+- V2 侧栏支持 `scope=insight`/`routeBase=/insight`，项目、摘要、分组读取、草稿、搜索、会话/归档/置顶和写入均按 insight 作用域调用；新建页支持 `agent=octo_insight`、create/prompt 的 `scope=insight`、路由 `/insight/:id`。
+- Insight 页在开关开启时改用 V2 侧栏与 `GlobalMakeGroupsProvider namespace="insight"`；旧侧栏/旧分组 provider 继续在关闭时工作。`/insight` 无 id 且启用时进入 V2 新建页，旧 Insight 会话页只保留内容区。
+- 旧 `octo:insight:prompt:*` 已接入一次性 legacy_key 导入；V2 侧栏的 skills/assets 导航保留 cowork sidebar source。
+- 服务端新增 Insight 路由测试：项目/分组/会话读、置顶/归档、草稿、跨 scope 分组映射拒绝，实例加载计数 0。
+- 测试：服务端 `test/server/global-sidebar-read.test.ts` 5 pass；客户端 V2 `7 pass`、新建页 `12 pass`、旧草稿 `2 pass`、旧侧栏 `4 pass`；两端 typecheck 通过。
+- 回归边界：Design/Make 的 V2、新建页和旧侧栏测试继续通过；Studio/Pattern 未接入 V2。
+
 ## 6.1 M4-05 当前系统专项
 
 - macOS 当前系统：新增同名不同路径/空格中文符号、软链接与独立 worktree、离线探测、无权限目录、用户新建目录、移除/重加/恢复用例；`test/sidebar/platform.test.ts` 5 pass / 22 expect。
@@ -71,6 +80,6 @@
 
 ## 7. 剩余
 
-- M4-04：Insight 作用域启用（V2 侧栏、目标选择、草稿/提交/映射回归，旧 Insight 侧栏与 Studio/Pattern 隔离）。
+- M4-04：M4-04 当前范围证据见下；Insight 旧会话页 composer 的 localStorage 会话草稿仍是既有路径，新的无会话草稿/新建页使用服务端草稿，M4-06 需记录并评估是否属于最终阻断。
 - M4-05 当前系统证据见 `docs/implementation/OctoAgent-项目与会话管理-M4-05专项验证记录.md`；Windows 实机不声明。
 - M4-06：全量验收、性能对照、实施报告、SDK 重建与发布说明；关闭已登记的 Studio/Insight 既有测试失败核对。

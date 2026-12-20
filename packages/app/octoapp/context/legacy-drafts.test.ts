@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { importLegacyMakeDrafts } from "./legacy-drafts"
+import { importLegacyDrafts, importLegacyMakeDrafts } from "./legacy-drafts"
 
 afterEach(() => {
   localStorage.clear()
@@ -81,4 +81,40 @@ test("imports old make prompt drafts once with their session target", async () =
   })
   expect(orphan?.projectId).toBeUndefined()
   expect(orphan?.sessionId).toBeUndefined()
+})
+
+test("imports old insight prompt drafts with the insight target", async () => {
+  localStorage.clear()
+  localStorage.setItem("octo:insight:prompt:__draft__", "new insight draft")
+  localStorage.setItem("octo:insight:prompt:ses_insight", "insight session prompt")
+  localStorage.setItem("octo:make:prompt:ignored", "not an insight draft")
+  const calls: Array<Record<string, unknown>> = []
+  const sidebar = {
+    locateSession: async (sessionId: string, scope: string) => {
+      if (sessionId !== "ses_insight" || scope !== "insight") return undefined
+      return {
+        project: { id: "pi1" },
+        group: { id: "gi1" },
+        session: { id: sessionId },
+        section: "group",
+      }
+    },
+    importDraft: async (input: Record<string, unknown>) => {
+      calls.push(input)
+      return { id: input.legacyKey }
+    },
+  }
+  const result = await importLegacyDrafts(sidebar as never, "insight")
+  expect(result).toEqual({ imported: 2, skipped: 0, failed: 0 })
+  expect(calls).toHaveLength(2)
+  expect(calls.find((call) => String(call.legacyKey).endsWith("__draft__"))).toMatchObject({
+    scope: "insight",
+    previewText: "new insight draft",
+  })
+  expect(calls.find((call) => String(call.legacyKey).endsWith("ses_insight"))).toMatchObject({
+    scope: "insight",
+    projectId: "pi1",
+    groupId: "gi1",
+    sessionId: "ses_insight",
+  })
 })

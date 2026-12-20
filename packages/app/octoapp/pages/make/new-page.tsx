@@ -41,7 +41,10 @@ function errorCode(error: unknown) {
   return undefined
 }
 
-export function MakeV2NewPage() {
+export function MakeV2NewPage(props: { scope?: "make" | "insight"; routeBase?: string; agent?: string } = {}) {
+  const scope = () => props.scope ?? "make"
+  const routeBase = () => props.routeBase ?? "/make"
+  const agent = () => props.agent ?? (scope() === "insight" ? "octo_insight" : "octo_make")
   const sidebar = useGlobalSidebar()
   const globalSDK = useGlobalSDK()
   const layout = useLayout()
@@ -96,18 +99,18 @@ export function MakeV2NewPage() {
     return [...(defaultProject ? [defaultProject] : []), ...recentItems, ...otherItems]
   }
   const target = () => projects().find((project) => project.id === projectId())
-  const targetGroup = () => (groupId() ? sidebar.groupSessions(groupId()!, "make")?.data?.group : undefined)
+  const targetGroup = () => (groupId() ? sidebar.groupSessions(groupId()!, scope())?.data?.group : undefined)
   const targetLabel = () => {
     const project = target()
     if (!project) return "选择工作位置"
-    if (project.kind === "default") return `默认工作区 · 应用管理`
+    if (project.kind === "default") return scope() === "insight" ? "默认工作区" : `默认工作区 · 应用管理`
     const group = targetGroup()
     return group ? `${projectName(project)} / ${group.name}` : projectName(project)
   }
   const targetPath = () => {
     const project = target()
     if (!project) return ""
-    return project.kind === "default" ? `${project.path} · 应用管理` : project.path
+    return project.kind === "default" && scope() !== "insight" ? `${project.path} · 应用管理` : project.path
   }
   const canSend = () => !!target() && (!!text().trim() || !!attachments().length) && !sending() && !saving()
   const selectProject = (id: string) => {
@@ -138,7 +141,7 @@ export function MakeV2NewPage() {
     const promise = (async () => {
       try {
         const result = await sidebar.saveDraft(draftId(), {
-          scope: "make",
+          scope: scope(),
           projectId: projectId(),
           groupId: groupId(),
           content: {
@@ -184,7 +187,7 @@ export function MakeV2NewPage() {
       setRevision(Number(draft.revision))
       setAttachments(draft.attachments ?? [])
       if (draft.sessionId) {
-        navigate(`/make/${draft.sessionId}`)
+        navigate(`${routeBase()}/${draft.sessionId}`)
         return
       }
       if (draft.pendingSubmissionId) {
@@ -221,14 +224,14 @@ export function MakeV2NewPage() {
 
   createEffect(() => {
     const id = groupId()
-    if (id) void sidebar.loadGroupSessions(id, "make")
+    if (id) void sidebar.loadGroupSessions(id, scope())
   })
 
   createEffect(() => {
     const id = projectId()
     if (!id) return
     sidebar.markProjectRecent(id)
-    void sidebar.loadSummary(id, "make")
+    void sidebar.loadSummary(id, scope())
   })
 
   onCleanup(() => {
@@ -327,7 +330,7 @@ export function MakeV2NewPage() {
     if (currentDraft?.pendingSubmissionId) {
       try {
         await sidebar.saveDraft(draftId(), {
-          scope: "make",
+          scope: scope(),
           projectId: project.id,
           groupId: groupId(),
           content: { text: latestText, files },
@@ -341,7 +344,7 @@ export function MakeV2NewPage() {
       }
     }
     const list = await sidebar.listDrafts({
-      scope: "make",
+      scope: scope(),
       sessionId,
       includeEmpty: true,
       limit: 1,
@@ -349,7 +352,7 @@ export function MakeV2NewPage() {
     const existing = list.items[0]
     const id = existing?.id ?? crypto.randomUUID()
     await sidebar.saveDraft(id, {
-      scope: "make",
+      scope: scope(),
       projectId: project.id,
       groupId: groupId(),
       sessionId,
@@ -432,8 +435,8 @@ export function MakeV2NewPage() {
       if (!sessionID) {
         const created = await client.session.create({
           directory: project.path,
-          agent: "octo_make",
-          scope: "make",
+          agent: agent(),
+          scope: scope(),
           submissionId: submission,
           draftId: draftId(),
           draftRevision: draftRevision!,
@@ -450,7 +453,7 @@ export function MakeV2NewPage() {
         const retryGroup = async () => {
           if (!targetGroupId) return
           try {
-            await sidebar.moveSessionToGroup(project.id, "make", createdSession, targetGroupId)
+            await sidebar.moveSessionToGroup(project.id, scope(), createdSession, targetGroupId)
             showOctoToast({ title: "已移入分组" })
           } catch (err) {
             showOctoToast({
@@ -463,7 +466,7 @@ export function MakeV2NewPage() {
         }
         if (targetGroupId) {
           try {
-            await sidebar.moveSessionToGroup(project.id, "make", createdSession, targetGroupId)
+            await sidebar.moveSessionToGroup(project.id, scope(), createdSession, targetGroupId)
           } catch (err) {
             showOctoToast({
               title: "会话已保存在项目中",
@@ -476,7 +479,7 @@ export function MakeV2NewPage() {
       }
       await client.session.promptAsync({
         sessionID,
-        agent: "octo_make",
+        agent: agent(),
         messageID: message,
         submissionId: submission,
         parts: [...sentFileParts, { type: "text" as const, text: body }],
@@ -490,14 +493,14 @@ export function MakeV2NewPage() {
           variant: "error",
         })
       }
-      layout.lastSessionPerTab.setNewConversation("make", true)
-      navigate(`/make/${sessionID}`)
+      layout.lastSessionPerTab.setNewConversation(scope(), true)
+      navigate(`${routeBase()}/${sessionID}`)
     } catch (err) {
       if (sessionID && submission) {
         const state = await sidebar.getSubmission(submission).catch(() => undefined)
         if (state && ["message_accepted", "running", "completed"].includes(state.state)) {
-          layout.lastSessionPerTab.setNewConversation("make", true)
-          navigate(`/make/${sessionID}`)
+          layout.lastSessionPerTab.setNewConversation(scope(), true)
+          navigate(`${routeBase()}/${sessionID}`)
           return
         }
       }
@@ -532,7 +535,7 @@ export function MakeV2NewPage() {
               type="button"
               class="shrink-0 hover:underline"
               style={{ color: "#0A59F7" }}
-              onClick={() => navigate(`/make/${lockedSessionId()}`)}
+              onClick={() => navigate(`${routeBase()}/${lockedSessionId()}`)}
             >
               打开会话
             </button>

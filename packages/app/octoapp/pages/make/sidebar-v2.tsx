@@ -32,6 +32,7 @@ function projectName(project: SidebarProject, fallback = "默认工作区") {
   return project.displayName ?? project.path.split(/[\\/]/).filter(Boolean).at(-1) ?? project.id
 }
 
+type V2Scope = "make" | "insight"
 type SidebarSearchItem = GlobalSidebarSearchResponse["items"][number]
 type SidebarActivityItem = GlobalSidebarActivityResponse["items"][number]
 
@@ -361,15 +362,19 @@ function SessionRow(props: {
   groups?: SidebarGroup[]
   siblings?: SidebarSession[]
   onReorder?: (ids: string[]) => Promise<void> | void
+  scope: V2Scope
+  routeBase: string
 }) {
   const sidebar = useGlobalSidebar()
   const shared = useMakeGroupsContext()
   const navigate = useNavigate()
   const location = useLocation()
   const server = useServer()
+  const sharedHere = () =>
+    shared && sidebar.projectByPath(server.projects.last())?.id === props.session.projectId ? shared : undefined
   const [menuOpen, setMenuOpen] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
-  const active = () => location.pathname === `/make/${props.session.id}`
+  const active = () => location.pathname === `${props.routeBase}/${props.session.id}`
   const canMove = () => !!props.session.groupId || (props.groups?.length ?? 0) > 0
   const index = () => (props.siblings ?? []).findIndex((item) => item.id === props.session.id)
   const canMoveOrder = (delta: number) => {
@@ -379,7 +384,7 @@ function SessionRow(props: {
   const open = () => {
     sidebar.markProjectRecent(props.session.projectId)
     if (props.session.directory) server.projects.touch(props.session.directory)
-    navigate(`/make/${props.session.id}`)
+    navigate(`${props.routeBase}/${props.session.id}`)
   }
   const reportError = (title: string, err: unknown) => {
     showOctoToast({ title, description: err instanceof Error ? err.message : String(err), variant: "error" })
@@ -389,11 +394,11 @@ function SessionRow(props: {
     setBusy(true)
     setMenuOpen(false)
     try {
-      if (shared) {
-        if (groupId) await shared.moveSessionToGroup(props.session.id, groupId)
-        else await shared.removeSessionFromGroup(props.session.id)
+      if (sharedHere()) {
+        if (groupId) await sharedHere()!.moveSessionToGroup(props.session.id, groupId)
+        else await sharedHere()!.removeSessionFromGroup(props.session.id)
       } else {
-        await sidebar.moveSessionToGroup(props.session.projectId, "make", props.session.id, groupId)
+        await sidebar.moveSessionToGroup(props.session.projectId, props.scope, props.session.id, groupId)
       }
     } catch (err) {
       reportError("移动会话失败", err)
@@ -407,7 +412,7 @@ function SessionRow(props: {
     setMenuOpen(false)
     try {
       await sidebar.updateSession(props.session.id, {
-        scope: "make",
+        scope: props.scope,
         projectId: props.session.projectId,
         pinned: !props.session.pinned,
       })
@@ -439,11 +444,11 @@ function SessionRow(props: {
     setMenuOpen(false)
     try {
       await sidebar.updateSession(props.session.id, {
-        scope: "make",
+        scope: props.scope,
         projectId: props.session.projectId,
         archived: true,
       })
-      if (active()) navigate(`/make?projectId=${encodeURIComponent(props.session.projectId)}`)
+      if (active()) navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.session.projectId)}`)
     } catch (err) {
       reportError("归档会话失败", err)
     } finally {
@@ -551,13 +556,18 @@ function GroupBlock(props: {
   groups: SidebarGroup[]
   activity?: { running: number; pending: number }
   onMove?: (direction: -1 | 1) => Promise<void> | void
+  scope: V2Scope
+  routeBase: string
 }) {
   const sidebar = useGlobalSidebar()
   const shared = useMakeGroupsContext()
   const navigate = useNavigate()
+  const server = useServer()
+  const sharedHere = () =>
+    shared && sidebar.projectByPath(server.projects.last())?.id === props.projectId ? shared : undefined
   const [menuOpen, setMenuOpen] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
-  const entry = () => sidebar.groupSessions(props.group.id, "make")
+  const entry = () => sidebar.groupSessions(props.group.id, props.scope)
   const open = () => sidebar.expandedGroup(props.group.id)
   const index = () => props.groups.findIndex((item) => item.id === props.group.id)
   const canMove = (direction: -1 | 1) => {
@@ -567,10 +577,10 @@ function GroupBlock(props: {
   const toggle = () => {
     const next = !open()
     sidebar.setGroupExpanded(props.group.id, next)
-    if (next) void sidebar.loadGroupSessions(props.group.id, "make")
+    if (next) void sidebar.loadGroupSessions(props.group.id, props.scope)
   }
   createEffect(() => {
-    if (open() && !entry()) void sidebar.loadGroupSessions(props.group.id, "make")
+    if (open() && !entry()) void sidebar.loadGroupSessions(props.group.id, props.scope)
   })
   const rename = async () => {
     if (busy()) return
@@ -579,8 +589,8 @@ function GroupBlock(props: {
     setBusy(true)
     setMenuOpen(false)
     try {
-      if (shared) await shared.renameGroup(props.group.id, name)
-      else await sidebar.renameGroup(props.projectId, props.group.id, "make", name)
+      if (sharedHere()) await sharedHere()!.renameGroup(props.group.id, name)
+      else await sidebar.renameGroup(props.projectId, props.group.id, props.scope, name)
     } catch (err) {
       showOctoToast({
         title: "重命名分组失败",
@@ -597,8 +607,8 @@ function GroupBlock(props: {
     setBusy(true)
     setMenuOpen(false)
     try {
-      if (shared) await shared.removeGroup(props.group.id)
-      else await sidebar.dissolveGroup(props.projectId, props.group.id, "make")
+      if (sharedHere()) await sharedHere()!.removeGroup(props.group.id)
+      else await sidebar.dissolveGroup(props.projectId, props.group.id, props.scope)
     } catch (err) {
       showOctoToast({
         title: "解散分组失败",
@@ -633,7 +643,7 @@ function GroupBlock(props: {
           class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5"
           title="在分组新建会话"
           aria-label="在分组新建会话"
-          onClick={() => navigate(`/make?projectId=${encodeURIComponent(props.projectId)}&groupId=${encodeURIComponent(props.group.id)}`)}
+          onClick={() => navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.projectId)}&groupId=${encodeURIComponent(props.group.id)}`)}
         >
           ＋
         </button>
@@ -697,11 +707,13 @@ function GroupBlock(props: {
             {(session) => (
               <SessionRow
                 session={session}
-                groups={sidebar.summary(props.projectId, "make")?.data?.groups.items ?? []}
+                groups={sidebar.summary(props.projectId, props.scope)?.data?.groups.items ?? []}
                 siblings={entry()?.data?.items ?? []}
+                scope={props.scope}
+                routeBase={props.routeBase}
                 onReorder={async (ids) => {
-                  if (shared) await shared.reorderGroupSessions(props.group.id, ids)
-                  else await sidebar.reorderGroupSessions(props.projectId, "make", props.group.id, ids)
+                  if (sharedHere()) await sharedHere()!.reorderGroupSessions(props.group.id, ids)
+                  else await sidebar.reorderGroupSessions(props.projectId, props.scope, props.group.id, ids)
                 }}
               />
             )}
@@ -712,7 +724,7 @@ function GroupBlock(props: {
               class="px-3 py-1 text-left text-[11px] hover:underline"
               style={{ color: "#0A59F7" }}
               disabled={entry()?.loadingMore}
-              onClick={() => void sidebar.loadMoreGroupSessions(props.group.id, "make")}
+              onClick={() => void sidebar.loadMoreGroupSessions(props.group.id, props.scope)}
             >
               {entry()?.loadingMore ? "加载中…" : "显示更多"}
             </button>
@@ -728,6 +740,8 @@ function PageSection(props: {
   label: string
   summary: GlobalSidebarProjectsSummaryResponse
   total: number
+  scope: V2Scope
+  routeBase: string
 }) {
   const sidebar = useGlobalSidebar()
   const page = () => props.summary[props.section]
@@ -740,9 +754,11 @@ function PageSection(props: {
             session={session}
             groups={props.summary.groups.items}
             siblings={page().items}
+            scope={props.scope}
+            routeBase={props.routeBase}
             onReorder={async (ids) => {
               await sidebar.reorderSessions({
-                scope: "make",
+                scope: props.scope,
                 projectId: props.summary.project.id,
                 section: props.section,
                 sessionIds: ids,
@@ -756,20 +772,22 @@ function PageSection(props: {
           type="button"
           class="px-3 py-1 text-left text-[11px] hover:underline"
           style={{ color: "#0A59F7" }}
-          disabled={sidebar.summary(props.summary.project.id, "make")?.loadingMore}
-          onClick={() => void sidebar.loadMoreSessions(props.summary.project.id, "make", props.section)}
+          disabled={sidebar.summary(props.summary.project.id, props.scope)?.loadingMore}
+          onClick={() => void sidebar.loadMoreSessions(props.summary.project.id, props.scope, props.section)}
         >
-          {sidebar.summary(props.summary.project.id, "make")?.loadingMore ? "加载中…" : `显示更多（共 ${props.total} 条）`}
+          {sidebar.summary(props.summary.project.id, props.scope)?.loadingMore ? "加载中…" : `显示更多（共 ${props.total} 条）`}
         </button>
       </Show>
     </Show>
   )
 }
 
-function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) {
+function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse; scope: V2Scope; routeBase: string }) {
   const sidebar = useGlobalSidebar()
   const server = useServer()
   const shared = useMakeGroupsContext()
+  const sharedHere = () =>
+    shared && sidebar.projectByPath(server.projects.last())?.id === summary().project.id ? shared : undefined
   const summary = () => props.summary
   const groupActivity = (groupId: string) => {
     let pending = 0
@@ -782,14 +800,14 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
     return { pending, running }
   }
   const groups = () => {
-    if (!shared || !shared.groups.length) return summary().groups.items
+    if (!sharedHere() || !sharedHere()!.groups.length) return summary().groups.items
     if (sidebar.projectByPath(server.projects.last())?.id !== summary().project.id) return summary().groups.items
-    return shared.groups.map((group) => {
+    return sharedHere()!.groups.map((group) => {
       const known = summary().groups.items.find((item) => item.id === group.id)
       return {
         id: group.id,
         projectId: summary().project.id,
-        scope: "make" as const,
+        scope: props.scope,
         name: group.name,
         position: known?.position ?? 0,
         sessionCount: known?.sessionCount ?? 0,
@@ -800,7 +818,7 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
     })
   }
   const visibleGroups = () => {
-    if (!shared || !shared.groups.length) return summary().groups.items
+    if (!sharedHere() || !sharedHere()!.groups.length) return summary().groups.items
     if (sidebar.projectByPath(server.projects.last())?.id !== summary().project.id) return summary().groups.items
     return groups().slice(0, summary().groups.items.length)
   }
@@ -808,8 +826,8 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
     const name = window.prompt("新建分组")?.trim()
     if (!name) return
     try {
-      if (shared) await shared.addGroup(name)
-      else await sidebar.createGroup(summary().project.id, "make", name)
+      if (sharedHere()) await sharedHere()!.addGroup(name)
+      else await sidebar.createGroup(summary().project.id, props.scope, name)
     } catch (err) {
       showOctoToast({
         title: "新建分组失败",
@@ -824,14 +842,14 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
     const target = list[index + direction]
     if (index < 0 || !target) return
     try {
-      if (shared) {
-        await shared.moveGroup(group.id, target.id, direction < 0 ? "before" : "after")
+      if (sharedHere()) {
+        await sharedHere()!.moveGroup(group.id, target.id, direction < 0 ? "before" : "after")
         return
       }
       const ids = list.map((item) => item.id)
       const [id] = ids.splice(index, 1)
       ids.splice(index + direction, 0, id)
-      await sidebar.reorderGroups(summary().project.id, "make", ids)
+      await sidebar.reorderGroups(summary().project.id, props.scope, ids)
     } catch (err) {
       showOctoToast({
         title: "调整分组顺序失败",
@@ -869,6 +887,8 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
               projectId={summary().project.id}
               groups={groups()}
               activity={groupActivity(group.id)}
+              scope={props.scope}
+              routeBase={props.routeBase}
               onMove={(direction) => moveGroup(group, direction)}
             />
           )}
@@ -879,10 +899,10 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
           type="button"
           class="px-3 py-1 text-left text-[11px] hover:underline"
           style={{ color: "#0A59F7" }}
-          disabled={sidebar.summary(summary().project.id, "make")?.loadingMore}
-          onClick={() => void sidebar.loadMoreGroups(summary().project.id, "make")}
+          disabled={sidebar.summary(summary().project.id, props.scope)?.loadingMore}
+          onClick={() => void sidebar.loadMoreGroups(summary().project.id, props.scope)}
         >
-          {sidebar.summary(summary().project.id, "make")?.loadingMore
+          {sidebar.summary(summary().project.id, props.scope)?.loadingMore
             ? "加载中…"
             : `显示更多分组（共 ${Number(summary().groups.total)} 个）`}
         </button>
@@ -898,6 +918,8 @@ function ProjectBlock(props: {
   onOpen: () => void
   openRequest?: { id: string; seq: number }
   activity?: { running: number; pending: number }
+  scope: V2Scope
+  routeBase: string
 }) {
   const sidebar = useGlobalSidebar()
   const dialog = useDialog()
@@ -909,20 +931,20 @@ function ProjectBlock(props: {
   const [pathAvailable, setPathAvailable] = createSignal<boolean>()
   const [pathReason, setPathReason] = createSignal<string>()
   const [checkingPath, setCheckingPath] = createSignal(false)
-  const entry = () => sidebar.summary(props.project.id, "make")
+  const entry = () => sidebar.summary(props.project.id, props.scope)
   const isDefault = () => props.project.kind === "default"
   const open = () => props.open
   const toggle = () => {
     const next = !open()
     props.onToggle()
-    if (next) void sidebar.loadSummary(props.project.id, "make")
+    if (next) void sidebar.loadSummary(props.project.id, props.scope)
   }
 
   createEffect(() => {
     const request = props.openRequest
     if (!request || request.id !== props.project.id) return
     props.onOpen()
-    void sidebar.loadSummary(props.project.id, "make")
+    void sidebar.loadSummary(props.project.id, props.scope)
   })
 
   const reportError = (title: string, err: unknown) => {
@@ -1041,7 +1063,7 @@ function ProjectBlock(props: {
     setBusy(true)
     try {
       await sidebar.removeProject(props.project.id)
-      if (current?.id === props.project.id) navigate("/make?projectId=default")
+      if (current?.id === props.project.id) navigate(`${props.routeBase}?projectId=default`)
     } catch (err) {
       reportError("移除项目失败", err)
     } finally {
@@ -1081,7 +1103,7 @@ function ProjectBlock(props: {
           aria-label="在该项目新建会话"
           onClick={() => {
             sidebar.markProjectRecent(props.project.id)
-            navigate(`/make?projectId=${encodeURIComponent(props.project.id)}`)
+            navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.project.id)}`)
           }}
         >
           ＋
@@ -1149,14 +1171,14 @@ function ProjectBlock(props: {
                 type="button"
                 class="shrink-0 hover:underline"
                 style={{ color: "#0A59F7" }}
-                onClick={() => void sidebar.loadSummary(props.project.id, "make", true)}
+                onClick={() => void sidebar.loadSummary(props.project.id, props.scope, true)}
               >
                 重试
               </button>
             </div>
           </Show>
           <Show when={entry()?.data}>
-            {(data) => <ProjectContent summary={data()} />}
+            {(data) => <ProjectContent summary={data()} scope={props.scope} routeBase={props.routeBase} />}
           </Show>
         </div>
       </Show>
@@ -1164,7 +1186,7 @@ function ProjectBlock(props: {
   )
 }
 
-function DraftSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) {
+function DraftSection(props: { summary: GlobalSidebarProjectsSummaryResponse; scope: V2Scope; routeBase: string }) {
   const sidebar = useGlobalSidebar()
   const navigate = useNavigate()
   const [items, setItems] = createSignal<GlobalSidebarDraftsListResponse["items"]>([])
@@ -1176,7 +1198,7 @@ function DraftSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
     loading = true
     setError(undefined)
     try {
-      const result = await sidebar.listDrafts({ scope: "make", projectId: props.summary.project.id, limit: 20 })
+      const result = await sidebar.listDrafts({ scope: props.scope, projectId: props.summary.project.id, limit: 20 })
       setItems(result.items)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -1205,7 +1227,7 @@ function DraftSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
             class="flex h-[30px] w-full items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
             style={{ color: "rgba(0,0,0,0.9)" }}
             title={draft.previewText || "草稿"}
-            onClick={() => navigate(`/make?draft=${encodeURIComponent(draft.id)}`)}
+            onClick={() => navigate(`${props.routeBase}?draft=${encodeURIComponent(draft.id)}`)}
           >
             <span class="min-w-0 flex-1 truncate">{draft.previewText.split("\n")[0] || "附件草稿"}</span>
             <Show when={groupName(draft.groupId)}>
@@ -1224,7 +1246,7 @@ function DraftSection(props: { summary: GlobalSidebarProjectsSummaryResponse }) 
   )
 }
 
-function GlobalDraftSection() {
+function GlobalDraftSection(props: { scope: V2Scope; routeBase: string }) {
   const sidebar = useGlobalSidebar()
   const navigate = useNavigate()
   const [items, setItems] = createSignal<GlobalSidebarDraftsListResponse["items"]>([])
@@ -1236,7 +1258,7 @@ function GlobalDraftSection() {
     loading = true
     setError(undefined)
     try {
-      const result = await sidebar.listDrafts({ scope: "make", limit: 50 })
+      const result = await sidebar.listDrafts({ scope: props.scope, limit: 50 })
       setItems(result.items.filter((item) => !item.projectId && !item.groupId))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -1260,7 +1282,7 @@ function GlobalDraftSection() {
             class="flex h-[30px] w-full items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
             style={{ color: "rgba(0,0,0,0.9)" }}
             title={draft.previewText || "草稿"}
-            onClick={() => navigate(`/make?draft=${encodeURIComponent(draft.id)}`)}
+            onClick={() => navigate(`${props.routeBase}?draft=${encodeURIComponent(draft.id)}`)}
           >
             <span class="min-w-0 flex-1 truncate">{draft.previewText.split("\n")[0] || "空草稿"}</span>
             <span class="shrink-0 text-[10px]" style={{ color: "#B3B3B3" }}>
@@ -1276,19 +1298,21 @@ function GlobalDraftSection() {
   )
 }
 
-function ProjectContent(props: { summary: GlobalSidebarProjectsSummaryResponse }) {
+function ProjectContent(props: { summary: GlobalSidebarProjectsSummaryResponse; scope: V2Scope; routeBase: string }) {
   return (
     <div class="flex flex-col">
-      <DraftSection summary={props.summary} />
-      <GroupSection summary={props.summary} />
-      <PageSection section="pinned" label="置顶" summary={props.summary} total={Number(props.summary.pinned.total)} />
+      <DraftSection summary={props.summary} scope={props.scope} routeBase={props.routeBase} />
+      <GroupSection summary={props.summary} scope={props.scope} routeBase={props.routeBase} />
+      <PageSection section="pinned" label="置顶" summary={props.summary} total={Number(props.summary.pinned.total)} scope={props.scope} routeBase={props.routeBase} />
       <PageSection
         section="scheduled"
         label="定时任务"
         summary={props.summary}
         total={Number(props.summary.scheduled.total)}
+        scope={props.scope}
+        routeBase={props.routeBase}
       />
-      <PageSection section="recent" label="最近" summary={props.summary} total={Number(props.summary.recent.total)} />
+      <PageSection section="recent" label="最近" summary={props.summary} total={Number(props.summary.recent.total)} scope={props.scope} routeBase={props.routeBase} />
       <Show when={props.summary.recent.items.length === 0 && props.summary.pinned.items.length === 0}>
         <div class="px-3 py-1 text-[11px]" style={{ color: "#999" }}>暂无会话</div>
       </Show>
@@ -1304,7 +1328,9 @@ function ProjectContent(props: { summary: GlobalSidebarProjectsSummaryResponse }
   )
 }
 
-export function MakeSidebarV2() {
+export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; showProjectInfo?: boolean } = {}) {
+  const scope = () => props.scope ?? "make"
+  const routeBase = () => props.routeBase ?? "/make"
   const sidebar = useGlobalSidebar()
   const navigate = useNavigate()
   const location = useLocation()
@@ -1354,7 +1380,7 @@ export function MakeSidebarV2() {
   })
   let legacyProjectsImported = false
   createEffect(() => {
-    if (legacyProjectsImported || !sidebar.ready() || !sidebar.enabled("make")) return
+    if (legacyProjectsImported || !sidebar.ready() || !sidebar.enabled(scope())) return
     legacyProjectsImported = true
     const paths = server.projects
       .list()
@@ -1398,9 +1424,9 @@ export function MakeSidebarV2() {
 
   async function runSearch(q: string, archived: boolean, generation: number) {
     const [projectPage, groupPage, sessionPage] = await Promise.all([
-      sidebar.search({ scope: "make", q, type: "project", includeArchived: archived, limit: 50 }),
-      sidebar.search({ scope: "make", q, type: "group", includeArchived: archived, limit: 50 }),
-      sidebar.search({ scope: "make", q, type: "session", includeArchived: archived, limit: 50 }),
+      sidebar.search({ scope: scope(), q, type: "project", includeArchived: archived, limit: 50 }),
+      sidebar.search({ scope: scope(), q, type: "group", includeArchived: archived, limit: 50 }),
+      sidebar.search({ scope: scope(), q, type: "session", includeArchived: archived, limit: 50 }),
     ])
     if (generation !== searchGeneration) return
     if (!projectPage || !groupPage || !sessionPage) {
@@ -1473,13 +1499,13 @@ export function MakeSidebarV2() {
 
   async function ensureGroupVisible(projectId: string, groupId?: string) {
     if (!groupId) return
-    await sidebar.loadSummary(projectId, "make")
+    await sidebar.loadSummary(projectId, scope())
     for (let i = 0; i < 20; i++) {
-      const summary = sidebar.summary(projectId, "make")?.data
+      const summary = sidebar.summary(projectId, scope())?.data
       if (!summary) return
       if (summary.groups.items.some((group) => group.id === groupId)) return
       if (!summary.groups.nextCursor) return
-      await sidebar.loadMoreGroups(projectId, "make")
+      await sidebar.loadMoreGroups(projectId, scope())
     }
   }
 
@@ -1497,7 +1523,7 @@ export function MakeSidebarV2() {
     setOpenRequest({ id: item.projectId, seq: Date.now() })
     sidebar.setGroupExpanded(groupId, true)
     await ensureGroupVisible(item.projectId, groupId)
-    await sidebar.loadGroupSessions(groupId, "make")
+    await sidebar.loadGroupSessions(groupId, scope())
   }
 
   function openSessionResult(item: SidebarSearchItem) {
@@ -1508,9 +1534,9 @@ export function MakeSidebarV2() {
     if (item.groupId) {
       sidebar.setGroupExpanded(item.groupId, true)
       void ensureGroupVisible(item.projectId, item.groupId)
-      void sidebar.loadGroupSessions(item.groupId, "make")
+      void sidebar.loadGroupSessions(item.groupId, scope())
     }
-    navigate(`/make/${item.id}`)
+    navigate(`${routeBase()}/${item.id}`)
   }
 
   function retrySearch() {
@@ -1578,12 +1604,12 @@ export function MakeSidebarV2() {
   }
 
   const newSession = () => {
-    layout.lastSessionPerTab.setNewConversation("make", true)
-    navigate("/make")
+    layout.lastSessionPerTab.setNewConversation(scope(), true)
+    navigate(routeBase())
   }
   return (
     <SidebarShell
-      showProjectInfo={false}
+      showProjectInfo={props.showProjectInfo ?? false}
       showMemoryEntry
       newButtonText="新建对话"
       onNewClick={newSession}
@@ -1614,10 +1640,10 @@ export function MakeSidebarV2() {
       inlineBeforeSection
       activeNav={activeNav()}
       onNavigation={(target) => {
-        const route = NAV_ROUTES[target]
-        if (route) navigate(route)
+        if (target === "skills" || target === "assets") layout.sidebarSource.set("cowork")
       }}
       onNavClick={(key) => {
+        if (key === "skill_market" || key === "knowledge_base") layout.sidebarSource.set("cowork")
         const route = NAV_ROUTES[key]
         if (route) navigate(route)
       }}
@@ -1724,7 +1750,7 @@ export function MakeSidebarV2() {
                   )}
                 </Show>
                 <ActivitySection />
-                <GlobalDraftSection />
+                <GlobalDraftSection scope={scope()} routeBase={routeBase()} />
                 <div class="mx-2 mb-1 flex items-center gap-1">
                   <button
                     type="button"
@@ -1759,6 +1785,8 @@ export function MakeSidebarV2() {
                       onOpen={() => sidebar.setProjectExpanded(project.id, true)}
                       openRequest={openRequest()}
                       activity={sidebar.activity().projects.find((item) => item.projectId === project.id)}
+                      scope={scope()}
+                      routeBase={routeBase()}
                     />
                   )}
                 </For>

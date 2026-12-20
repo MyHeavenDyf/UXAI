@@ -535,6 +535,104 @@ describe("global sidebar HTTP API", () => {
       expect(InstanceLoadMonitor.snapshot()).toEqual({ loads: 0, bootstraps: 0 })
     }
   })
+  test("serves the insight scope with project/group/session operations and rejects cross-scope mapping", async () => {
+    const previous = process.env.OCTO_SIDEBAR_V2_SCOPES
+    const insightSession = SessionID.make("ses_route_insight")
+    const now = Date.now()
+    Database.use((db) => {
+      db.insert(SessionGroupTable)
+        .values({
+          id: "grp-insight",
+          project_id: projectID,
+          directory: projectPath,
+          namespace: "insight",
+          sidebar_project_id: "sbp-route",
+          name: "Insight Group",
+          position: 0,
+          time_created: now,
+          time_updated: now,
+        })
+        .run()
+      db.insert(SessionTable)
+        .values({
+          id: insightSession,
+          project_id: projectID,
+          slug: "route-insight",
+          directory: projectPath,
+          title: "Insight Root",
+          version: "test",
+          agent: "octo_insight",
+          scope: "insight",
+          sidebar_project_id: "sbp-route",
+          pinned: 0,
+          sort_order: 0,
+          time_created: now,
+          time_updated: now,
+        })
+        .run()
+      db.insert(SessionGroupMappingTable)
+        .values({
+          session_id: insightSession,
+          group_id: "grp-insight",
+          position: 0,
+          time_created: now,
+          time_updated: now,
+        })
+        .run()
+    })
+    try {
+      process.env.OCTO_SIDEBAR_V2_SCOPES = "insight"
+      const target = app(false)
+      const bootstrap = await request(target, "/global/sidebar/bootstrap?scope=insight")
+      expect(bootstrap.status).toBe(200)
+      expect(bootstrap.body.enabledScopes).toEqual(["insight"])
+      const summary = await request(target, "/global/sidebar/projects/sbp-route/summary?scope=insight")
+      expect(summary.status).toBe(200)
+      expect(summary.body.groups.items.some((item: { id: string }) => item.id === "grp-insight")).toBe(true)
+      const groupSessions = await request(target, "/global/sidebar/groups/grp-insight/sessions?scope=insight")
+      expect(groupSessions.status).toBe(200)
+      expect(groupSessions.body.items.some((item: { id: string }) => item.id === "ses_route_insight")).toBe(true)
+      const update = await request(target, "/global/sidebar/sessions/ses_route_insight", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scope: "insight", projectId: "sbp-route", pinned: true }),
+      })
+      expect(update.status).toBe(200)
+      expect(update.body.pinned).toBe(true)
+      const wrongGroup = await request(target, "/global/sidebar/sessions/ses_route_insight/group", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scope: "insight", projectId: "sbp-route", groupId: "grp-route" }),
+      })
+      expect(wrongGroup.status).not.toBe(200)
+      expect(wrongGroup.body.data.code).toBe("GROUP_SCOPE_MISMATCH")
+      const draft = await request(target, "/global/sidebar/drafts/draft-insight-route", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          scope: "insight",
+          projectId: "sbp-route",
+          groupId: "grp-insight",
+          content: { text: "insight draft", files: [] },
+          previewText: "insight draft",
+        }),
+      })
+      expect(draft.status).toBe(200)
+      expect(draft.body.scope).toBe("insight")
+      const archived = await request(target, "/global/sidebar/sessions/ses_route_insight", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scope: "insight", projectId: "sbp-route", archived: true }),
+      })
+      expect(archived.status).toBe(200)
+      expect(archived.body.archived).toBe(true)
+      expect(InstanceLoadMonitor.snapshot()).toEqual({ loads: 0, bootstraps: 0 })
+    } finally {
+      if (previous === undefined) delete process.env.OCTO_SIDEBAR_V2_SCOPES
+      else process.env.OCTO_SIDEBAR_V2_SCOPES = previous
+    }
+  })
+
   test("keeps new project/group/draft/session data across V2 switch off and on", async () => {
     const previous = process.env.OCTO_SIDEBAR_V2_SCOPES
     try {
