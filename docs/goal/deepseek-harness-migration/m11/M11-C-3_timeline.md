@@ -1,8 +1,8 @@
 # M11-C-3 / M10-F-3 协作事件时间线（WIP，DSH 事件首片）
 
 - 日期：2026-12-21（第二百六十八、二百六十九批）
-- 状态：**WIP** — 真实 DSH 事件时间线、type/step 筛选、cursor 加载更多、时间戳产品计划事件、SSE 触发刷新、Last-Event-ID 回放与 AT-09 核心路径已验证；计划创建/验收等无时间戳事件、原始 SSE 事件流、跨 Agent 合并与完整四视图布局尚未完成。
-- 代码：`f95492077`（时间线首片）、`d82e7d6c8`（step 筛选 + cursor 加载更多）、`f48fb6162`（时间戳产品计划事件）、`d8302f245`（Timeline 可见时 cursor 轮询）、`2c2e3ed39`（显式 Agent 选择器）、`33ed3bf7b`（SSE 触发 Timeline 刷新）、`4dbc4796a`（Last-Event-ID 回放）
+- 状态：**WIP** — 真实 DSH 事件时间线、type/step 筛选、cursor 加载更多、时间戳产品计划事件、SSE 触发刷新、Last-Event-ID 回放、跨 Agent 合并与 AT-09 核心路径已验证；计划创建/验收等无时间戳事件、原始 SSE 事件流、完整四视图布局尚未完成。
+- 代码：`f95492077`（时间线首片）、`d82e7d6c8`（step 筛选 + cursor 加载更多）、`f48fb6162`（时间戳产品计划事件）、`d8302f245`（Timeline 可见时 cursor 轮询）、`2c2e3ed39`（显式 Agent 选择器）、`33ed3bf7b`（SSE 触发 Timeline 刷新）、`4dbc4796a`（Last-Event-ID 回放）、`542987eb2`（跨 Agent 合并时间线）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-timeline,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`、`utils/runtime-composition.ts`
 
 ## 已完成（首片）
