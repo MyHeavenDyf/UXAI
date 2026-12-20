@@ -261,3 +261,80 @@ test("new session page can abandon an empty pending session", async () => {
     searchSpy.mockRestore()
   }
 })
+
+function mountPage(options: {
+  store: unknown
+  client?: unknown
+  search?: Record<string, string>
+}) {
+  const navigateCalls: string[] = []
+  const spies = [
+    spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue(options.store as never),
+    spyOn(sdkContext, "useGlobalSDK").mockReturnValue({
+      createClient: () => options.client,
+    } as never),
+    spyOn(layoutContext, "useLayout").mockReturnValue({
+      lastSessionPerTab: { setNewConversation: () => {} },
+    } as never),
+    spyOn(platformContext, "usePlatform").mockReturnValue({} as never),
+    spyOn(router, "useNavigate").mockReturnValue(((to: string) => {
+      navigateCalls.push(to)
+    }) as never),
+    spyOn(router, "useSearchParams").mockReturnValue([options.search ?? {}, () => {}] as never),
+  ]
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(() => createComponent(MakeV2NewPage, {}), container)
+  return {
+    container,
+    navigateCalls,
+    dispose: () => {
+      dispose()
+      container.remove()
+      for (const spy of spies) spy.mockRestore()
+    },
+  }
+}
+
+test("new session page reconciles a lost prompt response before navigating", async () => {
+  const client = {
+    session: {
+      create: async () => ({ data: { id: "ses_new" } }),
+      promptAsync: async () => {
+        throw new Error("network lost")
+      },
+    },
+  }
+  const store = {
+    bootstrap: () => bootstrap,
+    error: () => undefined,
+    saveDraft: async (id: string) => ({ id, revision: 1, scope: "make", content: { text: "hello" } }),
+    loadSummary: async () => {},
+    loadGroupSessions: async () => {},
+    groupSessions: () => undefined,
+    getSubmission: async () => ({ id: "sub", state: "message_accepted" }),
+    associateProject: async () => undefined,
+  }
+  const page = mountPage({ store, client })
+  try {
+    await Bun.sleep(0)
+    const defaultButton = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("默认工作区"),
+    )
+    defaultButton!.click()
+    await Bun.sleep(0)
+    const textarea = page.container.querySelector<HTMLTextAreaElement>("textarea")!
+    textarea.value = "hello"
+    textarea.dispatchEvent(new Event("input", { bubbles: true }))
+    await Bun.sleep(0)
+    const sendButton = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "发送",
+    )
+    sendButton!.click()
+    await Bun.sleep(20)
+    expect(page.navigateCalls.at(-1)).toBe("/make/ses_new")
+    expect(page.container.textContent).not.toContain("network lost")
+  } finally {
+    page.dispose()
+  }
+})

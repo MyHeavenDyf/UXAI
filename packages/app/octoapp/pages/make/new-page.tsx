@@ -329,10 +329,10 @@ export function MakeV2NewPage() {
       setFirstMessageId(message)
     }
     const client = globalSDK.createClient({ directory: project.path, throwOnError: true })
+    let sessionID = existingSession
     setSending(true)
     setSendError(undefined)
     try {
-      let sessionID = existingSession
       if (!sessionID) {
         const created = await client.session.create({
           directory: project.path,
@@ -345,23 +345,35 @@ export function MakeV2NewPage() {
         })
         const session = created.data
         if (!session) throw new Error("创建会话失败")
-        sessionID = session.id
+        const createdSession = session.id
+        sessionID = createdSession
         setSubmittedText(body)
         setSubmittedFileParts(currentFileParts)
-        setLockedSessionId(sessionID)
-        if (groupId()) {
+        setLockedSessionId(createdSession)
+        const targetGroupId = groupId()
+        const retryGroup = async () => {
+          if (!targetGroupId) return
           try {
-            await client.global.sidebar.sessions.group({
-              sessionId: sessionID,
-              scope: "make",
-              projectId: project.id,
-              groupId: groupId()!,
+            await sidebar.moveSessionToGroup(project.id, "make", createdSession, targetGroupId)
+            showOctoToast({ title: "已移入分组" })
+          } catch (err) {
+            showOctoToast({
+              title: "移入分组失败",
+              description: errorText(err),
+              variant: "error",
+              action: { label: "重试", onClick: () => void retryGroup() },
             })
+          }
+        }
+        if (targetGroupId) {
+          try {
+            await sidebar.moveSessionToGroup(project.id, "make", createdSession, targetGroupId)
           } catch (err) {
             showOctoToast({
               title: "会话已保存在项目中",
-              description: `${errorText(err)}；可稍后重试移入分组`,
+              description: `${errorText(err)}；仅需重试分组`,
               variant: "error",
+              action: { label: "重试移入分组", onClick: () => void retryGroup() },
             })
           }
         }
@@ -376,6 +388,14 @@ export function MakeV2NewPage() {
       layout.lastSessionPerTab.setNewConversation("make", true)
       navigate(`/make/${sessionID}`)
     } catch (err) {
+      if (sessionID && submission) {
+        const state = await sidebar.getSubmission(submission).catch(() => undefined)
+        if (state && ["message_accepted", "running", "completed"].includes(state.state)) {
+          layout.lastSessionPerTab.setNewConversation("make", true)
+          navigate(`/make/${sessionID}`)
+          return
+        }
+      }
       setSendError(errorText(err))
     } finally {
       setSending(false)
