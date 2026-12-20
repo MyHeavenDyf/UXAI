@@ -788,6 +788,7 @@ export class Projects extends HeyApiClient {
       projectId: string
       scope?: string | null
       section?: string | null
+      q?: string | null
       cursor?: string | null
       limit?: string | null
     },
@@ -801,6 +802,7 @@ export class Projects extends HeyApiClient {
             { in: "path", key: "projectId" },
             { in: "query", key: "scope" },
             { in: "query", key: "section" },
+            { in: "query", key: "q" },
             { in: "query", key: "cursor" },
             { in: "query", key: "limit" },
           ],

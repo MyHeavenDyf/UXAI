@@ -15,6 +15,7 @@ const SummaryQuery = Schema.Struct({
 const ProjectSessionsQuery = Schema.Struct({
   scope: Schema.optional(Schema.String),
   section: Schema.optional(Schema.String),
+  q: Schema.optional(Schema.String),
   cursor: Schema.optional(Schema.String),
   limit: Schema.optional(Schema.NumberFromString),
 })

@@ -709,8 +709,12 @@ test("archived sessions dialog searches, restores, and opens archived sessions",
   ]
   const updateCalls: unknown[] = []
   const navigateCalls: string[] = []
+  const archivedCalls: unknown[] = []
   const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue({
-    archivedSessions: async () => ({ items: archived, nextCursor: undefined, total: 2 }),
+    archivedSessions: async (input: unknown) => {
+      archivedCalls.push(input)
+      return { items: archived, nextCursor: undefined, total: 2 }
+    },
     updateSession: async (sessionId: string, input: unknown) => {
       updateCalls.push({ sessionId, input })
       return { ...session(sessionId), archived: false }
@@ -743,6 +747,8 @@ test("archived sessions dialog searches, restores, and opens archived sessions",
     await Bun.sleep(0)
     expect(document.body.textContent).not.toContain("Archived One")
     expect(document.body.textContent).toContain("Archived Two")
+    await Bun.sleep(170)
+    expect(archivedCalls.some((call) => (call as { q?: string }).q === "Two")).toBe(true)
     const restore = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "恢复",
     )
@@ -762,6 +768,76 @@ test("archived sessions dialog searches, restores, and opens archived sessions",
     open!.click()
     await Bun.sleep(0)
     expect(navigateCalls.at(-1)).toBe("/make/arch-1")
+  } finally {
+    dispose()
+    container.remove()
+    sidebarSpy.mockRestore()
+    navigateSpy.mockRestore()
+    confirmSpy.mockRestore()
+    document.querySelector("[data-component=dialog]")?.parentElement?.remove()
+  }
+})
+
+test("archived sessions dialog uses the insight scope and route", async () => {
+  const sidebarContext = await import("@/context/global-sidebar")
+  const dialog = dialogContext.useDialog
+  const archived = [
+    { ...session("arch-insight"), title: "Archived Insight", archived: true, section: "archived" as const },
+    { ...session("arch-insight-2"), title: "Archived Insight Two", archived: true, section: "archived" as const },
+  ]
+  const archivedCalls: unknown[] = []
+  const updateCalls: unknown[] = []
+  const navigateCalls: string[] = []
+  const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue({
+    archivedSessions: async (input: unknown) => {
+      archivedCalls.push(input)
+      return { items: archived, nextCursor: undefined, total: 1 }
+    },
+    updateSession: async (sessionId: string, input: unknown) => {
+      updateCalls.push({ sessionId, input })
+      return { ...session(sessionId), archived: false }
+    },
+  } as never)
+  const navigateSpy = spyOn(router, "useNavigate").mockReturnValue(((to: string) => navigateCalls.push(to)) as never)
+  const confirmSpy = spyOn(window, "confirm").mockReturnValue(true)
+  const container = document.createElement("div")
+  document.body.append(container)
+  const Host = () => {
+    const dialogApi = dialog()
+    onMount(() =>
+      dialogApi.show(() =>
+        createComponent(DialogArchivedSessions, {
+          projectId: "p1",
+          projectName: "Project One",
+          scope: "insight",
+          routeBase: "/insight",
+        }),
+      ),
+    )
+    return null
+  }
+  const dispose = render(
+    () => createComponent(dialogContext.DialogProvider, { children: (() => createComponent(Host, {})) as never }),
+    container,
+  )
+  try {
+    await Bun.sleep(30)
+    expect(archivedCalls[0]).toMatchObject({ scope: "insight", projectId: "p1" })
+    const restore = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "恢复",
+    )
+    restore!.click()
+    await Bun.sleep(0)
+    expect(updateCalls[0]).toMatchObject({
+      sessionId: "arch-insight",
+      input: { scope: "insight", projectId: "p1", archived: false },
+    })
+    const open = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "打开",
+    )
+    open!.click()
+    await Bun.sleep(0)
+    expect(navigateCalls.at(-1)).toBe("/insight/arch-insight-2")
   } finally {
     dispose()
     container.remove()

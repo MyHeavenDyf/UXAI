@@ -394,6 +394,7 @@ export function projectSessions(input: {
   projectId: string
   scope: string | undefined
   section: string | undefined
+  q?: string
   cursor?: string
   limit?: number
 }) {
@@ -413,6 +414,12 @@ export function projectSessions(input: {
   const offset = decodeCursor(input.cursor)
   const db = Database.Client()
   const conditions = rootConditions({ projectId: project.id, scope, section })
+  const query = input.q?.trim()
+  if (query) {
+    conditions.push(
+      sql`instr(lower(coalesce(${SessionTable.title}, '')), lower(${query})) > 0`,
+    )
+  }
   const total = sessionCount(db, conditions)
   const rows = db
     .select(sessionSelect())

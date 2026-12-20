@@ -1148,7 +1148,12 @@ function ProjectBlock(props: {
             onClick={() => {
               setMenuOpen(false)
               dialog.show(() => (
-                <DialogArchivedSessions projectId={props.project.id} projectName={projectName(props.project)} />
+                <DialogArchivedSessions
+                  projectId={props.project.id}
+                  projectName={projectName(props.project)}
+                  scope={props.scope}
+                  routeBase={props.routeBase}
+                />
               ))
             }}
           >

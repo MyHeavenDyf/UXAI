@@ -4494,6 +4494,7 @@ export type GlobalSidebarProjectsSessionsData = {
   query?: {
     scope?: string | null
     section?: string | null
+    q?: string | null
     cursor?: string | null
     limit?: string | null
   }

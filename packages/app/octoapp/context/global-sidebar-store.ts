@@ -541,6 +541,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
     async function archivedSessions(input: {
       scope: DraftScope
       projectId: string
+      q?: string
       cursor?: string
       limit?: number
     }): Promise<GlobalSidebarProjectsSessionsResponse> {
@@ -548,6 +549,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
         scope: input.scope,
         projectId: input.projectId,
         section: "archived",
+        q: input.q,
         cursor: input.cursor,
         limit: input.limit ? String(input.limit) : undefined,
       })

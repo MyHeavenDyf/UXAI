@@ -217,6 +217,7 @@ export const GlobalSidebarRoutes = () =>
             projectId: c.req.param("projectId"),
             scope: c.req.query("scope"),
             section: c.req.query("section"),
+            q: c.req.query("q"),
             cursor: c.req.query("cursor"),
             limit: limit(c),
           }),

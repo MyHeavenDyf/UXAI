@@ -1,12 +1,19 @@
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
-import { For, Show, createSignal, onMount } from "solid-js"
+import { For, Show, createEffect, createSignal, on, onCleanup, onMount } from "solid-js"
 import { useNavigate } from "@solidjs/router"
 import type { SidebarSession } from "@opencode-ai/sdk/v2/client"
 import { useGlobalSidebar } from "@/context/global-sidebar"
 import { showOctoToast } from "./components/octo-toast"
 
-export function DialogArchivedSessions(props: { projectId: string; projectName: string }) {
+export function DialogArchivedSessions(props: {
+  projectId: string
+  projectName: string
+  scope?: "make" | "insight"
+  routeBase?: string
+}) {
+  const scope = () => props.scope ?? "make"
+  const routeBase = () => props.routeBase ?? "/make"
   const dialog = useDialog()
   const navigate = useNavigate()
   const sidebar = useGlobalSidebar()
@@ -16,20 +23,46 @@ export function DialogArchivedSessions(props: { projectId: string; projectName: 
   const [error, setError] = createSignal<string>()
   const [query, setQuery] = createSignal("")
 
+  let generation = 0
+  let queryTimer: ReturnType<typeof setTimeout> | undefined
   const load = async (next?: string) => {
-    if (loading()) return
+    const current = ++generation
     setLoading(true)
     setError(undefined)
     try {
-      const page = await sidebar.archivedSessions({ scope: "make", projectId: props.projectId, cursor: next, limit: 20 })
-      setItems((current) => (next ? [...current, ...page.items] : page.items))
+      const page = await sidebar.archivedSessions({
+        scope: scope(),
+        projectId: props.projectId,
+        q: query().trim() || undefined,
+        cursor: next,
+        limit: 20,
+      })
+      if (current !== generation) return
+      setItems((items) => (next ? [...items, ...page.items] : page.items))
       setCursor(page.nextCursor)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (current === generation) setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (current === generation) setLoading(false)
     }
   }
+
+  createEffect(
+    on(
+      query,
+      () => {
+        if (queryTimer) clearTimeout(queryTimer)
+        queryTimer = setTimeout(() => {
+          queryTimer = undefined
+          void load()
+        }, 150)
+      },
+      { defer: true },
+    ),
+  )
+  onCleanup(() => {
+    if (queryTimer) clearTimeout(queryTimer)
+  })
 
   const visible = () => {
     const value = query().trim().toLowerCase()
@@ -38,7 +71,7 @@ export function DialogArchivedSessions(props: { projectId: string; projectName: 
   }
 
   const open = (session: SidebarSession) => {
-    navigate(`/make/${session.id}`)
+    navigate(`${routeBase()}/${session.id}`)
     dialog.close()
   }
 
@@ -46,7 +79,7 @@ export function DialogArchivedSessions(props: { projectId: string; projectName: 
     if (!window.confirm(`恢复会话“${session.title || "未命名会话"}”？`)) return
     try {
       await sidebar.updateSession(session.id, {
-        scope: "make",
+        scope: scope(),
         projectId: props.projectId,
         archived: false,
       })

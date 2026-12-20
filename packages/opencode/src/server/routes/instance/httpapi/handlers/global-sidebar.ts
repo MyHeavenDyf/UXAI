@@ -60,6 +60,7 @@ export const sidebarGlobalHandlers = HttpApiBuilder.group(RootHttpApi, "global.s
           projectId: ctx.params.projectId,
           scope: ctx.query.scope,
           section: ctx.query.section,
+          q: ctx.query.q,
           cursor: ctx.query.cursor,
           limit: ctx.query.limit,
         }),

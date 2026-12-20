@@ -192,6 +192,18 @@ describe("global sidebar HTTP API", () => {
       )
       expect(includeArchived.status).toBe(200)
       expect(includeArchived.body.items.map((item: { id: string }) => item.id)).toEqual(["ses_route_archived"])
+      const archivedTitle = await request(
+        target,
+        "/global/sidebar/projects/sbp-route/sessions?scope=make&section=archived&q=Archived",
+      )
+      expect(archivedTitle.status).toBe(200)
+      expect(archivedTitle.body.items.map((item: { id: string }) => item.id)).toEqual(["ses_route_archived"])
+      const archivedTitleMiss = await request(
+        target,
+        "/global/sidebar/projects/sbp-route/sessions?scope=make&section=archived&q=NoSuchTitle",
+      )
+      expect(archivedTitleMiss.status).toBe(200)
+      expect(archivedTitleMiss.body.items).toEqual([])
 
       const located = await request(target, "/global/sidebar/sessions/ses_route_grouped?scope=make")
       expect(located.status).toBe(200)
