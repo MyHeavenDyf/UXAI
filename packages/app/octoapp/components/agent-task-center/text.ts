@@ -163,6 +163,10 @@ export const taskTextFallback = {
   "task.topology.mainAgent": "主 Agent",
   "task.topology.running": "运行中",
   "task.topology.idle": "空闲",
+  "task.topology.waiting": "等待中",
+  "task.topology.blocked": "已阻塞",
+  "task.topology.lost": "已失联",
+  "task.topology.unassigned": "未分配",
   "task.topology.summary": "{{state}} · {{count}} 步",
 } as const
 

@@ -12,6 +12,16 @@ const statusKey: Record<AgentTaskStatus, TaskTextKey> = {
   cancelled: "task.status.cancelled",
 }
 
+export type TopologyNodeStatus = "running" | "idle" | "waiting" | "blocked" | "lost"
+
+const nodeStatusKey: Record<TopologyNodeStatus, TaskTextKey> = {
+  running: "task.topology.running",
+  idle: "task.topology.idle",
+  waiting: "task.topology.waiting",
+  blocked: "task.topology.blocked",
+  lost: "task.topology.lost",
+}
+
 /**
  * Agent topology of one plan (M8 UX-02).
  *
@@ -22,23 +32,54 @@ const statusKey: Record<AgentTaskStatus, TaskTextKey> = {
  * loaded is shown, but not as a dead link.
  */
 export type TopologyNode = {
-  /** Stable key: `owner`, `session:<id>` or `agent:<name>`. */
+  /** Stable key: `owner`, `session:<id>` or `step:<stepId>` (never an agent name). */
   key: string
   /** Product session that runs the node, when the server reports one. */
   sessionID?: string
   /** Agent preset the executor really runs as. */
   agent?: string
   /** Steps this node executes. */
-  steps: Array<{ stepId: string; title: string; status: AgentTaskStatus; state?: string }>
+  steps: Array<{
+    stepId: string
+    title: string
+    status: AgentTaskStatus
+    state?: string
+    blocked?: boolean
+    ownerAlive?: boolean
+  }>
+  /** The evidence-backed state shown on the node; waiting/blocked/lost are not idle. */
+  status: TopologyNodeStatus
   /** True while at least one step of the node is running. */
   running: boolean
 }
 
-/** Which node a step belongs to: its own session, else its agent, else the plan owner. */
+/**
+ * Which node a step belongs to: its own session, else a step-specific node,
+ * else the plan owner. Two steps with the same agent name but no reported
+ * session must not be merged into one executor.
+ */
 function nodeKeyOf(plan: RuntimePlan, step: RuntimeStep) {
   if (step.workerSessionID !== undefined && step.workerSessionID !== plan.sessionID) return `session:${step.workerSessionID}`
-  if (step.workerSessionID === undefined && step.workerAgent !== undefined) return `agent:${step.workerAgent}`
+  if (step.workerSessionID === undefined && step.workerAgent !== undefined) return `step:${step.stepId}`
   return "owner"
+}
+
+function nodeStatusOf(steps: TopologyNode["steps"]): TopologyNodeStatus {
+  if (steps.some((step) => step.status === "running" && step.ownerAlive === false)) return "lost"
+  if (steps.some((step) => step.blocked === true)) return "blocked"
+  if (
+    steps.some(
+      (step) =>
+        step.status === "queued" ||
+        step.state === "awaiting_confirmation" ||
+        step.state === "awaiting_disposition" ||
+        step.state === "queued_after_interruption",
+    )
+  ) {
+    return "waiting"
+  }
+  if (steps.some((step) => step.status === "running")) return "running"
+  return "idle"
 }
 
 export function buildAgentTopology(plan: RuntimePlan): TopologyNode[] {
@@ -46,6 +87,7 @@ export function buildAgentTopology(plan: RuntimePlan): TopologyNode[] {
   nodes.set("owner", {
     key: "owner",
     steps: [],
+    status: "idle",
     running: false,
     ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }),
   })
@@ -56,6 +98,7 @@ export function buildAgentTopology(plan: RuntimePlan): TopologyNode[] {
       node = {
         key,
         steps: [],
+        status: "idle",
         running: false,
         ...(key.startsWith("session:") ? { sessionID: key.slice("session:".length) } : {}),
       }
@@ -68,11 +111,16 @@ export function buildAgentTopology(plan: RuntimePlan): TopologyNode[] {
       title: step.spec.title,
       status: step.status,
       ...(step.state === undefined ? {} : { state: step.state }),
+      ...(step.blocked === undefined ? {} : { blocked: step.blocked }),
+      ...(step.ownerAlive === undefined ? {} : { ownerAlive: step.ownerAlive }),
     })
-    if (step.status === "running") node.running = true
   }
-  // A plan whose steps all run elsewhere has no owner row to show.
-  return [...nodes.values()].filter((node) => node.key !== "owner" || node.steps.length > 0)
+  for (const node of nodes.values()) {
+    node.status = nodeStatusOf(node.steps)
+    node.running = node.status === "running"
+  }
+  // The owner stays visible even when every step runs in a delegated session.
+  return [...nodes.values()]
 }
 
 const statusColor = (status: AgentTaskStatus) =>
@@ -82,6 +130,15 @@ const statusColor = (status: AgentTaskStatus) =>
       ? "var(--octo-danger, #d93025)"
       : status === "succeeded"
         ? "var(--octo-success, #1a9c5b)"
+        : "var(--octo-text-tertiary, #9a9a9a)"
+
+const nodeStatusColor = (status: TopologyNodeStatus) =>
+  status === "running"
+    ? "var(--octo-brand, #0a59f7)"
+    : status === "waiting"
+      ? "var(--octo-warning, #b26a00)"
+      : status === "blocked" || status === "lost"
+        ? "var(--octo-danger, #d93025)"
         : "var(--octo-text-tertiary, #9a9a9a)"
 
 export function AgentTopology(props: {
@@ -111,8 +168,9 @@ export function AgentTopology(props: {
           const known = () => node.sessionID !== undefined && props.sessionTitle?.(node.sessionID) !== undefined
           const label = () =>
             node.sessionID === undefined
-              ? (node.agent ?? t("task.topology.mainAgent"))
+              ? (node.agent ?? (node.key.startsWith("step:") ? t("task.topology.unassigned") : t("task.topology.mainAgent")))
               : (props.sessionTitle?.(node.sessionID) ?? node.sessionID)
+          const stateLabel = () => t(nodeStatusKey[node.status])
           return (
             <div
               data-agent-topology-node={node.key}
@@ -121,12 +179,12 @@ export function AgentTopology(props: {
               <div style={{ display: "flex", "align-items": "center", gap: "6px", "flex-wrap": "wrap" }}>
                 <span
                   aria-hidden="true"
-                  title={node.running ? t("task.topology.running") : t("task.topology.idle")}
+                  title={stateLabel()}
                   style={{
                     width: "6px",
                     height: "6px",
                     "border-radius": "999px",
-                    background: node.running ? "var(--octo-brand, #0a59f7)" : "var(--octo-text-tertiary, #9a9a9a)",
+                    background: nodeStatusColor(node.status),
                     "flex-shrink": 0,
                   }}
                 />
@@ -168,7 +226,7 @@ export function AgentTopology(props: {
                 </Show>
                 <span style={{ "font-size": "11px", color: "var(--octo-text-secondary, #666)" }}>
                   {t("task.topology.summary", {
-                    state: node.running ? t("task.topology.running") : t("task.topology.idle"),
+                    state: stateLabel(),
                     count: node.steps.length,
                   })}
                 </span>

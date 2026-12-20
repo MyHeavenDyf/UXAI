@@ -1628,6 +1628,10 @@ export const dict = {
   "task.topology.mainAgent": "Main agent",
   "task.topology.running": "Running",
   "task.topology.idle": "Idle",
+  "task.topology.waiting": "Waiting",
+  "task.topology.blocked": "Blocked",
+  "task.topology.lost": "Lost",
+  "task.topology.unassigned": "Unassigned",
   "task.topology.summary": "{{state}} · {{count}} steps",
 
   "make.childRestore.failed.title": "Child session restore failed",

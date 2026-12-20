@@ -63,12 +63,62 @@ describe("agent topology", () => {
       ]),
     )
 
-    expect(nodes.map((node) => node.key)).toEqual(["owner", "session:ses_child", "agent:octo_review"])
-    expect(nodes[0]).toMatchObject({ sessionID: "ses_owner", running: false })
+    expect(nodes.map((node) => node.key)).toEqual(["owner", "session:ses_child", "step:review"])
+    expect(nodes[0]).toMatchObject({ sessionID: "ses_owner", running: false, status: "waiting" })
     expect(nodes[0]?.steps.map((entry) => entry.stepId)).toEqual(["plan"])
-    expect(nodes[1]).toMatchObject({ sessionID: "ses_child", agent: "octo_code", running: true })
+    expect(nodes[1]).toMatchObject({ sessionID: "ses_child", agent: "octo_code", running: true, status: "running" })
     expect(nodes[1]?.steps.map((entry) => entry.stepId)).toEqual(["build", "test"])
-    expect(nodes[2]).toMatchObject({ agent: "octo_review", running: false })
+    expect(nodes[2]).toMatchObject({ agent: "octo_review", running: false, status: "waiting" })
+  })
+
+  test("does not merge same-agent steps when no worker session was reported", () => {
+    const nodes = buildAgentTopology(
+      plan([
+        step({ stepId: "a", title: "a", status: "running", workerAgent: "octo_code" }),
+        step({ stepId: "b", title: "b", status: "queued", workerAgent: "octo_code" }),
+      ]),
+    )
+    expect(nodes.map((node) => node.key)).toEqual(["owner", "step:a", "step:b"])
+    expect(nodes[1]).toMatchObject({ agent: "octo_code", status: "running" })
+    expect(nodes[2]).toMatchObject({ agent: "octo_code", status: "waiting" })
+  })
+
+  test("keeps the owner visible when every step runs in a delegated session", () => {
+    const nodes = buildAgentTopology(
+      plan([
+        step({
+          stepId: "delegate",
+          title: "委派",
+          status: "running",
+          workerSessionID: "ses_child",
+          workerAgent: "octo_code",
+        }),
+      ]),
+    )
+    expect(nodes.map((node) => node.key)).toEqual(["owner", "session:ses_child"])
+    expect(nodes[0]).toMatchObject({ key: "owner", sessionID: "ses_owner", steps: [], status: "idle" })
+  })
+
+  test("waiting, blocked and lost nodes are never presented as idle", () => {
+    const nodes = buildAgentTopology(
+      plan([
+        step({
+          stepId: "wait",
+          title: "等待确认",
+          status: "running",
+          state: "awaiting_confirmation",
+          workerSessionID: "ses_wait",
+        }),
+        step({ stepId: "blocked", title: "阻塞", status: "queued", blocked: true, workerSessionID: "ses_blocked" }),
+        step({ stepId: "lost", title: "失联", status: "running", ownerAlive: false, workerSessionID: "ses_lost" }),
+        step({ stepId: "queued", title: "排队", status: "queued", workerSessionID: "ses_queued" }),
+      ]),
+    )
+    const byKey = new Map(nodes.map((node) => [node.key, node]))
+    expect(byKey.get("session:ses_wait")?.status).toBe("waiting")
+    expect(byKey.get("session:ses_blocked")?.status).toBe("blocked")
+    expect(byKey.get("session:ses_lost")?.status).toBe("lost")
+    expect(byKey.get("session:ses_queued")?.status).toBe("waiting")
   })
 
   test("a step that runs in the owner session stays with the owner", () => {
@@ -104,6 +154,30 @@ describe("agent topology", () => {
       links[1]!.click()
       expect(opened).toEqual(["ses_child"])
       expect(root.textContent).toContain("ses_unknown")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("renders waiting, blocked and lost instead of idle", () => {
+    const { root, dispose } = mount(
+      plan([
+        step({
+          stepId: "wait",
+          title: "等待确认",
+          status: "running",
+          state: "awaiting_confirmation",
+          workerSessionID: "ses_wait",
+        }),
+        step({ stepId: "blocked", title: "阻塞", status: "queued", blocked: true, workerSessionID: "ses_blocked" }),
+        step({ stepId: "lost", title: "失联", status: "running", ownerAlive: false, workerSessionID: "ses_lost" }),
+      ]),
+    )
+    try {
+      expect(root.textContent).toContain("等待中")
+      expect(root.textContent).toContain("已阻塞")
+      expect(root.textContent).toContain("已失联")
     } finally {
       dispose()
       root.remove()
