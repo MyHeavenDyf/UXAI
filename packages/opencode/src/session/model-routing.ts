@@ -84,6 +84,7 @@ type Candidate = {
   key: string
   tier: number
   ect: number | null
+  ttftFallback: number | null
   capacitySafe: boolean
   usable: number
   suspectedSlow: boolean
@@ -186,7 +187,8 @@ function evaluate(
     fresh && h.ttftMs !== null && h.tokensPerSecond !== null && h.tokensPerSecond > 0
       ? h.ttftMs + (Math.min(req.outputTokens, req.tools ? 1024 : 512) / h.tokensPerSecond) * 1000
       : null
-  return { candidate: { model, key, tier, ect, capacitySafe, usable: usableTokens, suspectedSlow } }
+  const ttftFallback = fresh && h.ttftMs !== null && ect === null ? h.ttftMs : null
+  return { candidate: { model, key, tier, ect, ttftFallback, capacitySafe, usable: usableTokens, suspectedSlow } }
 }
 
 function hash(value: string) {
@@ -213,16 +215,9 @@ function explore(
   if (!seed || !first || !sorted.length || kind === undefined || inputTokens > 16_000) return sorted
   const green = sorted.filter((item) => item.tier < 2 && !item.suspectedSlow)
   const accumulable = green.filter((item) => !item.model.capabilities.reasoning)
-  const missing = accumulable.filter((item) => item.ect === null)
-  if (!missing.length) return sorted
-  const measured = green.some((item) => item.ect !== null)
-  const chosen =
-    !measured && missing.length === accumulable.length
-      ? pick(missing, seed, sorted[0])
-      : measured && hash(`${seed}:explore`) % 100 < 5
-        ? pick(missing, `${seed}:pick`, sorted[0])
-        : undefined
-  if (!chosen) return sorted
+  if (!accumulable.length) return sorted
+  if (accumulable.some((item) => item.ect !== null || item.ttftFallback !== null)) return sorted
+  const chosen = pick(accumulable, seed, sorted[0])
   return [chosen, ...sorted.filter((item) => item.key !== chosen.key)]
 }
 
@@ -272,11 +267,14 @@ function sortPool(
   kind: SpeedKind | undefined,
   attempted: ReadonlySet<string>,
 ) {
+  const healthRank = (item: Candidate) => (item.tier === 2 ? 2 : 0)
+  const speedRank = (item: Candidate) => (item.ect !== null ? 0 : item.ttftFallback !== null ? 1 : 2)
   const compare = (a: Candidate, b: Candidate) =>
-    a.tier - b.tier ||
+    healthRank(a) - healthRank(b) ||
     Number(a.suspectedSlow) - Number(b.suspectedSlow) ||
-    Number(a.ect === null) - Number(b.ect === null) ||
-    (a.ect ?? 0) - (b.ect ?? 0) ||
+    speedRank(a) - speedRank(b) ||
+    (speedRank(a) === 0 ? (a.ect ?? 0) - (b.ect ?? 0) : speedRank(a) === 1 ? (a.ttftFallback ?? 0) - (b.ttftFallback ?? 0) : 0) ||
+    a.tier - b.tier ||
     a.key.localeCompare(b.key)
   const sorted = poolSafe
     ? [...pool].sort(compare)
@@ -284,7 +282,7 @@ function sortPool(
   if (!poolSafe) return sorted
   const currentItem = current ? pool.find((item) => item.key === current) : undefined
   let result = sorted
-  if (currentItem && !currentItem.suspectedSlow) {
+  if (currentItem && currentItem.tier < 2 && !currentItem.suspectedSlow) {
     const winner = sorted[0]
     const credible = currentItem.ect !== null && winner.ect !== null
     const switchForSpeed =

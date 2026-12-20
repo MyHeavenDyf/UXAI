@@ -79,19 +79,38 @@ describe("Auto hard filters and deterministic health tiers", () => {
     expect(seen.size).toBeGreaterThan(1)
     expect(seen.has(ModelID.make("a"))).toBe(true)
   })
-  test("partial speed samples use deterministic 5% exploration without dropping measured priority", () => {
-    const health = (key: string) =>
-      key.endsWith("::c") ? { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 } : healthy
-    const run = (seed: string, attempted = new Set<string>()) =>
-      ModelRouting.rank(models, { ...req, seed }, health, attempted)[0].model.id
-    const explored = run("exp-10")
-    expect(explored).toBe(ModelID.make("c"))
-    expect(run("exp-0")).toBe(ModelID.make("a"))
-    expect(run("exp-10", new Set(["openai::a"]))).not.toBe(ModelID.make("c"))
-    const winners = Array.from({ length: 200 }, (_, index) => run(`exp-${index}`))
-    const exploreCount = winners.filter((id) => id === ModelID.make("c")).length
-    expect(exploreCount).toBeGreaterThan(0)
-    expect(exploreCount).toBeLessThan(40)
+  test("trusted ECT candidates always win over unknown-speed candidates, even with session hash", () => {
+    const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    const health = (key: string) => (key.endsWith("::c") ? missing : healthy)
+    expect(ModelRouting.rank(models, { ...req, seed: "exp-10" }, health, new Set())[0].model.id).toBe(ModelID.make("a"))
+    const faster = (key: string) => {
+      if (key.endsWith("::c")) return missing
+      if (key.endsWith("::a")) return { ...healthy, ttftMs: 500 }
+      return { ...healthy, ttftMs: 100 }
+    }
+    expect(ModelRouting.rank(models, { ...req, seed: "exp-10" }, faster, new Set())[0].model.id).toBe(ModelID.make("b"))
+  })
+  test("health-confidence source differences do not let a slower trusted model beat a faster trusted model", () => {
+    const health = (key: string) => {
+      if (key.endsWith("::a")) return { ...healthy, healthConfidence: "high" as const, ttftMs: 500 }
+      if (key.endsWith("::b")) return { ...healthy, healthConfidence: "medium" as const, ttftMs: 100 }
+      return { ...healthy, availability: "busy" as const }
+    }
+    expect(ModelRouting.rank(models, req, health, new Set())[0].model.id).toBe(ModelID.make("b"))
+  })
+  test("TTFT fallback is used only without ECT and is never mixed with ECT", () => {
+    const withEct = (key: string) => {
+      if (key.endsWith("::a")) return { ...healthy, ttftMs: 50, tokensPerSecond: null }
+      if (key.endsWith("::b")) return { ...healthy, ttftMs: 100, tokensPerSecond: null }
+      return { ...healthy, ttftMs: 1_000, tokensPerSecond: 10 }
+    }
+    expect(ModelRouting.rank(models, req, withEct, new Set())[0].model.id).toBe(ModelID.make("c"))
+    const ttftOnly = (key: string) => {
+      if (key.endsWith("::a")) return { ...healthy, ttftMs: 200, tokensPerSecond: null }
+      if (key.endsWith("::b")) return { ...healthy, ttftMs: 100, tokensPerSecond: null }
+      return { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    }
+    expect(ModelRouting.rank(models, req, ttftOnly, new Set())[0].model.id).toBe(ModelID.make("b"))
   })
   test("green models stay preferred over capacity-safe yellow; all-insufficient keeps health tiers", () => {
     const cfg = {} as Config.Info
