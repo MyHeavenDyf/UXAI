@@ -17,7 +17,7 @@
 | M4-03 | 通过（当前范围） | `OCTO_SIDEBAR_V2_SCOPES` 按 scope 开关；关闭/开启往返后项目/分组/草稿/会话不丢失、不重复；回退到空列表时旧侧栏继续可用 |
 | M4-04 | 通过（当前范围） | Insight 已启用 V2 侧栏与 V2 新建页：作用域化的项目/草稿/会话/分组读取、`octo_insight` 目标与提交、全局分组 provider、旧 key 导入、跨项目分组写保护；服务端 Insight 作用域与跨 scope 拒绝已验证；Design 回归通过 |
 | M4-05 | 通过（当前系统 macOS） | 用户先明确 Windows/UNC 实机证据不需要，后要求在当前系统完成专项验证；已完成 macOS T09/T10 路径/目录验证、桌面构建与 dev 打包；不宣称 Windows 实机通过 |
-| M4-06 | 未关闭 | P0 代码缺口已关闭：旧 MakePage/旧 Insight 会话 composer 已接服务端草稿/附件并保留 localStorage 回退；归档对话框已接服务端标题搜索并按 Insight scope 恢复/打开；侧栏读请求（含 loadMore/分组会话）统一 2 并发槽，强制摘要刷新合并；仍有 39 个既有全量基础测试失败、真实浏览器采样、旧侧栏写路径和双平台实机等 P1 验证缺口 |
+| M4-06 | 未关闭 | P0 代码缺口已关闭：旧 MakePage/旧 Insight 会话 composer 已接服务端草稿/附件并保留 localStorage 回退；归档对话框已接服务端标题搜索并按 Insight scope 恢复/打开；侧栏读请求（含 loadMore/分组会话）统一 2 并发槽，强制摘要刷新合并；全量 `./octoapp` 为 2188/364/4（2552 tests），与基线 `f9d9c89f9` 同命令同结果；另有真实浏览器采样、旧侧栏写路径和双平台实机等 P1 验证缺口 |
 
 **阶段门结论：未关闭。** 当前完成 M4-01..M4-05 当前范围；M4-06 未完成，不得宣布 M4 通过。
 
@@ -53,7 +53,7 @@
 - 客户端非 DOM 定向：`global-sidebar-store.test.ts`、`legacy-drafts.test.ts`、`pages/make/sidebar.test.ts` → `28 pass / 0 fail`，`141 expect()`。
 - 客户端 DOM 定向：`sidebar-v2.test.tsx`、`new-page.test.tsx` → `15 pass / 0 fail`，`117 expect()`；V2 6 个测试覆盖迁移失败/重试/详情、旧项目顺序导入、50 项目与旧能力。
 - 服务端/客户端 typecheck 通过；SDK 已由 `./packages/sdk/js/script/build.ts` 重新生成。
-- 扩展 `./octoapp` 全量基础测试另有 39 个与本次侧栏改动无关的既有 Studio/Insight/预览/设置记忆类失败（2579 pass），未计入 M4-01..03 结论，需在 M4-06 全量验收中单独核对；不以此宣称全量通过。
+- 扩展 `./octoapp` 全量基础测试另有 39 个与本次侧栏改动无关的既有失败（旧调用方式）；M4-06 用 browser/happy-dom 全量命令复测为 2188/364/4（2552 tests），基线同命令同结果，需在 M4-06 单独登记；不以此宣称全量通过。
 
 ## 6. 迁移与回退
 
