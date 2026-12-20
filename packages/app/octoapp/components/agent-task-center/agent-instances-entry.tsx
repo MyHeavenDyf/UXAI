@@ -6,6 +6,7 @@ import { useLanguage } from "@/context/language"
 import type { AgentTaskList } from "@/context/agent-task"
 import {
   projectionUnit,
+  type RuntimeFileContent,
   type RuntimeTokenUsage,
   type SessionStats,
 } from "@/utils/runtime-composition"
@@ -64,6 +65,8 @@ export type AgentInstancesEntryViewProps = {
   ) => Promise<void>
   /** Cursor polling interval while the Timeline tab is visible. */
   timelinePollMs?: number
+  /** Download read for result files; absent in isolated mounts. */
+  fileFor?: (path: string, directory?: string) => Promise<RuntimeFileContent>
   /** Render the workbench panel inline (right side panel) instead of a titlebar popover. */
   embedded?: boolean
 }
@@ -85,6 +88,8 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [timelineError, setTimelineError] = createSignal<string>()
   const [approving, setApproving] = createSignal<string>()
   const [approveError, setApproveError] = createSignal<string>()
+  const [downloading, setDownloading] = createSignal<string>()
+  const [downloadError, setDownloadError] = createSignal<string>()
   const workspaceDirectory = () =>
     props.instances?.instances.find((candidate) => candidate.delegationDepth === 0)?.cwd ??
     props.instances?.instances[0]?.cwd
@@ -190,6 +195,29 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       setApproveError(String(error))
     } finally {
       setApproving(undefined)
+    }
+  }
+  const download = async (path: string) => {
+    if (props.fileFor === undefined) return
+    setDownloading(path)
+    setDownloadError(undefined)
+    try {
+      const file = await props.fileFor(path, workspaceDirectory())
+      const bytes =
+        file.type === "binary" || file.encoding === "base64"
+          ? Uint8Array.from(atob(file.content), (char) => char.charCodeAt(0))
+          : new TextEncoder().encode(file.content)
+      const blob = new Blob([bytes], { type: file.mimeType ?? "application/octet-stream" })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement("a")
+      link.href = url
+      link.download = path.split("/").pop() ?? "download"
+      link.click()
+      URL.revokeObjectURL(url)
+    } catch (error) {
+      setDownloadError(String(error))
+    } finally {
+      setDownloading(undefined)
     }
   }
   createEffect(() => {
@@ -343,6 +371,9 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     approving={approving()}
                     approveError={approveError()}
                     onApprove={props.approveFor === undefined ? undefined : approve}
+                    downloading={downloading()}
+                    downloadError={downloadError()}
+                    onDownload={props.fileFor === undefined ? undefined : download}
                     t={props.t}
                   />
                 </Show>
@@ -492,6 +523,11 @@ export function AgentInstancesEntry(
           ? undefined
           : (planId, stepId, passed, detail, directory) =>
               composition.approveTaskStep(planId, stepId, passed, detail, directory).then(() => undefined)
+      }
+      fileFor={
+        composition === undefined
+          ? undefined
+          : (path, directory) => composition.fileContent(path, directory)
       }
     />
   )

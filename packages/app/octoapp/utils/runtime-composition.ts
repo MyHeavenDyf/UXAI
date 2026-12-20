@@ -32,6 +32,14 @@ export type RuntimeTokenUsage = {
   cacheWriteTokens: number
 }
 
+/** One `/file/content` read; binary payloads carry base64 content. */
+export type RuntimeFileContent = {
+  type: "text" | "binary"
+  content: string
+  encoding?: "base64"
+  mimeType?: string
+}
+
 /** One entry of the `turnOutline` projection unit. */
 export type TurnOutlineEntry = {
   turn: number
@@ -330,6 +338,11 @@ export function useRuntimeComposition() {
     },
     cancelTask(planId: string, directory?: string) {
       return taskAction(planId, "cancel", directory)
+    },
+    fileContent(path: string, directory?: string) {
+      const query = new URLSearchParams({ path })
+      if (directory !== undefined && directory.length > 0) query.set("directory", directory)
+      return request<RuntimeFileContent>(`/file/content?${query.toString()}`)
     },
   }
 }

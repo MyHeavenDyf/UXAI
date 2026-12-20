@@ -123,6 +123,32 @@ describe("agent deliverables", () => {
     }
   })
 
+  test("exposes result file download and surfaces download errors", () => {
+    const onDownload = mock(() => {})
+    const { root, dispose } = mount({ onDownload })
+    try {
+      const download = root.querySelector(
+        '[data-agent-deliverable="build"] [data-agent-deliverable-download]',
+      ) as HTMLButtonElement | null
+      expect(download).not.toBeNull()
+      download?.click()
+      expect(onDownload).toHaveBeenCalledWith("dist/app.zip")
+    } finally {
+      dispose()
+      root.remove()
+    }
+
+    const failed = mount({ onDownload, downloadError: "permission denied" })
+    try {
+      expect(failed.root.querySelector("[data-agent-deliverable-download-error]")?.textContent).toContain(
+        "permission denied",
+      )
+    } finally {
+      failed.dispose()
+      failed.root.remove()
+    }
+  })
+
   test("shows an explicit empty state without plans", () => {
     const { root, dispose } = mount({ plans: [] })
     try {

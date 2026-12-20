@@ -10,6 +10,9 @@ export type AgentDeliverablesProps = {
   approving?: string
   approveError?: string
   onApprove?: (planId: string, stepId: string, passed: boolean, detail: string) => void
+  downloading?: string
+  downloadError?: string
+  onDownload?: (file: string) => void
   t?: (key: string, params?: Record<string, string | number>) => string
 }
 
@@ -85,6 +88,14 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                 {t("task.deliverables.signOffError", { reason: props.approveError ?? "" })}
               </div>
             </Show>
+            <Show when={props.downloadError}>
+              <div
+                data-agent-deliverable-download-error
+                style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)" }}
+              >
+                {t("task.deliverables.downloadError", { reason: props.downloadError ?? "" })}
+              </div>
+            </Show>
             <For each={current().steps}>
               {(step) => (
                 <div
@@ -107,7 +118,24 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                   <Show when={resultFiles(step.result).length > 0}>
                     <div data-agent-deliverable-files>
                       <For each={resultFiles(step.result)}>
-                        {(file) => <div data-agent-deliverable-file>{file}</div>}
+                        {(file) => (
+                          <div data-agent-deliverable-file>
+                            <span>{file}</span>
+                            <Show when={props.onDownload !== undefined}>
+                              <button
+                                type="button"
+                                data-agent-deliverable-download
+                                disabled={props.downloading === file}
+                                onClick={() => props.onDownload?.(file)}
+                                style={{ "font-size": "10px", cursor: "pointer", "margin-left": "6px" }}
+                              >
+                                {props.downloading === file
+                                  ? t("task.deliverables.downloading")
+                                  : t("task.deliverables.download")}
+                              </button>
+                            </Show>
+                          </div>
+                        )}
                       </For>
                     </div>
                   </Show>
