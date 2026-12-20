@@ -376,3 +376,25 @@ Trial merge `0f9721858` / 后续 `844458da4` 已把 dev 功能引入本地 trial
 | perf 遥测 | 引入 dev API，生产默认关（D-I4-1） | perf-log 38/0；`perfLogEnabled()` |
 
 **A-6 仍需执行**：用 CDP（`127.0.0.1:9222`）逐模块走查并回填「实测」栏；个人助手/分享/get-mac-address 的隐私结论需单独确认。
+
+---
+
+## M11-A-6 实机走查结果（2026-12-20，第二百一十九批）
+
+环境：headless Chrome 159 + CDP `127.0.0.1:9222`；trial app dev `http://localhost:4444`；trial backend `http://127.0.0.1:4096`（in-tree，隔离 XDG）；mock provider `mock/mock-model`。详细记录见 `m11/M11-A-6_ui-walkthrough.md`。
+
+| 模块 | 实测结论 | 证据 |
+| --- | --- | --- |
+| 模型状态 | **通过**：圆点 `data-availability=available`、Tooltip（provider/model、支持文本、不支持推理、上下文 128,000）、刷新按钮更新 sequence/checkedAt；SSE 捕获 `model.status.check.started/completed/snapshot` 各 4 次 | `m11/evidence/a6/model-status-tooltip.png` |
+| Memory | **通过**：侧栏入口、弹窗、新增/保存「A6 UI 记忆测试」、搜索无匹配提示 | `m11/evidence/a6/memory-saved.png`、`m11/evidence/a6/memory-search.png` |
+| Design | **部分通过**：会话创建、mock 回复完成、右键菜单含「分享」；fork/「接续自」UI 未触发（有 `fork.test.ts` 10/0 与源码证据） | `m11/evidence/a6/session-context-menu.png` |
+| 资产与预览 | **入口通过**：平台/产品资产空态；预览未执行（无资产） | `m11/evidence/a6/assets.png` |
+| 定时任务 | **通过**：手动创建弹窗、计划时间、发送至、执行会话、模型选择、提示词、保存/取消 | `m11/evidence/a6/schedule-create.png` |
+| Insight | **通过**：模块切换与需求输入 | `m11/evidence/a6/insight.png` |
+| Studio | **通过**：对话/画布、新建画布「未命名画布 / 双击画布开启创作 / 100%」、退出；DSH board FK 属 D-R165-1 豁免 | `m11/evidence/a6/studio-board.png` |
+| 个人助手/云同步 | **通过（默认关闭）**：设置 → 云同步&推送，开关 `aria-checked=false`；隐私结论待确认 | `m11/evidence/a6/settings-cloud.png` |
+| Desktop 专项 | **未执行**：本次为 headless Web；视频/目录授权/窗口安全需 Electron 实机 | — |
+
+**回归**：已走查模块未发现 P0 回归；未登记新 P0。
+
+**未执行**：Design fork/「接续自」实机、资产预览、Desktop 专项（视频/目录授权/窗口安全）、真实 provider 下模型状态。A-6 仍为 WIP。

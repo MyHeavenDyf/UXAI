@@ -90,6 +90,7 @@
 | 第二百一十六批 | `844458da4`（trial merge） | M11-A-5 runtime 0.3 修复后全量 732/9/0；runtime 完成 |
 | 第二百一十七批 | `844458da4`（trial merge） | M11-A-4 dev 功能/依赖账 + UI_PARITY 处置更新；model-status 190/0 |
 | 第二百一十八批 | `cabe32575`（主分支 code HEAD） | M11-B-6 G2 报告（G2 NOT ACHIEVED）；剩余项清单 |
+| 第二百一十九批 | `844458da4`（trial merge） | M11-A-6 CDP 实机走查（模型状态/Memory/Design/资产/定时任务/Insight/Studio/个人助手）；部分完成 |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -182,7 +183,7 @@
 | M11-A-3 冲突解决与保护清单 | WIP（39/39 冲突已解决；本地 trial merge `0f9721858` + 修复 `e39a48aeb`；定向测试通过、全量验证未完成；A-7 未授权） | `m11/M11-A-3_conflicts.md` | 保护清单逐项定位到当前分支实现与测试；保护测试 app 159/0、desktop 46/0；工作树 `/tmp/octo-m11-a3` / 本地分支 `exp/m11-a3-trial`；39/39 冲突解决；`bun.lock` 重装、SDK 重生成；opencode/app/sdk typecheck exit 0；desktop typecheck 仍失败（clean worktree 项目引用/声明消费）；定向测试：schedule app 5/0、opencode worker/httpapi-bridge 39/0、SSE event-buffer/global-event-resume/event-replay 30/0、perf-log 38/0（D-I4-1 注入开关）；全量测试与 A-4/A-5/A-6 待做 |
 | M11-A-4 dev 独有功能与依赖 | WIP（依赖/功能已引入并跑测试；UI_PARITY 处置已更新；A-6 实机与隐私结论待做） | `m11/M11-A-4_dev-features.md` | trial merge 引入 perf/event-replay/memory/model-status/fork/Studio 等；model-status 套件 190/0（13 files）；dev 功能测试 187/0；DSH 路径发出 `model.status.snapshot`；D-R165-1 Studio FK 按用户指示不做；个人助手默认关、分享默认隐藏；UI 实测待 A-6 |
 | M11-A-5 编译/测试/回归 | WIP（typecheck + app/server/desktop/dev 功能测试 + runtime 0.3/0.2.2 完成；剩余 desktop typecheck 与 A-4/A-6） | `m11/M11-A-5_regression.md` | trial `844458da4`：opencode/app/sdk/core typecheck exit 0；desktop 失败（项目引用/声明消费）；app 全量 2459/365/3 vs dev 2187/360/3（+5 为 main 既有失败，无合并新增）；server in-tree 345/1/5（无新增）；server DSH 337/1/13（5 UI fallback + 4 M10-C-3 main 既有 + Studio/D-R165-1 用户豁免）；desktop 350/1（与 dev 同一 `refreshSidecarSkills` 失败）；dev 功能测试 187/0；runtime 0.3 **732/9/0**、0.2.2 **732/9/0**（各 741 tests/101 files） |
-| M11-A-6 UI_PARITY 实机回填 | 未执行 | |
+| M11-A-6 UI_PARITY 实机回填 | WIP（部分执行；fork/接续自、资产预览、Desktop 专项未执行） | `m11/M11-A-6_ui-walkthrough.md` | CDP 9222 + headless Chrome + trial app/backend（in-tree、隔离 XDG、mock provider）；模型状态圆点/Tooltip/刷新/SSE 通过；Memory 入口/弹窗/新增/搜索通过；Design 会话/分享部分通过；资产入口、定时任务手动创建、Insight、Studio 画布、个人助手默认关闭通过；未发现 P0；R-153 更新为部分缓解 |
 | M11-A-7 正式集成（需授权） | 不执行（用户指示） | 不合入 dev；正式集成不再做 |
 
 ## M11-B（去重与 Agent Instance，G2）
