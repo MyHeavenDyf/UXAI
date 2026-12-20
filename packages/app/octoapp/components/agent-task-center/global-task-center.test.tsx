@@ -26,7 +26,9 @@ plugin({
   },
 })
 
-const { GlobalTaskCenterView, filterTaskPlans, summarizeTaskCenter } = await import("./global-task-center")
+const { GlobalTaskCenterView, filterTaskPlans, summarizeTaskCenter, summarizeGoals } = await import(
+  "./global-task-center"
+)
 
 const step = (input: Partial<AgentTaskStep> & { stepId: string; title: string }): AgentTaskStep => ({
   taskId: `task:${input.stepId}`,
@@ -81,6 +83,39 @@ const mount = (props: Partial<Parameters<typeof GlobalTaskCenterView>[0]>) => {
 }
 
 describe("global task center", () => {
+  test("summarizes real Agent Instance goals and loads the overview on demand", () => {
+    expect(
+      summarizeGoals([
+        { goal: { objective: "Ship", phase: "active" } },
+        { goal: { objective: "Ship", phase: "active" } },
+        { goal: { objective: "Docs", phase: "complete" } },
+        {},
+      ]),
+    ).toEqual([
+      { objective: "Docs", phase: "complete", instances: 1 },
+      { objective: "Ship", phase: "active", instances: 2 },
+    ])
+    const onLoadGoals = mock(() => {})
+    const { root, dispose } = mount({
+      onLoadGoals,
+      goals: [
+        { objective: "Docs", phase: "complete", instances: 1 },
+        { objective: "Ship", phase: "active", instances: 2 },
+      ],
+    })
+    try {
+      const goalToggle = root.querySelector("[data-global-task-goals-toggle]") as HTMLButtonElement | null
+      expect(goalToggle).not.toBeNull()
+      goalToggle?.click()
+      expect(onLoadGoals).toHaveBeenCalled()
+      expect(root.querySelectorAll("[data-global-task-goal]")).toHaveLength(2)
+      expect(root.querySelector("[data-global-task-goals]")?.textContent ?? "").toContain("Ship")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
   test("filters by search/acceptance and sorts by failures or pending work", () => {
     expect(filterTaskPlans(plans, "rel", "all", "newest").map((plan) => plan.planId)).toEqual(["a"])
     expect(filterTaskPlans(plans, "", "accepted", "newest").map((plan) => plan.planId)).toEqual(["b"])

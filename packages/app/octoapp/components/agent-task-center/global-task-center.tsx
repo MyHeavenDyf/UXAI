@@ -52,6 +52,36 @@ export function summarizeTaskCenter(plans: readonly AgentTaskPlan[]) {
   }
 }
 
+export type GoalSummary = {
+  objective?: string
+  phase?: string
+  instances: number
+}
+
+/** Group real Agent Instance goals by objective/phase; instances without a goal are omitted. */
+export function summarizeGoals(
+  instances: readonly { goal?: { objective?: string; phase?: string } }[],
+): GoalSummary[] {
+  const groups = new Map<string, GoalSummary>()
+  for (const instance of instances) {
+    const objective = instance.goal?.objective
+    const phase = instance.goal?.phase
+    if (objective === undefined && phase === undefined) continue
+    const key = `${objective ?? ""}\u0000${phase ?? ""}`
+    const existing = groups.get(key)
+    if (existing !== undefined) {
+      existing.instances += 1
+      continue
+    }
+    groups.set(key, {
+      ...(objective === undefined ? {} : { objective }),
+      ...(phase === undefined ? {} : { phase }),
+      instances: 1,
+    })
+  }
+  return [...groups.values()].sort((a, b) => a.objective?.localeCompare(b.objective ?? "") ?? 0)
+}
+
 export type GlobalTaskCenterViewProps = {
   plans?: AgentTaskPlan[]
   loading?: boolean
@@ -60,6 +90,10 @@ export type GlobalTaskCenterViewProps = {
   onPause?: (planIds: string[]) => Promise<void>
   onCancel?: (planIds: string[]) => Promise<void>
   onRefresh?: () => void | Promise<void>
+  goals?: GoalSummary[]
+  goalsLoading?: boolean
+  goalsError?: string
+  onLoadGoals?: () => void
 }
 
 /** Project-level task center view; the surrounding entry owns the API read. */
@@ -70,6 +104,7 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
   const [sort, setSort] = createSignal<TaskCenterSort>("newest")
   const [scope, setScope] = createSignal<TaskCenterScope>("all")
   const [selected, setSelected] = createSignal<Set<string>>(new Set())
+  const [showGoals, setShowGoals] = createSignal(false)
   const [acting, setActing] = createSignal<"pause" | "cancel">()
   const [actionError, setActionError] = createSignal<string>()
   const scopedPlans = createMemo(() =>
@@ -115,14 +150,29 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
     >
       <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", gap: "8px" }}>
         <span style={{ "font-size": "12px", "font-weight": 600 }}>{t("task.center.title")}</span>
-        <button
-          type="button"
-          data-global-task-refresh
-          onClick={() => props.onRefresh?.()}
-          style={{ "font-size": "11px", cursor: "pointer" }}
-        >
-          {t("task.center.refresh")}
-        </button>
+        <div style={{ display: "flex", gap: "6px" }}>
+          <button
+            type="button"
+            data-global-task-goals-toggle
+            aria-pressed={showGoals()}
+            onClick={() => {
+              const next = !showGoals()
+              setShowGoals(next)
+              if (next) props.onLoadGoals?.()
+            }}
+            style={{ "font-size": "11px", cursor: "pointer" }}
+          >
+            {t("task.center.goals")}
+          </button>
+          <button
+            type="button"
+            data-global-task-refresh
+            onClick={() => props.onRefresh?.()}
+            style={{ "font-size": "11px", cursor: "pointer" }}
+          >
+            {t("task.center.refresh")}
+          </button>
+        </div>
       </div>
       <div style={{ display: "flex", gap: "6px", "margin-top": "6px", "flex-wrap": "wrap" }}>
         <input
@@ -167,6 +217,32 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
           <option value="pending">{t("task.center.pendingFirst")}</option>
         </select>
       </div>
+      <Show when={showGoals()}>
+        <div data-global-task-goals style={{ "margin-top": "8px", "font-size": "11px" }}>
+          <div style={{ "font-weight": 600 }}>{t("task.center.goalOverview")}</div>
+          <Show when={props.goalsLoading}>
+            <div data-global-task-goals-loading>{t("task.center.goalsLoading")}</div>
+          </Show>
+          <Show when={!props.goalsLoading && props.goalsError}>
+            <div data-global-task-goals-error style={{ color: "var(--octo-danger, #d93025)" }}>
+              {t("task.center.goalsError", { reason: props.goalsError ?? "" })}
+            </div>
+          </Show>
+          <Show when={!props.goalsLoading && !props.goalsError}>
+            <For each={props.goals ?? []}>
+              {(goal) => (
+                <div data-global-task-goal>
+                  {goal.objective ?? t("task.center.goalUnknown")} · {goal.phase ?? t("task.center.goalUnknown")} ·{" "}
+                  {t("task.center.goalInstances", { count: goal.instances })}
+                </div>
+              )}
+            </For>
+            <Show when={(props.goals?.length ?? 0) === 0}>
+              <div data-global-task-goals-empty>{t("task.center.goalsEmpty")}</div>
+            </Show>
+          </Show>
+        </div>
+      </Show>
       <Show when={props.loading}>
         <div data-global-task-loading style={{ "margin-top": "6px", "font-size": "11px" }}>
           {t("task.center.loading")}
@@ -290,11 +366,30 @@ export type GlobalTaskCenterEntryProps = {
 export function GlobalTaskCenterEntry(props: GlobalTaskCenterEntryProps): JSX.Element {
   const [shown, setShown] = createSignal(false)
   const [tick, setTick] = createSignal(0)
+  const [goalTick, setGoalTick] = createSignal(0)
   const composition = optionalRuntimeComposition()
   const t = useTaskText(props.t)
   const [plans] = createResource(
     () => (shown() ? { directory: props.directory, tick: tick() } : undefined),
     async (source) => composition?.agentTaskList(200, source.directory).then((page) => page.items),
+  )
+  const [goals] = createResource(
+    () => (goalTick() > 0 ? { tick: goalTick(), plans: plans() ?? [] } : undefined),
+    async (source) => {
+      if (composition === undefined) return []
+      const sessionIDs = [
+        ...new Set(
+          source.plans.flatMap((plan) => (plan.sessionID === undefined ? [] : [plan.sessionID])),
+        ),
+      ].slice(0, 20)
+      const families = await Promise.all(
+        sessionIDs.map((sessionID) => composition.agentInstances(sessionID).catch(() => undefined)),
+      )
+      const instances = new Map(
+        families.flatMap((family) => family?.instances ?? []).map((instance) => [instance.id, instance]),
+      )
+      return summarizeGoals([...instances.values()])
+    },
   )
   if (composition === undefined) return null
   return (
@@ -335,6 +430,12 @@ export function GlobalTaskCenterEntry(props: GlobalTaskCenterEntryProps): JSX.El
         }
         onRefresh={() => {
           setTick((value) => value + 1)
+        }}
+        goals={goals()}
+        goalsLoading={goals.loading}
+        goalsError={goals.error === undefined ? undefined : String(goals.error)}
+        onLoadGoals={() => {
+          setGoalTick((value) => value + 1)
         }}
       />
     </Popover>
