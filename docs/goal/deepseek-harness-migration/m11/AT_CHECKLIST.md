@@ -20,7 +20,7 @@
 | --- | --- | --- | --- |
 | AT-09 | 从阻塞步骤进入对应 Agent/工具调用/失败尝试，返回保留选中项 | 部分达成（核心路径已验证） | 第三百一十五批：blocked build -> failed research Agent 的 Inspector 显示 failed 1/1、lastError、2 个真实 turn 与 `octo_plan_create`/`octo_plan_claim`/`octo_plan_fail`；返回 DAG 后 build 仍带选中标记。**C-4 完整四视图/关闭后滚动与过滤保留未验证**；见 `evidence/m11-c7-gui/walkthrough.txt` §14 |
 | AT-10 | 交付物/版本/自动 UI 一致性/签收/合并处置 | 部分达成 | 文件下载、HTML/图片预览、ZIP、人工签收/表单、ZIP 下载已有实现与部分 GUI；静态 UI 检查首片（d18b0da32，设计/功能/交互分类；第三百二十批 GUI 走查确认 viewport/styling 未通过及其余 6 项通过）；签收文件版本（3b0a1864d，SHA-256 前缀随 Verification.files 保存并显示；b265cb40a 当前版本变化标 Changed；第三百二十五批 GUI 走查确认签名版本与 Changed 标记；e04b45a6b 历史验收记录保存并显示）；**文件版本、源码语义、设计系统/浏览器自动 UI 验收、合并/处置、版本隔离未完成** |
-| AT-11 | 全局任务中心三层/按 Goal 汇总/跨项目重启定位 | 部分达成 | 当前会话 Dock、项目 Task Center、搜索/筛选/排序/批量、当前项目/全局 Goal 读取与 GUI（真实 Goal `Verify global Goal overview`）、后端重启持久化 GUI 已做；跨项目切换/AT-11 完整路径未完成 |
+| AT-11 | 全局任务中心三层/按 Goal 汇总/跨项目重启定位 | 部分达成 | 当前会话 Dock、项目 Task Center、搜索/筛选/排序/批量、当前项目/全局 Goal 读取与 GUI（真实 Goal `Verify global Goal overview`）、后端重启持久化 GUI 已做；跨工作区 Goal 聚合 GUI（2 instances）已验证；项目切换/AT-11 完整路径未完成 |
 
 ## M10 AT-01…AT-24 在 M11 最终 SHA 上重跑/重签
 

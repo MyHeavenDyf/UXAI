@@ -154,3 +154,16 @@ Screenshots:
    - screenshots: m11c-version-signed.png, m11c-version-changed.png
    - This verifies stored sign-off file versions and current-version change marking;
      multi-version evidence isolation/history and rejection/disposition remain open.
+18) Global Goal overview across two workspaces (H-2 cross-project data)
+   - The DSH home contains goals from /tmp/octo-at07/workspace
+     (ses_d6ac8e1f9ffe7L9ULxdiioOPZM) and /tmp/octo-at07/workspace-b
+     (ses_d6abd2111ffeBUhTNqFzFsL5Ju); both create_goal objectives are
+     "Verify global Goal overview" at phase blocked.
+   - /experimental/runtime/goals returned both mapped sessions.
+   - In the current project's Project tasks, Global Goal overview showed
+     "Verify global Goal overview · blocked · 2 instances"; the plan list
+     remained the 6 tasks of the current workspace.
+   - screenshot: m11c-global-goals-cross-project.png
+   - Verified: global Goal read aggregates mapped goals from two workspaces.
+     Not verified: switching the project selector to the second workspace and
+     a full AT-11 cross-project/restart task-center path.
