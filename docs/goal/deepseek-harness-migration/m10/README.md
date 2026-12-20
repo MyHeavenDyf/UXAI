@@ -481,6 +481,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `1ee462a36` — M11-B-5 TeamProjection.failure 透出到 Agent Instance/拓扑
 - `65501bfb8` — M11-B-6 工具面快照与原生 multi-agent 工具可见性断言
 - `5ff53f82c` — M11-0-5 R-165② DSH 会话持久化 workspaceID
+- `4702a212d` — M11-0-5 R-165③ 未物化 DSH 会话生命周期
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
