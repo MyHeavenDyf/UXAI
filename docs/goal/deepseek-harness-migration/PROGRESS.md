@@ -37,6 +37,7 @@
 > **第一百七十二批（`eb95522fd`）**：M11-0-7 result-viewer 组件剩余文案 i18n——加载/失败/重试/复制链接/读取失败/无文件地址/打开中/定位中/保存中/空态；新增 16 个 en/zh key；at23 6 pass，insight 目录 519 pass；app typecheck exit 0。
 > **第一百七十三批（`ecfe0ab5c`）**：M11-0-7 file-manager 组件 i18n——labels/toolbar/breadcrumb/标题/列头/菜单/toast/空态/确认弹框；新增 65 个 en/zh key；file-manager+at23 65 pass，insight 目录 519 pass；app typecheck exit 0。
 > **第一百七十四批（`17eaf5d2f`）**：M11-0-7 上传校验错误文案 i18n——lib/upload 按错误码映射，insight 附件入口/file-manager/design-files 使用 translator；新增 5 个 uploadError.* key；upload+file-manager+at23 84 pass，insight 目录 521 pass；app typecheck exit 0。
+> **第一百七十五批（`0cdfd8382`）**：M11-B-5 E-1 finishedAt——events 保留 turn/end durable time，event-bridge 记录 at，实例 finishedAt 取 lastTurnEnd.at / 非 active 的 timing.lastTurnEndedAt；真实 DSH root/子有值，重启后冷实例未知；单元 26 pass，真实 DSH 0.3/0.2.2 各 1 pass。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
