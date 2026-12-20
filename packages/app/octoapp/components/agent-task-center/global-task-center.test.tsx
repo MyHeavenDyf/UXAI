@@ -50,7 +50,10 @@ const planA: AgentTaskPlan = {
   acceptance: "pending",
   milestones: [],
   counts: { queued: 1, running: 0, succeeded: 0, failed: 1, cancelled: 0 },
-  steps: [step({ stepId: "a1", title: "blocked step", blocked: true })],
+  steps: [
+    step({ stepId: "a1", title: "blocked step", blocked: true }),
+    step({ stepId: "a2", title: "disposition step", status: "failed", state: "awaiting_disposition" }),
+  ],
   revision: 3,
 }
 const planB: AgentTaskPlan = {
@@ -129,6 +132,7 @@ describe("global task center", () => {
       pendingAcceptance: 1,
       failedSteps: 3,
       blockedSteps: 1,
+      awaitingDispositionSteps: 1,
     })
   })
 

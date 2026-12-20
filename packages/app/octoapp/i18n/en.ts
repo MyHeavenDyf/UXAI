@@ -2079,6 +2079,7 @@ export const dict = {
   "task.center.pendingAcceptance": "Pending acceptance",
   "task.center.failedSteps": "Failed steps",
   "task.center.blockedSteps": "Blocked steps",
+  "task.center.dispositionSteps": "Awaiting disposition",
   "task.center.pause": "Pause",
   "task.center.cancel": "Cancel",
   "task.center.selected": "Selected {{count}}",

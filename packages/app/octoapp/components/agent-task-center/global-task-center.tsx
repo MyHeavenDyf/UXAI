@@ -49,6 +49,7 @@ export function summarizeTaskCenter(plans: readonly AgentTaskPlan[]) {
     pendingAcceptance: plans.filter((plan) => plan.acceptance === "pending").length,
     failedSteps: plans.reduce((sum, plan) => sum + plan.counts.failed, 0),
     blockedSteps: steps.filter((step) => step.blocked || step.resumeBlocked).length,
+    awaitingDispositionSteps: steps.filter((step) => step.state === "awaiting_disposition").length,
   }
 }
 
@@ -267,6 +268,9 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
           <div>
             {t("task.center.failedSteps")} {summary().failedSteps} · {t("task.center.blockedSteps")}{" "}
             {summary().blockedSteps}
+          </div>
+          <div data-global-task-center-disposition>
+            {t("task.center.dispositionSteps")} {summary().awaitingDispositionSteps}
           </div>
         </div>
         <Show when={props.onPause !== undefined || props.onCancel !== undefined}>
