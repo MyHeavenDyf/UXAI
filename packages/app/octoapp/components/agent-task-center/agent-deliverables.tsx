@@ -18,7 +18,7 @@ export type DeliverableManifest = {
     agent?: string
     attempt?: number
     files: Array<{ path: string; kind: ReturnType<typeof deliverableKind>; signedVersion?: string }>
-    verification?: { passed: boolean; approver?: string; detail?: string }
+    verification?: { passed: boolean; approver?: string; detail?: string; at?: number }
   }>
 }
 
@@ -208,6 +208,7 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                 passed: step.verification.passed,
                 ...(step.verification.approver === undefined ? {} : { approver: step.verification.approver }),
                 ...(step.verification.detail === undefined ? {} : { detail: step.verification.detail }),
+                ...(step.verification.at === undefined ? {} : { at: step.verification.at }),
               },
             }),
       }
@@ -518,6 +519,11 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                             {t("task.deliverables.approver")} {verification().approver}
                           </div>
                         </Show>
+                        <Show when={verification().at !== undefined}>
+                          <div data-agent-deliverable-verification-time>
+                            {t("task.deliverables.time")} {new Date(verification().at ?? 0).toISOString()}
+                          </div>
+                        </Show>
                         <Show
                           when={
                             verification().files !== undefined &&
@@ -562,6 +568,11 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                               {(prior) => (
                                 <div data-agent-deliverable-verification-history-item>
                                   {prior.approver ?? "—"} · {prior.detail ?? "—"}
+                                  <Show when={prior.at !== undefined}>
+                                    <span data-agent-deliverable-history-time>
+                                      {" "}· {new Date(prior.at ?? 0).toISOString()}
+                                    </span>
+                                  </Show>
                                   <For each={Object.entries(prior.files ?? {})}>
                                     {([path, version]) => {
                                       const current = () => props.currentVersions?.[path]

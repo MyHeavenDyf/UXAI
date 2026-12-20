@@ -56,6 +56,7 @@ const plan: AgentTaskPlan = {
         evidence: "ev-1",
         evidenceId: "evidence-1",
         approver: "alice",
+        at: 1767225600000,
         files: { "dist/index.html": "2cf24dba5fb0a30e" },
       },
       verificationHistory: [
@@ -64,6 +65,7 @@ const plan: AgentTaskPlan = {
           kind: "manual",
           detail: "earlier rejection",
           approver: "bob",
+          at: 1767225600000,
           files: { "dist/index.html": "1111111111111111" },
         },
       ],
@@ -103,6 +105,8 @@ describe("agent deliverables", () => {
       expect(root.querySelector("[data-agent-deliverable-acceptance]")?.textContent).toContain("verified")
       expect(root.querySelector("[data-agent-deliverable-evidence]")?.textContent).toContain("ev-1")
       expect(root.querySelector("[data-agent-deliverable-approver]")?.textContent).toContain("alice")
+      expect(root.querySelector("[data-agent-deliverable-verification-time]")?.textContent).toContain("2026")
+      expect(root.querySelector("[data-agent-deliverable-history-time]")?.textContent).toContain("2026")
       expect(
         root.querySelector('[data-agent-deliverable="build"] [data-agent-deliverable-sign-off]'),
       ).not.toBeNull()

@@ -1985,6 +1985,7 @@ export const dict = {
   "task.deliverables.empty": "No deliverables",
   "task.deliverables.result": "Result",
   "task.deliverables.acceptance": "Acceptance",
+  "task.deliverables.time": "Time",
   "task.deliverables.approver": "Signed by",
   "task.deliverables.signOff": "Sign off",
   "task.deliverables.resign": "Re-sign",

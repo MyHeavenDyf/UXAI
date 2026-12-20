@@ -265,6 +265,7 @@ export const taskTextFallback = {
   "task.deliverables.empty": "暂无交付物",
   "task.deliverables.result": "结果",
   "task.deliverables.acceptance": "验收",
+  "task.deliverables.time": "时间",
   "task.deliverables.approver": "签收人",
   "task.deliverables.signOff": "签收",
   "task.deliverables.resign": "重新签收",
