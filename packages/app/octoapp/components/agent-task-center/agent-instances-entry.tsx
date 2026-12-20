@@ -12,6 +12,7 @@ import type {
 } from "@/utils/runtime-composition"
 import { AgentInspector } from "./agent-inspector"
 import { AgentTimeline } from "./agent-timeline"
+import { AgentDag } from "./agent-dag"
 import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
 
@@ -50,7 +51,7 @@ export type AgentInstancesEntryViewProps = {
 export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [shown, setShown] = createSignal(false)
   const [selected, setSelected] = createSignal<RuntimeAgentInstance>()
-  const [tab, setTab] = createSignal<"inspector" | "timeline">("inspector")
+  const [tab, setTab] = createSignal<"inspector" | "timeline" | "dag">("inspector")
   const t = useTaskText(props.t)
   const [extraEvents, setExtraEvents] = createSignal<RuntimeTraceEvent[]>([])
   const [timelineNext, setTimelineNext] = createSignal(0)
@@ -171,6 +172,16 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                   >
                     {t("task.tabs.timeline")}
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab() === "dag"}
+                    data-agent-inspector-tab="dag"
+                    onClick={() => setTab("dag")}
+                    style={{ "font-size": "11px", cursor: "pointer" }}
+                  >
+                    {t("task.tabs.dag")}
+                  </button>
                 </div>
                 <Show when={tab() === "inspector"}>
                   <AgentInspector
@@ -194,6 +205,15 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     loading={trace.loading}
                     error={trace.error === undefined ? undefined : String(trace.error)}
                     t={props.t}
+                  />
+                </Show>
+                <Show when={tab() === "dag"}>
+                  <AgentDag
+                    plans={plans()?.items}
+                    instance={instance()}
+                    instances={props.instances?.instances}
+                    t={props.t}
+                    onInspect={(next) => setSelected(next)}
                   />
                 </Show>
               </>

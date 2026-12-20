@@ -1,0 +1,154 @@
+import { For, Show } from "solid-js"
+import type { JSX } from "solid-js"
+import type { AgentTaskPlan, AgentTaskStep } from "@/context/agent-task"
+import type { RuntimeAgentInstance } from "@/utils/runtime-composition"
+import { useTaskText } from "./text"
+
+export type AgentDagProps = {
+  plans?: AgentTaskPlan[]
+  instance?: RuntimeAgentInstance
+  instances?: RuntimeAgentInstance[]
+  t?: (key: string, params?: Record<string, string | number>) => string
+  onInspect?: (instance: RuntimeAgentInstance) => void
+}
+
+const stepMatches = (step: AgentTaskStep, instance: RuntimeAgentInstance) =>
+  (instance.productSessionID !== undefined && step.workerSessionID === instance.productSessionID) ||
+  (instance.runtimeInstanceID !== undefined && step.runtimeInstanceID === instance.runtimeInstanceID)
+
+/**
+ * M11-C-1 first slice: plan steps as dependency nodes with real dependsOn
+ * edges, blocked/lost evidence and a click-through to the step's agent.
+ *
+ * The layout is a dependency list, not the virtualized swimlane DAG the task
+ * book asks for; that remains open work.
+ */
+export function AgentDag(props: AgentDagProps): JSX.Element {
+  const t = useTaskText(props.t)
+  const plan = () => {
+    const plans = props.plans ?? []
+    const instance = props.instance
+    if (instance !== undefined) {
+      const matched = plans.find((candidate) => candidate.steps.some((step) => stepMatches(step, instance)))
+      if (matched) return matched
+      const owned = plans.find(
+        (candidate) => instance.productSessionID !== undefined && candidate.sessionID === instance.productSessionID,
+      )
+      if (owned) return owned
+    }
+    return plans[0]
+  }
+  const edges = () =>
+    (plan()?.steps ?? []).flatMap((step) =>
+      (step.spec.dependsOn ?? []).map((from) => ({ from, to: step.stepId })),
+    )
+  const dependents = (stepId: string) =>
+    (plan()?.steps ?? [])
+      .filter((step) => step.spec.dependsOn?.includes(stepId) === true)
+      .map((step) => step.stepId)
+  const instanceOf = (step: AgentTaskStep) =>
+    props.instances?.find((instance) => stepMatches(step, instance))
+  return (
+    <div data-agent-dag style={{ "margin-top": "8px" }}>
+      <div style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>
+        {t("task.dag.title")}
+      </div>
+      <Show
+        when={plan()}
+        fallback={
+          <div data-agent-dag-empty style={{ "margin-top": "6px", "font-size": "11px" }}>
+            {t("task.dag.empty")}
+          </div>
+        }
+      >
+        {(current) => (
+          <>
+            <div data-agent-dag-plan style={{ "margin-top": "4px", "font-size": "11px", "font-weight": 600 }}>
+              {current().title ?? current().planId}
+            </div>
+            <div data-agent-dag-edges style={{ "margin-top": "4px" }}>
+              <For each={edges()}>
+                {(edge) => (
+                  <div
+                    data-agent-dag-edge={`${edge.from}:${edge.to}`}
+                    style={{ "font-size": "10px", color: "var(--octo-text-tertiary, #9a9a9a)" }}
+                  >
+                    {edge.from} → {edge.to}
+                  </div>
+                )}
+              </For>
+            </div>
+            <For each={current().steps}>
+              {(step) => {
+                const instance = () => instanceOf(step)
+                return (
+                  <div
+                    data-agent-dag-node={step.stepId}
+                    style={{
+                      "margin-top": "6px",
+                      "padding-top": "6px",
+                      "border-top": "1px solid var(--octo-border-divider, rgba(0,0,0,0.06))",
+                      "font-size": "11px",
+                    }}
+                  >
+                    <div style={{ "font-weight": 600 }}>
+                      {step.spec.title} · {step.status}
+                    </div>
+                    <div style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
+                      {t("task.dag.worker")} {step.workerAgent ?? step.spec.agent ?? "—"}
+                    </div>
+                    <Show when={(step.spec.dependsOn?.length ?? 0) > 0}>
+                      <div data-agent-dag-depends-on>
+                        {t("task.dag.dependsOn")} {step.spec.dependsOn?.join(", ")}
+                      </div>
+                    </Show>
+                    <Show when={dependents(step.stepId).length > 0}>
+                      <div data-agent-dag-blocks>
+                        {t("task.dag.blocks")} {dependents(step.stepId).join(", ")}
+                      </div>
+                    </Show>
+                    <Show when={step.blocked}>
+                      <span data-agent-dag-blocked style={{ color: "var(--octo-danger, #d93025)" }}>
+                        {t("task.dag.blocked")}
+                      </span>
+                    </Show>
+                    <Show when={step.ownerAlive === false}>
+                      <span data-agent-dag-lost style={{ color: "var(--octo-danger, #d93025)" }}>
+                        {" "}
+                        {t("task.dag.lost")}
+                      </span>
+                    </Show>
+                    <Show when={step.lastError}>
+                      <div data-agent-dag-last-error>
+                        {t("task.dag.lastError")} {step.lastError}
+                      </div>
+                    </Show>
+                    <Show when={instance() !== undefined && props.onInspect !== undefined ? instance() : undefined}>
+                      {(matched) => (
+                        <button
+                          type="button"
+                          data-agent-dag-inspect
+                          onClick={() => props.onInspect?.(matched())}
+                          style={{
+                            border: "none",
+                            background: "transparent",
+                            padding: 0,
+                            cursor: "pointer",
+                            "font-size": "11px",
+                            color: "var(--octo-brand, #0a59f7)",
+                          }}
+                        >
+                          {t("task.topology.inspect")}
+                        </button>
+                      )}
+                    </Show>
+                  </div>
+                )
+              }}
+            </For>
+          </>
+        )}
+      </Show>
+    </div>
+  )
+}

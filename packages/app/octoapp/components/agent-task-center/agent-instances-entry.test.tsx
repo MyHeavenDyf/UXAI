@@ -13,7 +13,7 @@ if (typeof transform !== "function") throw new Error("Solid transform is unavail
 plugin({
   name: "agent-instances-entry-dom-test",
   setup(build) {
-    build.onLoad({ filter: /agent-(?:instances-entry|topology|inspector|timeline)\.tsx$/ }, async (args) => {
+    build.onLoad({ filter: /agent-(?:instances-entry|topology|inspector|timeline|dag)\.tsx$/ }, async (args) => {
       const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
       if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
         throw new Error("Solid view could not be compiled")
@@ -221,6 +221,9 @@ describe("agent instances titlebar entry", () => {
       loadMore?.click()
       expect(await waitFor(() => root.querySelector('[data-agent-timeline-event="8"]') !== null)).toBe(true)
       expect(traceFor).toHaveBeenCalledWith("ses_a", 7, 500)
+      const dagTab = root.querySelector('[data-agent-inspector-tab="dag"]') as HTMLButtonElement | null
+      dagTab?.click()
+      expect(await waitFor(() => root.querySelector('[data-agent-dag-node="build"]') !== null)).toBe(true)
       const inspectorTab = root.querySelector('[data-agent-inspector-tab="inspector"]') as HTMLButtonElement | null
       inspectorTab?.click()
       expect(await waitFor(() => root.querySelector("[data-agent-inspector]") !== null)).toBe(true)

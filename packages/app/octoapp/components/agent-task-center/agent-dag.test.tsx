@@ -1,0 +1,125 @@
+import { describe, expect, mock, test } from "bun:test"
+import { plugin } from "bun"
+import solid from "vite-plugin-solid"
+import { createComponent } from "solid-js"
+import { render } from "solid-js/web"
+import type { AgentTaskPlan, AgentTaskStep } from "../../context/agent-task"
+import type { RuntimeAgentInstance } from "../../utils/runtime-composition"
+
+const transform = solid({ hot: false }).transform
+if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
+plugin({
+  name: "agent-dag-dom-test",
+  setup(build) {
+    build.onLoad({ filter: /agent-dag\.tsx$/ }, async (args) => {
+      const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
+      if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string") {
+        throw new Error("Solid view could not be compiled")
+      }
+      return { contents: result.code, loader: "ts" }
+    })
+  },
+})
+
+const { AgentDag } = await import("./agent-dag")
+
+const step = (input: Partial<AgentTaskStep> & { stepId: string; title: string }): AgentTaskStep => ({
+  taskId: `task:${input.stepId}`,
+  spec: { id: input.stepId, title: input.title },
+  status: "queued",
+  blocked: false,
+  attempts: 0,
+  maxAttempts: 1,
+  verificationRequired: false,
+  checkpoints: [],
+  resumeBlocked: false,
+  ...input,
+})
+
+const plan: AgentTaskPlan = {
+  planId: "plan-1",
+  title: "Release",
+  sessionID: "ses_owner",
+  acceptance: "pending",
+  milestones: [],
+  counts: { queued: 1, running: 1, succeeded: 0, failed: 1, cancelled: 0 },
+  steps: [
+    step({
+      stepId: "build",
+      title: "build",
+      status: "running",
+      workerSessionID: "ses_a",
+      workerAgent: "octo_make",
+    }),
+    step({
+      stepId: "review",
+      title: "review",
+      status: "failed",
+      blocked: true,
+      lastError: "needs review",
+      workerSessionID: "ses_b",
+      workerAgent: "octo_review",
+      spec: { id: "review", title: "review", dependsOn: ["build"] },
+    }),
+    step({
+      stepId: "deploy",
+      title: "deploy",
+      spec: { id: "deploy", title: "deploy", dependsOn: ["review"] },
+    }),
+  ],
+}
+
+const instances: RuntimeAgentInstance[] = [
+  { id: "dsh:a", productSessionID: "ses_a", status: "running" },
+  { id: "dsh:b", productSessionID: "ses_b", status: "waiting_approval" },
+]
+
+const mount = (props: Partial<Parameters<typeof AgentDag>[0]>) => {
+  const root = document.createElement("div")
+  document.body.appendChild(root)
+  const dispose = render(
+    () => createComponent(AgentDag, { plans: [plan], instance: instances[0], instances, ...props }),
+    root,
+  )
+  return { root, dispose }
+}
+
+describe("agent plan DAG", () => {
+  test("renders step nodes, dependsOn edges, blocked evidence and dependents", () => {
+    const { root, dispose } = mount({})
+    try {
+      expect(root.querySelectorAll("[data-agent-dag-node]")).toHaveLength(3)
+      expect(root.querySelector('[data-agent-dag-edge="build:review"]')).not.toBeNull()
+      expect(root.querySelector('[data-agent-dag-edge="review:deploy"]')).not.toBeNull()
+      expect(root.querySelector('[data-agent-dag-node="review"] [data-agent-dag-depends-on]')?.textContent).toContain(
+        "build",
+      )
+      expect(root.querySelector('[data-agent-dag-node="build"] [data-agent-dag-blocks]')?.textContent).toContain(
+        "review",
+      )
+      expect(root.querySelector('[data-agent-dag-node="review"] [data-agent-dag-blocked]')).not.toBeNull()
+      expect(root.querySelector('[data-agent-dag-node="review"] [data-agent-dag-last-error]')?.textContent).toContain(
+        "needs review",
+      )
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("click-through selects the step's real agent instance", () => {
+    const onInspect = mock(() => {})
+    const { root, dispose } = mount({ onInspect })
+    try {
+      const button = root.querySelector(
+        '[data-agent-dag-node="review"] [data-agent-dag-inspect]',
+      ) as HTMLButtonElement | null
+      expect(button).not.toBeNull()
+      button?.click()
+      expect(onInspect).toHaveBeenCalledWith(instances[1])
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+})
