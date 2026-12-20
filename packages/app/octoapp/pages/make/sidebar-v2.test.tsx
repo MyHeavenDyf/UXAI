@@ -482,7 +482,8 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(dialogShows).toHaveLength(1)
 
     container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="在该项目新建会话"]')!.click()
-    expect(navigateCalls.at(-1)).toBe("/make?projectId=p1")
+    expect(navigateCalls.at(-1)).toBe("/make")
+    expect(touchCalls).toBe(1)
 
     const groupButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
       button.textContent?.includes("Group One"),
@@ -510,7 +511,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] button')!.click()
     await Bun.sleep(0)
     expect(container.textContent).toContain("gs1")
-    expect(touchCalls).toBe(0)
+    expect(touchCalls).toBe(1)
 
     container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
     const moveToGroupTrigger = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
@@ -558,7 +559,10 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     touchCalls = 0
 
     container.querySelector<HTMLButtonElement>('[aria-label="在分组新建会话"]')!.click()
-    expect(navigateCalls.at(-1)).toBe("/make?projectId=p1&groupId=g1")
+    expect(navigateCalls.at(-1)).toBe("/make")
+    expect(touchCalls).toBe(1)
+    const pendingGroups = await import("@/context/pending-group")
+    expect(pendingGroups.consumePendingGroup("make", "/tmp/a", [{ id: "g1" } as never])).toBe("g1")
     container.querySelector<HTMLButtonElement>('[data-group-id="g1"] [aria-label="分组操作"]')!.click()
     const renameAction = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "重命名",
@@ -574,12 +578,12 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(dissolveCalls[0]).toMatchObject({ projectId: "p1", groupId: "g1", scope: "make" })
 
-    expect(touchCalls).toBe(0)
+    expect(touchCalls).toBe(1)
     const sessionButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "s1",
     )
     sessionButton!.click()
-    expect(touchCalls).toBe(1)
+    expect(touchCalls).toBe(2)
     expect(navigateCalls.at(-1)).toBe("/make/s1")
 
     clickFolderAction(container, "全部收起")
@@ -588,6 +592,8 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(navigateCalls.at(-1)).toBe("/make/s1")
 
     const searchInput = container.querySelector<HTMLInputElement>('input[placeholder="搜索项目、分组、会话"]')!
+    expect(searchInput.getAttribute("class")).not.toContain("border")
+    expect(searchInput.getAttribute("class")).toContain("bg-[rgba(0,0,0,0.03)]")
     searchInput.value = "Old"
     searchInput.dispatchEvent(new Event("input", { bubbles: true }))
     await Bun.sleep(220)
@@ -627,7 +633,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(store.expandedProject("p1")).toBe(true)
     expect(store.expandedGroup("g1")).toBe(true)
     expect(loadGroupCalls).toBeGreaterThan(groupLoadsBefore)
-    expect(touchCalls).toBe(1)
+    expect(touchCalls).toBe(2)
 
     setBootstrapData({ ...bootstrap, migration: { state: "running" } })
     searchInput.value = "Old"
@@ -674,7 +680,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
 
     container.querySelector<HTMLButtonElement>('[data-activity-session="ses-running"]')!.click()
     expect(navigateCalls.at(-1)).toBe("/insight/ses-running")
-    expect(touchCalls).toBe(2)
+    expect(touchCalls).toBe(3)
 
     setPathProbe({ available: false, reason: "目录不存在或不可访问" })
     pickerResult = null
@@ -738,8 +744,8 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     blockedRemove!.click()
     await Bun.sleep(0)
     expect(removeCalls).toContain("p1")
-    expect(navigateCalls.at(-1)).toBe("/make?projectId=default")
-    expect(touchCalls).toBe(2)
+    expect(navigateCalls.at(-1)).toBe("/make")
+    expect(touchCalls).toBe(4)
   } finally {
     dispose()
     container.remove()
@@ -1428,4 +1434,11 @@ test("V2 sidebar scopes project, draft, and group reads to insight", async () =>
       languageSpy.mockRestore()
     } catch {}
   }
+})
+
+
+test("V2 no-session Make and Insight use the V1 main pages", async () => {
+  const source = await Bun.file(new URL("../../octo.tsx", import.meta.url)).text()
+  expect(source).not.toContain("MakeV2NewPage")
+  expect(source).not.toContain("InsightV2NewPage")
 })

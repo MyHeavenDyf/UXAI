@@ -107,3 +107,13 @@
   - `docs/implementation/OctoAgent-V2侧栏-UI优化-2026-12-20.png`（顶部无 section/常驻行、项目行 chevron、默认隐藏操作）
   - `docs/implementation/OctoAgent-V2本地文件夹菜单-2026-12-20.png`（归档到代码仓/查看文件夹地址/默认工作区/全部收起/管理已移除项目）
 - 仍未在真实数据中展示分组/会话/选中态（当前开发库没有这些数据，已有测试覆盖）；设计图中项目/分组行左侧“三”拖拽把手的项目拖动排序不在本轮（V2.0 P1），未添加无语义拖拽图标。
+
+
+## 11. V2 主对话区回归 V1 与搜索框边框（2026-12-20，用户追问）
+
+- 用户追问：为什么 V2 新建对话后主区 UI 与 V1 不一致，按道理只应改左侧列表。根因是 `MakeRoute`/`InsightRoute` 在 V2 开启且无会话 ID 时分别走了 `MakeV2NewPage`/`InsightV2NewPage`（显式目标选择 + V2 自定义新建页），已有会话才走 V1 `MakePage`/`InsightPage`。现已移除这两条 V2 新建页分支，V2 无会话与已有会话都走 V1 主区；V2 仅保留侧栏。V2 新建页组件及其测试保留但不再路由（`OctoAgent-V2侧栏-V1主区与搜索-2026-12-20.png` 为 V2 侧栏 + V1 “Octo Design” 新建页）。
+- 伴随调整：V2 项目行/分组行“新建会话”不再传 `projectId`/`groupId` 给 V2 新建页，而是显式设置 V1 当前项目（`server.projects.touch`）和待定分组（`setPendingGroup`）；顶部“新建对话”沿用当前项目；移除当前项目时设置默认项目。这样 V1 主区能保持 V2 左侧目标语义。
+- 产品取舍（记录）：V1 主区的顶部“显式选择工作位置”UI 随之不再出现，V2.0/M2-02 的“顶部新建会话位置选择器”在 V2 中不再暴露；目标选择仅保留在 V2 侧栏项目/分组“新建会话”入口。任务书 M2-02 §12.3 的“新 /make 进入 V2 新建页”决定被用户本次“只改左侧列表”的指令覆盖。V2 新建页的显式目标状态机/两阶段提交 UI 目前不在路由中。
+- 搜索框：用户提供的 V2 设计明细图中并没有搜索框（顶部是 ProjectInfo → 新建对话 → 新建本地文件夹/定时任务 → 项目列表）；当前 V2 搜索框来自 V2.0“会话区顶部固定搜索”要求。原样式是 `border border-black/10` 的黑色描边，确实不属于设计图视觉；现改为与 `ProjectInfo` 卡片一致的 `rgba(0,0,0,0.03)` 无边框浅底，并补 `magnifying-glass` 图标，focus 改为浅灰底变化。若用户后续要求严格删掉搜索框，需要单独决策（会偏离 V2.0/M3-02）。
+- 验证：`sidebar-v2.test.tsx` 9 pass / 126 expect（新增 V1 主区路由 source guard 与搜索框无 border 断言；项目/分组入口 target + touch/pending）；`new-page.test.tsx` 12、旧 `sidebar.test.ts` 6、`sidebar-shell-nav.test.ts` 8、V2 9，共 35 pass / 0 fail；app typecheck 通过。真实 dev Electron 截图见 `docs/implementation/OctoAgent-V2侧栏-V1主区与搜索-2026-12-20.png`。
+- 仍未改：V2 侧栏草稿行的具体选择仍通过 V1 当前项目草稿打开；V2 新建页组件遗留；全量 39/1 测试债仍按用户 P1 跟踪；V2 顶部 ProjectInfo 产品选择在本轮 reload 后显示“未设置产品/版本”，属于本地数据状态，不纳入本轮 UI 结论。

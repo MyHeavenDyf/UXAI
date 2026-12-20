@@ -25,7 +25,7 @@ import folderLineClosePng from "@/pages/_shell/icons/Folder_line_close.png"
 import folderOpenedPng from "@/pages/_shell/icons/ic_bpit_floder_opened.png"
 import { useGlobalSidebar } from "@/context/global-sidebar"
 import { useLayout } from "@/context/layout"
-import { useMakeGroupsContext } from "@/context/make-groups"
+import { setPendingGroup, useMakeGroupsContext } from "@/context/make-groups"
 import { usePlatform } from "@/context/platform"
 import { useServer } from "@/context/server"
 import { showOctoToast } from "./components/octo-toast"
@@ -735,6 +735,7 @@ function SessionRow(props: {
 function GroupBlock(props: {
   group: SidebarGroup
   projectId: string
+  projectPath: string
   groups: SidebarGroup[]
   activity?: { running: number; pending: number }
   onMove?: (direction: -1 | 1) => Promise<void> | void
@@ -839,7 +840,12 @@ function GroupBlock(props: {
           class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
           title="在分组新建会话"
           aria-label="在分组新建会话"
-          onClick={() => navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.projectId)}&groupId=${encodeURIComponent(props.group.id)}`)}
+          onClick={() => {
+            server.projects.touch(props.projectPath)
+            sidebar.markProjectRecent(props.projectId)
+            setPendingGroup(sharedHere()?.namespace ?? props.scope, props.group.id, props.projectPath)
+            navigate(props.routeBase)
+          }}
         >
           <Icon name="plus" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
         </button>
@@ -1091,6 +1097,7 @@ function GroupSection(props: { summary: GlobalSidebarProjectsSummaryResponse; sc
             <GroupBlock
               group={group}
               projectId={summary().project.id}
+              projectPath={summary().project.path}
               groups={groups()}
               activity={groupActivity(group.id)}
               scope={props.scope}
@@ -1285,7 +1292,14 @@ function ProjectBlock(props: {
     setBusy(true)
     try {
       await sidebar.removeProject(props.project.id)
-      if (current?.id === props.project.id) navigate(`${props.routeBase}?projectId=default`)
+      if (current?.id === props.project.id) {
+        const fallback = sidebar.bootstrap()?.defaultProject
+        if (fallback) {
+          server.projects.touch(fallback.path)
+          sidebar.markProjectRecent(fallback.id)
+        }
+        navigate(props.routeBase)
+      }
     } catch (err) {
       reportError("移除项目失败", err)
     } finally {
@@ -1338,8 +1352,9 @@ function ProjectBlock(props: {
           title="在该项目新建会话"
           aria-label="在该项目新建会话"
           onClick={() => {
+            server.projects.touch(props.project.path)
             sidebar.markProjectRecent(props.project.id)
-            navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.project.id)}`)
+            navigate(props.routeBase)
           }}
         >
           <Icon name="plus" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
@@ -1923,6 +1938,9 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
             </button>
           </div>
           <div class="relative mb-2">
+            <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2">
+              <Icon name="magnifying-glass" size="small" style={{ color: "rgba(0,0,0,0.45)" }} />
+            </span>
             <input
               type="search"
               placeholder="搜索项目、分组、会话"
@@ -1935,7 +1953,7 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
                 closeSearch()
                 event.currentTarget.blur()
               }}
-              class="h-[32px] w-full rounded-[8px] border border-black/10 px-3 text-[12px] outline-none"
+              class="h-[32px] w-full rounded-[8px] bg-[rgba(0,0,0,0.03)] pl-9 pr-3 text-[12px] outline-none transition-colors focus:bg-[rgba(0,0,0,0.05)]"
             />
           </div>
         </div>

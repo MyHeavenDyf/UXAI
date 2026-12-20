@@ -106,3 +106,10 @@
 - 隐藏 V2 “本地文件夹” section header；移除顶部常驻“全部收起/已移除项目”，迁入顶部文件夹菜单；项目菜单补“新建分组/管理已移除项目”；项目/分组/会话操作按钮改为 hover/focus；项目/分组加 chevron；会话选中整行浅蓝底。保留搜索、新建本地文件夹/定时任务、顶部 ProjectInfo、V1 边界。
 - 真实 dev Electron CDP 截图：`docs/implementation/OctoAgent-V2侧栏-UI优化-2026-12-20.png`、`docs/implementation/OctoAgent-V2本地文件夹菜单-2026-12-20.png`。
 - 回归：V2 8 pass / 119 expect；V1 new-page 12、sidebar 6、sidebar-shell-nav 8；typecheck 通过；50 项目展开 p95 约 8.6ms。当前库无分组/会话，故真实选中态/组会话视觉未覆盖；拖拽把手（P1）未实现。
+
+## V2 主区回归 V1 与搜索框（2026-12-20）
+
+- 用户指出 V2 新建对话后主区 UI 应与 V1 一致，只改左侧。根因是 `MakeRoute`/`InsightRoute` 无会话时走 V2 新建页；已移除这两条分支，V2 无会话/已有会话均走 V1 `MakePage`/`InsightPage`，V2 仅保留侧栏。
+- V2 侧栏项目/分组“新建会话”改为设置 V1 当前项目/待定分组；顶部新建沿用当前项目；移除当前项目时设置默认项目。V2 新建页组件保留但未路由；V2.0 顶部显式位置选择器不再暴露。
+- 搜索框：设计明细图没有搜索框；按 V2.0 保留搜索，但去掉黑色边框，使用 ProjectInfo 同款无边框浅底并加搜索图标。
+- 验证：V2 9 pass/126 expect；V1 new-page 12、sidebar 6、nav 8；35 pass/0 fail；typecheck；真实截图 `docs/implementation/OctoAgent-V2侧栏-V1主区与搜索-2026-12-20.png`。

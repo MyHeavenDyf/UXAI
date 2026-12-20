@@ -55,7 +55,6 @@ import { insightDevRoutes } from "@/pages/insight/__dev/routes"
 import { installConsoleObjectSerializer } from "@/pages/insight/lib/console-serialize"
 if (!import.meta.env.DEV) installConsoleObjectSerializer()
 import { MakeSidebar } from "@/pages/make/sidebar"
-import { MakeV2NewPage } from "@/pages/make/new-page"
 import { MakeSidebarV2 } from "@/pages/make/sidebar-v2"
 import { PatternSidebar } from "@/pages/pattern/modules/sidebar/sidebar"
 import { InsightSidebar } from "@/pages/insight/sidebar"
@@ -81,7 +80,6 @@ import { LoginController } from "@/components/dialog-login"
 // jk-j60099994-replace-with-60062650-octo-1-end
 
 const InsightPage = lazy(() => import("@/pages/insight"))
-import { InsightV2NewPage } from "@/pages/insight/v2-new-page"
 const MakePage = lazy(() => import("@/pages/make"))
 const PatternPage = lazy(() => import("@/pages/pattern"))
 const SkillsPage = lazy(() => import("@/pages/skills"))
@@ -316,9 +314,7 @@ function MakeRoute() {
         </div>
       }
     >
-      <Show when={sidebar.enabled("make") && !params.id} fallback={<MakePage />}>
-        <MakeV2NewPage />
-      </Show>
+      <MakePage />
     </Show>
   )
 }
@@ -354,9 +350,7 @@ function InsightRoute() {
         </div>
       }
     >
-      <Show when={sidebar.enabled("insight") && !params.id} fallback={<InsightPage />}>
-        <InsightV2NewPage />
-      </Show>
+      <InsightPage />
     </Show>
   )
 }
