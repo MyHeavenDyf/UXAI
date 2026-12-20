@@ -581,6 +581,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百七十六批（M11-C-6）— 任务成功/重试/验收/验证汇总（app 全量 2116/278/3，10172 expect）
 - 第二百七十七批（M11-C-6）— 项目任务中心首片（app 全量 2119/278/3，10248 expect）
 - 第二百七十八批（M11-C-6）— 项目任务中心真实 DSH GUI 走查（搜索 no-match/AT07 恢复；无新增代码）
+- 第二百七十九批（M11-C）— DAG Inspect 联动 Inspector + result.files 文件列表（app 全量 2119/278/3，10252 expect）
 - `e8d3ee8dc` — M11-C-6：usage/projection 读取使用 DSH session id；真实 `/usage` 两栈测试 0.3/0.2.2 各 1/0、gate 15/0
 - `2372442f4` — M11-C：/agent-tasks 传入根实例 cwd 的 workspace directory（修复非 server cwd 计划为空）；真实 DSH GUI 走查 C-7 部分证据
 <!-- commit-index:end -->

@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百七十批）
 - 状态：**WIP** — 计划步骤依赖节点/边、阻塞与影响范围、Agent 跳转首片已落地；虚拟化、泳道、关键路径、失败影响可视化与 AT-09 未完成。
-- 代码：`3937d32fb`
+- 代码：`3937d32fb`、`b88f99fc7`（DAG Inspect 联动 Inspector）
 - 范围：`packages/app/octoapp/components/agent-task-center/{agent-dag,agent-instances-entry}.tsx`、`text.ts`、`i18n/{en,zh}.ts`
 
 ## 已完成（首片）
@@ -12,15 +12,15 @@
   - 边=`spec.dependsOn`（显示 `from → to`）；
   - 显示依赖、被哪些步骤依赖（影响范围）、blocked、`ownerAlive === false` 的 lost 与 lastError；
   - 每个步骤按真实 `workerSessionID`/`runtimeInstanceID` 匹配 Agent 实例，提供「查看」跳转。
-- titlebar 工作台新增 **DAG** tab，与 Inspector/Timeline 并列；点击步骤的查看会选中对应 Agent 实例。
+- titlebar 工作台新增 **DAG** tab，与 Inspector/Timeline 并列；点击步骤的查看会选中对应 Agent 实例，并切换到 Inspector tab（C-2 联动首片）。
 - 不伪造缺失依赖、执行者或状态；无计划时显示显式空态。
 
 ## 验证
 
 - app typecheck：**exit 0**。
-- `agent-dag.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 38 expect**。
+- `agent-dag.test.tsx` + `agent-instances-entry.test.tsx`：**6 pass / 0 fail / 38 expect**；DAG Inspect 切换 Inspector 与文件列表（C-5）合入后，entry+DAG+deliverables 为 **8 pass / 0 fail / 57 expect**。
 - `task-center-a11y-i18n.m10.test.tsx`：**11 pass / 0 fail / 811 expect**。
-- app 全量：**2110 pass / 278 fail / 3 errors**（2388 tests / 229 files，9977 expect；已知 278 fail/3 errors 不变，新增 2 条 DAG 测试通过；主工作树含外部并发 app 改动）。
+- app 全量（最新联动）：**2119 pass / 278 fail / 3 errors**（2397 tests / 232 files，10252 expect；已知 278 fail/3 errors 不变，新增 2 条 DAG 测试通过；主工作树含外部并发 app 改动）。
 - GUI 走查（见 C-7 报告）：真实 DSH 计划会话显示 `research → build`、`build → review` 节点/边；此前 `/agent-tasks` 未带 workspace directory 导致空计划，已由 `2372442f4` 修复（根实例 cwd 传入）。
 
 ## 尚未完成
