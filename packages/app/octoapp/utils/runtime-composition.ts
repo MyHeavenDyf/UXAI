@@ -40,6 +40,14 @@ export type RuntimeFileContent = {
   mimeType?: string
 }
 
+export type RuntimeFileNode = {
+  name: string
+  path: string
+  absolute: string
+  type: "file" | "directory"
+  ignored: boolean
+}
+
 /** One entry of the `turnOutline` projection unit. */
 export type TurnOutlineEntry = {
   turn: number
@@ -340,9 +348,23 @@ export function useRuntimeComposition() {
       return taskAction(planId, "cancel", directory)
     },
     fileContent(path: string, directory?: string) {
-      const query = new URLSearchParams({ path })
-      if (directory !== undefined && directory.length > 0) query.set("directory", directory)
-      return request<RuntimeFileContent>(`/file/content?${query.toString()}`)
+      const normalized = path.replaceAll("\\", "/")
+      const slash = normalized.lastIndexOf("/")
+      const parent = slash === -1 ? "" : normalized.slice(0, slash)
+      const name = normalized.slice(slash + 1)
+      const directoryQuery = new URLSearchParams()
+      if (directory !== undefined && directory.length > 0) directoryQuery.set("directory", directory)
+      const suffix = directoryQuery.toString().length > 0 ? `&${directoryQuery.toString()}` : ""
+      return request<RuntimeFileNode[]>(
+        `/file?path=${encodeURIComponent(parent)}${suffix}`,
+      ).then((nodes) => {
+        if (!nodes.some((node) => node.name === name && node.type === "file")) {
+          throw new Error(`file not found: ${path}`)
+        }
+        return request<RuntimeFileContent>(
+          `/file/content?path=${encodeURIComponent(path)}${suffix}`,
+        )
+      })
     },
   }
 }
