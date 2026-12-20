@@ -489,6 +489,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `3d8e9df63` — M11-B-3 C-4 S2 Phase 0：任务板映射与开关
 - `0c93c98b3` — M11-B-3 C-4 S2 Phase 1：board plan 写适配
 - `962f2bc02` — M11-B-3 C-4 S2 board plan 真实 DSH 集成
+- `e538dcd59` — M11-B-3 C-4 S2 fail 依赖回退与真实 DSH 验证
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
