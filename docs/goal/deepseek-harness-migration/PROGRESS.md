@@ -93,6 +93,7 @@
 > **第二百一十九批（M11-A-6）**：CDP 实机走查：模型状态圆点/Tooltip/刷新/SSE、Memory 新增/搜索、Design 会话与分享、资产入口、定时任务手动创建、Insight、Studio 画布、个人助手默认关闭均通过；fork/接续自、资产预览、Desktop 专项未执行；无 P0；R-153 更新为部分缓解；A-6 仍 WIP。
 > **第二百二十批（M11-A-5）**：desktop typecheck 修复（trial `ae354b187`）：desktop tsconfig 将 `@opencode-ai/app`/`@/*` 映射到 app `.ts-dist` 声明并保留 project reference；opencode/app/sdk/core/desktop typecheck 全部 exit 0；A-5 剩余 A-4/A-6。
 > **第二百二十一批（M11-A-5）**：A-5 回归补测 37/0（child-session-restore/message-order/preview-sandbox）；A-5 DoD 逐项完成：五包 typecheck、runtime 0.3/0.2.2、server DSH/in-tree、app/desktop 全量、dev 功能/SSE/perf/schedule、基线对比；**A-5 DONE**（已知/豁免失败逐条说明，无新增未豁免失败）；A-4/A-6 仍 WIP；A-7 未授权。
+> **第二百二十二批（M11-B-3）**：jobs start/complete 桥（`POST /session/jobs/start`、`POST /session/jobs/complete`）与宿主 startJob/completeJob；prompt job 走 `sessionController.prompt`（requestId 幂等），host-owned job 由 complete 结算；S1+S2 38/0、opencode typecheck exit 0；**仍非完整 dispatch→jobs**：dispatch 仍用产品队列/幂等/消息收据，job ID 未入 dispatch 记录。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
