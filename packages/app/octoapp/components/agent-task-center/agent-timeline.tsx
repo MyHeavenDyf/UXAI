@@ -1,11 +1,13 @@
 import { For, Show, createMemo, createSignal } from "solid-js"
 import type { JSX } from "solid-js"
+import type { AgentTaskPlan } from "@/context/agent-task"
 import type { RuntimeTrace, RuntimeTraceEvent } from "@/utils/runtime-composition"
 import { useTaskText } from "./text"
 
 export type AgentTimelineProps = {
   trace?: RuntimeTrace
   events?: RuntimeTraceEvent[]
+  planEvents?: PlanTimelineEvent[]
   hasMore?: boolean
   loadingMore?: boolean
   onLoadMore?: () => void
@@ -37,12 +39,76 @@ const eventStep = (event: RuntimeTraceEvent) => {
   return typeof turn === "number" && typeof step === "number" ? `${turn}:${step}` : undefined
 }
 
+export type PlanTimelineEvent = {
+  id: string
+  type: "plan.milestone" | "step.checkpoint" | "step.claim"
+  at: number
+  planId: string
+  planTitle?: string
+  stepId?: string
+  stepTitle?: string
+  data?: unknown
+}
+
+const timestampOf = (value: unknown) => {
+  if (value === null || typeof value !== "object") return undefined
+  const at = (value as { at?: unknown }).at
+  return typeof at === "number" ? at : undefined
+}
+
+/** Timestamped product plan events; events without a real timestamp are not invented. */
+export function planTimelineEvents(plans: readonly AgentTaskPlan[]): PlanTimelineEvent[] {
+  const events = plans.flatMap((plan) => [
+    ...plan.milestones.map((milestone, index) => ({
+      id: `milestone:${plan.planId}:${index}`,
+      type: "plan.milestone" as const,
+      at: milestone.at,
+      planId: plan.planId,
+      ...(plan.title === undefined ? {} : { planTitle: plan.title }),
+      data: milestone,
+    })),
+    ...plan.steps.flatMap((step) => [
+      ...step.checkpoints.flatMap((checkpoint, index) => {
+        const at = timestampOf(checkpoint)
+        if (at === undefined) return []
+        return [
+          {
+            id: `checkpoint:${plan.planId}:${step.stepId}:${index}`,
+            type: "step.checkpoint" as const,
+            at,
+            planId: plan.planId,
+            ...(plan.title === undefined ? {} : { planTitle: plan.title }),
+            stepId: step.stepId,
+            stepTitle: step.spec.title,
+            data: checkpoint,
+          },
+        ]
+      }),
+      ...(step.claimedAt === undefined
+        ? []
+        : [
+            {
+              id: `claim:${plan.planId}:${step.stepId}:${step.claimedAt}`,
+              type: "step.claim" as const,
+              at: step.claimedAt,
+              planId: plan.planId,
+              ...(plan.title === undefined ? {} : { planTitle: plan.title }),
+              stepId: step.stepId,
+              stepTitle: step.spec.title,
+              data: { workerAgent: step.workerAgent, workerSessionID: step.workerSessionID },
+            },
+          ]),
+    ]),
+  ])
+  return events.sort((a, b) => a.at - b.at)
+}
+
 /**
  * M11-C-3 first slice: real DSH events in log order, filterable by event type.
  *
  * The timeline reads the backend trace page; it does not synthesize events.
- * Agent/step filters, product plan events, cursor paging and reconnect remain
- * open work.
+ * Agent/step filters, cursor paging and reconnect remain open work; timestamped
+ * product plan events are merged in a separate section.
  */
 export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
   const t = useTaskText(props.t)
@@ -66,6 +132,16 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
         (stepFilter() === "all" || eventStep(event) === stepFilter()),
     )
   })
+  const planEventLabel = (type: PlanTimelineEvent["type"]) => {
+    switch (type) {
+      case "plan.milestone":
+        return t("task.timeline.planMilestone")
+      case "step.checkpoint":
+        return t("task.timeline.stepCheckpoint")
+      case "step.claim":
+        return t("task.timeline.stepClaim")
+    }
+  }
   return (
     <div data-agent-timeline style={{ "margin-top": "8px" }}>
       <div style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>
@@ -137,6 +213,31 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
                   </div>
                 )}
               </For>
+            </Show>
+            <Show when={(props.planEvents?.length ?? 0) > 0}>
+              <section data-agent-timeline-plan-events style={{ "margin-top": "10px" }}>
+                <div style={{ "font-size": "11px", "font-weight": 600 }}>
+                  {t("task.timeline.productEvents")}
+                </div>
+                <For each={props.planEvents}>
+                  {(event) => (
+                    <div
+                      data-agent-timeline-plan-event={event.id}
+                      data-agent-timeline-plan-event-type={event.type}
+                      style={{ "margin-top": "6px", "font-size": "11px" }}
+                    >
+                      <div style={{ "font-weight": 600 }}>
+                        {planEventLabel(event.type)} · {event.planTitle ?? event.planId}
+                        {event.stepTitle === undefined ? "" : ` · ${event.stepTitle}`}
+                      </div>
+                      <div style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>{timeLabel(event.at)}</div>
+                      <Show when={event.data !== undefined}>
+                        <div style={{ "white-space": "pre-wrap" }}>{jsonText(event.data)}</div>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </section>
             </Show>
             <Show when={props.onLoadMore !== undefined && props.hasMore === true}>
               <button

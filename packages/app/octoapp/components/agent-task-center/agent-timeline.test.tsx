@@ -4,6 +4,7 @@ import solid from "vite-plugin-solid"
 import { createComponent } from "solid-js"
 import { render } from "solid-js/web"
 import type { RuntimeTrace } from "../../utils/runtime-composition"
+import type { AgentTaskPlan } from "../../context/agent-task"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -20,7 +21,7 @@ plugin({
   },
 })
 
-const { AgentTimeline } = await import("./agent-timeline")
+const { AgentTimeline, planTimelineEvents } = await import("./agent-timeline")
 
 const trace: RuntimeTrace = {
   sessionID: "ses_a",
@@ -44,6 +45,29 @@ const mount = (props: Partial<Parameters<typeof AgentTimeline>[0]>) => {
   document.body.appendChild(root)
   const dispose = render(() => createComponent(AgentTimeline, props), root)
   return { root, dispose }
+}
+
+const plan: AgentTaskPlan = {
+  planId: "plan-1",
+  title: "Release",
+  acceptance: "pending",
+  milestones: [{ name: "milestone-a", at: 10 }],
+  counts: { queued: 0, running: 1, succeeded: 0, failed: 0, cancelled: 0 },
+  steps: [
+    {
+      stepId: "build",
+      taskId: "task:build",
+      spec: { id: "build", title: "build" },
+      status: "running",
+      blocked: false,
+      attempts: 1,
+      maxAttempts: 1,
+      verificationRequired: false,
+      checkpoints: [{ at: 20, note: "checkpoint-a" }],
+      claimedAt: 30,
+      resumeBlocked: false,
+    },
+  ],
 }
 
 describe("agent timeline", () => {
@@ -116,6 +140,21 @@ describe("agent timeline", () => {
       expect(button).not.toBeNull()
       button?.click()
       expect(onLoadMore).toHaveBeenCalledTimes(1)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("renders timestamped product plan events in time order", () => {
+    const { root, dispose } = mount({ trace, planEvents: planTimelineEvents([plan]) })
+    try {
+      const events = root.querySelectorAll("[data-agent-timeline-plan-event]")
+      expect(events).toHaveLength(3)
+      expect(events[0]?.getAttribute("data-agent-timeline-plan-event-type")).toBe("plan.milestone")
+      expect(events[1]?.getAttribute("data-agent-timeline-plan-event-type")).toBe("step.checkpoint")
+      expect(events[2]?.getAttribute("data-agent-timeline-plan-event-type")).toBe("step.claim")
+      expect(root.querySelector("[data-agent-timeline-plan-events]")?.textContent).toContain("Release")
     } finally {
       dispose()
       root.remove()

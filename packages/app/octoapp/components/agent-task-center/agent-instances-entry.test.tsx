@@ -231,6 +231,7 @@ describe("agent instances titlebar entry", () => {
       timelineTab?.click()
       expect(await waitFor(() => root.querySelector("[data-agent-timeline]") !== null)).toBe(true)
       expect(root.querySelector('[data-agent-timeline-type="turn/start"]')).not.toBeNull()
+      expect(root.querySelector("[data-agent-timeline-plan-event]")).not.toBeNull()
       const loadMore = root.querySelector("[data-agent-timeline-load-more]") as HTMLButtonElement | null
       expect(loadMore).not.toBeNull()
       loadMore?.click()

@@ -16,7 +16,7 @@ import type {
   RuntimeTraceEvent,
 } from "@/utils/runtime-composition"
 import { AgentInspector } from "./agent-inspector"
-import { AgentTimeline } from "./agent-timeline"
+import { AgentTimeline, planTimelineEvents } from "./agent-timeline"
 import { AgentDag } from "./agent-dag"
 import { AgentDeliverables } from "./agent-deliverables"
 import { AgentUsage, type AgentUsageEntry } from "./agent-usage"
@@ -290,6 +290,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                   <AgentTimeline
                     trace={trace()}
                     events={timelineEvents()}
+                    planEvents={planTimelineEvents(plans()?.items ?? [])}
                     hasMore={timelineHasMore()}
                     loadingMore={timelineLoading()}
                     onLoadMore={props.traceFor === undefined ? undefined : loadMore}
