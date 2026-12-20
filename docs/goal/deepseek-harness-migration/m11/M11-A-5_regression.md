@@ -1,8 +1,8 @@
 # M11-A-5 编译 / 测试 / 回归（WIP）
 
 - 日期：2026-12-20（第二百一十二批）
-- 状态：WIP — typecheck、app/server/desktop 全量、dev 功能测试与 runtime 0.3/0.2.2 全量已跑；剩余 desktop typecheck 与 A-4/A-6。
-- Trial 工作树：`/tmp/octo-m11-a3`；分支 `exp/m11-a3-trial`；merge `0f9721858`，后续 `e39a48aeb`；未推送、未合入 `dev`。
+- 状态：WIP — typecheck 全通过；app/server/desktop 全量、dev 功能测试与 runtime 0.3/0.2.2 全量已跑；剩余 A-4/A-6。
+- Trial 工作树：`/tmp/octo-m11-a3`；分支 `exp/m11-a3-trial`；merge `0f9721858`，后续 `e39a48aeb`/`844458da4`/`ae354b187`；未推送、未合入 `dev`。
 - Dev 基线工作树：`/tmp/octo-dev-baseline`（detached `origin/dev` `876429e37`）。
 
 ## 1. Typecheck
@@ -13,7 +13,7 @@
 | app | `bunx --bun bun@1.3.13 typecheck` | exit 0 |
 | sdk-js | `bunx --bun bun@1.3.13 typecheck` | exit 0 |
 | core | `bunx --bun bun@1.3.13 typecheck` | exit 0 |
-| desktop | `bunx --bun bun@1.3.13 typecheck` | exit 2（clean worktree 项目引用把 app 源文件按 desktop tsconfig 解析，`@/*` 别名无法解析；试补 paths 后仅剩 `Window.api`/ElectronAPI 与 `fetch.preconnect` 环境差异；再加 `disableSourceOfProjectReferenceRedirect` 仍为同 4 个错误，已回退；判断为项目引用/声明消费问题，非本次合并源码错误） |
+| desktop | `bunx --bun bun@1.3.13 typecheck` | **exit 0**（trial 分支 `ae354b187`：desktop tsconfig 将 `@opencode-ai/app` 与 `@/*` 映射到 app `.ts-dist` 声明，保留 project reference 保证构建顺序；clean worktree 不再把 app 源文件纳入 desktop program） |
 
 ## 2. App 全量对比
 
@@ -89,8 +89,17 @@
 
 ## 8. 尚未完成
 
-- desktop typecheck 项目引用/声明消费问题。
 - A-4 的 model-status/Memory/fork/Studio 新能力等 dev 功能与 DSH 路径覆盖核验。
 - A-6 UI_PARITY 实机走查。
 
-**结论：A-5 未达成；app 全量无合并新增失败、server in-tree 无新增、desktop 与 dev 基线一致；DSH 的 Studio 失败属 D-R165-1 用户豁免项；runtime 全量与 A-4/A-6 仍需继续。**
+## 9. 第二百二十批：desktop typecheck 修复
+
+- 根因：clean worktree 下 desktop 的项目引用把 app 源文件纳入 desktop program，与 Electron 全局类型冲突（`Window.api`/ElectronAPI、`fetch.preconnect`），且 `@/*` 无路径映射。
+- 修复（trial 分支 `ae354b187`）：`packages/desktop/tsconfig.json` 增加 `paths`：
+  - `@opencode-ai/app` → `../app/node_modules/.ts-dist/src/index.d.ts`
+  - `@/*` → `../app/node_modules/.ts-dist/octoapp/*`、`../app/node_modules/.ts-dist/src/*`
+  - 保留 `references: [{ path: "../app" }]` 保证 app 声明构建顺序。
+- 验证：opencode / app / sdk-js / core / desktop typecheck **全部 exit 0**。
+- 该修复只在 trial 分支；A-7 未授权，尚未合入主分支。
+
+**结论：A-5 未达成（A-4/A-6 仍待）；typecheck 全通过、app 全量无合并新增失败、server in-tree 无新增、desktop 与 dev 基线一致、runtime 0.3/0.2.2 全通过；DSH 的 Studio 失败属 D-R165-1 用户豁免项。**

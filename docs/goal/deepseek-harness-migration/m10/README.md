@@ -519,6 +519,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百一十七批（M11-A-4）— dev 功能/依赖账 + UI_PARITY 处置更新；model-status 190/0
 - 第二百一十八批（M11-B-6）— G2 报告；G2 NOT ACHIEVED
 - 第二百一十九批（M11-A-6）— CDP 实机走查（模型状态/Memory/Design/资产/定时任务/Insight/Studio/个人助手）；部分完成
+- 第二百二十批（M11-A-5）— desktop typecheck 修复；五包 typecheck 全通过
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果

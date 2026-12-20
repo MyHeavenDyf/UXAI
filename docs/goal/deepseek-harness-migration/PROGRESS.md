@@ -91,6 +91,7 @@
 > **第二百一十七批（M11-A-4）**：新增 dev 功能/依赖账（M11-A-4_dev-features.md）；model-status 套件 **190/0**（13 files）；更新 UI_PARITY 处置（model-status/Memory/fork/Studio/个人助手/分享/递归索引/perf）；A-6 实机与隐私结论待做；trial 未合入 dev。
 > **第二百一十八批（M11-B-6）**：新增 `STAGE_REPORT_G2.md`；**G2 NOT ACHIEVED**；证据（S1/S2、实例、jobs、全量 653ad9346）与剩余项（完整 dispatch→jobs、S3、octo_plan_* 收敛、AT-07 Dock/GUI、最终全量重跑）明确；不开始 M11-C。
 > **第二百一十九批（M11-A-6）**：CDP 实机走查：模型状态圆点/Tooltip/刷新/SSE、Memory 新增/搜索、Design 会话与分享、资产入口、定时任务手动创建、Insight、Studio 画布、个人助手默认关闭均通过；fork/接续自、资产预览、Desktop 专项未执行；无 P0；R-153 更新为部分缓解；A-6 仍 WIP。
+> **第二百二十批（M11-A-5）**：desktop typecheck 修复（trial `ae354b187`）：desktop tsconfig 将 `@opencode-ai/app`/`@/*` 映射到 app `.ts-dist` 声明并保留 project reference；opencode/app/sdk/core/desktop typecheck 全部 exit 0；A-5 剩余 A-4/A-6。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
