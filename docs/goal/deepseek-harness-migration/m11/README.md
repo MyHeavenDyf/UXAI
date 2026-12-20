@@ -44,6 +44,7 @@
 | 第一百七十一批 | `279e254f9` | M11-0-7 result-viewer action-bar i18n（按钮/tooltip/toast/下载选项） |
 | 第一百七十二批 | `eb95522fd` | M11-0-7 result-viewer 组件剩余文案 i18n（加载/失败/重试/空态/本地文件错误） |
 | 第一百七十三批 | `ecfe0ab5c` | M11-0-7 file-manager 组件 i18n（labels/toolbar/breadcrumb/toast/空态） |
+| 第一百七十四批 | `17eaf5d2f` | M11-0-7 上传校验错误文案 i18n（external/insight 错误码映射） |
 
 ## 提交说明索引（M11 实现类提交）
 
@@ -77,6 +78,7 @@
 - `279e254f9` — M11-0-7 result-viewer action-bar i18n
 - `eb95522fd` — M11-0-7 result-viewer 组件剩余文案 i18n
 - `ecfe0ab5c` — M11-0-7 file-manager 组件 i18n
+- `17eaf5d2f` — M11-0-7 上传校验错误文案 i18n
 <!-- m11-commit-index:end -->
 
 ## M11-0（合入前收口，G1 前置）
@@ -89,7 +91,7 @@
 | M11-0-4 R-163 残留 + R-159 残留 | 实现完成（OWN_AI 待 GUI F） | `m11/M11-0-4_R163-residuals.md` | list-directory/export-zip/html-to-pdf/run-pixso-build 已修；7 处 iframe 严格沙箱；D-SEC-4-2 仍按决定延后 |
 | M11-0-5 R-165 | 部分（① 已修） | `m11/M11-0-5_R165.md` | studio_mode / studio_creation_id 已修（真实 DSH 0.3 专项测试 1 pass）；其余 5 条未执行；新决策 D-R165-1（Studio board FK）已登记 |
 | M11-0-6 D12① 终端面板 | 实现完成（GUI 待验） | `m11/M11-0-6_D12-terminal.md` | TerminalProvider + TerminalPanel + 可见入口 + 命令；terminal-wiring 5 pass；AT-25 实机待 M11-0-14 |
-| M11-0-7 AT-23 英文/i18n | 部分（任务书点名面 + insight 页级 toast + 本地文件/落盘提示 + result-viewer/file-manager 已完成） | `m11/M11-0-7_AT23.md` | formatElapsed/文件任务/上下文用量/C-1/会话菜单/事件流/发送失败 toast/定时任务组件/insight 页级 toast+崩溃兜底/local-file-ops/materialize-notify/FileFallback/action-bar/result-viewer index/file-manager 已 i18n；D-I18N-1 记录回落策略；**共享 kindLabel/formatTimeAgo 消费方、lib/upload 校验文案、make 组件、GUI 走查待续** |
+| M11-0-7 AT-23 英文/i18n | 部分（任务书点名面 + insight 页级 toast + 本地文件/落盘提示 + result-viewer/file-manager/上传校验已完成） | `m11/M11-0-7_AT23.md` | formatElapsed/文件任务/上下文用量/C-1/会话菜单/事件流/发送失败 toast/定时任务组件/insight 页级 toast+崩溃兜底/local-file-ops/materialize-notify/FileFallback/action-bar/result-viewer index/file-manager/上传校验文案已 i18n；D-I18N-1 记录回落策略；**make 页 index.tsx 仍用 err.message、make 其它组件、GUI 走查待续** |
 | M11-0-8 `/insight` 覆盖与 C-1 入口 | 实现完成（GUI 待验） | `m11/M11-0-8_insight-coverage.md` | insight 挂 Dock+收据；make 加 C-1 入口；空态区分 unavailable/no changes + DSH 无工具说明；Session.Event.Diff 未接入已记录 |
 | M11-0-9 D-AT08-1① plans 上界 | DONE | `m11/M11-0-9_D-AT08-1.md` | 上界改为作用于已加载窗口；两条 test.failing 转正；R-151 关闭；11 pass + 9 pass |
 | M11-0-10 session-resolve header 形状 | **DONE** | `m11/M11-0-10_session-resolve.md` | 真实 DSH 集成断言通过（0.3） |
@@ -184,6 +186,7 @@
 | M11-0-7 action-bar | `at23-i18n.test.ts`；insight 目录全量 | 6 pass；insight 519 pass / 0 fail；app typecheck exit 0 |
 | M11-0-7 result-viewer index | `at23-i18n.test.ts`；insight 目录全量 | 6 pass；insight 519 pass / 0 fail；app typecheck exit 0 |
 | M11-0-7 file-manager | `file-manager` 目录 + `at23-i18n.test.ts`；insight 目录全量 | 65 pass；insight 519 pass / 0 fail；app typecheck exit 0 |
+| M11-0-7 上传校验文案 | `upload.test.ts` + file-manager + `at23-i18n.test.ts`；insight 目录全量 | 84 pass；insight 521 pass / 0 fail；app typecheck exit 0 |
 | M11-0-15 settings-controller 探针 | 真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M10-C-1: the four composition plugins"` | 各 1 pass（`settingsController === isDsh03`）；opencode typecheck exit 0 |
 | M11-B-5 Agent Instance 首片 | `m11-b5-agent-instance.test.ts`；真实 DSH 0.3/0.2.2 `service.integration.test.ts -t "M11-B-5"`；`m10-experimental-runtime-gate.test.ts -t "M11-B-5"` | 单元 6 pass；各 1 pass；双栈 1 pass + switch-off 2 pass；opencode typecheck exit 0 |
 | M11-B-5 父子 / 重启 | 真实 DSH 0.3/0.2.2 `m11-b5-agent-instance.integration.test.ts` | 各 1 pass（`subagent` 真实委派；父子身份/catalog/stopRuntime 后身份与父边保留） |

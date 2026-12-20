@@ -473,6 +473,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - `279e254f9` — M11-0-7 result-viewer action-bar i18n
 - `eb95522fd` — M11-0-7 result-viewer 组件剩余文案 i18n
 - `ecfe0ab5c` — M11-0-7 file-manager 组件 i18n
+- `17eaf5d2f` — M11-0-7 上传校验错误文案 i18n
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
