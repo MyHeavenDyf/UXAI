@@ -199,6 +199,7 @@
 > **第三百二十三批（M11-C-5 / 签收文件版本）**：代码 `3b0a1864d`；人工签收前计算每个结果文件 SHA-256 前缀，Hono/HttpApi approve 接受并保存 Verification.files；Deliverables 显示已签收文件版本；app typecheck 0、opencode typecheck 0、file-version+deliverables 7/0（34 expect）、app 全量 2140/278/3（2418 tests/234 files，10689 expect；已知 278 fail/3 errors 不变）；M11-C-5 仍 WIP（当前版本比较/版本隔离/源码/合并/AT-10 未做）。
 > **第三百二十四批（M11-C-5 / 签收文件版本变化标记）**：代码 `b265cb40a`；Deliverables 可重算当前结果文件 SHA-256 前缀，已签收文件行显示当前版本，变化时标 Changed/版本已变化；Check versions 与签收都会刷新当前版本；app typecheck 0、version+deliverables 8/0（38 expect）、app 全量 2141/278/3（2419 tests/234 files，10713 expect；已知 278 fail/3 errors 不变）；M11-C-5 仍 WIP（多版本证据隔离/源码/合并/AT-10 未做）。
 > **第三百二十五批（M11-C-5 / 签收文件版本 GUI）**：代码 `b265cb40a`（未改）；真实预览计划 `task_mxwa0pvc_5c9a6ae8`：签收后显示 `dist/index.html @ 6321da3fcdb94533` 与 `dist/preview.png @ 431ced6916a2a21a` 当前匹配；修改 index.html 后 Check versions 显示 `Current 6e5f1573329713bb · Changed`，PNG 不变；证据 `m11c-version-{signed,changed}.png`、walkthrough §17；多版本证据隔离/历史/拒绝处置/合并与 AT-10 仍未完成。
+> **第三百二十六批（M11-C-5 / 历史验收记录）**：代码 `e04b45a6b`；approveStep 将被替换的 Verification 移入 verificationHistory（保留 approver/detail/files），当前 verdict 独立；Deliverables 显示历史验收记录及文件版本；opencode typecheck 0、task-plan 35/0（180 expect）、app typecheck 0、app 全量 2141/278/3（2419 tests/234 files，10719 expect；已知 278 fail/3 errors 不变）；M11-C-5 仍 WIP（历史 GUI/拒绝处置/源码/合并/AT-10 未做）。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
