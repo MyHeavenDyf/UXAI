@@ -21,6 +21,10 @@
 | 客户端 DOM（V2/新建页） | `19 pass / 0 fail`，`137 expect()` |
 | 客户端非 DOM | `6 pass / 0 fail`，`26 expect()` |
 | prompt 回归 | `76 pass / 0 fail`，`347 expect()` |
+| 应用声明 src 套件 | `bun test --preload ./happydom.ts ./src`：`328 pass / 0 fail`，`844 expect()` |
+| Studio 声明套件 | `--conditions=browser` 14 files：`424 pass / 0 fail`，`4356 expect()` |
+| voice/schedule 声明套件 | `19 pass / 0 fail`，`89 expect()` |
+| 最终 typecheck | app `tsgo -b`、opencode `tsgo --noEmit` 通过 |
 | SDK | 已执行 `bun ./packages/sdk/js/script/build.ts` 重建 |
 | 构建/打包 | `packages/desktop` build 成功；dev dmg/zip 生成（未签名、未启动） |
 
