@@ -8,7 +8,7 @@ import {
   type PlanBoardPort,
 } from "../../src/runtime/plan-board"
 import { TaskPlan } from "../../src/runtime/task-plan"
-import type { RuntimeTeamTask } from "../../src/runtime/control"
+import { ControlPlaneError, type RuntimeTeamTask } from "../../src/runtime/control"
 import { resetDatabase } from "../fixture/db"
 
 type Call =
@@ -221,5 +221,35 @@ describe("M11-B-3 board-backed plan adapter", () => {
     const status = TaskPlan.status(plan.planId)
     expect(status.boardSyncState).toBe("failed")
     expect(status.steps[0].status).toBe("succeeded")
+  })
+
+  test("a failed task with dependents falls back to release when DSH refuses delete", async () => {
+    const { port, calls } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "dependent fail plan",
+        sessionID: "ses_test",
+        steps: [
+          { id: "build", title: "Build", verify: false },
+          { id: "test", title: "Test", dependsOn: ["build"], verify: false },
+        ],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "build", { workerSessionID: "ses_test" }, port)
+    if (!claimed.ok) throw new Error("claim failed")
+    const dependentPort: PlanBoardPort = {
+      ...port,
+      async updateTask(sessionID, input) {
+        if (input.action === "delete") {
+          throw new ControlPlaneError("team task still has dependents", 409, "TEAM_TASK_HAS_DEPENDENTS")
+        }
+        return port.updateTask(sessionID, input)
+      },
+    }
+    const failed = await failBoardStep(plan.planId, "build", "boom", undefined, claimed.fence, {}, dependentPort)
+    expect(failed.steps.find((step) => step.stepId === "build")?.status).toBe("failed")
+    expect(failed.steps.find((step) => step.stepId === "test")?.blocked).toBe(true)
+    expect(calls.some((call) => call.kind === "update" && call.input.action === "release")).toBe(true)
   })
 })

@@ -10,7 +10,7 @@ import {
 } from "./task-board"
 import { TaskPlan, withBoardWrite, type ClaimResult, type PlanStatus, type PlanStep, type PlanStepSpec } from "./task-plan"
 import { TaskRegistry } from "./task-registry"
-import type { RuntimeTeamTask } from "./control"
+import { ControlPlaneError, type RuntimeTeamTask } from "./control"
 
 type CreateTaskInput = Parameters<AgentRuntime["control"]["createTeamTask"]>[1]
 type UpdateTaskInput = Parameters<AgentRuntime["control"]["updateTeamTask"]>[1]
@@ -229,6 +229,28 @@ export async function failBoardStep(
     linkStep(failed.taskId, result.task)
     return TaskPlan.status(planId)
   } catch (cause) {
+    // DSH refuses to delete a task that still blocks another task. A terminal
+    // product failure must still keep its dependents blocked, so fall back to
+    // releasing the task to pending instead of forcing a delete.
+    if (
+      action === "delete" &&
+      cause instanceof ControlPlaneError &&
+      cause.code === "TEAM_TASK_HAS_DEPENDENTS"
+    ) {
+      try {
+        const released = await port.updateTask(sessionID, {
+          taskId: link.dshTaskId,
+          expectedRevision: link.dshRevision,
+          action: "release",
+        })
+        if (!released) throw new Error(`DSH task board is not live for plan "${planId}"`)
+        linkStep(failed.taskId, released.task)
+        return TaskPlan.status(planId)
+      } catch (releaseCause) {
+        updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(releaseCause) })
+        throw releaseCause
+      }
+    }
     updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(cause) })
     throw cause
   }
