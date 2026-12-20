@@ -122,6 +122,7 @@ const plan: AgentTaskPlan = {
           at: 1,
           error: "retry",
           evidence: [{ evidenceId: "ev-attempt-1", kind: "tool" }],
+          checkpoints: [{ at: 1, note: "attempt checkpoint" }],
         },
         { fence: 2, outcome: "succeeded", at: 2 },
       ],
@@ -181,6 +182,7 @@ describe("agent inspector", () => {
       expect(root.querySelector("[data-agent-inspector-attempt-history]")?.textContent).toContain("retry")
       expect(root.querySelectorAll("[data-agent-inspector-attempt-history-item]")).toHaveLength(2)
       expect(root.querySelector("[data-agent-inspector-attempt-evidence]")?.textContent).toContain("ev-attempt-1")
+      expect(root.querySelector("[data-agent-inspector-attempt-checkpoints]")?.textContent).toContain("1")
       expect(root.querySelector("[data-agent-inspector-checkpoints]")?.textContent).toContain("1")
       expect(root.querySelector("[data-agent-inspector-evidence]")?.textContent).toContain("ev-1")
       expect(root.textContent).toContain("bash")

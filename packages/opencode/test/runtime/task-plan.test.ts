@@ -604,6 +604,7 @@ describe("trusted execution evidence (D-099)", () => {
       exitCode: 0,
       output: "deployed",
     })
+    TaskPlan.checkpoint(plan.planId, "deploy", { note: "halfway" }, fence)
     const status = TaskPlan.complete(
       plan.planId,
       "deploy",
@@ -623,6 +624,7 @@ describe("trusted execution evidence (D-099)", () => {
       command: "deploy.sh --prod",
       exitCode: 0,
     })
+    expect(status.steps[0]?.attemptHistory?.[0]?.checkpoints).toHaveLength(1)
   })
 
   test("rejects mismatched commands and stale evidence fences", () => {

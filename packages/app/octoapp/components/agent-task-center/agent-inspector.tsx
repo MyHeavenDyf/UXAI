@@ -220,6 +220,11 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
                                   {attempt.evidence?.map((evidence) => evidence.evidenceId).join(", ")}
                                 </div>
                               </Show>
+                              <Show when={(attempt.checkpoints?.length ?? 0) > 0}>
+                                <div data-agent-inspector-attempt-checkpoints>
+                                  {t("task.inspector.checkpoints")} {attempt.checkpoints?.length}
+                                </div>
+                              </Show>
                             </div>
                           )}
                         </For>

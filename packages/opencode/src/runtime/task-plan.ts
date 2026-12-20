@@ -109,6 +109,16 @@ function evidenceSummary(planId: string, stepId: string, fence: number | undefin
   }))
 }
 
+function attemptCheckpoints(checkpoints: unknown[] | undefined, fence: number | undefined) {
+  if (fence === undefined) return []
+  return (checkpoints ?? []).filter(
+    (checkpoint) =>
+      typeof checkpoint === "object" &&
+      checkpoint !== null &&
+      (checkpoint as { fence?: unknown }).fence === fence,
+  )
+}
+
 export type PlanStep = {
   stepId: string
   taskId: string
@@ -139,6 +149,7 @@ export type PlanStep = {
     at: number
     error?: string
     evidence?: Array<{ evidenceId: string; kind: string; command?: string; exitCode?: number }>
+    checkpoints?: unknown[]
   }>
   /** True when a side-effect step was interrupted and must be confirmed before it runs again. */
   resumeBlocked: boolean
@@ -377,6 +388,7 @@ function stepPayload(task: RuntimeTask) {
     at: number
     error?: string
     evidence?: Array<{ evidenceId: string; kind: string; command?: string; exitCode?: number }>
+    checkpoints?: unknown[]
   }>
     resumeBlocked?: boolean
     /** Monotonic claim token (P0-09 attempt fencing). */
@@ -1001,6 +1013,7 @@ export const TaskPlan = {
             outcome: "succeeded",
             at: Date.now(),
             evidence: evidenceSummary(planId, stepId, payload.fence),
+            checkpoints: attemptCheckpoints(payload.checkpoints, payload.fence),
           },
         ],
       },
@@ -1093,6 +1106,7 @@ export const TaskPlan = {
             at: Date.now(),
             error,
             evidence: evidenceSummary(planId, stepId, payload.fence),
+            checkpoints: attemptCheckpoints(payload.checkpoints, payload.fence),
           },
         ],
         ...(unresolved ? { resumeBlocked: true } : {}),
@@ -1131,7 +1145,10 @@ export const TaskPlan = {
         throw new Error(`stale step attempt: fence ${fence} but the current claim is ${payload.fence}`)
       }
     }
-    const checkpoints = [...(payload.checkpoints ?? []), { at: Date.now(), data }].slice(-50)
+    const checkpoints = [
+      ...(payload.checkpoints ?? []),
+      { at: Date.now(), ...(payload.fence === undefined ? {} : { fence: payload.fence }), data },
+    ].slice(-50)
     // A checkpoint is the executor's heartbeat: it renews the lease, so an
     // attempt that keeps reporting progress is never reclaimed for age (B04).
     TaskRegistry.update(task.id, {

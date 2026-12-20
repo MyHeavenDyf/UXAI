@@ -53,6 +53,7 @@ export type AgentTaskStep = {
     at: number
     error?: string
     evidence?: Array<{ evidenceId: string; kind: string; command?: string; exitCode?: number }>
+    checkpoints?: unknown[]
   }>
   resumeBlocked: boolean
   /**
