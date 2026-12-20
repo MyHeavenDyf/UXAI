@@ -372,6 +372,52 @@ describeM10("M10-0-4 experimental runtime routes", () => {
     expect(legacyMissing.status).toBe(404)
     expect(await effectMissing.json()).toEqual(await legacyMissing.json())
   }, 240_000)
+
+  test("M11-C-2: both HTTP stacks expose a cursor-paged real DSH event trace", async () => {
+    const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+
+    const created = await createRuntimeSession({ directory: workspace, title: "m11 c2 trace" })
+    const mapping = RuntimeSessionMap.byOctoSession(created.id)!
+    await promptRuntimeSession(created.id, [{ type: "text", text: "c2 trace probe" }])
+    expect(await idle(mapping.dshSessionID)).toBe(true)
+
+    const legacy = await appFor("hono")
+    const effect = await appFor("effect-httpapi")
+    const firstPages: Record<string, unknown> = {}
+    for (const [label, app] of [
+      ["hono", legacy],
+      ["effect-httpapi", effect],
+    ] as const) {
+      const response = await app.request(
+        `/experimental/runtime/session/${mapping.dshSessionID}/trace?fromSeq=0&limit=1`,
+      )
+      expect(response.status).toBe(200)
+      const page = (await response.json()) as {
+        sessionID?: string
+        dshSessionID?: string
+        events: Array<{ seq?: number }>
+        messages?: unknown[]
+        nextFromSeq?: number
+      }
+      expect(page.sessionID).toBe(mapping.dshSessionID)
+      expect(page.dshSessionID).toBe(mapping.dshSessionID)
+      expect(page.events.length).toBe(1)
+      expect(typeof page.events[0]?.seq).toBe("number")
+      expect(Array.isArray(page.messages)).toBe(true)
+      expect(typeof page.nextFromSeq).toBe("number")
+      firstPages[label] = page
+
+      const second = await app.request(
+        `/experimental/runtime/session/${mapping.dshSessionID}/trace?fromSeq=${page.nextFromSeq}&limit=1000`,
+      )
+      expect(second.status).toBe(200)
+      const nextPage = (await second.json()) as { events: Array<{ seq?: number }> }
+      expect(nextPage.events.length).toBeGreaterThan(0)
+      expect(nextPage.events[0]?.seq ?? -1).toBeGreaterThanOrEqual(page.nextFromSeq ?? 0)
+    }
+    expect(firstPages["effect-httpapi"]).toEqual(firstPages["hono"])
+  }, 240_000)
 })
 
 describe("M10-0-4 experimental runtime routes with the switch off", () => {
@@ -410,6 +456,7 @@ describe("M10-0-4 experimental runtime routes with the switch off", () => {
               "subagent-tree",
               "queued-route",
               "agent-instances",
+              "trace",
             ]) {
               const bridged = await app.request(`/experimental/runtime/session/${sessionID}/${route}`)
               expect(bridged.status).toBe(503)

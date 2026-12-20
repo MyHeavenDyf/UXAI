@@ -16,7 +16,7 @@ import { readSessionDiff } from "./workspace-diff"
 import { materializeStudioSessionParts } from "@/studio/studio-history-service"
 import { toWithParts } from "./memory"
 import { HISTORY_PAGE, collectRuntimeEvents, readSessionEvents } from "./event-log"
-import { getProjection, refreshSessionProjection, setProjectionTitle } from "./read-model"
+import { buildMessageViews, getProjection, refreshSessionProjection, setProjectionTitle } from "./read-model"
 import { MessageOverlay } from "./overlay"
 import { SessionMeta } from "./session-meta"
 import { removeProjection } from "./read-model"
@@ -1423,6 +1423,32 @@ export async function getRuntimeSessionProjection(sessionID: string, unit?: stri
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   return runtime.control.projection(mapping.dshSessionID, unit)
+}
+
+/**
+ * M11-C-2 Inspector read: one cursor-paged slice of the real DSH event log.
+ *
+ * `messages` is the same backend-built conversation view the product uses, so
+ * the Inspector does not reconstruct user/assistant/tool-call rows from raw
+ * events. `eventState` and `nextFromSeq` keep the cursor opaque to the client.
+ */
+export async function getRuntimeSessionTrace(sessionID: string, fromSeq = 0, limit = 500) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  const page = await readSessionEvents(runtime.control, mapping.dshSessionID, fromSeq, limit)
+  const last = page.events.at(-1) as { seq?: number } | undefined
+  return {
+    sessionID,
+    dshSessionID: mapping.dshSessionID,
+    fromSeq,
+    limit,
+    events: page.events,
+    eventState: page.eventState,
+    messages: buildMessageViews(page.events),
+    nextFromSeq: typeof last?.seq === "number" ? last.seq + 1 : fromSeq,
+    hasMore: page.events.length >= limit,
+  }
 }
 
 /** Which composition-gap plugins a runtime really activated (M10-C-1 probe). */

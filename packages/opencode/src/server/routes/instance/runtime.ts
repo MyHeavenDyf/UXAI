@@ -23,6 +23,7 @@ import {
   getRuntimeJobs,
   getRuntimeQueuedRoute,
   getRuntimeSessionProjection,
+  getRuntimeSessionTrace,
   getRuntimeSubagentTree,
   getRuntimeTeamTasks,
 } from "@/runtime/session-view"
@@ -441,4 +442,23 @@ export const RuntimeRoutes = () =>
         }
       })
     },
+    )
+    .get(
+      "/session/:sessionID/trace",
+      describeRoute({
+        summary: "Cursor-paged DSH session event trace",
+        operationId: "runtime.trace",
+        responses: { 200: { description: "Trace page", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const fromSeq = Math.max(0, Number(c.req.query("fromSeq") ?? 0) || 0)
+        const limit = Math.min(5_000, Math.max(1, Number(c.req.query("limit") ?? 500) || 500))
+        const payload = await bridged(() => getRuntimeSessionTrace(sessionID, fromSeq, limit))
+        if (payload === "not-mounted") return c.json(notMounted("this composition mounts no session event log"), 501)
+        if (!payload) return c.json(notMapped(sessionID), 404)
+        return c.json(payload)
+      },
     )

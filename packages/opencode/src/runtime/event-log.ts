@@ -10,7 +10,7 @@ import { RuntimeSessionMap } from "./session-map"
  * free implementation.
  */
 export type EventPageControl = {
-  events: (sessionId: string, from?: number, limit?: number) => Promise<{ events: unknown[] }>
+  events: (sessionId: string, from?: number, limit?: number) => Promise<{ events: unknown[]; eventState?: unknown }>
 }
 
 export const HISTORY_PAGE = 5_000
@@ -49,7 +49,7 @@ export async function readSessionEvents(
         `session ${dshSessionID} was materialized but its event log is gone: the conversation history is unavailable`,
       )
     }
-    return { events: [] as unknown[] }
+    return { events: [] as unknown[], eventState: undefined }
   }
 }
 

@@ -26,6 +26,7 @@ import {
   getRuntimeJobs,
   getRuntimeQueuedRoute,
   getRuntimeSessionProjection,
+  getRuntimeSessionTrace,
   getRuntimeSubagentTree,
   getRuntimeTeamTasks,
 } from "@/runtime/session-view"
@@ -116,6 +117,19 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           const runtime = yield* Effect.promise(() => runtimeForSession(sessionID, mapping.directory))
           const page = yield* Effect.promise(() => runtime.control.events(sessionID, 0, 1000))
           return { messages: [...buildMessageViews(page.events)] as unknown as Array<Record<string, unknown>> }
+        }),
+      )
+      .handle("trace", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const fromSeq = Math.max(0, Number(ctx.query.fromSeq ?? 0) || 0)
+          const limit = Math.min(5_000, Math.max(1, Number(ctx.query.limit ?? 500) || 500))
+          const payload = yield* bridged(() => getRuntimeSessionTrace(ctx.params.sessionID, fromSeq, limit))
+          if (payload === "not-mounted") {
+            return yield* Effect.fail(notMounted("this composition mounts no session event log"))
+          }
+          if (!payload) return yield* Effect.fail(notMapped(ctx.params.sessionID))
+          return payload as unknown as Record<string, unknown>
         }),
       )
       .handle("usage", (ctx) =>
