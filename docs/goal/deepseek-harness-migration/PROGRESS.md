@@ -55,6 +55,7 @@
 > **0.3 包验证（2026-12-20）**：现有 `packages/desktop/dist/mac-arm64/Octo Agent Dev.app` 为 DSH 0.3.0-rc.2 / Node 24.22.3；`verify-packaged-runtime` ok（usesPackagedNode/healthOk/rejectsMissingToken/dshVersionMatches 均 true）；`verify-runtime-resources` ok。当前 HEAD 重打包仍待做。
 > **第一百八十四批（`7afd53e83`）**：M11-0-7 make 会话回合（insight-turn）i18n——状态、涉及文件、思考过程、复制/回退、压缩、任务状态、错误与慢响应等改走 `language.t`；新增 53 个 `insightTurn.*` key；at23-i18n 7 pass，app typecheck exit 0。
 > **GUI 部分走查（2026-12-20）**：`ELECTRON_RUN_AS_NODE=` 启动 desktop dev，CDP 9222 可连；`/make` 停在项目选择 onboarding；英文 locale（`htmlLang=en`/`oc_locale=en`）下主壳/侧栏/onboarding 仍中文（`agent-sidebar.tsx`、`sidebar-shell.tsx`、`session-list.tsx`、`grouped-sidebar.tsx`、`project-info.tsx`、`dialog-project-onboarding/*` 硬编码，`make/index.tsx` 外部在飞）；已关闭启动的 Electron 并恢复 locale。AT-26 未达成；C-1 四入口等 GUI 全路径未完成。
+> **第一百八十五批（`2b493673e`）**：M11-0-7 主壳/侧栏/onboarding i18n——导航、新建/定时/置顶/分组、空态/加载更多、会话菜单、折叠图标、项目版本、onboarding 项目/版本/本地文件夹/代码仓、删除会话弹窗全部改走 `language.t`；新增 51 个 `sidebar.*`/`onboarding.*`/`session.delete.*` key；at23 8 pass、schedule 2 pass、studio 13 pass、source 18 pass，app typecheck exit 0。GUI 发现的主壳/侧栏/onboarding 中文已补，待复走查；`make/index.tsx` 外部在飞、studio 侧栏自有中文仍在。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；
