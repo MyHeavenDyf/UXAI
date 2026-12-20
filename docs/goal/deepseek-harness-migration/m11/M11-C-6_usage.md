@@ -39,6 +39,10 @@
 
 - 真实 DSH 完成计划（titlebar Usage）：Input/Output/Cache 0、Reasoning/Cost Unknown、Goal Unknown；Timing Startup 1 ms，Run/Wait/Total Unknown（该会话没有 sessionStats/finishedAt，未编造）；见 `evidence/m11-c7-gui/walkthrough.txt` §8 与 `m11c-usage-timing.png`。
 
+## GUI 失败/阻塞
+
+- 真实 DSH 阻塞计划：Inspector 显示计划 phase running、autoContinue submitted、步骤 failed 1/1 与 lastError；恢复字段在真实失败路径可见；见 `evidence/m11-c7-gui/walkthrough.txt` §10。
+
 ## 尚未完成
 
 - **H-1**：按 Agent 与 Goal 的 token/耗时聚合首片已做（缺成员时合计未知）；usage/projection 已修正为使用 DSH session id（产品 id 会导致 404）；任务成功/失败、重试、计划验收通过与步骤验证通过率已接入（来自真实计划）；模型请求/切换追溯首片已做；启动/运行/等待耗时拆分首片已做（startup=实例→首事件、run=LLM+工具、wait=墙钟-startup-run；缺输入显示未知）；计划/步骤恢复与状态证据首片已做（phase/recoveryEpoch/state/resumeBlocked/effectOutcome）；产品计划逐次 attempt 历史、真实 Cost/Reasoning、全局 Goal 总览/跨项目重启与 AT-11 仍未做；耗时拆与恢复字段未做 GUI 走查。

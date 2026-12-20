@@ -34,6 +34,10 @@
 - 结构化视图追加后：`trace-view.test.ts` **3 pass / 0 fail**；真实 DSH trace 测试 **1 pass / 0 fail / 31 expect**（0.3 与 0.2.2 各一次）；完整 gate **14 pass / 0 fail**、S1 **26 pass / 0 fail**、opencode typecheck **exit 0**。结构化视图尚未重跑 runtime 全量。
 - Inspector UI 追加后：app typecheck **exit 0**；`agent-instances-entry.test.tsx` + `agent-inspector.test.tsx` **6 pass / 0 fail / 43 expect**；`agent-topology.test.tsx` **12 pass / 0 fail**；`task-center-a11y-i18n.m10.test.tsx` **11 pass / 0 fail / 727 expect**；app 全量 **2105 pass / 278 fail / 3 errors**（2383 tests / 227 files，9860 expect；已知 278 fail/3 errors 不变，新增 3 条测试通过；主工作树含外部并发 app 改动）。
 
+## GUI 失败路径
+
+- 真实 DSH 计划 `task_mxw9ndj6_85530a28`：DAG Inspect research 后 Inspector 显示 Research failed 1/1、State failed、Last error blocked fixture failure、计划 phase running、autoContinue submitted，并显示真实 model requests 与 turns/tools；见 `evidence/m11-c7-gui/walkthrough.txt` §10。
+
 ## 尚未完成
 
 - Inspector 已实现 titlebar 入口、身份/状态/模型、目标/任务/步骤/等待原因、对话、turn/step、tool call、错误/加载/空态、计划步骤 attempts/checkpoints/evidence、DSH 每次 assistant attempt（seq+usage）与模型请求序列/切换标记；产品计划逐次 attempt 历史仍只有计数/max，AT-09 与完整四视图布局仍缺。

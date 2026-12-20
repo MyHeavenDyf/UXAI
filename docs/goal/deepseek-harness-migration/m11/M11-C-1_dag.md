@@ -31,6 +31,11 @@
 - 真实 DSH 完成计划（titlebar Agents → Inspect → DAG）：3 个节点、3 个依赖层、`Critical path 3 steps`；List 切换后 3 节点/0 层，Layers 可恢复；见 `evidence/m11-c7-gui/walkthrough.txt` §8 与 `m11c-dag-layers.png`。
 - 该会话没有失败/阻塞步骤，因此 failure impact 未在 GUI 中触发；AT-09 仍未完成。
 
+## 失败/阻塞计划 GUI
+
+- 真实 DSH 计划 `task_mxw9ndj6_85530a28`：research failed、build blocked、review queued；DAG 3 节点/3 层/critical path 3；1 个 blocked、2 个 impacted；research 显示 `Failure impact 2: build, review` 与 lastError，build 显示 `Failure impact 1: review` 与 Blocked；见 `evidence/m11-c7-gui/walkthrough.txt` §10 与 `m11c-blocked-dag*.png`。
+- DAG Inspect research 切到 Inspector，显示 failed 1/1、State failed、lastError；AT-09 有失败路径证据但未完整走完。
+
 ## 尚未完成
 
 - **布局**：已有按依赖深度的 Layers/List 切换，但 Layers 仍是分组列表，不是虚拟化泳道列/图形化 DAG；虚拟化与增量更新未做。

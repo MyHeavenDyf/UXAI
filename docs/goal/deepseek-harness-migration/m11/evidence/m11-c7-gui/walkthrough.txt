@@ -87,3 +87,12 @@ Screenshots:
      research.md with the matching content; no error.
    - screenshot: m11c-download.png
    - finding R-169: missing result file is indistinguishable from an empty file on download.
+10) Blocked-plan DAG and Inspector (real DSH, plan task_mxw9ndj6_85530a28 / ses_d6af9a366ffe4kBJVh04FXhHdH)
+   - Plan: research failed, build blocked, review queued.
+   - DAG: 3 nodes, 3 layers, critical path 3; one blocked node; 2 impacted nodes;
+     research shows "Failure impact 2: build, review" and "Last error blocked fixture failure";
+     build shows "Failure impact 1: review" and Blocked.
+   - DAG Inspect on research switched to Inspector: Research failed 1/1, State failed,
+     Last error blocked fixture failure; plan phase running, auto continue submitted;
+     model requests and turns/tools are present. AT-09 has failure path evidence but is not complete.
+   - screenshots: m11c-blocked-dag.png, m11c-blocked-dag-bottom.png, m11c-blocked-inspector.png
