@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21（第二百七十五批）
 - 状态：**WIP** — 已在真实 DSH 0.3 会话上走查 titlebar 工作台的 Inspector/Timeline/DAG/Deliverables/Usage；AT-09/AT-10/AT-11 的完整 GUI 路径仍是未完成。
-- 代码：`2372442f4`（workspace directory 修复）；UI 首片见 `fd2bf5ff1`、`c6d4d62fe`、`bdb9a0508`、`f95492077`、`3937d32fb`、`4b766469c`、`079acf850` 等
+- 代码：`2372442f4`（workspace directory 修复）、`b4f252058`（tab 内容滚动）；UI 首片见 `fd2bf5ff1`、`c6d4d62fe`、`bdb9a0508`、`f95492077`、`3937d32fb`、`4b766469c`、`079acf850` 等
 - 证据：`m11/evidence/m11-c7-gui/walkthrough.txt` 与同目录截图
 
 ## 已验证（真实 DSH）
@@ -22,7 +22,9 @@
 - 项目任务中心（H-2 首片，同上计划会话）：
   - titlebar `Project tasks` 入口显示 `AT07 delivery plan`、`Tasks 1 · Pending acceptance 1`、`Failed steps 0 · Blocked steps 0`；
   - 搜索不存在的标题显示 no-match，搜索 `AT07` 恢复计划；acceptance 筛选与排序控件可见。
+- 完成计划（`ses_d6b2fa3a5ffefrVwXQDczozNAJ`，mock provider 驱动 create/claim/complete，步骤 verify:false）：计划 acceptance accepted、3/3 succeeded；Deliverables 显示 accepted 与 dist/research.md、dist/build.md、dist/review.md；Usage Tasks 显示 Plans 1、Succeeded 3、Acceptance 1/1、100%、Verified 0/0；无 verification verdict/人工签收验证。
 - 环境：app `:4444`、backend `:4096`、真实 DSH 0.3、AT-07 mock provider `:9999`（只提供 model 响应）、Chrome CDP `:9222`；未触碰受保护的外部 app 文件。
+- 走查发现 469px 高窗口下 Usage Tasks 在折叠区外；`b4f252058` 将 tab 内容放入 50vh 滚动容器（Inspector 取消内层 max-height）；复测 scrollHeight 613/clientHeight 235，Tasks 可达。
 
 ## 走查发现并修复
 

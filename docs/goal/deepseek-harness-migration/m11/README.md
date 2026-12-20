@@ -153,6 +153,7 @@
 | 第二百七十九批 | `b88f99fc7`（M11-C DAG/交付联动） | DAG Inspect 切换 Inspector；Deliverables 列 result.files；app 全量 2119/278/3（10252 expect）；AT-09/AT-10 完整路径未做 |
 | 第二百八十批 | `d1f1dddaa`（M11-C-6 模型请求追溯） | Inspector 列出真实 request/header 模型请求并标记相邻切换；app 全量 2119/278/3（10264 expect）；重试/恢复完整追溯、启动/运行/等待、AT-09/11 未做 |
 | 第二百八十一批 | `7e1b7722d`（M11-C-6 历史范围） | 项目任务中心 all/active/history 范围与随范围汇总；app 全量 2119/278/3（10283 expect）；批量/全局 Goal 总览/AT-11 未做 |
+| 第二百八十二批 | `b4f252058`（M11-C 完成计划 GUI + tab 滚动） | 完成计划 accepted 3/3、Deliverables 文件、Usage Tasks 100%；tab 50vh 滚动；app 全量 2119/278/3（10284 expect）；verify:false 无签收验证 |
 
 ## 提交说明索引（M11 实现类提交）
 

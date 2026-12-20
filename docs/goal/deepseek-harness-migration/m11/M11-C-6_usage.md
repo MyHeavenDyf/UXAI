@@ -16,6 +16,7 @@
 - 加载/错误/空态不伪造用量。
 - 家族用量聚合：读取同一 Agent 家族每个实例的 usage/stats，按 Goal 与 Agent 分组汇总 token（input/output/cache read/cache write）与耗时（turns/steps/LLM/tool/TTFT/decode）；任一成员缺少 usage 或 stats 时，对应合计显示「未知」，不把已知值当成完整总量。
 - 任务/验收汇总：从真实计划统计 succeeded/failed、步骤重试（attempts 超过首次的部分）、计划 acceptance（accepted/decided）、步骤验证通过率（passed/verified）；无决定时显示「未知」，不推算。
+- 完成计划 GUI 走查（C-7 报告）：Usage Tasks 显示 Plans 1、Succeeded 3、Failed 0、Retries 0、Acceptance 1/1、100%、Verified 0/0；工作台 tab 内容滚动修复后可在 469px 窗口访问。
 - H-2 项目任务中心首片：titlebar 入口读取项目全部真实计划；支持标题/计划 ID 搜索、acceptance 筛选、最新/失败最多/待处理优先排序；汇总任务数、待验收、失败步骤、阻塞步骤；计划行显示 acceptance 与真实状态计数；加载/错误/空态显式。
 - H-2 GUI 走查（C-7 报告）：titlebar Project tasks 入口显示真实计划、汇总与状态计数；搜索无匹配时隐藏计划并显示 no-match，搜索 AT07 恢复显示。
 - 模型切换追溯首片：Inspector 按真实 `request/header` 事件列出 provider/model 请求序列并标记相邻切换（`d1f1dddaa`）。

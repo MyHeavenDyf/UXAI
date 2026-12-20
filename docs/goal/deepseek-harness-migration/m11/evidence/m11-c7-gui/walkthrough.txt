@@ -31,3 +31,14 @@ Screenshots:
    - search "zzz-no-such-task" hides the plan and shows no-match; search "AT07" restores it.
    - screenshot: project-tasks.png
    - H-2 still WIP: global Goal overview, history archive, batch actions, cross-project/restart.
+4) Completed plan (ses_d6b2fa3a5ffefrVwXQDczozNAJ)
+   - octo_plan_create + octo_plan_claim + octo_plan_complete (verify:false steps, mock provider)
+   - plan: AT07 completed plan, acceptance accepted, counts succeeded 3 / failed 0 / queued 0.
+   - step results: dist/research.md, dist/build.md, dist/review.md.
+   - Deliverables GUI: Acceptance accepted; Research/Build show result + file path.
+   - Usage GUI Tasks section (after scroll fix): Plans 1 · Succeeded 3 · Failed 0 · Retries 0 ·
+     Acceptance 1/1 · Acceptance pass rate 100% · Verified 0/0.
+   - Workbench scroll fix b4f252058: tab body max-height 50vh; previous 469px viewport clipped the
+     Tasks section; now body scrollHeight 613/clientHeight 235 and the Tasks section is reachable.
+   - screenshots: completed-plan-dag.png, completed-plan-deliverables.png, completed-plan-usage-tasks.png
+   - note: verify:false steps auto-accepted; no verification verdict/human sign-off tested in this session.

@@ -584,8 +584,10 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百七十九批（M11-C）— DAG Inspect 联动 Inspector + result.files 文件列表（app 全量 2119/278/3，10252 expect）
 - 第二百八十批（M11-C-6）— Inspector 模型请求/切换追溯（app 全量 2119/278/3，10264 expect）
 - 第二百八十一批（M11-C-6）— 项目任务中心 active/history 范围（app 全量 2119/278/3，10283 expect）
+- 第二百八十二批（M11-C）— 完成计划 GUI（Deliverables/Usage Tasks）+ tab 内容滚动（app 全量 2119/278/3，10284 expect）
 - `e8d3ee8dc` — M11-C-6：usage/projection 读取使用 DSH session id；真实 `/usage` 两栈测试 0.3/0.2.2 各 1/0、gate 15/0
 - `2372442f4` — M11-C：/agent-tasks 传入根实例 cwd 的 workspace directory（修复非 server cwd 计划为空）；真实 DSH GUI 走查 C-7 部分证据
+- `b4f252058` — M11-C：titlebar 工作台 tab 内容 50vh 滚动（修复小窗口 Tasks/交付内容被裁切）；Inspector 移除内层 max-height
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
