@@ -1,7 +1,7 @@
 # M11-A-5 编译 / 测试 / 回归（WIP）
 
 - 日期：2026-12-20（第二百一十二批）
-- 状态：WIP — typecheck、app/server/desktop 全量与 dev 功能测试已跑；runtime 0.3/0.2.2 全量未跑。
+- 状态：WIP — typecheck、app/server/desktop 全量、dev 功能测试与 runtime 0.3/0.2.2 全量已跑；剩余 desktop typecheck 与 A-4/A-6。
 - Trial 工作树：`/tmp/octo-m11-a3`；分支 `exp/m11-a3-trial`；merge `0f9721858`，后续 `e39a48aeb`；未推送、未合入 `dev`。
 - Dev 基线工作树：`/tmp/octo-dev-baseline`（detached `origin/dev` `876429e37`）。
 
@@ -62,6 +62,7 @@
 - Trial in-tree 只有 5 个已知 UI fallback 失败，**无新增失败**。
 - Trial DSH 的 13 个失败：5 UI fallback + Studio board（main 既有）+ 3 个 dev Studio conversation template/reference-free 用例 + 4 M10-C-3（main 既有）。
 - 3 个 dev Studio 用例在 in-tree 通过、在 DSH 失败；根因是 `runtimeEnabled()` 下 `POST /session` 走 DSH、未创建 Studio 需要的 SQLite session 行，`seedImportGeneration` 外键失败。属于 **DSH runtime 与 Studio board 产品会话的交叉缺口**，不是单纯测试噪声；需在 A-4/A-5 修复或登记。
+- **D-R165-1 豁免**：Studio board 与上述 3 个 dev Studio 用例均属于 `D-R165-1`（`studio_board*` FK 指向 in-tree `SessionTable`，DSH 会话没有该行）。用户 2026-12-20 明确 **不需要做**（不要求 shadow Session / FK 改造 / DSH board 支持），不计入剩余工作；4 个 M10-C-3 为 main 既有失败，5 个 UI fallback 为已知基线。
 - 相对 dev DSH，trial 修掉 7 个 dev 基线失败，新增 8 个失败（Studio board + 3 Studio + 4 M10-C-3，其中 Studio board/M10-C-3 为 main 既有失败）。
 
 ## 6. Desktop 全量
@@ -76,11 +77,20 @@
 
 - Trial 与 dev 的同一失败：`refreshSidecarSkills > 非 2xx 响应不 throw(降级只 log)`；为 dev 基线既有失败，不是合并新增。
 
-## 7. 尚未完成
+## 7. Runtime 0.3
 
-- runtime 0.3/0.2.2 全量尚未在 trial merge 结果上重跑。
+命令：`cd packages/opencode && OCTO_DSH_BIN=.tmp/dsh03/.../bin.js OCTO_NODE_BIN=.tmp/node24 OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bunx --bun bun@1.3.13 test test/runtime --timeout 300000`
+
+- Trial 全量（修 B-10 前）：**731 pass / 9 skip / 1 fail**（741 tests / 101 files，676.25s，exit 1）。
+- 唯一失败：`M8 B-10 real publish path > a commit batch is fully on the bus before the next publish of the session`，期望最后事件为 `todo.updated`，实际收到 dev model-status 新增的 `model.status.snapshot`。
+- 修复：`m8-b10-event-order.test.ts` 过滤无关的 `model.status.snapshot`，只比较 `message.part.updated`/`todo.updated` 的会话发布顺序；定向 B-10 **1 pass / 0 fail**（commit `844458da4`）。
+- **Runtime 0.3 修复后全量**：**732 pass / 9 skip / 0 fail**（741 tests / 101 files，662.41s，exit 0）；baseline main 0.3 为 728/9/0（737 tests/101 files）。
+- **Runtime 0.2.2 全量**：**732 pass / 9 skip / 0 fail**（741 tests / 101 files，556.60s，exit 0）；baseline main 0.2.2 为 728/9/0（737 tests/101 files）。
+
+## 8. 尚未完成
+
 - desktop typecheck 项目引用/声明消费问题。
 - A-4 的 model-status/Memory/fork/Studio 新能力等 dev 功能与 DSH 路径覆盖核验。
 - A-6 UI_PARITY 实机走查。
 
-**结论：A-5 未达成；app 全量无合并新增失败、server in-tree 无新增、desktop 与 dev 基线一致；但 DSH 下 3 个 Studio 用例失败、runtime 全量与 A-4/A-6 仍需继续。**
+**结论：A-5 未达成；app 全量无合并新增失败、server in-tree 无新增、desktop 与 dev 基线一致；DSH 的 Studio 失败属 D-R165-1 用户豁免项；runtime 全量与 A-4/A-6 仍需继续。**

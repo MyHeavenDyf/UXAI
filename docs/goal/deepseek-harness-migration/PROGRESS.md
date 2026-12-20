@@ -85,6 +85,9 @@
 > **第二百一十一批（M11-A-3 trial merge 验证）**：追加 `e39a48aeb`（perf 测试注入 `octo-perf-log=1`，D-I4-1 两侧测试保留）；定向测试：schedule app 5/0、opencode worker/httpapi-bridge 39/0、SSE event-buffer/global-event-resume/event-replay 30/0、perf-log 38/0；opencode/app/sdk typecheck exit 0；desktop typecheck 仍失败（项目引用/声明消费问题，已回退 paths 试验）；全量测试与 A-4/A-5/A-6 待做。
 > **第二百一十二批（M11-A-5）**：trial merge `e39a48aeb` app 全量 2459 pass/365 fail/3 errors（2824 tests/246 files）；dev 基线 2187/360/3（2547/207），main 基线 2098/278/3（2376/225）；相对 dev 多 5 个失败均对应 main 既有失败，无合并新增，另修 7 个 dev 基线失败；core typecheck exit 0；opencode/server/desktop/runtime 全量未跑；desktop typecheck 项目引用问题待处理。
 > **第二百一十三批（M11-A-5）**：trial merge `e39a48aeb` 的 server/desktop/dev 功能测试：dev 功能测试 187/0；server in-tree 345/1/5（仅已知 UI fallback，无新增）；server DSH 337/1/13（main 既有 + 3 个 dev Studio 用例；DSH 下 Studio board 未建 SQLite session 行，in-tree 通过）；desktop 350/1（与 dev 同一 `refreshSidecarSkills` 失败）；runtime 0.3/0.2.2 全量未跑；A-5 未达成。
+> **第二百一十四批（M11-A-5）**：runtime 0.3 全量 731/9/1（741 tests/101 files）；唯一失败为 B-10 测试被 dev model-status 的 `model.status.snapshot` 干扰，已过滤无关事件并定向通过（`844458da4`）；D-R165-1 Studio FK 按用户指示不做，3 个 dev Studio 用例归入豁免；runtime 0.2.2 全量进行中；A-5 未达成。
+> **第二百一十五批（M11-A-5）**：runtime 0.2.2 全量 **732 pass / 9 skip / 0 fail**（741 tests/101 files，556.60s，exit 0）；runtime 0.3 在 B-10 测试修复后重跑中；其余全量与 desktop typecheck 待收口。
+> **第二百一十六批（M11-A-5）**：runtime 0.3 修复后全量 **732 pass / 9 skip / 0 fail**（741 tests/101 files，662.41s，exit 0）；0.3/0.2.2 均比 main 基线多 4 个测试且全部通过；D-R165-1 Studio FK 豁免；剩余 desktop typecheck 与 A-4/A-6。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
 
 **更新时间：** 2026-12-18（第十五轮 M10 **第一百零二批**：8 小时 soak 进行中（UTC 20:47Z 结束）+ 待裁决决策点汇总；

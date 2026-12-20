@@ -513,6 +513,9 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第二百一十一批（M11-A-3 trial merge 验证）— 定向 schedule/HTTP/SSE/perf 测试通过；全量 WIP
 - 第二百一十二批（M11-A-5）— app 全量对比（trial vs dev vs main），无合并新增失败；其余全量 WIP
 - 第二百一十三批（M11-A-5）— server/desktop/dev 功能测试；DSH 下 3 个 Studio 用例失败，runtime 全量 WIP
+- 第二百一十四批（M11-A-5）— runtime 0.3 全量 731/9/1，B-10 测试适配；D-R165-1 豁免登记；0.2.2 WIP
+- 第二百一十五批（M11-A-5）— runtime 0.2.2 全量 732/9/0；0.3 重跑中
+- 第二百一十六批（M11-A-5）— runtime 0.3 修复后全量 732/9/0；runtime 完成
 <!-- commit-index:end -->
 
 ## 四向核对脚本与本轮结果
