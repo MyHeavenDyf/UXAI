@@ -135,6 +135,15 @@ describe("sidebar drafts", () => {
     ).toThrow("Draft revision changed")
     expect(() =>
       SidebarDraft.save({
+        id: "draft-missing",
+        scope: "make",
+        content: { text: "recreated" },
+        previewText: "recreated",
+        baseRevision: 1,
+      }),
+    ).toThrow("Draft was removed")
+    expect(() =>
+      SidebarDraft.save({
         id: "draft-blank",
         scope: "make",
         content: { text: "" },

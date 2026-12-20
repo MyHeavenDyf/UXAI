@@ -15,12 +15,12 @@
 | M2-01 | 基本完成 | 默认工作区可作为新建目标；项目关联/恢复/置顶/改名/移除基本流程已接入 V2 侧栏和全局 API；默认工作区不可移除 |
 | M2-02 | 通过（当前范围） | 新建页已有显式目标选择、目标锁定、顶部/项目/组入口；目标切换保留文字并清空分组；项目关联使用目标切换序号，旧关联结果不能覆盖新选择；侧栏展开不 touch 当前项目；会话目录由 `locateSession` 在进入旧 MakePage 前解析 |
 | M2-03 | 通过（当前范围） | 草稿表/blob/API/客户端输入、revision、附件、草稿列表/计数/摘要、旧 localStorage 导入与已有会话草稿服务端同步已接入 |
-| M2-04 | 基本完成 | 两阶段提交、确定性 session ID、request hash、messageID 去重、submission 查询/放弃、草稿 consume、pending 提示、页面放弃空会话、发送响应丢失后的提交对账已实现；命令/子会话/调度准入回归仍待补 |
+| M2-04 | 通过（当前范围） | 两阶段提交、确定性 session ID、request hash、messageID 去重、submission 查询/放弃、草稿 consume、pending 提示、页面放弃空会话、发送响应丢失对账、双击保护与发送期间新输入保留已实现 |
 | M2-05 | 进行中 | 分组创建/改名/解散/排序、会话移入移出分组、组内会话排序已进入全局 sidebar store；页面头部与 V2 侧栏共用这些写路径，侧栏新增组操作与会话移动菜单；分组映射失败可从 toast 仅重试分组；头部显示缓存仍独立 |
-| M2-06 | 进行中 | 顶部新建、项目行＋、组行＋、项目选择器、全局待选位置草稿、已有会话草稿恢复、附件、目标锁定、无目标禁发、pending 空会话放弃已实现；发送期间新输入的 flush/导航竞态仍待补 |
-| M2-07 | 进行中 | 新增服务端/客户端测试均通过；命令/子会话/调度准入回归、目标切换序号、展开 B 不改 A 与提交 reload 对账尚未补齐 |
+| M2-06 | 通过（当前范围） | 顶部新建、项目行＋、组行＋、项目选择器、全局待选位置草稿、已有会话草稿恢复、附件、目标锁定、无目标禁发、pending 空会话放弃、发送期间新输入保留、目标切换附件保留已实现 |
+| M2-07 | 进行中 | 新增服务端/客户端测试均通过；命令/调度准入回归通过，子会话 3 通过/1 超时；全量 prompt 套件既有 70/6 未收口，旧侧栏兼容桥留到 M4-02 |
 
-**阶段门结论：** T01/T02/T04/T07/T08/T15/T16 中，T01/T02/T04/T08/T16 的主要路径已有实现与测试，T07/T15 仍有侧栏映射/并发缺口。按任务书“未通过不得进入搜索/灰度”，**M3 暂不开始**。
+**阶段门结论：** T01/T02/T04/T07/T08/T15/T16 的主要路径已有实现与测试；M2-05 显示缓存和 M2-07 全量准入/既有 prompt 套件失败尚未收口。按任务书“未通过不得进入搜索/灰度”，**M3 暂不开始**。
 
 ## 2. 已实施内容
 
@@ -81,7 +81,7 @@ bunx --bun bun@1.3.13 test ./test/sidebar ./test/server/global-sidebar-bootstrap
 bun run typecheck
 ```
 
-结果：`33 pass`，`0 fail`，`433 expect()`；`read-performance.test.ts` 为 `insert≈724ms, read≈20ms`，实例引导计数为 0。
+结果：`33 pass`，`0 fail`，`434 expect()`；`read-performance.test.ts` 为 `insert≈724ms, read≈20ms`，实例引导计数为 0。
 
 新增用例覆盖：
 
@@ -113,7 +113,7 @@ bun run typecheck
 结果：
 
 - 非 DOM 测试：`30 pass`，`0 fail`（store 9 个用例）。
-- Solid DOM 回归：全量 `350` 个用例，`349 pass`、`1 fail`；失败项是既有 Studio board 测试 `restoring a temporary card draft starts autosave`，单独运行通过，未发现与本次侧栏改动相关。新增侧栏/新建页/目标切换/对账用例通过。
+- Solid DOM 回归：全量 `353` 个用例，`352 pass`、`1 fail`；失败项是既有 Studio board 测试 `restoring a temporary card draft starts autosave`，单独运行通过，未发现与本次侧栏改动相关。新增侧栏/新建页/目标切换/发送期间输入/双击/对账用例通过。
 - 新增 `new-page.test.tsx` 覆盖：无目标禁发、选择默认工作区、创建 submission、同 messageID 调用 promptAsync、导航到新会话。
 - `sidebar-v2.test.tsx` 增加全局待选位置草稿、项目/组入口、分组改名/解散、会话移入分组断言，并断言展开不调用目标目录 touch。
 - `new-page.test.tsx` 增加 pending submission 空会话放弃、promptAsync 丢响应后 submission 对账、目标切换保留文字/清空分组、旧项目关联结果不覆盖新选择用例；`context/make-groups.test.tsx` 验证头部写操作经共享 store；`global-sidebar-store.test.ts` 验证分组/会话映射写路径。
@@ -126,6 +126,13 @@ bun run typecheck
 - 5 个超时类用例（static loop、glob instance context、tool parts loop、running task metadata、title model fallback）；其中 static loop 单独运行也超过 5s 超时。新增的 submission/abandon 用例均通过。这些失败不在本次新增提交路径上。
 
 **未将全量 prompt 套件作为 M2 阶段门通过证据；需要在 M2-07 单独处理或登记为既有基线问题。**
+
+### M2-07 准入回归补充
+
+- 命令/斜杠入口（`-t "command"`，含 shell/skill 命令用例）：单独运行 `17 pass`、`0 fail`；首次与 schedule 并行时出现一次 beforeEach/afterEach hook 超时，单独重跑通过。
+- 调度（`test/schedule`）：`34 pass`、`0 fail`，`130 expect()`。
+- 子会话（`-t "subtask"`）：`3 pass`、`1 fail`；失败为 `failed subtask preserves metadata on error tool state` 5s 超时，单独重跑仍超时，时间随负载波动，未定位到本次提交路径相关改动。
+- 全量 prompt 套件：`70 pass / 6 fail`（unknown-agent 命名断言 + 5 个超时类）。
 
 ## 4. 迁移与回滚
 
@@ -146,6 +153,6 @@ bun run typecheck
 ## 6. 下一步
 
 - 补 M2-05 的头部/侧栏显示缓存统一。
-- 补 M2-06 的发送期间新输入 flush 与提交 reload 对账测试。
-- 补 M2-07 的命令/子会话/调度准入回归；旧侧栏兼容桥留到 M4-02。
+- 补 M2-07 的既有 prompt 套件超时/unknown-agent 断言处理与全量准入回归。
+- 旧侧栏兼容桥留到 M4-02。
 - 上述通过后再重新评估 M2 阶段门；未通过前不进入 M3 搜索/灰度。

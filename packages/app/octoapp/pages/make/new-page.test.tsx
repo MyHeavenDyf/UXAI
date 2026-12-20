@@ -418,3 +418,175 @@ test("a stale project association cannot replace a newer target selection", asyn
     page.dispose()
   }
 })
+
+test("text typed while sending is preserved as a later session draft revision", async () => {
+  let resolvePrompt: (() => void) | undefined
+  const promptPromise = new Promise<void>((resolve) => {
+    resolvePrompt = resolve
+  })
+  const saveCalls: Array<{ id: string; input: unknown }> = []
+  const client = {
+    session: {
+      create: async () => ({ data: { id: "ses_new" } }),
+      promptAsync: async () => promptPromise,
+    },
+  }
+  const store = {
+    bootstrap: () => bootstrap,
+    error: () => undefined,
+    saveDraft: async (id: string, input: unknown) => {
+      saveCalls.push({ id, input })
+      return { id, revision: 1, scope: "make", content: (input as { content: unknown }).content }
+    },
+    loadSummary: async () => {},
+    loadGroupSessions: async () => {},
+    groupSessions: () => undefined,
+    getDraft: async () => {
+      throw new Error("draft was consumed")
+    },
+    listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    associateProject: async () => undefined,
+  }
+  const page = mountPage({ store, client })
+  try {
+    await Bun.sleep(0)
+    const defaultButton = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("默认工作区"),
+    )
+    defaultButton!.click()
+    await Bun.sleep(0)
+    const textarea = page.container.querySelector<HTMLTextAreaElement>("textarea")!
+    textarea.value = "sent text"
+    textarea.dispatchEvent(new Event("input", { bubbles: true }))
+    await Bun.sleep(0)
+    const sendButton = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "发送",
+    )
+    sendButton!.click()
+    await Bun.sleep(0)
+    textarea.value = "typed while sending"
+    textarea.dispatchEvent(new Event("input", { bubbles: true }))
+    resolvePrompt!()
+    await Bun.sleep(20)
+    expect(
+      saveCalls.some(
+        (call) =>
+          (call.input as { sessionId?: string; content?: { text?: string } }).sessionId === "ses_new" &&
+          (call.input as { sessionId?: string; content?: { text?: string } }).content?.text === "typed while sending",
+      ),
+    ).toBe(true)
+    expect(page.navigateCalls.at(-1)).toBe("/make/ses_new")
+  } finally {
+    page.dispose()
+  }
+})
+
+test("switching the target keeps draft attachments available", async () => {
+  const store = {
+    bootstrap: () => bootstrap,
+    error: () => undefined,
+    saveDraft: async (id: string) => ({ id, revision: 1, scope: "make", content: { text: "" } }),
+    loadSummary: async () => {},
+    loadGroupSessions: async () => {},
+    groupSessions: () => undefined,
+    getDraft: async (id: string) => ({
+      id,
+      scope: "make",
+      projectId: "default",
+      revision: 1,
+      content: { text: "", files: [] },
+      attachments: [
+        {
+          id: "att1",
+          position: 0,
+          filename: "file.txt",
+          mime: "text/plain",
+          size: 1,
+          kind: "file",
+          source: "local",
+          originalPath: "/tmp/file.txt",
+          createdAt: 1,
+        },
+      ],
+      previewText: "",
+      contentVersion: 1,
+      nonEmpty: true,
+      timeCreated: 1,
+      timeUpdated: 1,
+    }),
+    associateProject: async () => undefined,
+  }
+  const page = mountPage({ store, search: { draft: "d1" } })
+  try {
+    await Bun.sleep(0)
+    expect(page.container.textContent).toContain("file.txt")
+    const p1 = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("p1"),
+    )
+    p1!.click()
+    await Bun.sleep(0)
+    expect(page.container.textContent).toContain("file.txt")
+    expect(page.container.textContent).toContain("p1")
+  } finally {
+    page.dispose()
+  }
+})
+
+test("double-clicking send starts one session and one prompt", async () => {
+  let resolvePrompt: (() => void) | undefined
+  const promptPromise = new Promise<void>((resolve) => {
+    resolvePrompt = resolve
+  })
+  const createCalls: unknown[] = []
+  const promptCalls: unknown[] = []
+  const client = {
+    session: {
+      create: async (input: unknown) => {
+        createCalls.push(input)
+        return { data: { id: "ses_new" } }
+      },
+      promptAsync: async (input: unknown) => {
+        promptCalls.push(input)
+        return promptPromise
+      },
+    },
+  }
+  const store = {
+    bootstrap: () => bootstrap,
+    error: () => undefined,
+    saveDraft: async (id: string) => ({ id, revision: 1, scope: "make", content: { text: "" } }),
+    loadSummary: async () => {},
+    loadGroupSessions: async () => {},
+    groupSessions: () => undefined,
+    getDraft: async () => {
+      throw new Error("draft was consumed")
+    },
+    listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    associateProject: async () => undefined,
+  }
+  const page = mountPage({ store, client })
+  try {
+    await Bun.sleep(0)
+    const defaultButton = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("默认工作区"),
+    )
+    defaultButton!.click()
+    await Bun.sleep(0)
+    const textarea = page.container.querySelector<HTMLTextAreaElement>("textarea")!
+    textarea.value = "hello"
+    textarea.dispatchEvent(new Event("input", { bubbles: true }))
+    await Bun.sleep(0)
+    const sendButton = Array.from(page.container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "发送",
+    )
+    sendButton!.click()
+    sendButton!.click()
+    await Bun.sleep(20)
+    expect(createCalls).toHaveLength(1)
+    expect(promptCalls).toHaveLength(1)
+    resolvePrompt!()
+    await Bun.sleep(0)
+  } finally {
+    page.dispose()
+  }
+})

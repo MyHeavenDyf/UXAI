@@ -246,6 +246,9 @@ export function save(input: SaveInput) {
       throw new SidebarError("DRAFT_REVISION_CONFLICT", "Draft revision changed; reload before saving")
     }
   }
+  if (!existing && input.baseRevision !== undefined) {
+    throw new SidebarError("DRAFT_REVISION_CONFLICT", "Draft was removed; reload before saving")
+  }
   if (sessionId) {
     const sameSession = Database.use((db) =>
       db.select({ id: SidebarDraftTable.id }).from(SidebarDraftTable).where(eq(SidebarDraftTable.session_id, SessionID.make(sessionId))).get(),

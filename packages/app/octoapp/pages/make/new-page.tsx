@@ -33,6 +33,14 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
+function errorCode(error: unknown) {
+  if (error && typeof error === "object" && "data" in error) {
+    const data = (error as { data?: { code?: unknown } }).data
+    if (typeof data?.code === "string") return data.code
+  }
+  return undefined
+}
+
 export function MakeV2NewPage() {
   const sidebar = useGlobalSidebar()
   const globalSDK = useGlobalSDK()
@@ -277,6 +285,64 @@ export function MakeV2NewPage() {
     }
   }
 
+  async function preserveDuringSend(
+    sessionId: string,
+    sentText: string,
+    sentParts: Array<{ type: "file"; mime: string; filename: string; url: string }>,
+    project: SidebarProject,
+  ) {
+    const latestText = text()
+    const latestParts = fileParts()
+    if (latestText === sentText && JSON.stringify(latestParts) === JSON.stringify(sentParts)) return
+    while (savingPromise) await savingPromise
+    if (saveTimer) {
+      clearTimeout(saveTimer)
+      saveTimer = undefined
+    }
+    const files = latestParts.map((part) => ({
+      filename: part.filename,
+      mime: part.mime,
+      url: part.url,
+    }))
+    const previewText = latestText.slice(0, 200) || sendableAttachments()[0]?.filename || ""
+    const nonEmpty = latestText.trim().length > 0 || sendableAttachments().length > 0
+    const currentDraft = await sidebar.getDraft(draftId()).catch(() => undefined)
+    if (currentDraft?.pendingSubmissionId) {
+      try {
+        await sidebar.saveDraft(draftId(), {
+          scope: "make",
+          projectId: project.id,
+          groupId: groupId(),
+          content: { text: latestText, files },
+          previewText,
+          baseRevision: Number(currentDraft.revision),
+          nonEmpty,
+        })
+        return
+      } catch (err) {
+        if (errorCode(err) !== "DRAFT_REVISION_CONFLICT") throw err
+      }
+    }
+    const list = await sidebar.listDrafts({
+      scope: "make",
+      sessionId,
+      includeEmpty: true,
+      limit: 1,
+    })
+    const existing = list.items[0]
+    const id = existing?.id ?? crypto.randomUUID()
+    await sidebar.saveDraft(id, {
+      scope: "make",
+      projectId: project.id,
+      groupId: groupId(),
+      sessionId,
+      content: { text: latestText, files },
+      previewText,
+      baseRevision: existing ? Number(existing.revision) : undefined,
+      nonEmpty,
+    })
+  }
+
   async function abandonPending() {
     const id = submissionId()
     if (!id || abandoning()) return
@@ -300,6 +366,7 @@ export function MakeV2NewPage() {
 
   async function send() {
     if (sending()) return
+    setSending(true)
     const project = target()
     const currentText = text()
     const existingSession = lockedSessionId()
@@ -308,9 +375,13 @@ export function MakeV2NewPage() {
     const sentFileParts = existingSession ? submittedFileParts() ?? currentFileParts : currentFileParts
     if (!project) {
       setSendError("请选择工作位置后再发送")
+      setSending(false)
       return
     }
-    if (!body.trim() && !sentFileParts.length) return
+    if (!body.trim() && !sentFileParts.length) {
+      setSending(false)
+      return
+    }
     if (saveTimer) {
       clearTimeout(saveTimer)
       saveTimer = undefined
@@ -318,11 +389,13 @@ export function MakeV2NewPage() {
     await persist()
     if (saveError()) {
       setSendError("草稿保存失败，请重试")
+      setSending(false)
       return
     }
     const draftRevision = revision()
     if (draftRevision === undefined && !existingSession) {
       setSendError("草稿尚未保存")
+      setSending(false)
       return
     }
     let submission = submissionId()
@@ -337,7 +410,6 @@ export function MakeV2NewPage() {
     }
     const client = globalSDK.createClient({ directory: project.path, throwOnError: true })
     let sessionID = existingSession
-    setSending(true)
     setSendError(undefined)
     try {
       if (!sessionID) {
@@ -392,6 +464,15 @@ export function MakeV2NewPage() {
         submissionId: submission,
         parts: [...sentFileParts, { type: "text" as const, text: body }],
       })
+      try {
+        await preserveDuringSend(sessionID, body, sentFileParts, project)
+      } catch (err) {
+        showOctoToast({
+          title: "发送期间的新输入未能保存",
+          description: errorText(err),
+          variant: "error",
+        })
+      }
       layout.lastSessionPerTab.setNewConversation("make", true)
       navigate(`/make/${sessionID}`)
     } catch (err) {
