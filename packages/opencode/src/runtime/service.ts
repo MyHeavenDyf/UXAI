@@ -360,7 +360,7 @@ export async function continueRecoveredPlan(planId: string, directory?: string) 
       let handed = false
       try {
         const jobReceipt =
-          process.env.OCTO_DISPATCH_JOBS === "1"
+          process.env.OCTO_DISPATCH_JOBS !== "0"
             ? await submitAutoContinueViaJob(target.runtime.control, dshSessionID, text, record.idempotencyKey)
             : undefined
         const receipt =
