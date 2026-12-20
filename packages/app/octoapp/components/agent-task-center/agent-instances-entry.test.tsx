@@ -357,4 +357,60 @@ describe("agent instances titlebar entry", () => {
       root.remove()
     }
   })
+
+  test("an SSE trigger refreshes the timeline from its durable cursor", async () => {
+    const traceFor = mock(async (_sessionID: string, fromSeq?: number) =>
+      fromSeq === undefined
+        ? trace
+        : {
+            ...trace,
+            events: [{ type: "assistant/message", seq: 9, time: 5, data: { turn: 1, step: 1 } }],
+            nextFromSeq: 10,
+            hasMore: false,
+          },
+    )
+    let trigger: (() => void) | undefined
+    let streamSignal: AbortSignal | undefined
+    const eventsFor = mock((_sessionID: string, onEvent: () => void, signal: AbortSignal) => {
+      trigger = onEvent
+      streamSignal = signal
+      return new Promise<void>(() => {})
+    })
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(AgentInstancesEntryView, {
+          count: instances.instances.length,
+          label: "Agents",
+          title: "Agent topology",
+          sessionID: "ses_owner",
+          instances,
+          traceFor,
+          eventsFor,
+          timelinePollMs: 100000,
+        }),
+      root,
+    )
+    try {
+      const inspect = root.querySelector(
+        '[data-agent-topology-node="instance:dsh:a"] [data-agent-topology-inspect]',
+      ) as HTMLButtonElement | null
+      inspect?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-inspector]") !== null)).toBe(true)
+      const timelineTab = root.querySelector('[data-agent-inspector-tab="timeline"]') as HTMLButtonElement | null
+      timelineTab?.click()
+      expect(await waitFor(() => eventsFor.mock.calls.length > 0)).toBe(true)
+      expect(await waitFor(() => root.querySelector('[data-agent-timeline-event="5"]') !== null)).toBe(true)
+      expect(eventsFor).toHaveBeenCalledWith("ses_a", expect.any(Function), expect.any(AbortSignal))
+      expect(trigger).toBeDefined()
+      trigger?.()
+      expect(await waitFor(() => root.querySelector('[data-agent-timeline-event="9"]') !== null)).toBe(true)
+      expect(traceFor).toHaveBeenCalledWith("ses_a", 7, 500)
+    } finally {
+      dispose()
+      root.remove()
+      expect(streamSignal?.aborted).toBe(true)
+    }
+  })
 })

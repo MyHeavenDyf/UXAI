@@ -321,6 +321,36 @@ export function useRuntimeComposition() {
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/trace?fromSeq=${fromSeq}&limit=${limit}`,
       )
     },
+    events(sessionID: string, onEvent: () => void, signal?: AbortSignal) {
+      const current = server.current
+      if (!current) return Promise.reject(new Error("no server available"))
+      const headers: Record<string, string> = {}
+      if (current.http.password) {
+        headers.authorization = `Basic ${authTokenFromCredentials({ username: current.http.username, password: current.http.password })}`
+      }
+      return fetch(new URL(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/events`, current.http.url), {
+        headers,
+        ...(signal === undefined ? {} : { signal }),
+      }).then(async (response) => {
+        if (!response.ok) throw new Error(`event stream failed (${response.status})`)
+        const reader = response.body?.getReader()
+        if (reader === undefined) return
+        const decoder = new TextDecoder()
+        let buffer = ""
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          let separator = buffer.indexOf("\n\n")
+          while (separator >= 0) {
+            const block = buffer.slice(0, separator)
+            buffer = buffer.slice(separator + 2)
+            if (!block.includes("event: ping") && /^data:/m.test(block)) onEvent()
+            separator = buffer.indexOf("\n\n")
+          }
+        }
+      })
+    },
     usage(sessionID: string) {
       return request<{ usage: RuntimeTokenUsage | null }>(
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/usage`,

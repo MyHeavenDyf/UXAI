@@ -68,6 +68,8 @@ export type AgentInstancesEntryViewProps = {
   ) => Promise<void>
   /** Cursor polling interval while the Timeline tab is visible. */
   timelinePollMs?: number
+  /** Live SSE trigger for the Timeline; durable trace polling remains the fallback. */
+  eventsFor?: (sessionID: string, onEvent: () => void, signal: AbortSignal) => Promise<void>
   /** Download read for result files; absent in isolated mounts. */
   fileFor?: (path: string, directory?: string) => Promise<RuntimeFileContent>
   /** Render the workbench panel inline (right side panel) instead of a titlebar popover. */
@@ -315,7 +317,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     if (!shown() || tab() !== "timeline" || instance === undefined || traceFor === undefined) return
     const sessionID = traceSessionID(instance)
     let inFlight = false
-    const timer = setInterval(() => {
+    const refresh = () => {
       if (inFlight || timelineLoading() || !shown() || tab() !== "timeline" || selected()?.id !== instance.id) return
       inFlight = true
       void traceFor(sessionID, timelineNext(), 500)
@@ -329,8 +331,16 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
         .finally(() => {
           inFlight = false
         })
-    }, props.timelinePollMs ?? 2000)
-    onCleanup(() => clearInterval(timer))
+    }
+    const controller = new AbortController()
+    if (props.eventsFor !== undefined) {
+      void props.eventsFor(sessionID, refresh, controller.signal).catch(() => undefined)
+    }
+    const timer = setInterval(refresh, props.timelinePollMs ?? 2000)
+    onCleanup(() => {
+      controller.abort()
+      clearInterval(timer)
+    })
   })
   const panel = () => (
     <div
@@ -605,6 +615,11 @@ export function AgentInstancesEntry(
       sessionTitle={sessionTitle}
       onOpenSession={props.onOpenSession ?? ((id) => navigate?.(`/make/${id}`))}
       traceFor={composition === undefined ? undefined : (sessionID) => composition.trace(sessionID)}
+      eventsFor={
+        composition === undefined
+          ? undefined
+          : (sessionID, onEvent, signal) => composition.events(sessionID, onEvent, signal)
+      }
       plansFor={
         composition === undefined
           ? undefined
