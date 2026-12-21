@@ -1,6 +1,6 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { FetchHttpClient } from "effect/unstable/http"
-import { expect } from "bun:test"
+import { expect, test } from "bun:test"
 import { Cause, Effect, Exit, Fiber, Layer } from "effect"
 import { dynamicTool, jsonSchema } from "ai"
 import path from "path"
@@ -3688,3 +3688,10 @@ it.live(
     ),
   30_000,
 )
+
+
+test("messageID idempotency lookup uses indexed MessageV2.get", async () => {
+  const source = await Bun.file(new URL("../../src/session/prompt.ts", import.meta.url)).text()
+  expect(source).toContain("MessageV2.get({ sessionID: input.sessionID, messageID: input.messageID! })")
+  expect(source).not.toContain("(candidate) => candidate.info.id === input.messageID")
+})

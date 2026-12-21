@@ -147,6 +147,9 @@ test("new session page requires a target and sends one submission through create
       },
     })
     expect(sessionCalls).toHaveLength(1)
+    const firstMessageId = (sessionCalls[0] as { firstMessageId: string }).firstMessageId
+    expect(firstMessageId).toHaveLength(30)
+    expect(firstMessageId).toMatch(/^msg_[0-9a-f]{12}/)
     expect(sessionCalls[0]).toMatchObject({
       directory: "/home",
       agent: "octo_make",
@@ -160,7 +163,7 @@ test("new session page requires a target and sends one submission through create
     expect(promptCalls[0]).toMatchObject({
       sessionID: "ses_new",
       agent: "octo_make",
-      messageID: (sessionCalls[0] as { firstMessageId: string }).firstMessageId,
+      messageID: firstMessageId,
       submissionId: (sessionCalls[0] as { submissionId: string }).submissionId,
       parts: [{ type: "text", text: "hello" }],
     })

@@ -113,3 +113,11 @@
 - V2 侧栏项目/分组“新建会话”改为设置 V1 当前项目/待定分组；顶部新建沿用当前项目；移除当前项目时设置默认项目。V2 新建页组件保留但未路由；V2.0 顶部显式位置选择器不再暴露。
 - 搜索框：设计明细图没有搜索框；按 V2.0 保留搜索，但去掉黑色边框，使用 ProjectInfo 同款无边框浅底并加搜索图标。
 - 验证：V2 9 pass/126 expect；V1 new-page 12、sidebar 6、nav 8；35 pass/0 fail；typecheck；真实截图 `docs/implementation/OctoAgent-V2侧栏-V1主区与搜索-2026-12-20.png`。
+
+## PR #1308 评审修复（2026-12-21）
+
+- 修复 P1-1：messageID 幂等查重改 `MessageV2.get` 精确查询，避免 V1 每次发送全量历史遍历。
+- 修复 P0-2：V1 新建草稿 localStorage 按项目目录隔离，旧全局 key 仅默认工作区兜底；V2 侧栏项目/分组 + 仍显式设置当前项目/待定分组。
+- 修复 P0-3：V1 unmount/项目切换/会话切换 flush 新建与服务端草稿；应用退出仍以 localStorage 兜底。
+- 修复 P0-1：未路由的 V2 新建页首条消息 ID 改为有序生成器。
+- 验证：app 29 pass/0 fail；opencode prompt 74/3（3 个 loop/cancel 超时，隔离 1/2；新增精确查询用例通过）；两端 typecheck。

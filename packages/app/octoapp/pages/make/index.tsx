@@ -2418,10 +2418,18 @@ const sessionMessagesLoaded = createMemo(() => {
   }))
 
   // 保存/加载 prompt 为 ProseMirror doc JSON（含 mention chip 完整 attrs）
-  // 新建对话（无 sid）用固定 __draft__ key 持久化草稿
+  // 新建对话（无 sid）按当前项目目录隔离 localStorage 草稿；旧全局 __draft__ 仅作为默认工作区迁移兜底。
+  function promptStorageKey(sessionId: string | undefined) {
+    if (sessionId) return PROMPT_KEY_PREFIX + sessionId
+    return `${PROMPT_KEY_PREFIX}__draft__:${projectDir() ?? ""}`
+  }
   function loadDocJSONFromStorage(sessionId: string | undefined): any {
-    const key = PROMPT_KEY_PREFIX + (sessionId ?? "__draft__")
-    const raw = localStorage.getItem(key)
+    const key = promptStorageKey(sessionId)
+    let raw = localStorage.getItem(key)
+    if (!raw && !sessionId) {
+      const legacy = localStorage.getItem(PROMPT_KEY_PREFIX + "__draft__")
+      if (legacy && projectDir() === sidebar.bootstrap()?.defaultProject.path) raw = legacy
+    }
     if (!raw) return undefined
     if (raw.startsWith("{")) {
       try { return JSON.parse(raw).doc } catch { return undefined }
@@ -2430,7 +2438,7 @@ const sessionMessagesLoaded = createMemo(() => {
     return docJSONFromPlainText(raw)
   }
   function saveDocJSONToStorage(sessionId: string | undefined, docJSON: any) {
-    const key = PROMPT_KEY_PREFIX + (sessionId ?? "__draft__")
+    const key = promptStorageKey(sessionId)
     if (docJSON?.content?.length) {
       localStorage.setItem(key, JSON.stringify({ v: 2, doc: docJSON }))
     } else {
@@ -2458,6 +2466,7 @@ const sessionMessagesLoaded = createMemo(() => {
     })
   }, { defer: true }))
   let serverDraftId: string | undefined
+  let serverDraftProjectPath: string | undefined
   let serverDraftRevision: number | undefined
   let serverNewDraftGroupId: string | undefined
   let serverDraftGeneration = 0
@@ -2567,11 +2576,18 @@ const sessionMessagesLoaded = createMemo(() => {
     }, delay)
   }
 
-  async function persistNewDraft(json: any, generation: number) {
+  async function persistNewDraft(
+    json: any,
+    generation: number,
+    projectOverride?: { id: string; path: string },
+  ) {
     if (generation !== serverDraftGeneration || params.id || serverDraftConflict) return
-    const dir = projectDir()
-    const project = dir ? sidebar.projectByPath(dir) : undefined
+    const project = projectOverride ?? (() => {
+      const dir = projectDir()
+      return dir ? sidebar.projectByPath(dir) : undefined
+    })()
     if (!project) return
+    serverDraftProjectPath = project.path
     const text = serverDraftText(json)
     const content = { text, files: [], doc: json }
     const previewText = text.slice(0, 200)
@@ -2694,7 +2710,92 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  createEffect(on(() => params.id, (newId) => {
+  async function flushNewDraft(
+    project: { id: string; path: string },
+    json: any,
+    draftId: string | undefined,
+    revision: number | undefined,
+    groupId: string | undefined,
+  ) {
+    const text = serverDraftText(json)
+    const content = { text, files: [], doc: json }
+    const previewText = text.slice(0, 200)
+    const nonEmpty = text.trim().length > 0
+    try {
+      let id = draftId
+      let baseRevision = revision
+      let group = groupId
+      if (!id) {
+        const list = await sidebar.listDrafts({ scope: "make", projectId: project.id, limit: 1 })
+        const summary = list.items[0]
+        if (summary) {
+          const found = await sidebar.getDraft(summary.id)
+          id = found.id
+          baseRevision = Number(found.revision)
+          group = found.groupId
+        }
+      }
+      await sidebar.saveDraft(id ?? `draft-new-${project.id}`, {
+        scope: "make",
+        projectId: project.id,
+        groupId: group,
+        content,
+        previewText,
+        nonEmpty,
+        baseRevision,
+      })
+    } catch {
+      // The localStorage snapshot remains the fallback when the server is unavailable.
+    }
+  }
+
+  async function flushServerDraft(
+    sessionId: string,
+    json: any,
+    draftId: string | undefined,
+    revision: number | undefined,
+  ) {
+    const located = await sidebar.locateSession(sessionId, "make")
+    if (!located) return
+    const text = serverDraftText(json)
+    const content = { text, files: [], doc: json }
+    const previewText = text.slice(0, 200)
+    const nonEmpty = text.trim().length > 0
+    try {
+      let id = draftId
+      let baseRevision = revision
+      if (!id) {
+        const list = await sidebar.listDrafts({ scope: "make", sessionId, includeEmpty: true, limit: 1 })
+        const summary = list.items[0]
+        if (summary) {
+          const found = await sidebar.getDraft(summary.id)
+          id = found.id
+          baseRevision = Number(found.revision)
+        }
+      }
+      await sidebar.saveDraft(id ?? `draft-session-${sessionId}`, {
+        scope: "make",
+        projectId: located.project.id,
+        groupId: located.group?.id,
+        sessionId,
+        content,
+        previewText,
+        nonEmpty,
+        baseRevision,
+      })
+    } catch {
+      // The localStorage snapshot remains the fallback when the server is unavailable.
+    }
+  }
+
+  createEffect(on(() => params.id, (newId, prevId) => {
+    const previousJson = promptDoc()
+    if (previousJson && prevId && prevId !== newId) {
+      void flushServerDraft(prevId, previousJson, serverDraftId, serverDraftRevision)
+    } else if (previousJson && !prevId && newId) {
+      const project = serverDraftProjectPath ? sidebar.projectByPath(serverDraftProjectPath) : undefined
+      if (project) void flushNewDraft(project, previousJson, serverDraftId, serverDraftRevision, serverNewDraftGroupId)
+    }
     const generation = ++serverDraftGeneration
     if (serverDraftTimer) {
       clearTimeout(serverDraftTimer)
@@ -2711,6 +2812,7 @@ const sessionMessagesLoaded = createMemo(() => {
           const dir = projectDir()
           const project = dir ? sidebar.projectByPath(dir) : undefined
           if (!project) return
+          serverDraftProjectPath = project.path
           const list = await sidebar.listDrafts({ scope: "make", projectId: project.id, limit: 1 })
           if (generation !== serverDraftGeneration || params.id) return
           const summary = list.items[0]
@@ -2827,7 +2929,18 @@ const sessionMessagesLoaded = createMemo(() => {
   }, { defer: true }))
 
   onCleanup(() => {
-    if (serverDraftTimer) clearTimeout(serverDraftTimer)
+    if (serverDraftTimer) {
+      clearTimeout(serverDraftTimer)
+      serverDraftTimer = undefined
+    }
+    const json = promptDoc()
+    if (!json) return
+    if (params.id) {
+      void persistServerDraft(params.id, json, serverDraftGeneration)
+      return
+    }
+    const project = serverDraftProjectPath ? sidebar.projectByPath(serverDraftProjectPath) : undefined
+    if (project) void persistNewDraft(json, serverDraftGeneration, project)
   })
   function restoreComposerText(text: string) {
     const doc = docJSONFromPlainText(text)

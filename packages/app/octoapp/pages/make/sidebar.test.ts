@@ -63,3 +63,19 @@ describe("M4 old composer server draft closure", () => {
     expect(INSIGHT).toContain("useGlobalSidebar")
   })
 })
+
+
+describe("V1 new-draft project isolation and cleanup flush", () => {
+  test("new draft localStorage is keyed by the current project directory", () => {
+    expect(PAGE).toContain('__draft__:${projectDir() ?? ""}')
+    expect(PAGE).toContain("defaultProject.path")
+  })
+
+  test("pending server drafts are flushed on unmount/switch", () => {
+    expect(PAGE).toContain("persistNewDraft(json, serverDraftGeneration, project)")
+    expect(PAGE).toContain("persistServerDraft(params.id, json, serverDraftGeneration)")
+    expect(PAGE).toContain("serverDraftProjectPath")
+    expect(PAGE).toContain("flushNewDraft(project, previousJson")
+    expect(PAGE).toContain("flushServerDraft(prevId, previousJson")
+  })
+})

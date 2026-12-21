@@ -3,6 +3,7 @@ import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid
 import { useNavigate, useSearchParams } from "@solidjs/router"
 import { encodeFilePath } from "@/context/file/path"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { Identifier } from "@/utils/id"
 import { useGlobalSidebar } from "@/context/global-sidebar"
 import { useLayout } from "@/context/layout"
 import { usePlatform } from "@/context/platform"
@@ -425,7 +426,7 @@ export function MakeV2NewPage(props: { scope?: "make" | "insight"; routeBase?: s
       setSubmissionId(submission)
     }
     if (!message) {
-      message = `msg_${crypto.randomUUID().replaceAll("-", "")}`
+      message = Identifier.ascending("message")
       setFirstMessageId(message)
     }
     const client = globalSDK.createClient({ directory: project.path, throwOnError: true })

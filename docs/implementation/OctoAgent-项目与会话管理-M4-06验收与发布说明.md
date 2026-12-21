@@ -117,3 +117,19 @@
 - 搜索框：用户提供的 V2 设计明细图中并没有搜索框（顶部是 ProjectInfo → 新建对话 → 新建本地文件夹/定时任务 → 项目列表）；当前 V2 搜索框来自 V2.0“会话区顶部固定搜索”要求。原样式是 `border border-black/10` 的黑色描边，确实不属于设计图视觉；现改为与 `ProjectInfo` 卡片一致的 `rgba(0,0,0,0.03)` 无边框浅底，并补 `magnifying-glass` 图标，focus 改为浅灰底变化。若用户后续要求严格删掉搜索框，需要单独决策（会偏离 V2.0/M3-02）。
 - 验证：`sidebar-v2.test.tsx` 9 pass / 126 expect（新增 V1 主区路由 source guard 与搜索框无 border 断言；项目/分组入口 target + touch/pending）；`new-page.test.tsx` 12、旧 `sidebar.test.ts` 6、`sidebar-shell-nav.test.ts` 8、V2 9，共 35 pass / 0 fail；app typecheck 通过。真实 dev Electron 截图见 `docs/implementation/OctoAgent-V2侧栏-V1主区与搜索-2026-12-20.png`。
 - 仍未改：V2 侧栏草稿行的具体选择仍通过 V1 当前项目草稿打开；V2 新建页组件遗留；全量 39/1 测试债仍按用户 P1 跟踪；V2 顶部 ProjectInfo 产品选择在本轮 reload 后显示“未设置产品/版本”，属于本地数据状态，不纳入本轮 UI 结论。
+
+
+## 12. 代码评审修复（2026-12-21）
+
+- 针对 PR #1308 评审（固定评审提交 `6e7d29d98`）在当前分支复核后修复：
+  - **P1-1（公共发送全量历史查重）**：`prompt.ts` 的 messageID 幂等查重改用精确索引 `MessageV2.get({ sessionID, messageID })`，仅 NotFound 视为未命中；其他数据库异常继续抛出（Effect defect）。新增源码回归守卫，确认 V1 `prepareDelivery` 发送 messageID 时不再走 `sessions.findMessage` 全量遍历。
+  - **P0-2（切换项目串草稿）**：V1 新建页 localStorage 改为按项目目录隔离（`__draft__:<projectDir>`），旧全局 `__draft__` 仅作为默认工作区迁移兜底；V2 侧栏项目/分组 + 通过 `server.projects.touch`/`setPendingGroup` 设置 V1 当前目标，V1 `MakePage` 已有 `projectDir` keyed remount，新项目重新加载自己的服务端草稿。
+  - **P0-3（最后输入丢失）**：V1 新建页/会话页在 unmount、项目切换、会话切换时捕获不可变文本快照并 flush 到服务端草稿；新建页 localStorage 仍即时写入项目作用域 key；新增 `flushNewDraft`/`flushServerDraft` 与清理 source guard。应用进程退出场景仍以 localStorage 为最后兜底，服务端最后 400ms 的附件同步仍非强一致。
+  - **P0-1（随机首条消息 ID）**：保留但未路由的 V2 `MakeV2NewPage` 改为 `Identifier.ascending("message")`，新增长度/前缀回归断言。当前 V2 主区已走 V1，V1 本就使用有序 ID。
+  - **P1-2**：当前 V2 主区为 V1 `MakePage`，使用 `session.prompt` streaming 而非 `prompt_async`；V2 新建页已不路由，因此该 204 路径不在当前 V2 主流程。未对未路由的 V2 新建页做额外提交状态改造。
+  - 其余评审 P1（恢复草稿期间可编辑、提交期间目标冻结、会话定位失败、独立 textarea）和 P2 未在本轮处理；V2 新建页已不路由，独立 textarea 已退出当前主区。
+- 验证：
+  - app：`new-page.test.tsx` 12、`sidebar.test.ts` 8、`sidebar-v2.test.tsx` 9，共 `29 pass / 0 fail`；app typecheck 通过。
+  - opencode：`test/session/prompt.test.ts` 全量 `74 pass / 3 fail`（3 个为 loop/cancel 超时；隔离重跑 1 pass / 2 fail，均非本轮 messageID 查询改动相关），新增 messageID 精确查询用例通过；opencode typecheck 通过。
+- 本轮修改文件：`packages/opencode/src/session/prompt.ts`、`packages/app/octoapp/pages/make/index.tsx`、`packages/app/octoapp/pages/make/new-page.tsx`、对应测试。
+- 仍保留：全量 app 测试债此前 39 fail / 1 error 按用户决定 P1 跟踪；P0-3 的应用退出强一致与附件最后写入未完全闭环；评审的其余 P1/P2 未处理。

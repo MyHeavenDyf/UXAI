@@ -8,6 +8,7 @@ import os from "os"
 import * as EffectZod from "@/util/effect-zod"
 import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
+import { NotFoundError } from "@/storage/storage"
 import * as Log from "@opencode-ai/core/util/log"
 import { SessionRevert } from "./revert"
 import * as Session from "./session"
@@ -2231,9 +2232,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         yield* revert.cleanup(session)
 
         if (input.messageID) {
-          const existing = yield* sessions.findMessage(
-            input.sessionID,
-            (candidate) => candidate.info.id === input.messageID,
+          const existing = yield* Effect.try({
+            try: () => MessageV2.get({ sessionID: input.sessionID, messageID: input.messageID! }),
+            catch: (error) => error,
+          }).pipe(
+            Effect.map((message) => Option.some(message)),
+            Effect.catchIf(
+              (error) => error instanceof NotFoundError,
+              () => Effect.succeed(Option.none<MessageV2.WithParts>()),
+            ),
+            Effect.orDie,
           )
           if (Option.isSome(existing)) {
             if (existing.value.info.role !== "user") {
