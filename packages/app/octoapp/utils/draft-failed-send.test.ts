@@ -172,3 +172,89 @@ test("T58: newer A2 and draft B survive while failed A1 is recovered separately"
   expect(saved).toContainEqual({ draftId: "recovered-A1", text: "A1" })
   expect(saved.some((item) => item.draftId === "A" && item.text === "A1")).toBe(false)
 })
+
+function mentionSnapshot(
+  key: string,
+  draftId: string,
+  text: string,
+  mentionPath: string,
+  editVersion: number,
+): DraftSnapshot {
+  const base = snapshot(key, draftId, text, { editVersion })
+  return {
+    ...base,
+    content: {
+      text,
+      files: [],
+      doc: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "mention", attrs: { type: "file", filename: "design.pb", path: mentionPath } },
+            ],
+          },
+        ],
+      },
+    },
+  }
+}
+
+function firstMentionPath(content: unknown) {
+  const doc = (content as { doc?: { content?: Array<{ content?: Array<{ attrs?: { path?: string } }> }> } }).doc
+  return doc?.content?.[0]?.content?.[0]?.attrs?.path
+}
+
+test("T68: failed send keeps a newer rich-text reference target and recovers the old one", async () => {
+  const key = "octo:insight:prompt:draft:t68"
+  const recoveryKey = "octo:insight:prompt:draft:recovered-t68"
+  const saved: Array<{ draftId: string; text: string; path?: string }> = []
+  const saver: DraftSaver = {
+    save: async (input) => {
+      saved.push({
+        draftId: input.draftId,
+        text: (input.content as { text: string }).text,
+        path: firstMentionPath(input.content),
+      })
+      return { id: input.draftId, revision: saved.length }
+    },
+  }
+  const sentA1 = mentionSnapshot(key, "t68", "@design", "/tmp/file-a.pb", 1)
+  const a2 = mentionSnapshot(key, "t68", "@design", "/tmp/file-b.pb", 2)
+  enqueueDraftSave(a2, saver, 0)
+  await flushDraft(key)
+
+  let recoverySnapshot: DraftSnapshot | undefined
+  const result = restoreFailedSend({
+    key,
+    sentSnapshot: sentA1,
+    sameDraft: false,
+    cleared: true,
+    userTypedSinceSubmit: false,
+    composerText: "",
+    composerAttachmentCount: 0,
+    restoreComposer: () => {
+      throw new Error("must not restore into the switched-to composer")
+    },
+    recover: (snapshot) => {
+      recoverySnapshot = snapshot
+      enqueueDraftSave(snapshot, saver, 0)
+    },
+    enqueueOriginal: () => {
+      throw new Error("must not overwrite the newer rich-text reference")
+    },
+    createRecoveryDraftId: () => "recovered-t68",
+    recoveryKey: (id) => `octo:insight:prompt:draft:${id}`,
+  })
+
+  expect(result).toBe("recovered")
+  expect(recoverySnapshot?.key).toBe(recoveryKey)
+  expect(firstMentionPath(recoverySnapshot?.content)).toBe("/tmp/file-a.pb")
+  await flushDraft(recoveryKey)
+  expect(firstMentionPath(readStoredDraft(key)?.content)).toBe("/tmp/file-b.pb")
+  expect(firstMentionPath(readStoredDraft(recoveryKey)?.content)).toBe("/tmp/file-a.pb")
+  expect(saved).toContainEqual({ draftId: "t68", text: "@design", path: "/tmp/file-b.pb" })
+  expect(saved).toContainEqual({ draftId: "recovered-t68", text: "@design", path: "/tmp/file-a.pb" })
+  expect(saved.some((item) => item.draftId === "t68" && item.path === "/tmp/file-a.pb")).toBe(false)
+})

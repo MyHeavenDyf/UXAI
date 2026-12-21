@@ -1,5 +1,5 @@
 import type { DraftSnapshot } from "./draft-queue"
-import { peekDraftSnapshot } from "./draft-queue"
+import { draftContentFingerprint, peekDraftSnapshot } from "./draft-queue"
 import { readStoredDraft } from "./draft-storage"
 
 /**
@@ -12,6 +12,7 @@ export type DraftContentVersion = {
   text: string
   nonEmpty: boolean
   attachmentKeys: string[]
+  contentHash: string
 }
 
 function attachmentKey(attachment: unknown) {
@@ -36,6 +37,7 @@ export function draftVersionFromSnapshot(snapshot: DraftSnapshot): DraftContentV
     text: contentText(snapshot.content, snapshot.previewText),
     nonEmpty: snapshot.nonEmpty,
     attachmentKeys: snapshot.attachments.map(attachmentKey),
+    contentHash: draftContentFingerprint(snapshot.content, snapshot.attachments),
   }
 }
 
@@ -46,6 +48,7 @@ export function draftVersionFromStored(stored: NonNullable<ReturnType<typeof rea
     text,
     nonEmpty: text.trim().length > 0 || stored.attachments.length > 0,
     attachmentKeys: stored.attachments.map(attachmentKey),
+    contentHash: draftContentFingerprint(stored.content, stored.attachments),
   }
 }
 
@@ -54,14 +57,6 @@ export function latestDraftVersion(key: string): DraftContentVersion | undefined
   if (snapshot) return draftVersionFromSnapshot(snapshot)
   const stored = readStoredDraft(key)
   return stored ? draftVersionFromStored(stored) : undefined
-}
-
-function sameAttachmentKeys(left: readonly string[], right: readonly string[]) {
-  if (left.length !== right.length) return false
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) return false
-  }
-  return true
 }
 
 /**
@@ -73,15 +68,13 @@ export function draftHasNewerContent(key: string, sent: DraftContentVersion): bo
   const latest = latestDraftVersion(key)
   if (!latest) return false
   if (!latest.nonEmpty) return false
-  const version =
-    latest.editVersion !== undefined && sent.editVersion !== undefined
-      ? latest.editVersion - sent.editVersion
-      : undefined
-  if (version !== undefined && version < 0) return false
-  if (latest.text === sent.text && sameAttachmentKeys(latest.attachmentKeys, sent.attachmentKeys)) {
-    return false
+  if (latest.editVersion !== undefined && sent.editVersion !== undefined) {
+    if (latest.editVersion < sent.editVersion) return false
+    if (latest.editVersion > sent.editVersion) return true
   }
-  return true
+  // Same/unknown version: compare the full document (mentions, reference
+  // targets, rich nodes) and attachments, not just the visible text.
+  return latest.contentHash !== sent.contentHash
 }
 
 /** Build an independent recovery draft snapshot for a failed send. */

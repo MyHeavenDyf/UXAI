@@ -1729,3 +1729,237 @@ test("T61: A→B→A locate responses resolve out of order and only the latest r
     } catch {}
   }
 })
+
+function mountLocatingSidebar() {
+  const [pathname, setPathname] = createSignal("/make/A")
+  const [expandedProjects, setExpandedProjects] = createSignal<Set<string>>(new Set())
+  const [expandedGroups, setExpandedGroups] = createSignal<Set<string>>(new Set())
+  const locateCalls: string[] = []
+  const gates: Array<{
+    id: string
+    resolve: (value: unknown) => void
+    reject: (reason?: unknown) => void
+  }> = []
+  const summaryCalls: string[] = []
+  const groupLoadCalls: string[] = []
+  const store = {
+    bootstrap: () => bootstrap,
+    ready: () => true,
+    error: () => undefined,
+    enabled: (scope: string) => scope === "make",
+    projectByPath: () => undefined,
+    activity: () => ({ items: [], projects: [] }),
+    expandedProject: (id: string) => expandedProjects().has(id),
+    setProjectExpanded: (id: string, open: boolean) => {
+      setExpandedProjects((current) => {
+        const next = new Set(current)
+        if (open) next.add(id)
+        else next.delete(id)
+        return next
+      })
+    },
+    collapseAllProjects: () => setExpandedProjects(new Set<string>()),
+    expandedGroup: (id: string) => expandedGroups().has(id),
+    setGroupExpanded: (id: string, open: boolean) => {
+      setExpandedGroups((current) => {
+        const next = new Set(current)
+        if (open) next.add(id)
+        else next.delete(id)
+        return next
+      })
+    },
+    recentProjects: () => [],
+    markProjectRecent: () => {},
+    summary: () => undefined,
+    loadSummary: async (projectId: string) => {
+      summaryCalls.push(projectId)
+    },
+    loadMoreGroups: async () => {},
+    loadMoreSessions: async () => {},
+    groupSessions: () => undefined,
+    loadGroupSessions: async (groupId: string) => {
+      groupLoadCalls.push(groupId)
+    },
+    loadMoreGroupSessions: async () => {},
+    locateSession: (id: string) => {
+      locateCalls.push(id)
+      return new Promise((resolve, reject) => {
+        gates.push({ id, resolve, reject })
+      })
+    },
+    search: async () => ({ items: [], nextCursor: undefined }),
+    moveSessionToGroup: async () => {},
+    renameGroup: async () => {},
+    dissolveGroup: async () => {},
+    updateSession: async () => session("s1"),
+    reorderSessions: async () => ({ sessionIds: [] }),
+    archivedSessions: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    createGroup: async () => group,
+    reorderGroups: async () => ({ ids: [] }),
+    reorderGroupSessions: async () => ({ sessionIds: [] }),
+    reorderProjects: async () => ({}),
+    listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    draftVersion: () => 0,
+    importDraft: async () => undefined,
+    invalidate: () => {},
+    handleEvent: () => {},
+    removeProject: async (id: string) => project(id, "/tmp/removed"),
+    restoreProject: async (id: string) => project(id, "/tmp/restored"),
+    removedProjects: async () => [],
+    probeProject: async () => ({ available: true }),
+    relocateProject: async (id: string, path: string) => project(id, path),
+    refreshBootstrap: async () => {},
+    importLegacyProjectOrder: async () => ({ source: "server.projects.v3", skipped: true, imported: 0, created: 0, missing: [] }),
+    retryMigration: async () => ({ state: "done" }),
+    viewRevision: () => 0,
+  }
+  const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue(
+    store as unknown as ReturnType<typeof sidebarContext.useGlobalSidebar>,
+  )
+  const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
+    lastSessionPerTab: { setNewConversation: () => {} },
+    onboarding: { show: () => false },
+  } as never)
+  const navigateSpy = spyOn(router, "useNavigate").mockReturnValue((() => {}) as never)
+  const locationSpy = spyOn(router, "useLocation").mockReturnValue({
+    get pathname() {
+      return pathname()
+    },
+  } as never)
+  const dialogSpy = spyOn(dialogContext, "useDialog").mockReturnValue({
+    active: undefined,
+    show: () => {},
+    close: () => {},
+  } as never)
+  const sdkSpy = spyOn(sdkContext, "useGlobalSDK").mockReturnValue({
+    createClient: () => {
+      throw new Error("locate must not create a directory-scoped client")
+    },
+    event: { on: () => () => {} },
+  } as never)
+  const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
+    projects: { last: () => "", list: () => [], touch: () => {}, lastSelection: () => undefined },
+  } as never)
+  const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
+  const languageSpy = spyOn(languageContext, "useLanguage").mockReturnValue({ t: (key: string) => key } as never)
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(() => createComponent(MakeSidebarV2, {}), container)
+  return {
+    setPathname,
+    expandedProjects,
+    expandedGroups,
+    locateCalls,
+    gates,
+    summaryCalls,
+    groupLoadCalls,
+    cleanup() {
+      dispose()
+      container.remove()
+      sidebarSpy.mockRestore()
+      layoutSpy.mockRestore()
+      navigateSpy.mockRestore()
+      locationSpy.mockRestore()
+      dialogSpy.mockRestore()
+      sdkSpy.mockRestore()
+      serverSpy.mockRestore()
+      platformSpy.mockRestore()
+      try {
+        languageSpy.mockRestore()
+      } catch {}
+    },
+  }
+}
+
+test("T70: A→B→A→B rapid switching keeps B locatable and expands it", async () => {
+  const h = mountLocatingSidebar()
+  try {
+    await Bun.sleep(0)
+    expect(h.locateCalls).toEqual(["A"])
+    h.gates[0]!.resolve({
+      project: project("pA", "/tmp/a"),
+      session: session("A"),
+      group: { ...group, id: "gA", projectId: "pA" },
+      section: "group",
+    })
+    await Bun.sleep(0)
+    await Bun.sleep(0)
+    expect(h.expandedProjects().has("pA")).toBe(true)
+
+    h.setPathname("/make/B")
+    await Bun.sleep(0)
+    expect(h.locateCalls).toEqual(["A", "B"])
+    const firstB = h.gates[1]!
+
+    h.setPathname("/make/A")
+    await Bun.sleep(0)
+    expect(h.locateCalls).toEqual(["A", "B"])
+
+    h.setPathname("/make/B")
+    await Bun.sleep(0)
+    expect(h.locateCalls).toEqual(["A", "B", "B"])
+    const secondB = h.gates[2]!
+
+    firstB.resolve({
+      project: project("pB-old", "/tmp/b-old"),
+      session: session("B"),
+      group: { ...group, id: "gB-old", projectId: "pB-old" },
+      section: "group",
+    })
+    await Bun.sleep(0)
+    expect(h.expandedProjects().has("pB-old")).toBe(false)
+
+    secondB.resolve({
+      project: project("pB", "/tmp/b"),
+      session: session("B"),
+      group: { ...group, id: "gB", projectId: "pB" },
+      section: "group",
+    })
+    await Bun.sleep(0)
+    await Bun.sleep(0)
+    expect(h.expandedProjects().has("pB")).toBe(true)
+    expect(h.expandedGroups().has("gB")).toBe(true)
+    expect(h.summaryCalls.includes("pB")).toBe(true)
+    expect(h.summaryCalls.includes("pB-old")).toBe(false)
+    expect(h.groupLoadCalls).toContain("gB")
+    expect(h.groupLoadCalls).not.toContain("gB-old")
+  } finally {
+    h.cleanup()
+  }
+})
+
+test("T71: a failed locate can be retried after re-entering the same session", async () => {
+  const h = mountLocatingSidebar()
+  try {
+    await Bun.sleep(0)
+    expect(h.locateCalls).toEqual(["A"])
+    h.gates[0]!.reject(new Error("locate failed"))
+    await Bun.sleep(0)
+
+    h.setPathname("/make/B")
+    await Bun.sleep(0)
+    expect(h.locateCalls).toEqual(["A", "B"])
+    const failedB = h.gates[1]!
+
+    h.setPathname("/make/A")
+    await Bun.sleep(0)
+    expect(h.locateCalls).toEqual(["A", "B", "A"])
+    const retryA = h.gates[2]!
+
+    failedB.resolve(undefined)
+    await Bun.sleep(0)
+    retryA.resolve({
+      project: project("pA", "/tmp/a"),
+      session: session("A"),
+      group: { ...group, id: "gA", projectId: "pA" },
+      section: "group",
+    })
+    await Bun.sleep(0)
+    await Bun.sleep(0)
+    expect(h.expandedProjects().has("pA")).toBe(true)
+    expect(h.expandedGroups().has("gA")).toBe(true)
+    expect(h.summaryCalls.includes("pA")).toBe(true)
+  } finally {
+    h.cleanup()
+  }
+})

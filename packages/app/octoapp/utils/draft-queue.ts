@@ -61,6 +61,8 @@ type DraftQueueState = {
   /** Stable failure after the automatic retry budget was exhausted. */
   failed?: "body" | "attachments"
   failedFingerprint?: string
+  /** Last fully settled version, used to make same-content remounts idempotent. */
+  saved?: { editVersion?: number; contentHash: string }
 }
 
 type Entry = {
@@ -73,6 +75,8 @@ type Entry = {
   syncPending: boolean
   syncRetries: number
   released: boolean
+  /** Sent version that must be consumed once the current save work settles. */
+  consume?: { snapshot: DraftSnapshot; saver: DraftSaver }
 }
 
 const states = new Map<string, DraftQueueState>()
@@ -141,28 +145,70 @@ function hashText(value: string) {
   return `${value.length}:${(hash >>> 0).toString(36)}`
 }
 
-function snapshotContentHash(snapshot: DraftSnapshot) {
-  const attachments = snapshot.attachments as Array<{
-    id?: unknown
-    path?: unknown
-    filename?: unknown
-    status?: unknown
-  }>
-  const keys = attachments
-    .map((item) => [item.id, item.path, item.filename, item.status].filter((value) => typeof value === "string").join("|"))
-    .join(",")
-  return hashText(`${JSON.stringify(snapshot.content)}|${keys}`)
+function normalizeDraftContent(content: unknown) {
+  if (!content || typeof content !== "object") return content
+  const item = content as { text?: unknown; files?: unknown; doc?: unknown }
+  return { text: item.text, files: item.files, doc: item.doc }
 }
 
-function snapshotFingerprint(snapshot: DraftSnapshot) {
-  if (snapshot.editVersion !== undefined) return `e:${snapshot.editVersion}`
-  return snapshotContentHash(snapshot)
+/** Stable full-content identity (text, doc/mentions, files and attachment identity). */
+export function draftContentFingerprint(content: unknown, attachments: readonly unknown[]) {
+  const keys = attachments
+    .map((attachment) => {
+      if (!attachment || typeof attachment !== "object") return ""
+      const item = attachment as { id?: unknown; path?: unknown; filename?: unknown; status?: unknown }
+      return [item.id, item.path, item.filename, item.status]
+        .filter((value): value is string => typeof value === "string")
+        .join("|")
+    })
+    .join(",")
+  return hashText(`${JSON.stringify(normalizeDraftContent(content))}|${keys}`)
+}
+
+function snapshotContentHash(snapshot: DraftSnapshot) {
+  return draftContentFingerprint(snapshot.content, snapshot.attachments)
 }
 
 function failureFingerprint(snapshot: DraftSnapshot) {
   // Failure identity is the content itself, not the transient edit counter, so
   // remounting the same failed draft cannot reset the retry budget.
   return snapshotContentHash(snapshot)
+}
+
+function sameSnapshotVersion(left: DraftSnapshot, right: DraftSnapshot) {
+  if (left.editVersion !== undefined && right.editVersion !== undefined && left.editVersion !== right.editVersion) {
+    return false
+  }
+  return snapshotContentHash(left) === snapshotContentHash(right)
+}
+
+function savedVersionMatches(saved: NonNullable<DraftQueueState["saved"]>, snapshot: DraftSnapshot) {
+  if (saved.editVersion !== undefined && snapshot.editVersion !== undefined && saved.editVersion !== snapshot.editVersion) {
+    return false
+  }
+  return saved.contentHash === snapshotContentHash(snapshot)
+}
+
+function markSaved(state: DraftQueueState, snapshot: DraftSnapshot) {
+  state.saved = { editVersion: snapshot.editVersion, contentHash: snapshotContentHash(snapshot) }
+}
+
+function emptyDraftSnapshot(
+  sent: DraftSnapshot,
+  revision: number | undefined,
+  persisted: boolean,
+): DraftSnapshot {
+  return {
+    ...sent,
+    content: { text: "", files: [], doc: { type: "doc", content: [{ type: "paragraph" }] } },
+    previewText: "",
+    nonEmpty: false,
+    attachments: [],
+    revision,
+    persisted,
+    editVersion: (sent.editVersion ?? 0) + 1,
+    at: Date.now(),
+  }
 }
 
 function hasPendingWork(entry: Entry) {
@@ -175,6 +221,29 @@ function dropEntry(key: string, entry: Entry) {
   entry.timer = undefined
   entry.released = true
   if (entries.get(key) === entry) entries.delete(key)
+  const intent = entry.consume
+  entry.consume = undefined
+  if (!intent) return
+  const state = states.get(key)
+  if (!state || state.conflict) return
+  // The sent version is still the latest content. Consume it with the normal
+  // empty-snapshot path even though the draft save itself exhausted retries.
+  enqueueDraftSave(emptyDraftSnapshot(intent.snapshot, state.revision, state.persisted), intent.saver, 0)
+}
+
+function maybeConsumeSent(key: string, entry: Entry) {
+  const intent = entry.consume
+  if (!intent) return
+  if (!sameSnapshotVersion(entry.snapshot, intent.snapshot)) {
+    // A newer edit/attachment arrived while the sent version was saving.
+    entry.consume = undefined
+    return
+  }
+  if (entry.dirty || entry.inflight || entry.syncPending || entry.retries > 0 || entry.timer) return
+  entry.consume = undefined
+  const state = states.get(key)
+  if (!state || state.conflict) return
+  enqueueDraftSave(emptyDraftSnapshot(intent.snapshot, state.revision, state.persisted), intent.saver, 0)
 }
 
 function releaseEntry(key: string, entry: Entry) {
@@ -193,7 +262,6 @@ export function enqueueDraftSave(snapshot: DraftSnapshot, saver: DraftSaver, del
   if (state.revision === undefined && snapshot.revision !== undefined) state.revision = snapshot.revision
   if (!state.persisted && snapshot.persisted) state.persisted = true
   state.draftId = snapshot.draftId
-  const fingerprint = snapshotFingerprint(snapshot)
   if (state.failed) {
     if (state.failedFingerprint === failureFingerprint(snapshot)) {
       // Reopening/remounting the same failed content must not reset the retry
@@ -211,7 +279,17 @@ export function enqueueDraftSave(snapshot: DraftSnapshot, saver: DraftSaver, del
     return
   }
   const existing = entries.get(snapshot.key)
-  const isNewVersion = !existing || snapshotFingerprint(existing.snapshot) !== fingerprint
+  if (existing && sameSnapshotVersion(existing.snapshot, snapshot)) {
+    // Same effective version/content is idempotent: keep the existing timer,
+    // retry budget and in-flight work untouched.
+    return
+  }
+  if (!existing && state.saved && savedVersionMatches(state.saved, snapshot)) {
+    // The same settled content was re-enqueued (page remount/restore); it is
+    // already persisted, so do not produce another body write.
+    return
+  }
+  if (existing) existing.consume = undefined
   const entry: Entry = existing ?? {
     snapshot,
     saver,
@@ -224,12 +302,9 @@ export function enqueueDraftSave(snapshot: DraftSnapshot, saver: DraftSaver, del
   entry.snapshot = snapshot
   entry.saver = saver
   entry.dirty = true
-  if (isNewVersion) {
-    // A genuine new edit/attachment starts a fresh retry budget. A duplicate
-    // enqueue of the same snapshot keeps the existing backoff state.
-    entry.retries = 0
-    entry.syncRetries = 0
-  }
+  // A genuine new edit/attachment starts a fresh retry budget.
+  entry.retries = 0
+  entry.syncRetries = 0
   entries.set(snapshot.key, entry)
   writeStoredDraft(snapshot.key, localPayload(snapshot, true, state.revision ?? snapshot.revision))
 
@@ -269,6 +344,7 @@ async function runEntry(key: string, entry: Entry, state: DraftQueueState) {
       if (entry.snapshot === snapshot) {
         // Keep the local snapshot pending until the attachments have synced too.
         writeStoredDraft(key, localPayload(snapshot, entry.syncPending, state.revision))
+        if (!entry.syncPending && !entry.dirty) markSaved(state, snapshot)
       }
     } catch (error) {
       if (entry.released) return
@@ -313,6 +389,7 @@ async function runEntry(key: string, entry: Entry, state: DraftQueueState) {
       entry.syncRetries = 0
       if (entry.snapshot === snapshot && !entry.dirty) {
         entry.syncPending = false
+        markSaved(state, snapshot)
         writeStoredDraft(key, localPayload(snapshot, false, state.revision))
       }
     } catch (error) {
@@ -357,6 +434,7 @@ export async function flushDraft(key: string): Promise<void> {
       entry.inflight = undefined
     }
     if (entry.released) return
+    maybeConsumeSent(key, entry)
     releaseEntry(key, entry)
     if (entries.get(key) === entry && hasPendingWork(entry) && !state.conflict && !entry.timer) {
       void flushDraft(key)
@@ -394,38 +472,11 @@ function storedMatchesSnapshot(
   if (stored.editVersion !== undefined && snapshot.editVersion !== undefined) {
     if (stored.editVersion !== snapshot.editVersion) return false
   }
-  const content = snapshot.content as { text?: unknown }
-  const text = typeof content?.text === "string" ? content.text : snapshot.previewText
-  if (stored.content.text !== text) return false
-  if (stored.attachments.length !== snapshot.attachments.length) return false
-  const sentAttachments = snapshot.attachments as Array<{ id?: unknown; path?: unknown; filename?: unknown }>
-  for (let index = 0; index < sentAttachments.length; index += 1) {
-    const sent = sentAttachments[index]
-    const local = stored.attachments[index]
-    if (sent.id !== local.id || sent.path !== local.path || sent.filename !== local.filename) return false
-  }
-  return true
+  return draftContentFingerprint(stored.content, stored.attachments) === snapshotContentHash(snapshot)
 }
 
 function snapshotContentMatches(left: DraftSnapshot, right: DraftSnapshot) {
-  const leftText =
-    typeof (left.content as { text?: unknown })?.text === "string"
-      ? (left.content as { text: string }).text
-      : left.previewText
-  const rightText =
-    typeof (right.content as { text?: unknown })?.text === "string"
-      ? (right.content as { text: string }).text
-      : right.previewText
-  if (leftText !== rightText) return false
-  if (left.attachments.length !== right.attachments.length) return false
-  const leftAttachments = left.attachments as Array<{ id?: unknown; path?: unknown; filename?: unknown }>
-  const rightAttachments = right.attachments as Array<{ id?: unknown; path?: unknown; filename?: unknown }>
-  for (let index = 0; index < leftAttachments.length; index += 1) {
-    const a = leftAttachments[index]
-    const b = rightAttachments[index]
-    if (a.id !== b.id || a.path !== b.path || a.filename !== b.filename) return false
-  }
-  return true
+  return snapshotContentHash(left) === snapshotContentHash(right)
 }
 
 /**
@@ -449,7 +500,19 @@ export function completeDraftSend(input: {
   if (entry) {
     if (sentVersion === undefined || entry.snapshot.editVersion !== sentVersion) return false
     if (!snapshotContentMatches(entry.snapshot, sentSnapshot)) return false
-    if (entry.inflight || entry.syncPending || entry.retries > 0) return false
+    const busy =
+      entry.dirty ||
+      entry.inflight !== undefined ||
+      entry.syncPending ||
+      entry.retries > 0 ||
+      entry.timer !== undefined
+    if (busy) {
+      // The same sent version is still saving/syncing/backing off. Record the
+      // intent and consume it from the existing completion callback; newer
+      // edits will clear the intent instead.
+      entry.consume = { snapshot: sentSnapshot, saver }
+      return true
+    }
   } else {
     const stored = readStoredDraft(key)
     if (!stored) return false
@@ -457,18 +520,15 @@ export function completeDraftSend(input: {
     if (!storedMatchesSnapshot(stored, sentSnapshot)) return false
   }
   const stored = entry ? undefined : readStoredDraft(key)
-  const empty: DraftSnapshot = {
-    ...sentSnapshot,
-    content: { text: "", files: [], doc: { type: "doc", content: [{ type: "paragraph" }] } },
-    previewText: "",
-    nonEmpty: false,
-    attachments: [],
-    revision: stored?.revision ?? sentSnapshot.revision,
-    persisted: stored?.revision !== undefined || sentSnapshot.persisted,
-    editVersion: (sentVersion ?? 0) + 1,
-    at: Date.now(),
-  }
-  enqueueDraftSave(empty, saver, 0)
+  enqueueDraftSave(
+    emptyDraftSnapshot(
+      sentSnapshot,
+      stored?.revision ?? state?.revision ?? sentSnapshot.revision,
+      stored?.revision !== undefined || state?.persisted || sentSnapshot.persisted === true,
+    ),
+    saver,
+    0,
+  )
   return true
 }
 

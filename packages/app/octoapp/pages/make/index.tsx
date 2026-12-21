@@ -6016,8 +6016,9 @@ const sessionMessagesLoaded = createMemo(() => {
       snapshot: draftIdentity,
       snapshotText: rawText,
       snapshotAttachments: attachmentSnapshot,
+      snapshotDoc: docSnapshot,
       readDraft: () => currentTarget,
-      readComposer: () => ({ text: readComposer().text, attachments: attachments() }),
+      readComposer: () => ({ text: readComposer().text, attachments: attachments(), doc: promptDoc() }),
       disposed: () => draftDisposed,
     })
     const stillSameDraft = guard.stillSameDraft

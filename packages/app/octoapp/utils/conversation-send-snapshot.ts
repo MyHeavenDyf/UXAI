@@ -5,6 +5,8 @@
  * await. Later callbacks may only clear the composer, navigate, or restore
  * content when the same draft and the same composer content are still active.
  */
+import { draftContentFingerprint } from "./draft-queue"
+
 export type SendDraftIdentity = {
   draftId?: string
   generation?: number
@@ -51,7 +53,20 @@ export function composerStillMatches(input: {
   attachments: readonly SendComposerAttachment[]
   snapshotText: string
   snapshotAttachments: readonly SendComposerAttachment[]
+  doc?: unknown
+  snapshotDoc?: unknown
 }): boolean {
+  if (input.doc !== undefined && input.snapshotDoc !== undefined) {
+    const currentHash = draftContentFingerprint(
+      { text: input.text, files: [], doc: input.doc },
+      input.attachments,
+    )
+    const snapshotHash = draftContentFingerprint(
+      { text: input.snapshotText, files: [], doc: input.snapshotDoc },
+      input.snapshotAttachments,
+    )
+    if (currentHash !== snapshotHash) return false
+  }
   return input.text === input.snapshotText && sameAttachmentSet(input.attachments, input.snapshotAttachments)
 }
 
@@ -68,8 +83,9 @@ export function createComposerSendGuard(input: {
   snapshot: SendDraftIdentity | undefined
   snapshotText: string
   snapshotAttachments: readonly SendComposerAttachment[]
+  snapshotDoc?: unknown
   readDraft: () => SendDraftIdentity | undefined
-  readComposer: () => { text: string; attachments: readonly SendComposerAttachment[] }
+  readComposer: () => { text: string; attachments: readonly SendComposerAttachment[]; doc?: unknown }
   disposed?: () => boolean
 }) {
   let cleared = false
@@ -83,8 +99,10 @@ export function createComposerSendGuard(input: {
     return !composerStillMatches({
       text: current.text,
       attachments: current.attachments,
+      doc: current.doc,
       snapshotText: input.snapshotText,
       snapshotAttachments: input.snapshotAttachments,
+      snapshotDoc: input.snapshotDoc,
     })
   }
   return {

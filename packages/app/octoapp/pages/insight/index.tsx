@@ -2703,8 +2703,9 @@ function InsightContent() {
       snapshot: draftIdentity,
       snapshotText: composerText,
       snapshotAttachments: attachmentSnapshot,
+      snapshotDoc: doc,
       readDraft: () => currentTarget,
-      readComposer: () => ({ text: prompt(), attachments: attachments() }),
+      readComposer: () => ({ text: prompt(), attachments: attachments(), doc: promptDoc() }),
       disposed: () => draftDisposed,
     })
     const stillSameDraft = guard.stillSameDraft
