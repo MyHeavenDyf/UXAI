@@ -774,6 +774,7 @@ describe("注入埋点: 记忆注入耗时占上下文准备任务的比例", ()
       activeTools: {},
       injectDurationMs: 4,
       prepareDurationMs: 20,
+      stages: { skills: 1, environment: 2, instruction: 3, toModelMessages: 5 },
     }
     process.env.OCTO_MEMORY_DEBUG = "0"
     process.env.OCTO_MEMORY_DEBUG_DIR = tmp.path
@@ -789,6 +790,11 @@ describe("注入埋点: 记忆注入耗时占上下文准备任务的比例", ()
       expect(content).toContain("inject duration: 4 ms")
       expect(content).toContain("prepare duration:20 ms")
       expect(content).toContain("inject share:    20%")
+      // 其余上下文准备阶段逐段耗时
+      expect(content).toMatch(/stage skills\s+1 ms/)
+      expect(content).toMatch(/stage environment\s+2 ms/)
+      expect(content).toMatch(/stage instruction\s+3 ms/)
+      expect(content).toMatch(/stage toModelMessages\s+5 ms/)
     } finally {
       // preload 对整个测试进程设置了 OCTO_MEMORY_DEBUG=0,恢复原值而非删除
       process.env.OCTO_MEMORY_DEBUG = "0"
