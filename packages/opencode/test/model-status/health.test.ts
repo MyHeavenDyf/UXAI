@@ -570,6 +570,254 @@ describe("ModelStatusHealth", () => {
     })
   })
 
+  test("refresh discards targets fetched across a generation change and retries once", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      let listCalls = 0
+      let oldProbes = 0
+      let newProbes = 0
+      let signalStarted!: () => void
+      let releaseFirst!: () => void
+      const started = new Promise<void>((resolve) => (signalStarted = resolve))
+      const gate = new Promise<void>((resolve) => (releaseFirst = resolve))
+      const oldTarget = {
+        ...target({ modelID: "m1" }),
+        endpoint: {
+          url: "https://old.test/v1/models",
+          headers: {},
+          fetchImpl: async () => {
+            oldProbes += 1
+            return ok()
+          },
+        },
+      }
+      const newTarget = {
+        ...target({ modelID: "m1" }),
+        endpoint: {
+          url: "https://new.test/v1/models",
+          headers: {},
+          fetchImpl: async () => {
+            newProbes += 1
+            return ok()
+          },
+        },
+      }
+      const instance = ModelStatusHealth.createChecker({
+        ctx: ctx as never,
+        listTargets: async () => {
+          listCalls += 1
+          if (listCalls === 1) {
+            signalStarted()
+            await gate
+            return [oldTarget]
+          }
+          return [newTarget]
+        },
+      })
+      ModelStatusHealth.setChecker(ctx.directory, instance)
+      const pending = instance.refresh({ all: true })
+      await started
+      ModelStatus.invalidateHealth()
+      releaseFirst()
+      const tasks = await pending
+      expect(listCalls).toBe(2)
+      expect(oldProbes).toBe(0)
+      expect(tasks).toHaveLength(1)
+      await Bun.sleep(30)
+      expect(newProbes).toBe(1)
+      expect(ModelStatus.get(ModelKey.make("ascend", "m1"))?.availability).toBe("available")
+      instance.stop()
+    })
+  })
+
+  test("refresh stops when cancelled during target acquisition", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      let probes = 0
+      let signalStarted!: () => void
+      let release!: () => void
+      const started = new Promise<void>((resolve) => (signalStarted = resolve))
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      const instance = ModelStatusHealth.createChecker({
+        ctx: ctx as never,
+        listTargets: async () => {
+          signalStarted()
+          await gate
+          return [
+            {
+              ...target({ modelID: "m1" }),
+              endpoint: {
+                url: "https://old.test/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  return ok()
+                },
+              },
+            },
+          ]
+        },
+      })
+      ModelStatusHealth.setChecker(ctx.directory, instance)
+      const controller = new AbortController()
+      const pending = instance.refresh({ all: true, signal: controller.signal })
+      await started
+      controller.abort()
+      release()
+      expect(await pending).toEqual([])
+      expect(probes).toBe(0)
+      instance.stop()
+    })
+  })
+
+  test("refresh stops when the checker stops during target acquisition", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      let probes = 0
+      let signalStarted!: () => void
+      let release!: () => void
+      const started = new Promise<void>((resolve) => (signalStarted = resolve))
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      const instance = ModelStatusHealth.createChecker({
+        ctx: ctx as never,
+        listTargets: async () => {
+          signalStarted()
+          await gate
+          return [
+            {
+              ...target({ modelID: "m1" }),
+              endpoint: {
+                url: "https://old.test/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  return ok()
+                },
+              },
+            },
+          ]
+        },
+      })
+      ModelStatusHealth.setChecker(ctx.directory, instance)
+      const pending = instance.refresh({ all: true })
+      await started
+      instance.stop()
+      release()
+      expect(await pending).toEqual([])
+      expect(probes).toBe(0)
+    })
+  })
+
+  test("refresh stops after a second generation change during target acquisition", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      let listCalls = 0
+      let probes = 0
+      let startFirst!: () => void
+      let startSecond!: () => void
+      let releaseFirst!: () => void
+      let releaseSecond!: () => void
+      const firstStarted = new Promise<void>((resolve) => (startFirst = resolve))
+      const secondStarted = new Promise<void>((resolve) => (startSecond = resolve))
+      const firstGate = new Promise<void>((resolve) => (releaseFirst = resolve))
+      const secondGate = new Promise<void>((resolve) => (releaseSecond = resolve))
+      const instance = ModelStatusHealth.createChecker({
+        ctx: ctx as never,
+        listTargets: async () => {
+          listCalls += 1
+          if (listCalls === 1) {
+            startFirst()
+            await firstGate
+            return [target({ modelID: "m1" })]
+          }
+          if (listCalls === 2) {
+            startSecond()
+            await secondGate
+            return [target({ modelID: "m1" })]
+          }
+          return [
+            {
+              ...target({ modelID: "m1" }),
+              endpoint: {
+                url: "https://third.test/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  return ok()
+                },
+              },
+            },
+          ]
+        },
+      })
+      ModelStatusHealth.setChecker(ctx.directory, instance)
+      const pending = instance.refresh({ all: true })
+      await firstStarted
+      ModelStatus.invalidateHealth()
+      releaseFirst()
+      await secondStarted
+      ModelStatus.invalidateHealth()
+      releaseSecond()
+      expect(await pending).toEqual([])
+      expect(listCalls).toBe(2)
+      expect(probes).toBe(0)
+      instance.stop()
+    })
+  })
+
+  test("waitForTasks returns immediately when some requested tasks already completed", async () => {
+    await withInstance(async (ctx) => {
+      const models = [
+        target({ modelID: "m1" }),
+        target({ modelID: "m2", endpoint: { url: "https://other.test/v1/models", headers: {} } }),
+      ]
+      ModelStatus.registerModels(models.map((item) => ({ providerID: item.providerID, modelID: item.modelID })))
+      let releaseFirst!: () => void
+      let releaseSecond!: () => void
+      const firstGate = new Promise<void>((resolve) => (releaseFirst = resolve))
+      const secondGate = new Promise<void>((resolve) => (releaseSecond = resolve))
+      const instance = checker(ctx, models, async (url) => {
+        await (url.includes("other") ? secondGate : firstGate)
+        return ok()
+      })
+      const tasks = await instance.refresh({ all: true })
+      expect(tasks).toHaveLength(2)
+      releaseFirst()
+      await Bun.sleep(30)
+      expect(instance.inFlight()).toBe(1)
+      const result = await instance.waitForTasks(
+        tasks.map((task) => task.taskId),
+        200,
+      )
+      expect(result.timedOut).toBe(false)
+      expect(result.aborted).toBe(false)
+      expect(result.remaining).toHaveLength(1)
+      releaseSecond()
+      instance.stop()
+    })
+  })
+
+  test("waitForTasks returns immediately when all requested tasks already completed", async () => {
+    await withInstance(async (ctx) => {
+      const models = [
+        target({ modelID: "m1" }),
+        target({ modelID: "m2", endpoint: { url: "https://other.test/v1/models", headers: {} } }),
+      ]
+      ModelStatus.registerModels(models.map((item) => ({ providerID: item.providerID, modelID: item.modelID })))
+      const instance = checker(ctx, models, async () => ok())
+      const tasks = await instance.refresh({ all: true })
+      await Bun.sleep(40)
+      expect(instance.inFlight()).toBe(0)
+      const result = await instance.waitForTasks(
+        tasks.map((task) => task.taskId),
+        200,
+      )
+      expect(result.timedOut).toBe(false)
+      expect(result.remaining).toEqual([])
+      instance.stop()
+    })
+  })
+
   test("providers outside the probe whitelist are never probed", async () => {
     await withInstance(async (ctx) => {
       ModelStatus.registerModels([{ providerID: "anthropic", modelID: "m" }])

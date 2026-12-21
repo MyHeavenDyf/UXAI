@@ -48,6 +48,7 @@ export interface RefreshTask {
   providerInstanceId: string
   taskId: string
   reused: boolean
+  generation: number
 }
 
 export interface WaitResult {
@@ -299,9 +300,19 @@ export function createChecker(options: CheckerOptions): HealthChecker {
       if (at - lastManualAt < config().manualMinIntervalMs) return []
       lastManualAt = at
     }
-    const targets = await options.listTargets()
-    // 扫描期间可能已经 stop()（实例销毁）、功能被关闭或请求已取消：不能再发起探测。
-    if (stopped || !ModelStatus.enabled(ctx) || input.signal?.aborted) return []
+    let targets: ProbeTarget[] = []
+    let generationBefore = ModelStatus.healthGeneration(ctx)
+    // 目标获取是异步的：若期间健康代次被推进，旧目标属于过期配置，
+    // 不能拿来创建新代次探测。只在代次变化时重新获取一次最新目标。
+    for (let attempt = 0; ; attempt++) {
+      targets = await options.listTargets()
+      // 扫描期间可能已经 stop()（实例销毁）、功能被关闭或请求已取消：不能再发起探测。
+      if (stopped || !ModelStatus.enabled(ctx) || input.signal?.aborted) return []
+      const currentGeneration = ModelStatus.healthGeneration(ctx)
+      if (currentGeneration === generationBefore) break
+      if (attempt >= 1) return []
+      generationBefore = currentGeneration
+    }
     const wanted = new Set<string>()
     if (input.all) for (const target of targets) wanted.add(target.providerID)
     for (const id of input.providerInstanceIds ?? []) wanted.add(id)
@@ -342,7 +353,12 @@ export function createChecker(options: CheckerOptions): HealthChecker {
       // result will be rejected by the generation guard. Never reuse it.
       if (existing && existing.generation >= ModelStatus.healthGeneration(ctx)) {
         ModelStatus.recordCheck("reused")
-        result.push({ providerInstanceId, taskId: existing.taskId, reused: true })
+        result.push({
+          providerInstanceId,
+          taskId: existing.taskId,
+          reused: true,
+          generation: existing.generation,
+        })
         continue
       }
       if (existing) {
@@ -363,7 +379,7 @@ export function createChecker(options: CheckerOptions): HealthChecker {
       task.promise = runGroup(group, taskId, manual, taskGeneration, controller).catch((error) => {
         log.warn("probe task failed", { providerID: group[0].providerID, error: Redact.text(String(error)) })
       })
-      result.push({ providerInstanceId, taskId, reused: false })
+      result.push({ providerInstanceId, taskId, reused: false, generation: taskGeneration })
     }
     return result
   }
@@ -415,6 +431,12 @@ export function createChecker(options: CheckerOptions): HealthChecker {
       return { remaining: running().map((task) => task.taskId), timedOut: false, aborted: true }
     }
     const initial = running()
+    const runningIds = new Set(initial.map((task) => task.taskId))
+    // 有请求任务已经完成/被移除时立即返回剩余任务，让调用方先重新检查健康快照；
+    // 不能因为另一个任务还在运行就继续等待，否则会漏掉已经恢复的候选。
+    if ([...wanted].some((taskId) => !runningIds.has(taskId))) {
+      return { remaining: initial.map((task) => task.taskId), timedOut: false, aborted: false }
+    }
     if (!initial.length) return { remaining: [], timedOut: false, aborted: false }
     if (timeoutMs <= 0) {
       return { remaining: initial.map((task) => task.taskId), timedOut: true, aborted: false }

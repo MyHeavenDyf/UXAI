@@ -1778,6 +1778,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       let scopeChanged = false
       const kind = ModelRouting.speedKind(requirements.modalities)
 
+      const hasReadyCandidate = () =>
+        failure.waitable.some((key) =>
+          ModelRouting.healthAccepted(ModelStatus.routingSnapshot(key, ctx, kind)),
+        )
+
       const recovery = Effect.gen(function* () {
         let checker = ModelStatusHealth.getChecker(ctx.directory)
         if (!checker) {
@@ -1790,30 +1795,28 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           if (!checker)
             return { type: "failed" as const, outcome: "no-checker" as const, error: failure }
         }
-        const tasks = yield* Effect.promise(() =>
-          checker.refresh({ modelKeys: failure.waitable, exact: true, signal: controller.signal }),
-        )
-        stats.reused = tasks.filter((task) => task.reused).length
-        stats.started = tasks.filter((task) => !task.reused).length
-        if (!tasks.length)
+        let tasks: ModelStatusHealth.RefreshTask[] = []
+        let refreshAttempts = 0
+        let taskGeneration = 0
+        while (true) {
+          const generationBefore = ModelStatus.healthGeneration(ctx)
+          tasks = yield* Effect.promise(() =>
+            checker.refresh({ modelKeys: failure.waitable, exact: true, signal: controller.signal }),
+          )
+          taskGeneration = tasks.length ? Math.max(...tasks.map((task) => task.generation)) : 0
+          stats.reused += tasks.filter((task) => task.reused).length
+          stats.started += tasks.filter((task) => !task.reused).length
+          if (tasks.length > 0 || hasReadyCandidate()) break
+          const generationChanged = ModelStatus.healthGeneration(ctx) !== generationBefore
+          if (!generationChanged || controller.signal.aborted || refreshAttempts >= 1) break
+          refreshAttempts += 1
+        }
+        if (!tasks.length && !hasReadyCandidate())
           return { type: "failed" as const, outcome: "unprobeable" as const, error: failure }
         let remaining = tasks.map((task) => task.taskId)
+        let taskRefreshes = 0
         while (true) {
-          if (remaining.length > 0) {
-            const budget = deadline - performance.now()
-            if (budget <= 0)
-              return { type: "failed" as const, outcome: "timeout" as const, error: lastError }
-            const waited = yield* waitForHealthTasks(checker, remaining, budget, controller.signal)
-            if (waited.aborted)
-              return { type: "failed" as const, outcome: "timeout" as const, error: lastError }
-            remaining = waited.remaining
-            if (waited.timedOut)
-              return { type: "failed" as const, outcome: "timeout" as const, error: lastError }
-          }
-          const ready = failure.waitable.some((key) =>
-            ModelRouting.healthAccepted(ModelStatus.routingSnapshot(key, ctx, kind)),
-          )
-          if (ready) {
+          if (hasReadyCandidate()) {
             const attempt = yield* selectAuto(requirements, current, failure.scope).pipe(Effect.exit)
             if (Exit.isSuccess(attempt))
               return { type: "selected" as const, selected: attempt.value }
@@ -1833,8 +1836,34 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           const stillWaitable = failure.waitable.some((key) =>
             ModelRouting.healthWaitable(ModelStatus.routingSnapshot(key, ctx, kind)),
           )
-          if (!stillWaitable || remaining.length === 0)
+          if (!stillWaitable)
             return { type: "failed" as const, outcome: "failed" as const, error: lastError }
+          if (remaining.length === 0) {
+            // The in-flight task may have been replaced by a newer generation. Adopt
+            // its replacement once; do not start a fresh probing loop.
+            if (taskRefreshes >= 1 || ModelStatus.healthGeneration(ctx) <= taskGeneration)
+              return { type: "failed" as const, outcome: "failed" as const, error: lastError }
+            taskRefreshes += 1
+            const next = yield* Effect.promise(() =>
+              checker.refresh({ modelKeys: failure.waitable, exact: true, signal: controller.signal }),
+            )
+            taskGeneration = next.length ? Math.max(...next.map((task) => task.generation)) : taskGeneration
+            stats.reused += next.filter((task) => task.reused).length
+            stats.started += next.filter((task) => !task.reused).length
+            remaining = next.map((task) => task.taskId)
+            if (!remaining.length && !hasReadyCandidate())
+              return { type: "failed" as const, outcome: "failed" as const, error: lastError }
+            continue
+          }
+          const budget = deadline - performance.now()
+          if (budget <= 0)
+            return { type: "failed" as const, outcome: "timeout" as const, error: lastError }
+          const waited = yield* waitForHealthTasks(checker, remaining, budget, controller.signal)
+          if (waited.aborted)
+            return { type: "failed" as const, outcome: "timeout" as const, error: lastError }
+          remaining = waited.remaining
+          if (waited.timedOut)
+            return { type: "failed" as const, outcome: "timeout" as const, error: lastError }
         }
       })
 
@@ -1898,7 +1927,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       recoverHealth = false,
     ) {
       if (ModelRouting.isAuto({ providerID, modelID })) {
-        const requirements = autoRequirements ?? {
+        const requirements: ModelRouting.Requirements = autoRequirements ?? {
           modalities: new Set(["text"]),
           tools: true,
           inputTokens: 0,
