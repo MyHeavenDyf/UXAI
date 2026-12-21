@@ -16,6 +16,7 @@ import {
   getSessionVariantPreference,
   getSessionVariantMemory,
   getSessionVariantSnapshot,
+  mergeModelVariants,
   resolveModelVariant,
 } from "./model-variant"
 import { createModelSelection } from "./model-selection"
@@ -289,13 +290,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         const candidates = autoCandidates()
         const base = candidates[0] ?? models.list()[0]
         if (!base) return undefined
+        const variants = mergeModelVariants([{ none: {} }, ...candidates.map((model) => model.variants)])
         return {
           ...base,
           id: "auto",
           name: autoLabel(),
           candidates: candidates.map((model) => `${model.provider.id}/${model.id}`),
           isExternal: false,
-          variants: {},
+          variants,
           capabilities: {
             ...base.capabilities,
             toolcall: candidates.some((model) => model.capabilities.toolcall),
@@ -449,10 +451,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         configured,
         selected,
         current() {
+          const item = current()
           return resolveModelVariant({
             variants: this.list(),
             selected: this.selected(),
             configured: this.configured(),
+            preserveOff: item?.provider.id === "auto" && item?.id === "auto",
           })
         },
         list() {
@@ -485,10 +489,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         cycle() {
           const items = this.list()
           if (items.length === 0) return
+          const item = current()
           const next = cycleModelVariant({
             variants: items,
             selected: this.selected(),
             configured: this.configured(),
+            preserveOff: item?.provider.id === "auto" && item?.id === "auto",
           })
           if (next === undefined) return
           this.set(next)

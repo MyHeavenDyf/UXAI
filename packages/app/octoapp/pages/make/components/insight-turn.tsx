@@ -566,6 +566,7 @@ export function InsightTurn(props: {
     messages: (id: string) => Promise<Array<{ info: { id: string; role: string; parentID?: string; time: { created: number } }; parts: { type: string }[] }>>
     since: number
     enabled: () => boolean
+    reported?: (key: string) => boolean
     send: (sessionID: string, key: string) => void
   }
   /** link 卡片 gts/gts-ep 监听（卡片名以 .gts/.gts-ep 结尾时归档指向的 html 文件）*/
@@ -1464,17 +1465,32 @@ const stateStatus = state.status as string | undefined
 
     const startedAt = msgStore?.[sessionID]?.find((message) => message.id === messageID)?.time.created
     if (startedAt === undefined) return log("02 跳过：缺少用户消息时间")
+    // 前置去重:已报告过的轮次直接跳过(切入 session 重挂时不再跑 collect/parse 重活)
+    if (notification.reported?.(turn)) return log("07 跳过：本轮已提交(前置去重)")
     const childIDs = new Set(subtasks().filter((task) => task.status === "done" && task.subSessionID).map((task) => task.subSessionID))
     const completed = last.time.completed
     const baseline = isLatestTurn() ? notification.baseline(messageID) : undefined
-    const rootParts: TurnPart[] = [...(partStore?.[messageID] ?? []), ...assistantParts()]
-    const children = [...childIDs].map(id => ({
-      id,
-      cached: (msgStore?.[id] ?? []).map(info => ({ info, parts: [...(partStore?.[info.id] ?? [])] })),
-    }))
     log("02 前置检查通过，已完成子任务数=" + childIDs.size)
     let current = true
     onCleanup(() => { current = false })
+
+    const deferNotice = (fn: () => void) => {
+      if (typeof requestIdleCallback === "function") {
+        const idleId = requestIdleCallback(() => { if (current) fn() })
+        onCleanup(() => cancelIdleCallback(idleId))
+      } else {
+        const timerId = setTimeout(() => { if (current) fn() }, 0)
+        onCleanup(() => clearTimeout(timerId))
+      }
+    }
+
+    deferNotice(() => {
+      const rootParts: TurnPart[] = [...(partStore?.[messageID] ?? []), ...assistantParts()]
+      const children = [...childIDs].map(id => ({
+        id,
+        cached: (msgStore?.[id] ?? []).map(info => ({ info, parts: [...(partStore?.[info.id] ?? [])] })),
+      }))
+      log("02 开始 collect(空闲)")
 
     const collect = (id: string, records: TurnPart[]) => {
       const previews = new Set<string>()
@@ -1547,6 +1563,7 @@ const stateStatus = state.status as string | undefined
       log("06 工程判定通过，工程数=" + notice.projects.length)
       notification.send(sessionID, notice.key)
     }).catch(() => console.warn("[Design 交付通知]", turn, "05 工程查询或通知回调异常"))
+    }) // deferNotice end
   })
 
   // 自动保存 artifact 到磁盘（生成时立即触发，不等待用户点击）
@@ -1643,8 +1660,6 @@ const stateStatus = state.status as string | undefined
       data-turn-id={props.messageID}
       style={{
         "user-select": "text",
-        "content-visibility": showGenerating() ? undefined : "auto",
-        "contain-intrinsic-size": showGenerating() ? undefined : "auto 600px",
       }}
     >
       {/* 自动压缩回填轮:不显示用户气泡,以分割线提示续跑 */}

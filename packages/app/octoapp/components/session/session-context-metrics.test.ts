@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test"
-import type { Message } from "@opencode-ai/sdk/v2/client"
+import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2/client"
 import {
+  getOffVariantNotice,
   getSessionContextMetrics,
   isContextEstimateForMessage,
   isContextEstimateForModel,
   resolveContextEstimateModel,
   selectContextEstimateModel,
+  variantNoticeKey,
 } from "./session-context-metrics"
 
 const assistant = (
@@ -202,5 +204,160 @@ describe("selectContextEstimateModel", () => {
         hasActiveChild: false,
       }),
     ).toEqual({ providerID: "anthropic", modelID: "claude" })
+  })
+})
+
+describe("getOffVariantNotice", () => {
+  const noticeMessages = (requested: string | undefined, actual: string | undefined, modelID = "m") => {
+    const user = {
+      id: "u1",
+      role: "user",
+      model: { providerID: "auto", modelID: "auto", variant: requested },
+    } as unknown as Message
+    const assistant = {
+      id: "a1",
+      role: "assistant",
+      parentID: "u1",
+      providerID: "p",
+      modelID,
+      variant: actual,
+    } as unknown as AssistantMessage
+    return { messages: [user, assistant], assistant }
+  }
+  const providers = (model: Record<string, unknown>) => [
+    {
+      id: "p",
+      models: { m: { limit: { context: 1000 }, ...model } },
+    },
+  ]
+
+  test("reports unsupported Off only from the final assistant model", () => {
+    const { messages, assistant } = noticeMessages("none", undefined)
+    expect(
+      getOffVariantNotice({
+        messages,
+        message: assistant,
+        providers: providers({ capabilities: { reasoning: true }, variants: { high: {}, max: {} } }),
+      }),
+    ).toBe("off-unsupported")
+  })
+
+  test("reports model-default when Off support cannot be confirmed", () => {
+    const off = noticeMessages("off", undefined)
+    expect(
+      getOffVariantNotice({
+        messages: off.messages,
+        message: off.assistant,
+        providers: providers({ capabilities: { reasoning: true }, variants: {} }),
+      }),
+    ).toBe("model-default")
+    const missing = noticeMessages("none", undefined)
+    expect(
+      getOffVariantNotice({
+        messages: missing.messages,
+        message: missing.assistant,
+        providers: [{ id: "p", models: {} }],
+      }),
+    ).toBe("model-default")
+  })
+
+  test("shows no notice when Off was applied or the model does not reason", () => {
+    for (const [actual, model] of [
+      ["none", { capabilities: { reasoning: true }, variants: { none: {}, high: {} } }],
+      ["off", { capabilities: { reasoning: true }, variants: { off: {} } }],
+      [undefined, { capabilities: { reasoning: false }, variants: {} }],
+    ] as const) {
+      const { messages, assistant } = noticeMessages("none", actual)
+      expect(
+        getOffVariantNotice({
+          messages,
+          message: assistant,
+          providers: providers(model),
+        }),
+      ).toBeUndefined()
+    }
+  })
+
+  test("ignores non-Off requests and incomplete message history", () => {
+    const max = noticeMessages("max", "max")
+    expect(
+      getOffVariantNotice({
+        messages: max.messages,
+        message: max.assistant,
+        providers: providers({ capabilities: { reasoning: true }, variants: { high: {}, max: {} } }),
+      }),
+    ).toBeUndefined()
+    expect(
+      getOffVariantNotice({
+        messages: [max.messages[1]!],
+        message: max.assistant,
+        providers: providers({ capabilities: { reasoning: true }, variants: { high: {} } }),
+      }),
+    ).toBeUndefined()
+  })
+
+  test("uses the final assistant model after failover", () => {
+    const final = noticeMessages("none", undefined, "b")
+    expect(
+      getOffVariantNotice({
+        messages: final.messages,
+        message: final.assistant,
+        providers: [
+          {
+            id: "p",
+            models: {
+              a: {
+                limit: { context: 1000 },
+                capabilities: { reasoning: true },
+                variants: { none: {} },
+              },
+              b: {
+                limit: { context: 1000 },
+                capabilities: { reasoning: true },
+                variants: { high: {} },
+              },
+            },
+          },
+        ],
+      }),
+    ).toBe("off-unsupported")
+  })
+
+  test("reports ordinary mode when a thinking request lands on a non-reasoning model", () => {
+    const list = noticeMessages("max", "none")
+    expect(
+      getOffVariantNotice({
+        messages: list.messages,
+        message: list.assistant,
+        providers: providers({ capabilities: { reasoning: false }, variants: {} }),
+      }),
+    ).toBe("thinking-unsupported")
+    const onlyOff = noticeMessages("high", "none")
+    expect(
+      getOffVariantNotice({
+        messages: onlyOff.messages,
+        message: onlyOff.assistant,
+        providers: providers({ capabilities: { reasoning: true }, variants: { none: {} } }),
+      }),
+    ).toBe("thinking-unsupported")
+  })
+
+  test("shows no thinking notice when the final model supports thinking", () => {
+    for (const variants of [{}, { high: {} }, { none: {}, high: {} }]) {
+      const list = noticeMessages("max", "high")
+      expect(
+        getOffVariantNotice({
+          messages: list.messages,
+          message: list.assistant,
+          providers: providers({ capabilities: { reasoning: true }, variants }),
+        }),
+      ).toBeUndefined()
+    }
+  })
+
+  test("maps notices to the corresponding i18n keys", () => {
+    expect(variantNoticeKey("off-unsupported")).toBe("context.variant.offUnsupported")
+    expect(variantNoticeKey("thinking-unsupported")).toBe("context.variant.thinkingUnsupported")
+    expect(variantNoticeKey("model-default")).toBe("context.variant.modelDefault")
   })
 })

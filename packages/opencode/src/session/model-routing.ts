@@ -8,6 +8,7 @@ import { ModelStatusClassify } from "@/model-status/classify"
 import { InstanceState } from "@/effect/instance-state"
 import { Token } from "@/util/token"
 import { usable } from "./overflow"
+import { isOffVariant, isThinkingVariant, supportsThinking, supportsVariant } from "./model-variant"
 import type { LLM } from "./llm"
 
 export const AUTO = { providerID: "auto", modelID: "auto" } as const
@@ -23,6 +24,7 @@ export type Requirements = {
   outputTokens: number
   npm?: string
   candidates?: readonly string[]
+  variant?: string
   seed?: string
 }
 
@@ -63,6 +65,7 @@ export function requirements(input: LLM.StreamInput): Requirements {
     outputTokens: Math.min(ProviderTransform.maxOutputTokens(input.model), 1024),
     npm: input.model.api.npm,
     candidates: input.user.model.candidates,
+    variant: input.user.model.variant,
     seed: input.sessionID,
   }
 }
@@ -88,6 +91,8 @@ type Candidate = {
   capacitySafe: boolean
   usable: number
   suspectedSlow: boolean
+  variantSupported: boolean
+  thinkingSupported: boolean
 }
 
 type RejectKind = "blocked" | "invalid"
@@ -188,7 +193,22 @@ function evaluate(
       ? h.ttftMs + (Math.min(req.outputTokens, req.tools ? 1024 : 512) / h.tokensPerSecond) * 1000
       : null
   const ttftFallback = fresh && h.ttftMs !== null && ect === null ? h.ttftMs : null
-  return { candidate: { model, key, tier, ect, ttftFallback, capacitySafe, usable: usableTokens, suspectedSlow } }
+  const variantSupported = supportsVariant(model, req.variant)
+  const thinkingSupported = supportsThinking(model)
+  return {
+    candidate: {
+      model,
+      key,
+      tier,
+      ect,
+      ttftFallback,
+      capacitySafe,
+      usable: usableTokens,
+      suspectedSlow,
+      variantSupported,
+      thinkingSupported,
+    },
+  }
 }
 
 function hash(value: string) {
@@ -211,9 +231,19 @@ function explore(
   first: boolean,
   kind: SpeedKind | undefined,
   inputTokens: number,
+  variant?: string,
 ) {
   if (!seed || !first || !sorted.length || kind === undefined || inputTokens > 16_000) return sorted
-  const green = sorted.filter((item) => item.tier < 2 && !item.suspectedSlow)
+  // 用户明确指定档位且存在匹配候选时，首次探索只能在匹配范围内进行，
+  // 不能把已满足档位约束的首选模型替换成不匹配的模型。
+  const thinking = isThinkingVariant(variant)
+  const thinkingScope = thinking && sorted.some((item) => item.thinkingSupported)
+  const scope = thinkingScope
+    ? sorted.filter((item) => item.thinkingSupported)
+    : variant && sorted.some((item) => item.variantSupported)
+      ? sorted.filter((item) => item.variantSupported)
+      : sorted
+  const green = scope.filter((item) => item.tier < 2 && !item.suspectedSlow)
   const accumulable = green.filter((item) => !item.model.capabilities.reasoning)
   if (!accumulable.length) return sorted
   if (accumulable.some((item) => item.ect !== null || item.ttftFallback !== null)) return sorted
@@ -269,11 +299,18 @@ function sortPool(
 ) {
   const healthRank = (item: Candidate) => (item.tier === 2 ? 2 : 0)
   const speedRank = (item: Candidate) => (item.ect !== null ? 0 : item.ttftFallback !== null ? 1 : 2)
+  const variantRank = (item: Candidate) => (item.variantSupported ? 0 : 1)
+  const thinkingRank = (item: Candidate) => (item.thinkingSupported ? 0 : 1)
+  const off = isOffVariant(req.variant)
+  const thinking = isThinkingVariant(req.variant)
   const compare = (a: Candidate, b: Candidate) =>
     healthRank(a) - healthRank(b) ||
     Number(a.suspectedSlow) - Number(b.suspectedSlow) ||
+    (off ? variantRank(a) - variantRank(b) : 0) ||
+    (thinking ? thinkingRank(a) - thinkingRank(b) : 0) ||
     speedRank(a) - speedRank(b) ||
     (speedRank(a) === 0 ? (a.ect ?? 0) - (b.ect ?? 0) : speedRank(a) === 1 ? (a.ttftFallback ?? 0) - (b.ttftFallback ?? 0) : 0) ||
+    (off ? 0 : variantRank(a) - variantRank(b)) ||
     a.tier - b.tier ||
     a.key.localeCompare(b.key)
   const sorted = poolSafe
@@ -284,17 +321,22 @@ function sortPool(
   let result = sorted
   if (currentItem && currentItem.tier < 2 && !currentItem.suspectedSlow) {
     const winner = sorted[0]
+    // Off 是明确的关闭思考意图：当前模型无法关闭时切换到可关闭的候选。
+    const mustSwitchOff = off && !currentItem.variantSupported && winner?.variantSupported === true
+    // 明确开启思考时，当前非推理模型应让位给可用的推理模型。
+    const mustSwitchThinking =
+      thinking && !currentItem.thinkingSupported && winner?.thinkingSupported === true
     const credible = currentItem.ect !== null && winner.ect !== null
     const switchForSpeed =
       credible &&
       winner.ect! < currentItem.ect! * (1 - SPEED_SWITCH_RATIO) &&
       currentItem.ect! - winner.ect! >= SPEED_SWITCH_MIN_SAVING_MS
-    if (currentItem.key !== winner.key && !switchForSpeed) {
+    if (currentItem.key !== winner.key && !switchForSpeed && !mustSwitchOff && !mustSwitchThinking) {
       result = [currentItem, ...sorted.filter((item) => item.key !== currentItem.key)]
     }
   }
   if (current) return result
-  return explore(result, req.seed, attempted.size === 0, kind, req.inputTokens)
+  return explore(result, req.seed, attempted.size === 0, kind, req.inputTokens, req.variant)
 }
 
 export const select = (

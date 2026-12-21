@@ -107,14 +107,19 @@ function defer<T>() {
   return { promise, resolve }
 }
 
-const user = Effect.fn("TestSession.user")(function* (sessionID: SessionID, text: string, agentName = "build") {
+const user = Effect.fn("TestSession.user")(function* (
+  sessionID: SessionID,
+  text: string,
+  model: MessageV2.User["model"] = ref,
+  agentName = "build",
+) {
   const session = yield* Session.Service
   const msg = yield* session.updateMessage({
     id: MessageID.ascending(),
     role: "user",
     sessionID,
     agent: agentName,
-    model: ref,
+    model,
     time: { created: Date.now() },
   })
   yield* session.updatePart({
@@ -190,17 +195,20 @@ const depsWithoutLLM = Layer.mergeAll(
   status,
 ).pipe(Layer.provideMerge(infra))
 
-function fakeLLM(events: LLM.Event[]) {
+function fakeLLM(events: LLM.Event[], onStream?: (input: LLM.StreamInput) => void) {
   return Layer.succeed(
     LLM.Service,
     LLM.Service.of({
-      stream: () => Stream.fromIterable(events),
+      stream: (input) => {
+        onStream?.(input)
+        return Stream.fromIterable(events)
+      },
     }),
   )
 }
 
-function fakeLLMEnv(events: LLM.Event[]) {
-  const llm = fakeLLM(events)
+function fakeLLMEnv(events: LLM.Event[], onStream?: (input: LLM.StreamInput) => void) {
+  const llm = fakeLLM(events, onStream)
   return Layer.mergeAll(
     TestLLMServer.layer,
     SessionProcessor.layer.pipe(
@@ -1223,7 +1231,7 @@ it.live("session.processor effect tests thinking_cleared history is isolated fro
         const { processors, session, provider } = yield* boot()
         const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
         const chat = yield* session.create({})
-        const parent = yield* user(chat.id, "thinking split", "octo_make")
+        const parent = yield* user(chat.id, "thinking split", ref, "octo_make")
         const msg = yield* assistant(chat.id, parent.id, path.resolve(dir), "octo_make")
         const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
         const chunk = (delta: Record<string, unknown>) => ({
@@ -1299,7 +1307,7 @@ it.live("session.processor effect tests thinking_cleared history is isolated fro
           expect(modelMessageSchema.safeParse(message).success).toBe(true)
         }
 
-        const nextUser = yield* user(chat.id, "continue", "octo_make")
+        const nextUser = yield* user(chat.id, "continue", ref, "octo_make")
         const nextMsg = yield* assistant(chat.id, nextUser.id, path.resolve(dir), "octo_make")
         const nextHandle = yield* processors.create({ assistantMessage: nextMsg, sessionID: chat.id, model: mdl })
         yield* llm.text("ok")
@@ -1320,7 +1328,7 @@ it.live("session.processor effect tests thinking_cleared history is isolated fro
         expect(nextHandle.message.error).toBeUndefined()
         expect(yield* llm.calls).toBe(2)
 
-        const thirdUser = yield* user(chat.id, "third turn", "octo_make")
+        const thirdUser = yield* user(chat.id, "third turn", ref, "octo_make")
         const thirdMsg = yield* assistant(chat.id, thirdUser.id, path.resolve(dir), "octo_make")
         const thirdHandle = yield* processors.create({
           assistantMessage: thirdMsg,
@@ -1343,6 +1351,88 @@ it.live("session.processor effect tests thinking_cleared history is isolated fro
         })
         expect(thirdHandle.message.error).toBeUndefined()
         expect(yield* llm.calls).toBe(3)
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
+const selectedEvents = [
+  { type: "text-start", id: "txt-0" } as LLM.Event,
+  { type: "text-delta", id: "txt-0", text: "ok" } as LLM.Event,
+  { type: "text-end", id: "txt-0" } as LLM.Event,
+]
+
+const itSelected = testEffect(
+  fakeLLMEnv(selectedEvents, (input) => input.onModelSelected?.(input.model, "high")),
+)
+
+itSelected.live("Auto records the effective variant without overwriting user preference", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi", {
+          providerID: ProviderID.make("auto"),
+          modelID: ModelID.make("auto"),
+          variant: "none",
+        })
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.variant = "none"
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+        yield* handle.process({
+          user: parent,
+          sessionID: chat.id,
+          model: mdl,
+          agent: agent(),
+          system: [],
+          messages: [{ role: "user", content: "hi" }],
+          tools: {},
+        })
+        expect(parent.model.variant).toBe("none")
+        expect(handle.message.variant).toBe("high")
+        const stored = (yield* session.messages({ sessionID: chat.id })).find((item) => item.info.id === msg.id)
+        expect(stored?.info.role).toBe("assistant")
+        if (stored?.info.role === "assistant") expect(stored.info.variant).toBe("high")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
+const itUnknownSelected = testEffect(
+  fakeLLMEnv(selectedEvents, (input) => input.onModelSelected?.(input.model, undefined)),
+)
+
+itUnknownSelected.live("Auto leaves the effective variant unset when it cannot be confirmed", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi", {
+          providerID: ProviderID.make("auto"),
+          modelID: ModelID.make("auto"),
+          variant: "none",
+        })
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.variant = "none"
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+        yield* handle.process({
+          user: parent,
+          sessionID: chat.id,
+          model: mdl,
+          agent: agent(),
+          system: [],
+          messages: [{ role: "user", content: "hi" }],
+          tools: {},
+        })
+        expect(parent.model.variant).toBe("none")
+        expect(handle.message.variant).toBeUndefined()
+        const stored = (yield* session.messages({ sessionID: chat.id })).find((item) => item.info.id === msg.id)
+        expect(stored?.info.role).toBe("assistant")
+        if (stored?.info.role === "assistant") expect(stored.info.variant).toBeUndefined()
       }),
     { git: true, config: (url) => providerCfg(url) },
   ),
