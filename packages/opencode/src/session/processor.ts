@@ -790,6 +790,7 @@ export const layer: Layer.Layer<
             return
 
           case "finish":
+            if (!ctx.assistantMessage.finish) ctx.assistantMessage.finish = value.finishReason
             return
 
           default:
@@ -1022,6 +1023,19 @@ export const layer: Layer.Layer<
               Stream.takeUntil(() => ctx.needsCompaction || !!ctx.assistantMessage.error),
               Stream.runDrain,
             )
+            if (
+              !ctx.needsCompaction &&
+              !ctx.blocked &&
+              !ctx.assistantMessage.error &&
+              !aborted &&
+              !ctx.streamProgress.finish
+            ) {
+              yield* Effect.fail(
+                new MessageV2.StreamIncompleteError({
+                  message: "Response stream ended without a finish reason.",
+                }).toObject(),
+              )
+            }
           }).pipe(
             Effect.onInterrupt(() =>
               Effect.gen(function* () {
@@ -1049,6 +1063,8 @@ export const layer: Layer.Layer<
                     providerID: ctx.model.providerID,
                     modelID: ctx.model.id,
                     firstContent: ctx.streamProgress.firstContent,
+                    finishStep: ctx.streamProgress.finishStep,
+                    finish: ctx.streamProgress.finish,
                     finishEvent: ctx.streamProgress.finishEvent,
                     toolState: ctx.streamProgress.toolState,
                     committed: ctx.streamProgress.committed,
@@ -1103,7 +1119,7 @@ export const layer: Layer.Layer<
                     recoveryResult =
                       !ctx.assistantMessage.error &&
                       ctx.assistantMessage.finish !== "error" &&
-                      ctx.streamProgress.finishEvent
+                      ctx.streamProgress.finish
                         ? "recovered"
                         : "unconfirmed"
                   }

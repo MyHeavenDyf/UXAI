@@ -296,6 +296,19 @@ describe("session.retry.retryable", () => {
     expect(SessionRetry.retryable(rateResult, retryProvider)).toBeDefined()
   })
 
+  test("maps nested AbortError to non-retryable cancellation even with retryable outer status", () => {
+    const error = new APICallError({
+      message: "provider unavailable",
+      url: "https://example.test/v1/chat/completions",
+      requestBodyValues: {},
+      statusCode: 503,
+      cause: new DOMException("Aborted", "AbortError"),
+    })
+    const result = MessageV2.fromError(error, { providerID })
+    expect(MessageV2.AbortedError.isInstance(result)).toBe(true)
+    expect(SessionRetry.retryable(result, retryProvider)).toBeUndefined()
+  })
+
   test("does not retry context overflow errors", () => {
     const error = new MessageV2.ContextOverflowError({
       message: "Input exceeds context window of this model",

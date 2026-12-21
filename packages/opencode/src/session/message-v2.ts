@@ -1415,6 +1415,11 @@ export function fromError(
         },
         { cause: e },
       ).toObject()
+    case ProviderError.isCancelled(e):
+      return new AbortedError(
+        { message: e instanceof Error ? e.message : "Aborted" },
+        { cause: e },
+      ).toObject()
     case ProviderError.isStreamIncomplete(e):
       return new StreamIncompleteError(
         { message: "Response stream ended without a finish reason." },

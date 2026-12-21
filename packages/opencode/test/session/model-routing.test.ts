@@ -458,6 +458,13 @@ describe("Auto hard filters and deterministic health tiers", () => {
         cause: { name: "AI_InvalidResponseDataError", message: "Response stream ended without a finish reason." },
       }),
     ).toBe(false)
+    expect(
+      ModelRouting.recoverable({
+        statusCode: 503,
+        message: "provider unavailable",
+        cause: { name: "AbortError", message: "Aborted" },
+      }),
+    ).toBe(false)
   })
 
   test("connection resets can recover without broadening auth, certificate, offline or cancel retries", () => {

@@ -439,7 +439,7 @@ export function recoverable(error: unknown) {
   const extracted = ModelStatusClassify.extract(error)
   if (extracted.aborted) return false
   const classification = ModelStatusClassify.classify(extracted)
-  if (classification.kind === "definitive") return false
+  if (classification.kind === "ignore" || classification.kind === "definitive") return false
   if (classification.kind === "stream_incomplete") return true
   if (/content[_ -]?(filter|policy)|safety|refusal/i.test(`${extracted.name ?? ""} ${extracted.message ?? ""}`))
     return false

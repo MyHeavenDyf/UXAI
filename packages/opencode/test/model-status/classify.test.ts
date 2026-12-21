@@ -39,6 +39,9 @@ describe("ModelStatusClassify", () => {
   test("explicit cancellation, auth and rate limits win over stream-incomplete text", () => {
     const message = "Response stream ended without a finish reason."
     expect(classify({ name: "AbortError", aborted: true, message })).toEqual({ kind: "ignore" })
+    expect(classify({ statusCode: 503, message: "provider unavailable", cause: { name: "AbortError" } })).toEqual({
+      kind: "ignore",
+    })
     expect(classify({ statusCode: 401, message })).toEqual({
       kind: "definitive",
       reasonCode: "AUTH_FAILED",

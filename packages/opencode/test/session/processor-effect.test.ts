@@ -1233,6 +1233,46 @@ const itFake = testEffect(
     { type: "text-start", id: "txt-0" } as LLM.Event,
     { type: "text-delta", id: "txt-0", text: "ok" } as LLM.Event,
     { type: "text-end", id: "txt-0" } as LLM.Event,
+    {
+      type: "finish-step",
+      finishReason: "stop",
+      rawFinishReason: "stop",
+      response: { id: "res", modelId: "test-model", timestamp: new Date() },
+      providerMetadata: undefined,
+      usage: {
+        inputTokens: 1,
+        outputTokens: 1,
+        totalTokens: 2,
+        inputTokenDetails: {
+          noCacheTokens: undefined,
+          cacheReadTokens: undefined,
+          cacheWriteTokens: undefined,
+        },
+        outputTokenDetails: {
+          textTokens: undefined,
+          reasoningTokens: undefined,
+        },
+      },
+    } as LLM.Event,
+    {
+      type: "finish",
+      finishReason: "stop",
+      rawFinishReason: "stop",
+      totalUsage: {
+        inputTokens: 1,
+        outputTokens: 1,
+        totalTokens: 2,
+        inputTokenDetails: {
+          noCacheTokens: undefined,
+          cacheReadTokens: undefined,
+          cacheWriteTokens: undefined,
+        },
+        outputTokenDetails: {
+          textTokens: undefined,
+          reasoningTokens: undefined,
+        },
+      },
+    } as LLM.Event,
   ]),
 )
 
@@ -1558,8 +1598,11 @@ it.live("stream incomplete before first content retries and recovers without dup
         expect(line).toContain("retrying=true")
         expect(line).toContain("recoveryResult=recovered")
         expect(line).toContain("firstContent=false")
+        expect(line).toContain("finishStep=false")
+        expect(line).toContain("finish=false")
         expect(line).toContain("finishEvent=false")
         expect(line).toContain("toolState=none")
+        expect(line).toContain("committed=false")
         expect(line).toContain("exceptionType=AI_InvalidResponseDataError")
       }),
     { git: true, config: (url) => providerCfg(url) },
@@ -1782,10 +1825,6 @@ it.live("stream incomplete after tool execution does not retry or repeat side ef
 
 const finishStepSequence = fakeLLMSequence([
   [
-    { type: "start" } as LLM.Event,
-    { type: "text-start", id: "txt-0" } as LLM.Event,
-    { type: "text-delta", id: "txt-0", text: "ok" } as LLM.Event,
-    { type: "text-end", id: "txt-0" } as LLM.Event,
     {
       type: "finish-step",
       finishReason: "stop",
@@ -1807,19 +1846,12 @@ const finishStepSequence = fakeLLMSequence([
         },
       },
     } as LLM.Event,
-    {
-      type: "error",
-      error: new InvalidResponseDataError({
-        data: undefined,
-        message: "Response stream ended without a finish reason.",
-      }),
-    } as LLM.Event,
   ],
 ])
 
 const itFinishStep = testEffect(finishStepSequence.layer)
 
-itFinishStep.live("stream incomplete after a committed step does not replay the original request", () =>
+itFinishStep.live("committed finish-step without a final finish stops replay", () =>
   provideTmpdirServer(
     ({ dir }) =>
       Effect.gen(function* () {
@@ -1844,7 +1876,7 @@ itFinishStep.live("stream incomplete after a committed step does not replay the 
   30_000,
 )
 
-const unconfirmedSequence = fakeLLMSequence([
+const noFinalFinishSequence = fakeLLMSequence([
   [
     {
       type: "error",
@@ -1862,9 +1894,9 @@ const unconfirmedSequence = fakeLLMSequence([
   ],
 ])
 
-const itUnconfirmed = testEffect(unconfirmedSequence.layer)
+const itNoFinalFinish = testEffect(noFinalFinishSequence.layer)
 
-itUnconfirmed.live("a successful exit without a finish event is not reported as recovered", () =>
+itNoFinalFinish.live("natural EOF without a final finish becomes StreamIncompleteError and stops replay", () =>
   provideTmpdirServer(
     ({ dir }) =>
       Effect.gen(function* () {
@@ -1880,12 +1912,140 @@ itUnconfirmed.live("a successful exit without a finish event is not reported as 
         const line = yield* findStreamIncompleteLog(chat.id)
         const texts = MessageV2.parts(msg.id).filter((part): part is MessageV2.TextPart => part.type === "text")
 
-        expect(value).toBe("continue")
-        expect(unconfirmedSequence.calls()).toBe(2)
-        expect(handle.message.error).toBeUndefined()
+        expect(value).toBe("stop")
+        expect(noFinalFinishSequence.calls()).toBe(2)
+        expect(handle.message.error?.name).toBe("StreamIncompleteError")
         expect(texts.map((part) => part.text)).toEqual(["partial"])
-        expect(line).toContain("retrying=true")
-        expect(line).toContain("recoveryResult=unconfirmed")
+        expect(line).toContain("retrying=false")
+        expect(line).toContain("recoveryResult=blocked_progress")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+const normalFinishSequence = fakeLLMSequence([
+  [
+    { type: "start" } as LLM.Event,
+    { type: "text-start", id: "txt-0" } as LLM.Event,
+    { type: "text-delta", id: "txt-0", text: "normal" } as LLM.Event,
+    { type: "text-end", id: "txt-0" } as LLM.Event,
+    {
+      type: "finish-step",
+      finishReason: "stop",
+      rawFinishReason: "stop",
+      response: { id: "res", modelId: "test-model", timestamp: new Date() },
+      providerMetadata: undefined,
+      usage: {
+        inputTokens: 1,
+        outputTokens: 1,
+        totalTokens: 2,
+        inputTokenDetails: {
+          noCacheTokens: undefined,
+          cacheReadTokens: undefined,
+          cacheWriteTokens: undefined,
+        },
+        outputTokenDetails: {
+          textTokens: undefined,
+          reasoningTokens: undefined,
+        },
+      },
+    } as LLM.Event,
+    {
+      type: "finish",
+      finishReason: "stop",
+      rawFinishReason: "stop",
+      totalUsage: {
+        inputTokens: 1,
+        outputTokens: 1,
+        totalTokens: 2,
+        inputTokenDetails: {
+          noCacheTokens: undefined,
+          cacheReadTokens: undefined,
+          cacheWriteTokens: undefined,
+        },
+        outputTokenDetails: {
+          textTokens: undefined,
+          reasoningTokens: undefined,
+        },
+      },
+    } as LLM.Event,
+  ],
+])
+
+const itNormalFinish = testEffect(normalFinishSequence.layer)
+
+itNormalFinish.live("a normal finish-step plus final finish remains a successful turn", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(streamIncompleteInput(parent, msg, chat.id, mdl))
+        const texts = MessageV2.parts(msg.id).filter((part): part is MessageV2.TextPart => part.type === "text")
+
+        expect(value).toBe("continue")
+        expect(normalFinishSequence.calls()).toBe(1)
+        expect(handle.message.error).toBeUndefined()
+        expect(handle.message.finish).toBe("stop")
+        expect(texts.map((part) => part.text)).toEqual(["normal"])
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+const compactionSequence = fakeLLMSequence([
+  [
+    {
+      type: "finish-step",
+      finishReason: "stop",
+      rawFinishReason: "stop",
+      response: { id: "res", modelId: "test-model", timestamp: new Date() },
+      providerMetadata: undefined,
+      usage: {
+        inputTokens: 90_000,
+        outputTokens: 1,
+        totalTokens: 90_001,
+        inputTokenDetails: {
+          noCacheTokens: undefined,
+          cacheReadTokens: undefined,
+          cacheWriteTokens: undefined,
+        },
+        outputTokenDetails: {
+          textTokens: undefined,
+          reasoningTokens: undefined,
+        },
+      },
+    } as LLM.Event,
+  ],
+])
+
+const itCompaction = testEffect(compactionSequence.layer)
+
+itCompaction.live("automatic compaction early stop without a final finish is not an abnormal EOF", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(streamIncompleteInput(parent, msg, chat.id, mdl))
+
+        expect(value).toBe("compact")
+        expect(compactionSequence.calls()).toBe(1)
+        expect(handle.message.error).toBeUndefined()
       }),
     { git: true, config: (url) => providerCfg(url) },
   ),

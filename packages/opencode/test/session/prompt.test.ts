@@ -1,7 +1,7 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { FetchHttpClient } from "effect/unstable/http"
 import { expect } from "bun:test"
-import { Cause, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { dynamicTool, jsonSchema } from "ai"
 import path from "path"
 import { fileURLToPath } from "url"
@@ -227,11 +227,11 @@ const lsp = Layer.succeed(
 const status = SessionStatus.layer.pipe(Layer.provideMerge(Bus.layer))
 const run = SessionRunState.layer.pipe(Layer.provide(status))
 const infra = Layer.mergeAll(NodeFileSystem.layer, CrossSpawnSpawner.defaultLayer)
-function makeHttp(mcpLayer: Layer.Layer<MCP.Service> = mcp) {
+function makeHttp(mcpLayer: Layer.Layer<MCP.Service> = mcp, llmLayer = LLM.defaultLayer) {
   const deps = Layer.mergeAll(
     Session.defaultLayer,
     Snapshot.defaultLayer,
-    LLM.defaultLayer,
+    llmLayer,
     Env.defaultLayer,
     AgentSvc.defaultLayer,
     Command.defaultLayer,
@@ -278,6 +278,17 @@ function makeHttp(mcpLayer: Layer.Layer<MCP.Service> = mcp) {
 }
 
 const it = testEffect(makeHttp())
+let eofCalls = 0
+const eofLLM = Layer.succeed(
+  LLM.Service,
+  LLM.Service.of({
+    stream: () => {
+      eofCalls += 1
+      return Stream.fromIterable([{ type: "start" } as LLM.Event])
+    },
+  }),
+)
+const itEOF = testEffect(makeHttp(mcp, eofLLM))
 const itMcp = testEffect(makeHttp(mcpWithTools))
 const itMcpCollide = testEffect(makeHttp(mcpColliding))
 const unix = process.platform !== "win32" ? it.live : it.live.skip
@@ -3697,4 +3708,33 @@ it.live("stream-incomplete tool history is replayed on the next user turn withou
     { git: true, config: (url) => copilotCfg(url) },
   ),
   60_000,
+)
+
+
+itEOF.live("natural EOF without final finish cannot bypass the retry budget through the prompt loop", () =>
+  provideTmpdirServer(
+    ({ llm }) =>
+      Effect.gen(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "EOF retry budget",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "hello" }],
+        })
+
+        const result = yield* prompt.loop({ sessionID: chat.id })
+
+        expect(eofCalls).toBe(3)
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error?.name).toBe("StreamIncompleteError")
+      }),
+    { git: true, config: providerCfg },
+  ),
+  30_000,
 )

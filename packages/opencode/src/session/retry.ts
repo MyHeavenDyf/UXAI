@@ -84,8 +84,9 @@ function exponential(attempt: number, random: number) {
 }
 
 export function retryable(error: Err, provider: string) {
-  // context overflow errors should not be retried
+  // context overflow and cancellation errors should not be retried
   if (MessageV2.ContextOverflowError.isInstance(error)) return undefined
+  if (MessageV2.AbortedError.isInstance(error)) return undefined
   if (MessageV2.StreamIncompleteError.isInstance(error)) return { message: error.data.message }
   if (MessageV2.APIError.isInstance(error)) {
     const status = error.data.statusCode

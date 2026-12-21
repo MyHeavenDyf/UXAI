@@ -329,6 +329,9 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(line).toContain("retrying=true")
       expect(line).toContain("recoveryResult=recovered")
       expect(line).toContain("firstContent=false")
+      expect(line).toContain("finishStep=false")
+      expect(line).toContain("finish=false")
+      expect(line).toContain("committed=false")
     })
   })
 

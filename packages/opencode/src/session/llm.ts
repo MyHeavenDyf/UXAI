@@ -856,7 +856,7 @@ const live: Layer.Layer<
                     },
                   }).pipe(
                     Stream.tap((event) => {
-                      if (event.type === "finish-step" || event.type === "finish") finishSeen = true
+                      if (event.type === "finish") finishSeen = true
                       if (progressed || !ModelRouting.isProgress(event)) return Effect.void
                       progressed = true
                       if (!recovery) return Effect.void
@@ -888,6 +888,8 @@ const live: Layer.Layer<
                           providerID: selected.model.providerID,
                           modelID: selected.model.id,
                           firstContent: watchdog.progress.firstContent,
+                          finishStep: watchdog.progress.finishStep,
+                          finish: watchdog.progress.finish,
                           finishEvent: watchdog.progress.finishEvent,
                           toolState: watchdog.progress.toolState,
                           committed: watchdog.progress.committed,

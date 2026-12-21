@@ -9,6 +9,11 @@ export function isStreamIncomplete(error: unknown) {
   return ModelStatusClassify.classify(ModelStatusClassify.extract(error)).kind === "stream_incomplete"
 }
 
+/** Cancellation may be nested in a provider wrapper (e.g. 503 -> AbortError). */
+export function isCancelled(error: unknown) {
+  return ModelStatusClassify.classify(ModelStatusClassify.extract(error)).kind === "ignore"
+}
+
 // Adapted from overflow detection patterns in:
 // https://github.com/badlogic/pi-mono/blob/main/packages/ai/src/utils/overflow.ts
 const OVERFLOW_PATTERNS = [

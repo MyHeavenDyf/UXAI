@@ -4,6 +4,11 @@ export type ToolState = "none" | "input" | "called" | "executed" | "error"
 
 export type Progress = {
   firstContent: boolean
+  /** A step completed, but the overall stream may not have finished yet. */
+  finishStep: boolean
+  /** The final stream finish event was observed. */
+  finish: boolean
+  /** Either finish-step or final finish was observed. */
   finishEvent: boolean
   toolState: ToolState
   /** Any committed fragment/step makes replaying the original request unsafe. */
@@ -11,7 +16,14 @@ export type Progress = {
 }
 
 export function progress(): Progress {
-  return { firstContent: false, finishEvent: false, toolState: "none", committed: false }
+  return {
+    firstContent: false,
+    finishStep: false,
+    finish: false,
+    finishEvent: false,
+    toolState: "none",
+    committed: false,
+  }
 }
 
 const TOOL_RANK: Record<ToolState, number> = {
@@ -64,11 +76,14 @@ export function observe(target: Progress, event: { type?: unknown; text?: unknow
       target.committed = true
       return
     case "finish-step":
+      target.finishStep = true
       target.finishEvent = true
       target.committed = true
       return
     case "finish":
+      target.finish = true
       target.finishEvent = true
+      target.committed = true
       return
   }
 }
@@ -86,6 +101,8 @@ export type Observation = {
   providerID: string
   modelID: string
   firstContent: boolean
+  finishStep: boolean
+  finish: boolean
   finishEvent: boolean
   toolState: ToolState
   committed: boolean
@@ -106,6 +123,8 @@ export function log(logger: Log.Logger, observation: Observation, outcome: Outco
     providerID: observation.providerID,
     modelID: observation.modelID,
     firstContent: observation.firstContent,
+    finishStep: observation.finishStep,
+    finish: observation.finish,
     finishEvent: observation.finishEvent,
     toolState: observation.toolState,
     committed: observation.committed,
