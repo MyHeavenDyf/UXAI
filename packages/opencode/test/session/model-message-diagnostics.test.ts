@@ -143,6 +143,8 @@ describe("session.model-message-diagnostics", () => {
   test("maps flat provider metadata back to messageID/partID through system insertion and step-start splitting", async () => {
     process.env.OCTO_MODEL_MESSAGE_SCHEMA_DIAG = "1"
     const converted = await MessageV2.toModelMessages(flatMetadataInput(), model)
+    const invalid = converted[1] as { content: Array<Record<string, unknown>> }
+    invalid.content[0]!.providerOptions = { thinking_cleared: true }
     const finalMessages: ModelMessage[] = [{ role: "system", content: "system prompt" }, ...converted]
 
     const error = await capturePromptError(finalMessages)
@@ -201,19 +203,35 @@ describe("session.model-message-diagnostics", () => {
         role: "user",
         messageID: "msg-user",
         origin: "converted",
-        parts: [{ messageID: "msg-user", partID: "part-user", partType: "text", contentPartType: "text" }],
+        parts: [],
       },
       {
         role: "assistant",
         messageID: "msg-assistant",
         origin: "converted",
-        parts: [{ messageID: "msg-assistant", partID: "part-tool", partType: "tool", contentPartType: "tool-call" }],
+        parts: [
+          {
+            messageID: "msg-assistant",
+            partID: "part-tool",
+            partType: "tool",
+            contentPartType: "tool-call",
+            toolCallId: "call-1",
+          },
+        ],
       },
       {
         role: "tool",
         messageID: "msg-assistant",
         origin: "converted",
-        parts: [{ messageID: "msg-assistant", partID: "part-tool", partType: "tool", contentPartType: "tool-result" }],
+        parts: [
+          {
+            messageID: "msg-assistant",
+            partID: "part-tool",
+            partType: "tool",
+            contentPartType: "tool-result",
+            toolCallId: "call-1",
+          },
+        ],
       },
     ])
 
@@ -403,5 +421,300 @@ describe("session.model-message-diagnostics", () => {
       message: "The messages do not match the ModelMessage[] schema.",
     })
     expect(ModelMessageDiagnostics.diagnoseInvalidPrompt(error, converted, context)).toBeUndefined()
+  })
+})
+
+describe("session.model-message-diagnostics hardening", () => {
+  test("marks provenance unknown when roles, part shapes or tool call/result pairs cannot be verified", () => {
+    process.env.OCTO_MODEL_MESSAGE_SCHEMA_DIAG = "1"
+
+    const messages = [
+      { role: "user", content: [{ type: "text", text: "hi" }] },
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "call-1", toolName: "read", input: {} }] },
+      {
+        role: "tool",
+        content: [
+          { type: "tool-result", toolCallId: "call-2", toolName: "read", output: { type: "text", value: "ok" } },
+        ],
+      },
+    ] as unknown as ModelMessage[]
+    ModelMessageDiagnostics.attachProvenance(messages, [
+      {
+        role: "user",
+        messageID: "msg-user",
+        origin: "converted",
+        parts: [{ messageID: "msg-user", partID: "part-user", partType: "text", contentPartType: "text" }],
+      },
+      {
+        role: "assistant",
+        messageID: "msg-assistant",
+        origin: "converted",
+        parts: [
+          {
+            messageID: "msg-assistant",
+            partID: "part-tool",
+            partType: "tool",
+            contentPartType: "tool-call",
+            toolCallId: "call-1",
+          },
+        ],
+      },
+      {
+        role: "tool",
+        messageID: "msg-assistant",
+        origin: "converted",
+        parts: [
+          {
+            messageID: "msg-assistant",
+            partID: "part-tool",
+            partType: "tool",
+            contentPartType: "tool-result",
+            toolCallId: "call-2",
+          },
+        ],
+      },
+    ])
+
+    expect(ModelMessageDiagnostics.getModelMessageProvenance(messages[0]!)).toMatchObject({
+      origin: "converted",
+      messageID: "msg-user",
+    })
+    expect(ModelMessageDiagnostics.getModelMessageProvenance(messages[1]!)).toMatchObject({ origin: "unknown" })
+    expect(ModelMessageDiagnostics.getModelMessageProvenance(messages[1]!)?.messageID).toBeUndefined()
+    expect(ModelMessageDiagnostics.getModelMessageProvenance(messages[2]!)).toMatchObject({ origin: "unknown" })
+    expect(ModelMessageDiagnostics.getModelMessageProvenance(messages[2]!)?.messageID).toBeUndefined()
+    expect(
+      ModelMessageDiagnostics.getModelMessageProvenance(messages[2]!)?.parts.every(
+        (part) => part.messageID === undefined && part.partID === undefined,
+      ),
+    ).toBe(true)
+
+    const countMismatch = [{ role: "user", content: "hi" }] as unknown as ModelMessage[]
+    ModelMessageDiagnostics.attachProvenance(countMismatch, [])
+    expect(ModelMessageDiagnostics.getModelMessageProvenance(countMismatch[0]!)).toMatchObject({ origin: "unknown" })
+
+    const roleMismatch = [{ role: "user", content: "hi" }] as unknown as ModelMessage[]
+    ModelMessageDiagnostics.attachProvenance(roleMismatch, [
+      { role: "assistant", messageID: "msg-wrong", origin: "converted", parts: [] },
+    ])
+    const wrong = ModelMessageDiagnostics.getModelMessageProvenance(roleMismatch[0]!)
+    expect(wrong).toMatchObject({ origin: "unknown" })
+    expect(wrong?.messageID).toBeUndefined()
+
+    const partTypeMismatch = [
+      { role: "user", content: [{ type: "text", text: "hi" }] },
+    ] as unknown as ModelMessage[]
+    ModelMessageDiagnostics.attachProvenance(partTypeMismatch, [
+      {
+        role: "user",
+        messageID: "msg-part-type",
+        origin: "converted",
+        parts: [{ messageID: "msg-part-type", partID: "part-x", partType: "file", contentPartType: "file" }],
+      },
+    ])
+    expect(ModelMessageDiagnostics.getModelMessageProvenance(partTypeMismatch[0]!)).toMatchObject({
+      origin: "unknown",
+    })
+
+    const partCountMismatch = [
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: "a" },
+          { type: "text", text: "b" },
+        ],
+      },
+    ] as unknown as ModelMessage[]
+    ModelMessageDiagnostics.attachProvenance(partCountMismatch, [
+      {
+        role: "assistant",
+        messageID: "msg-part-count",
+        origin: "converted",
+        parts: [{ messageID: "msg-part-count", partID: "part-a", partType: "text", contentPartType: "text" }],
+      },
+    ])
+    expect(ModelMessageDiagnostics.getModelMessageProvenance(partCountMismatch[0]!)).toMatchObject({
+      origin: "unknown",
+    })
+  })
+
+  test("does not throw on malformed messages and never invents attribution", () => {
+    process.env.OCTO_MODEL_MESSAGE_SCHEMA_DIAG = "1"
+    const messages = [
+      null,
+      { role: "user", content: { invalid: true } },
+      { role: "assistant", content: [null, { type: 123 }] },
+    ] as unknown as ModelMessage[]
+    const error = new InvalidPromptError({
+      prompt: {},
+      message: "The messages do not match the ModelMessage[] schema.",
+      cause: new TypeValidationError({
+        value: messages,
+        cause: {
+          name: "ZodError",
+          issues: [{ code: "custom", path: [], message: "pathless validation failure" }],
+        },
+      }),
+    })
+
+    const report = ModelMessageDiagnostics.diagnoseInvalidPrompt(error, messages, context)
+    expect(report).toBeDefined()
+    expect(report!.errorName).not.toBe("diagnostic-failed")
+    for (const issue of report!.issues) {
+      expect(issue.messageID).toBe("-")
+      expect(issue.partID).toBe("-")
+      expect(issue.source).not.toBe("converted")
+    }
+  })
+
+  test("redacts unsafe dynamic paths and never emits raw SDK error/issue text", async () => {
+    process.env.OCTO_MODEL_MESSAGE_SCHEMA_DIAG = "1"
+    const messages = [
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: "TOP_SECRET_PROMPT_123",
+            providerOptions: { "sk-SECRET_API_KEY_1234567890": true },
+          },
+          {
+            type: "file",
+            data: "data:image/png;base64,SECRET_BASE64_123",
+            mediaType: "image/png",
+          },
+        ],
+      },
+    ] as unknown as ModelMessage[]
+    ModelMessageDiagnostics.attachProvenance(messages, [
+      {
+        role: "user",
+        messageID: "msg-user",
+        origin: "converted",
+        parts: [
+          { messageID: "msg-user", partID: "part-text", partType: "text", contentPartType: "text" },
+          {
+            messageID: "msg-user",
+            partID: "part-file",
+            partType: "file",
+            mediaType: "image/png",
+            contentPartType: "file",
+          },
+        ],
+      },
+    ])
+
+    const error = await capturePromptError(messages)
+    const report = ModelMessageDiagnostics.diagnoseInvalidPrompt(error, messages, context)
+    expect(report).toBeDefined()
+    const text = JSON.stringify(report)
+    expect(text).toContain("providerOptions.redacted")
+    expect(text).not.toContain("sk-SECRET")
+    expect(text).not.toContain("TOP_SECRET_PROMPT_123")
+    expect(text).not.toContain("SECRET_BASE64_123")
+    expect(text).not.toContain("data:image/png")
+    expect(report!.issues[0]).not.toHaveProperty("issueMessage")
+    expect(report!.issues[0]).not.toHaveProperty("errorMessage")
+    expect(report!).not.toHaveProperty("errorMessage")
+    expect(report!).not.toHaveProperty("causeContext")
+  })
+
+  test("caps emitted issues and reports truncation", () => {
+    process.env.OCTO_MODEL_MESSAGE_SCHEMA_DIAG = "1"
+    const messages = Array.from({ length: 25 }, (_, index) => ({
+      role: "user",
+      content: [{ type: "text", text: `message-${index}`, providerOptions: { octo: true } }],
+    })) as unknown as ModelMessage[]
+    const error = new InvalidPromptError({
+      prompt: {},
+      message: "The messages do not match the ModelMessage[] schema.",
+      cause: new TypeValidationError({
+        value: messages,
+        cause: {
+          name: "ZodError",
+          issues: [{ code: "custom", path: [], message: "pathless validation failure" }],
+        },
+      }),
+    })
+
+    const report = ModelMessageDiagnostics.diagnoseInvalidPrompt(error, messages, context)
+    expect(report).toBeDefined()
+    expect(report!.issueCount).toBe(25)
+    expect(report!.issues.length).toBe(20)
+    expect(report!.issuesTruncated).toBe(true)
+  })
+
+  test("diagnostic switch does not change the messages sent to the model", async () => {
+    delete process.env.OCTO_MODEL_MESSAGE_SCHEMA_DIAG
+    const off = await MessageV2.toModelMessages(flatMetadataInput(), model)
+    process.env.OCTO_MODEL_MESSAGE_SCHEMA_DIAG = "1"
+    const on = await MessageV2.toModelMessages(flatMetadataInput(), model)
+    expect(on).toStrictEqual(off)
+  })
+})
+
+describe("session.model-message-diagnostics synthetic message provenance", () => {
+  test("keeps synthetic media messages and their source parts attributable", async () => {
+    process.env.OCTO_MODEL_MESSAGE_SCHEMA_DIAG = "1"
+    const noMediaToolResults: Provider.Model = {
+      ...model,
+      api: { ...model.api, npm: "custom-provider" },
+    }
+    const input: MessageV2.WithParts[] = [
+      {
+        info: userInfo("msg-user"),
+        parts: [
+          { ...basePart("msg-user", "part-user"), type: "text", text: "show image" },
+        ] as MessageV2.Part[],
+      },
+      {
+        info: assistantInfo("msg-assistant", "msg-user"),
+        parts: [
+          {
+            ...basePart("msg-assistant", "part-tool"),
+            type: "tool",
+            callID: "call-media",
+            tool: "read",
+            state: {
+              status: "completed",
+              input: {},
+              output: "image read",
+              title: "Read",
+              metadata: {},
+              time: { start: 0, end: 1 },
+              attachments: [
+                {
+                  ...basePart("msg-assistant", "part-media"),
+                  type: "file",
+                  mime: "image/png",
+                  filename: "shot.png",
+                  url: "data:image/png;base64,AAAA",
+                },
+              ],
+            },
+          },
+        ] as MessageV2.Part[],
+      },
+    ]
+
+    const converted = await MessageV2.toModelMessages(input, noMediaToolResults)
+    expect(converted).toHaveLength(4)
+    const synthetic = ModelMessageDiagnostics.getModelMessageProvenance(converted[3]!)
+    expect(synthetic).toMatchObject({
+      role: "user",
+      messageID: "msg-assistant",
+      synthetic: true,
+      origin: "converted",
+    })
+    expect(synthetic?.syntheticMessageID).toBeDefined()
+    expect(synthetic?.syntheticMessageID).not.toBe("msg-assistant")
+    expect(synthetic?.parts[0]).toMatchObject({ partType: "synthetic", contentPartType: "text" })
+    expect(synthetic?.parts[1]).toMatchObject({
+      messageID: "msg-assistant",
+      partID: "part-media",
+      partType: "file",
+      contentPartType: "file",
+      mediaType: "image/png",
+    })
   })
 })

@@ -217,9 +217,14 @@ const live: Layer.Layer<
         expectedType: "-",
         actualType: "-",
       }
+      let schemaReported = false
       const reportSchemaError = (error: unknown) => {
-        if (!ModelMessageDiagnostics.findInvalidPromptError(error)) return false
+        let matched = false
         try {
+          if (!ModelMessageDiagnostics.findInvalidPromptError(error)) return false
+          matched = true
+          if (schemaReported) return true
+          schemaReported = true
           if (!ModelMessageDiagnostics.isEnabled()) {
             l.error("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]", {
               ...schemaDefaults,
@@ -229,16 +234,22 @@ const live: Layer.Layer<
             return true
           }
           const report = ModelMessageDiagnostics.diagnoseInvalidPrompt(error, messages, schemaContext)
-          if (!report) return false
+          if (!report) {
+            l.error("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]", {
+              ...schemaDefaults,
+              errorName: "diagnostic-failed",
+              diagnostic: "failed",
+            })
+            return true
+          }
           if (report.issues.length === 0) {
             l.error("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]", {
               ...schemaDefaults,
               invalidField: "prompt",
               errorName: report.errorName,
-              errorMessage: report.errorMessage,
               causeChain: report.causeChain,
-              causeContext: report.causeContext,
-              issueCount: 0,
+              issueCount: report.issueCount,
+              issuesTruncated: report.issuesTruncated,
               fallbackValidation: report.fallbackValidation,
             })
             return true
@@ -248,11 +259,16 @@ const live: Layer.Layer<
           }
           return true
         } catch {
-          l.error("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]", {
-            ...schemaDefaults,
-            errorName: "diagnostic-failed",
-            diagnostic: "failed",
-          })
+          if (!matched) return false
+          try {
+            l.error("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]", {
+              ...schemaDefaults,
+              errorName: "diagnostic-failed",
+              diagnostic: "failed",
+            })
+          } catch {
+            // Never let diagnostics replace the original stream error.
+          }
           return true
         }
       }
@@ -476,7 +492,12 @@ const live: Layer.Layer<
       }
       return streamText({
         onError(event) {
-          const reported = reportSchemaError(event.error)
+          let reported = false
+          try {
+            reported = reportSchemaError(event.error)
+          } catch {
+            // Diagnostics must not affect the original error handling.
+          }
           if (input.routingAttempt) {
             l.error("auto stream error")
             return

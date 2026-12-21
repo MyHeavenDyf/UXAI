@@ -1015,7 +1015,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
               ...(part.metadata?.providerExecuted ? { providerExecuted: true } : {}),
               ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
             })
-            origins?.push({ messageID: msg.info.id, partID: part.id, partType: "tool" })
+            origins?.push({ messageID: msg.info.id, partID: part.id, partType: "tool", toolCallId: part.callID })
           }
           if (part.state.status === "error") {
             const output = part.state.metadata?.interrupted === true ? part.state.metadata.output : undefined
@@ -1040,7 +1040,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
                 ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
               })
             }
-            origins?.push({ messageID: msg.info.id, partID: part.id, partType: "tool" })
+            origins?.push({ messageID: msg.info.id, partID: part.id, partType: "tool", toolCallId: part.callID })
           }
           // Handle pending/running tool calls to prevent dangling tool_use blocks
           // Anthropic/Claude APIs require every tool_use to have a corresponding tool_result
@@ -1054,7 +1054,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
               ...(part.metadata?.providerExecuted ? { providerExecuted: true } : {}),
               ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
             })
-            origins?.push({ messageID: msg.info.id, partID: part.id, partType: "tool" })
+            origins?.push({ messageID: msg.info.id, partID: part.id, partType: "tool", toolCallId: part.callID })
           }
         }
         if (part.type === "reasoning") {
