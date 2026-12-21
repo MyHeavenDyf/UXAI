@@ -39,6 +39,24 @@ const ranked = (health: ModelRouting.Health[], requirements = req, attempted = n
     current,
   )
 
+describe("Auto health recovery classification", () => {
+  test("only recoverable unknown health is waitable", () => {
+    const health = (key: string) => {
+      if (key.endsWith("::a")) return { ...healthy, availability: "unknown" as const, reasonCode: "CHECKING" as const }
+      if (key.endsWith("::b")) return { ...healthy, availability: "unknown" as const, reasonCode: "STATUS_UNKNOWN" as const }
+      return { ...healthy, availability: "unavailable" as const, reasonCode: "AUTH_FAILED" as const }
+    }
+    expect(ModelRouting.waitableKeys(models, req, health, new Set())).toEqual(["openai::a", "openai::b"])
+  })
+  test("attempted, cooldown, explicit failure and unsupported input are not waitable", () => {
+    const health = () => ({ ...healthy, availability: "unknown" as const, reasonCode: "STATUS_UNKNOWN" as const })
+    const eligible = (key: string) => !key.endsWith("::c")
+    expect(ModelRouting.waitableKeys(models, req, health, new Set(["openai::a"]), eligible)).toEqual(["openai::b"])
+    const imageReq = { ...req, modalities: new Set(["image"]) as ModelRouting.Requirements["modalities"] }
+    expect(ModelRouting.waitableKeys(models, imageReq, health, new Set())).toEqual([])
+  })
+})
+
 describe("Auto hard filters and deterministic health tiers", () => {
   test("fastest comparable green wins; faster yellow cannot preempt green", () => {
     expect(

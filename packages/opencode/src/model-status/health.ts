@@ -46,6 +46,13 @@ export interface RefreshTask {
   reused: boolean
 }
 
+export interface WaitResult {
+  /** Task ids still running after the wait ended. */
+  remaining: string[]
+  timedOut: boolean
+  aborted: boolean
+}
+
 export interface HealthChecker {
   refresh(input?: RefreshInput): Promise<RefreshTask[]>
   /** Drop cached decisions (unprobeable endpoints) and re-probe. */
@@ -53,6 +60,11 @@ export interface HealthChecker {
   start(): void
   stop(): void
   inFlight(): number
+  /**
+   * Wait until at least one of the given tasks settles, the timeout elapses, or
+   * the signal aborts. Never starts probes and never cancels shared tasks.
+   */
+  waitForTasks(taskIds: readonly string[], timeoutMs: number, signal?: AbortSignal): Promise<WaitResult>
 }
 
 const checkers = new Map<string, HealthChecker>()
@@ -367,7 +379,40 @@ export function createChecker(options: CheckerOptions): HealthChecker {
     void refresh({ all: true }).catch((error) => log.warn("invalidate refresh failed", { error }))
   }
 
-  return { refresh, invalidate, start, stop, inFlight: () => tasks.size }
+  async function waitForTasks(
+    taskIds: readonly string[],
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<WaitResult> {
+    const wanted = new Set(taskIds)
+    const running = () => [...tasks.values()].filter((task) => wanted.has(task.taskId))
+    if (signal?.aborted) {
+      return { remaining: running().map((task) => task.taskId), timedOut: false, aborted: true }
+    }
+    const initial = running()
+    if (!initial.length) return { remaining: [], timedOut: false, aborted: false }
+    if (timeoutMs <= 0) {
+      return { remaining: initial.map((task) => task.taskId), timedOut: true, aborted: false }
+    }
+    return await new Promise<WaitResult>((resolve) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let onAbort: (() => void) | undefined
+      const finish = (timedOut: boolean, aborted: boolean) => {
+        if (settled) return
+        settled = true
+        if (timer !== undefined) clearTimeout(timer)
+        if (onAbort) signal?.removeEventListener("abort", onAbort)
+        resolve({ remaining: running().map((task) => task.taskId), timedOut, aborted })
+      }
+      timer = setTimeout(() => finish(true, false), timeoutMs)
+      onAbort = () => finish(false, true)
+      signal?.addEventListener("abort", onAbort, { once: true })
+      void Promise.race(initial.map((task) => task.promise)).then(() => finish(false, false))
+    })
+  }
+
+  return { refresh, invalidate, start, stop, inFlight: () => tasks.size, waitForTasks }
 }
 
 export function setChecker(directory: string, checker: HealthChecker): void {

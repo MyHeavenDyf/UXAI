@@ -435,6 +435,88 @@ describe("ModelStatusHealth", () => {
     })
   })
 
+  test("waitForTasks wakes on the first settled task and reports the remaining ones", async () => {
+    await withInstance(async (ctx) => {
+      const models = [
+        target({ modelID: "m1" }),
+        target({ modelID: "m2", endpoint: { url: "https://other.test/v1/models", headers: {} } }),
+      ]
+      ModelStatus.registerModels(models.map((item) => ({ providerID: item.providerID, modelID: item.modelID })))
+      let releaseFirst!: () => void
+      let releaseSecond!: () => void
+      const firstGate = new Promise<void>((resolve) => (releaseFirst = resolve))
+      const secondGate = new Promise<void>((resolve) => (releaseSecond = resolve))
+      const instance = checker(ctx, models, async (url) => {
+        await (url.includes("other") ? secondGate : firstGate)
+        return ok()
+      })
+      const tasks = await instance.refresh({ all: true })
+      expect(tasks).toHaveLength(2)
+      const waited = instance.waitForTasks(
+        tasks.map((task) => task.taskId),
+        1000,
+      )
+      releaseFirst()
+      const result = await waited
+      expect(result.timedOut).toBe(false)
+      expect(result.aborted).toBe(false)
+      expect(result.remaining).toHaveLength(1)
+      releaseSecond()
+      instance.stop()
+    })
+  })
+
+  test("waitForTasks times out without cancelling the shared probe", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      const instance = checker(ctx, [target()], async () => {
+        await gate
+        return ok()
+      })
+      const tasks = await instance.refresh({ all: true })
+      const result = await instance.waitForTasks(
+        tasks.map((task) => task.taskId),
+        20,
+      )
+      expect(result.timedOut).toBe(true)
+      expect(result.remaining).toEqual(tasks.map((task) => task.taskId))
+      expect(instance.inFlight()).toBe(1)
+      release()
+      await Bun.sleep(30)
+      expect(ModelStatus.get(ModelKey.make("ascend", "m1"))?.availability).toBe("available")
+      instance.stop()
+    })
+  })
+
+  test("waitForTasks abort only stops the waiter, not the shared probe", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      const instance = checker(ctx, [target()], async () => {
+        await gate
+        return ok()
+      })
+      const tasks = await instance.refresh({ all: true })
+      const controller = new AbortController()
+      const waited = instance.waitForTasks(
+        tasks.map((task) => task.taskId),
+        1000,
+        controller.signal,
+      )
+      controller.abort()
+      const result = await waited
+      expect(result.aborted).toBe(true)
+      expect(result.remaining).toEqual(tasks.map((task) => task.taskId))
+      expect(instance.inFlight()).toBe(1)
+      release()
+      await Bun.sleep(30)
+      instance.stop()
+    })
+  })
+
   test("providers outside the probe whitelist are never probed", async () => {
     await withInstance(async (ctx) => {
       ModelStatus.registerModels([{ providerID: "anthropic", modelID: "m" }])

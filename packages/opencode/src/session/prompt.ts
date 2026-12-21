@@ -14,6 +14,8 @@ import * as Session from "./session"
 import { Agent } from "../agent/agent"
 import { Provider } from "@/provider/provider"
 import { ModelRouting } from "./model-routing"
+import { ModelStatus } from "@/model-status/manager"
+import { ModelStatusHealth } from "@/model-status/health"
 import { ModelID, ProviderID } from "../provider/schema"
 import { type Tool as AITool, tool, jsonSchema, type ToolExecutionOptions, asSchema } from "ai"
 import type { JSONSchema7 } from "@ai-sdk/provider"
@@ -1688,6 +1690,162 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       )
     })
 
+    const AUTO_HEALTH_RECOVERY_TIMEOUT_MS = 1_500
+    const selectAuto = Effect.fnUntraced(function* (
+      requirements: ModelRouting.Requirements,
+      current?: string,
+      scope?: string,
+    ) {
+      return yield* ModelRouting.select(provider, yield* config.get(), requirements, new Set(), current, scope)
+    })
+
+    const waitForHealthTasks = Effect.fnUntraced(function* (
+      checker: ModelStatusHealth.HealthChecker,
+      taskIds: readonly string[],
+      timeoutMs: number,
+    ) {
+      const controller = new AbortController()
+      return yield* Effect.promise(() => checker.waitForTasks(taskIds, timeoutMs, controller.signal)).pipe(
+        Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
+      )
+    })
+
+    const selectAutoWithHealthRecovery = Effect.fnUntraced(function* (
+      sessionID: SessionID,
+      requirements: ModelRouting.Requirements,
+      current?: string,
+    ) {
+      const first = yield* selectAuto(requirements, current).pipe(Effect.exit)
+      if (Exit.isSuccess(first)) return first.value
+      const failure = Cause.squash(first.cause)
+      if (!(failure instanceof ModelRouting.RoutingNoCandidates))
+        return yield* Effect.fail(failure instanceof Error ? failure : new Error(String(failure)))
+      if (failure.waitable.length === 0) {
+        log.warn("auto:health-recovery", {
+          sessionID,
+          stage: "preselect",
+          outcome: "not-recoverable",
+          waitableCount: 0,
+          elapsedMs: 0,
+          requestedUnique: failure.counts.requestedUnique,
+          snapshotCount: failure.counts.snapshotCount,
+          intersectionCount: failure.counts.intersectionCount,
+          attemptedCount: failure.counts.attemptedCount,
+          reused: 0,
+          started: 0,
+          selectedCount: 0,
+          sent: 0,
+        })
+        return yield* Effect.fail(failure)
+      }
+      const ctx = yield* InstanceState.context
+      const checker = ModelStatusHealth.getChecker(ctx.directory)
+      if (!checker) {
+        log.warn("auto:health-recovery", {
+          sessionID,
+          stage: "preselect",
+          outcome: "no-checker",
+          waitableCount: failure.waitable.length,
+          elapsedMs: 0,
+          requestedUnique: failure.counts.requestedUnique,
+          snapshotCount: failure.counts.snapshotCount,
+          intersectionCount: failure.counts.intersectionCount,
+          attemptedCount: failure.counts.attemptedCount,
+          reused: 0,
+          started: 0,
+          selectedCount: 0,
+          sent: 0,
+        })
+        return yield* Effect.fail(failure)
+      }
+      const startedAt = performance.now()
+      const deadline = startedAt + AUTO_HEALTH_RECOVERY_TIMEOUT_MS
+      const tasks = yield* Effect.promise(() => checker.refresh({ modelKeys: failure.waitable }))
+      if (!tasks.length) {
+        log.warn("auto:health-recovery", {
+          sessionID,
+          stage: "preselect",
+          outcome: "unprobeable",
+          waitableCount: failure.waitable.length,
+          elapsedMs: Math.round(performance.now() - startedAt),
+          requestedUnique: failure.counts.requestedUnique,
+          snapshotCount: failure.counts.snapshotCount,
+          intersectionCount: failure.counts.intersectionCount,
+          attemptedCount: failure.counts.attemptedCount,
+          reused: 0,
+          started: 0,
+          selectedCount: 0,
+          sent: 0,
+        })
+        return yield* Effect.fail(failure)
+      }
+      let remaining = tasks.map((task) => task.taskId)
+      let last: unknown = failure
+      let timedOut = false
+      while (true) {
+        if (remaining.length > 0) {
+          const budget = deadline - performance.now()
+          if (budget <= 0) {
+            timedOut = true
+          } else {
+            const waited = yield* waitForHealthTasks(checker, remaining, budget)
+            if (waited.aborted) return yield* Effect.fail(last instanceof Error ? last : failure)
+            remaining = waited.remaining
+            timedOut = waited.timedOut
+          }
+        }
+        const attempt = yield* selectAuto(requirements, current, failure.scope).pipe(Effect.exit)
+        if (Exit.isSuccess(attempt)) {
+          log.info("auto:health-recovery", {
+            sessionID,
+            stage: "preselect",
+            outcome: "recovered",
+            waitableCount: failure.waitable.length,
+            reused: tasks.filter((task) => task.reused).length,
+            started: tasks.filter((task) => !task.reused).length,
+            elapsedMs: Math.round(performance.now() - startedAt),
+            requestedUnique: failure.counts.requestedUnique,
+            snapshotCount: failure.counts.snapshotCount,
+            intersectionCount: failure.counts.intersectionCount,
+            attemptedCount: failure.counts.attemptedCount,
+            selectedCount: 1,
+            sent: 0,
+          })
+          return attempt.value
+        }
+        last = Cause.squash(attempt.cause)
+        if (!(last instanceof ModelRouting.RoutingNoCandidates) || last.waitable.length === 0)
+          return yield* Effect.fail(last instanceof Error ? last : failure)
+        if (timedOut || remaining.length === 0) break
+      }
+      const kind = ModelRouting.speedKind(requirements.modalities)
+      const stillChecking =
+        last instanceof ModelRouting.RoutingNoCandidates &&
+        last.waitable.length > 0 &&
+        last.waitable.every((key) => ModelStatus.routingSnapshot(key, ctx, kind).reasonCode === "CHECKING")
+      const error = stillChecking
+        ? new Error("模型状态仍在检测中，请稍后重试")
+        : last instanceof Error
+          ? last
+          : failure
+      log.warn("auto:health-recovery", {
+        sessionID,
+        stage: "preselect",
+        outcome: stillChecking ? "timeout-checking" : timedOut ? "timeout" : "failed",
+        waitableCount: last instanceof ModelRouting.RoutingNoCandidates ? last.waitable.length : 0,
+        reused: tasks.filter((task) => task.reused).length,
+        started: tasks.filter((task) => !task.reused).length,
+        elapsedMs: Math.round(performance.now() - startedAt),
+        requestedUnique: failure.counts.requestedUnique,
+        snapshotCount: failure.counts.snapshotCount,
+        intersectionCount: failure.counts.intersectionCount,
+        attemptedCount: failure.counts.attemptedCount,
+        selectedCount: 0,
+        sent: 0,
+      })
+      return yield* Effect.fail(error)
+    })
+
     const getModel = Effect.fn("SessionPrompt.getModel")(function* (
       providerID: ProviderID,
       modelID: ModelID,
@@ -1695,19 +1853,18 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       autoRequirements?: ModelRouting.Requirements,
       current?: string,
       onAutoSelected?: (route: { key: string; scope: string }) => void,
+      recoverHealth = false,
     ) {
       if (ModelRouting.isAuto({ providerID, modelID })) {
-        const selected = yield* ModelRouting.select(
-          provider,
-          yield* config.get(),
-          autoRequirements ?? {
-            modalities: new Set(["text"]),
-            tools: true,
-            inputTokens: 0,
-            outputTokens: 1024,
-          },
-          new Set(),
-          current,
+        const requirements = autoRequirements ?? {
+          modalities: new Set(["text"]),
+          tools: true,
+          inputTokens: 0,
+          outputTokens: 1024,
+        }
+        const selected = yield* (recoverHealth
+          ? selectAutoWithHealthRecovery(sessionID, requirements, current)
+          : selectAuto(requirements, current)
         ).pipe(
           Effect.tapError((error) => bus.publish(Session.Event.Error, {
             sessionID, error: new NamedError.Unknown({ message: error.message }).toObject(),
@@ -2432,6 +2589,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               (route) => {
                 routingPinnedScope = route.scope
               },
+              step === 1,
             ),
           )
           if (autoSeed) autoExplored = true
