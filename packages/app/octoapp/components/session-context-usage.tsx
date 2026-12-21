@@ -8,7 +8,11 @@ import { useLayout } from "@/context/layout"
 import { useSync } from "@/context/sync"
 import { useLanguage } from "@/context/language"
 import { useProviders } from "@/hooks/use-providers"
-import { getOffVariantNotice, getSessionContextMetrics } from "@/components/session/session-context-metrics"
+import {
+  getOffVariantNotice,
+  getSessionContextMetrics,
+  variantNoticeKey,
+} from "@/components/session/session-context-metrics"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { createSessionTabs } from "@/pages/session/helpers"
 
@@ -104,13 +108,7 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
         <span class="text-text-invert-base">{language.t("context.usage.cost")}</span>
       </div>
       <Show when={offNotice()}>
-        {(notice) => (
-          <div class="text-text-invert-base">
-            {language.t(
-              notice() === "off-unsupported" ? "context.variant.offUnsupported" : "context.variant.modelDefault",
-            )}
-          </div>
-        )}
+        {(notice) => <div class="text-text-invert-base">{language.t(variantNoticeKey(notice()))}</div>}
       </Show>
     </div>
   )

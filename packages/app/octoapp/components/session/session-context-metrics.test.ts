@@ -7,6 +7,7 @@ import {
   isContextEstimateForModel,
   resolveContextEstimateModel,
   selectContextEstimateModel,
+  variantNoticeKey,
 } from "./session-context-metrics"
 
 const assistant = (
@@ -320,5 +321,43 @@ describe("getOffVariantNotice", () => {
         ],
       }),
     ).toBe("off-unsupported")
+  })
+
+  test("reports ordinary mode when a thinking request lands on a non-reasoning model", () => {
+    const list = noticeMessages("max", "none")
+    expect(
+      getOffVariantNotice({
+        messages: list.messages,
+        message: list.assistant,
+        providers: providers({ capabilities: { reasoning: false }, variants: {} }),
+      }),
+    ).toBe("thinking-unsupported")
+    const onlyOff = noticeMessages("high", "none")
+    expect(
+      getOffVariantNotice({
+        messages: onlyOff.messages,
+        message: onlyOff.assistant,
+        providers: providers({ capabilities: { reasoning: true }, variants: { none: {} } }),
+      }),
+    ).toBe("thinking-unsupported")
+  })
+
+  test("shows no thinking notice when the final model supports thinking", () => {
+    for (const variants of [{}, { high: {} }, { none: {}, high: {} }]) {
+      const list = noticeMessages("max", "high")
+      expect(
+        getOffVariantNotice({
+          messages: list.messages,
+          message: list.assistant,
+          providers: providers({ capabilities: { reasoning: true }, variants }),
+        }),
+      ).toBeUndefined()
+    }
+  })
+
+  test("maps notices to the corresponding i18n keys", () => {
+    expect(variantNoticeKey("off-unsupported")).toBe("context.variant.offUnsupported")
+    expect(variantNoticeKey("thinking-unsupported")).toBe("context.variant.thinkingUnsupported")
+    expect(variantNoticeKey("model-default")).toBe("context.variant.modelDefault")
   })
 })

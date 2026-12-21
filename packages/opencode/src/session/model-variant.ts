@@ -20,6 +20,17 @@ export function isOffVariant(variant: string | undefined) {
   return variant === "none" || variant === "off"
 }
 
+export function isThinkingVariant(variant: string | undefined) {
+  return !!variant && !isOffVariant(variant)
+}
+
+export function supportsThinking(model: VariantModel) {
+  const keys = Object.keys(model.variants ?? {})
+  if (keys.some((key) => !isOffVariant(key))) return true
+  if (keys.length > 0) return false
+  return model.capabilities.reasoning
+}
+
 export function supportsOff(model: VariantModel) {
   if (!model.capabilities.reasoning) return true
   const variants = model.variants ?? {}
@@ -43,14 +54,18 @@ export function supportsVariant(model: VariantModel, variant: string | undefined
  */
 export function resolveModelVariant(variants: Record<string, unknown>, selected: string | undefined) {
   if (!selected) return undefined
+  if (isOffVariant(selected)) {
+    if (selected in variants) return selected
+    return OFF_VARIANTS.find((key) => key in variants)
+  }
   if (selected in variants) return selected
-  if (isOffVariant(selected)) return OFF_VARIANTS.find((key) => key in variants)
   const target = RANK[selected]
   if (target === undefined) return undefined
   let best: { key: string; distance: number; rank: number } | undefined
   for (const key of Object.keys(variants)) {
     const rank = RANK[key]
-    if (rank === undefined) continue
+    // 开启思考的请求只允许在正向思考档位内就近匹配，不能降级到 none/off。
+    if (rank === undefined || rank <= 0) continue
     const distance = Math.abs(rank - target)
     if (!best || distance < best.distance || (distance === best.distance && rank < best.rank)) {
       best = { key, distance, rank }

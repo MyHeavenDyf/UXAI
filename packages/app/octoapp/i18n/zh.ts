@@ -504,6 +504,7 @@ export const dict = {
   "context.usage.usage": "使用率",
   "context.usage.cost": "成本",
   "context.variant.offUnsupported": "当前模型不支持关闭思考，已使用模型默认设置。",
+  "context.variant.thinkingUnsupported": "当前模型不支持思考，已使用普通模式。",
   "context.variant.modelDefault": "当前模型的思考状态由模型默认设置决定。",
   "context.usage.clickToView": "点击查看上下文",
   "context.usage.view": "查看上下文用量",

@@ -1326,4 +1326,71 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       },
     )
   })
+  test("Auto thinking requests never apply Off when a positive variant exists", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        const selected: Array<{ model: string; variant?: string }> = []
+        const exit = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "low" } },
+          onModelSelected: (model, variant) => selected.push({ model: model.id, variant }),
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(selected).toEqual([{ model: "a", variant: "high" }])
+        expect(state.bodies[0].reasoning_effort).toBe("high")
+      },
+      {},
+      1,
+      false,
+      undefined,
+      {
+        model: () => ({
+          reasoning: true,
+          variants: {
+            low: { disabled: true },
+            medium: { disabled: true },
+            none: { reasoningEffort: "none" },
+          },
+        }),
+      },
+    )
+  })
+  test("Auto failover falls back to a non-reasoning model in ordinary mode", async () => {
+    state.handler = (model) => (model === "a" ? failure() : success())
+    await project(
+      async (input) => {
+        const selected: Array<{ model: string; variant?: string }> = []
+        const exit = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "max" } },
+          onModelSelected: (model, variant) => selected.push({ model: model.id, variant }),
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(state.sends).toEqual(["a", "b"])
+        expect(selected).toEqual([
+          { model: "a", variant: "max" },
+          { model: "b", variant: "none" },
+        ])
+        expect(state.bodies.map((body) => body.reasoning_effort)).toEqual(["max", undefined])
+      },
+      {},
+      2,
+      false,
+      undefined,
+      {
+        model: (id) =>
+          id === "a"
+            ? {
+                reasoning: true,
+                variants: {
+                  low: { disabled: true },
+                  medium: { disabled: true },
+                  max: { reasoningEffort: "max" },
+                },
+              }
+            : { reasoning: false },
+      },
+    )
+  })
 })

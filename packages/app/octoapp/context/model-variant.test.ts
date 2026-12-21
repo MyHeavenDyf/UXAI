@@ -393,6 +393,15 @@ describe("model variant", () => {
     })
   })
 
+  test("Auto thinking requests never degrade to Off when a positive level exists", () => {
+    expect(resolveModelVariant({ variants: ["none", "high"], selected: "low", preserveOff: true })).toBe("high")
+    expect(resolveModelVariant({ variants: ["none", "low", "high"], selected: "max", preserveOff: true })).toBe(
+      "high",
+    )
+    expect(resolveModelVariant({ variants: ["none"], selected: "low", preserveOff: true })).toBe("low")
+    expect(resolveModelVariant({ variants: ["none", "high"], selected: "low" })).toBe("none")
+  })
+
   test("model fallback preserves the original preference when switching back", () => {
     const preference = getModelVariantPreference("max", undefined)
     expect(resolveModelVariant({ variants: ["none", "high", "max"], selected: preference })).toBe("max")

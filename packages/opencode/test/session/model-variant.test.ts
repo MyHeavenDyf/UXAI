@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test"
 import {
+  isThinkingVariant,
   resolveAutoVariant,
   resolveModelVariant,
   supportsOff,
+  supportsThinking,
   supportsVariant,
 } from "../../src/session/model-variant"
 
@@ -12,8 +14,10 @@ test("keeps a supported reasoning variant unchanged", () => {
 
 test("falls back to the nearest supported level, preferring lower on ties", () => {
   expect(resolveModelVariant({ low: {}, max: {} }, "high")).toBe("low")
-  expect(resolveModelVariant({ none: {}, high: {} }, "low")).toBe("none")
+  expect(resolveModelVariant({ none: {}, high: {} }, "low")).toBe("high")
   expect(resolveModelVariant({ high: {}, max: {} }, "xhigh")).toBe("max")
+  expect(resolveModelVariant({ none: {}, low: {}, high: {} }, "max")).toBe("high")
+  expect(resolveModelVariant({ none: {} }, "high")).toBeUndefined()
 })
 
 test("Off is matched only against explicit off variants and never upgraded by distance", () => {
@@ -41,6 +45,20 @@ test("detects models that can actually disable thinking", () => {
   expect(supportsVariant({ capabilities: { reasoning: true }, variants: { high: {} } }, "high")).toBe(true)
   expect(supportsVariant({ capabilities: { reasoning: true }, variants: { high: {} } }, "max")).toBe(false)
   expect(supportsVariant({ capabilities: { reasoning: true }, variants: { xhigh: {} } }, "max")).toBe(true)
+})
+
+test("detects whether a model can think without treating Off-only variants as thinking", () => {
+  expect(supportsThinking({ capabilities: { reasoning: false } })).toBe(false)
+  expect(supportsThinking({ capabilities: { reasoning: true } })).toBe(true)
+  expect(supportsThinking({ capabilities: { reasoning: true }, variants: {} })).toBe(true)
+  expect(supportsThinking({ capabilities: { reasoning: true }, variants: { none: {}, off: {} } })).toBe(false)
+  expect(supportsThinking({ capabilities: { reasoning: true }, variants: { none: {}, high: {} } })).toBe(true)
+  expect(supportsThinking({ capabilities: { reasoning: false }, variants: { high: {} } })).toBe(true)
+  expect(isThinkingVariant("low")).toBe(true)
+  expect(isThinkingVariant("max")).toBe(true)
+  expect(isThinkingVariant("none")).toBe(false)
+  expect(isThinkingVariant("off")).toBe(false)
+  expect(isThinkingVariant(undefined)).toBe(false)
 })
 
 test("Auto resolves the effective variant without pretending Off was applied", () => {

@@ -15,7 +15,11 @@ import type { Message, Part, UserMessage } from "@opencode-ai/sdk/v2/client"
 import { useLanguage } from "@/context/language"
 import { useProviders } from "@/hooks/use-providers"
 import { useSessionLayout } from "@/pages/session/session-layout"
-import { getOffVariantNotice, getSessionContextMetrics } from "./session-context-metrics"
+import {
+  getOffVariantNotice,
+  getSessionContextMetrics,
+  variantNoticeKey,
+} from "./session-context-metrics"
 import { estimateSessionContextBreakdown, type SessionContextBreakdownKey } from "./session-context-breakdown"
 import { createSessionContextFormatter } from "./session-context-format"
 
@@ -214,13 +218,7 @@ export function SessionContextTab() {
       value: () => (
         <Show when={offNotice()} fallback={modelLabel()}>
           {(notice) => (
-            <Tooltip
-              value={language.t(
-                notice() === "off-unsupported"
-                  ? "context.variant.offUnsupported"
-                  : "context.variant.modelDefault",
-              )}
-            >
+            <Tooltip value={language.t(variantNoticeKey(notice()))}>
               <span>{modelLabel()}</span>
             </Tooltip>
           )}

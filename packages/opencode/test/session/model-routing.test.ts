@@ -735,11 +735,12 @@ describe("Auto reasoning preference", () => {
     }
   })
 
-  test("seeded exploration still degrades normally when no candidate matches the target variant", () => {
+  test("seeded exploration keeps thinking capability and degrades depth when target variant is missing", () => {
     const list = [reasoningModel("a", { high: {} }), ProviderTest.model({ id: ModelID.make("b") })]
     const result = rankWith(list, { ...reqWith("max"), seed: "ses_1" }, () => cold)
     expect(result).toHaveLength(2)
-    expect(result[0].model.id).toBe(ModelID.make("b"))
+    expect(result[0].model.id).toBe(ModelID.make("a"))
+    expect(result[0].thinkingSupported).toBe(true)
     expect(result.every((item) => !item.variantSupported)).toBe(true)
   })
 
@@ -755,5 +756,105 @@ describe("Auto reasoning preference", () => {
   test("unspecified variant keeps the original cold-start exploration behavior", () => {
     const list = [reasoningModel("a", { max: {} }), ProviderTest.model({ id: ModelID.make("b") })]
     expect(rankWith(list, { ...req, seed: "ses_1" }, () => cold)[0].model.id).toBe(ModelID.make("b"))
+  })
+
+  test("explicit thinking prefers reasoning models over faster non-reasoning models", () => {
+    const list = [
+      reasoningModel("a", { low: {}, high: {}, max: {} }),
+      ProviderTest.model({ id: ModelID.make("b") }),
+    ]
+    const health = (key: string) => (key.endsWith("::a") ? cold : healthy)
+    expect(rankWith(list, reqWith("max"), health)[0].model.id).toBe(ModelID.make("a"))
+    expect(rankWith(list, reqWith("high"), () => healthy)[0].model.id).toBe(ModelID.make("a"))
+    expect(rankWith(list, reqWith("low"), () => healthy)[0].model.id).toBe(ModelID.make("a"))
+  })
+
+  test("explicit thinking breaks affinity from a non-reasoning current model", () => {
+    const list = [
+      reasoningModel("a", { low: {}, high: {}, max: {} }),
+      ProviderTest.model({ id: ModelID.make("b") }),
+    ]
+    const health = (key: string) => (key.endsWith("::a") ? cold : healthy)
+    expect(rankWith(list, reqWith("max"), health, "openai::b")[0].model.id).toBe(ModelID.make("a"))
+  })
+
+  test("switching from High to Max keeps a compatible reasoning current model", () => {
+    const list = [reasoningModel("a", { high: {} }), reasoningModel("b", { max: {} })]
+    expect(rankWith(list, reqWith("max"), () => cold, "openai::a")[0].model.id).toBe(ModelID.make("a"))
+  })
+
+  test("a model with only Off variants is not treated as thinking-capable", () => {
+    const list = [reasoningModel("a", { none: {} }), reasoningModel("b", { high: {} })]
+    expect(rankWith(list, reqWith("high"))[0].model.id).toBe(ModelID.make("b"))
+  })
+
+  test("a reasoning model without adjustable variants still counts as thinking-capable", () => {
+    const list = [reasoningModel("a", {}), ProviderTest.model({ id: ModelID.make("b") })]
+    const health = (key: string) => (key.endsWith("::a") ? cold : healthy)
+    expect(rankWith(list, reqWith("high"), health)[0].model.id).toBe(ModelID.make("a"))
+  })
+
+  test("thinking preference does not bypass image input constraints", () => {
+    const reasoningNoImage = reasoningModel("a", { high: {} })
+    const nonReasoningImage = ProviderTest.model({
+      id: ModelID.make("b"),
+      capabilities: {
+        ...ProviderTest.model().capabilities,
+        input: { ...ProviderTest.model().capabilities.input, image: true },
+      },
+    })
+    const imageReq = {
+      ...reqWith("high"),
+      modalities: new Set(["image"]) as ModelRouting.Requirements["modalities"],
+    }
+    expect(rankWith([reasoningNoImage, nonReasoningImage], imageReq)[0].model.id).toBe(ModelID.make("b"))
+  })
+
+  test("thinking preference does not bypass context capacity constraints", () => {
+    const smallReasoning = reasoningModel("a", { high: {} }, { limit: { context: 1000, output: 1000 } })
+    const largeNonReasoning = ProviderTest.model({
+      id: ModelID.make("b"),
+      limit: { context: 200_000, output: 10_000 },
+    })
+    expect(rankWith([smallReasoning, largeNonReasoning], { ...reqWith("high"), inputTokens: 50_000 })[0].model.id).toBe(
+      ModelID.make("b"),
+    )
+  })
+
+  test("falls back to non-reasoning when all reasoning candidates are unavailable", () => {
+    const list = [reasoningModel("a", { high: {} }), ProviderTest.model({ id: ModelID.make("b") })]
+    const health = (key: string) =>
+      key.endsWith("::a") ? { ...healthy, availability: "unavailable" as const } : healthy
+    expect(rankWith(list, reqWith("high"), health)[0].model.id).toBe(ModelID.make("b"))
+  })
+
+  test("unspecified variant keeps speed priority over reasoning capability", () => {
+    const list = [reasoningModel("a", { max: {} }), ProviderTest.model({ id: ModelID.make("b") })]
+    const health = (key: string) => (key.endsWith("::a") ? cold : healthy)
+    expect(rankWith(list, req, health)[0].model.id).toBe(ModelID.make("b"))
+  })
+
+  test("seeded exploration cannot override thinking capability when a non-reasoning model has speed data", () => {
+    const list = [reasoningModel("a", { max: {} }), ProviderTest.model({ id: ModelID.make("b") })]
+    const health = (key: string) => (key.endsWith("::a") ? cold : healthy)
+    for (const seed of ["ses_1", "ses_2", "ses_3", "ses_4"]) {
+      expect(rankWith(list, { ...reqWith("max"), seed }, health)[0].model.id).toBe(ModelID.make("a"))
+    }
+  })
+
+  test("continuous Off -> Max -> High -> Off only switches for incompatible thinking capability", () => {
+    const list = [
+      reasoningModel("a", { none: {}, low: {}, high: {}, max: {} }),
+      ProviderTest.model({ id: ModelID.make("b") }),
+    ]
+    const health = (key: string) => (key.endsWith("::a") ? cold : healthy)
+    const off = rankWith(list, reqWith("none"), health, "openai::b")[0].model.id
+    expect(off).toBe(ModelID.make("b"))
+    const max = rankWith(list, reqWith("max"), health, "openai::b")[0].model.id
+    expect(max).toBe(ModelID.make("a"))
+    const high = rankWith(list, reqWith("high"), health, "openai::a")[0].model.id
+    expect(high).toBe(ModelID.make("a"))
+    const offAgain = rankWith(list, reqWith("none"), health, "openai::a")[0].model.id
+    expect(offAgain).toBe(ModelID.make("a"))
   })
 })

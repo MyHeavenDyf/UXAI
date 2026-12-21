@@ -134,10 +134,6 @@ export function resolveModelVariant(input: VariantInput) {
   const variants = options.flatMap((option) => (option.variant ? [option.variant] : []))
   if (variants.length === 0) return undefined
   const selected = input.selected ?? "none"
-  if (input.preserveOff && (selected === "none" || selected === "off")) {
-    return options.find((option) => option.label === "Off")?.variant
-  }
-  if (variants.includes(selected)) return selected
   const rank = (value: string) => {
     if (["none", "off"].includes(value)) return 0
     if (value === "minimal") return 0.5
@@ -147,6 +143,24 @@ export function resolveModelVariant(input: VariantInput) {
     if (["max", "xhigh"].includes(value)) return 3
     return undefined
   }
+  if (input.preserveOff) {
+    if (selected === "none" || selected === "off") {
+      return options.find((option) => option.label === "Off")?.variant
+    }
+    const positive = options
+      .filter((option) => option.label !== "Off")
+      .flatMap((option) => (option.variant ? [option.variant] : []))
+    if (positive.length === 0) return selected
+    if (positive.includes(selected)) return selected
+    const target = rank(selected)
+    if (target === undefined) return selected
+    return (
+      positive
+        .toSorted((a, b) => Math.abs(rank(a)! - target) - Math.abs(rank(b)! - target) || rank(a)! - rank(b)!)[0] ??
+      selected
+    )
+  }
+  if (variants.includes(selected)) return selected
   const target = rank(selected) ?? 0
   return (
     variants
