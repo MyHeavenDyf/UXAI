@@ -47,6 +47,34 @@ export function pageArchiveDedupKey(sessionId: string, content: string): string 
   return `page:${sessionId}:${checksum(content) ?? "empty"}`
 }
 
+// ── 归档重活全局队列────────────────────────────────────────
+
+const ARCHIVE_TASK_CONCURRENCY = 2
+
+let activeArchiveTasks = 0
+const archiveTaskQueue: Array<() => Promise<void>> = []
+
+function pumpArchiveTasks(): void {
+  while (activeArchiveTasks < ARCHIVE_TASK_CONCURRENCY && archiveTaskQueue.length > 0) {
+    const task = archiveTaskQueue.shift()!
+    activeArchiveTasks++
+    void task()
+      .catch(() => {})
+      .finally(() => {
+        activeArchiveTasks--
+        pumpArchiveTasks()
+      })
+  }
+}
+
+/**
+ * 把归档重活（去重复核 → 打点 → ZIP 构建 → 上传）排入队列。
+ */
+export function enqueueArchiveTask(task: () => Promise<void>): void {
+  archiveTaskQueue.push(task)
+  pumpArchiveTasks()
+}
+
 /** 登录用户 uuid：localStorage.userInfo.userId（JSON）；缺失/格式异常返回 null */
 function currentUserId(): string | null {
   try {

@@ -25,7 +25,7 @@ import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { DataProvider } from "@opencode-ai/ui/context/data"
 import { unwrapMetaTool } from "@opencode-ai/ui/message-part"
-import { createAutoScroll, useFilteredList } from "@opencode-ai/ui/hooks"
+import { createFollowScroll, useFilteredList } from "@opencode-ai/ui/hooks"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Dialog } from "@opencode-ai/ui/dialog"
@@ -158,7 +158,7 @@ import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubC
 import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview, absoluteLinkPath } from "./utils/fastui-export"
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
-import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
+import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, enqueueArchiveTask, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { assistantSend, isAssistantServiceRunning, readAssistantPhase } from "@/utils/personal-assistant"
 import { extractReplyText, isTurnAborted } from "./utils/reply-text"
 import { formatQuestionRequest } from "./utils/question-bridge"
@@ -264,6 +264,10 @@ function MakeContent() {
     // 只处理打开 Design 后完成的轮次，避免浏览历史对话时补发。
     since: Date.now(),
     enabled: () => settings.general.cloudSyncPush(),
+    // 前置去重: 已报告过的轮次在切入 session 重挂时直接跳过重活(collect/parse)
+    reported: (key: string) => fastuiNotificationReported.has(key),
+    // 管道终态标记: 跑过一次(无论是否有工程变更)即写入,重挂不再重跑。catch 不标记(允许重试)
+    mark: (key: string) => fastuiNotificationReported.add(key),
     send: handleFastuiNotification,
   }
   const dialog = useDialog()
@@ -822,19 +826,7 @@ const sessionMessagesLoaded = createMemo(() => {
         setSending(false)
         setComposing(false)
 
-        // Fix 6: setDeltaLog([]) 已移至下方 params.id 切换 effect。
-        // 此 effect 的依赖 () => [params.id, sync.data.message?.[...] === undefined]
-        // 每次 Sync store 更新（如模型回复追加 message）都会触发,原逻辑会误清
-        // streaming 期间累积的 deltaLog,导致 WaitingPill 预览闪烁。
-
-        // 附件清空不在此处理：同上,Sync store 任何更新都会触发本 effect。
-
-        // force 滚底只收窄到「session 切换」或「消息首次就绪」两种真正需要的时机
-        const sidChanged = !prev || prev[0] !== id
-        const justLoaded = prev ? prev[1] && !missing : true
-        if (sidChanged || justLoaded) {
-          requestAnimationFrame(() => scrollToBottomVirtual(false))
-        }
+        
       },
     ),
   )
@@ -1339,6 +1331,7 @@ const sessionMessagesLoaded = createMemo(() => {
   const [deltaLog, setDeltaLog] = createSignal<DeltaLogEntry[]>([])
   // 已**成功**加载的子会话。必须加载成功后才标记，避免失败后被永久跳过。
   const loadedChildSessions = new Set<string>()
+  const _childSessionCache = new Map<string, Set<string>>()
   // 同一子会话并发加载共享的 in-flight 表（ensureChildSession / syncChildSessionOnce /
   // restoreChildSessionsFor 三个入口共用），失败/取消后清理以允许重试。
   const childSyncInflight = new Map<string, Promise<unknown>>()
@@ -2758,12 +2751,7 @@ const sessionMessagesLoaded = createMemo(() => {
     return rows
   })
   let timelineVirtualizer: VirtualizerHandle | undefined
-  const scrollToBottomVirtual = (smooth: boolean) => {
-    const total = timelineRows().length
-    if (timelineVirtualizer && total > 0) {
-      timelineVirtualizer.scrollToIndex(total - 1, { align: "end", smooth })
-    }
-  }
+  
 
   const focusMode = layout.focusMode.get
   const hideChat = () => focusMode()
@@ -3066,7 +3054,7 @@ const sessionMessagesLoaded = createMemo(() => {
     const pageName = filePath.split(/[/\\]/).pop() ?? filePath
     // 登记本轮归档流程（供回复推送等待 path；失败/跳过路径也需收尾）
     const tracked = trackTurnArchive(archiveRootSid(sessionID))
-    void (async () => {
+    enqueueArchiveTask(async () => {
       tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "normal" }) })
       let uploaded: AutoArchiveResult
       try {
@@ -3083,8 +3071,9 @@ const sessionMessagesLoaded = createMemo(() => {
         return
       }
       const poll = startArchivePoll({ id: uploaded.id!, name: title, mode: "normal", startedAt: Date.now() }, handleArchiveTerminal)
-      tracked.done(poll ? await poll : uploaded)
-    })()
+      if (poll) void poll.then(tracked.done)
+      else tracked.done(uploaded)
+    })
   }
 
   /** code 工作区 html 产物自动归档（全局 SSE 监听器 session.idle */
@@ -3119,7 +3108,7 @@ const sessionMessagesLoaded = createMemo(() => {
     const tracked = trackTurnArchive(archiveRootSid(sessionID))
     const timer = setTimeout(() => {
       codeArchiveDebounce.delete(filePath)
-      void (async () => {
+      enqueueArchiveTask(async () => {
         const info = { title: fileName.replace(/\.html?$/i, ""), subtype, mode: "code" as const }
         let uploaded: AutoArchiveResult
         try {
@@ -3152,8 +3141,9 @@ const sessionMessagesLoaded = createMemo(() => {
           return
         }
         const poll = startArchivePoll({ id: uploaded.id!, name: info.title, mode: "code", startedAt: Date.now() }, handleArchiveTerminal)
-        tracked.done(poll ? await poll : uploaded)
-      })()
+        if (poll) void poll.then(tracked.done)
+        else tracked.done(uploaded)
+      })
     }, CODE_ARCHIVE_DEBOUNCE_MS)
     codeArchiveDebounce.set(filePath, { timer, abandon: () => tracked.done({ success: false, message: "debounce reset" }) })
   }
@@ -3185,7 +3175,8 @@ const sessionMessagesLoaded = createMemo(() => {
     void (async () => {
       // 取 ZIP（pending-aware，三探测一注册同一同步块，无 TOCTOU）：
       // 缓存命中 → take-once 直接取走；有 in-flight 生成 → 挂 waiter 等它完成；
-      // 两者皆无（重挂载/无排程）→ 注册 waiter 后主动触发一次生成，确保有人 resolve 它
+      // 两者皆无（重挂载/无排程）→ 注册 waiter 后主动触发一次生成，确保有人 resolve 它。
+      // 等待不占队列位（IO 为主，十几秒量级）
       const hadCache = hasPageArtifactZip(sessionID)
       const zipPromise = getPageArtifactZip(sessionID)
       if (!hadCache && !isPageArtifactZipPending(sessionID)) {
@@ -3198,34 +3189,38 @@ const sessionMessagesLoaded = createMemo(() => {
         tracked.done({ success: false, message: "no page zip" })
         return
       }
-      const dedupKey = pageArchiveDedupKey(sessionID, await zipBlob.text())
-      if (autoArchiveReported.has(dedupKey)) {
-        tracked.done({ success: false, message: "dedup" })
-        return
-      }
-      autoArchiveReported.add(dedupKey)
-      // 漏斗尝试打点
-      tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "page" }) })
-      let uploaded: AutoArchiveResult
-      try {
-        uploaded = await uploadZipPackage({
-          name: `${title}.zip`,
-          zipBlob,
-          sessionTitle: sessionDisplayTitle(archiveRootSid(sessionID)),
-          pageName: fileName,
-        })
-      } catch (err) {
-        uploaded = { success: false, message: err instanceof Error ? err.message : String(err) }
-      }
-      // 上传失败即时提示
-      if (!uploaded.success) {
-        reportAutoArchiveResult({ title, mode: "page" }, uploaded)
-        showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
-        tracked.done(uploaded)
-        return
-      }
-      const poll = startArchivePoll({ id: uploaded.id!, name: title, mode: "page", startedAt: Date.now() }, handleArchiveTerminal)
-      tracked.done(poll ? await poll : uploaded)
+   
+      enqueueArchiveTask(async () => {
+        const dedupKey = pageArchiveDedupKey(sessionID, await zipBlob.text())
+        if (autoArchiveReported.has(dedupKey)) {
+          tracked.done({ success: false, message: "dedup" })
+          return
+        }
+        autoArchiveReported.add(dedupKey)
+        // 漏斗尝试打点
+        tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "page" }) })
+        let uploaded: AutoArchiveResult
+        try {
+          uploaded = await uploadZipPackage({
+            name: `${title}.zip`,
+            zipBlob,
+            sessionTitle: sessionDisplayTitle(archiveRootSid(sessionID)),
+            pageName: fileName,
+          })
+        } catch (err) {
+          uploaded = { success: false, message: err instanceof Error ? err.message : String(err) }
+        }
+        // 上传失败即时提示
+        if (!uploaded.success) {
+          reportAutoArchiveResult({ title, mode: "page" }, uploaded)
+          showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
+          tracked.done(uploaded)
+          return
+        }
+        const poll = startArchivePoll({ id: uploaded.id!, name: title, mode: "page", startedAt: Date.now() }, handleArchiveTerminal)
+        if (poll) void poll.then(tracked.done)
+        else tracked.done(uploaded)
+      })
     })()
   }
 
@@ -3969,8 +3964,22 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  // 自动滚动：保持对话区随新内容跟随到底部（用户手动上滑则不抢）
-  const autoScroll = createAutoScroll({ working: () => true })
+ 
+  const autoScroll = createFollowScroll()
+
+  // 数据就绪(session 切换/首次加载)即恢复跟随并锁底;settle=true 让首载收敛期把
+  // 估算→实测的位置修正让给虚拟化器(RO 不与之互抢抽动),稳定后自动补终锁。
+
+  createEffect(
+    on(
+      () => [params.id, sessionMessagesLoaded()] as const,
+      ([id, loaded], prev) => {
+        if (!id || !loaded) return
+        if (prev && prev[0] === id && prev[1]) return
+        autoScroll.lockBottom(true)
+      },
+    ),
+  )
 
   // 对话区视口/内容元素（供 TurnAnchorNav 响应式读取；autoScroll.scrollRef 本身是 ref setter）
   const [chatViewportEl, setChatViewportEl] = createSignal<HTMLElement | undefined>(undefined)
@@ -3981,6 +3990,7 @@ const sessionMessagesLoaded = createMemo(() => {
   // flush,await 返回时 DOM 已更新,立即补偿即可)。
   const [historyLoading, setHistoryLoading] = createSignal(false)
   const maybeLoadHistory = () => {
+    if (autoScroll.follow()) return
     const sid = params.id
     const vp = chatViewportEl()
     if (!sid || !vp || vp.scrollTop > 400) return
@@ -4014,9 +4024,13 @@ const sessionMessagesLoaded = createMemo(() => {
         await sync.session.history.loadMore(sid, 200)
       }
       // 直接操作滚动元素跳顶(瞬时),让 Virtualizer 通过 scroll 事件感知并跟随。
+      // release() 关闭 follow——RO 不再在 Virtualizer 为 TOP 行重渲染时把视图拉回底部。
       requestAnimationFrame(() => {
         const el = chatViewportEl()
-        if (el) el.scrollTo({ top: 0, behavior: "auto" })
+        if (el) {
+          autoScroll.release()
+          el.scrollTo({ top: 0, behavior: "auto" })
+        }
       })
     } finally {
       setHistoryLoading(false)
@@ -4106,9 +4120,15 @@ const sessionMessagesLoaded = createMemo(() => {
           if (cachedInput) localStorage.setItem(PATTERN_SUB_USER_INPUT_LS + prevSid, cachedInput)
           else localStorage.removeItem(PATTERN_SUB_USER_INPUT_LS + prevSid)
         }
-        // 清理前一个 session 的子 session 记录
-        setChildSessionIDs(new Set<string>())
-        loadedChildSessions.clear()
+        if (prevSid) _childSessionCache.set(prevSid, new Set(childSessionIDs()))
+        const cachedChildren = newSid ? _childSessionCache.get(newSid) : undefined
+        if (cachedChildren && cachedChildren.size > 0) {
+          setChildSessionIDs(new Set(cachedChildren))
+          for (const id of cachedChildren) loadedChildSessions.add(id)
+        } else {
+          setChildSessionIDs(new Set<string>())
+          loadedChildSessions.clear()
+        }
         setActivePlanSessionId(null)
         setPlanParentSessionId(null)
         clearPlanComposerCapsule()
@@ -5110,7 +5130,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // 不在此清空附件：session.prompt 是 streaming API，await 在 stream 完成才 resolve。
       // 附件已在 sendMessage 开头（约 2223 行）快照后立即清空，此处再清会误清
       // "streaming 期间用户添加的新附件"。失败时也保留附件便于用户重试。
-      requestAnimationFrame(() => scrollToBottomVirtual(false))
+      autoScroll.lockBottom()
       return true
     } catch (err) {
       console.error("[MakePage] prompt failed", err)
@@ -5358,7 +5378,6 @@ const sessionMessagesLoaded = createMemo(() => {
         navigate(`/make/${session.id}`)
         sid = session.id
       }
-      scrollToBottomVirtual(false)
       // 有 session + PatternPage 胶囊：优先复用上一次已结束的 ict_pattern 子 session，
       // 保留会话上下文不清空历史，继续在下面输入输出；首次进入才创建新子 session。
       if (shouldStartPatternPage && sid && !shouldStartInitialPlan) {
@@ -7684,7 +7703,9 @@ onPreview={(url) => {
                 jumpLoading={jumpToTopLoading()}
                 onJumpToTop={() => void jumpToTop()}
                 onAnchorClick={(msg) => {
-                  // 虚拟化跳转:消息 → timelineRows 行下标 → scrollToIndex
+                  // 虚拟化跳转:消息 → timelineRows 行下标 → scrollToIndex。
+                  // release() 关闭 follow——跳转后视图不在底部,RO 不应再拉底
+                  autoScroll.release()
                   const idx = timelineRows().findIndex((r) => r.kind === "turn" && r.msg.id === msg.id)
                   if (idx >= 0) timelineVirtualizer?.scrollToIndex(idx, { align: "start", smooth: false })
                 }}
