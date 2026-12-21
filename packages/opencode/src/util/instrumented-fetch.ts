@@ -14,9 +14,9 @@ function shortLabel(input: unknown) {
   const url = typeof input === "string" ? input : (input as { url?: string })?.url ?? String(input)
   try {
     const parsed = new URL(url)
-    return `${parsed.protocol}//${parsed.host}${parsed.pathname.slice(0, 40)}`
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname.slice(0, 24)}`
   } catch {
-    return url.slice(0, 60)
+    return url.slice(0, 40)
   }
 }
 
