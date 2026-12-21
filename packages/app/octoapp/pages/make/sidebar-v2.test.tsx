@@ -1558,3 +1558,174 @@ test("V2 no-session Make and Insight use the V1 main pages", async () => {
   expect(source).not.toContain("MakeV2NewPage")
   expect(source).not.toContain("InsightV2NewPage")
 })
+
+test("T61: A→B→A locate responses resolve out of order and only the latest route expands", async () => {
+  const [pathname, setPathname] = createSignal("/make/A")
+  const [expandedProjects, setExpandedProjects] = createSignal<Set<string>>(new Set())
+  const [expandedGroups, setExpandedGroups] = createSignal<Set<string>>(new Set())
+  const locateCalls: string[] = []
+  const gates: Array<{ id: string; resolve: (value: unknown) => void }> = []
+  const summaryCalls: string[] = []
+  const groupLoadCalls: string[] = []
+  const store = {
+    bootstrap: () => bootstrap,
+    ready: () => true,
+    error: () => undefined,
+    enabled: (scope: string) => scope === "make",
+    projectByPath: () => undefined,
+    activity: () => ({ items: [], projects: [] }),
+    expandedProject: (id: string) => expandedProjects().has(id),
+    setProjectExpanded: (id: string, open: boolean) => {
+      setExpandedProjects((current) => {
+        const next = new Set(current)
+        if (open) next.add(id)
+        else next.delete(id)
+        return next
+      })
+    },
+    collapseAllProjects: () => setExpandedProjects(new Set<string>()),
+    expandedGroup: (id: string) => expandedGroups().has(id),
+    setGroupExpanded: (id: string, open: boolean) => {
+      setExpandedGroups((current) => {
+        const next = new Set(current)
+        if (open) next.add(id)
+        else next.delete(id)
+        return next
+      })
+    },
+    recentProjects: () => [],
+    markProjectRecent: () => {},
+    summary: () => undefined,
+    loadSummary: async (projectId: string) => {
+      summaryCalls.push(projectId)
+    },
+    loadMoreGroups: async () => {},
+    loadMoreSessions: async () => {},
+    groupSessions: () => undefined,
+    loadGroupSessions: async (groupId: string) => {
+      groupLoadCalls.push(groupId)
+    },
+    loadMoreGroupSessions: async () => {},
+    locateSession: (id: string) => {
+      locateCalls.push(id)
+      return new Promise((resolve) => {
+        gates.push({ id, resolve })
+      })
+    },
+    search: async () => ({ items: [], nextCursor: undefined }),
+    moveSessionToGroup: async () => {},
+    renameGroup: async () => {},
+    dissolveGroup: async () => {},
+    updateSession: async () => session("s1"),
+    reorderSessions: async () => ({ sessionIds: [] }),
+    archivedSessions: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    createGroup: async () => group,
+    reorderGroups: async () => ({ ids: [] }),
+    reorderGroupSessions: async () => ({ sessionIds: [] }),
+    reorderProjects: async () => ({}),
+    listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
+    draftVersion: () => 0,
+    importDraft: async () => undefined,
+    invalidate: () => {},
+    handleEvent: () => {},
+    removeProject: async (id: string) => project(id, "/tmp/removed"),
+    restoreProject: async (id: string) => project(id, "/tmp/restored"),
+    removedProjects: async () => [],
+    probeProject: async () => ({ available: true }),
+    relocateProject: async (id: string, path: string) => project(id, path),
+    refreshBootstrap: async () => {},
+    importLegacyProjectOrder: async () => ({ source: "server.projects.v3", skipped: true, imported: 0, created: 0, missing: [] }),
+    retryMigration: async () => ({ state: "done" }),
+    viewRevision: () => 0,
+  }
+  const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue(
+    store as unknown as ReturnType<typeof sidebarContext.useGlobalSidebar>,
+  )
+  const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
+    lastSessionPerTab: { setNewConversation: () => {} },
+    onboarding: { show: () => false },
+  } as never)
+  const navigateSpy = spyOn(router, "useNavigate").mockReturnValue((() => {}) as never)
+  const locationSpy = spyOn(router, "useLocation").mockReturnValue({
+    get pathname() {
+      return pathname()
+    },
+  } as never)
+  const dialogSpy = spyOn(dialogContext, "useDialog").mockReturnValue({
+    active: undefined,
+    show: () => {},
+    close: () => {},
+  } as never)
+  const sdkSpy = spyOn(sdkContext, "useGlobalSDK").mockReturnValue({
+    createClient: () => {
+      throw new Error("locate must not create a directory-scoped client")
+    },
+    event: { on: () => () => {} },
+  } as never)
+  const serverSpy = spyOn(serverContext, "useServer").mockReturnValue({
+    projects: { last: () => "", list: () => [], touch: () => {}, lastSelection: () => undefined },
+  } as never)
+  const platformSpy = spyOn(platformContext, "usePlatform").mockReturnValue({} as never)
+  const languageSpy = spyOn(languageContext, "useLanguage").mockReturnValue({ t: (key: string) => key } as never)
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(() => createComponent(MakeSidebarV2, {}), container)
+  try {
+    await Bun.sleep(0)
+    expect(locateCalls).toEqual(["A"])
+
+    setPathname("/make/B")
+    await Bun.sleep(0)
+    expect(locateCalls).toEqual(["A", "B"])
+
+    setPathname("/make/A")
+    await Bun.sleep(0)
+    expect(locateCalls).toEqual(["A", "B", "A"])
+
+    // Resolve B, then the old A, then the latest A. Only the last response may
+    // expand its project/group or load its summary.
+    gates.find((gate) => gate.id === "B")!.resolve({
+      project: project("pB", "/tmp/b"),
+      session: session("B"),
+      group: { ...group, id: "gB", projectId: "pB" },
+      section: "group",
+    })
+    await Bun.sleep(0)
+    gates.find((gate) => gate.id === "A")!.resolve({
+      project: project("pA-old", "/tmp/a-old"),
+      session: session("A"),
+      group: { ...group, id: "gA-old", projectId: "pA-old" },
+      section: "group",
+    })
+    await Bun.sleep(0)
+    const latestA = gates.filter((gate) => gate.id === "A").at(-1)!
+    latestA.resolve({
+      project: project("pA-new", "/tmp/a-new"),
+      session: session("A"),
+      group: { ...group, id: "gA-new", projectId: "pA-new" },
+      section: "group",
+    })
+    await Bun.sleep(0)
+    await Bun.sleep(0)
+
+    expect(expandedProjects()).toEqual(new Set(["pA-new"]))
+    expect(expandedGroups()).toEqual(new Set(["gA-new"]))
+    expect(summaryCalls.every((id) => id === "pA-new")).toBe(true)
+    expect(summaryCalls.length).toBeGreaterThan(0)
+    expect(groupLoadCalls).toEqual(["gA-new"])
+  } finally {
+    dispose()
+    container.remove()
+    sidebarSpy.mockRestore()
+    layoutSpy.mockRestore()
+    navigateSpy.mockRestore()
+    locationSpy.mockRestore()
+    dialogSpy.mockRestore()
+    sdkSpy.mockRestore()
+    serverSpy.mockRestore()
+    platformSpy.mockRestore()
+    try {
+      languageSpy.mockRestore()
+    } catch {}
+  }
+})

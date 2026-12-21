@@ -1,5 +1,5 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
-import { createEffect, onCleanup, onMount } from "solid-js"
+import { createEffect, createSignal, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { persisted } from "@/utils/persist"
 import { useGlobalSDK } from "./global-sdk"
@@ -20,14 +20,20 @@ export const { use: useGlobalSidebar, provider: GlobalSidebarProvider } = create
       recentProjects: [],
     })
     const [, , , viewReady] = persisted("octo.sidebar.view", [view, setView])
+    const [viewRevision, setViewRevision] = createSignal(0)
     const expandedProject = (id: string) => view.expandedProjects.includes(id)
     const setProjectExpanded = (id: string, open: boolean) => {
       setView("expandedProjects", (ids) => (open ? (ids.includes(id) ? ids : [...ids, id]) : ids.filter((item) => item !== id)))
+      setViewRevision((value) => value + 1)
     }
-    const collapseAllProjects = () => setView("expandedProjects", [])
+    const collapseAllProjects = () => {
+      setView("expandedProjects", [])
+      setViewRevision((value) => value + 1)
+    }
     const expandedGroup = (id: string) => view.expandedGroups.includes(id)
     const setGroupExpanded = (id: string, open: boolean) => {
       setView("expandedGroups", (ids) => (open ? (ids.includes(id) ? ids : [...ids, id]) : ids.filter((item) => item !== id)))
+      setViewRevision((value) => value + 1)
     }
     const recentProjects = () => view.recentProjects
     createEffect(() => store.setActiveProjects(view.expandedProjects))
@@ -71,6 +77,7 @@ export const { use: useGlobalSidebar, provider: GlobalSidebarProvider } = create
       setGroupExpanded,
       recentProjects,
       markProjectRecent,
+      viewRevision,
       viewReady,
     }
   },

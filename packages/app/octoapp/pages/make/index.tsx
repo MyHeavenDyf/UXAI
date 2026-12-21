@@ -105,15 +105,16 @@ import {
   type StoredDraftAttachment,
 } from "@/utils/draft-storage"
 import {
+  completeDraftSend,
   enqueueDraftSave,
   flushDraft,
   getDraftQueueState,
   markDraftConflict,
-  releaseDraft,
   setDraftQueueState,
   type DraftSaver,
   type DraftSnapshot,
 } from "@/utils/draft-queue"
+import { restoreFailedSend } from "@/utils/draft-failed-send"
 import { useConversationEntry } from "@/hooks/use-conversation-entry"
 import { mapSessionToGroupWithRetry } from "@/utils/session-group-retry"
 import { resolveConversationSendTarget } from "@/utils/conversation-send-target"
@@ -2476,6 +2477,7 @@ const sessionMessagesLoaded = createMemo(() => {
     explicitDraft: boolean
     intentSeq?: number
     generation: number
+    editVersion: number
     loading: boolean
     blocked: boolean
     lastDoc?: any
@@ -2595,6 +2597,7 @@ const sessionMessagesLoaded = createMemo(() => {
       nonEmpty: text.trim().length > 0 || stored.length > 0,
       attachments: stored,
       generation: target.generation,
+      editVersion: target.editVersion,
       at: Date.now(),
     }
   }
@@ -2611,6 +2614,7 @@ const sessionMessagesLoaded = createMemo(() => {
       content: snapshot.content,
       attachments: snapshot.attachments,
       pending,
+      editVersion: snapshot.editVersion,
       at: snapshot.at,
     })
   }
@@ -2934,7 +2938,7 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  function switchDraftTarget(seed: Omit<MakeDraftTarget, "generation" | "loading" | "blocked" | "lastDoc" | "lastAttachments">) {
+  function switchDraftTarget(seed: Omit<MakeDraftTarget, "generation" | "editVersion" | "loading" | "blocked" | "lastDoc" | "lastAttachments">) {
     // A send belonging to the previous draft must not keep the new draft's
     // composer disabled while it finishes in the background.
     setSending(false)
@@ -2953,6 +2957,7 @@ const sessionMessagesLoaded = createMemo(() => {
     const target: MakeDraftTarget = {
       ...seed,
       generation: ++draftTargetGeneration,
+      editVersion: readStoredDraft(draftStorageKey(seed))?.editVersion ?? 0,
       loading: true,
       blocked: false,
       lastDoc: undefined,
@@ -2963,7 +2968,7 @@ const sessionMessagesLoaded = createMemo(() => {
     void loadDraftTarget(target)
   }
 
-  function resolveDraftSeed(): Omit<MakeDraftTarget, "generation" | "loading" | "blocked" | "lastDoc" | "lastAttachments"> {
+  function resolveDraftSeed(): Omit<MakeDraftTarget, "generation" | "editVersion" | "loading" | "blocked" | "lastDoc" | "lastAttachments"> {
     const dir = projectDir() || undefined
     const intent = currentConversationIntent("make")
     const queryDraft = searchParams.draft
@@ -3058,6 +3063,7 @@ const sessionMessagesLoaded = createMemo(() => {
     if (target.lastDoc === doc && target.lastAttachments === atts) return
     target.lastDoc = doc
     target.lastAttachments = atts
+    target.editVersion += 1
     const snapshot = makeDraftSnapshot(target, doc, atts)
     if (target.loading || target.blocked) {
       writeSnapshotLocal(snapshot, true)
@@ -3148,6 +3154,17 @@ const sessionMessagesLoaded = createMemo(() => {
       setPrompt(text)
       setPromptDoc(doc)
     }
+  }
+
+  function restoreComposerSnapshot(doc: any, text: string, atts: Attachment[]) {
+    const restoredDoc = doc ?? (text ? docJSONFromPlainText(text) : undefined)
+    const ref = proseMirrorRef1?.isAlive() ? proseMirrorRef1 : (proseMirrorRef2?.isAlive() ? proseMirrorRef2 : undefined)
+    if (ref && restoredDoc) ref.replaceDoc(restoredDoc)
+    else {
+      setPrompt(text)
+      setPromptDoc(restoredDoc)
+    }
+    if (attachments().length === 0) setAttachments(atts)
   }
 
   // ── 对话回退（回退到本轮对话前）──
@@ -5739,8 +5756,10 @@ const sessionMessagesLoaded = createMemo(() => {
           : null
 
         const failedCmds: string[] = []
+        let attemptedCommands = 0
         for (const seg of cmdSegments) {
           if (!seg.cmd) continue
+          attemptedCommands += 1
 
           // Build parts: file parts + local manifest + optional text part with metadata for skill chips
           const cmdParts: Array<FilePartInput | TextPartInput> = [...fileParts]
@@ -5789,6 +5808,11 @@ const sessionMessagesLoaded = createMemo(() => {
         if (owns()) setAttachments([])
         if (failedCmds.length > 0 && owns()) {
           restoreComposerText(failedCmds.map((cmd) => `/${cmd}`).join(" ") + (cleanPrompt ? ` ${cleanPrompt}` : ""))
+        }
+        if (!owns() && failedCmds.length > 0 && failedCmds.length === attemptedCommands) {
+          // The user switched away while every command failed: let the caller
+          // persist the failed content back to the original draft.
+          return false
         }
         // 命令已自包含执行（含技能命令流式跑回复）= 发送成功；失败命令已由上方
         // restoreComposerText + executeSessionCommand 内部 toast 处理。返回 true——
@@ -5911,6 +5935,7 @@ const sessionMessagesLoaded = createMemo(() => {
       ? {
           draftId: currentTarget.draftId,
           generation: currentTarget.generation,
+          editVersion: currentTarget.editVersion,
           sessionId: currentTarget.sessionId,
           projectId: currentTarget.projectId,
           groupId: currentTarget.groupId,
@@ -5922,10 +5947,18 @@ const sessionMessagesLoaded = createMemo(() => {
         }
       : undefined
     const draftIdentity = sendDraft
-      ? { draftId: sendDraft.draftId, generation: sendDraft.generation, sessionId: sendDraft.sessionId }
+      ? {
+          draftId: sendDraft.draftId,
+          generation: sendDraft.generation,
+          editVersion: sendDraft.editVersion,
+          sessionId: sendDraft.sessionId,
+        }
       : undefined
     const attachmentSnapshot = attachments().slice()
     const docSnapshot = promptDoc()
+    const sendSnapshot = currentTarget
+      ? makeDraftSnapshot(currentTarget, docSnapshot, attachmentSnapshot)
+      : undefined
     const skillCallsSnapshot = skillToolCalls()
     const currentDirectory = sdk.directory
 
@@ -6033,26 +6066,32 @@ const sessionMessagesLoaded = createMemo(() => {
     }
 
     const restoreAfterFailure = () => {
-      if (stillSameDraft()) {
-        if (!guard.wasCleared()) return
-        const now = readComposer()
-        if (now.text.trim().length > 0) return
-        restoreComposerText(text)
-        if (attachments().length === 0) setAttachments(attachmentSnapshot)
-        return
-      }
-      if (!sendDraft) return
-      // Persist the failed content back to the original draft without touching
-      // the draft the user switched to.
-      const doc = docSnapshot ?? (rawText ? docJSONFromPlainText(rawText) : undefined)
-      const failedTarget: MakeDraftTarget = {
-        ...sendDraft,
-        loading: false,
-        blocked: false,
-        lastDoc: doc,
-        lastAttachments: attachmentSnapshot,
-      }
-      enqueueDraftSave(makeDraftSnapshot(failedTarget, doc, attachmentSnapshot), draftSaver, 0)
+      if (!sendDraft || !sendSnapshot) return
+      restoreFailedSend({
+        key: draftStorageKey(sendDraft),
+        sentSnapshot: sendSnapshot,
+        sameDraft: stillSameDraft(),
+        cleared: guard.wasCleared(),
+        userTypedSinceSubmit: guard.userTypedSinceSubmit(),
+        composerText: readComposer().text,
+        composerAttachmentCount: attachments().length,
+        restoreComposer: () => restoreComposerSnapshot(docSnapshot, rawText, attachmentSnapshot),
+        recover: (snapshot) => enqueueDraftSave(snapshot, draftSaver, 0),
+        enqueueOriginal: (editVersion) => {
+          const doc = docSnapshot ?? (rawText ? docJSONFromPlainText(rawText) : undefined)
+          const failedTarget: MakeDraftTarget = {
+            ...sendDraft,
+            editVersion,
+            loading: false,
+            blocked: false,
+            lastDoc: doc,
+            lastAttachments: attachmentSnapshot,
+          }
+          enqueueDraftSave(makeDraftSnapshot(failedTarget, doc, attachmentSnapshot), draftSaver, 0)
+        },
+        createRecoveryDraftId: createDraftId,
+        recoveryKey: (draftId) => `${PROMPT_KEY_PREFIX}draft:${draftId}`,
+      })
     }
 
     let sendAttachments = attachmentSnapshot
@@ -6138,6 +6177,9 @@ const sessionMessagesLoaded = createMemo(() => {
             ...getModelRequest(capturedModelKey),
             parts: [{ type: "text", text: initialPrompt }],
           })
+          if (sendDraft && sendSnapshot) {
+            completeDraftSend({ key: draftStorageKey(sendDraft), sentSnapshot: sendSnapshot, saver: draftSaver })
+          }
           return
         }
 
@@ -6172,6 +6214,9 @@ const sessionMessagesLoaded = createMemo(() => {
               sessionID: patternChildSession.id, agent: "ict_pattern", ...getModelRequest(capturedModelKey),
               parts: [{ type: "text", text: userInput2 }],
             })
+          }
+          if (sendDraft && sendSnapshot) {
+            completeDraftSend({ key: draftStorageKey(sendDraft), sentSnapshot: sendSnapshot, saver: draftSaver })
           }
           return
         }
@@ -6218,7 +6263,11 @@ const sessionMessagesLoaded = createMemo(() => {
       // 保留会话上下文不清空历史，继续在下面输入输出；首次进入才创建新子 session。
       if (shouldStartPatternPage && sid && !shouldStartInitialPlan) {
         const dir2 = targetDir
-        if (dir2) {
+        if (!dir2) {
+          restoreAfterFailure()
+          return
+        }
+        {
           // 复用本 session 上一次的 ict_pattern 子 session（已结束但未归档），保留会话上下文继续在下面输入输出
           const existingChildId = _patternSubChildCache[sid] ?? localStorage.getItem(PATTERN_SUB_CHILD_LS + sid) ?? null
           if (existingChildId) {
@@ -6236,26 +6285,40 @@ const sessionMessagesLoaded = createMemo(() => {
             }
             // 不清空 lastEnriched*MsgId：跳过历史中已处理过的旧 <pattern-match>/<module-list>，
             // 仅当 agent 本轮输出新的 match/module-list 时才重新触发匹配弹窗
-            await sendMessage(existingChildId, text, capturedModelKey, mentions, designSystem, undefined, targetDir, ownsAttachments, "ict_pattern", skillCallsSnapshot)
+            const ok = await sendMessage(existingChildId, text, capturedModelKey, mentions, designSystem, undefined, targetDir, ownsAttachments, "ict_pattern", skillCallsSnapshot)
+            if (!ok) {
+              restoreAfterFailure()
+              return
+            }
           } else {
             // 首次进入：创建新的 ict_pattern 子 session
             lastEnrichedPatternMatchMsgId = null
             lastEnrichedModuleListMsgId = null
             const patternChild = await sdk.client.session.create({ directory: dir2, parentID: sid, agent: "ict_pattern" })
             const patternChildSession = patternChild.data as Session | undefined
-            if (patternChildSession) {
-              localStorage.setItem(PATTERN_SUB_CHILD_LS + sid, patternChildSession.id)
-              _patternSubChildCache[sid] = patternChildSession.id
-              if (stillSameDraft()) {
-                setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternChildSession.id); return n })
-                setActivePatternSessionId(patternChildSession.id)
-                setPatternSubParentSessionId(sid)
-                setPatternSubPhase("match")
-                setPatternMatches(null)
-              }
-              void syncChildSessionOnce(patternChildSession.id, "pattern-create")
-              await sendMessage(patternChildSession.id, text, capturedModelKey, mentions, designSystem, undefined, targetDir, ownsAttachments, "ict_pattern", skillCallsSnapshot)
+            if (!patternChildSession) {
+              restoreAfterFailure()
+              showOctoToast({ title: "发送失败", description: "创建 Pattern 子会话失败，请稍后重试", variant: "error" })
+              return
             }
+            localStorage.setItem(PATTERN_SUB_CHILD_LS + sid, patternChildSession.id)
+            _patternSubChildCache[sid] = patternChildSession.id
+            if (stillSameDraft()) {
+              setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternChildSession.id); return n })
+              setActivePatternSessionId(patternChildSession.id)
+              setPatternSubParentSessionId(sid)
+              setPatternSubPhase("match")
+              setPatternMatches(null)
+            }
+            void syncChildSessionOnce(patternChildSession.id, "pattern-create")
+            const ok = await sendMessage(patternChildSession.id, text, capturedModelKey, mentions, designSystem, undefined, targetDir, ownsAttachments, "ict_pattern", skillCallsSnapshot)
+            if (!ok) {
+              restoreAfterFailure()
+              return
+            }
+          }
+          if (sendDraft && sendSnapshot) {
+            completeDraftSend({ key: draftStorageKey(sendDraft), sentSnapshot: sendSnapshot, saver: draftSaver })
           }
         }
       } else {
@@ -6265,7 +6328,9 @@ const sessionMessagesLoaded = createMemo(() => {
           restoreAfterFailure()
           return
         }
-        if (draftIdentity) releaseDraft(draftStorageKey(sendDraft!))
+        if (sendDraft && sendSnapshot) {
+          completeDraftSend({ key: draftStorageKey(sendDraft), sentSnapshot: sendSnapshot, saver: draftSaver })
+        }
       }
     } catch (err) {
       console.error("[MakePage] handleSubmit failed", err)

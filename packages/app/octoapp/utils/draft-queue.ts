@@ -30,6 +30,8 @@ export type DraftSnapshot = {
   nonEmpty: boolean
   attachments: unknown[]
   generation: number
+  /** Monotonic per-draft edit version used to decide whether a failed send may be restored. */
+  editVersion?: number
   at: number
 }
 
@@ -54,6 +56,11 @@ type DraftQueueState = {
   revision?: number
   persisted: boolean
   conflict: boolean
+  /** Draft id kept in the lightweight state so failed entries can still be cleaned up. */
+  draftId?: string
+  /** Stable failure after the automatic retry budget was exhausted. */
+  failed?: "body" | "attachments"
+  failedFingerprint?: string
 }
 
 type Entry = {
@@ -120,12 +127,54 @@ function localPayload(snapshot: DraftSnapshot, pending: boolean, revision: numbe
     content: snapshot.content,
     attachments: snapshot.attachments,
     pending,
+    editVersion: snapshot.editVersion,
     at: snapshot.at,
   }
 }
 
+function hashText(value: string) {
+  let hash = 2166136261
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return `${value.length}:${(hash >>> 0).toString(36)}`
+}
+
+function snapshotContentHash(snapshot: DraftSnapshot) {
+  const attachments = snapshot.attachments as Array<{
+    id?: unknown
+    path?: unknown
+    filename?: unknown
+    status?: unknown
+  }>
+  const keys = attachments
+    .map((item) => [item.id, item.path, item.filename, item.status].filter((value) => typeof value === "string").join("|"))
+    .join(",")
+  return hashText(`${JSON.stringify(snapshot.content)}|${keys}`)
+}
+
+function snapshotFingerprint(snapshot: DraftSnapshot) {
+  if (snapshot.editVersion !== undefined) return `e:${snapshot.editVersion}`
+  return snapshotContentHash(snapshot)
+}
+
+function failureFingerprint(snapshot: DraftSnapshot) {
+  // Failure identity is the content itself, not the transient edit counter, so
+  // remounting the same failed draft cannot reset the retry budget.
+  return snapshotContentHash(snapshot)
+}
+
 function hasPendingWork(entry: Entry) {
-  return entry.dirty || (entry.syncPending && entry.syncRetries <= MAX_RETRIES)
+  return entry.dirty || entry.syncPending
+}
+
+/** Drop an in-memory entry without deleting the local snapshot or revision state. */
+function dropEntry(key: string, entry: Entry) {
+  if (entry.timer) clearTimeout(entry.timer)
+  entry.timer = undefined
+  entry.released = true
+  if (entries.get(key) === entry) entries.delete(key)
 }
 
 function releaseEntry(key: string, entry: Entry) {
@@ -143,8 +192,26 @@ export function enqueueDraftSave(snapshot: DraftSnapshot, saver: DraftSaver, del
   }
   if (state.revision === undefined && snapshot.revision !== undefined) state.revision = snapshot.revision
   if (!state.persisted && snapshot.persisted) state.persisted = true
+  state.draftId = snapshot.draftId
+  const fingerprint = snapshotFingerprint(snapshot)
+  if (state.failed) {
+    if (state.failedFingerprint === failureFingerprint(snapshot)) {
+      // Reopening/remounting the same failed content must not reset the retry
+      // budget or start another request loop. Keep the local pending snapshot.
+      touchState(snapshot.key, state)
+      writeStoredDraft(snapshot.key, localPayload(snapshot, true, state.revision ?? snapshot.revision))
+      return
+    }
+    delete state.failed
+    delete state.failedFingerprint
+  }
   touchState(snapshot.key, state)
+  if (state.conflict) {
+    writeStoredDraft(snapshot.key, localPayload(snapshot, true, state.revision ?? snapshot.revision))
+    return
+  }
   const existing = entries.get(snapshot.key)
+  const isNewVersion = !existing || snapshotFingerprint(existing.snapshot) !== fingerprint
   const entry: Entry = existing ?? {
     snapshot,
     saver,
@@ -157,8 +224,12 @@ export function enqueueDraftSave(snapshot: DraftSnapshot, saver: DraftSaver, del
   entry.snapshot = snapshot
   entry.saver = saver
   entry.dirty = true
-  entry.syncRetries = 0
-  if (entry.retries > 0 && delay < 400) entry.retries = 0
+  if (isNewVersion) {
+    // A genuine new edit/attachment starts a fresh retry budget. A duplicate
+    // enqueue of the same snapshot keeps the existing backoff state.
+    entry.retries = 0
+    entry.syncRetries = 0
+  }
   entries.set(snapshot.key, entry)
   writeStoredDraft(snapshot.key, localPayload(snapshot, true, state.revision ?? snapshot.revision))
 
@@ -166,7 +237,6 @@ export function enqueueDraftSave(snapshot: DraftSnapshot, saver: DraftSaver, del
     clearTimeout(entry.timer)
     entry.timer = undefined
   }
-  if (state.conflict) return
   if (!state.persisted && !snapshot.nonEmpty && snapshot.attachments.length === 0) return
   if (entry.inflight) return
   entry.timer = setTimeout(() => {
@@ -206,8 +276,10 @@ async function runEntry(key: string, entry: Entry, state: DraftQueueState) {
       if (code === "DRAFT_REVISION_CONFLICT" || code === "DRAFT_PENDING_SUBMISSION") {
         state.conflict = true
         entry.saver.onConflict?.(snapshot, error)
+        dropEntry(key, entry)
       } else {
         entry.saver.onError?.(snapshot, error)
+        if (entry.dirty) return
         if (entry.retries < MAX_RETRIES) {
           entry.retries += 1
           entry.dirty = true
@@ -215,6 +287,14 @@ async function runEntry(key: string, entry: Entry, state: DraftQueueState) {
             entry.timer = undefined
             void flushDraft(key)
           }, 800 * entry.retries)
+        } else {
+          // The final automatic attempt failed. Stop retrying, keep the local
+          // pending snapshot and revision, and release the large in-memory
+          // entry (content/attachments/saver closure) until the user edits or
+          // explicitly retries.
+          state.failed = "body"
+          state.failedFingerprint = failureFingerprint(snapshot)
+          dropEntry(key, entry)
         }
       }
       return
@@ -238,12 +318,17 @@ async function runEntry(key: string, entry: Entry, state: DraftQueueState) {
     } catch (error) {
       if (entry.released) return
       entry.saver.onError?.(snapshot, error)
+      if (entry.dirty) return
       if (entry.syncRetries < MAX_RETRIES) {
         entry.syncRetries += 1
         entry.timer = setTimeout(() => {
           entry.timer = undefined
           void flushDraft(key)
         }, 800 * entry.syncRetries)
+      } else {
+        state.failed = "attachments"
+        state.failedFingerprint = failureFingerprint(snapshot)
+        dropEntry(key, entry)
       }
     }
   }
@@ -302,6 +387,96 @@ export function releaseDraft(key: string) {
   entries.delete(key)
 }
 
+function storedMatchesSnapshot(
+  stored: NonNullable<ReturnType<typeof readStoredDraft>>,
+  snapshot: DraftSnapshot,
+) {
+  if (stored.editVersion !== undefined && snapshot.editVersion !== undefined) {
+    if (stored.editVersion !== snapshot.editVersion) return false
+  }
+  const content = snapshot.content as { text?: unknown }
+  const text = typeof content?.text === "string" ? content.text : snapshot.previewText
+  if (stored.content.text !== text) return false
+  if (stored.attachments.length !== snapshot.attachments.length) return false
+  const sentAttachments = snapshot.attachments as Array<{ id?: unknown; path?: unknown; filename?: unknown }>
+  for (let index = 0; index < sentAttachments.length; index += 1) {
+    const sent = sentAttachments[index]
+    const local = stored.attachments[index]
+    if (sent.id !== local.id || sent.path !== local.path || sent.filename !== local.filename) return false
+  }
+  return true
+}
+
+function snapshotContentMatches(left: DraftSnapshot, right: DraftSnapshot) {
+  const leftText =
+    typeof (left.content as { text?: unknown })?.text === "string"
+      ? (left.content as { text: string }).text
+      : left.previewText
+  const rightText =
+    typeof (right.content as { text?: unknown })?.text === "string"
+      ? (right.content as { text: string }).text
+      : right.previewText
+  if (leftText !== rightText) return false
+  if (left.attachments.length !== right.attachments.length) return false
+  const leftAttachments = left.attachments as Array<{ id?: unknown; path?: unknown; filename?: unknown }>
+  const rightAttachments = right.attachments as Array<{ id?: unknown; path?: unknown; filename?: unknown }>
+  for (let index = 0; index < leftAttachments.length; index += 1) {
+    const a = leftAttachments[index]
+    const b = rightAttachments[index]
+    if (a.id !== b.id || a.path !== b.path || a.filename !== b.filename) return false
+  }
+  return true
+}
+
+/**
+ * Consume a draft after its message was sent successfully.
+ *
+ * Newer edits/attachments and in-flight/pending work are never cancelled: the
+ * normal save queue owns reclamation. Only when the queue (or local snapshot)
+ * still holds exactly the submitted version do we replace it with an empty
+ * snapshot, so the old sent content cannot reappear from the server draft.
+ */
+export function completeDraftSend(input: {
+  key: string
+  sentSnapshot: DraftSnapshot
+  saver: DraftSaver
+}): boolean {
+  const { key, sentSnapshot, saver } = input
+  const sentVersion = sentSnapshot.editVersion
+  const state = states.get(key)
+  if (state?.conflict) return false
+  const entry = entries.get(key)
+  if (entry) {
+    if (sentVersion === undefined || entry.snapshot.editVersion !== sentVersion) return false
+    if (!snapshotContentMatches(entry.snapshot, sentSnapshot)) return false
+    if (entry.inflight || entry.syncPending || entry.retries > 0) return false
+  } else {
+    const stored = readStoredDraft(key)
+    if (!stored) return false
+    if (stored.pending === false && stored.content.text.trim().length === 0 && stored.attachments.length === 0) return false
+    if (!storedMatchesSnapshot(stored, sentSnapshot)) return false
+  }
+  const stored = entry ? undefined : readStoredDraft(key)
+  const empty: DraftSnapshot = {
+    ...sentSnapshot,
+    content: { text: "", files: [], doc: { type: "doc", content: [{ type: "paragraph" }] } },
+    previewText: "",
+    nonEmpty: false,
+    attachments: [],
+    revision: stored?.revision ?? sentSnapshot.revision,
+    persisted: stored?.revision !== undefined || sentSnapshot.persisted,
+    editVersion: (sentVersion ?? 0) + 1,
+    at: Date.now(),
+  }
+  enqueueDraftSave(empty, saver, 0)
+  return true
+}
+
+/** Lightweight read of the latest in-memory snapshot for a draft key. */
+export function peekDraftSnapshot(key: string) {
+  return entries.get(key)?.snapshot
+}
+
 /** Drop all cache for a draft that was sent, discarded or deleted. */
 export function forgetDraft(key: string) {
   releaseDraft(key)
@@ -313,6 +488,9 @@ export function forgetDraft(key: string) {
 export function forgetDraftByDraftId(draftId: string) {
   for (const [key, entry] of [...entries]) {
     if (entry.snapshot.draftId === draftId) forgetDraft(key)
+  }
+  for (const [key, state] of [...states]) {
+    if (state.draftId === draftId) forgetDraft(key)
   }
 }
 

@@ -1855,6 +1855,7 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
   let savedSearchScroll = 0
   let locatedSessionId: string | undefined
   let locatingSessionId: string | undefined
+  let locateGeneration = 0
   const boot = () => sidebar.bootstrap()
   const migration = () => boot()?.migration
   const retryMigration = async () => {
@@ -1895,6 +1896,7 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
     return [current.defaultProject, ...current.projects].filter((project): project is SidebarProject => !!project)
   }
   createEffect(() => {
+    const generation = ++locateGeneration
     if (!sidebar.ready() || !sidebar.enabled(scope())) return
     const id = routeSessionId(routeBase(), location.pathname)
     if (!id) {
@@ -1904,18 +1906,29 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
     }
     if (id === locatedSessionId || id === locatingSessionId) return
     locatingSessionId = id
+    const valid = () =>
+      generation === locateGeneration && routeSessionId(routeBase(), location.pathname) === id
+    const currentViewRevision = () => sidebar.viewRevision?.() ?? 0
+    let viewRevision = currentViewRevision()
     void sidebar.locateSession(id, scope()).then(async (located) => {
-      if (locatingSessionId !== id) return
+      if (!valid() || locatingSessionId !== id) return
       locatingSessionId = undefined
       if (!located) return
       locatedSessionId = id
       sidebar.markProjectRecent(located.project.id)
+      // A manual collapse/expand while the request was in flight wins over
+      // the automatic expansion.
+      if (currentViewRevision() !== viewRevision) return
       sidebar.setProjectExpanded(located.project.id, true)
+      viewRevision = currentViewRevision()
       setOpenRequest({ id: located.project.id, seq: Date.now() })
       await sidebar.loadSummary(located.project.id, scope())
+      if (!valid() || currentViewRevision() !== viewRevision) return
       if (!located.group) return
       sidebar.setGroupExpanded(located.group.id, true)
+      viewRevision = currentViewRevision()
       await ensureGroupVisible(located.project.id, located.group.id)
+      if (!valid() || currentViewRevision() !== viewRevision) return
       await sidebar.loadGroupSessions(located.group.id, scope())
     })
   })

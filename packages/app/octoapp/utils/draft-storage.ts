@@ -30,6 +30,8 @@ export type StoredDraft = {
   content: { text: string; files: unknown[]; doc?: unknown }
   attachments: StoredDraftAttachment[]
   pending: boolean
+  /** Optional edit version used by failed-send restore checks. */
+  editVersion?: number
   at: number
 }
 
@@ -76,6 +78,7 @@ export function readStoredDraft(key: string): StoredDraft | undefined {
         },
         attachments: Array.isArray(parsed.attachments) ? (parsed.attachments as StoredDraftAttachment[]) : [],
         pending: parsed.pending === true,
+        editVersion: typeof parsed.editVersion === "number" ? parsed.editVersion : undefined,
         at: typeof parsed.at === "number" ? parsed.at : 0,
       }
     }
@@ -107,6 +110,7 @@ export function writeStoredDraft(
     content: unknown
     attachments: unknown[]
     pending: boolean
+    editVersion?: number
     at: number
   },
 ) {
@@ -121,6 +125,7 @@ export function writeStoredDraft(
     content: draft.content as StoredDraft["content"],
     attachments: draft.attachments as StoredDraftAttachment[],
     pending: draft.pending,
+    editVersion: draft.editVersion,
     at: draft.at,
   }
   try {

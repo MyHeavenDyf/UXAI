@@ -84,15 +84,16 @@ import {
   type StoredDraftAttachment,
 } from "@/utils/draft-storage"
 import {
+  completeDraftSend,
   enqueueDraftSave,
   flushDraft,
   getDraftQueueState,
   markDraftConflict,
-  releaseDraft,
   setDraftQueueState,
   type DraftSaver,
   type DraftSnapshot,
 } from "@/utils/draft-queue"
+import { restoreFailedSend } from "@/utils/draft-failed-send"
 import { mapSessionToGroupWithRetry } from "@/utils/session-group-retry"
 import { resolveConversationSendTarget } from "@/utils/conversation-send-target"
 import { createComposerSendGuard } from "@/utils/conversation-send-snapshot"
@@ -734,7 +735,7 @@ function InsightContent() {
 
   async function compactContext(sessionID: string, command: "compact" | "summarize" = "compact") {
     const model = local.model.current()
-    if (sessionID !== params.id || contextCompactionDisabled()) return
+    if (sessionID !== params.id || contextCompactionDisabled()) return false
 
     const finish = beginInsightOperation("context-compact", { sessionId: sessionID, command })
     setContextCommandPending(true)
@@ -750,15 +751,17 @@ function InsightContent() {
       if (info && isSuccessfulCompaction(info)) {
         finish("success")
         showOctoToast({ title: "上下文压缩完成" })
-        return
+        return true
       }
       const error = info?.error ?? result.error
       finish(isMessageAbortedError(error) ? "cancelled" : "failure", { reason: "command-result" })
       showOctoToast({ title: "上下文压缩失败", description: contextCommandErrorMessage(error) ?? "请稍后重试", variant: "error" })
+      return false
     } catch (error) {
       finish(isMessageAbortedError(error) ? "cancelled" : "failure", { reason: "command-request" })
       console.error(`[InsightPage] command /${command} failed`, error)
       showOctoToast({ title: "上下文压缩失败", description: sessionErrorMessage(error, "请稍后重试"), variant: "error" })
+      return false
     } finally {
       setContextCommandPending(false)
     }
@@ -913,6 +916,7 @@ function InsightContent() {
     explicitDraft: boolean
     intentSeq?: number
     generation: number
+    editVersion: number
     loading: boolean
     blocked: boolean
     lastDoc?: InsightPromptDoc
@@ -1020,6 +1024,7 @@ function InsightContent() {
       nonEmpty: text.trim().length > 0 || stored.length > 0,
       attachments: stored,
       generation: target.generation,
+      editVersion: target.editVersion,
       at: Date.now(),
     }
   }
@@ -1036,6 +1041,7 @@ function InsightContent() {
       content: snapshot.content,
       attachments: snapshot.attachments,
       pending,
+      editVersion: snapshot.editVersion,
       at: snapshot.at,
     })
   }
@@ -1330,7 +1336,7 @@ function InsightContent() {
     if (legacyKey) removeStoredDraft(legacyKey)
   }
 
-  function switchDraftTarget(seed: Omit<InsightDraftTarget, "generation" | "loading" | "blocked" | "lastDoc" | "lastAttachments">) {
+  function switchDraftTarget(seed: Omit<InsightDraftTarget, "generation" | "editVersion" | "loading" | "blocked" | "lastDoc" | "lastAttachments">) {
     revokeAllPreviews()
     filesById.clear()
     setMcpSelection(null)
@@ -1349,6 +1355,7 @@ function InsightContent() {
     const target: InsightDraftTarget = {
       ...seed,
       generation: ++draftTargetGeneration,
+      editVersion: readStoredDraft(draftStorageKey(seed))?.editVersion ?? 0,
       loading: true,
       blocked: false,
       lastDoc: undefined,
@@ -1359,7 +1366,7 @@ function InsightContent() {
     void loadDraftTarget(target)
   }
 
-  function resolveDraftSeed(): Omit<InsightDraftTarget, "generation" | "loading" | "blocked" | "lastDoc" | "lastAttachments"> {
+  function resolveDraftSeed(): Omit<InsightDraftTarget, "generation" | "editVersion" | "loading" | "blocked" | "lastDoc" | "lastAttachments"> {
     const dir = projectDir() || undefined
     const intent = currentConversationIntent("insight")
     const queryDraft = searchParams.draft
@@ -1452,6 +1459,7 @@ function InsightContent() {
     if (target.lastDoc === doc && target.lastAttachments === atts) return
     target.lastDoc = doc
     target.lastAttachments = atts
+    target.editVersion += 1
     const snapshot = makeDraftSnapshot(target, doc, atts)
     if (target.loading || target.blocked) {
       writeSnapshotLocal(snapshot, true)
@@ -2669,6 +2677,7 @@ function InsightContent() {
       ? {
           draftId: currentTarget.draftId,
           generation: currentTarget.generation,
+          editVersion: currentTarget.editVersion,
           sessionId: currentTarget.sessionId,
           projectId: currentTarget.projectId,
           groupId: currentTarget.groupId,
@@ -2680,7 +2689,15 @@ function InsightContent() {
         }
       : undefined
     const draftIdentity = sendDraft
-      ? { draftId: sendDraft.draftId, generation: sendDraft.generation, sessionId: sendDraft.sessionId }
+      ? {
+          draftId: sendDraft.draftId,
+          generation: sendDraft.generation,
+          editVersion: sendDraft.editVersion,
+          sessionId: sendDraft.sessionId,
+        }
+      : undefined
+    const sendSnapshot = currentTarget
+      ? makeDraftSnapshot(currentTarget, doc, attachmentSnapshot)
       : undefined
     const guard = createComposerSendGuard({
       snapshot: draftIdentity,
@@ -2695,29 +2712,43 @@ function InsightContent() {
     const ownsAttachments = guard.ownsAttachments
 
     const restoreAfterFailure = () => {
-      if (stillSameDraft()) {
-        if (!guard.wasCleared()) return
-        if (prompt().trim().length > 0) return
-        setComposerContent(composerText, queuedMentions({ text, skills: mentionSkills, files: mentionFileRefs }))
-        if (attachments().length === 0) setAttachments(attachmentSnapshot)
-        return
-      }
-      if (!sendDraft) return
-      // Persist the failed content back to the original draft without touching
-      // the draft the user switched to.
-      const failedDoc = doc ?? (composerText ? docJSONFromPlainText(composerText) : undefined)
-      const failedTarget: InsightDraftTarget = {
-        ...sendDraft,
-        loading: false,
-        blocked: false,
-        lastDoc: failedDoc as InsightPromptDoc | undefined,
-        lastAttachments: attachmentSnapshot,
-      }
-      enqueueDraftSave(
-        makeDraftSnapshot(failedTarget, failedDoc as InsightPromptDoc | undefined, attachmentSnapshot),
-        draftSaver,
-        0,
-      )
+      if (!sendDraft || !sendSnapshot) return
+      restoreFailedSend({
+        key: draftStorageKey(sendDraft),
+        sentSnapshot: sendSnapshot,
+        sameDraft: stillSameDraft(),
+        cleared: guard.wasCleared(),
+        userTypedSinceSubmit: guard.userTypedSinceSubmit(),
+        composerText: prompt(),
+        composerAttachmentCount: attachments().length,
+        restoreComposer: () => {
+          const restoreDoc = doc ?? (composerText ? docJSONFromPlainText(composerText) : undefined)
+          const ref = pmRefWelcome?.isAlive() ? pmRefWelcome : pmRefConv?.isAlive() ? pmRefConv : undefined
+          if (ref && restoreDoc) ref.replaceDoc(restoreDoc)
+          else setComposerContent(composerText, queuedMentions({ text, skills: mentionSkills, files: mentionFileRefs }))
+          setMentionSelections(mentionSnapshot)
+          if (attachments().length === 0) setAttachments(attachmentSnapshot)
+        },
+        recover: (snapshot) => enqueueDraftSave(snapshot, draftSaver, 0),
+        enqueueOriginal: (editVersion) => {
+          const failedDoc = doc ?? (composerText ? docJSONFromPlainText(composerText) : undefined)
+          const failedTarget: InsightDraftTarget = {
+            ...sendDraft,
+            editVersion,
+            loading: false,
+            blocked: false,
+            lastDoc: failedDoc as InsightPromptDoc | undefined,
+            lastAttachments: attachmentSnapshot,
+          }
+          enqueueDraftSave(
+            makeDraftSnapshot(failedTarget, failedDoc as InsightPromptDoc | undefined, attachmentSnapshot),
+            draftSaver,
+            0,
+          )
+        },
+        createRecoveryDraftId: createDraftId,
+        recoveryKey: (draftId) => `${PROMPT_KEY_PREFIX}draft:${draftId}`,
+      })
     }
 
     if (sendDraft?.loading || sendDraft?.blocked) return
@@ -2746,7 +2777,10 @@ function InsightContent() {
         return
       }
       if (canTakeOver()) clearComposers()
-      await compactContext(sessionIdSnapshot, contextCommand)
+      const ok = await compactContext(sessionIdSnapshot, contextCommand)
+      if (!ok && stillSameDraft() && prompt().trim().length === 0 && attachments().length === 0) {
+        setComposerContent(composerText, [])
+      }
       return
     }
 
@@ -2814,7 +2848,17 @@ function InsightContent() {
       // 读不到附件栏 → 文件丢失,正是内网测出的回归)。附件此刻必为 done(上方 hasUploadingAttachments 拦截)。
       const done = attachmentSnapshot.filter((a) => a.status === "done")
       if (sessionIdSnapshot) {
-        const snap = await snapshotAttachmentsForQueue(done, sessionIdSnapshot, directorySnapshot)
+        let snap: Awaited<ReturnType<typeof snapshotAttachmentsForQueue>>
+        try {
+          snap = await snapshotAttachmentsForQueue(done, sessionIdSnapshot, directorySnapshot)
+        } catch (err) {
+          restoreAfterFailure()
+          showToast({
+            title: "发送失败",
+            description: errorDescription(err),
+          })
+          return
+        }
         if (done.length > 0 && ownsAttachments()) {
           revokeAllPreviews()
           filesById.clear()
@@ -2850,7 +2894,10 @@ function InsightContent() {
     let sid = sessionIdSnapshot
     if (!sid) {
       sid = await createAndNavigate(sendTarget, canTakeOver)
-      if (!sid) return
+      if (!sid) {
+        restoreAfterFailure()
+        return
+      }
     }
     if (stillSameDraft()) autoScroll.forceScrollToBottom()
     const ok = await sendMessage(
@@ -2867,7 +2914,9 @@ function InsightContent() {
       restoreAfterFailure()
       return
     }
-    if (draftIdentity) releaseDraft(draftStorageKey(sendDraft!))
+    if (sendDraft && sendSnapshot) {
+      completeDraftSend({ key: draftStorageKey(sendDraft), sentSnapshot: sendSnapshot, saver: draftSaver })
+    }
   }
 
   // SPEC-INS-027:队列 flush(drain)已迁到应用根常驻的全局 runner(pages/insight/queue-runner.tsx +

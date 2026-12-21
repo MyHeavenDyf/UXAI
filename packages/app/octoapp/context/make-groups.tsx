@@ -178,6 +178,7 @@ export function GlobalMakeGroupsProvider(props: ParentProps<{ namespace?: string
   }
 
   const projectId = () => project()?.id
+  let locateGeneration = 0
 
   createEffect(() => {
     const id = projectId()
@@ -189,9 +190,10 @@ export function GlobalMakeGroupsProvider(props: ParentProps<{ namespace?: string
   createEffect(() => {
     const id = params.id
     const pid = projectId()
+    const generation = ++locateGeneration
     if (!id || !pid) return
     void sidebar.locateSession(id, scope).then((result) => {
-      if (params.id !== id) return
+      if (generation !== locateGeneration || params.id !== id) return
       if (result?.session.groupId) {
         setMapping(id, { groupId: result.session.groupId, position: 0 })
         return

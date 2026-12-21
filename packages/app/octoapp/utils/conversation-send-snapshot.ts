@@ -8,6 +8,7 @@
 export type SendDraftIdentity = {
   draftId?: string
   generation?: number
+  editVersion?: number
   sessionId?: string
 }
 

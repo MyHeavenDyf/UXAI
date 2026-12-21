@@ -1,7 +1,9 @@
 import { beforeEach, expect, test } from "bun:test"
 import {
+  completeDraftSend,
   draftQueueStats,
   enqueueDraftSave,
+  flushAllDrafts,
   flushDraft,
   getDraftQueueState,
   resetDraftQueue,
@@ -351,4 +353,325 @@ test("T48: edits during a failing attachment sync save the latest snapshot", asy
   expect((readStoredDraft(key)?.content as { text: string }).text).toBe("new")
   expect(readStoredDraft(key)?.pending).toBe(false)
   expect(getDraftQueueState(key)?.revision).toBe(2)
+})
+
+function attachment(index = 1) {
+  return { id: `att-${index}`, filename: `file-${index}.png`, path: `/tmp/file-${index}.png`, status: "done" }
+}
+
+test("T52: permanent attachment failure stops after initial + 2 retries", async () => {
+  const key = "octo:make:prompt:draft:t52"
+  const syncTimes: number[] = []
+  let bodySaves = 0
+  const saver: DraftSaver = {
+    save: async (input) => {
+      bodySaves += 1
+      return { id: input.draftId, revision: 7 }
+    },
+    syncAttachments: async () => {
+      syncTimes.push(Date.now())
+      throw new Error("attachment sync failed")
+    },
+  }
+  const started = Date.now()
+  enqueueDraftSave(
+    snapshot(key, "t52", "body", { editVersion: 1, attachments: [attachment()] }),
+    saver,
+    0,
+  )
+  await Bun.sleep(3200)
+  expect(bodySaves).toBe(1)
+  expect(syncTimes).toHaveLength(3)
+  const offsets = syncTimes.map((time) => time - started)
+  expect(offsets[1] - offsets[0]).toBeGreaterThanOrEqual(700)
+  expect(offsets[2] - offsets[1]).toBeGreaterThanOrEqual(1500)
+  expect(getDraftQueueState(key)?.revision).toBe(7)
+  expect(readStoredDraft(key)?.pending).toBe(true)
+  expect(draftQueueStats().entries).toBe(0)
+
+  // Additional flushes and lifecycle events must not start another round.
+  flushAllDrafts()
+  window.dispatchEvent(new Event("pagehide"))
+  document.dispatchEvent(new Event("visibilitychange"))
+  await Bun.sleep(200)
+  expect(syncTimes).toHaveLength(3)
+  expect(bodySaves).toBe(1)
+  expect(draftQueueStats().entries).toBe(0)
+
+  // Reopening the same failed content after a remount must not reset the retry
+  // budget even when the target's transient edit version starts over.
+  enqueueDraftSave(
+    snapshot(key, "t52", "body", { editVersion: 99, attachments: [attachment()] }),
+    saver,
+    0,
+  )
+  await Bun.sleep(100)
+  expect(syncTimes).toHaveLength(3)
+  expect(bodySaves).toBe(1)
+  expect(draftQueueStats().entries).toBe(0)
+})
+
+test("T53: repeated flush/visibility/pagehide do not reset exhausted attachment retries", async () => {
+  const key = "octo:make:prompt:draft:t53"
+  let bodySaves = 0
+  let syncCalls = 0
+  const saver: DraftSaver = {
+    save: async (input) => {
+      bodySaves += 1
+      return { id: input.draftId, revision: 1 }
+    },
+    syncAttachments: async () => {
+      syncCalls += 1
+      throw new Error("attachment sync failed")
+    },
+  }
+  enqueueDraftSave(
+    snapshot(key, "t53", "body", { editVersion: 1, attachments: [attachment()] }),
+    saver,
+    0,
+  )
+  const hiddenDescriptor = Object.getOwnPropertyDescriptor(document, "hidden")
+  try {
+    Object.defineProperty(document, "hidden", { value: true, configurable: true })
+    for (let index = 0; index < 10; index += 1) {
+      flushAllDrafts()
+      window.dispatchEvent(new Event("pagehide"))
+      document.dispatchEvent(new Event("visibilitychange"))
+      await Bun.sleep(40)
+    }
+  } finally {
+    if (hiddenDescriptor) Object.defineProperty(document, "hidden", hiddenDescriptor)
+    else delete (document as { hidden?: boolean }).hidden
+  }
+  await Bun.sleep(3000)
+  expect(bodySaves).toBe(1)
+  expect(syncCalls).toBe(3)
+  expect(draftQueueStats().entries).toBe(0)
+})
+
+test("T54: attachment succeeds on the third attempt and the body is saved once", async () => {
+  const key = "octo:make:prompt:draft:t54"
+  let bodySaves = 0
+  let syncCalls = 0
+  const saver: DraftSaver = {
+    save: async (input) => {
+      bodySaves += 1
+      return { id: input.draftId, revision: 2 }
+    },
+    syncAttachments: async () => {
+      syncCalls += 1
+      if (syncCalls < 3) throw new Error("attachment sync failed")
+    },
+  }
+  enqueueDraftSave(
+    snapshot(key, "t54", "body", { editVersion: 1, attachments: [attachment()] }),
+    saver,
+    0,
+  )
+  await Bun.sleep(2700)
+  expect(bodySaves).toBe(1)
+  expect(syncCalls).toBe(3)
+  expect(getDraftQueueState(key)?.revision).toBe(2)
+  expect(readStoredDraft(key)?.pending).toBe(false)
+  expect(draftQueueStats().entries).toBe(0)
+})
+
+test("T55: new content B survives when message A send completes during B debounce", async () => {
+  const key = "octo:make:prompt:draft:t55"
+  const savedTexts: string[] = []
+  let revision = 0
+  const saver: DraftSaver = {
+    save: async (input) => {
+      revision += 1
+      savedTexts.push((input.content as { text: string }).text)
+      return { id: input.draftId, revision }
+    },
+  }
+  const sentSnapshot = snapshot(key, "t55", "A", { editVersion: 1 })
+  enqueueDraftSave(sentSnapshot, saver, 0)
+  await flushDraft(key)
+  enqueueDraftSave(snapshot(key, "t55", "B", { editVersion: 2 }), saver, 400)
+  // A's send succeeds while B is still in the 400ms debounce window.
+  expect(completeDraftSend({ key, sentSnapshot, saver })).toBe(false)
+  expect((readStoredDraft(key)?.content as { text: string }).text).toBe("B")
+  expect(readStoredDraft(key)?.pending).toBe(true)
+  await Bun.sleep(500)
+  expect(savedTexts).toEqual(["A", "B"])
+  expect(readStoredDraft(key)?.pending).toBe(false)
+  expect(draftQueueStats().entries).toBe(0)
+})
+
+test("T55: a sent draft without newer content is consumed by an empty snapshot", async () => {
+  const key = "octo:make:prompt:draft:t55-consume"
+  const savedTexts: string[] = []
+  let revision = 0
+  const saver: DraftSaver = {
+    save: async (input) => {
+      revision += 1
+      savedTexts.push((input.content as { text: string }).text)
+      return { id: input.draftId, revision }
+    },
+  }
+  const sentSnapshot = snapshot(key, "t55-consume", "sent", { editVersion: 1 })
+  enqueueDraftSave(sentSnapshot, saver, 0)
+  await flushDraft(key)
+  expect(savedTexts).toEqual(["sent"])
+  expect(readStoredDraft(key)?.pending).toBe(false)
+
+  expect(completeDraftSend({ key, sentSnapshot, saver })).toBe(true)
+  await Bun.sleep(50)
+  expect(savedTexts).toEqual(["sent", ""])
+  expect((readStoredDraft(key)?.content as { text: string }).text).toBe("")
+  expect(readStoredDraft(key)?.pending).toBe(false)
+  expect(draftQueueStats().entries).toBe(0)
+})
+
+test("T56: old send completion does not cancel a newer inflight save", async () => {
+  const key = "octo:make:prompt:draft:t56"
+  const gate = deferred()
+  const savedTexts: string[] = []
+  let saveCalls = 0
+  const saver: DraftSaver = {
+    save: async (input) => {
+      saveCalls += 1
+      if (saveCalls === 2) await gate.promise
+      savedTexts.push((input.content as { text: string }).text)
+      return { id: input.draftId, revision: saveCalls }
+    },
+  }
+  const sentSnapshot = snapshot(key, "t56", "A", { editVersion: 1 })
+  enqueueDraftSave(sentSnapshot, saver, 0)
+  await flushDraft(key)
+  enqueueDraftSave(snapshot(key, "t56", "B", { editVersion: 2 }), saver, 0)
+  const running = flushDraft(key)
+  await Bun.sleep(0)
+  expect(saveCalls).toBe(2)
+  expect(completeDraftSend({ key, sentSnapshot, saver })).toBe(false)
+  expect((readStoredDraft(key)?.content as { text: string }).text).toBe("B")
+  gate.resolve()
+  await running
+  await flushDraft(key)
+  expect(savedTexts).toEqual(["A", "B"])
+  expect(readStoredDraft(key)?.pending).toBe(false)
+})
+
+test("T59: network recovery, attachment failure and body edit keep the latest revision without duplicate body saves", async () => {
+  const key = "octo:make:prompt:draft:t59"
+  setDraftQueueState(key, { revision: 1, persisted: true, conflict: false })
+  let saveCalls = 0
+  let syncCalls = 0
+  const savedTexts: string[] = []
+  const saver: DraftSaver = {
+    save: async (input) => {
+      saveCalls += 1
+      if (saveCalls === 1) throw new Error("network unavailable")
+      savedTexts.push((input.content as { text: string }).text)
+      return { id: input.draftId, revision: 2 }
+    },
+    syncAttachments: async () => {
+      syncCalls += 1
+      if (syncCalls === 1) throw new Error("attachment sync failed")
+    },
+  }
+  enqueueDraftSave(
+    snapshot(key, "t59", "v2", { editVersion: 2, revision: 1, persisted: true, attachments: [attachment()] }),
+    saver,
+    0,
+  )
+  await flushDraft(key)
+  expect(saveCalls).toBe(1)
+  // User edits again while the failed body is waiting for its retry timer.
+  enqueueDraftSave(
+    snapshot(key, "t59", "v3", { editVersion: 3, revision: 1, persisted: true, attachments: [attachment()] }),
+    saver,
+    0,
+  )
+  await flushDraft(key)
+  expect(saveCalls).toBe(2)
+  expect(syncCalls).toBe(1)
+  expect(getDraftQueueState(key)?.revision).toBe(2)
+  expect(getDraftQueueState(key)?.conflict).toBe(false)
+  await Bun.sleep(900)
+  expect(saveCalls).toBe(2)
+  expect(savedTexts).toEqual(["v3"])
+  expect(syncCalls).toBe(2)
+  expect(readStoredDraft(key)?.pending).toBe(false)
+  expect(getDraftQueueState(key)?.revision).toBe(2)
+  expect(getDraftQueueState(key)?.conflict).toBe(false)
+})
+
+test("T62: 1000 normal saves release entries and keep state capacity bounded", async () => {
+  const saver: DraftSaver = {
+    save: async (input) => ({ id: input.draftId, revision: 1 }),
+    syncAttachments: async () => {},
+  }
+  for (let index = 0; index < 1000; index += 1) {
+    const key = `octo:make:prompt:draft:t62-${index}`
+    enqueueDraftSave(
+      snapshot(key, `t62-${index}`, `text ${index}`, {
+        editVersion: 1,
+        attachments: [attachment(index)],
+      }),
+      saver,
+      0,
+    )
+    await flushDraft(key)
+  }
+  const stats = draftQueueStats()
+  expect(stats.entries).toBe(0)
+  expect(stats.states).toBeGreaterThan(0)
+  expect(stats.states).toBeLessThanOrEqual(256)
+})
+
+test("T63: repeated permanent failures, re-edit and recovery do not leak timers or entries", async () => {
+  const count = 40
+  const keys = Array.from({ length: count }, (_, index) => `octo:make:prompt:draft:t63-${index}`)
+  let failedSyncCalls = 0
+  const failing: DraftSaver = {
+    save: async (input) => ({ id: input.draftId, revision: 1 }),
+    syncAttachments: async () => {
+      failedSyncCalls += 1
+      throw new Error("attachment sync failed")
+    },
+  }
+  const largeText = "x".repeat(10000)
+  for (const [index, key] of keys.entries()) {
+    enqueueDraftSave(
+      snapshot(key, `t63-${index}`, largeText, {
+        editVersion: 1,
+        attachments: [attachment(1), attachment(2), attachment(3)],
+      }),
+      failing,
+      0,
+    )
+  }
+  await Bun.sleep(3000)
+  expect(failedSyncCalls).toBe(count * 3)
+  expect(draftQueueStats().entries).toBe(0)
+
+  let recovered = 0
+  const succeeding: DraftSaver = {
+    save: async (input) => {
+      recovered += 1
+      return { id: input.draftId, revision: 2 }
+    },
+    syncAttachments: async () => {},
+  }
+  for (const [index, key] of keys.entries()) {
+    enqueueDraftSave(
+      snapshot(key, `t63-${index}`, `recovered ${index}`, {
+        editVersion: 2,
+        attachments: [attachment(1)],
+      }),
+      succeeding,
+      0,
+    )
+  }
+  await Promise.all(keys.map((key) => flushDraft(key)))
+  expect(recovered).toBe(count)
+  expect(draftQueueStats().entries).toBe(0)
+  const callsAfterRecovery = failedSyncCalls
+  await Bun.sleep(300)
+  expect(failedSyncCalls).toBe(callsAfterRecovery)
+  expect(draftQueueStats().entries).toBe(0)
 })

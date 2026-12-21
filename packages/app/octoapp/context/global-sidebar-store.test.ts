@@ -935,4 +935,59 @@ describe("global sidebar store", () => {
     expect(harness.counts().instanceCalls).toBe(0)
   })
 
+  test("T60: coalesces in-flight locateSession requests per service instance", async () => {
+    let locateCalls = 0
+    let failNext = false
+    const gates: Array<{
+      resolve: (value: unknown) => void
+      reject: (reason?: unknown) => void
+    }> = []
+    const sdk = {
+      client: {
+        global: {
+          sidebar: {
+            sessions: {
+              locate: () => {
+                locateCalls += 1
+                const shouldFail = failNext
+                failNext = false
+                return new Promise((resolve, reject) => {
+                  gates.push({ resolve, reject })
+                  if (shouldFail) reject(new Error("locate failed"))
+                })
+              },
+            },
+          },
+        },
+      },
+    }
+    const storeA = createGlobalSidebarStore(sdk as never)
+    const storeB = createGlobalSidebarStore(sdk as never)
+    const located = { project: project("p1", "/tmp/a"), session: session("s1", "g1"), section: "group" as const }
+
+    const p1 = storeA.locateSession("s1", "make")
+    const p2 = storeA.locateSession("s1", "make")
+    const p3 = storeB.locateSession("s1", "make")
+    const p4 = storeA.locateSession("s1", "insight")
+    expect(locateCalls).toBe(2)
+    gates[0]!.resolve({ data: located })
+    gates[1]!.resolve({ data: located })
+    expect(await Promise.all([p1, p2, p3, p4])).toEqual([located, located, located, located])
+
+    // In-flight records are released after settlement: a new call requests again.
+    const p5 = storeA.locateSession("s1", "make")
+    expect(locateCalls).toBe(3)
+    gates[2]!.resolve({ data: located })
+    expect(await p5).toEqual(located)
+
+    // A failed request also releases its in-flight record.
+    failNext = true
+    const p6 = storeA.locateSession("s1", "make")
+    expect(await p6).toBeUndefined()
+    const p7 = storeA.locateSession("s1", "make")
+    expect(locateCalls).toBe(5)
+    gates[4]!.resolve({ data: located })
+    expect(await p7).toEqual(located)
+  })
+
 })

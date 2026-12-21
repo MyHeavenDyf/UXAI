@@ -48,6 +48,16 @@ const MAX_INACTIVE_GROUPS = 10
 const MAX_INACTIVE_GROUP_ITEMS = 1000
 const MAX_BACKGROUND_SUMMARIES = 2
 
+/**
+ * In-flight session location requests, keyed by sidebar service instance and
+ * scope/session id. Entries are removed as soon as the request settles, so
+ * this is coalescing only, never a stale cache.
+ */
+const locatePromises = new WeakMap<
+  object,
+  Map<string, Promise<GlobalSidebarSessionsLocateResponse | undefined>>
+>()
+
 function projectIdOfKey(key: string) {
   const index = key.indexOf(":")
   return index >= 0 ? key.slice(0, index) : key
@@ -835,11 +845,29 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
     }
 
     async function locateSession(sessionId: string, scope: string): Promise<GlobalSidebarSessionsLocateResponse | undefined> {
+      const service = client() as object
+      let pending = locatePromises.get(service)
+      if (!pending) {
+        pending = new Map()
+        locatePromises.set(service, pending)
+      }
+      const key = `${scope}:${sessionId}`
+      const existing = pending.get(key)
+      if (existing) return existing
+      const promise = (async () => {
+        try {
+          const result = await client().sessions.locate({ sessionId, scope })
+          return result.data
+        } catch {
+          return undefined
+        }
+      })()
+      pending.set(key, promise)
       try {
-        const result = await client().sessions.locate({ sessionId, scope })
-        return result.data
-      } catch {
-        return undefined
+        return await promise
+      } finally {
+        if (pending.get(key) === promise) pending.delete(key)
+        if (pending.size === 0) locatePromises.delete(service)
       }
     }
 

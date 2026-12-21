@@ -288,21 +288,19 @@ function MakeRoute() {
   const server = useServer()
   const params = useParams<{ id?: string }>()
   const [resolved, setResolved] = createSignal(false)
+  let routeGeneration = 0
   createEffect(() => {
     const id = params.id
+    const generation = ++routeGeneration
     setResolved(false)
     if (!id || !sidebar.enabled("make")) {
       setResolved(true)
       return
     }
-    let cancelled = false
     void sidebar.locateSession(id, "make").then((located) => {
-      if (cancelled) return
+      if (generation !== routeGeneration || params.id !== id) return
       if (located?.session.directory) server.projects.touch(located.session.directory)
       setResolved(true)
-    })
-    onCleanup(() => {
-      cancelled = true
     })
   })
   return (
@@ -324,21 +322,19 @@ function InsightRoute() {
   const server = useServer()
   const params = useParams<{ id?: string }>()
   const [resolved, setResolved] = createSignal(false)
+  let routeGeneration = 0
   createEffect(() => {
     const id = params.id
+    const generation = ++routeGeneration
     setResolved(false)
     if (!id || !sidebar.enabled("insight")) {
       setResolved(true)
       return
     }
-    let cancelled = false
     void sidebar.locateSession(id, "insight").then((located) => {
-      if (cancelled) return
+      if (generation !== routeGeneration || params.id !== id) return
       if (located?.session.directory) server.projects.touch(located.session.directory)
       setResolved(true)
-    })
-    onCleanup(() => {
-      cancelled = true
     })
   })
   return (
