@@ -674,6 +674,7 @@ R-92 不变、R-93 不变、**R-94 建议修订表述**（详见 `m10/M10-J-2.md
 - 第三百七十四批（M11-C-1/C-4）— owner 解锁：Dock/Card→DAG 联动、C-1/C-4 DONE（app 全量 2160/278/3，10975 expect）
 - 第三百七十五批（M11-C-7）— C-7 DONE；M11-C 全项 DONE
 - 第三百七十六批（M11-0-7）— AT-26 英文界面 DONE（app 全量 2160/278/3，10975 expect）
+- 第三百七十七批（M11-A）— A-3 DONE；A-6 用户暂停
 - 第三百四十八批（M11-C-6）— Task Center 计划侧处置（app 全量 2147/278/3，10825 expect）
 - 第三百二十一批（M11-C-6）— 全局 Goal 读取（opencode runtime gate 2/0；app 全量 2139/278/3，10681 expect）
 - 第三百二十二批（M11-B-5）— Goal 投影读取修复与全局 Goal GUI（agent-instance 15/0）

@@ -1,7 +1,7 @@
 # M11-A-6 UI_PARITY 实机走查（WIP）
 
 - 日期：2026-12-20（第二百一十九、二百三十七批）
-- 状态：**UNEXECUTED / BLOCKED** — 已用 CDP 实机走查模型状态 / Memory / Design 会话与分享 / Design fork·「接续自」/ 斜杠 `/preview` / 资产入口 / 定时任务 / Insight / Studio / 个人助手默认关闭；资产预览、Desktop 专项未执行；通用命令面板 `session.fork`/DialogFork 路径在 trial app 中没有挂载调用点。
+- 状态：**PAUSED（用户指示，2026-12-21）** — 已用 CDP 实机走查模型状态 / Memory / Design 会话与分享 / Design fork·「接续自」/ 斜杠 `/preview` / 资产入口 / 定时任务 / Insight / Studio / 个人助手默认关闭；资产预览、Desktop 专项未执行；通用命令面板 `session.fork`/DialogFork 路径在 trial app 中没有挂载调用点。
 - 分支：`exp/m11-a3-trial`（trial merge `0f9721858` + `844458da4`）；工作树 `/tmp/octo-m11-a3`。
 - 方法：headless Chrome 159 + CDP `127.0.0.1:9222`；trial app dev `http://localhost:4444`；trial backend `http://127.0.0.1:4096`（`OPENCODE_RUNTIME=in-tree`）；隔离 `XDG_*` 到 `/tmp/octo-a6/*`；本地 mock provider `mock/mock-model`（9999）用于模型状态与一次成功对话。
 - 截图目录：`docs/goal/deepseek-harness-migration/m11/evidence/a6/`。
