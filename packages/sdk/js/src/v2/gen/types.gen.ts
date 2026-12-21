@@ -473,6 +473,7 @@ export type UserMessage = {
     modelID: string
     variant?: string
     candidates?: Array<string>
+    autoCandidates?: Array<string>
   }
   system?: string
   tools?: {
@@ -555,6 +556,7 @@ export type SubtaskPart = {
     providerID: string
     modelID: string
   }
+  autoCandidates?: Array<string>
   command?: string
 }
 
@@ -1962,6 +1964,7 @@ export type SubtaskPartInput = {
     providerID: string
     modelID: string
   }
+  autoCandidates?: Array<string>
   command?: string
 }
 
@@ -7314,6 +7317,7 @@ export type SessionPromptData = {
       providerID: string
       modelID: string
     }
+    autoCandidates?: Array<string>
     agent?: string
     noReply?: boolean
     tools?: {
@@ -7643,6 +7647,9 @@ export type SessionSummarizeData = {
     providerID: string
     modelID: string
     auto?: boolean
+    candidates?: Array<string>
+    autoCandidates?: Array<string>
+    variant?: string
   }
   path: {
     sessionID: string
@@ -7684,6 +7691,7 @@ export type SessionPromptAsyncData = {
       providerID: string
       modelID: string
     }
+    autoCandidates?: Array<string>
     agent?: string
     noReply?: boolean
     tools?: {
@@ -7734,6 +7742,8 @@ export type SessionCommandData = {
     messageID?: string
     agent?: string
     model?: string
+    candidates?: Array<string>
+    autoCandidates?: Array<string>
     arguments: string
     command: string
     variant?: string

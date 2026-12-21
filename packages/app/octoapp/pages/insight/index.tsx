@@ -37,6 +37,7 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useTheme } from "@opencode-ai/ui/theme/context"
 import { resolveThemeVariant, themeToCss } from "@opencode-ai/ui/theme"
 import { LocalProvider, useLocal } from "@/context/local"
+import { getCommandRequest } from "@/context/model-variant"
 import { useTabModel } from "@/hooks/use-tab-model"
 import { syncSessionModel } from "@/pages/session/session-model-helpers"
 import { useLanguage } from "@/context/language"
@@ -668,7 +669,7 @@ function InsightContent() {
   const contextCompactionDisabled = createMemo(() => isWorking() || sessionSettling())
 
   async function compactContext(sessionID: string, command: "compact" | "summarize" = "compact") {
-    const model = local.model.current()
+    const request = local.model.request()
     if (sessionID !== params.id || contextCompactionDisabled()) return
 
     const finish = beginInsightOperation("context-compact", { sessionId: sessionID, command })
@@ -679,7 +680,7 @@ function InsightContent() {
         command,
         arguments: "",
         agent: sync.session.get(sessionID)?.agent ?? INSIGHT_AGENT,
-        model: model ? `${model.provider.id}/${model.id}` : undefined,
+        ...getCommandRequest(request),
       })
       const info = result.data?.info
       if (info && isSuccessfulCompaction(info)) {

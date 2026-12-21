@@ -3,6 +3,7 @@ import {
   cycleModelVariant,
   getAutoLabel,
   getConfiguredAgentVariant,
+  getCommandRequest,
   getLegacyModelVariant,
   getModelRequest,
   getModelVariantPreference,
@@ -441,4 +442,57 @@ test("Auto sends the visible candidate list while manual models omit it", () => 
     providerID: "p",
     modelID: "a",
   })
+})
+
+test("manual model requests keep the Auto candidate scope separately", () => {
+  const request = getModelRequest({
+    providerID: "p",
+    modelID: "a",
+    variant: "high",
+    autoCandidates: ["p/a", "p/b"],
+  })
+  expect(request).toEqual({
+    model: { providerID: "p", modelID: "a" },
+    variant: "high",
+    autoCandidates: ["p/a", "p/b"],
+  })
+})
+
+test("command requests keep the Auto candidate snapshot as a separate field", () => {
+  const auto = getModelRequest({
+    providerID: "auto",
+    modelID: "auto",
+    candidates: ["p/a", "p/b"],
+    autoCandidates: ["p/a", "p/b"],
+    variant: "none",
+  })
+  expect(getCommandRequest(auto)).toEqual({
+    model: "auto/auto",
+    variant: "none",
+    candidates: ["p/a", "p/b"],
+    autoCandidates: ["p/a", "p/b"],
+  })
+  expect(
+    getCommandRequest(
+      getModelRequest({
+        providerID: "auto",
+        modelID: "auto",
+        candidates: [],
+        autoCandidates: [],
+        variant: "high",
+      }),
+    ),
+  ).toEqual({ model: "auto/auto", variant: "high", candidates: [], autoCandidates: [] })
+
+  const manual = getCommandRequest(
+    getModelRequest({
+      providerID: "p",
+      modelID: "a",
+      candidates: ["p/b"],
+      autoCandidates: ["p/a", "p/b"],
+      variant: "high",
+    }),
+  )
+  expect(manual).toEqual({ model: "p/a", variant: "high", autoCandidates: ["p/a", "p/b"] })
+  expect("candidates" in manual).toBe(false)
 })
