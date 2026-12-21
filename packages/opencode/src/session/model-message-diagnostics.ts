@@ -110,9 +110,78 @@ type FlatIssue = {
 
 const provenance = new WeakMap<object, ModelMessageBinding>()
 const MAX_DIAGNOSTIC_ISSUES = 20
-const MAX_PATH_SEGMENT = 32
 const SAFE_IDENTIFIER = /^[A-Za-z0-9_.:-]{1,80}$/
-const SAFE_PATH_SEGMENT = /^[A-Za-z0-9_.:@-]{1,32}$/
+const KNOWN_PATH_SEGMENTS = new Set([
+  "role",
+  "content",
+  "providerOptions",
+  "providerMetadata",
+  "type",
+  "text",
+  "image",
+  "file",
+  "reasoning",
+  "tool-call",
+  "tool-result",
+  "tool-approval-request",
+  "tool-approval-response",
+  "toolCallId",
+  "toolName",
+  "input",
+  "output",
+  "providerExecuted",
+  "approvalId",
+  "approved",
+  "reason",
+  "value",
+  "data",
+  "mediaType",
+  "filename",
+  "url",
+  "fileId",
+  "source",
+  "system",
+  "user",
+  "assistant",
+  "tool",
+  "thinking_cleared",
+  "compaction_replay",
+  "compaction_continue",
+  "compaction_skill_cleared",
+  "compaction_noop",
+  "leadingTextPartID",
+  "octo",
+  "openai",
+  "anthropic",
+  "bedrock",
+  "amazon-bedrock",
+  "google",
+  "vertex",
+  "google-vertex",
+  "openrouter",
+  "groq",
+  "mistral",
+  "mistralai",
+  "xai",
+  "deepseek",
+  "azure",
+  "fireworks",
+  "togetherai",
+  "cohere",
+  "perplexity",
+  "gateway",
+  "opencode",
+  "openai-compatible",
+  "signature",
+  "cache_control",
+  "cacheControl",
+  "assistant",
+  "tool",
+  "reasoning_details",
+  "thinking",
+  "thoughtSignature",
+  "groundingMetadata",
+])
 const MESSAGE_ROLES = ["system", "user", "assistant", "tool"] as const
 const PART_TYPES: Record<string, readonly string[]> = {
   user: ["text", "image", "file"],
@@ -615,12 +684,18 @@ function safeMediaType(value: unknown) {
   return /^[A-Za-z0-9.+-]{1,40}\/[A-Za-z0-9.+-]{1,80}$/.test(value) ? value : "redacted"
 }
 
-function safePathSegment(value: string) {
-  if (value.length > MAX_PATH_SEGMENT) return "redacted"
-  if (/(?:api[-_]?key|secret|password|authorization|bearer|token|base64|data:)|^(?:sk|pk|rk)[-_]/i.test(value)) {
-    return "redacted"
+function dynamicSegment(value: string) {
+  let hash = 2166136261
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
   }
-  return SAFE_PATH_SEGMENT.test(value) ? value : "redacted"
+  return `dynamic:${(hash >>> 0).toString(16).padStart(8, "0")}`
+}
+
+function safePathSegment(value: string) {
+  if (KNOWN_PATH_SEGMENTS.has(value)) return value
+  return dynamicSegment(value)
 }
 
 function formatFieldPath(path: PathSegment[]) {
@@ -698,7 +773,10 @@ export function diagnoseInvalidPrompt(
       issues = []
       for (let index = 0; index < list.length; index++) {
         const message = list[index]
-        if (!isRecord(message)) continue
+        if (!isRecord(message)) {
+          issues.push({ code: "invalid_type", path: [index], expected: "object" })
+          continue
+        }
         try {
           const result = modelMessageSchema.safeParse(message)
           if (result.success) continue

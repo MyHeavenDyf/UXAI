@@ -544,6 +544,7 @@ describe("session.model-message-diagnostics hardening", () => {
       null,
       { role: "user", content: { invalid: true } },
       { role: "assistant", content: [null, { type: 123 }] },
+      "not-a-model-message",
     ] as unknown as ModelMessage[]
     const error = new InvalidPromptError({
       prompt: {},
@@ -565,6 +566,16 @@ describe("session.model-message-diagnostics hardening", () => {
       expect(issue.partID).toBe("-")
       expect(issue.source).not.toBe("converted")
     }
+    expect(report!.issues.find((issue) => issue.messageIndex === 0)).toMatchObject({
+      expectedType: "object",
+      actualType: "null",
+      source: "unknown",
+    })
+    expect(report!.issues.find((issue) => issue.messageIndex === 3)).toMatchObject({
+      expectedType: "object",
+      actualType: "string",
+      source: "unknown",
+    })
   })
 
   test("redacts unsafe dynamic paths and never emits raw SDK error/issue text", async () => {
@@ -608,7 +619,7 @@ describe("session.model-message-diagnostics hardening", () => {
     const report = ModelMessageDiagnostics.diagnoseInvalidPrompt(error, messages, context)
     expect(report).toBeDefined()
     const text = JSON.stringify(report)
-    expect(text).toContain("providerOptions.redacted")
+    expect(text).toMatch(/providerOptions\.dynamic:[0-9a-f]{8}/)
     expect(text).not.toContain("sk-SECRET")
     expect(text).not.toContain("TOP_SECRET_PROMPT_123")
     expect(text).not.toContain("SECRET_BASE64_123")
