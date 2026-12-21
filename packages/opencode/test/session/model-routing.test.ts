@@ -483,6 +483,13 @@ describe("Auto hard filters and deterministic health tiers", () => {
 
 describe("parsed-stream watchdog and attempt fence", () => {
   const event = (type: "text-delta" | "reasoning-delta", text: string) => ({ type, id: "1", text })
+  const gate = () => {
+    let resolve = () => {}
+    const promise = new Promise<void>((done) => {
+      resolve = done
+    })
+    return { promise, resolve }
+  }
   test("empty events cannot extend first-response timeout; late content is fenced", async () => {
     const ctrl = new AbortController()
     const watchdog = new ModelRouting.Watchdog(20, ctrl)
@@ -670,6 +677,226 @@ describe("parsed-stream watchdog and attempt fence", () => {
       expect(ModelRouting.isLocalWait(sleeping.ctrl.signal.reason)).toBe(true)
       expect(ModelRouting.recoverable(sleeping.ctrl.signal.reason)).toBe(false)
     }
+  })
+
+  test("downstream processing time does not consume the idle budget", async () => {
+    const first = gate()
+    const watchdog = new ModelRouting.Watchdog(40, new AbortController())
+    watchdog.start()
+    async function* source() {
+      yield event("text-delta", "first")
+      await first.promise
+      yield event("text-delta", "second")
+    }
+    const received: string[] = []
+    for await (const item of watchdog.events(source())) {
+      if (item.type === "text-delta") received.push(item.text)
+      if (item.type === "text-delta" && item.text === "first") {
+        await Bun.sleep(80)
+        first.resolve()
+      }
+    }
+    expect(received).toEqual(["first", "second"])
+  })
+
+  test("tool-input-start renews once per interval and reuses the wake", async () => {
+    let now = 0
+    const jobs: { at: number; callback: () => void; cancelled: boolean }[] = []
+    const clock = {
+      now: () => now,
+      schedule(callback: () => void, ms: number) {
+        const job = { at: now + ms, callback, cancelled: false }
+        jobs.push(job)
+        return () => {
+          job.cancelled = true
+        }
+      },
+    }
+    const first = gate()
+    const second = gate()
+    const third = gate()
+    const watchdog = new ModelRouting.Watchdog(100, new AbortController(), () => true, undefined, clock)
+    watchdog.start()
+    async function* source() {
+      await first.promise
+      yield { type: "tool-input-start", id: "1" } as never
+      await second.promise
+      yield { type: "tool-input-start", id: "1" } as never
+      await third.promise
+      yield { type: "tool-input-start", id: "1" } as never
+      await new Promise(() => {})
+    }
+    const iterator = watchdog.events(source())[Symbol.asyncIterator]()
+    const firstEvent = iterator.next()
+    await Bun.sleep(1)
+    now = 40
+    first.resolve()
+    await firstEvent
+    const secondEvent = iterator.next()
+    await Bun.sleep(1)
+    now = 60
+    second.resolve()
+    await secondEvent
+    const thirdEvent = iterator.next()
+    await Bun.sleep(1)
+    now = 80
+    third.resolve()
+    await thirdEvent
+    const pending = iterator.next()
+    await Bun.sleep(1)
+    now = 140
+    jobs.filter((job) => !job.cancelled && job.at <= now).forEach((job) => job.callback())
+    await expect(pending).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+    expect(watchdog.committed).toBe(true)
+    expect(watchdog.waited).toBe(140)
+  })
+
+  test("a wake with remaining budget restarts the running interval", async () => {
+    let now = 0
+    const jobs: { at: number; callback: () => void; cancelled: boolean }[] = []
+    const clock = {
+      now: () => now,
+      schedule(callback: () => void, ms: number) {
+        const job = { at: now + ms, callback, cancelled: false }
+        jobs.push(job)
+        return () => {
+          job.cancelled = true
+        }
+      },
+    }
+    const first = gate()
+    const watchdog = new ModelRouting.Watchdog(100, new AbortController(), () => true, undefined, clock)
+    watchdog.start()
+    async function* source() {
+      await first.promise
+      yield event("text-delta", "x")
+      await new Promise(() => {})
+    }
+    const iterator = watchdog.events(source())[Symbol.asyncIterator]()
+    const eventResult = iterator.next()
+    await Bun.sleep(1)
+    now = 60
+    first.resolve()
+    await eventResult
+    const pending = iterator.next()
+    await Bun.sleep(1)
+    now = 100
+    jobs.filter((job) => !job.cancelled && job.at <= now).forEach((job) => job.callback())
+    expect(watchdog.ctrl.signal.aborted).toBe(false)
+    now = 160
+    jobs.filter((job) => !job.cancelled && job.at <= now).forEach((job) => job.callback())
+    await expect(pending).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+    expect(watchdog.waited).toBe(160)
+  })
+
+  test("finish starts a bounded close phase only when waiting for close", async () => {
+    let now = 0
+    const jobs: { at: number; callback: () => void; cancelled: boolean }[] = []
+    const clock = {
+      now: () => now,
+      schedule(callback: () => void, ms: number) {
+        const job = { at: now + ms, callback, cancelled: false }
+        jobs.push(job)
+        return () => {
+          job.cancelled = true
+        }
+      },
+    }
+    const finish = gate()
+    const watchdog = new ModelRouting.Watchdog(100, new AbortController(), () => true, undefined, clock)
+    watchdog.start()
+    async function* source() {
+      await finish.promise
+      yield { type: "finish" } as never
+      await new Promise(() => {})
+    }
+    const iterator = watchdog.events(source())[Symbol.asyncIterator]()
+    const first = iterator.next()
+    await Bun.sleep(1)
+    now = 50
+    finish.resolve()
+    await first
+    expect(watchdog.phase).toBe("close")
+    expect(jobs.filter((job) => !job.cancelled)).toHaveLength(0)
+    now = 250
+    const pending = iterator.next()
+    await Bun.sleep(1)
+    expect(jobs.filter((job) => !job.cancelled).map((job) => job.at)).toEqual([350])
+    now = 350
+    jobs.filter((job) => !job.cancelled && job.at <= now).forEach((job) => job.callback())
+    let caught: unknown
+    await pending.catch((error) => {
+      caught = error
+    })
+    expect(ModelRouting.isCloseTimeout(caught)).toBe(true)
+    expect(ModelRouting.recoverable(caught)).toBe(false)
+  })
+
+  test("finish with slow downstream processing and a normal close does not time out", async () => {
+    const finish = gate()
+    const watchdog = new ModelRouting.Watchdog(40, new AbortController())
+    watchdog.start()
+    async function* source() {
+      yield { type: "finish" } as never
+      await finish.promise
+    }
+    const received: string[] = []
+    for await (const item of watchdog.events(source())) {
+      received.push(item.type)
+      if (item.type === "finish") {
+        await Bun.sleep(80)
+        finish.resolve()
+      }
+    }
+    expect(received).toEqual(["finish"])
+  })
+
+  test("cancelling a pending next rejects with the original reason", async () => {
+    const ctrl = new AbortController()
+    const watchdog = new ModelRouting.Watchdog(60_000, ctrl)
+    watchdog.start()
+    async function* source() {
+      await new Promise(() => {})
+      yield event("text-delta", "late")
+    }
+    const pending = watchdog.events(source()).next()
+    const reason = new Error("stop")
+    ctrl.abort(reason)
+    await expect(pending).rejects.toBe(reason)
+  })
+
+  test("high-frequency deltas reuse one wake and clear it once", async () => {
+    let now = 0
+    let schedules = 0
+    const jobs: { at: number; callback: () => void; cancelled: boolean }[] = []
+    const clock = {
+      now: () => now,
+      schedule(callback: () => void, ms: number) {
+        schedules++
+        const job = { at: now + ms, callback, cancelled: false }
+        jobs.push(job)
+        return () => {
+          job.cancelled = true
+        }
+      },
+    }
+    const watchdog = new ModelRouting.Watchdog(60_000, new AbortController(), () => true, undefined, clock)
+    watchdog.start()
+    async function* source() {
+      for (let index = 0; index < 10_000; index++) yield event("text-delta", "x")
+    }
+    let count = 0
+    for await (const _ of watchdog.events(source())) count++
+    expect(count).toBe(10_000)
+    expect(schedules).toBe(1)
+    expect(jobs.every((job) => job.cancelled)).toBe(true)
+  })
+
+  test("close timeout is a local failure and not a model timeout", () => {
+    const error = new ModelRouting.CloseTimeout()
+    expect(ModelRouting.isCloseTimeout(error)).toBe(true)
+    expect(ModelRouting.recoverable(error)).toBe(false)
+    expect(ModelStatusClassify.classify(ModelStatusClassify.extract(error)).kind).not.toBe("timeout")
   })
 })
 

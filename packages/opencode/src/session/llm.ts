@@ -656,6 +656,8 @@ const live: Layer.Layer<
             const fail = (error: unknown) => {
               if (
                 failureRecorded ||
+                ModelRouting.isLocalWait(error) ||
+                ModelRouting.isCloseTimeout(error) ||
                 ModelRouting.isRoutingInvalidation(error) ||
                 ModelRouting.isRoutingCapacityExhausted(error)
               )
@@ -737,6 +739,7 @@ const live: Layer.Layer<
                   const error = Cause.squash(exit.cause)
                   if (
                     !ModelRouting.isLocalWait(error) &&
+                    !ModelRouting.isCloseTimeout(error) &&
                     !ModelRouting.isRoutingInvalidation(error) &&
                     !ModelRouting.isRoutingCapacityExhausted(error)
                   )
@@ -814,6 +817,8 @@ const live: Layer.Layer<
                     ctrl,
                     () => modelsApiGeneration() === generation,
                     selected.scope,
+                    undefined,
+                    timeout,
                   )
                   const off = Bus.subscribe(Provider.Event.Updated, () =>
                     ctrl.abort(new Error("模型目录已变更，请重试")),
@@ -841,6 +846,7 @@ const live: Layer.Layer<
                   finishSeen = false
                   log.info("auto:selected", {
                     sessionID: input.sessionID,
+                    requestID: input.modelRequest?.requestID,
                     attempt: attempted.size,
                     tier: selected.tier,
                     model: selected.key,
@@ -869,8 +875,8 @@ const live: Layer.Layer<
                     ),
                     Stream.ensuring(
                       Effect.sync(() => {
-                        watchdog.dispose()
                         ctrl.abort()
+                        watchdog.dispose()
                         off()
                         offAuth()
                         release()
@@ -878,7 +884,7 @@ const live: Layer.Layer<
                     ),
                     Stream.catchCause((cause) => {
                       const error = Cause.squash(cause)
-                      const elapsed = watchdog.waited || performance.now() - started
+                      const elapsed = performance.now() - started
                       const consumed = spent + elapsed
                       if (ProviderError.isStreamIncomplete(error)) {
                         incomplete = {
@@ -909,11 +915,19 @@ const live: Layer.Layer<
                       }
                       log.info("auto:ended", {
                         sessionID: input.sessionID,
+                        requestID: input.modelRequest?.requestID,
                         attempt: attempted.size,
                         model: selected.key,
                         reason: error instanceof ModelRouting.IdleTimeout ? "idle-timeout" : "failed",
                         elapsedMs: elapsed,
                         spentMs: consumed,
+                        phase: watchdog.phase,
+                        lastEventType: watchdog.lastEventType,
+                        effectiveWaitMs: watchdog.waited,
+                        timeoutMs: watchdog.timeoutMs,
+                        configuredTimeoutMs: watchdog.fullTimeout,
+                        pausedMs: watchdog.pausedMs,
+                        committed: watchdog.committed,
                       })
                       // Interrupts, committed parts and executed tools never enter a new attempt.
                       if (Cause.hasInterrupts(cause) || watchdog.committed) return Stream.failCause(cause)
