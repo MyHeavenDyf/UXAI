@@ -12,6 +12,8 @@ import { getDesktopApi } from "../../lib/electron-api"
 import { tracker } from "@/utils/tracker"
 import { createHtmlAssetsZip } from "../../utils/html-assets-zip"
 import { sendTextToAgent } from "../../utils/agent-events"
+import { criticReviewBusy, requestCriticReview } from "../../utils/critic-review-state"
+import { isCriticPath } from "../../utils/critic-review"
 import {
   selectedSkillFor,
   selectAssessmentSkill,
@@ -426,6 +428,22 @@ function CanvasEditDropdown(props: {
 }
 
 function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; disabled?: boolean; onActivate?: () => void }): JSX.Element {
+  // 主对话回复中(props.disabled)沿用原规则整个按钮不可点。DMG 评审进行中只禁用「DMG预审」这一项
+  // (SPEC-DES-013:同一个对话一次只评一个页面),按钮与「规范遵从性评估」等其他项照常可用
+  const dmgBusy = () => criticReviewBusy()
+  // 评审报告与页面快照副本都在 .critic/ 下:不提供「DMG预审」(避免误评审报告本身)
+  const showDmg = () => !isCriticPath(props.tab.filePath)
+
+  /** DMG预审:不再往主对话发提示词,由 make 页拍快照、建 octo_critic 子会话执行(SPEC-DES-013) */
+  const startDmgReview = () => {
+    const filePath = props.tab.filePath ?? ""
+    if (!filePath) {
+      showOctoToast({ title: "当前页面没有关联文件" })
+      return
+    }
+    tracker.interaction({ module: "design", name: "assessment", extend: JSON.stringify({ skill: "DMG预审" }) })
+    requestCriticReview(filePath)
+  }
   const [open, setOpen] = createSignal(false)
   const [expanded, setExpanded] = createSignal(false)
   let btnRef: HTMLButtonElement | undefined
@@ -512,7 +530,7 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
     ))
   }
 
-  /** 以 @ 技能方式发送评估请求（二级 presetSkills 项与一级 DMG预审 共用）*/
+  /** 以 @ 技能方式发送评估请求（二级 presetSkills 项；DMG预审 已改走 startDmgReview）*/
   const sendAssessment = async (skillName: string) => {
     const fileKey = props.tab.filePath ?? ""
     const filePath = fileKey.replace(/\\/g, "/")
@@ -574,16 +592,21 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
                 >
                   <span class="octo-assessment-item-text">规范遵从性评估</span>
                 </button>
-                <button
-                  type="button"
-                  class="octo-assessment-item"
-                  onClick={() => {
-                    close()
-                    void sendAssessment("DMG预审")
-                  }}
-                >
-                  <span class="octo-assessment-item-text">DMG预审</span>
-                </button>
+                <Show when={showDmg()}>
+                  <button
+                    type="button"
+                    class="octo-assessment-item"
+                    disabled={dmgBusy()}
+                    title={dmgBusy() ? "当前对话已有评审在进行" : undefined}
+                    onClick={() => {
+                      if (dmgBusy()) return
+                      close()
+                      startDmgReview()
+                    }}
+                  >
+                    <span class="octo-assessment-item-text">{dmgBusy() ? "DMG预审（评审中）" : "DMG预审"}</span>
+                  </button>
+                </Show>
                 <button type="button" class="octo-assessment-item" disabled>
                   <span class="octo-assessment-item-text">美学评估</span>
                 </button>

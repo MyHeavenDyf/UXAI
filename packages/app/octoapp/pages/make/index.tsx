@@ -97,6 +97,26 @@ import { isBlockedLocalFile, isPreviewableMedia } from "../insight/utils/output-
 import { encodeFilePath } from "@/context/file/path"
 import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, type UserAttachment } from "./components/insight-turn"
 import { Virtualizer, type VirtualizerHandle } from "virtua/solid"
+import { CriticReviewCard } from "./components/critic-review-card"
+import {
+  createCriticSnapshot,
+  criticTurnMessageID,
+  deriveCriticState,
+  fileNameFromCriticTitle,
+  fileNameOf,
+  readCriticMeta,
+  selectCriticChildren,
+  type CriticReviewMeta,
+  type CriticState,
+} from "./utils/critic-review"
+import {
+  CRITIC_REVIEW_EVENT,
+  criticSourceOf,
+  rememberCriticSource,
+  setCriticReviewBusy,
+  type CriticReviewEventDetail,
+} from "./utils/critic-review-state"
+import { createCriticLauncher } from "./utils/critic-launch"
 import { TurnAnchorNav } from "./components/turn-anchor-nav"
 import { type ToolCallInfo, toolFamily } from "./components/tool-call-card"
 import { MakeQuestionDock } from "./components/make-question-dock"
@@ -1661,6 +1681,173 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!sid) return undefined
     return userMessages().filter((m) => (m.sessionID ?? sid) === sid).at(-1)?.id
   })
+
+  // ── SPEC-DES-013:DMG 评审(octo_critic 独立子会话,与主对话并行) ─────────────────
+  // critic 会话单独成集合,**不进 childSessionIDs**:后者的消费者(忙碌判断 / 计时与卡住提示 /
+  // 回退清理 / HTML 自动归档 / 规划确认检测)都默认子会话属于当前这轮回复,放进去会锁住输入框、
+  // 回退主对话时删掉评审结果、把报告当设计页面归档。只在渲染层合并进消息流(criticSlots)。
+  // 服务端对应的回退 / 清理 / 分支按 Session.DETACHED_CHILD_AGENTS 跳过它。
+  const [criticSessionIDs, setCriticSessionIDs] = createSignal<string[]>([])
+  // 本端刚发起、命令请求尚未返回(会话进入 busy 之前的窗口也算评审中)
+  const [criticStarting, setCriticStarting] = createSignal<ReadonlySet<string>>(new Set())
+  // 命令请求直接报错(如命令找不到)时的错误信息,卡片作为未完成原因显示
+  const [criticStartErrors, setCriticStartErrors] = createSignal<Record<string, string>>({})
+  // 正在拍快照 / 建会话(会话还不在集合里):同样算评审中,防重复发起
+  const [criticLaunching, setCriticLaunching] = createSignal(false)
+
+  const criticMessages = (id: string) => (sync.data.message?.[id] ?? []) as Message[]
+  const criticStateOf = (id: string): CriticState =>
+    deriveCriticState({
+      status: sync.data.session_status[id]?.type,
+      starting: criticStarting().has(id),
+      startError: criticStartErrors()[id],
+      messages: criticMessages(id),
+      parts: (messageID) => sync.data.part[messageID] as Array<{ type: string; text?: string; synthetic?: boolean }> | undefined,
+    })
+  const criticRunning = createMemo(() => criticSessionIDs().some((id) => criticStateOf(id).kind === "running"))
+  const criticBusy = () => criticLaunching() || criticRunning()
+  createEffect(() => setCriticReviewBusy(criticBusy()))
+  onCleanup(() => setCriticReviewBusy(false))
+
+  // 评审元数据:优先取命令用户消息上的 metadata,会话里没有消息时(命令在建消息前就失败)取本地发起记录
+  const criticMetaOf = (id: string): CriticReviewMeta | undefined => {
+    const first = criticMessages(id).find((m) => m.role === "user")
+    const fromMessage = first
+      ? readCriticMeta(sync.data.part[first.id] as Array<{ type: string; metadata?: Record<string, unknown> }> | undefined)
+      : undefined
+    return fromMessage ?? criticSourceOf(id)
+  }
+  const criticFileName = (id: string) =>
+    fileNameOf(criticMetaOf(id)?.source ?? "") || fileNameFromCriticTitle(sync.session.get(id)?.title) || "页面"
+  // 卡片按 critic 会话自身锚定(创建时间),不依赖第一条用户消息:会话里可能没有消息,
+  // 长评审的第一条消息也可能不在首批加载的消息里
+  const criticCreatedAt = (id: string) =>
+    sync.session.get(id)?.time?.created ?? criticMessages(id).find((m) => m.role === "user")?.time.created
+  // 评审卡片挂在「发起时刻之前的最后一个主对话轮次」之后;按会话 id(字符串)分组,For 不因消息更新重建卡片
+  const criticSlots = createMemo(() => {
+    const mains = userMessages()
+    const slots = new Map<number, string[]>()
+    for (const id of criticSessionIDs()) {
+      const created = criticCreatedAt(id)
+      if (created === undefined) continue
+      let index = 0
+      for (let i = 0; i < mains.length; i++) {
+        if ((mains[i].time?.created ?? 0) <= created) index = i
+      }
+      slots.set(index, [...(slots.get(index) ?? []), id])
+    }
+    return slots
+  })
+  const criticIDsAfter = (index: number) => criticSlots().get(index) ?? []
+
+  function resetCriticSessions() {
+    setCriticSessionIDs([])
+    setCriticStarting(new Set<string>())
+    setCriticStartErrors({})
+  }
+
+  const criticLauncher = createCriticLauncher({
+    currentSessionID: () => params.id,
+    modelKey: () => activeModelKey() ?? undefined,
+    isBusy: () => criticRunning(),
+    setLaunching: setCriticLaunching,
+    snapshot: (filePath) => createCriticSnapshot(getDesktopApi() ?? {}, filePath),
+    createSession: async (input) => {
+      const result = await sdk.client.session.create({ directory: sdk.directory, ...input })
+      const created = result.data as Session | undefined
+      if (!created) throw new Error("创建评审会话失败")
+      return created.id
+    },
+    remember: (criticID, meta) => rememberCriticSource(criticID, meta),
+    track: (criticID) => setCriticSessionIDs((prev) => (prev.includes(criticID) ? prev : [...prev, criticID])),
+    setStarting: (criticID, starting) =>
+      setCriticStarting((prev) => {
+        const next = new Set(prev)
+        if (starting) next.add(criticID)
+        else next.delete(criticID)
+        return next
+      }),
+    syncSession: (criticID) => sync.session.sync(criticID),
+    runCommand: async (input) => {
+      const result = await sdk.client.session.command(input)
+      return (result as { error?: unknown } | undefined)?.error
+    },
+    setStartError: (criticID, message) => setCriticStartErrors((prev) => ({ ...prev, [criticID]: message })),
+    hasStarted: (criticID) => criticMessages(criticID).some((m) => m.role === "assistant"),
+    errorMessage: sessionErrorMessage,
+    notify: (toast) => showOctoToast(toast),
+    log: (event, data) => console.info(`[octo:critic] ${event}`, data),
+    warn: (event, data) => console.warn(`[octo:critic] ${event}`, data),
+    onSettled: (criticID) => console.info("[octo:critic] end", { criticID, state: criticStateOf(criticID).kind }),
+  })
+
+  function stopCriticReview(criticID: string) {
+    console.info("[octo:critic] stop", { criticID })
+    void sdk.client.session.abort({ sessionID: criticID }).catch(() => {})
+  }
+
+  // critic 会话补齐全部历史:首批只加载最近 80 条,卡片里的评审过程需要完整的一轮
+  async function loadCriticHistory(criticID: string) {
+    for (let page = 0; page < 20 && sync.session.history.more(criticID); page++) {
+      await sync.session.history.loadMore(criticID)
+    }
+  }
+
+  // 打开对话时找回本对话的评审子会话(刷新 / 重启后卡片仍在)
+  async function restoreCriticSessionsFor(sid: string) {
+    try {
+      const result = await sdk.client.session.children({ sessionID: sid })
+      if (params.id !== sid) return
+      const list = selectCriticChildren(sid, (result.data ?? []) as Session[])
+      if (list.length === 0) return
+      await Promise.all(
+        list.map((c) =>
+          sync.session
+            .sync(c.id)
+            .then(() => loadCriticHistory(c.id))
+            .catch((err) => console.warn("[octo:critic] restore-sync-failed", { criticID: c.id, err: String(err) })),
+        ),
+      )
+      if (params.id !== sid) return
+      setCriticSessionIDs((prev) => [...new Set([...prev, ...list.map((c) => c.id)])])
+      console.info("[octo:critic] restore", { sessionID: sid, count: list.length })
+    } catch (err) {
+      console.warn("[octo:critic] restore-failed", { sessionID: sid, err: String(err) })
+    }
+  }
+
+  createEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<CriticReviewEventDetail>).detail
+      if (detail?.filePath) void criticLauncher.launch(detail.filePath)
+    }
+    window.addEventListener(CRITIC_REVIEW_EVENT, handler)
+    onCleanup(() => window.removeEventListener(CRITIC_REVIEW_EVENT, handler))
+  })
+
+  const renderCriticCards = (index: number) => (
+    <For each={criticIDsAfter(index)}>
+      {(criticID) => (
+        <CriticReviewCard
+          sessionID={criticID}
+          messageID={criticTurnMessageID(criticMessages(criticID))}
+          mainSessionID={params.id}
+          fileName={criticFileName(criticID)}
+          state={criticStateOf(criticID)}
+          status={sync.data.session_status[criticID] ?? { type: "idle" }}
+          canRerun={!criticBusy() && !!criticMetaOf(criticID)?.source}
+          onStop={() => stopCriticReview(criticID)}
+          onRerun={() => {
+            const source = criticMetaOf(criticID)?.source
+            if (source) void criticLauncher.launch(source)
+          }}
+          onOpenResult={handleConversationCardOpen}
+          onOpenLocalFile={handleOpenLocalFile}
+          projectDir={projectDir()}
+        />
+      )}
+    </For>
+  )
 
   createEffect(
     on(
@@ -4084,6 +4271,7 @@ const sessionMessagesLoaded = createMemo(() => {
           clearPlanComposerCapsule()
           setChildSessionIDs(new Set<string>())
           loadedChildSessions.clear()
+          resetCriticSessions()
           setPlanChildSessionIDs(new Set<string>())
           setHasChildPlanSession(false)
           setResultViewMode("files")
@@ -4351,6 +4539,8 @@ const sessionMessagesLoaded = createMemo(() => {
       if (newSid !== prevSid) {
         const capturedSid = newSid!
         setPhase2Pending(true)
+        resetCriticSessions()
+        void restoreCriticSessionsFor(capturedSid)
         void restoreChildSessionsFor(capturedSid)
           .then((restored) => {
             if (params.id !== capturedSid || !restored) return
@@ -7711,6 +7901,10 @@ onPreview={(url) => {
                                 onGtsLinkArtifact={handleGtsLinkArtifact}
                                 onPageLinkArtifact={handlePageLinkArtifact}
                               />
+                              {/* DMG 评审卡片:挂在「发起时刻之前的最后一个主对话轮次」之后。
+                                  槽位索引 = 该轮在 userMessages 全列表中的下标(与 criticSlots
+                                  的语义一致);indexOf 按引用匹配,仅对可见行执行,成本可忽略。 */}
+                              {renderCriticCards(userMessages().indexOf(msg))}
                               </div>
                             )
                           }}
