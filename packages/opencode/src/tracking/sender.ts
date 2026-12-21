@@ -17,7 +17,7 @@ export function endpoint(base: string) {
 }
 
 export function claim(now = Date.now()) {
-  return Database.Client().transaction(
+  return Database.transaction(
     (db) => {
       const row = db
         .select()
