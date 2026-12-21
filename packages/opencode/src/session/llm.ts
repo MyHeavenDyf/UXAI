@@ -12,6 +12,7 @@ import type { Agent } from "@/agent/agent"
 import { ToolCalls } from "@/tracking/calls"
 import { failure } from "@/tracking/call-data"
 import type { MessageV2 } from "./message-v2"
+import { ModelMessageDiagnostics } from "./model-message-diagnostics"
 import { Plugin } from "@/plugin"
 import { SystemPrompt } from "./system"
 import { Flag } from "@opencode-ai/core/flag/flag"
@@ -197,6 +198,64 @@ const live: Layer.Layer<
               ),
               ...input.messages,
             ]
+
+      const schemaContext: ModelMessageDiagnostics.DiagnosticContext = {
+        sessionID: input.sessionID,
+        agent: input.agent.name,
+        providerID: input.model.providerID,
+        modelID: input.model.id,
+      }
+      const schemaDefaults = {
+        ...schemaContext,
+        messageID: "-",
+        partID: "-",
+        role: "-",
+        partType: "-",
+        messageIndex: "-",
+        contentIndex: "-",
+        invalidField: "-",
+        expectedType: "-",
+        actualType: "-",
+      }
+      const reportSchemaError = (error: unknown) => {
+        if (!ModelMessageDiagnostics.findInvalidPromptError(error)) return false
+        try {
+          if (!ModelMessageDiagnostics.isEnabled()) {
+            l.error("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]", {
+              ...schemaDefaults,
+              errorName: "AI_InvalidPromptError",
+              diagnostic: "disabled",
+            })
+            return true
+          }
+          const report = ModelMessageDiagnostics.diagnoseInvalidPrompt(error, messages, schemaContext)
+          if (!report) return false
+          if (report.issues.length === 0) {
+            l.error("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]", {
+              ...schemaDefaults,
+              invalidField: "prompt",
+              errorName: report.errorName,
+              errorMessage: report.errorMessage,
+              causeChain: report.causeChain,
+              causeContext: report.causeContext,
+              issueCount: 0,
+              fallbackValidation: report.fallbackValidation,
+            })
+            return true
+          }
+          for (const issue of report.issues) {
+            l.error("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]", { ...issue })
+          }
+          return true
+        } catch {
+          l.error("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]", {
+            ...schemaDefaults,
+            errorName: "diagnostic-failed",
+            diagnostic: "failed",
+          })
+          return true
+        }
+      }
 
       const params = yield* plugin.trigger(
         "chat.params",
@@ -416,13 +475,15 @@ const live: Layer.Layer<
         input.routingAttempt.start()
       }
       return streamText({
-        onError(error) {
+        onError(event) {
+          const reported = reportSchemaError(event.error)
           if (input.routingAttempt) {
             l.error("auto stream error")
             return
           }
+          if (reported) return
           l.error("stream error", {
-            error,
+            error: event,
           })
         },
         async experimental_repairToolCall(failed) {

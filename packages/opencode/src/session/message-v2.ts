@@ -29,6 +29,7 @@ import { NonNegativeInt, withStatics } from "@/util/schema"
 import { namedSchemaError } from "@/util/named-schema-error"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
 import * as Log from "@opencode-ai/core/util/log"
+import { ModelMessageDiagnostics } from "./model-message-diagnostics"
 
 const log = Log.create({ service: "session.message" })
 
@@ -809,6 +810,8 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
   model: Provider.Model,
   options?: { stripMedia?: boolean; toolOutputMaxChars?: number },
 ) {
+  const diag = ModelMessageDiagnostics.isEnabled()
+  const diagSources = diag ? new Map<string, ModelMessageDiagnostics.SourceMessage>() : undefined
   const result: UIMessage[] = []
   const toolNames = new Set<string>()
   // Track media from tool results that need to be injected as user messages
@@ -876,12 +879,15 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         parts: [],
       }
       result.push(userMessage)
+      const origins = diag ? ([] as ModelMessageDiagnostics.OriginPart[]) : undefined
       for (const part of msg.parts) {
-        if (part.type === "text" && !part.ignored)
+        if (part.type === "text" && !part.ignored) {
           userMessage.parts.push({
             type: "text",
             text: part.text,
           })
+          origins?.push({ messageID: msg.info.id, partID: part.id, partType: "text" })
+        }
         // text/plain and directory files are converted into text parts, ignore them
         if (part.type === "file" && part.mime !== "text/plain" && part.mime !== "application/x-directory") {
           if (options?.stripMedia && isMedia(part.mime)) {
@@ -897,6 +903,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
               filename: part.filename,
             })
           }
+          origins?.push({ messageID: msg.info.id, partID: part.id, partType: "file", mediaType: part.mime })
         }
 
         if (part.type === "compaction") {
@@ -904,19 +911,28 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
             type: "text",
             text: "What did we do so far?",
           })
+          origins?.push({ messageID: msg.info.id, partID: part.id, partType: "compaction", synthetic: true })
         }
         if (part.type === "subtask") {
           userMessage.parts.push({
             type: "text",
             text: "The following tool was executed by the user",
           })
+          origins?.push({ messageID: msg.info.id, partID: part.id, partType: "subtask", synthetic: true })
         }
+      }
+      if (diagSources && origins) {
+        diagSources.set(userMessage.id, {
+          messageID: msg.info.id,
+          role: "user",
+          parts: origins,
+        })
       }
     }
 
     if (msg.info.role === "assistant") {
       const differentModel = `${model.providerID}/${model.id}` !== `${msg.info.providerID}/${msg.info.modelID}`
-      const media: Array<{ mime: string; url: string }> = []
+      const media: Array<{ mime: string; url: string; id: PartID; messageID: MessageID }> = []
 
       if (
         msg.info.error &&
@@ -932,6 +948,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         role: "assistant",
         parts: [],
       }
+      const origins = diag ? ([] as ModelMessageDiagnostics.OriginPart[]) : undefined
       // Anthropic adaptive thinking can persist assistant turns like:
       // step-start, reasoning(signature), text(""), step-start,
       // reasoning(signature). The empty text part is a structural separator,
@@ -956,11 +973,14 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
             text,
             ...(differentModel ? {} : { providerMetadata: part.metadata }),
           })
+          origins?.push({ messageID: msg.info.id, partID: part.id, partType: "text" })
         }
-        if (part.type === "step-start")
+        if (part.type === "step-start") {
           assistantMessage.parts.push({
             type: "step-start",
           })
+          origins?.push({ messageID: msg.info.id, partID: part.id, partType: "step-start" })
+        }
         if (part.type === "tool") {
           toolNames.add(part.tool)
           if (part.state.status === "completed") {
@@ -995,6 +1015,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
               ...(part.metadata?.providerExecuted ? { providerExecuted: true } : {}),
               ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
             })
+            origins?.push({ messageID: msg.info.id, partID: part.id, partType: "tool" })
           }
           if (part.state.status === "error") {
             const output = part.state.metadata?.interrupted === true ? part.state.metadata.output : undefined
@@ -1019,10 +1040,11 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
                 ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
               })
             }
+            origins?.push({ messageID: msg.info.id, partID: part.id, partType: "tool" })
           }
           // Handle pending/running tool calls to prevent dangling tool_use blocks
           // Anthropic/Claude APIs require every tool_use to have a corresponding tool_result
-          if (part.state.status === "pending" || part.state.status === "running")
+          if (part.state.status === "pending" || part.state.status === "running") {
             assistantMessage.parts.push({
               type: ("tool-" + part.tool) as `tool-${string}`,
               state: "output-error",
@@ -1032,14 +1054,18 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
               ...(part.metadata?.providerExecuted ? { providerExecuted: true } : {}),
               ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
             })
+            origins?.push({ messageID: msg.info.id, partID: part.id, partType: "tool" })
+          }
         }
         if (part.type === "reasoning") {
           if (differentModel) {
-            if (part.text.trim().length > 0)
+            if (part.text.trim().length > 0) {
               assistantMessage.parts.push({
                 type: "text",
                 text: part.text,
               })
+              origins?.push({ messageID: msg.info.id, partID: part.id, partType: "reasoning" })
+            }
             continue
           }
           assistantMessage.parts.push({
@@ -1047,15 +1073,28 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
             text: part.text,
             providerMetadata: part.metadata?.leadingTextPartID ? undefined : part.metadata,
           })
+          origins?.push({ messageID: msg.info.id, partID: part.id, partType: "reasoning" })
         }
       }
       if (assistantMessage.parts.length > 0) {
         result.push(assistantMessage)
+        if (diagSources && origins) {
+          diagSources.set(assistantMessage.id, {
+            messageID: msg.info.id,
+            role: "assistant",
+            summary: msg.info.summary === true,
+            differentModel,
+            sourceProviderID: msg.info.providerID,
+            sourceModelID: msg.info.modelID,
+            parts: origins,
+          })
+        }
         // Inject pending media as a user message for providers that don't support
         // media (images, PDFs) in tool results
         if (media.length > 0) {
+          const syntheticID = MessageID.ascending()
           result.push({
-            id: MessageID.ascending(),
+            id: syntheticID,
             role: "user",
             parts: [
               {
@@ -1069,22 +1108,47 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
               })),
             ],
           })
+          if (diagSources) {
+            diagSources.set(syntheticID, {
+              messageID: msg.info.id,
+              role: "user",
+              synthetic: true,
+              syntheticMessageID: syntheticID,
+              differentModel,
+              sourceProviderID: msg.info.providerID,
+              sourceModelID: msg.info.modelID,
+              parts: [
+                { partType: "synthetic", synthetic: true },
+                ...media.map((attachment) => ({
+                  messageID: attachment.messageID,
+                  partID: attachment.id,
+                  partType: "file",
+                  synthetic: true,
+                  mediaType: attachment.mime,
+                })),
+              ],
+            })
+          }
         }
       }
     }
   }
 
   const tools = Object.fromEntries(Array.from(toolNames).map((toolName) => [toolName, { toModelOutput }]))
+  const uiMessages = result.filter((msg) => msg.parts.some((part) => part.type !== "step-start"))
+  const bindings = diag && diagSources ? ModelMessageDiagnostics.buildBindings(uiMessages, diagSources) : undefined
 
-  return yield* Effect.promise(() =>
+  const converted = yield* Effect.promise(() =>
     convertToModelMessages(
-      result.filter((msg) => msg.parts.some((part) => part.type !== "step-start")),
+      uiMessages,
       {
         //@ts-expect-error (convertToModelMessages expects a ToolSet but only actually needs tools[name]?.toModelOutput)
         tools,
       },
     ),
   )
+  if (bindings) ModelMessageDiagnostics.attachProvenance(converted, bindings)
+  return converted
 })
 
 export function toModelMessages(
