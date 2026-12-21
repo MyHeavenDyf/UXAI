@@ -96,6 +96,7 @@ import { importFileToWorktree } from "../insight/utils/worktree-import"
 import { isBlockedLocalFile, isPreviewableMedia } from "../insight/utils/output-type"
 import { encodeFilePath } from "@/context/file/path"
 import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, type UserAttachment } from "./components/insight-turn"
+import { Virtualizer, type VirtualizerHandle } from "virtua/solid"
 import { TurnAnchorNav } from "./components/turn-anchor-nav"
 import { type ToolCallInfo, toolFamily } from "./components/tool-call-card"
 import { MakeQuestionDock } from "./components/make-question-dock"
@@ -832,7 +833,7 @@ const sessionMessagesLoaded = createMemo(() => {
         const sidChanged = !prev || prev[0] !== id
         const justLoaded = prev ? prev[1] && !missing : true
         if (sidChanged || justLoaded) {
-          requestAnimationFrame(() => autoScroll.forceScrollToBottom())
+          requestAnimationFrame(() => scrollToBottomVirtual(false))
         }
       },
     ),
@@ -1613,88 +1614,6 @@ const sessionMessagesLoaded = createMemo(() => {
   })
 
   const lastUserMessage = createMemo(() => userMessages().at(-1))
-
-  // P0 性能:历史很多时首屏一次性挂载全部轮次会长时间阻塞主线程(每轮 Markdown 的
-  // shiki/katex 解析跑在主线程,几十轮就是分钟级冻结)。渐进挂载:消息首次就绪时只挂
-  // 尾部窗口(默认视角在底部)
-  // 流式追加的新消息天然落在窗口内;向上 loadMore 的头前插不受影响。
- 
-  const PROGRESSIVE_MOUNT_INITIAL = 8
-  const PROGRESSIVE_MOUNT_CAP = 10
-  const [mountedCount, setMountedCount] = createSignal(0)
-  const mountedTurns = createMemo(() => {
-    const msgs = userMessages()
-    const from = Math.max(0, msgs.length - mountedCount())
-    return from <= 0 ? msgs : msgs.slice(from)
-  })
-  // mountedTurns()[0] 在完整列表中的下标(fork 分叉标记按全列表下标定位)
-  const mountedOffset = createMemo(() => userMessages().length - mountedTurns().length)
-
-  // 回填目标:挂载轮数补到 min(总长, CAP);流式追加使总长增长时目标自动跟随
-  const mountBackfillTarget = () => Math.min(userMessages().length, PROGRESSIVE_MOUNT_CAP)
-
-  let mountBackfillHandle: number | undefined
-  const cancelMountBackfill = () => {
-    if (mountBackfillHandle === undefined) return
-    if (typeof cancelIdleCallback === "function") cancelIdleCallback(mountBackfillHandle)
-    else clearTimeout(mountBackfillHandle)
-    mountBackfillHandle = undefined
-  }
-  const queueMountBackfill = () => {
-    cancelMountBackfill()
-    const schedule = () =>
-      typeof requestIdleCallback === "function"
-        ? requestIdleCallback(step)
-        : (setTimeout(() => step(undefined), 0) as unknown as number)
-    const step = (deadline?: IdleDeadline) => {
-      mountBackfillHandle = undefined
-      const target = mountBackfillTarget()
-      if (mountedCount() >= target) return
-      const budget = deadline ? Math.min(deadline.timeRemaining(), 12) : 6
-      const start = performance.now()
-      while (mountedCount() < target) {
-        setMountedCount((count) => count + 1)
-        if (performance.now() - start >= budget) break
-      }
-      if (mountedCount() < target) mountBackfillHandle = schedule()
-    }
-    mountBackfillHandle = schedule()
-  }
-
-  let extendScheduled = false
-  const extendMountedWindow = () => {
-    const vp = chatViewportEl()
-    if (!vp || vp.scrollTop > 400) return // 只在接近顶部时展开
-    if (extendScheduled) return // 每帧最多结算一次
-    extendScheduled = true
-    requestAnimationFrame(() => {
-      extendScheduled = false
-      const total = userMessages().length
-      if (mountedCount() >= total) return
-      setMountedCount((count) => Math.min(total, count + 4))
-    })
-  }
-
-  const ensureTurnMounted = (msg: Message) => {
-    const msgs = userMessages()
-    const idx = msgs.findIndex((m) => m.id === msg.id)
-    if (idx < 0) return
-    setMountedCount((count) => Math.max(count, msgs.length - idx))
-  }
-
-  // 新 session 的消息首次就绪(切换会话/刷新后首载)→ 重置为尾部窗口并开始空闲回填(封顶)
-  createEffect(
-    on(
-      () => [params.id, sessionMessagesLoaded()] as const,
-      ([id, loaded], prev) => {
-        if (!loaded) return
-        if (prev && prev[0] === id && prev[1]) return
-        setMountedCount(Math.min(userMessages().length, PROGRESSIVE_MOUNT_INITIAL))
-        queueMountBackfill()
-      },
-    ),
-  )
-  onCleanup(cancelMountBackfill)
 
   const [resultViewerReady, setResultViewerReady] = createSignal(false)
   createEffect(
@@ -2820,6 +2739,30 @@ const sessionMessagesLoaded = createMemo(() => {
         </Show>
       </div>
     )
+  }
+
+  // ── P1: 轮次时间线虚拟化 ──
+  // 行模型:用户消息轮次 + fork「接续自」分割线平铺为单一行数组,喂给 virtua Virtualizer。
+  // DOM 只挂可见 ±overscan 轮次,切换 session 成本与历史长度无关。
+  type TimelineRow =
+    | { kind: "turn"; key: string; msg: Message }
+    | { kind: "fork-marker"; key: string }
+  const timelineRows = createMemo(() => {
+    const msgs = userMessages()
+    const marker = forkedFromMarker()
+    const rows: TimelineRow[] = []
+    for (let i = 0; i < msgs.length; i++) {
+      rows.push({ kind: "turn", key: `t:${msgs[i].id}`, msg: msgs[i] })
+      if (marker && i === marker.afterIndex) rows.push({ kind: "fork-marker", key: `fm:${marker.afterIndex}` })
+    }
+    return rows
+  })
+  let timelineVirtualizer: VirtualizerHandle | undefined
+  const scrollToBottomVirtual = (smooth: boolean) => {
+    const total = timelineRows().length
+    if (timelineVirtualizer && total > 0) {
+      timelineVirtualizer.scrollToIndex(total - 1, { align: "end", smooth })
+    }
   }
 
   const focusMode = layout.focusMode.get
@@ -4042,9 +3985,10 @@ const sessionMessagesLoaded = createMemo(() => {
     const vp = chatViewportEl()
     if (!sid || !vp || vp.scrollTop > 400) return
     if (!sync.session.history.more(sid)) return
+    setHistoryLoading(true)
+    // 手动 scrollTop 补偿保持视觉位置
     const prevHeight = vp.scrollHeight
     const prevTop = vp.scrollTop
-    setHistoryLoading(true)
     void sync.session.history
       .loadMore(sid, MAKE_INITIAL_MESSAGE_PAGE)
       .then(() => {
@@ -4055,9 +3999,8 @@ const sessionMessagesLoaded = createMemo(() => {
       .finally(() => setHistoryLoading(false))
   }
 
-  // 回顶部(锚点轨道 ⤒):循环拉完全部剩余历史再跳顶。数据拉取是纯 IO(渲染由渐进挂载
-  // + content-visibility + Markdown 可见才解析兜底),拉完一次性挂载全部轮次后平滑滚顶。
-  // 视口锚定同 maybeLoadHistory(每批 prepend 后保持视觉位置,避免加载期间内容跳动)。
+  // 回顶部(锚点轨道 ⤒):循环拉完全部剩余历史再跳顶。数据拉取是纯 IO(渲染由虚拟化
+  // + Markdown 可见才解析兜底),拉完后 scrollToIndex(0) 跳顶。
   const [jumpToTopLoading, setJumpToTopLoading] = createSignal(false)
   const hasMoreHistory = createMemo(() => !!params.id && sync.session.history.more(params.id))
   const jumpToTop = async () => {
@@ -4068,16 +4011,12 @@ const sessionMessagesLoaded = createMemo(() => {
     try {
       let guard = 0
       while (sync.session.history.more(sid) && guard++ < 100) {
-        const prevHeight = chatViewportEl()?.scrollHeight ?? 0
-        const prevTop = chatViewportEl()?.scrollTop ?? 0
         await sync.session.history.loadMore(sid, 200)
-        const el = chatViewportEl()
-        if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
       }
-      setMountedCount(userMessages().length)
+      // 直接操作滚动元素跳顶(瞬时),让 Virtualizer 通过 scroll 事件感知并跟随。
       requestAnimationFrame(() => {
         const el = chatViewportEl()
-        if (el) el.scrollTo({ top: 0, behavior: "smooth" })
+        if (el) el.scrollTo({ top: 0, behavior: "auto" })
       })
     } finally {
       setHistoryLoading(false)
@@ -5171,7 +5110,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // 不在此清空附件：session.prompt 是 streaming API，await 在 stream 完成才 resolve。
       // 附件已在 sendMessage 开头（约 2223 行）快照后立即清空，此处再清会误清
       // "streaming 期间用户添加的新附件"。失败时也保留附件便于用户重试。
-      requestAnimationFrame(() => autoScroll.forceScrollToBottom())
+      requestAnimationFrame(() => scrollToBottomVirtual(false))
       return true
     } catch (err) {
       console.error("[MakePage] prompt failed", err)
@@ -5419,7 +5358,7 @@ const sessionMessagesLoaded = createMemo(() => {
         navigate(`/make/${session.id}`)
         sid = session.id
       }
-      autoScroll.forceScrollToBottom()
+      scrollToBottomVirtual(false)
       // 有 session + PatternPage 胶囊：优先复用上一次已结束的 ict_pattern 子 session，
       // 保留会话上下文不清空历史，继续在下面输入输出；首次进入才创建新子 session。
       if (shouldStartPatternPage && sid && !shouldStartInitialPlan) {
@@ -7581,7 +7520,6 @@ onPreview={(url) => {
                 onScroll={() => {
                   autoScroll.handleScroll()
                   maybeLoadHistory()
-                  extendMountedWindow()
                 }}
                 onMouseUp={autoScroll.handleInteraction}
               >
@@ -7648,109 +7586,72 @@ onPreview={(url) => {
                       </div>
                     </Show>
 
-                    <Show when={mountedTurns().length > 0}>
-                      <InsightTurn
-                        sessionID={mountedTurns()[0].sessionID || params.id!}
-                        messageID={mountedTurns()[0].id}
-                        status={sync.data.session_status[mountedTurns()[0].sessionID] ?? sessionStatus()}
-                        active={sessionActive(sync.data.session_status[mountedTurns()[0].sessionID ?? params.id!])}
-                        mainSessionID={params.id}
-                        childSessionIDs={[...childSessionIDs()]}
-                        hideUserBubble={isHiddenTaskPromptMessage(mountedTurns()[0], params.id)}
-                        elapsedText={elapsedText()}
-                        blockTime={blockTime()}
-                        onAbort={halt}
-                        onOpenResult={handleConversationCardOpen}
-                        onOpenLocalFile={handleOpenLocalFile}
-                        onOpenAttachment={handleOpenAttachment}
-                        projectDir={projectDir()}
-                        onBranchMessage={(mountedTurns()[0].sessionID ?? params.id) === params.id ? () => handleBranchToMessage(mountedTurns()[0]) : undefined}
-                        onContinue={handleContinue}
-                        onChildSession={ensureChildSession}
-                        deltaLog={deltaLog()}
-                        onFormSubmit={(text) => setPrompt(text)}
-                        compactDisabled={contextCompactionDisabled()}
-                        onCompact={() => confirmCompactContext(mountedTurns()[0].sessionID || params.id!)}
-                        hasQuestionRequest={!!questionRequest()}
-                        hasRunningTool={hasRunningTool() && !toolStale()}
-                        onFilesRefresh={() => {
-                          setFilesRefreshKey(k => k + 1)
-                          void historyController.onFileRefresh(tabStore.tabs())
-                        }}
-                        skillToolCalls={skillToolCalls()}
-                        skillConfig={skillConfig()}
-                        canRevert={!effectiveBusy() && (mountedTurns()[0].sessionID ?? params.id) === params.id}
-                        showRevert={mountedTurns()[0].id === lastMainMessageID()}
-                        showRegenerate={mountedTurns()[0].id === lastMainMessageID()}
-                        revertPanelOpen={revertPanelID() === mountedTurns()[0].id}
-                        onRevertPanelOpenChange={(open) => setRevertPanelID(open ? mountedTurns()[0].id : (revertPanelID() === mountedTurns()[0].id ? null : revertPanelID()))}
-                        onRevertToMessage={() => handleRevertToMessage(mountedTurns()[0])}
-                        onRegenerateMessage={() => handleRegenerateMessage(mountedTurns()[0])}
-                        onArtifactSaved={recordArtifactInit}
-                        onHtmlArtifactSaved={handleHtmlArtifactSaved}
-                        fastuiNotification={fastuiNotification}
-                        onGtsLinkArtifact={handleGtsLinkArtifact}
-                        onPageLinkArtifact={handlePageLinkArtifact}
-                      />
-                      <Show when={forkedFromMarker()?.afterIndex === mountedOffset()}>
-                        <ForkedFromMarker />
-                      </Show>
+                    <Show when={chatViewportEl()} keyed>
+                      {(vp) => (
+                        <Virtualizer
+                          data={timelineRows()}
+                          overscan={8}
+                          itemSize={480}
+                          scrollRef={vp}
+                          ref={(handle) => { timelineVirtualizer = handle }}
+                        >
+                          {(row) => {
+                            if (row.kind === "fork-marker") {
+                              return <div style={{ "margin-bottom": "16px" }}><ForkedFromMarker /></div>
+                            }
+                            const msg = row.msg
+                            const messageSessionID = msg.sessionID || params.id!
+                            return (
+                              <div style={{ "margin-bottom": "16px" }}>
+                                <InsightTurn
+                                  sessionID={messageSessionID}
+                                  messageID={msg.id}
+                                  status={sync.data.session_status[messageSessionID] ?? sessionStatus()}
+                                  active={sessionActive(sync.data.session_status[messageSessionID])}
+                                  mainSessionID={params.id}
+                                  childSessionIDs={[...childSessionIDs()]}
+                                  hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
+                                  elapsedText={elapsedText()}
+                                  blockTime={blockTime()}
+                                  onAbort={halt}
+                                  onOpenResult={handleConversationCardOpen}
+                                  onOpenLocalFile={handleOpenLocalFile}
+                                  onOpenAttachment={handleOpenAttachment}
+                                  projectDir={projectDir()}
+                                  onBranchMessage={(msg.sessionID ?? params.id) === params.id ? () => handleBranchToMessage(msg) : undefined}
+                                onContinue={handleContinue}
+                                onChildSession={ensureChildSession}
+                                deltaLog={deltaLog()}
+                                onFormSubmit={(text) => setPrompt(text)}
+                                compactDisabled={contextCompactionDisabled()}
+                                onCompact={() => confirmCompactContext(messageSessionID)}
+                                hasQuestionRequest={!!questionRequest()}
+                                hasRunningTool={hasRunningTool() && !toolStale()}
+                                onFilesRefresh={() => {
+                                  setFilesRefreshKey(k => k + 1)
+                                  void historyController.onFileRefresh(tabStore.tabs())
+                                }}
+                                skillToolCalls={skillToolCalls()}
+                                skillConfig={skillConfig()}
+                                canRevert={!effectiveBusy() && (msg.sessionID ?? params.id) === params.id}
+                                showRevert={msg.id === lastMainMessageID()}
+                                showRegenerate={msg.id === lastMainMessageID()}
+                                revertPanelOpen={revertPanelID() === msg.id}
+                                onRevertPanelOpenChange={(open) => setRevertPanelID(open ? msg.id : (revertPanelID() === msg.id ? null : revertPanelID()))}
+                                onRevertToMessage={() => handleRevertToMessage(msg)}
+                                onRegenerateMessage={() => handleRegenerateMessage(msg)}
+                                onArtifactSaved={recordArtifactInit}
+                                onHtmlArtifactSaved={handleHtmlArtifactSaved}
+                                fastuiNotification={fastuiNotification}
+                                onGtsLinkArtifact={handleGtsLinkArtifact}
+                                onPageLinkArtifact={handlePageLinkArtifact}
+                              />
+                              </div>
+                            )
+                          }}
+                        </Virtualizer>
+                      )}
                     </Show>
-                    <For each={mountedTurns().slice(1)}>
-                      {(msg, i) => {
-                        const messageSessionID = msg.sessionID || params.id!
-                        return (
-                          <>
-                            <InsightTurn
-                              sessionID={messageSessionID}
-                              messageID={msg.id}
-                              status={sync.data.session_status[messageSessionID] ?? sessionStatus()}
-                              active={sessionActive(sync.data.session_status[messageSessionID])}
-                              mainSessionID={params.id}
-                              childSessionIDs={[...childSessionIDs()]}
-                              hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
-                              elapsedText={elapsedText()}
-                              blockTime={blockTime()}
-                              onAbort={halt}
-                              onOpenResult={handleConversationCardOpen}
-                              onOpenLocalFile={handleOpenLocalFile}
-                              onOpenAttachment={handleOpenAttachment}
-                              projectDir={projectDir()}
-                              onBranchMessage={(msg.sessionID ?? params.id) === params.id ? () => handleBranchToMessage(msg) : undefined}
-                            onContinue={handleContinue}
-                            onChildSession={ensureChildSession}
-                            deltaLog={deltaLog()}
-                            onFormSubmit={(text) => setPrompt(text)}
-                            compactDisabled={contextCompactionDisabled()}
-                            onCompact={() => confirmCompactContext(messageSessionID)}
-                            hasQuestionRequest={!!questionRequest()}
-                            hasRunningTool={hasRunningTool() && !toolStale()}
-                            onFilesRefresh={() => {
-                              setFilesRefreshKey(k => k + 1)
-                              void historyController.onFileRefresh(tabStore.tabs())
-                            }}
-                            skillToolCalls={skillToolCalls()}
-                            skillConfig={skillConfig()}
-                            canRevert={!effectiveBusy() && (msg.sessionID ?? params.id) === params.id}
-                            showRevert={msg.id === lastMainMessageID()}
-                            showRegenerate={msg.id === lastMainMessageID()}
-                            revertPanelOpen={revertPanelID() === msg.id}
-                            onRevertPanelOpenChange={(open) => setRevertPanelID(open ? msg.id : (revertPanelID() === msg.id ? null : revertPanelID()))}
-                            onRevertToMessage={() => handleRevertToMessage(msg)}
-                            onRegenerateMessage={() => handleRegenerateMessage(msg)}
-                            onArtifactSaved={recordArtifactInit}
-                            onHtmlArtifactSaved={handleHtmlArtifactSaved}
-                            fastuiNotification={fastuiNotification}
-                            onGtsLinkArtifact={handleGtsLinkArtifact}
-                            onPageLinkArtifact={handlePageLinkArtifact}
-                          />
-                          <Show when={forkedFromMarker()?.afterIndex === mountedOffset() + i() + 1}>
-                            <ForkedFromMarker />
-                          </Show>
-                          </>
-                        )
-                      }}
-                    </For>
                 </div>
               </ScrollView>
               <div
@@ -7765,11 +7666,14 @@ onPreview={(url) => {
                 sessionID={params.id}
                 viewport={chatViewportEl}
                 content={chatContentEl}
-                mountedOffset={mountedOffset()}
                 hasMore={hasMoreHistory()}
                 jumpLoading={jumpToTopLoading()}
                 onJumpToTop={() => void jumpToTop()}
-                onEnsureTurnVisible={ensureTurnMounted}
+                onAnchorClick={(msg) => {
+                  // 虚拟化跳转:消息 → timelineRows 行下标 → scrollToIndex
+                  const idx = timelineRows().findIndex((r) => r.kind === "turn" && r.msg.id === msg.id)
+                  if (idx >= 0) timelineVirtualizer?.scrollToIndex(idx, { align: "start", smooth: false })
+                }}
               />
               </div>
 
