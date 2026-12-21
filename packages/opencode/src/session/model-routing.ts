@@ -39,6 +39,12 @@ export type Requirements = {
   seed?: string
 }
 
+function expandedUserFilePart(part: unknown) {
+  if (!part || typeof part !== "object") return false
+  const item = part as Record<string, unknown>
+  return item.type === "file" && (item.mime === "text/plain" || item.mime === "application/x-directory")
+}
+
 /** Includes nested tool results (screenshots), without dropping or rewriting payloads. */
 export function modalities(
   value: unknown,
@@ -51,6 +57,21 @@ export function modalities(
     return result
   }
   const item = value as Record<string, unknown>
+  const info = item.info && typeof item.info === "object" ? (item.info as Record<string, unknown>) : undefined
+  if (info?.role === "user" && Array.isArray(item.parts)) {
+    // The formal conversion expands text/plain and directory file parts into text,
+    // so they are not real model inputs and must not require a file-capable model.
+    for (const part of item.parts as unknown[]) {
+      if (expandedUserFilePart(part)) continue
+      modalities(part, result)
+    }
+    for (const [key, child] of Object.entries(item)) {
+      if (key === "parts") continue
+      if (child && typeof child === "object" && !(child instanceof Uint8Array) && !(child instanceof URL))
+        modalities(child, result)
+    }
+    return result
+  }
   const mime = typeof item.mediaType === "string" ? item.mediaType : typeof item.mime === "string" ? item.mime : ""
   if (item.type === "image" || item.type === "image-data" || item.type === "image-url" || mime.startsWith("image/"))
     result.add("image")
@@ -109,6 +130,94 @@ type Candidate = {
 type RejectKind = "blocked" | "invalid"
 type Evaluation = { candidate: Candidate } | { reject: RejectKind }
 
+export type RoutingRejectReason =
+  | "capability"
+  | "adapterMismatch"
+  | "healthUnknown"
+  | "checking"
+  | "stale"
+  | "explicitFailure"
+  | "cooldown"
+  | "attempted"
+  | "stateMissing"
+  | "unsupportedModality"
+
+const ROUTABLE_NPM = ["@ai-sdk/openai-compatible", "@ai-sdk/openai", "@ai-sdk/anthropic", "@ai-sdk/google"]
+const DEFINITIVE_HEALTH_REASONS = new Set([
+  "PROVIDER_RATE_LIMITED",
+  "AUTH_FAILED",
+  "QUOTA_EXHAUSTED",
+  "MODEL_ACCESS_DENIED",
+  "MODEL_NOT_FOUND",
+  "NETWORK_ERROR",
+])
+const WAITABLE_HEALTH_REASONS = new Set(["CHECKING", "STATUS_STALE", "STATUS_UNKNOWN"])
+
+type Structural =
+  | { reject: RejectKind; reason: RoutingRejectReason }
+  | { key: string; capacitySafe: boolean; usableTokens: number }
+
+function structural(
+  model: Provider.Model,
+  visible: ReadonlySet<string>,
+  req: Requirements,
+  eligible?: (key: string) => boolean,
+  cfg?: Config.Info,
+): Structural {
+  if (!visible.has(`${model.providerID}/${model.id}`)) return { reject: "blocked", reason: "stateMissing" }
+  const key = ModelKey.make(model.providerID, model.id)
+  if (eligible && !eligible(key)) return { reject: "invalid", reason: "cooldown" }
+  if (model.isExternal) return { reject: "blocked", reason: "stateMissing" }
+  if (!model.capabilities.output.text || (req.tools && !model.capabilities.toolcall))
+    return { reject: "invalid", reason: "capability" }
+  if ([...req.modalities].some((type) => type === "unsupported" || !model.capabilities.input[type]))
+    return { reject: "invalid", reason: "unsupportedModality" }
+  if (req.npm && req.npm !== model.api.npm) return { reject: "invalid", reason: "adapterMismatch" }
+  // Only adapters with a controllable SDK retry budget and local tool execution participate.
+  if (!ROUTABLE_NPM.includes(model.api.npm)) return { reject: "invalid", reason: "adapterMismatch" }
+  // Catalog zero means unknown; keep the same output fallback and known limits as manual calls.
+  if (model.limit.output > 0 && model.limit.output < req.outputTokens)
+    return { reject: "invalid", reason: "capability" }
+  const contextLimit = model.limit.context
+  const inputLimit = model.limit.input ?? contextLimit
+  const withinLimits =
+    (contextLimit <= 0 || contextLimit >= req.inputTokens + req.outputTokens) &&
+    (inputLimit <= 0 || inputLimit >= req.inputTokens)
+  if (!cfg && !withinLimits) return { reject: "invalid", reason: "capability" }
+  const usableTokens = cfg && contextLimit > 0 ? usable({ cfg, model }) : contextLimit
+  const overflow =
+    cfg !== undefined &&
+    cfg.compaction?.auto !== false &&
+    contextLimit > 0 &&
+    req.inputTokens >= usableTokens
+  return { key, capacitySafe: withinLimits && !overflow, usableTokens }
+}
+
+export function healthAccepted(h: Health) {
+  return (
+    ["available", "busy"].includes(h.availability) &&
+    h.retryAfterMs <= 0 &&
+    !DEFINITIVE_HEALTH_REASONS.has(h.reasonCode ?? "")
+  )
+}
+
+export function healthWaitable(h: Health) {
+  return (
+    h.availability === "unknown" &&
+    h.retryAfterMs <= 0 &&
+    (h.reasonCode === undefined || WAITABLE_HEALTH_REASONS.has(h.reasonCode))
+  )
+}
+
+function healthRejectReason(h: Health): RoutingRejectReason | undefined {
+  if (healthAccepted(h)) return undefined
+  if (h.reasonCode === "CHECKING") return "checking"
+  if (h.reasonCode === "STATUS_STALE") return "stale"
+  if (h.retryAfterMs > 0 || DEFINITIVE_HEALTH_REASONS.has(h.reasonCode ?? "")) return "explicitFailure"
+  if (h.availability === "unknown") return "healthUnknown"
+  return "explicitFailure"
+}
+
 export class RoutingInvalidated extends Error {
   constructor(
     message = "Auto 预选模型已失效，正在重新选择模型",
@@ -133,6 +242,27 @@ export class RoutingCapacityExhausted extends Error {
   }
 }
 
+export type RoutingFailureCounts = {
+  requestedUnique: number
+  snapshotCount: number
+  intersectionCount: number
+  attemptedCount: number
+  passedCount: number
+  reasons: Partial<Record<RoutingRejectReason, number>>
+}
+
+export class RoutingNoCandidates extends Error {
+  constructor(
+    readonly waitable: readonly string[],
+    readonly scope: string,
+    readonly counts: RoutingFailureCounts,
+    message = "Auto 无符合权限、可见性、能力或健康要求的模型，请手动选择模型",
+  ) {
+    super(message)
+    this.name = "ModelRoutingNoCandidates"
+  }
+}
+
 export function isRoutingInvalidation(error: unknown) {
   return error instanceof RoutingInvalidated
 }
@@ -150,46 +280,10 @@ function evaluate(
   eligible?: (key: string) => boolean,
   cfg?: Config.Info,
 ): Evaluation {
-  if (!visible.has(`${model.providerID}/${model.id}`)) return { reject: "blocked" }
-  const key = ModelKey.make(model.providerID, model.id)
-  if (eligible && !eligible(key)) return { reject: "invalid" }
-  if (model.isExternal) return { reject: "blocked" }
-  if (!model.capabilities.output.text || (req.tools && !model.capabilities.toolcall)) return { reject: "invalid" }
-  if ([...req.modalities].some((type) => type === "unsupported" || !model.capabilities.input[type]))
-    return { reject: "invalid" }
-  if (req.npm && req.npm !== model.api.npm) return { reject: "invalid" }
-  // Only adapters with a controllable SDK retry budget and local tool execution participate.
-  if (!["@ai-sdk/openai-compatible", "@ai-sdk/openai", "@ai-sdk/anthropic", "@ai-sdk/google"].includes(model.api.npm))
-    return { reject: "invalid" }
-  // Catalog zero means unknown; keep the same output fallback and known limits as manual calls.
-  if (model.limit.output > 0 && model.limit.output < req.outputTokens) return { reject: "invalid" }
-  const contextLimit = model.limit.context
-  const inputLimit = model.limit.input ?? contextLimit
-  const withinLimits =
-    (contextLimit <= 0 || contextLimit >= req.inputTokens + req.outputTokens) &&
-    (inputLimit <= 0 || inputLimit >= req.inputTokens)
-  if (!cfg && !withinLimits) return { reject: "invalid" }
-  const usableTokens = cfg && contextLimit > 0 ? usable({ cfg, model }) : contextLimit
-  const overflow =
-    cfg !== undefined &&
-    cfg.compaction?.auto !== false &&
-    contextLimit > 0 &&
-    req.inputTokens >= usableTokens
-  const capacitySafe = withinLimits && !overflow
-  const h = health(key)
-  if (
-    !["available", "busy"].includes(h.availability) ||
-    h.retryAfterMs > 0 ||
-    [
-      "PROVIDER_RATE_LIMITED",
-      "AUTH_FAILED",
-      "QUOTA_EXHAUSTED",
-      "MODEL_ACCESS_DENIED",
-      "MODEL_NOT_FOUND",
-      "NETWORK_ERROR",
-    ].includes(h.reasonCode ?? "")
-  )
-    return { reject: "invalid" }
+  const base = structural(model, visible, req, eligible, cfg)
+  if ("reject" in base) return base
+  const h = health(base.key)
+  if (!healthAccepted(h)) return { reject: "invalid" }
   const fresh = h.performanceFresh && kind !== undefined && req.inputTokens <= 16_000 && !model.capabilities.reasoning
   const baseTier =
     h.availability === "available"
@@ -209,17 +303,88 @@ function evaluate(
   return {
     candidate: {
       model,
-      key,
+      key: base.key,
       tier,
       ect,
       ttftFallback,
-      capacitySafe,
-      usable: usableTokens,
+      capacitySafe: base.capacitySafe,
+      usable: base.usableTokens,
       suspectedSlow,
       variantSupported,
       thinkingSupported,
     },
   }
+}
+
+/**
+ * One pass over the intersection of requested and authorized models. Only used
+ * after ranking fails, so the normal selection path pays nothing extra.
+ */
+export function diagnoseSelection(
+  models: Provider.Model[],
+  req: Requirements,
+  health: (key: string) => Health,
+  attempted: ReadonlySet<string>,
+  eligible?: (key: string) => boolean,
+  cfg?: Config.Info,
+) {
+  const requested = new Set(req.candidates ?? [])
+  const visible = requested
+  const authorized = new Map<string, Provider.Model>()
+  for (const model of models) {
+    const key = `${model.providerID}/${model.id}`
+    if (!authorized.has(key)) authorized.set(key, model)
+  }
+  const reasons: Partial<Record<RoutingRejectReason, number>> = {}
+  const waitable: string[] = []
+  let passed = 0
+  const bump = (reason: RoutingRejectReason) => {
+    reasons[reason] = (reasons[reason] ?? 0) + 1
+  }
+  for (const requestedKey of requested) {
+    const model = authorized.get(requestedKey)
+    if (!model) continue
+    const base = structural(model, visible, req, eligible, cfg)
+    if ("reject" in base) {
+      bump(base.reason)
+      continue
+    }
+    const h = health(base.key)
+    const healthReason = healthRejectReason(h)
+    if (healthReason) {
+      bump(healthReason)
+      if (!attempted.has(base.key) && healthWaitable(h)) waitable.push(base.key)
+      continue
+    }
+    if (attempted.has(base.key)) {
+      bump("attempted")
+      continue
+    }
+    passed += 1
+  }
+  return {
+    waitable,
+    counts: {
+      requestedUnique: requested.size,
+      snapshotCount: models.length,
+      intersectionCount: [...requested].filter((key) => authorized.has(key)).length,
+      attemptedCount: attempted.size,
+      passedCount: passed,
+      reasons,
+    },
+  }
+}
+
+/** Candidates that pass every non-health rule and only wait on recoverable health data. */
+export function waitableKeys(
+  models: Provider.Model[],
+  req: Requirements,
+  health: (key: string) => Health,
+  attempted: ReadonlySet<string>,
+  eligible?: (key: string) => boolean,
+  cfg?: Config.Info,
+) {
+  return diagnoseSelection(models, req, health, attempted, eligible, cfg).waitable
 }
 
 function hash(value: string) {
@@ -378,8 +543,19 @@ export const select = (
       cfg,
       safeOnly,
     )
-    if (!candidates.length)
-      return yield* Effect.fail(new Error("Auto 无符合权限、可见性、能力或健康要求的模型，请手动选择模型"))
+    if (!candidates.length) {
+      const diagnosis = diagnoseSelection(
+        snapshot.models,
+        req,
+        (key) => ModelStatus.routingSnapshot(key, ctx, kind),
+        attempted,
+        (key) => ModelStatus.routingEligible(key, ctx),
+        cfg,
+      )
+      return yield* Effect.fail(
+        new RoutingNoCandidates(diagnosis.waitable, snapshot.scope, diagnosis.counts),
+      )
+    }
     return { ...candidates[0], scope: snapshot.scope }
   })
 

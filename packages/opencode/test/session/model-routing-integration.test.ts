@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test"
 import path from "node:path"
 import { createServer } from "node:http"
 import { once } from "node:events"
-import { Effect, Exit, Stream } from "effect"
+import { Cause, Effect, Exit, Stream } from "effect"
 import { tool } from "ai"
 import z from "zod"
 import { LLM } from "../../src/session/llm"
@@ -654,6 +654,32 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       undefined,
       { model: (id) => (id === "b" ? { modalities: { input: ["text", "image"], output: ["text"] } } : {}) },
     )
+  })
+  test("failed selection reports unique requested, snapshot and intersection counts", async () => {
+    state.handler = () => success()
+    await project(async (input) => {
+      ModelStatus.invalidateHealth()
+      const exit = await AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const provider = yield* Provider.Service
+          const cfg = yield* (yield* Config.Service).get()
+          return yield* ModelRouting.select(provider, cfg, {
+            ...ModelRouting.requirements(input),
+            candidates: ["routing/a", "routing/a", "routing/b"],
+            tools: false,
+          }).pipe(Effect.exit)
+        }),
+      )
+      expect(Exit.isFailure(exit)).toBe(true)
+      const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+      expect(error).toBeInstanceOf(ModelRouting.RoutingNoCandidates)
+      if (error instanceof ModelRouting.RoutingNoCandidates) {
+        expect(error.counts.requestedUnique).toBe(2)
+        expect(error.counts.snapshotCount).toBe(4)
+        expect(error.counts.intersectionCount).toBe(2)
+      }
+      expect(state.sends).toHaveLength(0)
+    })
   })
   test("capacity-safe selection switches to a larger model and reselects after compaction", async () => {
     state.handler = () => success()

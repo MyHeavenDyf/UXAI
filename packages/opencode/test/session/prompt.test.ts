@@ -20,6 +20,9 @@ import { Provider as ProviderSvc } from "@/provider/provider"
 import { Env } from "../../src/env"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { ModelStatus } from "../../src/model-status/manager"
+import { ModelStatusHealth } from "../../src/model-status/health"
+import { ModelKey } from "../../src/model-status/key"
+import { InstanceState } from "@/effect/instance-state"
 import { Question } from "../../src/question"
 import { Todo } from "../../src/session/todo"
 import { Session } from "@/session/session"
@@ -3770,6 +3773,1455 @@ it.live(
           expect(error.message).toBe(MISSING_CANDIDATES_MESSAGE)
           expect(error.message).not.toContain("\n    at ")
         }
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto preselect waits for an in-flight health probe before failing",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((model) => ({
+              ...model,
+              modelKey: ModelKey.make(model.providerID, model.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await Bun.sleep(150)
+                  return Response.json({
+                    data: [{ id: "test-model" }, { id: "test-model-2" }],
+                  })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* llm.text("recovered")
+
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "hello after reload" }],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        expect(yield* llm.calls).toBe(1)
+        expect(probes).toBe(1)
+        expect(ModelStatus.get("test::test-model")?.availability).toBe("available")
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto preselect does not wait when no health probe can run",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        ModelStatus.registerModels([
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ])
+        ModelStatus.invalidateHealth(ctx)
+        const started = performance.now()
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "hello without probe" }],
+          })
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(performance.now() - started).toBeLessThan(1000)
+        expect(yield* llm.calls).toBe(0)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto health recovery times out once and a late probe does not resend",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => (release = resolve))
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((model) => ({
+              ...model,
+              modelKey: ModelKey.make(model.providerID, model.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await gate
+                  return Response.json({
+                    data: [{ id: "test-model" }, { id: "test-model-2" }],
+                  })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "first attempt" }],
+          })
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(probes).toBe(1)
+        expect(yield* llm.calls).toBe(0)
+
+        release()
+        yield* Effect.sleep(60)
+        yield* llm.text("late recovered")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "second attempt" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        expect(yield* llm.calls).toBe(1)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto preselect does not wait for explicit health failures",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () => {
+            probes += 1
+            return []
+          },
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        for (const model of models) {
+          ModelStatus.applyProbeResult(
+            ModelKey.make(model.providerID, model.modelID),
+            {
+              status: "unavailable",
+              checkedAt: Date.now(),
+              consecutiveFailures: 0,
+              source: "provider_api",
+              generation: ModelStatus.nextGeneration(),
+              errorCode: "AUTH_FAILED",
+              errorMessage: "denied",
+            },
+            ctx,
+          )
+        }
+        const started = performance.now()
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "explicit failure" }],
+          })
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(performance.now() - started).toBeLessThan(1000)
+        expect(probes).toBe(0)
+        expect(yield* llm.calls).toBe(0)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto preselect with valid health does not start probes",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () => {
+            probes += 1
+            return []
+          },
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        yield* llm.text("ok")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "healthy" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        expect(yield* llm.calls).toBe(1)
+        expect(probes).toBe(0)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto health recovery stops when the authorization scope changes",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((model) => ({
+              ...model,
+              modelKey: ModelKey.make(model.providerID, model.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  await Bun.sleep(150)
+                  configureModelsApi({ source: "local" })
+                  return Response.json({
+                    data: [{ id: "test-model" }, { id: "test-model-2" }],
+                  })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "scope changed" }],
+          })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(yield* llm.calls).toBe(0)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "existing Auto session recovers after refresh with one send and no error",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const bus = yield* Bus.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const candidates = ["test/test-model", "test/test-model-2"]
+        const model = {
+          providerID: ProviderID.make("auto"),
+          modelID: ModelID.make("auto"),
+          candidates,
+        }
+        seedAutoHealth()
+        yield* llm.text("first reply")
+        const first = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model,
+          parts: [{ type: "text", text: "first message" }],
+        })
+        expect(first.info.role).toBe("assistant")
+        const firstModel =
+          first.info.role === "assistant" ? `${first.info.providerID}/${first.info.modelID}` : ""
+
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  await Bun.sleep(150)
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        const errors: string[] = []
+        const off = yield* bus.subscribeCallback(Session.Event.Error, (event) => {
+          if (event.properties.sessionID !== chat.id) return
+          errors.push(event.properties.error?.name ?? "unknown")
+        })
+        yield* llm.text("second reply")
+        const second = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model,
+          parts: [{ type: "text", text: "second message" }],
+        })
+        off()
+        expect(second.info.role).toBe("assistant")
+        if (second.info.role === "assistant") {
+          expect(`${second.info.providerID}/${second.info.modelID}`).toBe(firstModel)
+        }
+        const messages = yield* sessions.messages({ sessionID: chat.id })
+        expect(messages.filter((message) => message.info.role === "user")).toHaveLength(2)
+        expect(yield* llm.calls).toBe(2)
+        expect(errors).toEqual([])
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery reuses an existing in-flight probe",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => (release = resolve))
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await gate
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        const tasks = yield* Effect.promise(() => checker.refresh({ all: true }))
+        expect(tasks).toHaveLength(1)
+        expect(probes).toBe(1)
+        setTimeout(release, 100)
+        yield* llm.text("reused")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "reuse in-flight probe" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        expect(probes).toBe(1)
+        expect(yield* llm.calls).toBe(1)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery replaces an in-flight probe from an invalidated generation",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let releaseFirst!: () => void
+        let releaseSecond!: () => void
+        const gates = [
+          new Promise<void>((resolve) => (releaseFirst = resolve)),
+          new Promise<void>((resolve) => (releaseSecond = resolve)),
+        ]
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await gates[Math.min(probes - 1, 1)]
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        const first = yield* Effect.promise(() => checker.refresh({ all: true }))
+        expect(first).toHaveLength(1)
+        expect(probes).toBe(1)
+        ModelStatus.invalidateHealth(ctx)
+        setTimeout(() => {
+          releaseFirst()
+          releaseSecond()
+        }, 100)
+        yield* llm.text("new generation")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "stale generation probe" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        expect(probes).toBe(2)
+        expect(yield* llm.calls).toBe(1)
+        expect(ModelStatus.get("test::test-model")?.availability).toBe("available")
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery starts a fresh probe after a completed probe is invalidated by scope",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* Effect.promise(() => checker.refresh({ all: true }))
+        yield* Effect.sleep(30)
+        expect(ModelStatus.get("test::test-model")?.availability).toBe("available")
+        ModelStatus.checkRoutingScope("old-scope", ctx)
+        configureModelsApi({
+          source: "http",
+          url: "https://account-b.invalid/catalog",
+          token: "account-b",
+        })
+        yield* llm.text("fresh probe")
+        const result = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "scope after completed probe" }],
+          })
+          .pipe(Effect.ensuring(Effect.sync(() => configureModelsApi({ source: "local" }))))
+        expect(result.info.role).toBe("assistant")
+        expect(probes).toBe(2)
+        expect(yield* llm.calls).toBe(1)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery replaces an in-flight probe when scope changes during recovery",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let releaseFirst!: () => void
+        let releaseSecond!: () => void
+        const gates = [
+          new Promise<void>((resolve) => (releaseFirst = resolve)),
+          new Promise<void>((resolve) => (releaseSecond = resolve)),
+        ]
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await gates[Math.min(probes - 1, 1)]
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        const first = yield* Effect.promise(() => checker.refresh({ all: true }))
+        expect(first).toHaveLength(1)
+        expect(probes).toBe(1)
+        ModelStatus.checkRoutingScope("old-scope", ctx)
+        configureModelsApi({
+          source: "http",
+          url: "https://account-b.invalid/catalog",
+          token: "account-b",
+        })
+        setTimeout(() => {
+          releaseFirst()
+          releaseSecond()
+        }, 100)
+        yield* llm.text("scope change")
+        const result = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "scope changed in flight" }],
+          })
+          .pipe(Effect.ensuring(Effect.sync(() => configureModelsApi({ source: "local" }))))
+        expect(result.info.role).toBe("assistant")
+        expect(probes).toBe(2)
+        expect(yield* llm.calls).toBe(1)
+        expect(ModelStatus.get("test::test-model")?.availability).toBe("available")
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery enforces the total budget while preparing probe targets",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => (release = resolve))
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () => {
+            await gate
+            return models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            }))
+          },
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        const started = performance.now()
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "slow target preparation" }],
+          })
+          .pipe(Effect.exit)
+        const elapsed = performance.now() - started
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(elapsed).toBeGreaterThanOrEqual(1300)
+        expect(elapsed).toBeLessThan(3000)
+        expect(yield* llm.calls).toBe(0)
+        release()
+        yield* Effect.sleep(50)
+        expect(probes).toBe(0)
+        expect(checker.inFlight()).toBe(0)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery waits for a later probe group after an earlier group fails",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () => [
+            {
+              providerID: "test",
+              modelID: "test-model",
+              modelKey: ModelKey.make("test", "test-model"),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://group-a.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await Bun.sleep(40)
+                  return new Response("boom", { status: 500 })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            },
+            {
+              providerID: "test",
+              modelID: "test-model-2",
+              modelKey: ModelKey.make("test", "test-model-2"),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://group-b.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await Bun.sleep(120)
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            },
+          ],
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* llm.text("second group")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "two probe groups" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model-2"))
+        expect(probes).toBe(2)
+        expect(yield* llm.calls).toBe(1)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery initializes a missing health checker and stays bounded",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        ModelStatus.registerModels([
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ])
+        ModelStatus.invalidateHealth(ctx)
+        const started = performance.now()
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "missing checker" }],
+          })
+          .pipe(Effect.exit)
+        const elapsed = performance.now() - started
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(elapsed).toBeLessThan(3000)
+        expect(ModelStatusHealth.getChecker(ctx.directory)).toBeDefined()
+        expect(yield* llm.calls).toBe(0)
+        ModelStatusHealth.stopChecker(ctx.directory)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery ignores expanded historical text files after refresh",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto history files",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const candidates = ["test/test-model", "test/test-model-2"]
+        seedAutoHealth()
+        yield* llm.text("first reply")
+        const first = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates,
+          },
+          parts: [
+            { type: "text", text: "read this file" },
+            {
+              type: "file",
+              mime: "text/plain",
+              filename: "notes.txt",
+              url: "data:text/plain;base64,aGVsbG8=",
+            },
+          ],
+        })
+        expect(first.info.role).toBe("assistant")
+
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  await Bun.sleep(120)
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* llm.text("second reply")
+        const second = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates,
+          },
+          parts: [{ type: "text", text: "follow up" }],
+        })
+        expect(second.info.role).toBe("assistant")
+        expect(yield* llm.calls).toBe(2)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery refreshes probe targets after a generation change",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let listCalls = 0
+        let oldProbes = 0
+        let newProbes = 0
+        const target = (url: string, probe: () => Promise<Response>) => ({
+          providerID: "test",
+          modelID: "test-model",
+          modelKey: ModelKey.make("test", "test-model"),
+          npm: "@ai-sdk/openai-compatible",
+          endpoint: { url, headers: {}, fetchImpl: probe },
+          requiresApiKey: false,
+          hasApiKey: true,
+        })
+        const second = {
+          providerID: "test",
+          modelID: "test-model-2",
+          modelKey: ModelKey.make("test", "test-model-2"),
+          npm: "@ai-sdk/openai-compatible",
+          endpoint: {
+            url: "https://new.test/v1/models",
+            headers: {},
+            fetchImpl: async () => Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] }),
+          },
+          requiresApiKey: false,
+          hasApiKey: true,
+        }
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () => {
+            listCalls += 1
+            if (listCalls === 1) {
+              ModelStatus.invalidateHealth(ctx)
+              await Bun.sleep(40)
+              return [
+                target("https://old.test/v1/models", async () => {
+                  oldProbes += 1
+                  return Response.json({ data: [{ id: "test-model" }] })
+                }),
+              ]
+            }
+            return [
+              target("https://new.test/v1/models", async () => {
+                newProbes += 1
+                return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+              }),
+              second,
+            ]
+          },
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* llm.text("targets refreshed")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "target generation changed" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        expect(listCalls).toBe(2)
+        expect(oldProbes).toBe(0)
+        expect(newProbes).toBe(1)
+        expect(yield* llm.calls).toBe(1)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery uses a ready candidate without waiting for a slow probe group",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let releaseSlow!: () => void
+        const slowGate = new Promise<void>((resolve) => (releaseSlow = resolve))
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () => [
+            {
+              providerID: "test",
+              modelID: "test-model",
+              modelKey: ModelKey.make("test", "test-model"),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://fast.test/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            },
+            {
+              providerID: "test",
+              modelID: "test-model-2",
+              modelKey: ModelKey.make("test", "test-model-2"),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://slow.test/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await slowGate
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            },
+          ],
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* llm.text("fast group")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "fast group ready" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model"))
+        expect(probes).toBe(2)
+        expect(yield* llm.calls).toBe(1)
+        releaseSlow()
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery ends promptly when all probe groups fail",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let finished = 0
+        let allFinishedAt: number | undefined
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () => [
+            {
+              providerID: "test",
+              modelID: "test-model",
+              modelKey: ModelKey.make("test", "test-model"),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://fail-a.test/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await Bun.sleep(10)
+                  finished += 1
+                  if (finished === 2) allFinishedAt = performance.now()
+                  return new Response("boom", { status: 500 })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            },
+            {
+              providerID: "test",
+              modelID: "test-model-2",
+              modelKey: ModelKey.make("test", "test-model-2"),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://fail-b.test/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await Bun.sleep(10)
+                  finished += 1
+                  if (finished === 2) allFinishedAt = performance.now()
+                  return new Response("boom", { status: 500 })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            },
+          ],
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        const started = performance.now()
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "all groups fail" }],
+          })
+          .pipe(Effect.exit)
+        const elapsed = performance.now() - started
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(elapsed).toBeLessThan(3000)
+        expect(allFinishedAt).toBeDefined()
+        expect(performance.now() - (allFinishedAt ?? started)).toBeLessThan(500)
+        expect(probes).toBe(2)
+        expect(yield* llm.calls).toBe(0)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery shares one probe across sessions when one waiter is cancelled",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat1 = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const chat2 = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let releaseProbe!: () => void
+        let signalProbe!: () => void
+        const probeGate = new Promise<void>((resolve) => (releaseProbe = resolve))
+        const probeStarted = new Promise<void>((resolve) => (signalProbe = resolve))
+        let waitCalls = 0
+        let signalWaits!: () => void
+        const bothWaiting = new Promise<void>((resolve) => (signalWaits = resolve))
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://shared.test/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  signalProbe()
+                  await probeGate
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        const waitForTasks = checker.waitForTasks
+        checker.waitForTasks = (...args) => {
+          waitCalls += 1
+          if (waitCalls >= 2) signalWaits()
+          return waitForTasks(...args)
+        }
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* llm.text("shared probe")
+        const send = (sessionID: SessionID) =>
+          prompt.prompt({
+            sessionID,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "shared probe" }],
+          })
+        const fiber1 = yield* send(chat1.id).pipe(Effect.forkChild)
+        const fiber2 = yield* send(chat2.id).pipe(Effect.forkChild)
+        yield* Effect.promise(() => probeStarted)
+        yield* Effect.promise(() => bothWaiting)
+        yield* prompt.cancel(chat1.id)
+        releaseProbe()
+        const result2 = yield* Fiber.join(fiber2)
+        yield* Fiber.await(fiber1)
+        expect(result2.info.role).toBe("assistant")
+        expect(probes).toBe(1)
+        expect(yield* llm.calls).toBe(1)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery adopts a replaced probe task from a newer generation",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let releaseReplacement!: () => void
+        let signalReplacement!: () => void
+        let signalFirstProbe!: () => void
+        const replacementGate = new Promise<void>((resolve) => (releaseReplacement = resolve))
+        const replacementStarted = new Promise<void>((resolve) => (signalReplacement = resolve))
+        const firstProbeStarted = new Promise<void>((resolve) => (signalFirstProbe = resolve))
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://replace.test/v1/models",
+                headers: {},
+                fetchImpl: async (_url, init) => {
+                  probes += 1
+                  if (probes === 1) {
+                    signalFirstProbe()
+                    await new Promise<void>((_resolve, reject) => {
+                      const signal = init?.signal
+                      const onAbort = () => reject(new Error("aborted"))
+                      if (signal?.aborted) return onAbort()
+                      signal?.addEventListener("abort", onAbort, { once: true })
+                    })
+                  }
+                  signalReplacement()
+                  await replacementGate
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        void firstProbeStarted
+          .then(() => {
+            ModelStatus.invalidateHealth(ctx)
+            void checker.refresh({ all: true }).catch(() => undefined)
+            return replacementStarted
+          })
+          .then(() => releaseReplacement())
+        yield* llm.text("replacement")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "probe replaced during recovery" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        expect(probes).toBe(2)
+        expect(yield* llm.calls).toBe(1)
+        checker.stop()
       }),
       { git: true, config: autoCfg },
     ),

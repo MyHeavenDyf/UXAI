@@ -172,6 +172,11 @@ export function nextGeneration(): number {
   return ++generationCounter
 }
 
+/** Current minimum health generation; older probe results are ignored. */
+export function healthGeneration(ctx?: InstanceContext): number {
+  return state(ctx)?.minimumGeneration ?? 0
+}
+
 function currentContext(): InstanceContext | undefined {
   try {
     return Instance.current

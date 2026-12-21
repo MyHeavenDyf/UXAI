@@ -40,6 +40,141 @@ const ranked = (health: ModelRouting.Health[], requirements = req, attempted = n
     current,
   )
 
+describe("Auto input modality scan", () => {
+  test("converted text files and directory references do not require media support", () => {
+    const converted = ModelRouting.modalities([
+      {
+        info: { role: "user" },
+        parts: [
+          { type: "file", mime: "text/plain", url: "data:text/plain;base64,AAAA" },
+          { type: "file", mime: "application/x-directory", url: "file:///tmp/project" },
+          { type: "text", text: "expanded content" },
+        ],
+      },
+    ])
+    expect([...converted]).toEqual(["text"])
+  })
+
+  test("real images, PDFs and unsupported files keep their requirements", () => {
+    const image = ModelRouting.modalities([
+      {
+        info: { role: "user" },
+        parts: [{ type: "file", mime: "image/png", url: "data:image/png;base64,AAAA" }],
+      },
+    ])
+    expect(image.has("image")).toBe(true)
+    const pdf = ModelRouting.modalities([
+      {
+        info: { role: "user" },
+        parts: [{ type: "file", mime: "application/pdf", url: "data:application/pdf;base64,AAAA" }],
+      },
+    ])
+    expect(pdf.has("pdf")).toBe(true)
+    const unsupported = ModelRouting.modalities([
+      {
+        info: { role: "user" },
+        parts: [{ type: "file", mime: "application/zip", url: "data:application/zip;base64,AAAA" }],
+      },
+    ])
+    expect(unsupported.has("unsupported")).toBe(true)
+  })
+
+  test("tool attachments still require their media capabilities", () => {
+    const result = ModelRouting.modalities([
+      {
+        info: { role: "assistant" },
+        parts: [
+          {
+            type: "tool",
+            state: {
+              status: "completed",
+              attachments: [{ type: "file", mime: "image/png", url: "data:image/png;base64,AAAA" }],
+            },
+          },
+        ],
+      },
+    ])
+    expect(result.has("image")).toBe(true)
+  })
+})
+
+describe("Auto selection failure diagnostics", () => {
+  const healthy = () => ({
+    availability: "available" as const,
+    healthConfidence: "high" as const,
+    performanceFresh: false,
+    reasonCode: "IDLE" as const,
+    ttftMs: null,
+    tokensPerSecond: null,
+    sampleCount: 0,
+    retryAfterMs: 0,
+    performanceConfidence: "unknown" as const,
+    performanceSlow: false,
+    inflightWaitMs: 0,
+    suspectedSlow: false,
+  })
+  const diagnose = (models: Provider.Model[], candidates: string[]) =>
+    ModelRouting.diagnoseSelection(
+      models,
+      { ...req, candidates },
+      healthy,
+      new Set(),
+    ).counts
+  const a = ProviderTest.model({ id: ModelID.make("a") })
+  const b = ProviderTest.model({ id: ModelID.make("b") })
+  const special = ProviderTest.model({ id: ModelID.make("vendor/model:v1@beta") })
+
+  test("counts full, partial and empty intersections", () => {
+    expect(diagnose([a, b], ["openai/a", "openai/b"]).intersectionCount).toBe(2)
+    expect(diagnose([a, b], ["openai/a", "openai/missing"]).intersectionCount).toBe(1)
+    expect(diagnose([a, b], ["openai/x", "openai/y"]).intersectionCount).toBe(0)
+  })
+
+  test("deduplicates requested candidates and matches special model IDs", () => {
+    const duplicated = diagnose([a, b], ["openai/a", "openai/a", "openai/b"])
+    expect(duplicated.requestedUnique).toBe(2)
+    expect(duplicated.snapshotCount).toBe(2)
+    expect(duplicated.intersectionCount).toBe(2)
+    const slash = diagnose([special], ["openai/vendor/model:v1@beta"])
+    expect(slash.requestedUnique).toBe(1)
+    expect(slash.snapshotCount).toBe(1)
+    expect(slash.intersectionCount).toBe(1)
+  })
+
+  test("records first health rejection reasons without changing selection rules", () => {
+    const result = ModelRouting.diagnoseSelection(
+      [a, b],
+      { ...req, candidates: ["openai/a", "openai/b"] },
+      (key) =>
+        key.endsWith("::a")
+          ? { ...healthy(), availability: "unknown" as const, reasonCode: "CHECKING" as const }
+          : { ...healthy(), availability: "unknown" as const, reasonCode: "AUTH_FAILED" as const },
+      new Set(),
+    )
+    expect(result.waitable).toEqual(["openai::a"])
+    expect(result.counts.reasons).toEqual({ checking: 1, explicitFailure: 1 })
+    expect(result.counts.passedCount).toBe(0)
+  })
+})
+
+describe("Auto health recovery classification", () => {
+  test("only recoverable unknown health is waitable", () => {
+    const health = (key: string) => {
+      if (key.endsWith("::a")) return { ...healthy, availability: "unknown" as const, reasonCode: "CHECKING" as const }
+      if (key.endsWith("::b")) return { ...healthy, availability: "unknown" as const, reasonCode: "STATUS_UNKNOWN" as const }
+      return { ...healthy, availability: "unavailable" as const, reasonCode: "AUTH_FAILED" as const }
+    }
+    expect(ModelRouting.waitableKeys(models, req, health, new Set())).toEqual(["openai::a", "openai::b"])
+  })
+  test("attempted, cooldown, explicit failure and unsupported input are not waitable", () => {
+    const health = () => ({ ...healthy, availability: "unknown" as const, reasonCode: "STATUS_UNKNOWN" as const })
+    const eligible = (key: string) => !key.endsWith("::c")
+    expect(ModelRouting.waitableKeys(models, req, health, new Set(["openai::a"]), eligible)).toEqual(["openai::b"])
+    const imageReq = { ...req, modalities: new Set(["image"]) as ModelRouting.Requirements["modalities"] }
+    expect(ModelRouting.waitableKeys(models, imageReq, health, new Set())).toEqual([])
+  })
+})
+
 describe("Auto hard filters and deterministic health tiers", () => {
   test("fastest comparable green wins; faster yellow cannot preempt green", () => {
     expect(
