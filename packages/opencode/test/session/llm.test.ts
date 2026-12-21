@@ -1367,8 +1367,7 @@ describe("session.llm.stream", () => {
         const content = await Bun.file(logFile).text().catch(() => "")
         scoped = content
           .split("\n")
-          .filter((line) => line.includes("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]"))
-          .filter((line) => line.includes("sessionID=session-log-redaction"))
+          .filter((line) => line.includes("session-log-redaction"))
           .join("\n")
         if (scoped.includes("providerOptions.thinking_cleared") && /providerOptions\.dynamic:[0-9a-f]{8}/.test(scoped)) {
           break
@@ -1384,6 +1383,7 @@ describe("session.llm.stream", () => {
       expect(scoped).not.toContain(base64Secret)
       expect(scoped).not.toContain("data:image/png")
       expect(scoped).not.toContain("SYSTEM_SECRET_HTML")
+      expect(scoped).not.toContain("Invalid prompt:")
     } finally {
       if (previousDiag === undefined) delete process.env.OCTO_MODEL_MESSAGE_SCHEMA_DIAG
       else process.env.OCTO_MODEL_MESSAGE_SCHEMA_DIAG = previousDiag
