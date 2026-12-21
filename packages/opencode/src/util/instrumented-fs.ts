@@ -1,6 +1,7 @@
 import nodeFs from "node:fs"
 import * as Log from "@opencode-ai/core/util/log"
 import { recordLoopEnd, recordLoopStart } from "./loop-trace"
+import { isGloballyInstrumented } from "./instrumented-fs-global"
 
 // 同步文件 IO 慢日志 + 飞行记录:Proxy 包装 node:fs,所有 *Sync 调用
 // 超过阈值打 [OCTO-PERF][IO] sync.slow(op+path+durationMs),起止事件
@@ -25,7 +26,8 @@ export function instrumentSyncFs(service: string) {
   return new Proxy(nodeFs, {
     get(target, prop) {
       const value = Reflect.get(target, prop)
-      if (typeof value !== "function" || !String(prop).endsWith("Sync")) return value
+      // 已被全局 fs 补丁包装的函数直接透传(环记录/慢日志由全局层出),避免双层包装重复入环
+      if (typeof value !== "function" || !String(prop).endsWith("Sync") || isGloballyInstrumented(value)) return value
       const existing = timed.get(value)
       if (existing) return existing
       const wrapped = function slowLogged(...args: unknown[]) {

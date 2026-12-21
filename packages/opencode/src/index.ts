@@ -5,6 +5,7 @@ import "@/util/debug-abort"
 // fetch 飞行记录:出站请求入环 + 慢请求日志——判定内网 DNS/代理是否在主线程
 // 同步解析并冻结事件循环(12-15s 零 CPU 停顿的现行头号嫌疑)
 import { instrumentFetch } from "@/util/instrumented-fetch"
+import { instrumentGlobalFs } from "@/util/instrumented-fs-global"
 import { instrumentStdio } from "@/util/instrumented-stdio"
 import { instrumentChildProcess } from "@/util/instrumented-child-process"
 instrumentFetch()
@@ -14,6 +15,9 @@ instrumentStdio()
 // 进程创建归因:Windows+杀毒下同步 CreateProcess 冻结主线程 13-17s,
 // MCP SDK 内部 spawn 不经我们的 spawner,在 child_process 模块层拦截
 instrumentChildProcess()
+// 全局同步 fs 归因:未插桩模块与三方依赖的 *Sync 调用入环 + 慢日志,
+// 收掉「环真空停顿」最后的代码侧盲区
+instrumentGlobalFs()
 
 // 本地 provider 直连兜底：追加 NO_PROXY 让 Node 跳过华为内网域名
 import { setupBypassProxyForLocalProviders } from "@/util/network"

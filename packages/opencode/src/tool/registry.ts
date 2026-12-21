@@ -32,6 +32,7 @@ import { ProviderID, type ModelID } from "../provider/schema"
 import { WebSearchTool } from "./websearch"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import * as Log from "@opencode-ai/core/util/log"
+import { recordLoopEnd, recordLoopStart } from "@/util/loop-trace"
 import { LspTool } from "./lsp"
 import * as Truncate from "./truncate"
 import { ApplyPatchTool } from "./apply_patch"
@@ -189,9 +190,19 @@ export const layer: Layer.Layer<
         }
 
         const dirs = yield* config.directories()
+        // 同步 glob 全目录树(dot:true 含 node_modules):AV 机器上单次同步调用
+        // 可把事件循环冻住数秒(环内真空)——入环 + >1s 打慢日志归因
+        const globLabel = "glob:scanSync(tool)"
+        const globStartedAt = Date.now()
+        recordLoopStart(globLabel)
         const matches = dirs.flatMap((dir) =>
           Glob.scanSync("{tool,tools}/*.{js,ts}", { cwd: dir, absolute: true, dot: true, symlink: true }),
         )
+        const globMs = Date.now() - globStartedAt
+        recordLoopEnd(globLabel, globMs)
+        if (globMs >= 1_000) {
+          log.warn("[OCTO-PERF][IO] event=glob.slow", { pattern: "{tool,tools}/*.{js,ts}", dirs, durationMs: globMs })
+        }
         if (matches.length) yield* config.waitForDependencies()
         for (const match of matches) {
           const namespace = path.basename(match, path.extname(match))

@@ -1,11 +1,12 @@
 import z from "zod"
 import * as path from "path"
 import * as fs from "fs/promises"
-import { readFileSync } from "fs"
+import { instrumentSyncFs } from "@/util/instrumented-fs"
 import * as Log from "@opencode-ai/core/util/log"
 import * as Bom from "../util/bom"
 
 const log = Log.create({ service: "patch" })
+const fsSync = instrumentSyncFs("patch")
 
 // Schema definitions
 export const PatchSchema = z.object({
@@ -313,7 +314,7 @@ export function deriveNewContentsFromChunks(filePath: string, chunks: UpdateFile
   // Read original file content
   let originalContent: ReturnType<typeof Bom.split>
   try {
-    originalContent = Bom.split(readFileSync(filePath, "utf-8"))
+    originalContent = Bom.split(fsSync.readFileSync(filePath, "utf-8"))
   } catch (error) {
     throw new Error(`Failed to read file ${filePath}: ${error}`, { cause: error })
   }

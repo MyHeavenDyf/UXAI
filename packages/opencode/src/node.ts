@@ -14,9 +14,11 @@ startEventLoopMonitor()
 // 不经我们的 spawner,须在 child_process 模块层拦截。
 import { instrumentChildProcess } from "@/util/instrumented-child-process"
 import { instrumentFetch } from "@/util/instrumented-fetch"
+import { instrumentGlobalFs } from "@/util/instrumented-fs-global"
 import { instrumentStdio } from "@/util/instrumented-stdio"
 instrumentChildProcess()
 instrumentFetch()
+instrumentGlobalFs()
 instrumentStdio()
 
 // 本地 provider 直连兜底：追加 NO_PROXY 让 Node 跳过华为内网域名
