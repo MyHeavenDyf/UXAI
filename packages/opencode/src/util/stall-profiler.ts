@@ -9,7 +9,7 @@
 import { Session } from "inspector"
 import * as Log from "@opencode-ai/core/util/log"
 import { Global } from "@opencode-ai/core/global"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 const log = Log.create({ service: "stall-profiler" })
@@ -18,6 +18,7 @@ const ENABLED = process.env.OPENCODE_STALL_PROFILER !== "0"
 const SAMPLING_INTERVAL_US = 10_000
 const STALL_CAPTURE_THRESHOLD_MS = 2_000
 const CAPTURE_COOLDOWN_MS = 10_000
+const ROLLING_WINDOW_MS = 60_000
 const STACK_FRAMES = 6
 
 let session: Session | undefined
@@ -45,7 +46,24 @@ export function startStallProfiler() {
     session.post("Profiler.enable")
     session.post("Profiler.setSamplingInterval", { interval: SAMPLING_INTERVAL_US })
     restart()
-    log.info("[OCTO-PERF][PROFILER] event=stall.profiler.start", { samplingIntervalMs: SAMPLING_INTERVAL_US / 1000 })
+    // 滚动窗口:每 60s 重启采样,Profiler.stop 只序列化 ≤1 分钟的样本。无限
+    // 增长的窗口在 captureStall 停止时要在主线程上序列化几十万样本+stringify
+    // 几 MB(2026-12-21 实测:抓栈工具自身造成 16.9s/19.9s 停顿,DURING 栈
+    // = inspector post/restart)——滚动后单次开销降到几十 ms。
+    const windowTimer = setInterval(
+      () => {
+        if (!session) return
+        session.post("Profiler.stop", () => {
+          restart()
+        })
+      },
+      ROLLING_WINDOW_MS,
+    )
+    windowTimer.unref?.()
+    log.info("[OCTO-PERF][PROFILER] event=stall.profiler.start", {
+      samplingIntervalMs: SAMPLING_INTERVAL_US / 1000,
+      rollingWindowMs: ROLLING_WINDOW_MS,
+    })
   } catch (err) {
     session = undefined
     log.warn("stall profiler unavailable", { err: String(err) })
@@ -57,7 +75,7 @@ function restart() {
   windowOriginWallMs = Date.now()
 }
 
-/** loop.lag 大停顿触发:dump 边界调用栈 + 落盘完整 profile。带冷却防抖。 */
+/** loop.lag 大停顿触发:dump 边界调用栈 + 异步落盘完整 profile。带冷却防抖。 */
 export function captureStall(maxMs: number) {
   if (!session || maxMs < STALL_CAPTURE_THRESHOLD_MS) return
   const now = Date.now()
@@ -73,6 +91,8 @@ export function captureStall(maxMs: number) {
       return
     }
     const stacks = summarizeBoundaryStacks(result.profile, originWallMs, stallBeginMs, now)
+    // 落盘异步化:writeFileSync 在杀毒机器上写几 MB profile = 秒级主线程冻结
+    // (2026-12-21 实测 16.9s/19.9s 停顿的 DURING 栈即本工具自身)。
     const file = writeProfileFile(result.profile)
     log.warn("[OCTO-PERF][PROFILER] event=stall.stacks", { maxMs, file, stacks })
   })
@@ -140,12 +160,11 @@ function summarizeBoundaryStacks(profile: Profile, originWallMs: number, stallBe
 
 function writeProfileFile(profile: Profile): string {
   const dir = path.join(Global.Path.data, "perf-profiles")
-  try {
-    mkdirSync(dir, { recursive: true })
-    const file = path.join(dir, `stall-${Date.now()}.cpuprofile`)
-    writeFileSync(file, JSON.stringify(profile))
-    return file
-  } catch {
-    return "(write failed)"
-  }
+  const file = path.join(dir, `stall-${Date.now()}.cpuprofile`)
+  // 全异步:mkdir/write 均 fs/promises,不冻结主线程;失败静默(文件仅用于
+  // 深度分析,日志里的 stacks 字段才是主交付物)。
+  void mkdir(dir, { recursive: true })
+    .then(() => writeFile(file, JSON.stringify(profile)))
+    .catch(() => undefined)
+  return file
 }
