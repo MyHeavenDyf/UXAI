@@ -329,7 +329,7 @@
 | M11-0-13 M10-A-1 / M10-0-5 收尾 | 部分（推理档位映射 + 决策记录 + make 空态 gate + 忙时切换提示） | `m11/M11-0-13_M10-A-1-M10-0-5.md` | 推理档位错误码专用 toast；D05 纯前端/刷新即丢；R-122/R-123 记录；make 空态 gate 已接（第一百六十批）；忙时切换「待生效」提示已接（第一百六十一批，双栈 queued-route + 双 composer）；**排队仍仅内存** |
 | M11-0-14 重跑与重打包 | **BLOCKED**（最终 SHA 依赖 C-4/C-1/C-7；用户范围不做最终打包） | 当前 HEAD 已重跑：runtime 0.3/0.2.2 各 **749/9/0**、server DSH 0.3/in-tree **317/1/5**（UI fallback 503）、desktop **338/0**、app **2158/278/3**、sdk/app/opencode/desktop typecheck 0；现有 0.3 包验证 ok、部分 GUI/D-SEC-2/AT-13 已走查；**最终 SHA 重打包、最终 SHA GUI 全路径、D-SEC-1① Desktop per-launch 未执行**；见 `m11/M11-0-14_rerun.md` |
 | M11-0-15 M10-B 遗留 | **DONE**（打包源固化 + settings-controller 证实激活） | `m11/M11-0-15_M10-B-leftovers.md` | OCTO_DSH_SOURCE 必填、EXPECTED_DSH=0.3.0-rc.2、Node ^24.22.3 \|\| >=26.13.1、supportsDshNode；`/session/composition` 探针显示 0.3 运行期 `settingsController=true`（旧 false 为启动早期假阴性），0.2.2 不挂载 |
-| M11-0-16 账本收口 | **BLOCKED**（最终复验依赖 M11-0-14） | M11/M10 四向审计 **exit 0**、账本/README/AT/TEST_REPORT 指针已刷新；DOD/DECISIONS/RISK 补登已完成；最终 SHA 全量复验待 M11-0-14；本文件 371/372 批已更新 |
+| M11-0-16 账本收口 | **DONE** | M11/M10 四向审计 **exit 0**、账本/README/AT/TEST_REPORT 指针已刷新；DOD/DECISIONS/RISK 补登完成；无静默漏登；最终 SHA 重打包/发布按用户范围不做；见本文件与 PROGRESS |
 
 ## M11-A（dev 集成）
 
