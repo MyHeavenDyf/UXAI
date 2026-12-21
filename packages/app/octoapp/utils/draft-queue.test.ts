@@ -1070,3 +1070,270 @@ test("T72: 1000 drafts with duplicates, send consumption and attachment recovery
   expect(stats.entries).toBe(0)
   expect(stats.states).toBeLessThanOrEqual(256)
 })
+
+test("T73: reloading the same draft while it is saving keeps the confirmed revision", async () => {
+  const key = "octo:make:prompt:draft:t73"
+  const gate = deferred()
+  const baseRevisions: Array<number | undefined> = []
+  let saveCalls = 0
+  let serverRevision = 5
+  const saver: DraftSaver = {
+    save: async (input, state) => {
+      saveCalls += 1
+      baseRevisions.push(state.revision)
+      if (saveCalls === 1) await gate.promise
+      serverRevision += 1
+      return { id: input.draftId, revision: serverRevision }
+    },
+  }
+  setDraftQueueState(key, { revision: 5, persisted: true, conflict: false })
+  const first = snapshot(key, "t73", "A", { editVersion: 1, revision: 5, persisted: true })
+  enqueueDraftSave(first, saver, 0)
+  const running = flushDraft(key)
+  await Bun.sleep(0)
+  expect(saveCalls).toBe(1)
+
+  // Reload the same draft and re-enqueue the same content while the save is in flight.
+  setDraftQueueState(key, { revision: 5, persisted: true, conflict: false })
+  enqueueDraftSave(first, saver, 0)
+  gate.resolve()
+  await running
+  expect(getDraftQueueState(key)?.revision).toBe(6)
+  expect(readStoredDraft(key)?.revision).toBe(6)
+  expect(serverRevision).toBe(6)
+  expect(draftQueueStats().entries).toBe(0)
+
+  const next = snapshot(key, "t73", "B", { editVersion: 2, revision: 6, persisted: true })
+  enqueueDraftSave(next, saver, 0)
+  await flushDraft(key)
+  expect(baseRevisions).toEqual([5, 6])
+  expect(getDraftQueueState(key)?.revision).toBe(7)
+  expect(getDraftQueueState(key)?.conflict).toBe(false)
+  expect(readStoredDraft(key)?.pending).toBe(false)
+})
+
+test("T74: a late load result cannot roll back a confirmed revision or overwrite newer content", async () => {
+  const key = "octo:make:prompt:draft:t74"
+  let serverRevision = 5
+  const saver: DraftSaver = {
+    save: async (input) => {
+      serverRevision += 1
+      return { id: input.draftId, revision: serverRevision }
+    },
+  }
+  setDraftQueueState(key, { revision: 5, persisted: true, conflict: false })
+  const latest = snapshot(key, "t74", "latest", { editVersion: 1, revision: 5, persisted: true })
+  enqueueDraftSave(latest, saver, 0)
+  await flushDraft(key)
+  expect(getDraftQueueState(key)?.revision).toBe(6)
+  expect((readStoredDraft(key)?.content as { text: string }).text).toBe("latest")
+
+  // The older load response (revision=5) arrives after the save response (6).
+  setDraftQueueState(key, { revision: 5, persisted: true, conflict: false })
+  expect(getDraftQueueState(key)?.revision).toBe(6)
+  expect(readStoredDraft(key)?.revision).toBe(6)
+  expect((readStoredDraft(key)?.content as { text: string }).text).toBe("latest")
+
+  const baseRevisions: Array<number | undefined> = []
+  const nextSaver: DraftSaver = {
+    save: async (input, state) => {
+      baseRevisions.push(state.revision)
+      serverRevision += 1
+      return { id: input.draftId, revision: serverRevision }
+    },
+  }
+  enqueueDraftSave(snapshot(key, "t74", "next", { editVersion: 2, revision: 6, persisted: true }), nextSaver, 0)
+  await flushDraft(key)
+  expect(baseRevisions).toEqual([6])
+})
+
+test("T75: A→B→A switching while A is saving keeps A's new edit and revision", async () => {
+  const keyA = "octo:make:prompt:draft:t75-a"
+  const keyB = "octo:make:prompt:draft:t75-b"
+  const gate = deferred()
+  const baseRevisionsA: Array<number | undefined> = []
+  let saveCallsA = 0
+  let serverRevisionA = 5
+  const saverA: DraftSaver = {
+    save: async (input, state) => {
+      saveCallsA += 1
+      baseRevisionsA.push(state.revision)
+      if (saveCallsA === 1) await gate.promise
+      serverRevisionA += 1
+      return { id: input.draftId, revision: serverRevisionA }
+    },
+  }
+  const baseRevisionsB: Array<number | undefined> = []
+  const saverB: DraftSaver = {
+    save: async (input, state) => {
+      baseRevisionsB.push(state.revision)
+      return { id: input.draftId, revision: 6 }
+    },
+  }
+  setDraftQueueState(keyA, { revision: 5, persisted: true, conflict: false })
+  setDraftQueueState(keyB, { revision: 5, persisted: true, conflict: false })
+  const a1 = snapshot(keyA, "t75-a", "A1", { editVersion: 1, revision: 5, persisted: true })
+  enqueueDraftSave(a1, saverA, 0)
+  const runningA = flushDraft(keyA)
+  await Bun.sleep(0)
+
+  enqueueDraftSave(snapshot(keyB, "t75-b", "B1", { editVersion: 1, revision: 5, persisted: true }), saverB, 0)
+  await flushDraft(keyB)
+
+  // Return to A, reload the old revision, and type new content before A1 finishes.
+  setDraftQueueState(keyA, { revision: 5, persisted: true, conflict: false })
+  enqueueDraftSave(snapshot(keyA, "t75-a", "A2", { editVersion: 2, revision: 5, persisted: true }), saverA, 0)
+  gate.resolve()
+  await runningA
+  await flushDraft(keyA)
+
+  expect(baseRevisionsA).toEqual([5, 6])
+  expect(baseRevisionsB).toEqual([5])
+  expect(getDraftQueueState(keyA)?.revision).toBe(7)
+  expect(getDraftQueueState(keyA)?.conflict).toBe(false)
+  expect((readStoredDraft(keyA)?.content as { text: string }).text).toBe("A2")
+  expect(readStoredDraft(keyA)?.pending).toBe(false)
+  expect(draftQueueStats().entries).toBe(0)
+})
+
+test("T76: a real other-client revision change still conflicts and is not overwritten", async () => {
+  const key = "octo:make:prompt:draft:t76"
+  setDraftQueueState(key, { revision: 5, persisted: true, conflict: false })
+  let serverRevision = 5
+  let serverContent = "server-5"
+  const saver: DraftSaver = {
+    save: async (input, state) => {
+      if (state.revision !== serverRevision) {
+        throw { data: { code: "DRAFT_REVISION_CONFLICT", message: "Draft revision changed" } }
+      }
+      serverRevision += 1
+      serverContent = (input.content as { text: string }).text
+      return { id: input.draftId, revision: serverRevision }
+    },
+  }
+  // Another client updates the server before this client saves.
+  serverRevision = 6
+  serverContent = "other-client"
+  enqueueDraftSave(
+    snapshot(key, "t76", "local", { editVersion: 1, revision: 5, persisted: true }),
+    saver,
+    0,
+  )
+  await flushDraft(key)
+  expect(getDraftQueueState(key)?.conflict).toBe(true)
+  expect((readStoredDraft(key)?.content as { text: string }).text).toBe("local")
+  expect(serverRevision).toBe(6)
+  expect(serverContent).toBe("other-client")
+
+  // Same/older revision and the other client's revision must not clear the
+  // conflict while local pending content is still based on revision 5.
+  setDraftQueueState(key, { revision: 5, persisted: true, conflict: false })
+  expect(getDraftQueueState(key)?.conflict).toBe(true)
+  setDraftQueueState(key, { revision: 6, persisted: true, conflict: false })
+  expect(getDraftQueueState(key)?.conflict).toBe(true)
+  expect(getDraftQueueState(key)?.revision).toBe(5)
+
+  enqueueDraftSave(
+    snapshot(key, "t76", "local2", { editVersion: 2, revision: 6, persisted: true }),
+    saver,
+    0,
+  )
+  await flushDraft(key)
+  expect(serverRevision).toBe(6)
+  expect(serverContent).toBe("other-client")
+  expect(getDraftQueueState(key)?.conflict).toBe(true)
+})
+
+test("T77: reload during attachment sync and pending send consumption keeps revision and protects new content", async () => {
+  // A: same version reload while sync retry is pending keeps the retry budget,
+  // then the pending send consumption still clears the sent draft.
+  const keyA = "octo:make:prompt:draft:t77-a"
+  let serverRevisionA = 5
+  let bodySavesA = 0
+  let syncCallsA = 0
+  const syncTimesA: number[] = []
+  const saverA: DraftSaver = {
+    save: async (input) => {
+      bodySavesA += 1
+      serverRevisionA += 1
+      return { id: input.draftId, revision: serverRevisionA }
+    },
+    syncAttachments: async () => {
+      syncCallsA += 1
+      syncTimesA.push(Date.now())
+      if (syncCallsA === 1) throw new Error("attachment sync failed")
+    },
+  }
+  setDraftQueueState(keyA, { revision: 5, persisted: true, conflict: false })
+  const sentA = snapshot(keyA, "t77-a", "A", {
+    editVersion: 1,
+    revision: 5,
+    persisted: true,
+    attachments: [attachment()],
+  })
+  enqueueDraftSave(sentA, saverA, 0)
+  await Bun.sleep(50)
+  expect(bodySavesA).toBe(1)
+  expect(syncCallsA).toBe(1)
+  expect(completeDraftSend({ key: keyA, sentSnapshot: sentA, saver: saverA })).toBe(true)
+
+  setDraftQueueState(keyA, { revision: 5, persisted: true, conflict: false })
+  enqueueDraftSave(sentA, saverA, 0)
+  expect(getDraftQueueState(keyA)?.revision).toBe(6)
+  await Bun.sleep(850)
+  await flushDraft(keyA)
+  expect(syncCallsA).toBeGreaterThanOrEqual(2)
+  expect(syncTimesA[1] - syncTimesA[0]).toBeGreaterThanOrEqual(700)
+  expect((readStoredDraft(keyA)?.content as { text: string }).text).toBe("")
+  expect(getDraftQueueState(keyA)?.revision).toBe(serverRevisionA)
+  expect(getDraftQueueState(keyA)?.conflict).toBe(false)
+  expect(draftQueueStats().entries).toBe(0)
+
+  // B: a new edit during sync retry clears the old consume intent and is not
+  // cleared by the old send completion.
+  const keyB = "octo:make:prompt:draft:t77-b"
+  let serverRevisionB = 5
+  let bodySavesB = 0
+  let syncCallsB = 0
+  const saverB: DraftSaver = {
+    save: async (input) => {
+      bodySavesB += 1
+      serverRevisionB += 1
+      return { id: input.draftId, revision: serverRevisionB }
+    },
+    syncAttachments: async (input) => {
+      syncCallsB += 1
+      if ((input.content as { text: string }).text === "A" && syncCallsB === 1) {
+        throw new Error("attachment sync failed")
+      }
+    },
+  }
+  setDraftQueueState(keyB, { revision: 5, persisted: true, conflict: false })
+  const sentB = snapshot(keyB, "t77-b", "A", {
+    editVersion: 1,
+    revision: 5,
+    persisted: true,
+    attachments: [attachment(1)],
+  })
+  enqueueDraftSave(sentB, saverB, 0)
+  await Bun.sleep(50)
+  expect(bodySavesB).toBe(1)
+  expect(completeDraftSend({ key: keyB, sentSnapshot: sentB, saver: saverB })).toBe(true)
+  setDraftQueueState(keyB, { revision: 5, persisted: true, conflict: false })
+  enqueueDraftSave(
+    snapshot(keyB, "t77-b", "B", {
+      editVersion: 2,
+      revision: 6,
+      persisted: true,
+      attachments: [attachment(2)],
+    }),
+    saverB,
+    0,
+  )
+  await flushDraft(keyB)
+  expect((readStoredDraft(keyB)?.content as { text: string }).text).toBe("B")
+  expect(getDraftQueueState(keyB)?.revision).toBe(7)
+  expect(getDraftQueueState(keyB)?.conflict).toBe(false)
+  expect(bodySavesB).toBe(2)
+  expect(draftQueueStats().entries).toBe(0)
+})

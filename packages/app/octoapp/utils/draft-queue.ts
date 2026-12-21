@@ -109,8 +109,64 @@ function touchState(key: string, state: DraftQueueState) {
 }
 
 export function setDraftQueueState(key: string, state: Partial<DraftQueueState>) {
-  const current = states.get(key) ?? { persisted: false, conflict: false }
-  touchState(key, { ...current, ...state })
+  const current = states.get(key)
+  if (!current) {
+    touchState(key, {
+      ...state,
+      persisted: state.persisted ?? false,
+      conflict: state.conflict ?? false,
+    })
+    return
+  }
+  // Keep the state object identity stable: an in-flight save holds this exact
+  // reference and will update it when the server responds.
+  const entry = entries.get(key)
+  const active =
+    entry !== undefined &&
+    (entry.dirty ||
+      entry.inflight !== undefined ||
+      entry.syncPending ||
+      entry.retries > 0 ||
+      entry.timer !== undefined ||
+      entry.consume !== undefined)
+  if (state.draftId !== undefined) current.draftId = state.draftId
+  if (state.conflict === true) current.conflict = true
+  if (!active) {
+    if (current.conflict) {
+      // A reload may only clear a conflict when the local pending snapshot is
+      // already based on that exact, strictly newer server revision. Otherwise
+      // keep the old revision and the conflict protection untouched.
+      if (
+        state.conflict === false &&
+        state.revision !== undefined &&
+        (current.revision === undefined || state.revision > current.revision)
+      ) {
+        const stored = readStoredDraft(key)
+        if (stored?.pending === true && stored.revision === state.revision) {
+          current.conflict = false
+          current.revision = state.revision
+          if (state.persisted !== undefined) current.persisted = state.persisted
+        }
+      }
+    } else {
+      const previousRevision = current.revision
+      let revisionApplied = false
+      if (state.revision !== undefined) {
+        if (previousRevision === undefined || state.revision >= previousRevision) {
+          current.revision = state.revision
+          revisionApplied = true
+        }
+      } else if ("revision" in state && previousRevision === undefined) {
+        current.revision = undefined
+        revisionApplied = true
+      }
+      if (state.persisted !== undefined) {
+        if (revisionApplied || previousRevision === undefined) current.persisted = state.persisted
+        else if (state.persisted) current.persisted = true
+      }
+    }
+  }
+  touchState(key, current)
 }
 
 export function getDraftQueueState(key: string): DraftQueueState | undefined {
@@ -453,8 +509,13 @@ export function hasDraftConflict(key: string) {
 }
 
 export function markDraftConflict(key: string) {
-  const state = states.get(key) ?? { persisted: false, conflict: false }
-  touchState(key, { ...state, conflict: true })
+  const state = states.get(key)
+  if (!state) {
+    touchState(key, { persisted: false, conflict: true })
+    return
+  }
+  state.conflict = true
+  touchState(key, state)
 }
 
 /** Drop the in-memory entry while keeping the lightweight revision state. */
