@@ -9,6 +9,7 @@ import * as EffectZod from "@/util/effect-zod"
 import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
 import * as Log from "@opencode-ai/core/util/log"
+import { Global } from "@opencode-ai/core/global"
 import { SessionRevert } from "./revert"
 import * as Session from "./session"
 import { Agent } from "../agent/agent"
@@ -504,13 +505,26 @@ export const layer = Layer.effect(
           const current = yield* sessions.get(input.session.id).pipe(Effect.option)
           if (Option.isNone(current)) return
           if (!Session.isDefaultTitle(current.value.title)) return
-          yield* sessions
-            .setTitle({ sessionID: input.session.id, title: value })
-            .pipe(Effect.catchCause((cause) => elog.error("failed to set title", { error: Cause.squash(cause) })))
+          return yield* sessions.setTitle({ sessionID: input.session.id, title: value }).pipe(
+            Effect.as(value),
+            Effect.catchCause((cause) =>
+              elog.error("failed to set title", { error: Cause.squash(cause) }).pipe(Effect.as(undefined)),
+            ),
+          )
         })
       // 超长标题先截断落库，前端立即拿到可读标题，不再因超长整体弃用
-      yield* applyTitle(line.length > TITLE_MAX ? line.slice(0, TITLE_MAX) : line)
-      if (line.length <= TITLE_MAX) return
+      const saved = yield* applyTitle(line.slice(0, TITLE_MAX))
+      const writeTitleLog = (title: string | undefined) =>
+        title === undefined
+          ? Effect.void
+          : fsys
+              .writeFileString(
+                path.join(Global.Path.log, "title.txt"),
+                JSON.stringify({ time: new Date().toISOString(), sessionID: input.session.id, title }) + "\n",
+                { flag: "a", mode: 0o600 },
+              )
+              .pipe(Effect.catch((error) => elog.warn("failed to write title log", { error })))
+      if (line.length <= TITLE_MAX) return yield* writeTitleLog(saved)
       // 截断版已展示，再让模型把超长标题压缩成短标题，成功则覆盖；失败或再次超长则保留截断版
       const short = yield* compressTitle({
         sessionID: input.session.id,
@@ -523,7 +537,7 @@ export const layer = Layer.effect(
           elog.warn("failed to compress title", { error: Cause.squash(cause) }).pipe(Effect.as(undefined)),
         ),
       )
-      if (short) yield* applyTitle(short)
+      yield* writeTitleLog((short ? yield* applyTitle(short) : undefined) ?? saved)
     })
 
     // 标题后台任务：按 sessionID 去重、带超时、可被会话取消中断。
