@@ -3,6 +3,7 @@ import { InlineInput } from "@opencode-ai/ui/inline-input"
 import { For, Show, Suspense, ErrorBoundary, createSignal, createResource, createEffect, type JSX } from "solid-js"
 import { fetchDomains, fetchProductLines, fetchProducts, searchProducts, fetchDomainInfoByProduct, topProduct, cancelTopProduct } from "@/network/pipelineRequest"
 import type { Domain, ProductLine, Product, Version, SearchResult } from "@/network/types"
+import { useLanguage } from "@/context/language"
 
 export type { Domain, ProductLine, Product, Version }
 
@@ -35,6 +36,7 @@ const errorPageStyle = {
 } as const
 
 function ErrorContent(props: { onRetry: () => void }) {
+  const language = useLanguage()
   return (
     <div style={errorPageStyle}>
       <svg width="40" height="40" viewBox="0 0 40 40" fill="none" style={{ margin: "0 auto 8px" }}>
@@ -45,8 +47,8 @@ function ErrorContent(props: { onRetry: () => void }) {
         <path d="M14 24h12" stroke="rgba(0,0,0,0.2)" stroke-width="1.5" stroke-linecap="round" />
       </svg>
       <div style={{ color: "rgba(0,0,0,0.4)", "font-size": "13px", "line-height": "20px" }}>
-        数据加载失败
-        <div style={{ color: "rgba(0,0,0,0.3)", "font-size": "12px", "margin-top": "4px" }}>请检查网络连接后重试</div>
+        {language.t("projectProduct.loadFailed")}
+        <div style={{ color: "rgba(0,0,0,0.3)", "font-size": "12px", "margin-top": "4px" }}>{language.t("projectProduct.loadFailedHint")}</div>
       </div>
       <button
         style={{
@@ -61,13 +63,14 @@ function ErrorContent(props: { onRetry: () => void }) {
         }}
         onClick={props.onRetry}
       >
-        重新加载
+        {language.t("projectProduct.reload")}
       </button>
     </div>
   )
 }
 
 export function ProjectProductSelectPanel(props: PanelProps): JSX.Element {
+  const language = useLanguage()
   const [selectedDomainId, setSelectedDomainId] = createSignal(props.domain?.id)
   const [selectedProductLineId, setSelectedProductLineId] = createSignal(props.productLine?.id)
   const [selectedProductId, setSelectedProductId] = createSignal(props.product?.id)
@@ -175,10 +178,10 @@ export function ProjectProductSelectPanel(props: PanelProps): JSX.Element {
         }}
       >
         <span style={{ "font-size": "14px", "line-height": "22px", color: "#191919", "flex-shrink": "0", background: "rgba(0,0,0,0.04)", padding: "2px 8px", "border-radius": "4px" }}>
-          全部项目
+          {language.t("projectProduct.allProjects")}
         </span>
         <div style={{ display: "flex", "align-items": "center", gap: "6px", "margin-left": "20px" }}>
-          <span style={{ "font-size": "12px", color: "rgba(0,0,0,0.5)" }}>隐藏已结项</span>
+          <span style={{ "font-size": "12px", color: "rgba(0,0,0,0.5)" }}>{language.t("projectProduct.hideClosed")}</span>
           <div class="panel-switch">
             <Switch
               checked={hideClosed()}
@@ -189,7 +192,7 @@ export function ProjectProductSelectPanel(props: PanelProps): JSX.Element {
         </div>
         <div style={{ width: "160px", "margin-left": "auto", position: "relative" }}>
           <InlineInput
-            placeholder="搜索项目"
+            placeholder={language.t("projectProduct.searchProjects")}
             value={search()}
             onInput={(e) => setSearch(e.currentTarget.value)}
             style={{
@@ -227,10 +230,10 @@ export function ProjectProductSelectPanel(props: PanelProps): JSX.Element {
       </div>
       <ErrorBoundary fallback={() => <ErrorContent onRetry={() => refetchDomains()} />}>
         <Show when={isSearching()}>
-          <Suspense fallback={<div style={emptyHintStyle}>加载中...</div>}>
-            <Show when={safeSearchResults().length > 0} fallback={<div style={emptyHintStyle}>未找到匹配的产品</div>}>
+          <Suspense fallback={<div style={emptyHintStyle}>{language.t("projectProduct.loading")}</div>}>
+            <Show when={safeSearchResults().length > 0} fallback={<div style={emptyHintStyle}>{language.t("projectProduct.noMatches")}</div>}>
               <div class="panel-item-list" style={{ "max-height": "280px", "margin-right": "-8px" }}>
-                <div style={{ "font-size": "14px", "font-weight": 600, color: "#191919", "margin-bottom": "8px", padding: "0 0 0 8px" }}>搜索结果</div>
+                <div style={{ "font-size": "14px", "font-weight": 600, color: "#191919", "margin-bottom": "8px", padding: "0 0 0 8px" }}>{language.t("projectProduct.searchResults")}</div>
                   <For each={safeSearchResults()}>
                   {(result) => {
                     const handleTopToggle = (e: MouseEvent) => {
@@ -269,7 +272,7 @@ export function ProjectProductSelectPanel(props: PanelProps): JSX.Element {
                           </span>
                         </Show>
                         <Show when={result.isEnd}>
-                          <span class="closed-label">已结项</span>
+                          <span class="closed-label">{language.t("projectProduct.closed")}</span>
                         </Show>
                         <span class="pin-action" onClick={handleTopToggle} onPointerDown={(e) => e.stopPropagation()}>
                           <svg width="16" height="16" viewBox="0 0 1024 1024" fill="none">
@@ -291,9 +294,9 @@ export function ProjectProductSelectPanel(props: PanelProps): JSX.Element {
         <Show when={!isSearching()}>
           <div style={{ display: "flex" }}>
               <div style={{ width: "calc(33.33% - 3px)", "border-right": "1px solid rgba(0,0,0,0.08)", }}>
-                <div style={{ "font-size": "14px", "font-weight": 600, color: "#191919", "margin-bottom": "8px", padding: "0 8px" }}>领域</div>
-                <Suspense fallback={<div style={emptyHintStyle}>加载中...</div>}>
-                  <Show when={safeDomains().length > 0} fallback={<div style={emptyHintStyle}>暂无领域数据</div>}>
+                <div style={{ "font-size": "14px", "font-weight": 600, color: "#191919", "margin-bottom": "8px", padding: "0 8px" }}>{language.t("projectProduct.domain")}</div>
+                <Suspense fallback={<div style={emptyHintStyle}>{language.t("projectProduct.loading")}</div>}>
+                  <Show when={safeDomains().length > 0} fallback={<div style={emptyHintStyle}>{language.t("projectProduct.noDomains")}</div>}>
                     <div class="panel-item-list">
                       <For each={safeDomains()}>
                         {(item) => (
@@ -318,10 +321,10 @@ export function ProjectProductSelectPanel(props: PanelProps): JSX.Element {
                 </Suspense>
               </div>
               <div style={{ width: "calc(33.33% + 5px)", "border-right": "1px solid rgba(0,0,0,0.08)", padding: "0 0 0 8px" }}>
-                <div style={{ "font-size": "14px", "font-weight": 600, color: "#191919", "margin-bottom": "8px", padding: "0 8px" }}>产品线</div>
-                <Show when={selectedDomainId()} fallback={<div style={emptyHintStyle}>请先选择领域</div>}>
-                  <Suspense fallback={<div style={emptyHintStyle}>加载中...</div>}>
-                    <Show when={safeProductLines().length > 0} fallback={<div style={emptyHintStyle}>暂无产品线数据</div>}>
+                <div style={{ "font-size": "14px", "font-weight": 600, color: "#191919", "margin-bottom": "8px", padding: "0 8px" }}>{language.t("projectProduct.productLine")}</div>
+                <Show when={selectedDomainId()} fallback={<div style={emptyHintStyle}>{language.t("projectProduct.selectDomainFirst")}</div>}>
+                  <Suspense fallback={<div style={emptyHintStyle}>{language.t("projectProduct.loading")}</div>}>
+                    <Show when={safeProductLines().length > 0} fallback={<div style={emptyHintStyle}>{language.t("projectProduct.noProductLines")}</div>}>
                       <div class="panel-item-list">
                         <For each={safeProductLines()}>
                           {(item) => (
@@ -345,10 +348,10 @@ export function ProjectProductSelectPanel(props: PanelProps): JSX.Element {
                 </Show>
               </div>
               <div style={{ width: "calc(33.33% - 4px)", padding: "0 0 0 8px", }}>
-                <div style={{ "font-size": "14px", "font-weight": 600, color: "#191919", "margin-bottom": "8px", padding: "0 8px" }}>产品</div>
-                <Show when={selectedProductLineId()} fallback={<div style={emptyHintStyle}>请先选择产品线</div>}>
-                  <Suspense fallback={<div style={emptyHintStyle}>加载中...</div>}>
-                    <Show when={safeAllProducts().length > 0 || filteredProducts().length > 0} fallback={<div style={emptyHintStyle}>暂无产品数据</div>}>
+                <div style={{ "font-size": "14px", "font-weight": 600, color: "#191919", "margin-bottom": "8px", padding: "0 8px" }}>{language.t("projectProduct.product")}</div>
+                <Show when={selectedProductLineId()} fallback={<div style={emptyHintStyle}>{language.t("projectProduct.selectProductLineFirst")}</div>}>
+                  <Suspense fallback={<div style={emptyHintStyle}>{language.t("projectProduct.loading")}</div>}>
+                    <Show when={safeAllProducts().length > 0 || filteredProducts().length > 0} fallback={<div style={emptyHintStyle}>{language.t("projectProduct.noProducts")}</div>}>
                       <div class="panel-item-list" style={{ "margin-right": "-8px", }}>
                         <For each={filteredProducts()}>
                           {(item) => {
@@ -387,7 +390,7 @@ export function ProjectProductSelectPanel(props: PanelProps): JSX.Element {
                                   </span>
                                 </Show>
                                 <Show when={item.isEnd}>
-                                  <span class="closed-label">已结项</span>
+                                  <span class="closed-label">{language.t("projectProduct.closed")}</span>
                                 </Show>
                                 <span class="pin-action" onClick={handleTopToggle} onPointerDown={(e) => e.stopPropagation()}>
                                   <svg width="16" height="16" viewBox="0 0 1024 1024" fill="none">
@@ -432,7 +435,7 @@ export function ProjectProductSelectPanel(props: PanelProps): JSX.Element {
             })
           }}
         >
-          不选择
+          {language.t("projectProduct.none")}
         </button>
         <button
           style={{
@@ -451,7 +454,7 @@ export function ProjectProductSelectPanel(props: PanelProps): JSX.Element {
             confirmSelection()
           }}
         >
-          确认
+          {language.t("projectProduct.confirm")}
         </button>
       </div>
     </div>

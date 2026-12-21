@@ -2,6 +2,7 @@ import { Popover } from "@opencode-ai/ui/popover"
 import { ProjectProductSelectPanel } from "./project-product-select-panel"
 import type { Domain, ProductLine, Product } from "@/network/types"
 import { createSignal } from "solid-js"
+import { useLanguage } from "@/context/language"
 import type { JSX } from "solid-js"
 
 interface ProjectProductSelectProps {
@@ -13,10 +14,11 @@ interface ProjectProductSelectProps {
 }
 
 export function ProjectProductSelect(props: ProjectProductSelectProps): JSX.Element {
+  const language = useLanguage()
   const [popoverOpen, setPopoverOpen] = createSignal(false)
 
   const selectedLabel = () => {
-    if (!props.product) return "选择产品"
+    if (!props.product) return language.t("projectProduct.selectProduct")
     const parts = []
     if (props.domain && props.domain.name) parts.push(props.domain.name)
     if (props.productLine && props.productLine.name) parts.push(props.productLine.name)
