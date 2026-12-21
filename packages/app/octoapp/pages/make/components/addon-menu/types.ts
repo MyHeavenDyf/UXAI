@@ -59,8 +59,8 @@ export interface AddonMenuProps {
   filesLoading?: boolean
   cancelOnDispose?: boolean
   productAssetsDisabledReason?: string
-  /** assetLibrary 项入口不可用原因 */
-  assetLibraryDisabledReason?: string
+  /** assetLibrary 弹窗内「产品资产」tab 不可用原因(入口不禁用,仅禁 tab) */
+  productTabDisabledReason?: string
   strictAssetLibraryMessages?: boolean
   onAssetDownloadError?: (error: unknown) => void
   onAssetSelect?: (selection: MenuSelection) => void

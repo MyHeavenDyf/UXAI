@@ -6,9 +6,14 @@ import { useGlobalSync } from "@/context/global-sync"
 import { useServer } from "@/context/server"
 import { useSettings } from "@/context/settings"
 import { tracker } from "@/utils/tracker"
-import { currentAccount, readAssistantPhase, startAssistantService, stopAssistantService, type AssistantPhaseSignal } from "@/utils/personal-assistant"
+import { assistantSend, currentAccount, isAssistantServiceRunning, readAssistantPhase, startAssistantService, stopAssistantService, type AssistantPhaseSignal } from "@/utils/personal-assistant"
 import { sessionQuestionRequest } from "@/pages/session/composer/session-request-tree"
 import { parseQuestionAnswers } from "./utils/question-bridge"
+import { getSessionModel } from "./utils/make-model-bridge"
+import { isMakeContentMounted, markPendingAddressSession } from "./utils/make-mount-bridge"
+import { extractReplyText, isTurnAborted, type ReplyMessageLike, type ReplyPartLike } from "./utils/reply-text"
+import { sessionTitle } from "@/utils/session-title"
+import type { ModelKey } from "@/context/local"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { getDesktopApi } from "./lib/electron-api"
 import { showOctoToast } from "./components/octo-toast"
@@ -130,11 +135,11 @@ export function PersonalAssistantRunner() {
       void handleQuestionReply(questionId, sessionId, text)
       return
     }
-    const trackDispatch = (branch: "session" | "create" | "dropped") =>
+    const trackDispatch = (branch: "session" | "create" | "dropped", hasModel = false) =>
       tracker.interaction({
         module: "design",
         name: "assistant-message",
-        extend: JSON.stringify({ branch, agent }),
+        extend: JSON.stringify({ branch, agent, hasModel }),
       })
     const directory = server.projects.last()
     if (!directory) {
@@ -144,15 +149,26 @@ export function PersonalAssistantRunner() {
     }
     // scoped client 必须带 directory（不带会跑在 home 实例、事件落错 store，见 queue-drain 注释）
     const client = globalSDK.createClient({ directory })
+    // 入站 prompt 使用 Make 页选择器当前模型（内存桥）；未命中回落服务端默认
+    const promptModel = (model: ModelKey | undefined) =>
+      model ? { model: { providerID: model.providerID, modelID: model.modelID, ...(model.variant ? { variant: model.variant } : {}) } } : {}
     if (agent === "octo_make" && sessionId) {
-      trackDispatch("session")
+      const model = getSessionModel(sessionId)
+      trackDispatch("session", !!model)
       client.session
-        .prompt({ sessionID: sessionId, agent: "octo_make", parts: [{ type: "text", text }] })
+        .prompt({
+          sessionID: sessionId,
+          agent: "octo_make",
+          parts: [{ type: "text", text }],
+          ...promptModel(model),
+        })
         .catch((err: unknown) => console.warn("[assistant] 下行消息发送失败", { sessionId, err }))
       return
     }
     if (!agent || !sessionId) {
-      trackDispatch("create")
+      // 新建对话使用草稿态选择器模型（"" key = Make 页无会话时的选择器显示值）
+      const model = getSessionModel("")
+      trackDispatch("create", !!model)
       void (async () => {
         try {
           const created = await client.session.create({ directory, agent: "octo_make" })
@@ -161,8 +177,9 @@ export function PersonalAssistantRunner() {
             console.warn("[assistant] 新建 session 失败（无 id）")
             return
           }
-          await client.session.prompt({ sessionID: newId, agent: "octo_make", parts: [{ type: "text", text }] })
-          navigate(`/make/${newId}`)
+          await client.session.prompt({ sessionID: newId, agent: "octo_make", parts: [{ type: "text", text }], ...promptModel(model) })
+          // 跨页（MakeContent 卸载期间）只建会话不跳转——不打断用户当前页面
+          if (isMakeContentMounted()) navigate(`/make/${newId}`)
         } catch (err) {
           console.warn("[assistant] 新建 session 发送失败", { err })
         }
@@ -172,6 +189,76 @@ export function PersonalAssistantRunner() {
     trackDispatch("dropped")
     console.warn("[assistant] 下行消息 agent 非 octo_make，丢弃", { agent, sessionId })
   }
+
+  const pushReplyWhileUnmounted = async (sessionID: string, directory: string) => {
+    if (!isAssistantServiceRunning()) return
+    if (isMakeContentMounted()) return
+    const client = globalSDK.createClient({ directory })
+    const [store] = globalSync.peek(directory, { bootstrap: true })
+    // 会话信息：store 命中优先；未命中（服务端创建、客户端未打开——如定时任务会话）拉详情兜底
+    let info = store.session.find((s) => s.id === sessionID)
+    if (!info) {
+      try {
+        info = (await client.session.get({ sessionID })).data
+      } catch {
+        return
+      }
+    }
+    if (!info || info.parentID || info.agent !== "octo_make") return
+    // 消息与 parts：store 优先（SSE 实时写入的桶）；空则拉取（ReplyMessageLike 结构等价即可——
+    // 提取/中断判定只依赖 id/role/error 字段）
+    let messages = (store.message[sessionID] ?? []) as ReplyMessageLike[]
+    let partsOf: (mid: string) => ReplyPartLike[] | undefined = (mid) => store.part[mid] as ReplyPartLike[] | undefined
+    if (messages.length === 0) {
+      try {
+        const result = await client.session.messages({ sessionID, limit: 50 })
+        const items = (result.data ?? []).filter((x) => !!x?.info?.id) as Array<{
+          info: { id: string; role: string; error?: unknown }
+          parts: ReplyPartLike[]
+        }>
+        messages = items.map((x) => x.info)
+        partsOf = (mid) => items.find((x) => x.info.id === mid)?.parts
+      } catch {
+        return
+      }
+    }
+    if (messages.length === 0) return
+    if (isTurnAborted(messages)) return
+    const prose = extractReplyText(messages, partsOf)
+    if (!prose) return
+    const selection = server.projects.lastSelection()
+    const sent = assistantSend(
+      {
+        sessionId: sessionID,
+        sessionTitle: sessionTitle(info.title) ?? "New session",
+        agent: info.agent,
+        project: selection?.product?.name ?? "",
+        version: selection?.version?.name ?? "",
+        folder: directory,
+      },
+      prose,
+    )
+    if (sent.accepted) {
+      markPendingAddressSession(sessionID)
+      tracker.interaction({
+        module: "design",
+        name: "assistant-push",
+        extend: JSON.stringify({ sessionId: sessionID, replyLength: prose.length, archiveCount: 0, fallback: true }),
+      })
+    }
+  }
+
+  createEffect(() => {
+    const directory = server.projects.last()
+    if (!directory) return
+    const off = globalSDK.event.on(directory, (event: { type?: string; properties?: unknown }) => {
+      if (event.type !== "session.idle") return
+      const sessionID = (event.properties as { sessionID?: string } | undefined)?.sessionID
+      if (!sessionID) return
+      void pushReplyWhileUnmounted(sessionID, directory)
+    })
+    onCleanup(off)
+  })
 
   // 异步启停的代际守卫：快速切开关时旧异步（等 MAC）不得启动过时连接
   let generation = 0

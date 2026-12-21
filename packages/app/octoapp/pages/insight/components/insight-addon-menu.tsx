@@ -124,7 +124,7 @@ export function InsightAddonMenu(props: {
         setState("pending", selection.path, { selection: { ...selection, id: selection.path } })
       }}
       onAssetDeselect={deselect} productId={props.productId}
-      assetLibraryDisabledReason={!props.productId ? "请先选择关联产品的项目" : !getDesktopApi()?.writeFileBuffer || !getDesktopApi()?.movePendingUploadToSession ? "请在桌面端导入产品资产" : undefined}
+      productTabDisabledReason={!props.productId ? "请先选择关联产品的项目" : !getDesktopApi()?.writeFileBuffer || !getDesktopApi()?.movePendingUploadToSession ? "请在桌面端导入产品资产" : undefined}
       onDownloadProductAsset={download} onUpdateMentionPath={finish}
       onAssetDownloadError={() => showToast({ title: "部分资产未导入", description: "成功项已保留，请重试或移除未完成项。" })}
       onAddAttachment={props.onAttachment} maxAttachments={props.maxAttachments} trackerModule="insight"
