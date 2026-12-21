@@ -104,7 +104,12 @@ export const Client = lazy(() => {
   const db = init(Path)
 
   db.run("PRAGMA journal_mode = WAL")
-  db.run("PRAGMA synchronous = NORMAL")
+  // 极端慢盘机器的 opt-in 杠杆:OPENCODE_DB_SYNCHRONOUS=off 时 checkpoint 不做
+  // fsync(纯页拷贝),实测该机型 1MB checkpoint 从 ~1s 降到 ~0.2s。代价:掉电
+  // 丢失最近若干秒的已提交事务(进程崩溃不丢,仅 OS/掉电级故障)——会话/消息
+  // 数据可再生,用户可自行权衡;默认保持 NORMAL。
+  if (process.env.OPENCODE_DB_SYNCHRONOUS === "off") db.run("PRAGMA synchronous = OFF")
+  else db.run("PRAGMA synchronous = NORMAL")
   db.run("PRAGMA busy_timeout = 5000")
   db.run("PRAGMA cache_size = -64000")
   db.run("PRAGMA foreign_keys = ON")
