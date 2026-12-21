@@ -266,7 +266,7 @@ export function SidebarShell(props: SidebarShellProps) {
         <Show when={props.showProjectInfo !== false}>
           <ProjectInfo
             onOpen={() => props.onNavigation?.("project")}
-            showFolderMenu={v2()}
+            showFolderMenu={false}
             onCollapseAll={props.onCollapseAll}
             onManageRemoved={props.onManageRemoved}
           />

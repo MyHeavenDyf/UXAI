@@ -31,13 +31,42 @@ plugin({
   },
 })
 
+function openProjectFullMenu(container: HTMLElement, projectId?: string) {
+  const selector = projectId ? `[data-sidebar-project="${projectId}"] > div` : "[data-sidebar-project] > div"
+  container.querySelector<HTMLElement>(selector)?.dispatchEvent(
+    new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }),
+  )
+}
+
+function openGroupFullMenu(container: HTMLElement, groupId: string) {
+  container.querySelector<HTMLElement>(`[data-group-id="${groupId}"] button`)?.dispatchEvent(
+    new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }),
+  )
+}
+
+function openSessionFullMenu(container: HTMLElement, sessionId: string) {
+  container.querySelector<HTMLElement>(`[data-session-id="${sessionId}"]`)?.dispatchEvent(
+    new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }),
+  )
+}
+
+function menuButtons() {
+  return Array.from(
+    document.body.querySelectorAll<HTMLButtonElement>('[data-component="dropdown-menu-content"] button'),
+  )
+}
+
+function closeFloatingMenus() {
+  document.body.querySelector<HTMLElement>('[data-component="dropdown-menu-content"][data-v2-menu]')?.parentElement?.click()
+}
+
 function clickFolderAction(container: HTMLElement, label: string) {
   const find = () => Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
     (button) => button.textContent?.trim() === label,
   )
   let button = find()
   if (!button) {
-    container.querySelector<HTMLButtonElement>('[aria-label="本地文件夹操作"]')?.click()
+    openProjectFullMenu(container)
     button = find()
   }
   button?.click()
@@ -274,6 +303,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
       reorderGroupSessionCalls.push({ projectId, scope, groupId, sessionIds })
       return { sessionIds }
     },
+    reorderProjects: async () => ({}),
     renameGroup: async (projectId: string, groupId: string, scope: string, name: string) => {
       renameCalls.push({ projectId, groupId, scope, name })
     },
@@ -408,15 +438,16 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(conversationIntent.currentConversationIntent("make")).toMatchObject({ mode: "draft", draftId: "d1" })
     expect(touchCalls).toBe(1)
     touchCalls = 0
-    container.querySelector<HTMLButtonElement>('[aria-label="本地文件夹操作"]')!.click()
+    container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="项目操作"]')!.click()
     await Bun.sleep(0)
-    expect(container.textContent).toContain("归档到代码仓")
-    expect(container.textContent).toContain("查看文件夹地址")
+    expect(document.body.textContent).toContain("归档到代码仓")
+    expect(document.body.textContent).toContain("查看文件夹地址")
+    closeFloatingMenus()
+    await Bun.sleep(0)
     container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] button')!.click()
     await Bun.sleep(0)
     expect(loadSummaryCalls).toBe(1)
     expect(container.textContent).toContain("Group One")
-    expect(container.querySelector('[data-group-id="g1"] [aria-label="在分组新建会话"]')?.getAttribute("class")).toContain("opacity-0")
     expect(container.querySelector('[data-group-id="g1"] [aria-label="分组操作"]')?.getAttribute("class")).toContain("group-hover:opacity-100")
     expect(container.textContent).toContain("定时任务")
     expect(container.textContent).toContain("s_sched")
@@ -426,16 +457,17 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(touchCalls).toBe(0)
 
     container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
-    const menuLabels = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).map((button) =>
+    const menuLabels = menuButtons().map((button) =>
       button.textContent?.trim(),
     )
     expect(menuLabels).toContain("重命名")
-    expect(menuLabels).toContain("复制")
+    expect(menuLabels).toContain("置顶")
     expect(menuLabels).toContain("分享")
-    expect(menuLabels).toContain("归档")
     expect(menuLabels).toContain("删除")
     expect(menuLabels).toContain("移动到分组")
-    const pinSession = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+    expect(menuLabels).not.toContain("复制")
+    expect(menuLabels).not.toContain("归档")
+    const pinSession = menuButtons().find(
       (button) => button.textContent?.trim() === "置顶",
     )
     pinSession!.click()
@@ -445,8 +477,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
       input: { scope: "make", projectId: "p1", pinned: true },
     })
 
-    container.querySelector<HTMLButtonElement>('[data-session-id="s2"] [aria-label="会话操作"]')!.click()
-    const moveSessionUp = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+    openSessionFullMenu(container, "s2")
+    await Bun.sleep(0)
+    const moveSessionUp = menuButtons().find(
       (button) => button.textContent?.trim() === "上移",
     )
     moveSessionUp!.click()
@@ -458,8 +491,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
       sessionIds: ["s2", "s1"],
     })
 
-    container.querySelector<HTMLButtonElement>('[data-session-id="s2"] [aria-label="会话操作"]')!.click()
-    const archiveSession = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+    openSessionFullMenu(container, "s2")
+    await Bun.sleep(0)
+    const archiveSession = menuButtons().find(
       (button) => button.textContent?.trim() === "归档",
     )
     archiveSession!.click()
@@ -469,12 +503,8 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
       input: { scope: "make", projectId: "p1", archived: true },
     })
 
-    promptSpy.mockReturnValueOnce("New Group")
-    container.querySelector<HTMLButtonElement>('[aria-label="新建分组"]')!.click()
+    openGroupFullMenu(container, "g2")
     await Bun.sleep(0)
-    expect(createGroupCalls[0]).toMatchObject({ projectId: "p1", scope: "make", name: "New Group" })
-
-    container.querySelector<HTMLButtonElement>('[data-group-id="g2"] [aria-label="分组操作"]')!.click()
     const moveGroupUp = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "上移分组",
     )
@@ -509,8 +539,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(loadGroupCalls).toBeGreaterThanOrEqual(1)
     expect(container.textContent).toContain("gs1")
-    container.querySelector<HTMLButtonElement>('[data-session-id="gs2"] [aria-label="会话操作"]')!.click()
-    const moveGroupSessionUp = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+    openSessionFullMenu(container, "gs2")
+    await Bun.sleep(0)
+    const moveGroupSessionUp = menuButtons().find(
       (button) => button.textContent?.trim() === "上移",
     )
     moveGroupSessionUp!.click()
@@ -531,7 +562,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(touchCalls).toBe(1)
 
     container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
-    const moveToGroupTrigger = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+    const moveToGroupTrigger = menuButtons().find((button) =>
       button.textContent?.includes("移动到分组"),
     )
     moveToGroupTrigger!.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }))
@@ -546,9 +577,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
 
     allowSdkClient = true
     const createsBeforeCopy = sdkCreateCalls.length
-    container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
+    openSessionFullMenu(container, "s1")
     await Bun.sleep(0)
-    const copySession = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+    const copySession = menuButtons().find(
       (button) => button.textContent?.trim() === "复制",
     )
     copySession!.click()
@@ -559,7 +590,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
 
     container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
     await Bun.sleep(0)
-    const sessionRenameAction = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+    const sessionRenameAction = menuButtons().find(
       (button) => button.textContent?.trim() === "重命名",
     )
     sessionRenameAction!.click()
@@ -575,7 +606,13 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     allowSdkClient = false
     touchCalls = 0
 
-    container.querySelector<HTMLButtonElement>('[aria-label="在分组新建会话"]')!.click()
+    const pendingGroups = await import("@/context/pending-group")
+    container.querySelector<HTMLButtonElement>('[data-group-id="g1"] [aria-label="分组操作"]')!.click()
+    const groupNewAction = menuButtons().find(
+      (button) => button.textContent?.trim() === "新建对话",
+    )
+    expect(groupNewAction).toBeTruthy()
+    groupNewAction!.click()
     expect(navigateCalls.at(-1)).toMatch(/^\/make\?draft=[^&]+&groupId=g1$/)
     expect(touchCalls).toBe(1)
     expect(conversationIntent.currentConversationIntent("make")).toMatchObject({
@@ -584,32 +621,26 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
       directory: "/tmp/a",
       groupId: "g1",
     })
-    const pendingGroups = await import("@/context/pending-group")
     expect(pendingGroups.consumePendingGroup("make", "/tmp/a", [{ id: "g1" } as never])).toBe("g1")
     container.querySelector<HTMLButtonElement>('[data-group-id="g1"] [aria-label="分组操作"]')!.click()
-    const groupBlock = container.querySelector<HTMLElement>('[data-group-id="g1"]')!
-    const groupNewAction = Array.from(groupBlock.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.trim() === "新建对话",
+    const moveGroupTrigger = menuButtons().find(
+      (button) => button.textContent?.trim() === "移动到分组",
     )
-    expect(groupNewAction).toBeTruthy()
-    groupNewAction!.click()
-    expect(navigateCalls.at(-1)).toMatch(/^\/make\?draft=[^&]+&groupId=g1$/)
-    expect(touchCalls).toBe(2)
-    expect(conversationIntent.currentConversationIntent("make")).toMatchObject({
-      mode: "new",
-      projectId: "p1",
-      directory: "/tmp/a",
-      groupId: "g1",
-    })
-    expect(pendingGroups.consumePendingGroup("make", "/tmp/a", [{ id: "g1" } as never])).toBe("g1")
+    moveGroupTrigger!.click()
+    await Bun.sleep(0)
+    expect(document.body.textContent).toContain("Group Two")
+    expect(document.body.textContent).toContain("项目根级")
+    closeFloatingMenus()
+    await Bun.sleep(0)
     container.querySelector<HTMLButtonElement>('[data-group-id="g1"] [aria-label="分组操作"]')!.click()
-    const renameAction = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+    const renameAction = menuButtons().find(
       (button) => button.textContent?.trim() === "重命名",
     )
     renameAction!.click()
     await Bun.sleep(0)
     expect(renameCalls[0]).toMatchObject({ projectId: "p1", groupId: "g1", scope: "make", name: "Renamed" })
-    container.querySelector<HTMLButtonElement>('[data-group-id="g1"] [aria-label="分组操作"]')!.click()
+    openGroupFullMenu(container, "g1")
+    await Bun.sleep(0)
     const dissolveAction = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "移除分组",
     )
@@ -617,12 +648,12 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(dissolveCalls[0]).toMatchObject({ projectId: "p1", groupId: "g1", scope: "make" })
 
-    expect(touchCalls).toBe(2)
+    expect(touchCalls).toBe(1)
     const sessionButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "s1",
     )
     sessionButton!.click()
-    expect(touchCalls).toBe(3)
+    expect(touchCalls).toBe(2)
     expect(navigateCalls.at(-1)).toBe("/make/s1")
 
     clickFolderAction(container, "全部收起")
@@ -630,7 +661,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(container.querySelector('[data-session-id="s1"]')).toBeNull()
     expect(navigateCalls.at(-1)).toBe("/make/s1")
 
-    const searchInput = container.querySelector<HTMLInputElement>('input[placeholder="搜索项目、分组、会话"]')!
+    container.querySelector<HTMLButtonElement>('[aria-label="搜索"]')!.click()
+    await Bun.sleep(0)
+    let searchInput = container.querySelector<HTMLInputElement>('input[placeholder="搜索项目、分组、会话"]')!
     expect(searchInput.getAttribute("class")).not.toContain("border")
     expect(searchInput.getAttribute("class")).toContain("bg-[rgba(0,0,0,0.03)]")
     searchInput.value = "Old"
@@ -651,6 +684,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(container.textContent).not.toContain("Old Search Session")
     expect(container.querySelector('[data-session-id="s1"]')).toBeNull()
 
+    container.querySelector<HTMLButtonElement>('[aria-label="搜索"]')!.click()
+    await Bun.sleep(0)
+    searchInput = container.querySelector<HTMLInputElement>('input[placeholder="搜索项目、分组、会话"]')!
     searchInput.value = "Old"
     searchInput.dispatchEvent(new Event("input", { bubbles: true }))
     await Bun.sleep(220)
@@ -672,9 +708,12 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(store.expandedProject("p1")).toBe(true)
     expect(store.expandedGroup("g1")).toBe(true)
     expect(loadGroupCalls).toBeGreaterThan(groupLoadsBefore)
-    expect(touchCalls).toBe(3)
+    expect(touchCalls).toBe(2)
 
     setBootstrapData({ ...bootstrap, migration: { state: "running" } })
+    container.querySelector<HTMLButtonElement>('[aria-label="搜索"]')!.click()
+    await Bun.sleep(0)
+    searchInput = container.querySelector<HTMLInputElement>('input[placeholder="搜索项目、分组、会话"]')!
     searchInput.value = "Old"
     searchInput.dispatchEvent(new Event("input", { bubbles: true }))
     await Bun.sleep(220)
@@ -719,11 +758,11 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
 
     container.querySelector<HTMLButtonElement>('[data-activity-session="ses-running"]')!.click()
     expect(navigateCalls.at(-1)).toBe("/insight/ses-running")
-    expect(touchCalls).toBe(4)
+    expect(touchCalls).toBe(3)
 
     setPathProbe({ available: false, reason: "目录不存在或不可访问" })
     pickerResult = null
-    container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="项目操作"]')!.click()
+    openProjectFullMenu(container, "p1")
     await Bun.sleep(0)
     expect(container.textContent).toContain("新建对话")
     expect(container.textContent).toContain("路径不可用")
@@ -763,14 +802,14 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(relocateCalls.at(-1)).toEqual({ id: "p2", path: "/tmp/relocated-removed" })
 
-    container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="项目操作"]')!.click()
+    openProjectFullMenu(container, "p1")
     await Bun.sleep(0)
     const archivedEntry = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "已归档会话",
     )
     archivedEntry!.click()
     expect(dialogShows).toHaveLength(2)
-    container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="项目操作"]')!.click()
+    openProjectFullMenu(container, "p1")
     await Bun.sleep(0)
     const blockedRemove = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "从侧栏移除",
@@ -785,7 +824,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(removeCalls).toContain("p1")
     expect(navigateCalls.at(-1)).toBe("/make")
-    expect(touchCalls).toBe(5)
+    expect(touchCalls).toBe(4)
   } finally {
     dispose()
     container.remove()
@@ -1053,6 +1092,7 @@ test("T39: renders 50 projects with 100 sessions each and expands/collapses with
     createGroup: async () => group,
     reorderGroups: async () => ({ ids: [] }),
     reorderGroupSessions: async () => ({ sessionIds: [] }),
+    reorderProjects: async () => ({}),
     listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
     draftVersion: () => 0,
     importDraft: async () => undefined,
@@ -1172,6 +1212,7 @@ test("shows migration failure, retries, and exposes stats and conflicts", async 
     createGroup: async () => group,
     reorderGroups: async () => ({ ids: [] }),
     reorderGroupSessions: async () => ({ sessionIds: [] }),
+    reorderProjects: async () => ({}),
     listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
     draftVersion: () => 0,
     importDraft: async () => undefined,
@@ -1293,6 +1334,7 @@ test("imports the old project order once when the V2 sidebar becomes ready", asy
     createGroup: async () => group,
     reorderGroups: async () => ({ ids: [] }),
     reorderGroupSessions: async () => ({ sessionIds: [] }),
+    reorderProjects: async () => ({}),
     listDrafts: async () => ({ items: [], nextCursor: undefined, total: 0 }),
     draftVersion: () => 0,
     importDraft: async () => undefined,
@@ -1405,6 +1447,7 @@ test("V2 sidebar scopes project, draft, and group reads to insight", async () =>
     createGroup: async () => group,
     reorderGroups: async () => ({ ids: [] }),
     reorderGroupSessions: async () => ({ sessionIds: [] }),
+    reorderProjects: async () => ({}),
     listDrafts: async (input: { scope?: string }) => {
       if (input.scope) draftScopes.push(input.scope)
       return { items: [], nextCursor: undefined, total: 0 }

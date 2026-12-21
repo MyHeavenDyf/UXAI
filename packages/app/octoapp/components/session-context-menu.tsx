@@ -26,6 +26,10 @@ export type SessionGroupMapping = Record<string, { groupId: string; position: nu
 
 export type SessionContextMenuProps = {
   studioLayout?: boolean
+  /** V2 visual variant. V1 keeps the original 14px icons / 175px width. */
+  variant?: "v1" | "v2"
+  /** V2 primary menu shows only the actions in the design sheet. */
+  primary?: boolean
   show: boolean
   x: number
   y: number
@@ -210,12 +214,13 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
             ref={setContextMenuRef}
             data-component="dropdown-menu-content"
             data-context-menu
+            data-v2-menu={props.variant === "v2" ? "" : undefined}
             style={{
               position: "absolute",
               left: menuStyle().left,
               top: menuStyle().top,
               visibility: menuStyle().visibility,
-              width: "175px",
+              width: props.variant === "v2" ? "200px" : "175px",
               padding: "4px",
               display: "flex",
               "flex-direction": "column",
@@ -239,7 +244,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 <span data-slot="dropdown-menu-item-label">重命名</span>
               </button>
             </Show>
-            <Show when={props.onCopy}>
+            <Show when={props.onCopy && !props.primary}>
               <button
                 data-slot="dropdown-menu-item"
                 class="flex items-center gap-2"
@@ -263,9 +268,9 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
               }}
             >
               <img src={pinPng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
-              <span data-slot="dropdown-menu-item-label">{props.session && props.session.pinned ? "取消置顶聊天" : "置顶"}</span>
+              <span data-slot="dropdown-menu-item-label">{props.session && props.session.pinned ? (props.primary ? "取消置顶" : "取消置顶聊天") : "置顶"}</span>
             </button>
-            <Show when={props.onMoveUp || props.onMoveDown}>
+            <Show when={(props.onMoveUp || props.onMoveDown) && !props.primary}>
               <Show when={props.onMoveUp}>
                 <button
                   data-slot="dropdown-menu-item"
@@ -297,7 +302,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 </button>
               </Show>
             </Show>
-            <Show when={props.onViewSchedule}>
+            <Show when={props.onViewSchedule && !props.primary}>
               <button
                 type="button"
                 data-slot="dropdown-menu-item"
@@ -353,7 +358,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 </span>
               </button>
             </Show>
-            <Show when={props.onArchive}>
+            <Show when={props.onArchive && !props.primary}>
               <button
                 data-slot="dropdown-menu-item"
                 class="flex items-center gap-2"
@@ -402,6 +407,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 <Show when={showGroupSubmenu()}>
                   <div
                     data-component="dropdown-menu-content"
+                    data-v2-menu={props.variant === "v2" ? "" : undefined}
                     class="absolute"
                     style={{
                       position: "absolute",
@@ -411,7 +417,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                       ...(submenuVertical() === "down"
                         ? { top: "-4px" }
                         : { bottom: "-4px" }),
-                      width: "175px",
+                      width: props.variant === "v2" ? "200px" : "175px",
                       "max-height": "200px",
                       "min-height": "40px",
                       padding: "4px 2px 4px 4px",
@@ -476,7 +482,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 </Show>
               </div>
             </Show>
-            <Show when={props.session && props.sessionGroupMapping?.[props.session.id] && !props.session.pinned}>
+            <Show when={props.session && props.sessionGroupMapping?.[props.session.id] && !props.session.pinned && !props.primary}>
               <button
                 data-slot="dropdown-menu-item"
                 class="flex items-center gap-2"

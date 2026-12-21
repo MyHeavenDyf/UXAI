@@ -89,3 +89,19 @@
 [data-component="dropdown-menu-content"][data-context-menu] [data-slot="dropdown-menu-item"] {
   font-weight: var(--font-weight-regular);
 }
+
+/* V2 侧栏设计图：菜单项更高、图标更大，接近 36px 行高 / 18px 图标。 */
+[data-v2-menu] [data-slot="dropdown-menu-item"] {
+  min-height: 36px;
+  padding: 6px 8px;
+}
+
+[data-v2-menu] [data-slot="dropdown-menu-item"] img {
+  width: 18px !important;
+  height: 18px !important;
+}
+
+[data-v2-menu] [data-slot="dropdown-menu-item"] [data-component="icon"] {
+  width: 18px;
+  height: 18px;
+}
