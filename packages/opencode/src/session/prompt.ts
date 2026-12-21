@@ -1157,6 +1157,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               ),
             )
           : ""
+      // 注入段收表必须紧跟 MemoryStore.system 返回:后面还有 skills/environment/
+      // instruction/toModelMessages,晚收会把它们算进注入耗时(占比虚高到接近 100%)
+      const injectDurationMs = elapsedMs(memoryStartedAt)
       const [skills, env, instructions, modelMsgs] = yield* Effect.all([
         traceStage(
           "prepare.skills",
@@ -1203,7 +1206,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             model: `${input.model.providerID}/${input.model.id}`,
             memoryTokens: Token.estimate(memory),
             // 注入段同步耗时 + 上下文准备任务到注入时刻的总耗时(不含埋点自身写盘)
-            injectDurationMs: elapsedMs(memoryStartedAt),
+            injectDurationMs,
             prepareDurationMs: elapsedMs(prepareStartedAt),
             system,
             modelMsgs,
