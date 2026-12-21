@@ -43,6 +43,9 @@ describe("runtime profile materialization", () => {
     expect(patch).toContain("- id: subagent\n  config:\n    maxDepth: 2")
     // M12-2-1: native team-task tools are hidden; the product plan is the only writer.
     expect(patch).toContain("- id: tool-agent-team\n  disabled: true")
+    // sdk-app disables model-backed titles; the product re-enables the base provider so
+    // injected prompt context (`[Workspace]: …`) is not used as the session title.
+    expect(patch).toContain("- id: session-title-llm\n  disabled: false")
     expect(patch).toContain("- id: skill-filesystem")
     expect(patch).toContain("customSkillDirs:")
     expect(patch).toContain('"/tmp/octo-skill"')
@@ -115,6 +118,7 @@ describe("runtime profile materialization", () => {
     for (const id of ["action-cards", "creation-recommendations", "plugin-recommendations", "tool-cordis", "tool-agent-team"]) {
       expect(patch).toContain(`- id: ${id}\n  disabled: true`)
     }
+    expect(patch).toContain("- id: session-title-llm\n  disabled: false")
     // 0.3 的 settings controller **不由 ensureProfile 直接写行**（它在 base/sdk-app 依赖闭包外，
     // 裸行无法解析）；改由调用方通过 plugins[] 链接并挂载（spike 发现，第一百一十八批）。
     expect(patch).not.toContain("id: dsh-api-settings-controller")

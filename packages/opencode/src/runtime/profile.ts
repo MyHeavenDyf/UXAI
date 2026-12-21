@@ -198,6 +198,19 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
     "",
   )
 
+  // sdk-app disables the base profile's model-backed title provider, which
+  // leaves `session/title` on the deterministic fallback: the leading words of
+  // the first prompt. Product prompts start with injected context such as
+  // `[Workspace]: /path` (or `[Artifact Folder]: /path`), so every session in
+  // a workspace was titled with the same path prefix instead of the user's
+  // request. Re-enable the base first-prompt provider; its limits and route
+  // (inherited from the logged main request) stay as configured in base.
+  rows.push(
+    "- id: session-title-llm",
+    "  disabled: false",
+    "",
+  )
+
   // AT-07: DSH defaults `subagent.maxDepth` to 1, so a delegated child cannot
   // delegate again. The product's agent tree needs one nested delegation level.
   // This is a top-level patch row, after the insert list is closed.
