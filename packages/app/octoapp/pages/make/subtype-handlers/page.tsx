@@ -75,6 +75,16 @@ const pageIconConfig: IconConfig = {
     if (filePath) return `${filePath.replace(/[\\/][^\\/]+$/, '')}/public/uploads`
     return `${sessionDir}/.octo/${sessionDir}/public`
   },
+  // 图标模块显隐：img/svg 之外，CSS mask-image 承载的"伪图标"元素（span/i 等 + mask-image: url(...)，
+  // 常配 background-color: currentcolor 染色）也开放。page 的 onConfirm 是 prompt 模式（AI 改源码），
+  // 不依赖 DOM 直改，任意图标实现方式都适用
+  showConfig: (dom) => {
+    if (dom.tagName === 'img' || dom.tagName === 'svg') return true
+    const mask = dom.styles.maskImage || dom.styles.webkitMaskImage || ''
+    if (mask && mask !== 'none' && /url\(/i.test(mask)) return true
+    // 兜底：bridge 未上报 computed maskImage 时（旧产物），从内联样式里找
+    return /mask-image\s*:[^;]*url\(/i.test(dom.outerHTML)
+  },
   // 打开面板时从元素 data-icon-* 属性还原当前图标状态（回显）
   getInitialState: (dom) => ({
     name: dom.attributes['data-icon-name'] || '',
@@ -122,7 +132,12 @@ const pageIconConfig: IconConfig = {
     lines.push(`  是否自定义: ${current.isCustom ? '是' : '否'}`)
     if (current.isCustom && current.src) lines.push(`  自定义路径: ${current.src}`)
     lines.push('')
-    lines.push('请将该元素的图标代码修改为使用上述数据（已有 Icon 组件会根据这些数据请求 SVG 并展示，无需下载 SVG 进行替换）。')
+    // 已是 Icon 组件（有 data-icon-* 元数据）→ 只改数据即可；
+    // CSS mask-image 等实现的"伪图标" → AI 需先定位源码中的图标实现再替换
+    const isIconComponent = !!(dom.attributes['data-icon-name'] || dom.attributes['data-icon-id'])
+    lines.push(isIconComponent
+      ? '请将该元素的图标代码修改为使用上述数据（已有 Icon 组件会根据这些数据请求 SVG 并展示，无需下载 SVG 进行替换）。'
+      : '请先在源码中定位该元素的图标实现（如 CSS mask-image / background-image 等写法），将其替换为上述数据的图标：优先改用页面既有的 Icon 组件写法，尺寸与颜色以上述数据为准。')
 
     return lines.join('\n')
   },

@@ -444,6 +444,10 @@ type IconConfig = {
    *  无 filePath 时回退 <sessionDir>/.octo/<sessionId>/assets */
   getCustomIconDir?: (ctx: { sessionDir: string; filePath: string }) => string
 
+  /** 返回 true 才对该元素显示图标模块。不设时默认仅 img/svg 元素显示；
+   *  可用于开放 CSS mask-image 等方式实现的"伪图标"元素（styles.maskImage 由 bridge 上报 computed 值） */
+  showConfig?: (dom: ModelEditElement) => boolean
+
   /** 面板初始选中状态（回显）。通常从 dom.attributes['data-icon-*'] 读取 */
   getInitialState?: (dom: ModelEditElement) => IconState
 

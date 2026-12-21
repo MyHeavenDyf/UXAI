@@ -136,6 +136,8 @@ export type IconConfirmArgs = {
 
 export type IconConfig = {
   getCustomIconDir?: (ctx: { sessionDir: string; filePath: string }) => string
+  /** 返回 true 才对该元素显示图标模块。不设时默认仅 img/svg 元素显示 */
+  showConfig?: (dom: ModelEditElement) => boolean
   getInitialState?: (dom: ModelEditElement) => IconState
   data?: {
     styles?: { key: string; label: string; value: string }[]

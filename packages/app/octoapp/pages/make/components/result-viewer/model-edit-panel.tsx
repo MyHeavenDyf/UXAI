@@ -50,6 +50,14 @@ export function ModelEditPanel(props: {
 
   const isDisabled = () => submitting() || !!props.disabled
 
+  /** 图标模块显隐：iconConfig.showConfig 优先（自定义元素匹配，如 CSS mask-image 伪图标）；
+   *  未配置时回退默认仅 img/svg */
+  const showIconModule = () => {
+    const el = props.element
+    if (!props.iconConfig || !el) return false
+    return props.iconConfig.showConfig ? props.iconConfig.showConfig(el) : el.tagName === 'img' || el.tagName === 'svg'
+  }
+
   createEffect(() => {
     if (props.panelData) {
       setValues({ ...props.panelData })
@@ -298,7 +306,7 @@ export function ModelEditPanel(props: {
         </div>
 
         <div class="manual-edit-scroll octo-thin-scroll">
-          <Show when={props.iconConfig && props.element && (props.element.tagName === 'img' || props.element.tagName === 'svg')}>
+          <Show when={showIconModule()}>
             <div class="model-edit-group">
               <div class="model-edit-group-body">
                 <IconModule
