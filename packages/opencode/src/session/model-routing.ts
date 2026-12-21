@@ -484,6 +484,7 @@ export class Watchdog {
   private pending: PendingWait | undefined
   private terminalError: unknown
   private remaining = 0
+  private overdueMs = 0
   private runningSince: number | undefined
   private pausedSince: number | undefined
   private pausedTotal = 0
@@ -551,6 +552,7 @@ export class Watchdog {
     if (this.settled || this.disposed) return
     this.clearTimer()
     this.remaining = this.timeout
+    this.overdueMs = 0
     this.waited = 0
     this.pausedTotal = 0
     this.pausedSince = undefined
@@ -570,8 +572,10 @@ export class Watchdog {
   private settle(now = this.clock.now()) {
     if (this.runningSince === undefined) return
     const elapsed = Math.max(0, now - this.runningSince)
+    const remaining = this.remaining
     this.runningSince = undefined
-    this.remaining = Math.max(0, this.remaining - elapsed)
+    this.overdueMs = Math.max(this.overdueMs, Math.max(0, elapsed - remaining))
+    this.remaining = Math.max(0, remaining - elapsed)
     this.waited += elapsed
   }
 
@@ -609,11 +613,11 @@ export class Watchdog {
   private ensureScheduled() {
     if (this.settled || this.disposed || this.isPaused() || this.runningSince === undefined) return
     if (this.remaining <= 0) {
-      // Resume starts a fresh running interval at now, so this is a normal timeout, not a local stall.
       this.clearTimer()
-      this.fail(this.timeoutError())
+      this.fail(this.classifyTimeout())
       return
     }
+    this.overdueMs = 0
     const deadline = this.runningSince + this.remaining
     if (this.wakeAt !== undefined && this.wakeAt <= deadline) return
     if (this.wakeAt !== undefined) this.clearTimer()
@@ -630,19 +634,19 @@ export class Watchdog {
       this.cancelTimer = undefined
       return
     }
-    const deadline = (this.runningSince ?? now) + this.remaining
     this.settle(now)
     if (this.remaining > 0) {
+      this.overdueMs = 0
       this.runningSince = now
       this.schedule(this.remaining)
       return
     }
-    // Only the effective deadline matters. A late old wake must not fail a live request.
-    if (now - deadline > 5_000) {
-      this.fail(new LocalWaitError())
-      return
-    }
-    this.fail(this.timeoutError())
+    this.fail(this.classifyTimeout())
+  }
+
+  private classifyTimeout() {
+    if (this.overdueMs > 5_000) return new LocalWaitError()
+    return this.timeoutError()
   }
 
   private timeoutError() {
@@ -654,6 +658,7 @@ export class Watchdog {
   private renew() {
     this.usingFullTimeout = true
     this.remaining = this.fullTimeout
+    this.overdueMs = 0
   }
 
   private leaveConsumer() {
@@ -750,6 +755,7 @@ export class Watchdog {
             this.closePhase = true
             this.usingFullTimeout = true
             this.remaining = this.fullTimeout
+            this.overdueMs = 0
             this.clearTimer()
           }
         } else if (!this.closePhase) {

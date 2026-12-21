@@ -250,3 +250,54 @@ bun run typecheck
 - 真实 60–180 秒静默仍按当前阈值中断；是否延长需按 §5 的受控回放条件决定。
 - `CloseTimeout` 的健康度隔离已有单元测试覆盖；OpenAI-compatible 测试 provider 在流结束时才发 finish，难以通过该 provider 触发关闭阶段，实际请求统计链路仍依赖会先 finish 后关闭的 provider。
 - `llm.test.ts` 的 5 个失败是既有模型目录环境问题，不是本轮引入。
+
+---
+
+## 7. V2.3 第三轮增量修复：统一超时错误归因
+
+> 评审基线：`5a37647c85ee0c8f23d62b26a18d5fb1fe335ee6`
+> 本轮结论：评审问题成立，已用最小范围修改统一 `onWake()` 与 `ensureScheduled()` 的超时分类。
+
+### 7.1 根因
+
+`settle()` 在扣减有效等待额度时直接 `Math.max(0, remaining - elapsed)`，把已经超出有效截止时间的时长截断为 0，导致超期信息丢失。当本地事件循环阻塞后恢复，且空增量等无效事件先于定时器回调执行时，`ensureScheduled()` 只能看到 `remaining <= 0`，于是返回 `IdleTimeout`，与定时器先执行时返回 `LocalWaitError` 的分类不一致。
+
+### 7.2 修复
+
+- 新增 `overdueMs`，在 `settle()` 中保留 `max(0, elapsed - remaining)`，并用 `Math.max` 保留已产生的超期信息，避免后续零时长结算覆盖。
+- 提取 `classifyTimeout()`：`overdueMs > 5000` 返回 `LocalWaitError`，否则返回当前阶段的 `timeoutError()`（`IdleTimeout` 或 `CloseTimeout`）。
+- `onWake()` 与 `ensureScheduled()` 统一调用 `classifyTimeout()`。
+- `start()`、`renew()`、进入 finish 关闭阶段时清除旧的 `overdueMs`；`remaining > 0` 时也清除，保证有效进度续期与关闭阶段不受旧超期状态影响。
+- 暂停/工具执行期间不调用 `settle()`，因此下游与工具时间不会累计到 `overdueMs`。
+- 保留 `finish`、`error`、`done` 的终态优先级；有效正文/推理增量仍优先续期并清除旧超期状态。
+- 保留单定时器、单等待者、单 AbortSignal 监听器与现有性能优化。
+
+### 7.3 回归测试
+
+`test/session/model-routing.test.ts` 新增：
+
+- T01：定时器先于无效事件，`LocalWaitError`、`recoverable=false`。
+- T02：空 text-delta 先于定时器，修改前失败（`IdleTimeout`），修改后通过（`LocalWaitError`）。
+- T03：空 reasoning-delta、空 tool-input-delta、text-start、reasoning-start、重复工具边界均不续期，统一 `LocalWaitError`。
+- T04：60000/61000/64999/65000ms 为 `IdleTimeout`，65001ms 为 `LocalWaitError`，定时器先执行与无效事件先执行结果一致。
+- T07：本地延迟后收到有效正文，清除旧超期状态，下一次正常超时返回 `IdleTimeout`。
+- T08：已提交内容后的本地延迟返回 `LocalWaitError`，`recoverable=false`，保留已生成内容。
+- T09：finish 清除生成阶段旧超期状态；关闭阶段本地延迟返回 `LocalWaitError`；尾部事件不刷新关闭额度；正常关闭超时仍为 `CloseTimeout`。
+
+### 7.4 验证结果
+
+| 项目 | 结果 |
+|---|---|
+| `test/session/model-routing.test.ts` | **85 pass / 0 fail** |
+| `test/session/model-routing-integration.test.ts` | **48 pass / 0 fail / 1 pre-existing skip** |
+| `retry.test.ts` + `stream-incomplete.test.ts` + `model-status/classify.test.ts` + `model-status/manager.test.ts` | **106 pass / 0 fail** |
+| `bun run typecheck` | **通过** |
+| `test/session/llm.test.ts` | 10 pass / 5 fail，均为既有 `ProviderModelNotFoundError`，已在基线 `5322eaabb` 复现 |
+
+性能回归：10,000/50,000 条增量仍只安排 1 次唤醒；单 Promise reaction 峰值保持 2；AbortSignal 监听器始终 1 个、结束后 0 个。
+
+### 7.5 剩余风险
+
+- 真实 60–180 秒静默仍按当前阈值中断；是否延长需按 §5 的受控回放条件决定。
+- `CloseTimeout` 的实际请求统计链路仍受测试 provider 限制，分类与健康度隔离已有单元测试覆盖。
+- `llm.test.ts` 的 5 个失败是既有模型目录环境问题，不是本轮引入。
