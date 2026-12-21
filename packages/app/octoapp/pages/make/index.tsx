@@ -95,6 +95,7 @@ import {
   createDraftId,
   currentConversationIntent,
 } from "@/utils/conversation-intent"
+import { consumePendingSessionJump, hasPendingSessionJump } from "@/utils/open-session"
 import {
   readLastDraftId,
   readLegacyDraft,
@@ -109,6 +110,7 @@ import {
   enqueueDraftSave,
   flushDraft,
   getDraftQueueState,
+  hasActiveDraftWork,
   markDraftConflict,
   setDraftQueueState,
   type DraftSaver,
@@ -119,7 +121,7 @@ import { useConversationEntry } from "@/hooks/use-conversation-entry"
 import { mapSessionToGroupWithRetry } from "@/utils/session-group-retry"
 import { resolveConversationSendTarget } from "@/utils/conversation-send-target"
 import { createComposerSendGuard } from "@/utils/conversation-send-snapshot"
-import { restoreDraftParts } from "@/utils/draft-restore"
+import { isLocalOnlyDraft, resolveDraftRestore } from "@/utils/draft-restore"
 import { getMappingStore } from "@/hooks/use-session-groups"
 import { DialogPreviewUnavailable } from "./components/dialog-preview-unavailable"
 import { directoryHeader } from "@/utils/headers"
@@ -234,6 +236,13 @@ export default function MakePage() {
   createEffect(() => {
     const dir = projectDir()
     if (lastProjectDir && dir && lastProjectDir !== dir && params.id && layout.lastSessionPerTab.make(dir) !== params.id) {
+      // A session opened from another project (global recent, memory dialog)
+      // carries a one-shot jump credential; the directory change must not
+      // bounce the route back to the project root.
+      if (hasPendingSessionJump(dir)) {
+        lastProjectDir = dir
+        return
+      }
       // An explicit new/draft entry is already navigating to its own draft URL;
       // don't replace it with the bare route and lose the target. Ignore a
       // stale intent from a different directory (manual project switch).
@@ -346,6 +355,10 @@ function MakeContent() {
   lastMakeDir = sdk.directory
   onMount(() => {
     if (prevMakeDir === undefined || prevMakeDir === sdk.directory || !params.id || layout.lastSessionPerTab.make(sdk.directory) === params.id) return
+    // The route can still carry the old session id while the project switch is
+    // applied; the remembered target is the session this jump is opening.
+    const jumpSessionId = layout.lastSessionPerTab.make(sdk.directory) ?? params.id
+    if (consumePendingSessionJump(sdk.directory, jumpSessionId)) return
     const intent = currentConversationIntent("make")
     const explicitEntry =
       !!intent &&
@@ -839,6 +852,10 @@ function MakeContent() {
         // 检查当前 session 是否属于新项目
         const client = globalSDK.createClient({ directory: newDir })
         void client.session.list().then((result) => {
+          // An explicit cross-project session jump can update the route while
+          // this request is in flight; the old session id must not clear the
+          // just-opened target.
+          if (params.id !== currentId) return
           const sessions = (result.data ?? []) as Session[]
           const belongsToNewProject = sessions.some(s => s.id === currentId && s.agent === "octo_make")
           
@@ -2715,7 +2732,7 @@ const sessionMessagesLoaded = createMemo(() => {
     setPrompt(text)
   }
 
-  async function loadDraftTarget(target: MakeDraftTarget) {
+  async function loadDraftTarget(target: MakeDraftTarget, retry = false) {
     const generation = target.generation
     const alive = () => !draftDisposed && currentTarget === target && generation === target.generation
     const seedDoc = target.lastDoc
@@ -2730,7 +2747,11 @@ const sessionMessagesLoaded = createMemo(() => {
         return undefined
       }
     }
-    if (target.explicitDraft && target.draftId) {
+    // A draft that only exists in localStorage has never been saved to the
+    // server. Reading it would always 400/404 and is pure console noise; go
+    // straight to the local restore/save path instead.
+    const localOnly = isLocalOnlyDraft(readStoredDraft(draftStorageKey(target)), target.draftId)
+    if (!localOnly && target.explicitDraft && target.draftId) {
       draft = await load(target.draftId)
       if (!draft && !draftLoadFailed && target.sessionId) {
         try {
@@ -2740,7 +2761,7 @@ const sessionMessagesLoaded = createMemo(() => {
           if (!isDraftMissingError(error)) draftLoadFailed = true
         }
       }
-    } else if (target.sessionId) {
+    } else if (!localOnly && target.sessionId) {
       try {
         const list = await sidebar.listDrafts({ scope: "make", sessionId: target.sessionId, includeEmpty: true, limit: 1 })
         if (list?.items[0]) draft = await load(list.items[0].id)
@@ -2838,21 +2859,17 @@ const sessionMessagesLoaded = createMemo(() => {
       const localHasContent =
         !!local &&
         (!!local.content.doc || local.content.text.trim().length > 0 || local.attachments.length > 0)
-      let useLocal = false
-      if (local && localHasContent && (local.pending || serverEmpty)) {
-        useLocal = true
-        if (local.pending && local.revision !== undefined && local.revision !== Number(draft.revision)) {
-          markDraftConflict(key)
-          showOctoToast({
-            title: "草稿已在其他位置更新",
-            description: "当前输入已保留在本地，请复制后刷新重试",
-            variant: "error",
-          })
-        }
-      }
-
-      const restored = restoreDraftParts({
-        useLocal,
+      const queueState = getDraftQueueState(key)
+      const restored = resolveDraftRestore({
+        serverRevision: Number(draft.revision),
+        queueRevision: queueState?.revision,
+        localRevision: local?.revision,
+        localPending: local?.pending === true,
+        localHasContent,
+        serverEmpty,
+        queueConflict: queueState?.conflict === true,
+        queueBusy: hasActiveDraftWork(key),
+        hasLocal: !!local,
         local: local
           ? {
               doc: local.content.doc,
@@ -2865,13 +2882,32 @@ const sessionMessagesLoaded = createMemo(() => {
         serverAttachments: serverAtts,
         fromText: (value) => docJSONFromPlainText(value),
       })
+      if (restored.needsReload) {
+        if (!retry) return loadDraftTarget(target, true)
+        if (!local) {
+          target.loading = false
+          target.blocked = false
+          return
+        }
+      }
+      if (restored.conflict) {
+        markDraftConflict(key)
+        if (local?.pending && local.revision !== Number(draft.revision)) {
+          showOctoToast({
+            title: "草稿已在其他位置更新",
+            description: "当前输入已保留在本地，请复制后刷新重试",
+            variant: "error",
+          })
+        }
+      }
+
       const doc = restored.doc
       const text = restored.text
       const atts = restored.attachments
       applyDraftContent(target, doc, text, atts)
       target.loading = false
       target.blocked = false
-      if (useLocal && local?.pending && !getDraftQueueState(key)?.conflict) {
+      if (restored.useLocal && local?.pending && !restored.conflict) {
         enqueueDraftSave(makeDraftSnapshot(target, doc, atts), draftSaver, 0)
       }
       return

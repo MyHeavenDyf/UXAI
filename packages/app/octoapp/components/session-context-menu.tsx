@@ -337,7 +337,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
               style={{ opacity: shareBlockReason() ? 0.5 : 1, cursor: shareBlockReason() ? "not-allowed" : undefined }}
               onClick={() => void portable.exportSession()}
               >
-                <span class="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
+                <span data-v2-icon class="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
                   <img src={sessionExportIcon} width={14} height={14} alt="" draggable={false} />
                 </span>
                 <span data-slot="dropdown-menu-item-label" class="flex-1 whitespace-nowrap">
@@ -350,7 +350,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 disabled={!!portable.action()}
                 onClick={() => void portable.importSession()}
               >
-                <span class="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
+                <span data-v2-icon class="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
                   <img src={sessionImportIcon} width={14} height={14} alt="" draggable={false} />
                 </span>
                 <span data-slot="dropdown-menu-item-label" class="flex-1 whitespace-nowrap">

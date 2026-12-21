@@ -16,14 +16,19 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { DialogDeleteSession } from "@/components/dialog-delete-session"
+import { DialogCreateGroup } from "@/components/dialog-create-group"
 import { SessionContextMenu } from "@/components/session-context-menu"
 import { GroupContextMenu } from "@/components/group-context-menu"
 import { ProjectContextMenu } from "@/components/project-context-menu"
+import { V2ContextMenu, V2MenuItem, V2MenuSeparator } from "@/components/v2-context-menu"
 import { useSessionDelete } from "@/hooks/use-session-delete"
+import { useSessionOpener } from "@/hooks/use-session-opener"
 import { DialogArchivedSessions } from "./dialog-archived-sessions"
 import { DialogProjectOnboarding } from "@/components/dialog-project-onboarding"
 import folderLinePng from "@/pages/_shell/icons/Folder_line.png"
 import folderOpenedPng from "@/pages/_shell/icons/ic_bpit_floder_opened.png"
+import pinPng from "@/pages/_shell/icons/pin.png"
+import squareAndPencilPng from "@/pages/_shell/icons/square_and_pencil.png"
 import { useGlobalSidebar } from "@/context/global-sidebar"
 import { useLayout } from "@/context/layout"
 import { useMakeGroupsContext } from "@/context/make-groups"
@@ -40,6 +45,10 @@ const NAV_ROUTES: Record<string, string> = {
   best_practice: "/best-practices",
   schedule: "/schedule",
 }
+
+// Hidden for now; keep the search implementation intact so it can be
+// re-enabled by flipping this flag.
+const SESSION_SEARCH_ENABLED = false
 
 function projectName(project: SidebarProject, fallback = "默认工作区") {
   if (project.kind === "default") return project.displayName ?? fallback
@@ -418,6 +427,7 @@ function SessionRow(props: {
   const globalSDK = useGlobalSDK()
   const dialog = useDialog()
   const removeSession = useSessionDelete()
+  const openSession = useSessionOpener()
   const sharedHere = () =>
     shared && sidebar.projectByPath(server.projects.last())?.id === props.session.projectId ? shared : undefined
   const [menuOpen, setMenuOpen] = createSignal(false)
@@ -436,9 +446,12 @@ function SessionRow(props: {
   }
   const open = () => {
     sidebar.markProjectRecent(props.session.projectId)
-    if (props.session.directory) server.projects.touch(props.session.directory)
     clearConversationIntent(props.scope)
-    navigate(`${props.routeBase}/${props.session.id}`)
+    openSession({
+      sessionID: props.session.id,
+      directory: props.session.directory,
+      module: props.scope,
+    })
   }
   const reportError = (title: string, err: unknown) => {
     showOctoToast({ title, description: err instanceof Error ? err.message : String(err), variant: "error" })
@@ -490,20 +503,25 @@ function SessionRow(props: {
       setBusy(false)
     }
   }
-  const createGroupForSession = async () => {
+  const createGroupForSession = () => {
     if (busy()) return
-    const name = window.prompt("新建分组")?.trim()
-    if (!name) return
     setMenuOpen(false)
-    try {
-      const groupId = sharedHere()
-        ? await sharedHere()!.addGroup(name)
-        : (await sidebar.createGroup(props.session.projectId, props.scope, name)).id
-      if (!groupId) return
-      await move(groupId)
-    } catch (err) {
-      reportError("新建分组失败", err)
-    }
+    dialog.show(() => (
+      <DialogCreateGroup
+        existingNames={props.groups?.map((group) => group.name) ?? []}
+        onCreate={async (name) => {
+          try {
+            const groupId = sharedHere()
+              ? await sharedHere()!.addGroup(name)
+              : (await sidebar.createGroup(props.session.projectId, props.scope, name)).id
+            if (!groupId) return
+            await move(groupId)
+          } catch (err) {
+            reportError("新建分组失败", err)
+          }
+        }}
+      />
+    ))
   }
   const togglePin = async () => {
     if (busy()) return
@@ -768,6 +786,7 @@ function GroupBlock(props: {
 }) {
   const sidebar = useGlobalSidebar()
   const shared = useMakeGroupsContext()
+  const dialog = useDialog()
   const navigate = useNavigate()
   const server = useServer()
   const conversation = useConversationEntry(props.scope, props.routeBase)
@@ -792,24 +811,29 @@ function GroupBlock(props: {
   createEffect(() => {
     if (open() && !entry()) void sidebar.loadGroupSessions(props.group.id, props.scope)
   })
-  const rename = async () => {
+  const rename = () => {
     if (busy()) return
-    const name = window.prompt("重命名分组", props.group.name)?.trim()
-    if (!name) return
-    setBusy(true)
     setMenuOpen(false)
-    try {
-      if (sharedHere()) await sharedHere()!.renameGroup(props.group.id, name)
-      else await sidebar.renameGroup(props.projectId, props.group.id, props.scope, name)
-    } catch (err) {
-      showOctoToast({
-        title: "重命名分组失败",
-        description: err instanceof Error ? err.message : String(err),
-        variant: "error",
-      })
-    } finally {
-      setBusy(false)
-    }
+    dialog.show(() => (
+      <DialogCreateGroup
+        title="编辑对话分组"
+        actionLabel="保存"
+        initialName={props.group.name}
+        existingNames={props.groups.map((group) => group.name)}
+        onCreate={async (name) => {
+          try {
+            if (sharedHere()) await sharedHere()!.renameGroup(props.group.id, name)
+            else await sidebar.renameGroup(props.projectId, props.group.id, props.scope, name)
+          } catch (err) {
+            showOctoToast({
+              title: "重命名分组失败",
+              description: err instanceof Error ? err.message : String(err),
+              variant: "error",
+            })
+          }
+        }}
+      />
+    ))
   }
   const dissolve = async () => {
     if (busy()) return
@@ -932,63 +956,58 @@ function GroupBlock(props: {
           <Icon name="ellipsis" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
         </button>
       </div>
-      <Show when={menuOpen() && menuMode() === "full"}>
-        <div class="absolute right-0 top-[32px] z-20 flex w-[168px] flex-col rounded-[8px] border border-black/10 bg-white p-1 shadow-lg">
-          <button
-            type="button"
-            class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+      <V2ContextMenu
+        show={menuOpen() && menuMode() === "full"}
+        x={menuPoint().x}
+        y={menuPoint().y}
+        onClose={() => setMenuOpen(false)}
+      >
+        <V2MenuItem
+          label="新建对话"
+          icon={<Icon name="plus" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
+          onClick={() => {
+            setMenuOpen(false)
+            conversation.startNew({
+              projectId: props.projectId,
+              directory: props.projectPath,
+              groupId: props.group.id,
+            })
+          }}
+        />
+        <Show when={props.onMove && props.groups.length > 1}>
+          <V2MenuSeparator />
+          <V2MenuItem
+            label="上移分组"
+            icon={<Icon name="arrow-up" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
+            disabled={!canMove(-1)}
             onClick={() => {
               setMenuOpen(false)
-              conversation.startNew({
-                projectId: props.projectId,
-                directory: props.projectPath,
-                groupId: props.group.id,
-              })
+              void props.onMove?.(-1)
             }}
-          >
-            新建对话
-          </button>
-          <Show when={props.onMove && props.groups.length > 1}>
-            <button
-              type="button"
-              class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5 disabled:opacity-40"
-              disabled={!canMove(-1)}
-              onClick={() => {
-                setMenuOpen(false)
-                void props.onMove?.(-1)
-              }}
-            >
-              上移分组
-            </button>
-            <button
-              type="button"
-              class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5 disabled:opacity-40"
-              disabled={!canMove(1)}
-              onClick={() => {
-                setMenuOpen(false)
-                void props.onMove?.(1)
-              }}
-            >
-              下移分组
-            </button>
-          </Show>
-          <button
-            type="button"
-            class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
-            onClick={() => void rename()}
-          >
-            重命名
-          </button>
-          <button
-            type="button"
-            class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
-            style={{ color: "#C7254E" }}
-            onClick={() => void dissolve()}
-          >
-            移除分组
-          </button>
-        </div>
-      </Show>
+          />
+          <V2MenuItem
+            label="下移分组"
+            icon={<Icon name="arrow-down" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
+            disabled={!canMove(1)}
+            onClick={() => {
+              setMenuOpen(false)
+              void props.onMove?.(1)
+            }}
+          />
+        </Show>
+        <V2MenuSeparator />
+        <V2MenuItem
+          label="重命名"
+          icon={<img src={squareAndPencilPng} width={18} height={18} alt="" draggable={false} />}
+          onClick={() => void rename()}
+        />
+        <V2MenuItem
+          label="移除分组"
+          danger
+          icon={<Icon name="trash" size="normal" style={{ color: "#C7254E", "flex-shrink": "0" }} />}
+          onClick={() => void dissolve()}
+        />
+      </V2ContextMenu>
       <GroupContextMenu
         show={menuOpen() && menuMode() === "primary"}
         variant="v2"
@@ -1067,13 +1086,147 @@ function CollapsibleSectionLabel(props: { children: string; collapsed: boolean; 
   )
 }
 
-function RootSessionsSection(props: {
+function GlobalRecentSection(props: { scope: V2Scope; routeBase: string }) {
+  const sidebar = useGlobalSidebar()
+  const globalSDK = useGlobalSDK()
+  const [sessions, setSessions] = createSignal<SidebarSession[]>([])
+  const [collapsed, setCollapsed] = createSignal(false)
+  const [loading, setLoading] = createSignal(false)
+  const [loadingMore, setLoadingMore] = createSignal(false)
+  const [error, setError] = createSignal<string>()
+  const [nextCursor, setNextCursor] = createSignal<string>()
+  let generation = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const projectMap = () => {
+    const boot = sidebar.bootstrap()
+    const map = new Map<string, SidebarProject>()
+    if (!boot) return map
+    map.set(boot.defaultProject.id, boot.defaultProject)
+    for (const project of boot.projects) map.set(project.id, project)
+    return map
+  }
+
+  const toSidebarSession = (session: Session, projects: Map<string, SidebarProject>): SidebarSession | undefined => {
+    if (session.scope !== props.scope) return undefined
+    const projectId = session.sidebar_project_id ?? sidebar.projectByPath(session.directory)?.id
+    if (!projectId) return undefined
+    const project = projects.get(projectId)
+    if (!project || project.hiddenAt) return undefined
+    return {
+      id: session.id,
+      projectId,
+      groupId: undefined,
+      scope: props.scope,
+      section: "recent",
+      title: session.title,
+      agent: session.agent,
+      directory: session.directory,
+      pinned: session.pinned,
+      sortOrder: Number(session.sort_order) || 0,
+      scheduled: session.title.startsWith("Scheduled:"),
+      archived: !!session.time.archived,
+      timeCreated: session.time.created,
+      timeUpdated: session.time.updated,
+      timeArchived: session.time.archived,
+    }
+  }
+
+  const load = async (cursor?: string) => {
+    const sessionApi = globalSDK.client?.experimental?.session
+    if (!sessionApi) return
+    const current = ++generation
+    if (cursor) setLoadingMore(true)
+    else setLoading(true)
+    setError(undefined)
+    try {
+      const result = await sessionApi.list({
+        roots: true,
+        limit: 30,
+        cursor,
+        agent: props.scope === "make" ? "octo_make" : "octo_insight",
+        order: "updated",
+      })
+      if (current !== generation) return
+      const projects = projectMap()
+      const items = ((result.data ?? []) as Session[])
+        .map((session) => toSidebarSession(session, projects))
+        .filter((session): session is SidebarSession => !!session)
+      setSessions((previous) => {
+        if (!cursor) return items
+        const seen = new Set(previous.map((session) => session.id))
+        return [...previous, ...items.filter((session) => !seen.has(session.id))]
+      })
+      setNextCursor(result.response.headers.get("x-next-cursor") ?? undefined)
+    } catch (err) {
+      if (current !== generation) return
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (current === generation) {
+        setLoading(false)
+        setLoadingMore(false)
+      }
+    }
+  }
+
+  createEffect(() => {
+    if (!sidebar.ready() || !sidebar.enabled(props.scope)) return
+    sidebar.recentVersion?.()
+    sidebar.bootstrap()
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => void load(), 150)
+    onCleanup(() => {
+      if (timer) clearTimeout(timer)
+    })
+  })
+
+  return (
+    <Show when={sessions().length > 0 || loading() || error()}>
+      <CollapsibleSectionLabel collapsed={collapsed()} onToggle={() => setCollapsed((value) => !value)}>
+        最近
+      </CollapsibleSectionLabel>
+      <Show when={!collapsed()}>
+        <div class="flex flex-col pl-4">
+          <Show when={loading() && sessions().length === 0}>
+            <div class="px-3 py-1 text-[11px]" style={{ color: "#999" }}>加载中…</div>
+          </Show>
+          <For each={sessions()}>
+            {(session) => (
+              <SessionRow
+                session={session}
+                groups={sidebar.summary(session.projectId, props.scope)?.data?.groups.items}
+                scope={props.scope}
+                routeBase={props.routeBase}
+              />
+            )}
+          </For>
+          <Show when={nextCursor()}>
+            <button
+              type="button"
+              class="px-3 py-1 text-left text-[11px] hover:underline disabled:opacity-40"
+              style={{ color: "#0A59F7" }}
+              disabled={loadingMore()}
+              onClick={() => void load(nextCursor())}
+            >
+              {loadingMore() ? "加载中…" : "显示更多"}
+            </button>
+          </Show>
+          <Show when={error()}>
+            <div class="px-3 py-1 text-[11px]" style={{ color: "#C7254E" }}>{error()}</div>
+          </Show>
+        </div>
+      </Show>
+    </Show>
+  )
+}
+
+function UngroupedGroupSection(props: {
   summary: GlobalSidebarProjectsSummaryResponse
   scope: V2Scope
   routeBase: string
 }) {
   const sidebar = useGlobalSidebar()
-  const [collapsed, setCollapsed] = createSignal(false)
+  const [open, setOpen] = createSignal(true)
   const sections = ["pinned", "scheduled", "recent"] as const
   const sessions = createMemo(() => {
     const seen = new Set<string>()
@@ -1098,48 +1251,66 @@ function RootSessionsSection(props: {
   }
   return (
     <Show when={sessions().length > 0}>
-      <CollapsibleSectionLabel collapsed={collapsed()} onToggle={() => setCollapsed((value) => !value)}>
-        最近
-      </CollapsibleSectionLabel>
-      <Show when={!collapsed()}>
-        <div class="flex flex-col pl-4">
-          <For each={sessions()}>
-            {(session) => {
-              const section =
-                session.section === "pinned" || session.section === "scheduled" ? session.section : "recent"
-              const page = () => props.summary[section]
-              return (
-                <SessionRow
-                  session={session}
-                  groups={props.summary.groups.items}
-                  siblings={page().items}
-                  scope={props.scope}
-                  routeBase={props.routeBase}
-                  onReorder={async (ids) => {
-                    await sidebar.reorderSessions({
-                      scope: props.scope,
-                      projectId: props.summary.project.id,
-                      section,
-                      sessionIds: ids,
-                    })
-                  }}
-                />
-              )
-            }}
-          </For>
-          <Show when={hasMore()}>
-            <button
-              type="button"
-              class="px-3 py-1 text-left text-[11px] hover:underline"
-              style={{ color: "#0A59F7" }}
-              disabled={loadingMore()}
-              onClick={() => void loadMore()}
-            >
-              {loadingMore() ? "加载中…" : "显示更多"}
-            </button>
-          </Show>
+      <div class="relative flex flex-col" data-ungrouped-group>
+        <div class="group relative flex items-center rounded-[8px] transition-colors hover:bg-black/5">
+          <button
+            type="button"
+            class="flex h-[32px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5"
+            style={{ color: "rgba(0,0,0,0.9)" }}
+            onClick={() => setOpen((value) => !value)}
+          >
+            <div class="flex min-w-0 flex-1 items-center gap-2">
+              <Icon name="bubble-group" size="normal" class="shrink-0" style={{ color: "rgba(0,0,0,0.6)" }} />
+              <span class="min-w-0 truncate font-medium">未分组</span>
+              <Icon
+                name={open() ? "chevron-down" : "chevron-right"}
+                size="small"
+                class="shrink-0"
+                style={{ color: "rgba(0,0,0,0.45)" }}
+              />
+            </div>
+          </button>
         </div>
-      </Show>
+        <Show when={open()}>
+          <div class="flex flex-col pl-4">
+            <For each={sessions()}>
+              {(session) => {
+                const section =
+                  session.section === "pinned" || session.section === "scheduled" ? session.section : "recent"
+                const page = () => props.summary[section]
+                return (
+                  <SessionRow
+                    session={session}
+                    groups={props.summary.groups.items}
+                    siblings={page().items}
+                    scope={props.scope}
+                    routeBase={props.routeBase}
+                    onReorder={async (ids) => {
+                      await sidebar.reorderSessions({
+                        scope: props.scope,
+                        projectId: props.summary.project.id,
+                        section,
+                        sessionIds: ids,
+                      })
+                    }}
+                  />
+                )
+              }}
+            </For>
+            <Show when={hasMore()}>
+              <button
+                type="button"
+                class="px-3 py-1 text-left text-[11px] hover:underline"
+                style={{ color: "#0A59F7" }}
+                disabled={loadingMore()}
+                onClick={() => void loadMore()}
+              >
+                {loadingMore() ? "加载中…" : "显示更多"}
+              </button>
+            </Show>
+          </div>
+        </Show>
+      </div>
     </Show>
   )
 }
@@ -1332,19 +1503,21 @@ function ProjectBlock(props: {
     }
   }
 
-  const createGroup = async () => {
+  const createGroup = () => {
     if (busy()) return
-    const name = window.prompt("新建分组")?.trim()
-    if (!name) return
     setMenuOpen(false)
-    setBusy(true)
-    try {
-      await sidebar.createGroup(props.project.id, props.scope, name)
-    } catch (err) {
-      reportError("新建分组失败", err)
-    } finally {
-      setBusy(false)
-    }
+    dialog.show(() => (
+      <DialogCreateGroup
+        existingNames={entry()?.data?.groups.items.map((group) => group.name) ?? []}
+        onCreate={async (name) => {
+          try {
+            await sidebar.createGroup(props.project.id, props.scope, name)
+          } catch (err) {
+            reportError("新建分组失败", err)
+          }
+        }}
+      />
+    ))
   }
 
   const relocate = async () => {
@@ -1384,18 +1557,25 @@ function ProjectBlock(props: {
     }
   }
 
-  const rename = async () => {
-    const value = window.prompt("修改项目显示名", projectName(props.project))
-    if (value === null) return
+  const rename = () => {
     setMenuOpen(false)
-    setBusy(true)
-    try {
-      await sidebar.updateProject(props.project.id, { displayName: value.trim() })
-    } catch (err) {
-      reportError("重命名项目失败", err)
-    } finally {
-      setBusy(false)
-    }
+    dialog.show(() => (
+      <DialogCreateGroup
+        title="修改项目显示名"
+        actionLabel="保存"
+        label="项目显示名"
+        placeholder="请输入项目显示名"
+        entityLabel="项目"
+        initialName={projectName(props.project)}
+        onCreate={async (value) => {
+          try {
+            await sidebar.updateProject(props.project.id, { displayName: value.trim() })
+          } catch (err) {
+            reportError("重命名项目失败", err)
+          }
+        }}
+      />
+    ))
   }
 
   const remove = async () => {
@@ -1547,111 +1727,121 @@ function ProjectBlock(props: {
           void platform.openPath?.(props.project.path)
         }}
       />
-      <Show when={menuOpen() && menuMode() === "full"}>
-        <div class="absolute right-0 top-[32px] z-20 flex w-[168px] flex-col rounded-[8px] border border-black/10 bg-white p-1 shadow-lg">
-          <button
-            type="button"
-            class="flex h-[30px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+      <V2ContextMenu
+        show={menuOpen() && menuMode() === "full"}
+        x={menuPoint().x}
+        y={menuPoint().y}
+        onClose={() => setMenuOpen(false)}
+      >
+        <V2MenuItem
+          label="新建对话"
+          icon={<Icon name="new-session" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
+          onClick={() => {
+            setMenuOpen(false)
+            conversation.startNew({ projectId: props.project.id, directory: props.project.path })
+          }}
+        />
+        <V2MenuItem
+          label="归档到代码仓"
+          icon={<Icon name="archive" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
+          onClick={() => {
+            setMenuOpen(false)
+            dialog.show(() => <DialogProjectOnboarding onSelect={() => {}} />)
+          }}
+        />
+        <V2MenuItem
+          label="查看文件夹地址"
+          icon={<Icon name="folder" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
+          onClick={() => {
+            setMenuOpen(false)
+            void platform.openPath?.(props.project.path)
+          }}
+        />
+        <V2MenuSeparator />
+        <V2MenuItem
+          label="新建分组"
+          icon={<Icon name="bubble-group" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
+          onClick={() => void createGroup()}
+        />
+        <Show when={pathAvailable() === false}>
+          <div class="mb-1 rounded-[6px] px-2 py-1 text-[11px]" style={{ background: "rgba(245,166,35,0.12)", color: "#8A5A00" }}>
+            路径不可用：{pathReason() ?? "目录不存在或不可访问"}
+          </div>
+        </Show>
+        <Show when={checkingPath()}>
+          <div class="px-2 py-1 text-[11px]" style={{ color: "#999" }}>正在检查路径…</div>
+        </Show>
+        <V2MenuSeparator />
+        <V2MenuItem
+          label={props.project.pinned ? "取消置顶" : "置顶项目"}
+          icon={<img src={pinPng} width={18} height={18} alt="" draggable={false} />}
+          onClick={() => void togglePin()}
+        />
+        <V2MenuItem
+          label="修改显示名"
+          icon={<img src={squareAndPencilPng} width={18} height={18} alt="" draggable={false} />}
+          onClick={() => void rename()}
+        />
+        <V2MenuItem
+          label="复制路径"
+          icon={<Icon name="copy" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
+          onClick={() => {
+            setMenuOpen(false)
+            void copyPath()
+          }}
+        />
+        <V2MenuItem
+          label="重新定位"
+          icon={<Icon name="folder" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
+          onClick={() => void relocate()}
+        />
+        <V2MenuSeparator />
+        <V2MenuItem
+          label="已归档会话"
+          icon={<Icon name="archive" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
+          onClick={() => {
+            setMenuOpen(false)
+            dialog.show(() => (
+              <DialogArchivedSessions
+                projectId={props.project.id}
+                projectName={projectName(props.project)}
+                scope={props.scope}
+                routeBase={props.routeBase}
+              />
+            ))
+          }}
+        />
+        <Show when={props.onCollapseAll || props.onManageRemoved}>
+          <V2MenuSeparator />
+        </Show>
+        <Show when={props.onCollapseAll}>
+          <V2MenuItem
+            label="全部收起"
+            icon={<Icon name="collapse" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
             onClick={() => {
               setMenuOpen(false)
-              conversation.startNew({ projectId: props.project.id, directory: props.project.path })
+              props.onCollapseAll?.()
             }}
-          >
-            新建对话
-          </button>
-          <button
-            type="button"
-            class="flex h-[30px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+          />
+        </Show>
+        <Show when={props.onManageRemoved}>
+          <V2MenuItem
+            label="管理已移除项目"
+            icon={<Icon name="folder" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
             onClick={() => {
               setMenuOpen(false)
-              dialog.show(() => <DialogProjectOnboarding onSelect={() => {}} />)
+              props.onManageRemoved?.()
             }}
-          >
-            归档到代码仓
-          </button>
-          <button
-            type="button"
-            class="flex h-[30px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
-            onClick={() => {
-              setMenuOpen(false)
-              void platform.openPath?.(props.project.path)
-            }}
-          >
-            查看文件夹地址
-          </button>
-          <button
-            type="button"
-            class="flex h-[30px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
-            onClick={() => void createGroup()}
-          >
-            新建分组
-          </button>
-          <Show when={pathAvailable() === false}>
-            <div class="mb-1 rounded-[6px] px-2 py-1 text-[11px]" style={{ background: "rgba(245,166,35,0.12)", color: "#8A5A00" }}>
-              路径不可用：{pathReason() ?? "目录不存在或不可访问"}
-            </div>
-          </Show>
-          <Show when={checkingPath()}>
-            <div class="px-2 py-1 text-[11px]" style={{ color: "#999" }}>正在检查路径…</div>
-          </Show>
-          <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void togglePin()}>
-            {props.project.pinned ? "取消置顶" : "置顶项目"}
-          </button>
-          <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void rename()}>
-            修改显示名
-          </button>
-          <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void copyPath()}>
-            复制路径
-          </button>
-          <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void relocate()}>
-            重新定位
-          </button>
-          <button
-            type="button"
-            class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5"
-            onClick={() => {
-              setMenuOpen(false)
-              dialog.show(() => (
-                <DialogArchivedSessions
-                  projectId={props.project.id}
-                  projectName={projectName(props.project)}
-                  scope={props.scope}
-                  routeBase={props.routeBase}
-                />
-              ))
-            }}
-          >
-            已归档会话
-          </button>
-          <Show when={props.onCollapseAll}>
-            <button
-              type="button"
-              class="flex h-[30px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
-              onClick={() => {
-                setMenuOpen(false)
-                props.onCollapseAll?.()
-              }}
-            >
-              全部收起
-            </button>
-          </Show>
-          <Show when={props.onManageRemoved}>
-            <button
-              type="button"
-              class="flex h-[30px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
-              onClick={() => {
-                setMenuOpen(false)
-                props.onManageRemoved?.()
-              }}
-            >
-              管理已移除项目
-            </button>
-          </Show>
-          <button type="button" class="rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-black/5" onClick={() => void remove()}>
-            从侧栏移除
-          </button>
-        </div>
-      </Show>
+          />
+        </Show>
+        <V2MenuSeparator />
+        <V2MenuItem
+          label="从侧栏移除"
+          danger
+          icon={<Icon name="trash" size="normal" style={{ color: "#C7254E", "flex-shrink": "0" }} />}
+          onClick={() => void remove()}
+        />
+      </V2ContextMenu>
       <Show when={open()}>
         <div class="flex flex-col pl-3">
           <Show when={entry()?.loading && !entry()?.data}>
@@ -1806,7 +1996,7 @@ function ProjectContent(props: { summary: GlobalSidebarProjectsSummaryResponse; 
     <div class="flex flex-col">
       <DraftSection summary={props.summary} scope={props.scope} routeBase={props.routeBase} />
       <GroupSection summary={props.summary} scope={props.scope} routeBase={props.routeBase} />
-      <RootSessionsSection summary={props.summary} scope={props.scope} routeBase={props.routeBase} />
+      <UngroupedGroupSection summary={props.summary} scope={props.scope} routeBase={props.routeBase} />
       <Show
         when={
           props.summary.groups.items.length === 0 &&
@@ -1952,7 +2142,7 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
         if (generation === locateGeneration && locatingSessionId === id) locatingSessionId = undefined
       })
   })
-  const searchActive = () => searchQuery().trim().length > 0
+  const searchActive = () => SESSION_SEARCH_ENABLED && searchQuery().trim().length > 0
   const searchUpdating = () => searchLoading() || (!!boot() && boot()!.migration.state !== "done")
   const searchGroups = createMemo<SidebarSearchGroup[]>(() => {
     const groups = new Map<string, SidebarSearchGroup>()
@@ -2053,6 +2243,7 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
   })
 
   createEffect(() => {
+    if (!SESSION_SEARCH_ENABLED) return
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault()
@@ -2241,28 +2432,30 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
               <IconScheduleClock size={20} class="shrink-0" />
               <span class="truncate">定时任务</span>
             </button>
-            <button
-              type="button"
-              class="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] hover:bg-black/5"
-              title="搜索 (⌘K)"
-              aria-label="搜索"
-              style={{ background: searchOpen() ? "rgba(10,89,247,0.08)" : undefined }}
-              onClick={() => {
-                if (searchActive()) {
-                  closeSearch()
-                  return
-                }
-                setSearchOpen((value) => !value)
-              }}
-            >
-              <Icon
-                name="magnifying-glass"
-                size="normal"
-                style={{ color: searchOpen() ? "#0A59F7" : "rgba(0,0,0,0.6)" }}
-              />
-            </button>
+            <Show when={SESSION_SEARCH_ENABLED}>
+              <button
+                type="button"
+                class="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] hover:bg-black/5"
+                title="搜索 (⌘K)"
+                aria-label="搜索"
+                style={{ background: searchOpen() ? "rgba(10,89,247,0.08)" : undefined }}
+                onClick={() => {
+                  if (searchActive()) {
+                    closeSearch()
+                    return
+                  }
+                  setSearchOpen((value) => !value)
+                }}
+              >
+                <Icon
+                  name="magnifying-glass"
+                  size="normal"
+                  style={{ color: searchOpen() ? "#0A59F7" : "rgba(0,0,0,0.6)" }}
+                />
+              </button>
+            </Show>
           </div>
-          <Show when={searchOpen() || searchActive()}>
+          <Show when={SESSION_SEARCH_ENABLED && (searchOpen() || searchActive())}>
             <div class="relative mb-2">
               <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2">
                 <Icon name="magnifying-glass" size="small" style={{ color: "rgba(0,0,0,0.45)" }} />
@@ -2440,6 +2633,7 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
                     />
                   )}
                 </For>
+                <GlobalRecentSection scope={scope()} routeBase={routeBase()} />
                 <Show when={projects().length === 0 && boot()?.migration.state === "done"}>
                   <div class="px-3 py-2 text-[12px]" style={{ color: "#999" }}>暂无项目</div>
                 </Show>

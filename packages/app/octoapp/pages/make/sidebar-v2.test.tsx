@@ -61,7 +61,7 @@ function closeFloatingMenus() {
 }
 
 function clickFolderAction(container: HTMLElement, label: string) {
-  const find = () => Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+  const find = () => Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
     (button) => button.textContent?.trim() === label,
   )
   let button = find()
@@ -359,7 +359,12 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     store as unknown as ReturnType<typeof sidebarContext.useGlobalSidebar>,
   )
   const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
-    lastSessionPerTab: { setNewConversation: (scope: string, value: boolean) => newConversationCalls.push([scope, value]) },
+    lastSessionPerTab: {
+      setNewConversation: (scope: string, value: boolean) => newConversationCalls.push([scope, value]),
+      setMake: () => {},
+      setCowork: () => {},
+    },
+    projects: { open: () => {} },
     onboarding: { show: () => false },
   } as never)
   const navigateSpy = spyOn(router, "useNavigate").mockReturnValue(navigate as never)
@@ -410,7 +415,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     child: () => [{ session_status: {} }, () => {}],
   } as never)
   const paramsSpy = spyOn(router, "useParams").mockReturnValue({} as never)
-  const promptSpy = spyOn(window, "prompt").mockReturnValue("Renamed")
+  const promptSpy = spyOn(window, "prompt")
   const confirmSpy = spyOn(window, "confirm").mockReturnValue(true)
 
   const container = document.createElement("div")
@@ -419,6 +424,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   try {
     await Bun.sleep(0)
     expect(container.textContent).toContain("p1")
+    expect(container.querySelector('[data-sidebar-project="p1"]')?.textContent).not.toContain("最近")
     expect(container.querySelector('[data-sidebar-project="p1"] [aria-label="在该项目新建会话"]')?.getAttribute("class")).toContain("opacity-0")
     expect(container.querySelector('[data-sidebar-project="p1"] [aria-label="项目操作"]')?.getAttribute("class")).toContain("group-hover:opacity-100")
     pickerResult = null
@@ -505,7 +511,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
 
     openGroupFullMenu(container, "g2")
     await Bun.sleep(0)
-    const moveGroupUp = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+    const moveGroupUp = menuButtons().find(
       (button) => button.textContent?.trim() === "上移分组",
     )
     moveGroupUp!.click()
@@ -636,12 +642,13 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     const renameAction = menuButtons().find(
       (button) => button.textContent?.trim() === "重命名",
     )
+    const showsBeforeRename = dialogShows.length
     renameAction!.click()
     await Bun.sleep(0)
-    expect(renameCalls[0]).toMatchObject({ projectId: "p1", groupId: "g1", scope: "make", name: "Renamed" })
+    expect(dialogShows.length).toBe(showsBeforeRename + 1)
     openGroupFullMenu(container, "g1")
     await Bun.sleep(0)
-    const dissolveAction = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+    const dissolveAction = menuButtons().find(
       (button) => button.textContent?.trim() === "移除分组",
     )
     dissolveAction!.click()
@@ -661,66 +668,15 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(container.querySelector('[data-session-id="s1"]')).toBeNull()
     expect(navigateCalls.at(-1)).toBe("/make/s1")
 
-    container.querySelector<HTMLButtonElement>('[aria-label="搜索"]')!.click()
-    await Bun.sleep(0)
-    let searchInput = container.querySelector<HTMLInputElement>('input[placeholder="搜索项目、分组、会话"]')!
-    expect(searchInput.getAttribute("class")).not.toContain("border")
-    expect(searchInput.getAttribute("class")).toContain("bg-[rgba(0,0,0,0.03)]")
-    searchInput.value = "Old"
-    searchInput.dispatchEvent(new Event("input", { bubbles: true }))
-    await Bun.sleep(220)
-    expect(searchCalls.filter((call) => call.includeArchived === false)).toHaveLength(3)
-    expect(container.textContent).toContain("Project One")
+    // Session search entry is temporarily hidden.
+    expect(container.querySelector('[aria-label="搜索"]')).toBeNull()
+    expect(container.querySelector('input[placeholder="搜索项目、分组、会话"]')).toBeNull()
+    expect(searchCalls).toHaveLength(0)
 
-    const searchProject = container.querySelector<HTMLButtonElement>('[data-search-project="p1"] button')!
-    searchProject.click()
+    container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] > div > button')!.click()
     await Bun.sleep(0)
-    expect(container.textContent).toContain("Old Group")
-    expect(container.textContent).toContain("Old Search Session")
-    expect(store.expandedProject("p1")).toBe(false)
-
-    searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
-    await Bun.sleep(0)
-    expect(container.textContent).not.toContain("Old Search Session")
-    expect(container.querySelector('[data-session-id="s1"]')).toBeNull()
-
-    container.querySelector<HTMLButtonElement>('[aria-label="搜索"]')!.click()
-    await Bun.sleep(0)
-    searchInput = container.querySelector<HTMLInputElement>('input[placeholder="搜索项目、分组、会话"]')!
-    searchInput.value = "Old"
-    searchInput.dispatchEvent(new Event("input", { bubbles: true }))
-    await Bun.sleep(220)
-    const includeArchived = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
-    includeArchived.checked = true
-    includeArchived.dispatchEvent(new Event("change", { bubbles: true }))
-    await Bun.sleep(220)
-    expect(searchCalls.some((call) => call.includeArchived === true)).toBe(true)
-
-    container.querySelector<HTMLButtonElement>('[data-search-project="p1"] button')!.click()
-    await Bun.sleep(0)
-    const groupLoadsBefore = loadGroupCalls
-    const searchSession = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
-      button.textContent?.includes("Old Search Session"),
-    )
-    searchSession!.click()
-    await Bun.sleep(0)
-    expect(navigateCalls.at(-1)).toBe("/make/ses_search")
-    expect(store.expandedProject("p1")).toBe(true)
-    expect(store.expandedGroup("g1")).toBe(true)
-    expect(loadGroupCalls).toBeGreaterThan(groupLoadsBefore)
-    expect(touchCalls).toBe(2)
-
-    setBootstrapData({ ...bootstrap, migration: { state: "running" } })
-    container.querySelector<HTMLButtonElement>('[aria-label="搜索"]')!.click()
-    await Bun.sleep(0)
-    searchInput = container.querySelector<HTMLInputElement>('input[placeholder="搜索项目、分组、会话"]')!
-    searchInput.value = "Old"
-    searchInput.dispatchEvent(new Event("input", { bubbles: true }))
-    await Bun.sleep(220)
-    expect(container.textContent).toContain("正在更新搜索结果")
-
-    searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
-    await Bun.sleep(0)
+    expect(container.querySelector('[data-ungrouped-group]')?.textContent).toContain("未分组")
+    expect(container.querySelector('[data-ungrouped-group] [data-session-id="s1"]')).not.toBeNull()
     setActivityData({
       items: [
         {
@@ -764,9 +720,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     pickerResult = null
     openProjectFullMenu(container, "p1")
     await Bun.sleep(0)
-    expect(container.textContent).toContain("新建对话")
-    expect(container.textContent).toContain("路径不可用")
-    const projectRelocate = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+    expect(document.body.textContent).toContain("新建对话")
+    expect(document.body.textContent).toContain("路径不可用")
+    const projectRelocate = menuButtons().find(
       (button) => button.textContent?.trim() === "重新定位",
     )
     projectRelocate!.click()
@@ -778,6 +734,17 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(confirmSpy.mock.calls.length).toBeGreaterThan(confirmsBefore)
     expect(relocateCalls.at(-1)).toEqual({ id: "p1", path: "/tmp/relocated" })
+
+    openProjectFullMenu(container, "p1")
+    await Bun.sleep(0)
+    const showsBeforeCreateGroup = dialogShows.length
+    const createGroupAction = menuButtons().find(
+      (button) => button.textContent?.trim() === "新建分组",
+    )
+    createGroupAction!.click()
+    await Bun.sleep(0)
+    expect(dialogShows.length).toBe(showsBeforeCreateGroup + 1)
+    expect(promptSpy).not.toHaveBeenCalled()
 
     clickFolderAction(container, "管理已移除项目")
     await Bun.sleep(0)
@@ -804,14 +771,15 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
 
     openProjectFullMenu(container, "p1")
     await Bun.sleep(0)
-    const archivedEntry = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+    const archivedEntry = menuButtons().find(
       (button) => button.textContent?.trim() === "已归档会话",
     )
+    const showsBeforeArchived = dialogShows.length
     archivedEntry!.click()
-    expect(dialogShows).toHaveLength(2)
+    expect(dialogShows.length).toBe(showsBeforeArchived + 1)
     openProjectFullMenu(container, "p1")
     await Bun.sleep(0)
-    const blockedRemove = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+    const blockedRemove = menuButtons().find(
       (button) => button.textContent?.trim() === "从侧栏移除",
     )
     blockedRemove!.click()
@@ -838,6 +806,8 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     platformSpy.mockRestore()
     globalSyncSpy.mockRestore()
     paramsSpy.mockRestore()
+    promptSpy.mockRestore()
+    confirmSpy.mockRestore()
     try {
       languageSpy.mockRestore()
     } catch {}

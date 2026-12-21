@@ -96,6 +96,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
     const [ready, setReady] = createSignal(false)
     const [error, setError] = createSignal<string>()
     const [draftVersion, setDraftVersion] = createSignal(0)
+    const [recentVersion, setRecentVersion] = createSignal(0)
     const [activity, setActivity] = createSignal<ActivitySnapshot>({ items: [], projects: [] })
     const [summaries, setSummaries] = createStore<Record<string, SummaryEntry>>({})
     const [groupSessions, setGroupSessions] = createStore<Record<string, GroupSessionsEntry>>({})
@@ -978,6 +979,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
         event.type === "session.status" ||
         event.type === "session.idle" ||
         event.type === "session.created" ||
+        event.type === "session.updated" ||
         event.type === "session.deleted" ||
         event.type === "permission.asked" ||
         event.type === "permission.replied" ||
@@ -985,10 +987,14 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
         event.type === "question.replied" ||
         event.type === "question.rejected"
       ) {
+        if (event.type === "session.created" || event.type === "session.updated" || event.type === "session.deleted") {
+          setRecentVersion((value) => value + 1)
+        }
         scheduleActivityRefresh()
         return
       }
       if (event.type === "sidebar.project.changed") {
+        setRecentVersion((value) => value + 1)
         const properties = (event.properties ?? {}) as { projectId?: string }
         const scopes = new Set(
           Object.keys(summaries)
@@ -1005,6 +1011,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
         return
       }
       if (event.type === "sidebar.group.changed") {
+        setRecentVersion((value) => value + 1)
         const properties = (event.properties ?? {}) as { projectId?: string; scope?: string; groupId?: string }
         if (properties.groupId && properties.scope) invalidateGroup(properties.groupId, properties.scope)
         if (properties.projectId) invalidateSummary(properties.projectId)
@@ -1015,6 +1022,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
         return
       }
       if (event.type === "sidebar.mapping.changed") {
+        setRecentVersion((value) => value + 1)
         const properties = (event.properties ?? {}) as {
           projectId?: string
           scope?: string
@@ -1040,6 +1048,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
         return
       }
       if (event.type === "sidebar.session.changed") {
+        setRecentVersion((value) => value + 1)
         const properties = (event.properties ?? {}) as { projectId?: string; scope?: string; sessionId?: string }
         if (properties.sessionId && properties.scope) {
           invalidateGroupsForSession(properties.sessionId, properties.scope)
@@ -1067,6 +1076,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       bootstrap,
       ready,
       draftVersion,
+      recentVersion,
       activity,
       refreshActivity,
       error,

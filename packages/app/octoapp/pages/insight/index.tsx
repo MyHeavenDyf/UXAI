@@ -88,6 +88,7 @@ import {
   enqueueDraftSave,
   flushDraft,
   getDraftQueueState,
+  hasActiveDraftWork,
   markDraftConflict,
   setDraftQueueState,
   type DraftSaver,
@@ -97,7 +98,7 @@ import { restoreFailedSend } from "@/utils/draft-failed-send"
 import { mapSessionToGroupWithRetry } from "@/utils/session-group-retry"
 import { resolveConversationSendTarget } from "@/utils/conversation-send-target"
 import { createComposerSendGuard } from "@/utils/conversation-send-snapshot"
-import { restoreDraftParts } from "@/utils/draft-restore"
+import { isLocalOnlyDraft, resolveDraftRestore } from "@/utils/draft-restore"
 import { ResultViewer } from "./components/result-viewer/index"
 import { createTabStore } from "./components/result-viewer/tab-store"
 import { materializeUriCardToOutputs } from "./utils/local-resource"
@@ -1133,7 +1134,7 @@ function InsightContent() {
     setPrompt(text)
   }
 
-  async function loadDraftTarget(target: InsightDraftTarget) {
+  async function loadDraftTarget(target: InsightDraftTarget, retry = false) {
     const generation = target.generation
     const alive = () => !draftDisposed && currentTarget === target && generation === target.generation
     const seedDoc = target.lastDoc
@@ -1150,7 +1151,11 @@ function InsightContent() {
         return undefined
       }
     }
-    if (target.explicitDraft && target.draftId) {
+    // A draft that only exists in localStorage has never been saved to the
+    // server. Reading it would always 400/404 and is pure console noise; go
+    // straight to the local restore/save path instead.
+    const localOnly = isLocalOnlyDraft(readStoredDraft(draftStorageKey(target)), target.draftId)
+    if (!localOnly && target.explicitDraft && target.draftId) {
       draft = await load(target.draftId)
       if (!draft && !draftLoadFailed && target.sessionId) {
         try {
@@ -1160,7 +1165,7 @@ function InsightContent() {
           if (!isMissing(error)) draftLoadFailed = true
         }
       }
-    } else if (target.sessionId) {
+    } else if (!localOnly && target.sessionId) {
       try {
         const list = await sidebar.listDrafts({ scope: "insight", sessionId: target.sessionId, includeEmpty: true, limit: 1 })
         if (list?.items[0]) draft = await load(list.items[0].id)
@@ -1248,17 +1253,17 @@ function InsightContent() {
       const localHasContent =
         !!local &&
         (!!local.content.doc || local.content.text.trim().length > 0 || local.attachments.length > 0)
-      let useLocal = false
-      if (local && localHasContent && (local.pending || serverEmpty)) {
-        useLocal = true
-        if (local.pending && local.revision !== undefined && local.revision !== Number(draft.revision)) {
-          markDraftConflict(key)
-          showInsightNotice("error", "草稿已在其他位置更新，当前输入已保留在本地，请复制后刷新重试")
-        }
-      }
-
-      const restored = restoreDraftParts({
-        useLocal,
+      const queueState = getDraftQueueState(key)
+      const restored = resolveDraftRestore({
+        serverRevision: Number(draft.revision),
+        queueRevision: queueState?.revision,
+        localRevision: local?.revision,
+        localPending: local?.pending === true,
+        localHasContent,
+        serverEmpty,
+        queueConflict: queueState?.conflict === true,
+        queueBusy: hasActiveDraftWork(key),
+        hasLocal: !!local,
         local: local
           ? {
               doc: local.content.doc as InsightPromptDoc | undefined,
@@ -1271,13 +1276,28 @@ function InsightContent() {
         serverAttachments: serverAtts,
         fromText: (value) => docJSONFromPlainText(value) as InsightPromptDoc,
       })
+      if (restored.needsReload) {
+        if (!retry) return loadDraftTarget(target, true)
+        if (!local) {
+          target.loading = false
+          target.blocked = false
+          return
+        }
+      }
+      if (restored.conflict) {
+        markDraftConflict(key)
+        if (local?.pending && local.revision !== Number(draft.revision)) {
+          showInsightNotice("error", "草稿已在其他位置更新，当前输入已保留在本地，请复制后刷新重试")
+        }
+      }
+
       const doc = restored.doc
       const text = restored.text
       const atts = restored.attachments
       applyDraftContent(target, doc, text, atts)
       target.loading = false
       target.blocked = false
-      if (useLocal && local?.pending && !getDraftQueueState(key)?.conflict) {
+      if (restored.useLocal && local?.pending && !restored.conflict) {
         enqueueDraftSave(makeDraftSnapshot(target, doc, atts), draftSaver, 0)
       }
       return

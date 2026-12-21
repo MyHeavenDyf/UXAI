@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { consumePendingSessionJump, createSessionOpener, sameDirectory } from "./open-session"
+import { consumePendingSessionJump, createSessionOpener, hasPendingSessionJump, sameDirectory } from "./open-session"
 
 // 记录调用顺序的依赖(不替身实现:被测的就是 createSessionOpener 自己的编排)
 const recorder = (current?: string) => {
@@ -78,5 +78,14 @@ describe("createSessionOpener", () => {
     expect(consumePendingSessionJump("/work/c", "ses_1")).toBe(false)
     expect(consumePendingSessionJump("/work/b", "ses_1", Date.now() + 31_000)).toBe(false)
     expect(consumePendingSessionJump("/work/b", "ses_1")).toBe(true)
+  })
+
+  test("peeks at a pending jump without consuming it", () => {
+    const { deps } = recorder("/work/a")
+    createSessionOpener(deps)({ sessionID: "ses_1", directory: "/work/b", module: "make" })
+    expect(hasPendingSessionJump("/work/b")).toBe(true)
+    expect(hasPendingSessionJump("/work/c")).toBe(false)
+    expect(consumePendingSessionJump("/work/b", "ses_1")).toBe(true)
+    expect(hasPendingSessionJump("/work/b")).toBe(false)
   })
 })

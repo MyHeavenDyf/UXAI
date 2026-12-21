@@ -504,6 +504,20 @@ export function flushAllDrafts() {
   for (const key of entries.keys()) void flushDraft(key)
 }
 
+/** True while the queue has unsaved, in-flight, syncing, retrying or consuming work. */
+export function hasActiveDraftWork(key: string) {
+  const entry = entries.get(key)
+  if (!entry) return false
+  return (
+    entry.dirty ||
+    entry.inflight !== undefined ||
+    entry.syncPending ||
+    entry.retries > 0 ||
+    entry.timer !== undefined ||
+    entry.consume !== undefined
+  )
+}
+
 export function hasDraftConflict(key: string) {
   return states.get(key)?.conflict === true
 }

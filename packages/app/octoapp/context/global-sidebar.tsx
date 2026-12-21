@@ -23,16 +23,31 @@ export const { use: useGlobalSidebar, provider: GlobalSidebarProvider } = create
     const [viewRevision, setViewRevision] = createSignal(0)
     const expandedProject = (id: string) => view.expandedProjects.includes(id)
     const setProjectExpanded = (id: string, open: boolean) => {
-      setView("expandedProjects", (ids) => (open ? (ids.includes(id) ? ids : [...ids, id]) : ids.filter((item) => item !== id)))
+      const ids = view.expandedProjects
+      if (open) {
+        if (ids.includes(id)) return
+        setView("expandedProjects", [...ids, id])
+      } else {
+        if (!ids.includes(id)) return
+        setView("expandedProjects", ids.filter((item) => item !== id))
+      }
       setViewRevision((value) => value + 1)
     }
     const collapseAllProjects = () => {
+      if (view.expandedProjects.length === 0) return
       setView("expandedProjects", [])
       setViewRevision((value) => value + 1)
     }
     const expandedGroup = (id: string) => view.expandedGroups.includes(id)
     const setGroupExpanded = (id: string, open: boolean) => {
-      setView("expandedGroups", (ids) => (open ? (ids.includes(id) ? ids : [...ids, id]) : ids.filter((item) => item !== id)))
+      const ids = view.expandedGroups
+      if (open) {
+        if (ids.includes(id)) return
+        setView("expandedGroups", [...ids, id])
+      } else {
+        if (!ids.includes(id)) return
+        setView("expandedGroups", ids.filter((item) => item !== id))
+      }
       setViewRevision((value) => value + 1)
     }
     const recentProjects = () => view.recentProjects
