@@ -32,6 +32,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { elapsedMs, PerfPrefix, perfInfo } from "@/util/perf"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
+import { recordLoopEnd, recordLoopStart } from "@/util/loop-trace"
 import { zod as effectZod } from "@/util/effect-zod"
 import { withStatics } from "@/util/schema"
 import * as Reconnect from "./reconnect"
@@ -530,6 +531,26 @@ export const layer = Layer.effect(
           ...mcp.environment,
         },
       })
+      // spawn 归因:SDK 内部 import spawn 自行创建进程(不经我们的 spawner),
+      // Windows+杀毒下同步 CreateProcess 实测冻结主线程 13-17s。transport.start()
+      // 的同步段就是进程创建——外层计时入环:loop.lag 的 GAP 紧跟 ">mcp:spawn"
+      // 即坐实该 server 是停顿源。startMs 含 npx 异步就绪等待(不冻结循环),
+      // 与同步冻结由环内 cp:spawn 子对区分(被冻结时子对的 < 结束记录延后)。
+      const startLabel = `mcp:spawn(${key}:${cmd})`
+      const originalStart = transport.start.bind(transport)
+      transport.start = async () => {
+        recordLoopStart(startLabel)
+        const startedAt = Date.now()
+        try {
+          return await originalStart()
+        } finally {
+          const startMs = Date.now() - startedAt
+          recordLoopEnd(startLabel, startMs)
+          if (startMs >= 2_000) {
+            log.warn("[OCTO-PERF][MCP] event=mcp.spawn.slow", { key, command: mcp.command, cwd, startMs })
+          }
+        }
+      }
       transport.stderr?.on("data", (chunk: Buffer) => {
         log.info(`mcp stderr: ${chunk.toString()}`, { key })
       })

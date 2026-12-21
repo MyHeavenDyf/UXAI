@@ -190,6 +190,12 @@ export async function openapiHono() {
 export let url: URL
 
 export async function listen(opts: ListenOptions): Promise<Listener> {
+  // 诊断自标识:日志出现这一行 = 构建含全套 [OCTO-PERF] 仪器(改仪器时同步
+  // 递增 diagVersion)。远程日志对账先看这行,避免「包版本无法判定」的空转。
+  log.info("[OCTO-PERF][BOOT] diagVersion=1 modules=health,fs,fetch,stdio,cp,mcp,db,loop-trace", {
+    platform: process.platform,
+    runtime: process.version,
+  })
   const selected = select()
   const inner: Listener =
     selected.backend === "effect-httpapi" ? await listenHttpApi(opts, selected) : await listenLegacy(opts)
