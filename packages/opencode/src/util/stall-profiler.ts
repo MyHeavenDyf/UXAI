@@ -103,7 +103,7 @@ export function captureStall(maxMs: number) {
 }
 
 // ── profile 解析 ─────────────────────────────────────────────
-function summarizeBoundaryStacks(profile: Profile, originWallMs: number, stallBeginMs: number, nowMs: number): string {
+export function summarizeBoundaryStacks(profile: Profile, originWallMs: number, stallBeginMs: number, nowMs: number): string {
   const nodes = new Map<number, ProfileNode>()
   for (const node of profile.nodes) nodes.set(node.id, node)
   const parent = new Map<number, number>()
@@ -139,26 +139,40 @@ function summarizeBoundaryStacks(profile: Profile, originWallMs: number, stallBe
     return frames.join(" <- ")
   }
 
-  // 停顿开始前的最后一个采样 = 发起阻塞调用的栈;停顿期间若有采样(CPU 型
-  // 阻塞)取首个;恢复后的最后采样 = 接续者。
+  // 停顿开始前的最后一个采样 = 发起阻塞调用的栈。停顿期间输出「频次 top 栈」:
+  // 首采样会被窗口内偶发的普通操作污染(2026-12-21 实测 DURING=spawn 的两次
+  // 捕获全是 80-530ms 常规创建,与停顿无关——spawn.slow 零命中直接反证),
+  // 频次最高的栈才代表整个停顿期间主线程真正卡住的位置。判读:频次栈稳定
+  // (同一函数反复出现)=代码阻塞,直接点名;栈分布随机(每次捕获不同)=
+  // 外部冻结(EDR 挂起/换页)签名,代码无解走排除项;窗口零采样=采样线程
+  // 也被冻结=进程级挂起签名。
   let preIndex = -1
   for (let i = 0; i < samples.length; i++) {
     if (absMs[i]! <= stallBeginMs) preIndex = i
     else break
   }
-  let duringIndex = -1
+
+  const windowStacks = new Map<string, number>()
+  let windowSamples = 0
   for (let i = 0; i < samples.length; i++) {
     if (absMs[i]! > stallBeginMs && absMs[i]! < nowMs) {
-      duringIndex = i
-      break
+      windowSamples++
+      const rendered = render(i)
+      windowStacks.set(rendered, (windowStacks.get(rendered) ?? 0) + 1)
     }
   }
-  const postIndex = samples.length - 1
+  const dominant = [...windowStacks.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3)
 
   const parts: string[] = []
   if (preIndex >= 0) parts.push(`PRE ${render(preIndex)}`)
-  if (duringIndex >= 0) parts.push(`DURING ${render(duringIndex)}`)
-  if (postIndex >= 0 && postIndex !== preIndex && postIndex !== duringIndex) parts.push(`POST ${render(postIndex)}`)
+  if (windowSamples === 0) {
+    parts.push("(no samples in window — process suspended or profiler off)")
+  } else {
+    parts.push(
+      `DOMINANT ${windowSamples}samples: ` +
+        dominant.map(([stack, count]) => `${stack} ×${count}`).join(" | "),
+    )
+  }
   return parts.join(" || ") || "(boundary samples not found)"
 }
 
