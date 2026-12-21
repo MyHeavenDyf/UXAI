@@ -1074,6 +1074,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // 主链路阶段打点用;干跑路径不传。
       step?: number
     }) {
+      // 注入埋点用:上下文准备任务总耗时从进入 prepareRequest 起算
+      const prepareStartedAt = performance.now()
       const lastUserMsg = input.messages.findLast((message) => message.info.role === "user")
       const traceFields = { sessionID: input.session.id, step: input.step }
       const { tools, deferred } = yield* traceStage(
@@ -1111,6 +1113,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // 注入为合并块:个人记忆(所有项目,scope=personal 提取)+ 项目记忆(当前目录);
       // memory.personal=false 时只注入项目段。索引预算按模型上下文动态收缩
       // (不超过窗口 1/8,下限 300 tokens,个人段优先保留)。
+      const memoryStartedAt = performance.now()
       const memory = !MemoryStore.disabled(memCfg) &&
         input.agent.hidden !== true &&
         input.agent.mode !== "subagent" &&
@@ -1173,6 +1176,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             sessionID: input.session.id,
             model: `${input.model.providerID}/${input.model.id}`,
             memoryTokens: Token.estimate(memory),
+            // 注入段同步耗时 + 上下文准备任务到注入时刻的总耗时(不含埋点自身写盘)
+            injectDurationMs: elapsedMs(memoryStartedAt),
+            prepareDurationMs: elapsedMs(prepareStartedAt),
             system,
             modelMsgs,
             activeTools,

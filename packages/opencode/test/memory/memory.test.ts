@@ -3531,3 +3531,41 @@ describe("记忆开关写入不触发实例销毁(仅 memory 字段)", () => {
     expect(MemoryConfigReload.needsInstanceDisposal(["provider"])).toBe(true)
   })
 })
+
+describe("注入埋点: 记忆注入耗时占上下文准备任务的比例", () => {
+  test("OCTO_MEMORY_DEBUG 打开时 dump 头部记录注入段耗时/准备总耗时/占比;关闭时不落盘", async () => {
+    const { Effect } = await import("effect")
+    const { MemoryDebug } = await import("@/memory/debug")
+    const { tmpdir } = await import("../fixture/fixture")
+    await using tmp = await tmpdir()
+    const input = {
+      sessionID: "ses_inject_timing",
+      model: "test/model",
+      memoryTokens: 12,
+      system: ["sys"],
+      modelMsgs: [],
+      activeTools: {},
+      injectDurationMs: 4,
+      prepareDurationMs: 20,
+    }
+    process.env.OCTO_MEMORY_DEBUG = "0"
+    process.env.OCTO_MEMORY_DEBUG_DIR = tmp.path
+    await Effect.runPromise(MemoryDebug.dumpInject(input))
+    expect(fs.readdirSync(tmp.path)).toEqual([])
+
+    process.env.OCTO_MEMORY_DEBUG = "1"
+    try {
+      await Effect.runPromise(MemoryDebug.dumpInject(input))
+      const [sessionDir] = fs.readdirSync(tmp.path)
+      const [file] = fs.readdirSync(path.join(tmp.path, sessionDir))
+      const content = fs.readFileSync(path.join(tmp.path, sessionDir, file), "utf8")
+      expect(content).toContain("inject duration: 4 ms")
+      expect(content).toContain("prepare duration:20 ms")
+      expect(content).toContain("inject share:    20%")
+    } finally {
+      // preload 对整个测试进程设置了 OCTO_MEMORY_DEBUG=0,恢复原值而非删除
+      process.env.OCTO_MEMORY_DEBUG = "0"
+      delete process.env.OCTO_MEMORY_DEBUG_DIR
+    }
+  })
+})
