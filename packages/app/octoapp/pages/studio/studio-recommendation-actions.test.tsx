@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
-import { createComponent, createRoot } from "solid-js"
+import { createComponent, createRoot, createSignal } from "solid-js"
 import { createStore } from "solid-js/store"
 import { render } from "solid-js/web"
 import { createRecommendationMode } from "./studio-recommendation-mode"
@@ -248,6 +248,36 @@ test("hovering the Seedream 5.0 Pro badge opens the doodle-edit popover and it s
   } finally { value.dispose() }
 })
 
+test("the doodle-edit popover keeps the uploaded reference images expanded while the pointer moves up into it", async () => {
+  const value = setup("seedream-5-pro")
+  try {
+    value.setState("enabled", false)
+    value.setState("assets", [
+      { id: "a", name: "a.png", mime: "image/png", dataUrl: "https://example.test/a.png" },
+      { id: "b", name: "b.png", mime: "image/png", dataUrl: "https://example.test/b.png" },
+    ])
+    const stack = value.container.querySelector<HTMLElement>(".studio-composer-ref-stack")!
+    expect(stack.classList.contains("expanded")).toBe(false)
+    // 悬停第二张图片的徽标：图片展开并显示涂鸦编辑弹框
+    const badge = value.container.querySelectorAll<HTMLElement>(".studio-composer-ref-edit-badge")[1]!
+    badge.dispatchEvent(new MouseEvent("mouseenter"))
+    expect(stack.classList.contains("expanded")).toBe(true)
+    expect(value.container.querySelector(".studio-composer-ref-edit-popover")).not.toBeNull()
+    expect(value.container.querySelector(".studio-composer-ref-upload-float")).toBeNull()
+    // 鼠标从图片往上移向弹出框时会离开 stack：弹出框打开期间图片保持展开，位置不会对不上
+    stack.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false }))
+    expect(stack.classList.contains("expanded")).toBe(true)
+    expect(value.container.querySelector(".studio-composer-ref-edit-popover")).not.toBeNull()
+    expect(value.container.querySelector(".studio-composer-ref-add")).not.toBeNull()
+    // 移出弹出框后延迟收起，图片才收回
+    value.container.querySelector<HTMLElement>(".studio-composer-ref-edit-popover")!.dispatchEvent(new MouseEvent("mouseleave"))
+    await Bun.sleep(200)
+    expect(value.container.querySelector(".studio-composer-ref-edit-popover")).toBeNull()
+    expect(stack.classList.contains("expanded")).toBe(false)
+    expect(value.container.querySelector(".studio-composer-ref-upload-float")).not.toBeNull()
+  } finally { value.dispose() }
+})
+
 test("clicking the doodle-edit button hands the reference image to the host page", () => {
   const value = setup("seedream-5-pro")
   try {
@@ -290,12 +320,14 @@ test("the doodle dialog renders the title/close header, the reference image, the
       expect(zoomChildren.map((node) => node.classList.contains("studio-doodle-edit-zoom-divider"))).toEqual([false, true, false, true, false])
       // 中间是可以直接输入缩放百分比的输入框
       expect(zoomChildren[2]?.querySelector(":scope > input.studio-doodle-edit-zoom-input")).not.toBeNull()
-      // 画布下方（body 内、画布层之后）是提示词输入框一行：上面是 contenteditable 富文本输入框
-      // （空内容时后面跟着占位提示层），下面是控件行（图片设置、分辨率下拉、发送按钮），永不与文字重叠
+      // 画布下方（body 内、画布层之后）是提示词输入框一行：输入框和占位提示（空内容时显示）放在同一个容器里
+      // （单行时占位提示不会超出输入框、排到右侧的按钮下面）；控件行（图片设置、分辨率下拉、发送按钮）与这个容器并列，
+      // 永不与文字重叠
       const promptRow = container.querySelector(".studio-doodle-edit-body > .studio-doodle-edit-prompt-row")
-      const prompt = promptRow?.querySelector<HTMLElement>(":scope > [contenteditable].studio-doodle-edit-prompt")
+      const field = promptRow?.querySelector(":scope > .studio-doodle-edit-prompt-field")
+      const prompt = field?.querySelector<HTMLElement>(":scope > [contenteditable].studio-doodle-edit-prompt")
       expect(prompt).not.toBeNull()
-      expect(promptRow?.querySelector(":scope > .studio-doodle-edit-prompt-placeholder")?.textContent).toBe("描述你想如何调整图片")
+      expect(field?.querySelector(":scope > .studio-doodle-edit-prompt-placeholder")?.textContent).toBe("描述你想如何调整图片")
       const controls = promptRow?.querySelector(".studio-doodle-edit-prompt-controls")!
       // 控件行里从左到右依次是：图片设置、分辨率下拉、发送按钮
       expect(
@@ -405,7 +437,7 @@ test("uploading an image in the doodle dialog switches to the select tool, so th
         image: { id: "portrait", name: "portrait.final.png", mime: "image/png", dataUrl: "https://example.test/portrait.png" },
         onClose: () => {},
       }), container)
-      // 记录上传图片被画在底图上的位置（drawImage(图片, x, y, 301, 201)：参考图和框选缩略图按别的尺寸绘制，不会混进来），
+      // 记录上传图片被画在底图上的位置（上传的图片按原图区域的 82% 绘制，宽高都小于参考图的 301×201，不会混进来），
       // 并补上测试环境缺少的绘制方法
       const uploads: number[][] = []
       const getContext = HTMLCanvasElement.prototype.getContext
@@ -415,7 +447,7 @@ test("uploading an image in the doodle dialog switches to the select tool, so th
           get: (target, property) =>
             property === "drawImage"
               ? (...args: unknown[]) => {
-                  if (args[3] === 301 && args[4] === 201) uploads.push([args[1] as number, args[2] as number])
+                  if (typeof args[3] === "number" && typeof args[4] === "number" && args[3] < 301 && args[4] < 201) uploads.push([args[1] as number, args[2] as number])
                 }
               : typeof property === "string" && !(property in target)
                 ? () => {}
@@ -439,23 +471,31 @@ test("uploading an image in the doodle dialog switches to the select tool, so th
         const file = new File(["image"], "upload.png", { type: "image/png" })
         Object.defineProperty(input, "files", { configurable: true, value: [file] })
         input.dispatchEvent(new Event("change"))
-        for (let attempt = 0; attempt < 60 && !uploads.length; attempt++) await Bun.sleep(20)
-        // 图片不放大，完整显示在图片容器中央（容器 588×500：左边距 (588-301)/2，上边距 (500-201)/2）
-        expect(uploads.at(-1)).toEqual([(588 - 301) / 2, (500 - 201) / 2])
+        // 参考图和上传的图片在这个测试里都是 301×201，上传完成后工具会切到选择工具
+        for (let attempt = 0; attempt < 60 && !select!.classList.contains("active"); attempt++) await Bun.sleep(20)
+        // 参考图是 301×201，在最大 588×500 的图片容器里按原尺寸居中显示：x (588-301)/2、y (500-201)/2。
+        // 上传的图片不放大，最大占参考图区域（图片容器）宽高的 82%，并在这个区域中央显示
+        const uploadWidth = 301 * 0.82
+        const uploadHeight = 201 * 0.82
+        const uploadX = (588 - 301) / 2 + (301 - uploadWidth) / 2
+        const uploadY = (500 - 201) / 2 + (201 - uploadHeight) / 2
+        expect(uploads.at(-1)![0]).toBeCloseTo(uploadX)
+        expect(uploads.at(-1)![1]).toBeCloseTo(uploadY)
         // 上传后切换到选择工具：图片处于选中状态，显示选中框和缩放手柄
         expect(select!.classList.contains("active")).toBe(true)
         expect(rectSelect!.classList.contains("active")).toBe(false)
 
-        // 按住图片中央拖动 60×40：图片跟着移动（画布在页面上的位置是 (100,100)，图片容器在画布内偏移 90px）
+        // 按住图片中央拖动 20×10：图片跟着移动（画布在页面上的位置是 (100,100)，图片容器在画布内偏移 90px）
         const pressX = 100 + 90 + 588 / 2
         const pressY = 100 + 500 / 2
         const at = (type: string, x: number, y: number) => canvas.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX: x, clientY: y }))
         at("pointerdown", pressX, pressY)
-        at("pointermove", pressX + 60, pressY + 40)
-        at("pointerup", pressX + 60, pressY + 40)
-        at("lostpointercapture", pressX + 60, pressY + 40)
+        at("pointermove", pressX + 20, pressY + 10)
+        at("pointerup", pressX + 20, pressY + 10)
+        at("lostpointercapture", pressX + 20, pressY + 10)
         await Bun.sleep(20)
-        expect(uploads.at(-1)).toEqual([(588 - 301) / 2 + 60, (500 - 201) / 2 + 40])
+        expect(uploads.at(-1)![0]).toBeCloseTo(uploadX + 20)
+        expect(uploads.at(-1)![1]).toBeCloseTo(uploadY + 10)
       } finally {
         canvasContext.mockRestore()
         unmount()
@@ -892,7 +932,8 @@ test("clicking a tool icon while typing text ends the text editing, like the ref
         area()!.dispatchEvent(new Event("input", { bubbles: true }))
       }
       await Bun.sleep(40)
-      await typeText("标题", 300, 150)
+      // 参考图（1080×1920）在图片容器中水平范围为 x 153.375~434.625，点击位置都在图片范围内
+      await typeText("标题", 400, 200)
       expect(area()).not.toBeNull()
       // 点击笔触工具：文字编辑结束，输入框消失；输入的文字保留下来（记入了撤销记录）
       brush!.click()
@@ -904,7 +945,7 @@ test("clicking a tool icon while typing text ends the text editing, like the ref
       await Bun.sleep(20)
       expect(area()).toBeNull()
       // 正在输入时点击发送：先结束文字编辑再导出图片，正在输入的文字也会出现在图片里
-      await typeText("说明", 200, 380)
+      await typeText("说明", 360, 460)
       container.querySelector<HTMLElement>(".studio-doodle-edit-prompt[contenteditable]")!.appendChild(document.createTextNode("换成蓝色"))
       container.querySelector<HTMLElement>(".studio-doodle-edit-prompt[contenteditable]")!.dispatchEvent(new Event("input", { bubbles: true }))
       container.querySelector<HTMLButtonElement>("button.studio-doodle-edit-prompt-send")!.click()
@@ -919,7 +960,7 @@ test("clicking a tool icon while typing text ends the text editing, like the ref
   })
 })
 
-test("the resolution select and the send button float beside a single-line prompt and move below it once the text wraps", async () => {
+test("with a single line of text the prompt sits on the left and the resolution select and send button on the right; once the text wraps they move below, and the layout does not flip back and forth while typing", async () => {
   await createRoot(async (dispose) => {
     const container = document.createElement("div")
     document.body.append(container)
@@ -930,22 +971,46 @@ test("the resolution select and the send button float beside a single-line promp
     try {
       const prompt = container.querySelector<HTMLElement>(".studio-doodle-edit-prompt[contenteditable]")!
       const row = container.querySelector<HTMLElement>(".studio-doodle-edit-prompt-row")!
-      // 测试环境没有真实布局：用内容的高度代替（行高 32px）
-      let contentHeight = 20
-      Object.defineProperty(prompt, "scrollHeight", { configurable: true, get: () => contentHeight })
+      const controls = row.querySelector<HTMLElement>(".studio-doodle-edit-prompt-controls")!
+      // 测试环境没有真实布局：行的宽度按 768 算，右侧控件占的宽度按 120 算；内容的高度按测量时输入框的宽度给出
+      // （单行排列时输入框的宽度是 768 - 120 - 8 = 640，多行排列时输入框占满整行 768）
+      Object.defineProperty(row, "clientWidth", { configurable: true, get: () => 768 })
+      Object.defineProperty(controls, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ width: 120, height: 32, top: 0, right: 120, bottom: 32, left: 0, x: 0, y: 0, toJSON: () => ({}) }),
+      })
+      let heights: Record<string, number> = { "640px": 20, "768px": 20 }
+      Object.defineProperty(prompt, "scrollHeight", { configurable: true, get: () => heights[prompt.style.width] ?? 20 })
       const single = () => row.classList.contains("single")
+      const type = async () => {
+        prompt.dispatchEvent(new Event("input", { bubbles: true }))
+        await Bun.sleep(0)
+      }
       await Bun.sleep(20)
-      expect(single()).toBe(true)
-      // 内容超过一行：分辨率和发送按钮排到输入框的下方，输入框的高度变成 3 行
-      contentHeight = 70
-      prompt.dispatchEvent(new Event("input", { bubbles: true }))
-      await Bun.sleep(0)
+      // 单行：输入框在左，分辨率和发送按钮在右（占实际需要的宽度 120px）；输入框和占位提示在同一个容器里，
+      // 所以占位提示不会超出输入框、排到按钮下面
+      expect([
+        single(),
+        prompt.parentElement?.classList.contains("studio-doodle-edit-prompt-field"),
+        row.querySelector(".studio-doodle-edit-prompt-placeholder")?.parentElement === prompt.parentElement,
+      ]).toEqual([true, true, true])
+      // 文字在单行排列的宽度下要占三行：按多行排列，输入框占满整行、高度是 3 行，控件排到输入框的下方
+      heights = { "640px": 96, "768px": 96 }
+      await type()
       expect([single(), prompt.style.height]).toEqual([false, "96px"])
-      // 内容删到只剩一行：回到输入框的右侧，输入框的高度是 1 行
-      contentHeight = 20
-      prompt.dispatchEvent(new Event("input", { bubbles: true }))
-      await Bun.sleep(0)
+      // 文字变少后，在整行宽度下能排成一行，但在单行排列的宽度（较窄）下仍要占两行：
+      // 保持多行排列（控件在下方），输入框的高度按整行宽度算是 1 行。继续输入也不会回到单行排列，所以不会来回跳动
+      heights = { "640px": 64, "768px": 32 }
+      await type()
+      expect([single(), prompt.style.height]).toEqual([false, "32px"])
+      await type()
+      expect([single(), prompt.style.height]).toEqual([false, "32px"])
+      // 文字在单行排列的宽度下也放得下了：回到单行排列，输入框的高度是 1 行
+      heights = { "640px": 20, "768px": 20 }
+      await type()
       expect([single(), prompt.style.height]).toEqual([true, "32px"])
+      // 测量时临时设置的宽度已经还原
+      expect(prompt.style.width).toBe("")
     } finally {
       unmount()
       container.remove()
@@ -1764,23 +1829,24 @@ test("the doodle text editor: Escape stops editing and removes an empty text, an
 
 test("the doodle rect-select tool picks subjects: marquee and click add numbered thumbnails to the prompt box, up to six, each with a delete icon, and send hands them over", async () => {
   // happy-dom 不会真正加载图片：用固定尺寸的图片替身，并在设置 src 后触发 load
-  // （主体物缩略图来自导出画布，依赖参考图的真实尺寸）
+  // （主体物缩略图来自导出画布，依赖参考图的真实尺寸）。图片尺寸与 588×500 的图片容器同比例，
+  // 参考图完整占据图片容器，下面的操作坐标都落在图片范围内
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, "Image")!
   Object.defineProperty(globalThis, "Image", {
     configurable: true,
     value: class extends descriptor.value {
       get width() {
-        return 1080
+        return 1176
       }
       get height() {
-        return 1920
+        return 1000
       }
       // 图片加载后的真实尺寸：导出画布和主体物的位置按它计算
       get naturalWidth() {
-        return 1080
+        return 1176
       }
       get naturalHeight() {
-        return 1920
+        return 1000
       }
       set src(_value: string) {
         queueMicrotask(() => this.dispatchEvent(new Event("load")))
@@ -1806,6 +1872,8 @@ test("the doodle rect-select tool picks subjects: marquee and click add numbered
     const icons: number[][] = []
     const numbersAt: number[][] = []
     const deleteIcons: number[][] = []
+    // 导出画布上画框选框的描边：位置、尺寸、颜色和线宽
+    const strokes: { args: number[]; color: string; width: number }[] = []
     const getContext = HTMLCanvasElement.prototype.getContext
     const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
       const context = getContext.call(this, type, options) as CanvasRenderingContext2D
@@ -1820,6 +1888,10 @@ test("the doodle rect-select tool picks subjects: marquee and click add numbered
               ? (...args: number[]) => {
                   squares.push(args)
                 }
+            : property === "strokeRect"
+              ? (...args: number[]) => {
+                  strokes.push({ args, color: String(Reflect.get(target, "strokeStyle")), width: Number(Reflect.get(target, "lineWidth")) })
+                }
             : property === "drawImage"
               ? (...args: unknown[]) => {
                   // 画标签里的图标：drawImage(图片, x, y, 14, 14)
@@ -1827,7 +1899,7 @@ test("the doodle rect-select tool picks subjects: marquee and click add numbered
                   // 画右上角的删除图标：drawImage(图片, x, y, 12, 12)
                   if (args[3] === 12) deleteIcons.push([args[1] as number, args[2] as number])
                 }
-              : property === "strokeRect" || (property === "setLineDash" && !(property in target)) || (property === "roundRect" && !(property in target))
+              : (property === "setLineDash" && !(property in target)) || (property === "roundRect" && !(property in target))
                 ? () => {}
                 : Reflect.get(target, property),
         set: (target, property, value) => {
@@ -2021,10 +2093,21 @@ test("the doodle rect-select tool picks subjects: marquee and click add numbered
       // 输入的文字排在标记后面；内容里的主体物写成 @主体N
       prompt.appendChild(document.createTextNode("把主体换成红色"))
       prompt.dispatchEvent(new Event("input", { bubbles: true }))
+      strokes.length = 0
       send.click()
       expect(requests).toHaveLength(1)
       expect(requests[0]).toMatchObject({ prompt: "@主体1@主体2@主体3@主体4@主体5把主体换成红色", resolution: "1K" })
-      // 发给模型的提示词里，主体物用坐标指定（图 1 <bbox>左 上 右 下</bbox>），不再是 @主体N
+      // 发给后端的参考图（以及会话里的输入图）在导出画布上把 5 个框选的主体物画成蓝色框线，位置与传给后端的框选范围一致
+      expect(strokes).toHaveLength(5)
+      expect(strokes.every((stroke) => stroke.color === "#0a59f7" && stroke.width === 4)).toBe(true)
+      for (const [index, stroke] of strokes.entries()) {
+        const region = requests[0]!.regions[index]!
+        expect(Math.abs(stroke.args[0]! - (region.x * 1176 + 2))).toBeLessThan(0.01)
+        expect(Math.abs(stroke.args[1]! - (region.y * 1000 + 2))).toBeLessThan(0.01)
+        expect(Math.abs(stroke.args[2]! - (region.width * 1176 - 4))).toBeLessThan(0.01)
+        expect(Math.abs(stroke.args[3]! - (region.height * 1000 - 4))).toBeLessThan(0.01)
+      }
+      // 发给模型的提示词里，主体物用坐标指定（图1<bbox>左 上 右 下</bbox>），不再是 @主体N
       expect([requests[0]!.editPrompt.includes("@主体"), (requests[0]!.editPrompt.match(/<bbox>\d+ \d+ \d+ \d+<\/bbox>/g) ?? []).length]).toEqual([false, 5])
       expect(requests[0]!.regions.map((region) => [region.index, region.name])).toEqual([
         [1, "主体1"],
@@ -2163,12 +2246,17 @@ test("doodle subject recognition: switching to the rect-select tool starts recog
       at("lostpointercapture", 590, 400)
       await Bun.sleep(20)
       expect([chips().length, chips()[0]?.title, chips()[0]?.querySelector("img")?.getAttribute("src")]).toEqual([1, "左侧弹尤克里里吐司角色", "https://example.test/toast.png"])
-      // 点在图片容器的 (500, 300)：这里已经在图片之外。主体的范围如果按整个容器换算（x 294~588），这个位置会被当成
-      // 点中了上面的主体；按图片的显示范围换算则不会，所以以点击的位置为中心选中一块（没有名称）
+      // 点在图片范围内、但不属于任何已识别主体的位置（图片容器的 (220, 100)）：没有按住主体物的范围，所以以点击的位置
+      // 为中心选中一块固定大小（没有名称）
+      at("pointerdown", 410, 200)
+      at("lostpointercapture", 410, 200)
+      await Bun.sleep(20)
+      expect(chips().map((chip) => chip.title)).toEqual(["左侧弹尤克里里吐司角色", ""])
+      // 点在图片之外（图片容器的 (500, 300)，图片水平范围是 x 153.375~434.625）：不响应，不会框选
       at("pointerdown", 690, 400)
       at("lostpointercapture", 690, 400)
       await Bun.sleep(20)
-      expect(chips().map((chip) => chip.title)).toEqual(["左侧弹尤克里里吐司角色", ""])
+      expect(chips()).toHaveLength(2)
     } finally {
       canvasContext.mockRestore()
       Object.defineProperty(globalThis, "Image", descriptor)
@@ -2232,8 +2320,9 @@ test("a failed subject recognition shows no notice and picking falls back to a f
       fail(new Error("network"))
       await Bun.sleep(20)
       expect(notice()).toBe("")
-      at("pointerdown", 300, 250)
-      at("lostpointercapture", 300, 250)
+      // 点在图片范围内（画布逻辑坐标 (250, 250)）：以点击的位置为中心框选一块（没有名称）
+      at("pointerdown", 440, 350)
+      at("lostpointercapture", 440, 350)
       await Bun.sleep(20)
       expect([container.querySelectorAll(".studio-doodle-edit-region").length, container.querySelector<HTMLElement>(".studio-doodle-edit-region")?.title]).toEqual([1, ""])
     } finally {
@@ -2334,7 +2423,7 @@ test("the image settings popover left of the resolution selector shows the same 
       prompt.dispatchEvent(new Event("input", { bubbles: true }))
       send.click()
       expect(requests).toHaveLength(1)
-      expect(requests[0]).toMatchObject({ count: 2, aspectRatio: "1:1", isCustom: false, resolution: "1K" })
+      expect(requests[0]).toMatchObject({ count: 2, aspectRatio: "1:1", isCustom: false, resolution: "1K", width: 1024, height: 1024 })
     } finally {
       canvasContext.mockRestore()
       Object.defineProperty(globalThis, "Image", descriptor)
@@ -2376,6 +2465,93 @@ function mockImage(imageWidth = 1080, imageHeight = 1920) {
   return () => Object.defineProperty(globalThis, "Image", descriptor)
 }
 
+test("the doodle resolution selector and the image settings width and height stay in sync", async () => {
+  const restoreImage = mockImage(1080, 1920)
+  await createRoot(async (dispose) => {
+    const container = document.createElement("div")
+    document.body.append(container)
+    const requests: DoodleSendRequest[] = []
+    const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+      image: { id: "portrait", name: "portrait.final.png", mime: "image/png", dataUrl: "data:image/png;base64,AAAA" },
+      onClose: () => {},
+      onSend: (request) => {
+        requests.push(request)
+      },
+    }), container)
+    try {
+      await Bun.sleep(40)
+      const prompt = container.querySelector<HTMLElement>(".studio-doodle-edit-prompt[contenteditable]")!
+      const send = container.querySelector<HTMLButtonElement>("button.studio-doodle-edit-prompt-send")!
+      const trigger = container.querySelector<HTMLButtonElement>(".studio-doodle-edit-image-settings button")!
+      const popover = () => container.querySelector(".studio-doodle-edit-image-settings-popover")
+      const openSettings = async () => {
+        if (popover()) return
+        trigger.click()
+        await Bun.sleep(20)
+      }
+      const resolutionValue = () => container.querySelector(".studio-doodle-edit-resolution-value")?.textContent
+      const activeRatio = () => popover()?.querySelector(".studio-image-settings-ratio[aria-pressed='true']")?.textContent?.trim()
+      const sizeInputs = () => Array.from(popover()!.querySelectorAll<HTMLInputElement>(".studio-image-settings-size-field")).map((input) => input.value)
+      const selectResolution = async (label: string) => {
+        container.querySelector<HTMLButtonElement>(".studio-doodle-edit-resolution-trigger")!.click()
+        await Bun.sleep(20)
+        Array.from(container.querySelectorAll<HTMLButtonElement>(".studio-doodle-edit-resolution-option"))
+          .find((option) => option.textContent === label)!
+          .click()
+        await Bun.sleep(20)
+        await openSettings()
+      }
+      const selectRatio = async (label: string) => {
+        await openSettings()
+        Array.from(popover()!.querySelectorAll<HTMLButtonElement>(".studio-image-settings-ratio"))
+          .find((button) => button.textContent?.trim() === label)!
+          .click()
+        await Bun.sleep(20)
+      }
+      const typeSize = async (index: number, value: string) => {
+        const input = popover()!.querySelectorAll<HTMLInputElement>(".studio-image-settings-size-field")[index]!
+        input.value = value
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+        await Bun.sleep(20)
+      }
+      // 原图 1080×1920 不符合分辨率映射表里的尺寸，默认是自定义尺寸
+      await openSettings()
+      expect([resolutionValue(), activeRatio(), sizeInputs()]).toEqual(["1K", "自定义", ["1080", "1920"]])
+      // 选择 1.5K：按原图宽高比最接近的 9:16 同步宽高为 1152×2048，并切回预设比例
+      await selectResolution("1.5K")
+      expect([resolutionValue(), activeRatio(), sizeInputs()]).toEqual(["1.5K", "9:16", ["1152", "2048"]])
+      // 切换比例：宽高按当前分辨率 1.5K 与所选比例 16:9 同步为 2048×1152
+      await selectRatio("16:9")
+      expect([activeRatio(), sizeInputs()]).toEqual(["16:9", ["2048", "1152"]])
+      // 修改宽高：先变成自定义，再输入 1776×2368 时匹配到 2K 3:4，反向同步分辨率和比例
+      await typeSize(0, "1776")
+      expect([resolutionValue(), activeRatio(), sizeInputs()]).toEqual(["1.5K", "自定义", ["1776", ""]])
+      await typeSize(1, "2368")
+      expect([resolutionValue(), activeRatio(), sizeInputs()]).toEqual(["2K", "3:4", ["1776", "2368"]])
+      // 点击自定义并输入不匹配映射表的 1280×720：保持自定义，分辨率不变
+      await selectRatio("自定义")
+      await typeSize(0, "1280")
+      await typeSize(1, "720")
+      expect([resolutionValue(), activeRatio(), sizeInputs()]).toEqual(["2K", "自定义", ["1280", "720"]])
+      // 自定义状态下选择 1K：按宽高比最接近的 16:9 同步为 1424×800
+      await selectResolution("1K")
+      expect([resolutionValue(), activeRatio(), sizeInputs()]).toEqual(["1K", "16:9", ["1424", "800"]])
+      // 发送：预设尺寸和分辨率随请求交给页面
+      prompt.appendChild(document.createTextNode("换成蓝色"))
+      prompt.dispatchEvent(new Event("input", { bubbles: true }))
+      send.click()
+      expect(requests).toHaveLength(1)
+      expect(requests[0]).toMatchObject({ resolution: "1K", aspectRatio: "16:9", isCustom: false, width: 1424, height: 800 })
+      expect(requests[0]!.state).toMatchObject({ resolution: "1K", aspectRatio: "16:9", isCustom: false, width: 1424, height: 800 })
+    } finally {
+      restoreImage()
+      unmount()
+      container.remove()
+      dispose()
+    }
+  })
+})
+
 test("re-editing reopens the doodle dialog with the state from before sending: canvas content, subjects, prompt, resolution and image settings", async () => {
   const restoreImage = mockImage()
   await createRoot(async (dispose) => {
@@ -2387,6 +2563,7 @@ test("re-editing reopens the doodle dialog with the state from before sending: c
     // 画布上上传的一张图片
     const upload = "data:image/png;base64,BBBB"
     const state = {
+      version: 2,
       image,
       elements: [rect, { id: "i1", type: "image" as const, x: 0, y: 0, width: 40, height: 30, src: upload }],
       regions: [
@@ -2399,8 +2576,8 @@ test("re-editing reopens the doodle dialog with the state from before sending: c
       aspectRatio: "1:1",
       count: 2 as const,
       isCustom: false,
-      width: 0,
-      height: 0,
+      width: 2048,
+      height: 2048,
       x: 20,
       y: -30,
       zoom: 150,
@@ -2455,7 +2632,7 @@ test("re-editing reopens the doodle dialog with the state from before sending: c
       // 不做任何修改直接发送：请求里保存的状态与恢复时的内容一致
       container.querySelector<HTMLButtonElement>("button.studio-doodle-edit-prompt-send")!.click()
       expect(requests).toHaveLength(1)
-      expect(requests[0]).toMatchObject({ prompt: state.prompt, resolution: "2K", count: 2, aspectRatio: "1:1", isCustom: false })
+      expect(requests[0]).toMatchObject({ prompt: state.prompt, resolution: "2K", count: 2, aspectRatio: "1:1", isCustom: false, width: 2048, height: 2048 })
       expect(requests[0]!.state).toEqual(state)
       expect(requests[0]!.regions.map((region) => [region.index, region.name])).toEqual([
         [1, "主体1"],
@@ -2471,11 +2648,104 @@ test("re-editing reopens the doodle dialog with the state from before sending: c
   })
 })
 
+test("re-editing a legacy 200×100 doodle record remaps its drawings and regions into the new image display", async () => {
+  const restoreImage = mockImage(200, 100)
+  await createRoot(async (dispose) => {
+    const container = document.createElement("div")
+    document.body.append(container)
+    const requests: DoodleSendRequest[] = []
+    const image = "data:image/png;base64,AAAA"
+    // 旧版本（坐标版本为 1、没有版本号的旧记录解析后也是 1）的记录：200×100 的图片当时被放大到 588×294，显示在图片容器的 (0,103)
+    const state = {
+      version: 1,
+      image,
+      elements: [
+        { id: "r1", type: "rect" as const, x: 60, y: 130, width: 294, height: 147, color: "#ff0000" },
+        { id: "t1", type: "text" as const, x: 294, y: 103, width: 147, height: 73.5, text: "标题", color: "#000000", fontSize: 24 },
+      ],
+      regions: [{ x: 294, y: 103, width: 294, height: 147, name: "左侧人物" }],
+      prompt: "@主体1换成蓝色",
+      resolution: "1K",
+      aspectRatio: "1:1",
+      count: 1 as const,
+      isCustom: false,
+      width: 1024,
+      height: 1024,
+      x: 0,
+      y: 0,
+      zoom: 100,
+    }
+    const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+      image: { id: "photo", name: "photo.png", mime: "image/png", dataUrl: image },
+      restore: state,
+      onClose: () => {},
+      onSend: (request) => {
+        requests.push(request)
+      },
+    }), container)
+    const getContext = HTMLCanvasElement.prototype.getContext
+    const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
+      const context = getContext.call(this, type, options) as CanvasRenderingContext2D
+      for (const name of ["setLineDash", "roundRect", "strokeRect", "fillRect"]) if (!(name in context)) Object.assign(context, { [name]: () => {} })
+      return context
+    } as typeof getContext)
+    try {
+      await Bun.sleep(60)
+      // 恢复后不做任何修改直接发送：保存的状态已经换算到 200×100 的新显示范围（x 194~394、y 200~300）
+      container.querySelector<HTMLButtonElement>("button.studio-doodle-edit-prompt-send")!.click()
+      expect(requests).toHaveLength(1)
+      const sent = requests[0]!
+      const ratio = 200 / 588
+      const mapX = (value: number) => 194 + value * ratio
+      const mapY = (value: number) => 200 + (value - 103) * ratio
+      const rect = sent.state.elements[0]!
+      expect(sent.state.version).toBe(2)
+      expect(rect.type).toBe("rect")
+      if (rect.type !== "rect") return
+      expect(rect.x).toBeCloseTo(mapX(60), 6)
+      expect(rect.y).toBeCloseTo(mapY(130), 6)
+      expect(rect.width).toBeCloseTo(294 * ratio, 6)
+      expect(rect.height).toBeCloseTo(147 * ratio, 6)
+      // 换算后的矩形完整落在新图片的显示范围内
+      expect([rect.x >= 194, rect.x + rect.width <= 394, rect.y >= 200, rect.y + rect.height <= 300]).toEqual([true, true, true, true])
+      expect(sent.state.elements[1]).toMatchObject({
+        x: mapX(294),
+        y: mapY(103),
+        width: 147 * ratio,
+        height: 73.5 * ratio,
+        fontSize: 24 * ratio,
+      })
+      expect(sent.state.regions[0]).toMatchObject({
+        x: mapX(294),
+        y: mapY(103),
+        width: 294 * ratio,
+        height: 147 * ratio,
+        name: "左侧人物",
+      })
+      // 主体物的范围按换算后的坐标重新生成：在原图里的归一化位置是 x 0.5~1、y 0~0.5，提示词里的 bbox 也一致
+      expect(sent.regions).toHaveLength(1)
+      expect(sent.regions[0]).toMatchObject({ index: 1, name: "主体1" })
+      expect(sent.regions[0]!.x).toBeCloseTo(0.5, 6)
+      expect(sent.regions[0]!.y).toBeCloseTo(0, 6)
+      expect(sent.regions[0]!.width).toBeCloseTo(0.5, 6)
+      expect(sent.regions[0]!.height).toBeCloseTo(0.5, 6)
+      expect(sent.editPrompt).toBe("图1<bbox>500 0 999 500</bbox>换成蓝色")
+    } finally {
+      canvasContext.mockRestore()
+      restoreImage()
+      unmount()
+      container.remove()
+      dispose()
+    }
+  })
+})
+
 test("dragging the picture or an element follows the pointer when the canvas is displayed smaller than its logical size", async () => {
   // 窗口较矮时画布按比例缩小显示（这里显示为逻辑宽度的一半）：拖动的位移按显示比例换算，被拖动的对象始终跟住指针
   const innerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight")
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 466 })
-  const restoreImage = mockImage()
+  // 参考图尺寸与图片容器（588×500）同比例，填满图片容器，矩形画在图片范围内
+  const restoreImage = mockImage(1176, 1000)
   await createRoot(async (dispose) => {
     const container = document.createElement("div")
     document.body.append(container)
@@ -2685,11 +2955,18 @@ test("hovering a doodle resize handle changes the canvas cursor, which returns t
   })
 })
 
-test("the doodle reference image fits the container at 100% keeping its aspect ratio", () => {
+test("the doodle reference image fits inside the 588×500 container without upscaling small images", () => {
+  // 超过容器的图片按长边适配容器，保持宽高比
   expect(fitImageSize(1920, 1080).width).toBeCloseTo(588)
   expect(fitImageSize(1920, 1080).height).toBeCloseTo(330.75)
   expect(fitImageSize(1080, 1920).height).toBeCloseTo(500)
   expect(fitImageSize(1080, 1920).width).toBeCloseTo(281.25)
+  // 小于容器最大宽高的图片直接显示原图尺寸，不放大
+  expect(fitImageSize(300, 200)).toEqual({ width: 300, height: 200 })
+  expect(fitImageSize(588, 500)).toEqual({ width: 588, height: 500 })
+  // 只有一边超出容器时按超出的一边适配
+  expect(fitImageSize(300, 600)).toEqual({ width: 250, height: 500 })
+  expect(fitImageSize(800, 400)).toEqual({ width: 588, height: 294 })
 })
 
 test("hovering doodle nav icons 2-6 shows their tooltips and the other icons have none", async () => {
@@ -2732,10 +3009,409 @@ test.each([
   [1000, 1000, 500, 500],
   // 接近正方形的横构图：按宽度适配会超出容器高度，因此改为高度适配 500px
   [1100, 1000, 550, 500],
-])("the doodle image %i×%i keeps its aspect ratio and fits inside the 588×500 image container", (imageWidth, imageHeight, width, height) => {
+  // 小于容器的图片按原图尺寸显示，不放大
+  [300, 200, 300, 200],
+  [588, 500, 588, 500],
+])("the doodle image %i×%i keeps its aspect ratio inside the 588×500 image container without upscaling small images", (imageWidth, imageHeight, width, height) => {
   const painted = fitImageSize(imageWidth, imageHeight)
   expect(painted.width).toBeCloseTo(width)
   expect(painted.height).toBeCloseTo(height)
+})
+
+test("the checkerboard background covers exactly the space the reference image occupies", async () => {
+  for (const [imageWidth, imageHeight] of [[300, 200], [1080, 1920], [1920, 1080]] as const) {
+    const restoreImage = mockImage(imageWidth, imageHeight)
+    await createRoot(async (dispose) => {
+      const container = document.createElement("div")
+      document.body.append(container)
+      const getContext = HTMLCanvasElement.prototype.getContext
+      const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
+        const context = getContext.call(this, type, options) as CanvasRenderingContext2D
+        for (const name of ["setLineDash", "roundRect", "strokeRect", "fillRect"]) if (!(name in context)) Object.assign(context, { [name]: () => {} })
+        return context
+      } as typeof getContext)
+      const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+        image: { id: "photo", name: "photo.png", mime: "image/png", dataUrl: "https://example.test/photo.png" },
+        onClose: () => {},
+      }), container)
+      try {
+        await Bun.sleep(40)
+        const canvas = container.querySelector<HTMLElement>(".studio-doodle-edit-canvas")!
+        const background = container.querySelector<HTMLElement>(".studio-doodle-edit-image-container")!
+        // 画布的显示宽度 ÷ 逻辑宽度 = 显示比例；小方格背景的宽高是图片实际显示的宽高乘以这个比例
+        const scale = parseFloat(canvas.style.width) / 768
+        const painted = fitImageSize(imageWidth, imageHeight)
+        expect(parseFloat(background.style.width)).toBeCloseTo(painted.width * scale)
+        expect(parseFloat(background.style.height)).toBeCloseTo(painted.height * scale)
+      } finally {
+        canvasContext.mockRestore()
+        unmount()
+        container.remove()
+        dispose()
+      }
+    })
+    restoreImage()
+  }
+})
+
+test("doodle drawing, text, moving and selecting stay inside the space the reference image occupies", async () => {
+  // 参考图 300×200，比图片容器（588×500）小：按原图尺寸居中显示在 x 144~444、y 150~350
+  const restoreImage = mockImage(300, 200)
+  await createRoot(async (dispose) => {
+    const container = document.createElement("div")
+    document.body.append(container)
+    const requests: DoodleSendRequest[] = []
+    const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+      image: { id: "photo", name: "photo.png", mime: "image/png", dataUrl: "https://example.test/photo.png" },
+      onClose: () => {},
+      onSend: (request) => {
+        requests.push(request)
+      },
+    }), container)
+    const getContext = HTMLCanvasElement.prototype.getContext
+    const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
+      const context = getContext.call(this, type, options) as CanvasRenderingContext2D
+      for (const name of ["setLineDash", "roundRect", "strokeRect", "fillRect"]) if (!(name in context)) Object.assign(context, { [name]: () => {} })
+      return context
+    } as typeof getContext)
+    try {
+      await Bun.sleep(40)
+      const canvas = container.querySelector<HTMLCanvasElement>(".studio-doodle-edit-canvas")!
+      canvas.setPointerCapture = () => {}
+      canvas.getBoundingClientRect = () => ({ left: 100, top: 100, width: 768, height: 500 }) as DOMRect
+      // 传入图片容器内的坐标：画布在页面上的左边是 100、图片容器在画布里距左边 90px
+      const at = (type: string, x: number, y: number) => canvas.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX: 190 + x, clientY: 100 + y }))
+      const drag = (x1: number, y1: number, x2: number, y2: number) => {
+        at("pointerdown", x1, y1)
+        at("pointermove", x2, y2)
+        at("pointerup", x2, y2)
+        at("lostpointercapture", x2, y2)
+      }
+      const nav = () => Array.from(container.querySelectorAll<HTMLButtonElement>(".studio-doodle-edit-nav button.studio-doodle-edit-nav-item"))
+      // 笔触：从图片内拖到图片外，超出部分停在图片的右下角 (444, 350)
+      nav()[2]!.click()
+      await Bun.sleep(20)
+      drag(300, 250, 560, 480)
+      // 矩形：在图片内画一个 100×80 的矩形，切到选择工具把它往右下拖出图片：停在图片的右下角
+      nav()[5]!.click()
+      await Bun.sleep(20)
+      drag(200, 200, 300, 280)
+      nav()[0]!.click()
+      await Bun.sleep(20)
+      drag(250, 240, 650, 640)
+      // 文字：点在靠近图片右下角的位置，文本框往左上移，完整留在图片里
+      nav()[4]!.click()
+      await Bun.sleep(20)
+      at("pointerdown", 430, 340)
+      at("lostpointercapture", 430, 340)
+      await Bun.sleep(20)
+      const area = container.querySelector<HTMLTextAreaElement>(".studio-doodle-edit-text-input")!
+      area.value = "字"
+      area.dispatchEvent(new Event("input", { bubbles: true }))
+      await Bun.sleep(20)
+      nav()[0]!.click()
+      await Bun.sleep(20)
+      // 矩形框选：从图片内拖到图片外，框选范围停在图片的右下角；点图片外的留白不响应，不会框选
+      nav()[1]!.click()
+      await Bun.sleep(20)
+      drag(200, 200, 560, 480)
+      at("pointerdown", 500, 400)
+      at("lostpointercapture", 500, 400)
+      await Bun.sleep(20)
+      expect(container.querySelectorAll(".studio-doodle-edit-region")).toHaveLength(1)
+      // 输入内容后发送，检查保存下来的画布内容
+      const prompt = container.querySelector<HTMLElement>(".studio-doodle-edit-prompt[contenteditable]")!
+      prompt.appendChild(document.createTextNode("修改"))
+      prompt.dispatchEvent(new Event("input", { bubbles: true }))
+      container.querySelector<HTMLButtonElement>("button.studio-doodle-edit-prompt-send")!.click()
+      expect(requests).toHaveLength(1)
+      const state = requests[0]!.state
+      const stroke = state.elements.find((element) => element.type === "stroke")
+      expect(stroke?.type).toBe("stroke")
+      if (stroke?.type === "stroke") {
+        expect(stroke.points.slice(-2)).toEqual([444, 350])
+        for (let index = 0; index < stroke.points.length; index += 2) {
+          expect(stroke.points[index]!).toBeGreaterThanOrEqual(144)
+          expect(stroke.points[index]!).toBeLessThanOrEqual(444)
+          expect(stroke.points[index + 1]!).toBeGreaterThanOrEqual(150)
+          expect(stroke.points[index + 1]!).toBeLessThanOrEqual(350)
+        }
+      }
+      expect(state.elements.find((element) => element.type === "rect")).toMatchObject({ type: "rect", x: 344, y: 270, width: 100, height: 80 })
+      expect(state.elements.find((element) => element.type === "text")).toMatchObject({ type: "text", x: 340, y: 320 })
+      expect(state.regions[0]).toMatchObject({ x: 200, y: 200, width: 244, height: 150 })
+    } finally {
+      canvasContext.mockRestore()
+      restoreImage()
+      unmount()
+      container.remove()
+      dispose()
+    }
+  })
+})
+
+test("the doodle send button is disabled while the current session task is generating and works again after it ends or is canceled", async () => {
+  const [busy, setBusy] = createSignal(true)
+  const restoreImage = mockImage()
+  await createRoot(async (dispose) => {
+    const container = document.createElement("div")
+    document.body.append(container)
+    const requests: DoodleSendRequest[] = []
+    const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+      image: { id: "portrait", name: "portrait.final.png", mime: "image/png", dataUrl: "https://example.test/portrait.png" },
+      get busy() {
+        return busy()
+      },
+      onClose: () => {},
+      onSend: (request) => {
+        requests.push(request)
+      },
+    }), container)
+    const getContext = HTMLCanvasElement.prototype.getContext
+    const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
+      const context = getContext.call(this, type, options) as CanvasRenderingContext2D
+      for (const name of ["setLineDash", "roundRect", "strokeRect", "fillRect"]) if (!(name in context)) Object.assign(context, { [name]: () => {} })
+      return context
+    } as typeof getContext)
+    try {
+      await Bun.sleep(40)
+      const prompt = container.querySelector<HTMLElement>(".studio-doodle-edit-prompt[contenteditable]")!
+      prompt.appendChild(document.createTextNode("换成蓝色"))
+      prompt.dispatchEvent(new Event("input", { bubbles: true }))
+      const send = container.querySelector<HTMLButtonElement>("button.studio-doodle-edit-prompt-send")!
+      // 当前会话的任务正在生成中：发送按钮禁用，点击或按回车都不能发送，弹框保持打开
+      expect([send.disabled, send.title]).toEqual([true, "当前任务生成中，请等待完成或取消后再发送"])
+      send.click()
+      prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
+      await Bun.sleep(20)
+      expect([requests.length, container.querySelector(".studio-doodle-edit-dialog") !== null]).toEqual([0, true])
+      // 任务结束或取消后可以正常发送
+      setBusy(false)
+      await Bun.sleep(20)
+      expect([send.disabled, send.title]).toEqual([false, "发送"])
+      send.click()
+      expect(requests).toHaveLength(1)
+    } finally {
+      canvasContext.mockRestore()
+      restoreImage()
+      unmount()
+      container.remove()
+      dispose()
+    }
+  })
+})
+
+test("Backspace and Delete remove a selected doodle rect, text or uploaded image, and typing in the prompt does not delete them", async () => {
+  const restoreImage = mockImage(1176, 1000)
+  await createRoot(async (dispose) => {
+    const container = document.createElement("div")
+    document.body.append(container)
+    const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+      image: { id: "portrait", name: "portrait.final.png", mime: "image/png", dataUrl: "https://example.test/portrait.png" },
+      onClose: () => {},
+    }), container)
+    // 记录画在底图（离屏画布，没有连到页面上）上的矩形、文字和图片
+    const rects: unknown[][] = []
+    const texts: string[] = []
+    const images: number[] = []
+    const getContext = HTMLCanvasElement.prototype.getContext
+    const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
+      const context = getContext.call(this, type, options) as CanvasRenderingContext2D
+      const base = !this.isConnected
+      return new Proxy(context, {
+        get: (target, property) => {
+          if (property === "roundRect")
+            return (...args: unknown[]) => {
+              if (base) rects.push(args)
+            }
+          if (property === "fillText")
+            return (...args: unknown[]) => {
+              if (base) texts.push(String(args[0]))
+            }
+          if (property === "drawImage")
+            return (...args: unknown[]) => {
+              if (base) images.push(args.length)
+            }
+          return typeof property === "string" && !(property in target) ? () => {} : Reflect.get(target, property)
+        },
+      })
+    } as typeof getContext)
+    try {
+      const canvas = container.querySelector<HTMLCanvasElement>("canvas")!
+      // 测试环境不支持指针捕获，也没有真实布局：给画布一个与实际一致的尺寸和位置
+      canvas.setPointerCapture = () => {}
+      canvas.getBoundingClientRect = () => ({ left: 100, top: 100, width: 768, height: 500 }) as DOMRect
+      // 导航栏的按钮依次为：选择、矩形框选、笔触、橡皮擦、文字、矩形、上传、撤销、重做
+      const [select, , , , textTool, rectTool, , undo] = Array.from(container.querySelectorAll<HTMLButtonElement>(".studio-doodle-edit-nav button.studio-doodle-edit-nav-item"))
+      // 画布显示在 (100,100)，图片容器相对画布左边偏移 90px，参考图（1176×1000）正好填满图片容器
+      const at = (type: string, x: number, y: number) => canvas.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX: 190 + x, clientY: 100 + y }))
+      const press = (key: string) => window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }))
+      await Bun.sleep(40)
+
+      // 矩形：用矩形工具画一个矩形，切到选择工具点选后按 Backspace 删除，撤销后回来
+      rectTool!.click()
+      await Bun.sleep(20)
+      at("pointerdown", 210, 200)
+      at("pointermove", 310, 280)
+      at("lostpointercapture", 310, 280)
+      await Bun.sleep(20)
+      expect(rects.at(-1)!.slice(0, 4)).toEqual([210, 200, 100, 80])
+      select!.click()
+      await Bun.sleep(20)
+      at("pointerdown", 260, 240)
+      at("pointerup", 260, 240)
+      at("lostpointercapture", 260, 240)
+      await Bun.sleep(20)
+      rects.length = 0
+      press("Backspace")
+      await Bun.sleep(20)
+      expect(rects).toEqual([])
+      undo!.click()
+      await Bun.sleep(20)
+      expect(rects.at(-1)!.slice(0, 4)).toEqual([210, 200, 100, 80])
+
+      // 文字：新建文字并结束编辑，文字保持选中；在提示词输入框里按退格不会删除它，按 Delete 才删除
+      textTool!.click()
+      await Bun.sleep(20)
+      at("pointerdown", 110, 50)
+      await Bun.sleep(20)
+      const area = container.querySelector<HTMLTextAreaElement>(".studio-doodle-edit-text-input")!
+      area.value = "标题"
+      area.dispatchEvent(new Event("input", { bubbles: true }))
+      area.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }))
+      await Bun.sleep(20)
+      expect(texts).toContain("标题")
+      const prompt = container.querySelector<HTMLElement>(".studio-doodle-edit-prompt[contenteditable]")!
+      prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }))
+      await Bun.sleep(20)
+      // 刷新画布（放大图片会重画底图）：文字仍在
+      texts.length = 0
+      container.querySelector<HTMLButtonElement>('button[aria-label="放大图片"]')!.click()
+      await Bun.sleep(20)
+      expect(texts).toContain("标题")
+      texts.length = 0
+      press("Delete")
+      await Bun.sleep(20)
+      expect(texts).toEqual([])
+
+      // 上传的图片：上传后自动选中，按 Delete 删除；底图上只剩原图
+      const input = container.querySelector<HTMLInputElement>('input[type="file"]')!
+      const file = new File(["image"], "upload.png", { type: "image/png" })
+      Object.defineProperty(input, "files", { configurable: true, value: [file] })
+      input.dispatchEvent(new Event("change"))
+      for (let attempt = 0; attempt < 60 && !select!.classList.contains("active"); attempt++) await Bun.sleep(20)
+      expect(select!.classList.contains("active")).toBe(true)
+      images.length = 0
+      press("Delete")
+      await Bun.sleep(20)
+      expect(images).toHaveLength(1)
+    } finally {
+      canvasContext.mockRestore()
+      restoreImage()
+      unmount()
+      container.remove()
+      dispose()
+    }
+  })
+})
+
+test("choosing a color in the doodle text and rect panels recolors the selected element and can be undone", async () => {
+  const restoreImage = mockImage(1176, 1000)
+  await createRoot(async (dispose) => {
+    const container = document.createElement("div")
+    document.body.append(container)
+    const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+      image: { id: "portrait", name: "portrait.final.png", mime: "image/png", dataUrl: "https://example.test/portrait.png" },
+      onClose: () => {},
+    }), container)
+    // 记录画在底图上的描边和填充颜色：矩形用描边色、文字用填充色
+    const colors: string[] = []
+    const getContext = HTMLCanvasElement.prototype.getContext
+    const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
+      const context = getContext.call(this, type, options) as CanvasRenderingContext2D
+      const base = !this.isConnected
+      return new Proxy(context, {
+        get: (target, property) => (typeof property === "string" && !(property in target) ? () => {} : Reflect.get(target, property)),
+        set: (target, property, value) => {
+          if (base && (property === "fillStyle" || property === "strokeStyle")) colors.push(String(value))
+          return Reflect.set(target, property, value)
+        },
+      })
+    } as typeof getContext)
+    try {
+      const canvas = container.querySelector<HTMLCanvasElement>("canvas")!
+      // 测试环境不支持指针捕获，也没有真实布局：给画布一个与实际一致的尺寸和位置
+      canvas.setPointerCapture = () => {}
+      canvas.getBoundingClientRect = () => ({ left: 100, top: 100, width: 768, height: 500 }) as DOMRect
+      // 导航栏的按钮依次为：选择、矩形框选、笔触、橡皮擦、文字、矩形、上传、撤销、重做
+      const [select, , , , textTool, rectTool, , undo, redo] = Array.from(container.querySelectorAll<HTMLButtonElement>(".studio-doodle-edit-nav button.studio-doodle-edit-nav-item"))
+      const at = (type: string, x: number, y: number) => canvas.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX: 190 + x, clientY: 100 + y }))
+      await Bun.sleep(40)
+
+      // 画一个矩形，用选择工具点选它，再点矩形工具打开颜色面板
+      rectTool!.click()
+      await Bun.sleep(20)
+      at("pointerdown", 210, 200)
+      at("pointermove", 310, 280)
+      at("lostpointercapture", 310, 280)
+      await Bun.sleep(20)
+      select!.click()
+      await Bun.sleep(20)
+      at("pointerdown", 260, 240)
+      at("pointerup", 260, 240)
+      at("lostpointercapture", 260, 240)
+      await Bun.sleep(20)
+      rectTool!.click()
+      await Bun.sleep(20)
+      const rectMenu = () => document.querySelector<HTMLElement>('.studio-doodle-edit-brush-popover[aria-label="矩形颜色"]')!
+      const rectSwatches = () => Array.from(rectMenu().querySelectorAll<HTMLButtonElement>(".studio-doodle-edit-brush-color"))
+      // 面板里选中的是矩形当前的颜色（红色）
+      expect(rectSwatches().map((swatch) => swatch.getAttribute("aria-checked"))).toEqual(["true", "false", "false", "false", "false", "false", "false"])
+      // 改选蓝色：选中的矩形变成蓝色，选中项也变成蓝色
+      colors.length = 0
+      rectSwatches()[3]!.click()
+      await Bun.sleep(20)
+      expect(colors).toContain("#197fff")
+      expect(rectSwatches().map((swatch) => swatch.getAttribute("aria-checked"))).toEqual(["false", "false", "false", "true", "false", "false", "false"])
+      // 改颜色记入撤销历史：撤销后恢复红色，重做后回到蓝色
+      colors.length = 0
+      undo!.click()
+      await Bun.sleep(20)
+      expect(colors).toContain("#ff1919")
+      colors.length = 0
+      redo!.click()
+      await Bun.sleep(20)
+      expect(colors).toContain("#197fff")
+
+      // 新建一个文字并结束编辑（文字保持选中，颜色是当前选中的蓝色）；点文字工具打开颜色面板，面板显示它的颜色
+      textTool!.click()
+      await Bun.sleep(20)
+      at("pointerdown", 110, 50)
+      await Bun.sleep(20)
+      const area = container.querySelector<HTMLTextAreaElement>(".studio-doodle-edit-text-input")!
+      area.value = "标题"
+      area.dispatchEvent(new Event("input", { bubbles: true }))
+      area.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }))
+      await Bun.sleep(20)
+      textTool!.click()
+      await Bun.sleep(20)
+      const textMenu = () => document.querySelector<HTMLElement>('.studio-doodle-edit-brush-popover[aria-label="文字颜色"]')!
+      const textSwatches = () => Array.from(textMenu().querySelectorAll<HTMLButtonElement>(".studio-doodle-edit-brush-color"))
+      expect(textSwatches().map((swatch) => swatch.getAttribute("aria-checked"))).toEqual(["false", "false", "false", "true", "false", "false", "false"])
+      // 改选绿色：已添加的文字变成绿色
+      colors.length = 0
+      textSwatches()[2]!.click()
+      await Bun.sleep(20)
+      expect(colors).toContain("#73ff19")
+      expect(textSwatches().map((swatch) => swatch.getAttribute("aria-checked"))).toEqual(["false", "false", "true", "false", "false", "false", "false"])
+    } finally {
+      canvasContext.mockRestore()
+      restoreImage()
+      unmount()
+      container.remove()
+      dispose()
+    }
+  })
 })
 
 test("the doodle zoom control starts at 100%, steps by 25% between 25% and 400%, and its percentage button resets the image", async () => {
