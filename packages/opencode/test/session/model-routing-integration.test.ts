@@ -1047,6 +1047,28 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(ModelStatus.routingSnapshot("routing::a").availability).toBe("unknown")
     })
   }, 25000)
+  test("slow downstream consumer does not trigger the model idle timeout", async () => {
+    state.handler = () => success()
+    await project(async (input) => {
+      const text: string[] = []
+      const exit = await runtime.runPromise((svc) =>
+        svc.stream(input).pipe(
+          Stream.tap((event) =>
+            Effect.gen(function* () {
+              if (event.type !== "text-delta") return
+              text.push(event.text)
+              yield* Effect.sleep(16_000)
+            }),
+          ),
+          Stream.runDrain,
+          Effect.exit,
+        ),
+      )
+      expect(Exit.isSuccess(exit)).toBe(true)
+      expect(text).toContain("ok")
+      expect(state.sends).toEqual(["a"])
+    })
+  }, 40000)
   test("visible partial output is preserved and cannot cause a second send", async () => {
     state.handler = () =>
       new Response(
@@ -1091,6 +1113,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       ctrl.abort()
       expect(Exit.isFailure(await first)).toBe(true)
       expect(state.sends).toEqual(["a"])
+      expect(ModelStatus.health("routing::a")?.consecutiveFailures ?? 0).toBe(0)
       state.handler = () => success()
       expect(Exit.isSuccess(await drain(input))).toBe(true)
       expect(state.sends).toHaveLength(2)

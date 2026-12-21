@@ -425,9 +425,16 @@ export const validate = (
 
 export class IdleTimeout extends Error {
   readonly code = "ETIMEDOUT"
-  constructor() {
-    super("模型无响应，生成已中断，请重试或手动选择模型")
+  constructor(message = "模型无响应，生成已中断，请重试或手动选择模型") {
+    super(message)
     this.name = "ModelRoutingIdleTimeout"
+  }
+}
+
+export class CloseTimeout extends Error {
+  constructor() {
+    super("已收到生成结束信号，但连接未正常关闭，请检查生成结果。")
+    this.name = "ModelRoutingCloseTimeout"
   }
 }
 
@@ -442,8 +449,13 @@ export function isLocalWait(error: unknown) {
   return error instanceof LocalWaitError
 }
 
+export function isCloseTimeout(error: unknown) {
+  return error instanceof CloseTimeout
+}
+
 export function recoverable(error: unknown) {
   if (error instanceof IdleTimeout) return true
+  if (error instanceof LocalWaitError || error instanceof CloseTimeout) return false
   const extracted = ModelStatusClassify.extract(error)
   if (extracted.aborted) return false
   const classification = ModelStatusClassify.classify(extracted)
@@ -459,17 +471,33 @@ export const isProgress = (event: LLM.Event) =>
   ((event.type === "text-delta" || event.type === "reasoning-delta") && event.text.length > 0) ||
   (event.type === "tool-input-delta" && event.delta.length > 0)
 
-/** One timer per active model attempt. Parsed deltas alone reset the idle deadline. */
+type PendingWait = {
+  promise: Promise<never>
+  reject: (error: unknown) => void
+}
+
+/** One timer per active model attempt. Only effective upstream wait counts. */
 export class Watchdog {
   private cancelTimer: (() => void) | undefined
-  private reject: ((error: Error) => void) | undefined
-  private readonly expired = new Promise<never>((_, reject) => {
-    this.reject = reject
-  })
-  private lastProgress = 0
-  private paused = false
+  private wakeAt: number | undefined
+  private timerEpoch = 0
+  private pending: PendingWait | undefined
+  private terminalError: unknown
+  private remaining = 0
+  private overdueMs = 0
+  private runningSince: number | undefined
+  private pausedSince: number | undefined
+  private pausedTotal = 0
+  private inConsumer = false
   private activeTools = 0
+  private settled = false
+  private disposed = false
+  private closePhase = false
+  private usingFullTimeout = false
+  private toolBoundaryRenewed = false
+  private abortListener: (() => void) | undefined
   waited = 0
+  lastEventType: string | undefined
   progress = StreamIncomplete.progress()
 
   get committed() {
@@ -478,6 +506,23 @@ export class Watchdog {
 
   set committed(value: boolean) {
     this.progress.committed = value
+  }
+
+  get pausedMs() {
+    return (
+      this.pausedTotal +
+      (this.pausedSince !== undefined ? Math.max(0, this.clock.now() - this.pausedSince) : 0)
+    )
+  }
+
+  get phase() {
+    if (this.closePhase) return "close"
+    if (this.progress.committed) return "generation"
+    return "first-response"
+  }
+
+  get timeoutMs() {
+    return this.closePhase || this.usingFullTimeout ? this.fullTimeout : this.timeout
   }
 
   constructor(
@@ -492,44 +537,188 @@ export class Watchdog {
         return () => clearTimeout(timer)
       },
     },
+    readonly fullTimeout: number = timeout,
   ) {
-    void this.expired.catch(() => {})
+    this.remaining = timeout
+    const abort = () => {
+      this.fail(this.ctrl.signal.reason)
+    }
+    this.abortListener = abort
+    this.ctrl.signal.addEventListener("abort", abort, { once: true })
+    if (this.ctrl.signal.aborted) abort()
   }
 
   start() {
-    this.reset()
+    if (this.settled || this.disposed) return
+    this.clearTimer()
+    this.remaining = this.timeout
+    this.overdueMs = 0
+    this.waited = 0
+    this.pausedTotal = 0
+    this.pausedSince = undefined
+    this.inConsumer = false
+    this.activeTools = 0
+    this.toolBoundaryRenewed = false
+    this.usingFullTimeout = false
+    this.closePhase = false
+    this.runningSince = this.clock.now()
+    this.ensureScheduled()
   }
 
-  private reset() {
+  private isPaused() {
+    return this.inConsumer || this.activeTools > 0
+  }
+
+  private settle(now = this.clock.now()) {
+    if (this.runningSince === undefined) return
+    const elapsed = Math.max(0, now - this.runningSince)
+    const remaining = this.remaining
+    this.runningSince = undefined
+    this.overdueMs = Math.max(this.overdueMs, Math.max(0, elapsed - remaining))
+    this.remaining = Math.max(0, remaining - elapsed)
+    this.waited += elapsed
+  }
+
+  private refreshPauseState(now = this.clock.now()) {
+    if (this.settled || this.disposed) return
+    if (this.isPaused()) {
+      if (this.pausedSince !== undefined) return
+      this.settle(now)
+      this.pausedSince = now
+      return
+    }
+    if (this.pausedSince === undefined) return
+    this.pausedTotal += Math.max(0, now - this.pausedSince)
+    this.pausedSince = undefined
+    this.runningSince = now
+  }
+
+  private clearTimer() {
+    this.timerEpoch++
     this.cancelTimer?.()
-    this.lastProgress = this.clock.now()
-    if (this.paused) return
+    this.cancelTimer = undefined
+    this.wakeAt = undefined
+  }
+
+  private schedule(ms: number) {
+    this.cancelTimer?.()
+    const epoch = ++this.timerEpoch
+    this.wakeAt = this.clock.now() + ms
     this.cancelTimer = this.clock.schedule(() => {
-      this.waited = this.clock.now() - this.lastProgress
-      // Event-loop suspension cannot distinguish sleep from a stalled provider. Stop, do not fan out.
-      const error = this.waited > this.timeout + 5_000 ? new LocalWaitError() : new IdleTimeout()
-      this.reject?.(error)
-      this.ctrl.abort(error)
-    }, this.timeout)
+      if (epoch !== this.timerEpoch || this.settled || this.disposed) return
+      this.onWake()
+    }, ms)
+  }
+
+  private ensureScheduled() {
+    if (this.settled || this.disposed || this.isPaused() || this.runningSince === undefined) return
+    if (this.remaining <= 0) {
+      this.clearTimer()
+      this.fail(this.classifyTimeout())
+      return
+    }
+    this.overdueMs = 0
+    const deadline = this.runningSince + this.remaining
+    if (this.wakeAt !== undefined && this.wakeAt <= deadline) return
+    if (this.wakeAt !== undefined) this.clearTimer()
+    this.schedule(this.remaining)
+  }
+
+  private onWake() {
+    if (this.wakeAt === undefined) return
+    this.wakeAt = undefined
+    const now = this.clock.now()
+    if (this.isPaused()) {
+      this.timerEpoch++
+      this.cancelTimer?.()
+      this.cancelTimer = undefined
+      return
+    }
+    this.settle(now)
+    if (this.remaining > 0) {
+      this.overdueMs = 0
+      this.runningSince = now
+      this.schedule(this.remaining)
+      return
+    }
+    this.fail(this.classifyTimeout())
+  }
+
+  private classifyTimeout() {
+    if (this.overdueMs > 5_000) return new LocalWaitError()
+    return this.timeoutError()
+  }
+
+  private timeoutError() {
+    if (this.closePhase) return new CloseTimeout()
+    if (this.progress.committed) return new IdleTimeout("等待新的生成内容超时，生成已中断，请重试。")
+    return new IdleTimeout()
+  }
+
+  private renew() {
+    this.usingFullTimeout = true
+    this.remaining = this.fullTimeout
+    this.overdueMs = 0
+  }
+
+  private leaveConsumer() {
+    if (!this.inConsumer) return
+    this.inConsumer = false
+    this.refreshPauseState()
+    if (this.settled || this.disposed || this.ctrl.signal.aborted) return
+    this.ensureScheduled()
+  }
+
+  private beginWait() {
+    if (this.settled || this.disposed) throw this.terminalError ?? new Error("Auto attempt already ended")
+    let reject!: (error: unknown) => void
+    const promise = new Promise<never>((_, fail) => {
+      reject = fail
+    })
+    void promise.catch(() => {})
+    const wait = { promise, reject }
+    this.pending = wait
+    return wait
+  }
+
+  private endWait(wait: PendingWait) {
+    if (this.pending === wait) this.pending = undefined
+  }
+
+  private rejectPending(error: unknown) {
+    const wait = this.pending
+    if (!wait) return
+    this.pending = undefined
+    wait.reject(error)
+  }
+
+  private fail(error: unknown) {
+    if (this.settled || this.disposed) return
+    this.settle()
+    this.settled = true
+    this.terminalError = error
+    this.rejectPending(error)
+    this.ctrl.abort(error)
+    this.dispose()
   }
 
   tool() {
     this.assert()
     this.committed = true
     this.activeTools += 1
-    this.paused = true
-    this.cancelTimer?.()
+    this.refreshPauseState()
   }
 
   resume() {
     if (this.activeTools > 0) this.activeTools -= 1
     if (this.activeTools > 0) return
-    if (!this.paused || this.ctrl.signal.aborted) return
-    this.paused = false
-    this.reset()
+    this.refreshPauseState()
+    if (this.settled || this.disposed || this.ctrl.signal.aborted) return
+    this.ensureScheduled()
   }
 
   assert() {
+    if (this.settled || this.disposed) throw this.terminalError ?? new Error("Auto attempt already ended")
     this.ctrl.signal.throwIfAborted()
     if (!this.valid()) {
       this.ctrl.abort()
@@ -541,13 +730,45 @@ export class Watchdog {
     const iterator = source[Symbol.asyncIterator]()
     try {
       while (true) {
-        const next = await Promise.race([iterator.next(), this.expired])
+        this.leaveConsumer()
         this.assert()
-        if (next.done) return
+        const wait = this.beginWait()
+        let next: IteratorResult<LLM.Event>
+        try {
+          next = await Promise.race([iterator.next(), wait.promise])
+        } finally {
+          this.endWait(wait)
+        }
+        this.assert()
+        if (next.done) {
+          this.settle()
+          return
+        }
         const event = next.value
+        this.lastEventType = event.type
+        this.inConsumer = true
+        this.refreshPauseState()
         StreamIncomplete.observe(this.progress, event)
         if (event.type === "error") throw event.error
-        if (isProgress(event)) this.reset()
+        if (event.type === "finish") {
+          if (!this.closePhase) {
+            this.closePhase = true
+            this.usingFullTimeout = true
+            this.remaining = this.fullTimeout
+            this.overdueMs = 0
+            this.clearTimer()
+          }
+        } else if (!this.closePhase) {
+          if (isProgress(event)) {
+            this.toolBoundaryRenewed = false
+            this.renew()
+          } else if (event.type === "tool-input-start" || event.type === "tool-call") {
+            if (!this.toolBoundaryRenewed) {
+              this.toolBoundaryRenewed = true
+              this.renew()
+            }
+          }
+        }
         yield event
       }
     } finally {
@@ -559,7 +780,25 @@ export class Watchdog {
   }
 
   dispose() {
+    if (this.disposed) return
+    this.settle()
+    this.disposed = true
+    this.settled = true
+    if (this.terminalError === undefined) this.terminalError = new Error("Auto attempt disposed")
+    this.rejectPending(this.terminalError)
+    this.timerEpoch++
     this.cancelTimer?.()
+    this.cancelTimer = undefined
+    this.wakeAt = undefined
+    this.runningSince = undefined
+    if (this.pausedSince !== undefined) {
+      this.pausedTotal += Math.max(0, this.clock.now() - this.pausedSince)
+      this.pausedSince = undefined
+    }
+    if (this.abortListener) {
+      this.ctrl.signal.removeEventListener("abort", this.abortListener)
+      this.abortListener = undefined
+    }
   }
 }
 
