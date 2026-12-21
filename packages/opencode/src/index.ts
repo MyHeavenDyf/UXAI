@@ -2,6 +2,11 @@
 // 移除方法：删除下面这行，并删除 packages/opencode/src/util/debug-abort.ts
 import "@/util/debug-abort"
 
+// fetch 飞行记录:出站请求入环 + 慢请求日志——判定内网 DNS/代理是否在主线程
+// 同步解析并冻结事件循环(12-15s 零 CPU 停顿的现行头号嫌疑)
+import { instrumentFetch } from "@/util/instrumented-fetch"
+instrumentFetch()
+
 // 本地 provider 直连兜底：追加 NO_PROXY 让 Node 跳过华为内网域名
 import { setupBypassProxyForLocalProviders } from "@/util/network"
 setupBypassProxyForLocalProviders()
