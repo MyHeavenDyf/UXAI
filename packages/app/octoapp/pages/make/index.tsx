@@ -158,7 +158,7 @@ import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubC
 import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview, absoluteLinkPath } from "./utils/fastui-export"
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
-import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
+import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, enqueueArchiveTask, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { assistantSend, isAssistantServiceRunning, readAssistantPhase } from "@/utils/personal-assistant"
 import { extractReplyText, isTurnAborted } from "./utils/reply-text"
 import { formatQuestionRequest } from "./utils/question-bridge"
@@ -264,6 +264,7 @@ function MakeContent() {
     // 只处理打开 Design 后完成的轮次，避免浏览历史对话时补发。
     since: Date.now(),
     enabled: () => settings.general.cloudSyncPush(),
+    reported: (key: string) => fastuiNotificationReported.has(key),
     send: handleFastuiNotification,
   }
   const dialog = useDialog()
@@ -521,7 +522,12 @@ function MakeContent() {
   const activeModelKey = createMemo(() => {
     const m = currentModel()
     if (!m) return null
-    return { providerID: m.provider.id, modelID: m.id, variant: local.model.variant.current() }
+    return {
+      providerID: m.provider.id,
+      modelID: m.id,
+      variant: local.model.variant.current(),
+      ...("candidates" in m ? { candidates: m.candidates } : {}),
+    }
   })
 
   // ── 模型桥:Make 页选择器 → Runner 下行分发的内存桥 ──
@@ -829,12 +835,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
         // 附件清空不在此处理：同上,Sync store 任何更新都会触发本 effect。
 
-        // force 滚底只收窄到「session 切换」或「消息首次就绪」两种真正需要的时机
-        const sidChanged = !prev || prev[0] !== id
-        const justLoaded = prev ? prev[1] && !missing : true
-        if (sidChanged || justLoaded) {
-          requestAnimationFrame(() => scrollToBottomVirtual(false))
-        }
+        
       },
     ),
   )
@@ -1339,6 +1340,7 @@ const sessionMessagesLoaded = createMemo(() => {
   const [deltaLog, setDeltaLog] = createSignal<DeltaLogEntry[]>([])
   // 已**成功**加载的子会话。必须加载成功后才标记，避免失败后被永久跳过。
   const loadedChildSessions = new Set<string>()
+  const _childSessionCache = new Map<string, Set<string>>()
   // 同一子会话并发加载共享的 in-flight 表（ensureChildSession / syncChildSessionOnce /
   // restoreChildSessionsFor 三个入口共用），失败/取消后清理以允许重试。
   const childSyncInflight = new Map<string, Promise<unknown>>()
@@ -2758,12 +2760,7 @@ const sessionMessagesLoaded = createMemo(() => {
     return rows
   })
   let timelineVirtualizer: VirtualizerHandle | undefined
-  const scrollToBottomVirtual = (smooth: boolean) => {
-    const total = timelineRows().length
-    if (timelineVirtualizer && total > 0) {
-      timelineVirtualizer.scrollToIndex(total - 1, { align: "end", smooth })
-    }
-  }
+  
 
   const focusMode = layout.focusMode.get
   const hideChat = () => focusMode()
@@ -2970,8 +2967,8 @@ const sessionMessagesLoaded = createMemo(() => {
             sessionId: rootSid,
             sessionTitle: sessionDisplayTitle(rootSid),
             agent: "octo_make",
-            project: selection.product?.name ?? "",
-            version: selection.version?.name ?? "",
+            project: selection?.product?.name ?? "",
+            version: selection?.version?.name ?? "",
             folder: projectDir() ?? "",
           },
           result.path,
@@ -3026,8 +3023,8 @@ const sessionMessagesLoaded = createMemo(() => {
       sessionId: eventSessionID,
       sessionTitle: sessionDisplayTitle(eventSessionID),
       agent: info?.agent ?? "octo_make",
-      project: selection.product?.name ?? "",
-      version: selection.version?.name ?? "",
+      project: selection?.product?.name ?? "",
+      version: selection?.version?.name ?? "",
       folder: projectDir() ?? "",
     }
 
@@ -3066,7 +3063,7 @@ const sessionMessagesLoaded = createMemo(() => {
     const pageName = filePath.split(/[/\\]/).pop() ?? filePath
     // 登记本轮归档流程（供回复推送等待 path；失败/跳过路径也需收尾）
     const tracked = trackTurnArchive(archiveRootSid(sessionID))
-    void (async () => {
+    enqueueArchiveTask(async () => {
       tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "normal" }) })
       let uploaded: AutoArchiveResult
       try {
@@ -3083,8 +3080,9 @@ const sessionMessagesLoaded = createMemo(() => {
         return
       }
       const poll = startArchivePoll({ id: uploaded.id!, name: title, mode: "normal", startedAt: Date.now() }, handleArchiveTerminal)
-      tracked.done(poll ? await poll : uploaded)
-    })()
+      if (poll) void poll.then(tracked.done)
+      else tracked.done(uploaded)
+    })
   }
 
   /** code 工作区 html 产物自动归档（全局 SSE 监听器 session.idle */
@@ -3119,7 +3117,7 @@ const sessionMessagesLoaded = createMemo(() => {
     const tracked = trackTurnArchive(archiveRootSid(sessionID))
     const timer = setTimeout(() => {
       codeArchiveDebounce.delete(filePath)
-      void (async () => {
+      enqueueArchiveTask(async () => {
         const info = { title: fileName.replace(/\.html?$/i, ""), subtype, mode: "code" as const }
         let uploaded: AutoArchiveResult
         try {
@@ -3152,8 +3150,9 @@ const sessionMessagesLoaded = createMemo(() => {
           return
         }
         const poll = startArchivePoll({ id: uploaded.id!, name: info.title, mode: "code", startedAt: Date.now() }, handleArchiveTerminal)
-        tracked.done(poll ? await poll : uploaded)
-      })()
+        if (poll) void poll.then(tracked.done)
+        else tracked.done(uploaded)
+      })
     }, CODE_ARCHIVE_DEBOUNCE_MS)
     codeArchiveDebounce.set(filePath, { timer, abandon: () => tracked.done({ success: false, message: "debounce reset" }) })
   }
@@ -3185,7 +3184,7 @@ const sessionMessagesLoaded = createMemo(() => {
     void (async () => {
       // 取 ZIP（pending-aware，三探测一注册同一同步块，无 TOCTOU）：
       // 缓存命中 → take-once 直接取走；有 in-flight 生成 → 挂 waiter 等它完成；
-      // 两者皆无（重挂载/无排程）→ 注册 waiter 后主动触发一次生成，确保有人 resolve 它
+      // 两者皆无（重挂载/无排程）→ 注册 waiter 后主动触发一次生成，确保有人 resolve 它。
       const hadCache = hasPageArtifactZip(sessionID)
       const zipPromise = getPageArtifactZip(sessionID)
       if (!hadCache && !isPageArtifactZipPending(sessionID)) {
@@ -3198,34 +3197,38 @@ const sessionMessagesLoaded = createMemo(() => {
         tracked.done({ success: false, message: "no page zip" })
         return
       }
-      const dedupKey = pageArchiveDedupKey(sessionID, await zipBlob.text())
-      if (autoArchiveReported.has(dedupKey)) {
-        tracked.done({ success: false, message: "dedup" })
-        return
-      }
-      autoArchiveReported.add(dedupKey)
-      // 漏斗尝试打点
-      tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "page" }) })
-      let uploaded: AutoArchiveResult
-      try {
-        uploaded = await uploadZipPackage({
-          name: `${title}.zip`,
-          zipBlob,
-          sessionTitle: sessionDisplayTitle(archiveRootSid(sessionID)),
-          pageName: fileName,
-        })
-      } catch (err) {
-        uploaded = { success: false, message: err instanceof Error ? err.message : String(err) }
-      }
-      // 上传失败即时提示
-      if (!uploaded.success) {
-        reportAutoArchiveResult({ title, mode: "page" }, uploaded)
-        showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
-        tracked.done(uploaded)
-        return
-      }
-      const poll = startArchivePoll({ id: uploaded.id!, name: title, mode: "page", startedAt: Date.now() }, handleArchiveTerminal)
-      tracked.done(poll ? await poll : uploaded)
+      // 卡片在队内由第一个任务登记 key、其余复核跳过）；轮询不占队列位，detached 喂 tracked
+      enqueueArchiveTask(async () => {
+        const dedupKey = pageArchiveDedupKey(sessionID, await zipBlob.text())
+        if (autoArchiveReported.has(dedupKey)) {
+          tracked.done({ success: false, message: "dedup" })
+          return
+        }
+        autoArchiveReported.add(dedupKey)
+        // 漏斗尝试打点
+        tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "page" }) })
+        let uploaded: AutoArchiveResult
+        try {
+          uploaded = await uploadZipPackage({
+            name: `${title}.zip`,
+            zipBlob,
+            sessionTitle: sessionDisplayTitle(archiveRootSid(sessionID)),
+            pageName: fileName,
+          })
+        } catch (err) {
+          uploaded = { success: false, message: err instanceof Error ? err.message : String(err) }
+        }
+        // 上传失败即时提示
+        if (!uploaded.success) {
+          reportAutoArchiveResult({ title, mode: "page" }, uploaded)
+          showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
+          tracked.done(uploaded)
+          return
+        }
+        const poll = startArchivePoll({ id: uploaded.id!, name: title, mode: "page", startedAt: Date.now() }, handleArchiveTerminal)
+        if (poll) void poll.then(tracked.done)
+        else tracked.done(uploaded)
+      })
     })()
   }
 
@@ -3972,6 +3975,39 @@ const sessionMessagesLoaded = createMemo(() => {
   // 自动滚动：保持对话区随新内容跟随到底部（用户手动上滑则不抢）
   const autoScroll = createAutoScroll({ working: () => true })
 
+  createEffect(
+    on(
+      () => [params.id, sessionMessagesLoaded()] as const,
+      ([id, loaded], prev) => {
+        if (!id || !loaded) return
+        if (prev && prev[0] === id && prev[1]) return
+        let lastHeight = 0
+        let stableCount = 0
+        let rafId: number | undefined
+        const check = () => {
+          rafId = undefined
+          const el = chatViewportEl()
+          const h = el?.scrollHeight ?? 0
+          if (h > 0 && h === lastHeight) {
+            stableCount++
+            if (stableCount >= 3) {
+              autoScroll.forceScrollToBottom()
+              return
+            }
+          } else {
+            stableCount = 0
+            lastHeight = h
+          }
+          rafId = requestAnimationFrame(check)
+        }
+        rafId = requestAnimationFrame(check)
+        onCleanup(() => {
+          if (rafId !== undefined) cancelAnimationFrame(rafId)
+        })
+      },
+    ),
+  )
+
   // 对话区视口/内容元素（供 TurnAnchorNav 响应式读取；autoScroll.scrollRef 本身是 ref setter）
   const [chatViewportEl, setChatViewportEl] = createSignal<HTMLElement | undefined>(undefined)
   const [chatContentEl, setChatContentEl] = createSignal<HTMLElement | undefined>(undefined)
@@ -4014,9 +4050,14 @@ const sessionMessagesLoaded = createMemo(() => {
         await sync.session.history.loadMore(sid, 200)
       }
       // 直接操作滚动元素跳顶(瞬时),让 Virtualizer 通过 scroll 事件感知并跟随。
+      // autoScroll.pause() 设置 userScrolled=true——阻止 RO 在 Virtualizer 为 TOP 行
+      // 重渲染导致高度变化时把视图拉回底部(与跳顶方向冲突)。
       requestAnimationFrame(() => {
         const el = chatViewportEl()
-        if (el) el.scrollTo({ top: 0, behavior: "auto" })
+        if (el) {
+          el.scrollTo({ top: 0, behavior: "auto" })
+          autoScroll.pause()
+        }
       })
     } finally {
       setHistoryLoading(false)
@@ -4106,9 +4147,20 @@ const sessionMessagesLoaded = createMemo(() => {
           if (cachedInput) localStorage.setItem(PATTERN_SUB_USER_INPUT_LS + prevSid, cachedInput)
           else localStorage.removeItem(PATTERN_SUB_USER_INPUT_LS + prevSid)
         }
-        // 清理前一个 session 的子 session 记录
-        setChildSessionIDs(new Set<string>())
-        loadedChildSessions.clear()
+        // 清理前一个 session 的子 session 记录(按 session 缓存,切回时批量恢复消除级联)
+        if (prevSid) _childSessionCache.set(prevSid, new Set(childSessionIDs()))
+        const cachedChildren = newSid ? _childSessionCache.get(newSid) : undefined
+        if (cachedChildren && cachedChildren.size > 0) {
+          // 切回:一次性恢复子会话集(1 次 signal 写 = 1 次 userMessages 重算)
+          // + 预标记 loadedChildSessions(ensureChildSession 全部跳过,不级联)
+          // 子会话数据在 sync store 全局缓存里,无需重新 sync
+          setChildSessionIDs(new Set(cachedChildren))
+          for (const id of cachedChildren) loadedChildSessions.add(id)
+        } else {
+          // 首次进入:清空,由 ensureChildSession 逐个填充
+          setChildSessionIDs(new Set<string>())
+          loadedChildSessions.clear()
+        }
         setActivePlanSessionId(null)
         setPlanParentSessionId(null)
         clearPlanComposerCapsule()
@@ -5110,7 +5162,6 @@ const sessionMessagesLoaded = createMemo(() => {
       // 不在此清空附件：session.prompt 是 streaming API，await 在 stream 完成才 resolve。
       // 附件已在 sendMessage 开头（约 2223 行）快照后立即清空，此处再清会误清
       // "streaming 期间用户添加的新附件"。失败时也保留附件便于用户重试。
-      requestAnimationFrame(() => scrollToBottomVirtual(false))
       return true
     } catch (err) {
       console.error("[MakePage] prompt failed", err)
@@ -5358,7 +5409,7 @@ const sessionMessagesLoaded = createMemo(() => {
         navigate(`/make/${session.id}`)
         sid = session.id
       }
-      scrollToBottomVirtual(false)
+      // 滚底由 autoScroll RO 处理(新 session 数据到达 → 内容变化 → RO fires → bottom)
       // 有 session + PatternPage 胶囊：优先复用上一次已结束的 ict_pattern 子 session，
       // 保留会话上下文不清空历史，继续在下面输入输出；首次进入才创建新子 session。
       if (shouldStartPatternPage && sid && !shouldStartInitialPlan) {
@@ -7041,6 +7092,19 @@ const sessionMessagesLoaded = createMemo(() => {
 
   const [permissionResponding, setPermissionResponding] = createSignal(false)
 
+  // 404 = 该 ask 在服务端已不存在(被中断清理/已应答):本地撤掉弹框,
+  // 不再留"点击无效"的幽灵;其他错误不撤,保留重试
+  const dismissStalePermission = (perm: PermissionRequest) =>
+    sync.set(
+      "permission",
+      perm.sessionID,
+      (sync.data.permission[perm.sessionID] ?? []).filter((item) => item.id !== perm.id),
+    )
+  const isPermissionNotFound = (value: unknown) => {
+    const error = value as { response?: { status?: number }; status?: number; name?: string } | undefined
+    return error?.response?.status === 404 || error?.status === 404 || error?.name === "NotFoundError"
+  }
+
   const decidePermission = (response: "once" | "always" | "reject") => {
     const perm = permissionRequest()
     if (!perm || permissionResponding()) return
@@ -7048,6 +7112,7 @@ const sessionMessagesLoaded = createMemo(() => {
     sdk.client.permission
       .respond({ sessionID: perm.sessionID, permissionID: perm.id, response })
       .catch((err: unknown) => {
+        if (isPermissionNotFound(err)) return dismissStalePermission(perm)
         const description = err instanceof Error ? err.message : String(err)
         console.error("[MakePage] permission respond failed:", description)
       })

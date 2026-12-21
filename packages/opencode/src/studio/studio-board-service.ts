@@ -1,3 +1,5 @@
+import { restoreStyleTemplateUsage, templateUsageMetadata } from "@opencode-ai/core/studio-style-template"
+import { boardTemplateContent, boardTemplateReferenceNames } from "@opencode-ai/core/studio-board-template"
 import path from "node:path"
 import z from "zod"
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
@@ -21,7 +23,7 @@ import {
   boardReferenceLimit,
 } from "@opencode-ai/core/studio-board"
 import { selectBoardThumbnail } from "@opencode-ai/core/studio-board-thumbnail"
-import { boardPrompt, boardReferenceNames } from "@opencode-ai/core/studio-board-mention"
+import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
 import { sniffAttachmentMime } from "@/util/media"
 import { and, eq, inArray, sql, Database } from "@/storage/db"
 import * as Log from "@opencode-ai/core/util/log"
@@ -32,7 +34,7 @@ import { StudioBoardTable, StudioBoardSubmissionTable, StudioBoardOperationTable
 import { StudioGenerationTable } from "./studio-generation.sql"
 import { StudioHistoryExcludedTable } from "./studio-history.sql"
 import { generationHistorySnapshot } from "./studio-history-service"
-import type { StudioCapability } from "./image-provider"
+import { generationImageReferences, type ImageGenerationTask, type StudioCapability } from "./image-provider"
 
 const log = Log.create({ service: "studio.board" })
 
@@ -359,7 +361,7 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
           card.currentGenerationID ||
           card.cover ||
           card.preview ||
-          card.draft.prompt ||
+          card.draft.styleTemplate || card.draft.prompt ||
           card.draft.assets.length ||
           card.draft.references?.length
         )
@@ -377,7 +379,7 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
           card.currentGenerationID ||
           card.cover ||
           card.preview ||
-          card.draft.prompt ||
+          card.draft.styleTemplate || card.draft.prompt ||
           card.draft.assets.length ||
           card.draft.references?.length
         )
@@ -408,7 +410,8 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
           throw new BoardError("再次生成来源任务不可用")
         if (
           JSON.stringify(card.regeneration.snapshot) !== JSON.stringify(link.snapshot) ||
-          card.draft.prompt !== link.snapshot.prompt ||
+          card.draft.prompt !== (link.snapshot.styleTemplate?.input.custom ?? link.snapshot.prompt) ||
+          JSON.stringify(card.draft.styleTemplate) !== JSON.stringify(link.snapshot.styleTemplate) ||
           JSON.stringify(card.draft.settings) !== JSON.stringify(link.snapshot.settings) ||
           JSON.stringify(card.operation) !== JSON.stringify(link.snapshot.operation) ||
           JSON.stringify(card.draft.references ?? []) !== JSON.stringify(link.snapshot.references) ||
@@ -599,6 +602,38 @@ export function previousBoardSubmission(sessionID: string, input: BoardSubmissio
   return row.generation_id
 }
 
+function assertBoardCardsAvailable(sessionID: string, cards: BoardDocument["cards"]) {
+  const ids = cards.flatMap((card) => card.taskLinks.map((link) => link.generationID))
+  const busy = Database.use((db) =>
+    db
+      .select({ id: StudioGenerationTable.id })
+      .from(StudioGenerationTable)
+      .where(
+        and(
+          eq(StudioGenerationTable.session_id, SessionID.make(sessionID)),
+          inArray(StudioGenerationTable.id, ids),
+          inArray(StudioGenerationTable.status, ["creating", "queued", "running", "abnormal"]),
+        ),
+      )
+      .get(),
+  )
+  if (busy) throw new BoardError("当前卡片仍有活动任务，请等待或核对状态", 409)
+  const pending = Database.use((db) =>
+    db
+      .select({ id: StudioBoardOperationTable.id })
+      .from(StudioBoardOperationTable)
+      .where(
+        and(
+          eq(StudioBoardOperationTable.session_id, SessionID.make(sessionID)),
+          inArray(StudioBoardOperationTable.generation_id, ids),
+          eq(StudioBoardOperationTable.status, "pending"),
+        ),
+      )
+      .get(),
+  )
+  if (pending) throw new BoardError("已有重启操作等待核对", 409)
+}
+
 export function validateBoardSubmission(sessionID: string, value: unknown) {
   const input = BoardSubmission.parse(value)
   const board = getBoard(sessionID)
@@ -607,32 +642,7 @@ export function validateBoardSubmission(sessionID: string, value: unknown) {
   if (!card) throw new BoardError("卡片不存在")
   if (card.uploadedImage) throw new BoardError("上传图片卡片不支持生成任务")
   if (card.mediaSource) throw new BoardError("结果素材不支持生成任务")
-  const busy = Database.use((db) =>
-    db
-      .select({ id: StudioGenerationTable.id })
-      .from(StudioGenerationTable)
-      .where(
-        and(
-          eq(StudioGenerationTable.session_id, SessionID.make(sessionID)),
-          inArray(StudioGenerationTable.status, ["creating", "queued", "running", "abnormal"]),
-        ),
-      )
-      .get(),
-  )
-  if (busy) throw new BoardError("当前会话仍有活动任务，请等待或核对状态", 409)
-  const pending = Database.use((db) =>
-    db
-      .select({ id: StudioBoardOperationTable.id })
-      .from(StudioBoardOperationTable)
-      .where(
-        and(
-          eq(StudioBoardOperationTable.session_id, SessionID.make(sessionID)),
-          eq(StudioBoardOperationTable.status, "pending"),
-        ),
-      )
-      .get(),
-  )
-  if (pending) throw new BoardError("已有重启操作等待核对", 409)
+  assertBoardCardsAvailable(sessionID, [card])
   const error = boardGenerationError(card.kind, input.snapshot)
   if (error) throw new BoardError(error)
   if (JSON.stringify(card.operation) !== JSON.stringify(input.snapshot.operation))
@@ -646,12 +656,14 @@ export function validateBoardSubmission(sessionID: string, value: unknown) {
     if (!url) throw new BoardError("引用媒体不可用，请选择有效结果")
     return url
   })
-  const expected = card.kind === "image" ? boardReferenceNames(card.draft, sources) : sources
-  const submitted = card.kind === "image" ? boardReferenceNames(card.draft, input.snapshot.references) : input.snapshot.references
+  const expected = card.kind === "image" ? boardTemplateReferenceNames(card.draft, sources) : sources
+  const submitted = card.kind === "image" ? boardTemplateReferenceNames(card.draft, input.snapshot.references) : input.snapshot.references
   if (JSON.stringify(BoardReference.array().parse(expected)) !== JSON.stringify(submitted))
     throw new BoardError("参考图已变化，请重新确认后发送")
   const prompt = (() => {
     try {
+      if (JSON.stringify(card.draft.styleTemplate) !== JSON.stringify(input.snapshot.styleTemplate)) throw new BoardError("模板使用参数与当前草稿不一致")
+      if (card.draft.styleTemplate) return boardTemplateContent(card.draft.styleTemplate, expected, true).prompt
       if (card.kind !== "image") return card.draft.prompt
       const prompt = boardPrompt(card.draft, expected, true).prompt
       if (prompt === input.snapshot.prompt) return prompt
@@ -730,7 +742,9 @@ function importSource(generationID: string, mediaID: string) {
       .get(),
   )
   if (row) {
-    const input = (row.request as { input?: Record<string, unknown> }).input ?? {}
+    const request = row.request as { input?: Record<string, unknown> & { referenceImages?: string[] }; task?: ImageGenerationTask }
+    const references = generationImageReferences(request.input ?? {}, request.task)
+    const input: Record<string, unknown> = { ...request.input, ...(references !== undefined ? { referenceImages: references } : {}) }
     const image = ((row.result as { images?: ImportedMedia[] } | undefined)?.images ?? []).find(
       (item) => item.id === mediaID,
     )
@@ -795,7 +809,7 @@ export function importBoardGeneration(
     const defaults = BoardSettings.parse({})
     if (!card || card.kind !== "image" || card.uploadedImage || card.mediaSource || card.initialMedia ||
       card.operation || card.regeneration || card.taskLinks.length || card.currentGenerationID || card.cover || card.preview ||
-      card.continuation || card.draft.prompt.trim() || card.draft.mentions?.length || card.draft.assets.length ||
+      card.continuation || card.draft.styleTemplate || card.draft.prompt.trim() || card.draft.mentions?.length || card.draft.assets.length ||
       card.draft.references?.length || board.document.draftEdges.some((edge) => edge.targetID === card.id) ||
       Object.entries(defaults).some(([key, value]) => card.draft.settings[key as keyof typeof card.draft.settings] !== value) ||
       Object.keys(card.draft.settings).some((key) => !(key in defaults)))
@@ -824,9 +838,20 @@ export function importBoardGeneration(
     })
     const extra = "extra" in source.input && source.input.extra && typeof source.input.extra === "object" ? source.input.extra as Record<string, unknown> : undefined
     const names = Array.isArray(extra?.referenceImageNames) ? extra.referenceImageNames : []
-    const draft = BoardDraft.parse({ prompt: source.prompt, settings: parsed.success ? parsed.data : {}, assets: input.assets.map((asset, index) => ({
+    const usage = restoreStyleTemplateUsage({ input: source.input }, input.styleTemplate?.definition)
+    if (templateUsageMetadata({ input: source.input }) && !usage) throw new BoardError("原任务模板不可用，无法恢复模板输入")
+    if (JSON.stringify(usage) !== JSON.stringify(input.styleTemplate)) throw new BoardError("导入模板参数与原任务不一致")
+    const draft = BoardDraft.parse({ ...(usage ? { styleTemplate: usage } : {}), prompt: usage?.input.custom ?? source.prompt, settings: parsed.success ? parsed.data : {}, assets: input.assets.map((asset, index) => ({
       ...asset, name: typeof names[index] === "string" && names[index] ? names[index] : asset.name,
     })) })
+    const references = boardDraftReferences({ ...emptyBoard(), cards: [{ ...card, draft }] }, card.id, () => undefined)
+    const templateContent = draft.styleTemplate && boardTemplateContent(draft.styleTemplate, references, true)
+    if (templateContent && templateContent.prompt !== source.prompt.trim()) throw new BoardError("原任务模板配置已变化，无法完整恢复")
+    if (draft.styleTemplate && templateContent) {
+      draft.styleTemplate = { ...draft.styleTemplate, input: templateContent.input, mentions: templateContent.mentions }
+      draft.prompt = templateContent.input.custom
+      draft.mentions = templateContent.mentions.custom
+    }
     if (input.assets.length > boardReferenceLimit(draft.settings.styleModel))
       throw new BoardError("参考图数量超过模型上限")
     const generationID = crypto.randomUUID()
@@ -884,20 +909,24 @@ export function importBoardGeneration(
                   submissionID: input.submissionID,
                   visible: true,
                   snapshot: BoardSnapshot.parse({
-                    prompt: draft.prompt,
+                    prompt: templateContent?.prompt ?? draft.prompt,
+                    ...(draft.styleTemplate ? { styleTemplate: draft.styleTemplate } : {}),
                     settings: draft.settings,
-                    references: boardDraftReferences({ ...emptyBoard(), cards: [{ ...card, draft }] }, card.id, () => undefined),
+                    references,
                   }),
                 },
               ],
             },
       ),
     }
+    // Match the database JSON representation, including optional nested template fields.
+    // Effect's JSON codec rejects undefined properties even though JSON.stringify omits them.
+    const persisted: BoardDocument = JSON.parse(JSON.stringify(document))
     db.insert(StudioBoardTable)
       .values({ session_id: SessionID.make(sessionID), directory: Instance.directory,
-        document, revision: board.revision + 1, updated_at: now })
+        document: persisted, revision: board.revision + 1, updated_at: now })
       .onConflictDoUpdate({ target: StudioBoardTable.session_id,
-        set: { document, revision: board.revision + 1, updated_at: now } })
+        set: { document: persisted, revision: board.revision + 1, updated_at: now } })
       .run()
     db.insert(StudioBoardSubmissionTable)
       .values({
@@ -911,7 +940,7 @@ export function importBoardGeneration(
       .set({ time_updated: now })
       .where(eq(SessionTable.id, SessionID.make(sessionID)))
       .run()
-    return { sessionID, revision: board.revision + 1, document, generationID }
+    return { sessionID, revision: board.revision + 1, document: persisted, generationID }
   })
 }
 
@@ -938,32 +967,11 @@ export function boardRebootOperation(
       return "pending" as const
     }
     if (!canStart) throw new BoardError("当前任务不支持重新生成")
-    const busy = db
-      .select({ id: StudioGenerationTable.id })
-      .from(StudioGenerationTable)
-      .where(
-        and(
-          eq(StudioGenerationTable.session_id, SessionID.make(sessionID)),
-          inArray(StudioGenerationTable.status, ["creating", "queued", "running", "abnormal"]),
-        ),
-      )
-      .get()
-    if (busy) throw new BoardError("当前会话仍有活动任务", 409)
-    const pending = db
-      .select()
-      .from(StudioBoardOperationTable)
-      .where(
-        and(
-          eq(StudioBoardOperationTable.session_id, SessionID.make(sessionID)),
-          eq(StudioBoardOperationTable.status, "pending"),
-        ),
-      )
-      .get()
-    if (pending) throw new BoardError("已有重启操作等待核对", 409)
-    const linked = getBoard(sessionID).document.cards.some((card) =>
+    const cards = getBoard(sessionID).document.cards.filter((card) =>
       card.taskLinks.some((link) => link.visible && link.generationID === generationID),
     )
-    if (!linked) throw new BoardError("该任务已不在画布可见关联中")
+    if (!cards.length) throw new BoardError("该任务已不在画布可见关联中")
+    assertBoardCardsAvailable(sessionID, cards)
     db.insert(StudioBoardOperationTable)
       .values({
         id: operationID,

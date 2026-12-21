@@ -1,4 +1,4 @@
-import { type Component, createEffect, createMemo, createSignal, For, Show } from "solid-js"
+import { type Component, createMemo, createSignal, For, Show } from "solid-js"
 import { splitTrailingFileAttachments } from "@opencode-ai/core/util/file-attachments"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
@@ -111,22 +111,13 @@ export const ScheduleCreateDialog: Component<{
   const [submitting, setSubmitting] = createSignal(false)
   const [error, setError] = createSignal("")
 
-  // 可见模型列表(与默认模型选择弹窗同源)。模型必选:worker 在打包桌面端解析
-  // 服务端默认模型没有可用信号(无用户 config、model.json 从不落盘),空会话
-  // 问题的入口从这里堵死;预填任务已配置的模型,否则最近使用的可见模型。
+  // 可见模型列表(与默认模型选择弹窗同源);空值 = 使用默认模型(编辑模式下提交
+  // model:null 清除任务的模型覆盖,新建模式则不发送该字段)。默认模型在执行时
+  // 解析为服务端记录的最近使用模型(createUserMessage 落盘 model.json);解析
+  // 失败时 worker 会让 run 直接报错、不留空会话,可放心留空。
   const visibleModels = createMemo(() =>
     models.list().filter((m) => models.visible({ modelID: m.id, providerID: m.provider.id })),
   )
-
-  // 预填兜底:模型列表异步加载,挂 effect 在选项就绪后填充
-  // (任务模型 → 最近使用的可见模型 → 首项可见模型)
-  createEffect(() => {
-    if (model()) return
-    const recent = models.recent.list().find((key) => models.visible(key))
-    if (recent) return setModel(`${recent.providerID}/${recent.modelID}`)
-    const first = visibleModels()[0]
-    if (first) setModel(`${first.provider.id}/${first.id}`)
-  })
 
   const toggleDay = (value: number) => {
     setDays((prev) =>
@@ -136,10 +127,6 @@ export const ScheduleCreateDialog: Component<{
 
   const submit = async () => {
     if (!prompt().trim() || submitting()) return
-    if (!model()) {
-      setError("请选择模型")
-      return
-    }
     const executionTime = time().trim()
     if (usesTime() && !/^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(executionTime)) {
       setTimeInvalid(true)
@@ -151,7 +138,7 @@ export const ScheduleCreateDialog: Component<{
     // 模型 ID 可能含 "/"(如 openai兼容网关的嵌套 id),首段为 providerID,其余归 modelID
     const [providerID, ...rest] = model().split("/")
     const modelID = rest.join("/")
-    // 两模式共用的字段;模型已必选,两模式都随表单提交明确模型
+    // 两模式共用的字段;model/agent 各自按模式补充(编辑模式 model:null = 清除覆盖)
     const payload = {
       name: name().trim() || undefined,
       prompt: [prompt().trim(), ...attachments().map((file) => `@${JSON.stringify(file)}`)].join("\n"),
@@ -162,14 +149,18 @@ export const ScheduleCreateDialog: Component<{
       ...(kind() === "once" && runAt() ? { run_at: new Date(runAt()).toISOString() } : {}),
       ...(kind() === "interval" ? { seconds: seconds() } : {}),
       ...(kind() === "cron" ? { expr: expr().trim() } : {}),
-      model: { providerID, modelID },
     }
     const client = globalSDK.createClient({ directory: props.directory })
     const result = editing()
       ? await client.schedule
           .update({
             id: props.task!.id,
-            scheduleUpdatePayload: payload,
+            // SDK 生成类型不含 null(hey-api 剥离 nullable),null 在服务端语义是
+            // 清除模型覆盖,运行时按原样序列化
+            scheduleUpdatePayload: {
+              ...payload,
+              model: (providerID && modelID ? { providerID, modelID } : null) as never,
+            },
           })
           .catch(() => undefined)
       : await client.schedule
@@ -177,6 +168,7 @@ export const ScheduleCreateDialog: Component<{
             scheduleCreatePayload: {
               ...payload,
               agent: props.agent ?? INSIGHT_AGENT,
+              ...(providerID && modelID ? { model: { providerID, modelID } } : {}),
             },
           })
           .catch(() => undefined)
@@ -423,10 +415,13 @@ export const ScheduleCreateDialog: Component<{
           <FieldLabel text="模型选择" />
           <ScheduleSelect
             label="模型选择"
-            options={visibleModels().map((m) => ({
-              value: `${m.provider.id}/${m.id}`,
-              label: `${m.provider.name} / ${m.name}`,
-            }))}
+            options={[
+              { value: "", label: "默认模型" },
+              ...visibleModels().map((m) => ({
+                value: `${m.provider.id}/${m.id}`,
+                label: `${m.provider.name} / ${m.name}`,
+              })),
+            ]}
             value={model()}
             onChange={setModel}
           />

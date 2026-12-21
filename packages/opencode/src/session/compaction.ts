@@ -3,6 +3,7 @@ import { Bus } from "@/bus"
 import * as Session from "./session"
 import { SessionID, MessageID, PartID } from "./schema"
 import { Provider } from "@/provider/provider"
+import { ModelRouting } from "./model-routing"
 import { MessageV2 } from "./message-v2"
 import z from "zod"
 import { Token } from "@/util/token"
@@ -439,7 +440,7 @@ export interface Interface {
   readonly create: (input: {
     sessionID: SessionID
     agent: string
-    model: { providerID: ProviderID; modelID: ModelID }
+    model: { providerID: ProviderID; modelID: ModelID; candidates?: string[] }
     auto: boolean
     overflow?: boolean
     message?: string
@@ -720,10 +721,18 @@ export const layer: Layer.Layer<
       }
 
       const agent = yield* agents.get("compaction")
-      const model = agent.model
-        ? yield* provider.getModel(agent.model.providerID, agent.model.modelID)
-        : yield* provider.getModel(userMessage.model.providerID, userMessage.model.modelID)
       const cfg = yield* config.get()
+      const model = ModelRouting.isAuto(userMessage.model)
+        ? (yield* ModelRouting.select(provider, cfg, {
+            candidates: userMessage.model.candidates,
+            modalities: ModelRouting.modalities(input.messages),
+            tools: false,
+            inputTokens: 0,
+            outputTokens: 1024,
+          }).pipe(Effect.orDie)).model
+        : agent.model
+          ? yield* provider.getModel(agent.model.providerID, agent.model.modelID)
+          : yield* provider.getModel(userMessage.model.providerID, userMessage.model.modelID)
       // 压缩目标线:固定成本提前扣除,保尾/摘要预算向 usable×65% 对齐(小上下文模型兜底见 targetBudget)。
       const target = targetBudget({ cfg, model, contextTokens: input.contextTokens })
       log.info("compaction target", {
@@ -811,14 +820,17 @@ export const layer: Layer.Layer<
       // 自动续跑合成消息(autocontinue 插件可禁用):正常路径与纯裁剪出口共用。
       // noop 标记用于信号失真放行后的续跑:prompt 侧据此跳过重复压缩触发。
       const writeContinueMessage = Effect.fnUntraced(function* (options?: { noop?: boolean }) {
-        const info = yield* provider.getProvider(userMessage.model.providerID)
+        const continuationModel = ModelRouting.isAuto(userMessage.model)
+          ? model
+          : yield* provider.getModel(userMessage.model.providerID, userMessage.model.modelID)
+        const info = yield* provider.getProvider(continuationModel.providerID)
         if (
           !(yield* plugin.trigger(
             "experimental.compaction.autocontinue",
             {
               sessionID: input.sessionID,
               agent: userMessage.agent,
-              model: yield* provider.getModel(userMessage.model.providerID, userMessage.model.modelID),
+              model: continuationModel,
               provider: {
                 source: info.source,
                 info,
@@ -903,6 +915,8 @@ export const layer: Layer.Layer<
             system: [],
             messages: [{ role: "user", content: [{ type: "text", text: promptFor(fixes) }] }],
             model,
+            routingDisabled: true,
+            modelRequestKind: "compaction",
           })
           const stored = (yield* session.messages({ sessionID: input.sessionID })).find(
             (item) => item.info.id === msg.id,
@@ -1290,6 +1304,8 @@ export const layer: Layer.Layer<
           sessionID: input.sessionID,
           tools: {},
           system: [],
+          routingDisabled: true,
+          modelRequestKind: "compaction",
           messages: [
             {
               role: "user",
@@ -1599,7 +1615,7 @@ export const layer: Layer.Layer<
     const create = Effect.fn("SessionCompaction.create")(function* (input: {
       sessionID: SessionID
       agent: string
-      model: { providerID: ProviderID; modelID: ModelID }
+      model: { providerID: ProviderID; modelID: ModelID; candidates?: string[] }
       auto: boolean
       overflow?: boolean
       message?: string

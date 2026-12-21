@@ -41,6 +41,11 @@ export function modelsApiGeneration() {
   return generation
 }
 
+/** Read-only authorization snapshot. Never triggers a Models API request. */
+export function modelsApiCatalogCached() {
+  return cache && cache.expires > Date.now() ? cache.api : undefined
+}
+
 export function configureModelsApi(input: { source?: string; url?: string; token?: string; thirdToken?: string; account?: string }) {
   const source = input.source === "local" ? "local" : "http"
   if (source === "local") {

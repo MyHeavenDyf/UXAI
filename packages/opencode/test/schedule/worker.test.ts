@@ -23,10 +23,17 @@ afterEach(async () => {
 })
 
 // Stub prompt service: the worker logic under test is claim/skip/advance/
-// expiry, not the LLM loop (covered by session prompt tests).
+// expiry, not the LLM loop (covered by session prompt tests)。
+// promptedModels 捕获每次 prompt 收到的 model —— 验证默认模型任务的
+// 兜底解析结果被显式下发(「解放默认模型」的接线证明)。
+const promptedModels: Array<{ providerID: string; modelID: string } | undefined> = []
 const stubPrompts: SessionPrompt.Interface = {
   cancel: () => Effect.void,
-  prompt: () => Effect.succeed({} as MessageV2.WithParts),
+  prompt: (input) =>
+    Effect.sync(() => {
+      promptedModels.push(input.model)
+      return {} as MessageV2.WithParts
+    }),
   loop: () => Effect.succeed({} as MessageV2.WithParts),
   shell: () => Effect.succeed({} as MessageV2.WithParts),
   command: () => Effect.succeed({} as MessageV2.WithParts),
@@ -45,6 +52,7 @@ const stubProvider: Provider.Interface = {
   closest: unreachable,
   getSmallModel: unreachable,
   defaultModel: () => Effect.succeed({ providerID: ProviderID.make("stub"), modelID: ModelID.make("stub-model") }),
+  probeEndpoint: unreachable,
 }
 
 // 默认模型解析失败的 stub:模拟打包桌面端(无用户 config / 无 model.json)下
@@ -96,6 +104,8 @@ describe("schedule.worker", () => {
       expect(taskRuns).toHaveLength(1)
       expect(taskRuns[0]?.status).toBe("success")
       expect(taskRuns[0]?.session_id).toBeTruthy()
+      // 任务未配置模型 → worker 用 provider.defaultModel() 兜底解析并显式下发
+      expect(promptedModels.at(-1)).toEqual({ providerID: "stub", modelID: "stub-model" })
     }),
   )
 

@@ -1,4 +1,5 @@
 import os from "os"
+import { createHash } from "node:crypto"
 import fuzzysort from "fuzzysort"
 import { Config } from "@/config/config"
 import { mapValues, mergeDeep, omit, pickBy, sortBy } from "remeda"
@@ -31,7 +32,13 @@ import { BusEvent } from "@/bus/bus-event"
 import * as ProviderTransform from "./transform"
 import { ModelID, ProviderID } from "./schema"
 import { AuthError } from "@/session/message"
-import { modelRequestBody, modelsApiCatalog, modelsApiGeneration, modelsApiProviderUrlCached } from "@/plugin/model-headers"
+import {
+  modelRequestBody,
+  modelsApiCatalog,
+  modelsApiCatalogCached,
+  modelsApiGeneration,
+  modelsApiProviderUrlCached,
+} from "@/plugin/model-headers"
 
 const log = Log.create({ service: "provider" })
 const decodeModelsApiProvider = Schema.decodeUnknownOption(ModelsDev.Provider)
@@ -129,6 +136,9 @@ const SENSITIVE_HEADER_KEYS = new Set([
   "x-auth-token",
   "proxy-authorization",
 ])
+
+/** Headers that count as an explicit credential when judging "is a key configured". */
+const AUTH_HEADER_KEYS = new Set(["authorization", "x-api-key", "api-key", "apikey"])
 
 function sanitizeHeaders(input: Headers | Record<string, string> | undefined | null): Record<string, string> {
   if (!input) return {}
@@ -1377,6 +1387,7 @@ export function defaultModelIDs<T extends { models: Record<string, { id: string 
 }
 
 export interface Interface {
+  readonly routingModels?: () => Effect.Effect<{ models: Model[]; scope: string }>
   readonly list: () => Effect.Effect<Record<ProviderID, Info>>
   readonly getProvider: (providerID: ProviderID) => Effect.Effect<Info>
   readonly getModel: (providerID: ProviderID, modelID: ModelID) => Effect.Effect<Model>
@@ -1388,10 +1399,28 @@ export interface Interface {
   ) => Effect.Effect<{ providerID: ProviderID; modelID: string } | undefined>
   readonly getSmallModel: (providerID: ProviderID) => Effect.Effect<Model | undefined>
   readonly defaultModel: () => Effect.Effect<{ providerID: ProviderID; modelID: ModelID }>
+  /**
+   * Resolve the endpoint a real request for `model` would hit, using the exact
+   * same baseURL / apiKey / headers / env / dispatcher logic as `resolveSDK`.
+   * Used by model status probing so probes cannot diverge from real calls.
+   */
+  readonly probeEndpoint: (model: Model) => Effect.Effect<ProbeEndpoint | undefined>
+}
+
+export interface ProbeEndpoint {
+  url: string
+  headers: Record<string, string>
+  npm: string
+  fetchImpl?: typeof fetch
+  dispatcher?: unknown
+  requiresApiKey: boolean
+  hasApiKey: boolean
 }
 
 interface State {
+  authGeneration: number
   remoteCatalogSignature?: string
+  remoteCatalogGeneration?: number
   remoteCatalog?: Record<string, unknown>
   models: Map<string, LanguageModelV3>
   providers: Record<ProviderID, Info>
@@ -1474,14 +1503,14 @@ function fromModelsDevModel(provider: ModelsDev.Provider, model: ModelsDev.Model
       attachment: model.attachment ?? false,
       toolcall: model.tool_call ?? true,
       input: {
-        text: model.modalities?.input?.includes("text") ?? false,
+        text: model.modalities?.input?.includes("text") ?? true,
         audio: model.modalities?.input?.includes("audio") ?? false,
         image: model.modalities?.input?.includes("image") ?? false,
         video: model.modalities?.input?.includes("video") ?? false,
         pdf: model.modalities?.input?.includes("pdf") ?? false,
       },
       output: {
-        text: model.modalities?.output?.includes("text") ?? false,
+        text: model.modalities?.output?.includes("text") ?? true,
         audio: model.modalities?.output?.includes("audio") ?? false,
         image: model.modalities?.output?.includes("image") ?? false,
         video: model.modalities?.output?.includes("video") ?? false,
@@ -1558,6 +1587,7 @@ const layer: Layer.Layer<
 
     const state = yield* InstanceState.make<State>(() =>
       Effect.gen(function* () {
+        const authGeneration = Auth.generation()
         using _ = log.time("state")
         const bridge = yield* EffectBridge.make()
         const cfg = yield* config.get()
@@ -1947,6 +1977,7 @@ const layer: Layer.Layer<
         log.info("state:deleted-providers", { deletedIDs })
 
         return {
+          authGeneration,
           models: languages,
           providers,
           sdk,
@@ -1957,6 +1988,7 @@ const layer: Layer.Layer<
     )
 
     const applyRemoteCatalog = (current: State, catalog: Record<string, unknown>) => {
+      current.remoteCatalogGeneration = modelsApiGeneration()
       const signature = JSON.stringify(catalog)
       if (signature === current.remoteCatalogSignature) return false
 
@@ -2081,13 +2113,66 @@ const layer: Layer.Layer<
       })
     })
 
+    /**
+     * Single source of truth for "where would a request for this model go":
+     * baseURL precedence (remote api > configured baseURL > model api url),
+     * provider var loaders, `${ENV}` substitution, api key and headers.
+     * `resolveSDK` and `probeEndpoint` both consume it.
+     */
+    function resolveEndpoint(model: Model, s: State, envs: Record<string, string | undefined>, remoteApi?: string) {
+      const provider = s.providers[model.providerID]
+      const options = { ...provider.options }
+      const configuredBaseURL =
+        typeof options["baseURL"] === "string" && options["baseURL"] !== "" ? options["baseURL"] : undefined
+      const remote = remoteApi ?? (provider.source === "remote" ? modelsApiProviderUrlCached(model.providerID) : undefined)
+      const baseURL = iife(() => {
+        let url = remote ?? configuredBaseURL ?? model.api.url
+        if (!url) return
+
+        const loader = s.varsLoaders[model.providerID]
+        if (loader) {
+          const vars = loader(options)
+          for (const [key, value] of Object.entries(vars)) {
+            const field = "${" + key + "}"
+            url = url.replaceAll(field, value)
+          }
+        }
+
+        url = url.replace(/\$\{([^}]+)\}/g, (item, key) => {
+          const val = envs[String(key)]
+          return val ?? item
+        })
+        return url
+      })
+      const apiKey =
+        typeof options["apiKey"] === "string" && options["apiKey"] !== "" ? (options["apiKey"] as string) : provider.key
+      const headers: Record<string, string> = {}
+      const configuredHeaders = options["headers"]
+      if (configuredHeaders && typeof configuredHeaders === "object") {
+        for (const [key, value] of Object.entries(configuredHeaders as Record<string, unknown>)) {
+          if (typeof value === "string") headers[key] = value
+        }
+      }
+      for (const [key, value] of Object.entries(model.headers ?? {})) headers[key] = value
+      return {
+        provider,
+        options,
+        baseURL,
+        apiKey,
+        headers,
+        customFetch: options["fetch"] as typeof fetch | undefined,
+        npm: model.api.npm,
+      }
+    }
+
     async function resolveSDK(model: Model, s: State, envs: Record<string, string | undefined>, remoteApi?: string) {
       try {
         using _ = log.time("getSDK", {
           providerID: model.providerID,
         })
-        const provider = s.providers[model.providerID]
-        const options = { ...provider.options }
+        const resolved = resolveEndpoint(model, s, envs, remoteApi)
+        const provider = resolved.provider
+        const options = resolved.options
 
         if (model.providerID === "google-vertex" && !model.api.npm.includes("@ai-sdk/openai-compatible")) {
           delete options.fetch
@@ -2097,28 +2182,7 @@ const layer: Layer.Layer<
           options["includeUsage"] = true
         }
 
-        const configuredBaseURL =
-          typeof options["baseURL"] === "string" && options["baseURL"] !== "" ? options["baseURL"] : undefined
-        remoteApi ??= provider.source === "remote" ? modelsApiProviderUrlCached(model.providerID) : undefined
-        const baseURL = iife(() => {
-          let url = remoteApi ?? configuredBaseURL ?? model.api.url
-          if (!url) return
-
-          const loader = s.varsLoaders[model.providerID]
-          if (loader) {
-            const vars = loader(options)
-            for (const [key, value] of Object.entries(vars)) {
-              const field = "${" + key + "}"
-              url = url.replaceAll(field, value)
-            }
-          }
-
-          url = url.replace(/\$\{([^}]+)\}/g, (item, key) => {
-            const val = envs[String(key)]
-            return val ?? item
-          })
-          return url
-        })
+        const baseURL = resolved.baseURL
 
         if (baseURL !== undefined) options["baseURL"] = baseURL
         if (options["apiKey"] === undefined && provider.key) options["apiKey"] = provider.key
@@ -2694,7 +2758,110 @@ const layer: Layer.Layer<
       }
     })
 
-    return Service.of({ list, getProvider, getModel, getTitleModel, getLanguage, closest, getSmallModel, defaultModel })
+    const probeEndpoint = Effect.fn("Provider.probeEndpoint")(function* (model: Model) {
+      const s = yield* InstanceState.get(state)
+      const envs = yield* env.all()
+      const resolved = resolveEndpoint(model, s, envs)
+      if (!resolved.baseURL) return undefined
+      const base = resolved.baseURL
+        .replace(/\/+$/, "")
+        .replace(/\/(?:chat\/completions|completions|responses|messages)$/i, "")
+      const url = `${base}/models`
+      if (!url.startsWith("http")) return undefined
+      const headers = { ...resolved.headers }
+      if (resolved.apiKey && !Object.keys(headers).some((key) => key.toLowerCase() === "authorization")) {
+        headers["Authorization"] = `Bearer ${resolved.apiKey}`
+      }
+      // 与 resolveSDK 的 fetch 包装器保持一致：OpenAI 兼容网关可能依赖
+      // Octo-Authorization 透传 Bearer token，探测请求也必须带上。
+      if (resolved.npm === "@ai-sdk/openai-compatible") {
+        const authorization = Object.entries(headers).find(([key]) => key.toLowerCase() === "authorization")?.[1]
+        if (authorization?.startsWith("Bearer ")) headers["Octo-Authorization"] = authorization
+      }
+      const dispatcher = shouldUseBypassDispatcher(model.providerID, url)
+        ? yield* Effect.promise(() => getBypassDispatcher())
+        : undefined
+      // 凭据不只在 apiKey 字段里：显式 Authorization / api-key 头同样是有效鉴权。
+      // 只认标准鉴权头，不把任意自定义头当作有效认证。
+      const hasAuthHeader = Object.keys(headers).some((key) => AUTH_HEADER_KEYS.has(key.toLowerCase()))
+      return {
+        url,
+        headers,
+        npm: resolved.npm,
+        fetchImpl: resolved.customFetch,
+        dispatcher: dispatcher ?? undefined,
+        requiresApiKey: resolved.options["requires_api_key"] === true,
+        hasApiKey: Boolean(resolved.apiKey) || hasAuthHeader,
+      } satisfies ProbeEndpoint
+    })
+
+    const routingModels = Effect.fn("Provider.routingModels")(function* () {
+      const current = yield* InstanceState.get(state)
+      const cfg = yield* config.get()
+      const envs = yield* env.all()
+      const catalog =
+        modelsApiCatalogCached() ??
+        (current.remoteCatalogGeneration === modelsApiGeneration() ? current.remoteCatalog : undefined)
+      const models = Object.values(current.providers).flatMap((info) => {
+        if (typeof info.options.fetch === "function") return []
+        if (Auth.revision(info.id) > current.authGeneration) return []
+        if (cfg.disabled_providers?.includes(info.id)) return []
+        if (cfg.enabled_providers && !cfg.enabled_providers.includes(info.id)) return []
+        // Reuse the accepted Provider catalog across refresh TTLs, but never across account/config generations.
+        const remote = catalog ? Option.getOrUndefined(decodeModelsApiProvider(catalog[info.id])) : undefined
+        const authorized = remote ? new Set(Object.values(remote.models).map((model) => model.id)) : undefined
+        if (info.source === "remote" && !remote) return []
+        if (info.options.requires_api_key === true && !info.key) return []
+        if (
+          info.source !== "remote" &&
+          !info.key &&
+          info.source !== "api" &&
+          !info.options.apiKey &&
+          !info.env.some((name) => envs[name])
+        )
+          return []
+        return Object.values(info.models).filter((model) => {
+          if (model.status === "deprecated") return false
+          if (authorized && !authorized.has(model.id)) return false
+          if (cfg.provider?.[info.id]?.blacklist?.includes(model.id)) return false
+          const whitelist = cfg.provider?.[info.id]?.whitelist
+          return !whitelist || whitelist.includes(model.id)
+        })
+      })
+      return {
+        models,
+        // Digest is memory-only; never expose endpoints or credentials in diagnostics.
+        scope: createHash("sha256")
+          .update(
+            JSON.stringify([
+              modelsApiGeneration(),
+              current.remoteCatalogSignature,
+              cfg.provider,
+              Object.values(current.providers).map((info) => [
+                info.id,
+                info.key,
+                info.options,
+                Auth.revision(info.id),
+                info.env.map((name) => envs[name]),
+              ]),
+            ]),
+          )
+          .digest("hex"),
+      }
+    })
+
+    return Service.of({
+      routingModels,
+      list,
+      getProvider,
+      getModel,
+      getTitleModel,
+      getLanguage,
+      closest,
+      getSmallModel,
+      defaultModel,
+      probeEndpoint,
+    })
   }),
 )
 

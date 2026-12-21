@@ -1,3 +1,4 @@
+import { boardTemplateContent } from "@opencode-ai/core/studio-board-template"
 import { expect, test } from "bun:test"
 import path from "node:path"
 import { BoardSnapshot, BOARD_UPSCALE_PROMPT, BOARD_CUTOUT_PROMPT, boardEdgeError, boardDraftReferences, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
@@ -24,6 +25,7 @@ import {
 } from "@/studio/studio-board-service"
 import { provideTestInstance, tmpdir } from "../fixture/fixture"
 import { boardPrompt, boardReferenceNames } from "@opencode-ai/core/studio-board-mention"
+import { withStudioSubmission, isStudioSessionGenerating, hasActiveStudioSubmissions } from "@/studio/prompt-recommendation-state"
 
 function session(mode?: "board" | "conversation") {
   const id = SessionID.descending()
@@ -46,7 +48,7 @@ function session(mode?: "board" | "conversation") {
   )
   return id
 }
-function task(sessionID: SessionID, id: string, status: "succeeded" | "failed" = "failed") {
+function task(sessionID: SessionID, id: string, status: typeof StudioGenerationTable.$inferInsert.status = "failed") {
   Database.use((db) =>
     db
       .insert(StudioGenerationTable)
@@ -695,7 +697,65 @@ test("uploaded references are compared by canonical fields and altered uploads a
   })
 })
 
-test("unresolved reboots block submissions and other-card reboots until definitively resolved", async () => {
+test.each(["board", "conversation", undefined] as const)("%s submissions use card locks only for canvas sessions", async (mode) => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session(mode)
+    using cleanup = { [Symbol.dispose]() {
+      Database.use((db) => db.delete(SessionTable).where(eq(SessionTable.id, id)).run())
+    } }
+    expect(await withStudioSubmission(id, async () => {
+      expect(await isStudioSessionGenerating(id)).toBe(true)
+      expect(await hasActiveStudioSubmissions()).toBe(true)
+      await expect(withStudioSubmission(id, async () => "duplicate", "first")).rejects.toThrow("SESSION_BUSY")
+      await expect(withStudioSubmission(id, async () => "exclusive")).rejects.toThrow("SESSION_BUSY")
+      if (mode === "board") {
+        expect(await withStudioSubmission(id, async () => "second", "second")).toBe("second")
+        await expect(withStudioSubmission(id, async () => { throw new Error("provider rejected") }, "second")).rejects.toThrow("provider rejected")
+        expect(await withStudioSubmission(id, async () => "retry", "second")).toBe("retry")
+      }
+      if (mode !== "board")
+        await expect(withStudioSubmission(id, async () => "second", "second")).rejects.toThrow("SESSION_BUSY")
+      expect(await isStudioSessionGenerating(id)).toBe(true)
+      return "first"
+    }, "first")).toBe("first")
+    expect(await isStudioSessionGenerating(id)).toBe(false)
+    await withStudioSubmission(id, async () => {
+      await expect(withStudioSubmission(id, async () => "card", "second")).rejects.toThrow("SESSION_BUSY")
+    })
+  } })
+})
+
+test.each(["creating", "queued", "running", "abnormal"] as const)("%s tasks block only their own canvas card", async (status) => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    using cleanup = { [Symbol.dispose]() {
+      Database.use((db) => db.delete(SessionTable).where(eq(SessionTable.directory, dir.path)).run())
+    } }
+    const cards = [newBoardCard("active", "image"), newBoardCard("available", "image")]
+    cards.forEach((card) => { card.draft.prompt = "并行生成" })
+    saveBoard(id, 0, { ...emptyBoard(), cards })
+    task(id, `active-task-${status}`, status)
+    task(id, `failed-task-${status}`)
+    cards.forEach((card, index) => attachBoardGeneration(id, {
+      cardID: card.id, submissionID: crypto.randomUUID(), revision: getBoard(id).revision,
+      snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [] },
+    }, index === 0 ? `active-task-${status}` : `failed-task-${status}`))
+    const submission = (card: typeof cards[number]) => ({
+      cardID: card.id, submissionID: crypto.randomUUID(), revision: getBoard(id).revision,
+      snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [] },
+    })
+    expect(() => validateBoardSubmission(id, submission(cards[0]))).toThrow("活动任务")
+    expect(validateBoardSubmission(id, submission(cards[1])).card.id).toBe("available")
+    expect(() => boardRebootOperation(id, `active-task-${status}`, "provider-active", crypto.randomUUID())).toThrow("活动任务")
+    expect(boardRebootOperation(id, `failed-task-${status}`, "provider-failed", crypto.randomUUID())).toBe("new")
+    expect(() => validateBoardSubmission(id, submission(cards[0]))).toThrow("活动任务")
+    expect(() => validateBoardSubmission(session("conversation"), submission(cards[1]))).toThrow("画布会话不存在")
+  } })
+})
+
+test("unresolved reboots block only the linked card until definitively resolved", async () => {
   await using dir = await tmpdir()
   await provideTestInstance({
     directory: dir.path,
@@ -728,8 +788,13 @@ test("unresolved reboots block submissions and other-card reboots until definiti
       const operationID = crypto.randomUUID()
       expect(boardRebootOperation(id, "first", "provider-first", operationID)).toBe("new")
       expect(boardRebootOperation(id, "first", "provider-first", operationID)).toBe("pending")
+      expect(() => validateBoardSubmission(id, { ...submission, cardID: "first" })).toThrow("等待核对")
+      expect(() => boardRebootOperation(id, "first", "provider-first", crypto.randomUUID())).toThrow("等待核对")
+      expect(validateBoardSubmission(id, submission).card.id).toBe("second")
+      const parallel = crypto.randomUUID()
+      expect(boardRebootOperation(id, "second", "provider-second", parallel)).toBe("new")
       expect(() => validateBoardSubmission(id, submission)).toThrow("等待核对")
-      expect(() => boardRebootOperation(id, "second", "provider-second", crypto.randomUUID())).toThrow("等待核对")
+      finishBoardReboot(parallel)
       finishBoardReboot(operationID, "明确拒绝")
       expect(() => boardRebootOperation(id, "first", "provider-first", operationID)).toThrow("明确拒绝")
       expect(validateBoardSubmission(id, submission).card.id).toBe("second")
@@ -1845,3 +1910,73 @@ test.each([false, true])("conversation and board send identical named reference 
       .toEqual(legacy ? { same_1: references[0].image, same_2: references[1].image } : { 人物: references[0].image, 背景: references[1].image })
   } })
 }, 30000)
+
+test("board template submission validates the saved usage and preserves recipe metadata and fixed images in provider requests", async () => {
+  const requests: { args: { prompt: string; template: { id: number; prompt: Record<string, unknown> }; ref_img_list: unknown[] } }[] = []
+  using upstream = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname === "/create") {
+      requests.push(await request.json() as (typeof requests)[number])
+      return Response.json({ resp_code: 200, task_id: "template-task" })
+    }
+    return Response.json({ resp_code: 200, result: new URL(request.url).pathname === "/cancel" ? true : [] })
+  } })
+  const values = { IMAGE_CANCEL_TASK_URL: new URL("/cancel", upstream.url).href, IMAGE_CREATE_TASK_URL: new URL("/create", upstream.url).href, IMAGE_GET_HISTORY_URL: new URL("/history", upstream.url).href, IMAGE_QUERY_TASK_BASE_URL: new URL("/query/", upstream.url).href }
+  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]))
+  using environment = { [Symbol.dispose]() { Object.entries(previous).forEach(([key, value]) => {
+    if (value === undefined) { delete process.env[key]; return }
+    process.env[key] = value
+  }) } }
+  Object.entries(values).forEach(([key, value]) => { process.env[key] = value })
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const card = newBoardCard("template", "image")
+    card.draft.settings.styleModel = "qwen"
+    const fixed = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII="
+    card.draft.styleTemplate = {
+      definition: { idx: 501, title: "配方", usage_instructions: "", example_images: [], template_type: "preset_recipe", play_description: "前【主体】后", fixed_reference_images: [{ url: fixed }], prompt_setting: "required", reference_image_setting: "optional", reference_image_count: 2 },
+      input: { custom: "", mainPrompt: "猫", extraPrompt: "蓝色" },
+    }
+    saveBoard(id, 0, { ...emptyBoard(), cards: [card] })
+    const snapshot = BoardSnapshot.parse({ prompt: boardTemplateContent(card.draft.styleTemplate, []).prompt, styleTemplate: card.draft.styleTemplate, settings: card.draft.settings, references: [] })
+    const submission = { cardID: card.id, revision: 1, submissionID: crypto.randomUUID(), snapshot }
+    expect(validateBoardSubmission(id, submission).input.snapshot.prompt).toBe("前猫后蓝色")
+    expect(() => validateBoardSubmission(id, { ...submission, snapshot: { ...snapshot, prompt: "伪造提示词" } })).toThrow("提交内容与当前草稿不一致")
+    expect(() => validateBoardSubmission(id, { ...submission, snapshot: { ...snapshot, styleTemplate: { ...card.draft.styleTemplate!, input: { custom: "", mainPrompt: "狗", extraPrompt: "蓝色" } } } })).toThrow("模板使用参数与当前草稿不一致")
+    const generation = await createGeneration({ sessionID: id, detailTitle: "模板测试", capability: "image.generate", prompt: snapshot.prompt, extra: { template: { id: 999, prompt: {} } }, board: submission })
+    for (const attempt of Array.from({ length: 160 }, (_, index) => index)) {
+      if (Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.id, generation.id)).get())?.provider_task_id) break
+      if (attempt === 159) throw new Error("Provider creation did not finish")
+      await Bun.sleep(25)
+    }
+    expect(requests[0].args.prompt).toBe("前猫后蓝色")
+    expect(requests[0].args.template).toEqual({ id: 501, prompt: { custom: "猫蓝色", mainPrompt: "猫", extraPrompt: "蓝色" } })
+    expect(requests[0].args.ref_img_list).toHaveLength(1)
+    const record = Database.use((db) => db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.id, generation.id)).get())!
+    expect(record.request.input).toMatchObject({ referenceImages: [fixed], extra: { skipPromptRefine: true, template: { id: 501 } } })
+    await cancelGeneration(generation.id)
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+}, 30000)
+
+test("importing a template generation restores editable fields and its immutable definition without prefix duplication", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const sourceID = session("conversation")
+    task(sourceID, "template-import-source", "succeeded")
+    const usage = {
+      definition: { idx: 501, title: "配方", usage_instructions: "", example_images: [], template_type: "preset_recipe" as const, play_description: "前【主体】后", fixed_reference_images: [{ url: "https://example.test/fixed.png" }], prompt_setting: "optional" as const, reference_image_setting: "optional" as const, reference_image_count: 2 },
+      input: { custom: "", mainPrompt: "猫", extraPrompt: "蓝色" },
+    }
+    Database.use((db) => db.update(StudioGenerationTable).set({ request: { input: { prompt: "前猫后蓝色", styleModel: "qwen", extra: { template: { id: 501, prompt: { custom: "猫蓝色", mainPrompt: "猫", extraPrompt: "蓝色" } } }, board: { snapshot: { styleTemplate: usage } } } } }).where(eq(StudioGenerationTable.id, "template-import-source")).run())
+    const id = session("board")
+    const imported = importBoardGeneration(id, { revision: 0, cardID: "imported-template", submissionID: crypto.randomUUID(), generationID: "template-import-source", mediaID: "image-1", position: { x: 0, y: 0 }, assets: [], styleTemplate: usage })
+    const card = imported.document.cards[0]
+    expect(card.draft.styleTemplate?.input).toEqual(usage.input)
+    expect(card.draft.prompt).toBe("")
+    expect(card.taskLinks[0].snapshot.prompt).toBe("前猫后蓝色")
+    expect(boardTemplateContent(card.draft.styleTemplate!, []).prompt).toBe("前猫后蓝色")
+    expect(card.taskLinks[0].snapshot.styleTemplate?.definition).toEqual(usage.definition)
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})

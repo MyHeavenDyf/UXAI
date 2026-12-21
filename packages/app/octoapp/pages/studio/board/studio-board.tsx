@@ -1,3 +1,8 @@
+import { boardTemplateContent, boardTemplateReferenceLimit, changeBoardTemplate } from "@opencode-ai/core/studio-board-template"
+import { StudioTemplateDefinition, restoreStyleTemplateUsage, templateUsageMetadata, templateFixedImages, templateReferenceImageUrls } from "@opencode-ai/core/studio-style-template"
+import { styleTemplateTargetModel } from "../studio-style-template-utils"
+import { showFloatingNotice } from "@/components/floating-notice"
+import type { StudioStyleTemplateListInput, StudioStyleTemplateListResult } from "../studio-style-template-menu"
 import { Graph, Path, Point, Shape, type Edge, type Node } from "@antv/x6"
 import {
   batch,
@@ -19,6 +24,7 @@ import { boardEdit, undoBoardEdit, copyBoardCards, type BoardEdit } from "@openc
 import { createStore, reconcile as reconcileStore } from "solid-js/store"
 import { render } from "solid-js/web"
 import {
+  type BoardDocument,
   type BoardSettings,
   type BoardReference,
   BoardDraft,
@@ -189,6 +195,8 @@ export default function StudioBoard(props: {
   onSessionCreated: (id: string) => void
   onExit: () => void
   onBusy?: (sessionID: string, busy: boolean) => void
+  onListStyleTemplates?: (input: StudioStyleTemplateListInput) => Promise<StudioStyleTemplateListResult>
+  styleTemplateListRevision?: number
   onRetryPermission: () => void
 }) {
   const owner = getOwner()
@@ -314,13 +322,17 @@ export default function StudioBoard(props: {
       )
     )
       return "上游图片尚未就绪，请先完成上游生成"
+    if (card.draft.styleTemplate) {
+      const error = boardGenerationError(card.kind, { prompt: "", settings: card.draft.settings, references: boardReferences(state.document, card.id, state.results), styleTemplate: card.draft.styleTemplate })
+      if (error) return error
+    }
     const limit =
-      card.kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : referenceImageLimit(card.draft.settings.styleModel)
+      card.kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : boardTemplateReferenceLimit(card.draft)
     if (boardReferences(state.document, card.id, state.results).length > limit)
       return `当前模型最多支持 ${limit} 张参考图，请移除多余引用`
   }
   const showMentionEntry = () =>
-    selected()?.kind === "image" && isSeedreamStyleModel(selected()!.draft.settings.styleModel)
+    selected()?.kind === "image" && isSeedreamStyleModel(selected()!.draft.settings.styleModel) && selected()?.draft.styleTemplate?.definition.prompt_setting !== "not_supported" && selected()?.draft.styleTemplate?.definition.reference_image_setting !== "not_supported"
   const busy = () =>
     state.importing ||
     !!state.pendingImport ||
@@ -348,7 +360,8 @@ export default function StudioBoard(props: {
       !!boardDisplayedMedia(card, state.results)
     )
   }
-  const locked = (card: BoardCard) => !!operations.state[card.id] || boardBusy(current(card))
+  const locked = (card: BoardCard) =>
+    !!operations.state[card.id] || card.taskLinks.some((link) => boardBusy(state.results[link.generationID]))
   const editingBlocked = (card: BoardCard) =>
     state.exiting ||
     state.undoing ||
@@ -357,11 +370,13 @@ export default function StudioBoard(props: {
     state.derivedPreparing ||
     state.importing ||
     !!state.pendingImport
+  // Only canvas generation uses card-level locking; keep busy() for board-wide operations.
+  const generationBlocked = (card?: BoardCard) => !card || editingBlocked(card) || state.uploadingImages
   const inpaintDrawing = createStudioInpaintDrawing({
     source: () => state.inpaint?.url,
     key: () => state.inpaint && `${state.inpaint.generationID}:${state.inpaint.mediaID}`,
     brushSize: () => state.inpaintBrush,
-    busy: () => busy() || awaitingRecovery(),
+    busy: () => generationBlocked(selected()),
   })
   createEffect(() => {
     const edit = state.video
@@ -379,7 +394,7 @@ export default function StudioBoard(props: {
   const outpaintEditor = createStudioOutpaint({
     source: () => state.outpaint?.url,
     key: () => state.outpaint && `${state.outpaint.generationID}:${state.outpaint.mediaID}`,
-    busy: () => busy() || awaitingRecovery() || !!state.saveError,
+    busy: () => generationBlocked(selected()) || !!state.saveError,
     stage: { width: 768, height: 768 },
   })
   createEffect(() => {
@@ -512,7 +527,7 @@ export default function StudioBoard(props: {
   }
   function toggleInpaint() {
     const card = selected()
-    if (!card || card.kind !== "image" || busy() || editingBlocked(card)) return
+    if (!card || card.kind !== "image" || generationBlocked(card)) return
     if (state.inpaint?.cardID === card.id) {
       setState("inpaint", undefined)
       return
@@ -540,7 +555,7 @@ export default function StudioBoard(props: {
     updateAnchor()
   }
   function generateInpaint() {
-    if (!state.inpaint || busy() || !inpaintDrawing.state.ready) return
+    if (!state.inpaint || generationBlocked(selected()) || !inpaintDrawing.state.ready) return
     inpaintDrawing.finish()
     if (!inpaintDrawing.state.hasDrawing && !state.inpaintPrompt.trim()) return
     try {
@@ -558,7 +573,7 @@ export default function StudioBoard(props: {
   }
   function toggleOutpaint() {
     const card = selected()
-    if (!card || card.kind !== "image" || busy() || editingBlocked(card)) return
+    if (!card || card.kind !== "image" || generationBlocked(card)) return
     if (state.outpaint?.cardID === card.id) {
       setState("outpaint", undefined)
       return
@@ -588,8 +603,7 @@ export default function StudioBoard(props: {
       !card ||
       card.kind !== "image" ||
       props.demo ||
-      busy() ||
-      editingBlocked(card) ||
+      generationBlocked(card) ||
       state.saveError ||
       studioPermissionState.status !== "ready" ||
       !studioPermissionState.video
@@ -683,7 +697,7 @@ export default function StudioBoard(props: {
       graph!.centerCell(node)
   }
   function regenerate(source: BoardCard) {
-    if (source.uploadedImage || source.mediaSource || busy() || editingBlocked(source) || state.saveError) return
+    if (source.uploadedImage || source.mediaSource || generationBlocked(source) || state.saveError) return
     const item = boardMedia(source, state.results).find(
       (item) => item.media === boardDisplayedMedia(source, state.results),
     )
@@ -706,7 +720,8 @@ export default function StudioBoard(props: {
       snapshot: BoardSnapshot.parse(snapshot),
     }
     card.draft = {
-      prompt: snapshot.prompt,
+      prompt: snapshot.styleTemplate?.input.custom ?? snapshot.prompt,
+      styleTemplate: snapshot.styleTemplate,
       settings: { ...snapshot.settings },
       assets: [],
       references: snapshot.references.map((reference) => ({ ...reference })),
@@ -737,8 +752,7 @@ export default function StudioBoard(props: {
     if (
       !source ||
       state.video?.cardID !== source.id ||
-      busy() ||
-      editingBlocked(source) ||
+      generationBlocked(source) ||
       state.saveError ||
       !boardCanGenerate(input, studioPermissionState)
     )
@@ -797,7 +811,7 @@ export default function StudioBoard(props: {
     operations.start(card.id, "creating")
     setState("submissionErrors", card.id, "")
     const snapshot = BoardSnapshot.parse({ ...card.draft, references: [], operation: card.operation })
-    await persistBoard(retry)
+    await persistBoard(retry, true)
     if (disposed || !state.sessionID) return
     await submit({
       sessionID: state.sessionID,
@@ -808,7 +822,8 @@ export default function StudioBoard(props: {
     })
   }
   function retryDerived(card: BoardCard) {
-    if (busy() || editingBlocked(card) || !card.operation || card.currentGenerationID) return
+    if (generationBlocked(card) || !card.operation || card.currentGenerationID) return
+    operations.start(card.id, "creating")
     void enqueueWrite(() => submitDerived(card, true)).catch((error: unknown) => {
       operations.finish(card.id)
       setState("submissionErrors", card.id, boardErrorMessage(error))
@@ -821,7 +836,7 @@ export default function StudioBoard(props: {
     outpaint?: StudioOutpaintInput,
   ) {
     const source = selected()
-    if (!source || source.kind !== "image" || busy() || editingBlocked(source) || state.saveError) return
+    if (!source || source.kind !== "image" || generationBlocked(source) || state.saveError) return
     const item = boardMedia(source, state.results).find(
       (item) => item.media === boardDisplayedMedia(source, state.results),
     )
@@ -1481,13 +1496,23 @@ export default function StudioBoard(props: {
           return
         }
         if (state.document.cards.length >= BOARD_CARD_LIMIT) throw new Error("画布最多支持 500 张卡片")
+        if (result.restorationError) throw new Error(result.restorationError)
         setState("importing", true)
         await enqueueWrite(async () => {
           // Save existing edits, never a placeholder card. Keep all revision-changing
           // writes serialized through preparation and the final import request.
           await persistBoard(false)
           if (disposed || !state.sessionID) return
-          const assets = await uploadReferenceImages(result.referenceImageUrls ?? [], result.styleModel ?? result.model)
+          if (!result.restorationInput && result.request && typeof result.request === "object" && !("input" in result.request))
+            throw new Error("原任务缺少可恢复的生成输入，请更新服务后重试")
+          const restoration = result.restorationInput ? { input: result.restorationInput } : result.request
+          const metadata = templateUsageMetadata(restoration)
+          const saved = restoreStyleTemplateUsage(restoration)
+          const usage = saved ?? (metadata ? restoreStyleTemplateUsage(restoration, StudioTemplateDefinition.parse(await request<unknown>(`/studio/template-detail/${encodeURIComponent(metadata.id)}?user_id=${encodeURIComponent(props.userIdx ?? "")}`))) : undefined)
+          if (metadata && !usage) throw new Error("原任务模板不可用，无法恢复模板输入")
+          const fixedCount = usage ? templateFixedImages(usage.definition).length : 0
+          const urls = templateReferenceImageUrls(restoration, result.referenceImageUrls ?? [])
+          const assets = await uploadReferenceImages(fixedCount ? urls.slice(0, Math.max(0, urls.length - fixedCount)) : urls, result.styleModel ?? result.model)
           if (disposed) return
           const body = boardImportRequest.parse({
             revision: state.revision,
@@ -1496,6 +1521,7 @@ export default function StudioBoard(props: {
             generationID: item.generationID,
             mediaID: media.id,
             position: assetCardPosition(),
+            styleTemplate: usage,
             assets,
           })
           setState("pendingImport", body)
@@ -1507,7 +1533,7 @@ export default function StudioBoard(props: {
         })
       })
       .catch((error: unknown) => {
-        if (!disposed) setState("assetsError", boardErrorMessage(error))
+        if (!disposed) showFloatingNotice("error", state.pendingImport ? "素材导入结果尚未确认，请核对导入结果" : boardErrorMessage(error))
       })
       .finally(() => {
         if (!disposed) setState({ assetsLoading: false, importing: false })
@@ -1544,7 +1570,7 @@ export default function StudioBoard(props: {
         if (error instanceof BoardRequestError && error.status >= 400 && error.status < 500)
           setState("pendingImport", undefined)
         await writeBackup()
-        notify(state.pendingImport ? "素材导入结果尚未确认，请核对导入结果" : boardErrorMessage(error))
+        showFloatingNotice("error", state.pendingImport ? "素材导入结果尚未确认，请核对导入结果" : boardErrorMessage(error))
         throw error
       })
   }
@@ -1553,7 +1579,7 @@ export default function StudioBoard(props: {
     if (!body || state.importing || awaitingRecovery()) return
     setState("importing", true)
     void enqueueWrite(() => commitImport(body))
-      .catch((error: unknown) => notify(boardErrorMessage(error)))
+      .catch((error: unknown) => showFloatingNotice("error", boardErrorMessage(error)))
       .finally(() => !disposed && setState("importing", false))
   }
   function restoreContinuation() {
@@ -1758,6 +1784,20 @@ export default function StudioBoard(props: {
     if (awaitingRecovery() || state.importing || state.pendingImport) return
     updateCard(id, change)
   }
+  function applyTemplateChange(document: BoardDocument, cardID: string) {
+    const before = boardDocumentSnapshot(state.document)
+    stopFlow()
+    before.draftEdges.filter((edge) => !document.draftEdges.some((next) => next.id === edge.id)).forEach((edge) => graph?.removeCell(edge.id))
+    batch(() => {
+      setState("document", reconcileStore({
+        ...document,
+        cards: document.cards.map((card) => card.id !== cardID ? card : { ...card, draft: { ...card.draft, settings: normalizeBoardSettings(card.draft.settings) } }),
+      }))
+      setState("menuTab", "")
+    })
+    remember(before)
+    updateAnchor()
+  }
   function draftSetting<K extends keyof BoardSettings>(id: string, key: K, value: BoardSettings[K]) {
     const card = state.document.cards.find((card) => card.id === id)
     if (!card || editingBlocked(card)) return
@@ -1915,8 +1955,8 @@ export default function StudioBoard(props: {
     if (!graph || awaitingRecovery()) return
     const bounds = board.getBoundingClientRect()
     setState("menu", {
-      x: Math.max(12, Math.min(bounds.width - 162, x - bounds.left + (sourceID ? (side === "left" ? -162 : 12) : 0))),
-      y: Math.max(76, Math.min(bounds.height - 120, y - bounds.top)),
+      x: Math.max(12, Math.min(bounds.width - 187, x - bounds.left + (sourceID ? (side === "left" ? -187 : 12) : 0))),
+      y: Math.max(76, Math.min(bounds.height - (sourceID ? 132 : 243), y - bounds.top)),
       point: graph.clientToLocal(x, y),
       sourceID,
       previewID,
@@ -2115,6 +2155,7 @@ export default function StudioBoard(props: {
           !!card.operation,
           editingBlocked(card),
           card.draft.settings.videoInputMode,
+          card.draft.styleTemplate?.definition.reference_image_setting,
           card.kind === "video" && boardFrameSourceCount(state.document, card.id, "firstFrame"),
           card.kind === "video" && boardFrameSourceCount(state.document, card.id, "lastFrame"),
         ].join("|")
@@ -2133,6 +2174,7 @@ export default function StudioBoard(props: {
               !!card.uploadedImage ||
               !!card.mediaSource ||
               !!card.operation ||
+              card.draft.styleTemplate?.definition.reference_image_setting === "not_supported" ||
               editingBlocked(card) ||
               !boardReferenceActive(card.kind, card.draft.settings, port.id!) ||
               (port.id !== "reference" && !!boardFrameSourceCount(state.document, card.id, port.id!))
@@ -2191,7 +2233,7 @@ export default function StudioBoard(props: {
                   editingBlocked={editingBlocked(value())}
                   historyCover={historyCover(value())}
                   failureSuppressed={state.suppressedFailureIDs.includes(value().currentGenerationID ?? "")}
-                  rebootBlocked={busy() || awaitingRecovery()}
+                  rebootBlocked={generationBlocked(value())}
                   mediaURL={mediaURL}
                   playerMount={() => board}
                   canvasCover={state.document.canvasCover?.cardID === id}
@@ -2293,7 +2335,9 @@ export default function StudioBoard(props: {
   function rebuild() {
     stopFlow()
     closeMenu()
-    graph?.clearCells()
+    // Reset synchronously removes old views and queued jobs before reusing cell IDs.
+    // clearCells() queues removals that same-ID additions can overwrite in X6.
+    graph?.resetCells([])
     roots.forEach((dispose, id) => {
       dispose()
       hosts.delete(id)
@@ -2314,7 +2358,7 @@ export default function StudioBoard(props: {
     syncGroups()
     select("")
   }
-  function mergeBoard(value: unknown, replace = false, submission?: BoardSubmission) {
+  function mergeBoard(value: unknown, replace = false, submission?: BoardSubmission, verified = false) {
     const response = boardResponse.parse(value)
     if (replace) {
       const cards = new Set(response.document.cards.map((card) => card.id))
@@ -2363,7 +2407,13 @@ export default function StudioBoard(props: {
       })
       return
     }
-    const conflict = !submission || response.revision !== submission.revision + 1
+    const replay =
+      submission &&
+      response.revision === state.revision &&
+      state.document.cards.some((card) =>
+        card.id === submission.cardID && card.taskLinks.some((link) => link.submissionID === submission.submissionID),
+      )
+    const conflict = !verified && !replay && (!submission || response.revision !== submission.revision + 1)
     batch(() => {
       if (conflict) setState("saveError", "画板已被其他窗口更新，请重新加载后恢复修改")
       if (!conflict) {
@@ -2530,14 +2580,54 @@ export default function StudioBoard(props: {
         if (!disposed) setState("exiting", false)
       })
   }
-  async function persistBoard(retry = false) {
+  async function persistBoard(retry = false, concurrent = false) {
     if (disposed) return
     if (awaitingRecovery()) throw new Error("请先完成画板读取与草稿恢复")
-    // A lost submission response must be reconciled before any revision-changing write.
-    // Keep the dirty document and backup; reconciliation will resume autosave.
-    if (pending.size || reboots.size || state.pendingImport)
+    // Ordinary saves wait for uncertain operations; another card's generation verifies attachments below.
+    if ((!concurrent && (pending.size || reboots.size)) || state.pendingImport)
       throw new Error("请先核对未确认的生成或导入操作，再保存画板")
     if (state.saveError && !retry) throw new Error(state.saveError)
+    if (concurrent && state.sessionID && (pending.size || reboots.size)) {
+      // Synchronize only known task attachments before another card changes the revision.
+      // An uncertain card keeps its original request and lock; unrelated remote edits still conflict.
+      const response = boardResponse.parse(await request(`/studio/sessions/${encodeURIComponent(state.sessionID)}/board`))
+      if (disposed) return
+      const baseline = boardDocumentSnapshot(JSON.parse(state.savedDocumentJSON))
+      const attached = [...pending.values()].flatMap((item) => {
+        const link = response.document.cards
+          .find((card) => card.id === item.board.cardID)?.taskLinks
+          .find((link) => link.submissionID === item.board.submissionID)
+        if (!link || baseline.cards.some((card) => card.taskLinks.some((value) => value.submissionID === link.submissionID)))
+          return []
+        return [{ submission: item.board, link }]
+      })
+      const expected = {
+        ...baseline,
+        cards: baseline.cards.map((card) => {
+          const task = attached.find((item) => item.submission.cardID === card.id)
+          if (!task) return card
+          return {
+            ...card,
+            currentGenerationID: task.link.generationID,
+            taskLinks: [
+              ...card.taskLinks.map((link) =>
+                link.generationID === task.submission.replacedGenerationID ? { ...link, visible: false } : link,
+              ),
+              task.link,
+            ],
+          }
+        }),
+      }
+      if (
+        response.revision !== state.revision + attached.length ||
+        boardDocumentJSON(response.document) !== boardDocumentJSON(expected)
+      ) {
+        setState("saveError", "画板已被其他窗口更新，请重新加载后恢复修改")
+        throw new Error(state.saveError)
+      }
+      mergeBoard(response, false, undefined, true)
+      attached.forEach((item) => poll(item.link.generationID))
+    }
     setState("saving", true)
     await ensureSession()
       .then(async (id) => {
@@ -2880,7 +2970,7 @@ export default function StudioBoard(props: {
     }
     if (
       files.length + refs.filter((ref) => role === "reference" || ref.role !== role).length >
-      (card.kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : referenceImageLimit(card.draft.settings.styleModel))
+      (card.kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : boardTemplateReferenceLimit(card.draft))
     ) {
       notify("参考图数量超过当前模型上限")
       return
@@ -2977,11 +3067,11 @@ export default function StudioBoard(props: {
       !card ||
       !!card.uploadedImage ||
       !!card.mediaSource ||
-      busy() ||
+      generationBlocked(card) ||
       !state.ready ||
       awaitingRecovery() ||
       (state.saveError && !retry) ||
-      (card.kind !== "video" && !card.draft.prompt.trim())
+      (card.kind !== "video" && !card.draft.styleTemplate && !card.draft.prompt.trim())
     )
       return
     const settings = card.draft.settings
@@ -2997,6 +3087,7 @@ export default function StudioBoard(props: {
     const refs = boardReferences(state.document, card.id, state.results)
     const error = boardGenerationError(card.kind, {
       prompt: card.draft.prompt,
+      styleTemplate: card.draft.styleTemplate,
       settings: { ...settings, styleModel: styleModelId(settings.styleModel) ?? settings.styleModel },
       references: refs,
     })
@@ -3010,13 +3101,17 @@ export default function StudioBoard(props: {
     }
     const prompt = (() => {
       try {
-        return card.kind === "image" ? boardPrompt(card.draft, refs, true) : { prompt: card.draft.prompt }
+        return card.draft.styleTemplate ? boardTemplateContent(card.draft.styleTemplate, refs, true) : card.kind === "image" ? boardPrompt(card.draft, refs, true) : { prompt: card.draft.prompt }
       } catch (error) {
         notify(boardErrorMessage(error))
       }
     })()
     if (!prompt) return
-    const snapshot = BoardSnapshot.parse({ prompt: prompt.prompt.trim(), settings, references: refs })
+    if (card.kind === "image" && !prompt.prompt.trim()) {
+      notify("请输入提示词。")
+      return
+    }
+    const snapshot = BoardSnapshot.parse({ prompt: prompt.prompt.trim(), settings, references: refs, styleTemplate: card.draft.styleTemplate })
     await sendGeneration(card, snapshot, retry)
   }
   async function sendGeneration(card: BoardCard, snapshot: BoardSnapshot, retry = false) {
@@ -3025,12 +3120,25 @@ export default function StudioBoard(props: {
       simulate(card.id, snapshot)
       return
     }
+    tracker.interaction({
+      module: "studio",
+      name: "send-message",
+      extend: JSON.stringify({
+        mode: "canvas",
+        capability: snapshot.operation?.capability ?? (card.kind === "image" ? "image.generate" : "video.generate"),
+        aspectRatio: snapshot.settings.aspectRatio,
+        count: snapshot.settings.count,
+        styleModel: snapshot.settings.styleModel,
+        hasReferenceImage: snapshot.references.length > 0,
+        ...(card.kind === "video" ? { generateAudio: snapshot.settings.generateAudio ?? false } : {}),
+      }),
+    })
     setState("submissionErrors", card.id, "")
     operations.start(card.id, "creating")
     const replacedGenerationID = boardFailed(current(card)) ? card.currentGenerationID : undefined
     if (replacedGenerationID) setState("suppressedFailureIDs", (ids) => [...new Set([...ids, replacedGenerationID])])
     await enqueueWrite(async () => {
-      await persistBoard(retry)
+      await persistBoard(retry, true)
       if (disposed) return
       if (!state.sessionID) throw new Error("无法创建画布会话")
       await submit({
@@ -3122,7 +3230,7 @@ export default function StudioBoard(props: {
       !result ||
       (operations.state[cardID] && !previousOperationID) ||
       (action === "reboot" && !previousOperationID && awaitingRecovery()) ||
-      (action === "reboot" && !previousOperationID && (!boardRebootable(result) || busy()))
+      (action === "reboot" && !previousOperationID && (!boardRebootable(result) || generationBlocked(card)))
     )
       return
     setState("historyCovers", cardID, undefined)
@@ -3882,8 +3990,23 @@ export default function StudioBoard(props: {
   })
   createEffect(() => {
     state.document.cards.forEach((card) => {
+      if (card.draft.styleTemplate && !(card.regeneration && !card.taskLinks.length) && !editingBlocked(card) && !boardReferencesPending(state.document, card, state.results)) {
+        const content = (() => {
+          try {
+            return boardTemplateContent(card.draft.styleTemplate!, boardReferences(state.document, card.id, state.results))
+          } catch {
+            // Keep malformed historical ranges editable, as for ordinary card prompts.
+            return
+          }
+        })()
+        if (!content) return
+        if (JSON.stringify(content.input) !== JSON.stringify(card.draft.styleTemplate.input) || (["custom", "mainPrompt", "extraPrompt"] as const).some((field) => JSON.stringify(content.mentions[field] ?? []) !== JSON.stringify(card.draft.styleTemplate!.mentions?.[field] ?? []))) {
+          setState("document", "cards", (item) => item.id === card.id, "draft", "styleTemplate", { input: content.input, mentions: content.mentions })
+          setState("document", "cards", (item) => item.id === card.id, "draft", { prompt: content.input.custom, mentions: content.mentions.custom })
+        }
+      }
       // Own reference normalization here, including cards without an open editor.
-      if (card.kind !== "image" || editingBlocked(card) || (!card.draft.mentions && !card.draft.prompt.includes("@")))
+      if (card.kind !== "image" || card.draft.styleTemplate || editingBlocked(card) || (!card.draft.mentions && !card.draft.prompt.includes("@")))
         return
       const refs = boardReferences(state.document, card.id, state.results)
       if (
@@ -4042,7 +4165,7 @@ export default function StudioBoard(props: {
             disabled={awaitingRecovery()}
             onClick={() => (state.selectedGroupID ? ungroup() : groupSelection())}
           >
-            <StudioBoardIcon name="group" />
+            <img src="/studio/board-selection-group.svg" width={20} height={20} alt="" draggable={false} />
             {state.selectedGroupID ? "解除编组" : "创建编组"}
           </button>
           <span role="separator" />
@@ -4059,9 +4182,8 @@ export default function StudioBoard(props: {
                 )
             }}
           >
-            <StudioBoardIcon name="arrange" />
+            <img src="/studio/board-selection-arrange.svg" width={20} height={20} alt="" draggable={false} />
             <span>整理</span>
-            <StudioBoardIcon name="chevron" size={11} />
           </button>
           <Show when={state.layoutMenu}>
             <div
@@ -4389,14 +4511,14 @@ export default function StudioBoard(props: {
             </div>
             <button type="button" role="menuitem" onClick={() => addCard("image", true)}>
               <span class="studio-board-create-menu-icon" aria-hidden="true">
-                <img src="/studio/board-menu-image.svg" alt="" draggable={false} />
+                <img src="/studio/board-tool-image.svg" alt="" draggable={false} />
               </span>
               图片生成
             </button>
             <Show when={!props.demo && studioPermissionState.video && !(menu().sourceID && menu().side === "left")}>
               <button type="button" role="menuitem" onClick={() => addCard("video", true)}>
                 <span class="studio-board-create-menu-icon" aria-hidden="true">
-                  <img src="/studio/board-menu-video.svg" alt="" draggable={false} />
+                  <img src="/studio/board-tool-video.svg" alt="" draggable={false} />
                 </span>
                 视频生成
               </button>
@@ -4446,8 +4568,7 @@ export default function StudioBoard(props: {
               regenerateBlocked={
                 !!card().uploadedImage ||
                 !!card().mediaSource ||
-                busy() ||
-                editingBlocked(card()) ||
+                generationBlocked(card()) ||
                 !!state.saveError ||
                 !card().taskLinks.some((link) => link.generationID === boardCardMediaRef(card())?.generationID)
               }
@@ -4455,8 +4576,7 @@ export default function StudioBoard(props: {
               videoActive={state.video?.cardID === card().id}
               videoBlocked={
                 !!props.demo ||
-                busy() ||
-                editingBlocked(card()) ||
+                generationBlocked(card()) ||
                 !!state.saveError ||
                 studioPermissionState.status !== "ready" ||
                 !studioPermissionState.video
@@ -4466,13 +4586,13 @@ export default function StudioBoard(props: {
               upscaleBlocked={editingBlocked(card())}
               onUpscale={toggleUpscale}
               cutoutActive={state.cutoutCardID === card().id}
-              cutoutBlocked={busy() || editingBlocked(card()) || !!state.saveError}
+              cutoutBlocked={generationBlocked(card()) || !!state.saveError}
               onCutout={() => generateDerived("image.cutout")}
               inpaintActive={state.inpaint?.cardID === card().id}
-              inpaintBlocked={busy() || editingBlocked(card()) || !!state.saveError}
+              inpaintBlocked={generationBlocked(card()) || !!state.saveError}
               onInpaint={toggleInpaint}
               outpaintActive={state.outpaint?.cardID === card().id}
-              outpaintBlocked={busy() || editingBlocked(card()) || !!state.saveError}
+              outpaintBlocked={generationBlocked(card()) || !!state.saveError}
               onOutpaint={toggleOutpaint}
             />
           </Show>
@@ -4483,7 +4603,7 @@ export default function StudioBoard(props: {
           anchor={state.anchor}
           mode={state.upscaleMode}
           hidden={state.draggingCard}
-          blocked={busy() || awaitingRecovery() || !!state.saveError}
+          blocked={generationBlocked(selected()) || !!state.saveError}
           preparing={state.derivedPreparing}
           onMode={(mode) => setState("upscaleMode", mode)}
           onGenerate={() => generateDerived("image.upscale")}
@@ -4497,7 +4617,7 @@ export default function StudioBoard(props: {
           brushSize={state.inpaintBrush}
           prompt={state.inpaintPrompt}
           hidden={state.draggingCard}
-          blocked={busy() || awaitingRecovery() || !!state.saveError}
+          blocked={generationBlocked(selected()) || !!state.saveError}
           preparing={state.derivedPreparing}
           error={state.inpaintError}
           onMode={(mode) => setState("inpaintMode", mode)}
@@ -4513,7 +4633,7 @@ export default function StudioBoard(props: {
             source={video.source}
             anchor={state.anchor}
             hidden={state.draggingCard}
-            blocked={busy() || awaitingRecovery() || !!state.saveError || state.exiting}
+            blocked={generationBlocked(selected()) || !!state.saveError}
             canGenerate={studioPermissionState.status === "ready" && studioPermissionState.video}
             bounds={() => board}
             mediaURL={mediaURL}
@@ -4530,7 +4650,7 @@ export default function StudioBoard(props: {
           editor={outpaintEditor}
           prompt={state.outpaintPrompt}
           hidden={state.draggingCard}
-          blocked={busy() || awaitingRecovery() || !!state.saveError}
+          blocked={generationBlocked(selected()) || !!state.saveError}
           preparing={state.derivedPreparing}
           error={state.outpaintError}
           onPrompt={(prompt) => setState("outpaintPrompt", prompt)}
@@ -4557,6 +4677,35 @@ export default function StudioBoard(props: {
         {(card) => (
           <StudioBoardComposer
             card={card}
+            onListStyleTemplates={props.onListStyleTemplates}
+            styleTemplateListRevision={props.styleTemplateListRevision}
+            onSelectStyleTemplate={(template) => {
+              if (editingBlocked(card)) return
+              const model = styleTemplateTargetModel(!!props.demo || studioPermissionState.seedream, card.draft.settings.styleModel)
+              if (!model) { notify("当前模型已下架不可用，请选择其他模型。"); return }
+              applyTemplateChange(changeBoardTemplate(state.document, card.id, references(), StudioTemplateDefinition.parse(template), model), card.id)
+            }}
+            onClearStyleTemplate={() => {
+              if (editingBlocked(card)) return
+              applyTemplateChange(changeBoardTemplate(state.document, card.id, references()), card.id)
+            }}
+            onTemplateInput={(field, value, mentions) => {
+              if (editingBlocked(card) || !card.draft.styleTemplate) return
+              batch(() => {
+                setState("document", "cards", (item) => item.id === card.id, "draft", "styleTemplate", "input", field, value)
+                setState("document", "cards", (item) => item.id === card.id, "draft", "styleTemplate", "mentions", (current) => ({ ...current, [field]: mentions }))
+                if (field === "custom") setState("document", "cards", (item) => item.id === card.id, "draft", { prompt: value, mentions })
+              })
+            }}
+            onTemplateDescription={(field, value) => {
+              const usage = card.draft.styleTemplate
+              if (editingBlocked(card) || usage?.definition.template_type !== "extract_style") return
+              const original = usage.definition.style_description
+              setState("document", "cards", (item) => item.id === card.id, "draft", "styleTemplate", "descriptionDraft", (current) => ({
+                ...(current ?? original),
+                [field]: value ?? original[field] ?? "",
+              }))
+            }}
             document={state.document}
             references={references()}
             referencesPending={boardReferencesPending(state.document, card, state.results)}
@@ -4564,7 +4713,7 @@ export default function StudioBoard(props: {
             hidden={state.draggingCard || state.resultsCardID === card.id}
             blocked={editingBlocked(card)}
             canGenerate={
-              !busy() &&
+              !generationBlocked(card) &&
               state.ready &&
               !awaitingRecovery() &&
               !state.saveError &&
@@ -4640,14 +4789,11 @@ export default function StudioBoard(props: {
             onMenuTab={(tab) => setState("menuTab", tab)}
             onStyleModel={(value) => {
               if (editingBlocked(card)) return
-              setState(
-                "document",
-                "cards",
-                (item) => item.id === card.id,
-                "draft",
-                "settings",
-                reconcileStore(normalizeBoardSettings({ ...card.draft.settings, styleModel: value })),
-              )
+              if (card.draft.styleTemplate) {
+                applyTemplateChange(changeBoardTemplate(state.document, card.id, references(), undefined, value), card.id)
+                return
+              }
+              setState("document", "cards", (item) => item.id === card.id, "draft", "settings", reconcileStore(normalizeBoardSettings({ ...card.draft.settings, styleModel: value })))
               setState("menuTab", "")
             }}
             onSetting={(key, value) => draftSetting(card.id, key, value)}
@@ -4897,27 +5043,17 @@ export default function StudioBoard(props: {
               ))}
             </div>
           </Show>
+          <button
+            type="button"
+            class="studio-board-zoom-map"
+            aria-label="小地图"
+            title="小地图"
+            aria-pressed={state.mini}
+            onClick={() => setState("mini", (value) => !value)}
+          >
+            <img src="/studio/board-zoom-map.svg" alt="" draggable={false} />
+          </button>
           <div class="studio-board-zoom-controls" role="group" aria-label="画布缩放">
-            <button
-              type="button"
-              aria-label="小地图"
-              title="小地图"
-              aria-pressed={state.mini}
-              onClick={() => setState("mini", (value) => !value)}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                width="16"
-                height="16"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.7"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="m3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16" />
-              </svg>
-            </button>
             <button
               type="button"
               aria-label="缩小画布"

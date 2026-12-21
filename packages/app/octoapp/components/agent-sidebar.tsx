@@ -405,9 +405,16 @@ export function AgentSidebar(props: AgentSidebarProps) {
         if (deduped.length > 0) {
           const previousRecentCount = recentSessions().length
           setSessionList(produce((draft) => { draft.push(...deduped) }))
-          if (fromScroll && recentSessions().length > previousRecentCount) props.onLoadMore?.(recentSessions().length)
           loadedAny = true
-          break
+          // 只有「最近」真正进了新会话才算翻页到位。定时执行会话会被分类进
+          // 「定时任务」分区(置顶/分组同理不进「最近」):若本页全是这类会话
+          // 就 break,高频任务的执行会话占满每页分页槽位后,「最近」永远长不
+          // 回来、原对话被推到后续页整页不出现 —— 表现为"原对话从侧栏消失"。
+          // 继续翻页直到「最近」有增量;空页计数兜底,单次调用最多扫 10 页。
+          if (recentSessions().length > previousRecentCount) {
+            if (fromScroll) props.onLoadMore?.(recentSessions().length)
+            break
+          }
         }
         emptyPages++
       }

@@ -1,3 +1,4 @@
+import { StudioTemplateUsage } from "@opencode-ai/core/studio-style-template"
 import { BoardSubmission } from "@opencode-ai/core/studio-board"
 import { BoardError, getBoard, importBoardGeneration, saveBoard, boardCovers } from "@/studio/studio-board-service"
 import {
@@ -6,6 +7,7 @@ import {
   createGeneration,
   createPromptGen,
   createStyleDescriptionGenStream,
+  decomposeLayers,
   deleteTemplate,
   getGeneration,
   getTemplateDetail,
@@ -38,6 +40,7 @@ import * as Sse from "effect/unstable/encoding/Sse"
 import { InstanceHttpApi } from "../api"
 import {
   ApiStudioGenerationError,
+  StudioLayerDecomposePayload,
   StudioEditorEntryPayload,
   StudioGenerationPayload,
   StudioHistoryDeletePayload,
@@ -425,6 +428,22 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
       })
     })
 
+    const layerDecompose = Effect.fn("StudioHttpApi.createLayerDecompose")(function* (ctx: {
+      payload: typeof StudioLayerDecomposePayload.Type
+    }) {
+      const instance = yield* InstanceState.context
+      return yield* Effect.tryPromise({
+        try: () => Instance.restore(instance, () => decomposeLayers(ctx.payload)),
+        catch: (error) =>
+          new ApiStudioGenerationError({
+            name: "StudioGenerationError",
+            data: {
+              message: error instanceof Error ? error.message : String(error),
+            },
+          }),
+      })
+    })
+
     const styleDescriptionGen = Effect.fn("StudioHttpApi.createStyleDescriptionGen")(function* (ctx: {
       request: HttpServerRequest.HttpServerRequest
     }) {
@@ -679,6 +698,7 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
       .handle("importBoardGeneration", (ctx) =>
         boardRequest(() => importBoardGeneration(ctx.params.sessionID, {
           ...ctx.payload,
+          styleTemplate: ctx.payload.styleTemplate === undefined ? undefined : StudioTemplateUsage.parse(ctx.payload.styleTemplate),
           assets: ctx.payload.assets?.map((asset) => ({ ...asset })),
         })),
       )
@@ -695,6 +715,7 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
       .handle("saveGenerationThumbnail", saveThumbnail)
       .handle("invalidateGenerationThumbnail", invalidateThumbnail)
       .handle("createPromptGen", promptGen)
+      .handle("createLayerDecompose", layerDecompose)
       .handleRaw("createStyleDescriptionGen", styleDescriptionGen)
       .handle("publishTemplate", publish)
       .handle("updateTemplate", update)

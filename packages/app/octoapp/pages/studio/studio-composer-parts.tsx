@@ -2,6 +2,7 @@ import { createEffect, createMemo, For, on, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import emptyPng from "../insight/icons/empty.png"
+import editBadgeStarPng from "./edit_badge_star.png"
 import { isStudioCustomSizeValid } from "./studio-shared"
 import type { StudioAspectRatio } from "./types"
 import type { StudioMentionPreview } from "./studio-mentions"
@@ -64,16 +65,61 @@ export function StudioReferenceImages<T>(props: {
   assets: T[]
   name: (asset: T) => string
   source: (asset: T) => string | undefined
+  assetId?: (asset: T) => string
   canAdd: boolean
   disabled?: boolean
   uploadUnavailable?: boolean
+  editBadge?: boolean
+  onDoodleEdit?: (asset: T) => void
   onPick: () => void
   onRemove: (asset: T) => void
 }) {
-  const [state, setState] = createStore({ expanded: false, hoverReady: false })
+  const [state, setState] = createStore({ expanded: false, hoverReady: false, badgeAsset: undefined as T | undefined, badgeLeft: 0, badgeBottom: 0, badgeArrow: 0 })
   let frame: number | undefined
+  let badgeHideTimeout: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => {
     if (frame !== undefined) cancelAnimationFrame(frame)
+    if (badgeHideTimeout !== undefined) clearTimeout(badgeHideTimeout)
+  })
+  // 徽标弹出框：悬停在徽标/图标上显示，移开后延迟收起；从徽标移入弹框本体不收起
+  const cancelBadgePopoverHide = () => {
+    if (badgeHideTimeout === undefined) return
+    clearTimeout(badgeHideTimeout)
+    badgeHideTimeout = undefined
+  }
+  const showBadgePopover = (asset: T, element: HTMLElement) => {
+    cancelBadgePopoverHide()
+    // 箭头对准参考图缩略图（而非左上角徽标）的顶边中点。
+    const anchor = element.closest<HTMLElement>(".studio-composer-ref-item")?.querySelector<HTMLElement>(".studio-composer-ref-btn") ?? element
+    const rect = anchor.getBoundingClientRect()
+    const center = rect.left + rect.width / 2
+    // 弹框尽量以参考图缩略图为中心，仅在视口边缘时夹紧。
+    const left = Math.max(8, Math.min(center - 227 / 2, window.innerWidth - 227))
+    // 弹出框被视口夹紧时箭头跟着偏移，并限制在圆角内。
+    const arrow = Math.max(10, Math.min(center - left, 217))
+    setState({
+      badgeAsset: asset,
+      badgeLeft: left,
+      badgeBottom: window.innerHeight - rect.top + 8,
+      badgeArrow: arrow,
+    })
+  }
+  const scheduleHideBadgePopover = () => {
+    if (state.badgeAsset === undefined) return
+    cancelBadgePopoverHide()
+    badgeHideTimeout = setTimeout(() => {
+      badgeHideTimeout = undefined
+      setState("badgeAsset", undefined)
+    }, 150)
+  }
+  createEffect(() => {
+    // 徽标消失（切换风格模型）或对应图片被删除时，同步收起弹出框。
+    // 上游会以「同 id 新对象」的方式重建 assets 数组（草稿恢复/推荐态同步），引用相等不可靠，优先按 id 判断。
+    const current = state.badgeAsset
+    if (current === undefined) return
+    const key = props.assetId?.(current)
+    const stillPresent = key === undefined ? props.assets.includes(current) : props.assets.some((asset) => props.assetId?.(asset) === key)
+    if (!props.editBadge || !stillPresent) setState("badgeAsset", undefined)
   })
   createEffect((previousCount = 0) => {
     const count = props.assets.length
@@ -129,6 +175,16 @@ export function StudioReferenceImages<T>(props: {
                 <div class="studio-composer-ref-btn" title={props.name(asset)}>
                   <img src={props.source(asset)} alt={props.name(asset)} class="studio-composer-ref-image" />
                 </div>
+                <Show when={props.editBadge}>
+                  <span
+                    class="studio-composer-ref-edit-badge"
+                    aria-hidden="true"
+                    onMouseEnter={(event) => showBadgePopover(asset, event.currentTarget)}
+                    onMouseLeave={scheduleHideBadgePopover}
+                  >
+                    <img src={editBadgeStarPng} class="studio-composer-ref-edit-badge-icon" alt="" />
+                  </span>
+                </Show>
                 <button
                   type="button"
                   onClick={(event) => {
@@ -170,6 +226,33 @@ export function StudioReferenceImages<T>(props: {
           >
             <img src="/studio/studio_mask.svg" alt="" />
           </button>
+        </Show>
+        <Show when={props.editBadge && state.badgeAsset}>
+          {(asset) => (
+            <div
+              class="studio-composer-ref-edit-popover"
+              role="dialog"
+              aria-label="涂鸦编辑"
+              style={{ left: `${state.badgeLeft}px`, bottom: `${state.badgeBottom}px` }}
+              onMouseEnter={cancelBadgePopoverHide}
+              onMouseLeave={scheduleHideBadgePopover}
+            >
+              <span class="studio-composer-ref-edit-popover-arrow" style={{ left: `${state.badgeArrow}px` }} aria-hidden="true" />
+              <img class="studio-composer-ref-edit-popover-image" src={props.source(asset())} alt={props.name(asset())} />
+              <button
+                type="button"
+                class="studio-composer-ref-edit-popover-button"
+                onClick={() => {
+                  const current = asset()
+                  cancelBadgePopoverHide()
+                  setState("badgeAsset", undefined)
+                  props.onDoodleEdit?.(current)
+                }}
+              >
+                涂鸦编辑
+              </button>
+            </div>
+          )}
         </Show>
       </Show>
     </div>

@@ -38,6 +38,7 @@ import { LanguageProvider, type Locale, useLanguage } from "@/context/language"
 import { Icon } from "@opencode-ai/ui/icon"
 import { LayoutProvider, useLayout } from "@/context/layout"
 import { ModelsProvider } from "@/context/models"
+import { ModelStatusProvider } from "@/context/model-status"
 import { NotificationProvider } from "@/context/notification"
 import { PermissionProvider } from "@/context/permission"
 import { ServerConnection, ServerProvider, serverName, useServer } from "@/context/server"
@@ -399,11 +400,13 @@ function AppShellProviders(props: ParentProps) {
         <LayoutProvider>
           <NotificationProvider>
             <ModelsProvider>
+              <ModelStatusProvider>
               <CommandProvider>
                 <HighlightsProvider>
                   <Layout>{props.children}</Layout>
                 </HighlightsProvider>
               </CommandProvider>
+            </ModelStatusProvider>
             </ModelsProvider>
           </NotificationProvider>
         </LayoutProvider>
@@ -523,6 +526,7 @@ function RouterInner(props: ParentProps<{ appChildren?: JSX.Element }>) {
       <FocusModeResetHandler />
       <NotificationProvider>
         <ModelsProvider>
+          <ModelStatusProvider>
           <CommandProvider>
             <HighlightsProvider>
               <Layout>
@@ -576,6 +580,7 @@ function RouterInner(props: ParentProps<{ appChildren?: JSX.Element }>) {
               </Layout>
             </HighlightsProvider>
           </CommandProvider>
+          </ModelStatusProvider>
         </ModelsProvider>
       </NotificationProvider>
     </>
@@ -583,6 +588,14 @@ function RouterInner(props: ParentProps<{ appChildren?: JSX.Element }>) {
 }
 
 export function AppBaseProviders(props: ParentProps<{ locale?: Locale }>) {
+  // 桌面端把 markdown 基础解析(lexer+render)卸到主进程现成的 parse-markdown IPC
+  // (preload parseMarkdownCommand ↔ main ipc.ts "parse-markdown" handler);
+  // 渲染端走 ui/context/marked 的 nativeParser 路径,parse 后仍做数学渲染+代码高亮。
+  // 浏览器无 window.api → undefined → 原 jsParser,行为不变。
+  // 强转取 api 而不扩全局 Window.api 声明:上游 src/app.tsx 有同名声明,字段不一致会 TS2717。
+  const nativeParser = (window as unknown as { api?: { parseMarkdownCommand?: (markdown: string) => Promise<string> } })
+    .api?.parseMarkdownCommand
+
   return (
     <MetaProvider>
       <Font />
@@ -607,7 +620,7 @@ export function AppBaseProviders(props: ParentProps<{ locale?: Locale }>) {
                   {/* jk-j60099994-replace-with-octo-2-end */}
                   {/* jk-j60099994-replace-with-60062650-octo-2-start */}
                   {/* jk-j60099994-replace-with-60062650-octo-2-end */}
-                  <MarkedProvider>
+                  <MarkedProvider nativeParser={nativeParser}>
                     <FileComponentProvider component={File}>{props.children}</FileComponentProvider>
                   </MarkedProvider>
                   {/* jk-j60099994-replace-with-60062650-octo-3-start */}

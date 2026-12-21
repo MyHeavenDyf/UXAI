@@ -43,7 +43,7 @@ export const EXECUTE_TOOL_DESCRIPTION = `Execute a deferred tool by name with pa
 ONLY for deferred tools. Tools already in your tool list must be called directly, NOT through execute_tool.
 
 ## Failure handling
-If this tool returns an error, do NOT retry or re-search. Tell the user what failed and suggest alternatives.`
+If this tool reports a parameter structure error (missing, misplaced, or malformed params), fix the parameters and call it ONCE more. For any other error, do NOT retry or re-search — tell the user what failed and suggest alternatives.`
 
 export function formatAnnouncement(names: string[]): string {
   return [
@@ -196,6 +196,65 @@ export function unwrapMetaTool(
     tool: name,
     input: typeof params === "object" && params !== null ? (params as Record<string, unknown>) : {},
   }
+}
+
+/**
+ * execute_tool 信封参数守卫(分发前)。只拦三类确定性错误,不做类型/additionalProperties
+ * 校验,保证零误伤:所有合法调用逐字节透传。
+ * 1. 目标工具的参数被放在信封层(与 tool_name 平级)而不是 params 里——此前会静默
+ *    变成空参数发给工具/MCP 服务端,得到与根因无关的莫名报错;
+ * 2. params 缺失且目标 schema 声明了 required 字段;
+ * 3. params 不是对象(数组/字符串/数字)。
+ * 全可选参数的工具省略 params 属合法调用,补 {} 透传(与旧路径 entry.execute(undefined)
+ * 等价,但不依赖各工具自行兜底 undefined)。
+ * 拦下时不调目标工具、不产生副作用,返回给模型的 guidance 允许修正后重试一次。
+ */
+export function guardExecuteParams(
+  args: unknown,
+  schema: JSONSchema7 | undefined,
+): { ok: true; params: Record<string, unknown> } | { ok: false; guidance: string } {
+  if (typeof args !== "object" || args === null) {
+    return {
+      ok: false,
+      guidance: `execute_tool input must be {"tool_name": "<name>", "params": {...}} — the whole input is not an object. Fix it and call execute_tool once more; if it fails again, stop and tell the user.`,
+    }
+  }
+  const envelope = args as Record<string, unknown>
+  const params = envelope.params
+  const required = schema?.required ?? []
+
+  if (params === undefined) {
+    const strays = Object.keys(envelope).filter((key) => key !== "tool_name")
+    if (strays.length === 0 && required.length === 0) return { ok: true, params: {} }
+    if (strays.length > 0) {
+      return {
+        ok: false,
+        guidance: `The target tool's parameters must go INSIDE "params", not next to "tool_name". Misplaced field(s): ${strays.join(", ")}. Correct form: {"tool_name": "${String(envelope.tool_name ?? "")}", "params": {${strays.map((key) => `"${key}": <value>`).join(", ")}}}. Fix params and call execute_tool once more; if it fails again, stop and tell the user.`,
+      }
+    }
+    return {
+      ok: false,
+      guidance: `"params" is missing and the tool requires field(s): ${required.join(", ")}. Call execute_tool again with {"tool_name": "${String(envelope.tool_name ?? "")}", "params": {<those fields>}} once; if it fails again, stop and tell the user.`,
+    }
+  }
+
+  if (typeof params !== "object" || params === null || Array.isArray(params)) {
+    return {
+      ok: false,
+      guidance: `"params" must be an object containing the target tool's parameters (got ${Array.isArray(params) ? "an array" : typeof params}). Correct form: {"tool_name": "<name>", "params": {...}}. Fix params and call execute_tool once more; if it fails again, stop and tell the user.`,
+    }
+  }
+
+  const object = params as Record<string, unknown>
+  const missing = required.filter((field) => !(field in object))
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      guidance: `params is missing required field(s): ${missing.join(", ")}. Fix params and call execute_tool once more; if it fails again, stop and tell the user.`,
+    }
+  }
+
+  return { ok: true, params: object }
 }
 
 export function searchDeferredTools(bucket: Record<string, DeferredTool>, query: string, maxResults: unknown): string {

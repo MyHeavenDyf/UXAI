@@ -1,5 +1,5 @@
 import { parseStudioMentions } from "./studio-mentions"
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, type JSX } from "solid-js"
 import { Portal } from "solid-js/web"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
@@ -25,11 +25,12 @@ import { FloatingNotice } from "@/components/floating-notice"
 import { useLanguage } from "@/context/language"
 import type { StudioCapability, StudioGenerationResult, StudioGenerationStatus, StudioImage } from "./types"
 import { StudioMediaThumbnail } from "./studio-media-thumbnail"
-import { originalMediaSrc, resolveStudioMediaUrl } from "./studio-media"
+import { originalMediaSrc, resolveStudioMediaUrl, resolveStudioMentionImages } from "./studio-media"
 import { StudioDownloadIcon } from "./studio-download-icon"
 import { StudioPromptExpansionReviewView } from "./studio-prompt-expansion-review-view"
 import { StudioPromptExpansionPreview } from "./studio-prompt-expansion-preview"
 import { studioTurnAnchorID } from "./studio-turn-anchor"
+import aidAreaPng from "./aid_area.png"
 
 const INPUT_IMAGE_PREVIEW_SIZE = 125
 const INPUT_IMAGE_PREVIEW_GAP = 10
@@ -49,7 +50,10 @@ const RECOMMENDATION_SHORTCUTS = [
   },
 ]
 
-export function StudioUserBubbleText(props: { text: string; mentionImages: Record<string, string> }) {
+// 会话区用户消息气泡里的文字。引用的参考图（@名称）显示为「缩略图 + 名称」的标记，鼠标悬浮时放大预览；
+// doodleEdit 为 true 时表示这条消息来自涂鸦编辑的发送，其中的主体物（@主体N）显示为与涂鸦编辑弹框输入框里
+// 相同的标记：缩略图 + 框选工具的图标 + 序号
+export function StudioUserBubbleText(props: { text: string; mentionImages: Record<string, string>; doodleEdit?: boolean }) {
   const [refPreview, setRefPreview] = createSignal<{ src: string; name: string; left: number; top: number } | null>(null)
   const segments = createMemo(() => parseStudioMentions(props.text, props.mentionImages))
   const handleMentionEnter = (e: MouseEvent, mention: string, src: string) => {
@@ -67,8 +71,25 @@ export function StudioUserBubbleText(props: { text: string; mentionImages: Recor
     <span>
       <For each={segments()}>
         {(seg) =>
-          seg.mention !== undefined
+          seg.mention !== undefined && props.doodleEdit
             ? <span
+                class="studio-composer-at-chip studio-doodle-edit-region"
+                aria-label={seg.mention}
+                onMouseEnter={(e) => {
+                  const src = props.mentionImages[seg.mention!]
+                  if (src) handleMentionEnter(e, seg.mention!, src)
+                }}
+                onMouseLeave={() => setRefPreview(null)}
+              >
+                <Show when={props.mentionImages[seg.mention]}>
+                  {(src) => <img src={src()} alt={seg.mention} />}
+                </Show>
+                <img src={aidAreaPng} alt="" class="studio-doodle-edit-region-icon" aria-hidden="true" />
+                {/* 标记里显示序号（主体1、主体2… 中的数字） */}
+                <span class="studio-composer-at-chip-name">{seg.mention.replace(/^主体/, "")}</span>
+              </span>
+            : seg.mention !== undefined
+              ? <span
                 class="studio-user-bubble-mention"
                 onMouseEnter={(e) => {
                   const src = props.mentionImages[seg.mention!]
@@ -184,7 +205,12 @@ export function StudioConversation(props: {
                 </div>
               </Show>
               <Show when={!turn.hideUserBubble && turn.recommendation?.kind !== "guide"}><div class="studio-user-bubble">
-                <StudioUserBubbleText text={turn.userText || props.result?.prompt?.split("\n")[0] || "Octo Studio"} mentionImages={turn.mentionImages ?? {}} />
+                {/* 引用的图片以文件路径保存在生成记录里时（例如涂鸦编辑里主体物的缩略图），换成可以访问的地址后显示 */}
+                <StudioUserBubbleText
+                  text={turn.userText || props.result?.prompt?.split("\n")[0] || "Octo Studio"}
+                  mentionImages={resolveStudioMentionImages({ images: turn.mentionImages ?? {}, sdkUrl: props.sdkUrl, directory: props.directory })}
+                  doodleEdit={turn.doodleEdit}
+                />
               </div></Show>
               <Show when={turn.recommendation?.kind === "result"}>
                 <Show when={turn.recommendation?.status === "running" || turn.recommendation?.status === "cancelling"}>
@@ -348,6 +374,9 @@ export function StudioResultCanvas(props: {
   onSelectImage?: (id: string) => void
   onDeleteImage?: (id: string) => void
   onCloseTab?: (id: string) => void
+  // 是否显示「涂鸦编辑」（与上传图片上的编辑角标条件相同：当前模型是 Seedream 5.0 Pro），以及点击它时的处理
+  doodleEdit?: boolean
+  onDoodleEdit: () => void
   onUpscale: () => void
   onCutout: () => void
   onInpaint: () => void
@@ -403,6 +432,16 @@ export function StudioResultCanvas(props: {
   const [canvasStageRef, setCanvasStageRef] = createSignal<HTMLDivElement | null>(null)
   const [floatingActionsRef, setFloatingActionsRef] = createSignal<HTMLDivElement | null>(null)
   const [compactActions, setCompactActions] = createSignal(false)
+  // 操作栏里的按钮全部展开时需要的宽度：展开状态下测量（收起后测不到）。按钮会随功能增减
+  // （例如「涂鸦编辑」只在 Seedream 5.0 Pro 下显示），所以按实际测量结果判断是否收起，不写固定的宽度
+  let expandedActionsWidth: number | undefined
+  // 按钮增减时（例如切换模型后「涂鸦编辑」出现或消失）重新测量：先展开，再由下面的测量决定是否收起
+  createEffect(
+    on(() => props.doodleEdit, () => {
+      expandedActionsWidth = undefined
+      setCompactActions(false)
+    }),
+  )
   const [editToolsOpen, setEditToolsOpen] = createSignal(false)
   const [noticePos, setNoticePos] = createSignal<{ top: number; left: number } | null>(null)
 
@@ -425,13 +464,23 @@ export function StudioResultCanvas(props: {
 
   createEffect(() => {
     const stage = canvasStageRef()
-    if (!stage) return
+    const actions = floatingActionsRef()
+    if (!stage || !actions) return
     const ro = new ResizeObserver(() => {
-      // stage.clientWidth 含 32px×2 的 padding，内联按钮全部展开约需 620px 内容宽度
-      // clientWidth >= 750 时内容区足够宽，4 个按钮平铺展示
-      setCompactActions(stage.clientWidth < 750)
+      // 展开状态下量出操作栏里的内容需要的宽度：操作栏本身占满画布层的宽度，所以要把各个按钮的自然宽度
+      // 逐个加起来，再加上按钮之间的间距
+      if (!compactActions()) {
+        const children = Array.from(actions.children) as HTMLElement[]
+        const gap = Number.parseFloat(getComputedStyle(actions).columnGap) || 0
+        const width = children.reduce((sum, child) => sum + child.getBoundingClientRect().width, 0) + gap * Math.max(0, children.length - 1)
+        expandedActionsWidth = width > 0 ? width : undefined
+      }
+      // 画布层的 clientWidth 含左右各 16px 的内边距，操作栏自身左右各 6px 的内边距。
+      // 按钮全部展开时需要的宽度放不下，就收进「AI修图」下拉菜单
+      setCompactActions(stage.clientWidth < (expandedActionsWidth ?? 620) + 44)
     })
     ro.observe(stage)
+    ro.observe(actions)
     onCleanup(() => ro.disconnect())
   })
 
@@ -682,6 +731,12 @@ export function StudioResultCanvas(props: {
                         </DropdownMenu.Trigger>
                         <DropdownMenu.Portal>
                           <DropdownMenu.Content>
+                            <Show when={props.doodleEdit}>
+                              <DropdownMenu.Item onSelect={() => { tracker.interaction({ module: "studio", name: "canvas-doodle-edit-open" }); props.onDoodleEdit() }} disabled={props.actionDisabled}>
+                                <span class="studio-canvas-icon-action-icon studio-canvas-icon-doodle" />
+                                <DropdownMenu.ItemLabel>涂鸦编辑</DropdownMenu.ItemLabel>
+                              </DropdownMenu.Item>
+                            </Show>
                             <DropdownMenu.Item onSelect={() => { tracker.interaction({ module: "studio", name: "canvas-upscale-open" }); props.onUpscale() }} disabled={props.actionDisabled}>
                               <span class="studio-canvas-icon-action-icon studio-canvas-icon-upscale" />
                               <DropdownMenu.ItemLabel>变清晰</DropdownMenu.ItemLabel>
@@ -703,6 +758,13 @@ export function StudioResultCanvas(props: {
                       </DropdownMenu>
                     }>
                       <div class="studio-canvas-action-group">
+                        <Show when={props.doodleEdit}>
+                          <button type="button" onClick={() => { tracker.interaction({ module: "studio", name: "canvas-doodle-edit-open" }); props.onDoodleEdit() }} disabled={props.actionDisabled}
+                            class="studio-canvas-icon-action disabled:opacity-45 disabled:cursor-not-allowed" title="涂鸦编辑">
+                            <span class="studio-canvas-icon-action-icon studio-canvas-icon-doodle" />
+                            <span>涂鸦编辑</span>
+                          </button>
+                        </Show>
                         <button type="button" onClick={() => { tracker.interaction({ module: "studio", name: "canvas-upscale-open" }); props.onUpscale() }} disabled={props.actionDisabled}
                           class="studio-canvas-icon-action disabled:opacity-45 disabled:cursor-not-allowed" title={language.t("studio.action.upscale")}>
                           <span class="studio-canvas-icon-action-icon studio-canvas-icon-upscale" />
