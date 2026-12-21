@@ -30,7 +30,7 @@ import type { ModelStatusReason } from "@/model-status/reason"
 import * as Option from "effect/Option"
 import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { ModelRouting } from "./model-routing"
-import { resolveModelVariant } from "./model-variant"
+import { isOffVariant, resolveAutoVariant } from "./model-variant"
 import { modelsApiGeneration } from "@/plugin/model-headers"
 
 const log = Log.create({ service: "llm" })
@@ -46,11 +46,13 @@ export type StreamInput = {
   routingAttempt?: ModelRouting.Watchdog
   /** Internal calls that already resolved a concrete model bypass Auto selection. */
   routingDisabled?: boolean
+  /** Internal Auto attempt resolved effective variant; null means no variant applies. */
+  routingVariant?: string | null
   /** Concrete model already chosen by the prompt preselect for this new task. */
   routingPinned?: string
   routingPinnedScope?: string
   routingOnDispatched?: () => void
-  onModelSelected?: (model: Provider.Model) => void
+  onModelSelected?: (model: Provider.Model, variant?: string) => void
   onRoutingStatus?: (attempt?: number) => Effect.Effect<void>
   trackingMessageID?: string
   user: MessageV2.User
@@ -168,9 +170,16 @@ const live: Layer.Layer<
         system.push(header, rest.join("\n"))
       }
 
+      const auto = ModelRouting.isAuto(input.user.model)
       const variantKey =
-        !input.small && input.model.variants && input.user.model.variant
-          ? resolveModelVariant(input.model.variants, input.user.model.variant)
+        !input.small && input.user.model.variant
+          ? auto
+            ? input.routingVariant !== undefined
+              ? (input.routingVariant ?? undefined)
+              : resolveAutoVariant(input.model, input.user.model.variant)
+            : input.model.variants && input.user.model.variant in input.model.variants
+              ? input.user.model.variant
+              : undefined
           : undefined
       const variant = variantKey && input.model.variants ? input.model.variants[variantKey] : {}
       const base = input.small
@@ -726,7 +735,17 @@ const live: Layer.Layer<
                     if (providerID === selected.model.providerID) ctrl.abort(new Error("模型凭证已变更，请重试"))
                   })
                   const started = performance.now()
-                  input.onModelSelected?.(selected.model)
+                  const effectiveVariant = resolveAutoVariant(selected.model, input.user.model.variant)
+                  if (isOffVariant(input.user.model.variant) && effectiveVariant === undefined && selected.model.capabilities.reasoning) {
+                    log.warn("auto:off-unavailable", {
+                      sessionID: input.sessionID,
+                      attempt: attempted.size,
+                      model: selected.key,
+                      requested: input.user.model.variant,
+                      effective: "model-default",
+                    })
+                  }
+                  input.onModelSelected?.(selected.model, effectiveVariant)
                   const recovery =
                     attempted.size > 1 && input.onRoutingStatus
                       ? yield* Effect.forkScoped(input.onRoutingStatus(attempted.size).pipe(Effect.delay(2000)))
@@ -743,6 +762,7 @@ const live: Layer.Layer<
                     model: selected.model,
                     retries: 0,
                     routingAttempt: watchdog,
+                    routingVariant: effectiveVariant ?? null,
                     routingOnDispatched: () => {
                       sent += 1
                     },

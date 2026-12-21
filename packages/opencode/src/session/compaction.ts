@@ -4,6 +4,7 @@ import * as Session from "./session"
 import { SessionID, MessageID, PartID } from "./schema"
 import { Provider } from "@/provider/provider"
 import { ModelRouting } from "./model-routing"
+import { resolveAutoVariant } from "./model-variant"
 import { MessageV2 } from "./message-v2"
 import z from "zod"
 import { Token } from "@/util/token"
@@ -729,10 +730,14 @@ export const layer: Layer.Layer<
             tools: false,
             inputTokens: 0,
             outputTokens: 1024,
+            variant: userMessage.model.variant,
           }).pipe(Effect.orDie)).model
         : agent.model
           ? yield* provider.getModel(agent.model.providerID, agent.model.modelID)
           : yield* provider.getModel(userMessage.model.providerID, userMessage.model.modelID)
+      const effectiveVariant = ModelRouting.isAuto(userMessage.model)
+        ? resolveAutoVariant(model, userMessage.model.variant)
+        : userMessage.model.variant
       // 压缩目标线:固定成本提前扣除,保尾/摘要预算向 usable×65% 对齐(小上下文模型兜底见 targetBudget)。
       const target = targetBudget({ cfg, model, contextTokens: input.contextTokens })
       log.info("compaction target", {
@@ -787,7 +792,7 @@ export const layer: Layer.Layer<
         sessionID: input.sessionID,
         mode: "compaction",
         agent: "compaction",
-        variant: userMessage.model.variant,
+        variant: effectiveVariant,
         summary: true,
         path: {
           cwd: ctx.directory,
@@ -1136,7 +1141,7 @@ export const layer: Layer.Layer<
             sessionID: input.sessionID,
             mode: "compaction",
             agent: "compaction",
-            variant: userMessage.model.variant,
+            variant: effectiveVariant,
             path: {
               cwd: ctx.directory,
               root: ctx.worktree,

@@ -186,7 +186,7 @@ describe("model variant", () => {
 
   test("resolution and cycling only choose levels that appear in the menu", () => {
     const variants = ["minimal", "low", "medium", "high", "xhigh"]
-    expect(resolveModelVariant({ variants, selected: "none" })).toBe("low")
+    expect(resolveModelVariant({ variants, selected: "none" })).toBeUndefined()
     expect(resolveModelVariant({ variants, selected: "medium" })).toBe("low")
     expect(resolveModelVariant({ variants, selected: "minimal" })).toBe("low")
     expect(cycleModelVariant({ variants, selected: "low" })).toBe("high")
@@ -196,7 +196,9 @@ describe("model variant", () => {
     expect(cycleModelVariant({ variants: ["medium", "minimal"], selected: "none" })).toBeUndefined()
     const menu = getReasoningOptions(variants).map((option) => option.variant)
     for (const selected of ["none", "minimal", "low", "medium", "high", "max", "xhigh"]) {
-      expect(menu).toContain(resolveModelVariant({ variants, selected }))
+      const resolved = resolveModelVariant({ variants, selected })
+      if (selected === "none") expect(resolved).toBeUndefined()
+      else expect(menu).toContain(resolved)
       expect(menu).toContain(cycleModelVariant({ variants, selected }))
     }
   })
@@ -351,10 +353,11 @@ describe("model variant", () => {
 
   test("finds the nearest level deterministically and prefers lower effort on a tie", () => {
     expect(resolveModelVariant({ variants: ["max", "low"], selected: "high" })).toBe("low")
-    expect(resolveModelVariant({ variants: ["high", "max"], selected: "none" })).toBe("high")
+    expect(resolveModelVariant({ variants: ["high", "max"], selected: "none" })).toBeUndefined()
     expect(resolveModelVariant({ variants: ["none", "high"], selected: "low" })).toBe("none")
     expect(resolveModelVariant({ variants: ["high", "max"], selected: "xhigh" })).toBe("max")
-    expect(resolveModelVariant({ variants: ["low", "high", "max"], selected: "off" })).toBe("low")
+    expect(resolveModelVariant({ variants: ["low", "high", "max"], selected: "off" })).toBeUndefined()
+    expect(resolveModelVariant({ variants: ["off", "high"], selected: "none" })).toBe("off")
   })
 
   test("model fallback preserves the original preference when switching back", () => {
@@ -367,6 +370,22 @@ describe("model variant", () => {
     expect(getModelVariantPreference("max", "low")).toBe("max")
     expect(getModelVariantPreference(undefined, "low")).toBe("low")
     expect(getModelVariantPreference(undefined, "max")).toBe("max")
+  })
+
+  test("switching between Auto and manual models restores each remembered preference", () => {
+    const manual = { providerID: "provider", modelID: "manual" }
+    const auto = { providerID: "auto", modelID: "auto" }
+    const state = {
+      model: auto,
+      variant: "none",
+      variantByModel: { "provider/manual": "high", "auto/auto": "none" },
+    }
+    expect(getSessionVariantPreference({ model: manual, state })).toBe("high")
+    expect(getSessionVariantPreference({ model: auto, state })).toBe("none")
+    expect(getSessionVariantSnapshot(state, "low")).toEqual({
+      variant: "none",
+      variantByModel: { "provider/manual": "high", "auto/auto": "none" },
+    })
   })
 })
 

@@ -8,6 +8,7 @@ import { ModelStatusClassify } from "@/model-status/classify"
 import { InstanceState } from "@/effect/instance-state"
 import { Token } from "@/util/token"
 import { usable } from "./overflow"
+import { isOffVariant, supportsVariant } from "./model-variant"
 import type { LLM } from "./llm"
 
 export const AUTO = { providerID: "auto", modelID: "auto" } as const
@@ -23,6 +24,7 @@ export type Requirements = {
   outputTokens: number
   npm?: string
   candidates?: readonly string[]
+  variant?: string
   seed?: string
 }
 
@@ -63,6 +65,7 @@ export function requirements(input: LLM.StreamInput): Requirements {
     outputTokens: Math.min(ProviderTransform.maxOutputTokens(input.model), 1024),
     npm: input.model.api.npm,
     candidates: input.user.model.candidates,
+    variant: input.user.model.variant,
     seed: input.sessionID,
   }
 }
@@ -88,6 +91,7 @@ type Candidate = {
   capacitySafe: boolean
   usable: number
   suspectedSlow: boolean
+  variantSupported: boolean
 }
 
 type RejectKind = "blocked" | "invalid"
@@ -188,7 +192,20 @@ function evaluate(
       ? h.ttftMs + (Math.min(req.outputTokens, req.tools ? 1024 : 512) / h.tokensPerSecond) * 1000
       : null
   const ttftFallback = fresh && h.ttftMs !== null && ect === null ? h.ttftMs : null
-  return { candidate: { model, key, tier, ect, ttftFallback, capacitySafe, usable: usableTokens, suspectedSlow } }
+  const variantSupported = supportsVariant(model, req.variant)
+  return {
+    candidate: {
+      model,
+      key,
+      tier,
+      ect,
+      ttftFallback,
+      capacitySafe,
+      usable: usableTokens,
+      suspectedSlow,
+      variantSupported,
+    },
+  }
 }
 
 function hash(value: string) {
@@ -269,11 +286,15 @@ function sortPool(
 ) {
   const healthRank = (item: Candidate) => (item.tier === 2 ? 2 : 0)
   const speedRank = (item: Candidate) => (item.ect !== null ? 0 : item.ttftFallback !== null ? 1 : 2)
+  const variantRank = (item: Candidate) => (item.variantSupported ? 0 : 1)
+  const off = isOffVariant(req.variant)
   const compare = (a: Candidate, b: Candidate) =>
     healthRank(a) - healthRank(b) ||
     Number(a.suspectedSlow) - Number(b.suspectedSlow) ||
+    (off ? variantRank(a) - variantRank(b) : 0) ||
     speedRank(a) - speedRank(b) ||
     (speedRank(a) === 0 ? (a.ect ?? 0) - (b.ect ?? 0) : speedRank(a) === 1 ? (a.ttftFallback ?? 0) - (b.ttftFallback ?? 0) : 0) ||
+    (off ? 0 : variantRank(a) - variantRank(b)) ||
     a.tier - b.tier ||
     a.key.localeCompare(b.key)
   const sorted = poolSafe
@@ -284,12 +305,14 @@ function sortPool(
   let result = sorted
   if (currentItem && currentItem.tier < 2 && !currentItem.suspectedSlow) {
     const winner = sorted[0]
+    // Off 是明确的关闭思考意图：当前模型无法关闭时切换到可关闭的候选。
+    const mustSwitchOff = off && !currentItem.variantSupported && winner?.variantSupported === true
     const credible = currentItem.ect !== null && winner.ect !== null
     const switchForSpeed =
       credible &&
       winner.ect! < currentItem.ect! * (1 - SPEED_SWITCH_RATIO) &&
       currentItem.ect! - winner.ect! >= SPEED_SWITCH_MIN_SAVING_MS
-    if (currentItem.key !== winner.key && !switchForSpeed) {
+    if (currentItem.key !== winner.key && !switchForSpeed && !mustSwitchOff) {
       result = [currentItem, ...sorted.filter((item) => item.key !== currentItem.key)]
     }
   }

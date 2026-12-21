@@ -6,6 +6,7 @@ import { ProviderTest } from "../fake/provider"
 import { ModelID } from "../../src/provider/schema"
 import { ModelStatusClassify } from "../../src/model-status/classify"
 import type { Config } from "../../src/config/config"
+import type { Provider } from "../../src/provider/provider"
 
 const req: ModelRouting.Requirements = {
   modalities: new Set(["text"]),
@@ -613,5 +614,100 @@ describe("parsed-stream watchdog and attempt fence", () => {
       expect(ModelRouting.isLocalWait(sleeping.ctrl.signal.reason)).toBe(true)
       expect(ModelRouting.recoverable(sleeping.ctrl.signal.reason)).toBe(false)
     }
+  })
+})
+
+describe("Auto reasoning preference", () => {
+  const reasoningModel = (
+    id: string,
+    variants: Record<string, Record<string, unknown>>,
+    extra: Partial<Provider.Model> = {},
+  ) =>
+    ProviderTest.model({
+      id: ModelID.make(id),
+      capabilities: { ...ProviderTest.model().capabilities, reasoning: true },
+      variants,
+      ...extra,
+    })
+  const reqWith = (variant: string, candidates = ["openai/a", "openai/b"]) => ({
+    ...req,
+    candidates,
+    variant,
+  })
+  const rankWith = (
+    list: Provider.Model[],
+    requirements = req,
+    health: (key: string) => ModelRouting.Health = () => healthy,
+    current?: string,
+  ) => ModelRouting.rank(list, requirements, health, new Set(), current)
+
+  test("Off prefers an explicit off-capable model over thinking-only candidates", () => {
+    const list = [
+      reasoningModel("a", { high: {}, max: {} }),
+      reasoningModel("b", { none: {}, high: {} }),
+    ]
+    const health = (key: string) =>
+      key.endsWith("::a") ? { ...healthy, ttftMs: 10 } : { ...healthy, ttftMs: 500 }
+    expect(rankWith(list, reqWith("none"), health)[0].model.id).toBe(ModelID.make("b"))
+  })
+
+  test("Off prefers a non-reasoning model when no candidate has an off variant", () => {
+    const list = [
+      reasoningModel("a", { high: {}, max: {} }),
+      ProviderTest.model({ id: ModelID.make("b") }),
+    ]
+    expect(rankWith(list, reqWith("none"))[0].model.id).toBe(ModelID.make("b"))
+  })
+
+  test("Off keeps the request usable when every candidate can only think", () => {
+    const list = [reasoningModel("a", { high: {}, max: {} }), reasoningModel("b", { high: {}, max: {} })]
+    expect(rankWith(list, reqWith("none")).map((item) => item.model.id)).toEqual([
+      ModelID.make("a"),
+      ModelID.make("b"),
+    ])
+  })
+
+  test("Off switches away from an affinity model that cannot disable thinking", () => {
+    const list = [
+      reasoningModel("a", { none: {}, high: {} }),
+      reasoningModel("b", { high: {}, max: {} }),
+    ]
+    expect(rankWith(list, reqWith("none"), () => healthy, "openai::b")[0].model.id).toBe(ModelID.make("a"))
+  })
+
+  test("ordinary variant matching stays behind health and speed affinity", () => {
+    const list = [reasoningModel("a", { max: {} }), reasoningModel("b", { high: {} })]
+    const health = (key: string) =>
+      key.endsWith("::a") ? { ...healthy, ttftMs: 90 } : { ...healthy, ttftMs: 100 }
+    expect(rankWith(list, reqWith("max"), health, "openai::b")[0].model.id).toBe(ModelID.make("b"))
+  })
+
+  test("target variant preference breaks ties between equal health and speed models", () => {
+    const list = [reasoningModel("a", { high: {} }), reasoningModel("b", { max: {} })]
+    expect(rankWith(list, reqWith("max"))[0].model.id).toBe(ModelID.make("b"))
+  })
+
+  test("multimodal, tools and context constraints still filter before variant preference", () => {
+    const imageCapable = ProviderTest.model({
+      id: ModelID.make("a"),
+      capabilities: {
+        ...ProviderTest.model().capabilities,
+        reasoning: false,
+        input: { ...ProviderTest.model().capabilities.input, image: true },
+      },
+      variants: { none: {} },
+    })
+    const imageIncapable = reasoningModel("b", { none: {}, high: {} })
+    const imageReq = {
+      ...reqWith("none"),
+      modalities: new Set(["image"]) as ModelRouting.Requirements["modalities"],
+    }
+    expect(rankWith([imageCapable, imageIncapable], imageReq)[0].model.id).toBe(ModelID.make("a"))
+    expect(
+      rankWith(
+        [ProviderTest.model({ id: ModelID.make("a"), limit: { context: 1000, output: 1000 } })],
+        { ...reqWith("none", ["openai/a"]), inputTokens: 2000 },
+      ),
+    ).toHaveLength(0)
   })
 })

@@ -290,7 +290,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         const candidates = autoCandidates()
         const base = candidates[0] ?? models.list()[0]
         if (!base) return undefined
-        const variants = mergeModelVariants(candidates.map((model) => model.variants))
+        const variants = mergeModelVariants([{ none: {} }, ...candidates.map((model) => model.variants)])
         return {
           ...base,
           id: "auto",
