@@ -14,7 +14,10 @@ import path from "node:path"
 
 const log = Log.create({ service: "stall-profiler" })
 
-const ENABLED = process.env.OPENCODE_STALL_PROFILER !== "0"
+// 默认关闭:诊断使命已完成(spawn 元凶已锁定);2026-12-21 两轮实测该工具
+// 在慢机上自身造成 10-20s 停顿(inspector stop/start 循环,滚动窗口+异步写
+// 均未能消除)。需要抓栈时 OPENCODE_STALL_PROFILER=1 显式开启。
+const ENABLED = process.env.OPENCODE_STALL_PROFILER === "1"
 const SAMPLING_INTERVAL_US = 10_000
 const STALL_CAPTURE_THRESHOLD_MS = 2_000
 const CAPTURE_COOLDOWN_MS = 10_000
