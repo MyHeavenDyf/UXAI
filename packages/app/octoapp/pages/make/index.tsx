@@ -25,7 +25,7 @@ import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { DataProvider } from "@opencode-ai/ui/context/data"
 import { unwrapMetaTool } from "@opencode-ai/ui/message-part"
-import { createAutoScroll, useFilteredList } from "@opencode-ai/ui/hooks"
+import { createFollowScroll, useFilteredList } from "@opencode-ai/ui/hooks"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Dialog } from "@opencode-ai/ui/dialog"
@@ -285,6 +285,8 @@ function MakeContent() {
     since: Date.now(),
     enabled: () => settings.general.cloudSyncPush(),
     reported: (key: string) => fastuiNotificationReported.has(key),
+    // 管道终态标记: 跑过一次(无论是否有工程变更)即写入,重挂不再重跑。catch 不标记(允许重试)
+    mark: (key: string) => fastuiNotificationReported.add(key),
     send: handleFastuiNotification,
   }
   const dialog = useDialog()
@@ -4159,8 +4161,14 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  // 自动滚动：保持对话区随新内容跟随到底部（用户手动上滑则不抢）
-  const autoScroll = createAutoScroll({ working: () => true })
+  // 底部跟随:follow 默认开,只有真实用户输入(上滚 wheel/触摸/滚动条拖拽/滚动键/选中文字)
+  // 能关闭;RO 在内容高度变化时同帧锁底。虚拟化器的程序化滚动修正(virtua 估算→实测调整、
+  // 浏览器越界 clamp)不伴随输入,不可能误关 follow——旧 markAuto/isAuto 时间窗机制在
+  // 刷新/切换 session 时反复出现"先落底又跳回顶部"的竞争,从根上消除。
+  const autoScroll = createFollowScroll()
+
+  // 数据就绪(session 切换/首次加载)即恢复跟随并锁底;settle=true 让首载收敛期把
+  // 估算→实测的位置修正让给虚拟化器(RO 不与之互抢抽动),稳定后自动补终锁。
 
   createEffect(
     on(
@@ -4168,29 +4176,7 @@ const sessionMessagesLoaded = createMemo(() => {
       ([id, loaded], prev) => {
         if (!id || !loaded) return
         if (prev && prev[0] === id && prev[1]) return
-        let lastHeight = 0
-        let stableCount = 0
-        let rafId: number | undefined
-        const check = () => {
-          rafId = undefined
-          const el = chatViewportEl()
-          const h = el?.scrollHeight ?? 0
-          if (h > 0 && h === lastHeight) {
-            stableCount++
-            if (stableCount >= 3) {
-              autoScroll.forceScrollToBottom()
-              return
-            }
-          } else {
-            stableCount = 0
-            lastHeight = h
-          }
-          rafId = requestAnimationFrame(check)
-        }
-        rafId = requestAnimationFrame(check)
-        onCleanup(() => {
-          if (rafId !== undefined) cancelAnimationFrame(rafId)
-        })
+        autoScroll.lockBottom(true)
       },
     ),
   )
@@ -4204,6 +4190,9 @@ const sessionMessagesLoaded = createMemo(() => {
   // flush,await 返回时 DOM 已更新,立即补偿即可)。
   const [historyLoading, setHistoryLoading] = createSignal(false)
   const maybeLoadHistory = () => {
+    // 只有用户主动离开底部(follow=false)才向上加载历史——顺带堵掉刷新时 scrollTop≈0
+    // 瞬时 scroll 事件误触发 prepend 的隐患(跟随态下浏览器始终在底部,本来也不该加载)
+    if (autoScroll.follow()) return
     const sid = params.id
     const vp = chatViewportEl()
     if (!sid || !vp || vp.scrollTop > 400) return
@@ -4237,13 +4226,12 @@ const sessionMessagesLoaded = createMemo(() => {
         await sync.session.history.loadMore(sid, 200)
       }
       // 直接操作滚动元素跳顶(瞬时),让 Virtualizer 通过 scroll 事件感知并跟随。
-      // autoScroll.pause() 设置 userScrolled=true——阻止 RO 在 Virtualizer 为 TOP 行
-      // 重渲染导致高度变化时把视图拉回底部(与跳顶方向冲突)。
+      // release() 关闭 follow——RO 不再在 Virtualizer 为 TOP 行重渲染时把视图拉回底部。
       requestAnimationFrame(() => {
         const el = chatViewportEl()
         if (el) {
+          autoScroll.release()
           el.scrollTo({ top: 0, behavior: "auto" })
-          autoScroll.pause()
         }
       })
     } finally {
@@ -5352,6 +5340,8 @@ const sessionMessagesLoaded = createMemo(() => {
       // 不在此清空附件：session.prompt 是 streaming API，await 在 stream 完成才 resolve。
       // 附件已在 sendMessage 开头（约 2223 行）快照后立即清空，此处再清会误清
       // "streaming 期间用户添加的新附件"。失败时也保留附件便于用户重试。
+      // 发送即跟随:恢复 follow 并立即锁底(后续流式内容增长由 RO 持续锁底)
+      autoScroll.lockBottom()
       return true
     } catch (err) {
       console.error("[MakePage] prompt failed", err)
@@ -5599,7 +5589,6 @@ const sessionMessagesLoaded = createMemo(() => {
         navigate(`/make/${session.id}`)
         sid = session.id
       }
-      // 滚底由 autoScroll RO 处理(新 session 数据到达 → 内容变化 → RO fires → bottom)
       // 有 session + PatternPage 胶囊：优先复用上一次已结束的 ict_pattern 子 session，
       // 保留会话上下文不清空历史，继续在下面输入输出；首次进入才创建新子 session。
       if (shouldStartPatternPage && sid && !shouldStartInitialPlan) {
@@ -7929,7 +7918,9 @@ onPreview={(url) => {
                 jumpLoading={jumpToTopLoading()}
                 onJumpToTop={() => void jumpToTop()}
                 onAnchorClick={(msg) => {
-                  // 虚拟化跳转:消息 → timelineRows 行下标 → scrollToIndex
+                  // 虚拟化跳转:消息 → timelineRows 行下标 → scrollToIndex。
+                  // release() 关闭 follow——跳转后视图不在底部,RO 不应再拉底
+                  autoScroll.release()
                   const idx = timelineRows().findIndex((r) => r.kind === "turn" && r.msg.id === msg.id)
                   if (idx >= 0) timelineVirtualizer?.scrollToIndex(idx, { align: "start", smooth: false })
                 }}
