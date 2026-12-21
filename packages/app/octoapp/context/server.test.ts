@@ -1,121 +1,111 @@
 import { describe, expect, test } from "bun:test"
 import { createStore } from "solid-js/store"
 import {
-  isLegacyProjectSelection,
-  normalizeProjectSelections,
+  cloneLegacyProjectSelection,
+  isProjectSelection,
+  isProjectSelectionsByDirectory,
   readProjectSelection,
-  replaceProjectSelections,
+  replaceProjectSelection,
+  resolveProjectSelectionMigration,
   resolveServerList,
   ServerConnection,
-  withProjectSelection,
-  type ProjectSelectionRecord,
+  type ProjectSelection,
 } from "./server"
 import type { Product } from "@/network/types"
 
-const product: Product = {
-  id: 1,
-  name: "Product",
-  parentId: 0,
-  industryId: null,
-  enableView: true,
-  sort: 0,
-  visibleDeptCodes: null,
-  isEnd: false,
-  isSecret: false,
-  isTop: false,
-  isProductMember: true,
-  deliveryTypeId: 0,
-  commonTeam: 0,
-  commonType: null,
-  count: null,
-  enableDesignReserve: false,
-  enableProductCommon: false,
-}
+const product = { id: 1, name: "Product X" } as unknown as Product
+const other = { id: 2, name: "Product Y" } as unknown as Product
+const selection: ProjectSelection = { product }
+const otherSelection: ProjectSelection = { product: other }
 
-describe("project selection per directory", () => {
-  test("recognizes the legacy single-selection shape", () => {
-    expect(isLegacyProjectSelection({ product })).toBe(true)
-    expect(isLegacyProjectSelection({ "/work/a": { product } })).toBe(false)
-    expect(isLegacyProjectSelection(undefined)).toBe(false)
+describe("project selection compatibility", () => {
+  test("keeps the original single-selection shape readable and untouched", () => {
+    expect(isProjectSelection(selection)).toBe(true)
+    expect(isProjectSelectionsByDirectory(selection)).toBe(false)
+    expect(readProjectSelection(selection, "/work/a")).toEqual(selection)
+    expect(resolveProjectSelectionMigration(selection, "/work/a")).toBeUndefined()
   })
 
-  test("reads the selection of the given directory", () => {
-    const record = { "/work/a": { product }, "/work/b": {} }
-    expect(readProjectSelection(record, "/work/a")).toEqual({ product })
-    expect(readProjectSelection(record, "/work/b")).toEqual({})
+  test("reads the current directory from the legacy per-directory shape", () => {
+    const record = { "/work/a": selection, "/work/b": otherSelection }
+    expect(isProjectSelectionsByDirectory(record)).toBe(true)
+    expect(readProjectSelection(record, "/work/a/")).toEqual(selection)
+    expect(resolveProjectSelectionMigration(record, "/work/a/")).toEqual(selection)
+  })
+
+  test("uses the only non-empty record when the current directory has none", () => {
+    const record = { "/work/a": {} as ProjectSelection, "/work/b": otherSelection }
+    expect(readProjectSelection(record, "/work/c")).toEqual(otherSelection)
+    expect(resolveProjectSelectionMigration(record, undefined)).toEqual(otherSelection)
+  })
+
+  test("does not guess between several directories when the current one is unknown", () => {
+    const record = { "/work/a": selection, "/work/b": otherSelection }
     expect(readProjectSelection(record, "/work/c")).toBeUndefined()
-    expect(readProjectSelection(record, undefined)).toBeUndefined()
+    expect(resolveProjectSelectionMigration(record, undefined)).toBeUndefined()
   })
 
-  test("keys selections by normalized path", () => {
-    expect(readProjectSelection({ "C:/work/app": { product } }, "C:\\work\\app\\")).toEqual({ product })
+  test("cleans a mixed record by keeping the latest top-level selection", () => {
+    const record = { product: other, "/work/a": selection }
+    expect(isProjectSelection(record)).toBe(true)
+    expect(readProjectSelection(record, "/work/a")).toEqual(otherSelection)
+    expect(resolveProjectSelectionMigration(record, "/work/a")).toEqual(otherSelection)
   })
 
-  test("stays readable in the legacy shape until normalization", () => {
-    expect(readProjectSelection({ product }, "/work/a")).toEqual({ product })
-  })
-
-  test("normalizes the legacy shape onto the current directory", () => {
-    expect(normalizeProjectSelections({ product }, "/work/a/")).toEqual({ "/work/a": { product } })
-    expect(normalizeProjectSelections({ product }, undefined)).toEqual({})
-  })
-
-  test("keeps an already normalized record as is", () => {
-    expect(normalizeProjectSelections({ "/work/a": { product } }, "/work/b")).toEqual({ "/work/a": { product } })
-    expect(normalizeProjectSelections(undefined, "/work/a")).toEqual({})
+  test("migrates an all-empty directory record without inventing a selection", () => {
+    const record = { "/work/a": {} as ProjectSelection }
+    expect(readProjectSelection(record, "/work/a")).toEqual({})
+    expect(resolveProjectSelectionMigration(record, "/work/a")).toEqual({})
   })
 })
 
-// 用真实 store 走一遍写入:持久化会对整个 store 做 JSON.stringify,自引用会抛"循环结构"
 describe("project selection store writes", () => {
-  // value 用 unknown 接收:旧结构(单个选择对象)本来就不符合现在的记录类型
   const seed = (value: unknown) => {
-    const [store, setStore] = createStore({ lastProjectSelection: {} as Record<string, ProjectSelectionRecord> })
-    setStore("lastProjectSelection", "local", value as ProjectSelectionRecord)
+    const [store, setStore] = createStore({
+      lastProjectSelection: {} as Record<string, ProjectSelection>,
+      lastProjectSelectionBackup: {} as Record<string, unknown>,
+    })
+    setStore("lastProjectSelection", "local", value as ProjectSelection)
     return { store, setStore }
   }
 
-  test("normalizing the legacy shape replaces it and stays serializable", () => {
-    const { store, setStore } = seed({ product })
+  test("replaces a legacy directory map with one selection and keeps a backup", () => {
+    const record = { "/work/a": selection, "/work/b": otherSelection }
+    const recordSnapshot = JSON.parse(JSON.stringify(record)) as unknown
+    const { store, setStore } = seed(record)
+    const resolved = resolveProjectSelectionMigration(store.lastProjectSelection.local, "/work/a")!
     setStore(
-      "lastProjectSelection",
+      "lastProjectSelectionBackup",
       "local",
-      replaceProjectSelections(normalizeProjectSelections(store.lastProjectSelection.local, "d:/backup")),
+      cloneLegacyProjectSelection(store.lastProjectSelection.local),
     )
-    expect(JSON.stringify(store)).toBe(
-      JSON.stringify({ lastProjectSelection: { local: { "d:/backup": { product } } } }),
-    )
-    expect(readProjectSelection(store.lastProjectSelection.local, "d:/backup")).toEqual({ product })
+    setStore("lastProjectSelection", "local", replaceProjectSelection(resolved))
+
+    const serialized = JSON.parse(JSON.stringify(store)) as {
+      lastProjectSelection: { local: unknown }
+      lastProjectSelectionBackup: { local: unknown }
+    }
+    expect(serialized.lastProjectSelection.local).toEqual(selection)
+    expect(Object.keys(serialized.lastProjectSelection.local as object)).toEqual(["product"])
+    expect(serialized.lastProjectSelectionBackup.local).toEqual(recordSnapshot)
   })
 
-  test("saving a selection for another directory keeps existing ones and stays serializable", () => {
-    const other = { ...product, id: 2, name: "Other" }
-    const { store, setStore } = seed({ "d:/backup": { product } })
-    setStore(
-      "lastProjectSelection",
-      "local",
-      withProjectSelection(store.lastProjectSelection.local, "d:/other", { product: other }),
-    )
-    expect(() => JSON.stringify(store)).not.toThrow()
-    expect(readProjectSelection(store.lastProjectSelection.local, "d:/backup")).toEqual({ product })
-    expect(readProjectSelection(store.lastProjectSelection.local, "d:/other")).toEqual({ product: other })
+  test("writes a clean selection into an empty server slot", () => {
+    const { store, setStore } = seed(undefined)
+    setStore("lastProjectSelection", "local", replaceProjectSelection(selection))
+    const serialized = JSON.parse(JSON.stringify(store)) as {
+      lastProjectSelection: { local: unknown }
+    }
+    expect(serialized.lastProjectSelection.local).toEqual(selection)
   })
 
-  test("saving over a legacy shape drops the legacy keys", () => {
-    const { store, setStore } = seed({ product })
-    setStore(
-      "lastProjectSelection",
-      "local",
-      withProjectSelection(store.lastProjectSelection.local, "d:/backup", { product }),
-    )
-    setStore(
-      "lastProjectSelection",
-      "local",
-      replaceProjectSelections(normalizeProjectSelections(store.lastProjectSelection.local, "d:/backup")),
-    )
-    expect(JSON.stringify(store)).toBe(
-      JSON.stringify({ lastProjectSelection: { local: { "d:/backup": { product } } } }),
-    )
+  test("replaces the whole record so stale selection fields do not remain", () => {
+    const { store, setStore } = seed({ product, version: { id: 9 } })
+    setStore("lastProjectSelection", "local", replaceProjectSelection({ product: other }))
+    const serialized = JSON.parse(JSON.stringify(store)) as {
+      lastProjectSelection: { local: unknown }
+    }
+    expect(serialized.lastProjectSelection.local).toEqual({ product: other })
   })
 })
 

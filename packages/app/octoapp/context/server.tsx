@@ -10,46 +10,78 @@ import type { Domain, ProductLine, Product, Version } from "@/network/types"
 // workspace 分类标记(纯 UI 展示,不影响 agent 行为)。旧数据无 kind 视为 normal。
 export type WorkspaceKind = "normal" | "code"
 export type ProjectSelection = { domain?: Domain; productLine?: ProductLine; product?: Product; version?: Version }
-export type ProjectSelectionRecord = Record<string, ProjectSelection>
+type ProjectSelectionsByDirectory = Record<string, ProjectSelection>
 type StoredProject = { worktree: string; expanded: boolean; kind?: WorkspaceKind }
 type StoredServer = string | ServerConnection.HttpBase | ServerConnection.Http
 const HEALTH_POLL_INTERVAL_MS = 10_000
 const SELECTION_KEYS = ["domain", "productLine", "product", "version"] as const
 
-// 升级前的结构:每个服务器只存一份"最后一次的选择",不区分目录
-export const isLegacyProjectSelection = (value: unknown): value is ProjectSelection =>
-  !!value && typeof value === "object" && !Array.isArray(value) && SELECTION_KEYS.some((key) => key in value)
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value)
+const isSelectionKey = (key: string) => SELECTION_KEYS.some((selection) => selection === key)
 
-// 选择数据是纯 JSON(网络接口对象):写回 store 前复制一份,脱离旧对象树
-function detach<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T
+// 业务选择仍是"每个服务器一份";下面的按目录形状只用于兼容上一版用户数据
+export const isProjectSelection = (value: unknown): value is ProjectSelection =>
+  isPlainObject(value) && SELECTION_KEYS.some((key) => value[key] !== undefined)
+
+export const isProjectSelectionsByDirectory = (value: unknown): value is ProjectSelectionsByDirectory => {
+  if (!isPlainObject(value) || isProjectSelection(value)) return false
+  const entries = Object.values(value)
+  return entries.length > 0 && entries.every(isPlainObject)
 }
 
-// 读某个目录的选择;旧结构只作为归一化(见下方 effect)跑完前的兜底
+const isMixedProjectSelection = (value: unknown): value is ProjectSelection =>
+  isProjectSelection(value) &&
+  Object.entries(value as Record<string, unknown>).some(([key, entry]) => !isSelectionKey(key) && isPlainObject(entry))
+
+const pickSelectionFields = (value: ProjectSelection): ProjectSelection => {
+  const selection: ProjectSelection = {}
+  if (value.domain !== undefined) selection.domain = value.domain
+  if (value.productLine !== undefined) selection.productLine = value.productLine
+  if (value.product !== undefined) selection.product = value.product
+  if (value.version !== undefined) selection.version = value.version
+  return selection
+}
+
+const pickFromDirectoryRecord = (
+  record: ProjectSelectionsByDirectory,
+  directory: string | undefined,
+): ProjectSelection | undefined => {
+  if (directory) {
+    const direct = record[pathKey(directory)]
+    if (isProjectSelection(direct)) return pickSelectionFields(direct)
+  }
+  const nonEmpty = Object.values(record).filter(isProjectSelection)
+  if (nonEmpty.length === 1) return pickSelectionFields(nonEmpty[0]!)
+  // 多个目录都有记录且无法确定当前目录时不猜,保留原数据等待更多信息
+  if (nonEmpty.length > 1) return undefined
+  return {}
+}
+
 export const readProjectSelection = (raw: unknown, directory: string | undefined) => {
-  if (!directory) return undefined
-  if (isLegacyProjectSelection(raw)) return raw
-  return (raw as ProjectSelectionRecord | undefined)?.[pathKey(directory)]
+  if (!isPlainObject(raw)) return undefined
+  if (isProjectSelection(raw)) return pickSelectionFields(raw)
+  if (isProjectSelectionsByDirectory(raw)) return pickFromDirectoryRecord(raw, directory)
+  return undefined
 }
 
-// 旧结构 → 按目录归一化:那份选择归属给升级时正在使用的目录。
-// 只带走选择字段并复制一份:store 对"对象 → 对象"是合并语义,把旧对象原样放回去会让它自引用,
-// 持久化 JSON.stringify 时抛"循环结构"。
-export const normalizeProjectSelections = (raw: unknown, directory: string | undefined): ProjectSelectionRecord => {
-  if (!isLegacyProjectSelection(raw)) return (raw ?? {}) as ProjectSelectionRecord
-  if (!directory) return {}
-  const selection = detach({ domain: raw.domain, productLine: raw.productLine, product: raw.product, version: raw.version })
-  return { [pathKey(directory)]: selection }
+// 返回需要写回的单份选择;undefined 表示保持原数据不动
+export const resolveProjectSelectionMigration = (
+  raw: unknown,
+  directory: string | undefined,
+): ProjectSelection | undefined => {
+  if (isProjectSelection(raw)) return isMixedProjectSelection(raw) ? pickSelectionFields(raw) : undefined
+  if (isProjectSelectionsByDirectory(raw)) return pickFromDirectoryRecord(raw, directory)
+  return undefined
 }
 
-// 记下某个目录的选择,其余目录保持不变
-export const withProjectSelection = (raw: unknown, directory: string, data: ProjectSelection): ProjectSelectionRecord => ({
-  ...(isLegacyProjectSelection(raw) ? {} : ((raw ?? {}) as ProjectSelectionRecord)),
-  [pathKey(directory)]: detach(data),
-})
+const cloneJson = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
-// 整体替换某个服务器的选择记录:store 对"对象 → 对象"只并入新键、不删旧键,用 reconcile 才会删掉旧结构的键
-export const replaceProjectSelections = (record: ProjectSelectionRecord) => reconcile(record)
+// 完整替换,避免 Solid store 合并留下旧目录键或混合字段
+export const replaceProjectSelection = (value: ProjectSelection) =>
+  reconcile(cloneJson(pickSelectionFields(value)))
+
+export const cloneLegacyProjectSelection = (value: unknown) => cloneJson(value)
 
 export function normalizeServerUrl(input: string) {
   const trimmed = input.trim()
@@ -178,8 +210,8 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         list: [] as StoredServer[],
         projects: {} as Record<string, StoredProject[]>,
         lastProject: {} as Record<string, string>,
-        // 服务器 → 目录 → 选择(旧数据可能是"服务器 → 选择",读取时归一化)
-        lastProjectSelection: {} as Record<string, ProjectSelectionRecord>,
+        lastProjectSelection: {} as Record<string, ProjectSelection>,
+        lastProjectSelectionBackup: {} as Record<string, unknown>,
       }),
     )
 
@@ -271,17 +303,30 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     const origin = createMemo(() => projectsKey(state.active))
     const projectsList = createMemo(() => store.projects[origin()] ?? [])
     const lastProject = createMemo(() => store.lastProject[origin()])
-    const lastProjectSelection = createMemo(() => readProjectSelection(store.lastProjectSelection[origin()], lastProject()))
+    const lastProjectSelection = createMemo(() =>
+      readProjectSelection(store.lastProjectSelection[origin()] as unknown, lastProject()),
+    )
     const current: Accessor<ServerConnection.Any | undefined> = createMemo(
       () => allServers().find((s) => ServerConnection.key(s) === state.active) ?? allServers()[0],
     )
 
-    // 水合后把旧结构归一化一次并落盘:此后每个目录各记各的产品/版本
+    // 兼容上一版按目录存储的选择:先备份旧值,再收拢成单份业务选择;此后切目录不再改变选择
     createEffect(() => {
       if (!ready()) return
-      const raw = store.lastProjectSelection[origin()]
-      if (!isLegacyProjectSelection(raw)) return
-      setStore("lastProjectSelection", origin(), replaceProjectSelections(normalizeProjectSelections(raw, lastProject())))
+      const migrations: Array<{ key: string; raw: unknown; selection: ProjectSelection }> = []
+      for (const key of Object.keys(store.lastProjectSelection)) {
+        const raw = store.lastProjectSelection[key] as unknown
+        const selection = resolveProjectSelectionMigration(raw, store.lastProject[key])
+        if (!selection) continue
+        migrations.push({ key, raw, selection })
+      }
+      if (migrations.length === 0) return
+      batch(() => {
+        for (const item of migrations) {
+          setStore("lastProjectSelectionBackup", item.key, cloneLegacyProjectSelection(item.raw))
+          setStore("lastProjectSelection", item.key, replaceProjectSelection(item.selection))
+        }
+      })
     })
     const isLocal = createMemo(() => {
       const c = current()
@@ -364,9 +409,12 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         last: lastProject,
         lastSelection: lastProjectSelection,
         saveSelection(data: ProjectSelection) {
-          const directory = lastProject()
-          if (!directory) return
-          setStore("lastProjectSelection", origin(), withProjectSelection(store.lastProjectSelection[origin()], directory, data))
+          const key = origin()
+          const raw = store.lastProjectSelection[key] as unknown
+          if (isProjectSelectionsByDirectory(raw) || isMixedProjectSelection(raw)) {
+            setStore("lastProjectSelectionBackup", key, cloneLegacyProjectSelection(raw))
+          }
+          setStore("lastProjectSelection", key, replaceProjectSelection(data))
         },
         touch(directory: string) {
           if (!isValidUserPath(directory)) return  // 不存储无效路径
