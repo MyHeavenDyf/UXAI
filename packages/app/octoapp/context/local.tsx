@@ -16,6 +16,7 @@ import {
   getSessionVariantPreference,
   getSessionVariantMemory,
   getSessionVariantSnapshot,
+  mergeModelVariants,
   resolveModelVariant,
 } from "./model-variant"
 import { createModelSelection } from "./model-selection"
@@ -289,13 +290,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         const candidates = autoCandidates()
         const base = candidates[0] ?? models.list()[0]
         if (!base) return undefined
+        const variants = mergeModelVariants(candidates.map((model) => model.variants))
         return {
           ...base,
           id: "auto",
           name: autoLabel(),
           candidates: candidates.map((model) => `${model.provider.id}/${model.id}`),
           isExternal: false,
-          variants: {},
+          variants,
           capabilities: {
             ...base.capabilities,
             toolcall: candidates.some((model) => model.capabilities.toolcall),

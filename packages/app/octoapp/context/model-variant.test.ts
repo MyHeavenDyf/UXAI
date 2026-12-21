@@ -11,6 +11,7 @@ import {
   getSessionVariantSnapshot,
   getReasoningLabel,
   getReasoningOptions,
+  mergeModelVariants,
   resolveModelVariant,
 } from "./model-variant"
 
@@ -18,6 +19,17 @@ describe("model variant", () => {
   test("Auto label stays plain until a real model is confirmed", () => {
     expect(getAutoLabel(undefined)).toBe("自动")
     expect(getAutoLabel("gpt-4o")).toBe("自动 (gpt-4o)")
+  })
+
+  test("Auto exposes the union of candidate reasoning levels", () => {
+    const variants = mergeModelVariants([{ low: {}, high: {} }, { none: {}, max: {} }, undefined])
+    expect(Object.keys(variants).toSorted()).toEqual(["high", "low", "max", "none"])
+    expect(getReasoningOptions(Object.keys(variants))).toEqual([
+      { label: "Off", variant: "none" },
+      { label: "Low", variant: "low" },
+      { label: "High", variant: "high" },
+      { label: "Max", variant: "max" },
+    ])
   })
 
   test("promoting a draft preserves the latest explicit effort after returning to an earlier model", () => {

@@ -39,6 +39,10 @@ export function getAutoLabel(modelName: string | undefined) {
   return modelName ? `自动 (${modelName})` : "自动"
 }
 
+export function mergeModelVariants(items: Array<Record<string, unknown> | undefined>) {
+  return Object.fromEntries(items.flatMap((item) => Object.keys(item ?? {})).map((key) => [key, {}]))
+}
+
 export function getModelRequest(selection: (AgentModel & { variant?: string }) | undefined) {
   return {
     model: selection

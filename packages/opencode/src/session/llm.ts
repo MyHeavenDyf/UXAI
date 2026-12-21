@@ -30,6 +30,7 @@ import type { ModelStatusReason } from "@/model-status/reason"
 import * as Option from "effect/Option"
 import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { ModelRouting } from "./model-routing"
+import { resolveModelVariant } from "./model-variant"
 import { modelsApiGeneration } from "@/plugin/model-headers"
 
 const log = Log.create({ service: "llm" })
@@ -167,10 +168,11 @@ const live: Layer.Layer<
         system.push(header, rest.join("\n"))
       }
 
-      const variant =
+      const variantKey =
         !input.small && input.model.variants && input.user.model.variant
-          ? input.model.variants[input.user.model.variant]
-          : {}
+          ? resolveModelVariant(input.model.variants, input.user.model.variant)
+          : undefined
+      const variant = variantKey && input.model.variants ? input.model.variants[variantKey] : {}
       const base = input.small
         ? ProviderTransform.smallOptions(input.model)
         : ProviderTransform.options({
