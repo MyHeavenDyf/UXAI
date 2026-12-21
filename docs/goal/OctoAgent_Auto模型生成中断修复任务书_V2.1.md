@@ -211,3 +211,42 @@ bun run typecheck
 2. 被 60 秒主动取消的线上请求本身无法回答该问题；
 3. 只有在确认延长等待能挽回任务、并评估真断流延迟后，才考虑引入独立生成阈值；
 4. 在此之前，不整体上调阈值，不把工具/推理/视觉等场景混入普通文本的简单规则。
+
+---
+
+## 6. V2.2 增量修复（PR #1317 评审后续）
+
+> 评审基线：`2956ccbe7a3847820f59c0aad71bfc53bd1f9c37`
+> 本轮结论：两条评审问题均成立，已按最小范围修复。
+
+### 6.1 P1：旧定时器延迟误杀仍有额度的请求
+
+**根因：** 单定时器复用后，`wakeAt` 可能早于最新有效截止时间；原实现先用 `now - expected > 5000` 判断本地延迟，导致仍有 `remaining` 时被误判为 `LocalWaitError`。
+
+**修复：** `onWake()` 先保存 `deadline = runningSince + remaining`，再 `settle(now)`；`remaining > 0` 时只恢复 `runningSince` 并按剩余额度重新安排，不判断本地延迟、不 abort；只有 `remaining <= 0` 时才比较 `now - deadline > 5000`，真正耗尽后按阶段返回 `IdleTimeout`/`CloseTimeout`。
+
+**验证：** 旧定时器延迟但仍有额度、多次续期后旧定时器延迟、暂停/工具重叠、首响裁剪后恢复完整额度。
+
+### 6.2 P2：Promise.race 复用同一 pending Promise 导致回调累积
+
+**根因：** `expired` 是单次创建、长期 pending 的 Promise；每轮 `Promise.race` 都向它注册 reaction，正常结束时 `ctrl.abort()` 触发其拒绝，历史 reaction 集中执行。
+
+**修复：** 移除共享 `expired`；改为 `pending` 单等待者，每轮 `next()` 创建独立等待 Promise，`try/finally` 结束时用身份判断清理；`fail()`/`dispose()` 只拒绝当前等待者；取消/超时/迟到事件由 `settled`/`terminalError`/`assert()` 统一收口。
+
+**验证：** 10,000/50,000 条增量，单 Promise reaction 最大值从 10,002 降至 2；10,000/50,000 条增量定时器安排次数均为 1；AbortSignal 监听器始终 1 个，结束后 0 个。
+
+### 6.3 验证结果
+
+| 项目 | 结果 |
+|---|---|
+| `test/session/model-routing.test.ts` | 75 pass / 0 fail |
+| `test/session/model-routing-integration.test.ts` | 48 pass / 0 fail / 1 pre-existing skip |
+| `test/session/retry.test.ts` + `stream-incomplete.test.ts` + `model-status/classify.test.ts` + `model-status/manager.test.ts` | 106 pass / 0 fail |
+| `bun run typecheck` | 通过 |
+| `test/session/llm.test.ts` | 10 pass / 5 fail，均为 `ProviderModelNotFoundError`，已在基线 `5322eaabb` 复现，与本轮改动无关 |
+
+### 6.4 未解决风险
+
+- 真实 60–180 秒静默仍按当前阈值中断；是否延长需按 §5 的受控回放条件决定。
+- `CloseTimeout` 的健康度隔离已有单元测试覆盖；OpenAI-compatible 测试 provider 在流结束时才发 finish，难以通过该 provider 触发关闭阶段，实际请求统计链路仍依赖会先 finish 后关闭的 provider。
+- `llm.test.ts` 的 5 个失败是既有模型目录环境问题，不是本轮引入。

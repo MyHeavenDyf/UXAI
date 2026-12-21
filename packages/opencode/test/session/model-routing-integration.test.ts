@@ -1113,6 +1113,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       ctrl.abort()
       expect(Exit.isFailure(await first)).toBe(true)
       expect(state.sends).toEqual(["a"])
+      expect(ModelStatus.health("routing::a")?.consecutiveFailures ?? 0).toBe(0)
       state.handler = () => success()
       expect(Exit.isSuccess(await drain(input))).toBe(true)
       expect(state.sends).toHaveLength(2)

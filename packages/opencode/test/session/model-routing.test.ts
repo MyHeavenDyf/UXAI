@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { getEventListeners } from "node:events"
 import { Schema } from "effect"
 import { ModelRouting } from "../../src/session/model-routing"
 import { ConfigModelRouting } from "../../src/config/model-routing"
@@ -789,6 +790,152 @@ describe("parsed-stream watchdog and attempt fence", () => {
     expect(watchdog.waited).toBe(160)
   })
 
+  test("a delayed old wake does not fail while effective budget remains", async () => {
+    let now = 0
+    const jobs: { at: number; callback: () => void; cancelled: boolean }[] = []
+    const clock = {
+      now: () => now,
+      schedule(callback: () => void, ms: number) {
+        const job = { at: now + ms, callback, cancelled: false }
+        jobs.push(job)
+        return () => {
+          job.cancelled = true
+        }
+      },
+    }
+    const first = gate()
+    const watchdog = new ModelRouting.Watchdog(60_000, new AbortController(), () => true, undefined, clock)
+    watchdog.start()
+    async function* source() {
+      await first.promise
+      yield event("text-delta", "x")
+      await new Promise(() => {})
+    }
+    const iterator = watchdog.events(source())[Symbol.asyncIterator]()
+    const firstEvent = iterator.next()
+    await Bun.sleep(1)
+    now = 55_000
+    first.resolve()
+    await firstEvent
+    const pending = iterator.next()
+    await Bun.sleep(1)
+    now = 66_000
+    jobs.filter((job) => !job.cancelled && job.at <= now).forEach((job) => job.callback())
+    expect(watchdog.ctrl.signal.aborted).toBe(false)
+    now = 115_000
+    jobs.filter((job) => !job.cancelled && job.at <= now).forEach((job) => job.callback())
+    await expect(pending).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+    expect(watchdog.waited).toBe(115_000)
+  })
+
+  test("a committed attempt restores the full timeout after a clipped first response", async () => {
+    let now = 0
+    const jobs: { at: number; callback: () => void; cancelled: boolean }[] = []
+    const clock = {
+      now: () => now,
+      schedule(callback: () => void, ms: number) {
+        const job = { at: now + ms, callback, cancelled: false }
+        jobs.push(job)
+        return () => {
+          job.cancelled = true
+        }
+      },
+    }
+    const first = gate()
+    const watchdog = new ModelRouting.Watchdog(10_000, new AbortController(), () => true, undefined, clock, 60_000)
+    watchdog.start()
+    async function* source() {
+      await first.promise
+      yield event("text-delta", "x")
+      await new Promise(() => {})
+    }
+    const iterator = watchdog.events(source())[Symbol.asyncIterator]()
+    const firstEvent = iterator.next()
+    await Bun.sleep(1)
+    now = 5_000
+    first.resolve()
+    await firstEvent
+    const pending = iterator.next()
+    await Bun.sleep(1)
+    now = 10_000
+    jobs.filter((job) => !job.cancelled && job.at <= now).forEach((job) => job.callback())
+    expect(watchdog.ctrl.signal.aborted).toBe(false)
+    now = 65_000
+    jobs.filter((job) => !job.cancelled && job.at <= now).forEach((job) => job.callback())
+    await expect(pending).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+    expect(watchdog.waited).toBe(65_000)
+  })
+
+  test("downstream and overlapping tool time pause the budget without double deduction", async () => {
+    let now = 0
+    const jobs: { at: number; callback: () => void; cancelled: boolean }[] = []
+    const clock = {
+      now: () => now,
+      schedule(callback: () => void, ms: number) {
+        const job = { at: now + ms, callback, cancelled: false }
+        jobs.push(job)
+        return () => {
+          job.cancelled = true
+        }
+      },
+    }
+    const first = gate()
+    const second = gate()
+    const watchdog = new ModelRouting.Watchdog(60_000, new AbortController(), () => true, undefined, clock)
+    watchdog.start()
+    async function* source() {
+      await first.promise
+      yield event("text-delta", "")
+      await second.promise
+      yield event("text-delta", "second")
+      await new Promise(() => {})
+    }
+    const iterator = watchdog.events(source())[Symbol.asyncIterator]()
+    const firstEvent = iterator.next()
+    await Bun.sleep(1)
+    now = 40_000
+    first.resolve()
+    await firstEvent
+    watchdog.tool()
+    now = 60_000
+    jobs.filter((job) => !job.cancelled && job.at <= now).forEach((job) => job.callback())
+    now = 90_000
+    watchdog.resume()
+    now = 130_000
+    const pending = iterator.next()
+    await Bun.sleep(1)
+    now = 150_000
+    jobs.filter((job) => !job.cancelled && job.at <= now).forEach((job) => job.callback())
+    await expect(pending).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+    expect(watchdog.waited).toBe(60_000)
+    expect(watchdog.pausedMs).toBe(90_000)
+  })
+
+  test("waiting for next does not accumulate reactions on one timeout promise", async () => {
+    const originalThen = Promise.prototype.then
+    const reactions = new Map<Promise<unknown>, number>()
+    Promise.prototype.then = function (this: Promise<unknown>, ...args: Parameters<typeof originalThen>) {
+      reactions.set(this, (reactions.get(this) ?? 0) + 1)
+      return Reflect.apply(originalThen, this, args) as ReturnType<typeof originalThen>
+    } as typeof originalThen
+    try {
+      for (const size of [10_000, 50_000]) {
+        reactions.clear()
+        const watchdog = new ModelRouting.Watchdog(60_000, new AbortController())
+        watchdog.start()
+        async function* source() {
+          for (let index = 0; index < size; index++) yield event("text-delta", "x")
+        }
+        let count = 0
+        for await (const _ of watchdog.events(source())) count++
+        expect(count).toBe(size)
+        expect(Math.max(...reactions.values())).toBeLessThanOrEqual(2)
+      }
+    } finally {
+      Promise.prototype.then = originalThen
+    }
+  })
+
   test("finish starts a bounded close phase only when waiting for close", async () => {
     let now = 0
     const jobs: { at: number; callback: () => void; cancelled: boolean }[] = []
@@ -863,24 +1010,58 @@ describe("parsed-stream watchdog and attempt fence", () => {
     const reason = new Error("stop")
     ctrl.abort(reason)
     await expect(pending).rejects.toBe(reason)
+    expect(getEventListeners(ctrl.signal, "abort")).toHaveLength(0)
+  })
+
+  test("cancellation while yielded rejects on the next pull", async () => {
+    const ctrl = new AbortController()
+    const watchdog = new ModelRouting.Watchdog(60_000, ctrl)
+    watchdog.start()
+    async function* source() {
+      yield event("text-delta", "first")
+      await new Promise(() => {})
+    }
+    const iterator = watchdog.events(source())[Symbol.asyncIterator]()
+    const first = await iterator.next()
+    expect(first).toMatchObject({ value: { type: "text-delta", text: "first" } })
+    const reason = new Error("stop")
+    ctrl.abort(reason)
+    await expect(iterator.next()).rejects.toBe(reason)
   })
 
   test("high-frequency deltas reuse one wake and clear it once", async () => {
-    let now = 0
-    let schedules = 0
-    const jobs: { at: number; callback: () => void; cancelled: boolean }[] = []
-    const clock = {
-      now: () => now,
-      schedule(callback: () => void, ms: number) {
-        schedules++
-        const job = { at: now + ms, callback, cancelled: false }
-        jobs.push(job)
-        return () => {
-          job.cancelled = true
-        }
-      },
+    for (const size of [10_000, 50_000]) {
+      let now = 0
+      let schedules = 0
+      const jobs: { at: number; callback: () => void; cancelled: boolean }[] = []
+      const clock = {
+        now: () => now,
+        schedule(callback: () => void, ms: number) {
+          schedules++
+          const job = { at: now + ms, callback, cancelled: false }
+          jobs.push(job)
+          return () => {
+            job.cancelled = true
+          }
+        },
+      }
+      const watchdog = new ModelRouting.Watchdog(60_000, new AbortController(), () => true, undefined, clock)
+      watchdog.start()
+      async function* source() {
+        for (let index = 0; index < size; index++) yield event("text-delta", "x")
+      }
+      let count = 0
+      for await (const _ of watchdog.events(source())) count++
+      expect(count).toBe(size)
+      expect(schedules).toBe(1)
+      expect(jobs.every((job) => job.cancelled)).toBe(true)
     }
-    const watchdog = new ModelRouting.Watchdog(60_000, new AbortController(), () => true, undefined, clock)
+  })
+
+  test("abort listener count stays bounded across a long stream", async () => {
+    const ctrl = new AbortController()
+    const watchdog = new ModelRouting.Watchdog(60_000, ctrl)
+    expect(getEventListeners(ctrl.signal, "abort")).toHaveLength(1)
     watchdog.start()
     async function* source() {
       for (let index = 0; index < 10_000; index++) yield event("text-delta", "x")
@@ -888,8 +1069,7 @@ describe("parsed-stream watchdog and attempt fence", () => {
     let count = 0
     for await (const _ of watchdog.events(source())) count++
     expect(count).toBe(10_000)
-    expect(schedules).toBe(1)
-    expect(jobs.every((job) => job.cancelled)).toBe(true)
+    expect(getEventListeners(ctrl.signal, "abort")).toHaveLength(0)
   })
 
   test("close timeout is a local failure and not a model timeout", () => {

@@ -471,15 +471,18 @@ export const isProgress = (event: LLM.Event) =>
   ((event.type === "text-delta" || event.type === "reasoning-delta") && event.text.length > 0) ||
   (event.type === "tool-input-delta" && event.delta.length > 0)
 
+type PendingWait = {
+  promise: Promise<never>
+  reject: (error: unknown) => void
+}
+
 /** One timer per active model attempt. Only effective upstream wait counts. */
 export class Watchdog {
   private cancelTimer: (() => void) | undefined
   private wakeAt: number | undefined
   private timerEpoch = 0
-  private rejectExpired: ((error: unknown) => void) | undefined
-  private readonly expired = new Promise<never>((_, reject) => {
-    this.rejectExpired = reject
-  })
+  private pending: PendingWait | undefined
+  private terminalError: unknown
   private remaining = 0
   private runningSince: number | undefined
   private pausedSince: number | undefined
@@ -536,7 +539,6 @@ export class Watchdog {
     readonly fullTimeout: number = timeout,
   ) {
     this.remaining = timeout
-    void this.expired.catch(() => {})
     const abort = () => {
       this.fail(this.ctrl.signal.reason)
     }
@@ -607,6 +609,7 @@ export class Watchdog {
   private ensureScheduled() {
     if (this.settled || this.disposed || this.isPaused() || this.runningSince === undefined) return
     if (this.remaining <= 0) {
+      // Resume starts a fresh running interval at now, so this is a normal timeout, not a local stall.
       this.clearTimer()
       this.fail(this.timeoutError())
       return
@@ -618,9 +621,8 @@ export class Watchdog {
   }
 
   private onWake() {
-    const expected = this.wakeAt
+    if (this.wakeAt === undefined) return
     this.wakeAt = undefined
-    if (expected === undefined) return
     const now = this.clock.now()
     if (this.isPaused()) {
       this.timerEpoch++
@@ -628,18 +630,19 @@ export class Watchdog {
       this.cancelTimer = undefined
       return
     }
+    const deadline = (this.runningSince ?? now) + this.remaining
     this.settle(now)
-    // Event-loop suspension cannot distinguish sleep from a stalled provider. Stop, do not fan out.
-    if (now - expected > 5_000) {
+    if (this.remaining > 0) {
+      this.runningSince = now
+      this.schedule(this.remaining)
+      return
+    }
+    // Only the effective deadline matters. A late old wake must not fail a live request.
+    if (now - deadline > 5_000) {
       this.fail(new LocalWaitError())
       return
     }
-    if (this.remaining <= 0) {
-      this.fail(this.timeoutError())
-      return
-    }
-    this.runningSince = now
-    this.schedule(this.remaining)
+    this.fail(this.timeoutError())
   }
 
   private timeoutError() {
@@ -661,11 +664,35 @@ export class Watchdog {
     this.ensureScheduled()
   }
 
+  private beginWait() {
+    if (this.settled || this.disposed) throw this.terminalError ?? new Error("Auto attempt already ended")
+    let reject!: (error: unknown) => void
+    const promise = new Promise<never>((_, fail) => {
+      reject = fail
+    })
+    void promise.catch(() => {})
+    const wait = { promise, reject }
+    this.pending = wait
+    return wait
+  }
+
+  private endWait(wait: PendingWait) {
+    if (this.pending === wait) this.pending = undefined
+  }
+
+  private rejectPending(error: unknown) {
+    const wait = this.pending
+    if (!wait) return
+    this.pending = undefined
+    wait.reject(error)
+  }
+
   private fail(error: unknown) {
     if (this.settled || this.disposed) return
     this.settle()
     this.settled = true
-    this.rejectExpired?.(error)
+    this.terminalError = error
+    this.rejectPending(error)
     this.ctrl.abort(error)
     this.dispose()
   }
@@ -686,6 +713,7 @@ export class Watchdog {
   }
 
   assert() {
+    if (this.settled || this.disposed) throw this.terminalError ?? new Error("Auto attempt already ended")
     this.ctrl.signal.throwIfAborted()
     if (!this.valid()) {
       this.ctrl.abort()
@@ -698,7 +726,14 @@ export class Watchdog {
     try {
       while (true) {
         this.leaveConsumer()
-        const next = await Promise.race([iterator.next(), this.expired])
+        this.assert()
+        const wait = this.beginWait()
+        let next: IteratorResult<LLM.Event>
+        try {
+          next = await Promise.race([iterator.next(), wait.promise])
+        } finally {
+          this.endWait(wait)
+        }
         this.assert()
         if (next.done) {
           this.settle()
@@ -740,7 +775,11 @@ export class Watchdog {
 
   dispose() {
     if (this.disposed) return
+    this.settle()
     this.disposed = true
+    this.settled = true
+    if (this.terminalError === undefined) this.terminalError = new Error("Auto attempt disposed")
+    this.rejectPending(this.terminalError)
     this.timerEpoch++
     this.cancelTimer?.()
     this.cancelTimer = undefined
