@@ -327,7 +327,7 @@
 | M11-0-11 C-6 exposed / C-2 | 实现完成 | `m11/M11-0-11_C6-C2.md` | 宿主注入 OCTO_RUNTIME_EXPOSED（5 项开放集）+ 双栈 `/experimental/runtime/capabilities` 路由；真实 DSH 2 个测试 pass；C-2 shell/summarize/share 与 R-144 已记录 |
 | M11-0-12 M10-D 收尾 | 部分完成（D-6/D-9 已实施） | `m11/M11-0-12_M10-D-closeout.md` | worker 立即写 session_id + 事件、hook 去前缀、sidebar/列表错误 UI；loadMore 防重、long-task/perf/reconciler dispose；D-10 保留 listProjections；D-5/D-2/D-4 未执行记录 |
 | M11-0-13 M10-A-1 / M10-0-5 收尾 | 部分（推理档位映射 + 决策记录 + make 空态 gate + 忙时切换提示） | `m11/M11-0-13_M10-A-1-M10-0-5.md` | 推理档位错误码专用 toast；D05 纯前端/刷新即丢；R-122/R-123 记录；make 空态 gate 已接（第一百六十批）；忙时切换「待生效」提示已接（第一百六十一批，双栈 queued-route + 双 composer）；**排队仍仅内存** |
-| M11-0-14 重跑与重打包 | **BLOCKED**（最终 SHA 依赖 C-4/C-1/C-7；用户范围不做最终打包） | 当前 HEAD 已重跑：runtime 0.3/0.2.2 各 **749/9/0**、server DSH 0.3/in-tree **317/1/5**（UI fallback 503）、desktop **338/0**、app **2158/278/3**、sdk/app/opencode/desktop typecheck 0；现有 0.3 包验证 ok、部分 GUI/D-SEC-2/AT-13 已走查；**最终 SHA 重打包、最终 SHA GUI 全路径、D-SEC-1① Desktop per-launch 未执行**；见 `m11/M11-0-14_rerun.md` |
+| M11-0-14 重跑与重打包 | **BLOCKED**（打包后 GUI/Desktop per-launch 未执行；最终打包/发布按用户不做） | 当前 HEAD 已重跑：runtime 0.3/0.2.2 各 **749/9/0**、server DSH 0.3/in-tree **317/1/5**（UI fallback 503）、desktop **338/0**、app **2160/278/3**、sdk/app/opencode/desktop typecheck 0；现有 0.3 包验证 ok、部分 GUI/D-SEC-2/AT-13 已走查；**最终 SHA 重打包按用户不做，打包后 GUI/Desktop per-launch 未执行**；见 `m11/M11-0-14_rerun.md` |
 | M11-0-15 M10-B 遗留 | **DONE**（打包源固化 + settings-controller 证实激活） | `m11/M11-0-15_M10-B-leftovers.md` | OCTO_DSH_SOURCE 必填、EXPECTED_DSH=0.3.0-rc.2、Node ^24.22.3 \|\| >=26.13.1、supportsDshNode；`/session/composition` 探针显示 0.3 运行期 `settingsController=true`（旧 false 为启动早期假阴性），0.2.2 不挂载 |
 | M11-0-16 账本收口 | **DONE** | M11/M10 四向审计 **exit 0**、账本/README/AT/TEST_REPORT 指针已刷新；DOD/DECISIONS/RISK 补登完成；无静默漏登；最终 SHA 重打包/发布按用户范围不做；见本文件与 PROGRESS |
 
@@ -398,9 +398,9 @@
 | --- | --- | --- |
 | M11-B-5 E-1 `starting`（真实 DSH 瞬态） | **未执行（仅映射/单测）** | 映射已实现（第二百五十七批；live 非 seeded 有 parent catalog 且无 turn 证据的 subagent）；真实 DSH 启动瞬态未单独捕获。`lost`/`recovering` 已由产品计划运行步骤状态映射（第二百五十四/二百五十五批；仅计划 worker，DSH live/terminal 证据优先，无计划会话仍 unknown）。产品侧不伪造。 |
 | M11-B-5 plan Dock `hasDelegation` | **BLOCKED** | 需编辑外部并发受保护文件 `session-task-plan.tsx`；标题栏独立实例入口已满足 AT-07「主 Agent 无直接步骤仍可见」的可见性证据。 |
-| M11-0-7 AT-26 make 中文占位 | **BLOCKED** | `make/index.tsx` 属外部并发受保护文件；副标题/输入占位仍中文。 |
+| M11-0-7 AT-26 make 中文占位 | **DONE** | `make/index.tsx` 副标题/输入占位与 onboarding 产品选择器已 i18n；GUI 英文走查通过（walkthrough §26）。 |
 | M11-0-14 D-SEC-2 Desktop per-launch/renderer、D-SEC-1① B/C/F/H | **未执行** | 需打包后 Electron 复验；server 级 Basic auth 401/200 已验证（第二百四十九批）。 |
-| M11-0-14 重打包 / GUI 全路径 / 最终 SHA 重签 | **未执行** | 待 S2/S3 与外部并发 app 文件收口后执行；用户已排除最终发布授权（M11-D），但 M11-0-14 的构建/走查验证仍需做。 |
+| M11-0-14 重打包 / GUI 全路径 / 最终 SHA 重签 | **未执行（用户范围不做最终打包/发布）** | 用户已确认不需要打包与发布；当前 code `71230c986` 的测试与 GUI 证据已记录，最终打包后 GUI/Desktop 复验不再作为当前范围要求。 |
 | M11-0-14 AT-13 下一轮实际使用、soak | **未执行/未证实** | 临时第二模型 + 双模型 mock 发送出现 `Submission unconfirmed`（第二百五十一批；夹具/agent bridge 限制）；soak 未执行。 |
 | M11-A-6 资产预览 | **BLOCKED** | 本地无产品资产/账号，资产库为空，平台资产页为占位；需产品资产数据或账号。 |
 | M11-A-6 Desktop 专项 | **未执行** | 需 Electron 原生环境（目录授权/视频/窗口安全）；headless Web 不能覆盖。 |
