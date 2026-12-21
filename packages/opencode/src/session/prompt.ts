@@ -181,8 +181,9 @@ function isStudioImageGeneration(agent: Agent.Info, tools: Record<string, boolea
     Object.entries(tools ?? {}).some(([name, enabled]) => enabled !== false && STUDIO_IMAGE_TOOLS.has(name))
   )
 }
-// title.txt 要求标题 ≤10 字；清洗后首行超过 TITLE_MAX 不再弃用，先截断展示再后台压缩
+// 标题提示词要求不超过 10 字；超过展示上限时先截断，再后台压缩。
 const TITLE_MAX = 30
+const FALLBACK_TITLE_MAX = 100
 
 // 标题生成整体超时。2026-12-15 日志中标题请求 first_chunk_ms=43935 且
 // options_timeout_signal_present=false —— 标题路径此前完全没有超时。
@@ -257,12 +258,17 @@ export const layer = Layer.effect(
       yield* elog.info("cancel", { sessionID })
       yield* state.cancel(sessionID)
       // 标题任务是挂在 layer scope 上的 daemon fiber，会话取消不会带走它；
-      // 这里显式中断，避免会话删除/取消后仍回写标题。
+      // 先停止模型标题请求，再为仍使用默认标题的会话补上本地标题。
       const task = titleTasks.get(sessionID)
       if (task) {
         titleTasks.delete(sessionID)
         yield* Fiber.interrupt(task)
       }
+      const current = yield* sessions.get(sessionID).pipe(Effect.option)
+      if (Option.isNone(current) || current.value.parentID || !Session.isDefaultTitle(current.value.title)) return
+      const firstUser = (yield* sessions.messages({ sessionID })).find(isRealTitleMessage)
+      if (!firstUser) return
+      yield* applyTitle(sessionID, fallbackTitle(firstUser))
     })
 
     const resolvePromptParts = Effect.fn("SessionPrompt.resolvePromptParts")(function* (
@@ -379,42 +385,30 @@ export const layer = Layer.effect(
       return cleaned
     })
 
-    const title = Effect.fn("SessionPrompt.ensureTitle")(function* (input: {
+    const generateSessionTitle = Effect.fn("SessionPrompt.generateTitle")(function* (input: {
       session: Session.Info
-      history: MessageV2.WithParts[]
+      firstUser: MessageV2.WithParts & { info: MessageV2.User }
+      context: MessageV2.WithParts[]
       providerID: ProviderID
       modelID: ModelID
     }) {
-      if (input.session.parentID) return
-      if (!Session.isDefaultTitle(input.session.title)) return
-
-      const real = (m: MessageV2.WithParts) =>
-        m.info.role === "user" && !m.parts.every((p) => "synthetic" in p && p.synthetic)
-      const idx = input.history.findIndex(real)
-      if (idx === -1) return
-      if (input.history.filter(real).length !== 1) return
-
-      const context = input.history.slice(0, idx + 1)
-      const firstUser = context[idx]
-      if (!firstUser || firstUser.info.role !== "user") return
+      const firstUser = input.firstUser
       const firstInfo = firstUser.info
 
       const subtasks = firstUser.parts.filter((p): p is MessageV2.SubtaskPart => p.type === "subtask")
       const onlySubtasks = subtasks.length > 0 && firstUser.parts.every((p) => p.type === "subtask")
 
-      // octo insight only: strip synthetic parts from the title context. Insight's first user
-      // message carries a synthetic [已上传文件] block (filenames + long S3 URLs + upload_xxxx
-      // handles); that ASCII-heavy noise drags weaker title models (e.g. intranet Qwen) off the
-      // "match the user's language" rule and yields English titles for Chinese input. Scoped to
-      // octo_insight so other agents (octo_ai / octo_make / …) keep their exact prior behavior.
-      // Synthetic parts are never user-visible, so this only affects insight's title generation.
-      const titleContext =
-        firstInfo.agent === "octo_insight"
-          ? context.map((m) => ({
-              ...m,
-              parts: m.parts.filter((p) => !("synthetic" in p && p.synthetic)),
-            }))
-          : context
+      const titleContext = input.context.map((message) =>
+        message.info.role === "user"
+          ? {
+              ...message,
+              parts: message.parts.flatMap((part) => {
+                if ("synthetic" in part && part.synthetic) return []
+                return [part.type === "text" ? { ...part, text: titleText(part) } : part]
+              }),
+            }
+          : message,
+      )
 
       const ag = yield* agents.get("title")
       if (!ag) return
@@ -493,33 +487,102 @@ export const layer = Layer.effect(
       )
       const line = cleanTitleText(text)
       if (!line) return
-      const applyTitle = (value: string) =>
-        Effect.gen(function* () {
-          // 写回前复检：标题必须仍是默认值且未被用户修改。
-          // 入口只在生成开始前校验一次，生成期间用户可能已手动改名或会话已删除。
-          const current = yield* sessions.get(input.session.id).pipe(Effect.option)
-          if (Option.isNone(current)) return
-          if (!Session.isDefaultTitle(current.value.title)) return
-          yield* sessions
-            .setTitle({ sessionID: input.session.id, title: value })
-            .pipe(Effect.catchCause((cause) => elog.error("failed to set title", { error: Cause.squash(cause) })))
-        })
+      return { line, agent: ag, model: usedModel }
+    })
+
+    const isRealTitleMessage = (message: MessageV2.WithParts) =>
+      message.info.role === "user" && !message.parts.every((part) => "synthetic" in part && part.synthetic)
+
+    function titleText(part: MessageV2.TextPart) {
+      if (typeof part.metadata?.displayText === "string" && part.metadata.displayText.trim()) {
+        return part.metadata.displayText
+      }
+      // Older Design messages may store the workspace instructions in the same text part.
+      return part.text.replace(
+        /^\[(?:Workspace|Artifact Folder)\]:[^\r\n]*\r?\n(?:这是一个代码工作区|优先使用 <artifact> 标签输出)[\s\S]*?\r?\n---(?:\r?\n|$)/,
+        "",
+      )
+    }
+
+    function fallbackTitle(message: MessageV2.WithParts) {
+      const parts = message.parts.filter((part) => !("synthetic" in part && part.synthetic))
+      const text =
+        parts.flatMap((part) => (part.type === "text" ? [titleText(part)] : [])).join(" ").trim() ||
+        parts.flatMap((part) => (part.type === "file" && part.filename ? [part.filename] : [])).join(" ") ||
+        parts.flatMap((part) => (part.type === "subtask" && part.command ? [`/${part.command}`] : [])).join(" ")
+      const characters = Array.from(text.replace(/\s+/g, " ").trim())
+      if (characters.length <= FALLBACK_TITLE_MAX) return characters.join("")
+      return characters.slice(0, FALLBACK_TITLE_MAX).join("").trimEnd() + "…"
+    }
+
+    const applyTitle = Effect.fnUntraced(function* (sessionID: SessionID, value: string, expected?: string) {
+      if (!value) return
+      // 生成或停止期间，用户可能已手动改名，或者会话已被删除。
+      const current = yield* sessions.get(sessionID).pipe(Effect.option)
+      if (Option.isNone(current)) return
+      if (expected === undefined ? !Session.isDefaultTitle(current.value.title) : current.value.title !== expected) return
+      return yield* sessions.setTitle({ sessionID, title: value }).pipe(
+        Effect.as(value),
+        Effect.catchCause((cause) =>
+          elog.error("failed to set title", { error: Cause.squash(cause) }).pipe(Effect.as(undefined)),
+        ),
+      )
+    })
+
+    const title = Effect.fn("SessionPrompt.ensureTitle")(function* (input: {
+      session: Session.Info
+      history: MessageV2.WithParts[]
+      providerID: ProviderID
+      modelID: ModelID
+    }) {
+      if (input.session.parentID || !Session.isDefaultTitle(input.session.title)) return
+
+      const idx = input.history.findIndex(isRealTitleMessage)
+      const firstUser = input.history[idx]
+      if (!firstUser || firstUser.info.role !== "user") return
+
+      const startedAt = Date.now()
+      const generated =
+        input.history.filter(isRealTitleMessage).length === 1
+          ? yield* generateSessionTitle({
+              session: input.session,
+              providerID: input.providerID,
+              modelID: input.modelID,
+              firstUser: { ...firstUser, info: firstUser.info },
+              context: input.history.slice(0, idx + 1),
+            }).pipe(
+              Effect.timeout(TITLE_TIMEOUT_MS),
+              Effect.catchCause((cause) => {
+                if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
+                return elog
+                  .warn("title generation timed out or failed", {
+                    sessionID: input.session.id,
+                    error: Cause.squash(cause),
+                  })
+                  .pipe(Effect.as(undefined))
+              }),
+            )
+          : undefined
+
+      const sessionID = input.session.id
+      const line = generated?.line ?? fallbackTitle(firstUser)
       // 超长标题先截断落库，前端立即拿到可读标题，不再因超长整体弃用
-      yield* applyTitle(line.length > TITLE_MAX ? line.slice(0, TITLE_MAX) : line)
-      if (line.length <= TITLE_MAX) return
+      const saved = yield* applyTitle(sessionID, generated ? line.slice(0, TITLE_MAX) : line)
+      if (!saved || !generated || line.length <= TITLE_MAX) return
       // 截断版已展示，再让模型把超长标题压缩成短标题，成功则覆盖；失败或再次超长则保留截断版
       const short = yield* compressTitle({
         sessionID: input.session.id,
         overlong: line,
-        agent: ag,
-        model: usedModel,
-        user: firstInfo,
+        agent: generated.agent,
+        model: generated.model,
+        user: firstUser.info,
       }).pipe(
+        Effect.timeout(Math.max(0, TITLE_TIMEOUT_MS - (Date.now() - startedAt))),
         Effect.catchCause((cause) =>
           elog.warn("failed to compress title", { error: Cause.squash(cause) }).pipe(Effect.as(undefined)),
         ),
       )
-      if (short) yield* applyTitle(short)
+      if (short) yield* applyTitle(sessionID, short, saved)
     })
 
     // 标题后台任务：按 sessionID 去重、带超时、可被会话取消中断。
@@ -539,10 +602,6 @@ export const layer = Layer.effect(
         providerID: input.lastUser.model.providerID,
         history: input.msgs,
       }).pipe(
-        Effect.timeout(TITLE_TIMEOUT_MS),
-        Effect.tapError((error) =>
-          elog.warn("title generation timed out or failed", { sessionID, error: String(error) }),
-        ),
         Effect.ignore,
         Effect.ensuring(
           Effect.sync(() => {
