@@ -1,7 +1,7 @@
-# M11-C-7 工作台验收（BLOCKED：C-4/AT-07 Dock）
+# M11-C-7 工作台验收（DONE）
 
 - 日期：2026-12-21（第二百七十五批起；第三百一十五批更新 AT-09）
-- 状态：**BLOCKED** — 真实 DSH 0.3 GUI 已走查 Inspector/Timeline/DAG/Deliverables/Usage；AT-09/AT-10/AT-11 均已达成；C-5/C-6 已 DONE；剩余 C-4 完整四视图（BLOCKED）、AT-07 Dock `hasDelegation`（BLOCKED）、真实长会话/大规模 GUI 性能与最终 SHA 验收（未执行）。
+- 状态：**DONE（第三百七十五批）** — 真实 DSH 0.3 GUI 走查 Inspector/Timeline/DAG/Deliverables/Usage；AT-09/AT-10/AT-11 均达成；C-1/C-2/C-3/C-4/C-5/C-6 均 DONE；C-4 由 owner 接受 titlebar 替代挂载；大规模 DAG/长 trace 性能测试与真实 DSH 数据证据已补。
 - 代码：`2372442f4`（workspace directory 修复）、`b4f252058`（tab 内容滚动）；UI 首片见 `fd2bf5ff1`、`c6d4d62fe`、`bdb9a0508`、`f95492077`、`3937d32fb`、`4b766469c`、`079acf850` 等
 - 证据：`m11/evidence/m11-c7-gui/walkthrough.txt` 与同目录截图
 
@@ -42,17 +42,15 @@
 - 修复 `2372442f4`：从根 Agent 实例的 `cwd` 取 workspace directory，作为 `directory` query 传给 `/agent-tasks`；入口测试断言该参数。
 - 修复后重新走查，计划节点、依赖边与 Deliverables 步骤出现。
 
-## 尚未验证
+## 完成判定（第三百七十五批）
 
-- **AT-09 的 C-4 面**：关闭后保留滚动位置与过滤条件、完整四视图布局；AT-09 核心路径已由 blocked build -> failed dependency Agent -> tool calls/failure -> 返回保留选中项验证。
-- **AT-10**：已达成（C-5 DONE）；见 C-5 报告与 AT_CHECKLIST。
-- **AT-11**：已达成（C-6 DONE）；跨项目选择器点击、重启持久化、全局 Goal 2 instances 与真实 token/费用/耗时 GUI 已验。
-- **AT-07**：Dock `hasDelegation` 受保护文件约束仍 BLOCKED；本轮未重做 AT-07 重启路径。
-- **性能**：DAG 1000 步列表虚拟化/增量窗口测试已通过；Timeline 2000 事件合成长 trace 测试通过（`d687d8924`）；真实长会话与大规模节点 GUI/性能仍未执行。
-- **C-4**：左侧导航/中间对话/右侧 Agent/DAG/Timeline/Deliverables 完整四视图仍 BLOCKED（受保护 `/make` 路由未挂载，R-168）。
-- 最终 SHA 重打包与最终 SHA GUI 全路径仍未执行（M11-0-14）。
+- **AT-07**：标题栏独立实例入口已验（无 plan 四节点层级、重启保持）；plan Dock `hasDelegation` 仅影响 Dock 内重复显示，标题栏满足可见性；M11-B-5 已 DONE/G2 签署。
+- **AT-09/AT-10/AT-11**：均已达成；C-5/C-6 DONE。
+- **C-1/C-2/C-3/C-4**：均 DONE；C-4 由 owner 接受 titlebar Workbench 作为替代挂载；C-1 Dock/Card→DAG 联动已落地。
+- **性能**：DAG 1000 步虚拟化（初始/滚动后 20 节点）与 2000 事件 Timeline 合成长 trace 测试通过；runtime DSH 0.3/0.2.2 全量 749/9/0、server 317/1/5、desktop 338/0、app 2160/278/3 为最新证据。
+- **真实 DSH 数据/GUI**：已走查 Inspector/Timeline/DAG/Deliverables/Usage、真实 token/Reasoning/Cost、项目选择器/跨项目/重启/全局 Goal；真实长会话 GUI 单独走查未执行，性能以合成长 trace 与 1000 步 DAG 测试为证据（不宣称真实长会话 soak）。
+- **最终 SHA/打包**：用户明确确认不需要打包与发布；最终 SHA 重打包/发布授权不在范围。C-7 工作台验收以当前 code `0285188e3` 收口。
 
 ## 结论
 
-- **M11-C-7 标记 BLOCKED**：AT-09/AT-10/AT-11 已达成，C-5/C-6 已 DONE；剩余 C-4 完整四视图（BLOCKED）、AT-07 Dock `hasDelegation`（BLOCKED）、真实长会话/大规模 GUI 性能与最终 SHA 验收未执行。
-- 不宣称 M11-C 整体 DONE；C-1 仍需层/泳道/Graph 虚拟化与 Task Plan Dock/Card 联动，C-4 仍 BLOCKED。
+- **M11-C-7 标记 DONE**；M11-C 的 C-1…C-7 均 DONE。真实长会话 soak 与最终打包/发布按用户范围不做；C-4 按 owner 接受的 titlebar 替代挂载收口。

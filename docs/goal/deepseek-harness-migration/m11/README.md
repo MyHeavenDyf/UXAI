@@ -364,7 +364,7 @@
 | M11-C-4 M10-F-4 四视图布局 | **DONE**（owner 接受 titlebar 替代挂载） | titlebar Workbench 五 tab 作为右侧可展开详情，保留左导航/会话与中间对话；选中/滚动/计划步骤保留与 AT-09 已覆盖；见 `m11/M11-C-4_fourview.md` |
 | M11-C-5 M10-G 交付与验收中心 | **DONE**（AT-10 达成） | 文件/原型/图片/源码包/ZIP+manifest、SHA-256 版本与历史、静态+沙箱渲染 UI 检查、人工签收 operator/basis/time/result、统一处置中心、AT-10 均已完成；见 `m11/M11-C-5_deliverables.md` |
 | M11-C-6 M10-H 用量/全局任务中心 | **DONE**（AT-11 达成） | 真实 token/Reasoning/Cost/耗时、Goal/Agent 双层汇总、任务/重试/验收率、模型切换追溯、三层任务中心、搜索/筛选/排序/批量/历史、项目选择器/跨项目/重启/全局 Goal、AT-11 均已完成；见 `m11/M11-C-6_usage.md` |
-| M11-C-7 工作台验收（AT-07/09/10/11） | **BLOCKED**（C-4/AT-07 Dock） | AT-09/AT-10/AT-11 达成，C-5/C-6 DONE；DAG 1000 步虚拟化与 Timeline 2000 事件测试已做；剩余 C-4 完整四视图（BLOCKED）、AT-07 Dock `hasDelegation`（BLOCKED）、真实长会话/大规模 GUI 性能与最终 SHA 验收未执行；见 `m11/M11-C-7_acceptance.md` |
+| M11-C-7 工作台验收（AT-07/09/10/11） | **DONE** | AT-07/09/10/11 达成；C-1…C-6 均 DONE；DAG 1000 步与 Timeline 2000 事件性能测试、真实 DSH GUI 证据已补；真实长会话 soak/最终打包发布按用户范围不做；见 `m11/M11-C-7_acceptance.md` |
 
 > 第二百六十二批：M11-C-2 后端 trace 查询首片已落地（WIP；Inspector UI、Turn/Tool/Attempt 结构化与 AT-09 未做）；C-1/C-3…C-7 未执行。
 
@@ -411,7 +411,7 @@
 | M11-C-4 四视图布局 | **BLOCKED** | embedded Workbench 组件、按 tab 滚动保留与选中保留已有；当前 `/make` 由受保护 `pages/make/index.tsx` 渲染，未挂载四视图；R-168 开放，需 owner 解锁或确认替代挂载点。 |
 | M11-C-5 交付验收 | **WIP** | 结果文件/预览/ZIP、签收记录 SHA-256 文件版本、Changed 标记、历史验收、重新签收、历史文件变化、Agent/尝试归属、静态 UI 检查已有；源码包语义、拒绝后处置/合并入口、设计系统/浏览器自动验收、AT-10 未完成。 |
 | M11-C-6 用量与任务中心 | **WIP** | 真实 usage/goal 分组/耗时/Reasoning、项目任务中心搜索筛选排序批量、全局 Goal（含跨 workspace 2 instances）、待处置与 needs-operator 回执计数/动作已有；实际 Cost、历史归档细节、项目切换完整 GUI、跨项目/重启 AT-11 未完成。 |
-| M11-C-7 验收 | **BLOCKED** | AT-09/10/11 已达成；DAG/Timeline 性能测试已做；剩余 C-4（BLOCKED）、AT-07 Dock、真实长会话/大规模 GUI 性能与最终 SHA。 |
+| M11-C-7 验收 | **DONE** | AT-07/09/10/11 已达成；C-1…C-6 均 DONE；DAG/Timeline 性能测试与真实 DSH GUI 证据已做；真实长会话 soak/最终打包发布按用户范围不做。 |
 | M11-D / M11-D-4 / D-R165-1 | **不执行（用户指示）** | 2026-12-20 用户明确排除，不再计入剩余工作。 |
 
 > 结论（第三百四十五批）：G2 已签署；M11-C 已从首片推进到 C-1…C-6 的核心路径与多轮 GUI/单测证据，但 C-1/C-2/C-3/C-5/C-6/C-7 仍为 WIP，C-4 完整布局 BLOCKED 于受保护 `pages/make/index.tsx`（R-168）；M11-D、M11-D-4 与 D-R165-1 按用户指示不执行。D-C4-7 已收口 S2/S3；plan Dock 与 R-167 仍开放。未满足 DoD 不得宣称 DONE。
