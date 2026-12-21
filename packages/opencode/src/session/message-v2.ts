@@ -799,10 +799,31 @@ function hydrate(rows: (typeof MessageTable.$inferSelect)[]) {
   }))
 }
 
+const INTERNAL_METADATA_KEYS = new Set([
+  "thinking_cleared",
+  "compaction_replay",
+  "compaction_continue",
+  "compaction_skill_cleared",
+  "compaction_noop",
+  "leadingTextPartID",
+  "providerExecuted",
+  "octo",
+])
+
+/**
+ * Keep only schema-valid provider metadata. OctoAgent business markers are
+ * persisted on parts for UI/replay semantics, but must never reach provider
+ * options (AI SDK expects Record<string, Record<string, JSONValue>>).
+ */
 function providerMeta(metadata: Record<string, any> | undefined) {
-  if (!metadata) return undefined
-  const { providerExecuted: _, ...rest } = metadata
-  return Object.keys(rest).length > 0 ? rest : undefined
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return undefined
+  const result: Record<string, Record<string, any>> = {}
+  for (const [key, value] of Object.entries(metadata)) {
+    if (INTERNAL_METADATA_KEYS.has(key)) continue
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue
+    result[key] = value as Record<string, any>
+  }
+  return Object.keys(result).length > 0 ? result : undefined
 }
 
 export const toModelMessagesEffect = Effect.fnUntraced(function* (
@@ -971,7 +992,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
           assistantMessage.parts.push({
             type: "text",
             text,
-            ...(differentModel ? {} : { providerMetadata: part.metadata }),
+            ...(differentModel ? {} : { providerMetadata: providerMeta(part.metadata) }),
           })
           origins?.push({ messageID: msg.info.id, partID: part.id, partType: "text" })
         }
@@ -1071,7 +1092,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
           assistantMessage.parts.push({
             type: "reasoning",
             text: part.text,
-            providerMetadata: part.metadata?.leadingTextPartID ? undefined : part.metadata,
+            providerMetadata: providerMeta(part.metadata),
           })
           origins?.push({ messageID: msg.info.id, partID: part.id, partType: "reasoning" })
         }
