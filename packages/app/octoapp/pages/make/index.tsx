@@ -99,12 +99,14 @@ import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, 
 import { CriticReviewCard } from "./components/critic-review-card"
 import {
   createCriticSnapshot,
+  criticBlocksLaunch,
   criticTurnMessageID,
   deriveCriticState,
   fileNameFromCriticTitle,
   fileNameOf,
   readCriticMeta,
   selectCriticChildren,
+  type CriticLoad,
   type CriticReviewMeta,
   type CriticState,
 } from "./utils/critic-review"
@@ -1778,18 +1780,26 @@ const sessionMessagesLoaded = createMemo(() => {
   const [criticStartErrors, setCriticStartErrors] = createSignal<Record<string, string>>({})
   // 正在拍快照 / 建会话(会话还不在集合里):同样算评审中,防重复发起
   const [criticLaunching, setCriticLaunching] = createSignal(false)
+  // 恢复卡片时评审记录的加载进度(加载完成即删除):卡片先出现、显示加载中,记录齐了再判断评审结果
+  const [criticLoad, setCriticLoad] = createSignal<Record<string, CriticLoad>>({})
+  // session.children 返回的会话信息:记录加载完之前,卡片靠它定位与取文件名
+  const [criticListInfo, setCriticListInfo] = createSignal<Record<string, { created?: number; title?: string }>>({})
 
   const criticMessages = (id: string) => (sync.data.message?.[id] ?? []) as Message[]
   const criticStateOf = (id: string): CriticState =>
     deriveCriticState({
+      load: criticLoad()[id],
       status: sync.data.session_status[id]?.type,
       starting: criticStarting().has(id),
       startError: criticStartErrors()[id],
       messages: criticMessages(id),
       parts: (messageID) => sync.data.part[messageID] as Array<{ type: string; text?: string; synthetic?: boolean }> | undefined,
     })
-  const criticRunning = createMemo(() => criticSessionIDs().some((id) => criticStateOf(id).kind === "running"))
-  const criticBusy = () => criticLaunching() || criticRunning()
+  // 有评审在进行(或记录还在加载、无法确认)时不能再发起「DMG预审」
+  const criticBlocking = createMemo(() =>
+    criticSessionIDs().some((id) => criticBlocksLaunch(criticStateOf(id), sync.data.session_status[id]?.type)),
+  )
+  const criticBusy = () => criticLaunching() || criticBlocking()
   createEffect(() => setCriticReviewBusy(criticBusy()))
   onCleanup(() => setCriticReviewBusy(false))
 
@@ -1802,11 +1812,15 @@ const sessionMessagesLoaded = createMemo(() => {
     return fromMessage ?? criticSourceOf(id)
   }
   const criticFileName = (id: string) =>
-    fileNameOf(criticMetaOf(id)?.source ?? "") || fileNameFromCriticTitle(sync.session.get(id)?.title) || "页面"
+    fileNameOf(criticMetaOf(id)?.source ?? "") ||
+    fileNameFromCriticTitle(sync.session.get(id)?.title ?? criticListInfo()[id]?.title) ||
+    "页面"
   // 卡片按 critic 会话自身锚定(创建时间),不依赖第一条用户消息:会话里可能没有消息,
   // 长评审的第一条消息也可能不在首批加载的消息里
   const criticCreatedAt = (id: string) =>
-    sync.session.get(id)?.time?.created ?? criticMessages(id).find((m) => m.role === "user")?.time.created
+    sync.session.get(id)?.time?.created ??
+    criticListInfo()[id]?.created ??
+    criticMessages(id).find((m) => m.role === "user")?.time.created
   // 评审卡片挂在「发起时刻之前的最后一个主对话轮次」之后;按会话 id(字符串)分组,For 不因消息更新重建卡片
   const criticSlots = createMemo(() => {
     const mains = userMessages()
@@ -1828,12 +1842,23 @@ const sessionMessagesLoaded = createMemo(() => {
     setCriticSessionIDs([])
     setCriticStarting(new Set<string>())
     setCriticStartErrors({})
+    setCriticLoad({})
+    setCriticListInfo({})
+  }
+
+  function setCriticLoadOf(criticID: string, load: CriticLoad | undefined) {
+    setCriticLoad((prev) => {
+      const next = { ...prev }
+      if (load) next[criticID] = load
+      else delete next[criticID]
+      return next
+    })
   }
 
   const criticLauncher = createCriticLauncher({
     currentSessionID: () => params.id,
     modelKey: () => activeModelKey() ?? undefined,
-    isBusy: () => criticRunning(),
+    isBusy: () => criticBlocking(),
     setLaunching: setCriticLaunching,
     snapshot: (filePath) => createCriticSnapshot(getDesktopApi() ?? {}, filePath),
     createSession: async (input) => {
@@ -1877,24 +1902,42 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  // 打开对话时找回本对话的评审子会话(刷新 / 重启后卡片仍在)
+  // 加载一个评审的记录(会话 + 全部消息);卡片在加载期间显示「加载中」,失败显示「加载失败」可重试。
+  // 切换对话后迟到的结果不写状态(resetCriticSessions 已清空,写回会污染新对话)
+  async function loadCriticRecord(criticID: string, sid: string) {
+    setCriticLoadOf(criticID, "loading")
+    try {
+      await sync.session.sync(criticID)
+      await loadCriticHistory(criticID)
+      if (params.id !== sid) return
+      setCriticLoadOf(criticID, undefined)
+    } catch (err) {
+      console.warn("[octo:critic] restore-sync-failed", { criticID, err: String(err) })
+      if (params.id !== sid) return
+      setCriticLoadOf(criticID, "failed")
+    }
+  }
+
+  // 打开对话时找回本对话的评审子会话(刷新 / 重启 / 切回对话后卡片仍在):查到就先放出卡片,
+  // 记录在卡片里异步加载,不等全部加载完才出现
   async function restoreCriticSessionsFor(sid: string) {
     try {
       const result = await sdk.client.session.children({ sessionID: sid })
       if (params.id !== sid) return
       const list = selectCriticChildren(sid, (result.data ?? []) as Session[])
       if (list.length === 0) return
-      await Promise.all(
-        list.map((c) =>
-          sync.session
-            .sync(c.id)
-            .then(() => loadCriticHistory(c.id))
-            .catch((err) => console.warn("[octo:critic] restore-sync-failed", { criticID: c.id, err: String(err) })),
-        ),
-      )
-      if (params.id !== sid) return
-      setCriticSessionIDs((prev) => [...new Set([...prev, ...list.map((c) => c.id)])])
-      console.info("[octo:critic] restore", { sessionID: sid, count: list.length })
+      // 本次打开对话后刚发起的评审已由发起流程登记、数据齐全,不再打回「加载中」
+      const tracked = new Set(criticSessionIDs())
+      const ids = list.map((c) => c.id).filter((id) => !tracked.has(id))
+      if (ids.length === 0) return
+      setCriticListInfo((prev) => ({
+        ...prev,
+        ...Object.fromEntries(list.map((c) => [c.id, { created: c.time?.created, title: c.title }])),
+      }))
+      setCriticLoad((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, "loading" as const])) }))
+      setCriticSessionIDs((prev) => [...new Set([...prev, ...ids])])
+      console.info("[octo:critic] restore", { sessionID: sid, count: ids.length })
+      await Promise.all(ids.map((id) => loadCriticRecord(id, sid)))
     } catch (err) {
       console.warn("[octo:critic] restore-failed", { sessionID: sid, err: String(err) })
     }
@@ -1921,6 +1964,10 @@ const sessionMessagesLoaded = createMemo(() => {
           status={sync.data.session_status[criticID] ?? { type: "idle" }}
           canRerun={!criticBusy() && !!criticMetaOf(criticID)?.source}
           onStop={() => stopCriticReview(criticID)}
+          onRetryLoad={() => {
+            const sid = params.id
+            if (sid) void loadCriticRecord(criticID, sid)
+          }}
           onRerun={() => {
             const source = criticMetaOf(criticID)?.source
             if (source) void criticLauncher.launch(source)

@@ -221,6 +221,8 @@ type MessageLike = {
 type PartLike = { type: string; text?: string; synthetic?: boolean; metadata?: Record<string, unknown> }
 
 export type CriticState =
+  | { kind: "loading" }
+  | { kind: "loadFailed" }
   | { kind: "running" }
   | { kind: "done"; summary: string }
   | { kind: "failed"; reason: string; aborted: boolean }
@@ -243,7 +245,12 @@ export function criticLastSentence(texts: string[]): string {
   return ""
 }
 
+/** 恢复卡片时评审记录的加载进度:加载中 / 加载失败;加载完成后不再传 */
+export type CriticLoad = "loading" | "failed"
+
 export function deriveCriticState(input: {
+  /** 评审记录(会话与全部消息)的加载进度;未传表示已加载完或本端刚发起 */
+  load?: CriticLoad
   /** critic 会话的 busy / retry / idle */
   status?: string
   /** 本端刚发起、命令请求尚未返回 */
@@ -253,6 +260,9 @@ export function deriveCriticState(input: {
   messages: readonly MessageLike[]
   parts: (messageID: string) => readonly PartLike[] | undefined
 }): CriticState {
+  // 记录没加载完时不判断评审结果:消息不全会把进行中 / 已完成的评审误判成「未能开始」「已中断」
+  if (input.load === "loading") return { kind: "loading" }
+  if (input.load === "failed") return { kind: "loadFailed" }
   if (input.status === "busy" || input.status === "retry" || input.starting) return { kind: "running" }
   const assistants = input.messages.filter((m) => m.role === "assistant")
   const last = assistants.at(-1)
@@ -279,6 +289,12 @@ export function deriveCriticState(input: {
   const hasReport = texts.some((t) => /<artifact\b/i.test(t))
   if (hasReport) return { kind: "done", summary: sentence }
   return { kind: "failed", reason: sentence || "评审结束，但未生成报告", aborted: false }
+}
+
+/** 这张卡片是否挡住再次发起「DMG预审」:评审中、记录加载中,或记录加载失败但会话仍在运行 */
+export function criticBlocksLaunch(state: CriticState, status?: string): boolean {
+  if (state.kind === "running" || state.kind === "loading") return true
+  return state.kind === "loadFailed" && (status === "busy" || status === "retry")
 }
 
 /** 从 critic 会话第一条用户消息的 parts 里读评审元数据 */

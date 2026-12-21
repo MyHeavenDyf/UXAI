@@ -7,6 +7,7 @@ import { describe, expect, test } from "bun:test"
 import {
   createCriticSnapshot,
   criticArtifactFolderPrefix,
+  criticBlocksLaunch,
   criticCommandArguments,
   criticLastSentence,
   criticSessionTitle,
@@ -206,6 +207,26 @@ describe("deriveCriticState", () => {
       expect(s).toEqual({ kind: "failed", reason: "评审已中断", aborted: false })
     }
   })
+  test("记录加载中 / 加载失败 → 不判断评审结果(消息不全会误判成未能开始 / 已中断)", () => {
+    expect(deriveCriticState({ load: "loading", messages: [], parts: parts({}) })).toEqual({ kind: "loading" })
+    expect(deriveCriticState({ load: "loading", status: "busy", messages: [user], parts: parts({}) })).toEqual({
+      kind: "loading",
+    })
+    expect(deriveCriticState({ load: "failed", status: "idle", messages: [], parts: parts({}) })).toEqual({
+      kind: "loadFailed",
+    })
+  })
+})
+
+test("criticBlocksLaunch:评审中、记录加载中挡住再发起;加载失败只在会话仍在运行时挡住", () => {
+  expect(criticBlocksLaunch({ kind: "running" })).toBe(true)
+  expect(criticBlocksLaunch({ kind: "loading" }, "idle")).toBe(true)
+  expect(criticBlocksLaunch({ kind: "loadFailed" }, "busy")).toBe(true)
+  expect(criticBlocksLaunch({ kind: "loadFailed" }, "retry")).toBe(true)
+  expect(criticBlocksLaunch({ kind: "loadFailed" }, "idle")).toBe(false)
+  expect(criticBlocksLaunch({ kind: "loadFailed" })).toBe(false)
+  expect(criticBlocksLaunch({ kind: "done", summary: "" })).toBe(false)
+  expect(criticBlocksLaunch({ kind: "failed", reason: "已中止", aborted: true }, "idle")).toBe(false)
 })
 
 test("criticTurnMessageID:第一条用户消息;不在已加载范围时用 assistant 的 parentID 反推", () => {
