@@ -235,3 +235,14 @@ Screenshots:
    - Verified: cross-project selection is reachable through the visible project picker and the
      Task Center is scoped to the selected project. Earlier §23 verified workspace-b showed 1 task;
      §13 verified restart persistence; §18 verified global Goal 2 instances.
+26) English onboarding and make composer (M11-0-7 / AT-26)
+   - locale=en, /make onboarding modal now reads: Select project & version,
+     Select product, Select version, Local folder, Repository, Confirm.
+   - Product panel labels: All projects, Hide closed, Domain, Product line,
+     Product, Closed, None, Confirm; product/domain names remain source data.
+   - /make subtitle and composer placeholder:
+     "Describe your needs and start generating a prototype" and
+     "Describe your idea and generate an interactive prototype...".
+   - screenshots: m11c-at26-onboarding-en.png, m11c-at26-product-panel-en.png
+   - Verified: the previously hardcoded Chinese make placeholder and onboarding
+     product-selector strings are localized; remaining Chinese in the panel is data.
