@@ -763,6 +763,7 @@ const live: Layer.Layer<
             let req = ModelRouting.requirements(input)
             let incomplete: StreamIncomplete.Observation | undefined
             let incompleteOutcome: StreamIncomplete.Outcome | undefined
+            let finishSeen = false
             const attempt = (spent: number): Stream.Stream<Event, unknown> =>
               Stream.unwrap(
                 Effect.gen(function* () {
@@ -837,6 +838,7 @@ const live: Layer.Layer<
                       ? yield* Effect.forkScoped(input.onRoutingStatus(attempted.size).pipe(Effect.delay(2000)))
                       : undefined
                   let progressed = false
+                  finishSeen = false
                   log.info("auto:selected", {
                     sessionID: input.sessionID,
                     attempt: attempted.size,
@@ -854,6 +856,7 @@ const live: Layer.Layer<
                     },
                   }).pipe(
                     Stream.tap((event) => {
+                      if (event.type === "finish-step" || event.type === "finish") finishSeen = true
                       if (progressed || !ModelRouting.isProgress(event)) return Effect.void
                       progressed = true
                       if (!recovery) return Effect.void
@@ -887,6 +890,7 @@ const live: Layer.Layer<
                           firstContent: watchdog.progress.firstContent,
                           finishEvent: watchdog.progress.finishEvent,
                           toolState: watchdog.progress.toolState,
+                          committed: watchdog.progress.committed,
                           exceptionType: StreamIncomplete.errorType(error),
                         }
                         if (Cause.hasInterrupts(cause))
@@ -932,7 +936,7 @@ const live: Layer.Layer<
                   const outcome = incompleteOutcome ?? { retrying: false, recoveryResult: "unknown" }
                   let recoveryResult = outcome.recoveryResult
                   if (Exit.isSuccess(exit)) {
-                    if (outcome.retrying) recoveryResult = "recovered"
+                    if (outcome.retrying) recoveryResult = finishSeen ? "recovered" : "unconfirmed"
                   } else if (Cause.hasInterruptsOnly(exit.cause)) {
                     recoveryResult = "cancelled"
                   } else if (outcome.retrying) {

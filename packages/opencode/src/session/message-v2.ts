@@ -960,15 +960,24 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
       const differentModel = `${model.providerID}/${model.id}` !== `${msg.info.providerID}/${msg.info.modelID}`
       const media: Array<{ mime: string; url: string; id: PartID; messageID: MessageID }> = []
 
-      if (
-        msg.info.error &&
-        !(
-          AbortedError.isInstance(msg.info.error) &&
-          msg.parts.some((part) => part.type !== "step-start" && part.type !== "reasoning")
+      const error = msg.info.error
+      const abortedReplay =
+        error !== undefined &&
+        AbortedError.isInstance(error) &&
+        msg.parts.some((part) => part.type !== "step-start" && part.type !== "reasoning")
+      // Stream-incomplete turns may contain real text, reasoning and completed tools.
+      // Keep those, while the normal part conversion turns pending/running tools into
+      // explicit interrupted tool results so replay never implies an unknown execution.
+      const incompleteReplay =
+        error !== undefined &&
+        StreamIncompleteError.isInstance(error) &&
+        msg.parts.some(
+          (part) =>
+            part.type === "tool" ||
+            (part.type === "text" && part.text.length > 0) ||
+            (part.type === "reasoning" && part.text.length > 0),
         )
-      ) {
-        continue
-      }
+      if (error && !abortedReplay && !incompleteReplay) continue
       const assistantMessage: UIMessage = {
         id: msg.info.id,
         role: "assistant",
@@ -1406,6 +1415,11 @@ export function fromError(
         },
         { cause: e },
       ).toObject()
+    case ProviderError.isStreamIncomplete(e):
+      return new StreamIncompleteError(
+        { message: "Response stream ended without a finish reason." },
+        { cause: e },
+      ).toObject()
     case APICallError.isInstance(e):
       const parsed = ProviderError.parseAPICallError({
         providerID: ctx.providerID,
@@ -1429,13 +1443,6 @@ export function fromError(
           responseHeaders: parsed.responseHeaders,
           responseBody: parsed.responseBody,
           metadata: parsed.metadata,
-        },
-        { cause: e },
-      ).toObject()
-    case ProviderError.isStreamIncomplete(e):
-      return new StreamIncompleteError(
-        {
-          message: e instanceof Error ? e.message : "Response stream ended without a finish reason.",
         },
         { cause: e },
       ).toObject()

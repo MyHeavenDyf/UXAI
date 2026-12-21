@@ -28,6 +28,8 @@ export const RETRY_JITTER_FACTOR = 0.25
 export const RETRY_MAX_DELAY_NO_HEADERS = 30_000 // 30 seconds
 export const RETRY_MAX_DELAY = 2_147_483_647 // max 32-bit signed integer for setTimeout
 export const RETRY_MAX_RETRIES = 5
+/** Stream-incomplete retries are bounded separately; the generic 5x backoff can wait too long. */
+export const STREAM_INCOMPLETE_MAX_RETRIES = 2
 
 const RETRYABLE_MESSAGE_PATTERNS = [
   /429|500|502|503|504|524/i,
@@ -195,7 +197,10 @@ export function policy(opts: {
       if (!retry) return Cause.done(meta.attempt)
       if (opts.canRetry && !opts.canRetry({ error: meta.input, parsed: error, attempt: meta.attempt }))
         return Cause.done(meta.attempt)
-      if (meta.attempt > RETRY_MAX_RETRIES) return Cause.done(meta.attempt)
+      const limit = MessageV2.StreamIncompleteError.isInstance(error)
+        ? STREAM_INCOMPLETE_MAX_RETRIES
+        : RETRY_MAX_RETRIES
+      if (meta.attempt > limit) return Cause.done(meta.attempt)
       return Effect.gen(function* () {
         const wait = delay(meta.attempt, MessageV2.APIError.isInstance(error) ? error : undefined)
         const now = yield* Clock.currentTimeMillis

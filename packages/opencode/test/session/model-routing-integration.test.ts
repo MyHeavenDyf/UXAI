@@ -305,6 +305,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(Exit.isSuccess(exit)).toBe(true)
       expect(state.sends).toEqual(["a", "b"])
       expect(ModelStatus.health("routing::a")?.errorCode).toBe("STREAM_INCOMPLETE")
+      expect(ModelStatus.health("routing::b")?.status).toBe("healthy")
 
       let line: string | undefined
       const deadline = Date.now() + 2000

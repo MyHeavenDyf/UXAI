@@ -50,7 +50,7 @@ import { Ripgrep } from "../../src/file/ripgrep"
 import { Format } from "../../src/format"
 import { provideTmpdirInstance, provideTmpdirServer } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
-import { httpError, reply, TestLLMServer } from "../lib/llm-server"
+import { httpError, raw, reply, TestLLMServer } from "../lib/llm-server"
 import { ArtifactEventTable } from "../../src/tracking/delivery.sql"
 
 void Log.init({ print: false })
@@ -332,6 +332,23 @@ function providerCfg(url: string) {
       ...cfg.provider,
       test: {
         ...cfg.provider.test,
+        options: {
+          ...cfg.provider.test.options,
+          baseURL: url,
+        },
+      },
+    },
+  }
+}
+
+function copilotCfg(url: string) {
+  return {
+    ...cfg,
+    provider: {
+      ...cfg.provider,
+      test: {
+        ...cfg.provider.test,
+        npm: "@ai-sdk/github-copilot",
         options: {
           ...cfg.provider.test.options,
           baseURL: url,
@@ -3554,4 +3571,130 @@ itMcpCollide.live(
       { git: true, config: providerCfg },
     ),
   30_000,
+)
+
+it.live("stream-incomplete tool history is replayed on the next user turn without re-executing the tool", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const provider = yield* ProviderSvc.Service
+        const session = yield* sessions.create({
+          title: "Stream incomplete history",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const file = path.join(dir, "stream-incomplete-history.txt")
+        const gate = defer<void>()
+        const args = JSON.stringify({ filePath: file, content: "written once" })
+        yield* llm.push(
+          raw({
+            head: [
+              {
+                id: "chatcmpl-history",
+                object: "chat.completion.chunk",
+                choices: [{ delta: { role: "assistant" } }],
+              },
+              {
+                id: "chatcmpl-history",
+                object: "chat.completion.chunk",
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: "call_history_write",
+                          type: "function",
+                          function: { name: "write", arguments: "" },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+              {
+                id: "chatcmpl-history",
+                object: "chat.completion.chunk",
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [{ index: 0, function: { arguments: args } }],
+                    },
+                  },
+                ],
+              },
+            ],
+            wait: gate.promise,
+          }),
+        )
+
+        yield* prompt.prompt({
+          sessionID: session.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "write the file" }],
+        })
+        const run = yield* prompt.loop({ sessionID: session.id }).pipe(Effect.forkChild)
+
+        const completed = yield* Effect.gen(function* () {
+          for (let i = 0; i < 1000; i++) {
+            const msgs = yield* MessageV2.filterCompactedEffect(session.id)
+            if (
+              msgs.some((msg) =>
+                msg.parts.some((part) => part.type === "tool" && part.state.status === "completed"),
+              )
+            )
+              return true
+            yield* Effect.sleep("10 millis")
+          }
+          return false
+        })
+        expect(completed).toBe(true)
+        gate.resolve()
+
+        const first = yield* Fiber.await(run)
+        expect(Exit.isSuccess(first)).toBe(true)
+        if (!Exit.isSuccess(first)) return
+        const result = first.value
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error?.name).toBe("StreamIncompleteError")
+        expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("written once")
+
+        const msgs = yield* MessageV2.filterCompactedEffect(session.id)
+        const assistant = msgs.find((msg) => msg.info.role === "assistant")
+        const tool = assistant?.parts.find((part): part is MessageV2.ToolPart => part.type === "tool")
+        expect(tool?.state.status).toBe("completed")
+        expect(tool?.state.status === "completed" ? tool.state.output : "").toContain("Wrote file successfully")
+
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const history = yield* MessageV2.toModelMessagesEffect(msgs, mdl)
+        expect(JSON.stringify(history)).toContain("call_history_write")
+        expect(history.some((msg) => msg.role === "tool")).toBe(true)
+
+        yield* prompt.prompt({
+          sessionID: session.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "continue" }],
+        })
+        yield* llm.text("continued")
+        const second = yield* prompt.loop({ sessionID: session.id })
+        expect(second.info.role).toBe("assistant")
+        if (second.info.role === "assistant") {
+          expect(second.parts.some((part) => part.type === "text" && part.text === "continued")).toBe(true)
+        }
+
+        const hits = yield* llm.hits
+        expect(hits).toHaveLength(2)
+        const secondBody = JSON.stringify(hits[1].body)
+        expect(secondBody).toContain("call_history_write")
+        expect(secondBody).toContain('"role":"tool"')
+
+        const after = yield* MessageV2.filterCompactedEffect(session.id)
+        expect(after.flatMap((msg) => msg.parts).filter((part) => part.type === "tool")).toHaveLength(1)
+      }),
+    { git: true, config: (url) => copilotCfg(url) },
+  ),
+  60_000,
 )

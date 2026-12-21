@@ -442,6 +442,22 @@ describe("Auto hard filters and deterministic health tiers", () => {
         message: "Expected 'id' to be a string.",
       }),
     ).toBe(false)
+    expect(
+      ModelRouting.recoverable({
+        message: "provider wrapper",
+        cause: {
+          name: "AI_InvalidResponseDataError",
+          message: "Response stream ended without a finish reason.",
+        },
+      }),
+    ).toBe(true)
+    expect(
+      ModelRouting.recoverable({
+        statusCode: 401,
+        message: "Response stream ended without a finish reason.",
+        cause: { name: "AI_InvalidResponseDataError", message: "Response stream ended without a finish reason." },
+      }),
+    ).toBe(false)
   })
 
   test("connection resets can recover without broadening auth, certificate, offline or cancel retries", () => {
@@ -518,6 +534,21 @@ describe("parsed-stream watchdog and attempt fence", () => {
       ).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
       expect(watchdog.committed).toBe(true)
     }
+  })
+  test("finish-step commits the step and prevents failover", async () => {
+    const watchdog = new ModelRouting.Watchdog(20, new AbortController())
+    watchdog.start()
+    async function* source() {
+      yield { type: "finish-step" } as never
+      await new Promise(() => {})
+    }
+    await expect(
+      (async () => {
+        for await (const _ of watchdog.events(source())) {
+        }
+      })(),
+    ).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+    expect(watchdog.committed).toBe(true)
   })
   test("tool execution pauses the watchdog and resumes timing for a post-tool stall", async () => {
     const watchdog = new ModelRouting.Watchdog(20, new AbortController())

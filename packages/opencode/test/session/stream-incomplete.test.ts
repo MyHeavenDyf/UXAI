@@ -5,13 +5,13 @@ import { StreamIncomplete } from "../../src/session/stream-incomplete"
 test("tracks progress and logs only bounded recovery metadata", () => {
   const progress = StreamIncomplete.progress()
   StreamIncomplete.observe(progress, { type: "reasoning-delta", text: "private generated text" })
-  expect(progress).toMatchObject({ firstContent: true, finishEvent: false, toolState: "none" })
+  expect(progress).toMatchObject({ firstContent: true, finishEvent: false, toolState: "none", committed: true })
 
   StreamIncomplete.observe(progress, { type: "tool-input-start" })
   StreamIncomplete.observe(progress, { type: "tool-call" })
   StreamIncomplete.observe(progress, { type: "tool-result" })
   StreamIncomplete.observe(progress, { type: "finish" })
-  expect(progress).toMatchObject({ firstContent: true, finishEvent: true, toolState: "executed" })
+  expect(progress).toMatchObject({ firstContent: true, finishEvent: true, toolState: "executed", committed: true })
 
   const lines: { message: unknown; extra: Record<string, unknown> | undefined }[] = []
   const logger = {
@@ -31,6 +31,7 @@ test("tracks progress and logs only bounded recovery metadata", () => {
       firstContent: true,
       finishEvent: false,
       toolState: "executed",
+      committed: true,
       exceptionType: "AI_InvalidResponseDataError",
     },
     { retrying: true, recoveryResult: "recovered" },
@@ -48,9 +49,16 @@ test("tracks progress and logs only bounded recovery metadata", () => {
     firstContent: true,
     finishEvent: false,
     toolState: "executed",
+    committed: true,
     exceptionType: "AI_InvalidResponseDataError",
     retrying: true,
     recoveryResult: "recovered",
   })
   expect(JSON.stringify(lines[0])).not.toContain("private generated text")
+})
+
+test("finish-step commits a step even without generated text", () => {
+  const progress = StreamIncomplete.progress()
+  StreamIncomplete.observe(progress, { type: "finish-step" })
+  expect(progress).toEqual({ firstContent: false, finishEvent: true, toolState: "none", committed: true })
 })

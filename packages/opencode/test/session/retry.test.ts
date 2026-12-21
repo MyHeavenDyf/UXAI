@@ -117,7 +117,7 @@ describe("session.retry.delay", () => {
     ),
   )
 
-  it.effect("stops stream-incomplete retries at the configured limit", () =>
+  it.effect("stops stream-incomplete retries at the bounded limit", () =>
     Effect.gen(function* () {
       let attempts = 0
       const error = new MessageV2.StreamIncompleteError({
@@ -132,6 +132,33 @@ describe("session.retry.delay", () => {
           SessionRetry.policy({
             provider: "test",
             parse: () => error,
+            set: () => Effect.void,
+          }),
+        ).pipe(Effect.exit),
+      )
+      for (let i = 0; i < 10; i++) {
+        yield* Effect.yieldNow
+        yield* TestClock.adjust("1 minute")
+      }
+      const result = yield* Fiber.join(fiber)
+      expect(attempts).toBe(SessionRetry.STREAM_INCOMPLETE_MAX_RETRIES + 1)
+      expect(Exit.isFailure(result)).toBe(true)
+    }),
+  )
+
+  it.effect("keeps the generic retry limit for ordinary provider errors", () =>
+    Effect.gen(function* () {
+      let attempts = 0
+      const error = apiError({ "retry-after-ms": "0" })
+      const fiber = yield* Effect.forkChild(
+        Effect.retry(
+          Effect.suspend(() => {
+            attempts += 1
+            return Effect.fail(error)
+          }),
+          SessionRetry.policy({
+            provider: "test",
+            parse: (input) => MessageV2.APIError.Schema.parse(input),
             set: () => Effect.void,
           }),
         ).pipe(Effect.exit),
@@ -220,6 +247,53 @@ describe("session.retry.retryable", () => {
     expect(MessageV2.StreamIncompleteError.isInstance(result)).toBe(true)
     if (!MessageV2.StreamIncompleteError.isInstance(result)) throw new Error("expected StreamIncompleteError")
     expect(result.data.message).toBe("Response stream ended without a finish reason.")
+  })
+
+  test("maps wrapped APICallError stream-incomplete errors without overriding explicit auth or rate limits", () => {
+    const message = "Response stream ended without a finish reason."
+    const cause = new InvalidResponseDataError({ data: undefined, message })
+    const wrapped = new APICallError({
+      message: "provider wrapper",
+      url: "https://example.test/v1/chat/completions",
+      requestBodyValues: {},
+      cause,
+    })
+    const result = MessageV2.fromError(wrapped, { providerID })
+    expect(MessageV2.StreamIncompleteError.isInstance(result)).toBe(true)
+    expect(SessionRetry.retryable(result, retryProvider)).toEqual({ message })
+
+    const serverWrapped = new APICallError({
+      message: "provider wrapper",
+      url: "https://example.test/v1/chat/completions",
+      requestBodyValues: {},
+      statusCode: 500,
+      cause,
+    })
+    expect(MessageV2.StreamIncompleteError.isInstance(MessageV2.fromError(serverWrapped, { providerID }))).toBe(true)
+
+    const auth = new APICallError({
+      message: "unauthorized",
+      url: "https://example.test/v1/chat/completions",
+      requestBodyValues: {},
+      statusCode: 401,
+      cause,
+    })
+    const authResult = MessageV2.fromError(auth, { providerID })
+    expect(MessageV2.StreamIncompleteError.isInstance(authResult)).toBe(false)
+    expect(MessageV2.APIError.isInstance(authResult)).toBe(true)
+    expect(SessionRetry.retryable(authResult, retryProvider)).toBeUndefined()
+
+    const rate = new APICallError({
+      message: "too many requests",
+      url: "https://example.test/v1/chat/completions",
+      requestBodyValues: {},
+      statusCode: 429,
+      cause,
+    })
+    const rateResult = MessageV2.fromError(rate, { providerID })
+    expect(MessageV2.StreamIncompleteError.isInstance(rateResult)).toBe(false)
+    expect(MessageV2.APIError.isInstance(rateResult)).toBe(true)
+    expect(SessionRetry.retryable(rateResult, retryProvider)).toBeDefined()
   })
 
   test("does not retry context overflow errors", () => {

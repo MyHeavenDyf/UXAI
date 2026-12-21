@@ -10,6 +10,7 @@ import { Permission } from "../../src/permission"
 import { Plugin } from "../../src/plugin"
 import { Provider } from "@/provider/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
+import { ModelStatus } from "../../src/model-status/manager"
 import { Session } from "@/session/session"
 import { LLM } from "../../src/session/llm"
 import { MessageV2 } from "../../src/session/message-v2"
@@ -24,7 +25,7 @@ import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { provideTmpdirServer } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { raw, reply, TestLLMServer } from "../lib/llm-server"
-import { modelMessageSchema, tool, jsonSchema } from "ai"
+import { InvalidResponseDataError, modelMessageSchema, tool, jsonSchema } from "ai"
 import z from "zod"
 import { begin as beginArtifactTurn } from "../../src/tracking/store"
 import { ArtifactEventTable } from "../../src/tracking/delivery.sql"
@@ -235,6 +236,31 @@ function fakeLLMEnv(events: LLM.Event[], onStream?: (input: LLM.StreamInput) => 
       Layer.provideMerge(depsWithoutLLM),
     ),
   )
+}
+
+function fakeLLMSequence(events: LLM.Event[][]) {
+  let calls = 0
+  const llm = Layer.succeed(
+    LLM.Service,
+    LLM.Service.of({
+      stream: () => {
+        const next = events[Math.min(calls, events.length - 1)] ?? []
+        calls += 1
+        return Stream.fromIterable(next)
+      },
+    }),
+  )
+  return {
+    calls: () => calls,
+    layer: Layer.mergeAll(
+      TestLLMServer.layer,
+      SessionProcessor.layer.pipe(
+        Layer.provide(summary),
+        Layer.provide(llm),
+        Layer.provideMerge(depsWithoutLLM),
+      ),
+    ),
+  }
 }
 
 const boot = Effect.fn("test.boot")(function* () {
@@ -1484,6 +1510,22 @@ function streamIncompleteInput(
   } satisfies LLM.StreamInput
 }
 
+const findStreamIncompleteLog = (sessionID: SessionID) =>
+  Effect.gen(function* () {
+    const deadline = Date.now() + 2000
+    while (Date.now() < deadline) {
+      for (const file of new Bun.Glob("*.log").scanSync(Global.Path.log)) {
+        const log = yield* Effect.promise(() => Bun.file(path.join(Global.Path.log, file)).text())
+        const line = log
+          .split("\n")
+          .find((entry) => entry.includes("[OCTO-DIAG][STREAM-INCOMPLETE]") && entry.includes(`sessionID=${sessionID}`))
+        if (line) return line
+      }
+      yield* Effect.sleep("20 millis")
+    }
+    return undefined
+  })
+
 it.live("stream incomplete before first content retries and recovers without duplicate output", () =>
   provideTmpdirServer(
     ({ dir, llm }) =>
@@ -1507,20 +1549,11 @@ it.live("stream incomplete before first content retries and recovers without dup
         expect(MessageV2.parts(parent.id).filter((part) => part.type === "text")).toHaveLength(1)
         expect(handle.message.error).toBeUndefined()
         expect(handle.message.finish).toBe("stop")
+        const health = ModelStatus.health(`${ref.providerID}::${ref.modelID}`)
+        expect(health?.status).toBe("healthy")
+        expect(health?.consecutiveFailures).toBe(0)
 
-        let line: string | undefined
-        const deadline = Date.now() + 2000
-        while (Date.now() < deadline) {
-          for (const file of new Bun.Glob("*.log").scanSync(Global.Path.log)) {
-            const log = yield* Effect.promise(() => Bun.file(path.join(Global.Path.log, file)).text())
-            line = log
-              .split("\n")
-              .find((entry) => entry.includes("[OCTO-DIAG][STREAM-INCOMPLETE]") && entry.includes(`sessionID=${chat.id}`))
-            if (line) break
-          }
-          if (line) break
-          yield* Effect.sleep("20 millis")
-        }
+        const line = yield* findStreamIncompleteLog(chat.id)
         expect(line).toBeDefined()
         expect(line).toContain("retrying=true")
         expect(line).toContain("recoveryResult=recovered")
@@ -1528,6 +1561,38 @@ it.live("stream incomplete before first content retries and recovers without dup
         expect(line).toContain("finishEvent=false")
         expect(line).toContain("toolState=none")
         expect(line).toContain("exceptionType=AI_InvalidResponseDataError")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+it.live("stream incomplete retry budget stops after two retries and reports exhaustion", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(
+          raw({ head: [incompleteRole] }),
+          raw({ head: [incompleteRole] }),
+          raw({ head: [incompleteRole] }),
+        )
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(streamIncompleteInput(parent, msg, chat.id, mdl))
+        const line = yield* findStreamIncompleteLog(chat.id)
+
+        expect(value).toBe("stop")
+        expect(yield* llm.calls).toBe(3)
+        expect(handle.message.error?.name).toBe("StreamIncompleteError")
+        expect(line).toContain("retrying=false")
+        expect(line).toContain("recoveryResult=exhausted")
       }),
     { git: true, config: (url) => providerCfg(url) },
   ),
@@ -1713,4 +1778,116 @@ it.live("stream incomplete after tool execution does not retry or repeat side ef
       }),
     { git: true, config: (url) => copilotCfg(url) },
   ),
+)
+
+const finishStepSequence = fakeLLMSequence([
+  [
+    { type: "start" } as LLM.Event,
+    { type: "text-start", id: "txt-0" } as LLM.Event,
+    { type: "text-delta", id: "txt-0", text: "ok" } as LLM.Event,
+    { type: "text-end", id: "txt-0" } as LLM.Event,
+    {
+      type: "finish-step",
+      finishReason: "stop",
+      rawFinishReason: "stop",
+      response: { id: "res", modelId: "test-model", timestamp: new Date() },
+      providerMetadata: undefined,
+      usage: {
+        inputTokens: 1,
+        outputTokens: 1,
+        totalTokens: 2,
+        inputTokenDetails: {
+          noCacheTokens: undefined,
+          cacheReadTokens: undefined,
+          cacheWriteTokens: undefined,
+        },
+        outputTokenDetails: {
+          textTokens: undefined,
+          reasoningTokens: undefined,
+        },
+      },
+    } as LLM.Event,
+    {
+      type: "error",
+      error: new InvalidResponseDataError({
+        data: undefined,
+        message: "Response stream ended without a finish reason.",
+      }),
+    } as LLM.Event,
+  ],
+])
+
+const itFinishStep = testEffect(finishStepSequence.layer)
+
+itFinishStep.live("stream incomplete after a committed step does not replay the original request", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(streamIncompleteInput(parent, msg, chat.id, mdl))
+        const line = yield* findStreamIncompleteLog(chat.id)
+
+        expect(value).toBe("stop")
+        expect(finishStepSequence.calls()).toBe(1)
+        expect(handle.message.error?.name).toBe("StreamIncompleteError")
+        expect(line).toContain("recoveryResult=blocked_progress")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+const unconfirmedSequence = fakeLLMSequence([
+  [
+    {
+      type: "error",
+      error: new InvalidResponseDataError({
+        data: undefined,
+        message: "Response stream ended without a finish reason.",
+      }),
+    } as LLM.Event,
+  ],
+  [
+    { type: "start" } as LLM.Event,
+    { type: "text-start", id: "txt-0" } as LLM.Event,
+    { type: "text-delta", id: "txt-0", text: "partial" } as LLM.Event,
+    { type: "text-end", id: "txt-0" } as LLM.Event,
+  ],
+])
+
+const itUnconfirmed = testEffect(unconfirmedSequence.layer)
+
+itUnconfirmed.live("a successful exit without a finish event is not reported as recovered", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(streamIncompleteInput(parent, msg, chat.id, mdl))
+        const line = yield* findStreamIncompleteLog(chat.id)
+        const texts = MessageV2.parts(msg.id).filter((part): part is MessageV2.TextPart => part.type === "text")
+
+        expect(value).toBe("continue")
+        expect(unconfirmedSequence.calls()).toBe(2)
+        expect(handle.message.error).toBeUndefined()
+        expect(texts.map((part) => part.text)).toEqual(["partial"])
+        expect(line).toContain("retrying=true")
+        expect(line).toContain("recoveryResult=unconfirmed")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
 )

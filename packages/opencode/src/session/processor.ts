@@ -950,6 +950,7 @@ export const layer: Layer.Layer<
         activeModelRequestID = modelRequestID
         let incomplete: StreamIncomplete.Observation | undefined
         let incompleteOutcome: StreamIncomplete.Outcome | undefined
+        let streamIncompleteRetries = 0
 
         return yield* Effect.gen(function* () {
           yield* Effect.gen(function* () {
@@ -1050,16 +1051,22 @@ export const layer: Layer.Layer<
                     firstContent: ctx.streamProgress.firstContent,
                     finishEvent: ctx.streamProgress.finishEvent,
                     toolState: ctx.streamProgress.toolState,
+                    committed: ctx.streamProgress.committed,
                     exceptionType: StreamIncomplete.errorType(error),
                   }
                   if (aborted) {
                     incompleteOutcome = { retrying: false, recoveryResult: "cancelled" }
                     return false
                   }
-                  if (ctx.streamProgress.firstContent || ctx.streamProgress.toolState !== "none") {
+                  if (ctx.streamProgress.committed) {
                     incompleteOutcome = { retrying: false, recoveryResult: "blocked_progress" }
                     return false
                   }
+                  if (streamIncompleteRetries >= SessionRetry.STREAM_INCOMPLETE_MAX_RETRIES) {
+                    incompleteOutcome = { retrying: false, recoveryResult: "exhausted" }
+                    return false
+                  }
+                  streamIncompleteRetries += 1
                   incompleteOutcome = { retrying: true, recoveryResult: "retry" }
                   return true
                 },
@@ -1092,7 +1099,14 @@ export const layer: Layer.Layer<
                 const outcome = incompleteOutcome ?? { retrying: false, recoveryResult: "unknown" }
                 let recoveryResult = outcome.recoveryResult
                 if (Exit.isSuccess(exit)) {
-                  if (outcome.retrying) recoveryResult = "recovered"
+                  if (outcome.retrying) {
+                    recoveryResult =
+                      !ctx.assistantMessage.error &&
+                      ctx.assistantMessage.finish !== "error" &&
+                      ctx.streamProgress.finishEvent
+                        ? "recovered"
+                        : "unconfirmed"
+                  }
                 } else if (Cause.hasInterruptsOnly(exit.cause)) {
                   recoveryResult = "cancelled"
                 } else if (outcome.retrying) {

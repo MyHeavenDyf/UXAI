@@ -657,21 +657,6 @@ export class OpenAICompatibleChatLanguageModel implements LanguageModelV3 {
               controller.enqueue({ type: "text-end", id: "txt-0" })
             }
 
-            // go through all tool calls and send the ones that are not finished
-            for (const toolCall of toolCalls.filter((toolCall) => !toolCall.hasFinished)) {
-              controller.enqueue({
-                type: "tool-input-end",
-                id: toolCall.id,
-              })
-
-              controller.enqueue({
-                type: "tool-call",
-                toolCallId: toolCall.id ?? generateId(),
-                toolName: toolCall.function.name,
-                input: toolCall.function.arguments,
-              })
-            }
-
             if (finishReason == null) {
               finishReason = { unified: "error", raw: undefined }
               controller.enqueue({
@@ -681,6 +666,22 @@ export class OpenAICompatibleChatLanguageModel implements LanguageModelV3 {
                   message: "Response stream ended without a finish reason.",
                 }),
               })
+            } else if (finishReason.unified !== "error") {
+              // Only finalize unfinished tool calls on a real finish. On abnormal EOF or
+              // an earlier error, dispatching them would imply execution that never completed.
+              for (const toolCall of toolCalls.filter((toolCall) => !toolCall.hasFinished)) {
+                controller.enqueue({
+                  type: "tool-input-end",
+                  id: toolCall.id,
+                })
+
+                controller.enqueue({
+                  type: "tool-call",
+                  toolCallId: toolCall.id ?? generateId(),
+                  toolName: toolCall.function.name,
+                  input: toolCall.function.arguments,
+                })
+              }
             }
 
             const providerMetadata: SharedV3ProviderMetadata = {

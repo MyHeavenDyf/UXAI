@@ -6,10 +6,12 @@ export type Progress = {
   firstContent: boolean
   finishEvent: boolean
   toolState: ToolState
+  /** Any committed fragment/step makes replaying the original request unsafe. */
+  committed: boolean
 }
 
 export function progress(): Progress {
-  return { firstContent: false, finishEvent: false, toolState: "none" }
+  return { firstContent: false, finishEvent: false, toolState: "none", committed: false }
 }
 
 const TOOL_RANK: Record<ToolState, number> = {
@@ -29,31 +31,42 @@ export function observe(target: Progress, event: { type?: unknown; text?: unknow
   switch (event.type) {
     case "text-delta":
     case "reasoning-delta":
-      if (typeof event.text === "string" && event.text.length > 0) target.firstContent = true
+      if (typeof event.text === "string" && event.text.length > 0) {
+        target.firstContent = true
+        target.committed = true
+      }
       return
     case "tool-input-start":
       target.firstContent = true
       target.toolState = advance(target.toolState, "input")
+      target.committed = true
       return
     case "tool-input-delta":
       if (typeof event.delta === "string" && event.delta.length > 0) {
         target.firstContent = true
         target.toolState = advance(target.toolState, "input")
+        target.committed = true
       }
       return
     case "tool-call":
       target.firstContent = true
       target.toolState = advance(target.toolState, "called")
+      target.committed = true
       return
     case "tool-result":
       target.firstContent = true
       target.toolState = advance(target.toolState, "executed")
+      target.committed = true
       return
     case "tool-error":
       target.firstContent = true
       target.toolState = advance(target.toolState, "error")
+      target.committed = true
       return
     case "finish-step":
+      target.finishEvent = true
+      target.committed = true
+      return
     case "finish":
       target.finishEvent = true
       return
@@ -75,6 +88,7 @@ export type Observation = {
   firstContent: boolean
   finishEvent: boolean
   toolState: ToolState
+  committed: boolean
   exceptionType: string
 }
 
@@ -94,6 +108,7 @@ export function log(logger: Log.Logger, observation: Observation, outcome: Outco
     firstContent: observation.firstContent,
     finishEvent: observation.finishEvent,
     toolState: observation.toolState,
+    committed: observation.committed,
     exceptionType: observation.exceptionType,
     retrying: outcome.retrying,
     recoveryResult: outcome.recoveryResult,

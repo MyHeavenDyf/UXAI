@@ -830,6 +830,113 @@ describe("session.message-v2.toModelMessage", () => {
     expect(await MessageV2.toModelMessages(input, model)).toStrictEqual([])
   })
 
+  test("replays stream-incomplete assistant text, reasoning and completed tool results", async () => {
+    const userID = "m-user-incomplete"
+    const assistantID = "m-assistant-incomplete"
+    const incomplete = new MessageV2.StreamIncompleteError({
+      message: "Response stream ended without a finish reason.",
+    }).toObject() as MessageV2.Assistant["error"]
+
+    const input: MessageV2.WithParts[] = [
+      {
+        info: userInfo(userID),
+        parts: [
+          {
+            ...basePart(userID, "u1"),
+            type: "text",
+            text: "write then continue",
+          },
+        ] as MessageV2.Part[],
+      },
+      {
+        info: assistantInfo(assistantID, userID, incomplete),
+        parts: [
+          {
+            ...basePart(assistantID, "a1"),
+            type: "reasoning",
+            text: "checking the file first",
+            time: { start: 0 },
+          },
+          {
+            ...basePart(assistantID, "a2"),
+            type: "text",
+            text: "partial answer",
+          },
+          {
+            ...basePart(assistantID, "a3"),
+            type: "tool",
+            callID: "call-write",
+            tool: "write",
+            state: {
+              status: "completed",
+              input: { filePath: "/tmp/result.txt" },
+              output: "done",
+              title: "Write",
+              metadata: {},
+              time: { start: 0, end: 1 },
+            },
+          },
+          {
+            ...basePart(assistantID, "a4"),
+            type: "tool",
+            callID: "call-read",
+            tool: "read",
+            state: {
+              status: "pending",
+              input: { filePath: "/tmp/result.txt" },
+              raw: "",
+            },
+          },
+        ] as MessageV2.Part[],
+      },
+    ]
+
+    expect(await MessageV2.toModelMessages(input, model)).toStrictEqual([
+      {
+        role: "user",
+        content: [{ type: "text", text: "write then continue" }],
+      },
+      {
+        role: "assistant",
+        content: [
+          { type: "reasoning", text: "checking the file first", providerOptions: undefined },
+          { type: "text", text: "partial answer" },
+          {
+            type: "tool-call",
+            toolCallId: "call-write",
+            toolName: "write",
+            input: { filePath: "/tmp/result.txt" },
+            providerExecuted: undefined,
+          },
+          {
+            type: "tool-call",
+            toolCallId: "call-read",
+            toolName: "read",
+            input: { filePath: "/tmp/result.txt" },
+            providerExecuted: undefined,
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-write",
+            toolName: "write",
+            output: { type: "text", value: "done" },
+          },
+          {
+            type: "tool-result",
+            toolCallId: "call-read",
+            toolName: "read",
+            output: { type: "error-text", value: "[Tool execution was interrupted]" },
+          },
+        ],
+      },
+    ])
+  })
+
   test("includes aborted assistant messages only when they have non-step-start/reasoning content", async () => {
     const assistantID1 = "m-assistant-1"
     const assistantID2 = "m-assistant-2"

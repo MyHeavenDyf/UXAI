@@ -461,9 +461,16 @@ export class Watchdog {
   private lastProgress = 0
   private paused = false
   private activeTools = 0
-  committed = false
   waited = 0
   progress = StreamIncomplete.progress()
+
+  get committed() {
+    return this.progress.committed
+  }
+
+  set committed(value: boolean) {
+    this.progress.committed = value
+  }
 
   constructor(
     readonly timeout: number,
@@ -533,13 +540,6 @@ export class Watchdog {
         StreamIncomplete.observe(this.progress, event)
         if (event.type === "error") throw event.error
         if (isProgress(event)) this.reset()
-        // Existing Harness persists these events immediately. Never replace committed fragments.
-        if (
-          ((event.type === "text-delta" || event.type === "reasoning-delta") && event.text.length > 0) ||
-          (event.type === "tool-input-delta" && event.delta.length > 0) ||
-          ["tool-input-start", "tool-call", "finish-step"].includes(event.type)
-        )
-          this.committed = true
         yield event
       }
     } finally {
