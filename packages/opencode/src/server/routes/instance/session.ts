@@ -9,6 +9,7 @@ import { exportPortableSession, getPortableProgress, importPortableSession, shar
 import { previewSession, PreviewPage } from "@/session/share-preview"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
+import { ModelRouting } from "@/session/model-routing"
 import { configureModelsApiHeaders } from "@/plugin/model-headers"
 import { SessionRunState } from "@/session/run-state"
 import { SessionCompaction } from "@/session/compaction"
@@ -761,6 +762,9 @@ export const SessionRoutes = lazy(() =>
           providerID: ProviderID.zod,
           modelID: ModelID.zod,
           auto: z.boolean().optional().default(false),
+          candidates: z.array(z.string()).optional(),
+          autoCandidates: z.array(z.string()).optional(),
+          variant: z.string().optional(),
         }),
       ),
       async (c) =>
@@ -785,12 +789,32 @@ export const SessionRoutes = lazy(() =>
             }
           }
 
+          const requested = { providerID: body.providerID, modelID: body.modelID }
+          const history = ModelRouting.isAuto(requested)
+            ? msgs.findLast((message) => {
+                if (message.info.role !== "user") return false
+                const model = message.info.model
+                return model.autoCandidates !== undefined || (ModelRouting.isAuto(model) && model.candidates !== undefined)
+              })
+            : undefined
+          const historyCandidates =
+            history?.info.role === "user"
+              ? (history.info.model.autoCandidates ?? history.info.model.candidates)
+              : undefined
+          const candidates = ModelRouting.isAuto(requested)
+            ? (body.autoCandidates ?? body.candidates ?? historyCandidates)
+            : undefined
+          if (ModelRouting.isAuto(requested)) {
+            yield* ModelRouting.requireCandidates(candidates).pipe(Effect.orDie)
+          }
+
           yield* compact.create({
             sessionID,
             agent: currentAgent,
             model: {
-              providerID: body.providerID,
-              modelID: body.modelID,
+              ...requested,
+              ...(candidates !== undefined ? { candidates: [...candidates] } : {}),
+              ...(body.variant !== undefined ? { variant: body.variant } : {}),
             },
             auto: body.auto,
           })

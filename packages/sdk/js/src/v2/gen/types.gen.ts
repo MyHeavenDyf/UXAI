@@ -465,6 +465,7 @@ export type UserMessage = {
     modelID: string
     variant?: string
     candidates?: Array<string>
+    autoCandidates?: Array<string>
   }
   system?: string
   tools?: {
@@ -546,6 +547,7 @@ export type SubtaskPart = {
     providerID: string
     modelID: string
   }
+  autoCandidates?: Array<string>
   command?: string
 }
 
@@ -1424,6 +1426,7 @@ export type Config = {
     manual_min_interval_ms?: number
     max_request_age_ms?: number
     inflight_slow_ms?: number
+    inflight_risk_ms?: number
     sweep_ms?: number
     speed?: {
       enabled?: boolean
@@ -1435,6 +1438,7 @@ export type Config = {
       slow_ratio?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       absolute_floor_ms?: number
       absolute_ttft_ms?: number
+      absolute_tps_min?: number
       /**
        * Share of slow samples required to degrade, 0 < value <= 1 (default: 0.6)
        */
@@ -1951,6 +1955,7 @@ export type SubtaskPartInput = {
     providerID: string
     modelID: string
   }
+  autoCandidates?: Array<string>
   command?: string
 }
 
@@ -7302,6 +7307,7 @@ export type SessionPromptData = {
       providerID: string
       modelID: string
     }
+    autoCandidates?: Array<string>
     agent?: string
     noReply?: boolean
     tools?: {
@@ -7631,6 +7637,9 @@ export type SessionSummarizeData = {
     providerID: string
     modelID: string
     auto?: boolean
+    candidates?: Array<string>
+    autoCandidates?: Array<string>
+    variant?: string
   }
   path: {
     sessionID: string
@@ -7672,6 +7681,7 @@ export type SessionPromptAsyncData = {
       providerID: string
       modelID: string
     }
+    autoCandidates?: Array<string>
     agent?: string
     noReply?: boolean
     tools?: {
@@ -7722,6 +7732,8 @@ export type SessionCommandData = {
     messageID?: string
     agent?: string
     model?: string
+    candidates?: Array<string>
+    autoCandidates?: Array<string>
     arguments: string
     command: string
     variant?: string

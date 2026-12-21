@@ -102,6 +102,43 @@ describe("createCriticLauncher", () => {
     expect(state.toasts).toEqual([])
   })
 
+  test("Auto 模型在执行命令时透传候选列表与思考档位", async () => {
+    const { state, command, launcher } = setup({
+      modelKey: () => ({
+        providerID: "auto",
+        modelID: "auto",
+        variant: "high",
+        candidates: ["provider-a/model-a", "provider-b/model-b"],
+        autoCandidates: ["provider-a/model-a", "provider-b/model-b"],
+      }),
+    })
+    await launcher.launch("/p/page.html")
+    const cmd = state.commands[0]!
+    expect(cmd.model).toBe("auto/auto")
+    expect(cmd.variant).toBe("high")
+    expect(cmd.candidates).toEqual(["provider-a/model-a", "provider-b/model-b"])
+    expect(cmd.autoCandidates).toEqual(["provider-a/model-a", "provider-b/model-b"])
+    command.resolve(undefined)
+    await flush()
+  })
+
+  test("手动模型执行命令时仍透传 Auto 候选范围", async () => {
+    const { state, command, launcher } = setup({
+      modelKey: () => ({
+        providerID: "deepseek",
+        modelID: "v4-pro",
+        autoCandidates: ["provider-a/model-a", "provider-b/model-b"],
+      }),
+    })
+    await launcher.launch("/p/page.html")
+    const cmd = state.commands[0]!
+    expect(cmd.model).toBe("deepseek/v4-pro")
+    expect(cmd.candidates).toBeUndefined()
+    expect(cmd.autoCandidates).toEqual(["provider-a/model-a", "provider-b/model-b"])
+    command.resolve(undefined)
+    await flush()
+  })
+
   test("在途保护:拍快照 / 建会话期间再次发起直接忽略(双击「重新评审」)", async () => {
     const snap = deferred<CriticSnapshot>()
     const { state, launcher } = setup({ snapshot: () => snap.promise })

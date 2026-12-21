@@ -19,6 +19,7 @@ import { configureModelsApi } from "@/plugin/model-headers"
 import { Provider as ProviderSvc } from "@/provider/provider"
 import { Env } from "../../src/env"
 import { ModelID, ProviderID } from "../../src/provider/schema"
+import { ModelStatus } from "../../src/model-status/manager"
 import { Question } from "../../src/question"
 import { Todo } from "../../src/session/todo"
 import { Session } from "@/session/session"
@@ -31,6 +32,7 @@ import { SessionSummary } from "../../src/session/summary"
 import { Instruction } from "../../src/session/instruction"
 import { SessionProcessor } from "../../src/session/processor"
 import { SessionPrompt } from "../../src/session/prompt"
+import { EMPTY_CANDIDATES_MESSAGE, MISSING_CANDIDATES_MESSAGE } from "../../src/session/model-routing"
 import { SessionRevert } from "../../src/session/revert"
 import { SessionRunState } from "../../src/session/run-state"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
@@ -339,6 +341,53 @@ function providerCfg(url: string) {
       },
     },
   }
+}
+
+function autoCfg(url: string) {
+  return {
+    ...providerCfg(url),
+    modelRouting: { enabled: true },
+  }
+}
+
+function seedAutoHealth() {
+  ModelStatus.registerModels([
+    { providerID: "test", modelID: "test-model" },
+    { providerID: "test", modelID: "test-model-2" },
+  ])
+  for (const modelID of ["test-model", "test-model-2"]) {
+    const requestID = `seed-auto-health-${modelID}`
+    ModelStatus.track.begin({ requestID, providerID: "test", modelID, kind: "primary" })
+    ModelStatus.track.firstToken(requestID, 100)
+    ModelStatus.track.end(requestID, "success")
+  }
+}
+
+function trackAutoCandidateQueries(sessions: Session.Interface) {
+  const calls: string[] = []
+  const original = sessions.findMessage
+  const probe = {
+    info: {
+      role: "user",
+      model: {
+        providerID: ProviderID.make("auto"),
+        modelID: ModelID.make("auto"),
+        candidates: ["probe/model"],
+      },
+    },
+  } as unknown as MessageV2.WithParts
+  return Effect.gen(function* () {
+    ;(sessions as { findMessage: typeof original }).findMessage = (sessionID, predicate) => {
+      if (predicate(probe)) calls.push(sessionID)
+      return original(sessionID, predicate)
+    }
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        ;(sessions as { findMessage: typeof original }).findMessage = original
+      }),
+    )
+    return calls
+  })
 }
 
 const user = Effect.fn("test.user")(function* (sessionID: SessionID, text: string) {
@@ -3502,6 +3551,1079 @@ itMcp.live(
 // 保留名冲突降级:MCP key 撞上元工具名 search_tools → 本次请求整体回到 flag-off 形态:
 // 全局 defer 失效(bash 直传)、元工具不创建、公告不注入,撞名 MCP 工具本身走既有直传分支
 // (其 wire description 与元工具的可区分:元工具 description 引用 <available-deferred-tools>)。
+it.live(
+  "auto slash command executes on a new session with request candidates",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* llm.text("init done")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "init",
+          arguments: "",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") {
+          expect(result.info.providerID).toBe(ProviderID.make("test"))
+          expect(result.info.modelID).toBe(ModelID.make("test-model"))
+        }
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const user = msgs.findLast((item) => item.info.role === "user")
+        expect(user?.info.role).toBe("user")
+        if (user?.info.role === "user") {
+          expect(user.info.model.candidates).toEqual(["test/test-model"])
+        }
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "auto slash command executes a custom command with request candidates",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* llm.text("custom done")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "ICT",
+          arguments: "领域规范评估",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model"))
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          command: {
+            ICT: { template: "评估领域规范：$ARGUMENTS", agent: "build" },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "old clients recover Auto candidates from the latest Auto user message",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "earlier auto turn" }],
+        })
+        yield* llm.text("legacy done")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "init",
+          arguments: "",
+          model: "auto/auto",
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model"))
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const user = msgs.findLast((item) => item.info.role === "user")
+        expect(user?.info.role).toBe("user")
+        if (user?.info.role === "user") expect(user.info.model.candidates).toEqual(["test/test-model"])
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "current Auto candidates override historical candidates",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "earlier auto turn" }],
+        })
+        yield* llm.text("current done")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "init",
+          arguments: "",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model"))
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const user = msgs.findLast((item) => item.info.role === "user")
+        expect(user?.info.role).toBe("user")
+        if (user?.info.role === "user") {
+          expect(user.info.model.candidates).toEqual(["test/test-model"])
+        }
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "missing Auto candidates fails with an actionable message",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const exit = yield* prompt
+          .command({
+            sessionID: chat.id,
+            command: "init",
+            arguments: "",
+            model: "auto/auto",
+          })
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (!Exit.isFailure(exit)) return
+        const error = Cause.squash(exit.cause)
+        expect(error).toBeInstanceOf(Error)
+        if (error instanceof Error) {
+          expect(error.message).toBe(MISSING_CANDIDATES_MESSAGE)
+          expect(error.message).not.toContain("\n    at ")
+        }
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "explicit empty Auto candidates never fall back to history",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "earlier auto turn" }],
+        })
+        const exit = yield* prompt
+          .command({
+            sessionID: chat.id,
+            command: "init",
+            arguments: "",
+            model: "auto/auto",
+            candidates: [],
+          })
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (!Exit.isFailure(exit)) return
+        const error = Cause.squash(exit.cause)
+        expect(error).toBeInstanceOf(Error)
+        if (error instanceof Error) expect(error.message).toBe(EMPTY_CANDIDATES_MESSAGE)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual command models ignore Auto candidates",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* llm.text("manual done")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "init",
+          arguments: "",
+          model: "test/test-model-2",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model-2"))
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const user = msgs.findLast((item) => item.info.role === "user")
+        expect(user?.info.role).toBe("user")
+        if (user?.info.role === "user") expect(user.info.model.candidates).toBeUndefined()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "command-configured concrete model keeps priority over Auto candidates",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* llm.text("fixed done")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "fixed",
+          arguments: "",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model-2"))
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const user = msgs.findLast((item) => item.info.role === "user")
+        expect(user?.info.role).toBe("user")
+        if (user?.info.role === "user") expect(user.info.model.candidates).toBeUndefined()
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          command: {
+            fixed: { template: "fixed model", agent: "build", model: "test/test-model-2" },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "agent-configured concrete model keeps priority over Auto candidates",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* llm.text("agent done")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "agentcmd",
+          arguments: "",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model-2"))
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const user = msgs.findLast((item) => item.info.role === "user")
+        expect(user?.info.role).toBe("user")
+        if (user?.info.role === "user") expect(user.info.model.candidates).toBeUndefined()
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          agent: {
+            fixed_agent: { model: "test/test-model-2", mode: "primary" },
+          },
+          command: {
+            agentcmd: { template: "agent model", agent: "fixed_agent" },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto subtask command resolves candidates for parent and child Auto agents",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* llm.text("child result")
+        yield* llm.text("parent result")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "subtaskcmd",
+          arguments: "inspect",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        const children = yield* sessions.children(chat.id)
+        expect(children.length).toBeGreaterThan(0)
+        for (const child of children) {
+          const msgs = yield* sessions.messages({ sessionID: child.id })
+          const user = msgs.findLast((item) => item.info.role === "user")
+          if (user?.info.role === "user") {
+            expect(user.info.model.providerID).toBe(ProviderID.make("auto"))
+            expect(user.info.model.candidates).toEqual(["test/test-model"])
+          }
+        }
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          agent: {
+            general: { mode: "subagent", model: "auto/auto" },
+          },
+          command: {
+            subtaskcmd: { template: "delegate: $ARGUMENTS", agent: "general", subtask: true },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto parent command can run a concrete-model subtask agent",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* llm.text("child result")
+        yield* llm.text("parent result")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "subtaskfixed",
+          arguments: "inspect",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const parentUser = msgs.findLast((item) => item.info.role === "user")
+        if (parentUser?.info.role === "user") {
+          expect(parentUser.info.model.providerID).toBe(ProviderID.make("auto"))
+          expect(parentUser.info.model.candidates).toEqual(["test/test-model"])
+        }
+        const children = yield* sessions.children(chat.id)
+        expect(children.length).toBeGreaterThan(0)
+        for (const child of children) {
+          const childMsgs = yield* sessions.messages({ sessionID: child.id })
+          const user = childMsgs.findLast((item) => item.info.role === "user")
+          if (user?.info.role === "user") {
+            expect(user.info.model.providerID).toBe(ProviderID.make("test"))
+            expect(user.info.model.modelID).toBe(ModelID.make("test-model-2"))
+          }
+        }
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          command: {
+            subtaskfixed: {
+              template: "delegate: $ARGUMENTS",
+              agent: "general",
+              model: "test/test-model-2",
+              subtask: true,
+            },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto compact and summarize commands carry request candidates and variant",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        for (const command of ["compact", "summarize"] as const) {
+          const chat = yield* sessions.create({
+            permission: [{ permission: "*", pattern: "*", action: "allow" }],
+          })
+          yield* seed(chat.id, { finish: "stop" })
+          seedAutoHealth()
+          yield* llm.text(compactionSummary)
+
+          const result = yield* prompt.command({
+            sessionID: chat.id,
+            command,
+            arguments: "",
+            model: "auto/auto",
+            candidates: ["test/test-model"],
+            variant: "high",
+          })
+
+          expect(result.info.role).toBe("assistant")
+          const msgs = yield* sessions.messages({ sessionID: chat.id })
+          const part = compactedPart(msgs)
+          const parent = msgs.find((item) => item.info.role === "user" && item.parts.includes(part!))
+          expect(parent?.info.role).toBe("user")
+          if (parent?.info.role === "user") {
+            expect(parent.info.model.providerID).toBe(ProviderID.make("auto"))
+            expect(parent.info.model.candidates).toEqual(["test/test-model"])
+            expect(parent.info.model.variant).toBe("high")
+          }
+        }
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "explicit Auto candidates avoid the history candidate query",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        const autoQueries = yield* trackAutoCandidateQueries(sessions)
+
+        yield* llm.text("explicit done")
+        yield* prompt.command({
+          sessionID: chat.id,
+          command: "init",
+          arguments: "",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+        expect(autoQueries).toEqual([])
+
+        const empty = yield* prompt
+          .command({
+            sessionID: chat.id,
+            command: "init",
+            arguments: "",
+            model: "auto/auto",
+            candidates: [],
+          })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(empty)).toBe(true)
+        expect(autoQueries).toEqual([])
+
+        yield* llm.text("legacy done")
+        yield* prompt.command({
+          sessionID: chat.id,
+          command: "init",
+          arguments: "",
+          model: "auto/auto",
+        })
+        expect(autoQueries).toHaveLength(1)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual requests pass Auto candidates to configured command and agent models",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const autoQueries = yield* trackAutoCandidateQueries(sessions)
+        seedAutoHealth()
+
+        const commandSession = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: commandSession.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "earlier hidden Auto scope" }],
+        })
+        yield* llm.text("command auto done")
+        const commandResult = yield* prompt.command({
+          sessionID: commandSession.id,
+          command: "autocmd",
+          arguments: "",
+          model: "test/test-model-2",
+          autoCandidates: ["test/test-model"],
+        })
+        expect(commandResult.info.role).toBe("assistant")
+        if (commandResult.info.role === "assistant") {
+          expect(commandResult.info.providerID).toBe(ProviderID.make("test"))
+          expect(commandResult.info.modelID).toBe(ModelID.make("test-model"))
+        }
+        const commandMsgs = yield* sessions.messages({ sessionID: commandSession.id })
+        const commandUser = commandMsgs.findLast((item) => item.info.role === "user")
+        expect(commandUser?.info.role).toBe("user")
+        if (commandUser?.info.role === "user") {
+          expect(commandUser.info.model.providerID).toBe(ProviderID.make("auto"))
+          expect(commandUser.info.model.candidates).toEqual(["test/test-model"])
+          expect(commandUser.info.model.autoCandidates).toEqual(["test/test-model"])
+        }
+
+        const agentSession = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* llm.text("agent auto done")
+        const agentResult = yield* prompt.command({
+          sessionID: agentSession.id,
+          command: "autoagentcmd",
+          arguments: "",
+          model: "test/test-model-2",
+          autoCandidates: ["test/test-model"],
+        })
+        expect(agentResult.info.role).toBe("assistant")
+        if (agentResult.info.role === "assistant") {
+          expect(agentResult.info.providerID).toBe(ProviderID.make("test"))
+          expect(agentResult.info.modelID).toBe(ModelID.make("test-model"))
+        }
+        expect(autoQueries).toEqual([])
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          agent: {
+            auto_agent: { mode: "primary", model: "auto/auto" },
+          },
+          command: {
+            autocmd: { template: "command auto", agent: "build", model: "auto/auto" },
+            autoagentcmd: { template: "agent auto", agent: "auto_agent" },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual requests fail closed when configured Auto commands lack a candidate scope",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+
+        const fresh = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const missing = yield* prompt
+          .command({
+            sessionID: fresh.id,
+            command: "autocmd",
+            arguments: "",
+            model: "test/test-model-2",
+          })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(missing)).toBe(true)
+        if (Exit.isFailure(missing)) {
+          const error = Cause.squash(missing.cause)
+          expect(error).toBeInstanceOf(Error)
+          if (error instanceof Error) expect(error.message).toBe(MISSING_CANDIDATES_MESSAGE)
+        }
+        expect(yield* sessions.messages({ sessionID: fresh.id })).toHaveLength(0)
+
+        const historical = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: historical.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "earlier auto turn" }],
+        })
+        const before = yield* sessions.messages({ sessionID: historical.id })
+        const empty = yield* prompt
+          .command({
+            sessionID: historical.id,
+            command: "autocmd",
+            arguments: "",
+            model: "test/test-model-2",
+            autoCandidates: [],
+          })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(empty)).toBe(true)
+        if (Exit.isFailure(empty)) {
+          const error = Cause.squash(empty.cause)
+          expect(error).toBeInstanceOf(Error)
+          if (error instanceof Error) expect(error.message).toBe(EMPTY_CANDIDATES_MESSAGE)
+        }
+        const after = yield* sessions.messages({ sessionID: historical.id })
+        expect(after).toHaveLength(before.length)
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          command: {
+            autocmd: { template: "command auto", agent: "build", model: "auto/auto" },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual requests pass Auto candidates through subtask parts to Auto child agents",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const autoQueries = yield* trackAutoCandidateQueries(sessions)
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* llm.text("child result")
+        yield* llm.text("parent result")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "subtaskcmd",
+          arguments: "inspect",
+          model: "test/test-model-2",
+          autoCandidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model-2"))
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const parentUser = msgs.find(
+          (item) => item.info.role === "user" && item.parts.some((part) => part.type === "subtask"),
+        )
+        expect(parentUser?.info.role).toBe("user")
+        if (parentUser?.info.role === "user") {
+          expect(parentUser.info.model.providerID).toBe(ProviderID.make("test"))
+          expect(parentUser.info.model.modelID).toBe(ModelID.make("test-model-2"))
+          expect(parentUser.info.model.candidates).toBeUndefined()
+          expect(parentUser.info.model.autoCandidates).toEqual(["test/test-model"])
+          const part = parentUser.parts.find((item) => item.type === "subtask")
+          expect(part?.autoCandidates).toEqual(["test/test-model"])
+        }
+        const children = yield* sessions.children(chat.id)
+        expect(children).toHaveLength(1)
+        for (const child of children) {
+          const childMsgs = yield* sessions.messages({ sessionID: child.id })
+          const childUser = childMsgs.findLast((item) => item.info.role === "user")
+          expect(childUser?.info.role).toBe("user")
+          if (childUser?.info.role === "user") {
+            expect(childUser.info.model.providerID).toBe(ProviderID.make("auto"))
+            expect(childUser.info.model.candidates).toEqual(["test/test-model"])
+            expect(childUser.info.model.autoCandidates).toEqual(["test/test-model"])
+          }
+        }
+        expect(autoQueries).toEqual([])
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          agent: {
+            general: { mode: "subagent", model: "auto/auto" },
+          },
+          command: {
+            subtaskcmd: { template: "delegate: $ARGUMENTS", agent: "general", subtask: true },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto snapshots survive a manual subtask model and reach a nested Auto grandchild",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const autoQueries = yield* trackAutoCandidateQueries(sessions)
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        const marker = "grandchild-only-marker"
+        yield* llm.toolMatch((hit) => hit.body.model === "test-model-2", "task", {
+          description: "grandchild work",
+          prompt: marker,
+          subagent_type: "auto_agent",
+        })
+        yield* llm.textMatch(
+          (hit) => hit.body.model === "test-model" && JSON.stringify(hit.body).includes(marker),
+          "grandchild result",
+        )
+        yield* llm.textMatch((hit) => hit.body.model === "test-model-2", "child result")
+        yield* llm.textMatch(
+          (hit) => hit.body.model === "test-model" && !JSON.stringify(hit.body).includes(marker),
+          "parent result",
+        )
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "nestedcmd",
+          arguments: "inspect",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model"))
+
+        const parentMsgs = yield* sessions.messages({ sessionID: chat.id })
+        const parentUser = parentMsgs.findLast((item) => item.info.role === "user")
+        expect(parentUser?.info.role).toBe("user")
+        if (parentUser?.info.role === "user") {
+          expect(parentUser.info.model.providerID).toBe(ProviderID.make("auto"))
+          expect(parentUser.info.model.candidates).toEqual(["test/test-model"])
+          expect(parentUser.info.model.autoCandidates).toEqual(["test/test-model"])
+        }
+
+        const children = yield* sessions.children(chat.id)
+        expect(children).toHaveLength(1)
+        const child = children[0]!
+        const childMsgs = yield* sessions.messages({ sessionID: child.id })
+        const childUser = childMsgs.findLast((item) => item.info.role === "user")
+        expect(childUser?.info.role).toBe("user")
+        if (childUser?.info.role === "user") {
+          expect(childUser.info.model.providerID).toBe(ProviderID.make("test"))
+          expect(childUser.info.model.modelID).toBe(ModelID.make("test-model-2"))
+          expect(childUser.info.model.candidates).toBeUndefined()
+          expect(childUser.info.model.autoCandidates).toEqual(["test/test-model"])
+        }
+        const childAssistant = childMsgs.findLast(
+          (item) => item.info.role === "assistant" && item.parts.some((part) => part.type === "text" && part.text === "child result"),
+        )
+        expect(childAssistant?.parts.some((part) => part.type === "text" && part.text === "child result")).toBe(true)
+
+        const grandchildren = yield* sessions.children(child.id)
+        expect(grandchildren).toHaveLength(1)
+        const grandchildMsgs = yield* sessions.messages({ sessionID: grandchildren[0]!.id })
+        const grandchildUser = grandchildMsgs.findLast((item) => item.info.role === "user")
+        expect(grandchildUser?.info.role).toBe("user")
+        if (grandchildUser?.info.role === "user") {
+          expect(grandchildUser.info.model.providerID).toBe(ProviderID.make("auto"))
+          expect(grandchildUser.info.model.candidates).toEqual(["test/test-model"])
+          expect(grandchildUser.info.model.autoCandidates).toEqual(["test/test-model"])
+        }
+        expect(
+          grandchildMsgs.some(
+            (item) =>
+              item.info.role === "assistant" &&
+              item.info.providerID === ProviderID.make("test") &&
+              item.info.modelID === ModelID.make("test-model") &&
+              item.parts.some((part) => part.type === "text" && part.text === "grandchild result"),
+          ),
+        ).toBe(true)
+        const inputs = yield* llm.inputs
+        expect(inputs.some((body) => body.model === "test-model" && JSON.stringify(body).includes(marker))).toBe(true)
+        expect(autoQueries).toEqual([])
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          agent: {
+            manual_sub: { mode: "subagent", model: "test/test-model-2" },
+            auto_agent: { mode: "subagent", model: "auto/auto" },
+          },
+          command: {
+            nestedcmd: { template: "delegate: $ARGUMENTS", agent: "manual_sub", subtask: true },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "a later request does not rewrite an earlier request's Auto candidate snapshot",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test-model-2") },
+          autoCandidates: ["test/test-model"],
+          noReply: true,
+          parts: [{ type: "text", text: "first request" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test-model-2") },
+          autoCandidates: ["test/test-model-2"],
+          noReply: true,
+          parts: [{ type: "text", text: "second request" }],
+        })
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const users = msgs.filter((item) => item.info.role === "user")
+        expect(users).toHaveLength(2)
+        const first = users[0]?.info
+        const second = users[1]?.info
+        expect(first?.role).toBe("user")
+        expect(second?.role).toBe("user")
+        if (first?.role === "user" && second?.role === "user") {
+          expect(first.model.candidates).toBeUndefined()
+          expect(first.model.autoCandidates).toEqual(["test/test-model"])
+          expect(second.model.candidates).toBeUndefined()
+          expect(second.model.autoCandidates).toEqual(["test/test-model-2"])
+        }
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "concurrent Auto requests keep independent candidate scopes",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const first = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const second = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* llm.textMatch((hit) => hit.body.model === "test-model", "first done")
+        yield* llm.textMatch((hit) => hit.body.model === "test-model-2", "second done")
+        yield* Effect.all(
+          [
+            prompt.prompt({
+              sessionID: first.id,
+              agent: "build",
+              model: {
+                providerID: ProviderID.make("auto"),
+                modelID: ModelID.make("auto"),
+                candidates: ["test/test-model"],
+              },
+              parts: [{ type: "text", text: "first concurrent request" }],
+            }),
+            prompt.prompt({
+              sessionID: second.id,
+              agent: "build",
+              model: {
+                providerID: ProviderID.make("auto"),
+                modelID: ModelID.make("auto"),
+                candidates: ["test/test-model-2"],
+              },
+              parts: [{ type: "text", text: "second concurrent request" }],
+            }),
+          ],
+          { concurrency: "unbounded" },
+        )
+        const firstMsgs = yield* sessions.messages({ sessionID: first.id })
+        const secondMsgs = yield* sessions.messages({ sessionID: second.id })
+        const firstUser = firstMsgs.findLast((item) => item.info.role === "user")
+        const secondUser = secondMsgs.findLast((item) => item.info.role === "user")
+        if (firstUser?.info.role === "user") {
+          expect(firstUser.info.model.candidates).toEqual(["test/test-model"])
+          expect(firstUser.info.model.autoCandidates).toEqual(["test/test-model"])
+        }
+        if (secondUser?.info.role === "user") {
+          expect(secondUser.info.model.candidates).toEqual(["test/test-model-2"])
+          expect(secondUser.info.model.autoCandidates).toEqual(["test/test-model-2"])
+        }
+        const firstAssistant = firstMsgs.findLast((item) => item.info.role === "assistant")
+        const secondAssistant = secondMsgs.findLast((item) => item.info.role === "assistant")
+        if (firstAssistant?.info.role === "assistant") expect(firstAssistant.info.modelID).toBe(ModelID.make("test-model"))
+        if (secondAssistant?.info.role === "assistant") {
+          expect(secondAssistant.info.modelID).toBe(ModelID.make("test-model-2"))
+        }
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto compact validates candidates before creating a compaction message",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const status = yield* SessionStatus.Service
+
+        const missing = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* seed(missing.id, { finish: "stop" })
+        const missingBefore = yield* sessions.messages({ sessionID: missing.id })
+        const missingExit = yield* prompt
+          .command({ sessionID: missing.id, command: "compact", arguments: "", model: "auto/auto" })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(missingExit)).toBe(true)
+        if (Exit.isFailure(missingExit)) {
+          const error = Cause.squash(missingExit.cause)
+          expect(error).toBeInstanceOf(Error)
+          if (error instanceof Error) expect(error.message).toBe(MISSING_CANDIDATES_MESSAGE)
+        }
+        const missingAfter = yield* sessions.messages({ sessionID: missing.id })
+        expect(missingAfter).toHaveLength(missingBefore.length)
+        expect(compactedPart(missingAfter)).toBeUndefined()
+        expect((yield* status.get(missing.id)).type).toBe("idle")
+        yield* prompt.prompt({
+          sessionID: missing.id,
+          agent: "build",
+          model: ref,
+          noReply: true,
+          parts: [{ type: "text", text: "still usable after compact failure" }],
+        })
+        expect((yield* sessions.messages({ sessionID: missing.id })).length).toBe(missingBefore.length + 1)
+
+        const empty = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* seed(empty.id, { finish: "stop" })
+        yield* prompt.prompt({
+          sessionID: empty.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "valid Auto history" }],
+        })
+        const emptyBefore = yield* sessions.messages({ sessionID: empty.id })
+        const emptyExit = yield* prompt
+          .command({
+            sessionID: empty.id,
+            command: "compact",
+            arguments: "",
+            model: "auto/auto",
+            candidates: [],
+          })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(emptyExit)).toBe(true)
+        if (Exit.isFailure(emptyExit)) {
+          const error = Cause.squash(emptyExit.cause)
+          expect(error).toBeInstanceOf(Error)
+          if (error instanceof Error) expect(error.message).toBe(EMPTY_CANDIDATES_MESSAGE)
+        }
+        const emptyAfter = yield* sessions.messages({ sessionID: empty.id })
+        expect(emptyAfter).toHaveLength(emptyBefore.length)
+        expect(compactedPart(emptyAfter)).toBeUndefined()
+        expect((yield* status.get(empty.id)).type).toBe("idle")
+        yield* prompt.prompt({
+          sessionID: empty.id,
+          agent: "build",
+          model: ref,
+          noReply: true,
+          parts: [{ type: "text", text: "still usable after empty candidates" }],
+        })
+        expect((yield* sessions.messages({ sessionID: empty.id })).length).toBe(emptyBefore.length + 1)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
 itMcpCollide.live(
   "tool search degrades when an MCP tool collides with a reserved meta-tool name",
   () =>

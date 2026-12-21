@@ -441,7 +441,7 @@ export interface Interface {
   readonly create: (input: {
     sessionID: SessionID
     agent: string
-    model: { providerID: ProviderID; modelID: ModelID; candidates?: string[] }
+    model: { providerID: ProviderID; modelID: ModelID; candidates?: string[]; variant?: string }
     auto: boolean
     overflow?: boolean
     message?: string
@@ -1620,7 +1620,7 @@ export const layer: Layer.Layer<
     const create = Effect.fn("SessionCompaction.create")(function* (input: {
       sessionID: SessionID
       agent: string
-      model: { providerID: ProviderID; modelID: ModelID; candidates?: string[] }
+      model: { providerID: ProviderID; modelID: ModelID; candidates?: string[]; variant?: string }
       auto: boolean
       overflow?: boolean
       message?: string

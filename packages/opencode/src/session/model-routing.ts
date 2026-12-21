@@ -12,6 +12,16 @@ import { isOffVariant, isThinkingVariant, supportsThinking, supportsVariant } fr
 import type { LLM } from "./llm"
 
 export const AUTO = { providerID: "auto", modelID: "auto" } as const
+export const MISSING_CANDIDATES_MESSAGE = "未获取到自动模型候选列表，请重新选择自动模型或手动指定模型后重试。"
+export const EMPTY_CANDIDATES_MESSAGE = "当前没有可参与自动调度的模型，请检查模型配置及可见性。"
+
+/** Lightweight candidate-presence check shared by routing and pre-validation callers. */
+export const requireCandidates = (candidates: readonly string[] | undefined) =>
+  Effect.gen(function* () {
+    if (candidates === undefined) return yield* Effect.fail(new Error(MISSING_CANDIDATES_MESSAGE))
+    if (candidates.length === 0) return yield* Effect.fail(new Error(EMPTY_CANDIDATES_MESSAGE))
+    return candidates
+  })
 const SPEED_SWITCH_RATIO = 0.2
 const SPEED_SWITCH_MIN_SAVING_MS = 2_000
 export const isAuto = (model: { providerID: string; modelID: string }) =>
@@ -351,8 +361,7 @@ export const select = (
   Effect.gen(function* () {
     if (cfg.modelRouting?.enabled === false || !provider.routingModels)
       return yield* Effect.fail(new Error("Auto 选模未启用，请手动选择模型"))
-    if (req.candidates === undefined)
-      return yield* Effect.fail(new Error("Auto 缺少候选范围，请重新选择模型"))
+    yield* requireCandidates(req.candidates)
     const snapshot = yield* provider.routingModels()
     const ctx = yield* InstanceState.context
     ModelStatus.checkRoutingScope(snapshot.scope, ctx)
@@ -383,13 +392,12 @@ export const validate = (
   Effect.gen(function* () {
     if (cfg.modelRouting?.enabled === false || !provider.routingModels)
       return yield* Effect.fail(new Error("Auto 选模未启用，请手动选择模型"))
-    if (req.candidates === undefined)
-      return yield* Effect.fail(new Error("Auto 缺少候选范围，请重新选择模型"))
+    const candidates = yield* requireCandidates(req.candidates)
     const snapshot = yield* provider.routingModels()
     const ctx = yield* InstanceState.context
     ModelStatus.checkRoutingScope(snapshot.scope, ctx)
     if (scope !== undefined && snapshot.scope !== scope) return yield* Effect.fail(new RoutingBlocked())
-    const visible = new Set(req.candidates)
+    const visible = new Set(candidates)
     const kind = speedKind(req.modalities)
     const health = (itemKey: string) => ModelStatus.routingSnapshot(itemKey, ctx, kind)
     const eligible = (itemKey: string) => ModelStatus.routingEligible(itemKey, ctx)

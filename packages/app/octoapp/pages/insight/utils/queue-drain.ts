@@ -217,6 +217,7 @@ export async function sendQueuedItem(
     agent: INSIGHT_AGENT,
     model: item.model,
     variant: item.variant,
+    ...(item.autoCandidates !== undefined ? { autoCandidates: item.autoCandidates } : {}),
     parts,
     messageID,
     tools,
