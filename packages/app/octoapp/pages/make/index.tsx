@@ -61,7 +61,7 @@ import { captureSourceSnapshot, redactDeliveryError, type SourceBaseline } from 
 import { SyncProvider, useSync } from "@/context/sync"
 
 import { LocalProvider, useLocal } from "@/context/local"
-import { getModelRequest } from "@/context/model-variant"
+import { getCommandRequest, getModelRequest } from "@/context/model-variant"
 import { useTabModel } from "@/hooks/use-tab-model"
 import { useLayout } from "@/context/layout"
 import { useMakeLayout, MAKE_CENTER_MIN, MAKE_RIGHT_MIN, MAKE_CRATIO_DEFAULT } from "@/context/make-layout"
@@ -2013,13 +2013,12 @@ const sessionMessagesLoaded = createMemo(() => {
 
   function compactContext(sessionID: string) {
     if (!sessionID || contextCompactionDisabled()) return
-    const model = currentModel()
     return executeSessionCommand({
       sessionID,
       command: "compact",
       arguments: "",
       agent: sync.data.session.find((session) => session.id === sessionID)?.agent ?? "octo_make",
-      model: model ? `${model.provider.id}/${model.id}` : undefined,
+      ...getCommandRequest(getModelRequest(activeModelKey() ?? undefined)),
     })
   }
 
@@ -3796,7 +3795,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
     try {
       if (handoff && handoff.childSessionId === planSid && handoff.skills.length > 0) {
-        const model = `${modelKey.providerID}/${modelKey.modelID}`
+        const commandRequest = getCommandRequest(getModelRequest(modelKey))
         const skillPrompt = `${message}\n\n用户选择的 Skill：\n${handoff.skills.map((skill) => `/${skill.name}`).join("\n")}\n\n请执行并应用上述 Skill，同时严格遵循已确认的设计方案。`
         // 与 sendMessage 命令路径同款：前缀作为 synthetic part，服务端排在模板 parts 之后，
         // 渲染端只取第一个 text part（skill 模板文本），前缀不会显示。
@@ -3812,8 +3811,7 @@ const sessionMessagesLoaded = createMemo(() => {
             command: skill.name,
             arguments: skillPrompt,
             agent: "octo_make",
-            model,
-            variant: modelKey.variant,
+            ...commandRequest,
             parts: !prefixInjected && artifactFolderPrefix
               ? [{ type: "text" as const, text: artifactFolderPrefix, synthetic: true }]
               : undefined,
@@ -4947,7 +4945,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
-  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
+  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[] }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
@@ -5188,7 +5186,7 @@ const sessionMessagesLoaded = createMemo(() => {
       }
 
       if (hasCommand) {
-        const modelStr = `${modelKey.providerID}/${modelKey.modelID}`
+        const commandRequest = getCommandRequest(getModelRequest(modelKey))
         
         // Find skill mentions to preserve display text for chips
         const skillMentions = selections.filter(s => s.type === 'skill')
@@ -5246,8 +5244,7 @@ const sessionMessagesLoaded = createMemo(() => {
             command: seg.cmd,
             arguments: seg.args,
             agent: sessionId === activePlanSessionId() ? "octo_make_plan" : "octo_make",
-            model: modelStr,
-            variant: modelKey.variant,
+            ...commandRequest,
             parts: cmdParts.length > 0 ? cmdParts : undefined,
           })
           if (!ok) failedCmds.push(seg.cmd)

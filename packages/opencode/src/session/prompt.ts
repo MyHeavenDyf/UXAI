@@ -251,6 +251,7 @@ export const layer = Layer.effect(
         cancel: (sessionID: SessionID) => cancel(sessionID),
         resolvePromptParts: (template: string) => resolvePromptParts(template),
         prompt: (input: PromptInput) => prompt(input),
+        autoCandidates: (sessionID: SessionID) => sessionAutoCandidates(sessionID),
       } satisfies TaskPromptOps
     })
 
@@ -1316,6 +1317,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const ctx = yield* InstanceState.context
       const promptOps = yield* ops()
       const { task: taskTool } = yield* registry.named()
+      const taskAutoCandidates =
+        task.model && ModelRouting.isAuto(task.model)
+          ? ModelRouting.isAuto(lastUser.model) && lastUser.model.candidates !== undefined
+            ? lastUser.model.candidates
+            : yield* sessionAutoCandidates(sessionID)
+          : undefined
       const taskModel = task.model
         ? yield* getModel(
             task.model.providerID,
@@ -1323,7 +1330,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             sessionID,
             ModelRouting.isAuto(task.model)
               ? {
-                  candidates: ModelRouting.isAuto(lastUser.model) ? lastUser.model.candidates : undefined,
+                  candidates: taskAutoCandidates,
                   modalities: ModelRouting.modalities(msgs),
                   tools: true,
                   inputTokens: Token.estimateValue(msgs),
@@ -1724,9 +1731,22 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     })
 
     const sessionAutoCandidates = Effect.fnUntraced(function* (sessionID: SessionID) {
-      const msgs = yield* sessions.messages({ sessionID })
-      const match = msgs.findLast((m) => m.info.role === "user" && ModelRouting.isAuto(m.info.model))
-      return match?.info.role === "user" ? match.info.model.candidates : undefined
+      const match = yield* sessions.findMessage(
+        sessionID,
+        (m) => m.info.role === "user" && ModelRouting.isAuto(m.info.model) && m.info.model.candidates !== undefined,
+      )
+      return Option.isSome(match) && match.value.info.role === "user" ? match.value.info.model.candidates : undefined
+    })
+
+    const withAutoCandidates = Effect.fnUntraced(function* (input: {
+      model: { providerID: ProviderID; modelID: ModelID; candidates?: readonly string[] }
+      candidates?: readonly string[]
+      fallback: () => Effect.Effect<string[] | undefined>
+    }) {
+      if (!ModelRouting.isAuto(input.model)) return input.model
+      const existing = "candidates" in input.model ? input.model.candidates : undefined
+      const candidates = input.candidates ?? existing ?? (yield* input.fallback())
+      return { ...input.model, candidates: candidates === undefined ? undefined : [...candidates] }
     })
 
     const createUserMessage = Effect.fn("SessionPrompt.createUserMessage")(function* (input: PromptInput) {
@@ -1740,7 +1760,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         throw error
       }
 
-      const model = input.model ?? ag.model ?? (yield* lastModel(input.sessionID))
+      const model = yield* withAutoCandidates({
+        model: input.model ?? ag.model ?? (yield* lastModel(input.sessionID)),
+        fallback: () => sessionAutoCandidates(input.sessionID),
+      })
       // 服务端落盘"最近使用模型"(best-effort,见 RecentModel.track 注释):
       // 让 provider.defaultModel() 的 recent 兜底在桌面/Web 环境有真实信号,
       // 定时任务的「默认模型」据此解析为用户实际在用的模型。provideService
@@ -1763,7 +1786,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         model: {
           providerID: model.providerID,
           modelID: model.modelID,
-          candidates: "candidates" in model && model.candidates ? [...model.candidates] : undefined,
+          candidates: "candidates" in model && model.candidates !== undefined ? [...model.candidates] : undefined,
           variant,
         },
         system: input.system,
@@ -2762,10 +2785,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const requested = input.model
         ? Provider.parseModel(input.model)
         : yield* lastModel(input.sessionID)
-      const model =
-        ModelRouting.isAuto(requested) && !("candidates" in requested && requested.candidates !== undefined)
-          ? { ...requested, candidates: yield* sessionAutoCandidates(input.sessionID) }
-          : requested
+      const resolved = yield* withAutoCandidates({
+        model: requested,
+        candidates: input.candidates,
+        fallback: () => sessionAutoCandidates(input.sessionID),
+      })
+      const model = {
+        ...resolved,
+        candidates: resolved.candidates === undefined ? undefined : [...resolved.candidates],
+      }
 
       const trimmedArgs = input.arguments.trim()
       const displayText = trimmedArgs ? `/${input.command} ${trimmedArgs}` : `/${input.command}`
@@ -2781,7 +2809,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         yield* compaction.create({
           sessionID: input.sessionID,
           agent: currentAgent,
-          model,
+          model: input.variant === undefined ? model : { ...model, variant: input.variant },
           auto: false,
           message: displayText,
         })
@@ -2859,10 +2887,18 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         if (input.model) return Provider.parseModel(input.model)
         return yield* lastModel(input.sessionID)
       })
-      const taskModel =
-        ModelRouting.isAuto(requestedModel) && !("candidates" in requestedModel && requestedModel.candidates !== undefined)
-          ? { ...requestedModel, candidates: yield* sessionAutoCandidates(input.sessionID) }
-          : requestedModel
+      let cachedHistory: { value: string[] | undefined } | undefined
+      const historyCandidates = Effect.fnUntraced(function* () {
+        if (cachedHistory) return cachedHistory.value
+        const value = yield* sessionAutoCandidates(input.sessionID)
+        cachedHistory = { value }
+        return value
+      })
+      const taskModel = yield* withAutoCandidates({
+        model: requestedModel,
+        candidates: input.candidates,
+        fallback: historyCandidates,
+      })
 
       yield* getModel(
         taskModel.providerID,
@@ -2920,11 +2956,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           ? Provider.parseModel(input.model)
           : yield* lastModel(input.sessionID)
         : taskModel
-      const userModel =
-        ModelRouting.isAuto(subtaskUserModel) &&
-        !("candidates" in subtaskUserModel && subtaskUserModel.candidates !== undefined)
-          ? { ...subtaskUserModel, candidates: yield* sessionAutoCandidates(input.sessionID) }
-          : subtaskUserModel
+      const userModel = yield* withAutoCandidates({
+        model: subtaskUserModel,
+        candidates: input.candidates,
+        fallback: historyCandidates,
+      })
 
       yield* plugin.trigger(
         "command.execute.before",
@@ -3047,6 +3083,7 @@ export const CommandInput = Schema.Struct({
   sessionID: SessionID,
   agent: Schema.optional(Schema.String),
   model: Schema.optional(Schema.String),
+  candidates: Schema.optional(Schema.Array(Schema.String)),
   arguments: Schema.String,
   command: Schema.String,
   variant: Schema.optional(Schema.String),

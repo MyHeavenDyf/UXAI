@@ -8,11 +8,15 @@ export function pickNextSession(sessions: Session[], sessionID: string): Session
 
 /** Extract a human-readable message from an SDK error (prefers `err.data.message`, then `Error.message`). */
 export function sessionErrorMessage(err: unknown, fallback: string): string {
+  const readable = (message: string) => {
+    const stack = message.search(/\n\s+at\s/)
+    return stack === -1 ? message : message.slice(0, stack).trim()
+  }
   if (err && typeof err === "object" && "data" in err) {
     const data = (err as { data?: { message?: string } }).data
-    if (data?.message) return data.message
+    if (data?.message) return readable(data.message)
   }
-  if (err instanceof Error) return err.message
+  if (err instanceof Error) return readable(err.message)
   return fallback
 }
 

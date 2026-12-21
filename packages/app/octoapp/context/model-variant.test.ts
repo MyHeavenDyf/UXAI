@@ -3,6 +3,7 @@ import {
   cycleModelVariant,
   getAutoLabel,
   getConfiguredAgentVariant,
+  getCommandRequest,
   getLegacyModelVariant,
   getModelRequest,
   getModelVariantPreference,
@@ -441,4 +442,27 @@ test("Auto sends the visible candidate list while manual models omit it", () => 
     providerID: "p",
     modelID: "a",
   })
+})
+
+test("command requests keep the Auto candidate snapshot as a separate field", () => {
+  const auto = getModelRequest({
+    providerID: "auto",
+    modelID: "auto",
+    candidates: ["p/a", "p/b"],
+    variant: "none",
+  })
+  expect(getCommandRequest(auto)).toEqual({
+    model: "auto/auto",
+    variant: "none",
+    candidates: ["p/a", "p/b"],
+  })
+  expect(
+    getCommandRequest(getModelRequest({ providerID: "auto", modelID: "auto", candidates: [], variant: "high" })),
+  ).toEqual({ model: "auto/auto", variant: "high", candidates: [] })
+
+  const manual = getCommandRequest(
+    getModelRequest({ providerID: "p", modelID: "a", candidates: ["p/b"], variant: "high" }),
+  )
+  expect(manual).toEqual({ model: "p/a", variant: "high" })
+  expect("candidates" in manual).toBe(false)
 })

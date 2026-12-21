@@ -76,7 +76,7 @@ export const errorLayer = HttpRouter.middleware<{ handles: unknown }>()((effect)
       return Effect.succeed(
         HttpServerResponse.jsonUnsafe(
           new NamedError.Unknown({
-            message: error instanceof Error && error.stack ? error.stack : String(error),
+            message: error instanceof Error && error.message ? error.message : String(error),
           }).toObject(),
           { status: 500 },
         ),

@@ -75,6 +75,7 @@ function stubOps(opts?: { onPrompt?: (input: SessionPrompt.PromptInput) => void;
   return {
     cancel: () => Effect.void,
     resolvePromptParts: (template) => Effect.succeed([{ type: "text" as const, text: template }]),
+    autoCandidates: () => Effect.succeed(undefined),
     prompt: (input) =>
       Effect.sync(() => {
         opts?.onPrompt?.(input)
@@ -289,6 +290,7 @@ describe("tool.task", () => {
             cancelled.resolve(sessionID)
           }),
         resolvePromptParts: (template) => Effect.succeed([{ type: "text" as const, text: template }]),
+        autoCandidates: () => Effect.succeed(undefined),
         prompt: (input) =>
           Effect.promise(() => {
             ready.resolve(input)

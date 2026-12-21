@@ -1,4 +1,5 @@
 import type { Session } from "@opencode-ai/sdk/v2/client"
+import { getModelRequest } from "@/context/model-variant"
 import { getResultFromMessages } from "./json-parser"
 
 export async function autoRenameSession(input: {
@@ -7,7 +8,7 @@ export async function autoRenameSession(input: {
   directory: string
   targetSessionID: string
   userText: string
-  modelKey: { providerID: string; modelID: string } | undefined
+  modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[] } | undefined
 }): Promise<string | null> {
   const { sync, client, directory, targetSessionID, userText, modelKey } = input
   const ts = await client.session.create({ directory, agent: "title" })
@@ -20,7 +21,7 @@ export async function autoRenameSession(input: {
     await client.session.promptAsync({
       sessionID: tsid,
       agent: "title",
-      model: modelKey,
+      model: getModelRequest(modelKey).model,
       parts: [{ type: "text", text: `${userText}\n\n请务必用中文生成标题。` }],
     })
     const raw = await getResultFromMessages(sync, tsid, knownIds)

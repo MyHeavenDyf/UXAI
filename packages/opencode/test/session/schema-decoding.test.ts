@@ -327,4 +327,16 @@ describe("SessionPrompt input schemas", () => {
     expect(decode(input)).toEqual(expected)
     expect(SessionPrompt.CommandInput.zod.parse(input)).toEqual(expected)
   })
+
+  test("CommandInput preserves explicit Auto candidates, including the empty list", () => {
+    const decode = decodeUnknown(SessionPrompt.CommandInput)
+    const base = { sessionID, arguments: "", command: "ICT", model: "auto/auto" }
+    const withCandidates = { ...base, candidates: ["provider-a/model-a", "provider-b/model-b"] }
+    expect(decode(withCandidates)).toEqual(withCandidates)
+    expect(SessionPrompt.CommandInput.zod.parse(withCandidates)).toEqual(withCandidates)
+    const empty = { ...base, candidates: [] }
+    expect(decode(empty)).toEqual(empty)
+    expect(SessionPrompt.CommandInput.zod.parse(empty)).toEqual(empty)
+    expect(decode(base)).not.toHaveProperty("candidates")
+  })
 })

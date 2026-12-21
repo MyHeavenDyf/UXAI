@@ -1,6 +1,8 @@
 // SPEC-DES-013 §3.3:发起一次 DMG 评审 —— 拍快照 → 建 octo_critic 子会话 → 执行 /DMG预审(不等待)。
 // 编排与界面解耦(依赖注入),便于单测在途保护、切换对话、发起失败等分支;接线在 make/index.tsx。
 
+import { getCommandRequest, getModelRequest } from "@/context/model-variant"
+
 import {
   CRITIC_AGENT,
   CRITIC_SKILL,
@@ -12,7 +14,7 @@ import {
   type CriticSnapshot,
 } from "./critic-review"
 
-export type CriticModelKey = { providerID: string; modelID: string; variant?: string }
+export type CriticModelKey = { providerID: string; modelID: string; variant?: string; candidates?: string[] }
 
 export type CriticCommandInput = {
   sessionID: string
@@ -21,6 +23,7 @@ export type CriticCommandInput = {
   agent: string
   model: string
   variant?: string
+  candidates?: string[]
   parts: Array<{ type: "text"; text: string; synthetic: true; metadata?: Record<string, unknown> }>
 }
 
@@ -148,14 +151,16 @@ export function createCriticLauncher(deps: CriticLaunchDeps) {
         }
       }
       // 命令请求在这一轮结束时才返回,不等待:评审与主对话并行
+      const commandRequest = getCommandRequest(getModelRequest(modelKey))
       void deps
         .runCommand({
           sessionID: criticID,
           command: CRITIC_SKILL,
           arguments: criticCommandArguments(snapshot),
           agent: CRITIC_AGENT,
-          model: `${modelKey.providerID}/${modelKey.modelID}`,
-          variant: modelKey.variant,
+          model: commandRequest.model ?? `${modelKey.providerID}/${modelKey.modelID}`,
+          variant: commandRequest.variant,
+          ...(commandRequest.candidates !== undefined ? { candidates: commandRequest.candidates } : {}),
           parts,
         })
         .then((error) => {

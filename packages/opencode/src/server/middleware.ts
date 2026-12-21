@@ -38,7 +38,7 @@ export const ErrorMiddleware: ErrorHandler = (err, c) => {
     return c.json({ message: err.message }, { status: 400 })
   }
   if (err instanceof HTTPException) return err.getResponse()
-  const message = err instanceof Error && err.stack ? err.stack : err.toString()
+  const message = err instanceof Error && err.message ? err.message : err.toString()
   return c.json(new NamedError.Unknown({ message }).toObject(), {
     status: 500,
   })

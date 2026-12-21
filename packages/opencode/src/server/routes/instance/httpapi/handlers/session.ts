@@ -19,6 +19,7 @@ import { previewSession } from "@/session/share-preview"
 import { SessionCompaction } from "@/session/compaction"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
+import { ModelRouting } from "@/session/model-routing"
 import { SessionRevert } from "@/session/revert"
 import { SessionRunState } from "@/session/run-state"
 import { SessionStatus } from "@/session/status"
@@ -385,13 +386,25 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       const messages = yield* session.messages({ sessionID: ctx.params.sessionID })
       const defaultAgent = yield* agentSvc.defaultAgent()
       const currentAgent = messages.findLast((message) => message.info.role === "user")?.info.agent ?? defaultAgent
+      const requested = { providerID: ctx.payload.providerID, modelID: ctx.payload.modelID }
+      const history = ModelRouting.isAuto(requested)
+        ? messages.findLast(
+            (message) =>
+              message.info.role === "user" &&
+              ModelRouting.isAuto(message.info.model) &&
+              message.info.model.candidates !== undefined,
+          )
+        : undefined
+      const historyCandidates = history?.info.role === "user" ? history.info.model.candidates : undefined
+      const candidates = ModelRouting.isAuto(requested) ? (ctx.payload.candidates ?? historyCandidates) : undefined
 
       yield* compactSvc.create({
         sessionID: ctx.params.sessionID,
         agent: currentAgent,
         model: {
-          providerID: ctx.payload.providerID,
-          modelID: ctx.payload.modelID,
+          ...requested,
+          ...(candidates !== undefined ? { candidates: [...candidates] } : {}),
+          ...(ctx.payload.variant !== undefined ? { variant: ctx.payload.variant } : {}),
         },
         auto: ctx.payload.auto ?? false,
       })

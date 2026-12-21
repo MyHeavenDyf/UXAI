@@ -12,6 +12,8 @@ import { isOffVariant, isThinkingVariant, supportsThinking, supportsVariant } fr
 import type { LLM } from "./llm"
 
 export const AUTO = { providerID: "auto", modelID: "auto" } as const
+export const MISSING_CANDIDATES_MESSAGE = "未获取到自动模型候选列表，请重新选择自动模型或手动指定模型后重试。"
+export const EMPTY_CANDIDATES_MESSAGE = "当前没有可参与自动调度的模型，请检查模型配置及可见性。"
 const SPEED_SWITCH_RATIO = 0.2
 const SPEED_SWITCH_MIN_SAVING_MS = 2_000
 export const isAuto = (model: { providerID: string; modelID: string }) =>
@@ -352,7 +354,9 @@ export const select = (
     if (cfg.modelRouting?.enabled === false || !provider.routingModels)
       return yield* Effect.fail(new Error("Auto 选模未启用，请手动选择模型"))
     if (req.candidates === undefined)
-      return yield* Effect.fail(new Error("Auto 缺少候选范围，请重新选择模型"))
+      return yield* Effect.fail(new Error(MISSING_CANDIDATES_MESSAGE))
+    if (req.candidates.length === 0)
+      return yield* Effect.fail(new Error(EMPTY_CANDIDATES_MESSAGE))
     const snapshot = yield* provider.routingModels()
     const ctx = yield* InstanceState.context
     ModelStatus.checkRoutingScope(snapshot.scope, ctx)
@@ -384,7 +388,9 @@ export const validate = (
     if (cfg.modelRouting?.enabled === false || !provider.routingModels)
       return yield* Effect.fail(new Error("Auto 选模未启用，请手动选择模型"))
     if (req.candidates === undefined)
-      return yield* Effect.fail(new Error("Auto 缺少候选范围，请重新选择模型"))
+      return yield* Effect.fail(new Error(MISSING_CANDIDATES_MESSAGE))
+    if (req.candidates.length === 0)
+      return yield* Effect.fail(new Error(EMPTY_CANDIDATES_MESSAGE))
     const snapshot = yield* provider.routingModels()
     const ctx = yield* InstanceState.context
     ModelStatus.checkRoutingScope(snapshot.scope, ctx)

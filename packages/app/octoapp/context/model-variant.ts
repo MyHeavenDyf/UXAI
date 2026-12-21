@@ -60,6 +60,17 @@ export function getModelRequest(selection: (AgentModel & { variant?: string }) |
   }
 }
 
+export function getCommandRequest(request: ReturnType<typeof getModelRequest>) {
+  const model = request.model
+  return {
+    model: model ? `${model.providerID}/${model.modelID}` : undefined,
+    variant: request.variant,
+    ...(model?.providerID === "auto" && model.modelID === "auto" && model.candidates !== undefined
+      ? { candidates: model.candidates }
+      : {}),
+  }
+}
+
 export function getModelVariantPreference(model: string | undefined, previous: string | undefined, legacy?: string) {
   return model ?? previous ?? legacy ?? "none"
 }
