@@ -8,7 +8,7 @@ import { useLayout } from "@/context/layout"
 import { useSync } from "@/context/sync"
 import { useLanguage } from "@/context/language"
 import { useProviders } from "@/hooks/use-providers"
-import { getSessionContextMetrics } from "@/components/session/session-context-metrics"
+import { getOffVariantNotice, getSessionContextMetrics } from "@/components/session/session-context-metrics"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { createSessionTabs } from "@/pages/session/helpers"
 
@@ -54,6 +54,13 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
 
   const metrics = createMemo(() => getSessionContextMetrics(messages(), providers.all()))
   const context = createMemo(() => metrics().context)
+  const offNotice = createMemo(() =>
+    getOffVariantNotice({
+      messages: messages(),
+      message: context()?.message,
+      providers: providers.all(),
+    }),
+  )
   const cost = createMemo(() => {
     return usd().format(metrics().totalCost)
   })
@@ -96,6 +103,15 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
         <span class="text-text-invert-strong">{cost()}</span>
         <span class="text-text-invert-base">{language.t("context.usage.cost")}</span>
       </div>
+      <Show when={offNotice()}>
+        {(notice) => (
+          <div class="text-text-invert-base">
+            {language.t(
+              notice() === "off-unsupported" ? "context.variant.offUnsupported" : "context.variant.modelDefault",
+            )}
+          </div>
+        )}
+      </Show>
     </div>
   )
 

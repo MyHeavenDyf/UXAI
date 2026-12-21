@@ -17,6 +17,8 @@ type VariantInput = {
   variants: string[]
   selected: string | null | undefined
   configured?: string
+  /** Auto 模型保留 Off 的独立语义；手动模型保持原有就近匹配行为。 */
+  preserveOff?: boolean
 }
 
 export function getReasoningOptions(variants: string[]) {
@@ -131,10 +133,10 @@ export function resolveModelVariant(input: VariantInput) {
   const options = getReasoningOptions(input.variants)
   const variants = options.flatMap((option) => (option.variant ? [option.variant] : []))
   if (variants.length === 0) return undefined
-  const selected = input.selected
-  if (selected === null || selected === undefined) return variants[0]
-  // Off 是独立语义：模型不支持关闭时不得按距离升级为思考档位。
-  if (selected === "none" || selected === "off") return options.find((option) => option.label === "Off")?.variant
+  const selected = input.selected ?? "none"
+  if (input.preserveOff && (selected === "none" || selected === "off")) {
+    return options.find((option) => option.label === "Off")?.variant
+  }
   if (variants.includes(selected)) return selected
   const rank = (value: string) => {
     if (["none", "off"].includes(value)) return 0

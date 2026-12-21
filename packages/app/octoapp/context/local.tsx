@@ -451,10 +451,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         configured,
         selected,
         current() {
+          const item = current()
           return resolveModelVariant({
             variants: this.list(),
             selected: this.selected(),
             configured: this.configured(),
+            preserveOff: item?.provider.id === "auto" && item?.id === "auto",
           })
         },
         list() {
@@ -487,10 +489,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         cycle() {
           const items = this.list()
           if (items.length === 0) return
+          const item = current()
           const next = cycleModelVariant({
             variants: items,
             selected: this.selected(),
             configured: this.configured(),
+            preserveOff: item?.provider.id === "auto" && item?.id === "auto",
           })
           if (next === undefined) return
           this.set(next)

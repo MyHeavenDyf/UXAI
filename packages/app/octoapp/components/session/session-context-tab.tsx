@@ -10,11 +10,12 @@ import { StickyAccordionHeader } from "@opencode-ai/ui/sticky-accordion-header"
 import { File } from "@opencode-ai/ui/file"
 import { Markdown } from "@opencode-ai/ui/markdown"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
+import { Tooltip } from "@opencode-ai/ui/tooltip"
 import type { Message, Part, UserMessage } from "@opencode-ai/sdk/v2/client"
 import { useLanguage } from "@/context/language"
 import { useProviders } from "@/hooks/use-providers"
 import { useSessionLayout } from "@/pages/session/session-layout"
-import { getSessionContextMetrics } from "./session-context-metrics"
+import { getOffVariantNotice, getSessionContextMetrics } from "./session-context-metrics"
 import { estimateSessionContextBreakdown, type SessionContextBreakdownKey } from "./session-context-breakdown"
 import { createSessionContextFormatter } from "./session-context-format"
 
@@ -172,6 +173,14 @@ export function SessionContextTab() {
     return c.modelLabel
   })
 
+  const offNotice = createMemo(() =>
+    getOffVariantNotice({
+      messages: messages(),
+      message: ctx()?.message,
+      providers: providers.all(),
+    }),
+  )
+
   const breakdown = createMemo(
     on(
       () => [ctx()?.message.id, ctx()?.input, messages().length, systemPrompt()],
@@ -200,7 +209,24 @@ export function SessionContextTab() {
     { label: "context.stats.session", value: () => info()?.title ?? params.id ?? "—" },
     { label: "context.stats.messages", value: () => counts().all.toLocaleString(language.intl()) },
     { label: "context.stats.provider", value: providerLabel },
-    { label: "context.stats.model", value: modelLabel },
+    {
+      label: "context.stats.model",
+      value: () => (
+        <Show when={offNotice()} fallback={modelLabel()}>
+          {(notice) => (
+            <Tooltip
+              value={language.t(
+                notice() === "off-unsupported"
+                  ? "context.variant.offUnsupported"
+                  : "context.variant.modelDefault",
+              )}
+            >
+              <span>{modelLabel()}</span>
+            </Tooltip>
+          )}
+        </Show>
+      ),
+    },
     { label: "context.stats.limit", value: () => formatter().number(ctx()?.limit) },
     { label: "context.stats.totalTokens", value: () => formatter().number(ctx()?.total) },
     { label: "context.stats.usage", value: () => formatter().percent(ctx()?.usage) },

@@ -506,6 +506,8 @@ export const dict = {
   "context.usage.tokens": "Tokens",
   "context.usage.usage": "Usage",
   "context.usage.cost": "Cost",
+  "context.variant.offUnsupported": "This model does not support disabling thinking; the model default setting is used.",
+  "context.variant.modelDefault": "This model's thinking behavior is determined by the model's default setting.",
   "context.usage.clickToView": "Click to view context",
   "context.usage.view": "View context usage",
 

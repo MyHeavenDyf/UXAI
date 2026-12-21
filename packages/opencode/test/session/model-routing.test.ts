@@ -710,4 +710,50 @@ describe("Auto reasoning preference", () => {
       ),
     ).toHaveLength(0)
   })
+
+  const cold: ModelRouting.Health = {
+    ...healthy,
+    performanceFresh: false,
+    ttftMs: null,
+    tokensPerSecond: null,
+    sampleCount: 0,
+  }
+
+  test("seeded first-selection exploration cannot override an explicit matching variant", () => {
+    const list = [reasoningModel("a", { max: {} }), ProviderTest.model({ id: ModelID.make("b") })]
+    for (const seed of ["ses_1", "ses_2", "ses_3", "ses_4", "ses_5", "ses_6", "ses_7", "ses_8"]) {
+      expect(rankWith(list, { ...reqWith("max"), seed }, () => cold)[0].model.id).toBe(ModelID.make("a"))
+    }
+  })
+
+  test("seeded first-selection exploration preserves High and Low matches", () => {
+    for (const variant of ["high", "low"]) {
+      const list = [reasoningModel("a", { [variant]: {} }), ProviderTest.model({ id: ModelID.make("b") })]
+      for (const seed of ["ses_1", "ses_2", "ses_3"]) {
+        expect(rankWith(list, { ...reqWith(variant), seed }, () => cold)[0].model.id).toBe(ModelID.make("a"))
+      }
+    }
+  })
+
+  test("seeded exploration still degrades normally when no candidate matches the target variant", () => {
+    const list = [reasoningModel("a", { high: {} }), ProviderTest.model({ id: ModelID.make("b") })]
+    const result = rankWith(list, { ...reqWith("max"), seed: "ses_1" }, () => cold)
+    expect(result).toHaveLength(2)
+    expect(result[0].model.id).toBe(ModelID.make("b"))
+    expect(result.every((item) => !item.variantSupported)).toBe(true)
+  })
+
+  test("seeded Off keeps an off-capable model and stays usable when none can disable thinking", () => {
+    const capable = [reasoningModel("a", { none: {}, high: {} }), ProviderTest.model({ id: ModelID.make("b") })]
+    expect(rankWith(capable, { ...reqWith("none"), seed: "ses_1" }, () => cold)[0].variantSupported).toBe(true)
+    const incapable = [reasoningModel("a", { high: {}, max: {} }), reasoningModel("b", { high: {}, max: {} })]
+    const result = rankWith(incapable, { ...reqWith("none"), seed: "ses_1" }, () => cold)
+    expect(result).toHaveLength(2)
+    expect(result.every((item) => !item.variantSupported)).toBe(true)
+  })
+
+  test("unspecified variant keeps the original cold-start exploration behavior", () => {
+    const list = [reasoningModel("a", { max: {} }), ProviderTest.model({ id: ModelID.make("b") })]
+    expect(rankWith(list, { ...req, seed: "ses_1" }, () => cold)[0].model.id).toBe(ModelID.make("b"))
+  })
 })

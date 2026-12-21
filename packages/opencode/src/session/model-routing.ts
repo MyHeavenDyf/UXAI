@@ -228,9 +228,16 @@ function explore(
   first: boolean,
   kind: SpeedKind | undefined,
   inputTokens: number,
+  variant?: string,
 ) {
   if (!seed || !first || !sorted.length || kind === undefined || inputTokens > 16_000) return sorted
-  const green = sorted.filter((item) => item.tier < 2 && !item.suspectedSlow)
+  // 用户明确指定档位且存在匹配候选时，首次探索只能在匹配范围内进行，
+  // 不能把已满足档位约束的首选模型替换成不匹配的模型。
+  const scope =
+    variant && sorted.some((item) => item.variantSupported)
+      ? sorted.filter((item) => item.variantSupported)
+      : sorted
+  const green = scope.filter((item) => item.tier < 2 && !item.suspectedSlow)
   const accumulable = green.filter((item) => !item.model.capabilities.reasoning)
   if (!accumulable.length) return sorted
   if (accumulable.some((item) => item.ect !== null || item.ttftFallback !== null)) return sorted
@@ -317,7 +324,7 @@ function sortPool(
     }
   }
   if (current) return result
-  return explore(result, req.seed, attempted.size === 0, kind, req.inputTokens)
+  return explore(result, req.seed, attempted.size === 0, kind, req.inputTokens, req.variant)
 }
 
 export const select = (
