@@ -1,5 +1,6 @@
 import { createEffect, createSignal, type JSX } from "solid-js"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { useGlobalSidebar } from "@/context/global-sidebar"
 import { GroupedSidebar } from "@/components/grouped-sidebar"
 import { disableIframesDuringDrag } from "@/utils/iframe-drag"
 import { useProjectDir } from "@/hooks/use-project-dir"
@@ -8,6 +9,7 @@ import { tracker } from "@/utils/tracker"
 import { trackInsight } from "./utils/interaction-tracking"
 import type { Session } from "@opencode-ai/sdk/v2/client"
 import { MakeSidebarV2 } from "@/pages/make/sidebar-v2"
+import { useConversationEntry } from "@/hooks/use-conversation-entry"
 
 export const SIDEBAR_WIDTH_KEY = "octo:insight:sidebar-width"
 export const SIDEBAR_MIN_W = 200
@@ -27,6 +29,8 @@ export function InsightSidebar(props: { top?: JSX.Element; bottom?: JSX.Element;
   const [width, setWidth] = createSignal(initialSidebarWidth())
   const globalSDK = useGlobalSDK()
   const projectDir = useProjectDir()
+  const sidebar = useGlobalSidebar()
+  const conversation = useConversationEntry("insight", "/insight")
   // 定时执行会话 → 尾部「定时任务」分区(history + "Scheduled: " 标题前缀分类)
   const { isScheduledSession } = useScheduleSessions(() => projectDir() || undefined)
 
@@ -121,6 +125,18 @@ export function InsightSidebar(props: { top?: JSX.Element; bottom?: JSX.Element;
         buildDeleteFallback={() => "/insight"}
         sectionTitle="最近"
         newButtonText="新建对话"
+        onNewSession={() => {
+          conversation.startNewCurrent()
+          return false
+        }}
+        onNewSessionInGroup={(group) => {
+          conversation.startNew({
+            projectId: sidebar.projectByPath(projectDir() || "")?.id,
+            directory: projectDir() || undefined,
+            groupId: group.id,
+          })
+          return true
+        }}
         trackerModule="insight"
         isScheduledSession={isScheduledSession}
         trackLoadMoreRequest={false}

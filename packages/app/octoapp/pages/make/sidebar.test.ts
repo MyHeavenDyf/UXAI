@@ -36,10 +36,10 @@ describe("M4 old sidebar compatibility bridge", () => {
     expect(SRC).not.toContain("usePlatform")
   })
 
-  test("old composer restores server new and session drafts even when V2 is disabled", () => {
-    expect(PAGE).toContain("persistNewDraft")
-    expect(PAGE).toContain("queueNewDraftSave")
-    expect(PAGE).toContain("serverNewDraftGroupId")
+  test("old composer restores new and session drafts through the shared draft queue even when V2 is disabled", () => {
+    expect(PAGE).toContain("enqueueDraftSave")
+    expect(PAGE).toContain("draftSaver")
+    expect(PAGE).toContain("setDraftQueueState")
     expect(PAGE).not.toContain('sidebar.enabled("make")')
   })
 })
@@ -50,32 +50,54 @@ describe("M4 old composer server draft closure", () => {
     expect(PAGE).toContain("serverAttachmentToOld")
     expect(PAGE).toContain("addDraftAttachment")
     expect(PAGE).toContain("removeDraftAttachment")
-    expect(PAGE).toContain("draft.attachments")
+    expect(PAGE).toContain("snapshot.attachments")
   })
 
   test("old Insight composer syncs session draft text and attachments with the server draft", () => {
-    expect(INSIGHT).toContain("serverDraftId")
+    expect(INSIGHT).toContain("enqueueDraftSave")
+    expect(INSIGHT).toContain("draftSaver")
     expect(INSIGHT).toContain("syncServerAttachments")
     expect(INSIGHT).toContain("serverAttachmentToOld")
     expect(INSIGHT).toContain("addDraftAttachment")
     expect(INSIGHT).toContain("removeDraftAttachment")
-    expect(INSIGHT).toContain("draft.attachments")
+    expect(INSIGHT).toContain("snapshot.attachments")
     expect(INSIGHT).toContain("useGlobalSidebar")
   })
 })
 
-
-describe("V1 new-draft project isolation and cleanup flush", () => {
-  test("new draft localStorage is keyed by the current project directory", () => {
-    expect(PAGE).toContain('__draft__:${projectDir() ?? ""}')
-    expect(PAGE).toContain("defaultProject.path")
+describe("V1 draft identity, local compatibility and cleanup flush", () => {
+  test("new draft storage uses the explicit draft id, not the latest project draft", () => {
+    expect(PAGE).toContain("draftStorageKey")
+    expect(PAGE).toContain("readLastDraftId")
+    expect(PAGE).toContain("readLegacyDraft")
+    expect(PAGE).not.toContain("projectId: project.id, limit: 1")
+    expect(INSIGHT).not.toContain("projectId: project.id, limit: 1")
   })
 
   test("pending server drafts are flushed on unmount/switch", () => {
-    expect(PAGE).toContain("persistNewDraft(json, serverDraftGeneration, project)")
-    expect(PAGE).toContain("persistServerDraft(params.id, json, serverDraftGeneration)")
-    expect(PAGE).toContain("serverDraftProjectPath")
-    expect(PAGE).toContain("flushNewDraft(project, previousJson")
-    expect(PAGE).toContain("flushServerDraft(prevId, previousJson")
+    expect(PAGE).toContain("onCleanup(() => {")
+    expect(PAGE).toContain("flushDraft(draftStorageKey")
+    expect(PAGE).toContain("enqueueDraftSave(snapshot, draftSaver, 0)")
+    expect(INSIGHT).toContain("flushDraft(draftStorageKey")
+    expect(INSIGHT).toContain("enqueueDraftSave(snapshot, draftSaver, 0)")
+  })
+})
+
+describe("T35 V1 compatibility when the V2 switch is off", () => {
+  const MAKE_SIDEBAR = readFileSync(join(import.meta.dir, "sidebar.tsx"), "utf8")
+  const INSIGHT_SIDEBAR = readFileSync(join(import.meta.dir, "../insight/sidebar.tsx"), "utf8")
+  const GROUPED = readFileSync(join(import.meta.dir, "../../components/grouped-sidebar.tsx"), "utf8")
+
+  test("V1 make/insight sidebars use the shared explicit-entry hook", () => {
+    expect(MAKE_SIDEBAR).toContain('useConversationEntry("make", "/make")')
+    expect(INSIGHT_SIDEBAR).toContain('useConversationEntry("insight", "/insight")')
+    expect(MAKE_SIDEBAR).toContain("onNewSessionInGroup")
+    expect(INSIGHT_SIDEBAR).toContain("onNewSessionInGroup")
+  })
+
+  test("V1 group menu delegates to the shared entry before its legacy fallback", () => {
+    expect(GROUPED).toContain("props.onNewSessionInGroup?.(group) === true")
+    expect(GROUPED).toContain("setNewConversation(")
+    expect(GROUPED).toContain("setPendingGroup(")
   })
 })

@@ -121,3 +121,11 @@
 - 修复 P0-3：V1 unmount/项目切换/会话切换 flush 新建与服务端草稿；应用退出仍以 localStorage 兜底。
 - 修复 P0-1：未路由的 V2 新建页首条消息 ID 改为有序生成器。
 - 验证：app 29 pass/0 fail；opencode prompt 74/3（3 个 loop/cancel 超时，隔离 1/2；新增精确查询用例通过）；两端 typecheck。
+
+## PR #1308 最新代码专项修复（2026-12-21）
+
+- P0-1：统一 `useConversationEntry` 新建/草稿入口，V2 项目菜单补齐“新建对话”，V1 旧侧栏复用；发送前校验目标目录/项目归属，分组绑定可重试；自评审修复快速连续入口时旧路由误清最新 intent。
+- P0-2：V1 Make/Insight 草稿控制器按 draftId 精确恢复与保存；同项目/分组多草稿；空草稿不落历史；旧 localStorage 兼容；服务端 DB 多草稿与 revision 冲突测试通过。
+- P0-3：不可变快照、独立保存队列、切换/卸载立即 flush、pagehide/visibilitychange 兜底、附件随快照；不再依赖多个 Effect 顺序与首个 defer 恢复。
+- 验证：app 59 pass/0 fail（声明 8 个测试文件）；opencode `test/sidebar/draft.test.ts` 10 pass/0 fail；两端 typecheck；T39 50 项目 × 100 会话无额外全量查询。
+- 未完成：Electron/CDP 与完整 V1 MakePage 真实路由集成测试；T35 仍含源码兼容守卫；T28/T30/T37 实际会话创建与产物目录端到端未自动化。

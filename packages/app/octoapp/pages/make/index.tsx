@@ -34,6 +34,7 @@ import { InlineInput } from "@opencode-ai/ui/inline-input"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useCommand } from "@/context/command"
 import {
+  batch,
   createEffect,
   createMemo,
   createResource,
@@ -51,11 +52,12 @@ import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
 import { compressImageWithNotice, ImageCompressNotice } from "@/components/image-compress-notice"
 import { closePrototypePanels } from "./utils/prototype-utils"
 import { createStore, produce } from "solid-js/store"
-import { useLocation, useNavigate, useParams } from "@solidjs/router"
+import { useLocation, useNavigate, useParams, useSearchParams } from "@solidjs/router"
 import { useGlobalSync } from "@/context/global-sync"
 import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSidebar } from "@/context/global-sidebar"
+import { useServer } from "@/context/server"
 import { SDKProvider, useSDK } from "@/context/sdk"
 import { Identifier } from "@/utils/id"
 import { captureSourceSnapshot, redactDeliveryError, type SourceBaseline } from "./utils/fastui-delivery-notice"
@@ -87,7 +89,33 @@ import { DialogCreateGroup } from "@/components/dialog-create-group"
 import { SessionContextMenu } from "@/components/session-context-menu"
 import { useSharedSessionImportContext } from "@/components/shared-session-import-context"
 import { kindOf } from "@/components/workspace-switcher"
-import { useMakeGroupsContext, consumePendingGroup, clearPendingGroup } from "@/context/make-groups"
+import { useMakeGroupsContext, consumePendingGroup, clearPendingGroup, setPendingGroup } from "@/context/make-groups"
+import {
+  clearConversationIntent,
+  createDraftId,
+  currentConversationIntent,
+} from "@/utils/conversation-intent"
+import {
+  readLastDraftId,
+  readLegacyDraft,
+  readStoredDraft,
+  removeStoredDraft,
+  writeLastDraftId,
+  writeStoredDraft,
+  type StoredDraftAttachment,
+} from "@/utils/draft-storage"
+import {
+  enqueueDraftSave,
+  flushDraft,
+  getDraftQueueState,
+  markDraftConflict,
+  setDraftQueueState,
+  type DraftSaver,
+  type DraftSnapshot,
+} from "@/utils/draft-queue"
+import { useConversationEntry } from "@/hooks/use-conversation-entry"
+import { mapSessionToGroupWithRetry } from "@/utils/session-group-retry"
+import { resolveConversationSendTarget } from "@/utils/conversation-send-target"
 import { getMappingStore } from "@/hooks/use-session-groups"
 import { DialogPreviewUnavailable } from "./components/dialog-preview-unavailable"
 import { directoryHeader } from "@/utils/headers"
@@ -194,6 +222,7 @@ export default function MakePage() {
   const layout = useLayout()
   const projectDir = useProjectDir({ mode: "project" })
   const params = useParams<{ id?: string }>()
+  const [searchParams] = useSearchParams<{ draft?: string }>()
   const navigate = useNavigate()
   
   let lastProjectDir: string | undefined
@@ -201,7 +230,15 @@ export default function MakePage() {
   createEffect(() => {
     const dir = projectDir()
     if (lastProjectDir && dir && lastProjectDir !== dir && params.id && layout.lastSessionPerTab.make(dir) !== params.id) {
-      navigate("/make", { replace: true })
+      // An explicit new/draft entry is already navigating to its own draft URL;
+      // don't replace it with the bare route and lose the target. Ignore a
+      // stale intent from a different directory (manual project switch).
+      const intent = currentConversationIntent("make")
+      const explicitEntry =
+        !!intent &&
+        (!intent.directory || intent.directory === dir) &&
+        (intent.mode === "new" || intent.mode === "draft")
+      if (!explicitEntry && !searchParams.draft) navigate("/make", { replace: true })
     }
     lastProjectDir = dir
   })
@@ -240,11 +277,14 @@ function MakeContent() {
   const [lastOpenedPopover, setLastOpenedPopover] = createSignal<"addon" | "model">()
   useSharedSessionImportContext("design")
   const params = useParams<{ id?: string }>()
+  const [searchParams] = useSearchParams<{ draft?: string; groupId?: string; projectId?: string }>()
   const navigate = useNavigate()
   const location = useLocation()
+  const conversation = useConversationEntry("make", "/make")
   const command = useCommand()
   const sync = useSync()
   const sidebar = useGlobalSidebar()
+  const server = useServer()
   const layout = useLayout()
   const ml = useMakeLayout()
   const language = useLanguage()
@@ -298,6 +338,12 @@ function MakeContent() {
   lastMakeDir = sdk.directory
   onMount(() => {
     if (prevMakeDir === undefined || prevMakeDir === sdk.directory || !params.id || layout.lastSessionPerTab.make(sdk.directory) === params.id) return
+    const intent = currentConversationIntent("make")
+    const explicitEntry =
+      !!intent &&
+      (!intent.directory || intent.directory === sdk.directory) &&
+      (intent.mode === "new" || intent.mode === "draft")
+    if (explicitEntry || searchParams.draft) return
     navigate("/make", { replace: true })
   })
 
@@ -875,28 +921,17 @@ const sessionMessagesLoaded = createMemo(() => {
     ),
   )
 
-  // session 切换时清空附件（发送消息清空由 sendMessage 自身负责,见 2223 行）
-  // 同时关闭 prototype 局部编辑浮层（mask/属性编辑器/右键菜单）：它们是挂在
-  // ResultViewer 层级的单例,不随 tab 卸载而消失,需显式关闭。
+  // 附件与输入草稿由下方的 draft controller 按目标统一恢复/清空，这里只处理
+  // 与草稿无关的切换副作用，避免多个 params.id Effect 之间依赖执行顺序。
   // Fix 6: setDeltaLog([]) 也在 session 切换时清空,而非每次 store 更新时。
   createEffect(on(() => params.id, () => {
-    setAttachments([])
     setDeltaLog([])
     closePrototypePanels()
   }, { defer: true }))
 
-  // 「添加至新会话区」:文件管理(仅会话视图可见)把文件带去新建对话界面挂附件。
-  // 时序关键:上面 effect 在 params.id 变化时清空 attachments,所以必须先导航后添加——
-  // 暂存文件,导航落地后由本 effect 补挂。本 effect 声明在清空 effect 之后,
-  // Solid 按创建顺序执行,同一批次内先清空、再补上,不会被清掉。
+  // 「添加至新会话区」:文件管理把文件带去新建对话界面挂附件。文件暂存后由
+  // draft controller 在目标加载完成后补挂，不再依赖与清空 Effect 的先后顺序。
   let pendingNewSessionFile: ArtifactFile | undefined
-  createEffect(on(() => params.id, (id) => {
-    const file = pendingNewSessionFile
-    if (!id && file) {
-      pendingNewSessionFile = undefined
-      void addArtifactToSession(file)
-    }
-  }, { defer: true }))
 
   createEffect(on(() => params.id, (id) => {
     if (id) clearPendingGroup(groupsCtx?.namespace ?? "make")
@@ -2396,7 +2431,6 @@ const sessionMessagesLoaded = createMemo(() => {
       }))
   })
 
-  const PROMPT_KEY_PREFIX = "octo:make:prompt:"
 
   createEffect(on(() => params.id, (id) => {
     if (!id) return
@@ -2417,62 +2451,85 @@ const sessionMessagesLoaded = createMemo(() => {
     // 用户点卡片时再当场取服务。后台跑着的对话用户未必点开过,按进会话来挂会漏。
   }))
 
-  // 保存/加载 prompt 为 ProseMirror doc JSON（含 mention chip 完整 attrs）
-  // 新建对话（无 sid）按当前项目目录隔离 localStorage 草稿；旧全局 __draft__ 仅作为默认工作区迁移兜底。
-  function promptStorageKey(sessionId: string | undefined) {
-    if (sessionId) return PROMPT_KEY_PREFIX + sessionId
-    return `${PROMPT_KEY_PREFIX}__draft__:${projectDir() ?? ""}`
+  // ── Draft controller ───────────────────────────────────────────────────
+  // One controller owns the current draft identity, the immutable snapshot
+  // handed to the save queue, and the async load that fills the composer.
+  // Explicit entries resolve a draftId before navigation; no code path reads
+  // "the latest draft of the project" to decide where to save.
+  const PROMPT_KEY_PREFIX = "octo:make:prompt:"
+  // promptDoc: ProseMirror doc JSON, authoritative for the composer.
+  const [promptDoc, setPromptDoc] = createSignal<any>(undefined)
+  type MakeDraftTarget = {
+    sessionId?: string
+    draftId: string
+    projectId?: string
+    groupId?: string
+    directory?: string
+    explicit: boolean
+    explicitDraft: boolean
+    intentSeq?: number
+    generation: number
+    loading: boolean
+    blocked: boolean
+    lastDoc?: any
+    lastAttachments?: Attachment[]
   }
-  function loadDocJSONFromStorage(sessionId: string | undefined): any {
-    const key = promptStorageKey(sessionId)
-    let raw = localStorage.getItem(key)
-    if (!raw && !sessionId) {
-      const legacy = localStorage.getItem(PROMPT_KEY_PREFIX + "__draft__")
-      if (legacy && projectDir() === sidebar.bootstrap()?.defaultProject.path) raw = legacy
-    }
-    if (!raw) return undefined
-    if (raw.startsWith("{")) {
-      try { return JSON.parse(raw).doc } catch { return undefined }
-    }
-    // 旧字符串格式迁移
-    return docJSONFromPlainText(raw)
+
+  function draftStorageKey(target: { sessionId?: string; draftId: string }) {
+    if (target.sessionId) return PROMPT_KEY_PREFIX + target.sessionId
+    return `${PROMPT_KEY_PREFIX}draft:${target.draftId}`
   }
-  function saveDocJSONToStorage(sessionId: string | undefined, docJSON: any) {
-    const key = promptStorageKey(sessionId)
-    if (docJSON?.content?.length) {
-      localStorage.setItem(key, JSON.stringify({ v: 2, doc: docJSON }))
-    } else {
-      localStorage.removeItem(key)
+
+  function projectPathById(id: string | undefined) {
+    if (!id) return undefined
+    const boot = sidebar.bootstrap()
+    if (!boot) return undefined
+    return [boot.defaultProject, ...boot.projects].find((project) => project?.id === id)?.path
+  }
+
+  function projectIdByPath(path: string | undefined) {
+    if (!path) return undefined
+    return sidebar.projectByPath(path)?.id
+  }
+
+  function serializeAttachment(a: Attachment): StoredDraftAttachment {
+    return {
+      id: a.id,
+      filename: a.filename,
+      mime: a.mime,
+      size: a.size,
+      status: a.status,
+      source: a.source,
+      url: a.url,
+      previewUrl: a.previewUrl,
+      path: a.path,
+      kind: a.kind,
     }
   }
 
-  // promptDoc: ProseMirror doc JSON，权威源（持久化用）
-  const [promptDoc, setPromptDoc] = createSignal<any>(loadDocJSONFromStorage(params.id))
-  let currentSessionIdForPrompt: string | undefined = params.id
-  // doc 变化时立即保存到当前 session
-  createEffect(on(promptDoc, (json) => {
-    saveDocJSONToStorage(currentSessionIdForPrompt, json)
-  }, { defer: true }))
-  // 切换 session：加载新 doc + 让 editor 重建
-  createEffect(on(() => params.id, (newId) => {
-    currentSessionIdForPrompt = newId
-    const json = loadDocJSONFromStorage(newId)
-    setPromptDoc(json)
-    requestAnimationFrame(() => {
-      const ref = proseMirrorRef1?.isAlive() ? proseMirrorRef1 : (proseMirrorRef2?.isAlive() ? proseMirrorRef2 : undefined)
-      if (ref) {
-        ref.replaceDoc(json ?? { type: "doc", content: [{ type: "paragraph" }] })
-      }
-    })
-  }, { defer: true }))
-  let serverDraftId: string | undefined
-  let serverDraftProjectPath: string | undefined
-  let serverDraftRevision: number | undefined
-  let serverNewDraftGroupId: string | undefined
-  let serverDraftGeneration = 0
-  let serverDraftHydrating = false
-  let serverDraftTimer: ReturnType<typeof setTimeout> | undefined
-  let serverDraftConflict = false
+  function restoreAttachment(a: StoredDraftAttachment): Attachment {
+    return {
+      id: a.id ?? createDraftId(),
+      filename: a.filename,
+      mime: a.mime ?? "application/octet-stream",
+      size: a.size ?? 0,
+      status: "done",
+      source: a.source === "local" ? "local" : a.source === "pending" ? "pending" : "external",
+      url: a.url,
+      previewUrl: a.previewUrl,
+      path: a.path,
+      kind: a.kind as Attachment["kind"],
+    }
+  }
+
+  function serverDraftText(json: any) {
+    if (!json) return ""
+    try {
+      return getDocTextWithMentions(docFromJSON(json)).replace(/\u200b/g, "")
+    } catch {
+      return ""
+    }
+  }
 
   function serverAttachmentToOld(a: {
     id: string
@@ -2499,10 +2556,53 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  async function syncServerAttachments(draftId: string, generation: number) {
-    const local = attachments().filter((a) => a.status === "done" && a.path)
+  let currentTarget: MakeDraftTarget | undefined
+  let draftTargetGeneration = 0
+  let draftTargetKey = ""
+  let draftDisposed = false
+  let applyingRemote = false
+
+  function makeDraftSnapshot(target: MakeDraftTarget, doc: any, atts: Attachment[]): DraftSnapshot {
+    const text = serverDraftText(doc)
+    const stored = atts.filter((a) => a.status === "done").map(serializeAttachment)
+    return {
+      key: draftStorageKey(target),
+      scope: "make",
+      draftId: target.draftId,
+      sessionId: target.sessionId,
+      projectId: target.projectId,
+      groupId: target.groupId,
+      directory: target.directory,
+      revision: getDraftQueueState(draftStorageKey(target))?.revision,
+      persisted: getDraftQueueState(draftStorageKey(target))?.persisted,
+      content: { text, files: [], doc },
+      previewText: text.slice(0, 200),
+      nonEmpty: text.trim().length > 0 || stored.length > 0,
+      attachments: stored,
+      generation: target.generation,
+      at: Date.now(),
+    }
+  }
+
+  function writeSnapshotLocal(snapshot: DraftSnapshot, pending: boolean) {
+    const state = getDraftQueueState(snapshot.key)
+    writeStoredDraft(snapshot.key, {
+      draftId: snapshot.draftId,
+      sessionId: snapshot.sessionId,
+      projectId: snapshot.projectId,
+      groupId: snapshot.groupId,
+      directory: snapshot.directory,
+      revision: state?.revision ?? snapshot.revision,
+      content: snapshot.content,
+      attachments: snapshot.attachments,
+      pending,
+      at: snapshot.at,
+    })
+  }
+
+  async function syncServerAttachments(snapshot: DraftSnapshot, draftId: string) {
+    const local = (snapshot.attachments as StoredDraftAttachment[]).filter((a) => a.status === "done" && a.path)
     const draft = await sidebar.getDraft(draftId)
-    if (generation !== serverDraftGeneration) return
     const server = draft.attachments ?? []
     const serverPaths = new Set(server.map((a) => a.originalPath).filter(Boolean))
     for (const attachment of local) {
@@ -2514,434 +2614,471 @@ const sessionMessagesLoaded = createMemo(() => {
         mime: attachment.mime,
         kind: attachment.kind,
       })
-      if (generation !== serverDraftGeneration) return
     }
     const localPaths = new Set(local.map((a) => a.path))
     for (const attachment of server) {
       if (!attachment.originalPath || localPaths.has(attachment.originalPath)) continue
       await sidebar.removeDraftAttachment(draftId, attachment.id)
-      if (generation !== serverDraftGeneration) return
     }
   }
 
-  function serverDraftText(json: any) {
-    if (!json) return ""
-    try {
-      return getDocTextWithMentions(docFromJSON(json)).replace(/\u200b/g, "")
-    } catch {
-      return ""
-    }
+  const draftSaver: DraftSaver = {
+    save: async (snapshot, state) => {
+      const saved = await sidebar.saveDraft(snapshot.draftId, {
+        scope: "make",
+        projectId: snapshot.projectId,
+        groupId: snapshot.groupId,
+        sessionId: snapshot.sessionId,
+        content: snapshot.content,
+        previewText: snapshot.previewText,
+        baseRevision: state.revision,
+        nonEmpty: snapshot.nonEmpty,
+      })
+      await syncServerAttachments(snapshot, saved.id)
+      return { id: saved.id, revision: Number(saved.revision) }
+    },
+    onConflict: () => {
+      showOctoToast({
+        title: "草稿已在其他位置更新",
+        description: "当前输入已保留在本地，请复制后刷新重试",
+        variant: "error",
+      })
+    },
+    onError: (_snapshot, error) => {
+      const info = sidebarErrorInfo(error)
+      if (info.code === "DRAFT_TARGET_INVALID") {
+        showOctoToast({
+          title: "草稿保存失败",
+          description: info.message ?? "目标项目或分组不可用",
+          variant: "error",
+        })
+      }
+    },
   }
 
-  function applyServerDoc(doc: any, generation: number) {
-    if (!doc) {
-      if (generation === serverDraftGeneration) serverDraftHydrating = false
-      return
-    }
-    serverDraftHydrating = true
-    setPromptDoc(doc)
-    const finish = () => {
-      if (generation === serverDraftGeneration) serverDraftHydrating = false
-    }
-    const fallback = setTimeout(finish, 300)
+  function applyDraftContent(target: MakeDraftTarget, doc: any, text: string, atts: Attachment[]) {
+    // Record the references before setting signals so the save effect treats
+    // this as a load, not a user edit.
+    target.lastDoc = doc
+    target.lastAttachments = atts
+    batch(() => {
+      setPromptDoc(doc)
+      setPrompt(text)
+      setAttachments(atts)
+    })
     requestAnimationFrame(() => {
-      clearTimeout(fallback)
+      if (currentTarget !== target) return
+      const ref = proseMirrorRef1?.isAlive()
+        ? proseMirrorRef1
+        : proseMirrorRef2?.isAlive()
+          ? proseMirrorRef2
+          : undefined
+      if (!ref) return
+      applyingRemote = true
       try {
-        const ref = proseMirrorRef1?.isAlive()
-          ? proseMirrorRef1
-          : proseMirrorRef2?.isAlive()
-            ? proseMirrorRef2
-            : undefined
-        ref?.replaceDoc(doc)
-        setPrompt(serverDraftText(doc))
+        ref.replaceDoc(doc ?? { type: "doc", content: [{ type: "paragraph" }] })
       } finally {
-        finish()
+        applyingRemote = false
       }
     })
   }
 
-  function queueServerSave(sessionId: string, json: any, generation: number, delay = 400) {
-    if (serverDraftTimer) clearTimeout(serverDraftTimer)
-    serverDraftTimer = setTimeout(() => {
-      serverDraftTimer = undefined
-      void persistServerDraft(sessionId, json, generation)
-    }, delay)
+  function handleEditorContentChange(json: any, text: string) {
+    const target = currentTarget
+    if (target && applyingRemote) target.lastDoc = json
+    setPromptDoc(json)
+    setPrompt(text)
   }
 
-  function queueNewDraftSave(json: any, generation: number, delay = 400) {
-    if (serverDraftTimer) clearTimeout(serverDraftTimer)
-    serverDraftTimer = setTimeout(() => {
-      serverDraftTimer = undefined
-      void persistNewDraft(json, generation)
-    }, delay)
-  }
-
-  async function persistNewDraft(
-    json: any,
-    generation: number,
-    projectOverride?: { id: string; path: string },
-  ) {
-    if (generation !== serverDraftGeneration || params.id || serverDraftConflict) return
-    const project = projectOverride ?? (() => {
-      const dir = projectDir()
-      return dir ? sidebar.projectByPath(dir) : undefined
-    })()
-    if (!project) return
-    serverDraftProjectPath = project.path
-    const text = serverDraftText(json)
-    const content = { text, files: [], doc: json }
-    const previewText = text.slice(0, 200)
-    const nonEmpty = text.trim().length > 0
-    try {
-      if (!serverDraftId) {
-        const list = await sidebar.listDrafts({ scope: "make", projectId: project.id, limit: 1 })
-        if (generation !== serverDraftGeneration || params.id) return
-        const summary = list.items[0]
-        if (summary) {
-          const found = await sidebar.getDraft(summary.id)
-          if (generation !== serverDraftGeneration || params.id) return
-          serverDraftId = found.id
-          serverDraftRevision = Number(found.revision)
-          serverNewDraftGroupId = found.groupId
-        }
+  async function loadDraftTarget(target: MakeDraftTarget) {
+    const generation = target.generation
+    const alive = () => !draftDisposed && currentTarget === target && generation === target.generation
+    const seedDoc = target.lastDoc
+    const seedAtts = target.lastAttachments
+    let draft: Awaited<ReturnType<typeof sidebar.getDraft>> | undefined
+    if (target.explicitDraft && target.draftId) {
+      draft = await sidebar.getDraft(target.draftId).catch(() => undefined)
+      if (!draft && target.sessionId) {
+        const list = await sidebar
+          .listDrafts({ scope: "make", sessionId: target.sessionId, includeEmpty: true, limit: 1 })
+          .catch(() => undefined)
+        if (list?.items[0]) draft = await sidebar.getDraft(list.items[0].id).catch(() => undefined)
       }
-      const saved = await sidebar.saveDraft(serverDraftId ?? `draft-new-${project.id}`, {
-        scope: "make",
-        projectId: project.id,
-        groupId: serverNewDraftGroupId,
-        content,
-        previewText,
-        nonEmpty,
-        baseRevision: serverDraftRevision,
-      })
-      if (generation !== serverDraftGeneration || params.id) return
-      serverDraftId = saved.id
-      serverDraftRevision = Number(saved.revision)
-      await syncServerAttachments(saved.id, generation)
-    } catch (error) {
-      if (generation !== serverDraftGeneration || params.id) return
-      const info = sidebarErrorInfo(error)
-      if (info.code === "DRAFT_REVISION_CONFLICT") {
-        serverDraftConflict = true
-        showOctoToast({
-          title: "草稿已在其他位置更新",
-          description: "当前输入仍保留在本地，请刷新后重试",
-          variant: "error",
-        })
-      }
+    } else if (target.sessionId) {
+      const list = await sidebar
+        .listDrafts({ scope: "make", sessionId: target.sessionId, includeEmpty: true, limit: 1 })
+        .catch(() => undefined)
+      if (list?.items[0]) draft = await sidebar.getDraft(list.items[0].id).catch(() => undefined)
     }
-  }
+    if (!alive()) return
 
-  async function persistServerDraft(sessionId: string, json: any, generation: number, retried = false) {
-    if (generation !== serverDraftGeneration || params.id !== sessionId) return
-    if (serverDraftConflict) return
-    const located = await sidebar.locateSession(sessionId, "make")
-    if (generation !== serverDraftGeneration || params.id !== sessionId || !located) return
-    const text = serverDraftText(json)
-    const content = { text, files: [], doc: json }
-    const previewText = text.slice(0, 200)
-    const nonEmpty = text.trim().length > 0
-    try {
-      if (!serverDraftId) {
-        const list = await sidebar.listDrafts({ scope: "make", sessionId, includeEmpty: true, limit: 1 })
-        if (generation !== serverDraftGeneration) return
-        const summary = list.items[0]
-        if (summary) {
-          const found = await sidebar.getDraft(summary.id)
-          if (generation !== serverDraftGeneration) return
-          serverDraftId = found.id
-          serverDraftRevision = Number(found.revision)
-        }
-      }
-      if (serverDraftId) {
-        const saved = await sidebar.saveDraft(serverDraftId, {
-          scope: "make",
-          projectId: located.project.id,
-          groupId: located.group?.id,
-          sessionId,
-          content,
-          previewText,
-          baseRevision: serverDraftRevision,
-          nonEmpty,
-        })
-        if (generation !== serverDraftGeneration) return
-        serverDraftRevision = Number(saved.revision)
-        await syncServerAttachments(saved.id, generation)
-        return
-      }
-      const saved = await sidebar.saveDraft(`draft-session-${sessionId}`, {
-        scope: "make",
-        projectId: located.project.id,
-        groupId: located.group?.id,
-        sessionId,
-        content,
-        previewText,
-        nonEmpty,
-      })
-      if (generation !== serverDraftGeneration) return
-      serverDraftId = saved.id
-      serverDraftRevision = Number(saved.revision)
-      await syncServerAttachments(saved.id, generation)
-    } catch (error) {
-      if (generation !== serverDraftGeneration) return
-      const info = sidebarErrorInfo(error)
-      if (info.code === "DRAFT_REVISION_CONFLICT") {
-        serverDraftConflict = true
+    if (draft && draft.scope !== "make") draft = undefined
+
+    if (draft) {
+      const draftProject = projectPathById(draft.projectId)
+      if (draft.projectId && !draftProject) {
+        target.blocked = true
+        target.loading = false
         showOctoToast({
-          title: "草稿已在其他位置更新",
-          description: "当前输入仍保留在本地，请刷新会话后重试",
+          title: "无法恢复草稿",
+          description: "草稿所属项目不存在或已移除",
           variant: "error",
         })
         return
       }
-      if (
-        !retried &&
-        info.code === "DRAFT_TARGET_INVALID" &&
-        info.message?.includes("already exists for this session")
-      ) {
-        const list = await sidebar.listDrafts({ scope: "make", sessionId, includeEmpty: true, limit: 1 })
-        if (generation !== serverDraftGeneration) return
-        const found = list.items[0] ? await sidebar.getDraft(list.items[0].id) : undefined
-        if (generation !== serverDraftGeneration || !found) return
-        serverDraftId = found.id
-        serverDraftRevision = Number(found.revision)
-        void persistServerDraft(sessionId, json, generation, true)
+      if (draftProject && draftProject !== projectDir()) {
+        server.projects.touch(draftProject)
+        const route = draft.sessionId
+          ? `/make/${encodeURIComponent(draft.sessionId)}?draft=${encodeURIComponent(draft.id)}`
+          : `/make?draft=${encodeURIComponent(draft.id)}`
+        navigate(route, { replace: true })
+        return
       }
-    }
-  }
+      if (draft.sessionId && draft.sessionId !== params.id) {
+        navigate(`/make/${encodeURIComponent(draft.sessionId)}?draft=${encodeURIComponent(draft.id)}`, { replace: true })
+        return
+      }
+      target.draftId = draft.id
+      target.sessionId = draft.sessionId ?? target.sessionId
+      target.projectId = draft.projectId
+      target.groupId = draft.groupId
+      target.directory = draftProject ?? target.directory
+      if (!target.sessionId) writeLastDraftId("make", target.directory ?? projectDir(), target.draftId)
+      const key = draftStorageKey(target)
+      setDraftQueueState(key, { revision: Number(draft.revision), persisted: true, conflict: false })
+      if (draft.groupId) {
+        setPendingGroup(groupsCtx?.namespace ?? "make", draft.groupId, target.directory ?? projectDir() ?? "")
+      } else {
+        clearPendingGroup(groupsCtx?.namespace ?? "make")
+      }
 
-  async function flushNewDraft(
-    project: { id: string; path: string },
-    json: any,
-    draftId: string | undefined,
-    revision: number | undefined,
-    groupId: string | undefined,
-  ) {
-    const text = serverDraftText(json)
-    const content = { text, files: [], doc: json }
-    const previewText = text.slice(0, 200)
-    const nonEmpty = text.trim().length > 0
-    try {
-      let id = draftId
-      let baseRevision = revision
-      let group = groupId
-      if (!id) {
-        const list = await sidebar.listDrafts({ scope: "make", projectId: project.id, limit: 1 })
-        const summary = list.items[0]
-        if (summary) {
-          const found = await sidebar.getDraft(summary.id)
-          id = found.id
-          baseRevision = Number(found.revision)
-          group = found.groupId
+      // The user typed while this read was in flight: keep their input and
+      // adopt the server revision so the next save cannot overwrite blindly.
+      if (target.lastDoc !== seedDoc || target.lastAttachments !== seedAtts) {
+        target.loading = false
+        target.blocked = false
+        enqueueDraftSave(makeDraftSnapshot(target, promptDoc(), attachments()), draftSaver, 0)
+        return
+      }
+
+      const local = readStoredDraft(key)
+      const content = draft.content as
+        | string
+        | { text?: unknown; doc?: unknown; legacyDoc?: unknown }
+        | undefined
+      const serverDoc =
+        content && typeof content === "object" ? (content.doc ?? content.legacyDoc) : undefined
+      const serverText =
+        typeof content === "string"
+          ? content
+          : content && typeof content === "object" && typeof content.text === "string"
+            ? content.text
+            : ""
+      const serverAtts = (draft.attachments ?? []).map(serverAttachmentToOld)
+      const serverEmpty = !serverText.trim() && !serverDoc && serverAtts.length === 0
+      const localHasContent =
+        !!local &&
+        (!!local.content.doc || local.content.text.trim().length > 0 || local.attachments.length > 0)
+      let useLocal = false
+      if (local && localHasContent && (local.pending || serverEmpty)) {
+        useLocal = true
+        if (local.pending && local.revision !== undefined && local.revision !== Number(draft.revision)) {
+          markDraftConflict(key)
+          showOctoToast({
+            title: "草稿已在其他位置更新",
+            description: "当前输入已保留在本地，请复制后刷新重试",
+            variant: "error",
+          })
         }
       }
-      await sidebar.saveDraft(id ?? `draft-new-${project.id}`, {
-        scope: "make",
-        projectId: project.id,
-        groupId: group,
-        content,
-        previewText,
-        nonEmpty,
-        baseRevision,
-      })
-    } catch {
-      // The localStorage snapshot remains the fallback when the server is unavailable.
-    }
-  }
 
-  async function flushServerDraft(
-    sessionId: string,
-    json: any,
-    draftId: string | undefined,
-    revision: number | undefined,
-  ) {
-    const located = await sidebar.locateSession(sessionId, "make")
-    if (!located) return
-    const text = serverDraftText(json)
-    const content = { text, files: [], doc: json }
-    const previewText = text.slice(0, 200)
-    const nonEmpty = text.trim().length > 0
-    try {
-      let id = draftId
-      let baseRevision = revision
-      if (!id) {
-        const list = await sidebar.listDrafts({ scope: "make", sessionId, includeEmpty: true, limit: 1 })
-        const summary = list.items[0]
-        if (summary) {
-          const found = await sidebar.getDraft(summary.id)
-          id = found.id
-          baseRevision = Number(found.revision)
-        }
+      let doc: any
+      let text = ""
+      let atts: Attachment[] = []
+      if (useLocal && local) {
+        doc = local.content.doc
+        text = local.content.text
+        atts = local.attachments.map(restoreAttachment)
+        if (!doc && text) doc = docJSONFromPlainText(text)
+      } else if (serverDoc) {
+        doc = serverDoc
+        text = serverText
+        atts = serverAtts
+      } else if (serverText) {
+        doc = docJSONFromPlainText(serverText)
+        text = serverText
+        atts = serverAtts
       }
-      await sidebar.saveDraft(id ?? `draft-session-${sessionId}`, {
-        scope: "make",
-        projectId: located.project.id,
-        groupId: located.group?.id,
-        sessionId,
-        content,
-        previewText,
-        nonEmpty,
-        baseRevision,
-      })
-    } catch {
-      // The localStorage snapshot remains the fallback when the server is unavailable.
-    }
-  }
-
-  createEffect(on(() => params.id, (newId, prevId) => {
-    const previousJson = promptDoc()
-    if (previousJson && prevId && prevId !== newId) {
-      void flushServerDraft(prevId, previousJson, serverDraftId, serverDraftRevision)
-    } else if (previousJson && !prevId && newId) {
-      const project = serverDraftProjectPath ? sidebar.projectByPath(serverDraftProjectPath) : undefined
-      if (project) void flushNewDraft(project, previousJson, serverDraftId, serverDraftRevision, serverNewDraftGroupId)
-    }
-    const generation = ++serverDraftGeneration
-    if (serverDraftTimer) {
-      clearTimeout(serverDraftTimer)
-      serverDraftTimer = undefined
-    }
-    serverDraftId = undefined
-    serverDraftRevision = undefined
-    serverNewDraftGroupId = undefined
-    serverDraftConflict = false
-    if (!newId) {
-      serverDraftHydrating = true
-      void (async () => {
-        try {
-          const dir = projectDir()
-          const project = dir ? sidebar.projectByPath(dir) : undefined
-          if (!project) return
-          serverDraftProjectPath = project.path
-          const list = await sidebar.listDrafts({ scope: "make", projectId: project.id, limit: 1 })
-          if (generation !== serverDraftGeneration || params.id) return
-          const summary = list.items[0]
-          if (!summary) return
-          const draft = await sidebar.getDraft(summary.id)
-          if (generation !== serverDraftGeneration || params.id || !draft) return
-          serverDraftId = draft.id
-          serverDraftRevision = Number(draft.revision)
-          serverNewDraftGroupId = draft.groupId
-          setAttachments((draft.attachments ?? []).map(serverAttachmentToOld))
-          const content = draft.content as
-            | string
-            | { text?: unknown; doc?: unknown; legacyDoc?: unknown }
-            | undefined
-          const serverDoc =
-            content && typeof content === "object" ? (content.doc ?? content.legacyDoc) : undefined
-          const serverText =
-            typeof content === "string"
-              ? content
-              : content && typeof content === "object" && typeof content.text === "string"
-                ? content.text
-                : ""
-          if (serverDoc) applyServerDoc(serverDoc, generation)
-          else if (serverText) applyServerDoc(docJSONFromPlainText(serverText), generation)
-        } catch {
-          // Keep the old localStorage composer when the global draft read fails.
-        } finally {
-          if (generation === serverDraftGeneration) serverDraftHydrating = false
-        }
-      })()
+      applyDraftContent(target, doc, text, atts)
+      target.loading = false
+      target.blocked = false
+      if (useLocal && local?.pending && !getDraftQueueState(key)?.conflict) {
+        enqueueDraftSave(makeDraftSnapshot(target, doc, atts), draftSaver, 0)
+      }
       return
     }
-    serverDraftHydrating = true
-    const localDoc = loadDocJSONFromStorage(newId)
-    void (async () => {
-      let applied = false
-      let saveLocal = false
-      try {
-        const list = await sidebar.listDrafts({ scope: "make", sessionId: newId, includeEmpty: true, limit: 1 })
-        if (generation !== serverDraftGeneration) return
-        let draft = list.items[0] ? await sidebar.getDraft(list.items[0].id) : undefined
-        if (generation !== serverDraftGeneration) return
-        if (!draft && localDoc) {
-          const located = await sidebar.locateSession(newId, "make")
-          if (generation !== serverDraftGeneration) return
-          const text = serverDraftText(localDoc)
-          if (located && text.trim()) {
-            draft = await sidebar.importDraft({
-              legacyKey: PROMPT_KEY_PREFIX + newId,
-              scope: "make",
-              projectId: located.project.id,
-              groupId: located.group?.id,
-              sessionId: newId,
-              content: { text, files: [], doc: localDoc },
-              previewText: text.slice(0, 200),
-            })
-            if (generation !== serverDraftGeneration) return
-            applied = true
-          }
+
+    // No server draft. This is the normal path for an explicit "new
+    // conversation" (a fresh draft id) and for a session with no draft yet.
+    target.loading = true
+    target.blocked = false
+    if (!target.sessionId) writeLastDraftId("make", target.directory ?? projectDir(), target.draftId)
+    const key = draftStorageKey(target)
+    setDraftQueueState(key, { revision: undefined, persisted: false, conflict: false })
+    if (target.groupId) {
+      setPendingGroup(groupsCtx?.namespace ?? "make", target.groupId, target.directory ?? projectDir() ?? "")
+    } else {
+      clearPendingGroup(groupsCtx?.namespace ?? "make")
+    }
+
+    let local = readStoredDraft(key)
+    let legacyKey: string | undefined
+    if (!local) {
+      const legacy = readLegacyDraft(PROMPT_KEY_PREFIX, projectDir(), {
+        allowGlobal: projectDir() === sidebar.bootstrap()?.defaultProject?.path,
+      })
+      if (legacy) {
+        legacyKey = legacy.key
+        const doc = legacy.doc ?? (legacy.text ? docJSONFromPlainText(legacy.text) : undefined)
+        const text = legacy.text ?? (doc ? serverDraftText(doc) : "")
+        local = {
+          v: 3,
+          draftId: target.draftId,
+          content: { text, files: [], doc },
+          attachments: [],
+          pending: true,
+          at: Date.now(),
         }
-        if (draft) {
-          serverDraftId = draft.id
-          serverDraftRevision = Number(draft.revision)
-          setAttachments((draft.attachments ?? []).map(serverAttachmentToOld))
-          const content = draft.content as
-            | string
-            | { text?: unknown; doc?: unknown; legacyDoc?: unknown }
-            | undefined
-          const serverDoc =
-            content && typeof content === "object" ? (content.doc ?? content.legacyDoc) : undefined
-          const serverText =
-            typeof content === "string"
-              ? content
-              : content && typeof content === "object" && typeof content.text === "string"
-                ? content.text
-                : ""
-          if ((!serverText.trim() && !serverDoc) && localDoc) {
-            applyServerDoc(localDoc, generation)
-            applied = true
-            saveLocal = true
-          } else if (serverDoc) {
-            applyServerDoc(serverDoc, generation)
-            applied = true
-          } else if (serverText) {
-            applyServerDoc(docJSONFromPlainText(serverText), generation)
-            applied = true
-          }
-        }
-        if (saveLocal) {
-          setTimeout(() => {
-            if (generation !== serverDraftGeneration || params.id !== newId) return
-            queueServerSave(newId, localDoc, generation, 0)
-          }, 50)
-        }
-      } catch {
-        // Keep the existing localStorage behavior when the global draft read fails.
-      } finally {
-        if (!applied && generation === serverDraftGeneration) serverDraftHydrating = false
       }
-    })()
-  }, { defer: true }))
+    }
 
-  createEffect(on(promptDoc, (json) => {
-    if (serverDraftHydrating) return
-    if (params.id) queueServerSave(params.id, json, serverDraftGeneration)
-    else queueNewDraftSave(json, serverDraftGeneration)
-  }, { defer: true }))
+    if (target.lastDoc !== seedDoc || target.lastAttachments !== seedAtts) {
+      target.loading = false
+      enqueueDraftSave(makeDraftSnapshot(target, promptDoc(), attachments()), draftSaver, 0)
+      return
+    }
 
-  createEffect(on(attachments, () => {
-    if (serverDraftHydrating || !serverDraftId || serverDraftConflict) return
-    const generation = serverDraftGeneration
-    const id = serverDraftId
-    void syncServerAttachments(id, generation)
+    if (local) {
+      const doc = local.content.doc ?? (local.content.text ? docJSONFromPlainText(local.content.text) : undefined)
+      const atts = local.attachments.map(restoreAttachment)
+      applyDraftContent(target, doc, local.content.text, atts)
+      target.loading = false
+      if (local.pending || local.content.text.trim() || local.attachments.length) {
+        enqueueDraftSave(makeDraftSnapshot(target, doc, atts), draftSaver, 0)
+      }
+    } else {
+      applyDraftContent(target, undefined, "", [])
+      target.loading = false
+    }
+    if (legacyKey) removeStoredDraft(legacyKey)
+
+    if (!target.sessionId && pendingNewSessionFile) {
+      const file = pendingNewSessionFile
+      pendingNewSessionFile = undefined
+      void addArtifactToSession(file)
+    }
+  }
+
+  function switchDraftTarget(seed: Omit<MakeDraftTarget, "generation" | "loading" | "blocked" | "lastDoc" | "lastAttachments">) {
+    const old = currentTarget
+    if (old) {
+      const doc = promptDoc()
+      const atts = attachments()
+      if (old.lastDoc !== doc || old.lastAttachments !== atts) {
+        const snapshot = makeDraftSnapshot(old, doc, atts)
+        if (!old.loading && !old.blocked) enqueueDraftSave(snapshot, draftSaver, 0)
+        else writeSnapshotLocal(snapshot, true)
+      } else if (!old.loading && !old.blocked) {
+        void flushDraft(draftStorageKey(old))
+      }
+    }
+    const target: MakeDraftTarget = {
+      ...seed,
+      generation: ++draftTargetGeneration,
+      loading: true,
+      blocked: false,
+      lastDoc: undefined,
+      lastAttachments: undefined,
+    }
+    currentTarget = target
+    applyDraftContent(target, undefined, "", [])
+    void loadDraftTarget(target)
+  }
+
+  function resolveDraftSeed(): Omit<MakeDraftTarget, "generation" | "loading" | "blocked" | "lastDoc" | "lastAttachments"> {
+    const dir = projectDir() || undefined
+    const intent = currentConversationIntent("make")
+    const queryDraft = searchParams.draft
+    const queryGroup = searchParams.groupId
+    const queryProject = searchParams.projectId
+    const currentProjectId = projectIdByPath(dir)
+
+    if (params.id) {
+      const matched =
+        intent &&
+        intent.scope === "make" &&
+        intent.sessionId === params.id &&
+        (!intent.draftId || !queryDraft || intent.draftId === queryDraft)
+          ? intent
+          : undefined
+      return {
+        sessionId: params.id,
+        draftId: queryDraft ?? matched?.draftId ?? `draft-session-${params.id}`,
+        explicitDraft: !!queryDraft,
+        explicit: !!queryDraft || matched?.mode === "draft",
+        projectId: matched?.projectId ?? currentProjectId,
+        directory: matched?.directory ?? dir,
+        groupId: matched?.groupId,
+        intentSeq: matched?.seq,
+      }
+    }
+    if (queryDraft) {
+      const matched =
+        intent &&
+        intent.scope === "make" &&
+        (intent.mode === "draft" || intent.mode === "new") &&
+        intent.draftId === queryDraft
+          ? intent
+          : undefined
+      return {
+        draftId: queryDraft,
+        explicitDraft: matched?.mode !== "new",
+        explicit: true,
+        projectId: matched ? matched.projectId : (queryProject ?? currentProjectId),
+        directory: matched ? matched.directory : dir,
+        groupId: matched ? matched.groupId : queryGroup,
+        intentSeq: matched?.seq,
+      }
+    }
+    if (
+      intent &&
+      intent.scope === "make" &&
+      (intent.mode === "new" || intent.mode === "draft") &&
+      intent.draftId &&
+      (!intent.directory || intent.directory === dir)
+    ) {
+      return {
+        draftId: intent.draftId,
+        explicitDraft: intent.mode === "draft",
+        explicit: true,
+        projectId: intent.projectId,
+        directory: intent.directory ?? dir,
+        groupId: intent.groupId,
+        intentSeq: intent.seq,
+      }
+    }
+    // Direct mount (restart / no explicit entry): restore the last new draft
+    // for this project by its exact id. Never fall back to "latest draft".
+    const last = readLastDraftId("make", dir)
+    return {
+      draftId: last ?? createDraftId(),
+      explicitDraft: !!last,
+      explicit: false,
+      projectId: currentProjectId,
+      directory: dir,
+      groupId: undefined,
+    }
+  }
+
+  createEffect(() => {
+    const id = params.id ?? ""
+    const draft = searchParams.draft ?? ""
+    const dir = projectDir() ?? ""
+    const key = `${id}|${draft}|${dir}`
+    if (key === draftTargetKey) return
+    draftTargetKey = key
+    const seed = resolveDraftSeed()
+    switchDraftTarget(seed)
+    if (seed.intentSeq !== undefined) clearConversationIntent("make", seed.intentSeq)
+  })
+
+  createEffect(on([promptDoc, attachments], () => {
+    const target = currentTarget
+    if (!target) return
+    const doc = promptDoc()
+    const atts = attachments()
+    if (target.lastDoc === doc && target.lastAttachments === atts) return
+    target.lastDoc = doc
+    target.lastAttachments = atts
+    const snapshot = makeDraftSnapshot(target, doc, atts)
+    if (target.loading || target.blocked) {
+      writeSnapshotLocal(snapshot, true)
+      return
+    }
+    enqueueDraftSave(snapshot, draftSaver, 400)
   }, { defer: true }))
 
   onCleanup(() => {
-    if (serverDraftTimer) {
-      clearTimeout(serverDraftTimer)
-      serverDraftTimer = undefined
+    draftDisposed = true
+    const target = currentTarget
+    if (!target) return
+    const doc = promptDoc()
+    const atts = attachments()
+    if (target.lastDoc !== doc || target.lastAttachments !== atts) {
+      const snapshot = makeDraftSnapshot(target, doc, atts)
+      if (!target.loading && !target.blocked) enqueueDraftSave(snapshot, draftSaver, 0)
+      else writeSnapshotLocal(snapshot, true)
+    } else if (!target.loading && !target.blocked) {
+      void flushDraft(draftStorageKey(target))
     }
-    const json = promptDoc()
-    if (!json) return
-    if (params.id) {
-      void persistServerDraft(params.id, json, serverDraftGeneration)
-      return
-    }
-    const project = serverDraftProjectPath ? sidebar.projectByPath(serverDraftProjectPath) : undefined
-    if (project) void persistNewDraft(json, serverDraftGeneration, project)
   })
+
+  /**
+   * Resolve and validate the target for a first message BEFORE creating a
+   * session. Once resolved, the directory/project/group are captured and used
+   * for the rest of the async send, so switching projects mid-flight cannot
+   * retarget the session or its artifacts.
+   */
+  async function resolveSendTarget(): Promise<
+    { directory: string; projectId?: string; groupId?: string; draftId?: string } | undefined
+  > {
+    const result = await resolveConversationSendTarget({
+      target: currentTarget,
+      currentDirectory: sdk.directory,
+      projectByPath: (path) => sidebar.projectByPath(path),
+      probeProject: (id) => sidebar.probeProject(id),
+      hasProjectIndex: !!sidebar.bootstrap(),
+    })
+    if (!result.ok) {
+      showOctoToast({ title: "发送失败", description: result.reason, variant: "error" })
+      return undefined
+    }
+    return result.target
+  }
+
+  /** Bind a freshly created session to its group without touching the session or message. */
+  function bindNewSessionGroup(sessionId: string, groupId: string, directory: string) {
+    const ns = groupsCtx?.namespace ?? "make"
+    const { setMapping } = getMappingStore(ns)
+    const apply = () => setMapping(produce((draft) => { draft[sessionId] = { groupId, position: 0 } }))
+    apply()
+    groupsCtx?.expandGroup(groupId)
+    const client = globalSDK.createClient({ directory })
+    const attempt = () => {
+      void mapSessionToGroupWithRetry(client, { sessionId, groupId }, {
+        onFailure: () => {
+          setMapping(produce((draft) => { delete draft[sessionId] }))
+          showOctoToast({
+            title: "分组绑定失败",
+            description: "会话已创建并发送，可单独重试绑定分组",
+            variant: "error",
+            action: {
+              label: "重试",
+              onClick: () => {
+                apply()
+                groupsCtx?.expandGroup(groupId)
+                attempt()
+              },
+            },
+          })
+        },
+      }).then((ok) => {
+        if (ok) apply()
+      })
+    }
+    attempt()
+  }
+
   function restoreComposerText(text: string) {
     const doc = docJSONFromPlainText(text)
     const ref = proseMirrorRef1?.isAlive() ? proseMirrorRef1 : (proseMirrorRef2?.isAlive() ? proseMirrorRef2 : undefined)
@@ -2954,15 +3091,6 @@ const sessionMessagesLoaded = createMemo(() => {
 
   // ── 对话回退（回退到本轮对话前）──
   const [revertPanelID, setRevertPanelID] = createSignal<string | null>(null)
-  const [pendingNewChatAttachments, setPendingNewChatAttachments] = createSignal<Attachment[] | null>(null)
-
-  createEffect(on(() => params.id, (id) => {
-    if (id) return
-    const pending = pendingNewChatAttachments()
-    if (!pending) return
-    setPendingNewChatAttachments(null)
-    setAttachments(pending)
-  }, { defer: true }))
 
   // chip 重建用的技能表：name = skillName（斜杠命令名），label = displayName（气泡里显示的 @label）
   const revertSkills = createMemo(() => revertSkillsFromConfig(skillConfig()))
@@ -3145,20 +3273,25 @@ const sessionMessagesLoaded = createMemo(() => {
       )
       if (layout.lastSessionPerTab.make(sdk.directory) === sid) layout.lastSessionPerTab.setMake(sdk.directory, "")
       localStorage.removeItem(PROMPT_KEY_PREFIX + sid)
-      saveDocJSONToStorage(undefined, draft.docJSON)
-      setPendingNewChatAttachments(draft.attachments.length > 0 ? draft.attachments : null)
-      setRevertPanelID(null)
-      navigate("/make", { replace: true })
-      showOctoToast({ title: "已回退并删除当前会话，消息已恢复到输入框" })
-      // 兜底：rAF 时序上晚于路由切换提交的全部 effect（含 :733 清空附件与上面的 pending effect），
-      // pending effect 因任何时序问题未消费时由此直接应用；两者幂等（都先置 null 再应用，先到先得）
-      requestAnimationFrame(() => {
-        const pending = pendingNewChatAttachments()
-        if (params.id) return
-        if (!pending) return
-        setPendingNewChatAttachments(null)
-        setAttachments(pending)
+      const prepared = conversation.prepare({
+        projectId: projectIdByPath(projectDir()),
+        directory: projectDir(),
       })
+      if (!prepared) return
+      const draftKey = `${PROMPT_KEY_PREFIX}draft:${prepared.draftId}`
+      const text = serverDraftText(draft.docJSON)
+      writeStoredDraft(draftKey, {
+        draftId: prepared.draftId,
+        projectId: projectIdByPath(projectDir()),
+        directory: prepared.directory,
+        content: { text, files: [], doc: draft.docJSON },
+        attachments: draft.attachments.map(serializeAttachment),
+        pending: true,
+        at: Date.now(),
+      })
+      setRevertPanelID(null)
+      navigate(`/make?draft=${encodeURIComponent(prepared.draftId)}`, { replace: true })
+      showOctoToast({ title: "已回退并删除当前会话，消息已恢复到输入框" })
       return
     }
 
@@ -5228,8 +5361,8 @@ const sessionMessagesLoaded = createMemo(() => {
    * 普通工作区:会话产物目录 + 会话内列表 (原行为)。
    * sendMessage 每轮注入；handleConfirmPlan 直发 prompt/command 绕过 sendMessage，同样用此函数补注入。
    */
-  async function buildArtifactFolderPrefix(sessionId: string): Promise<string> {
-    const folderProjDir = projectDir()
+  async function buildArtifactFolderPrefix(sessionId: string, directory?: string): Promise<string> {
+    const folderProjDir = directory ?? projectDir()
     if (!folderProjDir || !sessionId) return ""
     // 代码工作区：注入 [Workspace] 提示词（直接在本工作区内读写项目文件），不走产物目录规则。
     // 产物目录声明式映射为工作区目录本身,与 octo_make.txt 中按 [Workspace]/[Artifact Folder]
@@ -5269,7 +5402,15 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
-  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
+  async function sendMessage(
+    sessionId: string,
+    text: string,
+    modelKey: { providerID: string; modelID: string; variant?: string },
+    mentions?: MentionAttrs[],
+    designSystem?: string,
+    attachmentSnapshot?: Attachment[],
+    directoryOverride?: string,
+  ) {
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
@@ -5278,7 +5419,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // 暂存进 handoff,等 [confirm-plan] 确认后在主会话(octo_make)统一执行。
       const inPlanSession = sessionId === activePlanSessionId()
       const planSkillStash: Array<{ name: string; label: string }> = []
-      const baseDir = projectDir()
+      const baseDir = directoryOverride ?? projectDir()
       const api = getDesktopApi()
       const moveFailed: string[] = []
       if (baseDir && api?.renameFile && api?.fileExists && sessionId) {
@@ -5362,7 +5503,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const movedPaths = new Map<string, string>()
       {
         const api = getDesktopApi()
-        const baseDir = projectDir()
+        const baseDir = directoryOverride ?? projectDir()
         if (baseDir && typeof api?.movePendingUploadToSession === "function" && sessionId) {
           const pendingFailed: string[] = []
           const pendingFiles = done.filter(a => a.source === 'pending' && a.path)
@@ -5405,7 +5546,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // 规划子会话不注入:octo_make_plan 不产文件(write/edit 均 deny),code 工作区的
       // [Workspace] 段(禁 artifact 内容输出/授权改项目文件)与其 strategy-field/
       // design-plan 表单流程直接冲突,normal 的 [Artifact Folder] 对纯对话流程只是噪音。
-      const artifactFolderPrefix = inPlanSession ? "" : await buildArtifactFolderPrefix(sessionId)
+      const artifactFolderPrefix = inPlanSession ? "" : await buildArtifactFolderPrefix(sessionId, directoryOverride)
 
       // jk-j60099994-replace-with-60062650-octoapp-make-index-1-start
       // jk-j60099994-replace-with-60062650-octoapp-make-index-1-end
@@ -5734,6 +5875,26 @@ const sessionMessagesLoaded = createMemo(() => {
 
     const shouldStartInitialPlan = !params.id && planComposerActive()
     const shouldStartPatternPage = patternPageCapsuleActive()
+    const planSid = activePlanSessionId() && planParentSessionId() === params.id ? activePlanSessionId() : null
+    const patternSubSid = activePatternSessionId() && patternSubParentSessionId() === params.id ? activePatternSessionId() : null
+    const submitSessionId = planSid || patternSubSid || params.id
+
+    // Resolve and validate the new-session target before clearing the composer
+    // or creating anything. The resolved directory is captured for the entire
+    // async send; later global project changes cannot retarget it.
+    let sendTarget: { directory: string; projectId?: string; groupId?: string; draftId?: string } | undefined
+    if (!submitSessionId) {
+      setSending(true)
+      sendTarget = await resolveSendTarget()
+      if (!sendTarget) {
+        setSending(false)
+        return
+      }
+      const ns = groupsCtx?.namespace ?? "make"
+      const fallbackGroupId = consumePendingGroup(ns, sendTarget.directory, groupsCtx?.groups ?? [])
+      clearPendingGroup(ns)
+      sendTarget = { ...sendTarget, groupId: sendTarget.groupId ?? fallbackGroupId ?? undefined }
+    }
     setSending(true)
     setPrompt("")
     if (shouldStartInitialPlan) clearPlanComposerCapsule()
@@ -5748,19 +5909,17 @@ const sessionMessagesLoaded = createMemo(() => {
       setChildSessionIDs(new Set<string>())
       loadedChildSessions.clear()
     }
-    const planSid = activePlanSessionId() && planParentSessionId() === params.id ? activePlanSessionId() : null
-    const patternSubSid = activePatternSessionId() && patternSubParentSessionId() === params.id ? activePatternSessionId() : null
-    const submitSessionId = planSid || patternSubSid || params.id
     // patternPage 模式：记录用户输入用于后续 Phase 2 拼装
     if (patternSubSid) {
       setPatternUserInput(text)
       if (params.id) localStorage.setItem(PATTERN_SUB_USER_INPUT_LS + params.id, text)
     }
     try {
+      const targetDir = sendTarget?.directory ?? sdk.directory
       let sid = submitSessionId
       let attachmentSnapshot: Attachment[] | undefined
       if (!sid) {
-        const dir = sdk.directory
+        const dir = targetDir
         if (!dir) {
           restoreComposerText(text)
           showOctoToast({ title: "发送失败", description: "项目目录未就绪，请重新选择项目目录", variant: "error" })
@@ -5777,21 +5936,10 @@ const sessionMessagesLoaded = createMemo(() => {
         // 新建对话并发送首条消息：重置中/右分栏比例为默认 0.5
         ml.setCRatio(MAKE_CRATIO_DEFAULT)
 
-        const pendingGroupId = consumePendingGroup(groupsCtx?.namespace ?? "make", dir, groupsCtx?.groups ?? [])
-        if (pendingGroupId) {
-          const ns = groupsCtx?.namespace ?? "make"
-          const { setMapping } = getMappingStore(ns)
-          setMapping(produce((draft) => { draft[session.id] = { groupId: pendingGroupId, position: 0 } }))
-          const gDir = sdk.directory
-          if (gDir) {
-            const groupClient = globalSDK.createClient({ directory: gDir })
-            void groupClient.sessionGroup.mapSession({ sessionId: session.id, groupId: pendingGroupId })
-          }
-          groupsCtx?.expandGroup(pendingGroupId)
-        }
+        if (sendTarget?.groupId) bindNewSessionGroup(session.id, sendTarget.groupId, dir)
 
         if (shouldStartInitialPlan) {
-          const dir = sdk.directory
+          const dir = targetDir
           const skills = mentions
             .filter((mention) => mention.type === "skill")
             .map((skill) => ({ name: skill.name, label: skill.label }))
@@ -5800,8 +5948,8 @@ const sessionMessagesLoaded = createMemo(() => {
             ? `请分析以下用户需求，提取有用信息填写到策略表单字段中：\n\n${userInput}`
             : "请分析当前会话上下文，提取有用信息填写到策略表单字段中。"
 
-          await movePendingUploadsToSession(session.id)
-          await moveAssetsConfigToSession(session.id)
+          await movePendingUploadsToSession(session.id, targetDir)
+          await moveAssetsConfigToSession(session.id, targetDir)
 
           const planResult = await sdk.client.session.create({
             directory: dir,
@@ -5837,7 +5985,7 @@ const sessionMessagesLoaded = createMemo(() => {
           setManualStrategyFormData({})
           _enteringPlan = false
 
-          local.session.promote(sdk.directory, session.id)
+          local.session.promote(targetDir, session.id)
           if (!(await syncChildSessionOnce(childSession.id, "plan-create"))) {
             throw new Error("Failed to sync plan session")
           }
@@ -5853,7 +6001,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
         // 无 session + PatternPage 胶囊：创建主 session + ict_pattern 子 session
         if (shouldStartPatternPage) {
-          const dir2 = sdk.directory
+          const dir2 = targetDir
           const userInput2 = text.replace(/^[\s\S]*?---\n/, "").trim()
           const patternChild = await sdk.client.session.create({ directory: dir2, parentID: session.id, agent: "ict_pattern" })
           const patternChildSession = patternChild.data as Session | undefined
@@ -5873,7 +6021,7 @@ const sessionMessagesLoaded = createMemo(() => {
               throw new Error("Failed to sync pattern session")
             }
           }
-          local.session.promote(sdk.directory, session.id)
+          local.session.promote(targetDir, session.id)
           navigate(`/make/${session.id}`)
           if (userInput2) {
             await sdk.client.session.prompt({
@@ -5884,7 +6032,7 @@ const sessionMessagesLoaded = createMemo(() => {
           return
         }
 
-        await movePendingUploadsToSession(session.id)
+        await movePendingUploadsToSession(session.id, targetDir)
         attachmentSnapshot = attachments()
 
       // 如果用户没有手动选择 spec，检查是否有存量配置
@@ -5902,7 +6050,7 @@ const sessionMessagesLoaded = createMemo(() => {
             
             // 保存 sessionJson 到临时文件
             const sessionJson = info?.user?.sessionJson
-            const projectDirValue = projectDir()
+            const projectDirValue = targetDir
             if (sessionJson && projectDirValue && api?.writeFileBuffer) {
               const sep = projectDirValue.includes("\\") ? "\\" : "/"
               const configPath = [projectDirValue, ".octo", "tmps", "make", "resource", "assets_config.json"].join(sep)
@@ -5916,9 +6064,9 @@ const sessionMessagesLoaded = createMemo(() => {
         }
       }
       
-      await moveAssetsConfigToSession(session.id)
+      await moveAssetsConfigToSession(session.id, targetDir)
 
-      local.session.promote(sdk.directory, session.id)
+      local.session.promote(targetDir, session.id)
         navigate(`/make/${session.id}`)
         sid = session.id
       }
@@ -5926,7 +6074,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // 有 session + PatternPage 胶囊：优先复用上一次已结束的 ict_pattern 子 session，
       // 保留会话上下文不清空历史，继续在下面输入输出；首次进入才创建新子 session。
       if (shouldStartPatternPage && sid && !shouldStartInitialPlan) {
-        const dir2 = sdk.directory
+        const dir2 = targetDir
         if (dir2) {
           // 复用本 session 上一次的 ict_pattern 子 session（已结束但未归档），保留会话上下文继续在下面输入输出
           const existingChildId = _patternSubChildCache[sid] ?? localStorage.getItem(PATTERN_SUB_CHILD_LS + sid) ?? null
@@ -5943,7 +6091,7 @@ const sessionMessagesLoaded = createMemo(() => {
             setPatternBlockMatching(false)
             // 不清空 lastEnriched*MsgId：跳过历史中已处理过的旧 <pattern-match>/<module-list>，
             // 仅当 agent 本轮输出新的 match/module-list 时才重新触发匹配弹窗
-            await sendMessage(existingChildId, text, capturedModelKey, mentions, designSystem)
+            await sendMessage(existingChildId, text, capturedModelKey, mentions, designSystem, undefined, targetDir)
           } else {
             // 首次进入：创建新的 ict_pattern 子 session
             lastEnrichedPatternMatchMsgId = null
@@ -5959,12 +6107,12 @@ const sessionMessagesLoaded = createMemo(() => {
               setPatternSubPhase("match")
               setPatternMatches(null)
               void syncChildSessionOnce(patternChildSession.id, "pattern-create")
-              await sendMessage(patternChildSession.id, text, capturedModelKey, mentions, designSystem)
+              await sendMessage(patternChildSession.id, text, capturedModelKey, mentions, designSystem, undefined, targetDir)
             }
           }
         }
       } else {
-        await sendMessage(sid, text, capturedModelKey, mentions, designSystem, attachmentSnapshot)
+        await sendMessage(sid, text, capturedModelKey, mentions, designSystem, attachmentSnapshot, targetDir)
       }
     } catch (err) {
       console.error("[MakePage] handleSubmit failed", err)
@@ -6295,7 +6443,7 @@ const sessionMessagesLoaded = createMemo(() => {
       return
     }
     pendingNewSessionFile = file
-    navigate("/make")
+    if (!conversation.startNewCurrent()) pendingNewSessionFile = undefined
   }
 
   /** 超限产物图压缩前的读字节成 File:优先桌面 readFileBuffer IPC,无 IPC/读失败降级 HTTP artifact/content(base64)。 */
@@ -6868,8 +7016,8 @@ const sessionMessagesLoaded = createMemo(() => {
   // 把预会话(pending)附件搬进 session uploads。代码工作区下所有写入链路都直落项目根 (统一文件树)、
   // 不产生 pending 附件,此函数自然 no-op(仅在新旧版本错配的 IPC 缺失回退场景会产生少量 pending,
   // 此时退化为 session uploads 落点,文件仍可被 agent 读取)。
-  async function movePendingUploadsToSession(sessionId: string) {
-    const projectDirValue = projectDir()
+  async function movePendingUploadsToSession(sessionId: string, directory?: string) {
+    const projectDirValue = directory ?? projectDir()
     if (!projectDirValue) return
 
     const api = getDesktopApi()
@@ -6905,8 +7053,8 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  async function moveAssetsConfigToSession(sessionId: string) {
-    const projectDirValue = projectDir()
+  async function moveAssetsConfigToSession(sessionId: string, directory?: string) {
+    const projectDirValue = directory ?? projectDir()
     if (!projectDirValue) return
 
     const api = getDesktopApi()
@@ -6914,7 +7062,10 @@ const sessionMessagesLoaded = createMemo(() => {
 
     const sep = projectDirValue.includes("\\") ? "\\" : "/"
 
-    const finalPath = isProjectScope()
+    const projectScope = directory
+      ? kindOf(layout.projects.list().find((x) => x.worktree === directory)) === "code"
+      : isProjectScope()
+    const finalPath = projectScope
       ? [projectDirValue, ".octo", "resource", "assets_config.json"].join(sep)
       : [projectDirValue, ".octo", sessionId, "resource", "assets_config.json"].join(sep)
 
@@ -7950,7 +8101,7 @@ const sessionMessagesLoaded = createMemo(() => {
                         busy={effectiveBusy()}
                         autofocus
                         onTriggerMention={loadSkillConfig}
-                        onContentChange={(json, text) => { setPromptDoc(json); setPrompt(text) }}
+                        onContentChange={handleEditorContentChange}
                         initialDocJSON={promptDoc()}
                         onSubmit={() => void handleSubmit()}
                         onPaste={handlePaste}
@@ -8450,7 +8601,7 @@ onPreview={(url) => {
                        busy={effectiveBusy()}
                        autofocus
                        onTriggerMention={loadSkillConfig}
-                      onContentChange={(json, text) => { setPromptDoc(json); setPrompt(text) }}
+                      onContentChange={handleEditorContentChange}
                       initialDocJSON={promptDoc()}
                       onSubmit={() => void handleSubmit()}
                       onPaste={handlePaste}

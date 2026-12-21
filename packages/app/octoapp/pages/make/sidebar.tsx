@@ -4,6 +4,7 @@ import { useServer } from "@/context/server"
 import { useNavigate } from "@solidjs/router"
 import { GroupedSidebar } from "@/components/grouped-sidebar"
 import { useProjectDir } from "@/hooks/use-project-dir"
+import { useConversationEntry } from "@/hooks/use-conversation-entry"
 import { useScheduleSessions } from "@/hooks/use-schedule-sessions"
 import type { Session } from "@opencode-ai/sdk/v2/client"
 
@@ -15,6 +16,7 @@ export function MakeSidebar() {
   const server = useServer()
   const navigate = useNavigate()
   const projectDir = useProjectDir()
+  const conversation = useConversationEntry("make", "/make")
   const openDefaultWorkspace = () => {
     const project = sidebar.bootstrap()?.defaultProject
     if (!project) return
@@ -82,6 +84,18 @@ export function MakeSidebar() {
       buildDeleteFallback={() => "/make"}
       sectionTitle="最近"
       newButtonText="新建对话"
+      onNewSession={() => {
+        conversation.startNewCurrent()
+        return false
+      }}
+      onNewSessionInGroup={(group) => {
+        conversation.startNew({
+          projectId: sidebar.projectByPath(projectDir() || "")?.id,
+          directory: projectDir() || undefined,
+          groupId: group.id,
+        })
+        return true
+      }}
       trackerModule="design"
       isScheduledSession={isScheduledSession}
       sidebarSourceKey="make"

@@ -337,4 +337,96 @@ describe("sidebar drafts", () => {
     expect(() => SidebarDraft.remove("draft-pending")).toThrow("pending submission")
     expect(SidebarDraft.get("draft-pending")?.pendingSubmissionId).toBe("submission-1")
   })
+
+  test("T31/T34/T38: multiple drafts in the same project and group stay independently addressable", () => {
+    const first = SidebarDraft.save({
+      id: "draft-multi-a",
+      scope: "make",
+      projectId: "sbp-draft",
+      groupId: "grp-draft",
+      content: { text: "draft A" },
+      previewText: "draft A",
+    })
+    const second = SidebarDraft.save({
+      id: "draft-multi-b",
+      scope: "make",
+      projectId: "sbp-draft",
+      groupId: "grp-draft",
+      content: { text: "draft B" },
+      previewText: "draft B",
+    })
+    const third = SidebarDraft.save({
+      id: "draft-multi-c",
+      scope: "make",
+      projectId: "sbp-draft",
+      groupId: "grp-draft",
+      content: { text: "draft C" },
+      previewText: "draft C",
+    })
+    expect(new Set([first.id, second.id, third.id]).size).toBe(3)
+    const list = SidebarDraft.list({ scope: "make", projectId: "sbp-draft", groupId: "grp-draft", limit: 10 })
+    expect(list.total).toBe(3)
+    expect(list.items.map((item) => item.id).sort()).toEqual(["draft-multi-a", "draft-multi-b", "draft-multi-c"])
+    expect(SidebarDraft.get("draft-multi-b")).toMatchObject({
+      id: "draft-multi-b",
+      projectId: "sbp-draft",
+      groupId: "grp-draft",
+      previewText: "draft B",
+    })
+    expect(SidebarDraft.get("draft-multi-b")?.content).toEqual({ text: "draft B" })
+    expect(SidebarDraft.get("draft-multi-a")?.content).toEqual({ text: "draft A" })
+  })
+
+  test("T36: a stale revision is rejected instead of overwriting newer content", () => {
+    SidebarDraft.save({
+      id: "draft-conflict",
+      scope: "make",
+      projectId: "sbp-draft",
+      content: { text: "v1" },
+      previewText: "v1",
+    })
+    SidebarDraft.save({
+      id: "draft-conflict",
+      scope: "make",
+      projectId: "sbp-draft",
+      content: { text: "v2" },
+      previewText: "v2",
+      baseRevision: 1,
+    })
+    expect(() =>
+      SidebarDraft.save({
+        id: "draft-conflict",
+        scope: "make",
+        projectId: "sbp-draft",
+        content: { text: "stale v1 retry" },
+        previewText: "stale v1 retry",
+        baseRevision: 1,
+      }),
+    ).toThrow("Draft revision changed")
+    expect(SidebarDraft.get("draft-conflict")).toMatchObject({
+      revision: 2,
+      previewText: "v2",
+      content: { text: "v2" },
+    })
+  })
+
+  test("T31/T38: exact getDraft does not fall back to another draft in the same project", () => {
+    SidebarDraft.save({
+      id: "draft-exact-a",
+      scope: "make",
+      projectId: "sbp-draft",
+      content: { text: "first" },
+      previewText: "first",
+    })
+    SidebarDraft.save({
+      id: "draft-exact-b",
+      scope: "make",
+      projectId: "sbp-draft",
+      content: { text: "second" },
+      previewText: "second",
+    })
+    expect(SidebarDraft.get("draft-exact-a")?.previewText).toBe("first")
+    expect(SidebarDraft.get("draft-exact-b")?.previewText).toBe("second")
+    expect(SidebarDraft.get("draft-missing")).toBeUndefined()
+  })
 })

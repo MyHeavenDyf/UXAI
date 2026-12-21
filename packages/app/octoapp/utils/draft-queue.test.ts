@@ -1,0 +1,235 @@
+import { beforeEach, expect, test } from "bun:test"
+import {
+  enqueueDraftSave,
+  flushDraft,
+  getDraftQueueState,
+  resetDraftQueue,
+  setDraftQueueState,
+  type DraftSnapshot,
+  type DraftSaver,
+} from "./draft-queue"
+import { readStoredDraft } from "./draft-storage"
+
+beforeEach(() => {
+  resetDraftQueue()
+  localStorage.clear()
+})
+
+function snapshot(key: string, draftId: string, text: string, extra?: Partial<DraftSnapshot>): DraftSnapshot {
+  return {
+    key,
+    scope: "make",
+    draftId,
+    sessionId: extra?.sessionId,
+    projectId: "p1",
+    groupId: "g1",
+    directory: "/tmp/a",
+    content: { text, files: [], doc: { type: "doc", content: [] } },
+    previewText: text,
+    nonEmpty: true,
+    attachments: [],
+    generation: 1,
+    at: Date.now(),
+    ...extra,
+  }
+}
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+test("T32/T38: different drafts stay isolated while saves are in flight", async () => {
+  const saved: Array<{ draftId: string; text: string; revision: number }> = []
+  const revisions = new Map<string, number>()
+  const saver: DraftSaver = {
+    save: async (input) => {
+      await Bun.sleep(5)
+      const revision = (revisions.get(input.draftId) ?? 0) + 1
+      revisions.set(input.draftId, revision)
+      saved.push({ draftId: input.draftId, text: (input.content as { text: string }).text, revision })
+      return { id: input.draftId, revision }
+    },
+  }
+  enqueueDraftSave(snapshot("octo:make:prompt:draft:a", "a", "content A"), saver, 0)
+  enqueueDraftSave(snapshot("octo:make:prompt:draft:b", "b", "content B"), saver, 0)
+  await Promise.all([flushDraft("octo:make:prompt:draft:a"), flushDraft("octo:make:prompt:draft:b")])
+  expect(saved.filter((item) => item.draftId === "a").map((item) => item.text)).toEqual(["content A"])
+  expect(saved.filter((item) => item.draftId === "b").map((item) => item.text)).toEqual(["content B"])
+  expect((readStoredDraft("octo:make:prompt:draft:a")?.content as { text: string }).text).toBe("content A")
+  expect((readStoredDraft("octo:make:prompt:draft:b")?.content as { text: string }).text).toBe("content B")
+})
+
+test("T32/T36: saves for the same draft are serialized and the newest content wins", async () => {
+  const order: string[] = []
+  const first = deferred()
+  let call = 0
+  const saver: DraftSaver = {
+    save: async (input) => {
+      call += 1
+      const text = (input.content as { text: string }).text
+      order.push(`start:${text}`)
+      if (call === 1) await first.promise
+      order.push(`done:${text}`)
+      return { id: input.draftId, revision: call }
+    },
+  }
+  const key = "octo:make:prompt:draft:a"
+  enqueueDraftSave(snapshot(key, "a", "old"), saver, 0)
+  const running = flushDraft(key)
+  await Bun.sleep(0)
+  enqueueDraftSave(snapshot(key, "a", "new"), saver, 0)
+  first.resolve()
+  await running
+  await flushDraft(key)
+  expect(order).toEqual(["start:old", "done:old", "start:new", "done:new"])
+  expect(getDraftQueueState(key)?.revision).toBe(2)
+  expect((readStoredDraft(key)?.content as { text: string }).text).toBe("new")
+})
+
+test("T33: flushing immediately on switch/unmount persists the last input", async () => {
+  const saved: string[] = []
+  const saver: DraftSaver = {
+    save: async (input) => {
+      saved.push((input.content as { text: string }).text)
+      return { id: input.draftId, revision: 1 }
+    },
+  }
+  const key = "octo:make:prompt:session-1"
+  enqueueDraftSave(snapshot(key, "draft-session-1", "last input", { sessionId: "session-1" }), saver, 400)
+  // Simulate a session switch / unmount 100ms after input: flush must not wait for the debounce.
+  await Bun.sleep(100)
+  await flushDraft(key)
+  expect(saved).toEqual(["last input"])
+  expect(readStoredDraft(key)?.pending).toBe(false)
+})
+
+test("T31/T34/T38: three drafts keep independent ids, project/group and attachments", async () => {
+  const saved: Array<{ draftId: string; groupId?: string; attachments: unknown[] }> = []
+  const saver: DraftSaver = {
+    save: async (input) => {
+      saved.push({
+        draftId: input.draftId,
+        groupId: input.groupId,
+        attachments: input.attachments,
+      })
+      return { id: input.draftId, revision: 1 }
+    },
+  }
+  const keys = ["octo:make:prompt:draft:a", "octo:make:prompt:draft:b", "octo:make:prompt:draft:c"]
+  for (const [index, key] of keys.entries()) {
+    enqueueDraftSave(
+      snapshot(key, `d${index}`, `text ${index}`, {
+        groupId: "g1",
+        attachments: [{ id: `att-${index}`, filename: `file-${index}.txt`, path: `/tmp/file-${index}.txt`, status: "done" }],
+      }),
+      saver,
+      0,
+    )
+  }
+  await Promise.all(keys.map((key) => flushDraft(key)))
+  expect(saved.map((item) => item.draftId).sort()).toEqual(["d0", "d1", "d2"])
+  expect(saved.every((item) => item.groupId === "g1")).toBe(true)
+  expect(saved.map((item) => item.attachments.length)).toEqual([1, 1, 1])
+  for (const [index, key] of keys.entries()) {
+    const local = readStoredDraft(key)
+    expect(local?.draftId).toBe(`d${index}`)
+    expect(local?.groupId).toBe("g1")
+    expect(local?.attachments[0]?.filename).toBe(`file-${index}.txt`)
+  }
+})
+
+test("T36: revision conflict keeps local content and stops automatic overwrite", async () => {
+  const key = "octo:make:prompt:session-1"
+  setDraftQueueState(key, { revision: 1, persisted: true, conflict: false })
+  let conflictCalls = 0
+  let saveCalls = 0
+  const saver: DraftSaver = {
+    save: async () => {
+      saveCalls += 1
+      throw { data: { code: "DRAFT_REVISION_CONFLICT", message: "Draft revision changed" } }
+    },
+    onConflict: () => {
+      conflictCalls += 1
+    },
+  }
+  enqueueDraftSave(snapshot(key, "draft-session-1", "newer local text", { sessionId: "session-1" }), saver, 0)
+  await flushDraft(key)
+  expect(saveCalls).toBe(1)
+  expect(conflictCalls).toBe(1)
+  expect(getDraftQueueState(key)?.conflict).toBe(true)
+  const local = readStoredDraft(key)
+  expect((local?.content as { text: string }).text).toBe("newer local text")
+  expect(local?.pending).toBe(true)
+  // A later enqueue must not retry the conflicting write automatically.
+  enqueueDraftSave(snapshot(key, "draft-session-1", "even newer", { sessionId: "session-1" }), saver, 0)
+  await flushDraft(key)
+  expect(saveCalls).toBe(1)
+})
+
+test("T36: a delayed response cannot overwrite a newer local snapshot", async () => {
+  const key = "octo:make:prompt:draft:a"
+  const firstGate = deferred()
+  const secondGate = deferred()
+  let call = 0
+  const saved: string[] = []
+  const saver: DraftSaver = {
+    save: async (input) => {
+      call += 1
+      const text = (input.content as { text: string }).text
+      if (call === 1) await firstGate.promise
+      else await secondGate.promise
+      saved.push(text)
+      return { id: input.draftId, revision: call }
+    },
+  }
+  enqueueDraftSave(snapshot(key, "a", "first"), saver, 0)
+  const running = flushDraft(key)
+  await Bun.sleep(0)
+  enqueueDraftSave(snapshot(key, "a", "second"), saver, 0)
+  firstGate.resolve()
+  await running
+  // The delayed first response must not clear the newer pending snapshot.
+  expect((readStoredDraft(key)?.content as { text: string }).text).toBe("second")
+  expect(saved).toEqual(["first"])
+  secondGate.resolve()
+  await flushDraft(key)
+  expect(saved).toEqual(["first", "second"])
+  expect(getDraftQueueState(key)?.revision).toBe(2)
+  expect((readStoredDraft(key)?.content as { text: string }).text).toBe("second")
+  expect(readStoredDraft(key)?.pending).toBe(false)
+})
+
+test("T34: local snapshot survives a client restart with id/project/group/text/attachments", async () => {
+  const key = "octo:make:prompt:draft:restart"
+  const saver: DraftSaver = {
+    save: async (input) => ({ id: input.draftId, revision: 3 }),
+  }
+  enqueueDraftSave(
+    snapshot(key, "restart-draft", "persisted text", {
+      projectId: "p-restart",
+      groupId: "g-restart",
+      attachments: [{ id: "att-1", filename: "photo.png", path: "/tmp/photo.png", status: "done" }],
+    }),
+    saver,
+    0,
+  )
+  await flushDraft(key)
+  // Simulate a new client process: in-memory queue is gone, localStorage remains.
+  resetDraftQueue()
+  const restored = readStoredDraft(key)
+  expect(restored).toMatchObject({
+    draftId: "restart-draft",
+    projectId: "p-restart",
+    groupId: "g-restart",
+    pending: false,
+  })
+  expect((restored?.content as { text: string }).text).toBe("persisted text")
+  expect(restored?.attachments[0]).toMatchObject({ filename: "photo.png", path: "/tmp/photo.png" })
+  expect(restored?.revision).toBe(3)
+})

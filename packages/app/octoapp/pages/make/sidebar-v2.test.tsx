@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test"
+import { beforeEach, expect, spyOn, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
 import { createComponent, createSignal, onMount } from "solid-js"
@@ -55,6 +55,12 @@ const { DialogArchivedSessions } = await import("./dialog-archived-sessions")
 const serverContext = await import("@/context/server")
 const platformContext = await import("@/context/platform")
 const globalSyncContext = await import("@/context/global-sync")
+const conversationIntent = await import("@/utils/conversation-intent")
+
+beforeEach(() => {
+  conversationIntent.resetConversationIntents()
+  localStorage.clear()
+})
 
 const project = (id: string, path: string, kind: "default" | "linked" = "linked"): SidebarProject => ({
   id,
@@ -149,6 +155,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
   const [lastDirectory, setLastDirectory] = createSignal("")
   let pickerResult: string | null = null
   const navigateCalls: string[] = []
+  const newConversationCalls: Array<[string, boolean]> = []
   const navigate = (to: string) => {
     navigateCalls.push(to)
   }
@@ -322,7 +329,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     store as unknown as ReturnType<typeof sidebarContext.useGlobalSidebar>,
   )
   const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
-    lastSessionPerTab: { setNewConversation: () => {} },
+    lastSessionPerTab: { setNewConversation: (scope: string, value: boolean) => newConversationCalls.push([scope, value]) },
     onboarding: { show: () => false },
   } as never)
   const navigateSpy = spyOn(router, "useNavigate").mockReturnValue(navigate as never)
@@ -395,8 +402,12 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     const globalDraft = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
       button.textContent?.includes("global draft"),
     )
+    conversationIntent.resetConversationIntents()
     globalDraft!.click()
     expect(navigateCalls.at(-1)).toBe("/make?draft=d1")
+    expect(conversationIntent.currentConversationIntent("make")).toMatchObject({ mode: "draft", draftId: "d1" })
+    expect(touchCalls).toBe(1)
+    touchCalls = 0
     container.querySelector<HTMLButtonElement>('[aria-label="本地文件夹操作"]')!.click()
     await Bun.sleep(0)
     expect(container.textContent).toContain("归档到代码仓")
@@ -482,8 +493,14 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(dialogShows).toHaveLength(1)
 
     container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="在该项目新建会话"]')!.click()
-    expect(navigateCalls.at(-1)).toBe("/make")
+    expect(navigateCalls.at(-1)).toMatch(/^\/make\?draft=/)
     expect(touchCalls).toBe(1)
+    expect(conversationIntent.currentConversationIntent("make")).toMatchObject({
+      mode: "new",
+      projectId: "p1",
+      directory: "/tmp/a",
+    })
+    expect(newConversationCalls.at(-1)).toEqual(["make", true])
 
     const groupButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
       button.textContent?.includes("Group One"),
@@ -559,9 +576,31 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     touchCalls = 0
 
     container.querySelector<HTMLButtonElement>('[aria-label="在分组新建会话"]')!.click()
-    expect(navigateCalls.at(-1)).toBe("/make")
+    expect(navigateCalls.at(-1)).toMatch(/^\/make\?draft=[^&]+&groupId=g1$/)
     expect(touchCalls).toBe(1)
+    expect(conversationIntent.currentConversationIntent("make")).toMatchObject({
+      mode: "new",
+      projectId: "p1",
+      directory: "/tmp/a",
+      groupId: "g1",
+    })
     const pendingGroups = await import("@/context/pending-group")
+    expect(pendingGroups.consumePendingGroup("make", "/tmp/a", [{ id: "g1" } as never])).toBe("g1")
+    container.querySelector<HTMLButtonElement>('[data-group-id="g1"] [aria-label="分组操作"]')!.click()
+    const groupBlock = container.querySelector<HTMLElement>('[data-group-id="g1"]')!
+    const groupNewAction = Array.from(groupBlock.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "新建对话",
+    )
+    expect(groupNewAction).toBeTruthy()
+    groupNewAction!.click()
+    expect(navigateCalls.at(-1)).toMatch(/^\/make\?draft=[^&]+&groupId=g1$/)
+    expect(touchCalls).toBe(2)
+    expect(conversationIntent.currentConversationIntent("make")).toMatchObject({
+      mode: "new",
+      projectId: "p1",
+      directory: "/tmp/a",
+      groupId: "g1",
+    })
     expect(pendingGroups.consumePendingGroup("make", "/tmp/a", [{ id: "g1" } as never])).toBe("g1")
     container.querySelector<HTMLButtonElement>('[data-group-id="g1"] [aria-label="分组操作"]')!.click()
     const renameAction = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -578,12 +617,12 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(dissolveCalls[0]).toMatchObject({ projectId: "p1", groupId: "g1", scope: "make" })
 
-    expect(touchCalls).toBe(1)
+    expect(touchCalls).toBe(2)
     const sessionButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "s1",
     )
     sessionButton!.click()
-    expect(touchCalls).toBe(2)
+    expect(touchCalls).toBe(3)
     expect(navigateCalls.at(-1)).toBe("/make/s1")
 
     clickFolderAction(container, "全部收起")
@@ -633,7 +672,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(store.expandedProject("p1")).toBe(true)
     expect(store.expandedGroup("g1")).toBe(true)
     expect(loadGroupCalls).toBeGreaterThan(groupLoadsBefore)
-    expect(touchCalls).toBe(2)
+    expect(touchCalls).toBe(3)
 
     setBootstrapData({ ...bootstrap, migration: { state: "running" } })
     searchInput.value = "Old"
@@ -680,12 +719,13 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
 
     container.querySelector<HTMLButtonElement>('[data-activity-session="ses-running"]')!.click()
     expect(navigateCalls.at(-1)).toBe("/insight/ses-running")
-    expect(touchCalls).toBe(3)
+    expect(touchCalls).toBe(4)
 
     setPathProbe({ available: false, reason: "目录不存在或不可访问" })
     pickerResult = null
     container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="项目操作"]')!.click()
     await Bun.sleep(0)
+    expect(container.textContent).toContain("新建对话")
     expect(container.textContent).toContain("路径不可用")
     const projectRelocate = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "重新定位",
@@ -745,7 +785,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(removeCalls).toContain("p1")
     expect(navigateCalls.at(-1)).toBe("/make")
-    expect(touchCalls).toBe(4)
+    expect(touchCalls).toBe(5)
   } finally {
     dispose()
     container.remove()
@@ -947,7 +987,7 @@ test("archived sessions dialog uses the insight scope and route", async () => {
   }
 })
 
-test("renders 50 projects and expands/collapses them without directory clients", async () => {
+test("T39: renders 50 projects with 100 sessions each and expands/collapses without extra full queries", async () => {
   const projects = Array.from({ length: 50 }, (_, index) => project(`p${index}`, `/tmp/p${index}`))
   const [bootstrapData, setBootstrapData] = createSignal<GlobalSidebarBootstrapResponse>({
     ...bootstrap,
@@ -955,6 +995,17 @@ test("renders 50 projects and expands/collapses them without directory clients",
   })
   const [summaries, setSummaries] = createSignal<Record<string, GlobalSidebarProjectsSummaryResponse>>({})
   const [expanded, setExpanded] = createSignal<Set<string>>(new Set())
+  const bigSummary: GlobalSidebarProjectsSummaryResponse = {
+    ...summary,
+    recent: {
+      items: Array.from({ length: 100 }, (_, index) => ({
+        ...session(`big-${index}`),
+        projectId: "p1",
+      })),
+      nextCursor: undefined,
+      total: 100,
+    },
+  }
   let loadSummaryCalls = 0
   const store = {
     bootstrap: () => bootstrapData(),
@@ -983,7 +1034,7 @@ test("renders 50 projects and expands/collapses them without directory clients",
       loadSummaryCalls += 1
       setSummaries((current) => ({
         ...current,
-        [projectId]: { ...summary, project: projects.find((item) => item.id === projectId) ?? project(projectId, "/tmp") },
+        [projectId]: { ...bigSummary, project: projects.find((item) => item.id === projectId) ?? project(projectId, "/tmp") },
       }))
     },
     loadMoreGroups: async () => {},
@@ -1053,6 +1104,10 @@ test("renders 50 projects and expands/collapses them without directory clients",
       projectButton.click()
       await Bun.sleep(0)
       samples.push(performance.now() - started)
+      // Collapse before opening the next project so the test measures repeated
+      // expand/collapse with 100 sessions without keeping 5000 rows mounted.
+      projectButton.click()
+      await Bun.sleep(0)
     }
     expect(loadSummaryCalls).toBe(50)
     samples.sort((a, b) => a - b)

@@ -133,3 +133,34 @@
   - opencode：`test/session/prompt.test.ts` 全量 `74 pass / 3 fail`（3 个为 loop/cancel 超时；隔离重跑 1 pass / 2 fail，均非本轮 messageID 查询改动相关），新增 messageID 精确查询用例通过；opencode typecheck 通过。
 - 本轮修改文件：`packages/opencode/src/session/prompt.ts`、`packages/app/octoapp/pages/make/index.tsx`、`packages/app/octoapp/pages/make/new-page.tsx`、对应测试。
 - 仍保留：全量 app 测试债此前 39 fail / 1 error 按用户决定 P1 跟踪；P0-3 的应用退出强一致与附件最后写入未完全闭环；评审的其余 P1/P2 未处理。
+
+## 13. PR #1308 第二轮评审修复（2026-12-21）
+
+- 针对最新评审的 P0-1/P0-2/P0-3 继续修复，详细根因、文件、T28–T39 映射、性能与风险见：
+  - `docs/implementation/OctoAgent-PR1308-评审修复验收记录-2026-12-21.md`
+- 本轮要点：
+  - 新建会话入口统一为 `useConversationEntry` + `conversation-intent`，覆盖 V2 顶部/项目/分组/草稿、V1 顶部/分组、定时任务“在对话中创建”与分享导入入口；新建分配独立 draftId，显式切换目标项目并设置 `setNewConversation`。
+  - 草稿改为显式 draftId + 模块级串行保存队列；移除主区“最近草稿”回退；支持 v3 localStorage 快照、旧 key 一次性迁移、last-draft pointer、附件/项目/分组/revision 恢复。
+  - 发送前统一校验并捕获目标目录；异步创建/附件迁移/产物前缀使用捕获目标；分组绑定失败独立重试。
+  - Insight 同步接入同一套 intent/queue/storage/send-target/retry 逻辑。
+- 验证：
+  - app 声明回归 8 文件：`56 pass / 0 fail`，`303 expect()`；`./src`：`328 pass / 0 fail`；app typecheck 通过。
+  - opencode `test/sidebar/draft.test.ts` + `group.test.ts`：`11 pass / 0 fail`，`84 expect()`；opencode typecheck 通过。
+- 未完成/未声明通过：
+  - 真实 Electron/CDP 的 V2 侧栏 + V1 主区整链路未执行；T28/T35/T37 的最终路由级证据仍不完整。
+  - 全量 `./octoapp`、全量 opencode、Windows/UNC 实机未执行；既有测试债继续按 P1 跟踪。
+- 合入判断：代码与自动化测试范围内达到合入 dev 条件；若验收口径要求真实路由/Electron 证据，则不能宣称 T28–T39 全部通过，该证据作为合入后放量前/后续补项。
+
+
+## 13. PR #1308 最新代码专项修复（P0-1/P0-2/P0-3）
+
+- **P0-1 统一新建入口**：新增共享 `useConversationEntry`，V2 顶部、项目 +、项目菜单、分组 +、分组菜单、草稿恢复统一解析并记录 scope/projectId/directory/groupId/draftId/intent；显式新建先设置 `setNewConversation`，项目根/顶部清除 pendingGroup，分组新建绑定项目与分组；V1 旧侧栏也复用该入口。V1 Make/Insight 在发送前通过 `resolveConversationSendTarget` 捕获并校验目录、项目归属和可用性；分组映射使用 `mapSessionToGroupWithRetry`，失败可单独重试且不重建会话/不重发消息。本轮自评审修复了快速 A/B/C 时旧路由误清最新 intent 的问题（仅清理已消费 intent 的 seq）。
+- **P0-2 指定草稿精确恢复**：V1 Make/Insight 的新建草稿改由草稿控制器按明确 `draftId` 恢复/保存；显式新建每次分配独立 draftId，空草稿不进入服务端历史；同项目/分组可有多份独立草稿；指定草稿通过 `getDraft(draftId)` 精确读取，已有会话按 sessionId 读取；旧 localStorage 保留兼容读取；项目/分组/文本/附件/revision 随快照恢复；解散分组保留原 draftId。服务端 draft DB 测试覆盖多草稿、精确 getDraft、revision 冲突。
+- **P0-3 草稿切换与最后输入**：Make/Insight 改为独立草稿控制器，保存使用不可变快照（sessionId/draftId/projectId/directory/groupId/revision/content/attachments/generation）；切换前冻结旧快照，保存任务不读取变化后的 params/全局状态；正常输入保留 400ms 防抖，切换/项目切换/卸载立即 flush；保存队列独立于组件生命周期，按草稿串行合并，旧版本不覆盖新版本，冲突保留本地副本并提示；pagehide/visibilitychange 触发 flushAll；附件随快照保存；服务端恢复入口不再依赖首个 defer Effect（目标恢复 Effect 在挂载时执行）。
+- **验证**（2026-12-21）：
+  - app 新增/修改回归：`use-conversation-entry.test.tsx` 9、`conversation-send-target.test.ts` 7、`draft-queue.test.ts` 7、`session-group-retry.test.ts` 3、`sidebar-v2.test.tsx` 9、`sidebar.test.ts` 10，共 **59 pass / 0 fail**（声明 8 个 app 测试文件）；app typecheck 通过。
+  - opencode：`test/sidebar/draft.test.ts` **10 pass / 0 fail**（含 T31/T34/T38 多草稿与精确读取、T36 revision 冲突）；opencode typecheck 通过。
+  - T39：50 项目、每项目 100 会话，反复展开/收起，`loadSummaryCalls=50`，无额外全量查询；见 `sidebar-v2.test.tsx`。
+  - 详细逐项证据、T28-T39 表与未完成项见 `docs/implementation/OctoAgent-PR1308-评审修复验收记录-2026-12-21.md`。
+  - 未执行：Electron + CDP 真实交互；完整 V1 MakePage 路由渲染。T28/T30/T35/T37 当前由共享入口、V2 侧栏真实组件、发送目标校验和 DB/队列测试覆盖；T35 另有源码兼容守卫。T31/T34/T38 为队列 + 服务端 DB 测试；T32/T33/T36 为队列/服务端 revision 测试。
+- 本轮未重新启用 MakeV2NewPage/InsightV2NewPage，未改变 V2 主区为 V1 的架构，未新增轮询/SSE/全量历史查询。

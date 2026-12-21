@@ -9,6 +9,7 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useLayout } from "@/context/layout"
 import { useProjectDir } from "@/hooks/use-project-dir"
+import { useConversationEntry } from "@/hooks/use-conversation-entry"
 import { INSIGHT_AGENT, MAKE_AGENT } from "@/constants/agent"
 import type { ScheduleTask } from "@opencode-ai/sdk/v2/client"
 import { ScheduleCreateDialog, SCHEDULE_CREATED_TOAST_REGION } from "@/components/schedule-create-dialog"
@@ -63,6 +64,8 @@ export const ScheduleContent: Component = () => {
     (agent ?? INSIGHT_AGENT) === surface().agent
 
   const navigate = useNavigate()
+  const makeEntry = useConversationEntry("make", "/make")
+  const insightEntry = useConversationEntry("insight", "/insight")
   const [historyTab, setHistoryTab] = createSignal(false)
   const [version, bump] = createSignal(0)
   const [history] = createResource(
@@ -228,11 +231,8 @@ export const ScheduleContent: Component = () => {
               // ID),会话延迟到用户发首条消息时再建。原实现预建空会话再跳
               // /route/{sessionId} 会落在空白会话页,还留下一条空会话污染列表。
               // setNewConversation 让标题栏 tab 恢复时回到"新建对话"态(同侧栏)。
-              layout.lastSessionPerTab.setNewConversation(
-                layout.sidebarSource.get() === "make" ? "make" : "cowork",
-                true,
-              )
-              navigate(surface().conversationRoute)
+              if (layout.sidebarSource.get() === "make") makeEntry.startNewCurrent()
+              else insightEntry.startNewCurrent()
             }}
           >
             在对话中创建

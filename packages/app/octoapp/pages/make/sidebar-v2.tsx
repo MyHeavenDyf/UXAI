@@ -25,7 +25,9 @@ import folderLineClosePng from "@/pages/_shell/icons/Folder_line_close.png"
 import folderOpenedPng from "@/pages/_shell/icons/ic_bpit_floder_opened.png"
 import { useGlobalSidebar } from "@/context/global-sidebar"
 import { useLayout } from "@/context/layout"
-import { setPendingGroup, useMakeGroupsContext } from "@/context/make-groups"
+import { useMakeGroupsContext } from "@/context/make-groups"
+import { useConversationEntry } from "@/hooks/use-conversation-entry"
+import { clearConversationIntent } from "@/utils/conversation-intent"
 import { usePlatform } from "@/context/platform"
 import { useServer } from "@/context/server"
 import { showOctoToast } from "./components/octo-toast"
@@ -419,6 +421,7 @@ function SessionRow(props: {
   const open = () => {
     sidebar.markProjectRecent(props.session.projectId)
     if (props.session.directory) server.projects.touch(props.session.directory)
+    clearConversationIntent(props.scope)
     navigate(`${props.routeBase}/${props.session.id}`)
   }
   const reportError = (title: string, err: unknown) => {
@@ -528,7 +531,10 @@ function SessionRow(props: {
         projectId: props.session.projectId,
         archived: true,
       })
-      if (active()) navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.session.projectId)}`)
+      if (active()) {
+        if (props.session.directory) server.projects.touch(props.session.directory)
+        navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.session.projectId)}`)
+      }
     } catch (err) {
       reportError("归档会话失败", err)
     } finally {
@@ -576,7 +582,10 @@ function SessionRow(props: {
       await sidebar.loadSummary(props.session.projectId, props.scope, true)
       if (active()) {
         if (next) navigate(`${props.routeBase}/${next.id}`)
-        else navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.session.projectId)}`)
+        else {
+          if (props.session.directory) server.projects.touch(props.session.directory)
+          navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.session.projectId)}`)
+        }
       }
     } catch (err) {
       reportError("删除会话失败", err)
@@ -746,6 +755,7 @@ function GroupBlock(props: {
   const shared = useMakeGroupsContext()
   const navigate = useNavigate()
   const server = useServer()
+  const conversation = useConversationEntry(props.scope, props.routeBase)
   const sharedHere = () =>
     shared && sidebar.projectByPath(server.projects.last())?.id === props.projectId ? shared : undefined
   const [menuOpen, setMenuOpen] = createSignal(false)
@@ -841,10 +851,11 @@ function GroupBlock(props: {
           title="在分组新建会话"
           aria-label="在分组新建会话"
           onClick={() => {
-            server.projects.touch(props.projectPath)
-            sidebar.markProjectRecent(props.projectId)
-            setPendingGroup(sharedHere()?.namespace ?? props.scope, props.group.id, props.projectPath)
-            navigate(props.routeBase)
+            conversation.startNew({
+              projectId: props.projectId,
+              directory: props.projectPath,
+              groupId: props.group.id,
+            })
           }}
         >
           <Icon name="plus" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
@@ -867,7 +878,11 @@ function GroupBlock(props: {
             class="flex h-[28px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
             onClick={() => {
               setMenuOpen(false)
-              navigate(`${props.routeBase}?projectId=${encodeURIComponent(props.projectId)}&groupId=${encodeURIComponent(props.group.id)}`)
+              conversation.startNew({
+                projectId: props.projectId,
+                directory: props.projectPath,
+                groupId: props.group.id,
+              })
             }}
           >
             新建对话
@@ -1140,6 +1155,7 @@ function ProjectBlock(props: {
   const navigate = useNavigate()
   const server = useServer()
   const platform = usePlatform()
+  const conversation = useConversationEntry(props.scope, props.routeBase)
   const [menuOpen, setMenuOpen] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
   const [pathAvailable, setPathAvailable] = createSignal<boolean>()
@@ -1352,9 +1368,7 @@ function ProjectBlock(props: {
           title="在该项目新建会话"
           aria-label="在该项目新建会话"
           onClick={() => {
-            server.projects.touch(props.project.path)
-            sidebar.markProjectRecent(props.project.id)
-            navigate(props.routeBase)
+            conversation.startNew({ projectId: props.project.id, directory: props.project.path })
           }}
         >
           <Icon name="plus" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
@@ -1373,6 +1387,16 @@ function ProjectBlock(props: {
       </div>
       <Show when={menuOpen()}>
         <div class="absolute right-0 top-[32px] z-20 flex w-[168px] flex-col rounded-[8px] border border-black/10 bg-white p-1 shadow-lg">
+          <button
+            type="button"
+            class="flex h-[30px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
+            onClick={() => {
+              setMenuOpen(false)
+              conversation.startNew({ projectId: props.project.id, directory: props.project.path })
+            }}
+          >
+            新建对话
+          </button>
           <button
             type="button"
             class="flex h-[30px] items-center rounded-[6px] px-2 text-left text-[12px] hover:bg-black/5"
@@ -1483,7 +1507,7 @@ function ProjectBlock(props: {
 
 function DraftSection(props: { summary: GlobalSidebarProjectsSummaryResponse; scope: V2Scope; routeBase: string }) {
   const sidebar = useGlobalSidebar()
-  const navigate = useNavigate()
+  const conversation = useConversationEntry(props.scope, props.routeBase)
   const [items, setItems] = createSignal<GlobalSidebarDraftsListResponse["items"]>([])
   const [error, setError] = createSignal<string>()
   let loading = false
@@ -1522,7 +1546,12 @@ function DraftSection(props: { summary: GlobalSidebarProjectsSummaryResponse; sc
             class="flex h-[30px] w-full items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
             style={{ color: "rgba(0,0,0,0.9)" }}
             title={draft.previewText || "草稿"}
-            onClick={() => navigate(`${props.routeBase}?draft=${encodeURIComponent(draft.id)}`)}
+            onClick={() => conversation.openDraft({
+              id: draft.id,
+              projectId: draft.projectId,
+              groupId: draft.groupId,
+              sessionId: draft.sessionId,
+            })}
           >
             <span class="min-w-0 flex-1 truncate">{draft.previewText.split("\n")[0] || "附件草稿"}</span>
             <Show when={groupName(draft.groupId)}>
@@ -1543,7 +1572,7 @@ function DraftSection(props: { summary: GlobalSidebarProjectsSummaryResponse; sc
 
 function GlobalDraftSection(props: { scope: V2Scope; routeBase: string }) {
   const sidebar = useGlobalSidebar()
-  const navigate = useNavigate()
+  const conversation = useConversationEntry(props.scope, props.routeBase)
   const [items, setItems] = createSignal<GlobalSidebarDraftsListResponse["items"]>([])
   const [error, setError] = createSignal<string>()
   let loading = false
@@ -1577,7 +1606,12 @@ function GlobalDraftSection(props: { scope: V2Scope; routeBase: string }) {
             class="flex h-[30px] w-full items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5 transition-colors hover:bg-black/5"
             style={{ color: "rgba(0,0,0,0.9)" }}
             title={draft.previewText || "草稿"}
-            onClick={() => navigate(`${props.routeBase}?draft=${encodeURIComponent(draft.id)}`)}
+            onClick={() => conversation.openDraft({
+              id: draft.id,
+              projectId: draft.projectId,
+              groupId: draft.groupId,
+              sessionId: draft.sessionId,
+            })}
           >
             <span class="min-w-0 flex-1 truncate">{draft.previewText.split("\n")[0] || "空草稿"}</span>
             <span class="shrink-0 text-[10px]" style={{ color: "#B3B3B3" }}>
@@ -1632,6 +1666,7 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
   const layout = useLayout()
   const platform = usePlatform()
   const server = useServer()
+  const conversation = useConversationEntry(scope(), routeBase())
   const [busy, setBusy] = createSignal(false)
   const [openRequest, setOpenRequest] = createSignal<{ id: string; seq: number }>()
   const [removedOpen, setRemovedOpen] = createSignal(false)
@@ -1823,6 +1858,7 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
 
   function openSessionResult(item: SidebarSearchItem) {
     if (!item.projectId) return
+    clearConversationIntent(scope())
     closeSearch()
     sidebar.setProjectExpanded(item.projectId, true)
     setOpenRequest({ id: item.projectId, seq: Date.now() })
@@ -1899,8 +1935,7 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
   }
 
   const newSession = () => {
-    layout.lastSessionPerTab.setNewConversation(scope(), true)
-    navigate(routeBase())
+    conversation.startNewCurrent()
   }
   return (
     <SidebarShell
