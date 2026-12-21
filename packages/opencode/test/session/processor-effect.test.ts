@@ -1238,7 +1238,8 @@ it.live("session.processor effect tests thinking_cleared history is isolated fro
               // > holdback: persists a text part before the rewrite arrives.
               chunk({ content: "123456789012" }),
               // Bare close triggers text-rewrite and writes flat thinking_cleared metadata.
-              chunk({ content: "thinking</think>answer" }),
+              // The answer is longer than the splitter holdback so the persisted Text Part is non-empty.
+              chunk({ content: "thinking</think>answer-final-response-0123456789" }),
             ],
             hang: true,
           }),
@@ -1278,6 +1279,7 @@ it.live("session.processor effect tests thinking_cleared history is isolated fro
 
         const stored = MessageV2.get({ sessionID: chat.id, messageID: msg.id })
         const storedText = stored.parts.find((part): part is MessageV2.TextPart => part.type === "text")
+        expect(storedText?.text.length).toBeGreaterThan(0)
         expect(storedText?.metadata?.thinking_cleared).toBe(true)
         expect(stored.info.role).toBe("assistant")
         if (stored.info.role === "assistant") {
@@ -1287,6 +1289,12 @@ it.live("session.processor effect tests thinking_cleared history is isolated fro
         const history = MessageV2.filterCompacted(yield* session.messages({ sessionID: chat.id }))
         const converted = yield* MessageV2.toModelMessagesEffect(history, mdl)
         expect(JSON.stringify(converted)).not.toContain("thinking_cleared")
+        const assistantHistory = converted.find((message) => message.role === "assistant")
+        expect(assistantHistory).toBeDefined()
+        if (assistantHistory && Array.isArray(assistantHistory.content)) {
+          const text = assistantHistory.content.find((part) => part.type === "text")
+          expect(text && "text" in text ? text.text.length : 0).toBeGreaterThan(0)
+        }
         for (const message of converted) {
           expect(modelMessageSchema.safeParse(message).success).toBe(true)
         }
