@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import {
+  clampBounds,
   commitHistory,
   createRect,
   createRegion,
@@ -41,6 +42,7 @@ import {
   type DoodleElement,
   type DoodleHistory,
   type DoodleLayer,
+  type DoodleSnapshot,
 } from "./studio-doodle-edit-model"
 
 // 范围的数值保留三位小数后比较（图片的显示尺寸可能是小数）
@@ -107,6 +109,9 @@ test("rect selection finds intersecting elements and moves the selection togethe
   expect(moved[1]).toMatchObject({ x: 205, y: 198 })
   // 未选中的元素保持不变
   expect(moveElements([line, box], ["rect"], 5, -2)[0]).toBe(line)
+  // 限制在图片的显示范围内拖动：拖到边缘时整组元素贴着边缘，不会拖出图片
+  const boxed = moveElements([box], ["rect"], 1000, 1000, { x: 0, y: 0, width: 588, height: 500 })
+  expect(boxed[0]).toMatchObject({ x: 488, y: 450 })
 })
 
 test("the eraser records erase paths on nearby strokes only", () => {
@@ -137,6 +142,12 @@ test("uploaded images keep their size, never exceed 82% of the container and are
   expect(Object.values(wide).map((value) => Math.round(value * 100) / 100)).toEqual([482.16, 160.72, 52.92, 169.64])
   const tall = fitUploadedImage(1000, 3000)
   expect(Object.values(tall).map((value) => Math.round(value * 100) / 100)).toEqual([136.67, 410, 225.67, 45])
+  // 传入原图的显示范围时，按这个范围的 82% 计算并居中在它里面（小图 300×200 居中后的范围是 x 144~444、y 150~350）
+  const small = fitUploadedImage(3000, 1000, 1, { x: 144, y: 150, width: 300, height: 200 })
+  expect(Object.values(small).map((value) => Math.round(value * 100) / 100)).toEqual([246, 82, 171, 209])
+  // 上传图片最小按画板像素计，但不会超出原图的显示范围
+  const tiny = fitUploadedImage(10, 10, 1, { x: 144, y: 150, width: 4, height: 4 })
+  expect(tiny).toEqual({ width: 4, height: 4, x: 144, y: 150 })
 })
 
 test("resize handles keep the aspect ratio at the corners and stretch at the edges", () => {
@@ -205,12 +216,16 @@ test("the interactive edit prompt locates each subject with normalized bbox coor
 })
 
 test("the reference image keeps its aspect ratio and sits in the centre of the image container, whatever its shape", () => {
-  // 图片容器是 588×500：横图宽度占满、上下留空；竖图高度占满、左右留空；正方形图片显示为 500×500、左右留空
+  // 图片容器最大 588×500：超出时横图宽度占满、上下留空；竖图高度占满、左右留空；大正方形显示为 500×500、左右留空
   expect([imageDisplayBounds(1920, 1080), imageDisplayBounds(1080, 1920), imageDisplayBounds(1024, 1024)].map(round)).toEqual([
     { x: 0, y: 84.625, width: 588, height: 330.75 },
     { x: 153.375, y: 0, width: 281.25, height: 500 },
     { x: 44, y: 0, width: 500, height: 500 },
   ])
+  // 小于容器最大宽高的图片按原图尺寸显示、居中，不放大
+  expect(round(imageDisplayBounds(300, 200))).toEqual({ x: 144, y: 150, width: 300, height: 200 })
+  // 只有一边超出容器时按超出的一边缩放
+  expect(round(imageDisplayBounds(300, 600))).toEqual({ x: 169, y: 0, width: 250, height: 500 })
   // 图片的尺寸未知时按整个容器算
   expect(imageDisplayBounds(0, 0)).toEqual({ x: 0, y: 0, width: 588, height: 500 })
 })
@@ -361,26 +376,51 @@ test("subject regions are capped at six, a click picks a square around the point
   expect(regionAtPoint(300, 250)).toEqual({ x: 285, y: 235, width: 30, height: 30 })
   // 靠近边缘时贴着图片容器的边缘
   expect(regionAtPoint(10, 490)).toEqual({ x: 0, y: 470, width: 30, height: 30 })
+  // 传入原图的显示范围时贴着这个范围的边缘，并且不会比范围更大
+  const small = { x: 144, y: 150, width: 300, height: 200 }
+  expect(regionAtPoint(150, 160, small)).toEqual({ x: 144, y: 150, width: 30, height: 30 })
+  expect(regionAtPoint(440, 345, small)).toEqual({ x: 414, y: 320, width: 30, height: 30 })
+  expect(regionAtPoint(150, 160, { x: 10, y: 20, width: 20, height: 10 })).toEqual({ x: 10, y: 20, width: 20, height: 10 })
+  // 把一个范围限制在另一个范围内：超出的部分被裁掉
+  expect(clampBounds({ x: 100, y: 100, width: 300, height: 300 }, { x: 150, y: 150, width: 200, height: 100 })).toEqual({
+    x: 150,
+    y: 150,
+    width: 200,
+    height: 100,
+  })
   // 拖出的框够大才算框选；只是点了一下的不算
   expect(isMarqueeRegion({ x: 0, y: 0, width: 8, height: 40 })).toBe(false)
   expect(isMarqueeRegion({ x: 0, y: 0, width: 12, height: 12 })).toBe(true)
 })
 
-test("the undo history keeps at most ten steps and redo replays them in order", () => {
-  const states = Array.from({ length: 12 }, (_, index) => ({ elements: [{ ...stroke(), id: `stroke-${index}` }], regions: [] }))
-  // 每次编辑都把编辑前的画布内容记入撤销记录
-  const history = states.reduce(
-    (acc, state, index) => commitHistory(acc, index === 0 ? { elements: [], regions: [] } : states[index - 1]!),
-    { past: [], future: [] } as DoodleHistory,
-  )
-  // 最多保留 10 步：最早的两步被丢弃
-  expect([history.past.length, history.past[0]]).toEqual([DOODLE_DEFAULTS.historyLimit, states[1]])
-  // 撤销：回到最近一次记录的画布内容，当前的内容放到重做记录的最前面
-  const undone = undoHistory(history, states[11]!)!
-  expect([undone.snapshot, undone.history.past.length, undone.history.future[0]]).toEqual([states[10], DOODLE_DEFAULTS.historyLimit - 1, states[11]])
-  // 重做：回到重做记录里最早的内容，当前的内容放到撤销记录的最后
-  const redone = redoHistory(undone.history, undone.snapshot)!
-  expect([redone.snapshot, redone.history.past.length, redone.history.future]).toEqual([states[11], DOODLE_DEFAULTS.historyLimit, []])
+test("the undo history keeps every edit and redo replays them in order", () => {
+  // 不只是几步：连续 20 次编辑也都能一路撤销到最初，再全部重做回来
+  const states: DoodleSnapshot[] = Array.from({ length: 21 }, (_, index) => ({
+    elements: index === 0 ? [] : [{ ...stroke(), id: `stroke-${index}` }],
+    regions: [],
+  }))
+  const history = states
+    .slice(0, 20)
+    .reduce((acc, _state, index) => commitHistory(acc, states[index]!), { past: [], future: [] } as DoodleHistory)
+  expect(history.past).toEqual(states.slice(0, 20))
+  // 逐步撤销：每次回到前一个状态，当前状态进入重做记录；最后停在最初的空画布上
+  let current: DoodleSnapshot = states[20]!
+  let record: DoodleHistory = history
+  for (let step = 19; step >= 0; step--) {
+    const undone = undoHistory(record, current)!
+    expect(undone.snapshot).toEqual(states[step])
+    current = undone.snapshot
+    record = undone.history
+  }
+  expect(undoHistory(record, current)).toBeUndefined()
+  // 再逐步重做：按原来的顺序全部回来
+  for (let step = 1; step <= 20; step++) {
+    const redone = redoHistory(record, current)!
+    expect(redone.snapshot).toEqual(states[step])
+    current = redone.snapshot
+    record = redone.history
+  }
+  expect([record.past.length, record.future, redoHistory(record, current)]).toEqual([20, [], undefined])
 })
 
 test("a subject selection can be moved inside the image container, resized from its corner squares, and the squares respond to the pointer", () => {
@@ -397,6 +437,15 @@ test("a subject selection can be moved inside the image container, resized from 
   // 最小尺寸与框选时相同：指针离对角太近时停在这一侧的最小尺寸处
   expect(resizeRegion(origin, "se", 105, 102)).toEqual({ x: 100, y: 100, width: 12, height: 12 })
   expect(resizeRegion(origin, "nw", 198, 179)).toEqual({ x: 188, y: 168, width: 12, height: 12 })
+  // 传入原图的显示范围时，移动和缩放后的范围都被限制在这个范围内
+  const small = { x: 144, y: 150, width: 300, height: 200 }
+  expect(moveRegion({ x: 160, y: 160, width: 100, height: 80 }, 1000, 1000, small)).toEqual({ x: 344, y: 270, width: 100, height: 80 })
+  expect(resizeRegion({ x: 200, y: 200, width: 100, height: 80 }, "se", 500, 500, small)).toEqual({
+    x: 200,
+    y: 200,
+    width: 244,
+    height: 150,
+  })
   // 四角的小方块：指针停在小方块上（周围 5px 以内）时返回这个角；停在框内其他位置或离小方块太远时不是
   const frame = { x: 100, y: 100, width: 200, height: 100 }
   expect([hitRegionCorner(frame, 100, 100), hitRegionCorner(frame, 300, 103), hitRegionCorner(frame, 100, 200), hitRegionCorner(frame, 300, 200)]).toEqual(["nw", "ne", "sw", "se"])

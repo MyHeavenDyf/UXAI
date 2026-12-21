@@ -6306,6 +6306,8 @@ function StudioPageContent() {
             image={asset()}
             // 重新编辑时用它恢复成发送前的状态
             restore={doodleEditRestore()}
+            // 当前会话的任务正在生成中：不能发送，任务结束或取消后恢复
+            busy={isBusy()}
             onClose={() => {
               setDoodleEditAsset(undefined)
               setDoodleEditRestore(undefined)
