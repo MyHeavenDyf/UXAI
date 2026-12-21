@@ -1180,6 +1180,8 @@ test("shows migration failure, retries, and exposes stats and conflicts", async 
     migration: { state: "failed", error: "boom" },
   })
   let retryCalls = 0
+  const [expandedProjects, setExpandedProjects] = createSignal<Set<string>>(new Set())
+  const [expandedGroups, setExpandedGroups] = createSignal<Set<string>>(new Set())
   const store = {
     bootstrap: () => bootData(),
     ready: () => true,
@@ -1187,11 +1189,25 @@ test("shows migration failure, retries, and exposes stats and conflicts", async 
     enabled: (scope: string) => scope === "make",
     projectByPath: () => undefined,
     activity: () => ({ items: [], projects: [] }),
-    expandedProject: () => false,
-    setProjectExpanded: () => {},
-    collapseAllProjects: () => {},
-    expandedGroup: () => false,
-    setGroupExpanded: () => {},
+    expandedProject: (id: string) => expandedProjects().has(id),
+    setProjectExpanded: (id: string, open: boolean) => {
+      setExpandedProjects((current) => {
+        const next = new Set(current)
+        if (open) next.add(id)
+        else next.delete(id)
+        return next
+      })
+    },
+    collapseAllProjects: () => setExpandedProjects(new Set<string>()),
+    expandedGroup: (id: string) => expandedGroups().has(id),
+    setGroupExpanded: (id: string, open: boolean) => {
+      setExpandedGroups((current) => {
+        const next = new Set(current)
+        if (open) next.add(id)
+        else next.delete(id)
+        return next
+      })
+    },
     recentProjects: () => [],
     markProjectRecent: () => {},
     summary: () => undefined,
@@ -1201,7 +1217,7 @@ test("shows migration failure, retries, and exposes stats and conflicts", async 
     groupSessions: () => undefined,
     loadGroupSessions: async () => {},
     loadMoreGroupSessions: async () => {},
-    locateSession: async () => undefined,
+    locateSession: async () => ({ project: project("p1", "/tmp/a"), session: session("s1"), group, section: "group" as const }),
     search: async () => ({ items: [], nextCursor: undefined }),
     moveSessionToGroup: async () => {},
     renameGroup: async () => {},
@@ -1247,7 +1263,7 @@ test("shows migration failure, retries, and exposes stats and conflicts", async 
     onboarding: { show: () => false },
   } as never)
   const navigateSpy = spyOn(router, "useNavigate").mockReturnValue((() => {}) as never)
-  const locationSpy = spyOn(router, "useLocation").mockReturnValue({ pathname: "/make" } as never)
+  const locationSpy = spyOn(router, "useLocation").mockReturnValue({ pathname: "/make/s1" } as never)
   const dialogSpy = spyOn(dialogContext, "useDialog").mockReturnValue({
     active: undefined,
     show: () => {},
@@ -1269,6 +1285,8 @@ test("shows migration failure, retries, and exposes stats and conflicts", async 
   const dispose = render(() => createComponent(MakeSidebarV2, {}), container)
   try {
     await Bun.sleep(0)
+    expect(expandedProjects().has("p1")).toBe(true)
+    expect(expandedGroups().has("g1")).toBe(true)
     expect(container.textContent).toContain("项目索引更新失败：boom")
     const retry = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "重试",

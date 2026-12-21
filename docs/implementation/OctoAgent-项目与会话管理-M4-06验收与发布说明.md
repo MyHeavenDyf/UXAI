@@ -180,3 +180,14 @@
   - 分组“移动到分组”按“把该分组会话移动到目标分组或项目根级，再移除原分组”实现；目标分组和项目根级在选择后确认执行，失败提示，不静默丢失会话。
 - 验证：`sidebar-v2.test.tsx` 9 pass / 134 expect；受影响 app 套件（V2、旧侧栏、新建页、导航、agent-sidebar）55 pass / 0 fail；app typecheck 通过。
 - 未执行/未声明：真实 Electron/CDP 视觉截图、Windows/UNC 实机、全量 `./octoapp` 回归；既有测试债仍按 P1 跟踪。
+
+
+## 15. 刷新后自动展开当前会话所在项目/分组（2026-12-21）
+
+- 用户反馈：刷新页面后，左侧应展开当前会话所在的目录，而不是全部折叠。
+- V2 侧栏新增路由会话定位 effect：从 `/make/:id` 或 `/insight/:id` 提取 sessionId；在 `sidebar.ready()` 且 V2 scope 启用后调用 `locateSession`。定位成功后：
+  - `markProjectRecent` + `setProjectExpanded(projectId, true)`，并通过 `openRequest` 触发项目摘要加载；
+  - 若会话在分组内，再 `setGroupExpanded(groupId, true)`、`ensureGroupVisible`、`loadGroupSessions`；
+  - 同一会话只自动展开一次；用户手动折叠后不会被重复展开；切到无会话路由时重置定位状态，便于再次进入同一会话时重新展开。
+- 验证：`sidebar-v2.test.tsx` 9 pass / 136 expect（migration 用例改为 `/make/s1` 并断言 `p1`/`g1` 自动展开）；受影响 app 套件 55 pass / 0 fail；app typecheck 通过。
+- 未执行：真实 Electron/CDP 视觉截图；仅验证到项目/分组展开状态，未新增自动滚动到首屏外会话的定位逻辑。

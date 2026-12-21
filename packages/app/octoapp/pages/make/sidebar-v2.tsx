@@ -77,6 +77,19 @@ function activityRoute(scope: string, sessionId: string) {
   return `/make/${id}`
 }
 
+/** 当前路由里的会话 ID（/make/:id 或 /insight/:id）。 */
+function routeSessionId(routeBase: string, pathname: string) {
+  const prefix = `${routeBase}/`
+  if (!pathname.startsWith(prefix)) return undefined
+  const rest = pathname.slice(prefix.length).replace(/\/$/, "")
+  if (!rest || rest.includes("/")) return undefined
+  try {
+    return decodeURIComponent(rest)
+  } catch {
+    return rest
+  }
+}
+
 function activityStateLabel(item: SidebarActivityItem) {
   if (item.state !== "pending") return "运行中"
   if (item.kind === "question") return "问题待确认"
@@ -1840,6 +1853,8 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
   let searchScroll: HTMLDivElement | undefined
   let searchInput: HTMLInputElement | undefined
   let savedSearchScroll = 0
+  let locatedSessionId: string | undefined
+  let locatingSessionId: string | undefined
   const boot = () => sidebar.bootstrap()
   const migration = () => boot()?.migration
   const retryMigration = async () => {
@@ -1879,6 +1894,31 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
     if (!current) return []
     return [current.defaultProject, ...current.projects].filter((project): project is SidebarProject => !!project)
   }
+  createEffect(() => {
+    if (!sidebar.ready() || !sidebar.enabled(scope())) return
+    const id = routeSessionId(routeBase(), location.pathname)
+    if (!id) {
+      locatedSessionId = undefined
+      locatingSessionId = undefined
+      return
+    }
+    if (id === locatedSessionId || id === locatingSessionId) return
+    locatingSessionId = id
+    void sidebar.locateSession(id, scope()).then(async (located) => {
+      if (locatingSessionId !== id) return
+      locatingSessionId = undefined
+      if (!located) return
+      locatedSessionId = id
+      sidebar.markProjectRecent(located.project.id)
+      sidebar.setProjectExpanded(located.project.id, true)
+      setOpenRequest({ id: located.project.id, seq: Date.now() })
+      await sidebar.loadSummary(located.project.id, scope())
+      if (!located.group) return
+      sidebar.setGroupExpanded(located.group.id, true)
+      await ensureGroupVisible(located.project.id, located.group.id)
+      await sidebar.loadGroupSessions(located.group.id, scope())
+    })
+  })
   const searchActive = () => searchQuery().trim().length > 0
   const searchUpdating = () => searchLoading() || (!!boot() && boot()!.migration.state !== "done")
   const searchGroups = createMemo<SidebarSearchGroup[]>(() => {
