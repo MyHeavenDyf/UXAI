@@ -393,13 +393,9 @@ export function ModelSelectorPopover(props: {
                               <button
                                 type="button"
                                 data-slot="model-selector-option"
+                                data-kind="auto"
                                 disabled={!model.autoAvailable()}
                                 aria-pressed={model.current()?.provider.id === "auto" && model.current()?.id === "auto"}
-                                title={
-                                  model.autoAvailable()
-                                    ? `${model.autoLabel()}：从列表中健康且能力匹配的模型里自动匹配`
-                                    : "暂无可选择的模型，请先连接模型"
-                                }
                                 onClick={() => {
                                   if (!model.autoAvailable()) return
                                   model.set({ providerID: "auto", modelID: "auto" })
@@ -408,6 +404,12 @@ export function ModelSelectorPopover(props: {
                                 }}
                               >
                                 <span>{model.autoLabel()}</span>
+                                <span
+                                  data-slot="model-selector-option-subtitle"
+                                  style="font-size: 12px; line-height: 16px; color: rgba(0, 0, 0, 0.6)"
+                                >
+                                  根据状态自动匹配模型
+                                </span>
                                 <Show when={model.current()?.provider.id === "auto" && model.current()?.id === "auto"}>
                                   <MenuCheckmark />
                                 </Show>
