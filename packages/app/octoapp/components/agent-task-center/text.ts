@@ -121,6 +121,7 @@ export const taskTextFallback = {
   "task.step.awaitingConfirmation": "等待确认",
   "task.step.force": "确认恢复",
   "task.step.signOff": "签收",
+  "task.step.openDag": "在 DAG 中查看",
   "task.step.workerAgent": "执行 Agent {{agent}}",
   "task.step.verification.passed": "验证通过",
   "task.step.verification.failed": "验证未通过",

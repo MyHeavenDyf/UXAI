@@ -1,4 +1,4 @@
-import { Show, createEffect, createMemo, createResource, createSignal, onCleanup } from "solid-js"
+import { Show, createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js"
 import { useNavigate, useParams } from "@solidjs/router"
 import { Popover } from "@opencode-ai/ui/popover"
 import JSZip from "jszip"
@@ -28,6 +28,7 @@ import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
 import { checkHtmlDeliverable, renderHtmlChecks, type UiCheckResult } from "./ui-consistency"
 import { contentVersion } from "./file-version"
+import { WORKBENCH_INSPECT_STEP_EVENT, type WorkbenchInspectStepDetail } from "./workbench-link"
 
 /** The titlebar is mounted above the per-session SyncProvider. */
 function optionalSync() {
@@ -96,6 +97,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [shown, setShown] = createSignal(props.embedded ?? false)
   const [selected, setSelected] = createSignal<RuntimeAgentInstance>()
   const [selectedStep, setSelectedStep] = createSignal<string>()
+  const [selectedPlanID, setSelectedPlanID] = createSignal<string>()
   const [tab, setTab] = createSignal<"inspector" | "timeline" | "dag" | "deliverables" | "usage">("inspector")
   const [mergeAgents, setMergeAgents] = createSignal(false)
   const [scrollByTab, setScrollByTab] = createSignal<Record<string, number>>({})
@@ -112,6 +114,22 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     if (!next) rememberScroll()
     setShown(next)
   }
+  onMount(() => {
+    const openStep = (event: Event) => {
+      const detail = (event as CustomEvent<WorkbenchInspectStepDetail>).detail
+      if (detail === null || typeof detail !== "object" || typeof detail.stepId !== "string") return
+      setSelectedStep(detail.stepId)
+      setSelectedPlanID(detail.planId)
+      if (selected() === undefined) {
+        const target = props.instances?.instances[0]
+        if (target !== undefined) setSelected(target)
+      }
+      selectTab("dag")
+      setShown(true)
+    }
+    window.addEventListener(WORKBENCH_INSPECT_STEP_EVENT, openStep)
+    onCleanup(() => window.removeEventListener(WORKBENCH_INSPECT_STEP_EVENT, openStep))
+  })
   const t = useTaskText(props.t)
   const [extraEvents, setExtraEvents] = createSignal<RuntimeTraceEvent[]>([])
   const [timelineNext, setTimelineNext] = createSignal(0)
@@ -602,6 +620,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                 <Show when={tab() === "dag"}>
                   <AgentDag
                     plans={plans()?.items}
+                    planId={selectedPlanID()}
                     instance={instance()}
                     instances={props.instances?.instances}
                     selectedStep={selectedStep()}

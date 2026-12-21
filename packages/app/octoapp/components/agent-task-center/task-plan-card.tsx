@@ -15,9 +15,17 @@ import {
 import type { RuntimePlan, RuntimeStep } from "./plan-runtime"
 import { useTaskText, type TaskPendingKey, type TaskTextKey, type TaskTranslate } from "./text"
 import { STEP_ROW_ESTIMATE, VIRTUAL_STEP_THRESHOLD, virtualStepRange } from "./virtual-steps"
+import { openWorkbenchStep } from "./workbench-link"
 
 /** The CSS ceiling of the step list; the viewport of a list that reports no height. */
 const STEPS_VIEWPORT = 260
+
+/**
+ * A passed verification's short verdict stays inline (e.g. "构建通过");
+ * anything longer is evidence noise for a row the operator is scanning.
+ * The full detail is still in the row's tooltip.
+ */
+const INLINE_VERIFICATION_DETAIL_MAX = 40
 
 const statusKey: Record<AgentTaskStep["status"], TaskTextKey> = {
   queued: "task.status.queued",
@@ -612,16 +620,35 @@ export function TaskPlanCard(props: {
               const value = step.verification
               if (!value) return ""
               // The evidence id is an internal handle: it stays in the tooltip.
+              // A passed step only keeps a short verdict inline; long shell/evidence
+              // output lives in the tooltip. A failed verdict keeps its reason visible.
+              const detail = value.passed
+                ? value.detail && value.detail.length <= INLINE_VERIFICATION_DETAIL_MAX
+                  ? value.detail
+                  : ""
+                : (value.detail ?? "")
               return [
                 value.passed ? t("task.step.verification.passed") : t("task.step.verification.failed"),
-                value.detail ?? "",
+                detail,
                 value.approver ? t("task.step.verification.approver", { approver: value.approver }) : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")
+            }
+            const verificationTitle = () => {
+              const value = step.verification
+              if (!value) return ""
+              return [
+                verification(),
+                value.passed && value.detail && value.detail.length > INLINE_VERIFICATION_DETAIL_MAX ? value.detail : "",
+                value.evidenceId ? t("task.step.verification.evidence", { evidenceId: value.evidenceId }) : "",
               ]
                 .filter(Boolean)
                 .join(" · ")
             }
             /** Diagnostics about a live executor only mean something while the step can still run. */
             const unsettled = step.status === "queued" || step.status === "running"
+            const workerAgent = () => (step as RuntimeStep).workerAgent
             return (
               <div
                 data-agent-task-step={step.stepId}
@@ -646,12 +673,30 @@ export function TaskPlanCard(props: {
                       background: statusColor[step.status],
                     }}
                   />
-                  <span style={{ flex: 1, "min-width": 0, ...ellipsis }} title={step.spec.title}>
+                  <span
+                    style={{ flex: 1, "min-width": 0, ...ellipsis }}
+                    title={[step.spec.title, workerAgent() ? t("task.step.workerAgent", { agent: workerAgent()! }) : ""]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  >
                     {step.spec.title}
                   </span>
                   <span style={{ "font-size": "12px", color: statusColor[step.status], "flex-shrink": 0 }}>
                     {t(statusKey[step.status])}
                   </span>
+                  <button
+                    type="button"
+                    data-agent-task-step-dag={step.stepId}
+                    aria-label={t("task.step.openDag")}
+                    title={t("task.step.openDag")}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      openWorkbenchStep(props.plan.planId, step.stepId)
+                    }}
+                    style={{ "font-size": "10px", cursor: "pointer", "flex-shrink": 0 }}
+                  >
+                    DAG
+                  </button>
                   <Show when={step.attempts > 1}>
                     <span style={{ "font-size": "12px", color: "var(--octo-text-tertiary, #999)", "flex-shrink": 0 }}>
                       {t("task.step.attempt", { count: step.attempts })}
@@ -719,8 +764,10 @@ export function TaskPlanCard(props: {
                     </button>
                   </Show>
                 </div>
-                {/* Only while it can still matter: who is executing a live or broken step. */}
-                <Show when={(step.status === "running" || step.status === "failed") && (step as RuntimeStep).workerAgent}>
+                {/* A broken step names its executor so the operator knows who to inspect.
+                    A healthy running step already reads as "运行中 · 已运行 X", so the
+                    internal agent name stays in the title tooltip instead of adding noise. */}
+                <Show when={step.status === "failed" && workerAgent()}>
                   {(agent) => (
                     <div style={{ "margin-left": "15px", "font-size": "11px", color: "var(--octo-text-secondary, #777)" }}>
                       {t("task.step.workerAgent", { agent: agent() })}
@@ -729,9 +776,8 @@ export function TaskPlanCard(props: {
                 </Show>
                 <Show when={verification()}>
                   <div
-                    title={[verification(), step.verification?.evidenceId ? t("task.step.verification.evidence", { evidenceId: step.verification.evidenceId }) : ""]
-                      .filter(Boolean)
-                      .join(" · ")}
+                    data-agent-task-verification={step.stepId}
+                    title={verificationTitle()}
                     style={{
                       "margin-left": "15px",
                       "font-size": "11px",

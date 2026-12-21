@@ -6,6 +6,7 @@ import { useTaskText } from "./text"
 
 export type AgentDagProps = {
   plans?: AgentTaskPlan[]
+  planId?: string
   instance?: RuntimeAgentInstance
   instances?: RuntimeAgentInstance[]
   selectedStep?: string
@@ -34,6 +35,10 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
   const largePlan = () => (plan()?.steps.length ?? 0) > 500
   const plan = () => {
     const plans = props.plans ?? []
+    if (props.planId !== undefined) {
+      const linked = plans.find((candidate) => candidate.planId === props.planId)
+      if (linked !== undefined) return linked
+    }
     const instance = props.instance
     if (instance !== undefined) {
       const matched = plans.find((candidate) => candidate.steps.some((step) => stepMatches(step, instance)))

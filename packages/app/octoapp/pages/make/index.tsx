@@ -102,7 +102,7 @@ import { getMappingStore } from "@/hooks/use-session-groups"
 import { DialogPreviewUnavailable } from "./components/dialog-preview-unavailable"
 import { DialogSessionInsights } from "@/pages/insight/components/session-insights"
 import { isRuntimeSession, reasoningEffortRefusalOf } from "@/utils/runtime-capability"
-import { directoryHeader } from "@/utils/headers"
+import { directoryHeader, serverAuthHeaders } from "@/utils/headers"
 import { AttachmentBar, type Attachment, type AttachmentStatus, type AttachmentSource } from "./components/attachment-bar"
 import { validateFile, validateFileForExternal, formatUploadsForPrompt, isImageFile, imageMimeFor, getExt } from "../insight/lib/upload"
 import { importFileToWorktree } from "../insight/utils/worktree-import"
@@ -4204,7 +4204,7 @@ const sessionMessagesLoaded = createMemo(() => {
       if (skipContentLoad.includes(tab.type) || tab.content) continue
       try {
         const response = await fetch(`${sdk.url}/file/content?path=${encodeURIComponent(tab.filePath)}`, {
-          headers: { ...directoryHeader(sdk.directory || "") },
+          headers: { ...directoryHeader(sdk.directory || ""), ...serverAuthHeaders(sdk.url) },
         })
         if (!response.ok) continue
         const data = await response.json() as { content?: string }
@@ -6489,7 +6489,7 @@ const sessionMessagesLoaded = createMemo(() => {
         const filePath = card.filePath
         try {
           const response = await fetch(`${sdk.url}/file/content?path=${encodeURIComponent(filePath)}`, {
-            headers: { ...directoryHeader(sdk.directory || "") },
+            headers: { ...directoryHeader(sdk.directory || ""), ...serverAuthHeaders(sdk.url) },
           })
           if (response.ok) {
             const data = await response.json()
@@ -6951,7 +6951,7 @@ const sessionMessagesLoaded = createMemo(() => {
               }>
                 <div class="flex-1 flex flex-col items-center justify-center min-h-0 px-6 py-6">
                   <div class="w-full">
-                    <NewSessionView worktree="" title="Octo Design" subtitle="描述需求，开始生成原型" />
+                    <NewSessionView worktree="" title="Octo Design" subtitle={language.t("make.newSession.subtitle")} />
                   </div>
                 <div class="w-full max-w-[800px]">
                   {/* Pending skill tag */}
@@ -7080,6 +7080,7 @@ const sessionMessagesLoaded = createMemo(() => {
                         disabled={inputDisabled()}
                         busy={effectiveBusy()}
                         autofocus
+                        placeholder={language.t("make.composer.placeholder")}
                         onTriggerMention={loadSkillConfig}
                         onContentChange={(json, text) => { setPromptDoc(json); setPrompt(text) }}
                         initialDocJSON={promptDoc()}
@@ -7573,6 +7574,7 @@ onPreview={(url) => {
                        disabled={inputDisabled()}
                        busy={effectiveBusy()}
                        autofocus
+                       placeholder={language.t("make.composer.placeholder")}
                        onTriggerMention={loadSkillConfig}
                       onContentChange={(json, text) => { setPromptDoc(json); setPrompt(text) }}
                       initialDocJSON={promptDoc()}

@@ -5,6 +5,7 @@ import { createComponent, type JSX } from "solid-js"
 import { render } from "solid-js/web"
 import type { AgentTaskPlan } from "../../context/agent-task"
 import type { RuntimeAgentInstances, RuntimeTrace } from "../../utils/runtime-composition"
+import { openWorkbenchStep } from "./workbench-link"
 
 // Bun's default JSX transform is React's; compile the two Solid views used by
 // the titlebar entry exactly like the other task-center DOM tests.
@@ -503,6 +504,32 @@ describe("agent instances titlebar entry", () => {
       body.scrollTop = 0
       inspectorTab.click()
       expect(await waitFor(() => body.scrollTop === 120)).toBe(true)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("opens the DAG and selects a step when a plan card requests it", async () => {
+    const plansFor = mock(async () => ({ items: [plan] }))
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(AgentInstancesEntryView, {
+          count: instances.instances.length,
+          label: "Agents",
+          title: "Agent topology",
+          sessionID: "ses_owner",
+          instances,
+          plansFor,
+        }),
+      root,
+    )
+    try {
+      openWorkbenchStep("plan-1", "build")
+      expect(await waitFor(() => root.querySelector('[data-agent-dag-node="build"]') !== null)).toBe(true)
+      expect(root.querySelector('[data-agent-dag-node="build"]')?.getAttribute("data-agent-dag-selected")).toBe("true")
     } finally {
       dispose()
       root.remove()

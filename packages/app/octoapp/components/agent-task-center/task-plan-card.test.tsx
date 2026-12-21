@@ -21,6 +21,7 @@ plugin({
   },
 })
 const { TaskPlanCard } = await import("./task-plan-card")
+const { WORKBENCH_INSPECT_STEP_EVENT } = await import("./workbench-link")
 
 const plan = (): AgentTaskPlan => ({
   planId: "plan_1",
@@ -67,6 +68,23 @@ const button = (root: HTMLElement, text: string) =>
   [...root.querySelectorAll("button")].find((item) => item.textContent?.includes(text))
 
 describe("TaskPlanCard", () => {
+  test("requests the linked workbench DAG for a step", () => {
+    const details: unknown[] = []
+    const listener = (event: Event) => details.push((event as CustomEvent).detail)
+    window.addEventListener(WORKBENCH_INSPECT_STEP_EVENT, listener)
+    const { root, dispose } = mount({})
+    try {
+      const button = root.querySelector('[data-agent-task-step-dag="build"]') as HTMLButtonElement | null
+      expect(button).not.toBeNull()
+      button?.click()
+      expect(details).toEqual([{ stepId: "build", planId: "plan_1" }])
+    } finally {
+      dispose()
+      root.remove()
+      window.removeEventListener(WORKBENCH_INSPECT_STEP_EVENT, listener)
+    }
+  })
+
   test("renders progress, steps, milestones and operator actions", () => {
     const calls: string[] = []
     const verified: AgentTaskPlan = {
@@ -233,6 +251,59 @@ describe("TaskPlanCard", () => {
       expect(toggle.disabled).toBe(true)
       expect(toggle.style.cursor).toBe("not-allowed")
       expect(root.textContent).toContain("恢复中")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("passed verification keeps long evidence out of the row and in the tooltip", () => {
+    const long = "在工作区执行 shell 校验：docs/01-spec.md 存在且 67518 字节；含 58 个标题行、11 个一级章节".repeat(3)
+    const input: AgentTaskPlan = {
+      ...plan(),
+      counts: { queued: 0, running: 0, succeeded: 1, failed: 1, cancelled: 0 },
+      steps: [
+        {
+          ...plan().steps[0]!,
+          verification: { passed: true, detail: long, evidenceId: "evd_1" },
+        },
+        {
+          ...plan().steps[1]!,
+          status: "failed",
+          verification: { passed: false, detail: "退出码 1" },
+        },
+      ],
+    }
+    const { root, dispose } = mount({}, input)
+    try {
+      const passed = root.querySelector('[data-agent-task-verification="build"]') as HTMLElement
+      expect(passed.textContent).toBe("验证通过")
+      expect(passed.getAttribute("title")).toContain(long)
+      expect(passed.getAttribute("title")).toContain("证据 evd_1")
+
+      // A failed verdict keeps its reason visible: it is what the operator must act on.
+      const failed = root.querySelector('[data-agent-task-verification="deploy"]') as HTMLElement
+      expect(failed.textContent).toContain("验证未通过 · 退出码 1")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("a running step keeps the internal agent name out of the visible row", () => {
+    const input: AgentTaskPlan = {
+      ...plan(),
+      counts: { queued: 0, running: 1, succeeded: 1, failed: 0, cancelled: 0 },
+      steps: [
+        plan().steps[0]!,
+        { ...plan().steps[1]!, status: "running", workerAgent: "octo_make" },
+      ],
+    }
+    const { root, dispose } = mount({}, input)
+    try {
+      const row = root.querySelector('[data-agent-task-step="deploy"]') as HTMLElement
+      expect(row.textContent).not.toContain("octo_make")
+      expect(row.querySelector('[title*="octo_make"]')).not.toBeNull()
     } finally {
       dispose()
       root.remove()

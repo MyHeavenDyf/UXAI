@@ -466,6 +466,33 @@ describe("M8-E session-task-plan", () => {
     }
   })
 
+  test("单 Agent 计划不重复渲染 Agent 拓扑", async () => {
+    const plan = planOf({
+      planId: "plan_1",
+      title: "单 Agent 计划",
+      revision: 1,
+      steps: [
+        step({ stepId: "s1", title: "需求梳理", status: "running", workerSessionID: "ses_main", workerAgent: "octo_make" }),
+        step({ stepId: "s2", title: "视觉系统", workerSessionID: "ses_main", workerAgent: "octo_make" }),
+      ],
+    })
+    const value = await harness({
+      rows: [{ createdAt: 1_000, plan }],
+      sessions: [{ id: "ses_main", title: "主会话" }],
+    })
+    try {
+      expect(await waitFor(() => value.text().includes("单 Agent 计划"))).toBe(true)
+      value.button("详情")!.click()
+      expect(await waitFor(() => value.container.querySelector('[data-component="agent-task-card"]') !== null)).toBe(true)
+      // 主 Agent 独自执行全部步骤时,拓扑只是计划卡步骤列表的副本,不应再渲染。
+      expect(value.container.querySelector("[data-agent-topology]")).toBeNull()
+      expect(value.text()).toContain("需求梳理")
+      expect(value.text()).toContain("视觉系统")
+    } finally {
+      value.dispose()
+    }
+  })
+
   test("cancelling 与 blocked 的展示", async () => {
     const plan = planOf({
       planId: "plan_1",

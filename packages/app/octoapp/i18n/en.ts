@@ -1841,6 +1841,7 @@ export const dict = {
   "task.step.awaitingConfirmation": "Waiting for confirmation",
   "task.step.force": "Confirm and resume",
   "task.step.signOff": "Sign off",
+  "task.step.openDag": "Open in DAG",
   "task.step.workerAgent": "Executing agent {{agent}}",
   "task.step.verification.passed": "Verification passed",
   "task.step.verification.failed": "Verification failed",
@@ -2152,5 +2153,7 @@ export const dict = {
   "insight.tool.agent": "Subtask analysis",
   "insight.tool.agentDefault": "Subtask analysis",
   "insight.tool.extractDocument": "Extract document text",
+  "make.newSession.subtitle": "Describe your needs and start generating a prototype",
+  "make.composer.placeholder": "Describe your idea and generate an interactive prototype...",
   "insight.composer.placeholder": "Describe your needs...",
 }

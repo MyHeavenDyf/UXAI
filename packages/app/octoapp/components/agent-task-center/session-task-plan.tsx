@@ -21,7 +21,7 @@ import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { useServer } from "@/context/server"
 import { createAgentTaskClient, type AgentTaskClient } from "@/utils/agent-task-client"
-import { AgentTopology } from "./agent-topology"
+import { AgentTopology, buildAgentTopology } from "./agent-topology"
 import { TaskPlanCard, blockedText } from "./task-plan-card"
 import { useTaskText, type TaskPendingKey, type TaskTextKey } from "./text"
 import {
@@ -687,6 +687,15 @@ export function SessionTaskPlanDock(props: {
   const executed = createMemo(() => (state.plan()?.steps ?? []).filter((step) => step.status === "succeeded").length)
   const phase = createMemo(() => (state.plan() as RuntimePlan | undefined)?.phase)
   const blocked = createMemo(() => (state.plan() as RuntimePlan | undefined)?.blocked)
+  /**
+   * A plan executed entirely by the main session has a single `owner` topology
+   * node whose step list repeats the plan card above. Only show the topology
+   * when there is an actual executor beyond the owner (delegated session/agent).
+   */
+  const hasDelegation = createMemo(() => {
+    const plan = state.plan()
+    return plan ? buildAgentTopology(plan).some((node) => node.key !== "owner") : false
+  })
   /** A stop the server has not confirmed yet: the plan is not in a final state. */
   const stopping = createMemo(() => phase() === "pausing" || phase() === "resuming" || phase() === "cancelling")
   const current = createMemo(() => {
@@ -1110,12 +1119,14 @@ export function SessionTaskPlanDock(props: {
                   )
                 }
               />
-              <AgentTopology
-                plan={plan()}
-                t={props.t}
-                sessionTitle={sessionTitle}
-                onOpenSession={navigate ? (sessionID) => navigate(`/make/${sessionID}`) : undefined}
-              />
+              <Show when={hasDelegation()}>
+                <AgentTopology
+                  plan={plan()}
+                  t={props.t}
+                  sessionTitle={sessionTitle}
+                  onOpenSession={navigate ? (sessionID) => navigate(`/make/${sessionID}`) : undefined}
+                />
+              </Show>
             </div>
           )}
         </Show>
