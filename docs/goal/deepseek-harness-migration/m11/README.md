@@ -358,10 +358,10 @@
 
 | 条目 | 状态 | 备注 |
 | --- | --- | --- |
-| M11-C-1 M10-F-1 Agent Tree/DAG | **BLOCKED**（Task Plan Dock/Card 受保护文件） | 计划步骤依赖节点/边、blocked/lost/lastError、dependents、关键路径、失败影响、Agent 跳转、Graph SVG 边、列表 20 行虚拟窗口、>500 步自动虚拟列表、增量窗口测试、AT-09 均已完成；最后一项 Task Plan Dock/Card 联动需修改受保护 `session-task-plan.tsx`/`task-plan-card.tsx`，owner 未解锁；C-4 另为 BLOCKED；见 `m11/M11-C-1_dag.md` |
+| M11-C-1 M10-F-1 Agent Tree/DAG | **DONE** | 计划步骤依赖节点/边、blocked/lost/lastError、dependents、关键路径、失败影响、Agent 跳转、Graph SVG 边、列表 20 行虚拟窗口、>500 步自动虚拟列表、增量窗口测试、AT-09 与 Task Plan Dock/Card→Workbench DAG 联动均已完成；见 `m11/M11-C-1_dag.md` |
 | M11-C-2 M10-F-2 Inspector | **DONE**（AT-09 达成） | 后端真实 trace/结构化 Turn/Step/Tool/Attempt、Inspector 详情、计划 attemptHistory/checkpoint/evidence、模型请求序列/切换、DSH attempt 均已完成；见 `m11/M11-C-2_inspector.md` 与 AT_CHECKLIST |
 | M11-C-3 M10-F-3 协作时间线 | **DONE** | 真实 DSH 事件、type/step/Agent 筛选、cursor、产品计划事件、Agent 启动/完成、Goal/Subagent/inbox trace 标签、SSE/Last-Event-ID/跨 Agent 合并、AT-09 均已完成；见 `m11/M11-C-3_timeline.md` |
-| M11-C-4 M10-F-4 四视图布局 | **BLOCKED**（受保护 `/make` 路由） | titlebar Workbench 五 tab 已可用；embedded 四视图组件存在但 `/make` 未挂载；R-168 开放，需 owner 解锁 `pages/make/index.tsx` 或确认替代挂载点；见 `m11/M11-C-4_fourview.md` |
+| M11-C-4 M10-F-4 四视图布局 | **DONE**（owner 接受 titlebar 替代挂载） | titlebar Workbench 五 tab 作为右侧可展开详情，保留左导航/会话与中间对话；选中/滚动/计划步骤保留与 AT-09 已覆盖；见 `m11/M11-C-4_fourview.md` |
 | M11-C-5 M10-G 交付与验收中心 | **DONE**（AT-10 达成） | 文件/原型/图片/源码包/ZIP+manifest、SHA-256 版本与历史、静态+沙箱渲染 UI 检查、人工签收 operator/basis/time/result、统一处置中心、AT-10 均已完成；见 `m11/M11-C-5_deliverables.md` |
 | M11-C-6 M10-H 用量/全局任务中心 | **DONE**（AT-11 达成） | 真实 token/Reasoning/Cost/耗时、Goal/Agent 双层汇总、任务/重试/验收率、模型切换追溯、三层任务中心、搜索/筛选/排序/批量/历史、项目选择器/跨项目/重启/全局 Goal、AT-11 均已完成；见 `m11/M11-C-6_usage.md` |
 | M11-C-7 工作台验收（AT-07/09/10/11） | **BLOCKED**（C-4/AT-07 Dock） | AT-09/AT-10/AT-11 达成，C-5/C-6 DONE；DAG 1000 步虚拟化与 Timeline 2000 事件测试已做；剩余 C-4 完整四视图（BLOCKED）、AT-07 Dock `hasDelegation`（BLOCKED）、真实长会话/大规模 GUI 性能与最终 SHA 验收未执行；见 `m11/M11-C-7_acceptance.md` |

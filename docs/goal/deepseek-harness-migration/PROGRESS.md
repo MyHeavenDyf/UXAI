@@ -245,6 +245,7 @@
 > **第三百七十一批（M11-C / 状态表收口）**：代码 `857cc8636`（未改）；README 状态表更新为 C-1 BLOCKED（Dock/Card 受保护文件）、C-2 DONE、C-3 DONE、C-4 BLOCKED、C-5 DONE、C-6 DONE、C-7 BLOCKED（C-4/AT-07 Dock）；C-7 报告标注 BLOCKED；无新测试；C 阶段剩余均为受保护文件/最终 SHA 阻塞或未执行。
 > **第三百七十二批（M11-0-14 / runtime DSH 0.2.2 与 sdk typecheck）**：代码 `857cc8636`（未改）；runtime DSH 0.2.2 全量 **749 pass / 9 skip / 0 fail**（758 tests/102 files，517.09s）；packages/sdk/js typecheck exit 0；未重打包/最终 GUI 未做。
 > **第三百七十三批（M11-0/A / 阻塞状态收口）**：代码 `857cc8636`（未改）；M11-0-14 标记 BLOCKED（最终 SHA 依赖 C-4/C-1/C-7，用户范围不做最终打包；当前重跑组已齐）；M11-0-16 标记 BLOCKED（最终复验依赖 M11-0-14）；M11-0-7 BLOCKED（受保护 make 中文占位）；M11-A-6 UNEXECUTED/BLOCKED（资产预览空库+Desktop 专项）；无新测试。
+> **第三百七十四批（M11-C-1/C-4 / owner 解锁收口）**：代码 `0285188e3`；Task Plan Card 步骤新增 DAG 按钮，事件携带 planId/stepId 打开 titlebar Workbench DAG 并选中；owner 接受 titlebar 替代挂载，C-4 标记 DONE；C-1 标记 DONE；make 副标题/输入占位改用 i18n；app typecheck 0、linkage tests 22/0（129 expect）、app 全量 2160/278/3（2438 tests/234 files，10975 expect；已知 278 fail/3 errors 不变）；未打包/未发布。
 > **第三百四十八批（M11-C-6 / Task Center 计划侧处置）**：代码 `10ef870c1`；composition 增加 disposeTaskStep，Task Center 列出 awaiting_disposition 步骤并支持 completed（需 detail）/terminated/retry；计划侧处置与 needs-operator 回执动作同处项目 Task Center；app typecheck 0、task-center 7/0（38 expect）、app 全量 2147/278/3（2425 tests/234 files，10825 expect；已知 278 fail/3 errors 不变）；Cost/历史归档/完整 AT-11 未做。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。
