@@ -24,6 +24,9 @@ import {
 import * as NodeChildProcess from "node:child_process"
 import { PassThrough } from "node:stream"
 import launch from "cross-spawn"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "cross-spawn-spawner" })
 
 const toError = (err: unknown): Error => (err instanceof globalThis.Error ? err : new globalThis.Error(String(err)))
 
@@ -265,7 +268,17 @@ export const make = Effect.gen(function* () {
   const spawn = (command: ChildProcess.StandardCommand, opts: NodeChildProcess.SpawnOptions) =>
     Effect.callback<readonly [NodeChildProcess.ChildProcess, ExitSignal], PlatformError.PlatformError>((resume) => {
       const signal = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
+      // spawn 慢日志:Windows+杀毒上 CreateProcess 同步阻塞主线程实测 13-17s
+      // (stall.stacks 实锤);>2s 记录命令行归因(哪个 MCP/bash 在阻塞)。
+      const startedAt = Date.now()
       const proc = launch(command.command, command.args, opts)
+      const createMs = Date.now() - startedAt
+      if (createMs >= 2000) {
+        log.warn("[OCTO-PERF][SPAWN] event=spawn.slow", {
+          command: `${command.command} ${(command.args ?? []).slice(0, 3).join(" ")}`.slice(0, 120),
+          createMs,
+        })
+      }
       let end = false
       let exit: readonly [code: number | null, signal: NodeJS.Signals | null] | undefined
       proc.on("error", (err) => {
