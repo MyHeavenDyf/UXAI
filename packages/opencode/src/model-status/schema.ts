@@ -27,6 +27,7 @@ export const ModelStatus = Schema.Struct({
   retryAfter: Schema.optional(NonNegativeInt),
   source: Source,
   healthConfidence: Schema.optional(Confidence),
+  performanceConfidence: Schema.optional(Schema.Literals(["unknown", "low", "medium", "high"])),
   /** Local speed inference (never a provider load claim). */
   speed: Schema.optional(Schema.Literals(["unknown", "normal", "slow"])),
   speedDetail: Schema.optional(Schema.String),

@@ -17,7 +17,7 @@ import { SESSION_CACHE_LIMIT, dropSessionCaches, pickSessionCacheEvictions } fro
 import { createSessionPinRegistry } from "./global-sync/session-pin"
 import { diffs as list, message as clean } from "@/utils/diffs"
 import { createSessionMetaLoader } from "./global-sync/session-meta"
-import { createPerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
+import { createPerfLogger, disposePerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
 
 const SKIP_PARTS = new Set(["patch", "step-start", "step-finish"])
 
@@ -200,7 +200,9 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     const globalSync = useGlobalSync()
     const globalSDK = useGlobalSDK()
     const sdk = useSDK()
-    const perf = createPerfLogger(sdk.client, sdk.directory)
+    // 快照 client：sdk.client 是随 directory 变化的 getter，dispose 时必须释放创建 logger 的那一个。
+    const perfClient = sdk.client
+    const perf = createPerfLogger(perfClient, { directory: sdk.directory, identity: sdk.logIdentity })
 
     type Child = ReturnType<(typeof globalSync)["child"]>
     type Setter = Child[1]
@@ -213,7 +215,10 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     createEffect(() => {
       globalSync.setActiveDirectory(sdk.directory)
     })
-    onCleanup(() => globalSync.setActiveDirectory(undefined))
+    onCleanup(() => {
+      globalSync.setActiveDirectory(undefined)
+      disposePerfLogger(perf)
+    })
     const target = (directory?: string) => {
       if (!directory || directory === sdk.directory) return current()
       return globalSync.child(directory)

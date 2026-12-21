@@ -13,6 +13,7 @@ describe("ModelStatusClassify", () => {
     expect(classify({ code: "ECONNREFUSED" })).toEqual({ kind: "network", reasonCode: "NETWORK_ERROR" })
     expect(classify({ code: "ENOTFOUND" })).toEqual({ kind: "network", reasonCode: "NETWORK_ERROR" })
     expect(classify({ message: "fetch failed" })).toEqual({ kind: "network", reasonCode: "NETWORK_ERROR" })
+    expect(classify({ message: "Cannot connect to API: Client network socket disconnected before secure TLS connection was established" })).toEqual({ kind: "network", reasonCode: "NETWORK_ERROR" })
   })
 
   test("classifies timeouts", () => {

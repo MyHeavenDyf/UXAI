@@ -2033,10 +2033,18 @@ export function ImageSettings(props: {
   onCustomHeight: (value: number) => void
   onIsCustom: (value: boolean) => void
   onLiveCustomSize?: (width: number, height: number) => void
+  // 预设比例对应的宽高：不传时按 styleModel 的默认尺寸（见 getDefaultDimensions）。
+  // 涂鸦编辑会传入按当前分辨率档位计算宽高的函数
+  presetDimensions?: (aspectRatio: StudioAspectRatio) => { width: number; height: number } | undefined
+  // 按宽高匹配预设（可选同时匹配分辨率），不传时按 styleModel 的各比例默认尺寸匹配
+  matchPresetSize?: (width: number, height: number) => { aspectRatio: StudioAspectRatio; resolution?: string } | undefined
+  onResolution?: (value: string) => void
 }): JSX.Element {
   const isCustom = () => props.isCustom
   const setIsCustom = (v: boolean) => props.onIsCustom(v)
-  const defaultDims = () => getDefaultDimensions(props.styleModel, props.aspectRatio)!
+  const presetDimensions = (aspectRatio: StudioAspectRatio) =>
+    props.presetDimensions?.(aspectRatio) ?? getDefaultDimensions(props.styleModel, aspectRatio)
+  const defaultDims = () => presetDimensions(props.aspectRatio)!
   const [width, setWidth] = createSignal(isCustom() ? props.customWidth : defaultDims().width)
   const [height, setHeight] = createSignal(isCustom() ? props.customHeight : defaultDims().height)
   createEffect(() => {
@@ -2057,13 +2065,29 @@ export function ImageSettings(props: {
   })
   createEffect(() => {
     if (isCustom()) return
-    const dims = getDefaultDimensions(props.styleModel, props.aspectRatio)!
+    const dims = presetDimensions(props.aspectRatio)!
     setWidth(dims.width)
     setHeight(dims.height)
   })
 
   function tryMatchRatio(w: number, h: number) {
     if (!w || !h) return
+    if (props.matchPresetSize) {
+      const match = props.matchPresetSize(w, h)
+      if (!match) {
+        setIsCustom(true)
+        props.onIsCustom(true)
+        return
+      }
+      setIsCustom(false)
+      props.onIsCustom(false)
+      if (match.resolution !== undefined) props.onResolution?.(match.resolution)
+      if (match.aspectRatio !== props.aspectRatio) props.onAspectRatio(match.aspectRatio)
+      // 同步输入框里的宽高到父组件（涂鸦编辑的图片设置里，宽高在预设比例下也代表当前的输出尺寸）
+      props.onCustomWidth(w)
+      props.onCustomHeight(h)
+      return
+    }
     for (const r of STUDIO_ASPECT_RATIOS) {
       const dims = getDefaultDimensions(props.styleModel, r)!
       if (dims.width === w && dims.height === h) {

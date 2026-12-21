@@ -7,7 +7,7 @@ import { FloatingNotice } from "@/components/floating-notice"
 import { IconTool, ImageSettings } from "./studio-composer"
 import { StudioImageSettingsLabel } from "./studio-composer-parts"
 import { STUDIO_ASPECT_RATIOS } from "./data"
-import { isStudioCustomSizeValid } from "./studio-shared"
+import { getStudioDoodleResolutionForSize, getStudioDoodleResolutionSize, isStudioCustomSizeValid } from "./studio-shared"
 import locationNorthUpRightPng from "./location_north_up_right.png"
 import aiAreaPng from "./AI_area.png"
 import aiHelpWritePng from "./AI_help_write.png"
@@ -20,14 +20,17 @@ import uploadPng from "./upload.png"
 import undoPng from "./undo.png"
 import redoPng from "./redo.png"
 import {
+  clampBounds,
   commitHistory,
   createRect,
   createStroke,
   createText,
   createElementId,
   DOODLE_DEFAULTS,
+  DOODLE_EDIT_STATE_VERSION,
   DOODLE_EDIT_STYLE_MODEL,
   DOODLE_ZOOM,
+  upgradeDoodleEditState,
   type DoodleEditState,
   type DoodleSnapshot,
   type DoodleLayer,
@@ -115,6 +118,22 @@ const REGION_LABEL = {
 // 发送时可选的生成分辨率；默认使用第一种
 const DOODLE_RESOLUTIONS: readonly string[] = ["1K", "1.5K", "2K"]
 
+// 宽高比最接近的预设比例（分辨率下拉与宽高双向同步时使用）
+function closestDoodleAspectRatio(width: number, height: number, fallback: StudioAspectRatio = "1:1"): StudioAspectRatio {
+  if (!(width > 0) || !(height > 0)) return fallback
+  const ratio = width / height
+  return STUDIO_ASPECT_RATIOS.reduce((best, item) => {
+    const [w, h] = item.split(":").map(Number)
+    const [bestW, bestH] = best.split(":").map(Number)
+    return Math.abs(w! / h! - ratio) < Math.abs(bestW! / bestH! - ratio) ? item : best
+  })
+}
+
+// 输入框只有一行时的排列：输入框在左，分辨率下拉和发送按钮在右。右侧的控件占它实际需要的宽度（与样式里
+// grid 的第二列 auto 对应），输入框占剩下的宽度，文字只在输入框里换行，不会排到控件下面。
+// 控件的宽度只在用户修改图片设置或分辨率时变化，输入文字的过程中保持不变
+const PROMPT_CONTROLS_GAP = 8
+
 // 把 SVG 图形用作鼠标指针：x、y 是指针热点在图形中的坐标，浏览器不支持自定义指针时使用 fallback
 function svgCursor(svg: string, x: number, y: number, fallback: string) {
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${x} ${y}, ${fallback}`
@@ -157,10 +176,11 @@ export function toolCursor(tool: "" | DoodleTool, brushSize: number, eraserSize:
   return TOOL_CURSORS[tool] ?? "default"
 }
 
-// 图片在容器内保持原始宽高比缩放（不拉伸）：竖图高度适配 500px、宽度等比缩放；横图宽度适配 588px、高度等比缩放。
-// 取较小的缩放比例，保证宽、高都不超出容器
+// 图片在图片容器（最大 588×500）内保持原始宽高比显示，不拉伸、不放大：
+// 图片超出容器时取较小的缩放比例，让长边适配容器，宽、高都不超出容器；
+// 图片本身小于容器的最大宽高时按原始尺寸显示（不放大）
 export function fitImageSize(imageWidth: number, imageHeight: number) {
-  const scale = Math.min(IMAGE_CONTAINER.width / imageWidth, IMAGE_CONTAINER.height / imageHeight)
+  const scale = Math.min(1, IMAGE_CONTAINER.width / imageWidth, IMAGE_CONTAINER.height / imageHeight)
   return { width: imageWidth * scale, height: imageHeight * scale }
 }
 
@@ -294,11 +314,27 @@ function StudioDoodleEditResolutionSelect(props: { value: string; onChange: (val
 function StudioDoodleEditImageSettings(props: {
   aspectRatio: StudioAspectRatio
   count: 1 | 2 | 3 | 4
+  resolution: string
   width: number
   height: number
   isCustom: boolean
-  onChange: (value: { aspectRatio: StudioAspectRatio; count: 1 | 2 | 3 | 4; width: number; height: number; isCustom: boolean }) => void
+  onChange: (value: {
+    aspectRatio: StudioAspectRatio
+    count: 1 | 2 | 3 | 4
+    resolution: string
+    width: number
+    height: number
+    isCustom: boolean
+  }) => void
 }) {
+  const current = () => ({
+    aspectRatio: props.aspectRatio,
+    count: props.count,
+    resolution: props.resolution,
+    width: props.width,
+    height: props.height,
+    isCustom: props.isCustom,
+  })
   let rootRef!: HTMLDivElement
   let popoverRef!: HTMLDivElement
   const [open, setOpen] = createSignal(false)
@@ -344,11 +380,21 @@ function StudioDoodleEditImageSettings(props: {
             customWidth={props.width}
             customHeight={props.height}
             isCustom={props.isCustom}
-            onAspectRatio={(value) => props.onChange({ aspectRatio: value, count: props.count, width: props.width, height: props.height, isCustom: props.isCustom })}
-            onCount={(value) => props.onChange({ aspectRatio: props.aspectRatio, count: value, width: props.width, height: props.height, isCustom: props.isCustom })}
-            onCustomWidth={(value) => props.onChange({ aspectRatio: props.aspectRatio, count: props.count, width: value, height: props.height, isCustom: props.isCustom })}
-            onCustomHeight={(value) => props.onChange({ aspectRatio: props.aspectRatio, count: props.count, width: props.width, height: value, isCustom: props.isCustom })}
-            onIsCustom={(value) => props.onChange({ aspectRatio: props.aspectRatio, count: props.count, width: props.width, height: props.height, isCustom: value })}
+            // 预设比例的宽高按当前分辨率档位取值（Seedream 5.0 Pro 交互编辑的分辨率映射表）
+            presetDimensions={(ratio) => getStudioDoodleResolutionSize(props.resolution, ratio)}
+            // 在图片设置里修改宽高时，匹配到分辨率映射表里的尺寸就反向同步分辨率和比例
+            matchPresetSize={(width, height) => {
+              const matched = getStudioDoodleResolutionForSize(width, height)
+              if (!matched || !STUDIO_ASPECT_RATIOS.includes(matched.aspectRatio as StudioAspectRatio)) return undefined
+              return { aspectRatio: matched.aspectRatio as StudioAspectRatio, resolution: matched.resolution }
+            }}
+            onResolution={(value) => props.onChange({ ...current(), resolution: value })}
+            onAspectRatio={(value) => props.onChange({ ...current(), aspectRatio: value })}
+            onCount={(value) => props.onChange({ ...current(), count: value })}
+            onCustomWidth={(value) => props.onChange({ ...current(), width: value })}
+            onCustomHeight={(value) => props.onChange({ ...current(), height: value })}
+            onLiveCustomSize={(width, height) => props.onChange({ ...current(), width, height })}
+            onIsCustom={(value) => props.onChange({ ...current(), isCustom: value })}
           />
       </div>
     </Show>
@@ -481,6 +527,8 @@ export function StudioDoodleEditDialog(props: {
   // 重新编辑：用发送前保存的状态打开弹框（画布上的涂鸦、框选的主体物、输入框里的内容、分辨率和图片设置）。
   // 不传时打开的是一个空的弹框
   restore?: DoodleEditState
+  // 当前会话的任务正在生成中：不能发送，任务结束或取消后恢复
+  busy?: boolean
 }): JSX.Element {
   let closeRef!: HTMLButtonElement
   // 调节面板的定位基准：画布底部正中、距底边 16px（与缩放控件的底边对齐），面板在这里向上展开并左右居中
@@ -495,6 +543,8 @@ export function StudioDoodleEditDialog(props: {
   let textAreaRef: HTMLTextAreaElement | undefined
   // 输入框（要修改的内容，富文本）、即时提示的计时器，以及是否已经发送过（避免重复发送）
   let promptRef: HTMLDivElement | undefined
+  // 输入框所在的行（输入框和右侧的控件都在它里面）：计算单行时输入框的宽度要用到它的宽度
+  let promptRowRef: HTMLDivElement | undefined
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
   let toastTimer: ReturnType<typeof setTimeout> | undefined
   // 输入框里输入法的状态（见输入框的 compositionstart、compositionend）：输入结束后稍等片刻再清除
@@ -528,6 +578,8 @@ export function StudioDoodleEditDialog(props: {
   const [viewScale, setViewScale] = createSignal(1)
   // 画布的显示高度：左侧导航栏是否需要缩小、缩放控件放在左下角还是右下角，由它决定
   const [viewHeight, setViewHeight] = createSignal(CANVAS.height)
+  // 已加载的参考图的尺寸：图片背景（小方格）按它在画布上实际占据的空间显示
+  const [imageSize, setImageSize] = createSignal<{ width: number; height: number } | null>(null)
   // 画布上的元素、撤销/重做记录，以及当前使用的工具和选中的元素（元素的坐标都是内容坐标）
   const [editor, setEditor] = createStore({
     tool: "" as "" | DoodleTool,
@@ -571,7 +623,9 @@ export function StudioDoodleEditDialog(props: {
     prompt: "",
     // 给用户的即时提示（例如还没有输入要修改的内容），片刻后自动消失
     notice: null as string | null,
-    // 输入框当前的内容行数（1~3）：单行时分辨率和发送按钮浮在输入框的右侧，超过 1 行后排到输入框的下方
+    // 输入框是否按单行排列（输入框在左、分辨率下拉和发送按钮在右）；超过一行后输入框占满整行，控件排到输入框的下方
+    promptSingle: true,
+    // 输入框当前的内容行数（1~3），决定输入框的高度
     promptRows: 1,
     // 显示在弹框上面的浮动提示（框选数量已达上限）：与上传图片的提示是同一种样式，片刻后自动消失
     toast: null as { message: string; key: number } | null,
@@ -636,7 +690,16 @@ export function StudioDoodleEditDialog(props: {
       }
       if (editor.confirmClose) return
       const target = event.target
-      if (target instanceof HTMLElement && target !== promptRef && (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable)) return
+      const editable =
+        target instanceof HTMLElement &&
+        (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable || target === promptRef || Boolean(promptRef?.contains(target)))
+      // 删除键：删除画布上选中的元素（矩形、文字、上传的图片等）。焦点在输入框、文字编辑框或输入法里时由它们自己处理
+      if (event.key === "Backspace" || event.key === "Delete") {
+        if (editable || gesture) return
+        if (deleteSelected()) event.preventDefault()
+        return
+      }
+      if (editable && target !== promptRef) return
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return
       event.preventDefault()
       // 撤销、重做时收起打开的调节面板
@@ -672,25 +735,40 @@ export function StudioDoodleEditDialog(props: {
     const source = new Image()
     source.onload = () => {
       loadedImage = source
+      setImageSize({ width: source.width, height: source.height })
       // 参考图加载完成后底图需要重新绘制，画布上才会显示出图片
       baseDirty = true
       draw()
       // 重新编辑：恢复成发送前的状态
       if (props.restore) return restoreEditState(props.restore)
-      // 图片设置的默认值：输出图片的尺寸与参考图相同。参考图的尺寸符合模型的自定义尺寸范围时选中「自定义」并填入它的尺寸；
-      // 不符合时（例如上传的图片过大）选中与它的宽高比最接近的预设比例
-      const ratio = source.naturalWidth / source.naturalHeight
-      if (isStudioCustomSizeValid(DOODLE_EDIT_STYLE_MODEL, source.naturalWidth, source.naturalHeight)) {
-        setEditor({ imageIsCustom: true, imageWidth: source.naturalWidth, imageHeight: source.naturalHeight })
+      // 图片设置默认值：如果原图尺寸正好是分辨率映射表里的某个尺寸，就选中对应的分辨率和比例；
+      // 否则原图的尺寸符合模型的自定义尺寸范围时选中「自定义」并填入它的尺寸；
+      // 不符合时（例如上传的图片过大）选中与它的宽高比最接近的预设比例和当前分辨率对应的尺寸
+      const closest = closestDoodleAspectRatio(source.naturalWidth, source.naturalHeight)
+      const matched = getStudioDoodleResolutionForSize(source.naturalWidth, source.naturalHeight)
+      if (matched && STUDIO_ASPECT_RATIOS.includes(matched.aspectRatio as StudioAspectRatio)) {
+        setEditor({
+          resolution: matched.resolution,
+          imageAspectRatio: matched.aspectRatio as StudioAspectRatio,
+          imageIsCustom: false,
+          imageWidth: source.naturalWidth,
+          imageHeight: source.naturalHeight,
+        })
+      } else if (isStudioCustomSizeValid(DOODLE_EDIT_STYLE_MODEL, source.naturalWidth, source.naturalHeight)) {
+        setEditor({
+          imageAspectRatio: closest,
+          imageIsCustom: true,
+          imageWidth: source.naturalWidth,
+          imageHeight: source.naturalHeight,
+        })
       } else {
-        setEditor(
-          "imageAspectRatio",
-          STUDIO_ASPECT_RATIOS.reduce((best, item) => {
-            const [w, h] = item.split(":").map(Number)
-            const [bestW, bestH] = best.split(":").map(Number)
-            return Math.abs(w! / h! - ratio) < Math.abs(bestW! / bestH! - ratio) ? item : best
-          }),
-        )
+        const defaults = getStudioDoodleResolutionSize(editor.resolution, closest) ?? { width: source.naturalWidth, height: source.naturalHeight }
+        setEditor({
+          imageAspectRatio: closest,
+          imageIsCustom: false,
+          imageWidth: defaults.width,
+          imageHeight: defaults.height,
+        })
       }
     }
     source.src = props.image.dataUrl
@@ -720,22 +798,27 @@ export function StudioDoodleEditDialog(props: {
 
   // 重新编辑：把弹框恢复成发送前的状态。参考图加载完成后调用（主体物的缩略图要从它上面截取）。
   // 先按保存的内容填好输入框，再更新状态；撤销记录从空开始，恢复的内容就是起始状态
-  function restoreEditState(state: DoodleEditState) {
+  function restoreEditState(saved: DoodleEditState) {
     // 导出画布只生成一次：各个主体物的缩略图都从它上面截取
     const source = exportCanvas()
+    // 旧版本的记录按当时的图片显示比例保存坐标，先换算到当前「小图不放大」的显示范围
+    const state = upgradeDoodleEditState(saved, loadedImage?.width ?? source.width, loadedImage?.height ?? source.height)
     const regions = state.regions.map((region) => ({ ...region, id: createElementId(), thumb: regionImage(region, 96, source) }))
     restorePrompt(state.prompt, regions)
     // 图片在画布上的位置和缩放
     setPicture({ x: state.x, y: state.y, zoom: state.zoom })
+    const resolution = DOODLE_RESOLUTIONS.includes(state.resolution) ? state.resolution : DOODLE_RESOLUTIONS[0]
+    const aspectRatio = STUDIO_ASPECT_RATIOS.includes(state.aspectRatio as StudioAspectRatio) ? (state.aspectRatio as StudioAspectRatio) : "1:1"
+    const preset = !state.isCustom ? getStudioDoodleResolutionSize(resolution, aspectRatio) : undefined
     setEditor({
       elements: state.elements,
       regions,
-      resolution: DOODLE_RESOLUTIONS.includes(state.resolution) ? state.resolution : DOODLE_RESOLUTIONS[0],
-      imageAspectRatio: STUDIO_ASPECT_RATIOS.includes(state.aspectRatio as StudioAspectRatio) ? (state.aspectRatio as StudioAspectRatio) : "1:1",
+      resolution,
+      imageAspectRatio: aspectRatio,
       imageCount: state.count,
       imageIsCustom: state.isCustom,
-      imageWidth: state.width,
-      imageHeight: state.height,
+      imageWidth: preset?.width ?? state.width,
+      imageHeight: preset?.height ?? state.height,
     })
     // 上传到画布上的图片要重新加载后才能绘制（绘制时用的图片缓存只在上传时填充）：加载完成后重画画布
     state.elements.filter((element) => element.type === "image").forEach((element) => {
@@ -781,6 +864,14 @@ export function StudioDoodleEditDialog(props: {
     const top = (CANVAS.height - IMAGE_CONTAINER.height) / 2
     context.beginPath()
     context.rect(left, top, IMAGE_CONTAINER.width, IMAGE_CONTAINER.height)
+    context.clip()
+  }
+
+  // 让后面的绘制只在原图（图片容器）的显示范围内显示：超出图片的部分被裁掉（在内容坐标下使用）
+  function clipToImage(context: CanvasRenderingContext2D) {
+    const area = imageArea()
+    context.beginPath()
+    context.rect(area.x, area.y, area.width, area.height)
     context.clip()
   }
 
@@ -847,6 +938,7 @@ export function StudioDoodleEditDialog(props: {
       const painted = fitImageSize(loadedImage.width, loadedImage.height)
       base.drawImage(loadedImage, (IMAGE_CONTAINER.width - painted.width) / 2, (IMAGE_CONTAINER.height - painted.height) / 2, painted.width, painted.height)
     }
+    clipToImage(base)
     editor.elements.forEach((element) => drawElement(base, element))
     base.restore()
   }
@@ -867,6 +959,7 @@ export function StudioDoodleEditDialog(props: {
       context.save()
       clipToContainer(context)
       scaleToContent(context)
+      clipToImage(context)
       drawElement(context, editor.draft)
       context.restore()
     }
@@ -976,26 +1069,55 @@ export function StudioDoodleEditDialog(props: {
     return { x: (event.clientX - start.clientX) / viewScale(), y: (event.clientY - start.clientY) / viewScale() }
   }
 
-  // 把位置限制在图片容器范围内：拖出容器的笔画、矩形、框选都贴着容器边缘，与参考编辑器一致
-  function clampToContainer(point: Point) {
+  // 原图（图片容器）在内容坐标中的实际显示范围：最大 588×500，小图按原图尺寸居中显示（见 imageDisplayBounds）
+  function imageArea() {
+    return loadedImage ? imageDisplayBounds(loadedImage.width, loadedImage.height) : { x: 0, y: 0, width: IMAGE_CONTAINER.width, height: IMAGE_CONTAINER.height }
+  }
+
+  // 原图在画布（相对图片容器左上角）中的显示范围：随图片的缩放和拖动变化
+  function imageCanvasArea() {
+    return toCanvasBounds(imageArea())
+  }
+
+  // 把点限制在原图显示范围内（内容坐标）
+  function clampToImageArea(point: Point) {
+    const area = imageArea()
     return {
-      x: Math.max(0, Math.min(IMAGE_CONTAINER.width, point.x)),
-      y: Math.max(0, Math.min(IMAGE_CONTAINER.height, point.y)),
+      x: Math.max(area.x, Math.min(area.x + area.width, point.x)),
+      y: Math.max(area.y, Math.min(area.y + area.height, point.y)),
+    }
+  }
+
+  // 可以操作的显示范围：原图在画布上的显示范围，同时限制在图片容器（588×500）内
+  function canvasArea() {
+    const image = imageCanvasArea()
+    const left = Math.max(0, image.x)
+    const top = Math.max(0, image.y)
+    const right = Math.min(IMAGE_CONTAINER.width, image.x + image.width)
+    const bottom = Math.min(IMAGE_CONTAINER.height, image.y + image.height)
+    return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) }
+  }
+
+  // 把位置限制在原图显示范围内：拖出图片的笔画、矩形、框选都贴着图片的边缘（画布坐标）
+  function clampToContainer(point: Point) {
+    const area = canvasArea()
+    return {
+      x: Math.max(area.x, Math.min(area.x + area.width, point.x)),
+      y: Math.max(area.y, Math.min(area.y + area.height, point.y)),
     }
   }
 
   // 内容坐标下的某一点是否落在原图上
   function isOnImage(point: Point) {
     if (!loadedImage) return false
-    const painted = fitImageSize(loadedImage.width, loadedImage.height)
-    return (
-      Math.abs(point.x - IMAGE_CONTAINER.width / 2) <= painted.width / 2 && Math.abs(point.y - IMAGE_CONTAINER.height / 2) <= painted.height / 2
-    )
+    const area = imageArea()
+    return point.x >= area.x && point.x <= area.x + area.width && point.y >= area.y && point.y <= area.y + area.height
   }
 
-  // 画布坐标下的某一点是否落在图片容器内
+  // 画布坐标下的某一点是否在原图（图片容器）的显示范围内
   function inContainer(point: Point) {
-    return point.x >= 0 && point.y >= 0 && point.x <= IMAGE_CONTAINER.width && point.y <= IMAGE_CONTAINER.height
+    const area = canvasArea()
+    return point.x >= area.x && point.x <= area.x + area.width && point.y >= area.y && point.y <= area.y + area.height
   }
 
   // 双击文字进入编辑（与参考编辑器一致：文字在任何工具下都会响应双击）
@@ -1019,7 +1141,7 @@ export function StudioDoodleEditDialog(props: {
       if (editor.tool === "" || editor.tool === "select") setEditor("selected", [])
       return
     }
-    const content = toContent(point)
+    const content = clampToImageArea(toContent(point))
     // 按在已有的文字上：文字在任何工具下都会响应（与参考编辑器一致）——选中这段文字并切换到选择工具，
     // 不新建文字，也不开始绘制或擦除
     if (editor.tool !== "" && editor.tool !== "select") {
@@ -1177,11 +1299,12 @@ export function StudioDoodleEditDialog(props: {
         break
       }
       case "move": {
-        // 元素按内容坐标保存：屏幕上的位移先换算成画布坐标，再除以图片的缩放比例
+        // 元素按内容坐标保存：屏幕上的位移先换算成画布坐标，再除以图片的缩放比例；
+        // 拖动时整组元素不能拖出原图（图片容器）的显示范围
         const delta = dragDelta(event, current)
         setEditor(
           "elements",
-          moveElements(current.snapshot, current.ids, delta.x / (picture.zoom / 100), delta.y / (picture.zoom / 100)),
+          moveElements(current.snapshot, current.ids, delta.x / (picture.zoom / 100), delta.y / (picture.zoom / 100), imageArea()),
         )
         break
       }
@@ -1191,31 +1314,31 @@ export function StudioDoodleEditDialog(props: {
         break
       }
       case "region-move": {
-        // 主体物的范围也按内容坐标保存，换算方式与拖动元素相同
+        // 主体物的范围也按内容坐标保存，换算方式与拖动元素相同；不能拖出原图的显示范围
         const delta = dragDelta(event, current)
-        updateRegion(current.id, moveRegion(current.origin, delta.x / (picture.zoom / 100), delta.y / (picture.zoom / 100)))
+        updateRegion(current.id, moveRegion(current.origin, delta.x / (picture.zoom / 100), delta.y / (picture.zoom / 100), imageArea()))
         break
       }
       case "region-resize": {
-        const point = toContent(clampToContainer(pointerPoint(event)))
-        updateRegion(current.id, resizeRegion(current.origin, current.corner, point.x, point.y))
+        const point = clampToImageArea(toContent(pointerPoint(event)))
+        updateRegion(current.id, resizeRegion(current.origin, current.corner, point.x, point.y, imageArea()))
         break
       }
       case "draw": {
         const draft = editor.draft
         if (!draft) return
-        const point = toContent(clampToContainer(pointerPoint(event)))
+        const point = clampToImageArea(toContent(pointerPoint(event)))
         setEditor("draft", draft.type === "stroke" ? { ...draft, points: [...draft.points, point.x, point.y] } : { ...draft, ...normalizeRect(current.x, current.y, point.x, point.y) })
         break
       }
       case "erase": {
-        const point = toContent(clampToContainer(pointerPoint(event)))
+        const point = clampToImageArea(toContent(pointerPoint(event)))
         setEditor("elements", eraseAt(editor.elements, point.x, point.y, editor.eraserSize))
         break
       }
       case "resize": {
-        const point = toContent(pointerPoint(event))
-        const bounds = resizeBounds(current.origin, current.handle, point.x, point.y, artboardScale())
+        const point = clampToImageArea(toContent(pointerPoint(event)))
+        const bounds = clampBounds(resizeBounds(current.origin, current.handle, point.x, point.y, artboardScale()), imageArea())
         // 文字拖动四个角时字号跟着等比变化（不小于最小尺寸）；拖动左右两条边只改变宽度
         const origin = current.snapshot.find((element) => element.id === current.id)
         const fontScale =
@@ -1239,7 +1362,7 @@ export function StudioDoodleEditDialog(props: {
       // 框出的范围足够大：按框选处理；只是点了一下：按点选处理——点到了识别出的主体时就选中这个主体，
       // 否则以按下时的位置为中心选中一块
       const frame = bounds ? normalizeRect(bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height) : undefined
-      const pressed = toContent(clampToContainer({ x: current.x, y: current.y }))
+      const pressed = clampToImageArea(toContent(clampToContainer({ x: current.x, y: current.y })))
       const start = frame ? toContent(frame) : undefined
       const scale = picture.zoom / 100
       if (frame && start && isMarqueeRegion(frame)) {
@@ -1249,7 +1372,7 @@ export function StudioDoodleEditDialog(props: {
       // 主体识别给出的范围是相对图片本身的：按参考图在容器里的显示范围换算。参考图还没有加载完成时不会有识别结果
       const image = loadedImage ? imageDisplayBounds(loadedImage.width, loadedImage.height) : undefined
       const hit = image ? layerAtPoint(editor.layers, pressed.x, pressed.y, image) : undefined
-      addRegion(hit ? hit.bounds : regionAtPoint(pressed.x, pressed.y), hit?.layer)
+      addRegion(hit ? hit.bounds : regionAtPoint(pressed.x, pressed.y, imageArea()), hit?.layer)
       return
     }
     if (current.kind === "draw") {
@@ -1405,22 +1528,45 @@ export function StudioDoodleEditDialog(props: {
     setEditor("prompt", promptText())
   }
 
+  // 单行排列时输入框的宽度：由 CSS 网格布局决定（右侧控件占实际需要的宽度，见 .studio-doodle-edit-prompt-row.single）。
+  // 暂时把行切到单行排列量出控件的宽度，再算输入框剩下的宽度；量完立即还原，不会显示出来
+  function singlePromptWidth(row: HTMLDivElement | null, fallback: number) {
+    const controls = row?.querySelector<HTMLElement>(".studio-doodle-edit-prompt-controls")
+    if (!row || !controls) return fallback
+    const wasSingle = row.classList.contains("single")
+    row.classList.add("single")
+    const width = row.clientWidth - controls.getBoundingClientRect().width - PROMPT_CONTROLS_GAP
+    if (!wasSingle) row.classList.remove("single")
+    return Math.max(0, width)
+  }
+
   // 输入框高度跟随内容行数（contenteditable 不支持 field-sizing）：高度 = 内容行数 × 行高，
   // 最多 3 行（超出由 max-height 限制并滚动，滚动条隐藏）；每次变化后回到顶部，
   // 始终完整显示前 3 行（浏览器会把光标所在行自动滚进视野，输入时必然触发）。
-  // 单行时高度 = 行高（与 CSS 的 height: var(--prompt-line-height) 一致），
-  // 行容器在单行时上下各多 12px、超过 1 行后多出的高度由输入框自身承载
+  // 行容器在单行时上下各多 12px、超过 1 行后多出的高度由输入框自身承载。
+  // 是否超过一行，按「单行排列时输入框的宽度」来量：单行排列时右侧要放分辨率下拉和发送按钮，输入框比多行时窄。
+  // 在这个宽度下放得下才是单行；放不下就按多行排列（输入框占满整行，控件在下方）。多行时输入框更宽，文字可能又排得成一行，
+  // 但只要在单行排列的宽度下放不下，就保持多行。这样输入到换行的边界时，排列不会在单行和多行之间来回跳动
   function fitPromptHeight() {
     const element = promptRef
     if (!element) return
-    // 先不限高测出内容的完整高度，再换算成整行数（向上取整，避免半行被裁）；
     // 行高从样式读取（与 CSS 里的 --prompt-line-height 一致）
     const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight) || 32
+    const rowWidth = promptRowRef?.clientWidth ?? element.clientWidth
+    // 先不限高，按给定的宽度测出内容需要几行（向上取整，避免半行被裁）。测量是同步完成的，改过的宽度不会显示出来
+    const measure = (width: number) => {
+      element.style.width = `${width}px`
+      return Math.ceil(element.scrollHeight / lineHeight)
+    }
     element.style.height = "auto"
-    const rows = Math.min(3, Math.max(1, Math.ceil(element.scrollHeight / lineHeight)))
+    // 单行排列时输入框的宽度：行的宽度减去右侧控件占的宽度和两者之间的间距
+    const single = measure(singlePromptWidth(promptRowRef ?? null, rowWidth)) <= 1
+    // 多行排列时输入框占满整行，行数按整行的宽度计算
+    const rows = single ? 1 : Math.min(3, Math.max(1, measure(rowWidth)))
+    element.style.width = ""
     element.style.height = `${rows * lineHeight}px`
     element.scrollTop = 0
-    // 记下行数：分辨率和发送按钮的位置随它变化（单行时浮在输入框的右侧，超过 1 行后排到输入框的下方）
+    if (editor.promptSingle !== single) setEditor("promptSingle", single)
     if (editor.promptRows !== rows) setEditor("promptRows", rows)
   }
 
@@ -1539,7 +1685,8 @@ export function StudioDoodleEditDialog(props: {
     context.translate(transform.left, transform.top)
     context.scale(transform.scale, transform.scale)
     context.beginPath()
-    context.rect(0, 0, IMAGE_CONTAINER.width, IMAGE_CONTAINER.height)
+    const area = imageArea()
+    context.rect(area.x, area.y, area.width, area.height)
     context.clip()
     editor.elements.forEach((element) => drawElement(context, element))
     context.restore()
@@ -1547,6 +1694,29 @@ export function StudioDoodleEditDialog(props: {
   }
 
   const exportsPng = () => props.image.mime === "image/png"
+
+  // 发给后端的参考图：在涂鸦后的导出画布上把框选的主体物用蓝色框线画出来（只画框线，不画序号标签、角点和删除图标）。
+  // 框选范围是内容坐标，按导出画布的像素换算并限制在原图之内；返回新的画布，不修改传入的 source，
+  // 这样主体物的缩略图仍从没有框线的 source 上截取
+  function withRegionBoxes(source: HTMLCanvasElement) {
+    if (editor.regions.length === 0) return source
+    const output = document.createElement("canvas")
+    output.width = source.width
+    output.height = source.height
+    const outputContext = output.getContext("2d")
+    if (!outputContext) return source
+    outputContext.drawImage(source, 0, 0)
+    outputContext.strokeStyle = REGION_COLOR
+    outputContext.lineWidth = Math.max(2, Math.round(Math.min(source.width, source.height) * 0.004))
+    for (const region of editor.regions) {
+      const { left, top, width, height } = regionPixels(region, source)
+      if (width <= 0 || height <= 0) continue
+      // 框线完整画在框选范围之内，贴着图片边缘时不会被裁掉一半
+      const inset = Math.min(outputContext.lineWidth / 2, width / 2, height / 2)
+      outputContext.strokeRect(left + inset, top + inset, width - inset * 2, height - inset * 2)
+    }
+    return output
+  }
 
   // 一块主体物在导出画布上的范围（像素），限制在原图之内。
   // source 是导出画布：生成它要在原图的分辨率上重新绘制整张图，连续截取多个主体物时由调用方生成一次后传入
@@ -1571,10 +1741,25 @@ export function StudioDoodleEditDialog(props: {
     return crop.toDataURL("image/png")
   }
 
+  // 切换分辨率：按当前宽高比（选了自定义尺寸时取宽高比最接近的预设比例）把图片设置的宽高同步为
+  // 对应分辨率 + 宽高比的尺寸，并切回预设比例
+  function selectResolution(value: string) {
+    const aspectRatio = editor.imageIsCustom
+      ? closestDoodleAspectRatio(editor.imageWidth, editor.imageHeight, editor.imageAspectRatio)
+      : editor.imageAspectRatio
+    const size = getStudioDoodleResolutionSize(value, aspectRatio)
+    setEditor({
+      resolution: value,
+      ...(size
+        ? { imageAspectRatio: aspectRatio, imageIsCustom: false, imageWidth: size.width, imageHeight: size.height }
+        : {}),
+    })
+  }
+
   // 发送：把编辑后的整张图片、要修改的内容（其中的主体物写成 @主体N）、生成分辨率和框选的主体物交给页面去发送，然后关闭弹框
   // trigger 是发送的方式：button 是点击发送按钮，enter 是在输入框里按回车（埋点用）
   function send(trigger: "button" | "enter") {
-    if (sent) return
+    if (props.busy || sent) return
     // 正在输入文字时点击发送：先结束文字编辑，这样正在输入的文字也会出现在导出的图片里
     if (editor.editingTextId) commitText(textAreaRef?.value ?? "")
     const prompt = promptText().trim()
@@ -1586,8 +1771,13 @@ export function StudioDoodleEditDialog(props: {
     }
     if (!props.onSend) return
     sent = true
-    // 导出画布只生成一次：下面截取各个主体物的图片时都从它上面截取
+    // 输出图片的像素宽高：选了预设比例时取当前分辨率与比例对应的尺寸（与图片设置里显示的宽高一致），
+    // 选了自定义尺寸时取填写的宽高
+    const presetSize = !editor.imageIsCustom ? getStudioDoodleResolutionSize(editor.resolution, editor.imageAspectRatio) : undefined
+    const outputSize = presetSize ?? { width: editor.imageWidth, height: editor.imageHeight }
+    // 导出画布只生成一次：下面截取各个主体物的图片时都从没有框线的它上面截取，发给后端的参考图则另外画上框选框
     const source = exportCanvas()
+    const referenceImage = withRegionBoxes(source)
     tracker.interaction({ module: "studio", name: "doodle-edit-send", extend: JSON.stringify({ trigger, regions: editor.regions.length }) })
     // 每块主体物：序号从 1 开始，名称是「主体N」；位置是相对整张图片的比例
     const regions = editor.regions.map((region, index) => {
@@ -1611,11 +1801,12 @@ export function StudioDoodleEditDialog(props: {
       count: editor.imageCount,
       aspectRatio: editor.imageAspectRatio,
       isCustom: editor.imageIsCustom,
-      width: editor.imageWidth,
-      height: editor.imageHeight,
-      image: source.toDataURL(exportsPng() ? "image/png" : "image/jpeg", 0.92),
+      width: outputSize.width,
+      height: outputSize.height,
+      image: referenceImage.toDataURL(exportsPng() ? "image/png" : "image/jpeg", 0.92),
       // 发送前的完整状态：页面把它随生成记录保存，点击「重新编辑」时用它恢复弹框
       state: {
+        version: DOODLE_EDIT_STATE_VERSION,
         image: props.image.dataUrl,
         elements: editor.elements,
         regions: editor.regions.map(({ x, y, width, height, name }) => ({ x, y, width, height, ...(name ? { name } : {}) })),
@@ -1624,8 +1815,8 @@ export function StudioDoodleEditDialog(props: {
         aspectRatio: editor.imageAspectRatio,
         count: editor.imageCount,
         isCustom: editor.imageIsCustom,
-        width: editor.imageWidth,
-        height: editor.imageHeight,
+        width: outputSize.width,
+        height: outputSize.height,
         // 图片在画布上的位置和缩放
         x: picture.x,
         y: picture.y,
@@ -1680,9 +1871,13 @@ export function StudioDoodleEditDialog(props: {
     })
   }
 
-  // 新建一个空文本框并进入编辑；新文字处于选中状态，结束编辑后仍然选中（与参考编辑器一致）
+  // 新建一个空文本框并进入编辑；新文字处于选中状态，结束编辑后仍然选中（与参考编辑器一致）。
+  // 文本框不能超出原图（图片容器）的显示范围：点在靠近边缘的位置时，往左或往上移，让整个文本框留在图片里
   function startText(point: Point) {
-    const element = createText(point.x, point.y, editor.activeColor)
+    const area = imageArea()
+    const x = Math.max(area.x, Math.min(area.x + Math.max(0, area.width - DOODLE_DEFAULTS.textBoxWidth), point.x))
+    const y = Math.max(area.y, Math.min(area.y + Math.max(0, area.height - DOODLE_DEFAULTS.textBoxHeight), point.y))
+    const element = createText(x, y, editor.activeColor)
     textOrigin = [...editor.elements]
     setEditor({ elements: [...editor.elements, element], editingTextId: element.id, selected: [element.id] })
   }
@@ -1696,6 +1891,11 @@ export function StudioDoodleEditDialog(props: {
     return { width, height: lines.length * element.fontSize * DOODLE_DEFAULTS.textLineHeight }
   }
 
+  // 文字的范围限制在原图（图片容器）的显示范围内：文字变宽或变高后不会超出图片
+  function textBounds(element: DoodleText, value: string) {
+    return clampBounds({ x: element.x, y: element.y, ...textSize(element, value) }, imageArea())
+  }
+
   // 输入框里的内容同步到正在编辑的文字上：只更新文字的属性，元素本身保持不变，输入框不会被重建
   function syncText(value: string, id: string) {
     if (editor.editingTextId !== id) return
@@ -1704,8 +1904,8 @@ export function StudioDoodleEditDialog(props: {
     if (index < 0 || element?.type !== "text" || element.text === value) return
     const origin = textOrigin
     textOrigin = undefined
-    const size = textSize(element, value)
-    setEditor("elements", index, () => ({ text: value, width: size.width, height: size.height }))
+    const bounds = textBounds(element, value)
+    setEditor("elements", index, () => ({ text: value, width: bounds.width, height: bounds.height }))
     // 第一次修改时把进入编辑前的状态记入撤销历史（与参考编辑器一致），之后的修改不再记录
     if (origin) setEditor(commitHistory(editor, { elements: origin, regions: editor.regions }))
     // 文字变大或变小后，选中框要跟着走
@@ -1723,7 +1923,7 @@ export function StudioDoodleEditDialog(props: {
     if (!element) return
     // 文字留在原来的层级（与参考编辑器一致），内容为空时移除
     setEditor({
-      elements: value.trim() ? editor.elements.map((item) => (item.id === element.id ? { ...element, text: value, ...textSize(element, value) } : item)) : editor.elements.filter((item) => item.id !== element.id),
+      elements: value.trim() ? editor.elements.map((item) => (item.id === element.id ? { ...element, text: value, ...textBounds(element, value) } : item)) : editor.elements.filter((item) => item.id !== element.id),
     })
     // 有内容时文字保持选中；内容为空被移除时，它不再被选中
     if (!value.trim()) setEditor("selected", editor.selected.filter((selected) => selected !== element.id))
@@ -1736,16 +1936,50 @@ export function StudioDoodleEditDialog(props: {
     // 正在输入文字时点击了工具图标（与方舟一致，包括再次点击文字工具）：先结束文字编辑，输入的文字保留在画布上，输入框随之消失
     if (editor.editingTextId) commitText(textAreaRef?.value ?? "")
     // 粗细调节面板只在对应的工具被选中时保持展开，切换到其他工具时收起。
-    // 切换到选择工具时保留当前选中的元素（与参考编辑器一致），切换到其他工具时取消选中
+    // 切换到选择工具时保留当前选中的元素（与参考编辑器一致）；切换到文字、矩形工具时，如果选中的正是这类元素，
+    // 也保留选中，这样打开颜色面板后选择的颜色会应用到已选中的文字或矩形上；切换到其他工具时取消选中
+    const hasSelected = (type: "text" | "rect") => editor.elements.some((element) => element.type === type && editor.selected.includes(element.id))
+    const keepSelection = tool === "select" || ((tool === "text" || tool === "rect") && hasSelected(tool))
     setEditor({
       tool,
-      selected: tool === "select" ? editor.selected : [],
+      selected: keepSelection ? editor.selected : [],
       marquee: null,
       brushMenu: tool === "brush" && editor.brushMenu,
       eraserMenu: tool === "eraser" && editor.eraserMenu,
       textMenu: tool === "text" && editor.textMenu,
       rectMenu: tool === "rect" && editor.rectMenu,
     })
+  }
+
+  // 选中的某类元素（文字或矩形）使用的颜色；没有选中这类元素时显示当前选中的颜色
+  function selectedColor(type: "text" | "rect") {
+    const element = editor.elements.find((item) => item.type === type && editor.selected.includes(item.id))
+    return element && element.type === type ? element.color : editor.activeColor
+  }
+
+  // 选择颜色：除了作为之后新建内容的颜色，也修改画布上已选中的同类元素（文字或矩形）的颜色，并记入撤销历史
+  function applyColor(type: "text" | "rect", color: string) {
+    const ids = editor.elements.filter((element) => element.type === type && editor.selected.includes(element.id)).map((element) => element.id)
+    const previous = snapshot()
+    const elements = editor.elements.map((element) => (ids.includes(element.id) && element.type === type && element.color !== color ? { ...element, color } : element))
+    if (elements.every((element, index) => element === editor.elements[index])) {
+      setEditor("activeColor", color)
+      return
+    }
+    setEditor({ activeColor: color, elements, ...commitHistory(editor, previous) })
+  }
+
+  // 删除画布上选中的元素，并记入撤销历史；没有选中元素时返回 false
+  function deleteSelected() {
+    if (editor.editingTextId || editor.selected.length === 0) return false
+    const ids = new Set(editor.selected)
+    if (!editor.elements.some((element) => ids.has(element.id))) return false
+    setEditor({
+      elements: editor.elements.filter((element) => !ids.has(element.id)),
+      selected: [],
+      ...commitHistory(editor, snapshot()),
+    })
+    return true
   }
 
   // 撤销或重做之后，仍然存在的元素保持选中（与参考编辑器一致）
@@ -1779,7 +2013,7 @@ export function StudioDoodleEditDialog(props: {
     reader.onload = () => {
       const image = new Image()
       image.onload = () => {
-        const { width, height, x, y } = fitUploadedImage(image.width, image.height, artboardScale())
+        const { width, height, x, y } = fitUploadedImage(image.width, image.height, artboardScale(), imageArea())
         const element: DoodleElement = { id: createElementId(), type: "image", src: String(reader.result), x, y, width, height }
         uploadedImages.set(element.src, image)
         // 上传后切换到选择工具，并让图片处于选中状态：显示选中框和缩放手柄，可以直接拖动、缩放。
@@ -1844,8 +2078,31 @@ export function StudioDoodleEditDialog(props: {
     requestClose()
   }
 
-  // 叠加在画布上的元素按画布的显示比例缩放：图片容器左边相对画布左边的距离
+  // 参考图在画布上实际占据的尺寸：不超过图片容器的最大宽高 588×500，小图按原图尺寸（见 fitImageSize）
+  const paintedImage = () => {
+    const size = imageSize()
+    return size ? fitImageSize(size.width, size.height) : { width: 0, height: 0 }
+  }
+
+  // 叠加在画布上的元素按画布的显示比例缩放：图片容器左上角相对画布左上角的距离
   const containerLeft = () => ((CANVAS.width - IMAGE_CONTAINER.width) / 2) * viewScale()
+  const containerTop = () => ((CANVAS.height - IMAGE_CONTAINER.height) / 2) * viewScale()
+  // 文字输入框的裁剪范围：原图（图片容器）显示在画布上的范围，同时限制在图片容器内
+  const textLayerBounds = () => {
+    const container = { x: containerLeft(), y: containerTop(), width: IMAGE_CONTAINER.width * viewScale(), height: IMAGE_CONTAINER.height * viewScale() }
+    const displayed = toCanvasBounds(imageArea())
+    const image = {
+      x: container.x + displayed.x * viewScale(),
+      y: container.y + displayed.y * viewScale(),
+      width: displayed.width * viewScale(),
+      height: displayed.height * viewScale(),
+    }
+    const left = Math.max(container.x, image.x)
+    const top = Math.max(container.y, image.y)
+    const right = Math.min(container.x + container.width, image.x + image.width)
+    const bottom = Math.min(container.y + container.height, image.y + image.height)
+    return { left, top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) }
+  }
   // 左侧导航栏高 369、距画布上边和下边各 16：画布的高度放不下它时按比例缩小（最小缩到 0.6）
   const navScale = () => Math.max(0.6, Math.min(1, (viewHeight() - 32) / 369))
   // 缩放控件在画布的下边（高 44、距下边 16），导航栏在左上角：画布高度不足 445 时两者会在左侧重叠，这时把缩放控件移到右下角
@@ -1888,8 +2145,13 @@ export function StudioDoodleEditDialog(props: {
         </header>
         <div class="studio-doodle-edit-body">
           <div class="studio-doodle-edit-stage" classList={{ short: zoomOnRight() }}>
-            {/* 图片容器的小方格背景：宽度按画布的显示比例缩放（高度与画布层相同） */}
-            <div class="studio-doodle-edit-image-container" aria-hidden="true" style={{ width: `${IMAGE_CONTAINER.width * viewScale()}px` }} />
+            {/* 参考图占据空间的小方格背景：大小与画布上绘制的参考图一致（最大 588×500，小图按原图尺寸），
+                并按画布的显示比例缩放 */}
+            <div
+              class="studio-doodle-edit-image-container"
+              aria-hidden="true"
+              style={{ width: `${paintedImage().width * viewScale()}px`, height: `${paintedImage().height * viewScale()}px` }}
+            />
             <canvas
               ref={canvasRef}
               class="studio-doodle-edit-canvas"
@@ -1905,11 +2167,16 @@ export function StudioDoodleEditDialog(props: {
             <span ref={panelAnchorRef} class="studio-doodle-edit-panel-anchor" aria-hidden="true" />
             <Show when={editingText()}>
               {(element) => (
-                // 输入框限制在图片容器范围内显示（与参考编辑器一致）：超出容器的部分被裁掉，这一层本身不拦截画布上的点击。
+                // 输入框限制在原图（图片容器）显示范围内：超出图片的部分被裁掉，这一层本身不拦截画布上的点击。
                 // 位置和大小按画布的显示比例缩放
                 <div
                   class="studio-doodle-edit-text-layer"
-                  style={{ left: `${containerLeft()}px`, top: "0px", width: `${IMAGE_CONTAINER.width * viewScale()}px`, height: `${IMAGE_CONTAINER.height * viewScale()}px` }}
+                  style={{
+                    left: `${textLayerBounds().left}px`,
+                    top: `${textLayerBounds().top}px`,
+                    width: `${textLayerBounds().width}px`,
+                    height: `${textLayerBounds().height}px`,
+                  }}
                 >
                   <textarea
                     ref={(area) => {
@@ -1931,8 +2198,8 @@ export function StudioDoodleEditDialog(props: {
                     // 不自动换行（与参考编辑器一致）：长文字让输入框变宽
                     wrap="off"
                     style={{
-                      left: `${toCanvas(element()).x * viewScale()}px`,
-                      top: `${toCanvas(element()).y * viewScale()}px`,
+                      left: `${containerLeft() + toCanvas(element()).x * viewScale() - textLayerBounds().left}px`,
+                      top: `${containerTop() + toCanvas(element()).y * viewScale() - textLayerBounds().top}px`,
                       color: element().color,
                       // 文字的大小跟随缩放（图片的缩放和画布的显示比例）
                       "font-size": `${(element().fontSize * picture.zoom * viewScale()) / 100}px`,
@@ -1997,8 +2264,8 @@ export function StudioDoodleEditDialog(props: {
                 icon={titleCharacterPng}
                 tip="文字"
                 label="文字颜色"
-                color={editor.activeColor}
-                onColor={(color) => setEditor("activeColor", color)}
+                color={selectedColor("text")}
+                onColor={(color) => applyColor("text", color)}
                 menu={editor.textMenu}
                 onMenu={(open) => setEditor("textMenu", open)}
                 anchorRef={() => panelAnchorRef}
@@ -2010,8 +2277,8 @@ export function StudioDoodleEditDialog(props: {
                 icon={squarePng}
                 tip="矩形"
                 label="矩形颜色"
-                color={editor.activeColor}
-                onColor={(color) => setEditor("activeColor", color)}
+                color={selectedColor("rect")}
+                onColor={(color) => applyColor("rect", color)}
                 menu={editor.rectMenu}
                 onMenu={(open) => setEditor("rectMenu", open)}
                 anchorRef={() => panelAnchorRef}
@@ -2075,80 +2342,93 @@ export function StudioDoodleEditDialog(props: {
               </button>
             </div>
           </div>
-          {/* 画布下方的提示词输入框：富文本输入框文字满宽流动；分辨率下拉和发送按钮
-              （与会话区输入框的一致）在文字下方。单行时控件浮在输入框下方的留白上、
-              整行 56px（与之前单行时一致）；文案超过 1 行后控件独立成行、行随内容加高 */}
-          <div class="studio-doodle-edit-prompt-row" classList={{ single: editor.promptRows === 1 }}>
-            {/* 输入框是和会话输入框一样的富文本：框选的主体物以「缩略图 + 序号」的标记形式排在文字当中（见 syncRegionChips） */}
-            <div
-              ref={promptRef}
-              class="studio-doodle-edit-prompt"
-              contenteditable
-              role="textbox"
-              aria-multiline="true"
-              aria-label="提示词"
-              // 获得焦点时上报埋点，并重新开始统计「本次获得焦点后的第一次输入」
-              onFocus={() => {
-                promptInputTracked = false
-                tracker.interaction({ module: "studio", name: "doodle-edit-prompt-focus" })
-              }}
-              onInput={() => syncPrompt()}
-              // 撤销、重做只走编辑器的记录（画布内容和主体物一起撤销、重做，快捷键由弹框统一处理）；
-              // 不使用输入框自带的撤销：它不认识主体物标记，会把输入框里的内容弄乱
-              onBeforeInput={(event) => {
-                if (event.inputType === "historyUndo" || event.inputType === "historyRedo") event.preventDefault()
-              }}
-              // 输入法的状态自己记一份：Safari 在输入法确认候选词的那一下回车之前就已经结束了输入过程（isComposing 为 false），
-              // 只看 isComposing 会把确认候选词的回车当成发送。输入结束后稍等片刻再清除，这一下回车仍按输入过程中处理
-              onCompositionStart={() => {
-                clearTimeout(compositionEndTimer)
-                composing = true
-              }}
-              onCompositionEnd={() => {
-                compositionEndTimer = setTimeout(() => (composing = false), 20)
-              }}
-              onKeyDown={(event) => {
-                // 回车发送（与点击发送按钮相同），不换行。输入法输入过程中按回车是在确认输入的内容，不处理。
-                // Shift + 回车换行。keyCode 为 229 的按键是输入法处理中的按键
-                if (event.isComposing || composing || event.keyCode === 229 || event.key !== "Enter") return
-                if (event.shiftKey) {
-                  tracker.interaction({ module: "studio", name: "doodle-edit-prompt-line-break" })
-                  return
-                }
-                event.preventDefault()
-                send("enter")
-              }}
-              // 只粘贴文字：图片等内容不进入输入框
-              onPaste={(event) => {
-                const text = event.clipboardData?.getData("text/plain")
-                if (text === undefined) return
-                event.preventDefault()
-                if (text) tracker.interaction({ module: "studio", name: "doodle-edit-prompt-paste", extend: JSON.stringify({ length: text.length }) })
-                document.execCommand("insertText", false, text)
-              }}
-            />
-            <Show when={!editor.prompt.trim()}>
-              <div class="studio-doodle-edit-prompt-placeholder" aria-hidden="true">描述你想如何调整图片</div>
-            </Show>
+          {/* 画布下方的提示词输入框。单行时（行容器带 single）输入框在左，分辨率下拉和发送按钮在右、
+              占实际需要的宽度，文字只在输入框里换行；超过一行后输入框占满整行，控件排在输入框的下方，行随内容加高 */}
+          <div ref={promptRowRef} class="studio-doodle-edit-prompt-row" classList={{ single: editor.promptSingle }}>
+            {/* 输入框和它的占位提示：占位提示以这一层为基准定位，宽度不会超过输入框 */}
+            <div class="studio-doodle-edit-prompt-field">
+              {/* 输入框是和会话输入框一样的富文本：框选的主体物以「缩略图 + 序号」的标记形式排在文字当中（见 syncRegionChips） */}
+              <div
+                ref={promptRef}
+                class="studio-doodle-edit-prompt"
+                contenteditable
+                role="textbox"
+                aria-multiline="true"
+                aria-label="提示词"
+                // 获得焦点时上报埋点，并重新开始统计「本次获得焦点后的第一次输入」
+                onFocus={() => {
+                  promptInputTracked = false
+                  tracker.interaction({ module: "studio", name: "doodle-edit-prompt-focus" })
+                }}
+                onInput={() => syncPrompt()}
+                // 撤销、重做只走编辑器的记录（画布内容和主体物一起撤销、重做，快捷键由弹框统一处理）；
+                // 不使用输入框自带的撤销：它不认识主体物标记，会把输入框里的内容弄乱
+                onBeforeInput={(event) => {
+                  if (event.inputType === "historyUndo" || event.inputType === "historyRedo") event.preventDefault()
+                }}
+                // 输入法的状态自己记一份：Safari 在输入法确认候选词的那一下回车之前就已经结束了输入过程（isComposing 为 false），
+                // 只看 isComposing 会把确认候选词的回车当成发送。输入结束后稍等片刻再清除，这一下回车仍按输入过程中处理
+                onCompositionStart={() => {
+                  clearTimeout(compositionEndTimer)
+                  composing = true
+                }}
+                onCompositionEnd={() => {
+                  compositionEndTimer = setTimeout(() => (composing = false), 20)
+                }}
+                onKeyDown={(event) => {
+                  // 回车发送（与点击发送按钮相同），不换行。输入法输入过程中按回车是在确认输入的内容，不处理。
+                  // Shift + 回车换行。keyCode 为 229 的按键是输入法处理中的按键
+                  if (event.isComposing || composing || event.keyCode === 229 || event.key !== "Enter") return
+                  if (event.shiftKey) {
+                    tracker.interaction({ module: "studio", name: "doodle-edit-prompt-line-break" })
+                    return
+                  }
+                  event.preventDefault()
+                  send("enter")
+                }}
+                // 只粘贴文字：图片等内容不进入输入框
+                onPaste={(event) => {
+                  const text = event.clipboardData?.getData("text/plain")
+                  if (text === undefined) return
+                  event.preventDefault()
+                  if (text) tracker.interaction({ module: "studio", name: "doodle-edit-prompt-paste", extend: JSON.stringify({ length: text.length }) })
+                  document.execCommand("insertText", false, text)
+                }}
+              />
+              <Show when={!editor.prompt.trim()}>
+                <div class="studio-doodle-edit-prompt-placeholder" aria-hidden="true">描述你想如何调整图片</div>
+              </Show>
+            </div>
             <div class="studio-doodle-edit-prompt-controls">
               <StudioDoodleEditImageSettings
                 aspectRatio={editor.imageAspectRatio}
                 count={editor.imageCount}
+                resolution={editor.resolution}
                 width={editor.imageWidth}
                 height={editor.imageHeight}
                 isCustom={editor.imageIsCustom}
-                onChange={(value) =>
+                onChange={(value) => {
+                  // 预设比例按当前分辨率对应的尺寸显示；自定义尺寸用输入的宽高
+                  const preset = !value.isCustom ? getStudioDoodleResolutionSize(value.resolution, value.aspectRatio) : undefined
                   setEditor({
+                    resolution: value.resolution,
                     imageAspectRatio: value.aspectRatio,
                     imageCount: value.count,
-                    imageWidth: value.width,
-                    imageHeight: value.height,
+                    imageWidth: preset?.width ?? value.width,
+                    imageHeight: preset?.height ?? value.height,
                     imageIsCustom: value.isCustom,
                   })
-                }
+                }}
               />
-              <StudioDoodleEditResolutionSelect value={editor.resolution} onChange={(value) => setEditor("resolution", value)} />
-              <button type="button" class="studio-composer-send studio-doodle-edit-prompt-send" aria-label="发送" title="发送" onClick={() => send("button")} />
+              <StudioDoodleEditResolutionSelect value={editor.resolution} onChange={selectResolution} />
+              <button
+                type="button"
+                class="studio-composer-send studio-doodle-edit-prompt-send"
+                aria-label="发送"
+                title={props.busy ? "当前任务生成中，请等待完成或取消后再发送" : "发送"}
+                disabled={props.busy}
+                onClick={() => send("button")}
+              />
             </div>
             {/* 即时提示（例如框选数量已达上限）：显示在输入框上方居中的位置，片刻后自动消失 */}
             <Show when={editor.notice}>

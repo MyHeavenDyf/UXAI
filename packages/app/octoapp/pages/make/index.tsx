@@ -100,6 +100,27 @@ import { importFileToWorktree } from "../insight/utils/worktree-import"
 import { isBlockedLocalFile, isPreviewableMedia } from "../insight/utils/output-type"
 import { encodeFilePath } from "@/context/file/path"
 import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, type UserAttachment } from "./components/insight-turn"
+import { Virtualizer, type VirtualizerHandle } from "virtua/solid"
+import { CriticReviewCard } from "./components/critic-review-card"
+import {
+  createCriticSnapshot,
+  criticTurnMessageID,
+  deriveCriticState,
+  fileNameFromCriticTitle,
+  fileNameOf,
+  readCriticMeta,
+  selectCriticChildren,
+  type CriticReviewMeta,
+  type CriticState,
+} from "./utils/critic-review"
+import {
+  CRITIC_REVIEW_EVENT,
+  criticSourceOf,
+  rememberCriticSource,
+  setCriticReviewBusy,
+  type CriticReviewEventDetail,
+} from "./utils/critic-review-state"
+import { createCriticLauncher } from "./utils/critic-launch"
 import { TurnAnchorNav } from "./components/turn-anchor-nav"
 import { type ToolCallInfo, toolFamily } from "./components/tool-call-card"
 import { MakeQuestionDock } from "./components/make-question-dock"
@@ -175,7 +196,7 @@ import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubC
 import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview, absoluteLinkPath } from "./utils/fastui-export"
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
-import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
+import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, enqueueArchiveTask, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { assistantSend, isAssistantServiceRunning, readAssistantPhase } from "@/utils/personal-assistant"
 import { extractReplyText, isTurnAborted } from "./utils/reply-text"
 import { formatQuestionRequest } from "./utils/question-bridge"
@@ -279,6 +300,7 @@ function MakeContent() {
     // 只处理打开 Design 后完成的轮次，避免浏览历史对话时补发。
     since: Date.now(),
     enabled: () => settings.general.cloudSyncPush(),
+    reported: (key: string) => fastuiNotificationReported.has(key),
     send: handleFastuiNotification,
   }
   const dialog = useDialog()
@@ -536,7 +558,12 @@ function MakeContent() {
   const activeModelKey = createMemo(() => {
     const m = currentModel()
     if (!m) return null
-    return { providerID: m.provider.id, modelID: m.id, variant: local.model.variant.current() }
+    return {
+      providerID: m.provider.id,
+      modelID: m.id,
+      variant: local.model.variant.current(),
+      ...("candidates" in m ? { candidates: m.candidates } : {}),
+    }
   })
 
   // ── 模型桥:Make 页选择器 → Runner 下行分发的内存桥 ──
@@ -844,12 +871,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
         // 附件清空不在此处理：同上,Sync store 任何更新都会触发本 effect。
 
-        // force 滚底只收窄到「session 切换」或「消息首次就绪」两种真正需要的时机
-        const sidChanged = !prev || prev[0] !== id
-        const justLoaded = prev ? prev[1] && !missing : true
-        if (sidChanged || justLoaded) {
-          requestAnimationFrame(() => autoScroll.forceScrollToBottom())
-        }
+
       },
     ),
   )
@@ -1798,88 +1820,6 @@ const sessionMessagesLoaded = createMemo(() => {
 
   const lastUserMessage = createMemo(() => userMessages().at(-1))
 
-  // P0 性能:历史很多时首屏一次性挂载全部轮次会长时间阻塞主线程(每轮 Markdown 的
-  // shiki/katex 解析跑在主线程,几十轮就是分钟级冻结)。渐进挂载:消息首次就绪时只挂
-  // 尾部窗口(默认视角在底部)
-  // 流式追加的新消息天然落在窗口内;向上 loadMore 的头前插不受影响。
- 
-  const PROGRESSIVE_MOUNT_INITIAL = 8
-  const PROGRESSIVE_MOUNT_CAP = 10
-  const [mountedCount, setMountedCount] = createSignal(0)
-  const mountedTurns = createMemo(() => {
-    const msgs = userMessages()
-    const from = Math.max(0, msgs.length - mountedCount())
-    return from <= 0 ? msgs : msgs.slice(from)
-  })
-  // mountedTurns()[0] 在完整列表中的下标(fork 分叉标记按全列表下标定位)
-  const mountedOffset = createMemo(() => userMessages().length - mountedTurns().length)
-
-  // 回填目标:挂载轮数补到 min(总长, CAP);流式追加使总长增长时目标自动跟随
-  const mountBackfillTarget = () => Math.min(userMessages().length, PROGRESSIVE_MOUNT_CAP)
-
-  let mountBackfillHandle: number | undefined
-  const cancelMountBackfill = () => {
-    if (mountBackfillHandle === undefined) return
-    if (typeof cancelIdleCallback === "function") cancelIdleCallback(mountBackfillHandle)
-    else clearTimeout(mountBackfillHandle)
-    mountBackfillHandle = undefined
-  }
-  const queueMountBackfill = () => {
-    cancelMountBackfill()
-    const schedule = () =>
-      typeof requestIdleCallback === "function"
-        ? requestIdleCallback(step)
-        : (setTimeout(() => step(undefined), 0) as unknown as number)
-    const step = (deadline?: IdleDeadline) => {
-      mountBackfillHandle = undefined
-      const target = mountBackfillTarget()
-      if (mountedCount() >= target) return
-      const budget = deadline ? Math.min(deadline.timeRemaining(), 12) : 6
-      const start = performance.now()
-      while (mountedCount() < target) {
-        setMountedCount((count) => count + 1)
-        if (performance.now() - start >= budget) break
-      }
-      if (mountedCount() < target) mountBackfillHandle = schedule()
-    }
-    mountBackfillHandle = schedule()
-  }
-
-  let extendScheduled = false
-  const extendMountedWindow = () => {
-    const vp = chatViewportEl()
-    if (!vp || vp.scrollTop > 400) return // 只在接近顶部时展开
-    if (extendScheduled) return // 每帧最多结算一次
-    extendScheduled = true
-    requestAnimationFrame(() => {
-      extendScheduled = false
-      const total = userMessages().length
-      if (mountedCount() >= total) return
-      setMountedCount((count) => Math.min(total, count + 4))
-    })
-  }
-
-  const ensureTurnMounted = (msg: Message) => {
-    const msgs = userMessages()
-    const idx = msgs.findIndex((m) => m.id === msg.id)
-    if (idx < 0) return
-    setMountedCount((count) => Math.max(count, msgs.length - idx))
-  }
-
-  // 新 session 的消息首次就绪(切换会话/刷新后首载)→ 重置为尾部窗口并开始空闲回填(封顶)
-  createEffect(
-    on(
-      () => [params.id, sessionMessagesLoaded()] as const,
-      ([id, loaded], prev) => {
-        if (!loaded) return
-        if (prev && prev[0] === id && prev[1]) return
-        setMountedCount(Math.min(userMessages().length, PROGRESSIVE_MOUNT_INITIAL))
-        queueMountBackfill()
-      },
-    ),
-  )
-  onCleanup(cancelMountBackfill)
-
   const [resultViewerReady, setResultViewerReady] = createSignal(false)
   createEffect(
     on(
@@ -1924,6 +1864,173 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!sid) return undefined
     return userMessages().filter((m) => (m.sessionID ?? sid) === sid).at(-1)?.id
   })
+
+  // ── SPEC-DES-013:DMG 评审(octo_critic 独立子会话,与主对话并行) ─────────────────
+  // critic 会话单独成集合,**不进 childSessionIDs**:后者的消费者(忙碌判断 / 计时与卡住提示 /
+  // 回退清理 / HTML 自动归档 / 规划确认检测)都默认子会话属于当前这轮回复,放进去会锁住输入框、
+  // 回退主对话时删掉评审结果、把报告当设计页面归档。只在渲染层合并进消息流(criticSlots)。
+  // 服务端对应的回退 / 清理 / 分支按 Session.DETACHED_CHILD_AGENTS 跳过它。
+  const [criticSessionIDs, setCriticSessionIDs] = createSignal<string[]>([])
+  // 本端刚发起、命令请求尚未返回(会话进入 busy 之前的窗口也算评审中)
+  const [criticStarting, setCriticStarting] = createSignal<ReadonlySet<string>>(new Set())
+  // 命令请求直接报错(如命令找不到)时的错误信息,卡片作为未完成原因显示
+  const [criticStartErrors, setCriticStartErrors] = createSignal<Record<string, string>>({})
+  // 正在拍快照 / 建会话(会话还不在集合里):同样算评审中,防重复发起
+  const [criticLaunching, setCriticLaunching] = createSignal(false)
+
+  const criticMessages = (id: string) => (sync.data.message?.[id] ?? []) as Message[]
+  const criticStateOf = (id: string): CriticState =>
+    deriveCriticState({
+      status: sync.data.session_status[id]?.type,
+      starting: criticStarting().has(id),
+      startError: criticStartErrors()[id],
+      messages: criticMessages(id),
+      parts: (messageID) => sync.data.part[messageID] as Array<{ type: string; text?: string; synthetic?: boolean }> | undefined,
+    })
+  const criticRunning = createMemo(() => criticSessionIDs().some((id) => criticStateOf(id).kind === "running"))
+  const criticBusy = () => criticLaunching() || criticRunning()
+  createEffect(() => setCriticReviewBusy(criticBusy()))
+  onCleanup(() => setCriticReviewBusy(false))
+
+  // 评审元数据:优先取命令用户消息上的 metadata,会话里没有消息时(命令在建消息前就失败)取本地发起记录
+  const criticMetaOf = (id: string): CriticReviewMeta | undefined => {
+    const first = criticMessages(id).find((m) => m.role === "user")
+    const fromMessage = first
+      ? readCriticMeta(sync.data.part[first.id] as Array<{ type: string; metadata?: Record<string, unknown> }> | undefined)
+      : undefined
+    return fromMessage ?? criticSourceOf(id)
+  }
+  const criticFileName = (id: string) =>
+    fileNameOf(criticMetaOf(id)?.source ?? "") || fileNameFromCriticTitle(sync.session.get(id)?.title) || "页面"
+  // 卡片按 critic 会话自身锚定(创建时间),不依赖第一条用户消息:会话里可能没有消息,
+  // 长评审的第一条消息也可能不在首批加载的消息里
+  const criticCreatedAt = (id: string) =>
+    sync.session.get(id)?.time?.created ?? criticMessages(id).find((m) => m.role === "user")?.time.created
+  // 评审卡片挂在「发起时刻之前的最后一个主对话轮次」之后;按会话 id(字符串)分组,For 不因消息更新重建卡片
+  const criticSlots = createMemo(() => {
+    const mains = userMessages()
+    const slots = new Map<number, string[]>()
+    for (const id of criticSessionIDs()) {
+      const created = criticCreatedAt(id)
+      if (created === undefined) continue
+      let index = 0
+      for (let i = 0; i < mains.length; i++) {
+        if ((mains[i].time?.created ?? 0) <= created) index = i
+      }
+      slots.set(index, [...(slots.get(index) ?? []), id])
+    }
+    return slots
+  })
+  const criticIDsAfter = (index: number) => criticSlots().get(index) ?? []
+
+  function resetCriticSessions() {
+    setCriticSessionIDs([])
+    setCriticStarting(new Set<string>())
+    setCriticStartErrors({})
+  }
+
+  const criticLauncher = createCriticLauncher({
+    currentSessionID: () => params.id,
+    modelKey: () => activeModelKey() ?? undefined,
+    isBusy: () => criticRunning(),
+    setLaunching: setCriticLaunching,
+    snapshot: (filePath) => createCriticSnapshot(getDesktopApi() ?? {}, filePath),
+    createSession: async (input) => {
+      const result = await sdk.client.session.create({ directory: sdk.directory, ...input })
+      const created = result.data as Session | undefined
+      if (!created) throw new Error("创建评审会话失败")
+      return created.id
+    },
+    remember: (criticID, meta) => rememberCriticSource(criticID, meta),
+    track: (criticID) => setCriticSessionIDs((prev) => (prev.includes(criticID) ? prev : [...prev, criticID])),
+    setStarting: (criticID, starting) =>
+      setCriticStarting((prev) => {
+        const next = new Set(prev)
+        if (starting) next.add(criticID)
+        else next.delete(criticID)
+        return next
+      }),
+    syncSession: (criticID) => sync.session.sync(criticID),
+    runCommand: async (input) => {
+      const result = await sdk.client.session.command(input)
+      return (result as { error?: unknown } | undefined)?.error
+    },
+    setStartError: (criticID, message) => setCriticStartErrors((prev) => ({ ...prev, [criticID]: message })),
+    hasStarted: (criticID) => criticMessages(criticID).some((m) => m.role === "assistant"),
+    errorMessage: sessionErrorMessage,
+    notify: (toast) => showOctoToast(toast),
+    log: (event, data) => console.info(`[octo:critic] ${event}`, data),
+    warn: (event, data) => console.warn(`[octo:critic] ${event}`, data),
+    onSettled: (criticID) => console.info("[octo:critic] end", { criticID, state: criticStateOf(criticID).kind }),
+  })
+
+  function stopCriticReview(criticID: string) {
+    console.info("[octo:critic] stop", { criticID })
+    void sdk.client.session.abort({ sessionID: criticID }).catch(() => {})
+  }
+
+  // critic 会话补齐全部历史:首批只加载最近 80 条,卡片里的评审过程需要完整的一轮
+  async function loadCriticHistory(criticID: string) {
+    for (let page = 0; page < 20 && sync.session.history.more(criticID); page++) {
+      await sync.session.history.loadMore(criticID)
+    }
+  }
+
+  // 打开对话时找回本对话的评审子会话(刷新 / 重启后卡片仍在)
+  async function restoreCriticSessionsFor(sid: string) {
+    try {
+      const result = await sdk.client.session.children({ sessionID: sid })
+      if (params.id !== sid) return
+      const list = selectCriticChildren(sid, (result.data ?? []) as Session[])
+      if (list.length === 0) return
+      await Promise.all(
+        list.map((c) =>
+          sync.session
+            .sync(c.id)
+            .then(() => loadCriticHistory(c.id))
+            .catch((err) => console.warn("[octo:critic] restore-sync-failed", { criticID: c.id, err: String(err) })),
+        ),
+      )
+      if (params.id !== sid) return
+      setCriticSessionIDs((prev) => [...new Set([...prev, ...list.map((c) => c.id)])])
+      console.info("[octo:critic] restore", { sessionID: sid, count: list.length })
+    } catch (err) {
+      console.warn("[octo:critic] restore-failed", { sessionID: sid, err: String(err) })
+    }
+  }
+
+  createEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<CriticReviewEventDetail>).detail
+      if (detail?.filePath) void criticLauncher.launch(detail.filePath)
+    }
+    window.addEventListener(CRITIC_REVIEW_EVENT, handler)
+    onCleanup(() => window.removeEventListener(CRITIC_REVIEW_EVENT, handler))
+  })
+
+  const renderCriticCards = (index: number) => (
+    <For each={criticIDsAfter(index)}>
+      {(criticID) => (
+        <CriticReviewCard
+          sessionID={criticID}
+          messageID={criticTurnMessageID(criticMessages(criticID))}
+          mainSessionID={params.id}
+          fileName={criticFileName(criticID)}
+          state={criticStateOf(criticID)}
+          status={sync.data.session_status[criticID] ?? { type: "idle" }}
+          canRerun={!criticBusy() && !!criticMetaOf(criticID)?.source}
+          onStop={() => stopCriticReview(criticID)}
+          onRerun={() => {
+            const source = criticMetaOf(criticID)?.source
+            if (source) void criticLauncher.launch(source)
+          }}
+          onOpenResult={handleConversationCardOpen}
+          onOpenLocalFile={handleOpenLocalFile}
+          projectDir={projectDir()}
+        />
+      )}
+    </For>
+  )
 
   createEffect(
     on(
@@ -3649,6 +3756,25 @@ const sessionMessagesLoaded = createMemo(() => {
     )
   }
 
+  // ── P1: 轮次时间线虚拟化 ──
+  // 行模型:用户消息轮次 + fork「接续自」分割线平铺为单一行数组,喂给 virtua Virtualizer。
+  // DOM 只挂可见 ±overscan 轮次,切换 session 成本与历史长度无关。
+  type TimelineRow =
+    | { kind: "turn"; key: string; msg: Message }
+    | { kind: "fork-marker"; key: string }
+  const timelineRows = createMemo(() => {
+    const msgs = userMessages()
+    const marker = forkedFromMarker()
+    const rows: TimelineRow[] = []
+    for (let i = 0; i < msgs.length; i++) {
+      rows.push({ kind: "turn", key: `t:${msgs[i].id}`, msg: msgs[i] })
+      if (marker && i === marker.afterIndex) rows.push({ kind: "fork-marker", key: `fm:${marker.afterIndex}` })
+    }
+    return rows
+  })
+  let timelineVirtualizer: VirtualizerHandle | undefined
+
+
   const focusMode = layout.focusMode.get
   const hideChat = () => focusMode()
   const showDivider = () => gridHasContent() && !hideChat() && !ml.rightCollapsed() && !ml.rightManuallyHidden()
@@ -3950,7 +4076,7 @@ const sessionMessagesLoaded = createMemo(() => {
     const pageName = filePath.split(/[/\\]/).pop() ?? filePath
     // 登记本轮归档流程（供回复推送等待 path；失败/跳过路径也需收尾）
     const tracked = trackTurnArchive(archiveRootSid(sessionID))
-    void (async () => {
+    enqueueArchiveTask(async () => {
       tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "normal" }) })
       let uploaded: AutoArchiveResult
       try {
@@ -3967,8 +4093,9 @@ const sessionMessagesLoaded = createMemo(() => {
         return
       }
       const poll = startArchivePoll({ id: uploaded.id!, name: title, mode: "normal", startedAt: Date.now() }, handleArchiveTerminal)
-      tracked.done(poll ? await poll : uploaded)
-    })()
+      if (poll) void poll.then(tracked.done)
+      else tracked.done(uploaded)
+    })
   }
 
   /** code 工作区 html 产物自动归档（全局 SSE 监听器 session.idle */
@@ -4003,7 +4130,7 @@ const sessionMessagesLoaded = createMemo(() => {
     const tracked = trackTurnArchive(archiveRootSid(sessionID))
     const timer = setTimeout(() => {
       codeArchiveDebounce.delete(filePath)
-      void (async () => {
+      enqueueArchiveTask(async () => {
         const info = { title: fileName.replace(/\.html?$/i, ""), subtype, mode: "code" as const }
         let uploaded: AutoArchiveResult
         try {
@@ -4036,8 +4163,9 @@ const sessionMessagesLoaded = createMemo(() => {
           return
         }
         const poll = startArchivePoll({ id: uploaded.id!, name: info.title, mode: "code", startedAt: Date.now() }, handleArchiveTerminal)
-        tracked.done(poll ? await poll : uploaded)
-      })()
+        if (poll) void poll.then(tracked.done)
+        else tracked.done(uploaded)
+      })
     }, CODE_ARCHIVE_DEBOUNCE_MS)
     codeArchiveDebounce.set(filePath, { timer, abandon: () => tracked.done({ success: false, message: "debounce reset" }) })
   }
@@ -4069,7 +4197,7 @@ const sessionMessagesLoaded = createMemo(() => {
     void (async () => {
       // 取 ZIP（pending-aware，三探测一注册同一同步块，无 TOCTOU）：
       // 缓存命中 → take-once 直接取走；有 in-flight 生成 → 挂 waiter 等它完成；
-      // 两者皆无（重挂载/无排程）→ 注册 waiter 后主动触发一次生成，确保有人 resolve 它
+      // 两者皆无（重挂载/无排程）→ 注册 waiter 后主动触发一次生成，确保有人 resolve 它。
       const hadCache = hasPageArtifactZip(sessionID)
       const zipPromise = getPageArtifactZip(sessionID)
       if (!hadCache && !isPageArtifactZipPending(sessionID)) {
@@ -4082,34 +4210,38 @@ const sessionMessagesLoaded = createMemo(() => {
         tracked.done({ success: false, message: "no page zip" })
         return
       }
-      const dedupKey = pageArchiveDedupKey(sessionID, await zipBlob.text())
-      if (autoArchiveReported.has(dedupKey)) {
-        tracked.done({ success: false, message: "dedup" })
-        return
-      }
-      autoArchiveReported.add(dedupKey)
-      // 漏斗尝试打点
-      tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "page" }) })
-      let uploaded: AutoArchiveResult
-      try {
-        uploaded = await uploadZipPackage({
-          name: `${title}.zip`,
-          zipBlob,
-          sessionTitle: sessionDisplayTitle(archiveRootSid(sessionID)),
-          pageName: fileName,
-        })
-      } catch (err) {
-        uploaded = { success: false, message: err instanceof Error ? err.message : String(err) }
-      }
-      // 上传失败即时提示
-      if (!uploaded.success) {
-        reportAutoArchiveResult({ title, mode: "page" }, uploaded)
-        showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
-        tracked.done(uploaded)
-        return
-      }
-      const poll = startArchivePoll({ id: uploaded.id!, name: title, mode: "page", startedAt: Date.now() }, handleArchiveTerminal)
-      tracked.done(poll ? await poll : uploaded)
+      // 卡片在队内由第一个任务登记 key、其余复核跳过）；轮询不占队列位，detached 喂 tracked
+      enqueueArchiveTask(async () => {
+        const dedupKey = pageArchiveDedupKey(sessionID, await zipBlob.text())
+        if (autoArchiveReported.has(dedupKey)) {
+          tracked.done({ success: false, message: "dedup" })
+          return
+        }
+        autoArchiveReported.add(dedupKey)
+        // 漏斗尝试打点
+        tracker.interaction({ module: "design", name: "auto-archive-upload", extend: JSON.stringify({ mode: "page" }) })
+        let uploaded: AutoArchiveResult
+        try {
+          uploaded = await uploadZipPackage({
+            name: `${title}.zip`,
+            zipBlob,
+            sessionTitle: sessionDisplayTitle(archiveRootSid(sessionID)),
+            pageName: fileName,
+          })
+        } catch (err) {
+          uploaded = { success: false, message: err instanceof Error ? err.message : String(err) }
+        }
+        // 上传失败即时提示
+        if (!uploaded.success) {
+          reportAutoArchiveResult({ title, mode: "page" }, uploaded)
+          showOctoToast({ title: "自动同步云端失败", description: uploaded.message })
+          tracked.done(uploaded)
+          return
+        }
+        const poll = startArchivePoll({ id: uploaded.id!, name: title, mode: "page", startedAt: Date.now() }, handleArchiveTerminal)
+        if (poll) void poll.then(tracked.done)
+        else tracked.done(uploaded)
+      })
     })()
   }
 
@@ -4880,6 +5012,39 @@ const sessionMessagesLoaded = createMemo(() => {
   // 自动滚动：保持对话区随新内容跟随到底部（用户手动上滑则不抢）
   const autoScroll = createAutoScroll({ working: () => true })
 
+  createEffect(
+    on(
+      () => [params.id, sessionMessagesLoaded()] as const,
+      ([id, loaded], prev) => {
+        if (!id || !loaded) return
+        if (prev && prev[0] === id && prev[1]) return
+        let lastHeight = 0
+        let stableCount = 0
+        let rafId: number | undefined
+        const check = () => {
+          rafId = undefined
+          const el = chatViewportEl()
+          const h = el?.scrollHeight ?? 0
+          if (h > 0 && h === lastHeight) {
+            stableCount++
+            if (stableCount >= 3) {
+              autoScroll.forceScrollToBottom()
+              return
+            }
+          } else {
+            stableCount = 0
+            lastHeight = h
+          }
+          rafId = requestAnimationFrame(check)
+        }
+        rafId = requestAnimationFrame(check)
+        onCleanup(() => {
+          if (rafId !== undefined) cancelAnimationFrame(rafId)
+        })
+      },
+    ),
+  )
+
   // 对话区视口/内容元素（供 TurnAnchorNav 响应式读取；autoScroll.scrollRef 本身是 ref setter）
   const [chatViewportEl, setChatViewportEl] = createSignal<HTMLElement | undefined>(undefined)
   const [chatContentEl, setChatContentEl] = createSignal<HTMLElement | undefined>(undefined)
@@ -4978,16 +5143,6 @@ const sessionMessagesLoaded = createMemo(() => {
     )
     return loaded
   }
-  const PROGRESSIVE_JUMP_CHUNK = 8
-  const mountAllProgressively = async (token: HistoryLoadToken, sid: string, directory: string) => {
-    while (isHistoryTokenActive(token) && params.id === sid && sdk.directory === directory) {
-      const total = userMessages().length
-      if (mountedCount() >= total) return true
-      setMountedCount((count) => Math.min(total, count + PROGRESSIVE_JUMP_CHUNK))
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-    }
-    return false
-  }
   const maybeLoadHistory = () => {
     const sid = params.id
     const directory = sdk.directory
@@ -5013,8 +5168,8 @@ const sessionMessagesLoaded = createMemo(() => {
       })
   }
 
-  // 回顶部(锚点轨道 ⤒):循环拉完全部剩余历史后按帧渐进挂载，避免一次性挂载全部轮次阻塞主线程。
-  // 视口锚定同 maybeLoadHistory(每批 prepend 后保持视觉位置,避免加载期间内容跳动)。
+  // 回顶部(锚点轨道 ⤒):循环拉完全部剩余历史后跳顶。数据拉取是纯 IO(渲染由虚拟化
+  // + Markdown 可见才解析兜底),拉完后 scrollToIndex(0) 跳顶。
   const hasMoreHistory = createMemo(() => {
     const sid = params.id
     if (!sid) return false
@@ -5041,10 +5196,16 @@ const sessionMessagesLoaded = createMemo(() => {
         if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
       }
       if (!isHistoryTokenActive(token) || params.id !== sid || sdk.directory !== directory) return
-      chatViewportEl()?.scrollTo({ top: 0 })
-      const mounted = await mountAllProgressively(token, sid, directory)
-      if (!mounted || !isHistoryTokenActive(token) || params.id !== sid || sdk.directory !== directory) return
-      chatViewportEl()?.scrollTo({ top: 0 })
+      // 直接操作滚动元素跳顶(瞬时),让 Virtualizer 通过 scroll 事件感知并跟随。
+      // autoScroll.pause() 设置 userScrolled=true——阻止 RO 在 Virtualizer 为 TOP 行
+      // 重渲染导致高度变化时把视图拉回底部(与跳顶方向冲突)。
+      requestAnimationFrame(() => {
+        const el = chatViewportEl()
+        if (el) {
+          el.scrollTo({ top: 0, behavior: "auto" })
+          autoScroll.pause()
+        }
+      })
     } finally {
       if (activeHistoryLoad === token) {
         activeHistoryLoad = null
@@ -5074,6 +5235,7 @@ const sessionMessagesLoaded = createMemo(() => {
           clearPlanComposerCapsule()
           setChildSessionIDs(new Set<string>())
           loadedChildSessions.clear()
+          resetCriticSessions()
           setPlanChildSessionIDs(new Set<string>())
           setHasChildPlanSession(false)
           setResultViewMode("files")
@@ -5330,6 +5492,8 @@ const sessionMessagesLoaded = createMemo(() => {
         const capturedSid = newSid!
         const restoreGeneration = ++childRestoreGeneration
         setPhase2Pending(true)
+        resetCriticSessions()
+        void restoreCriticSessionsFor(capturedSid)
         void restoreChildSessionsFor(capturedSid)
           .then((restored) => {
             if (params.id !== capturedSid || restoreGeneration !== childRestoreGeneration || !restored) return
@@ -6307,9 +6471,6 @@ const sessionMessagesLoaded = createMemo(() => {
       // 不在此清空附件：session.prompt 是 streaming API，await 在 stream 完成才 resolve。
       // 附件已在 sendMessage 开头（约 2223 行）快照后立即清空，此处再清会误清
       // "streaming 期间用户添加的新附件"。失败时也保留附件便于用户重试。
-      requestAnimationFrame(() => {
-        if (isUiCurrent()) autoScroll.forceScrollToBottom()
-      })
       return true
     } catch (err) {
       console.error("[MakePage] prompt failed", err)
@@ -6592,7 +6753,7 @@ const sessionMessagesLoaded = createMemo(() => {
         navigate(`/make/${session.id}`)
         sid = session.id
       }
-      autoScroll.forceScrollToBottom()
+      // 滚底由 autoScroll RO 处理(新 session 数据到达 → 内容变化 → RO fires → bottom)
       // 有 session + PatternPage 胶囊：优先复用上一次已结束的 ict_pattern 子 session，
       // 保留会话上下文不清空历史，继续在下面输入输出；首次进入才创建新子 session。
       if (shouldStartPatternPage && sid && !shouldStartInitialPlan) {
@@ -8768,7 +8929,6 @@ onPreview={(url) => {
                 onScroll={() => {
                   autoScroll.handleScroll()
                   maybeLoadHistory()
-                  extendMountedWindow()
                 }}
                 onMouseUp={autoScroll.handleInteraction}
               >
@@ -8835,129 +8995,86 @@ onPreview={(url) => {
                       </div>
                     </Show>
 
-                    <Show when={mountedTurns().length > 0}>
-                      <InsightTurn
-                        sessionID={mountedTurns()[0].sessionID || params.id!}
-                        messageID={mountedTurns()[0].id}
-                        status={sync.data.session_status[mountedTurns()[0].sessionID] ?? sessionStatus()}
-                        active={sessionActive(sync.data.session_status[mountedTurns()[0].sessionID ?? params.id!])}
-                        mainSessionID={params.id}
-                        childSessionIDs={[...childSessionIDs()]}
-                        hideUserBubble={isHiddenTaskPromptMessage(mountedTurns()[0], params.id)}
-                        elapsedText={elapsedText()}
-                        blockTime={blockTime()}
-                        onAbort={halt}
-                        onOpenResult={handleConversationCardOpen}
-                        onOpenLocalFile={handleOpenLocalFile}
-                        onOpenAttachment={handleOpenAttachment}
-                        projectDir={projectDir()}
-                        onBranchMessage={(mountedTurns()[0].sessionID ?? params.id) === params.id ? () => handleBranchToMessage(mountedTurns()[0]) : undefined}
-                        onContinue={handleContinue}
-                        onChildSession={ensureChildSession}
-                        childSessionHasMore={(id) => sync.session.history.more(id)}
-                        onLoadMoreChildSession={loadMoreChildHistory}
-                        deltaLog={deltaLog()}
-                        onFormSubmit={(text) => setPrompt(text)}
-                        compactDisabled={contextCompactionDisabled()}
-                        onCompact={() => confirmCompactContext(mountedTurns()[0].sessionID || params.id!)}
-                        hasQuestionRequest={!!questionRequest()}
-                        hasRunningTool={hasRunningTool() && !toolStale()}
-                        onFilesRefresh={() => {
-                          setFilesRefreshKey(k => k + 1)
-                          void historyController.onFileRefresh(tabStore.tabs())
-                        }}
-                        skillToolCalls={skillToolCalls()}
-                        skillConfig={skillConfig()}
-                        canRevert={!effectiveBusy() && (mountedTurns()[0].sessionID ?? params.id) === params.id}
-                        showRevert={mountedTurns()[0].id === lastMainMessageID()}
-                        showRegenerate={mountedTurns()[0].id === lastMainMessageID()}
-                        revertPanelOpen={revertPanelID() === mountedTurns()[0].id}
-                        revertHistoryComplete={revertHistoryStateFor(mountedTurns()[0].id).complete}
-                        revertHistoryLoading={revertHistoryStateFor(mountedTurns()[0].id).loading}
-                        revertHistoryError={revertHistoryStateFor(mountedTurns()[0].id).error}
-                        revertEvidenceChildSessionIDs={revertHistoryStateFor(mountedTurns()[0].id).childSessionIDs}
-                        revertEvidencePreview={revertHistoryStateFor(mountedTurns()[0].id).preview}
-                        onRevertPanelOpenChange={(open) => setRevertPanelID(open ? mountedTurns()[0].id : (revertPanelID() === mountedTurns()[0].id ? null : revertPanelID()))}
-                        onRetryRevertEvidence={() => {
-                          if (revertPanelID() === mountedTurns()[0].id) void prepareRevertEvidence(mountedTurns()[0].id)
-                        }}
-                        onRevertToMessage={() => handleRevertToMessage(mountedTurns()[0])}
-                        onRegenerateMessage={() => handleRegenerateMessage(mountedTurns()[0])}
-                        onArtifactSaved={recordArtifactInit}
-                        onHtmlArtifactSaved={handleHtmlArtifactSaved}
-                        fastuiNotification={fastuiNotification}
-                        onGtsLinkArtifact={handleGtsLinkArtifact}
-                        onPageLinkArtifact={handlePageLinkArtifact}
-                      />
-                      <Show when={forkedFromMarker()?.afterIndex === mountedOffset()}>
-                        <ForkedFromMarker />
-                      </Show>
+                    <Show when={chatViewportEl()} keyed>
+                      {(vp) => (
+                        <Virtualizer
+                          data={timelineRows()}
+                          overscan={8}
+                          itemSize={480}
+                          scrollRef={vp}
+                          ref={(handle) => { timelineVirtualizer = handle }}
+                        >
+                          {(row) => {
+                            if (row.kind === "fork-marker") {
+                              return <div style={{ "margin-bottom": "16px" }}><ForkedFromMarker /></div>
+                            }
+                            const msg = row.msg
+                            const messageSessionID = msg.sessionID || params.id!
+                            return (
+                              <div style={{ "margin-bottom": "16px" }}>
+                                <InsightTurn
+                                  sessionID={messageSessionID}
+                                  messageID={msg.id}
+                                  status={sync.data.session_status[messageSessionID] ?? sessionStatus()}
+                                  active={sessionActive(sync.data.session_status[messageSessionID])}
+                                  mainSessionID={params.id}
+                                  childSessionIDs={[...childSessionIDs()]}
+                                  hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
+                                  elapsedText={elapsedText()}
+                                  blockTime={blockTime()}
+                                  onAbort={halt}
+                                  onOpenResult={handleConversationCardOpen}
+                                  onOpenLocalFile={handleOpenLocalFile}
+                                  onOpenAttachment={handleOpenAttachment}
+                                  projectDir={projectDir()}
+                                  onBranchMessage={(msg.sessionID ?? params.id) === params.id ? () => handleBranchToMessage(msg) : undefined}
+                                onContinue={handleContinue}
+                                onChildSession={ensureChildSession}
+                                childSessionHasMore={(id) => sync.session.history.more(id)}
+                                onLoadMoreChildSession={loadMoreChildHistory}
+                                deltaLog={deltaLog()}
+                                onFormSubmit={(text) => setPrompt(text)}
+                                compactDisabled={contextCompactionDisabled()}
+                                onCompact={() => confirmCompactContext(messageSessionID)}
+                                hasQuestionRequest={!!questionRequest()}
+                                hasRunningTool={hasRunningTool() && !toolStale()}
+                                onFilesRefresh={() => {
+                                  setFilesRefreshKey(k => k + 1)
+                                  void historyController.onFileRefresh(tabStore.tabs())
+                                }}
+                                skillToolCalls={skillToolCalls()}
+                                skillConfig={skillConfig()}
+                                canRevert={!effectiveBusy() && (msg.sessionID ?? params.id) === params.id}
+                                showRevert={msg.id === lastMainMessageID()}
+                                showRegenerate={msg.id === lastMainMessageID()}
+                                revertPanelOpen={revertPanelID() === msg.id}
+                                revertHistoryComplete={revertHistoryStateFor(msg.id).complete}
+                                revertHistoryLoading={revertHistoryStateFor(msg.id).loading}
+                                revertHistoryError={revertHistoryStateFor(msg.id).error}
+                                revertEvidenceChildSessionIDs={revertHistoryStateFor(msg.id).childSessionIDs}
+                                revertEvidencePreview={revertHistoryStateFor(msg.id).preview}
+                                onRevertPanelOpenChange={(open) => setRevertPanelID(open ? msg.id : (revertPanelID() === msg.id ? null : revertPanelID()))}
+                                onRetryRevertEvidence={() => {
+                                  if (revertPanelID() === msg.id) void prepareRevertEvidence(msg.id)
+                                }}
+                                onRevertToMessage={() => handleRevertToMessage(msg)}
+                                onRegenerateMessage={() => handleRegenerateMessage(msg)}
+                                onArtifactSaved={recordArtifactInit}
+                                onHtmlArtifactSaved={handleHtmlArtifactSaved}
+                                fastuiNotification={fastuiNotification}
+                                onGtsLinkArtifact={handleGtsLinkArtifact}
+                                onPageLinkArtifact={handlePageLinkArtifact}
+                              />
+                              {/* DMG 评审卡片:挂在「发起时刻之前的最后一个主对话轮次」之后。
+                                  槽位索引 = 该轮在 userMessages 全列表中的下标(与 criticSlots
+                                  的语义一致);indexOf 按引用匹配,仅对可见行执行,成本可忽略。 */}
+                              {renderCriticCards(userMessages().indexOf(msg))}
+                              </div>
+                            )
+                          }}
+                        </Virtualizer>
+                      )}
                     </Show>
-                    <For each={mountedTurns().slice(1)}>
-                      {(msg, i) => {
-                        const messageSessionID = msg.sessionID || params.id!
-                        return (
-                          <>
-                            <InsightTurn
-                              sessionID={messageSessionID}
-                              messageID={msg.id}
-                              status={sync.data.session_status[messageSessionID] ?? sessionStatus()}
-                              active={sessionActive(sync.data.session_status[messageSessionID])}
-                              mainSessionID={params.id}
-                              childSessionIDs={[...childSessionIDs()]}
-                              hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
-                              elapsedText={elapsedText()}
-                              blockTime={blockTime()}
-                              onAbort={halt}
-                              onOpenResult={handleConversationCardOpen}
-                              onOpenLocalFile={handleOpenLocalFile}
-                              onOpenAttachment={handleOpenAttachment}
-                              projectDir={projectDir()}
-                              onBranchMessage={(msg.sessionID ?? params.id) === params.id ? () => handleBranchToMessage(msg) : undefined}
-                            onContinue={handleContinue}
-                            onChildSession={ensureChildSession}
-                            childSessionHasMore={(id) => sync.session.history.more(id)}
-                            onLoadMoreChildSession={loadMoreChildHistory}
-                            deltaLog={deltaLog()}
-                            onFormSubmit={(text) => setPrompt(text)}
-                            compactDisabled={contextCompactionDisabled()}
-                            onCompact={() => confirmCompactContext(messageSessionID)}
-                            hasQuestionRequest={!!questionRequest()}
-                            hasRunningTool={hasRunningTool() && !toolStale()}
-                            onFilesRefresh={() => {
-                              setFilesRefreshKey(k => k + 1)
-                              void historyController.onFileRefresh(tabStore.tabs())
-                            }}
-                            skillToolCalls={skillToolCalls()}
-                            skillConfig={skillConfig()}
-                            canRevert={!effectiveBusy() && (msg.sessionID ?? params.id) === params.id}
-                            showRevert={msg.id === lastMainMessageID()}
-                            showRegenerate={msg.id === lastMainMessageID()}
-                            revertPanelOpen={revertPanelID() === msg.id}
-                            revertHistoryComplete={revertHistoryStateFor(msg.id).complete}
-                            revertHistoryLoading={revertHistoryStateFor(msg.id).loading}
-                            revertHistoryError={revertHistoryStateFor(msg.id).error}
-                            revertEvidenceChildSessionIDs={revertHistoryStateFor(msg.id).childSessionIDs}
-                            revertEvidencePreview={revertHistoryStateFor(msg.id).preview}
-                            onRevertPanelOpenChange={(open) => setRevertPanelID(open ? msg.id : (revertPanelID() === msg.id ? null : revertPanelID()))}
-                            onRetryRevertEvidence={() => {
-                              if (revertPanelID() === msg.id) void prepareRevertEvidence(msg.id)
-                            }}
-                            onRevertToMessage={() => handleRevertToMessage(msg)}
-                            onRegenerateMessage={() => handleRegenerateMessage(msg)}
-                            onArtifactSaved={recordArtifactInit}
-                            onHtmlArtifactSaved={handleHtmlArtifactSaved}
-                            fastuiNotification={fastuiNotification}
-                            onGtsLinkArtifact={handleGtsLinkArtifact}
-                            onPageLinkArtifact={handlePageLinkArtifact}
-                          />
-                          <Show when={forkedFromMarker()?.afterIndex === mountedOffset() + i() + 1}>
-                            <ForkedFromMarker />
-                          </Show>
-                          </>
-                        )
-                      }}
-                    </For>
                 </div>
               </ScrollView>
               <div
@@ -8972,11 +9089,14 @@ onPreview={(url) => {
                 sessionID={params.id}
                 viewport={chatViewportEl}
                 content={chatContentEl}
-                mountedOffset={mountedOffset()}
                 hasMore={hasMoreHistory()}
                 jumpLoading={jumpToTopLoading()}
                 onJumpToTop={() => void jumpToTop()}
-                onEnsureTurnVisible={ensureTurnMounted}
+                onAnchorClick={(msg) => {
+                  // 虚拟化跳转:消息 → timelineRows 行下标 → scrollToIndex
+                  const idx = timelineRows().findIndex((r) => r.kind === "turn" && r.msg.id === msg.id)
+                  if (idx >= 0) timelineVirtualizer?.scrollToIndex(idx, { align: "start", smooth: false })
+                }}
               />
               </div>
 

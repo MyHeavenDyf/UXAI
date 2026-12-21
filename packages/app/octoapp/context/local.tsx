@@ -9,19 +9,21 @@ import { Persist, persisted } from "@/utils/persist"
 import {
   cycleModelVariant,
   getConfiguredAgentVariant,
+  getAutoLabel,
   getLegacyModelVariant,
   getModelRequest,
   getModelVariantPreference,
   getSessionVariantPreference,
   getSessionVariantMemory,
   getSessionVariantSnapshot,
+  mergeModelVariants,
   resolveModelVariant,
 } from "./model-variant"
 import { createModelSelection } from "./model-selection"
 import { useSDK } from "./sdk"
 import { useSync } from "./sync"
 
-export type ModelKey = { providerID: string; modelID: string; variant?: string }
+export type ModelKey = { providerID: string; modelID: string; variant?: string; candidates?: string[] }
 
 type State = {
   agent?: string
@@ -103,7 +105,15 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       last: undefined,
     })
 
+    const autoEnabled = () => sync.data.config.modelRouting?.enabled !== false
+    const autoCandidates = createMemo(() =>
+      models.list().filter((item) =>
+        !item.isExternal &&
+        connected().has(item.provider.id) &&
+        models.visible({ providerID: item.provider.id, modelID: item.id })),
+    )
     const validModel = (model: ModelKey) => {
+      if (model.providerID === "auto" && model.modelID === "auto") return autoEnabled() && autoCandidates().length > 0
       return !!models.find(model) && connected().has(model.providerID) && models.visible(model)
     }
 
@@ -242,6 +252,32 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       },
     }
 
+    const autoRoutedName = () => {
+      const sessionID = id()
+      if (!sessionID) return undefined
+      const messages = sync.data.message[sessionID] ?? []
+      const lastUser = messages.findLast((message) => message.role === "user")
+      if (!lastUser || lastUser.role !== "user" || lastUser.model.providerID !== "auto" || lastUser.model.modelID !== "auto")
+        return undefined
+      const concrete = (
+        message: (typeof messages)[number],
+      ): message is Extract<(typeof messages)[number], { role: "assistant" }> =>
+        message.role === "assistant" &&
+        !message.summary &&
+        message.providerID !== "auto" &&
+        message.modelID !== "auto"
+      const lastAssistant =
+        messages.findLast((message) => concrete(message) && message.parentID === lastUser.id) ??
+        messages.findLast(concrete)
+      if (!lastAssistant || lastAssistant.role !== "assistant") return undefined
+      return (
+        models.find({ providerID: lastAssistant.providerID, modelID: lastAssistant.modelID })?.name ??
+        lastAssistant.modelID
+      )
+    }
+
+    const autoLabel = () => getAutoLabel(autoRoutedName())
+
     const current = () => {
       if (!savedReady()) return undefined
       const item = firstModel(
@@ -250,6 +286,26 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         fallback,
       )
       if (!item) return undefined
+      if (item.providerID === "auto" && item.modelID === "auto") {
+        const candidates = autoCandidates()
+        const base = candidates[0] ?? models.list()[0]
+        if (!base) return undefined
+        const variants = mergeModelVariants([{ none: {} }, ...candidates.map((model) => model.variants)])
+        return {
+          ...base,
+          id: "auto",
+          name: autoLabel(),
+          candidates: candidates.map((model) => `${model.provider.id}/${model.id}`),
+          isExternal: false,
+          variants,
+          capabilities: {
+            ...base.capabilities,
+            toolcall: candidates.some((model) => model.capabilities.toolcall),
+            input: { ...base.capabilities.input, image: candidates.some((model) => model.capabilities.input.image) },
+          },
+          provider: { ...base.provider, id: "auto", name: "Auto" },
+        }
+      }
       return models.find(item)
     }
 
@@ -329,6 +385,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const recent = createMemo(() => models.recent.list().map(models.find).filter(Boolean))
 
     const model = {
+      autoEnabled,
+      autoLabel,
+      autoAvailable() {
+        return autoEnabled() && autoCandidates().length > 0
+      },
       ready: models.ready,
       current,
       /** 指定会话的已持久化模型选择(供 LocalProvider 外部读取——如 Make 模型桥的水合)。
@@ -341,7 +402,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       request() {
         const item = current()
         return getModelRequest(
-          item ? { providerID: item.provider.id, modelID: item.id, variant: model.variant.current() } : undefined,
+          item ? {
+            providerID: item.provider.id,
+            modelID: item.id,
+            variant: model.variant.current(),
+            ...("candidates" in item ? { candidates: item.candidates } : {}),
+          } : undefined,
         )
       },
       recent,
@@ -385,10 +451,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         configured,
         selected,
         current() {
+          const item = current()
           return resolveModelVariant({
             variants: this.list(),
             selected: this.selected(),
             configured: this.configured(),
+            preserveOff: item?.provider.id === "auto" && item?.id === "auto",
           })
         },
         list() {
@@ -421,10 +489,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         cycle() {
           const items = this.list()
           if (items.length === 0) return
+          const item = current()
           const next = cycleModelVariant({
             variants: items,
             selected: this.selected(),
             configured: this.configured(),
+            preserveOff: item?.provider.id === "auto" && item?.id === "auto",
           })
           if (next === undefined) return
           this.set(next)

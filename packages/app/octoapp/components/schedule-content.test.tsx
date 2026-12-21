@@ -55,6 +55,7 @@ async function contentHarness(sidebarSource: "make" | "insight") {
   )
   const sdk = {
     url,
+    logIdentity: `${url}#anon`,
     connected: true,
     client: createOpencodeClient({ baseUrl: url, fetch: transport, throwOnError: true }),
     // 8c0b4a472 给 global-sdk 返回值加了 connected,测试假对象需同步补齐
