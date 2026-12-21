@@ -32,7 +32,6 @@ import { ProviderID, type ModelID } from "../provider/schema"
 import { WebSearchTool } from "./websearch"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import * as Log from "@opencode-ai/core/util/log"
-import { recordLoopEnd, recordLoopStart } from "@/util/loop-trace"
 import { LspTool } from "./lsp"
 import * as Truncate from "./truncate"
 import { ApplyPatchTool } from "./apply_patch"
@@ -190,16 +189,18 @@ export const layer: Layer.Layer<
         }
 
         const dirs = yield* config.directories()
-        // 同步 glob 全目录树(dot:true 含 node_modules):AV 机器上单次同步调用
-        // 可把事件循环冻住数秒(环内真空)——入环 + >1s 打慢日志归因
-        const globLabel = "glob:scanSync(tool)"
+        // glob 全目录树(dot:true 含 node_modules):必须走异步 walk——同步
+        // scanSync 是单次连续调用,AV 机器上把事件循环冻住数秒(2026-12-21
+        // 实测 2.2s DURING 栈=isWindowsReservedName/normalize);异步版在
+        // 线程池 readdir,主线程不冻。>1s 打慢日志归因。
         const globStartedAt = Date.now()
-        recordLoopStart(globLabel)
-        const matches = dirs.flatMap((dir) =>
-          Glob.scanSync("{tool,tools}/*.{js,ts}", { cwd: dir, absolute: true, dot: true, symlink: true }),
-        )
+        const matches = (
+          yield* Effect.forEach(dirs, (dir) =>
+            Effect.promise(() =>
+              Glob.scan("{tool,tools}/*.{js,ts}", { cwd: dir, absolute: true, dot: true, symlink: true }),
+            ), { concurrency: "unbounded" })
+        ).flat()
         const globMs = Date.now() - globStartedAt
-        recordLoopEnd(globLabel, globMs)
         if (globMs >= 1_000) {
           log.warn("[OCTO-PERF][IO] event=glob.slow", { pattern: "{tool,tools}/*.{js,ts}", dirs, durationMs: globMs })
         }
@@ -209,7 +210,7 @@ export const layer: Layer.Layer<
           if (builtinToolNamespaces.has(namespace)) {
             continue
           }
-          // `match` is an absolute filesystem path from `Glob.scanSync(..., { absolute: true })`.
+          // `match` is an absolute filesystem path from `Glob.scan(..., { absolute: true })`.
           // Import it as `file://` so Node on Windows accepts the dynamic import.
           const mod = yield* Effect.promise(() => import(pathToFileURL(match).href))
           for (const [id, def] of Object.entries<ToolDefinition>(mod)) {
