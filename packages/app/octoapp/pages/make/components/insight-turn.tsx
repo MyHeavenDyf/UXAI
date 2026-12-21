@@ -1643,8 +1643,6 @@ const stateStatus = state.status as string | undefined
       data-turn-id={props.messageID}
       style={{
         "user-select": "text",
-        "content-visibility": showGenerating() ? undefined : "auto",
-        "contain-intrinsic-size": showGenerating() ? undefined : "auto 600px",
       }}
     >
       {/* 自动压缩回填轮:不显示用户气泡,以分割线提示续跑 */}
