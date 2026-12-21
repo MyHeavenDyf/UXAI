@@ -435,6 +435,39 @@ describe("ModelStatusHealth", () => {
     })
   })
 
+  test("refresh replaces in-flight tasks from an invalidated generation", async () => {
+    await withInstance(async (ctx) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      let calls = 0
+      let releaseFirst!: () => void
+      let releaseSecond!: () => void
+      const firstGate = new Promise<void>((resolve) => (releaseFirst = resolve))
+      const secondGate = new Promise<void>((resolve) => (releaseSecond = resolve))
+      const instance = checker(ctx, [target()], async () => {
+        calls += 1
+        await (calls === 1 ? firstGate : secondGate)
+        return ok()
+      })
+      ModelStatus.invalidateHealth()
+      const first = await instance.refresh({ all: true })
+      expect(first[0]?.reused).toBe(false)
+      expect(instance.inFlight()).toBe(1)
+      ModelStatus.invalidateHealth()
+      const second = await instance.refresh({ all: true })
+      expect(second[0]?.reused).toBe(false)
+      expect(second[0]?.taskId).not.toBe(first[0]?.taskId)
+      expect(instance.inFlight()).toBe(1)
+      releaseFirst()
+      await Bun.sleep(30)
+      expect(ModelStatus.get(ModelKey.make("ascend", "m1"))?.reasonCode).toBe("CHECKING")
+      releaseSecond()
+      await Bun.sleep(40)
+      expect(calls).toBe(2)
+      expect(ModelStatus.get(ModelKey.make("ascend", "m1"))?.availability).toBe("available")
+      instance.stop()
+    })
+  })
+
   test("waitForTasks wakes on the first settled task and reports the remaining ones", async () => {
     await withInstance(async (ctx) => {
       const models = [
@@ -513,6 +546,26 @@ describe("ModelStatusHealth", () => {
       expect(instance.inFlight()).toBe(1)
       release()
       await Bun.sleep(30)
+      instance.stop()
+    })
+  })
+
+  test("exact model refresh probes only the endpoint groups containing requested models", async () => {
+    await withInstance(async (ctx) => {
+      const models = [
+        target({ modelID: "m1", endpoint: { url: "https://a.test/v1/models", headers: {} } }),
+        target({ modelID: "m2", endpoint: { url: "https://b.test/v1/models", headers: {} } }),
+      ]
+      ModelStatus.registerModels(models.map((item) => ({ providerID: item.providerID, modelID: item.modelID })))
+      const calls: string[] = []
+      const instance = checker(ctx, models, async (url) => {
+        calls.push(url)
+        return ok()
+      })
+      await instance.refresh({ modelKeys: [ModelKey.make("ascend", "m1")], exact: true })
+      await Bun.sleep(40)
+      expect(calls).toEqual(["https://a.test/v1/models"])
+      expect(ModelStatus.get(ModelKey.make("ascend", "m2"))?.availability).toBe("unknown")
       instance.stop()
     })
   })

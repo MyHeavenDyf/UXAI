@@ -39,6 +39,65 @@ const ranked = (health: ModelRouting.Health[], requirements = req, attempted = n
     current,
   )
 
+describe("Auto selection failure diagnostics", () => {
+  const healthy = () => ({
+    availability: "available" as const,
+    healthConfidence: "high" as const,
+    performanceFresh: false,
+    reasonCode: "IDLE" as const,
+    ttftMs: null,
+    tokensPerSecond: null,
+    sampleCount: 0,
+    retryAfterMs: 0,
+    performanceConfidence: "unknown" as const,
+    performanceSlow: false,
+    inflightWaitMs: 0,
+    suspectedSlow: false,
+  })
+  const diagnose = (models: Provider.Model[], candidates: string[]) =>
+    ModelRouting.diagnoseSelection(
+      models,
+      { ...req, candidates },
+      healthy,
+      new Set(),
+    ).counts
+  const a = ProviderTest.model({ id: ModelID.make("a") })
+  const b = ProviderTest.model({ id: ModelID.make("b") })
+  const special = ProviderTest.model({ id: ModelID.make("vendor/model:v1@beta") })
+
+  test("counts full, partial and empty intersections", () => {
+    expect(diagnose([a, b], ["openai/a", "openai/b"]).intersectionCount).toBe(2)
+    expect(diagnose([a, b], ["openai/a", "openai/missing"]).intersectionCount).toBe(1)
+    expect(diagnose([a, b], ["openai/x", "openai/y"]).intersectionCount).toBe(0)
+  })
+
+  test("deduplicates requested candidates and matches special model IDs", () => {
+    const duplicated = diagnose([a, b], ["openai/a", "openai/a", "openai/b"])
+    expect(duplicated.requestedUnique).toBe(2)
+    expect(duplicated.snapshotCount).toBe(2)
+    expect(duplicated.intersectionCount).toBe(2)
+    const slash = diagnose([special], ["openai/vendor/model:v1@beta"])
+    expect(slash.requestedUnique).toBe(1)
+    expect(slash.snapshotCount).toBe(1)
+    expect(slash.intersectionCount).toBe(1)
+  })
+
+  test("records first health rejection reasons without changing selection rules", () => {
+    const result = ModelRouting.diagnoseSelection(
+      [a, b],
+      { ...req, candidates: ["openai/a", "openai/b"] },
+      (key) =>
+        key.endsWith("::a")
+          ? { ...healthy(), availability: "unknown" as const, reasonCode: "CHECKING" as const }
+          : { ...healthy(), availability: "unknown" as const, reasonCode: "AUTH_FAILED" as const },
+      new Set(),
+    )
+    expect(result.waitable).toEqual(["openai::a"])
+    expect(result.counts.reasons).toEqual({ checking: 1, explicitFailure: 1 })
+    expect(result.counts.passedCount).toBe(0)
+  })
+})
+
 describe("Auto health recovery classification", () => {
   test("only recoverable unknown health is waitable", () => {
     const health = (key: string) => {

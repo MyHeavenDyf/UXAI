@@ -38,6 +38,10 @@ export interface RefreshInput {
   modelKeys?: readonly string[]
   all?: boolean
   manual?: boolean
+  /** Probe only groups containing the requested model keys (Auto recovery). */
+  exact?: boolean
+  /** Request cancellation; stops starting new probes after the current await. */
+  signal?: AbortSignal
 }
 
 export interface RefreshTask {
@@ -94,7 +98,10 @@ function groupKey(target: ProbeTarget): string {
 export function createChecker(options: CheckerOptions): HealthChecker {
   const { ctx } = options
   const now = options.now ?? Date.now
-  const tasks = new Map<string, { taskId: string; controller: AbortController; promise: Promise<void> }>()
+  const tasks = new Map<
+    string,
+    { taskId: string; controller: AbortController; generation: number; promise: Promise<void> }
+  >()
   const unprobeable = new Set<string>()
   let active = 0
   let lastManualAt = 0
@@ -256,9 +263,9 @@ export function createChecker(options: CheckerOptions): HealthChecker {
       for (const target of group) {
         const next = nextHealth(target, outcome, at, taskGeneration)
         if (!next) continue
-        ModelStatus.applyProbeResult(target.modelKey, next, ctx, { publish: false })
-        // P3：探测延迟只在显式开启兜底时参与速度判定。
-        if (outcome.kind === "healthy") ModelStatus.recordProbeSpeed(target.modelKey, outcome.latencyMs, ctx)
+        const applied = ModelStatus.applyProbeResult(target.modelKey, next, ctx, { publish: false })
+        // P3：探测延迟只在显式开启兜底时参与速度判定；被代次拒绝的结果不能写入速度。
+        if (applied && outcome.kind === "healthy") ModelStatus.recordProbeSpeed(target.modelKey, outcome.latencyMs, ctx)
       }
       const result = outcome.kind === "healthy" ? "success" : "failed"
       completed(result, outcome.kind === "healthy" ? outcome.latencyMs : undefined)
@@ -285,7 +292,7 @@ export function createChecker(options: CheckerOptions): HealthChecker {
   }
 
   async function refresh(input: RefreshInput = {}): Promise<RefreshTask[]> {
-    if (stopped || !ModelStatus.enabled(ctx)) return []
+    if (stopped || !ModelStatus.enabled(ctx) || input.signal?.aborted) return []
     const manual = input.manual === true
     const at = now()
     if (manual) {
@@ -293,8 +300,8 @@ export function createChecker(options: CheckerOptions): HealthChecker {
       lastManualAt = at
     }
     const targets = await options.listTargets()
-    // 扫描期间可能已经 stop()（实例销毁）或功能被关闭：不能再发起探测。
-    if (stopped || !ModelStatus.enabled(ctx)) return []
+    // 扫描期间可能已经 stop()（实例销毁）、功能被关闭或请求已取消：不能再发起探测。
+    if (stopped || !ModelStatus.enabled(ctx) || input.signal?.aborted) return []
     const wanted = new Set<string>()
     if (input.all) for (const target of targets) wanted.add(target.providerID)
     for (const id of input.providerInstanceIds ?? []) wanted.add(id)
@@ -302,10 +309,20 @@ export function createChecker(options: CheckerOptions): HealthChecker {
       const parsed = ModelKey.parse(modelKey)
       if (parsed) wanted.add(parsed.providerID)
     }
+    const exactKeys = input.exact ? new Set(input.modelKeys ?? []) : undefined
+    const exactGroups = exactKeys
+      ? new Set(
+          targets
+            .filter((target) => exactKeys.has(target.modelKey) && wanted.has(target.providerID))
+            .map(groupKey),
+        )
+      : undefined
 
     const groups = new Map<string, ProbeTarget[]>()
     for (const target of targets) {
-      if (!wanted.has(target.providerID)) continue
+      if (exactGroups) {
+        if (!exactGroups.has(groupKey(target))) continue
+      } else if (!wanted.has(target.providerID)) continue
       if (!PROBEABLE_NPM.has(target.npm)) continue
       const key = groupKey(target)
       if (unprobeable.has(key)) continue
@@ -318,13 +335,21 @@ export function createChecker(options: CheckerOptions): HealthChecker {
 
     const result: RefreshTask[] = []
     for (const [key, group] of groups) {
+      if (input.signal?.aborted) return result
       const providerInstanceId = ModelKey.providerInstanceId(group[0].providerID)
       const existing = tasks.get(key)
-      if (existing) {
+      // A task started before the latest invalidation is no longer usable: its
+      // result will be rejected by the generation guard. Never reuse it.
+      if (existing && existing.generation >= ModelStatus.healthGeneration(ctx)) {
         ModelStatus.recordCheck("reused")
         result.push({ providerInstanceId, taskId: existing.taskId, reused: true })
         continue
       }
+      if (existing) {
+        existing.controller.abort()
+        tasks.delete(key)
+      }
+      if (input.signal?.aborted) return result
       const taskId = Identifier.ascending("request")
       // generation is captured when the task starts: a probe that returns late
       // must not overwrite a newer observation.
@@ -333,7 +358,7 @@ export function createChecker(options: CheckerOptions): HealthChecker {
       // 必须先注册再执行：runGroup 可能在首个 await 之前就同步结束（缺凭据 /
       // 无 endpoint），先执行后注册会把已完成的任务永久留在 tasks 里，
       // 之后的刷新只会一直“复用”它。
-      const task = { taskId, controller, promise: Promise.resolve() }
+      const task = { taskId, controller, generation: taskGeneration, promise: Promise.resolve() }
       tasks.set(key, task)
       task.promise = runGroup(group, taskId, manual, taskGeneration, controller).catch((error) => {
         log.warn("probe task failed", { providerID: group[0].providerID, error: Redact.text(String(error)) })
