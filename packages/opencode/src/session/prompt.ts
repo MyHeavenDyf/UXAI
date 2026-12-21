@@ -10,6 +10,7 @@ import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
 import * as Log from "@opencode-ai/core/util/log"
 import { Global } from "@opencode-ai/core/global"
+import { Flock } from "@opencode-ai/core/util/flock"
 import { SessionRevert } from "./revert"
 import * as Session from "./session"
 import { Agent } from "../agent/agent"
@@ -185,6 +186,7 @@ function isStudioImageGeneration(agent: Agent.Info, tools: Record<string, boolea
 // title.txt 要求标题 ≤10 字；清洗后首行超过 TITLE_MAX 不再弃用，先截断展示再后台压缩
 const TITLE_MAX = 30
 const FALLBACK_TITLE_MAX = 100
+const TITLE_LOG_MAX_BYTES = 1024 * 1024
 
 // 标题生成整体超时。2026-12-15 日志中标题请求 first_chunk_ms=43935 且
 // options_timeout_signal_present=false —— 标题路径此前完全没有超时。
@@ -509,17 +511,19 @@ export const layer = Layer.effect(
       const parts = message.parts.filter((part) => !("synthetic" in part && part.synthetic))
       const text =
         parts.flatMap((part) => (part.type === "text" ? [titleText(part)] : [])).join(" ").trim() ||
-        parts.flatMap((part) => (part.type === "file" && part.filename ? [part.filename] : [])).join(" ")
+        parts.flatMap((part) => (part.type === "file" && part.filename ? [part.filename] : [])).join(" ") ||
+        parts.flatMap((part) => (part.type === "subtask" && part.command ? [`/${part.command}`] : [])).join(" ")
       const characters = Array.from(text.replace(/\s+/g, " ").trim())
       if (characters.length <= FALLBACK_TITLE_MAX) return characters.join("")
       return characters.slice(0, FALLBACK_TITLE_MAX).join("").trimEnd() + "…"
     }
 
-    const applyTitle = Effect.fnUntraced(function* (sessionID: SessionID, value: string) {
+    const applyTitle = Effect.fnUntraced(function* (sessionID: SessionID, value: string, expected?: string) {
       if (!value) return
       // 生成或停止期间，用户可能已手动改名，或者会话已被删除。
       const current = yield* sessions.get(sessionID).pipe(Effect.option)
-      if (Option.isNone(current) || !Session.isDefaultTitle(current.value.title)) return
+      if (Option.isNone(current)) return
+      if (expected === undefined ? !Session.isDefaultTitle(current.value.title) : current.value.title !== expected) return
       return yield* sessions.setTitle({ sessionID, title: value }).pipe(
         Effect.as(value),
         Effect.catchCause((cause) =>
@@ -528,16 +532,28 @@ export const layer = Layer.effect(
       )
     })
 
-    const writeTitleLog = (sessionID: SessionID, title: string | undefined) =>
-      title === undefined
-        ? Effect.void
-        : fsys
-            .writeFileString(
-              path.join(Global.Path.log, "title.txt"),
-              JSON.stringify({ time: new Date().toISOString(), sessionID, title }) + "\n",
-              { flag: "a", mode: 0o600 },
-            )
-            .pipe(Effect.catch((error) => elog.warn("failed to write title log", { error })))
+    const writeTitleLog = Effect.fnUntraced(function* (sessionID: SessionID, title: string | undefined) {
+      if (title === undefined) return
+      const file = path.join(Global.Path.log, "title.txt")
+      const entry = JSON.stringify({ time: new Date().toISOString(), sessionID, title }) + "\n"
+      yield* Effect.gen(function* () {
+        yield* Flock.effect(file, { timeoutMs: 1_000 })
+        const stat = yield* fsys.stat(file).pipe(
+          Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(undefined)),
+        )
+        if (stat && stat.size + BigInt(Buffer.byteLength(entry)) > TITLE_LOG_MAX_BYTES) {
+          yield* fsys.remove(file + ".1", { force: true })
+          yield* fsys.rename(file, file + ".1")
+        }
+        yield* fsys.writeFileString(file, entry, { flag: "a", mode: 0o600 })
+      }).pipe(
+        Effect.scoped,
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+          return elog.warn("failed to write title log", { error: Cause.squash(cause) })
+        }),
+      )
+    })
 
     const title = Effect.fn("SessionPrompt.ensureTitle")(function* (input: {
       session: Session.Info
@@ -578,6 +594,7 @@ export const layer = Layer.effect(
       const line = generated?.line ?? fallbackTitle(firstUser)
       // 超长标题先截断落库，前端立即拿到可读标题，不再因超长整体弃用
       const saved = yield* applyTitle(sessionID, generated ? line.slice(0, TITLE_MAX) : line)
+      if (!saved) return
       if (!generated || line.length <= TITLE_MAX) return yield* writeTitleLog(sessionID, saved)
       // 截断版已展示，再让模型把超长标题压缩成短标题，成功则覆盖；失败或再次超长则保留截断版
       const short = yield* compressTitle({
@@ -592,7 +609,7 @@ export const layer = Layer.effect(
           elog.warn("failed to compress title", { error: Cause.squash(cause) }).pipe(Effect.as(undefined)),
         ),
       )
-      yield* writeTitleLog(sessionID, (short ? yield* applyTitle(sessionID, short) : undefined) ?? saved)
+      yield* writeTitleLog(sessionID, (short ? yield* applyTitle(sessionID, short, saved) : undefined) ?? saved)
     })
 
     // 标题后台任务：按 sessionID 去重、带超时、可被会话取消中断。

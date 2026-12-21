@@ -26,6 +26,7 @@ import { SessionMessageTable } from "../../src/session/session.sql"
 import { LLM } from "../../src/session/llm"
 import { MessageV2 } from "../../src/session/message-v2"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import { Global } from "@opencode-ai/core/global"
 import { SessionCompaction } from "../../src/session/compaction"
 import { SessionSummary } from "../../src/session/summary"
 import { Instruction } from "../../src/session/instruction"
@@ -1123,6 +1124,72 @@ it.live("stopping before the title request starts still saves a fallback title",
       expect(yield* llm.hits).toHaveLength(0)
     }),
     { git: true, config: providerCfg },
+  ),
+)
+
+it.live(
+  "compresses a long model title and replaces the provisional title",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({})
+        yield* user(chat.id, "整理附件上传流程")
+        yield* llm.textMatch(
+          (hit) => JSON.stringify(hit.body).includes("生成一个中文标题"),
+          "整理附件上传预览流程并补充网络异常发生后保留用户输入和重新上传的完整交互方案",
+        )
+        yield* llm.textMatch(
+          (hit) => JSON.stringify(hit.body).includes("把下面的会话标题压缩成"),
+          "附件上传流程",
+        )
+
+        const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+        const result = yield* Effect.gen(function* () {
+          while ((yield* sessions.get(chat.id)).title !== "附件上传流程") yield* Effect.sleep(50)
+        }).pipe(Effect.timeoutOption(5_000))
+        expect({
+          title: (yield* sessions.get(chat.id)).title,
+          compressed: (yield* llm.hits).some((hit) => JSON.stringify(hit.body).includes("把下面的会话标题压缩成")),
+        }).toEqual({ title: "附件上传流程", compressed: true })
+        expect(result._tag).toBe("Some")
+        yield* prompt.cancel(chat.id)
+        yield* Fiber.await(fiber)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  10_000,
+)
+
+it.live("uses a subtask command as the fallback title and rotates a full title log", () =>
+  provideTmpdirInstance(
+    Effect.fnUntraced(function* () {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const fs = yield* AppFileSystem.Service
+      const file = path.join(Global.Path.log, "title.txt")
+      const chat = yield* sessions.create({})
+      const message = yield* user(chat.id, "")
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: message.id,
+        sessionID: chat.id,
+        type: "subtask",
+        command: "review",
+        prompt: "Review the changes",
+        description: "Review",
+        agent: "explore",
+      })
+      yield* fs.writeFile(file, new Uint8Array(1024 * 1024))
+
+      yield* prompt.cancel(chat.id)
+
+      expect((yield* sessions.get(chat.id)).title).toBe("/review")
+      expect(Number((yield* fs.stat(file + ".1")).size)).toBe(1024 * 1024)
+      expect(JSON.parse(yield* fs.readFileString(file))).toMatchObject({ sessionID: chat.id, title: "/review" })
+    }),
+    { git: true },
   ),
 )
 
