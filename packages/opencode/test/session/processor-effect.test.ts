@@ -23,7 +23,7 @@ import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { provideTmpdirServer } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { raw, reply, TestLLMServer } from "../lib/llm-server"
-import { tool, jsonSchema } from "ai"
+import { modelMessageSchema, tool, jsonSchema } from "ai"
 import z from "zod"
 import { begin as beginArtifactTurn } from "../../src/tracking/store"
 import { ArtifactEventTable } from "../../src/tracking/delivery.sql"
@@ -90,9 +90,9 @@ function providerCfg(url: string) {
   }
 }
 
-function agent(): Agent.Info {
+function agent(name = "build"): Agent.Info {
   return {
-    name: "build",
+    name,
     mode: "primary",
     options: {},
     permission: [{ permission: "*", pattern: "*", action: "allow" }],
@@ -111,13 +111,14 @@ const user = Effect.fn("TestSession.user")(function* (
   sessionID: SessionID,
   text: string,
   model: MessageV2.User["model"] = ref,
+  agentName = "build",
 ) {
   const session = yield* Session.Service
   const msg = yield* session.updateMessage({
     id: MessageID.ascending(),
     role: "user",
     sessionID,
-    agent: "build",
+    agent: agentName,
     model,
     time: { created: Date.now() },
   })
@@ -135,6 +136,7 @@ const assistant = Effect.fn("TestSession.assistant")(function* (
   sessionID: SessionID,
   parentID: MessageID,
   root: string,
+  agentName = "build",
 ) {
   const session = yield* Session.Service
   const msg: MessageV2.Assistant = {
@@ -142,7 +144,7 @@ const assistant = Effect.fn("TestSession.assistant")(function* (
     role: "assistant",
     sessionID,
     mode: "build",
-    agent: "build",
+    agent: agentName,
     path: { cwd: root, root },
     cost: 0,
     tokens: {
@@ -1217,6 +1219,138 @@ itFake.live("session.processor effect tests discard empty placeholder parts when
           parts.filter((part) => part.type === "reasoning").map((part) => (part as MessageV2.ReasoningPart).text),
         ).toEqual(["think"])
         expect(handle.message.error).toBeUndefined()
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
+it.live("session.processor effect tests thinking_cleared history is isolated from provider metadata", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "thinking split", ref, "octo_make")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir), "octo_make")
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+        const chunk = (delta: Record<string, unknown>) => ({
+          id: "chatcmpl-thinking-cleared",
+          object: "chat.completion.chunk",
+          choices: [{ delta }],
+        })
+        yield* llm.push(
+          raw({
+            head: [
+              chunk({ role: "assistant" }),
+              // > holdback: persists a text part before the rewrite arrives.
+              chunk({ content: "123456789012" }),
+              // Bare close triggers text-rewrite and writes flat thinking_cleared metadata.
+              // The answer is longer than the splitter holdback so the persisted Text Part is non-empty.
+              chunk({ content: "thinking</think>answer-final-response-0123456789" }),
+            ],
+            hang: true,
+          }),
+        )
+
+        const run = yield* handle
+          .process({
+            user: {
+              id: parent.id,
+              sessionID: chat.id,
+              role: "user",
+              time: parent.time,
+              agent: parent.agent,
+              model: { providerID: ref.providerID, modelID: ref.modelID },
+            } satisfies MessageV2.User,
+            sessionID: chat.id,
+            model: mdl,
+            agent: agent("octo_make"),
+            system: [],
+            messages: [{ role: "user", content: "thinking split" }],
+            tools: {},
+          })
+          .pipe(Effect.forkChild)
+
+        yield* Effect.promise(async () => {
+          const end = Date.now() + 3000
+          while (Date.now() < end) {
+            const text = MessageV2.parts(msg.id).find((part): part is MessageV2.TextPart => part.type === "text")
+            if (text?.metadata?.thinking_cleared === true) return
+            await Bun.sleep(10)
+          }
+          throw new Error("thinking_cleared marker was not persisted")
+        })
+        yield* Fiber.interrupt(run)
+        const exit = yield* Fiber.await(run)
+        expect(Exit.isFailure(exit)).toBe(true)
+
+        const stored = MessageV2.get({ sessionID: chat.id, messageID: msg.id })
+        const storedText = stored.parts.find((part): part is MessageV2.TextPart => part.type === "text")
+        expect(storedText?.text.length).toBeGreaterThan(0)
+        expect(storedText?.metadata?.thinking_cleared).toBe(true)
+        expect(stored.info.role).toBe("assistant")
+        if (stored.info.role === "assistant") {
+          expect(stored.info.error?.name).toBe("MessageAbortedError")
+        }
+
+        const history = MessageV2.filterCompacted(yield* session.messages({ sessionID: chat.id }))
+        const converted = yield* MessageV2.toModelMessagesEffect(history, mdl)
+        expect(JSON.stringify(converted)).not.toContain("thinking_cleared")
+        const assistantHistory = converted.find((message) => message.role === "assistant")
+        expect(assistantHistory).toBeDefined()
+        if (assistantHistory && Array.isArray(assistantHistory.content)) {
+          const text = assistantHistory.content.find((part) => part.type === "text")
+          expect(text && "text" in text ? text.text.length : 0).toBeGreaterThan(0)
+        }
+        for (const message of converted) {
+          expect(modelMessageSchema.safeParse(message).success).toBe(true)
+        }
+
+        const nextUser = yield* user(chat.id, "continue", ref, "octo_make")
+        const nextMsg = yield* assistant(chat.id, nextUser.id, path.resolve(dir), "octo_make")
+        const nextHandle = yield* processors.create({ assistantMessage: nextMsg, sessionID: chat.id, model: mdl })
+        yield* llm.text("ok")
+        const nextHistory = yield* MessageV2.toModelMessagesEffect(
+          MessageV2.filterCompacted(yield* session.messages({ sessionID: chat.id })),
+          mdl,
+        )
+        yield* nextHandle.process({
+          user: nextUser,
+          sessionID: chat.id,
+          model: mdl,
+          agent: agent("octo_make"),
+          system: [],
+          messages: nextHistory,
+          tools: {},
+        })
+
+        expect(nextHandle.message.error).toBeUndefined()
+        expect(yield* llm.calls).toBe(2)
+
+        const thirdUser = yield* user(chat.id, "third turn", ref, "octo_make")
+        const thirdMsg = yield* assistant(chat.id, thirdUser.id, path.resolve(dir), "octo_make")
+        const thirdHandle = yield* processors.create({
+          assistantMessage: thirdMsg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+        yield* llm.text("ok-2")
+        const thirdHistory = yield* MessageV2.toModelMessagesEffect(
+          MessageV2.filterCompacted(yield* session.messages({ sessionID: chat.id })),
+          mdl,
+        )
+        yield* thirdHandle.process({
+          user: thirdUser,
+          sessionID: chat.id,
+          model: mdl,
+          agent: agent("octo_make"),
+          system: [],
+          messages: thirdHistory,
+          tools: {},
+        })
+        expect(thirdHandle.message.error).toBeUndefined()
+        expect(yield* llm.calls).toBe(3)
       }),
     { git: true, config: (url) => providerCfg(url) },
   ),

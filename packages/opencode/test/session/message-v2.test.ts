@@ -1413,3 +1413,158 @@ describe("session.message-v2.fromError", () => {
     expect(result.name).toBe("MessageAbortedError")
   })
 })
+
+describe("session.message-v2 provider metadata isolation", () => {
+  test("strips flat Octo internal metadata while preserving provider metadata and reasoning signatures", async () => {
+    const userID = "m-meta-user"
+    const assistantID = "m-meta-assistant"
+
+    const input: MessageV2.WithParts[] = [
+      {
+        info: userInfo(userID),
+        parts: [
+          {
+            ...basePart(userID, "u-meta-1"),
+            type: "text",
+            text: "hello",
+          },
+        ] as MessageV2.Part[],
+      },
+      {
+        info: assistantInfo(assistantID, userID),
+        parts: [
+          {
+            ...basePart(assistantID, "a-meta-text"),
+            type: "text",
+            text: "answer",
+            metadata: {
+              thinking_cleared: true,
+              compaction_replay: true,
+              providerExecuted: false,
+              octo: { compaction_noop: true },
+              openai: { assistant: "meta" },
+            },
+          },
+          {
+            ...basePart(assistantID, "a-meta-reasoning"),
+            type: "reasoning",
+            text: "think",
+            time: { start: 0, end: 1 },
+            metadata: {
+              leadingTextPartID: "a-meta-text",
+              thinking_cleared: true,
+              octo: { internal: true },
+              anthropic: { signature: "signed-thinking" },
+            },
+          },
+          {
+            ...basePart(assistantID, "a-meta-tool"),
+            type: "tool",
+            callID: "call-meta-1",
+            tool: "read",
+            state: {
+              status: "completed",
+              input: { filePath: "/tmp/file" },
+              output: "ok",
+              title: "Read",
+              metadata: {},
+              time: { start: 0, end: 1 },
+            },
+            metadata: {
+              thinking_cleared: true,
+              octo: { internal: true },
+              openai: { tool: "meta" },
+            },
+          },
+        ] as MessageV2.Part[],
+      },
+    ]
+
+    expect(await MessageV2.toModelMessages(input, model)).toStrictEqual([
+      {
+        role: "user",
+        content: [{ type: "text", text: "hello" }],
+      },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: "answer",
+            providerOptions: { openai: { assistant: "meta" } },
+          },
+          {
+            type: "reasoning",
+            text: "think",
+            providerOptions: { anthropic: { signature: "signed-thinking" } },
+          },
+          {
+            type: "tool-call",
+            toolCallId: "call-meta-1",
+            toolName: "read",
+            input: { filePath: "/tmp/file" },
+            providerExecuted: undefined,
+            providerOptions: { openai: { tool: "meta" } },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-meta-1",
+            toolName: "read",
+            output: { type: "text", value: "ok" },
+            providerOptions: { openai: { tool: "meta" } },
+          },
+        ],
+      },
+    ])
+  })
+
+  test("drops malformed non-record provider metadata without dropping valid provider records", async () => {
+    const userID = "m-meta-malformed-user"
+    const assistantID = "m-meta-malformed-assistant"
+
+    const input: MessageV2.WithParts[] = [
+      {
+        info: userInfo(userID),
+        parts: [{ ...basePart(userID, "u-meta-malformed-1"), type: "text", text: "hello" }] as MessageV2.Part[],
+      },
+      {
+        info: assistantInfo(assistantID, userID),
+        parts: [
+          {
+            ...basePart(assistantID, "a-meta-malformed-text"),
+            type: "text",
+            text: "answer",
+            metadata: {
+              broken: "flat",
+              number: 1,
+              array: [1, 2],
+              openai: { assistant: "meta" },
+            },
+          },
+        ] as MessageV2.Part[],
+      },
+    ]
+
+    expect(await MessageV2.toModelMessages(input, model)).toStrictEqual([
+      {
+        role: "user",
+        content: [{ type: "text", text: "hello" }],
+      },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: "answer",
+            providerOptions: { openai: { assistant: "meta" } },
+          },
+        ],
+      },
+    ])
+  })
+})
