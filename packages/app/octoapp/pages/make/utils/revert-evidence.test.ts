@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   assertRevertEvidenceComplete,
+  captureRevertEvidenceSnapshot,
   collectRevertEvidence,
   isFirstVisibleUserMessage,
   selectAuthoritativeChildSessionIDs,
@@ -97,6 +98,42 @@ describe("collectRevertEvidence", () => {
     expect(missing.preview).toEqual([])
   })
 
+
+  test("证据版本随删除集合/写入证据变化，预览与执行同源时版本一致", () => {
+    const messages = {
+      main: [{ id: "m1" }, { id: "m2" }, { id: "m3" }],
+      child: [{ id: "c1" }],
+    }
+    const baseParts = {
+      m3: [writePart("D:/proj/after.html", false)],
+      c1: [writePart("D:/proj/child.html", false)],
+    }
+    const input = {
+      sessionID: "main",
+      messageID: "m2",
+      projectDir: "D:/proj",
+      kind: "normal" as const,
+      childSessionIDs: ["child"],
+      messages,
+    }
+    const preview = collectRevertEvidence({ ...input, parts: baseParts })
+    const execute = collectRevertEvidence({ ...input, parts: { ...baseParts } })
+    expect(execute.version).toBe(preview.version)
+
+    const changedPath = collectRevertEvidence({
+      ...input,
+      parts: { ...baseParts, m3: [writePart("D:/proj/changed.html", true)] },
+    })
+    expect(changedPath.version).not.toBe(preview.version)
+
+    const changedChild = collectRevertEvidence({
+      ...input,
+      childSessionIDs: ["child", "child-new"],
+      parts: { ...baseParts, c1: [writePart("D:/proj/other-child.html", false)] },
+    })
+    expect(changedChild.version).not.toBe(preview.version)
+  })
+
   test("未传 childSessionIDs 时不扫描子会话", () => {
     const evidence = collectRevertEvidence({
       sessionID: "main",
@@ -187,5 +224,33 @@ describe("isFirstVisibleUserMessage", () => {
         parts,
       }),
     ).toBe(true)
+  })
+})
+
+describe("captureRevertEvidenceSnapshot", () => {
+  test("完整历史校验后复用 store 引用，不深拷贝消息与 Part", () => {
+    const messages = { main: [{ id: "m1" }, { id: "m2" }] }
+    const partList = [writePart("D:/proj/a.html", false)]
+    const parts = { m1: partList }
+    const snapshot = captureRevertEvidenceSnapshot({
+      sessionIDs: ["main"],
+      messages,
+      parts,
+      isComplete: () => true,
+    })
+    expect(snapshot.messages.main).toBe(messages.main)
+    expect(snapshot.parts.m1).toBe(partList)
+    expect(snapshot.parts.m2).toEqual([])
+  })
+
+  test("任一涉及会话历史不完整时阻塞快照", () => {
+    expect(() =>
+      captureRevertEvidenceSnapshot({
+        sessionIDs: ["main", "child"],
+        messages: {},
+        parts: {},
+        isComplete: (id) => id === "main",
+      }),
+    ).toThrow("回退证据缺失或缓存已失效")
   })
 })

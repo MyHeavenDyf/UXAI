@@ -23,6 +23,24 @@ describe("createMutex", () => {
     expect(mutex.locked).toBe(false)
   })
 
+
+  test("回退事务与普通消息发送共用同一互斥：回退未完成时发送被拒绝，释放后才可发送", async () => {
+    const mutex = createMutex()
+    const revertLock = mutex.tryAcquire()
+    const send = async () => {
+      const lock = mutex.tryAcquire()
+      if (!lock) return false
+      try {
+        return true
+      } finally {
+        lock()
+      }
+    }
+    expect(await send()).toBe(false)
+    revertLock?.()
+    expect(await send()).toBe(true)
+  })
+
   test("异步竞态：先完成任务前后续任务持续被拒绝", async () => {
     const mutex = createMutex()
     const release = mutex.tryAcquire()

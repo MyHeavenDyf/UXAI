@@ -155,15 +155,17 @@ import { setAssessmentContext, harvestAssessmentReview, pauseAssessment, pending
 import { processMentions } from "./utils/mention-processor"
 import { buildRevertDraft, collectWriteEditFiles, revertSkillsFromConfig, type RevertDraft, type RevertDraftPart } from "./utils/restore-draft"
 import {
-  assertRevertEvidenceComplete,
+  captureRevertEvidenceSnapshot,
   collectRevertEvidence,
   isFirstVisibleUserMessage,
   selectAuthoritativeChildSessionIDs,
   type RevertUserMessage,
+  type RevertEvidence,
 } from "./utils/revert-evidence"
 import { createRevertDraftStorage } from "./utils/revert-draft-storage"
 import { createPromptDraftStorage } from "./utils/prompt-draft-storage"
-import { createComposerDraftController, type RecoveryBinding } from "./utils/composer-draft-controller"
+import { applyRecoveryBindingForView, createComposerDraftController, type RecoveryBinding } from "./utils/composer-draft-controller"
+import { loadChildRestoreMarkerHistory } from "./utils/child-restore-markers"
 import { isTargetUserMessagePersisted, areExpectedPartsPersisted } from "./utils/message-persistence"
 import { runWithConcurrency } from "./utils/bounded-concurrency"
 import { createMutex } from "./utils/async-mutex"
@@ -192,7 +194,7 @@ import {
 import { IntentConfirmCard, type IntentConfirmAnswers } from "../pattern/modules/chat/intent-confirm-card"
 import { type IntentConfirmResult } from "../pattern/agents/proto-intent-confirm"
 import { type BlockModuleItem, getPagePatternResource, readPagePatternMd, getBlockPatternResource, getBlockContent } from "../pattern/utils/pattern-resource"
-import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubConfirmed, type ModuleListResult } from "./utils/pattern-sub-scanner"
+import { scanPatternMatchFromMessages, scanModuleListFromMessages, inferPatternRestorePhase, isPatternSubConfirmed, type ModuleListResult } from "./utils/pattern-sub-scanner"
 import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview, absoluteLinkPath } from "./utils/fastui-export"
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
@@ -218,6 +220,8 @@ const MAX_LOCAL_PREVIEW_BYTES = 1024 * 1024
  *  maybeLoadHistory 在滚动接近顶部时经 history.loadMore 增量拉取;SSE 重连的 force
  *  重取沿用 meta.initial 记录的本值,不会把分页会话扩回全量。 */
 const MAKE_INITIAL_MESSAGE_PAGE = 20
+// Plan/Pattern 恢复标记按页补齐的上限；不做全量历史初始化请求。
+const CHILD_RESTORE_MARKER_MAX_PAGES = 10
 
 // 跟踪已上报的设计方案打点（localStorage 持久化去重，跨重启不重报）
 const planTrackReported = createReportedSet("octo:make:design-plan-reported")
@@ -2890,6 +2894,7 @@ const sessionMessagesLoaded = createMemo(() => {
     error?: string
     childSessionIDs?: string[]
     preview?: Array<{ path: string; created: boolean }>
+    version?: string
   }>({ messageID: null, status: "idle" })
   let revertEvidenceSeq = 0
   let revertGeneration = 0
@@ -3085,40 +3090,13 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  function cloneRevertPart(part: RevertDraftPart): RevertDraftPart {
-    const state = part.state
-    if (!state) return { ...part }
-    return {
-      ...part,
-      state: {
-        ...state,
-        ...(state.input ? { input: { ...state.input } } : {}),
-        ...(state.metadata ? { metadata: { ...state.metadata } } : {}),
-      },
-    }
-  }
-
   function captureRevertSnapshot(sid: string, childSessionIDs: readonly string[]) {
-    const messages: Record<string, readonly RevertUserMessage[]> = {}
-    const parts: Record<string, readonly RevertDraftPart[]> = {}
-    const sessionIDs = [sid, ...childSessionIDs]
-    assertRevertEvidenceComplete(
-      sessionIDs,
-      (sessionID) => sync.session.synced(sessionID) && sync.session.history.complete(sessionID),
-    )
-    for (const sessionID of sessionIDs) {
-      const list = (sync.data.message?.[sessionID] ?? []) as Message[]
-      messages[sessionID] = list.map((message) => ({
-        id: message.id,
-        role: message.role,
-        time: message.time ? { created: message.time.created } : undefined,
-      }))
-      for (const message of list) {
-        const source = (sync.data.part?.[message.id] ?? []) as RevertDraftPart[]
-        parts[message.id] = source.map(cloneRevertPart)
-      }
-    }
-    return { messages, parts }
+    return captureRevertEvidenceSnapshot({
+      sessionIDs: [sid, ...childSessionIDs],
+      messages: sync.data.message as Record<string, readonly RevertUserMessage[] | undefined>,
+      parts: sync.data.part as unknown as Record<string, readonly RevertDraftPart[] | undefined>,
+      isComplete: (sessionID) => sync.session.synced(sessionID) && sync.session.history.complete(sessionID),
+    })
   }
 
   async function prepareRevertEvidence(messageID: string) {
@@ -3178,6 +3156,7 @@ const sessionMessagesLoaded = createMemo(() => {
         status: "ready",
         childSessionIDs: context.childSessionIDs,
         preview: evidence.preview,
+        version: evidence.version,
       })
     } catch (err) {
       if (!samePanel()) return
@@ -3211,6 +3190,7 @@ const sessionMessagesLoaded = createMemo(() => {
         error: undefined as string | undefined,
         childSessionIDs: undefined as string[] | undefined,
         preview: undefined as Array<{ path: string; created: boolean }> | undefined,
+        version: undefined as string | undefined,
       }
     }
     const state = revertEvidenceState()
@@ -3221,6 +3201,7 @@ const sessionMessagesLoaded = createMemo(() => {
         error: undefined as string | undefined,
         childSessionIDs: undefined as string[] | undefined,
         preview: undefined as Array<{ path: string; created: boolean }> | undefined,
+        version: undefined as string | undefined,
       }
     }
     return {
@@ -3229,6 +3210,7 @@ const sessionMessagesLoaded = createMemo(() => {
       error: state.status === "error" ? state.error ?? "回退证据加载失败" : undefined,
       childSessionIDs: state.childSessionIDs,
       preview: state.preview,
+      version: state.version,
     }
   }
 
@@ -3240,14 +3222,17 @@ const sessionMessagesLoaded = createMemo(() => {
     isFirst: boolean
     childSessionIDs: string[]
     childSessions: RestorableChildSession[]
-    evidence: ReturnType<typeof collectRevertEvidence>
+    evidence: RevertEvidence
     tabs: ResultTab[]
     api: ReturnType<typeof getDesktopApi>
     isUiCurrent: () => boolean
   }
 
   /** 独立回退事务：固定会话、目录、文件恢复上下文与完整历史证据快照。 */
-  async function prepareRevertTransaction(msg: Message): Promise<RevertTransaction | null> {
+  async function prepareRevertTransaction(
+    msg: Message,
+    opts?: { expectedEvidenceVersion?: string },
+  ): Promise<RevertTransaction | null> {
     const sid = params.id
     if (!sid || effectiveBusy()) return null
     const guard = captureRevertGuard(sid)
@@ -3289,6 +3274,10 @@ const sessionMessagesLoaded = createMemo(() => {
       })
       if (!evidence.targetFound) {
         toast("目标消息不存在或历史已变化")
+        return null
+      }
+      if (opts?.expectedEvidenceVersion && evidence.version !== opts.expectedEvidenceVersion) {
+        toast("回退预览证据已变化，请重新打开预览确认后再执行")
         return null
       }
       const isFirst = isFirstVisibleUserMessage({
@@ -3338,9 +3327,9 @@ const sessionMessagesLoaded = createMemo(() => {
    *  前端文件恢复/.history 清理 → 打开 tab 刷新。返回重建草稿及完整历史下的首轮判定；busy/回退失败返回 null。 */
   async function executeRevertTransaction(
     msg: Message,
-    opts?: { willDeleteSession?: boolean },
+    opts?: { willDeleteSession?: boolean; expectedEvidenceVersion?: string },
   ): Promise<{ draft: RevertDraft; isFirst: boolean; transactionId: string } | null> {
-    const tx = await prepareRevertTransaction(msg)
+    const tx = await prepareRevertTransaction(msg, { expectedEvidenceVersion: opts?.expectedEvidenceVersion })
     if (!tx) return null
     const { guard, isUiCurrent } = tx
     const toastIfCurrent = (description: string) => {
@@ -3495,13 +3484,13 @@ const sessionMessagesLoaded = createMemo(() => {
     return { draft: tx.draft, isFirst: tx.isFirst, transactionId }
   }
 
-  const destructiveRevertMutex = createMutex()
+  const conversationOperationMutex = createMutex()
 
   async function handleRevertToMessage(msg: Message) {
     const sid = params.id
     if (!sid || effectiveBusy()) return
     const view = captureSessionView()
-    const lock = destructiveRevertMutex.tryAcquire()
+    const lock = conversationOperationMutex.tryAcquire()
     if (!lock) {
       if (isSessionViewCurrent(view)) {
         showOctoToast({ title: "操作进行中", description: "请等待当前回退操作完成", variant: "warn" })
@@ -3509,7 +3498,22 @@ const sessionMessagesLoaded = createMemo(() => {
       return
     }
     try {
-      const result = await executeRevertTransaction(msg, { willDeleteSession: true })
+      const preview = revertEvidenceState()
+      if (
+        revertPanelID() !== msg.id ||
+        preview.messageID !== msg.id ||
+        preview.status !== "ready" ||
+        !preview.version
+      ) {
+        if (isSessionViewCurrent(view)) {
+          showOctoToast({ title: "回退预览已失效", description: "请重新打开回退预览确认后再执行", variant: "warn" })
+        }
+        return
+      }
+      const result = await executeRevertTransaction(msg, {
+        willDeleteSession: true,
+        expectedEvidenceVersion: preview.version,
+      })
       if (!result) return
       if (!isSessionViewCurrent(view)) {
         if (result.isFirst) clearNewChatRecovery(view.directory, result.transactionId)
@@ -3522,8 +3526,12 @@ const sessionMessagesLoaded = createMemo(() => {
         const ok = await removeSession(sdk.client, sid)
         if (!ok) {
           clearNewChatRecovery(view.directory, transactionId)
-          draftController.setBinding({ scope: "session", sessionId: sid, transactionId })
-          if (isSessionViewCurrent(view)) {
+          if (applyRecoveryBindingForView({
+            view,
+            currentView: captureSessionView(),
+            binding: { scope: "session", sessionId: sid, transactionId },
+            setBinding: draftController.setBinding,
+          })) {
             const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
             if (ref) ref.replaceDoc(draft.docJSON)
             else setPromptDoc(draft.docJSON)
@@ -3533,7 +3541,12 @@ const sessionMessagesLoaded = createMemo(() => {
           return
         }
         clearPendingRevertDraft(sid, transactionId)
-        draftController.setBinding(null)
+        applyRecoveryBindingForView({
+          view,
+          currentView: captureSessionView(),
+          binding: null,
+          setBinding: draftController.setBinding,
+        })
         if (sdk.directory === view.directory) {
           sync.set(
             produce((draftState) => {
@@ -3554,7 +3567,12 @@ const sessionMessagesLoaded = createMemo(() => {
       }
 
       if (!isSessionViewCurrent(view)) return
-      draftController.setBinding({ scope: "session", sessionId: sid, transactionId })
+      applyRecoveryBindingForView({
+        view,
+        currentView: captureSessionView(),
+        binding: { scope: "session", sessionId: sid, transactionId },
+        setBinding: draftController.setBinding,
+      })
       const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
       if (ref) ref.replaceDoc(draft.docJSON)
       else setPromptDoc(draft.docJSON)
@@ -3602,7 +3620,7 @@ const sessionMessagesLoaded = createMemo(() => {
     }
 
     const view = captureSessionView()
-    const lock = destructiveRevertMutex.tryAcquire()
+    const lock = conversationOperationMutex.tryAcquire()
     if (!lock) {
       if (isSessionViewCurrent(view)) {
         showOctoToast({ title: "操作进行中", description: "请等待当前回退操作完成", variant: "warn" })
@@ -3638,6 +3656,7 @@ const sessionMessagesLoaded = createMemo(() => {
         patternSessionId: activePatternSessionId(),
         attachmentSnapshot: draft.attachments,
         recoveryBinding: { scope: "session", sessionId: sid, transactionId },
+        conversationLockHeld: true,
         onFailed: () => {
           sendFailed = true
           restoreDraftToComposer()
@@ -4513,6 +4532,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }, (ml) => {
     if (!ml) return
     if (ml.matchedMessageId && ml.matchedMessageId === lastEnrichedModuleListMsgId) return
+    if (inferPatternRestorePhase(sync.data.message?.[activePatternSessionId() ?? ""], sync.data.part) !== "module") return
     setPatternSubPhase("module")
   }, { defer: true }))
   // [模块匹配] 已发送但 agent 未响应时，也恢复到 module 阶段
@@ -4539,8 +4559,10 @@ const sessionMessagesLoaded = createMemo(() => {
     if (scanned.results.length === 0) { setPatternMatches(null); return }
     if (scanned.matchedMessageId && scanned.matchedMessageId === lastEnrichedPatternMatchMsgId) return
     lastEnrichedPatternMatchMsgId = scanned.matchedMessageId ?? null
-    // 新一轮匹配：重置到 match 阶段，避免复用继续对话时历史 [模块匹配] 把 phase 拉回 module 导致弹窗从「模块」步起
-    setPatternSubPhase("match")
+    // 新一轮匹配：重置到 match 阶段；若已有更新的 module 标记则保留 module。
+    if (inferPatternRestorePhase(sync.data.message?.[activePatternSessionId() ?? ""], sync.data.part) === "match") {
+      setPatternSubPhase("match")
+    }
     setPatternSubEnriching(true)
     try {
       const enriched = await getPagePatternResource({ results: scanned.results })
@@ -5468,20 +5490,8 @@ const sessionMessagesLoaded = createMemo(() => {
           setPatternSubParentSessionId(newSid)
           // 恢复用户输入（handleMatchPattern Phase 2 拼装所需）
           setPatternUserInput(localStorage.getItem(PATTERN_SUB_USER_INPUT_LS + newSid) ?? "")
-          const subMsgs = sync.data.message?.[restoredPatternSubSid]
-          const hasModuleList = subMsgs?.some((m: any) => {
-            if (m.role !== "assistant") return false
-            const text = (sync.data.part?.[m.id] ?? []).filter((p: any) => p.type === "text").map((p: any) => p.text).join("\n")
-            return text?.includes("<module-list>")
-          })
-          // agent 未响应 <module-list> 时，检查用户是否已发过 [模块匹配] 请求
-          // 如果已发送（用户点"跳过"/"下一步"进入 Phase 2），也应恢复到 module 阶段
-          const hasModuleMatchPrompt = subMsgs?.some((m: any) => {
-            if (m.role !== "user") return false
-            const text = (sync.data.part?.[m.id] ?? []).filter((p: any) => p.type === "text").map((p: any) => p.text).join("\n")
-            return text?.includes("[模块匹配]")
-          })
-          setPatternSubPhase(hasModuleList || hasModuleMatchPrompt ? "module" : "match")
+          // 分页后只基于已加载消息按“最新关键事件”恢复阶段，避免旧 <module-list> 压过新一轮。
+          setPatternSubPhase(inferPatternRestorePhase(sync.data.message?.[restoredPatternSubSid], sync.data.part))
         }
       }
       }
@@ -5490,6 +5500,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // 同一 session 的 sync.data.session 更新不再重复触发网络恢复；新子 session 由创建流程直接登记。
       if (newSid !== prevSid) {
         const capturedSid = newSid!
+        const restoreDirectory = sdk.directory
         const restoreGeneration = ++childRestoreGeneration
         setPhase2Pending(true)
         resetCriticSessions()
@@ -5576,6 +5587,42 @@ const sessionMessagesLoaded = createMemo(() => {
               }
               localStorage.removeItem(PATTERN_SUB_CHILD_LS + capturedSid)
               delete _patternSubChildCache[capturedSid]
+            }
+
+            // 初始只同步最近一页；仅对已激活的 Plan/Pattern 业务子会话按页懒加载标记，避免无标记历史空转。
+            const markerChildren: Array<{ id: string; kind: "plan" | "pattern" }> = []
+            if (restored.plan && activePlanSessionId() === restored.plan.id) {
+              markerChildren.push({ id: restored.plan.id, kind: "plan" })
+            }
+            if (restored.pattern && activePatternSessionId() === restored.pattern.id) {
+              markerChildren.push({ id: restored.pattern.id, kind: "pattern" })
+            }
+            for (const child of markerChildren) {
+              const isCurrent = () =>
+                params.id === capturedSid &&
+                restoreGeneration === childRestoreGeneration &&
+                sdk.directory === restoreDirectory
+              void loadChildRestoreMarkerHistory({
+                kind: child.kind,
+                sessionID: child.id,
+                pageSize: MAKE_INITIAL_MESSAGE_PAGE,
+                maxPages: CHILD_RESTORE_MARKER_MAX_PAGES,
+                isCurrent,
+                hasMore: () => sync.session.history.more(child.id),
+                isLoading: () => sync.session.history.loading(child.id),
+                read: () => ({
+                  messages: sync.data.message?.[child.id],
+                  parts: sync.data.part,
+                }),
+                loadMore: (limit) =>
+                  sync.session.history.loadMore(child.id, limit, { shouldContinue: isCurrent }),
+              }).catch((error) => {
+                console.warn("[MakePage] load child restore markers failed", {
+                  sessionID: child.id,
+                  kind: child.kind,
+                  error: String(error),
+                })
+              })
             }
           })
           .catch((error) => {
@@ -5921,6 +5968,8 @@ const sessionMessagesLoaded = createMemo(() => {
     patternSessionId?: string | null
     attachmentSnapshot?: Attachment[]
     recoveryBinding?: RecoveryBinding
+    /** 调用方已持有 conversationOperationMutex（如回退后重新生成）。 */
+    conversationLockHeld?: boolean
     onPersisted?: () => void
     onFailed?: () => void
   }
@@ -5985,6 +6034,15 @@ const sessionMessagesLoaded = createMemo(() => {
       })
       stopPersistWatch = watcher.stop
       return watcher.check
+    }
+    const operationLock = options?.conversationLockHeld
+      ? null
+      : conversationOperationMutex.tryAcquire()
+    if (!options?.conversationLockHeld && !operationLock) {
+      if (isUiCurrent()) {
+        showOctoToast({ title: "操作进行中", description: "请等待当前回退操作完成", variant: "warn" })
+      }
+      return false
     }
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
@@ -6482,6 +6540,8 @@ const sessionMessagesLoaded = createMemo(() => {
         }
       }
       return false
+    } finally {
+      operationLock?.()
     }
   }
 
@@ -6534,6 +6594,15 @@ const sessionMessagesLoaded = createMemo(() => {
 
     if (!text.trim()) return
 
+    const submitView = captureSessionView()
+    const submitLock = conversationOperationMutex.tryAcquire()
+    if (!submitLock) {
+      if (isSessionViewCurrent(submitView)) {
+        showOctoToast({ title: "操作进行中", description: "请等待当前回退操作完成", variant: "warn" })
+      }
+      return
+    }
+
     const startingNewChat = !params.id
     const currentBinding = draftController.binding
     const submitRecoveryBinding =
@@ -6543,9 +6612,10 @@ const sessionMessagesLoaded = createMemo(() => {
         : currentBinding.scope === "session" && currentBinding.sessionId === params.id)
         ? currentBinding
         : null
-    const submitSendOptions: SendMessageOptions | undefined = submitRecoveryBinding
-      ? { recoveryBinding: submitRecoveryBinding }
-      : undefined
+    const submitSendOptions: SendMessageOptions = {
+      ...(submitRecoveryBinding ? { recoveryBinding: submitRecoveryBinding } : {}),
+      conversationLockHeld: true,
+    }
 
     const shouldStartInitialPlan = !params.id && planComposerActive()
     const shouldStartPatternPage = patternPageCapsuleActive()
@@ -6806,6 +6876,7 @@ const sessionMessagesLoaded = createMemo(() => {
       if (!submitSessionId || params.id === submitSessionId || (planSid && activePlanSessionId() === planSid) || (patternSubSid && activePatternSessionId() === patternSubSid)) {
         setSending(false)
       }
+      submitLock()
     }
   }
 

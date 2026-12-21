@@ -1,7 +1,9 @@
 import { batch, createEffect, on, onCleanup } from "solid-js"
 import type { Attachment } from "../components/attachment-bar"
+import { sanitizeAttachmentsForDraft } from "./attachment-draft"
 import { resolveComposerDraft, type RecoverableDraft } from "./draft-recovery"
 import type { PromptDraftStorage } from "./prompt-draft-storage"
+import { isSameSessionView, type SessionView } from "./session-view"
 
 export type RecoveryBinding =
   | { scope: "session"; sessionId: string; transactionId: string }
@@ -25,15 +27,30 @@ export function createComposerDraftController(input: {
   let activeBinding: RecoveryBinding | null = null
   let saveTimer: ReturnType<typeof setTimeout> | undefined
   const saveDelayMs = input.saveDelayMs ?? 150
+  let lastPersistedKey: string | undefined
 
-  const saveSnapshot = () => {
-    input.storage.save(
+  const snapshotKey = () =>
+    JSON.stringify([
+      sessionId ?? null,
+      directory ?? null,
+      input.promptDoc() ?? null,
+      sanitizeAttachmentsForDraft(input.attachments()),
+      activeBinding?.transactionId ?? null,
+    ])
+  const saveSnapshot = (force = false) => {
+    const key = snapshotKey()
+    // 会话切换/组件销毁时的 flush 只应落盘真实变化；重复写会刷新 updatedAt，
+    // 让旧的普通草稿在版本比较时压过更新的事务恢复草稿。
+    if (!force && key === lastPersistedKey) return true
+    const saved = input.storage.save(
       sessionId,
       directory,
       input.promptDoc(),
       input.attachments(),
       activeBinding?.transactionId,
     )
+    if (saved) lastPersistedKey = key
+    return saved
   }
   const flush = () => {
     if (saveTimer !== undefined) {
@@ -72,14 +89,11 @@ export function createComposerDraftController(input: {
       input.setPromptDoc(resolved.docJSON)
       input.setAttachments((resolved.attachments ?? []) as Attachment[])
     })
-    if (resolved.source === "recovery" || resolved.docJSON !== undefined || resolved.attachments.length > 0) {
-      input.storage.save(
-        sessionId,
-        directory,
-        resolved.docJSON,
-        resolved.attachments as Attachment[],
-        activeBinding?.transactionId,
-      )
+    if (resolved.source === "recovery") {
+      saveSnapshot(true)
+    } else {
+      // 普通草稿已存在于 storage；仅更新基线，不在 hydrate 时刷新其版本。
+      lastPersistedKey = snapshotKey()
     }
     hydrated = true
     input.onReplaceDoc(resolved.docJSON)
@@ -99,4 +113,16 @@ export function createComposerDraftController(input: {
       if (activeBinding?.transactionId === transactionId) activeBinding = null
     },
   }
+}
+
+/** 异步会话操作完成后，只有仍停留在发起时的视图才允许修改草稿事务绑定。 */
+export function applyRecoveryBindingForView(input: {
+  view: SessionView
+  currentView: SessionView
+  binding: RecoveryBinding | null
+  setBinding: (binding: RecoveryBinding | null) => void
+}): boolean {
+  if (!isSameSessionView(input.view, input.currentView)) return false
+  input.setBinding(input.binding)
+  return true
 }

@@ -62,6 +62,45 @@ export type RevertEvidence = {
   involved: string[]
   writeEvidence: Map<string, WriteEvidence>
   targetFound: boolean
+  /** 预览与执行共用的证据版本；任何影响删除/恢复集合的变化都会改变它。 */
+  version: string
+}
+
+export type RevertEvidenceSnapshot = {
+  messages: Record<string, readonly RevertEvidenceMessage[]>
+  parts: Record<string, readonly RevertDraftPart[]>
+}
+
+/**
+ * 完整历史校验后只捕获 store 引用，不深拷贝全部消息 Part：
+ * 预览/执行在同步段内消费快照，避免为完整历史再复制一份内存与 CPU 开销。
+ */
+export function captureRevertEvidenceSnapshot(input: {
+  sessionIDs: readonly string[]
+  messages: Record<string, readonly RevertEvidenceMessage[] | undefined>
+  parts: Record<string, readonly RevertDraftPart[] | undefined>
+  isComplete: (sessionID: string) => boolean
+}): RevertEvidenceSnapshot {
+  assertRevertEvidenceComplete(input.sessionIDs, input.isComplete)
+  const messages: RevertEvidenceSnapshot["messages"] = {}
+  const parts: RevertEvidenceSnapshot["parts"] = {}
+  for (const sessionID of input.sessionIDs) {
+    const list = input.messages[sessionID] ?? []
+    messages[sessionID] = list
+    for (const message of list) {
+      parts[message.id] = input.parts[message.id] ?? []
+    }
+  }
+  return { messages, parts }
+}
+
+function evidenceVersion(source: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < source.length; i++) {
+    hash ^= source.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return `${hash.toString(16).padStart(8, "0")}-${source.length}`
 }
 
 /**
@@ -83,22 +122,32 @@ export function collectRevertEvidence(input: {
   const liveMain = revertID ? mainMsgs.filter((m) => m.id < revertID) : mainMsgs
   const idx = liveMain.findIndex((m) => m.id === messageID)
   if (idx === -1) {
-    return { preview: [], involved: [], writeEvidence: new Map(), targetFound: false }
+    const version = evidenceVersion(
+      JSON.stringify({ sessionID, messageID, revertID: revertID ?? null, targetFound: false }),
+    )
+    return { preview: [], involved: [], writeEvidence: new Map(), targetFound: false, version }
   }
 
   const opts = { sessionId: sessionID, projectDir: input.projectDir, kind: input.kind }
-  const beforeParts: RevertDraftPart[] = []
-  const afterParts: RevertDraftPart[] = []
-  for (let i = 0; i < idx; i++) {
-    beforeParts.push(...((input.parts[liveMain[i].id] ?? []) as RevertDraftPart[]))
+  const normalizePath = (p: string) => p.replace(/\\/g, "/")
+  const beforePaths = new Set<string>()
+  const afterPaths = new Map<string, string>()
+  const addBefore = (parts: readonly RevertDraftPart[]) => {
+    for (const path of collectRevertedFiles(parts as RevertDraftPart[], opts)) beforePaths.add(normalizePath(path))
   }
-  for (let i = idx + 1; i < liveMain.length; i++) {
-    afterParts.push(...((input.parts[liveMain[i].id] ?? []) as RevertDraftPart[]))
+  const addAfter = (parts: readonly RevertDraftPart[]) => {
+    for (const path of collectRevertedFiles(parts as RevertDraftPart[], opts)) {
+      const normalized = normalizePath(path)
+      if (!afterPaths.has(normalized)) afterPaths.set(normalized, path)
+    }
   }
-
   const writeEvidence = new Map<string, WriteEvidence>()
-  for (const m of liveMain) {
-    recordWriteEvidence((input.parts[m.id] ?? []) as RevertDraftPart[], m.id, writeEvidence)
+  for (let i = 0; i < liveMain.length; i++) {
+    const m = liveMain[i]
+    const parts = (input.parts[m.id] ?? []) as RevertDraftPart[]
+    recordWriteEvidence(parts, m.id, writeEvidence)
+    if (i < idx) addBefore(parts)
+    else if (i > idx) addAfter(parts)
   }
 
   for (const childID of input.childSessionIDs ?? []) {
@@ -107,21 +156,33 @@ export function collectRevertEvidence(input: {
     for (const m of liveChild) {
       const childParts = (input.parts[m.id] ?? []) as RevertDraftPart[]
       recordWriteEvidence(childParts, m.id, writeEvidence)
-      if (m.id > messageID) afterParts.push(...childParts)
-      else beforeParts.push(...childParts)
+      if (m.id > messageID) addAfter(childParts)
+      else addBefore(childParts)
     }
   }
 
-  const normalizePath = (p: string) => p.replace(/\\/g, "/")
-  const existedBefore = new Set(collectRevertedFiles(beforeParts, opts).map(normalizePath))
-  const afterFiles = collectRevertedFiles(afterParts, opts)
+  const afterFiles = [...afterPaths.values()]
   const preview = afterFiles
     .filter((path) => /\.html?$/i.test(path.replace(/\\/g, "/")))
     .map((path) => ({
       path,
-      created: !existedBefore.has(normalizePath(path)),
+      created: !beforePaths.has(normalizePath(path)),
     }))
-  const involved = [...new Set(afterFiles.map(normalizePath))]
+  const involved = [...afterPaths.keys()]
+  const version = evidenceVersion(
+    JSON.stringify({
+      sessionID,
+      messageID,
+      revertID: revertID ?? null,
+      childSessionIDs: [...(input.childSessionIDs ?? [])].sort(),
+      preview,
+      involved,
+      writeEvidence: [...writeEvidence.entries()]
+        .map(([path, evidence]) => [path, evidence.msgId, evidence.existed ?? null])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+      targetFound: true,
+    }),
+  )
 
-  return { preview, involved, writeEvidence, targetFound: true }
+  return { preview, involved, writeEvidence, targetFound: true, version }
 }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { createRoot, createSignal } from "solid-js"
 import type { Attachment } from "../components/attachment-bar"
-import { createComposerDraftController } from "./composer-draft-controller"
+import { applyRecoveryBindingForView, createComposerDraftController, type RecoveryBinding } from "./composer-draft-controller"
 import { createPromptDraftStorage } from "./prompt-draft-storage"
 import type { RecoverableDraft } from "./draft-recovery"
 
@@ -114,6 +114,69 @@ describe("createComposerDraftController (SolidJS lifecycle)", () => {
       dispose()
     })
     expect(recoveryReads).toBeGreaterThan(0)
+  })
+
+
+  test("切换会话的 flush 不刷新未修改草稿版本，更新的恢复草稿不会被旧普通草稿覆盖", () => {
+    const storage = memoryStorage()
+    const drafts = createPromptDraftStorage(storage)
+    drafts.save("A", "/dir", doc("old"), [])
+    let pending: RecoverableDraft | null = null
+
+    createRoot((dispose) => {
+      const [promptDoc, setPromptDoc] = createSignal<any>(undefined)
+      const [attachments, setAttachments] = createSignal<Attachment[]>([])
+      const controller = createComposerDraftController({
+        promptDoc,
+        setPromptDoc,
+        attachments,
+        setAttachments,
+        storage: drafts,
+        readPending: (id) => (id === "A" ? pending : null),
+        readNewChat: () => null,
+        onReplaceDoc: () => {},
+      })
+
+      controller.hydrate("A", "/dir")
+      const versionBefore = drafts.load("A", "/dir")?.updatedAt
+      expect(versionBefore).toEqual(expect.any(Number))
+
+      // 回退事务在后台写入更新的恢复草稿；此时用户未修改 A，仅切换会话。
+      pending = {
+        docJSON: doc("recovered"),
+        attachments: [],
+        transactionId: "tx-recovery",
+        updatedAt: Date.now() + 60_000,
+      }
+      controller.hydrate("B", "/dir")
+      expect(drafts.load("A", "/dir")?.updatedAt).toBe(versionBefore)
+
+      controller.hydrate("A", "/dir")
+      expect(promptDoc().tag).toBe("recovered")
+      expect(controller.binding).toMatchObject({ scope: "session", sessionId: "A", transactionId: "tx-recovery" })
+      dispose()
+    })
+  })
+
+  test("异步删除完成时旧视图回调不会覆盖新会话已绑定的草稿事务", () => {
+    const viewA = { sid: "A", directory: "/dir", generation: 1 }
+    const viewB = { sid: "B", directory: "/dir", generation: 2 }
+    let binding: RecoveryBinding | null = { scope: "session", sessionId: "B", transactionId: "tx-b" }
+    const setBinding = (value: RecoveryBinding | null) => { binding = value }
+
+    expect(applyRecoveryBindingForView({ view: viewA, currentView: viewB, binding: null, setBinding })).toBe(false)
+    expect(binding).toEqual({ scope: "session", sessionId: "B", transactionId: "tx-b" })
+
+    expect(applyRecoveryBindingForView({
+      view: viewA,
+      currentView: viewB,
+      binding: { scope: "session", sessionId: "A", transactionId: "tx-a" },
+      setBinding,
+    })).toBe(false)
+    expect(binding?.scope === "session" ? binding.sessionId : undefined).toBe("B")
+
+    expect(applyRecoveryBindingForView({ view: viewB, currentView: viewB, binding: null, setBinding })).toBe(true)
+    expect(binding).toBeNull()
   })
 
   test("添加文件至新会话：hydrate 完成正文/附件恢复后才补挂文件", () => {

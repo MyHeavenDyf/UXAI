@@ -141,3 +141,30 @@ export function isPatternSubConfirmed(
   }
   return false
 }
+/**
+ * 从已加载分页恢复 Pattern 当前阶段：按最新一条关键事件判定。
+ * - 最近一条用户消息视为新一轮起点（含 [模块匹配] 时进入 module，否则回到 match）
+ * - 助手侧取最新的 <pattern-match> / <module-list> 标记
+ * - 以消息 id（服务端单调递增）比较先后，避免历史中的旧标记把阶段拉回错误状态
+ */
+export function inferPatternRestorePhase(
+  messages: Message[] | undefined,
+  partStore: Record<string, TextPartLike[] | undefined> | undefined,
+): "match" | "module" {
+  if (!messages || messages.length === 0) return "match"
+  const events: Array<{ id: string; phase: "match" | "module" }> = []
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.role !== "user") continue
+    const text = concatMessageText(partStore?.[message.id])
+    events.push({ id: message.id, phase: text.includes("[模块匹配]") ? "module" : "match" })
+    break
+  }
+  const patternMatch = scanPatternMatchFromMessages(messages, partStore)
+  if (patternMatch?.matchedMessageId) events.push({ id: patternMatch.matchedMessageId, phase: "match" })
+  const moduleList = scanModuleListFromMessages(messages, partStore)
+  if (moduleList?.matchedMessageId) events.push({ id: moduleList.matchedMessageId, phase: "module" })
+  if (events.length === 0) return "match"
+  events.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  return events[events.length - 1].phase
+}
