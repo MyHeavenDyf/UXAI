@@ -250,6 +250,7 @@
 > **第三百七十六批（M11-0-7 / AT-26 英文界面）**：代码 `71230c986`；onboarding 产品选择器与面板 i18n；make 副标题/输入占位 i18n（`0285188e3`）；GUI 英文走查通过（walkthrough §26）；app typecheck 0、app 全量 2160/278/3（2438 tests/234 files，10975 expect）；M11-0-7 / AT-26 标记 DONE。
 > **第三百七十七批（M11-A / 暂停与冲突收口）**：用户指示暂停 M11-A-6；M11-A-3 标记 DONE（39/39 冲突已解决、A-4/A-5 DONE、A-6 paused、A-7 未授权）；无代码/新测试。
 > **第三百七十八批（M11-0-16 / 账本收口）**：代码 `71230c986`（未改）；M11-0-16 标记 DONE（四向审计 exit 0、账本/README/AT/TEST_REPORT 指针与 DOD/DECISIONS/RISK 已刷新、无静默漏登）；M11-0-14 仍 BLOCKED（最终 SHA 打包/发布按用户不做，打包后 GUI/Desktop per-launch 未执行）；无代码。
+> **第三百七十九批（M11-0-14 / 当前 code 复验记录）**：代码 `71230c986`（未改）；在 §13 记录当前 code 的 runtime/server/desktop/app/typecheck 结果；最终打包/发布按用户范围不做，打包后 GUI/Desktop per-launch 未执行；M11-0-14 仍 BLOCKED；无代码。
 > **第三百四十八批（M11-C-6 / Task Center 计划侧处置）**：代码 `10ef870c1`；composition 增加 disposeTaskStep，Task Center 列出 awaiting_disposition 步骤并支持 completed（需 detail）/terminated/retry；计划侧处置与 needs-operator 回执动作同处项目 Task Center；app typecheck 0、task-center 7/0（38 expect）、app 全量 2147/278/3（2425 tests/234 files，10825 expect；已知 278 fail/3 errors 不变）；Cost/历史归档/完整 AT-11 未做。
 > **第二百三十批（补）**：G2 报告标注最新代码 HEAD `c26b1210f`；最后一次全量仍为 `e6577e176`；AT-07 入口（`1a7393717`）与 dispatch.job_id（`c26b1210f`）已定向验证，最终全量待 S2 收口后重跑。
 > 其余 M11-0/A/B/C/D 条目见 `m11/README.md`（未执行项均已标注）。

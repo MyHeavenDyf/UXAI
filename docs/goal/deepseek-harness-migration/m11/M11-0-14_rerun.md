@@ -152,3 +152,11 @@
 - `OCTO_DSH_BIN=.tmp/dsh/... OCTO_NODE_BIN=.tmp/node24 OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 bun test test/runtime --timeout 300000`：**749 pass / 9 skip / 0 fail**（758 tests / 102 files，517.09s），exit 0。
 - `packages/sdk/js` `bun typecheck`：exit 0。
 - 仍未重打包、未执行最终 SHA GUI/Desktop 检查；M11-0-14 仍未完成。
+
+## 13. 2026-12-21 owner 解锁后当前 code 复验（第三百七十九批）
+
+- 当前 code HEAD `71230c986`；用户确认不需要最终打包与发布。
+- 已重跑：runtime DSH 0.3/0.2.2 各 **749 pass / 9 skip / 0 fail**；server in-tree / DSH 0.3 各 **317 pass / 1 todo / 5 fail**（5 UI fallback 503）；desktop **338 pass / 0 fail / 816 expect**；app **2160 pass / 278 fail / 3 errors**（2438 tests/234 files，10975 expect）；app/opencode/desktop/sdk-js typecheck 0。
+- 已补：C-1 Dock/Card→Workbench DAG 联动、C-4 owner 接受 titlebar 替代挂载、C-7 DONE、AT-26 英文界面、M11-C 全项 DONE、M11-0-16 DONE。
+- **仍未执行**：最终 SHA 重打包（用户明确不做）、最终 SHA 打包后 GUI/Desktop per-launch 检查（D-SEC-1①）；真实长会话 soak 未执行。
+- M11-0-14 仍为 BLOCKED/未执行上述范围；不宣称完成。
