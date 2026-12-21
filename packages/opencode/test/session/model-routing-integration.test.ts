@@ -24,6 +24,7 @@ const state = {
   server: undefined as ReturnType<typeof Bun.serve> | undefined,
   handler: (_model: string): Response => new Response("unconfigured", { status: 500 }),
   sends: [] as string[],
+  bodies: [] as Record<string, unknown>[],
   catalog: {} as Record<string, unknown>,
   catalogRequests: 0,
 }
@@ -49,6 +50,7 @@ beforeAll(() => {
       }
       const body = (await request.json()) as { model: string }
       state.sends.push(body.model)
+      state.bodies.push(body)
       return state.handler(body.model)
     },
   })
@@ -68,6 +70,7 @@ async function project(
   },
 ) {
   state.sends = []
+  state.bodies = []
   const ids = Array.from({ length: count }, (_, index) => (index < 4 ? String.fromCharCode(97 + index) : `m-${index}`))
   await using tmp = await tmpdir({
     init: async (dir) => {
@@ -1161,4 +1164,233 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       )
     },
   )
+  test("Auto applies Off, Max and nearest variants to the routed model", async () => {
+    const variants = (available: Record<string, unknown>) => ({
+      reasoning: true,
+      variants: { low: { disabled: true }, medium: { disabled: true }, ...available },
+    })
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        const selected: Array<{ model: string; variant?: string }> = []
+        const exit = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "none" } },
+          onModelSelected: (model, variant) => selected.push({ model: model.id, variant }),
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(selected).toEqual([{ model: "a", variant: "none" }])
+        expect(state.bodies[0].reasoning_effort).toBe("none")
+      },
+      {},
+      1,
+      false,
+      undefined,
+      { model: () => variants({ none: { reasoningEffort: "none" }, max: { reasoningEffort: "max" } }) },
+    )
+    await project(
+      async (input) => {
+        const selected: Array<{ model: string; variant?: string }> = []
+        const exit = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "max" } },
+          onModelSelected: (model, variant) => selected.push({ model: model.id, variant }),
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(selected).toEqual([{ model: "a", variant: "max" }])
+        expect(state.bodies[0].reasoning_effort).toBe("max")
+      },
+      {},
+      1,
+      false,
+      undefined,
+      { model: () => variants({ none: { reasoningEffort: "none" }, max: { reasoningEffort: "max" } }) },
+    )
+    await project(
+      async (input) => {
+        const selected: Array<{ model: string; variant?: string }> = []
+        const exit = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "max" } },
+          onModelSelected: (model, variant) => selected.push({ model: model.id, variant }),
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(selected).toEqual([{ model: "a", variant: "high" }])
+        expect(state.bodies[0].reasoning_effort).toBe("high")
+      },
+      {},
+      1,
+      false,
+      undefined,
+      { model: () => variants({ max: { disabled: true }, none: { disabled: true } }) },
+    )
+    await project(
+      async (input) => {
+        const selected: Array<{ model: string; variant?: string }> = []
+        const exit = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "none" } },
+          onModelSelected: (model, variant) => selected.push({ model: model.id, variant }),
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(selected).toEqual([{ model: "a", variant: undefined }])
+        expect(state.bodies[0].reasoning_effort).toBeUndefined()
+      },
+      {},
+      1,
+      false,
+      undefined,
+      { model: () => variants({ max: { reasoningEffort: "max" }, none: { disabled: true } }) },
+    )
+    await project(
+      async (input) => {
+        const selected: Array<{ model: string; variant?: string }> = []
+        const exit = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "none" } },
+          onModelSelected: (model, variant) => selected.push({ model: model.id, variant }),
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(selected).toEqual([{ model: "a", variant: "none" }])
+        expect(state.bodies[0].reasoning_effort).toBeUndefined()
+      },
+      {},
+      1,
+      false,
+      undefined,
+      { model: () => ({ reasoning: false }) },
+    )
+  })
+  test("Auto recalculates the effective variant after failover", async () => {
+    const variants = (available: Record<string, unknown>) => ({
+      reasoning: true,
+      variants: { low: { disabled: true }, medium: { disabled: true }, ...available },
+    })
+    state.handler = (model) => (model === "a" ? failure() : success())
+    await project(
+      async (input) => {
+        const selected: Array<{ model: string; variant?: string }> = []
+        const exit = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "max" } },
+          onModelSelected: (model, variant) => selected.push({ model: model.id, variant }),
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(state.sends).toEqual(["a", "b"])
+        expect(selected).toEqual([
+          { model: "a", variant: "max" },
+          { model: "b", variant: "high" },
+        ])
+        expect(state.bodies.map((body) => body.reasoning_effort)).toEqual(["max", "high"])
+      },
+      {},
+      2,
+      false,
+      undefined,
+      {
+        model: (id) =>
+          id === "a"
+            ? variants({ none: { reasoningEffort: "none" }, max: { reasoningEffort: "max" } })
+            : variants({ max: { disabled: true }, none: { disabled: true } }),
+      },
+    )
+  })
+  test("manual models keep exact variant behavior", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        const exit = await drain({
+          ...input,
+          user: {
+            ...input.user,
+            model: { providerID: ProviderID.make("routing"), modelID: ModelID.make("a"), variant: "max" },
+          },
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(state.bodies[0].reasoning_effort).toBeUndefined()
+      },
+      {},
+      1,
+      false,
+      undefined,
+      {
+        model: () => ({
+          reasoning: true,
+          variants: {
+            low: { disabled: true },
+            medium: { disabled: true },
+            max: { disabled: true },
+            none: { disabled: true },
+          },
+        }),
+      },
+    )
+  })
+  test("Auto thinking requests never apply Off when a positive variant exists", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        const selected: Array<{ model: string; variant?: string }> = []
+        const exit = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "low" } },
+          onModelSelected: (model, variant) => selected.push({ model: model.id, variant }),
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(selected).toEqual([{ model: "a", variant: "high" }])
+        expect(state.bodies[0].reasoning_effort).toBe("high")
+      },
+      {},
+      1,
+      false,
+      undefined,
+      {
+        model: () => ({
+          reasoning: true,
+          variants: {
+            low: { disabled: true },
+            medium: { disabled: true },
+            none: { reasoningEffort: "none" },
+          },
+        }),
+      },
+    )
+  })
+  test("Auto failover falls back to a non-reasoning model in ordinary mode", async () => {
+    state.handler = (model) => (model === "a" ? failure() : success())
+    await project(
+      async (input) => {
+        const selected: Array<{ model: string; variant?: string }> = []
+        const exit = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "max" } },
+          onModelSelected: (model, variant) => selected.push({ model: model.id, variant }),
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(state.sends).toEqual(["a", "b"])
+        expect(selected).toEqual([
+          { model: "a", variant: "max" },
+          { model: "b", variant: "none" },
+        ])
+        expect(state.bodies.map((body) => body.reasoning_effort)).toEqual(["max", undefined])
+      },
+      {},
+      2,
+      false,
+      undefined,
+      {
+        model: (id) =>
+          id === "a"
+            ? {
+                reasoning: true,
+                variants: {
+                  low: { disabled: true },
+                  medium: { disabled: true },
+                  max: { reasoningEffort: "max" },
+                },
+              }
+            : { reasoning: false },
+      },
+    )
+  })
 })

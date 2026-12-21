@@ -1328,6 +1328,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   tools: true,
                   inputTokens: Token.estimateValue(msgs),
                   outputTokens: 1024,
+                  variant: lastUser.model.variant,
                   seed: undefined,
                 }
               : undefined,
@@ -1960,6 +1961,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                       tools: false,
                       inputTokens: 0,
                       outputTokens: 1024,
+                      variant: info.model.variant,
                     })
                   : provider.getModel(info.model.providerID, info.model.modelID)
                 ).pipe(Effect.flatMap((mdl) => execRead(args, { model: mdl })), Effect.exit)
@@ -2360,6 +2362,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     tools: true,
                     inputTokens: Token.estimateValue(msgs),
                     outputTokens: 1024,
+                    variant: lastUser.model.variant,
                     seed: autoSeed,
                   }
                 : undefined,
@@ -2872,6 +2875,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               tools: true,
               inputTokens: 0,
               outputTokens: 1024,
+              variant: input.variant,
             }
           : undefined,
       )
