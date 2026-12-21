@@ -1872,6 +1872,8 @@ test("the doodle rect-select tool picks subjects: marquee and click add numbered
     const icons: number[][] = []
     const numbersAt: number[][] = []
     const deleteIcons: number[][] = []
+    // 导出画布上画框选框的描边：位置、尺寸、颜色和线宽
+    const strokes: { args: number[]; color: string; width: number }[] = []
     const getContext = HTMLCanvasElement.prototype.getContext
     const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
       const context = getContext.call(this, type, options) as CanvasRenderingContext2D
@@ -1886,6 +1888,10 @@ test("the doodle rect-select tool picks subjects: marquee and click add numbered
               ? (...args: number[]) => {
                   squares.push(args)
                 }
+            : property === "strokeRect"
+              ? (...args: number[]) => {
+                  strokes.push({ args, color: String(Reflect.get(target, "strokeStyle")), width: Number(Reflect.get(target, "lineWidth")) })
+                }
             : property === "drawImage"
               ? (...args: unknown[]) => {
                   // 画标签里的图标：drawImage(图片, x, y, 14, 14)
@@ -1893,7 +1899,7 @@ test("the doodle rect-select tool picks subjects: marquee and click add numbered
                   // 画右上角的删除图标：drawImage(图片, x, y, 12, 12)
                   if (args[3] === 12) deleteIcons.push([args[1] as number, args[2] as number])
                 }
-              : property === "strokeRect" || (property === "setLineDash" && !(property in target)) || (property === "roundRect" && !(property in target))
+              : (property === "setLineDash" && !(property in target)) || (property === "roundRect" && !(property in target))
                 ? () => {}
                 : Reflect.get(target, property),
         set: (target, property, value) => {
@@ -2087,10 +2093,21 @@ test("the doodle rect-select tool picks subjects: marquee and click add numbered
       // 输入的文字排在标记后面；内容里的主体物写成 @主体N
       prompt.appendChild(document.createTextNode("把主体换成红色"))
       prompt.dispatchEvent(new Event("input", { bubbles: true }))
+      strokes.length = 0
       send.click()
       expect(requests).toHaveLength(1)
       expect(requests[0]).toMatchObject({ prompt: "@主体1@主体2@主体3@主体4@主体5把主体换成红色", resolution: "1K" })
-      // 发给模型的提示词里，主体物用坐标指定（图 1 <bbox>左 上 右 下</bbox>），不再是 @主体N
+      // 发给后端的参考图（以及会话里的输入图）在导出画布上把 5 个框选的主体物画成蓝色框线，位置与传给后端的框选范围一致
+      expect(strokes).toHaveLength(5)
+      expect(strokes.every((stroke) => stroke.color === "#0a59f7" && stroke.width === 4)).toBe(true)
+      for (const [index, stroke] of strokes.entries()) {
+        const region = requests[0]!.regions[index]!
+        expect(Math.abs(stroke.args[0]! - (region.x * 1176 + 2))).toBeLessThan(0.01)
+        expect(Math.abs(stroke.args[1]! - (region.y * 1000 + 2))).toBeLessThan(0.01)
+        expect(Math.abs(stroke.args[2]! - (region.width * 1176 - 4))).toBeLessThan(0.01)
+        expect(Math.abs(stroke.args[3]! - (region.height * 1000 - 4))).toBeLessThan(0.01)
+      }
+      // 发给模型的提示词里，主体物用坐标指定（图1<bbox>左 上 右 下</bbox>），不再是 @主体N
       expect([requests[0]!.editPrompt.includes("@主体"), (requests[0]!.editPrompt.match(/<bbox>\d+ \d+ \d+ \d+<\/bbox>/g) ?? []).length]).toEqual([false, 5])
       expect(requests[0]!.regions.map((region) => [region.index, region.name])).toEqual([
         [1, "主体1"],
@@ -2406,7 +2423,7 @@ test("the image settings popover left of the resolution selector shows the same 
       prompt.dispatchEvent(new Event("input", { bubbles: true }))
       send.click()
       expect(requests).toHaveLength(1)
-      expect(requests[0]).toMatchObject({ count: 2, aspectRatio: "1:1", isCustom: false, resolution: "1K" })
+      expect(requests[0]).toMatchObject({ count: 2, aspectRatio: "1:1", isCustom: false, resolution: "1K", width: 1024, height: 1024 })
     } finally {
       canvasContext.mockRestore()
       Object.defineProperty(globalThis, "Image", descriptor)
@@ -2448,6 +2465,93 @@ function mockImage(imageWidth = 1080, imageHeight = 1920) {
   return () => Object.defineProperty(globalThis, "Image", descriptor)
 }
 
+test("the doodle resolution selector and the image settings width and height stay in sync", async () => {
+  const restoreImage = mockImage(1080, 1920)
+  await createRoot(async (dispose) => {
+    const container = document.createElement("div")
+    document.body.append(container)
+    const requests: DoodleSendRequest[] = []
+    const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+      image: { id: "portrait", name: "portrait.final.png", mime: "image/png", dataUrl: "data:image/png;base64,AAAA" },
+      onClose: () => {},
+      onSend: (request) => {
+        requests.push(request)
+      },
+    }), container)
+    try {
+      await Bun.sleep(40)
+      const prompt = container.querySelector<HTMLElement>(".studio-doodle-edit-prompt[contenteditable]")!
+      const send = container.querySelector<HTMLButtonElement>("button.studio-doodle-edit-prompt-send")!
+      const trigger = container.querySelector<HTMLButtonElement>(".studio-doodle-edit-image-settings button")!
+      const popover = () => container.querySelector(".studio-doodle-edit-image-settings-popover")
+      const openSettings = async () => {
+        if (popover()) return
+        trigger.click()
+        await Bun.sleep(20)
+      }
+      const resolutionValue = () => container.querySelector(".studio-doodle-edit-resolution-value")?.textContent
+      const activeRatio = () => popover()?.querySelector(".studio-image-settings-ratio[aria-pressed='true']")?.textContent?.trim()
+      const sizeInputs = () => Array.from(popover()!.querySelectorAll<HTMLInputElement>(".studio-image-settings-size-field")).map((input) => input.value)
+      const selectResolution = async (label: string) => {
+        container.querySelector<HTMLButtonElement>(".studio-doodle-edit-resolution-trigger")!.click()
+        await Bun.sleep(20)
+        Array.from(container.querySelectorAll<HTMLButtonElement>(".studio-doodle-edit-resolution-option"))
+          .find((option) => option.textContent === label)!
+          .click()
+        await Bun.sleep(20)
+        await openSettings()
+      }
+      const selectRatio = async (label: string) => {
+        await openSettings()
+        Array.from(popover()!.querySelectorAll<HTMLButtonElement>(".studio-image-settings-ratio"))
+          .find((button) => button.textContent?.trim() === label)!
+          .click()
+        await Bun.sleep(20)
+      }
+      const typeSize = async (index: number, value: string) => {
+        const input = popover()!.querySelectorAll<HTMLInputElement>(".studio-image-settings-size-field")[index]!
+        input.value = value
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+        await Bun.sleep(20)
+      }
+      // 原图 1080×1920 不符合分辨率映射表里的尺寸，默认是自定义尺寸
+      await openSettings()
+      expect([resolutionValue(), activeRatio(), sizeInputs()]).toEqual(["1K", "自定义", ["1080", "1920"]])
+      // 选择 1.5K：按原图宽高比最接近的 9:16 同步宽高为 1152×2048，并切回预设比例
+      await selectResolution("1.5K")
+      expect([resolutionValue(), activeRatio(), sizeInputs()]).toEqual(["1.5K", "9:16", ["1152", "2048"]])
+      // 切换比例：宽高按当前分辨率 1.5K 与所选比例 16:9 同步为 2048×1152
+      await selectRatio("16:9")
+      expect([activeRatio(), sizeInputs()]).toEqual(["16:9", ["2048", "1152"]])
+      // 修改宽高：先变成自定义，再输入 1776×2368 时匹配到 2K 3:4，反向同步分辨率和比例
+      await typeSize(0, "1776")
+      expect([resolutionValue(), activeRatio(), sizeInputs()]).toEqual(["1.5K", "自定义", ["1776", ""]])
+      await typeSize(1, "2368")
+      expect([resolutionValue(), activeRatio(), sizeInputs()]).toEqual(["2K", "3:4", ["1776", "2368"]])
+      // 点击自定义并输入不匹配映射表的 1280×720：保持自定义，分辨率不变
+      await selectRatio("自定义")
+      await typeSize(0, "1280")
+      await typeSize(1, "720")
+      expect([resolutionValue(), activeRatio(), sizeInputs()]).toEqual(["2K", "自定义", ["1280", "720"]])
+      // 自定义状态下选择 1K：按宽高比最接近的 16:9 同步为 1424×800
+      await selectResolution("1K")
+      expect([resolutionValue(), activeRatio(), sizeInputs()]).toEqual(["1K", "16:9", ["1424", "800"]])
+      // 发送：预设尺寸和分辨率随请求交给页面
+      prompt.appendChild(document.createTextNode("换成蓝色"))
+      prompt.dispatchEvent(new Event("input", { bubbles: true }))
+      send.click()
+      expect(requests).toHaveLength(1)
+      expect(requests[0]).toMatchObject({ resolution: "1K", aspectRatio: "16:9", isCustom: false, width: 1424, height: 800 })
+      expect(requests[0]!.state).toMatchObject({ resolution: "1K", aspectRatio: "16:9", isCustom: false, width: 1424, height: 800 })
+    } finally {
+      restoreImage()
+      unmount()
+      container.remove()
+      dispose()
+    }
+  })
+})
+
 test("re-editing reopens the doodle dialog with the state from before sending: canvas content, subjects, prompt, resolution and image settings", async () => {
   const restoreImage = mockImage()
   await createRoot(async (dispose) => {
@@ -2459,6 +2563,7 @@ test("re-editing reopens the doodle dialog with the state from before sending: c
     // 画布上上传的一张图片
     const upload = "data:image/png;base64,BBBB"
     const state = {
+      version: 2,
       image,
       elements: [rect, { id: "i1", type: "image" as const, x: 0, y: 0, width: 40, height: 30, src: upload }],
       regions: [
@@ -2471,8 +2576,8 @@ test("re-editing reopens the doodle dialog with the state from before sending: c
       aspectRatio: "1:1",
       count: 2 as const,
       isCustom: false,
-      width: 0,
-      height: 0,
+      width: 2048,
+      height: 2048,
       x: 20,
       y: -30,
       zoom: 150,
@@ -2527,12 +2632,104 @@ test("re-editing reopens the doodle dialog with the state from before sending: c
       // 不做任何修改直接发送：请求里保存的状态与恢复时的内容一致
       container.querySelector<HTMLButtonElement>("button.studio-doodle-edit-prompt-send")!.click()
       expect(requests).toHaveLength(1)
-      expect(requests[0]).toMatchObject({ prompt: state.prompt, resolution: "2K", count: 2, aspectRatio: "1:1", isCustom: false })
+      expect(requests[0]).toMatchObject({ prompt: state.prompt, resolution: "2K", count: 2, aspectRatio: "1:1", isCustom: false, width: 2048, height: 2048 })
       expect(requests[0]!.state).toEqual(state)
       expect(requests[0]!.regions.map((region) => [region.index, region.name])).toEqual([
         [1, "主体1"],
         [2, "主体2"],
       ])
+    } finally {
+      canvasContext.mockRestore()
+      restoreImage()
+      unmount()
+      container.remove()
+      dispose()
+    }
+  })
+})
+
+test("re-editing a legacy 200×100 doodle record remaps its drawings and regions into the new image display", async () => {
+  const restoreImage = mockImage(200, 100)
+  await createRoot(async (dispose) => {
+    const container = document.createElement("div")
+    document.body.append(container)
+    const requests: DoodleSendRequest[] = []
+    const image = "data:image/png;base64,AAAA"
+    // 旧版本（坐标版本为 1、没有版本号的旧记录解析后也是 1）的记录：200×100 的图片当时被放大到 588×294，显示在图片容器的 (0,103)
+    const state = {
+      version: 1,
+      image,
+      elements: [
+        { id: "r1", type: "rect" as const, x: 60, y: 130, width: 294, height: 147, color: "#ff0000" },
+        { id: "t1", type: "text" as const, x: 294, y: 103, width: 147, height: 73.5, text: "标题", color: "#000000", fontSize: 24 },
+      ],
+      regions: [{ x: 294, y: 103, width: 294, height: 147, name: "左侧人物" }],
+      prompt: "@主体1换成蓝色",
+      resolution: "1K",
+      aspectRatio: "1:1",
+      count: 1 as const,
+      isCustom: false,
+      width: 1024,
+      height: 1024,
+      x: 0,
+      y: 0,
+      zoom: 100,
+    }
+    const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+      image: { id: "photo", name: "photo.png", mime: "image/png", dataUrl: image },
+      restore: state,
+      onClose: () => {},
+      onSend: (request) => {
+        requests.push(request)
+      },
+    }), container)
+    const getContext = HTMLCanvasElement.prototype.getContext
+    const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
+      const context = getContext.call(this, type, options) as CanvasRenderingContext2D
+      for (const name of ["setLineDash", "roundRect", "strokeRect", "fillRect"]) if (!(name in context)) Object.assign(context, { [name]: () => {} })
+      return context
+    } as typeof getContext)
+    try {
+      await Bun.sleep(60)
+      // 恢复后不做任何修改直接发送：保存的状态已经换算到 200×100 的新显示范围（x 194~394、y 200~300）
+      container.querySelector<HTMLButtonElement>("button.studio-doodle-edit-prompt-send")!.click()
+      expect(requests).toHaveLength(1)
+      const sent = requests[0]!
+      const ratio = 200 / 588
+      const mapX = (value: number) => 194 + value * ratio
+      const mapY = (value: number) => 200 + (value - 103) * ratio
+      const rect = sent.state.elements[0]!
+      expect(sent.state.version).toBe(2)
+      expect(rect.type).toBe("rect")
+      if (rect.type !== "rect") return
+      expect(rect.x).toBeCloseTo(mapX(60), 6)
+      expect(rect.y).toBeCloseTo(mapY(130), 6)
+      expect(rect.width).toBeCloseTo(294 * ratio, 6)
+      expect(rect.height).toBeCloseTo(147 * ratio, 6)
+      // 换算后的矩形完整落在新图片的显示范围内
+      expect([rect.x >= 194, rect.x + rect.width <= 394, rect.y >= 200, rect.y + rect.height <= 300]).toEqual([true, true, true, true])
+      expect(sent.state.elements[1]).toMatchObject({
+        x: mapX(294),
+        y: mapY(103),
+        width: 147 * ratio,
+        height: 73.5 * ratio,
+        fontSize: 24 * ratio,
+      })
+      expect(sent.state.regions[0]).toMatchObject({
+        x: mapX(294),
+        y: mapY(103),
+        width: 294 * ratio,
+        height: 147 * ratio,
+        name: "左侧人物",
+      })
+      // 主体物的范围按换算后的坐标重新生成：在原图里的归一化位置是 x 0.5~1、y 0~0.5，提示词里的 bbox 也一致
+      expect(sent.regions).toHaveLength(1)
+      expect(sent.regions[0]).toMatchObject({ index: 1, name: "主体1" })
+      expect(sent.regions[0]!.x).toBeCloseTo(0.5, 6)
+      expect(sent.regions[0]!.y).toBeCloseTo(0, 6)
+      expect(sent.regions[0]!.width).toBeCloseTo(0.5, 6)
+      expect(sent.regions[0]!.height).toBeCloseTo(0.5, 6)
+      expect(sent.editPrompt).toBe("图1<bbox>500 0 999 500</bbox>换成蓝色")
     } finally {
       canvasContext.mockRestore()
       restoreImage()

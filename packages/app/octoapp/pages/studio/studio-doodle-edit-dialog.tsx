@@ -7,7 +7,7 @@ import { FloatingNotice } from "@/components/floating-notice"
 import { IconTool, ImageSettings } from "./studio-composer"
 import { StudioImageSettingsLabel } from "./studio-composer-parts"
 import { STUDIO_ASPECT_RATIOS } from "./data"
-import { isStudioCustomSizeValid } from "./studio-shared"
+import { getStudioDoodleResolutionForSize, getStudioDoodleResolutionSize, isStudioCustomSizeValid } from "./studio-shared"
 import locationNorthUpRightPng from "./location_north_up_right.png"
 import aiAreaPng from "./AI_area.png"
 import aiHelpWritePng from "./AI_help_write.png"
@@ -27,8 +27,10 @@ import {
   createText,
   createElementId,
   DOODLE_DEFAULTS,
+  DOODLE_EDIT_STATE_VERSION,
   DOODLE_EDIT_STYLE_MODEL,
   DOODLE_ZOOM,
+  upgradeDoodleEditState,
   type DoodleEditState,
   type DoodleSnapshot,
   type DoodleLayer,
@@ -115,6 +117,17 @@ const REGION_LABEL = {
 
 // 发送时可选的生成分辨率；默认使用第一种
 const DOODLE_RESOLUTIONS: readonly string[] = ["1K", "1.5K", "2K"]
+
+// 宽高比最接近的预设比例（分辨率下拉与宽高双向同步时使用）
+function closestDoodleAspectRatio(width: number, height: number, fallback: StudioAspectRatio = "1:1"): StudioAspectRatio {
+  if (!(width > 0) || !(height > 0)) return fallback
+  const ratio = width / height
+  return STUDIO_ASPECT_RATIOS.reduce((best, item) => {
+    const [w, h] = item.split(":").map(Number)
+    const [bestW, bestH] = best.split(":").map(Number)
+    return Math.abs(w! / h! - ratio) < Math.abs(bestW! / bestH! - ratio) ? item : best
+  })
+}
 
 // 输入框只有一行时的排列：输入框在左，分辨率下拉和发送按钮在右。右侧的控件占它实际需要的宽度（与样式里
 // grid 的第二列 auto 对应），输入框占剩下的宽度，文字只在输入框里换行，不会排到控件下面。
@@ -301,11 +314,27 @@ function StudioDoodleEditResolutionSelect(props: { value: string; onChange: (val
 function StudioDoodleEditImageSettings(props: {
   aspectRatio: StudioAspectRatio
   count: 1 | 2 | 3 | 4
+  resolution: string
   width: number
   height: number
   isCustom: boolean
-  onChange: (value: { aspectRatio: StudioAspectRatio; count: 1 | 2 | 3 | 4; width: number; height: number; isCustom: boolean }) => void
+  onChange: (value: {
+    aspectRatio: StudioAspectRatio
+    count: 1 | 2 | 3 | 4
+    resolution: string
+    width: number
+    height: number
+    isCustom: boolean
+  }) => void
 }) {
+  const current = () => ({
+    aspectRatio: props.aspectRatio,
+    count: props.count,
+    resolution: props.resolution,
+    width: props.width,
+    height: props.height,
+    isCustom: props.isCustom,
+  })
   let rootRef!: HTMLDivElement
   let popoverRef!: HTMLDivElement
   const [open, setOpen] = createSignal(false)
@@ -351,11 +380,21 @@ function StudioDoodleEditImageSettings(props: {
             customWidth={props.width}
             customHeight={props.height}
             isCustom={props.isCustom}
-            onAspectRatio={(value) => props.onChange({ aspectRatio: value, count: props.count, width: props.width, height: props.height, isCustom: props.isCustom })}
-            onCount={(value) => props.onChange({ aspectRatio: props.aspectRatio, count: value, width: props.width, height: props.height, isCustom: props.isCustom })}
-            onCustomWidth={(value) => props.onChange({ aspectRatio: props.aspectRatio, count: props.count, width: value, height: props.height, isCustom: props.isCustom })}
-            onCustomHeight={(value) => props.onChange({ aspectRatio: props.aspectRatio, count: props.count, width: props.width, height: value, isCustom: props.isCustom })}
-            onIsCustom={(value) => props.onChange({ aspectRatio: props.aspectRatio, count: props.count, width: props.width, height: props.height, isCustom: value })}
+            // 预设比例的宽高按当前分辨率档位取值（Seedream 5.0 Pro 交互编辑的分辨率映射表）
+            presetDimensions={(ratio) => getStudioDoodleResolutionSize(props.resolution, ratio)}
+            // 在图片设置里修改宽高时，匹配到分辨率映射表里的尺寸就反向同步分辨率和比例
+            matchPresetSize={(width, height) => {
+              const matched = getStudioDoodleResolutionForSize(width, height)
+              if (!matched || !STUDIO_ASPECT_RATIOS.includes(matched.aspectRatio as StudioAspectRatio)) return undefined
+              return { aspectRatio: matched.aspectRatio as StudioAspectRatio, resolution: matched.resolution }
+            }}
+            onResolution={(value) => props.onChange({ ...current(), resolution: value })}
+            onAspectRatio={(value) => props.onChange({ ...current(), aspectRatio: value })}
+            onCount={(value) => props.onChange({ ...current(), count: value })}
+            onCustomWidth={(value) => props.onChange({ ...current(), width: value })}
+            onCustomHeight={(value) => props.onChange({ ...current(), height: value })}
+            onLiveCustomSize={(width, height) => props.onChange({ ...current(), width, height })}
+            onIsCustom={(value) => props.onChange({ ...current(), isCustom: value })}
           />
       </div>
     </Show>
@@ -702,20 +741,34 @@ export function StudioDoodleEditDialog(props: {
       draw()
       // 重新编辑：恢复成发送前的状态
       if (props.restore) return restoreEditState(props.restore)
-      // 图片设置的默认值：输出图片的尺寸与参考图相同。参考图的尺寸符合模型的自定义尺寸范围时选中「自定义」并填入它的尺寸；
-      // 不符合时（例如上传的图片过大）选中与它的宽高比最接近的预设比例
-      const ratio = source.naturalWidth / source.naturalHeight
-      if (isStudioCustomSizeValid(DOODLE_EDIT_STYLE_MODEL, source.naturalWidth, source.naturalHeight)) {
-        setEditor({ imageIsCustom: true, imageWidth: source.naturalWidth, imageHeight: source.naturalHeight })
+      // 图片设置默认值：如果原图尺寸正好是分辨率映射表里的某个尺寸，就选中对应的分辨率和比例；
+      // 否则原图的尺寸符合模型的自定义尺寸范围时选中「自定义」并填入它的尺寸；
+      // 不符合时（例如上传的图片过大）选中与它的宽高比最接近的预设比例和当前分辨率对应的尺寸
+      const closest = closestDoodleAspectRatio(source.naturalWidth, source.naturalHeight)
+      const matched = getStudioDoodleResolutionForSize(source.naturalWidth, source.naturalHeight)
+      if (matched && STUDIO_ASPECT_RATIOS.includes(matched.aspectRatio as StudioAspectRatio)) {
+        setEditor({
+          resolution: matched.resolution,
+          imageAspectRatio: matched.aspectRatio as StudioAspectRatio,
+          imageIsCustom: false,
+          imageWidth: source.naturalWidth,
+          imageHeight: source.naturalHeight,
+        })
+      } else if (isStudioCustomSizeValid(DOODLE_EDIT_STYLE_MODEL, source.naturalWidth, source.naturalHeight)) {
+        setEditor({
+          imageAspectRatio: closest,
+          imageIsCustom: true,
+          imageWidth: source.naturalWidth,
+          imageHeight: source.naturalHeight,
+        })
       } else {
-        setEditor(
-          "imageAspectRatio",
-          STUDIO_ASPECT_RATIOS.reduce((best, item) => {
-            const [w, h] = item.split(":").map(Number)
-            const [bestW, bestH] = best.split(":").map(Number)
-            return Math.abs(w! / h! - ratio) < Math.abs(bestW! / bestH! - ratio) ? item : best
-          }),
-        )
+        const defaults = getStudioDoodleResolutionSize(editor.resolution, closest) ?? { width: source.naturalWidth, height: source.naturalHeight }
+        setEditor({
+          imageAspectRatio: closest,
+          imageIsCustom: false,
+          imageWidth: defaults.width,
+          imageHeight: defaults.height,
+        })
       }
     }
     source.src = props.image.dataUrl
@@ -745,22 +798,27 @@ export function StudioDoodleEditDialog(props: {
 
   // 重新编辑：把弹框恢复成发送前的状态。参考图加载完成后调用（主体物的缩略图要从它上面截取）。
   // 先按保存的内容填好输入框，再更新状态；撤销记录从空开始，恢复的内容就是起始状态
-  function restoreEditState(state: DoodleEditState) {
+  function restoreEditState(saved: DoodleEditState) {
     // 导出画布只生成一次：各个主体物的缩略图都从它上面截取
     const source = exportCanvas()
+    // 旧版本的记录按当时的图片显示比例保存坐标，先换算到当前「小图不放大」的显示范围
+    const state = upgradeDoodleEditState(saved, loadedImage?.width ?? source.width, loadedImage?.height ?? source.height)
     const regions = state.regions.map((region) => ({ ...region, id: createElementId(), thumb: regionImage(region, 96, source) }))
     restorePrompt(state.prompt, regions)
     // 图片在画布上的位置和缩放
     setPicture({ x: state.x, y: state.y, zoom: state.zoom })
+    const resolution = DOODLE_RESOLUTIONS.includes(state.resolution) ? state.resolution : DOODLE_RESOLUTIONS[0]
+    const aspectRatio = STUDIO_ASPECT_RATIOS.includes(state.aspectRatio as StudioAspectRatio) ? (state.aspectRatio as StudioAspectRatio) : "1:1"
+    const preset = !state.isCustom ? getStudioDoodleResolutionSize(resolution, aspectRatio) : undefined
     setEditor({
       elements: state.elements,
       regions,
-      resolution: DOODLE_RESOLUTIONS.includes(state.resolution) ? state.resolution : DOODLE_RESOLUTIONS[0],
-      imageAspectRatio: STUDIO_ASPECT_RATIOS.includes(state.aspectRatio as StudioAspectRatio) ? (state.aspectRatio as StudioAspectRatio) : "1:1",
+      resolution,
+      imageAspectRatio: aspectRatio,
       imageCount: state.count,
       imageIsCustom: state.isCustom,
-      imageWidth: state.width,
-      imageHeight: state.height,
+      imageWidth: preset?.width ?? state.width,
+      imageHeight: preset?.height ?? state.height,
     })
     // 上传到画布上的图片要重新加载后才能绘制（绘制时用的图片缓存只在上传时填充）：加载完成后重画画布
     state.elements.filter((element) => element.type === "image").forEach((element) => {
@@ -1637,6 +1695,29 @@ export function StudioDoodleEditDialog(props: {
 
   const exportsPng = () => props.image.mime === "image/png"
 
+  // 发给后端的参考图：在涂鸦后的导出画布上把框选的主体物用蓝色框线画出来（只画框线，不画序号标签、角点和删除图标）。
+  // 框选范围是内容坐标，按导出画布的像素换算并限制在原图之内；返回新的画布，不修改传入的 source，
+  // 这样主体物的缩略图仍从没有框线的 source 上截取
+  function withRegionBoxes(source: HTMLCanvasElement) {
+    if (editor.regions.length === 0) return source
+    const output = document.createElement("canvas")
+    output.width = source.width
+    output.height = source.height
+    const outputContext = output.getContext("2d")
+    if (!outputContext) return source
+    outputContext.drawImage(source, 0, 0)
+    outputContext.strokeStyle = REGION_COLOR
+    outputContext.lineWidth = Math.max(2, Math.round(Math.min(source.width, source.height) * 0.004))
+    for (const region of editor.regions) {
+      const { left, top, width, height } = regionPixels(region, source)
+      if (width <= 0 || height <= 0) continue
+      // 框线完整画在框选范围之内，贴着图片边缘时不会被裁掉一半
+      const inset = Math.min(outputContext.lineWidth / 2, width / 2, height / 2)
+      outputContext.strokeRect(left + inset, top + inset, width - inset * 2, height - inset * 2)
+    }
+    return output
+  }
+
   // 一块主体物在导出画布上的范围（像素），限制在原图之内。
   // source 是导出画布：生成它要在原图的分辨率上重新绘制整张图，连续截取多个主体物时由调用方生成一次后传入
   function regionPixels(bounds: Bounds, source: HTMLCanvasElement = exportCanvas()) {
@@ -1660,6 +1741,21 @@ export function StudioDoodleEditDialog(props: {
     return crop.toDataURL("image/png")
   }
 
+  // 切换分辨率：按当前宽高比（选了自定义尺寸时取宽高比最接近的预设比例）把图片设置的宽高同步为
+  // 对应分辨率 + 宽高比的尺寸，并切回预设比例
+  function selectResolution(value: string) {
+    const aspectRatio = editor.imageIsCustom
+      ? closestDoodleAspectRatio(editor.imageWidth, editor.imageHeight, editor.imageAspectRatio)
+      : editor.imageAspectRatio
+    const size = getStudioDoodleResolutionSize(value, aspectRatio)
+    setEditor({
+      resolution: value,
+      ...(size
+        ? { imageAspectRatio: aspectRatio, imageIsCustom: false, imageWidth: size.width, imageHeight: size.height }
+        : {}),
+    })
+  }
+
   // 发送：把编辑后的整张图片、要修改的内容（其中的主体物写成 @主体N）、生成分辨率和框选的主体物交给页面去发送，然后关闭弹框
   // trigger 是发送的方式：button 是点击发送按钮，enter 是在输入框里按回车（埋点用）
   function send(trigger: "button" | "enter") {
@@ -1675,8 +1771,13 @@ export function StudioDoodleEditDialog(props: {
     }
     if (!props.onSend) return
     sent = true
-    // 导出画布只生成一次：下面截取各个主体物的图片时都从它上面截取
+    // 输出图片的像素宽高：选了预设比例时取当前分辨率与比例对应的尺寸（与图片设置里显示的宽高一致），
+    // 选了自定义尺寸时取填写的宽高
+    const presetSize = !editor.imageIsCustom ? getStudioDoodleResolutionSize(editor.resolution, editor.imageAspectRatio) : undefined
+    const outputSize = presetSize ?? { width: editor.imageWidth, height: editor.imageHeight }
+    // 导出画布只生成一次：下面截取各个主体物的图片时都从没有框线的它上面截取，发给后端的参考图则另外画上框选框
     const source = exportCanvas()
+    const referenceImage = withRegionBoxes(source)
     tracker.interaction({ module: "studio", name: "doodle-edit-send", extend: JSON.stringify({ trigger, regions: editor.regions.length }) })
     // 每块主体物：序号从 1 开始，名称是「主体N」；位置是相对整张图片的比例
     const regions = editor.regions.map((region, index) => {
@@ -1700,11 +1801,12 @@ export function StudioDoodleEditDialog(props: {
       count: editor.imageCount,
       aspectRatio: editor.imageAspectRatio,
       isCustom: editor.imageIsCustom,
-      width: editor.imageWidth,
-      height: editor.imageHeight,
-      image: source.toDataURL(exportsPng() ? "image/png" : "image/jpeg", 0.92),
+      width: outputSize.width,
+      height: outputSize.height,
+      image: referenceImage.toDataURL(exportsPng() ? "image/png" : "image/jpeg", 0.92),
       // 发送前的完整状态：页面把它随生成记录保存，点击「重新编辑」时用它恢复弹框
       state: {
+        version: DOODLE_EDIT_STATE_VERSION,
         image: props.image.dataUrl,
         elements: editor.elements,
         regions: editor.regions.map(({ x, y, width, height, name }) => ({ x, y, width, height, ...(name ? { name } : {}) })),
@@ -1713,8 +1815,8 @@ export function StudioDoodleEditDialog(props: {
         aspectRatio: editor.imageAspectRatio,
         count: editor.imageCount,
         isCustom: editor.imageIsCustom,
-        width: editor.imageWidth,
-        height: editor.imageHeight,
+        width: outputSize.width,
+        height: outputSize.height,
         // 图片在画布上的位置和缩放
         x: picture.x,
         y: picture.y,
@@ -2301,20 +2403,24 @@ export function StudioDoodleEditDialog(props: {
               <StudioDoodleEditImageSettings
                 aspectRatio={editor.imageAspectRatio}
                 count={editor.imageCount}
+                resolution={editor.resolution}
                 width={editor.imageWidth}
                 height={editor.imageHeight}
                 isCustom={editor.imageIsCustom}
-                onChange={(value) =>
+                onChange={(value) => {
+                  // 预设比例按当前分辨率对应的尺寸显示；自定义尺寸用输入的宽高
+                  const preset = !value.isCustom ? getStudioDoodleResolutionSize(value.resolution, value.aspectRatio) : undefined
                   setEditor({
+                    resolution: value.resolution,
                     imageAspectRatio: value.aspectRatio,
                     imageCount: value.count,
-                    imageWidth: value.width,
-                    imageHeight: value.height,
+                    imageWidth: preset?.width ?? value.width,
+                    imageHeight: preset?.height ?? value.height,
                     imageIsCustom: value.isCustom,
                   })
-                }
+                }}
               />
-              <StudioDoodleEditResolutionSelect value={editor.resolution} onChange={(value) => setEditor("resolution", value)} />
+              <StudioDoodleEditResolutionSelect value={editor.resolution} onChange={selectResolution} />
               <button
                 type="button"
                 class="studio-composer-send studio-doodle-edit-prompt-send"

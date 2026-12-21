@@ -140,7 +140,8 @@ export function resizeRegion(
 // 点击发送时交给页面去发送的内容：编辑后的整张图片、要修改的内容、生成分辨率、图片设置，以及框选的主体物。
 // prompt 是输入框里的内容（其中的主体物写成 @主体N）；editPrompt 是发给模型的提示词，主体物用坐标指定（见 interactiveEditPrompt）。
 // 图片设置与会话区的图片设置相同：aspectRatio 是选择的比例；isCustom 为 true 时表示选了「自定义」，
-// width、height 是填写的宽高（默认取原图的尺寸）；count 是生成图片的数量（1~4）。
+// width、height 是输出图片的宽高（预设比例下是当前分辨率与比例对应的尺寸，自定义时是填写的宽高）；
+// count 是生成图片的数量（1~4）。
 // state 是发送前的完整状态，页面把它随生成记录保存，点击「重新编辑」时用它恢复弹框。
 // 主体物：序号从 1 开始，名称是「主体N」，位置是相对整张图片的比例（0~1），image 是这块内容的图片
 export type DoodleSendRequest = {
@@ -157,23 +158,34 @@ export type DoodleSendRequest = {
   regions: { index: number; name: string; x: number; y: number; width: number; height: number; image: string }[]
 }
 
-// 发给模型的提示词：输入的文字原样保留，主体物的标记 @主体N 换成交互编辑的写法「图 1 <bbox>左 上 右 下</bbox>」，
-// 坐标是相对整张图片的归一化坐标（0~1000）。输入的内容里没有标记的主体物，在末尾用同样的写法列出它们的位置
+// 发送时作为自定义尺寸交给页面的宽高：只在选了「自定义」并且宽高都已填写时返回，否则返回 undefined。
+// 页面把「传入了宽高」当作自定义尺寸（记录按自定义尺寸保存，不再保存所选的比例），所以预设比例下不能传；
+// 这时输出尺寸由后端按分辨率档位和宽高比查交互编辑的分辨率映射表得到，与图片设置里显示的宽高相同
+export function doodleEditOutputSize(request: Pick<DoodleSendRequest, "isCustom" | "width" | "height">) {
+  return request.isCustom && request.width > 0 && request.height > 0 ? { width: request.width, height: request.height } : undefined
+}
+
+// 发给模型的提示词：输入的文字原样保留，主体物的标记 @主体N 换成交互编辑的写法「图1<bbox>左 上 右 下</bbox>」，
+// 坐标是相对整张图片的归一化坐标（0~999，左上角 0 0、右下角 999 999）。输入的内容里没有标记的主体物，在末尾用同样的写法列出它们的位置
 export function interactiveEditPrompt(prompt: string, regions: { index: number; x: number; y: number; width: number; height: number }[]) {
   const located = new Set<number>()
+  const token = (region: { x: number; y: number; width: number; height: number }) => `图1<bbox>${bboxCoordinates(region)}</bbox>`
   const text = prompt.replace(/@主体(\d+)/g, (mention: string, index: string) => {
     const region = regions.find((item) => item.index === Number(index))
     if (!region) return mention
     located.add(region.index)
-    return `图 1 <bbox>${bboxCoordinates(region)}</bbox>`
+    return token(region)
   })
   const rest = regions.filter((region) => !located.has(region.index))
   if (rest.length === 0) return text
-  return `${text}。要编辑的位置：${rest.map((region) => `图 1 <bbox>${bboxCoordinates(region)}</bbox>`).join("、")}。`
+  return `${text}。要编辑的位置：${rest.map(token).join("、")}。`
 }
 
+// 交互编辑的坐标：按图片宽高换算到 0~999 的整数，与 Seedream 交互编辑指南一致（左上角 0 0、右下角 999 999）
 function bboxCoordinates(region: { x: number; y: number; width: number; height: number }) {
-  return [region.x, region.y, region.x + region.width, region.y + region.height].map((value) => Math.round(value * 1000)).join(" ")
+  return [region.x, region.y, region.x + region.width, region.y + region.height]
+    .map((value) => Math.max(0, Math.min(999, Math.round(value * 1000))))
+    .join(" ")
 }
 
 // 参考编辑器的画布区域是 792×446，画板显示在其中、四周各留 8px，不放大。
@@ -241,11 +253,17 @@ export function createElementId() {
 // 缩放以 100% 时的原图大小为基准，原图、涂鸦内容和上传的图片一起缩放
 export const DOODLE_ZOOM = { min: 10, step: 10, default: 100 } as const
 
+// 涂鸦编辑保存的状态的坐标版本：
+// 1（以及没有版本号的旧记录）是早期版本，小于图片容器的图片会被放大到填满容器，坐标按放大后的图片计算；
+// 2 是当前版本，小于图片容器的图片按原图尺寸显示，不再放大。
+export const DOODLE_EDIT_STATE_VERSION = 2
+
 // 涂鸦编辑发送前的完整状态：页面把它随生成记录保存，点击「重新编辑」时用它重新打开涂鸦编辑弹框。
 // image 是原图（涂鸦之前的图片）；elements 是画布上的涂鸦内容；regions 是框选的主体物的范围（缩略图重新生成）；
 // prompt 是输入框里的内容（主体物写成 @主体N）；x、y、zoom 是原图和所有内容在画布上的偏移和缩放；
-// 其余是分辨率和图片设置
+// version 是坐标版本（见 DOODLE_EDIT_STATE_VERSION）；其余是分辨率和图片设置
 export type DoodleEditState = {
+  version: number
   image: string
   elements: DoodleElement[]
   regions: Omit<DoodleRegion, "id" | "thumb">[]
@@ -315,7 +333,12 @@ export function parseDoodleEditState(value: unknown): DoodleEditState | undefine
   const dimension = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0)
   const offset = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0)
   const zoom = offset(state.zoom)
+  const version =
+    typeof state.version === "number" && Number.isFinite(state.version) && state.version >= DOODLE_EDIT_STATE_VERSION
+      ? state.version
+      : 1
   return {
+    version,
     image,
     elements: (Array.isArray(state.elements) ? state.elements : []).flatMap((item) => {
       const element = parseDoodleElement(item)
@@ -333,6 +356,52 @@ export function parseDoodleEditState(value: unknown): DoodleEditState | undefine
     x: offset(state.x),
     y: offset(state.y),
     zoom: zoom >= DOODLE_ZOOM.min ? zoom : DOODLE_ZOOM.default,
+  }
+}
+
+// 旧版本的记录（坐标版本 < 2）：当时小于图片容器的图片会被放大到填满容器，画布元素的坐标按放大后的图片计算；
+// 现在小图按原图尺寸显示，直接使用旧坐标会让内容错位甚至落到图片之外。
+// 这里按原图的实际宽高把旧坐标换算到当前的显示范围：元素、笔画（含擦除轨迹和粗细）、文字字号、上传的图片和框选范围统一缩放、平移
+export function upgradeDoodleEditState(state: DoodleEditState, imageWidth: number, imageHeight: number): DoodleEditState {
+  if (state.version >= DOODLE_EDIT_STATE_VERSION) return state
+  if (!(imageWidth > 0) || !(imageHeight > 0)) return { ...state, version: DOODLE_EDIT_STATE_VERSION }
+  const oldScale = Math.min(IMAGE_CONTAINER.width / imageWidth, IMAGE_CONTAINER.height / imageHeight)
+  const newScale = Math.min(1, oldScale)
+  // 超过图片容器的图片新旧显示范围相同，不需要换算
+  if (!(oldScale > newScale) || !Number.isFinite(oldScale) || !Number.isFinite(newScale)) {
+    return { ...state, version: DOODLE_EDIT_STATE_VERSION }
+  }
+  const ratio = newScale / oldScale
+  const oldX = (IMAGE_CONTAINER.width - imageWidth * oldScale) / 2
+  const oldY = (IMAGE_CONTAINER.height - imageHeight * oldScale) / 2
+  const newX = (IMAGE_CONTAINER.width - imageWidth * newScale) / 2
+  const newY = (IMAGE_CONTAINER.height - imageHeight * newScale) / 2
+  const mapX = (value: number) => newX + (value - oldX) * ratio
+  const mapY = (value: number) => newY + (value - oldY) * ratio
+  const mapPoints = (points: number[]) => points.map((value, index) => (index % 2 === 0 ? mapX(value) : mapY(value)))
+  return {
+    ...state,
+    version: DOODLE_EDIT_STATE_VERSION,
+    elements: state.elements.map((element) => {
+      if (element.type === "stroke") {
+        return {
+          ...element,
+          points: mapPoints(element.points),
+          size: element.size * ratio,
+          erases: element.erases.map((erase) => ({ ...erase, points: mapPoints(erase.points), size: erase.size * ratio })),
+        }
+      }
+      const bounds = { x: mapX(element.x), y: mapY(element.y), width: element.width * ratio, height: element.height * ratio }
+      if (element.type === "text") return { ...element, ...bounds, fontSize: element.fontSize * ratio }
+      return { ...element, ...bounds }
+    }),
+    regions: state.regions.map((region) => ({
+      ...region,
+      x: mapX(region.x),
+      y: mapY(region.y),
+      width: region.width * ratio,
+      height: region.height * ratio,
+    })),
   }
 }
 
