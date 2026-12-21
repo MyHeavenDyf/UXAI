@@ -18,6 +18,7 @@ import { Config } from "../../src/config/config"
 import { Auth } from "../../src/auth"
 import { ModelRouting } from "../../src/session/model-routing"
 import { ModelStatus } from "../../src/model-status/manager"
+import { Global } from "@opencode-ai/core/global"
 
 const runtime = makeRuntime(LLM.Service, LLM.defaultLayer)
 const state = {
@@ -296,6 +297,67 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(state.sends).toEqual(["a", "b"])
     })
   }, 30000)
+  test("missing finish reason before content fails over and records STREAM_INCOMPLETE", async () => {
+    state.handler = (model) =>
+      model === "a" ? sse(chunk({ role: "assistant" }) + "data: [DONE]\n\n") : success()
+    await project(async (input) => {
+      const exit = await drain(input)
+      expect(Exit.isSuccess(exit)).toBe(true)
+      expect(state.sends).toEqual(["a", "b"])
+      expect(ModelStatus.health("routing::a")?.errorCode).toBe("STREAM_INCOMPLETE")
+      expect(ModelStatus.health("routing::b")?.status).toBe("healthy")
+
+      let line: string | undefined
+      const deadline = Date.now() + 2000
+      while (Date.now() < deadline) {
+        for (const file of new Bun.Glob("*.log").scanSync(Global.Path.log)) {
+          const log = await Bun.file(path.join(Global.Path.log, file)).text()
+          line = log
+            .split("\n")
+            .find(
+              (entry) =>
+                entry.includes("[OCTO-DIAG][STREAM-INCOMPLETE]") &&
+                entry.includes("sessionID=ses_routing_0") &&
+                entry.includes("modelID=a"),
+            )
+          if (line) break
+        }
+        if (line) break
+        await Bun.sleep(20)
+      }
+      expect(line).toBeDefined()
+      expect(line).toContain("retrying=true")
+      expect(line).toContain("recoveryResult=recovered")
+      expect(line).toContain("firstContent=false")
+      expect(line).toContain("finishStep=false")
+      expect(line).toContain("finish=false")
+      expect(line).toContain("committed=false")
+    })
+  })
+
+  test("missing finish reason after content preserves output and does not fail over", async () => {
+    state.handler = (model) =>
+      model === "a"
+        ? sse(chunk({ role: "assistant" }) + chunk({ content: "partial" }) + "data: [DONE]\n\n")
+        : success()
+    await project(async (input) => {
+      const text: string[] = []
+      const exit = await runtime.runPromise((svc) =>
+        svc.stream(input).pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "text-delta") text.push(event.text)
+            }),
+          ),
+          Stream.runDrain,
+          Effect.exit,
+        ),
+      )
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect(text.join("")).toBe("partial")
+      expect(state.sends).toEqual(["a"])
+    })
+  })
   test("three failures consume the only retry budget and record each candidate", async () => {
     state.handler = () => failure()
     await project(async (input) => {

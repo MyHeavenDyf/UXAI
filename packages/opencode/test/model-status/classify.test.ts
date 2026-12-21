@@ -16,6 +16,80 @@ describe("ModelStatusClassify", () => {
     expect(classify({ message: "Cannot connect to API: Client network socket disconnected before secure TLS connection was established" })).toEqual({ kind: "network", reasonCode: "NETWORK_ERROR" })
   })
 
+  test("classifies an incomplete response stream without treating it as a network failure", () => {
+    expect(
+      classify({ name: "AI_InvalidResponseDataError", message: "Response stream ended without a finish reason." }),
+    ).toEqual({ kind: "stream_incomplete", reasonCode: "STREAM_INCOMPLETE" })
+    expect(
+      classify(
+        ModelStatusClassify.extract({
+          name: "StreamIncompleteError",
+          data: { message: "Response stream ended without a finish reason." },
+        }),
+      ),
+    ).toEqual({ kind: "stream_incomplete", reasonCode: "STREAM_INCOMPLETE" })
+    // SDK conversion errors are not stream-incomplete; cancellation and timeouts stay separate.
+    expect(
+      classify({ name: "AI_InvalidResponseDataError", message: "Expected 'id' to be a string." }),
+    ).toEqual({ kind: "unknown", reasonCode: "STATUS_UNKNOWN" })
+    expect(classify({ name: "AbortError", aborted: true })).toEqual({ kind: "ignore" })
+    expect(classify({ statusCode: 504 })).toEqual({ kind: "timeout", reasonCode: "REQUEST_TIMEOUT" })
+  })
+
+  test("explicit cancellation, auth and rate limits win over stream-incomplete text", () => {
+    const message = "Response stream ended without a finish reason."
+    expect(classify({ name: "AbortError", aborted: true, message })).toEqual({ kind: "ignore" })
+    expect(classify({ statusCode: 503, message: "provider unavailable", cause: { name: "AbortError" } })).toEqual({
+      kind: "ignore",
+    })
+    expect(classify({ statusCode: 401, message })).toEqual({
+      kind: "definitive",
+      reasonCode: "AUTH_FAILED",
+      scope: "account",
+    })
+    expect(classify({ statusCode: 403, message: `invalid api key: ${message}` })).toEqual({
+      kind: "definitive",
+      reasonCode: "AUTH_FAILED",
+      scope: "account",
+    })
+    expect(classify({ statusCode: 429, message })).toEqual({
+      kind: "rate_limited",
+      reasonCode: "PROVIDER_RATE_LIMITED",
+      retryAfterMs: undefined,
+    })
+    expect(classify({ statusCode: 504, message })).toEqual({ kind: "timeout", reasonCode: "REQUEST_TIMEOUT" })
+    expect(classify({ statusCode: 400, message: "invalid api key" })).toEqual({
+      kind: "definitive",
+      reasonCode: "AUTH_FAILED",
+      scope: "account",
+    })
+  })
+
+  test("nested causes use explicit precedence and recover wrapped stream-incomplete errors", () => {
+    const message = "Response stream ended without a finish reason."
+    expect(
+      classify({ message: "wrapper", cause: { name: "AI_InvalidResponseDataError", message } }),
+    ).toEqual({ kind: "stream_incomplete", reasonCode: "STREAM_INCOMPLETE" })
+    expect(classify({ statusCode: 500, message })).toEqual({
+      kind: "stream_incomplete",
+      reasonCode: "STREAM_INCOMPLETE",
+    })
+    expect(classify({ statusCode: 500, message, cause: { statusCode: 401, message: "unauthorized" } })).toEqual({
+      kind: "definitive",
+      reasonCode: "AUTH_FAILED",
+      scope: "account",
+    })
+    expect(
+      classify({ statusCode: 500, message: "server error", cause: { message } }),
+    ).toEqual({ kind: "stream_incomplete", reasonCode: "STREAM_INCOMPLETE" })
+    expect(
+      classify({ statusCode: 500, message: "server is overloaded", cause: { message } }),
+    ).toEqual({ kind: "busy", reasonCode: "PROVIDER_BUSY" })
+    expect(
+      classify({ message: "wrapper", cause: { name: "AbortError", message } }),
+    ).toEqual({ kind: "ignore" })
+  })
+
   test("classifies timeouts", () => {
     expect(classify({ code: "ETIMEDOUT" })).toEqual({ kind: "timeout", reasonCode: "REQUEST_TIMEOUT" })
     expect(classify({ statusCode: 408 })).toEqual({ kind: "timeout", reasonCode: "REQUEST_TIMEOUT" })

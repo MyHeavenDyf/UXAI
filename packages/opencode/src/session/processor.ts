@@ -1,4 +1,4 @@
-import { Cause, Deferred, Effect, Layer, Context, Scope } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer, Context, Scope } from "effect"
 import * as Stream from "effect/Stream"
 import { Agent } from "@/agent/agent"
 import { Bus } from "@/bus"
@@ -9,6 +9,7 @@ import { Snapshot } from "@/snapshot"
 import * as Session from "./session"
 import { LLM } from "./llm"
 import { ModelRouting } from "./model-routing"
+import { StreamIncomplete } from "./stream-incomplete"
 import { MessageV2 } from "./message-v2"
 import {
   AUTOMATIC_COMPACTION_ENABLED,
@@ -98,6 +99,7 @@ interface ProcessorContext extends Input {
   splitter: ReturnType<typeof createThinkingSplitter>
   estimatedInputTokens: number
   estimatedOutputChars: number
+  streamProgress: StreamIncomplete.Progress
 }
 
 type StreamEvent = Event
@@ -243,6 +245,7 @@ export const layer: Layer.Layer<
         splitter: createThinkingSplitter(),
         estimatedInputTokens: 0,
         estimatedOutputChars: 0,
+        streamProgress: StreamIncomplete.progress(),
       }
       let aborted = false
       let autoRouting = false
@@ -360,6 +363,7 @@ export const layer: Layer.Layer<
       })
 
       const handleEvent = Effect.fnUntraced(function* (value: StreamEvent) {
+        StreamIncomplete.observe(ctx.streamProgress, value)
         switch (value.type) {
           case "start":
             if (ctx.currentText && !ctx.currentTextPersisted) {
@@ -480,20 +484,24 @@ export const layer: Layer.Layer<
               throw new Error(`Tool call not allowed while generating summary: ${value.toolName}`)
             }
             const toolCall = yield* readToolCall(value.toolCallId)
+            // AI SDK keeps raw string input for invalid/partial arguments. Tool state is
+            // schema-validated as an object, so retain a safe placeholder and let the
+            // following tool-error settle the part instead of persisting malformed input.
+            const input = isRecord(value.input) ? value.input : {}
             yield* ToolCalls.safely(() => ToolCalls.start({
               messageID: ctx.assistantMessage.id, sessionID: ctx.sessionID, callID: value.toolCallId,
-              tool: value.toolName, args: value.input, partID: toolCall?.part.id,
+              tool: value.toolName, args: input, partID: toolCall?.part.id,
             }))
             if (toolCall?.part.metadata?.providerExecuted === true) {
               yield* ToolCalls.safely(() => ToolCalls.executing(ctx.assistantMessage.id, value.toolCallId))
             }
-            ctx.estimatedOutputChars += value.toolName.length + JSON.stringify(value.input).length
+            ctx.estimatedOutputChars += value.toolName.length + JSON.stringify(input).length
             // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
             EventV2.run(SessionEvent.Tool.Called.Sync, {
               sessionID: ctx.sessionID,
               callID: value.toolCallId,
               tool: value.toolName,
-              input: value.input,
+              input,
               provider: {
                 executed: toolCall?.part.metadata?.providerExecuted === true,
                 ...(value.providerMetadata ? { metadata: value.providerMetadata } : {}),
@@ -506,7 +514,7 @@ export const layer: Layer.Layer<
               state: {
                 ...match.state,
                 status: "running",
-                input: value.input,
+                input,
                 time: { start: Date.now() },
               },
               metadata: match.metadata?.providerExecuted
@@ -524,7 +532,7 @@ export const layer: Layer.Layer<
                   part.type === "tool" &&
                   part.tool === value.toolName &&
                   part.state.status !== "pending" &&
-                  JSON.stringify(part.state.input) === JSON.stringify(value.input),
+                  JSON.stringify(part.state.input) === JSON.stringify(input),
               )
             ) {
               return
@@ -535,7 +543,7 @@ export const layer: Layer.Layer<
               permission: "doom_loop",
               patterns: [value.toolName],
               sessionID: ctx.assistantMessage.sessionID,
-              metadata: { tool: value.toolName, input: value.input },
+              metadata: { tool: value.toolName, input },
               always: [value.toolName],
               ruleset: agent.permission,
             })
@@ -782,6 +790,7 @@ export const layer: Layer.Layer<
             return
 
           case "finish":
+            if (!ctx.assistantMessage.finish) ctx.assistantMessage.finish = value.finishReason
             return
 
           default:
@@ -940,6 +949,9 @@ export const layer: Layer.Layer<
         // 否则每个 attempt 都会变成新的逻辑请求，重试期间的 queued 状态和失败去重都会失效。
         const modelRequestID = Identifier.ascending("request")
         activeModelRequestID = modelRequestID
+        let incomplete: StreamIncomplete.Observation | undefined
+        let incompleteOutcome: StreamIncomplete.Outcome | undefined
+        let streamIncompleteRetries = 0
 
         return yield* Effect.gen(function* () {
           yield* Effect.gen(function* () {
@@ -976,6 +988,7 @@ export const layer: Layer.Layer<
             ctx.currentTextPersisted = false
             ctx.reasoningMap = {}
             ctx.reasoningPersisted = {}
+            ctx.streamProgress = StreamIncomplete.progress()
             const stream = llm.stream({
               ...streamInput,
               onModelSelected(model, variant) {
@@ -1010,6 +1023,19 @@ export const layer: Layer.Layer<
               Stream.takeUntil(() => ctx.needsCompaction || !!ctx.assistantMessage.error),
               Stream.runDrain,
             )
+            if (
+              !ctx.needsCompaction &&
+              !ctx.blocked &&
+              !ctx.assistantMessage.error &&
+              !aborted &&
+              !ctx.streamProgress.finish
+            ) {
+              yield* Effect.fail(
+                new MessageV2.StreamIncompleteError({
+                  message: "Response stream ended without a finish reason.",
+                }).toObject(),
+              )
+            }
           }).pipe(
             Effect.onInterrupt(() =>
               Effect.gen(function* () {
@@ -1028,6 +1054,38 @@ export const layer: Layer.Layer<
                 disabled: autoRouting,
                 provider: ctx.model.providerID,
                 parse,
+                canRetry: ({ error, parsed }) => {
+                  if (!MessageV2.StreamIncompleteError.isInstance(parsed)) return true
+                  incomplete = {
+                    sessionID: ctx.sessionID,
+                    messageID: ctx.assistantMessage.id,
+                    requestID: modelRequestID,
+                    providerID: ctx.model.providerID,
+                    modelID: ctx.model.id,
+                    firstContent: ctx.streamProgress.firstContent,
+                    finishStep: ctx.streamProgress.finishStep,
+                    finish: ctx.streamProgress.finish,
+                    finishEvent: ctx.streamProgress.finishEvent,
+                    toolState: ctx.streamProgress.toolState,
+                    committed: ctx.streamProgress.committed,
+                    exceptionType: StreamIncomplete.errorType(error),
+                  }
+                  if (aborted) {
+                    incompleteOutcome = { retrying: false, recoveryResult: "cancelled" }
+                    return false
+                  }
+                  if (ctx.streamProgress.committed) {
+                    incompleteOutcome = { retrying: false, recoveryResult: "blocked_progress" }
+                    return false
+                  }
+                  if (streamIncompleteRetries >= SessionRetry.STREAM_INCOMPLETE_MAX_RETRIES) {
+                    incompleteOutcome = { retrying: false, recoveryResult: "exhausted" }
+                    return false
+                  }
+                  streamIncompleteRetries += 1
+                  incompleteOutcome = { retrying: true, recoveryResult: "retry" }
+                  return true
+                },
                 set: (info) => {
                   // 重试等待期：模型仍在“使用中”，只是排队等下一次尝试。
                   if (activeModelRequestID) ModelStatus.track.retrying(activeModelRequestID, info.attempt, instanceCtx)
@@ -1049,6 +1107,32 @@ export const layer: Layer.Layer<
                     next: info.next,
                   })
                 },
+              }),
+            ),
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                if (!incomplete) return
+                const outcome = incompleteOutcome ?? { retrying: false, recoveryResult: "unknown" }
+                let recoveryResult = outcome.recoveryResult
+                if (Exit.isSuccess(exit)) {
+                  if (outcome.retrying) {
+                    recoveryResult =
+                      !ctx.assistantMessage.error &&
+                      ctx.assistantMessage.finish !== "error" &&
+                      ctx.streamProgress.finish
+                        ? "recovered"
+                        : "unconfirmed"
+                  }
+                } else if (Cause.hasInterruptsOnly(exit.cause)) {
+                  recoveryResult = "cancelled"
+                } else if (outcome.retrying) {
+                  recoveryResult = MessageV2.StreamIncompleteError.isInstance(parse(Cause.squash(exit.cause)))
+                    ? "exhausted"
+                    : "failed"
+                }
+                StreamIncomplete.log(slog, incomplete, { retrying: outcome.retrying, recoveryResult })
+                incomplete = undefined
+                incompleteOutcome = undefined
               }),
             ),
             Effect.catch(halt),

@@ -9,11 +9,13 @@ export interface ErrorInput {
   code?: string
   name?: string
   aborted?: boolean
+  cause?: ErrorInput
 }
 
 export type Classification =
   | { kind: "ignore" }
   | { kind: "network"; reasonCode: "NETWORK_ERROR" }
+  | { kind: "stream_incomplete"; reasonCode: "STREAM_INCOMPLETE" }
   | { kind: "timeout"; reasonCode: "REQUEST_TIMEOUT" }
   | {
       kind: "definitive"
@@ -49,6 +51,8 @@ const NETWORK_MESSAGE =
   /fetch failed|failed to fetch|network[-_\s]?error|getaddrinfo|econnrefused|econnreset|enotfound|eai_again|socket hang up|connection (?:refused|reset|lost)|offline|proxy/i
 
 const TIMEOUT_MESSAGE = /timeout|timed out|time out/i
+
+const STREAM_INCOMPLETE_MESSAGE = /Response stream ended without a finish reason\.?/i
 
 const QUOTA_MESSAGE = /insufficient[_\s-]?quota|quota (?:exceeded|exhausted)|billing|credit balance|usage limit|freeusagelimit|account_rate_limit/i
 
@@ -99,12 +103,22 @@ export function retryAfterMs(headers: Record<string, string> | undefined, now = 
  * (`{ name, data }`), plain `Error`s and fetch/undici failures.
  */
 export function extract(error: unknown): ErrorInput {
+  return extractCause(error, 0, new Set())
+}
+
+function extractCause(error: unknown, depth: number, seen: Set<object>): ErrorInput {
   if (!error || typeof error !== "object") return { message: String(error) }
+  if (depth > 5 || seen.has(error)) return {}
+  seen.add(error)
   const value = error as Record<string, any>
   const data = (value.data && typeof value.data === "object" ? value.data : undefined) as Record<string, any> | undefined
-  const cause = (value.cause && typeof value.cause === "object" ? value.cause : undefined) as
-    | Record<string, any>
-    | undefined
+  const rawCause =
+    value.cause && typeof value.cause === "object"
+      ? value.cause
+      : data?.cause && typeof data.cause === "object"
+        ? data.cause
+        : undefined
+  const cause = rawCause ? extractCause(rawCause, depth + 1, seen) : undefined
   const aborted =
     value.name === "AbortError" ||
     (typeof DOMException !== "undefined" && value instanceof DOMException && value.name === "AbortError")
@@ -117,19 +131,14 @@ export function extract(error: unknown): ErrorInput {
     responseHeaders: (value.responseHeaders ?? data?.responseHeaders) as Record<string, string> | undefined,
     code: typeof value.code === "string" ? value.code : typeof cause?.code === "string" ? cause.code : undefined,
     aborted: aborted || ABORT_NAMES.has(String(value.name)),
+    ...(cause ? { cause } : {}),
   }
 }
 
-/**
- * Classify a failure. The classification drives both the health dimension
- * (does it count towards consecutive failures, is it definitive) and the
- * reason shown to the user.
- */
-export function classify(input: ErrorInput, now = Date.now()): Classification {
+function explicit(input: ErrorInput, now: number): Classification | undefined {
   if (input.aborted || (input.name !== undefined && ABORT_NAMES.has(input.name))) return { kind: "ignore" }
 
   const message = `${input.message ?? ""} ${input.responseBody ?? ""}`
-
   if (input.code && NETWORK_CODES.has(input.code)) return { kind: "network", reasonCode: "NETWORK_ERROR" }
   if (input.code && TIMEOUT_CODES.has(input.code)) return { kind: "timeout", reasonCode: "REQUEST_TIMEOUT" }
 
@@ -137,17 +146,16 @@ export function classify(input: ErrorInput, now = Date.now()): Classification {
     case 401:
       return { kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" }
     case 403:
-      // 明确凭据问题 → 账号级鉴权失败；明确模型权限问题 → 模型级确定性错误。
       if (AUTH_MESSAGE.test(message)) return { kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" }
       if (MODEL_ACCESS_MESSAGE.test(message)) {
         return { kind: "definitive", reasonCode: "MODEL_ACCESS_DENIED", scope: "model" }
       }
-      return { kind: "transient", reasonCode: "PROVIDER_ERROR_TRANSIENT" }
+      break
     case 404:
       if (MODEL_MISSING_MESSAGE.test(message)) {
         return { kind: "definitive", reasonCode: "MODEL_NOT_FOUND", scope: "model" }
       }
-      return { kind: "transient", reasonCode: "PROVIDER_ERROR_TRANSIENT" }
+      break
     case 402:
       return { kind: "definitive", reasonCode: "QUOTA_EXHAUSTED", scope: "account" }
     case 408:
@@ -162,16 +170,39 @@ export function classify(input: ErrorInput, now = Date.now()): Classification {
       }
   }
 
-  if (input.statusCode !== undefined && input.statusCode >= 500) {
-    if (BUSY_MESSAGE.test(message)) return { kind: "busy", reasonCode: "PROVIDER_BUSY" }
-    return { kind: "transient", reasonCode: "PROVIDER_ERROR_TRANSIENT" }
-  }
-
+  if (input.statusCode !== undefined && input.statusCode >= 500 && BUSY_MESSAGE.test(message))
+    return { kind: "busy", reasonCode: "PROVIDER_BUSY" }
+  if (AUTH_MESSAGE.test(message)) return { kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" }
+  if (MODEL_ACCESS_MESSAGE.test(message)) return { kind: "definitive", reasonCode: "MODEL_ACCESS_DENIED", scope: "model" }
   if (QUOTA_MESSAGE.test(message)) return { kind: "definitive", reasonCode: "QUOTA_EXHAUSTED", scope: "account" }
   if (BUSY_MESSAGE.test(message)) return { kind: "busy", reasonCode: "PROVIDER_BUSY" }
   if (TIMEOUT_MESSAGE.test(message)) return { kind: "timeout", reasonCode: "REQUEST_TIMEOUT" }
   if (isConnectionReset(input) || NETWORK_MESSAGE.test(message)) return { kind: "network", reasonCode: "NETWORK_ERROR" }
+  if (input.cause) return explicit(input.cause, now)
+  return undefined
+}
 
+function hasStreamIncomplete(input: ErrorInput): boolean {
+  if (STREAM_INCOMPLETE_MESSAGE.test(`${input.message ?? ""} ${input.responseBody ?? ""}`)) return true
+  return input.cause ? hasStreamIncomplete(input.cause) : false
+}
+
+function hasTransientStatus(input: ErrorInput): boolean {
+  if (input.statusCode === 403 || input.statusCode === 404 || (input.statusCode !== undefined && input.statusCode >= 500))
+    return true
+  return input.cause ? hasTransientStatus(input.cause) : false
+}
+
+/**
+ * Classify a failure. The classification drives both the health dimension
+ * (does it count towards consecutive failures, is it definitive) and the
+ * reason shown to the user.
+ */
+export function classify(input: ErrorInput, now = Date.now()): Classification {
+  const resolved = explicit(input, now)
+  if (resolved) return resolved
+  if (hasStreamIncomplete(input)) return { kind: "stream_incomplete", reasonCode: "STREAM_INCOMPLETE" }
+  if (hasTransientStatus(input)) return { kind: "transient", reasonCode: "PROVIDER_ERROR_TRANSIENT" }
   return { kind: "unknown", reasonCode: "STATUS_UNKNOWN" }
 }
 

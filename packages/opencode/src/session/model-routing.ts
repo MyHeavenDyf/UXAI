@@ -10,6 +10,7 @@ import { Token } from "@/util/token"
 import { usable } from "./overflow"
 import { isOffVariant, isThinkingVariant, supportsThinking, supportsVariant } from "./model-variant"
 import type { LLM } from "./llm"
+import { StreamIncomplete } from "./stream-incomplete"
 
 export const AUTO = { providerID: "auto", modelID: "auto" } as const
 export const MISSING_CANDIDATES_MESSAGE = "未获取到自动模型候选列表，请重新选择自动模型或手动指定模型后重试。"
@@ -445,7 +446,9 @@ export function recoverable(error: unknown) {
   if (error instanceof IdleTimeout) return true
   const extracted = ModelStatusClassify.extract(error)
   if (extracted.aborted) return false
-  if (ModelStatusClassify.classify(extracted).kind === "definitive") return false
+  const classification = ModelStatusClassify.classify(extracted)
+  if (classification.kind === "ignore" || classification.kind === "definitive") return false
+  if (classification.kind === "stream_incomplete") return true
   if (/content[_ -]?(filter|policy)|safety|refusal/i.test(`${extracted.name ?? ""} ${extracted.message ?? ""}`))
     return false
   if (extracted.statusCode !== undefined) return [429, 502, 503, 504].includes(extracted.statusCode)
@@ -466,8 +469,16 @@ export class Watchdog {
   private lastProgress = 0
   private paused = false
   private activeTools = 0
-  committed = false
   waited = 0
+  progress = StreamIncomplete.progress()
+
+  get committed() {
+    return this.progress.committed
+  }
+
+  set committed(value: boolean) {
+    this.progress.committed = value
+  }
 
   constructor(
     readonly timeout: number,
@@ -534,15 +545,9 @@ export class Watchdog {
         this.assert()
         if (next.done) return
         const event = next.value
+        StreamIncomplete.observe(this.progress, event)
         if (event.type === "error") throw event.error
         if (isProgress(event)) this.reset()
-        // Existing Harness persists these events immediately. Never replace committed fragments.
-        if (
-          ((event.type === "text-delta" || event.type === "reasoning-delta") && event.text.length > 0) ||
-          (event.type === "tool-input-delta" && event.delta.length > 0) ||
-          ["tool-input-start", "tool-call", "finish-step"].includes(event.type)
-        )
-          this.committed = true
         yield event
       }
     } finally {

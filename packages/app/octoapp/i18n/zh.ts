@@ -320,6 +320,7 @@ export const dict = {
   "model.status.reason.notListed": "服务商模型列表中未找到该模型（可能已下线或无权限）",
   "model.status.reason.accessDenied": "没有该模型的访问权限",
   "model.status.reason.providerUnavailable": "服务持续不可达",
+  "model.status.reason.streamIncomplete": "响应流在结束原因到达前中断",
   "model.status.reason.networkError": "无法连接网络，未能检测服务状态",
   "model.status.reason.timeout": "健康检测超时",
   "model.status.reason.transient": "服务商返回临时错误",
