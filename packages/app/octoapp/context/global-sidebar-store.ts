@@ -15,6 +15,7 @@ import type {
 import { createStore, produce } from "solid-js/store"
 import { createSignal } from "solid-js"
 import type { useGlobalSDK } from "./global-sdk"
+import { forgetDraftByDraftId } from "@/utils/draft-queue"
 
 type Section = "pinned" | "scheduled" | "recent"
 
@@ -332,6 +333,7 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
     async function deleteDraft(id: string) {
       const result = await client().drafts.delete({ id })
       if (!result.data) throw new Error("Sidebar draft delete response is empty")
+      forgetDraftByDraftId(id)
       return result.data
     }
 

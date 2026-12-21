@@ -58,15 +58,26 @@ export function useConversationEntry(scope: ConversationScope, routeBase: string
     path ? allProjects().find((project) => project.path === path) ?? sidebar.projectByPath(path) : undefined
 
   const currentTarget = (): NewConversationTarget | undefined => {
-    const directory = server.projects.last() || sidebar.bootstrap()?.defaultProject?.path
-    const project = projectByPath(directory) ?? sidebar.bootstrap()?.defaultProject
-    if (!project && !directory) return undefined
-    return { projectId: project?.id, directory: project?.path ?? directory }
+    const boot = sidebar.bootstrap()
+    const directory = server.projects.last() || boot?.defaultProject?.path
+    if (!directory) return undefined
+    const project = projectByPath(directory)
+    if (project) return { projectId: project.id, directory: project.path }
+    // The directory is a real target (V1 legacy workspace or an index that has
+    // not hydrated yet). Keep its identity; never silently retarget to the
+    // default workspace.
+    return { directory }
   }
 
   const prepare = (target: NewConversationTarget) => {
     const directory = target.directory
     const project = target.projectId ? projectById(target.projectId) : projectByPath(directory)
+    // An explicit project that no longer resolves after the index hydrated was
+    // removed; block instead of falling back to another directory.
+    if (target.projectId && sidebar.bootstrap() && !project) {
+      showOctoToast({ title: "无法新建对话", description: "目标项目不存在或已移除", variant: "error" })
+      return undefined
+    }
     const resolvedDirectory = project?.path ?? directory
     if (!resolvedDirectory) {
       showOctoToast({ title: "无法新建对话", description: "目标项目目录未就绪", variant: "error" })

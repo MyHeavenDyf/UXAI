@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test"
 import {
+  draftQueueStats,
   enqueueDraftSave,
   flushDraft,
   getDraftQueueState,
@@ -232,4 +233,122 @@ test("T34: local snapshot survives a client restart with id/project/group/text/a
   expect((restored?.content as { text: string }).text).toBe("persisted text")
   expect(restored?.attachments[0]).toMatchObject({ filename: "photo.png", path: "/tmp/photo.png" })
   expect(restored?.revision).toBe(3)
+})
+
+test("T44: 1000 saved drafts release full entries and keep revision state bounded", async () => {
+  const saver: DraftSaver = {
+    save: async (input) => ({ id: input.draftId, revision: 1 }),
+  }
+  for (let index = 0; index < 1000; index += 1) {
+    const key = `octo:make:prompt:draft:bulk-${index}`
+    enqueueDraftSave(snapshot(key, `bulk-${index}`, `text ${index}`), saver, 0)
+    await flushDraft(key)
+  }
+  const stats = draftQueueStats()
+  expect(stats.entries).toBe(0)
+  expect(stats.states).toBeGreaterThan(0)
+  expect(stats.states).toBeLessThanOrEqual(256)
+})
+
+test("T45: an evicted draft rehydrates its revision from the local snapshot", async () => {
+  const saver: DraftSaver = {
+    save: async (input) => ({ id: input.draftId, revision: 1 }),
+  }
+  for (let index = 0; index < 300; index += 1) {
+    const key = `octo:make:prompt:draft:evict-${index}`
+    enqueueDraftSave(snapshot(key, `evict-${index}`, `text ${index}`), saver, 0)
+    await flushDraft(key)
+  }
+  const key = "octo:make:prompt:draft:evict-0"
+  expect(getDraftQueueState(key)).toBeUndefined()
+  const stored = readStoredDraft(key)
+  expect(stored?.revision).toBe(1)
+
+  const seenRevisions: Array<number | undefined> = []
+  const nextSaver: DraftSaver = {
+    save: async (input, state) => {
+      seenRevisions.push(state.revision)
+      if (state.revision !== 1) throw { data: { code: "DRAFT_REVISION_CONFLICT" } }
+      return { id: input.draftId, revision: 2 }
+    },
+  }
+  enqueueDraftSave(snapshot(key, "evict-0", "new text", { revision: stored?.revision }), nextSaver, 0)
+  await flushDraft(key)
+  expect(seenRevisions).toEqual([1])
+  expect(getDraftQueueState(key)?.revision).toBe(2)
+  expect((readStoredDraft(key)?.content as { text: string }).text).toBe("new text")
+})
+
+test("T47: attachment sync failure keeps the body revision and retries only attachments", async () => {
+  const key = "octo:make:prompt:draft:sync"
+  setDraftQueueState(key, { revision: 1, persisted: true, conflict: false })
+  let bodySaves = 0
+  let syncCalls = 0
+  let failSync = true
+  const saver: DraftSaver = {
+    save: async (input, state) => {
+      bodySaves += 1
+      expect(state.revision).toBe(1)
+      return { id: input.draftId, revision: 2 }
+    },
+    syncAttachments: async () => {
+      syncCalls += 1
+      if (failSync) throw new Error("attachment sync failed")
+    },
+  }
+  enqueueDraftSave(
+    snapshot(key, "sync-draft", "body text", {
+      revision: 1,
+      persisted: true,
+      attachments: [{ id: "att-1", filename: "photo.png", path: "/tmp/photo.png", status: "done" }],
+    }),
+    saver,
+    0,
+  )
+  await flushDraft(key)
+  expect(bodySaves).toBe(1)
+  expect(syncCalls).toBe(1)
+  expect(getDraftQueueState(key)?.revision).toBe(2)
+  expect(readStoredDraft(key)?.pending).toBe(true)
+
+  failSync = false
+  await flushDraft(key)
+  expect(bodySaves).toBe(1)
+  expect(syncCalls).toBe(2)
+  expect(readStoredDraft(key)?.pending).toBe(false)
+  expect(getDraftQueueState(key)?.revision).toBe(2)
+})
+
+test("T48: edits during a failing attachment sync save the latest snapshot", async () => {
+  const key = "octo:make:prompt:draft:sync-edit"
+  const gate = deferred()
+  let bodySaves = 0
+  let syncCalls = 0
+  const savedTexts: string[] = []
+  const saver: DraftSaver = {
+    save: async (input) => {
+      bodySaves += 1
+      savedTexts.push((input.content as { text: string }).text)
+      return { id: input.draftId, revision: bodySaves }
+    },
+    syncAttachments: async () => {
+      syncCalls += 1
+      if (syncCalls === 1) {
+        await gate.promise
+        throw new Error("attachment sync failed")
+      }
+    },
+  }
+  enqueueDraftSave(snapshot(key, "sync-edit", "old"), saver, 0)
+  const running = flushDraft(key)
+  await Bun.sleep(0)
+  enqueueDraftSave(snapshot(key, "sync-edit", "new"), saver, 0)
+  gate.resolve()
+  await running
+  await flushDraft(key)
+  expect(savedTexts).toEqual(["old", "new"])
+  expect(syncCalls).toBe(2)
+  expect((readStoredDraft(key)?.content as { text: string }).text).toBe("new")
+  expect(readStoredDraft(key)?.pending).toBe(false)
+  expect(getDraftQueueState(key)?.revision).toBe(2)
 })

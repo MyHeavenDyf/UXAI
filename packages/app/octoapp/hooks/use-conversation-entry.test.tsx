@@ -61,16 +61,25 @@ beforeEach(() => {
   localStorage.clear()
 })
 
-function setup(scope: "make" | "insight" = "make") {
+function setup(
+  scope: "make" | "insight" = "make",
+  options?: { bootstrap?: typeof bootstrap | undefined; lastDirectory?: string },
+) {
   const navigateCalls: string[] = []
   const touchCalls: string[] = []
   const recentCalls: string[] = []
   const newConversationCalls: Array<[string, boolean]> = []
-  let lastDirectory = "/tmp/a"
+  let lastDirectory = options?.lastDirectory ?? "/tmp/a"
+  const activeBootstrap = options && "bootstrap" in options ? options.bootstrap : bootstrap
+  const activeProjects = activeBootstrap
+    ? [activeBootstrap.defaultProject, ...activeBootstrap.projects].filter(
+        (item): item is SidebarProject => !!item,
+      )
+    : []
 
   const sidebarSpy = spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue({
-    bootstrap: () => bootstrap,
-    projectByPath: (path: string) => projects.find((item) => item.path === path),
+    bootstrap: () => activeBootstrap,
+    projectByPath: (path: string) => activeProjects.find((item) => item.path === path),
     markProjectRecent: (id: string) => recentCalls.push(id),
   } as never)
   const layoutSpy = spyOn(layoutContext, "useLayout").mockReturnValue({
@@ -259,6 +268,68 @@ test("insight new entry uses the cowork restore flag and the insight route", () 
     })
     expect(h.newConversationCalls.at(-1)).toEqual(["cowork", true])
     expect(h.navigateCalls.at(-1)).toMatch(/^\/insight\?draft=/)
+  } finally {
+    h.restore()
+  }
+})
+
+test("T49: a directory that matches no project does not fall back to the default workspace", () => {
+  const h = setup("make", { lastDirectory: "/tmp/legacy" })
+  try {
+    h.click("new-current")
+    const intent = currentConversationIntent("make")
+    expect(intent).toMatchObject({ mode: "new", directory: "/tmp/legacy" })
+    expect(intent?.projectId).toBeUndefined()
+    expect(h.touchCalls).toEqual(["/tmp/legacy"])
+    expect(h.navigateCalls.at(-1)).toContain("draft=")
+  } finally {
+    h.restore()
+  }
+})
+
+test("T49: an unhydrated project index preserves the current directory", () => {
+  const h = setup("make", { bootstrap: undefined, lastDirectory: "/tmp/legacy" })
+  try {
+    h.click("new-current")
+    const intent = currentConversationIntent("make")
+    expect(intent).toMatchObject({ mode: "new", directory: "/tmp/legacy" })
+    expect(intent?.projectId).toBeUndefined()
+  } finally {
+    h.restore()
+  }
+})
+
+test("T50: V1 compatibility keeps the legacy directory when V2 is disabled for the scope", () => {
+  const h = setup("insight", { lastDirectory: "/tmp/legacy" })
+  try {
+    h.click("new-current")
+    expect(currentConversationIntent("insight")).toMatchObject({
+      mode: "new",
+      directory: "/tmp/legacy",
+    })
+    expect(currentConversationIntent("insight")?.projectId).toBeUndefined()
+  } finally {
+    h.restore()
+  }
+})
+
+test("T51: 50 projects x repeated new entries keep unique drafts without default fallback", () => {
+  const manyProjects = Array.from({ length: 50 }, (_, index) => project(`p-${index}`, `/tmp/p-${index}`))
+  const h = setup("make", {
+    bootstrap: { ...bootstrap, projects: manyProjects },
+    lastDirectory: "/tmp/p-0",
+  })
+  try {
+    const draftIds = new Set<string>()
+    for (let index = 0; index < 100; index += 1) {
+      const directory = `/tmp/p-${index % 50}`
+      h.setLast(directory)
+      h.click("new-current")
+      const intent = currentConversationIntent("make")
+      expect(intent?.directory).toBe(directory)
+      draftIds.add(intent?.draftId ?? "")
+    }
+    expect(draftIds.size).toBe(100)
   } finally {
     h.restore()
   }

@@ -109,6 +109,7 @@ import {
   flushDraft,
   getDraftQueueState,
   markDraftConflict,
+  releaseDraft,
   setDraftQueueState,
   type DraftSaver,
   type DraftSnapshot,
@@ -116,6 +117,8 @@ import {
 import { useConversationEntry } from "@/hooks/use-conversation-entry"
 import { mapSessionToGroupWithRetry } from "@/utils/session-group-retry"
 import { resolveConversationSendTarget } from "@/utils/conversation-send-target"
+import { createComposerSendGuard } from "@/utils/conversation-send-snapshot"
+import { restoreDraftParts } from "@/utils/draft-restore"
 import { getMappingStore } from "@/hooks/use-session-groups"
 import { DialogPreviewUnavailable } from "./components/dialog-preview-unavailable"
 import { directoryHeader } from "@/utils/headers"
@@ -269,6 +272,10 @@ function sidebarErrorInfo(error: unknown) {
     }
   }
   return { code: undefined, message: error instanceof Error ? error.message : String(error) }
+}
+
+function isDraftMissingError(error: unknown) {
+  return error instanceof Error && error.message === "Sidebar draft response is empty"
 }
 
 let lastMakeDir: string | undefined
@@ -2565,16 +2572,24 @@ const sessionMessagesLoaded = createMemo(() => {
   function makeDraftSnapshot(target: MakeDraftTarget, doc: any, atts: Attachment[]): DraftSnapshot {
     const text = serverDraftText(doc)
     const stored = atts.filter((a) => a.status === "done").map(serializeAttachment)
+    const key = draftStorageKey(target)
+    const state = getDraftQueueState(key)
+    // Only parse localStorage when the lightweight queue state no longer has
+    // the revision (e.g. it was evicted by the bounded cache).
+    const local = state?.revision === undefined ? readStoredDraft(key) : undefined
     return {
-      key: draftStorageKey(target),
+      key,
       scope: "make",
       draftId: target.draftId,
       sessionId: target.sessionId,
       projectId: target.projectId,
       groupId: target.groupId,
       directory: target.directory,
-      revision: getDraftQueueState(draftStorageKey(target))?.revision,
-      persisted: getDraftQueueState(draftStorageKey(target))?.persisted,
+      // The queue releases full entries after a save; fall back to the local
+      // snapshot's revision so re-editing an evicted draft cannot send an
+      // undefined baseRevision (which the server treats as a conflict).
+      revision: state?.revision ?? local?.revision,
+      persisted: state?.persisted ?? (local?.revision !== undefined),
       content: { text, files: [], doc },
       previewText: text.slice(0, 200),
       nonEmpty: text.trim().length > 0 || stored.length > 0,
@@ -2634,8 +2649,12 @@ const sessionMessagesLoaded = createMemo(() => {
         baseRevision: state.revision,
         nonEmpty: snapshot.nonEmpty,
       })
-      await syncServerAttachments(snapshot, saved.id)
+      // The body revision is recorded by the queue before attachments sync, so
+      // an attachment failure never re-saves the body with a stale revision.
       return { id: saved.id, revision: Number(saved.revision) }
+    },
+    syncAttachments: async (snapshot) => {
+      await syncServerAttachments(snapshot, snapshot.draftId)
     },
     onConflict: () => {
       showOctoToast({
@@ -2668,6 +2687,8 @@ const sessionMessagesLoaded = createMemo(() => {
     })
     requestAnimationFrame(() => {
       if (currentTarget !== target) return
+      // Do not let the deferred restore overwrite input typed after the load.
+      if (prompt() !== text || promptDoc() !== doc) return
       const ref = proseMirrorRef1?.isAlive()
         ? proseMirrorRef1
         : proseMirrorRef2?.isAlive()
@@ -2696,21 +2717,55 @@ const sessionMessagesLoaded = createMemo(() => {
     const seedDoc = target.lastDoc
     const seedAtts = target.lastAttachments
     let draft: Awaited<ReturnType<typeof sidebar.getDraft>> | undefined
+    let draftLoadFailed = false
+    const load = async (id: string) => {
+      try {
+        return await sidebar.getDraft(id)
+      } catch (error) {
+        if (!isDraftMissingError(error)) draftLoadFailed = true
+        return undefined
+      }
+    }
     if (target.explicitDraft && target.draftId) {
-      draft = await sidebar.getDraft(target.draftId).catch(() => undefined)
-      if (!draft && target.sessionId) {
-        const list = await sidebar
-          .listDrafts({ scope: "make", sessionId: target.sessionId, includeEmpty: true, limit: 1 })
-          .catch(() => undefined)
-        if (list?.items[0]) draft = await sidebar.getDraft(list.items[0].id).catch(() => undefined)
+      draft = await load(target.draftId)
+      if (!draft && !draftLoadFailed && target.sessionId) {
+        try {
+          const list = await sidebar.listDrafts({ scope: "make", sessionId: target.sessionId, includeEmpty: true, limit: 1 })
+          if (list?.items[0]) draft = await load(list.items[0].id)
+        } catch (error) {
+          if (!isDraftMissingError(error)) draftLoadFailed = true
+        }
       }
     } else if (target.sessionId) {
-      const list = await sidebar
-        .listDrafts({ scope: "make", sessionId: target.sessionId, includeEmpty: true, limit: 1 })
-        .catch(() => undefined)
-      if (list?.items[0]) draft = await sidebar.getDraft(list.items[0].id).catch(() => undefined)
+      try {
+        const list = await sidebar.listDrafts({ scope: "make", sessionId: target.sessionId, includeEmpty: true, limit: 1 })
+        if (list?.items[0]) draft = await load(list.items[0].id)
+      } catch (error) {
+        if (!isDraftMissingError(error)) draftLoadFailed = true
+      }
     }
     if (!alive()) return
+
+    if (!draft && draftLoadFailed) {
+      // A server failure is not "the draft does not exist": keep the local
+      // snapshot, show the failure, and do not auto-save over the server copy.
+      target.loading = false
+      target.blocked = false
+      const key = draftStorageKey(target)
+      const local = readStoredDraft(key)
+      if (local) {
+        const doc = local.content.doc ?? (local.content.text ? docJSONFromPlainText(local.content.text) : undefined)
+        applyDraftContent(target, doc, local.content.text, local.attachments.map(restoreAttachment))
+      } else {
+        applyDraftContent(target, undefined, "", [])
+      }
+      showOctoToast({
+        title: "草稿加载失败",
+        description: "已保留本地草稿，请稍后重试",
+        variant: "error",
+      })
+      return
+    }
 
     if (draft && draft.scope !== "make") draft = undefined
 
@@ -2792,23 +2847,23 @@ const sessionMessagesLoaded = createMemo(() => {
         }
       }
 
-      let doc: any
-      let text = ""
-      let atts: Attachment[] = []
-      if (useLocal && local) {
-        doc = local.content.doc
-        text = local.content.text
-        atts = local.attachments.map(restoreAttachment)
-        if (!doc && text) doc = docJSONFromPlainText(text)
-      } else if (serverDoc) {
-        doc = serverDoc
-        text = serverText
-        atts = serverAtts
-      } else if (serverText) {
-        doc = docJSONFromPlainText(serverText)
-        text = serverText
-        atts = serverAtts
-      }
+      const restored = restoreDraftParts({
+        useLocal,
+        local: local
+          ? {
+              doc: local.content.doc,
+              text: local.content.text,
+              attachments: local.attachments.map(restoreAttachment),
+            }
+          : undefined,
+        serverDoc,
+        serverText,
+        serverAttachments: serverAtts,
+        fromText: (value) => docJSONFromPlainText(value),
+      })
+      const doc = restored.doc
+      const text = restored.text
+      const atts = restored.attachments
       applyDraftContent(target, doc, text, atts)
       target.loading = false
       target.blocked = false
@@ -2880,6 +2935,9 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   function switchDraftTarget(seed: Omit<MakeDraftTarget, "generation" | "loading" | "blocked" | "lastDoc" | "lastAttachments">) {
+    // A send belonging to the previous draft must not keep the new draft's
+    // composer disabled while it finishes in the background.
+    setSending(false)
     const old = currentTarget
     if (old) {
       const doc = promptDoc()
@@ -3029,12 +3087,15 @@ const sessionMessagesLoaded = createMemo(() => {
    * for the rest of the async send, so switching projects mid-flight cannot
    * retarget the session or its artifacts.
    */
-  async function resolveSendTarget(): Promise<
+  async function resolveSendTarget(
+    target: MakeDraftTarget | undefined = currentTarget,
+    currentDirectory: string = sdk.directory,
+  ): Promise<
     { directory: string; projectId?: string; groupId?: string; draftId?: string } | undefined
   > {
     const result = await resolveConversationSendTarget({
-      target: currentTarget,
-      currentDirectory: sdk.directory,
+      target,
+      currentDirectory,
       projectByPath: (path) => sidebar.projectByPath(path),
       probeProject: (id) => sidebar.probeProject(id),
       hasProjectIndex: !!sidebar.bootstrap(),
@@ -5410,14 +5471,25 @@ const sessionMessagesLoaded = createMemo(() => {
     designSystem?: string,
     attachmentSnapshot?: Attachment[],
     directoryOverride?: string,
+    shouldApply?: () => boolean,
+    agentOverride?: string,
+    skillCallsOverride?: ToolCallInfo[],
   ) {
     try {
+      const owns = () => shouldApply?.() ?? true
+      const agent =
+        agentOverride ??
+        (sessionId === activePlanSessionId()
+          ? "octo_make_plan"
+          : sessionId === activePatternSessionId()
+            ? "ict_pattern"
+            : "octo_make")
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
       const selections = mentions ?? []
       // 设计规划模式:目标会话是规划子会话。skill 不在规划会话执行(octo_make_plan 已禁用 skill),
       // 暂存进 handoff,等 [confirm-plan] 确认后在主会话(octo_make)统一执行。
-      const inPlanSession = sessionId === activePlanSessionId()
+      const inPlanSession = agent === "octo_make_plan"
       const planSkillStash: Array<{ name: string; label: string }> = []
       const baseDir = directoryOverride ?? projectDir()
       const api = getDesktopApi()
@@ -5454,7 +5526,7 @@ const sessionMessagesLoaded = createMemo(() => {
             const newPath = [uploadsDir, candidate].join(sep)
             await api.renameFile!(p, newPath)
             const ref = proseMirrorRef1 ?? proseMirrorRef2
-            ref?.updateMentionPath?.(sel.id ?? sel.name, newPath)
+            if (owns()) ref?.updateMentionPath?.(sel.id ?? sel.name, newPath)
             sel.path = newPath
           } catch (err) {
             console.warn("[octo:make] upload-move failed, keep tmps path", { name: sel.name, path: p, err })
@@ -5495,7 +5567,7 @@ const sessionMessagesLoaded = createMemo(() => {
       console.log("[sendMessage] processedText:", processedText)
       
       // Clear mention selections after processing
-      setMentionSelections([])
+      if (owns()) setMentionSelections([])
       
       const done = (attachmentSnapshot ?? attachments()).filter(a => a.status === "done")
 
@@ -5516,7 +5588,7 @@ const sessionMessagesLoaded = createMemo(() => {
               pendingFailed.push(a.filename)
             }
           }))
-          if (movedPaths.size > 0) {
+          if (movedPaths.size > 0 && owns()) {
             setAttachments(prev => prev.map(x => movedPaths.has(x.id) ? { ...x, path: movedPaths.get(x.id)!, source: 'local' as const } : x))
           }
           if (pendingFailed.length > 0) {
@@ -5540,7 +5612,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
       // 附件已快照到 fileParts/localManifest，立即清空 UI；
       // 否则要等 await session.prompt 完成才会清空，造成"附件要等模型回复完成才消失"的现象
-      setAttachments([])
+      if (owns()) setAttachments([])
 
       // ── Artifact folder context（无论命令还是 prompt 路径，都在最开头注入） ──
       // 规划子会话不注入:octo_make_plan 不产文件(write/edit 均 deny),code 工作区的
@@ -5696,9 +5768,7 @@ const sessionMessagesLoaded = createMemo(() => {
           }
           
           // 记录发送开始时间（每次命令前重新设置，支持多 skill chip 逐条追踪）
-          // 使用 params.id ?? sessionId 作为 key：plan 子 session 时 params.id 是父 session，
-          // 与 busy→idle 读取端一致
-          messageTimingMap.set(params.id ?? sessionId, {
+          messageTimingMap.set(sessionId, {
             startTime: Date.now(),
             inputText: (fullDisplayText || text).slice(0, 30)
           })
@@ -5708,7 +5778,7 @@ const sessionMessagesLoaded = createMemo(() => {
             sessionID: sessionId,
             command: seg.cmd,
             arguments: seg.args,
-            agent: sessionId === activePlanSessionId() ? "octo_make_plan" : "octo_make",
+            agent,
             model: modelStr,
             variant: modelKey.variant,
             parts: cmdParts.length > 0 ? cmdParts : undefined,
@@ -5716,8 +5786,8 @@ const sessionMessagesLoaded = createMemo(() => {
           if (!ok) failedCmds.push(seg.cmd)
         }
 
-        setAttachments([])
-        if (failedCmds.length > 0) {
+        if (owns()) setAttachments([])
+        if (failedCmds.length > 0 && owns()) {
           restoreComposerText(failedCmds.map((cmd) => `/${cmd}`).join(" ") + (cleanPrompt ? ` ${cleanPrompt}` : ""))
         }
         // 命令已自包含执行（含技能命令流式跑回复）= 发送成功；失败命令已由上方
@@ -5729,7 +5799,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
       let promptText = processedText
 
-      const loadedSkills = skillToolCalls()
+      const loadedSkills = skillCallsOverride ?? skillToolCalls()
       if (loadedSkills.length > 0) {
         const skillPrefix = loadedSkills
           .filter(call => call.status === "done" && call.output)
@@ -5742,7 +5812,7 @@ const sessionMessagesLoaded = createMemo(() => {
           .join("\n")
         
         promptText = skillPrefix + "\n" + processedText
-        setSkillToolCalls([])
+        if (owns()) setSkillToolCalls([])
       }
 
       // Artifact folder injection（使用前面已构建的 artifactFolderPrefix）
@@ -5765,7 +5835,7 @@ const sessionMessagesLoaded = createMemo(() => {
         : null
       
       if (!modelKey) {
-        setAttachments([])
+        if (owns()) setAttachments([])
         return
       }
       tracker.interaction({
@@ -5782,9 +5852,7 @@ const sessionMessagesLoaded = createMemo(() => {
       parts.push(...fileParts)
       
       // 记录发送开始时间
-      // 使用 params.id ?? sessionId 作为 key：plan 子 session 时 params.id 是父 session，
-      // 与 busy→idle 读取端一致
-      messageTimingMap.set(params.id ?? sessionId, {
+      messageTimingMap.set(sessionId, {
         startTime: Date.now(),
         inputText: text.slice(0, 30)
       })
@@ -5796,7 +5864,7 @@ const sessionMessagesLoaded = createMemo(() => {
       void sdk.client.session.prompt({
         messageID: await prepareDelivery(sessionId, baseDir),
         sessionID: sessionId,
-        agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : "octo_make",
+        agent,
         ...getModelRequest(modelKey),
         parts,
       }).catch(err => {
@@ -5815,7 +5883,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // 不在此清空附件：session.prompt 是 streaming API，await 在 stream 完成才 resolve。
       // 附件已在 sendMessage 开头（约 2223 行）快照后立即清空，此处再清会误清
       // "streaming 期间用户添加的新附件"。失败时也保留附件便于用户重试。
-      requestAnimationFrame(() => autoScroll.forceScrollToBottom())
+      if (owns()) requestAnimationFrame(() => autoScroll.forceScrollToBottom())
       return true
     } catch (err) {
       console.error("[MakePage] prompt failed", err)
@@ -5826,18 +5894,50 @@ const sessionMessagesLoaded = createMemo(() => {
 
   /** 提交 prompt：自动创建 session → 发送消息 */
   async function handleSubmit() {
-    // 基于 hasSessionView() 选择正确的编辑器（与渲染逻辑一致）
-    let text: string
-    let mentions: MentionAttrs[]
-
-    if (hasSessionView()) {
-      text = proseMirrorRef2?.getText?.() || ""
-      mentions = proseMirrorRef2?.getMentions?.() || []
-    } else {
-      text = proseMirrorRef1?.getText?.() || ""
-      mentions = proseMirrorRef1?.getMentions?.() || []
+    const readComposer = () => {
+      if (hasSessionView()) {
+        return { text: proseMirrorRef2?.getText?.() || "", mentions: proseMirrorRef2?.getMentions?.() || [] }
+      }
+      return { text: proseMirrorRef1?.getText?.() || "", mentions: proseMirrorRef1?.getMentions?.() || [] }
     }
-    
+    const composer = readComposer()
+    const rawText = composer.text
+    let text = composer.text
+    let mentions = composer.mentions
+
+    // Capture the complete send snapshot before the first await. All later
+    // reads use these values; the live draft may have switched meanwhile.
+    const sendDraft = currentTarget
+      ? {
+          draftId: currentTarget.draftId,
+          generation: currentTarget.generation,
+          sessionId: currentTarget.sessionId,
+          projectId: currentTarget.projectId,
+          groupId: currentTarget.groupId,
+          directory: currentTarget.directory,
+          explicit: currentTarget.explicit,
+          explicitDraft: currentTarget.explicitDraft,
+          loading: currentTarget.loading,
+          blocked: currentTarget.blocked,
+        }
+      : undefined
+    const draftIdentity = sendDraft
+      ? { draftId: sendDraft.draftId, generation: sendDraft.generation, sessionId: sendDraft.sessionId }
+      : undefined
+    const attachmentSnapshot = attachments().slice()
+    const docSnapshot = promptDoc()
+    const skillCallsSnapshot = skillToolCalls()
+    const currentDirectory = sdk.directory
+
+    if (sendDraft?.loading || sendDraft?.blocked) {
+      showOctoToast({
+        title: "发送失败",
+        description: "草稿仍在加载或目标项目不可用，请稍后重试",
+        variant: "error",
+      })
+      return
+    }
+
     // 注入 specSelector 的 skill
     const specName = selectedSpecName()
     const specDisplay = selectedSpecDisplay()
@@ -5862,7 +5962,7 @@ const sessionMessagesLoaded = createMemo(() => {
     
     if (effectiveBusy() || !activeModelKey()) return
 
-    if (hasImageAttachments() && !ensureMultimodalModel()) {
+    if (attachmentSnapshot.some(a => a.mime?.startsWith("image/")) && !ensureMultimodalModel()) {
       showOctoToast({ title: "当前模型不支持图像输入", description: "请手动切换到支持多模态的模型", variant: "error" })
       return
     }
@@ -5879,62 +5979,103 @@ const sessionMessagesLoaded = createMemo(() => {
     const patternSubSid = activePatternSessionId() && patternSubParentSessionId() === params.id ? activePatternSessionId() : null
     const submitSessionId = planSid || patternSubSid || params.id
 
-    // Resolve and validate the new-session target before clearing the composer
-    // or creating anything. The resolved directory is captured for the entire
-    // async send; later global project changes cannot retarget it.
+    const guard = createComposerSendGuard({
+      snapshot: draftIdentity,
+      snapshotText: rawText,
+      snapshotAttachments: attachmentSnapshot,
+      readDraft: () => currentTarget,
+      readComposer: () => ({ text: readComposer().text, attachments: attachments() }),
+      disposed: () => draftDisposed,
+    })
+    const stillSameDraft = guard.stillSameDraft
+    const canTakeOver = guard.canTakeOver
+    const ownsAttachments = guard.ownsAttachments
+
+    setSending(true)
     let sendTarget: { directory: string; projectId?: string; groupId?: string; draftId?: string } | undefined
     if (!submitSessionId) {
-      setSending(true)
-      sendTarget = await resolveSendTarget()
+      const ns = groupsCtx?.namespace ?? "make"
+      // Consume the pending group synchronously for the captured draft; doing
+      // it after the await could steal the group of the draft switched to.
+      const pendingGroup = sendDraft?.directory
+        ? consumePendingGroup(ns, sendDraft.directory, groupsCtx?.groups ?? [])
+        : null
+      sendTarget = await resolveSendTarget(sendDraft, currentDirectory)
       if (!sendTarget) {
-        setSending(false)
+        if (stillSameDraft()) setSending(false)
         return
       }
-      const ns = groupsCtx?.namespace ?? "make"
-      const fallbackGroupId = consumePendingGroup(ns, sendTarget.directory, groupsCtx?.groups ?? [])
-      clearPendingGroup(ns)
-      sendTarget = { ...sendTarget, groupId: sendTarget.groupId ?? fallbackGroupId ?? undefined }
+      sendTarget = { ...sendTarget, groupId: sendTarget.groupId ?? pendingGroup ?? undefined }
     }
-    setSending(true)
-    setPrompt("")
-    if (shouldStartInitialPlan) clearPlanComposerCapsule()
-    if (shouldStartPatternPage) setPatternPageCapsule(false)
-    setPatternUserInput(text.replace(/^[\s\S]*?---\n/, "").trim())
-    proseMirrorRef1?.clear()
-    proseMirrorRef2?.clear()
-    // 新建 session 时立即清除规划子 session 状态，防止旧 plan 会话的 SID 泄漏到新会话
-    if (!params.id) {
-      setActivePlanSessionId(null)
-      setPlanParentSessionId(null)
-      setChildSessionIDs(new Set<string>())
-      loadedChildSessions.clear()
+
+    // Only clear the composer when the user is still on the same draft and has
+    // not typed new content while the target was resolving.
+    if (canTakeOver()) {
+      setPrompt("")
+      if (shouldStartInitialPlan) clearPlanComposerCapsule()
+      if (shouldStartPatternPage) setPatternPageCapsule(false)
+      setPatternUserInput(text.replace(/^[\s\S]*?---\n/, "").trim())
+      proseMirrorRef1?.clear()
+      proseMirrorRef2?.clear()
+      // 新建 session 时立即清除规划子 session 状态，防止旧 plan 会话的 SID 泄漏到新会话
+      if (!params.id) {
+        setActivePlanSessionId(null)
+        setPlanParentSessionId(null)
+        setChildSessionIDs(new Set<string>())
+        loadedChildSessions.clear()
+      }
+      // patternPage 模式：记录用户输入用于后续 Phase 2 拼装
+      if (patternSubSid) {
+        setPatternUserInput(text)
+        if (params.id) localStorage.setItem(PATTERN_SUB_USER_INPUT_LS + params.id, text)
+      }
+      guard.markCleared()
     }
-    // patternPage 模式：记录用户输入用于后续 Phase 2 拼装
-    if (patternSubSid) {
-      setPatternUserInput(text)
-      if (params.id) localStorage.setItem(PATTERN_SUB_USER_INPUT_LS + params.id, text)
+
+    const restoreAfterFailure = () => {
+      if (stillSameDraft()) {
+        if (!guard.wasCleared()) return
+        const now = readComposer()
+        if (now.text.trim().length > 0) return
+        restoreComposerText(text)
+        if (attachments().length === 0) setAttachments(attachmentSnapshot)
+        return
+      }
+      if (!sendDraft) return
+      // Persist the failed content back to the original draft without touching
+      // the draft the user switched to.
+      const doc = docSnapshot ?? (rawText ? docJSONFromPlainText(rawText) : undefined)
+      const failedTarget: MakeDraftTarget = {
+        ...sendDraft,
+        loading: false,
+        blocked: false,
+        lastDoc: doc,
+        lastAttachments: attachmentSnapshot,
+      }
+      enqueueDraftSave(makeDraftSnapshot(failedTarget, doc, attachmentSnapshot), draftSaver, 0)
     }
+
+    let sendAttachments = attachmentSnapshot
     try {
-      const targetDir = sendTarget?.directory ?? sdk.directory
+      const targetDir = sendTarget?.directory ?? sendDraft?.directory ?? currentDirectory
       let sid = submitSessionId
-      let attachmentSnapshot: Attachment[] | undefined
       if (!sid) {
         const dir = targetDir
         if (!dir) {
-          restoreComposerText(text)
+          restoreAfterFailure()
           showOctoToast({ title: "发送失败", description: "项目目录未就绪，请重新选择项目目录", variant: "error" })
           return
         }
         const result = await sdk.client.session.create({ directory: dir, agent: "octo_make" })
         const session = result.data as Session | undefined
         if (!session) {
-          restoreComposerText(text)
+          restoreAfterFailure()
           showOctoToast({ title: "发送失败", description: "创建会话失败，请稍后重试", variant: "error" })
           return
         }
 
         // 新建对话并发送首条消息：重置中/右分栏比例为默认 0.5
-        ml.setCRatio(MAKE_CRATIO_DEFAULT)
+        if (stillSameDraft()) ml.setCRatio(MAKE_CRATIO_DEFAULT)
 
         if (sendTarget?.groupId) bindNewSessionGroup(session.id, sendTarget.groupId, dir)
 
@@ -5948,7 +6089,7 @@ const sessionMessagesLoaded = createMemo(() => {
             ? `请分析以下用户需求，提取有用信息填写到策略表单字段中：\n\n${userInput}`
             : "请分析当前会话上下文，提取有用信息填写到策略表单字段中。"
 
-          await movePendingUploadsToSession(session.id, targetDir)
+          sendAttachments = await movePendingUploadsToSession(session.id, targetDir, attachmentSnapshot)
           await moveAssetsConfigToSession(session.id, targetDir)
 
           const planResult = await sdk.client.session.create({
@@ -5959,37 +6100,38 @@ const sessionMessagesLoaded = createMemo(() => {
           const childSession = planResult.data as Session | undefined
           if (!childSession) throw new Error("Failed to create plan session")
 
-          _enteringPlan = true
-          setChildSessionIDs((prev) => {
-            const next = new Set(prev)
-            next.add(childSession.id)
-            return next
-          })
-          setPlanChildSessionIDs((prev) => {
-            const next = new Set(prev)
-            next.add(childSession.id)
-            return next
-          })
-          setActivePlanSessionId(childSession.id)
-          setPlanParentSessionId(session.id)
-          setPlanEndedForSession(null)
-          setPlanEndedMap(prev => ({ ...prev, [session.id]: false }))
-          localStorage.removeItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + session.id)
-          setPlanChildSessionIDs((prev) => { const next = new Set(prev); next.add(childSession.id); return next })
           localStorage.setItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + session.id, childSession.id)
           _planChildSessionCache[session.id] = childSession.id
           savePlanSkillHandoff(session.id, childSession.id, skills)
-          setResultViewMode("plan")
-          setPlanPhaseMap(prev => ({ ...prev, [session.id]: "strategy" }))
-          setUserChangedPhase(false)
-          setManualStrategyFormData({})
-          _enteringPlan = false
+          if (stillSameDraft()) {
+            _enteringPlan = true
+            setChildSessionIDs((prev) => {
+              const next = new Set(prev)
+              next.add(childSession.id)
+              return next
+            })
+            setPlanChildSessionIDs((prev) => {
+              const next = new Set(prev)
+              next.add(childSession.id)
+              return next
+            })
+            setActivePlanSessionId(childSession.id)
+            setPlanParentSessionId(session.id)
+            setPlanEndedForSession(null)
+            setPlanEndedMap(prev => ({ ...prev, [session.id]: false }))
+            localStorage.removeItem(PLAN_ENDED_LOCALSTORAGE_PREFIX + session.id)
+            setResultViewMode("plan")
+            setPlanPhaseMap(prev => ({ ...prev, [session.id]: "strategy" }))
+            setUserChangedPhase(false)
+            setManualStrategyFormData({})
+            _enteringPlan = false
+          }
 
           local.session.promote(targetDir, session.id)
           if (!(await syncChildSessionOnce(childSession.id, "plan-create"))) {
             throw new Error("Failed to sync plan session")
           }
-          navigate(`/make/${session.id}`)
+          if (canTakeOver()) navigate(`/make/${session.id}`)
           await sdk.client.session.prompt({
             sessionID: childSession.id,
             agent: "octo_make_plan",
@@ -6007,22 +6149,24 @@ const sessionMessagesLoaded = createMemo(() => {
           const patternChildSession = patternChild.data as Session | undefined
           if (!patternChildSession) throw new Error("创建 Pattern 子会话失败")
           {
-            lastEnrichedPatternMatchMsgId = null
-            lastEnrichedModuleListMsgId = null
-            setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternChildSession.id); return n })
-            setActivePatternSessionId(patternChildSession.id)
-            setPatternSubParentSessionId(session.id)
             localStorage.setItem(PATTERN_SUB_CHILD_LS + session.id, patternChildSession.id)
             _patternSubChildCache[session.id] = patternChildSession.id
             if (userInput2) localStorage.setItem(PATTERN_SUB_USER_INPUT_LS + session.id, userInput2)
-            setPatternSubPhase("match")
-            setPatternMatches(null)
+            if (stillSameDraft()) {
+              lastEnrichedPatternMatchMsgId = null
+              lastEnrichedModuleListMsgId = null
+              setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternChildSession.id); return n })
+              setActivePatternSessionId(patternChildSession.id)
+              setPatternSubParentSessionId(session.id)
+              setPatternSubPhase("match")
+              setPatternMatches(null)
+            }
             if (!(await syncChildSessionOnce(patternChildSession.id, "pattern-create"))) {
               throw new Error("Failed to sync pattern session")
             }
           }
           local.session.promote(targetDir, session.id)
-          navigate(`/make/${session.id}`)
+          if (canTakeOver()) navigate(`/make/${session.id}`)
           if (userInput2) {
             await sdk.client.session.prompt({
               sessionID: patternChildSession.id, agent: "ict_pattern", ...getModelRequest(capturedModelKey),
@@ -6032,11 +6176,10 @@ const sessionMessagesLoaded = createMemo(() => {
           return
         }
 
-        await movePendingUploadsToSession(session.id, targetDir)
-        attachmentSnapshot = attachments()
+        sendAttachments = await movePendingUploadsToSession(session.id, targetDir, attachmentSnapshot)
 
       // 如果用户没有手动选择 spec，检查是否有存量配置
-      if (SPEC_SELECTOR_VISIBLE && !selectedSpecDisplay()) {
+      if (SPEC_SELECTOR_VISIBLE && !specDisplay) {
         const api = getDesktopApi()
         if (api?.getAssetsConfig) {
           try {
@@ -6045,8 +6188,8 @@ const sessionMessagesLoaded = createMemo(() => {
             // 设置显示值和技能名称
             const designSpec = info?.user?.designSpec
             const placeholder = info?.user?.placeholder
-            if (designSpec) setSelectedSpecName(designSpec)
-            if (placeholder) setSelectedSpecDisplay(placeholder)
+            if (designSpec && stillSameDraft()) setSelectedSpecName(designSpec)
+            if (placeholder && stillSameDraft()) setSelectedSpecDisplay(placeholder)
             
             // 保存 sessionJson 到临时文件
             const sessionJson = info?.user?.sessionJson
@@ -6067,10 +6210,10 @@ const sessionMessagesLoaded = createMemo(() => {
       await moveAssetsConfigToSession(session.id, targetDir)
 
       local.session.promote(targetDir, session.id)
-        navigate(`/make/${session.id}`)
+        if (canTakeOver()) navigate(`/make/${session.id}`)
         sid = session.id
       }
-      autoScroll.forceScrollToBottom()
+      if (stillSameDraft()) autoScroll.forceScrollToBottom()
       // 有 session + PatternPage 胶囊：优先复用上一次已结束的 ict_pattern 子 session，
       // 保留会话上下文不清空历史，继续在下面输入输出；首次进入才创建新子 session。
       if (shouldStartPatternPage && sid && !shouldStartInitialPlan) {
@@ -6083,15 +6226,17 @@ const sessionMessagesLoaded = createMemo(() => {
               setChildSessionIDs((prev) => { const n = new Set(prev); n.add(existingChildId); return n })
               void syncChildSessionOnce(existingChildId, "pattern-reuse")
             }
-            setActivePatternSessionId(existingChildId)
-            setPatternSubParentSessionId(sid)
-            setPatternSubPhase("match")
-            setPatternMatches(null)
-            setPatternBlockMatches([])
-            setPatternBlockMatching(false)
+            if (stillSameDraft()) {
+              setActivePatternSessionId(existingChildId)
+              setPatternSubParentSessionId(sid)
+              setPatternSubPhase("match")
+              setPatternMatches(null)
+              setPatternBlockMatches([])
+              setPatternBlockMatching(false)
+            }
             // 不清空 lastEnriched*MsgId：跳过历史中已处理过的旧 <pattern-match>/<module-list>，
             // 仅当 agent 本轮输出新的 match/module-list 时才重新触发匹配弹窗
-            await sendMessage(existingChildId, text, capturedModelKey, mentions, designSystem, undefined, targetDir)
+            await sendMessage(existingChildId, text, capturedModelKey, mentions, designSystem, undefined, targetDir, ownsAttachments, "ict_pattern", skillCallsSnapshot)
           } else {
             // 首次进入：创建新的 ict_pattern 子 session
             lastEnrichedPatternMatchMsgId = null
@@ -6099,28 +6244,42 @@ const sessionMessagesLoaded = createMemo(() => {
             const patternChild = await sdk.client.session.create({ directory: dir2, parentID: sid, agent: "ict_pattern" })
             const patternChildSession = patternChild.data as Session | undefined
             if (patternChildSession) {
-              setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternChildSession.id); return n })
-              setActivePatternSessionId(patternChildSession.id)
-              setPatternSubParentSessionId(sid)
               localStorage.setItem(PATTERN_SUB_CHILD_LS + sid, patternChildSession.id)
               _patternSubChildCache[sid] = patternChildSession.id
-              setPatternSubPhase("match")
-              setPatternMatches(null)
+              if (stillSameDraft()) {
+                setChildSessionIDs((prev) => { const n = new Set(prev); n.add(patternChildSession.id); return n })
+                setActivePatternSessionId(patternChildSession.id)
+                setPatternSubParentSessionId(sid)
+                setPatternSubPhase("match")
+                setPatternMatches(null)
+              }
               void syncChildSessionOnce(patternChildSession.id, "pattern-create")
-              await sendMessage(patternChildSession.id, text, capturedModelKey, mentions, designSystem, undefined, targetDir)
+              await sendMessage(patternChildSession.id, text, capturedModelKey, mentions, designSystem, undefined, targetDir, ownsAttachments, "ict_pattern", skillCallsSnapshot)
             }
           }
         }
       } else {
-        await sendMessage(sid, text, capturedModelKey, mentions, designSystem, attachmentSnapshot, targetDir)
+        const sendAgent = sid === planSid ? "octo_make_plan" : sid === patternSubSid ? "ict_pattern" : "octo_make"
+        const ok = await sendMessage(sid, text, capturedModelKey, mentions, designSystem, sendAttachments, targetDir, ownsAttachments, sendAgent, skillCallsSnapshot)
+        if (!ok) {
+          restoreAfterFailure()
+          return
+        }
+        if (draftIdentity) releaseDraft(draftStorageKey(sendDraft!))
       }
     } catch (err) {
       console.error("[MakePage] handleSubmit failed", err)
-      restoreComposerText(text)
+      restoreAfterFailure()
       showOctoToast({ title: "发送失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" })
     } finally {
-      // 重置 sending：如果是主 session 或 plan 子 session 且未切换，则允许重置
-      if (!submitSessionId || params.id === submitSessionId || (planSid && activePlanSessionId() === planSid) || (patternSubSid && activePatternSessionId() === patternSubSid)) {
+      // 重置 sending：如果仍停留在原草稿/会话，则允许重置。
+      if (
+        !draftIdentity ||
+        stillSameDraft() ||
+        (submitSessionId && params.id === submitSessionId) ||
+        (planSid && activePlanSessionId() === planSid) ||
+        (patternSubSid && activePatternSessionId() === patternSubSid)
+      ) {
         setSending(false)
       }
     }
@@ -7016,14 +7175,19 @@ const sessionMessagesLoaded = createMemo(() => {
   // 把预会话(pending)附件搬进 session uploads。代码工作区下所有写入链路都直落项目根 (统一文件树)、
   // 不产生 pending 附件,此函数自然 no-op(仅在新旧版本错配的 IPC 缺失回退场景会产生少量 pending,
   // 此时退化为 session uploads 落点,文件仍可被 agent 读取)。
-  async function movePendingUploadsToSession(sessionId: string, directory?: string) {
+  async function movePendingUploadsToSession(
+    sessionId: string,
+    directory?: string,
+    source: Attachment[] = attachments(),
+  ): Promise<Attachment[]> {
+    const result = source.map((a) => ({ ...a }))
     const projectDirValue = directory ?? projectDir()
-    if (!projectDirValue) return
+    if (!projectDirValue) return result
 
     const api = getDesktopApi()
-    if (!api?.movePendingUploadToSession && !api?.readFileBuffer) return
+    if (!api?.movePendingUploadToSession && !api?.readFileBuffer) return result
 
-    const pendingAttachments = attachments().filter(a => a.source === 'pending' && a.path)
+    const pendingAttachments = result.filter(a => a.source === 'pending' && a.path)
     const failed: string[] = []
 
     for (const att of pendingAttachments) {
@@ -7039,9 +7203,8 @@ const sessionMessagesLoaded = createMemo(() => {
           await api.writeFileBuffer(newPath, buffer)
         }
         if (newPath) {
-          setAttachments(prev => prev.map(a =>
-            a.id === att.id ? { ...a, path: newPath, source: 'local' as const } : a
-          ))
+          const index = result.findIndex((a) => a.id === att.id)
+          if (index >= 0) result[index] = { ...result[index], path: newPath, source: "local" }
         }
       } catch (err) {
         console.error(`[movePendingUploadsToSession] Failed to move ${att.filename}:`, err)
@@ -7051,6 +7214,7 @@ const sessionMessagesLoaded = createMemo(() => {
     if (failed.length > 0) {
       showOctoToast({ title: "附件迁移失败", description: `${failed.join("、")} 将以原路径发送，可能无法被读取`, variant: "error" })
     }
+    return result
   }
 
   async function moveAssetsConfigToSession(sessionId: string, directory?: string) {
