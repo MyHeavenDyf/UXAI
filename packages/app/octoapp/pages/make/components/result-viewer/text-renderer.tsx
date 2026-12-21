@@ -2,7 +2,7 @@ import { createResource, Show, For } from "solid-js"
 import type { JSX } from "solid-js"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useSDK } from "@/context/sdk"
-import { directoryHeader } from "@/utils/headers"
+import { directoryHeader, serverAuthHeaders } from "@/utils/headers"
 import { getDesktopApi } from "../../lib/electron-api"
 import { highlightCode, getLanguageFromFilename } from "../../utils/code-highlight"
 
@@ -23,7 +23,7 @@ export function TextRenderer(props: Props): JSX.Element {
     async ({ path, url, dir }): Promise<string | null> => {
       try {
         const resp = await fetch(`${url}/artifact/content?path=${encodeURIComponent(path)}`, {
-          headers: { ...directoryHeader(dir || "") },
+          headers: { ...directoryHeader(dir || ""), ...serverAuthHeaders(url) },
         })
         if (resp.ok) {
           const data = await resp.json()

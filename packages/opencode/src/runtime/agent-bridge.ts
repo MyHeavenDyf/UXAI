@@ -7,6 +7,8 @@ import { WithInstance } from "@/project/with-instance"
 
 const log = Log.create({ service: "runtime-agent-bridge" })
 
+import { tokenMatches } from "./tool-bridge"
+
 export type AgentBridgeOptions = { directory: string; token: string; host?: string; port?: number }
 export type AgentBridge = { url: string; close: () => Promise<void> }
 
@@ -106,7 +108,7 @@ export async function startAgentBridge(options: AgentBridgeOptions): Promise<Age
       json(res, 400, { error: { message: "malformed request target or host header" } })
       return
     }
-    if (req.headers.authorization !== `Bearer ${options.token}`) {
+    if (!tokenMatches(req.headers.authorization, options.token)) {
       json(res, 401, { error: { message: "missing or invalid bearer token" } })
       return
     }

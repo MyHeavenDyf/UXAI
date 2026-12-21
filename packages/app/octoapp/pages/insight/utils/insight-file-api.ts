@@ -3,7 +3,7 @@
 // content/delete/archive/delete-batch 复用站内 artifact 分组的同款端点(它们按绝对 path 操作,
 // 与存储目录无关,insight 文件同样是 projectDir 下的绝对路径),故此处只封 list/upload/upload-folder。
 
-import { directoryHeader } from "@/utils/headers"
+import { directoryHeader, serverAuthHeaders } from "@/utils/headers"
 import { getDesktopApi } from "../lib/electron-api"
 import { extOf, resolveOutputType } from "./output-type"
 
@@ -165,7 +165,7 @@ export async function fetchInsightFiles(
   if (subPath && subPath.trim() !== "") params.set("path", subPath)
   if (recursive) params.set("recursive", "true")
   const res = await fetch(`${sdkUrl}/insight/files?${params.toString()}`, {
-    headers: { ...directoryHeader(sdkDirectory) },
+    headers: { ...directoryHeader(sdkDirectory), ...serverAuthHeaders(sdkUrl) },
   })
   if (!res.ok) {
     console.error("[octo:insight-files] list-failed", { sessionId, category, subPath, status: res.status })
@@ -189,7 +189,7 @@ export async function fetchInsightContent(
   filePath: string,
 ): Promise<InsightContentResponse> {
   const res = await fetch(`${sdkUrl}/artifact/content?path=${encodeURIComponent(filePath)}`, {
-    headers: { ...directoryHeader(sdkDirectory) },
+    headers: { ...directoryHeader(sdkDirectory), ...serverAuthHeaders(sdkUrl) },
   })
   if (!res.ok) throw new Error(`读取文件失败: ${res.statusText}`)
   return res.json()
@@ -203,7 +203,7 @@ export async function deleteInsightFile(
 ): Promise<void> {
   const res = await fetch(`${sdkUrl}/artifact/file?path=${encodeURIComponent(filePath)}`, {
     method: "DELETE",
-    headers: { ...directoryHeader(sdkDirectory) },
+    headers: { ...directoryHeader(sdkDirectory), ...serverAuthHeaders(sdkUrl) },
   })
   if (!res.ok) throw new Error(`删除文件失败: ${res.statusText}`)
 }
@@ -216,7 +216,7 @@ export async function deleteInsightBatch(
 ): Promise<{ deleted: number }> {
   const res = await fetch(`${sdkUrl}/artifact/delete-batch`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...directoryHeader(sdkDirectory) },
+    headers: { "Content-Type": "application/json", ...directoryHeader(sdkDirectory), ...serverAuthHeaders(sdkUrl) },
     body: JSON.stringify({ files }),
   })
   if (!res.ok) throw new Error(`批量删除失败: ${res.statusText}`)
@@ -232,7 +232,7 @@ export async function archiveInsightFiles(
 ): Promise<Blob> {
   const res = await fetch(`${sdkUrl}/artifact/archive`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...directoryHeader(sdkDirectory) },
+    headers: { "Content-Type": "application/json", ...directoryHeader(sdkDirectory), ...serverAuthHeaders(sdkUrl) },
     body: JSON.stringify({ files }),
   })
   if (!res.ok) throw new Error(`打包下载失败: ${res.statusText}`)
@@ -254,7 +254,7 @@ export async function uploadInsightFile(
 ): Promise<InsightFileEntry> {
   const res = await fetch(`${sdkUrl}/insight/upload`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...directoryHeader(sdkDirectory) },
+    headers: { "Content-Type": "application/json", ...directoryHeader(sdkDirectory), ...serverAuthHeaders(sdkUrl) },
     body: JSON.stringify({ sessionId, filename, content, path: targetPath }),
   })
   if (!res.ok) throw new Error(`上传失败: ${res.statusText}`)
@@ -271,7 +271,7 @@ export async function uploadInsightFolder(
 ): Promise<{ name: string; path: string; fileCount: number; mtime: number }> {
   const res = await fetch(`${sdkUrl}/insight/upload-folder`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...directoryHeader(sdkDirectory) },
+    headers: { "Content-Type": "application/json", ...directoryHeader(sdkDirectory), ...serverAuthHeaders(sdkUrl) },
     body: JSON.stringify({ sessionId, folderName, files, path: currentPath }),
   })
   if (!res.ok) throw new Error(`上传文件夹失败: ${res.statusText}`)

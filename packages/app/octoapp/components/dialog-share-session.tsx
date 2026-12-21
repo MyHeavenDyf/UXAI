@@ -7,7 +7,7 @@ import { Toast, toaster } from "@opencode-ai/ui/toast"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { usePlatform } from "@/context/platform"
 import { useGlobalSDK } from "@/context/global-sdk"
-import { directoryHeader } from "@/utils/headers"
+import { directoryHeader, serverAuthHeaders } from "@/utils/headers"
 import { modelsApiToken } from "@/network/models-api"
 import { SessionSharePreview } from "./session-share-preview"
 import { useWorkspaceKind } from "@/hooks/use-workspace-kind"
@@ -43,7 +43,7 @@ export function DialogShareSession(props: { session: Session; trackerModule?: st
         url: globalSDK.url,
         operationID,
         fetch: platform.fetch ?? fetch,
-        headers: directoryHeader(props.session.directory),
+        headers: { ...directoryHeader(props.session.directory), ...serverAuthHeaders(globalSDK.url) },
         signal: watcher.signal,
         update: progress!.update,
       })
@@ -61,6 +61,7 @@ export function DialogShareSession(props: { session: Session; trackerModule?: st
           method: "POST",
           headers: {
             ...directoryHeader(props.session.directory),
+            ...serverAuthHeaders(globalSDK.url),
             ...(token ? { uiplustoken: token } : {}),
             ...(cookie ? { "x-opencode-share-cookie": cookie } : {}),
           },

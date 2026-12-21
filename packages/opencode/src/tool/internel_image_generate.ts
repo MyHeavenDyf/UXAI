@@ -68,8 +68,8 @@ function permissionUIDHash(value: string) {
 }
 
 /*
-  local为本地调试mock接口，beta为测试接口，prod为生产
-  本地运行可在启动命令后面加:beta :prod来切换环境接口
+  beta 为测试接口，prod 为生产；桌面端 dev 默认也走测试接口（没有内置本地 mock 服务）。
+  LOCAL 端点仅保留给显式 local 渠道；本地 mock 可用 IMAGE_*_URL 环境变量覆盖各端点。
 */
 const LOCAL_IMAGE_ENDPOINTS = {
   createTaskUrl: "http://localhost:3000/create_task",
@@ -105,12 +105,19 @@ const PROD_IMAGE_ENDPOINTS = {
 } satisfies InternalImageEndpointPreset
 
 function octoChannel() {
-  return (import.meta as ImportMetaWithEnv).env?.OCTO_CHANNEL ?? process.env.OCTO_CHANNEL ?? "prod"
+  const channel = (import.meta as ImportMetaWithEnv).env?.OCTO_CHANNEL ?? process.env.OCTO_CHANNEL ?? "prod"
+  // Desktop dev has no local mock server; keep dev on the test environment,
+  // matching the renderer's models API (dev -> beta). Explicit IMAGE_*_URL
+  // env vars still override every endpoint for local mock work.
+  if (channel === "prod") return "prod"
+  if (channel === "local") return "local"
+  return "beta"
 }
 
 function internalImageEndpoints() {
-  if (octoChannel() === "prod") return PROD_IMAGE_ENDPOINTS
-  if (octoChannel() === "beta") return BETA_IMAGE_ENDPOINTS
+  const channel = octoChannel()
+  if (channel === "prod") return PROD_IMAGE_ENDPOINTS
+  if (channel === "beta") return BETA_IMAGE_ENDPOINTS
   return LOCAL_IMAGE_ENDPOINTS
 }
 

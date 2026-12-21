@@ -52,6 +52,17 @@ const toRow = (row: typeof RuntimeEvidenceTable.$inferSelect): EvidenceRow => ({
 })
 
 /**
+ * M12-2-2: only the shell executor can produce command evidence. A general
+ * tool may carry a `command` argument and even an `exitCode` metadata field;
+ * neither proves a command ran.
+ */
+const COMMAND_TOOLS = new Set(["bash"])
+
+export function isCommandTool(name: string) {
+  return COMMAND_TOOLS.has(name)
+}
+
+/**
  * Append-only trusted evidence written by the host when a tool actually ran
  * inside a claimed plan step (D-099). Models never write this table.
  */

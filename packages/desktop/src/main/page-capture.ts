@@ -1,5 +1,6 @@
 import { BrowserWindow, net, session } from "electron"
 import { randomUUID } from "node:crypto"
+import { IpcPathDenied, assertRemoteHttpUrl } from "./ipc-file-guard"
 
 export interface CapturePageOptions {
   url: string
@@ -191,6 +192,27 @@ async function fetchResources(
     await Promise.all(
       batch.map(async (u) => {
         try {
+          // M12-2-7: page content may reference loopback/internal URLs; only the
+          // preview server and the public internet may be fetched by the host.
+          let allowed = false
+          try {
+            const parsed = new URL(u)
+            allowed =
+              parsed.protocol === "http:" &&
+              parsed.port === "51856" &&
+              (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
+          } catch {
+            allowed = false
+          }
+          if (!allowed) {
+            try {
+              assertRemoteHttpUrl(u)
+              allowed = true
+            } catch (cause) {
+              if (!(cause instanceof IpcPathDenied)) throw cause
+            }
+          }
+          if (!allowed) return
           const res = await net.fetch(u)
           if (!res.ok) return
           const contentType = (res.headers.get("content-type") || "").toLowerCase()

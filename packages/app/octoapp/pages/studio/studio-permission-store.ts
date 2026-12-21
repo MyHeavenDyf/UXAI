@@ -15,6 +15,9 @@ const loginSuccessListeners = new Set<() => void>()
  * Only mounted Studio pages query permissions; otherwise entry remains lazy.
  */
 export function notifyStudioLoginSuccess() {
+  // The new account may have different capabilities; drop the previous
+  // user's result (including a cached error) before listeners re-query.
+  clearStudioPermissionCache()
   loginSuccessListeners.forEach((listener) => listener())
 }
 

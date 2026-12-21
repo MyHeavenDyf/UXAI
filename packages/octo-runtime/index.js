@@ -1496,7 +1496,11 @@ export function apply(ctx, config = {}) {
       try {
         const body = req.method === 'POST' ? await readBody(req) : {}
         const controller = new AbortController()
-        req.on('close', () => controller.abort())
+        // A request's own `close` fires once its body has been read (Node >= 16),
+        // so listen to the response instead; a completed response is not an abort.
+        res.on('close', () => {
+          if (!res.writableEnded) controller.abort()
+        })
         json(res, 200, await handler(url, body, controller.signal))
       } catch (error) {
         const status = statusForError(error)

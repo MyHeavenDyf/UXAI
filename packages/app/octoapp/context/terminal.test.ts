@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, mock, test } from "bun:test"
+import { beforeAll, describe, expect, test } from "bun:test"
 
 type ServerKey = Parameters<typeof import("./terminal").getTerminalServerScope>[1]
 
@@ -8,16 +8,6 @@ let getLegacyTerminalStorageKeys: (dir: string, legacySessionID?: string) => str
 let migrateTerminalState: (value: unknown) => unknown
 
 beforeAll(async () => {
-  mock.module("@solidjs/router", () => ({
-    useNavigate: () => () => undefined,
-    useParams: () => ({}),
-  }))
-  mock.module("@opencode-ai/ui/context", () => ({
-    createSimpleContext: () => ({
-      use: () => undefined,
-      provider: () => undefined,
-    }),
-  }))
   const mod = await import("./terminal")
   getWorkspaceTerminalCacheKey = mod.getWorkspaceTerminalCacheKey
   getTerminalServerScope = mod.getTerminalServerScope

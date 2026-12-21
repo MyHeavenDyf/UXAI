@@ -10,7 +10,7 @@
  * 输出：把结果 JSON 写进 `IPC_SECURITY_RESULTS` 指定的文件（stdout 会被处理器里的 console.log 污染）。
  */
 import { mock } from "bun:test"
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import archiver from "archiver"
@@ -695,6 +695,114 @@ await scenario("P6 open-path 目标非绝对路径 → 拒绝(不按主进程 cw
   )
   assert(err instanceof Error && err.message.includes("拒绝打开路径"), `期望主进程拒绝,实际 ${String(err)}`)
   assert(openedPaths.length === before, "非绝对路径仍被打开")
+})
+
+// ── M12-2-7：pattern / skill / worktree / git / 网络原语 ─────────────────
+const configRoot = join(root, "xdg-config", "octo")
+const patternDir = join(configRoot, "prototype", "ICT3.1", "pattern", "design")
+mkdirSync(join(patternDir, "assets"), { recursive: true })
+writeFileSync(join(patternDir, "index.json"), "{}", "utf-8")
+writeFileSync(join(patternDir, "ok.txt"), "ok", "utf-8")
+writeFileSync(join(patternDir, "assets", "a.png"), "png", "utf-8")
+mkdirSync(join(configRoot, "skill", "safe-skill"), { recursive: true })
+writeFileSync(join(configRoot, "skill", "safe-skill", "SKILL.md"), "# safe", "utf-8")
+
+await scenario("M1 get-pattern-file 越界 filename → null", async () => {
+  const result = await invoke("get-pattern-file", "design", "../../../../../../etc/hosts")
+  assert(result === null, `越界读取返回了内容: ${String(result).slice(0, 80)}`)
+  const ok = await invoke("get-pattern-file", "design", "ok.txt")
+  assert(ok === "ok", "合法 pattern 文件读不到")
+})
+
+await scenario("M2 get-pattern-assets 越界 folderName → 空数组", async () => {
+  const result = await invoke("get-pattern-assets", "design", "..")
+  assert(Array.isArray(result) && result.length === 0, `越界目录被列出: ${JSON.stringify(result)}`)
+  const assets = await invoke("get-pattern-assets", "design", ".")
+  assert(Array.isArray(assets), "合法 assets 读取失败")
+})
+
+await scenario("M3 get-skill-content 越界 skillName → 拒绝", async () => {
+  const result = await invoke("get-skill-content", "../etc")
+  assert(result && result.success === false, `越界 skill 被读取: ${JSON.stringify(result)}`)
+  const ok = await invoke("get-skill-content", "safe-skill")
+  assert(ok && ok.success === true && ok.content === "# safe", "合法 skill 读取失败")
+})
+
+await scenario("M4 copy-file-to-worktree 源在允许根外 → 拒绝且不落盘", async () => {
+  const victim = victimFile()
+  const count = () => (existsSync(join(workspace, ".octo", "tmps")) ? readdirSync(join(workspace, ".octo", "tmps")).length : 0)
+  const before = count()
+  await expectRejected(invoke("copy-file-to-worktree", victim, workspace, "x.txt"), "copy-file-to-worktree")
+  assert(count() === before, "根外源文件被拷贝进工作区")
+})
+
+await scenario("M5 move-pending-upload-to-session 源不在 tmps → 拒绝", async () => {
+  const victim = victimFile()
+  await expectRejected(
+    invoke("move-pending-upload-to-session", victim, workspace, "ses_x"),
+    "move-pending-upload-to-session",
+  )
+  assert(existsSync(victim), "根外源文件被移走")
+})
+
+await scenario("M6 copy-file-to-session-uploads 源在允许根外 → 拒绝", async () => {
+  const victim = victimFile()
+  await expectRejected(
+    invoke("copy-file-to-session-uploads", victim, workspace, "ses_x", "", "x.txt"),
+    "copy-file-to-session-uploads",
+  )
+})
+
+await scenario("M7 copy-file-to-project-dir 源在允许根外 → 拒绝", async () => {
+  const victim = victimFile()
+  await expectRejected(
+    invoke("copy-file-to-project-dir", victim, workspace, "", "x.txt"),
+    "copy-file-to-project-dir",
+  )
+})
+
+await scenario("M8 git-command ext:: 远端 → 拒绝", async () => {
+  const err = await invoke("git-command", workspace, ["remote", "add", "x", "ext::sh -c 'touch /tmp/pwn'"]).then(
+    () => null,
+    (e: unknown) => e,
+  )
+  assert(err instanceof Error && err.message.includes("GIT_ARGS_REJECTED"), `期望参数拒绝,实际 ${String(err)}`)
+})
+
+await scenario("M9 git-command --upload-pack → 拒绝", async () => {
+  const err = await invoke("git-command", workspace, ["pull", "--upload-pack=/tmp/pwn"]).then(
+    () => null,
+    (e: unknown) => e,
+  )
+  assert(err instanceof Error && err.message.includes("GIT_ARGS_REJECTED"), `期望参数拒绝,实际 ${String(err)}`)
+})
+
+await scenario("M10 pipeline-request 回环地址 → 拒绝且不发起请求", async () => {
+  const before = fetched.length
+  const err = await Promise.resolve()
+    .then(() => invoke("pipeline-request", "http://127.0.0.1:1/secret", "GET", ""))
+    .then(
+      () => null,
+      (e: unknown) => e,
+    )
+  assert(err instanceof Error, "pipeline-request 回环地址未被拒绝")
+  assert(fetched.length === before, "被拒的 pipeline-request 仍发起了请求")
+})
+
+await scenario("M11 capture-page file: 地址 → 拒绝且不建窗口", async () => {
+  const before = createdWindows.length
+  const err = await invoke("capture-page", { url: "file:///etc/passwd" }).then(
+    () => null,
+    (e: unknown) => e,
+  )
+  assert(err instanceof Error, "capture-page file: 未被拒绝")
+  assert(createdWindows.length === before, "被拒的 capture-page 仍创建了隐藏窗口")
+})
+
+await scenario("M12 import-shared-session 允许根外的目录 → 拒绝", async () => {
+  const target = join(outside, "imported")
+  await expectRejected(invoke("import-shared-session", "u1", target), "import-shared-session")
+  assert(!existsSync(target), "根外目录被创建")
 })
 
 const resultsFile = process.env.IPC_SECURITY_RESULTS

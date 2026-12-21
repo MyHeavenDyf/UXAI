@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from "solid-js"
+import { For, Show, createEffect, createSignal, on } from "solid-js"
 import type { JSX } from "solid-js"
 import type { AgentTaskPlan, AgentTaskStep } from "@/context/agent-task"
 import type { RuntimeAgentInstance } from "@/utils/runtime-composition"
@@ -24,10 +24,13 @@ export type DeliverableManifest = {
 
 export type AgentDeliverablesProps = {
   plans?: AgentTaskPlan[]
+  planId?: string
+  /** True while the explicitly requested plan is still being fetched. */
+  planLoading?: boolean
   instance?: RuntimeAgentInstance
   approving?: string
   approveError?: string
-  onApprove?: (planId: string, stepId: string, passed: boolean, detail: string) => void
+  onApprove?: (planId: string, stepId: string, passed: boolean, detail: string) => Promise<unknown> | void
   downloading?: string
   downloadError?: string
   onDownload?: (file: string) => void
@@ -110,8 +113,10 @@ const previewSrc = (preview: NonNullable<AgentDeliverablesProps["preview"]>) => 
  */
 export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
   const t = useTaskText(props.t)
+  // The executor belongs to the step; the currently inspected instance is only
+  // a fallback for plans that predate workerAgent.
   const agentLabel = (step: AgentTaskStep) =>
-    props.instance?.title ?? props.instance?.agent ?? step.workerAgent ?? props.instance?.id ?? "—"
+    step.workerAgent ?? props.instance?.title ?? props.instance?.agent ?? props.instance?.id ?? "—"
   const attemptLabel = (step: AgentTaskStep) => {
     const last = step.attemptHistory?.at(-1)
     return last === undefined ? `${step.attempts}/${step.maxAttempts}` : `#${last.fence ?? "—"}`
@@ -216,8 +221,20 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
   })
   const [formStep, setFormStep] = createSignal<string>()
   const [detail, setDetail] = createSignal("")
+  createEffect(
+    on(
+      () => [props.instance?.id, plan()?.planId] as const,
+      (next, previous) => {
+        if (previous === undefined || (next[0] === previous[0] && next[1] === previous[1])) return
+        setFormStep(undefined)
+        setDetail("")
+      },
+    ),
+  )
   const plan = () => {
     const plans = props.plans ?? []
+    // M12-0-1: an explicitly named plan must match exactly (see AgentDag).
+    if (props.planId !== undefined) return plans.find((candidate) => candidate.planId === props.planId)
     const instance = props.instance
     if (instance !== undefined) {
       const matched = plans.find((candidate) => candidate.steps.some((step) => stepMatches(step, instance)))
@@ -237,9 +254,21 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
       <Show
         when={plan()}
         fallback={
-          <div data-agent-deliverables-empty style={{ "margin-top": "6px", "font-size": "11px" }}>
-            {t("task.deliverables.empty")}
-          </div>
+          <Show
+            when={props.planId !== undefined}
+            fallback={
+              <div data-agent-deliverables-empty style={{ "margin-top": "6px", "font-size": "11px" }}>
+                {t("task.deliverables.empty")}
+              </div>
+            }
+          >
+            <div
+              data-agent-deliverables-unavailable
+              style={{ "margin-top": "6px", "font-size": "11px", color: "var(--octo-text-secondary, #777)" }}
+            >
+              {props.planLoading === true ? t("task.plan.loading") : t("task.plan.unavailable")}
+            </div>
+          </Show>
         }
       >
         {(current) => (
@@ -315,12 +344,12 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
               </button>
             </Show>
             <Show when={props.versionError}>
-              <div data-agent-version-error style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)" }}>
+              <div data-agent-version-error role="alert" style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)" }}>
                 {t("task.deliverables.versionError", { reason: props.versionError ?? "" })}
               </div>
             </Show>
             <Show when={props.uiCheckError}>
-              <div data-agent-ui-check-error style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)" }}>
+              <div data-agent-ui-check-error role="alert" style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)" }}>
                 {t("task.deliverables.uiCheckError", { reason: props.uiCheckError ?? "" })}
               </div>
             </Show>
@@ -367,6 +396,7 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
             <Show when={props.downloadError}>
               <div
                 data-agent-deliverable-download-error
+                role="alert"
                 style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)" }}
               >
                 {t("task.deliverables.downloadError", { reason: props.downloadError ?? "" })}
@@ -375,6 +405,7 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
             <Show when={props.previewError}>
               <div
                 data-agent-deliverable-preview-error
+                role="alert"
                 style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)" }}
               >
                 {t("task.deliverables.previewError", { reason: props.previewError ?? "" })}
@@ -648,9 +679,16 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                           <button
                             type="button"
                             data-agent-deliverable-sign-off-confirm
-                            disabled={props.approving === step.stepId}
+                            disabled={props.approving === step.stepId || detail().trim().length === 0}
                             onClick={() => {
-                              props.onApprove?.(current().planId, step.stepId, true, detail())
+                              const result = props.onApprove?.(current().planId, step.stepId, true, detail())
+                              if (result instanceof Promise) {
+                                void result.then((ok) => {
+                                  if (ok === false) return
+                                  setFormStep(undefined)
+                                })
+                                return
+                              }
                               setFormStep(undefined)
                             }}
                             style={{ "font-size": "11px", cursor: "pointer" }}
@@ -662,7 +700,14 @@ export function AgentDeliverables(props: AgentDeliverablesProps): JSX.Element {
                             data-agent-deliverable-sign-off-reject
                             disabled={props.approving === step.stepId}
                             onClick={() => {
-                              props.onApprove?.(current().planId, step.stepId, false, detail())
+                              const result = props.onApprove?.(current().planId, step.stepId, false, detail())
+                              if (result instanceof Promise) {
+                                void result.then((ok) => {
+                                  if (ok === false) return
+                                  setFormStep(undefined)
+                                })
+                                return
+                              }
                               setFormStep(undefined)
                             }}
                             style={{ "font-size": "11px", cursor: "pointer" }}

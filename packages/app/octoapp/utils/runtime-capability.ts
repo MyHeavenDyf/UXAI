@@ -153,11 +153,10 @@ export function displayOnlyNoticeKey(session: unknown) {
 }
 
 /**
- * A DSH session answers `session.diff` with an empty list because the backend
- * exposes no file snapshots: an empty diff means "cannot get the changes", not
- * "no file was modified".
+ * M12-3-9: `session.diff` is supported on DSH (M10-C-1 reads
+ * `dsh-workspace-changes`), so an empty diff means "no file was modified".
+ * The old "unavailable" wording mirrored a stale capability matrix.
  */
-export function diffEmptyTextKey(session: unknown, diffs: readonly unknown[]) {
-  if (diffs.length > 0 || !isRuntimeSession(session)) return undefined
-  return "session.review.diffUnavailable" as const
+export function diffEmptyTextKey(_session: unknown, _diffs: readonly unknown[]) {
+  return undefined
 }

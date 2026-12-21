@@ -30,7 +30,7 @@ mock.module("@opencode-ai/ui/popover", () => ({
   Popover: (props: { trigger?: JSX.Element; children?: JSX.Element }): JSX.Element => [props.trigger, props.children],
 }))
 
-const { AgentInstancesEntry, AgentInstancesEntryView } = await import("./agent-instances-entry")
+const { AgentInstancesEntry, AgentInstancesEntryView, workbenchReaders } = await import("./agent-instances-entry")
 
 const instances: RuntimeAgentInstances = {
   rootID: "dsh:root",
@@ -259,7 +259,8 @@ describe("agent instances titlebar entry", () => {
       usageTab?.click()
       expect(await waitFor(() => root.querySelector("[data-agent-usage]") !== null)).toBe(true)
       expect(usageFor).toHaveBeenCalledWith("a")
-      expect(root.querySelector("[data-agent-usage-input]")?.textContent).toContain("10")
+      // M12-1-4: the Usage read starts when the Usage tab becomes visible.
+      expect(await waitFor(() => (root.querySelector("[data-agent-usage-input]")?.textContent ?? "").includes("10"))).toBe(true)
       expect(root.querySelector("[data-agent-usage-reasoning]")?.textContent).toContain("未知")
       const inspectorTab = root.querySelector('[data-agent-inspector-tab="inspector"]') as HTMLButtonElement | null
       inspectorTab?.click()
@@ -504,6 +505,81 @@ describe("agent instances titlebar entry", () => {
       body.scrollTop = 0
       inspectorTab.click()
       expect(await waitFor(() => body.scrollTop === 120)).toBe(true)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("M12-1-1 the formal entry forwards timeline cursor parameters and id lookups", async () => {
+    const trace = mock(async () => trace)
+    const agentTask = mock(async () => plan)
+    const readers = workbenchReaders({
+      trace,
+      events: mock(async () => {}),
+      agentTasks: mock(async () => ({ items: [plan] })),
+      agentTask,
+      usage: mock(async () => ({ usage: null })),
+      projection: mock(async () => ({ unit: "sessionStats", value: {} })),
+      approveTaskStep: mock(async () => ({ ok: true, plan })),
+      fileContent: mock(async () => ({ type: "text", content: "" })),
+    } as never)
+    await readers.traceFor("ses_a", 7, 500)
+    expect(trace).toHaveBeenCalledWith("ses_a", 7, 500)
+    await readers.planFor("plan-1", "/tmp/workspace")
+    expect(agentTask).toHaveBeenCalledWith("plan-1", "/tmp/workspace")
+  })
+
+  test("M12-1-3 merged timeline keeps per-source state and retries a failed source", async () => {
+    let bDown = true
+    const traceFor = mock(async (sessionID: string, fromSeq?: number) => {
+      if (sessionID === "ses_b") {
+        if (bDown) throw new Error("source down")
+        return { ...trace, sessionID, events: [], nextFromSeq: 7, hasMore: false }
+      }
+      if (fromSeq !== undefined) {
+        return { ...trace, events: [{ type: "assistant/message", seq: 8, time: 5, data: {} }], nextFromSeq: 9, hasMore: false }
+      }
+      return { ...trace, hasMore: true }
+    })
+    const eventsFor = mock(
+      (_sessionID: string, _onEvent: () => void, _signal: AbortSignal) => new Promise<void>(() => {}),
+    )
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(AgentInstancesEntryView, {
+          count: instances.instances.length,
+          label: "Agents",
+          title: "Agent topology",
+          sessionID: "ses_owner",
+          instances,
+          traceFor,
+          eventsFor,
+          timelinePollMs: 100000,
+        }),
+      root,
+    )
+    try {
+      const inspect = root.querySelector(
+        '[data-agent-topology-node="instance:dsh:a"] [data-agent-topology-inspect]',
+      ) as HTMLButtonElement | null
+      inspect?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-inspector]") !== null)).toBe(true)
+      const timelineTab = root.querySelector('[data-agent-inspector-tab="timeline"]') as HTMLButtonElement | null
+      timelineTab?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-timeline-merge-agents]") !== null)).toBe(true)
+      ;(root.querySelector("[data-agent-timeline-merge-agents]") as HTMLButtonElement | null)?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-timeline-source-error]") === null)).toBe(true)
+      expect(await waitFor(() => root.querySelector("[data-agent-timeline-synced]") !== null)).toBe(true)
+      expect(root.querySelector("[data-agent-timeline-synced]")?.textContent).toContain("3/4")
+      const failed = root.querySelector('[data-agent-timeline-source-error="dsh:b"]')
+      expect(failed).not.toBeNull()
+      expect(failed?.textContent).toContain("source down")
+      bDown = false
+      ;(root.querySelector('[data-agent-timeline-source-retry="dsh:b"]') as HTMLButtonElement | null)?.click()
+      expect(await waitFor(() => root.querySelector('[data-agent-timeline-source-error="dsh:b"]') === null)).toBe(true)
     } finally {
       dispose()
       root.remove()

@@ -105,7 +105,7 @@ export const AgentTasksApi = HttpApi.make("agent-tasks").add(
         params: { planId: Schema.String, stepId: Schema.String },
         payload: AgentTaskApprovePayload,
         success: described(PlanStatusResponse, "Plan after a manual verification sign-off"),
-        error: [HttpApiError.NotFound, HttpApiError.BadRequest],
+        error: [HttpApiError.NotFound, HttpApiError.BadRequest, HttpApiError.Conflict],
       }).annotateMerge(OpenApi.annotations({ identifier: "agent-task.approve" })),
       HttpApiEndpoint.post("dispose", AgentTaskPaths.dispose, {
         params: { planId: Schema.String, stepId: Schema.String },

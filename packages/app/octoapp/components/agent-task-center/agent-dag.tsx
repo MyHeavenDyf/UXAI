@@ -7,6 +7,8 @@ import { useTaskText } from "./text"
 export type AgentDagProps = {
   plans?: AgentTaskPlan[]
   planId?: string
+  /** True while the explicitly requested plan is still being fetched. */
+  planLoading?: boolean
   instance?: RuntimeAgentInstance
   instances?: RuntimeAgentInstance[]
   selectedStep?: string
@@ -35,10 +37,9 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
   const largePlan = () => (plan()?.steps.length ?? 0) > 500
   const plan = () => {
     const plans = props.plans ?? []
-    if (props.planId !== undefined) {
-      const linked = plans.find((candidate) => candidate.planId === props.planId)
-      if (linked !== undefined) return linked
-    }
+    // M12-0-1: a plan explicitly named by the caller is exact. When it is not
+    // loaded yet the view says so — it never falls back to another plan.
+    if (props.planId !== undefined) return plans.find((candidate) => candidate.planId === props.planId)
     const instance = props.instance
     if (instance !== undefined) {
       const matched = plans.find((candidate) => candidate.steps.some((step) => stepMatches(step, instance)))
@@ -326,9 +327,21 @@ export function AgentDag(props: AgentDagProps): JSX.Element {
       <Show
         when={plan()}
         fallback={
-          <div data-agent-dag-empty style={{ "margin-top": "6px", "font-size": "11px" }}>
-            {t("task.dag.empty")}
-          </div>
+          <Show
+            when={props.planId !== undefined}
+            fallback={
+              <div data-agent-dag-empty style={{ "margin-top": "6px", "font-size": "11px" }}>
+                {t("task.dag.empty")}
+              </div>
+            }
+          >
+            <div
+              data-agent-dag-unavailable
+              style={{ "margin-top": "6px", "font-size": "11px", color: "var(--octo-text-secondary, #777)" }}
+            >
+              {props.planLoading === true ? t("task.plan.loading") : t("task.plan.unavailable")}
+            </div>
+          </Show>
         }
       >
         {(current) => (

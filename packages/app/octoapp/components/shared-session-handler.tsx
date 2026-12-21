@@ -10,11 +10,12 @@ import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { applyDirectoryEvent } from "@/context/global-sync/event-reducer"
 import { tracker } from "@/utils/tracker"
-import { directoryHeader } from "@/utils/headers"
+import { directoryHeader, serverAuthHeaders } from "@/utils/headers"
 import { createSharedSessionCache } from "./shared-session-cache"
 import { kindOf } from "./workspace-switcher"
 import { consumePendingDeepLinks, openPreparedSharedSession, type SharedSessionModule } from "./shared-session-open"
 import { sharedSessionImportContext } from "./shared-session-import-context"
+import { markSharedSession } from "./shared-session-marks"
 import {
   PORTABLE_SESSION_IMPORT_EVENT,
   type PortableSessionImportRequest,
@@ -128,6 +129,8 @@ export function SharedSessionHandler() {
     source: "share" | "portable" = "share",
   ) => {
     if (lifetime.signal.aborted) return
+    // M12-2-8: preview frames of an imported session are untrusted content.
+    markSharedSession(result.sessionID)
     const [store, setStore] = globalSync.child(result.directory, { bootstrap: false })
     // Import events can arrive before this directory's store is subscribed.
     // Hydrate the final metadata before routing, without loading the full history.
@@ -194,7 +197,7 @@ export function SharedSessionHandler() {
       url: globalSDK.url,
       operationID,
       fetch: platform.fetch ?? fetch,
-      headers: directoryHeader(server.projects.last()),
+      headers: { ...directoryHeader(server.projects.last()), ...serverAuthHeaders(globalSDK.url) },
       signal: watcher.signal,
       update: (value) => progress.update({ ...value, percent: 25 + value.percent * 0.75 }),
     })
@@ -279,7 +282,7 @@ export function SharedSessionHandler() {
             url: globalSDK.url,
             operationID,
             fetch: platform.fetch ?? fetch,
-            headers: directoryHeader(server.projects.last()),
+            headers: { ...directoryHeader(server.projects.last()), ...serverAuthHeaders(globalSDK.url) },
             signal: watcher.signal,
             update: progress.update,
           })

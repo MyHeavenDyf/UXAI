@@ -10,7 +10,7 @@
  */
 import { useServer } from "@/context/server"
 import { authTokenFromCredentials } from "@/utils/server"
-import type { AgentTaskList } from "@/context/agent-task"
+import type { AgentTaskList, AgentTaskPlan } from "@/context/agent-task"
 
 /** `sessionStats` projection unit (whole-log counts and wall times). */
 export type SessionStats = {
@@ -391,6 +391,13 @@ export function useRuntimeComposition() {
       return request<{ usage: RuntimeTokenUsage | null }>(
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/usage`,
       )
+    },
+    /** M12-0-1: fetch one plan by id so a named plan never falls back to another. */
+    agentTask(planId: string, directory?: string) {
+      const query = new URLSearchParams()
+      if (directory !== undefined && directory.length > 0) query.set("directory", directory)
+      const suffix = query.toString().length > 0 ? `?${query.toString()}` : ""
+      return request<AgentTaskPlan>(`/agent-tasks/${encodeURIComponent(planId)}${suffix}`)
     },
     agentTasks(sessionIDs: readonly string[], limit = 200, directory?: string) {
       const query = new URLSearchParams({ sessionIDs: sessionIDs.join(","), limit: String(limit) })

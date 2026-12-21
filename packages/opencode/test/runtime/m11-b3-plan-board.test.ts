@@ -7,6 +7,7 @@ import {
   createBoardPlan,
   disposeBoardStep,
   failBoardStep,
+  forceBoardStep,
   interruptBoardPlan,
   isBoardPlan,
   readyBoardPlan,
@@ -80,6 +81,93 @@ describe("M11-B-3 board-backed plan adapter", () => {
 
   afterEach(async () => {
     await resetDatabase()
+  })
+
+  test("M12-2-4 board plans confirm through the board adapter only", async () => {
+    const { port } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "force plan",
+        sessionID: "ses_test",
+        steps: [{ id: "deploy", title: "Deploy", sideEffect: true }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "deploy", {}, port)
+    expect(claimed.ok).toBe(true)
+    await interruptBoardPlan(plan.planId, port)
+    expect(() => TaskPlan.forceStep(plan.planId, "deploy")).toThrow("board-backed")
+    const forced = await forceBoardStep(plan.planId, "deploy", {}, port)
+    expect(forced.steps.find((step) => step.stepId === "deploy")?.resumeBlocked).toBe(false)
+  })
+
+  test("M12-2-3 completeBoardStep keeps a durable pending op and recovery replays it", async () => {
+    const { port, tasks } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "replay plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "build", {}, port)
+    expect(claimed.ok).toBe(true)
+    const original = port.updateTask
+    let down = true
+    port.updateTask = async (sessionID, input) => {
+      if (down && input.action === "complete") throw new Error("board down")
+      return original(sessionID, input)
+    }
+    await expect(
+      completeBoardStep(
+        plan.planId,
+        "build",
+        {
+          fence: claimed.ok ? claimed.fence : -1,
+          result: {},
+          verification: { passed: true, detail: "ok" },
+        },
+        {},
+        port,
+      ),
+    ).rejects.toThrow("board down")
+    expect((TaskRegistry.get(plan.planId)?.payload as { boardPending?: unknown }).boardPending).toEqual([
+      { stepId: "build", action: "complete" },
+    ])
+
+    down = false
+    await recoverInterruptedBoardPlans({ port })
+
+    expect((TaskRegistry.get(plan.planId)?.payload as { boardPending?: unknown }).boardPending).toEqual([])
+    expect(tasks.get("t1")?.status).toBe("completed")
+  })
+
+  test("M12-2-3 createBoardPlan removes orphan board tasks when materialization fails", async () => {
+    const base = stubPort()
+    let created = 0
+    const port: PlanBoardPort = {
+      ...base.port,
+      async createTask(sessionID, input) {
+        created += 1
+        if (created === 2) throw new Error("second board create failed")
+        return base.port.createTask(sessionID, input)
+      },
+    }
+    await expect(
+      createBoardPlan(
+        {
+          title: "orphan plan",
+          sessionID: "ses_test",
+          steps: [
+            { id: "build", title: "Build", verify: false },
+            { id: "test", title: "Test", verify: false },
+          ],
+        },
+        port,
+      ),
+    ).rejects.toThrow("second board create failed")
+    expect(base.tasks.get("t1")?.status).toBe("deleted")
   })
 
   test("createBoardPlan creates DSH tasks in dependency order and links dependencies", async () => {

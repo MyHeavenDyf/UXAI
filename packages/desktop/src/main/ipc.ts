@@ -1,5 +1,5 @@
 import { isSafePathSegment, sanitizeSessionSegment } from "./ipc-path-guards"
-import { assertPathUnderRoot, assertRemoteHttpUrl } from "./ipc-file-guard"
+import { IpcPathDenied, assertPathUnderRoot, assertRemoteHttpUrl } from "./ipc-file-guard"
 import {
   POWERSHELL_EXPAND_ARCHIVE_COMMAND,
   assertAllowedOpenApp,
@@ -43,10 +43,9 @@ import { registerAsrIpc } from "./asr"
 // jk-j60099994-replace-with-yjt-pixso-ipc-0-start
 // jk-j60099994-replace-with-yjt-pixso-ipc-0-end
 
-app.commandLine.appendSwitch("ignore-certificate-errors")
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
-
-
+// M12-2-7: TLS verification is never disabled process-wide (it also leaked to
+// the sidecar through the copied environment). Certificate exceptions, if ever
+// needed, must be scoped to a host and checked deliberately.
 import type {
   AuthStartupState,
   InitStep,
@@ -195,6 +194,76 @@ async function authorizeIpcPath(path: string): Promise<string> {
 async function assertWorkspaceRoot(dir: string): Promise<void> {
   if (!isPlausibleWorkspaceRoot(dir)) throw new Error(`拒绝访问(非法工作区根): ${String(dir)}`)
   await assertPathUnderRoot(dir, await trustedWorkspaceRoots())
+}
+
+/** M12-2-7: the pipeline API may only target the public internet or the configured API host. */
+function assertPipelineUrl(raw: string) {
+  try {
+    assertRemoteHttpUrl(raw)
+    return
+  } catch (cause) {
+    if (!(cause instanceof IpcPathDenied)) throw cause
+    const base =
+      import.meta.env.VITE_OCTO_BASE_URL || process.env.VITE_OCTO_BASE_URL || "https://octo.hdesign.huawei.com"
+    try {
+      const target = new URL(raw)
+      const allowed = new URL(base)
+      if (target.protocol === allowed.protocol && target.host === allowed.host) return
+    } catch {
+      // fall through to the original rejection
+    }
+    throw cause
+  }
+}
+
+/** M12-2-7: page capture may load the local preview server or the public internet. */
+function assertCaptureUrl(raw: string) {
+  try {
+    const target = new URL(raw)
+    if (target.protocol === "http:" && target.port === "51856" && (target.hostname === "127.0.0.1" || target.hostname === "localhost")) {
+      return
+    }
+  } catch {
+    // fall through
+  }
+  assertRemoteHttpUrl(raw)
+}
+
+const GIT_COMMAND_FLAGS: Record<string, ReadonlySet<string>> = {
+  remote: new Set(["-v", "-vv", "--verbose", "add", "get-url", "set-url", "remove", "rename", "show"]),
+  pull: new Set(["--rebase", "--no-rebase", "--ff-only", "--autostash", "--no-edit", "--no-stat", "-q", "--quiet", "-v", "--verbose"]),
+  push: new Set(["--set-upstream", "-u", "--force-with-lease", "--tags", "--follow-tags", "--porcelain", "--dry-run", "-n", "--no-verify", "--delete"]),
+  add: new Set(["--all", "-A", "--update", "-u", "--intent-to-add", "-N", "--force", "-f", "."]),
+  commit: new Set(["-m", "--message", "-am", "-a", "--amend", "--no-edit", "--no-verify", "--allow-empty", "-q", "--quiet"]),
+}
+
+/**
+ * M12-2-7: git flags after the subcommand are not shell-interpreted, but git
+ * itself executes programs named by `ext::` remotes and `--upload-pack` /
+ * `--receive-pack`, so those arguments must never reach it.
+ */
+function validateGitArgs(args: string[]) {
+  const subcommand = args[0]
+  const allowed = subcommand === undefined ? undefined : GIT_COMMAND_FLAGS[subcommand]
+  if (allowed === undefined) throw new Error(`GIT_ARGS_REJECTED: ${JSON.stringify(args)}`)
+  const valueFlags = new Set(["-m", "--message", "-am"])
+  let expectValue = false
+  for (const arg of args.slice(1)) {
+    if (typeof arg !== "string" || arg.includes("\u0000") || arg.includes("\n") || arg.includes("\r")) {
+      throw new Error(`GIT_ARGS_REJECTED: ${JSON.stringify(args)}`)
+    }
+    if (expectValue) {
+      expectValue = false
+      continue
+    }
+    if (arg === "--") continue
+    if (arg.includes("::")) throw new Error(`GIT_ARGS_REJECTED: ${JSON.stringify(args)}`)
+    if (arg.startsWith("-")) {
+      const name = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg
+      if (!allowed.has(name)) throw new Error(`GIT_ARGS_REJECTED: ${JSON.stringify(args)}`)
+      if (valueFlags.has(name) && !arg.includes("=")) expectValue = true
+    }
+  }
 }
 
 /** R-163 (M11-0-4): a ZIP entry name must stay a relative path inside the archive. */
@@ -415,6 +484,7 @@ export function registerIpcHandlers(deps: Deps) {
       if (typeof directory !== "string" || !directory.trim() || !isAbsolute(directory)) {
         throw new Error("请先选择关联本地文件夹，再打开分享对话")
       }
+      await assertWorkspaceRoot(directory)
       const input = await shareInput(event)
       const entry = token ? preparedShares.get(token) : undefined
       if (
@@ -607,7 +677,7 @@ export function registerIpcHandlers(deps: Deps) {
   // D-SEC-5①(R-161):`app` 只能是应用内已知的「打开方式」枚举(渲染端 session-header 的固定清单),
   // 不再能执行任意程序;目标路径必须是绝对路径。不带 app 时行为不变(shell.openPath)。
   ipcMain.handle("open-path", async (_event: IpcMainInvokeEvent, path: string, app?: string) => {
-    const target = assertOpenPathTarget(path)
+    const target = await authorizeIpcPath(assertOpenPathTarget(path))
     if (!app) return shell.openPath(target)
     const allowed = assertAllowedOpenApp(app)
     await new Promise<void>((resolve, reject) => {
@@ -721,6 +791,7 @@ export function registerIpcHandlers(deps: Deps) {
     "copy-file-to-worktree",
     async (_event: IpcMainInvokeEvent, srcPath: string, baseDir: string, filename: string) => {
       await assertWorkspaceRoot(baseDir)
+      const source = await assertPathUnderRoot(srcPath, await trustedWorkspaceRoots())
       // 布局 SOT = SPEC-INS-014 §2。`.octo`/`tmps` 与渲染端判据
       // (packages/app/octoapp/pages/insight/utils/worktree-layout.ts)受进程边界隔离、不共享常量;
       // 改这里的落点必须同步改渲染端 worktree-layout.ts 与 spec §2(v7 曾漏改渲染端 → PR #424)。
@@ -738,7 +809,7 @@ export function registerIpcHandlers(deps: Deps) {
       }
       const dest = collisionFreePath(dir, safeName)
       try {
-        await copyFile(srcPath, dest)
+        await copyFile(source, dest)
         console.log("[octo:worktree] upload-copy ok", { srcPath, dest })
         return dest
       } catch (err) {
@@ -796,12 +867,15 @@ export function registerIpcHandlers(deps: Deps) {
     "move-pending-upload-to-session",
     async (_event: IpcMainInvokeEvent, srcPath: string, baseDir: string, sessionId: string) => {
       await assertWorkspaceRoot(baseDir)
+      // M12-2-7: only a pending upload that actually lives in this workspace's
+      // landing area may be moved into a session.
+      const source = await assertPathUnderRoot(srcPath, [join(baseDir, ".octo", "tmps")])
       // 布局 SOT = SPEC-INS-014 §2;`.octo`/`uploads` 落点与渲染端判据须同步(见 copy-file-to-worktree 上方注释)。
       const dir = join(baseDir, ".octo", sanitizeSessionSegment(sessionId), "uploads")
       await ensureWorktreeDir(dir)
-      const dest = collisionFreePath(dir, basename(srcPath))
+      const dest = collisionFreePath(dir, basename(source))
       try {
-        await rename(srcPath, dest)
+        await rename(source, dest)
         console.log("[octo:worktree] upload-move ok", { srcPath, dest, sessionId })
         return dest
       } catch (err) {
@@ -831,6 +905,7 @@ export function registerIpcHandlers(deps: Deps) {
       filename: string,
     ) => {
       await assertWorkspaceRoot(baseDir)
+      const source = await assertPathUnderRoot(srcPath, await trustedWorkspaceRoots())
       const uploadsRoot = join(baseDir, ".octo", sanitizeSessionSegment(sessionId), "uploads")
       const cleanSub = sanitizeUploadsSubPath(subPath)
       const targetDir = cleanSub ? join(uploadsRoot, cleanSub) : uploadsRoot
@@ -846,7 +921,7 @@ export function registerIpcHandlers(deps: Deps) {
       }
       const dest = collisionFreePath(targetDir, safeName)
       try {
-        await copyFile(srcPath, dest)
+        await copyFile(source, dest)
         console.log("[octo:worktree] upload-copy-to-session ok", { srcPath, dest, sessionId, subPath: cleanSub })
         return dest
       } catch (err) {
@@ -868,6 +943,7 @@ export function registerIpcHandlers(deps: Deps) {
     "copy-file-to-project-dir",
     async (_event: IpcMainInvokeEvent, srcPath: string, baseDir: string, relDir: string, filename: string) => {
       await assertWorkspaceRoot(baseDir)
+      const source = await assertPathUnderRoot(srcPath, await trustedWorkspaceRoots())
       const cleanDir = sanitizeProjectRelDir(relDir)
       if (cleanDir === null) {
         const reason = `LANDING_DIR_REJECTED: ${relDir}`
@@ -887,7 +963,7 @@ export function registerIpcHandlers(deps: Deps) {
       }
       const dest = collisionFreePath(targetDir, safeName)
       try {
-        await copyFile(srcPath, dest)
+        await copyFile(source, dest)
         console.log("[octo:worktree] upload-copy-to-project ok", { srcPath, dest, relDir: cleanDir })
         return dest
       } catch (err) {
@@ -953,20 +1029,23 @@ export function registerIpcHandlers(deps: Deps) {
       const allowedCfg = new Set(["push.default=upstream"])
       if (typeof cwd !== "string" || !isAbsolute(cwd)) throw new Error(`GIT_CWD_REJECTED: ${cwd}`)
       await assertWorkspaceRoot(cwd)
-      const rest = Array.isArray(args) ? [...args] : []
+      const original = Array.isArray(args) ? args : []
+      const rest = [...original]
+      const prefix: string[] = []
       while (rest.length >= 2 && rest[0] === "-c") {
         if (typeof rest[1] !== "string" || !allowedCfg.has(rest[1])) {
           throw new Error(`GIT_ARGS_REJECTED: ${JSON.stringify(args)}`)
         }
-        rest.splice(0, 2)
+        prefix.push(rest.shift()!, rest.shift()!)
       }
       if (typeof rest[0] !== "string" || !allowed.has(rest[0])) {
         throw new Error(`GIT_ARGS_REJECTED: ${JSON.stringify(args)}`)
       }
+      validateGitArgs(rest)
       return await new Promise((resolve, reject) => {
         execFile(
           "git",
-          args,
+          [...prefix, ...rest],
           { cwd, encoding: "utf-8", windowsHide: true, maxBuffer: 10 * 1024 * 1024 },
           (err, stdout, stderr) => {
             if (err && typeof err.code !== "number") {
@@ -1143,6 +1222,9 @@ export function registerIpcHandlers(deps: Deps) {
     if (!inWorktree && !inDownloads && !inTemp) {
       throw new Error(`拒绝写入(白名单外路径): ${path}`)
     }
+    // M12-2-7: the string whitelist was not a realpath boundary; an ancestor
+    // symlink could still redirect the write outside the workspace.
+    await assertPathUnderRoot(resolved, await fileAccessRoots(), await currentWorkspaceRoots())
     const lst = await lstat(resolved).catch(() => null)
     if (lst?.isSymbolicLink()) {
       throw new Error(`拒绝写入(目标为符号链接): ${path}`)
@@ -1541,6 +1623,7 @@ export function registerIpcHandlers(deps: Deps) {
 
   ipcMain.handle("get-skill-content", async (_event: IpcMainInvokeEvent, skillName: string) => {
     try {
+      if (!isSafePathSegment(skillName)) return { success: false, error: "invalid skill name" }
       const skillDir = join(getOctoConfigPath(), "skill", skillName)
       const skillMdPath = join(skillDir, "SKILL.md")
 
@@ -1810,6 +1893,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle(
     "get-pattern-file",
     (_event: IpcMainInvokeEvent, category: string, filename: string, theme: string = "ICT3.1") => {
+      if (!isSafePathSegment(category) || !isSafePathSegment(theme) || !isSafePathSegment(filename)) return null
       const filePath = join(patternDir(category, theme), filename)
       if (!existsSync(filePath)) return null
       return readFileSync(filePath, "utf-8")
@@ -1828,6 +1912,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle(
     "get-pattern-preview",
     (_event: IpcMainInvokeEvent, category: string, filename: string, theme: string = "ICT3.1") => {
+      if (!isSafePathSegment(category) || !isSafePathSegment(theme) || !isSafePathSegment(filename)) return null
       const filePath = join(patternDir(category, theme), filename)
       if (!existsSync(filePath)) return null
       const buf = readFileSync(filePath)
@@ -1841,6 +1926,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle(
     "get-pattern-assets",
     (_event: IpcMainInvokeEvent, category: string, folderName: string, theme: string = "ICT3.1") => {
+      if (!isSafePathSegment(category) || !isSafePathSegment(theme) || !isSafePathSegment(folderName)) return []
       const assetsDir = join(patternDir(category, theme), folderName, "assets")
       if (!existsSync(assetsDir)) return []
       return readdirSync(assetsDir, { withFileTypes: true })
@@ -2043,6 +2129,7 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle(
     "capture-page",
     async (_event: IpcMainInvokeEvent, opts: { url: string; theme?: "light" | "dark"; waitForMs?: number }) => {
+      assertCaptureUrl(opts?.url)
       return codeToHtml(opts)
     },
   )
@@ -2057,7 +2144,10 @@ export function registerIpcHandlers(deps: Deps) {
       uiplusToken: string,
       body?: any,
       headers?: Record<string, string>,
-    ) => pipelineRequest(url, method, uiplusToken, body, headers),
+    ) => {
+      assertPipelineUrl(url)
+      return pipelineRequest(url, method, uiplusToken, body, headers)
+    },
   )
 
   ipcMain.handle("get-proxy-config", () => {

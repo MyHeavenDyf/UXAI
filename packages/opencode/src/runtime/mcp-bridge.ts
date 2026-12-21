@@ -15,6 +15,8 @@ import { RuntimeSessionMap, governedAgent, type RuntimeSessionMapping } from "./
 
 const log = Log.create({ service: "runtime-mcp-bridge" })
 
+import { readBody as readLimitedBody, tokenMatches } from "./tool-bridge"
+
 export type McpBridgeOptions = { directory: string; token: string; host?: string; port?: number }
 export type McpBridge = { url: string; close: () => Promise<void> }
 
@@ -177,11 +179,6 @@ async function readRaw(req: IncomingMessage) {
   const chunks: Buffer[] = []
   for await (const chunk of req) chunks.push(chunk as Buffer)
   return Buffer.concat(chunks)
-}
-
-async function readBody(req: IncomingMessage) {
-  const text = (await readRaw(req)).toString("utf8")
-  return text.trim() ? (JSON.parse(text) as Record<string, unknown>) : {}
 }
 
 /** Headers that describe one hop only and must not be copied across the proxy. */
@@ -540,7 +537,7 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
     }
     const ticket = url.searchParams.get("ticket") ?? String(req.headers["x-octo-mcp-ticket"] ?? "")
     const authorized =
-      req.headers.authorization === `Bearer ${options.token}` ||
+      tokenMatches(req.headers.authorization, options.token) ||
       (proxyName !== undefined && ticket.length > 0 && tickets.get(proxyName) === ticket)
     if (!authorized) {
       json(res, 401, { error: { message: "missing or invalid bearer token" } })
@@ -652,7 +649,7 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
       }
 
       if (req.method === "POST" && url.pathname === "/runtime/mcp/auth/start") {
-        const body = await readBody(req)
+        const body = await readLimitedBody(req)
         const name = String(body.name ?? "")
         const started = await WithInstance.provide({
           directory: options.directory,
@@ -663,7 +660,7 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
       }
 
       if (req.method === "POST" && url.pathname === "/runtime/mcp/auth/finish") {
-        const body = await readBody(req)
+        const body = await readLimitedBody(req)
         const name = String(body.name ?? "")
         const code = String(body.code ?? "")
         const status = await WithInstance.provide({

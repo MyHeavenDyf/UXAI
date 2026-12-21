@@ -29,8 +29,9 @@ describe("D-SEC-4②：按来源分级", () => {
     }
   })
 
-  test("自家 AI 未分享的预览过渡期保留宽松（②）；3D local:// 保持既有隔离", () => {
-    expect(previewSandbox({})).toBe(OWN_AI_SANDBOX)
+  test("M12-2-8 自家 AI 预览同样严格沙箱（D-SEC-4①）；3D local:// 保持既有隔离", () => {
+    expect(OWN_AI_SANDBOX).toBe(STRICT_SANDBOX)
+    expect(previewSandbox({})).toBe(STRICT_SANDBOX)
     expect(previewSandbox({ scene3dIsolated: true })).toBe(STRICT_SANDBOX)
     expect(previewSandbox({ scene3dIsolated: true, external: true })).toBe(STRICT_SANDBOX)
   })

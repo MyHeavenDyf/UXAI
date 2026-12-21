@@ -16,6 +16,8 @@ import { RuntimeSessionMap } from "./session-map"
 
 const log = Log.create({ service: "runtime-task-bridge" })
 
+import { readBody, tokenMatches } from "./tool-bridge"
+
 export type TaskBridgeOptions = { token: string; host?: string; port?: number }
 export type TaskBridge = { url: string; close: () => Promise<void> }
 
@@ -72,13 +74,6 @@ function listen(server: Server, port: number, host: string) {
   })
 }
 
-async function readBody(req: IncomingMessage) {
-  const chunks: Buffer[] = []
-  for await (const chunk of req) chunks.push(chunk as Buffer)
-  const text = Buffer.concat(chunks).toString("utf8")
-  return text.trim() ? (JSON.parse(text) as Record<string, unknown>) : {}
-}
-
 /** The plan a registry task belongs to: plans are their own id, steps are `<planId>:<stepId>`. */
 function planIdOfTask(taskId: string) {
   const separator = taskId.indexOf(":")
@@ -102,7 +97,7 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
       json(res, 400, { error: { message: "malformed request target or host header" } })
       return
     }
-    if (req.headers.authorization !== `Bearer ${options.token}`) {
+    if (!tokenMatches(req.headers.authorization, options.token)) {
       json(res, 401, { error: { message: "missing or invalid bearer token" } })
       return
     }

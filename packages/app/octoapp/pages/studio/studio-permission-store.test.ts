@@ -1,6 +1,12 @@
 import { afterEach, expect, test } from "bun:test"
 import { createServer } from "node:http"
-import { clearStudioPermissionCache, ensureStudioPermission, studioPermissionState } from "./studio-permission-store"
+import {
+  clearStudioPermissionCache,
+  ensureStudioPermission,
+  notifyStudioLoginSuccess,
+  onStudioLoginSuccess,
+  studioPermissionState,
+} from "./studio-permission-store"
 
 afterEach(clearStudioPermissionCache)
 
@@ -82,4 +88,18 @@ test("clearing an in-flight request isolates the next request", async () => {
   expect(studioPermissionState).toMatchObject({ status: "ready", video: false, seedream: false, createStyleTemplate: true })
   await ensureStudioPermission(http)
   expect(calls).toBe(2)
+})
+
+test("login success clears a cached error before listeners re-query", async () => {
+  const http = await serve(() => Response.json({ code: 500 }))
+  await ensureStudioPermission(http, "old-user")
+  expect(studioPermissionState.status).toBe("error")
+  let observed = ""
+  const unsubscribe = onStudioLoginSuccess(() => {
+    observed = studioPermissionState.status
+  })
+  notifyStudioLoginSuccess()
+  unsubscribe()
+  expect(observed).toBe("idle")
+  expect(studioPermissionState.status).toBe("idle")
 })

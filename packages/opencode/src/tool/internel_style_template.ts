@@ -159,12 +159,16 @@ type StyleTemplateUserSearchBusinessResponse = {
 }
 
 function octoChannel() {
-  return (import.meta as ImportMetaWithEnv).env?.OCTO_CHANNEL ?? process.env.OCTO_CHANNEL ?? "prod"
+  const channel = (import.meta as ImportMetaWithEnv).env?.OCTO_CHANNEL ?? process.env.OCTO_CHANNEL ?? "prod"
+  if (channel === "prod") return "prod"
+  if (channel === "local") return "local"
+  return "beta"
 }
 
 function internalStyleTemplateEndpoints() {
-  if (octoChannel() === "prod") return PROD_STYLE_TEMPLATE_ENDPOINTS
-  if (octoChannel() === "beta") return BETA_STYLE_TEMPLATE_ENDPOINTS
+  const channel = octoChannel()
+  if (channel === "prod") return PROD_STYLE_TEMPLATE_ENDPOINTS
+  if (channel === "beta") return BETA_STYLE_TEMPLATE_ENDPOINTS
   return LOCAL_STYLE_TEMPLATE_ENDPOINTS
 }
 

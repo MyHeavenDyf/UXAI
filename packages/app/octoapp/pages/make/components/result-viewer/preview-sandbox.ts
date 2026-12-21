@@ -25,7 +25,7 @@ export const STRICT_EXTERNAL_SANDBOX = "allow-scripts allow-forms allow-popups"
  * 自家 AI 生成且未分享的预览（过渡期保留，D-SEC-4②）。
  * 长期目标（D-SEC-4①）是换成 `STRICT_SANDBOX`。
  */
-export const OWN_AI_SANDBOX = "allow-same-origin allow-scripts"
+export const OWN_AI_SANDBOX = STRICT_SANDBOX
 
 export type PreviewSandboxInput = {
   /** 走外链（fastui / http(s) 预览地址） */

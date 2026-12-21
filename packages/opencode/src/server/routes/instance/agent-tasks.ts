@@ -6,9 +6,11 @@ import { streamSSE } from "hono/streaming"
 import { Instance } from "@/project/instance"
 import { localOperatorIdentity } from "@/runtime/operator"
 import { TaskPlan, planIsManagedFrom } from "@/runtime/task-plan"
+import { ApproveVersion } from "@/runtime/approve-version"
 import {
   boardPlanSignature,
   cancelBoardPlan,
+  forceBoardStep,
   disposeBoardStep,
   interruptBoardPlan,
   isBoardPlan,
@@ -380,7 +382,11 @@ export const AgentTaskRoutes = () => {
       validator("json", ForcePayloadSchema),
       async (c) => {
         load(c.req.param("planId"), Instance.directory)
-        mutate(() => TaskPlan.forceStep(c.req.param("planId"), c.req.param("stepId")))
+        if (isBoardPlan(c.req.param("planId"))) {
+          await mutateAsync(() => forceBoardStep(c.req.param("planId"), c.req.param("stepId")))
+        } else {
+          mutate(() => TaskPlan.forceStep(c.req.param("planId"), c.req.param("stepId")))
+        }
         return c.json({ ok: true, plan: TaskPlan.status(c.req.param("planId")) })
       },
     )
@@ -398,6 +404,12 @@ export const AgentTaskRoutes = () => {
       async (c) => {
         load(c.req.param("planId"), Instance.directory)
         const payload = c.req.valid("json")
+        // M12-0-4: recompute the signed files instead of trusting the client's
+        // version map; a file that moved while the operator looked at it is a conflict.
+        const stale = await ApproveVersion.staleApproveFiles(Instance.directory, payload.files)
+        if (stale.length > 0) {
+          return c.json({ error: { message: `signed files changed: ${stale.join(", ")}` } }, 409)
+        }
         const verification = {
           passed: payload.passed,
           ...(payload.kind === undefined ? {} : { kind: payload.kind }),

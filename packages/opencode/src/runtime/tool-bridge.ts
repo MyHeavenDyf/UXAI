@@ -126,7 +126,7 @@ function listen(server: Server, port: number, host: string) {
  * read to the end and concatenated, so anything that could reach the loopback
  * port could make the host allocate without bound.
  */
-async function readBody(req: IncomingMessage) {
+export async function readBody(req: IncomingMessage) {
   const limit = maxBodyBytes()
   const declared = Number(req.headers["content-length"])
   if (Number.isFinite(declared) && declared > limit) throw tooLarge(limit)

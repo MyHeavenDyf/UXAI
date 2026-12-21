@@ -137,8 +137,8 @@ describe("display-layer message operations", () => {
 })
 
 describe("empty diff", () => {
-  test("an empty diff of a runtime session is 'cannot get changes', not 'nothing changed'", () => {
-    expect(diffEmptyTextKey(runtime, [])).toBe("session.review.diffUnavailable")
+  test("M12-3-9 a runtime session with no diff reports no change, not an unavailable view", () => {
+    expect(diffEmptyTextKey(runtime, [])).toBeUndefined()
     expect(diffEmptyTextKey(runtime, [{ file: "a.ts" }])).toBeUndefined()
   })
 

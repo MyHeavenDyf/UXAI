@@ -279,7 +279,7 @@ export function AgentUsage(props: AgentUsageProps): JSX.Element {
       </Show>
       <Show when={!props.loading && props.error}>
         <div
-          data-agent-usage-error
+          data-agent-usage-error role="alert"
           style={{ "margin-top": "6px", "font-size": "11px", color: "var(--octo-danger, #d93025)" }}
         >
           {t("task.usage.error", { reason: props.error ?? "" })}

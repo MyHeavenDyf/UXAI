@@ -118,6 +118,8 @@ function useSessionPlan(
    * snapshot of that plan newer than the failure.
    */
   const [errorState, setErrorState] = createSignal<{ planId?: string; message: string; source: "read" | "action" }>()
+  /** M12-1-5: the live event stream failed and the dock is relying on polling. */
+  const [streamError, setStreamError] = createSignal(false)
   /** M10-D-3: the first list of a scope is still in flight and nothing is on screen yet. */
   const [loading, setLoading] = createSignal(false)
   /** M10-D-3: the plan the operator just picked whose snapshot has not landed yet. */
@@ -150,7 +152,7 @@ function useSessionPlan(
    */
   let reads = 0
   /** Newest revision on screen per plan: a slow response must not overwrite a newer snapshot. */
-  let shown: { planId: string; revision: number } | undefined
+  let shown = new Map<string, number>()
   /** The plan the operator picked or acted on; a background re-list may not steal it. */
   let pinned: string | undefined
   /** The reads of the current scope; `undefined` until one exists. */
@@ -207,8 +209,9 @@ function useSessionPlan(
 
   const newer = (next: AgentTaskPlan) => {
     if (next.revision === undefined) return true
-    if (shown?.planId === next.planId && next.revision < shown.revision) return false
-    shown = { planId: next.planId, revision: next.revision }
+    const previous = shown.get(next.planId)
+    if (previous !== undefined && next.revision < previous) return false
+    shown.set(next.planId, next.revision)
     return true
   }
 
@@ -260,7 +263,7 @@ function useSessionPlan(
       if (!answer.ok) setNoticeState({ planId, ...(answer.reason === undefined ? {} : { reason: answer.reason }) })
     } catch (cause) {
       setErrorState({ planId, message: message(cause), source: "action" })
-      actionErrorAt = { planId, revision: shown?.planId === planId ? shown.revision : -1 }
+      actionErrorAt = { planId, revision: shown.get(planId) ?? -1 }
       // The same closure is replayed: a retried `continue` keeps its
       // idempotency key (M9-20).
       failed = () => {
@@ -314,7 +317,7 @@ function useSessionPlan(
       () => [sessionID(), sdk.directory] as const,
       ([id]) => {
         reads += 1
-        shown = undefined
+        shown = new Map()
         pinned = undefined
         failed = undefined
         actionErrorAt = undefined
@@ -328,6 +331,9 @@ function useSessionPlan(
         setNoticeState(undefined)
         setSwitching(undefined)
         setLoading(false)
+        setLoadingMore(false)
+        setCappedState(0)
+        setStreamError(false)
         const target = client()
         if (!id || !target) return undefined
         let disposed = false
@@ -383,9 +389,10 @@ function useSessionPlan(
             () => {
               // An event is new server state: it always wins over an older
               // in-flight snapshot, so it is never deduplicated.
+              setStreamError(false)
               void refresh(planId)
             },
-            () => undefined,
+            () => setStreamError(true),
           )
         }
 
@@ -531,6 +538,7 @@ function useSessionPlan(
         // Focus refresh: coming back to the window must not show a stale plan.
         const onFocus = () => {
           if (disposed) return
+          if (typeof document !== "undefined" && document.visibilityState === "hidden") return
           // The user is looking at the dock again: drop the backoff so the next
           // scheduled tick is back at the base cadence.
           empty = 0
@@ -577,8 +585,10 @@ function useSessionPlan(
           pinned = undefined
           setMoreState(undefined)
           setLoading(false)
+          setLoadingMore(false)
           setSwitching(undefined)
           setNoticeState(undefined)
+          setStreamError(false)
         })
         return undefined
       },
@@ -602,6 +612,7 @@ function useSessionPlan(
     loading,
     switching,
     notice,
+    streamError,
   }
 }
 
@@ -1042,6 +1053,15 @@ export function SessionTaskPlanDock(props: {
           )}
         </Show>
 
+        <Show when={state.streamError()}>
+          <div
+            data-session-task-sse-error
+            role="status"
+            style={{ "font-size": "11px", color: "var(--octo-warning, #b26a00)" }}
+          >
+            {t("task.dock.streamUnavailable")}
+          </div>
+        </Show>
         <Show when={state.error()}>
           {(message) => (
             <div

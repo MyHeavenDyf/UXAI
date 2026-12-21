@@ -17,6 +17,12 @@ export type AgentTimelineProps = {
   loadingMore?: boolean
   onLoadMore?: () => void
   loadMoreError?: string
+  /** The durable cursor stopped advancing; automatic polling is paused. */
+  stalled?: boolean
+  onRetry?: () => void
+  /** Per-source merge state: which agents synced and which failed. */
+  mergeSources?: Array<{ instanceID: string; label: string; error?: string; lastSuccessAt?: number }>
+  onRetrySource?: (instanceID: string) => void
   loading?: boolean
   error?: string
   t?: (key: string, params?: Record<string, string | number>) => string
@@ -302,6 +308,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
       <Show when={!props.loading && props.error}>
         <div
           data-agent-timeline-error
+          role="alert"
           style={{ "margin-top": "6px", "font-size": "11px", color: "var(--octo-danger, #d93025)" }}
         >
           {t("task.timeline.error", { reason: props.error ?? "" })}
@@ -318,6 +325,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
               <Show when={(props.instances?.length ?? 0) > 0}>
                 <span style={{ "font-size": "11px" }}>{t("task.timeline.agent")}</span>
                 <select
+                  aria-label={t("task.timeline.agent")}
                   data-agent-timeline-agent
                   value={props.selectedInstanceID ?? ""}
                   onChange={(event) => {
@@ -349,6 +357,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
               <Show when={props.mergeAgents === true && (props.instances?.length ?? 0) > 1}>
                 <span style={{ "font-size": "11px" }}>{t("task.timeline.agent")}</span>
                 <select
+                  aria-label={t("task.timeline.agent")}
                   data-agent-timeline-agent-filter
                   value={agentFilter()}
                   onChange={(event) => setAgentFilter(event.currentTarget.value)}
@@ -364,6 +373,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
               </Show>
               <span style={{ "font-size": "11px" }}>{t("task.timeline.filter")}</span>
               <select
+                aria-label={t("task.timeline.filter")}
                 value={typeFilter()}
                 onChange={(event) => setTypeFilter(event.currentTarget.value)}
                 style={{ "font-size": "11px" }}
@@ -373,6 +383,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
               </select>
               <span style={{ "font-size": "11px" }}>{t("task.timeline.stepFilter")}</span>
               <select
+                aria-label={t("task.timeline.stepFilter")}
                 data-agent-timeline-step-filter
                 value={stepFilter()}
                 onChange={(event) => setStepFilter(event.currentTarget.value)}
@@ -451,9 +462,56 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
             <Show when={props.loadMoreError}>
               <div
                 data-agent-timeline-load-more-error
+                role="alert"
                 style={{ "margin-top": "4px", "font-size": "11px", color: "var(--octo-danger, #d93025)" }}
               >
                 {t("task.timeline.error", { reason: props.loadMoreError ?? "" })}
+              </div>
+            </Show>
+            <Show when={props.mergeAgents === true && (props.mergeSources?.length ?? 0) > 0}>
+              <div data-agent-timeline-sync style={{ "margin-top": "6px", "font-size": "11px" }}>
+                <span data-agent-timeline-synced>
+                  {t("task.timeline.synced", {
+                    done: (props.mergeSources ?? []).filter((source) => source.error === undefined).length,
+                    total: (props.mergeSources ?? []).length,
+                  })}
+                </span>
+                <For each={(props.mergeSources ?? []).filter((source) => source.error !== undefined)}>
+                  {(source) => (
+                    <div
+                      data-agent-timeline-source-error={source.instanceID}
+                      role="alert"
+                      style={{ color: "var(--octo-danger, #d93025)" }}
+                    >
+                      {source.label}: {source.error}
+                      <Show when={props.onRetrySource !== undefined}>
+                        <button
+                          type="button"
+                          data-agent-timeline-source-retry={source.instanceID}
+                          onClick={() => props.onRetrySource?.(source.instanceID)}
+                          style={{ "font-size": "11px", cursor: "pointer", "margin-left": "4px" }}
+                        >
+                          {t("task.timeline.retry")}
+                        </button>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <Show when={props.stalled === true}>
+              <div data-agent-timeline-stalled role="status" style={{ "margin-top": "6px", "font-size": "11px", color: "var(--octo-warning, #b26a00)" }}>
+                {t("task.timeline.stalled")}
+                <Show when={props.onRetry !== undefined}>
+                  <button
+                    type="button"
+                    data-agent-timeline-retry
+                    onClick={() => props.onRetry?.()}
+                    style={{ "font-size": "11px", cursor: "pointer", "margin-left": "4px" }}
+                  >
+                    {t("task.timeline.retry")}
+                  </button>
+                </Show>
               </div>
             </Show>
           </>

@@ -2,7 +2,7 @@ import { Database } from "@/storage/db"
 import path from "node:path"
 import { realpathSync } from "node:fs"
 import { TaskRegistry, type RuntimeTask, type TaskStatus } from "./task-registry"
-import { Evidence } from "./evidence"
+import { Evidence, isCommandTool } from "./evidence"
 import { AgentTaskEvents } from "./agent-task-events"
 import { RuntimeSessionMap } from "./session-map"
 import { RuntimeInstances } from "./runtime-registry"
@@ -976,10 +976,20 @@ export const TaskPlan = {
         if (evidence.kind !== "command" || evidence.exitCode !== 0) {
           throw new Error(`step "${stepId}" claims command evidence, but the host recorded no successful command`)
         }
+        // M12-2-2: the evidence must come from the command executor itself —
+        // any tool accepting a `command` argument could otherwise self-certify.
+        if (!isCommandTool(evidence.tool)) {
+          throw new Error(`step "${stepId}" claims command evidence, but the host recorded it from tool "${evidence.tool}"`)
+        }
       } else if (evidence.exitCode !== undefined && evidence.exitCode !== 0) {
         throw new Error(`trusted evidence for step "${stepId}" exited ${evidence.exitCode}`)
       }
-      if (verification.command?.trim() && evidence.command && verification.command.trim() !== evidence.command.trim()) {
+      const normalized = (command: string) => command.trim().replace(/\s+/g, " ")
+      if (
+        verification.command?.trim() &&
+        evidence.command &&
+        normalized(verification.command) !== normalized(evidence.command)
+      ) {
         throw new Error(`evidence command does not match the claimed command for step "${stepId}"`)
       }
       verification = {
@@ -1404,6 +1414,8 @@ export const TaskPlan = {
    */
   forceStep(planId: string, stepId: string, options: { ttlMs?: number } = {}) {
     return atomic(() => {
+    // M12-2-4: a board-backed plan may only confirm through the board adapter.
+    assertLegacyWrite(planId)
     requirePlan(planId)
     const task = requireStep(planId, stepId)
     const payload = stepPayload(task)
@@ -1609,35 +1621,15 @@ export const TaskPlan = {
             if (outcome.verification?.passed === false) {
               TaskPlan.complete(planId, step.stepId, { ...outcome, fence: claimed.fence })
             } else {
-              const plan = TaskPlan.status(planId)
-              const evidence = Evidence.record({
-                planId,
-                stepId: step.stepId,
-                ...(plan.sessionID === undefined ? {} : { sessionID: plan.sessionID }),
+              // M12-2-2: this host-side runner used to fabricate a
+              // `tool: "internal-runner"` command row to satisfy its own
+              // verification. It is not a command executor, so it records no
+              // host evidence and completes as a trusted direct host call.
+              TaskPlan.complete(planId, step.stepId, {
+                ...outcome,
+                verification: outcome.verification ?? { passed: true, detail: "internal runner completed" },
                 fence: claimed.fence,
-                tool: "internal-runner",
-                command: claimed.step.spec.title,
-                exitCode: 0,
-                output: JSON.stringify(outcome.result ?? {}),
               })
-              TaskPlan.complete(
-                planId,
-                step.stepId,
-                {
-                  ...outcome,
-                  verification: {
-                    // The host runner really executed this step and recorded the
-                    // evidence above, so its verdict is a command verdict that
-                    // names the same command the evidence carries (M2).
-                    ...(outcome.verification ?? { passed: true, detail: "internal runner completed" }),
-                    kind: "command",
-                    command: claimed.step.spec.title,
-                    evidenceId: evidence.evidenceId,
-                  },
-                  fence: claimed.fence,
-                },
-                { requireEvidence: true },
-              )
             }
           } catch (error) {
             TaskPlan.fail(

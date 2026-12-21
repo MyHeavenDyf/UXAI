@@ -1,7 +1,7 @@
 import { createReadStream } from "node:fs"
-import { stat } from "node:fs/promises"
+import { realpath, stat } from "node:fs/promises"
 import http from "node:http"
-import { dirname, extname, join, relative } from "node:path"
+import { dirname, extname, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { app } from "electron"
@@ -58,7 +58,14 @@ export function startPreviewServer() {
     }
     res.setHeader("Access-Control-Allow-Headers", "*")
 
-    const pathname = decodeURIComponent(new URL(req.url ?? "/", "http://localhost").pathname)
+    let pathname: string
+    try {
+      pathname = decodeURIComponent(new URL(req.url ?? "/", "http://localhost").pathname)
+    } catch {
+      res.writeHead(400)
+      res.end("Bad request")
+      return
+    }
 
     if (uploadsDir && pathname.startsWith("/history/")) {
       const filename = pathname.slice("/history/".length)
@@ -67,15 +74,22 @@ export function startPreviewServer() {
         res.end("Forbidden")
         return
       }
-      const filePath = join(uploadsDir, filename)
-      const found = await stat(filePath).then(() => true).catch(() => false)
+      // M12-2-7: a symlink inside the uploads directory must not read outside it.
+      const rootReal = await realpath(uploadsDir).catch(() => null)
+      const fileReal = await realpath(resolve(uploadsDir, filename)).catch(() => null)
+      if (rootReal === null || fileReal === null || (fileReal !== rootReal && !fileReal.startsWith(rootReal + sep))) {
+        res.writeHead(403)
+        res.end("Forbidden")
+        return
+      }
+      const found = await stat(fileReal).then(() => true).catch(() => false)
       if (!found) {
         res.writeHead(404)
         res.end("Not found")
         return
       }
-      res.writeHead(200, { "Content-Type": MIME[extname(filePath)] ?? "application/octet-stream" })
-      createReadStream(filePath).pipe(res)
+      res.writeHead(200, { "Content-Type": MIME[extname(fileReal)] ?? "application/octet-stream" })
+      createReadStream(fileReal).pipe(res)
       return
     }
 

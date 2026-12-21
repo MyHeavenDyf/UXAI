@@ -1,11 +1,11 @@
-import { Show, createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js"
+import { Show, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount, untrack } from "solid-js"
 import { useNavigate, useParams } from "@solidjs/router"
 import { Popover } from "@opencode-ai/ui/popover"
 import JSZip from "jszip"
 import { useSync } from "@/context/sync"
 import { useLanguage } from "@/context/language"
 import { useModels } from "@/context/models"
-import type { AgentTaskList } from "@/context/agent-task"
+import type { AgentTaskList, AgentTaskPlan } from "@/context/agent-task"
 import {
   projectionUnit,
   reasoningTokensFromTrace,
@@ -28,6 +28,8 @@ import { AgentTopology, optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
 import { checkHtmlDeliverable, renderHtmlChecks, type UiCheckResult } from "./ui-consistency"
 import { contentVersion } from "./file-version"
+import { zipEntryPlan } from "./deliverable-zip"
+import { mergeTraceEvents, sortTraceEvents, traceEventKey } from "./timeline-events"
 import { WORKBENCH_INSPECT_STEP_EVENT, type WorkbenchInspectStepDetail } from "./workbench-link"
 
 /** The titlebar is mounted above the per-session SyncProvider. */
@@ -46,6 +48,8 @@ function optionalModels() {
     return undefined
   }
 }
+
+const DELIVERABLE_ZIP_MAX_BYTES = 256 * 1024 * 1024
 
 const traceSessionID = (instance: RuntimeAgentInstance) =>
   instance.productSessionID ?? (instance.id.startsWith("dsh:") ? instance.id.slice("dsh:".length) : instance.id)
@@ -67,6 +71,8 @@ export type AgentInstancesEntryViewProps = {
   traceFor?: (sessionID: string, fromSeq?: number, limit?: number) => Promise<RuntimeTrace>
   /** Plan read for the Inspector; absent in isolated mounts. */
   plansFor?: (sessionIDs: string[], directory?: string) => Promise<AgentTaskList>
+  /** Explicit plan lookup by id (M12-0-1): an event names a plan that may not be in the family list. */
+  planFor?: (planId: string, directory?: string) => Promise<AgentTaskPlan | undefined>
   /** Usage/stats read for the selected agent; absent in isolated mounts. */
   usageFor?: (sessionID: string) => Promise<{ usage: RuntimeTokenUsage | null; stats?: SessionStats }>
   /** Manual sign-off write for a succeeded plan step; absent in isolated mounts. */
@@ -86,6 +92,9 @@ export type AgentInstancesEntryViewProps = {
   fileFor?: (path: string, directory?: string) => Promise<RuntimeFileContent>
   /** Render the workbench panel inline (right side panel) instead of a titlebar popover. */
   embedded?: boolean
+  /** Instance-list read failure, shown instead of looking like "no agents". */
+  loadError?: string
+  onRetryLoad?: () => void
 }
 
 /**
@@ -136,6 +145,9 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [timelineHasMore, setTimelineHasMore] = createSignal(false)
   const [timelineLoading, setTimelineLoading] = createSignal(false)
   const [timelineError, setTimelineError] = createSignal<string>()
+  const [timelineStalled, setTimelineStalled] = createSignal(false)
+  const [timelineRetry, setTimelineRetry] = createSignal(0)
+  const [previewVersions, setPreviewVersions] = createSignal<Record<string, string>>({})
   const [approving, setApproving] = createSignal<string>()
   const [approveError, setApproveError] = createSignal<string>()
   const [downloading, setDownloading] = createSignal<string>()
@@ -156,6 +168,31 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [currentVersions, setCurrentVersions] = createSignal<Record<string, string>>()
   const [checkingVersions, setCheckingVersions] = createSignal(false)
   const [versionError, setVersionError] = createSignal<string>()
+  // M12-0-2: switching the inspected agent must not leave the previous agent's
+  // preview, UI checks, sign-off versions or errors on screen.
+  const clearObjectState = () => {
+    setPreview(undefined)
+    setPreviewVersions({})
+    setPreviewError(undefined)
+    setUiChecks(undefined)
+    setUiCheckError(undefined)
+    setCurrentVersions(undefined)
+    setVersionError(undefined)
+    setApproveError(undefined)
+    setApproveError(undefined)
+    setDownloadError(undefined)
+    setTimelineError(undefined)
+    setTimelineStalled(false)
+  }
+  createEffect(
+    on(
+      () => [selected()?.id, selectedPlanID()] as const,
+      (next, previous) => {
+        if (previous === undefined || (next[0] === previous[0] && next[1] === previous[1])) return
+        clearObjectState()
+      },
+    ),
+  )
   const workspaceDirectory = () =>
     props.instances?.instances.find((candidate) => candidate.delegationDepth === 0)?.cwd ??
     props.instances?.instances[0]?.cwd
@@ -164,107 +201,87 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     instance.provider === undefined || instance.model === undefined
       ? undefined
       : models?.find({ providerID: instance.provider, modelID: instance.model })?.cost
-  const [trace, traceResource] = createResource(
-    () => {
-      if (mergeAgents()) {
-        const list = props.instances?.instances ?? []
-        if (props.traceFor === undefined || list.length === 0) return undefined
-        return { merged: true as const, sessions: list.map((instance) => ({ instanceID: instance.id, sessionID: traceSessionID(instance) })) }
-      }
-      const instance = selected()
-      if (instance === undefined || props.traceFor === undefined) return undefined
-      return { merged: false as const, instanceID: instance.id, sessionID: traceSessionID(instance) }
-    },
-    async (source) => {
-      if (source.merged) {
-        const pages = await Promise.all(
-          source.sessions.map(async (session) => ({
-            session,
-            page: await props.traceFor?.(session.sessionID).catch(() => undefined),
-          })),
-        )
-        const events = pages
-          .flatMap(({ session, page }) =>
-            (page?.events ?? []).map((event) => ({ ...event, agentID: session.instanceID })),
-          )
-          .sort((left, right) => (left.time ?? 0) - (right.time ?? 0) || (left.seq ?? 0) - (right.seq ?? 0))
-        return {
-          sessionID: "family",
-          dshSessionID: "family",
-          fromSeq: 0,
-          limit: 0,
-          events,
-          messages: [],
-          trace: { turns: [], toolCalls: [] },
-          nextFromSeq: 0,
-          hasMore: false,
-        } satisfies RuntimeTrace
-      }
-      return props.traceFor?.(source.sessionID)
-    },
-  )
-  createEffect(() => {
-    if (!shown() || tab() !== "timeline" || !mergeAgents()) return
-    const timer = setInterval(() => void traceResource.refetch(), props.timelinePollMs ?? 2000)
-    onCleanup(() => clearInterval(timer))
+  // M12-1-4: resources key off stable strings, not the per-poll
+  // `props.instances` object. The titlebar polls every 2s; a fresh object used
+  // to re-trigger plans / usage / family reads even when nothing changed.
+  const plansKey = createMemo(() => {
+    const instance = selected()
+    if (instance === undefined || props.plansFor === undefined) return undefined
+    const sessionIDs = [props.sessionID, instance.productSessionID].filter(
+      (sessionID): sessionID is string => sessionID !== undefined,
+    )
+    if (sessionIDs.length === 0) return undefined
+    return JSON.stringify([instance.id, sessionIDs, workspaceDirectory() ?? null])
   })
-  createEffect(() => {
-    if (!shown() || tab() !== "timeline" || !mergeAgents() || props.eventsFor === undefined) return
-    const list = props.instances?.instances ?? []
-    if (list.length === 0) return
-    const controllers = list.map(() => new AbortController())
-    let inFlight = false
-    const refresh = () => {
-      if (inFlight) return
-      inFlight = true
-      void Promise.resolve(traceResource.refetch()).finally(() => {
-        inFlight = false
-      })
-    }
-    list.forEach((instance, index) => {
-      void props.eventsFor?.(traceSessionID(instance), refresh, controllers[index]!.signal).catch(() => undefined)
-    })
-    onCleanup(() => controllers.forEach((controller) => controller.abort()))
+  const [plans, plansResource] = createResource(plansKey, async (key) => {
+    const [, sessionIDs, directory] = JSON.parse(key) as [string, string[], string | null]
+    return props.plansFor?.(sessionIDs, directory ?? undefined)
   })
-  createEffect(() => {
-    const currentTab = tab()
-    if (!shown()) return
-    queueMicrotask(() => {
-      if (workbenchBody === undefined) return
-      workbenchBody.scrollTop = scrollByTab()[currentTab] ?? 0
-    })
+  // M12-0-1: an explicitly requested plan is fetched by id when the family list
+  // does not carry it — and is never silently replaced by another plan.
+  const explicitPlanKey = createMemo(() => {
+    const planId = selectedPlanID()
+    if (planId === undefined || props.planFor === undefined) return undefined
+    return JSON.stringify([planId, workspaceDirectory() ?? null])
   })
-  const [plans, plansResource] = createResource(
-    () => {
-      const instance = selected()
-      if (instance === undefined || props.plansFor === undefined) return undefined
-      const sessionIDs = [props.sessionID, instance.productSessionID].filter(
-        (sessionID): sessionID is string => sessionID !== undefined,
-      )
-      return sessionIDs.length === 0
-        ? undefined
-        : { instanceID: instance.id, sessionIDs, directory: workspaceDirectory() }
-    },
-    async (source) => props.plansFor?.(source.sessionIDs, source.directory),
-  )
+  const [explicitPlan] = createResource(explicitPlanKey, async (key) => {
+    const [planId, directory] = JSON.parse(key) as [string, string | null]
+    return props.planFor?.(planId, directory ?? undefined).catch(() => undefined)
+  })
+  const planItems = createMemo(() => {
+    const items = plans()?.items ?? []
+    const extra = explicitPlan()
+    if (extra === undefined || items.some((item) => item.planId === extra.planId)) return items
+    return [...items, extra]
+  })
+  const planLoading = () => plans.loading || explicitPlan.loading
+  // The selected agent's own trace; the merged family timeline is separate
+  // state so Inspector/Usage can never be fed another agent's events (P1-01).
+  const traceKey = createMemo(() => {
+    const instance = selected()
+    if (instance === undefined || props.traceFor === undefined) return undefined
+    return JSON.stringify([instance.id, traceSessionID(instance)])
+  })
+  const [trace, traceResource] = createResource(traceKey, async (key) => {
+    const [, sessionID] = JSON.parse(key) as [string, string]
+    return props.traceFor?.(sessionID)
+  })
+  // The workbench polls; mirror the resource so a refetch never re-suspends
+  // the app-wide Suspense boundary and flashes the window.
+  const [traceMirror, setTraceMirror] = createSignal<RuntimeTrace>()
+  // M12-4-5 / A12: read the resource untracked so its refetch does not
+  // re-suspend the app-wide <Suspense> boundary on every poll.
+  createEffect(() => {
+    trace.state
+    setTraceMirror(untrack(trace))
+  })
   const [usage] = createResource(
-    () => {
+    createMemo(() => {
+      if (!shown() || tab() !== "usage") return undefined
       const instance = selected()
       if (instance === undefined || props.usageFor === undefined) return undefined
-      return { instanceID: instance.id, sessionID: dshSessionID(instance) }
+      return JSON.stringify([instance.id, dshSessionID(instance)])
+    }),
+    async (key) => {
+      const [, sessionID] = JSON.parse(key) as [string, string]
+      return props.usageFor?.(sessionID)
     },
-    async (source) => props.usageFor?.(source.sessionID),
   )
   const [familyUsage] = createResource(
-    () => {
-      const list = props.instances?.instances
-      if (list === undefined || props.usageFor === undefined || selected() === undefined) return undefined
-      return list.map((instance) => ({ instanceID: instance.id, sessionID: dshSessionID(instance) }))
-    },
-    async (source) => {
+    createMemo(() => {
+      if (!shown() || tab() !== "usage" || selected() === undefined || props.usageFor === undefined) return undefined
+      return (props.instances?.instances ?? [])
+        .map((instance) => `${instance.id}\u0000${dshSessionID(instance)}`)
+        .join("\u0001")
+    }),
+    async (key) => {
+      const pairs = key.split("\u0001").map((part) => {
+        const [instanceID, sessionID] = part.split("\u0000")
+        return { instanceID: instanceID ?? "", sessionID: sessionID ?? "" }
+      })
       const list = props.instances?.instances ?? []
       const entries: Array<AgentUsageEntry | undefined> = await Promise.all(
-        source.map(async (item): Promise<AgentUsageEntry | undefined> => {
+        pairs.map(async (item): Promise<AgentUsageEntry | undefined> => {
           const instance = list.find((candidate) => candidate.id === item.instanceID)
           if (instance === undefined) return undefined
           const result = await props.usageFor?.(item.sessionID).catch(() => undefined)
@@ -283,23 +300,207 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       return entries.filter((entry): entry is AgentUsageEntry => entry !== undefined)
     },
   )
+
+  // Per-source merged family timeline (M12-1-3): every source keeps its own
+  // cursor, hasMore, error and last successful read. A failed source shows up
+  // instead of looking like "no events".
+  type MergeSourceState = {
+    instanceID: string
+    sessionID: string
+    nextFromSeq: number
+    hasMore: boolean
+    error?: string
+    lastSuccessAt?: number
+  }
+  const [mergeSources, setMergeSources] = createSignal<MergeSourceState[]>([])
+  const [mergeEvents, setMergeEvents] = createSignal<RuntimeTraceEvent[]>([])
+  const [mergeLoading, setMergeLoading] = createSignal(false)
+  const [mergeLoadingMore, setMergeLoadingMore] = createSignal(false)
+  const [mergeError, setMergeError] = createSignal<string>()
+  let mergeGeneration = 0
+  const mergeKey = createMemo(() => {
+    if (!mergeAgents() || !shown() || tab() !== "timeline" || props.traceFor === undefined) return undefined
+    const list = props.instances?.instances ?? []
+    if (list.length === 0) return undefined
+    return list.map((instance) => `${instance.id}\u0000${traceSessionID(instance)}`).join("\u0001")
+  })
+  const mergeTargets = (key: string) =>
+    key.split("\u0001").map((part) => {
+      const [instanceID, sessionID] = part.split("\u0000")
+      return { instanceID: instanceID ?? "", sessionID: sessionID ?? "" }
+    })
+  const mergeRefresh = async (mode: "first" | "more") => {
+    const key = mergeKey()
+    const target = props.traceFor
+    if (key === undefined || target === undefined) return
+    if (mode === "first" ? mergeLoading() : mergeLoadingMore()) return
+    const generation = mergeGeneration
+    const sources: MergeSourceState[] =
+      mode === "first" || mergeSources().length === 0
+        ? mergeTargets(key).map((item) => ({ ...item, nextFromSeq: 0, hasMore: true }))
+        : mergeSources()
+    if (mode === "first") {
+      setMergeEvents([])
+      setMergeError(undefined)
+      setMergeLoading(true)
+    } else {
+      setMergeLoadingMore(true)
+    }
+    setMergeSources(sources)
+    const results = await Promise.all(
+      sources.map(async (source) => {
+        if (mode === "more" && !source.hasMore) return { source, events: [] as RuntimeTraceEvent[] }
+        try {
+          const page =
+            mode === "first"
+              ? await target(source.sessionID)
+              : await target(source.sessionID, source.nextFromSeq, 500)
+          return {
+            source: {
+              ...source,
+              nextFromSeq: page.nextFromSeq,
+              hasMore: page.hasMore,
+              error: undefined,
+              lastSuccessAt: Date.now(),
+            },
+            events: page.events.map((event) => ({ ...event, agentID: source.instanceID })),
+          }
+        } catch (error) {
+          return {
+            source: { ...source, error: error instanceof Error ? error.message : String(error) },
+            events: [] as RuntimeTraceEvent[],
+          }
+        }
+      }),
+    )
+    if (generation !== mergeGeneration || key !== mergeKey()) return
+    const nextSources = results.map((result) => result.source)
+    setMergeSources(nextSources)
+    setMergeEvents((previous) =>
+      sortTraceEvents(mergeTraceEvents([...(mode === "first" ? [] : previous), ...results.flatMap((result) => result.events)])),
+    )
+    setMergeError(
+      nextSources.length > 0 && nextSources.every((source) => source.error !== undefined)
+        ? nextSources[0]!.error
+        : undefined,
+    )
+    setMergeLoading(false)
+    setMergeLoadingMore(false)
+  }
+  createEffect(
+    on(mergeKey, (key) => {
+      mergeGeneration += 1
+      setMergeSources([])
+      setMergeEvents([])
+      setMergeError(undefined)
+      setMergeLoading(false)
+      setMergeLoadingMore(false)
+      if (key === undefined) return
+      void mergeRefresh("first")
+    }),
+  )
+  const retryMergeSource = (instanceID: string) => {
+    const source = mergeSources().find((item) => item.instanceID === instanceID)
+    const target = props.traceFor
+    if (source === undefined || target === undefined) return
+    const generation = mergeGeneration
+    void target(source.sessionID, source.nextFromSeq, 500)
+      .then((page) => {
+        if (generation !== mergeGeneration) return
+        setMergeEvents((previous) =>
+          sortTraceEvents(
+            mergeTraceEvents([...previous, ...page.events.map((event) => ({ ...event, agentID: instanceID }))]),
+          ),
+        )
+        setMergeSources((previous) =>
+          previous.map((item) =>
+            item.instanceID === instanceID
+              ? {
+                  ...item,
+                  nextFromSeq: page.nextFromSeq,
+                  hasMore: page.hasMore,
+                  error: undefined,
+                  lastSuccessAt: Date.now(),
+                }
+              : item,
+          ),
+        )
+        if (mergeSources().every((item) => item.error === undefined)) setMergeError(undefined)
+      })
+      .catch((error) => {
+        if (generation !== mergeGeneration) return
+        setMergeSources((previous) =>
+          previous.map((item) =>
+            item.instanceID === instanceID
+              ? { ...item, error: error instanceof Error ? error.message : String(error) }
+              : item,
+          ),
+        )
+      })
+  }
+  const loadMoreMerge = () => {
+    if (mergeLoading() || mergeLoadingMore()) return
+    if (!mergeSources().some((source) => source.hasMore)) return
+    void mergeRefresh("more")
+  }
+  // Merged timeline polling/subscription: only while visible, and only while
+  // there is something left to read or a failed source to retry.
+  createEffect(() => {
+    if (!shown() || tab() !== "timeline" || !mergeAgents()) return
+    const timer = setInterval(() => {
+      if (mergeSources().some((source) => source.hasMore || source.error !== undefined)) void mergeRefresh("more")
+    }, props.timelinePollMs ?? 2000)
+    onCleanup(() => clearInterval(timer))
+  })
+  createEffect(() => {
+    const key = mergeKey()
+    if (key === undefined || props.eventsFor === undefined || !mergeAgents()) return
+    const controllers = mergeTargets(key).map(() => new AbortController())
+    const refresh = () => {
+      if (mergeLoading() || mergeLoadingMore()) return
+      if (mergeSources().some((source) => source.hasMore || source.error !== undefined)) void mergeRefresh("more")
+    }
+    mergeTargets(key).forEach((target, index) => {
+      void props
+        .eventsFor?.(target.sessionID, refresh, controllers[index]!.signal)
+        .catch(() => undefined)
+    })
+    onCleanup(() => controllers.forEach((controller) => controller.abort()))
+  })
+
+  createEffect(() => {
+    const currentTab = tab()
+    if (!shown()) return
+    queueMicrotask(() => {
+      if (workbenchBody === undefined) return
+      workbenchBody.scrollTop = scrollByTab()[currentTab] ?? 0
+    })
+  })
   createEffect(() => {
     const page = trace()
     setExtraEvents([])
     setTimelineNext(page?.nextFromSeq ?? 0)
     setTimelineHasMore(page?.hasMore ?? false)
     setTimelineError(undefined)
+    setTimelineStalled(false)
   })
-  const timelineEvents = () => [...(trace()?.events ?? []), ...extraEvents()]
+  const timelineEvents = () =>
+    mergeAgents()
+      ? mergeEvents()
+      : mergeTraceEvents([...(traceMirror()?.events ?? []), ...extraEvents()])
   const appendTimelineEvents = (incoming: RuntimeTraceEvent[]) => {
     setExtraEvents((previous) => {
-      const seen = new Set<number>()
-      for (const event of [...(trace()?.events ?? []), ...previous]) {
-        if (event.seq !== undefined) seen.add(event.seq)
+      const seen = new Set<string>()
+      for (const event of [...(traceMirror()?.events ?? []), ...previous]) {
+        const key = traceEventKey(event)
+        if (key !== undefined) seen.add(key)
       }
       return [
         ...previous,
-        ...incoming.filter((event) => event.seq === undefined || !seen.has(event.seq)),
+        ...incoming.filter((event) => {
+          const key = traceEventKey(event)
+          return key === undefined || !seen.has(key)
+        }),
       ]
     })
   }
@@ -316,11 +517,14 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     }
     setTimelineLoading(true)
     setTimelineError(undefined)
+    setTimelineStalled(false)
     try {
       const page = await props.traceFor(traceSessionID(instance), timelineNext(), 500)
+      if (selected()?.id !== instance.id) return
       appendTimelineEvents(page.events)
       setTimelineNext(page.nextFromSeq)
       setTimelineHasMore(page.hasMore)
+      setTimelineRetry((value) => value + 1)
     } catch (error) {
       setTimelineError(String(error))
     } finally {
@@ -340,7 +544,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     )
   }
   const approve = async (planId: string, stepId: string, passed: boolean, detail: string) => {
-    if (props.approveFor === undefined) return
+    if (props.approveFor === undefined) return false
     setApproving(stepId)
     setApproveError(undefined)
     try {
@@ -348,11 +552,24 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       const step = plan?.steps.find((candidate) => candidate.stepId === stepId)
       const files = step === undefined ? [] : resultFiles(step.result)
       const versions = await versionsOf(files)
-      if (versions !== undefined) setCurrentVersions((previous) => ({ ...previous, ...versions }))
+      // M12-0-4: signing off a file the operator previewed at an older version
+      // would commit V2 while the screen showed V1. Stop and ask for a fresh
+      // preview; the server re-checks the same digest at commit time.
+      const previewed = previewVersions()
+      const stale = Object.keys(previewed).filter(
+        (path) => versions?.[path] !== undefined && versions[path] !== previewed[path],
+      )
+      if (stale.length > 0) {
+        setApproveError(t("task.deliverables.signOffStale"))
+        return false
+      }
+      if (versions !== undefined) setCurrentVersions((previous) => ({ ...(previous ?? {}), ...versions }))
       await props.approveFor(planId, stepId, passed, detail, versions, workspaceDirectory())
       await plansResource.refetch()
+      return true
     } catch (error) {
       setApproveError(String(error))
+      return false
     } finally {
       setApproving(undefined)
     }
@@ -388,6 +605,8 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       const file = await props.fileFor(path, workspaceDirectory())
       const kind = previewKind(path)
       if (kind === undefined) return
+      const version = await contentVersion(file.content, file.encoding)
+      setPreviewVersions((previous) => ({ ...previous, [path]: version }))
       setPreview({
         path,
         kind,
@@ -407,13 +626,16 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     setDownloadError(undefined)
     try {
       const zip = new JSZip()
-      for (const path of files) {
-        const file = await props.fileFor(path, workspaceDirectory())
+      let total = 0
+      for (const entry of zipEntryPlan(files)) {
+        const file = await props.fileFor(entry.file, workspaceDirectory())
         const bytes =
           file.type === "binary" || file.encoding === "base64"
             ? Uint8Array.from(atob(file.content), (char) => char.charCodeAt(0))
             : new TextEncoder().encode(file.content)
-        zip.file(path, bytes)
+        total += bytes.byteLength
+        if (total > DELIVERABLE_ZIP_MAX_BYTES) throw new Error("deliverables exceed the ZIP size limit")
+        zip.file(entry.entry, bytes)
       }
       if (manifest !== undefined) zip.file("manifest.json", JSON.stringify(manifest, null, 2))
       const blob = await zip.generateAsync({ type: "blob" })
@@ -470,42 +692,87 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     const traceFor = props.traceFor
     if (!shown() || tab() !== "timeline" || mergeAgents() || instance === undefined || traceFor === undefined) return
     const sessionID = traceSessionID(instance)
+    const retryTick = timelineRetry()
+    setTimelineStalled(false)
     let inFlight = false
+    let stalled = false
+    let timer: ReturnType<typeof setInterval> | undefined
+    const stop = () => {
+      if (timer !== undefined) clearInterval(timer)
+      timer = undefined
+    }
     const refresh = () => {
-      if (inFlight || timelineLoading() || !shown() || tab() !== "timeline" || selected()?.id !== instance.id) return
+      if (inFlight || stalled || timelineLoading() || !shown() || tab() !== "timeline") return
+      if (selected()?.id !== instance.id || retryTick !== timelineRetry()) return
       inFlight = true
-      void traceFor(sessionID, timelineNext(), 500)
+      const cursor = timelineNext()
+      void traceFor(sessionID, cursor, 500)
         .then((page) => {
           if (selected()?.id !== instance.id) return
+          // M12-1-2: a cursor that does not advance would re-read the same page
+          // forever — stop automatic polling and let the operator retry.
+          if (page.events.length === 0 && page.nextFromSeq === cursor) {
+            stalled = true
+            setTimelineStalled(true)
+            stop()
+            return
+          }
+          setTimelineStalled(false)
           appendTimelineEvents(page.events)
           setTimelineNext(page.nextFromSeq)
           setTimelineHasMore(page.hasMore)
         })
-        .catch(() => undefined)
+        .catch((error) => {
+          if (selected()?.id !== instance.id) return
+          setTimelineError(error instanceof Error ? error.message : String(error))
+        })
         .finally(() => {
           inFlight = false
         })
     }
     const controller = new AbortController()
     if (props.eventsFor !== undefined) {
-      void props.eventsFor(sessionID, refresh, controller.signal).catch(() => undefined)
+      void props
+        .eventsFor(sessionID, refresh, controller.signal)
+        .catch((error) => {
+          if (selected()?.id === instance.id) setTimelineError(error instanceof Error ? error.message : String(error))
+        })
     }
-    const timer = setInterval(refresh, props.timelinePollMs ?? 2000)
+    timer = setInterval(refresh, props.timelinePollMs ?? 2000)
     onCleanup(() => {
       controller.abort()
-      clearInterval(timer)
+      stop()
     })
   })
   const panel = () => (
     <div
       data-agent-instances-panel
           style={{
-            background: "#fff",
+            background: "var(--octo-surface-page, #fff)",
             "border-radius": "12px",
             "box-shadow": "0 4px 16px rgba(0,0,0,0.12), 0 0 0 1px rgba(0,0,0,0.06)",
             padding: "8px 10px",
           }}
         >
+          <Show when={props.loadError}>
+            <div
+              data-agent-instances-error
+              role="alert"
+              style={{ "font-size": "11px", color: "var(--octo-danger, #d93025)" }}
+            >
+              {t("task.topology.loadError", { reason: props.loadError ?? "" })}
+              <Show when={props.onRetryLoad !== undefined}>
+                <button
+                  type="button"
+                  data-agent-instances-retry
+                  onClick={() => props.onRetryLoad?.()}
+                  style={{ "font-size": "11px", cursor: "pointer", "margin-left": "4px" }}
+                >
+                  {t("task.timeline.retry")}
+                </button>
+              </Show>
+            </div>
+          </Show>
           <AgentTopology
             sessionID={props.sessionID}
             instances={props.instances}
@@ -524,10 +791,16 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
           <Show when={selected()}>
             {(instance) => (
               <>
-                <div data-agent-inspector-tabs role="tablist" style={{ "margin-top": "8px", display: "flex", gap: "8px" }}>
+                <div
+                  data-agent-inspector-tabs
+                  role="tablist"
+                  aria-label={t("task.topology.title")}
+                  style={{ "margin-top": "8px", display: "flex", gap: "8px" }}
+                >
                   <button
                     type="button"
                     role="tab"
+                    aria-controls="agent-workbench-panel"
                     aria-selected={tab() === "inspector"}
                     data-agent-inspector-tab="inspector"
                     onClick={() => selectTab("inspector")}
@@ -538,6 +811,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                   <button
                     type="button"
                     role="tab"
+                    aria-controls="agent-workbench-panel"
                     aria-selected={tab() === "timeline"}
                     data-agent-inspector-tab="timeline"
                     onClick={() => selectTab("timeline")}
@@ -548,6 +822,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                   <button
                     type="button"
                     role="tab"
+                    aria-controls="agent-workbench-panel"
                     aria-selected={tab() === "dag"}
                     data-agent-inspector-tab="dag"
                     onClick={() => selectTab("dag")}
@@ -558,6 +833,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                   <button
                     type="button"
                     role="tab"
+                    aria-controls="agent-workbench-panel"
                     aria-selected={tab() === "deliverables"}
                     data-agent-inspector-tab="deliverables"
                     onClick={() => selectTab("deliverables")}
@@ -568,6 +844,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                   <button
                     type="button"
                     role="tab"
+                    aria-controls="agent-workbench-panel"
                     aria-selected={tab() === "usage"}
                     data-agent-inspector-tab="usage"
                     onClick={() => selectTab("usage")}
@@ -577,6 +854,8 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                   </button>
                 </div>
                 <div
+                  id="agent-workbench-panel"
+                  role="tabpanel"
                   data-agent-workbench-body
                   ref={(element) => {
                     workbenchBody = element
@@ -587,8 +866,8 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                 <Show when={tab() === "inspector"}>
                   <AgentInspector
                     instance={instance()}
-                    trace={trace()}
-                    plans={plans()?.items}
+                    trace={traceMirror()}
+                    plans={planItems()}
                     loading={trace.loading}
                     error={trace.error === undefined ? undefined : String(trace.error)}
                     t={props.t}
@@ -597,9 +876,9 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                 </Show>
                 <Show when={tab() === "timeline"}>
                   <AgentTimeline
-                    trace={trace()}
+                    trace={traceMirror()}
                     events={timelineEvents()}
-                    planEvents={planTimelineEvents(plans()?.items ?? [], props.instances?.instances ?? [])}
+                    planEvents={planTimelineEvents(planItems() ?? [], props.instances?.instances ?? [])}
                     instances={props.instances?.instances}
                     selectedInstanceID={selected()?.id}
                     onSelectInstance={(next) => {
@@ -608,19 +887,46 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     }}
                     mergeAgents={mergeAgents()}
                     onToggleMergeAgents={() => setMergeAgents((previous) => !previous)}
-                    hasMore={mergeAgents() ? false : timelineHasMore()}
-                    loadingMore={timelineLoading()}
-                    onLoadMore={props.traceFor === undefined || mergeAgents() ? undefined : loadMore}
-                    loadMoreError={timelineError()}
-                    loading={trace.loading}
-                    error={trace.error === undefined ? undefined : String(trace.error)}
+                    hasMore={mergeAgents() ? mergeSources().some((source) => source.hasMore) : timelineHasMore()}
+                    loadingMore={mergeAgents() ? mergeLoadingMore() : timelineLoading()}
+                    onLoadMore={
+                      props.traceFor === undefined ? undefined : mergeAgents() ? loadMoreMerge : loadMore
+                    }
+                    loadMoreError={mergeAgents() ? mergeError() : timelineError()}
+                    loading={mergeAgents() ? mergeLoading() : trace.loading}
+                    error={
+                      mergeAgents()
+                        ? mergeError()
+                        : trace.error === undefined
+                          ? undefined
+                          : String(trace.error)
+                    }
+                    stalled={mergeAgents() ? false : timelineStalled()}
+                    onRetry={() => setTimelineRetry((value) => value + 1)}
+                    mergeSources={
+                      mergeAgents()
+                        ? mergeSources().map((source) => {
+                            const instance = props.instances?.instances.find(
+                              (candidate) => candidate.id === source.instanceID,
+                            )
+                            return {
+                              instanceID: source.instanceID,
+                              label: instance?.title ?? instance?.agent ?? source.instanceID,
+                              ...(source.error === undefined ? {} : { error: source.error }),
+                              ...(source.lastSuccessAt === undefined ? {} : { lastSuccessAt: source.lastSuccessAt }),
+                            }
+                          })
+                        : undefined
+                    }
+                    onRetrySource={retryMergeSource}
                     t={props.t}
                   />
                 </Show>
                 <Show when={tab() === "dag"}>
                   <AgentDag
-                    plans={plans()?.items}
+                    plans={planItems()}
                     planId={selectedPlanID()}
+                    planLoading={planLoading()}
                     instance={instance()}
                     instances={props.instances?.instances}
                     selectedStep={selectedStep()}
@@ -634,7 +940,9 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                 </Show>
                 <Show when={tab() === "deliverables"}>
                   <AgentDeliverables
-                    plans={plans()?.items}
+                    plans={planItems()}
+                    planId={selectedPlanID()}
+                    planLoading={planLoading()}
                     instance={instance()}
                     approving={approving()}
                     approveError={approveError()}
@@ -665,11 +973,11 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     usage={usage()?.usage}
                     stats={usage()?.stats}
                     family={familyUsage()}
-                    plans={plans()?.items}
+                    plans={planItems()}
                     startedAt={instance().startedAt}
                     finishedAt={instance().running === true ? undefined : instance().finishedAt}
-                    firstEventAt={trace()?.events[0]?.time}
-                    reasoningTokens={reasoningTokensFromTrace(trace())}
+                    firstEventAt={traceMirror()?.events[0]?.time}
+                    reasoningTokens={reasoningTokensFromTrace(traceMirror())}
                     cost={selected() === undefined ? undefined : usageCost(usage()?.usage, modelCost(selected()!))}
                     loading={usage.loading}
                     error={usage.error === undefined ? undefined : String(usage.error)}
@@ -722,6 +1030,38 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   )
 }
 
+type RuntimeComposition = NonNullable<ReturnType<typeof optionalRuntimeComposition>>
+
+/**
+ * M12-1-1: the titlebar entry forwards every reader to the view. The old
+ * `(sessionID) => composition.trace(sessionID)` dropped `fromSeq`/`limit`, so
+ * "load more" and the 2s poll reread page one forever.
+ */
+export function workbenchReaders(composition: RuntimeComposition) {
+  return {
+    traceFor: (sessionID: string, fromSeq?: number, limit?: number) =>
+      composition.trace(sessionID, fromSeq, limit),
+    eventsFor: (sessionID: string, onEvent: () => void, signal: AbortSignal) =>
+      composition.events(sessionID, onEvent, signal),
+    plansFor: (sessionIDs: string[], directory?: string) => composition.agentTasks(sessionIDs, 200, directory),
+    planFor: (planId: string, directory?: string) =>
+      composition.agentTask(planId, directory).catch(() => undefined),
+    usageFor: async (sessionID: string) => {
+      const [usage, projection] = await Promise.all([
+        composition.usage(sessionID),
+        composition.projection(sessionID, "sessionStats").catch(() => undefined),
+      ])
+      return {
+        usage: usage.usage,
+        stats: projection === undefined ? undefined : projectionUnit<SessionStats>(projection, "sessionStats"),
+      }
+    },
+    approveFor: (planId: string, stepId: string, passed: boolean, detail: string, files?: Record<string, string>, directory?: string) =>
+      composition.approveTaskStep(planId, stepId, passed, detail, files, directory).then(() => undefined),
+    fileFor: (path: string, directory?: string) => composition.fileContent(path, directory),
+  }
+}
+
 /**
  * AT-07 standalone entry: the task Dock only opens the topology when a product
  * plan has a delegated step. A real subagent family can exist without a plan,
@@ -744,6 +1084,8 @@ export function AgentInstancesEntry(
   const language = props.language ?? (useLanguage() as { t: (key: string, params?: Record<string, string | number>) => string })
   const sync = optionalSync()
   const composition = props.instances === undefined ? optionalRuntimeComposition() : undefined
+  const readers = composition === undefined ? undefined : workbenchReaders(composition)
+  const [instancesError, setInstancesError] = createSignal<string>()
   const sessionID = () => {
     if (props.sessionID !== undefined) return props.sessionID
     const id = params?.id
@@ -751,7 +1093,11 @@ export function AgentInstancesEntry(
   }
   const [tick, setTick] = createSignal(0)
   if (props.instances === undefined && composition !== undefined) {
-    const timer = setInterval(() => setTick((value) => value + 1), 2000)
+    const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+      if (sessionID() === undefined) return
+      setTick((value) => value + 1)
+    }, 2000)
     onCleanup(() => clearInterval(timer))
   }
   const [instances] = createResource(
@@ -761,9 +1107,27 @@ export function AgentInstancesEntry(
       if (id === undefined) return undefined
       return { id, tick: tick() }
     },
-    async (source) => composition?.agentInstances(source.id).catch(() => undefined),
+    async (source) => {
+      try {
+        const value = await composition?.agentInstances(source.id)
+        setInstancesError(undefined)
+        return value
+      } catch (error) {
+        setInstancesError(error instanceof Error ? error.message : String(error))
+        return undefined
+      }
+    },
   )
-  const runtime = () => props.instances ?? instances()
+  // The titlebar entry polls every 2s. Reading a resource accessor directly in
+  // JSX re-suspends the app-wide <Suspense> boundary on every refetch, which
+  // flashes the whole window. Mirror the value into a plain signal and read
+  // that in render instead.
+  const [instancesMirror, setInstancesMirror] = createSignal<RuntimeAgentInstances>()
+  createEffect(() => {
+    instances.state
+    setInstancesMirror(untrack(instances))
+  })
+  const runtime = () => props.instances ?? instancesMirror()
   const count = createMemo(() => runtime()?.instances.length ?? 0)
   const sessionTitle = (id: string) => {
     const info = sync?.session.get(id)
@@ -780,45 +1144,15 @@ export function AgentInstancesEntry(
       t={language.t}
       sessionTitle={sessionTitle}
       onOpenSession={props.onOpenSession ?? ((id) => navigate?.(`/make/${id}`))}
-      traceFor={composition === undefined ? undefined : (sessionID) => composition.trace(sessionID)}
-      eventsFor={
-        composition === undefined
-          ? undefined
-          : (sessionID, onEvent, signal) => composition.events(sessionID, onEvent, signal)
-      }
-      plansFor={
-        composition === undefined
-          ? undefined
-          : (sessionIDs, directory) => composition.agentTasks(sessionIDs, 200, directory)
-      }
-      usageFor={
-        composition === undefined
-          ? undefined
-          : async (sessionID) => {
-              const [usage, projection] = await Promise.all([
-                composition.usage(sessionID),
-                composition.projection(sessionID, "sessionStats").catch(() => undefined),
-              ])
-              return {
-                usage: usage.usage,
-                stats:
-                  projection === undefined
-                    ? undefined
-                    : projectionUnit<SessionStats>(projection, "sessionStats"),
-              }
-            }
-      }
-      approveFor={
-        composition === undefined
-          ? undefined
-          : (planId, stepId, passed, detail, files, directory) =>
-              composition.approveTaskStep(planId, stepId, passed, detail, files, directory).then(() => undefined)
-      }
-      fileFor={
-        composition === undefined
-          ? undefined
-          : (path, directory) => composition.fileContent(path, directory)
-      }
+      traceFor={readers?.traceFor}
+      eventsFor={readers?.eventsFor}
+      plansFor={readers?.plansFor}
+      planFor={readers?.planFor}
+      usageFor={readers?.usageFor}
+      approveFor={readers?.approveFor}
+      fileFor={readers?.fileFor}
+      loadError={instancesError()}
+      onRetryLoad={() => setTick((value) => value + 1)}
     />
   )
 }

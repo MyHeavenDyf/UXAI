@@ -656,6 +656,30 @@ describe("trusted execution evidence (D-099)", () => {
     ).toThrow("stale evidence")
   })
 
+  test("M12-2-2 rejects command evidence recorded by a non-command tool", () => {
+    const plan = TaskPlan.create({ title: "deploy", steps: [{ id: "deploy", title: "deploy", sideEffect: true }] })
+    const claim = TaskPlan.claim(plan.planId, "deploy")
+    const fence = claim.ok ? claim.fence : -1
+    // A general tool may accept `command` and even report an exit code; that does
+    // not prove a command ran under the executor.
+    Evidence.record({
+      planId: plan.planId,
+      stepId: "deploy",
+      fence,
+      tool: "read",
+      command: "npm test",
+      exitCode: 0,
+    })
+    expect(() =>
+      TaskPlan.complete(
+        plan.planId,
+        "deploy",
+        { verification: { passed: true, kind: "command", command: "npm test" }, fence },
+        { requireEvidence: true },
+      ),
+    ).toThrow('from tool "read"')
+  })
+
   test("captures tool executions for the claimed step", () => {
     const dshID = `ses_evidence_${Date.now().toString(36)}`
     const octoID = `ses_octo_${Date.now().toString(36)}`

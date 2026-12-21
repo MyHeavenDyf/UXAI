@@ -5,7 +5,7 @@ import { buildSrcdoc, annotateElementsWithIds } from "../../utils/srcdoc-builder
 import { cleanBridgeContent } from "../../utils/bridge-cleaner"
 import { createResourceTracker, type ResourceTracker } from "../../utils/resource-tracker"
 import { getArtifactServeUrl, getArtifactRelativePath, getProjectRelativePath, pathToLocalUrl, isElectronDesktop, extractCommentFilePath } from "../../utils/artifact-file-api"
-import { directoryHeader } from "@/utils/headers"
+import { directoryHeader, serverAuthHeaders } from "@/utils/headers"
 import { getDesktopApi } from "../../lib/electron-api"
 import { usePixsoTransport } from "@/utils/useZipTransport"
 import { decodeHtmlBytes } from "@opencode-ai/core/bridge-scripts"
@@ -50,6 +50,7 @@ import type { SubtypeHandlerContext } from "../../subtype-handlers/types"
 import { getA2uiDataRelativePaths } from "../../utils/prototype-utils"
 import type { ResultTab } from "./tab-store"
 import { isImportedPreviewTab, previewSandbox } from "./preview-sandbox"
+import { isSharedSession } from "@/components/shared-session-marks"
 import "./inspect-panel.css"
 import "./manual-edit-panel.css"
 
@@ -971,7 +972,7 @@ createEffect(() => {
 
     try {
       const res = await fetch(`${props.sdkUrl}/comment/file?${commentQueryString({ commentFilePath: commentKeyFor(props.filePath || '') })}`, {
-        headers: { ...directoryHeader(props.sdkDirectory) }
+        headers: { ...directoryHeader(props.sdkDirectory), ...serverAuthHeaders(props.sdkUrl) }
       })
       if (!res.ok) {
         if (res.status === 404) {
@@ -1440,6 +1441,8 @@ createEffect(() => {
       scene3dIsolated: props.subtype === "3d" && !props.scene3dEditing && shouldUseLocalUrl(),
       external: shouldUseExternalUrl(),
       imported: isImportedPreviewTab(props.tabId),
+      // M12-2-8: an imported shared session is not "own AI" content.
+      shared: isSharedSession(props.sessionId),
     })
   }
 
@@ -2886,7 +2889,7 @@ fetch(`${props.sdkUrl}/comment/file`, {
                         method: 'POST',
                         headers: {
                           'Content-Type': 'application/json',
-                          ...directoryHeader(props.sdkDirectory)
+                          ...directoryHeader(props.sdkDirectory), ...serverAuthHeaders(props.sdkUrl ?? "")
                         },
 body: JSON.stringify({
                               ...commentBodyFields(),
@@ -2933,7 +2936,7 @@ body: JSON.stringify({
                                 method: 'POST',
                                 headers: {
                                   'Content-Type': 'application/json',
-                                  ...directoryHeader(props.sdkDirectory!)
+                                  ...directoryHeader(props.sdkDirectory!), ...serverAuthHeaders(props.sdkUrl ?? "")
                                 },
                                 body: JSON.stringify({
                                   ...commentBodyFields(),
@@ -2963,7 +2966,7 @@ await fetch(`${props.sdkUrl}/comment/file`, {
                                 method: 'POST',
                                 headers: {
                                   'Content-Type': 'application/json',
-                                  ...directoryHeader(props.sdkDirectory!)
+                                  ...directoryHeader(props.sdkDirectory!), ...serverAuthHeaders(props.sdkUrl ?? "")
                                 },
 body: JSON.stringify({
                                    ...commentBodyFields(),
@@ -2996,7 +2999,7 @@ body: JSON.stringify({
                       
 // Reload comments to get server-generated ID
                         fetch(`${props.sdkUrl}/comment/file?${commentQueryString({ commentFilePath: commentKeyFor(comment.filePath) })}`, {
-                          headers: { ...directoryHeader(props.sdkDirectory!) }
+                          headers: { ...directoryHeader(props.sdkDirectory!), ...serverAuthHeaders(props.sdkUrl ?? "") }
                         })
                         .then(res => res.json())
  .then(serverData => {
@@ -3032,7 +3035,7 @@ body: JSON.stringify({
 // Delete from backend API
                       fetch(`${props.sdkUrl}/comment/file?${commentQueryString({ commentFilePath: commentKeyFor(props.filePath || ''), commentId })}`, {
                        method: 'DELETE',
-                       headers: { ...directoryHeader(props.sdkDirectory) }
+                       headers: { ...directoryHeader(props.sdkDirectory), ...serverAuthHeaders(props.sdkUrl ?? "") }
                      })
                    .then(res => {
                      if (!res.ok) throw new Error(`Delete comment failed: ${res.status}`)
@@ -3084,7 +3087,7 @@ onUploadAttachment={(file) => {
                         method: 'POST',
                         headers: {
                           'Content-Type': 'application/json',
-                          ...directoryHeader(props.sdkDirectory!)
+                          ...directoryHeader(props.sdkDirectory!), ...serverAuthHeaders(props.sdkUrl ?? "")
                         },
 body: JSON.stringify({
                             ...commentBodyFields(),
@@ -3113,7 +3116,7 @@ const updatedComment = {
                          
                           fetch(`${props.sdkUrl}/comment/file`, {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json', ...directoryHeader(props.sdkDirectory!) },
+                            headers: { 'Content-Type': 'application/json', ...directoryHeader(props.sdkDirectory!), ...serverAuthHeaders(props.sdkUrl ?? "") },
                             body: JSON.stringify({
                               ...commentBodyFields(),
                               commentFilePath: commentKeyFor(updatedComment.filePath),
@@ -3128,7 +3131,7 @@ const updatedComment = {
                            if (!saveData.ok) throw new Error('Auto-save failed')
                            
                             fetch(`${props.sdkUrl}/comment/file?${commentQueryString({ commentFilePath: commentKeyFor(updatedComment.filePath) })}`, {
-                             headers: { ...directoryHeader(props.sdkDirectory!) }
+                             headers: { ...directoryHeader(props.sdkDirectory!), ...serverAuthHeaders(props.sdkUrl ?? "") }
                            })
                           .then(res => res.json())
                           .then(serverData => {
@@ -3167,7 +3170,7 @@ onDeleteAttachment={(attachmentId) => {
 
                         fetch(`${props.sdkUrl}/comment/file/attachment/${attachmentId}?${commentQueryString({ commentFilePath: commentKeyFor(props.filePath || ''), commentId: existingComment.id })}`, {
                          method: 'DELETE',
-                         headers: { ...directoryHeader(props.sdkDirectory!) }
+                         headers: { ...directoryHeader(props.sdkDirectory!), ...serverAuthHeaders(props.sdkUrl ?? "") }
                        })
                      .then(res => {
                        if (!res.ok) throw new Error(`Delete failed: ${res.status}`)
@@ -3193,7 +3196,7 @@ onDeleteAttachment={(attachmentId) => {
                             method: 'POST',
                             headers: {
                               'Content-Type': 'application/json',
-                              ...directoryHeader(props.sdkDirectory!)
+                              ...directoryHeader(props.sdkDirectory!), ...serverAuthHeaders(props.sdkUrl ?? "")
                             },
                             body: JSON.stringify({
                               ...commentBodyFields(),
@@ -3212,7 +3215,7 @@ onDeleteAttachment={(attachmentId) => {
                            if (!saveData.ok) throw new Error('Auto-save failed')
 
 fetch(`${props.sdkUrl}/comment/file?${commentQueryString({ commentFilePath: commentKeyFor(updatedComment.filePath) })}`, {
-                               headers: { ...directoryHeader(props.sdkDirectory!) }
+                               headers: { ...directoryHeader(props.sdkDirectory!), ...serverAuthHeaders(props.sdkUrl ?? "") }
                              })
                            .then(res => res.json())
                            .then(serverData => {

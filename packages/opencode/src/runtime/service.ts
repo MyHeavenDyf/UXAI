@@ -147,6 +147,13 @@ let lastError: string | undefined
  */
 const LEASE_SWEEP_MS = 60_000
 let leaseTimer: ReturnType<typeof setInterval> | undefined
+/** Workspaces the operator stopped; the sweep must not resurrect them (M12-2-5). */
+const stoppedWorkspaces = new Set<string>()
+function releaseLeaseSweepIfIdle() {
+  if (leaseTimer === undefined || runtimes.size > 0 || starting.size > 0) return
+  clearInterval(leaseTimer)
+  leaseTimer = undefined
+}
 function scheduleLeaseSweep() {
   if (leaseTimer) return
   leaseTimer = setInterval(() => {
@@ -297,6 +304,10 @@ export async function continueRecoveredPlan(planId: string, directory?: string) 
       return
     }
     const planDirectory = directory ?? planOwner(planId).directory
+    if (planDirectory !== undefined && stoppedWorkspaces.has(path.resolve(planDirectory))) {
+      abandon("the workspace was stopped by the operator")
+      return
+    }
     let target = ownerEntry(dshSessionID)
     // A live owner that serves another route than the recorded one must not run
     // this plan: the steps would execute on the wrong model.
@@ -824,6 +835,8 @@ export async function getRuntime(
 /** Start (or reuse) the runtime for one exact workspace route. */
 async function startRuntime(directory: string, route: { provider: string; model: string }): Promise<RuntimeEntry> {
   if (!runtimeEnabled()) throw new Error("the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)")
+  // An explicit start clears the operator's stop for this workspace.
+  stoppedWorkspaces.delete(path.resolve(directory))
   const key = runtimeKey(directory, route.provider, route.model)
   const existing = runtimes.get(key)
   if (existing) {
@@ -1059,6 +1072,7 @@ async function startRuntime(directory: string, route: { provider: string; model:
         if (current?.runtime !== started) return
         runtimes.delete(key)
         forgetOwner(key)
+        releaseLeaseSweepIfIdle()
         void disposeStopped(current).catch(() => {})
       })
 
@@ -1137,6 +1151,8 @@ function stopStarting(directory?: string) {
 
 export async function stopRuntime(directory?: string) {
   stopStarting(directory)
+  if (directory === undefined) stoppedWorkspaces.clear()
+  else stoppedWorkspaces.add(path.resolve(directory))
   const keys = directory === undefined ? [...runtimes.keys()] : entriesForDirectory(directory).map(([key]) => key)
   for (const key of keys) {
     const entry = runtimes.get(key)
@@ -1145,6 +1161,7 @@ export async function stopRuntime(directory?: string) {
     forgetOwner(key)
     await disposeStopped(entry)
   }
+  releaseLeaseSweepIfIdle()
 }
 
 /** Stop the process that owns one workspace route (leaving other providers running). */
@@ -1154,6 +1171,7 @@ export async function stopRuntimeEntry(directory: string, runtime: AgentRuntime)
     runtimes.delete(key)
     forgetOwner(key)
     await disposeStopped(entry)
+    releaseLeaseSweepIfIdle()
     return true
   }
   return false

@@ -62,8 +62,8 @@ describe("D-SEC-6① 文件类 IPC 边界（子进程 harness）", () => {
     })
   }
 
-  test("harness 覆盖全部 52 个场景", () => {
-    expect(parsed.length).toBe(52)
-    expect(byName.size).toBe(52)
+  test("harness 覆盖全部 64 个场景", () => {
+    expect(parsed.length).toBe(64)
+    expect(byName.size).toBe(64)
   })
 })

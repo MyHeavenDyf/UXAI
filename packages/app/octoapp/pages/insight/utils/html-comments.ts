@@ -1,4 +1,4 @@
-import { directoryHeader } from "@/utils/headers"
+import { directoryHeader, serverAuthHeaders } from "@/utils/headers"
 import type { FileComment, CommentAttachment, CommentPopoverTarget } from "../../make/components/result-viewer/comment-popover"
 
 function commentAvatar(account: string) {
@@ -71,7 +71,12 @@ export function createHtmlComments(origin: { url: string; directory: string; ses
   const query = async (extra: Record<string, string> = {}) => new URLSearchParams({ ...await scope, ...extra })
   const send = async (path: string, init?: RequestInit) => {
     const response = await request(`${snapshot.url}/comment/file${path}`, {
-      ...init, headers: { "Content-Type": "application/json", ...directoryHeader(snapshot.directory) },
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...directoryHeader(snapshot.directory),
+        ...serverAuthHeaders(snapshot.url),
+      },
     })
     if (!response.ok) throw new Error("标注请求失败，请重试")
     const data = await response.json()

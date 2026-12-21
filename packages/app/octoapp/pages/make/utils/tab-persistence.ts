@@ -1,7 +1,7 @@
 import type { ResultTab } from "../components/result-viewer/tab-store"
 import type { OutputCard, OutputCardType } from "../components/insight-turn"
 import { autoSaveArtifact } from "./artifact-auto-save"
-import { directoryHeader } from "@/utils/headers"
+import { directoryHeader, serverAuthHeaders } from "@/utils/headers"
 import type { WorkspaceKind } from "@/context/server"
 
 /**
@@ -46,6 +46,7 @@ export async function persistTabChanges(
         headers: {
           "Content-Type": "application/json",
           ...directoryHeader(options.sdkDirectory),
+          ...serverAuthHeaders(options.sdkUrl),
         },
         body: JSON.stringify({ path: tab.filePath, content: tab.content }),
       })

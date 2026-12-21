@@ -50,7 +50,8 @@ const [store, setStore] = createStore({ items: [] as PendingSubmit[] })
  * writing rows nobody reads. The store owns the registry so teardown has one
  * entry point (`SubmitReceipts.dispose()`).
  */
-const liveReconcilers = new Set<{ cancel: () => void }>()
+const reconcilerKey = (sessionID: string, messageID: string) => `${sessionID}\u0000${messageID}`
+const liveReconcilers = new Map<string, { cancel: () => void }>()
 
 const indexOf = (sessionID: string, messageID: string) =>
   store.items.findIndex((item) => item.sessionID === sessionID && item.messageID === messageID)
@@ -113,6 +114,14 @@ export const SubmitReceipts = {
     })
   },
   clear(sessionID: string, messageID: string) {
+    // A discarded receipt must not be written back by a reconciler that is
+    // still polling (M12-0-5): stop the owner before dropping the row.
+    const key = reconcilerKey(sessionID, messageID)
+    const reconciler = liveReconcilers.get(key)
+    if (reconciler !== undefined) {
+      liveReconcilers.delete(key)
+      reconciler.cancel()
+    }
     const index = indexOf(sessionID, messageID)
     if (index !== -1) setStore("items", (items) => items.filter((_, i) => i !== index))
   },
@@ -138,7 +147,7 @@ export const SubmitReceipts = {
   },
   /** M10-D-9: stop every live reconciler and drop every row (owner teardown). */
   dispose() {
-    for (const reconciler of [...liveReconcilers]) reconciler.cancel()
+    for (const reconciler of [...liveReconcilers.values()]) reconciler.cancel()
     liveReconcilers.clear()
     setStore("items", [])
   },
@@ -278,8 +287,10 @@ export function createReceiptReconciler(input: {
   let loopHandle: unknown
   let timeoutHandle: unknown
   const handle = { cancel: () => {} }
+  const key = reconcilerKey(input.sessionID, input.messageID)
   const release = () => {
-    liveReconcilers.delete(handle)
+    // A newer reconciler for the same receipt may have replaced this one.
+    if (liveReconcilers.get(key) === handle) liveReconcilers.delete(key)
   }
 
   const current = () => SubmitReceipts.get(input.sessionID, input.messageID)
@@ -338,7 +349,7 @@ export function createReceiptReconciler(input: {
     release()
   }
   handle.cancel = cancel
-  liveReconcilers.add(handle)
+  liveReconcilers.set(key, handle)
 
   return {
     attempts: () => attempts,

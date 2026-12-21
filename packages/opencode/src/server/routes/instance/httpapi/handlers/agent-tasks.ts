@@ -7,9 +7,11 @@ import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
 import * as InstanceState from "@/effect/instance-state"
 import { TaskPlan, planIsManagedFrom, type PlanStatus } from "@/runtime/task-plan"
+import { ApproveVersion } from "@/runtime/approve-version"
 import {
   boardPlanSignature,
   cancelBoardPlan,
+  forceBoardStep,
   disposeBoardStep,
   interruptBoardPlan,
   isBoardPlan,
@@ -209,14 +211,22 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
       )
       .handle("force", (ctx) =>
         Effect.gen(function* () {
-          yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
-          yield* mutate(() => TaskPlan.forceStep(ctx.params.planId, ctx.params.stepId))
+          const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
+          if (isBoardPlan(plan.planId)) {
+            yield* mutatePromise(() => forceBoardStep(ctx.params.planId, ctx.params.stepId))
+          } else {
+            yield* mutate(() => TaskPlan.forceStep(ctx.params.planId, ctx.params.stepId))
+          }
           return { ok: true, plan: TaskPlan.status(ctx.params.planId) as unknown as Record<string, unknown> }
         }),
       )
       .handle("approve", (ctx) =>
         Effect.gen(function* () {
-          yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
+          const directory = (yield* InstanceState.context).directory
+          yield* load(ctx.params.planId, directory)
+          // M12-0-4: the operator's version map is checked against the disk.
+          const stale = yield* Effect.promise(() => ApproveVersion.staleApproveFiles(directory, ctx.payload.files))
+          if (stale.length > 0) return yield* new HttpApiError.Conflict({})
           const verification = {
             passed: ctx.payload.passed,
             ...(ctx.payload.kind === undefined ? {} : { kind: ctx.payload.kind }),

@@ -1,5 +1,5 @@
 import type { OutputCard, OutputCardType } from "../components/insight-turn"
-import { directoryHeader } from "@/utils/headers"
+import { directoryHeader, serverAuthHeaders } from "@/utils/headers"
 import { fetchWithRetry } from "./retryable-fetch"
 import { extractSubtypeFromFilename } from "./subtype-extractor"
 import { isCodeFile } from "./code-highlight"
@@ -76,6 +76,10 @@ export function artifactListResourceKey(
 
 const inflightArtifactLists = new Map<string, Promise<ArtifactListResponse>>()
 
+function requestHeaders(sdkUrl: string, sdkDirectory: string, extra?: Record<string, string>) {
+  return { ...extra, ...directoryHeader(sdkDirectory), ...serverAuthHeaders(sdkUrl) }
+}
+
 export async function fetchArtifactList(
   sdkUrl: string,
   sdkDirectory: string,
@@ -105,7 +109,7 @@ export async function fetchArtifactList(
     }
     const url = `${sdkUrl}/artifact/list?${params.toString()}`
     const response = await fetchWithRetry(url, {
-      headers: { ...directoryHeader(sdkDirectory) },
+      headers: requestHeaders(sdkUrl, sdkDirectory),
     })
     if (!response.ok) {
       throw new Error(`Failed to list artifacts: ${response.statusText}`)
@@ -138,7 +142,7 @@ export async function fetchArtifactContent(
   filePath: string,
 ): Promise<ArtifactContentResponse> {
   const response = await fetch(`${sdkUrl}/artifact/content?path=${encodeURIComponent(filePath)}`, {
-    headers: { ...directoryHeader(sdkDirectory) },
+    headers: requestHeaders(sdkUrl, sdkDirectory),
   })
   if (!response.ok) {
     throw new Error(`Failed to read artifact: ${response.statusText}`)
@@ -153,7 +157,7 @@ export async function deleteArtifactFile(
 ): Promise<void> {
   const response = await fetch(`${sdkUrl}/artifact/file?path=${encodeURIComponent(filePath)}`, {
     method: "DELETE",
-    headers: { ...directoryHeader(sdkDirectory) },
+    headers: requestHeaders(sdkUrl, sdkDirectory),
   })
   if (!response.ok) {
     throw new Error(`Failed to delete artifact: ${response.statusText}`)
@@ -168,7 +172,7 @@ export async function renameArtifactFile(
 ): Promise<ArtifactFile> {
   const response = await fetch(`${sdkUrl}/artifact/rename`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...directoryHeader(sdkDirectory) },
+    headers: requestHeaders(sdkUrl, sdkDirectory, { "Content-Type": "application/json" }),
     body: JSON.stringify({ from, to }),
   })
   if (!response.ok) {
@@ -184,7 +188,7 @@ export async function archiveArtifacts(
 ): Promise<Blob> {
   const response = await fetch(`${sdkUrl}/artifact/archive`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...directoryHeader(sdkDirectory) },
+    headers: requestHeaders(sdkUrl, sdkDirectory, { "Content-Type": "application/json" }),
     body: JSON.stringify({ files }),
   })
   if (!response.ok) {
@@ -200,7 +204,7 @@ export async function deleteArtifactBatch(
 ): Promise<{ deleted: number }> {
   const response = await fetch(`${sdkUrl}/artifact/delete-batch`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...directoryHeader(sdkDirectory) },
+    headers: requestHeaders(sdkUrl, sdkDirectory, { "Content-Type": "application/json" }),
     body: JSON.stringify({ files }),
   })
   if (!response.ok) {
@@ -228,7 +232,7 @@ export async function uploadArtifactFile(
 ): Promise<ArtifactFile> {
   const response = await fetch(`${sdkUrl}/artifact/upload`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...directoryHeader(sdkDirectory) },
+    headers: requestHeaders(sdkUrl, sdkDirectory, { "Content-Type": "application/json" }),
     body: JSON.stringify({ sessionId, filename, content, ...uploadTargetFields(targetPath, scope), scope }),
   })
   if (!response.ok) {
@@ -279,7 +283,7 @@ export async function uploadArtifactFolder(
     if (batch.length === 0) return
     const response = await fetch(`${sdkUrl}/artifact/upload-folder`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...directoryHeader(sdkDirectory) },
+      headers: requestHeaders(sdkUrl, sdkDirectory, { "Content-Type": "application/json" }),
       body: JSON.stringify({ sessionId, folderName, files: batch, ...uploadTargetFields(currentPath, scope), scope }),
     })
     if (!response.ok) {

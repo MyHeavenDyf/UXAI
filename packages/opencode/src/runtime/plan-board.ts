@@ -83,6 +83,119 @@ function failureMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** M12-2-3: board writes that did not land are persisted and replayed by the sweep. */
+export type PendingBoardOp = { stepId: string; action: "claim" | "complete" | "release" | "delete" }
+
+function pendingOpsOf(planId: string): PendingBoardOp[] {
+  const payload = TaskRegistry.get(planId)?.payload as { boardPending?: unknown } | undefined
+  if (!Array.isArray(payload?.boardPending)) return []
+  return payload.boardPending.filter(
+    (item): item is PendingBoardOp =>
+      item !== null &&
+      typeof item === "object" &&
+      typeof (item as PendingBoardOp).stepId === "string" &&
+      typeof (item as PendingBoardOp).action === "string",
+  )
+}
+
+function setPendingOps(planId: string, ops: PendingBoardOp[]) {
+  updatePlan(planId, { boardPending: ops })
+}
+
+function addPendingOp(planId: string, op: PendingBoardOp) {
+  const ops = pendingOpsOf(planId)
+  if (ops.some((item) => item.stepId === op.stepId && item.action === op.action)) return
+  setPendingOps(planId, [...ops, op])
+}
+
+function removePendingOp(planId: string, stepId: string, action: PendingBoardOp["action"]) {
+  setPendingOps(
+    planId,
+    pendingOpsOf(planId).filter((item) => !(item.stepId === stepId && item.action === action)),
+  )
+}
+
+/**
+ * Replay the durable board operations left behind by a failed write. Idempotent:
+ * a board task already in the target state is treated as done. Returns how many
+ * operations were applied and how many remain.
+ */
+export async function replayBoardPendingOps(planId: string, port: PlanBoardPort = defaultPort) {
+  const ops = pendingOpsOf(planId)
+  if (ops.length === 0) return { replayed: 0, remaining: 0 }
+  const status = TaskPlan.status(planId)
+  const sessionID = status.sessionID
+  if (sessionID === undefined || port.readTasks === undefined) return { replayed: 0, remaining: ops.length }
+  let board: RuntimeTeamTasks | undefined
+  try {
+    board = await port.readTasks(sessionID)
+  } catch {
+    return { replayed: 0, remaining: ops.length }
+  }
+  if (board === undefined || board.live !== true) return { replayed: 0, remaining: ops.length }
+  const tasks = new Map((board.tasks ?? []).map((task) => [task.id, task]))
+  const remaining: PendingBoardOp[] = []
+  let replayed = 0
+  for (const op of ops) {
+    const step = status.steps.find((candidate) => candidate.stepId === op.stepId)
+    const link = step === undefined ? undefined : boardLinkOf(TaskRegistry.get(step.taskId)?.payload)
+    if (step === undefined || link === undefined) {
+      remaining.push(op)
+      continue
+    }
+    const task = tasks.get(link.dshTaskId)
+    const satisfied =
+      op.action === "complete"
+        ? task?.status === "completed"
+        : op.action === "release"
+          ? task?.status === "pending"
+          : op.action === "delete"
+            ? task === undefined || task.status === "deleted"
+            : false
+    if (satisfied) {
+      removePendingOp(planId, op.stepId, op.action)
+      replayed += 1
+      continue
+    }
+    try {
+      const result = await port.updateTask(
+        sessionID,
+        boardUpdateRequest(
+          { ...step, dshTaskId: link.dshTaskId, dshRevision: link.dshRevision },
+          op.action,
+          link.dshRevision,
+        ),
+      )
+      if (result === undefined) throw new Error(`DSH task board is not live for plan "${planId}"`)
+      linkStep(step.taskId, result.task)
+      removePendingOp(planId, op.stepId, op.action)
+      replayed += 1
+    } catch (cause) {
+      if (op.action === "delete" && cause instanceof ControlPlaneError && cause.code === "TEAM_TASK_HAS_DEPENDENTS") {
+        try {
+          const released = await port.updateTask(sessionID, {
+            taskId: link.dshTaskId,
+            expectedRevision: link.dshRevision,
+            action: "release",
+          })
+          if (released !== undefined) {
+            linkStep(step.taskId, released.task)
+            removePendingOp(planId, op.stepId, op.action)
+            replayed += 1
+            continue
+          }
+        } catch {
+          // fall through: the operation stays pending
+        }
+      }
+      remaining.push(op)
+    }
+  }
+  if (remaining.length === 0) updatePlan(planId, { boardSyncState: "linked", boardFailure: undefined })
+  else updatePlan(planId, { boardSyncState: "failed", boardFailure: "pending board operations could not be replayed" })
+  return { replayed, remaining: remaining.length }
+}
+
 /**
  * Create a board-backed plan. The product plan/steps remain the overlay/cache;
  * the DSH task board is the step authority. Tasks are created in dependency
@@ -96,9 +209,9 @@ export async function createBoardPlan(
   const sessionID = input.sessionID ?? created.sessionID
   if (sessionID === undefined) throw new Error("a board-backed plan needs a session")
   updatePlan(created.planId, { source: "board", boardSyncState: "pending" })
+  const linked: Array<{ step: PlanStep; task: RuntimeTeamTask }> = []
   try {
     const byStep = new Map<string, string>()
-    const linked: Array<{ step: PlanStep; task: RuntimeTeamTask }> = []
     const pending = [...created.steps]
     while (pending.length > 0) {
       const ready = pending.filter((step) =>
@@ -127,6 +240,20 @@ export async function createBoardPlan(
     updatePlan(created.planId, { boardSyncState: "linked", boardFailure: undefined })
     return TaskPlan.status(created.planId)
   } catch (error) {
+    // M12-2-3: never leave DSH tasks orphaned when its product plan failed to
+    // materialize; remove what was created, newest first.
+    for (const { step, task } of [...linked].reverse()) {
+      const current = boardLinkOf(TaskRegistry.get(step.taskId)?.payload)
+      try {
+        await port.updateTask(sessionID, {
+          taskId: current?.dshTaskId ?? task.id,
+          expectedRevision: current?.dshRevision ?? task.revision,
+          action: "delete",
+        })
+      } catch {
+        // Best effort: the plan is already marked failed for an operator.
+      }
+    }
     updatePlan(created.planId, { boardSyncState: "failed", boardFailure: failureMessage(error) })
     throw error
   }
@@ -200,6 +327,7 @@ export async function completeBoardStep(
   const sessionID = sessionOf(before)
   const after = withBoardWrite(() => TaskPlan.complete(planId, stepId, input, options))
   const completed = stepOf(after, stepId)
+  addPendingOp(planId, { stepId, action: "complete" })
   try {
     const result = await port.updateTask(
       sessionID,
@@ -207,6 +335,7 @@ export async function completeBoardStep(
     )
     if (!result) throw new Error(`DSH task board is not live for plan "${planId}"`)
     linkStep(completed.taskId, result.task)
+    removePendingOp(planId, stepId, "complete")
     return TaskPlan.status(planId)
   } catch (cause) {
     updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(cause) })
@@ -232,6 +361,7 @@ export async function failBoardStep(
   const after = withBoardWrite(() => TaskPlan.fail(planId, stepId, error, verification, fence, options))
   const failed = stepOf(after, stepId)
   const action = toBoardStatus(failed) === "deleted" ? "delete" : "release"
+  addPendingOp(planId, { stepId, action })
   try {
     const result = await port.updateTask(
       sessionID,
@@ -239,6 +369,7 @@ export async function failBoardStep(
     )
     if (!result) throw new Error(`DSH task board is not live for plan "${planId}"`)
     linkStep(failed.taskId, result.task)
+    removePendingOp(planId, stepId, action)
     return TaskPlan.status(planId)
   } catch (cause) {
     // DSH refuses to delete a task that still blocks another task. A terminal
@@ -257,6 +388,7 @@ export async function failBoardStep(
         })
         if (!released) throw new Error(`DSH task board is not live for plan "${planId}"`)
         linkStep(failed.taskId, released.task)
+        removePendingOp(planId, stepId, action)
         return TaskPlan.status(planId)
       } catch (releaseCause) {
         updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(releaseCause) })
@@ -305,6 +437,7 @@ export async function cancelBoardPlan(
       })
       continue
     }
+    addPendingOp(planId, { stepId: current.stepId, action: "delete" })
     try {
       const result = await port.updateTask(
         sessionID,
@@ -312,6 +445,7 @@ export async function cancelBoardPlan(
       )
       if (!result) throw new Error(`DSH task board is not live for plan "${planId}"`)
       linkStep(current.taskId, result.task)
+      removePendingOp(planId, current.stepId, "delete")
     } catch (cause) {
       // A dependent that was already terminal can still hold a blockedBy edge.
       // Release instead of deleting so cancellation does not leave a hard
@@ -323,7 +457,10 @@ export async function cancelBoardPlan(
             expectedRevision: link.dshRevision,
             action: "release",
           })
-          if (released) linkStep(current.taskId, released.task)
+          if (released) {
+            linkStep(current.taskId, released.task)
+            removePendingOp(planId, current.stepId, "delete")
+          }
           continue
         } catch (releaseCause) {
           updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(releaseCause) })
@@ -353,6 +490,7 @@ export async function interruptBoardPlan(
     const current = result.status.steps.find((step) => step.stepId === stepId)
     if (!current) continue
     const link = linkOf(current)
+    addPendingOp(planId, { stepId: current.stepId, action: "release" })
     try {
       const released = await port.updateTask(sessionID, {
         taskId: link.dshTaskId,
@@ -361,6 +499,7 @@ export async function interruptBoardPlan(
       })
       if (!released) throw new Error(`DSH task board is not live for plan "${planId}"`)
       linkStep(current.taskId, released.task)
+      removePendingOp(planId, current.stepId, "release")
     } catch (cause) {
       updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(cause) })
       throw cause
@@ -382,6 +521,7 @@ export async function resumeBoardPlan(
     const current = resumed.status.steps.find((candidate) => candidate.stepId === stepId)
     if (!current) continue
     const link = linkOf(current)
+    addPendingOp(planId, { stepId: current.stepId, action: "release" })
     try {
       const released = await port.updateTask(sessionID, {
         taskId: link.dshTaskId,
@@ -390,6 +530,7 @@ export async function resumeBoardPlan(
       })
       if (!released) throw new Error(`DSH task board is not live for plan "${planId}"`)
       linkStep(current.taskId, released.task)
+      removePendingOp(planId, current.stepId, "release")
     } catch (cause) {
       updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(cause) })
       throw cause
@@ -417,6 +558,7 @@ export async function disposeBoardStep(
   const after = withBoardWrite(() => TaskPlan.disposeStep(planId, stepId, input))
   if (input.action !== "completed") return TaskPlan.status(planId)
   const disposed = stepOf(after, stepId)
+  addPendingOp(planId, { stepId, action: "complete" })
   try {
     const result = await port.updateTask(
       sessionID,
@@ -424,6 +566,7 @@ export async function disposeBoardStep(
     )
     if (!result) throw new Error(`DSH task board is not live for plan "${planId}"`)
     linkStep(disposed.taskId, result.task)
+    removePendingOp(planId, stepId, "complete")
     return TaskPlan.status(planId)
   } catch (cause) {
     // DSH only completes an in-progress task. A failed side-effect task is
@@ -445,6 +588,7 @@ export async function disposeBoardStep(
         })
         if (!completed) throw new Error(`DSH task board is not live for plan "${planId}"`)
         linkStep(disposed.taskId, completed.task)
+        removePendingOp(planId, stepId, "complete")
         return TaskPlan.status(planId)
       } catch (claimCause) {
         updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(claimCause) })
@@ -457,6 +601,36 @@ export async function disposeBoardStep(
 }
 
 /**
+ * M12-2-4: confirm an interrupted side-effect step on a board-backed plan. The
+ * board task is released so the next claim can take it, then the product grant
+ * is written under the board-write guard.
+ */
+export async function forceBoardStep(
+  planId: string,
+  stepId: string,
+  options: { ttlMs?: number } = {},
+  port: PlanBoardPort = defaultPort,
+): Promise<PlanStatus> {
+  const before = TaskPlan.status(planId)
+  if (before.source !== "board") throw new Error(`plan "${planId}" is not board-backed`)
+  const step = stepOf(before, stepId)
+  const link = linkOf(step)
+  const sessionID = sessionOf(before)
+  try {
+    const released = await port.updateTask(sessionID, {
+      taskId: link.dshTaskId,
+      expectedRevision: link.dshRevision,
+      action: "release",
+    })
+    if (released) linkStep(step.taskId, released.task)
+  } catch (cause) {
+    // A pending task cannot be released; that is already the state we need.
+    if (!(cause instanceof ControlPlaneError && cause.code === "TEAM_TASK_INVALID_TRANSITION")) throw cause
+  }
+  return withBoardWrite(() => TaskPlan.forceStep(planId, stepId, options))
+}
+
+/**
  * Host recovery for board-backed plans. The DSH board is the step authority,
  * so a lost attempt is only requeued after the board accepted the release.
  * A cold board is deferred instead of guessed; the next sweep retries it.
@@ -466,7 +640,9 @@ export async function recoverInterruptedBoardPlans(
 ) {
   const port = options.port ?? defaultPort
   const candidates = TaskPlan.list({ limit: 200 }).items.filter(
-    (status) => status.source === "board" && status.steps.some((step) => step.status === "running"),
+    (status) =>
+      status.source === "board" &&
+      (pendingOpsOf(status.planId).length > 0 || status.steps.some((step) => step.status === "running")),
   )
   const live: string[] = []
   const deferred: string[] = []
@@ -492,6 +668,8 @@ export async function recoverInterruptedBoardPlans(
       deferred.push(status.planId)
       continue
     }
+    // M12-2-3: replay board writes that failed before this sweep.
+    if (pendingOpsOf(status.planId).length > 0) await replayBoardPendingOps(status.planId, port)
     const lost = lostRunningSteps(status.planId, options.instanceID)
     if (lost.requeued.length === 0 && lost.blocked.length === 0) continue
     const tasks = new Map((board.tasks ?? []).map((task) => [task.id, task]))

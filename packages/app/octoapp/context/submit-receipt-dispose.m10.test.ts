@@ -119,6 +119,31 @@ describe("M10-D-9 receipt store teardown", () => {
     expect(SubmitReceipts.forSession("ses_4")()).toHaveLength(0)
   })
 
+  test("clearing a receipt stops its reconciler so the row cannot come back", async () => {
+    const clock = manualTimers()
+    let calls = 0
+    const reconciler = createReceiptReconciler({
+      sessionID: "ses_6",
+      messageID: "msg_6",
+      fetch: async () => {
+        calls += 1
+        return { status: "unknown" } satisfies ReconcileOutcome
+      },
+      timers: clock.timers,
+    })
+    SubmitReceipts.start("ses_6", "msg_6")
+    reconciler.start()
+    expect(clock.size()).toBe(1)
+
+    SubmitReceipts.clear("ses_6", "msg_6")
+
+    expect(clock.size()).toBe(0)
+    expect(SubmitReceipts.get("ses_6", "msg_6")).toBeUndefined()
+    expect(SubmitReceipts.liveReconcilers()).toBe(0)
+    await clock.fire().catch(() => {})
+    expect(calls).toBe(0)
+  })
+
   test("dispose is idempotent", () => {
     const clock = manualTimers()
     const reconciler = createReceiptReconciler({

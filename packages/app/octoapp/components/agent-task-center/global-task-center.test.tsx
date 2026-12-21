@@ -195,6 +195,9 @@ describe("global task center", () => {
       expect(pause).not.toBeNull()
       expect(pause?.disabled).toBe(false)
       pause?.click()
+      const accept = root.querySelector("[data-global-task-confirm-accept]") as HTMLButtonElement | null
+      expect(accept).not.toBeNull()
+      accept?.click()
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(onPause).toHaveBeenCalledWith(["a"])
       expect(onRefresh).toHaveBeenCalled()
@@ -219,11 +222,53 @@ describe("global task center", () => {
       ;(root.querySelector("[data-global-task-needs-operator-retry]") as HTMLButtonElement | null)?.click()
       expect(retried).toBe(1)
       ;(root.querySelector("[data-global-task-needs-operator-clear]") as HTMLButtonElement | null)?.click()
+      // M12-0-5: discarding an unconfirmed receipt takes a second, explicit click.
+      expect(root.querySelector('[data-global-task-needs-operator="msg-1"]')).not.toBeNull()
+      ;(root.querySelector("[data-global-task-needs-operator-confirm]") as HTMLButtonElement | null)?.click()
       expect(root.querySelector('[data-global-task-needs-operator="msg-1"]')).toBeNull()
     } finally {
       dispose()
       root.remove()
       SubmitReceipts.reset()
+    }
+  })
+
+  test("excludes hidden plans from a batch action and reports per-item results", async () => {
+    const onPause = mock(async (planIds: string[]) =>
+      planIds.map((planId) => (planId === "a" ? { planId, ok: true } : { planId, ok: false, error: "boom" })),
+    )
+    const onRefresh = mock(() => {})
+    const { root, dispose } = mount({ onPause, onRefresh })
+    try {
+      const check = (planId: string) => {
+        const box = root.querySelector(`[data-global-task="${planId}"] [data-global-task-select]`) as HTMLInputElement | null
+        if (box) {
+          box.checked = true
+          box.dispatchEvent(new Event("change", { bubbles: true }))
+        }
+      }
+      check("a")
+      check("b")
+      const search = root.querySelector("[data-global-task-search]") as HTMLInputElement | null
+      if (search) {
+        search.value = "Docs"
+        search.dispatchEvent(new Event("input", { bubbles: true }))
+      }
+      expect(root.querySelector('[data-global-task="a"]')).toBeNull()
+      const pause = root.querySelector("[data-global-task-pause]") as HTMLButtonElement | null
+      pause?.click()
+      const accept = root.querySelector("[data-global-task-confirm-accept]") as HTMLButtonElement | null
+      accept?.click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      // Only the visible plan was submitted; the hidden one was dropped.
+      expect(onPause).toHaveBeenCalledWith(["b"])
+      const result = root.querySelector('[data-global-task-result="b"]')
+      expect(result?.getAttribute("data-ok")).toBe("false")
+      expect(result?.textContent).toContain("boom")
+      expect((root.querySelector("[data-global-task-pause]") as HTMLButtonElement).disabled).toBe(false)
+    } finally {
+      dispose()
+      root.remove()
     }
   })
 

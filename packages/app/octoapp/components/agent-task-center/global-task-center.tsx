@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createResource, createSignal } from "solid-js"
+import { For, Show, createEffect, createMemo, createResource, createSignal } from "solid-js"
 import type { JSX } from "solid-js"
 import { Popover } from "@opencode-ai/ui/popover"
 import type { AgentTaskAcceptance, AgentTaskPlan } from "@/context/agent-task"
@@ -84,13 +84,15 @@ export function summarizeGoals(
   return [...groups.values()].sort((a, b) => a.objective?.localeCompare(b.objective ?? "") ?? 0)
 }
 
+export type TaskBatchResult = { planId: string; ok: boolean; error?: string }
+
 export type GlobalTaskCenterViewProps = {
   plans?: AgentTaskPlan[]
   loading?: boolean
   error?: string
   t?: (key: string, params?: Record<string, string | number>) => string
-  onPause?: (planIds: string[]) => Promise<void>
-  onCancel?: (planIds: string[]) => Promise<void>
+  onPause?: (planIds: string[]) => Promise<TaskBatchResult[] | void>
+  onCancel?: (planIds: string[]) => Promise<TaskBatchResult[] | void>
   onDispose?: (
     planId: string,
     stepId: string,
@@ -113,6 +115,9 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
   const [selected, setSelected] = createSignal<Set<string>>(new Set())
   const [showGoals, setShowGoals] = createSignal(false)
   const [acting, setActing] = createSignal<"pause" | "cancel">()
+  const [confirmingAction, setConfirmingAction] = createSignal<"pause" | "cancel">()
+  const [actionResults, setActionResults] = createSignal<TaskBatchResult[]>()
+  const [discardConfirm, setDiscardConfirm] = createSignal<string>()
   const [actionError, setActionError] = createSignal<string>()
   const [dispositionDetails, setDispositionDetails] = createSignal<Record<string, string>>({})
   const [dispositionBusy, setDispositionBusy] = createSignal<string>()
@@ -124,6 +129,14 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
   const needsOperatorReceipts = () => SubmitReceipts.needsOperatorCount()
   const needsOperatorItems = () => SubmitReceipts.needsOperatorItems()
   const items = createMemo(() => filterTaskPlans(props.plans ?? [], query(), acceptance(), sort(), scope()))
+  // M12-0-3: a filter/scope change must not leave invisible plans selected —
+  // batch actions only ever touch what the operator can still see.
+  createEffect(() => {
+    const visible = new Set(items().map((plan) => plan.planId))
+    const current = selected()
+    if ([...current].every((planId) => visible.has(planId))) return
+    setSelected(new Set([...current].filter((planId) => visible.has(planId))))
+  })
   const dispositionSteps = createMemo(() =>
     scopedPlans().flatMap((plan) =>
       plan.steps
@@ -161,15 +174,30 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
       return next
     })
   }
-  const runAction = async (action: "pause" | "cancel") => {
-    const planIds = [...selected()]
+  const runAction = (action: "pause" | "cancel") => {
     const callback = action === "pause" ? props.onPause : props.onCancel
-    if (planIds.length === 0 || callback === undefined || acting() !== undefined) return
+    if (selected().size === 0 || callback === undefined || acting() !== undefined) return
+    setActionError(undefined)
+    setActionResults(undefined)
+    setConfirmingAction(action)
+  }
+  const confirmAction = async () => {
+    const action = confirmingAction()
+    const callback = action === "pause" ? props.onPause : props.onCancel
+    if (action === undefined || callback === undefined || acting() !== undefined) return
+    const planIds = [...selected()]
+    if (planIds.length === 0) return
+    setConfirmingAction(undefined)
     setActing(action)
     setActionError(undefined)
     try {
-      await callback(planIds)
-      setSelected(new Set<string>())
+      const results = await callback(planIds)
+      const settled: TaskBatchResult[] = Array.isArray(results)
+        ? results
+        : planIds.map((planId) => ({ planId, ok: true }))
+      setActionResults(settled)
+      // Keep only failed plans selected so a retry never re-submits successes.
+      setSelected(new Set(settled.filter((item) => !item.ok).map((item) => item.planId)))
       await props.onRefresh?.()
     } catch (error) {
       setActionError(String(error))
@@ -181,7 +209,7 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
     <div
       data-global-task-center
       style={{
-        background: "#fff",
+        background: "var(--octo-surface-page, #fff)",
         "border-radius": "12px",
         "box-shadow": "0 4px 16px rgba(0,0,0,0.12), 0 0 0 1px rgba(0,0,0,0.06)",
         padding: "10px",
@@ -343,14 +371,39 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
                           {t("task.center.receiptRetry")}
                         </button>
                       </Show>
-                      <button
-                        type="button"
-                        data-global-task-needs-operator-clear
-                        onClick={() => SubmitReceipts.clear(receipt.sessionID, receipt.messageID)}
-                        style={{ "font-size": "11px", cursor: "pointer" }}
+                      <Show
+                        when={discardConfirm() === receipt.messageID}
+                        fallback={
+                          <button
+                            type="button"
+                            data-global-task-needs-operator-clear
+                            onClick={() => setDiscardConfirm(receipt.messageID)}
+                            style={{ "font-size": "11px", cursor: "pointer" }}
+                          >
+                            {t("task.center.receiptDiscard")}
+                          </button>
+                        }
                       >
-                        {t("task.center.receiptDiscard")}
-                      </button>
+                        <button
+                          type="button"
+                          data-global-task-needs-operator-confirm
+                          onClick={() => {
+                            setDiscardConfirm(undefined)
+                            SubmitReceipts.clear(receipt.sessionID, receipt.messageID)
+                          }}
+                          style={{ "font-size": "11px", cursor: "pointer" }}
+                        >
+                          {t("task.center.receiptConfirm")}
+                        </button>
+                        <button
+                          type="button"
+                          data-global-task-needs-operator-cancel
+                          onClick={() => setDiscardConfirm(undefined)}
+                          style={{ "font-size": "11px", cursor: "pointer" }}
+                        >
+                          {t("task.center.receiptCancel")}
+                        </button>
+                      </Show>
                     </div>
                   </div>
                 )}
@@ -430,6 +483,61 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
             </For>
           </div>
         </Show>
+        <Show when={confirmingAction()}>
+          {(action) => (
+            <div
+              data-global-task-confirm={action()}
+              style={{ "margin-top": "6px", "font-size": "11px", border: "1px solid var(--octo-border-divider, rgba(0,0,0,0.12))", "border-radius": "6px", padding: "6px" }}
+            >
+              <div>
+                {t(action() === "pause" ? "task.center.confirmPause" : "task.center.confirmCancel", {
+                  count: selected().size,
+                })}
+              </div>
+              <div data-global-task-confirm-list>
+                {items()
+                  .filter((plan) => selected().has(plan.planId))
+                  .map((plan) => plan.title ?? plan.planId)
+                  .join(" · ")}
+              </div>
+              <div style={{ display: "flex", gap: "6px", "margin-top": "4px" }}>
+                <button
+                  type="button"
+                  data-global-task-confirm-accept
+                  disabled={acting() !== undefined}
+                  onClick={() => void confirmAction()}
+                  style={{ "font-size": "11px", cursor: "pointer" }}
+                >
+                  {t("task.center.confirmAction")}
+                </button>
+                <button
+                  type="button"
+                  data-global-task-confirm-cancel
+                  onClick={() => setConfirmingAction(undefined)}
+                  style={{ "font-size": "11px", cursor: "pointer" }}
+                >
+                  {t("task.center.confirmDismiss")}
+                </button>
+              </div>
+            </div>
+          )}
+        </Show>
+        <Show when={actionResults()}>
+          <div data-global-task-results style={{ "margin-top": "6px", "font-size": "11px" }}>
+            <div style={{ "font-weight": 600 }}>{t("task.center.results")}</div>
+            <For each={actionResults()}>
+              {(result) => (
+                <div
+                  data-global-task-result={result.planId}
+                  data-ok={result.ok ? "true" : "false"}
+                >
+                  {items().find((plan) => plan.planId === result.planId)?.title ?? result.planId} ·{" "}
+                  {result.ok ? t("task.center.resultOk") : t("task.center.resultFailed", { reason: result.error ?? "" })}
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
         <Show when={props.onPause !== undefined || props.onCancel !== undefined}>
           <div
             data-global-task-actions
@@ -440,8 +548,8 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
               <button
                 type="button"
                 data-global-task-pause
-                disabled={selected().size === 0 || acting() !== undefined}
-                onClick={() => void runAction("pause")}
+                disabled={selected().size === 0 || acting() !== undefined || confirmingAction() !== undefined}
+                onClick={() => runAction("pause")}
                 style={{ "font-size": "11px", cursor: "pointer" }}
               >
                 {acting() === "pause" ? t("task.center.working") : t("task.center.pause")}
@@ -451,8 +559,8 @@ export function GlobalTaskCenterView(props: GlobalTaskCenterViewProps): JSX.Elem
               <button
                 type="button"
                 data-global-task-cancel
-                disabled={selected().size === 0 || acting() !== undefined}
-                onClick={() => void runAction("cancel")}
+                disabled={selected().size === 0 || acting() !== undefined || confirmingAction() !== undefined}
+                onClick={() => runAction("cancel")}
                 style={{ "font-size": "11px", cursor: "pointer" }}
               >
                 {acting() === "cancel" ? t("task.center.working") : t("task.center.cancel")}
@@ -569,7 +677,16 @@ export function GlobalTaskCenterEntry(props: GlobalTaskCenterEntryProps): JSX.El
           composition === undefined
             ? undefined
             : async (planIds) => {
-                await Promise.all(planIds.map((planId) => composition.pauseTask(planId, props.directory)))
+                const results = await Promise.allSettled(
+                  planIds.map((planId) => composition.pauseTask(planId, props.directory)),
+                )
+                return results.map((result, index) => ({
+                  planId: planIds[index]!,
+                  ok: result.status === "fulfilled",
+                  ...(result.status === "rejected"
+                    ? { error: result.reason instanceof Error ? result.reason.message : String(result.reason) }
+                    : {}),
+                }))
               }
         }
         onDispose={
@@ -583,7 +700,16 @@ export function GlobalTaskCenterEntry(props: GlobalTaskCenterEntryProps): JSX.El
           composition === undefined
             ? undefined
             : async (planIds) => {
-                await Promise.all(planIds.map((planId) => composition.cancelTask(planId, props.directory)))
+                const results = await Promise.allSettled(
+                  planIds.map((planId) => composition.cancelTask(planId, props.directory)),
+                )
+                return results.map((result, index) => ({
+                  planId: planIds[index]!,
+                  ok: result.status === "fulfilled",
+                  ...(result.status === "rejected"
+                    ? { error: result.reason instanceof Error ? result.reason.message : String(result.reason) }
+                    : {}),
+                }))
               }
         }
         onRefresh={() => {

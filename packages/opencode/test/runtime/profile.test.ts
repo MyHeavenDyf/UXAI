@@ -41,6 +41,8 @@ describe("runtime profile materialization", () => {
     expect(patch).toContain("id: octo-agent-ai-dsh-runtime-plugin")
     // AT-07: the native agent tree allows one nested delegation level.
     expect(patch).toContain("- id: subagent\n  config:\n    maxDepth: 2")
+    // M12-2-1: native team-task tools are hidden; the product plan is the only writer.
+    expect(patch).toContain("- id: tool-agent-team\n  disabled: true")
     expect(patch).toContain("- id: skill-filesystem")
     expect(patch).toContain("customSkillDirs:")
     expect(patch).toContain('"/tmp/octo-skill"')
@@ -110,7 +112,7 @@ describe("runtime profile materialization", () => {
     expect(patch).toContain("- id: tool-fs")
     expect(patch).toContain("applyPatch: false")
     // D-15：sdk-app 默认 insert 的 action-cards / 推荐 / tool-cordis（模型可见 cordis_inspect）。
-    for (const id of ["action-cards", "creation-recommendations", "plugin-recommendations", "tool-cordis"]) {
+    for (const id of ["action-cards", "creation-recommendations", "plugin-recommendations", "tool-cordis", "tool-agent-team"]) {
       expect(patch).toContain(`- id: ${id}\n  disabled: true`)
     }
     // 0.3 的 settings controller **不由 ensureProfile 直接写行**（它在 base/sdk-app 依赖闭包外，

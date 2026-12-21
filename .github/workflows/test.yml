@@ -83,7 +83,7 @@ jobs:
             turbo-${{ runner.os }}-
 
       - name: Run unit tests
-        run: bun turbo test:ci test:voice:ci test:studio:ci
+        run: bun turbo test:ci test:voice:ci test:studio:ci test:octoapp:ci
         env:
           OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: ${{ runner.os == 'Windows' && 'true' || 'false' }}
 
@@ -222,7 +222,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          # DSH needs a real Node (>= 24.9 for the pinned 0.2.2-rc.5).
+          # DSH 0.3 needs a real Node (^24.22.3 || >=26.13.1).
           node-version: "24"
 
       - name: Setup Bun
@@ -240,7 +240,7 @@ jobs:
           else
             mkdir -p "$RUNNER_TEMP/dsh" && cd "$RUNNER_TEMP/dsh"
             npm init -y >/dev/null
-            npm i --no-audit --no-fund @deepseek-ai/dsh@0.2.2-rc.5
+            npm i --no-audit --no-fund @deepseek-ai/dsh@0.3.0-rc.2
             test -f node_modules/@deepseek-ai/dsh/lib/bin.js
             echo "DSH_BIN=$RUNNER_TEMP/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js" >> "$GITHUB_ENV"
           fi
@@ -253,7 +253,7 @@ jobs:
           OCTO_NODE_BIN: ${{ vars.OCTO_DSH_NODE_BIN != '' && vars.OCTO_DSH_NODE_BIN || 'node' }}
           OCTO_TOOL_BRIDGE_TEST: "1"
           OCTO_MODEL_MATRIX_TEST: "1"
-          OCTO_DSH_VERSION: ${{ vars.OCTO_DSH_VERSION || '0.2.2-rc.5' }}
+          OCTO_DSH_VERSION: ${{ vars.OCTO_DSH_VERSION || '0.3.0-rc.2' }}
           # The only skip that is not about DSH availability: this case probes
           # whether the *host* runtime reports a client disconnect, and bun
           # 1.3.13 never does, so it cannot run under `bunx --bun`. Every other

@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
+import { writeFile } from "node:fs/promises"
+import path from "node:path"
 import { Hono } from "hono"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Server } from "../../src/server/server"
@@ -106,6 +109,44 @@ async function exhaustedPlan(directory: string) {
 
 describe("agent task stop and disposition surface", () => {
   for (const backend of BACKENDS) {
+    test(`${backend}: approve rejects a signed file version that moved on disk`, async () => {
+      await using tmp = await tmpdir()
+      const plan = await WithInstance.provide({
+        directory: tmp.path,
+        fn: () => {
+          RuntimeSessionMap.upsert({
+            dshSessionID: "ses_approve_owner",
+            octoSessionID: "ses_approve_owner",
+            directory: tmp.path,
+            migrated: false,
+          })
+          const created = TaskPlan.create({
+            title: "approve plan",
+            sessionID: "ses_approve_owner",
+            steps: [{ id: "build", title: "build" }],
+          })
+          const claimed = TaskPlan.claim(created.planId, "build")
+          TaskPlan.complete(created.planId, "build", {
+            result: { files: ["dist.html"] },
+            verification: { passed: true, detail: "built" },
+            fence: claimed.ok ? claimed.fence : -1,
+          })
+          return created
+        },
+      })
+      // The operator saw v1; the file is v2 by the time the sign-off arrives.
+      await writeFile(path.join(tmp.path, "dist.html"), "v2")
+      const stale = createHash("sha256").update("v1").digest("hex").slice(0, 16)
+      const response = await post(
+        backend,
+        tmp.path,
+        `/agent-tasks/${plan.planId}/steps/build/approve`,
+        { passed: true, approver: "local", detail: "ok", kind: "manual", files: { "dist.html": stale } },
+      )
+      expect(response.status).toBe(409)
+      expect(TaskPlan.status(plan.planId).steps[0]?.verification?.approver).toBeUndefined()
+    })
+
     test(`${backend}: a cancel whose stop is unconfirmed is not final`, async () => {
       await using tmp = await tmpdir()
       const plan = await runningPlan(tmp.path, "ses_stop_owner")

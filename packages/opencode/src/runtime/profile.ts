@@ -189,6 +189,15 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
   }
   for (const row of options.extraPatchRows ?? []) rows.push(row)
 
+  // M12-2-1 (D2 option a): the product plan is the only writer of task state.
+  // DSH's native team-task tools would let the model move a board task past the
+  // product's verification/fence/evidence rules, so they are not exposed.
+  rows.push(
+    "- id: tool-agent-team",
+    "  disabled: true",
+    "",
+  )
+
   // AT-07: DSH defaults `subagent.maxDepth` to 1, so a delegated child cannot
   // delegate again. The product's agent tree needs one nested delegation level.
   // This is a top-level patch row, after the insert list is closed.

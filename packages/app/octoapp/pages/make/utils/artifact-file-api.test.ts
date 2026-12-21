@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { artifactListResourceKey, fetchArtifactList } from "./artifact-file-api"
+import { setServerAuth } from "@/utils/headers"
 
 // happydom preload 覆盖了全局 fetch/Response;这里改用 Bun 原生实现,避免测试环境差异。
 const nativeFetch = Bun.fetch
@@ -98,5 +99,34 @@ describe("fetchArtifactList 并发去重", () => {
     const retry = await fetchArtifactList(url, "/project", "ses_a", "generated", undefined, false, "project")
     expect(retry.files).toEqual([])
     expect(hits()).toBe(2)
+  })
+})
+
+describe("fetchArtifactList 鉴权", () => {
+  test("当前 server 需要密码时自动附带 Basic Authorization", async () => {
+    const seen = { authorization: "" }
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        seen.authorization = request.headers.get("authorization") ?? ""
+        if (seen.authorization !== `Basic ${btoa("opencode:secret")}`) {
+          return new NativeResponse("unauthorized", { status: 401 })
+        }
+        return new NativeResponse(JSON.stringify({ files: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      },
+    })
+    servers.push(server)
+    const url = `http://127.0.0.1:${server.port}`
+    setServerAuth({ url, username: "opencode", password: "secret" })
+    try {
+      const result = await fetchArtifactList(url, "/project", "", "generated", undefined, true, "project")
+      expect(result.files).toEqual([])
+      expect(seen.authorization).toBe(`Basic ${btoa("opencode:secret")}`)
+    } finally {
+      setServerAuth(undefined)
+    }
   })
 })

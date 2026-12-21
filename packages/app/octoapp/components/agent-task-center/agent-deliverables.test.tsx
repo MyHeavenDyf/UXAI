@@ -157,6 +157,46 @@ describe("agent deliverables", () => {
     }
   })
 
+  test("M12-0-1 an explicit plan id never falls back to another plan", () => {
+    const other: AgentTaskPlan = { ...plan, planId: "plan-2", title: "Other", sessionID: "ses_owner" }
+    const { root, dispose } = mount({ plans: [other, plan], planId: "missing" })
+    try {
+      expect(root.querySelector("[data-agent-deliverables-unavailable]")).not.toBeNull()
+      expect(root.querySelector('[data-agent-deliverable="build"]')).toBeNull()
+      expect(root.textContent).not.toContain("Other")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("M12-0-4 uses the step executor and keeps the sign-off form when the write fails", async () => {
+    const onApprove = mock(async () => false)
+    const { root, dispose } = mount({ onApprove })
+    try {
+      const signOff = root.querySelector(
+        '[data-agent-deliverable="review"] [data-agent-deliverable-sign-off]',
+      ) as HTMLButtonElement | null
+      signOff?.click()
+      const confirm = root.querySelector("[data-agent-deliverable-sign-off-confirm]") as HTMLButtonElement | null
+      // A passed sign-off needs a real explanation; the server would reject it.
+      expect(confirm?.disabled).toBe(true)
+      const detail = root.querySelector("[data-agent-deliverable-sign-off-detail]") as HTMLTextAreaElement | null
+      if (detail) {
+        detail.value = "looks good"
+        detail.dispatchEvent(new Event("input", { bubbles: true }))
+      }
+      expect(confirm?.disabled).toBe(false)
+      confirm?.click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      // The write reported failure: the form (and the operator's text) stays.
+      expect(root.querySelector("[data-agent-deliverable-sign-off-form]")).not.toBeNull()
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
   test("exposes result file download and surfaces download errors", () => {
     const onDownload = mock(() => {})
     const { root, dispose } = mount({ onDownload })

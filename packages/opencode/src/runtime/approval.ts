@@ -233,6 +233,9 @@ export const Approvals = {
             ),
           ),
       })
+      // M12-2-6: an answer that races the session stop must not grant the tool.
+      const cancelled = inflight.get(id)?.cancelled
+      if (cancelled !== undefined) return cancelled
       return "allowed-once"
     } catch (error) {
       const cancelled = inflight.get(id)?.cancelled

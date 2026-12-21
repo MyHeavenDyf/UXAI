@@ -211,6 +211,19 @@ describe("agent plan DAG", () => {
     }
   })
 
+  test("M12-0-1 an explicit plan id that is not loaded shows unavailable instead of another plan", () => {
+    const other: AgentTaskPlan = { ...plan, planId: "plan-2", title: "Other" }
+    const { root, dispose } = mount({ plans: [other, plan], planId: "missing" })
+    try {
+      expect(root.querySelector("[data-agent-dag-unavailable]")).not.toBeNull()
+      expect(root.querySelector("[data-agent-dag-node]")).toBeNull()
+      expect(root.textContent).not.toContain("Other")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
   test("bounds large DAG rendering and lets the operator show more", () => {
     const largePlan: AgentTaskPlan = {
       ...plan,
