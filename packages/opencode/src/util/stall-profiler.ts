@@ -6,6 +6,10 @@
 // 这层超越「包装已知调用」的天花板:无论真空里的元凶是什么(DNS/代理/
 // 未知的同步调用/纯 CPU 循环),只要它经由 JS 发起,栈就在 profile 里。
 // 采样间隔 10ms,常开开销约个位数百分比;OPENCODE_STALL_PROFILER=0 关闭。
+//
+// 默认开启(诊断期,2026-12-21):环真空停顿的终极判别器——DURING 栈点名
+// 函数=代码阻塞;采样窗口空白=进程被安全软件挂起(代码层无解)。自伤已知
+// (inspector post 在慢机上偶发 10s+ 停顿),诊断期可接受;查明后删除本模块。
 import { Session } from "inspector"
 import * as Log from "@opencode-ai/core/util/log"
 import { Global } from "@opencode-ai/core/global"
@@ -14,10 +18,7 @@ import path from "node:path"
 
 const log = Log.create({ service: "stall-profiler" })
 
-// 默认关闭:诊断使命已完成(spawn 元凶已锁定);2026-12-21 两轮实测该工具
-// 在慢机上自身造成 10-20s 停顿(inspector stop/start 循环,滚动窗口+异步写
-// 均未能消除)。需要抓栈时 OPENCODE_STALL_PROFILER=1 显式开启。
-const ENABLED = process.env.OPENCODE_STALL_PROFILER === "1"
+const ENABLED = process.env.OPENCODE_STALL_PROFILER !== "0"
 const SAMPLING_INTERVAL_US = 10_000
 const STALL_CAPTURE_THRESHOLD_MS = 2_000
 const CAPTURE_COOLDOWN_MS = 10_000
