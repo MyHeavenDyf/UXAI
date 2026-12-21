@@ -35,7 +35,14 @@ function sender(api: { readFileBuffer: (path: string) => Promise<ArrayBuffer> })
   const declaration = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === "sendQueuedItem")!
   const code = ts.transpileModule(declaration.getText(source).replace(/^export\s+/, ""), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
   const send = new Function(...Object.keys(dependencies), `${code}; return sendQueuedItem`)(...Object.values(dependencies)) as typeof sendQueuedItem
-  const sent: { sessionID: string; model?: { providerID: string; modelID: string; candidates?: string[] }; variant?: string; parts: ReturnType<typeof assembleInsightParts>["parts"]; tools?: Record<string, boolean> }[] = []
+  const sent: {
+    sessionID: string
+    model?: { providerID: string; modelID: string; candidates?: string[] }
+    variant?: string
+    autoCandidates?: string[]
+    parts: ReturnType<typeof assembleInsightParts>["parts"]
+    tools?: Record<string, boolean>
+  }[] = []
   const sdk = { createClient: () => ({ session: { promptAsync: async (input: typeof sent[number]) => { sent.push(input) } } }) } as unknown as Parameters<typeof sendQueuedItem>[0]
   return { dependencies, toasts, sent, send: (item: Parameters<typeof sendQueuedItem>[2]) => send(sdk, "asset-session", item) }
 }
@@ -74,8 +81,9 @@ describe("产品资产按地址发送", () => {
       modelID: "auto",
       candidates: ["provider-a/model-a", "provider-b/model-b"],
     }
-    await result.send({ directory: source.directory, text: "queued auto", model, variant: "none" })
-    expect(result.sent[0]).toMatchObject({ model, variant: "none" })
+    const autoCandidates = ["provider-a/model-a", "provider-b/model-b"]
+    await result.send({ directory: source.directory, text: "queued auto", model, variant: "none", autoCandidates })
+    expect(result.sent[0]).toMatchObject({ model, variant: "none", autoCandidates })
   })
 
   test("普通发送与排队发送采用相同路径指令和显示元数据", async () => {

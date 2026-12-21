@@ -25,24 +25,24 @@ function tr(translator: Translator | undefined, key: string, text: string, vars?
   return out
 }
 
-function readableMessage(message: string) {
+export function readableErrorMessage(message: string) {
   const stack = message.search(/\n\s+at\s/)
   return stack === -1 ? message : message.slice(0, stack).trim()
 }
 
-function messageFromError(error: unknown) {
+export function extractErrorMessage(error: unknown) {
   if (error && typeof error === "object" && "data" in error) {
     const data = (error as { data?: { message?: unknown } }).data
-    if (data && typeof data.message === "string" && data.message) return readableMessage(data.message)
+    if (data && typeof data.message === "string" && data.message) return readableErrorMessage(data.message)
   }
-  if (error instanceof Error && error.message) return readableMessage(error.message)
-  if (typeof error === "string" && error) return readableMessage(error)
+  if (error instanceof Error && error.message) return readableErrorMessage(error.message)
+  if (typeof error === "string" && error) return readableErrorMessage(error)
 }
 
 export function formatServerError(error: unknown, translate?: Translator, fallback?: string) {
   if (isConfigInvalidErrorLike(error)) return parseReadableConfigInvalidError(error, translate)
   if (isProviderModelNotFoundErrorLike(error)) return parseReadableProviderModelNotFoundError(error, translate)
-  const message = messageFromError(error)
+  const message = extractErrorMessage(error)
   if (message) return message
   if (fallback) return fallback
   return tr(translate, "error.chain.unknown", "Unknown error")

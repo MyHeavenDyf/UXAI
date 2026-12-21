@@ -17,7 +17,7 @@ export type RunChildSessionInput = {
   directory: string
   parentSessionID: string
   extra?: Record<string, unknown>
-  modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[] } | undefined
+  modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[]; autoCandidates?: string[] } | undefined
   onSessionCreated?: (childSessionID: string) => void
   schema?: Record<string, unknown>
   fileParts?: { type: "file"; mime: string; filename: string; url: string }[]
@@ -96,7 +96,7 @@ async function processAgentResult(params: {
   agent: string
   isRoot?: boolean
   extra?: Record<string, unknown>
-  modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[] } | undefined
+  modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[]; autoCandidates?: string[] } | undefined
   fileParts?: { type: "file"; mime: string; filename: string; url: string }[]
   onSessionCreated?: (childSessionID: string) => void
   promptText: string

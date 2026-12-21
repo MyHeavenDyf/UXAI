@@ -763,6 +763,7 @@ export const SessionRoutes = lazy(() =>
           modelID: ModelID.zod,
           auto: z.boolean().optional().default(false),
           candidates: z.array(z.string()).optional(),
+          autoCandidates: z.array(z.string()).optional(),
           variant: z.string().optional(),
         }),
       ),
@@ -790,15 +791,22 @@ export const SessionRoutes = lazy(() =>
 
           const requested = { providerID: body.providerID, modelID: body.modelID }
           const history = ModelRouting.isAuto(requested)
-            ? msgs.findLast(
-                (message) =>
-                  message.info.role === "user" &&
-                  ModelRouting.isAuto(message.info.model) &&
-                  message.info.model.candidates !== undefined,
-              )
+            ? msgs.findLast((message) => {
+                if (message.info.role !== "user") return false
+                const model = message.info.model
+                return model.autoCandidates !== undefined || (ModelRouting.isAuto(model) && model.candidates !== undefined)
+              })
             : undefined
-          const historyCandidates = history?.info.role === "user" ? history.info.model.candidates : undefined
-          const candidates = ModelRouting.isAuto(requested) ? (body.candidates ?? historyCandidates) : undefined
+          const historyCandidates =
+            history?.info.role === "user"
+              ? (history.info.model.autoCandidates ?? history.info.model.candidates)
+              : undefined
+          const candidates = ModelRouting.isAuto(requested)
+            ? (body.autoCandidates ?? body.candidates ?? historyCandidates)
+            : undefined
+          if (ModelRouting.isAuto(requested)) {
+            yield* ModelRouting.requireCandidates(candidates).pipe(Effect.orDie)
+          }
 
           yield* compact.create({
             sessionID,

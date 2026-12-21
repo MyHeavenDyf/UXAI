@@ -9258,6 +9258,12 @@
                     "required": ["providerID", "modelID"],
                     "additionalProperties": false
                   },
+                  "autoCandidates": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "agent": {
                     "type": "string"
                   },
@@ -10049,6 +10055,12 @@
                       "type": "string"
                     }
                   },
+                  "autoCandidates": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "variant": {
                     "type": "string"
                   }
@@ -10152,6 +10164,12 @@
                     },
                     "required": ["providerID", "modelID"],
                     "additionalProperties": false
+                  },
+                  "autoCandidates": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
                   },
                   "agent": {
                     "type": "string"
@@ -10304,6 +10322,12 @@
                     "type": "string"
                   },
                   "candidates": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "autoCandidates": {
                     "type": "array",
                     "items": {
                       "type": "string"
@@ -23876,6 +23900,12 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "autoCandidates": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             },
             "required": ["providerID", "modelID"],
@@ -24140,6 +24170,12 @@
             },
             "required": ["providerID", "modelID"],
             "additionalProperties": false
+          },
+          "autoCandidates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "command": {
             "type": "string"
@@ -28541,6 +28577,12 @@
             },
             "required": ["providerID", "modelID"],
             "additionalProperties": false
+          },
+          "autoCandidates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "command": {
             "type": "string"

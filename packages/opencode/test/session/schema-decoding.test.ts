@@ -8,6 +8,7 @@ import { SessionStatus } from "../../src/session/status"
 import { SessionSummary } from "../../src/session/summary"
 import { Todo } from "../../src/session/todo"
 import { SessionID, MessageID, PartID } from "../../src/session/schema"
+import { ModelID, ProviderID } from "../../src/provider/schema"
 import { ProjectID } from "../../src/project/schema"
 import { WorkspaceID } from "../../src/control-plane/schema"
 
@@ -338,5 +339,37 @@ describe("SessionPrompt input schemas", () => {
     expect(decode(empty)).toEqual(empty)
     expect(SessionPrompt.CommandInput.zod.parse(empty)).toEqual(empty)
     expect(decode(base)).not.toHaveProperty("candidates")
+  })
+
+  test("CommandInput preserves an independent Auto candidate scope", () => {
+    const decode = decodeUnknown(SessionPrompt.CommandInput)
+    const base = { sessionID, arguments: "", command: "ICT", model: "provider/model" }
+    const withScope = { ...base, autoCandidates: ["provider-a/model-a", "provider-b/model-b"] }
+    expect(decode(withScope)).toEqual(withScope)
+    expect(SessionPrompt.CommandInput.zod.parse(withScope)).toEqual(withScope)
+    const empty = { ...base, autoCandidates: [] }
+    expect(decode(empty)).toEqual(empty)
+    expect(SessionPrompt.CommandInput.zod.parse(empty)).toEqual(empty)
+    expect(decode(base)).not.toHaveProperty("autoCandidates")
+  })
+
+  test("PromptInput preserves Auto candidate scopes on the request and subtask parts", () => {
+    const decode = decodeUnknown(SessionPrompt.PromptInput)
+    const input = {
+      sessionID,
+      model: { providerID: ProviderID.make("provider"), modelID: ModelID.make("manual") },
+      autoCandidates: ["provider-a/model-a"],
+      parts: [
+        {
+          type: "subtask" as const,
+          prompt: "inspect",
+          description: "inspect bug",
+          agent: "general",
+          autoCandidates: [],
+        },
+      ],
+    }
+    expect(decode(input)).toEqual(input)
+    expect(SessionPrompt.PromptInput.zod.parse(input)).toEqual(input)
   })
 })

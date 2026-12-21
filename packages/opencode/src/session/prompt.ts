@@ -246,6 +246,12 @@ export const layer = Layer.effect(
     const runner = Effect.fn("SessionPrompt.runner")(function* () {
       return yield* EffectBridge.make()
     })
+    const userAutoCandidates = (user: MessageV2.User): readonly string[] | undefined =>
+      user.model.autoCandidates !== undefined
+        ? user.model.autoCandidates
+        : ModelRouting.isAuto(user.model) && user.model.candidates !== undefined
+          ? user.model.candidates
+          : undefined
     const ops = Effect.fn("SessionPrompt.ops")(function* () {
       return {
         cancel: (sessionID: SessionID) => cancel(sessionID),
@@ -706,6 +712,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall">
       bypassAgentCheck: boolean
       messages: MessageV2.WithParts[]
+      autoCandidates?: readonly string[]
     }) {
       using _ = log.time("resolveTools")
       const tools: Record<string, AITool> = {}
@@ -731,7 +738,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         abort: options.abortSignal!,
         messageID: input.processor.message.id,
         callID: options.toolCallId,
-        extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps, ...sessionExtras.get(input.session.id) },
+        extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps, ...sessionExtras.get(input.session.id), autoCandidates: input.autoCandidates },
         agent: input.agent.name,
         onExecute: artifactTracking
           ? (decoded) => ToolCalls.safely(() => {
@@ -1107,6 +1114,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           processor: input.processor,
           bypassAgentCheck: lastUserMsg?.parts.some((part) => part.type === "agent") ?? false,
           messages: input.messages,
+          autoCandidates: userAutoCandidates(input.lastUser),
         }),
       )
       const studioImageGeneration = isStudioImageGeneration(input.agent, input.lastUser.tools)
@@ -1317,12 +1325,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const ctx = yield* InstanceState.context
       const promptOps = yield* ops()
       const { task: taskTool } = yield* registry.named()
+      const inheritedAutoCandidates = task.autoCandidates ?? userAutoCandidates(lastUser)
       const taskAutoCandidates =
         task.model && ModelRouting.isAuto(task.model)
-          ? ModelRouting.isAuto(lastUser.model) && lastUser.model.candidates !== undefined
-            ? lastUser.model.candidates
-            : yield* sessionAutoCandidates(sessionID)
+          ? (inheritedAutoCandidates ?? (yield* sessionAutoCandidates(sessionID)))
           : undefined
+      const taskAutoCandidatesSnapshot = inheritedAutoCandidates ?? taskAutoCandidates
       const taskModel = task.model
         ? yield* getModel(
             task.model.providerID,
@@ -1407,7 +1415,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           sessionID,
           abort: taskAbort.signal,
           callID: part.callID,
-          extra: { bypassAgentCheck: true, promptOps },
+          extra: { bypassAgentCheck: true, promptOps, autoCandidates: taskAutoCandidatesSnapshot },
           messages: msgs,
           metadata: (val: { title?: string; metadata?: Record<string, any> }) =>
             Effect.gen(function* () {
@@ -1733,19 +1741,26 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     const sessionAutoCandidates = Effect.fnUntraced(function* (sessionID: SessionID) {
       const match = yield* sessions.findMessage(
         sessionID,
-        (m) => m.info.role === "user" && ModelRouting.isAuto(m.info.model) && m.info.model.candidates !== undefined,
+        (m) =>
+          m.info.role === "user" &&
+          (m.info.model.autoCandidates !== undefined ||
+            (ModelRouting.isAuto(m.info.model) && m.info.model.candidates !== undefined)),
       )
-      return Option.isSome(match) && match.value.info.role === "user" ? match.value.info.model.candidates : undefined
+      return Option.isSome(match) && match.value.info.role === "user"
+        ? (match.value.info.model.autoCandidates ?? match.value.info.model.candidates)
+        : undefined
     })
 
     const withAutoCandidates = Effect.fnUntraced(function* (input: {
-      model: { providerID: ProviderID; modelID: ModelID; candidates?: readonly string[] }
+      model: { providerID: ProviderID; modelID: ModelID; candidates?: readonly string[]; autoCandidates?: readonly string[] }
       candidates?: readonly string[]
+      autoCandidates?: readonly string[]
       fallback: () => Effect.Effect<string[] | undefined>
     }) {
       if (!ModelRouting.isAuto(input.model)) return input.model
       const existing = "candidates" in input.model ? input.model.candidates : undefined
-      const candidates = input.candidates ?? existing ?? (yield* input.fallback())
+      const existingAuto = "autoCandidates" in input.model ? input.model.autoCandidates : undefined
+      const candidates = input.autoCandidates ?? input.candidates ?? existing ?? existingAuto ?? (yield* input.fallback())
       return { ...input.model, candidates: candidates === undefined ? undefined : [...candidates] }
     })
 
@@ -1762,8 +1777,17 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
       const model = yield* withAutoCandidates({
         model: input.model ?? ag.model ?? (yield* lastModel(input.sessionID)),
+        autoCandidates: input.autoCandidates,
         fallback: () => sessionAutoCandidates(input.sessionID),
       })
+      const autoCandidates =
+        input.autoCandidates !== undefined
+          ? input.autoCandidates
+          : input.model && input.model.candidates !== undefined
+            ? input.model.candidates
+            : "candidates" in model && model.candidates !== undefined
+              ? model.candidates
+              : undefined
       // 服务端落盘"最近使用模型"(best-effort,见 RecentModel.track 注释):
       // 让 provider.defaultModel() 的 recent 兜底在桌面/Web 环境有真实信号,
       // 定时任务的「默认模型」据此解析为用户实际在用的模型。provideService
@@ -1787,6 +1811,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           providerID: model.providerID,
           modelID: model.modelID,
           candidates: "candidates" in model && model.candidates !== undefined ? [...model.candidates] : undefined,
+          autoCandidates: autoCandidates === undefined ? undefined : [...autoCandidates],
           variant,
         },
         system: input.system,
@@ -2108,6 +2133,18 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 " Use the above message and context to generate a prompt and call the task tool with subagent: " +
                 part.name +
                 hint,
+            },
+          ]
+        }
+
+        if (part.type === "subtask") {
+          const { autoCandidates, ...rest } = part
+          return [
+            {
+              ...rest,
+              ...(autoCandidates !== undefined ? { autoCandidates: [...autoCandidates] } : {}),
+              messageID: info.id,
+              sessionID: input.sessionID,
             },
           ]
         }
@@ -2788,12 +2825,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const resolved = yield* withAutoCandidates({
         model: requested,
         candidates: input.candidates,
+        autoCandidates: input.autoCandidates,
         fallback: () => sessionAutoCandidates(input.sessionID),
       })
       const model = {
         ...resolved,
         candidates: resolved.candidates === undefined ? undefined : [...resolved.candidates],
       }
+      if (ModelRouting.isAuto(model)) yield* ModelRouting.requireCandidates(model.candidates).pipe(Effect.orDie)
 
       const trimmedArgs = input.arguments.trim()
       const displayText = trimmedArgs ? `/${input.command} ${trimmedArgs}` : `/${input.command}`
@@ -2897,6 +2936,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const taskModel = yield* withAutoCandidates({
         model: requestedModel,
         candidates: input.candidates,
+        autoCandidates: input.autoCandidates,
         fallback: historyCandidates,
       })
 
@@ -2937,19 +2977,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
       const templateParts = yield* resolvePromptParts(template)
       const isSubtask = (agent.mode === "subagent" && cmd.subtask !== false) || cmd.subtask === true
-      const parts = isSubtask
-        ? [
-            {
-              type: "subtask" as const,
-              agent: agent.name,
-              description: cmd.description ?? "",
-              command: input.command,
-              model: { providerID: taskModel.providerID, modelID: taskModel.modelID },
-              prompt: templateParts.find((y) => y.type === "text")?.text ?? "",
-            },
-          ]
-        : [...templateParts, ...(input.parts ?? [])]
-
       const userAgent = isSubtask ? (input.agent ?? (yield* agents.defaultAgent())) : agentName
       const subtaskUserModel = isSubtask
         ? input.model
@@ -2959,8 +2986,32 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const userModel = yield* withAutoCandidates({
         model: subtaskUserModel,
         candidates: input.candidates,
+        autoCandidates: input.autoCandidates,
         fallback: historyCandidates,
       })
+      const commandAutoCandidates =
+        input.autoCandidates !== undefined
+          ? input.autoCandidates
+          : input.candidates !== undefined
+            ? input.candidates
+            : ModelRouting.isAuto(userModel) && "candidates" in userModel && userModel.candidates !== undefined
+              ? userModel.candidates
+              : ModelRouting.isAuto(taskModel) && "candidates" in taskModel && taskModel.candidates !== undefined
+                ? taskModel.candidates
+                : undefined
+      const parts = isSubtask
+        ? [
+            {
+              type: "subtask" as const,
+              agent: agent.name,
+              description: cmd.description ?? "",
+              command: input.command,
+              model: { providerID: taskModel.providerID, modelID: taskModel.modelID },
+              ...(commandAutoCandidates !== undefined ? { autoCandidates: [...commandAutoCandidates] } : {}),
+              prompt: templateParts.find((y) => y.type === "text")?.text ?? "",
+            },
+          ]
+        : [...templateParts, ...(input.parts ?? [])]
 
       yield* plugin.trigger(
         "command.execute.before",
@@ -2972,6 +3023,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         sessionID: input.sessionID,
         messageID: input.messageID,
         model: userModel,
+        ...(commandAutoCandidates !== undefined ? { autoCandidates: [...commandAutoCandidates] } : {}),
         agent: userAgent,
         parts,
         variant: input.variant,
@@ -3042,6 +3094,7 @@ export const PromptInput = Schema.Struct({
   sessionID: SessionID,
   messageID: Schema.optional(MessageID),
   model: Schema.optional(ModelRef),
+  autoCandidates: Schema.optional(Schema.Array(Schema.String)),
   agent: Schema.optional(Schema.String),
   noReply: Schema.optional(Schema.Boolean),
   tools: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)).annotate({
@@ -3084,6 +3137,7 @@ export const CommandInput = Schema.Struct({
   agent: Schema.optional(Schema.String),
   model: Schema.optional(Schema.String),
   candidates: Schema.optional(Schema.Array(Schema.String)),
+  autoCandidates: Schema.optional(Schema.Array(Schema.String)),
   arguments: Schema.String,
   command: Schema.String,
   variant: Schema.optional(Schema.String),

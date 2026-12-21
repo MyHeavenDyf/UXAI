@@ -31,6 +31,7 @@ let modelSelection: { providerID: string; modelID: string; candidates?: string[]
   providerID: "provider",
   modelID: "model",
 }
+let autoCandidatesSnapshot: string[] | undefined = ["provider-a/model-a", "provider-b/model-b"]
 let commandList: Array<{ name: string }> = []
 
 let promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
@@ -99,7 +100,11 @@ beforeAll(async () => {
     useLocal: () => ({
       model: {
         current: () => ({ id: modelSelection.modelID, provider: { id: modelSelection.providerID } }),
-        request: () => ({ model: { ...modelSelection }, variant }),
+        request: () => ({
+          model: { ...modelSelection },
+          variant,
+          ...(autoCandidatesSnapshot !== undefined ? { autoCandidates: autoCandidatesSnapshot } : {}),
+        }),
         variant: { current: () => variant },
       },
       agent: {
@@ -235,6 +240,7 @@ beforeEach(() => {
   selected = "/repo/worktree-a"
   variant = undefined
   modelSelection = { providerID: "provider", modelID: "model" }
+  autoCandidatesSnapshot = ["provider-a/model-a", "provider-b/model-b"]
   commandList = []
   promptValue = [{ type: "text", content: "ls", start: 0, end: 2 }]
   for (const key of Object.keys(storedSessions)) delete storedSessions[key]
@@ -448,8 +454,9 @@ describe("prompt submit Auto command candidates", () => {
     })
   })
 
-  test("does not send candidates for a manual model", async () => {
+  test("does not send model candidates for a manual model but preserves the Auto scope", async () => {
     modelSelection = { providerID: "provider", modelID: "manual" }
+    autoCandidatesSnapshot = ["provider-a/model-a", "provider-b/model-b"]
     variant = "high"
 
     await makeSubmit().handleSubmit(event)
@@ -457,12 +464,14 @@ describe("prompt submit Auto command candidates", () => {
     expect(sentCommands[0]).toMatchObject({
       model: "provider/manual",
       variant: "high",
+      autoCandidates: ["provider-a/model-a", "provider-b/model-b"],
     })
     expect("candidates" in sentCommands[0]!).toBe(false)
   })
 
   test("snapshots Auto candidates into queued drafts", async () => {
     modelSelection = { providerID: "auto", modelID: "auto", candidates: ["provider-a/model-a"] }
+    autoCandidatesSnapshot = ["provider-a/model-a"]
     variant = "low"
     const queued: any[] = []
 
@@ -473,12 +482,14 @@ describe("prompt submit Auto command candidates", () => {
 
     expect(queued).toHaveLength(1)
     expect(queued[0].model).toEqual({ providerID: "auto", modelID: "auto", candidates: ["provider-a/model-a"] })
+    expect(queued[0].autoCandidates).toEqual(["provider-a/model-a"])
     expect(queued[0].variant).toBe("low")
   })
 
   test("queued draft sends keep Auto candidates on the followed-up command", async () => {
     promptValue = [{ type: "text", content: "/ICT 领域规范评估", start: 0, end: 16 }]
     modelSelection = { providerID: "auto", modelID: "auto", candidates: ["provider-a/model-a", "provider-b/model-b"] }
+    autoCandidatesSnapshot = ["provider-a/model-a", "provider-b/model-b"]
     variant = "none"
     const draft: any = {
       sessionID: "session-1",
@@ -488,6 +499,7 @@ describe("prompt submit Auto command candidates", () => {
       agent: "agent",
       model: { providerID: "auto", modelID: "auto", candidates: ["provider-a/model-a", "provider-b/model-b"] },
       variant: "none",
+      autoCandidates: ["provider-a/model-a", "provider-b/model-b"],
     }
     const client = {
       session: {
@@ -524,6 +536,7 @@ describe("prompt submit Auto command candidates", () => {
       model: "auto/auto",
       variant: "none",
       candidates: ["provider-a/model-a", "provider-b/model-b"],
+      autoCandidates: ["provider-a/model-a", "provider-b/model-b"],
     })
   })
 
@@ -542,6 +555,7 @@ describe("prompt submit Auto command candidates", () => {
     expect(sentPrompts[0]).toMatchObject({
       model: { providerID: "auto", modelID: "auto", candidates: ["provider-a/model-a", "provider-b/model-b"] },
       variant: "max",
+      autoCandidates: ["provider-a/model-a", "provider-b/model-b"],
     })
     expect(optimistic[0]).toMatchObject({
       message: {

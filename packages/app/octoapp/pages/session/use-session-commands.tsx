@@ -349,6 +349,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       modelID: model.modelID,
       providerID: model.providerID,
       ...(model.candidates !== undefined ? { candidates: model.candidates } : {}),
+      ...(request.autoCandidates !== undefined ? { autoCandidates: request.autoCandidates } : {}),
       ...(request.variant !== undefined ? { variant: request.variant } : {}),
     })
   }

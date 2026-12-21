@@ -244,6 +244,7 @@ export const SubtaskPart = Schema.Struct({
       modelID: ModelID,
     }),
   ),
+  autoCandidates: Schema.optional(Schema.Array(Schema.String)),
   command: Schema.optional(Schema.String),
 })
   .annotate({ identifier: "SubtaskPart" })
@@ -406,6 +407,7 @@ export const User = Schema.Struct({
     modelID: ModelID,
     variant: Schema.optional(Schema.String),
     candidates: Schema.optional(Schema.Array(Schema.String)),
+    autoCandidates: Schema.optional(Schema.Array(Schema.String)),
   }),
   system: Schema.optional(Schema.String),
   tools: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)),
@@ -551,6 +553,7 @@ export const SubtaskPartInput = Schema.Struct({
       modelID: ModelID,
     }),
   ),
+  autoCandidates: Schema.optional(Schema.Array(Schema.String)),
   command: Schema.optional(Schema.String),
 })
   .annotate({ identifier: "SubtaskPartInput" })

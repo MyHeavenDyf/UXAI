@@ -109,6 +109,7 @@ describe("createCriticLauncher", () => {
         modelID: "auto",
         variant: "high",
         candidates: ["provider-a/model-a", "provider-b/model-b"],
+        autoCandidates: ["provider-a/model-a", "provider-b/model-b"],
       }),
     })
     await launcher.launch("/p/page.html")
@@ -116,6 +117,24 @@ describe("createCriticLauncher", () => {
     expect(cmd.model).toBe("auto/auto")
     expect(cmd.variant).toBe("high")
     expect(cmd.candidates).toEqual(["provider-a/model-a", "provider-b/model-b"])
+    expect(cmd.autoCandidates).toEqual(["provider-a/model-a", "provider-b/model-b"])
+    command.resolve(undefined)
+    await flush()
+  })
+
+  test("手动模型执行命令时仍透传 Auto 候选范围", async () => {
+    const { state, command, launcher } = setup({
+      modelKey: () => ({
+        providerID: "deepseek",
+        modelID: "v4-pro",
+        autoCandidates: ["provider-a/model-a", "provider-b/model-b"],
+      }),
+    })
+    await launcher.launch("/p/page.html")
+    const cmd = state.commands[0]!
+    expect(cmd.model).toBe("deepseek/v4-pro")
+    expect(cmd.candidates).toBeUndefined()
+    expect(cmd.autoCandidates).toEqual(["provider-a/model-a", "provider-b/model-b"])
     command.resolve(undefined)
     await flush()
   })

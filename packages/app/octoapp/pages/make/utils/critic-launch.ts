@@ -14,7 +14,13 @@ import {
   type CriticSnapshot,
 } from "./critic-review"
 
-export type CriticModelKey = { providerID: string; modelID: string; variant?: string; candidates?: string[] }
+export type CriticModelKey = {
+  providerID: string
+  modelID: string
+  variant?: string
+  candidates?: string[]
+  autoCandidates?: string[]
+}
 
 export type CriticCommandInput = {
   sessionID: string
@@ -24,6 +30,7 @@ export type CriticCommandInput = {
   model: string
   variant?: string
   candidates?: string[]
+  autoCandidates?: string[]
   parts: Array<{ type: "text"; text: string; synthetic: true; metadata?: Record<string, unknown> }>
 }
 
@@ -161,6 +168,7 @@ export function createCriticLauncher(deps: CriticLaunchDeps) {
           model: commandRequest.model ?? `${modelKey.providerID}/${modelKey.modelID}`,
           variant: commandRequest.variant,
           ...(commandRequest.candidates !== undefined ? { candidates: commandRequest.candidates } : {}),
+          ...(commandRequest.autoCandidates !== undefined ? { autoCandidates: commandRequest.autoCandidates } : {}),
           parts,
         })
         .then((error) => {

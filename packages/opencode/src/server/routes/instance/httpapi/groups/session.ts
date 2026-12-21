@@ -71,6 +71,7 @@ export const SummarizePayload = Schema.Struct({
   modelID: ModelID,
   auto: Schema.optional(Schema.Boolean),
   candidates: Schema.optional(Schema.Array(Schema.String)),
+  autoCandidates: Schema.optional(Schema.Array(Schema.String)),
   variant: Schema.optional(Schema.String),
 })
 export const PromptPayload = Schema.Struct(Struct.omit(SessionPrompt.PromptInput.fields, ["sessionID"]))

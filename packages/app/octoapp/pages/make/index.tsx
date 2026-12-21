@@ -547,6 +547,7 @@ function MakeContent() {
       modelID: m.id,
       variant: local.model.variant.current(),
       ...("candidates" in m ? { candidates: m.candidates } : {}),
+      autoCandidates: local.model.autoCandidates(),
     }
   })
 
@@ -556,15 +557,17 @@ function MakeContent() {
   //     validModel 校验,provider 掉线的陈旧选择跳过);
   //  2) 响应式——当前查看会话(或无会话时的草稿态)的选择器实时解析写入,切换模型即时生效。
   createEffect(() => {
+    const autoCandidates = local.model.autoCandidates()
     for (const s of sync.data.session) {
-      rememberSessionModel(s.id, local.model.forSession(s.id))
+      const model = local.model.forSession(s.id)
+      rememberSessionModel(s.id, model ? { ...model, autoCandidates } : undefined)
     }
   })
   createEffect(() => {
     const sid = params.id ?? ""
     const key = activeModelKey()
     if (!key) return
-    rememberSessionModel(sid, { providerID: key.providerID, modelID: key.modelID, ...(key.variant ? { variant: key.variant } : {}) })
+    rememberSessionModel(sid, key)
   })
 
   // 当前 session 元数据（标题等）。统一走 Sync 层：缓存命中不发请求，
@@ -2805,7 +2808,12 @@ const sessionMessagesLoaded = createMemo(() => {
       }
     }
     const modelKey = originalAvailable && original
-      ? { providerID: original.providerID, modelID: original.modelID, variant: original.variant }
+      ? {
+          providerID: original.providerID,
+          modelID: original.modelID,
+          variant: original.variant,
+          autoCandidates: activeModelKey()?.autoCandidates,
+        }
       : activeModelKey()
     if (!modelKey) {
       showOctoToast({ title: "请先选择模型", variant: "warn" })
@@ -4945,7 +4953,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
-  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[] }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
+  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[]; autoCandidates?: string[] }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.

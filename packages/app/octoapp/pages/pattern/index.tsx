@@ -100,6 +100,7 @@ function PatternContent() {
       modelID: m.id,
       variant: local.model.variant.current(),
       ...("candidates" in m ? { candidates: m.candidates } : {}),
+      autoCandidates: local.model.autoCandidates(),
     }
   })
 

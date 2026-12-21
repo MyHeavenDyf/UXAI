@@ -37,6 +37,7 @@ export type FollowupDraft = {
   agent: string
   model: { providerID: string; modelID: string; candidates?: string[] }
   variant?: string
+  autoCandidates?: string[]
 }
 
 type FollowupSendInput = {
@@ -89,7 +90,13 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
         command: cmd,
         arguments: tail.join(" "),
         agent: input.draft.agent,
-        ...getCommandRequest(getModelRequest({ ...input.draft.model, variant: input.draft.variant })),
+        ...getCommandRequest(
+          getModelRequest({
+            ...input.draft.model,
+            variant: input.draft.variant,
+            autoCandidates: input.draft.autoCandidates,
+          }),
+        ),
         parts: images.map((attachment) => ({
           id: Identifier.ascending("part"),
           type: "file" as const,
@@ -161,6 +168,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
       messageID,
       parts: requestParts,
       variant: input.draft.variant,
+      ...(input.draft.autoCandidates !== undefined ? { autoCandidates: input.draft.autoCandidates } : {}),
     })
     return true
   } catch (err) {
@@ -432,6 +440,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       agent,
       model,
       variant,
+      autoCandidates: modelRequest.autoCandidates,
     }
 
     const clearInput = () => {

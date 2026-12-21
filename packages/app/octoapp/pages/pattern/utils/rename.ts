@@ -8,7 +8,7 @@ export async function autoRenameSession(input: {
   directory: string
   targetSessionID: string
   userText: string
-  modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[] } | undefined
+  modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[]; autoCandidates?: string[] } | undefined
 }): Promise<string | null> {
   const { sync, client, directory, targetSessionID, userText, modelKey } = input
   const ts = await client.session.create({ directory, agent: "title" })

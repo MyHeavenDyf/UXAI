@@ -388,15 +388,22 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       const currentAgent = messages.findLast((message) => message.info.role === "user")?.info.agent ?? defaultAgent
       const requested = { providerID: ctx.payload.providerID, modelID: ctx.payload.modelID }
       const history = ModelRouting.isAuto(requested)
-        ? messages.findLast(
-            (message) =>
-              message.info.role === "user" &&
-              ModelRouting.isAuto(message.info.model) &&
-              message.info.model.candidates !== undefined,
-          )
+        ? messages.findLast((message) => {
+            if (message.info.role !== "user") return false
+            const model = message.info.model
+            return model.autoCandidates !== undefined || (ModelRouting.isAuto(model) && model.candidates !== undefined)
+          })
         : undefined
-      const historyCandidates = history?.info.role === "user" ? history.info.model.candidates : undefined
-      const candidates = ModelRouting.isAuto(requested) ? (ctx.payload.candidates ?? historyCandidates) : undefined
+      const historyCandidates =
+        history?.info.role === "user"
+          ? (history.info.model.autoCandidates ?? history.info.model.candidates)
+          : undefined
+      const candidates = ModelRouting.isAuto(requested)
+        ? (ctx.payload.autoCandidates ?? ctx.payload.candidates ?? historyCandidates)
+        : undefined
+      if (ModelRouting.isAuto(requested)) {
+        yield* ModelRouting.requireCandidates(candidates).pipe(Effect.orDie)
+      }
 
       yield* compactSvc.create({
         sessionID: ctx.params.sessionID,

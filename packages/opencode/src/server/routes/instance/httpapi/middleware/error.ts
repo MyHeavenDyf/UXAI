@@ -1,6 +1,7 @@
 import { Provider } from "@/provider/provider"
 import { Session } from "@/session/session"
 import { NotFoundError } from "@/storage/storage"
+import { errorMessage } from "@/util/error"
 import { NamedError } from "@opencode-ai/core/util/error"
 import * as Log from "@opencode-ai/core/util/log"
 import { Cause, Effect } from "effect"
@@ -71,12 +72,12 @@ export const errorLayer = HttpRouter.middleware<{ handles: unknown }>()((effect)
       log.warn("error-middleware:unknown-defect", {
         type: typeof error,
         constructor: error?.constructor?.name,
-        message: error instanceof Error ? error.message : String(error),
+        message: errorMessage(error),
       })
       return Effect.succeed(
         HttpServerResponse.jsonUnsafe(
           new NamedError.Unknown({
-            message: error instanceof Error && error.message ? error.message : String(error),
+            message: errorMessage(error),
           }).toObject(),
           { status: 500 },
         ),

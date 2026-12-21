@@ -148,15 +148,23 @@ export const TaskTool = Tool.define(
         () =>
           Effect.gen(function* () {
             const parts = yield* ops.resolvePromptParts(params.prompt)
-            const candidates = ModelRouting.isAuto(model) ? yield* ops.autoCandidates(ctx.sessionID) : undefined
+            const rawAutoCandidates = ctx.extra?.autoCandidates
+            const inheritedAutoCandidates = Array.isArray(rawAutoCandidates)
+              ? rawAutoCandidates.filter((item): item is string => typeof item === "string")
+              : undefined
+            const candidates =
+              inheritedAutoCandidates ??
+              (ModelRouting.isAuto(model) ? yield* ops.autoCandidates(ctx.sessionID) : undefined)
+            const childAutoCandidates = inheritedAutoCandidates ?? candidates
             const result = yield* ops.prompt({
               messageID,
               sessionID: nextSession.id,
               model: {
                 modelID: model.modelID,
                 providerID: model.providerID,
-                ...(candidates !== undefined ? { candidates } : {}),
+                ...(ModelRouting.isAuto(model) && candidates !== undefined ? { candidates } : {}),
               },
+              ...(childAutoCandidates !== undefined ? { autoCandidates: childAutoCandidates } : {}),
               agent: next.name,
               tools: {
                 ...(canTodo ? {} : { todowrite: false }),
