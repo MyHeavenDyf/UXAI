@@ -10,6 +10,7 @@ import { Token } from "@/util/token"
 import { usable } from "./overflow"
 import { isOffVariant, isThinkingVariant, supportsThinking, supportsVariant } from "./model-variant"
 import type { LLM } from "./llm"
+import { StreamIncomplete } from "./stream-incomplete"
 
 export const AUTO = { providerID: "auto", modelID: "auto" } as const
 const SPEED_SWITCH_RATIO = 0.2
@@ -437,7 +438,9 @@ export function recoverable(error: unknown) {
   if (error instanceof IdleTimeout) return true
   const extracted = ModelStatusClassify.extract(error)
   if (extracted.aborted) return false
-  if (ModelStatusClassify.classify(extracted).kind === "definitive") return false
+  const classification = ModelStatusClassify.classify(extracted)
+  if (classification.kind === "definitive") return false
+  if (classification.kind === "stream_incomplete") return true
   if (/content[_ -]?(filter|policy)|safety|refusal/i.test(`${extracted.name ?? ""} ${extracted.message ?? ""}`))
     return false
   if (extracted.statusCode !== undefined) return [429, 502, 503, 504].includes(extracted.statusCode)
@@ -460,6 +463,7 @@ export class Watchdog {
   private activeTools = 0
   committed = false
   waited = 0
+  progress = StreamIncomplete.progress()
 
   constructor(
     readonly timeout: number,
@@ -526,6 +530,7 @@ export class Watchdog {
         this.assert()
         if (next.done) return
         const event = next.value
+        StreamIncomplete.observe(this.progress, event)
         if (event.type === "error") throw event.error
         if (isProgress(event)) this.reset()
         // Existing Harness persists these events immediately. Never replace committed fragments.

@@ -16,6 +16,26 @@ describe("ModelStatusClassify", () => {
     expect(classify({ message: "Cannot connect to API: Client network socket disconnected before secure TLS connection was established" })).toEqual({ kind: "network", reasonCode: "NETWORK_ERROR" })
   })
 
+  test("classifies an incomplete response stream without treating it as a network failure", () => {
+    expect(
+      classify({ name: "AI_InvalidResponseDataError", message: "Response stream ended without a finish reason." }),
+    ).toEqual({ kind: "stream_incomplete", reasonCode: "STREAM_INCOMPLETE" })
+    expect(
+      classify(
+        ModelStatusClassify.extract({
+          name: "StreamIncompleteError",
+          data: { message: "Response stream ended without a finish reason." },
+        }),
+      ),
+    ).toEqual({ kind: "stream_incomplete", reasonCode: "STREAM_INCOMPLETE" })
+    // SDK conversion errors are not stream-incomplete; cancellation and timeouts stay separate.
+    expect(
+      classify({ name: "AI_InvalidResponseDataError", message: "Expected 'id' to be a string." }),
+    ).toEqual({ kind: "unknown", reasonCode: "STATUS_UNKNOWN" })
+    expect(classify({ name: "AbortError", aborted: true })).toEqual({ kind: "ignore" })
+    expect(classify({ statusCode: 504 })).toEqual({ kind: "timeout", reasonCode: "REQUEST_TIMEOUT" })
+  })
+
   test("classifies timeouts", () => {
     expect(classify({ code: "ETIMEDOUT" })).toEqual({ kind: "timeout", reasonCode: "REQUEST_TIMEOUT" })
     expect(classify({ statusCode: 408 })).toEqual({ kind: "timeout", reasonCode: "REQUEST_TIMEOUT" })

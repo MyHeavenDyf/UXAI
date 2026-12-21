@@ -14,6 +14,7 @@ export interface ErrorInput {
 export type Classification =
   | { kind: "ignore" }
   | { kind: "network"; reasonCode: "NETWORK_ERROR" }
+  | { kind: "stream_incomplete"; reasonCode: "STREAM_INCOMPLETE" }
   | { kind: "timeout"; reasonCode: "REQUEST_TIMEOUT" }
   | {
       kind: "definitive"
@@ -49,6 +50,8 @@ const NETWORK_MESSAGE =
   /fetch failed|failed to fetch|network[-_\s]?error|getaddrinfo|econnrefused|econnreset|enotfound|eai_again|socket hang up|connection (?:refused|reset|lost)|offline|proxy/i
 
 const TIMEOUT_MESSAGE = /timeout|timed out|time out/i
+
+const STREAM_INCOMPLETE_MESSAGE = /Response stream ended without a finish reason\.?/i
 
 const QUOTA_MESSAGE = /insufficient[_\s-]?quota|quota (?:exceeded|exhausted)|billing|credit balance|usage limit|freeusagelimit|account_rate_limit/i
 
@@ -130,6 +133,7 @@ export function classify(input: ErrorInput, now = Date.now()): Classification {
 
   const message = `${input.message ?? ""} ${input.responseBody ?? ""}`
 
+  if (STREAM_INCOMPLETE_MESSAGE.test(message)) return { kind: "stream_incomplete", reasonCode: "STREAM_INCOMPLETE" }
   if (input.code && NETWORK_CODES.has(input.code)) return { kind: "network", reasonCode: "NETWORK_ERROR" }
   if (input.code && TIMEOUT_CODES.has(input.code)) return { kind: "timeout", reasonCode: "REQUEST_TIMEOUT" }
 

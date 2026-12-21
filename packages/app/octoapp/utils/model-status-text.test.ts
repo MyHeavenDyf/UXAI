@@ -46,6 +46,13 @@ describe("modelStatusLines", () => {
     expect(keys(status({ availability: "busy", reasonCode: "PROVIDER_BUSY" }), "busy")[0]).toBe("model.status.busy")
   })
 
+  test("an incomplete response stream has its own reason line", () => {
+    expect(keys(status({ availability: "busy", reasonCode: "STREAM_INCOMPLETE" }), "busy")).toEqual([
+      "model.status.busy",
+      "model.status.reason.streamIncomplete",
+    ])
+  })
+
   test("local requests only add display lines and never change the title", () => {
     const lines = modelStatusLines({
       value: status({ activeRequests: 2, queuedRequests: 3 }),

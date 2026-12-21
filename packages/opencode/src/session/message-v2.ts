@@ -60,6 +60,9 @@ export const APIError = namedSchemaError("APIError", {
   responseBody: Schema.optional(Schema.String),
   metadata: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 })
+export const StreamIncompleteError = namedSchemaError("StreamIncompleteError", {
+  message: Schema.String,
+})
 export type APIError = z.infer<typeof APIError.Schema>
 export const ContextOverflowError = namedSchemaError("ContextOverflowError", {
   message: Schema.String,
@@ -468,6 +471,7 @@ const AssistantErrorZod = z.discriminatedUnion("name", [
   ContextOverflowError.Schema,
   ContentFilterError.Schema,
   APIError.Schema,
+  StreamIncompleteError.Schema,
 ])
 type AssistantError = z.infer<typeof AssistantErrorZod>
 
@@ -483,6 +487,7 @@ const AssistantErrorSchema = Schema.Union([
   ContextOverflowError.EffectSchema,
   ContentFilterError.EffectSchema,
   APIError.EffectSchema,
+  StreamIncompleteError.EffectSchema,
 ]).annotate({ discriminator: "name" })
 
 // ── Prompt input schemas ─────────────────────────────────────────────────────
@@ -1339,6 +1344,13 @@ export function fromError(
           responseHeaders: parsed.responseHeaders,
           responseBody: parsed.responseBody,
           metadata: parsed.metadata,
+        },
+        { cause: e },
+      ).toObject()
+    case ProviderError.isStreamIncomplete(e):
+      return new StreamIncompleteError(
+        {
+          message: e instanceof Error ? e.message : "Response stream ended without a finish reason.",
         },
         { cause: e },
       ).toObject()

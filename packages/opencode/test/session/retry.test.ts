@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import type { NamedError } from "@opencode-ai/core/util/error"
-import { APICallError } from "ai"
+import { APICallError, InvalidResponseDataError } from "ai"
 import { setTimeout as sleep } from "node:timers/promises"
-import { Effect, Layer, Schedule } from "effect"
+import { Effect, Exit, Fiber, Layer, Schedule } from "effect"
+import * as TestClock from "effect/testing/TestClock"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { SessionRetry } from "../../src/session/retry"
 import { MessageV2 } from "../../src/session/message-v2"
@@ -115,6 +116,35 @@ describe("session.retry.delay", () => {
       }),
     ),
   )
+
+  it.effect("stops stream-incomplete retries at the configured limit", () =>
+    Effect.gen(function* () {
+      let attempts = 0
+      const error = new MessageV2.StreamIncompleteError({
+        message: "Response stream ended without a finish reason.",
+      }).toObject()
+      const fiber = yield* Effect.forkChild(
+        Effect.retry(
+          Effect.suspend(() => {
+            attempts += 1
+            return Effect.fail(error)
+          }),
+          SessionRetry.policy({
+            provider: "test",
+            parse: () => error,
+            set: () => Effect.void,
+          }),
+        ).pipe(Effect.exit),
+      )
+      for (let i = 0; i < 10; i++) {
+        yield* Effect.yieldNow
+        yield* TestClock.adjust("1 minute")
+      }
+      const result = yield* Fiber.join(fiber)
+      expect(attempts).toBe(SessionRetry.RETRY_MAX_RETRIES + 1)
+      expect(Exit.isFailure(result)).toBe(true)
+    }),
+  )
 })
 
 describe("session.retry.retryable", () => {
@@ -161,6 +191,35 @@ describe("session.retry.retryable", () => {
     const msg = "Too many requests, please slow down"
     const error = wrap(msg)
     expect(SessionRetry.retryable(error, retryProvider)).toEqual({ message: msg })
+  })
+
+  test("retries incomplete response streams but not other SDK response-conversion errors", () => {
+    const incomplete = new MessageV2.StreamIncompleteError({
+      message: "Response stream ended without a finish reason.",
+    }).toObject()
+    expect(SessionRetry.retryable(incomplete, retryProvider)).toEqual({
+      message: "Response stream ended without a finish reason.",
+    })
+
+    const converted = MessageV2.fromError(
+      new InvalidResponseDataError({ data: undefined, message: "Expected 'id' to be a string." }),
+      { providerID },
+    )
+    expect(MessageV2.StreamIncompleteError.isInstance(converted)).toBe(false)
+    expect(SessionRetry.retryable(converted, retryProvider)).toBeUndefined()
+  })
+
+  test("maps the AI SDK missing finish-reason error to StreamIncompleteError", () => {
+    const result = MessageV2.fromError(
+      new InvalidResponseDataError({
+        data: undefined,
+        message: "Response stream ended without a finish reason.",
+      }),
+      { providerID },
+    )
+    expect(MessageV2.StreamIncompleteError.isInstance(result)).toBe(true)
+    if (!MessageV2.StreamIncompleteError.isInstance(result)) throw new Error("expected StreamIncompleteError")
+    expect(result.data.message).toBe("Response stream ended without a finish reason.")
   })
 
   test("does not retry context overflow errors", () => {

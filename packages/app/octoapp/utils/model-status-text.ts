@@ -31,6 +31,7 @@ const REASON_KEYS = {
   LOCAL_SPEED_SLOW: "model.status.reason.localSpeedSlow",
   PROVIDER_UNAVAILABLE: "model.status.reason.providerUnavailable",
   NETWORK_ERROR: "model.status.reason.networkError",
+  STREAM_INCOMPLETE: "model.status.reason.streamIncomplete",
   REQUEST_TIMEOUT: "model.status.reason.timeout",
   PROVIDER_ERROR_TRANSIENT: "model.status.reason.transient",
   STATUS_STALE: "model.status.reason.stale",

@@ -338,13 +338,12 @@ export class OpenAICompatibleChatLanguageModel implements LanguageModelV3 {
       hasFinished: boolean
     }> = []
 
-    let finishReason: {
-      unified: ReturnType<typeof mapOpenAICompatibleFinishReason>
-      raw: string | undefined
-    } = {
-      unified: "other",
-      raw: undefined,
-    }
+    let finishReason:
+      | {
+          unified: ReturnType<typeof mapOpenAICompatibleFinishReason>
+          raw: string | undefined
+        }
+      | undefined
     const usage: {
       completionTokens: number | undefined
       completionTokensDetails: {
@@ -670,6 +669,17 @@ export class OpenAICompatibleChatLanguageModel implements LanguageModelV3 {
                 toolCallId: toolCall.id ?? generateId(),
                 toolName: toolCall.function.name,
                 input: toolCall.function.arguments,
+              })
+            }
+
+            if (finishReason == null) {
+              finishReason = { unified: "error", raw: undefined }
+              controller.enqueue({
+                type: "error",
+                error: new InvalidResponseDataError({
+                  data: undefined,
+                  message: "Response stream ended without a finish reason.",
+                }),
               })
             }
 

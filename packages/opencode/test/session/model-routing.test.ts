@@ -424,6 +424,24 @@ describe("Auto hard filters and deterministic health tiers", () => {
     expect(ModelRouting.recoverable(new Error("fetch failed"))).toBe(false)
     expect(ModelRouting.recoverable({ statusCode: 429, message: "insufficient_quota" })).toBe(false)
     expect(ModelRouting.recoverable({ statusCode: 503, message: "content policy refusal" })).toBe(false)
+    expect(
+      ModelRouting.recoverable({
+        name: "AI_InvalidResponseDataError",
+        message: "Response stream ended without a finish reason.",
+      }),
+    ).toBe(true)
+    expect(
+      ModelRouting.recoverable({
+        name: "StreamIncompleteError",
+        data: { message: "Response stream ended without a finish reason." },
+      }),
+    ).toBe(true)
+    expect(
+      ModelRouting.recoverable({
+        name: "AI_InvalidResponseDataError",
+        message: "Expected 'id' to be a string.",
+      }),
+    ).toBe(false)
   })
 
   test("connection resets can recover without broadening auth, certificate, offline or cancel retries", () => {

@@ -19,6 +19,7 @@ import { SessionStatus } from "../../src/session/status"
 import { SessionSummary } from "../../src/session/summary"
 import { Snapshot } from "../../src/snapshot"
 import * as Log from "@opencode-ai/core/util/log"
+import { Global } from "@opencode-ai/core/global"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { provideTmpdirServer } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
@@ -81,6 +82,23 @@ function providerCfg(url: string) {
       ...cfg.provider,
       test: {
         ...cfg.provider.test,
+        options: {
+          ...cfg.provider.test.options,
+          baseURL: url,
+        },
+      },
+    },
+  }
+}
+
+function copilotCfg(url: string) {
+  return {
+    ...cfg,
+    provider: {
+      ...cfg.provider,
+      test: {
+        ...cfg.provider.test,
+        npm: "@ai-sdk/github-copilot",
         options: {
           ...cfg.provider.test.options,
           baseURL: url,
@@ -1301,5 +1319,264 @@ itUnknownSelected.live("Auto leaves the effective variant unset when it cannot b
         if (stored?.info.role === "assistant") expect(stored.info.variant).toBeUndefined()
       }),
     { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
+// ---------------------------------------------------------------------------
+// Stream incomplete (missing finish_reason) recovery
+// ---------------------------------------------------------------------------
+
+const incompleteRole = {
+  id: "chatcmpl-incomplete",
+  object: "chat.completion.chunk",
+  choices: [{ delta: { role: "assistant" } }],
+}
+
+function streamIncompleteInput(
+  parent: MessageV2.User,
+  msg: MessageV2.Assistant,
+  sessionID: SessionID,
+  model: Provider.Model,
+  tools: LLM.StreamInput["tools"] = {},
+) {
+  return {
+    user: parent,
+    sessionID,
+    model,
+    agent: agent(),
+    system: [],
+    messages: [{ role: "user", content: "hi" }],
+    tools,
+  } satisfies LLM.StreamInput
+}
+
+it.live("stream incomplete before first content retries and recovers without duplicate output", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(raw({ head: [incompleteRole] }), reply().text("recovered").stop())
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(streamIncompleteInput(parent, msg, chat.id, mdl))
+        const texts = MessageV2.parts(msg.id).filter((part): part is MessageV2.TextPart => part.type === "text")
+
+        expect(value).toBe("continue")
+        expect(yield* llm.calls).toBe(2)
+        expect(texts.map((part) => part.text)).toEqual(["recovered"])
+        expect(MessageV2.parts(parent.id).filter((part) => part.type === "text")).toHaveLength(1)
+        expect(handle.message.error).toBeUndefined()
+        expect(handle.message.finish).toBe("stop")
+
+        let line: string | undefined
+        const deadline = Date.now() + 2000
+        while (Date.now() < deadline) {
+          for (const file of new Bun.Glob("*.log").scanSync(Global.Path.log)) {
+            const log = yield* Effect.promise(() => Bun.file(path.join(Global.Path.log, file)).text())
+            line = log
+              .split("\n")
+              .find((entry) => entry.includes("[OCTO-DIAG][STREAM-INCOMPLETE]") && entry.includes(`sessionID=${chat.id}`))
+            if (line) break
+          }
+          if (line) break
+          yield* Effect.sleep("20 millis")
+        }
+        expect(line).toBeDefined()
+        expect(line).toContain("retrying=true")
+        expect(line).toContain("recoveryResult=recovered")
+        expect(line).toContain("firstContent=false")
+        expect(line).toContain("finishEvent=false")
+        expect(line).toContain("toolState=none")
+        expect(line).toContain("exceptionType=AI_InvalidResponseDataError")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+it.live("stream incomplete after reasoning preserves reasoning and does not replay", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(reply().reason("thinking"))
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(streamIncompleteInput(parent, msg, chat.id, mdl))
+        const parts = MessageV2.parts(msg.id)
+        const reasoning = parts.filter((part): part is MessageV2.ReasoningPart => part.type === "reasoning")
+
+        expect(value).toBe("stop")
+        expect(yield* llm.calls).toBe(1)
+        expect(reasoning.some((part) => part.text === "thinking")).toBe(true)
+        expect(handle.message.error?.name).toBe("StreamIncompleteError")
+        expect(handle.message.finish).not.toBe("stop")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
+it.live("stream incomplete during HTML text preserves partial text and does not replay", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(reply().text("<div>partial"))
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(streamIncompleteInput(parent, msg, chat.id, mdl))
+        const texts = MessageV2.parts(msg.id).filter((part): part is MessageV2.TextPart => part.type === "text")
+
+        expect(value).toBe("stop")
+        expect(yield* llm.calls).toBe(1)
+        expect(texts.map((part) => part.text)).toEqual(["<div>partial"])
+        expect(handle.message.error?.name).toBe("StreamIncompleteError")
+        expect(handle.message.finish).not.toBe("stop")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
+it.live("stream incomplete during tool arguments does not replay the tool", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        let executions = 0
+        yield* llm.push(reply().pendingTool("read", { filePath: path.join(dir, "missing.txt") }))
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(
+          streamIncompleteInput(parent, msg, chat.id, mdl, {
+            read: tool({
+              inputSchema: z.object({ filePath: z.string() }),
+              execute: async () => {
+                executions += 1
+                return { title: "read", metadata: {}, output: "unexpected" }
+              },
+            }),
+          }),
+        )
+
+        expect(value).toBe("stop")
+        expect(yield* llm.calls).toBe(1)
+        expect(executions).toBe(0)
+        expect(MessageV2.parts(msg.id).some((part) => part.type === "tool" && part.tool === "read")).toBe(true)
+        expect(handle.message.error?.name).toBe("StreamIncompleteError")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
+it.live("stream incomplete after tool execution does not retry or repeat side effects", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const gate = defer<void>()
+        const executed = defer<void>()
+        const file = path.join(dir, "stream-incomplete-tool.txt")
+        let executions = 0
+        const args = JSON.stringify({ filePath: file })
+        yield* llm.push(
+          raw({
+            head: [
+              incompleteRole,
+              {
+                id: "chatcmpl-tool",
+                object: "chat.completion.chunk",
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: "call_stream_incomplete",
+                          type: "function",
+                          function: { name: "write", arguments: "" },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+              {
+                id: "chatcmpl-tool",
+                object: "chat.completion.chunk",
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [{ index: 0, function: { arguments: args } }],
+                    },
+                  },
+                ],
+              },
+            ],
+            wait: gate.promise,
+          }),
+        )
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "write a file")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const run = yield* handle
+          .process(
+            streamIncompleteInput(parent, msg, chat.id, mdl, {
+              write: tool({
+                inputSchema: z.object({ filePath: z.string() }),
+                execute: async (input) => {
+                  executions += 1
+                  await Bun.write(input.filePath, "done")
+                  executed.resolve()
+                  return { title: "write", metadata: {}, output: "done" }
+                },
+              }),
+            }),
+          )
+          .pipe(Effect.forkChild)
+
+        yield* Effect.promise(() => executed.promise).pipe(Effect.timeout("10 seconds"))
+        gate.resolve()
+        const exit = yield* Fiber.await(run)
+        const parts = MessageV2.parts(msg.id)
+        const toolPart = parts.find((part): part is MessageV2.ToolPart => part.type === "tool")
+
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(yield* llm.calls).toBe(1)
+        expect(executions).toBe(1)
+        expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("done")
+        expect(parts.filter((part) => part.type === "tool")).toHaveLength(1)
+        expect(toolPart?.state.status).toBe("completed")
+        expect(handle.message.error?.name).toBe("StreamIncompleteError")
+      }),
+    { git: true, config: (url) => copilotCfg(url) },
   ),
 )

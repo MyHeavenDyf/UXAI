@@ -30,6 +30,8 @@ import type { ModelStatusReason } from "@/model-status/reason"
 import * as Option from "effect/Option"
 import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { ModelRouting } from "./model-routing"
+import { ProviderError } from "@/provider/error"
+import { StreamIncomplete } from "./stream-incomplete"
 import { isOffVariant, resolveAutoVariant } from "./model-variant"
 import { modelsApiGeneration } from "@/plugin/model-headers"
 
@@ -677,6 +679,8 @@ const live: Layer.Layer<
             const MAX_LOCAL_RESELECTIONS = 3
             let expectedScope = input.routingPinnedScope
             let req = ModelRouting.requirements(input)
+            let incomplete: StreamIncomplete.Observation | undefined
+            let incompleteOutcome: StreamIncomplete.Outcome | undefined
             const attempt = (spent: number): Stream.Stream<Event, unknown> =>
               Stream.unwrap(
                 Effect.gen(function* () {
@@ -791,6 +795,30 @@ const live: Layer.Layer<
                       const error = Cause.squash(cause)
                       const elapsed = watchdog.waited || performance.now() - started
                       const consumed = spent + elapsed
+                      if (ProviderError.isStreamIncomplete(error)) {
+                        incomplete = {
+                          sessionID: input.sessionID,
+                          messageID: input.trackingMessageID ?? "-",
+                          requestID: input.modelRequest?.requestID ?? "-",
+                          providerID: selected.model.providerID,
+                          modelID: selected.model.id,
+                          firstContent: watchdog.progress.firstContent,
+                          finishEvent: watchdog.progress.finishEvent,
+                          toolState: watchdog.progress.toolState,
+                          exceptionType: StreamIncomplete.errorType(error),
+                        }
+                        if (Cause.hasInterrupts(cause))
+                          incompleteOutcome = { retrying: false, recoveryResult: "cancelled" }
+                        else if (watchdog.committed)
+                          incompleteOutcome = { retrying: false, recoveryResult: "blocked_progress" }
+                        else if (settings?.failoverEnabled === false)
+                          incompleteOutcome = { retrying: false, recoveryResult: "failover_disabled" }
+                        else if (!ModelRouting.recoverable(error))
+                          incompleteOutcome = { retrying: false, recoveryResult: "not_recoverable" }
+                        else if (sent >= 3 || consumed >= budget)
+                          incompleteOutcome = { retrying: false, recoveryResult: "failover_exhausted" }
+                        else incompleteOutcome = { retrying: true, recoveryResult: "failover" }
+                      }
                       log.info("auto:ended", {
                         sessionID: input.sessionID,
                         attempt: attempted.size,
@@ -815,7 +843,25 @@ const live: Layer.Layer<
                   )
                 }),
               )
-            return attempt(0)
+            return attempt(0).pipe(
+              Stream.onExit((exit) =>
+                Effect.sync(() => {
+                  if (!incomplete) return
+                  const outcome = incompleteOutcome ?? { retrying: false, recoveryResult: "unknown" }
+                  let recoveryResult = outcome.recoveryResult
+                  if (Exit.isSuccess(exit)) {
+                    if (outcome.retrying) recoveryResult = "recovered"
+                  } else if (Cause.hasInterruptsOnly(exit.cause)) {
+                    recoveryResult = "cancelled"
+                  } else if (outcome.retrying) {
+                    recoveryResult = "failed"
+                  }
+                  StreamIncomplete.log(log, incomplete, { retrying: outcome.retrying, recoveryResult })
+                  incomplete = undefined
+                  incompleteOutcome = undefined
+                }),
+              ),
+            )
           }),
         ),
       )

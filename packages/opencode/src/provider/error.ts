@@ -1,7 +1,25 @@
-import { APICallError } from "ai"
+import { APICallError, InvalidResponseDataError } from "ai"
 import { STATUS_CODES } from "http"
 import { iife } from "@/util/iife"
 import type { ProviderID } from "./schema"
+
+const STREAM_INCOMPLETE_MESSAGE = /Response stream ended without a finish reason\.?/i
+
+/** A provider/gateway stream ended cleanly without a finish reason. Not a network failure. */
+export function isStreamIncomplete(error: unknown) {
+  if (InvalidResponseDataError.isInstance(error)) return STREAM_INCOMPLETE_MESSAGE.test(error.message)
+  if (typeof error !== "object" || error === null) return false
+  const name = "name" in error && typeof error.name === "string" ? error.name : ""
+  const data = "data" in error && typeof error.data === "object" && error.data !== null ? error.data : undefined
+  const message =
+    "message" in error && typeof error.message === "string"
+      ? error.message
+      : data && "message" in data && typeof data.message === "string"
+        ? data.message
+        : ""
+  if (!STREAM_INCOMPLETE_MESSAGE.test(message)) return false
+  return name === "AI_InvalidResponseDataError" || name === "StreamIncompleteError"
+}
 
 // Adapted from overflow detection patterns in:
 // https://github.com/badlogic/pi-mono/blob/main/packages/ai/src/utils/overflow.ts

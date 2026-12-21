@@ -568,6 +568,23 @@ function recordFailure(
     applyHealth(state, modelKey, { ...base, status: "degraded", errorCode: "PROVIDER_BUSY", errorMessage: message })
     return
   }
+  if (classification.kind === "stream_incomplete") {
+    const failures = base.consecutiveFailures + 1
+    const status =
+      failures >= state.config.unavailableThreshold
+        ? "unavailable"
+        : failures >= state.config.degradedThreshold
+          ? "degraded"
+          : "unknown"
+    applyHealth(state, modelKey, {
+      ...base,
+      status,
+      consecutiveFailures: failures,
+      errorCode: "STREAM_INCOMPLETE",
+      errorMessage: message,
+    })
+    return
+  }
   if (classification.kind === "unknown") {
     // 无法确认是 provider 侧失败（可能是客户端异常）：只记录未知，绝不升级为红/黄。
     applyHealth(state, modelKey, { ...base, status: "unknown", errorCode: "STATUS_UNKNOWN", errorMessage: message })

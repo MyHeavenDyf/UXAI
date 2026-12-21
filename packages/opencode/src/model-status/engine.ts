@@ -106,6 +106,7 @@ const REASON_TEXT: Record<ReasonCode, string> = {
   MODEL_NOT_LISTED: "Model is missing from the provider model list",
   PROVIDER_UNAVAILABLE: "Provider is unreachable",
   NETWORK_ERROR: "Network unreachable, service state not confirmed",
+  STREAM_INCOMPLETE: "Provider stream ended without a finish reason",
   REQUEST_TIMEOUT: "Health check timed out",
   PROVIDER_ERROR_TRANSIENT: "Provider returned a temporary error",
   CHECKING: "Checking model status",
@@ -118,6 +119,7 @@ const DEGRADED_ORDER: ReasonCode[] = [
   "PROVIDER_BUSY",
   "HIGH_LATENCY",
   "PROVIDER_ERROR_TRANSIENT",
+  "STREAM_INCOMPLETE",
 ]
 
 function isAccountDefinitive(code: ReasonCode | undefined): boolean {
