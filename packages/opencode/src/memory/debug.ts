@@ -190,7 +190,8 @@ export const dumpExtract = Effect.fn("MemoryDebug.dumpExtract")(function* (input
 })
 
 // 注入埋点:记忆块带进 prompt 时,记录全部上下文(system + tools + messages)与记忆 Token 数,
-// 以及记忆注入段(MemoryStore.system 同步耗时)占上下文准备任务(prepareRequest)的时长与比例
+// 以及记忆注入段(MemoryStore.system 同步耗时)占上下文准备任务(prepareRequest)的时长与比例,
+// 连同其余上下文准备阶段(skills/environment/instruction/toModelMessages)各自的耗时
 export const dumpInject = Effect.fn("MemoryDebug.dumpInject")(function* (input: {
   sessionID: string
   model: string
@@ -202,6 +203,8 @@ export const dumpInject = Effect.fn("MemoryDebug.dumpInject")(function* (input: 
   injectDurationMs: number
   /** 上下文准备任务(prepareRequest)从开始到注入时刻的总耗时 */
   prepareDurationMs: number
+  /** 上下文准备任务其余各阶段的耗时(ms) */
+  stages: { skills: number; environment: number; instruction: number; toModelMessages: number }
 }) {
   const injectSharePct =
     input.prepareDurationMs > 0 ? Math.round((input.injectDurationMs / input.prepareDurationMs) * 1000) / 10 : 0
@@ -212,6 +215,7 @@ export const dumpInject = Effect.fn("MemoryDebug.dumpInject")(function* (input: 
       injectDurationMs: input.injectDurationMs,
       prepareDurationMs: input.prepareDurationMs,
       injectSharePct,
+      stages: input.stages,
     })
   yield* dump(input.sessionID, () =>
     [
@@ -225,6 +229,7 @@ export const dumpInject = Effect.fn("MemoryDebug.dumpInject")(function* (input: 
       `inject duration: ${input.injectDurationMs} ms   (MemoryStore.system 同步耗时)`,
       `prepare duration:${input.prepareDurationMs} ms   (prepareRequest 上下文准备任务总耗时)`,
       `inject share:    ${injectSharePct}%  (记忆注入占上下文准备任务)`,
+      ...Object.entries(input.stages).map(([stage, ms]) => `stage ${stage.padEnd(15)}  ${ms} ms`),
       `tool count:      ${Object.keys(input.activeTools).length}`,
       `message count:   ${input.modelMsgs.length}`,
       `tokens system:   ${Token.estimateValue(input.system)}`,
