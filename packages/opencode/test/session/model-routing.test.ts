@@ -39,6 +39,64 @@ const ranked = (health: ModelRouting.Health[], requirements = req, attempted = n
     current,
   )
 
+describe("Auto input modality scan", () => {
+  test("converted text files and directory references do not require media support", () => {
+    const converted = ModelRouting.modalities([
+      {
+        info: { role: "user" },
+        parts: [
+          { type: "file", mime: "text/plain", url: "data:text/plain;base64,AAAA" },
+          { type: "file", mime: "application/x-directory", url: "file:///tmp/project" },
+          { type: "text", text: "expanded content" },
+        ],
+      },
+    ])
+    expect([...converted]).toEqual(["text"])
+  })
+
+  test("real images, PDFs and unsupported files keep their requirements", () => {
+    const image = ModelRouting.modalities([
+      {
+        info: { role: "user" },
+        parts: [{ type: "file", mime: "image/png", url: "data:image/png;base64,AAAA" }],
+      },
+    ])
+    expect(image.has("image")).toBe(true)
+    const pdf = ModelRouting.modalities([
+      {
+        info: { role: "user" },
+        parts: [{ type: "file", mime: "application/pdf", url: "data:application/pdf;base64,AAAA" }],
+      },
+    ])
+    expect(pdf.has("pdf")).toBe(true)
+    const unsupported = ModelRouting.modalities([
+      {
+        info: { role: "user" },
+        parts: [{ type: "file", mime: "application/zip", url: "data:application/zip;base64,AAAA" }],
+      },
+    ])
+    expect(unsupported.has("unsupported")).toBe(true)
+  })
+
+  test("tool attachments still require their media capabilities", () => {
+    const result = ModelRouting.modalities([
+      {
+        info: { role: "assistant" },
+        parts: [
+          {
+            type: "tool",
+            state: {
+              status: "completed",
+              attachments: [{ type: "file", mime: "image/png", url: "data:image/png;base64,AAAA" }],
+            },
+          },
+        ],
+      },
+    ])
+    expect(result.has("image")).toBe(true)
+  })
+})
+
 describe("Auto selection failure diagnostics", () => {
   const healthy = () => ({
     availability: "available" as const,

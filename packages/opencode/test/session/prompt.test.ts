@@ -4712,6 +4712,86 @@ it.live(
 )
 
 it.live(
+  "Auto recovery ignores expanded historical text files after refresh",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto history files",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const candidates = ["test/test-model", "test/test-model-2"]
+        seedAutoHealth()
+        yield* llm.text("first reply")
+        const first = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates,
+          },
+          parts: [
+            { type: "text", text: "read this file" },
+            {
+              type: "file",
+              mime: "text/plain",
+              filename: "notes.txt",
+              url: "data:text/plain;base64,aGVsbG8=",
+            },
+          ],
+        })
+        expect(first.info.role).toBe("assistant")
+
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  await Bun.sleep(120)
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* llm.text("second reply")
+        const second = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates,
+          },
+          parts: [{ type: "text", text: "follow up" }],
+        })
+        expect(second.info.role).toBe("assistant")
+        expect(yield* llm.calls).toBe(2)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
   "explicit empty Auto candidates never fall back to history",
   () =>
     provideTmpdirServer(

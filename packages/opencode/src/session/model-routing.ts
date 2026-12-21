@@ -39,6 +39,12 @@ export type Requirements = {
   seed?: string
 }
 
+function expandedUserFilePart(part: unknown) {
+  if (!part || typeof part !== "object") return false
+  const item = part as Record<string, unknown>
+  return item.type === "file" && (item.mime === "text/plain" || item.mime === "application/x-directory")
+}
+
 /** Includes nested tool results (screenshots), without dropping or rewriting payloads. */
 export function modalities(
   value: unknown,
@@ -51,6 +57,21 @@ export function modalities(
     return result
   }
   const item = value as Record<string, unknown>
+  const info = item.info && typeof item.info === "object" ? (item.info as Record<string, unknown>) : undefined
+  if (info?.role === "user" && Array.isArray(item.parts)) {
+    // The formal conversion expands text/plain and directory file parts into text,
+    // so they are not real model inputs and must not require a file-capable model.
+    for (const part of item.parts as unknown[]) {
+      if (expandedUserFilePart(part)) continue
+      modalities(part, result)
+    }
+    for (const [key, child] of Object.entries(item)) {
+      if (key === "parts") continue
+      if (child && typeof child === "object" && !(child instanceof Uint8Array) && !(child instanceof URL))
+        modalities(child, result)
+    }
+    return result
+  }
   const mime = typeof item.mediaType === "string" ? item.mediaType : typeof item.mime === "string" ? item.mime : ""
   if (item.type === "image" || item.type === "image-data" || item.type === "image-url" || mime.startsWith("image/"))
     result.add("image")
