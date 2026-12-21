@@ -152,6 +152,7 @@ export type ModelStatus = {
   retryAfter?: number
   source: "provider_api" | "runtime" | "inference" | "mixed"
   healthConfidence?: "high" | "medium" | "low"
+  performanceConfidence?: "unknown" | "low" | "medium" | "high"
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string
   inflightWaitMs?: number
@@ -463,6 +464,7 @@ export type UserMessage = {
     providerID: string
     modelID: string
     variant?: string
+    candidates?: Array<string>
   }
   system?: string
   tools?: {
@@ -1310,6 +1312,11 @@ export type Config = {
   disabled_providers?: Array<string>
   enabled_providers?: Array<string>
   model?: string
+  modelRouting?: {
+    enabled?: boolean
+    failoverEnabled?: boolean
+    idleTimeoutMs?: number
+  }
   small_model?: string
   default_agent?: string
   username?: string
@@ -7291,6 +7298,7 @@ export type SessionPromptData = {
   body?: {
     messageID?: string
     model?: {
+      candidates?: Array<string>
       providerID: string
       modelID: string
     }
@@ -7660,6 +7668,7 @@ export type SessionPromptAsyncData = {
   body?: {
     messageID?: string
     model?: {
+      candidates?: Array<string>
       providerID: string
       modelID: string
     }
@@ -7768,6 +7777,7 @@ export type SessionShellData = {
     messageID?: string
     agent: string
     model?: {
+      candidates?: Array<string>
       providerID: string
       modelID: string
     }
@@ -10338,6 +10348,8 @@ export type StudioGenerationsCreateResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -10468,6 +10480,8 @@ export type StudioGenerationsCancelResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -10568,6 +10582,8 @@ export type StudioGenerationsRebootResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -10649,6 +10665,8 @@ export type StudioGenerationsGetResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -10748,6 +10766,8 @@ export type StudioGenerationsRefreshResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"

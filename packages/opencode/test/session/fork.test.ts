@@ -303,4 +303,75 @@ describe("session fork (branch)", () => {
       }),
     ),
   )
+
+  it.live(
+    "branches from a child turn whose cutoff is the next sibling child's task prompt",
+    provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const info = yield* session.create({ agent: "octo_make" })
+
+        const user1 = yield* user(info.id)
+        const asst1 = yield* assistant(info.id, user1.id, dir)
+        const childA = yield* session.create({ parentID: info.id, agent: "octo_design" })
+        const aPrompt = yield* user(childA.id)
+        yield* assistant(childA.id, aPrompt.id, dir)
+        yield* taskPart(info.id, asst1.id, childA.id)
+
+        const asst2 = yield* assistant(info.id, user1.id, dir)
+        const childB = yield* session.create({ parentID: info.id, agent: "octo_design" })
+        const bPrompt = yield* user(childB.id)
+        yield* assistant(childB.id, bPrompt.id, dir)
+        yield* taskPart(info.id, asst2.id, childB.id)
+
+        const forked = yield* session.fork({ sessionID: info.id, messageID: bPrompt.id })
+
+        const msgs = yield* session.messages({ sessionID: forked.id })
+        expect(msgs.map((m) => m.info.role)).toEqual(["user", "assistant", "assistant"])
+        const forkedKids = yield* session.children(forked.id)
+        expect(forkedKids).toHaveLength(1)
+        expect(forkedKids[0]!.agent).toBe("octo_design")
+        const aMsgs = yield* session.messages({ sessionID: forkedKids[0]!.id })
+        expect(aMsgs).toHaveLength(2)
+      }),
+    ),
+  )
+
+  it.live(
+    "fork of a fork: child-cutoff still copies main messages despite disordered IDs",
+    provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const origin = yield* session.create({ agent: "octo_make" })
+        const user1 = yield* user(origin.id)
+        const asst1 = yield* assistant(origin.id, user1.id, dir)
+        const asst2 = yield* assistant(origin.id, user1.id, dir)
+        const child = yield* session.create({ parentID: origin.id, agent: "octo_design" })
+        const prompt1 = yield* user(child.id)
+        yield* assistant(child.id, prompt1.id, dir)
+        const prompt2 = yield* user(child.id)
+        yield* assistant(child.id, prompt2.id, dir)
+        yield* taskPart(origin.id, asst1.id, child.id)
+        yield* taskPart(origin.id, asst2.id, child.id)
+
+        const fork1 = yield* session.fork({ sessionID: origin.id, title: "分支·原始" })
+        const fork1Kids = yield* session.children(fork1.id)
+        expect(fork1Kids).toHaveLength(1)
+        const fork1ChildUserMsgs = yield* session.messages({ sessionID: fork1Kids[0]!.id })
+        const fork1MainMsgs = yield* session.messages({ sessionID: fork1.id })
+        expect(Math.max(...fork1ChildUserMsgs.map((m) => (m.info.id < fork1MainMsgs[0]!.info.id ? 0 : 1))).toString()).toBe("0")
+      
+        const fork1ChildPrompt2 = fork1ChildUserMsgs.find((m) => m.info.role === "user" && m.info.id > fork1ChildUserMsgs[0]!.info.id)!
+        const fork2 = yield* session.fork({ sessionID: fork1.id, messageID: fork1ChildPrompt2.info.id })
+
+        const fork2Msgs = yield* session.messages({ sessionID: fork2.id })
+        expect(fork2Msgs.length).toBeGreaterThan(0)
+        expect(fork2Msgs.map((m) => m.info.role)).toEqual(["user", "assistant", "assistant"])
+        const fork2Kids = yield* session.children(fork2.id)
+        expect(fork2Kids).toHaveLength(1)
+        const fork2ChildMsgs = yield* session.messages({ sessionID: fork2Kids[0]!.id })
+        expect(fork2ChildMsgs).toHaveLength(2)
+      }),
+    ),
+  )
 })

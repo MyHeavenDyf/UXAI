@@ -71,6 +71,11 @@ export class BoardRequestError extends Error {
     super(message)
   }
 }
+export class BoardResponseError extends Error {
+  constructor(readonly status: number) {
+    super(`服务响应异常 (${status})，操作结果尚未确认，请核对后重试`)
+  }
+}
 export function boardErrorMessage(error: unknown, fallback = "画板操作失败") {
   if (typeof error === "string") return error || fallback
   if (!error || typeof error !== "object") return fallback
@@ -96,7 +101,10 @@ export function createBoardRequest(http: { url: string; username?: string; passw
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     })
-    const value: unknown = await response.json()
+    // Parsing failures do not prove a write was rejected, even with an HTTP 4xx status.
+    const value: unknown = await response.json().catch(() => {
+      throw new BoardResponseError(response.status)
+    })
     if (!response.ok)
       throw new BoardRequestError(boardErrorMessage(value, `请求失败 (${response.status})`), response.status)
     return value as T

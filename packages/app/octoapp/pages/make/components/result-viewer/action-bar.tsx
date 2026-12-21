@@ -897,7 +897,7 @@ export function ActionBar(props: {
 
   // ── 分享 ────────────────────────────
   const shareLoggedIn = () => !!localStorage.getItem("uiplusToken")
-  const showShare = () => !!props.tab.filePath
+  const showShare = () => featureVisible(config().features.share ?? false) && !!props.tab.filePath
   const [shareOpen, setShareOpen] = createSignal(false)
   const [shareAnchor, setShareAnchor] = createSignal<{ top: number; bottom: number; left: number; right: number } | null>(null)
   let shareBtnRef: HTMLButtonElement | undefined

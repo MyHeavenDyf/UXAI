@@ -1,4 +1,5 @@
 import { STUDIO_OUTPAINT_PROMPT } from "@opencode-ai/core/studio-outpaint"
+import { StudioTemplateDefinition, type StudioTemplateUsage } from "@opencode-ai/core/studio-style-template"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
@@ -38,6 +39,7 @@ const { StudioBoardCardView } = await import("./studio-board-card")
 const { StudioBoardResults } = await import("./studio-board-results")
 const { StudioResultCard } = await import("../studio-result-card")
 const { PlatformProvider } = await import("@/context/platform")
+const { FloatingNoticeHost, showFloatingNotice } = await import("@/components/floating-notice")
 
 // Happy DOM has SVG points but does not implement their matrix transform.
 const pointPrototype = Object.getPrototypeOf(
@@ -92,6 +94,7 @@ afterEach(() => {
 async function setup(
   options: {
     templates?: Parameters<typeof StudioBoard>[0]["onListStyleTemplates"]
+    templateDetails?: Record<string, Response>
     failure?: boolean
     reject?: number | "save" | "network"
     seedream?: boolean
@@ -99,6 +102,7 @@ async function setup(
     backup?: boolean
     accepted?: boolean
     acceptedResult?: StudioGenerationResult
+    acceptedResults?: StudioGenerationResult[]
     concurrent?: boolean
     reboot?: boolean
     running?: boolean
@@ -125,12 +129,13 @@ async function setup(
     uploadResponses?: Promise<Response>[]
     historyPages?: { items: { id: string; url: string; generationID?: string; kind?: "image" | "video"; sessionID?: string; mediaIndex?: number; createdAt?: number }[]; nextCursor?: string }[]
     historyFailures?: number
-    importFailure?: "reject" | "lost" | "network"
+    importFailure?: "reject" | "lost" | "network" | "empty"
     unmountOnExit?: boolean
     header?: Pick<Parameters<typeof StudioBoard>[0], "title" | "loadSessions" | "onRenameSession" | "onSelectSession" | "onThumbnail" | "onBoardThumbnail" | "thumbnails">
   } = {},
 ) {
   const requests: BoardGenerationRequest[] = []
+  const acceptedResults = new Map<string, StudioGenerationResult>()
   const saves: { revision: number; document: BoardDocument }[] = []
   const rebootRequests: string[] = []
   const creations: string[] = []
@@ -182,7 +187,8 @@ async function setup(
           return media.clone()
         }
         const path = new URL(String(input), "http://board.test").pathname
-        const generation = options.results?.[path.replace("/studio/generations/", "")]
+        if (options.templateDetails?.[path]) return options.templateDetails[path].clone()
+        const generation = acceptedResults.get(path.replace("/studio/generations/", "")) ?? options.results?.[path.replace("/studio/generations/", "")]
         if (generation && (!init?.method || init.method === "GET")) return Response.json(generation)
         if (path.endsWith("/permissions/check"))
           return Response.json({ code: 200, data: [options.video ?? true, options.seedream ?? true, false] })
@@ -234,6 +240,7 @@ async function setup(
           if (options.reject === "network") throw new TypeError("网络中断")
           if (options.accepted) {
             const submission = requests.at(-1)!.board
+            const result = options.acceptedResults?.[requests.findIndex((request) => request.board.submissionID === submission.submissionID)]
             const previous = stored.document.cards.some((card) =>
               card.taskLinks.some((link) => link.submissionID === submission.submissionID),
             )
@@ -243,21 +250,23 @@ async function setup(
                 id: "accepted-new",
                 status: options.acceptedRunning ? "running" : "failed",
                 ...options.acceptedResult,
+                ...result,
               })
             if (submission.revision !== stored.revision)
               return Response.json({ error: "提交版本冲突" }, { status: 409 })
             const card = stored.document.cards.find((card) => card.id === submission.cardID)!
-            card.currentGenerationID = "accepted-new"
+            card.currentGenerationID = result?.id ?? "accepted-new"
             card.taskLinks = card.taskLinks.map((link) =>
               link.generationID === submission.replacedGenerationID ? { ...link, visible: false } : link,
             )
             card.taskLinks.push({
-              generationID: "accepted-new",
+              generationID: result?.id ?? "accepted-new",
               submissionID: submission.submissionID,
               visible: true,
               snapshot: submission.snapshot,
             })
             stored.revision++
+            if (result) acceptedResults.set(result.id, result)
             if (options.concurrent) {
               card.draft.prompt = "其他窗口的提示词"
               card.position = { x: 400, y: 500 }
@@ -269,6 +278,7 @@ async function setup(
               id: "accepted-new",
               status: options.acceptedRunning ? "running" : "failed",
               ...options.acceptedResult,
+              ...result,
             })
           }
           return Response.json(
@@ -330,6 +340,7 @@ async function setup(
           stored.document.cards.push(card)
           stored.revision++
           if (options.importFailure === "lost") throw new TypeError("响应丢失")
+          if (options.importFailure === "empty") return new Response(null, { status: 400, headers: { "Content-Type": "application/json" } })
           return Response.json({ sessionID: "test-board", revision: stored.revision, document: stored.document, generationID: "imported-copy" })
         }
         if (path === "/studio/generations/imported-copy")
@@ -384,6 +395,10 @@ async function setup(
     })
   const container = document.createElement("div")
   document.body.append(container)
+  showFloatingNotice({ type: "info", message: "", duration: 0 })()
+  const noticeContainer = document.createElement("div")
+  document.body.append(noticeContainer)
+  const unmountNotice = render(() => createComponent(FloatingNoticeHost, {}), noticeContainer)
   const noop = () => {}
   const unmount = render(
     () =>
@@ -445,6 +460,9 @@ async function setup(
     historyRequests,
     dispose: () => {
       unmount()
+      showFloatingNotice({ type: "info", message: "", duration: 0 })()
+      unmountNotice()
+      noticeContainer.remove()
       container.remove()
       if (options.backupReadFailures)
         Object.defineProperty(localStorage, "getItem", { configurable: true, writable: true, value: getItem })
@@ -1772,12 +1790,16 @@ test("board mention popup matches the shared empty state and lists each uploaded
     },
   })
   try {
-    const select = (id: string) => {
-      const node = value.container.querySelector(`[data-cell-id="${id}"]`)!
+    const select = async (id: string) => {
+      const deadline = Date.now() + 2000
+      while (!value.container.querySelector(`[data-cell-id="${id}"]`) && Date.now() < deadline)
+        await Bun.sleep(10)
+      const node = value.container.querySelector(`[data-cell-id="${id}"]`)
+      if (!node) throw new Error(`Canvas node did not render before selection: ${id}`)
       node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
       node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
     }
-    select("empty-mention")
+    await select("empty-mention")
     button(value.container, "引用参考").click()
     const empty = value.container.querySelector<HTMLElement>(".studio-at-menu")!
     expect(empty.style.width).toBe("200px")
@@ -1786,7 +1808,7 @@ test("board mention popup matches the shared empty state and lists each uploaded
     expect(empty.querySelector(".studio-at-menu-empty-text")?.textContent).toBe("你还没有添加图片")
     expect(empty.querySelector(".studio-at-menu-empty-img")).not.toBeNull()
     expect(empty.querySelector("button")).toBeNull()
-    select(target.id)
+    await select(target.id)
     button(value.container, "引用参考").click()
     const popup = value.container.querySelector<HTMLElement>(".studio-at-menu")!
     expect(popup.style.width).toBe("200px")
@@ -2793,6 +2815,169 @@ test("adding demo cards stays in memory without creating or saving a session", a
     expect(value.saves).toEqual([])
     expect(value.requests).toEqual([])
     expect(localStorage.getItem("studio.board.backup:http://board.test:/test:new")).toBeNull()
+  } finally {
+    value.dispose()
+  }
+})
+
+test.each(["最多支持同时进行3个生成任务", "当前账号不可用"])("canvas submissions remain independent when a provider rejects a card: %s", async (error) => {
+  const gate = Promise.withResolvers<void>()
+  const cards = [newBoardCard("parallel-first", "image"), newBoardCard("parallel-second", "image")]
+  cards.forEach((card, index) => {
+    card.title = `并行卡片 ${index + 1}`
+    card.draft.prompt = `任务 ${index + 1}`
+    card.position = { x: index * 500, y: 0 }
+  })
+  const results: StudioGenerationResult[] = cards.map((card, index) => ({
+    id: `parallel-generation-${index}`, status: index === 0 ? "running" : "create_failed",
+    capability: "image.generate", provider: "internel", model: "seedream-5-pro",
+    prompt: card.draft.prompt, aspectRatio: "1:1", images: [], error: index === 1 ? error : undefined, createdAt: 1,
+  }))
+  const value = await setup({ document: { ...emptyBoard(), cards }, accepted: true, acceptedResults: results, acceptResponse: gate.promise })
+  const select = (title: string) => {
+    const node = Array.from(value.container.querySelectorAll(".studio-board-card"))
+      .find((card) => card.getAttribute("aria-label") === title)!.closest(".x6-node")!
+    node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+  }
+  try {
+    select(cards[0].title)
+    const send = button(value.container, "发送新任务")
+    send.click()
+    send.click()
+    await Bun.sleep(30)
+    expect(value.requests).toHaveLength(1)
+    expect(button(value.container, "发送新任务").disabled).toBe(true)
+    select(cards[1].title)
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "提交第一张期间编辑第二张")
+    prompt.dispatchEvent(new Event("input", { bubbles: true }))
+    expect(button(value.container, "发送新任务").disabled).toBe(false)
+    button(value.container, "发送新任务").click()
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(10)
+    expect(value.requests).toHaveLength(1)
+    expect(button(value.container, "发送新任务").disabled).toBe(true)
+    gate.resolve()
+    await Bun.sleep(80)
+    expect(value.requests).toHaveLength(2)
+    expect(value.requests.map((request) => request.board.cardID)).toEqual(cards.map((card) => card.id))
+    expect(value.requests[1].board.snapshot.prompt).toBe("提交第一张期间编辑第二张")
+    expect(value.requests[1].board.revision).toBeGreaterThan(value.requests[0].board.revision)
+    expect(value.stored.document.cards.map((card) => card.currentGenerationID)).toEqual(results.map((result) => result.id))
+    const nodes = value.container.querySelectorAll(".studio-board-card")
+    expect(nodes[0].textContent).not.toContain(error)
+    expect(nodes[0].querySelector('button[aria-label="取消生成"]')).not.toBeNull()
+    expect(nodes[1].querySelector(".studio-board-card-task-reason")?.textContent).toBe(error)
+    expect(button(value.container, "发送新任务").disabled).toBe(false)
+    select(cards[0].title)
+    expect(button(value.container, "发送新任务").disabled).toBe(true)
+  } finally {
+    gate.resolve()
+    value.dispose()
+  }
+  const restored = await setup({ document: value.stored.document, revision: value.stored.revision,
+    results: Object.fromEntries(results.map((result) => [result.id, result])) })
+  try {
+    expect(restored.container.querySelectorAll(".studio-board-card")[1].querySelector(".studio-board-card-task-reason")?.textContent).toBe(error)
+    expect(restored.container.querySelectorAll(".studio-board-card")[0].querySelector('button[aria-label="取消生成"]')).not.toBeNull()
+  } finally {
+    restored.dispose()
+  }
+})
+
+test.each(["creating", "queued", "running", "abnormal"] as const)("a %s canvas card does not disable another card's send or reboot", async (status) => {
+  const card = newBoardCard("active-card", "image")
+  card.draft.prompt = "活动任务"
+  card.currentGenerationID = "active-task"
+  card.taskLinks = [{ generationID: "active-task", submissionID: "active-submission", visible: true,
+    snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [] } }]
+  const value = await setup({ failure: true, document: { ...emptyBoard(), cards: [card] }, results: {
+    "active-task": { id: "active-task", status, capability: "image.generate", provider: "internel", model: "seedream-5-pro", prompt: card.draft.prompt, aspectRatio: "1:1", images: [], createdAt: 1 },
+  } })
+  try {
+    expect(button(value.container, "重新生成").disabled).toBe(false)
+    const nodes = value.container.querySelectorAll(".x6-node")
+    nodes[1].dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    expect(button(value.container, "发送新任务").disabled).toBe(false)
+    button(value.container, "重新生成").click()
+    await Bun.sleep(30)
+    expect(value.rebootRequests).toHaveLength(1)
+    const active = value.container.querySelector('[data-cell-id="active-card"]')!
+    active.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    active.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    expect(button(value.container, "发送新任务").disabled).toBe(true)
+  } finally {
+    value.dispose()
+  }
+})
+
+test.each(["network", "readback", "reboot"] as const)("a card with %s uncertainty does not block another card's saved submission", async (kind) => {
+  const options: NonNullable<Parameters<typeof setup>[0]> = {
+    failure: true, accepted: kind !== "network", acceptedRunning: true,
+    reject: kind === "network" ? "network" : undefined,
+    readbackFailures: kind === "readback" ? 1 : 0, reboot: kind === "reboot",
+  }
+  const value = await setup(options)
+  try {
+    if (kind !== "reboot") {
+      const first = value.container.querySelector(".x6-node")!
+      first.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+      first.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+      button(value.container, "发送新任务").click()
+      await Bun.sleep(30)
+    }
+    expect(value.container.textContent).toContain("请求结果待核对")
+    options.reject = undefined
+    options.accepted = true
+    options.acceptedResults = Array.from({ length: 2 }, (_, index) => ({
+      id: index === 0 && kind !== "reboot" ? "accepted-new" : "other-generation",
+      status: "running", capability: "image.generate", provider: "internel", model: "seedream-5-pro",
+      prompt: "其他卡片生成", aspectRatio: "1:1", images: [], createdAt: 1,
+    }))
+    button(value.container, "新建图片卡片").click()
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "其他卡片生成")
+    prompt.dispatchEvent(new Event("input", { bubbles: true }))
+    expect(button(value.container, "发送新任务").disabled).toBe(false)
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(80)
+    expect(value.requests).toHaveLength(kind === "reboot" ? 1 : 2)
+    expect(value.stored.document.cards[1].currentGenerationID).toBe("other-generation")
+    expect(value.container.querySelectorAll(".studio-board-card")[0].textContent).toContain("请求结果待核对")
+    expect(value.container.textContent).not.toContain("画板已被其他窗口更新")
+    if (kind === "readback") {
+      button(value.container, "刷新状态").click()
+      await Bun.sleep(30)
+      expect(value.requests).toHaveLength(3)
+      expect(value.requests[2]).toEqual(value.requests[0])
+      expect(value.container.textContent).not.toContain("请求结果待核对")
+      expect(value.container.textContent).not.toContain("画板已被其他窗口更新")
+    }
+  } finally {
+    value.dispose()
+  }
+})
+
+test("another card's uncertain attachment synchronization still rejects unrelated remote edits", async () => {
+  const value = await setup({ failure: true, accepted: true, readbackFailures: 1, concurrent: true })
+  try {
+    const first = value.container.querySelector(".x6-node")!
+    first.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    first.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(30)
+    button(value.container, "新建图片卡片").click()
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "不能覆盖的本地草稿")
+    prompt.dispatchEvent(new Event("input", { bubbles: true }))
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(50)
+    expect(value.requests).toHaveLength(1)
+    expect(value.stored.document.cards).toHaveLength(1)
+    expect(value.stored.document.cards[0].draft.prompt).toBe("其他窗口的提示词")
+    expect(value.container.textContent).toContain("画板已被其他窗口更新")
+    expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("不能覆盖的本地草稿")
   } finally {
     value.dispose()
   }
@@ -4735,15 +4920,19 @@ test("the editor retains exactly thirty undo operations within the current open 
   const value = await setup({ fresh: true, demo: true })
   try {
     const board = value.container.querySelector(".studio-board")!
+    const waitForCards = async (count: number) => {
+      const deadline = Date.now() + 2000
+      while (value.container.querySelectorAll(".studio-board-card").length !== count && Date.now() < deadline)
+        await Bun.sleep(10)
+      expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(count)
+    }
     Array.from({ length: 31 }).forEach(() => button(value.container, "新建图片卡片").click())
-    await Bun.sleep(50)
-    expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(31)
-    await Array.from({ length: 30 }).reduce(async (previous) => {
+    await waitForCards(31)
+    await Array.from({ length: 30 }).reduce(async (previous, _, index) => {
       await previous
       board.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }))
-      await Bun.sleep(10)
+      await waitForCards(30 - index)
     }, Promise.resolve())
-    await Bun.sleep(40)
     expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(1)
     board.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }))
     await Bun.sleep(20)
@@ -5761,6 +5950,19 @@ test("asset library image import becomes a normal generation card that shows the
   expect(value.stored.document.cards).toHaveLength(3)
 })
 
+test.each([false, true])("reference-free asset import leaves composer references empty (explicit empty list: %s)", async (explicit) => {
+  const fixture = assetImportFixture()
+  using value = await canvasReview({ ...fixture, results: { "gen-one": {
+    ...fixture.results["gen-one"], restorationInput: explicit ? { referenceImages: [] } : {}, referenceImageUrls: [],
+  } } })
+  await clickAsset(value)
+  expect(value.imports).toHaveLength(1)
+  expect(value.imports[0].assets).toEqual([])
+  expect(value.uploads).toHaveLength(0)
+  expect(value.stored.document.cards[2].draft.assets).toEqual([])
+  expect(value.container.querySelectorAll(".studio-composer-ref-item")).toHaveLength(0)
+})
+
 test("asset library editor import creates an uploaded image card without an input area", async () => {
   using value = await canvasReview({ historyPages: [
     { items: [{ id: "img-cut", url: "https://example.test/cut.png", generationID: "gen-cut", kind: "image", sessionID: "s1", mediaIndex: 0, createdAt: 1 }] },
@@ -5823,8 +6025,8 @@ test.each(["download", "upload", "missing-path", "limit"] as const)("asset impor
     ...(failure === "missing-path" ? { uploadResponses: [Promise.resolve(Response.json({}))] } : {}),
   })
   await clickAsset(value)
-  expect(value.container.textContent).toContain(failure === "limit" ? "超过当前模型上限" : "参考图")
-  expect(value.container.textContent).toContain(failure === "limit" ? "无法完整导入" : "导入失败")
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain(failure === "limit" ? "超过当前模型上限" : "参考图")
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain(failure === "limit" ? "无法完整导入" : "导入失败")
   expect(value.stored.document.cards).toHaveLength(2)
   expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
   expect(value.imports).toEqual([])
@@ -5834,14 +6036,14 @@ test.each(["download", "upload", "missing-path", "limit"] as const)("asset impor
 test("asset import definitive rejection leaves no blank card or pending operation", async () => {
   using value = await canvasReview({ ...assetImportFixture(), importFailure: "reject" })
   await clickAsset(value)
-  expect(value.container.textContent).toContain("引用媒体不可用")
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain("引用媒体不可用")
   expect(value.stored.document.cards).toHaveLength(2)
   expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
   expect(JSON.parse(localStorage.getItem("studio.board.backup:http://board.test:/test:test-board")!).pendingImport).toBeUndefined()
 })
 
-test("asset import response loss blocks writes and replays the same submission without duplication", async () => {
-  using value = await canvasReview({ ...assetImportFixture(), importFailure: "lost" })
+test.each(["lost", "empty"] as const)("asset import response loss blocks writes and replays the same submission without duplication: %s", async (importFailure) => {
+  using value = await canvasReview({ ...assetImportFixture(), importFailure })
   await clickAsset(value)
   expect(value.stored.document.cards).toHaveLength(3)
   expect(value.stored.document.cards[2].draft.assets).toHaveLength(2)
@@ -6076,23 +6278,86 @@ test.each(["qwen", "seedream-5-pro"])("canvas %s recipe uses the conversation in
   expect(value.requests[0].board.snapshot.styleTemplate?.input).toEqual({ custom: "", mainPrompt: "猫", extraPrompt: "蓝色" })
 })
 
-test("template asset import separates built-in references while preserving duplicate user image URLs from the saved request", async () => {
+test.each([false, true])("template asset import separates built-in references while preserving duplicate user image URLs (restoration input: %s)", async (restoration) => {
   const fixture = assetImportFixture()
   const url = "https://provider.test/reference-a.png"
   const usage = {
     definition: { idx: 501, title: "配方", usage_instructions: "", example_images: [], template_type: "preset_recipe", play_description: "前【主体】后", fixed_reference_images: [{ url }], prompt_setting: "optional", reference_image_setting: "optional", reference_image_count: 2 },
     input: { custom: "", mainPrompt: "猫", extraPrompt: "蓝色" },
-  }
+  } satisfies StudioTemplateUsage
   const request = { input: {
     board: { snapshot: { styleTemplate: usage } }, referenceImages: [url, url],
     extra: { template: { id: 501, prompt: { custom: "猫蓝色", mainPrompt: "猫", extraPrompt: "蓝色" } } },
   } }
-  using value = await canvasReview({ ...fixture, results: { "gen-one": { ...fixture.results["gen-one"], request, referenceImageUrls: [url] } } })
+  using value = await canvasReview({ ...fixture, results: { "gen-one": { ...fixture.results["gen-one"], request,
+    ...(restoration ? { restorationInput: request.input } : {}), referenceImageUrls: [url] } } })
   await clickAsset(value)
   expect(value.imports).toHaveLength(1)
   expect(value.imports[0].styleTemplate).toMatchObject(usage)
   expect(value.imports[0].assets).toHaveLength(1)
   expect(value.uploads).toHaveLength(1)
+})
+
+test.each(["extract_style", "preset_recipe"] as const)("conversation template asset uses restoration input rather than provider request: %s", async (type) => {
+  const fixture = assetImportFixture()
+  const definition = type === "extract_style" ? boardStyleTemplate : {
+    ...boardStyleTemplate, template_type: "preset_recipe" as const, play_description: "前【主体】后", fixed_reference_images: [],
+  }
+  using value = await canvasReview({ ...fixture,
+    templateDetails: { [`/studio/template-detail/${definition.idx}`]: Response.json(definition) },
+    results: { "gen-one": { ...fixture.results["gen-one"],
+      request: { args: { template: { id: definition.idx, prompt: { custom: "供应商输入" } } } },
+      restorationInput: {
+        referenceImages: [],
+        extra: { template: { id: definition.idx, prompt: { custom: "猫", mainPrompt: "主体", extraPrompt: "蓝色" } } },
+      },
+    } },
+  })
+  await clickAsset(value)
+  expect(value.imports).toHaveLength(1)
+  expect(value.imports[0].styleTemplate?.definition).toEqual(StudioTemplateDefinition.parse(definition))
+  expect(value.imports[0].styleTemplate?.input).toEqual(type === "extract_style"
+    ? { custom: "猫", mainPrompt: "", extraPrompt: "" }
+    : { custom: "", mainPrompt: "主体", extraPrompt: "蓝色" })
+})
+
+test.each([403, 404])("unavailable template detail leaves asset import unlocked without submitting: %s", async (status) => {
+  const fixture = assetImportFixture()
+  using value = await canvasReview({ ...fixture,
+    templateDetails: { "/studio/template-detail/999": Response.json({ error: "模板不可用" }, { status }) },
+    results: { "gen-one": { ...fixture.results["gen-one"], restorationInput: {
+      referenceImages: [], extra: { template: { id: 999, prompt: { custom: "猫" } } },
+    } } },
+  })
+  await clickAsset(value)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain("模板不可用")
+  expect(value.container.querySelector(".studio-board-assets [role='alert']")).toBeNull()
+  expect(value.imports).toHaveLength(0)
+  expect(value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.disabled).toBe(false)
+  expect(value.container.textContent).not.toContain("核对前已暂停编辑和保存")
+})
+
+test("provider request without restoration input fails before importing instead of dropping its template", async () => {
+  const fixture = assetImportFixture()
+  using value = await canvasReview({ ...fixture, results: { "gen-one": { ...fixture.results["gen-one"],
+    request: { args: { template: { id: 501, prompt: { custom: "猫" } } } },
+  } } })
+  await clickAsset(value)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain("原任务缺少可恢复的生成输入")
+  expect(value.imports).toHaveLength(0)
+  expect(value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.disabled).toBe(false)
+})
+
+test("unrestorable asset preserves the library and shows a floating notice without a grid error", async () => {
+  const fixture = assetImportFixture()
+  using value = await canvasReview({ ...fixture, results: { "gen-one": { ...fixture.results["gen-one"],
+    restorationError: "原任务生成输入不完整，无法恢复，请选择其他素材",
+  } } })
+  await clickAsset(value)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("原任务生成输入不完整，无法恢复，请选择其他素材")
+  expect(value.container.querySelector(".studio-board-assets [role='alert']")).toBeNull()
+  expect(value.imports).toHaveLength(0)
+  expect(value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.disabled).toBe(false)
 })
 
 test("template reference cleanup removes X6 edges and undo restores the draft and visible edge", async () => {

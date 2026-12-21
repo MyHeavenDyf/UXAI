@@ -778,6 +778,11 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       })
     })
 
+    /** 截止线元组:消息时间在 fork 复制时原样保留(时间序 = 原始时间序),所有截止比较统一用 (time, id) 元组。 */
+    type Boundary = { time: number; id: string }
+    const isBefore = (msg: { time: { created: number }; id: string }, boundary: Boundary) =>
+      msg.time.created < boundary.time || (msg.time.created === boundary.time && msg.id < boundary.id)
+
     const fork = Effect.fn("Session.fork")(function* (input: {
       sessionID: SessionID
       messageID?: MessageID
@@ -785,26 +790,49 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
     }) {
       const ctx = yield* InstanceState.context
 
+      const resolveBoundary: (
+        sessionID: SessionID,
+        messageID: MessageID,
+      ) => Effect.Effect<Boundary | undefined, NotFound> = Effect.fn("Session.fork.resolveBoundary")(function* (
+        sessionID,
+        messageID,
+      ) {
+        const msgs = yield* messages({ sessionID })
+        const found = msgs.find((m) => m.info.id === messageID)
+        if (found) return { time: found.info.time.created, id: found.info.id }
+        for (const kid of yield* children(sessionID)) {
+          const nested = yield* resolveBoundary(kid.id, messageID)
+          if (nested) return nested
+        }
+        return undefined
+      })
+
       /** 深拷贝会话树:Make 对话的可见时间线混排主会话与子会话(task 工具派生)turn,
        *  只 fork 主会话会丢子会话内容、且被复制的 task part 仍引用原子会话(截止线后的
        *  内容照常内联)。因此:先递归 fork 子会话树(拿到 原始→新 映射),再复制本会话
-       *  id < cutoff 的消息,并把 task part 内嵌的子会话引用重写到新子会话。
-       *  截止线用消息 ID(ULID 全局时序可比)统一切所有层级;全部消息落在截止线之后的
+       *  截止线之前的消息,并把 task part 内嵌的子会话引用重写到新子会话。
+       *  截止线用 (time, id) 元组统一切所有层级;全部消息落在截止线之后的
        *  子会话连同其子树整个跳过。
        *  独立子会话(octo_critic 等,见 DETACHED_CHILD_AGENTS)与主对话并行,不属于某一轮回复:
        *  发起早于截止线的连同子树整个复制(不截断,否则进行到一半的评审被切成「中断」);
        *  发起晚于截止线的跳过。 */
       const forkTree: (
         srcID: SessionID,
-        opts: { parentID?: SessionID; forkedFrom?: SessionID; title?: string; whole?: boolean },
+        opts: { parentID?: SessionID; forkedFrom?: SessionID; title?: string; cutoff?: Boundary },
       ) => Effect.Effect<readonly [Info, Map<SessionID, SessionID>], NotFound> = Effect.fn("Session.fork.tree")(function* (
         srcID,
         opts,
       ) {
         const original = yield* get(srcID)
-        const cutoff = opts.whole ? undefined : input.messageID
+        const cutoff = opts.cutoff
         // 回退指针之后的消息在源会话已逻辑隐藏(物理删除发生在下一条 prompt),分支不应复活它们
-        const revertBoundary = original.revert?.messageID
+        // (回退消息在本会话内,就地解析为元组)
+        let revertBoundary: Boundary | undefined
+        if (original.revert?.messageID) {
+          const msgs0 = yield* messages({ sessionID: srcID })
+          const found = msgs0.find((m) => m.info.id === original.revert!.messageID)
+          if (found) revertBoundary = { time: found.info.time.created, id: found.info.id }
+        }
         const session = yield* createNext({
           directory: ctx.directory,
           path: sessionPath(ctx.worktree, ctx.directory),
@@ -818,14 +846,18 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         // 递归 fork 子会话:仅当其有截止线之前的消息(全在其后的连同子树跳过)
         const childMap = new Map<SessionID, SessionID>()
         const kids = yield* children(srcID)
+        const skippedKids = new Set<SessionID>()
         for (const kid of kids) {
           if (cutoff) {
             const kidMsgs = yield* messages({ sessionID: kid.id })
-            if (!kidMsgs.some((m) => m.info.id < cutoff)) continue
+            if (!kidMsgs.some((m) => isBefore(m.info, cutoff))) {
+              skippedKids.add(kid.id)
+              continue
+            }
           }
           const [forkedKid] = yield* forkTree(kid.id, {
             parentID: session.id,
-            whole: opts.whole || isDetachedChild(kid),
+            cutoff: isDetachedChild(kid) ? undefined : cutoff,
           })
           childMap.set(kid.id, forkedKid.id)
         }
@@ -833,8 +865,8 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         const msgs = yield* messages({ sessionID: srcID })
         const idMap = new Map<string, MessageID>()
         for (const msg of msgs) {
-          if (cutoff && msg.info.id >= cutoff) break
-          if (revertBoundary && msg.info.id >= revertBoundary) break
+          if (cutoff && !isBefore(msg.info, cutoff)) break
+          if (revertBoundary && !isBefore(msg.info, revertBoundary)) break
           const newID = MessageID.ascending()
           idMap.set(msg.info.id, newID)
 
@@ -861,22 +893,26 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
             if (p.type === "compaction" && p.tail_start_id) {
               p.tail_start_id = idMap.get(p.tail_start_id)
             }
-            if (p.type === "tool" && childMap.size > 0) {
+            if (p.type === "tool" && (childMap.size > 0 || skippedKids.size > 0)) {
               // task 工具 part 内嵌子会话引用(state.metadata.sessionId 为主源,output 的
-              // task_id: 为兜底)重写到新子会话,否则分支会话链接到原子会话
+              // task_id: 为兜底):已 fork 的重写到新子会话;截止线后被跳过的子会话,
+              // 其 task part 整段丢弃——保留会让卡片引用原子会话,把截止线后的内容漏进分支
               const state = { ...(p.state as Record<string, unknown>) }
               const meta = state.metadata as Record<string, unknown> | undefined
-              if (meta && typeof meta.sessionId === "string" && childMap.has(meta.sessionId as SessionID)) {
-                state.metadata = { ...meta, sessionId: childMap.get(meta.sessionId as SessionID)! }
-              }
-              if (typeof state.output === "string") {
-                let output = state.output
-                for (const [from, to] of childMap) {
-                  if (output.includes(from)) output = output.split(from).join(to)
+              const ref =
+                meta && typeof meta.sessionId === "string"
+                  ? meta.sessionId
+                  : typeof state.output === "string"
+                    ? state.output.match(/task_id:\s*(\S+)/)?.[1]
+                    : undefined
+              if (ref && skippedKids.has(ref as SessionID)) continue
+              if (ref && childMap.has(ref as SessionID)) {
+                if (meta) state.metadata = { ...meta, sessionId: childMap.get(ref as SessionID)! }
+                if (typeof state.output === "string") {
+                  state.output = state.output.split(ref).join(childMap.get(ref as SessionID)!)
                 }
-                state.output = output
+                ;(p as Record<string, unknown>).state = state
               }
-              ;(p as Record<string, unknown>).state = state
             }
             yield* updatePart(p)
           }
@@ -886,7 +922,8 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
 
       const original = yield* get(input.sessionID)
       const title = input.title ?? getForkedTitle(original.title)
-      const [session] = yield* forkTree(input.sessionID, { forkedFrom: original.id, title })
+      const cutoff = input.messageID ? yield* resolveBoundary(input.sessionID, input.messageID) : undefined
+      const [session, childMap] = yield* forkTree(input.sessionID, { forkedFrom: original.id, title, cutoff })
       return session
     })
 

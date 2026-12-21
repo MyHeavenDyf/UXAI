@@ -1,0 +1,617 @@
+import { describe, expect, test } from "bun:test"
+import { Schema } from "effect"
+import { ModelRouting } from "../../src/session/model-routing"
+import { ConfigModelRouting } from "../../src/config/model-routing"
+import { ProviderTest } from "../fake/provider"
+import { ModelID } from "../../src/provider/schema"
+import { ModelStatusClassify } from "../../src/model-status/classify"
+import type { Config } from "../../src/config/config"
+
+const req: ModelRouting.Requirements = {
+  modalities: new Set(["text"]),
+  tools: true,
+  inputTokens: 100,
+  outputTokens: 1024,
+  candidates: ["openai/a", "openai/b", "openai/c"],
+}
+const healthy: ModelRouting.Health = {
+  availability: "available",
+  healthConfidence: "high",
+  performanceFresh: true,
+  reasonCode: "IDLE",
+  ttftMs: 100,
+  tokensPerSecond: 100,
+  sampleCount: 5,
+  retryAfterMs: 0,
+  performanceConfidence: "high",
+  performanceSlow: false,
+  inflightWaitMs: 0,
+  suspectedSlow: false,
+}
+const models = ["a", "b", "c"].map((id) => ProviderTest.model({ id: ModelID.make(id) }))
+const ranked = (health: ModelRouting.Health[], requirements = req, attempted = new Set<string>(), current?: string) =>
+  ModelRouting.rank(
+    models,
+    requirements,
+    (key) => health[["a", "b", "c"].findIndex((id) => key.endsWith(`::${id}`))],
+    attempted,
+    current,
+  )
+
+describe("Auto hard filters and deterministic health tiers", () => {
+  test("fastest comparable green wins; faster yellow cannot preempt green", () => {
+    expect(
+      ranked([healthy, { ...healthy, ttftMs: 50 }, { ...healthy, availability: "busy", ttftMs: 1 }])[0].model.id,
+    ).toBe(ModelID.make("b"))
+  })
+  test("green without samples stays above yellow; trusted green above unmeasured green", () => {
+    expect(
+      ranked([{ ...healthy, performanceFresh: false }, healthy, { ...healthy, availability: "busy" }])[0].model.id,
+    ).toBe(ModelID.make("b"))
+  })
+  test("freshness and missing metrics keep stable order without disabling measured speeds", () => {
+    expect(ranked([{ ...healthy, ttftMs: null }, healthy, healthy])[0].model.id).toBe(ModelID.make("b"))
+    expect(
+      ranked([{ ...healthy, ttftMs: null }, { ...healthy, ttftMs: 200 }, { ...healthy, ttftMs: 50 }]).map(
+        (item) => item.model.id,
+      ),
+    ).toEqual([ModelID.make("c"), ModelID.make("b"), ModelID.make("a")])
+    expect(ranked(models.map(() => ({ ...healthy, performanceFresh: false })))[0].tier).toBe(1)
+    expect(ranked(models.map(() => ({ ...healthy, ttftMs: null })))[0].model.id).toBe(ModelID.make("a"))
+  })
+  test("same tier affinity only applies within the comparable speed range and never crosses tiers", () => {
+    expect(ranked([healthy, { ...healthy, ttftMs: 110 }, healthy], req, new Set(), "openai::b")[0].model.id).toBe(
+      ModelID.make("b"),
+    )
+    expect(ranked([healthy, { ...healthy, ttftMs: 9999 }, healthy], req, new Set(), "openai::b")[0].model.id).toBe(
+      ModelID.make("a"),
+    )
+    expect(
+      ranked([healthy, { ...healthy, availability: "busy" }, healthy], req, new Set(), "openai::b")[0].model.id,
+    ).toBe(ModelID.make("a"))
+  })
+  test("all green models without speed samples use stable session hashing", () => {
+    const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    const run = (seed: string) =>
+      ModelRouting.rank(models, { ...req, seed }, () => missing, new Set())[0].model.id
+    expect(run("ses-hash-a")).toBe(run("ses-hash-a"))
+    const seen = new Set(Array.from({ length: 32 }, (_, index) => run(`ses-hash-${index}`)))
+    expect(seen.size).toBeGreaterThan(1)
+    expect(seen.has(ModelID.make("a"))).toBe(true)
+  })
+  test("trusted ECT candidates always win over unknown-speed candidates, even with session hash", () => {
+    const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    const health = (key: string) => (key.endsWith("::c") ? missing : healthy)
+    expect(ModelRouting.rank(models, { ...req, seed: "exp-10" }, health, new Set())[0].model.id).toBe(ModelID.make("a"))
+    const faster = (key: string) => {
+      if (key.endsWith("::c")) return missing
+      if (key.endsWith("::a")) return { ...healthy, ttftMs: 500 }
+      return { ...healthy, ttftMs: 100 }
+    }
+    expect(ModelRouting.rank(models, { ...req, seed: "exp-10" }, faster, new Set())[0].model.id).toBe(ModelID.make("b"))
+  })
+  test("health-confidence source differences do not let a slower trusted model beat a faster trusted model", () => {
+    const health = (key: string) => {
+      if (key.endsWith("::a")) return { ...healthy, healthConfidence: "high" as const, ttftMs: 500 }
+      if (key.endsWith("::b")) return { ...healthy, healthConfidence: "medium" as const, ttftMs: 100 }
+      return { ...healthy, availability: "busy" as const }
+    }
+    expect(ModelRouting.rank(models, req, health, new Set())[0].model.id).toBe(ModelID.make("b"))
+  })
+  test("TTFT fallback is used only without ECT and is never mixed with ECT", () => {
+    const withEct = (key: string) => {
+      if (key.endsWith("::a")) return { ...healthy, ttftMs: 50, tokensPerSecond: null }
+      if (key.endsWith("::b")) return { ...healthy, ttftMs: 100, tokensPerSecond: null }
+      return { ...healthy, ttftMs: 1_000, tokensPerSecond: 10 }
+    }
+    expect(ModelRouting.rank(models, req, withEct, new Set())[0].model.id).toBe(ModelID.make("c"))
+    const ttftOnly = (key: string) => {
+      if (key.endsWith("::a")) return { ...healthy, ttftMs: 200, tokensPerSecond: null }
+      if (key.endsWith("::b")) return { ...healthy, ttftMs: 100, tokensPerSecond: null }
+      return { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    }
+    expect(ModelRouting.rank(models, req, ttftOnly, new Set())[0].model.id).toBe(ModelID.make("b"))
+  })
+  test("green models stay preferred over capacity-safe yellow; all-insufficient keeps health tiers", () => {
+    const cfg = {} as Config.Info
+    const small = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 10_000, output: 8192 } })
+    const large = ProviderTest.model({ id: ModelID.make("b"), limit: { context: 200_000, output: 8192 } })
+    const health = (key: string) => (key.endsWith("::a") ? healthy : { ...healthy, availability: "busy" as const })
+    const req2 = { ...req, candidates: ["openai/a", "openai/b"], inputTokens: 9_000, tools: false }
+    expect(ModelRouting.rank([small, large], req2, health, new Set(), undefined, undefined, cfg)[0].model.id).toBe(
+      ModelID.make("a"),
+    )
+    const greenUnsafe = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 200_000, output: 8192 } })
+    const yellowUnsafe = ProviderTest.model({ id: ModelID.make("b"), limit: { context: 300_000, output: 8192 } })
+    const health2 = (key: string) => (key.endsWith("::a") ? healthy : { ...healthy, availability: "busy" as const })
+    const reqAll = { ...req, candidates: ["openai/a", "openai/b"], inputTokens: 260_000, tools: false }
+    expect(
+      ModelRouting.rank([greenUnsafe, yellowUnsafe], reqAll, health2, new Set(), undefined, undefined, cfg)[0].model.id,
+    ).toBe(ModelID.make("a"))
+  })
+  test("disabled auto-compaction does not prefer unsafe green over capacity-safe yellow", () => {
+    const small = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 10_000, output: 8_192 } })
+    const large = ProviderTest.model({ id: ModelID.make("b"), limit: { context: 200_000, output: 8_192 } })
+    const health = (key: string) => (key.endsWith("::a") ? healthy : { ...healthy, availability: "busy" as const })
+    const req2 = { ...req, candidates: ["openai/a", "openai/b"], inputTokens: 9_000, tools: false }
+    const enabled = {} as Config.Info
+    const disabled = { compaction: { auto: false } } as Config.Info
+    expect(ModelRouting.rank([small, large], req2, health, new Set(), undefined, undefined, enabled)[0].model.id).toBe(
+      ModelID.make("a"),
+    )
+    expect(ModelRouting.rank([small, large], req2, health, new Set(), undefined, undefined, disabled)[0].model.id).toBe(
+      ModelID.make("b"),
+    )
+  })
+  test("long context without speed data keeps the healthy capacity-safe previous model", () => {
+    const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    const order = ModelRouting.rank(
+      models,
+      { ...req, inputTokens: 20_000, seed: "long-new-message" },
+      () => missing,
+      new Set(),
+      "openai::c",
+    )
+    expect(order[0].model.id).toBe(ModelID.make("c"))
+  })
+  test("uncomparable long-context and reasoning tasks do not run ineffective exploration", () => {
+    const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    const long = (seed: string) =>
+      ModelRouting.rank(models, { ...req, seed, inputTokens: 20_000 }, () => missing, new Set())[0].model.id
+    expect(long("long-seed-a")).toBe(ModelID.make("a"))
+    expect(long("long-seed-b")).toBe(ModelID.make("a"))
+    const reasoning = models.map((model) => ({
+      ...model,
+      capabilities: { ...model.capabilities, reasoning: true },
+    }))
+    const run = (seed: string) =>
+      ModelRouting.rank(reasoning, { ...req, seed }, () => missing, new Set())[0].model.id
+    expect(run("reason-seed-a")).toBe(ModelID.make("a"))
+    expect(run("reason-seed-b")).toBe(ModelID.make("a"))
+  })
+  test("suspectedSlow temporarily demotes a fast green model behind a normal green model", () => {
+    const suspected = { ...healthy, ttftMs: 50, suspectedSlow: true }
+    const normal = { ...healthy, ttftMs: 100 }
+    expect(ranked([suspected, normal, healthy])[0].model.id).toBe(ModelID.make("b"))
+    expect(ranked([{ ...healthy, ttftMs: 50 }, normal, healthy])[0].model.id).toBe(ModelID.make("a"))
+  })
+  test("session affinity keeps current unless a credible speed advantage saves >20% and >=2s", () => {
+    const speedReq = { ...req, tools: false, outputTokens: 1 }
+    const at = (current: number, candidate: number, currentKey = "openai::b") =>
+      ModelRouting.rank(
+        models,
+        speedReq,
+        (key) => {
+          if (key.endsWith("::a")) return { ...healthy, ttftMs: candidate }
+          if (key.endsWith("::b")) return { ...healthy, ttftMs: current }
+          return { ...healthy, ttftMs: 9999 }
+        },
+        new Set(),
+        currentKey,
+      )[0].model.id
+    // 轻微波动（约 10%）与节省不足 2s 的明显加速都不切换
+    expect(at(2_000, 1_800)).toBe(ModelID.make("b"))
+    expect(at(2_000, 1_500)).toBe(ModelID.make("b"))
+    // 超过 20% 且预计节省 >=2s 才切换
+    expect(at(4_000, 1_000)).toBe(ModelID.make("a"))
+  })
+  test("performance unknown or risky current model never blocks normal switching", () => {
+    const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    const currentMissing = ModelRouting.rank(
+      models,
+      { ...req, seed: "ses-affinity" },
+      (key) => (key.endsWith("::b") ? missing : healthy),
+      new Set(),
+      "openai::b",
+    )[0].model.id
+    expect(currentMissing).toBe(ModelID.make("b"))
+    // 有效会话亲和性不会被探索覆盖
+    const noExploreOverride = ModelRouting.rank(
+      models,
+      { ...req, seed: "ses_routing_0" },
+      () => missing,
+      new Set(),
+      "openai::b",
+    )[0].model.id
+    expect(noExploreOverride).toBe(ModelID.make("b"))
+    // 当前模型有明确性能异常时不保留亲和性
+    const risky = ModelRouting.rank(
+      models,
+      req,
+      (key) => (key.endsWith("::b") ? { ...healthy, ttftMs: 50, performanceSlow: true } : healthy),
+      new Set(),
+      "openai::b",
+    )[0].model.id
+    expect(risky).toBe(ModelID.make("a"))
+  })
+  test("current affinity yields to capacity, health and multimodal capability changes", () => {
+    const cfg = {} as Config.Info
+    const small = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 10_000, output: 8192 } })
+    const large = ProviderTest.model({ id: ModelID.make("b"), limit: { context: 200_000, output: 8192 } })
+    const capacity = ModelRouting.rank(
+      [small, large],
+      { ...req, candidates: ["openai/a", "openai/b"], inputTokens: 9_000, tools: false },
+      (key) => (key.endsWith("::a") ? healthy : { ...healthy, ttftMs: 500 }),
+      new Set(),
+      "openai::a",
+      undefined,
+      cfg,
+    )[0].model.id
+    expect(capacity).toBe(ModelID.make("b"))
+    const health = ranked(
+      [
+        { ...healthy, availability: "unavailable" },
+        { ...healthy, ttftMs: 500 },
+        { ...healthy, availability: "unavailable" },
+      ],
+      req,
+      new Set(),
+      "openai::a",
+    )[0].model.id
+    expect(health).toBe(ModelID.make("b"))
+    const visionModels = [
+      ProviderTest.model({ id: ModelID.make("a") }),
+      ProviderTest.model({
+        id: ModelID.make("b"),
+        capabilities: {
+          ...ProviderTest.model().capabilities,
+          input: { ...ProviderTest.model().capabilities.input, image: true },
+        },
+      }),
+    ]
+    const vision = ModelRouting.rank(
+      visionModels,
+      {
+        ...req,
+        candidates: ["openai/a", "openai/b"],
+        modalities: new Set(["text", "image"]),
+      },
+      () => healthy,
+      new Set(),
+      "openai::a",
+    )[0].model.id
+    expect(vision).toBe(ModelID.make("b"))
+  })
+  test("task-specific performanceSlow demotes only within the matching routing snapshot", () => {
+    const slow = { ...healthy, ttftMs: 50, performanceSlow: true }
+    const normal = { ...healthy, ttftMs: 100 }
+    expect(ranked([slow, normal, healthy])[0].model.id).toBe(ModelID.make("b"))
+    expect(ranked([{ ...healthy, ttftMs: 50 }, normal, healthy])[0].model.id).toBe(ModelID.make("a"))
+  })
+  test("exploration excludes suspectedSlow/performanceSlow candidates and falls back when all are risky", () => {
+    const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    const partial = (key: string) =>
+      key.endsWith("::c")
+        ? { ...missing, suspectedSlow: true }
+        : healthy
+    const partialOrder = (seed: string) => ModelRouting.rank(models, { ...req, seed }, partial, new Set())
+    expect(partialOrder("exp-10")[0].model.id).toBe(ModelID.make("a"))
+    // 全部正常候选缺样本时，哈希也不会落到有风险的 c。
+    const hashPool = (key: string) =>
+      key.endsWith("::c") ? { ...missing, performanceSlow: true } : missing
+    const winners = new Set(
+      Array.from({ length: 32 }, (_, index) =>
+        ModelRouting.rank(models, { ...req, seed: `risk-hash-${index}` }, hashPool, new Set())[0].model.id,
+      ),
+    )
+    expect(winners.has(ModelID.make("c"))).toBe(false)
+    expect(winners.size).toBeGreaterThan(1)
+    // 全部候选存在风险时仍按现有正常排序兜底。
+    const allRisky = ModelRouting.rank(models, { ...req, seed: "all-risk" }, () => ({ ...missing, suspectedSlow: true }), new Set())
+    expect(allRisky).toHaveLength(3)
+    expect(allRisky[0].model.id).toBe(ModelID.make("a"))
+  })
+  test("cooldown filtering happens before speed and affinity calculation", () => {
+    const speeds: Record<string, ModelRouting.Health> = {
+      a: { ...healthy, ttftMs: 130 },
+      b: { ...healthy, ttftMs: 50 },
+      c: { ...healthy, ttftMs: 110 },
+    }
+    const order = ModelRouting.rank(
+      models,
+      { ...req, tools: false, outputTokens: 1 },
+      (key) => speeds[key.endsWith("::a") ? "a" : key.endsWith("::b") ? "b" : "c"],
+      new Set(),
+      "openai::a",
+      (key) => key !== "openai::b",
+    )
+    expect(order.map((item) => item.model.id)).toEqual([ModelID.make("a"), ModelID.make("c")])
+  })
+  test("red, cooldown, rate limits, auth, offline and attempted models are excluded", () => {
+    for (const reasonCode of [
+      "PROVIDER_RATE_LIMITED",
+      "AUTH_FAILED",
+      "QUOTA_EXHAUSTED",
+      "MODEL_ACCESS_DENIED",
+      "NETWORK_ERROR",
+    ] as const)
+      expect(ranked(models.map(() => ({ ...healthy, reasonCode })))).toHaveLength(0)
+    expect(
+      ranked(
+        [{ ...healthy, availability: "unavailable" }, { ...healthy, retryAfterMs: 100 }, healthy],
+        req,
+        new Set(["openai::c"]),
+      ),
+    ).toHaveLength(0)
+  })
+  test("external models are excluded from automatic data forwarding", () => {
+    const external = ProviderTest.model({ id: ModelID.make("a"), isExternal: true })
+    expect(ModelRouting.rank([external], req, () => healthy, new Set())).toHaveLength(0)
+  })
+  test("unknown health, missing candidates and models outside the visible list are excluded", () => {
+    expect(ranked(models.map(() => ({ ...healthy, availability: "unknown" })))).toHaveLength(0)
+    expect(ranked(models.map(() => healthy), { ...req, candidates: undefined })).toHaveLength(0)
+    expect(
+      ranked(
+        models.map(() => healthy),
+        { ...req, candidates: ["openai/b"] },
+      ).map((item) => item.model.id),
+    ).toEqual([ModelID.make("b")])
+    expect(
+      ranked(
+        models.map(() => healthy),
+        { ...req, candidates: [] },
+      ),
+    ).toHaveLength(0)
+  })
+  test("unknown catalog limits reuse manual fallback while explicit limits still filter", () => {
+    const model = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 0, output: 0 } })
+    expect(ModelRouting.rank([model], req, () => healthy, new Set())).toHaveLength(1)
+    expect(
+      ModelRouting.rank([{ ...model, limit: { context: 0, output: 512 } }], req, () => healthy, new Set()),
+    ).toHaveLength(0)
+    expect(
+      ModelRouting.rank([{ ...model, limit: { context: 500, output: 0 } }], req, () => healthy, new Set()),
+    ).toHaveLength(0)
+  })
+  test("vision including nested tool screenshots, tools, context and output limits never downgrade", () => {
+    expect(
+      ModelRouting.modalities([{ role: "tool", content: [{ output: { value: [{ type: "image-data" }] } }] }]).has(
+        "image",
+      ),
+    ).toBe(true)
+    expect(
+      ranked(
+        models.map(() => healthy),
+        { ...req, modalities: new Set(["image"]) },
+      ),
+    ).toHaveLength(0)
+    expect(
+      ranked(
+        models.map(() => healthy),
+        { ...req, inputTokens: 200_000 },
+      ),
+    ).toHaveLength(0)
+    expect(
+      ranked(
+        models.map(() => healthy),
+        { ...req, outputTokens: 20_000 },
+      ),
+    ).toHaveLength(0)
+    expect(
+      ModelRouting.rank(
+        [ProviderTest.model({ capabilities: { ...models[0].capabilities, toolcall: false } })],
+        req,
+        () => healthy,
+        new Set(),
+      ),
+    ).toHaveLength(0)
+    expect(
+      ranked(
+        models.map(() => healthy),
+        { ...req, npm: "unsupported" },
+      ),
+    ).toHaveLength(0)
+  })
+  test("nonblocking yellow remains available while unknown health is excluded", () => {
+    expect(ranked(models.map(() => ({ ...healthy, availability: "busy" })))[0].tier).toBe(2)
+    expect(ranked(models.map(() => ({ ...healthy, availability: "unknown" })))).toHaveLength(0)
+  })
+  test("settings reject invalid, fractional and out-of-range timeout values", () => {
+    const decode = Schema.decodeUnknownSync(ConfigModelRouting.Info)
+    for (const idleTimeoutMs of [0, 14999, 600001, 15000.5, 15001, NaN, Infinity, "60000"])
+      expect(() => decode({ idleTimeoutMs })).toThrow()
+    expect(decode({ idleTimeoutMs: 120000 })).toEqual({ idleTimeoutMs: 120000 })
+  })
+  test("only explicit temporary status errors can fail over", () => {
+    expect(ModelStatusClassify.classify(ModelStatusClassify.extract(new ModelRouting.IdleTimeout()))).toEqual({
+      kind: "timeout",
+      reasonCode: "REQUEST_TIMEOUT",
+    })
+    for (const statusCode of [429, 502, 503, 504]) expect(ModelRouting.recoverable({ statusCode })).toBe(true)
+    for (const statusCode of [400, 401, 403, 404, 500]) expect(ModelRouting.recoverable({ statusCode })).toBe(false)
+    expect(ModelRouting.recoverable(new Error("fetch failed"))).toBe(false)
+    expect(ModelRouting.recoverable({ statusCode: 429, message: "insufficient_quota" })).toBe(false)
+    expect(ModelRouting.recoverable({ statusCode: 503, message: "content policy refusal" })).toBe(false)
+  })
+
+  test("connection resets can recover without broadening auth, certificate, offline or cancel retries", () => {
+    const message = "Cannot connect to API: Client network socket disconnected before secure TLS connection was established"
+    expect(ModelRouting.recoverable({ name: "APIError", data: { message, isRetryable: true } })).toBe(true)
+    for (const code of ["ECONNRESET", "UND_ERR_SOCKET", "ConnectionClosed"])
+      expect(ModelRouting.recoverable(new Error("fetch failed", { cause: { code } }))).toBe(true)
+    for (const code of ["ENOTFOUND", "ENETUNREACH", "CERT_HAS_EXPIRED", "ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "DEPTH_ZERO_SELF_SIGNED_CERT"])
+      expect(ModelRouting.recoverable({ message, code })).toBe(false)
+    for (const statusCode of [400, 401, 402, 403, 404, 500])
+      expect(ModelRouting.recoverable({ statusCode, message, cause: { code: "ECONNRESET" } })).toBe(false)
+    expect(ModelRouting.recoverable({ name: "AbortError", message, code: "ECONNRESET" })).toBe(false)
+    expect(ModelRouting.recoverable({ message: `content policy refusal: ${message}` })).toBe(false)
+  })
+})
+
+describe("parsed-stream watchdog and attempt fence", () => {
+  const event = (type: "text-delta" | "reasoning-delta", text: string) => ({ type, id: "1", text })
+  test("empty events cannot extend first-response timeout; late content is fenced", async () => {
+    const ctrl = new AbortController()
+    const watchdog = new ModelRouting.Watchdog(20, ctrl)
+    watchdog.start()
+    const received: string[] = []
+    async function* source() {
+      while (!ctrl.signal.aborted) {
+        yield event("text-delta", "")
+        await Bun.sleep(3)
+      }
+      yield event("text-delta", "late")
+    }
+    await expect(
+      (async () => {
+        for await (const item of watchdog.events(source())) if (item.type === "text-delta") received.push(item.text)
+      })(),
+    ).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+    expect(received).not.toContain("late")
+    expect(ctrl.signal.aborted).toBe(true)
+  })
+  test("empty text/reasoning placeholders neither extend timeout nor block safe failover", async () => {
+    const watchdog = new ModelRouting.Watchdog(20, new AbortController())
+    watchdog.start()
+    async function* source() {
+      yield { type: "text-start", id: "t" } as never
+      yield { type: "reasoning-start", id: "r" } as never
+      yield event("text-delta", "")
+      yield event("reasoning-delta", "")
+      yield { type: "tool-input-delta", id: "c", delta: "" } as never
+      await new Promise(() => {})
+    }
+    let caught: unknown
+    try {
+      for await (const _ of watchdog.events(source())) {
+      }
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(ModelRouting.IdleTimeout)
+    expect(watchdog.committed).toBe(false)
+    expect(ModelRouting.recoverable(caught)).toBe(true)
+  })
+  test("non-empty reasoning or text commits content and prevents later failover", async () => {
+    for (const type of ["text-delta", "reasoning-delta"] as const) {
+      const watchdog = new ModelRouting.Watchdog(20, new AbortController())
+      watchdog.start()
+      async function* source() {
+        yield event(type, "visible")
+        await new Promise(() => {})
+      }
+      await expect(
+        (async () => {
+          for await (const _ of watchdog.events(source())) {
+          }
+        })(),
+      ).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+      expect(watchdog.committed).toBe(true)
+    }
+  })
+  test("tool execution pauses the watchdog and resumes timing for a post-tool stall", async () => {
+    const watchdog = new ModelRouting.Watchdog(20, new AbortController())
+    watchdog.start()
+    async function* source() {
+      watchdog.tool()
+      await Bun.sleep(40)
+      expect(watchdog.ctrl.signal.aborted).toBe(false)
+      watchdog.resume()
+      await new Promise(() => {})
+      yield event("text-delta", "late")
+    }
+    await expect(
+      (async () => {
+        for await (const _ of watchdog.events(source())) {
+        }
+      })(),
+    ).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+    expect(watchdog.committed).toBe(true)
+    expect(watchdog.ctrl.signal.aborted).toBe(true)
+  })
+  test("valid text and reasoning keep an attempt alive beyond its idle duration", async () => {
+    const watchdog = new ModelRouting.Watchdog(30, new AbortController())
+    watchdog.start()
+    async function* source() {
+      for (let i = 0; i < 8; i++) {
+        yield event(i % 2 ? "text-delta" : "reasoning-delta", "new")
+        await Bun.sleep(8)
+      }
+    }
+    const received = []
+    for await (const item of watchdog.events(source())) received.push(item)
+    expect(received).toHaveLength(8)
+  })
+  test("tool execution pauses model timeout and prevents replay", async () => {
+    const watchdog = new ModelRouting.Watchdog(10, new AbortController())
+    watchdog.start()
+    watchdog.tool()
+    await Bun.sleep(25)
+    expect(watchdog.committed).toBe(true)
+    expect(watchdog.ctrl.signal.aborted).toBe(false)
+    watchdog.dispose()
+  })
+  test("parallel tool completion keeps the watchdog paused until every tool finishes", async () => {
+    const watchdog = new ModelRouting.Watchdog(20, new AbortController())
+    watchdog.start()
+    async function* source() {
+      watchdog.tool()
+      watchdog.tool()
+      await Bun.sleep(25)
+      expect(watchdog.ctrl.signal.aborted).toBe(false)
+      watchdog.resume()
+      await Bun.sleep(25)
+      expect(watchdog.ctrl.signal.aborted).toBe(false)
+      watchdog.resume()
+      await new Promise(() => {})
+      yield event("text-delta", "late")
+    }
+    await expect(
+      (async () => {
+        for await (const _ of watchdog.events(source())) {
+        }
+      })(),
+    ).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+    expect(watchdog.committed).toBe(true)
+    expect(watchdog.ctrl.signal.aborted).toBe(true)
+  })
+  test("cancel or revoked authority blocks tool dispatch", () => {
+    const ctrl = new AbortController()
+    const watchdog = new ModelRouting.Watchdog(10, ctrl)
+    ctrl.abort()
+    expect(() => watchdog.tool()).toThrow()
+    expect(watchdog.committed).toBe(false)
+    const revoked = new ModelRouting.Watchdog(10, new AbortController(), () => false)
+    expect(() => revoked.tool()).toThrow()
+  })
+  test("fake monotonic clock verifies 15s, 60s, 120s and 600s deadlines and sleep protection", async () => {
+    for (const timeout of [15000, 60000, 120000, 600000]) {
+      let now = 0
+      const jobs: { at: number; callback: () => void; cancelled: boolean }[] = []
+      const clock = {
+        now: () => now,
+        schedule(callback: () => void, ms: number) {
+          const job = { at: now + ms, callback, cancelled: false }
+          jobs.push(job)
+          return () => {
+            job.cancelled = true
+          }
+        },
+      }
+      const watchdog = new ModelRouting.Watchdog(timeout, new AbortController(), () => true, undefined, clock)
+      async function* pending() {
+        await new Promise(() => {})
+        yield event("text-delta", "late")
+      }
+      watchdog.start()
+      const result = watchdog.events(pending()).next()
+      now = timeout - 1
+      expect(watchdog.ctrl.signal.aborted).toBe(false)
+      now++
+      jobs.filter((job) => !job.cancelled && job.at <= now).forEach((job) => job.callback())
+      await expect(result).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+      expect(watchdog.waited).toBe(timeout)
+      expect(jobs.every((job) => job.cancelled)).toBe(true)
+
+      const sleeping = new ModelRouting.Watchdog(timeout, new AbortController(), () => true, undefined, clock)
+      sleeping.start()
+      const wake = sleeping.events(pending()).next()
+      now += timeout + 5001
+      jobs.filter((job) => !job.cancelled && job.at <= now).forEach((job) => job.callback())
+      await expect(wake).rejects.toThrow("连接等待已中断")
+      expect(ModelRouting.isLocalWait(sleeping.ctrl.signal.reason)).toBe(true)
+      expect(ModelRouting.recoverable(sleeping.ctrl.signal.reason)).toBe(false)
+    }
+  })
+})
