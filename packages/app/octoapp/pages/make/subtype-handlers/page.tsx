@@ -1,5 +1,5 @@
 import type { SubtypeHandler, SubtypeHandlerContext } from './types'
-import type { IconConfig, IconConfirmArgs, ModelEditConfig } from '../components/model-edit-items/types'
+import type { IconConfig, IconConfirmArgs, IconState, ModelEditConfig } from '../components/model-edit-items/types'
 import defaultHandler, { defaultModelEditConfig, directModelEditConfig, DownloadCancelledError } from './default'
 
 import { showOctoToast, dismissOctoToast } from '../components/octo-toast'
@@ -65,9 +65,55 @@ function applySelectorHint(body: string): string {
 
 const pageAssetConfig = directModelEditConfig.assetConfig!
 
+/** UTF-8 安全的 base64 编码（图标 SVG / 文件字节 → src 字段用） */
+function toBase64(data: ArrayBuffer | Uint8Array): string {
+  const u8 = data instanceof Uint8Array ? data : new Uint8Array(data)
+  let bin = ''
+  for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode(...u8.subarray(i, i + 0x8000))
+  return btoa(bin)
+}
+
+/** 面板形状 value → ict-coder type 词汇（IconPlus variant；Icon 组件无 variant，lucide 即线性） */
+const ICON_TYPE_MAP: Record<string, string> = {
+  outline: 'lined',
+  filled: 'filled',
+  'two-tone': 'two-tone',
+  square: 'square',
+  circle: 'circle',
+}
+
+/** 面板尺寸（px）→ ict-coder 推荐 rem 尺寸（Icon.md 尺寸对照表） */
+const ICON_SIZE_REM: Record<string, string> = {
+  '12': '0.75rem',
+  '14': '0.875rem',
+  '16': '1rem',
+  '20': '1.25rem',
+  '24': '1.5rem',
+  '32': '2rem',
+  '36': '2.25rem',
+  '40': '2.5rem',
+}
+
+/** 图标数据 → src（base64）：svgContent 直接编码；自定义图标读落盘文件编码；失败返回空串（回退相对路径） */
+async function resolveIconBase64(current: IconState, previewRoot: string): Promise<string> {
+  if (current.svgContent) return toBase64(new TextEncoder().encode(current.svgContent))
+  if (current.isCustom && current.src) {
+    const abs = `${previewRoot}/${current.src.replace(/\\/g, '/')}`.replace(/([^:])\/{2,}/g, '$1/')
+    try {
+      const buf = await getDesktopApi()?.readFileBuffer?.(abs)
+      if (buf) return toBase64(buf)
+    } catch { /* 读失败时回退为相对路径 */ }
+  }
+  return ''
+}
+
 /**
- * 图标配置项（IconConfig）—— 提示词替换版本示例
- * 提示词模式：onConfirm 返回完整图标改动 prompt，由模型改源码后重新编译
+ * 图标配置项（IconConfig）—— 提示词替换版本（ict-coder 图标体系）
+ * 提示词模式：onConfirm 返回完整图标改动 prompt。图标数据为 name/type/color/size/src，
+ * src 为图标 SVG 的 base64（不含 data: 前缀，即 ICON_DATA 的机制：放入 mask-url 渲染）。
+ * 实现指引对齐 ict-coder：lucide 线性图标优先 Icon 组件（build.mjs 按 lucide 名生成
+ * SVG 文件 + ICON_DATA base64 进 mask-url，颜色 currentColor 继承）；icon+ 图标用
+ * IconPlus 组件（variant/color）；非线性形状与自定义图标内联 src(base64) 到 mask-url。
  */
 const pageIconConfig: IconConfig = {
   // 自定义图标上传目录：HTML 同级 public/uploads/（page 专属，区别于其他 subtype 的 uploads/）；无 filePath 时回退会话 public 目录
@@ -112,9 +158,18 @@ const pageIconConfig: IconConfig = {
     acceptedFileTypes: '.svg,.png,.jpg,.jpeg',
   },
   onConfirm: async ({ current, dom, filePath }: IconConfirmArgs) => {
-    // 不下载 SVG、不替换 DOM——只把图标弹窗面板拿到的数据给 AI，
-    // 由 AI 在源码中定位图标代码并改成目标数据；已有的 icon 组件会根据这些数据
-    // 请求 SVG 并展示，无需前端下载替换。
+    // 不下载 SVG、不替换 DOM——只把图标弹窗面板的数据以 ict-coder 格式（name/type/color/size/src）
+    // 给 AI，由 AI 按图标来源选择实现：lucide 线性图标优先 Icon 组件（build.mjs 按 lucide 名
+    // 生成 SVG 文件与 ICON_DATA base64 进 mask-url）；icon+ 图标用 IconPlus 组件；
+    // 非线性形状/自定义图标内联 src(base64) 到 mask-url。
+    const previewRoot = filePath.replace(/[/\\][^/\\]+$/, '')
+    const base64 = await resolveIconBase64(current, previewRoot)
+    const iconSrc = base64 || current.src || ''
+    const iconName = current.name ?? ''
+    const iconType = ICON_TYPE_MAP[String(current.style ?? 'outline')] ?? 'lined'
+    const iconSize = ICON_SIZE_REM[String(current.size ?? '')] ?? `${Number(current.size ?? 16) / 16}rem`
+    const iconColor = current.color ?? ''
+
     const lines: string[] = []
     lines.push(`[文件路径: ${filePath}]`)
     lines.push('')
@@ -125,19 +180,29 @@ const pageIconConfig: IconConfig = {
     lines.push(`当前HTML: ${dom.htmlHint}`)
     lines.push('')
     lines.push('目标图标数据:')
-    lines.push(`  名称: ${current.name ?? ''}`)
-    lines.push(`  尺寸: ${current.size ?? ''}`)
-    lines.push(`  颜色: ${current.color ?? ''}`)
-    lines.push(`  形状: ${current.style ?? ''}`)
-    lines.push(`  是否自定义: ${current.isCustom ? '是' : '否'}`)
-    if (current.isCustom && current.src) lines.push(`  自定义路径: ${current.src}`)
+    lines.push(`  name: ${iconName}`)
+    lines.push(`  type: ${iconType}`)
+    lines.push(`  color: ${iconColor}`)
+    lines.push(`  size: ${iconSize}`)
+    if (iconSrc) lines.push(`  src: ${iconSrc}`)
     lines.push('')
-    // 已是 Icon 组件（有 data-icon-* 元数据）→ 只改数据即可；
-    // CSS mask-image 等实现的"伪图标" → AI 需先定位源码中的图标实现再替换
-    const isIconComponent = !!(dom.attributes['data-icon-name'] || dom.attributes['data-icon-id'])
-    lines.push(isIconComponent
-      ? '请将该元素的图标代码修改为使用上述数据（已有 Icon 组件会根据这些数据请求 SVG 并展示，无需下载 SVG 进行替换）。'
-      : '请先在源码中定位该元素的图标实现（如 CSS mask-image / background-image 等写法），将其替换为上述数据的图标：优先改用页面既有的 Icon 组件写法，尺寸与颜色以上述数据为准。')
+    lines.push('数据说明:')
+    lines.push('- type: lined=线性 / filled=面性 / two-tone=线性双色 / circle=圆底托 / square=方底托')
+    lines.push('- src 是图标 SVG 的 base64（不含 data: 前缀）；内联用法: mask-image: url("data:image/svg+xml;base64,<src>")，并同步设置 -webkit-mask-image，backgroundColor 用 color 值染色')
+    lines.push('- 保持元素位置不变，尺寸使用 size（rem 字符串，勿用 px）')
+    if (!iconSrc) lines.push('- 本次 src 为空：请根据 name/type 从页面既有图标源获取 SVG 后取 base64')
+    if (!base64 && current.src) lines.push(`- 本次 src 为文件相对路径 ${current.src}，请读取该文件内容取 base64 后按上述方式使用`)
+    lines.push('')
+    lines.push('实现方式（按图标来源选择）:')
+    if (current.isCustom) {
+      lines.push(`- 自定义上传图标：可保留文件路径改用 Icon 组件 <Icon src="${current.src ?? ''}" size="${iconSize}" />（png/jpg 自动走 img 渲染，svg 走 mask 渲染）；或按上述 src(base64) 内联 mask-image`)
+    } else if (iconType === 'lined') {
+      lines.push(`- lucide 线性图标：优先改用页面 Icon 组件 <Icon src="./public/uploads/icons/${iconName}.svg" size="${iconSize}" />；src 文件名必须是真实存在的 Lucide 图标名（kebab-case），构建时 build.mjs 会自动生成 SVG 文件并注入 ICON_DATA（src 的 base64 放入 mask-url），图标颜色通过父元素 color 样式设置为 ${iconColor}（currentColor 继承，暗色模式自动跟随），无需手写 base64`)
+      lines.push('- 页面不适用 Icon 组件时（无组件管线），再按上述 src(base64) 内联 mask-image 方式实现')
+    } else {
+      lines.push(`- ${iconType} 形状：Icon 组件构建管线不生成该形状，按上述 src(base64) 内联 mask-image 方式实现`)
+    }
+    lines.push(`- icon+ 在线图标（华为图标库）：改用 IconPlus 组件 <IconPlus name="${iconName}" variant="${iconType}" color="${iconColor}" size="${iconSize}" />（color 仅支持 6 位 hex，variant 取值 lined/filled/two-tone/circle/square）`)
 
     return lines.join('\n')
   },

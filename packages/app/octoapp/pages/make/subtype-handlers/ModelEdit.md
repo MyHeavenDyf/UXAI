@@ -601,6 +601,28 @@ iconConfig: {
 }
 ```
 
+#### page 子类型（ict-coder 产物）的图标 Prompt 格式
+
+`page.tsx` 的 `pageIconConfig.onConfirm` 是纯 prompt 模式（AI 改源码后重新编译），图标数据
+对齐 ict-coder 图标体系（`Icon` 本地 lucide 组件 / `IconPlus` icon+ 在线组件）：
+
+| 字段 | 来源（IconState） | 说明 |
+|------|------|------|
+| `name` | `current.name` | lucide 图标名（kebab-case）或 icon+ 关键词 |
+| `type` | `current.style` 经 `ICON_TYPE_MAP` | ict-coder 词汇：lined/filled/two-tone/circle/square（面板 outline→lined） |
+| `color` | `current.color` | 6 位 hex（IconPlus 仅支持 hex；Icon 走 currentColor 继承） |
+| `size` | `current.size` 经 `ICON_SIZE_REM` | px→rem（Icon.md 对照表，如 24→`1.5rem`） |
+| `src` | base64 | 图标 SVG 的 base64（**不含 data: 前缀**），内联时放入 mask-url |
+
+- `src` 的 base64 来源：在线/lucide 图标直接编码 `svgContent`（面板预览的已套形状/颜色 SVG）；
+  自定义图标经 `readFileBuffer` 读落盘文件编码；均失败时回退为文件相对路径并在 prompt 中注明。
+- 渲染机制（对齐 build.mjs）：`ICON_DATA[name] = "data:image/svg+xml;base64,..."` 由构建时
+  按 lucide 名生成并注入 icon.jsx，`Icon` 组件用 `mask-image: url(...)` + `backgroundColor:
+  currentColor` 渲染（暗色模式自动跟随）。
+- 实现指引按来源分流：lucide 线性（lined）→ 优先 `Icon` 组件（写 lucide 名即可，构建自动生成
+  base64，无需手写）；icon+ → `IconPlus` 组件（variant/color/size）；filled/two-tone/circle/square
+  与自定义图标 → 内联 `src`(base64) 到 `mask-image: url("data:image/svg+xml;base64,<src>")`。
+
 ### 4.5 assetConfig — 产品资产库
 
 独立的产品资产选择模块，显示在图标模块之后（不依赖图标模块）。
