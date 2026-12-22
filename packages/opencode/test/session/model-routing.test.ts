@@ -686,6 +686,10 @@ describe("Auto hard filters and deterministic health tiers", () => {
     expect(ModelRouting.recoverable(new Error("fetch failed"))).toBe(false)
     expect(ModelRouting.recoverable({ statusCode: 429, message: "insufficient_quota" })).toBe(false)
     expect(ModelRouting.recoverable({ statusCode: 503, message: "content policy refusal" })).toBe(false)
+    expect(ModelRouting.recoverable({ statusCode: 500, message: "system cpu overloaded" })).toBe(true)
+    expect(ModelRouting.recoverable({ statusCode: 500, message: "server is busy" })).toBe(true)
+    expect(ModelRouting.recoverable({ statusCode: 529, message: "overloaded" })).toBe(true)
+    expect(ModelRouting.recoverable({ statusCode: 500, message: "internal server error" })).toBe(false)
     expect(
       ModelRouting.recoverable({
         name: "AI_InvalidResponseDataError",

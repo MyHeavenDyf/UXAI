@@ -298,6 +298,29 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(state.sends).toEqual(["a", "b"])
     })
   }, 30000)
+  test("explicit temporary overload fails over, but ordinary 500 and disabled failover do not", async () => {
+    const overloaded = () =>
+      Response.json({ error: { message: "system cpu overloaded", type: "server_error" } }, { status: 500 })
+    state.handler = (model) => (model === "a" ? overloaded() : success())
+    await project(async (input) => {
+      expect(Exit.isSuccess(await drain(input))).toBe(true)
+      expect(state.sends).toEqual(["a", "b"])
+    }, {}, 2)
+    state.handler = (model) => (model === "a" ? overloaded() : success())
+    await project(
+      async (input) => {
+        expect(Exit.isFailure(await drain(input))).toBe(true)
+        expect(state.sends).toEqual(["a"])
+      },
+      { failoverEnabled: false },
+      2,
+    )
+    state.handler = (model) => (model === "a" ? failure(500) : success())
+    await project(async (input) => {
+      expect(Exit.isFailure(await drain(input))).toBe(true)
+      expect(state.sends).toEqual(["a"])
+    }, {}, 2)
+  }, 30000)
   test("missing finish reason before content fails over and records STREAM_INCOMPLETE", async () => {
     state.handler = (model) =>
       model === "a" ? sse(chunk({ role: "assistant" }) + "data: [DONE]\n\n") : success()

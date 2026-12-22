@@ -740,6 +740,9 @@ export function recoverable(error: unknown) {
   if (classification.kind === "stream_incomplete") return true
   if (/content[_ -]?(filter|policy)|safety|refusal/i.test(`${extracted.name ?? ""} ${extracted.message ?? ""}`))
     return false
+  // 临时过载可由服务端明确文案识别(例如 500 system cpu overloaded);
+  // 普通 500 仍是 transient,不能据此宽泛切换。
+  if (classification.kind === "busy") return true
   if (extracted.statusCode !== undefined) return [429, 502, 503, 504].includes(extracted.statusCode)
   return ModelStatusClassify.isConnectionReset(extracted)
 }
