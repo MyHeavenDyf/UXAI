@@ -12,14 +12,18 @@ startEventLoopMonitor()
 // fetch/stdio 仪器从未加载。进程创建是建会话路径头号嫌疑:Windows+杀毒的
 // 同步 CreateProcess 实测冻结主线程 13-17s(零 CPU),MCP SDK 的 npx spawn
 // 不经我们的 spawner,须在 child_process 模块层拦截。
+// OPENCODE_INSTRUMENTS=0 总闸:现场二分排查用,关掉全部四个模块级补丁
+// (cp/fetch/stdio/fs-global),行为等同 dev 分支;默认全开。
 import { instrumentChildProcess } from "@/util/instrumented-child-process"
 import { instrumentFetch } from "@/util/instrumented-fetch"
 import { instrumentGlobalFs } from "@/util/instrumented-fs-global"
 import { instrumentStdio } from "@/util/instrumented-stdio"
-instrumentChildProcess()
-instrumentFetch()
-instrumentGlobalFs()
-instrumentStdio()
+if (process.env.OPENCODE_INSTRUMENTS !== "0") {
+  instrumentChildProcess()
+  instrumentFetch()
+  instrumentGlobalFs()
+  instrumentStdio()
+}
 
 // 本地 provider 直连兜底：追加 NO_PROXY 让 Node 跳过华为内网域名
 import { setupBypassProxyForLocalProviders } from "@/util/network"

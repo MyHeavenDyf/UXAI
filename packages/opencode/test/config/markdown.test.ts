@@ -240,7 +240,11 @@ describe("ConfigMarkdown: frontmatter has weird model id", async () => {
 })
 
 describe("ConfigMarkdown: mtime 解析缓存", () => {
-  test("命中跳过读+解析,克隆防污染,mtime 变化后重新读取", async () => {
+  // 该用例断言缓存命中语义(同 mtime+size 跳过重读);逃生开关关闭时按定义
+  // 每次重读,跳过
+  test.skipIf(process.env.OPENCODE_MARKDOWN_CACHE === "0")(
+    "命中跳过读+解析,克隆防污染,mtime 变化后重新读取",
+    async () => {
     const target = path.join(os.tmpdir(), `octo-md-cache-${Date.now()}-${Math.random().toString(36).slice(2)}.md`)
     // 文件系统 mtime 有亚毫秒精度而 Date 只有毫秒,统一钉到整秒避免精度歧义
     const stamp1 = new Date(1_000_000)
@@ -269,5 +273,6 @@ describe("ConfigMarkdown: mtime 解析缓存", () => {
     expect(fresh.data.description).toBe("v2")
     expect(fresh.content.trim()).toBe("body2")
     fs.rmSync(target)
-  })
+    },
+  )
 })
