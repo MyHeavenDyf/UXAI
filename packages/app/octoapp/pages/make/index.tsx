@@ -218,7 +218,8 @@ function MakeContent() {
     let sid = sessionOfKey(intent.key)
     if (sid) {
       const got = await sdk.client.session.get({ sessionID: sid, directory: dir }).catch(() => undefined)
-      if (!got?.data) sid = undefined
+      // 左侧列表只列当前工作目录下的会话：上次是在别的目录里打开的（换了工作区），就不找回它，在当前目录新建一个，否则会话打开了却不在列表里（12-21）
+      if (!got?.data || (got.data as Session).directory !== dir) sid = undefined
     }
     // 会话里还没有用户消息（新建的，或上次打开后没说过话的）才发开场提示，避免重复
     let isNew = false
@@ -241,7 +242,7 @@ function MakeContent() {
     navigate(`/make/${sid}`)
     // 会话里还没有用户消息时：把意图里的开场提示当作用户的第一条消息发出去（和手动发送走同一条路径，@Skill 照常加在前面）。
     // 已经聊过的会话不重复发。编辑器、模型就绪前每 200ms 查一次，最多等 10 秒。
-    if (isNew && intent.prompt) sendBridgePromptWhenReady(sid, intent.prompt)
+    if (isNew && (intent.prompt || intent.message)) sendBridgePromptWhenReady(sid, intent.prompt, intent.message)
   }))
   // 进入内嵌页打开的会话：意图里带了预览页时，右侧打开它（如设计系统草稿预览，Agent 改完后网页自己刷新）
   createEffect(on(() => params.id, (sid) => {
@@ -270,21 +271,24 @@ function MakeContent() {
     if (pinned) notes.push(`本会话固定使用 Skill「${label(pinned)}」（${pinned}）：生成或修改界面时按它的规则执行；如果上下文里已经看不到它的内容（例如对话被压缩过，或还没加载过），先用 skill 工具加载 ${pinned}。与它无关的问题照常回答。`)
     return notes.length ? `<session_skill>\n${notes.join("\n")}\n</session_skill>` : undefined
   }
-  // 内嵌页打开会话时的开场指令：作为隐藏（synthetic）消息发出，聊天里不显示用户气泡，Agent 直接开始回复。
-  // 底座要求一轮对话由一条用户消息触发，所以仍是一条用户消息，只是内容全部标成 synthetic。
-  function sendBridgePromptWhenReady(sid: string, prompt: string, tries = 50) {
+  // 内嵌页打开会话时的开场：message 作为用户气泡显示（如「我想要编辑 XX 设计系统」），prompt 作为隐藏（synthetic）消息只给模型看。
+  // 底座要求一轮对话由一条用户消息触发，所以是一条用户消息里的几个 part；只有 prompt 时全部隐藏，Agent 直接开始回复（12-21 之前的行为）。
+  function sendBridgePromptWhenReady(sid: string, prompt: string | undefined, message?: string, tries = 50) {
     const modelKey = activeModelKey()
     if (params.id === sid && modelKey && !sending()) {
       const b = bridgedSession(sid)
       const note = sessionSkillNote(b?.skill)
-      const parts: TextPartInput[] = [{ type: "text", text: prompt, synthetic: true, ...(b?.metadata ? { metadata: b.metadata } : {}) }]
+      const meta = b?.metadata ? { metadata: b.metadata } : {}
+      const parts: TextPartInput[] = []
+      if (message) parts.push({ type: "text", text: message, ...meta })
+      if (prompt) parts.push({ type: "text", text: prompt, synthetic: true, ...(message ? {} : meta) })
       if (note) parts.push({ type: "text", text: note, synthetic: true })
       void sdk.client.session.prompt({ sessionID: sid, agent: b?.agent ?? "octo_make", ...getModelRequest(modelKey), parts }).catch((err) => {
         showOctoToast({ title: "发送失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
       })
       return
     }
-    if (tries > 0) setTimeout(() => sendBridgePromptWhenReady(sid, prompt, tries - 1), 200)
+    if (tries > 0) setTimeout(() => sendBridgePromptWhenReady(sid, prompt, message, tries - 1), 200)
   }
   const command = useCommand()
   const sync = useSync()

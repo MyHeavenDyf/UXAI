@@ -11,7 +11,9 @@ export type AgentSessionIntent = {
   title: string
   /** 第一条消息前加载的 Skill */
   skill?: string
-  /** 打开会话后预填的提示（可选） */
+  /** 显示成用户第一条消息的文案（聊天里看得见，可选；12-21 和 prompt 拆开） */
+  message?: string
+  /** 开场的隐藏提示（只给模型看，可选）；没有 message 时它单独作为隐藏消息发出 */
   prompt?: string
   /** 进入会话时在右侧打开的网页标签（可选，如内嵌页对应的预览页） */
   preview?: {

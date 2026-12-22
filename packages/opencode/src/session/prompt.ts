@@ -71,7 +71,7 @@ import * as DateTime from "effect/DateTime"
 import { eq } from "@/storage/db"
 import * as Database from "@/storage/db"
 import { SessionTable } from "./session.sql"
-import { AUTOMATIC_COMPACTION_ENABLED, usable as usableContext } from "./overflow"
+import { AUTOMATIC_COMPACTION_ENABLED, measuredBeforeCompaction, usable as usableContext, thinkingBurnedBudget, thinkingBudgetRetries, THINKING_BUDGET_NUDGE, THINKING_BUDGET_RETRIES } from "./overflow"
 import { shouldDeferInsightLocalTextReads } from "@/agent/octo-insight-dispatch"
 import { Token } from "@/util/token"
 import { MemoryDebug } from "@/memory/debug"
@@ -2037,6 +2037,31 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               (part) => part.type === "tool" && !part.metadata?.providerExecuted && !isOrphanedInterruptedTool(part),
             ) ?? false
 
+          // 思考把输出额度全用完（finish=length、零输出）：不结束会话，给模型一句提醒后重来一步，最多重试 THINKING_BUDGET_RETRIES 次
+          if (
+            lastAssistant &&
+            lastUser.time.created <= lastAssistant.time.created &&
+            thinkingBurnedBudget(lastAssistantMsg) &&
+            thinkingBudgetRetries(msgs, lastUser) <= THINKING_BUDGET_RETRIES
+          ) {
+            yield* slog.warn("thinking burned the output budget, retrying with a nudge", { messageID: lastAssistant.id })
+            const nudge = yield* sessions.updatePart({
+              id: PartID.ascending(),
+              messageID: lastUser.id,
+              sessionID,
+              type: "text",
+              text: THINKING_BUDGET_NUDGE,
+              synthetic: true,
+            })
+            msgs.find((m) => m.info.id === lastUser!.id)?.parts.push(nudge)
+            lastAssistant = undefined
+          } else if (lastAssistant && lastAssistantMsg && lastUser.time.created <= lastAssistant.time.created && thinkingBurnedBudget(lastAssistantMsg) && !lastAssistant.error) {
+            // 重试过了还是这样：明确报错，不要让界面一直转圈
+            lastAssistant.error = new MessageV2.OutputLengthError({}).toObject()
+            yield* sessions.updateMessage(lastAssistant)
+            yield* bus.publish(Session.Event.Error, { sessionID, error: lastAssistant.error })
+          }
+
           if (
             lastAssistant?.finish &&
             !["tool-calls", "unknown"].includes(lastAssistant.finish) &&
@@ -2148,9 +2173,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             })
           }
 
+          // 压缩后倒着找到的 lastFinished 可能是压缩前的消息，用它的用量判断会连着再压缩一次（见 measuredBeforeCompaction）
+          const staleTokens = measuredBeforeCompaction(lastFinished, msgs)
           if (
             AUTOMATIC_COMPACTION_ENABLED &&
             lastFinished &&
+            !staleTokens &&
             lastFinished.summary !== true &&
             lastFinished.providerID === model.providerID &&
             lastFinished.modelID === model.id &&

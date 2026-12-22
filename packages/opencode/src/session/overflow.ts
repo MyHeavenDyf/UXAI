@@ -63,3 +63,36 @@ export function preflight(input: {
   if (input.unavoidableInput >= usable(input)) return "reject" as const
   return "compact" as const
 }
+
+/**
+ * 这条助手消息的 token 数是不是在最近一次压缩之前量的。
+ * 压缩后历史重排成「压缩请求、摘要、保留的尾部…」，倒着找到的最后一条已完成助手消息可能是尾部里压缩前的那条：
+ * 它的用量按压缩前的上下文算，拿来判断溢出会立刻再压缩一次。这种情况跳过判断，等压缩后的第一次调用量出新的用量。
+ */
+export function measuredBeforeCompaction(lastFinished: MessageV2.Assistant | undefined, msgs: MessageV2.WithParts[]) {
+  if (!lastFinished) return false
+  const summary = msgs.findLast((m) => m.info.role === "assistant" && m.info.summary === true)
+  return !!summary && lastFinished.time.created < summary.info.time.created
+}
+
+/**
+ * 这一步是不是「思考把输出额度全用完了」：finish 为 length，而消息里除了 reasoning / step 之外什么都没有（没有文字、没有工具调用）。
+ * 12-21 实测：模型在思考里把整页代码打完草稿，撞到 reasoning 上限，一个字没输出，会话就静悄悄结束了，界面还转着圈。
+ */
+export function thinkingBurnedBudget(msg: MessageV2.WithParts | undefined) {
+  if (!msg || msg.info.role !== "assistant" || msg.info.finish !== "length") return false
+  return !msg.parts.some((p) => p.type === "text" || p.type === "tool")
+}
+
+export const THINKING_BUDGET_RETRIES = 1
+export const THINKING_BUDGET_NUDGE = [
+  "<system-reminder>",
+  "上一步你在思考里写了太多内容，撞到了长度上限，没有产生任何输出，这一步作废。",
+  "现在不要在思考里打草稿、不要在思考里写代码：用两三句话定下页面分哪几块，然后直接调用 edit / write 工具把代码写进文件，一次只写一块，写完再写下一块。",
+  "</system-reminder>",
+].join("\n")
+
+/** 这一轮（最后一条用户消息之后）已经为「思考用完额度」重试过几次 */
+export function thinkingBudgetRetries(msgs: MessageV2.WithParts[], lastUser: MessageV2.User) {
+  return msgs.filter((m) => m.info.role === "assistant" && m.info.time.created >= lastUser.time.created && thinkingBurnedBudget(m)).length
+}

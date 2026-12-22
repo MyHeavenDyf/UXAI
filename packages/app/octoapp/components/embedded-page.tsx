@@ -124,6 +124,7 @@ export function EmbeddedPage(props: EmbeddedPageProps): JSX.Element {
           key: data.key,
           title: typeof data.title === "string" ? data.title : data.key,
           skill: typeof data.skill === "string" ? data.skill : undefined,
+          message: typeof data.message === "string" ? data.message.slice(0, 500) : undefined,
           prompt: typeof data.prompt === "string" ? data.prompt : undefined,
           preview: previewOf(data.preview),
           lockedSkill: typeof data.lockedSkill === "string" ? data.lockedSkill : undefined,
