@@ -19,12 +19,12 @@ import * as Log from "@opencode-ai/core/util/log"
 const log = Log.create({ service: "worker-spawn" })
 
 // 默认仅 Windows 开启:CreateProcess 被杀毒拦截 4-17s 是 win32 特有类
-// (DOMINANT 频次栈实证);macOS/Linux 走直连保持全绿。已知代价:Windows 上
-// shell 工具约 10% 概率丢一次输出(effect 管线交付与 close 的残余竞态,见
-// cross-spawn-spawner 注释)——相对 4-17s 冻结是正确取舍,模型可重跑命令。
-// 残余竞态根除后翻全平台默认。OPENCODE_WORKER_SPAWN=0 全平台逃生。
+// (DOMINANT 频次栈实证);macOS/Linux 走直连保持全绿。OPENCODE_WORKER_SPAWN
+// 三态:1=全平台强制开(压测用),0=全关,未设=win32 开。残余竞态已根除
+// (resume() 丢缓冲为根因,见 finishClose 注释),后续可评估翻全平台默认。
 export const workerSpawnEnabled = () =>
-  process.env.OPENCODE_WORKER_SPAWN !== "0" && process.platform === "win32"
+  process.env.OPENCODE_WORKER_SPAWN === "1" ||
+  (process.env.OPENCODE_WORKER_SPAWN !== "0" && process.platform === "win32")
 
 // worker 线程代码必须是自包含字符串:eval 模式下 require 解析不到打包产物,
 // 只能用 node 内建。行为镜像 cross-spawn 的 spawn:cp.spawn(已解析的命令) +
@@ -247,11 +247,14 @@ class FakeChildProcess extends EventEmitter {
   /** close 语义对齐 Node:进程退出 + 桥接流被消费到 end 后才发 close。
    * 关键点:① shell 类工具用 Effect.raceAll(exitCode, 流消费),close 早于
    * 消费完成会把消费 fiber 中断在缓冲区读尽之前(实测 tool.shell 输出丢失);
-   * ② effect 的 fromReadable 是 paused 拉取('readable' 事件 + read()),真管道
-   * 的 EOF 会触发 readable→read()→null→end 链,而 PassThrough 在 paused 模式
-   * 下 end() 后无任何事件——必须 read(0) 强制走一遍 EOF 检查补上事件,否则
-   * 拉取闩锁永不唤醒、channel 永不完成、Stream.merge 卡死;③ 无消费者的流
-   * resume() 丢弃排空,避免等不到 end 死锁。 */
+   * ② effect 的 fromReadable 是 paused 拉取('readable' 事件 + read())且
+   * **惰性求值**(channel 启动才挂监听器)——真管道 EOF 会保留缓冲给迟到
+   * 消费者(其 readableToPullUnsafe 在求值时查 readableEnded,false 则正常
+   * 拉取),**绝不能 resume() 流动模式丢弃缓冲**(2026-12-22 根因:快子进程
+   * 的 close 先于 channel 求值到达,resume() 丢缓冲→迟到消费者命中
+   * readableEnded→空流→shell ~10% 输出为空);③ PassThrough 在 paused 模式
+   * 下 end() 后无事件,须 read(0) 强制 EOF 检查唤醒已挂载的拉取;④ 永无人
+   * 消费的流由 1s 兜底放行 close(此时无人在乎数据)。 */
   finishClose() {
     if (this.closeStarted) return
     this.closeStarted = true
@@ -260,22 +263,24 @@ class FakeChildProcess extends EventEmitter {
     )
     for (const stream of outs) {
       if (!stream.writableEnded) stream.end()
-      if (stream.listenerCount("readable") === 0 && stream.listenerCount("data") === 0) {
-        stream.resume()
-      } else {
-        stream.read(0)
-      }
+      // 唤醒已挂载的 paused 拉取(有缓冲触发 readable,空缓冲触发 end);
+      // 未挂载则什么都不做——缓冲保留给迟到的消费者,由其读尽后触发 end
+      stream.read(0)
     }
-    void Promise.all(
-      outs.map((s) =>
-        s.readableEnded
-          ? Promise.resolve()
-          : new Promise<void>((r) => {
-              s.once("end", r)
-              s.once("close", r)
-            }),
+    void Promise.race([
+      Promise.all(
+        outs.map((s) =>
+          s.readableEnded
+            ? Promise.resolve()
+            : new Promise<void>((r) => {
+                s.once("end", r)
+                s.once("close", r)
+              }),
+        ),
       ),
-    )
+      // 兜底:无人消费的流永远等不到 end(拉取不发生),1s 后放行 close
+      new Promise<void>((r) => setTimeout(r, 1_000)),
+    ])
       // 毫秒级收尾距离:真管道的 close(进程退出+fd 关闭+流销毁)物理上比
       // end 晚数十毫秒,chunk 从 channel 经 merge/decodeText 到 runForEach 还有
       // 数跳 fiber 调度——raceAll(exitCode, 流消费) 类消费者(shell 工具)依赖
