@@ -10,9 +10,9 @@
 
 ## 1. 结论
 
-A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生命周期和工具断点语义完成了登出中止、同账号续期识别、未知工具结果核实提示，但“重新登录后的继续生成入口”和跨账号会话隔离尚未闭环；A15 完成了按 Provider 传播更新、按 Provider 失效健康/SDK/探针缓存、同账号跨 Provider 授权关联，并覆盖 Auto 与手动 LLM 流，真实 Electron/网关并发端到端验证仍未执行。
+A01-A15 的修复主体与定向测试已完成（T10 按用户确认不纳入本次范围）：A04/A05 完成登出中止、同账号续期识别、未知工具结果核实、继续生成入口与服务端续跑；A15 完成按 Provider 传播更新、按 Provider 失效健康/SDK/探针缓存、同账号跨 Provider 授权关联，并覆盖 Auto 与手动 LLM 流。真实 Electron/网关并发端到端验证仍未执行。
 
-当前不建议按“A01-A15 全部完成”直接合入；可以先合入 M1/M2/M3 的后端稳定性修复，但必须保留 A04/A05 的登录恢复与 T09/T10 账号隔离缺口说明。
+当前可以进入合入评审前的验证阶段；合入前仍需补真实 Electron/网关关键路径、全量 provider/prompt 回归和 A14/A13 诊断项。不得以单元或集成测试替代客户端端到端验收。
 
 ## 2. 已实现
 
@@ -21,7 +21,7 @@ A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生
 - A01：`overflow.ts` 统一输入/输出容量预算；`model-routing` 的预选、排序、终检共享同一预算；支持未知限制、输入硬上限、reserved 阈值和输出默认值按候选调整。测试覆盖 T01/T02/T03。
 - A02：最终容量异常进入 processor 压缩恢复路径；输出不足、不可压缩固定输入、重试上限分别处理；测试覆盖容量进入压缩和明确拒绝。
 - A03：可直接发送的候选（含健康黄灯）优先于需要压缩的绿灯候选；直接发送测试覆盖不可压缩和需压缩边界。
-- A04/A05：客户端登录生命周期区分 `sign-in`、`sign-out`、`refresh`、`account-switch`；登出和切号时中止 busy/retry 会话；同账号 OAuth token 轮换不再被当成权限撤销；中断运行中的工具记录 `resultUnknown`，历史回放使用明确的“先核实再重试”指引，已完成工具结果继续回放。尚未实现继续生成入口和跨账号会话归属隔离。
+- A04/A05：客户端登录生命周期区分 `sign-in`、`sign-out`、`refresh`、`account-switch`；登出和切号时中止 busy/retry 会话；同账号 OAuth token 轮换不再被当成权限撤销；中断运行中的工具记录 `resultUnknown`，历史回放使用明确的“先核实再重试”指引，已完成工具结果继续回放。继续生成：服务端 `session.continue` 复用 `prompt.loop` 续跑未完成或本地中断的 assistant，不新增用户消息；`SessionRunState.ensureRunning` 保证并发点击只启动一次恢复，完成后的再次请求只返回已完成消息不再启动恢复；客户端提供“继续生成”按钮，点击前检查登录状态并防重复；已完成的可见文本与工具结果保留。T10 的服务端账号/epoch 会话归属按用户确认不做。
 - A10：Auto 容量拒绝、本地等待、关闭超时、授权范围变更和本地中断不写入模型健康/速度失败样本；真实 401 仍按鉴权失败处理。同账号 token 轮换不推进目录 generation。
 
 ### M2
@@ -50,17 +50,24 @@ A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生
 | `test/auth/auth.test.ts` | 5 通过，0 失败 |
 | `test/model-status/manager.test.ts` | 53 通过，0 失败 |
 | `test/model-status/health.test.ts` | 33 通过，0 失败 |
+| `test/session/message-v2.test.ts` | 37 通过，0 失败 |
+| `test/server/httpapi-sdk.test.ts` | 20 通过，0 失败（含 continue parity、重复点击和并发恢复） |
+| `test/server/httpapi-sdk.test.ts -t "session continue"`（补充重复点击覆盖后） | 1 通过，0 失败 |
+| `packages/app` SessionTurn continue DOM 测试 | 3 通过，0 失败 |
+| `packages/app` global-sync/auth 测试 | 78 通过，0 失败 |
+| `packages/opencode` / `packages/app` / `packages/ui` / `packages/sdk/js` `bun typecheck` | 通过 |
 | `test/plugin/model-headers.test.ts -t "same-account"` | 1 通过，0 失败 |
 | `test/session/compaction.test.ts -t "session.compaction.summary sizing"` | 7 通过，0 失败 |
 | `test/session/processor-effect.test.ts` 容量/工具中断定向用例 | 4 通过，0 失败 |
 | `test/provider/provider.test.ts` 模型目录定向用例 | 4 通过，0 失败 |
-| `packages/app` auth transition 测试 | 1 通过，0 失败 |
 
 全量结果说明：
 
 - `test/provider/provider.test.ts` 全量运行约 55 通过、35 失败。抽样失败项单独运行仍失败（如模型目录快照缺失）；`provider.list` 单独可通过、全量中超时。需要先做基线比对，暂不能判定为本次回归。
 - `test/session/compaction.test.ts` 全量存在既有超时/失败类型；本轮只运行了摘要预算和容量定向用例。
 - `test/session/prompt.test.ts` 只运行 Auto 子集，不是全量。
+- `test/server/httpapi-sdk.test.ts` 全量 20 通过，0 失败；prompt streaming 和 continue 两个重用例分别约 38s、36s，已将 timeout 提升到 60s，避免全量负载下 30s 超时误杀。
+- `test/server/httpapi-bridge.test.ts` 的 OpenAPI 路由键与请求体 parity 通过；路由参数对比仍有 `portable-share` / `portable-progress` 两处既有 schema 表达差异，与本次新增 continue 路由无关。
 - 未运行真实 Electron/网关会话测试。
 
 ## 4. 性能对照
@@ -78,9 +85,9 @@ A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生
 
 ## 5. 待办与剩余风险
 
-1. T09：“原账号重新登录后的继续生成”入口和幂等恢复未实现。当前只能由用户重新发送消息；没有服务端同一 assistant 续跑的明确操作入口。
-2. T10：服务端 session/message 没有账号或 epoch 归属，换账号后旧会话内容仍可能在客户端/服务端可见；跨账号不泄露旧任务内容的验收未闭环。
-3. T08/T09/T10：没有真实 Electron/桌面客户端、真实网关闭环测试；客户端 `global-sync` 的登出中止逻辑只有代码，缺少组件级自动化验证。
+1. T09：“原账号重新登录后的继续生成”服务端与客户端入口已实现，定向测试验证了续跑、保留已完成内容、并发点击只启动一次；真实 Electron/网关端到端仍未执行。
+2. T10：服务端 session/message 账号或 epoch 归属按用户确认不纳入本次范围。
+3. T08/T09：没有真实 Electron/桌面客户端、真实网关闭环测试；客户端已有 SessionTurn DOM 测试与 global-sync abort helper 测试，仍不能替代真实客户端验收。
 4. A15：真实网关上的并发账号登出/Provider 更新验证尚未执行，当前只有进程内集成用例。
 5. A14：思考开启的 low/medium/high/max 档位目前统一不采样，以避免混用；如果验收要求各档位分别统计样本，还需扩展速度缓存 key。
 6. T06/T19：真实网关上下文超限、已有输出/工具后过载的专用端到端用例未补齐；现有用例覆盖了部分相关保护。
@@ -89,13 +96,16 @@ A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生
 
 ## 6. 合入建议
 
-- 可先合入 M1/M2/M3 的后端容量、压缩、健康恢复、换模重建、摘要预算、overload、根因保留和 Provider 隔离提交，并由回归阻塞在 T09/T10 的产品验收。
-- 不建议把当前分支描述为“A01-A15 完整交付”。A04/A05 的账号恢复和跨账号隔离需要单独排期，建议补充服务端会话归属字段或 epoch 校验后再完成 T09/T10。
-- 合入前建议先把 `provider.test.ts` 全量失败与基线对齐，并补跑完整 `prompt.test.ts` 和 Electron/网关关键路径。
+- 可先合入 M1/M2/M3 的容量、压缩、健康恢复、换模重建、摘要预算、overload、根因保留、Provider 隔离和 T09 继续生成提交；合入前保留全量回归与真实客户端验证说明。
+- T10 已按用户确认排除；T09 已实现服务端与客户端入口，但不能以定向测试替代真实 Electron/网关验收。
+- 合入前建议先把 `provider.test.ts` 全量失败与基线对齐，并补跑完整 `prompt.test.ts`、完整 `compaction.test.ts` 和 Electron/网关关键路径。
 
 ## 7. 提交列表
 
 ```text
+3619ff220 test(server): stabilize SDK parity timing and cover repeated continue
+13edd504b feat(ui): resume interrupted generation after auth recovery
+7cb313a8d feat(session): continue interrupted assistant turns
 d188ebfa4 test(session): cover account logout across provider-bound streams
 bb08069db fix(session): abort manual streams on their own auth or provider change
 5e3460291 docs: refresh report commit index
