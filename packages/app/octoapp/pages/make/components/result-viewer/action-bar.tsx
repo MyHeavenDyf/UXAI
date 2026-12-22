@@ -922,7 +922,7 @@ export function ActionBar(props: {
           props.observedResourceUrls?.() ?? [],
         )
     const { uniqueId } = await uploadShareZip(zip, shareName())
-    return buildShareLink(uniqueId, shareName())
+    return buildShareLink(uniqueId)
   }
   
   // 获取自定义按钮配置

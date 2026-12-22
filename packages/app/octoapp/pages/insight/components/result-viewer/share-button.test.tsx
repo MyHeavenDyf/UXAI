@@ -96,7 +96,7 @@ test("PDF 按钮随登录和生成状态变化，生成单文件链接，切换�
   view.setWorking(false)
   view.button().click()
   const link = await panelResult()
-  expect(link).toContain("?uniqueId=file-id&name=" + encodeURIComponent("报告.pdf") + "&type=file")
+  expect(new URL(link!).search).toBe("?uniqueId=file-id&type=file")
   document.querySelector<HTMLButtonElement>(".dialog-share-copy")!.click()
   expect(link).toBe(await navigator.clipboard.readText())
   expect(view.uploads).toHaveLength(1)

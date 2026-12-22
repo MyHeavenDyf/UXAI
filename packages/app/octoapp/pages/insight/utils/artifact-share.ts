@@ -58,5 +58,5 @@ export async function createShareLink(target: ShareTarget) {
   const zip = target.type === "html" ? await buildHtml() : await share.buildShareZip({ ...target, content: "" })
   if (getUiplusToken()?.trim() !== token) throw new Error("登录状态已变化，请重新分享")
   const result = await share.uploadShareZip(zip, target.fileName)
-  return share.buildShareLink(result.uniqueId, target.fileName)
+  return share.buildShareLink(result.uniqueId)
 }
