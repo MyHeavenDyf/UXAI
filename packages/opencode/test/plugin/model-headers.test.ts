@@ -169,6 +169,30 @@ describe("remote models catalog", () => {
     }
   })
 
+  test("identical config without an account is idempotent across repeated calls", () => {
+    const url = "https://example.com/catalog-idempotent"
+    try {
+      configureModelsApi({ source: "http", url, token: "same-token" })
+      const initial = modelsApiGeneration()
+      for (let i = 0; i < 100; i++) configureModelsApi({ source: "http", url, token: "same-token" })
+      expect(modelsApiGeneration()).toBe(initial)
+      configureModelsApi({ source: "http", url, token: "changed-token" })
+      expect(modelsApiGeneration()).toBe(initial + 1)
+      configureModelsApi({ source: "http", url: "", token: "changed-token" })
+      const emptyUrl = modelsApiGeneration()
+      configureModelsApi({ source: "http", url: "", token: "changed-token" })
+      expect(modelsApiGeneration()).toBe(emptyUrl)
+      configureModelsApi({ source: "local", token: "same-token" })
+      const local = modelsApiGeneration()
+      for (let i = 0; i < 100; i++) configureModelsApi({ source: "local", token: "same-token" })
+      expect(modelsApiGeneration()).toBe(local)
+      configureModelsApi({ source: "local" })
+      expect(modelsApiGeneration()).toBe(local + 1)
+    } finally {
+      configureModelsApi({ source: "local" })
+    }
+  })
+
   test("a config switch prevents the old response from overwriting the new catalog", async () => {
     const slow = Bun.serve({
       port: 0,
