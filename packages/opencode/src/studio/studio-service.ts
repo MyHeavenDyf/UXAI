@@ -509,7 +509,7 @@ function buildEffectivePromptFromPrevious(input: StudioGenerationRequest, previo
 }
 
 function promptPassthroughRefine(input: StudioGenerationRequest): StudioPromptRefineResult {
-  const prompt = input.prompt.trim()
+  const prompt = input.effectivePrompt?.trim() || input.prompt.trim()
   return {
     assistantText: buildSubmittingAssistantText(input),
     refinedPrompt: prompt,
