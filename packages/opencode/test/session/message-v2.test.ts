@@ -938,6 +938,70 @@ describe("session.message-v2.toModelMessage", () => {
     ])
   })
 
+  test("replays local-interruption assistant text and completed tools while marking unknown tools", async () => {
+    const userID = "m-user-local-interruption"
+    const assistantID = "m-assistant-local-interruption"
+    const interrupted = new MessageV2.LocalInterruptionError({
+      message: "模型凭证已变更，请重试",
+      reason: "auth-changed",
+    }).toObject() as MessageV2.Assistant["error"]
+
+    const input: MessageV2.WithParts[] = [
+      {
+        info: userInfo(userID),
+        parts: [
+          { ...basePart(userID, "u1"), type: "text", text: "write then continue" },
+        ] as MessageV2.Part[],
+      },
+      {
+        info: assistantInfo(assistantID, userID, interrupted),
+        parts: [
+          { ...basePart(assistantID, "a1"), type: "text", text: "partial answer" },
+          {
+            ...basePart(assistantID, "a2"),
+            type: "tool",
+            callID: "call-write",
+            tool: "write",
+            state: {
+              status: "completed",
+              input: { filePath: "/tmp/result.txt" },
+              output: "done",
+              title: "Write",
+              metadata: {},
+              time: { start: 0, end: 1 },
+            },
+          },
+          {
+            ...basePart(assistantID, "a3"),
+            type: "tool",
+            callID: "call-running",
+            tool: "bash",
+            state: {
+              status: "running",
+              input: { command: "echo hi" },
+              time: { start: 2 },
+              metadata: { resultUnknown: true },
+            },
+          },
+        ] as MessageV2.Part[],
+      },
+    ]
+
+    const result = await MessageV2.toModelMessages(input, model)
+    expect(result).toHaveLength(3)
+    const assistant = result[1]
+    const tool = result[2]
+    expect(assistant.content).toEqual([
+      { type: "text", text: "partial answer" },
+      { type: "tool-call", toolCallId: "call-write", toolName: "write", input: { filePath: "/tmp/result.txt" }, providerExecuted: undefined },
+      { type: "tool-call", toolCallId: "call-running", toolName: "bash", input: { command: "echo hi" }, providerExecuted: undefined },
+    ])
+    expect(tool.content).toEqual([
+      { type: "tool-result", toolCallId: "call-write", toolName: "write", output: { type: "text", value: "done" } },
+      { type: "tool-result", toolCallId: "call-running", toolName: "bash", output: { type: "error-text", value: MessageV2.UNKNOWN_TOOL_RESULT } },
+    ])
+  })
+
   test("includes aborted assistant messages only when they have non-step-start/reasoning content", async () => {
     const assistantID1 = "m-assistant-1"
     const assistantID2 = "m-assistant-2"

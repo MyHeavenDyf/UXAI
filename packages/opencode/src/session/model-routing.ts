@@ -96,8 +96,9 @@ function scanWithParts(value: unknown, result: Set<Modality>) {
   if (role === "assistant" && error) {
     const name = typeof error.name === "string" ? error.name : ""
     const aborted = name === "MessageAbortedError" && hasReplayableContent(parts, true)
-    const incomplete = name === "StreamIncompleteError" && hasReplayableContent(parts, false)
-    if (!aborted && !incomplete) return
+    const recoverable =
+      (name === "StreamIncompleteError" || name === "LocalInterruptionError") && hasReplayableContent(parts, false)
+    if (!aborted && !recoverable) return
   }
   if (role === "user") {
     for (const value of parts) {

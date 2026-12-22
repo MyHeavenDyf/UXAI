@@ -976,19 +976,19 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         error !== undefined &&
         AbortedError.isInstance(error) &&
         msg.parts.some((part) => part.type !== "step-start" && part.type !== "reasoning")
-      // Stream-incomplete turns may contain real text, reasoning and completed tools.
-      // Keep those, while the normal part conversion turns pending/running tools into
-      // explicit interrupted tool results so replay never implies an unknown execution.
-      const incompleteReplay =
+      // Stream-incomplete / local-interruption turns may contain real text, reasoning and
+      // completed tools. Keep those, while the normal part conversion turns pending/running
+      // tools into explicit interrupted tool results so replay never implies an unknown execution.
+      const recoverableReplay =
         error !== undefined &&
-        StreamIncompleteError.isInstance(error) &&
+        (StreamIncompleteError.isInstance(error) || LocalInterruptionError.isInstance(error)) &&
         msg.parts.some(
           (part) =>
             part.type === "tool" ||
             (part.type === "text" && part.text.length > 0) ||
             (part.type === "reasoning" && part.text.length > 0),
         )
-      if (error && !abortedReplay && !incompleteReplay) continue
+      if (error && !abortedReplay && !recoverableReplay) continue
       const assistantMessage: UIMessage = {
         id: msg.info.id,
         role: "assistant",
