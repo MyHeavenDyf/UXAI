@@ -27,60 +27,7 @@ import { TextReveal } from "./text-reveal"
 import { createAutoScroll } from "../hooks"
 import { useI18n } from "../context/i18n"
 import { normalize } from "./session-diff"
-import { classifyErrorPresentation, hasReusableContent, hasUnconfirmedTool, isLocalInterruption } from "./error-presentation"
-
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value)
-}
-
-function unwrap(message: string) {
-  const text = message.replace(/^Error:\s*/, "").trim()
-
-  const parse = (value: string) => {
-    try {
-      return JSON.parse(value) as unknown
-    } catch {
-      return undefined
-    }
-  }
-
-  const read = (value: string) => {
-    const first = parse(value)
-    if (typeof first !== "string") return first
-    return parse(first.trim())
-  }
-
-  let json = read(text)
-
-  if (json === undefined) {
-    const start = text.indexOf("{")
-    const end = text.lastIndexOf("}")
-    if (start !== -1 && end > start) {
-      json = read(text.slice(start, end + 1))
-    }
-  }
-
-  if (!record(json)) return message
-
-  const err = record(json.error) ? json.error : undefined
-  if (err) {
-    const type = typeof err.type === "string" ? err.type : undefined
-    const msg = typeof err.message === "string" ? err.message : undefined
-    if (type && msg) return `${type}: ${msg}`
-    if (msg) return msg
-    if (type) return type
-    const code = typeof err.code === "string" ? err.code : undefined
-    if (code) return code
-  }
-
-  const msg = typeof json.message === "string" ? json.message : undefined
-  if (msg) return msg
-
-  const reason = typeof json.error === "string" ? json.error : undefined
-  if (reason) return reason
-
-  return message
-}
+import { classifyErrorPresentation, friendlyErrorMessage, hasReusableContent, hasUnconfirmedTool, isDeterministicError, isLocalInterruption } from "./error-presentation"
 
 function same<T>(a: readonly T[], b: readonly T[]) {
   if (a === b) return true
@@ -304,7 +251,7 @@ export function SessionTurn(
     if (!last?.error) return false
     if (last.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
     const parts = turnAssistantParts()
-    if (hasUnconfirmedTool(parts)) return false
+    if (hasUnconfirmedTool(parts) || isDeterministicError(last.error)) return false
     if (last.error.name === "MessageAbortedError" || isLocalInterruption(last.error)) return true
     if (
       last.error.name === "StreamIncompleteError" ||
@@ -344,13 +291,9 @@ export function SessionTurn(
 
     return undefined
   })
-  const errorText = createMemo(() => {
-    const msg = error()?.data?.message
-    if (typeof msg === "string") return unwrap(msg)
-    if (msg === undefined || msg === null) return ""
-    // oxlint-disable-next-line no-base-to-string -- msg is unknown from error data, coercion is intentional
-    return unwrap(String(msg))
-  })
+  const errorText = createMemo(() =>
+    friendlyErrorMessage(error(), hasReusableContent(turnAssistantParts())),
+  )
 
   const status = createMemo(() => {
     if (props.status !== undefined) return props.status

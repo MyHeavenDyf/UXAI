@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js"
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
 import { useI18n } from "../context/i18n"
+import { friendlyErrorMessage } from "./error-presentation"
 import { Card } from "./card"
 import { Tooltip } from "./tooltip"
 import { Spinner } from "./spinner"
@@ -25,20 +26,20 @@ export function SessionRetry(props: { status: SessionStatus; show?: boolean }) {
       onCleanup(() => clearInterval(timer))
     }),
   )
-  const message = createMemo(() => {
+  const fullMessage = createMemo(() => {
     const current = retry()
     if (!current) return ""
     if (current.message.includes("exceeded your current quota") && current.message.includes("gemini")) {
       return i18n.t("ui.sessionTurn.retry.geminiHot")
     }
-    if (current.message.length > 80) return current.message.slice(0, 80) + "..."
-    return current.message
+    return friendlyErrorMessage({ name: "APIError", data: { message: current.message } })
   })
-  const truncated = createMemo(() => {
-    const current = retry()
-    if (!current) return false
-    return current.message.length > 80
+  const message = createMemo(() => {
+    const text = fullMessage()
+    if (text.length > 80) return text.slice(0, 80) + "..."
+    return text
   })
+  const truncated = createMemo(() => fullMessage().length > 80)
   const info = createMemo(() => {
     const current = retry()
     if (!current) return ""
@@ -58,7 +59,7 @@ export function SessionRetry(props: { status: SessionStatus; show?: boolean }) {
             <Spinner class="size-4 mt-0.5" />
             <div class="min-w-0">
               <Show when={truncated()} fallback={<div data-slot="session-turn-retry-message">{message()}</div>}>
-                <Tooltip value={retry()?.message ?? ""} placement="top">
+                <Tooltip value={fullMessage()} placement="top">
                   <div data-slot="session-turn-retry-message" class="cursor-help truncate">
                     {message()}
                   </div>

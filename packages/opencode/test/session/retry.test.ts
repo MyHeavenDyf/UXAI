@@ -32,10 +32,10 @@ function wrap(message: unknown): ReturnType<NamedError["toObject"]> {
 }
 
 describe("session.retry.delay", () => {
-  test("caps delay at 30 seconds when headers missing", () => {
+  test("uses bounded initial and second delays when headers are missing", () => {
     const error = apiError()
     const delays = Array.from({ length: 10 }, (_, index) => SessionRetry.delay(index + 1, error, 0))
-    expect(delays).toStrictEqual([2000, 4000, 8000, 16000, 30000, 30000, 30000, 30000, 30000, 30000])
+    expect(delays).toStrictEqual([500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500])
   })
 
   test("prefers retry-after-ms when shorter than exponential", () => {
@@ -58,18 +58,18 @@ describe("session.retry.delay", () => {
 
   test("ignores invalid retry hints", () => {
     const error = apiError({ "retry-after": "not-a-number" })
-    expect(SessionRetry.delay(1, error, 0)).toBe(2000)
+    expect(SessionRetry.delay(1, error, 0)).toBe(500)
   })
 
   test("ignores malformed date retry hints", () => {
     const error = apiError({ "retry-after": "Invalid Date String" })
-    expect(SessionRetry.delay(1, error, 0)).toBe(2000)
+    expect(SessionRetry.delay(1, error, 0)).toBe(500)
   })
 
   test("ignores past date retry hints", () => {
     const pastDate = new Date(Date.now() - 5000).toUTCString()
     const error = apiError({ "retry-after": pastDate })
-    expect(SessionRetry.delay(1, error, 0)).toBe(2000)
+    expect(SessionRetry.delay(1, error, 0)).toBe(500)
   })
 
   test("uses retry-after values even when exceeding 10 minutes with headers", () => {
@@ -176,6 +176,152 @@ describe("session.retry.delay", () => {
       const result = yield* Fiber.join(fiber)
       expect(attempts).toBe(SessionRetry.EMPTY_RESPONSE_MAX_RETRIES + 1)
       expect(Exit.isFailure(result)).toBe(true)
+    }),
+  )
+
+  it.effect("does not enter a long Retry-After wait", () =>
+    Effect.gen(function* () {
+      let attempts = 0
+      const error = MessageV2.APIError.Schema.parse(
+        new MessageV2.APIError({
+          message: "rate limit",
+          isRetryable: true,
+          statusCode: 429,
+          responseHeaders: { "retry-after": "3600" },
+        }).toObject(),
+      )
+      const fiber = yield* Effect.forkChild(
+        Effect.retry(
+          Effect.suspend(() => {
+            attempts += 1
+            return Effect.fail(error)
+          }),
+          SessionRetry.policy({
+            provider: "test",
+            parse: (input) => MessageV2.APIError.Schema.parse(input),
+            set: () => Effect.void,
+          }),
+        ).pipe(Effect.exit),
+      )
+      for (let i = 0; i < 5; i++) {
+        yield* Effect.yieldNow
+        yield* TestClock.adjust("1 hour")
+      }
+      const result = yield* Fiber.join(fiber)
+      expect(attempts).toBe(1)
+      expect(Exit.isFailure(result)).toBe(true)
+    }),
+  )
+
+  it.effect("stops when cumulative Retry-After exceeds the automatic wait budget", () =>
+    Effect.gen(function* () {
+      let attempts = 0
+      const error = MessageV2.APIError.Schema.parse(
+        new MessageV2.APIError({
+          message: "rate limit",
+          isRetryable: true,
+          statusCode: 429,
+          responseHeaders: { "retry-after": "6" },
+        }).toObject(),
+      )
+      const fiber = yield* Effect.forkChild(
+        Effect.retry(
+          Effect.suspend(() => {
+            attempts += 1
+            return Effect.fail(error)
+          }),
+          SessionRetry.policy({
+            provider: "test",
+            parse: (input) => MessageV2.APIError.Schema.parse(input),
+            set: () => Effect.void,
+          }),
+        ).pipe(Effect.exit),
+      )
+      for (let i = 0; i < 10; i++) {
+        yield* Effect.yieldNow
+        yield* TestClock.adjust("1 minute")
+      }
+      const result = yield* Fiber.join(fiber)
+      expect(attempts).toBe(2)
+      expect(Exit.isFailure(result)).toBe(true)
+    }),
+  )
+
+  it.effect("allows two extra retries for 503 but none for quota exhaustion", () =>
+    Effect.gen(function* () {
+      const run = (error: MessageV2.APIError) =>
+        Effect.gen(function* () {
+          let attempts = 0
+          const fiber = yield* Effect.forkChild(
+            Effect.retry(
+              Effect.suspend(() => {
+                attempts += 1
+                return Effect.fail(error)
+              }),
+              SessionRetry.policy({
+                provider: "test",
+                parse: (input) => MessageV2.APIError.Schema.parse(input),
+                set: () => Effect.void,
+              }),
+            ).pipe(Effect.exit),
+          )
+          for (let i = 0; i < 10; i++) {
+            yield* Effect.yieldNow
+            yield* TestClock.adjust("1 minute")
+          }
+          yield* Fiber.join(fiber)
+          return attempts
+        })
+      const unavailable = yield* run(
+        new MessageV2.APIError({
+          message: "service unavailable",
+          isRetryable: false,
+          statusCode: 503,
+        }),
+      )
+      const quota = yield* run(
+        new MessageV2.APIError({
+          message: "insufficient_quota",
+          isRetryable: true,
+          statusCode: 429,
+          responseBody: '{"error":{"code":"insufficient_quota"}}',
+        }),
+      )
+      expect(unavailable).toBe(3)
+      expect(quota).toBe(1)
+    }),
+  )
+
+  it.effect("recovers an empty success response after one retry", () =>
+    Effect.gen(function* () {
+      let attempts = 0
+      const error = MessageV2.APIError.Schema.parse(
+        new MessageV2.APIError({
+          message: "Empty response body",
+          isRetryable: true,
+          metadata: { failureCategory: "empty_response" },
+        }).toObject(),
+      )
+      const fiber = yield* Effect.forkChild(
+        Effect.retry(
+          Effect.suspend(() => {
+            attempts += 1
+            return attempts === 1 ? Effect.fail(error) : Effect.succeed("ok")
+          }),
+          SessionRetry.policy({
+            provider: "test",
+            parse: (input) => MessageV2.APIError.Schema.parse(input),
+            set: () => Effect.void,
+          }),
+        ).pipe(Effect.exit),
+      )
+      for (let i = 0; i < 5; i++) {
+        yield* Effect.yieldNow
+        yield* TestClock.adjust("1 minute")
+      }
+      const result = yield* Fiber.join(fiber)
+      expect(attempts).toBe(2)
+      expect(Exit.isSuccess(result)).toBe(true)
     }),
   )
 
@@ -367,6 +513,18 @@ describe("session.retry.retryable", () => {
     expect(SessionRetry.retryable(result, retryProvider)).toBeDefined()
   })
 
+  test("does not retry unknown 2xx response-processing failures without proof of safe replay", () => {
+    const error = MessageV2.APIError.Schema.parse(
+      new MessageV2.APIError({
+        message: "Failed to process successful response",
+        isRetryable: false,
+        statusCode: 200,
+        metadata: { failureCategory: "unknown" },
+      }).toObject(),
+    )
+    expect(SessionRetry.retryable(error, retryProvider)).toBeUndefined()
+  })
+
   test("maps nested AbortError to non-retryable cancellation even with retryable outer status", () => {
     const error = new APICallError({
       message: "provider unavailable",
@@ -389,7 +547,7 @@ describe("session.retry.retryable", () => {
     expect(SessionRetry.retryable(error, retryProvider)).toBeUndefined()
   })
 
-  test("retries 500 errors even when isRetryable is false", () => {
+  test("does not retry generic 500 errors without an explicit overload signal", () => {
     const error = MessageV2.APIError.Schema.parse(
       new MessageV2.APIError({
         message: "Internal server error",
@@ -399,7 +557,7 @@ describe("session.retry.retryable", () => {
       }).toObject(),
     )
 
-    expect(SessionRetry.retryable(error, retryProvider)).toEqual({ message: "Internal server error" })
+    expect(SessionRetry.retryable(error, retryProvider)).toBeUndefined()
   })
 
   test("retries 502 bad gateway errors", () => {
@@ -452,7 +610,7 @@ describe("session.retry.retryable", () => {
     expect(retryable).toEqual({ message: "Response decompression failed" })
   })
 
-  test("maps free limits to Go upsell action", () => {
+  test("does not retry free tier quota errors", () => {
     const error = MessageV2.APIError.Schema.parse(
       new MessageV2.APIError({
         message: "Free usage exceeded",
@@ -465,20 +623,10 @@ describe("session.retry.retryable", () => {
       }).toObject(),
     )
 
-    expect(SessionRetry.retryable(error, retryProvider)).toEqual({
-      message: SessionRetry.GO_UPSELL_MESSAGE,
-      action: {
-        reason: "free_tier_limit",
-        provider: "test",
-        title: "Free limit reached",
-        message: "Subscribe to OpenCode Go for reliable access to the best open-source models for $10/month.",
-        label: "subscribe",
-        link: SessionRetry.GO_UPSELL_URL,
-      },
-    })
+    expect(SessionRetry.retryable(error, retryProvider)).toBeUndefined()
   })
 
-  test("maps Go subscription limits to workspace PAYG upsell", () => {
+  test("does not retry Go quota errors", () => {
     const error = MessageV2.APIError.Schema.parse(
       new MessageV2.APIError({
         message: "Subscription quota exceeded. You can continue using free models.",
@@ -501,19 +649,7 @@ describe("session.retry.retryable", () => {
       }).toObject(),
     )
 
-    expect(SessionRetry.retryable(error, retryProvider)).toEqual({
-      message:
-        "5 hour usage limit reached. It will reset in 5 hours 23 minutes. To continue using this model now, enable usage from your available balance - https://opencode.ai/workspace/wrk_01K6XGM22R6FM8JVABE9XDQXGH/go",
-      action: {
-        reason: "account_rate_limit",
-        provider: "test",
-        title: "Go limit reached",
-        message:
-          "5 hour usage limit reached. It will reset in 5 hours 23 minutes. To continue using this model now, enable usage from your available balance",
-        label: "open settings",
-        link: "https://opencode.ai/workspace/wrk_01K6XGM22R6FM8JVABE9XDQXGH/go",
-      },
-    })
+    expect(SessionRetry.retryable(error, retryProvider)).toBeUndefined()
   })
 })
 

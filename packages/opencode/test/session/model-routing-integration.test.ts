@@ -237,7 +237,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       }, {}, 4, false, baseURL)
       await project(async (input) => {
         expect(Exit.isFailure(await drain(input))).toBe(true)
-        expect(state.sends).toEqual(["a"])
+        expect(state.sends).toEqual(["a", "a", "a"])
       }, { failoverEnabled: false }, 4, false, baseURL)
       transport.partial = true
       await project(async (input) => {
@@ -327,7 +327,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
     await project(
       async (input) => {
         expect(Exit.isFailure(await drain(input))).toBe(true)
-        expect(state.sends).toEqual(["a"])
+        expect(state.sends).toEqual(["a", "a", "a"])
       },
       { failoverEnabled: false },
       2,
@@ -1378,12 +1378,12 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       )
     }
   })
-  test("failover disabled still selects automatically and sends exactly once", async () => {
+  test("failover disabled still selects automatically and retries the same model within budget", async () => {
     state.handler = () => failure()
     await project(
       async (input) => {
         expect(Exit.isFailure(await drain(input))).toBe(true)
-        expect(state.sends).toEqual(["a"])
+        expect(state.sends).toEqual(["a", "a", "a"])
       },
       { failoverEnabled: false },
     )

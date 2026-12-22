@@ -136,6 +136,23 @@ test("partial APIError hides the fatal card but keeps content and continue", () 
   }
 })
 
+test("deterministic auth failure keeps content, hides continue and shows friendly copy", () => {
+  const mounted = mount({
+    active: false,
+    onContinue: () => {},
+    error: { name: "APIError", data: { message: "Unauthorized", statusCode: 401 } } as AssistantMessage["error"],
+    parts: [{ id: "p1", messageID: assistantID, sessionID, type: "text", text: "partial", time: { start: 1, end: 2 } }],
+  })
+  try {
+    expect(mounted.container.querySelector(".error-card")?.textContent).toContain("登录已失效，请重新登录")
+    expect(mounted.container.querySelector('[data-slot="session-turn-continue"]')).toBeNull()
+    expect(mounted.container.textContent).toContain("partial")
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
 test("unknown tool state blocks continue even when text exists", () => {
   const mounted = mount({
     active: false,

@@ -2,6 +2,7 @@ import { Cause, Deferred, Effect, Exit, Layer, Context, Scope } from "effect"
 import * as Stream from "effect/Stream"
 import { Agent } from "@/agent/agent"
 import { Bus } from "@/bus"
+import { Auth } from "@/auth"
 import { Config } from "@/config/config"
 import { Permission } from "@/permission"
 import { Plugin } from "@/plugin"
@@ -1041,6 +1042,7 @@ export const layer: Layer.Layer<
         // 一次 process() = 一个逻辑请求。requestID 必须在 Effect.retry 外层生成，
         // 否则每个 attempt 都会变成新的逻辑请求，重试期间的 queued 状态和失败去重都会失效。
         const modelRequestID = Identifier.ascending("request")
+        const authorizationGeneration = Auth.authorizationGeneration()
         activeModelRequestID = modelRequestID
         let incomplete: StreamIncomplete.Observation | undefined
         let incompleteOutcome: StreamIncomplete.Outcome | undefined
@@ -1084,6 +1086,7 @@ export const layer: Layer.Layer<
             ctx.streamProgress = StreamIncomplete.progress()
             const stream = llm.stream({
               ...streamInput,
+              authorizationGeneration,
               onModelSelected(model, variant) {
                 ctx.model = model
                 ctx.assistantMessage.modelID = model.id

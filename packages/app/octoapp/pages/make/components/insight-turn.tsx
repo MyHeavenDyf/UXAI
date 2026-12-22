@@ -1,7 +1,7 @@
 import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2/client"
 import type { SessionStatus } from "@opencode-ai/sdk/v2"
 import { useData, useI18n } from "@opencode-ai/ui/context"
-import { classifyErrorPresentation, hasReusableContent, hasUnconfirmedTool, isLocalInterruption, latestAssistantError } from "@opencode-ai/ui/error-presentation"
+import { classifyErrorPresentation, friendlyErrorMessage, hasReusableContent, hasUnconfirmedTool, isDeterministicError, isLocalInterruption, latestAssistantError } from "@opencode-ai/ui/error-presentation"
 import { Markdown } from "@opencode-ai/ui/markdown"
 import { MessageDivider, unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { Button } from "@opencode-ai/ui/button"
@@ -740,7 +740,7 @@ export function InsightTurn(props: {
     if (!err) return false
     if (last?.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
     const parts = turnAssistantParts()
-    if (hasUnconfirmedTool(parts)) return false
+    if (hasUnconfirmedTool(parts) || isDeterministicError(err)) return false
     const name = String(err.name ?? "")
     if (name === "MessageAbortedError" || name === "LocalInterruptionError" || isLocalInterruption(err)) return true
     if (name === "StreamIncompleteError" || name === "APIError" || name === "UnknownError")
@@ -2118,7 +2118,7 @@ const stateStatus = state.status as string | undefined
             when={assistantError()!.name === "ContextOverflowError"}
             fallback={
               <Show when={assistantError()!.message}>
-                <div style={{ "user-select": "text" }}>{assistantError()!.message}</div>
+                <div style={{ "user-select": "text" }}>{friendlyErrorMessage(assistantError(), hasReusableContent(turnAssistantParts()))}</div>
               </Show>
             }
           >

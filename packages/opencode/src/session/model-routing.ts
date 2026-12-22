@@ -726,6 +726,7 @@ export const validate = (
   key: string,
   scope?: string,
   outputTokens?: number,
+  retry?: { ignoreHealth?: boolean },
 ) =>
   Effect.gen(function* () {
     if (cfg.modelRouting?.enabled === false || !provider.routingModels)
@@ -737,8 +738,21 @@ export const validate = (
     if (scope !== undefined && snapshot.scope !== scope) return yield* Effect.fail(new RoutingBlocked())
     const visible = new Set(candidates)
     const kind = speedKind(req.modalities)
-    const health = (itemKey: string) => ModelStatus.routingSnapshot(itemKey, ctx, kind)
-    const eligible = (itemKey: string) => ModelStatus.routingEligible(itemKey, ctx)
+    const health = (itemKey: string) => {
+      const snapshot = ModelStatus.routingSnapshot(itemKey, ctx, kind)
+      if (!retry?.ignoreHealth) return snapshot
+      return {
+        ...snapshot,
+        availability: "available" as const,
+        reasonCode: undefined,
+        healthConfidence: "low" as const,
+        performanceFresh: false,
+        performanceSlow: false,
+        suspectedSlow: false,
+        retryAfterMs: 0,
+      }
+    }
+    const eligible = (itemKey: string) => (retry?.ignoreHealth ? true : ModelStatus.routingEligible(itemKey, ctx))
     const model = snapshot.models.find((item) => ModelKey.make(item.providerID, item.id) === key)
     if (!model) return yield* Effect.fail(new RoutingBlocked())
     const result = evaluate(model, visible, req, kind, health, eligible, cfg, outputTokens)
@@ -1100,6 +1114,10 @@ export class Watchdog {
         this.assert()
         if (next.done) {
           this.settle()
+          // Auto 关闭了 processor 的外层重试；若 SDK 迭代器在没有 finish 事件的情况下
+          // 直接结束，必须在 Auto attempt 边界显式失败，才能进入统一的流不完整恢复判断。
+          if (!this.progress.finish && !this.ctrl.signal.aborted)
+            throw new Error("Response stream ended without a finish reason.")
           return
         }
         const event = next.value
