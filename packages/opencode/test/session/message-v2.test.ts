@@ -808,27 +808,38 @@ describe("session.message-v2.toModelMessage", () => {
     ])
   })
 
-  test("filters assistant messages with non-abort errors", async () => {
-    const assistantID = "m-assistant"
-
+  test("filters non-recoverable assistant errors but replays recoverable partial API errors", async () => {
+    const userID = "m-user-filter"
+    const apiID = "m-assistant-api"
+    const overflowID = "m-assistant-overflow"
     const input: MessageV2.WithParts[] = [
       {
+        info: userInfo(userID),
+        parts: [{ ...basePart(userID, "u1"), type: "text", text: "go" }],
+      },
+      {
         info: assistantInfo(
-          assistantID,
-          "m-parent",
+          apiID,
+          userID,
           new MessageV2.APIError({ message: "boom", isRetryable: true }).toObject() as MessageV2.APIError,
         ),
-        parts: [
-          {
-            ...basePart(assistantID, "a1"),
-            type: "text",
-            text: "should not render",
-          },
-        ] as MessageV2.Part[],
+        parts: [{ ...basePart(apiID, "a1"), type: "text", text: "partial" }] as MessageV2.Part[],
+      },
+      {
+        info: assistantInfo(
+          overflowID,
+          userID,
+          new MessageV2.ContextOverflowError({ message: "too long" }).toObject() as MessageV2.Assistant["error"],
+        ),
+        parts: [{ ...basePart(overflowID, "a2"), type: "text", text: "should not render" }] as MessageV2.Part[],
       },
     ]
 
-    expect(await MessageV2.toModelMessages(input, model)).toStrictEqual([])
+    const result = await MessageV2.toModelMessages(input, model)
+    expect(result).toStrictEqual([
+      { role: "user", content: [{ type: "text", text: "go" }] },
+      { role: "assistant", content: [{ type: "text", text: "partial" }] },
+    ])
   })
 
   test("replays stream-incomplete assistant text, reasoning and completed tool results", async () => {
@@ -877,17 +888,6 @@ describe("session.message-v2.toModelMessage", () => {
               time: { start: 0, end: 1 },
             },
           },
-          {
-            ...basePart(assistantID, "a4"),
-            type: "tool",
-            callID: "call-read",
-            tool: "read",
-            state: {
-              status: "pending",
-              input: { filePath: "/tmp/result.txt" },
-              raw: "",
-            },
-          },
         ] as MessageV2.Part[],
       },
     ]
@@ -909,13 +909,6 @@ describe("session.message-v2.toModelMessage", () => {
             input: { filePath: "/tmp/result.txt" },
             providerExecuted: undefined,
           },
-          {
-            type: "tool-call",
-            toolCallId: "call-read",
-            toolName: "read",
-            input: { filePath: "/tmp/result.txt" },
-            providerExecuted: undefined,
-          },
         ],
       },
       {
@@ -926,12 +919,6 @@ describe("session.message-v2.toModelMessage", () => {
             toolCallId: "call-write",
             toolName: "write",
             output: { type: "text", value: "done" },
-          },
-          {
-            type: "tool-result",
-            toolCallId: "call-read",
-            toolName: "read",
-            output: { type: "error-text", value: "[Tool execution was interrupted]" },
           },
         ],
       },
@@ -1200,17 +1187,6 @@ describe("session.message-v2.toModelMessage", () => {
         info: assistantInfo(assistantID, userID),
         parts: [
           {
-            ...basePart(assistantID, "a1"),
-            type: "tool",
-            callID: "call-pending",
-            tool: "bash",
-            state: {
-              status: "pending",
-              input: { cmd: "ls" },
-              raw: "",
-            },
-          },
-          {
             ...basePart(assistantID, "a2"),
             type: "tool",
             callID: "call-running",
@@ -1237,13 +1213,6 @@ describe("session.message-v2.toModelMessage", () => {
         content: [
           {
             type: "tool-call",
-            toolCallId: "call-pending",
-            toolName: "bash",
-            input: { cmd: "ls" },
-            providerExecuted: undefined,
-          },
-          {
-            type: "tool-call",
             toolCallId: "call-running",
             toolName: "read",
             input: { path: "/tmp" },
@@ -1254,12 +1223,6 @@ describe("session.message-v2.toModelMessage", () => {
       {
         role: "tool",
         content: [
-          {
-            type: "tool-result",
-            toolCallId: "call-pending",
-            toolName: "bash",
-            output: { type: "error-text", value: "[Tool execution was interrupted]" },
-          },
           {
             type: "tool-result",
             toolCallId: "call-running",

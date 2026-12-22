@@ -34,3 +34,99 @@ export function manualRecoveryDecision(input: {
 }
 
 export * as SessionRecovery from "./recovery"
+
+
+const LOCAL_INTERRUPTION_MESSAGE = /模型目录已变更|模型凭证已变更|Auto 模型权限或配置已变更/
+
+type PartLike = {
+  type?: unknown
+  text?: unknown
+  state?: {
+    status?: unknown
+    raw?: unknown
+    metadata?: Record<string, unknown>
+  }
+}
+
+/** 这些错误允许在“已有安全内容”时把 assistant 历史带入下一次模型请求。 */
+export function isRecoverableAssistantError(error: unknown) {
+  const name = error && typeof error === "object" && "name" in error ? String((error as { name?: unknown }).name) : ""
+  return (
+    name === "StreamIncompleteError" ||
+    name === "LocalInterruptionError" ||
+    name === "APIError" ||
+    name === "UnknownError"
+  )
+}
+
+/** 历史版本用 UnknownError 包装的本地中断文案，保留兼容读取。 */
+export function isLegacyLocalInterruption(error: unknown) {
+  if (!error || typeof error !== "object") return false
+  const value = error as { name?: unknown; data?: { message?: unknown } }
+  if (value.name !== "UnknownError") return false
+  return typeof value.data?.message === "string" && LOCAL_INTERRUPTION_MESSAGE.test(value.data.message)
+}
+
+function toolState(part: PartLike) {
+  return part.state && typeof part.state === "object" ? part.state : undefined
+}
+
+/** running 或清理后标记 resultUnknown 的工具，不能自动重新执行。 */
+export function hasUnconfirmedTool(parts: readonly unknown[]) {
+  return parts.some((value) => {
+    const part = value as PartLike
+    if (part?.type !== "tool") return false
+    const state = toolState(part)
+    if (!state) return true
+    if (state.status === "running") return true
+    return state.status === "error" && state.metadata?.resultUnknown === true
+  })
+}
+
+/** 只有正文或已确认结果的工具算作“可复用成果”，不把 pending/running 当成成果。 */
+export function hasReusableContent(parts: readonly unknown[]) {
+  return parts.some((value) => {
+    const part = value as PartLike
+    if (part?.type === "text") return typeof part.text === "string" && part.text.trim().length > 0
+    if (part?.type !== "tool") return false
+    const state = toolState(part)
+    if (!state) return false
+    if (state.status === "completed") return true
+    return state.status === "error" && state.metadata?.resultUnknown !== true
+  })
+}
+
+/** 只要存在有效正文/推理或任意工具历史，就允许安全上下文回放；工具风险另由 hasUnconfirmedTool 判断。 */
+export function hasReplayableContent(parts: readonly unknown[]) {
+  return parts.some((value) => {
+    const part = value as PartLike
+    if (part?.type === "text" || part?.type === "reasoning") return typeof part.text === "string" && part.text.length > 0
+    return part?.type === "tool"
+  })
+}
+
+/** pending 且参数尚未形成完整 JSON 的工具调用不能送回模型，避免执行残缺参数。 */
+export function isIncompletePendingTool(part: unknown) {
+  const value = part as PartLike
+  if (value?.type !== "tool") return false
+  const state = toolState(value)
+  if (state?.status !== "pending") return false
+  if (typeof state.raw !== "string") return true
+  try {
+    JSON.parse(state.raw)
+    return false
+  } catch {
+    return true
+  }
+}
+
+/** 服务端继续生成许可：必须存在可复用成果、没有执行未知/运行中的工具。 */
+export function canContinueAssistant(error: unknown, parts: readonly unknown[]) {
+  if (hasUnconfirmedTool(parts)) return false
+  const name = error && typeof error === "object" && "name" in error ? String((error as { name?: unknown }).name) : ""
+  if (name === "MessageAbortedError" || name === "LocalInterruptionError") return true
+  if (isLegacyLocalInterruption(error)) return true
+  if (name === "APIError" || name === "StreamIncompleteError" || name === "UnknownError")
+    return hasReusableContent(parts)
+  return false
+}

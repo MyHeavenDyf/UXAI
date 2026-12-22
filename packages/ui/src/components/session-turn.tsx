@@ -27,24 +27,10 @@ import { TextReveal } from "./text-reveal"
 import { createAutoScroll } from "../hooks"
 import { useI18n } from "../context/i18n"
 import { normalize } from "./session-diff"
+import { classifyErrorPresentation, hasReusableContent, hasUnconfirmedTool, isLocalInterruption } from "./error-presentation"
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
-}
-
-const LOCAL_INTERRUPTION = /模型目录已变更|模型凭证已变更|Auto 模型权限或配置已变更/
-
-function localInterruption(error: AssistantMessage["error"]) {
-  if (!error) return false
-  if (error.name === "LocalInterruptionError") return true
-  return error.name === "UnknownError" && LOCAL_INTERRUPTION.test(error.data.message)
-}
-
-function hasCommittedContent(parts: readonly PartType[]) {
-  return parts.some((part) => {
-    if (part.type === "text") return part.text.trim().length > 0
-    return part.type === "tool"
-  })
 }
 
 function unwrap(message: string) {
@@ -308,19 +294,24 @@ export function SessionTurn(
 
   const interrupted = createMemo(() => {
     const error = assistantMessages().at(-1)?.error
-    return error?.name === "MessageAbortedError" || localInterruption(error)
+    return error?.name === "MessageAbortedError" || isLocalInterruption(error)
   })
+  const turnAssistantParts = createMemo(() =>
+    assistantMessages().flatMap((message) => list(data.store.part?.[message.id], emptyParts)),
+  )
   const canContinue = createMemo(() => {
     const last = assistantMessages().at(-1)
     if (!last?.error) return false
     if (last.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
-    if (last.error.name === "MessageAbortedError" || localInterruption(last.error)) return true
+    const parts = turnAssistantParts()
+    if (hasUnconfirmedTool(parts)) return false
+    if (last.error.name === "MessageAbortedError" || isLocalInterruption(last.error)) return true
     if (
       last.error.name === "StreamIncompleteError" ||
       last.error.name === "APIError" ||
       last.error.name === "UnknownError"
     )
-      return hasCommittedContent(list(data.store.part?.[last.id], emptyParts))
+      return hasReusableContent(parts)
     return false
   })
   const compacted = createMemo(
@@ -367,6 +358,15 @@ export function SessionTurn(
     return data.store.session_status[props.sessionID] ?? idle
   })
   const working = createMemo(() => status().type !== "idle" && active())
+  const errorPresentation = createMemo(() =>
+    classifyErrorPresentation({
+      error: error(),
+      parts: turnAssistantParts(),
+      active: working(),
+      statusType: status().type,
+      canContinue: canContinue(),
+    }),
+  )
   const showReasoningSummaries = createMemo(() => props.showReasoningSummaries ?? true)
 
   const assistantCopyPartID = createMemo(() => {
@@ -565,12 +565,19 @@ export function SessionTurn(
                   </div>
                 </div>
               </Show>
-              <Show when={error()}>
+              <Show when={errorPresentation() === "fatal"}>
                 <Show when={error()?.name === "ContextOverflowError" && props.renderContextOverflow} fallback={
                   <Card variant="error" class="error-card">{errorText()}</Card>
                 }>
                   {props.renderContextOverflow?.()}
                 </Show>
+              </Show>
+              <Show when={errorPresentation() === "partial"}>
+                <div data-slot="session-turn-partial" class="mt-2 text-13-regular text-text-weak">
+                  {hasReusableContent(turnAssistantParts())
+                    ? "回复可能未完成，已保留生成内容。"
+                    : "本次请求未完成，可继续生成。"}
+                </div>
               </Show>
               <Show when={canContinue() && !working() && props.actions?.onContinue}>
                 <div data-slot="session-turn-continue" class="mt-2">

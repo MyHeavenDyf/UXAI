@@ -33,6 +33,7 @@ export const SettingsModels: Component = () => {
   const routing = () => sync.data.config.modelRouting
   const [saving, setSaving] = createSignal(false)
   const [saveError, setSaveError] = createSignal<string>()
+  let pendingRouting: { failoverEnabled?: boolean; idleTimeoutMs?: number } | undefined
   const [secondsDraft, setSecondsDraft] = createSignal(String((routing()?.idleTimeoutMs ?? 60_000) / 1000))
 
   createEffect(() => {
@@ -43,7 +44,10 @@ export const SettingsModels: Component = () => {
     const current = routing()
     if (patch.failoverEnabled !== undefined && (current?.failoverEnabled !== false) === patch.failoverEnabled) return true
     if (patch.idleTimeoutMs !== undefined && (current?.idleTimeoutMs ?? 60_000) === patch.idleTimeoutMs) return true
-    if (saving()) return true
+    if (saving()) {
+      pendingRouting = { ...pendingRouting, ...patch }
+      return true
+    }
     setSaving(true)
     setSaveError(undefined)
     try {
@@ -54,6 +58,9 @@ export const SettingsModels: Component = () => {
       return false
     } finally {
       setSaving(false)
+      const next = pendingRouting
+      pendingRouting = undefined
+      if (next) void saveRouting(next)
     }
   }
 
@@ -195,6 +202,9 @@ export const SettingsModels: Component = () => {
               }}
             />
           </label>
+          <span class="text-12-regular text-text-weak">
+            仅对 Auto 生效，设置从下一次模型请求生效，不影响当前生成。
+          </span>
           <Show when={saveError()}>
             <span class="text-12-regular text-text-critical-base" role="alert">
               {saveError()}

@@ -1230,9 +1230,21 @@ const sessionMessagesLoaded = createMemo(() => {
       } else if (e.type === "session.compaction.estimated") {
         setCompactedContextEstimate(e.properties)
       } else if (e.type === "session.error") {
-        // 异步生成阶段错误（如 Model not found）：prompt HTTP 已 resolve、sendMessage 的 catch 不触发，
-        // 不 toast 的话页内零反馈（仅有全局通知中心的系统级通知）
-        const error = props?.error as { data?: { message?: string } } | string | undefined
+        // 助手消息会渲染分级提示；标准助手错误不再额外弹全局“生成失败”，避免同一请求重复提示。
+        // 仅对无法匹配助手消息的字符串/未知事件保留兜底 Toast。
+        const error = props?.error as { name?: string; data?: { message?: string } } | string | undefined
+        const name = typeof error === "object" && error ? error.name : undefined
+        if (
+          name === "MessageAbortedError" ||
+          name === "LocalInterruptionError" ||
+          name === "StreamIncompleteError" ||
+          name === "APIError" ||
+          name === "UnknownError" ||
+          name === "ContextOverflowError" ||
+          name === "ProviderAuthError" ||
+          name === "ContentFilterError"
+        )
+          return
         const description = typeof error === "string"
           ? error
           : (error?.data?.message ?? "生成失败，请查看控制台")

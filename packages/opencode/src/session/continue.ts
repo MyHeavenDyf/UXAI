@@ -1,22 +1,5 @@
 import type { MessageV2 } from "./message-v2"
-
-const LOCAL_INTERRUPTION = /模型目录已变更|模型凭证已变更|Auto 模型权限或配置已变更/
-
-function hasCommittedContent(parts: readonly MessageV2.Part[]) {
-  return parts.some((part) => {
-    if (part.type === "text") return part.text.trim().length > 0
-    return part.type === "tool"
-  })
-}
-
-function resumableError(error: NonNullable<MessageV2.Assistant["error"]>, parts: readonly MessageV2.Part[]) {
-  if (error.name === "MessageAbortedError" || error.name === "LocalInterruptionError") return true
-  if (error.name === "StreamIncompleteError") return hasCommittedContent(parts)
-  // 部分响应可能以普通 API / Unknown 错误结束；只有已经留下可信内容时才提供继续，
-  // 没有内容的失败应走重试而不是把“继续生成”伪装成成功路径。
-  if (error.name === "APIError" || error.name === "UnknownError") return hasCommittedContent(parts)
-  return false
-}
+import { SessionRecovery } from "./recovery"
 
 /** The loop exits on a normal finish; only an unfinished or locally interrupted assistant can resume. */
 export function resumable(messages: readonly MessageV2.WithParts[]) {
@@ -25,7 +8,20 @@ export function resumable(messages: readonly MessageV2.WithParts[]) {
   const assistant = last.info
   if (assistant.finish && assistant.finish !== "tool-calls" && assistant.finish !== "unknown") return false
   if (!assistant.error) return true
-  return resumableError(assistant.error, last.parts)
+  // 工具步骤会把一轮拆成多条 assistant 消息；续生成必须看到本轮所有已确认成果，
+  // 同时检查整轮工具状态，不能只检查最后一条而丢掉前一步的正文或工具结果。
+  let userIndex = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.info.role === "user") {
+      userIndex = i
+      break
+    }
+  }
+  const parts = messages
+    .slice(userIndex + 1)
+    .filter((message) => message.info.role === "assistant")
+    .flatMap((message) => message.parts)
+  return SessionRecovery.canContinueAssistant(assistant.error, parts)
 }
 
 export * as SessionContinue from "./continue"

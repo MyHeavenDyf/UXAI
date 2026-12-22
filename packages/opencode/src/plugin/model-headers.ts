@@ -232,7 +232,18 @@ function parseModelsApiCatalog(value: unknown): Record<string, unknown> | undefi
   )
   if (Object.keys(direct).length > 0) return direct
 
-  for (const key of ["content", "data", "provider", "providers", "result"]) {
+  const wrappers = ["content", "data", "provider", "providers", "result"]
+  const hasWrapper = wrappers.some((key) => key in input)
+  if ("error" in input) return undefined
+  if ("code" in input) {
+    const code = input.code
+    if (String(code) !== "0" && String(code) !== "200") return undefined
+  }
+  // 只有空对象或明确识别出的包装结构才代表合法空目录；
+  // 未知对象（例如 {code:500,message:"unavailable"} 或 data:{unexpected:true}）视为异常响应。
+  if (!hasWrapper && Object.keys(input).length > 0) return undefined
+
+  for (const key of wrappers) {
     if (!(key in input)) continue
     const nested = parseModelsApiCatalog(input[key])
     if (nested === undefined) return undefined
@@ -241,8 +252,21 @@ function parseModelsApiCatalog(value: unknown): Record<string, unknown> | undefi
   return {}
 }
 
+export type ModelsApiParseResult =
+  | { kind: "valid"; catalog: Record<string, unknown> }
+  | { kind: "explicit_empty"; catalog: Record<string, unknown> }
+  | { kind: "invalid" }
+
+export function parseModelsApiResult(value: unknown): ModelsApiParseResult {
+  const catalog = parseModelsApiCatalog(value)
+  if (catalog === undefined) return { kind: "invalid" }
+  if (Object.keys(catalog).length > 0) return { kind: "valid", catalog }
+  return { kind: "explicit_empty", catalog }
+}
+
 export function parseModelsApi(value: unknown): Record<string, unknown> {
-  return parseModelsApiCatalog(value) ?? {}
+  const result = parseModelsApiResult(value)
+  return result.kind === "invalid" ? {} : result.catalog
 }
 
 async function loadApi() {
@@ -283,10 +307,16 @@ async function loadApi() {
         log.warn("models-api:http-error", { status: response.status, failureBackoffMs: failureBackoff() })
         return undefined
       }
-      if (api) {
-        cache = { api, expires: Date.now() + CACHE_DURATION }
-        failureUntil = 0
+      if (api === undefined) {
+        failureUntil = Date.now() + failureBackoff()
+        log.warn("models-api:invalid-response", {
+          durationMs: Date.now() - startedAt,
+          failureBackoffMs: failureBackoff(),
+        })
+        return undefined
       }
+      cache = { api, expires: Date.now() + CACHE_DURATION }
+      failureUntil = 0
       return api
     })
     .catch((error) => {

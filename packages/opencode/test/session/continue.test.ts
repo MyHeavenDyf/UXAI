@@ -33,6 +33,40 @@ describe("session.continue.resumable", () => {
     ).toBe(true)
   })
 
+  test("blocks continue when a running or result-unknown tool exists even with text", () => {
+    const running = assistant(
+      [
+        { type: "text", text: "partial" },
+        { type: "tool", state: { status: "running", input: {}, metadata: {} } },
+      ],
+      "APIError",
+    )
+    expect(SessionContinue.resumable([running])).toBe(false)
+
+    const unknown = assistant(
+      [
+        { type: "text", text: "partial" },
+        { type: "tool", state: { status: "error", input: {}, metadata: { resultUnknown: true } } },
+      ],
+      "APIError",
+    )
+    expect(SessionContinue.resumable([unknown])).toBe(false)
+
+    const completed = assistant(
+      [
+        { type: "text", text: "partial" },
+        { type: "tool", state: { status: "completed", input: {}, metadata: {} } },
+      ],
+      "APIError",
+    )
+    expect(SessionContinue.resumable([completed])).toBe(true)
+  })
+
+  test("keeps legacy UnknownError local-interruption compatibility", () => {
+    const unknown = assistant([], "UnknownError", "模型凭证已变更，请重试")
+    expect(SessionContinue.resumable([unknown])).toBe(true)
+  })
+
   test("does not continue a normal finish", () => {
     const message = {
       info: { role: "assistant", finish: "stop" },

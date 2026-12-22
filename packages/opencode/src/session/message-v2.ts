@@ -5,7 +5,6 @@ import { NamedError } from "@opencode-ai/core/util/error"
 import {
   APICallError,
   convertToModelMessages,
-  EmptyResponseBodyError,
   LoadAPIKeyError,
   type ModelMessage,
   type UIMessage,
@@ -39,6 +38,7 @@ import { namedSchemaError } from "@/util/named-schema-error"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
 import * as Log from "@opencode-ai/core/util/log"
 import { ModelMessageDiagnostics } from "./model-message-diagnostics"
+import { SessionRecovery } from "./recovery"
 
 const log = Log.create({ service: "session.message" })
 
@@ -990,13 +990,8 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
       // tools into explicit interrupted tool results so replay never implies an unknown execution.
       const recoverableReplay =
         error !== undefined &&
-        (StreamIncompleteError.isInstance(error) || LocalInterruptionError.isInstance(error)) &&
-        msg.parts.some(
-          (part) =>
-            part.type === "tool" ||
-            (part.type === "text" && part.text.length > 0) ||
-            (part.type === "reasoning" && part.text.length > 0),
-        )
+        SessionRecovery.isRecoverableAssistantError(error) &&
+        SessionRecovery.hasReplayableContent(msg.parts)
       if (error && !abortedReplay && !recoverableReplay) continue
       const assistantMessage: UIMessage = {
         id: msg.info.id,
@@ -1097,7 +1092,9 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
             }
             origins?.push({ messageID: msg.info.id, partID: part.id, partType: "tool", toolCallId: part.callID })
           }
-          // Handle pending/running tool calls to prevent dangling tool_use blocks
+          // Handle pending/running tool calls to prevent dangling tool_use blocks.
+          // pending 参数尚未形成完整 JSON 时直接丢弃，避免把残缺参数送入下一次模型请求。
+          if (SessionRecovery.isIncompletePendingTool(part)) continue
           // Anthropic/Claude APIs require every tool_use to have a corresponding tool_result
           if (part.state.status === "pending" || part.state.status === "running") {
             assistantMessage.parts.push({
@@ -1599,14 +1596,6 @@ export function fromError(
         { cause: e },
       ).toObject()
     case APICallError.isInstance(e):
-      // 200 空响应会被 AI SDK 包装成 “Failed to process successful response”。
-      // 只把明确的 EmptyResponseBodyError 归类为可恢复流不完整，其他包装/解析错误保持原样。
-      if (EmptyResponseBodyError.isInstance(e.cause)) {
-        return new StreamIncompleteError(
-          { message: "The response body was empty." },
-          { cause: e },
-        ).toObject()
-      }
       const parsed = ProviderError.parseAPICallError({
         providerID: ctx.providerID,
         error: e,
@@ -1632,6 +1621,17 @@ export function fromError(
         },
         { cause: e },
       ).toObject()
+    case ProviderError.isResponseProcessingFailure(e): {
+      const failure = ProviderError.responseProcessingFailure(e)!
+      return new APIError(
+        {
+          message: ProviderError.responseFailureUserMessage(e),
+          isRetryable: ProviderError.isResponseFailureRecoverable(failure.category),
+          metadata: ProviderError.responseFailureMetadata(e),
+        },
+        { cause: e },
+      ).toObject()
+    }
     case e instanceof Error:
       return new NamedError.Unknown({ message: errorMessage(e) }, { cause: e }).toObject()
     default:
