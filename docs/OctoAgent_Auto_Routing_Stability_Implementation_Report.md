@@ -37,7 +37,7 @@ A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生
 
 - A13：当前模型缺少可信速度数据、其他候选有稳定同类样本时进行一次有限重评；20 轮固定样本切换次数为 1，后续维持亲和性，避免每条消息切换。
 - A14：速度样本只在实际思考关闭（非推理模型，或模型确实支持并解析为 Off）且短上下文（估算输入 ≤ 16K）时记录；文本/视觉继续分桶；思考开启、无法确认 Off、长上下文不产生可用速度样本。
-- A15：`provider.updated` 携带受影响 providerIDs；LLM Auto 和手动请求都只中止受影响 Provider 的请求；ModelStatus 只清理受影响 Provider 的健康/速度缓存；Provider SDK 缓存按 Provider 精确失效；健康检查器只重新探测受影响的 Provider；Auth 变更按 Provider 和账号关联影响请求。
+- A15：`provider.updated` 携带受影响 providerIDs；LLM Auto 和手动请求都只中止受影响 Provider 的请求；ModelStatus 只清理受影响 Provider 的健康/速度缓存；Provider SDK 缓存按 Provider 精确失效；健康检查器只重新探测受影响的 Provider；Auth 变更按 Provider 和账号关联影响请求；集成用例覆盖同账号跨 Provider 的账号登出中止。
 
 ## 3. 本轮验证结果
 
@@ -45,7 +45,7 @@ A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生
 |---|---|
 | `packages/opencode` `bun typecheck` | 通过 |
 | `test/session/model-routing.test.ts` | 102 通过，0 失败 |
-| `test/session/model-routing-integration.test.ts` | 58 通过，1 跳过，0 失败 |
+| `test/session/model-routing-integration.test.ts` | 59 通过，1 跳过，0 失败 |
 | `test/session/prompt.test.ts -t "Auto"` | 39 通过，0 失败 |
 | `test/auth/auth.test.ts` | 5 通过，0 失败 |
 | `test/model-status/manager.test.ts` | 53 通过，0 失败 |
@@ -96,6 +96,7 @@ A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生
 ## 7. 提交列表
 
 ```text
+d188ebfa4 test(session): cover account logout across provider-bound streams
 bb08069db fix(session): abort manual streams on their own auth or provider change
 5e3460291 docs: refresh report commit index
 8259f2d65 docs: update report with scoped probe evidence
