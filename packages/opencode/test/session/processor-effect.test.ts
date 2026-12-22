@@ -1109,6 +1109,72 @@ it.live("session.processor effect tests mark pending tools as aborted on cleanup
   ),
 )
 
+it.live("session.processor effect tests mark running tools with unknown results", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+
+        yield* llm.tool("write", { filePath: path.join(dir, "report.md") })
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "write then keep running")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const run = yield* handle
+          .process({
+            user: {
+              id: parent.id,
+              sessionID: chat.id,
+              role: "user",
+              time: parent.time,
+              agent: parent.agent,
+              model: { providerID: ref.providerID, modelID: ref.modelID },
+            } satisfies MessageV2.User,
+            sessionID: chat.id,
+            model: mdl,
+            agent: agent(),
+            system: [],
+            messages: [{ role: "user", content: "write then keep running" }],
+            tools: {
+              write: tool({
+                inputSchema: jsonSchema<{ filePath: string }>({
+                  type: "object",
+                  properties: { filePath: { type: "string" } },
+                  required: ["filePath"],
+                }),
+                execute: () => new Promise(() => {}),
+              }),
+            },
+          })
+          .pipe(Effect.forkChild)
+
+        yield* Effect.promise(async () => {
+          const end = Date.now() + 2_000
+          while (Date.now() < end) {
+            const part = MessageV2.parts(msg.id).find((item) => item.type === "tool")
+            if (part?.type === "tool" && part.state.status === "running") return
+            await Bun.sleep(10)
+          }
+          throw new Error("timed out waiting for running tool")
+        })
+        yield* Fiber.interrupt(run)
+        const exit = yield* Fiber.await(run)
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+
+        const call = MessageV2.parts(msg.id).find((part): part is MessageV2.ToolPart => part.type === "tool")
+        expect(call?.state.status).toBe("error")
+        if (call?.state.status === "error") {
+          expect(call.state.metadata?.interrupted).toBe(true)
+          expect(call.state.metadata?.resultUnknown).toBe(true)
+        }
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
 it.live("session.processor effect tests mark aborted summaries as terminal", () =>
   provideTmpdirServer(
     ({ dir, llm }) =>

@@ -7,6 +7,7 @@ import { ConfigModelRouting } from "../../src/config/model-routing"
 import { ProviderTest } from "../fake/provider"
 import { ModelID } from "../../src/provider/schema"
 import { ModelStatusClassify } from "../../src/model-status/classify"
+import { configureModelsApi, modelsApiGeneration } from "../../src/plugin/model-headers"
 import type { Config } from "../../src/config/config"
 import type { Provider } from "../../src/provider/provider"
 
@@ -1872,5 +1873,27 @@ describe("Auto capacity budgets", () => {
     ).toBe("reject")
     const disabled = { compaction: { auto: false } } as Config.Info
     expect(preflight({ cfg: disabled, model: small, estimatedInput: 90, unavoidableInput: 20 })).toBe("reject")
+  })
+})
+
+describe("Auto attempt auth fence", () => {
+  test("same-account token rotation keeps an in-flight Auto attempt valid", () => {
+    const url = "https://example.com/catalog"
+    const ctrl = new AbortController()
+    try {
+      configureModelsApi({ source: "http", url, token: "token-1", thirdToken: "third", account: "account-a" })
+      const generation = modelsApiGeneration()
+      const fenced = new ModelRouting.Watchdog(60_000, ctrl, () => modelsApiGeneration() === generation)
+      try {
+        configureModelsApi({ source: "http", url, token: "token-2", thirdToken: "third", account: "account-a" })
+        expect(() => fenced.assert()).not.toThrow()
+        configureModelsApi({ source: "http", url, token: "token-2", thirdToken: "third", account: "account-b" })
+        expect(() => fenced.assert()).toThrow(/权限或配置已变更/)
+      } finally {
+        fenced.dispose()
+      }
+    } finally {
+      configureModelsApi({ source: "local" })
+    }
   })
 })

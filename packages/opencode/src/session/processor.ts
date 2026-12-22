@@ -908,7 +908,11 @@ export const layer: Layer.Layer<
               ...part.state,
               status: "error",
               error: "Tool execution aborted",
-              metadata: { ...metadata, interrupted: true },
+              metadata: {
+                ...metadata,
+                interrupted: true,
+                ...(part.state.status === "running" ? { resultUnknown: true } : {}),
+              },
               time: { start: "time" in part.state ? part.state.time.start : end, end },
             },
           })

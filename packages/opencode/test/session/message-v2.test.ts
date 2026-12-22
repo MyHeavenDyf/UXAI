@@ -1199,7 +1199,74 @@ describe("session.message-v2.toModelMessage", () => {
             type: "tool-result",
             toolCallId: "call-running",
             toolName: "read",
-            output: { type: "error-text", value: "[Tool execution was interrupted]" },
+            output: { type: "error-text", value: MessageV2.UNKNOWN_TOOL_RESULT },
+          },
+        ],
+      },
+    ])
+  })
+
+  test("marks interrupted running tools as unknown results that require verification", async () => {
+    const userID = "m-user"
+    const assistantID = "m-assistant"
+
+    const input: MessageV2.WithParts[] = [
+      {
+        info: userInfo(userID),
+        parts: [
+          {
+            ...basePart(userID, "u1"),
+            type: "text",
+            text: "run tool",
+          },
+        ] as MessageV2.Part[],
+      },
+      {
+        info: assistantInfo(assistantID, userID),
+        parts: [
+          {
+            ...basePart(assistantID, "a1"),
+            type: "tool",
+            callID: "call-write",
+            tool: "write",
+            state: {
+              status: "error",
+              input: { filePath: "/tmp/report.md" },
+              error: "Tool execution aborted",
+              metadata: { interrupted: true, resultUnknown: true },
+              time: { start: 0, end: 1 },
+            },
+          },
+        ] as MessageV2.Part[],
+      },
+    ]
+
+    const result = await MessageV2.toModelMessages(input, model)
+    expect(result).toStrictEqual([
+      {
+        role: "user",
+        content: [{ type: "text", text: "run tool" }],
+      },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "call-write",
+            toolName: "write",
+            input: { filePath: "/tmp/report.md" },
+            providerExecuted: undefined,
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-write",
+            toolName: "write",
+            output: { type: "error-text", value: MessageV2.UNKNOWN_TOOL_RESULT },
           },
         ],
       },
