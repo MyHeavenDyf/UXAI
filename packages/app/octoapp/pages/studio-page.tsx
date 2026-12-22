@@ -13,7 +13,7 @@ import { StudioBoardRecent } from "./studio/board/studio-board-recent"
 import { StudioBoardGallery } from "./studio/board/studio-board-gallery"
 import { StudioSessionGallery } from "./studio/studio-session-gallery"
 import { StudioCollection } from "./studio/studio-assets"
-import { studioCollection, studioCollectionReturn, studioCollectionURL } from "./studio/studio-navigation"
+import { studioCollection, studioCollectionReturn, studioCollectionURL, studioNewBoard, startStudioBoard } from "./studio/studio-navigation"
 import "./studio/studio-assets.css"
 import { tracker } from "@/utils/tracker"
 import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
@@ -599,13 +599,21 @@ function StudioPageContent() {
   }
   createEffect(
     on(
-      () => [routeSlug(), params.id, server.current?.http.url, projectDir()],
+      () => [
+        routeSlug(), params.id, server.current?.http.url, projectDir(),
+        // A second blank board must remount even though both routes have no session ID.
+        studioNewBoard(location.search) ? location.search : "",
+      ],
       (scope, previous) => {
         if (params.id && params.id === pendingBoardSessionID && scope[0] === previous?.[0] && scope[2] === previous?.[2] && scope[3] === previous?.[3]) {
           pendingBoardSessionID = undefined
           return
         }
-        setBoardEntry({ tab: "conversation", open: false, initialCard: undefined })
+        setBoardEntry({
+          tab: studioNewBoard(location.search) && !params.id ? "board" : "conversation",
+          open: studioNewBoard(location.search) && !params.id,
+          initialCard: undefined,
+        })
         setBoardEntry("editorID", (id) => id + 1)
       },
       { defer: true },
@@ -3254,6 +3262,17 @@ function StudioPageContent() {
     navigate(`/${routeSlug()}/studio?hint=${Date.now()}`)
   }
 
+  function startNewStudioBoard(groupID?: string) {
+    setStudioLeftOverlayOpen(false)
+    startStudioBoard({
+      base: `/${routeSlug()}/studio`,
+      directory: projectDir(),
+      current: location,
+      groupID,
+      navigate,
+    })
+  }
+
   /** 分组右键「新建对话」：把之后创建的新会话自动归入对应分组（与 design 页
    * 行为一致）。发送消息（createStudioSession）与空白页点击 AI 推荐（推荐
    * 初始化新建的会话）都经过这里；非分组入口的新会话没有 pendingGroup，
@@ -5463,11 +5482,12 @@ function StudioPageContent() {
   // （表现为没有跳转到新建对话页）。这里对进入 hint 空白页统一补一次复位。
   createEffect(
     on(
-      () => [params.id, new URLSearchParams(location.search).has("hint")] as const,
+      () => [params.id, new URLSearchParams(location.search).get("hint")] as const,
       ([id, hinted]) => {
-        if (id || !hinted) return
+        if (id || hinted === null) return
         resetStudioConversationState()
-        if (new URLSearchParams(location.search).get("entry") === "board") setBoardEntry("tab", "board")
+        if (new URLSearchParams(location.search).get("entry") === "board")
+          setBoardEntry({ tab: "board", open: studioNewBoard(location.search) })
       },
     ),
   )
@@ -5575,7 +5595,7 @@ function StudioPageContent() {
             historyActive={historyOpen() && !collection()}
             onOpenHistory={openStudioHistory}
             onOpenAll={openStudioHistory}
-            onNewBoard={() => setBoardEntry({ initialCard: undefined, open: true })}
+            onNewBoard={startNewStudioBoard}
             onNewConversation={startNewStudioConversation}
             toggleDrawer={showToggleDrawer() ? toggleStudioLeft : undefined}
             thumbnails={studioThumbnails.thumbnails}
@@ -5732,7 +5752,7 @@ function StudioPageContent() {
                     loadThumbnails={(sessions) => void studioThumbnails.loadThumbnails(sessions)}
                     thumbnails={studioThumbnails.thumbnails}
                     mediaURL={(value) => resolveStudioMediaUrl({ value, sdkUrl: globalSDK.url, directory: projectDir() })}
-                    onNew={() => setBoardEntry({ initialCard: undefined, open: true })}
+                    onNew={() => startNewStudioBoard()}
                     onOpen={(id) => navigate(`/${routeSlug()}/studio/${id}`)}
                     onMore={() => openStudioHistory("board")}
                   />
@@ -5756,7 +5776,7 @@ function StudioPageContent() {
                 }}
               />
             }>
-              <StudioCollection mode={collection()!} onBack={() => navigate(studioCollectionReturn(`/${routeSlug()}/studio`, location.search))} onNew={() => setBoardEntry({ initialCard: undefined, open: true })}>
+              <StudioCollection mode={collection()!} onBack={() => navigate(studioCollectionReturn(`/${routeSlug()}/studio`, location.search))} onNew={() => startNewStudioBoard()}>
                 <Show when={collection() === "board"} fallback={
                   <StudioSessionGallery
                     scope={`${globalSDK.url}:${projectDir()}`} refreshKey={historyRefreshKey()}
@@ -5774,7 +5794,7 @@ function StudioPageContent() {
                     load={loadBoardSessions} loadThumbnails={(sessions) => void studioThumbnails.loadThumbnails(sessions)}
                     thumbnails={studioThumbnails.thumbnails}
                     mediaURL={(value) => resolveStudioMediaUrl({ value, sdkUrl: globalSDK.url, directory: projectDir() })}
-                    onNew={() => setBoardEntry({ initialCard: undefined, open: true })}
+                    onNew={() => startNewStudioBoard()}
                     onOpen={(id) => navigate(`/${routeSlug()}/studio/${id}?from=assets&returnTo=${encodeURIComponent(location.pathname + location.search)}`)}
                   />
                 </Show>
@@ -6399,7 +6419,7 @@ function StudioPageContent() {
               openStudioHistory()
             }}
             onOpenAll={(mode) => { setStudioLeftOverlayOpen(false); openStudioHistory(mode) }}
-            onNewBoard={() => { setStudioLeftOverlayOpen(false); setBoardEntry({ initialCard: undefined, open: true }) }}
+            onNewBoard={startNewStudioBoard}
             onNewConversation={() => {
               setStudioLeftOverlayOpen(false)
               startNewStudioConversation()
@@ -6458,10 +6478,9 @@ function StudioPageContent() {
                 window.dispatchEvent(new CustomEvent("octo:session-renamed", { detail: { sessionID: id, title } }))
               }}
               onSelectSession={async (id) => {
-                const next = id ?? (await createStudioSession("未命名画布", "board", crypto.randomUUID()))
-                if (!next) throw new Error("创建画布失败，请重试")
-                boardSessionIDs.add(next)
-                navigate(`/${routeSlug()}/studio/${next}${boardFromAssets() ? `?from=assets&returnTo=${encodeURIComponent(collection() ? location.pathname + location.search : new URLSearchParams(location.search).get("returnTo") ?? location.pathname + location.search)}` : ""}`)
+                if (!id) return startNewStudioBoard()
+                boardSessionIDs.add(id)
+                navigate(`/${routeSlug()}/studio/${id}${boardFromAssets() ? `?from=assets&returnTo=${encodeURIComponent(collection() ? location.pathname + location.search : new URLSearchParams(location.search).get("returnTo") ?? location.pathname + location.search)}` : ""}`)
               }}
               createSession={(creationID) => createStudioSession("未命名画布", "board", creationID)}
               onSessionCreated={(id) => {
@@ -6481,7 +6500,7 @@ function StudioPageContent() {
                   navigate(studioCollectionReturn(`/${routeSlug()}/studio`, location.search))
                   return
                 }
-                if (params.id) navigate(`/${routeSlug()}/studio?hint=${Date.now()}&entry=board`)
+                if (params.id || studioNewBoard(location.search)) navigate(`/${routeSlug()}/studio?hint=${Date.now()}&entry=board`)
                 requestAnimationFrame(() => studioPageRef.querySelector<HTMLButtonElement>("#studio-board-tab")?.focus())
               }}
             />

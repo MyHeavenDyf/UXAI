@@ -1381,6 +1381,23 @@ test.each(["image", "video"] as const)("reopening a %s card preserves its chosen
   }
 })
 
+test("a new empty board shows its default title without loading or creating a session, and can exit", async () => {
+  const value = await setup({ fresh: true })
+  try {
+    expect(value.container.textContent).toContain("未命名画布")
+    expect(value.container.textContent).not.toContain("画布会话不存在")
+    expect(value.loads).toEqual([])
+    expect(value.creations).toEqual([])
+    expect(value.bindings).toEqual([])
+    button(value.container, "退出画布").click()
+    await Bun.sleep(30)
+    expect(value.exits).toHaveLength(1)
+    expect(value.creations).toEqual([])
+  } finally {
+    value.dispose()
+  }
+})
+
 test.each(["other-board", undefined])("switching to %s waits for current card edits to save", async (id) => {
   const response = Promise.withResolvers<void>()
   const selected: { id?: string; prompt: string }[] = []
@@ -6160,6 +6177,32 @@ function assetImportFixture() {
     } },
   }
 }
+
+test("asset import accepts reference suffix despite generic response MIME", async () => {
+  using value = await canvasReview({ ...assetImportFixture(), media: {
+    "https://provider.test/reference-b.png": new Response(new Blob(["image"], { type: "application/octet-stream" })),
+  } })
+  await clickAsset(value)
+  expect(value.imports).toHaveLength(1)
+  expect(value.imports[0].assets).toHaveLength(2)
+})
+
+test.each([
+  ["https://provider.test/reference-id?token=.gif", "image/png"],
+  ["https://provider.test/reference-id", "application/octet-stream"],
+  ["/test/.octo/old/uploads/图 #1%.JPG", "application/octet-stream"],
+  ["http://127.0.0.1:10859/artifact/serve?sessionId=old&path=uploads%2Fphoto.JPG", "application/octet-stream"],
+] as const)("asset import restores legacy or extensionless reference: %s", async (url, type) => {
+  const fixture = assetImportFixture()
+  fixture.results["gen-one"].referenceImageUrls[1] = url
+  using value = await canvasReview({ ...fixture, media: {
+    [resolveStudioMediaUrl({ value: url, sdkUrl: "http://board.test", directory: "/test" })!]:
+      new Response(new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], { type })),
+  } })
+  await clickAsset(value)
+  expect(value.imports).toHaveLength(1)
+  expect(value.imports[0].assets).toHaveLength(2)
+})
 
 async function clickAsset(value: Awaited<ReturnType<typeof canvasReview>>) {
   button(value.container, "素材库").click()

@@ -26,7 +26,7 @@ export type StudioSidebarProps = {
   historyActive?: boolean
   onOpenHistory?: () => void
   onOpenAll?: (mode: "conversation" | "board") => void
-  onNewBoard?: () => void
+  onNewBoard?: (groupID?: string) => void
   onNewConversation: () => void
   toggleDrawer?: () => void
   thumbnails?: ThumbnailMap
@@ -247,9 +247,11 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
             groups={groups}
             onOpenAll={props.onOpenAll}
             onNewInGroup={(mode, id) => {
-              if (mode === "board") props.onNewBoard?.()
-              else props.onNewConversation()
-              setPendingGroup("studio", id, props.directory)
+              if (mode === "board") props.onNewBoard?.(id)
+              if (mode === "conversation") {
+                props.onNewConversation()
+                setPendingGroup("studio", id, props.directory)
+              }
               groups?.expandGroup(id)
             }}
           />
