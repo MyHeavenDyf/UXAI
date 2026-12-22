@@ -187,6 +187,28 @@ describe("ModelStatusHealth", () => {
     })
   })
 
+  test("scoped invalidation only re-probes the affected provider", async () => {
+    await withInstance(async (ctx) => {
+      const targets = [
+        target({ providerID: "ascend", modelID: "m1" }),
+        target({ providerID: "other", modelID: "m1" }),
+      ]
+      ModelStatus.registerModels(targets.map((item) => ({ providerID: item.providerID, modelID: item.modelID })))
+      const calls: string[] = []
+      const instance = checker(ctx, targets, async (url) => {
+        calls.push(url)
+        return ok()
+      })
+      await instance.refresh({ all: true })
+      await Bun.sleep(50)
+      calls.length = 0
+      instance.invalidate(["ascend"])
+      await Bun.sleep(80)
+      expect(calls).toEqual(["https://ascend.test/v1/models"])
+      instance.stop()
+    })
+  })
+
   test("missing api key marks the model unavailable without sending a probe", async () => {
     await withInstance(async (ctx) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])

@@ -125,7 +125,7 @@ function subscribeProviderUpdated(ctx: InstanceContext, checker: ModelStatusHeal
       }
       if (providerIDs.length === 0) return
       ModelStatus.invalidateProviders(providerIDs, ctx)
-      checker.invalidate()
+      checker.invalidate(providerIDs)
     }),
   )
   unsubscribers.set(ctx.directory, off)
