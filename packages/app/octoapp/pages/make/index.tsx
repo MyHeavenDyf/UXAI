@@ -151,6 +151,7 @@ import { setAssessmentContext, harvestAssessmentReview, pauseAssessment, pending
 import { processMentions } from "./utils/mention-processor"
 import { buildRevertDraft, collectRevertedFiles, collectWriteEditFiles, recordWriteEvidence, revertSkillsFromConfig, type RevertDraft, type RevertDraftPart, type WriteEvidence } from "./utils/restore-draft"
 import { autoSaveArtifact, inferArtifactFilePath, sanitizeFilename, extractFileContent } from "./utils/artifact-auto-save"
+import { parseAllArtifactsFromText, dedupeArtifactCards } from "./utils/artifact-cards"
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
 import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
@@ -183,7 +184,7 @@ import { assistantSend, isAssistantServiceRunning, readAssistantPhase } from "@/
 import { extractReplyText, isTurnAborted } from "./utils/reply-text"
 import { formatQuestionRequest } from "./utils/question-bridge"
 import { rememberSessionModel } from "./utils/make-model-bridge"
-import { consumePendingAddressSession, setMakeContentMounted } from "./utils/make-mount-bridge"
+import { consumePendingAddressSession, markPendingAddressSession, setMakeContentMounted } from "./utils/make-mount-bridge"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { createIndexHtmlZip } from "./utils/html-assets-zip"
 import { getSubtypeConfig } from "./utils/subtype-config"
@@ -3199,6 +3200,58 @@ const sessionMessagesLoaded = createMemo(() => {
     return { done }
   }
 
+  /** 后台会话的产物卡归档（idle 时点补齐渲染路径的缺口）：
+   *  非当前打开的 Make 主会话，正常模式的 <artifact> 产物卡不经过 insight-turn 渲染
+   *  （不落盘、不归档），idle 推送只带回复文本、产物链接丢失。code 模式（工具写盘）
+   *  已有全局 SSE 归档（不受视图切换守卫），这里只补正常模式：按轮次边界
+   *  （各会话最后一条 user 之后）提取本轮产物卡（与 insight-turn outputCards 同口径：
+   *  自后向前找第一个含 artifact 的 text part、同 identifier 去重、id 沿用
+   *  card-<messageID>-artifact-<i> 与渲染路径互斥），html 卡幂等落盘
+   *  （autoSaveArtifact skip-existing）后走 handleHtmlArtifactSaved 登记本轮追踪，
+   *  由 pushReplyToAssistant 的 allSettled 等齐后随回复推送链接。
+   *  子会话（parentID 挂主会话）的产物卡同样收集——渲染路径经 userMessages 合并可见。
+   *  当前会话已渲染归档过的卡经 autoArchiveReported(card.id) 去重，重复调用安全。 */
+  async function archiveBackgroundArtifacts(eventSessionID: string): Promise<void> {
+    const dir = projectDir()
+    if (!dir) return
+    const sids = [eventSessionID, ...sync.data.session.filter((s) => s.parentID === eventSessionID).map((s) => s.id)]
+    for (const sid of sids) {
+      if (!sync.data.message?.[sid]) await sync.session.sync(sid)
+      const messages = (sync.data.message?.[sid] ?? []) as Message[]
+      // 轮次边界：最后一条 user 之后的 assistant 消息（extractReplyText 同口径）
+      let lastUserIdx = -1
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === "user") {
+          lastUserIdx = i
+          break
+        }
+      }
+      const textParts: Array<{ text: string; messageID: string }> = []
+      for (const msg of messages.slice(lastUserIdx + 1)) {
+        if (msg.role !== "assistant") continue
+        for (const part of (sync.data.part?.[msg.id] ?? []) as Array<{ type?: string; text?: string }>) {
+          if (part.type === "text" && typeof part.text === "string" && part.text.trim().length > 0) {
+            textParts.push({ text: part.text, messageID: msg.id })
+          }
+        }
+      }
+      // 自后向前找第一个含 artifact 的 text part（insight-turn outputCards 同口径）
+      const hit = [...textParts].reverse().find((p) => /<artifact/i.test(p.text))
+      if (!hit) continue
+      const cards = dedupeArtifactCards(parseAllArtifactsFromText(hit.text))
+      for (const [i, card] of cards.entries()) {
+        // 只有 html 产物推送归档链接（onHtmlArtifactSaved 同口径）；legacy 下载 subtypes
+        // 的产物由 code 模式全局链路或专用 handler 处理
+        if (card.type !== "html") continue
+        if (card.filePath?.includes(".octo/artifacts")) continue
+        const full = { ...card, id: `card-${hit.messageID}-artifact-${i}`, createdAt: new Date() } as OutputCard
+        const filePath = await autoSaveArtifact(eventSessionID, full, dir, workspaceKind())
+        if (!filePath) continue
+        handleHtmlArtifactSaved(full, filePath, sid)
+      }
+    }
+  }
+
   /** 主会话 idle → 回复推送个人助手（需求 §6）：
    *  提取本轮最终文本（不含思考 / artifact 块；aborted 轮跳过），等本轮归档流程全部终态
    *  （成功项的云推送地址 = getDecompressStatus 返回的 path）。推送为多条消息（需求方更新）：
@@ -3227,6 +3280,9 @@ const sessionMessagesLoaded = createMemo(() => {
     if (messages.length === 0) return
     if (isTurnAborted(messages)) return
     const prose = extractReplyText(messages, (mid) => sync.data.part?.[mid])
+    // 后台会话的产物在 idle 时点补归档（渲染路径只在会话被打开时触发）：
+    // 归档追踪在此同步登记，下方 allSettled 等齐后链接随回复一起推送
+    await archiveBackgroundArtifacts(eventSessionID)
     // 取走本轮归档追踪集（下一轮重新累积；晚到的上轮归档会落到下一轮集，顺延一轮）
     const tracked = turnArchivePromises.get(eventSessionID)
     turnArchivePromises.delete(eventSessionID)
@@ -3249,6 +3305,10 @@ const sessionMessagesLoaded = createMemo(() => {
     for (const path of archivePaths) {
       sent = assistantSend(ctx, path).accepted || sent
     }
+    // 本轮推送未带产物地址 → 埋待补标记：迟到的归档（如用户随后打开该会话经渲染触发，
+    // 或本时点归档在 allSettled 后才终态）经 trackTurnArchive.done 的
+    // consumePendingAddressSession 补推地址消息，不再静默丢失
+    if (sent && archivePaths.length === 0) markPendingAddressSession(eventSessionID)
     if (sent) {
       tracker.interaction({
         module: "design",
