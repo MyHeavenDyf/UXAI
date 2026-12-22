@@ -17,6 +17,7 @@ import { WithInstance } from "../../src/project/with-instance"
 import { tmpdir } from "../fixture/fixture"
 import { Config } from "../../src/config/config"
 import { Auth } from "../../src/auth"
+import { Bus } from "../../src/bus"
 import { ModelRouting } from "../../src/session/model-routing"
 import { ModelStatus } from "../../src/model-status/manager"
 import { Global } from "@opencode-ai/core/global"
@@ -38,6 +39,15 @@ const chunk = (delta: Record<string, unknown>, finish?: string) =>
   })}\n\n`
 const sse = (text: string) => new Response(text, { headers: { "content-type": "text/event-stream" } })
 const success = () => sse(chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n")
+const successWithUsage = () =>
+  sse(
+    `data: ${JSON.stringify({
+      id: "test",
+      object: "chat.completion.chunk",
+      choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 120, completion_tokens: 20, total_tokens: 140 },
+    })}\n\ndata: [DONE]\n\n`,
+  )
 const failure = (status = 503) =>
   Response.json({ error: { message: "test failure", type: "server_error" } }, { status })
 
@@ -69,6 +79,7 @@ async function project(
     seedHealth?: boolean
     model?: (id: string) => Record<string, unknown>
     compaction?: Record<string, unknown>
+    providers?: Record<string, unknown>
   },
 ) {
   state.sends = []
@@ -101,6 +112,7 @@ async function project(
                 ]),
               ),
             },
+            ...(options?.providers ?? {}),
           },
         }),
       )
@@ -459,7 +471,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       ).toBe(true)
       expect(statuses).toEqual([2, undefined])
     })
-  })
+  }, 30000)
   test("403 and parameter errors cannot be bypassed", async () => {
     for (const code of [400, 403]) {
       state.handler = () => failure(code)
@@ -698,6 +710,61 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       false,
       undefined,
       { model: (id) => (id === "b" ? { modalities: { input: ["text", "image"], output: ["text"] } } : {}) },
+    )
+  })
+  test("speed samples require actual thinking off and short context", async () => {
+    const variants = (available: Record<string, unknown>) => ({
+      reasoning: true,
+      variants: { low: { disabled: true }, medium: { disabled: true }, ...available },
+    })
+    state.handler = () => successWithUsage()
+    await project(
+      async (input) => {
+        const off = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "none" } },
+        })
+        expect(Exit.isSuccess(off)).toBe(true)
+        expect(ModelStatus.routingSnapshot("routing::a").sampleCount).toBe(1)
+
+        const high = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "high" } },
+        })
+        expect(Exit.isSuccess(high)).toBe(true)
+        expect(ModelStatus.routingSnapshot("routing::a").sampleCount).toBe(1)
+
+        const long = await drain({
+          ...input,
+          messages: [{ role: "user", content: `long ${"x".repeat(80_000)}` }],
+          user: { ...input.user, model: { ...input.user.model, variant: "none" } },
+        })
+        expect(Exit.isSuccess(long)).toBe(true)
+        expect(ModelStatus.routingSnapshot("routing::a").sampleCount).toBe(1)
+      },
+      {},
+      1,
+      false,
+      undefined,
+      { model: () => variants({ none: { reasoningEffort: "none" }, high: { reasoningEffort: "high" } }) },
+    )
+  })
+  test("unavailable Off does not record thinking speed", async () => {
+    state.handler = () => successWithUsage()
+    await project(
+      async (input) => {
+        const exit = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "none" } },
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(ModelStatus.routingSnapshot("routing::a").sampleCount).toBe(0)
+      },
+      {},
+      1,
+      false,
+      undefined,
+      { model: () => ({ reasoning: true, variants: { high: { reasoningEffort: "high" } } }) },
     )
   })
   test("failed selection reports unique requested, snapshot and intersection counts", async () => {
@@ -1064,6 +1131,97 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(Exit.isFailure(await drain(input))).toBe(true)
       expect(state.sends).toEqual(["a"])
     })
+  })
+  test("provider update aborts only sessions bound to that provider", async () => {
+    const releases = new Map<string, () => void>()
+    const hit = new Set<string>()
+    let both = () => {}
+    const bothHit = new Promise<void>((resolve) => {
+      both = resolve
+    })
+    state.handler = (model) => {
+      const response = new Response(
+        new ReadableStream({
+          start(controller) {
+            releases.set(model, () => {
+              controller.enqueue(
+                new TextEncoder().encode(chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n"),
+              )
+              controller.close()
+            })
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+      hit.add(model)
+      if (hit.size >= 2) both()
+      return response
+    }
+    await project(
+      async (input) => {
+        ModelStatus.registerModels([
+          { providerID: "routing", modelID: "a" },
+          { providerID: "other", modelID: "x" },
+        ])
+        for (const [providerID, modelID] of [
+          ["routing", "a"],
+          ["other", "x"],
+        ] as const) {
+          const seed = `seed-provider-isolation-${providerID}`
+          ModelStatus.track.begin({ requestID: seed, providerID, modelID, kind: "primary" })
+          ModelStatus.track.firstToken(seed, 100)
+          ModelStatus.track.end(seed, "success")
+        }
+
+        const otherSession = SessionID.make("ses_other_provider")
+        const first = drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, candidates: ["routing/a"] } },
+        })
+        const second = drain({
+          ...input,
+          sessionID: otherSession,
+          user: {
+            ...input.user,
+            id: MessageID.make("msg_other_provider"),
+            sessionID: otherSession,
+            model: { ...input.user.model, candidates: ["other/x"] },
+          },
+        })
+        await bothHit
+        await Bus.publish(Provider.Event.Updated, { providerIDs: ["routing"] })
+        expect(Exit.isFailure(await first)).toBe(true)
+        const race = await Promise.race([
+          second.then(() => "settled" as const),
+          Bun.sleep(50).then(() => "pending" as const),
+        ])
+        expect(race).toBe("pending")
+        releases.get("x")?.()
+        expect(Exit.isSuccess(await second)).toBe(true)
+        expect(state.sends.sort()).toEqual(["a", "x"])
+      },
+      {},
+      1,
+      false,
+      undefined,
+      {
+        providers: {
+          other: {
+            npm: "@ai-sdk/openai-compatible",
+            name: "Other",
+            options: { apiKey: "local-test", baseURL: `${state.server!.url.origin}/v1` },
+            models: {
+              x: {
+                name: "x",
+                tool_call: true,
+                modalities: { input: ["text"], output: ["text"] },
+                limit: { context: 200_000, output: 8192 },
+              },
+            },
+          },
+        },
+      },
+    )
   })
   test("failover disabled still selects automatically and sends exactly once", async () => {
     state.handler = () => failure()

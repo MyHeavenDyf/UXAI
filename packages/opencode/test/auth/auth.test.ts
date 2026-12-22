@@ -116,6 +116,45 @@ describe("Auth", () => {
             }),
           ).toBe(true)
           expect(Auth.invalidatesAuthorization({ reason: "remove", previous: initial })).toBe(true)
+          expect(
+            Auth.affectsAuthorization({
+              providerID: "routing",
+              selectedProviderID: "routing",
+              accountId: "account-a",
+              change: { reason: "remove", previous: initial },
+            }),
+          ).toBe(true)
+          expect(
+            Auth.affectsAuthorization({
+              providerID: "other",
+              selectedProviderID: "routing",
+              accountId: "account-a",
+              change: { reason: "remove", previous: initial },
+            }),
+          ).toBe(true)
+          expect(
+            Auth.affectsAuthorization({
+              providerID: "other",
+              selectedProviderID: "routing",
+              accountId: "account-a",
+              change: { reason: "remove", previous: { ...initial, accountId: "account-b" } },
+            }),
+          ).toBe(false)
+          expect(
+            Auth.affectsAuthorization({
+              providerID: "other",
+              selectedProviderID: "routing",
+              accountId: "account-a",
+              change: { reason: "set", previous: initial, next: rotated },
+            }),
+          ).toBe(false)
+          expect(
+            Auth.affectsAuthorization({
+              providerID: "other",
+              selectedProviderID: "routing",
+              change: { reason: "remove", previous: initial },
+            }),
+          ).toBe(false)
           expect(changes).toHaveLength(3)
           expect(changes[0]?.change).toEqual({ reason: "set", previous: undefined, next: initial })
           expect(Auth.sameAuthorization(changes[1]?.change.previous, changes[1]?.change.next)).toBe(true)

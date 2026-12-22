@@ -33,7 +33,7 @@ import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { ModelRouting } from "./model-routing"
 import { ProviderError } from "@/provider/error"
 import { StreamIncomplete } from "./stream-incomplete"
-import { isOffVariant, resolveAutoVariant } from "./model-variant"
+import { actualThinkingOff, isOffVariant, resolveAutoVariant } from "./model-variant"
 import { modelsApiGeneration } from "@/plugin/model-headers"
 
 const log = Log.create({ service: "llm" })
@@ -652,9 +652,18 @@ const live: Layer.Layer<
             let firstToken = false
             const performanceRequirements = ModelRouting.requirements(input)
             const performanceKind = ModelRouting.speedKind(performanceRequirements.modalities)
+            const actualVariant =
+              input.routingVariant !== undefined
+                ? (input.routingVariant ?? undefined)
+                : !input.small &&
+                    input.user.model.variant &&
+                    input.model.variants?.[input.user.model.variant] !== undefined
+                  ? input.user.model.variant
+                  : undefined
+            const thinkingOff = actualThinkingOff(input.model, actualVariant)
             const performanceEligible =
               performanceKind !== undefined &&
-              !input.model.capabilities.reasoning &&
+              thinkingOff &&
               performanceRequirements.inputTokens <= 16_000
             // 速度推断用的吞吐数据：只在成功收尾时使用，失败 / 取消不计入样本。
             let outputTokens: number | undefined
@@ -673,7 +682,7 @@ const live: Layer.Layer<
                   !usedTools &&
                   inputTokens !== undefined &&
                   inputTokens <= 16_000 &&
-                  !input.model.capabilities.reasoning &&
+                  thinkingOff &&
                   performanceKind !== undefined,
               })
             }
@@ -863,6 +872,9 @@ const live: Layer.Layer<
                   if (!release) return Stream.fail(new Error("Auto 候选模型暂不可用，请重试或手动选择模型"))
                   attempted.add(selected.key)
                   const generation = modelsApiGeneration()
+                  const credential = yield* auth
+                    .get(selected.model.providerID)
+                    .pipe(Effect.orElseSucceed(() => undefined))
                   const ctrl = new AbortController()
                   const watchdog = new ModelRouting.Watchdog(
                     Math.min(timeout, budget - spent),
@@ -872,12 +884,22 @@ const live: Layer.Layer<
                     undefined,
                     timeout,
                   )
-                  const off = Bus.subscribe(Provider.Event.Updated, () =>
-                    ctrl.abort(new ModelRouting.LocalInterruption("provider-changed", "模型目录已变更，请重试")),
-                  )
+                  const off = Bus.subscribe(Provider.Event.Updated, (event) => {
+                    const providerIDs = event.properties.providerIDs
+                    if (providerIDs && !providerIDs.includes(selected.model.providerID)) return
+                    ctrl.abort(new ModelRouting.LocalInterruption("provider-changed", "模型目录已变更，请重试"))
+                  })
+                  const accountId = credential?.type === "oauth" ? credential.accountId : undefined
                   const offAuth = Auth.onChange((providerID, change) => {
-                    if (providerID !== selected.model.providerID) return
-                    if (!Auth.invalidatesAuthorization(change)) return
+                    if (
+                      !Auth.affectsAuthorization({
+                        providerID,
+                        selectedProviderID: selected.model.providerID,
+                        accountId,
+                        change,
+                      })
+                    )
+                      return
                     ctrl.abort(new ModelRouting.LocalInterruption("auth-changed", "模型凭证已变更，请重试"))
                   })
                   const started = performance.now()

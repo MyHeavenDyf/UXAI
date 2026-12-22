@@ -68,6 +68,21 @@ export function invalidatesAuthorization(change: Change) {
   return !(change.reason === "set" && sameAuthorization(change.previous, change.next))
 }
 
+/** A provider credential change also reaches requests on other providers of the same account. */
+export function affectsAuthorization(input: {
+  providerID: string
+  selectedProviderID: string
+  accountId?: string
+  change: Change
+}) {
+  if (!invalidatesAuthorization(input.change)) return false
+  if (input.providerID === input.selectedProviderID) return true
+  if (!input.accountId) return false
+  return [input.change.previous, input.change.next].some(
+    (item) => item?.type === "oauth" && item.accountId === input.accountId,
+  )
+}
+
 // In-memory credential revisions for consumers that must invalidate authorization immediately.
 const revisions = new Map<string, number>()
 let revisionCounter = 0

@@ -44,7 +44,10 @@ const log = Log.create({ service: "provider" })
 const decodeModelsApiProvider = Schema.decodeUnknownOption(ModelsDev.Provider)
 
 export const Event = {
-  Updated: BusEvent.define("provider.updated", Schema.Struct({})),
+  Updated: BusEvent.define(
+    "provider.updated",
+    Schema.Struct({ providerIDs: Schema.optional(Schema.Array(Schema.String)) }),
+  ),
 }
 
 function shouldUseCopilotResponsesApi(modelID: string): boolean {
@@ -1990,7 +1993,7 @@ const layer: Layer.Layer<
     const applyRemoteCatalog = (current: State, catalog: Record<string, unknown>) => {
       current.remoteCatalogGeneration = modelsApiGeneration()
       const signature = JSON.stringify(catalog)
-      if (signature === current.remoteCatalogSignature) return false
+      if (signature === current.remoteCatalogSignature) return undefined
 
       const incoming = Object.values(catalog).flatMap((item) => {
         const provider = Option.getOrUndefined(decodeModelsApiProvider(item))
@@ -1998,8 +2001,19 @@ const layer: Layer.Layer<
         return provider ? [fromModelsDevProvider(provider, "remote")] : []
       })
       const remoteIDs = new Set(incoming.map((provider) => provider.id))
+      const previous = current.providers
+      const removed = Object.entries(previous).flatMap(([id, provider]) => {
+        if (provider.source === "config") return []
+        return remoteIDs.has(ProviderID.make(id)) ? [] : [ProviderID.make(id)]
+      })
+      const changed = incoming.flatMap((provider) => {
+        const existing = previous[provider.id]
+        if (!existing) return [provider.id]
+        return JSON.stringify(existing) === JSON.stringify(provider) ? [] : [provider.id]
+      })
+      const affected = [...new Set([...removed, ...changed])]
 
-      Object.entries(current.providers).forEach(([id, provider]) => {
+      Object.entries(previous).forEach(([id, provider]) => {
         if (provider.source === "config") return
         if (remoteIDs.has(ProviderID.make(id))) return
         delete current.providers[ProviderID.make(id)]
@@ -2007,18 +2021,24 @@ const layer: Layer.Layer<
       incoming.forEach((provider) => {
         current.providers[provider.id] = provider
       })
-      current.models.clear()
-      current.sdk.clear()
+      if (affected.length > 0) {
+        const providers = new Set(affected)
+        for (const key of [...current.models.keys()]) {
+          const separator = key.indexOf("/")
+          if (separator > 0 && providers.has(ProviderID.make(key.slice(0, separator)))) current.models.delete(key)
+        }
+        current.sdk.clear()
+      }
       current.remoteCatalogSignature = signature
       current.remoteCatalog = catalog
-      return true
+      return affected
     }
 
     // 后台刷新完成后通知客户端重新拉取 provider 列表；本地 provider 已经在 list 中返回，
     // 远程目录就绪后只需增量刷新，不阻塞首包。
-    const notifyProviderUpdated = InstanceState.bind(() => {
+    const notifyProviderUpdated = InstanceState.bind((providerIDs: ProviderID[]) => {
       try {
-        void Bus.publish(Event.Updated, {}).catch((error) =>
+        void Bus.publish(Event.Updated, { providerIDs }).catch((error) =>
           log.warn("provider:updated-event-failed", { error: String(error) }),
         )
       } catch (error) {
@@ -2052,8 +2072,9 @@ const layer: Layer.Layer<
             generation,
           })
           if (!catalog) return
-          if (!applyRemoteCatalog(current, catalog)) return
-          notifyProviderUpdated()
+          const affected = applyRemoteCatalog(current, catalog)
+          if (affected === undefined) return
+          notifyProviderUpdated(affected)
         })
         .catch((error) => log.warn("provider:remote-refresh-failed", { error: String(error) }))
         .finally(() => {
@@ -2073,7 +2094,7 @@ const layer: Layer.Layer<
       if (!catalog) return
 
       const current = yield* InstanceState.get(state)
-      if (!applyRemoteCatalog(current, catalog)) {
+      if (applyRemoteCatalog(current, catalog) === undefined) {
         log.debug("provider:remote-catalog-unchanged")
       }
     })

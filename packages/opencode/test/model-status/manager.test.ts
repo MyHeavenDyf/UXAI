@@ -50,6 +50,34 @@ describe("ModelStatus manager", () => {
       expect(ModelStatus.routingSnapshot(KEY).availability).toBe("unknown")
     })
   })
+  test("scoped provider invalidation keeps unrelated health and speed samples", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([
+        { providerID: "ascend", modelID: "glm" },
+        { providerID: "other", modelID: "vision" },
+      ])
+      const other = ModelKey.make("other", "vision")
+      const seed = (providerID: string, modelID: string, requestID: string) => {
+        begin(requestID, { providerID, modelID })
+        ModelStatus.track.firstToken(requestID, 100)
+        ModelStatus.track.end(requestID, "success", undefined, {
+          durationMs: 1100,
+          outputTokens: 100,
+          routingComparable: true,
+        })
+      }
+      seed("ascend", "glm", "scoped-ascend")
+      seed("other", "vision", "scoped-other")
+      expect(ModelStatus.routingSnapshot(KEY).sampleCount).toBe(1)
+      expect(ModelStatus.routingSnapshot(other).sampleCount).toBe(1)
+
+      ModelStatus.invalidateProviders(["ascend"])
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("unknown")
+      expect(ModelStatus.routingSnapshot(KEY).sampleCount).toBe(0)
+      expect(ModelStatus.routingSnapshot(other).availability).toBe("available")
+      expect(ModelStatus.routingSnapshot(other).sampleCount).toBe(1)
+    })
+  })
   test("routing only trusts performance windows whose samples are explicitly comparable", async () => {
     await withInstance((directory) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])

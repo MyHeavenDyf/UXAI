@@ -115,9 +115,16 @@ let disposerRegistered = false
 function subscribeProviderUpdated(ctx: InstanceContext, checker: ModelStatusHealth.HealthChecker): void {
   if (unsubscribers.has(ctx.directory)) return
   const off = Instance.restore(ctx, () =>
-    Bus.subscribe(Provider.Event.Updated, () => {
-      // provider 配置/目录变化:丢弃旧探测结论并重新探测
-      ModelStatus.invalidateHealth(ctx)
+    Bus.subscribe(Provider.Event.Updated, (event) => {
+      const providerIDs = event.properties.providerIDs
+      if (providerIDs === undefined) {
+        // Legacy/unscoped event: keep the conservative full invalidation.
+        ModelStatus.invalidateHealth(ctx)
+        checker.invalidate()
+        return
+      }
+      if (providerIDs.length === 0) return
+      ModelStatus.invalidateProviders(providerIDs, ctx)
       checker.invalidate()
     }),
   )

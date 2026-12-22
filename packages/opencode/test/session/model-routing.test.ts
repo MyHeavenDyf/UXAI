@@ -1918,7 +1918,7 @@ describe("Auto reasoning preference", () => {
     }
   })
 
-  test("continuous Off -> Max -> High -> Off only switches for incompatible thinking capability", () => {
+  test("continuous Off -> Max -> High -> Off switches for thinking compatibility or trusted speed", () => {
     const list = [
       reasoningModel("a", { none: {}, low: {}, high: {}, max: {} }),
       ProviderTest.model({ id: ModelID.make("b") }),
@@ -1930,8 +1930,22 @@ describe("Auto reasoning preference", () => {
     expect(max).toBe(ModelID.make("a"))
     const high = rankWith(list, reqWith("high"), health, "openai::a")[0].model.id
     expect(high).toBe(ModelID.make("a"))
+    // Off-capable current has no fresh speed while b has stable off-state samples;
+    // A13 permits a bounded re-evaluation instead of locking the current forever.
     const offAgain = rankWith(list, reqWith("none"), health, "openai::a")[0].model.id
-    expect(offAgain).toBe(ModelID.make("a"))
+    expect(offAgain).toBe(ModelID.make("b"))
+  })
+  test("speed samples count only when actual thinking is off and context is short", () => {
+    const offCapable = [reasoningModel("a", { none: {}, high: {} })]
+    expect(rankWith(offCapable, reqWith("none", ["openai/a"]), () => healthy)[0].ect).not.toBeNull()
+    expect(rankWith(offCapable, reqWith("high", ["openai/a"]), () => healthy)[0].ect).toBeNull()
+    const thinkingOnly = [reasoningModel("a", { high: {} })]
+    expect(rankWith(thinkingOnly, reqWith("none", ["openai/a"]), () => healthy)[0].ect).toBeNull()
+    const nonReasoning = [ProviderTest.model({ id: ModelID.make("a") })]
+    expect(rankWith(nonReasoning, reqWith("high", ["openai/a"]), () => healthy)[0].ect).not.toBeNull()
+    expect(
+      rankWith(offCapable, { ...reqWith("none", ["openai/a"]), inputTokens: 20_000 }, () => healthy)[0].ect,
+    ).toBeNull()
   })
 })
 

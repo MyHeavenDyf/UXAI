@@ -8,7 +8,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { Token } from "@/util/token"
 import { capacity, defaultRequiredOutputTokens } from "./overflow"
 import type { CapacityReason } from "./overflow"
-import { isOffVariant, isThinkingVariant, supportsThinking, supportsVariant } from "./model-variant"
+import { actualThinkingOff, isOffVariant, isThinkingVariant, supportsThinking, supportsVariant } from "./model-variant"
 import type { LLM } from "./llm"
 import { StreamIncomplete } from "./stream-incomplete"
 
@@ -429,7 +429,8 @@ function evaluate(
   if ("reject" in base) return base
   const h = health(base.key)
   if (!healthAccepted(h)) return { reject: "invalid" }
-  const fresh = h.performanceFresh && kind !== undefined && req.inputTokens <= 16_000 && !model.capabilities.reasoning
+  const fresh =
+    h.performanceFresh && kind !== undefined && req.inputTokens <= 16_000 && actualThinkingOff(model, req.variant)
   const baseTier = h.availability === "available" ? (h.healthConfidence === "high" && fresh ? 0 : 1) : 2
   const suspectedSlow = h.suspectedSlow === true || h.performanceSlow === true
   const tier = suspectedSlow && baseTier === 0 ? 1 : baseTier
@@ -650,7 +651,7 @@ function sortPool(
     const revalidateMissingSpeed =
       currentItem.ect === null &&
       currentItem.ttftFallback === null &&
-      !currentItem.model.capabilities.reasoning &&
+      actualThinkingOff(currentItem.model, req.variant) &&
       winner.ect !== null &&
       winner.tier < 2 &&
       !winner.suspectedSlow
