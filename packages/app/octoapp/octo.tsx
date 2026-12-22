@@ -615,7 +615,6 @@ export function AppBaseProviders(props: ParentProps<{ locale?: Locale }>) {
             >
               <QueryProvider>
                 <DialogProvider>
-                  <LoginController />
                   {/* jk-j60099994-replace-with-octo-2-start */}
                   {/* jk-j60099994-replace-with-octo-2-end */}
                   {/* jk-j60099994-replace-with-60062650-octo-2-start */}
@@ -777,6 +776,7 @@ export function AppInterface(props: {
         <ServerKey>
           <QueryProvider>
             <GlobalSDKProvider>
+              <LoginController />
               <GlobalSyncProvider>
                 {/* jk-j60099994-replace-with-octo-4-start */}
                 {/* jk-j60099994-replace-with-octo-4-end */}

@@ -13,6 +13,7 @@ import {
   modelsApiToken,
   modelsApiUrl,
   modelsLocalListForProviders,
+  publishedModelsApi,
   refreshRemoteModels,
   registerModelsApiRefresh,
 } from "@/network/models-api"
@@ -104,6 +105,12 @@ export const { use: useModels, provider: ModelsProvider } = createSimpleContext(
     }
 
     onMount(() => {
+      const published = publishedModelsApi()
+      if (published) {
+        mergeApiModels(published)
+        setApiModels(published)
+      }
+      if (import.meta.env.VITE_OCTO_LOGIN_REQUIRED === "true" && window.api && "checkAuthReady" in window.api) return
       const controller = new AbortController()
       void refreshStartupModels(controller.signal)
       onCleanup(() => controller.abort())

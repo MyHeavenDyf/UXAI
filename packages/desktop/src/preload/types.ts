@@ -339,6 +339,7 @@ export type ElectronAPI = {
     uiplusToken: string,
     body?: any,
     headers?: Record<string, string>,
+    timeoutMs?: number,
   ) => Promise<any>
   getAssetsConfig: () => Promise<Record<string, unknown>>
 
