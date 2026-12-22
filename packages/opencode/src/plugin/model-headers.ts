@@ -48,8 +48,9 @@ export function modelsApiCatalogCached() {
 
 export function configureModelsApi(input: { source?: string; url?: string; token?: string; thirdToken?: string; account?: string }) {
   // [octo:diag] 目录配置入口:确认 models-api URL 是否到达 sidecar(用户机
-  // 供应商缺失排查——目录不进来=内网供应商全部消失)
-  console.warn("[octo:diag] models-api configured", JSON.stringify({ source: input.source, url: input.url, hasToken: !!input.token, t: Date.now() }))
+  // 供应商缺失排查——目录不进来=内网供应商全部消失)。
+  // 双通道:console.log→stdout(桌面捕获进日志;stderr 不被捕获),Log→日志文件
+  console.log("[octo:diag] models-api configured", JSON.stringify({ source: input.source, url: input.url, hasToken: !!input.token, t: Date.now() }))
   const source = input.source === "local" ? "local" : "http"
   if (source === "local") {
     cache = undefined
