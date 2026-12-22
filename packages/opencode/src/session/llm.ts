@@ -11,7 +11,7 @@ import { InstanceState } from "@/effect/instance-state"
 import type { Agent } from "@/agent/agent"
 import { ToolCalls } from "@/tracking/calls"
 import { failure } from "@/tracking/call-data"
-import type { MessageV2 } from "./message-v2"
+import { MessageV2 } from "./message-v2"
 import { ModelMessageDiagnostics } from "./model-message-diagnostics"
 import { Plugin } from "@/plugin"
 import { SystemPrompt } from "./system"
@@ -56,6 +56,12 @@ export type StreamInput = {
   routingPinnedScope?: string
   /** Auto 为本候选计算的实际输出上限,最终参数与容量终检必须一致。 */
   routingOutputTokens?: number
+  /** Auto 换模时用于按新模型重建 body 消息的原始会话消息。 */
+  routingSourceMessages?: MessageV2.WithParts[]
+  /** 原始消息按该模型转换;切换模型时才重新转换,避免首轮重复工作。 */
+  routingMessageSourceModel?: { providerID: string; modelID: string }
+  /** 消息转换之后追加的合成尾部(例如单轮步数上限提示)。 */
+  routingMessageSuffix?: ModelMessage[]
   routingOnDispatched?: () => void
   onModelSelected?: (model: Provider.Model, variant?: string) => void
   onRoutingStatus?: (attempt?: number) => Effect.Effect<void>
@@ -200,10 +206,22 @@ const live: Layer.Layer<
       }
 
       const isWorkflow = language instanceof GitLabWorkflowLanguageModel
+      const source = input.routingSourceMessages
+      const sourceModel = input.routingMessageSourceModel
+      const rebuilt =
+        source &&
+        sourceModel &&
+        (sourceModel.providerID !== input.model.providerID || sourceModel.modelID !== input.model.id)
+          ? [
+              ...(yield* MessageV2.toModelMessagesEffect(source, input.model)),
+              ...(input.routingMessageSuffix ?? []),
+            ]
+          : undefined
+      const bodyMessages = rebuilt ?? input.messages
       const messages = isOpenaiOauth
-        ? input.messages
+        ? bodyMessages
         : isWorkflow
-          ? input.messages
+          ? bodyMessages
           : [
               ...system.map(
                 (x): ModelMessage => ({
@@ -211,7 +229,7 @@ const live: Layer.Layer<
                   content: x,
                 }),
               ),
-              ...input.messages,
+              ...bodyMessages,
             ]
 
       const schemaContext: ModelMessageDiagnostics.DiagnosticContext = {
@@ -360,7 +378,7 @@ const live: Layer.Layer<
       if (
         (isLiteLLMProxy || input.model.providerID.includes("github-copilot")) &&
         Object.keys(tools).length === 0 &&
-        hasToolCalls(input.messages)
+        hasToolCalls(bodyMessages)
       ) {
         tools["_noop"] = tool({
           description: "Do not call this tool. It exists only for API compatibility and must never be invoked.",
@@ -401,7 +419,7 @@ const live: Layer.Layer<
               : { tool_name: toolName, params: JSON.parse(argsJson) }
             const result = await t.execute!(args, {
               toolCallId: _requestID,
-              messages: input.messages,
+              messages: bodyMessages,
               abortSignal: input.abort,
             })
             const output = typeof result === "string" ? result : (result?.output ?? JSON.stringify(result))

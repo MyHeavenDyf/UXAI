@@ -6,12 +6,13 @@ import { Cause, Effect, Exit, Stream } from "effect"
 import { tool } from "ai"
 import z from "zod"
 import { LLM } from "../../src/session/llm"
+import { MessageV2 } from "../../src/session/message-v2"
 import { makeRuntime } from "../../src/effect/run-service"
 import { AppRuntime } from "../../src/effect/app-runtime"
 import { configureModelsApi, modelsApiCatalogCached } from "../../src/plugin/model-headers"
 import { Provider } from "../../src/provider/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
-import { SessionID, MessageID } from "../../src/session/schema"
+import { SessionID, MessageID, PartID } from "../../src/session/schema"
 import { WithInstance } from "../../src/project/with-instance"
 import { tmpdir } from "../fixture/fixture"
 import { Config } from "../../src/config/config"
@@ -1507,6 +1508,138 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
               }
             : { reasoning: false },
       },
+    )
+  })
+  test("auto failover rebuilds model-specific messages for the selected model", async () => {
+    state.handler = (model) => (model === "a" ? failure() : success())
+    await project(
+      async (input) => {
+        const modelB = await AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const provider = yield* Provider.Service
+            return yield* provider.getModel(ProviderID.make("routing"), ModelID.make("b"))
+          }),
+        )
+        const historyUser = {
+          id: MessageID.make("msg_history_user"),
+          sessionID: input.sessionID,
+          role: "user",
+          time: { created: 0 },
+          agent: "test",
+          model: { providerID: ProviderID.make("routing"), modelID: ModelID.make("a") },
+          tools: {},
+          mode: "",
+        } as unknown as MessageV2.User
+        const assistant = {
+          id: MessageID.make("msg_history_assistant"),
+          sessionID: input.sessionID,
+          role: "assistant",
+          time: { created: 0, completed: 1 },
+          parentID: historyUser.id,
+          modelID: ModelID.make("a"),
+          providerID: ProviderID.make("routing"),
+          mode: "test",
+          agent: "test",
+          path: { cwd: "/", root: "/" },
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          finish: "stop",
+        } as unknown as MessageV2.Assistant
+        const raw: MessageV2.WithParts[] = [
+          {
+            info: historyUser,
+            parts: [
+              {
+                id: PartID.make("part_history_user"),
+                sessionID: input.sessionID,
+                messageID: historyUser.id,
+                type: "text",
+                text: "hello",
+              },
+            ] as MessageV2.Part[],
+          },
+          {
+            info: assistant,
+            parts: [
+              {
+                id: PartID.make("part_reasoning"),
+                sessionID: input.sessionID,
+                messageID: assistant.id,
+                type: "reasoning",
+                text: "thinking from a",
+                metadata: { openai: { reasoningId: "reasoning-1" } },
+                time: { start: 0, end: 1 },
+              },
+              {
+                id: PartID.make("part_text"),
+                sessionID: input.sessionID,
+                messageID: assistant.id,
+                type: "text",
+                text: "answer from a",
+                metadata: { openai: { itemId: "item-1" } },
+              },
+              {
+                id: PartID.make("part_tool"),
+                sessionID: input.sessionID,
+                messageID: assistant.id,
+                type: "tool",
+                tool: "read",
+                callID: "call-1",
+                state: {
+                  status: "completed",
+                  input: {},
+                  output: "tool result",
+                  title: "Read",
+                  metadata: {},
+                  time: { start: 0, end: 1 },
+                },
+              },
+            ] as MessageV2.Part[],
+          },
+          {
+            info: input.user,
+            parts: [
+              {
+                id: PartID.make("part_current_user"),
+                sessionID: input.sessionID,
+                messageID: input.user.id,
+                type: "text",
+                text: "continue",
+              },
+            ] as MessageV2.Part[],
+          },
+        ]
+        const messagesA = await MessageV2.toModelMessages(raw, input.model)
+        const messagesB = await MessageV2.toModelMessages(raw, modelB)
+
+        seedSpeed("a", "text", 100)
+        seedSpeed("b", "text", 200)
+        const autoExit = await drain({
+          ...input,
+          messages: messagesA,
+          routingSourceMessages: raw,
+          routingMessageSourceModel: { providerID: "routing", modelID: "a" },
+        })
+        expect(Exit.isSuccess(autoExit)).toBe(true)
+        expect(state.sends).toEqual(["a", "b"])
+        const failoverBody = state.bodies[1]
+
+        state.handler = () => success()
+        state.bodies = []
+        state.sends = []
+        const directExit = await drain({
+          ...input,
+          model: modelB,
+          user: { ...input.user, model: { providerID: ProviderID.make("routing"), modelID: ModelID.make("b") } },
+          messages: messagesB,
+          routingDisabled: true,
+        })
+        expect(Exit.isSuccess(directExit)).toBe(true)
+        expect(state.sends).toEqual(["b"])
+        expect(state.bodies[0]).toEqual(failoverBody)
+      },
+      {},
+      2,
     )
   })
 })

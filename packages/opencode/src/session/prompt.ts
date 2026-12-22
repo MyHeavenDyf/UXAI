@@ -2917,6 +2917,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   ...request.modelMsgs,
                   ...(isLastStep ? [{ role: "assistant" as const, content: MAX_STEPS }] : []),
                 ],
+                routingSourceMessages: ModelRouting.isAuto(lastUser.model) ? msgs : undefined,
+                routingMessageSourceModel: ModelRouting.isAuto(lastUser.model)
+                  ? { providerID: model.providerID, modelID: model.id }
+                  : undefined,
+                routingMessageSuffix: isLastStep
+                  ? [{ role: "assistant" as const, content: MAX_STEPS }]
+                  : undefined,
                 tools: request.activeTools,
                 deferredTools: request.deferredTools,
                 model,
