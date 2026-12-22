@@ -567,6 +567,7 @@ export function InsightTurn(props: {
     since: number
     enabled: () => boolean
     reported?: (key: string) => boolean
+    mark?: (key: string) => void
     send: (sessionID: string, key: string) => void
   }
   /** link 卡片 gts/gts-ep 监听（卡片名以 .gts/.gts-ep 结尾时归档指向的 html 文件）*/
@@ -1559,9 +1560,15 @@ const stateStatus = state.status as string | undefined
       })
     })().then((notice) => {
       if (!current) return log("06 本次检查已失效：轮次数据更新或组件卸载")
-      if (!notice) return log("06 跳过：未识别到目标工程源码变更")
+      if (!notice) {
+        // 终态:无工程变更。轮次已完成、内容不可变,结论恒定——标记后重挂不再重跑管道
+        notification.mark?.(turn)
+        return log("06 跳过：未识别到目标工程源码变更")
+      }
       log("06 工程判定通过，工程数=" + notice.projects.length)
       notification.send(sessionID, notice.key)
+      // 终态:已发起推送(send 内部有 in-flight/已提交去重)。标记防重挂重跑
+      notification.mark?.(turn)
     }).catch(() => console.warn("[Design 交付通知]", turn, "05 工程查询或通知回调异常"))
     }) // deferNotice end
   })

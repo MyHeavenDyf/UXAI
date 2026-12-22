@@ -25,7 +25,7 @@ import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { DataProvider } from "@opencode-ai/ui/context/data"
 import { unwrapMetaTool } from "@opencode-ai/ui/message-part"
-import { createAutoScroll, useFilteredList } from "@opencode-ai/ui/hooks"
+import { createFollowScroll, useFilteredList } from "@opencode-ai/ui/hooks"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Dialog } from "@opencode-ai/ui/dialog"
@@ -287,6 +287,8 @@ function MakeContent() {
     since: Date.now(),
     enabled: () => settings.general.cloudSyncPush(),
     reported: (key: string) => fastuiNotificationReported.has(key),
+    // 管道终态标记: 跑过一次(无论是否有工程变更)即写入,重挂不再重跑。catch 不标记(允许重试)
+    mark: (key: string) => fastuiNotificationReported.add(key),
     send: handleFastuiNotification,
   }
   const dialog = useDialog()
@@ -1295,10 +1297,12 @@ const sessionMessagesLoaded = createMemo(() => {
         }
         if (isArchivableHtmlWrite(entry.tool, entry.path)) {
           void recordToolVersionsAfter(entry.path)
-          // 累积到该 session 的待开列表，idle（回复完成）时统一打开
-          const set = pendingCodeArtifactTabs.get(eventSessionID) ?? new Set<string>()
+          // 累积挂根主会话（子会话的写入经 archiveRootSid 归集）——「本轮」边界是主 turn
+          // 而非子会话 idle，主 turn 结束时统一 drain（见 session.idle 分支）
+          const rootSid = archiveRootSid(eventSessionID)
+          const set = pendingCodeArtifactTabs.get(rootSid) ?? new Set<string>()
           set.add(entry.path)
-          pendingCodeArtifactTabs.set(eventSessionID, set)
+          pendingCodeArtifactTabs.set(rootSid, set)
         }
       } else if (e.type === "message.part.updated") {
         const part = props?.part as Record<string, unknown> | undefined
@@ -1326,25 +1330,33 @@ const sessionMessagesLoaded = createMemo(() => {
         }
         if (isArchivableHtmlWrite(toolName, toolPath)) {
           void recordToolVersionsAfter(toolPath)
-          const set = pendingCodeArtifactTabs.get(eventSessionID) ?? new Set<string>()
+          // 累积挂根主会话（同 tool.success 分支——主 turn 粒度归集）
+          const rootSid = archiveRootSid(eventSessionID)
+          const set = pendingCodeArtifactTabs.get(rootSid) ?? new Set<string>()
           set.add(toolPath)
-          pendingCodeArtifactTabs.set(eventSessionID, set)
+          pendingCodeArtifactTabs.set(rootSid, set)
         }
       } else if (e.type === "question.asked") {
         const request = e.properties as QuestionRequest | undefined
         if (request?.id && request.questions) handleQuestionAsked(request)
       } else if (e.type === "session.idle") {
-        const paths = pendingCodeArtifactTabs.get(eventSessionID)
-        pendingCodeArtifactTabs.delete(eventSessionID)
+        // B/C 链「本轮」边界 = 主 turn 结束：子会话 idle 时若根主会话仍 busy（子代理
+        // 轮转中），继续累积不 drain——防止主 turn 内多个子会话 idle 分段归档同一文件
+        // 的不同中间态（实测：一轮推送两条细微差别的地址）。根会话自身的 idle 直接
+        // drain（无竞态；stale busy 读只发生在子会话 idle，随后根 idle 必然补 drain）。
+        const rootSid = archiveRootSid(eventSessionID)
         doneToolPaths.delete(eventSessionID)
+        if (rootSid !== eventSessionID && (sync.data.session_status[rootSid]?.type ?? "idle") === "busy") return
+        const paths = pendingCodeArtifactTabs.get(rootSid)
+        pendingCodeArtifactTabs.delete(rootSid)
         if (paths && paths.size > 0) {
           // 自动归档不受视图切换守卫：后台 session 的 code 模式产物照常归档
           // （与版本基线全局监听同设计动机——切走不丢）
           for (const path of paths) {
-            handleCodeHtmlArtifactArchive(path, eventSessionID)
+            handleCodeHtmlArtifactArchive(path, rootSid)
           }
           // 切走的 session：tab 直接丢弃（基线已记录，不补开）
-          if (params.id === eventSessionID) {
+          if (params.id === rootSid) {
             for (const path of paths) {
               const normalized = path.replace(/\\/g, "/")
               // 过滤用户中途手动打开的 tab（避免无谓激活）
@@ -2444,18 +2456,36 @@ const sessionMessagesLoaded = createMemo(() => {
     return preset && designSystemOptions().includes(preset) ? preset : null
   })
 
-  // 存量对话页展示：创建会话时选中的设计系统 —— handleSubmit 发送时把选中项写入首条
-  // 用户消息 text part 的 metadata.designSystem，
+  // 存量对话页展示：最近生效的设计系统 —— 注入发送的消息 text part 带 metadata.designSystem 标记
+  // （创建会话首条 + 历史会话中途变化后的注入条目均写标记），倒序取最后一条带标记的用户消息；
+  // 仅选择器路径写标记，手动 @ / 模型调用不会伪造。
   const sessionDesignSystem = createMemo(() => {
     const sid = params.id
     if (!sid) return null
-    const firstUser = sortMessages(
+    const users = sortMessages(
       ((sync.data.message?.[sid] ?? []) as Message[]).filter((m) => isVisibleUserMessage(m, sync.data.part[m.id])),
-    )[0]
-    if (!firstUser) return null
-    const parts = (sync.data.part?.[firstUser.id] ?? []) as Array<{ type?: string; metadata?: { designSystem?: string } }>
-    return parts.find((p) => p.type === "text" && p.metadata?.designSystem)?.metadata?.designSystem ?? null
+    )
+    for (let i = users.length - 1; i >= 0; i--) {
+      const parts = (sync.data.part?.[users[i].id] ?? []) as Array<{ type?: string; metadata?: { designSystem?: string } }>
+      const marker = parts.find((p) => p.type === "text" && p.metadata?.designSystem)?.metadata?.designSystem
+      if (marker) return marker
+    }
+    return null
   })
+
+  // 历史会话内的设计系统选择（仅本会话生效，不写全局默认）：
+  // choice: undefined = 跟随 sessionDesignSystem() 标记；null = 手动选"不使用设计系统"；string = 手动选技能名
+  // pending: 值变化后待注入，下一次真正发送时消费（在 setSending 之后清，避免 busy/空文本提前 return 吞掉）
+  const [dsSession, setDsSession] = createStore({ choice: undefined as string | null | undefined, pending: false })
+
+  // 历史视图显示值：手动选择 > 会话标记
+  const sessionDesignSystemEffective = createMemo(() => {
+    const choice = dsSession.choice
+    return choice !== undefined ? choice : sessionDesignSystem()
+  })
+
+  // 切换会话重置（会话 A → B、新建 → 会话均不携带旧状态）
+  createEffect(on(() => params.id, () => setDsSession({ choice: undefined, pending: false }), { defer: true }))
 
   // ── Slash Command List ──
   interface SlashCommand {
@@ -4212,8 +4242,14 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  // 自动滚动：保持对话区随新内容跟随到底部（用户手动上滑则不抢）
-  const autoScroll = createAutoScroll({ working: () => true })
+  // 底部跟随:follow 默认开,只有真实用户输入(上滚 wheel/触摸/滚动条拖拽/滚动键/选中文字)
+  // 能关闭;RO 在内容高度变化时同帧锁底。虚拟化器的程序化滚动修正(virtua 估算→实测调整、
+  // 浏览器越界 clamp)不伴随输入,不可能误关 follow——旧 markAuto/isAuto 时间窗机制在
+  // 刷新/切换 session 时反复出现"先落底又跳回顶部"的竞争,从根上消除。
+  const autoScroll = createFollowScroll()
+
+  // 数据就绪(session 切换/首次加载)即恢复跟随并锁底;settle=true 让首载收敛期把
+  // 估算→实测的位置修正让给虚拟化器(RO 不与之互抢抽动),稳定后自动补终锁。
 
   createEffect(
     on(
@@ -4221,29 +4257,7 @@ const sessionMessagesLoaded = createMemo(() => {
       ([id, loaded], prev) => {
         if (!id || !loaded) return
         if (prev && prev[0] === id && prev[1]) return
-        let lastHeight = 0
-        let stableCount = 0
-        let rafId: number | undefined
-        const check = () => {
-          rafId = undefined
-          const el = chatViewportEl()
-          const h = el?.scrollHeight ?? 0
-          if (h > 0 && h === lastHeight) {
-            stableCount++
-            if (stableCount >= 3) {
-              autoScroll.forceScrollToBottom()
-              return
-            }
-          } else {
-            stableCount = 0
-            lastHeight = h
-          }
-          rafId = requestAnimationFrame(check)
-        }
-        rafId = requestAnimationFrame(check)
-        onCleanup(() => {
-          if (rafId !== undefined) cancelAnimationFrame(rafId)
-        })
+        autoScroll.lockBottom(true)
       },
     ),
   )
@@ -4257,6 +4271,9 @@ const sessionMessagesLoaded = createMemo(() => {
   // flush,await 返回时 DOM 已更新,立即补偿即可)。
   const [historyLoading, setHistoryLoading] = createSignal(false)
   const maybeLoadHistory = () => {
+    // 只有用户主动离开底部(follow=false)才向上加载历史——顺带堵掉刷新时 scrollTop≈0
+    // 瞬时 scroll 事件误触发 prepend 的隐患(跟随态下浏览器始终在底部,本来也不该加载)
+    if (autoScroll.follow()) return
     const sid = params.id
     const vp = chatViewportEl()
     if (!sid || !vp || vp.scrollTop > 400) return
@@ -4290,13 +4307,12 @@ const sessionMessagesLoaded = createMemo(() => {
         await sync.session.history.loadMore(sid, 200)
       }
       // 直接操作滚动元素跳顶(瞬时),让 Virtualizer 通过 scroll 事件感知并跟随。
-      // autoScroll.pause() 设置 userScrolled=true——阻止 RO 在 Virtualizer 为 TOP 行
-      // 重渲染导致高度变化时把视图拉回底部(与跳顶方向冲突)。
+      // release() 关闭 follow——RO 不再在 Virtualizer 为 TOP 行重渲染时把视图拉回底部。
       requestAnimationFrame(() => {
         const el = chatViewportEl()
         if (el) {
+          autoScroll.release()
           el.scrollTo({ top: 0, behavior: "auto" })
-          autoScroll.pause()
         }
       })
     } finally {
@@ -5404,6 +5420,8 @@ const sessionMessagesLoaded = createMemo(() => {
       // 不在此清空附件：session.prompt 是 streaming API，await 在 stream 完成才 resolve。
       // 附件已在 sendMessage 开头（约 2223 行）快照后立即清空，此处再清会误清
       // "streaming 期间用户添加的新附件"。失败时也保留附件便于用户重试。
+      // 发送即跟随:恢复 follow 并立即锁底(后续流式内容增长由 RO 持续锁底)
+      autoScroll.lockBottom()
       return true
     } catch (err) {
       console.error("[MakePage] prompt failed", err)
@@ -5446,6 +5464,17 @@ const sessionMessagesLoaded = createMemo(() => {
           tracker.interaction({ module: "design", name: "send-design-system", extend: JSON.stringify({ designSystem: selected }) })
         }
       }
+    } else if (dsSession.pending) {
+      // 历史会话：值变化后的首次发送注入（\u200b 前后边界与新建路径同构；手动 @ 同名技能时跳过 chip，标记照写）
+      const selected = sessionDesignSystemEffective()
+      if (selected) {
+        designSystem = selected
+        if (!mentions.some(m => m.type === "skill" && m.name === selected)) {
+          text = `\u200b@${selected}\u200b ` + text
+          mentions = [{ type: 'skill', name: selected, label: selected, id: selected, path: "" }, ...mentions]
+          tracker.interaction({ module: "design", name: "send-design-system", extend: JSON.stringify({ designSystem: selected, scope: "session" }) })
+        }
+      }
     }
     
     if (effectiveBusy() || !activeModelKey()) return
@@ -5464,6 +5493,8 @@ const sessionMessagesLoaded = createMemo(() => {
     const shouldStartInitialPlan = !params.id && planComposerActive()
     const shouldStartPatternPage = patternPageCapsuleActive()
     setSending(true)
+    // 发送真正走下去才消费设计系统注入 pending（busy/空文本等提前 return 不吞）
+    if (hasSessionView()) setDsSession("pending", false)
     setPrompt("")
     if (shouldStartInitialPlan) clearPlanComposerCapsule()
     if (shouldStartPatternPage) setPatternPageCapsule(false)
@@ -5651,7 +5682,6 @@ const sessionMessagesLoaded = createMemo(() => {
         navigate(`/make/${session.id}`)
         sid = session.id
       }
-      // 滚底由 autoScroll RO 处理(新 session 数据到达 → 内容变化 → RO fires → bottom)
       // 有 session + PatternPage 胶囊：优先复用上一次已结束的 ict_pattern 子 session，
       // 保留会话上下文不清空历史，继续在下面输入输出；首次进入才创建新子 session。
       if (shouldStartPatternPage && sid && !shouldStartInitialPlan) {
@@ -7981,7 +8011,9 @@ onPreview={(url) => {
                 jumpLoading={jumpToTopLoading()}
                 onJumpToTop={() => void jumpToTop()}
                 onAnchorClick={(msg) => {
-                  // 虚拟化跳转:消息 → timelineRows 行下标 → scrollToIndex
+                  // 虚拟化跳转:消息 → timelineRows 行下标 → scrollToIndex。
+                  // release() 关闭 follow——跳转后视图不在底部,RO 不应再拉底
+                  autoScroll.release()
                   const idx = timelineRows().findIndex((r) => r.kind === "turn" && r.msg.id === msg.id)
                   if (idx >= 0) timelineVirtualizer?.scrollToIndex(idx, { align: "start", smooth: false })
                 }}
@@ -8244,8 +8276,12 @@ onPreview={(url) => {
                        </ModelSelectorPopover>
                         <DesignSystemSelector
                           options={designSystemOptions()}
-                          selected={sessionDesignSystem()}
-                           displayOnly
+                          selected={sessionDesignSystemEffective()}
+                          onSelect={(label) => {
+                            if (label === sessionDesignSystemEffective()) return
+                            setDsSession({ choice: label, pending: true })
+                            tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none", scope: "session" }) })
+                          }}
                          />
                         </Show>
                          </div>
