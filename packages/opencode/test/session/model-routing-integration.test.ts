@@ -879,7 +879,8 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       undefined,
       {
         model: (id) => ({
-          limit: { context: id === "a" ? 10_000 : 30_000, output: 8192 },
+          // A 的硬窗口比本轮固定输入更小:预检本地失效必须在发送前发生。
+          limit: { context: id === "a" ? 3_000 : 30_000, output: 8192 },
         }),
       },
     )
@@ -897,9 +898,9 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
             messages: [{ role: "user", content: "x".repeat(20_000) }],
           })
           expect(Exit.isSuccess(exit)).toBe(true)
-          // A 在最终系统提示词加入后容量超限;默认输出可缩减到候选自身窗口内,
-          // 因此按 attempted 顺序重选到 b,而不是把 A 的 8192 输出硬要求带给 c。
-          expect(state.sends).toEqual(["b"])
+          // A 在最终系统提示词加入后仍可通过缩减默认输出满足窗口:保持当前模型,
+          // 不换模、不触发压缩,实际发送参数同步缩减后的 max_tokens。
+          expect(state.sends).toEqual(["a"])
           const maxTokens = state.bodies[0]?.max_tokens as number | undefined
           expect(maxTokens).toBeGreaterThanOrEqual(1_024)
           expect(maxTokens).toBeLessThan(8_192)
@@ -915,6 +916,29 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
         model: (id) => ({
           limit: { context: id === "c" ? 30_000 : 10_000, output: 8192 },
         }),
+      },
+    )
+  })
+  test("single 128K model recomputes final default output instead of switching or compacting", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        const exit = await drain({
+          ...input,
+          messages: [{ role: "user", content: "x".repeat(397_000) }],
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(state.sends).toEqual(["a"])
+        const maxTokens = state.bodies[0]?.max_tokens as number | undefined
+        expect(maxTokens).toBeGreaterThanOrEqual(1_024)
+        expect(maxTokens).toBeLessThan(32_000)
+      },
+      {},
+      1,
+      false,
+      undefined,
+      {
+        model: () => ({ limit: { context: 128_000, output: 32_000 } }),
       },
     )
   })

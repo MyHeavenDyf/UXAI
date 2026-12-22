@@ -35,6 +35,7 @@ import { ProviderError } from "@/provider/error"
 import { StreamIncomplete } from "./stream-incomplete"
 import { actualThinkingOff, isOffVariant, resolveAutoVariant } from "./model-variant"
 import { modelsApiGeneration } from "@/plugin/model-headers"
+import { capacity } from "./overflow"
 
 const log = Log.create({ service: "llm" })
 export const OUTPUT_TOKEN_MAX = ProviderTransform.OUTPUT_TOKEN_MAX
@@ -516,14 +517,29 @@ const live: Layer.Layer<
           tools,
           system: isOpenaiOauth ? system : [],
         })
+        // 插件显式覆盖输出参数时保持固定；否则 routingOutputTokens 只是动态默认值，
+        // 最终 system/tools/插件内容变大后允许按统一容量函数再次缩减。
+        const pluginOutput = params.maxOutputTokens !== defaultMaxOutputTokens
+        const finalBudget = capacity({
+          cfg: latest,
+          model: input.model,
+          inputTokens: finalRequirements.inputTokens,
+          requiredOutputTokens: finalRequirements.outputTokens,
+          outputTokens: pluginOutput ? params.maxOutputTokens : defaultMaxOutputTokens,
+          fixedOutput: pluginOutput,
+        })
+        const finalOutput = pluginOutput
+          ? (params.maxOutputTokens ?? defaultMaxOutputTokens)
+          : finalBudget.effectiveOutputTokens
         yield* ModelRouting.validate(
           provider,
           latest,
           finalRequirements,
           `${input.model.providerID}::${encodeURIComponent(input.model.id)}`,
           input.routingAttempt.scope,
-          params.maxOutputTokens ?? defaultMaxOutputTokens,
+          finalOutput,
         )
+        if (!pluginOutput && params.maxOutputTokens !== undefined) params.maxOutputTokens = finalOutput
         input.routingAttempt.assert()
         input.routingAttempt.start()
       }
