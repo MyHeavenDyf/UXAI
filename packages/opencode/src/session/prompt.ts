@@ -1353,6 +1353,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             ModelRouting.isAuto(task.model)
               ? `${model.providerID}::${encodeURIComponent(model.id)}`
               : undefined,
+            undefined,
+            ModelRouting.isAuto(task.model),
           )
         : model
       const assistantMessage: MessageV2.Assistant = yield* sessions.updateMessage({
@@ -2660,7 +2662,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               (route) => {
                 routingPinnedScope = route.scope
               },
-              step === 1,
+              // 首轮、工具返回后的续跑、压缩续跑共用同一份有限健康恢复。
+              true,
             ),
           )
           if (autoSeed) autoExplored = true
