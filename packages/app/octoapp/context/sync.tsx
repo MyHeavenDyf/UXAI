@@ -1,4 +1,4 @@
-import { batch, createMemo, onCleanup } from "solid-js"
+import { batch, createEffect, createMemo, onCleanup, untrack } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { retry } from "@opencode-ai/core/util/retry"
@@ -12,9 +12,11 @@ import {
 import { useGlobalSync } from "./global-sync"
 import { useGlobalSDK } from "./global-sdk"
 import { useSDK } from "./sdk"
-import type { Message, Part } from "@opencode-ai/sdk/v2/client"
+import type { Message, Part, Session } from "@opencode-ai/sdk/v2/client"
 import { SESSION_CACHE_LIMIT, dropSessionCaches, pickSessionCacheEvictions } from "./global-sync/session-cache"
 import { diffs as list, message as clean } from "@/utils/diffs"
+import { createSessionMetaLoader } from "./global-sync/session-meta"
+import { createPerfLogger, disposePerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
 
 const SKIP_PARTS = new Set(["patch", "step-start", "step-finish"])
 
@@ -197,11 +199,25 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     const globalSync = useGlobalSync()
     const globalSDK = useGlobalSDK()
     const sdk = useSDK()
+    // 快照 client：sdk.client 是随 directory 变化的 getter，dispose 时必须释放创建 logger 的那一个。
+    const perfClient = sdk.client
+    const perf = createPerfLogger(perfClient, { directory: sdk.directory, identity: sdk.logIdentity })
 
     type Child = ReturnType<(typeof globalSync)["child"]>
     type Setter = Child[1]
 
+    // 首次渲染期 child() 会同步触发 onBootstrap,必须先同步上报活跃目录,
+    // 否则首条消息所在目录会被当成普通目录入队、排在后台补拉之后。
+    untrack(() => globalSync.setActiveDirectory(sdk.directory))
     const current = createMemo(() => globalSync.child(sdk.directory))
+    // 后续路由切换由 effect 跟进。
+    createEffect(() => {
+      globalSync.setActiveDirectory(sdk.directory)
+    })
+    onCleanup(() => {
+      globalSync.setActiveDirectory(undefined)
+      disposePerfLogger(perf)
+    })
     const target = (directory?: string) => {
       if (!directory || directory === sdk.directory) return current()
       return globalSync.child(directory)
@@ -220,6 +236,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       cursor: {} as Record<string, string | undefined>,
       complete: {} as Record<string, boolean>,
       loading: {} as Record<string, boolean>,
+      initial: {} as Record<string, number>,
     })
 
     const getSession = (sessionID: string) => {
@@ -228,6 +245,46 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       if (match.found) return store.session[match.index]
       return undefined
     }
+
+    const writeSession = (setStore: Setter, sessionID: string, data: Session) => {
+      setStore(
+        "session",
+        produce((draft) => {
+          const match = Binary.search(draft, sessionID, (s) => s.id)
+          if (match.found) {
+            draft[match.index] = data
+            return
+          }
+          draft.splice(match.index, 0, data)
+        }),
+      )
+    }
+
+    // Session 元数据唯一加载入口：store 命中直接返回，未命中按 directory+sessionID
+    // 合并 in-flight 请求并写回同一 Store，供页面 Resource 与 syncSession 共用。
+    const sessionMeta = createSessionMetaLoader({
+      read: (directory, sessionID) => {
+        const [store] = globalSync.child(directory, { bootstrap: false })
+        const match = Binary.search(store.session, sessionID, (s) => s.id)
+        return match.found ? store.session[match.index] : undefined
+      },
+      load: async (_directory, sessionID) => {
+        const response = await retry(() => sdk.client.session.get({ sessionID }))
+        return (response.data as Session | undefined) ?? undefined
+      },
+      apply: (directory, sessionID, session, canApply) => {
+        if (canApply && !canApply()) return
+        const [, setStore] = globalSync.child(directory)
+        writeSession(setStore, sessionID, session)
+      },
+      key: keyFor,
+    })
+
+    const loadSessionMeta = (
+      directory: string,
+      sessionID: string,
+      opts?: { force?: boolean; canApply?: () => boolean },
+    ) => sessionMeta.ensure(directory, sessionID, opts)
 
     const setOptimistic = (directory: string, sessionID: string, item: OptimisticItem) => {
       const key = keyFor(directory, sessionID)
@@ -289,6 +346,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             delete draft.cursor[key]
             delete draft.complete[key]
             delete draft.loading[key]
+            delete draft.initial[key]
           }
         }),
       )
@@ -330,13 +388,30 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       limit: number
       before?: string
     }) => {
+      const traceId = newPerfTraceId()
+      const startedAt = performance.now()
       const messages = await retry(() =>
-        input.client.session.messages({ sessionID: input.sessionID, limit: input.limit, before: input.before }),
+        input.client.session.messages(
+          { sessionID: input.sessionID, limit: input.limit, before: input.before },
+          { headers: { [PERF_TRACE_HEADER]: traceId } },
+        ),
       )
       const items = (messages.data ?? []).filter((x) => !!x?.info?.id)
       const session = items.map((x) => clean(x.info)).sort((a, b) => cmp(a.id, b.id))
       const part = items.map((message) => ({ id: message.info.id, part: sortParts(message.parts) }))
       const cursor = messages.response.headers.get("x-next-cursor") ?? undefined
+      const totalMs = Math.round((performance.now() - startedAt) * 10) / 10
+      perf.info(PERF_PREFIX.message, "request.complete", {
+        traceId,
+        status: messages.response.status,
+        totalDurationMs: totalMs,
+        resultCount: items.length,
+        limit: input.limit,
+        hasBefore: !!input.before,
+        hasMore: !!cursor,
+        trigger: input.before ? "history" : "session-open",
+      })
+      if (totalMs > 2000) perf.warn(PERF_PREFIX.slow, "message.request", { traceId, totalMs, resultCount: items.length })
       return {
         session,
         part,
@@ -432,7 +507,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         })
     }
 
-    async function syncSession(sessionID: string, opts?: { force?: boolean }) {
+    async function syncSession(sessionID: string, opts?: { force?: boolean; limit?: number }) {
       const directory = sdk.directory
       const client = sdk.client
       const [store, setStore] = globalSync.child(directory)
@@ -443,6 +518,12 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       const key = keyFor(directory, sessionID)
 
       touch(directory, setStore, sessionID)
+
+      // 真分页:首次同步可用小初始页(limit),记录到 meta.initial —— 后续无 limit 参数的
+      // force 重取(SSE 重连等)沿用该会话的初始页而非全局默认,防止分页会话被意外扩成 800。
+      if (opts?.limit !== undefined && meta.initial[key] === undefined) {
+        setMeta("initial", key, opts.limit)
+      }
 
       const seeded = getSessionPrefetch(directory, sessionID)
       if (seeded && store.message[sessionID] !== undefined && meta.limit[key] === undefined) {
@@ -473,26 +554,20 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         const cached = store.message[sessionID] !== undefined && meta.limit[key] !== undefined
         if (cached && hasSession && !opts?.force) return
 
-        // meta.limit 是上次 loadMessages 的快照,SSE 增长不更新它;
-        const limit = Math.max(meta.limit[key] ?? 0, initialMessagePageSize)
+        // meta.limit 是上次 loadMessages 的快照,SSE 增长不更新它;store 实际长度是当前
+        // 已加载量的真值(防历史 meta 快照偏低时 force 重取把 store 缩小——「对话清空」教训)。
+        // 初始页优先级:调用方显式 limit > 该会话首次记录的 meta.initial > 全局默认(800,非分页消费者)。
+        const limit = Math.max(
+          meta.limit[key] ?? 0,
+          store.message[sessionID]?.length ?? 0,
+          opts?.limit ?? meta.initial[key] ?? initialMessagePageSize,
+        )
         const sessionReq =
           hasSession && !opts?.force
             ? Promise.resolve()
-            : retry(() => client.session.get({ sessionID })).then((session) => {
-                if (!tracked(directory, sessionID)) return
-                const data = session.data
-                if (!data) return
-                setStore(
-                  "session",
-                  produce((draft) => {
-                    const match = Binary.search(draft, sessionID, (s) => s.id)
-                    if (match.found) {
-                      draft[match.index] = data
-                      return
-                    }
-                    draft.splice(match.index, 0, data)
-                  }),
-                )
+            : loadSessionMeta(directory, sessionID, {
+                force: opts?.force,
+                canApply: () => tracked(directory, sessionID),
               })
 
         const messagesReq =
@@ -515,8 +590,11 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     // 当前目录已跟踪的会话强制重同步——与手动刷新页面的恢复路径等价
     // (busy 会话有 merge 保护,streaming 内容不会被服务端快照覆盖)。
     // 首次连接时 seen 为空,天然空跑;与初始 sync 并发时由 runInflight 排队在其后串行执行。
+    // 服务端标记 resumed=true 时断连窗口事件已由 Last-Event-ID 增量补发,跳过强制重同步。
     const unsubReconnect = globalSDK.event.listen((evt) => {
       if (evt.details.type !== "server.connected") return
+      const properties = (evt.details as { properties?: { resumed?: unknown } }).properties
+      if (properties?.resumed === true) return
       const directory = sdk.directory
       for (const sessionID of [...(seen.get(directory) ?? [])]) {
         void syncSession(sessionID, { force: true })
@@ -545,6 +623,19 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       },
       session: {
         get: getSession,
+        // 轻量元数据加载：不触发消息分页，缓存命中直接返回，未命中与 syncSession 共用 in-flight。
+        ensure: async (sessionID: string, opts?: { force?: boolean }) => {
+          const directory = sdk.directory
+          const client = sdk.client
+          const [store, setStore] = globalSync.child(directory)
+          const match = Binary.search(store.session, sessionID, (s) => s.id)
+          if (match.found && !opts?.force) return store.session[match.index]
+          touch(directory, setStore, sessionID)
+          return loadSessionMeta(directory, sessionID, {
+            force: opts?.force,
+            canApply: () => tracked(directory, sessionID),
+          })
+        },
         optimistic: {
           add(input: { directory?: string; sessionID: string; message: Message; parts: Part[] }) {
             const directory = input.directory ?? sdk.directory
@@ -663,6 +754,11 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             })
           },
         },
+        synced(sessionID: string) {
+          const store = current()[0]
+          const key = keyFor(sdk.directory, sessionID)
+          return store.message[sessionID] !== undefined && meta.limit[key] !== undefined
+        },
         evict(sessionID: string, directory = sdk.directory) {
           const [, setStore] = globalSync.child(directory)
           seenFor(directory).delete(sessionID)
@@ -672,14 +768,33 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
           const directory = sdk.directory
           const client = sdk.client
           const [store, setStore] = globalSync.child(directory)
-          setStore("limit", (x) => x + count)
-          await client.session.list().then((x) => {
-            const sessions = (x.data ?? [])
-              .filter((s) => !!s?.id)
-              .sort((a, b) => cmp(a.id, b.id))
-              .slice(0, store.limit)
-            setStore("session", reconcile(sessions, { key: "id" }))
+          const traceId = newPerfTraceId()
+          const startedAt = performance.now()
+          perf.debug(PERF_PREFIX.session, "request.start", {
+            traceId,
+            directory,
+            trigger: "session-more",
+            count,
           })
+          setStore("limit", (x) => x + count)
+          await client.session
+            .list(undefined, { headers: { [PERF_TRACE_HEADER]: traceId } })
+            .then((x) => {
+              const sessions = (x.data ?? [])
+                .filter((s) => !!s?.id)
+                .sort((a, b) => cmp(a.id, b.id))
+                .slice(0, store.limit)
+              setStore("session", reconcile(sessions, { key: "id" }))
+              const totalMs = Math.round((performance.now() - startedAt) * 10) / 10
+              perf.info(PERF_PREFIX.session, "request.complete", {
+                traceId,
+                directory,
+                status: x.response.status,
+                totalDurationMs: totalMs,
+                resultCount: sessions.length,
+              })
+              if (totalMs > 500) perf.warn(PERF_PREFIX.slow, "session.request", { traceId, totalMs })
+            })
         },
         more: createMemo(() => current()[0].session.length >= current()[0].limit),
         archive: async (sessionID: string) => {

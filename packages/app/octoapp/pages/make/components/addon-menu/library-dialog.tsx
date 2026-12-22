@@ -28,6 +28,8 @@ interface PlatformAsset {
 export interface LibraryDialogProps {
   open: boolean
   productId?: number
+  /** 「产品资产」tab 不可用原因:有值时该 tab 置灰 + 原生 title hover 提示 */
+  productTabDisabledReason?: string
   selections: MenuSelection[]
   onSelect: (selection: MenuSelection) => void
   onDeselect: (selection: MenuSelection) => void
@@ -80,6 +82,12 @@ function LibraryDialogInner(props: LibraryDialogProps): JSX.Element {
   const base = import.meta.env.VITE_OCTO_BASE_URL || ""
   const allowedOrigin = base ? new URL(base).origin : ""
   const productSrc = base && props.productId ? `${base}/agentPage/asset-modal/${props.productId}?ts=${Date.now()}` : ""
+  const productTabDisabled = () => !!props.productTabDisabledReason
+
+  // 弹窗打开期间 reason 动态出现且当前在 product tab 时切回 platform(每次打开重新挂载默认 platform,正常路径不受影响)
+  createEffect(() => {
+    if (productTabDisabled() && tab() === "product") setTab("platform")
+  })
 
   const postToIframe = (iframe: HTMLIFrameElement | undefined, payload: unknown) => {
     if (tab() === "product") {
@@ -302,6 +310,8 @@ function LibraryDialogInner(props: LibraryDialogProps): JSX.Element {
             <button
               type="button"
               class={`library-dialog-tab ${tab() === "product" ? "library-dialog-tab--active" : ""}`}
+              disabled={productTabDisabled()}
+              title={props.productTabDisabledReason}
               onClick={() => setTab("product")}
             >
               产品资产
@@ -432,7 +442,7 @@ function LibraryDialogInner(props: LibraryDialogProps): JSX.Element {
             </Show>
             <Show when={productSrc} fallback={
               <div class="library-dialog-iframe" style={{ display: tab() === "product" ? "flex" : "none", "align-items": "center", "justify-content": "center", "font-size": "14px", color: "#777" }}>
-                请先选择关联产品的项目
+                {props.productTabDisabledReason ?? "请先选择关联产品的项目"}
               </div>
             }>
               <iframe

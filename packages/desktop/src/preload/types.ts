@@ -150,6 +150,8 @@ export type ElectronAPI = {
   finishAsr: (chunk?: ArrayBuffer) => Promise<void>
   onAsrResult: (cb: (event: AsrResultEvent) => void) => () => void
   openPath: (path: string, app?: string) => Promise<void>
+  /** 设备当前网卡 MAC 地址(个人助手 WS init 帧用):非回环网卡,macOS 优先 en0;拿不到返回 null */
+  getMacAddress: () => Promise<string | null>
   /**
    * fastui 预览(SPEC-DES-004):卡片只记产物,点击时当场给地址 —— 服务活着且应答就复用,
    * 否则当场挑端口起服务。产物名缺省用于老卡片(对话里只有一个工程时才能确定)。
@@ -255,7 +257,8 @@ export type ElectronAPI = {
   getSkillsConfig: () => Promise<SkillsConfig>
   setSkillsConfig: (config: SkillsConfig) => Promise<void>
   /** 设置-MCP 页:写全局配置文件的 mcp 段(jsonc 保留注释,内置名单拒改);生效需随后 global.dispose */
-  mcpConfigWrite: (input: McpConfigWriteInput) => Promise<void>
+  /** 可选:打包流水线的注入块可能已提供该实现,preload 侧按需兜底补齐 */
+  mcpConfigWrite?: (input: McpConfigWriteInput) => Promise<void>
   getSkillConfig: () => Promise<SkillConfig>
   setSkillConfig: (config: SkillConfig) => Promise<void>
   getSkillContent: (skillName: string) => Promise<SkillContentResponse>

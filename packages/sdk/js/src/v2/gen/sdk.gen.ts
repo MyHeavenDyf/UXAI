@@ -119,9 +119,19 @@ import type {
   McpRemoteConfig,
   McpStatusResponses,
   MemoryClearResponses,
+  MemoryCreateErrors,
+  MemoryCreateResponses,
   MemoryListResponses,
   MemoryRemoveErrors,
   MemoryRemoveResponses,
+  MemoryUpdateErrors,
+  MemoryUpdateResponses,
+  ModelStatusGetErrors,
+  ModelStatusGetResponses,
+  ModelStatusListResponses,
+  ModelStatusRefresh,
+  ModelStatusRefreshErrors,
+  ModelStatusRefreshResponses,
   OutputFormat,
   Part as Part2,
   PartDeleteErrors,
@@ -187,6 +197,9 @@ import type {
   ScheduleRunNowResponses,
   ScheduleSetEnabledErrors,
   ScheduleSetEnabledResponses,
+  ScheduleUpdateErrors,
+  ScheduleUpdatePayload,
+  ScheduleUpdateResponses,
   SessionAbortErrors,
   SessionAbortResponses,
   SessionChildrenErrors,
@@ -292,6 +305,8 @@ import type {
   StudioHistoryRevisionResponses,
   StudioHistorySnapshotErrors,
   StudioHistorySnapshotResponses,
+  StudioLayerDecomposeCreateErrors,
+  StudioLayerDecomposeCreateResponses,
   StudioPromptExpansionsCancelErrors,
   StudioPromptExpansionsCancelResponses,
   StudioPromptExpansionsCreateErrors,
@@ -2799,7 +2814,7 @@ export class Memory extends HeyApiClient {
   /**
    * Clear memories
    *
-   * Delete all memory topics of the current project scope (default) or the personal cross-project scope (scope=personal). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors — data may remain. Callers must treat false as failure.
+   * Delete all memory topics of the current project scope (default) or the personal cross-project scope (scope=personal). Returns true on success; returns false (HTTP 200) when clearing failed, e.g. on storage IO errors or when another process held the storage lock until the timeout — data may remain. Callers must treat false as failure.
    */
   public clear<ThrowOnError extends boolean = false>(
     parameters?: {
@@ -2831,13 +2846,13 @@ export class Memory extends HeyApiClient {
   /**
    * List memories
    *
-   * List all auto-extracted memories for the current project scope (default) or the personal cross-project scope (scope=personal), sorted by update time. Secrets are redacted.
+   * List memories sorted by update time: the current project scope (default), the personal cross-project scope (scope=personal), or both merged (scope=all). Secrets are redacted.
    */
   public list<ThrowOnError extends boolean = false>(
     parameters?: {
       directory?: string
       workspace?: string
-      scope?: "project" | "personal"
+      scope?: "project" | "personal" | "all"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2857,6 +2872,53 @@ export class Memory extends HeyApiClient {
       url: "/memory",
       ...options,
       ...params,
+    })
+  }
+
+  /**
+   * Create a memory
+   *
+   * Create a memory manually (origin=user, protected from later automatic updates and deletion). scope selects the target scope: the current project (default) or the personal cross-project scope.
+   */
+  public create<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      title?: string
+      content?: string
+      type?: string
+      source?: string
+      session_id?: string
+      scope?: "project" | "personal"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "title" },
+            { in: "body", key: "content" },
+            { in: "body", key: "type" },
+            { in: "body", key: "source" },
+            { in: "body", key: "session_id" },
+            { in: "body", key: "scope" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<MemoryCreateResponses, MemoryCreateErrors, ThrowOnError>({
+      url: "/memory",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 
@@ -2891,6 +2953,65 @@ export class Memory extends HeyApiClient {
       url: "/memory/topic/{topic}",
       ...options,
       ...params,
+    })
+  }
+
+  /**
+   * Update a memory
+   *
+   * Update the title, content, type, source or linked session of a memory in the given scope (default: current project). The saved memory becomes user-protected. A different body scope moves the memory to that scope.
+   */
+  public update<ThrowOnError extends boolean = false>(
+    parameters: {
+      topic: string
+      directory?: string
+      workspace?: string
+      query_scope?: "project" | "personal"
+      title?: string
+      content?: string
+      type?: string
+      source?: string
+      session_id?: string
+      body_scope?: "project" | "personal"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "topic" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            {
+              in: "query",
+              key: "query_scope",
+              map: "scope",
+            },
+            { in: "body", key: "title" },
+            { in: "body", key: "content" },
+            { in: "body", key: "type" },
+            { in: "body", key: "source" },
+            { in: "body", key: "session_id" },
+            {
+              in: "body",
+              key: "body_scope",
+              map: "scope",
+            },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<MemoryUpdateResponses, MemoryUpdateErrors, ThrowOnError>({
+      url: "/memory/topic/{topic}",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 }
@@ -3167,6 +3288,107 @@ export class Mcp extends HeyApiClient {
   private _auth?: Auth2
   get auth(): Auth2 {
     return (this._auth ??= new Auth2({ client: this.client }))
+  }
+}
+
+export class ModelStatus extends HeyApiClient {
+  /**
+   * List model status
+   *
+   * Status of every configured model: local usage plus the latest provider health check.
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<ModelStatusListResponses, unknown, ThrowOnError>({
+      url: "/model-status",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Get model status
+   *
+   * Status of a single model. The modelKey path segment must be URL encoded.
+   */
+  public get<ThrowOnError extends boolean = false>(
+    parameters: {
+      modelKey: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "modelKey" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<ModelStatusGetResponses, ModelStatusGetErrors, ThrowOnError>({
+      url: "/model-status/{modelKey}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Refresh model status
+   *
+   * Trigger provider health probes. In-flight probes are reused, never duplicated.
+   */
+  public refresh<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      modelStatusRefresh?: ModelStatusRefresh
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "modelStatusRefresh", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<ModelStatusRefreshResponses, ModelStatusRefreshErrors, ThrowOnError>({
+      url: "/model-status/refresh",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
   }
 }
 
@@ -4601,9 +4823,11 @@ export class Session2 extends HeyApiClient {
       workspace?: string
       messageID?: string
       model?: {
+        candidates?: Array<string>
         providerID: string
         modelID: string
       }
+      autoCandidates?: Array<string>
       agent?: string
       noReply?: boolean
       tools?: {
@@ -4629,6 +4853,7 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "messageID" },
             { in: "body", key: "model" },
+            { in: "body", key: "autoCandidates" },
             { in: "body", key: "agent" },
             { in: "body", key: "noReply" },
             { in: "body", key: "tools" },
@@ -4773,6 +4998,7 @@ export class Session2 extends HeyApiClient {
       directory?: string
       workspace?: string
       messageID?: string
+      title?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4785,6 +5011,7 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "body", key: "messageID" },
+            { in: "body", key: "title" },
           ],
         },
       ],
@@ -4953,6 +5180,9 @@ export class Session2 extends HeyApiClient {
       providerID?: string
       modelID?: string
       auto?: boolean
+      candidates?: Array<string>
+      autoCandidates?: Array<string>
+      variant?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4967,6 +5197,9 @@ export class Session2 extends HeyApiClient {
             { in: "body", key: "providerID" },
             { in: "body", key: "modelID" },
             { in: "body", key: "auto" },
+            { in: "body", key: "candidates" },
+            { in: "body", key: "autoCandidates" },
+            { in: "body", key: "variant" },
           ],
         },
       ],
@@ -4995,9 +5228,11 @@ export class Session2 extends HeyApiClient {
       workspace?: string
       messageID?: string
       model?: {
+        candidates?: Array<string>
         providerID: string
         modelID: string
       }
+      autoCandidates?: Array<string>
       agent?: string
       noReply?: boolean
       tools?: {
@@ -5023,6 +5258,7 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "messageID" },
             { in: "body", key: "model" },
+            { in: "body", key: "autoCandidates" },
             { in: "body", key: "agent" },
             { in: "body", key: "noReply" },
             { in: "body", key: "tools" },
@@ -5060,6 +5296,8 @@ export class Session2 extends HeyApiClient {
       messageID?: string
       agent?: string
       model?: string
+      candidates?: Array<string>
+      autoCandidates?: Array<string>
       arguments?: string
       command?: string
       variant?: string
@@ -5088,6 +5326,8 @@ export class Session2 extends HeyApiClient {
             { in: "body", key: "messageID" },
             { in: "body", key: "agent" },
             { in: "body", key: "model" },
+            { in: "body", key: "candidates" },
+            { in: "body", key: "autoCandidates" },
             { in: "body", key: "arguments" },
             { in: "body", key: "command" },
             { in: "body", key: "variant" },
@@ -5121,6 +5361,7 @@ export class Session2 extends HeyApiClient {
       messageID?: string
       agent?: string
       model?: {
+        candidates?: Array<string>
         providerID: string
         modelID: string
       }
@@ -6558,6 +6799,7 @@ export class Board extends HeyApiClient {
       submissionID?: string
       generationID?: string
       mediaID?: string
+      styleTemplate?: unknown
       position?: {
         x: number
         y: number
@@ -6584,6 +6826,7 @@ export class Board extends HeyApiClient {
             { in: "body", key: "submissionID" },
             { in: "body", key: "generationID" },
             { in: "body", key: "mediaID" },
+            { in: "body", key: "styleTemplate" },
             { in: "body", key: "position" },
             { in: "body", key: "assets" },
           ],
@@ -6917,6 +7160,51 @@ export class PromptGen extends HeyApiClient {
       ThrowOnError
     >({
       url: "/studio/prompt-gen",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
+export class LayerDecompose extends HeyApiClient {
+  /**
+   * Decompose an image into layers
+   *
+   * Creates a layer decomposition task for a single image, waits for it to finish, and returns the base image and the layers.
+   */
+  public create<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      image?: string
+      resolution?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "image" },
+            { in: "body", key: "resolution" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      StudioLayerDecomposeCreateResponses,
+      StudioLayerDecomposeCreateErrors,
+      ThrowOnError
+    >({
+      url: "/studio/layer-decompose",
       ...options,
       ...params,
       headers: {
@@ -7858,6 +8146,11 @@ export class Studio2 extends HeyApiClient {
     return (this._promptGen ??= new PromptGen({ client: this.client }))
   }
 
+  private _layerDecompose?: LayerDecompose
+  get layerDecompose(): LayerDecompose {
+    return (this._layerDecompose ??= new LayerDecompose({ client: this.client }))
+  }
+
   private _styleDescriptionGen?: StyleDescriptionGen
   get styleDescriptionGen(): StyleDescriptionGen {
     return (this._styleDescriptionGen ??= new StyleDescriptionGen({ client: this.client }))
@@ -8522,6 +8815,45 @@ export class Schedule extends HeyApiClient {
       ...params,
     })
   }
+
+  /**
+   * Update a scheduled task
+   *
+   * Partially update a scheduled task. Absent fields keep their stored values; spec fields merge with the stored spec. next_run_at is recomputed from the merged schedule (status untouched — use the status endpoint).
+   */
+  public update<ThrowOnError extends boolean = false>(
+    parameters: {
+      id: string
+      directory?: string
+      workspace?: string
+      scheduleUpdatePayload?: ScheduleUpdatePayload
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "id" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "scheduleUpdatePayload", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).patch<ScheduleUpdateResponses, ScheduleUpdateErrors, ThrowOnError>({
+      url: "/schedule/{id}",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
 }
 
 export class OpencodeClient extends HeyApiClient {
@@ -8630,6 +8962,11 @@ export class OpencodeClient extends HeyApiClient {
   private _mcp?: Mcp
   get mcp(): Mcp {
     return (this._mcp ??= new Mcp({ client: this.client }))
+  }
+
+  private _modelStatus?: ModelStatus
+  get modelStatus(): ModelStatus {
+    return (this._modelStatus ??= new ModelStatus({ client: this.client }))
   }
 
   private _project?: Project

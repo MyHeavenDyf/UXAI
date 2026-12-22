@@ -1048,6 +1048,16 @@
   color: #0a59f7;
 }
 
+/* 产品资产 tab 禁用(无产品/非桌面端):置灰 + hover 显示原生 title 提示 */
+.library-dialog-tab:disabled {
+  color: rgba(0, 0, 0, 0.25);
+  cursor: not-allowed;
+}
+
+.library-dialog-tab:disabled:hover {
+  background: none;
+}
+
 .library-dialog-tabrow-spacer {
   flex: 1 1 auto;
 }

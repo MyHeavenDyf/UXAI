@@ -109,6 +109,9 @@ export class RejectedError extends Schema.TaggedErrorClass<RejectedError>()("Que
 interface PendingEntry {
   info: Request
   deferred: Deferred.Deferred<ReadonlyArray<Answer>, RejectedError>
+  /** 显式应答路径(reply/reject)置位;被中断(超时/停止/实例释放)时保持
+   *  false,ask 收尾据此补发 rejected,让客户端撤掉已渲染的答题弹框。 */
+  settled: boolean
 }
 
 interface State {
@@ -169,7 +172,8 @@ export const layer = Layer.effect(
         questions: input.questions,
         tool: input.tool,
       })
-      pending.set(id, { info, deferred })
+      const entry: PendingEntry = { info, deferred, settled: false }
+      pending.set(id, entry)
       trackPendingAsk(id, {
         directory: yield* InstanceState.directory,
         project: (yield* InstanceState.context).project.id,
@@ -180,9 +184,16 @@ export const layer = Layer.effect(
 
       return yield* Effect.ensuring(
         Deferred.await(deferred),
-        Effect.sync(() => {
+        Effect.gen(function* () {
           pending.delete(id)
           untrackPendingAsk(id)
+          // 被中断而非正常应答:广播 rejected 撤掉客户端答题弹框(同
+          // Permission.ask 的中断补发,reducer 幂等删除)
+          if (entry.settled) return
+          yield* bus.publish(Event.Rejected, {
+            sessionID: info.sessionID,
+            requestID: id,
+          })
         }),
       )
     })
@@ -197,6 +208,7 @@ export const layer = Layer.effect(
         log.warn("reply for unknown request", { requestID: input.requestID })
         return
       }
+      existing.settled = true
       pending.delete(input.requestID)
       log.info("replied", { requestID: input.requestID, answers: input.answers })
       yield* bus.publish(Event.Replied, {
@@ -214,6 +226,7 @@ export const layer = Layer.effect(
         log.warn("reject for unknown request", { requestID })
         return
       }
+      existing.settled = true
       pending.delete(requestID)
       log.info("rejected", { requestID })
       yield* bus.publish(Event.Rejected, {

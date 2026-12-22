@@ -91,6 +91,7 @@ export function ResultViewer(props: {
   fileDropDivider?: HTMLDivElement
   onViewModeChange: (mode: "tabs" | "files" | "plan") => void
   onAddArtifactToSession?: (file: ArtifactFile) => void
+  onAddArtifactToNewSession?: (file: ArtifactFile) => void
   onRemoveAttachmentsByPath?: (paths: string[]) => void
   onRenameTabByPath?: (oldPath: string, newPath: string, newTitle: string) => void
   onRenameAttachmentPath?: (oldPath: string, newPath: string, newFilename: string) => void
@@ -573,6 +574,7 @@ const applyInspectOverrides = async (tabId: string, overrides: Array<{ elementId
             refreshKey={props.filesRefreshKey ?? 0}
             onOpenFile={handleOpenArtifactFile}
             onAddToSession={props.onAddArtifactToSession}
+            onAddToNewSession={props.onAddArtifactToNewSession}
             onCloseTabsByPath={handleCloseTabsByPath}
             onRemoveAttachmentsByPath={props.onRemoveAttachmentsByPath}
             onFilesRefresh={props.onFilesRefresh}

@@ -30,6 +30,19 @@ describe("Agent MCP Binding", () => {
         }
       }
     })
+
+    test("direct-pass whitelist only contains registered builtin servers", () => {
+      for (const name of BuiltinMCP.BUILTIN_DIRECT_MCP) {
+        expect(BuiltinMCP.BUILTIN_MCP_KEYS.has(name)).toBe(true)
+      }
+    })
+
+    test("direct-pass whitelist keys match the tool key prefix convention", () => {
+      // 工具 key 形如 {sanitizedServerName}_{toolName},连字符保留
+      const key = "octo-d2c_get_design_data"
+      expect([...BuiltinMCP.BUILTIN_DIRECT_MCP].some((name) => key.startsWith(sanitize(name) + "_"))).toBe(true)
+      expect([...BuiltinMCP.BUILTIN_DIRECT_MCP].some((name) => "uxr-tool_run_usability_analysis".startsWith(sanitize(name) + "_"))).toBe(false)
+    })
   })
 
   describe("Tool Key Filtering Logic", () => {

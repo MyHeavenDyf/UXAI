@@ -75,6 +75,7 @@ function stubOps(opts?: { onPrompt?: (input: SessionPrompt.PromptInput) => void;
   return {
     cancel: () => Effect.void,
     resolvePromptParts: (template) => Effect.succeed([{ type: "text" as const, text: template }]),
+    autoCandidates: () => Effect.succeed(undefined),
     prompt: (input) =>
       Effect.sync(() => {
         opts?.onPrompt?.(input)
@@ -191,6 +192,152 @@ describe("tool.task", () => {
     },
   )
 
+  it.instance(
+    "execute passes inherited Auto candidates to child prompts without history lookup",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        const seen: SessionPrompt.PromptInput[] = []
+        let historyCalls = 0
+        const promptOps = {
+          ...stubOps({ onPrompt: (input) => seen.push(input) }),
+          autoCandidates: () => {
+            historyCalls++
+            return Effect.succeed(["history/model"])
+          },
+        } satisfies TaskPromptOps
+
+        const exec = (subagent_type: string, extra?: Record<string, unknown>) =>
+          def.execute(
+            {
+              description: "inspect",
+              prompt: "look into the cache key path",
+              subagent_type,
+            },
+            {
+              sessionID: chat.id,
+              messageID: assistant.id,
+              agent: "build",
+              abort: new AbortController().signal,
+              extra: { promptOps, bypassAgentCheck: true, ...extra },
+              messages: [],
+              metadata: () => Effect.void,
+              ask: () => Effect.void,
+            },
+          )
+
+        yield* exec("auto_agent", { autoCandidates: ["test/test-model"] })
+        yield* exec("manual_agent", { autoCandidates: ["test/test-model"] })
+        yield* exec("auto_agent", { autoCandidates: [] })
+        expect(historyCalls).toBe(0)
+        expect(seen[0]?.model).toEqual({
+          providerID: ProviderID.make("auto"),
+          modelID: ModelID.make("auto"),
+          candidates: ["test/test-model"],
+        })
+        expect(seen[0]?.autoCandidates).toEqual(["test/test-model"])
+        expect(seen[1]?.model).toEqual({
+          providerID: ProviderID.make("test"),
+          modelID: ModelID.make("test-model-2"),
+        })
+        expect(seen[1]?.autoCandidates).toEqual(["test/test-model"])
+        expect(seen[2]?.model).toEqual({
+          providerID: ProviderID.make("auto"),
+          modelID: ModelID.make("auto"),
+          candidates: [],
+        })
+        expect(seen[2]?.autoCandidates).toEqual([])
+
+        yield* exec("manual_agent")
+        expect(historyCalls).toBe(0)
+        expect(seen[3]?.autoCandidates).toBeUndefined()
+
+        yield* exec("auto_agent")
+        expect(historyCalls).toBe(1)
+        expect(seen[4]?.model).toMatchObject({ candidates: ["history/model"] })
+        expect(seen[4]?.autoCandidates).toEqual(["history/model"])
+      }),
+    {
+      config: {
+        agent: {
+          auto_agent: { model: "auto/auto", mode: "subagent" },
+          manual_agent: { model: "test/test-model-2", mode: "subagent" },
+        },
+      },
+    },
+  )
+
+  it.instance(
+    "concurrent child executions keep independent inherited Auto candidate snapshots",
+    () =>
+      Effect.gen(function* () {
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        const seen = new Map<string, SessionPrompt.PromptInput>()
+        let historyCalls = 0
+        const promptOps = {
+          ...stubOps({
+            onPrompt: (input) => {
+              const part = input.parts[0]
+              if (part?.type === "text") seen.set(part.text, input)
+            },
+          }),
+          autoCandidates: () => {
+            historyCalls++
+            return Effect.succeed(["history/model"])
+          },
+        } satisfies TaskPromptOps
+
+        const exec = (prompt: string, autoCandidates: string[]) =>
+          def.execute(
+            {
+              description: prompt,
+              prompt,
+              subagent_type: "auto_agent",
+            },
+            {
+              sessionID: chat.id,
+              messageID: assistant.id,
+              agent: "build",
+              abort: new AbortController().signal,
+              extra: { promptOps, bypassAgentCheck: true, autoCandidates },
+              messages: [],
+              metadata: () => Effect.void,
+              ask: () => Effect.void,
+            },
+          )
+
+        yield* Effect.all(
+          [exec("first", ["test/test-model"]), exec("second", ["test/test-model-2"])],
+          { concurrency: "unbounded" },
+        )
+        expect(historyCalls).toBe(0)
+        expect(seen.get("first")?.autoCandidates).toEqual(["test/test-model"])
+        expect(seen.get("first")?.model).toEqual({
+          providerID: ProviderID.make("auto"),
+          modelID: ModelID.make("auto"),
+          candidates: ["test/test-model"],
+        })
+        expect(seen.get("second")?.autoCandidates).toEqual(["test/test-model-2"])
+        expect(seen.get("second")?.model).toEqual({
+          providerID: ProviderID.make("auto"),
+          modelID: ModelID.make("auto"),
+          candidates: ["test/test-model-2"],
+        })
+      }),
+    {
+      config: {
+        agent: {
+          auto_agent: { model: "auto/auto", mode: "subagent" },
+        },
+      },
+    },
+  )
+
   it.instance("execute resumes an existing task session from task_id", () =>
     Effect.gen(function* () {
       const sessions = yield* Session.Service
@@ -289,6 +436,7 @@ describe("tool.task", () => {
             cancelled.resolve(sessionID)
           }),
         resolvePromptParts: (template) => Effect.succeed([{ type: "text" as const, text: template }]),
+        autoCandidates: () => Effect.succeed(undefined),
         prompt: (input) =>
           Effect.promise(() => {
             ready.resolve(input)

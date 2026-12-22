@@ -1,7 +1,18 @@
 import { APICallError } from "ai"
+import { ModelStatusClassify } from "@/model-status/classify"
 import { STATUS_CODES } from "http"
 import { iife } from "@/util/iife"
 import type { ProviderID } from "./schema"
+
+/** One classification source for Provider, session errors and model status. */
+export function isStreamIncomplete(error: unknown) {
+  return ModelStatusClassify.classify(ModelStatusClassify.extract(error)).kind === "stream_incomplete"
+}
+
+/** Cancellation may be nested in a provider wrapper (e.g. 503 -> AbortError). */
+export function isCancelled(error: unknown) {
+  return ModelStatusClassify.classify(ModelStatusClassify.extract(error)).kind === "ignore"
+}
 
 // Adapted from overflow detection patterns in:
 // https://github.com/badlogic/pi-mono/blob/main/packages/ai/src/utils/overflow.ts

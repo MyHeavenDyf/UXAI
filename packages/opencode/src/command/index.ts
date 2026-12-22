@@ -1,5 +1,6 @@
 import { BusEvent } from "@/bus/bus-event"
 import { InstanceState } from "@/effect/instance-state"
+import { elapsedMs, PerfPrefix, perfInfo } from "@/util/perf"
 import { EffectBridge } from "@/effect/bridge"
 import type { InstanceContext } from "@/project/instance"
 import { SessionID, MessageID } from "@/session/schema"
@@ -80,6 +81,7 @@ export const layer = Layer.effect(
     const skill = yield* Skill.Service
 
     const init = Effect.fn("Command.state")(function* (ctx: InstanceContext) {
+      const startedAt = performance.now()
       const cfg = yield* config.get()
       const bridge = yield* EffectBridge.make()
       const commands: Record<string, Info> = {}
@@ -194,6 +196,11 @@ export const layer = Layer.effect(
         }
       }
 
+      perfInfo(PerfPrefix.command, "build.complete", {
+        directory: ctx.directory,
+        durationMs: elapsedMs(startedAt),
+        count: Object.keys(commands).length,
+      })
       return {
         commands,
       }
@@ -214,7 +221,9 @@ export const layer = Layer.effect(
     // Command.state 把 skill.all() 的结果缓存为 slash command,
     // skill 列表变化时必须同步刷新所有 directory,否则旧 skill 命令残留 / 新 skill 命令缺失。
     const refresh = Effect.fn("Command.refresh")(function* () {
+      const startedAt = performance.now()
       yield* InstanceState.invalidateAll(state)
+      perfInfo(PerfPrefix.command, "refresh.complete", { durationMs: elapsedMs(startedAt) })
     })
 
     return Service.of({ get, list, refresh })

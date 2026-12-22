@@ -36,7 +36,8 @@ function templateTypeLabel(item: StudioStyleTemplateListItem) {
 
 export function StudioStyleTemplateMenu(props: {
   canCreateTemplate: boolean
-  onCreateTemplate: () => void
+  selectionOnly?: boolean
+  onCreateTemplate?: () => void
   onListTemplates?: (input: StudioStyleTemplateListInput) => Promise<StudioStyleTemplateListResult>
   onSelectTemplate?: (item: StudioStyleTemplateListItem) => void
   onEditTemplate?: (item: StudioStyleTemplateListItem) => void
@@ -137,8 +138,8 @@ export function StudioStyleTemplateMenu(props: {
             我的模板
           </button>
         </div>
-        <Show when={props.canCreateTemplate}>
-          <button type="button" class="studio-style-template-create" onClick={() => { tracker.interaction({ module: "studio", name: "style-template-create" }); props.onCreateTemplate() }}>
+        <Show when={props.canCreateTemplate && !props.selectionOnly}>
+          <button type="button" class="studio-style-template-create" onClick={() => { tracker.interaction({ module: "studio", name: "style-template-create" }); props.onCreateTemplate?.() }}>
             <span class="studio-style-template-create-plus" aria-hidden="true" />
             <span>创建模板</span>
           </button>
@@ -160,7 +161,7 @@ export function StudioStyleTemplateMenu(props: {
               {(item) => {
                 const editing = () => props.editingTemplateIDs?.includes(item.idx) ?? false
                 return (
-                  <div class="studio-style-template-card" classList={{ editable: section() === "mine" }}>
+                  <div class="studio-style-template-card" classList={{ editable: section() === "mine" && !props.selectionOnly }}>
                     <button
                       type="button"
                       class="studio-style-template-card-select"
@@ -186,7 +187,7 @@ export function StudioStyleTemplateMenu(props: {
                         {item.title}
                       </div>
                     </button>
-                    <Show when={section() === "mine"}>
+                    <Show when={section() === "mine" && !props.selectionOnly}>
                       <div class="studio-style-template-card-actions">
                         <Tooltip
                           placement="top"

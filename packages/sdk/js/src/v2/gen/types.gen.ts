@@ -5,13 +5,6 @@ export type ClientOptions = {
 }
 
 export type Event =
-  | EventSkillUsed
-  | EventTuiPromptAppend
-  | EventTuiCommandExecute
-  | EventTuiToastShow1
-  | EventTuiSessionSelect
-  | EventServerConnected
-  | EventGlobalDisposed
   | EventServerInstanceDisposed
   | EventFileEdited
   | EventFileWatcherUpdated
@@ -24,6 +17,12 @@ export type Event =
   | EventSessionError
   | EventInstallationUpdated
   | EventInstallationUpdateAvailable
+  | EventProviderUpdated
+  | EventSkillUsed
+  | EventModelStatusUpdated
+  | EventModelStatusSnapshot
+  | EventModelStatusCheckStarted
+  | EventModelStatusCheckCompleted
   | EventQuestionAsked
   | EventQuestionReplied
   | EventQuestionRejected
@@ -34,6 +33,10 @@ export type Event =
   | EventSessionCompactionEstimated
   | EventScheduleRunStarted
   | EventScheduleRunFinished
+  | EventTuiPromptAppend
+  | EventTuiCommandExecute
+  | EventTuiToastShow1
+  | EventTuiSessionSelect
   | EventMcpToolsChanged
   | EventMcpBrowserOpenFailed
   | EventCommandExecuted
@@ -82,8 +85,11 @@ export type Event =
   | EventSessionNextCompactionDelta
   | EventSessionNextCompactionEnded
   | EventScheduleCreated
+  | EventScheduleUpdated
   | EventScheduleDeleted
   | EventSchedulePaused
+  | EventServerConnected
+  | EventGlobalDisposed
 
 export type OAuth = {
   type: "oauth"
@@ -109,61 +115,6 @@ export type WellKnownAuth = {
 }
 
 export type Auth = OAuth | ApiAuth | WellKnownAuth
-
-export type EventTuiPromptAppend = {
-  id: string
-  type: "tui.prompt.append"
-  properties: {
-    text: string
-  }
-}
-
-export type EventTuiCommandExecute = {
-  id: string
-  type: "tui.command.execute"
-  properties: {
-    command:
-      | "session.list"
-      | "session.new"
-      | "session.share"
-      | "session.interrupt"
-      | "session.compact"
-      | "session.page.up"
-      | "session.page.down"
-      | "session.line.up"
-      | "session.line.down"
-      | "session.half.page.up"
-      | "session.half.page.down"
-      | "session.first"
-      | "session.last"
-      | "prompt.clear"
-      | "prompt.submit"
-      | "agent.cycle"
-      | string
-  }
-}
-
-export type EventTuiToastShow = {
-  id: string
-  type: "tui.toast.show"
-  properties: {
-    title?: string
-    message: string
-    variant: "info" | "success" | "warning" | "error"
-    duration?: number
-  }
-}
-
-export type EventTuiSessionSelect = {
-  id: string
-  type: "tui.session.select"
-  properties: {
-    /**
-     * Session ID to navigate to
-     */
-    sessionID: string
-  }
-}
 
 export type PermissionRequest = {
   id: string
@@ -254,6 +205,57 @@ export type ApiError = {
       [key: string]: string
     }
   }
+}
+
+export type StreamIncompleteError = {
+  name: "StreamIncompleteError"
+  data: {
+    message: string
+  }
+}
+
+export type ModelStatus = {
+  modelKey: string
+  providerId: string
+  providerInstanceId: string
+  modelId: string
+  availability: "available" | "busy" | "unavailable" | "unknown"
+  activeRequests: number
+  queuedRequests: number
+  checkedAt: number
+  updatedAt: number
+  latencyMs?: number
+  reasonCode?:
+    | "IDLE"
+    | "LOCAL_REQUEST_ACTIVE"
+    | "LOCAL_REQUEST_QUEUED"
+    | "PROVIDER_BUSY"
+    | "PROVIDER_RATE_LIMITED"
+    | "HIGH_LATENCY"
+    | "AUTH_FAILED"
+    | "QUOTA_EXHAUSTED"
+    | "MODEL_NOT_FOUND"
+    | "MODEL_ACCESS_DENIED"
+    | "MODEL_NOT_LISTED"
+    | "LOCAL_SPEED_SLOW"
+    | "LOCAL_INFLIGHT_SLOW"
+    | "PROVIDER_UNAVAILABLE"
+    | "NETWORK_ERROR"
+    | "STREAM_INCOMPLETE"
+    | "REQUEST_TIMEOUT"
+    | "PROVIDER_ERROR_TRANSIENT"
+    | "CHECKING"
+    | "STATUS_STALE"
+    | "STATUS_UNKNOWN"
+  reason?: string
+  retryAfter?: number
+  source: "provider_api" | "runtime" | "inference" | "mixed"
+  healthConfidence?: "high" | "medium" | "low"
+  performanceConfidence?: "unknown" | "low" | "medium" | "high"
+  speed?: "unknown" | "normal" | "slow"
+  speedDetail?: string
+  inflightWaitMs?: number
+  sequence: number
 }
 
 export type QuestionOption = {
@@ -347,6 +349,61 @@ export type SessionStatus =
       type: "busy"
     }
 
+export type EventTuiPromptAppend = {
+  id: string
+  type: "tui.prompt.append"
+  properties: {
+    text: string
+  }
+}
+
+export type EventTuiCommandExecute = {
+  id: string
+  type: "tui.command.execute"
+  properties: {
+    command:
+      | "session.list"
+      | "session.new"
+      | "session.share"
+      | "session.interrupt"
+      | "session.compact"
+      | "session.page.up"
+      | "session.page.down"
+      | "session.line.up"
+      | "session.line.down"
+      | "session.half.page.up"
+      | "session.half.page.down"
+      | "session.first"
+      | "session.last"
+      | "prompt.clear"
+      | "prompt.submit"
+      | "agent.cycle"
+      | string
+  }
+}
+
+export type EventTuiToastShow = {
+  id: string
+  type: "tui.toast.show"
+  properties: {
+    title?: string
+    message: string
+    variant: "info" | "success" | "warning" | "error"
+    duration?: number
+  }
+}
+
+export type EventTuiSessionSelect = {
+  id: string
+  type: "tui.session.select"
+  properties: {
+    /**
+     * Session ID to navigate to
+     */
+    sessionID: string
+  }
+}
+
 export type Project = {
   id: string
   worktree: string
@@ -415,6 +472,8 @@ export type UserMessage = {
     providerID: string
     modelID: string
     variant?: string
+    candidates?: Array<string>
+    autoCandidates?: Array<string>
   }
   system?: string
   tools?: {
@@ -439,6 +498,7 @@ export type AssistantMessage = {
     | ContextOverflowError
     | ContentFilterError
     | ApiError
+    | StreamIncompleteError
   parentID: string
   modelID: string
   providerID: string
@@ -496,6 +556,7 @@ export type SubtaskPart = {
     providerID: string
     modelID: string
   }
+  autoCandidates?: Array<string>
   command?: string
 }
 
@@ -752,6 +813,7 @@ export type Session = {
   directory: string
   path?: string
   parentID?: string
+  forkedFrom?: string
   summary?: {
     additions: number
     deletions: number
@@ -856,13 +918,6 @@ export type GlobalEvent = {
   project?: string
   workspace?: string
   payload:
-    | EventSkillUsed
-    | EventTuiPromptAppend
-    | EventTuiCommandExecute
-    | EventTuiToastShow
-    | EventTuiSessionSelect
-    | EventServerConnected
-    | EventGlobalDisposed
     | EventServerInstanceDisposed
     | EventFileEdited
     | EventFileWatcherUpdated
@@ -875,6 +930,12 @@ export type GlobalEvent = {
     | EventSessionError
     | EventInstallationUpdated
     | EventInstallationUpdateAvailable
+    | EventProviderUpdated
+    | EventSkillUsed
+    | EventModelStatusUpdated
+    | EventModelStatusSnapshot
+    | EventModelStatusCheckStarted
+    | EventModelStatusCheckCompleted
     | EventQuestionAsked
     | EventQuestionReplied
     | EventQuestionRejected
@@ -885,6 +946,10 @@ export type GlobalEvent = {
     | EventSessionCompactionEstimated
     | EventScheduleRunStarted
     | EventScheduleRunFinished
+    | EventTuiPromptAppend
+    | EventTuiCommandExecute
+    | EventTuiToastShow
+    | EventTuiSessionSelect
     | EventMcpToolsChanged
     | EventMcpBrowserOpenFailed
     | EventCommandExecuted
@@ -933,8 +998,11 @@ export type GlobalEvent = {
     | EventSessionNextCompactionDelta
     | EventSessionNextCompactionEnded
     | EventScheduleCreated
+    | EventScheduleUpdated
     | EventScheduleDeleted
     | EventSchedulePaused
+    | EventServerConnected
+    | EventGlobalDisposed
     | SyncEventMessageUpdated
     | SyncEventMessageRemoved
     | SyncEventMessagePartUpdated
@@ -969,6 +1037,7 @@ export type GlobalEvent = {
     | SyncEventSessionNextCompactionDelta
     | SyncEventSessionNextCompactionEnded
     | SyncEventScheduleCreated
+    | SyncEventScheduleUpdated
     | SyncEventScheduleDeleted
     | SyncEventSchedulePaused
 }
@@ -1230,6 +1299,10 @@ export type Config = {
   }
   artifact?: {
     recursive_exclude?: Array<string>
+    /**
+     * Maximum number of files returned by the recursive artifact file index (project scope, e.g. '@' file search). Defaults to 5000. Lower it to reduce payload and rendering cost on huge repositories; exceeding the limit returns truncated=true.
+     */
+    recursive_limit?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   }
   snapshot?: boolean
   plugin?: Array<
@@ -1250,6 +1323,11 @@ export type Config = {
   disabled_providers?: Array<string>
   enabled_providers?: Array<string>
   model?: string
+  modelRouting?: {
+    enabled?: boolean
+    failoverEnabled?: boolean
+    idleTimeoutMs?: number
+  }
   small_model?: string
   default_agent?: string
   username?: string
@@ -1343,6 +1421,44 @@ export type Config = {
     budget_tokens?: number
     extraction_interval_seconds?: number
     batch_tokens?: number
+  }
+  model_status?: {
+    enabled?: boolean
+    interval_ms?: number
+    timeout_ms?: number
+    concurrency?: number
+    ttl_ms?: number
+    degraded_threshold?: number
+    unavailable_threshold?: number
+    startup_batch?: number
+    startup_batch_gap_ms?: number
+    manual_min_interval_ms?: number
+    max_request_age_ms?: number
+    inflight_slow_ms?: number
+    inflight_risk_ms?: number
+    sweep_ms?: number
+    speed?: {
+      enabled?: boolean
+      min_samples?: number
+      window?: number
+      /**
+       * A sample is slow above baseline * ratio, must be > 0 (default: 1.6)
+       */
+      slow_ratio?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      absolute_floor_ms?: number
+      absolute_ttft_ms?: number
+      absolute_tps_min?: number
+      /**
+       * Share of slow samples required to degrade, 0 < value <= 1 (default: 0.6)
+       */
+      slow_share?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      consecutive_slow?: number
+      recover_consecutive?: number
+      stale_ms?: number
+      probe_fallback?: boolean
+      probe_absolute_ms?: number
+      probe_consecutive_slow?: number
+    }
   }
   experimental?: {
     disable_paste_summary?: boolean
@@ -1501,6 +1617,7 @@ export type GlobalSession = {
   directory: string
   path?: string
   parentID?: string
+  forkedFrom?: string
   summary?: {
     additions: number
     deletions: number
@@ -1683,6 +1800,11 @@ export type FormatterStatus = {
   enabled: boolean
 }
 
+export type MemoryBadRequestError = {
+  message: string
+  reason: string
+}
+
 export type McpStatusConnecting = {
   status: "connecting"
 }
@@ -1719,6 +1841,27 @@ export type McpStatus =
 
 export type McpUnsupportedOAuthError = {
   error: string
+}
+
+export type ModelStatusSnapshot = {
+  sequence: number
+  updatedAt: number
+  enabled: boolean
+  models: Array<ModelStatus>
+}
+
+export type ModelStatusRefresh = {
+  modelKeys?: Array<string>
+  providerInstanceIds?: Array<string>
+  all?: boolean
+}
+
+export type ModelStatusRefreshResult = {
+  tasks: Array<{
+    providerInstanceId: string
+    taskId: string
+    reused: boolean
+  }>
 }
 
 export type BadRequestError = {
@@ -1821,6 +1964,7 @@ export type SubtaskPartInput = {
     providerID: string
     modelID: string
   }
+  autoCandidates?: Array<string>
   command?: string
 }
 
@@ -1959,6 +2103,21 @@ export type ScheduleCreatePayload = {
   timeout_ms?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
 }
 
+export type ScheduleUpdatePayload = {
+  name?: string
+  prompt?: string
+  schedule_kind?: "once" | "daily" | "weekly" | "monthly" | "interval" | "cron"
+  time?: string
+  days?: Array<number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN">
+  day?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  run_at?: string
+  seconds?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  expr?: string
+  agent?: string
+  model?: ScheduleModel
+  timeout_ms?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+}
+
 export type Session9 = {
   id: string
   slug: string
@@ -1967,6 +2126,7 @@ export type Session9 = {
   directory: string
   path?: string
   parentID?: string
+  forkedFrom?: string
   summary?: {
     additions: number
     deletions: number
@@ -2031,7 +2191,7 @@ export type ScheduleSpec1 =
       expr: string
     }
 
-export type ScheduleTask2 = {
+export type ScheduleTask3 = {
   id: string
   directory: string
   name?: string
@@ -2642,6 +2802,18 @@ export type SyncEventScheduleCreated = {
   }
 }
 
+export type SyncEventScheduleUpdated = {
+  type: "sync"
+  name: "schedule.updated.1"
+  id: string
+  seq: number
+  aggregateID: "taskID"
+  data: {
+    taskID: string
+    info: ScheduleTask
+  }
+}
+
 export type SyncEventScheduleDeleted = {
   type: "sync"
   name: "schedule.deleted.1"
@@ -2663,30 +2835,6 @@ export type SyncEventSchedulePaused = {
   data: {
     taskID: string
     reason: "expired" | "completed"
-  }
-}
-
-export type EventSkillUsed = {
-  id: string
-  type: "skill.used"
-  properties: {
-    skillName: string
-  }
-}
-
-export type EventServerConnected = {
-  id: string
-  type: "server.connected"
-  properties: {
-    [key: string]: unknown
-  }
-}
-
-export type EventGlobalDisposed = {
-  id: string
-  type: "global.disposed"
-  properties: {
-    [key: string]: unknown
   }
 }
 
@@ -2783,6 +2931,7 @@ export type EventSessionError = {
       | ContextOverflowError
       | ContentFilterError
       | ApiError
+      | StreamIncompleteError
   }
 }
 
@@ -2799,6 +2948,62 @@ export type EventInstallationUpdateAvailable = {
   type: "installation.update-available"
   properties: {
     version: string
+  }
+}
+
+export type EventProviderUpdated = {
+  id: string
+  type: "provider.updated"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
+export type EventSkillUsed = {
+  id: string
+  type: "skill.used"
+  properties: {
+    skillName: string
+  }
+}
+
+export type EventModelStatusUpdated = {
+  id: string
+  type: "model.status.updated"
+  properties: {
+    modelKey: string
+    status: ModelStatus
+    sequence: number
+  }
+}
+
+export type EventModelStatusSnapshot = {
+  id: string
+  type: "model.status.snapshot"
+  properties: {
+    models: Array<ModelStatus>
+    sequence: number
+    reason: "init" | "config-changed" | "check-batch-completed" | "reconnect"
+  }
+}
+
+export type EventModelStatusCheckStarted = {
+  id: string
+  type: "model.status.check.started"
+  properties: {
+    providerInstanceId: string
+    taskId: string
+    manual: boolean
+  }
+}
+
+export type EventModelStatusCheckCompleted = {
+  id: string
+  type: "model.status.check.completed"
+  properties: {
+    providerInstanceId: string
+    taskId: string
+    result: "success" | "failed" | "reused" | "cancelled"
   }
 }
 
@@ -3447,6 +3652,15 @@ export type EventScheduleCreated = {
   }
 }
 
+export type EventScheduleUpdated = {
+  id: string
+  type: "schedule.updated"
+  properties: {
+    taskID: string
+    info: ScheduleTask
+  }
+}
+
 export type EventScheduleDeleted = {
   id: string
   type: "schedule.deleted"
@@ -3462,6 +3676,22 @@ export type EventSchedulePaused = {
   properties: {
     taskID: string
     reason: "expired" | "completed"
+  }
+}
+
+export type EventServerConnected = {
+  id: string
+  type: "server.connected"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
+export type EventGlobalDisposed = {
+  id: string
+  type: "global.disposed"
+  properties: {
+    [key: string]: unknown
   }
 }
 
@@ -5428,7 +5658,7 @@ export type MemoryListData = {
   query?: {
     directory?: string
     workspace?: string
-    scope?: "project" | "personal"
+    scope?: "project" | "personal" | "all"
   }
   url: "/memory"
 }
@@ -5443,10 +5673,65 @@ export type MemoryListResponses = {
     content: string
     summary: string
     time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    scope?: "project" | "personal"
+    title?: string
+    origin?: "user" | "ai"
+    locked?: boolean
+    source?: string
+    source_session_id?: string
+    source_session_title?: string
   }>
 }
 
 export type MemoryListResponse = MemoryListResponses[keyof MemoryListResponses]
+
+export type MemoryCreateData = {
+  body?: {
+    title: string
+    content: string
+    type: string
+    source?: string
+    session_id?: string
+    scope?: "project" | "personal"
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/memory"
+}
+
+export type MemoryCreateErrors = {
+  /**
+   * MemoryBadRequestError
+   */
+  400: MemoryBadRequestError
+}
+
+export type MemoryCreateError = MemoryCreateErrors[keyof MemoryCreateErrors]
+
+export type MemoryCreateResponses = {
+  /**
+   * Created memory
+   */
+  200: {
+    topic: string
+    type: string
+    content: string
+    summary: string
+    time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    scope?: "project" | "personal"
+    title?: string
+    origin?: "user" | "ai"
+    locked?: boolean
+    source?: string
+    source_session_id?: string
+    source_session_title?: string
+  }
+}
+
+export type MemoryCreateResponse = MemoryCreateResponses[keyof MemoryCreateResponses]
 
 export type MemoryRemoveData = {
   body?: never
@@ -5478,6 +5763,61 @@ export type MemoryRemoveResponses = {
 }
 
 export type MemoryRemoveResponse = MemoryRemoveResponses[keyof MemoryRemoveResponses]
+
+export type MemoryUpdateData = {
+  body?: {
+    title: string
+    content: string
+    type: string
+    source?: string
+    session_id?: string
+    scope?: "project" | "personal"
+  }
+  path: {
+    topic: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+    scope?: "project" | "personal"
+  }
+  url: "/memory/topic/{topic}"
+}
+
+export type MemoryUpdateErrors = {
+  /**
+   * MemoryBadRequestError
+   */
+  400: MemoryBadRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+}
+
+export type MemoryUpdateError = MemoryUpdateErrors[keyof MemoryUpdateErrors]
+
+export type MemoryUpdateResponses = {
+  /**
+   * Updated memory
+   */
+  200: {
+    topic: string
+    type: string
+    content: string
+    summary: string
+    time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    scope?: "project" | "personal"
+    title?: string
+    origin?: "user" | "ai"
+    locked?: boolean
+    source?: string
+    source_session_id?: string
+    source_session_title?: string
+  }
+}
+
+export type MemoryUpdateResponse = MemoryUpdateResponses[keyof MemoryUpdateResponses]
 
 export type McpStatusData = {
   body?: never
@@ -5713,6 +6053,83 @@ export type McpDisconnectResponses = {
 }
 
 export type McpDisconnectResponse = McpDisconnectResponses[keyof McpDisconnectResponses]
+
+export type ModelStatusListData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/model-status"
+}
+
+export type ModelStatusListResponses = {
+  /**
+   * Model status snapshot
+   */
+  200: ModelStatusSnapshot
+}
+
+export type ModelStatusListResponse = ModelStatusListResponses[keyof ModelStatusListResponses]
+
+export type ModelStatusGetData = {
+  body?: never
+  path: {
+    modelKey: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/model-status/{modelKey}"
+}
+
+export type ModelStatusGetErrors = {
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+}
+
+export type ModelStatusGetError = ModelStatusGetErrors[keyof ModelStatusGetErrors]
+
+export type ModelStatusGetResponses = {
+  /**
+   * Model status
+   */
+  200: ModelStatus
+}
+
+export type ModelStatusGetResponse = ModelStatusGetResponses[keyof ModelStatusGetResponses]
+
+export type ModelStatusRefreshData = {
+  body?: ModelStatusRefresh
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/model-status/refresh"
+}
+
+export type ModelStatusRefreshErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ModelStatusRefreshError = ModelStatusRefreshErrors[keyof ModelStatusRefreshErrors]
+
+export type ModelStatusRefreshResponses = {
+  /**
+   * Triggered probe tasks
+   */
+  200: ModelStatusRefreshResult
+}
+
+export type ModelStatusRefreshResponse = ModelStatusRefreshResponses[keyof ModelStatusRefreshResponses]
 
 export type ProjectListData = {
   body?: never
@@ -6896,9 +7313,11 @@ export type SessionPromptData = {
   body?: {
     messageID?: string
     model?: {
+      candidates?: Array<string>
       providerID: string
       modelID: string
     }
+    autoCandidates?: Array<string>
     agent?: string
     noReply?: boolean
     tools?: {
@@ -7053,6 +7472,7 @@ export type SessionReorderResponse = SessionReorderResponses[keyof SessionReorde
 export type SessionForkData = {
   body?: {
     messageID?: string
+    title?: string
   }
   path: {
     sessionID: string
@@ -7227,6 +7647,9 @@ export type SessionSummarizeData = {
     providerID: string
     modelID: string
     auto?: boolean
+    candidates?: Array<string>
+    autoCandidates?: Array<string>
+    variant?: string
   }
   path: {
     sessionID: string
@@ -7264,9 +7687,11 @@ export type SessionPromptAsyncData = {
   body?: {
     messageID?: string
     model?: {
+      candidates?: Array<string>
       providerID: string
       modelID: string
     }
+    autoCandidates?: Array<string>
     agent?: string
     noReply?: boolean
     tools?: {
@@ -7317,6 +7742,8 @@ export type SessionCommandData = {
     messageID?: string
     agent?: string
     model?: string
+    candidates?: Array<string>
+    autoCandidates?: Array<string>
     arguments: string
     command: string
     variant?: string
@@ -7372,6 +7799,7 @@ export type SessionShellData = {
     messageID?: string
     agent: string
     model?: {
+      candidates?: Array<string>
       providerID: string
       modelID: string
     }
@@ -8754,6 +9182,7 @@ export type StudioBoardImportData = {
     submissionID: string
     generationID: string
     mediaID: string
+    styleTemplate?: unknown
     position?: {
       x: number
       y: number
@@ -9472,6 +9901,35 @@ export type StudioPromptGenCreateResponses = {
   200: unknown
 }
 
+export type StudioLayerDecomposeCreateData = {
+  body?: {
+    image: string
+    resolution?: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/studio/layer-decompose"
+}
+
+export type StudioLayerDecomposeCreateErrors = {
+  /**
+   * StudioGenerationError
+   */
+  400: StudioGenerationError
+}
+
+export type StudioLayerDecomposeCreateError = StudioLayerDecomposeCreateErrors[keyof StudioLayerDecomposeCreateErrors]
+
+export type StudioLayerDecomposeCreateResponses = {
+  /**
+   * Layer decomposition result
+   */
+  200: unknown
+}
+
 export type StudioStyleDescriptionGenCreateData = {
   body?: {
     style_keywords: string
@@ -9912,6 +10370,8 @@ export type StudioGenerationsCreateResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -10042,6 +10502,8 @@ export type StudioGenerationsCancelResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -10142,6 +10604,8 @@ export type StudioGenerationsRebootResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -10223,6 +10687,8 @@ export type StudioGenerationsGetResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -10322,6 +10788,8 @@ export type StudioGenerationsRefreshResponses = {
     rawStatus?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN" | string
     error?: string
     request?: unknown
+    restorationInput?: unknown
+    restorationError?: string
     response?: unknown
     rawBody?: string
     createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -10837,6 +11305,7 @@ export type ScheduleHistoryResponses = {
    */
   200: Array<{
     id: string
+    task_id: string
     name: string
     status: string
     started_at: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -11040,6 +11509,40 @@ export type ScheduleRemoveResponses = {
 }
 
 export type ScheduleRemoveResponse = ScheduleRemoveResponses[keyof ScheduleRemoveResponses]
+
+export type ScheduleUpdateData = {
+  body?: ScheduleUpdatePayload
+  path: {
+    id: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/schedule/{id}"
+}
+
+export type ScheduleUpdateErrors = {
+  /**
+   * BadRequest | ScheduleInvalidError
+   */
+  400: BadRequestError | ScheduleInvalidError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+}
+
+export type ScheduleUpdateError = ScheduleUpdateErrors[keyof ScheduleUpdateErrors]
+
+export type ScheduleUpdateResponses = {
+  /**
+   * Updated scheduled task
+   */
+  200: ScheduleTask
+}
+
+export type ScheduleUpdateResponse = ScheduleUpdateResponses[keyof ScheduleUpdateResponses]
 
 export type PtyConnectData = {
   body?: never

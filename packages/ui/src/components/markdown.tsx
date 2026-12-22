@@ -472,15 +472,36 @@ export function Markdown(
   const marked = useMarked()
   const i18n = useI18n()
   const [root, setRoot] = createSignal<HTMLDivElement>()
+
+  const ioTrusted = typeof IntersectionObserver === "function" && (globalThis as { happyDOM?: unknown }).happyDOM === undefined
+  const [visible, setVisible] = createSignal(!ioTrusted)
+  createEffect(() => {
+    const el = root()
+    if (!el || !ioTrusted || visible()) return
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true)
+          io.disconnect()
+        }
+      },
+      { rootMargin: "600px" },
+    )
+    io.observe(el)
+    onCleanup(() => io.disconnect())
+  })
+
   const [html] = createResource(
     () => ({
       text: local.text,
       key: local.cacheKey,
       streaming: local.streaming ?? false,
+      visible: visible(),
     }),
     async (src) => {
       if (isServer) return fallback(src.text)
       if (!src.text) return ""
+      if (!src.visible) return fallback(src.text)
 
       const base = src.key ?? checksum(src.text)
       return Promise.all(

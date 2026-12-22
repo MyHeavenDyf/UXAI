@@ -26,6 +26,7 @@ import { SessionRoutes } from "./session"
 import { SessionGroupRoutes } from "./session-group"
 import { PtyRoutes } from "./pty"
 import { McpRoutes } from "./mcp"
+import { ModelStatusRoutes } from "./model-status"
 import { FileRoutes } from "./file"
 import { ConfigRoutes } from "./config"
 import { MemoryRoutes } from "./memory"
@@ -68,7 +69,7 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
       return null
     },
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-    allowHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "Accept", "Origin"],
+    allowHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "x-octo-trace-id", "Accept", "Origin"],
     exposeHeaders: ["Content-Length", "X-Request-Id"],
     maxAge: 600,
     credentials: true,
@@ -100,6 +101,9 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
     app.post(ExperimentalPaths.worktreeReset, (c) => handler(c.req.raw, context))
     app.get(ExperimentalPaths.session, (c) => handler(c.req.raw, context))
     app.get(ExperimentalPaths.resource, (c) => handler(c.req.raw, context))
+    app.get("/model-status", (c) => handler(c.req.raw, context))
+    app.get("/model-status/:modelKey", (c) => handler(c.req.raw, context))
+    app.post("/model-status/refresh", (c) => handler(c.req.raw, context))
     app.get("/provider", (c) => handler(c.req.raw, context))
     app.get("/provider/auth", (c) => handler(c.req.raw, context))
     app.post("/provider/:providerID/oauth/authorize", (c) => handler(c.req.raw, context))
@@ -220,6 +224,7 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
     .route("/", FileRoutes())
     .route("/", EventRoutes())
     .route("/mcp", McpRoutes())
+    .route("/model-status", ModelStatusRoutes())
     .route("/tui", TuiRoutes())
     .route("/studio", StudioRoutes())
     .route("/schedule", ScheduleRoutes())

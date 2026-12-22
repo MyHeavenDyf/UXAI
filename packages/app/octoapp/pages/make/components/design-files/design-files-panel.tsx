@@ -104,6 +104,7 @@ interface Props {
   refreshKey?: number
   onOpenFile: (file: ArtifactFile) => void
   onAddToSession?: (file: ArtifactFile) => void
+  onAddToNewSession?: (file: ArtifactFile) => void
   onCloseTabsByPath?: (paths: string[]) => void
   onRemoveAttachmentsByPath?: (paths: string[]) => void
   onFilesRefresh?: () => void
@@ -1356,7 +1357,9 @@ export function DesignFilesPanel(props: Props): JSX.Element {
                     onOpenInExplorer={() => handleOpenInExplorer(row.file)}
                     onNavigateFolder={row.file.isFolder ? () => fileStore.navigateToFolder(row.file, row.category) : undefined}
                     onAddToSession={props.onAddToSession && !row.file.isFolder ? () => props.onAddToSession!(row.file) : undefined}
+                    onAddToNewSession={props.onAddToNewSession && !row.file.isFolder ? () => props.onAddToNewSession!(row.file) : undefined}
                     requestAddToSession={request}
+                    requestAddToNewSession={request}
                     language={language}
                   />
                 )
@@ -1451,7 +1454,9 @@ function FileRow(props: {
   onOpenInExplorer: () => void
   onNavigateFolder?: () => void
   onAddToSession?: () => void
+  onAddToNewSession?: () => void
   requestAddToSession: (action: () => void) => void
+  requestAddToNewSession: (action: () => void) => void
   language: ReturnType<typeof useLanguage>
 }): JSX.Element {
   const [showMenu, setShowMenu] = createSignal(false)
@@ -1584,6 +1589,22 @@ function FileRow(props: {
                   style={{ color: "rgba(0,0,0,0.9)" }}
                 >
                   在标签页中打开
+                </button>
+              </Show>
+              <Show when={props.onAddToNewSession}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenu(false)
+                    props.requestAddToNewSession(() => {
+                      props.onAddToNewSession!()
+                      tracker.interaction({ module: "design", name: "files-add-to-new-session" })
+                    })
+                  }}
+                  class="w-full h-[36px] px-3 rounded-[8px] text-left text-[14px] leading-[22px] hover:bg-[#eee] transition-colors"
+                  style={{ color: "rgba(0,0,0,0.9)" }}
+                >
+                  添加至新会话区
                 </button>
               </Show>
               <Show when={typeof (window as any).api?.showItemInFolder === "function"}>

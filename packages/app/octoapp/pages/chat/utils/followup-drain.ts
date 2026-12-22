@@ -60,6 +60,7 @@ export async function sendFollowupBackground(
       messageID: item.id,
       parts: requestParts,
       variant: item.variant,
+      ...(item.autoCandidates !== undefined ? { autoCandidates: item.autoCandidates } : {}),
     })
   } catch (err) {
     setStore("session_status", item.sessionID, { type: "idle" })

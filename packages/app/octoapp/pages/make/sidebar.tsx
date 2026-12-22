@@ -1,11 +1,16 @@
 import { useGlobalSDK } from "@/context/global-sdk"
 import { GroupedSidebar } from "@/components/grouped-sidebar"
+import { useProjectDir } from "@/hooks/use-project-dir"
+import { useScheduleSessions } from "@/hooks/use-schedule-sessions"
 import type { Session } from "@opencode-ai/sdk/v2/client"
 
 const PAGE_SIZE = 30
 
 export function MakeSidebar() {
   const globalSDK = useGlobalSDK()
+  const projectDir = useProjectDir()
+  // 定时执行会话 → 尾部「定时任务」分区(与 insight 侧栏同一套分类)
+  const { isScheduledSession } = useScheduleSessions(() => projectDir() || undefined)
 
   const fetchSessionPage = async (dir: string, cursor?: string) => {
     const client = globalSDK.createClient({ directory: dir })
@@ -66,6 +71,7 @@ export function MakeSidebar() {
       sectionTitle="最近"
       newButtonText="新建对话"
       trackerModule="design"
+      isScheduledSession={isScheduledSession}
       sidebarSourceKey="make"
       inlineBeforeSection
     />

@@ -241,6 +241,15 @@ export const loadPathQuery = (directory: string | null, sdk: OpencodeClient) =>
     queryFn: () => retry(() => sdk.path.get().then((x) => x.data!)),
   })
 
+// 此前 per-directory config 是裸 SDK 调用,绕过 react-query,没有 in-flight 去重:
+// 每次 bootstrapDirectory(= 每次 SSE 重连 / queue drain)都对每个 directory 重发一次。
+export const loadInstanceConfigQuery = (directory: string | null, sdk: OpencodeClient) =>
+  queryOptions<Config>({
+    queryKey: [directory, "instance-config"],
+    staleTime: 1000,
+    queryFn: () => retry(() => sdk.config.get().then((x) => x.data!)),
+  })
+
 export async function bootstrapDirectory(input: {
   directory: string
   sdk: OpencodeClient
@@ -287,7 +296,12 @@ export async function bootstrapDirectory(input: {
         .ensureQueryData(loadAgentsQuery(input.directory, input.sdk))
         .then((data) => input.setStore("agent", data)),
     () =>
-      retry(() => input.sdk.config.get().then((x) => input.setStore("config", reconcile(x.data!, { merge: false })))),
+      input.queryClient
+        // 不用 ensureQueryData：它在缓存有数据时直接返回，即使已 stale。
+        // fetchQuery 尊重 staleTime，配合配置更新时的显式 invalidate，保证重新
+        // bootstrap 能拿到最新配置。
+        .fetchQuery(loadInstanceConfigQuery(input.directory, input.sdk))
+        .then((data) => input.setStore("config", reconcile(data, { merge: false }))),
     () =>
       retry(() =>
         input.sdk.session.status().then((x) =>

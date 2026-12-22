@@ -2,8 +2,9 @@ import { Effect, Layer } from "effect"
 import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
 import { Schedule } from "@/schedule/schedule"
+import { NotFoundError } from "@/storage/storage"
 import type { ScheduleID } from "@/schedule/schema"
-import { CreatePayload } from "../groups/schedule"
+import { CreatePayload, UpdatePayload } from "../groups/schedule"
 
 export const scheduleHandlers = HttpApiBuilder.group(InstanceHttpApi, "schedule", (handlers) =>
   Effect.gen(function* () {
@@ -25,6 +26,17 @@ export const scheduleHandlers = HttpApiBuilder.group(InstanceHttpApi, "schedule"
       })
     })
 
+    const update = Effect.fn("ScheduleHttpApi.update")(function* (ctx: {
+      params: { id: ScheduleID }
+      payload: typeof UpdatePayload.Type
+    }) {
+      // InvalidError is a declared 400 error schema; storage NotFound maps to
+      // the endpoint's 404 contract.
+      return yield* schedule.update(ctx.params.id, ctx.payload).pipe(
+        Effect.mapError((err) => (err instanceof NotFoundError ? new HttpApiError.NotFound({}) : err)),
+      )
+    })
+
     const remove = Effect.fn("ScheduleHttpApi.remove")(function* (ctx: { params: { id: ScheduleID } }) {
       yield* schedule.remove(ctx.params.id).pipe(Effect.mapError(() => new HttpApiError.NotFound({})))
       return { ok: true }
@@ -33,6 +45,7 @@ export const scheduleHandlers = HttpApiBuilder.group(InstanceHttpApi, "schedule"
     return handlers
       .handle("list", list)
       .handle("create", create)
+      .handle("update", update)
       .handle("remove", remove)
       .handle("history", () => Schedule.history())
       .handle("setEnabled", (ctx) => Schedule.setEnabled(ctx.params.id, ctx.payload.enabled))

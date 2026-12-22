@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test"
 import {
   formatStudioThumbnailDuration,
   isStudioThumbnailUrl,
+  persistStudioMentionImages,
   resolveStudioMediaUrl,
   resolveStudioMedia,
+  resolveStudioMentionImages,
   originalMediaSrc,
   resolveStudioThumbnailUrl,
   studioThumbnailStorageValue,
@@ -126,5 +128,35 @@ describe("Studio media URL selection", () => {
     expect(thumbnailMediaSrc({ ...image, thumbnailStatus: "pending" })).toBe(image.url)
     expect(thumbnailMediaSrc({ ...image, thumbnailStatus: "failed" })).toBe(image.url)
     expect(thumbnailMediaSrc({ ...image, kind: "video", thumbnailStatus: "failed" })).toBeUndefined()
+  })
+
+  test("stores mention images saved as data urls as files and keeps their names", async () => {
+    const uploads: string[] = []
+    const persisted = await persistStudioMentionImages(
+      { 主体1: "data:image/png;base64,AAAA", 主体2: "data:image/png;base64,BBBB", 参考: "https://example.com/reference.png" },
+      async (value, role) => {
+        uploads.push(role)
+        return value?.startsWith("data:image/") ? `.octo/ses_1/uploads/${role}.png` : value
+      },
+    )
+    // data urls become file paths, and values that are not data urls are kept as they are
+    expect(persisted).toEqual({
+      主体1: ".octo/ses_1/uploads/mention-1.png",
+      主体2: ".octo/ses_1/uploads/mention-2.png",
+      参考: "https://example.com/reference.png",
+    })
+    expect(uploads).toEqual(["mention-1", "mention-2", "mention-3"])
+  })
+
+  test("shows mention images stored as file paths through the artifact server and keeps other addresses unchanged", () => {
+    const images = resolveStudioMentionImages({
+      images: { 主体1: ".octo/ses_1/uploads/mention-1.png", 参考: "https://example.com/reference.png", 生成中: "data:image/png;base64,AAAA" },
+      sdkUrl: "http://127.0.0.1:4096",
+      directory: "/config/octo/sessions",
+    })
+    expect(images.主体1).toContain("/artifact/serve?")
+    expect(images.主体1).toContain("path=uploads%2Fmention-1.png")
+    expect(images.参考).toBe("https://example.com/reference.png")
+    expect(images.生成中).toBe("data:image/png;base64,AAAA")
   })
 })

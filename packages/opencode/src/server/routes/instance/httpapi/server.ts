@@ -62,6 +62,7 @@ import { fileHandlers } from "./handlers/file"
 import { globalHandlers } from "./handlers/global"
 import { instanceHandlers } from "./handlers/instance"
 import { mcpHandlers } from "./handlers/mcp"
+import { modelStatusHandlers } from "./handlers/model-status"
 import { permissionHandlers } from "./handlers/permission"
 import { projectHandlers } from "./handlers/project"
 import { providerHandlers } from "./handlers/provider"
@@ -103,7 +104,7 @@ const cors = (corsOptions?: CorsOptions) =>
     HttpMiddleware.cors({
       allowedOrigins: (origin) => isAllowedCorsOrigin(origin, corsOptions),
       allowedMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-      allowedHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "Accept", "Origin"],
+      allowedHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "x-octo-trace-id", "Accept", "Origin"],
       exposedHeaders: ["Content-Length", "X-Request-Id"],
       credentials: true,
       maxAge: 86_400,
@@ -132,6 +133,7 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
     fileHandlers,
     instanceHandlers,
     mcpHandlers,
+    modelStatusHandlers,
     projectHandlers,
     ptyHandlers,
     questionHandlers,

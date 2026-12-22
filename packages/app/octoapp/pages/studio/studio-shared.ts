@@ -544,6 +544,14 @@ export function isStudioCustomSizeValid(styleModel: string, width?: number, heig
   return imageSize.isStudioCustomSizeValid(styleModelId(styleModel) ?? styleModel, width, height)
 }
 
+export function getStudioDoodleResolutionSize(resolution: string | undefined, aspectRatio: string | undefined) {
+  return imageSize.getStudioDoodleResolutionSize(resolution, aspectRatio)
+}
+
+export function getStudioDoodleResolutionForSize(width: number, height: number) {
+  return imageSize.getStudioDoodleResolutionForSize(width, height)
+}
+
 export function getStudioImageDimensionRange(styleModel: string, dim: number) {
   const limits = getStudioImageAreaLimits(styleModel)
   if (!limits || !Number.isSafeInteger(dim) || dim <= 0) return

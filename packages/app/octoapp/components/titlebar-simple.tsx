@@ -107,6 +107,12 @@ export function TitlebarSimple() {
       const source = layout.sidebarSource.get()
       return source === "make" ? "make" : source === "pattern" ? "pattern" : "cowork"
     }
+    // /schedule:按 sidebarSource 归属大页面(sidebarSource 决定侧栏与建任务的
+    // agent),顶栏 tab 保持选中,用户能看到(并切换)当前所处的 insight/design 分类
+    if (path === "/schedule") {
+      const source = layout.sidebarSource.get()
+      return source === "make" ? "make" : source === "pattern" ? "pattern" : "cowork"
+    }
     const dirMatch = path.match(/^\/[^/]+/)
     if (!dirMatch) return undefined
 

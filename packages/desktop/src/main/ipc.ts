@@ -3,10 +3,10 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, readdirSync, statSync, globSync, createWriteStream } from "node:fs"
 // lstat 用 fs/promises 版(异步,handler 本就 async):避免把 lstatSync 加到上面那条被 jk 标记
 // 包裹的 fs import 行上 —— 内网合并时该行常冲突,曾把我们加的 lstatSync 吃掉致 ReferenceError。
-import { mkdir, readFile, writeFile, lstat, stat, unlink, rm, copyFile, rename } from "node:fs/promises"
+import { mkdir, readFile, writeFile, lstat, stat, unlink, rm, copyFile, rename, readdir } from "node:fs/promises"
 import * as http from "node:http"
 import { dirname, extname, join, basename, resolve as resolvePath, sep, isAbsolute } from "node:path"
-import { homedir, tmpdir } from "node:os"
+import { homedir, tmpdir, networkInterfaces } from "node:os"
 import { pathToFileURL, fileURLToPath } from "node:url"
 import archiver from "archiver"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-start
@@ -529,6 +529,20 @@ export function registerIpcHandlers(deps: Deps) {
         process.platform === "darwin" ? (["open", ["-a", app, path]] as const) : ([app, [path]] as const)
       execFile(cmd, args, (err) => (err ? reject(err) : resolve()))
     })
+  })
+
+  // 设备当前网卡 MAC 地址：
+  // 取非回环(internal)、MAC 非全零且有地址的网卡——macOS 优先 en0，其次任一 IPv4 网卡。
+  // 全部拿不到返回 null。
+  ipcMain.handle("get-mac-address", () => {
+    const entries = Object.entries(networkInterfaces()).flatMap(([name, infos]) =>
+      (infos ?? [])
+        .filter((info) => !info.internal && info.mac && info.mac !== "00:00:00:00:00:00")
+        .map((info) => ({ name, mac: info.mac, family: info.family })),
+    )
+    const en0 = entries.find((e) => e.name === "en0" && e.family === "IPv4") ?? entries.find((e) => e.name === "en0")
+    const ipv4 = entries.find((e) => e.family === "IPv4")
+    return (en0 ?? ipv4 ?? entries[0])?.mac ?? null
   })
 
   // shell.showItemInFolder 返回 void,路径不存在时静默 no-op —— 用户从磁盘改名/移走文件后
@@ -1072,26 +1086,28 @@ export function registerIpcHandlers(deps: Deps) {
 
     if (!existsSync(dirPath)) return results
 
-    function walk(currentPath: string, basePath: string) {
-      const entries = readdirSync(currentPath, { withFileTypes: true })
+    // 异步 walk:readdirSync/statSync 同步递归会阻塞主进程事件循环(大目录遍历期间所有 IPC/窗口
+    // 事件都卡住),改 fs/promises 后仅结果收集顺序与原先一致,输出不变。
+    async function walk(currentPath: string, basePath: string) {
+      const entries = await readdir(currentPath, { withFileTypes: true })
       for (const entry of entries) {
         const fullPath = join(currentPath, entry.name)
         const relativePath = fullPath.slice(basePath.length).replace(/^[\/\\]/, "")
 
         if (entry.isDirectory()) {
-          walk(fullPath, basePath)
+          await walk(fullPath, basePath)
         } else {
-          const stat = statSync(fullPath)
+          const fileStat = await stat(fullPath)
           results.push({
             path: relativePath,
             type: "file",
-            size: stat.size,
+            size: fileStat.size,
           })
         }
       }
     }
 
-    walk(dirPath, dirPath)
+    await walk(dirPath, dirPath)
     return results
   })
 

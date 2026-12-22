@@ -11,13 +11,16 @@ import { StudioGenerationTable } from "@/studio/studio-generation.sql"
 import { cancelGeneration, getGeneration } from "@/studio/studio-service"
 import { provideTestInstance, tmpdir } from "../fixture/fixture"
 
-test("cancels a creating generation without a provider task and persists the cancelled turn", async () => {
+test.each(["preparing", "dispatching", "legacy"] as const)("creating generation in %s phase cancels only before dispatch", async (phase) => {
   await using directory = await tmpdir()
   await provideTestInstance({
     directory: directory.path,
     fn: async () => {
       const now = Date.now()
       const sessionID = SessionID.descending()
+      using cleanup = { [Symbol.dispose]() {
+        Database.use((db) => db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run())
+      } }
       const messageID = MessageID.ascending()
       const partID = PartID.ascending()
       const generationID = Identifier.create("studio_gen", "ascending")
@@ -89,14 +92,24 @@ test("cancels a creating generation without a provider task and persists the can
             capability: "image.generate",
             status: "creating",
             progress: 0,
-            request: { input: { prompt: "test", capability: "image.generate" } },
+            request: {
+              input: { prompt: "test", capability: "image.generate" },
+              ...(phase === "legacy" ? {} : { creation: { phase } }),
+            },
             next_poll_at: Number.MAX_SAFE_INTEGER,
             time_created: now,
             time_updated: now,
           })
           .run()
       })
-      expect((await getGeneration(generationID)).status).toBe("creating")
+      const before = await getGeneration(generationID)
+      expect(before.status).toBe("creating")
+      if (phase !== "preparing") {
+        await expect(cancelGeneration(generationID)).rejects.toThrow("上游受理结果尚未确认")
+        expect(await getGeneration(generationID)).toEqual(before)
+        expect(Database.use((db) => db.select().from(PartTable).where(eq(PartTable.id, partID)).get())?.data).toEqual(part)
+        return
+      }
       const cancelled = await cancelGeneration(generationID)
       expect(cancelled.status).toBe("create_failed")
       expect(cancelled.rawStatus).toBe("4")
@@ -111,7 +124,6 @@ test("cancels a creating generation without a provider task and persists the can
         },
       })
       expect((await cancelGeneration(generationID)).status).toBe("create_failed")
-      Database.use((db) => db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run())
     },
   })
 })

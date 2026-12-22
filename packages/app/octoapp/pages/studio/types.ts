@@ -1,3 +1,5 @@
+import type { StudioGenerationRestorationInput } from "@opencode-ai/core/studio-style-template"
+
 export type StudioCapability =
   | "image.generate"
   | "video.generate"
@@ -87,6 +89,8 @@ export type StudioGenerationResult = {
   completedAt?: number
   error?: string
   request?: unknown
+  restorationInput?: StudioGenerationRestorationInput
+  restorationError?: string
   response?: unknown
   rawBody?: string
 }

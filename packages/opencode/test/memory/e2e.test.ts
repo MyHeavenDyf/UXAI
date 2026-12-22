@@ -1433,7 +1433,7 @@ describe("memory e2e: cross-session pipeline", () => {
             // 确定性等待:LLM 请求已发出且挂起(说明 epoch 快照必然已完成)
             yield* waitForInput(llm, (body) => body.includes("提取上述对话中的记忆"))
             yield* Effect.sleep("100 millis")
-            persist.clear(scope) // Worker 等待 LLM 返回时执行 clear
+            yield* Effect.promise(() => persist.clear(scope)) // Worker 等待 LLM 返回时执行 clear
             releaseLLM() // LLM 返回(放行 hold)
             const result = yield* Effect.promise(() => extractPromise)
             // 旧批次整批拒绝(不创建清除前不存在的 topic)
@@ -1617,7 +1617,7 @@ describe("memory e2e: cross-session pipeline", () => {
   it.live("超预算索引被截断并附 read 工具提示", () =>
     Effect.gen(function* () {
       const scope = persist.scopeID("/memory-e2e-budget-probe")
-      yield* Effect.sync(() => persist.clear(scope))
+      yield* Effect.promise(() => persist.clear(scope))
       yield* Effect.promise(() =>
         persist.applyActions(
           scope,
@@ -1639,8 +1639,79 @@ describe("memory e2e: cross-session pipeline", () => {
       expect(full).toContain("偏".repeat(50))
       expect(full).not.toContain("已截断")
 
-      yield* Effect.sync(() => persist.clear(scope))
+      yield* Effect.promise(() => persist.clear(scope))
     }),
+  )
+
+  it.live(
+    "用户保护的记忆被提取批次拒绝后视为处理完成(游标推进),新记忆记录来源会话",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const chat = yield* sessions.create({ title: "locked-memory" })
+            const scope = persist.scopeID(chat.directory)
+
+            // 预置一条用户保护的记忆(手动新增)
+            const seeded = yield* Effect.promise(() =>
+              MemoryStore.create(scope, { title: "手动规则", content: "手动内容", type: "project" }),
+            )
+            expect(seeded.ok).toBe(true)
+            const topic = seeded.ok ? seeded.item.topic : "none"
+
+            const u = yield* user(chat.id, "记住:手动规则需要更新")
+            const a = yield* assistant(chat.id, u.id)
+            // 提取模型试图更新受保护的记忆 → 程序拒绝
+            yield* llm.text(JSON.stringify([{ action: "update", type: "project", topic, content: "覆盖", summary: "s" }]))
+            const sourceSession = { id: chat.id, title: "locked-memory" }
+            const rejected = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+              sourceSession,
+            })
+            expect(rejected.applied).toBe(0)
+            // 游标推进:保护不会自行解除,保留游标只会在每次 idle 重复调用模型
+            expect(persist.readCursor(scope, chat.id)).toBe(a.id)
+            expect(persist.list(scope).find((r) => r.topic === topic)?.content).toBe("手动内容")
+            // 提取上下文向模型标注了用户保护
+            const context = (yield* llm.inputs).find((body) => stringify(body).includes("提取上述对话中的记忆"))
+            expect(stringify(context!)).toContain("用户保护,禁止修改或删除")
+
+            // 新建的记忆记录来源会话与标题快照
+            const u2 = yield* user(chat.id, "记住:部署走内网 CI")
+            yield* assistant(chat.id, u2.id)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "project", title: "部署走内网CI", topic: "deploy_ci", content: "部署走内网 CI", summary: "s" },
+              ]),
+            )
+            const created = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+              sourceSession,
+            })
+            expect(created.applied).toBe(1)
+            expect(persist.list(scope).find((r) => r.topic === "deploy_ci")).toMatchObject({
+              title: "部署走内网CI",
+              source_session_id: chat.id,
+              source_session_title: "locked-memory",
+            })
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
   )
 })
 

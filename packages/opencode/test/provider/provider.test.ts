@@ -18,6 +18,7 @@ import { Env } from "../../src/env"
 import { Effect, Schema } from "effect"
 import { AppRuntime } from "../../src/effect/app-runtime"
 import { makeRuntime } from "../../src/effect/run-service"
+import { Bus } from "../../src/bus"
 
 const env = makeRuntime(Env.Service, Env.defaultLayer)
 const set = (k: string, v: string) => env.runSync((svc) => svc.set(k, v))
@@ -2934,5 +2935,155 @@ test("opencode loader keeps paid models when auth exists", async () => {
         await unlink(authPath)
       } catch {}
     }
+  }
+})
+
+test("provider.list returns local providers without waiting for a slow models API", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2_000))
+      return Response.json({ content: {} })
+    },
+  })
+  try {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        configureModelsApi({
+          source: "http",
+          url: `http://127.0.0.1:${server.port}/models`,
+          token: crypto.randomUUID(),
+        })
+        const started = performance.now()
+        const providers = await list()
+        const elapsed = performance.now() - started
+        console.log(`[perf] provider.list ${elapsed.toFixed(1)}ms (${Object.keys(providers).length} providers)`)
+        expect(Object.keys(providers).length).toBeGreaterThan(0)
+        expect(elapsed).toBeLessThan(1_500)
+      },
+    })
+  } finally {
+    configureModelsApi({ source: "local" })
+    server.stop(true)
+  }
+})
+
+test("getModel resolves a local model without waiting for a slow models API", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2_000))
+      return Response.json({ content: {} })
+    },
+  })
+  try {
+    await using tmp = await tmpdir({
+      init: async (dir) => {
+        await Bun.write(
+          path.join(dir, "opencode.json"),
+          JSON.stringify({
+            $schema: "https://opencode.ai/config.json",
+            provider: {
+              "local-perf-test": {
+                npm: "@ai-sdk/openai-compatible",
+                models: { "local-model": { id: "local-model", name: "Local Model" } },
+              },
+            },
+          }),
+        )
+      },
+    })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        configureModelsApi({ source: "http", url: server.url.toString(), token: crypto.randomUUID() })
+        const started = performance.now()
+        const model = await getModel(ProviderID.make("local-perf-test"), ModelID.make("local-model"))
+        const elapsed = performance.now() - started
+        console.log(`[perf] provider.getModel ${elapsed.toFixed(1)}ms`)
+        expect(model.id).toBe(ModelID.make("local-model"))
+        expect(elapsed).toBeLessThan(1_500)
+      },
+    })
+  } finally {
+    configureModelsApi({ source: "local" })
+    server.stop(true)
+  }
+})
+
+test("getModel does not repeatedly request a failing models API for a missing remote model", async () => {
+  let calls = 0
+  const server = Bun.serve({
+    port: 0,
+    fetch: () => {
+      calls++
+      return new Response("unavailable", { status: 503 })
+    },
+  })
+  try {
+    await using tmp = await tmpdir({
+      init: async (dir) => {
+        await Bun.write(
+          path.join(dir, "opencode.json"),
+          JSON.stringify({
+            $schema: "https://opencode.ai/config.json",
+            provider: {
+              "local-missing-test": {
+                npm: "@ai-sdk/openai-compatible",
+                models: { "local-model": { id: "local-model", name: "Local Model" } },
+              },
+            },
+          }),
+        )
+      },
+    })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        configureModelsApi({ source: "http", url: server.url.toString(), token: crypto.randomUUID() })
+        await expect(
+          getModel(ProviderID.make("local-missing-test"), ModelID.make("missing-model")),
+        ).rejects.toThrow()
+        await expect(
+          getModel(ProviderID.make("local-missing-test"), ModelID.make("missing-model")),
+        ).rejects.toThrow()
+        expect(calls).toBe(1)
+      },
+    })
+  } finally {
+    configureModelsApi({ source: "local" })
+    server.stop(true)
+  }
+})
+
+test("background models API refresh publishes provider.updated", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch: () => Response.json({ content: {} }),
+  })
+  try {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        configureModelsApi({ source: "http", url: server.url.toString(), token: crypto.randomUUID() })
+        let updated = false
+        const unsub = Bus.subscribe(Provider.Event.Updated, () => {
+          updated = true
+        })
+        try {
+          await list()
+          for (let i = 0; i < 40 && !updated; i++) await new Promise((resolve) => setTimeout(resolve, 25))
+          expect(updated).toBe(true)
+        } finally {
+          unsub()
+        }
+      },
+    })
+  } finally {
+    configureModelsApi({ source: "local" })
+    server.stop(true)
   }
 })

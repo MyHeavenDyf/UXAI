@@ -1,6 +1,6 @@
 import { Provider } from "@/provider/provider"
 import * as Log from "@opencode-ai/core/util/log"
-import { Context, Effect, Layer, Record } from "effect"
+import { Cause, Context, Effect, Exit, Fiber, Layer, Record } from "effect"
 import * as Stream from "effect/Stream"
 import { streamText, wrapLanguageModel, type ModelMessage, type Tool, tool, jsonSchema } from "ai"
 import { mergeDeep } from "remeda"
@@ -12,6 +12,7 @@ import type { Agent } from "@/agent/agent"
 import { ToolCalls } from "@/tracking/calls"
 import { failure } from "@/tracking/call-data"
 import type { MessageV2 } from "./message-v2"
+import { ModelMessageDiagnostics } from "./model-message-diagnostics"
 import { Plugin } from "@/plugin"
 import { SystemPrompt } from "./system"
 import { Flag } from "@opencode-ai/core/flag/flag"
@@ -24,8 +25,16 @@ import { Auth } from "@/auth"
 import { Installation } from "@/installation"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { EffectBridge } from "@/effect/bridge"
+import { Identifier } from "@/id/id"
+import { ModelStatus } from "@/model-status/manager"
+import type { ModelStatusReason } from "@/model-status/reason"
 import * as Option from "effect/Option"
 import * as OtelTracer from "@effect/opentelemetry/Tracer"
+import { ModelRouting } from "./model-routing"
+import { ProviderError } from "@/provider/error"
+import { StreamIncomplete } from "./stream-incomplete"
+import { isOffVariant, resolveAutoVariant } from "./model-variant"
+import { modelsApiGeneration } from "@/plugin/model-headers"
 
 const log = Log.create({ service: "llm" })
 export const OUTPUT_TOKEN_MAX = ProviderTransform.OUTPUT_TOKEN_MAX
@@ -36,6 +45,18 @@ const mergeOptions = (target: Record<string, any>, source: Record<string, any> |
   mergeDeep(target, source ?? {}) as Record<string, any>
 
 export type StreamInput = {
+  /** Internal Auto attempt fence; never supplied by the HTTP request. */
+  routingAttempt?: ModelRouting.Watchdog
+  /** Internal calls that already resolved a concrete model bypass Auto selection. */
+  routingDisabled?: boolean
+  /** Internal Auto attempt resolved effective variant; null means no variant applies. */
+  routingVariant?: string | null
+  /** Concrete model already chosen by the prompt preselect for this new task. */
+  routingPinned?: string
+  routingPinnedScope?: string
+  routingOnDispatched?: () => void
+  onModelSelected?: (model: Provider.Model, variant?: string) => void
+  onRoutingStatus?: (attempt?: number) => Effect.Effect<void>
   trackingMessageID?: string
   user: MessageV2.User
   sessionID: string
@@ -54,6 +75,24 @@ export type StreamInput = {
   retries?: number
   toolChoice?: "auto" | "required" | "none"
   compactionAttempted?: number
+  /**
+   * 正式模型请求即将发出时调用一次。
+   * 标题生成等后台任务靠它确保晚于主请求启动，不再靠固定延迟猜测。
+   */
+  onDispatched?: () => void
+  /**
+   * 模型状态追踪：逻辑请求标识与种类。
+   *
+   * 由 SessionProcessor 传入时，重试由 processor 收敛（retry 时复用同一
+   * requestID，结束由 processor 的 cleanup 兜底）；未传入时由 llm 自行收敛。
+   * 见 docs/goal/model-status-awareness/DECISIONS.md D-07 / D-08。
+   */
+  modelRequest?: { requestID: string; kind: ModelStatusReason.RequestKind }
+  /**
+   * 显式声明请求种类（覆盖推断）。压缩、studio 等辅助请求用它避免把模型标记为
+   * “用户正在使用”。见 DECISIONS D-07。
+   */
+  modelRequestKind?: ModelStatusReason.RequestKind
 }
 
 export type StreamRequest = StreamInput & {
@@ -134,10 +173,18 @@ const live: Layer.Layer<
         system.push(header, rest.join("\n"))
       }
 
-      const variant =
-        !input.small && input.model.variants && input.user.model.variant
-          ? input.model.variants[input.user.model.variant]
-          : {}
+      const auto = ModelRouting.isAuto(input.user.model)
+      const variantKey =
+        !input.small && input.user.model.variant
+          ? auto
+            ? input.routingVariant !== undefined
+              ? (input.routingVariant ?? undefined)
+              : resolveAutoVariant(input.model, input.user.model.variant)
+            : input.model.variants && input.user.model.variant in input.model.variants
+              ? input.user.model.variant
+              : undefined
+          : undefined
+      const variant = variantKey && input.model.variants ? input.model.variants[variantKey] : {}
       const base = input.small
         ? ProviderTransform.smallOptions(input.model)
         : ProviderTransform.options({
@@ -164,6 +211,80 @@ const live: Layer.Layer<
               ),
               ...input.messages,
             ]
+
+      const schemaContext: ModelMessageDiagnostics.DiagnosticContext = {
+        sessionID: input.sessionID,
+        agent: input.agent.name,
+        providerID: input.model.providerID,
+        modelID: input.model.id,
+      }
+      const schemaDefaults = {
+        ...schemaContext,
+        messageID: "-",
+        partID: "-",
+        role: "-",
+        partType: "-",
+        messageIndex: "-",
+        contentIndex: "-",
+        invalidField: "-",
+        expectedType: "-",
+        actualType: "-",
+      }
+      let schemaReported = false
+      const reportSchemaError = (error: unknown) => {
+        let matched = false
+        try {
+          if (!ModelMessageDiagnostics.findInvalidPromptError(error)) return false
+          matched = true
+          if (schemaReported) return true
+          schemaReported = true
+          if (!ModelMessageDiagnostics.isEnabled()) {
+            l.error("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]", {
+              ...schemaDefaults,
+              errorName: "AI_InvalidPromptError",
+              diagnostic: "disabled",
+            })
+            return true
+          }
+          const report = ModelMessageDiagnostics.diagnoseInvalidPrompt(error, messages, schemaContext)
+          if (!report) {
+            l.error("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]", {
+              ...schemaDefaults,
+              errorName: "diagnostic-failed",
+              diagnostic: "failed",
+            })
+            return true
+          }
+          if (report.issues.length === 0) {
+            l.error("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]", {
+              ...schemaDefaults,
+              invalidField: "prompt",
+              errorName: report.errorName,
+              causeChain: report.causeChain,
+              issueCount: report.issueCount,
+              issuesTruncated: report.issuesTruncated,
+              fallbackValidation: report.fallbackValidation,
+            })
+            return true
+          }
+          for (const issue of report.issues) {
+            l.error("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]", { ...issue })
+          }
+          return true
+        } catch {
+          if (!matched) return false
+          try {
+            l.error("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]", {
+              ...schemaDefaults,
+              errorName: "diagnostic-failed",
+              diagnostic: "failed",
+            })
+          } catch {
+            // Never let diagnostics replace the original stream error.
+          }
+          return true
+        }
+      }
 
       const params = yield* plugin.trigger(
         "chat.params",
@@ -200,6 +321,23 @@ const live: Layer.Layer<
       )
 
       const tools = resolveTools(input)
+      if (input.routingAttempt) {
+        Object.entries(tools).forEach(([name, value]) => {
+          if (!value.execute) return
+          const execute = value.execute
+          tools[name] = {
+            ...value,
+            execute: async (...args) => {
+              input.routingAttempt!.tool()
+              try {
+                return await execute(...args)
+              } finally {
+                input.routingAttempt!.resume()
+              }
+            },
+          }
+        })
+      }
 
       // LiteLLM and some Anthropic proxies require the tools parameter to be present
       // when message history contains tool calls, even if no tools are being used.
@@ -349,13 +487,41 @@ const live: Layer.Layer<
       const opencodeProjectID = input.model.providerID.startsWith("opencode")
         ? (yield* InstanceState.context).project.id
         : undefined
+      if (input.routingAttempt) {
+        const latest = yield* config.get()
+        const finalRequirements = {
+          ...ModelRouting.requirements({ ...input, messages, tools, system: isOpenaiOauth ? system : [] }),
+          outputTokens: params.maxOutputTokens ?? OUTPUT_TOKEN_MAX,
+        }
+        yield* ModelRouting.validate(
+          provider,
+          latest,
+          finalRequirements,
+          `${input.model.providerID}::${encodeURIComponent(input.model.id)}`,
+          input.routingAttempt.scope,
+        )
+        input.routingAttempt.assert()
+        input.routingAttempt.start()
+      }
       return streamText({
-        onError(error) {
+        onError(event) {
+          let reported = false
+          try {
+            reported = reportSchemaError(event.error)
+          } catch {
+            // Diagnostics must not affect the original error handling.
+          }
+          if (input.routingAttempt) {
+            l.error("auto stream error")
+            return
+          }
+          if (reported) return
           l.error("stream error", {
-            error,
+            error: event,
           })
         },
         async experimental_repairToolCall(failed) {
+          input.routingAttempt?.assert()
           const lower = failed.toolCall.toolName.toLowerCase()
           if (lower !== failed.toolCall.toolName && tools[lower]) {
             l.info("repairing tool call", {
@@ -442,7 +608,7 @@ const live: Layer.Layer<
       })
     })
 
-    const stream: Interface["stream"] = (input) =>
+    const streamAttempt: Interface["stream"] = (input) =>
       Stream.scoped(
         Stream.unwrap(
           Effect.gen(function* () {
@@ -451,12 +617,357 @@ const live: Layer.Layer<
               (ctrl) => Effect.sync(() => ctrl.abort()),
             )
 
-            const result = yield* run({ ...input, abort: ctrl.signal })
+            // 模型状态追踪（DECISIONS D-07 / D-08）。所有采集调用都是同步内存操作，
+            // 失败不得影响主请求：ModelStatus 内部对异常做了兜底。
+            const instanceCtx = yield* InstanceState.context
+            const owned = input.modelRequest === undefined
+            const requestID = input.modelRequest?.requestID ?? Identifier.ascending("request")
+            const startedAt = Date.now()
+            let open = true
+            let failureRecorded = false
+            let firstToken = false
+            const performanceRequirements = ModelRouting.requirements(input)
+            const performanceKind = ModelRouting.speedKind(performanceRequirements.modalities)
+            const performanceEligible =
+              performanceKind !== undefined &&
+              !input.model.capabilities.reasoning &&
+              performanceRequirements.inputTokens <= 16_000
+            // 速度推断用的吞吐数据：只在成功收尾时使用，失败 / 取消不计入样本。
+            let outputTokens: number | undefined
+            let inputTokens: number | undefined
+            let usedTools = false
 
-            return Stream.fromAsyncIterable(result.fullStream, (e) => (e instanceof Error ? e : new Error(String(e))))
+            const close = (outcome: "success" | "failed" | "cancelled") => {
+              if (!open) return
+              open = false
+              ModelStatus.track.end(requestID, outcome, instanceCtx, {
+                durationMs: Date.now() - startedAt,
+                outputTokens,
+                kind: performanceKind,
+                routingComparable:
+                  outcome === "success" &&
+                  !usedTools &&
+                  inputTokens !== undefined &&
+                  inputTokens <= 16_000 &&
+                  !input.model.capabilities.reasoning &&
+                  performanceKind !== undefined,
+              })
+            }
+            const fail = (error: unknown) => {
+              if (
+                failureRecorded ||
+                ModelRouting.isLocalWait(error) ||
+                ModelRouting.isCloseTimeout(error) ||
+                ModelRouting.isRoutingInvalidation(error) ||
+                ModelRouting.isRoutingCapacityExhausted(error)
+              )
+                return
+              failureRecorded = true
+              ModelStatus.track.attemptFailed(requestID, error, instanceCtx)
+              if (owned) close("failed")
+            }
+
+            ModelStatus.track.begin(
+              {
+                requestID,
+                sessionID: input.sessionID,
+                providerID: input.model.providerID,
+                modelID: input.model.id,
+                kind: input.modelRequest?.kind ?? inferRequestKind(input),
+                speedKind: performanceKind,
+                performanceEligible,
+              },
+              instanceCtx,
+            )
+            // Processor 管理的逻辑请求不能在这里结束：失败后还要进入 retry/queued，
+            // 终态由 SessionProcessor.cleanup 统一收敛。只有 llm 自行管理的请求才由
+            // stream scope 的 finalizer 兜底为 cancelled。
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                if (owned) close("cancelled")
+              }),
+            )
+
+            const result = yield* Effect.onError(
+              run({ ...input, abort: input.routingAttempt?.ctrl.signal ?? ctrl.signal }),
+              (cause) => Effect.sync(() => fail(Cause.squash(cause))),
+            )
+
+            // 主请求已进入 Provider 请求阶段：通知调用方（标题任务据此延后启动）。
+            try {
+              input.onDispatched?.()
+              input.routingOnDispatched?.()
+            } catch {
+              // 回调异常不得影响主请求。
+            }
+            ModelStatus.track.sent(requestID, instanceCtx)
+
+            return Stream.fromAsyncIterable(
+              input.routingAttempt ? input.routingAttempt.events(result.fullStream) : result.fullStream,
+              (e) => (e instanceof Error ? e : new Error(String(e))),
+            ).pipe(
+              Stream.tap((event) =>
+                Effect.sync(() => {
+                  const type = (event as { type?: string }).type
+                  if (type === "tool-call") {
+                    usedTools = true
+                    ModelStatus.track.tool(requestID)
+                  }
+                  if (type === "error") {
+                    fail((event as { error?: unknown }).error)
+                    return
+                  }
+                  const usage = (event as { usage?: { inputTokens?: number; outputTokens?: number; completionTokens?: number } }).usage
+                  if (typeof usage?.inputTokens === "number" && Number.isFinite(usage.inputTokens)) inputTokens = usage.inputTokens
+                  const tokens = usage?.outputTokens ?? usage?.completionTokens
+                  if (typeof tokens === "number" && Number.isFinite(tokens)) outputTokens = tokens
+                  if (firstToken) return
+                  if (type !== "text-delta" && type !== "reasoning-delta" && type !== "tool-input-start" && type !== "tool-call")
+                    return
+                  firstToken = true
+                  ModelStatus.track.firstToken(requestID, Date.now() - startedAt, instanceCtx)
+                }),
+              ),
+              Stream.onExit((exit) =>
+                Effect.sync(() => {
+                  if (Exit.isSuccess(exit)) {
+                    if (!failureRecorded) close("success")
+                    return
+                  }
+                  // 中断（取消 / 提前结束）由 scope finalizer 收敛为 cancelled。
+                  if (Cause.hasInterruptsOnly(exit.cause)) return
+                  const error = Cause.squash(exit.cause)
+                  if (
+                    !ModelRouting.isLocalWait(error) &&
+                    !ModelRouting.isCloseTimeout(error) &&
+                    !ModelRouting.isRoutingInvalidation(error) &&
+                    !ModelRouting.isRoutingCapacityExhausted(error)
+                  )
+                    fail(error)
+                }),
+              ),
+            )
           }),
         ),
       )
+
+    const stream: Interface["stream"] = (input) => {
+      if (input.routingDisabled || !ModelRouting.isAuto(input.user.model) || input.routingAttempt)
+        return streamAttempt(input)
+      return Stream.scoped(
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const settings = (yield* config.get()).modelRouting
+            const attempted = new Set<string>()
+            let sent = 0
+            let localRetries = 0
+            const MAX_LOCAL_RESELECTIONS = 3
+            let expectedScope = input.routingPinnedScope
+            let req = ModelRouting.requirements(input)
+            let incomplete: StreamIncomplete.Observation | undefined
+            let incompleteOutcome: StreamIncomplete.Outcome | undefined
+            let finishSeen = false
+            const attempt = (spent: number): Stream.Stream<Event, unknown> =>
+              Stream.unwrap(
+                Effect.gen(function* () {
+                  const cfg = yield* config.get()
+                  const timeout = settings?.idleTimeoutMs ?? 60_000
+                  const budget = Math.min(3 * timeout, 600_000)
+                  if (sent >= 3 || spent >= budget)
+                    return Stream.fail(new Error("Auto 恢复预算已耗尽，请重试或手动选择模型"))
+                  const selected = yield* Effect.gen(function* () {
+                    const selectionReq = input.routingPinned ? { ...req, seed: undefined } : req
+                    if (attempted.size !== 0 || !input.routingPinned)
+                      return yield* ModelRouting.select(provider, cfg, selectionReq, attempted, undefined, expectedScope, true)
+                    const checked = yield* ModelRouting.validate(
+                      provider,
+                      cfg,
+                      req,
+                      input.routingPinned,
+                      input.routingPinnedScope,
+                    ).pipe(Effect.exit)
+                    if (Exit.isSuccess(checked)) return checked.value
+                    const error = Cause.squash(checked.cause)
+                    if (error instanceof ModelRouting.RoutingInvalidated) {
+                      if (localRetries >= MAX_LOCAL_RESELECTIONS)
+                        return yield* Effect.fail(new Error("Auto 本地重选次数已达上限，请重试或手动选择模型"))
+                      localRetries += 1
+                      if (error.requirements) req = error.requirements
+                      return yield* ModelRouting.select(
+                        provider,
+                        cfg,
+                        input.routingPinned ? { ...req, seed: undefined } : req,
+                        attempted,
+                        undefined,
+                        expectedScope,
+                        true,
+                      )
+                    }
+                    return yield* Effect.fail(error)
+                  })
+                  expectedScope = selected.scope
+                  const ctx = yield* InstanceState.context
+                  const release = ModelStatus.acquireRouting(selected.key, ctx)
+                  if (!release) return Stream.fail(new Error("Auto 候选模型暂不可用，请重试或手动选择模型"))
+                  attempted.add(selected.key)
+                  const generation = modelsApiGeneration()
+                  const ctrl = new AbortController()
+                  const watchdog = new ModelRouting.Watchdog(
+                    Math.min(timeout, budget - spent),
+                    ctrl,
+                    () => modelsApiGeneration() === generation,
+                    selected.scope,
+                    undefined,
+                    timeout,
+                  )
+                  const off = Bus.subscribe(Provider.Event.Updated, () =>
+                    ctrl.abort(new Error("模型目录已变更，请重试")),
+                  )
+                  const offAuth = Auth.onChange((providerID) => {
+                    if (providerID === selected.model.providerID) ctrl.abort(new Error("模型凭证已变更，请重试"))
+                  })
+                  const started = performance.now()
+                  const effectiveVariant = resolveAutoVariant(selected.model, input.user.model.variant)
+                  if (isOffVariant(input.user.model.variant) && effectiveVariant === undefined && selected.model.capabilities.reasoning) {
+                    log.warn("auto:off-unavailable", {
+                      sessionID: input.sessionID,
+                      attempt: attempted.size,
+                      model: selected.key,
+                      requested: input.user.model.variant,
+                      effective: "model-default",
+                    })
+                  }
+                  input.onModelSelected?.(selected.model, effectiveVariant)
+                  const recovery =
+                    attempted.size > 1 && input.onRoutingStatus
+                      ? yield* Effect.forkScoped(input.onRoutingStatus(attempted.size).pipe(Effect.delay(2000)))
+                      : undefined
+                  let progressed = false
+                  finishSeen = false
+                  log.info("auto:selected", {
+                    sessionID: input.sessionID,
+                    requestID: input.modelRequest?.requestID,
+                    attempt: attempted.size,
+                    tier: selected.tier,
+                    model: selected.key,
+                  })
+                  return streamAttempt({
+                    ...input,
+                    model: selected.model,
+                    retries: 0,
+                    routingAttempt: watchdog,
+                    routingVariant: effectiveVariant ?? null,
+                    routingOnDispatched: () => {
+                      sent += 1
+                    },
+                  }).pipe(
+                    Stream.tap((event) => {
+                      if (event.type === "finish") finishSeen = true
+                      if (progressed || !ModelRouting.isProgress(event)) return Effect.void
+                      progressed = true
+                      if (!recovery) return Effect.void
+                      return Fiber.interrupt(recovery).pipe(Effect.andThen(input.onRoutingStatus?.() ?? Effect.void))
+                    }),
+                    Stream.onExit((exit) =>
+                      Effect.sync(() =>
+                        release(Exit.isFailure(exit) && ModelRouting.recoverable(Cause.squash(exit.cause))),
+                      ),
+                    ),
+                    Stream.ensuring(
+                      Effect.sync(() => {
+                        ctrl.abort()
+                        watchdog.dispose()
+                        off()
+                        offAuth()
+                        release()
+                      }).pipe(Effect.andThen(recovery ? Fiber.interrupt(recovery) : Effect.void)),
+                    ),
+                    Stream.catchCause((cause) => {
+                      const error = Cause.squash(cause)
+                      const elapsed = performance.now() - started
+                      const consumed = spent + elapsed
+                      if (ProviderError.isStreamIncomplete(error)) {
+                        incomplete = {
+                          sessionID: input.sessionID,
+                          messageID: input.trackingMessageID ?? "-",
+                          requestID: input.modelRequest?.requestID ?? "-",
+                          providerID: selected.model.providerID,
+                          modelID: selected.model.id,
+                          firstContent: watchdog.progress.firstContent,
+                          finishStep: watchdog.progress.finishStep,
+                          finish: watchdog.progress.finish,
+                          finishEvent: watchdog.progress.finishEvent,
+                          toolState: watchdog.progress.toolState,
+                          committed: watchdog.progress.committed,
+                          exceptionType: StreamIncomplete.errorType(error),
+                        }
+                        if (Cause.hasInterrupts(cause))
+                          incompleteOutcome = { retrying: false, recoveryResult: "cancelled" }
+                        else if (watchdog.committed)
+                          incompleteOutcome = { retrying: false, recoveryResult: "blocked_progress" }
+                        else if (settings?.failoverEnabled === false)
+                          incompleteOutcome = { retrying: false, recoveryResult: "failover_disabled" }
+                        else if (!ModelRouting.recoverable(error))
+                          incompleteOutcome = { retrying: false, recoveryResult: "not_recoverable" }
+                        else if (sent >= 3 || consumed >= budget)
+                          incompleteOutcome = { retrying: false, recoveryResult: "failover_exhausted" }
+                        else incompleteOutcome = { retrying: true, recoveryResult: "failover" }
+                      }
+                      log.info("auto:ended", {
+                        sessionID: input.sessionID,
+                        requestID: input.modelRequest?.requestID,
+                        attempt: attempted.size,
+                        model: selected.key,
+                        reason: error instanceof ModelRouting.IdleTimeout ? "idle-timeout" : "failed",
+                        elapsedMs: elapsed,
+                        spentMs: consumed,
+                        phase: watchdog.phase,
+                        lastEventType: watchdog.lastEventType,
+                        effectiveWaitMs: watchdog.waited,
+                        timeoutMs: watchdog.timeoutMs,
+                        configuredTimeoutMs: watchdog.fullTimeout,
+                        pausedMs: watchdog.pausedMs,
+                        committed: watchdog.committed,
+                      })
+                      // Interrupts, committed parts and executed tools never enter a new attempt.
+                      if (Cause.hasInterrupts(cause) || watchdog.committed) return Stream.failCause(cause)
+                      if (error instanceof ModelRouting.RoutingInvalidated) {
+                        if (localRetries >= MAX_LOCAL_RESELECTIONS)
+                          return Stream.fail(new Error("Auto 本地重选次数已达上限，请重试或手动选择模型"))
+                        localRetries += 1
+                        if (error.requirements) req = error.requirements
+                        return attempt(consumed)
+                      }
+                      if (settings?.failoverEnabled === false || !ModelRouting.recoverable(error))
+                        return Stream.failCause(cause)
+                      return attempt(consumed)
+                    }),
+                  )
+                }),
+              )
+            return attempt(0).pipe(
+              Stream.onExit((exit) =>
+                Effect.sync(() => {
+                  if (!incomplete) return
+                  const outcome = incompleteOutcome ?? { retrying: false, recoveryResult: "unknown" }
+                  let recoveryResult = outcome.recoveryResult
+                  if (Exit.isSuccess(exit)) {
+                    if (outcome.retrying) recoveryResult = finishSeen ? "recovered" : "unconfirmed"
+                  } else if (Cause.hasInterruptsOnly(exit.cause)) {
+                    recoveryResult = "cancelled"
+                  } else if (outcome.retrying) {
+                    recoveryResult = "failed"
+                  }
+                  StreamIncomplete.log(log, incomplete, { retrying: outcome.retrying, recoveryResult })
+                  incomplete = undefined
+                  incompleteOutcome = undefined
+                }),
+              ),
+            )
+          }),
+        ),
+      )
+    }
 
     return Service.of({ stream })
   }),
@@ -472,6 +983,13 @@ export const defaultLayer = Layer.suspend(() =>
     Layer.provide(Plugin.defaultLayer),
   ),
 )
+
+function inferRequestKind(input: StreamInput): ModelStatusReason.RequestKind {
+  if (input.modelRequestKind) return input.modelRequestKind
+  if (input.small) return "auxiliary"
+  if (input.parentSessionID) return "subagent"
+  return "primary"
+}
 
 function resolveTools(input: Pick<StreamInput, "tools" | "agent" | "permission" | "user">) {
   const disabled = Permission.disabled(

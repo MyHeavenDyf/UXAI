@@ -1,4 +1,4 @@
-import { Cause, Deferred, Effect, Layer, Context, Scope } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer, Context, Scope } from "effect"
 import * as Stream from "effect/Stream"
 import { Agent } from "@/agent/agent"
 import { Bus } from "@/bus"
@@ -8,6 +8,8 @@ import { Plugin } from "@/plugin"
 import { Snapshot } from "@/snapshot"
 import * as Session from "./session"
 import { LLM } from "./llm"
+import { ModelRouting } from "./model-routing"
+import { StreamIncomplete } from "./stream-incomplete"
 import { MessageV2 } from "./message-v2"
 import {
   AUTOMATIC_COMPACTION_ENABLED,
@@ -36,6 +38,9 @@ import { isRecord } from "@/util/record"
 import { EventV2 } from "@/v2/event"
 import { SessionEvent } from "@/v2/session-event"
 import { Modelv2 } from "@/v2/model"
+import { Identifier } from "@/id/id"
+import { InstanceState } from "@/effect/instance-state"
+import { ModelStatus } from "@/model-status/manager"
 import * as DateTime from "effect/DateTime"
 
 const DOOM_LOOP_THRESHOLD = 3
@@ -88,10 +93,13 @@ interface ProcessorContext extends Input {
   blocked: boolean
   needsCompaction: boolean
   currentText: MessageV2.TextPart | undefined
+  currentTextPersisted: boolean
   reasoningMap: Record<string, MessageV2.ReasoningPart>
+  reasoningPersisted: Record<string, boolean>
   splitter: ReturnType<typeof createThinkingSplitter>
   estimatedInputTokens: number
   estimatedOutputChars: number
+  streamProgress: StreamIncomplete.Progress
 }
 
 type StreamEvent = Event
@@ -126,6 +134,31 @@ export const layer: Layer.Layer<
     const scope = yield* Scope.Scope
     const status = yield* SessionStatus.Service
 
+    const persistTextStart = Effect.fnUntraced(function* (ctx: ProcessorContext) {
+      const current = ctx.currentText
+      if (!current || ctx.currentTextPersisted) return
+      if (!ctx.assistantMessage.summary) {
+        EventV2.run(SessionEvent.Text.Started.Sync, {
+          sessionID: ctx.sessionID,
+          timestamp: DateTime.makeUnsafe(current.time?.start ?? Date.now()),
+        })
+      }
+      yield* session.updatePart(current)
+      ctx.currentTextPersisted = true
+    })
+
+    const persistReasoningStart = Effect.fnUntraced(function* (ctx: ProcessorContext, id: string) {
+      const part = ctx.reasoningMap[id]
+      if (!part || ctx.reasoningPersisted[id]) return
+      EventV2.run(SessionEvent.Reasoning.Started.Sync, {
+        sessionID: ctx.sessionID,
+        reasoningID: id,
+        timestamp: DateTime.makeUnsafe(part.time.start ?? Date.now()),
+      })
+      yield* session.updatePart(part)
+      ctx.reasoningPersisted[id] = true
+    })
+
     // Apply thinking-splitter decisions to the live text part (see ./thinking-splitter.ts):
     // `text` appends as a streamed delta, `text-rewrite` replaces the part content
     // (bare-close migration clears thinking that already streamed into the text part),
@@ -138,6 +171,7 @@ export const layer: Layer.Layer<
         const current = ctx.currentText
         if (ev.type !== "thinking" && !current) continue
         if (ev.type === "text") {
+          yield* persistTextStart(ctx)
           current!.text += ev.delta
           yield* session.updatePartDelta({
             sessionID: current!.sessionID,
@@ -150,7 +184,7 @@ export const layer: Layer.Layer<
           current!.text = ev.text
           // 思考迁移清零是「服务端主动缩短」：打上 thinking_cleared 标记
           current!.metadata = { ...current!.metadata, thinking_cleared: true }
-          yield* session.updatePart(current!)
+          if (ctx.currentTextPersisted) yield* session.updatePart(current!)
         } else {
           const part: MessageV2.ReasoningPart = {
             id: PartID.ascending(),
@@ -158,7 +192,7 @@ export const layer: Layer.Layer<
             sessionID: ctx.sessionID,
             type: "reasoning",
             text: ev.text,
-            ...(current && (ev.reason === "bare-close" || !current.text.trim())
+            ...(current && ctx.currentTextPersisted && (ev.reason === "bare-close" || !current.text.trim())
               ? { metadata: { leadingTextPartID: current.id } }
               : {}),
             time: { start: Date.now(), end: Date.now() },
@@ -180,6 +214,7 @@ export const layer: Layer.Layer<
     })
 
     const create = Effect.fn("SessionProcessor.create")(function* (input: Input) {
+      const instanceCtx = yield* InstanceState.context
       // Pre-capture snapshot before the LLM stream starts. The AI SDK
       // may execute tools internally before emitting start-step events,
       // so capturing inside the event handler can be too late.
@@ -204,17 +239,23 @@ export const layer: Layer.Layer<
         blocked: false,
         needsCompaction: false,
         currentText: undefined,
+        currentTextPersisted: false,
         reasoningMap: {},
+        reasoningPersisted: {},
         splitter: createThinkingSplitter(),
         estimatedInputTokens: 0,
         estimatedOutputChars: 0,
+        streamProgress: StreamIncomplete.progress(),
       }
       let aborted = false
+      let autoRouting = false
+      // 模型状态追踪：一次 process() = 一个逻辑请求（DECISIONS D-08）。
+      let activeModelRequestID: string | undefined
       const slog = log.clone().tag("session.id", input.sessionID).tag("messageID", input.assistantMessage.id)
 
       const parse = (e: unknown) =>
         MessageV2.fromError(e, {
-          providerID: input.model.providerID,
+          providerID: ctx.model.providerID,
           aborted,
         })
 
@@ -322,19 +363,28 @@ export const layer: Layer.Layer<
       })
 
       const handleEvent = Effect.fnUntraced(function* (value: StreamEvent) {
+        StreamIncomplete.observe(ctx.streamProgress, value)
         switch (value.type) {
           case "start":
+            if (ctx.currentText && !ctx.currentTextPersisted) {
+              ctx.currentText = undefined
+              ctx.currentTextPersisted = false
+            }
+            for (const id of Object.keys(ctx.reasoningMap)) {
+              if (ctx.reasoningPersisted[id]) continue
+              delete ctx.reasoningMap[id]
+              delete ctx.reasoningPersisted[id]
+            }
+            if (autoRouting) yield* session.updateMessage(ctx.assistantMessage)
             yield* status.set(ctx.sessionID, { type: "busy" })
             return
 
           case "reasoning-start":
-            if (value.id in ctx.reasoningMap) return
-            // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
-            EventV2.run(SessionEvent.Reasoning.Started.Sync, {
-              sessionID: ctx.sessionID,
-              reasoningID: value.id,
-              timestamp: DateTime.makeUnsafe(Date.now()),
-            })
+            if (value.id in ctx.reasoningMap) {
+              if (ctx.reasoningPersisted[value.id]) return
+              delete ctx.reasoningMap[value.id]
+              delete ctx.reasoningPersisted[value.id]
+            }
             ctx.reasoningMap[value.id] = {
               id: PartID.ascending(),
               messageID: ctx.assistantMessage.id,
@@ -344,11 +394,13 @@ export const layer: Layer.Layer<
               time: { start: Date.now() },
               metadata: value.providerMetadata,
             }
-            yield* session.updatePart(ctx.reasoningMap[value.id])
+            ctx.reasoningPersisted[value.id] = false
             return
 
           case "reasoning-delta":
             if (!(value.id in ctx.reasoningMap)) return
+            if (value.text.length === 0) return
+            yield* persistReasoningStart(ctx, value.id)
             ctx.reasoningMap[value.id].text += value.text
             ctx.estimatedOutputChars += value.text.length
             if (value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
@@ -363,7 +415,12 @@ export const layer: Layer.Layer<
 
           case "reasoning-end":
             if (!(value.id in ctx.reasoningMap)) return
-            // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
+            if (!ctx.reasoningPersisted[value.id] && ctx.reasoningMap[value.id].text.length === 0) {
+              delete ctx.reasoningMap[value.id]
+              delete ctx.reasoningPersisted[value.id]
+              return
+            }
+            yield* persistReasoningStart(ctx, value.id)
             EventV2.run(SessionEvent.Reasoning.Ended.Sync, {
               sessionID: ctx.sessionID,
               reasoningID: value.id,
@@ -376,6 +433,7 @@ export const layer: Layer.Layer<
             if (value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
             yield* session.updatePart(ctx.reasoningMap[value.id])
             delete ctx.reasoningMap[value.id]
+            delete ctx.reasoningPersisted[value.id]
             return
 
           case "tool-input-start":
@@ -426,20 +484,24 @@ export const layer: Layer.Layer<
               throw new Error(`Tool call not allowed while generating summary: ${value.toolName}`)
             }
             const toolCall = yield* readToolCall(value.toolCallId)
+            // AI SDK keeps raw string input for invalid/partial arguments. Tool state is
+            // schema-validated as an object, so retain a safe placeholder and let the
+            // following tool-error settle the part instead of persisting malformed input.
+            const input = isRecord(value.input) ? value.input : {}
             yield* ToolCalls.safely(() => ToolCalls.start({
               messageID: ctx.assistantMessage.id, sessionID: ctx.sessionID, callID: value.toolCallId,
-              tool: value.toolName, args: value.input, partID: toolCall?.part.id,
+              tool: value.toolName, args: input, partID: toolCall?.part.id,
             }))
             if (toolCall?.part.metadata?.providerExecuted === true) {
               yield* ToolCalls.safely(() => ToolCalls.executing(ctx.assistantMessage.id, value.toolCallId))
             }
-            ctx.estimatedOutputChars += value.toolName.length + JSON.stringify(value.input).length
+            ctx.estimatedOutputChars += value.toolName.length + JSON.stringify(input).length
             // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
             EventV2.run(SessionEvent.Tool.Called.Sync, {
               sessionID: ctx.sessionID,
               callID: value.toolCallId,
               tool: value.toolName,
-              input: value.input,
+              input,
               provider: {
                 executed: toolCall?.part.metadata?.providerExecuted === true,
                 ...(value.providerMetadata ? { metadata: value.providerMetadata } : {}),
@@ -452,7 +514,7 @@ export const layer: Layer.Layer<
               state: {
                 ...match.state,
                 status: "running",
-                input: value.input,
+                input,
                 time: { start: Date.now() },
               },
               metadata: match.metadata?.providerExecuted
@@ -470,7 +532,7 @@ export const layer: Layer.Layer<
                   part.type === "tool" &&
                   part.tool === value.toolName &&
                   part.state.status !== "pending" &&
-                  JSON.stringify(part.state.input) === JSON.stringify(value.input),
+                  JSON.stringify(part.state.input) === JSON.stringify(input),
               )
             ) {
               return
@@ -481,7 +543,7 @@ export const layer: Layer.Layer<
               permission: "doom_loop",
               patterns: [value.toolName],
               sessionID: ctx.assistantMessage.sessionID,
-              metadata: { tool: value.toolName, input: value.input },
+              metadata: { tool: value.toolName, input },
               always: [value.toolName],
               ruleset: agent.permission,
             })
@@ -661,13 +723,6 @@ export const layer: Layer.Layer<
           }
 
           case "text-start":
-            if (!ctx.assistantMessage.summary) {
-              // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
-              EventV2.run(SessionEvent.Text.Started.Sync, {
-                sessionID: ctx.sessionID,
-                timestamp: DateTime.makeUnsafe(Date.now()),
-              })
-            }
             ctx.currentText = {
               id: PartID.ascending(),
               messageID: ctx.assistantMessage.id,
@@ -677,12 +732,13 @@ export const layer: Layer.Layer<
               time: { start: Date.now() },
               metadata: value.providerMetadata,
             }
+            ctx.currentTextPersisted = false
             ctx.splitter.resetTextPart()
-            yield* session.updatePart(ctx.currentText)
             return
 
           case "text-delta":
             if (!ctx.currentText) return
+            if (value.text.length === 0) return
             ctx.estimatedOutputChars += value.text.length
             if (value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
             yield* applyThinkingSplitterEvents(ctx, ctx.splitter.push(value.text))
@@ -691,6 +747,11 @@ export const layer: Layer.Layer<
           case "text-end":
             if (!ctx.currentText) return
             yield* applyThinkingSplitterEvents(ctx, ctx.splitter.endTextPart())
+            if (!ctx.currentTextPersisted) {
+              ctx.currentText = undefined
+              ctx.currentTextPersisted = false
+              return
+            }
             // oxlint-disable-next-line no-self-assign -- reactivity trigger
             ctx.currentText.text = ctx.currentText.text
             ctx.currentText.text = (yield* plugin.trigger(
@@ -725,9 +786,11 @@ export const layer: Layer.Layer<
             }
             yield* session.updatePart(ctx.currentText)
             ctx.currentText = undefined
+            ctx.currentTextPersisted = false
             return
 
           case "finish":
+            if (!ctx.assistantMessage.finish) ctx.assistantMessage.finish = value.finishReason
             return
 
           default:
@@ -737,6 +800,11 @@ export const layer: Layer.Layer<
       })
 
       const cleanup = Effect.fn("SessionProcessor.cleanup")(function* () {
+        // 逻辑请求的终态兜底：成功 / 失败 / 中断 / 重试耗尽都会走到这里。
+        if (activeModelRequestID) {
+          ModelStatus.track.end(activeModelRequestID, undefined, instanceCtx)
+          activeModelRequestID = undefined
+        }
         if (ctx.snapshot) {
           const patch = yield* snapshot.patch(ctx.snapshot)
           if (patch.files.length) {
@@ -753,13 +821,17 @@ export const layer: Layer.Layer<
         }
 
         if (ctx.currentText) {
-          const end = Date.now()
-          ctx.currentText.time = { start: ctx.currentText.time?.start ?? end, end }
-          yield* session.updatePart(ctx.currentText)
+          if (ctx.currentTextPersisted) {
+            const end = Date.now()
+            ctx.currentText.time = { start: ctx.currentText.time?.start ?? end, end }
+            yield* session.updatePart(ctx.currentText)
+          }
           ctx.currentText = undefined
+          ctx.currentTextPersisted = false
         }
 
-        for (const part of Object.values(ctx.reasoningMap)) {
+        for (const [id, part] of Object.entries(ctx.reasoningMap)) {
+          if (!ctx.reasoningPersisted[id] && part.text.length === 0) continue
           const end = Date.now()
           yield* session.updatePart({
             ...part,
@@ -767,6 +839,7 @@ export const layer: Layer.Layer<
           })
         }
         ctx.reasoningMap = {}
+        ctx.reasoningPersisted = {}
 
         yield* Effect.forEach(
           Object.values(ctx.toolcalls),
@@ -843,6 +916,7 @@ export const layer: Layer.Layer<
       })
 
       const process = Effect.fn("SessionProcessor.process")(function* (streamInput: LLM.StreamInput) {
+        autoRouting = !streamInput.routingDisabled && ModelRouting.isAuto(streamInput.user.model)
         slog.info("process")
         ctx.needsCompaction = false
         ctx.shouldBreak = (yield* config.get()).experimental?.continue_loop_on_deny !== true
@@ -870,6 +944,14 @@ export const layer: Layer.Layer<
                 unavoidableInput: unavoidableInputTokens,
                 compactionAttempted: streamInput.compactionAttempted,
               })
+
+        // 一次 process() = 一个逻辑请求。requestID 必须在 Effect.retry 外层生成，
+        // 否则每个 attempt 都会变成新的逻辑请求，重试期间的 queued 状态和失败去重都会失效。
+        const modelRequestID = Identifier.ascending("request")
+        activeModelRequestID = modelRequestID
+        let incomplete: StreamIncomplete.Observation | undefined
+        let incompleteOutcome: StreamIncomplete.Outcome | undefined
+        let streamIncompleteRetries = 0
 
         return yield* Effect.gen(function* () {
           yield* Effect.gen(function* () {
@@ -903,14 +985,57 @@ export const layer: Layer.Layer<
               return
             }
             ctx.currentText = undefined
+            ctx.currentTextPersisted = false
             ctx.reasoningMap = {}
-            const stream = llm.stream({ ...streamInput, trackingMessageID: ctx.assistantMessage.id })
+            ctx.reasoningPersisted = {}
+            ctx.streamProgress = StreamIncomplete.progress()
+            const stream = llm.stream({
+              ...streamInput,
+              onModelSelected(model, variant) {
+                ctx.model = model
+                ctx.assistantMessage.modelID = model.id
+                ctx.assistantMessage.providerID = model.providerID
+                // Auto 可能收敛/降级档位：记录实际生效值，不覆盖用户消息里的原始偏好。
+                ctx.assistantMessage.variant = variant
+              },
+              onRoutingStatus(attempt) {
+                return status.set(
+                  ctx.sessionID,
+                  attempt === undefined
+                    ? { type: "busy" }
+                    : {
+                        type: "retry",
+                        attempt,
+                        message: "正在尝试其他可用模型…",
+                        next: Date.now(),
+                      },
+                )
+              },
+              trackingMessageID: ctx.assistantMessage.id,
+              modelRequest: {
+                requestID: modelRequestID,
+                kind: streamInput.modelRequestKind ?? (streamInput.parentSessionID ? "subagent" : "primary"),
+              },
+            })
 
             yield* stream.pipe(
               Stream.tap((event) => handleEvent(event)),
               Stream.takeUntil(() => ctx.needsCompaction || !!ctx.assistantMessage.error),
               Stream.runDrain,
             )
+            if (
+              !ctx.needsCompaction &&
+              !ctx.blocked &&
+              !ctx.assistantMessage.error &&
+              !aborted &&
+              !ctx.streamProgress.finish
+            ) {
+              yield* Effect.fail(
+                new MessageV2.StreamIncompleteError({
+                  message: "Response stream ended without a finish reason.",
+                }).toObject(),
+              )
+            }
           }).pipe(
             Effect.onInterrupt(() =>
               Effect.gen(function* () {
@@ -926,9 +1051,44 @@ export const layer: Layer.Layer<
             ),
             Effect.retry(
               SessionRetry.policy({
+                disabled: autoRouting,
                 provider: ctx.model.providerID,
                 parse,
+                canRetry: ({ error, parsed }) => {
+                  if (!MessageV2.StreamIncompleteError.isInstance(parsed)) return true
+                  incomplete = {
+                    sessionID: ctx.sessionID,
+                    messageID: ctx.assistantMessage.id,
+                    requestID: modelRequestID,
+                    providerID: ctx.model.providerID,
+                    modelID: ctx.model.id,
+                    firstContent: ctx.streamProgress.firstContent,
+                    finishStep: ctx.streamProgress.finishStep,
+                    finish: ctx.streamProgress.finish,
+                    finishEvent: ctx.streamProgress.finishEvent,
+                    toolState: ctx.streamProgress.toolState,
+                    committed: ctx.streamProgress.committed,
+                    exceptionType: StreamIncomplete.errorType(error),
+                  }
+                  if (aborted) {
+                    incompleteOutcome = { retrying: false, recoveryResult: "cancelled" }
+                    return false
+                  }
+                  if (ctx.streamProgress.committed) {
+                    incompleteOutcome = { retrying: false, recoveryResult: "blocked_progress" }
+                    return false
+                  }
+                  if (streamIncompleteRetries >= SessionRetry.STREAM_INCOMPLETE_MAX_RETRIES) {
+                    incompleteOutcome = { retrying: false, recoveryResult: "exhausted" }
+                    return false
+                  }
+                  streamIncompleteRetries += 1
+                  incompleteOutcome = { retrying: true, recoveryResult: "retry" }
+                  return true
+                },
                 set: (info) => {
+                  // 重试等待期：模型仍在“使用中”，只是排队等下一次尝试。
+                  if (activeModelRequestID) ModelStatus.track.retrying(activeModelRequestID, info.attempt, instanceCtx)
                   // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
                   EventV2.run(SessionEvent.Retried.Sync, {
                     sessionID: ctx.sessionID,
@@ -947,6 +1107,32 @@ export const layer: Layer.Layer<
                     next: info.next,
                   })
                 },
+              }),
+            ),
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                if (!incomplete) return
+                const outcome = incompleteOutcome ?? { retrying: false, recoveryResult: "unknown" }
+                let recoveryResult = outcome.recoveryResult
+                if (Exit.isSuccess(exit)) {
+                  if (outcome.retrying) {
+                    recoveryResult =
+                      !ctx.assistantMessage.error &&
+                      ctx.assistantMessage.finish !== "error" &&
+                      ctx.streamProgress.finish
+                        ? "recovered"
+                        : "unconfirmed"
+                  }
+                } else if (Cause.hasInterruptsOnly(exit.cause)) {
+                  recoveryResult = "cancelled"
+                } else if (outcome.retrying) {
+                  recoveryResult = MessageV2.StreamIncompleteError.isInstance(parse(Cause.squash(exit.cause)))
+                    ? "exhausted"
+                    : "failed"
+                }
+                StreamIncomplete.log(slog, incomplete, { retrying: outcome.retrying, recoveryResult })
+                incomplete = undefined
+                incompleteOutcome = undefined
               }),
             ),
             Effect.catch(halt),

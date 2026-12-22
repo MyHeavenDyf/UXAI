@@ -1,0 +1,1 @@
+CREATE INDEX `session_project_directory_updated_idx` ON `session` (`project_id`,`directory`,`time_updated`);

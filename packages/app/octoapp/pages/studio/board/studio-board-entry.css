@@ -141,52 +141,20 @@
   outline: 2px solid #0a59f7;
   outline-offset: 4px;
 }
-.studio-empty-workspace:has(.studio-board-recent) {
+.studio-empty-workspace {
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
-.studio-empty-stack.studio-board-home {
-  height: auto;
-  min-height: 100%;
-  justify-content: flex-start;
-  padding: 7vh 0 32px;
-}
-.studio-board-home .studio-intro {
-  gap: 14px;
-  padding: 0 24px;
-}
-.studio-board-home .studio-intro > img {
-  width: 84px;
-  height: 84px;
-}
-.studio-board-home .studio-intro-copy {
-  gap: 6px;
-}
-.studio-board-home .studio-intro-title {
-  font-size: 34px;
-  line-height: 42px;
-  letter-spacing: 0.5px;
-}
-.studio-board-home .studio-intro-subtitle {
-  color: #4b5260;
-  font-size: 14px;
-  line-height: 22px;
-}
-.studio-board-home .studio-entry-tabs {
-  width: auto;
-  min-width: 252px;
-  margin: 22px 0 18px;
-  padding: 3px;
-  background: #f0f1f4;
-}
-.studio-board-home .studio-entry-tabs button {
-  gap: 6px;
-  height: 32px;
-  padding: 5px 34px;
-  font-size: 13px;
+.studio-empty-stack {
+  flex-shrink: 0;
 }
 .studio-board-home .studio-board-recent {
+  /* Keep recent boards outside the centered intro, tabs, and composer layout. */
+  position: absolute;
+  top: 100%;
   width: calc(100% + 40px);
   margin: 22px 0 0 -20px;
+  padding-bottom: 32px;
 }
 .studio-board-home .studio-board-recent-grid {
   gap: 14px;

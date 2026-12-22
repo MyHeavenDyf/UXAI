@@ -58,6 +58,7 @@ async function fixture(
     | "invalid"
     | "missing"
     | "history"
+    | "concurrent-rejected"
     | "dispatch",
   fn: (context: {
     id: string
@@ -74,7 +75,7 @@ async function fixture(
     async fetch(request) {
       const route = new URL(request.url).pathname
       if (route === "/create") {
-        calls.creates++
+        const attempt = ++calls.creates
         if (mode === "timeout" || mode === "dispatch") await blocked.promise
         if (mode === "body-timeout")
           return new Response(
@@ -86,11 +87,12 @@ async function fixture(
             }),
           )
         if (mode === "rejected") return Response.json({ resp_code: 5004 })
+        if (mode === "concurrent-rejected" && calls.creates > 1) return Response.json({ resp_code: 5004 })
         if (mode === "http-rejected") return Response.json({ error: "invalid" }, { status: 400 })
         if (mode === "unknown") return Response.json({ error: "response lost" }, { status: 503 })
         if (mode === "invalid") return new Response("upstream returned partial JSON")
         if (mode === "missing") return Response.json({ resp_code: 200 })
-        return Response.json({ resp_code: 200, task_id: "accepted-task" })
+        return Response.json({ resp_code: 200, task_id: attempt === 1 ? "accepted-task" : `accepted-task-${attempt}` })
       }
       if (route === "/history") {
         if (mode === "history") await blocked.promise
@@ -200,6 +202,14 @@ test.each(["unknown", "timeout", "body-timeout", "invalid", "missing"] as const)
       await expect(
         createGeneration({ ...input, board: { ...input.board!, revision: 2, submissionID: crypto.randomUUID() } }),
       ).rejects.toThrow("活动任务")
+      const board = getBoard(input.sessionID!)
+      const card = newBoardCard("other-card", "image")
+      card.draft.prompt = "另一张卡片"
+      const saved = saveBoard(input.sessionID!, board.revision, { ...board.document, cards: [...board.document.cards, card] })
+      expect(validateBoardSubmission(input.sessionID!, {
+        cardID: card.id, submissionID: crypto.randomUUID(), revision: saved.revision,
+        snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [] },
+      }).card.id).toBe(card.id)
       expect(calls).toEqual({ creates: 1, queries: 0, cancels: 0 })
       const part = Database.use((db) =>
         db
@@ -210,6 +220,67 @@ test.each(["unknown", "timeout", "body-timeout", "invalid", "missing"] as const)
       )
       expect(part?.data).toMatchObject({ state: { status: "error", metadata: { studio: { status: "abnormal" } } } })
     }),
+)
+
+test("canvas cards create provider tasks concurrently and cancel independently", async () =>
+  fixture("dispatch", async ({ id, input, calls, release }) => {
+    const board = getBoard(input.sessionID!)
+    const card = newBoardCard("concurrent-card", "image")
+    card.draft.prompt = "第二个并行任务"
+    const saved = saveBoard(input.sessionID!, board.revision, { ...board.document, cards: [...board.document.cards, card] })
+    await expect(createGeneration({ ...input, board: { ...input.board!, revision: saved.revision, submissionID: crypto.randomUUID() } })).rejects.toThrow("活动任务")
+    const request = { ...input, prompt: card.draft.prompt, board: {
+      cardID: card.id, revision: saved.revision, submissionID: crypto.randomUUID(),
+      snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [] },
+    } }
+    const second = await createGeneration(request)
+    for (const attempt of Array.from({ length: 300 }, (_, index) => index)) {
+      if (calls.creates === 2) break
+      if (attempt === 299) throw new Error("Provider creates did not overlap")
+      await Bun.sleep(10)
+    }
+    expect((await getGeneration(id)).status).toBe("creating")
+    expect((await getGeneration(second.id)).status).toBe("creating")
+    expect((await createGeneration(request)).id).toBe(second.id)
+    expect(calls.creates).toBe(2)
+    release()
+    for (const attempt of Array.from({ length: 300 }, (_, index) => index)) {
+      if (!hasActiveStudioGenerationCreations()) break
+      if (attempt === 299) throw new Error("Concurrent creation did not settle")
+      await Bun.sleep(10)
+    }
+    expect((await getGeneration(id)).taskId).toBe("accepted-task")
+    expect((await getGeneration(second.id)).taskId).toBe("accepted-task-2")
+    expect((await cancelGeneration(id)).rawStatus).toBe("4")
+    expect((await getGeneration(second.id)).status).toBe("running")
+    expect(calls.cancels).toBe(1)
+  }),
+)
+
+test("a provider concurrency rejection persists only on the second canvas card", async () =>
+  fixture("concurrent-rejected", async ({ id, input, calls }) => {
+    expect((await getGeneration(id)).status).toBe("running")
+    const board = getBoard(input.sessionID!)
+    const card = newBoardCard("rejected-card", "image")
+    card.draft.prompt = "并行创建被拒绝"
+    const saved = saveBoard(input.sessionID!, board.revision, { ...board.document, cards: [...board.document.cards, card] })
+    const request = { ...input, prompt: card.draft.prompt, board: {
+      cardID: card.id, revision: saved.revision, submissionID: crypto.randomUUID(),
+      snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [] },
+    } }
+    const accepted = await createGeneration(request)
+    for (const attempt of Array.from({ length: 300 }, (_, index) => index)) {
+      if (!hasActiveStudioGenerationCreations()) break
+      if (attempt === 299) throw new Error("Concurrent creation did not settle")
+      await Bun.sleep(10)
+    }
+    expect(await getGeneration(accepted.id)).toMatchObject({ status: "create_failed", error: "最多支持同时进行3个生成任务" })
+    expect(row(accepted.id).error).toBe("最多支持同时进行3个生成任务")
+    expect((await getGeneration(id)).status).toBe("running")
+    expect((await createGeneration(request)).id).toBe(accepted.id)
+    expect(calls.creates).toBe(2)
+    expect(getBoard(input.sessionID!).document.cards.map((item) => item.currentGenerationID)).toEqual([id, accepted.id])
+  }),
 )
 
 test.each(["rejected", "http-rejected"] as const)("%s permits a fresh submission", async (mode) =>

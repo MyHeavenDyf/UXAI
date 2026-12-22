@@ -8,6 +8,7 @@ import { Provider } from "@/provider/provider"
 import { ModelID, ProviderID } from "@/provider/schema"
 import { Session } from "@/session/session"
 import { MessageV2 } from "@/session/message-v2"
+import { ModelRouting } from "@/session/model-routing"
 import type { SessionID } from "@/session/schema"
 import { Database } from "@/storage/db"
 import { eq } from "drizzle-orm"
@@ -195,9 +196,17 @@ export const layer = Layer.effect(
           Effect.gen(function* () {
             const info = evt.properties.info
             yield* sync(info.sessionID, [{ type: "message", data: info }])
-            if (info.role !== "user") return
-            const model = yield* provider.getModel(info.model.providerID, info.model.modelID)
-            yield* sync(info.sessionID, [{ type: "model", data: [model] }])
+            const ref =
+              info.role === "user"
+                ? info.model
+                : info.role === "assistant"
+                  ? { providerID: info.providerID, modelID: info.modelID }
+                  : undefined
+            if (!ref || ModelRouting.isAuto(ref)) return
+            const model = yield* provider
+              .getModel(ProviderID.make(ref.providerID), ModelID.make(ref.modelID))
+              .pipe(Effect.option)
+            if (Option.isSome(model)) yield* sync(info.sessionID, [{ type: "model", data: [model.value] }])
           }),
         )
         yield* watch(MessageV2.Event.PartUpdated, (evt) =>
@@ -283,14 +292,22 @@ export const layer = Layer.effect(
         Array.from(
           new Map(
             messages
-              .filter((msg) => msg.info.role === "user")
-              .map((msg) => (msg.info as SDK.UserMessage).model)
+              .flatMap((msg) => {
+                if (msg.info.role === "user") return [msg.info.model]
+                if (msg.info.role === "assistant")
+                  return [{ providerID: msg.info.providerID, modelID: msg.info.modelID }]
+                return []
+              })
+              .filter((item) => !ModelRouting.isAuto(item))
               .map((item) => [`${item.providerID}/${item.modelID}`, item] as const),
           ).values(),
         ),
-        (item) => provider.getModel(ProviderID.make(item.providerID), ModelID.make(item.modelID)),
+        (item) =>
+          provider
+            .getModel(ProviderID.make(item.providerID), ModelID.make(item.modelID))
+            .pipe(Effect.option),
         { concurrency: 8 },
-      )
+      ).pipe(Effect.map((items) => items.flatMap((item) => (Option.isSome(item) ? [item.value] : []))))
 
       yield* sync(sessionID, [
         { type: "session", data: info },

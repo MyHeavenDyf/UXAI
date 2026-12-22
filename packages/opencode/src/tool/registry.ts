@@ -362,12 +362,14 @@ export const layer: Layer.Layer<
       return yield* Effect.forEach(
         filtered,
         Effect.fnUntraced(function* (tool: Tool.Def) {
-          using _ = log.time(tool.id)
+          // 逐工具 INFO 会刷屏(本次日志 38 条),降级为 DEBUG 计时。
+          const startedAt = performance.now()
           const output = {
             description: tool.description,
             parameters: tool.parameters,
           }
           yield* plugin.trigger("tool.definition", { toolID: tool.id }, output)
+          log.debug(tool.id, { status: "completed", duration: Math.round(performance.now() - startedAt) })
           return {
             id: tool.id,
             origin: registered.custom.includes(tool) ? "plugin" as const : "builtin" as const,

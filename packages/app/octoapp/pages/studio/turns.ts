@@ -20,6 +20,8 @@ export type StudioTurnData = {
   toolRunning?: boolean
   inputImages?: StudioInputImage[]
   mentionImages?: Record<string, string>
+  // 这一条是涂鸦编辑发送的：气泡里的主体物显示为与涂鸦编辑弹框输入框里相同的标记（缩略图 + 框选图标 + 序号）
+  doodleEdit?: boolean
   result?: StudioGenerationResult
   createdAt: number
   isLatest: boolean
@@ -555,6 +557,7 @@ function buildResult(input: {
     assistantText: input.assistantText,
     inputImages,
     mentionImages,
+    doodleEdit: extra?.doodleEdit === true,
     toolTitle: media.length > 0
       ? capability === "video.generate" ? "视频生成完成" : "图片生成完成"
       : running
@@ -757,6 +760,8 @@ export function buildStudioTurns(input: { messages: Message[]; parts: Record<str
   if (input.fallback.sessionID && input.fallback.sessionID !== input.currentSessionID) return []
 
   const fallbackGenerating = input.fallback.status === "creating" || input.fallback.status === "queued" || input.fallback.status === "running"
+  // 已保存的请求里携带的附加信息（请求的 input.extra）
+  const fallbackExtra = recordField(recordField(recordField({ request: input.fallback.request }, "request"), "input"), "extra")
   return [
     {
       id: `studio_${input.fallback.id}`,
@@ -775,7 +780,10 @@ export function buildStudioTurns(input: { messages: Message[]; parts: Record<str
       toolName: input.fallback.provider,
       toolRunning: fallbackGenerating,
       inputImages: input.fallback.inputImages,
-      mentionImages: input.fallback.mentionImages ?? stringRecordField(recordField(recordField(recordField({ request: input.fallback.request }, "request"), "input"), "extra")?.mentionImages),
+      mentionImages: input.fallback.mentionImages ?? stringRecordField(fallbackExtra?.mentionImages),
+      // 涂鸦编辑发送的消息：已保存的请求里带有标记；生成过程中请求还没有保存，这时按主体物名称的形式判断
+      // （主体物的名称都是「主体N」，会话输入框里 @ 引用的名称由用户命名，不会恰好都是这种形式）
+      doodleEdit: fallbackExtra?.doodleEdit === true || (fallbackGenerating && Object.keys(input.fallback.mentionImages ?? {}).some((name) => /^主体\d+$/.test(name))),
       result: input.fallback,
       createdAt: input.fallback.createdAt,
       isLatest: true,

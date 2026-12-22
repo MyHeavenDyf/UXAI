@@ -1,4 +1,5 @@
 import os from "os"
+import { createHash } from "node:crypto"
 import fuzzysort from "fuzzysort"
 import { Config } from "@/config/config"
 import { mapValues, mergeDeep, omit, pickBy, sortBy } from "remeda"
@@ -25,14 +26,26 @@ import { InstanceState } from "@/effect/instance-state"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { isRecord } from "@/util/record"
 import { optionalOmitUndefined, withStatics } from "@/util/schema"
+import { Bus } from "@/bus"
+import { BusEvent } from "@/bus/bus-event"
 
 import * as ProviderTransform from "./transform"
 import { ModelID, ProviderID } from "./schema"
 import { AuthError } from "@/session/message"
-import { modelRequestBody, modelsApiCatalog, modelsApiProviderUrl } from "@/plugin/model-headers"
+import {
+  modelRequestBody,
+  modelsApiCatalog,
+  modelsApiCatalogCached,
+  modelsApiGeneration,
+  modelsApiProviderUrlCached,
+} from "@/plugin/model-headers"
 
 const log = Log.create({ service: "provider" })
 const decodeModelsApiProvider = Schema.decodeUnknownOption(ModelsDev.Provider)
+
+export const Event = {
+  Updated: BusEvent.define("provider.updated", Schema.Struct({})),
+}
 
 function shouldUseCopilotResponsesApi(modelID: string): boolean {
   const match = /^gpt-(\d+)/.exec(modelID)
@@ -123,6 +136,9 @@ const SENSITIVE_HEADER_KEYS = new Set([
   "x-auth-token",
   "proxy-authorization",
 ])
+
+/** Headers that count as an explicit credential when judging "is a key configured". */
+const AUTH_HEADER_KEYS = new Set(["authorization", "x-api-key", "api-key", "apikey"])
 
 function sanitizeHeaders(input: Headers | Record<string, string> | undefined | null): Record<string, string> {
   if (!input) return {}
@@ -1371,6 +1387,7 @@ export function defaultModelIDs<T extends { models: Record<string, { id: string 
 }
 
 export interface Interface {
+  readonly routingModels?: () => Effect.Effect<{ models: Model[]; scope: string }>
   readonly list: () => Effect.Effect<Record<ProviderID, Info>>
   readonly getProvider: (providerID: ProviderID) => Effect.Effect<Info>
   readonly getModel: (providerID: ProviderID, modelID: ModelID) => Effect.Effect<Model>
@@ -1382,10 +1399,29 @@ export interface Interface {
   ) => Effect.Effect<{ providerID: ProviderID; modelID: string } | undefined>
   readonly getSmallModel: (providerID: ProviderID) => Effect.Effect<Model | undefined>
   readonly defaultModel: () => Effect.Effect<{ providerID: ProviderID; modelID: ModelID }>
+  /**
+   * Resolve the endpoint a real request for `model` would hit, using the exact
+   * same baseURL / apiKey / headers / env / dispatcher logic as `resolveSDK`.
+   * Used by model status probing so probes cannot diverge from real calls.
+   */
+  readonly probeEndpoint: (model: Model) => Effect.Effect<ProbeEndpoint | undefined>
+}
+
+export interface ProbeEndpoint {
+  url: string
+  headers: Record<string, string>
+  npm: string
+  fetchImpl?: typeof fetch
+  dispatcher?: unknown
+  requiresApiKey: boolean
+  hasApiKey: boolean
 }
 
 interface State {
+  authGeneration: number
   remoteCatalogSignature?: string
+  remoteCatalogGeneration?: number
+  remoteCatalog?: Record<string, unknown>
   models: Map<string, LanguageModelV3>
   providers: Record<ProviderID, Info>
   sdk: Map<string, BundledSDK>
@@ -1467,14 +1503,14 @@ function fromModelsDevModel(provider: ModelsDev.Provider, model: ModelsDev.Model
       attachment: model.attachment ?? false,
       toolcall: model.tool_call ?? true,
       input: {
-        text: model.modalities?.input?.includes("text") ?? false,
+        text: model.modalities?.input?.includes("text") ?? true,
         audio: model.modalities?.input?.includes("audio") ?? false,
         image: model.modalities?.input?.includes("image") ?? false,
         video: model.modalities?.input?.includes("video") ?? false,
         pdf: model.modalities?.input?.includes("pdf") ?? false,
       },
       output: {
-        text: model.modalities?.output?.includes("text") ?? false,
+        text: model.modalities?.output?.includes("text") ?? true,
         audio: model.modalities?.output?.includes("audio") ?? false,
         image: model.modalities?.output?.includes("image") ?? false,
         video: model.modalities?.output?.includes("video") ?? false,
@@ -1551,6 +1587,7 @@ const layer: Layer.Layer<
 
     const state = yield* InstanceState.make<State>(() =>
       Effect.gen(function* () {
+        const authGeneration = Auth.generation()
         using _ = log.time("state")
         const bridge = yield* EffectBridge.make()
         const cfg = yield* config.get()
@@ -1805,6 +1842,7 @@ const layer: Layer.Layer<
           mergeProvider(providerID, patch)
         }
 
+        const missingFromModelList: string[] = []
         for (const [id, fn] of Object.entries(custom(dep))) {
           const providerID = ProviderID.make(id)
           if (disabled.has(providerID)) continue
@@ -1813,7 +1851,8 @@ const layer: Layer.Layer<
           // Special case: bpit-beta custom loader can run without database entry
           // because it self-constructs all model data
           if (!data && providerID !== "bpit-beta") {
-            log.error("Provider does not exist in model list " + providerID)
+            // 逐条 ERROR 会在每次目录刷新时刷屏(本次日志 40 条),收集后统一输出一条汇总。
+            missingFromModelList.push(providerID)
             continue
           }
 
@@ -1834,6 +1873,13 @@ const layer: Layer.Layer<
             const patch: Partial<Info> = providers[providerID] ? { options: opts } : { source: "custom", options: opts }
             mergeProvider(providerID, patch)
           }
+        }
+
+        if (missingFromModelList.length > 0) {
+          log.warn("providers missing from model list", {
+            count: missingFromModelList.length,
+            providers: missingFromModelList.join(","),
+          })
         }
 
         // load config - re-apply with updated data
@@ -1931,6 +1977,7 @@ const layer: Layer.Layer<
         log.info("state:deleted-providers", { deletedIDs })
 
         return {
+          authGeneration,
           models: languages,
           providers,
           sdk,
@@ -1940,13 +1987,10 @@ const layer: Layer.Layer<
       }),
     )
 
-    const syncRemoteProviders = Effect.fn("Provider.syncRemoteProviders")(function* () {
-      const catalog = yield* Effect.promise(modelsApiCatalog)
-      if (!catalog) return
-
+    const applyRemoteCatalog = (current: State, catalog: Record<string, unknown>) => {
+      current.remoteCatalogGeneration = modelsApiGeneration()
       const signature = JSON.stringify(catalog)
-      const current = yield* InstanceState.get(state)
-      if (signature === current.remoteCatalogSignature) return
+      if (signature === current.remoteCatalogSignature) return false
 
       const incoming = Object.values(catalog).flatMap((item) => {
         const provider = Option.getOrUndefined(decodeModelsApiProvider(item))
@@ -1966,12 +2010,83 @@ const layer: Layer.Layer<
       current.models.clear()
       current.sdk.clear()
       current.remoteCatalogSignature = signature
+      current.remoteCatalog = catalog
+      return true
+    }
+
+    // 后台刷新完成后通知客户端重新拉取 provider 列表；本地 provider 已经在 list 中返回，
+    // 远程目录就绪后只需增量刷新，不阻塞首包。
+    const notifyProviderUpdated = InstanceState.bind(() => {
+      try {
+        void Bus.publish(Event.Updated, {}).catch((error) =>
+          log.warn("provider:updated-event-failed", { error: String(error) }),
+        )
+      } catch (error) {
+        log.warn("provider:updated-event-failed", { error: String(error) })
+      }
+    })
+
+    // list 会给已经能快速返回的远程目录一个短暂的合流窗口；超过窗口则本地优先返回，
+    // 远程刷新继续在后台完成并通过 provider.updated 通知客户端。
+    const REMOTE_LIST_GRACE_MS = 300
+    const withGrace = (promise: Promise<void>) =>
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, REMOTE_LIST_GRACE_MS)
+        const done = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+        void promise.then(done, done)
+      })
+
+    let remoteRefresh: { generation: number; promise: Promise<void> } | undefined
+    const refreshRemoteProviders = (current: State) => {
+      const generation = modelsApiGeneration()
+      if (remoteRefresh?.generation === generation) return remoteRefresh.promise
+      const startedAt = Date.now()
+      const promise = modelsApiCatalog()
+        .then((catalog) => {
+          log.debug("provider:remote-refresh", {
+            durationMs: Date.now() - startedAt,
+            providers: catalog ? Object.keys(catalog).length : 0,
+            generation,
+          })
+          if (!catalog) return
+          if (!applyRemoteCatalog(current, catalog)) return
+          notifyProviderUpdated()
+        })
+        .catch((error) => log.warn("provider:remote-refresh-failed", { error: String(error) }))
+        .finally(() => {
+          if (remoteRefresh?.promise === promise) remoteRefresh = undefined
+        })
+      remoteRefresh = { generation, promise }
+      return promise
+    }
+
+    const syncRemoteProviders = Effect.fn("Provider.syncRemoteProviders")(function* () {
+      const startedAt = Date.now()
+      const catalog = yield* Effect.promise(modelsApiCatalog)
+      log.debug("provider:remote-catalog", {
+        durationMs: Date.now() - startedAt,
+        providers: catalog ? Object.keys(catalog).length : 0,
+      })
+      if (!catalog) return
+
+      const current = yield* InstanceState.get(state)
+      if (!applyRemoteCatalog(current, catalog)) {
+        log.debug("provider:remote-catalog-unchanged")
+      }
     })
 
     const list = Effect.fn("Provider.list")(function* () {
-      yield* syncRemoteProviders()
+      const startedAt = Date.now()
+      // 本地 provider 先返回；远程 Models API 在后台刷新，完成后通过 provider.updated 通知客户端。
+      const current = yield* InstanceState.get(state)
+      yield* Effect.promise(() => withGrace(refreshRemoteProviders(current)))
       yield* syncRequiredApiKeys()
-      return yield* InstanceState.use(state, (s) => s.providers)
+      const providers = yield* InstanceState.use(state, (s) => s.providers)
+      log.debug("provider:list", { durationMs: Date.now() - startedAt, providers: Object.keys(providers).length })
+      return providers
     })
 
     const syncRequiredApiKeys = Effect.fn("Provider.syncRequiredApiKeys")(function* () {
@@ -1998,13 +2113,66 @@ const layer: Layer.Layer<
       })
     })
 
+    /**
+     * Single source of truth for "where would a request for this model go":
+     * baseURL precedence (remote api > configured baseURL > model api url),
+     * provider var loaders, `${ENV}` substitution, api key and headers.
+     * `resolveSDK` and `probeEndpoint` both consume it.
+     */
+    function resolveEndpoint(model: Model, s: State, envs: Record<string, string | undefined>, remoteApi?: string) {
+      const provider = s.providers[model.providerID]
+      const options = { ...provider.options }
+      const configuredBaseURL =
+        typeof options["baseURL"] === "string" && options["baseURL"] !== "" ? options["baseURL"] : undefined
+      const remote = remoteApi ?? (provider.source === "remote" ? modelsApiProviderUrlCached(model.providerID) : undefined)
+      const baseURL = iife(() => {
+        let url = remote ?? configuredBaseURL ?? model.api.url
+        if (!url) return
+
+        const loader = s.varsLoaders[model.providerID]
+        if (loader) {
+          const vars = loader(options)
+          for (const [key, value] of Object.entries(vars)) {
+            const field = "${" + key + "}"
+            url = url.replaceAll(field, value)
+          }
+        }
+
+        url = url.replace(/\$\{([^}]+)\}/g, (item, key) => {
+          const val = envs[String(key)]
+          return val ?? item
+        })
+        return url
+      })
+      const apiKey =
+        typeof options["apiKey"] === "string" && options["apiKey"] !== "" ? (options["apiKey"] as string) : provider.key
+      const headers: Record<string, string> = {}
+      const configuredHeaders = options["headers"]
+      if (configuredHeaders && typeof configuredHeaders === "object") {
+        for (const [key, value] of Object.entries(configuredHeaders as Record<string, unknown>)) {
+          if (typeof value === "string") headers[key] = value
+        }
+      }
+      for (const [key, value] of Object.entries(model.headers ?? {})) headers[key] = value
+      return {
+        provider,
+        options,
+        baseURL,
+        apiKey,
+        headers,
+        customFetch: options["fetch"] as typeof fetch | undefined,
+        npm: model.api.npm,
+      }
+    }
+
     async function resolveSDK(model: Model, s: State, envs: Record<string, string | undefined>, remoteApi?: string) {
       try {
         using _ = log.time("getSDK", {
           providerID: model.providerID,
         })
-        const provider = s.providers[model.providerID]
-        const options = { ...provider.options }
+        const resolved = resolveEndpoint(model, s, envs, remoteApi)
+        const provider = resolved.provider
+        const options = resolved.options
 
         if (model.providerID === "google-vertex" && !model.api.npm.includes("@ai-sdk/openai-compatible")) {
           delete options.fetch
@@ -2014,28 +2182,7 @@ const layer: Layer.Layer<
           options["includeUsage"] = true
         }
 
-        const configuredBaseURL =
-          typeof options["baseURL"] === "string" && options["baseURL"] !== "" ? options["baseURL"] : undefined
-        remoteApi ??= provider.source === "remote" ? await modelsApiProviderUrl(model.providerID) : undefined
-        const baseURL = iife(() => {
-          let url = remoteApi ?? configuredBaseURL ?? model.api.url
-          if (!url) return
-
-          const loader = s.varsLoaders[model.providerID]
-          if (loader) {
-            const vars = loader(options)
-            for (const [key, value] of Object.entries(vars)) {
-              const field = "${" + key + "}"
-              url = url.replaceAll(field, value)
-            }
-          }
-
-          url = url.replace(/\$\{([^}]+)\}/g, (item, key) => {
-            const val = envs[String(key)]
-            return val ?? item
-          })
-          return url
-        })
+        const baseURL = resolved.baseURL
 
         if (baseURL !== undefined) options["baseURL"] = baseURL
         if (options["apiKey"] === undefined && provider.key) options["apiKey"] = provider.key
@@ -2358,18 +2505,35 @@ const layer: Layer.Layer<
     }
 
     const getProvider = Effect.fn("Provider.getProvider")(function* (providerID: ProviderID) {
+      const current = yield* InstanceState.get(state)
+      if (current.providers[providerID]) {
+        // 本地已可用：只给远程刷新一个短暂的合流窗口，慢 API 不会长时间阻塞。
+        yield* Effect.promise(() => withGrace(refreshRemoteProviders(current)))
+        return yield* InstanceState.use(state, (s) => s.providers[providerID])
+      }
       yield* syncRemoteProviders()
       return yield* InstanceState.use(state, (s) => s.providers[providerID])
     })
 
     const getModel = Effect.fn("Provider.getModel")(function* (providerID: ProviderID, modelID: ModelID) {
+      const initial = yield* InstanceState.get(state)
+      const configured = initial.providers[providerID]?.source === "config"
+        ? initial.providers[providerID].models[modelID]
+        : undefined
+      if (configured) return configured
+
+      // 本地已有模型时优先解析；只给远程刷新一个短暂的合流窗口，慢 API 不会长时间阻塞。
+      const local = initial.providers[providerID]?.models[modelID]
+      if (local) {
+        yield* Effect.promise(() => withGrace(refreshRemoteProviders(initial)))
+        const refreshed = yield* InstanceState.get(state)
+        return refreshed.providers[providerID]?.models[modelID] ?? local
+      }
+
       yield* syncRemoteProviders()
       const s = yield* InstanceState.get(state)
       const provider = s.providers[providerID]
-      const configured = provider?.source === "config" ? provider.models[modelID] : undefined
-      if (configured) return configured
-
-      const catalog = yield* Effect.promise(modelsApiCatalog)
+      const catalog = s.remoteCatalog
       if (catalog) {
         const remote = Option.getOrUndefined(decodeModelsApiProvider(catalog[providerID]))
         const remoteModel =
@@ -2394,8 +2558,8 @@ const layer: Layer.Layer<
         throw new ModelNotFoundError({ providerID, modelID, suggestions: matches.map((match) => match.target) })
       }
 
-      const local = provider?.models[modelID]
-      if (local) return local
+      const resolvedLocal = provider?.models[modelID]
+      if (resolvedLocal) return resolvedLocal
 
       if (!provider) {
         const available = Object.keys(s.providers)
@@ -2409,11 +2573,18 @@ const layer: Layer.Layer<
     })
 
     const getLanguage = Effect.fn("Provider.getLanguage")(function* (model: Model) {
-      yield* syncRemoteProviders()
+      const initial = yield* InstanceState.get(state)
+      // 本地已有 Provider 时只等一个短暂的远程合流窗口；缺失时才同步补齐。
+      if (initial.providers[model.providerID]) {
+        yield* Effect.promise(() => withGrace(refreshRemoteProviders(initial)))
+      } else {
+        yield* syncRemoteProviders()
+      }
       yield* syncRequiredApiKeys()
       const s = yield* InstanceState.get(state)
       const envs = yield* env.all()
       const provider = s.providers[model.providerID]
+      if (!provider) return yield* Effect.die(new Error(`Provider not found: ${model.providerID}`))
       if (provider.options.requires_api_key === true && provider.options.api_key_configured !== true) {
         return yield* Effect.die(new Error(`请先为提供商 ${provider.name} 配置 API Key`))
       }
@@ -2421,8 +2592,7 @@ const layer: Layer.Layer<
         typeof provider.options["baseURL"] === "string" && provider.options["baseURL"] !== ""
           ? provider.options["baseURL"]
           : undefined
-      const remoteApi =
-        provider.source === "remote" ? yield* Effect.promise(() => modelsApiProviderUrl(model.providerID)) : undefined
+      const remoteApi = provider.source === "remote" ? modelsApiProviderUrlCached(model.providerID) : undefined
       const key = `${model.providerID}/${model.id}/${remoteApi ?? configuredBaseURL ?? model.api.url}`
       if (s.models.has(key)) return s.models.get(key)!
 
@@ -2526,7 +2696,12 @@ const layer: Layer.Layer<
     })
 
     const getTitleModel = Effect.fn("Provider.getTitleModel")(function* (providerID: ProviderID, modelID: ModelID) {
-      yield* syncRemoteProviders()
+      const initial = yield* InstanceState.get(state)
+      if (initial.providers[providerID]) {
+        yield* Effect.promise(() => withGrace(refreshRemoteProviders(initial)))
+      } else {
+        yield* syncRemoteProviders()
+      }
       const s = yield* InstanceState.get(state)
       const provider = s.providers[providerID]
       const selected = resolveTitleModelID(provider, modelID)
@@ -2583,7 +2758,110 @@ const layer: Layer.Layer<
       }
     })
 
-    return Service.of({ list, getProvider, getModel, getTitleModel, getLanguage, closest, getSmallModel, defaultModel })
+    const probeEndpoint = Effect.fn("Provider.probeEndpoint")(function* (model: Model) {
+      const s = yield* InstanceState.get(state)
+      const envs = yield* env.all()
+      const resolved = resolveEndpoint(model, s, envs)
+      if (!resolved.baseURL) return undefined
+      const base = resolved.baseURL
+        .replace(/\/+$/, "")
+        .replace(/\/(?:chat\/completions|completions|responses|messages)$/i, "")
+      const url = `${base}/models`
+      if (!url.startsWith("http")) return undefined
+      const headers = { ...resolved.headers }
+      if (resolved.apiKey && !Object.keys(headers).some((key) => key.toLowerCase() === "authorization")) {
+        headers["Authorization"] = `Bearer ${resolved.apiKey}`
+      }
+      // 与 resolveSDK 的 fetch 包装器保持一致：OpenAI 兼容网关可能依赖
+      // Octo-Authorization 透传 Bearer token，探测请求也必须带上。
+      if (resolved.npm === "@ai-sdk/openai-compatible") {
+        const authorization = Object.entries(headers).find(([key]) => key.toLowerCase() === "authorization")?.[1]
+        if (authorization?.startsWith("Bearer ")) headers["Octo-Authorization"] = authorization
+      }
+      const dispatcher = shouldUseBypassDispatcher(model.providerID, url)
+        ? yield* Effect.promise(() => getBypassDispatcher())
+        : undefined
+      // 凭据不只在 apiKey 字段里：显式 Authorization / api-key 头同样是有效鉴权。
+      // 只认标准鉴权头，不把任意自定义头当作有效认证。
+      const hasAuthHeader = Object.keys(headers).some((key) => AUTH_HEADER_KEYS.has(key.toLowerCase()))
+      return {
+        url,
+        headers,
+        npm: resolved.npm,
+        fetchImpl: resolved.customFetch,
+        dispatcher: dispatcher ?? undefined,
+        requiresApiKey: resolved.options["requires_api_key"] === true,
+        hasApiKey: Boolean(resolved.apiKey) || hasAuthHeader,
+      } satisfies ProbeEndpoint
+    })
+
+    const routingModels = Effect.fn("Provider.routingModels")(function* () {
+      const current = yield* InstanceState.get(state)
+      const cfg = yield* config.get()
+      const envs = yield* env.all()
+      const catalog =
+        modelsApiCatalogCached() ??
+        (current.remoteCatalogGeneration === modelsApiGeneration() ? current.remoteCatalog : undefined)
+      const models = Object.values(current.providers).flatMap((info) => {
+        if (typeof info.options.fetch === "function") return []
+        if (Auth.revision(info.id) > current.authGeneration) return []
+        if (cfg.disabled_providers?.includes(info.id)) return []
+        if (cfg.enabled_providers && !cfg.enabled_providers.includes(info.id)) return []
+        // Reuse the accepted Provider catalog across refresh TTLs, but never across account/config generations.
+        const remote = catalog ? Option.getOrUndefined(decodeModelsApiProvider(catalog[info.id])) : undefined
+        const authorized = remote ? new Set(Object.values(remote.models).map((model) => model.id)) : undefined
+        if (info.source === "remote" && !remote) return []
+        if (info.options.requires_api_key === true && !info.key) return []
+        if (
+          info.source !== "remote" &&
+          !info.key &&
+          info.source !== "api" &&
+          !info.options.apiKey &&
+          !info.env.some((name) => envs[name])
+        )
+          return []
+        return Object.values(info.models).filter((model) => {
+          if (model.status === "deprecated") return false
+          if (authorized && !authorized.has(model.id)) return false
+          if (cfg.provider?.[info.id]?.blacklist?.includes(model.id)) return false
+          const whitelist = cfg.provider?.[info.id]?.whitelist
+          return !whitelist || whitelist.includes(model.id)
+        })
+      })
+      return {
+        models,
+        // Digest is memory-only; never expose endpoints or credentials in diagnostics.
+        scope: createHash("sha256")
+          .update(
+            JSON.stringify([
+              modelsApiGeneration(),
+              current.remoteCatalogSignature,
+              cfg.provider,
+              Object.values(current.providers).map((info) => [
+                info.id,
+                info.key,
+                info.options,
+                Auth.revision(info.id),
+                info.env.map((name) => envs[name]),
+              ]),
+            ]),
+          )
+          .digest("hex"),
+      }
+    })
+
+    return Service.of({
+      routingModels,
+      list,
+      getProvider,
+      getModel,
+      getTitleModel,
+      getLanguage,
+      closest,
+      getSmallModel,
+      defaultModel,
+      probeEndpoint,
+    })
   }),
 )
 

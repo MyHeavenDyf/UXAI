@@ -80,6 +80,37 @@ test("recent boards show the latest two edited boards and provide new, open and 
   }
 })
 
+test.each([0, 1, 2, 3])("recent boards only show more when there are over two boards (%i)", async (count) => {
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(
+    () => createComponent(StudioBoardRecent, {
+      scope: "one",
+      active: true,
+      load: async () => [
+        ...Array.from({ length: count }, (_, index) => session(`board-${index}`, index)),
+        session("conversation", 99, "conversation"),
+        { ...session("archived", 100), time: { created: 1, updated: 100, archived: 101 } },
+      ],
+      loadThumbnails: () => {},
+      thumbnails: {},
+      mediaURL: (value) => value,
+      onNew: () => {},
+      onOpen: () => {},
+      onMore: () => {},
+    }),
+    container,
+  )
+  try {
+    await Bun.sleep(10)
+    expect(container.querySelectorAll(".studio-board-recent-card")).toHaveLength(Math.min(count, 2))
+    expect(Boolean(container.querySelector(".studio-board-recent-more"))).toBe(count > 2)
+  } finally {
+    dispose()
+    container.remove()
+  }
+})
+
 test("recent boards refresh on return and discard responses from another directory", async () => {
   const [state, setState] = createStore({ scope: "one", active: true })
   const first = Promise.withResolvers<Session[]>()

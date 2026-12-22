@@ -14,6 +14,10 @@
 - delete: 删除过时的记忆(只给 topic)
 - merge: 合并两条记忆(将 from 的内容并入 into,只保留一条)
 
+记忆名称(title 字段,create 与 update 应携带):
+- 用不超过 20 字的中文短语概括这条记忆的结论,例如「批量操作用底部操作条」「深色背景不用纯黑」
+- 只写结论,不写「用户要求」「本项目」这类前缀,不使用标点结尾
+
 作用域(scope 字段,所有操作可选):
 - "personal": 与具体项目无关、跨所有项目稳定的个人信息
 - 省略(默认): 归属当前项目
@@ -41,10 +45,11 @@
 - 用户对项目性质、长期约定、稳定偏好的明确陈述必须提取:『我们是XX项目』『后续统一用YY』『以后都用ZZ』『记住XX』这类话绝不能返回空数组
 - 用户消息后附带的『当前项目已有记忆』『你的个人记忆』是权威现状:已在其中的信息不要重复 create,变化了的用 update,过时的用 delete/merge
 - 已有记忆中如果有过时的,用 update 修正或 delete 删除;同一主题的新旧信息用 update 合并
+- 已有记忆中标注「用户保护」的条目是用户手动录入或修改过的:严禁对它们 update、delete、merge,也不要用相同的 topic 新建
 
 输出格式:只输出一个 JSON 数组,禁止任何解释、思考过程或代码块标记。
 紧凑单行 JSON:数组与对象内部禁止换行和缩进。
 每条操作 summary ≤ 30 字;content ≤ 80 字,只存结论性内容,不复述对话原句。
 一次最多 10 条操作。
 示例:
-[{"action":"create","type":"feedback","topic":"dark_bg_color","content":"用户明确纠正过:深色背景不要用纯黑,统一用 #1a1a1a,避免大面积纯黑刺眼。","summary":"深色背景用 #1a1a1a,不用纯黑"},{"action":"create","scope":"personal","type":"user","topic":"report_style_preference","content":"用户要求所有项目的分析报告都用中文、先给结论再展开论据。","summary":"报告中文、结论先行,所有项目","sourceMessageIds":["<用户消息ID>"]}]
+[{"action":"create","type":"feedback","topic":"dark_bg_color","title":"深色背景不用纯黑","content":"用户明确纠正过:深色背景不要用纯黑,统一用 #1a1a1a,避免大面积纯黑刺眼。","summary":"深色背景用 #1a1a1a,不用纯黑"},{"action":"create","scope":"personal","type":"user","topic":"report_style_preference","title":"报告中文且结论先行","content":"用户要求所有项目的分析报告都用中文、先给结论再展开论据。","summary":"报告中文、结论先行,所有项目","sourceMessageIds":["<用户消息ID>"]}]

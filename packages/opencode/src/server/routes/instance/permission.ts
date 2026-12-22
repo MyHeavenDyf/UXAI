@@ -1,6 +1,8 @@
 import { Hono } from "hono"
+import { HTTPException } from "hono/http-exception"
 import { describeRoute, validator, resolver } from "hono-openapi"
 import z from "zod"
+import { Effect } from "effect"
 import { Permission } from "@/permission"
 import { PermissionID } from "@/permission/schema"
 import { errors } from "../../error"
@@ -39,11 +41,17 @@ export const PermissionRoutes = lazy(() =>
           const params = c.req.valid("param")
           const json = c.req.valid("json")
           const svc = yield* Permission.Service
-          yield* svc.reply({
+          // 未知 requestID(已应答/已被中断清理)→ 404:客户端据此撤掉本地
+          // 弹框,而不是静默 200 让"点击无效"的幽灵弹框永远挂着
+          const found = yield* svc.reply({
             requestID: params.requestID,
             reply: json.reply,
             message: json.message,
           })
+          if (!found)
+            return yield* Effect.fail(
+              new HTTPException(404, { message: `Permission request not found: ${params.requestID}` }),
+            )
           return true
         }),
     )

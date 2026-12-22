@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import path from "node:path"
+import fs from "node:fs"
+import { GlobalBus } from "@/bus/global"
+import { Global } from "@opencode-ai/core/global"
 import { BoardDocument } from "@opencode-ai/core/studio-board"
-import { Database } from "../../src/storage/db"
+import { boardTemplateContent } from "@opencode-ai/core/studio-board-template"
+import { restoreStyleTemplateUsage, styleTemplatePromptPayload, type StudioTemplateDefinition } from "@opencode-ai/core/studio-style-template"
+import { Database, eq } from "../../src/storage/db"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { StudioGenerationTable } from "../../src/studio/studio-generation.sql"
 import { Flag } from "@opencode-ai/core/flag/flag"
@@ -9,6 +14,8 @@ import { Instance } from "../../src/project/instance"
 import { ControlPaths } from "../../src/server/routes/instance/httpapi/groups/control"
 import { FilePaths } from "../../src/server/routes/instance/httpapi/groups/file"
 import { GlobalPaths } from "../../src/server/routes/instance/httpapi/groups/global"
+import { persist } from "../../src/memory/persist"
+import { MemoryStore } from "../../src/memory/store"
 import { PublicApi } from "../../src/server/routes/instance/httpapi/public"
 import { ExperimentalHttpApiServer } from "../../src/server/routes/instance/httpapi/server"
 import { Server } from "../../src/server/server"
@@ -302,6 +309,109 @@ describe("HttpApi server", () => {
       expect(await replay.json()).toMatchObject({ revision: 2, generationID: result.generationID })
     }
   })
+  test.each(["extract_style", "preset_recipe"] as const)("Studio conversation template restoration and first import work on both HTTP stacks: %s", async (type) => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    const definition: StudioTemplateDefinition = {
+      idx: 501, title: "模板", usage_instructions: "", example_images: [], prompt_setting: "optional",
+      reference_image_setting: "optional", reference_image_count: 2,
+      ...(type === "extract_style"
+        ? { template_type: type, style_description: { overview: "水彩" } }
+        : { template_type: type, play_description: "前【主体】后", fixed_reference_images: [] }),
+    }
+    const usage = { definition, input: { custom: type === "extract_style" ? "猫" : "", mainPrompt: type === "preset_recipe" ? "猫" : "", extraPrompt: "" } }
+    const template = { id: definition.idx, prompt: styleTemplatePromptPayload(definition, usage.input) }
+    for (const client of [hono, effect]) {
+      const created = await client.request("http://localhost/session", { method: "POST", headers,
+        body: JSON.stringify({ agent: "octo_studio", studio_mode: "board" }) })
+      expect(created.status).toBe(200)
+      const session = await created.json() as { id: string }
+      const source = await seedImportGeneration(tmp.path, session.id)
+      await provideTestInstance({ directory: tmp.path, fn: async () => {
+        Database.use((db) => db.update(StudioGenerationTable).set({
+          request: { input: {
+            prompt: boardTemplateContent(usage, []).prompt, styleModel: "qwen", referenceImages: [],
+            extra: { template, userIdx: "internal-user", skipPromptRefine: true },
+          } },
+          result: { request: { args: { template } }, images: [{ id: "image", url: "https://example.test/image.png" }] },
+        }).where(eq(StudioGenerationTable.id, source.generationID)).run())
+      } })
+      const detail = await client.request(`http://localhost/studio/generations/${source.generationID}`, { headers })
+      expect(detail.status).toBe(200)
+      const result = await detail.json() as { request: unknown; restorationInput: unknown }
+      expect(result.request).toEqual({ args: { template } })
+      expect(result.restorationInput).toEqual({ referenceImages: [], extra: { template } })
+      const restored = restoreStyleTemplateUsage({ input: result.restorationInput }, definition)
+      expect(restored).toBeDefined()
+      const url = `http://localhost/studio/sessions/${session.id}/board/imports`
+      const body = { revision: 0, cardID: crypto.randomUUID(), submissionID: crypto.randomUUID(),
+        generationID: source.generationID, mediaID: "image", position: { x: 20, y: 40 }, assets: [] }
+      const rejected = await client.request(url, { method: "POST", headers, body: JSON.stringify(body) })
+      expect(rejected.status).toBe(400)
+      expect(await rejected.json()).toEqual({ name: "StudioBoardError", data: { message: "原任务模板不可用，无法恢复模板输入" } })
+      const imported = await client.request(url, { method: "POST", headers, body: JSON.stringify({ ...body, styleTemplate: restored }) })
+      expect(imported.status).toBe(200)
+      const saved = await imported.json() as { document: unknown; revision: number; generationID: string }
+      expect(saved.revision).toBe(1)
+      expect(BoardDocument.parse(saved.document).cards[0].draft.styleTemplate?.input).toEqual(usage.input)
+      const replay = await client.request(url, { method: "POST", headers, body: JSON.stringify({ ...body, styleTemplate: restored }) })
+      expect(replay.status).toBe(200)
+      expect(await replay.json()).toMatchObject(saved)
+      await provideTestInstance({ directory: tmp.path, fn: async () => {
+        Database.use((db) => db.update(StudioGenerationTable).set({
+          request: { input: { prompt: "猫", extra: { referenceImageNames: [null] } } },
+        }).where(eq(StudioGenerationTable.id, source.generationID)).run())
+      } })
+      const unrestorable = await client.request(`http://localhost/studio/generations/${source.generationID}`, { headers })
+      expect(unrestorable.status).toBe(200)
+      expect(await unrestorable.json()).toMatchObject({
+        id: source.generationID, status: "succeeded", images: [{ id: "image" }],
+        restorationError: "原任务生成输入不完整，无法恢复，请选择其他素材",
+      })
+    }
+  })
+
+  test("reference-free detail and import stay JSON encodable on both stacks, including polluted history", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    for (const client of [hono, effect]) {
+      const created = await client.request("http://localhost/session", { method: "POST", headers,
+        body: JSON.stringify({ agent: "octo_studio", studio_mode: "board" }) })
+      const session = await created.json() as { id: string }
+      for (const polluted of [false, true]) {
+        const source = await seedImportGeneration(tmp.path, session.id)
+        if (polluted) await provideTestInstance({ directory: tmp.path, fn: async () => {
+          Database.use((db) => db.update(StudioGenerationTable).set({ request: {
+            input: { prompt: "猫", styleModel: "qwen", referenceImages: ["https://example.test/image.png"] },
+            task: { input: { referenceImages: ["https://example.test/image.png"] }, request: { args: { ref_img_list: [] } } },
+          } }).where(eq(StudioGenerationTable.id, source.generationID)).run())
+        } })
+        const detail = await client.request(`http://localhost/studio/generations/${source.generationID}`, { headers })
+        expect(detail.status).toBe(200)
+        const result = await detail.json() as { restorationInput: { referenceImages?: string[] }; referenceImageUrls?: string[] }
+        expect(result.restorationInput.referenceImages ?? []).toEqual([])
+        expect(result.referenceImageUrls).toBeUndefined()
+        const body = { revision: polluted ? 1 : 0, cardID: crypto.randomUUID(), submissionID: crypto.randomUUID(),
+          generationID: source.generationID, mediaID: "image", position: { x: 20, y: 40 }, assets: [] }
+        const imported = await client.request(`http://localhost/studio/sessions/${session.id}/board/imports`, {
+          method: "POST", headers, body: JSON.stringify(body),
+        })
+        expect(imported.status).toBe(200)
+        const saved = await imported.json() as { document: unknown; generationID: string }
+        const card = BoardDocument.parse(saved.document).cards.find((item) => item.id === body.cardID)!
+        expect(card.draft.assets).toEqual([])
+        expect(card.taskLinks[0].snapshot.references).toEqual([])
+        const copied = await client.request(`http://localhost/studio/generations/${saved.generationID}`, { headers })
+        expect(copied.status).toBe(200)
+        expect((await copied.json() as { restorationInput: { referenceImages?: string[] } }).restorationInput.referenceImages ?? []).toEqual([])
+      }
+    }
+  })
+
   test("Studio board OpenAPI paths and parameters match both stacks", async () => {
     const hono = await Server.openapiHono()
     const effect = effectOpenApi()
@@ -374,6 +484,29 @@ describe("HttpApi server", () => {
       })
       expect(blankRename.status).toBe(400)
 
+      // 部分更新:只改时间,星期保留;kind 不变 → 过期窗口不动
+      const updated = await client.request(`http://localhost/schedule/${task.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ time: "10:30" }),
+      })
+      expect(updated.status).toBe(200)
+      const updatedTask = (await updated.json()) as {
+        schedule: { kind: string; days: number[]; time: string }
+        status: string
+        next_run_at: number
+      }
+      expect(updatedTask.schedule).toEqual({ kind: "weekly", days: [1, 3, 5], time: "10:30" })
+      expect(updatedTask.status).toBe("enabled")
+      expect(updatedTask.next_run_at).toBeGreaterThan(Date.now())
+
+      const invalidUpdate = await client.request(`http://localhost/schedule/${task.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ schedule_kind: "interval" }),
+      })
+      expect(invalidUpdate.status).toBe(400)
+
       const missingRun = await client.request("http://localhost/schedule/sch_missing00/run", {
         method: "POST",
         headers,
@@ -400,6 +533,7 @@ describe("HttpApi server", () => {
       "POST /schedule/{id}/run",
       "PATCH /schedule/{id}/status",
       "PATCH /schedule/{id}/name",
+      "PATCH /schedule/{id}",
       "DELETE /schedule/{id}",
     ]
     for (const route of routes) {
@@ -411,7 +545,8 @@ describe("HttpApi server", () => {
   })
 
   // history 条目必须带 task 的 agent(前端据此把执行会话跳到对应 surface,
-  // octo_make → /make,octo_insight → /insight);两边 stack 的字段都要在,
+  // octo_make → /make,octo_insight → /insight);task_id 是执行会话 → 任务的
+  // 映射(会话头闹钟入口、侧栏分类)。两边 stack 的字段都要在,
   // 否则 SDK 拿不到、HttpApi 编码时也会剥掉。
   test("documents schedule history agent field in both SDK specs", async () => {
     const specs = [await Server.openapiHono(), effectOpenApi()]
@@ -423,6 +558,7 @@ describe("HttpApi server", () => {
       const items = (schema as { items?: { properties?: Record<string, unknown> } } | undefined)?.items
       expect(items?.properties?.agent, "schedule history item field agent").toBeDefined()
       expect(items?.properties?.session_id, "schedule history item field session_id").toBeDefined()
+      expect(items?.properties?.task_id, "schedule history item field task_id").toBeDefined()
     }
   })
 
@@ -481,6 +617,143 @@ describe("HttpApi server", () => {
       })
       expect(silent.status).toBe(200)
       expect(await silent.json()).toMatchObject({ status: "armed", sessionID: first.sessionID })
+    }
+  })
+
+  test("Memory create, update, move and list behave the same on both HTTP stacks", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    const url = "http://localhost/memory"
+    const read = async <T>(response: Response) => (await response.json()) as T
+    for (const client of [hono, effect]) {
+      expect(await read<boolean>(await client.request(`${url}?scope=project`, { method: "DELETE", headers }))).toBe(true)
+      expect(await read<boolean>(await client.request(`${url}?scope=personal`, { method: "DELETE", headers }))).toBe(true)
+
+      const created = await client.request(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "批量操作用底部操作条", content: "至少选中一项才显示操作条", type: "project", source: "产品资产库" }),
+      })
+      expect(created.status).toBe(200)
+      const item = await read<{ topic: string }>(created)
+      expect(item).toMatchObject({ title: "批量操作用底部操作条", scope: "project", origin: "user", locked: true, source: "产品资产库" })
+
+      const invalid = await client.request(url, { method: "POST", headers, body: JSON.stringify({ title: "t", content: "c", type: "condition" }) })
+      expect(invalid.status).toBe(400)
+      const missingSession = await client.request(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "t", content: "c", type: "project", session_id: "ses_missing" }),
+      })
+      expect(missingSession.status).toBe(400)
+
+      // 编辑并把作用范围改为全局:记忆从项目作用域搬到个人作用域
+      const moved = await client.request(`${url}/topic/${item.topic}?scope=project`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title: "全局规则", content: "改写后的内容", type: "feedback", scope: "personal" }),
+      })
+      expect(moved.status).toBe(200)
+      expect(await read(moved)).toMatchObject({ topic: item.topic, title: "全局规则", scope: "personal", content: "改写后的内容" })
+      type Listed = { topic: string; scope: string }[]
+      const project = await read<Listed>(await client.request(`${url}?scope=project`, { headers }))
+      expect(project.map((row) => row.topic)).not.toContain(item.topic)
+      const personal = await read<Listed>(await client.request(`${url}?scope=personal`, { headers }))
+      expect(personal).toEqual([expect.objectContaining({ topic: item.topic, scope: "personal" })])
+      const all = await read<Listed>(await client.request(`${url}?scope=all`, { headers }))
+      expect(all).toEqual([expect.objectContaining({ topic: item.topic, scope: "personal" })])
+
+      const missing = await client.request(`${url}/topic/nope_${Date.now()}?scope=project`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title: "t", content: "c", type: "project" }),
+      })
+      expect(missing.status).toBe(404)
+
+      // 跨作用域迁移冲突:个人作用域已存在同 topic 时,把项目侧同 topic 记忆迁过去
+      // → 两套后端均返回 400 + 稳定原因码 topic-conflict,且源与目标内容均不变
+      const personalCreated = await client.request(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "个人侧", content: "个人侧内容", type: "project", scope: "personal" }),
+      })
+      expect(personalCreated.status).toBe(200)
+      const personalItem = await read<{ topic: string }>(personalCreated)
+      await persist.applyActions(
+        MemoryStore.scopeID(tmp.path),
+        [{ action: "create", type: "project", topic: personalItem.topic, content: "项目侧内容", summary: "项目侧内容" }],
+        Date.now(),
+      )
+      const conflict = await client.request(`${url}/topic/${personalItem.topic}?scope=project`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title: "试图覆盖", content: "试图覆盖", type: "project", scope: "personal" }),
+      })
+      expect(conflict.status).toBe(400)
+      expect(await read<{ message: string; reason: string }>(conflict)).toEqual({
+        message: MemoryStore.REASON_MESSAGES["topic-conflict"],
+        reason: "topic-conflict",
+      })
+      const personalRows = await read<Listed>(await client.request(`${url}?scope=personal`, { headers }))
+      expect(personalRows.filter((row) => row.topic === personalItem.topic)).toEqual([
+        expect.objectContaining({ topic: personalItem.topic, content: "个人侧内容" }),
+      ])
+      expect(await read<Listed>(await client.request(`${url}?scope=project`, { headers }))).toEqual([
+        expect.objectContaining({ topic: personalItem.topic, content: "项目侧内容" }),
+      ])
+    }
+  })
+
+  test("全局配置只改 memory 时不销毁实例(进行中的会话不被中断);其他字段变更仍销毁", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const effect = app()
+    const hono = Server.Legacy().app
+    const headers = { "x-opencode-directory": tmp.path, "content-type": "application/json" }
+    // 测试环境下全局配置目录指向临时 XDG 目录;仍备份/恢复文件,避免影响同进程的其他用例
+    const globalFile = path.join(Global.Path.octoConfig, "octo.json")
+    fs.mkdirSync(Global.Path.octoConfig, { recursive: true })
+    const backup = fs.existsSync(globalFile) ? fs.readFileSync(globalFile) : undefined
+    const disposed: string[] = []
+    const listener = (event: { directory?: string; payload?: { type?: string } }) => {
+      if (event.payload?.type === "server.instance.disposed") disposed.push(event.directory ?? "")
+    }
+    GlobalBus.on("event", listener)
+    // 销毁在响应之后异步执行:轮询等待事件出现
+    const waitForDispose = async () => {
+      for (let i = 0; i < 100 && disposed.length === 0; i++) await Bun.sleep(20)
+      return disposed.length > 0
+    }
+    try {
+      // 两套后端轮流写入:每轮翻转取值,保证每次 PATCH 都是真实变更(同值重写不会触发销毁)
+      for (const [round, client] of [hono, effect].entries()) {
+        const flip = round % 2 === 0
+        disposed.length = 0
+        // 1) 只改 memory(记忆全景开关的写入形态):实例保持,不触发销毁
+        expect((await client.request("http://localhost/session", { method: "POST", headers, body: "{}" })).status).toBe(200)
+        const memoryOnly = await client.request("http://localhost/global/config", {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ memory: { enabled: flip } }),
+        })
+        expect(memoryOnly.status).toBe(200)
+        await Bun.sleep(400)
+        expect(disposed).toEqual([])
+        // 2) 变更 memory 之外的字段:保持既有行为,销毁实例
+        const other = await client.request("http://localhost/global/config", {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ snapshot: flip }),
+        })
+        expect(other.status).toBe(200)
+        expect(await waitForDispose()).toBe(true)
+      }
+    } finally {
+      GlobalBus.off("event", listener)
+      if (backup) fs.writeFileSync(globalFile, backup)
+      else fs.rmSync(globalFile, { force: true })
+      await disposeAllInstances()
     }
   })
 

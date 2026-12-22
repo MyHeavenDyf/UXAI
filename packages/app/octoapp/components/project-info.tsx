@@ -1,13 +1,16 @@
 import { DialogProjectOnboarding } from "@/components/dialog-project-onboarding"
+import { useLanguage } from "@/context/language"
 import { useProjectSelection } from "@/hooks/use-project-selection"
 import { createSignal, Show } from "solid-js"
 import type { JSX } from "solid-js"
 
 export function ProjectInfo(props: { onOpen?: () => void } = {}): JSX.Element {
   const [visible, setVisible] = createSignal(false)
+  const language = useLanguage()
   const selection = useProjectSelection({ keepFrozen: visible })
 
-  const productName = () => selection()?.product?.name ?? ""
+  // 该目录没记录过产品/版本(项目从分享导入等入口进来)时给占位,不留白
+  const productName = () => selection()?.product?.name || language.t("project.selection.unset")
   const domainProductLine = () => {
     const s = selection()
     const parts = []
@@ -39,7 +42,7 @@ export function ProjectInfo(props: { onOpen?: () => void } = {}): JSX.Element {
           </svg>
           <div style={{ width: 'calc(100% - 32px)' }}>
             <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between" }}>
-              <div style={{ "font-size": "14px", "line-height": "22px", color: "#191919", "overflow": "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>{productName()}</div>
+              <div style={{ "font-size": "14px", "line-height": "22px", color: selection()?.product ? "#191919" : "#777777", "overflow": "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>{productName()}</div>
               <div style={{ display: "flex", "align-items": "center", "flex-shrink": "0", "margin-left": "2px" }}>
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" width="20" height="20" fill="none"
                   style={{
@@ -52,11 +55,13 @@ export function ProjectInfo(props: { onOpen?: () => void } = {}): JSX.Element {
                 </svg>
               </div>
             </div>
-            <div style={{ "font-size": "12px", "line-height": "20px", color: "rgba(0,0,0,0.6)", "margin-top": "4px", display: "flex", "align-items": "center" }}>
-              <span style={{ "overflow": "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>{domainProductLine()}</span>
-              <span style={{ display: "inline-block", "margin-left": "4px", "margin-right": "4px", width: "1px", height: "10px", background: "rgba(0,0,0,0.1)" }}></span>
-              <span style={{ "overflow": "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>当前版本：{versionLabel()}</span>
-            </div>
+            <Show when={selection()?.product}>
+              <div style={{ "font-size": "12px", "line-height": "20px", color: "rgba(0,0,0,0.6)", "margin-top": "4px", display: "flex", "align-items": "center" }}>
+                <span style={{ "overflow": "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>{domainProductLine()}</span>
+                <span style={{ display: "inline-block", "margin-left": "4px", "margin-right": "4px", width: "1px", height: "10px", background: "rgba(0,0,0,0.1)" }}></span>
+                <span style={{ "overflow": "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>当前版本：{versionLabel()}</span>
+              </div>
+            </Show>
           </div>
         </div>
       </div>

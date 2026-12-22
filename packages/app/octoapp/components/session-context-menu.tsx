@@ -6,6 +6,7 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { ScrollableText } from "@/components/session-list"
 import type { SidebarGroup } from "@/components/agent-sidebar"
 import { DialogShareSession } from "@/components/dialog-share-session"
+import { IconScheduleClock } from "@/components/schedule-icons"
 import { useLanguage } from "@/context/language"
 import { useSessionShareBlockReason } from "@/hooks/use-session-share-block-reason"
 import { usePortableSessionActions } from "@/hooks/use-portable-session-actions"
@@ -35,6 +36,7 @@ export type SessionContextMenuProps = {
   onClose: () => void
   onRename: (session: Session) => void
   onTogglePin: (session: Session) => void
+  onViewSchedule?: () => void
   onDelete: (session: Session) => void
   onMoveToGroup?: (session: Session, groupId: string) => void
   onRemoveFromGroup?: (session: Session) => void
@@ -242,6 +244,20 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
               <img src={pinPng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
               <span data-slot="dropdown-menu-item-label">{props.session && props.session.pinned ? "取消置顶聊天" : "置顶"}</span>
             </button>
+            <Show when={props.onViewSchedule}>
+              <button
+                type="button"
+                data-slot="dropdown-menu-item"
+                class="flex items-center gap-1"
+                onClick={() => {
+                  props.onClose()
+                  props.onViewSchedule?.()
+                }}
+              >
+                <IconScheduleClock size={14} class="shrink-0" />
+                <span data-slot="dropdown-menu-item-label">查看定时任务</span>
+              </button>
+            </Show>
             <div style={{ height: "1px", background: "rgba(0,0,0,0.08)", margin: "2px 0" }} />
             <button
               data-slot="dropdown-menu-item"

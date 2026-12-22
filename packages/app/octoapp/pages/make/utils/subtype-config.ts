@@ -19,6 +19,8 @@ export type SubtypeCapabilities = {
     assessment: FeatureFlag
     /** 3D 场景编辑（scene3d 产物专用；index.3d.html 是 FIXED 容器，编辑器内置在 iframe 内） */
     scene3dEdit?: FeatureFlag
+    /** 产物公开链接分享（createShare 上传 + 锚定弹出选项框）；未配置 = 隐藏（同 scene3dEdit 的 optional 模式） */
+    share?: FeatureFlag
   }
   history?: {
     files: string[]

@@ -104,6 +104,14 @@ export function copyBoardCards(
           ? mention.sourceID
           : mapped.get(mention.sourceID) ?? mention.sourceID,
       }))
+    if (card.draft.styleTemplate?.mentions)
+      card.draft.styleTemplate.mentions = Object.fromEntries(
+        Object.entries(card.draft.styleTemplate.mentions).map(([field, mentions]) => [field, mentions?.map((mention) => ({
+          ...mention,
+          sourceID: source.draft.references?.some((reference) => reference.sourceID === mention.sourceID && reference.generationID === mention.generationID && reference.mediaID === mention.mediaID)
+            ? mention.sourceID : mapped.get(mention.sourceID) ?? mention.sourceID,
+        }))]),
+      )
     return card
   })
   return {

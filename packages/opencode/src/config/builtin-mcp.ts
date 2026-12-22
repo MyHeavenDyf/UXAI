@@ -44,4 +44,12 @@ export const BUILTIN_MCP_SERVERS: Record<string, ConfigMCP.Info> = {
 
 export const BUILTIN_MCP_KEYS = new Set(Object.keys(BUILTIN_MCP_SERVERS))
 
+// 直传白名单:这些内置 MCP 的工具不进 defer 桶,以真实 API 工具形态(带结构化 schema)
+// 进请求。defer 的收益是省 token,代价是 execute_tool 信封弱引导——params 无内嵌
+// schema,参数嵌套错位/漏字段会静默变成空参数发给服务端(octo-d2c 的「no such column
+// data」事故形态)。octo-d2c 是 design agent 的关键链路且只有 4 个工具(schema 常驻
+// ~1K token,与 native opencode/Claude 直传同成本),直传消除同提示词下与 native 的
+// 行为分歧。后续内置 MCP 若工具数多,保持 defer 并依赖信封守卫即可。
+export const BUILTIN_DIRECT_MCP = new Set(["octo-d2c"])
+
 export * as BuiltinMCP from "./builtin-mcp"

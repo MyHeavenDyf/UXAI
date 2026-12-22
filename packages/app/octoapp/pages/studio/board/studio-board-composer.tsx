@@ -1,3 +1,14 @@
+import { boardTemplateReferenceLimit } from "@opencode-ai/core/studio-board-template"
+import { supportsStyleTemplate, type StudioTemplateInput } from "@opencode-ai/core/studio-style-template"
+import {
+  StudioStyleTemplateMenu,
+  type StudioStyleTemplateListInput,
+  type StudioStyleTemplateListItem,
+  type StudioStyleTemplateListResult,
+} from "../studio-style-template-menu"
+import { SelectedTemplateButton, StyleTemplatePresetEditor } from "../studio-style-template-parts"
+import type { StudioStyleDescriptionFieldId } from "../studio-style-template-utils"
+import { StudioBoardTemplateInput } from "./studio-board-template-input"
 import { batch, For, Show } from "solid-js"
 import {
   boardFrameSourceCount,
@@ -19,13 +30,19 @@ import {
   VideoModeMenu,
 } from "../studio-composer"
 import { studioPermissionState } from "../studio-permission-store"
-import { referenceImageLimit, styleModelLabel } from "../data"
+import { styleModelLabel } from "../data"
 import { StudioReferenceImages, StudioImageSettingsLabel, StudioMentionMenu } from "../studio-composer-parts"
 import { getDefaultDimensions, STUDIO_VIDEO_INPUT_MODES } from "../studio-shared"
 import { StudioBoardPrompt, type BoardPromptApi } from "./studio-board-prompt"
 
 export function StudioBoardComposer(props: {
   card: BoardCard
+  onListStyleTemplates?: (input: StudioStyleTemplateListInput) => Promise<StudioStyleTemplateListResult>
+  styleTemplateListRevision?: number
+  onSelectStyleTemplate?: (template: StudioStyleTemplateListItem) => void
+  onClearStyleTemplate?: () => void
+  onTemplateInput?: (field: keyof StudioTemplateInput, value: string, mentions?: BoardMention[]) => void
+  onTemplateDescription?: (field: StudioStyleDescriptionFieldId, value?: string) => void
   document: BoardDocument
   references: BoardReference[]
   referencesPending?: boolean
@@ -157,62 +174,92 @@ export function StudioBoardComposer(props: {
                 props.references.length <
                 (props.card.kind === "video"
                   ? BOARD_VIDEO_REFERENCE_LIMIT
-                  : referenceImageLimit(props.card.draft.settings.styleModel))
+                  : boardTemplateReferenceLimit(props.card.draft))
               }
-              disabled={props.blocked}
+              disabled={
+                props.blocked ||
+                (!!props.card.draft.styleTemplate && boardTemplateReferenceLimit(props.card.draft) === 0)
+              }
               onPick={() => props.onPickUpload("reference")}
               onRemove={props.onRemoveReference}
             />
           </div>
         </Show>
         <Show
-          when={props.showMentionEntry}
+          when={props.card.draft.styleTemplate}
           fallback={
-            <textarea
-              ref={input!}
-              aria-label="生成提示词"
-              placeholder={
-                props.card.kind === "image" ? "上传参考图、输入文字，描述你想生成的图片。" : "描述你想生成的画面…"
+            <Show
+              when={props.showMentionEntry}
+              fallback={
+                <textarea
+                  ref={input!}
+                  aria-label="生成提示词"
+                  placeholder={
+                    props.card.kind === "image" ? "上传参考图、输入文字，描述你想生成的图片。" : "描述你想生成的画面…"
+                  }
+                  value={props.card.draft.prompt}
+                  disabled={props.blocked}
+                  onInput={(event) => props.onPrompt(event.currentTarget.value)}
+                  onPaste={(event) => {
+                    const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
+                      file.type.startsWith("image/"),
+                    )
+                    if (!files.length || props.blocked) return
+                    event.preventDefault()
+                    props.onDropUpload(files, firstLastFrame() ? "firstFrame" : "reference")
+                  }}
+                  onKeyDown={(event) => {
+                    if (!event.isComposing && event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                      event.preventDefault()
+                      props.onGenerate()
+                    }
+                  }}
+                />
               }
-              value={props.card.draft.prompt}
-              disabled={props.blocked}
-              onInput={(event) => props.onPrompt(event.currentTarget.value)}
-              onPaste={(event) => {
-                const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
-                  file.type.startsWith("image/"),
-                )
-                if (!files.length || props.blocked) return
-                event.preventDefault()
-                props.onDropUpload(files, firstLastFrame() ? "firstFrame" : "reference")
-              }}
-              onKeyDown={(event) => {
-                if (!event.isComposing && event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault()
-                  props.onGenerate()
-                }
-              }}
-            />
+            >
+              <StudioBoardPrompt
+                prompt={props.card.draft.prompt}
+                mentions={props.card.draft.mentions}
+                references={props.references}
+                referencesPending={props.referencesPending}
+                disabled={props.blocked}
+                mediaURL={props.mediaURL}
+                onChange={props.onPrompt}
+                onReady={(api) => {
+                  prompt = api
+                }}
+                onOpen={(anchor) => {
+                  props.elements.menuButton("references", anchor)
+                  props.onMenuTab("references")
+                }}
+                onClose={() => props.onMenuTab("")}
+                onGenerate={props.onGenerate}
+                onUpload={(files) => props.onDropUpload(files, "reference")}
+              />
+            </Show>
           }
         >
-          <StudioBoardPrompt
-            prompt={props.card.draft.prompt}
-            mentions={props.card.draft.mentions}
-            references={props.references}
-            referencesPending={props.referencesPending}
-            disabled={props.blocked}
-            mediaURL={props.mediaURL}
-            onChange={props.onPrompt}
-            onReady={(api) => {
-              prompt = api
-            }}
-            onOpen={(anchor) => {
-              props.elements.menuButton("references", anchor)
-              props.onMenuTab("references")
-            }}
-            onClose={() => props.onMenuTab("")}
-            onGenerate={props.onGenerate}
-            onUpload={(files) => props.onDropUpload(files, "reference")}
-          />
+          {(usage) => (
+            <StudioBoardTemplateInput
+              usage={usage()}
+              references={props.references}
+              referencesPending={props.referencesPending}
+              disabled={props.blocked}
+              showMentionEntry={props.showMentionEntry}
+              mediaURL={props.mediaURL}
+              onChange={(field, value, mentions) => props.onTemplateInput?.(field, value, mentions)}
+              onReady={(api) => {
+                prompt = api
+              }}
+              onOpen={(anchor) => {
+                props.elements.menuButton("references", anchor)
+                props.onMenuTab("references")
+              }}
+              onClose={() => props.onMenuTab("")}
+              onGenerate={props.onGenerate}
+              onUpload={(files) => props.onDropUpload(files, "reference")}
+            />
+          )}
         </Show>
       </div>
       <Show when={props.notice}>
@@ -265,6 +312,39 @@ export function StudioBoardComposer(props: {
               />
             </IconTool>
           </div>
+          <Show when={props.card.kind === "image" && supportsStyleTemplate(props.card.draft.settings.styleModel)}>
+            <div
+              ref={(el) => {
+                props.elements.menuButton("style-template", el)
+                props.elements.menuButton("template-preset", el)
+              }}
+            >
+              <Show
+                when={props.card.draft.styleTemplate}
+                fallback={
+                  <ToolButton
+                    label="风格模板"
+                    active={props.menuTab === "style-template"}
+                    disabled={props.blocked}
+                    onClick={() => props.onMenuTab(props.menuTab === "style-template" ? "" : "style-template")}
+                  />
+                }
+              >
+                {(usage) => (
+                  <SelectedTemplateButton
+                    title={usage().definition.title}
+                    active={props.menuTab === "style-template"}
+                    disabled={props.blocked}
+                    editable={usage().definition.template_type === "extract_style"}
+                    editorOpen={props.menuTab === "template-preset"}
+                    onClick={() => props.onMenuTab(props.menuTab === "style-template" ? "" : "style-template")}
+                    onEdit={() => props.onMenuTab(props.menuTab === "template-preset" ? "" : "template-preset")}
+                    onClear={props.onClearStyleTemplate}
+                  />
+                )}
+              </Show>
+            </div>
+          </Show>
           <Show when={props.showMentionEntry}>
             <div
               ref={(el) => {
@@ -305,15 +385,54 @@ export function StudioBoardComposer(props: {
           aria-label={
             props.menuTab === "style"
               ? "风格模型"
-              : props.menuTab === "settings"
-                ? props.card.kind === "image"
-                  ? "图片设置"
-                  : "视频设置"
-                : props.menuTab === "video-input"
-                  ? "视频输入方式"
-                  : "引用参考"
+              : props.menuTab === "style-template"
+                ? "风格模板"
+                : props.menuTab === "template-preset"
+                  ? "预设调整"
+                  : props.menuTab === "settings"
+                    ? props.card.kind === "image"
+                      ? "图片设置"
+                      : "视频设置"
+                    : props.menuTab === "video-input"
+                      ? "视频输入方式"
+                      : "引用参考"
           }
         >
+          <Show
+            when={
+              props.card.kind === "image" &&
+              supportsStyleTemplate(props.card.draft.settings.styleModel) &&
+              props.menuTab === "style-template"
+            }
+          >
+            <StudioStyleTemplateMenu
+              selectionOnly
+              canCreateTemplate={false}
+              onListTemplates={props.onListStyleTemplates}
+              listRevision={props.styleTemplateListRevision}
+              onSelectTemplate={props.onSelectStyleTemplate}
+            />
+          </Show>
+          <Show
+            when={
+              props.menuTab === "template-preset" &&
+              props.card.draft.styleTemplate?.definition.template_type === "extract_style"
+            }
+          >
+            <StyleTemplatePresetEditor
+              embedded
+              template={
+                props.card.draft.styleTemplate!.definition as Extract<
+                  NonNullable<BoardCard["draft"]["styleTemplate"]>["definition"],
+                  { template_type: "extract_style" }
+                >
+              }
+              value={props.card.draft.styleTemplate!.descriptionDraft ?? { overview: "" }}
+              onChange={(field, value) => props.onTemplateDescription?.(field, value)}
+              onRestore={(field) => props.onTemplateDescription?.(field)}
+              onClose={() => props.onMenuTab("")}
+            />
+          </Show>
           <Show when={props.card.kind === "video" && props.menuTab === "video-input"}>
             <VideoModeMenu
               value={inputMode()}

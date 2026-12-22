@@ -11,7 +11,7 @@ import { describeRoute, resolver, validator } from "hono-openapi"
 import { streamSSE } from "hono/streaming"
 import z from "zod"
 import { lazy } from "@/util/lazy"
-import { cancelGeneration, createEditorEntry, createGeneration, createPromptGen, createStyleDescriptionGenStream, deleteTemplate, getGeneration, getTemplateDetail, listTemplates, publishTemplate, rebootGeneration, refreshGeneration, searchTemplateUsers, updateTemplate } from "@/studio/studio-service"
+import { cancelGeneration, createEditorEntry, createGeneration, createPromptGen, createStyleDescriptionGenStream, decomposeLayers, deleteTemplate, getGeneration, getTemplateDetail, listTemplates, publishTemplate, rebootGeneration, refreshGeneration, searchTemplateUsers, updateTemplate } from "@/studio/studio-service"
 import { deleteStudioHistoryMedia, listStudioHistoryExcludedIds, listStudioHistoryMedia, rematerializeStudioSessionMedia, snapshotSessionMedia, splitHistoryFilter, studioHistoryRevision } from "@/studio/studio-history-service"
 import { Instance } from "@/project/instance"
 import { fetchPromptTags } from "@/tool/internel_image_generate"
@@ -23,6 +23,11 @@ import { zod } from "@/util/effect-zod"
 
 const StudioPromptGenInput = z.object({
   base64img: z.string().min(1),
+})
+
+const StudioLayerDecomposeInput = z.object({
+  image: z.string().min(1),
+  resolution: z.string().optional(),
 })
 
 const StudioStyleDimensionId = z.enum([
@@ -338,6 +343,23 @@ export const StudioRoutes = lazy(() =>
       }),
       validator("json", StudioPromptGenInput),
       async (c) => c.json(await createPromptGen(c.req.valid("json"))),
+    )
+    .post(
+      "/layer-decompose",
+      describeRoute({
+        summary: "Decompose an image into layers",
+        description: "Creates a layer decomposition task for a single image, waits for it to finish, and returns the base image and the layers.",
+        operationId: "studio.layer-decompose.create",
+        responses: {
+          200: {
+            description: "Layer decomposition result",
+            content: { "application/json": { schema: resolver(z.unknown()) } },
+          },
+          ...errors(400, 502),
+        },
+      }),
+      validator("json", StudioLayerDecomposeInput),
+      async (c) => c.json(await decomposeLayers(c.req.valid("json"))),
     )
     .post(
       "/style-description-gen",

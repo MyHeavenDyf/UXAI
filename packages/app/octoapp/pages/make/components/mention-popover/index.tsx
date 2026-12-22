@@ -1,5 +1,6 @@
-import { createSignal, createMemo, createEffect, createRenderEffect, For, Show, onCleanup, onMount, type JSX } from "solid-js"
+import { createSignal, createMemo, createEffect, createRenderEffect, For, Show, on, onCleanup, onMount, type JSX } from "solid-js"
 import { Portal } from "solid-js/web"
+import { Virtualizer, type VirtualizerHandle } from "virtua/solid"
 import { Icon } from "@opencode-ai/ui/icon"
 import type { PanelSkill, SkillConfigEntry } from "../skill-config-types"
 import { pathToLocalUrl, formatFileSize, type ArtifactFile, type ArtifactFiles } from "../../utils/artifact-file-api"
@@ -28,6 +29,13 @@ import { getDesktopApi } from "../../lib/electron-api"
 import "./styles.css"
 
 export type MentionTab = 'skills' | 'product-assets' | 'files'
+
+// 文件列表虚拟化行(分组头 + 文件行展平;行高 = 内容高 + 4px 列表间距)
+type FileRow =
+  | { type: "section"; key: string; title: string }
+  | { type: "file"; key: string; file: ArtifactFile }
+const FILE_ROW_HEIGHT = 44    // .mention-secondary-item 40px + 4px gap
+const FILE_SECTION_ROW_HEIGHT = 42 // .mention-section-title 38px + 4px gap
 
 export type MentionSelection =
   | { type: 'skill'; name: string; label: string }
@@ -228,12 +236,31 @@ export function MentionPopover(props: MentionPopoverProps): JSX.Element {
     const q = props.query.toLowerCase()
     const files = props.artifactFiles
     if (!files) return { generated: [], uploaded: [] }
-    
+
     const generated = files.generated.filter(f => f.name.toLowerCase().includes(q))
     const uploaded = files.uploaded.filter(f => f.name.toLowerCase().includes(q))
-    
+
     return { generated, uploaded }
   })
+
+  // 虚拟化行:分组头 + 文件行展平为单一数组,
+  const fileRows = createMemo<FileRow[]>(() => {
+    const { generated, uploaded } = filteredFiles()
+    const rows: FileRow[] = []
+    if (generated.length > 0) {
+      if (workspaceKind() !== "code") rows.push({ type: "section", key: "s:generated", title: "生成文件" })
+      for (const file of generated) rows.push({ type: "file", key: `f:generated:${file.path}`, file })
+    }
+    if (uploaded.length > 0) {
+      rows.push({ type: "section", key: "s:uploaded", title: "上传文件" })
+      for (const file of uploaded) rows.push({ type: "file", key: `f:uploaded:${file.path}`, file })
+    }
+    return rows
+  })
+
+  // 搜索词变化 → 过滤结果变化,滚动复位到顶部(否则窗口停在旧偏移显示空白)
+  let filesVirtualizer: VirtualizerHandle | undefined
+  createEffect(on(() => props.query, () => filesVirtualizer?.scrollTo(0)))
 
   // 产品资产库数据加载
   createEffect(() => {
@@ -806,15 +833,25 @@ export function MentionPopover(props: MentionPopoverProps): JSX.Element {
                   <span class="mention-empty-state-text">暂无内容</span>
                 </div>
               </Show>
-              <Show when={files().generated.length > 0}>
-                <Show when={workspaceKind() !== "code"}>
-                  <div class="mention-section-title">生成文件</div>
-                </Show>
-                <For each={files().generated}>
-                  {(file) => {
-                    const sel: MentionSelection = { type: 'file', filename: file.name, path: file.path }
-                    const FileIcon = getFileIcon(file.kind, file.name)
+              <Virtualizer
+                data={fileRows()}
+                overscan={6}
+                itemSize={FILE_ROW_HEIGHT}
+                ref={(handle) => { filesVirtualizer = handle }}
+              >
+                {(row) => {
+                  if (row.type === "section") {
                     return (
+                      <div style={{ height: `${FILE_SECTION_ROW_HEIGHT}px`, "padding-bottom": "4px" }}>
+                        <div class="mention-section-title">{row.title}</div>
+                      </div>
+                    )
+                  }
+                  const file = row.file
+                  const sel: MentionSelection = { type: 'file', filename: file.name, path: file.path }
+                  const FileIcon = getFileIcon(file.kind, file.name)
+                  return (
+                    <div style={{ height: `${FILE_ROW_HEIGHT}px`, "padding-bottom": "4px" }}>
                       <button
                         type="button"
                         class={`mention-secondary-item ${isSelected(sel) ? 'mention-secondary-item--selected' : ''}`}
@@ -831,37 +868,10 @@ export function MentionPopover(props: MentionPopoverProps): JSX.Element {
                         <span class="mention-secondary-item-text" title={file.name}>{file.name}</span>
                         <span class="mention-secondary-item-path" title={file.path}>{file.path}</span>
                       </button>
-                    )
-                  }}
-                </For>
-              </Show>
-              <Show when={files().uploaded.length > 0}>
-                <div class="mention-section-title">上传文件</div>
-                <For each={files().uploaded}>
-                  {(file) => {
-                    const sel: MentionSelection = { type: 'file', filename: file.name, path: file.path }
-                    const FileIcon = getFileIcon(file.kind, file.name)
-                    return (
-                      <button
-                        type="button"
-                        class={`mention-secondary-item ${isSelected(sel) ? 'mention-secondary-item--selected' : ''}`}
-                        onClick={() => handleFileClick(file)}
-                        onMouseEnter={(e) => handleDesignFileMouseEnter(e, file)}
-                        onMouseLeave={handleDesignFileMouseLeave}
-                      >
-                        <div class={`mention-checkbox ${isSelected(sel) ? 'mention-checkbox--checked' : ''}`}>
-                          <Show when={isSelected(sel)}>
-                            <Icon name="check" size="small" style="color: white" />
-                          </Show>
-                        </div>
-                        <FileIcon size={20} />
-                        <span class="mention-secondary-item-text" title={file.name}>{file.name}</span>
-                        <span class="mention-secondary-item-path" title={file.path}>{file.path}</span>
-                      </button>
-                    )
-                  }}
-                </For>
-              </Show>
+                    </div>
+                  )
+                }}
+              </Virtualizer>
             </div>
             <div class="mention-files-footer">
               <button type="button" class="mention-files-footer-btn" onClick={closePopover}>取消</button>

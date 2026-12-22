@@ -50,6 +50,23 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Auth") {}
 
+// In-memory credential revisions for consumers that must invalidate authorization immediately.
+const revisions = new Map<string, number>()
+let revisionCounter = 0
+const listeners = new Set<(providerID: string) => void>()
+export const revision = (providerID: string) => revisions.get(providerID) ?? 0
+export const generation = () => revisionCounter
+export function onChange(listener: (providerID: string) => void) {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+function changed(providerID: string) {
+  revisions.set(providerID, ++revisionCounter)
+  listeners.forEach((listener) => listener(providerID))
+}
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -83,6 +100,7 @@ export const layer = Layer.effect(
       yield* fsys
         .writeJson(file, { ...data, [norm]: info }, 0o600)
         .pipe(Effect.mapError(fail("Failed to write auth data")))
+      changed(norm)
     })
 
     const remove = Effect.fn("Auth.remove")(function* (key: string) {
@@ -91,6 +109,7 @@ export const layer = Layer.effect(
       delete data[key]
       delete data[norm]
       yield* fsys.writeJson(file, data, 0o600).pipe(Effect.mapError(fail("Failed to write auth data")))
+      changed(norm)
     })
 
     return Service.of({ get, all, set, remove })

@@ -11,6 +11,16 @@ export default [
       .run()
   }),
 
+  SyncEvent.project(Schedule.Event.Updated, (db, data) => {
+    // setEnabled/rename write rows directly (no event), so the Updated event
+    // must not clobber those columns: it carries the full row snapshot taken
+    // at update time, including status/name as they were.
+    db.update(ScheduleTaskTable)
+      .set(Schedule.toRow(data.info as Schedule.Info))
+      .where(eq(ScheduleTaskTable.id, data.taskID))
+      .run()
+  }),
+
   SyncEvent.project(Schedule.Event.Deleted, (db, data) => {
     db.delete(ScheduleTaskTable).where(eq(ScheduleTaskTable.id, data.taskID)).run()
   }),

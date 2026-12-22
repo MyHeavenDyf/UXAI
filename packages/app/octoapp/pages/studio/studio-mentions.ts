@@ -71,8 +71,10 @@ export function createStudioMentionEditor(
   element: () => HTMLElement | undefined,
   options: {
     enabled: () => boolean
+    mentionsEnabled?: () => boolean
     changed: () => void
     preview: (value: StudioMentionPreview | undefined) => void
+    unresolved?: () => void
   },
 ) {
   let saved: Range | undefined
@@ -129,6 +131,10 @@ export function createStudioMentionEditor(
     items: StudioMentionItem[],
   ) => {
     const root = document.createDocumentFragment()
+    if (options.mentionsEnabled?.() === false) {
+      root.append(document.createTextNode(content.prompt.replace(/\u200B/g, "")))
+      return root
+    }
     content.mentions.reduce((end, mention) => {
       root.append(document.createTextNode(content.prompt.slice(end, mention.start)))
       const item = items.find((item) => item.key === mention.key)
@@ -160,7 +166,8 @@ export function createStudioMentionEditor(
     options.changed()
     return true
   }
-  const insert = (item: StudioMentionItem) => options.enabled() && replaceSelection(chip(item), true)
+  const insert = (item: StudioMentionItem) =>
+    options.enabled() && options.mentionsEnabled?.() !== false && replaceSelection(chip(item), true)
   const removeBeforeCaret = () => {
     if (!options.enabled()) return false
     capture()
@@ -213,6 +220,7 @@ export function createStudioMentionEditor(
     if (!options.enabled()) return
     event.preventDefault()
     const payload = (() => {
+      if (options.mentionsEnabled?.() === false) return
       const data = event.clipboardData?.getData("application/x-octo-studio-mentions")
       if (!data) return
       try {
@@ -231,16 +239,36 @@ export function createStudioMentionEditor(
     element()
       ?.querySelectorAll<HTMLElement>(".studio-composer-at-chip")
       .forEach((chip) => {
-        const key = restored ? undefined : chip.dataset.mentionId
-        const item = key
-          ? items.find((item) => item.key === key)
-          : items.find((item) => item.name === chip.dataset.mention)
+        if (options.mentionsEnabled?.() === false) {
+          const tail = chip.nextSibling
+          if (tail?.nodeType === Node.TEXT_NODE && tail.textContent?.startsWith("\u200B"))
+            tail.textContent = tail.textContent.slice(1)
+          chip.replaceWith(document.createTextNode(`@${chip.dataset.mention ?? ""}`))
+          options.preview(undefined)
+          changed = true
+          return
+        }
+        const key = chip.dataset.mentionId
+        const matches = items.filter((item) => item.name === chip.dataset.mention)
+        const images = items.filter((item) => item.src && item.src === chip.querySelector("img")?.getAttribute("src"))
+        const item = items.find((item) => item.key === key) ??
+          (!key || restored ? (images.length === 1 ? images[0] : matches.length === 1 ? matches[0] : undefined) : undefined)
         if (item) {
+          delete chip.dataset.mentionUnresolved
           if (chip.dataset.mention !== item.name) changed = true
           hydrate(chip, item)
           return
         }
-        if (restored) delete chip.dataset.mentionId
+        if ((restored && (images.length > 1 || matches.length > 1)) || (!pending && chip.dataset.mentionUnresolved)) {
+          options.unresolved?.()
+          chip.replaceWith(document.createTextNode(studioMentionText(chip.dataset.mention ?? "")))
+          changed = true
+          return
+        }
+        if (restored) {
+          delete chip.dataset.mentionId
+          chip.dataset.mentionUnresolved = "true"
+        }
         if (pending) return
         const tail = chip.nextSibling
         if (tail?.nodeType === Node.TEXT_NODE && tail.textContent?.startsWith("\u200B"))

@@ -1,6 +1,6 @@
 import { and, eq, inArray, Database } from "@/storage/db"
 import type { MessageV2 } from "@/session/message-v2"
-import { PartTable } from "@/session/session.sql"
+import { PartTable, SessionTable } from "@/session/session.sql"
 import { SessionID } from "@/session/schema"
 import { StudioGenerationTable } from "./studio-generation.sql"
 import { resultSchema, RecommendationError } from "./prompt-recommendation-schema"
@@ -10,14 +10,17 @@ import { makeRuntime } from "@/effect/run-service"
 
 class Submissions extends Context.Service<
   Submissions,
-  { get: () => Effect.Effect<{ sessions: Set<string>; closing: boolean }>; active: () => Effect.Effect<boolean> }
+  {
+    get: () => Effect.Effect<{ sessions: Set<string>; cards: Map<string, Set<string>>; closing: boolean }>
+    active: () => Effect.Effect<boolean>
+  }
 >()("StudioSubmissions") {}
 const layer = Layer.effect(
   Submissions,
   Effect.gen(function* () {
     const state = yield* InstanceState.make(() =>
       Effect.gen(function* () {
-        const current = { sessions: new Set<string>(), closing: false }
+        const current = { sessions: new Set<string>(), cards: new Map<string, Set<string>>(), closing: false }
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             current.closing = true
@@ -52,14 +55,38 @@ export async function isStudioSessionGenerating(sessionID: string) {
   )
 }
 
-export async function withStudioSubmission<A>(sessionID: string, work: () => Promise<A>) {
+export async function withStudioSubmission<A>(sessionID: string, work: () => Promise<A>, cardID?: string) {
   const state = await studioSubmissionState()
-  if (state.closing || state.sessions.has(sessionID)) throw new RecommendationError("SESSION_BUSY", 409)
+  // A card scope is honored only for persisted canvas sessions. Conversations retain session-level exclusion.
+  const card =
+    cardID && Database.use((db) =>
+      db.select({ mode: SessionTable.studio_mode })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, SessionID.make(sessionID)))
+        .get(),
+    )?.mode === "board"
+      ? cardID
+      : undefined
+  if (
+    state.closing ||
+    (state.sessions.has(sessionID) && (!card || !state.cards.has(sessionID))) ||
+    (card && state.cards.get(sessionID)?.has(card))
+  )
+    throw new RecommendationError("SESSION_BUSY", 409)
+  if (card) {
+    const cards = state.cards.get(sessionID) ?? new Set<string>()
+    cards.add(card)
+    state.cards.set(sessionID, cards)
+  }
   state.sessions.add(sessionID)
   try {
     return await work()
   } finally {
-    state.sessions.delete(sessionID)
+    if (card) {
+      state.cards.get(sessionID)?.delete(card)
+      if (!state.cards.get(sessionID)?.size) state.cards.delete(sessionID)
+    }
+    if (!state.cards.has(sessionID)) state.sessions.delete(sessionID)
   }
 }
 

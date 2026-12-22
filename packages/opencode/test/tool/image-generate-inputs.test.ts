@@ -151,6 +151,39 @@ describe("Seedream provider request", () => {
   })
 })
 
+describe("internal image history reference slots", () => {
+  test.each(["absent", "empty", "extra", "partial", "duplicates"])("history enrichment preserves submitted reference slots: %s", async (scenario) => {
+    const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+    const references = scenario === "absent" ? undefined : scenario === "empty" ? [] : [image, image]
+    const history = scenario === "partial"
+      ? [{ image_base64: "data:invalid" }, { image_base64: "https://provider.test/second.png" }]
+      : scenario === "duplicates" ? Array.from({ length: 3 }, () => ({ image_base64: "https://provider.test/result.png" }))
+      : ["first", "second", "unrelated"].map((name) => ({ image_base64: `https://provider.test/${name}.png` }))
+    using server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+      if (new URL(request.url).pathname === "/create")
+        return Response.json({ resp_code: 200, task_id: "history-reference-test" })
+      return Response.json({ resp_code: 200, result: [{ task_id: "history-reference-test", args: { ref_img_list: history } }] })
+    } })
+    const previous = { IMAGE_CREATE_TASK_URL: process.env.IMAGE_CREATE_TASK_URL, IMAGE_GET_HISTORY_URL: process.env.IMAGE_GET_HISTORY_URL }
+    using environment = { [Symbol.dispose]() {
+      Object.entries(previous).forEach(([key, value]) => {
+        if (value === undefined) { delete process.env[key]; return }
+        process.env[key] = value
+      })
+    } }
+    process.env.IMAGE_CREATE_TASK_URL = new URL("/create", server.url).href
+    process.env.IMAGE_GET_HISTORY_URL = new URL("/history", server.url).href
+    const task = await createInternalGeneration({ capability: "image.generate", prompt: "猫", styleModel: "qwen",
+      ...(references !== undefined ? { referenceImages: references } : {}), extra: { userIdx: "history-test" },
+    })
+    expect(task.input?.referenceImages).toEqual(references === undefined ? undefined : references.length === 0 ? []
+      : scenario === "partial" ? [image, "https://provider.test/second.png"]
+      : scenario === "duplicates" ? ["https://provider.test/result.png", "https://provider.test/result.png"]
+      : ["https://provider.test/first.png", "https://provider.test/second.png"])
+    expect((task.request as { args: { ref_img_list: unknown[] } }).args.ref_img_list).toHaveLength(references?.length ?? 0)
+  })
+})
+
 describe("internal video task types", () => {
   test("switches task_type between i2v, multi-i2v and t2v by input mode", async () => {
     const requests: unknown[] = []

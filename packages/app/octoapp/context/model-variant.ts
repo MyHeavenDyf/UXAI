@@ -1,6 +1,8 @@
 type AgentModel = {
   providerID: string
   modelID: string
+  candidates?: string[]
+  autoCandidates?: string[]
 }
 
 type Agent = {
@@ -16,6 +18,8 @@ type VariantInput = {
   variants: string[]
   selected: string | null | undefined
   configured?: string
+  /** Auto 模型保留 Off 的独立语义；手动模型保持原有就近匹配行为。 */
+  preserveOff?: boolean
 }
 
 export function getReasoningOptions(variants: string[]) {
@@ -34,10 +38,39 @@ export function getReasoningLabel(variant: string | undefined) {
   return variant.charAt(0).toUpperCase() + variant.slice(1)
 }
 
+export function getAutoLabel(modelName: string | undefined) {
+  return modelName ? `自动 (${modelName})` : "自动"
+}
+
+export function mergeModelVariants(items: Array<Record<string, unknown> | undefined>) {
+  return Object.fromEntries(items.flatMap((item) => Object.keys(item ?? {})).map((key) => [key, {}]))
+}
+
 export function getModelRequest(selection: (AgentModel & { variant?: string }) | undefined) {
   return {
-    model: selection ? { providerID: selection.providerID, modelID: selection.modelID } : undefined,
+    model: selection
+      ? {
+          providerID: selection.providerID,
+          modelID: selection.modelID,
+          ...(selection.providerID === "auto" && selection.modelID === "auto" && selection.candidates
+            ? { candidates: selection.candidates }
+            : {}),
+        }
+      : undefined,
     variant: selection?.variant,
+    ...(selection?.autoCandidates !== undefined ? { autoCandidates: selection.autoCandidates } : {}),
+  }
+}
+
+export function getCommandRequest(request: ReturnType<typeof getModelRequest>) {
+  const model = request.model
+  return {
+    model: model ? `${model.providerID}/${model.modelID}` : undefined,
+    variant: request.variant,
+    ...(model?.providerID === "auto" && model.modelID === "auto" && model.candidates !== undefined
+      ? { candidates: model.candidates }
+      : {}),
+    ...(request.autoCandidates !== undefined ? { autoCandidates: request.autoCandidates } : {}),
   }
 }
 
@@ -111,10 +144,10 @@ export function getConfiguredAgentVariant(input: { agent: Agent | undefined; mod
 }
 
 export function resolveModelVariant(input: VariantInput) {
-  const variants = getReasoningOptions(input.variants).flatMap((option) => (option.variant ? [option.variant] : []))
+  const options = getReasoningOptions(input.variants)
+  const variants = options.flatMap((option) => (option.variant ? [option.variant] : []))
   if (variants.length === 0) return undefined
   const selected = input.selected ?? "none"
-  if (variants.includes(selected)) return selected
   const rank = (value: string) => {
     if (["none", "off"].includes(value)) return 0
     if (value === "minimal") return 0.5
@@ -124,6 +157,24 @@ export function resolveModelVariant(input: VariantInput) {
     if (["max", "xhigh"].includes(value)) return 3
     return undefined
   }
+  if (input.preserveOff) {
+    if (selected === "none" || selected === "off") {
+      return options.find((option) => option.label === "Off")?.variant
+    }
+    const positive = options
+      .filter((option) => option.label !== "Off")
+      .flatMap((option) => (option.variant ? [option.variant] : []))
+    if (positive.length === 0) return selected
+    if (positive.includes(selected)) return selected
+    const target = rank(selected)
+    if (target === undefined) return selected
+    return (
+      positive
+        .toSorted((a, b) => Math.abs(rank(a)! - target) - Math.abs(rank(b)! - target) || rank(a)! - rank(b)!)[0] ??
+      selected
+    )
+  }
+  if (variants.includes(selected)) return selected
   const target = rank(selected) ?? 0
   return (
     variants
