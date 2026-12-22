@@ -98,6 +98,111 @@ describe("Auto input modality scan", () => {
     ])
     expect(result.has("image")).toBe(true)
   })
+
+  test("cleaned tool screenshots and business JSON fields do not require media support", () => {
+    const result = ModelRouting.modalities([
+      {
+        info: { role: "assistant" },
+        parts: [
+          {
+            type: "tool",
+            state: {
+              status: "completed",
+              input: { file: { type: "file", mime: "image/png" } },
+              metadata: { upload: { type: "file", mime: "application/pdf" } },
+              output: JSON.stringify({ file: { type: "file", mime: "image/png" } }),
+              time: { start: 0, end: 1, compacted: 2 },
+              attachments: [{ type: "file", mime: "image/png", url: "data:image/png;base64,AAAA" }],
+            },
+          },
+        ],
+      },
+    ])
+    expect([...result]).toEqual(["text"])
+    const modelMessage = ModelRouting.modalities([
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-1",
+            toolName: "read",
+            output: { type: "json", value: { file: { type: "file", mime: "image/png" } } },
+          },
+        ],
+      },
+    ])
+    expect([...modelMessage]).toEqual(["text"])
+  })
+
+  test("effective tool media and replayable partial turns still require capabilities", () => {
+    const toolPdf = ModelRouting.modalities([
+      {
+        info: { role: "assistant" },
+        parts: [
+          {
+            type: "tool",
+            state: {
+              status: "completed",
+              time: { start: 0, end: 1 },
+              attachments: [{ type: "file", mime: "application/pdf", url: "data:application/pdf;base64,AAAA" }],
+            },
+          },
+        ],
+      },
+    ])
+    expect(toolPdf.has("pdf")).toBe(true)
+
+    const incompleteReplay = ModelRouting.modalities([
+      {
+        info: { role: "assistant", error: { name: "StreamIncompleteError" } },
+        parts: [
+          {
+            type: "tool",
+            state: {
+              status: "completed",
+              time: { start: 0, end: 1 },
+              attachments: [{ type: "file", mime: "image/png", url: "data:image/png;base64,AAAA" }],
+            },
+          },
+        ],
+      },
+    ])
+    expect(incompleteReplay.has("image")).toBe(true)
+
+    const realModelMedia = ModelRouting.modalities([
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            output: {
+              type: "content",
+              value: [{ type: "media", mediaType: "image/png", data: "AAAA" }],
+            },
+          },
+        ],
+      },
+    ])
+    expect(realModelMedia.has("image")).toBe(true)
+
+    const failed = ModelRouting.modalities([
+      {
+        info: { role: "assistant", error: { name: "ProviderAuthError" } },
+        parts: [
+          {
+            type: "tool",
+            state: {
+              status: "completed",
+              attachments: [{ type: "file", mime: "image/png", url: "data:image/png;base64,AAAA" }],
+            },
+          },
+        ],
+      },
+    ])
+    expect(failed.has("image")).toBe(false)
+    expect(failed.has("unsupported")).toBe(false)
+  })
 })
 
 describe("Auto selection failure diagnostics", () => {

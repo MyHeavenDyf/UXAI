@@ -39,53 +39,133 @@ export type Requirements = {
   seed?: string
 }
 
-function expandedUserFilePart(part: unknown) {
-  if (!part || typeof part !== "object") return false
-  const item = part as Record<string, unknown>
-  return item.type === "file" && (item.mime === "text/plain" || item.mime === "application/x-directory")
+type Modality = "text" | "image" | "audio" | "video" | "pdf" | "unsupported"
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
 }
 
-/** Includes nested tool results (screenshots), without dropping or rewriting payloads. */
+function addMime(result: Set<Modality>, mime: string | undefined) {
+  if (!mime || mime === "text/plain" || mime === "application/x-directory") return
+  if (mime.startsWith("image/")) {
+    result.add("image")
+    if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime)) result.add("unsupported")
+    return
+  }
+  if (mime.startsWith("audio/")) {
+    result.add("audio")
+    return
+  }
+  if (mime.startsWith("video/")) {
+    result.add("video")
+    return
+  }
+  if (mime === "application/pdf") {
+    result.add("pdf")
+    return
+  }
+  result.add("unsupported")
+}
+
+function isWithParts(value: unknown) {
+  const item = record(value)
+  return !!item && !!record(item.info) && Array.isArray(item.parts) && typeof (item.info as { role?: unknown }).role === "string"
+}
+
+function hasReplayableContent(parts: unknown[], aborted: boolean) {
+  return parts.some((value) => {
+    const part = record(value)
+    if (!part) return false
+    if (aborted) return part.type !== "step-start" && part.type !== "reasoning"
+    return (
+      part.type === "tool" ||
+      (part.type === "text" && typeof part.text === "string" && part.text.length > 0) ||
+      (part.type === "reasoning" && typeof part.text === "string" && part.text.length > 0)
+    )
+  })
+}
+
+/** Every branch mirrors MessageV2.toModelMessages: only effective parts and tool attachments count. */
+function scanWithParts(value: unknown, result: Set<Modality>) {
+  const message = record(value)
+  const info = record(message?.info)
+  const parts = Array.isArray(message?.parts) ? message!.parts : []
+  if (!info || !parts.length) return
+  const role = info.role
+  const error = record(info.error)
+  if (role === "assistant" && error) {
+    const name = typeof error.name === "string" ? error.name : ""
+    const aborted = name === "MessageAbortedError" && hasReplayableContent(parts, true)
+    const incomplete = name === "StreamIncompleteError" && hasReplayableContent(parts, false)
+    if (!aborted && !incomplete) return
+  }
+  if (role === "user") {
+    for (const value of parts) {
+      const part = record(value)
+      if (part?.type !== "file") continue
+      if (typeof part.mime === "string") addMime(result, part.mime)
+    }
+    return
+  }
+  if (role !== "assistant") return
+  for (const value of parts) {
+    const part = record(value)
+    if (part?.type !== "tool") continue
+    const state = record(part.state)
+    if (state?.status !== "completed") continue
+    const time = record(state.time)
+    if (time?.compacted !== undefined) continue
+    const attachments = Array.isArray(state.attachments) ? state.attachments : []
+    for (const value of attachments) {
+      const attachment = record(value)
+      if (attachment?.type === "file" && typeof attachment.mime === "string") addMime(result, attachment.mime)
+    }
+  }
+}
+
+function scanModelPart(value: unknown, result: Set<Modality>) {
+  const part = record(value)
+  if (!part) return
+  const type = typeof part.type === "string" ? part.type : ""
+  const mime =
+    typeof part.mediaType === "string" ? part.mediaType : typeof part.mime === "string" ? part.mime : undefined
+  if (type === "image" || type === "image-data" || type === "image-url") {
+    result.add("image")
+    if (mime && mime.startsWith("image/") && !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime))
+      result.add("unsupported")
+  } else if (type === "file" || type === "media") {
+    if (mime) addMime(result, mime)
+    else if (type === "file") result.add("unsupported")
+  }
+
+  // AI SDK tool-result content is the only nested media position. Plain JSON/text
+  // tool outputs must not be inspected: business data may contain "file"/"image" fields.
+  const output = record(part.output)
+  if (!output || !Array.isArray(output.value)) return
+  if (output.type !== undefined && output.type !== "content" && output.type !== "media") return
+  for (const value of output.value) scanModelPart(value, result)
+}
+
+function scanModelMessage(value: unknown, result: Set<Modality>) {
+  const message = record(value)
+  if (!message || !Array.isArray(message.content)) return
+  for (const part of message.content) scanModelPart(part, result)
+}
+
+/** Includes effective user files and completed tool attachments without walking arbitrary JSON payloads. */
 export function modalities(
   value: unknown,
-  result = new Set<"text" | "image" | "audio" | "video" | "pdf" | "unsupported">(["text"]),
+  result = new Set<Modality>(["text"]),
 ) {
-  if (!value || typeof value !== "object") return result
-  if (value instanceof Uint8Array || value instanceof ArrayBuffer || value instanceof URL) return result
   if (Array.isArray(value)) {
-    value.forEach((item) => modalities(item, result))
-    return result
-  }
-  const item = value as Record<string, unknown>
-  const info = item.info && typeof item.info === "object" ? (item.info as Record<string, unknown>) : undefined
-  if (info?.role === "user" && Array.isArray(item.parts)) {
-    // The formal conversion expands text/plain and directory file parts into text,
-    // so they are not real model inputs and must not require a file-capable model.
-    for (const part of item.parts as unknown[]) {
-      if (expandedUserFilePart(part)) continue
-      modalities(part, result)
-    }
-    for (const [key, child] of Object.entries(item)) {
-      if (key === "parts") continue
-      if (child && typeof child === "object" && !(child instanceof Uint8Array) && !(child instanceof URL))
-        modalities(child, result)
+    for (const item of value) {
+      if (isWithParts(item)) scanWithParts(item, result)
+      else scanModelMessage(item, result)
     }
     return result
   }
-  const mime = typeof item.mediaType === "string" ? item.mediaType : typeof item.mime === "string" ? item.mime : ""
-  if (item.type === "image" || item.type === "image-data" || item.type === "image-url" || mime.startsWith("image/"))
-    result.add("image")
-  if (mime.startsWith("audio/")) result.add("audio")
-  if (mime.startsWith("video/")) result.add("video")
-  if (mime === "application/pdf") result.add("pdf")
-  if (item.type === "file" && !/^(image|audio|video)\//.test(mime) && mime !== "application/pdf")
-    result.add("unsupported")
-  if (mime.startsWith("image/") && !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime))
-    result.add("unsupported")
-  Object.values(item).forEach((value) => {
-    if (value && typeof value === "object" && !(value instanceof Uint8Array) && !(value instanceof URL))
-      modalities(value, result)
-  })
+  if (isWithParts(value)) scanWithParts(value, result)
+  else scanModelMessage(value, result)
   return result
 }
 
