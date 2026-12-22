@@ -401,6 +401,79 @@ describe("M02: 有界增量读取", () => {
     const ready = MemoryReader.read({ sessionID, cursor: ids[3], limit: 40, backfillLimit: 100 })
     expect(ready.messages.map((m) => m.info.id)).toEqual([uNew, aNew])
   })
+
+  // 落库后未进入 process(processor.create / prepareRequest 抛错)或流式期间进程被杀,
+  // 会留下永不收尾的 assistant:它必须不再当水位,否则其后的新消息被永久挡在游标外
+  const insertMsg = (id: MessageID, created: number, data: Record<string, unknown>) =>
+    Database.use((db) =>
+      db
+        .insert(MessageTable)
+        .values({ id, session_id: sessionID, time_created: created, time_updated: created, data: data as never })
+        .run(),
+    )
+  const userRow = (created: number) => ({
+    role: "user",
+    time: { created },
+    agent: "test",
+    model: { providerID: "test", modelID: "test" },
+  })
+  const assistantRow = (created: number, parentID: MessageID, completed?: number) => ({
+    role: "assistant",
+    parentID,
+    time: completed === undefined ? { created } : { created, completed },
+    ...(completed === undefined ? {} : { finish: "end_turn" }),
+    agent: "test",
+    model: { providerID: "test", modelID: "test" },
+  })
+
+  test("孤儿未完成 assistant 位于历史中间:其后的新消息仍可读取(不永久卡住)", async () => {
+    const { MemoryReader } = await import("@/memory/reader")
+    const ids = seed({ count: 2 })
+    const now = Date.now() + 10_000
+    const uOrphan = MessageID.ascending()
+    const aOrphan = MessageID.ascending()
+    const uAfter = MessageID.ascending()
+    const aAfter = MessageID.ascending()
+    insertMsg(uOrphan, now, userRow(now))
+    insertMsg(aOrphan, now + 1, assistantRow(now + 1, uOrphan))
+    insertMsg(uAfter, now + 2, userRow(now + 2))
+    insertMsg(aAfter, now + 3, assistantRow(now + 3, uAfter, now + 4))
+
+    const out = MemoryReader.read({ sessionID, cursor: ids[1], limit: 40, backfillLimit: 100 })
+    expect(out.messages.map((m) => m.info.id)).toEqual([uOrphan, aOrphan, uAfter, aAfter])
+  })
+
+  test("孤儿未完成 assistant 恰在窗口边界且窗口后还有消息:不做水位", async () => {
+    const { MemoryReader } = await import("@/memory/reader")
+    const ids = seed({ count: 2 })
+    const now = Date.now() + 10_000
+    const uOrphan = MessageID.ascending()
+    const aOrphan = MessageID.ascending()
+    const uAfter = MessageID.ascending()
+    const aAfter = MessageID.ascending()
+    insertMsg(uOrphan, now, userRow(now))
+    insertMsg(aOrphan, now + 1, assistantRow(now + 1, uOrphan))
+    insertMsg(uAfter, now + 2, userRow(now + 2))
+    insertMsg(aAfter, now + 3, assistantRow(now + 3, uAfter, now + 4))
+
+    // limit=2:窗口恰为孤儿这一轮,page.more=true(后面还有消息)→ 不当水位
+    const out = MemoryReader.read({ sessionID, cursor: ids[1], limit: 2, backfillLimit: 100 })
+    expect(out.messages.map((m) => m.info.id)).toEqual([uOrphan, aOrphan])
+    expect(out.hasMore).toBe(true)
+  })
+
+  test("回填路径:会话末尾仍是未完成 assistant 时仍被水位挡住", async () => {
+    const { MemoryReader } = await import("@/memory/reader")
+    const ids = seed({ count: 2 })
+    const now = Date.now() + 10_000
+    const uTail = MessageID.ascending()
+    const aTail = MessageID.ascending()
+    insertMsg(uTail, now, userRow(now))
+    insertMsg(aTail, now + 1, assistantRow(now + 1, uTail))
+
+    const out = MemoryReader.read({ sessionID, limit: 40, backfillLimit: 100 })
+    expect(out.messages.map((m) => m.info.id)).toEqual(ids)
+  })
 })
 
 describe("M03: 进程级调度器", () => {

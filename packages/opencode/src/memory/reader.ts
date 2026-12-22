@@ -1,5 +1,8 @@
 import { MessageV2 } from "@/session/message-v2"
 import type { SessionID } from "@/session/schema"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "memory.reader" })
 
 // 记忆提取专用的有界增量读取(M02)。
 // 现状问题:extract 直接调用 sessions.messages({sessionID})(未传 limit),
@@ -32,24 +35,22 @@ export type ReadOutput = {
   latestUser?: MessageV2.Info
 }
 
-// 已完成消息的稳定水位:排除尾部仍在流式生成的 assistant 消息(无 finish 且无 time.completed)
-// 及其对应的 parent 用户消息,保证增量读取不会消费未完成消息、不会把游标推进到它们上
-function stableMessages(messages: MessageV2.WithParts[]): MessageV2.WithParts[] {
-  let cutoff = messages.length
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const info = messages[i]!.info
-    if (info.role !== "assistant") continue
-    if (info.finish !== undefined || info.time.completed !== undefined) continue
-    cutoff = i
-    for (let j = i - 1; j >= 0; j--) {
-      const parent = messages[j]!.info
-      if (parent.role === "user" && parent.id === info.parentID) {
-        cutoff = Math.min(cutoff, j)
-        break
-      }
+// 已完成消息的稳定水位:只排除「会话最新一条仍是流式生成中的 assistant」(无 finish 且无
+// time.completed)及其 parent 用户消息,保证增量读取不会消费未完成消息、不会把游标推进到它们上。
+// atTail=false(窗口之后还有更新的消息)时不做水位:历史中间的孤儿未完成 assistant(进程被杀
+// 或落库后异常导致永不收尾)若也当水位,会让它之后的全部新消息被永久挡在游标之外。
+function stableMessages(messages: MessageV2.WithParts[], atTail: boolean): MessageV2.WithParts[] {
+  const last = messages[messages.length - 1]
+  if (!atTail || !last || last.info.role !== "assistant") return messages
+  if (last.info.finish !== undefined || last.info.time.completed !== undefined) return messages
+  let cutoff = messages.length - 1
+  for (let j = cutoff - 1; j >= 0; j--) {
+    const parent = messages[j]!.info
+    if (parent.role === "user" && parent.id === last.info.parentID) {
+      cutoff = j
+      break
     }
   }
-  if (cutoff === messages.length) return messages
   return messages.slice(0, cutoff)
 }
 
@@ -62,7 +63,9 @@ export function read(input: ReadInput): ReadOutput {
   const at = input.cursor ? MessageV2.locateMessage({ sessionID, messageID: input.cursor }) : undefined
   if (!input.cursor || !at) {
     const page = MessageV2.readWindow({ sessionID, limit: input.backfillLimit, textOnlyParts: true })
-    const messages = stableMessages(page.items)
+    // 回填窗口取的是会话最新 N 条,窗口末尾即会话末尾
+    const messages = stableMessages(page.items, true)
+    warnIfBlocked(sessionID, page.items.length, messages.length)
     return {
       messages,
       cursorStatus: input.cursor ? "missing" : "initial",
@@ -73,7 +76,9 @@ export function read(input: ReadInput): ReadOutput {
   }
 
   const page = MessageV2.readWindow({ sessionID, after: at, limit: input.limit, textOnlyParts: true })
-  const messages = stableMessages(page.items)
+  // page.more 表示窗口之后还有更新的消息:窗口末尾不是会话末尾,孤儿不算水位
+  const messages = stableMessages(page.items, !page.more)
+  warnIfBlocked(sessionID, page.items.length, messages.length)
   return {
     messages,
     cursorStatus: "valid",
@@ -81,6 +86,11 @@ export function read(input: ReadInput): ReadOutput {
     enoughMessages,
     latestUser,
   }
+}
+
+// 水位把非空窗口全部挡掉时不静默:提取会返回 no-new-messages,日志是唯一的现场
+function warnIfBlocked(sessionID: string, items: number, kept: number) {
+  if (items > 0 && kept === 0) log.warn("memory read blocked by unfinished tail", { sessionID, items })
 }
 
 export * as MemoryReader from "./reader"
