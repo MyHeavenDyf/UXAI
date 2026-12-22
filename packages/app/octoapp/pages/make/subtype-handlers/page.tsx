@@ -10,6 +10,7 @@ import type { JSX } from 'solid-js'
 import JSZip from 'jszip'
 import { createHistoryStore, fnv1aHash, relativePathToId, resolveRelativePath, getExt, VERSION_MANIFEST_FILE } from '../utils/history-store'
 import { iconColors } from '../components/model-edit-items/icon-data/icon-colors'
+import { LUCIDE_ICONS } from '../components/model-edit-items/icon-data/lucide-icons'
 import { getDesktopApi } from '../lib/electron-api'
 
 const [isDarkTheme, setDarkTheme] = createSignal(false)
@@ -107,6 +108,37 @@ async function resolveIconBase64(current: IconState, previewRoot: string): Promi
   return ''
 }
 
+/** 计算样式 rgb()/rgba() → #RRGGBB（currentColor 已被 getComputedStyle 解析）；hex 原样返回，其余 undefined */
+function cssColorToHex(v: string | undefined): string | undefined {
+  if (!v) return undefined
+  const m = v.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i)
+  if (!m) return /^#[0-9a-fA-F]{3,8}$/.test(v.trim()) ? v.trim() : undefined
+  return '#' + [1, 2, 3].map(i => Number(m[i]).toString(16).padStart(2, '0')).join('')
+}
+
+/** 从 mask-image 计算值中提取 url(...) 内容（支持引号） */
+function extractMaskUrl(mask: string | undefined): string | undefined {
+  if (!mask || mask === 'none') return undefined
+  const m = mask.match(/url\(\s*(['"]?)(.*?)\1\s*\)/i)
+  const url = m?.[2]
+  return url || undefined
+}
+
+/** SVG 内容匹配内置 LUCIDE_ICONS → 图标名（内层节点去空白精确比较；ICON_DATA 与 LUCIDE_ICONS 同源于 lucide 节点） */
+function matchLucideBySvg(svg: string): string | undefined {
+  const inner = svg.replace(/^<svg[^>]*>/i, '').replace(/<\/svg>\s*$/i, '').replace(/\s+/g, '')
+  if (!inner) return undefined
+  return LUCIDE_ICONS.find(i => i.svg.replace(/\s+/g, '') === inner)?.name
+}
+
+/** 计算尺寸 "24px" → "24"（非整数 px 返回 undefined） */
+function cssSizeToPx(v: string | undefined): string | undefined {
+  const m = v?.match(/^(\d+(?:\.\d+)?)px$/)
+  if (!m) return undefined
+  const n = Number(m[1])
+  return Number.isInteger(n) ? String(n) : undefined
+}
+
 /**
  * 图标配置项（IconConfig）—— 提示词替换版本（ict-coder 图标体系）
  * 提示词模式：onConfirm 返回完整图标改动 prompt。图标数据为 name/type/color/size/src，
@@ -131,16 +163,54 @@ const pageIconConfig: IconConfig = {
     // 兜底：bridge 未上报 computed maskImage 时（旧产物），从内联样式里找
     return /mask-image\s*:[^;]*url\(/i.test(dom.outerHTML)
   },
-  // 打开面板时从元素 data-icon-* 属性还原当前图标状态（回显）
-  getInitialState: (dom) => ({
-    name: dom.attributes['data-icon-name'] || '',
-    id: dom.attributes['data-icon-id'] || '',
-    isCustom: dom.attributes['data-icon-custom'] === 'true',
-    size: dom.attributes['data-icon-size'] || '24',
-    style: dom.attributes['data-icon-style'] || 'outline',
-    color: dom.attributes['data-icon-color'] || '#191919',
-    src: dom.attributes['data-icon-src'] || undefined,
-  }),
+  // 打开面板时还原当前图标状态（回显）：
+  // 1) data-icon-* 元数据优先（direct 模式/旧约定写入的元素）
+  // 2) ict-coder 产物无 data-icon-*（Icon 组件只渲染 mask 样式）→ 从计算样式反推：
+  //    mask-image 的 data URI 解码后按内容匹配内置 lucide 库得 name；路径形式提取 /icons/<name>.svg；
+  //    颜色取 backgroundColor（currentColor 已被计算样式解析为实际 rgb）；尺寸取 height/width
+  getInitialState: (dom) => {
+    const base: IconState = {
+      name: dom.attributes['data-icon-name'] || '',
+      id: dom.attributes['data-icon-id'] || '',
+      isCustom: dom.attributes['data-icon-custom'] === 'true',
+      size: dom.attributes['data-icon-size'] || '24',
+      style: dom.attributes['data-icon-style'] || 'outline',
+      color: dom.attributes['data-icon-color'] || '#191919',
+      src: dom.attributes['data-icon-src'] || undefined,
+    }
+    if (base.name || base.src) return base
+
+    const state: IconState = { ...base, size: '24', style: 'outline', color: '#191919' }
+    const maskUrl = extractMaskUrl(dom.styles.maskImage || dom.styles.webkitMaskImage)
+    if (maskUrl && /^data:image\/svg\+xml/i.test(maskUrl)) {
+      // mask 承载的 base64 SVG（ICON_DATA）：解码反查 lucide 名 + 直接用于预览
+      const b64 = maskUrl.split(',')[1] ?? ''
+      try {
+        const svg = new TextDecoder().decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)))
+        state.name = matchLucideBySvg(svg) ?? ''
+        state.url = maskUrl
+      } catch { /* 解码失败仅跳过 name 匹配 */ }
+    } else if (maskUrl) {
+      // 路径形式（如 ./public/uploads/icons/chevron-down.svg）→ 提取 /icons/<name>.svg
+      const m = maskUrl.match(/\/icons\/([a-z0-9-]+)\.svg/i)
+      if (m) state.name = m[1]
+    }
+    // <img>：src 属性即图标文件（page 自定义图标在 public/uploads/ 下，loadIconPreview 会读文件转预览）
+    if (!state.name && !state.url && dom.tagName === 'img' && dom.attributes['src']) {
+      state.src = dom.attributes['src']
+    }
+    // 内联 <svg>：按 outerHTML 内容匹配 lucide 名
+    if (!state.name && !state.url && dom.tagName === 'svg') {
+      state.name = matchLucideBySvg(dom.outerHTML) ?? ''
+    }
+    const bgHex = cssColorToHex(dom.styles.backgroundColor)
+    const colorHex = cssColorToHex(dom.styles.color)
+    if (bgHex) state.color = bgHex
+    else if (colorHex && dom.tagName !== 'img') state.color = colorHex
+    const sizePx = cssSizeToPx(dom.styles.height) ?? cssSizeToPx(dom.styles.width)
+    if (sizePx) state.size = sizePx
+    return state
+  },
   data: {
     // 形状选项：label 展示文案，value 写入 data-icon-style
     styles: [
