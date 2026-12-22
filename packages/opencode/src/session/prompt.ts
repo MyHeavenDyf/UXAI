@@ -171,14 +171,6 @@ function traceStage<A, E, R>(
   })
 }
 
-// 注入埋点用:包一层取阶段执行时长(与 traceStage 的打点互不影响;失败/中断不落埋点)
-const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    const startedAt = performance.now()
-    const value = yield* effect
-    return [value, elapsedMs(startedAt)] as const
-  })
-
 /** Studio 生图轮:octo_studio + 用户消息启用了生图工具。该轮 activeTools 会被过滤为
  *  invalid + 生图直传集且 toolChoice=required(见 prepareRequest),生图工具若进 defer
  *  桶会被一并滤掉——模型被迫调工具却拿不到生图工具与元工具,生图完全不可用。
@@ -1082,8 +1074,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // 主链路阶段打点用;干跑路径不传。
       step?: number
     }) {
-      // 注入埋点用:上下文准备任务总耗时从进入 prepareRequest 起算
-      const prepareStartedAt = performance.now()
       const lastUserMsg = input.messages.findLast((message) => message.info.role === "user")
       const traceFields = { sessionID: input.session.id, step: input.step }
       const { tools, deferred } = yield* traceStage(
@@ -1121,7 +1111,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // 注入为合并块:个人记忆(所有项目,scope=personal 提取)+ 项目记忆(当前目录);
       // memory.personal=false 时只注入项目段。索引预算按模型上下文动态收缩
       // (不超过窗口 1/8,下限 300 tokens,个人段优先保留)。
-      const memoryStartedAt = performance.now()
       const memory = !MemoryStore.disabled(memCfg) &&
         input.agent.hidden !== true &&
         input.agent.mode !== "subagent" &&
@@ -1139,28 +1128,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               ),
             )
           : ""
-      // 注入段收表必须紧跟 MemoryStore.system 返回:后面还有 skills/environment/
-      // instruction/toModelMessages,晚收会把它们算进注入耗时(占比虚高到接近 100%)
-      const injectDurationMs = elapsedMs(memoryStartedAt)
-      const [[skills, skillsMs], [env, environmentMs], [instructions, instructionMs], [modelMsgs, toModelMessagesMs]] =
-        yield* Effect.all([
-          timed(
-            traceStage(
-              "prepare.skills",
-              traceFields,
-              sys.skills(input.agent).pipe(Effect.catch(() => Effect.succeed(undefined))),
-            ),
-          ),
-          timed(traceStage("prepare.environment", traceFields, sys.environment(input.model))),
-          timed(traceStage("prepare.instruction", traceFields, instruction.system().pipe(Effect.orDie))),
-          timed(
-            traceStage(
-              "prepare.toModelMessages",
-              traceFields,
-              MessageV2.toModelMessagesEffect(input.messages, input.model),
-            ),
-          ),
-        ])
+      const [skills, env, instructions, modelMsgs] = yield* Effect.all([
+        traceStage(
+          "prepare.skills",
+          traceFields,
+          sys.skills(input.agent).pipe(Effect.catch(() => Effect.succeed(undefined))),
+        ),
+        traceStage("prepare.environment", traceFields, sys.environment(input.model)),
+        traceStage("prepare.instruction", traceFields, instruction.system().pipe(Effect.orDie)),
+        traceStage("prepare.toModelMessages", traceFields, MessageV2.toModelMessagesEffect(input.messages, input.model)),
+      ])
       const system = [...env, ...instructions, ...(memory ? [memory] : []), ...(skills ? [skills] : [])]
       const userMcpSummary = Object.keys((yield* config.get()).mcp ?? {})
         .filter((name) => !BuiltinMCP.BUILTIN_MCP_KEYS.has(name))
@@ -1196,15 +1173,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             sessionID: input.session.id,
             model: `${input.model.providerID}/${input.model.id}`,
             memoryTokens: Token.estimate(memory),
-            // 注入段同步耗时 + 上下文准备任务到注入时刻的总耗时(不含埋点自身写盘)
-            injectDurationMs,
-            prepareDurationMs: elapsedMs(prepareStartedAt),
-            stages: {
-              skills: skillsMs,
-              environment: environmentMs,
-              instruction: instructionMs,
-              toModelMessages: toModelMessagesMs,
-            },
             system,
             modelMsgs,
             activeTools,
