@@ -33,6 +33,19 @@ export type StudioTemplateDefinition = z.infer<typeof StudioTemplateDefinition>
 export type StudioTemplateInput = z.infer<typeof StudioTemplateInput>
 export type StudioTemplateUsage = z.infer<typeof StudioTemplateUsage>
 
+// Only the persisted inputs needed to restore an asset; provider requests have a different shape.
+export const StudioGenerationRestorationInput = z.object({
+  referenceImages: z.array(z.string()).optional(),
+  extra: z.object({
+    template: z.object({ id: z.union([z.string(), z.number()]), prompt: z.record(z.string(), z.unknown()) }).optional(),
+    referenceImageNames: z.array(z.string()).optional(),
+  }).optional(),
+  board: z.object({
+    snapshot: z.object({ styleTemplate: StudioTemplateUsage.optional() }),
+  }).optional(),
+})
+export type StudioGenerationRestorationInput = z.infer<typeof StudioGenerationRestorationInput>
+
 export function templateUsageMetadata(request: unknown) {
   const parsed = z
     .object({
@@ -59,7 +72,7 @@ export function restoreStyleTemplateUsage(request: unknown, definition?: StudioT
       input: z.object({ board: z.object({ snapshot: z.object({ styleTemplate: StudioTemplateUsage.optional() }) }) }),
     })
     .safeParse(request)
-  const template = saved.success ? saved.data.input.board.snapshot.styleTemplate?.definition : definition
+  const template = (saved.success ? saved.data.input.board.snapshot.styleTemplate?.definition : undefined) ?? definition
   const metadata = templateUsageMetadata(request)
   if (!template || !metadata || String(template.idx) !== String(metadata.id)) return
   const text = (key: string) => (typeof metadata.prompt[key] === "string" ? (metadata.prompt[key] as string) : "")

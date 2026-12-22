@@ -113,7 +113,8 @@ describe("ModelStatusEngine", () => {
     expect(status.availability).toBe("busy")
     expect(status.reasonCode).toBe("LOCAL_INFLIGHT_SLOW")
     expect(status.source).toBe("mixed")
-    expect(status.healthConfidence).toBe("medium")
+    expect(status.healthConfidence).toBe("high")
+    expect(status.performanceConfidence).toBe("high")
     expect(status.inflightWaitMs).toBe(INFLIGHT_SLOW + 1)
   })
 
@@ -234,18 +235,20 @@ describe("ModelStatusEngine", () => {
     expect(status.source).toBe("inference")
   })
 
-  test("healthy without performance samples stays green with a lower confidence", () => {
+  test("healthy without performance samples stays green with separate health/performance confidence", () => {
     const status = compute({ health: health() })
     expect(status.availability).toBe("available")
     expect(status.reasonCode).toBe("IDLE")
-    expect(status.healthConfidence).toBe("medium")
+    expect(status.healthConfidence).toBe("high")
+    expect(status.performanceConfidence).toBe("unknown")
     expect(status.speed).toBe("unknown")
   })
 
-  test("inference health without performance samples drops to low confidence", () => {
+  test("inference health without performance samples keeps health confidence independent of performance", () => {
     const status = compute({ health: health({ source: "inference" }) })
     expect(status.availability).toBe("available")
-    expect(status.healthConfidence).toBe("low")
+    expect(status.healthConfidence).toBe("medium")
+    expect(status.performanceConfidence).toBe("unknown")
   })
 
   test("negative counters are clamped", () => {
@@ -327,11 +330,12 @@ describe("ModelStatusEngine", () => {
   })
 
   test("local slowness never marks the provider unavailable", () => {
-    const status = compute({ health: health(), speed: { state: "slow" } })
+    const status = compute({ health: health(), speed: { state: "slow", confidence: "high" } })
     expect(status.availability).toBe("busy")
     expect(status.reasonCode).toBe("LOCAL_SPEED_SLOW")
     expect(status.source).toBe("mixed")
-    expect(status.healthConfidence).toBe("medium")
+    expect(status.healthConfidence).toBe("high")
+    expect(status.performanceConfidence).toBe("high")
   })
 
   test("reason never echoes the provider error body", () => {

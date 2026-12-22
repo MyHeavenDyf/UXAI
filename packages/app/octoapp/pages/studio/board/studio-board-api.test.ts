@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test"
 import { emptyBoard, newBoardCard } from "@opencode-ai/core/studio-board"
-import { BoardRequestError, boardBackup, boardResponse, createBoardRequest, readBoardBackup } from "./studio-board-api"
+import { BoardRequestError, BoardResponseError, boardBackup, boardResponse, createBoardRequest, readBoardBackup } from "./studio-board-api"
 
 function backupFixture() {
   const card = newBoardCard("pending-card", "image")
@@ -108,6 +108,19 @@ test("legacy backup rejects a card key that differs from the submitted request",
       pending: [{ cardID: "another-card", body, submission: body.board }],
     }).success,
   ).toBe(false)
+})
+
+test.each([400, 200, 502])("unreadable response preserves uncertain outcome and status %s", async (status) => {
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(
+    async () => new Response("", { status }),
+    { preconnect: globalThis.fetch.preconnect },
+  ))
+  using restore = { [Symbol.dispose]: () => fetch.mockRestore() }
+  const error: unknown = await createBoardRequest({ url: "http://board.test" }, "/test")("/board").catch((error: unknown) => error)
+  expect(error).toBeInstanceOf(BoardResponseError)
+  expect(error).not.toBeInstanceOf(BoardRequestError)
+  expect(error).toMatchObject({ status })
+  expect(error instanceof Error && error.message).toContain("操作结果尚未确认")
 })
 
 test("one board client reuses its scope and retains HTTP error status and readable messages", async () => {

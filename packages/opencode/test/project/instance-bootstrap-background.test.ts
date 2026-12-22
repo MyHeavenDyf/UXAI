@@ -19,6 +19,7 @@ import { Vcs } from "@/project/vcs"
 import { Provider } from "@/provider/provider"
 import { Schedule } from "@/schedule/schedule"
 import { Session } from "@/session/session"
+import { SessionStatus } from "@/session/status"
 import { LLM } from "@/session/llm"
 import { SessionPrompt } from "@/session/prompt"
 import { ShareNext } from "@/share/share-next"
@@ -57,6 +58,7 @@ const bootstrapLayer = InstanceBootstrap.layer.pipe(
     Plugin.defaultLayer,
     Project.defaultLayer,
     Session.defaultLayer,
+    SessionStatus.defaultLayer,
     Agent.defaultLayer,
     Provider.defaultLayer,
     LLM.defaultLayer,

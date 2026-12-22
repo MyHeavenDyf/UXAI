@@ -1,0 +1,981 @@
+import { Effect } from "effect"
+import type { Config } from "@/config/config"
+import { ProviderTransform } from "@/provider/transform"
+import type { Provider } from "@/provider/provider"
+import { ModelStatus } from "@/model-status/manager"
+import { ModelKey } from "@/model-status/key"
+import { ModelStatusClassify } from "@/model-status/classify"
+import { InstanceState } from "@/effect/instance-state"
+import { Token } from "@/util/token"
+import { usable } from "./overflow"
+import { isOffVariant, isThinkingVariant, supportsThinking, supportsVariant } from "./model-variant"
+import type { LLM } from "./llm"
+import { StreamIncomplete } from "./stream-incomplete"
+
+export const AUTO = { providerID: "auto", modelID: "auto" } as const
+export const MISSING_CANDIDATES_MESSAGE = "未获取到自动模型候选列表，请重新选择自动模型或手动指定模型后重试。"
+export const EMPTY_CANDIDATES_MESSAGE = "当前没有可参与自动调度的模型，请检查模型配置及可见性。"
+
+/** Lightweight candidate-presence check shared by routing and pre-validation callers. */
+export const requireCandidates = (candidates: readonly string[] | undefined) =>
+  Effect.gen(function* () {
+    if (candidates === undefined) return yield* Effect.fail(new Error(MISSING_CANDIDATES_MESSAGE))
+    if (candidates.length === 0) return yield* Effect.fail(new Error(EMPTY_CANDIDATES_MESSAGE))
+    return candidates
+  })
+const SPEED_SWITCH_RATIO = 0.2
+const SPEED_SWITCH_MIN_SAVING_MS = 2_000
+export const isAuto = (model: { providerID: string; modelID: string }) =>
+  model.providerID === AUTO.providerID && model.modelID === AUTO.modelID
+
+export type Requirements = {
+  modalities: Set<"text" | "image" | "audio" | "video" | "pdf" | "unsupported">
+  tools: boolean
+  inputTokens: number
+  outputTokens: number
+  npm?: string
+  candidates?: readonly string[]
+  variant?: string
+  seed?: string
+}
+
+function expandedUserFilePart(part: unknown) {
+  if (!part || typeof part !== "object") return false
+  const item = part as Record<string, unknown>
+  return item.type === "file" && (item.mime === "text/plain" || item.mime === "application/x-directory")
+}
+
+/** Includes nested tool results (screenshots), without dropping or rewriting payloads. */
+export function modalities(
+  value: unknown,
+  result = new Set<"text" | "image" | "audio" | "video" | "pdf" | "unsupported">(["text"]),
+) {
+  if (!value || typeof value !== "object") return result
+  if (value instanceof Uint8Array || value instanceof ArrayBuffer || value instanceof URL) return result
+  if (Array.isArray(value)) {
+    value.forEach((item) => modalities(item, result))
+    return result
+  }
+  const item = value as Record<string, unknown>
+  const info = item.info && typeof item.info === "object" ? (item.info as Record<string, unknown>) : undefined
+  if (info?.role === "user" && Array.isArray(item.parts)) {
+    // The formal conversion expands text/plain and directory file parts into text,
+    // so they are not real model inputs and must not require a file-capable model.
+    for (const part of item.parts as unknown[]) {
+      if (expandedUserFilePart(part)) continue
+      modalities(part, result)
+    }
+    for (const [key, child] of Object.entries(item)) {
+      if (key === "parts") continue
+      if (child && typeof child === "object" && !(child instanceof Uint8Array) && !(child instanceof URL))
+        modalities(child, result)
+    }
+    return result
+  }
+  const mime = typeof item.mediaType === "string" ? item.mediaType : typeof item.mime === "string" ? item.mime : ""
+  if (item.type === "image" || item.type === "image-data" || item.type === "image-url" || mime.startsWith("image/"))
+    result.add("image")
+  if (mime.startsWith("audio/")) result.add("audio")
+  if (mime.startsWith("video/")) result.add("video")
+  if (mime === "application/pdf") result.add("pdf")
+  if (item.type === "file" && !/^(image|audio|video)\//.test(mime) && mime !== "application/pdf")
+    result.add("unsupported")
+  if (mime.startsWith("image/") && !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime))
+    result.add("unsupported")
+  Object.values(item).forEach((value) => {
+    if (value && typeof value === "object" && !(value instanceof Uint8Array) && !(value instanceof URL))
+      modalities(value, result)
+  })
+  return result
+}
+
+export function requirements(input: LLM.StreamInput): Requirements {
+  return {
+    modalities: modalities(input.messages),
+    tools: Object.keys(input.tools).length > 0,
+    inputTokens: Token.estimateValue([input.system, input.messages, input.tools]),
+    outputTokens: Math.min(ProviderTransform.maxOutputTokens(input.model), 1024),
+    npm: input.model.api.npm,
+    candidates: input.user.model.candidates,
+    variant: input.user.model.variant,
+    seed: input.sessionID,
+  }
+}
+
+export type SpeedKind = "text" | "vision"
+
+export function speedKind(modalities: Requirements["modalities"]): SpeedKind | undefined {
+  if (modalities.has("unsupported") || modalities.has("audio") || modalities.has("video") || modalities.has("pdf"))
+    return undefined
+  if (modalities.has("image")) return "vision"
+  if (modalities.has("text") && modalities.size === 1) return "text"
+  return undefined
+}
+
+export type Health = ReturnType<typeof ModelStatus.routingSnapshot>
+
+type Candidate = {
+  model: Provider.Model
+  key: string
+  tier: number
+  ect: number | null
+  ttftFallback: number | null
+  capacitySafe: boolean
+  usable: number
+  suspectedSlow: boolean
+  variantSupported: boolean
+  thinkingSupported: boolean
+}
+
+type RejectKind = "blocked" | "invalid"
+type Evaluation = { candidate: Candidate } | { reject: RejectKind }
+
+export type RoutingRejectReason =
+  | "capability"
+  | "adapterMismatch"
+  | "healthUnknown"
+  | "checking"
+  | "stale"
+  | "explicitFailure"
+  | "cooldown"
+  | "attempted"
+  | "stateMissing"
+  | "unsupportedModality"
+
+const ROUTABLE_NPM = ["@ai-sdk/openai-compatible", "@ai-sdk/openai", "@ai-sdk/anthropic", "@ai-sdk/google"]
+const DEFINITIVE_HEALTH_REASONS = new Set([
+  "PROVIDER_RATE_LIMITED",
+  "AUTH_FAILED",
+  "QUOTA_EXHAUSTED",
+  "MODEL_ACCESS_DENIED",
+  "MODEL_NOT_FOUND",
+  "NETWORK_ERROR",
+])
+const WAITABLE_HEALTH_REASONS = new Set(["CHECKING", "STATUS_STALE", "STATUS_UNKNOWN"])
+
+type Structural =
+  | { reject: RejectKind; reason: RoutingRejectReason }
+  | { key: string; capacitySafe: boolean; usableTokens: number }
+
+function structural(
+  model: Provider.Model,
+  visible: ReadonlySet<string>,
+  req: Requirements,
+  eligible?: (key: string) => boolean,
+  cfg?: Config.Info,
+): Structural {
+  if (!visible.has(`${model.providerID}/${model.id}`)) return { reject: "blocked", reason: "stateMissing" }
+  const key = ModelKey.make(model.providerID, model.id)
+  if (eligible && !eligible(key)) return { reject: "invalid", reason: "cooldown" }
+  if (model.isExternal) return { reject: "blocked", reason: "stateMissing" }
+  if (!model.capabilities.output.text || (req.tools && !model.capabilities.toolcall))
+    return { reject: "invalid", reason: "capability" }
+  if ([...req.modalities].some((type) => type === "unsupported" || !model.capabilities.input[type]))
+    return { reject: "invalid", reason: "unsupportedModality" }
+  if (req.npm && req.npm !== model.api.npm) return { reject: "invalid", reason: "adapterMismatch" }
+  // Only adapters with a controllable SDK retry budget and local tool execution participate.
+  if (!ROUTABLE_NPM.includes(model.api.npm)) return { reject: "invalid", reason: "adapterMismatch" }
+  // Catalog zero means unknown; keep the same output fallback and known limits as manual calls.
+  if (model.limit.output > 0 && model.limit.output < req.outputTokens)
+    return { reject: "invalid", reason: "capability" }
+  const contextLimit = model.limit.context
+  const inputLimit = model.limit.input ?? contextLimit
+  const withinLimits =
+    (contextLimit <= 0 || contextLimit >= req.inputTokens + req.outputTokens) &&
+    (inputLimit <= 0 || inputLimit >= req.inputTokens)
+  if (!cfg && !withinLimits) return { reject: "invalid", reason: "capability" }
+  const usableTokens = cfg && contextLimit > 0 ? usable({ cfg, model }) : contextLimit
+  const overflow =
+    cfg !== undefined &&
+    cfg.compaction?.auto !== false &&
+    contextLimit > 0 &&
+    req.inputTokens >= usableTokens
+  return { key, capacitySafe: withinLimits && !overflow, usableTokens }
+}
+
+export function healthAccepted(h: Health) {
+  return (
+    ["available", "busy"].includes(h.availability) &&
+    h.retryAfterMs <= 0 &&
+    !DEFINITIVE_HEALTH_REASONS.has(h.reasonCode ?? "")
+  )
+}
+
+export function healthWaitable(h: Health) {
+  return (
+    h.availability === "unknown" &&
+    h.retryAfterMs <= 0 &&
+    (h.reasonCode === undefined || WAITABLE_HEALTH_REASONS.has(h.reasonCode))
+  )
+}
+
+function healthRejectReason(h: Health): RoutingRejectReason | undefined {
+  if (healthAccepted(h)) return undefined
+  if (h.reasonCode === "CHECKING") return "checking"
+  if (h.reasonCode === "STATUS_STALE") return "stale"
+  if (h.retryAfterMs > 0 || DEFINITIVE_HEALTH_REASONS.has(h.reasonCode ?? "")) return "explicitFailure"
+  if (h.availability === "unknown") return "healthUnknown"
+  return "explicitFailure"
+}
+
+export class RoutingInvalidated extends Error {
+  constructor(
+    message = "Auto 预选模型已失效，正在重新选择模型",
+    readonly requirements?: Requirements,
+  ) {
+    super(message)
+    this.name = "ModelRoutingInvalidated"
+  }
+}
+
+export class RoutingBlocked extends Error {
+  constructor(message = "Auto 模型权限或授权范围已变更，请重试") {
+    super(message)
+    this.name = "ModelRoutingBlocked"
+  }
+}
+
+export class RoutingCapacityExhausted extends Error {
+  constructor(message = "Auto 候选模型上下文容量不足，无法发送，请压缩上下文或手动选择更大窗口模型") {
+    super(message)
+    this.name = "ModelRoutingCapacityExhausted"
+  }
+}
+
+export type RoutingFailureCounts = {
+  requestedUnique: number
+  snapshotCount: number
+  intersectionCount: number
+  attemptedCount: number
+  passedCount: number
+  reasons: Partial<Record<RoutingRejectReason, number>>
+}
+
+export class RoutingNoCandidates extends Error {
+  constructor(
+    readonly waitable: readonly string[],
+    readonly scope: string,
+    readonly counts: RoutingFailureCounts,
+    message = "Auto 无符合权限、可见性、能力或健康要求的模型，请手动选择模型",
+  ) {
+    super(message)
+    this.name = "ModelRoutingNoCandidates"
+  }
+}
+
+export function isRoutingInvalidation(error: unknown) {
+  return error instanceof RoutingInvalidated
+}
+
+export function isRoutingCapacityExhausted(error: unknown) {
+  return error instanceof RoutingCapacityExhausted
+}
+
+function evaluate(
+  model: Provider.Model,
+  visible: ReadonlySet<string>,
+  req: Requirements,
+  kind: SpeedKind | undefined,
+  health: (key: string) => Health,
+  eligible?: (key: string) => boolean,
+  cfg?: Config.Info,
+): Evaluation {
+  const base = structural(model, visible, req, eligible, cfg)
+  if ("reject" in base) return base
+  const h = health(base.key)
+  if (!healthAccepted(h)) return { reject: "invalid" }
+  const fresh = h.performanceFresh && kind !== undefined && req.inputTokens <= 16_000 && !model.capabilities.reasoning
+  const baseTier =
+    h.availability === "available"
+      ? h.healthConfidence === "high" && fresh
+        ? 0
+        : 1
+      : 2
+  const suspectedSlow = h.suspectedSlow === true || h.performanceSlow === true
+  const tier = suspectedSlow && baseTier === 0 ? 1 : baseTier
+  const ect =
+    fresh && h.ttftMs !== null && h.tokensPerSecond !== null && h.tokensPerSecond > 0
+      ? h.ttftMs + (Math.min(req.outputTokens, req.tools ? 1024 : 512) / h.tokensPerSecond) * 1000
+      : null
+  const ttftFallback = fresh && h.ttftMs !== null && ect === null ? h.ttftMs : null
+  const variantSupported = supportsVariant(model, req.variant)
+  const thinkingSupported = supportsThinking(model)
+  return {
+    candidate: {
+      model,
+      key: base.key,
+      tier,
+      ect,
+      ttftFallback,
+      capacitySafe: base.capacitySafe,
+      usable: base.usableTokens,
+      suspectedSlow,
+      variantSupported,
+      thinkingSupported,
+    },
+  }
+}
+
+/**
+ * One pass over the intersection of requested and authorized models. Only used
+ * after ranking fails, so the normal selection path pays nothing extra.
+ */
+export function diagnoseSelection(
+  models: Provider.Model[],
+  req: Requirements,
+  health: (key: string) => Health,
+  attempted: ReadonlySet<string>,
+  eligible?: (key: string) => boolean,
+  cfg?: Config.Info,
+) {
+  const requested = new Set(req.candidates ?? [])
+  const visible = requested
+  const authorized = new Map<string, Provider.Model>()
+  for (const model of models) {
+    const key = `${model.providerID}/${model.id}`
+    if (!authorized.has(key)) authorized.set(key, model)
+  }
+  const reasons: Partial<Record<RoutingRejectReason, number>> = {}
+  const waitable: string[] = []
+  let passed = 0
+  const bump = (reason: RoutingRejectReason) => {
+    reasons[reason] = (reasons[reason] ?? 0) + 1
+  }
+  for (const requestedKey of requested) {
+    const model = authorized.get(requestedKey)
+    if (!model) continue
+    const base = structural(model, visible, req, eligible, cfg)
+    if ("reject" in base) {
+      bump(base.reason)
+      continue
+    }
+    const h = health(base.key)
+    const healthReason = healthRejectReason(h)
+    if (healthReason) {
+      bump(healthReason)
+      if (!attempted.has(base.key) && healthWaitable(h)) waitable.push(base.key)
+      continue
+    }
+    if (attempted.has(base.key)) {
+      bump("attempted")
+      continue
+    }
+    passed += 1
+  }
+  return {
+    waitable,
+    counts: {
+      requestedUnique: requested.size,
+      snapshotCount: models.length,
+      intersectionCount: [...requested].filter((key) => authorized.has(key)).length,
+      attemptedCount: attempted.size,
+      passedCount: passed,
+      reasons,
+    },
+  }
+}
+
+/** Candidates that pass every non-health rule and only wait on recoverable health data. */
+export function waitableKeys(
+  models: Provider.Model[],
+  req: Requirements,
+  health: (key: string) => Health,
+  attempted: ReadonlySet<string>,
+  eligible?: (key: string) => boolean,
+  cfg?: Config.Info,
+) {
+  return diagnoseSelection(models, req, health, attempted, eligible, cfg).waitable
+}
+
+function hash(value: string) {
+  let result = 2166136261
+  for (let index = 0; index < value.length; index++) {
+    result ^= value.charCodeAt(index)
+    result = Math.imul(result, 16777619)
+  }
+  return result >>> 0
+}
+
+function pick(pool: Candidate[], seed: string, chosen: Candidate) {
+  const ordered = [...pool].sort((a, b) => a.key.localeCompare(b.key))
+  return ordered[hash(seed) % ordered.length] ?? chosen
+}
+
+function explore(
+  sorted: Candidate[],
+  seed: string | undefined,
+  first: boolean,
+  kind: SpeedKind | undefined,
+  inputTokens: number,
+  variant?: string,
+) {
+  if (!seed || !first || !sorted.length || kind === undefined || inputTokens > 16_000) return sorted
+  // 用户明确指定档位且存在匹配候选时，首次探索只能在匹配范围内进行，
+  // 不能把已满足档位约束的首选模型替换成不匹配的模型。
+  const thinking = isThinkingVariant(variant)
+  const thinkingScope = thinking && sorted.some((item) => item.thinkingSupported)
+  const scope = thinkingScope
+    ? sorted.filter((item) => item.thinkingSupported)
+    : variant && sorted.some((item) => item.variantSupported)
+      ? sorted.filter((item) => item.variantSupported)
+      : sorted
+  const green = scope.filter((item) => item.tier < 2 && !item.suspectedSlow)
+  const accumulable = green.filter((item) => !item.model.capabilities.reasoning)
+  if (!accumulable.length) return sorted
+  if (accumulable.some((item) => item.ect !== null || item.ttftFallback !== null)) return sorted
+  const chosen = pick(accumulable, seed, sorted[0])
+  return [chosen, ...sorted.filter((item) => item.key !== chosen.key)]
+}
+
+export function rank(
+  models: Provider.Model[],
+  req: Requirements,
+  health: (key: string) => Health,
+  attempted: ReadonlySet<string>,
+  current?: string,
+  eligible?: (key: string) => boolean,
+  cfg?: Config.Info,
+  safeOnly = false,
+) {
+  if (req.candidates === undefined) return []
+  const visible = new Set(req.candidates)
+  const kind = speedKind(req.modalities)
+  const candidates = models.flatMap((model) => {
+    const result = evaluate(model, visible, req, kind, health, eligible, cfg)
+    if (!("candidate" in result) || attempted.has(result.candidate.key)) return []
+    return [result.candidate]
+  })
+  const safe = candidates.filter((item) => item.capacitySafe)
+  if (safeOnly && safe.length) return sortPool(safe, safe, true, current, req, kind, attempted)
+  const green = candidates.filter((item) => item.tier < 2)
+  const greenSafe = green.filter((item) => item.capacitySafe)
+  const yellowSafe = candidates.filter((item) => item.tier === 2 && item.capacitySafe)
+  const compressible = cfg?.compaction?.auto !== false
+  const greenPool = greenSafe.length ? greenSafe : compressible ? green : []
+  const pool = greenPool.length
+    ? greenPool
+    : yellowSafe.length
+      ? yellowSafe
+      : greenSafe.length
+        ? greenSafe
+        : green.length
+          ? green
+          : candidates
+  return sortPool(pool, safe, pool.every((item) => item.capacitySafe), current, req, kind, attempted)
+}
+
+function sortPool(
+  pool: Candidate[],
+  safe: Candidate[],
+  poolSafe: boolean,
+  current: string | undefined,
+  req: Requirements,
+  kind: SpeedKind | undefined,
+  attempted: ReadonlySet<string>,
+) {
+  const healthRank = (item: Candidate) => (item.tier === 2 ? 2 : 0)
+  const speedRank = (item: Candidate) => (item.ect !== null ? 0 : item.ttftFallback !== null ? 1 : 2)
+  const variantRank = (item: Candidate) => (item.variantSupported ? 0 : 1)
+  const thinkingRank = (item: Candidate) => (item.thinkingSupported ? 0 : 1)
+  const off = isOffVariant(req.variant)
+  const thinking = isThinkingVariant(req.variant)
+  const compare = (a: Candidate, b: Candidate) =>
+    healthRank(a) - healthRank(b) ||
+    Number(a.suspectedSlow) - Number(b.suspectedSlow) ||
+    (off ? variantRank(a) - variantRank(b) : 0) ||
+    (thinking ? thinkingRank(a) - thinkingRank(b) : 0) ||
+    speedRank(a) - speedRank(b) ||
+    (speedRank(a) === 0 ? (a.ect ?? 0) - (b.ect ?? 0) : speedRank(a) === 1 ? (a.ttftFallback ?? 0) - (b.ttftFallback ?? 0) : 0) ||
+    (off ? 0 : variantRank(a) - variantRank(b)) ||
+    a.tier - b.tier ||
+    a.key.localeCompare(b.key)
+  const sorted = poolSafe
+    ? [...pool].sort(compare)
+    : pool.sort((a, b) => a.tier - b.tier || b.usable - a.usable || compare(a, b))
+  if (!poolSafe) return sorted
+  const currentItem = current ? pool.find((item) => item.key === current) : undefined
+  let result = sorted
+  if (currentItem && currentItem.tier < 2 && !currentItem.suspectedSlow) {
+    const winner = sorted[0]
+    // Off 是明确的关闭思考意图：当前模型无法关闭时切换到可关闭的候选。
+    const mustSwitchOff = off && !currentItem.variantSupported && winner?.variantSupported === true
+    // 明确开启思考时，当前非推理模型应让位给可用的推理模型。
+    const mustSwitchThinking =
+      thinking && !currentItem.thinkingSupported && winner?.thinkingSupported === true
+    const credible = currentItem.ect !== null && winner.ect !== null
+    const switchForSpeed =
+      credible &&
+      winner.ect! < currentItem.ect! * (1 - SPEED_SWITCH_RATIO) &&
+      currentItem.ect! - winner.ect! >= SPEED_SWITCH_MIN_SAVING_MS
+    if (currentItem.key !== winner.key && !switchForSpeed && !mustSwitchOff && !mustSwitchThinking) {
+      result = [currentItem, ...sorted.filter((item) => item.key !== currentItem.key)]
+    }
+  }
+  if (current) return result
+  return explore(result, req.seed, attempted.size === 0, kind, req.inputTokens, req.variant)
+}
+
+export const select = (
+  provider: Provider.Interface,
+  cfg: Config.Info,
+  req: Requirements,
+  attempted: ReadonlySet<string> = new Set(),
+  current?: string,
+  scope?: string,
+  safeOnly = false,
+) =>
+  Effect.gen(function* () {
+    if (cfg.modelRouting?.enabled === false || !provider.routingModels)
+      return yield* Effect.fail(new Error("Auto 选模未启用，请手动选择模型"))
+    yield* requireCandidates(req.candidates)
+    const snapshot = yield* provider.routingModels()
+    const ctx = yield* InstanceState.context
+    ModelStatus.checkRoutingScope(snapshot.scope, ctx)
+    if (scope !== undefined && snapshot.scope !== scope) return yield* Effect.fail(new RoutingBlocked())
+    const kind = speedKind(req.modalities)
+    const candidates = rank(
+      snapshot.models,
+      req,
+      (key) => ModelStatus.routingSnapshot(key, ctx, kind),
+      attempted,
+      current,
+      (key) => ModelStatus.routingEligible(key, ctx),
+      cfg,
+      safeOnly,
+    )
+    if (!candidates.length) {
+      const diagnosis = diagnoseSelection(
+        snapshot.models,
+        req,
+        (key) => ModelStatus.routingSnapshot(key, ctx, kind),
+        attempted,
+        (key) => ModelStatus.routingEligible(key, ctx),
+        cfg,
+      )
+      return yield* Effect.fail(
+        new RoutingNoCandidates(diagnosis.waitable, snapshot.scope, diagnosis.counts),
+      )
+    }
+    return { ...candidates[0], scope: snapshot.scope }
+  })
+
+export const validate = (
+  provider: Provider.Interface,
+  cfg: Config.Info,
+  req: Requirements,
+  key: string,
+  scope?: string,
+) =>
+  Effect.gen(function* () {
+    if (cfg.modelRouting?.enabled === false || !provider.routingModels)
+      return yield* Effect.fail(new Error("Auto 选模未启用，请手动选择模型"))
+    const candidates = yield* requireCandidates(req.candidates)
+    const snapshot = yield* provider.routingModels()
+    const ctx = yield* InstanceState.context
+    ModelStatus.checkRoutingScope(snapshot.scope, ctx)
+    if (scope !== undefined && snapshot.scope !== scope) return yield* Effect.fail(new RoutingBlocked())
+    const visible = new Set(candidates)
+    const kind = speedKind(req.modalities)
+    const health = (itemKey: string) => ModelStatus.routingSnapshot(itemKey, ctx, kind)
+    const eligible = (itemKey: string) => ModelStatus.routingEligible(itemKey, ctx)
+    const model = snapshot.models.find((item) => ModelKey.make(item.providerID, item.id) === key)
+    if (!model) return yield* Effect.fail(new RoutingBlocked())
+    const result = evaluate(model, visible, req, kind, health, eligible, cfg)
+    if ("reject" in result) {
+      if (result.reject === "blocked") return yield* Effect.fail(new RoutingBlocked())
+      return yield* Effect.fail(new RoutingInvalidated(undefined, req))
+    }
+    const candidate = result.candidate
+    if (!candidate.capacitySafe) {
+      const safeExists = snapshot.models.some((item) => {
+        if (item === model) return false
+        const other = evaluate(item, visible, req, kind, health, eligible, cfg)
+        return "candidate" in other && other.candidate.capacitySafe
+      })
+      if (safeExists)
+        return yield* Effect.fail(new RoutingInvalidated("Auto 预选模型容量已不足，正在重新选择模型", req))
+      return yield* Effect.fail(new RoutingCapacityExhausted())
+    }
+    return { ...candidate, scope: snapshot.scope }
+  })
+
+export class IdleTimeout extends Error {
+  readonly code = "ETIMEDOUT"
+  constructor(message = "模型无响应，生成已中断，请重试或手动选择模型") {
+    super(message)
+    this.name = "ModelRoutingIdleTimeout"
+  }
+}
+
+export class CloseTimeout extends Error {
+  constructor() {
+    super("已收到生成结束信号，但连接未正常关闭，请检查生成结果。")
+    this.name = "ModelRoutingCloseTimeout"
+  }
+}
+
+export class LocalWaitError extends Error {
+  constructor() {
+    super("连接等待已中断，请重试")
+    this.name = "ModelRoutingLocalWait"
+  }
+}
+
+export function isLocalWait(error: unknown) {
+  return error instanceof LocalWaitError
+}
+
+export function isCloseTimeout(error: unknown) {
+  return error instanceof CloseTimeout
+}
+
+export function recoverable(error: unknown) {
+  if (error instanceof IdleTimeout) return true
+  if (error instanceof LocalWaitError || error instanceof CloseTimeout) return false
+  const extracted = ModelStatusClassify.extract(error)
+  if (extracted.aborted) return false
+  const classification = ModelStatusClassify.classify(extracted)
+  if (classification.kind === "ignore" || classification.kind === "definitive") return false
+  if (classification.kind === "stream_incomplete") return true
+  if (/content[_ -]?(filter|policy)|safety|refusal/i.test(`${extracted.name ?? ""} ${extracted.message ?? ""}`))
+    return false
+  if (extracted.statusCode !== undefined) return [429, 502, 503, 504].includes(extracted.statusCode)
+  return ModelStatusClassify.isConnectionReset(extracted)
+}
+
+export const isProgress = (event: LLM.Event) =>
+  ((event.type === "text-delta" || event.type === "reasoning-delta") && event.text.length > 0) ||
+  (event.type === "tool-input-delta" && event.delta.length > 0)
+
+type PendingWait = {
+  promise: Promise<never>
+  reject: (error: unknown) => void
+}
+
+/** One timer per active model attempt. Only effective upstream wait counts. */
+export class Watchdog {
+  private cancelTimer: (() => void) | undefined
+  private wakeAt: number | undefined
+  private timerEpoch = 0
+  private pending: PendingWait | undefined
+  private terminalError: unknown
+  private remaining = 0
+  private overdueMs = 0
+  private runningSince: number | undefined
+  private pausedSince: number | undefined
+  private pausedTotal = 0
+  private inConsumer = false
+  private activeTools = 0
+  private settled = false
+  private disposed = false
+  private closePhase = false
+  private usingFullTimeout = false
+  private toolBoundaryRenewed = false
+  private abortListener: (() => void) | undefined
+  waited = 0
+  lastEventType: string | undefined
+  progress = StreamIncomplete.progress()
+
+  get committed() {
+    return this.progress.committed
+  }
+
+  set committed(value: boolean) {
+    this.progress.committed = value
+  }
+
+  get pausedMs() {
+    return (
+      this.pausedTotal +
+      (this.pausedSince !== undefined ? Math.max(0, this.clock.now() - this.pausedSince) : 0)
+    )
+  }
+
+  get phase() {
+    if (this.closePhase) return "close"
+    if (this.progress.committed) return "generation"
+    return "first-response"
+  }
+
+  get timeoutMs() {
+    return this.closePhase || this.usingFullTimeout ? this.fullTimeout : this.timeout
+  }
+
+  constructor(
+    readonly timeout: number,
+    readonly ctrl: AbortController,
+    readonly valid: () => boolean = () => true,
+    readonly scope?: string,
+    private readonly clock = {
+      now: () => performance.now(),
+      schedule: (callback: () => void, ms: number) => {
+        const timer = setTimeout(callback, ms)
+        return () => clearTimeout(timer)
+      },
+    },
+    readonly fullTimeout: number = timeout,
+  ) {
+    this.remaining = timeout
+    const abort = () => {
+      this.fail(this.ctrl.signal.reason)
+    }
+    this.abortListener = abort
+    this.ctrl.signal.addEventListener("abort", abort, { once: true })
+    if (this.ctrl.signal.aborted) abort()
+  }
+
+  start() {
+    if (this.settled || this.disposed) return
+    this.clearTimer()
+    this.remaining = this.timeout
+    this.overdueMs = 0
+    this.waited = 0
+    this.pausedTotal = 0
+    this.pausedSince = undefined
+    this.inConsumer = false
+    this.activeTools = 0
+    this.toolBoundaryRenewed = false
+    this.usingFullTimeout = false
+    this.closePhase = false
+    this.runningSince = this.clock.now()
+    this.ensureScheduled()
+  }
+
+  private isPaused() {
+    return this.inConsumer || this.activeTools > 0
+  }
+
+  private settle(now = this.clock.now()) {
+    if (this.runningSince === undefined) return
+    const elapsed = Math.max(0, now - this.runningSince)
+    const remaining = this.remaining
+    this.runningSince = undefined
+    this.overdueMs = Math.max(this.overdueMs, Math.max(0, elapsed - remaining))
+    this.remaining = Math.max(0, remaining - elapsed)
+    this.waited += elapsed
+  }
+
+  private refreshPauseState(now = this.clock.now()) {
+    if (this.settled || this.disposed) return
+    if (this.isPaused()) {
+      if (this.pausedSince !== undefined) return
+      this.settle(now)
+      this.pausedSince = now
+      return
+    }
+    if (this.pausedSince === undefined) return
+    this.pausedTotal += Math.max(0, now - this.pausedSince)
+    this.pausedSince = undefined
+    this.runningSince = now
+  }
+
+  private clearTimer() {
+    this.timerEpoch++
+    this.cancelTimer?.()
+    this.cancelTimer = undefined
+    this.wakeAt = undefined
+  }
+
+  private schedule(ms: number) {
+    this.cancelTimer?.()
+    const epoch = ++this.timerEpoch
+    this.wakeAt = this.clock.now() + ms
+    this.cancelTimer = this.clock.schedule(() => {
+      if (epoch !== this.timerEpoch || this.settled || this.disposed) return
+      this.onWake()
+    }, ms)
+  }
+
+  private ensureScheduled() {
+    if (this.settled || this.disposed || this.isPaused() || this.runningSince === undefined) return
+    if (this.remaining <= 0) {
+      this.clearTimer()
+      this.fail(this.classifyTimeout())
+      return
+    }
+    this.overdueMs = 0
+    const deadline = this.runningSince + this.remaining
+    if (this.wakeAt !== undefined && this.wakeAt <= deadline) return
+    if (this.wakeAt !== undefined) this.clearTimer()
+    this.schedule(this.remaining)
+  }
+
+  private onWake() {
+    if (this.wakeAt === undefined) return
+    this.wakeAt = undefined
+    const now = this.clock.now()
+    if (this.isPaused()) {
+      this.timerEpoch++
+      this.cancelTimer?.()
+      this.cancelTimer = undefined
+      return
+    }
+    this.settle(now)
+    if (this.remaining > 0) {
+      this.overdueMs = 0
+      this.runningSince = now
+      this.schedule(this.remaining)
+      return
+    }
+    this.fail(this.classifyTimeout())
+  }
+
+  private classifyTimeout() {
+    if (this.overdueMs > 5_000) return new LocalWaitError()
+    return this.timeoutError()
+  }
+
+  private timeoutError() {
+    if (this.closePhase) return new CloseTimeout()
+    if (this.progress.committed) return new IdleTimeout("等待新的生成内容超时，生成已中断，请重试。")
+    return new IdleTimeout()
+  }
+
+  private renew() {
+    this.usingFullTimeout = true
+    this.remaining = this.fullTimeout
+    this.overdueMs = 0
+  }
+
+  private leaveConsumer() {
+    if (!this.inConsumer) return
+    this.inConsumer = false
+    this.refreshPauseState()
+    if (this.settled || this.disposed || this.ctrl.signal.aborted) return
+    this.ensureScheduled()
+  }
+
+  private beginWait() {
+    if (this.settled || this.disposed) throw this.terminalError ?? new Error("Auto attempt already ended")
+    let reject!: (error: unknown) => void
+    const promise = new Promise<never>((_, fail) => {
+      reject = fail
+    })
+    void promise.catch(() => {})
+    const wait = { promise, reject }
+    this.pending = wait
+    return wait
+  }
+
+  private endWait(wait: PendingWait) {
+    if (this.pending === wait) this.pending = undefined
+  }
+
+  private rejectPending(error: unknown) {
+    const wait = this.pending
+    if (!wait) return
+    this.pending = undefined
+    wait.reject(error)
+  }
+
+  private fail(error: unknown) {
+    if (this.settled || this.disposed) return
+    this.settle()
+    this.settled = true
+    this.terminalError = error
+    this.rejectPending(error)
+    this.ctrl.abort(error)
+    this.dispose()
+  }
+
+  tool() {
+    this.assert()
+    this.committed = true
+    this.activeTools += 1
+    this.refreshPauseState()
+  }
+
+  resume() {
+    if (this.activeTools > 0) this.activeTools -= 1
+    if (this.activeTools > 0) return
+    this.refreshPauseState()
+    if (this.settled || this.disposed || this.ctrl.signal.aborted) return
+    this.ensureScheduled()
+  }
+
+  assert() {
+    if (this.settled || this.disposed) throw this.terminalError ?? new Error("Auto attempt already ended")
+    this.ctrl.signal.throwIfAborted()
+    if (!this.valid()) {
+      this.ctrl.abort()
+      throw new Error("Auto 模型权限或配置已变更，请重新选择模型")
+    }
+  }
+
+  async *events(source: AsyncIterable<LLM.Event>) {
+    const iterator = source[Symbol.asyncIterator]()
+    try {
+      while (true) {
+        this.leaveConsumer()
+        this.assert()
+        const wait = this.beginWait()
+        let next: IteratorResult<LLM.Event>
+        try {
+          next = await Promise.race([iterator.next(), wait.promise])
+        } finally {
+          this.endWait(wait)
+        }
+        this.assert()
+        if (next.done) {
+          this.settle()
+          return
+        }
+        const event = next.value
+        this.lastEventType = event.type
+        this.inConsumer = true
+        this.refreshPauseState()
+        StreamIncomplete.observe(this.progress, event)
+        if (event.type === "error") throw event.error
+        if (event.type === "finish") {
+          if (!this.closePhase) {
+            this.closePhase = true
+            this.usingFullTimeout = true
+            this.remaining = this.fullTimeout
+            this.overdueMs = 0
+            this.clearTimer()
+          }
+        } else if (!this.closePhase) {
+          if (isProgress(event)) {
+            this.toolBoundaryRenewed = false
+            this.renew()
+          } else if (event.type === "tool-input-start" || event.type === "tool-call") {
+            if (!this.toolBoundaryRenewed) {
+              this.toolBoundaryRenewed = true
+              this.renew()
+            }
+          }
+        }
+        yield event
+      }
+    } finally {
+      this.ctrl.abort()
+      this.dispose()
+      // Do not wait for a provider that ignores Abort. It has no remaining write path.
+      void iterator.return?.().catch(() => {})
+    }
+  }
+
+  dispose() {
+    if (this.disposed) return
+    this.settle()
+    this.disposed = true
+    this.settled = true
+    if (this.terminalError === undefined) this.terminalError = new Error("Auto attempt disposed")
+    this.rejectPending(this.terminalError)
+    this.timerEpoch++
+    this.cancelTimer?.()
+    this.cancelTimer = undefined
+    this.wakeAt = undefined
+    this.runningSince = undefined
+    if (this.pausedSince !== undefined) {
+      this.pausedTotal += Math.max(0, this.clock.now() - this.pausedSince)
+      this.pausedSince = undefined
+    }
+    if (this.abortListener) {
+      this.ctrl.signal.removeEventListener("abort", this.abortListener)
+      this.abortListener = undefined
+    }
+  }
+}
+
+export * as ModelRouting from "./model-routing"

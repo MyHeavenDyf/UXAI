@@ -18,6 +18,7 @@ import PROMPT_INSIGHT_READER from "./prompt/insight_reader.txt"
 import PROMPT_OCTO_MAKE from "./prompt/octo_make.txt"
 import PROMPT_OCTO_DESIGN from "./prompt/octo_design.txt"
 import PROMPT_CRITIC_BATCH from "./prompt/critic_batch.txt"
+import PROMPT_OCTO_CRITIC from "./prompt/octo_critic.txt"
 import PROMPT_OCTO_CODE from "./prompt/octo_code.txt"
 import PROMPT_OCTO_STUDIO from "./prompt/octo_studio.txt"
 import PROMPT_OCTO_PATTERN_INTENT from "./prompt/octo_pattern_intent.txt"
@@ -140,8 +141,9 @@ export const layer = Layer.effect(
           // 「最后匹配规则 pattern === "*" 且 deny」时隐藏工具,故本条不会关掉其他 agent 的 task 本身。
           // plan 同理:上游 plan agent 是 CLI 主会话模式,mode 改 "all" 接入 octo_make 路由后,
           // 只允许路由显式 allow,不进其他 agent 的候选清单。
-          // critic_batch 同理(SPEC-DES-012):只给 octo_design 派 DMG 深评批次,不进 general 等的候选。
-          task: { insight_reader: "deny", plan: "deny", critic_batch: "deny" },
+          // critic_batch 同理(SPEC-DES-012/013):只给 octo_critic 派 DMG 深评批次,不进 general 等的候选。
+          // octo_critic(SPEC-DES-013)是 primary,本就不进候选清单;这里再挡住模型按名字直接派它。
+          task: { insight_reader: "deny", plan: "deny", critic_batch: "deny", octo_critic: "deny" },
           external_directory: {
             "*": "ask",
             ...Object.fromEntries(whitelistedDirs.map((dir) => [dir, "allow"])),
@@ -423,9 +425,8 @@ export const layer = Layer.effect(
                   "*": "ask",
                   "**/.config/octo/skill/**": "allow",
                 },
-                // SPEC-DES-012:只放行 DMG 深评批次子代理;同一条回复里的多个 task 并发执行。
-                // 候选收敛同 octo_make(findLast 语义,allow 必须排在 "*": "deny" 之后,勿调换顺序)
-                task: { "*": "deny", critic_batch: "allow" },
+                // 防套娃。DMG 评审已移交 octo_critic(SPEC-DES-013),不再放行 critic_batch
+                task: "deny",
                 todowrite: "deny",
                 websearch: "deny",
                 jimeng_image_generate: "deny",
@@ -490,6 +491,49 @@ export const layer = Layer.effect(
             native: false,
             hidden: true,
           },
+          // SPEC-DES-013:DMG 评审代理。make 页「评估 → DMG预审」为它建独立子会话(parentID = 主对话),
+          // 对子会话执行 /DMG预审 命令 —— SKILL.md 由服务端注入,评审与主对话并行、互不占用上下文。
+          // primary:对它自己的会话执行 session.command;subagent 会被 command 转成 subtask(prompt.ts isSubtask)。
+          // hidden + 有 parentID:不进用户 agent 列表、不注入跨会话记忆;primary 也不进任何 task 候选。
+          octo_critic: {
+            name: "octo_critic",
+            description: "DMG 设计评审代理。按注入的评审 skill 评审页面快照，深评分批派 critic_batch，交付评审报告。",
+            prompt: PROMPT_OCTO_CRITIC,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                // 黑名单写法(同 critic_batch,原因见那里):只关不该用的,其余沿用 defaults。
+                //
+                // 评审与主对话并行,原页面可能正被生成代理修改:文件工具只能写评审目录(页面快照
+                // <页面目录>/.critic/<页面名>-<时间>/),从机制上保证不改原页面。skill 的脚本(快检、
+                // 出报告)经 bash 写文件,不受此限。pattern 口径同 critic_batch(相对 worktree,* 跨 /)。
+                edit: {
+                  "*": "deny",
+                  "**/.critic/**": "allow",
+                  ".critic/**": "allow",
+                },
+                // 只派深评批次(findLast 语义,allow 必须排在 "*": "deny" 之后,勿调换顺序)
+                task: { "*": "deny", critic_batch: "allow" },
+                // 并行评审时没人盯着回答。doom_loop(连续 3 次相同调用)defaults 是 ask:询问会经父子树
+                // 进主对话的权限 dock 并锁住输入框,用户不在本对话时评审一直挂起 → 直接拒绝,由模型换做法
+                question: "deny",
+                doom_loop: "deny",
+                todowrite: "deny",
+                webfetch: "deny",
+                websearch: "deny",
+                lsp: "deny",
+                plan_exit: "deny",
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
+                // skill 不能 deny:session.command 注入 skill 模板前会检查 skill 权限(prompt.ts command)
+              }),
+              user,
+            ),
+            options: {},
+            mode: "primary",
+            native: false,
+            hidden: true,
+          },
           octo_code: {
             name: "octo_code",
             description:
@@ -503,9 +547,8 @@ export const layer = Layer.effect(
                   "*": "ask",
                   "**/.config/octo/skill/**": "allow",
                 },
-                // SPEC-DES-012:路由派 DMG 评审时在 octo_design / octo_code 之间不确定,两边同样只放行
-                // critic_batch(SPEC-DES-013 的 octo_critic 落地后随之移走)
-                task: { "*": "deny", critic_batch: "allow" },
+                // 防套娃。DMG 评审已移交 octo_critic(SPEC-DES-013),不再放行 critic_batch
+                task: "deny",
                 todowrite: "deny",
                 websearch: "deny",
                 jimeng_image_generate: "deny",

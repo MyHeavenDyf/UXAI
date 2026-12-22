@@ -3,6 +3,43 @@ import { buildStudioMentionHTML, parseStudioMentions, readStudioMentionContent, 
 
 const images = { 人物: "https://example.test/person.png", 人物1: "https://example.test/person1.png" }
 
+test("reference capability gates paste, restore and existing chips without disabling text editing", () => {
+  const input = document.createElement("div")
+  document.body.append(input)
+  const capability = { mentions: true }
+  const editor = createStudioMentionEditor(() => input, {
+    enabled: () => true,
+    mentionsEnabled: () => capability.mentions,
+    changed: () => {},
+    preview: () => {},
+  })
+  const items = [{ key: "person", name: "人物", src: images.人物 }]
+  expect(editor.insert(items[0])).toBe(true)
+  const selection = document.createRange()
+  selection.selectNodeContents(input)
+  window.getSelection()!.removeAllRanges()
+  window.getSelection()!.addRange(selection)
+  const clipboard = new DataTransfer()
+  editor.clipboard(new ClipboardEvent("copy", { clipboardData: clipboard }))
+  capability.mentions = false
+  expect(editor.reconcile(items)).toBe(true)
+  expect(editor.read()).toEqual({ prompt: "@人物", mentions: [], mentionImages: {} })
+  input.replaceChildren()
+  editor.reset()
+  editor.paste(new ClipboardEvent("paste", { clipboardData: clipboard }), items)
+  expect(editor.read()).toEqual({ prompt: "@人物", mentions: [], mentionImages: {} })
+  expect(editor.insert(items[0])).toBe(false)
+  editor.restore(buildStudioMentionHTML("前@人物\u200B后", images), items)
+  expect(editor.read()).toEqual({ prompt: "前@人物后", mentions: [], mentionImages: {} })
+  capability.mentions = true
+  input.replaceChildren()
+  editor.reset()
+  editor.paste(new ClipboardEvent("paste", { clipboardData: clipboard }), items)
+  expect(editor.read().mentionImages).toEqual({ 人物: images.人物 })
+  expect(input.querySelectorAll(".studio-composer-at-chip")).toHaveLength(1)
+  input.remove()
+})
+
 test("literal @ names round-trip through persisted HTML and DOM snapshots", () => {
   const input = document.createElement("div")
   input.innerHTML = buildStudioMentionHTML("@person@home\u200B，海报", { "person@home": images.人物 })

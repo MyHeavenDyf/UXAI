@@ -320,6 +320,7 @@ export const dict = {
   "model.status.reason.notListed": "服务商模型列表中未找到该模型（可能已下线或无权限）",
   "model.status.reason.accessDenied": "没有该模型的访问权限",
   "model.status.reason.providerUnavailable": "服务持续不可达",
+  "model.status.reason.streamIncomplete": "响应流在结束原因到达前中断",
   "model.status.reason.networkError": "无法连接网络，未能检测服务状态",
   "model.status.reason.timeout": "健康检测超时",
   "model.status.reason.transient": "服务商返回临时错误",
@@ -503,6 +504,9 @@ export const dict = {
   "context.usage.tokens": "Token",
   "context.usage.usage": "使用率",
   "context.usage.cost": "成本",
+  "context.variant.offUnsupported": "当前模型不支持关闭思考，已使用模型默认设置。",
+  "context.variant.thinkingUnsupported": "当前模型不支持思考，已使用普通模式。",
+  "context.variant.modelDefault": "当前模型的思考状态由模型默认设置决定。",
   "context.usage.clickToView": "点击查看上下文",
   "context.usage.view": "查看上下文用量",
 

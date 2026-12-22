@@ -25,6 +25,7 @@ import {
 } from "@/studio/studio-board-service"
 import { provideTestInstance, tmpdir } from "../fixture/fixture"
 import { boardPrompt, boardReferenceNames } from "@opencode-ai/core/studio-board-mention"
+import { withStudioSubmission, isStudioSessionGenerating, hasActiveStudioSubmissions } from "@/studio/prompt-recommendation-state"
 
 function session(mode?: "board" | "conversation") {
   const id = SessionID.descending()
@@ -47,7 +48,7 @@ function session(mode?: "board" | "conversation") {
   )
   return id
 }
-function task(sessionID: SessionID, id: string, status: "succeeded" | "failed" = "failed") {
+function task(sessionID: SessionID, id: string, status: typeof StudioGenerationTable.$inferInsert.status = "failed") {
   Database.use((db) =>
     db
       .insert(StudioGenerationTable)
@@ -696,7 +697,65 @@ test("uploaded references are compared by canonical fields and altered uploads a
   })
 })
 
-test("unresolved reboots block submissions and other-card reboots until definitively resolved", async () => {
+test.each(["board", "conversation", undefined] as const)("%s submissions use card locks only for canvas sessions", async (mode) => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session(mode)
+    using cleanup = { [Symbol.dispose]() {
+      Database.use((db) => db.delete(SessionTable).where(eq(SessionTable.id, id)).run())
+    } }
+    expect(await withStudioSubmission(id, async () => {
+      expect(await isStudioSessionGenerating(id)).toBe(true)
+      expect(await hasActiveStudioSubmissions()).toBe(true)
+      await expect(withStudioSubmission(id, async () => "duplicate", "first")).rejects.toThrow("SESSION_BUSY")
+      await expect(withStudioSubmission(id, async () => "exclusive")).rejects.toThrow("SESSION_BUSY")
+      if (mode === "board") {
+        expect(await withStudioSubmission(id, async () => "second", "second")).toBe("second")
+        await expect(withStudioSubmission(id, async () => { throw new Error("provider rejected") }, "second")).rejects.toThrow("provider rejected")
+        expect(await withStudioSubmission(id, async () => "retry", "second")).toBe("retry")
+      }
+      if (mode !== "board")
+        await expect(withStudioSubmission(id, async () => "second", "second")).rejects.toThrow("SESSION_BUSY")
+      expect(await isStudioSessionGenerating(id)).toBe(true)
+      return "first"
+    }, "first")).toBe("first")
+    expect(await isStudioSessionGenerating(id)).toBe(false)
+    await withStudioSubmission(id, async () => {
+      await expect(withStudioSubmission(id, async () => "card", "second")).rejects.toThrow("SESSION_BUSY")
+    })
+  } })
+})
+
+test.each(["creating", "queued", "running", "abnormal"] as const)("%s tasks block only their own canvas card", async (status) => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    using cleanup = { [Symbol.dispose]() {
+      Database.use((db) => db.delete(SessionTable).where(eq(SessionTable.directory, dir.path)).run())
+    } }
+    const cards = [newBoardCard("active", "image"), newBoardCard("available", "image")]
+    cards.forEach((card) => { card.draft.prompt = "并行生成" })
+    saveBoard(id, 0, { ...emptyBoard(), cards })
+    task(id, `active-task-${status}`, status)
+    task(id, `failed-task-${status}`)
+    cards.forEach((card, index) => attachBoardGeneration(id, {
+      cardID: card.id, submissionID: crypto.randomUUID(), revision: getBoard(id).revision,
+      snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [] },
+    }, index === 0 ? `active-task-${status}` : `failed-task-${status}`))
+    const submission = (card: typeof cards[number]) => ({
+      cardID: card.id, submissionID: crypto.randomUUID(), revision: getBoard(id).revision,
+      snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [] },
+    })
+    expect(() => validateBoardSubmission(id, submission(cards[0]))).toThrow("活动任务")
+    expect(validateBoardSubmission(id, submission(cards[1])).card.id).toBe("available")
+    expect(() => boardRebootOperation(id, `active-task-${status}`, "provider-active", crypto.randomUUID())).toThrow("活动任务")
+    expect(boardRebootOperation(id, `failed-task-${status}`, "provider-failed", crypto.randomUUID())).toBe("new")
+    expect(() => validateBoardSubmission(id, submission(cards[0]))).toThrow("活动任务")
+    expect(() => validateBoardSubmission(session("conversation"), submission(cards[1]))).toThrow("画布会话不存在")
+  } })
+})
+
+test("unresolved reboots block only the linked card until definitively resolved", async () => {
   await using dir = await tmpdir()
   await provideTestInstance({
     directory: dir.path,
@@ -729,8 +788,13 @@ test("unresolved reboots block submissions and other-card reboots until definiti
       const operationID = crypto.randomUUID()
       expect(boardRebootOperation(id, "first", "provider-first", operationID)).toBe("new")
       expect(boardRebootOperation(id, "first", "provider-first", operationID)).toBe("pending")
+      expect(() => validateBoardSubmission(id, { ...submission, cardID: "first" })).toThrow("等待核对")
+      expect(() => boardRebootOperation(id, "first", "provider-first", crypto.randomUUID())).toThrow("等待核对")
+      expect(validateBoardSubmission(id, submission).card.id).toBe("second")
+      const parallel = crypto.randomUUID()
+      expect(boardRebootOperation(id, "second", "provider-second", parallel)).toBe("new")
       expect(() => validateBoardSubmission(id, submission)).toThrow("等待核对")
-      expect(() => boardRebootOperation(id, "second", "provider-second", crypto.randomUUID())).toThrow("等待核对")
+      finishBoardReboot(parallel)
       finishBoardReboot(operationID, "明确拒绝")
       expect(() => boardRebootOperation(id, "first", "provider-first", operationID)).toThrow("明确拒绝")
       expect(validateBoardSubmission(id, submission).card.id).toBe("second")
@@ -1913,6 +1977,20 @@ test("importing a template generation restores editable fields and its immutable
     expect(card.taskLinks[0].snapshot.prompt).toBe("前猫后蓝色")
     expect(boardTemplateContent(card.draft.styleTemplate!, []).prompt).toBe("前猫后蓝色")
     expect(card.taskLinks[0].snapshot.styleTemplate?.definition).toEqual(usage.definition)
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})
+
+test("fixed frames and empty groups survive board save and legacy groups remain accepted", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const card = newBoardCard("legacy-member", "image")
+    saveBoard(id, 0, { ...emptyBoard(), cards: [card], groups: [{ id: "legacy", title: "旧编组", cardIDs: [card.id] }] })
+    expect(getBoard(id).document.groups[0].bounds).toBeUndefined()
+    const document = { ...getBoard(id).document, groups: [{ id: "legacy", title: "空编组", cardIDs: [], bounds: { x: -40, y: 50, width: 600, height: 400 } }] }
+    saveBoard(id, 1, document)
+    expect(getBoard(id).document.groups).toEqual(document.groups)
     await flushStudioHistoryMaintenance(dir.path)
   } })
 })

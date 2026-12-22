@@ -13,6 +13,7 @@ import type {
 import { Instance } from "@/project/instance"
 import * as Log from "@opencode-ai/core/util/log"
 import { historicalStudioModelUnavailableMessage, studioModelUnavailableMessage } from "@opencode-ai/core/studio/model-availability"
+import { getStudioDoodleResolutionSize } from "@opencode-ai/core/studio-image-size"
 
 const METHOD = "POST"
 const DEFAULT_USER_IDX = ""
@@ -1632,10 +1633,12 @@ function compactInputWithHistory(input: ImageGenerateInput, historyArgs?: JsonRe
   if (!historyArgs) return input
   if (input.capability === "image.generate") {
     const refImgList = Array.isArray(historyArgs.ref_img_list) ? historyArgs.ref_img_list : []
-    const referenceImages = refImgList.map(imageUrlFromRefImage).filter((item): item is string => Boolean(item))
     return {
       ...input,
-      referenceImages: referenceImages.length > 0 ? referenceImages : input.referenceImages,
+      // History can contain unrelated media. Only replace slots that were actually submitted.
+      ...(input.referenceImages ? { referenceImages: input.referenceImages.map((image, index) =>
+        imageUrlFromRefImage(refImgList[index]) ?? image,
+      ) } : {}),
     }
   }
   if (input.capability === "video.generate") {
@@ -1871,25 +1874,26 @@ function imageSize(image: string) {
 // 涂鸦编辑的两个请求（图层拆分、交互编辑）在 args 里的参数，结构相同（测试环境实测可用）：
 // tag_name 固定是「即梦」，num_image 是生成图片的数量（图层拆分是 1；交互编辑取图片设置里的数量，默认 1），
 // target_size 是输出图片的宽高（默认与传入图片的宽高相同；交互编辑在图片设置里修改过尺寸时取修改后的），
-// mode 是输出分辨率，image 是不带数据地址前缀的 base64，prompt 在图层拆分时为空、在交互编辑时是提示词
-function doodleEditArgs(
-  image: string,
-  resolution: unknown,
-  prompt: string,
-  count: unknown = 1,
-  size?: { width: unknown; height: unknown },
-) {
+// mode 由调用方决定：图层拆分按网关要求传分辨率档位，交互编辑与普通 Seedream 5.0 Pro 生图相同传 styleConfig.mode；
+// image 是不带数据地址前缀的 base64，prompt 在图层拆分时为空、在交互编辑时是提示词
+function doodleEditArgs(input: {
+  image: string
+  mode: string
+  prompt: string
+  count?: unknown
+  size?: { width: unknown; height: unknown }
+}) {
   const custom =
-    typeof size?.width === "number" && typeof size.height === "number" && size.width > 0 && size.height > 0
-      ? { width: Math.round(size.width), height: Math.round(size.height) }
+    typeof input.size?.width === "number" && typeof input.size.height === "number" && input.size.width > 0 && input.size.height > 0
+      ? { width: Math.round(input.size.width), height: Math.round(input.size.height) }
       : undefined
   return {
     tag_name: "即梦",
-    num_image: count === 1 || count === 2 || count === 3 || count === 4 ? count : 1,
-    target_size: custom ?? imageSize(image),
-    mode: doodleEditResolution(resolution),
-    image: dataUrlToBase64(image),
-    prompt,
+    num_image: input.count === 1 || input.count === 2 || input.count === 3 || input.count === 4 ? input.count : 1,
+    target_size: custom ?? imageSize(input.image),
+    mode: input.mode,
+    image: dataUrlToBase64(input.image),
+    prompt: input.prompt,
   }
 }
 
@@ -1918,21 +1922,36 @@ function objects(value: unknown): JsonRecord[] {
 
 // 图层拆分的请求：单图，prompt 为空
 export function buildLayerDecompositionRequestBody(input: { image: string; resolution?: unknown }, context: { userIdx: string }) {
-  return doodleEditRequest(context.userIdx, LAYER_DECOMPOSITION_TASK_TYPE, doodleEditArgs(input.image, input.resolution, ""))
+  return doodleEditRequest(
+    context.userIdx,
+    LAYER_DECOMPOSITION_TASK_TYPE,
+    doodleEditArgs({ image: input.image, mode: doodleEditResolution(input.resolution), prompt: "" }),
+  )
 }
 
-// 交互编辑的请求：单图（带涂鸦标记）加提示词。生成图片的数量、选择的比例和自定义尺寸来自涂鸦编辑弹框里的图片设置。
-// 输出图片的尺寸（target_size）：选了自定义尺寸时取填写的宽高；选了预设比例时取这个比例在 Seedream 5.0 Pro 下对应的尺寸；
-// 都没有时与传入图片的尺寸相同。
+// 交互编辑的请求：单图（带涂鸦标记）加提示词。生成图片的数量、选择的比例和尺寸来自涂鸦编辑弹框里的图片设置。
+// 输出图片的尺寸（target_size）与普通 Seedream 5.0 Pro 生图相同，通过像素宽高传递：
+// 优先使用图片设置里的宽高（包括分辨率下拉换算出的官方分辨率表尺寸），没有时按分辨率档位 + 宽高比换算，
+// 再没有时取这个比例在 Seedream 5.0 Pro 下对应的预设尺寸，最后与传入图片的尺寸相同。
+// mode 也与普通 Seedream 5.0 Pro 生图相同（取 styleConfig.mode，默认 performance），不再把 1K/1.5K/2K 放进 mode。
 // ref_img_list（参考图列表）与会话区的生图请求格式相同：每一项的 ref_type 是 kontext，image_base64 是带数据地址前缀的图片。
 // 这里放的是涂鸦编辑之后的原图，也就是 image 字段里的那张图
 async function buildInteractiveEditRequestBody(input: ImageGenerateInput, context: InternalRequestContext) {
   const ratio = getStudioAspectRatio(input)
+  const custom =
+    typeof input.extra?.width === "number" && typeof input.extra?.height === "number" && input.extra.width > 0 && input.extra.height > 0
+      ? { width: input.extra.width, height: input.extra.height }
+      : undefined
+  const resolutionSize = getStudioDoodleResolutionSize(
+    typeof input.extra?.resolution === "string" ? input.extra.resolution : undefined,
+    ratio,
+  )
   const preset = ratio ? getInternalTargetSize("Seedream 5.0 Pro", ratio) : undefined
-  const size = input.extra?.width && input.extra?.height ? { width: input.extra.width as number, height: input.extra.height as number } : preset
+  const size = custom ?? resolutionSize ?? preset
   const image = await getSourceImageDataUrl(input)
+  const mode = input.extra && typeof input.extra.mode === "string" ? input.extra.mode : context.styleConfig.mode
   return doodleEditRequest(context.userIdx, interactiveEditTaskType(), {
-    ...doodleEditArgs(image, input.extra?.resolution, input.prompt, input.count, size),
+    ...doodleEditArgs({ image, mode, prompt: input.prompt, count: input.count, size }),
     ref_img_list: [{ ref_type: "kontext", image_base64: image }],
   })
 }

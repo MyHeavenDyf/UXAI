@@ -449,20 +449,21 @@ describe("Studio generation service", () => {
             input: {
               capability: "image.generate",
               prompt: "一只猫在奔跑",
-              referenceImages: ["data:image/png;base64,AAAA", "https://example.com/original.png"],
+              referenceImages: ["blob:http://localhost:4444/expired", "https://example.com/original.png"],
             },
             task: {
               taskId: "task-refs",
               input: {
                 capability: "image.generate",
                 prompt: "一只猫在奔跑",
-                referenceImages: ["https://provider.test/ref-a.png", "https://provider.test/ref-b.png"],
+                referenceImages: ["https://provider.test/ref-a.png", "https://provider.test/ref-a.png", "https://provider.test/ref-b.png"],
               },
             },
           })
           try {
             const result = await getGeneration("gen-refs-compact")
             expect(result.referenceImageUrls).toEqual(["https://provider.test/ref-a.png", "https://provider.test/ref-b.png"])
+            expect(result.restorationInput?.referenceImages).toEqual(["https://provider.test/ref-a.png", "https://provider.test/ref-a.png", "https://provider.test/ref-b.png"])
           } finally {
             Database.use((db) => {
               db.delete(StudioGenerationTable).where(eq(StudioGenerationTable.id, "gen-refs-compact")).run()
@@ -486,7 +487,9 @@ describe("Studio generation service", () => {
             },
           })
           try {
-            expect((await getGeneration("gen-refs-fallback")).referenceImageUrls).toEqual(["https://example.com/original.png"])
+            const result = await getGeneration("gen-refs-fallback")
+            expect(result.referenceImageUrls).toEqual(["https://example.com/original.png"])
+            expect(result.restorationInput?.referenceImages).toEqual(["https://example.com/original.png"])
           } finally {
             Database.use((db) => {
               db.delete(StudioGenerationTable).where(eq(StudioGenerationTable.id, "gen-refs-fallback")).run()
@@ -506,6 +509,55 @@ describe("Studio generation service", () => {
           }
         },
       })
+    })
+
+    test.each([{ referenceImages: [] }, { referenceImages: undefined }])("restoration falls back to original references when provider references are %j", async (provider) => {
+      await using directory = await tmpdir()
+      await provideTestInstance({ directory: directory.path, fn: async () => {
+        await insertGenerationWithInput(`gen-refs-empty-${String(provider.referenceImages)}`, {
+          input: { capability: "image.generate", prompt: "猫", referenceImages: ["https://example.com/original.png"] },
+          task: { input: { capability: "image.generate", prompt: "猫", referenceImages: provider.referenceImages } },
+        })
+        expect((await getGeneration(`gen-refs-empty-${String(provider.referenceImages)}`)).restorationInput?.referenceImages).toEqual(["https://example.com/original.png"])
+      } })
+    })
+
+    test.each([
+      { extra: { referenceImageNames: [null] } },
+      { extra: { template: { id: 1, prompt: null } } },
+      { board: { snapshot: { styleTemplate: {} } } },
+    ])("invalid restoration metadata does not prevent reading generation details: %j", async (metadata) => {
+      await using directory = await tmpdir()
+      await provideTestInstance({ directory: directory.path, fn: async () => {
+        const id = crypto.randomUUID()
+        await insertGenerationWithInput(id, { input: { capability: "image.generate", prompt: "猫", ...metadata } })
+        const result = await getGeneration(id)
+        expect(result.status).toBe("succeeded")
+        expect(result.images).toHaveLength(1)
+        expect(result.restorationInput).toBeUndefined()
+        expect(result.restorationError).toBe("原任务生成输入不完整，无法恢复，请选择其他素材")
+      } })
+    })
+
+    test.each([
+      { name: "no submitted references", references: [] },
+      { name: "real reference matching the output", references: ["https://example.com/image.png"] },
+      { name: "duplicate submitted references", references: ["https://provider.test/ref.png", "https://provider.test/ref.png"] },
+    ])("wire request repairs polluted historical references: %j", async (entry) => {
+      await using directory = await tmpdir()
+      await provideTestInstance({ directory: directory.path, fn: async () => {
+        const id = crypto.randomUUID()
+        await insertGenerationWithInput(id, {
+          input: { capability: "image.generate", prompt: "猫", referenceImages: ["https://example.com/image.png", "https://example.com/wrong.png"] },
+          task: {
+            input: { referenceImages: ["https://example.com/image.png", "https://example.com/wrong.png"] },
+            request: { args: { ref_img_list: entry.references.map((image_base64) => ({ image_base64 })) } },
+          },
+        })
+        const result = await getGeneration(id)
+        expect(result.restorationInput?.referenceImages).toEqual([...entry.references])
+        expect(result.referenceImageUrls).toEqual(entry.references.length ? Array.from(new Set(entry.references)) : undefined)
+      } })
     })
 
     test("omits referenceImageUrls for editor capabilities", async () => {
