@@ -79,7 +79,7 @@ import * as DateTime from "effect/DateTime"
 import { eq } from "@/storage/db"
 import * as Database from "@/storage/db"
 import { SessionTable } from "./session.sql"
-import { AUTOMATIC_COMPACTION_ENABLED, usable as usableContext } from "./overflow"
+import { AUTOMATIC_COMPACTION_ENABLED, usable, usableWithOutput as usableContext } from "./overflow"
 import { shouldDeferInsightLocalTextReads } from "@/agent/octo-insight-dispatch"
 import { Token } from "@/util/token"
 import { MemoryDebug } from "@/memory/debug"
@@ -108,20 +108,32 @@ const STUDIO_IMAGE_TOOLS = new Set(["jimeng_image_generate", "internel_image_gen
 // 全部无打点，导致无法归因。关闭：OPENCODE_PROMPT_TRACE=0
 const PROMPT_TRACE_ENABLED = process.env.OPENCODE_PROMPT_TRACE !== "0"
 
+// prepare.memory 每个推理 step 都会执行,默认开启时固定产出 .start + .complete 两条日志,
+// 是既有 /log 压力来源之一。成功路径按 1/N 抽样,慢操作(≥ 阈值)与异常全量保留。
+const SAMPLED_STAGES = new Set(["prepare.memory"])
+const SAMPLE_EVERY = 20
+const SLOW_MS = 20
+let sampleCounter = 0
+
 function traceSync<A>(name: string, fields: { sessionID: string; step?: number }, fn: () => A): A {
   if (!PROMPT_TRACE_ENABLED) return fn()
   const startedAt = performance.now()
-  perfInfo(PerfPrefix.prompt, `${name}.start`, { sessionID: fields.sessionID, step: fields.step })
+  const sampled = !SAMPLED_STAGES.has(name) || sampleCounter++ % SAMPLE_EVERY === 0
+  if (sampled) perfInfo(PerfPrefix.prompt, `${name}.start`, { sessionID: fields.sessionID, step: fields.step })
   try {
     const value = fn()
-    perfInfo(PerfPrefix.prompt, `${name}.complete`, {
-      sessionID: fields.sessionID,
-      step: fields.step,
-      durationMs: elapsedMs(startedAt),
-    })
+    const durationMs = elapsedMs(startedAt)
+    if (sampled || (SAMPLED_STAGES.has(name) && durationMs >= SLOW_MS))
+      perfInfo(PerfPrefix.prompt, `${name}.complete`, {
+        sessionID: fields.sessionID,
+        step: fields.step,
+        durationMs,
+        ...(sampled ? {} : { sampled: false }),
+      })
     return value
   } catch (error) {
     // 同步路径也必须有终态，否则 start 之后没有 complete 会造成「卡住」的假象。
+    // 异常路径不抽样(慢操作与异常单独保留)
     perfWarn(PerfPrefix.prompt, `${name}.error`, {
       sessionID: fields.sessionID,
       step: fields.step,
@@ -202,11 +214,11 @@ function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
 }
 
 export interface Interface {
-  readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
-  readonly prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts>
-  readonly loop: (input: LoopInput) => Effect.Effect<MessageV2.WithParts>
-  readonly shell: (input: ShellInput) => Effect.Effect<MessageV2.WithParts>
-  readonly command: (input: CommandInput) => Effect.Effect<MessageV2.WithParts>
+  readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
+  readonly prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  readonly loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  readonly shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  readonly command: (input: CommandInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
   readonly resolvePromptParts: (
     template: string,
     schedule?: { agent: string | null },
@@ -258,16 +270,17 @@ export const layer = Layer.effect(
           : undefined
     const ops = Effect.fn("SessionPrompt.ops")(function* () {
       return {
-        cancel: (sessionID: SessionID) => cancel(sessionID),
+        cancel: (sessionID: SessionID) => cancel(sessionID).pipe(Effect.asVoid),
         resolvePromptParts: (template: string) => resolvePromptParts(template),
         prompt: (input: PromptInput) => prompt(input),
         autoCandidates: (sessionID: SessionID) => sessionAutoCandidates(sessionID),
       } satisfies TaskPromptOps
     })
 
-    const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID) {
-      yield* elog.info("cancel", { sessionID })
-      yield* state.cancel(sessionID)
+    const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID, expectedGeneration?: string) {
+      yield* elog.info("cancel", { sessionID, expectedGeneration })
+      const cancelled = yield* state.cancel(sessionID, expectedGeneration)
+      if (!cancelled) return false
       // 标题任务是挂在 layer scope 上的 daemon fiber，会话取消不会带走它；
       // 先停止模型标题请求，再为仍使用默认标题的会话补上本地标题。
       const task = titleTasks.get(sessionID)
@@ -276,10 +289,11 @@ export const layer = Layer.effect(
         yield* Fiber.interrupt(task)
       }
       const current = yield* sessions.get(sessionID).pipe(Effect.option)
-      if (Option.isNone(current) || current.value.parentID || !Session.isDefaultTitle(current.value.title)) return
-      const firstUser = (yield* sessions.messages({ sessionID })).find(isRealTitleMessage)
-      if (!firstUser) return
-      yield* applyTitle(sessionID, fallbackTitle(firstUser))
+      if (Option.isSome(current) && !current.value.parentID && Session.isDefaultTitle(current.value.title)) {
+        const firstUser = (yield* sessions.messages({ sessionID })).find(isRealTitleMessage)
+        if (firstUser) yield* applyTitle(sessionID, fallbackTitle(firstUser))
+      }
+      return true
     })
 
     const resolvePromptParts = Effect.fn("SessionPrompt.resolvePromptParts")(function* (
@@ -1413,6 +1427,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             ModelRouting.isAuto(task.model)
               ? `${model.providerID}::${encodeURIComponent(model.id)}`
               : undefined,
+            undefined,
+            ModelRouting.isAuto(task.model),
           )
         : model
       const assistantMessage: MessageV2.Assistant = yield* sessions.updateMessage({
@@ -2571,8 +2587,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       return { info, parts }
     }, Effect.scoped)
 
-    const prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
-      function* (input: PromptInput) {
+    const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
+      function* (input: PromptInput, identity?: SessionRunState.TaskIdentity) {
         if (input.extra) sessionExtras.set(input.sessionID, input.extra)
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
         yield* revert.cleanup(session)
@@ -2607,7 +2623,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
 
         if (input.noReply === true) return message
-        return yield* loop({ sessionID: input.sessionID })
+        return yield* loop({ sessionID: input.sessionID }, identity)
       },
     )
 
@@ -2720,7 +2736,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               (route) => {
                 routingPinnedScope = route.scope
               },
-              step === 1,
+              // 首轮、工具返回后的续跑、压缩续跑共用同一份有限健康恢复。
+              true,
             ),
           )
           if (autoSeed) autoExplored = true
@@ -2755,7 +2772,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   : {
                       system: contextTokens.system,
                       tools: contextTokens.tools,
-                      usable: usableContext({ cfg: yield* config.get(), model }),
+                      usable: ModelRouting.isAuto(lastUser.model)
+                        ? usableContext({ cfg: yield* config.get(), model })
+                        : usable({ cfg: yield* config.get(), model }),
                     },
             })
             yield* dumpCompactionContext({
@@ -2974,6 +2993,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   ...request.modelMsgs,
                   ...(isLastStep ? [{ role: "assistant" as const, content: MAX_STEPS }] : []),
                 ],
+                routingSourceMessages: ModelRouting.isAuto(lastUser.model) ? msgs : undefined,
+                routingMessageSourceModel: ModelRouting.isAuto(lastUser.model)
+                  ? { providerID: model.providerID, modelID: model.id }
+                  : undefined,
+                routingMessageSuffix: isLastStep
+                  ? [{ role: "assistant" as const, content: MAX_STEPS }]
+                  : undefined,
                 tools: request.activeTools,
                 deferredTools: request.deferredTools,
                 model,
@@ -3085,23 +3111,35 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       },
     )
 
-    const loop: (input: LoopInput) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.loop")(function* (
-      input: LoopInput,
-    ) {
-      return yield* state.ensureRunning(input.sessionID, lastAssistant(input.sessionID), runLoop(input.sessionID))
-    })
+    const loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
+      Effect.fn("SessionPrompt.loop")(function* (input: LoopInput, identity?: SessionRunState.TaskIdentity) {
+        return yield* state.ensureRunning(
+          input.sessionID,
+          lastAssistant(input.sessionID),
+          runLoop(input.sessionID),
+          identity,
+        )
+      })
 
-    const shell: (input: ShellInput) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.shell")(
-      function* (input: ShellInput) {
+    const shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
+      Effect.fn("SessionPrompt.shell")(function* (input: ShellInput, identity?: SessionRunState.TaskIdentity) {
         const ready = yield* Latch.make()
-        return yield* state.startShell(input.sessionID, lastAssistant(input.sessionID), shellImpl(input, ready), ready)
-      },
-    )
+        return yield* state.startShell(
+          input.sessionID,
+          lastAssistant(input.sessionID),
+          shellImpl(input, ready),
+          ready,
+          identity,
+        )
+      })
 
     // /make 等客户端走 session.command,无法直接调 session.summarize(TUI/ACP 是特判直接调)。
     // 这里在 commands.get 之前拦截 compact/summarize,按 summarize 路由同样的逻辑触发会话压缩:
     // 清理待撤销消息、解析 model、创建压缩用户消息,再 loop 执行真实摘要。
-    const compactCommand = Effect.fn("SessionPrompt.compactCommand")(function* (input: CommandInput) {
+    const compactCommand = Effect.fn("SessionPrompt.compactCommand")(function* (
+      input: CommandInput,
+      identity?: SessionRunState.TaskIdentity,
+    ) {
       const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
       yield* revert.cleanup(session)
       const msgs = yield* sessions.messages({ sessionID: input.sessionID })
@@ -3141,7 +3179,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           auto: false,
           message: displayText,
         })
-        return yield* loop({ sessionID: input.sessionID })
+        return yield* loop({ sessionID: input.sessionID }, identity)
       }).pipe(
         // 保险丝:create/loop 启动失败(runner 尚未接管生命周期)时回收 busy。走
         // state.settle 原子判定而非无条件置 idle:调用方与 Runner 任务生命周期不
@@ -3152,10 +3190,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       )
     })
 
-    const command = Effect.fn("SessionPrompt.command")(function* (input: CommandInput) {
+    const command = Effect.fn("SessionPrompt.command")(function* (
+      input: CommandInput,
+      identity?: SessionRunState.TaskIdentity,
+    ) {
       yield* elog.info("command", { sessionID: input.sessionID, command: input.command, agent: input.agent })
       if (input.command === "compact" || input.command === "summarize") {
-        return yield* compactCommand(input)
+        return yield* compactCommand(input, identity)
       }
       const cmd = yield* commands.get(input.command)
       if (!cmd) {
@@ -3308,16 +3349,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         { parts },
       )
 
-      const result = yield* prompt({
-        sessionID: input.sessionID,
-        messageID: input.messageID,
-        model: userModel,
-        ...(commandAutoCandidates !== undefined ? { autoCandidates: [...commandAutoCandidates] } : {}),
-        agent: userAgent,
-        parts,
-        variant: input.variant,
-        extra: cmd.source === "skill" ? { skills: [input.command] } : undefined,
-      })
+      const result = yield* prompt(
+        {
+          sessionID: input.sessionID,
+          messageID: input.messageID,
+          model: userModel,
+          ...(commandAutoCandidates !== undefined ? { autoCandidates: [...commandAutoCandidates] } : {}),
+          agent: userAgent,
+          parts,
+          variant: input.variant,
+          extra: cmd.source === "skill" ? { skills: [input.command] } : undefined,
+        },
+        identity,
+      )
       yield* bus.publish(Command.Event.Executed, {
         name: input.command,
         sessionID: input.sessionID,

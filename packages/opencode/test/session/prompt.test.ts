@@ -3726,20 +3726,25 @@ it.live(
       Effect.fnUntraced(function* ({ llm }) {
         const prompt = yield* SessionPrompt.Service
         const sessions = yield* Session.Service
+        const runState = yield* SessionRunState.Service
         const chat = yield* sessions.create({
           permission: [{ permission: "*", pattern: "*", action: "allow" }],
         })
         seedAutoHealth()
         yield* llm.text("init done")
 
-        const result = yield* prompt.command({
-          sessionID: chat.id,
-          command: "init",
-          arguments: "",
-          model: "auto/auto",
-          candidates: ["test/test-model"],
-        })
+        const result = yield* prompt.command(
+          {
+            sessionID: chat.id,
+            command: "init",
+            arguments: "",
+            model: "auto/auto",
+            candidates: ["test/test-model"],
+          },
+          { generation: "gen-command", account: "account-a" },
+        )
 
+        expect(yield* runState.taskOwner(chat.id)).toEqual({ generation: "gen-command", account: "account-a" })
         expect(result.info.role).toBe("assistant")
         if (result.info.role === "assistant") {
           expect(result.info.providerID).toBe(ProviderID.make("test"))
@@ -4014,6 +4019,81 @@ it.live(
         expect(Exit.isFailure(exit)).toBe(true)
         expect(performance.now() - started).toBeLessThan(1000)
         expect(yield* llm.calls).toBe(0)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+unix(
+  "Auto tool-loop steps reuse bounded health recovery after health expires",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Tool loop health recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((model) => ({
+              ...model,
+              modelKey: ModelKey.make(model.providerID, model.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await Bun.sleep(30)
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "run tool then continue" }],
+        })
+        yield* llm.tool("bash", {
+          command: "sleep 0.4",
+          description: "wait briefly",
+          timeout: 5_000,
+          workdir: path.resolve(dir),
+        })
+        yield* llm.text("after health recovery")
+
+        const run = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+        yield* llm.wait(1)
+        yield* Effect.sleep(100)
+        ModelStatus.invalidateHealth(ctx)
+        const exit = yield* Fiber.await(run)
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(probes).toBeGreaterThanOrEqual(1)
+        expect(yield* llm.calls).toBe(2)
+        if (Exit.isFailure(exit)) return
+        expect(exit.value.parts.some((part) => part.type === "text" && part.text === "after health recovery")).toBe(true)
+        checker.stop()
       }),
       { git: true, config: autoCfg },
     ),

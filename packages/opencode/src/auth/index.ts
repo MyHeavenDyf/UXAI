@@ -50,21 +50,64 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Auth") {}
 
+export type Change = {
+  reason: "set" | "remove"
+  previous?: Info
+  next?: Info
+}
+
+/** Same-account OAuth rotation keeps the authorization identity; token fields are not identity. */
+export function sameAuthorization(previous?: Info, next?: Info) {
+  if (!previous || !next || previous.type !== next.type) return false
+  if (previous.type !== "oauth" || next.type !== "oauth") return false
+  return !!previous.accountId && previous.accountId === next.accountId && previous.enterpriseUrl === next.enterpriseUrl
+}
+
+/** Only a same-account OAuth token rotation can keep the active attempt alive. */
+export function invalidatesAuthorization(change: Change) {
+  return !(change.reason === "set" && sameAuthorization(change.previous, change.next))
+}
+
+/** A provider credential change also reaches requests on other providers of the same account. */
+export function affectsAuthorization(input: {
+  providerID: string
+  selectedProviderID: string
+  accountId?: string
+  change: Change
+}) {
+  if (!invalidatesAuthorization(input.change)) return false
+  if (input.providerID === input.selectedProviderID) return true
+  if (!input.accountId) return false
+  return [input.change.previous, input.change.next].some(
+    (item) => item?.type === "oauth" && item.accountId === input.accountId,
+  )
+}
+
 // In-memory credential revisions for consumers that must invalidate authorization immediately.
 const revisions = new Map<string, number>()
 let revisionCounter = 0
-const listeners = new Set<(providerID: string) => void>()
+// Same-account OAuth token rotation updates `revision` (for scope digests) but not
+// `authorizationRevision`: routing must keep the provider in the candidate snapshot.
+const authorizationRevisions = new Map<string, number>()
+let authorizationCounter = 0
+const listeners = new Set<(providerID: string, change: Change) => void>()
 export const revision = (providerID: string) => revisions.get(providerID) ?? 0
 export const generation = () => revisionCounter
-export function onChange(listener: (providerID: string) => void) {
+export const authorizationRevision = (providerID: string) => authorizationRevisions.get(providerID) ?? 0
+export const authorizationGeneration = () => authorizationCounter
+export function onChange(listener: (providerID: string, change: Change) => void) {
   listeners.add(listener)
   return () => {
     listeners.delete(listener)
   }
 }
-function changed(providerID: string) {
+function changed(providerID: string, change: Change) {
   revisions.set(providerID, ++revisionCounter)
-  listeners.forEach((listener) => listener(providerID))
+  if (invalidatesAuthorization(change)) {
+    const revision = ++authorizationCounter
+    authorizationRevisions.set(providerID, revision)
+  }
+  listeners.forEach((listener) => listener(providerID, change))
 }
 
 export const layer = Layer.effect(
@@ -94,22 +137,24 @@ export const layer = Layer.effect(
     const set = Effect.fn("Auth.set")(function* (key: string, info: Info) {
       const norm = key.replace(/\/+$/, "")
       const data = yield* all()
+      const previous = data[norm] ?? data[key] ?? data[norm + "/"]
       if (norm !== key) delete data[key]
       delete data[norm + "/"]
       console.log("[auth.set] writing", { file, key: norm, type: info.type, t: Date.now() })
       yield* fsys
         .writeJson(file, { ...data, [norm]: info }, 0o600)
         .pipe(Effect.mapError(fail("Failed to write auth data")))
-      changed(norm)
+      changed(norm, { reason: "set", previous, next: info })
     })
 
     const remove = Effect.fn("Auth.remove")(function* (key: string) {
       const norm = key.replace(/\/+$/, "")
       const data = yield* all()
+      const previous = data[norm] ?? data[key] ?? data[norm + "/"]
       delete data[key]
       delete data[norm]
       yield* fsys.writeJson(file, data, 0o600).pipe(Effect.mapError(fail("Failed to write auth data")))
-      changed(norm)
+      changed(norm, { reason: "remove", previous })
     })
 
     return Service.of({ get, all, set, remove })

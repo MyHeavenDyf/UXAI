@@ -46,39 +46,78 @@ export function modelsApiCatalogCached() {
   return cache && cache.expires > Date.now() ? cache.api : undefined
 }
 
+type ModelsApiConfig = { source: "http" | "local"; url?: string; token?: string; thirdToken?: string; account?: string }
+
+function sameConfig(previous: ModelsApiConfig | undefined, next: ModelsApiConfig) {
+  return (
+    previous !== undefined &&
+    previous.source === next.source &&
+    previous.url === next.url &&
+    previous.token === next.token &&
+    previous.thirdToken === next.thirdToken &&
+    previous.account === next.account
+  )
+}
+
+function applyModelsApiConfig(next: ModelsApiConfig) {
+  const previous = modelsApi
+  // 完全相同的配置必须幂等：不推进代次、不清缓存，避免 Watchdog 误判断点在生成。
+  if (sameConfig(previous, next)) {
+    modelsApi = next
+    return
+  }
+  const sameService = previous !== undefined && previous.source === next.source && previous.url === next.url
+  const sameAccount = sameService && !!previous.account && previous.account === next.account
+  // 同账号、同服务的正常 Token 续期不中断在途请求；账号、服务或其它凭证变化仍立即失效。
+  const tokenRenewed = sameAccount && !!previous.token && !!next.token && previous.token !== next.token
+  const onlyTokenChanged =
+    tokenRenewed &&
+    previous.thirdToken === next.thirdToken &&
+    previous.account === next.account
+  if (!onlyTokenChanged) {
+    cache = undefined
+    failureUntil = 0
+    generation++
+  }
+  modelsApi = next
+}
+
 export function configureModelsApi(input: { source?: string; url?: string; token?: string; thirdToken?: string; account?: string }) {
   const source = input.source === "local" ? "local" : "http"
   if (source === "local") {
-    cache = undefined
-    failureUntil = 0
-    generation++
-    modelsApi = { source, token: input.token, thirdToken: input.thirdToken, account: input.account }
+    applyModelsApiConfig({ source, token: input.token, thirdToken: input.thirdToken, account: input.account })
     return
   }
   if (!input.url) {
-    cache = undefined
-    failureUntil = 0
-    generation++
-    modelsApi = { source, token: input.token, thirdToken: input.thirdToken, account: input.account }
+    applyModelsApiConfig({ source, token: input.token, thirdToken: input.thirdToken, account: input.account })
     return
   }
   try {
     const url = new URL(input.url)
     if (url.protocol !== "http:" && url.protocol !== "https:") return
-    const next = { source, url: url.toString(), token: input.token, thirdToken: input.thirdToken, account: input.account } as const
-    if (
-      modelsApi?.source !== next.source ||
-      modelsApi.url !== next.url ||
-      modelsApi.token !== next.token ||
-      modelsApi.thirdToken !== next.thirdToken ||
-      modelsApi.account !== next.account
-    ) {
-      cache = undefined
-      failureUntil = 0
-      generation++
-    }
-    modelsApi = next
+    applyModelsApiConfig({
+      source,
+      url: url.toString(),
+      token: input.token,
+      thirdToken: input.thirdToken,
+      account: input.account,
+    })
   } catch {}
+}
+
+export function authGenerationFromHeaders(headers: Record<string, string | undefined>) {
+  const value = headers["x-opencode-auth-generation"]?.trim()
+  return value || undefined
+}
+
+export function abortGenerationFromHeaders(headers: Record<string, string | undefined>) {
+  const value = headers["x-opencode-abort-generation"]?.trim()
+  return value || undefined
+}
+
+export function requestAccount(headers: Record<string, string | undefined>) {
+  const value = headers["x-opencode-w3-account"]?.trim()
+  return value || undefined
 }
 
 export function configureModelsApiHeaders(headers: Record<string, string | undefined>) {

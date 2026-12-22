@@ -18,7 +18,7 @@ export function AvatarComponent(props: { class?: string }) {
 
   const logout = () => {
     dialog.close()
-    clearAuth()
+    clearAuth("manual")
     window.openLogin?.()
   }
 

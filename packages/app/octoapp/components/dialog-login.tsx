@@ -152,7 +152,7 @@ export function LoginController() {
         if (uiplusToken) setAuth({ token: uiplusToken })
       }),
       api?.onTokenExpired?.(({ message }) => {
-        clearAuth()
+        clearAuth("expired")
         open(message)
       }),
       api?.onLoginExpiring?.(({ message }) => showToast({ title: message })),
@@ -160,7 +160,7 @@ export function LoginController() {
 
     void api?.checkAuthReady?.().then((state) => {
       if (!state.loginRequired) return
-      clearAuth()
+      clearAuth("unavailable")
       open(state.message)
     }).catch((error) => console.error("[AuthLogin] startup auth check failed", error))
     onCleanup(() => {
