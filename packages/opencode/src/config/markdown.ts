@@ -95,16 +95,15 @@ function parseFrontmatter(template: string, filePath: string) {
 }
 
 export async function parse(filePath: string) {
-  const cacheEnabled = process.env.OPENCODE_MARKDOWN_CACHE !== "0"
   const stats = await Filesystem.statAsync(filePath)
   const mtimeMs = stats ? Number(stats.mtimeMs) : 0
   const size = stats ? Number(stats.size) : 0
-  const hit = cacheEnabled && stats ? parseCache.get(filePath) : undefined
+  const hit = stats ? parseCache.get(filePath) : undefined
   if (hit && stats && hit.mtimeMs === mtimeMs && hit.size === size) {
     return { ...hit.md, data: { ...hit.md.data } }
   }
   const md = parseFrontmatter(await Filesystem.readText(filePath), filePath)
-  if (cacheEnabled && stats) {
+  if (stats) {
     if (parseCache.size >= PARSE_CACHE_LIMIT) {
       for (const key of Array.from(parseCache.keys()).slice(0, 1024)) parseCache.delete(key)
     }

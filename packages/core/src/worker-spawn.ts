@@ -14,9 +14,6 @@ import { PassThrough, Writable } from "node:stream"
 import { Worker } from "node:worker_threads"
 import type * as NodeChildProcess from "node:child_process"
 import launch from "cross-spawn"
-import * as Log from "@opencode-ai/core/util/log"
-
-const log = Log.create({ service: "worker-spawn" })
 
 // 默认仅 Windows 开启:CreateProcess 被杀毒拦截 4-17s 是 win32 特有类
 // (DOMINANT 频次栈实证);macOS/Linux 走直连保持全绿。OPENCODE_WORKER_SPAWN
@@ -37,7 +34,6 @@ const children = new Map()
 parentPort.on("message", (msg) => {
   if (msg.t === "spawn") {
     let child
-    const startedAt = Date.now()
     try {
       child = cp.spawn(msg.command, msg.args, msg.options)
     } catch (err) {
@@ -45,7 +41,7 @@ parentPort.on("message", (msg) => {
       return
     }
     children.set(msg.id, child)
-    parentPort.postMessage({ t: "spawned", id: msg.id, pid: child.pid, createMs: Date.now() - startedAt })
+    parentPort.postMessage({ t: "spawned", id: msg.id, pid: child.pid })
     const relay = (fd) => (chunk) => parentPort.postMessage({ t: "data", id: msg.id, fd, chunk })
     if (child.stdout) child.stdout.on("data", relay(1))
     if (child.stderr) child.stderr.on("data", relay(2))
@@ -126,14 +122,6 @@ function onWorkerMessage(msg: Record<string, unknown>) {
   switch (type) {
     case "spawned": {
       fake.pid = msg["pid"] as number | undefined
-      const createMs = msg["createMs"] as number
-      if (createMs >= 2000) {
-        log.warn("[OCTO-PERF][SPAWN] event=worker.spawn.slow", {
-          command: `${fake.spawnargs?.[0] ?? ""} ${(fake.spawnargs?.slice(1) ?? []).slice(0, 3).join(" ")}`.slice(0, 120),
-          createMs,
-          note: "worker 线程内 CreateProcess 耗时,不冻结主线程,仅记录归因",
-        })
-      }
       if (fake.killRequested) {
         // acquireRelease 在子进程就绪前被中断:补发 kill
         fake.post({ t: "kill", id, signal: "SIGTERM" })

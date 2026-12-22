@@ -3,7 +3,6 @@ import type nodeFs from "node:fs"
 import path from "node:path"
 import { Global } from "@opencode-ai/core/global"
 import * as Log from "@opencode-ai/core/util/log"
-import { instrumentSyncFs } from "@/util/instrumented-fs"
 import { Token } from "@/util/token"
 import { Schema } from "effect"
 
@@ -14,7 +13,7 @@ const log = Log.create({ service: "memory.persist" })
 // 十几秒并冻结事件循环(loop.lag 零 CPU 停顿的元凶候选)。代理超阈值打
 // [OCTO-PERF][IO] sync.slow,拿用户日志即可归因;后续改异步化的工作量评估
 // 也以这些时长为依据。
-const fs = instrumentSyncFs("memory.persist")
+import fs from "node:fs"
 
 // 记忆作用域 ID:独立品牌类型,与全局 ProjectID 刻意不兼容——
 // 按目录路径哈希派生,会话/项目/工作区身份与存量数据不受 memory 任何影响。

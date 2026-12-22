@@ -3,8 +3,7 @@ import * as Tool from "../tool"
 import path from "path"
 import { homedir } from "os"
 
-import { instrumentSyncFs } from "@/util/instrumented-fs"
-const { readdirSync, statSync, readFileSync } = instrumentSyncFs("proto_tool.components")
+import { readdirSync, statSync, readFileSync } from "node:fs"
 import { readFile } from "fs/promises"
 
 import * as Log from "@opencode-ai/core/util/log"

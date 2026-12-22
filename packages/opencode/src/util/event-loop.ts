@@ -8,8 +8,6 @@
 //   - OPENCODE_EVENT_LOOP_MONITOR=0  关闭
 import { monitorEventLoopDelay } from "node:perf_hooks"
 import * as Log from "@opencode-ai/core/util/log"
-import { dumpGapAround } from "./loop-trace"
-import { captureStall, startStallProfiler } from "./stall-profiler"
 
 const log = Log.create({ service: "health" })
 
@@ -23,7 +21,6 @@ let started = false
 export function startEventLoopMonitor() {
   if (!ENABLED || started) return
   started = true
-  startStallProfiler()
   const histogram = monitorEventLoopDelay({ resolution: RESOLUTION_MS })
   histogram.enable()
   let lastCpu = process.cpuUsage()
@@ -42,13 +39,7 @@ export function startEventLoopMonitor() {
     }
     // 只在异常时打 WARN，正常采样走 DEBUG，避免每秒一条噪音。
     if (fields.p99Ms >= WARN_P99_MS) {
-      // ≥500ms 停顿附带「间隙摘要」(紧凑一行):自动定位与停顿匹配的时间空隙,
-      // 只输出空隙前后各 3 条 + 空隙时长——用户侧日志长度可控。
-      const gap = fields.maxMs >= 500 ? dumpGapAround(fields.maxMs) : undefined
-      log.warn("[OCTO-PERF][HEALTH] event=loop.lag", gap ? { ...fields, gap } : fields)
-      // ≥2s 的停顿触发自动抓栈:停顿开始瞬间的主线程调用栈(后台线程采样,
-      // 不依赖 JS 层包装)——真空期元凶的终极归因。
-      captureStall(fields.maxMs)
+      log.warn("[OCTO-PERF][HEALTH] event=loop.lag", fields)
     } else {
       log.debug("[OCTO-PERF][HEALTH] event=loop.sample", fields)
     }

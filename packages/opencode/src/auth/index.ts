@@ -98,12 +98,8 @@ export const layer = Layer.effect(
         } catch (err) {}
       }
 
-      // 缓存逃生开关:现场 A/B 排查用(OPENCODE_AUTH_CACHE=0 时每次全量重读,
-      // 行为等同 dev 分支);默认开启
-      const cacheEnabled = process.env.OPENCODE_AUTH_CACHE !== "0"
       const sig = yield* statSig.pipe(Effect.orElseSucceed(() => undefined))
       if (
-        cacheEnabled &&
         authCache &&
         sig &&
         authCache.sig &&
@@ -116,7 +112,7 @@ export const layer = Layer.effect(
       const data = (yield* fsys.readJson(file).pipe(Effect.orElseSucceed(() => ({})))) as Record<string, unknown>
       console.log("[auth.all] from file", { file, raw_keys: Object.keys(data), t: Date.now() })
       const parsed = Record.filterMap(data, (value) => Result.fromOption(decode(value), () => undefined))
-      if (cacheEnabled) authCache = { sig, data: parsed }
+      authCache = { sig, data: parsed }
       return parsed
     })
 

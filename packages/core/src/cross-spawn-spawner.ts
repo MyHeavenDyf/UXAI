@@ -292,16 +292,7 @@ export const make = Effect.gen(function* () {
           proc = launch(command.command, command.args, opts)
         }
       } else {
-        // 直连路径慢日志:CreateProcess 直接冻结主线程的时长
-        const startedAt = Date.now()
         proc = launch(command.command, command.args, opts)
-        const createMs = Date.now() - startedAt
-        if (createMs >= 2000) {
-          log.warn("[OCTO-PERF][SPAWN] event=spawn.slow", {
-            command: `${command.command} ${(command.args ?? []).slice(0, 3).join(" ")}`.slice(0, 120),
-            createMs,
-          })
-        }
       }
       let end = false
       let exit: readonly [code: number | null, signal: NodeJS.Signals | null] | undefined

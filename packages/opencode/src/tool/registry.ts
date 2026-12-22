@@ -193,17 +193,12 @@ export const layer: Layer.Layer<
         // scanSync 是单次连续调用,AV 机器上把事件循环冻住数秒(2026-12-21
         // 实测 2.2s DURING 栈=isWindowsReservedName/normalize);异步版在
         // 线程池 readdir,主线程不冻。>1s 打慢日志归因。
-        const globStartedAt = Date.now()
         const matches = (
           yield* Effect.forEach(dirs, (dir) =>
             Effect.promise(() =>
               Glob.scan("{tool,tools}/*.{js,ts}", { cwd: dir, absolute: true, dot: true, symlink: true }),
             ), { concurrency: "unbounded" })
         ).flat()
-        const globMs = Date.now() - globStartedAt
-        if (globMs >= 1_000) {
-          log.warn("[OCTO-PERF][IO] event=glob.slow", { pattern: "{tool,tools}/*.{js,ts}", dirs, durationMs: globMs })
-        }
         if (matches.length) yield* config.waitForDependencies()
         for (const match of matches) {
           const namespace = path.basename(match, path.extname(match))

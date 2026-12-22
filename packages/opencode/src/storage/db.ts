@@ -9,7 +9,6 @@ import { NamedError } from "@opencode-ai/core/util/error"
 import z from "zod"
 import path from "path"
 import { readFileSync, readdirSync, existsSync, statSync } from "fs"
-import { recordLoopEnd, recordLoopStart } from "@/util/loop-trace"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { InstallationChannel } from "@opencode-ai/core/installation/version"
 import { InstanceState } from "@/effect/instance-state"
@@ -182,18 +181,12 @@ function maybeCheckpoint() {
   // 上一版 lastDbActivity 的缺陷,实测 45s 空闲后调度器始终不触发。
   const idleFor = Date.now() - stat.mtimeMs
   if (stat.size < WAL_HARD_BYTES && idleFor < IDLE_REQUIRED_MS) return
-  const startedAt = Date.now()
   const result = Client()
     .all<{ busy: number; log: number; checkpointed: number }>(sql.raw("PRAGMA wal_checkpoint(TRUNCATE)"))
     .at(0)
-  const durationMs = Date.now() - startedAt
   if (result?.busy) {
     // 有并发读持有 WAL → 本轮放弃,下个 tick 再试
     log.debug("idle checkpoint busy, will retry", { walBytes })
-    return
-  }
-  if (durationMs >= SLOW_OP_MS) {
-    log.warn("[OCTO-PERF][DB] event=checkpoint.slow", { durationMs, walBytes, thresholdMs: SLOW_OP_MS })
   }
 }
 
@@ -214,33 +207,13 @@ const ctx = LocalContext.create<{
   effects: (() => void | Promise<void>)[]
 }>("database")
 
-// 慢 DB 操作打点阈值:与 loop.monitor 的 warn 阈值同量级(事件循环 100ms 级
-// 停顿的一半),一次 create 的单次提交通常 <2ms,慢机器上被拖到 50ms+ 即可定位。
-const SLOW_OP_MS = 50
-
-// 慢日志带调用栈:只在实际变慢时构造(正常路径零开销),下一份用户日志能
-// 直接看到是哪条语句/哪个调用点在慢盘上停顿。
-function slowStack() {
-  return new Error().stack?.split("\n").slice(2, 7).join("\n")
-}
-
 export function use<T>(callback: (trx: TxOrDb) => T): T {
   try {
     return callback(ctx.use().tx)
   } catch (err) {
     if (err instanceof LocalContext.NotFound) {
       const effects: (() => void | Promise<void>)[] = []
-      // bun:sqlite 全同步:顶层 use 是自动提交(每次写 = 一次磁盘级 WAL 提交)。
-      // 慢事务打点与 transaction 同款——「建多个对话卡住」的机器相关性归因
-      // (慢盘/杀毒实时扫描把每次提交拖到几十~几百 ms)直接靠这些日志量化。
-      recordLoopStart('db:use')
-      const startedAt = Date.now()
       const result = ctx.provide({ effects, tx: Client() }, () => callback(Client()))
-      const durationMs = Date.now() - startedAt
-      recordLoopEnd('db:use', durationMs)
-      if (durationMs >= SLOW_OP_MS) {
-        log.warn("[OCTO-PERF][DB] event=use.slow", { durationMs, thresholdMs: SLOW_OP_MS, stack: slowStack() })
-      }
       for (const effect of effects) effect()
       return result
     }
@@ -271,14 +244,7 @@ export function transaction<T>(
     if (err instanceof LocalContext.NotFound) {
       const effects: (() => void | Promise<void>)[] = []
       const txCallback = InstanceState.bind((tx: TxOrDb) => ctx.provide({ tx, effects }, () => callback(tx)))
-      recordLoopStart('db:tx')
-      const startedAt = Date.now()
       const result = Client().transaction(txCallback, { behavior: options?.behavior })
-      const durationMs = Date.now() - startedAt
-      recordLoopEnd('db:tx', durationMs)
-      if (durationMs >= SLOW_OP_MS) {
-        log.warn("[OCTO-PERF][DB] event=tx.slow", { durationMs, thresholdMs: SLOW_OP_MS, stack: slowStack() })
-      }
       for (const effect of effects) effect()
       return result as NotPromise<T>
     }
