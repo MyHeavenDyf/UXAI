@@ -61,9 +61,7 @@ export function StudioBoardRecent(props: {
     <section class="studio-board-recent" aria-label="最近编辑的画布">
       <div class="studio-board-recent-grid">
         <button type="button" class="studio-board-recent-new" onClick={props.onNew}>
-          <span class="studio-board-recent-plus" aria-hidden="true">
-            ＋
-          </span>
+          <span class="studio-board-recent-plus" aria-hidden="true" />
           <span>新建画布</span>
         </button>
         <For each={state.sessions.slice(0, 2)}>
