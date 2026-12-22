@@ -66,13 +66,21 @@ export function configureModelsApi(input: { source?: string; url?: string; token
     const url = new URL(input.url)
     if (url.protocol !== "http:" && url.protocol !== "https:") return
     const next = { source, url: url.toString(), token: input.token, thirdToken: input.thirdToken, account: input.account } as const
-    if (
-      modelsApi?.source !== next.source ||
-      modelsApi.url !== next.url ||
-      modelsApi.token !== next.token ||
-      modelsApi.thirdToken !== next.thirdToken ||
-      modelsApi.account !== next.account
-    ) {
+    const sameIdentity =
+      modelsApi !== undefined &&
+      !!modelsApi.account &&
+      modelsApi.source === next.source &&
+      modelsApi.url === next.url &&
+      modelsApi.account === next.account
+    // 同账号只轮换登录 token 时,在途请求可继续使用旧凭证;不要把只读目录代次也推进。
+    // 身份、服务或其它凭证发生变化则仍立即失效缓存与旧响应。
+    const tokenRenewed =
+      sameIdentity && !!modelsApi?.token && !!next.token && modelsApi.token !== next.token
+    const configChanged =
+      !sameIdentity ||
+      modelsApi?.thirdToken !== next.thirdToken ||
+      (modelsApi?.token !== next.token && !tokenRenewed)
+    if (configChanged) {
       cache = undefined
       failureUntil = 0
       generation++

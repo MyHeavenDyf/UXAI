@@ -5,6 +5,7 @@ import {
   ModelHeadersPlugin,
   modelRequestBody,
   modelsApiCatalog,
+  modelsApiGeneration,
   parseModelsApi,
   redactModelsApiUrl,
 } from "@/plugin/model-headers"
@@ -148,6 +149,24 @@ describe("remote models catalog", () => {
         expect(await modelsApiCatalog()).toBeUndefined()
       },
     )
+  })
+
+  test("same-account token renewal keeps the catalog generation, account changes do not", () => {
+    const url = "https://example.com/catalog"
+    try {
+      configureModelsApi({ source: "http", url, token: "first", thirdToken: "third", account: "account-a" })
+      const initial = modelsApiGeneration()
+      configureModelsApi({ source: "http", url, token: "rotated", thirdToken: "third", account: "account-a" })
+      expect(modelsApiGeneration()).toBe(initial)
+      configureModelsApi({ source: "http", url, token: "rotated", thirdToken: "changed", account: "account-a" })
+      expect(modelsApiGeneration()).toBe(initial + 1)
+      configureModelsApi({ source: "http", url, token: "rotated", thirdToken: "changed", account: "account-b" })
+      expect(modelsApiGeneration()).toBe(initial + 2)
+      configureModelsApi({ source: "http", url, token: "other", thirdToken: "changed" })
+      expect(modelsApiGeneration()).toBe(initial + 3)
+    } finally {
+      configureModelsApi({ source: "local" })
+    }
   })
 
   test("a config switch prevents the old response from overwriting the new catalog", async () => {

@@ -282,6 +282,42 @@ function createGlobalSync() {
     },
   })
 
+  const abortActiveSessions = async () => {
+    const directories = new Set(Object.keys(children.children))
+    if (!directories.size && activeDirectory) directories.add(activeDirectory)
+    const aborted = new Set<string>()
+    const tasks: Promise<unknown>[] = []
+    const abort = (sdk: ReturnType<typeof sdkFor>, status: Record<string, { type: string }>) => {
+      for (const [sessionID, info] of Object.entries(status)) {
+        if (info.type !== "busy" && info.type !== "retry") continue
+        if (aborted.has(sessionID)) continue
+        aborted.add(sessionID)
+        tasks.push(sdk.session.abort({ sessionID }).catch(() => {}))
+      }
+    }
+    for (const directory of directories) {
+      const store = children.children[directory]?.[0]
+      const sdk = sdkFor(store?.path.directory || directory)
+      // 先用本地已知的 busy/retry 立即发取消,再补拉服务端快照,避免状态查询拖慢登出。
+      abort(sdk, store?.session_status ?? {})
+      try {
+        abort(sdk, (await sdk.session.status()).data ?? {})
+      } catch {}
+    }
+    await Promise.all(tasks)
+    return aborted.size
+  }
+
+  const onAuthTransition = (event: Event) => {
+    const detail = (event as CustomEvent<{ type?: string }>).detail
+    if (detail?.type !== "sign-out" && detail?.type !== "account-switch") return
+    void abortActiveSessions().then((count) => {
+      if (count > 0) showToast({ title: "已退出登录，本次生成已停止" })
+    })
+  }
+  window.addEventListener("octo:auth-transition", onAuthTransition)
+  onCleanup(() => window.removeEventListener("octo:auth-transition", onAuthTransition))
+
   async function loadSessions(directory: string) {
     const key = directoryKey(directory)
     const pending = sessionLoads.get(key)
@@ -610,6 +646,7 @@ function createGlobalSync() {
     },
     child: children.child,
     peek: children.peek,
+    abortActiveSessions,
     // bootstrap,
     updateConfig: updateConfigMutation.mutateAsync,
     /** 路由内组件(sync.tsx)上报当前目录,用于 bootstrap 优先级。 */
