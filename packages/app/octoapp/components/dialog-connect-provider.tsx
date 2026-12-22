@@ -59,22 +59,19 @@ export function DialogConnectProvider(props: { provider: string }) {
       // 住,弹出空白方法选择页;空=未就绪,穿透到请求
       const cached = globalSync.data.provider_auth[props.provider]
       if (cached && cached.length > 0) return cached
-      // 服务端在初始化期会 2s 快速返回空;这里兜底 8s:请求悬挂(极端情况)
-      // 时不抛错,直接回退 API Key 表单——点击永远立即可用,不再白屏/报错页
-      try {
-        const res = await Promise.race([
-          globalSDK.client.provider.auth(),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("provider.auth request timed out")), 8_000),
-          ),
-        ])
-        if (!alive.value) return fallback()
-        globalSync.set("provider_auth", res.data ?? {})
-        const methods = res.data?.[props.provider]
-        return methods && methods.length > 0 ? methods : fallback()
-      } catch {
-        return fallback()
-      }
+      // 初始化期由服务端 2s 快速返回空解决(→fallback 表单,不涉错)。
+      // 这里的 8s 只在服务端真冻结时触发——那是真实故障,保留报错页诊断
+      // 能力(其他错误同样照常报错,不受初始化期修复影响)
+      const res = await Promise.race([
+        globalSDK.client.provider.auth(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("provider.auth request timed out")), 8_000),
+        ),
+      ])
+      if (!alive.value) return fallback()
+      globalSync.set("provider_auth", res.data ?? {})
+      const methods = res.data?.[props.provider]
+      return methods && methods.length > 0 ? methods : fallback()
     },
   )
   const loading = createMemo(() => auth.loading && !globalSync.data.provider_auth[props.provider]?.length)
