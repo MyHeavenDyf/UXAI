@@ -37,7 +37,8 @@ parentPort.on("message", (msg) => {
     try {
       child = cp.spawn(msg.command, msg.args, msg.options)
     } catch (err) {
-      parentPort.postMessage({ t: "error", id: msg.id, message: String((err && err.message) || err) })
+      parentPort.postMessage({ t: "error", id: msg.id, message: String((err && err.message) || err), code: (err && err.code) || "ENOENT" })
+      parentPort.postMessage({ t: "close", id: msg.id, code: null, signal: null })
       return
     }
     children.set(msg.id, child)
@@ -140,6 +141,8 @@ function onWorkerMessage(msg: Record<string, unknown>) {
       const err = new Error(msg["message"] as string)
       ;(err as NodeJS.ErrnoException).code = msg["code"] as string | undefined
       fake.emit("error", err)
+      // 同步 spawn 抛错时 worker 不再有 close 消息跟进;此处清理防泄漏
+      if (fake.pid === undefined) fake.finishClose()
       break
     }
     case "exit": {
@@ -231,6 +234,13 @@ class FakeChildProcess extends EventEmitter {
     this.post({ t: "kill", id: this.id, signal })
     return true
   }
+
+  unref() {
+    // worker 桥接的进程由 worker 线程持有;unref 语义=不阻止进程退出,
+    // 对桥接而言是 no-op(worker 本身已 unref)
+  }
+
+  ref() {}
 
   /** close 语义对齐 Node:进程退出 + 桥接流被消费到 end 后才发 close。
    * 关键点:① shell 类工具用 Effect.raceAll(exitCode, 流消费),close 早于

@@ -100,7 +100,9 @@ export async function parse(filePath: string) {
   const size = stats ? Number(stats.size) : 0
   const hit = stats ? parseCache.get(filePath) : undefined
   if (hit && stats && hit.mtimeMs === mtimeMs && hit.size === size) {
-    return { ...hit.md, data: { ...hit.md.data } }
+    // structuredClone:嵌套结构(tools/permissions 等)与缓存共享引用的话,
+    // 调用方改写嵌套值会污染缓存;YAML frontmatter 恒为 JSON 兼容数据
+    return { ...hit.md, data: structuredClone(hit.md.data) }
   }
   const md = parseFrontmatter(await Filesystem.readText(filePath), filePath)
   if (stats) {
@@ -109,7 +111,7 @@ export async function parse(filePath: string) {
     }
     parseCache.set(filePath, { mtimeMs, size, md })
   }
-  return { ...md, data: { ...md.data } }
+  return { ...md, data: structuredClone(md.data) }
 }
 
 export const FrontmatterError = NamedError.create(

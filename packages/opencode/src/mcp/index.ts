@@ -580,7 +580,10 @@ export const layer = Layer.effect(
       const listed = yield* defs(key, mcpClient, mcp.timeout)
       if (!listed) {
         yield* Effect.tryPromise(() => mcpClient.close()).pipe(Effect.ignore)
-        if (mcp.type === "local") spawnFailedAt.set(key, Date.now())
+        // defs 超时≠spawn 失败:慢网络首次启动 npx MCP,connect 成功但
+        // tools/list 超时是暂态(包缓存暖了就好),不应触发 5 分钟长冷却。
+        // 短冷却 30s 防重试风暴,同时给预热留时间。
+        if (mcp.type === "local") spawnFailedAt.set(key, Date.now() - (SPAWN_COOLDOWN_MS - 30_000))
         return { status: { status: "failed", error: "Failed to get tools" } } satisfies CreateResult
       }
 
