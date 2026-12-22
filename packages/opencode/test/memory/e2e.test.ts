@@ -2524,7 +2524,7 @@ describe("memory e2e: personal memory(个人记忆,跨项目)", () => {
             expect(first.applied).toBe(4)
             expect(first.hasMore).toBe(false)
             expect(persist.readCursor(scope, chat.id)).toBeUndefined()
-            expect(persist.readPendingCursor(scope, chat.id)).toBe(a.id)
+            expect(persist.readPendingCursor(scope, chat.id)?.messageID).toBe(a.id)
 
             const topics = persist.paths(scope).topics
             const readTopic = (topic: string) => fs.readFileSync(path.join(topics, `${topic}.md`), "utf8")
@@ -2586,7 +2586,7 @@ describe("memory e2e: personal memory(个人记忆,跨项目)", () => {
             const scope = persist.scopeID(chat.directory)
             // 同项目多进程/手工恢复 .cursors 会留下落后于真实游标的 sidecar
             expect(persist.writeCursor(scope, chat.id, a2.id).ok).toBe(true)
-            expect(persist.writePendingCursor(scope, chat.id, a1.id).ok).toBe(true)
+            expect(persist.writePendingCursor(scope, chat.id, a1.id, persist.readEpochForTest(scope)).ok).toBe(true)
             // 哨兵:游标若被写回 a1,会重新读取 u2/a2 并消费它
             yield* llm.text("SHOULD-NOT-BE-CONSUMED")
             const result = yield* extract({
@@ -2601,6 +2601,71 @@ describe("memory e2e: personal memory(个人记忆,跨项目)", () => {
             expect(persist.readCursor(scope, chat.id)).toBe(a2.id)
             expect(persist.readPendingCursor(scope, chat.id)).toBeUndefined()
             expect(yield* llm.pending).toBe(1)
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "跨进程清空后旧待写游标不恢复:epoch 不一致即丢弃,清空前消息重新提取",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const chat = yield* sessions.create({ title: "cursor-xproc-clear" })
+            const u = yield* user(chat.id, "记住:跨进程清空探针")
+            const a = yield* assistant(chat.id, u.id)
+            const scope = persist.scopeID(chat.directory)
+            const dir = persist.paths(scope).dir
+
+            // 进程 A:游标写入失败 → 待写游标进本进程内存 + 磁盘 sidecar
+            const cursors = persist.paths(scope).cursors
+            fs.mkdirSync(path.dirname(cursors), { recursive: true })
+            fs.writeFileSync(cursors, "blocked")
+            yield* llm.text(
+              JSON.stringify([{ action: "create", type: "project", topic: "xproc_topic", content: "内容", summary: "s" }]),
+            )
+            const first = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(first.outcome).toBe("cursor-error")
+            expect(persist.readPendingCursor(scope, chat.id)?.messageID).toBe(a.id)
+
+            // 进程 B 执行 clear():bump epoch、删除游标与 sidecar;进程 A 的内存缓存清不掉
+            fs.rmSync(cursors, { force: true })
+            fs.rmSync(path.join(dir, ".pending-cursors"), { recursive: true, force: true })
+            const epochFile = path.join(dir, ".epoch")
+            const currentEpoch = fs.existsSync(epochFile) ? Number(fs.readFileSync(epochFile, "utf8").trim() || "0") : 0
+            fs.writeFileSync(epochFile, String(Math.max(Date.now(), currentEpoch + 1)))
+
+            // 进程 A 下次提取:旧待写游标 epoch 不一致 → 丢弃,清空前消息重新提取(消费哨兵)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "project", topic: "xproc_topic_2", content: "内容2", summary: "s2" },
+              ]),
+            )
+            const second = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(second.outcome).toBe("applied")
+            expect(yield* llm.pending).toBe(0)
+            expect(persist.readCursor(scope, chat.id)).toBe(a.id)
+            expect(persist.readPendingCursor(scope, chat.id)).toBeUndefined()
           }),
         { git: true, config: (url) => providerCfg(url) },
       ),

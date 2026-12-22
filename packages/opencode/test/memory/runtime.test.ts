@@ -795,12 +795,65 @@ describe("第四轮评审回归", () => {
     const scope = MemoryScopeID.make(`mem_pending_cursor_${Date.now()}`)
     try {
       expect(persist.readPendingCursor(scope, "ses_p")).toBeUndefined()
-      expect(persist.writePendingCursor(scope, "ses_p", "msg_pending").ok).toBe(true)
-      expect(persist.readPendingCursor(scope, "ses_p")).toBe("msg_pending")
+      expect(persist.writePendingCursor(scope, "ses_p", "msg_pending", 7).ok).toBe(true)
+      expect(persist.readPendingCursor(scope, "ses_p")).toEqual({ messageID: "msg_pending", epoch: 7 })
       persist.clearPendingCursor(scope, "ses_p")
       expect(persist.readPendingCursor(scope, "ses_p")).toBeUndefined()
     } finally {
       fs.rmSync(path.join(memoryDir, scope), { recursive: true, force: true })
+    }
+  })
+
+  test("待写游标恢复:epoch 一致才恢复;accept 拒绝则丢弃", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = MemoryScopeID.make(`mem_pending_recover_${Date.now()}`)
+    try {
+      const epoch = persist.readEpochForTest(scope)
+      expect(persist.writePendingCursor(scope, "ses_ok", "msg_ok", epoch).ok).toBe(true)
+      expect(await persist.recoverPendingCursor(scope, "ses_ok", () => true)).toEqual({
+        cursor: "msg_ok",
+        recovered: true,
+      })
+      expect(persist.readCursor(scope, "ses_ok")).toBe("msg_ok")
+      expect(persist.readPendingCursor(scope, "ses_ok")).toBeUndefined()
+
+      // 单调性拒绝:sidecar 丢弃,游标不动
+      expect(persist.writePendingCursor(scope, "ses_no", "msg_no", epoch).ok).toBe(true)
+      expect(await persist.recoverPendingCursor(scope, "ses_no", () => false)).toEqual({
+        cursor: undefined,
+        recovered: false,
+      })
+      expect(persist.readCursor(scope, "ses_no")).toBeUndefined()
+      expect(persist.readPendingCursor(scope, "ses_no")).toBeUndefined()
+    } finally {
+      fs.rmSync(path.join(memoryDir, scope), { recursive: true, force: true })
+    }
+  })
+
+  // pendingCursorMemory 是进程级缓存:进程 B 的 clear() 清不掉进程 A 内存里的待写游标,
+  // 只能靠 epoch 判定「写 sidecar 之后发生过清空」,否则旧游标会被恢复、清空前消息被跳过
+  test("跨进程清空:其他进程内存里的旧待写游标不被恢复(epoch 不一致即丢弃)", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = MemoryScopeID.make(`mem_pending_xproc_${Date.now()}`)
+    const dir = path.join(memoryDir, scope)
+    try {
+      // 进程 A:提交成功、游标写失败 → 待写游标进内存 + 磁盘
+      const epoch = persist.readEpochForTest(scope)
+      expect(persist.writePendingCursor(scope, "ses_x", "msg_before_clear", epoch).ok).toBe(true)
+      // 进程 B 执行 clear():bump epoch、删游标与 sidecar(进程 A 的内存缓存不动)
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, ".epoch"), String(Math.max(Date.now(), epoch + 1)))
+      fs.rmSync(path.join(dir, ".cursors"), { recursive: true, force: true })
+      fs.rmSync(path.join(dir, ".pending-cursors"), { recursive: true, force: true })
+      // 进程 A 下次提取:内存里仍有旧待写游标,但 epoch 已变 → 丢弃,游标不恢复
+      expect(await persist.recoverPendingCursor(scope, "ses_x", () => true)).toEqual({
+        cursor: undefined,
+        recovered: false,
+      })
+      expect(persist.readCursor(scope, "ses_x")).toBeUndefined()
+      expect(persist.readPendingCursor(scope, "ses_x")).toBeUndefined()
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 
@@ -814,13 +867,14 @@ describe("第四轮评审回归", () => {
         [{ action: "create", type: "project", topic: "clear_pending", content: "c", summary: "s" }] as never[],
         Date.now(),
       )
-      expect(persist.writePendingCursor(scope, "ses_a", "msg_before_clear").ok).toBe(true)
-      expect(persist.writePendingCursor(other, "ses_b", "msg_other_scope").ok).toBe(true)
+      const epoch = persist.readEpochForTest(scope)
+      expect(persist.writePendingCursor(scope, "ses_a", "msg_before_clear", epoch).ok).toBe(true)
+      expect(persist.writePendingCursor(other, "ses_b", "msg_other_scope", persist.readEpochForTest(other)).ok).toBe(true)
       expect(await persist.clear(scope)).toBe(true)
       // 本作用域的 sidecar 与内存兜底都清掉:否则下次提取会把游标推到清空前位置
       expect(persist.readPendingCursor(scope, "ses_a")).toBeUndefined()
       // 其他作用域不受影响
-      expect(persist.readPendingCursor(other, "ses_b")).toBe("msg_other_scope")
+      expect(persist.readPendingCursor(other, "ses_b")?.messageID).toBe("msg_other_scope")
     } finally {
       persist.clearPendingCursor(other, "ses_b")
       fs.rmSync(path.join(memoryDir, scope), { recursive: true, force: true })

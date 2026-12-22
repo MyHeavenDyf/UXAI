@@ -1465,32 +1465,44 @@ export function writeCursor(scopeID: MemoryScopeID, sessionID: string, messageID
 // 已提交批次的待写游标:记忆操作已成功落盘但游标写入失败时记录目标位置。
 // 下次恢复优先只重试游标写入(不重新调用 LLM 执行已完成的 create/update/delete/merge),
 // 恒等恢复:写入内存 + 磁盘 sidecar(不依赖 .cursors 目录可写),成功后清除。
+// 条目带 clear epoch(提交时生效的 epoch):恢复时必须与当前 epoch 一致。内存缓存是进程级的,
+// 其他进程的 clear() 清不掉它,只能靠 epoch 判定「写 sidecar 之后发生过清空」——
+// 否则旧游标会在清空后被恢复,清空前那段消息被跳过、永不重新提取。
+export type PendingCursor = { messageID: string; epoch: number }
 const pendingCursorKey = (scopeID: MemoryScopeID, sessionID: string) => `${scopeID}:${sessionID}`
 const pendingCursorDir = (scopeID: MemoryScopeID) => path.join(projectDir(scopeID), ".pending-cursors")
 const pendingCursorFile = (scopeID: MemoryScopeID, sessionID: string) =>
   path.join(pendingCursorDir(scopeID), sessionID.replace(/[^A-Za-z0-9_-]/g, "_"))
-const pendingCursorMemory = new Map<string, string>()
+const pendingCursorMemory = new Map<string, PendingCursor>()
 
-export function readPendingCursor(scopeID: MemoryScopeID, sessionID: string): string | undefined {
-  const key = pendingCursorKey(scopeID, sessionID)
-  const memory = pendingCursorMemory.get(key)
+export function readPendingCursor(scopeID: MemoryScopeID, sessionID: string): PendingCursor | undefined {
+  const memory = pendingCursorMemory.get(pendingCursorKey(scopeID, sessionID))
   if (memory) return memory
   try {
     const file = pendingCursorFile(scopeID, sessionID)
     if (!fs.existsSync(file)) return undefined
     if (fs.lstatSync(file).isSymbolicLink()) return undefined // 逃逸防护
-    return fs.readFileSync(file, "utf8").trim() || undefined
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as { messageID?: unknown; epoch?: unknown }
+    // 旧格式(裸 messageID)或损坏:无 epoch 不可验证,按不存在处理(该批次重新提取)
+    if (typeof parsed.messageID !== "string" || !Number.isSafeInteger(parsed.epoch)) return undefined
+    return { messageID: parsed.messageID, epoch: parsed.epoch as number }
   } catch {
     return undefined
   }
 }
 
-export function writePendingCursor(scopeID: MemoryScopeID, sessionID: string, messageID: string): CursorWriteResult {
+export function writePendingCursor(
+  scopeID: MemoryScopeID,
+  sessionID: string,
+  messageID: string,
+  epoch: number,
+): CursorWriteResult {
   // 内存兜底先行:即使目录不可写,同进程后续重试也能识别已提交批次并只重试游标
-  pendingCursorMemory.set(pendingCursorKey(scopeID, sessionID), messageID)
+  const entry: PendingCursor = { messageID, epoch }
+  pendingCursorMemory.set(pendingCursorKey(scopeID, sessionID), entry)
   try {
     fs.mkdirSync(pendingCursorDir(scopeID), { recursive: true })
-    writeFileAtomic(pendingCursorFile(scopeID, sessionID), messageID)
+    writeFileAtomic(pendingCursorFile(scopeID, sessionID), JSON.stringify(entry))
     return { ok: true }
   } catch (error) {
     log.warn("memory pending cursor write failed", { scopeID, sessionID, error: String(error) })
@@ -1503,6 +1515,37 @@ export function clearPendingCursor(scopeID: MemoryScopeID, sessionID: string) {
   try {
     fs.rmSync(pendingCursorFile(scopeID, sessionID), { force: true })
   } catch {}
+}
+
+export type CursorRecovery = { cursor: string | undefined; recovered: boolean; error?: string }
+
+// 恢复待写游标:epoch 校验、单调性校验(accept)与游标写入在同一作用域锁内完成,
+// 其他进程的 clear()(持同一把锁、bump epoch)无法穿插——校验通过后写入前被清空也不怕。
+// 无待写游标时不取锁(绝大多数路径);锁超时等异常由调用方按 cursor-error 处理。
+export async function recoverPendingCursor(
+  scopeID: MemoryScopeID,
+  sessionID: string,
+  accept: (pending: string, cursor: string | undefined) => boolean,
+): Promise<CursorRecovery> {
+  if (!readPendingCursor(scopeID, sessionID)) return { cursor: readCursor(scopeID, sessionID), recovered: false }
+  return withProjectLock(scopeID, () => {
+    const cursor = readCursor(scopeID, sessionID)
+    const pending = readPendingCursor(scopeID, sessionID)
+    if (!pending) return { cursor, recovered: false }
+    // 写 sidecar 之后发生过清空(含其他进程):旧游标不得恢复,直接丢弃
+    if (pending.epoch !== readEpoch(scopeID)) {
+      clearPendingCursor(scopeID, sessionID)
+      return { cursor, recovered: false }
+    }
+    if (pending.messageID === cursor || !accept(pending.messageID, cursor)) {
+      clearPendingCursor(scopeID, sessionID)
+      return { cursor, recovered: false }
+    }
+    const written = writeCursor(scopeID, sessionID, pending.messageID)
+    if (!written.ok) return { cursor, recovered: false, error: written.error }
+    clearPendingCursor(scopeID, sessionID)
+    return { cursor: pending.messageID, recovered: true }
+  })
 }
 
 // ---------------------------------------------------------------------------

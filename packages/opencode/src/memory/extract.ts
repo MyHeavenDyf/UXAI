@@ -253,37 +253,38 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   checkBusy?: () => Effect.Effect<boolean>
 }) {
   // 已提交批次的幂等恢复:上次记忆操作已成功落盘但游标写入失败(或提交后进程崩溃)→
-  // 优先只重试游标写入,禁止重新调用 LLM 再次执行 create/update/delete/merge
-  let cursor = persist.readCursor(input.scopeID, input.sessionID)
-  const pendingCursor = persist.readPendingCursor(input.scopeID, input.sessionID)
+  // 优先只重试游标写入,禁止重新调用 LLM 再次执行 create/update/delete/merge。
+  // epoch 校验、单调性校验与写入在 persist 的作用域锁内完成,其他进程的 clear() 无法穿插:
+  // 写 sidecar 之后发生过清空(本进程内存缓存清不掉)时,旧游标直接丢弃,清空前消息重新提取
+  const sessionID = input.sessionID as SessionID
   // 只在待写游标严格领先于当前游标时恢复:落后或无法定位的 sidecar 是陈旧残留
   // (同项目多进程、手工恢复 .cursors),写回会让游标倒退、重复处理已提取的消息
-  const sessionID = input.sessionID as SessionID
-  const cursorAt = cursor ? MessageV2.locateMessage({ sessionID, messageID: cursor }) : undefined
-  const pendingAt = pendingCursor ? MessageV2.locateMessage({ sessionID, messageID: pendingCursor }) : undefined
-  const pendingAhead =
-    pendingAt !== undefined &&
-    (cursorAt === undefined || pendingAt.time > cursorAt.time || (pendingAt.time === cursorAt.time && pendingAt.id > cursorAt.id))
-  if (pendingCursor && pendingCursor !== cursor && pendingAhead) {
-    const recovered = persist.writeCursor(input.scopeID, input.sessionID, pendingCursor)
-    if (!recovered.ok) {
-      log.warn("memory pending cursor recovery failed", {
-        sessionID: input.sessionID,
-        error: recovered.error,
-      })
-      return {
-        parsed: 0,
-        applied: 0,
-        outcome: "cursor-error",
-        error: "cursor",
-        hasMore: false,
-      } as ExtractResult
-    }
-    persist.clearPendingCursor(input.scopeID, input.sessionID)
-    cursor = pendingCursor
-  } else if (pendingCursor) {
-    persist.clearPendingCursor(input.scopeID, input.sessionID)
+  const isAhead = (pending: string, current: string | undefined) => {
+    const pendingAt = MessageV2.locateMessage({ sessionID, messageID: pending })
+    if (!pendingAt) return false
+    if (!current) return true
+    const cursorAt = MessageV2.locateMessage({ sessionID, messageID: current })
+    if (!cursorAt) return true
+    return pendingAt.time > cursorAt.time || (pendingAt.time === cursorAt.time && pendingAt.id > cursorAt.id)
   }
+  const recovery = yield* Effect.promise(() =>
+    persist.recoverPendingCursor(input.scopeID, input.sessionID, isAhead),
+  ).pipe(
+    Effect.catchDefect((error) =>
+      Effect.succeed({ cursor: undefined, recovered: false, error: String(error) } as persist.CursorRecovery),
+    ),
+  )
+  if (recovery.error) {
+    log.warn("memory pending cursor recovery failed", { sessionID: input.sessionID, error: recovery.error })
+    return {
+      parsed: 0,
+      applied: 0,
+      outcome: "cursor-error",
+      error: "cursor",
+      hasMore: false,
+    } as ExtractResult
+  }
+  const cursor = recovery.cursor
 
   // 有界增量读取(M02):数据库端 keyset,只取游标之后(或最近 BACKFILL_MAX_MESSAGES 条回填窗口)
   // 的消息,并在 SQL 层只投影 text Part——不再物化整个会话与全部 Parts。
@@ -322,9 +323,10 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   const partBudget = Math.max(1, input.batchTokens ?? BATCH_TOKEN_BUDGET)
   // 游标推进:先落待写游标再写游标,成功后清除。
   // 提交完成到游标落盘之间进程崩溃时,待写游标已记录目标位置,下次只补写游标、不重调 LLM;
-  // 失败/拒绝等「游标保留」路径不会走到这里,因此待写游标永远只代表「本批次已处理完」
-  const advanceCursor = (messageID: string): persist.CursorWriteResult => {
-    persist.writePendingCursor(input.scopeID, input.sessionID, messageID)
+  // 失败/拒绝等「游标保留」路径不会走到这里,因此待写游标永远只代表「本批次已处理完」。
+  // epoch 传本批次提交时生效的 epoch:提交后若发生清空(含其他进程),恢复时不一致即丢弃
+  const advanceCursor = (messageID: string, epoch: number): persist.CursorWriteResult => {
+    persist.writePendingCursor(input.scopeID, input.sessionID, messageID, epoch)
     const result = persist.writeCursor(input.scopeID, input.sessionID, messageID)
     if (result.ok) persist.clearPendingCursor(input.scopeID, input.sessionID)
     return result
@@ -401,7 +403,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
 
   if (textOnly.length === 0) {
     // 本批没有可提取的用户/助手文本(纯工具活动):推进游标避免每次 idle 重复处理
-    const advanced = lastMsg ? advanceCursor(lastMsg.info.id as never) : { ok: true as const }
+    const advanced = lastMsg ? advanceCursor(lastMsg.info.id as never, persist.readEpochForTest(input.scopeID)) : { ok: true as const }
     if (!advanced.ok) {
       yield* report("cursor-error", "kept(游标写入失败,等待重试)", {
         reason: "游标写入失败,不推进续提",
@@ -634,7 +636,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
         error: "all-invalid",
       } as ExtractResult
     }
-    const advanced = lastMsg ? advanceCursor(lastMsg.info.id as never) : { ok: true as const }
+    const advanced = lastMsg ? advanceCursor(lastMsg.info.id as never, batchEpoch) : { ok: true as const }
     if (!advanced.ok) {
       yield* report("cursor-error", "kept(游标写入失败,等待重试)", {
         response: text,
@@ -808,7 +810,7 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   }
 
   // 游标指向本次消息快照的最后一条消息(按 sessionID 记录)
-  const advanced = lastMsg ? advanceCursor(lastMsg.info.id as never) : { ok: true as const }
+  const advanced = lastMsg ? advanceCursor(lastMsg.info.id as never, batchEpoch) : { ok: true as const }
   const skipped = parsed.skipped + (parsed.actions.length - applied)
   yield* report(advanced.ok ? "applied" : "cursor-error", advanced.ok ? `advanced → ${lastMsg?.info.id ?? "-"}` : "kept(游标写入失败,等待重试)", {
     response: text,
