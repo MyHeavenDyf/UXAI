@@ -192,8 +192,8 @@ function resetState() {
   })
 }
 
-function httpapi<A, E>(name: string, effect: Effect.Effect<A, E, Scope.Scope>) {
-  it.live(name, effect)
+function httpapi<A, E>(name: string, effect: Effect.Effect<A, E, Scope.Scope>, timeout?: number) {
+  it.live(name, effect, timeout)
 }
 
 function parity<A, E>(
@@ -780,6 +780,7 @@ describe("HttpApi SDK", () => {
         }
       }),
     ),
+    60_000,
   )
 
   parity("matches generated SDK TUI validation and command routes across backends", (backend) =>

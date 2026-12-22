@@ -7,6 +7,7 @@ import {
   setUiplusCookie,
   setUiplusToken,
 } from "@/utils/uiplus-token"
+import { bumpAuthGeneration, getAuthGeneration } from "@/utils/auth-generation"
 
 export type UserInfo = {
   uid: string | number
@@ -62,6 +63,8 @@ export type AuthTransitionDetail = {
   previous: { uid: string | number; account?: string; userID?: string } | null
   next: { uid: string | number; account?: string; userID?: string } | null
   tokenChanged: boolean
+  generation: number
+  previousGeneration: number
 }
 
 function identity(user: UserInfo | null) {
@@ -106,6 +109,9 @@ function updateState(partial: Partial<AuthState>, explicit?: { type: AuthTransit
   window.dispatchEvent(new CustomEvent("octo:auth-changed", { detail: next.user }))
   const type = transitionType(previous, next, explicit?.type)
   if (!type) return
+  // Token renewal stays inside the same login session; logout/login/account switch is a new generation.
+  const previousGeneration = getAuthGeneration()
+  const generation = type === "refresh" ? previousGeneration : bumpAuthGeneration()
   window.dispatchEvent(
     new CustomEvent("octo:auth-transition", {
       detail: {
@@ -114,6 +120,8 @@ function updateState(partial: Partial<AuthState>, explicit?: { type: AuthTransit
         previous: identity(previous.user),
         next: identity(next.user),
         tokenChanged: previous.token !== next.token,
+        generation,
+        previousGeneration,
       } satisfies AuthTransitionDetail,
     }),
   )

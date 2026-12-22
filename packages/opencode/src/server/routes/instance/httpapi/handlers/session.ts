@@ -5,7 +5,12 @@ import { Bus } from "@/bus"
 import { Command } from "@/command"
 import { Permission } from "@/permission"
 import { PermissionID } from "@/permission/schema"
-import { configureModelsApiHeaders } from "@/plugin/model-headers"
+import {
+  authGenerationFromHeaders,
+  abortGenerationFromHeaders,
+  configureModelsApiHeaders,
+  requestAccount,
+} from "@/plugin/model-headers"
 import { SessionShare } from "@/share/session"
 import { Session } from "@/session/session"
 import {
@@ -75,6 +80,25 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const summary = yield* SessionSummary.Service
     const bus = yield* Bus.Service
     const scope = yield* Scope.Scope
+
+    const recordTaskIdentity = Effect.fnUntraced(function* (
+      sessionID: SessionID,
+      headers: Record<string, string | undefined>,
+    ) {
+      const generation = authGenerationFromHeaders(headers)
+      if (!generation) return
+      yield* runState.recordGeneration(sessionID, generation, requestAccount(headers))
+    })
+
+    const continueOwnership = Effect.fnUntraced(function* (
+      sessionID: SessionID,
+      headers: Record<string, string | undefined>,
+    ) {
+      const owner = yield* runState.taskOwner(sessionID)
+      const account = requestAccount(headers)
+      if (owner?.account && account && owner.account !== account)
+        return yield* Effect.fail(new HttpApiError.BadRequest({}))
+    })
 
     const list = Effect.fn("SessionHttpApi.list")(function* (ctx: { query: typeof ListQuery.Type }) {
       const request = yield* HttpServerRequest.HttpServerRequest
@@ -351,7 +375,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const abort = Effect.fn("SessionHttpApi.abort")(function* (ctx: { params: { sessionID: SessionID } }) {
-      yield* promptSvc.cancel(ctx.params.sessionID)
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const expected = abortGenerationFromHeaders(request.headers)
+      yield* promptSvc.cancel(ctx.params.sessionID, expected)
       return true
     })
 
@@ -424,7 +450,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof PromptPayload.Type
     }) {
-      configureModelsApiHeaders((yield* HttpServerRequest.HttpServerRequest).headers)
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
+      yield* recordTaskIdentity(ctx.params.sessionID, request.headers)
       const instance = yield* InstanceState.context
       const workspace = yield* InstanceState.workspaceID
       return HttpServerResponse.stream(
@@ -447,7 +475,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof PromptPayload.Type
     }) {
-      configureModelsApiHeaders((yield* HttpServerRequest.HttpServerRequest).headers)
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
+      yield* recordTaskIdentity(ctx.params.sessionID, request.headers)
       yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
@@ -466,8 +496,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const continueSession = Effect.fn("SessionHttpApi.continueSession")(function* (ctx: {
       params: { sessionID: SessionID }
     }) {
-      configureModelsApiHeaders((yield* HttpServerRequest.HttpServerRequest).headers)
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
       yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
+      yield* continueOwnership(ctx.params.sessionID, request.headers)
+      yield* recordTaskIdentity(ctx.params.sessionID, request.headers)
       const messages = yield* session.messages({ sessionID: ctx.params.sessionID })
       const last = messages.at(-1)
       if (!last) return yield* Effect.fail(new HttpApiError.BadRequest({}))

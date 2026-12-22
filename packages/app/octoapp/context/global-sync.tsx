@@ -33,6 +33,7 @@ import { trimSessions } from "./global-sync/session-trim"
 import type { ProjectMeta } from "./global-sync/types"
 import { SESSION_RECENT_LIMIT } from "./global-sync/types"
 import { formatServerError } from "@/utils/server-errors"
+import { getAuthGeneration } from "@/utils/auth-generation"
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
 import { createRefreshQueue, type RefreshQueueOpts } from "./global-sync/queue"
 import type { RefreshControl } from "./global-sync/queue"
@@ -283,19 +284,33 @@ function createGlobalSync() {
     },
   })
 
-  const abortActiveSessions = () =>
+  const abortActiveSessions = (taskGeneration: number, fenceGeneration: number) =>
     abortActiveSessionRequests({
       directories: Object.keys(children.children),
       activeDirectory,
       storeFor: (directory) => children.children[directory]?.[0],
       sdkFor: (directory) => sdkFor(directory),
+      authGeneration: taskGeneration,
+      isCurrent: () => getAuthGeneration() === fenceGeneration,
     })
 
   const onAuthTransition = (event: Event) => {
-    const detail = (event as CustomEvent<{ type?: string }>).detail
+    const detail = (event as CustomEvent<{ type?: string; generation?: number; previousGeneration?: number }>).detail
     if (detail?.type !== "sign-out" && detail?.type !== "account-switch") return
-    void abortActiveSessions().then((count) => {
-      if (count > 0) showToast({ title: "已退出登录，本次生成已停止" })
+    const fenceGeneration = detail.generation ?? getAuthGeneration()
+    // Tasks belonged to the login session that ended; cancellation is scoped to that generation.
+    const taskGeneration = detail.previousGeneration ?? fenceGeneration
+    void abortActiveSessions(taskGeneration, fenceGeneration).then((result) => {
+      // A newer login already owns the session; never surface stale cleanup results.
+      if (getAuthGeneration() !== fenceGeneration) return
+      const label = detail.type === "account-switch" ? "已切换账号" : "已退出登录"
+      if (result.succeeded > 0 && result.failed === 0 && result.unknown === 0) {
+        showToast({ title: `${label}，本次生成已停止` })
+        return
+      }
+      if (result.attempted > 0) {
+        showToast({ title: `${label}，部分生成未能确认停止` })
+      }
     })
   }
   window.addEventListener("octo:auth-transition", onAuthTransition)

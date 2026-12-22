@@ -11,7 +11,12 @@ import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
 import { SessionContinue } from "@/session/continue"
 import { ModelRouting } from "@/session/model-routing"
-import { configureModelsApiHeaders } from "@/plugin/model-headers"
+import {
+  authGenerationFromHeaders,
+  abortGenerationFromHeaders,
+  configureModelsApiHeaders,
+  requestAccount,
+} from "@/plugin/model-headers"
 import { SessionRunState } from "@/session/run-state"
 import { SessionCompaction } from "@/session/compaction"
 import { SessionRevert } from "@/session/revert"
@@ -628,7 +633,8 @@ export const SessionRoutes = lazy(() =>
       async (c) =>
         jsonRequest("SessionRoutes.abort", c, function* () {
           const svc = yield* SessionPrompt.Service
-          yield* svc.cancel(c.req.valid("param").sessionID)
+          const expected = abortGenerationFromHeaders(Object.fromEntries(c.req.raw.headers.entries()))
+          yield* svc.cancel(c.req.valid("param").sessionID, expected)
           return true
         }),
     )
@@ -1100,15 +1106,20 @@ export const SessionRoutes = lazy(() =>
         c.status(200)
         c.header("Content-Type", "application/json")
         return stream(c, async (stream) => {
-          configureModelsApiHeaders(Object.fromEntries(c.req.raw.headers.entries()))
+          const headers = Object.fromEntries(c.req.raw.headers.entries())
+          configureModelsApiHeaders(headers)
           const sessionID = c.req.valid("param").sessionID
           const body = c.req.valid("json")
           const msg = await runRequest(
             "SessionRoutes.prompt",
             c,
-            SessionPrompt.Service.use((svc) =>
-              svc.prompt({ ...body, sessionID } as unknown as SessionPrompt.PromptInput),
-            ),
+            Effect.gen(function* () {
+              const runState = yield* SessionRunState.Service
+              const generation = authGenerationFromHeaders(headers)
+              if (generation) yield* runState.recordGeneration(sessionID, generation, requestAccount(headers))
+              const svc = yield* SessionPrompt.Service
+              return yield* svc.prompt({ ...body, sessionID } as unknown as SessionPrompt.PromptInput)
+            }),
           )
           void stream.write(JSON.stringify(msg))
         })
@@ -1136,15 +1147,20 @@ export const SessionRoutes = lazy(() =>
       ),
       validator("json", zodObject(SessionPrompt.PromptInput).omit({ sessionID: true })),
       async (c) => {
-        configureModelsApiHeaders(Object.fromEntries(c.req.raw.headers.entries()))
+        const headers = Object.fromEntries(c.req.raw.headers.entries())
+        configureModelsApiHeaders(headers)
         const sessionID = c.req.valid("param").sessionID
         const body = c.req.valid("json")
         void runRequest(
           "SessionRoutes.prompt_async",
           c,
-          SessionPrompt.Service.use((svc) =>
-            svc.prompt({ ...body, sessionID } as unknown as SessionPrompt.PromptInput),
-          ),
+          Effect.gen(function* () {
+            const runState = yield* SessionRunState.Service
+            const generation = authGenerationFromHeaders(headers)
+            if (generation) yield* runState.recordGeneration(sessionID, generation, requestAccount(headers))
+            const svc = yield* SessionPrompt.Service
+            return yield* svc.prompt({ ...body, sessionID } as unknown as SessionPrompt.PromptInput)
+          }),
         ).catch((err) => {
           log.error("prompt_async failed", { sessionID, error: err })
           void Bus.publish(Session.Event.Error, {
@@ -1186,7 +1202,8 @@ export const SessionRoutes = lazy(() =>
         }),
       ),
       async (c) => {
-        configureModelsApiHeaders(Object.fromEntries(c.req.raw.headers.entries()))
+        const headers = Object.fromEntries(c.req.raw.headers.entries())
+        configureModelsApiHeaders(headers)
         const sessionID = c.req.valid("param").sessionID
         const result = await runRequest(
           "SessionRoutes.continue",
@@ -1194,6 +1211,15 @@ export const SessionRoutes = lazy(() =>
           Effect.gen(function* () {
             const session = yield* Session.Service
             yield* session.get(sessionID)
+            const runState = yield* SessionRunState.Service
+            const owner = yield* runState.taskOwner(sessionID)
+            const account = requestAccount(headers)
+            if (owner?.account && account && owner.account !== account)
+              return yield* Effect.fail(
+                new HTTPException(403, { res: Response.json({ message: "Session belongs to another account" }, { status: 403 }) }),
+              )
+            const generation = authGenerationFromHeaders(headers)
+            if (generation) yield* runState.recordGeneration(sessionID, generation, account)
             const messages = yield* session.messages({ sessionID })
             const last = messages.at(-1)
             if (!last) {

@@ -1,3 +1,4 @@
+import { getAuthGeneration } from "@/utils/auth-generation"
 import type { Model, Provider } from "@opencode-ai/sdk/v2/client"
 
 type Modality = keyof Model["capabilities"]["input"]
@@ -127,11 +128,13 @@ export function modelsApiHeaders() {
   const thirdToken = modelsApiThirdToken()
   const account = w3Account()
   const url = modelsApiUrl()
+  const generation = getAuthGeneration()
   return {
     ...(url ? { "x-opencode-models-api-source": "http", "x-opencode-models-api-url": url } : {}),
     ...(token ? { uiplustoken: token } : {}),
     ...(thirdToken ? { "X-Auth-Token": thirdToken } : {}),
     ...(account ? { "x-opencode-w3-account": account } : {}),
+    ...(generation > 0 ? { "x-opencode-auth-generation": String(generation) } : {}),
   }
 }
 
