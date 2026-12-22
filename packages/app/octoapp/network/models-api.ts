@@ -50,6 +50,7 @@ let latestModelsApi: ApiModels | undefined
 let publishedModelsSignature: string | undefined
 let authRevision = 0
 let inflightFetch: { key: string; promise: Promise<ApiModels> } | undefined
+let inflightRefresh: { key: string; promise: Promise<ApiModels> } | undefined
 const refreshModelsApiListeners = new Set<(models: ApiModels) => void | Promise<void>>()
 const AUTH_HEADER_KEYS = new Set(["uiplustoken", "x-auth-token"])
 type ModelsApiBridge = {
@@ -274,6 +275,7 @@ export function modelsApiAuthRevision() {
 export function invalidateModelsApiCache() {
   authRevision++
   inflightFetch = undefined
+  inflightRefresh = undefined
   latestModelsApi = undefined
   publishedModelsSignature = undefined
 }
@@ -302,16 +304,20 @@ async function fetchModelsApiWithSnapshot(snapshot: ModelsApiAuthSnapshot) {
   return withModelAuthHeaders(api, snapshot.token, snapshot.thirdToken)
 }
 
-export async function fetchModelsApi() {
-  const snapshot = modelsApiAuthSnapshot()
-  if (!snapshot.url) throw new Error("Models API URL is not configured")
-  const key = [
+function authSnapshotKey(snapshot: ModelsApiAuthSnapshot) {
+  return [
     snapshot.revision,
     snapshot.token,
     snapshot.thirdToken,
     snapshot.account,
     snapshot.url,
   ].join("\u0000")
+}
+
+export async function fetchModelsApi() {
+  const snapshot = modelsApiAuthSnapshot()
+  if (!snapshot.url) throw new Error("Models API URL is not configured")
+  const key = authSnapshotKey(snapshot)
   if (inflightFetch?.key === key) return inflightFetch.promise
   const promise = fetchModelsApiWithSnapshot(snapshot).finally(() => {
     if (inflightFetch?.promise === promise) inflightFetch = undefined
@@ -383,24 +389,50 @@ function modelsSignature(models: ApiModels) {
   return `${modelsConfigSignature(models)}|${authHeadersFingerprint(models)}`
 }
 
-export async function publishModelsApi(models: ApiModels, expectedRevision = authRevision) {
-  if (expectedRevision !== authRevision) return false
+export async function publishModelsApi(models: ApiModels, expectedSnapshot = modelsApiAuthSnapshot()) {
+  if (!sameAuthSnapshot(expectedSnapshot, modelsApiAuthSnapshot())) return false
   const signature = modelsSignature(models)
   if (signature !== publishedModelsSignature) {
     await Promise.all(Array.from(refreshModelsApiListeners, (listener) => listener(models)))
     // A failure above must leave the signature unset so the same catalog can retry.
-    if (expectedRevision !== authRevision) return false
+    if (!sameAuthSnapshot(expectedSnapshot, modelsApiAuthSnapshot())) return false
     publishedModelsSignature = signature
   }
   latestModelsApi = models
   return true
 }
 
+/**
+ * Singleflight for the whole refresh pipeline (fetch -> publish). Concurrent
+ * callers under the same auth/url snapshot share one network request and one publish.
+ */
 export async function refreshModelsApi() {
-  const revision = authRevision
-  const models = await fetchModelsApi()
-  if (!await publishModelsApi(models, revision)) throw new Error("模型目录请求已过期")
-  return models
+  const snapshot = modelsApiAuthSnapshot()
+  if (!snapshot.url) throw new Error("Models API URL is not configured")
+  const key = authSnapshotKey(snapshot)
+  if (inflightRefresh?.key === key) return inflightRefresh.promise
+  const task = (async () => {
+    const models = await fetchModelsApi()
+    if (!await publishModelsApi(models, snapshot)) throw new Error("模型目录请求已过期")
+    return models
+  })()
+  inflightRefresh = { key, promise: task }
+  void task.finally(() => {
+    // Only clear our own task; a logout/account switch may have already started a new one.
+    if (inflightRefresh?.promise === task) inflightRefresh = undefined
+  }).catch(() => {})
+  return task
+}
+
+/**
+ * Applies the latest same-account credentials to the already-published catalog
+ * before the full catalog refresh completes. This keeps request headers fresh
+ * even if the remote catalog request fails after a token renewal.
+ */
+export async function updateModelsApiAuth(token: string, thirdToken = modelsApiThirdToken()) {
+  if (!latestModelsApi || !token) return false
+  const next = withModelAuthHeaders(latestModelsApi, token, thirdToken)
+  return publishModelsApi(next)
 }
 
 export async function refreshRemoteModels() {

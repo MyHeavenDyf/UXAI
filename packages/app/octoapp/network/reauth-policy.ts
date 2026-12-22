@@ -105,6 +105,10 @@ function isFinitePositiveInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0
 }
 
+function isFiniteNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+}
+
 /** Reads the last confirmed policy, only when it belongs to the same login session. */
 export function readReauthPolicyCache(
   storage: KeyValueStorage,
@@ -122,7 +126,7 @@ export function readReauthPolicyCache(
       cache.identity !== identity ||
       cache.loginTimestamp !== loginTimestamp ||
       !isFinitePositiveInteger(cache.hours) ||
-      !isFinitePositiveInteger(cache.confirmedAt)
+      !isFiniteNonNegativeInteger(cache.confirmedAt)
     ) {
       return
     }
@@ -139,7 +143,7 @@ export function readReauthPolicyCache(
 
 export function writeReauthPolicyCache(storage: KeyValueStorage, cache: ReauthPolicyCache) {
   if (!cache.identity || !isFinitePositiveInteger(cache.loginTimestamp)) return
-  if (!isFinitePositiveInteger(cache.hours) || !isFinitePositiveInteger(cache.confirmedAt)) return
+  if (!isFinitePositiveInteger(cache.hours) || !isFiniteNonNegativeInteger(cache.confirmedAt)) return
   try {
     storage.setItem(REAUTH_POLICY_STORAGE_KEY, JSON.stringify(cache))
   } catch {
