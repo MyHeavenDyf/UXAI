@@ -583,6 +583,7 @@ registerIpcHandlers({
     return true
   },
   stopTokenExpirationCheck: () => {
+    cancelLogin()
     stopTokenExpirationCheck()
     stopTokenRefresh()
   },

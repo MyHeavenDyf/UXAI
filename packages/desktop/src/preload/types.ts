@@ -244,11 +244,17 @@ export type ElectronAPI = {
   startLogin: () => Promise<StartLoginResult>
   cancelLogin: () => Promise<boolean>
   onLoginOpened: (cb: (data: StartLoginResult) => void) => () => void
-  onLoginSuccess: (cb: (data: { uiplusToken: string; cookie: string; userInfo: LoginUserInfo }) => void) => () => void
+  onLoginSuccess: (cb: (data: {
+    loginCode: string
+    loginTimestamp: number
+    uiplusToken: string
+    cookie: string
+    userInfo: LoginUserInfo
+  }) => void) => () => void
   onLoginTimeout: (cb: (data: { message: string }) => void) => () => void
   onLoginPollError: (cb: (data: { message: string }) => void) => () => void
-  onTokenExpired: (cb: (data: { message: string }) => void) => () => void
-  onTokenRefreshed: (cb: (data: { uiplusToken: string }) => void) => () => void
+  onTokenExpired: (cb: (data: { message: string; previousToken: string }) => void) => () => void
+  onTokenRefreshed: (cb: (data: { uiplusToken: string; previousToken: string }) => void) => () => void
   onLoginExpiring: (cb: (data: { message: string }) => void) => () => void
   stopTokenExpirationCheck: () => void
   checkAuthReady: () => Promise<AuthStartupState>

@@ -2,10 +2,12 @@ import { Button } from "@opencode-ai/ui/button"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { showToast } from "@opencode-ai/ui/toast"
-import { createSignal, onCleanup, onMount } from "solid-js"
+import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js"
+import { useParams } from "@solidjs/router"
 import { fetchModelsApi, modelsApiToken, modelsApiUrl, publishModelsApi } from "@/network/models-api"
 import { reauthDeadline, reauthHours } from "@/network/reauth-policy"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { decode64 } from "@/utils/base64"
 import { notifyStudioLoginSuccess } from "@/pages/studio/studio-permission-store"
 import { clearAuth, setAuth, syncAuthFromLoginSuccess, type UserInfo } from "@/context/auth"
 
@@ -13,11 +15,17 @@ type LoginApi = {
   startLogin: () => Promise<{ loginCode: string; loginUrl: string }>
   cancelLogin: () => Promise<boolean>
   onLoginOpened: (cb: (data: { loginCode: string; loginUrl: string }) => void) => () => void
-  onLoginSuccess: (cb: (data: { uiplusToken: string; cookie: string; userInfo: UserInfo }) => void) => () => void
+  onLoginSuccess: (cb: (data: {
+    loginCode: string
+    loginTimestamp: number
+    uiplusToken: string
+    cookie: string
+    userInfo: UserInfo
+  }) => void) => () => void
   onLoginTimeout: (cb: (data: { message: string }) => void) => () => void
   onLoginPollError: (cb: (data: { message: string }) => void) => () => void
-  onTokenRefreshed: (cb: (data: { uiplusToken: string }) => void) => () => void
-  onTokenExpired: (cb: (data: { message: string }) => void) => () => void
+  onTokenRefreshed: (cb: (data: { uiplusToken: string; previousToken: string }) => void) => () => void
+  onTokenExpired: (cb: (data: { message: string; previousToken: string }) => void) => () => void
   onLoginExpiring: (cb: (data: { message: string }) => void) => () => void
   checkAuthReady: () => Promise<{ loginRequired: boolean; message?: string }>
 }
@@ -30,12 +38,16 @@ function loginApi() {
 
 export function DialogLogin(props: { onLogin: () => void }) {
   const [status, setStatus] = createSignal<"idle" | "logging-in" | "error">("idle")
+  let loginCode: string | undefined
 
   onMount(() => {
     if (!loginRequired) return
     const api = loginApi()
     const cleanups = [
       api?.onLoginSuccess?.((data) => {
+        if (!loginCode || loginCode !== data.loginCode) return
+        loginCode = undefined
+        localStorage.setItem("loginTimestamp", String(data.loginTimestamp))
         syncAuthFromLoginSuccess(data.uiplusToken, data.cookie, data.userInfo)
         setStatus("idle")
         notifyStudioLoginSuccess()
@@ -58,8 +70,11 @@ export function DialogLogin(props: { onLogin: () => void }) {
       setStatus("error")
       return
     }
+    loginCode = undefined
     setStatus("logging-in")
-    void api.startLogin().catch((error) => {
+    void api.startLogin().then((result) => {
+      loginCode = result.loginCode
+    }).catch((error) => {
       console.error("[AuthLogin] failed to start login", error)
       setStatus("error")
     })
@@ -92,6 +107,9 @@ export function DialogLogin(props: { onLogin: () => void }) {
 export function LoginController() {
   const dialog = useDialog()
   const sdk = useGlobalSDK()
+  const params = useParams()
+  const directory = () => decode64(params.dir) || undefined
+  const [loginPending, setLoginPending] = createSignal(false)
 
   onMount(() => {
     const api = loginApi()
@@ -104,18 +122,23 @@ export function LoginController() {
     const lifecycle = new AbortController()
     let revision = 0
     let deadline: number | undefined
+    let activeLoginTimestamp: number | undefined
     let warningSent = false
     let failures = 0
     let nextPoll: ReturnType<typeof setTimeout> | undefined
     let removeDismissBlocker: (() => void) | undefined
     let loginDialogID: string | undefined
-    const stopPolicy = () => {
+    const stopPolicyPoll = () => {
       revision++
-      deadline = undefined
-      warningSent = false
       failures = 0
       if (nextPoll) clearTimeout(nextPoll)
       nextPoll = undefined
+    }
+    const stopPolicy = () => {
+      stopPolicyPoll()
+      deadline = undefined
+      activeLoginTimestamp = undefined
+      warningSent = false
     }
     const showLocked = () => {
       if (loginDialogID && dialog.active?.id === loginDialogID) return
@@ -154,8 +177,13 @@ export function LoginController() {
     }
     const open = () => {
       stopPolicy()
-      showLocked()
+      setLoginPending(true)
     }
+    createEffect(() => {
+      if (!loginPending() || dialog.active?.dismissible === false) return
+      showLocked()
+      setLoginPending(false)
+    })
     const expire = () => {
       clearAuth()
       open()
@@ -170,22 +198,29 @@ export function LoginController() {
       }
     }
 
-    const readHealth = async (initial: boolean, providerIDs: string[]) => {
+    const readHealth = async (initial: boolean, providerIDs: string[], scope: string | undefined) => {
       if (!providerIDs.length) return []
-      const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(6_000)])
-      const client = sdk.createClient({ signal, throwOnError: true })
+      const clientFor = (timeout: number) => sdk.createClient({
+        directory: scope,
+        signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(timeout)]),
+        throwOnError: true,
+      })
       if (initial) {
         // 等待本轮探测完成。没有在限时内拿到结论的提供商按未知处理。
         const finished = new Set<string>()
         let onCompleted = () => {}
-        const off = sdk.event.listen(({ details }) => {
+        const off = sdk.event.listen(({ name, details }) => {
+          if (scope && name !== scope && name !== "global") return
           if (details.type !== "model.status.check.completed") return
           finished.add(details.properties.taskId)
           onCompleted()
         })
-        const probeSignal = AbortSignal.any([signal, AbortSignal.timeout(5_000)])
+        const probeSignal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(5_000)])
         try {
-          const result = await client.modelStatus.refresh({ modelStatusRefresh: { providerInstanceIds: providerIDs } })
+          const result = await clientFor(5_000).modelStatus.refresh({
+            directory: scope,
+            modelStatusRefresh: { providerInstanceIds: providerIDs },
+          })
           const tasks = result.data?.tasks ?? []
           await new Promise<void>((resolve) => {
             const done = () => {
@@ -205,55 +240,73 @@ export function LoginController() {
           off()
         }
       }
-      return client.modelStatus.list().then((result) => result.data?.enabled === false ? [] : (result.data?.models ?? []))
-        .catch(() => undefined)
+      const snapshot = await clientFor(6_000).modelStatus.list(scope ? { directory: scope } : undefined)
+      if (!snapshot.data) throw new Error("未获取到模型健康状态")
+      return snapshot.data.enabled === false ? [] : snapshot.data.models
     }
 
     const updatePolicy = async (initial: boolean, expected: number, loginTimestamp: number) => {
       const catalog = modelsApiUrl() ? await fetchModelsApi() : {}
       if (expected !== revision || lifecycle.signal.aborted || !modelsApiToken()) return false
-      const ids = Object.entries(catalog).flatMap(([id, provider]) => provider?.reauth_after_hours ? [id] : [])
-      const health = await readHealth(initial, ids)
+      await publishModelsApi(catalog)
       if (expected !== revision || lifecycle.signal.aborted || !modelsApiToken()) return false
-      const computed = reauthDeadline(loginTimestamp, reauthHours(catalog, health ?? []), hourMs)
+      const ids = Object.entries(catalog).flatMap(([id, provider]) => provider?.reauth_after_hours ? [id] : [])
+      const scope = directory()
+      const health = await readHealth(initial, ids, scope)
+      if (expected !== revision || lifecycle.signal.aborted || !modelsApiToken()) return false
+      if (scope !== directory()) throw new Error("模型健康检查期间工作目录已切换")
+      const computed = reauthDeadline(loginTimestamp, reauthHours(catalog, health), hourMs)
       if (computed !== deadline) warningSent = false
       deadline = computed
       checkDeadline()
       if (expected !== revision) return false
-      await publishModelsApi(catalog)
-      return expected === revision
+      return true
     }
     const schedulePoll = (expected: number, loginTimestamp: number) => {
       if (expected !== revision || lifecycle.signal.aborted) return
       const delay = Math.min(pollMs * 2 ** failures, 5 * 60_000) * (fast ? 1 : 0.9 + Math.random() * 0.2)
-      nextPoll = setTimeout(async () => {
+      nextPoll = setTimeout(() => {
         nextPoll = undefined
-        if (expected !== revision || !modelsApiToken()) return
-        try {
-          if (!await updatePolicy(false, expected, loginTimestamp)) return
-          failures = 0
-        } catch (error) {
-          failures = Math.min(failures + 1, 4)
-          console.warn("[AuthLogin] remote login policy refresh failed", error)
-        }
-        schedulePoll(expected, loginTimestamp)
+        void pollPolicy(expected, loginTimestamp)
       }, delay)
     }
+    async function pollPolicy(expected: number, loginTimestamp: number, probe = false) {
+      if (expected !== revision || lifecycle.signal.aborted || !modelsApiToken()) return
+      try {
+        if (!await updatePolicy(probe, expected, loginTimestamp)) return
+        failures = 0
+      } catch (error) {
+        if (expected !== revision || lifecycle.signal.aborted) return
+        failures = Math.min(failures + 1, 4)
+        console.warn("[AuthLogin] remote login policy refresh failed", error)
+      }
+      schedulePoll(expected, loginTimestamp)
+    }
+    createEffect(on(directory, () => {
+      const loginTimestamp = activeLoginTimestamp
+      if (loginTimestamp === undefined || !modelsApiToken()) return
+      // Keep enforcing the last confirmed deadline until the new directory can replace it.
+      stopPolicyPoll()
+      void pollPolicy(revision, loginTimestamp, true)
+    }, { defer: true }))
     function startCheck(validateToken: boolean) {
       stopPolicy()
       const expected = revision
       void checkStartup(validateToken, expected, 0)
     }
     async function checkStartup(validateToken: boolean, expected: number, attempt: number) {
+      let needsTokenValidation = validateToken
       try {
-        if (validateToken) {
+        if (needsTokenValidation) {
           const state = await api?.checkAuthReady?.()
           if (expected !== revision || lifecycle.signal.aborted) return
           if (state?.loginRequired) return expire()
+          needsTokenValidation = false
         }
         const loginTimestamp = Number(localStorage.getItem("loginTimestamp"))
         if (!modelsApiToken() || !Number.isSafeInteger(loginTimestamp) || loginTimestamp <= 0) return expire()
         if (!await updatePolicy(true, expected, loginTimestamp)) return
+        activeLoginTimestamp = loginTimestamp
         schedulePoll(expected, loginTimestamp)
       } catch (reason) {
         if (expected !== revision || lifecycle.signal.aborted) return
@@ -262,7 +315,7 @@ export function LoginController() {
         nextPoll = setTimeout(() => {
           nextPoll = undefined
           if (expected !== revision || lifecycle.signal.aborted) return
-          void checkStartup(validateToken, expected, attempt + 1)
+          void checkStartup(needsTokenValidation, expected, attempt + 1)
         }, delay)
       }
     }
@@ -270,10 +323,12 @@ export function LoginController() {
     window.openLogin = launcher
 
     const cleanups = [
-      api?.onTokenRefreshed?.(({ uiplusToken }) => {
-        if (uiplusToken) setAuth({ token: uiplusToken })
+      api?.onTokenRefreshed?.(({ uiplusToken, previousToken }) => {
+        if (uiplusToken && previousToken && modelsApiToken() === previousToken) setAuth({ token: uiplusToken })
       }),
-      api?.onTokenExpired?.(expire),
+      api?.onTokenExpired?.(({ previousToken }) => {
+        if (previousToken && modelsApiToken() === previousToken) expire()
+      }),
       api?.onLoginExpiring?.(({ message }) => showToast({ title: message })),
     ].filter((cleanup): cleanup is () => void => !!cleanup)
 

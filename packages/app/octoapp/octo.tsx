@@ -465,6 +465,7 @@ function RouterRoot(props: ParentProps<{ appChildren?: JSX.Element }>) {
     <SettingsProvider>
       <PermissionProvider>
         <LayoutProvider>
+          <LoginController />
           <PersonalAssistantRunner />
           <RouterInner appChildren={props.appChildren}>
             {props.children}
@@ -776,7 +777,6 @@ export function AppInterface(props: {
         <ServerKey>
           <QueryProvider>
             <GlobalSDKProvider>
-              <LoginController />
               <GlobalSyncProvider>
                 {/* jk-j60099994-replace-with-octo-4-start */}
                 {/* jk-j60099994-replace-with-octo-4-end */}

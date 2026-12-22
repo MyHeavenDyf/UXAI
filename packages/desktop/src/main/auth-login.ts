@@ -27,9 +27,12 @@ let pollingTimer: NodeJS.Timeout | undefined
 let tokenExpirationTimer: NodeJS.Timeout | undefined
 let tokenRefreshTimer: NodeJS.Timeout | undefined
 let currentLoginCode: string | undefined
+let loginAttempt = 0
 let currentUiplusToken: string | undefined
 let currentMainWindow: BrowserWindow | undefined
 let checkingToken = false
+let authGeneration = 0
+let startupCheckSequence = 0
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
@@ -102,6 +105,7 @@ async function checkLoginStatus(loginCode: string) {
 }
 
 export function cancelLogin() {
+  loginAttempt++
   pollingTimer && clearTimeout(pollingTimer)
   pollingTimer = undefined
   currentLoginCode = undefined
@@ -117,6 +121,7 @@ export function stopTokenExpirationCheck() {
 }
 
 export function stopTokenRefresh() {
+  authGeneration++
   if (tokenRefreshTimer) clearInterval(tokenRefreshTimer)
   tokenRefreshTimer = undefined
   currentUiplusToken = undefined
@@ -124,15 +129,20 @@ export function stopTokenRefresh() {
 }
 
 async function refreshToken() {
-  if (!currentUiplusToken || !currentMainWindow || currentMainWindow.isDestroyed()) return
+  const previousToken = currentUiplusToken
+  const mainWindow = currentMainWindow
+  const generation = authGeneration
+  if (!previousToken || !mainWindow || mainWindow.isDestroyed()) return
   const response = await net.fetch(authUrl("tokenRefresh"), {
-    headers: { accept: "application/json", uiplustoken: currentUiplusToken },
+    headers: { accept: "application/json", uiplustoken: previousToken },
+    signal: AbortSignal.timeout(8_000),
   })
+  if (generation !== authGeneration || previousToken !== currentUiplusToken || mainWindow.isDestroyed()) return
   if (!response.ok) throw new Error(`刷新登录凭证失败（${response.status}）`)
   const token = response.headers.get("uiplustoken")
   if (!token) return
   currentUiplusToken = token
-  currentMainWindow.webContents.send("auth:token-refreshed", { uiplusToken: token })
+  mainWindow.webContents.send("auth:token-refreshed", { uiplusToken: token, previousToken })
 }
 
 function startTokenRefresh(uiplusToken: string, mainWindow: BrowserWindow) {
@@ -144,10 +154,10 @@ function startTokenRefresh(uiplusToken: string, mainWindow: BrowserWindow) {
   }, tokenRefreshInterval)
 }
 
-function expireLogin(mainWindow: BrowserWindow, message: string) {
+function expireLogin(mainWindow: BrowserWindow, message: string, previousToken: string) {
   stopTokenExpirationCheck()
   stopTokenRefresh()
-  mainWindow.webContents.send("auth:token-expired", { message })
+  mainWindow.webContents.send("auth:token-expired", { message, previousToken })
 }
 
 async function tokenExpirationMessage(token: string) {
@@ -164,12 +174,13 @@ async function tokenExpirationMessage(token: string) {
 
 async function checkTokenExpiration(mainWindow: BrowserWindow) {
   const token = currentUiplusToken
+  const generation = authGeneration
   if (!token || checkingToken) return
   checkingToken = true
   try {
     const message = await tokenExpirationMessage(token)
-    if (message && currentUiplusToken === token && currentMainWindow === mainWindow && !mainWindow.isDestroyed()) {
-      expireLogin(mainWindow, message)
+    if (message && generation === authGeneration && currentUiplusToken === token && currentMainWindow === mainWindow && !mainWindow.isDestroyed()) {
+      expireLogin(mainWindow, message, token)
     }
   } finally {
     checkingToken = false
@@ -191,20 +202,34 @@ export async function checkAuthOnStartup(mainWindow: BrowserWindow) {
   if (!loginRequired) return { loginRequired: false }
   const configurationError = authConfigurationError()
   if (configurationError) return { loginRequired: true, message: configurationError }
-  const token = await mainWindow.webContents.executeJavaScript('localStorage.getItem("uiplusToken")') as unknown
+  const generation = authGeneration
+  const check = ++startupCheckSequence
+  const isCurrent = () => generation === authGeneration && check === startupCheckSequence && !mainWindow.isDestroyed()
+  const readLogin = () => mainWindow.webContents.executeJavaScript(
+    '({ token: localStorage.getItem("uiplusToken"), timestamp: localStorage.getItem("loginTimestamp") })',
+  ) as Promise<{ token: string | null; timestamp: string | null }>
+  const login = await readLogin()
+  if (!isCurrent()) return { loginRequired: false }
+  const token = login.token
   if (typeof token !== "string" || !token) {
     stopTokenExpirationCheck()
     stopTokenRefresh()
     return { loginRequired: true, message: "请先登录" }
   }
 
-  const loginTimestamp = Number(await mainWindow.webContents.executeJavaScript('localStorage.getItem("loginTimestamp")'))
+  const loginTimestamp = Number(login.timestamp)
   if (!Number.isSafeInteger(loginTimestamp) || loginTimestamp <= 0) {
     stopTokenExpirationCheck()
     stopTokenRefresh()
     return { loginRequired: true, message: "登录已过期，请重新登录" }
   }
+  const sameLogin = async () => {
+    if (!isCurrent()) return false
+    const current = await readLogin()
+    return isCurrent() && current.token === token && current.timestamp === login.timestamp
+  }
   const message = await tokenExpirationMessage(token)
+  if (!await sameLogin()) return { loginRequired: false }
   if (message) {
     stopTokenExpirationCheck()
     stopTokenRefresh()
@@ -215,49 +240,59 @@ export async function checkAuthOnStartup(mainWindow: BrowserWindow) {
     headers: { accept: "application/json", uiplustoken: token },
     signal: AbortSignal.timeout(8_000),
   }).catch(() => undefined)
+  if (!await sameLogin()) return { loginRequired: false }
   const activeToken = refresh?.ok ? (refresh.headers.get("uiplustoken") ?? token) : token
-  if (activeToken !== token) mainWindow.webContents.send("auth:token-refreshed", { uiplusToken: activeToken })
+  if (activeToken !== token) mainWindow.webContents.send("auth:token-refreshed", { uiplusToken: activeToken, previousToken: token })
   startTokenExpirationCheck(activeToken, mainWindow)
   startTokenRefresh(activeToken, mainWindow)
   return { loginRequired: false }
 }
 
-function pollLoginStatus(mainWindow: BrowserWindow, loginCode: string, startedAt: number) {
-  if (currentLoginCode !== loginCode) return
+function pollLoginStatus(mainWindow: BrowserWindow, loginCode: string, startedAt: number, attempt: number) {
+  const isCurrent = () => loginAttempt === attempt && currentLoginCode === loginCode && !mainWindow.isDestroyed()
+  if (!isCurrent()) return
   pollingTimer = setTimeout(() => {
+    if (!isCurrent()) return
     if (Date.now() - startedAt > loginTimeout) {
       cancelLogin()
       mainWindow.webContents.send("auth:login-timeout", { message: "登录已超时，请重试" })
       return
     }
-    void checkLoginStatus(loginCode).then(async (result) => {
-      if (currentLoginCode !== loginCode) return
+    void checkLoginStatus(loginCode).then((result) => {
+      if (!isCurrent()) return
       if (!result?.uiplusToken) {
-        pollLoginStatus(mainWindow, loginCode, startedAt)
+        pollLoginStatus(mainWindow, loginCode, startedAt, attempt)
         return
       }
       cancelLogin()
-      await mainWindow.webContents.executeJavaScript(`localStorage.setItem("loginTimestamp", ${JSON.stringify(String(Date.now()))})`)
-      mainWindow.webContents.send("auth:login-success", result)
+      mainWindow.webContents.send("auth:login-success", { ...result, loginCode, loginTimestamp: Date.now() })
       startTokenExpirationCheck(result.uiplusToken, mainWindow)
       startTokenRefresh(result.uiplusToken, mainWindow)
     }).catch((error) => {
+      if (!isCurrent()) return
       mainWindow.webContents.send("auth:login-poll-error", { message: errorMessage(error) })
-      pollLoginStatus(mainWindow, loginCode, startedAt)
+      pollLoginStatus(mainWindow, loginCode, startedAt, attempt)
     })
   }, pollingInterval)
 }
 
 export async function startLogin(mainWindow: BrowserWindow): Promise<StartLoginResult> {
+  authGeneration++
   cancelLogin()
+  const attempt = loginAttempt
+  const assertCurrent = () => {
+    if (attempt !== loginAttempt || mainWindow.isDestroyed()) throw new Error("登录已取消")
+  }
   const loginCode = await getLoginCode()
+  assertCurrent()
   const loginUrl = new URL(authUrl("loginPage"))
   loginUrl.searchParams.set("model", loginCode)
   loginUrl.searchParams.set("root", "sketch")
   loginUrl.searchParams.set("tip", "请在Octo Agent客户端开始使用")
   currentLoginCode = loginCode
   await shell.openExternal(loginUrl.href)
+  assertCurrent()
   mainWindow.webContents.send("auth:login-opened", { loginCode, loginUrl: loginUrl.href })
-  pollLoginStatus(mainWindow, loginCode, Date.now())
+  pollLoginStatus(mainWindow, loginCode, Date.now(), attempt)
   return { loginCode, loginUrl: loginUrl.href }
 }
