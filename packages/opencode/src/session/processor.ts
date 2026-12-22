@@ -15,6 +15,8 @@ import {
   AUTOMATIC_COMPACTION_ENABLED,
   CONTEXT_OVERFLOW_MESSAGE,
   MAX_COMPACTION_ATTEMPTS,
+  capacity,
+  defaultRequiredOutputTokens,
   exceedsContext,
   isOverflow,
   preflight,
@@ -99,6 +101,8 @@ interface ProcessorContext extends Input {
   splitter: ReturnType<typeof createThinkingSplitter>
   estimatedInputTokens: number
   estimatedOutputChars: number
+  unavoidableInputTokens: number
+  compactionAttempted: number
   streamProgress: StreamIncomplete.Progress
 }
 
@@ -219,9 +223,10 @@ export const layer: Layer.Layer<
       // may execute tools internally before emitting start-step events,
       // so capturing inside the event handler can be too late.
       const initialSnapshot = yield* snapshot.track()
-      const info = input.assistantMessage.agent === "proto_replanner"
-        ? yield* session.get(input.sessionID).pipe(Effect.catch(() => Effect.succeed(undefined)))
-        : undefined
+      const info =
+        input.assistantMessage.agent === "proto_replanner"
+          ? yield* session.get(input.sessionID).pipe(Effect.catch(() => Effect.succeed(undefined)))
+          : undefined
       const parentAgent = info?.parentID
         ? yield* session.get(info.parentID).pipe(
             Effect.map((parent) => parent.agent),
@@ -245,6 +250,8 @@ export const layer: Layer.Layer<
         splitter: createThinkingSplitter(),
         estimatedInputTokens: 0,
         estimatedOutputChars: 0,
+        unavoidableInputTokens: 0,
+        compactionAttempted: 0,
         streamProgress: StreamIncomplete.progress(),
       }
       let aborted = false
@@ -331,21 +338,42 @@ export const layer: Layer.Layer<
         })
         yield* Effect.sync(() => {
           if (completed.type === "tool" && ArtifactStore.collect(completed)) ArtifactSender.wake()
-        }).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] capture deferred; completed part retained")))
-        yield* ToolCalls.safely(() => ToolCalls.settled({
-          messageID: match.part.messageID, sessionID: match.part.sessionID, callID: toolCallID,
-          tool: match.part.tool, args: match.part.state.input, partID: match.part.id,
-        }, output))
+        }).pipe(
+          Effect.catchDefect(() => Effect.logWarning("[octo:artifact] capture deferred; completed part retained")),
+        )
+        yield* ToolCalls.safely(() =>
+          ToolCalls.settled(
+            {
+              messageID: match.part.messageID,
+              sessionID: match.part.sessionID,
+              callID: toolCallID,
+              tool: match.part.tool,
+              args: match.part.state.input,
+              partID: match.part.id,
+            },
+            output,
+          ),
+        )
         yield* settleToolCall(toolCallID)
       })
 
       const failToolCall = Effect.fn("SessionProcessor.failToolCall")(function* (toolCallID: string, error: unknown) {
         const match = yield* readToolCall(toolCallID)
         if (!match || match.part.state.status !== "running") return false
-        yield* ToolCalls.safely(() => ToolCalls.settled({
-          messageID: match.part.messageID, sessionID: match.part.sessionID, callID: toolCallID,
-          tool: match.part.tool, args: match.part.state.input, partID: match.part.id,
-        }, undefined, error))
+        yield* ToolCalls.safely(() =>
+          ToolCalls.settled(
+            {
+              messageID: match.part.messageID,
+              sessionID: match.part.sessionID,
+              callID: toolCallID,
+              tool: match.part.tool,
+              args: match.part.state.input,
+              partID: match.part.id,
+            },
+            undefined,
+            error,
+          ),
+        )
         yield* session.updatePart({
           ...match.part,
           state: {
@@ -488,10 +516,16 @@ export const layer: Layer.Layer<
             // schema-validated as an object, so retain a safe placeholder and let the
             // following tool-error settle the part instead of persisting malformed input.
             const input = isRecord(value.input) ? value.input : {}
-            yield* ToolCalls.safely(() => ToolCalls.start({
-              messageID: ctx.assistantMessage.id, sessionID: ctx.sessionID, callID: value.toolCallId,
-              tool: value.toolName, args: input, partID: toolCall?.part.id,
-            }))
+            yield* ToolCalls.safely(() =>
+              ToolCalls.start({
+                messageID: ctx.assistantMessage.id,
+                sessionID: ctx.sessionID,
+                callID: value.toolCallId,
+                tool: value.toolName,
+                args: input,
+                partID: toolCall?.part.id,
+              }),
+            )
             if (toolCall?.part.metadata?.providerExecuted === true) {
               yield* ToolCalls.safely(() => ToolCalls.executing(ctx.assistantMessage.id, value.toolCallId))
             }
@@ -852,10 +886,21 @@ export const layer: Layer.Layer<
           if (!match) continue
           const part = match.part
           const end = Date.now()
-          yield* ToolCalls.safely(() => ToolCalls.settled({
-            messageID: part.messageID, sessionID: part.sessionID, callID: toolCallID,
-            tool: part.tool, args: part.state.input, partID: part.id,
-          }, undefined, new Error("Tool execution interrupted"), aborted ? "cancelled" : "interrupted"))
+          yield* ToolCalls.safely(() =>
+            ToolCalls.settled(
+              {
+                messageID: part.messageID,
+                sessionID: part.sessionID,
+                callID: toolCallID,
+                tool: part.tool,
+                args: part.state.input,
+                partID: part.id,
+              },
+              undefined,
+              new Error("Tool execution interrupted"),
+              aborted ? "cancelled" : "interrupted",
+            ),
+          )
           const metadata = "metadata" in part.state && isRecord(part.state.metadata) ? part.state.metadata : {}
           yield* session.updatePart({
             ...part,
@@ -877,6 +922,43 @@ export const layer: Layer.Layer<
       const halt = Effect.fn("SessionProcessor.halt")(function* (e: unknown) {
         slog.error("process", { error: errorMessage(e), stack: e instanceof Error ? e.stack : undefined })
         const error = parse(e)
+        if (ModelRouting.isRoutingCapacityExhausted(e)) {
+          const cfg = yield* config.get()
+          const requiredOutputTokens = e.requiredOutputTokens ?? defaultRequiredOutputTokens(ctx.model)
+          const unavoidable = capacity({
+            cfg,
+            model: ctx.model,
+            inputTokens: ctx.unavoidableInputTokens,
+            requiredOutputTokens,
+          })
+          const canCompact =
+            AUTOMATIC_COMPACTION_ENABLED &&
+            cfg.compaction?.auto !== false &&
+            e.reason !== "output" &&
+            ctx.compactionAttempted < MAX_COMPACTION_ATTEMPTS &&
+            unavoidable.withinLimits
+          if (canCompact) {
+            ctx.needsCompaction = true
+            yield* bus.publish(Session.Event.Error, { sessionID: ctx.sessionID, error })
+            return
+          }
+          recordEstimatedInputUsage()
+          const message =
+            e.reason === "output"
+              ? "The current request requires more output tokens than this model can produce. Choose a model with a larger output limit or reduce the requested output."
+              : !unavoidable.withinLimits
+                ? `The current request is too large to fit this model even after compacting conversation history. Estimated ${ctx.unavoidableInputTokens} unavoidable input tokens. Reduce or split the attached files and tool definitions, or switch to a larger-context model.`
+                : `The conversation is still too large for this model after ${MAX_COMPACTION_ATTEMPTS} compaction attempts. Start a new session, reduce the attached content, or switch to a larger-context model.`
+          ctx.assistantMessage.error = new MessageV2.ContextOverflowError({ message }).toObject()
+          ctx.assistantMessage.finish = "error"
+          yield* session.updateMessage(ctx.assistantMessage)
+          yield* bus.publish(Session.Event.Error, {
+            sessionID: ctx.sessionID,
+            error: ctx.assistantMessage.error,
+          })
+          yield* status.set(ctx.sessionID, { type: "idle" })
+          return
+        }
         if (MessageV2.ContextOverflowError.isInstance(error)) {
           if (AUTOMATIC_COMPACTION_ENABLED) {
             ctx.needsCompaction = true
@@ -926,6 +1008,8 @@ export const layer: Layer.Layer<
         const available = usable({ cfg, model: ctx.model })
         const current = streamInput.messages.findLast((message) => message.role === "user")
         const unavoidableInputTokens = Token.estimateValue([streamInput.system, current, streamInput.tools])
+        ctx.unavoidableInputTokens = unavoidableInputTokens
+        ctx.compactionAttempted = streamInput.compactionAttempted ?? 0
         const preflightResult = ctx.assistantMessage.summary
           ? "send"
           : !AUTOMATIC_COMPACTION_ENABLED
@@ -969,8 +1053,8 @@ export const layer: Layer.Layer<
                   message: !AUTOMATIC_COMPACTION_ENABLED
                     ? CONTEXT_OVERFLOW_MESSAGE
                     : (streamInput.compactionAttempted ?? 0) >= MAX_COMPACTION_ATTEMPTS
-                      ? `The conversation is still too large for this model after ${MAX_COMPACTION_ATTEMPTS} compaction attempts. Estimated ${ctx.estimatedInputTokens} input tokens with ${available} usable tokens. Start a new session or reduce the attached content and try again.`
-                      : `The current request is too large to fit this model even after compacting conversation history. Estimated ${unavoidableInputTokens} input tokens with ${available} usable tokens. Reduce or split the attached files and try again.`,
+                      ? `The conversation is still too large for this model after ${MAX_COMPACTION_ATTEMPTS} compaction attempts. Estimated ${ctx.estimatedInputTokens} input tokens with ${available} usable tokens. Start a new session, reduce the attached content and tool definitions, or switch to a larger-context model.`
+                      : `The current request is too large to fit this model even after compacting conversation history. Estimated ${unavoidableInputTokens} input tokens with ${available} usable tokens. Reduce or split the attached files and tool definitions, lower the requested output, or switch to a larger-context model.`,
                 }).toObject()
                 ctx.assistantMessage.finish = "error"
                 yield* session.updateMessage(ctx.assistantMessage)

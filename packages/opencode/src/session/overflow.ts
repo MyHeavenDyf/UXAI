@@ -1,4 +1,5 @@
 import type { Config } from "@/config/config"
+import { ProviderTransform } from "@/provider/transform"
 import type { Provider } from "@/provider/provider"
 import type { MessageV2 } from "./message-v2"
 
@@ -7,12 +8,110 @@ const DESIGN_AGENTS = new Set(["octo_make", "octo_make_plan", "ict_pattern", "oc
 
 export const AUTOMATIC_COMPACTION_ENABLED = true
 export const CONTEXT_OVERFLOW_MESSAGE = "系统的单次处理能力已满。请点击“新建对话”重置上下文。"
+/** 旧路由把预选输出预算夹到 1K;保留这一语义作为未显式指定时的缺省输出下限。 */
+export const MINIMUM_OUTPUT_TOKENS = 1_024
 
 /** 单轮 loop(一次用户消息/手动 compact)内的自动压缩尝试上限:续跑轮回灌巨型工具输出
  * (如 skill 全量重读)的场景仍可再压 —— clip-only 必救且零请求;连续压 3 次仍超限说明
  * 压力落在不可压部分,此时诚实拒绝。循环安全兜底:no-op 分支全账核算(clip-only 救援/
  * 提纯止损计数/信号失真放行)+ prompt 侧 compaction_noop 防护。 */
 export const MAX_COMPACTION_ATTEMPTS = 3
+
+export type CapacityReason = "output" | "context" | "input" | "threshold"
+
+/**
+ * 单个候选的上下文预算。输入、必需输出、可调默认输出、压缩阈值和拒绝原因在同一条
+ * 纯函数里计算,预选、终检和压缩目标都复用这一结果,避免各层口径漂移。
+ */
+export type Capacity = {
+  inputTokens: number
+  requiredOutputTokens: number
+  defaultOutputTokens: number
+  effectiveOutputTokens: number
+  contextLimit: number
+  inputLimit: number
+  usableInputTokens: number
+  withinLimits: boolean
+  overflow: boolean
+  capacitySafe: boolean
+  reason?: CapacityReason
+}
+
+export function defaultOutputTokens(model: Provider.Model) {
+  return ProviderTransform.maxOutputTokens(model)
+}
+
+export function defaultRequiredOutputTokens(model: Provider.Model) {
+  return Math.min(defaultOutputTokens(model), MINIMUM_OUTPUT_TOKENS)
+}
+
+export function capacity(input: {
+  cfg?: Config.Info
+  model: Provider.Model
+  inputTokens: number
+  requiredOutputTokens?: number
+  /** 本轮实际将发送的输出上限;缺省使用候选自身默认上限。 */
+  outputTokens?: number
+  /** 终检使用固定实际参数,不能再静默缩减;预选/预检可调整默认输出。 */
+  fixedOutput?: boolean
+}): Capacity {
+  const defaultOutput = defaultOutputTokens(input.model)
+  const required = input.requiredOutputTokens ?? defaultRequiredOutputTokens(input.model)
+  const requested = input.outputTokens ?? defaultOutput
+  const fixed = input.fixedOutput === true
+  const context = input.model.limit.context
+  const contextKnown = context > 0
+  const inputLimit = input.model.limit.input ?? context
+  const outputLimit = input.model.limit.output
+  const outputKnown = outputLimit > 0
+  const usableInput = contextKnown ? usable({ cfg: input.cfg ?? ({} as Config.Info), model: input.model }) : 0
+  const overflow =
+    input.cfg !== undefined && input.cfg.compaction?.auto !== false && contextKnown && input.inputTokens >= usableInput
+
+  let effective = requested
+  let failure: Exclude<CapacityReason, "threshold"> | undefined
+  if (outputKnown && required > outputLimit) failure = "output"
+  if (!fixed && outputKnown) effective = Math.min(effective, outputLimit)
+  if (fixed && outputKnown && effective > outputLimit) failure ??= "output"
+  if (fixed && effective < required) failure ??= "output"
+
+  if (!fixed && contextKnown) {
+    // 默认输出可缩减到必需下限,但只有确实放不下时才缩减。
+    const room = context - input.inputTokens
+    if (room < effective) effective = Math.max(0, room)
+    if (effective < required) failure ??= "context"
+  }
+  if (fixed && contextKnown && input.inputTokens + effective > context) failure ??= "context"
+  if (inputLimit > 0 && input.inputTokens > inputLimit) failure ??= "input"
+
+  const withinLimits = failure === undefined
+  const reason: CapacityReason | undefined = failure ?? (overflow ? "threshold" : undefined)
+  return {
+    inputTokens: input.inputTokens,
+    requiredOutputTokens: required,
+    defaultOutputTokens: defaultOutput,
+    effectiveOutputTokens: effective,
+    contextLimit: context,
+    inputLimit,
+    usableInputTokens: usableInput,
+    withinLimits,
+    overflow,
+    capacitySafe: withinLimits && !overflow,
+    reason,
+  }
+}
+
+/**
+ * 压缩目标使用的输入预算:既要低于既有 85%/reserved 压缩线,也要给候选默认输出
+ * 留出空间,避免压缩后仍被输出预算挤爆或在终检反复判定无需压缩。
+ */
+export function usableWithOutput(input: { cfg: Config.Info; model: Provider.Model; outputTokens?: number }) {
+  const base = usable(input)
+  const context = input.model.limit.context
+  const output = input.outputTokens ?? defaultOutputTokens(input.model)
+  if (context <= 0 || output <= 0) return base
+  return Math.min(base, Math.max(0, context - output))
+}
 
 export function exceedsContext(input: { model: Provider.Model; input: number; agent?: string; parentAgent?: string }) {
   if (input.agent === "octo_insight") return false
@@ -47,19 +146,24 @@ export function preflight(input: {
   estimatedInput: number
   unavoidableInput: number
   compactionAttempted?: number
+  requiredOutputTokens?: number
 }) {
-  const full = isOverflow({
+  const requiredOutputTokens = input.requiredOutputTokens ?? defaultRequiredOutputTokens(input.model)
+  const full = capacity({
     cfg: input.cfg,
     model: input.model,
-    tokens: {
-      input: input.estimatedInput,
-      output: 0,
-      reasoning: 0,
-      cache: { read: 0, write: 0 },
-    },
+    inputTokens: input.estimatedInput,
+    requiredOutputTokens,
   })
-  if (!full) return "send" as const
+  if (full.capacitySafe) return "send" as const
+  if (input.cfg.compaction?.auto === false) return full.withinLimits ? ("send" as const) : ("reject" as const)
   if ((input.compactionAttempted ?? 0) >= MAX_COMPACTION_ATTEMPTS) return "reject" as const
-  if (input.unavoidableInput >= usable(input)) return "reject" as const
+  const unavoidable = capacity({
+    cfg: input.cfg,
+    model: input.model,
+    inputTokens: input.unavoidableInput,
+    requiredOutputTokens,
+  })
+  if (!unavoidable.withinLimits) return "reject" as const
   return "compact" as const
 }

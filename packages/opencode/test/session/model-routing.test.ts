@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { Schema } from "effect"
 import { ModelRouting } from "../../src/session/model-routing"
+import { capacity, preflight } from "../../src/session/overflow"
 import { ConfigModelRouting } from "../../src/config/model-routing"
 import { ProviderTest } from "../fake/provider"
 import { ModelID } from "../../src/provider/schema"
@@ -114,12 +115,7 @@ describe("Auto selection failure diagnostics", () => {
     suspectedSlow: false,
   })
   const diagnose = (models: Provider.Model[], candidates: string[]) =>
-    ModelRouting.diagnoseSelection(
-      models,
-      { ...req, candidates },
-      healthy,
-      new Set(),
-    ).counts
+    ModelRouting.diagnoseSelection(models, { ...req, candidates }, healthy, new Set()).counts
   const a = ProviderTest.model({ id: ModelID.make("a") })
   const b = ProviderTest.model({ id: ModelID.make("b") })
   const special = ProviderTest.model({ id: ModelID.make("vendor/model:v1@beta") })
@@ -161,7 +157,8 @@ describe("Auto health recovery classification", () => {
   test("only recoverable unknown health is waitable", () => {
     const health = (key: string) => {
       if (key.endsWith("::a")) return { ...healthy, availability: "unknown" as const, reasonCode: "CHECKING" as const }
-      if (key.endsWith("::b")) return { ...healthy, availability: "unknown" as const, reasonCode: "STATUS_UNKNOWN" as const }
+      if (key.endsWith("::b"))
+        return { ...healthy, availability: "unknown" as const, reasonCode: "STATUS_UNKNOWN" as const }
       return { ...healthy, availability: "unavailable" as const, reasonCode: "AUTH_FAILED" as const }
     }
     expect(ModelRouting.waitableKeys(models, req, health, new Set())).toEqual(["openai::a", "openai::b"])
@@ -189,9 +186,11 @@ describe("Auto hard filters and deterministic health tiers", () => {
   test("freshness and missing metrics keep stable order without disabling measured speeds", () => {
     expect(ranked([{ ...healthy, ttftMs: null }, healthy, healthy])[0].model.id).toBe(ModelID.make("b"))
     expect(
-      ranked([{ ...healthy, ttftMs: null }, { ...healthy, ttftMs: 200 }, { ...healthy, ttftMs: 50 }]).map(
-        (item) => item.model.id,
-      ),
+      ranked([
+        { ...healthy, ttftMs: null },
+        { ...healthy, ttftMs: 200 },
+        { ...healthy, ttftMs: 50 },
+      ]).map((item) => item.model.id),
     ).toEqual([ModelID.make("c"), ModelID.make("b"), ModelID.make("a")])
     expect(ranked(models.map(() => ({ ...healthy, performanceFresh: false })))[0].tier).toBe(1)
     expect(ranked(models.map(() => ({ ...healthy, ttftMs: null })))[0].model.id).toBe(ModelID.make("a"))
@@ -209,8 +208,7 @@ describe("Auto hard filters and deterministic health tiers", () => {
   })
   test("all green models without speed samples use stable session hashing", () => {
     const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
-    const run = (seed: string) =>
-      ModelRouting.rank(models, { ...req, seed }, () => missing, new Set())[0].model.id
+    const run = (seed: string) => ModelRouting.rank(models, { ...req, seed }, () => missing, new Set())[0].model.id
     expect(run("ses-hash-a")).toBe(run("ses-hash-a"))
     const seen = new Set(Array.from({ length: 32 }, (_, index) => run(`ses-hash-${index}`)))
     expect(seen.size).toBeGreaterThan(1)
@@ -249,19 +247,34 @@ describe("Auto hard filters and deterministic health tiers", () => {
     }
     expect(ModelRouting.rank(models, req, ttftOnly, new Set())[0].model.id).toBe(ModelID.make("b"))
   })
-  test("green models stay preferred over capacity-safe yellow; all-insufficient keeps health tiers", () => {
+  test("capacity-safe candidates beat health-green candidates that need compaction; both safe keeps green", () => {
     const cfg = {} as Config.Info
     const small = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 10_000, output: 8192 } })
     const large = ProviderTest.model({ id: ModelID.make("b"), limit: { context: 200_000, output: 8192 } })
     const health = (key: string) => (key.endsWith("::a") ? healthy : { ...healthy, availability: "busy" as const })
-    const req2 = { ...req, candidates: ["openai/a", "openai/b"], inputTokens: 9_000, tools: false }
+    // 8.5K 输入正好越过 A 的 85% 压缩线,但仍在 B 的直接发送范围内。
+    const req2 = { ...req, candidates: ["openai/a", "openai/b"], inputTokens: 8_500, tools: false }
     expect(ModelRouting.rank([small, large], req2, health, new Set(), undefined, undefined, cfg)[0].model.id).toBe(
-      ModelID.make("a"),
+      ModelID.make("b"),
     )
-    const greenUnsafe = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 200_000, output: 8192 } })
-    const yellowUnsafe = ProviderTest.model({ id: ModelID.make("b"), limit: { context: 300_000, output: 8192 } })
+    // 两者都能直接发送时,仍由既有健康/速度/偏好排序决定(绿灯 A 优先)。
+    expect(
+      ModelRouting.rank(
+        [small, large],
+        { ...req2, inputTokens: 8_000 },
+        health,
+        new Set(),
+        undefined,
+        undefined,
+        cfg,
+      )[0].model.id,
+    ).toBe(ModelID.make("a"))
+
+    // 所有候选都放不下时保留既有健康层级顺序。
+    const greenUnsafe = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 10_000, output: 8192 } })
+    const yellowUnsafe = ProviderTest.model({ id: ModelID.make("b"), limit: { context: 12_000, output: 8192 } })
     const health2 = (key: string) => (key.endsWith("::a") ? healthy : { ...healthy, availability: "busy" as const })
-    const reqAll = { ...req, candidates: ["openai/a", "openai/b"], inputTokens: 260_000, tools: false }
+    const reqAll = { ...req, candidates: ["openai/a", "openai/b"], inputTokens: 10_500, tools: false }
     expect(
       ModelRouting.rank([greenUnsafe, yellowUnsafe], reqAll, health2, new Set(), undefined, undefined, cfg)[0].model.id,
     ).toBe(ModelID.make("a"))
@@ -274,7 +287,7 @@ describe("Auto hard filters and deterministic health tiers", () => {
     const enabled = {} as Config.Info
     const disabled = { compaction: { auto: false } } as Config.Info
     expect(ModelRouting.rank([small, large], req2, health, new Set(), undefined, undefined, enabled)[0].model.id).toBe(
-      ModelID.make("a"),
+      ModelID.make("b"),
     )
     expect(ModelRouting.rank([small, large], req2, health, new Set(), undefined, undefined, disabled)[0].model.id).toBe(
       ModelID.make("b"),
@@ -301,8 +314,7 @@ describe("Auto hard filters and deterministic health tiers", () => {
       ...model,
       capabilities: { ...model.capabilities, reasoning: true },
     }))
-    const run = (seed: string) =>
-      ModelRouting.rank(reasoning, { ...req, seed }, () => missing, new Set())[0].model.id
+    const run = (seed: string) => ModelRouting.rank(reasoning, { ...req, seed }, () => missing, new Set())[0].model.id
     expect(run("reason-seed-a")).toBe(ModelID.make("a"))
     expect(run("reason-seed-b")).toBe(ModelID.make("a"))
   })
@@ -417,24 +429,27 @@ describe("Auto hard filters and deterministic health tiers", () => {
   })
   test("exploration excludes suspectedSlow/performanceSlow candidates and falls back when all are risky", () => {
     const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
-    const partial = (key: string) =>
-      key.endsWith("::c")
-        ? { ...missing, suspectedSlow: true }
-        : healthy
+    const partial = (key: string) => (key.endsWith("::c") ? { ...missing, suspectedSlow: true } : healthy)
     const partialOrder = (seed: string) => ModelRouting.rank(models, { ...req, seed }, partial, new Set())
     expect(partialOrder("exp-10")[0].model.id).toBe(ModelID.make("a"))
     // 全部正常候选缺样本时，哈希也不会落到有风险的 c。
-    const hashPool = (key: string) =>
-      key.endsWith("::c") ? { ...missing, performanceSlow: true } : missing
+    const hashPool = (key: string) => (key.endsWith("::c") ? { ...missing, performanceSlow: true } : missing)
     const winners = new Set(
-      Array.from({ length: 32 }, (_, index) =>
-        ModelRouting.rank(models, { ...req, seed: `risk-hash-${index}` }, hashPool, new Set())[0].model.id,
+      Array.from(
+        { length: 32 },
+        (_, index) =>
+          ModelRouting.rank(models, { ...req, seed: `risk-hash-${index}` }, hashPool, new Set())[0].model.id,
       ),
     )
     expect(winners.has(ModelID.make("c"))).toBe(false)
     expect(winners.size).toBeGreaterThan(1)
     // 全部候选存在风险时仍按现有正常排序兜底。
-    const allRisky = ModelRouting.rank(models, { ...req, seed: "all-risk" }, () => ({ ...missing, suspectedSlow: true }), new Set())
+    const allRisky = ModelRouting.rank(
+      models,
+      { ...req, seed: "all-risk" },
+      () => ({ ...missing, suspectedSlow: true }),
+      new Set(),
+    )
     expect(allRisky).toHaveLength(3)
     expect(allRisky[0].model.id).toBe(ModelID.make("a"))
   })
@@ -477,7 +492,12 @@ describe("Auto hard filters and deterministic health tiers", () => {
   })
   test("unknown health, missing candidates and models outside the visible list are excluded", () => {
     expect(ranked(models.map(() => ({ ...healthy, availability: "unknown" })))).toHaveLength(0)
-    expect(ranked(models.map(() => healthy), { ...req, candidates: undefined })).toHaveLength(0)
+    expect(
+      ranked(
+        models.map(() => healthy),
+        { ...req, candidates: undefined },
+      ),
+    ).toHaveLength(0)
     expect(
       ranked(
         models.map(() => healthy),
@@ -604,11 +624,19 @@ describe("Auto hard filters and deterministic health tiers", () => {
   })
 
   test("connection resets can recover without broadening auth, certificate, offline or cancel retries", () => {
-    const message = "Cannot connect to API: Client network socket disconnected before secure TLS connection was established"
+    const message =
+      "Cannot connect to API: Client network socket disconnected before secure TLS connection was established"
     expect(ModelRouting.recoverable({ name: "APIError", data: { message, isRetryable: true } })).toBe(true)
     for (const code of ["ECONNRESET", "UND_ERR_SOCKET", "ConnectionClosed"])
       expect(ModelRouting.recoverable(new Error("fetch failed", { cause: { code } }))).toBe(true)
-    for (const code of ["ENOTFOUND", "ENETUNREACH", "CERT_HAS_EXPIRED", "ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "DEPTH_ZERO_SELF_SIGNED_CERT"])
+    for (const code of [
+      "ENOTFOUND",
+      "ENETUNREACH",
+      "CERT_HAS_EXPIRED",
+      "ERR_TLS_CERT_ALTNAME_INVALID",
+      "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+      "DEPTH_ZERO_SELF_SIGNED_CERT",
+    ])
       expect(ModelRouting.recoverable({ message, code })).toBe(false)
     for (const statusCode of [400, 401, 402, 403, 404, 500])
       expect(ModelRouting.recoverable({ statusCode, message, cause: { code: "ECONNRESET" } })).toBe(false)
@@ -1559,43 +1587,29 @@ describe("Auto reasoning preference", () => {
   ) => ModelRouting.rank(list, requirements, health, new Set(), current)
 
   test("Off prefers an explicit off-capable model over thinking-only candidates", () => {
-    const list = [
-      reasoningModel("a", { high: {}, max: {} }),
-      reasoningModel("b", { none: {}, high: {} }),
-    ]
-    const health = (key: string) =>
-      key.endsWith("::a") ? { ...healthy, ttftMs: 10 } : { ...healthy, ttftMs: 500 }
+    const list = [reasoningModel("a", { high: {}, max: {} }), reasoningModel("b", { none: {}, high: {} })]
+    const health = (key: string) => (key.endsWith("::a") ? { ...healthy, ttftMs: 10 } : { ...healthy, ttftMs: 500 })
     expect(rankWith(list, reqWith("none"), health)[0].model.id).toBe(ModelID.make("b"))
   })
 
   test("Off prefers a non-reasoning model when no candidate has an off variant", () => {
-    const list = [
-      reasoningModel("a", { high: {}, max: {} }),
-      ProviderTest.model({ id: ModelID.make("b") }),
-    ]
+    const list = [reasoningModel("a", { high: {}, max: {} }), ProviderTest.model({ id: ModelID.make("b") })]
     expect(rankWith(list, reqWith("none"))[0].model.id).toBe(ModelID.make("b"))
   })
 
   test("Off keeps the request usable when every candidate can only think", () => {
     const list = [reasoningModel("a", { high: {}, max: {} }), reasoningModel("b", { high: {}, max: {} })]
-    expect(rankWith(list, reqWith("none")).map((item) => item.model.id)).toEqual([
-      ModelID.make("a"),
-      ModelID.make("b"),
-    ])
+    expect(rankWith(list, reqWith("none")).map((item) => item.model.id)).toEqual([ModelID.make("a"), ModelID.make("b")])
   })
 
   test("Off switches away from an affinity model that cannot disable thinking", () => {
-    const list = [
-      reasoningModel("a", { none: {}, high: {} }),
-      reasoningModel("b", { high: {}, max: {} }),
-    ]
+    const list = [reasoningModel("a", { none: {}, high: {} }), reasoningModel("b", { high: {}, max: {} })]
     expect(rankWith(list, reqWith("none"), () => healthy, "openai::b")[0].model.id).toBe(ModelID.make("a"))
   })
 
   test("ordinary variant matching stays behind health and speed affinity", () => {
     const list = [reasoningModel("a", { max: {} }), reasoningModel("b", { high: {} })]
-    const health = (key: string) =>
-      key.endsWith("::a") ? { ...healthy, ttftMs: 90 } : { ...healthy, ttftMs: 100 }
+    const health = (key: string) => (key.endsWith("::a") ? { ...healthy, ttftMs: 90 } : { ...healthy, ttftMs: 100 })
     expect(rankWith(list, reqWith("max"), health, "openai::b")[0].model.id).toBe(ModelID.make("b"))
   })
 
@@ -1621,10 +1635,10 @@ describe("Auto reasoning preference", () => {
     }
     expect(rankWith([imageCapable, imageIncapable], imageReq)[0].model.id).toBe(ModelID.make("a"))
     expect(
-      rankWith(
-        [ProviderTest.model({ id: ModelID.make("a"), limit: { context: 1000, output: 1000 } })],
-        { ...reqWith("none", ["openai/a"]), inputTokens: 2000 },
-      ),
+      rankWith([ProviderTest.model({ id: ModelID.make("a"), limit: { context: 1000, output: 1000 } })], {
+        ...reqWith("none", ["openai/a"]),
+        inputTokens: 2000,
+      }),
     ).toHaveLength(0)
   })
 
@@ -1676,10 +1690,7 @@ describe("Auto reasoning preference", () => {
   })
 
   test("explicit thinking prefers reasoning models over faster non-reasoning models", () => {
-    const list = [
-      reasoningModel("a", { low: {}, high: {}, max: {} }),
-      ProviderTest.model({ id: ModelID.make("b") }),
-    ]
+    const list = [reasoningModel("a", { low: {}, high: {}, max: {} }), ProviderTest.model({ id: ModelID.make("b") })]
     const health = (key: string) => (key.endsWith("::a") ? cold : healthy)
     expect(rankWith(list, reqWith("max"), health)[0].model.id).toBe(ModelID.make("a"))
     expect(rankWith(list, reqWith("high"), () => healthy)[0].model.id).toBe(ModelID.make("a"))
@@ -1687,10 +1698,7 @@ describe("Auto reasoning preference", () => {
   })
 
   test("explicit thinking breaks affinity from a non-reasoning current model", () => {
-    const list = [
-      reasoningModel("a", { low: {}, high: {}, max: {} }),
-      ProviderTest.model({ id: ModelID.make("b") }),
-    ]
+    const list = [reasoningModel("a", { low: {}, high: {}, max: {} }), ProviderTest.model({ id: ModelID.make("b") })]
     const health = (key: string) => (key.endsWith("::a") ? cold : healthy)
     expect(rankWith(list, reqWith("max"), health, "openai::b")[0].model.id).toBe(ModelID.make("a"))
   })
@@ -1773,5 +1781,96 @@ describe("Auto reasoning preference", () => {
     expect(high).toBe(ModelID.make("a"))
     const offAgain = rankWith(list, reqWith("none"), health, "openai::a")[0].model.id
     expect(offAgain).toBe(ModelID.make("a"))
+  })
+})
+
+describe("Auto capacity budgets", () => {
+  test("recomputes candidate default output and never carries A's 32K as B's requirement", () => {
+    const cfg = {} as Config.Info
+    const a = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 128_000, output: 32_000 } })
+    const b = ProviderTest.model({ id: ModelID.make("b"), limit: { context: 256_000, output: 16_000 } })
+    const base = {
+      ...req,
+      candidates: ["openai/a", "openai/b"],
+      inputTokens: 100_000,
+      tools: false,
+      outputTokens: 1_024,
+    }
+    const ranked = ModelRouting.rank([a, b], base, () => healthy, new Set(), undefined, undefined, cfg)
+    const first = ranked.find((item) => item.model.id === ModelID.make("a"))
+    const second = ranked.find((item) => item.model.id === ModelID.make("b"))
+    expect(first?.outputTokens).toBe(28_000)
+    expect(second?.outputTokens).toBe(16_000)
+    expect(ranked.every((item) => item.capacitySafe)).toBe(true)
+    expect(ranked.every((item) => item.outputTokens <= item.model.limit.context - base.inputTokens)).toBe(true)
+
+    const explicit = ModelRouting.rank(
+      [a, b],
+      { ...base, outputTokens: 32_000 },
+      () => healthy,
+      new Set(),
+      undefined,
+      undefined,
+      cfg,
+    )
+    expect(explicit.find((item) => item.model.id === ModelID.make("b"))).toBeUndefined()
+    expect(explicit.find((item) => item.model.id === ModelID.make("a"))?.capacitySafe).toBe(false)
+  })
+
+  test("direct-send yellow candidate wins over a green candidate that needs compaction", () => {
+    const cfg = {} as Config.Info
+    const a = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 128_000, output: 32_000 } })
+    const b = ProviderTest.model({ id: ModelID.make("b"), limit: { context: 256_000, output: 16_000 } })
+    const health = (key: string) => (key.endsWith("::a") ? healthy : { ...healthy, availability: "busy" as const })
+    const ranked = ModelRouting.rank(
+      [a, b],
+      { ...req, candidates: ["openai/a", "openai/b"], inputTokens: 110_000, tools: false },
+      health,
+      new Set(),
+      undefined,
+      undefined,
+      cfg,
+    )
+    expect(ranked[0].model.id).toBe(ModelID.make("b"))
+  })
+
+  test("unknown limits, input caps, reserved thresholds and exact boundaries share one budget", () => {
+    const cfg = {} as Config.Info
+    const unknown = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 0, output: 0 } })
+    const unknownBudget = capacity({ cfg, model: unknown, inputTokens: 500_000, requiredOutputTokens: 1_024 })
+    expect(unknownBudget.withinLimits).toBe(true)
+    expect(unknownBudget.capacitySafe).toBe(true)
+
+    const inputCapped = ProviderTest.model({
+      id: ModelID.make("a"),
+      limit: { context: 400_000, input: 200_000, output: 32_000 },
+    })
+    expect(capacity({ cfg, model: inputCapped, inputTokens: 200_000, requiredOutputTokens: 1_024 }).withinLimits).toBe(
+      true,
+    )
+    expect(capacity({ cfg, model: inputCapped, inputTokens: 200_001, requiredOutputTokens: 1_024 })).toMatchObject({
+      withinLimits: false,
+      reason: "input",
+    })
+
+    const reserved: Config.Info = { compaction: { reserved: 50_000 } } as Config.Info
+    const model = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 200_000, output: 32_000 } })
+    expect(capacity({ cfg: reserved, model, inputTokens: 149_999, requiredOutputTokens: 1_024 }).capacitySafe).toBe(
+      true,
+    )
+    expect(capacity({ cfg: reserved, model, inputTokens: 150_000, requiredOutputTokens: 1_024 })).toMatchObject({
+      withinLimits: true,
+      capacitySafe: false,
+      reason: "threshold",
+    })
+
+    const small = ProviderTest.model({ id: ModelID.make("c"), limit: { context: 100, output: 20 } })
+    expect(preflight({ cfg, model: small, estimatedInput: 80, unavoidableInput: 20 })).toBe("send")
+    expect(preflight({ cfg, model: small, estimatedInput: 81, unavoidableInput: 20 })).toBe("compact")
+    expect(
+      preflight({ cfg, model, estimatedInput: 180_000, unavoidableInput: 180_000, requiredOutputTokens: 32_000 }),
+    ).toBe("reject")
+    const disabled = { compaction: { auto: false } } as Config.Info
+    expect(preflight({ cfg: disabled, model: small, estimatedInput: 90, unavoidableInput: 20 })).toBe("reject")
   })
 })

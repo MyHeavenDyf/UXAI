@@ -767,7 +767,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       },
     )
   }, 30000)
-  test("final invalidation reselects using the latest output budget", async () => {
+  test("final invalidation shrinks candidate default output before switching to a larger model", async () => {
     state.handler = () => success()
     await project(
       async (input) => {
@@ -780,7 +780,12 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
             messages: [{ role: "user", content: "x".repeat(20_000) }],
           })
           expect(Exit.isSuccess(exit)).toBe(true)
-          expect(state.sends).toEqual(["c"])
+          // A 在最终系统提示词加入后容量超限;默认输出可缩减到候选自身窗口内,
+          // 因此按 attempted 顺序重选到 b,而不是把 A 的 8192 输出硬要求带给 c。
+          expect(state.sends).toEqual(["b"])
+          const maxTokens = state.bodies[0]?.max_tokens as number | undefined
+          expect(maxTokens).toBeGreaterThanOrEqual(1_024)
+          expect(maxTokens).toBeLessThan(8_192)
         } finally {
           ModelStatus.track.end("busy-c", "cancelled")
         }

@@ -1,13 +1,13 @@
 import { Effect } from "effect"
 import type { Config } from "@/config/config"
-import { ProviderTransform } from "@/provider/transform"
 import type { Provider } from "@/provider/provider"
 import { ModelStatus } from "@/model-status/manager"
 import { ModelKey } from "@/model-status/key"
 import { ModelStatusClassify } from "@/model-status/classify"
 import { InstanceState } from "@/effect/instance-state"
 import { Token } from "@/util/token"
-import { usable } from "./overflow"
+import { capacity, defaultRequiredOutputTokens } from "./overflow"
+import type { CapacityReason } from "./overflow"
 import { isOffVariant, isThinkingVariant, supportsThinking, supportsVariant } from "./model-variant"
 import type { LLM } from "./llm"
 import { StreamIncomplete } from "./stream-incomplete"
@@ -94,7 +94,9 @@ export function requirements(input: LLM.StreamInput): Requirements {
     modalities: modalities(input.messages),
     tools: Object.keys(input.tools).length > 0,
     inputTokens: Token.estimateValue([input.system, input.messages, input.tools]),
-    outputTokens: Math.min(ProviderTransform.maxOutputTokens(input.model), 1024),
+    // 明确要求/缺省下限。候选自身的默认输出由 capacity 按其窗口单独计算,
+    // 不能把当前模型(candidate A)的默认输出直接作为其他候选的硬要求。
+    outputTokens: defaultRequiredOutputTokens(input.model),
     npm: input.model.api.npm,
     candidates: input.user.model.candidates,
     variant: input.user.model.variant,
@@ -122,6 +124,9 @@ type Candidate = {
   ttftFallback: number | null
   capacitySafe: boolean
   usable: number
+  /** 本候选在本轮可实际使用的输出上限(已按窗口调整默认输出)。 */
+  outputTokens: number
+  capacityReason?: CapacityReason
   suspectedSlow: boolean
   variantSupported: boolean
   thinkingSupported: boolean
@@ -155,7 +160,13 @@ const WAITABLE_HEALTH_REASONS = new Set(["CHECKING", "STATUS_STALE", "STATUS_UNK
 
 type Structural =
   | { reject: RejectKind; reason: RoutingRejectReason }
-  | { key: string; capacitySafe: boolean; usableTokens: number }
+  | {
+      key: string
+      capacitySafe: boolean
+      usableTokens: number
+      outputTokens: number
+      capacityReason?: CapacityReason
+    }
 
 function structural(
   model: Provider.Model,
@@ -163,6 +174,7 @@ function structural(
   req: Requirements,
   eligible?: (key: string) => boolean,
   cfg?: Config.Info,
+  outputTokens?: number,
 ): Structural {
   if (!visible.has(`${model.providerID}/${model.id}`)) return { reject: "blocked", reason: "stateMissing" }
   const key = ModelKey.make(model.providerID, model.id)
@@ -178,19 +190,24 @@ function structural(
   // Catalog zero means unknown; keep the same output fallback and known limits as manual calls.
   if (model.limit.output > 0 && model.limit.output < req.outputTokens)
     return { reject: "invalid", reason: "capability" }
-  const contextLimit = model.limit.context
-  const inputLimit = model.limit.input ?? contextLimit
-  const withinLimits =
-    (contextLimit <= 0 || contextLimit >= req.inputTokens + req.outputTokens) &&
-    (inputLimit <= 0 || inputLimit >= req.inputTokens)
-  if (!cfg && !withinLimits) return { reject: "invalid", reason: "capability" }
-  const usableTokens = cfg && contextLimit > 0 ? usable({ cfg, model }) : contextLimit
-  const overflow =
-    cfg !== undefined &&
-    cfg.compaction?.auto !== false &&
-    contextLimit > 0 &&
-    req.inputTokens >= usableTokens
-  return { key, capacitySafe: withinLimits && !overflow, usableTokens }
+  const budget = capacity({
+    cfg,
+    model,
+    inputTokens: req.inputTokens,
+    requiredOutputTokens: req.outputTokens,
+    outputTokens,
+    fixedOutput: outputTokens !== undefined,
+  })
+  // 没有配置时仍按旧契约过滤硬超限;有配置时保留候选，让 processor 能区分
+  // “需要压缩的历史”与“固定内容已超限”并给出针对性原因。
+  if (!cfg && !budget.withinLimits) return { reject: "invalid", reason: "capability" }
+  return {
+    key,
+    capacitySafe: budget.capacitySafe,
+    usableTokens: cfg && model.limit.context > 0 ? budget.usableInputTokens : model.limit.context,
+    outputTokens: budget.effectiveOutputTokens,
+    capacityReason: budget.reason,
+  }
 }
 
 export function healthAccepted(h: Health) {
@@ -236,7 +253,13 @@ export class RoutingBlocked extends Error {
 }
 
 export class RoutingCapacityExhausted extends Error {
-  constructor(message = "Auto 候选模型上下文容量不足，无法发送，请压缩上下文或手动选择更大窗口模型") {
+  constructor(
+    message = "Auto 候选模型上下文容量不足，无法发送，请压缩上下文或手动选择更大窗口模型",
+    readonly reason?: CapacityReason,
+    readonly modelKey?: string,
+    /** 本轮实际失败时的输出预算(终检取实际参数,预选取要求下限)。 */
+    readonly requiredOutputTokens?: number,
+  ) {
     super(message)
     this.name = "ModelRoutingCapacityExhausted"
   }
@@ -279,18 +302,14 @@ function evaluate(
   health: (key: string) => Health,
   eligible?: (key: string) => boolean,
   cfg?: Config.Info,
+  outputTokens?: number,
 ): Evaluation {
-  const base = structural(model, visible, req, eligible, cfg)
+  const base = structural(model, visible, req, eligible, cfg, outputTokens)
   if ("reject" in base) return base
   const h = health(base.key)
   if (!healthAccepted(h)) return { reject: "invalid" }
   const fresh = h.performanceFresh && kind !== undefined && req.inputTokens <= 16_000 && !model.capabilities.reasoning
-  const baseTier =
-    h.availability === "available"
-      ? h.healthConfidence === "high" && fresh
-        ? 0
-        : 1
-      : 2
+  const baseTier = h.availability === "available" ? (h.healthConfidence === "high" && fresh ? 0 : 1) : 2
   const suspectedSlow = h.suspectedSlow === true || h.performanceSlow === true
   const tier = suspectedSlow && baseTier === 0 ? 1 : baseTier
   const ect =
@@ -309,6 +328,8 @@ function evaluate(
       ttftFallback,
       capacitySafe: base.capacitySafe,
       usable: base.usableTokens,
+      outputTokens: base.outputTokens,
+      capacityReason: base.capacityReason,
       suspectedSlow,
       variantSupported,
       thinkingSupported,
@@ -448,20 +469,11 @@ export function rank(
   const safe = candidates.filter((item) => item.capacitySafe)
   if (safeOnly && safe.length) return sortPool(safe, safe, true, current, req, kind, attempted)
   const green = candidates.filter((item) => item.tier < 2)
-  const greenSafe = green.filter((item) => item.capacitySafe)
-  const yellowSafe = candidates.filter((item) => item.tier === 2 && item.capacitySafe)
-  const compressible = cfg?.compaction?.auto !== false
-  const greenPool = greenSafe.length ? greenSafe : compressible ? green : []
-  const pool = greenPool.length
-    ? greenPool
-    : yellowSafe.length
-      ? yellowSafe
-      : greenSafe.length
-        ? greenSafe
-        : green.length
-          ? green
-          : candidates
-  return sortPool(pool, safe, pool.every((item) => item.capacitySafe), current, req, kind, attempted)
+  // 可直接发送的候选(包括健康黄灯)先按既有健康/速度/偏好排序;只有没有
+  // 可直接发送的候选时,才进入需要压缩或已不可压缩的回退池。
+  const safePool = safe.length > 0
+  const pool = safePool ? safe : green.length ? green : candidates
+  return sortPool(pool, safe, safePool, current, req, kind, attempted)
 }
 
 function sortPool(
@@ -485,7 +497,11 @@ function sortPool(
     (off ? variantRank(a) - variantRank(b) : 0) ||
     (thinking ? thinkingRank(a) - thinkingRank(b) : 0) ||
     speedRank(a) - speedRank(b) ||
-    (speedRank(a) === 0 ? (a.ect ?? 0) - (b.ect ?? 0) : speedRank(a) === 1 ? (a.ttftFallback ?? 0) - (b.ttftFallback ?? 0) : 0) ||
+    (speedRank(a) === 0
+      ? (a.ect ?? 0) - (b.ect ?? 0)
+      : speedRank(a) === 1
+        ? (a.ttftFallback ?? 0) - (b.ttftFallback ?? 0)
+        : 0) ||
     (off ? 0 : variantRank(a) - variantRank(b)) ||
     a.tier - b.tier ||
     a.key.localeCompare(b.key)
@@ -500,8 +516,7 @@ function sortPool(
     // Off 是明确的关闭思考意图：当前模型无法关闭时切换到可关闭的候选。
     const mustSwitchOff = off && !currentItem.variantSupported && winner?.variantSupported === true
     // 明确开启思考时，当前非推理模型应让位给可用的推理模型。
-    const mustSwitchThinking =
-      thinking && !currentItem.thinkingSupported && winner?.thinkingSupported === true
+    const mustSwitchThinking = thinking && !currentItem.thinkingSupported && winner?.thinkingSupported === true
     const credible = currentItem.ect !== null && winner.ect !== null
     const switchForSpeed =
       credible &&
@@ -552,9 +567,7 @@ export const select = (
         (key) => ModelStatus.routingEligible(key, ctx),
         cfg,
       )
-      return yield* Effect.fail(
-        new RoutingNoCandidates(diagnosis.waitable, snapshot.scope, diagnosis.counts),
-      )
+      return yield* Effect.fail(new RoutingNoCandidates(diagnosis.waitable, snapshot.scope, diagnosis.counts))
     }
     return { ...candidates[0], scope: snapshot.scope }
   })
@@ -565,6 +578,7 @@ export const validate = (
   req: Requirements,
   key: string,
   scope?: string,
+  outputTokens?: number,
 ) =>
   Effect.gen(function* () {
     if (cfg.modelRouting?.enabled === false || !provider.routingModels)
@@ -580,7 +594,7 @@ export const validate = (
     const eligible = (itemKey: string) => ModelStatus.routingEligible(itemKey, ctx)
     const model = snapshot.models.find((item) => ModelKey.make(item.providerID, item.id) === key)
     if (!model) return yield* Effect.fail(new RoutingBlocked())
-    const result = evaluate(model, visible, req, kind, health, eligible, cfg)
+    const result = evaluate(model, visible, req, kind, health, eligible, cfg, outputTokens)
     if ("reject" in result) {
       if (result.reject === "blocked") return yield* Effect.fail(new RoutingBlocked())
       return yield* Effect.fail(new RoutingInvalidated(undefined, req))
@@ -594,7 +608,14 @@ export const validate = (
       })
       if (safeExists)
         return yield* Effect.fail(new RoutingInvalidated("Auto 预选模型容量已不足，正在重新选择模型", req))
-      return yield* Effect.fail(new RoutingCapacityExhausted())
+      return yield* Effect.fail(
+        new RoutingCapacityExhausted(
+          undefined,
+          candidate.capacityReason,
+          `${candidate.model.providerID}::${encodeURIComponent(candidate.model.id)}`,
+          outputTokens ?? req.outputTokens,
+        ),
+      )
     }
     return { ...candidate, scope: snapshot.scope }
   })
@@ -685,10 +706,7 @@ export class Watchdog {
   }
 
   get pausedMs() {
-    return (
-      this.pausedTotal +
-      (this.pausedSince !== undefined ? Math.max(0, this.clock.now() - this.pausedSince) : 0)
-    )
+    return this.pausedTotal + (this.pausedSince !== undefined ? Math.max(0, this.clock.now() - this.pausedSince) : 0)
   }
 
   get phase() {

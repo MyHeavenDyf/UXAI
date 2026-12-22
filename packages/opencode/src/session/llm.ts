@@ -54,6 +54,8 @@ export type StreamInput = {
   /** Concrete model already chosen by the prompt preselect for this new task. */
   routingPinned?: string
   routingPinnedScope?: string
+  /** Auto 为本候选计算的实际输出上限,最终参数与容量终检必须一致。 */
+  routingOutputTokens?: number
   routingOnDispatched?: () => void
   onModelSelected?: (model: Provider.Model, variant?: string) => void
   onRoutingStatus?: (attempt?: number) => Effect.Effect<void>
@@ -286,6 +288,7 @@ const live: Layer.Layer<
         }
       }
 
+      const defaultMaxOutputTokens = input.routingOutputTokens ?? ProviderTransform.maxOutputTokens(input.model)
       const params = yield* plugin.trigger(
         "chat.params",
         {
@@ -301,7 +304,7 @@ const live: Layer.Layer<
             : undefined,
           topP: input.agent.topP ?? ProviderTransform.topP(input.model),
           topK: ProviderTransform.topK(input.model),
-          maxOutputTokens: ProviderTransform.maxOutputTokens(input.model),
+          maxOutputTokens: defaultMaxOutputTokens,
           options,
         },
       )
@@ -489,16 +492,19 @@ const live: Layer.Layer<
         : undefined
       if (input.routingAttempt) {
         const latest = yield* config.get()
-        const finalRequirements = {
-          ...ModelRouting.requirements({ ...input, messages, tools, system: isOpenaiOauth ? system : [] }),
-          outputTokens: params.maxOutputTokens ?? OUTPUT_TOKEN_MAX,
-        }
+        const finalRequirements = ModelRouting.requirements({
+          ...input,
+          messages,
+          tools,
+          system: isOpenaiOauth ? system : [],
+        })
         yield* ModelRouting.validate(
           provider,
           latest,
           finalRequirements,
           `${input.model.providerID}::${encodeURIComponent(input.model.id)}`,
           input.routingAttempt.scope,
+          params.maxOutputTokens ?? defaultMaxOutputTokens,
         )
         input.routingAttempt.assert()
         input.routingAttempt.start()
@@ -857,6 +863,7 @@ const live: Layer.Layer<
                     retries: 0,
                     routingAttempt: watchdog,
                     routingVariant: effectiveVariant ?? null,
+                    routingOutputTokens: selected.outputTokens,
                     routingOnDispatched: () => {
                       sent += 1
                     },
