@@ -133,6 +133,8 @@ export function start(
     const statusService: SessionStatus.Interface | undefined =
       services.status ??
       Option.getOrUndefined(yield* Effect.serviceOption(SessionStatus.Service))
+    // 缺权威服务时忙闲只能靠事件集合,worker 启动窗口内已在流式生成的会话会被漏标:必须留痕
+    if (!statusService) log.warn("memory worker: authoritative session status unavailable, falling back to bus events")
     // 会话忙闲状态:由 bus 的 session.status 事件维护(无权威服务时的兜底)。自动续提/定时提取执行前复检,
     // 流式生成中的会话不读取未完成消息、不提前推进游标(等下一个 idle 事件再触发)
     const busySessions = new Set<string>()
