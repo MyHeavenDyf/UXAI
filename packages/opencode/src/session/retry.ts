@@ -30,6 +30,8 @@ export const RETRY_MAX_DELAY = 2_147_483_647 // max 32-bit signed integer for se
 export const RETRY_MAX_RETRIES = 5
 /** Stream-incomplete retries are bounded separately; the generic 5x backoff can wait too long. */
 export const STREAM_INCOMPLETE_MAX_RETRIES = 2
+/** Empty-success-response recovery is a new, tightly bounded attempt. */
+export const EMPTY_RESPONSE_MAX_RETRIES = 1
 
 const RETRYABLE_MESSAGE_PATTERNS = [
   /429|500|502|503|504|524/i,
@@ -90,9 +92,15 @@ export function retryable(error: Err, provider: string) {
   if (MessageV2.StreamIncompleteError.isInstance(error)) return { message: error.data.message }
   if (MessageV2.APIError.isInstance(error)) {
     const status = error.data.statusCode
+    const category = error.data.metadata?.failureCategory
+    const recoverableResponse = category === "empty_response" || category === "connection_reset"
+    // Client/stream/SDK failures and unknown 2xx response-processing failures are
+    // not proven upstream failures: never retry or fail over on them.
+    if (category && !recoverableResponse) return undefined
     // 5xx errors are transient server failures and should always be retried,
     // even when the provider SDK doesn't explicitly mark them as retryable.
     if (
+      !recoverableResponse &&
       !error.data.isRetryable &&
       !(status !== undefined && status >= 500) &&
       !matchesRetryableMessage(error.data.message) &&
@@ -200,7 +208,9 @@ export function policy(opts: {
         return Cause.done(meta.attempt)
       const limit = MessageV2.StreamIncompleteError.isInstance(error)
         ? STREAM_INCOMPLETE_MAX_RETRIES
-        : RETRY_MAX_RETRIES
+        : MessageV2.APIError.isInstance(error) && error.data.metadata?.failureCategory === "empty_response"
+          ? EMPTY_RESPONSE_MAX_RETRIES
+          : RETRY_MAX_RETRIES
       if (meta.attempt > limit) return Cause.done(meta.attempt)
       return Effect.gen(function* () {
         const wait = delay(meta.attempt, MessageV2.APIError.isInstance(error) ? error : undefined)

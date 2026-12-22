@@ -511,11 +511,29 @@ const live: Layer.Layer<
           } catch {
             // Diagnostics must not affect the original error handling.
           }
+          const responseFailure = ProviderError.isResponseProcessingFailure(event.error)
           if (input.routingAttempt) {
-            l.error("auto stream error")
+            // Response-processing failures are logged once with the actual
+            // recovery decision in the Auto catch site below.
+            if (!responseFailure) l.error("auto stream error", { error: event.error })
             return
           }
           if (reported) return
+          if (responseFailure) {
+            // The processor owns main requests and logs with attempt/decision
+            // context; only auxiliary streams need the diagnostic here.
+            if (!input.modelRequest) {
+              ProviderError.logResponseProcessingFailure(event.error, {
+                sessionID: input.sessionID,
+                messageID: input.trackingMessageID,
+                providerID: input.model.providerID,
+                modelID: input.model.id,
+                routingMode: "manual",
+                recoveryDecision: "none",
+              })
+            }
+            return
+          }
           l.error("stream error", {
             error: event,
           })
@@ -626,6 +644,7 @@ const live: Layer.Layer<
             let open = true
             let failureRecorded = false
             let firstToken = false
+            let finishSeen = false
             const performanceRequirements = ModelRouting.requirements(input)
             const performanceKind = ModelRouting.speedKind(performanceRequirements.modalities)
             const performanceEligible =
@@ -709,6 +728,7 @@ const live: Layer.Layer<
               Stream.tap((event) =>
                 Effect.sync(() => {
                   const type = (event as { type?: string }).type
+                  if (type === "finish") finishSeen = true
                   if (type === "tool-call") {
                     usedTools = true
                     ModelStatus.track.tool(requestID)
@@ -731,7 +751,10 @@ const live: Layer.Layer<
               Stream.onExit((exit) =>
                 Effect.sync(() => {
                   if (Exit.isSuccess(exit)) {
-                    if (!failureRecorded) close("success")
+                    // A stream that ends without a finish event is not a valid
+                    // model success. Leave health untouched rather than turning
+                    // an early consumer stop (user cancellation) into a failure.
+                    if (!failureRecorded && finishSeen) close("success")
                     return
                   }
                   // 中断（取消 / 提前结束）由 scope finalizer 收敛为 cancelled。
@@ -767,6 +790,7 @@ const live: Layer.Layer<
             let incomplete: StreamIncomplete.Observation | undefined
             let incompleteOutcome: StreamIncomplete.Outcome | undefined
             let finishSeen = false
+            let emptyResponseRetries = 0
             const attempt = (spent: number): Stream.Stream<Event, unknown> =>
               Stream.unwrap(
                 Effect.gen(function* () {
@@ -886,6 +910,12 @@ const live: Layer.Layer<
                       const error = Cause.squash(cause)
                       const elapsed = performance.now() - started
                       const consumed = spent + elapsed
+                      const responseFailure = ProviderError.responseProcessingFailure(error)
+                      const recoverable = ModelRouting.recoverable(error)
+                      const failoverDisabled = settings?.failoverEnabled === false
+                      const budgetExhausted = sent >= 3 || consumed >= budget
+                      const emptyExhausted =
+                        responseFailure?.category === "empty_response" && emptyResponseRetries >= 1
                       if (ProviderError.isStreamIncomplete(error)) {
                         incomplete = {
                           sessionID: input.sessionID,
@@ -929,6 +959,35 @@ const live: Layer.Layer<
                         pausedMs: watchdog.pausedMs,
                         committed: watchdog.committed,
                       })
+                      if (responseFailure) {
+                        const decision = Cause.hasInterrupts(cause)
+                          ? "cancelled"
+                          : watchdog.committed
+                            ? "blocked_progress"
+                            : error instanceof ModelRouting.RoutingInvalidated
+                              ? "reselect"
+                              : failoverDisabled
+                                ? "failover_disabled"
+                                : !recoverable
+                                  ? "not_recoverable"
+                                  : emptyExhausted
+                                    ? "empty_response_exhausted"
+                                    : budgetExhausted
+                                      ? "failover_exhausted"
+                                      : "failover"
+                        ProviderError.logResponseProcessingFailure(error, {
+                          sessionID: input.sessionID,
+                          messageID: input.trackingMessageID,
+                          requestID: input.modelRequest?.requestID,
+                          providerID: selected.model.providerID,
+                          modelID: selected.model.id,
+                          routingMode: "auto",
+                          attempt: attempted.size,
+                          elapsedMs: elapsed,
+                          firstChunkReceived: watchdog.progress.firstContent,
+                          recoveryDecision: decision,
+                        })
+                      }
                       // Interrupts, committed parts and executed tools never enter a new attempt.
                       if (Cause.hasInterrupts(cause) || watchdog.committed) return Stream.failCause(cause)
                       if (error instanceof ModelRouting.RoutingInvalidated) {
@@ -938,8 +997,11 @@ const live: Layer.Layer<
                         if (error.requirements) req = error.requirements
                         return attempt(consumed)
                       }
-                      if (settings?.failoverEnabled === false || !ModelRouting.recoverable(error))
-                        return Stream.failCause(cause)
+                      if (settings?.failoverEnabled === false || !recoverable) return Stream.failCause(cause)
+                      if (responseFailure) {
+                        if (emptyExhausted || budgetExhausted) return Stream.failCause(cause)
+                        if (responseFailure.category === "empty_response") emptyResponseRetries += 1
+                      }
                       return attempt(consumed)
                     }),
                   )

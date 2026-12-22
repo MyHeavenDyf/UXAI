@@ -535,6 +535,7 @@ function recordFailure(
 ): void {
   const now = Date.now()
   const modelKey = ModelKey.make(providerID, modelID)
+  if (classification.kind === "client_stream" || classification.kind === "sdk_error") return
 
   if (classification.kind === "definitive") {
     if (classification.scope === "model") {
@@ -573,7 +574,7 @@ function recordFailure(
     applyHealth(state, modelKey, { ...base, status: "degraded", errorCode: "PROVIDER_BUSY", errorMessage: message })
     return
   }
-  if (classification.kind === "stream_incomplete") {
+  if (classification.kind === "stream_incomplete" || classification.kind === "empty_response") {
     const failures = base.consecutiveFailures + 1
     const status =
       failures >= state.config.unavailableThreshold
@@ -585,7 +586,7 @@ function recordFailure(
       ...base,
       status,
       consecutiveFailures: failures,
-      errorCode: "STREAM_INCOMPLETE",
+      errorCode: classification.kind === "empty_response" ? "PROVIDER_ERROR_TRANSIENT" : "STREAM_INCOMPLETE",
       errorMessage: message,
     })
     return
@@ -707,6 +708,7 @@ export const track = {
     const extracted = ModelStatusClassify.extract(error)
     const classification = ModelStatusClassify.classify(extracted)
     if (classification.kind === "ignore") return
+    if (classification.kind === "client_stream" || classification.kind === "sdk_error") return
     const observed = failedRequests.get(requestID)?.get(entry.modelKey)
     const definitive = classification.kind === "definitive"
     if (observed === "definitive") return

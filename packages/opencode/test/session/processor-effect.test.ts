@@ -24,7 +24,7 @@ import { Global } from "@opencode-ai/core/global"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { provideTmpdirServer } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
-import { raw, reply, TestLLMServer } from "../lib/llm-server"
+import { httpError, raw, reply, TestLLMServer } from "../lib/llm-server"
 import { InvalidResponseDataError, modelMessageSchema, tool, jsonSchema } from "ai"
 import z from "zod"
 import { begin as beginArtifactTurn } from "../../src/tracking/store"
@@ -1565,6 +1565,116 @@ const findStreamIncompleteLog = (sessionID: SessionID) =>
     }
     return undefined
   })
+
+const findResponseProcessingLog = (sessionID: SessionID) =>
+  Effect.gen(function* () {
+    const deadline = Date.now() + 2000
+    while (Date.now() < deadline) {
+      for (const file of new Bun.Glob("*.log").scanSync(Global.Path.log)) {
+        const log = yield* Effect.promise(() => Bun.file(path.join(Global.Path.log, file)).text())
+        const line = log
+          .split("\n")
+          .find(
+            (entry) =>
+              entry.includes("provider.response_processing_failed") &&
+              entry.includes(`sessionID=${sessionID}`),
+          )
+        if (line) return line
+      }
+      yield* Effect.sleep("20 millis")
+    }
+    return undefined
+  })
+
+it.live("empty successful responses retry the same manual model once and recover", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(httpError(204, {}), reply().text("recovered").stop())
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(streamIncompleteInput(parent, msg, chat.id, mdl))
+        const texts = MessageV2.parts(msg.id).filter((part): part is MessageV2.TextPart => part.type === "text")
+
+        expect(value).toBe("continue")
+        expect(yield* llm.calls).toBe(2)
+        expect(texts.map((part) => part.text)).toEqual(["recovered"])
+        expect(handle.message.error).toBeUndefined()
+        expect(handle.message.finish).toBe("stop")
+        expect(ModelStatus.health(`${ref.providerID}::${ref.modelID}`)?.consecutiveFailures).toBe(0)
+
+        const line = yield* findResponseProcessingLog(chat.id)
+        expect(line).toBeDefined()
+        expect(line).toContain("failureCategory=empty_response")
+        expect(line).toContain("recoveryDecision=retry")
+        expect(line).toContain("routingMode=manual")
+        expect(line).toContain("causeName=AI_EmptyResponseBodyError")
+        expect(line).not.toContain("recovered")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+it.live("empty successful responses only get one extra manual retry and keep the real error", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(httpError(204, {}), httpError(204, {}), httpError(204, {}))
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(streamIncompleteInput(parent, msg, chat.id, mdl))
+
+        expect(value).toBe("stop")
+        expect(yield* llm.calls).toBe(2)
+        const error = handle.message.error?.data as Record<string, any> | undefined
+        expect(handle.message.error?.name).toBe("APIError")
+        expect(error?.message).toBe("模型服务未返回有效内容，请重试或切换模型。")
+        expect(error?.statusCode).toBe(204)
+        expect(error?.metadata?.failureCategory).toBe("empty_response")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+it.live("an error after committed output is not replayed", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(reply().text("partial").streamError(new Error("socket hang up")))
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(streamIncompleteInput(parent, msg, chat.id, mdl))
+        const texts = MessageV2.parts(msg.id).filter((part): part is MessageV2.TextPart => part.type === "text")
+
+        expect(value).toBe("stop")
+        expect(yield* llm.calls).toBe(1)
+        expect(texts.map((part) => part.text)).toEqual(["partial"])
+        expect(handle.message.error).toBeDefined()
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
 
 it.live("stream incomplete before first content retries and recovers without duplicate output", () =>
   provideTmpdirServer(

@@ -1,8 +1,263 @@
 import { APICallError } from "ai"
-import { ModelStatusClassify } from "@/model-status/classify"
+import { ModelStatusClassify, type ErrorInput } from "@/model-status/classify"
+import { Redact } from "@/model-status/redact"
 import { STATUS_CODES } from "http"
 import { iife } from "@/util/iife"
 import type { ProviderID } from "./schema"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "provider" })
+
+export const RESPONSE_PROCESSING_FAILED_EVENT = "provider.response_processing_failed"
+export const RESPONSE_PROCESSING_FAILURE_MESSAGE = "Failed to process successful response"
+
+export type ResponseFailureCategory =
+  | "empty_response"
+  | "connection_reset"
+  | "client_stream"
+  | "sdk_error"
+  | "timeout"
+  | "unknown"
+
+export type ResponseFailure = {
+  category: ResponseFailureCategory
+  extracted: ErrorInput
+  classification: ModelStatusClassify.Classification
+}
+
+export type CauseSummary = {
+  name?: string
+  message?: string
+  code?: string
+}
+
+export type ResponseDiagnosticContext = {
+  sessionID?: string
+  messageID?: string
+  requestID?: string
+  fetchSeq?: number
+  providerID?: string
+  modelID?: string
+  routingMode?: string
+  attempt?: number
+  statusCode?: number
+  contentType?: string
+  contentLength?: string
+  bodyPresent?: boolean
+  bodyUsed?: boolean
+  bodyLocked?: boolean
+  firstChunkReceived?: boolean
+  receivedBytes?: number
+  elapsedMs?: number
+  recoveryDecision?: string
+}
+
+const responseFailureMessage = (category: ResponseFailureCategory) => {
+  switch (category) {
+    case "empty_response":
+      return "模型服务未返回有效内容，请重试或切换模型。"
+    case "connection_reset":
+      return "模型服务连接中断，请稍后重试。"
+    case "client_stream":
+      return "模型响应读取失败，请重试。若持续出现，请反馈问题。"
+    default:
+      return "模型响应处理失败，请重试或切换模型。"
+  }
+}
+
+export function responseFailureUserMessage(category: ResponseFailureCategory) {
+  return responseFailureMessage(category)
+}
+
+export function isResponseFailureRecoverable(category: ResponseFailureCategory) {
+  return category === "empty_response" || category === "connection_reset"
+}
+
+const FAILURE_CATEGORIES = new Set<ResponseFailureCategory>([
+  "empty_response",
+  "connection_reset",
+  "client_stream",
+  "sdk_error",
+  "timeout",
+  "unknown",
+])
+
+function metadataCategory(error: unknown): ResponseFailureCategory | undefined {
+  if (!error || typeof error !== "object") return undefined
+  try {
+    const value = error as { data?: { metadata?: Record<string, unknown> }; metadata?: Record<string, unknown> }
+    const metadata = value.data?.metadata ?? value.metadata
+    const category = metadata?.failureCategory
+    if (typeof category === "string" && FAILURE_CATEGORIES.has(category as ResponseFailureCategory)) {
+      return category as ResponseFailureCategory
+    }
+  } catch {}
+  return undefined
+}
+
+function firstCode(input: ErrorInput | undefined): string | undefined {
+  if (!input) return undefined
+  if (typeof input.code === "string" && input.code) return input.code
+  return firstCode(input.cause)
+}
+
+export function causeSummary(error: unknown): CauseSummary | undefined {
+  try {
+    const cause = ModelStatusClassify.extract(error).cause
+    if (!cause) return undefined
+    const message = cause.message === undefined ? undefined : Redact.text(cause.message)
+    const code = firstCode(cause)
+    if (!cause.name && !message && !code) return undefined
+    return {
+      ...(cause.name ? { name: cause.name } : {}),
+      ...(message ? { message } : {}),
+      ...(code ? { code } : {}),
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Detect only response-body handling failures. Ordinary HTTP/provider errors keep
+ * their existing classification, retry and user-facing message.
+ */
+export function responseProcessingFailure(error: unknown): ResponseFailure | undefined {
+  try {
+    const known = metadataCategory(error)
+    const extracted = ModelStatusClassify.extract(error)
+    const classification = ModelStatusClassify.classify(extracted)
+    if (classification.kind === "stream_incomplete") return undefined
+    const wrapper = extracted.message === RESPONSE_PROCESSING_FAILURE_MESSAGE
+    const direct =
+      classification.kind === "empty_response" ||
+      classification.kind === "client_stream" ||
+      classification.kind === "sdk_error"
+    if (!known && !wrapper && !direct) return undefined
+    const category: ResponseFailureCategory =
+      known ??
+      (classification.kind === "empty_response"
+        ? "empty_response"
+        : classification.kind === "client_stream"
+          ? "client_stream"
+          : classification.kind === "sdk_error"
+            ? "sdk_error"
+            : classification.kind === "network" && ModelStatusClassify.isConnectionReset(extracted)
+              ? "connection_reset"
+              : classification.kind === "timeout"
+                ? "timeout"
+                : "unknown")
+    return { category, extracted, classification }
+  } catch {
+    return undefined
+  }
+}
+
+export function isResponseProcessingFailure(error: unknown) {
+  return responseProcessingFailure(error) !== undefined
+}
+
+export function responseFailureCategory(error: unknown) {
+  return responseProcessingFailure(error)?.category
+}
+
+function failureMetadata(error: unknown, failure: ResponseFailure): Record<string, string> {
+  const metadata: Record<string, string> = {}
+  const cause = causeSummary(error)
+  if (cause?.name) metadata.causeName = cause.name
+  if (cause?.message) metadata.causeMessage = cause.message
+  if (cause?.code) metadata.causeCode = cause.code
+  if (failure.extracted.name) metadata.errorName = failure.extracted.name
+  const errorMessage = Redact.text(failure.extracted.message)
+  if (errorMessage) metadata.errorMessage = errorMessage
+  metadata.failureCategory = failure.category
+  return metadata
+}
+
+export function responseFailureMetadata(error: unknown): Record<string, string> | undefined {
+  const failure = responseProcessingFailure(error)
+  if (!failure) return undefined
+  return failureMetadata(error, failure)
+}
+
+function causeMetadata(error: unknown): Record<string, string> | undefined {
+  const cause = causeSummary(error)
+  if (!cause) return undefined
+  const metadata: Record<string, string> = {}
+  if (cause.name) metadata.causeName = cause.name
+  if (cause.message) metadata.causeMessage = cause.message
+  if (cause.code) metadata.causeCode = cause.code
+  return metadata
+}
+
+/** Build a bounded, redacted diagnostic payload without reading the response body. */
+export function responseProcessingDiagnostic(
+  error: unknown,
+  context: ResponseDiagnosticContext = {},
+): Record<string, unknown> | undefined {
+  try {
+    const failure = responseProcessingFailure(error)
+    if (!failure) return undefined
+    const extracted = failure.extracted
+    const cause = causeSummary(error)
+    const headers = extracted.responseHeaders
+    const header = (name: string) => {
+      if (!headers) return undefined
+      return Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1]
+    }
+    const payload: Record<string, unknown> = {}
+    const add = (key: string, value: unknown) => {
+      if (value !== undefined && value !== null && value !== "") payload[key] = value
+    }
+    add("sessionID", context.sessionID)
+    add("messageID", context.messageID)
+    add("requestID", context.requestID)
+    add("fetchSeq", context.fetchSeq)
+    add("providerID", context.providerID)
+    add("modelID", context.modelID)
+    add("routingMode", context.routingMode)
+    add("attempt", context.attempt)
+    add("statusCode", context.statusCode ?? extracted.statusCode)
+    add("contentType", context.contentType ?? header("content-type"))
+    add("contentLength", context.contentLength ?? header("content-length"))
+    add(
+      "bodyPresent",
+      context.bodyPresent ?? (extracted.responseBody !== undefined ? true : undefined),
+    )
+    add("bodyUsed", context.bodyUsed)
+    add("bodyLocked", context.bodyLocked)
+    add("firstChunkReceived", context.firstChunkReceived)
+    add("receivedBytes", context.receivedBytes)
+    add("elapsedMs", context.elapsedMs)
+    add("errorName", extracted.name)
+    add("errorMessage", Redact.text(extracted.message))
+    add("causeName", cause?.name)
+    add("causeMessage", cause?.message)
+    add("causeCode", cause?.code)
+    add("failureCategory", failure.category)
+    add("recoveryDecision", context.recoveryDecision)
+    return payload
+  } catch {
+    return undefined
+  }
+}
+
+const loggedFailures = new WeakSet<object>()
+
+export function logResponseProcessingFailure(error: unknown, context: ResponseDiagnosticContext = {}) {
+  try {
+    if (!responseProcessingFailure(error)) return
+    if (error && typeof error === "object") {
+      if (loggedFailures.has(error)) return
+      loggedFailures.add(error)
+    }
+    const payload = responseProcessingDiagnostic(error, context)
+    if (!payload) return
+    log.error(RESPONSE_PROCESSING_FAILED_EVENT, payload)
+  } catch {
+    // Diagnostics must never replace the original error.
+  }
+}
 
 /** One classification source for Provider, session errors and model status. */
 export function isStreamIncomplete(error: unknown) {
@@ -209,7 +464,28 @@ export function parseAPICallError(input: { providerID: ProviderID; error: APICal
     }
   }
 
-  const metadata = input.error.url ? { url: input.error.url } : undefined
+  const failure = responseProcessingFailure(input.error)
+  if (failure) {
+    const metadata = {
+      ...(input.error.url ? { url: Redact.url(input.error.url) } : {}),
+      ...failureMetadata(input.error, failure),
+    }
+    return {
+      type: "api_error",
+      message: responseFailureMessage(failure.category),
+      statusCode: input.error.statusCode,
+      isRetryable: isResponseFailureRecoverable(failure.category),
+      responseHeaders: input.error.responseHeaders,
+      responseBody: input.error.responseBody,
+      metadata,
+    }
+  }
+
+  const cause = causeMetadata(input.error)
+  const metadata = {
+    ...(input.error.url ? { url: Redact.url(input.error.url) } : {}),
+    ...(cause ?? {}),
+  }
   return {
     type: "api_error",
     message: m,
@@ -217,7 +493,7 @@ export function parseAPICallError(input: { providerID: ProviderID; error: APICal
     isRetryable: input.providerID.startsWith("openai") ? isOpenAiErrorRetryable(input.error) : input.error.isRetryable,
     responseHeaders: input.error.responseHeaders,
     responseBody: input.error.responseBody,
-    metadata,
+    metadata: Object.keys(metadata).length ? metadata : undefined,
   }
 }
 

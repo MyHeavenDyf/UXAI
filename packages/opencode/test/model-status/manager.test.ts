@@ -266,6 +266,58 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("empty response failures never become success or speed samples", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("empty-response", { speedKind: "text", performanceEligible: true })
+      ModelStatus.track.attemptFailed("empty-response", {
+        name: "AI_APICallError",
+        message: "Failed to process successful response",
+        statusCode: 200,
+        cause: { name: "AI_EmptyResponseBodyError", message: "Empty response body" },
+      })
+      ModelStatus.track.end("empty-response", "failed")
+
+      const health = ModelStatus.health(KEY)
+      expect(health?.consecutiveFailures).toBe(1)
+      expect(health?.status).not.toBe("healthy")
+      expect(ModelStatus.get(KEY)?.speed).toBe("unknown")
+      expect(ModelStatus.peek(directory)?.speed.get(KEY)).toBeUndefined()
+    })
+  })
+
+  test("client stream and SDK response errors do not lower model health", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("healthy-request")
+      ModelStatus.track.firstToken("healthy-request", 100)
+      ModelStatus.track.end("healthy-request", "success")
+      expect(ModelStatus.health(KEY)?.status).toBe("healthy")
+
+      const failures = [
+        {
+          name: "AI_APICallError",
+          message: "Failed to process successful response",
+          statusCode: 200,
+          cause: { name: "TypeError", message: "ReadableStream is locked" },
+        },
+        {
+          name: "AI_APICallError",
+          message: "Failed to process successful response",
+          statusCode: 200,
+          cause: { name: "TypeError", message: "Cannot read properties of undefined (reading 'pipeThrough')" },
+        },
+      ]
+      for (const [index, error] of failures.entries()) {
+        begin(`client-${index}`)
+        ModelStatus.track.attemptFailed(`client-${index}`, error)
+        ModelStatus.track.end(`client-${index}`, "failed")
+        expect(ModelStatus.health(KEY)?.status).toBe("healthy")
+        expect(ModelStatus.health(KEY)?.consecutiveFailures).toBe(0)
+      }
+    })
+  })
+
   test("separate logical requests still escalate", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])

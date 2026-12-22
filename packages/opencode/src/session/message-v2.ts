@@ -1454,6 +1454,17 @@ export function fromError(
         },
         { cause: e },
       ).toObject()
+    case ProviderError.isResponseProcessingFailure(e): {
+      const failure = ProviderError.responseProcessingFailure(e)!
+      return new APIError(
+        {
+          message: ProviderError.responseFailureUserMessage(failure.category),
+          isRetryable: ProviderError.isResponseFailureRecoverable(failure.category),
+          metadata: ProviderError.responseFailureMetadata(e),
+        },
+        { cause: e },
+      ).toObject()
+    }
     case e instanceof Error:
       return new NamedError.Unknown({ message: errorMessage(e) }, { cause: e }).toObject()
     default:

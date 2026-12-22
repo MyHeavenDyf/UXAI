@@ -636,10 +636,19 @@ export function recoverable(error: unknown) {
   if (extracted.aborted) return false
   const classification = ModelStatusClassify.classify(extracted)
   if (classification.kind === "ignore" || classification.kind === "definitive") return false
-  if (classification.kind === "stream_incomplete") return true
+  if (classification.kind === "client_stream" || classification.kind === "sdk_error") return false
+  if (classification.kind === "empty_response" || classification.kind === "stream_incomplete") return true
   if (/content[_ -]?(filter|policy)|safety|refusal/i.test(`${extracted.name ?? ""} ${extracted.message ?? ""}`))
     return false
-  if (extracted.statusCode !== undefined) return [429, 502, 503, 504].includes(extracted.statusCode)
+  if (extracted.statusCode !== undefined) {
+    // A 2xx wrapper can still hold an explicit recoverable transport failure in
+    // its cause. Do not let statusCode=200 hide it, and do not broaden this to
+    // arbitrary 2xx processing failures.
+    if (extracted.statusCode >= 200 && extracted.statusCode < 300) {
+      return classification.kind === "network" && ModelStatusClassify.isConnectionReset(extracted)
+    }
+    return [429, 502, 503, 504].includes(extracted.statusCode)
+  }
   return ModelStatusClassify.isConnectionReset(extracted)
 }
 

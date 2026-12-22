@@ -603,6 +603,33 @@ describe("Auto hard filters and deterministic health tiers", () => {
     ).toBe(false)
   })
 
+  test("2xx response-processing causes recover only when the underlying failure is explicitly recoverable", () => {
+    const wrapper = (cause?: unknown, statusCode = 200) => ({
+      name: "AI_APICallError",
+      message: "Failed to process successful response",
+      statusCode,
+      cause,
+    })
+    expect(
+      ModelRouting.recoverable(wrapper({ name: "AI_EmptyResponseBodyError", message: "Empty response body" })),
+    ).toBe(true)
+    expect(
+      ModelRouting.recoverable(wrapper({ name: "AI_EmptyResponseBodyError", message: "Empty response body" }, 204)),
+    ).toBe(true)
+    expect(ModelRouting.recoverable(wrapper({ code: "ECONNRESET", message: "socket closed" }))).toBe(true)
+    expect(ModelRouting.recoverable(wrapper({ code: "UND_ERR_SOCKET", message: "socket closed" }))).toBe(true)
+    expect(ModelRouting.recoverable(wrapper({ code: "ENOTFOUND", message: "dns failed" }))).toBe(false)
+    expect(ModelRouting.recoverable(wrapper({ name: "TypeError", message: "ReadableStream is locked" }))).toBe(false)
+    expect(ModelRouting.recoverable(wrapper({ name: "TypeError", message: "Body is unusable" }))).toBe(false)
+    expect(
+      ModelRouting.recoverable(wrapper({ name: "TypeError", message: "Cannot read properties of undefined (reading 'pipeThrough')" })),
+    ).toBe(false)
+    expect(ModelRouting.recoverable(wrapper({ message: "something odd happened" }))).toBe(false)
+    expect(ModelRouting.recoverable(wrapper(undefined))).toBe(false)
+    expect(ModelRouting.recoverable({ statusCode: 200, message: "unknown 200" })).toBe(false)
+    expect(ModelRouting.recoverable({ statusCode: 204, message: "ok but empty" })).toBe(true)
+  })
+
   test("connection resets can recover without broadening auth, certificate, offline or cancel retries", () => {
     const message = "Cannot connect to API: Client network socket disconnected before secure TLS connection was established"
     expect(ModelRouting.recoverable({ name: "APIError", data: { message, isRetryable: true } })).toBe(true)

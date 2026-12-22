@@ -146,6 +146,39 @@ describe("session.retry.delay", () => {
     }),
   )
 
+  it.effect("stops empty-success-response retries after one extra attempt", () =>
+    Effect.gen(function* () {
+      let attempts = 0
+      const error = MessageV2.APIError.Schema.parse(
+        new MessageV2.APIError({
+          message: "模型服务未返回有效内容，请重试或切换模型。",
+          isRetryable: true,
+          metadata: { failureCategory: "empty_response" },
+        }).toObject(),
+      )
+      const fiber = yield* Effect.forkChild(
+        Effect.retry(
+          Effect.suspend(() => {
+            attempts += 1
+            return Effect.fail(error)
+          }),
+          SessionRetry.policy({
+            provider: "test",
+            parse: (input) => MessageV2.APIError.Schema.parse(input),
+            set: () => Effect.void,
+          }),
+        ).pipe(Effect.exit),
+      )
+      for (let i = 0; i < 10; i++) {
+        yield* Effect.yieldNow
+        yield* TestClock.adjust("1 minute")
+      }
+      const result = yield* Fiber.join(fiber)
+      expect(attempts).toBe(SessionRetry.EMPTY_RESPONSE_MAX_RETRIES + 1)
+      expect(Exit.isFailure(result)).toBe(true)
+    }),
+  )
+
   it.effect("keeps the generic retry limit for ordinary provider errors", () =>
     Effect.gen(function* () {
       let attempts = 0
@@ -175,6 +208,29 @@ describe("session.retry.delay", () => {
 })
 
 describe("session.retry.retryable", () => {
+  test("retries an empty successful response but not client stream failures", () => {
+    const empty = MessageV2.APIError.Schema.parse(
+      new MessageV2.APIError({
+        message: "模型服务未返回有效内容，请重试或切换模型。",
+        isRetryable: true,
+        metadata: { failureCategory: "empty_response" },
+      }).toObject(),
+    )
+    expect(SessionRetry.retryable(empty, retryProvider)).toEqual({
+      message: "模型服务未返回有效内容，请重试或切换模型。",
+    })
+    for (const failureCategory of ["client_stream", "sdk_error", "unknown"]) {
+      const blocked = MessageV2.APIError.Schema.parse(
+        new MessageV2.APIError({
+          message: "模型响应处理失败，请重试或切换模型。",
+          isRetryable: true,
+          metadata: { failureCategory },
+        }).toObject(),
+      )
+      expect(SessionRetry.retryable(blocked, retryProvider)).toBeUndefined()
+    }
+  })
+
   test("maps too_many_requests json messages", () => {
     const error = wrap(JSON.stringify({ type: "error", error: { type: "too_many_requests" } }))
     expect(SessionRetry.retryable(error, retryProvider)).toEqual({ message: "Too Many Requests" })

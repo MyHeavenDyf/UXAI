@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import fuzzysort from "fuzzysort"
 import { Config } from "@/config/config"
 import { mapValues, mergeDeep, omit, pickBy, sortBy } from "remeda"
-import { NoSuchModelError, type Provider as SDK } from "ai"
+import { APICallError, EmptyResponseBodyError, NoSuchModelError, type Provider as SDK } from "ai"
 import * as Log from "@opencode-ai/core/util/log"
 import { Npm } from "@opencode-ai/core/npm"
 import { Hash } from "@opencode-ai/core/util/hash"
@@ -32,6 +32,7 @@ import { BusEvent } from "@/bus/bus-event"
 import * as ProviderTransform from "./transform"
 import { ModelID, ProviderID } from "./schema"
 import { AuthError } from "@/session/message"
+import { Redact } from "@/model-status/redact"
 import {
   modelRequestBody,
   modelsApiCatalog,
@@ -63,12 +64,12 @@ function describeAbortReason(sig: any): string {
   const r = sig.reason
   if (r instanceof Error) {
     const causeStr = r.cause instanceof Error ? ` (cause: ${r.cause.name}: ${r.cause.message})` : ""
-    return `${r.name}: ${r.message}${causeStr}`
+    return Redact.text(`${r.name}: ${r.message}${causeStr}`) ?? `${r.name}: ${r.message}${causeStr}`
   }
   try {
-    return JSON.stringify(r).slice(0, 500)
+    return Redact.text(JSON.stringify(r)) ?? String(r).slice(0, 500)
   } catch {
-    return String(r).slice(0, 500)
+    return Redact.text(String(r)) ?? String(r).slice(0, 500)
   }
 }
 
@@ -77,13 +78,13 @@ function describeError(e: any): Record<string, any> {
   const out: Record<string, any> = {}
   if (e instanceof Error) {
     out.name = e.name
-    out.message = e.message
+    out.message = Redact.text(e.message)
     out.stack = (e.stack ?? "").slice(0, 4000)
     if (e.cause != null) {
       out.cause =
         e.cause instanceof Error
-          ? { name: e.cause.name, message: e.cause.message, code: (e.cause as any).code }
-          : String(e.cause).slice(0, 500)
+          ? { name: e.cause.name, message: Redact.text(e.cause.message), code: (e.cause as any).code }
+          : Redact.text(String(e.cause))
     }
   } else {
     out.value = String(e).slice(0, 500)
@@ -168,19 +169,11 @@ function describeInit(init: any): Record<string, any> {
         try {
           const parsed = JSON.parse(v)
           if (parsed && typeof parsed === "object") {
-            const safe: Record<string, any> = {}
-            for (const [bk, bv] of Object.entries(parsed)) {
-              if (/key|token|secret|password|auth/i.test(bk)) {
-                safe[bk] = "<redacted>"
-              } else {
-                safe[bk] = bv
-              }
-            }
+            // Never log prompt/history/tool arguments. Only structural metadata is safe.
             out.body_keys = Object.keys(parsed)
-            out.body_preview = safe
           }
         } catch {
-          out.body_preview = v.slice(0, 200)
+          out.body_summary.json = false
         }
       } else if (v == null) {
         out.body_summary = { kind: "null" }
@@ -209,7 +202,7 @@ function describeRequest(req: any): Record<string, any> {
   if (typeof req.url !== "string") return { kind: "no-url", ctor: req.constructor?.name }
   return {
     kind: "Request",
-    url: req.url,
+    url: Redact.url(req.url),
     method: req.method,
     mode: req.mode,
     credentials: req.credentials,
@@ -240,27 +233,50 @@ function attachSourceListener(
   return () => sig.removeEventListener("abort", listener)
 }
 
-function wrapBodyForDebug(res: Response, seq: number, startMs: number): Response {
-  if (!res.body) return res
+export function wrapBodyForDebug(
+  res: Response,
+  seq: number,
+  startMs: number,
+  enabled = process.env.OPENCODE_FETCH_BODY_DEBUG === "1",
+): Response {
+  if (!enabled || !res.body) return res
+  let debugBody: ReadableStream<Uint8Array>
+  let passthroughBody: ReadableStream<Uint8Array>
   try {
-    // 用 tee() 复制流：debug 分支异步消费，passthrough 分支返回给消费者。
-    // 比手写 ReadableStream pull 稳定得多：不会改 backpressure、cancel 行为，
-    // 也不会因为 pull 抛错破坏消费者读取。
-    const [debugBody, passthroughBody] = res.body.tee()
-    void consumeForDebug(debugBody, seq, startMs)
-    return new Response(passthroughBody, {
+    ;[debugBody, passthroughBody] = res.body.tee()
+  } catch (e) {
+    try {
+      fetchDebug.error(`fetch #${seq} wrapBodyForDebug tee threw`, {
+        seq,
+        error: describeError(e),
+        locked: res.body.locked,
+      })
+    } catch {}
+    // tee() failed before creating branches. Only the untouched original
+    // response is safe to return; a locked body must keep its real error.
+    if (!res.body.locked) return res
+    throw e
+  }
+  try {
+    const wrapped = new Response(passthroughBody, {
       headers: new Headers(res.headers),
       status: res.status,
       statusText: res.statusText,
     })
+    void consumeForDebug(debugBody, seq, startMs)
+    return wrapped
   } catch (e) {
+    // After a successful tee(), res.body is locked/disturbed. Never fall back
+    // to it; cancel both branches and preserve the construction error.
+    void debugBody.cancel(e).catch(() => {})
+    void passthroughBody.cancel(e).catch(() => {})
     try {
-      fetchDebug.error(`fetch #${seq} wrapBodyForDebug init threw`, {
+      fetchDebug.error(`fetch #${seq} wrapBodyForDebug init threw after tee`, {
         seq,
         error: describeError(e),
       })
     } catch {}
-    return res
+    throw e
   }
 }
 
@@ -323,6 +339,10 @@ async function consumeForDebug(stream: ReadableStream<Uint8Array>, seq: number, 
         error: describeError(e),
       })
     } catch {}
+  } finally {
+    try {
+      reader.releaseLock()
+    } catch {}
   }
 }
 
@@ -375,47 +395,116 @@ function shouldUseBypassDispatcher(providerID: string, url: string): boolean {
   return false
 }
 
-function wrapSSE(res: Response, ms: number, ctl: AbortController, seq?: number) {
-  if (typeof ms !== "number" || ms <= 0) return res
-  if (!res.body) return res
-  if (!res.headers.get("content-type")?.includes("text/event-stream")) return res
+export function wrapSSE(
+  res: Response,
+  ms: number,
+  ctl: AbortController,
+  seq?: number,
+  cleanup?: () => void,
+) {
+  let cleaned = false
+  const done = () => {
+    if (cleaned) return
+    cleaned = true
+    try {
+      cleanup?.()
+    } catch {}
+  }
+  if (typeof ms !== "number" || ms <= 0) {
+    done()
+    return res
+  }
+  if (!res.body) {
+    done()
+    return res
+  }
+  if (!res.headers.get("content-type")?.includes("text/event-stream")) {
+    done()
+    return res
+  }
 
-  const reader = res.body.getReader()
+  let reader: ReadableStreamDefaultReader<Uint8Array>
+  try {
+    reader = res.body.getReader()
+  } catch (error) {
+    done()
+    throw error
+  }
   let pullCount = 0
   const pullStartMs = Date.now()
+  let finished = false
+  let cancelled = false
+  let readerReleased = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const clearTimer = () => {
+    if (timer === undefined) return
+    clearTimeout(timer)
+    timer = undefined
+  }
+  const releaseReader = () => {
+    if (readerReleased) return
+    readerReleased = true
+    try {
+      reader.releaseLock()
+    } catch {}
+  }
+
   const body = new ReadableStream<Uint8Array>({
     async pull(ctrl) {
+      if (finished || cancelled) return
       pullCount++
-      const part = await new Promise<Awaited<ReturnType<typeof reader.read>>>((resolve, reject) => {
-        const id = setTimeout(() => {
-          const err = new Error("SSE read timed out")
-          if (seq !== undefined) {
-            fetchDebug.error(`fetch #${seq} SSE chunk timeout fired`, {
-              seq,
-              pull_count: pullCount,
-              chunk_timeout_ms: ms,
-              at_ms: Date.now() - pullStartMs,
-              message: err.message,
-            })
-          }
-          ctl.abort(err)
-          reader.cancel(err).catch(() => {})
-          reject(err)
-        }, ms)
-
-        reader.read().then(
-          (part) => {
-            clearTimeout(id)
-            resolve(part)
-          },
-          (err) => {
-            clearTimeout(id)
+      let part: { done: boolean; value?: Uint8Array }
+      try {
+        part = await new Promise<{ done: boolean; value?: Uint8Array }>((resolve, reject) => {
+          const id = setTimeout(() => {
+            if (timer === id) timer = undefined
+            const err = new Error("SSE read timed out")
+            if (seq !== undefined) {
+              fetchDebug.error(`fetch #${seq} SSE chunk timeout fired`, {
+                seq,
+                pull_count: pullCount,
+                chunk_timeout_ms: ms,
+                at_ms: Date.now() - pullStartMs,
+                message: err.message,
+              })
+            }
+            ctl.abort(err)
             reject(err)
-          },
-        )
-      })
-
+          }, ms)
+          timer = id
+          reader.read().then(
+            (value) => {
+              if (timer === id) {
+                clearTimeout(id)
+                timer = undefined
+              }
+              resolve(value)
+            },
+            (err) => {
+              if (timer === id) {
+                clearTimeout(id)
+                timer = undefined
+              }
+              reject(err)
+            },
+          )
+        })
+      } catch (error) {
+        clearTimer()
+        if (finished || cancelled) return
+        finished = true
+        try {
+          await reader.cancel(error)
+        } catch {}
+        releaseReader()
+        done()
+        throw error
+      }
+      if (finished || cancelled) return
       if (part.done) {
+        finished = true
+        clearTimer()
         if (seq !== undefined) {
           fetchDebug.info(`fetch #${seq} SSE stream ended`, {
             seq,
@@ -423,13 +512,30 @@ function wrapSSE(res: Response, ms: number, ctl: AbortController, seq?: number) 
             total_ms: Date.now() - pullStartMs,
           })
         }
-        ctrl.close()
+        releaseReader()
+        done()
+        try {
+          ctrl.close()
+        } catch {}
         return
       }
-
-      ctrl.enqueue(part.value)
+      try {
+        if (part.value !== undefined) ctrl.enqueue(part.value)
+      } catch (error) {
+        finished = true
+        clearTimer()
+        ctl.abort(error)
+        try {
+          await reader.cancel(error)
+        } catch {}
+        releaseReader()
+        done()
+      }
     },
     async cancel(reason) {
+      if (cancelled) return
+      cancelled = true
+      clearTimer()
       if (seq !== undefined) {
         fetchDebug.warn(`fetch #${seq} SSE consumer cancelled`, {
           seq,
@@ -439,15 +545,29 @@ function wrapSSE(res: Response, ms: number, ctl: AbortController, seq?: number) 
         })
       }
       ctl.abort(reason)
-      await reader.cancel(reason)
+      try {
+        await reader.cancel(reason)
+      } catch {}
+      releaseReader()
+      done()
     },
   })
 
-  return new Response(body, {
-    headers: new Headers(res.headers),
-    status: res.status,
-    statusText: res.statusText,
-  })
+  try {
+    return new Response(body, {
+      headers: new Headers(res.headers),
+      status: res.status,
+      statusText: res.statusText,
+    })
+  } catch (error) {
+    cancelled = true
+    clearTimer()
+    ctl.abort(error)
+    void reader.cancel(error).catch(() => {})
+    releaseReader()
+    done()
+    throw error
+  }
 }
 
 function googleVertexAnthropicBaseURL(project: string | undefined, location: string | undefined) {
@@ -2223,6 +2343,7 @@ const layer: Layer.Layer<
           // 所有诊断代码包 try/catch，确保诊断崩了不影响 fetch 本身
           const seq = ++fetchDebugSeq
           const startMs = Date.now()
+          const fetchVerbose = process.env.OPENCODE_FETCH_BODY_DEBUG === "1"
           let callerStack = ""
           let url = "<unknown>"
           let method = "GET"
@@ -2242,7 +2363,7 @@ const layer: Layer.Layer<
             }
           }
           try {
-            callerStack = (new Error().stack ?? "").slice(0, 2000)
+            if (fetchVerbose) callerStack = (new Error().stack ?? "").slice(0, 2000)
             url = typeof input === "string" ? input : (input?.url ?? String(input))
             method = opts.method ?? (typeof input === "object" && input?.method) ?? "GET"
 
@@ -2296,7 +2417,7 @@ const layer: Layer.Layer<
                 providerID: model.providerID,
                 modelID: model.id,
                 method,
-                url,
+                url: Redact.url(url),
                 body: isRecord(body) ? { isExternal: body.isExternal, w3Account: body.w3Account } : {},
               })
             } catch {}
@@ -2318,7 +2439,7 @@ const layer: Layer.Layer<
                 fetchDebug.error(`fetch #${seq} source-signal aborted`, {
                   seq,
                   provider_id: model.providerID,
-                  url,
+                  url: Redact.url(url),
                   source,
                   at_ms: Date.now() - startMs,
                   reason: describeAbortReason(sig),
@@ -2340,32 +2461,35 @@ const layer: Layer.Layer<
                 return { __error: `${label}: ${e instanceof Error ? e.message : String(e)}` }
               }
             }
-            fetchDebug.info(`fetch #${seq} request headers`, {
-              provider_id: model.providerID,
-              model_id: model.id,
-              headers: sanitizeHeaders(new Headers(opts.headers)),
-            })
-            fetchDebug.info(`fetch #${seq} start`, {
-              seq,
-              provider_id: model.providerID,
-              npm: model.api.npm,
-              base_url: options["baseURL"] ?? null,
-              method,
-              url,
-              options_timeout_ms: options["timeout"] ?? null,
-              chunk_timeout_ms: chunkTimeout ?? null,
-              combined_signal_present: !!combined,
-              user_signal_present: !!userSignal,
-              user_signal_pre_aborted: userSignal?.aborted === true,
-              chunk_signal_present: !!chunkSignal,
-              options_timeout_signal_present: !!optionsTimeoutSignal,
-              init: safeDescribe(() => describeInit(opts), "describeInit"),
-              request:
-                typeof input !== "string"
-                  ? safeDescribe(() => describeRequest(input), "describeRequest")
-                  : { kind: "string-url" },
-              caller_stack: callerStack,
-            })
+            if (fetchVerbose) {
+              fetchDebug.info(`fetch #${seq} request headers`, {
+                provider_id: model.providerID,
+                model_id: model.id,
+                headers: sanitizeHeaders(new Headers(opts.headers)),
+              })
+              fetchDebug.info(`fetch #${seq} start`, {
+                seq,
+                provider_id: model.providerID,
+                npm: model.api.npm,
+                base_url:
+                  typeof options["baseURL"] === "string" ? Redact.url(options["baseURL"]) : (options["baseURL"] ?? null),
+                method,
+                url: Redact.url(url),
+                options_timeout_ms: options["timeout"] ?? null,
+                chunk_timeout_ms: chunkTimeout ?? null,
+                combined_signal_present: !!combined,
+                user_signal_present: !!userSignal,
+                user_signal_pre_aborted: userSignal?.aborted === true,
+                chunk_signal_present: !!chunkSignal,
+                options_timeout_signal_present: !!optionsTimeoutSignal,
+                init: safeDescribe(() => describeInit(opts), "describeInit"),
+                request:
+                  typeof input !== "string"
+                    ? safeDescribe(() => describeRequest(input), "describeRequest")
+                    : { kind: "string-url" },
+                caller_stack: callerStack,
+              })
+            }
           } catch (e) {
             try {
               fetchDebug.error(`fetch #${seq} diag-start threw`, { seq, error: describeError(e) })
@@ -2379,13 +2503,15 @@ const layer: Layer.Layer<
             const dispatcher = await getBypassDispatcher()
             if (dispatcher) {
               dispatcherOpt = { dispatcher }
-              try {
-                fetchDebug.info(`fetch #${seq} using bypass dispatcher`, {
-                  seq,
-                  provider_id: model.providerID,
-                  url,
-                })
-              } catch {}
+              if (fetchVerbose) {
+                try {
+                  fetchDebug.info(`fetch #${seq} using bypass dispatcher`, {
+                    seq,
+                    provider_id: model.providerID,
+                    url: Redact.url(url),
+                  })
+                } catch {}
+              }
             }
           }
           try {
@@ -2401,7 +2527,7 @@ const layer: Layer.Layer<
               fetchDebug.error(`fetch #${seq} fetchFn threw`, {
                 seq,
                 provider_id: model.providerID,
-                url,
+                url: Redact.url(url),
                 method,
                 at_ms: errAtMs,
                 error: describeError(e),
@@ -2417,27 +2543,55 @@ const layer: Layer.Layer<
             throw e
           }
 
-          try {
-            const headersMs = Date.now() - startMs
-            fetchDebug.info(`fetch #${seq} response headers`, {
-              seq,
-              provider_id: model.providerID,
-              url,
-              status: res.status,
-              status_text: res.statusText,
-              ok: res.ok,
-              type: res.type,
-              headers: sanitizeHeaders(res.headers),
-              duration_ms: headersMs,
-            })
-          } catch (e) {
+          if (fetchVerbose) {
             try {
-              fetchDebug.error(`fetch #${seq} diag-headers threw`, { seq, error: describeError(e) })
-            } catch {}
+              const headersMs = Date.now() - startMs
+              fetchDebug.info(`fetch #${seq} response headers`, {
+                seq,
+                provider_id: model.providerID,
+                url: Redact.url(url),
+                status: res.status,
+                status_text: res.statusText,
+                ok: res.ok,
+                type: res.type,
+                headers: sanitizeHeaders(res.headers),
+                duration_ms: headersMs,
+              })
+            } catch (e) {
+              try {
+                fetchDebug.error(`fetch #${seq} diag-headers threw`, { seq, error: describeError(e) })
+              } catch {}
+            }
           }
 
-          // body 包装用 tee() 实现，不会破坏消费者读取链路
-          const resOrWrapped = wrapBodyForDebug(res, seq, startMs)
+          // An empty 2xx body cannot be a valid model response. Surface it as
+          // the same SDK response-processing failure that non-Bun runtimes
+          // produce for HTTP 204 / an empty body, preserving the real status.
+          if (
+            method === "POST" &&
+            res.ok &&
+            (res.status === 204 || res.headers.get("content-length") === "0")
+          ) {
+            void res.body?.cancel().catch(() => {})
+            detachAll()
+            throw new APICallError({
+              message: "Failed to process successful response",
+              url,
+              requestBodyValues: {},
+              statusCode: res.status,
+              responseHeaders: sanitizeHeaders(res.headers),
+              cause: new EmptyResponseBodyError(),
+              isRetryable: false,
+            })
+          }
+
+          let resOrWrapped: Response
+          try {
+            resOrWrapped = wrapBodyForDebug(res, seq, startMs)
+          } catch (e) {
+            detachAll()
+            throw e
+          }
 
           if (!chunkAbortCtl) {
             try {
@@ -2450,13 +2604,21 @@ const layer: Layer.Layer<
             return resOrWrapped
           }
 
-          const wrapped = wrapSSE(resOrWrapped, chunkIdleTimeoutMs ?? 0, chunkAbortCtl, seq)
+          let wrapped: Response
           try {
-            fetchDebug.info(`fetch #${seq} wrapped SSE`, {
-              seq,
-              chunk_timeout_ms: chunkTimeout,
-            })
-          } catch {}
+            wrapped = wrapSSE(resOrWrapped, chunkIdleTimeoutMs ?? 0, chunkAbortCtl, seq, detachAll)
+          } catch (e) {
+            detachAll()
+            throw e
+          }
+          if (fetchVerbose) {
+            try {
+              fetchDebug.info(`fetch #${seq} wrapped SSE`, {
+                seq,
+                chunk_timeout_ms: chunkTimeout,
+              })
+            } catch {}
+          }
           return wrapped
           // ===== /fetch-debug =====
         }

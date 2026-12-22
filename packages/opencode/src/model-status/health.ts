@@ -153,6 +153,7 @@ export function createChecker(options: CheckerOptions): HealthChecker {
 
     const classification = outcome.classification
     const message = outcome.errorMessage
+    if (classification.kind === "client_stream" || classification.kind === "sdk_error") return undefined
     if (classification.kind === "definitive") {
       if (classification.scope !== "account") return undefined
       return { ...base, status: "unavailable", errorCode: classification.reasonCode, errorMessage: message }
@@ -183,7 +184,7 @@ export function createChecker(options: CheckerOptions): HealthChecker {
     const errorCode =
       classification.kind === "timeout"
         ? "REQUEST_TIMEOUT"
-        : classification.kind === "transient"
+        : classification.kind === "transient" || classification.kind === "empty_response"
           ? "PROVIDER_ERROR_TRANSIENT"
           : "STATUS_UNKNOWN"
     return {

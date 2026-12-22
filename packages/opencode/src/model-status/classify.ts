@@ -16,6 +16,9 @@ export type Classification =
   | { kind: "ignore" }
   | { kind: "network"; reasonCode: "NETWORK_ERROR" }
   | { kind: "stream_incomplete"; reasonCode: "STREAM_INCOMPLETE" }
+  | { kind: "empty_response"; reasonCode: "PROVIDER_ERROR_TRANSIENT" }
+  | { kind: "client_stream"; reasonCode: "STATUS_UNKNOWN" }
+  | { kind: "sdk_error"; reasonCode: "STATUS_UNKNOWN" }
   | { kind: "timeout"; reasonCode: "REQUEST_TIMEOUT" }
   | {
       kind: "definitive"
@@ -53,6 +56,12 @@ const NETWORK_MESSAGE =
 const TIMEOUT_MESSAGE = /timeout|timed out|time out/i
 
 const STREAM_INCOMPLETE_MESSAGE = /Response stream ended without a finish reason\.?/i
+
+const EMPTY_RESPONSE_NAMES = new Set(["AI_EmptyResponseBodyError", "EmptyResponseBodyError"])
+const EMPTY_RESPONSE_MESSAGE = /^(?:empty response body|response body is empty|the response body is empty)\.?$/i
+const CLIENT_STREAM_MESSAGE =
+  /readable\s*stream.*(?:locked|already read|consumed)|stream is locked|cannot get a reader for a locked stream|body (?:is )?(?:unusable|already consumed|stream already read)|response body (?:is )?already used/i
+const SDK_PIPE_MESSAGE = /pipeThrough/i
 
 const QUOTA_MESSAGE = /insufficient[_\s-]?quota|quota (?:exceeded|exhausted)|billing|credit balance|usage limit|freeusagelimit|account_rate_limit/i
 
@@ -106,32 +115,64 @@ export function extract(error: unknown): ErrorInput {
   return extractCause(error, 0, new Set())
 }
 
+function read(value: Record<string, any>, key: string) {
+  try {
+    return value[key]
+  } catch {
+    return undefined
+  }
+}
+
 function extractCause(error: unknown, depth: number, seen: Set<object>): ErrorInput {
-  if (!error || typeof error !== "object") return { message: String(error) }
-  if (depth > 5 || seen.has(error)) return {}
+  if (error === undefined || error === null) return {}
+  if (typeof error === "string") return { message: error }
+  if (typeof error !== "object") return { message: String(error) }
+  if (depth > 3 || seen.has(error)) return {}
   seen.add(error)
-  const value = error as Record<string, any>
-  const data = (value.data && typeof value.data === "object" ? value.data : undefined) as Record<string, any> | undefined
-  const rawCause =
-    value.cause && typeof value.cause === "object"
-      ? value.cause
-      : data?.cause && typeof data.cause === "object"
-        ? data.cause
-        : undefined
-  const cause = rawCause ? extractCause(rawCause, depth + 1, seen) : undefined
-  const aborted =
-    value.name === "AbortError" ||
-    (typeof DOMException !== "undefined" && value instanceof DOMException && value.name === "AbortError")
-  return {
-    name: typeof value.name === "string" ? value.name : undefined,
-    message: typeof value.message === "string" ? value.message : typeof data?.message === "string" ? data.message : undefined,
-    statusCode: typeof value.statusCode === "number" ? value.statusCode : typeof data?.statusCode === "number" ? data.statusCode : undefined,
-    responseBody:
-      typeof value.responseBody === "string" ? value.responseBody : typeof data?.responseBody === "string" ? data.responseBody : undefined,
-    responseHeaders: (value.responseHeaders ?? data?.responseHeaders) as Record<string, string> | undefined,
-    code: typeof value.code === "string" ? value.code : typeof cause?.code === "string" ? cause.code : undefined,
-    aborted: aborted || ABORT_NAMES.has(String(value.name)),
-    ...(cause ? { cause } : {}),
+  try {
+    const value = error as Record<string, any>
+    const data = (() => {
+      const raw = read(value, "data")
+      return raw && typeof raw === "object" ? (raw as Record<string, any>) : undefined
+    })()
+    const rawCause = read(value, "cause") ?? (data ? read(data, "cause") : undefined)
+    const cause = rawCause !== undefined && rawCause !== null ? extractCause(rawCause, depth + 1, seen) : undefined
+    const name = read(value, "name")
+    const aborted =
+      name === "AbortError" ||
+      (typeof DOMException !== "undefined" && value instanceof DOMException && name === "AbortError")
+    const message = read(value, "message")
+    const statusCode = read(value, "statusCode")
+    const responseBody = read(value, "responseBody")
+    const code = read(value, "code")
+    return {
+      name: typeof name === "string" ? name : undefined,
+      message:
+        typeof message === "string"
+          ? message
+          : data && typeof read(data, "message") === "string"
+            ? read(data, "message")
+            : undefined,
+      statusCode:
+        typeof statusCode === "number"
+          ? statusCode
+          : data && typeof read(data, "statusCode") === "number"
+            ? read(data, "statusCode")
+            : undefined,
+      responseBody:
+        typeof responseBody === "string"
+          ? responseBody
+          : data && typeof read(data, "responseBody") === "string"
+            ? read(data, "responseBody")
+            : undefined,
+      responseHeaders: (read(value, "responseHeaders") ??
+        (data ? read(data, "responseHeaders") : undefined)) as Record<string, string> | undefined,
+      code: typeof code === "string" ? code : typeof cause?.code === "string" ? cause.code : undefined,
+      aborted: aborted || ABORT_NAMES.has(String(name)),
+      ...(cause ? { cause } : {}),
+    }
+  } catch {
+    return {}
   }
 }
 
@@ -141,6 +182,9 @@ function explicit(input: ErrorInput, now: number): Classification | undefined {
   const message = `${input.message ?? ""} ${input.responseBody ?? ""}`
   if (input.code && NETWORK_CODES.has(input.code)) return { kind: "network", reasonCode: "NETWORK_ERROR" }
   if (input.code && TIMEOUT_CODES.has(input.code)) return { kind: "timeout", reasonCode: "REQUEST_TIMEOUT" }
+  if ((input.name && EMPTY_RESPONSE_NAMES.has(input.name)) || EMPTY_RESPONSE_MESSAGE.test(input.message ?? "")) {
+    return { kind: "empty_response", reasonCode: "PROVIDER_ERROR_TRANSIENT" }
+  }
 
   switch (input.statusCode) {
     case 401:
@@ -158,6 +202,8 @@ function explicit(input: ErrorInput, now: number): Classification | undefined {
       break
     case 402:
       return { kind: "definitive", reasonCode: "QUOTA_EXHAUSTED", scope: "account" }
+    case 204:
+      return { kind: "empty_response", reasonCode: "PROVIDER_ERROR_TRANSIENT" }
     case 408:
     case 504:
       return { kind: "timeout", reasonCode: "REQUEST_TIMEOUT" }
@@ -172,6 +218,8 @@ function explicit(input: ErrorInput, now: number): Classification | undefined {
 
   if (input.statusCode !== undefined && input.statusCode >= 500 && BUSY_MESSAGE.test(message))
     return { kind: "busy", reasonCode: "PROVIDER_BUSY" }
+  if (CLIENT_STREAM_MESSAGE.test(message)) return { kind: "client_stream", reasonCode: "STATUS_UNKNOWN" }
+  if (SDK_PIPE_MESSAGE.test(message)) return { kind: "sdk_error", reasonCode: "STATUS_UNKNOWN" }
   if (AUTH_MESSAGE.test(message)) return { kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" }
   if (MODEL_ACCESS_MESSAGE.test(message)) return { kind: "definitive", reasonCode: "MODEL_ACCESS_DENIED", scope: "model" }
   if (QUOTA_MESSAGE.test(message)) return { kind: "definitive", reasonCode: "QUOTA_EXHAUSTED", scope: "account" }
@@ -208,7 +256,12 @@ export function classify(input: ErrorInput, now = Date.now()): Classification {
 
 /** Reason codes that must never be treated as a provider failure. */
 export function isLocalFailure(classification: Classification): boolean {
-  return classification.kind === "network" || classification.kind === "ignore"
+  return (
+    classification.kind === "network" ||
+    classification.kind === "ignore" ||
+    classification.kind === "client_stream" ||
+    classification.kind === "sdk_error"
+  )
 }
 
 export type { ReasonCode }

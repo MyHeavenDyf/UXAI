@@ -30,6 +30,7 @@ import { createThinkingSplitter, type ThinkingSplitterEvent } from "./thinking-s
 import { SessionStatus } from "./status"
 import { SessionSummary } from "./summary"
 import type { Provider } from "@/provider/provider"
+import { ProviderError } from "@/provider/error"
 import { Question } from "@/question"
 import { errorMessage } from "@/util/error"
 import { Token } from "@/util/token"
@@ -251,7 +252,26 @@ export const layer: Layer.Layer<
       let autoRouting = false
       // 模型状态追踪：一次 process() = 一个逻辑请求（DECISIONS D-08）。
       let activeModelRequestID: string | undefined
+      let requestStartedAt = 0
+      let requestAttempt = 1
+      let retryDiagnosticError: unknown
       const slog = log.clone().tag("session.id", input.sessionID).tag("messageID", input.assistantMessage.id)
+      const responseDiagnostic = (
+        error: unknown,
+        extra: { attempt?: number; recoveryDecision?: string } = {},
+      ) =>
+        ProviderError.logResponseProcessingFailure(error, {
+          sessionID: ctx.sessionID,
+          messageID: ctx.assistantMessage.id,
+          requestID: activeModelRequestID,
+          providerID: ctx.model.providerID,
+          modelID: ctx.model.id,
+          routingMode: autoRouting ? "auto" : "manual",
+          attempt: requestAttempt,
+          elapsedMs: requestStartedAt ? Date.now() - requestStartedAt : undefined,
+          firstChunkReceived: ctx.streamProgress.firstContent,
+          ...extra,
+        })
 
       const parse = (e: unknown) =>
         MessageV2.fromError(e, {
@@ -875,6 +895,7 @@ export const layer: Layer.Layer<
       })
 
       const halt = Effect.fn("SessionProcessor.halt")(function* (e: unknown) {
+        responseDiagnostic(e, { recoveryDecision: "stop" })
         slog.error("process", { error: errorMessage(e), stack: e instanceof Error ? e.stack : undefined })
         const error = parse(e)
         if (MessageV2.ContextOverflowError.isInstance(error)) {
@@ -949,6 +970,9 @@ export const layer: Layer.Layer<
         // 否则每个 attempt 都会变成新的逻辑请求，重试期间的 queued 状态和失败去重都会失效。
         const modelRequestID = Identifier.ascending("request")
         activeModelRequestID = modelRequestID
+        requestStartedAt = Date.now()
+        requestAttempt = 1
+        retryDiagnosticError = undefined
         let incomplete: StreamIncomplete.Observation | undefined
         let incompleteOutcome: StreamIncomplete.Outcome | undefined
         let streamIncompleteRetries = 0
@@ -1054,8 +1078,15 @@ export const layer: Layer.Layer<
                 disabled: autoRouting,
                 provider: ctx.model.providerID,
                 parse,
-                canRetry: ({ error, parsed }) => {
-                  if (!MessageV2.StreamIncompleteError.isInstance(parsed)) return true
+                canRetry: ({ error, parsed, attempt }) => {
+                  retryDiagnosticError = error
+                  if (!MessageV2.StreamIncompleteError.isInstance(parsed)) {
+                    if (ctx.streamProgress.committed) {
+                      responseDiagnostic(error, { attempt, recoveryDecision: "blocked_progress" })
+                      return false
+                    }
+                    return true
+                  }
                   incomplete = {
                     sessionID: ctx.sessionID,
                     messageID: ctx.assistantMessage.id,
@@ -1071,10 +1102,12 @@ export const layer: Layer.Layer<
                     exceptionType: StreamIncomplete.errorType(error),
                   }
                   if (aborted) {
+                    responseDiagnostic(error, { attempt, recoveryDecision: "cancelled" })
                     incompleteOutcome = { retrying: false, recoveryResult: "cancelled" }
                     return false
                   }
                   if (ctx.streamProgress.committed) {
+                    responseDiagnostic(error, { attempt, recoveryDecision: "blocked_progress" })
                     incompleteOutcome = { retrying: false, recoveryResult: "blocked_progress" }
                     return false
                   }
@@ -1087,6 +1120,19 @@ export const layer: Layer.Layer<
                   return true
                 },
                 set: (info) => {
+                  ProviderError.logResponseProcessingFailure(retryDiagnosticError, {
+                    sessionID: ctx.sessionID,
+                    messageID: ctx.assistantMessage.id,
+                    requestID: activeModelRequestID,
+                    providerID: ctx.model.providerID,
+                    modelID: ctx.model.id,
+                    routingMode: autoRouting ? "auto" : "manual",
+                    attempt: info.attempt,
+                    elapsedMs: requestStartedAt ? Date.now() - requestStartedAt : undefined,
+                    firstChunkReceived: ctx.streamProgress.firstContent,
+                    recoveryDecision: "retry",
+                  })
+                  requestAttempt = info.attempt + 1
                   // 重试等待期：模型仍在“使用中”，只是排队等下一次尝试。
                   if (activeModelRequestID) ModelStatus.track.retrying(activeModelRequestID, info.attempt, instanceCtx)
                   // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
