@@ -48,8 +48,9 @@ import {
   type BoardSubmission,
 } from "@opencode-ai/core/studio-board"
 import { studioPermissionState } from "../studio-permission-store"
-import { defaultStudioStyleModel, studioModelUnavailableMessage } from "@opencode-ai/core/studio/model-availability"
+import { studioModelUnavailableMessage } from "@opencode-ai/core/studio/model-availability"
 import { createBoardOperations } from "./studio-board-operations"
+import { createBoardSettings } from "./studio-board-settings"
 import { isSeedreamStyleModel, referenceImageLimit, styleModelId } from "../data"
 import { originalMediaSrc, resolveStudioMediaUrl } from "../studio-media"
 import {
@@ -204,6 +205,7 @@ export default function StudioBoard(props: {
   const zoomMenuID = createUniqueId()
   const modifier = usePlatform().os === "macos" || /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"
   const scope = { http: { ...props.http }, directory: props.directory }
+  const recentSettings = createBoardSettings({ url: scope.http.url, directory: scope.directory, userIdx: props.userIdx })
   const [state, setState] = createStore({
     document: emptyBoard(),
     results: {} as BoardResults,
@@ -2284,10 +2286,8 @@ export default function StudioBoard(props: {
       ),
     )!
     const card = newBoardCard(crypto.randomUUID(), kind, point)
-    if (kind === "video") card.draft.settings.videoInputMode = "first-last-frame"
+    card.draft.settings = recentSettings.read(kind, !!props.demo || (studioPermissionState.status === "ready" && studioPermissionState.seedream))
     card.title = `${kind === "image" ? "图片" : "视频"} ${String(state.document.cards.filter((item) => item.kind === kind).length + 1).padStart(2, "0")}`
-    if (kind === "image" && !props.demo && studioPermissionState.status === "ready")
-      card.draft.settings.styleModel = defaultStudioStyleModel(studioPermissionState.seedream)
     setState("document", "cards", (cards) => [...cards, card])
     mountCard(card)
     graph.getCellById(card.id)?.toFront()
@@ -3045,6 +3045,8 @@ export default function StudioBoard(props: {
     await request<StudioGenerationResult>("/studio/generations", "POST", body)
       .then(async (result) => {
         accepted = true
+        if (body.capability === "image.generate" || body.capability === "video.generate")
+          recentSettings.write(body.capability === "image.generate" ? "image" : "video", submission.snapshot.settings)
         if (disposed || pending.get(cardID)?.board.submissionID !== submission.submissionID) return
         await request(`/studio/sessions/${encodeURIComponent(body.sessionID)}/board`).then(
           (value) =>
@@ -4950,6 +4952,7 @@ export default function StudioBoard(props: {
         {(video) => (
           <StudioBoardVideo
             source={video.source}
+            settings={recentSettings.read("video", studioPermissionState.seedream)}
             anchor={state.anchor}
             hidden={state.draggingCard}
             blocked={generationBlocked(selected()) || !!state.saveError}

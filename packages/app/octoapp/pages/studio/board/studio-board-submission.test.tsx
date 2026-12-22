@@ -16,6 +16,7 @@ import type { StudioGenerationResult } from "../types"
 import type { BoardOperation } from "./studio-board-operations"
 import { resolveStudioMediaUrl } from "../studio-media"
 import { composerText } from "../studio-recommendation-input"
+import { createBoardSettings } from "./studio-board-settings"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -506,6 +507,37 @@ test.each(["image", "video"] as const)("homepage %s generation imports a draft a
     expect(value.stored.document.cards[0].draft.assets[0].url).toBe("/test/.octo/test-board/uploads/frame.png")
     await Bun.sleep(100)
     expect(value.requests).toHaveLength(1)
+  } finally { value.dispose() }
+})
+
+test.each([
+  { kind: "image", seedream: true },
+  { kind: "image", seedream: false },
+  { kind: "video", seedream: true },
+] as const)("card Enter submits a generation with %j", async (options) => {
+  const card = newBoardCard("keyboard-card", options.kind)
+  card.draft.settings.styleModel = options.seedream ? "seedream-5-pro" : "qwen"
+  const value = await setup({ seedream: options.seedream, document: { ...emptyBoard(), cards: [card] } })
+  try {
+    const node = value.container.querySelector('[data-cell-id="keyboard-card"]')!
+    node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    const input = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(input, "键盘发送生成任务")
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+    ;[{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }].forEach((options) => {
+      const event = new KeyboardEvent("keydown", { ...options, key: "Enter", bubbles: true, cancelable: true })
+      input.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+      expect(value.requests).toHaveLength(0)
+    })
+    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+    input.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    const deadline = Date.now() + 2000
+    while (!value.requests.length && Date.now() < deadline) await Bun.sleep(10)
+    expect(value.requests).toHaveLength(1)
+    expect(value.requests[0]).toMatchObject({ capability: `${options.kind}.generate`, prompt: "键盘发送生成任务" })
   } finally { value.dispose() }
 })
 
@@ -2251,7 +2283,7 @@ test("zoom controls expose presets and fit, close accessibly and omit unsupporte
     const trigger = button(value.container, "缩放选项")
     expect(trigger.textContent).toBe("100%")
     expect(value.container.querySelectorAll(".studio-board-zoom-controls button")).toHaveLength(3)
-    expect(button(value.container, "小地图").parentElement?.className).toBe("studio-board-zoom")
+    expect(button(value.container, "小地图").closest(".studio-board-zoom")).toBe(value.container.querySelector(".studio-board-zoom"))
     trigger.click()
     const menu = value.container.querySelector<HTMLElement>('[aria-label="画布缩放选项"]')!
     expect(menu.querySelectorAll('[role="menuitem"]')).toHaveLength(6)
@@ -4567,6 +4599,34 @@ test.each([
   },
 )
 
+test.each(["first-last-frame", "multi-reference"] as const)("image video shortcut restores recent %s settings and keeps the current image", async (videoInputMode) => {
+  const source = newBoardCard("recent-video-source", "image")
+  source.uploadedImage = { id: "photo", name: "photo.png", mime: "image/png", width: 1200, height: 800, url: "/test/photo.png" }
+  const value = await setup({ document: { ...emptyBoard(), cards: [source] } })
+  try {
+    const preferences = createBoardSettings({ url: "http://board.test", directory: "/test", userIdx: "current-user" })
+    preferences.write("video", { ...source.draft.settings, aspectRatio: "16:9", count: 2, duration: "10", quality: "1080", generateAudio: true, videoInputMode })
+    preferences.write("image", { ...source.draft.settings, aspectRatio: "3:4", count: 4 })
+    const node = value.container.querySelector('[data-cell-id="recent-video-source"]')!
+    node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    button(value.container, "视频生成").click()
+    const input = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    expect(promptText(input)).toBe("")
+    expect(value.container.querySelectorAll(videoInputMode === "multi-reference" ? ".studio-composer-ref-image" : ".studio-composer-video-image")).toHaveLength(1)
+    setPrompt(input, "使用当前图片生成视频")
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+    button(value.container, "发送新任务").click()
+    const deadline = Date.now() + 2000
+    while (!value.requests.length && Date.now() < deadline) await Bun.sleep(10)
+    expect(value.requests).toHaveLength(1)
+    expect(value.requests[0].board.snapshot.settings).toMatchObject({ aspectRatio: "16:9", count: 2, duration: "10", quality: "1080", generateAudio: true, videoInputMode, videoMode: "first_last_frame" })
+    expect(value.requests[0].board.snapshot.references).toMatchObject([{ image: source.uploadedImage.url, role: videoInputMode === "multi-reference" ? "reference" : "firstFrame" }])
+    expect(value.stored.document.cards[0]).toEqual(source)
+    expect(preferences.read("image", true)).toMatchObject({ aspectRatio: "3:4", count: 4 })
+  } finally { value.dispose() }
+})
+
 test.each(["uploaded", "success", "cancel", "swap", "replace", "multi-reference", "multi-source-only", "remove", "uncertain", "save-failed", "rejected", "no-permission"] as const)(
   "image video shortcut %s uses an independent video draft and pins the displayed source", async (scenario) => {
     const source = newBoardCard("video-source", "image", { x: 100, y: 100 })
@@ -4713,7 +4773,11 @@ test.each(["uploaded", "success", "cancel", "swap", "replace", "multi-reference"
       expect(value.stored.document.draftEdges).toEqual(restored.document.draftEdges)
       expect(value.stored.document.cards[1].taskLinks[0].snapshot.references).toEqual(refs)
       if (scenario === "success") {
+        const deadline = Date.now() + 2000
+        while (!value.container.querySelector(`[data-cell-id="${child.id}"]`) && Date.now() < deadline)
+          await Bun.sleep(10)
         const childNode = value.container.querySelector(`[data-cell-id="${child.id}"]`)!
+        expect(childNode).not.toBeNull()
         childNode.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
         childNode.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
         button(value.container, "首尾帧").click()
