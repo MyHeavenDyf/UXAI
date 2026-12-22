@@ -15,6 +15,7 @@ import type { JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
 import { AssistantParts, Message, MessageDivider, PART_MAPPING, type UserActions } from "./message-part"
+import { Button } from "./button"
 import { Card } from "./card"
 import { Accordion } from "./accordion"
 import { StickyAccordionHeader } from "./sticky-accordion-header"
@@ -29,6 +30,14 @@ import { normalize } from "./session-diff"
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
+}
+
+const LOCAL_INTERRUPTION = /模型目录已变更|模型凭证已变更|Auto 模型权限或配置已变更/
+
+function localInterruption(error: AssistantMessage["error"]) {
+  if (!error) return false
+  if (error.name === "LocalInterruptionError") return true
+  return error.name === "UnknownError" && LOCAL_INTERRUPTION.test(error.data.message)
 }
 
 function unwrap(message: string) {
@@ -290,7 +299,15 @@ export function SessionTurn(
     { equals: same },
   )
 
-  const interrupted = createMemo(() => assistantMessages().some((m) => m.error?.name === "MessageAbortedError"))
+  const interrupted = createMemo(() =>
+    assistantMessages().some((m) => m.error?.name === "MessageAbortedError" || localInterruption(m.error)),
+  )
+  const canContinue = createMemo(() => {
+    const last = assistantMessages().at(-1)
+    if (!last?.error) return false
+    if (last.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
+    return last.error.name === "MessageAbortedError" || localInterruption(last.error)
+  })
   const compacted = createMemo(
     () => !!compaction() && assistantMessages().some((item) => item.summary && item.finish && !item.error),
   )
@@ -537,6 +554,13 @@ export function SessionTurn(
                 }>
                   {props.renderContextOverflow?.()}
                 </Show>
+              </Show>
+              <Show when={canContinue() && !working() && props.actions?.onContinue}>
+                <div data-slot="session-turn-continue" class="mt-2">
+                  <Button size="small" variant="secondary" onClick={() => props.actions?.onContinue?.()}>
+                    {i18n.t("ui.sessionTurn.continue")}
+                  </Button>
+                </div>
               </Show>
             </div>
           </Show>

@@ -1146,7 +1146,8 @@ describe("personal memory(个人记忆,跨项目共享)", () => {
     await persist.applyActions(scopeKey, Array.from({ length: 40 }, (_, i) => ({
       action: "create", type: "project", topic: `proj_bulk_${i}`, content: `项目记忆内容编号${i}` + "x".repeat(60), summary: `s${i}`,
     })) as never[], now)
-    const merged = persist.buildMergedInjection(scopeKey, 100, true)
+    // 预算已包含包装文本(声明/目录路径):320 仍远小于 40 条项目记忆总量
+    const merged = persist.buildMergedInjection(scopeKey, 320, true)
     expect(merged).toBeDefined()
     // 个人段完整保留
     expect(merged!).toContain("lang_pref_budget")
@@ -2634,9 +2635,13 @@ describe("P1 Round2: 锁创建完整性与初始化竞争", () => {
   })
 
   test("锁超时后不执行任何无锁写入", async () => {
-    const { dir, lock } = freshLock("timeout")
     const persist = await P()
+    // 单一时间戳派生 scope 与锁路径:原写法 freshLock() 与 scope 各自取 Date.now(),
+    // 跨毫秒时锁写到另一个目录导致用例偶发失败(基线 flaky)
     const scope = MemoryScopeID.make(`mem_lk2_timeout_${Date.now()}`)
+    const dir = path.join(memoryDir, scope)
+    fs.mkdirSync(path.join(dir, "topics"), { recursive: true })
+    const lock = path.join(dir, ".lock")
     try {
       fs.writeFileSync(lock, `${process.pid}-alive-holder`)
       persist.setLockTimeoutForTest(200)

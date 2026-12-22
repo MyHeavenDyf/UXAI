@@ -26,7 +26,7 @@ export type LoginSessionDeps = {
   directory: () => string | undefined
   loginTimestamp: () => string | null
   storage: Storage
-  clearAuth: () => void
+  clearAuth: (reason?: string) => void
   setToken: (token: string) => void
   refreshModels: () => Promise<ApiModels>
   refreshModelsAfterRenewal: (token: string) => Promise<void>
@@ -104,15 +104,15 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
       deps.onWarning("登录即将到期，请尽快重新登录")
     }
   }
-  const expire = () => {
+  const expire = (reason = "expired") => {
     if (disposed || expired) return
     expired = true
     stopAuth()
     stopPolicy()
-    deps.clearAuth()
+    if (deps.modelToken()) deps.clearAuth(reason)
     deps.onOpenLogin()
   }
-  const openLogin = () => expire()
+  const openLogin = () => expire("expired")
   const restoreDeadline = (loginTimestamp: number) => {
     const identity = deps.identity()
     if (!identity) return
@@ -279,11 +279,11 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
       if (needsTokenValidation) {
         const state = await deps.checkAuthReady()
         if (!isAuthCurrent()) return
-        if (state?.loginRequired) return expire()
+        if (state?.loginRequired) return expire("unavailable")
         needsTokenValidation = false
       }
       if (!isAuthCurrent()) return
-      if (!hasLogin) return expire()
+      if (!hasLogin) return expire("unavailable")
       const refreshed = catalogReady ? await catalogReady : cachedCatalog
       if (!isAuthCurrent()) return
       authChecking = false

@@ -8,11 +8,9 @@ import { createCriticLauncher, type CriticCommandInput, type CriticLaunchDeps } 
 import type { CriticSnapshot } from "./critic-review"
 
 const SNAP: CriticSnapshot = {
-  snapshotDir: "/p/.critic/page-1",
-  snapshotFile: "/p/.critic/page-1/page.html",
+  snapshotFile: "/p/.critic-1-page.html",
+  outputDir: "/p/.critic/page-1",
   reportDir: "/p/.critic/page-1/report",
-  copied: [],
-  skipped: [],
 }
 
 function deferred<T>() {
@@ -89,10 +87,10 @@ describe("createCriticLauncher", () => {
     expect(cmd.command).toBe("DMG预审")
     expect(cmd.agent).toBe("octo_critic")
     expect(cmd.model).toBe("deepseek/v4-pro")
-    expect(cmd.arguments).toBe("评估下这个页面: /p/.critic/page-1/page.html, 评估结果保存到目录: /p/.critic/page-1/")
+    expect(cmd.arguments).toBe("评估下这个页面: /p/.critic-1-page.html, 评估结果保存到目录: /p/.critic/page-1/")
     expect(cmd.parts[0]!.text.startsWith("[Artifact Folder]: /p/.critic/page-1/report\n")).toBe(true)
     expect(cmd.parts[1]!.metadata).toEqual({
-      criticReview: { source: "/p/page.html", snapshot: "/p/.critic/page-1/page.html", skill: "DMG预审" },
+      criticReview: { source: "/p/page.html", snapshot: "/p/.critic-1-page.html", skill: "DMG预审" },
     })
 
     command.resolve(undefined)

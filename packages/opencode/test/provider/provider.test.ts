@@ -2137,6 +2137,61 @@ test("remote providers require a local API key and react to key removal without 
   }
 })
 
+test("same-account OAuth rotation keeps providers in the Auto candidate snapshot", async () => {
+  await using tmp = await tmpdir({
+    init: async (dir) => {
+      await Bun.write(
+        path.join(dir, "opencode.json"),
+        JSON.stringify({
+          provider: {
+            "oauth-routing": {
+              npm: "@ai-sdk/openai-compatible",
+              name: "OAuth routing",
+              options: { apiKey: "local-test", baseURL: "https://example.com/v1" },
+              models: { selected: { name: "Selected", limit: { context: 128000, output: 16000 } } },
+            },
+          },
+        }),
+      )
+    },
+  })
+  const providerID = ProviderID.make("oauth-routing")
+  const credentials = makeRuntime(Auth.Service, Auth.defaultLayer)
+  const initial = {
+    type: "oauth" as const,
+    refresh: "refresh-1",
+    access: "access-1",
+    expires: 123,
+    accountId: "account-a",
+    enterpriseUrl: "https://example.com",
+  }
+  try {
+    await credentials.runPromise((svc) => svc.set(providerID, new Auth.Oauth(initial)))
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        await list()
+        const before = await run((provider) => provider.routingModels!())
+        expect(before.models.some((model) => model.providerID === providerID && model.id === ModelID.make("selected"))).toBe(
+          true,
+        )
+        await credentials.runPromise((svc) =>
+          svc.set(providerID, new Auth.Oauth({ ...initial, refresh: "refresh-2", access: "access-2" })),
+        )
+        const renewed = await run((provider) => provider.routingModels!())
+        expect(renewed.models.some((model) => model.providerID === providerID)).toBe(true)
+        await credentials.runPromise((svc) =>
+          svc.set(providerID, new Auth.Oauth({ ...initial, accountId: "account-b" })),
+        )
+        const switched = await run((provider) => provider.routingModels!())
+        expect(switched.models.some((model) => model.providerID === providerID)).toBe(false)
+      },
+    })
+  } finally {
+    await credentials.runPromise((svc) => svc.remove(providerID))
+  }
+})
+
 test("remote title models and sort order synchronize independently for each project and refresh", async () => {
   const remote = {
     id: "title-test-gateway",

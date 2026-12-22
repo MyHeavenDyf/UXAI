@@ -61,7 +61,7 @@ export interface WaitResult {
 export interface HealthChecker {
   refresh(input?: RefreshInput): Promise<RefreshTask[]>
   /** Drop cached decisions (unprobeable endpoints) and re-probe. */
-  invalidate(): void
+  invalidate(providerInstanceIds?: readonly string[]): void
   start(): void
   stop(): void
   inFlight(): number
@@ -412,7 +412,25 @@ export function createChecker(options: CheckerOptions): HealthChecker {
     for (const waiter of waiting.splice(0)) waiter()
   }
 
-  function invalidate(): void {
+  function invalidate(providerInstanceIds?: readonly string[]): void {
+    if (providerInstanceIds?.length === 0) return
+    if (providerInstanceIds) {
+      const providers = new Set(providerInstanceIds)
+      const providerOf = (key: string) => key.slice(0, key.indexOf("|"))
+      for (const key of [...unprobeable]) {
+        if (providers.has(providerOf(key))) unprobeable.delete(key)
+      }
+      for (const [key, task] of [...tasks]) {
+        if (!providers.has(providerOf(key))) continue
+        task.controller.abort()
+        tasks.delete(key)
+      }
+      if (stopped) return
+      void refresh({ providerInstanceIds: [...providers] }).catch((error) =>
+        log.warn("invalidate refresh failed", { error }),
+      )
+      return
+    }
     unprobeable.clear()
     for (const task of tasks.values()) task.controller.abort()
     tasks.clear()

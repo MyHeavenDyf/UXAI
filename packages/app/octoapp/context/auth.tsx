@@ -7,6 +7,7 @@ import {
   setUiplusCookie,
   setUiplusToken,
 } from "@/utils/uiplus-token"
+import { bumpAuthGeneration, getAuthGeneration } from "@/utils/auth-generation"
 import { invalidateModelsApiCache } from "@/network/models-api"
 import { clearReauthPolicyCache } from "@/network/reauth-policy"
 
@@ -56,7 +57,50 @@ function storedAuth(): AuthState {
 
 const [authState, setAuthState] = createSignal(storedAuth())
 
-function updateState(partial: Partial<AuthState>) {
+export type AuthTransitionType = "sign-in" | "sign-out" | "refresh" | "account-switch"
+
+export type AuthTransitionDetail = {
+  type: AuthTransitionType
+  reason?: string
+  previous: { uid: string | number; account?: string; userID?: string } | null
+  next: { uid: string | number; account?: string; userID?: string } | null
+  tokenChanged: boolean
+  generation: number
+  previousGeneration: number
+}
+
+function identity(user: UserInfo | null) {
+  if (!user) return null
+  const value: { uid: string | number; account?: string; userID?: string } = { uid: user.uid }
+  if (user.account) value.account = user.account
+  if (user.userID) value.userID = user.userID
+  return value
+}
+
+function sameIdentity(previous: UserInfo | null, next: UserInfo | null) {
+  if (!previous || !next) return false
+  if (previous.uid === next.uid) return true
+  return !!previous.account && previous.account === next.account
+}
+
+function transitionType(
+  previous: AuthState,
+  next: AuthState,
+  explicit?: AuthTransitionType,
+): AuthTransitionType | undefined {
+  if (explicit) return explicit
+  if (previous.user && next.user && !sameIdentity(previous.user, next.user)) return "account-switch"
+  if (!next.token && (previous.token || previous.user)) return "sign-out"
+  if (next.token && previous.user && next.user && previous.token !== next.token) return "refresh"
+  if (next.token && !previous.token) return "sign-in"
+  if (next.token && previous.token && next.token !== previous.token) return "refresh"
+  return undefined
+}
+
+function updateState(partial: Partial<AuthState>, explicit?: { type: AuthTransitionType; reason?: string }) {
+  const previous = authState()
+  // Snapshot before clearing token/user storage so legacy logged-in sessions keep a stable previous generation.
+  const previousGeneration = getAuthGeneration()
   setAuthState((state) => ({ ...state, ...partial }))
   if (partial.token !== undefined) partial.token ? setUiplusToken(partial.token) : removeUiplusToken()
   if (partial.cookie !== undefined) partial.cookie ? setUiplusCookie(partial.cookie) : removeUiplusCookie()
@@ -65,7 +109,25 @@ function updateState(partial: Partial<AuthState>) {
       ? localStorage.setItem("userInfo", JSON.stringify(partial.user))
       : localStorage.removeItem("userInfo")
   }
-  window.dispatchEvent(new CustomEvent("octo:auth-changed", { detail: authState().user }))
+  const next = authState()
+  window.dispatchEvent(new CustomEvent("octo:auth-changed", { detail: next.user }))
+  const type = transitionType(previous, next, explicit?.type)
+  if (!type) return
+  // Token renewal stays inside the same login session; logout/login/account switch is a new generation.
+  const generation = type === "refresh" ? previousGeneration : bumpAuthGeneration()
+  window.dispatchEvent(
+    new CustomEvent("octo:auth-transition", {
+      detail: {
+        type,
+        reason: explicit?.reason,
+        previous: identity(previous.user),
+        next: identity(next.user),
+        tokenChanged: previous.token !== next.token,
+        generation,
+        previousGeneration,
+      } satisfies AuthTransitionDetail,
+    }),
+  )
 }
 
 export function getToken() {
@@ -92,8 +154,8 @@ export function setAuth(partial: Partial<AuthState>) {
   updateState(partial)
 }
 
-export function clearAuth() {
-  updateState({ token: null, cookie: null, user: null, scopes: [] })
+export function clearAuth(reason = "manual") {
+  updateState({ token: null, cookie: null, user: null, scopes: [] }, { type: "sign-out", reason })
   localStorage.removeItem("loginTimestamp")
   clearReauthPolicyCache(localStorage)
   invalidateModelsApiCache()
