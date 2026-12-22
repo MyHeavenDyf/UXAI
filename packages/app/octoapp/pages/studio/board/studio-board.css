@@ -1436,6 +1436,7 @@
 }
 .studio-board-zoom-map,
 .studio-board-zoom-controls button {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1445,7 +1446,7 @@
   height: 40px;
   padding: 12px;
   border: 0;
-  border-radius: 0;
+  border-radius: 12px;
   color: #191919;
   background: transparent;
   font-size: 14px;
@@ -1471,8 +1472,19 @@
   height: 20px;
   background: #dfdfdf;
 }
-.studio-board-zoom-map:hover:not(:disabled),
-.studio-board-zoom-controls button:hover:not(:disabled),
+.studio-board-zoom-map::before,
+.studio-board-zoom-controls button::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 10px;
+  pointer-events: none;
+}
+.studio-board-zoom-map:hover:not(:disabled)::before,
+.studio-board-zoom-map[aria-pressed="true"]::before,
+.studio-board-zoom-controls button:hover:not(:disabled)::before {
+  background: #1919190d;
+}
 .studio-board-zoom-menu button:hover:not(:disabled),
 .studio-board-zoom-menu button:focus-visible {
   background: #1919190d;
@@ -2061,6 +2073,8 @@
 }
 .studio-board-minimap svg {
   display: block;
+  cursor: default;
+  touch-action: none;
   width: 100%;
   height: 100%;
 }

@@ -4,6 +4,7 @@ import { styleTemplateTargetModel } from "../studio-style-template-utils"
 import { showFloatingNotice } from "@/components/floating-notice"
 import type { StudioStyleTemplateListInput, StudioStyleTemplateListResult } from "../studio-style-template-menu"
 import { Graph, Path, Point, Shape, type Edge, type Node } from "@antv/x6"
+import { Tooltip } from "@opencode-ai/ui/tooltip"
 import {
   batch,
   createEffect,
@@ -1088,6 +1089,31 @@ export default function StudioBoard(props: {
       bottom: Math.max(...cards.map((card) => card.y + card.height)),
     }
   })
+  const [minimapNavigation, setMinimapNavigation] = createStore({
+    suppressClick: false,
+    bounds: undefined as { x: number; y: number; width: number; height: number } | undefined,
+    drag: undefined as {
+      pointer: number
+      matrix: DOMMatrix
+      clientX: number
+      clientY: number
+      x: number
+      y: number
+      zoom: number
+    } | undefined,
+  })
+  const minimapBlocked = () =>
+    !graph || !state.ready || awaitingRecovery() || state.exiting || state.undoing || state.importing ||
+    !!state.pendingImport || !!state.fullscreenMedia || state.assetsOpen ||
+    inpaintDrawing.state.drawing || outpaintEditor.state.dragging
+  createEffect(() => {
+    minimapGeometry()
+    state.document.viewport.zoom
+    state.size.width
+    state.size.height
+    state.mini
+    setMinimapNavigation({ drag: undefined, bounds: undefined })
+  })
   const minimap = createMemo(() => {
     const geometry = minimapGeometry()
     const viewport = state.document.viewport
@@ -1106,6 +1132,8 @@ export default function StudioBoard(props: {
       y,
       width: Math.max(geometry.right, view.x + view.width) - x + 20,
       height: Math.max(geometry.bottom, view.y + view.height) - y + 20,
+      // Retain the map range after release too, so the viewport never jumps on pointerup.
+      ...minimapNavigation.bounds,
     }
   })
   const selectionRect = createMemo(() => {
@@ -3768,6 +3796,10 @@ export default function StudioBoard(props: {
     graph.on("edge:mouseenter", ({ edge }) => flow(edge))
     graph.on("edge:mouseleave", () => stopFlow())
     const wheel = (event: WheelEvent) => {
+      if (minimapNavigation.drag) {
+        event.preventDefault()
+        return
+      }
       if (
         awaitingRecovery() ||
         state.exiting ||
@@ -3867,6 +3899,7 @@ export default function StudioBoard(props: {
       setState("menuTab", "")
     }
     const down = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest(".studio-board-minimap")) return
       const handle = event.target instanceof Element ? event.target.closest<HTMLElement>(".studio-board-group-resize-handle") : undefined
       if (handle) {
         if (event.button !== 0 || panning() || awaitingRecovery() || state.exiting || state.fullscreenMedia || state.assetsOpen || state.undoing || state.importing || state.pendingImport || !graph) return
@@ -5326,16 +5359,17 @@ export default function StudioBoard(props: {
               ))}
             </div>
           </Show>
-          <button
-            type="button"
-            class="studio-board-zoom-map"
-            aria-label="小地图"
-            title="小地图"
-            aria-pressed={state.mini}
-            onClick={() => setState("mini", (value) => !value)}
-          >
-            <img src="/studio/board-zoom-map.svg" alt="" draggable={false} />
-          </button>
+          <Tooltip value="小地图" placement="top-start" gutter={8} contentClass="studio-board-history-tooltip">
+            <button
+              type="button"
+              class="studio-board-zoom-map"
+              aria-label="小地图"
+              aria-pressed={state.mini}
+              onClick={() => setState("mini", (value) => !value)}
+            >
+              <img src="/studio/board-zoom-map.svg" alt="" draggable={false} />
+            </button>
+          </Tooltip>
           <div class="studio-board-zoom-controls" role="group" aria-label="画布缩放">
             <button
               type="button"
@@ -5379,17 +5413,85 @@ export default function StudioBoard(props: {
           </div>
         </div>
         <Show when={state.mini}>
-          <div class="studio-board-minimap" aria-label="画布小地图">
-            <svg viewBox={`${minimap().x} ${minimap().y} ${minimap().width} ${minimap().height}`} aria-hidden="true">
+          <div
+            class="studio-board-minimap"
+            aria-label="画布小地图"
+            onPointerDown={(event) => event.stopPropagation()}
+            onDblClick={(event) => event.stopPropagation()}
+          >
+            <svg
+              viewBox={`${minimap().x} ${minimap().y} ${minimap().width} ${minimap().height}`}
+              aria-hidden="true"
+              onPointerDown={(event) => {
+                if (minimapNavigation.drag) return
+                setMinimapNavigation("suppressClick", false)
+                if (event.button !== 0 || minimapBlocked() || !graph) return
+                if (!(event.target instanceof Element) || !event.target.closest(".studio-board-minimap-viewport")) return
+                const matrix = event.currentTarget.getScreenCTM()
+                if (!matrix) return
+                event.preventDefault()
+                event.currentTarget.setPointerCapture(event.pointerId)
+                setMinimapNavigation({
+                  bounds: { x: minimap().x, y: minimap().y, width: minimap().width, height: minimap().height },
+                  drag: {
+                    pointer: event.pointerId,
+                    matrix: matrix.inverse(),
+                    clientX: event.clientX,
+                    clientY: event.clientY,
+                    x: graph.translate().tx,
+                    y: graph.translate().ty,
+                    zoom: graph.zoom(),
+                  },
+                })
+                setState("zoomMenu", false)
+              }}
+              onPointerMove={(event) => {
+                const drag = minimapNavigation.drag
+                if (!drag || drag.pointer !== event.pointerId || !graph) return
+                if (minimapBlocked()) {
+                  setMinimapNavigation({ drag: undefined, suppressClick: true })
+                  return
+                }
+                if (!minimapNavigation.suppressClick && Math.hypot(event.clientX - drag.clientX, event.clientY - drag.clientY) < 3) return
+                event.preventDefault()
+                setMinimapNavigation("suppressClick", true)
+                const start = new DOMPoint(drag.clientX, drag.clientY).matrixTransform(drag.matrix)
+                const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(drag.matrix)
+                if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
+                graph.translate(drag.x - (point.x - start.x) * drag.zoom, drag.y - (point.y - start.y) * drag.zoom)
+              }}
+              onPointerUp={(event) => {
+                if (minimapNavigation.drag?.pointer !== event.pointerId) return
+                setMinimapNavigation("drag", undefined)
+                if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+              }}
+              onPointerCancel={() => setMinimapNavigation({ drag: undefined, suppressClick: true })}
+              onLostPointerCapture={() => setMinimapNavigation("drag", undefined)}
+              onClick={(event) => {
+                event.stopPropagation()
+                if (minimapNavigation.suppressClick || event.button !== 0 || minimapBlocked() || !graph) return
+                const matrix = event.currentTarget.getScreenCTM()
+                if (!matrix) return
+                const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse())
+                if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
+                setState("zoomMenu", false)
+                graph.translate(
+                  state.size.width / 2 - point.x * graph.zoom(),
+                  state.size.height / 2 - point.y * graph.zoom(),
+                )
+              }}
+            >
               <For each={minimap().cards}>
                 {(card) => <rect x={card.x} y={card.y} width={card.width} height={card.height} rx={6} fill="#e3e6ec" />}
               </For>
               <rect
+                class="studio-board-minimap-viewport"
                 x={minimap().view.x}
                 y={minimap().view.y}
                 width={minimap().view.width}
                 height={minimap().view.height}
                 fill="none"
+                pointer-events="all"
                 stroke="#2f6bff"
                 stroke-width={1.5}
                 vector-effect="non-scaling-stroke"
