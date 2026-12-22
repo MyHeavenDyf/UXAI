@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { APICallError } from "ai"
 import { MessageV2 } from "../../src/session/message-v2"
+import { ModelRouting } from "../../src/session/model-routing"
 import { ProviderTransform } from "@/provider/transform"
 import type { Provider } from "@/provider/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
@@ -1377,6 +1378,21 @@ describe("session.message-v2.toModelMessage", () => {
 })
 
 describe("session.message-v2.fromError", () => {
+  test("serializes local interruptions with a typed error", () => {
+    const result = MessageV2.fromError(
+      new ModelRouting.LocalInterruption("auth-changed", "模型凭证已变更，请重试"),
+      { providerID },
+    )
+
+    expect(result).toStrictEqual({
+      name: "LocalInterruptionError",
+      data: {
+        message: "模型凭证已变更，请重试",
+        reason: "auth-changed",
+      },
+    })
+  })
+
   test("serializes context_length_exceeded as ContextOverflowError", () => {
     const input = {
       type: "error",

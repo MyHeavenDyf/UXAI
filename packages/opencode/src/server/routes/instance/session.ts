@@ -9,6 +9,7 @@ import { exportPortableSession, getPortableProgress, importPortableSession, shar
 import { previewSession, PreviewPage } from "@/session/share-preview"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
+import { SessionContinue } from "@/session/continue"
 import { ModelRouting } from "@/session/model-routing"
 import { configureModelsApiHeaders } from "@/plugin/model-headers"
 import { SessionRunState } from "@/session/run-state"
@@ -1153,6 +1154,61 @@ export const SessionRoutes = lazy(() =>
         })
 
         return c.body(null, 204)
+      },
+    )
+    .post(
+      "/:sessionID/continue",
+      describeRoute({
+        summary: "Continue interrupted generation",
+        description: "Resume the last unfinished assistant turn without creating a new user message.",
+        operationId: "session.continue",
+        responses: {
+          200: {
+            description: "Continued message",
+            content: {
+              "application/json": {
+                schema: resolver(
+                  z.object({
+                    info: MessageV2.Info.zod,
+                    parts: MessageV2.Part.zod.array(),
+                  }),
+                ),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator(
+        "param",
+        z.object({
+          sessionID: SessionID.zod,
+        }),
+      ),
+      async (c) => {
+        configureModelsApiHeaders(Object.fromEntries(c.req.raw.headers.entries()))
+        const sessionID = c.req.valid("param").sessionID
+        const result = await runRequest(
+          "SessionRoutes.continue",
+          c,
+          Effect.gen(function* () {
+            const session = yield* Session.Service
+            yield* session.get(sessionID)
+            const messages = yield* session.messages({ sessionID })
+            const last = messages.at(-1)
+            if (!last) {
+              return yield* Effect.fail(
+                new HTTPException(400, {
+                  res: Response.json({ message: "Session has no messages" }, { status: 400 }),
+                }),
+              )
+            }
+            if (!SessionContinue.resumable(messages)) return last
+            const prompt = yield* SessionPrompt.Service
+            return yield* prompt.loop({ sessionID })
+          }),
+        )
+        return c.json(result)
       },
     )
     .post(

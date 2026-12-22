@@ -279,6 +279,66 @@ function seedMessage(directory: string, sessionID: string) {
   )
 }
 
+function seedInterruptedTurn(directory: string, sessionID: string) {
+  const id = SessionID.make(sessionID)
+  return call(
+    async () =>
+      await WithInstance.provide({
+        directory,
+        fn: () =>
+          Effect.runPromise(
+            SessionNs.Service.use((svc) =>
+              Effect.gen(function* () {
+                const user = yield* svc.updateMessage({
+                  id: MessageID.ascending(),
+                  sessionID: id,
+                  role: "user",
+                  time: { created: Date.now() },
+                  agent: "build",
+                  model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test-model") },
+                  tools: {},
+                } satisfies MessageV2.User)
+                yield* svc.updatePart({
+                  id: PartID.ascending(),
+                  sessionID: id,
+                  messageID: user.id,
+                  type: "text",
+                  text: "continue me",
+                })
+                const assistant = yield* svc.updateMessage({
+                  id: MessageID.ascending(),
+                  sessionID: id,
+                  role: "assistant",
+                  time: { created: Date.now() },
+                  error: new MessageV2.LocalInterruptionError({
+                    message: "模型凭证已变更，请重试",
+                    reason: "auth-changed",
+                  }).toObject(),
+                  parentID: user.id,
+                  modelID: ModelID.make("test-model"),
+                  providerID: ProviderID.make("test"),
+                  mode: "primary",
+                  agent: "build",
+                  path: { cwd: directory, root: directory },
+                  cost: 0,
+                  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                } satisfies MessageV2.Assistant)
+                yield* svc.updatePart({
+                  id: PartID.ascending(),
+                  sessionID: id,
+                  messageID: assistant.id,
+                  type: "text",
+                  text: "partial",
+                  time: { start: Date.now(), end: Date.now() },
+                })
+                return { user, assistant }
+              }),
+            ).pipe(Effect.provide(SessionNs.defaultLayer)),
+          ),
+      }),
+  )
+}
+
 afterEach(async () => {
   Flag.OPENCODE_EXPERIMENTAL_HTTPAPI = original.OPENCODE_EXPERIMENTAL_HTTPAPI
   Flag.OPENCODE_SERVER_PASSWORD = original.OPENCODE_SERVER_PASSWORD
@@ -649,6 +709,69 @@ describe("HttpApi SDK", () => {
           responseText: JSON.stringify(prompt.data).includes("fake world"),
           persistedText: JSON.stringify(messages.data).includes("fake world"),
           userText: JSON.stringify(messages.data).includes("hello llm"),
+        }
+      }),
+    ),
+  )
+
+  parity("matches generated SDK session continue across backends", (backend) =>
+    withFakeLlm(backend, ({ sdk, directory, llm }) =>
+      Effect.gen(function* () {
+        yield* llm.text("resumed")
+        const session = yield* capture(() =>
+          sdk.session.create({
+            title: "continue",
+            permission: [{ permission: "*", pattern: "*", action: "allow" }],
+          }),
+        )
+        const sessionID = String(record(session.data).id)
+        yield* seedInterruptedTurn(directory, sessionID)
+        const continued = yield* capture(() => sdk.session.continue({ sessionID }))
+        const messages = yield* capture(() => sdk.session.messages({ sessionID }))
+        const empty = yield* capture(() => sdk.session.create({ title: "empty" }))
+        const emptyContinue = yield* capture(() =>
+          sdk.session.continue({ sessionID: String(record(empty.data).id) }),
+        )
+        const items = array(messages.data).map((item) => record(item))
+        return {
+          statuses: statuses({ session, continued, messages, emptyContinue }),
+          responseText: firstPartText(continued.data),
+          userCount: items.filter((item) => record(item.info).role === "user").length,
+          assistantCount: items.filter((item) => record(item.info).role === "assistant").length,
+          partial: JSON.stringify(messages.data).includes("partial"),
+          resumed: JSON.stringify(messages.data).includes("resumed"),
+        }
+      }),
+    ),
+  )
+
+  httpapi(
+    "session continue starts one recovery for concurrent clicks",
+    withFakeLlm("httpapi", ({ sdk, directory, llm }) =>
+      Effect.gen(function* () {
+        yield* llm.text("resumed")
+        const session = yield* capture(() =>
+          sdk.session.create({
+            title: "continue twice",
+            permission: [{ permission: "*", pattern: "*", action: "allow" }],
+          }),
+        )
+        const sessionID = String(record(session.data).id)
+        yield* seedInterruptedTurn(directory, sessionID)
+        const [first, second] = yield* Effect.all(
+          [
+            capture(() => sdk.session.continue({ sessionID })),
+            capture(() => sdk.session.continue({ sessionID })),
+          ],
+          { concurrency: 2 },
+        )
+        const messages = yield* capture(() => sdk.session.messages({ sessionID }))
+        const items = array(messages.data).map((item) => record(item))
+        return {
+          statuses: statuses({ session, first, second, messages }),
+          assistantCount: items.filter((item) => record(item.info).role === "assistant").length,
+          userCount: items.filter((item) => record(item.info).role === "user").length,
+          resumedCount: (JSON.stringify(messages.data).match(/resumed/g) ?? []).length,
         }
       }),
     ),

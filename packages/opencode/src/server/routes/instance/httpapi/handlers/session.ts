@@ -19,6 +19,7 @@ import { previewSession } from "@/session/share-preview"
 import { SessionCompaction } from "@/session/compaction"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
+import { SessionContinue } from "@/session/continue"
 import { ModelRouting } from "@/session/model-routing"
 import { SessionRevert } from "@/session/revert"
 import { SessionRunState } from "@/session/run-state"
@@ -462,6 +463,18 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return HttpApiSchema.NoContent.make()
     })
 
+    const continueSession = Effect.fn("SessionHttpApi.continueSession")(function* (ctx: {
+      params: { sessionID: SessionID }
+    }) {
+      configureModelsApiHeaders((yield* HttpServerRequest.HttpServerRequest).headers)
+      yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
+      const messages = yield* session.messages({ sessionID: ctx.params.sessionID })
+      const last = messages.at(-1)
+      if (!last) return yield* Effect.fail(new HttpApiError.BadRequest({}))
+      if (!SessionContinue.resumable(messages)) return last
+      return yield* promptSvc.loop({ sessionID: ctx.params.sessionID })
+    })
+
     const command = Effect.fn("SessionHttpApi.command")(function* (ctx: {
       params: { sessionID: SessionID }
       payload: typeof CommandPayload.Type
@@ -556,6 +569,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("summarize", summarize)
       .handle("prompt", prompt)
       .handle("promptAsync", promptAsync)
+      .handle("continueSession", continueSession)
       .handle("command", command)
       .handle("shell", shell)
       .handle("revert", revert)

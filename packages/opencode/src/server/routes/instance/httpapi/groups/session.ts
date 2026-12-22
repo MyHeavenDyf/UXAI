@@ -148,6 +148,7 @@ export const SessionPaths = {
   summarize: `${root}/:sessionID/summarize`,
   prompt: `${root}/:sessionID/message`,
   promptAsync: `${root}/:sessionID/prompt_async`,
+  continueSession: `${root}/:sessionID/continue`,
   command: `${root}/:sessionID/command`,
   shell: `${root}/:sessionID/shell`,
   revert: `${root}/:sessionID/revert`,
@@ -434,6 +435,17 @@ export const SessionApi = HttpApi.make("session")
             summary: "Send async message",
             description:
               "Create and send a new message to a session asynchronously, starting the session if needed and returning immediately.",
+          }),
+        ),
+        HttpApiEndpoint.post("continueSession", SessionPaths.continueSession, {
+          params: { sessionID: SessionID },
+          success: described(MessageV2.WithParts, "Continued message"),
+          error: [HttpApiError.BadRequest, ApiNotFoundError],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.continue",
+            summary: "Continue interrupted generation",
+            description: "Resume the last unfinished assistant turn without creating a new user message.",
           }),
         ),
         HttpApiEndpoint.post("command", SessionPaths.command, {

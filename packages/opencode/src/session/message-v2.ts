@@ -47,6 +47,10 @@ export const UNKNOWN_TOOL_RESULT =
 
 export const OutputLengthError = namedSchemaError("MessageOutputLengthError", {})
 export const AbortedError = namedSchemaError("MessageAbortedError", { message: Schema.String })
+export const LocalInterruptionError = namedSchemaError("LocalInterruptionError", {
+  message: Schema.String,
+  reason: Schema.optional(Schema.String),
+})
 export const StructuredOutputError = namedSchemaError("StructuredOutputError", {
   message: Schema.String,
   retries: NonNegativeInt,
@@ -472,6 +476,7 @@ const AssistantErrorZod = z.discriminatedUnion("name", [
   NamedError.Unknown.Schema,
   OutputLengthError.Schema,
   AbortedError.Schema,
+  LocalInterruptionError.Schema,
   StructuredOutputError.Schema,
   ContextOverflowError.Schema,
   ContentFilterError.Schema,
@@ -488,6 +493,7 @@ const AssistantErrorSchema = Schema.Union([
   }),
   OutputLengthError.EffectSchema,
   AbortedError.EffectSchema,
+  LocalInterruptionError.EffectSchema,
   StructuredOutputError.EffectSchema,
   ContextOverflowError.EffectSchema,
   ContentFilterError.EffectSchema,
@@ -1423,6 +1429,14 @@ export function fromError(
     case ProviderError.isCancelled(e):
       return new AbortedError(
         { message: e instanceof Error ? e.message : "Aborted" },
+        { cause: e },
+      ).toObject()
+    case e instanceof Error && e.name === "ModelRoutingLocalInterruption":
+      return new LocalInterruptionError(
+        {
+          message: errorMessage(e),
+          reason: "reason" in e && typeof e.reason === "string" ? e.reason : undefined,
+        },
         { cause: e },
       ).toObject()
     case ProviderError.isStreamIncomplete(e):
