@@ -1634,7 +1634,14 @@ const layer: Layer.Layer<
           const match = database[providerID]
           // Special case: allow bpit-beta to merge even without database entry
           // (custom loader self-constructs model data)
-          if (!match && providerID !== "bpit-beta") return
+          if (!match && providerID !== "bpit-beta") {
+            // [octo:diag] 供应商诊断:无 database 条目的 config 供应商被静默丢弃
+            log.warn("[octo:diag] provider-config-dropped", {
+              id: providerID,
+              reason: "no-database-entry",
+            })
+            return
+          }
           // @ts-expect-error
           providers[providerID] = mergeDeep(
             match ?? {
@@ -1810,6 +1817,11 @@ const layer: Layer.Layer<
 
         // load apikeys
         const auths = yield* auth.all().pipe(Effect.orDie)
+        // [octo:diag] 供应商诊断:构建时 auth.json 实际读到的 key 集合
+        log.info("[octo:diag] provider-build auth keys", {
+          keys: Object.keys(auths),
+          authGeneration,
+        })
         for (const [id, provider] of Object.entries(auths)) {
           const providerID = ProviderID.make(id)
           if (disabled.has(providerID)) continue
@@ -1976,6 +1988,18 @@ const layer: Layer.Layer<
         const deletedIDs = Object.keys(database).filter((id) => !providers[id as ProviderID])
         log.info("state:deleted-providers", { deletedIDs })
 
+        // [octo:diag] 供应商诊断:构建结果总表——id/来源/key/模型数,
+        // 一行看全「谁进来了、谁没进来」
+        log.info("[octo:diag] provider-state-summary", {
+          total: Object.keys(providers).length,
+          rows: Object.values(providers).map((info) => ({
+            id: info.id,
+            source: info.source,
+            key: info.key ? "yes" : "no",
+            models: Object.keys(info.models).length,
+          })),
+        })
+
         return {
           authGeneration,
           models: languages,
@@ -2005,6 +2029,15 @@ const layer: Layer.Layer<
         delete current.providers[ProviderID.make(id)]
       })
       incoming.forEach((provider) => {
+        const previous = current.providers[provider.id]
+        if (previous && previous.source !== "remote") {
+          // [octo:diag] 目录覆写非 remote 条目:该供应商的自定义模型会被冲掉
+          log.warn("[octo:diag] provider-catalog-overwrite", {
+            id: provider.id,
+            previousSource: previous.source,
+            previousModels: Object.keys(previous.models).length,
+          })
+        }
         current.providers[provider.id] = provider
       })
       current.models.clear()
@@ -2795,6 +2828,16 @@ const layer: Layer.Layer<
       } satisfies ProbeEndpoint
     })
 
+    // [octo:diag] 路由排除诊断:每个 id+reason 只打一次,读日志即知供应商
+    // 为什么进不了 Auto 路由(auth 代数门槛/无 key/不在目录/黑白名单)
+    const routingExcludedLogged = new Set<string>()
+    const routingExclude = (id: string, reason: string, extra: Record<string, unknown> = {}) => {
+      const dedupeKey = `${id}:${reason}`
+      if (routingExcludedLogged.has(dedupeKey)) return
+      routingExcludedLogged.add(dedupeKey)
+      log.warn("[octo:diag] routing-exclude", { id, reason, ...extra })
+    }
+
     const routingModels = Effect.fn("Provider.routingModels")(function* () {
       const current = yield* InstanceState.get(state)
       const cfg = yield* config.get()
@@ -2803,26 +2846,52 @@ const layer: Layer.Layer<
         modelsApiCatalogCached() ??
         (current.remoteCatalogGeneration === modelsApiGeneration() ? current.remoteCatalog : undefined)
       const models = Object.values(current.providers).flatMap((info) => {
-        if (typeof info.options.fetch === "function") return []
-        if (Auth.revision(info.id) > current.authGeneration) return []
-        if (cfg.disabled_providers?.includes(info.id)) return []
-        if (cfg.enabled_providers && !cfg.enabled_providers.includes(info.id)) return []
+        if (typeof info.options.fetch === "function") {
+          routingExclude(info.id, "custom-fetch")
+          return []
+        }
+        if (Auth.revision(info.id) > current.authGeneration) {
+          routingExclude(info.id, "auth-revision", {
+            revision: Auth.revision(info.id),
+            authGeneration: current.authGeneration,
+          })
+          return []
+        }
+        if (cfg.disabled_providers?.includes(info.id)) {
+          routingExclude(info.id, "disabled")
+          return []
+        }
+        if (cfg.enabled_providers && !cfg.enabled_providers.includes(info.id)) {
+          routingExclude(info.id, "not-enabled")
+          return []
+        }
         // Reuse the accepted Provider catalog across refresh TTLs, but never across account/config generations.
         const remote = catalog ? Option.getOrUndefined(decodeModelsApiProvider(catalog[info.id])) : undefined
         const authorized = remote ? new Set(Object.values(remote.models).map((model) => model.id)) : undefined
-        if (info.source === "remote" && !remote) return []
-        if (info.options.requires_api_key === true && !info.key) return []
+        if (info.source === "remote" && !remote) {
+          routingExclude(info.id, "remote-missing-catalog")
+          return []
+        }
+        if (info.options.requires_api_key === true && !info.key) {
+          routingExclude(info.id, "requires-key-missing")
+          return []
+        }
         if (
           info.source !== "remote" &&
           !info.key &&
           info.source !== "api" &&
           !info.options.apiKey &&
           !info.env.some((name) => envs[name])
-        )
+        ) {
+          routingExclude(info.id, "no-credential")
           return []
+        }
         return Object.values(info.models).filter((model) => {
           if (model.status === "deprecated") return false
-          if (authorized && !authorized.has(model.id)) return false
+          if (authorized && !authorized.has(model.id)) {
+            routingExclude(`${info.id}/${model.id}`, "model-not-in-catalog")
+            return false
+          }
           if (cfg.provider?.[info.id]?.blacklist?.includes(model.id)) return false
           const whitelist = cfg.provider?.[info.id]?.whitelist
           return !whitelist || whitelist.includes(model.id)
