@@ -83,4 +83,48 @@ describe("Auth", () => {
       }),
     ),
   )
+
+  it.live("reports credential changes and recognizes same-account OAuth rotation", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const auth = yield* Auth.Service
+        const changes: { providerID: string; change: Auth.Change }[] = []
+        const off = Auth.onChange((providerID, change) => changes.push({ providerID, change }))
+        try {
+          const initial = {
+            type: "oauth" as const,
+            refresh: "refresh-1",
+            access: "access-1",
+            expires: 123,
+            accountId: "account-a",
+            enterpriseUrl: "https://example.com",
+          }
+          const rotated = { ...initial, refresh: "refresh-2", access: "access-2" }
+          yield* auth.set("rotation-provider", initial)
+          yield* auth.set("rotation-provider", rotated)
+          yield* auth.remove("rotation-provider")
+
+          expect(Auth.sameAuthorization(initial, rotated)).toBe(true)
+          expect(Auth.sameAuthorization(initial, { ...rotated, accountId: "account-b" })).toBe(false)
+          expect(Auth.sameAuthorization({ type: "api", key: "old" }, { type: "api", key: "new" })).toBe(false)
+          expect(Auth.invalidatesAuthorization({ reason: "set", previous: initial, next: rotated })).toBe(false)
+          expect(
+            Auth.invalidatesAuthorization({
+              reason: "set",
+              previous: initial,
+              next: { ...rotated, accountId: "account-b" },
+            }),
+          ).toBe(true)
+          expect(Auth.invalidatesAuthorization({ reason: "remove", previous: initial })).toBe(true)
+          expect(changes).toHaveLength(3)
+          expect(changes[0]?.change).toEqual({ reason: "set", previous: undefined, next: initial })
+          expect(Auth.sameAuthorization(changes[1]?.change.previous, changes[1]?.change.next)).toBe(true)
+          expect(changes[2]?.change).toMatchObject({ reason: "remove", previous: rotated })
+          expect(changes[2]?.change.next).toBeUndefined()
+        } finally {
+          off()
+        }
+      }),
+    ),
+  )
 })

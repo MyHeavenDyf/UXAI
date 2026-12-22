@@ -332,6 +332,29 @@ export class RoutingBlocked extends Error {
   }
 }
 
+export type LocalInterruptionReason = "provider-changed" | "auth-changed" | "scope-changed"
+
+/** Local configuration/auth changes stop the current attempt without blaming the model. */
+export class LocalInterruption extends Error {
+  constructor(
+    readonly reason: LocalInterruptionReason,
+    message = "Auto 模型权限或配置已变更，请重新选择模型",
+  ) {
+    super(message)
+    this.name = "ModelRoutingLocalInterruption"
+  }
+}
+
+export function isRoutingBlocked(error: unknown) {
+  return error instanceof RoutingBlocked
+}
+
+export function isLocalInterruption(error: unknown) {
+  if (error instanceof LocalInterruption) return true
+  const message = error instanceof Error ? error.message : String(error ?? "")
+  return /模型目录已变更|模型凭证已变更|Auto 模型权限或配置已变更/.test(message)
+}
+
 export class RoutingCapacityExhausted extends Error {
   constructor(
     message = "Auto 候选模型上下文容量不足，无法发送，请压缩上下文或手动选择更大窗口模型",
@@ -757,7 +780,13 @@ export function isCloseTimeout(error: unknown) {
 
 export function recoverable(error: unknown) {
   if (error instanceof IdleTimeout) return true
-  if (error instanceof LocalWaitError || error instanceof CloseTimeout) return false
+  if (
+    error instanceof LocalWaitError ||
+    error instanceof CloseTimeout ||
+    error instanceof RoutingBlocked ||
+    error instanceof LocalInterruption
+  )
+    return false
   const extracted = ModelStatusClassify.extract(error)
   if (extracted.aborted) return false
   const classification = ModelStatusClassify.classify(extracted)
@@ -1023,8 +1052,9 @@ export class Watchdog {
     if (this.settled || this.disposed) throw this.terminalError ?? new Error("Auto attempt already ended")
     this.ctrl.signal.throwIfAborted()
     if (!this.valid()) {
-      this.ctrl.abort()
-      throw new Error("Auto 模型权限或配置已变更，请重新选择模型")
+      const error = new LocalInterruption("scope-changed")
+      this.ctrl.abort(error)
+      throw error
     }
   }
 

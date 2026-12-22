@@ -683,7 +683,9 @@ const live: Layer.Layer<
                 ModelRouting.isLocalWait(error) ||
                 ModelRouting.isCloseTimeout(error) ||
                 ModelRouting.isRoutingInvalidation(error) ||
-                ModelRouting.isRoutingCapacityExhausted(error)
+                ModelRouting.isRoutingCapacityExhausted(error) ||
+                ModelRouting.isRoutingBlocked(error) ||
+                ModelRouting.isLocalInterruption(error)
               )
                 return
               failureRecorded = true
@@ -765,7 +767,9 @@ const live: Layer.Layer<
                     !ModelRouting.isLocalWait(error) &&
                     !ModelRouting.isCloseTimeout(error) &&
                     !ModelRouting.isRoutingInvalidation(error) &&
-                    !ModelRouting.isRoutingCapacityExhausted(error)
+                    !ModelRouting.isRoutingCapacityExhausted(error) &&
+                    !ModelRouting.isRoutingBlocked(error) &&
+                    !ModelRouting.isLocalInterruption(error)
                   )
                     fail(error)
                 }),
@@ -869,10 +873,12 @@ const live: Layer.Layer<
                     timeout,
                   )
                   const off = Bus.subscribe(Provider.Event.Updated, () =>
-                    ctrl.abort(new Error("模型目录已变更，请重试")),
+                    ctrl.abort(new ModelRouting.LocalInterruption("provider-changed", "模型目录已变更，请重试")),
                   )
-                  const offAuth = Auth.onChange((providerID) => {
-                    if (providerID === selected.model.providerID) ctrl.abort(new Error("模型凭证已变更，请重试"))
+                  const offAuth = Auth.onChange((providerID, change) => {
+                    if (providerID !== selected.model.providerID) return
+                    if (!Auth.invalidatesAuthorization(change)) return
+                    ctrl.abort(new ModelRouting.LocalInterruption("auth-changed", "模型凭证已变更，请重试"))
                   })
                   const started = performance.now()
                   const effectiveVariant = resolveAutoVariant(selected.model, input.user.model.variant)

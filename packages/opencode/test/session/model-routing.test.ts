@@ -705,6 +705,8 @@ describe("Auto hard filters and deterministic health tiers", () => {
     expect(ModelRouting.recoverable(new Error("fetch failed"))).toBe(false)
     expect(ModelRouting.recoverable({ statusCode: 429, message: "insufficient_quota" })).toBe(false)
     expect(ModelRouting.recoverable({ statusCode: 503, message: "content policy refusal" })).toBe(false)
+    expect(ModelRouting.recoverable(new ModelRouting.LocalInterruption("provider-changed"))).toBe(false)
+    expect(ModelRouting.recoverable(new ModelRouting.RoutingBlocked())).toBe(false)
     expect(ModelRouting.recoverable({ statusCode: 500, message: "system cpu overloaded" })).toBe(true)
     expect(ModelRouting.recoverable({ statusCode: 500, message: "server is busy" })).toBe(true)
     expect(ModelRouting.recoverable({ statusCode: 529, message: "overloaded" })).toBe(true)
@@ -2016,7 +2018,14 @@ describe("Auto attempt auth fence", () => {
         configureModelsApi({ source: "http", url, token: "token-2", thirdToken: "third", account: "account-a" })
         expect(() => fenced.assert()).not.toThrow()
         configureModelsApi({ source: "http", url, token: "token-2", thirdToken: "third", account: "account-b" })
-        expect(() => fenced.assert()).toThrow(/权限或配置已变更/)
+        let error: unknown
+        try {
+          fenced.assert()
+        } catch (caught) {
+          error = caught
+        }
+        expect(error).toBeInstanceOf(ModelRouting.LocalInterruption)
+        if (error instanceof ModelRouting.LocalInterruption) expect(error.reason).toBe("scope-changed")
       } finally {
         fenced.dispose()
       }

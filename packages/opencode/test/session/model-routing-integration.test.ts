@@ -896,6 +896,10 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
         })
         expect(Exit.isFailure(exit)).toBe(true)
         expect(state.sends).toEqual([])
+        for (const id of ["a", "b"]) {
+          expect(ModelStatus.health(`routing::${id}`)?.consecutiveFailures ?? 0).toBe(0)
+          expect(ModelStatus.routingSnapshot(`routing::${id}`).availability).toBe("available")
+        }
       },
       {},
       2,
