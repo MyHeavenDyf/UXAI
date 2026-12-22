@@ -271,7 +271,7 @@ const boot = Effect.fn("test.boot")(function* () {
   return { processors, session, provider }
 })
 
-function capacityFailureEnv(reason: "threshold" | "output") {
+function capacityFailureEnv(reason: "threshold" | "output" | "context") {
   const llm = Layer.succeed(
     LLM.Service,
     LLM.Service.of({
@@ -290,6 +290,7 @@ function capacityFailureEnv(reason: "threshold" | "output") {
 
 const itCapacity = testEffect(capacityFailureEnv("threshold"))
 const itCapacityOutput = testEffect(capacityFailureEnv("output"))
+const itCapacityContext = testEffect(capacityFailureEnv("context"))
 
 it.live("artifact completion callback captures successful write and edit without a page observer", () =>
   provideTmpdirServer(({ dir, llm }) => Effect.gen(function* () {
@@ -2168,6 +2169,40 @@ itCapacity.live("routing capacity failures enter compaction when history can shr
           tools: {},
         })
 
+        expect(value).toBe("compact")
+        expect(handle.message.error).toBeUndefined()
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
+itCapacityContext.live("context capacity shortage still enters automatic compaction", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "continue")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        const base = yield* provider.getModel(ref.providerID, ref.modelID)
+        const mdl = { ...base, limit: { context: 1_000, output: 100 } }
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+        const value = yield* handle.process({
+          user: {
+            id: parent.id,
+            sessionID: chat.id,
+            role: "user",
+            time: parent.time,
+            agent: parent.agent,
+            model: { providerID: ref.providerID, modelID: ref.modelID },
+          } satisfies MessageV2.User,
+          sessionID: chat.id,
+          model: mdl,
+          agent: agent(),
+          system: [],
+          messages: [{ role: "user", content: "continue" }],
+          tools: {},
+        })
         expect(value).toBe("compact")
         expect(handle.message.error).toBeUndefined()
       }),

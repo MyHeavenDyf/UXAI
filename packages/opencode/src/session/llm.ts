@@ -537,7 +537,9 @@ const live: Layer.Layer<
           finalRequirements,
           `${input.model.providerID}::${encodeURIComponent(input.model.id)}`,
           input.routingAttempt.scope,
-          finalOutput,
+          // Dynamic default shrinking must keep its original failure reason (e.g. context) instead of
+          // being reclassified as a fixed-output failure by passing the shrunk value back as an override.
+          pluginOutput ? (params.maxOutputTokens ?? defaultMaxOutputTokens) : undefined,
         )
         if (!pluginOutput && params.maxOutputTokens !== undefined) params.maxOutputTokens = finalOutput
         input.routingAttempt.assert()

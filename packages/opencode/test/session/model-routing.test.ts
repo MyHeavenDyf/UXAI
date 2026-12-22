@@ -2022,6 +2022,32 @@ describe("Auto capacity budgets", () => {
     })
     const unknown = ProviderTest.model({ id: ModelID.make("unknown"), limit: { context: 0, input: 0, output: 0 } })
     expect(capacity({ cfg, model: unknown, inputTokens: 500_000, requiredOutputTokens: 1_024 }).capacitySafe).toBe(true)
+    const boundary = ProviderTest.model({
+      id: ModelID.make("boundary"),
+      limit: { context: 128_000, output: 32_000 },
+    })
+    expect(capacity({ cfg, model: boundary, inputTokens: 127_500, requiredOutputTokens: 1_024 })).toMatchObject({
+      effectiveOutputTokens: 500,
+      reason: "context",
+    })
+    expect(capacity({ cfg, model: boundary, inputTokens: 126_977, requiredOutputTokens: 1_024 })).toMatchObject({
+      effectiveOutputTokens: 1_023,
+      reason: "context",
+    })
+    expect(capacity({ cfg, model: boundary, inputTokens: 126_976, requiredOutputTokens: 1_024 }).effectiveOutputTokens).toBe(
+      1_024,
+    )
+    expect(capacity({ cfg, model: boundary, inputTokens: 128_001, requiredOutputTokens: 1_024 }).reason).toBe("context")
+    expect(
+      capacity({
+        cfg,
+        model: boundary,
+        inputTokens: 100_000,
+        requiredOutputTokens: 33_000,
+        outputTokens: 32_000,
+        fixedOutput: true,
+      }).reason,
+    ).toBe("output")
     const explicit = ProviderTest.model({ id: ModelID.make("explicit"), limit: { context: 128_000, output: 32_000 } })
     expect(
       capacity({

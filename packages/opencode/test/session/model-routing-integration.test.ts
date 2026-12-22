@@ -942,6 +942,30 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       },
     )
   })
+  test("final capacity shortage keeps the context reason instead of reclassifying it as output", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        const exit = await drain({
+          ...input,
+          messages: [{ role: "user", content: "x".repeat(520_000) }],
+        })
+        expect(Exit.isSuccess(exit)).toBe(false)
+        if (Exit.isSuccess(exit)) return
+        const error = Cause.squash(exit.cause)
+        expect(ModelRouting.isRoutingCapacityExhausted(error)).toBe(true)
+        if (ModelRouting.isRoutingCapacityExhausted(error)) expect(error.reason).toBe("context")
+        expect(state.sends).toEqual([])
+      },
+      {},
+      1,
+      false,
+      undefined,
+      {
+        model: () => ({ limit: { context: 128_000, output: 32_000 } }),
+      },
+    )
+  })
   test("disabled auto-compaction aligns rank and validate with a safe yellow backup", async () => {
     state.handler = () => success()
     await project(
