@@ -366,6 +366,24 @@ export class RoutingNoCandidates extends Error {
   }
 }
 
+/** Keep the no-send failure actionable: scope, permission, health and capability are distinct. */
+export function selectionMessage(counts: RoutingFailureCounts) {
+  const parts: string[] = []
+  const missing = counts.requestedUnique - counts.intersectionCount
+  if (missing > 0) parts.push(`候选范围：${missing} 个候选不在当前可见或授权范围内`)
+  const reasons = counts.reasons
+  if ((reasons.stateMissing ?? 0) > 0) parts.push("权限：模型未授权或当前不可见")
+  if ((reasons.cooldown ?? 0) > 0) parts.push("冷却：模型暂时处于冷却期")
+  if ((reasons.healthUnknown ?? 0) + (reasons.checking ?? 0) + (reasons.stale ?? 0) > 0)
+    parts.push("健康：模型健康状态尚未确认")
+  if ((reasons.explicitFailure ?? 0) > 0) parts.push("健康或授权：模型近期失败或凭据无效")
+  if ((reasons.capability ?? 0) + (reasons.unsupportedModality ?? 0) + (reasons.adapterMismatch ?? 0) > 0)
+    parts.push("能力：候选不满足当前工具、模态或适配器要求")
+  if ((reasons.attempted ?? 0) > 0) parts.push("已尝试：可用候选均已发送过请求")
+  if (!parts.length) return
+  return `Auto 当前没有可发送的模型。${parts.join("；")}。请检查模型配置与授权，或手动选择模型后重试。`
+}
+
 export function isRoutingInvalidation(error: unknown) {
   return error instanceof RoutingInvalidated
 }
@@ -647,7 +665,14 @@ export const select = (
         (key) => ModelStatus.routingEligible(key, ctx),
         cfg,
       )
-      return yield* Effect.fail(new RoutingNoCandidates(diagnosis.waitable, snapshot.scope, diagnosis.counts))
+      return yield* Effect.fail(
+        new RoutingNoCandidates(
+          diagnosis.waitable,
+          snapshot.scope,
+          diagnosis.counts,
+          selectionMessage(diagnosis.counts),
+        ),
+      )
     }
     return { ...candidates[0], scope: snapshot.scope }
   })

@@ -791,14 +791,30 @@ const live: Layer.Layer<
             let incomplete: StreamIncomplete.Observation | undefined
             let incompleteOutcome: StreamIncomplete.Outcome | undefined
             let finishSeen = false
+            let firstFailure: unknown
+            let lastFailure: unknown
             const attempt = (spent: number): Stream.Stream<Event, unknown> =>
               Stream.unwrap(
                 Effect.gen(function* () {
                   const cfg = yield* config.get()
                   const timeout = settings?.idleTimeoutMs ?? 60_000
                   const budget = Math.min(3 * timeout, 600_000)
-                  if (sent >= 3 || spent >= budget)
+                  if (sent >= 3 || spent >= budget) {
+                    if (lastFailure !== undefined) {
+                      log.info("auto:exhausted", {
+                        sessionID: input.sessionID,
+                        requestID: input.modelRequest?.requestID,
+                        attempted: attempted.size,
+                        sent,
+                        spentMs: spent,
+                        firstFailure:
+                          firstFailure instanceof Error ? firstFailure.message : String(firstFailure),
+                        lastFailure: lastFailure instanceof Error ? lastFailure.message : String(lastFailure),
+                      })
+                      return Stream.fail(lastFailure)
+                    }
                     return Stream.fail(new Error("Auto 恢复预算已耗尽，请重试或手动选择模型"))
+                  }
                   const selected = yield* Effect.gen(function* () {
                     const selectionReq = input.routingPinned ? { ...req, seed: undefined } : req
                     if (attempted.size !== 0 || !input.routingPinned)
@@ -828,7 +844,15 @@ const live: Layer.Layer<
                       )
                     }
                     return yield* Effect.fail(error)
-                  })
+                  }).pipe(
+                    Effect.catch((error) => {
+                      // 已发送过真实请求后即使候选耗尽，也保留原始故障供上层诊断；
+                      // 权限/范围变更等新错误仍优先暴露。
+                      if (sent > 0 && lastFailure !== undefined && error instanceof ModelRouting.RoutingNoCandidates)
+                        return Effect.fail(lastFailure)
+                      return Effect.fail(error)
+                    }),
+                  )
                   expectedScope = selected.scope
                   const ctx = yield* InstanceState.context
                   const release = ModelStatus.acquireRouting(selected.key, ctx)
@@ -965,6 +989,8 @@ const live: Layer.Layer<
                       }
                       if (settings?.failoverEnabled === false || !ModelRouting.recoverable(error))
                         return Stream.failCause(cause)
+                      firstFailure = firstFailure ?? error
+                      lastFailure = error
                       return attempt(consumed)
                     }),
                   )

@@ -232,6 +232,25 @@ describe("Auto selection failure diagnostics", () => {
     expect(diagnose([a, b], ["openai/x", "openai/y"]).intersectionCount).toBe(0)
   })
 
+  test("no-send diagnostics distinguish scope, permission, capability and health", () => {
+    const base = {
+      requestedUnique: 1,
+      snapshotCount: 1,
+      intersectionCount: 1,
+      attemptedCount: 0,
+      passedCount: 0,
+      reasons: {},
+    }
+    expect(
+      ModelRouting.selectionMessage({ ...base, requestedUnique: 2, intersectionCount: 1 }),
+    ).toContain("候选范围")
+    expect(ModelRouting.selectionMessage({ ...base, reasons: { stateMissing: 1 } })).toContain("权限")
+    expect(ModelRouting.selectionMessage({ ...base, reasons: { unsupportedModality: 1 } })).toContain("能力")
+    expect(ModelRouting.selectionMessage({ ...base, reasons: { healthUnknown: 1 } })).toContain("健康")
+    expect(ModelRouting.selectionMessage({ ...base, reasons: { attempted: 1 } })).toContain("已尝试")
+    expect(ModelRouting.selectionMessage(base)).toBeUndefined()
+  })
+
   test("deduplicates requested candidates and matches special model IDs", () => {
     const duplicated = diagnose([a, b], ["openai/a", "openai/a", "openai/b"])
     expect(duplicated.requestedUnique).toBe(2)

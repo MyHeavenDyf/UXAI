@@ -385,13 +385,34 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
   test("three failures consume the only retry budget and record each candidate", async () => {
     state.handler = () => failure()
     await project(async (input) => {
-      expect(Exit.isFailure(await drain(input))).toBe(true)
+      const exit = await drain(input)
+      expect(Exit.isFailure(exit)).toBe(true)
       expect(state.sends).toEqual(["a", "b", "c"])
+      if (Exit.isFailure(exit)) {
+        const error = Cause.squash(exit.cause)
+        expect(error instanceof Error ? error.message : String(error)).toContain("test failure")
+      }
       for (const id of ["a", "b", "c"]) {
         expect(ModelStatus.health(`routing::${id}`)?.consecutiveFailures).toBe(1)
         expect(ModelStatus.health(`routing::${id}`)?.errorCode).toBe("PROVIDER_ERROR_TRANSIENT")
       }
     })
+  })
+  test("a single candidate retains its original 503 and sends once", async () => {
+    state.handler = () => failure()
+    await project(
+      async (input) => {
+        const exit = await drain(input)
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(state.sends).toEqual(["a"])
+        if (Exit.isFailure(exit)) {
+          const error = Cause.squash(exit.cause)
+          expect(error instanceof Error ? error.message : String(error)).toContain("test failure")
+        }
+      },
+      {},
+      1,
+    )
   })
   test("429 honors Retry-After and never resends to the cooling model", async () => {
     state.handler = (model) =>
