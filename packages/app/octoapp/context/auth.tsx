@@ -7,6 +7,8 @@ import {
   setUiplusCookie,
   setUiplusToken,
 } from "@/utils/uiplus-token"
+import { invalidateModelsApiCache } from "@/network/models-api"
+import { clearReauthPolicyCache } from "@/network/reauth-policy"
 
 export type UserInfo = {
   uid: string | number
@@ -93,6 +95,8 @@ export function setAuth(partial: Partial<AuthState>) {
 export function clearAuth() {
   updateState({ token: null, cookie: null, user: null, scopes: [] })
   localStorage.removeItem("loginTimestamp")
+  clearReauthPolicyCache(localStorage)
+  invalidateModelsApiCache()
   ;(window as unknown as { api?: { stopTokenExpirationCheck?: () => void } }).api?.stopTokenExpirationCheck?.()
 }
 
@@ -101,7 +105,17 @@ export function syncFromStorage() {
 }
 
 export function syncAuthFromLoginSuccess(uiplusToken: string, cookie: string, userInfo: UserInfo) {
+  // A fresh login is a new session even for the same account: never reuse the old deadline/models.
+  clearReauthPolicyCache(localStorage)
+  invalidateModelsApiCache()
   updateState({ token: uiplusToken, cookie, user: userInfo, scopes: [] })
+}
+
+export function authIdentityKey() {
+  const state = authState()
+  if (!state.token || !state.user) return ""
+  const timestamp = localStorage.getItem("loginTimestamp") ?? ""
+  return `${state.user.uid ?? ""}:${state.user.account ?? ""}:${timestamp}`
 }
 
 export function useAuth(): Accessor<AuthState> {

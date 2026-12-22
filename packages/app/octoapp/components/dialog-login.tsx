@@ -4,12 +4,26 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { showToast } from "@opencode-ai/ui/toast"
 import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js"
 import { useParams } from "@solidjs/router"
-import { fetchModelsApi, modelsApiToken, modelsApiUrl, publishModelsApi } from "@/network/models-api"
-import { reauthDeadline, reauthHours } from "@/network/reauth-policy"
+import {
+  modelsApiAuthRevision,
+  modelsApiToken,
+  modelsApiUrl,
+  publishedModelsApi,
+  refreshModelsApi,
+  type ApiModels,
+} from "@/network/models-api"
+import {
+  clearReauthPolicyCache,
+  readReauthPolicyCache,
+  reauthDeadline,
+  reauthPolicy,
+  writeReauthPolicyCache,
+  type ReauthPolicyResult,
+} from "@/network/reauth-policy"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { decode64 } from "@/utils/base64"
 import { notifyStudioLoginSuccess } from "@/pages/studio/studio-permission-store"
-import { clearAuth, setAuth, syncAuthFromLoginSuccess, type UserInfo } from "@/context/auth"
+import { clearAuth, getUser, setAuth, syncAuthFromLoginSuccess, type UserInfo } from "@/context/auth"
 
 type LoginApi = {
   startLogin: () => Promise<{ loginCode: string; loginUrl: string }>
@@ -39,6 +53,7 @@ function loginApi() {
 export function DialogLogin(props: { onLogin: () => void }) {
   const [status, setStatus] = createSignal<"idle" | "logging-in" | "error">("idle")
   let loginCode: string | undefined
+  let loginAttempt = 0
 
   onMount(() => {
     if (!loginRequired) return
@@ -55,6 +70,8 @@ export function DialogLogin(props: { onLogin: () => void }) {
       }),
       api?.onLoginTimeout?.((data) => {
         console.warn("[AuthLogin] login timed out", data.message)
+        loginCode = undefined
+        loginAttempt++
         setStatus("error")
       }),
       api?.onLoginPollError?.((data) => console.warn("[AuthLogin] login poll failed", data.message)),
@@ -71,10 +88,13 @@ export function DialogLogin(props: { onLogin: () => void }) {
       return
     }
     loginCode = undefined
+    const attempt = ++loginAttempt
     setStatus("logging-in")
     void api.startLogin().then((result) => {
+      if (attempt !== loginAttempt) return
       loginCode = result.loginCode
     }).catch((error) => {
+      if (attempt !== loginAttempt) return
       console.error("[AuthLogin] failed to start login", error)
       setStatus("error")
     })
@@ -119,6 +139,8 @@ export function LoginController() {
     const fast = Number.isFinite(testSeconds) && testSeconds >= 1 && testSeconds <= 60
     const hourMs = fast ? testSeconds * 1_000 : 3_600_000
     const pollMs = fast ? 5_000 : 60_000
+    const directoryDebounceMs = 400
+    const probeCooldownMs = 10_000
     const lifecycle = new AbortController()
     let revision = 0
     let deadline: number | undefined
@@ -126,53 +148,47 @@ export function LoginController() {
     let warningSent = false
     let failures = 0
     let nextPoll: ReturnType<typeof setTimeout> | undefined
-    let removeDismissBlocker: (() => void) | undefined
+    let directoryTimer: ReturnType<typeof setTimeout> | undefined
     let loginDialogID: string | undefined
+    let catalog: ApiModels | undefined
+    let catalogRevision = -1
+    let lastPolicyKind: ReauthPolicyResult["kind"] | undefined
+    const lastProbe = new Map<string, number>()
+    const probes = new Map<string, Promise<void>>()
+    const loginIdentity = () => {
+      const user = getUser()
+      if (!user || user.uid === undefined || user.uid === null) return ""
+      return `${user.uid}:${user.account ?? ""}`
+    }
+    const sessionKey = () => `${loginIdentity()}|${activeLoginTimestamp ?? ""}`
     const stopPolicyPoll = () => {
       revision++
       failures = 0
       if (nextPoll) clearTimeout(nextPoll)
       nextPoll = undefined
+      if (directoryTimer) clearTimeout(directoryTimer)
+      directoryTimer = undefined
     }
     const stopPolicy = () => {
       stopPolicyPoll()
       deadline = undefined
       activeLoginTimestamp = undefined
       warningSent = false
+      lastPolicyKind = undefined
+      lastProbe.clear()
     }
     const showLocked = () => {
       if (loginDialogID && dialog.active?.id === loginDialogID) return
       if (dialog.active?.dismissible === false) return
-      removeDismissBlocker?.()
-      const blockEscape = (event: KeyboardEvent) => {
-        if (event.key !== "Escape") return
-        event.preventDefault()
-        event.stopImmediatePropagation()
-      }
-      const blockOutsideClick = (event: Event) => {
-        const target = event.target
-        if (!(target instanceof Element) || !target.closest('[data-component="dialog-overlay"]')) return
-        event.preventDefault()
-        event.stopImmediatePropagation()
-      }
-      const cleanup = () => {
-        window.removeEventListener("keydown", blockEscape, true)
-        window.removeEventListener("pointerdown", blockOutsideClick, true)
-        window.removeEventListener("click", blockOutsideClick, true)
-        if (removeDismissBlocker === cleanup) removeDismissBlocker = undefined
-      }
-      window.addEventListener("keydown", blockEscape, true)
-      window.addEventListener("pointerdown", blockOutsideClick, true)
-      window.addEventListener("click", blockOutsideClick, true)
-      removeDismissBlocker = cleanup
+      // dismissible:false prevents Escape / overlay / other business dialogs from replacing
+      // the login dialog. The owner can still close it with dialog.close(true) after success.
       dialog.show(() => <DialogLogin onLogin={() => {
-        if (loginDialogID && dialog.active?.id === loginDialogID) dialog.close()
+        if (loginDialogID && dialog.active?.id === loginDialogID) dialog.close(true)
         startCheck(false)
       }} />, () => {
-        cleanup()
         loginDialogID = undefined
         void api.cancelLogin?.()
-      })
+      }, { dismissible: false })
       loginDialogID = dialog.active?.id
     }
     const open = () => {
@@ -197,83 +213,165 @@ export function LoginController() {
         showToast({ title: "登录即将到期，请尽快重新登录" })
       }
     }
-
-    const readHealth = async (initial: boolean, providerIDs: string[], scope: string | undefined) => {
-      if (!providerIDs.length) return []
-      const clientFor = (timeout: number) => sdk.createClient({
+    const fetchSnapshot = async (scope: string | undefined) => {
+      const client = sdk.createClient({
         directory: scope,
-        signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(timeout)]),
+        signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(6_000)]),
         throwOnError: true,
       })
-      if (initial) {
-        // 等待本轮探测完成。没有在限时内拿到结论的提供商按未知处理。
-        const finished = new Set<string>()
-        let onCompleted = () => {}
-        const off = sdk.event.listen(({ name, details }) => {
-          if (scope && name !== scope && name !== "global") return
-          if (details.type !== "model.status.check.completed") return
-          finished.add(details.properties.taskId)
+      const snapshot = await client.modelStatus.list(scope ? { directory: scope } : undefined)
+      if (!snapshot.data) throw new Error("未获取到模型健康状态")
+      return { enabled: snapshot.data.enabled !== false, models: snapshot.data.models ?? [] }
+    }
+    const runProbe = async (providerIDs: string[], scope: string | undefined) => {
+      const client = sdk.createClient({
+        directory: scope,
+        signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(5_000)]),
+        throwOnError: true,
+      })
+      const finished = new Set<string>()
+      let onCompleted = () => {}
+      const off = sdk.event.listen(({ name, details }) => {
+        if (scope && name !== scope && name !== "global") return
+        if (details.type !== "model.status.check.completed") return
+        finished.add(details.properties.taskId)
+        onCompleted()
+      })
+      const probeSignal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(5_000)])
+      try {
+        const result = await client.modelStatus.refresh({
+          directory: scope,
+          modelStatusRefresh: { providerInstanceIds: providerIDs },
+        })
+        const tasks = result.data?.tasks ?? []
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            probeSignal.removeEventListener("abort", done)
+            resolve()
+          }
+          onCompleted = () => {
+            if (tasks.every((task) => finished.has(task.taskId))) done()
+          }
+          if (probeSignal.aborted) return done()
+          probeSignal.addEventListener("abort", done, { once: true })
           onCompleted()
         })
-        const probeSignal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(5_000)])
-        try {
-          const result = await clientFor(5_000).modelStatus.refresh({
-            directory: scope,
-            modelStatusRefresh: { providerInstanceIds: providerIDs },
+      } catch {
+        // 没有探测证据时，仍尝试读取现有快照。
+      } finally {
+        off()
+      }
+    }
+    const probeHealth = (providerIDs: string[], scope: string | undefined) => {
+      const key = `${sessionKey()}|${scope ?? ""}|${providerIDs.slice().sort().join(",")}`
+      const existing = probes.get(key)
+      if (existing) return existing
+      const task = runProbe(providerIDs, scope).finally(() => {
+        if (probes.get(key) === task) probes.delete(key)
+        lastProbe.set(scope ?? "", Date.now())
+      })
+      probes.set(key, task)
+      return task
+    }
+    const shouldProbe = (scope: string | undefined) => {
+      const at = lastProbe.get(scope ?? "")
+      return at === undefined || Date.now() - at >= probeCooldownMs
+    }
+    const loadCatalog = async (refresh: boolean) => {
+      if (!modelsApiUrl()) return undefined
+      if (!refresh && catalog && catalogRevision === modelsApiAuthRevision()) return catalog
+      const models = await refreshModelsApi()
+      catalog = models
+      catalogRevision = modelsApiAuthRevision()
+      return models
+    }
+    const restoreDeadline = (loginTimestamp: number) => {
+      const identity = loginIdentity()
+      if (!identity) return
+      const cached = readReauthPolicyCache(localStorage, identity, loginTimestamp)
+      if (!cached) return
+      const restored = reauthDeadline(loginTimestamp, cached.hours, hourMs)
+      if (restored === undefined) return
+      deadline = restored
+      warningSent = false
+    }
+    const applyPolicy = (result: ReauthPolicyResult, loginTimestamp: number) => {
+      lastPolicyKind = result.kind
+      if (result.kind === "confirmed") {
+        const computed = reauthDeadline(loginTimestamp, result.hours, hourMs)
+        if (computed === undefined) return
+        if (computed !== deadline) warningSent = false
+        deadline = computed
+        const identity = loginIdentity()
+        if (identity) {
+          writeReauthPolicyCache(localStorage, {
+            identity,
+            loginTimestamp,
+            hours: result.hours,
+            confirmedAt: Date.now(),
           })
-          const tasks = result.data?.tasks ?? []
-          await new Promise<void>((resolve) => {
-            const done = () => {
-              probeSignal.removeEventListener("abort", done)
-              resolve()
-            }
-            onCompleted = () => {
-              if (tasks.every((task) => finished.has(task.taskId))) done()
-            }
-            if (probeSignal.aborted) return done()
-            probeSignal.addEventListener("abort", done, { once: true })
-            onCompleted()
-          })
-        } catch {
-          // 没有探测证据时，仍尝试读取现有快照。
-        } finally {
-          off()
+        }
+      } else if (result.kind === "disabled") {
+        if (deadline !== undefined) warningSent = false
+        deadline = undefined
+        clearReauthPolicyCache(localStorage)
+      }
+      // unknown: keep the last confirmed deadline/cache, wait for fresher evidence.
+      checkDeadline()
+    }
+    const updatePolicy = async (
+      probe: boolean,
+      expected: number,
+      loginTimestamp: number,
+      refreshCatalog: boolean,
+    ): Promise<"stale" | "done" | "unknown"> => {
+      const authRevision = modelsApiAuthRevision()
+      const scope = directory()
+      const isCurrent = () =>
+        expected === revision &&
+        authRevision === modelsApiAuthRevision() &&
+        !lifecycle.signal.aborted &&
+        !!modelsApiToken()
+      const models = await loadCatalog(refreshCatalog)
+      if (!isCurrent()) return "stale"
+      if (!models) {
+        applyPolicy({ kind: "unknown" }, loginTimestamp)
+        return "unknown"
+      }
+      const ids = Object.entries(models).flatMap(([id, provider]) => provider?.reauth_after_hours ? [id] : [])
+      let result: ReauthPolicyResult = reauthPolicy(models, [])
+      if (ids.length) {
+        const snapshot = await fetchSnapshot(scope)
+        if (!isCurrent()) return "stale"
+        if (scope !== directory()) return "stale"
+        result = reauthPolicy(models, snapshot.models, { enabled: snapshot.enabled })
+        if (result.kind === "unknown" && probe && shouldProbe(scope)) {
+          await probeHealth(ids, scope)
+          if (!isCurrent()) return "stale"
+          if (scope !== directory()) return "stale"
+          const after = await fetchSnapshot(scope)
+          if (!isCurrent()) return "stale"
+          if (scope !== directory()) return "stale"
+          result = reauthPolicy(models, after.models, { enabled: after.enabled })
         }
       }
-      const snapshot = await clientFor(6_000).modelStatus.list(scope ? { directory: scope } : undefined)
-      if (!snapshot.data) throw new Error("未获取到模型健康状态")
-      return snapshot.data.enabled === false ? [] : snapshot.data.models
-    }
-
-    const updatePolicy = async (initial: boolean, expected: number, loginTimestamp: number) => {
-      const catalog = modelsApiUrl() ? await fetchModelsApi() : {}
-      if (expected !== revision || lifecycle.signal.aborted || !modelsApiToken()) return false
-      await publishModelsApi(catalog)
-      if (expected !== revision || lifecycle.signal.aborted || !modelsApiToken()) return false
-      const ids = Object.entries(catalog).flatMap(([id, provider]) => provider?.reauth_after_hours ? [id] : [])
-      const scope = directory()
-      const health = await readHealth(initial, ids, scope)
-      if (expected !== revision || lifecycle.signal.aborted || !modelsApiToken()) return false
-      if (scope !== directory()) throw new Error("模型健康检查期间工作目录已切换")
-      const computed = reauthDeadline(loginTimestamp, reauthHours(catalog, health), hourMs)
-      if (computed !== deadline) warningSent = false
-      deadline = computed
-      checkDeadline()
-      if (expected !== revision) return false
-      return true
+      if (!isCurrent()) return "stale"
+      applyPolicy(result, loginTimestamp)
+      return result.kind === "unknown" ? "unknown" : "done"
     }
     const schedulePoll = (expected: number, loginTimestamp: number) => {
       if (expected !== revision || lifecycle.signal.aborted) return
       const delay = Math.min(pollMs * 2 ** failures, 5 * 60_000) * (fast ? 1 : 0.9 + Math.random() * 0.2)
       nextPoll = setTimeout(() => {
         nextPoll = undefined
-        void pollPolicy(expected, loginTimestamp)
+        void pollPolicy(expected, loginTimestamp, lastPolicyKind === "unknown" || lastPolicyKind === undefined)
       }, delay)
     }
     async function pollPolicy(expected: number, loginTimestamp: number, probe = false) {
       if (expected !== revision || lifecycle.signal.aborted || !modelsApiToken()) return
       try {
-        if (!await updatePolicy(probe, expected, loginTimestamp)) return
+        const outcome = await updatePolicy(probe, expected, loginTimestamp, true)
+        if (outcome === "stale") return
         failures = 0
       } catch (error) {
         if (expected !== revision || lifecycle.signal.aborted) return
@@ -283,11 +381,16 @@ export function LoginController() {
       schedulePoll(expected, loginTimestamp)
     }
     createEffect(on(directory, () => {
-      const loginTimestamp = activeLoginTimestamp
-      if (loginTimestamp === undefined || !modelsApiToken()) return
-      // Keep enforcing the last confirmed deadline until the new directory can replace it.
+      if (activeLoginTimestamp === undefined || !modelsApiToken()) return
+      // Debounce rapid directory switches and invalidate results from the old directory.
       stopPolicyPoll()
-      void pollPolicy(revision, loginTimestamp, true)
+      directoryTimer = setTimeout(() => {
+        directoryTimer = undefined
+        const loginTimestamp = activeLoginTimestamp
+        if (loginTimestamp === undefined || !modelsApiToken()) return
+        // Reuse the already-published catalog; only health evidence needs refreshing.
+        void pollPolicy(revision, loginTimestamp, true)
+      }, directoryDebounceMs)
     }, { defer: true }))
     function startCheck(validateToken: boolean) {
       stopPolicy()
@@ -296,17 +399,38 @@ export function LoginController() {
     }
     async function checkStartup(validateToken: boolean, expected: number, attempt: number) {
       let needsTokenValidation = validateToken
+      let catalogReady: Promise<boolean> | undefined
       try {
+        const loginTimestamp = Number(localStorage.getItem("loginTimestamp"))
+        const hasLogin = !!modelsApiToken() && Number.isSafeInteger(loginTimestamp) && loginTimestamp > 0
+        // Restore and enforce the confirmed deadline immediately, even while token validation
+        // is still running or temporarily failing. Network errors must never extend it.
+        if (hasLogin) {
+          activeLoginTimestamp = loginTimestamp
+          restoreDeadline(loginTimestamp)
+          checkDeadline()
+          if (expected !== revision || lifecycle.signal.aborted) return
+        }
+        // Start loading the catalog immediately while the auth endpoint is still validating.
+        // This keeps Auto usable even when token validation is briefly slow/failing.
+        if (needsTokenValidation && hasLogin && modelsApiUrl()) {
+          catalogReady = loadCatalog(true).then(() => true).catch((error) => {
+            console.warn("[AuthLogin] early model catalog load failed", error)
+            return false
+          })
+        }
         if (needsTokenValidation) {
           const state = await api?.checkAuthReady?.()
           if (expected !== revision || lifecycle.signal.aborted) return
           if (state?.loginRequired) return expire()
           needsTokenValidation = false
         }
-        const loginTimestamp = Number(localStorage.getItem("loginTimestamp"))
-        if (!modelsApiToken() || !Number.isSafeInteger(loginTimestamp) || loginTimestamp <= 0) return expire()
-        if (!await updatePolicy(true, expected, loginTimestamp)) return
-        activeLoginTimestamp = loginTimestamp
+        if (!hasLogin) return expire()
+        const refreshed = catalogReady ? await catalogReady : false
+        if (expected !== revision || lifecycle.signal.aborted) return
+        const outcome = await updatePolicy(true, expected, loginTimestamp, !refreshed)
+        if (outcome === "stale") return
+        if (expected !== revision || lifecycle.signal.aborted) return
         schedulePoll(expected, loginTimestamp)
       } catch (reason) {
         if (expected !== revision || lifecycle.signal.aborted) return
@@ -319,12 +443,15 @@ export function LoginController() {
         }, delay)
       }
     }
-    const launcher = () => open()
+    const launcher = () => expire()
     window.openLogin = launcher
 
     const cleanups = [
       api?.onTokenRefreshed?.(({ uiplusToken, previousToken }) => {
-        if (uiplusToken && previousToken && modelsApiToken() === previousToken) setAuth({ token: uiplusToken })
+        if (!uiplusToken || !previousToken || modelsApiToken() !== previousToken) return
+        setAuth({ token: uiplusToken })
+        // Refresh model headers with the renewed token without touching user preferences.
+        void refreshModelsApi().catch((error) => console.warn("[AuthLogin] model refresh after token renewal failed", error))
       }),
       api?.onTokenExpired?.(({ previousToken }) => {
         if (previousToken && modelsApiToken() === previousToken) expire()
@@ -340,10 +467,12 @@ export function LoginController() {
     onCleanup(() => {
       lifecycle.abort()
       stopPolicy()
+      probes.clear()
+      catalog = undefined
+      catalogRevision = -1
       clearInterval(timer)
       window.removeEventListener("octo:auth-changed", onAuthChanged)
       window.removeEventListener("focus", checkDeadline)
-      removeDismissBlocker?.()
       cleanups.forEach((cleanup) => cleanup())
       if (window.openLogin === launcher) window.openLogin = previous
     })

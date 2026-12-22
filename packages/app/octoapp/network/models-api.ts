@@ -48,7 +48,10 @@ type ProviderLike = { id: string; name: string; models?: Record<string, Pick<Mod
 const REMOVED_PROVIDER_IDS = new Set(["opencode", "bpit"])
 let latestModelsApi: ApiModels | undefined
 let publishedModelsSignature: string | undefined
+let authRevision = 0
+let inflightFetch: { key: string; promise: Promise<ApiModels> } | undefined
 const refreshModelsApiListeners = new Set<(models: ApiModels) => void | Promise<void>>()
+const AUTH_HEADER_KEYS = new Set(["uiplustoken", "x-auth-token"])
 type ModelsApiBridge = {
   pipelineRequest?: (
     url: string,
@@ -232,15 +235,56 @@ export function hasApiModels(api: ApiModels | undefined): api is ApiModels {
   return !!api && Object.keys(api).length > 0
 }
 
-export async function fetchModelsApi() {
-  const token = modelsApiToken()
-  const thirdToken = modelsApiThirdToken()
-  const headers: Record<string, string> = token ? { uiplustoken: token } : {}
+type ModelsApiAuthSnapshot = {
+  revision: number
+  token: string
+  thirdToken: string
+  account: string
+  url: string | undefined
+}
+
+function modelsApiAuthSnapshot(): ModelsApiAuthSnapshot {
+  return {
+    revision: authRevision,
+    token: modelsApiToken(),
+    thirdToken: modelsApiThirdToken(),
+    account: w3Account(),
+    url: modelsApiUrl(),
+  }
+}
+
+function sameAuthSnapshot(a: ModelsApiAuthSnapshot, b: ModelsApiAuthSnapshot) {
+  return (
+    a.revision === b.revision &&
+    a.token === b.token &&
+    a.thirdToken === b.thirdToken &&
+    a.account === b.account &&
+    a.url === b.url
+  )
+}
+
+export function modelsApiAuthRevision() {
+  return authRevision
+}
+
+/**
+ * Drops every remote model cache after logout / account switch. Local providers,
+ * custom models and model visibility preferences are stored elsewhere and stay.
+ */
+export function invalidateModelsApiCache() {
+  authRevision++
+  inflightFetch = undefined
+  latestModelsApi = undefined
+  publishedModelsSignature = undefined
+}
+
+async function fetchModelsApiWithSnapshot(snapshot: ModelsApiAuthSnapshot) {
+  const headers: Record<string, string> = snapshot.token ? { uiplustoken: snapshot.token } : {}
   const bridge = modelsApiBridge()
-  const url = modelsApiUrl()
+  const url = snapshot.url
   if (!url) throw new Error("Models API URL is not configured")
 
-  const data = bridge ? await bridge(url, "GET", token, undefined, headers, 15_000) : await fetch(url, {
+  const data = bridge ? await bridge(url, "GET", snapshot.token, undefined, headers, 15_000) : await fetch(url, {
     headers,
     cache: "no-store",
     signal: AbortSignal.timeout(15_000),
@@ -251,7 +295,29 @@ export async function fetchModelsApi() {
   if (isRecord(data) && data.success === false) throw new Error("远端模型目录请求失败")
   const api = apiModels(apiContent(data))
   if (!api) throw new Error("远端模型目录格式无效")
-  return withModelAuthHeaders(api, token, thirdToken)
+  // Logout, account switch or token renewal happened while the request was in flight.
+  if (!sameAuthSnapshot(snapshot, modelsApiAuthSnapshot())) {
+    throw new Error("模型目录请求已过期")
+  }
+  return withModelAuthHeaders(api, snapshot.token, snapshot.thirdToken)
+}
+
+export async function fetchModelsApi() {
+  const snapshot = modelsApiAuthSnapshot()
+  if (!snapshot.url) throw new Error("Models API URL is not configured")
+  const key = [
+    snapshot.revision,
+    snapshot.token,
+    snapshot.thirdToken,
+    snapshot.account,
+    snapshot.url,
+  ].join("\u0000")
+  if (inflightFetch?.key === key) return inflightFetch.promise
+  const promise = fetchModelsApiWithSnapshot(snapshot).finally(() => {
+    if (inflightFetch?.promise === promise) inflightFetch = undefined
+  })
+  inflightFetch = { key, promise }
+  return promise
 }
 
 export function publishedModelsApi() {
@@ -265,20 +331,75 @@ export function registerModelsApiRefresh(listener: (models: ApiModels) => void |
   }
 }
 
-export async function publishModelsApi(models: ApiModels) {
-  const signature = JSON.stringify(Object.entries(models).map(([id, provider]) => {
-    const { reauth_after_hours: _, ...config } = provider ?? {}
-    return [id, config]
+function hashText(value: string) {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0")
+}
+
+function withoutAuthHeaders(headers: Record<string, string> | undefined) {
+  if (!headers) return headers
+  return Object.fromEntries(Object.entries(headers).filter(([key]) => !AUTH_HEADER_KEYS.has(key.toLowerCase())))
+}
+
+function authHeadersFingerprint(models: ApiModels) {
+  const credentials = Object.entries(models).flatMap(([providerID, provider]) => {
+    if (!isRecord(provider?.models)) return []
+    return Object.entries(provider.models).flatMap(([modelID, model]) => {
+      if (!isRecord(model) || !isRecord(model.headers)) return []
+      return Object.entries(model.headers)
+        .filter(([key]) => AUTH_HEADER_KEYS.has(key.toLowerCase()))
+        .map(([key, value]) => [providerID, modelID, key.toLowerCase(), value] as const)
+    })
+  })
+  // Do not keep plaintext credentials (uiplustoken / X-Auth-Token) in the signature.
+  return hashText(JSON.stringify(credentials))
+}
+
+function modelsConfigSignature(models: ApiModels) {
+  return JSON.stringify(Object.entries(models).map(([id, provider]) => {
+    if (!isRecord(provider)) return [id, provider]
+    const { reauth_after_hours: _, ...config } = provider
+    if (!isRecord(config.models)) return [id, config]
+    return [
+      id,
+      {
+        ...config,
+        models: Object.fromEntries(Object.entries(config.models).map(([modelID, model]) => [
+          modelID,
+          isRecord(model) && isRecord(model.headers)
+            ? { ...model, headers: withoutAuthHeaders(model.headers) }
+            : model,
+        ])),
+      },
+    ]
   }))
+}
+
+function modelsSignature(models: ApiModels) {
+  return `${modelsConfigSignature(models)}|${authHeadersFingerprint(models)}`
+}
+
+export async function publishModelsApi(models: ApiModels, expectedRevision = authRevision) {
+  if (expectedRevision !== authRevision) return false
+  const signature = modelsSignature(models)
+  if (signature !== publishedModelsSignature) {
+    await Promise.all(Array.from(refreshModelsApiListeners, (listener) => listener(models)))
+    // A failure above must leave the signature unset so the same catalog can retry.
+    if (expectedRevision !== authRevision) return false
+    publishedModelsSignature = signature
+  }
   latestModelsApi = models
-  if (signature === publishedModelsSignature) return
-  publishedModelsSignature = signature
-  await Promise.all(Array.from(refreshModelsApiListeners, (listener) => listener(models)))
+  return true
 }
 
 export async function refreshModelsApi() {
+  const revision = authRevision
   const models = await fetchModelsApi()
-  await publishModelsApi(models)
+  if (!await publishModelsApi(models, revision)) throw new Error("模型目录请求已过期")
   return models
 }
 

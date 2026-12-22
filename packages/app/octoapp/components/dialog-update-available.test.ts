@@ -24,12 +24,13 @@ const { useUpdateAvailableDialog } = await import("./dialog-update-available")
 
 function mount(os: "windows" | "macos", updateAndRestart = async () => {}) {
   const state = { openedLinks: 0, closed: 0 }
-  const controls = { open: (_forced: boolean) => {}, close: () => {}, replace: () => {} }
+  const controls = { open: (_forced: boolean) => {}, close: () => {}, forceClose: () => {}, replace: () => {} }
   function Harness() {
     const dialog = useDialog()
     const show = useUpdateAvailableDialog()
     controls.open = (forced) => show("3.3.3", "更新说明", () => { state.closed += 1 }, forced)
     controls.close = () => dialog.close()
+    controls.forceClose = () => dialog.close(true)
     controls.replace = () => dialog.show(() => "其他弹窗")
     return null
   }
@@ -106,5 +107,21 @@ test("forced Windows update remains locked and allows retry after download failu
     app.controls.close()
     await Bun.sleep(150)
     expect(content()).not.toBeNull()
+  } finally { app.dispose() }
+})
+
+test("a protected dialog can still be closed by its owner with an explicit force close", async () => {
+  const app = mount("windows")
+  try {
+    app.controls.open(true)
+    await Bun.sleep(10)
+    expect(content()).not.toBeNull()
+    app.controls.close()
+    await Bun.sleep(150)
+    expect(content()).not.toBeNull()
+    app.controls.forceClose()
+    await Bun.sleep(150)
+    expect(content()).toBeNull()
+    expect(app.state.closed).toBe(1)
   } finally { app.dispose() }
 })

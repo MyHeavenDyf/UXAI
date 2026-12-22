@@ -8,6 +8,8 @@ import { useGlobalSync } from "@/context/global-sync"
 import {
   fetchModelsApi,
   hasApiModels,
+  invalidateModelsApiCache,
+  modelsApiAuthRevision,
   modelsApiListForProviders,
   modelsApiProviders,
   modelsApiToken,
@@ -17,6 +19,7 @@ import {
   refreshRemoteModels,
   registerModelsApiRefresh,
 } from "@/network/models-api"
+import { authIdentityKey } from "@/context/auth"
 import { Persist, persisted } from "@/utils/persist"
 import { isProviderApiKeyMissing } from "@/utils/provider-api-key"
 
@@ -70,21 +73,36 @@ export const { use: useModels, provider: ModelsProvider } = createSimpleContext(
     const [apiModels, setApiModels] = createSignal<Awaited<ReturnType<typeof fetchModelsApi>>>()
     const [refreshing, setRefreshing] = createSignal(false)
     const [refreshError, setRefreshError] = createSignal<unknown>()
+    let refreshTask: Promise<boolean> | undefined
 
-    const refreshApiModels = async () => {
-      if (!modelsApiUrl()) return false
-      if (refreshing()) return false
-      setRefreshing(true)
+    const refreshApiModels = () => {
+      if (!modelsApiUrl()) return Promise.resolve(false)
+      if (refreshTask) return refreshTask
+      const revision = modelsApiAuthRevision()
+      const task = (async () => {
+        setRefreshing(true)
+        setRefreshError(undefined)
+        try {
+          await refreshRemoteModels()
+          return modelsApiAuthRevision() === revision
+        } catch (error) {
+          if (modelsApiAuthRevision() === revision) setRefreshError(error)
+          return false
+        } finally {
+          refreshTask = undefined
+          setRefreshing(false)
+        }
+      })()
+      refreshTask = task
+      return task
+    }
+
+    const resetRemoteModels = () => {
+      invalidateModelsApiCache()
+      setApiModels(undefined)
       setRefreshError(undefined)
-      try {
-        await refreshRemoteModels()
-        return true
-      } catch (error) {
-        setRefreshError(error)
-        return false
-      } finally {
-        setRefreshing(false)
-      }
+      // Drop only remote providers; local/custom providers stay untouched.
+      globalSync.replaceProviders([])
     }
 
     const refreshStartupModels = async (signal: AbortSignal) => {
@@ -104,7 +122,22 @@ export const { use: useModels, provider: ModelsProvider } = createSimpleContext(
       }
     }
 
+    let identity = authIdentityKey()
+    const onAuthChanged = () => {
+      const next = authIdentityKey()
+      if (next === identity) return
+      identity = next
+      resetRemoteModels()
+      // A fresh login/renewal gets its new catalog as soon as possible; the fetch layer
+      // deduplicates the request with the login policy refresh if both run together.
+      if (modelsApiToken() && !(import.meta.env.VITE_OCTO_LOGIN_REQUIRED === "true" && window.api && "checkAuthReady" in window.api)) {
+        void refreshApiModels()
+      }
+    }
+
     onMount(() => {
+      window.addEventListener("octo:auth-changed", onAuthChanged)
+      onCleanup(() => window.removeEventListener("octo:auth-changed", onAuthChanged))
       const published = publishedModelsApi()
       if (published) {
         mergeApiModels(published)
