@@ -31,6 +31,7 @@ const REASON_KEYS = {
   LOCAL_SPEED_SLOW: "model.status.reason.localSpeedSlow",
   PROVIDER_UNAVAILABLE: "model.status.reason.providerUnavailable",
   NETWORK_ERROR: "model.status.reason.networkError",
+  STREAM_INCOMPLETE: "model.status.reason.streamIncomplete",
   REQUEST_TIMEOUT: "model.status.reason.timeout",
   PROVIDER_ERROR_TRANSIENT: "model.status.reason.transient",
   STATUS_STALE: "model.status.reason.stale",
@@ -39,11 +40,13 @@ const REASON_KEYS = {
 } as const satisfies Record<string, ModelStatusTextKey>
 
 /**
- * 标题必须跟着原因走：本地实测变慢不是"服务繁忙"，只有 Provider 侧信号才是。
+ * 标题必须跟着原因走：本地观测（实测变慢 / 在途无响应）不是"服务繁忙"，只有 Provider 侧信号才是。
  */
 function titleKey(value: ModelStatusValue | undefined, availability: ModelAvailability): ModelStatusTextKey {
   if (availability !== "busy") return AVAILABILITY_KEYS[availability]
-  return value?.reasonCode === "LOCAL_SPEED_SLOW" ? "model.status.slow" : "model.status.busy"
+  if (value?.reasonCode === "LOCAL_SPEED_SLOW") return "model.status.speed.slow"
+  if (value?.reasonCode === "LOCAL_INFLIGHT_SLOW") return "model.status.inflightSlow"
+  return "model.status.busy"
 }
 
 /**
@@ -55,15 +58,30 @@ export function modelStatusLines(input: {
   checking: boolean
   connected: boolean
 }): ModelStatusLine[] {
-  const lines: ModelStatusLine[] = [{ key: titleKey(input.value, input.availability) }]
-  if (input.checking) lines.push({ key: "model.status.checking" })
   const value = input.value
-  if (value && input.connected) {
-    const key = REASON_KEYS[value.reasonCode as keyof typeof REASON_KEYS] ?? "model.status.reason.unknown"
-    lines.push({ key, detail: value.reasonCode === "LOCAL_SPEED_SLOW" ? value.speedDetail : undefined })
+  const described = value !== undefined && input.connected
+  // 本地观测的标题已经写明来源，原因行再说一遍就是重复：详情直接挂在标题上。
+  const titleDetail = described && value.reasonCode === "LOCAL_SPEED_SLOW" ? value.speedDetail : undefined
+  const lines: ModelStatusLine[] = [{ key: titleKey(value, input.availability), detail: titleDetail }]
+  const reasonIsChecking = described && value.reasonCode === "CHECKING"
+  if (input.checking && !reasonIsChecking) lines.push({ key: "model.status.checking" })
+  if (described) {
+    const localReason = value.reasonCode === "LOCAL_SPEED_SLOW" || value.reasonCode === "LOCAL_INFLIGHT_SLOW"
+    if (!localReason) {
+      const key = REASON_KEYS[value.reasonCode as keyof typeof REASON_KEYS] ?? "model.status.reason.unknown"
+      lines.push({ key })
+    }
     if (value.activeRequests > 0) lines.push({ key: "model.status.inUse", count: value.activeRequests })
     if (value.queuedRequests > 0) lines.push({ key: "model.status.queued", count: value.queuedRequests })
-    if (input.availability === "available" && (value.speed === undefined || value.speed === "unknown")) {
+    if (value.inflightWaitMs !== undefined && value.inflightWaitMs >= 1_000) {
+      lines.push({ key: "model.status.inflightWait", count: Math.round(value.inflightWaitMs / 1_000) })
+    }
+    if (
+      input.availability === "available" &&
+      (value.speed === undefined ||
+        value.speed === "unknown" ||
+        value.performanceConfidence === "unknown")
+    ) {
       lines.push({ key: "model.status.speed.unknown" })
     }
     if (input.availability === "busy" && value.healthConfidence === "low") {

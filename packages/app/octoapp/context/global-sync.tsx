@@ -36,7 +36,15 @@ import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from 
 import { createRefreshQueue, type RefreshQueueOpts } from "./global-sync/queue"
 import type { RefreshControl } from "./global-sync/queue"
 import { directoryKey, replaceProviderList } from "./global-sync/utils"
-import { createPerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
+import { createPerfLogger, disposePerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER, type PerfLogger } from "@/utils/perf-log"
+
+// 整体卸载后返回的空 logger：不创建调度器、不入队、不抛错。
+const NOOP_PERF_LOGGER: PerfLogger = {
+  debug: () => {},
+  info: () => {},
+  warn: () => {},
+  error: () => {},
+}
 
 // jk-j60099994-replace-with-60062650-global-sync-2-start
 // jk-j60099994-replace-with-60062650-global-sync-2-end
@@ -84,6 +92,11 @@ function createGlobalSync() {
   // jk-j60099994-replace-with-60062650-global-sync-3-start
   // jk-j60099994-replace-with-60062650-global-sync-3-end
   const sdkCache = new Map<string, OpencodeClient>()
+  // 与 sdkCache 同生命周期：logger 必须随缓存条目一起释放，否则旧目录的 logger
+  // 会继续持有调度器引用，dispose 后仍可能重新入队。
+  const perfCache = new Map<string, PerfLogger>()
+  // 整体卸载标记：卸载后不再创建 / 缓存 client 与 logger，防止异步回调把已释放的资源重建。
+  let disposed = false
   const booting = new Map<string, Promise<void>>()
   const sessionLoads = new Map<string, Promise<void>>()
   const sessionMeta = new Map<string, { limit: number }>()
@@ -219,8 +232,20 @@ function createGlobalSync() {
       directory,
       throwOnError: true,
     })
-    sdkCache.set(key, sdk)
+    // 整体卸载后不再写缓存：迟到的异步回调即使再取 client，也不会把已清理的缓存重建起来。
+    if (!disposed) sdkCache.set(key, sdk)
     return sdk
+  }
+
+  const perfFor = (directory: string) => {
+    // 整体卸载后一律返回空 logger：异步回调不得重新创建 PerfLogger / Scheduler。
+    if (disposed) return NOOP_PERF_LOGGER
+    const key = directoryKey(directory)
+    const cached = perfCache.get(key)
+    if (cached) return cached
+    const logger = createPerfLogger(sdkFor(directory), { directory, identity: globalSDK.logIdentity })
+    perfCache.set(key, logger)
+    return logger
   }
 
   const children = createChildStoreManager({
@@ -243,6 +268,9 @@ function createGlobalSync() {
       const key = directoryKey(directory)
       queue.clear(key)
       sessionMeta.delete(key)
+      const logger = perfCache.get(key)
+      if (logger) disposePerfLogger(logger)
+      perfCache.delete(key)
       sdkCache.delete(key)
       clearProviderRev(key)
       clearSessionPrefetchDirectory(key)
@@ -281,7 +309,7 @@ function createGlobalSync() {
         queryKey: loadSessionsQueryKey(key),
         queryFn: () => {
           const client = sdkFor(directory)
-          const perf = createPerfLogger(client, directory)
+          const perf = perfFor(directory)
           const traceId = newPerfTraceId()
           const startedAt = performance.now()
           return loadRootSessionsWithFallback({
@@ -483,6 +511,14 @@ function createGlobalSync() {
     for (const directory of Object.keys(children.children)) {
       children.disposeDirectory(directoryKey(directory))
     }
+  })
+  // 整体卸载：强制释放所有 PerfLogger 与 SDK 缓存，不依赖目录缓存的淘汰条件，
+  // 否则旧 Scheduler 会随模块级注册表泄漏，迟到的异步回调还可能把缓存重新建起来。
+  onCleanup(() => {
+    disposed = true
+    for (const logger of perfCache.values()) disposePerfLogger(logger)
+    perfCache.clear()
+    sdkCache.clear()
   })
 
   onMount(() => {

@@ -77,7 +77,9 @@ export const layer = Layer.effect(
       // id >= messageID 的子会话 patch,按消息 id 与主会话 patch 时序合并——
       // snapshot.revert 对同一文件取数组中首次出现的快照,时序排序保证是
       // 回退点后最早一次写入前的状态(即回退点时的文件内容)。
+      // 独立子会话(octo_critic 等,见 Session.DETACHED_CHILD_AGENTS)与主对话并行,不属于任何一轮回复,不参与回退
       for (const child of yield* sessions.children(input.sessionID)) {
+        if (Session.isDetachedChild(child)) continue
         const childMsgs = yield* sessions.messages({ sessionID: child.id })
         for (const msg of childMsgs) {
           if (msg.info.id < rev.messageID) continue
@@ -147,7 +149,9 @@ export const layer = Layer.effect(
       // 子任务子会话(task 派发)同样按回退点清理:id >= messageID 的消息移除。
       // 只清主会话的话,回退后发新消息清掉 revert 指针时,被回退轮次派发的
       // 子会话 turn 会重新出现在前端合并消息流里(幽灵 turn)。
+      // 独立子会话(octo_critic 等)不属于被回退的轮次:消息与会话都保留
       for (const child of yield* sessions.children(sessionID)) {
+        if (Session.isDetachedChild(child)) continue
         const childMsgs = yield* sessions.messages({ sessionID: child.id })
         const hasEarlier = childMsgs.some((msg) => msg.info.id < messageID)
         for (const msg of childMsgs) {

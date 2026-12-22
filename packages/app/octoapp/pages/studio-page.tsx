@@ -97,7 +97,7 @@ import { StudioOutpaintEditor } from "./studio/studio-outpaint-editor"
 import { StudioVideoRiskDialog } from "./studio/studio-video-risk-dialog"
 import { StudioStyleTemplateDeleteDialog } from "./studio/studio-style-template-delete-dialog"
 import { StudioDoodleEditDialog } from "./studio/studio-doodle-edit-dialog"
-import { DOODLE_EDIT_STYLE_MODEL, parseDoodleEditState, resolveDoodleEditStateImages, type DoodleEditState, type DoodleLayer } from "./studio/studio-doodle-edit-model"
+import { DOODLE_EDIT_STYLE_MODEL, doodleEditOutputSize, parseDoodleEditState, resolveDoodleEditStateImages, type DoodleEditState, type DoodleLayer } from "./studio/studio-doodle-edit-model"
 import type { StudioStyleTemplateListInput, StudioStyleTemplateListItem, StudioStyleTemplateListResult } from "./studio/studio-style-template-menu"
 import {
   STUDIO_STYLE_TEMPLATE_DESCRIPTION_FIELDS,
@@ -4663,6 +4663,7 @@ function StudioPageContent() {
       module: "studio",
       name: "send-message",
       extend: JSON.stringify({
+        mode: "conversation",
         capability: nextCapability,
         aspectRatio: aspectRatio(),
         count: count(),
@@ -6305,6 +6306,8 @@ function StudioPageContent() {
             image={asset()}
             // 重新编辑时用它恢复成发送前的状态
             restore={doodleEditRestore()}
+            // 当前会话的任务正在生成中：不能发送，任务结束或取消后恢复
+            busy={isBusy()}
             onClose={() => {
               setDoodleEditAsset(undefined)
               setDoodleEditRestore(undefined)
@@ -6323,10 +6326,12 @@ function StudioPageContent() {
                 prompt: request.prompt,
                 displayPrompt: request.prompt,
                 effectivePrompt: request.editPrompt,
-                // 图片设置（与会话区的图片设置相同）：生成图片的数量、选择的比例；选了自定义尺寸时带上填写的宽高
+                // 图片设置（与会话区的图片设置相同）：生成图片的数量、选择的比例；自定义尺寸的宽高只在选了「自定义」时传递。
+                // 预设比例下不传宽高：这里按「传入了宽高」判断是否为自定义尺寸，传了这次生成就会被记成自定义尺寸、不再保存所选的比例；
+                // 输出尺寸由后端按分辨率档位（extra.resolution）和比例查分辨率映射表得到
                 count: request.count,
                 aspectRatio: request.aspectRatio as StudioAspectRatio,
-                ...(request.isCustom && request.width > 0 && request.height > 0 ? { width: request.width, height: request.height } : {}),
+                ...(doodleEditOutputSize(request) ?? {}),
                 // 主体物的名称（主体1、主体2…）和对应的图片：生成过程中和完成后，会话里的气泡都用它显示标记
                 mentionImages: Object.fromEntries(request.regions.map((region) => [region.name, region.image]).filter(([, image]) => Boolean(image))),
                 // 交互编辑只接受一张图：主体物的位置已经写在提示词里

@@ -79,6 +79,27 @@ describe("RequestTracker", () => {
     expect(tracker.get("req_1")?.firstTokenMs).toBe(120)
   })
 
+  test("pending wait only counts active requests without a first token", () => {
+    const tracker = new RequestTracker()
+    tracker.begin({ requestID: "req_1", providerID: "ascend", modelID: "glm", kind: "primary", nowMono: 1_000 })
+    expect(tracker.pendingWait(key, 1_000)).toBe(0)
+    expect(tracker.pendingWait(key, 31_000)).toBe(30_000)
+    tracker.firstToken("req_1", 120, 31_000, 31_000)
+    expect(tracker.pendingWait(key, 91_000)).toBe(0)
+  })
+
+  test("queued and uncounted requests never add to the pending wait", () => {
+    const tracker = new RequestTracker()
+    tracker.begin({ requestID: "req_1", providerID: "ascend", modelID: "glm", kind: "primary", nowMono: 1_000 })
+    tracker.retrying("req_1", 1, 2_000, 2_000)
+    expect(tracker.pendingWait(key, 92_000)).toBe(0)
+    tracker.begin({ requestID: "req_2", providerID: "ascend", modelID: "glm", kind: "title", nowMono: 2_000 })
+    expect(tracker.pendingWait(key, 92_000)).toBe(0)
+    // 新 attempt 重新计时：等待不能跨重试累计
+    tracker.begin({ requestID: "req_1", providerID: "ascend", modelID: "glm", kind: "primary", nowMono: 3_000 })
+    expect(tracker.pendingWait(key, 93_000)).toBe(90_000)
+  })
+
   test("clearDirectory only removes requests owned by that directory", () => {
     const tracker = new RequestTracker()
     tracker.begin({ requestID: "req_1", directory: "/a", providerID: "ascend", modelID: "glm", kind: "primary" })

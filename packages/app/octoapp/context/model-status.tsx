@@ -1,6 +1,7 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { createEffect, createMemo, on, onCleanup, onMount } from "solid-js"
-import { useParams } from "@solidjs/router"
+import { useLocation, useParams } from "@solidjs/router"
+import { useProjectDir } from "@/hooks/use-project-dir"
 import { decode64 } from "@/utils/base64"
 import { modelKey } from "@/utils/model-key"
 import { useGlobalSDK } from "@/context/global-sdk"
@@ -26,7 +27,11 @@ export const { use: useModelStatus, provider: ModelStatusProvider } = createSimp
   init: () => {
     const globalSDK = useGlobalSDK()
     const params = useParams()
-    const directory = createMemo(() => decode64(params.dir) ?? "")
+    const location = useLocation()
+    const projectDir = useProjectDir()
+    const directory = createMemo(() =>
+      /^\/(insight|make)(\/|$)/.test(location.pathname) ? projectDir() : (decode64(params.dir) ?? ""),
+    )
     const { store, applySnapshot, applyUpdate, setChecking, isChecking, setConnected, setRefreshing, availabilityOf } =
       createModelStatusStore()
 

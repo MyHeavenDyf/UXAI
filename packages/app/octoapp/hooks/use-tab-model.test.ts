@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { fileURLToPath } from "node:url"
 
-test("historical session model is inherited by a new conversation without enabling hidden models", () => {
+test.each(["insight", "make"])("%s inherits historical and Auto selections without enabling hidden models", (tab) => {
   // Isolate context replacements and use Solid's browser runtime for reactive effects.
   const result = Bun.spawnSync(
     [
@@ -17,11 +17,12 @@ test("historical session model is inherited by a new conversation without enabli
         const a = { providerID: "provider", modelID: "a" }
         const b = { providerID: "provider", modelID: "b" }
         const hidden = { providerID: "provider", modelID: "hidden" }
-        const models = new Map([a, b, hidden].map((key) => [key.modelID, {
+        const auto = { providerID: "auto", modelID: "auto" }
+        const models = new Map([a, b, hidden, auto].map((key) => [key.modelID, {
           id: key.modelID,
           provider: { id: key.providerID },
         }]))
-        const visibility = new Map([["a", true], ["b", true], ["hidden", false]])
+        const visibility = new Map([["a", true], ["b", true], ["hidden", false], ["auto", true]])
         const changes = []
         const [state, setState] = createStore({ session: "history", model: "a" })
         const local = {
@@ -43,7 +44,7 @@ test("historical session model is inherited by a new conversation without enabli
           setItem: (key, value) => storage.set(key, value),
           removeItem: (key) => storage.delete(key),
         }
-        const key = "octo:tab-model:insight:/project"
+        const key = ${JSON.stringify(`octo:tab-model:${tab}:/project`)}
         localStorage.setItem(key, JSON.stringify(a))
         mock.module("@/context/local", () => ({ useLocal: () => local }))
         mock.module("@/context/sdk", () => ({ useSDK: () => ({ directory: "/project" }) }))
@@ -51,7 +52,7 @@ test("historical session model is inherited by a new conversation without enabli
         const { useTabModel } = await import(${JSON.stringify(fileURLToPath(new URL("./use-tab-model.ts", import.meta.url)))})
 
         const dispose = createRoot((dispose) => {
-          useTabModel("insight")
+          useTabModel(${JSON.stringify(tab)})
           return dispose
         })
         local.model.set(b, { recent: true })
@@ -63,8 +64,12 @@ test("historical session model is inherited by a new conversation without enabli
         const hiddenVisible = visibility.get("hidden")
         local.model.set(a, { recent: true, enable: true })
         const afterManualSelection = JSON.parse(localStorage.getItem(key))
+        local.model.set(auto)
+        const afterAutoSelection = JSON.parse(localStorage.getItem(key))
+        setState("session", undefined)
+        const newAutoConversation = local.model.current()?.id
         dispose()
-        console.log(JSON.stringify({ afterRestore, newConversation, hiddenVisible, changes, afterManualSelection }))
+        console.log(JSON.stringify({ afterRestore, newConversation, hiddenVisible, changes, afterManualSelection, afterAutoSelection, newAutoConversation }))
       `,
     ],
     { cwd: fileURLToPath(new URL("../../", import.meta.url)) },
@@ -78,5 +83,7 @@ test("historical session model is inherited by a new conversation without enabli
     hiddenVisible: false,
     changes: ["a"],
     afterManualSelection: { providerID: "provider", modelID: "a" },
+    afterAutoSelection: { providerID: "auto", modelID: "auto" },
+    newAutoConversation: "auto",
   })
 })

@@ -47,6 +47,36 @@ export function pageArchiveDedupKey(sessionId: string, content: string): string 
   return `page:${sessionId}:${checksum(content) ?? "empty"}`
 }
 
+// ── 归档重活全局受限队列────────────────────────────────────────
+// 轮询（startArchivePoll）不占队列位——上传 resolve 即放行下一个任务；
+// E 链的 ZIP 等待（十几秒量级、IO 为主）同样留在队列外。
+
+const ARCHIVE_TASK_CONCURRENCY = 2
+
+let activeArchiveTasks = 0
+const archiveTaskQueue: Array<() => Promise<void>> = []
+
+function pumpArchiveTasks(): void {
+  while (activeArchiveTasks < ARCHIVE_TASK_CONCURRENCY && archiveTaskQueue.length > 0) {
+    const task = archiveTaskQueue.shift()!
+    activeArchiveTasks++
+    void task()
+      .catch(() => {})
+      .finally(() => {
+        activeArchiveTasks--
+        pumpArchiveTasks()
+      })
+  }
+}
+
+/**
+ * 把归档重活（去重复核 → 打点 → ZIP 构建 → 上传）排入全局受限队列。
+ */
+export function enqueueArchiveTask(task: () => Promise<void>): void {
+  archiveTaskQueue.push(task)
+  pumpArchiveTasks()
+}
+
 /** 登录用户 uuid：localStorage.userInfo.userId（JSON）；缺失/格式异常返回 null */
 function currentUserId(): string | null {
   try {

@@ -64,6 +64,21 @@ describe("Provider.probeEndpoint", () => {
     )
   })
 
+  test("strips a full chat-completions base path before probing the model list", async () => {
+    await withProject(
+      {
+        npm: "@ai-sdk/openai-compatible",
+        name: "Probe",
+        options: { baseURL: "https://gateway.test/v1/chat/completions", apiKey: "k" },
+        models: { m1: { name: "M1" } },
+      },
+      async () => {
+        const result = await endpoints()
+        expect(result["m1"]?.url).toBe("https://gateway.test/v1/models")
+      },
+    )
+  })
+
   test("resolves each model to its own endpoint when they differ", async () => {
     await withProject(
       {

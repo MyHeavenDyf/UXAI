@@ -4,6 +4,8 @@ import { COUNTED_KINDS, type RequestKind } from "./reason"
 export type TrackedState = "active" | "queued"
 
 export interface TrackedRequest {
+  /** Health/config generation captured by the manager; late old-scope outcomes are ignored. */
+  healthGeneration?: number
   requestID: string
   sessionID?: string
   /** Directory that owns the request; used to clean up when an instance is disposed. */
@@ -18,7 +20,13 @@ export interface TrackedRequest {
   attempt: number
   startedAt: number
   updatedAt: number
+  /** Monotonic counterpart of `updatedAt`; in-flight wait must not depend on the wall clock. */
+  updatedAtMono: number
   firstTokenMs?: number
+  /** Comparable performance task kind; absent for auxiliary/non-LLM trackers. */
+  speedKind?: "text" | "vision"
+  performanceEligible?: boolean
+  usedTools?: boolean
 }
 
 export interface BeginInput {
@@ -29,7 +37,10 @@ export interface BeginInput {
   modelID: string
   kind: RequestKind
   attempt?: number
+  speedKind?: "text" | "vision"
+  performanceEligible?: boolean
   now?: number
+  nowMono?: number
 }
 
 export interface Counts {
@@ -49,6 +60,7 @@ export class RequestTracker {
 
   begin(input: BeginInput): TrackedRequest {
     const now = input.now ?? Date.now()
+    const nowMono = input.nowMono ?? performance.now()
     const existing = this.entries.get(input.requestID)
     const entry: TrackedRequest = {
       requestID: input.requestID,
@@ -66,7 +78,11 @@ export class RequestTracker {
       // TTFT 与本次 attempt 的生成耗时 / token 数混成一个不属于任何真实请求的样本。
       startedAt: existing?.startedAt ?? now,
       updatedAt: now,
+      updatedAtMono: nowMono,
       firstTokenMs: undefined,
+      speedKind: input.speedKind,
+      performanceEligible: input.performanceEligible,
+      usedTools: false,
     }
     this.entries.set(input.requestID, entry)
     this.emit(entry.modelKey)
@@ -74,35 +90,45 @@ export class RequestTracker {
   }
 
   /** The request left the client. Counted as active since `begin`. */
-  sent(requestID: string, now = Date.now()): void {
+  sent(requestID: string, now = Date.now(), nowMono = performance.now()): void {
     const entry = this.entries.get(requestID)
     if (!entry) return
     entry.updatedAt = now
+    entry.updatedAtMono = nowMono
     if (entry.state === "active") return
     entry.state = "active"
     this.emit(entry.modelKey)
   }
 
-  firstToken(requestID: string, latencyMs: number, now = Date.now()): void {
+  /** Tool execution time is excluded from model performance evidence. */
+  usedTool(requestID: string): void {
+    const entry = this.entries.get(requestID)
+    if (!entry) return
+    entry.usedTools = true
+  }
+
+  firstToken(requestID: string, latencyMs: number, now = Date.now(), nowMono = performance.now()): void {
     const entry = this.entries.get(requestID)
     if (!entry || entry.firstTokenMs !== undefined) return
     entry.firstTokenMs = latencyMs
     entry.updatedAt = now
+    entry.updatedAtMono = nowMono
   }
 
   /** A retry was scheduled: the request is waiting, not running. */
-  retrying(requestID: string, attempt?: number, now = Date.now()): void {
+  retrying(requestID: string, attempt?: number, now = Date.now(), nowMono = performance.now()): void {
     const entry = this.entries.get(requestID)
     if (!entry) return
     entry.state = "queued"
     if (attempt !== undefined) entry.attempt = attempt
     entry.updatedAt = now
+    entry.updatedAtMono = nowMono
     this.emit(entry.modelKey)
   }
 
   /** An attempt failed but the logical request may still be retried. */
-  attemptFailed(requestID: string, now = Date.now()): void {
-    this.retrying(requestID, undefined, now)
+  attemptFailed(requestID: string, now = Date.now(), nowMono = performance.now()): void {
+    this.retrying(requestID, undefined, now, nowMono)
   }
 
   /** Terminal state. Idempotent: returns false when the entry was already gone. */
@@ -132,6 +158,21 @@ export class RequestTracker {
       else queued++
     }
     return { active, queued }
+  }
+
+  /**
+   * 最长在途等待：只统计「已发出、仍在执行、尚未拿到首 token」的已计数请求。
+   * 排队等重试、已出首 token 的请求都不算——它们不是"模型没响应"。
+   */
+  pendingWait(modelKey: string, nowMono: number, speedKind?: "text" | "vision"): number {
+    let longest = 0
+    for (const entry of this.entries.values()) {
+      if (!entry.counted || entry.modelKey !== modelKey) continue
+      if (speedKind !== undefined && (entry.speedKind !== speedKind || entry.performanceEligible === false)) continue
+      if (entry.state !== "active" || entry.firstTokenMs !== undefined) continue
+      longest = Math.max(longest, nowMono - entry.updatedAtMono)
+    }
+    return longest
   }
 
   list(): TrackedRequest[] {

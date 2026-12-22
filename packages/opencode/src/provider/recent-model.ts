@@ -22,6 +22,7 @@ type RecentEntry = { providerID: string; modelID: string }
  *  Merge-preserves the TUI's sibling fields (favorite/variant); best-effort:
  *  a failed read or write must never fail the prompt. */
 export const track = Effect.fn("RecentModel.track")(function* (model: RecentEntry) {
+  if (model.providerID === "auto" && model.modelID === "auto") return
   const fsys = yield* AppFileSystem.Service
   // 文件缺失/JSON 损坏(parse 抛 defect)都视为无历史;写失败只丢一次记录。
   // 两端都用 Effect.exit 兜:defect 不是 typed failure,Effect.catch 接不住。

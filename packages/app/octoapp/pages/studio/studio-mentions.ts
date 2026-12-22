@@ -71,6 +71,7 @@ export function createStudioMentionEditor(
   element: () => HTMLElement | undefined,
   options: {
     enabled: () => boolean
+    mentionsEnabled?: () => boolean
     changed: () => void
     preview: (value: StudioMentionPreview | undefined) => void
     unresolved?: () => void
@@ -130,6 +131,10 @@ export function createStudioMentionEditor(
     items: StudioMentionItem[],
   ) => {
     const root = document.createDocumentFragment()
+    if (options.mentionsEnabled?.() === false) {
+      root.append(document.createTextNode(content.prompt.replace(/\u200B/g, "")))
+      return root
+    }
     content.mentions.reduce((end, mention) => {
       root.append(document.createTextNode(content.prompt.slice(end, mention.start)))
       const item = items.find((item) => item.key === mention.key)
@@ -161,7 +166,8 @@ export function createStudioMentionEditor(
     options.changed()
     return true
   }
-  const insert = (item: StudioMentionItem) => options.enabled() && replaceSelection(chip(item), true)
+  const insert = (item: StudioMentionItem) =>
+    options.enabled() && options.mentionsEnabled?.() !== false && replaceSelection(chip(item), true)
   const removeBeforeCaret = () => {
     if (!options.enabled()) return false
     capture()
@@ -214,6 +220,7 @@ export function createStudioMentionEditor(
     if (!options.enabled()) return
     event.preventDefault()
     const payload = (() => {
+      if (options.mentionsEnabled?.() === false) return
       const data = event.clipboardData?.getData("application/x-octo-studio-mentions")
       if (!data) return
       try {
@@ -232,6 +239,15 @@ export function createStudioMentionEditor(
     element()
       ?.querySelectorAll<HTMLElement>(".studio-composer-at-chip")
       .forEach((chip) => {
+        if (options.mentionsEnabled?.() === false) {
+          const tail = chip.nextSibling
+          if (tail?.nodeType === Node.TEXT_NODE && tail.textContent?.startsWith("\u200B"))
+            tail.textContent = tail.textContent.slice(1)
+          chip.replaceWith(document.createTextNode(`@${chip.dataset.mention ?? ""}`))
+          options.preview(undefined)
+          changed = true
+          return
+        }
         const key = chip.dataset.mentionId
         const matches = items.filter((item) => item.name === chip.dataset.mention)
         const images = items.filter((item) => item.src && item.src === chip.querySelector("img")?.getAttribute("src"))
