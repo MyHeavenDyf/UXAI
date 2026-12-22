@@ -32,6 +32,7 @@ import { checksum } from "@opencode-ai/core/util/encode"
 import { useSearchParams } from "@solidjs/router"
 import { NewSessionView, SessionHeader } from "@/components/session"
 import { useComments } from "@/context/comments"
+import { isLoggedIn } from "@/context/auth"
 import { getSessionPrefetch, SESSION_PREFETCH_TTL } from "@/context/global-sync/session-prefetch"
 import { useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
@@ -1714,7 +1715,28 @@ export default function Page() {
       .map((item) => ({ id: item.id, text: line(item.id) }))
   })
 
-  const actions = { revert }
+  const continuing = new Set<string>()
+  const continueSession = (sessionID: string) => {
+    if (continuing.has(sessionID) || busy(sessionID)) return
+    if (!isLoggedIn()) {
+      showToast({ title: "请重新登录后继续生成" })
+      return
+    }
+    continuing.add(sessionID)
+    void sdk.client.session
+      .continue({ sessionID })
+      .catch((err) => {
+        showToast({ title: "继续生成失败", description: formatServerError(err, language.t) })
+      })
+      .finally(() => continuing.delete(sessionID))
+  }
+
+  const actions = {
+    revert,
+    onContinue: () => {
+      if (params.id) continueSession(params.id)
+    },
+  }
 
   createEffect(() => {
     const sessionID = params.id
