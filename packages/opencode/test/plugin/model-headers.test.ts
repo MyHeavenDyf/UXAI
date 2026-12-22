@@ -7,6 +7,7 @@ import {
   modelsApiCatalog,
   modelsApiGeneration,
   parseModelsApi,
+  parseModelsApiResult,
   redactModelsApiUrl,
 } from "@/plugin/model-headers"
 import { Schema } from "effect"
@@ -62,6 +63,18 @@ test("normalizes array models from the remote catalog", () => {
       release_date: "",
     }),
   })
+})
+
+test("classifies valid, explicit empty and invalid remote catalogs", () => {
+  expect(parseModelsApiResult({ content: { gateway: { id: "gateway", models: {} } } }).kind).toBe("valid")
+  expect(parseModelsApiResult({}).kind).toBe("explicit_empty")
+  expect(parseModelsApiResult({ content: {} }).kind).toBe("explicit_empty")
+  expect(parseModelsApiResult({ providers: {} }).kind).toBe("explicit_empty")
+  expect(parseModelsApiResult("not-json").kind).toBe("invalid")
+  expect(parseModelsApiResult(null).kind).toBe("invalid")
+  expect(parseModelsApiResult({ code: 500, message: "unavailable" }).kind).toBe("invalid")
+  expect(parseModelsApiResult({ data: { unexpected: true } }).kind).toBe("invalid")
+  expect(parseModelsApiResult({ code: 500, message: "unavailable", content: {} }).kind).toBe("invalid")
 })
 
 test("excludes removed providers from the remote catalog", () => {
@@ -228,6 +241,22 @@ describe("remote models catalog", () => {
       () => {
         calls++
         return new Response("unavailable", { status: 503 })
+      },
+      async (url) => {
+        configureModelsApi({ source: "http", url, token: crypto.randomUUID() })
+        expect(await modelsApiCatalog()).toBeUndefined()
+        expect(await modelsApiCatalog()).toBeUndefined()
+        expect(calls).toBe(1)
+      },
+    )
+  })
+
+  test("does not cache an invalid 200 catalog response", async () => {
+    let calls = 0
+    await withModelsApi(
+      () => {
+        calls++
+        return Response.json(calls === 1 ? { code: 500, message: "unavailable" } : { content: { ok: { id: "ok", models: {} } } })
       },
       async (url) => {
         configureModelsApi({ source: "http", url, token: crypto.randomUUID() })

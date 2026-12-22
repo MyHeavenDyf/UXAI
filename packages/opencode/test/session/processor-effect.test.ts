@@ -782,6 +782,33 @@ it.live("session.processor effect tests publish retry status updates", () =>
   ),
 )
 
+it.live("committed text before a retryable stream error is not replayed", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(reply().text("partial").streamError("503 Service Unavailable"))
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(streamIncompleteInput(parent, msg, chat.id, mdl))
+        const texts = MessageV2.parts(msg.id).filter((part): part is MessageV2.TextPart => part.type === "text")
+
+        expect(value).toBe("stop")
+        expect(yield* llm.calls).toBe(1)
+        expect(texts.map((part) => part.text)).toEqual(["partial"])
+        expect(handle.message.error).toBeDefined()
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
 it.live("session.processor effect tests estimate context when provider usage is missing", () =>
   provideTmpdirServer(
     ({ dir, llm }) =>
@@ -1698,16 +1725,12 @@ it.live("stream incomplete before first content retries and recovers without dup
   30_000,
 )
 
-it.live("stream incomplete retry budget stops after two retries and reports exhaustion", () =>
+it.live("stream incomplete retry budget stops after one retry and reports exhaustion", () =>
   provideTmpdirServer(
     ({ dir, llm }) =>
       Effect.gen(function* () {
         const { processors, session, provider } = yield* boot()
-        yield* llm.push(
-          raw({ head: [incompleteRole] }),
-          raw({ head: [incompleteRole] }),
-          raw({ head: [incompleteRole] }),
-        )
+        yield* llm.push(raw({ head: [incompleteRole] }), raw({ head: [incompleteRole] }))
 
         const chat = yield* session.create({})
         const parent = yield* user(chat.id, "hi")
@@ -1720,7 +1743,7 @@ it.live("stream incomplete retry budget stops after two retries and reports exha
         const line = yield* findStreamIncompleteLog(chat.id)
 
         expect(value).toBe("stop")
-        expect(yield* llm.calls).toBe(3)
+        expect(yield* llm.calls).toBe(2)
         expect(handle.message.error?.name).toBe("StreamIncompleteError")
         expect(line).toContain("retrying=false")
         expect(line).toContain("recoveryResult=exhausted")

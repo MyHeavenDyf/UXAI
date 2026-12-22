@@ -196,9 +196,14 @@ function normalizeModels(value: unknown) {
   )
 }
 
-export function parseModelsApi(value: unknown): Record<string, unknown> {
+function parseModelsApiCatalog(value: unknown): Record<string, unknown> | undefined {
   const input = parseJson(value)
-  if (!isRecord(input)) return {}
+  if (!isRecord(input)) return undefined
+  if (
+    "error" in input &&
+    !["content", "data", "provider", "providers", "result"].some((key) => key in input)
+  )
+    return undefined
 
   const direct = Object.fromEntries(
     Object.entries(input).flatMap(([key, provider]) => {
@@ -227,11 +232,41 @@ export function parseModelsApi(value: unknown): Record<string, unknown> {
   )
   if (Object.keys(direct).length > 0) return direct
 
-  return (
-    ["content", "data", "provider", "providers", "result"]
-      .map((key) => parseModelsApi(input[key]))
-      .find((providers) => Object.keys(providers).length > 0) ?? {}
-  )
+  const wrappers = ["content", "data", "provider", "providers", "result"]
+  const hasWrapper = wrappers.some((key) => key in input)
+  if ("error" in input) return undefined
+  if ("code" in input) {
+    const code = input.code
+    if (String(code) !== "0" && String(code) !== "200") return undefined
+  }
+  // 只有空对象或明确识别出的包装结构才代表合法空目录；
+  // 未知对象（例如 {code:500,message:"unavailable"} 或 data:{unexpected:true}）视为异常响应。
+  if (!hasWrapper && Object.keys(input).length > 0) return undefined
+
+  for (const key of wrappers) {
+    if (!(key in input)) continue
+    const nested = parseModelsApiCatalog(input[key])
+    if (nested === undefined) return undefined
+    if (Object.keys(nested).length > 0) return nested
+  }
+  return {}
+}
+
+export type ModelsApiParseResult =
+  | { kind: "valid"; catalog: Record<string, unknown> }
+  | { kind: "explicit_empty"; catalog: Record<string, unknown> }
+  | { kind: "invalid" }
+
+export function parseModelsApiResult(value: unknown): ModelsApiParseResult {
+  const catalog = parseModelsApiCatalog(value)
+  if (catalog === undefined) return { kind: "invalid" }
+  if (Object.keys(catalog).length > 0) return { kind: "valid", catalog }
+  return { kind: "explicit_empty", catalog }
+}
+
+export function parseModelsApi(value: unknown): Record<string, unknown> {
+  const result = parseModelsApiResult(value)
+  return result.kind === "invalid" ? {} : result.catalog
 }
 
 async function loadApi() {
@@ -262,7 +297,7 @@ async function loadApi() {
     signal: AbortSignal.timeout(timeoutMs),
   })
     .then(async (response) => {
-      const api = response.ok ? parseModelsApi(await response.json()) : undefined
+      const api = response.ok ? parseModelsApiCatalog(await response.json()) : undefined
       if (requestGeneration !== generation) {
         log.debug("models-api:stale-generation", { generation: requestGeneration })
         return undefined
@@ -272,10 +307,16 @@ async function loadApi() {
         log.warn("models-api:http-error", { status: response.status, failureBackoffMs: failureBackoff() })
         return undefined
       }
-      if (api) {
-        cache = { api, expires: Date.now() + CACHE_DURATION }
-        failureUntil = 0
+      if (api === undefined) {
+        failureUntil = Date.now() + failureBackoff()
+        log.warn("models-api:invalid-response", {
+          durationMs: Date.now() - startedAt,
+          failureBackoffMs: failureBackoff(),
+        })
+        return undefined
       }
+      cache = { api, expires: Date.now() + CACHE_DURATION }
+      failureUntil = 0
       return api
     })
     .catch((error) => {

@@ -27,9 +27,11 @@ export const RETRY_BACKOFF_FACTOR = 2
 export const RETRY_JITTER_FACTOR = 0.25
 export const RETRY_MAX_DELAY_NO_HEADERS = 30_000 // 30 seconds
 export const RETRY_MAX_DELAY = 2_147_483_647 // max 32-bit signed integer for setTimeout
-export const RETRY_MAX_RETRIES = 5
-/** Stream-incomplete retries are bounded separately; the generic 5x backoff can wait too long. */
-export const STREAM_INCOMPLETE_MAX_RETRIES = 2
+export const RETRY_MAX_RETRIES = 2
+/** Stream-incomplete retries are bounded separately; they recover once and then stop. */
+export const STREAM_INCOMPLETE_MAX_RETRIES = 1
+/** 空成功响应的恢复次数与流不完整共享总预算，但单独限制为额外一次。 */
+export const EMPTY_RESPONSE_MAX_RETRIES = 1
 
 const RETRYABLE_MESSAGE_PATTERNS = [
   /429|500|502|503|504|524/i,
@@ -90,11 +92,16 @@ export function retryable(error: Err, provider: string) {
   if (MessageV2.StreamIncompleteError.isInstance(error)) return { message: error.data.message }
   if (MessageV2.APIError.isInstance(error)) {
     const status = error.data.statusCode
-    // 5xx errors are transient server failures and should always be retried,
-    // even when the provider SDK doesn't explicitly mark them as retryable.
+    const category = error.data.metadata?.failureCategory
+    const recoverableResponse = category === "empty_response" || category === "connection_reset"
+    // 客户端流/SDK 解析/未知 2xx 响应处理失败不能证明是上游故障，不自动重试或换模。
+    if (category && !recoverableResponse) return undefined
+    // 只对明确可恢复的状态码/消息重试。普通 500 不能仅凭状态码进入恢复循环；
+    // 上游明确标注可重试、网关瞬时错误或响应体说明仍可进入（并受统一尝试预算约束）。
     if (
+      !recoverableResponse &&
       !error.data.isRetryable &&
-      !(status !== undefined && status >= 500) &&
+      !(status === 429 || status === 502 || status === 503 || status === 504 || status === 524) &&
       !matchesRetryableMessage(error.data.message) &&
       !matchesRetryableMessage(error.data.responseBody)
     )
@@ -200,7 +207,9 @@ export function policy(opts: {
         return Cause.done(meta.attempt)
       const limit = MessageV2.StreamIncompleteError.isInstance(error)
         ? STREAM_INCOMPLETE_MAX_RETRIES
-        : RETRY_MAX_RETRIES
+        : MessageV2.APIError.isInstance(error) && error.data.metadata?.failureCategory === "empty_response"
+          ? EMPTY_RESPONSE_MAX_RETRIES
+          : RETRY_MAX_RETRIES
       if (meta.attempt > limit) return Cause.done(meta.attempt)
       return Effect.gen(function* () {
         const wait = delay(meta.attempt, MessageV2.APIError.isInstance(error) ? error : undefined)

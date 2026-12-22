@@ -3113,6 +3113,61 @@ test("getModel does not repeatedly request a failing models API for a missing re
   }
 })
 
+test("ordinary remote catalog refresh keeps routing scope stable", async () => {
+  let phase = 0
+  const catalog = () => ({
+    content: {
+      "scope-provider": {
+        id: "scope-provider",
+        name: "Scope Provider",
+        models: phase === 0
+          ? { m1: { id: "m1", name: "M1" } }
+          : { m1: { id: "m1", name: "M1" }, m2: { id: "m2", name: "M2" } },
+      },
+    },
+  })
+  const server = Bun.serve({ port: 0, fetch: () => Response.json(catalog()) })
+  const originalNow = Date.now
+  let offset = 0
+  try {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        configureModelsApi({ source: "http", url: server.url.toString(), token: crypto.randomUUID() })
+        let updates = 0
+        const off = Bus.subscribe(Provider.Event.Updated, () => {
+          updates++
+        })
+        try {
+          await list()
+          for (let i = 0; i < 40 && updates === 0; i++) await new Promise((resolve) => setTimeout(resolve, 25))
+          expect(updates).toBeGreaterThan(0)
+          const before = await run((provider) => provider.routingModels!())
+          expect(before.scope).toBeTruthy()
+          expect(Object.keys(before.models).length).toBeGreaterThan(0)
+
+          phase = 1
+          offset = 61_000
+          Date.now = () => originalNow() + offset
+          await list()
+          for (let i = 0; i < 40 && updates < 2; i++) await new Promise((resolve) => setTimeout(resolve, 25))
+          const after = await run((provider) => provider.routingModels!())
+          expect(after.scope).toBe(before.scope)
+          expect(Object.keys(after.models).length).toBeGreaterThan(0)
+        } finally {
+          Date.now = originalNow
+          off()
+        }
+      },
+    })
+  } finally {
+    Date.now = originalNow
+    configureModelsApi({ source: "local" })
+    server.stop(true)
+  }
+})
+
 test("background models API refresh publishes provider.updated", async () => {
   const server = Bun.serve({
     port: 0,

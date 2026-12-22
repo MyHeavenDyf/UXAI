@@ -1,6 +1,7 @@
 import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2/client"
 import type { SessionStatus } from "@opencode-ai/sdk/v2"
 import { useData, useI18n } from "@opencode-ai/ui/context"
+import { classifyErrorPresentation, hasReusableContent, hasUnconfirmedTool, isLocalInterruption, latestAssistantError } from "@opencode-ai/ui/error-presentation"
 import { Markdown } from "@opencode-ai/ui/markdown"
 import { MessageDivider, unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { Button } from "@opencode-ai/ui/button"
@@ -533,6 +534,8 @@ export function InsightTurn(props: {
   onOpenAttachment?: (att: UserAttachment) => void
   projectDir?: string
   onContinue?: (card: OutputCard) => void
+  /** 继续生成同一会话（服务端会再次校验最后一条 assistant 是否可继续） */
+  onSessionContinue?: () => void
   onChildSession?: (subSessionID: string) => void
   deltaLog?: DeltaLogEntry[]
   onFormSubmit?: (text: string) => void
@@ -716,23 +719,33 @@ export function InsightTurn(props: {
   )
 
   const isAborted = createMemo(() => {
-    for (const msg of assistantMsgs()) {
-      const err = (msg as Record<string, unknown>).error as Record<string, unknown> | undefined
-      if (err?.name === "MessageAbortedError") return true
-    }
-    return false
+    const err = (assistantMsgs().at(-1) as Record<string, unknown> | undefined)?.error as Record<string, unknown> | undefined
+    return err?.name === "MessageAbortedError"
   })
 
   const messageError = createMemo(() => {
-    for (const msg of assistantMsgs()) {
-      const err = (msg as Record<string, unknown>).error as Record<string, unknown> | undefined
-      if (!err) continue
-      if (err.name === "MessageAbortedError") continue
-      const data = err.data as Record<string, unknown> | undefined
-      const message = typeof data?.message === "string" ? data.message : typeof err.message === "string" ? err.message as string : ""
-      return { name: err.name as string, message }
-    }
-    return null
+    const err = latestAssistantError(assistantMsgs())
+    if (!err) return null
+    const data = err.data
+    const message =
+      typeof data?.message === "string" ? data.message : typeof err.message === "string" ? err.message : ""
+    return { name: String(err.name ?? ""), message, data }
+  })
+  const turnAssistantParts = createMemo(() =>
+    assistantMsgs().flatMap((message) => partStore?.[message.id] ?? []),
+  )
+  const canContinue = createMemo(() => {
+    const last = assistantMsgs().at(-1)
+    const err = (last as Record<string, unknown> | undefined)?.error as Record<string, unknown> | undefined
+    if (!err) return false
+    if (last?.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
+    const parts = turnAssistantParts()
+    if (hasUnconfirmedTool(parts)) return false
+    const name = String(err.name ?? "")
+    if (name === "MessageAbortedError" || name === "LocalInterruptionError" || isLocalInterruption(err)) return true
+    if (name === "StreamIncompleteError" || name === "APIError" || name === "UnknownError")
+      return hasReusableContent(parts)
+    return false
   })
   const assistantError = createMemo(() => isCompactionTurn() ? null : messageError())
   const compactionError = createMemo(() => isCompactionTurn() ? messageError() : null)
@@ -754,6 +767,16 @@ export function InsightTurn(props: {
     if (msgs.length === 0) return ""
     return msgs[msgs.length - 1].id
   })
+
+  const errorPresentation = createMemo(() =>
+    classifyErrorPresentation({
+      error: assistantError(),
+      parts: turnAssistantParts(),
+      active: props.active,
+      statusType: props.status.type,
+      canContinue: canContinue(),
+    }),
+  )
 
   // 提取 reasoning 内容
   const reasoningTexts = createMemo(() => {
@@ -2079,8 +2102,8 @@ const stateStatus = state.status as string | undefined
         </div>
       </Show>
 
-      {/* 错误提示 */}
-      <Show when={assistantError()}>
+      {/* 错误提示：仅真正需要介入的异常显示强提示 */}
+      <Show when={errorPresentation() === "fatal"}>
         <MakeErrorNotice
           class="mx-3"
           title={
@@ -2115,6 +2138,22 @@ const stateStatus = state.status as string | undefined
             </div>
           </Show>
         </MakeErrorNotice>
+      </Show>
+
+      <Show when={errorPresentation() === "partial"}>
+        <div class="mx-3 mt-2 text-13-regular text-text-weak" data-slot="session-turn-partial">
+          {hasReusableContent(turnAssistantParts())
+            ? "回复可能未完成，已保留生成内容。"
+            : "本次请求未完成，可继续生成。"}
+        </div>
+      </Show>
+
+      <Show when={canContinue() && !props.active && props.onSessionContinue}>
+        <div class="mx-3 mt-2" data-slot="session-turn-continue">
+          <Button size="small" variant="secondary" onClick={() => props.onSessionContinue?.()}>
+            继续生成
+          </Button>
+        </div>
       </Show>
 
       {/* 输出卡片（生成完成后，支持多个） */}
@@ -2154,7 +2193,7 @@ const stateStatus = state.status as string | undefined
       {/* 中断提示 — 始终在最底部 */}
       <Show when={isAborted()}>
         <div data-slot="session-turn-compaction">
-          <MessageDivider label={i18n.t("ui.message.interrupted")} />
+          <MessageDivider label="已停止" />
         </div>
       </Show>
 

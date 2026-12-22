@@ -11,6 +11,7 @@ import type { CapacityReason } from "./overflow"
 import { actualThinkingOff, isOffVariant, isThinkingVariant, supportsThinking, supportsVariant } from "./model-variant"
 import type { LLM } from "./llm"
 import { StreamIncomplete } from "./stream-incomplete"
+import { SessionRecovery } from "./recovery"
 
 export const AUTO = { providerID: "auto", modelID: "auto" } as const
 export const MISSING_CANDIDATES_MESSAGE = "未获取到自动模型候选列表，请重新选择自动模型或手动指定模型后重试。"
@@ -96,8 +97,7 @@ function scanWithParts(value: unknown, result: Set<Modality>) {
   if (role === "assistant" && error) {
     const name = typeof error.name === "string" ? error.name : ""
     const aborted = name === "MessageAbortedError" && hasReplayableContent(parts, true)
-    const recoverable =
-      (name === "StreamIncompleteError" || name === "LocalInterruptionError") && hasReplayableContent(parts, false)
+    const recoverable = SessionRecovery.isRecoverableAssistantError(error) && SessionRecovery.hasReplayableContent(parts)
     if (!aborted && !recoverable) return
   }
   if (role === "user") {
@@ -810,13 +810,20 @@ export function recoverable(error: unknown) {
   if (extracted.aborted) return false
   const classification = ModelStatusClassify.classify(extracted)
   if (classification.kind === "ignore" || classification.kind === "definitive") return false
-  if (classification.kind === "stream_incomplete") return true
+  if (classification.kind === "client_stream" || classification.kind === "sdk_error") return false
+  if (classification.kind === "empty_response" || classification.kind === "stream_incomplete") return true
   if (/content[_ -]?(filter|policy)|safety|refusal/i.test(`${extracted.name ?? ""} ${extracted.message ?? ""}`))
     return false
   // 临时过载可由服务端明确文案识别(例如 500 system cpu overloaded);
   // 普通 500 仍是 transient,不能据此宽泛切换。
   if (classification.kind === "busy") return true
-  if (extracted.statusCode !== undefined) return [429, 502, 503, 504].includes(extracted.statusCode)
+  if (extracted.statusCode !== undefined) {
+    // 2xx 包装仍可能携带真实传输错误；只接受连接重置，不放开任意 2xx 处理失败。
+    if (extracted.statusCode >= 200 && extracted.statusCode < 300) {
+      return classification.kind === "network" && ModelStatusClassify.isConnectionReset(extracted)
+    }
+    return [429, 502, 503, 504].includes(extracted.statusCode)
+  }
   return ModelStatusClassify.isConnectionReset(extracted)
 }
 

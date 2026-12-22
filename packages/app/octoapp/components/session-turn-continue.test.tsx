@@ -3,7 +3,7 @@ import { plugin } from "bun"
 import solid from "vite-plugin-solid"
 import { createComponent } from "solid-js"
 import { render } from "solid-js/web"
-import type { Message } from "@opencode-ai/sdk/v2"
+import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -21,6 +21,7 @@ plugin({
 
 const { SessionTurn } = await import("@opencode-ai/ui/session-turn")
 const { DataProvider, DialogProvider, FileComponentProvider } = await import("@opencode-ai/ui/context")
+const { MarkedProvider } = await import("@opencode-ai/ui/context/marked")
 
 const sessionID = "ses_continue"
 const userID = "msg_user"
@@ -36,7 +37,7 @@ const user: Message = {
   tools: {},
 }
 
-const assistant: Message = {
+const assistant: AssistantMessage = {
   id: assistantID,
   sessionID,
   role: "assistant",
@@ -55,7 +56,13 @@ const assistant: Message = {
   },
 }
 
-function mount(input: { active: boolean; onContinue?: () => void }) {
+function mount(input: {
+  active: boolean
+  onContinue?: () => void
+  error?: AssistantMessage["error"]
+  parts?: unknown[]
+  messages?: Message[]
+}) {
   const container = document.createElement("div")
   document.body.append(container)
   const dispose = render(
@@ -65,23 +72,27 @@ function mount(input: { active: boolean; onContinue?: () => void }) {
           return createComponent(FileComponentProvider, {
             component: () => null,
             get children() {
-              return createComponent(DataProvider, {
-                data: {
-                  session: [],
-                  session_status: { [sessionID]: { type: input.active ? "busy" : "idle" } },
-                  session_diff: {},
-                  message: {},
-                  part: {},
-                },
-                directory: "/tmp",
+              return createComponent(MarkedProvider, {
                 get children() {
-                  return createComponent(SessionTurn, {
-                    sessionID,
-                    messageID: userID,
-                    messages: [user, assistant],
-                    actions: input.onContinue ? { onContinue: input.onContinue } : {},
-                    active: input.active,
-                    status: { type: input.active ? "busy" : "idle" },
+                  return createComponent(DataProvider, {
+                    data: {
+                      session: [],
+                      session_status: { [sessionID]: { type: input.active ? "busy" : "idle" } },
+                      session_diff: {},
+                      message: {},
+                      part: input.parts ? ({ [assistantID]: input.parts } as never) : {},
+                    },
+                    directory: "/tmp",
+                    get children() {
+                      return createComponent(SessionTurn, {
+                        sessionID,
+                        messageID: userID,
+                        messages: input.messages ?? [user, { ...assistant, error: input.error ?? assistant.error }],
+                        actions: input.onContinue ? { onContinue: input.onContinue } : {},
+                        active: input.active,
+                        status: { type: input.active ? "busy" : "idle" },
+                      })
+                    },
                   })
                 },
               })
@@ -102,6 +113,70 @@ test("shows continue for an interrupted idle turn and invokes the action", () =>
     expect(button?.textContent).toContain("Continue generating")
     button?.click()
     expect(calls).toEqual(["continue"])
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("partial APIError hides the fatal card but keeps content and continue", () => {
+  const mounted = mount({
+    active: false,
+    onContinue: () => {},
+    error: { name: "APIError", data: { message: "upstream failed" } } as AssistantMessage["error"],
+    parts: [{ id: "p1", messageID: assistantID, sessionID, type: "text", text: "partial", time: { start: 1, end: 2 } }],
+  })
+  try {
+    expect(mounted.container.querySelector(".error-card")).toBeNull()
+    expect(mounted.container.querySelector('[data-slot="session-turn-partial"]')?.textContent).toContain("已保留生成内容")
+    expect(mounted.container.querySelector('[data-slot="session-turn-continue"] button')).not.toBeNull()
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("unknown tool state blocks continue even when text exists", () => {
+  const mounted = mount({
+    active: false,
+    onContinue: () => {},
+    error: { name: "APIError", data: { message: "upstream failed" } } as AssistantMessage["error"],
+    parts: [
+      { id: "p1", messageID: assistantID, sessionID, type: "text", text: "partial", time: { start: 1, end: 2 } },
+      {
+        id: "p2",
+        messageID: assistantID,
+        sessionID,
+        type: "tool",
+        tool: "bash",
+        callID: "call-1",
+        state: { status: "running", input: {}, time: { start: 1 } },
+      },
+    ],
+  })
+  try {
+    expect(mounted.container.querySelector('[data-slot="session-turn-continue"]')).toBeNull()
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("a later successful assistant message hides an older error", () => {
+  const success: AssistantMessage = {
+    ...assistant,
+    id: "msg_assistant_success",
+    time: { created: 3 },
+    error: undefined,
+    finish: "stop",
+  }
+  const mounted = mount({
+    active: false,
+    messages: [user, assistant, success],
+  })
+  try {
+    expect(mounted.container.querySelector(".error-card")).toBeNull()
+    expect(mounted.container.querySelector('[data-slot="session-turn-partial"]')).toBeNull()
   } finally {
     mounted.dispose()
     mounted.container.remove()

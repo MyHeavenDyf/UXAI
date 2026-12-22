@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { NamedError } from "@opencode-ai/core/util/error"
-import { APICallError, InvalidResponseDataError } from "ai"
+import { APICallError, EmptyResponseBodyError, InvalidResponseDataError } from "ai"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Effect, Exit, Fiber, Layer, Schedule } from "effect"
 import * as TestClock from "effect/testing/TestClock"
@@ -146,6 +146,39 @@ describe("session.retry.delay", () => {
     }),
   )
 
+  it.effect("stops empty-success-response retries after one extra attempt", () =>
+    Effect.gen(function* () {
+      let attempts = 0
+      const error = MessageV2.APIError.Schema.parse(
+        new MessageV2.APIError({
+          message: "Empty response body",
+          isRetryable: true,
+          metadata: { failureCategory: "empty_response" },
+        }).toObject(),
+      )
+      const fiber = yield* Effect.forkChild(
+        Effect.retry(
+          Effect.suspend(() => {
+            attempts += 1
+            return Effect.fail(error)
+          }),
+          SessionRetry.policy({
+            provider: "test",
+            parse: (input) => MessageV2.APIError.Schema.parse(input),
+            set: () => Effect.void,
+          }),
+        ).pipe(Effect.exit),
+      )
+      for (let i = 0; i < 10; i++) {
+        yield* Effect.yieldNow
+        yield* TestClock.adjust("1 minute")
+      }
+      const result = yield* Fiber.join(fiber)
+      expect(attempts).toBe(SessionRetry.EMPTY_RESPONSE_MAX_RETRIES + 1)
+      expect(Exit.isFailure(result)).toBe(true)
+    }),
+  )
+
   it.effect("keeps the generic retry limit for ordinary provider errors", () =>
     Effect.gen(function* () {
       let attempts = 0
@@ -175,6 +208,29 @@ describe("session.retry.delay", () => {
 })
 
 describe("session.retry.retryable", () => {
+  test("retries an empty successful response but not client stream failures", () => {
+    const empty = MessageV2.APIError.Schema.parse(
+      new MessageV2.APIError({
+        message: "Empty response body",
+        isRetryable: true,
+        metadata: { failureCategory: "empty_response" },
+      }).toObject(),
+    )
+    expect(SessionRetry.retryable(empty, retryProvider)).toEqual({
+      message: "Empty response body",
+    })
+    for (const failureCategory of ["client_stream", "sdk_error", "unknown"]) {
+      const blocked = MessageV2.APIError.Schema.parse(
+        new MessageV2.APIError({
+          message: "response processing failed",
+          isRetryable: true,
+          metadata: { failureCategory },
+        }).toObject(),
+      )
+      expect(SessionRetry.retryable(blocked, retryProvider)).toBeUndefined()
+    }
+  })
+
   test("maps too_many_requests json messages", () => {
     const error = wrap(JSON.stringify({ type: "error", error: { type: "too_many_requests" } }))
     expect(SessionRetry.retryable(error, retryProvider)).toEqual({ message: "Too Many Requests" })
@@ -294,6 +350,21 @@ describe("session.retry.retryable", () => {
     expect(MessageV2.StreamIncompleteError.isInstance(rateResult)).toBe(false)
     expect(MessageV2.APIError.isInstance(rateResult)).toBe(true)
     expect(SessionRetry.retryable(rateResult, retryProvider)).toBeDefined()
+  })
+
+  test("maps an empty successful response body to retryable empty_response", () => {
+    const wrapped = new APICallError({
+      message: "Failed to process successful response",
+      url: "https://example.test/v1/chat/completions",
+      requestBodyValues: {},
+      statusCode: 200,
+      cause: new EmptyResponseBodyError({}),
+    })
+    const result = MessageV2.fromError(wrapped, { providerID })
+    expect(MessageV2.APIError.isInstance(result)).toBe(true)
+    if (!MessageV2.APIError.isInstance(result)) throw new Error("expected APIError")
+    expect(result.data.metadata?.failureCategory).toBe("empty_response")
+    expect(SessionRetry.retryable(result, retryProvider)).toBeDefined()
   })
 
   test("maps nested AbortError to non-retryable cancellation even with retryable outer status", () => {

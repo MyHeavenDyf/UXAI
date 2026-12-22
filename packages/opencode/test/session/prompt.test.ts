@@ -35,6 +35,7 @@ import { SessionSummary } from "../../src/session/summary"
 import { Instruction } from "../../src/session/instruction"
 import { SessionProcessor } from "../../src/session/processor"
 import { SessionPrompt } from "../../src/session/prompt"
+import { SessionContinue } from "../../src/session/continue"
 import { EMPTY_CANDIDATES_MESSAGE, MISSING_CANDIDATES_MESSAGE } from "../../src/session/model-routing"
 import { SessionRevert } from "../../src/session/revert"
 import { SessionRunState } from "../../src/session/run-state"
@@ -4299,6 +4300,9 @@ it.live(
         const prompt = yield* SessionPrompt.Service
         const sessions = yield* Session.Service
         const ctx = yield* InstanceState.context
+        const url = "https://test.invalid/models.json"
+        configureModelsApi({ source: "http", url, token: crypto.randomUUID(), account: "scope-before" })
+        yield* Effect.addFinalizer(() => Effect.sync(() => configureModelsApi({ source: "local" })))
         const chat = yield* sessions.create({
           permission: [{ permission: "*", pattern: "*", action: "allow" }],
         })
@@ -4319,7 +4323,7 @@ it.live(
                 headers: {},
                 fetchImpl: async () => {
                   await Bun.sleep(150)
-                  configureModelsApi({ source: "local" })
+                  configureModelsApi({ source: "http", url, token: crypto.randomUUID(), account: "scope-after" })
                   return Response.json({
                     data: [{ id: "test-model" }, { id: "test-model-2" }],
                   })
@@ -6521,11 +6525,101 @@ itEOF.live("natural EOF without final finish cannot bypass the retry budget thro
 
         const result = yield* prompt.loop({ sessionID: chat.id })
 
-        expect(eofCalls).toBe(3)
+        expect(eofCalls).toBe(2)
         expect(result.info.role).toBe("assistant")
         if (result.info.role === "assistant") expect(result.info.error?.name).toBe("StreamIncompleteError")
       }),
     { git: true, config: providerCfg },
   ),
+  30_000,
+)
+
+
+it.live(
+  "manual continue after partial APIError reuses completed tool result and partial text",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        yield* Effect.promise(() => Bun.write(path.join(dir, "result.txt"), "hello"))
+        const chat = yield* sessions.create({
+          title: "Continue manual",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "inspect the file" }],
+        })
+        const sessionID = chat.id
+        yield* llm.push(reply().text("partial before tool").tool("glob", { pattern: "**/*.txt" }).item())
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        const first = yield* prompt.loop({ sessionID })
+        const stored = yield* sessions.messages({ sessionID })
+        expect(first.info.role).toBe("assistant")
+        if (first.info.role === "assistant") expect(first.info.error?.name).toBe("APIError")
+        expect(SessionContinue.resumable(stored)).toBe(true)
+        yield* llm.text("continued")
+        yield* prompt.loop({ sessionID })
+        const continued = (yield* llm.hits).find((hit) => JSON.stringify(hit.body).includes("partial before tool"))
+        expect(continued).toBeDefined()
+        const wire = (continued!.body.messages ?? []) as Array<Record<string, unknown>>
+        const serialized = JSON.stringify(wire)
+        expect(serialized.match(/partial before tool/g)?.length ?? 0).toBe(1)
+        const toolCall = wire.find((message) => message.role === "assistant" && Array.isArray(message.tool_calls))
+        const toolResult = wire.find((message) => message.role === "tool")
+        expect(toolCall).toBeDefined()
+        expect(toolResult).toBeDefined()
+        const calls = toolCall?.tool_calls as Array<{ id?: string }> | undefined
+        expect(toolResult?.tool_call_id).toBe(calls?.[0]?.id)
+        expect(yield* llm.calls).toBe(5)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto continue after partial StreamIncompleteError keeps partial text and does not redispatch tools",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Continue auto",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto task" }],
+        })
+        yield* llm.push(reply().text("auto partial").streamError("unexpected client issue").item())
+        const first = yield* prompt.loop({ sessionID: chat.id })
+        const stored = yield* sessions.messages({ sessionID: chat.id })
+        expect(first.info.role).toBe("assistant")
+        if (first.info.role === "assistant") expect(first.info.error?.name).toBe("StreamIncompleteError")
+        expect(SessionContinue.resumable(stored)).toBe(true)
+        yield* llm.text("auto continued")
+        yield* prompt.loop({ sessionID: chat.id })
+        const continued = (yield* llm.hits).find((hit) => JSON.stringify(hit.body).includes("auto partial"))
+        expect(continued).toBeDefined()
+        expect(JSON.stringify(continued!.body.messages).match(/auto partial/g)?.length ?? 0).toBe(1)
+        expect(yield* llm.calls).toBe(2)
+      }),
+      { git: true, config: autoCfg },
+    ),
   30_000,
 )

@@ -145,9 +145,14 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     })
 
     const configUpdate = Effect.fn("GlobalHttpApi.configUpdate")(function* (ctx) {
-      const result = yield* config.updateGlobal(ctx.payload)
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const payload = MemoryConfigReload.pickSafeRoutingPatch(
+        ctx.payload as Record<string, unknown>,
+        request.headers[MemoryConfigReload.SAFE_MODEL_ROUTING_PATCH_HEADER],
+      )
+      const result = yield* config.updateGlobal(payload as typeof ctx.payload)
       // 只改 memory 时运行时读取即可生效,不销毁实例(销毁会中断所有项目进行中的会话)
-      if (result.changed && MemoryConfigReload.needsInstanceDisposal(result.changedKeys)) {
+      if (result.changed && result.requiresInstanceDisposal) {
         bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))
       }
       return result.info
