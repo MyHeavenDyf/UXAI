@@ -13,14 +13,28 @@ export function SessionRetry(props: { status: SessionStatus; show?: boolean }) {
   })
   const [visible, setVisible] = createSignal(false)
   const [seconds, setSeconds] = createSignal(0)
+  let revealTimer: ReturnType<typeof setTimeout> | undefined
 
+  // 恢复状态可能在每次重试时刷新 attempt/next；静默计时只从进入 retry 开始，
+  // 不能因为同一轮状态更新而反复重置。
   createEffect(() => {
     const current = retry()
     const show = props.show ?? true
-    setVisible(false)
-    if (!current || !show) return
-    const timer = setTimeout(() => setVisible(true), RECOVERY_STATUS_DELAY_MS)
-    onCleanup(() => clearTimeout(timer))
+    if (!current || !show) {
+      if (revealTimer) clearTimeout(revealTimer)
+      revealTimer = undefined
+      setVisible(false)
+      return
+    }
+    if (visible() || revealTimer) return
+    revealTimer = setTimeout(() => {
+      revealTimer = undefined
+      setVisible(true)
+    }, RECOVERY_STATUS_DELAY_MS)
+  })
+
+  onCleanup(() => {
+    if (revealTimer) clearTimeout(revealTimer)
   })
 
   createEffect(

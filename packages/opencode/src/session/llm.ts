@@ -35,6 +35,7 @@ import { ProviderError } from "@/provider/error"
 import { SessionRecovery } from "./recovery"
 import { SessionRetry } from "./retry"
 import { ModelStatusClassify } from "@/model-status/classify"
+import { classifyBusinessError } from "@opencode-ai/core/error-business"
 import { StreamIncomplete } from "./stream-incomplete"
 import { actualThinkingOff, isOffVariant, resolveAutoVariant } from "./model-variant"
 import { modelsApiGeneration } from "@/plugin/model-headers"
@@ -49,15 +50,17 @@ const mergeOptions = (target: Record<string, any>, source: Record<string, any> |
   mergeDeep(target, source ?? {}) as Record<string, any>
 
 function autoRetryStatus(error: unknown, sameModel: boolean) {
+  const business = classifyBusinessError(error)
+  if (business) {
+    if (business.reason === "minute_limit") return "已达到每分钟请求限制，正在等待恢复…"
+    if (business.reason === "hourly_limit") return "已达到每小时请求限制，正在等待恢复…"
+    if (business.reason === "rate_limit" || business.reason === "concurrency_limit") {
+      return "当前请求受到频率限制，正在等待恢复…"
+    }
+  }
   const extracted = ModelStatusClassify.extract(error)
   const classification = ModelStatusClassify.classify(extracted)
-  const text = `${extracted.message ?? ""} ${extracted.responseBody ?? ""}`
-  if (
-    classification.kind === "rate_limited" ||
-    /每分钟|分钟限制|rpm|tpm|请求频率|rate[_ -]?limit|too[_ -]?many[_ -]?requests/i.test(text)
-  ) {
-    return "已达到每分钟请求限制，正在等待恢复…"
-  }
+  if (classification.kind === "rate_limited") return "当前请求受到频率限制，正在等待恢复…"
   if (sameModel) return "模型响应较慢，正在重试…"
   return "当前模型繁忙，正在尝试其他可用模型…"
 }

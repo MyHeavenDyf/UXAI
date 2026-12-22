@@ -251,6 +251,17 @@ export function SessionTurn(
     if (!last || last.name === "MessageAbortedError") return undefined
     return last
   })
+  const errorTime = createMemo(() => {
+    const last = assistantMessages().at(-1)
+    return last?.time.completed ?? last?.time.created
+  })
+  const isLatestTurn = createMemo(() => {
+    const messages = allMessages() ?? emptyMessages
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role === "user") return messages[i]?.id === message()?.id
+    }
+    return false
+  })
   const status = createMemo(() => {
     if (props.status !== undefined) return props.status
     if (typeof props.active === "boolean" && !props.active) return idle
@@ -263,24 +274,37 @@ export function SessionTurn(
       parts: turnAssistantParts(),
       active: working(),
       statusType: status().type,
+      errorTime: errorTime(),
     }),
   )
   const canContinue = createMemo(() => {
     const last = assistantMessages().at(-1)
-    if (!last?.error) return false
+    if (!last?.error || !isLatestTurn()) return false
     if (last.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
     return errorResolution().action === "continue"
   })
   const errorPresentation = createMemo(() => errorResolution().level)
   const errorText = createMemo(() => errorResolution().message)
   const noticeAction = createMemo(() => {
-    if (working()) return undefined
+    if (working() || !isLatestTurn()) return undefined
     const resolution = errorResolution()
-    if (resolution.action === "continue" && props.actions?.onContinue) {
-      return { label: i18n.t("ui.sessionTurn.continue"), onAction: props.actions.onContinue }
+    if (canContinue() && props.actions?.onContinue) {
+      return {
+        label: i18n.t("ui.sessionTurn.continue"),
+        onAction: () => {
+          if (!canContinue() || working() || !isLatestTurn()) return
+          return props.actions?.onContinue?.()
+        },
+      }
     }
     if (resolution.action === "retry" && props.actions?.onRetry) {
-      return { label: "重试", onAction: props.actions.onRetry }
+      return {
+        label: "重试",
+        onAction: () => {
+          if (working() || !isLatestTurn()) return
+          return props.actions?.onRetry?.()
+        },
+      }
     }
     return undefined
   })
@@ -519,6 +543,7 @@ export function SessionTurn(
                 <SessionRecoveryNotice
                   class="mt-2"
                   message={errorResolution().message}
+                  retryAt={errorResolution().retryAt}
                   actionLabel={noticeAction()?.label}
                   onAction={noticeAction()?.onAction}
                 />

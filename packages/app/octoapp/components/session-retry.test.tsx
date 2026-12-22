@@ -39,6 +39,43 @@ function mount(status: SessionStatus, show: () => boolean) {
   return { container, dispose }
 }
 
+function mountReactive(status: () => SessionStatus) {
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(
+    () =>
+      createComponent(SessionRetry, {
+        get status() {
+          return status()
+        },
+        get show() {
+          return true
+        },
+      }),
+    container,
+  )
+  return { container, dispose }
+}
+
+test("retry status updates do not reset the two second silence timer", async () => {
+  const [status, setStatus] = createSignal<SessionStatus>({
+    type: "retry",
+    attempt: 1,
+    message: "rate limit",
+    next: Date.now() + 3_000,
+  })
+  const mounted = mountReactive(status)
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
+    setStatus({ type: "retry", attempt: 2, message: "rate limit", next: Date.now() + 2_000 })
+    await new Promise((resolve) => setTimeout(resolve, 1_200))
+    expect(mounted.container.querySelector('[data-slot="session-turn-retry"]')).not.toBeNull()
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
 test("shows a lightweight retry status only after two seconds", async () => {
   const next = Date.now() + 3_000
   const mounted = mount(
@@ -49,7 +86,7 @@ test("shows a lightweight retry status only after two seconds", async () => {
     expect(mounted.container.querySelector('[data-slot="session-turn-retry"]')).toBeNull()
     await new Promise((resolve) => setTimeout(resolve, 2_100))
     const retry = mounted.container.querySelector('[data-slot="session-turn-retry"]')
-    expect(retry?.textContent).toContain("已达到每分钟请求限制，正在等待恢复…")
+    expect(retry?.textContent).toContain("当前请求受到频率限制，正在等待恢复…")
     expect(mounted.container.querySelector(".error-card")).toBeNull()
     expect(retry?.querySelector('[data-component="spinner"]')).not.toBeNull()
   } finally {

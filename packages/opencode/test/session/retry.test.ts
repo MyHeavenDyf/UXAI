@@ -292,6 +292,50 @@ describe("session.retry.delay", () => {
     }),
   )
 
+  it.effect("does not retry daily limits, model access or maintenance but bounds hourly limits", () =>
+    Effect.gen(function* () {
+      const run = (error: MessageV2.APIError) =>
+        Effect.gen(function* () {
+          let attempts = 0
+          const fiber = yield* Effect.forkChild(
+            Effect.retry(
+              Effect.suspend(() => {
+                attempts += 1
+                return Effect.fail(error)
+              }),
+              SessionRetry.policy({
+                provider: "test",
+                parse: (input) => MessageV2.APIError.Schema.parse(input),
+                set: () => Effect.void,
+              }),
+            ).pipe(Effect.exit),
+          )
+          for (let i = 0; i < 10; i++) {
+            yield* Effect.yieldNow
+            yield* TestClock.adjust("1 minute")
+          }
+          yield* Fiber.join(fiber)
+          return attempts
+        })
+      const daily = yield* run(
+        new MessageV2.APIError({ message: "已超出今日调用次数", isRetryable: true, statusCode: 429 }),
+      )
+      const model = yield* run(
+        new MessageV2.APIError({ message: "当前模型未开通", isRetryable: true, statusCode: 429 }),
+      )
+      const maintenance = yield* run(
+        new MessageV2.APIError({ message: "服务正在维护", isRetryable: true, statusCode: 503 }),
+      )
+      const hourly = yield* run(
+        new MessageV2.APIError({ message: "已达到每小时请求上限", isRetryable: true, statusCode: 429 }),
+      )
+      expect(daily).toBe(1)
+      expect(model).toBe(1)
+      expect(maintenance).toBe(1)
+      expect(hourly).toBe(3)
+    }),
+  )
+
   it.effect("recovers an empty success response after one retry", () =>
     Effect.gen(function* () {
       let attempts = 0

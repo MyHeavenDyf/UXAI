@@ -299,6 +299,42 @@ export function healthAccepted(h: Health) {
   )
 }
 
+const RETRY_RELAXABLE_HEALTH_REASONS = new Set([
+  "IDLE",
+  "PROVIDER_BUSY",
+  "PROVIDER_RATE_LIMITED",
+  "PROVIDER_UNAVAILABLE",
+  "PROVIDER_ERROR_TRANSIENT",
+  "STREAM_INCOMPLETE",
+  "REQUEST_TIMEOUT",
+  "NETWORK_ERROR",
+  "STATUS_UNKNOWN",
+  "CHECKING",
+  "STATUS_STALE",
+  "LOCAL_SPEED_SLOW",
+  "LOCAL_INFLIGHT_SLOW",
+])
+
+/**
+ * Same-model retry may only relax health caused by the temporary failure that
+ * triggered this retry. Definitive auth/quota/access state, a live Retry-After
+ * window and any unknown non-temporary reason stay in force.
+ */
+export function relaxHealthForRetry(h: Health): Health {
+  if (h.retryAfterMs > 0) return h
+  if (h.reasonCode && !RETRY_RELAXABLE_HEALTH_REASONS.has(h.reasonCode)) return h
+  return {
+    ...h,
+    availability: "available",
+    reasonCode: undefined,
+    healthConfidence: "low",
+    performanceFresh: false,
+    performanceSlow: false,
+    suspectedSlow: false,
+    retryAfterMs: 0,
+  }
+}
+
 export function healthWaitable(h: Health) {
   return (
     h.availability === "unknown" &&
@@ -740,19 +776,12 @@ export const validate = (
     const kind = speedKind(req.modalities)
     const health = (itemKey: string) => {
       const snapshot = ModelStatus.routingSnapshot(itemKey, ctx, kind)
-      if (!retry?.ignoreHealth) return snapshot
-      return {
-        ...snapshot,
-        availability: "available" as const,
-        reasonCode: undefined,
-        healthConfidence: "low" as const,
-        performanceFresh: false,
-        performanceSlow: false,
-        suspectedSlow: false,
-        retryAfterMs: 0,
-      }
+      if (!retry?.ignoreHealth || itemKey !== key) return snapshot
+      return relaxHealthForRetry(snapshot)
     }
-    const eligible = (itemKey: string) => (retry?.ignoreHealth ? true : ModelStatus.routingEligible(itemKey, ctx))
+    // Cooldown from other concurrent requests and the latest catalog/scope are
+    // never bypassed by same-model retry.
+    const eligible = (itemKey: string) => ModelStatus.routingEligible(itemKey, ctx)
     const model = snapshot.models.find((item) => ModelKey.make(item.providerID, item.id) === key)
     if (!model) return yield* Effect.fail(new RoutingBlocked())
     const result = evaluate(model, visible, req, kind, health, eligible, cfg, outputTokens)

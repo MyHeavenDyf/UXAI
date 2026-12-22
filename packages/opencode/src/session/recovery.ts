@@ -2,6 +2,7 @@
 // 手动与 Auto 的执行机制不同，但提交状态、取消状态和类别预算必须共享同一套语义。
 import { ModelStatusClassify } from "@/model-status/classify"
 import { ProviderError } from "@/provider/error"
+import { ErrorBusiness } from "@opencode-ai/core/error-business"
 export type ManualRecoveryDecision = {
   retry: boolean
   /** 需要写入 StreamIncomplete 诊断观测时返回恢复结果。 */
@@ -40,6 +41,13 @@ export * as SessionRecovery from "./recovery"
 
 const LOCAL_INTERRUPTION_MESSAGE = /模型目录已变更|模型凭证已变更|Auto 模型权限或配置已变更/
 
+function isLocalInterruptionMessage(error: unknown) {
+  if (!error || typeof error !== "object") return false
+  const value = error as { message?: unknown; data?: { message?: unknown } }
+  const message = typeof value.data?.message === "string" ? value.data.message : typeof value.message === "string" ? value.message : ""
+  return LOCAL_INTERRUPTION_MESSAGE.test(message)
+}
+
 type PartLike = {
   type?: unknown
   text?: unknown
@@ -64,6 +72,7 @@ export function isRecoverableAssistantError(error: unknown) {
 /** 权限、额度、内容安全、协议/客户端确定性错误：保留成果但禁止直接继续。 */
 export function isDeterministicAssistantError(error: unknown) {
   if (!error || typeof error !== "object") return false
+  if (isLegacyLocalInterruption(error) || isLocalInterruptionMessage(error)) return false
   const value = error as {
     name?: unknown
     message?: unknown
@@ -71,6 +80,7 @@ export function isDeterministicAssistantError(error: unknown) {
     data?: { message?: unknown; statusCode?: unknown; metadata?: Record<string, unknown>; responseBody?: unknown }
   }
   const name = typeof value.name === "string" ? value.name : ""
+  if (name === "LocalInterruptionError" || name === "MessageAbortedError") return false
   if (
     name === "ProviderAuthError" ||
     name === "ContentFilterError" ||
@@ -79,6 +89,11 @@ export function isDeterministicAssistantError(error: unknown) {
   )
     return true
   const data = value.data
+  const business = ErrorBusiness.classifyBusinessError(error)
+  if (business) {
+    if (ErrorBusiness.isDeterministicBusinessReason(business.reason)) return true
+    if (ErrorBusiness.isTemporaryBusinessReason(business.reason)) return false
+  }
   const extracted = ModelStatusClassify.extract(error)
   const classification = ModelStatusClassify.classify(extracted)
   if (
@@ -90,17 +105,7 @@ export function isDeterministicAssistantError(error: unknown) {
   const status = typeof data?.statusCode === "number" ? data.statusCode : undefined
   if (status === 400 || status === 401 || status === 402 || status === 403) return true
   const category = typeof data?.metadata?.failureCategory === "string" ? data.metadata.failureCategory : undefined
-  if (category === "client_stream" || category === "sdk_error" || category === "upstream_business_error") return true
-  const message = `${typeof data?.message === "string" ? data.message : typeof value.message === "string" ? value.message : ""} ${
-    typeof data?.responseBody === "string"
-      ? data.responseBody
-      : typeof value.responseBody === "string"
-        ? value.responseBody
-        : ""
-  }`
-  return /invalid[_\s-]?(?:api[_\s-]?)?key|invalid prompt|content[_ -]?(?:filter|policy)|safety|refusal|内容安全|安全策略|insufficient[_\s-]?quota|quota (?:exceeded|exhausted)|billing|credit balance|usage limit|freeusagelimit|account_rate_limit|使用额度|额度不足|余额不足|每日限制|今日使用上限|daily limit|per day|无权限|没有权限|权限不足|暂无.*权限|access denied|not permitted|forbidden|登录.*失效|登录已失效|api\s*key\s*无效|密钥无效|上下文.*(?:超限|超出|限制)|context.*(?:length|window|limit)/i.test(
-    message,
-  )
+  return category === "client_stream" || category === "sdk_error" || category === "upstream_business_error"
 }
 
 /** 历史版本用 UnknownError 包装的本地中断文案，保留兼容读取。 */
@@ -167,6 +172,12 @@ export function isIncompletePendingTool(part: unknown) {
 /** 单个逻辑请求允许的额外恢复次数；所有错误类别共享总上限（外层再限制 2 次）。 */
 export function maxExtraRetries(error: unknown) {
   if (isDeterministicAssistantError(error)) return 0
+  const business = ErrorBusiness.classifyBusinessError(error)
+  if (business) {
+    if (business.reason === "minute_limit" || business.reason === "hourly_limit" || business.reason === "rate_limit" || business.reason === "concurrency_limit")
+      return 2
+    if (business.reason === "model_maintenance") return 0
+  }
   const name = error && typeof error === "object" && "name" in error ? String((error as { name?: unknown }).name) : ""
   if (name === "StreamIncompleteError") return 1
 
@@ -210,6 +221,12 @@ export function maxExtraRetries(error: unknown) {
 export function canContinueAssistant(error: unknown, parts: readonly unknown[]) {
   if (hasUnconfirmedTool(parts)) return false
   if (isDeterministicAssistantError(error)) return false
+  if (isLocalInterruptionMessage(error)) return true
+  const business = ErrorBusiness.classifyBusinessError(error)
+  if (business) {
+    if (business.reason === "model_maintenance") return false
+    return ErrorBusiness.isTemporaryBusinessReason(business.reason) && hasReusableContent(parts)
+  }
   const name = error && typeof error === "object" && "name" in error ? String((error as { name?: unknown }).name) : ""
   if (name === "MessageAbortedError" || name === "LocalInterruptionError") return true
   if (isLegacyLocalInterruption(error)) return true

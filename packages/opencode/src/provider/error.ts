@@ -1,6 +1,7 @@
 import { APICallError } from "ai"
 import { ModelStatusClassify, type ErrorInput } from "@/model-status/classify"
 import { Redact } from "@/model-status/redact"
+import { parseRetryAfterAt } from "@opencode-ai/core/error-business"
 import { STATUS_CODES } from "http"
 import { iife } from "@/util/iife"
 import type { ProviderID } from "./schema"
@@ -451,11 +452,13 @@ export function parseAPICallError(input: { providerID: ProviderID; error: APICal
     }
   }
 
+  const retryAt = parseRetryAfterAt(input.error.responseHeaders)
   const failure = responseProcessingFailure(input.error)
   if (failure) {
     const metadata = {
       ...(input.error.url ? { url: Redact.url(input.error.url) } : {}),
       ...failureMetadata(input.error, failure),
+      ...(retryAt !== undefined ? { retryAt: String(retryAt) } : {}),
     }
     return {
       type: "api_error",
@@ -472,6 +475,7 @@ export function parseAPICallError(input: { providerID: ProviderID; error: APICal
   const metadata = {
     ...(input.error.url ? { url: Redact.url(input.error.url) } : {}),
     ...(cause ?? {}),
+    ...(retryAt !== undefined ? { retryAt: String(retryAt) } : {}),
   }
   return {
     type: "api_error",

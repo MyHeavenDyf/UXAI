@@ -756,26 +756,37 @@ export function InsightTurn(props: {
     return msgs[msgs.length - 1].id
   })
 
+  const errorTime = createMemo(() => {
+    const last = assistantMsgs().at(-1)
+    return last?.time?.completed ?? last?.time?.created
+  })
   const errorResolution = createMemo(() =>
     resolveErrorPresentation({
       error: assistantError(),
       parts: turnAssistantParts(),
       active: props.active,
       statusType: props.status.type,
+      errorTime: errorTime(),
     }),
   )
   const canContinue = createMemo(() => {
     const last = assistantMsgs().at(-1)
-    if (!last?.error) return false
+    if (!last?.error || !isLatestTurn()) return false
     if (last.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
     return errorResolution().action === "continue"
   })
   const errorPresentation = createMemo(() => errorResolution().level)
   const noticeAction = createMemo(() => {
-    if (props.active) return undefined
+    if (props.active || !isLatestTurn()) return undefined
     const resolution = errorResolution()
-    if (resolution.action === "continue" && props.onSessionContinue) {
-      return { label: "继续生成", onAction: props.onSessionContinue }
+    if (canContinue() && props.onSessionContinue) {
+      return {
+        label: "继续生成",
+        onAction: () => {
+          if (!canContinue() || props.active || !isLatestTurn()) return
+          return props.onSessionContinue?.()
+        },
+      }
     }
     if (
       resolution.action === "retry" &&
@@ -783,7 +794,13 @@ export function InsightTurn(props: {
       props.canRevert &&
       props.onRegenerateMessage
     ) {
-      return { label: "重试", onAction: props.onRegenerateMessage }
+      return {
+        label: "重试",
+        onAction: () => {
+          if (props.active || !isLatestTurn()) return
+          return props.onRegenerateMessage?.()
+        },
+      }
     }
     return undefined
   })
@@ -2154,6 +2171,7 @@ const stateStatus = state.status as string | undefined
         <SessionRecoveryNotice
           class="mx-3 mt-2"
           message={errorResolution().message}
+          retryAt={errorResolution().retryAt}
           actionLabel={noticeAction()?.label}
           onAction={noticeAction()?.onAction}
         />

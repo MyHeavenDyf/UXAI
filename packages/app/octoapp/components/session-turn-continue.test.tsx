@@ -304,6 +304,102 @@ test("a later successful assistant message hides an older error", () => {
   }
 })
 
+test("retryAt blocks continue until the fixed recovery time", async () => {
+  let calls = 0
+  const mounted = mount({
+    active: false,
+    onContinue: () => {
+      calls += 1
+    },
+    error: {
+      name: "APIError",
+      data: {
+        message: "超出分钟限制",
+        statusCode: 429,
+        isRetryable: true,
+        metadata: { retryAt: String(Date.now() + 300) },
+      },
+    } as AssistantMessage["error"],
+    parts: [{ id: "p1", messageID: assistantID, sessionID, type: "text", text: "partial", time: { start: 1, end: 2 } }],
+  })
+  try {
+    const button = mounted.container.querySelector<HTMLButtonElement>('[data-slot="session-turn-continue"] button')
+    expect(button).not.toBeNull()
+    expect(button?.disabled).toBe(true)
+    expect(mounted.container.querySelector('[data-slot="session-recovery-retry-info"]')?.textContent).toContain("预计")
+    button?.click()
+    expect(calls).toBe(0)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(button?.disabled).toBe(false)
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("a historical turn keeps its notice but cannot continue the latest task", () => {
+  const laterUser: Message = {
+    ...user,
+    id: "msg_user_later",
+    time: { created: 3 },
+  }
+  const laterAssistant: AssistantMessage = {
+    ...assistant,
+    id: "msg_assistant_later",
+    parentID: laterUser.id,
+    time: { created: 4 },
+    error: undefined,
+    finish: "stop",
+  }
+  const mounted = mount({
+    active: false,
+    onContinue: () => {},
+    messages: [user, assistant, laterUser, laterAssistant],
+  })
+  try {
+    expect(mounted.container.querySelector('[data-slot="session-turn-partial"]')?.textContent).toContain("模型凭证已变更")
+    expect(mounted.container.querySelector('[data-slot="session-turn-continue"]')).toBeNull()
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("a completed finish state never renders an active continue button", () => {
+  const mounted = mount({
+    active: false,
+    onContinue: () => {},
+    error: { name: "APIError", data: { message: "upstream failed" } } as AssistantMessage["error"],
+    messages: [user, { ...assistant, finish: "stop", error: { name: "APIError", data: { message: "upstream failed" } } as AssistantMessage["error"] }],
+    parts: [{ id: "p1", messageID: assistantID, sessionID, type: "text", text: "partial", time: { start: 1, end: 2 } }],
+  })
+  try {
+    expect(mounted.container.querySelector('[data-slot="session-turn-continue"]')).toBeNull()
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("daily quota shows the business reason without a continue button", () => {
+  const mounted = mount({
+    active: false,
+    onContinue: () => {},
+    error: {
+      name: "APIError",
+      data: { message: "已超出今日调用次数", statusCode: 429 },
+    } as AssistantMessage["error"],
+    parts: [{ id: "p1", messageID: assistantID, sessionID, type: "text", text: "partial", time: { start: 1, end: 2 } }],
+  })
+  try {
+    expect(mounted.container.querySelector(".error-card")?.textContent).toContain("已达到今日使用上限")
+    expect(mounted.container.querySelector('[data-slot="session-turn-continue"]')).toBeNull()
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
 test.each([{ active: true, onContinue: true }, { active: false, onContinue: false }])(
   "hides continue when active or action is unavailable",
   (input) => {

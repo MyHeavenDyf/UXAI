@@ -57,21 +57,41 @@ function scheduledDelay(attempt: number, random: number) {
   return Math.ceil(base + base * RETRY_JITTER_FACTOR * random)
 }
 
+function readHeader(headers: Record<string, string> | undefined, name: string) {
+  if (!headers) return undefined
+  return Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1]
+}
+
 export function delay(
   attempt: number,
-  error?: { data?: { responseHeaders?: Record<string, string> }; responseHeaders?: Record<string, string> },
+  error?: {
+    data?: { responseHeaders?: Record<string, string>; metadata?: Record<string, unknown> }
+    responseHeaders?: Record<string, string>
+    metadata?: Record<string, unknown>
+  },
   random = Math.random(),
 ) {
   if (error) {
+    const meta = error.data?.metadata ?? error.metadata
+    const recorded = meta?.retryAt
+    if (typeof recorded === "number" && Number.isFinite(recorded)) {
+      return cap(Math.max(0, recorded - Date.now()))
+    }
+    if (typeof recorded === "string" && recorded.trim()) {
+      const parsed = Number.parseFloat(recorded)
+      if (Number.isFinite(parsed)) return cap(Math.max(0, parsed - Date.now()))
+      const date = Date.parse(recorded)
+      if (Number.isFinite(date)) return cap(Math.max(0, date - Date.now()))
+    }
     const headers = error.data?.responseHeaders ?? error.responseHeaders
     if (headers) {
-      const retryAfterMs = headers["retry-after-ms"]
+      const retryAfterMs = readHeader(headers, "retry-after-ms")
       if (retryAfterMs) {
         const parsedMs = Number.parseFloat(retryAfterMs)
         if (!Number.isNaN(parsedMs)) return cap(parsedMs)
       }
 
-      const retryAfter = headers["retry-after"]
+      const retryAfter = readHeader(headers, "retry-after")
       if (retryAfter) {
         const parsedSeconds = Number.parseFloat(retryAfter)
         if (!Number.isNaN(parsedSeconds)) return cap(Math.ceil(parsedSeconds * 1000))

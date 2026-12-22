@@ -5750,10 +5750,17 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   const continuing = new Set<string>()
-  async function continueSession(sessionID: string) {
+  async function continueSession(sessionID: string, messageID?: string) {
     if (!sessionID || continuing.has(sessionID)) return
     const status = sync.data.session_status[sessionID]?.type
     if (status === "busy" || status === "retry") return
+    if (messageID) {
+      const messages = (sync.data.message?.[sessionID] ?? []) as Message[]
+      const last = messages.at(-1)
+      const lastUser = [...messages].reverse().find((item) => item.role === "user")
+      if (lastUser?.id !== messageID) return
+      if (!last || last.role !== "assistant" || last.parentID !== messageID) return
+    }
     continuing.add(sessionID)
     try {
       await sdk.client.session.continue({ sessionID })
@@ -7982,7 +7989,7 @@ onPreview={(url) => {
                                   elapsedText={elapsedText()}
                                   blockTime={blockTime()}
                                   onAbort={halt}
-                                  onSessionContinue={() => continueSession(messageSessionID)}
+                                  onSessionContinue={() => continueSession(messageSessionID, msg.id)}
                                   onOpenResult={handleConversationCardOpen}
                                   onOpenLocalFile={handleOpenLocalFile}
                                   onOpenAttachment={handleOpenAttachment}

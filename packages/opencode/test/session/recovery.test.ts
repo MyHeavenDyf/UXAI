@@ -48,6 +48,31 @@ describe("session.recovery.continue safety", () => {
     }
   })
 
+  test("keeps every business category consistent between continue and retry budgets", () => {
+    const cases = [
+      { message: "已超出今日调用次数", statusCode: 429, continue: false, retries: 0 },
+      { message: "已达到每月调用上限", statusCode: 429, continue: false, retries: 0 },
+      { message: "已达到每小时请求上限", statusCode: 429, continue: true, retries: 2 },
+      { message: "每秒请求数超限", statusCode: 429, continue: true, retries: 2 },
+      { message: "TPM 超限", statusCode: 429, continue: true, retries: 2 },
+      { message: "当前模型未开通", statusCode: 429, continue: false, retries: 0 },
+      { message: "当前模型正在维护", statusCode: 503, continue: false, retries: 0 },
+      { message: "当前模型已下架", statusCode: 404, continue: false, retries: 0 },
+      { message: "当前账号已被冻结", statusCode: 403, continue: false, retries: 0 },
+      { message: "当前模型不支持图片输入", statusCode: 400, continue: false, retries: 0 },
+      { message: "附件大小超过限制", statusCode: 400, continue: false, retries: 0 },
+      { message: "上下文长度超出限制", statusCode: 400, continue: false, retries: 0 },
+      { message: "内容安全拒绝", statusCode: 400, continue: false, retries: 0 },
+      { message: "调用受限", statusCode: 200, continue: false, retries: 0 },
+      { message: "Model not found", statusCode: 404, continue: false, retries: 0 },
+    ] as const
+    for (const item of cases) {
+      const error = api({ message: item.message, statusCode: item.statusCode })
+      expect(SessionRecovery.canContinueAssistant(error, text), item.message).toBe(item.continue)
+      expect(SessionRecovery.maxExtraRetries(error), item.message).toBe(item.retries)
+    }
+  })
+
   test("uses one category budget across retries and blocks generic 500", () => {
     expect(SessionRecovery.maxExtraRetries(api({ message: "rate limit", statusCode: 429 }))).toBe(2)
     expect(SessionRecovery.maxExtraRetries(api({ message: "service unavailable", statusCode: 503 }))).toBe(2)
