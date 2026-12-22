@@ -185,6 +185,24 @@ describe("M01/M06: 只读快照与按条目预算注入", () => {
     }
     expect(persist.buildMergedInjection(scopeKey, 300, false)!).toContain("已截断")
   })
+
+  test("提取摘要:首条超长记忆不再让摘要整段为空,其余 topic 仍可见", async () => {
+    const { persist } = await import("@/memory/persist")
+    await persist.applyActions(
+      scopeKey,
+      [
+        { action: "create", type: "user", topic: "long_core", content: "用".repeat(1990), summary: "s" },
+        { action: "create", type: "project", topic: "short_a", content: "短内容A", summary: "摘要A" },
+        { action: "create", type: "project", topic: "short_b", content: "短内容B", summary: "摘要B" },
+      ] as never[],
+      Date.now(),
+    )
+    const digest = persist.existingDigest(scopeKey, 2000)!
+    expect(digest).toContain("long_core")
+    expect(digest).toContain("short_a")
+    expect(digest).toContain("short_b")
+    expect(digest.length).toBeLessThanOrEqual(2000)
+  })
 })
 
 describe("M02: 有界增量读取", () => {

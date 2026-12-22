@@ -1891,24 +1891,39 @@ export function existingDigest(scopeID: MemoryScopeID, maxChars = 2000): string 
     if (rows.length === 0) return undefined
     // 落盘内容进入提取模型前二次脱敏(历史/手编文件可绕过写入校验)
     // 用户保护的记忆标注给提取模型(程序层同样拒绝其对保护条目的 update/delete/merge)
-    // 按行累加(不再整段拼接后按字符硬切,避免半条摘要)
+    // 按行累加;单行超长先裁剪(避免一条长记忆吃掉整个预算、把其它 topic 全挤掉),
+    // 放不下时裁剪到剩余预算后结束——摘要至少保留一行,否则模型看不到任何已有 topic,
+    // 只被告知「有 N 条、不要重复创建」,下一批会重复建条目
+    const marker = "…[已截断]"
+    const clip = (line: string, limit: number) =>
+      line.length <= limit ? line : line.slice(0, Math.max(0, limit - marker.length)) + marker
+    const lineCap = Math.max(1, Math.floor(maxChars / 4))
     const lines = rows.map((row) =>
-      redactSecrets(
-        `- ${row.topic} (${row.type})${row.locked ? "[用户保护,禁止修改或删除]" : ""}: ${flatten(row.content)}`,
+      clip(
+        redactSecrets(
+          `- ${row.topic} (${row.type})${row.locked ? "[用户保护,禁止修改或删除]" : ""}: ${flatten(row.content)}`,
+        ),
+        lineCap,
       ),
     )
     const kept: string[] = []
     let length = 0
-    let omitted = 0
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      if (length + line.length + 1 > maxChars) {
-        omitted = lines.length - i
-        break
+    let next = 0
+    for (; next < lines.length; next++) {
+      const line = lines[next]
+      if (length + line.length + 1 <= maxChars) {
+        kept.push(line)
+        length += line.length + 1
+        continue
       }
-      kept.push(line)
-      length += line.length + 1
+      const room = maxChars - length - 1
+      if (room > marker.length) {
+        kept.push(clip(line, room))
+        next++
+      }
+      break
     }
+    const omitted = lines.length - next
     const digest = kept.join("\n")
     if (omitted === 0) return digest
     return `${digest}\n[...已截断,共 ${rows.length} 条记忆;未展示的不要重复创建]`
