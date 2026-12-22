@@ -2569,6 +2569,45 @@ describe("memory e2e: personal memory(个人记忆,跨项目)", () => {
   )
 
   it.live(
+    "陈旧待写游标落后于当前游标:不写回,游标不倒退、不重复处理",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const chat = yield* sessions.create({ title: "cursor-stale-pending" })
+            const u1 = yield* user(chat.id, "第一轮")
+            const a1 = yield* assistant(chat.id, u1.id)
+            const u2 = yield* user(chat.id, "第二轮")
+            const a2 = yield* assistant(chat.id, u2.id)
+            const scope = persist.scopeID(chat.directory)
+            // 同项目多进程/手工恢复 .cursors 会留下落后于真实游标的 sidecar
+            expect(persist.writeCursor(scope, chat.id, a2.id).ok).toBe(true)
+            expect(persist.writePendingCursor(scope, chat.id, a1.id).ok).toBe(true)
+            // 哨兵:游标若被写回 a1,会重新读取 u2/a2 并消费它
+            yield* llm.text("SHOULD-NOT-BE-CONSUMED")
+            const result = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(result.outcome).toBe("no-new-messages")
+            expect(persist.readCursor(scope, chat.id)).toBe(a2.id)
+            expect(persist.readPendingCursor(scope, chat.id)).toBeUndefined()
+            expect(yield* llm.pending).toBe(1)
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
     "状态检查通过后、实际读取前用户重新发送消息:复检发现忙则不消费、不推进游标",
     () =>
       provideTmpdirServer(

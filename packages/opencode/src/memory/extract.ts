@@ -5,6 +5,7 @@ import { LLM } from "@/session/llm"
 import { MessageV2 } from "@/session/message-v2"
 import { Token } from "@/util/token"
 import { Session } from "@/session/session"
+import type { SessionID } from "@/session/schema"
 import { Agent } from "@/agent/agent"
 import { Provider } from "@/provider/provider"
 import { ProviderID, ModelID } from "@/provider/schema"
@@ -250,11 +251,19 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   /** 权威会话状态复检(worker 传入):读取消息后调用,忙会话(流式生成中)不消费消息、不推进游标 */
   checkBusy?: () => Effect.Effect<boolean>
 }) {
-  // 已提交批次的幂等恢复:上次记忆操作已成功落盘但游标写入失败 → 优先只重试游标写入,
-  // 禁止重新调用 LLM 再次执行 create/update/delete/merge
+  // 已提交批次的幂等恢复:上次记忆操作已成功落盘但游标写入失败(或提交后进程崩溃)→
+  // 优先只重试游标写入,禁止重新调用 LLM 再次执行 create/update/delete/merge
   let cursor = persist.readCursor(input.scopeID, input.sessionID)
   const pendingCursor = persist.readPendingCursor(input.scopeID, input.sessionID)
-  if (pendingCursor && pendingCursor !== cursor) {
+  // 只在待写游标严格领先于当前游标时恢复:落后或无法定位的 sidecar 是陈旧残留
+  // (同项目多进程、手工恢复 .cursors),写回会让游标倒退、重复处理已提取的消息
+  const sessionID = input.sessionID as SessionID
+  const cursorAt = cursor ? MessageV2.locateMessage({ sessionID, messageID: cursor }) : undefined
+  const pendingAt = pendingCursor ? MessageV2.locateMessage({ sessionID, messageID: pendingCursor }) : undefined
+  const pendingAhead =
+    pendingAt !== undefined &&
+    (cursorAt === undefined || pendingAt.time > cursorAt.time || (pendingAt.time === cursorAt.time && pendingAt.id > cursorAt.id))
+  if (pendingCursor && pendingCursor !== cursor && pendingAhead) {
     const recovered = persist.writeCursor(input.scopeID, input.sessionID, pendingCursor)
     if (!recovered.ok) {
       log.warn("memory pending cursor recovery failed", {
