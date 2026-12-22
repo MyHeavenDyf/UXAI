@@ -41,15 +41,13 @@ describe("shareFileName", () => {
 })
 
 describe("buildShareLink", () => {
-  test("默认前缀 + uniqueId/name 编码 + type=file", () => {
-    const name = "【可用性评测】家庭AI智能体用户评测报告.html"
-    expect(buildShareLink("aH3xgocHl", name)).toBe(
-      `https://octo.hdesign.huawei.com/design/agent/share/index.html?uniqueId=aH3xgocHl&name=${encodeURIComponent(name)}&type=file`,
+  test("默认前缀 + uniqueId 编码 + type=file（无 name 参数）", () => {
+    expect(buildShareLink("aH3xgocHl")).toBe(
+      "https://octo.hdesign.huawei.com/design/agent/share/index.html?uniqueId=aH3xgocHl&type=file",
     )
-  })
-
-  test("特殊字符文件名被编码", () => {
-    expect(buildShareLink("id1", "a&b=c.html")).toContain(`name=${encodeURIComponent("a&b=c.html")}`)
+    expect(buildShareLink("a b&c")).toBe(
+      `https://octo.hdesign.huawei.com/design/agent/share/index.html?uniqueId=${encodeURIComponent("a b&c")}&type=file`,
+    )
   })
 })
 

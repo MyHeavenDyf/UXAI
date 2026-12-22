@@ -1292,10 +1292,12 @@ const sessionMessagesLoaded = createMemo(() => {
         }
         if (isArchivableHtmlWrite(entry.tool, entry.path)) {
           void recordToolVersionsAfter(entry.path)
-          // 累积到该 session 的待开列表，idle（回复完成）时统一打开
-          const set = pendingCodeArtifactTabs.get(eventSessionID) ?? new Set<string>()
+          // 累积挂根主会话（子会话的写入经 archiveRootSid 归集）——「本轮」边界是主 turn
+          // 而非子会话 idle，主 turn 结束时统一 drain（见 session.idle 分支）
+          const rootSid = archiveRootSid(eventSessionID)
+          const set = pendingCodeArtifactTabs.get(rootSid) ?? new Set<string>()
           set.add(entry.path)
-          pendingCodeArtifactTabs.set(eventSessionID, set)
+          pendingCodeArtifactTabs.set(rootSid, set)
         }
       } else if (e.type === "message.part.updated") {
         const part = props?.part as Record<string, unknown> | undefined
@@ -1323,25 +1325,33 @@ const sessionMessagesLoaded = createMemo(() => {
         }
         if (isArchivableHtmlWrite(toolName, toolPath)) {
           void recordToolVersionsAfter(toolPath)
-          const set = pendingCodeArtifactTabs.get(eventSessionID) ?? new Set<string>()
+          // 累积挂根主会话（同 tool.success 分支——主 turn 粒度归集）
+          const rootSid = archiveRootSid(eventSessionID)
+          const set = pendingCodeArtifactTabs.get(rootSid) ?? new Set<string>()
           set.add(toolPath)
-          pendingCodeArtifactTabs.set(eventSessionID, set)
+          pendingCodeArtifactTabs.set(rootSid, set)
         }
       } else if (e.type === "question.asked") {
         const request = e.properties as QuestionRequest | undefined
         if (request?.id && request.questions) handleQuestionAsked(request)
       } else if (e.type === "session.idle") {
-        const paths = pendingCodeArtifactTabs.get(eventSessionID)
-        pendingCodeArtifactTabs.delete(eventSessionID)
+        // B/C 链「本轮」边界 = 主 turn 结束：子会话 idle 时若根主会话仍 busy（子代理
+        // 轮转中），继续累积不 drain——防止主 turn 内多个子会话 idle 分段归档同一文件
+        // 的不同中间态（实测：一轮推送两条细微差别的地址）。根会话自身的 idle 直接
+        // drain（无竞态；stale busy 读只发生在子会话 idle，随后根 idle 必然补 drain）。
+        const rootSid = archiveRootSid(eventSessionID)
         doneToolPaths.delete(eventSessionID)
+        if (rootSid !== eventSessionID && (sync.data.session_status[rootSid]?.type ?? "idle") === "busy") return
+        const paths = pendingCodeArtifactTabs.get(rootSid)
+        pendingCodeArtifactTabs.delete(rootSid)
         if (paths && paths.size > 0) {
           // 自动归档不受视图切换守卫：后台 session 的 code 模式产物照常归档
           // （与版本基线全局监听同设计动机——切走不丢）
           for (const path of paths) {
-            handleCodeHtmlArtifactArchive(path, eventSessionID)
+            handleCodeHtmlArtifactArchive(path, rootSid)
           }
           // 切走的 session：tab 直接丢弃（基线已记录，不补开）
-          if (params.id === eventSessionID) {
+          if (params.id === rootSid) {
             for (const path of paths) {
               const normalized = path.replace(/\\/g, "/")
               // 过滤用户中途手动打开的 tab（避免无谓激活）
@@ -2397,18 +2407,36 @@ const sessionMessagesLoaded = createMemo(() => {
     return preset && designSystemOptions().includes(preset) ? preset : null
   })
 
-  // 存量对话页展示：创建会话时选中的设计系统 —— handleSubmit 发送时把选中项写入首条
-  // 用户消息 text part 的 metadata.designSystem，
+  // 存量对话页展示：最近生效的设计系统 —— 注入发送的消息 text part 带 metadata.designSystem 标记
+  // （创建会话首条 + 历史会话中途变化后的注入条目均写标记），倒序取最后一条带标记的用户消息；
+  // 仅选择器路径写标记，手动 @ / 模型调用不会伪造。
   const sessionDesignSystem = createMemo(() => {
     const sid = params.id
     if (!sid) return null
-    const firstUser = sortMessages(
+    const users = sortMessages(
       ((sync.data.message?.[sid] ?? []) as Message[]).filter((m) => isVisibleUserMessage(m, sync.data.part[m.id])),
-    )[0]
-    if (!firstUser) return null
-    const parts = (sync.data.part?.[firstUser.id] ?? []) as Array<{ type?: string; metadata?: { designSystem?: string } }>
-    return parts.find((p) => p.type === "text" && p.metadata?.designSystem)?.metadata?.designSystem ?? null
+    )
+    for (let i = users.length - 1; i >= 0; i--) {
+      const parts = (sync.data.part?.[users[i].id] ?? []) as Array<{ type?: string; metadata?: { designSystem?: string } }>
+      const marker = parts.find((p) => p.type === "text" && p.metadata?.designSystem)?.metadata?.designSystem
+      if (marker) return marker
+    }
+    return null
   })
+
+  // 历史会话内的设计系统选择（仅本会话生效，不写全局默认）：
+  // choice: undefined = 跟随 sessionDesignSystem() 标记；null = 手动选"不使用设计系统"；string = 手动选技能名
+  // pending: 值变化后待注入，下一次真正发送时消费（在 setSending 之后清，避免 busy/空文本提前 return 吞掉）
+  const [dsSession, setDsSession] = createStore({ choice: undefined as string | null | undefined, pending: false })
+
+  // 历史视图显示值：手动选择 > 会话标记
+  const sessionDesignSystemEffective = createMemo(() => {
+    const choice = dsSession.choice
+    return choice !== undefined ? choice : sessionDesignSystem()
+  })
+
+  // 切换会话重置（会话 A → B、新建 → 会话均不携带旧状态）
+  createEffect(on(() => params.id, () => setDsSession({ choice: undefined, pending: false }), { defer: true }))
 
   // ── Slash Command List ──
   interface SlashCommand {
@@ -5384,6 +5412,17 @@ const sessionMessagesLoaded = createMemo(() => {
           tracker.interaction({ module: "design", name: "send-design-system", extend: JSON.stringify({ designSystem: selected }) })
         }
       }
+    } else if (dsSession.pending) {
+      // 历史会话：值变化后的首次发送注入（\u200b 前后边界与新建路径同构；手动 @ 同名技能时跳过 chip，标记照写）
+      const selected = sessionDesignSystemEffective()
+      if (selected) {
+        designSystem = selected
+        if (!mentions.some(m => m.type === "skill" && m.name === selected)) {
+          text = `\u200b@${selected}\u200b ` + text
+          mentions = [{ type: 'skill', name: selected, label: selected, id: selected, path: "" }, ...mentions]
+          tracker.interaction({ module: "design", name: "send-design-system", extend: JSON.stringify({ designSystem: selected, scope: "session" }) })
+        }
+      }
     }
     
     if (effectiveBusy() || !activeModelKey()) return
@@ -5402,6 +5441,8 @@ const sessionMessagesLoaded = createMemo(() => {
     const shouldStartInitialPlan = !params.id && planComposerActive()
     const shouldStartPatternPage = patternPageCapsuleActive()
     setSending(true)
+    // 发送真正走下去才消费设计系统注入 pending（busy/空文本等提前 return 不吞）
+    if (hasSessionView()) setDsSession("pending", false)
     setPrompt("")
     if (shouldStartInitialPlan) clearPlanComposerCapsule()
     if (shouldStartPatternPage) setPatternPageCapsule(false)
@@ -8183,8 +8224,12 @@ onPreview={(url) => {
                        </ModelSelectorPopover>
                         <DesignSystemSelector
                           options={designSystemOptions()}
-                          selected={sessionDesignSystem()}
-                           displayOnly
+                          selected={sessionDesignSystemEffective()}
+                          onSelect={(label) => {
+                            if (label === sessionDesignSystemEffective()) return
+                            setDsSession({ choice: label, pending: true })
+                            tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none", scope: "session" }) })
+                          }}
                          />
                         </Show>
                          </div>
