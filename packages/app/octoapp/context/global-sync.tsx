@@ -25,6 +25,7 @@ import {
   loadProvidersQuery,
 } from "./global-sync/bootstrap"
 import { createChildStoreManager } from "./global-sync/child-store"
+import { abortActiveSessionRequests } from "./global-sync/abort-active-sessions"
 import { applyDirectoryEvent, applyGlobalEvent, cleanupDroppedSessionCaches } from "./global-sync/event-reducer"
 import { clearSessionPrefetchDirectory } from "./global-sync/session-prefetch"
 import { estimateRootSessionTotal, loadRootSessionsWithFallback } from "./global-sync/session-load"
@@ -282,31 +283,13 @@ function createGlobalSync() {
     },
   })
 
-  const abortActiveSessions = async () => {
-    const directories = new Set(Object.keys(children.children))
-    if (!directories.size && activeDirectory) directories.add(activeDirectory)
-    const aborted = new Set<string>()
-    const tasks: Promise<unknown>[] = []
-    const abort = (sdk: ReturnType<typeof sdkFor>, status: Record<string, { type: string }>) => {
-      for (const [sessionID, info] of Object.entries(status)) {
-        if (info.type !== "busy" && info.type !== "retry") continue
-        if (aborted.has(sessionID)) continue
-        aborted.add(sessionID)
-        tasks.push(sdk.session.abort({ sessionID }).catch(() => {}))
-      }
-    }
-    for (const directory of directories) {
-      const store = children.children[directory]?.[0]
-      const sdk = sdkFor(store?.path.directory || directory)
-      // 先用本地已知的 busy/retry 立即发取消,再补拉服务端快照,避免状态查询拖慢登出。
-      abort(sdk, store?.session_status ?? {})
-      try {
-        abort(sdk, (await sdk.session.status()).data ?? {})
-      } catch {}
-    }
-    await Promise.all(tasks)
-    return aborted.size
-  }
+  const abortActiveSessions = () =>
+    abortActiveSessionRequests({
+      directories: Object.keys(children.children),
+      activeDirectory,
+      storeFor: (directory) => children.children[directory]?.[0],
+      sdkFor: (directory) => sdkFor(directory),
+    })
 
   const onAuthTransition = (event: Event) => {
     const detail = (event as CustomEvent<{ type?: string }>).detail
