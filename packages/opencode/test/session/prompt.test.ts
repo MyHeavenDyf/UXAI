@@ -421,7 +421,7 @@ function trackAutoCandidateQueries(sessions: Session.Interface) {
   })
 }
 
-const user = Effect.fn("test.user")(function* (sessionID: SessionID, text: string) {
+const user = Effect.fn("test.user")(function* (sessionID: SessionID, text: string, displayText?: string) {
   const session = yield* Session.Service
   const msg = yield* session.updateMessage({
     id: MessageID.ascending(),
@@ -437,6 +437,7 @@ const user = Effect.fn("test.user")(function* (sessionID: SessionID, text: strin
     sessionID,
     type: "text",
     text,
+    ...(displayText ? { metadata: { displayText } } : {}),
   })
   return msg
 })
@@ -1128,6 +1129,142 @@ it.live(
       { git: true, config: providerCfg },
     ),
   30_000,
+)
+
+it.live(
+  "uses the first user message when the title model returns blank text",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({})
+        const text = "请为这个设计页面补充图片附件的预览与上传进度。\n上传失败时保留原来的图片和文字，方便用户重新发送。"
+        yield* user(chat.id, "[Workspace]: /test/project\n这是一个代码工作区，用户的代码项目就在此目录中。\n---\n" + text, text)
+        yield* llm.pushMatch((hit) => JSON.stringify(hit.body).includes("生成一个中文标题"), reply().text(" "))
+
+        const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+        const result = yield* Effect.gen(function* () {
+          while (true) {
+            const info = yield* sessions.get(chat.id)
+            if (!Session.isDefaultTitle(info.title)) return info.title
+            yield* Effect.sleep(50)
+          }
+        }).pipe(Effect.timeout(10_000))
+
+        expect(result).toBe("请为这个设计页面补充图片附件的预览与上传进度。 上传失败时保留原来的图片和文字，方便用户重新发送。")
+        const titleRequest = (yield* llm.hits).find((hit) => JSON.stringify(hit.body).includes("生成一个中文标题"))
+        expect(titleRequest).toBeDefined()
+        expect(JSON.stringify(titleRequest?.body)).not.toContain("[Workspace]")
+        yield* Fiber.await(fiber)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  15_000,
+)
+
+it.live(
+  "stopping a conversation uses the first user message while the title model is still running",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({})
+        const text = "请梳理整个图片附件上传流程，以及用户停止生成之后应该如何恢复操作"
+        yield* user(chat.id, text)
+        yield* llm.pushMatch((hit) => JSON.stringify(hit.body).includes("生成一个中文标题"), reply().hang())
+        yield* llm.pushMatch((hit) => !JSON.stringify(hit.body).includes("生成一个中文标题"), reply().hang())
+
+        const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+        yield* llm.wait(2)
+        expect(Session.isDefaultTitle((yield* sessions.get(chat.id)).title)).toBe(true)
+
+        yield* prompt.cancel(chat.id)
+        yield* Fiber.await(fiber)
+        expect((yield* sessions.get(chat.id)).title).toBe(text)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  10_000,
+)
+
+it.live("stopping before the title request starts still saves a fallback title", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({})
+      yield* user(chat.id, "[Workspace]: /test/project\n这是一个代码工作区，用户的代码项目就在此目录中。\n---\n你好")
+
+      yield* prompt.cancel(chat.id)
+
+      expect((yield* sessions.get(chat.id)).title).toBe("你好")
+      expect(yield* llm.hits).toHaveLength(0)
+    }),
+    { git: true, config: providerCfg },
+  ),
+)
+
+it.live(
+  "compresses a long model title and replaces the provisional title",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({})
+        yield* user(chat.id, "整理附件上传流程")
+        yield* llm.textMatch(
+          (hit) => JSON.stringify(hit.body).includes("生成一个中文标题"),
+          "整理附件上传预览流程并补充网络异常发生后保留用户输入和重新上传的完整交互方案",
+        )
+        yield* llm.textMatch(
+          (hit) => JSON.stringify(hit.body).includes("把下面的会话标题压缩成"),
+          "附件上传流程",
+        )
+
+        const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+        const result = yield* Effect.gen(function* () {
+          while ((yield* sessions.get(chat.id)).title !== "附件上传流程") yield* Effect.sleep(50)
+        }).pipe(Effect.timeoutOption(5_000))
+        expect({
+          title: (yield* sessions.get(chat.id)).title,
+          compressed: (yield* llm.hits).some((hit) => JSON.stringify(hit.body).includes("把下面的会话标题压缩成")),
+        }).toEqual({ title: "附件上传流程", compressed: true })
+        expect(result._tag).toBe("Some")
+        yield* prompt.cancel(chat.id)
+        yield* Fiber.await(fiber)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  10_000,
+)
+
+it.live("uses a subtask command as the fallback title", () =>
+  provideTmpdirInstance(
+    Effect.fnUntraced(function* () {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({})
+      const message = yield* user(chat.id, "")
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: message.id,
+        sessionID: chat.id,
+        type: "subtask",
+        command: "review",
+        prompt: "Review the changes",
+        description: "Review",
+        agent: "explore",
+      })
+
+      yield* prompt.cancel(chat.id)
+
+      expect((yield* sessions.get(chat.id)).title).toBe("/review")
+    }),
+    { git: true },
+  ),
 )
 
 // Cancel semantics
