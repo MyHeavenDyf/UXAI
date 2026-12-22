@@ -310,11 +310,13 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
   // 游标推进类终态统一附带:窗口外或批外是否还有剩余消息(后台据此自动续提)
   const remaining = page.hasMore || batch.truncated
   const partBudget = Math.max(1, input.batchTokens ?? BATCH_TOKEN_BUDGET)
-  // 游标推进:成功清除待写标记;失败记录待写游标(目标位置),下次只重试游标写入
+  // 游标推进:先落待写游标再写游标,成功后清除。
+  // 提交完成到游标落盘之间进程崩溃时,待写游标已记录目标位置,下次只补写游标、不重调 LLM;
+  // 失败/拒绝等「游标保留」路径不会走到这里,因此待写游标永远只代表「本批次已处理完」
   const advanceCursor = (messageID: string): persist.CursorWriteResult => {
+    persist.writePendingCursor(input.scopeID, input.sessionID, messageID)
     const result = persist.writeCursor(input.scopeID, input.sessionID, messageID)
     if (result.ok) persist.clearPendingCursor(input.scopeID, input.sessionID)
-    else persist.writePendingCursor(input.scopeID, input.sessionID, messageID)
     return result
   }
 
