@@ -1717,12 +1717,13 @@ const indexLine = (row: MemoryRow) =>
   `- (${row.type}) ${row.topic}: ${row.type === "user" || row.type === "feedback" ? flatten(row.content) : row.summary}`
 
 // 单条超预算时裁剪该行内容(保持「一行一条」的结构完整,绝不产生半条记忆):
-// 保留 `- (type) topic: ` 前缀,只裁剪正文;二分查找可容纳的最大前缀并附「已截断」标记
+// 保留 `- (type) topic: ` 前缀,只裁剪正文;二分查找可容纳的最大前缀并附「已截断」标记。
+// 预算连「前缀 + 标记」都放不下时返回空串:调用方整段不注入,绝不超预算
 function truncateLine(line: string, budget: number) {
   const marker = "…[已截断]"
   const prefix = /^- \([^)]+\) [^:]+: /.exec(line)?.[0] ?? ""
   const body = line.slice(prefix.length)
-  if (budget <= 0) return prefix + marker
+  if (Token.estimate(prefix + marker) > budget) return ""
   let lo = 0
   let hi = body.length
   while (lo < hi) {
@@ -1762,9 +1763,12 @@ function buildSection(title: string, rows: readonly MemoryRow[], budget: number)
   }
   let omitted = lines.length - kept.length
   if (kept.length === 0) {
-    // 第一条就超预算:裁剪该行以保留最高优先级记忆(保持一行一条结构)
+    // 第一条就超预算:裁剪该行以保留最高优先级记忆(保持一行一条结构);
+    // 预算连最小结构都放不下时整段不注入,绝不超预算
     const overhead = Token.estimate(render([], lines.length))
-    kept.push(truncateLine(lines[0]!, Math.max(1, budget - overhead)))
+    const first = truncateLine(lines[0]!, budget - overhead)
+    if (first === "") return ""
+    kept.push(first)
     omitted = lines.length - 1
   }
   // 以实际估算收缩(累加估算与整段估算的换行/取整差异在这里被吸收)
@@ -1774,7 +1778,9 @@ function buildSection(title: string, rows: readonly MemoryRow[], budget: number)
   }
   if (Token.estimate(render(kept, omitted)) > budget) {
     const overhead = Token.estimate(render([], Math.max(omitted, 1)))
-    kept[0] = truncateLine(kept[0]!, Math.max(1, budget - overhead))
+    const first = truncateLine(kept[0]!, budget - overhead)
+    if (first === "") return ""
+    kept[0] = first
   }
   return render(kept, omitted)
 }
@@ -1787,6 +1793,8 @@ function sectionOf(scopeID: MemoryScopeID, title: string, budget: number) {
   const cached = snapshots.get(scopeID)?.rendered.get(key)
   if (cached) return cached
   const text = buildSection(title, rows, budget)
+  // 预算不足容纳最小结构:不注入(与「无有效记忆不注入」同一出口)
+  if (text === "") return undefined
   const entry = { text, tokens: Token.estimate(text) }
   const snapshot = snapshots.get(scopeID)
   if (snapshot) {

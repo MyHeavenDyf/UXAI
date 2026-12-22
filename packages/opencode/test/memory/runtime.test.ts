@@ -86,10 +86,9 @@ describe("M01/M06: 只读快照与按条目预算注入", () => {
     expect(lines.length).toBeGreaterThan(0)
     for (const line of lines) expect(line).toMatch(/^- \((user|feedback|project|reference)\) budget_\d+: /)
 
-    // 单条就超预算:裁剪该行但保持一行一条的结构
-    const tight = persist.buildMergedInjection(scopeKey, 5, false)!
-    expect(tight).toContain("已截断")
-    expect(tight.split("\n").filter((line) => line.startsWith("- (")).length).toBe(1)
+    // 预算连最小结构(前缀 + 截断标记)都放不下:整段不注入,绝不超预算
+    // (旧行为会注入约 174 token 的块,超出 budget 数十倍)
+    expect(persist.buildMergedInjection(scopeKey, 5, false)).toBeUndefined()
   })
 
   test("外部同长度改写(恢复 mtime)仍被 ctime/ino/mode 指纹检出", async () => {
@@ -184,6 +183,19 @@ describe("M01/M06: 只读快照与按条目预算注入", () => {
       expect(Token.estimate(injected)).toBeLessThanOrEqual(budget)
     }
     expect(persist.buildMergedInjection(scopeKey, 300, false)!).toContain("已截断")
+  })
+
+  test("硬预算:低预算(不足以容纳最小结构)时不注入,注入则不超过 budget", async () => {
+    const { persist } = await import("@/memory/persist")
+    await persist.applyActions(
+      scopeKey,
+      [{ action: "create", type: "project", topic: "low_budget", content: "内容", summary: "摘要" }] as never[],
+      Date.now(),
+    )
+    for (const budget of [50, 100, 150, 200, 250]) {
+      const injected = persist.buildMergedInjection(scopeKey, budget, false)
+      if (injected) expect(Token.estimate(injected)).toBeLessThanOrEqual(budget)
+    }
   })
 
   test("提取摘要:首条超长记忆不再让摘要整段为空,其余 topic 仍可见", async () => {
