@@ -6,7 +6,7 @@
 
 基线：`2793ef8ac6`（任务书基线 `55b41920872212010b5b5fe5b4ea21d269221175` 的父提交）
 
-本分支提交：15 个（见文末）。
+本分支提交记录见文末。
 
 ## 1. 结论
 
@@ -96,6 +96,7 @@ A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生
 ## 7. 提交列表
 
 ```text
+8259f2d65 docs: update report with scoped probe evidence
 c35374fb2 fix(model-status): invalidate probes only for updated providers
 fb9a710d7 docs: add Auto routing stability delivery report
 842e46a20 fix(provider): scope SDK cache invalidation to updated providers
