@@ -1528,6 +1528,38 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(ModelStatus.routingSnapshot("routing::a").availability).toBe("unknown")
     })
   }, 25000)
+  test("timeout with failover disabled retries the same model even if the setting changes in flight", async () => {
+    let first = true
+    state.handler = (model) => {
+      if (model === "a" && first) {
+        first = false
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(": heartbeat\n\n"))
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }
+      return success()
+    }
+    await project(
+      async (input) => {
+        const stream = drain(input)
+        for (let i = 0; i < 200 && state.sends.length === 0; i++) await Bun.sleep(10)
+        await AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const config = yield* Config.Service
+            yield* config.update({ modelRouting: { enabled: true, failoverEnabled: true } })
+          }),
+        )
+        expect(Exit.isSuccess(await stream)).toBe(true)
+        expect(state.sends).toEqual(["a", "a"])
+      },
+      { failoverEnabled: false },
+    )
+  }, 25000)
   test("slow downstream consumer does not trigger the model idle timeout", async () => {
     state.handler = () => success()
     await project(async (input) => {

@@ -146,7 +146,18 @@ function extractCause(error: unknown, depth: number, seen: Set<object>): ErrorIn
     const statusCode = read(value, "statusCode")
     const responseBody = read(value, "responseBody")
     const code = read(value, "code")
-    const signal = ErrorBusiness.extractErrorSignal(error)
+    // Only inspect this node's own structured fields; deeper causes are handled
+    // by the bounded recursive extract below and must not leak upward.
+    const signal = ErrorBusiness.extractErrorSignal({
+      code,
+      type: read(value, "type"),
+      message,
+      detail: read(value, "detail"),
+      responseBody,
+      responseHeaders: read(value, "responseHeaders"),
+      metadata: read(value, "metadata"),
+      data: data ? { ...data, cause: undefined } : undefined,
+    })
     const structuredCode = typeof code === "string" ? code : signal.codes[0]
     return {
       name: typeof name === "string" ? name : undefined,

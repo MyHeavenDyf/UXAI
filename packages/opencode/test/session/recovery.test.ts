@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { SessionRecovery } from "../../src/session/recovery"
+import { ModelRouting } from "../../src/session/model-routing"
 
 const base = {
   aborted: false,
@@ -46,6 +47,41 @@ describe("session.recovery.continue safety", () => {
     for (const message of ["超出分钟限制", "超出并发限制", "服务繁忙"]) {
       expect(SessionRecovery.canContinueAssistant(api({ message, statusCode: 429 }), text)).toBe(true)
     }
+  })
+
+  test("real IdleTimeout and Chinese technical errors keep their recovery budget", () => {
+    const idle = new ModelRouting.IdleTimeout()
+    expect(SessionRecovery.isDeterministicAssistantError(idle)).toBe(false)
+    expect(SessionRecovery.maxExtraRetries(idle)).toBe(1)
+    expect(SessionRecovery.maxExtraRetries(api({ message: "模型连接超时，请重试", code: "ETIMEDOUT" }))).toBe(1)
+    expect(SessionRecovery.maxExtraRetries(api({ message: "连接被重置，请重试", code: "ECONNRESET" }))).toBe(2)
+    expect(SessionRecovery.maxExtraRetries(api({ message: "调用受限" }))).toBe(0)
+    expect(SessionRecovery.isDeterministicAssistantError(api({ message: "调用受限" }))).toBe(true)
+  })
+
+  test("nested business errors and quota codes block automatic retry", () => {
+    const nested = api({
+      message: "Failed to process successful response",
+      statusCode: 200,
+      responseBody: '{"data":{"error":{"code":"insufficient_quota","message":"余额不足"}}}',
+    })
+    expect(SessionRecovery.maxExtraRetries(nested)).toBe(0)
+    expect(SessionRecovery.canContinueAssistant(nested, text)).toBe(false)
+
+    const rate = api({
+      message: "rate limit",
+      statusCode: 429,
+      responseBody: '{"data":{"error":{"code":"insufficient_quota"}}}',
+    })
+    expect(SessionRecovery.maxExtraRetries(rate)).toBe(0)
+    expect(SessionRecovery.canContinueAssistant(rate, text)).toBe(false)
+
+    const permission = api({
+      message: "wrapper",
+      statusCode: 200,
+      responseBody: '{"data":{"error":{"code":"model_access_denied","message":"权限不足"}}}',
+    })
+    expect(SessionRecovery.maxExtraRetries(permission)).toBe(0)
   })
 
   test("keeps every business category consistent between continue and retry budgets", () => {

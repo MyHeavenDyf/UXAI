@@ -3,6 +3,7 @@ import { Cause, Clock, Duration, Effect, Schedule } from "effect"
 import { MessageV2 } from "./message-v2"
 import { SessionRecovery } from "./recovery"
 import { RECOVERY_STATUS_DELAY_MS } from "@opencode-ai/core/recovery"
+import { parseMetadataRetryAt, parseRetryAfterAt } from "@opencode-ai/core/error-business"
 import { ModelStatusClassify } from "@/model-status/classify"
 import { iife } from "@/util/iife"
 import { isRecord } from "@/util/record"
@@ -57,11 +58,6 @@ function scheduledDelay(attempt: number, random: number) {
   return Math.ceil(base + base * RETRY_JITTER_FACTOR * random)
 }
 
-function readHeader(headers: Record<string, string> | undefined, name: string) {
-  if (!headers) return undefined
-  return Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1]
-}
-
 export function delay(
   attempt: number,
   error?: {
@@ -71,34 +67,14 @@ export function delay(
   },
   random = Math.random(),
 ) {
+  const now = Date.now()
   if (error) {
     const meta = error.data?.metadata ?? error.metadata
-    const recorded = meta?.retryAt
-    if (typeof recorded === "number" && Number.isFinite(recorded)) {
-      return cap(Math.max(0, recorded - Date.now()))
-    }
-    if (typeof recorded === "string" && recorded.trim()) {
-      const parsed = Number.parseFloat(recorded)
-      if (Number.isFinite(parsed)) return cap(Math.max(0, parsed - Date.now()))
-      const date = Date.parse(recorded)
-      if (Number.isFinite(date)) return cap(Math.max(0, date - Date.now()))
-    }
+    const recorded = parseMetadataRetryAt(meta, now)
+    if (recorded.retryAt !== undefined) return cap(Math.max(0, recorded.retryAt - now))
     const headers = error.data?.responseHeaders ?? error.responseHeaders
-    if (headers) {
-      const retryAfterMs = readHeader(headers, "retry-after-ms")
-      if (retryAfterMs) {
-        const parsedMs = Number.parseFloat(retryAfterMs)
-        if (!Number.isNaN(parsedMs)) return cap(parsedMs)
-      }
-
-      const retryAfter = readHeader(headers, "retry-after")
-      if (retryAfter) {
-        const parsedSeconds = Number.parseFloat(retryAfter)
-        if (!Number.isNaN(parsedSeconds)) return cap(Math.ceil(parsedSeconds * 1000))
-        const parsed = Date.parse(retryAfter) - Date.now()
-        if (!Number.isNaN(parsed) && parsed > 0) return cap(Math.ceil(parsed))
-      }
-    }
+    const at = parseRetryAfterAt(headers, now)
+    if (at !== undefined && at >= now) return cap(at - now)
   }
   return cap(Math.min(scheduledDelay(attempt, random), RETRY_MAX_DELAY_NO_HEADERS))
 }

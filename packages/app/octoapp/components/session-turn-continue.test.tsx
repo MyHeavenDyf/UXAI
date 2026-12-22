@@ -326,7 +326,10 @@ test("retryAt blocks continue until the fixed recovery time", async () => {
     const button = mounted.container.querySelector<HTMLButtonElement>('[data-slot="session-turn-continue"] button')
     expect(button).not.toBeNull()
     expect(button?.disabled).toBe(true)
-    expect(mounted.container.querySelector('[data-slot="session-recovery-retry-info"]')?.textContent).toContain("预计")
+    const info = mounted.container.querySelector('[data-slot="session-recovery-retry-info"]')?.textContent ?? ""
+    expect(info).toContain("秒后可继续")
+    expect(info).not.toContain("预计")
+    expect(mounted.container.textContent).not.toContain("请稍后继续。1")
     button?.click()
     expect(calls).toBe(0)
     await new Promise((resolve) => setTimeout(resolve, 400))

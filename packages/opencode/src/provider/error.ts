@@ -317,7 +317,15 @@ function message(providerID: ProviderID, e: APICallError) {
     const msg = e.message
     if (e.responseBody) {
       const body = json(e.responseBody)
-      const errMsg = body?.error?.message ?? body?.message ?? body?.error
+      const errMsg =
+        body?.data?.error?.message ??
+        body?.error?.message ??
+        body?.data?.message ??
+        body?.message ??
+        body?.data?.error?.detail ??
+        body?.error?.detail ??
+        body?.data?.error ??
+        body?.error
       if (typeof errMsg === "string" && errMsg.trim()) return errMsg
       if (/^\s*<!doctype|^\s*<html/i.test(e.responseBody)) return e.responseBody
     }
@@ -373,20 +381,22 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
 
   const responseBody = JSON.stringify(body)
   if (body.type !== "error") return
+  const streamError = body?.data?.error && typeof body.data.error === "object" ? body.data.error : body?.error
   const upstream =
-    (typeof body?.error?.message === "string" && body.error.message.length > 0 && body.error.message) ||
+    (typeof streamError?.message === "string" && streamError.message.length > 0 && streamError.message) ||
+    (typeof body?.data?.error === "string" && body.data.error.length > 0 && body.data.error) ||
     (typeof body?.message === "string" && body.message.length > 0 && body.message) ||
     undefined
 
-  if (typeof body?.error?.message === "string" && isOverflow(body.error.message)) {
+  if (typeof streamError?.message === "string" && isOverflow(streamError.message)) {
     return {
       type: "context_overflow",
-      message: body.error.message,
+      message: streamError.message,
       responseBody,
     }
   }
 
-  switch (body?.error?.code) {
+  switch (streamError?.code) {
     case "context_length_exceeded":
       return {
         type: "context_overflow",

@@ -51,6 +51,8 @@ export function SessionRecoveryNotice(props: {
     if (!waiting()) return 0
     return Math.max(1, Math.ceil((props.retryAt! - now()) / 1000))
   }
+  const displayMessage = () =>
+    waiting() ? props.message.replace(/请稍后(?:继续|重试)。$/, "") : props.message
 
   const handle = () => {
     if (busy() || props.disabled || waiting() || !props.onAction) return
@@ -72,11 +74,11 @@ export function SessionRecoveryNotice(props: {
       class={`flex flex-wrap items-center gap-2 text-13-regular text-text-weak ${props.class ?? ""}`}
     >
       <span data-slot="session-turn-partial" class="min-w-0 break-words">
-        {props.message}
+        {displayMessage()}
       </span>
       <Show when={waiting() && props.actionLabel && props.onAction}>
         <span data-slot="session-recovery-retry-info" class="tabular-nums">
-          预计 {remaining()} 秒后可继续
+          {remaining()} 秒后可继续
         </span>
       </Show>
       <Show when={props.actionLabel && props.onAction}>

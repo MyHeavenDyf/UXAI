@@ -1498,12 +1498,7 @@ function InsightContent() {
    * SDK 错误通常带 data.message,其次取 err.message,最后回落到通用提示
    */
   function errorDescription(err: unknown): string {
-    if (err && typeof err === "object" && "data" in err) {
-      const data = (err as { data?: { message?: string } }).data
-      if (data?.message) return data.message
-    }
-    if (err instanceof Error) return err.message
-    return "请稍后重试"
+    return sessionErrorMessage(err, "请稍后重试")
   }
 
   // 发送后"无反馈"探测:promptAsync 成功返回后启动,NO_FEEDBACK_WATCHDOG_MS 内若 session

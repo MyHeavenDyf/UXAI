@@ -244,6 +244,27 @@ describe("ModelStatusClassify", () => {
     expect(ModelStatusClassify.extract(fetchError).code).toBe("ECONNREFUSED")
   })
 
+  test("Chinese technical messages keep their code-based classification", () => {
+    expect(classify({ message: "模型连接超时，请重试", code: "ETIMEDOUT" })).toEqual({
+      kind: "timeout",
+      reasonCode: "REQUEST_TIMEOUT",
+    })
+    expect(classify({ message: "连接被重置，请重试", code: "ECONNRESET" })).toEqual({
+      kind: "network",
+      reasonCode: "NETWORK_ERROR",
+    })
+    expect(
+      classify({
+        statusCode: 429,
+        responseBody: '{"data":{"error":{"code":"insufficient_quota"}}}',
+      }),
+    ).toEqual({
+      kind: "definitive",
+      reasonCode: "QUOTA_EXHAUSTED",
+      scope: "account",
+    })
+  })
+
   test("extracts structured codes from nested data and metadata", () => {
     expect(
       ModelStatusClassify.extract({

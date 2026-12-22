@@ -119,6 +119,7 @@ describe("error-presentation", () => {
       ["超出并发限制", "当前并发请求已达上限，请稍后重试。"],
       ["RPM 超限", "已超出每分钟请求限制，请稍后重试。"],
       ["TPM 超限", "已超出每分钟请求限制，请稍后重试。"],
+      ["每分钟 Token 消耗超限", "已超出每分钟请求限制，请稍后重试。"],
       ["账户余额不足", "当前模型额度不足，请切换模型或检查账户。"],
       ["当前模型无权限", "当前账号暂无该模型的使用权限，请切换模型。"],
       ["API Key 无效", "模型密钥无效，请检查配置。"],
@@ -305,6 +306,48 @@ describe("error-presentation", () => {
     ).toMatchObject({ reason: "model_maintenance" })
   })
 
+  test("HTTP 200 nested data.error and SDK wrappers keep the real business reason", () => {
+    expect(
+      resolveErrorPresentation({
+        error: api({
+          message: "Failed to process successful response",
+          statusCode: 200,
+          responseBody: '{"data":{"error":{"code":"insufficient_quota","message":"余额不足"}}}',
+        }),
+      }),
+    ).toMatchObject({ reason: "quota", message: "当前模型额度不足，请切换模型或检查账户。" })
+
+    expect(
+      resolveErrorPresentation({
+        error: api({
+          message: "wrapper",
+          statusCode: 200,
+          responseBody: '{"data":{"error":{"code":"model_access_denied","message":"权限不足"}}}',
+        }),
+      }),
+    ).toMatchObject({ reason: "permission", message: "当前账号暂无该模型的使用权限，请切换模型。" })
+
+    expect(
+      resolveErrorPresentation({
+        error: api({
+          message: "Failed to process successful response",
+          statusCode: 200,
+          responseBody: '{"data":{"error":{"message":"余额不足"}}}',
+        }),
+      }),
+    ).toMatchObject({ reason: "quota" })
+
+    expect(
+      resolveErrorPresentation({
+        error: api({
+          message: "APIError",
+          statusCode: 429,
+          responseBody: '{"data":{"error":{"code":"insufficient_quota"}}}',
+        }),
+      }),
+    ).toMatchObject({ reason: "quota", level: "fatal", action: "switch-model" })
+  })
+
   test("extracts safe business fields from responseBody without exposing JSON or debug data", () => {
     expect(
       resolveErrorPresentation({
@@ -346,6 +389,18 @@ describe("error-presentation", () => {
         error: api({ message: "APIError", responseBody: '{"internal":"debug-only"}' }),
       }).message,
     ).toBe("生成失败，请重试或切换模型。")
+  })
+
+  test("sensitive embedded JSON and headers are removed from the final copy", () => {
+    for (const input of [
+      '调用失败 {"token":"SAMPLE_ONLY"}',
+      "请求失败 Authorization: Basic SAMPLE_ONLY",
+      "请求失败 Cookie: a=one; b=SAMPLE_ONLY",
+    ]) {
+      const result = resolveErrorPresentation({ error: api({ message: input }) })
+      expect(result.message, input).not.toContain("SAMPLE_ONLY")
+      expect(result.message, input).toMatch(/调用失败|请求失败|请求未能完成/)
+    }
   })
 
   test("raw HTML and sensitive Chinese errors are never shown verbatim", () => {
@@ -454,6 +509,25 @@ describe("error-presentation", () => {
       errorTime: 1_000_000 - 120_000,
     })
     expect(expired.retryAt).toBe(1_000_000 - 60_000)
+
+    const relative = resolveErrorPresentation({
+      error: api({ message: "超出分钟限制", statusCode: 429, metadata: { retryAfter: 60 } }),
+      errorTime: 1_700_000_000_000,
+    })
+    expect(relative.retryAt).toBe(1_700_000_060_000)
+
+    const relativeMs = resolveErrorPresentation({
+      error: api({ message: "超出分钟限制", statusCode: 429, metadata: { retryAfterMs: 60000 } }),
+      errorTime: 1_700_000_000_000,
+    })
+    expect(relativeMs.retryAt).toBe(1_700_000_060_000)
+
+    const iso = "2026-12-23T09:00:00Z"
+    const absoluteIso = resolveErrorPresentation({
+      error: api({ message: "超出分钟限制", statusCode: 429, metadata: { retryAt: iso } }),
+      errorTime: 1_700_000_000_000,
+    })
+    expect(absoluteIso.retryAt).toBe(Date.parse(iso))
   })
 
   test("maps recovery status text for same-model retry, Auto switch and rate limits", () => {

@@ -58,40 +58,73 @@ function header(headers: RetryHeaders, name: string): string | undefined {
   return entry?.[1]
 }
 
+function parseNumeric(value: unknown): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined
+  if (typeof value !== "string") return undefined
+  const trimmed = value.trim()
+  if (!/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) return undefined
+  const parsed = Number(trimmed)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+function parseAbsoluteTimestamp(value: unknown): number | undefined {
+  const numeric = parseNumeric(value)
+  if (numeric !== undefined) {
+    if (numeric <= 0) return undefined
+    return numeric >= 1e9 && numeric < 1e11 ? numeric * 1000 : numeric
+  }
+  if (typeof value === "string" && value.trim()) {
+    const date = Date.parse(value)
+    if (Number.isFinite(date)) return date
+  }
+  return undefined
+}
+
+function parseRetryAfterValue(value: unknown, receivedAt: number): { retryAt: number; retryAfterMs?: number } | undefined {
+  const numeric = parseNumeric(value)
+  if (numeric !== undefined) {
+    if (numeric < 0) return undefined
+    if (numeric >= 1e12) return { retryAt: numeric, retryAfterMs: Math.max(0, numeric - receivedAt) }
+    if (numeric >= 1e9) {
+      const absolute = numeric * 1000
+      return { retryAt: absolute, retryAfterMs: Math.max(0, absolute - receivedAt) }
+    }
+    const ms = numeric * 1000
+    return { retryAt: receivedAt + ms, retryAfterMs: ms }
+  }
+  if (typeof value === "string" && value.trim()) {
+    const date = Date.parse(value)
+    if (Number.isFinite(date)) return { retryAt: date, retryAfterMs: Math.max(0, date - receivedAt) }
+  }
+  return undefined
+}
+
 /** Parse `Retry-After` (delta seconds, HTTP date) / `retry-after-ms` into relative milliseconds. */
 export function parseRetryAfterMs(headers: RetryHeaders, now = Date.now()): number | undefined {
-  const ms = header(headers, "retry-after-ms")
-  if (ms) {
-    const parsed = Number.parseFloat(ms)
-    if (Number.isFinite(parsed) && parsed >= 0) return parsed
-  }
-  const value = header(headers, "retry-after")
-  if (!value) return undefined
-  const seconds = Number.parseFloat(value)
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000
-  const date = Date.parse(value)
-  if (Number.isFinite(date)) return Math.max(0, date - now)
-  return undefined
+  const at = parseRetryAfterAt(headers, now)
+  return at === undefined ? undefined : Math.max(0, at - now)
 }
 
 /** Resolve Retry-After into an absolute timestamp anchored at first receipt. */
 export function parseRetryAfterAt(headers: RetryHeaders, receivedAt = Date.now()): number | undefined {
-  const ms = header(headers, "retry-after-ms")
-  if (ms) {
-    const parsed = Number.parseFloat(ms)
-    if (Number.isFinite(parsed) && parsed >= 0) return receivedAt + parsed
-  }
+  const ms = parseNumeric(header(headers, "retry-after-ms"))
+  if (ms !== undefined && ms >= 0) return receivedAt + ms
   const value = header(headers, "retry-after")
   if (!value) return undefined
-  const seconds = Number.parseFloat(value)
-  if (Number.isFinite(seconds) && seconds >= 0) return receivedAt + seconds * 1000
+  const seconds = parseNumeric(value)
+  if (seconds !== undefined && seconds >= 0) return receivedAt + seconds * 1000
   const date = Date.parse(value)
   if (Number.isFinite(date)) return date
   return undefined
 }
 
+const SENSITIVE_KEY =
+  /(?:authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|api[_-]?key|access[_-]?key|密码|密钥|令牌)/i
+const AUTH_HEADER =
+  /((?:proxy-)?authorization\s*[:=：]\s*)(?:(?:basic|bearer|token|digest)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi
+const COOKIE_HEADER = /((?:set-)?cookie\s*[:=：]\s*)[^\r\n}]*/gi
 const SECRET_ASSIGNMENT =
-  /((?:authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|api[_-]?key|access[_-]?key|密码|密钥|令牌)\s*[:=：]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi
+  /((?:"|')?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|密码|密钥|令牌)(?:"|')?\s*[:=：]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi
 const BEARER_TOKEN = /(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi
 const KNOWN_KEY = /\b(?:sk|pk|rk|ghp|gho|github_pat|xoxb|xoxp)[-_][A-Za-z0-9_-]{8,}\b/g
 const STACK_TRACE = /(?:^|\s)(?:at\s+[\w.$<>]+\s*\(?[^)]*:\d+:\d+\)?|traceback\s*\(most recent call last\))/i
@@ -108,7 +141,13 @@ export function sanitizeErrorText(value: unknown): string {
   if (!text || text.length > MAX_TEXT_LENGTH) return ""
   if (RAW_JSON.test(text) || RAW_HTML.test(text) || CODE_FENCE.test(text)) return ""
   if (STACK_TRACE.test(text) || INTERNAL_PATH.test(text) || DEBUG_TEXT.test(text)) return ""
+  if (/[{}]/.test(text)) {
+    if (SENSITIVE_KEY.test(text)) text = text.replace(/\{[^{}]*\}/g, " ")
+    if (/[{}]/.test(text)) return ""
+  }
   text = text
+    .replace(AUTH_HEADER, "$1***")
+    .replace(COOKIE_HEADER, "$1***")
     .replace(BEARER_TOKEN, "$1***")
     .replace(KNOWN_KEY, "***")
     .replace(SECRET_ASSIGNMENT, "$1***")
@@ -137,44 +176,44 @@ function stringValue(value: unknown): string | undefined {
   return undefined
 }
 
-function parseObjectText(value: string): Record<string, unknown> | undefined {
+function parseObjectText(
+  value: string,
+  cache?: Map<string, Record<string, unknown> | undefined>,
+): Record<string, unknown> | undefined {
   const trimmed = value.trim()
   if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return undefined
   if (trimmed.length > MAX_PARSE_LENGTH) return undefined
+  if (cache?.has(trimmed)) return cache.get(trimmed)
   try {
     const parsed: unknown = JSON.parse(trimmed)
-    return asRecord(parsed)
+    const result = asRecord(parsed)
+    cache?.set(trimmed, result)
+    return result
   } catch {
+    cache?.set(trimmed, undefined)
     return undefined
   }
 }
 
-function parseMetadataTime(meta: Record<string, unknown>, receivedAt: number): { retryAt?: number; retryAfterMs?: number } {
+export function parseMetadataRetryAt(
+  meta: Record<string, unknown> | undefined,
+  receivedAt = Date.now(),
+): { retryAt?: number; retryAfterMs?: number } {
+  if (!meta) return {}
   const rawAt = read(meta, "retryAt") ?? read(meta, "retry_at") ?? read(meta, "recoveryAt")
-  if (typeof rawAt === "number" && Number.isFinite(rawAt)) {
-    const absolute = rawAt >= 1e9 && rawAt < 1e11 ? rawAt * 1000 : rawAt
-    return { retryAt: absolute }
-  }
-  if (typeof rawAt === "string" && rawAt.trim()) {
-    const numeric = Number.parseFloat(rawAt)
-    if (Number.isFinite(numeric)) {
-      return { retryAt: numeric >= 1e9 && numeric < 1e11 ? numeric * 1000 : numeric }
-    }
-    const date = Date.parse(rawAt)
-    if (Number.isFinite(date)) return { retryAt: date }
+  if (rawAt !== undefined) {
+    const absolute = parseAbsoluteTimestamp(rawAt)
+    if (absolute !== undefined) return { retryAt: absolute }
   }
   const rawMs = read(meta, "retryAfterMs") ?? read(meta, "retry_after_ms")
   if (rawMs !== undefined) {
-    const numeric = typeof rawMs === "number" ? rawMs : Number.parseFloat(String(rawMs))
-    if (Number.isFinite(numeric) && numeric >= 0) return { retryAt: receivedAt + numeric, retryAfterMs: numeric }
+    const numeric = parseNumeric(rawMs)
+    if (numeric !== undefined && numeric >= 0) return { retryAt: receivedAt + numeric, retryAfterMs: numeric }
   }
   const rawAfter = read(meta, "retryAfter") ?? read(meta, "retry_after")
   if (rawAfter !== undefined) {
-    const numeric = typeof rawAfter === "number" ? rawAfter : Number.parseFloat(String(rawAfter))
-    if (Number.isFinite(numeric) && numeric >= 0) {
-      const absolute = numeric >= 1e12 || numeric < 1e9 ? numeric : receivedAt + numeric * 1000
-      return { retryAt: absolute, retryAfterMs: Math.max(0, absolute - receivedAt) }
-    }
+    const parsed = parseRetryAfterValue(rawAfter, receivedAt)
+    if (parsed) return parsed
   }
   return {}
 }
@@ -187,6 +226,7 @@ export function extractErrorSignal(
   const codes: { value: string; score: number; seq: number }[] = []
   const texts: { value: string; score: number; seq: number }[] = []
   const seen = new Set<object>()
+  const parsedBodies = new Map<string, Record<string, unknown> | undefined>()
   let nodes = 0
   let seq = 0
   let statusCode: number | undefined
@@ -226,7 +266,7 @@ export function extractErrorSignal(
 
   const processBody = (value: unknown, base: number, depth: number) => {
     if (typeof value === "string") {
-      const parsed = parseObjectText(value)
+      const parsed = parseObjectText(value, parsedBodies)
       if (parsed) {
         processBody(parsed, base, depth)
         return
@@ -255,9 +295,21 @@ export function extractErrorSignal(
     const data = asRecord(read(body, "data"))
     if (data) {
       addCode(read(data, "code"), base + 1)
+      addCode(read(data, "type"), base + 2)
       addText(read(data, "message"), base + 1)
       addText(read(data, "detail"), base + 2)
-      addText(read(data, "error"), base + 2)
+      const dataError = read(data, "error")
+      if (typeof dataError === "string") addText(dataError, base + 2)
+      else if (dataError && typeof dataError === "object") {
+        const inner = asRecord(dataError)
+        if (inner) {
+          addCode(read(inner, "code"), base + 1)
+          addCode(read(inner, "type"), base + 2)
+          addText(read(inner, "message"), base + 1)
+          addText(read(inner, "detail"), base + 2)
+          addText(read(inner, "error"), base + 3)
+        }
+      }
     }
   }
 
@@ -270,7 +322,7 @@ export function extractErrorSignal(
     for (const key of ["message", "reasonMessage", "errorMessage", "causeMessage", "detail", "error"]) {
       addText(read(meta, key), base + 1)
     }
-    const times = parseMetadataTime(meta, receivedAt)
+    const times = parseMetadataRetryAt(meta, receivedAt)
     mergeRetry(times.retryAt, times.retryAfterMs)
     addHeaders(read(meta, "responseHeaders"))
   }

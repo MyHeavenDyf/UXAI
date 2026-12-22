@@ -90,7 +90,9 @@ export function isDeterministicAssistantError(error: unknown) {
     return true
   const data = value.data
   const business = ErrorBusiness.classifyBusinessError(error)
-  if (business) {
+  // Explicit business evidence wins; an unrecognized Chinese display fallback
+  // must not hide an existing technical classification (timeout/network/etc.).
+  if (business && business.source !== "fallback") {
     if (ErrorBusiness.isDeterministicBusinessReason(business.reason)) return true
     if (ErrorBusiness.isTemporaryBusinessReason(business.reason)) return false
   }
@@ -105,7 +107,9 @@ export function isDeterministicAssistantError(error: unknown) {
   const status = typeof data?.statusCode === "number" ? data.statusCode : undefined
   if (status === 400 || status === 401 || status === 402 || status === 403) return true
   const category = typeof data?.metadata?.failureCategory === "string" ? data.metadata.failureCategory : undefined
-  return category === "client_stream" || category === "sdk_error" || category === "upstream_business_error"
+  if (category === "client_stream" || category === "sdk_error" || category === "upstream_business_error") return true
+  // Only an otherwise unknown technical failure keeps the conservative Chinese fallback.
+  return business?.source === "fallback" && classification.kind === "unknown"
 }
 
 /** 历史版本用 UnknownError 包装的本地中断文案，保留兼容读取。 */
@@ -223,7 +227,7 @@ export function canContinueAssistant(error: unknown, parts: readonly unknown[]) 
   if (isDeterministicAssistantError(error)) return false
   if (isLocalInterruptionMessage(error)) return true
   const business = ErrorBusiness.classifyBusinessError(error)
-  if (business) {
+  if (business && business.source !== "fallback") {
     if (business.reason === "model_maintenance") return false
     return ErrorBusiness.isTemporaryBusinessReason(business.reason) && hasReusableContent(parts)
   }

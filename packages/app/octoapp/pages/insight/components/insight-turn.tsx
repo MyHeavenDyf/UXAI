@@ -1,5 +1,6 @@
 import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2/client"
 import type { SessionStatus } from "@opencode-ai/sdk/v2"
+import { sanitizeErrorText } from "@opencode-ai/core/error-business"
 import { SessionTurn } from "@opencode-ai/ui/session-turn"
 import { MessageDivider } from "@opencode-ai/ui/message-part"
 import { useData, useI18n, I18nProvider, type UiI18n } from "@opencode-ai/ui/context"
@@ -124,7 +125,8 @@ function InsightCompactionTurn(props: { sessionID: string; messageID: string; ac
   const failure = createMemo(() => compacted() ? undefined : messages().find((message) => message.error)?.error)
   const failureMessage = createMemo(() => {
     const message = failure()?.data?.message
-    return typeof message === "string" ? message : undefined
+    if (typeof message !== "string") return undefined
+    return sanitizeErrorText(message) || undefined
   })
 
   return (

@@ -1245,9 +1245,7 @@ const sessionMessagesLoaded = createMemo(() => {
           name === "ContentFilterError"
         )
           return
-        const description = typeof error === "string"
-          ? error
-          : (error?.data?.message ?? "生成失败，请查看控制台")
+        const description = sessionErrorMessage(error, "生成失败，请查看控制台")
         showOctoToast({ title: "生成失败", description, variant: "error" })
       } else {
         const partType = props?.part ? (props.part as Record<string, unknown>)?.type : undefined
@@ -2062,7 +2060,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const error = (info?.error ?? result.error) as { data?: { message?: string }; message?: string } | undefined
       showOctoToast({
         title: "上下文压缩失败",
-        description: error?.data?.message ?? error?.message ?? "请稍后重试",
+        description: sessionErrorMessage(error, "请稍后重试"),
         variant: "error",
       })
       return false
