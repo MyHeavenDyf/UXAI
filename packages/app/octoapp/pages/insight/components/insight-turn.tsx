@@ -193,6 +193,8 @@ export function InsightTurn(props: {
   onMaterialized?: (cardId: string, localPath: string) => void
   /** 点击用户附件(文件卡片/图片缩略图)→ 右侧 ResultViewer tab 预览(对齐 Design 页) */
   onOpenAttachment?: (att: UserAttachment) => void
+  /** 部分完成/中断后继续同一会话；服务端会再次验证最后一条 assistant 是否可继续 */
+  onSessionContinue?: () => void
 }): JSX.Element {
   const data = useData()
   const i18n = useI18n()
@@ -648,7 +650,10 @@ export function InsightTurn(props: {
             messageID={props.messageID}
             hideThinkingPlaceholder
             showOpeningReasoning
-            actions={{ onCopy: () => trackInsight("message-copy", { sessionId: props.sessionID }) }}
+            actions={{
+              onCopy: () => trackInsight("message-copy", { sessionId: props.sessionID }),
+              onContinue: props.onSessionContinue,
+            }}
             status={props.status}
             active={props.active || (props.status.type === "retry" && isLatestTurn())}
             classes={{ root: "px-3" }}

@@ -164,6 +164,41 @@ test("updateGlobal 后存活实例的 config.get() 立即反映变更(不依赖�
   })
 })
 
+test("updateGlobal 区分安全 modelRouting 字段与危险字段", async () => {
+  await using tmp = await tmpdir()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const first = await Effect.runPromise(
+        Config.Service.use((svc) => svc.updateGlobal({ modelRouting: { failoverEnabled: true } })).pipe(
+          Effect.scoped,
+          Effect.provide(layer),
+        ),
+      )
+      expect(first.changed).toBe(true)
+      expect(first.requiresInstanceDisposal).toBe(false)
+
+      const second = await Effect.runPromise(
+        Config.Service.use((svc) => svc.updateGlobal({ modelRouting: { failoverEnabled: false } })).pipe(
+          Effect.scoped,
+          Effect.provide(layer),
+        ),
+      )
+      expect(second.changed).toBe(true)
+      expect(second.requiresInstanceDisposal).toBe(false)
+
+      const dangerous = await Effect.runPromise(
+        Config.Service.use((svc) => svc.updateGlobal({ modelRouting: { enabled: false } })).pipe(
+          Effect.scoped,
+          Effect.provide(layer),
+        ),
+      )
+      expect(dangerous.changed).toBe(true)
+      expect(dangerous.requiresInstanceDisposal).toBe(true)
+    },
+  })
+})
+
 test("loads JSON config file", async () => {
   await using tmp = await tmpdir({
     init: async (dir) => {

@@ -2173,6 +2173,25 @@ function InsightContent() {
     console.log("[octo:queue] removed", { index, remaining: queue().length })
   }
 
+  const continuing = new Set<string>()
+  async function continueSession(sessionID: string) {
+    if (!sessionID || continuing.has(sessionID)) return
+    const status = sync.data.session_status[sessionID]?.type
+    if (status === "busy" || status === "retry") return
+    continuing.add(sessionID)
+    try {
+      await sdk.client.session.continue({ sessionID })
+    } catch (error) {
+      showOctoToast({
+        title: "继续生成失败",
+        description: error instanceof Error ? error.message : String(error),
+        variant: "error",
+      })
+    } finally {
+      continuing.delete(sessionID)
+    }
+  }
+
   async function handleAbort() {
     const sid = params.id
     if (!sid || abortPending()) return
@@ -3056,6 +3075,7 @@ function InsightContent() {
                           active={isBusy()}
                           compactDisabled={contextCompactionDisabled()}
                           onCompact={confirmCompactContext}
+                          onSessionContinue={() => void continueSession(params.id!)}
                           onOpenResult={handleOpenResult}
                           onOpenAttachment={handleOpenAttachment}
                           taskCards={taskCardsByAnchor().get(msgID) ?? []}

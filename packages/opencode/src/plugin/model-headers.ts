@@ -196,9 +196,14 @@ function normalizeModels(value: unknown) {
   )
 }
 
-export function parseModelsApi(value: unknown): Record<string, unknown> {
+function parseModelsApiCatalog(value: unknown): Record<string, unknown> | undefined {
   const input = parseJson(value)
-  if (!isRecord(input)) return {}
+  if (!isRecord(input)) return undefined
+  if (
+    "error" in input &&
+    !["content", "data", "provider", "providers", "result"].some((key) => key in input)
+  )
+    return undefined
 
   const direct = Object.fromEntries(
     Object.entries(input).flatMap(([key, provider]) => {
@@ -227,11 +232,17 @@ export function parseModelsApi(value: unknown): Record<string, unknown> {
   )
   if (Object.keys(direct).length > 0) return direct
 
-  return (
-    ["content", "data", "provider", "providers", "result"]
-      .map((key) => parseModelsApi(input[key]))
-      .find((providers) => Object.keys(providers).length > 0) ?? {}
-  )
+  for (const key of ["content", "data", "provider", "providers", "result"]) {
+    if (!(key in input)) continue
+    const nested = parseModelsApiCatalog(input[key])
+    if (nested === undefined) return undefined
+    if (Object.keys(nested).length > 0) return nested
+  }
+  return {}
+}
+
+export function parseModelsApi(value: unknown): Record<string, unknown> {
+  return parseModelsApiCatalog(value) ?? {}
 }
 
 async function loadApi() {
@@ -262,7 +273,7 @@ async function loadApi() {
     signal: AbortSignal.timeout(timeoutMs),
   })
     .then(async (response) => {
-      const api = response.ok ? parseModelsApi(await response.json()) : undefined
+      const api = response.ok ? parseModelsApiCatalog(await response.json()) : undefined
       if (requestGeneration !== generation) {
         log.debug("models-api:stale-generation", { generation: requestGeneration })
         return undefined

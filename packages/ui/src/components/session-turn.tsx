@@ -40,6 +40,13 @@ function localInterruption(error: AssistantMessage["error"]) {
   return error.name === "UnknownError" && LOCAL_INTERRUPTION.test(error.data.message)
 }
 
+function hasCommittedContent(parts: readonly PartType[]) {
+  return parts.some((part) => {
+    if (part.type === "text") return part.text.trim().length > 0
+    return part.type === "tool"
+  })
+}
+
 function unwrap(message: string) {
   const text = message.replace(/^Error:\s*/, "").trim()
 
@@ -299,14 +306,22 @@ export function SessionTurn(
     { equals: same },
   )
 
-  const interrupted = createMemo(() =>
-    assistantMessages().some((m) => m.error?.name === "MessageAbortedError" || localInterruption(m.error)),
-  )
+  const interrupted = createMemo(() => {
+    const error = assistantMessages().at(-1)?.error
+    return error?.name === "MessageAbortedError" || localInterruption(error)
+  })
   const canContinue = createMemo(() => {
     const last = assistantMessages().at(-1)
     if (!last?.error) return false
     if (last.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
-    return last.error.name === "MessageAbortedError" || localInterruption(last.error)
+    if (last.error.name === "MessageAbortedError" || localInterruption(last.error)) return true
+    if (
+      last.error.name === "StreamIncompleteError" ||
+      last.error.name === "APIError" ||
+      last.error.name === "UnknownError"
+    )
+      return hasCommittedContent(list(data.store.part?.[last.id], emptyParts))
+    return false
   })
   const compacted = createMemo(
     () => !!compaction() && assistantMessages().some((item) => item.summary && item.finish && !item.error),
@@ -316,9 +331,11 @@ export function SessionTurn(
     if (interrupted()) return i18n.t("ui.message.interrupted")
     return ""
   })
-  const error = createMemo(
-    () => assistantMessages().find((m) => m.error && m.error.name !== "MessageAbortedError")?.error,
-  )
+  const error = createMemo(() => {
+    const last = assistantMessages().at(-1)?.error
+    if (!last || last.name === "MessageAbortedError") return undefined
+    return last
+  })
   const showAssistantCopyPartID = createMemo(() => {
     const messages = assistantMessages()
 

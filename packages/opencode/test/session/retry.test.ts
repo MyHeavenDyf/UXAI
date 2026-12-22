@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { NamedError } from "@opencode-ai/core/util/error"
-import { APICallError, InvalidResponseDataError } from "ai"
+import { APICallError, EmptyResponseBodyError, InvalidResponseDataError } from "ai"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Effect, Exit, Fiber, Layer, Schedule } from "effect"
 import * as TestClock from "effect/testing/TestClock"
@@ -294,6 +294,19 @@ describe("session.retry.retryable", () => {
     expect(MessageV2.StreamIncompleteError.isInstance(rateResult)).toBe(false)
     expect(MessageV2.APIError.isInstance(rateResult)).toBe(true)
     expect(SessionRetry.retryable(rateResult, retryProvider)).toBeDefined()
+  })
+
+  test("maps an empty successful response body to stream-incomplete recovery", () => {
+    const wrapped = new APICallError({
+      message: "Failed to process successful response",
+      url: "https://example.test/v1/chat/completions",
+      requestBodyValues: {},
+      statusCode: 200,
+      cause: new EmptyResponseBodyError({}),
+    })
+    const result = MessageV2.fromError(wrapped, { providerID })
+    expect(MessageV2.StreamIncompleteError.isInstance(result)).toBe(true)
+    expect(SessionRetry.retryable(result, retryProvider)).toEqual({ message: "The response body was empty." })
   })
 
   test("maps nested AbortError to non-retryable cancellation even with retryable outer status", () => {

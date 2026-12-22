@@ -48,6 +48,16 @@ const NOOP_PERF_LOGGER: PerfLogger = {
   error: () => {},
 }
 
+function safeRoutingPatchFields(config: Config) {
+  const keys = Object.keys(config)
+  if (keys.length !== 1 || keys[0] !== "modelRouting") return undefined
+  const routing = config.modelRouting
+  if (!routing || typeof routing !== "object") return undefined
+  const fields = Object.keys(routing)
+  if (!fields.length || fields.some((field) => field !== "failoverEnabled" && field !== "idleTimeoutMs")) return undefined
+  return fields.map((field) => `modelRouting.${field}`)
+}
+
 // jk-j60099994-replace-with-60062650-global-sync-2-start
 // jk-j60099994-replace-with-60062650-global-sync-2-end
 
@@ -578,14 +588,22 @@ function createGlobalSync() {
   }
 
   const updateConfigMutation = useMutation(() => ({
-    mutationFn: (config: Config) => globalSDK.client.global.config.update({ config }),
-    onSuccess: () => {
+    mutationFn: (config: Config) => {
+      const fields = safeRoutingPatchFields(config)
+      return globalSDK.client.global.config.update(
+        { config },
+        fields ? { headers: { "x-opencode-config-fields": fields.join(",") } } : undefined,
+      )
+    },
+    onSuccess: (_data, config) => {
       queryClient.invalidateQueries({ queryKey: ["config"] })
-      queryClient.invalidateQueries({ queryKey: [null, "providers"] })
       // per-directory instance-config 必须一起失效，否则重新 bootstrap 会拿到旧配置。
       queryClient.invalidateQueries({
         predicate: (query) => query.queryKey[1] === "instance-config",
       })
+      // Auto 两个运行时字段不影响 Provider 目录或 Agent/Command 初始化，避免保存设置时触发全量刷新。
+      if (safeRoutingPatchFields(config)) return
+      queryClient.invalidateQueries({ queryKey: [null, "providers"] })
       bootstrap.refetch()
     },
     // 配置更新期间(paused)入队的目录不会自动 drain,结束后必须显式唤醒,

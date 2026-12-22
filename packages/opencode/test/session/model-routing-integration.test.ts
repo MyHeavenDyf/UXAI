@@ -1185,7 +1185,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(state.sends).toEqual(["a"])
     })
   })
-  test("provider update aborts only sessions bound to that provider", async () => {
+  test("provider update keeps active sessions on that provider alive", async () => {
     const releases = new Map<string, () => void>()
     const hit = new Set<string>()
     let both = () => {}
@@ -1243,13 +1243,14 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
         })
         await bothHit
         await Bus.publish(Provider.Event.Updated, { providerIDs: ["routing"] })
-        expect(Exit.isFailure(await first)).toBe(true)
         const race = await Promise.race([
-          second.then(() => "settled" as const),
+          first.then(() => "settled" as const),
           Bun.sleep(50).then(() => "pending" as const),
         ])
         expect(race).toBe("pending")
+        releases.get("a")?.()
         releases.get("x")?.()
+        expect(Exit.isSuccess(await first)).toBe(true)
         expect(Exit.isSuccess(await second)).toBe(true)
         expect(state.sends.sort()).toEqual(["a", "x"])
       },
@@ -1448,22 +1449,39 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(Exit.isSuccess(await first)).toBe(true)
     })
   })
-  test("manual stream aborts when its provider catalog changes", async () => {
+  test("manual stream keeps running when its provider catalog changes", async () => {
     let ready = () => {}
+    let release = () => {}
     const dispatched = new Promise<void>((resolve) => {
       ready = resolve
     })
     state.handler = () => {
       ready()
-      return new Response(new ReadableStream({ start() {} }), {
-        headers: { "content-type": "text/event-stream" },
-      })
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            release = () => {
+              controller.enqueue(
+                new TextEncoder().encode(chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n"),
+              )
+              controller.close()
+            }
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
     }
     await project(async (input) => {
       const first = drain(manual(input))
       await dispatched
       await Bus.publish(Provider.Event.Updated, { providerIDs: ["routing"] })
-      expect(Exit.isFailure(await first)).toBe(true)
+      const race = await Promise.race([
+        first.then(() => "settled" as const),
+        Bun.sleep(50).then(() => "pending" as const),
+      ])
+      expect(race).toBe("pending")
+      release()
+      expect(Exit.isSuccess(await first)).toBe(true)
     })
   })
   test("manual stream aborts when its credentials are revoked", async () => {

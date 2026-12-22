@@ -343,23 +343,25 @@ const live: Layer.Layer<
       )
 
       const tools = resolveTools(input)
-      if (input.routingAttempt) {
-        Object.entries(tools).forEach(([name, value]) => {
-          if (!value.execute) return
-          const execute = value.execute
-          tools[name] = {
-            ...value,
-            execute: async (...args) => {
-              input.routingAttempt!.tool()
-              try {
-                return await execute(...args)
-              } finally {
-                input.routingAttempt!.resume()
-              }
-            },
-          }
-        })
-      }
+      Object.entries(tools).forEach(([name, value]) => {
+        if (!value.execute) return
+        const execute = value.execute
+        tools[name] = {
+          ...value,
+          execute: async (...args) => {
+            if (input.abort.aborted) {
+              const reason = input.abort.reason
+              throw reason instanceof Error ? reason : new Error("Tool execution aborted")
+            }
+            input.routingAttempt?.tool()
+            try {
+              return await execute(...args)
+            } finally {
+              input.routingAttempt?.resume()
+            }
+          },
+        }
+      })
 
       // LiteLLM and some Anthropic proxies require the tools parameter to be present
       // when message history contains tool calls, even if no tools are being used.
@@ -682,16 +684,6 @@ const live: Layer.Layer<
                 }),
                 (off) => Effect.sync(off),
               )
-              yield* Effect.acquireRelease(
-                Effect.sync(() =>
-                  Bus.subscribe(Provider.Event.Updated, (event) => {
-                    const providerIDs = event.properties.providerIDs
-                    if (providerIDs && !providerIDs.includes(input.model.providerID)) return
-                    ctrl.abort(new ModelRouting.LocalInterruption("provider-changed", "模型目录已变更，请重试"))
-                  }),
-                ),
-                (off) => Effect.sync(off),
-              )
             }
 
             // 模型状态追踪（DECISIONS D-07 / D-08）。所有采集调用都是同步内存操作，
@@ -945,11 +937,6 @@ const live: Layer.Layer<
                     undefined,
                     timeout,
                   )
-                  const off = Bus.subscribe(Provider.Event.Updated, (event) => {
-                    const providerIDs = event.properties.providerIDs
-                    if (providerIDs && !providerIDs.includes(selected.model.providerID)) return
-                    ctrl.abort(new ModelRouting.LocalInterruption("provider-changed", "模型目录已变更，请重试"))
-                  })
                   const accountId = credential?.type === "oauth" ? credential.accountId : undefined
                   const offAuth = Auth.onChange((providerID, change) => {
                     if (
@@ -1015,7 +1002,6 @@ const live: Layer.Layer<
                       Effect.sync(() => {
                         ctrl.abort()
                         watchdog.dispose()
-                        off()
                         offAuth()
                         release()
                       }).pipe(Effect.andThen(recovery ? Fiber.interrupt(recovery) : Effect.void)),
@@ -1024,7 +1010,9 @@ const live: Layer.Layer<
                       const error = Cause.squash(cause)
                       const elapsed = performance.now() - started
                       const consumed = spent + elapsed
-                      if (ProviderError.isStreamIncomplete(error)) {
+                      const streamIncomplete = ProviderError.isStreamIncomplete(error)
+                      const maxDispatches = streamIncomplete ? 2 : 3
+                      if (streamIncomplete) {
                         incomplete = {
                           sessionID: input.sessionID,
                           messageID: input.trackingMessageID ?? "-",
@@ -1047,7 +1035,7 @@ const live: Layer.Layer<
                           incompleteOutcome = { retrying: false, recoveryResult: "failover_disabled" }
                         else if (!ModelRouting.recoverable(error))
                           incompleteOutcome = { retrying: false, recoveryResult: "not_recoverable" }
-                        else if (sent >= 3 || consumed >= budget)
+                        else if (sent >= maxDispatches || consumed >= budget)
                           incompleteOutcome = { retrying: false, recoveryResult: "failover_exhausted" }
                         else incompleteOutcome = { retrying: true, recoveryResult: "failover" }
                       }
@@ -1078,6 +1066,7 @@ const live: Layer.Layer<
                       }
                       if (settings?.failoverEnabled === false || !ModelRouting.recoverable(error))
                         return Stream.failCause(cause)
+                      if (streamIncomplete && sent >= maxDispatches) return Stream.failCause(cause)
                       firstFailure = firstFailure ?? error
                       lastFailure = error
                       return attempt(consumed)

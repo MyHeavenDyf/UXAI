@@ -2,7 +2,14 @@ import { BusEvent } from "@/bus/bus-event"
 import { SessionID, MessageID, PartID } from "./schema"
 import z from "zod"
 import { NamedError } from "@opencode-ai/core/util/error"
-import { APICallError, convertToModelMessages, LoadAPIKeyError, type ModelMessage, type UIMessage } from "ai"
+import {
+  APICallError,
+  convertToModelMessages,
+  EmptyResponseBodyError,
+  LoadAPIKeyError,
+  type ModelMessage,
+  type UIMessage,
+} from "ai"
 import { LSP } from "@/lsp/lsp"
 import { Snapshot } from "@/snapshot"
 import { SyncEvent } from "../sync"
@@ -1592,6 +1599,14 @@ export function fromError(
         { cause: e },
       ).toObject()
     case APICallError.isInstance(e):
+      // 200 空响应会被 AI SDK 包装成 “Failed to process successful response”。
+      // 只把明确的 EmptyResponseBodyError 归类为可恢复流不完整，其他包装/解析错误保持原样。
+      if (EmptyResponseBodyError.isInstance(e.cause)) {
+        return new StreamIncompleteError(
+          { message: "The response body was empty." },
+          { cause: e },
+        ).toObject()
+      }
       const parsed = ProviderError.parseAPICallError({
         providerID: ctx.providerID,
         error: e,

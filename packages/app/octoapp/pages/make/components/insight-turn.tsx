@@ -533,6 +533,8 @@ export function InsightTurn(props: {
   onOpenAttachment?: (att: UserAttachment) => void
   projectDir?: string
   onContinue?: (card: OutputCard) => void
+  /** 继续生成同一会话（服务端会再次校验最后一条 assistant 是否可继续） */
+  onSessionContinue?: () => void
   onChildSession?: (subSessionID: string) => void
   deltaLog?: DeltaLogEntry[]
   onFormSubmit?: (text: string) => void
@@ -724,7 +726,7 @@ export function InsightTurn(props: {
   })
 
   const messageError = createMemo(() => {
-    for (const msg of assistantMsgs()) {
+    for (const msg of [...assistantMsgs()].reverse()) {
       const err = (msg as Record<string, unknown>).error as Record<string, unknown> | undefined
       if (!err) continue
       if (err.name === "MessageAbortedError") continue
@@ -733,6 +735,22 @@ export function InsightTurn(props: {
       return { name: err.name as string, message }
     }
     return null
+  })
+  const canContinue = createMemo(() => {
+    const last = assistantMsgs().at(-1)
+    const err = (last as Record<string, unknown> | undefined)?.error as Record<string, unknown> | undefined
+    if (!err) return false
+    if (last?.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
+    const name = String(err.name ?? "")
+    if (name === "MessageAbortedError" || name === "LocalInterruptionError") return true
+    const data = err.data as Record<string, unknown> | undefined
+    if (name === "UnknownError" && typeof data?.message === "string" &&
+      /模型目录已变更|模型凭证已变更|Auto 模型权限或配置已变更/.test(data.message)) return true
+    if (name !== "StreamIncompleteError" && name !== "APIError" && name !== "UnknownError") return false
+    return (partStore?.[last!.id] ?? []).some((part) => {
+      if (part.type === "text") return (part.text ?? "").trim().length > 0
+      return part.type === "tool"
+    })
   })
   const assistantError = createMemo(() => isCompactionTurn() ? null : messageError())
   const compactionError = createMemo(() => isCompactionTurn() ? messageError() : null)
@@ -2115,6 +2133,14 @@ const stateStatus = state.status as string | undefined
             </div>
           </Show>
         </MakeErrorNotice>
+      </Show>
+
+      <Show when={canContinue() && !props.active && props.onSessionContinue}>
+        <div class="mx-3 mt-2" data-slot="session-turn-continue">
+          <Button size="small" variant="secondary" onClick={() => props.onSessionContinue?.()}>
+            继续生成
+          </Button>
+        </div>
       </Show>
 
       {/* 输出卡片（生成完成后，支持多个） */}

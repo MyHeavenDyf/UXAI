@@ -28,6 +28,7 @@ import { ArtifactSender } from "@/tracking/sender"
 import { ToolCalls } from "@/tracking/calls"
 import type { SessionID } from "./schema"
 import { SessionRetry } from "./retry"
+import { SessionRecovery } from "./recovery"
 import { createThinkingSplitter, type ThinkingSplitterEvent } from "./thinking-splitter"
 import { SessionStatus } from "./status"
 import { SessionSummary } from "./summary"
@@ -1147,36 +1148,33 @@ export const layer: Layer.Layer<
                 provider: ctx.model.providerID,
                 parse,
                 canRetry: ({ error, parsed }) => {
-                  if (!MessageV2.StreamIncompleteError.isInstance(parsed)) return true
-                  incomplete = {
-                    sessionID: ctx.sessionID,
-                    messageID: ctx.assistantMessage.id,
-                    requestID: modelRequestID,
-                    providerID: ctx.model.providerID,
-                    modelID: ctx.model.id,
-                    firstContent: ctx.streamProgress.firstContent,
-                    finishStep: ctx.streamProgress.finishStep,
-                    finish: ctx.streamProgress.finish,
-                    finishEvent: ctx.streamProgress.finishEvent,
-                    toolState: ctx.streamProgress.toolState,
+                  const streamIncomplete = MessageV2.StreamIncompleteError.isInstance(parsed)
+                  const decision = SessionRecovery.manualRecoveryDecision({
+                    aborted,
                     committed: ctx.streamProgress.committed,
-                    exceptionType: StreamIncomplete.errorType(error),
+                    streamIncomplete,
+                    streamIncompleteRetries,
+                    maxStreamIncompleteRetries: SessionRetry.STREAM_INCOMPLETE_MAX_RETRIES,
+                  })
+                  if (decision.observation) {
+                    incomplete = {
+                      sessionID: ctx.sessionID,
+                      messageID: ctx.assistantMessage.id,
+                      requestID: modelRequestID,
+                      providerID: ctx.model.providerID,
+                      modelID: ctx.model.id,
+                      firstContent: ctx.streamProgress.firstContent,
+                      finishStep: ctx.streamProgress.finishStep,
+                      finish: ctx.streamProgress.finish,
+                      finishEvent: ctx.streamProgress.finishEvent,
+                      toolState: ctx.streamProgress.toolState,
+                      committed: ctx.streamProgress.committed,
+                      exceptionType: StreamIncomplete.errorType(error),
+                    }
+                    incompleteOutcome = { retrying: decision.observation === "retry", recoveryResult: decision.observation }
                   }
-                  if (aborted) {
-                    incompleteOutcome = { retrying: false, recoveryResult: "cancelled" }
-                    return false
-                  }
-                  if (ctx.streamProgress.committed) {
-                    incompleteOutcome = { retrying: false, recoveryResult: "blocked_progress" }
-                    return false
-                  }
-                  if (streamIncompleteRetries >= SessionRetry.STREAM_INCOMPLETE_MAX_RETRIES) {
-                    incompleteOutcome = { retrying: false, recoveryResult: "exhausted" }
-                    return false
-                  }
-                  streamIncompleteRetries += 1
-                  incompleteOutcome = { retrying: true, recoveryResult: "retry" }
-                  return true
+                  if (decision.retry && streamIncomplete) streamIncompleteRetries += 1
+                  return decision.retry
                 },
                 set: (info) => {
                   // 重试等待期：模型仍在“使用中”，只是排队等下一次尝试。

@@ -5737,6 +5737,25 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
+  const continuing = new Set<string>()
+  async function continueSession(sessionID: string) {
+    if (!sessionID || continuing.has(sessionID)) return
+    const status = sync.data.session_status[sessionID]?.type
+    if (status === "busy" || status === "retry") return
+    continuing.add(sessionID)
+    try {
+      await sdk.client.session.continue({ sessionID })
+    } catch (error) {
+      showOctoToast({
+        title: "继续生成失败",
+        description: error instanceof Error ? error.message : String(error),
+        variant: "error",
+      })
+    } finally {
+      continuing.delete(sessionID)
+    }
+  }
+
   /** 终止当前生成 */
   async function halt() {
     const childId = activePlanForCurrentSession()
@@ -7951,6 +7970,7 @@ onPreview={(url) => {
                                   elapsedText={elapsedText()}
                                   blockTime={blockTime()}
                                   onAbort={halt}
+                                  onSessionContinue={() => void continueSession(messageSessionID)}
                                   onOpenResult={handleConversationCardOpen}
                                   onOpenLocalFile={handleOpenLocalFile}
                                   onOpenAttachment={handleOpenAttachment}
