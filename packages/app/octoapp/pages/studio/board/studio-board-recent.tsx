@@ -8,6 +8,7 @@ export function StudioBoardRecent(props: {
   scope: string
   active: boolean
   load: () => Promise<Session[]>
+  subscribeDeleted?: (listener: (session: Session) => void) => () => void
   loadThumbnails: (sessions: Session[]) => void
   thumbnails: ThumbnailMap
   mediaURL: (value?: string) => string | undefined
@@ -46,6 +47,16 @@ export function StudioBoardRecent(props: {
       },
     ),
   )
+  createEffect(() => {
+    props.scope
+    const deleted = new Set<string>()
+    onCleanup(props.subscribeDeleted?.((session) => {
+      if (session.agent !== "octo_studio" || session.studio_mode !== "board" || !props.active) return
+      if (deleted.has(session.id)) return
+      deleted.add(session.id)
+      void load()
+    }) ?? (() => {}))
+  })
   return (
     <section class="studio-board-recent" aria-label="最近编辑的画布">
       <div class="studio-board-recent-grid">

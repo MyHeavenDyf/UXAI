@@ -32,12 +32,14 @@ export type StudioSidebarProps = {
   thumbnails?: ThumbnailMap
   thumbnailsLoading?: boolean
   onLoadThumbnails?: (sessions: Session[]) => void
+  onSessionDeleted?: (session: Session) => void
 }
 
 export function studioSidebarPolicy(scope: {
   url: () => string
   directory: () => string
   groupMode?: (id: string) => "conversation" | "board" | undefined
+  onSessionDeleted?: (session: Session) => void
 }) {
   return {
     canMoveSession: (source, target, destination) => {
@@ -52,6 +54,7 @@ export function studioSidebarPolicy(scope: {
     onSessionDeleted: (session) => {
       if (session.agent !== "octo_studio") return
       localStorage.removeItem(`studio.board.backup:${scope.url()}:${session.directory}:${session.id}`)
+      scope.onSessionDeleted?.(session)
     },
   } satisfies Pick<AgentSidebarProps, "canMoveSession" | "retainSessionOnRefresh" | "onSessionDeleted">
 }
@@ -186,6 +189,7 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
         {...studioSidebarPolicy({
           url: () => globalSDK.url,
           directory: () => props.directory,
+          onSessionDeleted: (session) => props.onSessionDeleted?.(session),
           groupMode: (id) => groups?.groups.find((group) => group.id === id)?.studio_mode,
         })}
         studioLayout

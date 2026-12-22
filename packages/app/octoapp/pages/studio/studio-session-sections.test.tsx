@@ -27,6 +27,7 @@ plugin({
   },
 })
 const { StudioSessionSections, studioSidebarPolicy } = await import("./sidebar")
+const { StudioBoardRecent } = await import("./board/studio-board-recent")
 const { AgentSidebar } = await import("@/components/agent-sidebar")
 const sdkContext = await import("@/context/global-sdk")
 const syncContext = await import("@/context/global-sync")
@@ -72,11 +73,12 @@ async function sidebarHarness(
     loadMoreMode?: AgentSidebarProps["loadMoreMode"]
     fetchPinnedSessions?: AgentSidebarProps["fetchPinnedSessions"]
     fetchGroupSessions?: AgentSidebarProps["fetchGroupSessions"]
+    onSessionDeleted?: (session: Session) => void
   } = {},
 ) {
   const url = `http://sidebar-${crypto.randomUUID()}.test`
   const policy: Pick<AgentSidebarProps, "canMoveSession" | "retainSessionOnRefresh" | "onSessionDeleted"> =
-    options.studio ? studioSidebarPolicy({ url: () => url, directory: () => "/test" }) : {}
+    options.studio ? studioSidebarPolicy({ url: () => url, directory: () => "/test", onSessionDeleted: options.onSessionDeleted }) : {}
   const events = createGlobalEmitter<{ [key: string]: SDKEvent }>()
   const [server, setServer] = createStore({ rows: [sidebarSession("conversation")], rejectDelete: "" })
   const [child, setChild] = createStore({ deleted: {} as Record<string, boolean>, session_status: {} })
@@ -101,9 +103,9 @@ async function sidebarHarness(
       }
       if (request.method === "DELETE") {
         const id = new URL(request.url).pathname.split("/").at(-1)!
-        return id === server.rejectDelete
-          ? Response.json({ message: "删除失败" }, { status: 503 })
-          : Response.json(true)
+        if (id === server.rejectDelete) return Response.json({ message: "删除失败" }, { status: 503 })
+        setServer("rows", (rows) => rows.filter((session) => session.id !== id))
+        return Response.json(true)
       }
       throw new Error(`Unexpected request: ${request.method} ${request.url}`)
     },
@@ -448,6 +450,70 @@ test("Studio only restricts cross-category recent sorting, leaving pinned and gr
   ).toBe(true)
   expect(policy.canMoveSession(board, { type: "section", section: "recent" }, undefined)).toBe(true)
   expect(policy.canMoveSession(board, { type: "group", groupId: "group" }, undefined)).toBe(true)
+})
+
+test("successful sidebar deletes refresh recent boards without SSE and deduplicate delayed SSE", async () => {
+  const listeners = new Set<(session: Session) => void>()
+  const value = await sidebarHarness({
+    studio: true,
+    onSessionDeleted: (session) => listeners.forEach((listener) => listener(session)),
+  })
+  const boards = ["latest", "second", "third", "fourth"].map((id, index) =>
+    sidebarSession(id, "board", { time: { created: 1, updated: 4 - index } }),
+  )
+  value.setServer("rows", boards)
+  value.api.recent!.append(boards)
+  let loads = 0
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(() => createComponent(StudioBoardRecent, {
+    scope: `${value.url}:/test`,
+    active: true,
+    subscribeDeleted: (listener) => {
+      listeners.add(listener)
+      const unsubscribe = value.events.on("/test", (event) => {
+        if (event.type === "session.deleted") listener(event.properties.info)
+      })
+      return () => {
+        listeners.delete(listener)
+        unsubscribe()
+      }
+    },
+    load: async () => {
+      loads++
+      return value.server.rows.slice(0, 3)
+    },
+    loadThumbnails: () => {},
+    thumbnails: {},
+    mediaURL: (url) => url,
+    onNew: () => {},
+    onOpen: () => {},
+    onMore: () => {},
+  }), container)
+  const cards = () => Array.from(container.querySelectorAll(".studio-board-recent-card"), (card) => card.textContent)
+  try {
+    await Bun.sleep(10)
+    expect(cards()).toEqual(["latest", "second"])
+    await value.api.section!.deleteSessions([boards[0]])
+    await Bun.sleep(10)
+    expect(cards()).toEqual(["second", "third"])
+    expect(container.querySelector(".studio-board-recent-more")).not.toBeNull()
+    expect(loads).toBe(2)
+    value.events.emit("/test", {
+      id: crypto.randomUUID(), type: "session.deleted", properties: { sessionID: boards[0].id, info: boards[0] },
+    })
+    await Bun.sleep(10)
+    expect(loads).toBe(2)
+    await value.api.section!.deleteSessions([boards[1]])
+    await Bun.sleep(10)
+    expect(cards()).toEqual(["third", "fourth"])
+    expect(container.querySelector(".studio-board-recent-more")).toBeNull()
+    expect(loads).toBe(3)
+  } finally {
+    dispose()
+    container.remove()
+    value.dispose()
+  }
 })
 
 test("Studio retains boards only in the current directory and clears only the deleted session backup", () => {

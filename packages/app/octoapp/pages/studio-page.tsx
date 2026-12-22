@@ -584,6 +584,11 @@ function StudioPageContent() {
     initialCard: undefined as BoardCard | undefined })
   let pendingBoardSessionID: string | undefined
   const boardSessionIDs = new Set<string>()
+  const boardDeletionListeners = new Set<(session: Session) => void>()
+  const notifyBoardDeleted = (session: Session) => {
+    if (session.directory !== projectDir()) return
+    boardDeletionListeners.forEach((listener) => listener(session))
+  }
   const loadBoardSessions = async (cursor?: string) => {
     const response = await globalSDK.createClient({ directory: projectDir() }).experimental.session.list({
       directory: projectDir(), agent: "octo_studio", studio_mode: "board", roots: true, order: "updated", limit: 30, cursor,
@@ -5565,6 +5570,7 @@ function StudioPageContent() {
         >
           <StudioSidebar
             directory={projectDir()}
+            onSessionDeleted={notifyBoardDeleted}
             routeSlug={routeSlug()}
             historyActive={historyOpen() && !collection()}
             onOpenHistory={openStudioHistory}
@@ -5707,6 +5713,16 @@ function StudioPageContent() {
                   <StudioBoardRecent
                     scope={`${server.current?.http.url}:${projectDir()}`}
                     active={!boardEntry.open}
+                    subscribeDeleted={(listener) => {
+                      boardDeletionListeners.add(listener)
+                      const unsubscribe = globalSDK.event.on(projectDir(), (event) => {
+                        if (event.type === "session.deleted") listener(event.properties.info)
+                      })
+                      return () => {
+                        boardDeletionListeners.delete(listener)
+                        unsubscribe()
+                      }
+                    }}
                     load={async () => {
                       const response = await globalSDK.createClient({ directory: projectDir() }).experimental.session.list({
                         directory: projectDir(), agent: "octo_studio", studio_mode: "board", roots: true, order: "updated", limit: 3,
@@ -6375,6 +6391,7 @@ function StudioPageContent() {
         >
           <StudioSidebar
             directory={projectDir()}
+            onSessionDeleted={notifyBoardDeleted}
             routeSlug={routeSlug()}
             historyActive={historyOpen() && !collection()}
             onOpenHistory={() => {

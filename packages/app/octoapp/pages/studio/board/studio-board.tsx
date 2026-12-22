@@ -4142,7 +4142,8 @@ export default function StudioBoard(props: {
       if (!selectionStart) return
       const rect = state.marquee
       const bounds = board.getBoundingClientRect()
-      if (rect)
+      if (rect) {
+        setState("selectedGroupID", "")
         setState("selectedIDs", [
           ...new Set([
             ...selectionStart.selectedIDs,
@@ -4161,6 +4162,7 @@ export default function StudioBoard(props: {
               .map((node) => node.id),
           ]),
         ])
+      }
       selectionStart = undefined
       graph?.enablePanning()
       setTimeout(() => setState("marquee", undefined), 0)

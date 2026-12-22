@@ -5423,6 +5423,47 @@ async function canvasReview(options: Parameters<typeof setup>[0] = {}) {
   return { ...value, graph, board, node, select, key, save, [Symbol.dispose]: value.dispose }
 }
 
+test.each(["copy", "delete", "group"])("marquee replaces a selected group before %s", async (action) => {
+  using value = await canvasReview({ document: {
+    ...emptyBoard(),
+    cards: [
+      newBoardCard("old", "image", { x: 100, y: 100 }),
+      newBoardCard("b", "image", { x: 600, y: 100 }),
+      newBoardCard("c", "image", { x: 600, y: 500 }),
+    ],
+    groups: [{ id: "original", title: "原编组", cardIDs: ["old"] }],
+  } })
+  await Bun.sleep(40)
+  value.select("group:original")
+  expect(value.container.querySelector(".studio-board-group-resize")).not.toBeNull()
+  const canvas = value.container.querySelector(".studio-board-graph")!
+  canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 580, clientY: 80 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 930, clientY: 850 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  await Bun.sleep(10)
+  expect(value.container.querySelector(".studio-board-group-resize")).toBeNull()
+  expect(Array.from(value.container.querySelectorAll(".studio-board-card.selected")).map((card) => card.closest("[data-cell-id]")!.getAttribute("data-cell-id")).sort()).toEqual(["b", "c"])
+  expect(button(value.container, "创建编组")).toBeDefined()
+  if (action === "copy") {
+    value.key("c", true)
+    value.key("v", true)
+  }
+  if (action === "delete") value.key("Delete")
+  if (action === "group") button(value.container, "创建编组").click()
+  await value.save()
+  expect(value.stored.document.groups.find((group) => group.id === "original")?.cardIDs).toEqual(["old"])
+  if (action === "copy") {
+    expect(value.stored.document.groups).toHaveLength(1)
+    expect(value.stored.document.cards).toHaveLength(5)
+    expect(value.stored.document.cards.slice(3).map((card) => card.title)).toEqual(value.stored.document.cards.slice(1, 3).map((card) => card.title))
+  }
+  if (action === "delete") expect(value.stored.document.cards.map((card) => card.id)).toEqual(["old"])
+  if (action === "group") {
+    expect(value.stored.document.groups).toHaveLength(2)
+    expect(value.stored.document.groups[1].cardIDs).toEqual(["b", "c"])
+  }
+})
+
 test("context menu undo of a connected card drag removes old node and edge views", async () => {
   using value = await canvasReview({ document: {
     ...emptyBoard(),
