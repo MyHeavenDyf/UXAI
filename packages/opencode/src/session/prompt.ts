@@ -79,7 +79,7 @@ import * as DateTime from "effect/DateTime"
 import { eq } from "@/storage/db"
 import * as Database from "@/storage/db"
 import { SessionTable } from "./session.sql"
-import { AUTOMATIC_COMPACTION_ENABLED, usableWithOutput as usableContext } from "./overflow"
+import { AUTOMATIC_COMPACTION_ENABLED, usable, usableWithOutput as usableContext } from "./overflow"
 import { shouldDeferInsightLocalTextReads } from "@/agent/octo-insight-dispatch"
 import { Token } from "@/util/token"
 import { MemoryDebug } from "@/memory/debug"
@@ -201,7 +201,7 @@ function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
 }
 
 export interface Interface {
-  readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
+  readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
   readonly prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts>
   readonly loop: (input: LoopInput) => Effect.Effect<MessageV2.WithParts>
   readonly shell: (input: ShellInput) => Effect.Effect<MessageV2.WithParts>
@@ -257,16 +257,17 @@ export const layer = Layer.effect(
           : undefined
     const ops = Effect.fn("SessionPrompt.ops")(function* () {
       return {
-        cancel: (sessionID: SessionID) => cancel(sessionID),
+        cancel: (sessionID: SessionID) => cancel(sessionID).pipe(Effect.asVoid),
         resolvePromptParts: (template: string) => resolvePromptParts(template),
         prompt: (input: PromptInput) => prompt(input),
         autoCandidates: (sessionID: SessionID) => sessionAutoCandidates(sessionID),
       } satisfies TaskPromptOps
     })
 
-    const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID) {
-      yield* elog.info("cancel", { sessionID })
-      yield* state.cancel(sessionID)
+    const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID, expectedGeneration?: string) {
+      yield* elog.info("cancel", { sessionID, expectedGeneration })
+      const cancelled = yield* state.cancel(sessionID, expectedGeneration)
+      if (!cancelled) return false
       // 标题任务是挂在 layer scope 上的 daemon fiber，会话取消不会带走它；
       // 这里显式中断，避免会话删除/取消后仍回写标题。
       const task = titleTasks.get(sessionID)
@@ -274,6 +275,7 @@ export const layer = Layer.effect(
         titleTasks.delete(sessionID)
         yield* Fiber.interrupt(task)
       }
+      return true
     })
 
     const resolvePromptParts = Effect.fn("SessionPrompt.resolvePromptParts")(function* (
@@ -2698,7 +2700,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   : {
                       system: contextTokens.system,
                       tools: contextTokens.tools,
-                      usable: usableContext({ cfg: yield* config.get(), model }),
+                      usable: ModelRouting.isAuto(lastUser.model)
+                        ? usableContext({ cfg: yield* config.get(), model })
+                        : usable({ cfg: yield* config.get(), model }),
                     },
             })
             yield* dumpCompactionContext({

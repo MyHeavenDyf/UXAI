@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { Schema } from "effect"
 import { ModelRouting } from "../../src/session/model-routing"
-import { capacity, preflight } from "../../src/session/overflow"
+import { capacity, preflight, usableWithOutput } from "../../src/session/overflow"
 import { ConfigModelRouting } from "../../src/config/model-routing"
 import { ProviderTest } from "../fake/provider"
 import { ModelID } from "../../src/provider/schema"
@@ -169,6 +169,23 @@ describe("Auto input modality scan", () => {
       },
     ])
     expect(incompleteReplay.has("image")).toBe(true)
+
+    const localInterruptionReplay = ModelRouting.modalities([
+      {
+        info: { role: "assistant", error: { name: "LocalInterruptionError" } },
+        parts: [
+          {
+            type: "tool",
+            state: {
+              status: "completed",
+              time: { start: 0, end: 1 },
+              attachments: [{ type: "file", mime: "image/png", url: "data:image/png;base64,AAAA" }],
+            },
+          },
+        ],
+      },
+    ])
+    expect(localInterruptionReplay.has("image")).toBe(true)
 
     const realModelMedia = ModelRouting.modalities([
       {
@@ -1982,6 +1999,42 @@ describe("Auto capacity budgets", () => {
     expect(explicit.find((item) => item.model.id === ModelID.make("a"))?.capacitySafe).toBe(false)
   })
 
+  test("normalizes input/context boundaries without zeroing usable capacity", () => {
+    const cfg = {} as Config.Info
+    const small = ProviderTest.model({ id: ModelID.make("small"), limit: { context: 32_000, output: 32_000 } })
+    expect(usableWithOutput({ cfg, model: small })).toBeGreaterThan(0)
+    expect(capacity({ cfg, model: small, inputTokens: 1_000, requiredOutputTokens: 1_024 }).capacitySafe).toBe(true)
+    const medium = ProviderTest.model({ id: ModelID.make("medium"), limit: { context: 64_000, output: 32_000 } })
+    expect(usableWithOutput({ cfg, model: medium })).toBeGreaterThan(0)
+    const unknownInput = ProviderTest.model({
+      id: ModelID.make("unknown-input"),
+      limit: { context: 128_000, input: 0, output: 32_000 },
+    })
+    expect(capacity({ cfg, model: unknownInput, inputTokens: 1_000, requiredOutputTokens: 1_024 })).toMatchObject({
+      capacitySafe: true,
+      effectiveOutputTokens: 32_000,
+    })
+    const inputOnly = ProviderTest.model({ id: ModelID.make("input-only"), limit: { context: 0, input: 8_000, output: 32_000 } })
+    expect(capacity({ cfg, model: inputOnly, inputTokens: 5_000, requiredOutputTokens: 1_024 }).withinLimits).toBe(true)
+    expect(capacity({ cfg, model: inputOnly, inputTokens: 8_001, requiredOutputTokens: 1_024 })).toMatchObject({
+      withinLimits: false,
+      reason: "input",
+    })
+    const unknown = ProviderTest.model({ id: ModelID.make("unknown"), limit: { context: 0, input: 0, output: 0 } })
+    expect(capacity({ cfg, model: unknown, inputTokens: 500_000, requiredOutputTokens: 1_024 }).capacitySafe).toBe(true)
+    const explicit = ProviderTest.model({ id: ModelID.make("explicit"), limit: { context: 128_000, output: 32_000 } })
+    expect(
+      capacity({
+        cfg,
+        model: explicit,
+        inputTokens: 100_000,
+        requiredOutputTokens: 32_000,
+        outputTokens: 32_000,
+        fixedOutput: true,
+      }).effectiveOutputTokens,
+    ).toBe(32_000)
+  })
+
   test("direct-send yellow candidate wins over a green candidate that needs compaction", () => {
     const cfg = {} as Config.Info
     const a = ProviderTest.model({ id: ModelID.make("a"), limit: { context: 128_000, output: 32_000 } })
@@ -2041,6 +2094,26 @@ describe("Auto capacity budgets", () => {
 })
 
 describe("Auto attempt auth fence", () => {
+  test("repeated config without an account keeps an in-flight Auto attempt valid", () => {
+    const url = "https://example.com/catalog-no-account"
+    const ctrl = new AbortController()
+    try {
+      configureModelsApi({ source: "http", url, token: "token-1" })
+      const generation = modelsApiGeneration()
+      const fenced = new ModelRouting.Watchdog(60_000, ctrl, () => modelsApiGeneration() === generation)
+      try {
+        for (let i = 0; i < 100; i++) configureModelsApi({ source: "http", url, token: "token-1" })
+        expect(() => fenced.assert()).not.toThrow()
+        configureModelsApi({ source: "http", url, token: "token-2" })
+        expect(() => fenced.assert()).toThrow()
+      } finally {
+        fenced.dispose()
+      }
+    } finally {
+      configureModelsApi({ source: "local" })
+    }
+  })
+
   test("same-account token rotation keeps an in-flight Auto attempt valid", () => {
     const url = "https://example.com/catalog"
     const ctrl = new AbortController()

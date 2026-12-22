@@ -61,12 +61,17 @@ export function capacity(input: {
   const fixed = input.fixedOutput === true
   const context = input.model.limit.context
   const contextKnown = context > 0
-  const inputLimit = input.model.limit.input ?? context
+  // input=0 / 未配置表示未知容量，回退到 context；已知的正数独立输入限制仍然生效。
+  const inputLimit = normalizedInputLimit(input.model)
+  const inputLimitKnown = inputLimit > 0
   const outputLimit = input.model.limit.output
   const outputKnown = outputLimit > 0
-  const usableInput = contextKnown ? usable({ cfg: input.cfg ?? ({} as Config.Info), model: input.model }) : 0
+  const usableInput = contextKnown || inputLimitKnown ? usable({ cfg: input.cfg ?? ({} as Config.Info), model: input.model }) : 0
   const overflow =
-    input.cfg !== undefined && input.cfg.compaction?.auto !== false && contextKnown && input.inputTokens >= usableInput
+    input.cfg !== undefined &&
+    input.cfg.compaction?.auto !== false &&
+    (contextKnown || inputLimitKnown) &&
+    input.inputTokens >= usableInput
 
   let effective = requested
   let failure: Exclude<CapacityReason, "threshold"> | undefined
@@ -105,10 +110,21 @@ export function capacity(input: {
  * 压缩目标使用的输入预算:既要低于既有 85%/reserved 压缩线,也要给候选默认输出
  * 留出空间,避免压缩后仍被输出预算挤爆或在终检反复判定无需压缩。
  */
+function normalizedInputLimit(model: Provider.Model) {
+  const input = model.limit.input
+  if (input !== undefined && input > 0) return input
+  return model.limit.context > 0 ? model.limit.context : 0
+}
+
+/**
+ * 压缩目标使用的输入预算:既要低于既有 85%/reserved 压缩线,也要给本轮最低输出需求
+ * 留出空间。默认最大输出可动态缩减,不能无条件扣掉完整默认上限(否则 32K 上下文 +
+ * 32K 默认输出会算出 0 预算)。
+ */
 export function usableWithOutput(input: { cfg: Config.Info; model: Provider.Model; outputTokens?: number }) {
   const base = usable(input)
   const context = input.model.limit.context
-  const output = input.outputTokens ?? defaultOutputTokens(input.model)
+  const output = input.outputTokens ?? defaultRequiredOutputTokens(input.model)
   if (context <= 0 || output <= 0) return base
   return Math.min(base, Math.max(0, context - output))
 }
@@ -117,16 +133,15 @@ export function exceedsContext(input: { model: Provider.Model; input: number; ag
   if (input.agent === "octo_insight") return false
   if (input.agent && DESIGN_AGENTS.has(input.agent)) return false
   if (input.agent === "proto_replanner" && input.parentAgent === "octo_make") return false
-  const limit = input.model.limit.input ?? input.model.limit.context
+  const limit = normalizedInputLimit(input.model)
   if (limit === 0) return false
   return input.input >= limit
 }
 
 export function usable(input: { cfg: Config.Info; model: Provider.Model }) {
-  const context = input.model.limit.context
-  if (context === 0) return 0
-
-  const limit = input.model.limit.input ?? context
+  const limit = normalizedInputLimit(input.model)
+  // context/input 均未知时不伪造可用容量;调用方按未知容量契约不拒绝。
+  if (limit === 0) return 0
   const reserved = input.cfg.compaction?.reserved
   if (reserved !== undefined) return Math.max(0, limit - reserved)
   return Math.floor(limit * COMPACTION_THRESHOLD)
@@ -134,7 +149,8 @@ export function usable(input: { cfg: Config.Info; model: Provider.Model }) {
 
 export function isOverflow(input: { cfg: Config.Info; tokens: MessageV2.Assistant["tokens"]; model: Provider.Model }) {
   if (input.cfg.compaction?.auto === false) return false
-  if (input.model.limit.context === 0) return false
+  const limit = normalizedInputLimit(input.model)
+  if (limit === 0) return false
 
   const count = input.tokens.input + input.tokens.cache.read + input.tokens.cache.write
   return count >= usable(input)
