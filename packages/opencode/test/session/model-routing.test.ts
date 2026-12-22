@@ -469,7 +469,7 @@ describe("Auto hard filters and deterministic health tiers", () => {
     // 超过 20% 且预计节省 >=2s 才切换
     expect(at(4_000, 1_000)).toBe(ModelID.make("a"))
   })
-  test("performance unknown or risky current model never blocks normal switching", () => {
+  test("performance unknown current is re-evaluated, while an all-unknown pool keeps affinity", () => {
     const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
     const currentMissing = ModelRouting.rank(
       models,
@@ -478,7 +478,7 @@ describe("Auto hard filters and deterministic health tiers", () => {
       new Set(),
       "openai::b",
     )[0].model.id
-    expect(currentMissing).toBe(ModelID.make("b"))
+    expect(currentMissing).toBe(ModelID.make("a"))
     // 有效会话亲和性不会被探索覆盖
     const noExploreOverride = ModelRouting.rank(
       models,
@@ -497,6 +497,26 @@ describe("Auto hard filters and deterministic health tiers", () => {
       "openai::b",
     )[0].model.id
     expect(risky).toBe(ModelID.make("a"))
+  })
+  test("missing current speed re-evaluates once over twenty turns against stable data", () => {
+    const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+    const health = (key: string) => (key.endsWith("::b") ? missing : healthy)
+    const requirements = { ...req, seed: undefined }
+    let current = "openai::b"
+    const switches: Array<{ from: string; to: string; estimatedMs: number | null }> = []
+    const estimates: number[] = []
+    for (let round = 0; round < 20; round++) {
+      const selected = ModelRouting.rank(models, requirements, health, new Set(), current)[0]
+      const key = `openai::${selected.model.id}`
+      if (key !== current) switches.push({ from: current, to: key, estimatedMs: selected.ect })
+      if (selected.ect !== null) estimates.push(selected.ect)
+      current = key
+    }
+    expect(switches).toHaveLength(1)
+    expect(switches[0]).toMatchObject({ from: "openai::b", to: "openai::a" })
+    expect(switches[0]?.estimatedMs).toBeGreaterThan(0)
+    expect(current).toBe("openai::a")
+    expect(estimates).toHaveLength(20)
   })
   test("current affinity yields to capacity, health and multimodal capability changes", () => {
     const cfg = {} as Config.Info

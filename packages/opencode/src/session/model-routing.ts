@@ -643,7 +643,24 @@ function sortPool(
       credible &&
       winner.ect! < currentItem.ect! * (1 - SPEED_SWITCH_RATIO) &&
       currentItem.ect! - winner.ect! >= SPEED_SWITCH_MIN_SAVING_MS
-    if (currentItem.key !== winner.key && !switchForSpeed && !mustSwitchOff && !mustSwitchThinking) {
+    // A13: a current model with no trustworthy speed data cannot be compared by
+    // the 20%/2s saving threshold. Re-evaluate it only against a stable, fresh
+    // same-kind winner; after the switch that winner has data and normal affinity
+    // applies, so this is finite rather than a per-message oscillation.
+    const revalidateMissingSpeed =
+      currentItem.ect === null &&
+      currentItem.ttftFallback === null &&
+      !currentItem.model.capabilities.reasoning &&
+      winner.ect !== null &&
+      winner.tier < 2 &&
+      !winner.suspectedSlow
+    if (
+      currentItem.key !== winner.key &&
+      !switchForSpeed &&
+      !mustSwitchOff &&
+      !mustSwitchThinking &&
+      !revalidateMissingSpeed
+    ) {
       result = [currentItem, ...sorted.filter((item) => item.key !== currentItem.key)]
     }
   }
