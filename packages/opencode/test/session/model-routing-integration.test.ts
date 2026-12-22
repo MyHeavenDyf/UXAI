@@ -1228,6 +1228,107 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       },
     )
   })
+  test("account logout aborts same-account streams across providers", async () => {
+    const hit = new Set<string>()
+    let both = () => {}
+    const bothHit = new Promise<void>((resolve) => {
+      both = resolve
+    })
+    state.handler = (model) => {
+      hit.add(model)
+      if (hit.size >= 2) both()
+      return new Response(new ReadableStream({ start() {} }), {
+        headers: { "content-type": "text/event-stream" },
+      })
+    }
+    const credential = (accountId: string) => ({
+      type: "oauth" as const,
+      refresh: "refresh",
+      access: "access",
+      expires: Date.now() + 60_000,
+      accountId,
+    })
+    try {
+      await AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const auth = yield* Auth.Service
+          yield* auth.set("routing", credential("account-a"))
+          yield* auth.set("other", credential("account-a"))
+        }),
+      )
+      await project(
+        async (input) => {
+          ModelStatus.registerModels([
+            { providerID: "routing", modelID: "a" },
+            { providerID: "other", modelID: "x" },
+          ])
+          for (const [providerID, modelID] of [
+            ["routing", "a"],
+            ["other", "x"],
+          ] as const) {
+            const seed = `seed-account-logout-${providerID}`
+            ModelStatus.track.begin({ requestID: seed, providerID, modelID, kind: "primary" })
+            ModelStatus.track.firstToken(seed, 100)
+            ModelStatus.track.end(seed, "success")
+          }
+
+          const otherSession = SessionID.make("ses_other_account")
+          const first = drain({
+            ...input,
+            user: { ...input.user, model: { ...input.user.model, candidates: ["routing/a"] } },
+          })
+          const second = drain({
+            ...input,
+            sessionID: otherSession,
+            user: {
+              ...input.user,
+              id: MessageID.make("msg_other_account"),
+              sessionID: otherSession,
+              model: { ...input.user.model, candidates: ["other/x"] },
+            },
+          })
+          await bothHit
+          expect(state.sends.sort()).toEqual(["a", "x"])
+          await AppRuntime.runPromise(
+            Effect.gen(function* () {
+              yield* (yield* Auth.Service).remove("routing")
+            }),
+          )
+          expect(Exit.isFailure(await first)).toBe(true)
+          expect(Exit.isFailure(await second)).toBe(true)
+        },
+        {},
+        4,
+        false,
+        undefined,
+        {
+          providers: {
+            other: {
+              npm: "@ai-sdk/openai-compatible",
+              name: "Other",
+              options: { apiKey: "local-test", baseURL: `${state.server!.url.origin}/v1` },
+              models: {
+                x: {
+                  name: "x",
+                  tool_call: true,
+                  modalities: { input: ["text"], output: ["text"] },
+                  limit: { context: 200_000, output: 8192 },
+                },
+              },
+            },
+          },
+        },
+      )
+    } finally {
+      await AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const auth = yield* Auth.Service
+          yield* auth.remove("routing")
+          yield* auth.remove("other")
+        }),
+      )
+    }
+  })
   test("failover disabled still selects automatically and sends exactly once", async () => {
     state.handler = () => failure()
     await project(
