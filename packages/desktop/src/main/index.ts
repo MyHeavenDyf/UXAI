@@ -590,7 +590,7 @@ registerIpcHandlers({
     if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve({ loginRequired: false })
     return checkAuthOnStartup(mainWindow).catch((error) => {
       logger.error("auth startup check failed", error)
-      return { loginRequired: false }
+      throw error
     })
   },
   // jk-j60099994-replace-with-index-2-end

@@ -39,6 +39,7 @@ type ApiProvider = {
   env?: string[]
   title_model?: string[]
   requires_api_key?: boolean
+  reauth_after_hours?: number
   models?: Record<string, ApiModel> | ApiModel[]
 }
 
@@ -46,6 +47,7 @@ export type ApiModels = Record<string, ApiProvider | null | undefined>
 type ProviderLike = { id: string; name: string; models?: Record<string, Pick<Model, "id" | "variants">> }
 const REMOVED_PROVIDER_IDS = new Set(["opencode", "bpit"])
 let latestModelsApi: ApiModels | undefined
+let publishedModelsSignature: string | undefined
 const refreshModelsApiListeners = new Set<(models: ApiModels) => void | Promise<void>>()
 type ModelsApiBridge = {
   pipelineRequest?: (
@@ -54,6 +56,7 @@ type ModelsApiBridge = {
     uiplusToken: string,
     body?: unknown,
     headers?: Record<string, string>,
+    timeoutMs?: number,
   ) => Promise<unknown>
 }
 
@@ -165,9 +168,10 @@ function apiContent(value: unknown) {
   return value.content ?? value
 }
 
-function apiModels(value: unknown): ApiModels {
+function apiModels(value: unknown): ApiModels | undefined {
   const input = typeof value === "string" ? parseJson(value) : value
-  if (!isRecord(input)) return {}
+  if (!isRecord(input)) return
+  if (!Object.keys(input).length) return {}
 
   const direct = Object.fromEntries(
     Object.entries(input).flatMap(([key, provider]) => {
@@ -177,13 +181,13 @@ function apiModels(value: unknown): ApiModels {
       return [[id, provider] as const]
     }),
   )
-  if (Object.keys(direct).length > 0) return direct
+  if (Object.values(input).some(isApiProvider)) return direct
 
-  return (
-    ["content", "data", "provider", "providers", "result"]
-      .map((key) => apiModels(input[key]))
-      .find((providers) => Object.keys(providers).length > 0) ?? {}
-  )
+  const nested = ["content", "data", "provider", "providers", "result"].flatMap((key) => {
+    const providers = apiModels(input[key])
+    return providers ? [providers] : []
+  })
+  return nested.find((providers) => Object.keys(providers).length > 0) ?? nested[0]
 }
 
 function withThirdToken(headers: Record<string, string>, thirdToken: string) {
@@ -236,25 +240,21 @@ export async function fetchModelsApi() {
   const url = modelsApiUrl()
   if (!url) throw new Error("Models API URL is not configured")
 
-  if (bridge) {
-    const data = await bridge(url, "GET", token, undefined, headers)
-    const content = apiContent(data)
-    const api = apiModels(content)
-    console.log("[models-api] api.json received", api)
-    latestModelsApi = withModelAuthHeaders(api, token, thirdToken)
-    return latestModelsApi
-  }
-
-  const response = await fetch(url, {
+  const data = bridge ? await bridge(url, "GET", token, undefined, headers, 15_000) : await fetch(url, {
     headers,
     cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
+  }).then((response) => {
+    if (!response.ok) throw new Error(`Failed to fetch models api: ${response.status}`)
+    return response.json() as Promise<unknown>
   })
-  if (!response.ok) throw new Error(`Failed to fetch models api: ${response.status} ${response.statusText}`)
-  const data = await response.json()
-  const content = apiContent(data)
-  const api = apiModels(content)
-  console.log("[models-api] api.json received", api)
-  latestModelsApi = withModelAuthHeaders(api, token, thirdToken)
+  if (isRecord(data) && data.success === false) throw new Error("远端模型目录请求失败")
+  const api = apiModels(apiContent(data))
+  if (!api) throw new Error("远端模型目录格式无效")
+  return withModelAuthHeaders(api, token, thirdToken)
+}
+
+export function publishedModelsApi() {
   return latestModelsApi
 }
 
@@ -265,9 +265,20 @@ export function registerModelsApiRefresh(listener: (models: ApiModels) => void |
   }
 }
 
+export async function publishModelsApi(models: ApiModels) {
+  const signature = JSON.stringify(Object.entries(models).map(([id, provider]) => {
+    const { reauth_after_hours: _, ...config } = provider ?? {}
+    return [id, config]
+  }))
+  latestModelsApi = models
+  if (signature === publishedModelsSignature) return
+  publishedModelsSignature = signature
+  await Promise.all(Array.from(refreshModelsApiListeners, (listener) => listener(models)))
+}
+
 export async function refreshModelsApi() {
   const models = await fetchModelsApi()
-  await Promise.all(Array.from(refreshModelsApiListeners, (listener) => listener(models)))
+  await publishModelsApi(models)
   return models
 }
 

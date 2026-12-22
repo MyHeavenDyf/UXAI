@@ -1863,7 +1863,8 @@ export function registerIpcHandlers(deps: Deps) {
       uiplusToken: string,
       body?: any,
       headers?: Record<string, string>,
-    ) => pipelineRequest(url, method, uiplusToken, body, headers),
+      timeoutMs?: number,
+    ) => pipelineRequest(url, method, uiplusToken, body, headers, timeoutMs),
   )
 
   ipcMain.handle("get-proxy-config", () => {

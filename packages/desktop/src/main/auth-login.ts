@@ -29,7 +29,7 @@ let tokenRefreshTimer: NodeJS.Timeout | undefined
 let currentLoginCode: string | undefined
 let currentUiplusToken: string | undefined
 let currentMainWindow: BrowserWindow | undefined
-let loginExpiringSent = false
+let checkingToken = false
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
@@ -68,14 +68,6 @@ function cookieValue(value: string | null) {
     .map((item) => item.split(";")[0]?.trim())
     .filter((item): item is string => !!item)
     .join("; ")
-}
-
-function calculateLoginExpirationTime(loginTimestamp: number) {
-  const minimum = loginTimestamp + 48 * 60 * 60 * 1_000
-  const date = new Date(minimum)
-  const expiration = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 3)
-  if (expiration.getTime() <= minimum) expiration.setDate(expiration.getDate() + 1)
-  return expiration.getTime()
 }
 
 async function getLoginCode() {
@@ -122,7 +114,6 @@ export function activeUiplusToken() {
 export function stopTokenExpirationCheck() {
   if (tokenExpirationTimer) clearInterval(tokenExpirationTimer)
   tokenExpirationTimer = undefined
-  loginExpiringSent = false
 }
 
 export function stopTokenRefresh() {
@@ -153,42 +144,36 @@ function startTokenRefresh(uiplusToken: string, mainWindow: BrowserWindow) {
   }, tokenRefreshInterval)
 }
 
-async function checkLoginTimeExpiration(mainWindow: BrowserWindow) {
-  const raw = await mainWindow.webContents.executeJavaScript('localStorage.getItem("loginTimestamp")') as unknown
-  if (typeof raw !== "string" || !raw) return { expired: true, warning: false }
-  const loginTimestamp = Number.parseInt(raw, 10)
-  if (!Number.isFinite(loginTimestamp)) return { expired: true, warning: false }
-  const expiration = calculateLoginExpirationTime(loginTimestamp)
-  const now = Date.now()
-  return {
-    expired: now >= expiration,
-    warning: now < expiration && now >= expiration - 60 * 60 * 1_000,
-  }
-}
-
 function expireLogin(mainWindow: BrowserWindow, message: string) {
   stopTokenExpirationCheck()
   stopTokenRefresh()
   mainWindow.webContents.send("auth:token-expired", { message })
 }
 
-async function checkTokenExpiration(uiplusToken: string, mainWindow: BrowserWindow) {
-  const loginTime = await checkLoginTimeExpiration(mainWindow)
-  if (loginTime.expired) {
-    expireLogin(mainWindow, "登录已过期，请重新登录")
-    return
-  }
-  if (loginTime.warning && !loginExpiringSent) {
-    loginExpiringSent = true
-    mainWindow.webContents.send("auth:login-expiring", { message: "登录即将到期，请尽快重新登录" })
-  }
-
+async function tokenExpirationMessage(token: string) {
   const response = await net.fetch(authUrl("tokenExpiration"), {
-    headers: { accept: "application/json", uiplustoken: currentUiplusToken ?? uiplusToken },
+    headers: { accept: "application/json", uiplustoken: token },
+    signal: AbortSignal.timeout(8_000),
   })
+  if (response.status === 401 || response.status === 403) return "登录已过期，请重新登录"
+  if (!response.ok && response.status !== 400) throw new Error(`登录校验请求失败（${response.status}）`)
   const result = await response.json() as unknown
   if (response.ok && responseCode(result) !== 400 && (!isRecord(result) || result.success !== false)) return
-  expireLogin(mainWindow, responseMessage(result) ?? "登录已过期，请重新登录")
+  return responseMessage(result) ?? "登录已过期，请重新登录"
+}
+
+async function checkTokenExpiration(mainWindow: BrowserWindow) {
+  const token = currentUiplusToken
+  if (!token || checkingToken) return
+  checkingToken = true
+  try {
+    const message = await tokenExpirationMessage(token)
+    if (message && currentUiplusToken === token && currentMainWindow === mainWindow && !mainWindow.isDestroyed()) {
+      expireLogin(mainWindow, message)
+    }
+  } finally {
+    checkingToken = false
+  }
 }
 
 export function startTokenExpirationCheck(uiplusToken: string, mainWindow: BrowserWindow) {
@@ -196,13 +181,10 @@ export function startTokenExpirationCheck(uiplusToken: string, mainWindow: Brows
   currentUiplusToken = uiplusToken
   currentMainWindow = mainWindow
   tokenExpirationTimer = setInterval(() => {
-    void checkTokenExpiration(uiplusToken, mainWindow).catch((error) =>
+    void checkTokenExpiration(mainWindow).catch((error) =>
       console.error("[Auth] token expiration check failed", error),
     )
   }, tokenExpirationInterval)
-  void checkTokenExpiration(uiplusToken, mainWindow).catch((error) =>
-    console.error("[Auth] token expiration check failed", error),
-  )
 }
 
 export async function checkAuthOnStartup(mainWindow: BrowserWindow) {
@@ -216,31 +198,24 @@ export async function checkAuthOnStartup(mainWindow: BrowserWindow) {
     return { loginRequired: true, message: "请先登录" }
   }
 
-  const loginTime = await checkLoginTimeExpiration(mainWindow)
-  if (loginTime.expired) {
+  const loginTimestamp = Number(await mainWindow.webContents.executeJavaScript('localStorage.getItem("loginTimestamp")'))
+  if (!Number.isSafeInteger(loginTimestamp) || loginTimestamp <= 0) {
     stopTokenExpirationCheck()
     stopTokenRefresh()
     return { loginRequired: true, message: "登录已过期，请重新登录" }
   }
-  if (loginTime.warning) {
-    loginExpiringSent = true
-    mainWindow.webContents.send("auth:login-expiring", { message: "登录即将到期，请尽快重新登录" })
-  }
-
-  const response = await net.fetch(authUrl("tokenExpiration"), {
-    headers: { accept: "application/json", uiplustoken: token },
-  })
-  const result = await response.json() as unknown
-  if (!response.ok || responseCode(result) === 400 || (isRecord(result) && result.success === false)) {
+  const message = await tokenExpirationMessage(token)
+  if (message) {
     stopTokenExpirationCheck()
     stopTokenRefresh()
-    return { loginRequired: true, message: responseMessage(result) ?? "登录已过期，请重新登录" }
+    return { loginRequired: true, message }
   }
 
   const refresh = await net.fetch(authUrl("tokenRefresh"), {
     headers: { accept: "application/json", uiplustoken: token },
-  })
-  const activeToken = refresh.headers.get("uiplustoken") ?? token
+    signal: AbortSignal.timeout(8_000),
+  }).catch(() => undefined)
+  const activeToken = refresh?.ok ? (refresh.headers.get("uiplustoken") ?? token) : token
   if (activeToken !== token) mainWindow.webContents.send("auth:token-refreshed", { uiplusToken: activeToken })
   startTokenExpirationCheck(activeToken, mainWindow)
   startTokenRefresh(activeToken, mainWindow)
