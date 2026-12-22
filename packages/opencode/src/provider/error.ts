@@ -52,21 +52,20 @@ export type ResponseDiagnosticContext = {
   recoveryDecision?: string
 }
 
-const responseFailureMessage = (category: ResponseFailureCategory) => {
-  switch (category) {
-    case "empty_response":
-      return "模型服务未返回有效内容，请重试或切换模型。"
-    case "connection_reset":
-      return "模型服务连接中断，请稍后重试。"
-    case "client_stream":
-      return "模型响应读取失败，请重试。若持续出现，请反馈问题。"
-    default:
-      return "模型响应处理失败，请重试或切换模型。"
+/**
+ * Keep the upstream/provider text intact. For the AI SDK's generic wrapper
+ * message, surface the real underlying cause text instead of inventing a
+ * user-facing translation.
+ */
+export function responseFailureUserMessage(error: unknown, fallback?: string) {
+  try {
+    const extracted = ModelStatusClassify.extract(error)
+    if (extracted.message && extracted.message !== RESPONSE_PROCESSING_FAILURE_MESSAGE) return extracted.message
+    if (extracted.cause?.message) return extracted.cause.message
+    return fallback ?? extracted.message ?? "Unknown error"
+  } catch {
+    return fallback ?? "Unknown error"
   }
-}
-
-export function responseFailureUserMessage(category: ResponseFailureCategory) {
-  return responseFailureMessage(category)
 }
 
 export function isResponseFailureRecoverable(category: ResponseFailureCategory) {
@@ -315,6 +314,13 @@ function isOverflow(message: string) {
 function message(providerID: ProviderID, e: APICallError) {
   return iife(() => {
     const msg = e.message
+    if (e.responseBody) {
+      const body = json(e.responseBody)
+      const errMsg = body?.error?.message ?? body?.message ?? body?.error
+      if (typeof errMsg === "string" && errMsg.trim()) return errMsg
+      if (/^\s*<!doctype|^\s*<html/i.test(e.responseBody)) return e.responseBody
+    }
+
     if (msg === "") {
       if (e.responseBody) return e.responseBody
       if (e.statusCode) {
@@ -324,32 +330,9 @@ function message(providerID: ProviderID, e: APICallError) {
       return "Unknown error"
     }
 
-    if (!e.responseBody || (e.statusCode && msg !== STATUS_CODES[e.statusCode])) {
-      return msg
-    }
-
-    try {
-      const body = JSON.parse(e.responseBody)
-      // try to extract common error message fields
-      const errMsg = body.message || body.error || body.error?.message
-      if (errMsg && typeof errMsg === "string") {
-        return `${msg}: ${errMsg}`
-      }
-    } catch {}
-
-    // If responseBody is HTML (e.g. from a gateway or proxy error page),
-    // provide a human-readable message instead of dumping raw markup
-    if (/^\s*<!doctype|^\s*<html/i.test(e.responseBody)) {
-      if (e.statusCode === 401) {
-        return "Unauthorized: request was blocked by a gateway or proxy. Your authentication token may be missing or expired — try running `opencode auth login <your provider URL>` to re-authenticate."
-      }
-      if (e.statusCode === 403) {
-        return "Forbidden: request was blocked by a gateway or proxy. You may not have permission to access this resource — check your account and provider settings."
-      }
-      return msg
-    }
-
-    return `${msg}: ${e.responseBody}`
+    if (!e.responseBody) return msg
+    if (e.statusCode && msg === STATUS_CODES[e.statusCode]) return e.responseBody
+    return msg
   }).trim()
 }
 
@@ -389,6 +372,10 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
 
   const responseBody = JSON.stringify(body)
   if (body.type !== "error") return
+  const upstream =
+    (typeof body?.error?.message === "string" && body.error.message.length > 0 && body.error.message) ||
+    (typeof body?.message === "string" && body.message.length > 0 && body.message) ||
+    undefined
 
   if (typeof body?.error?.message === "string" && isOverflow(body.error.message)) {
     return {
@@ -402,27 +389,27 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
     case "context_length_exceeded":
       return {
         type: "context_overflow",
-        message: "Input exceeds context window of this model",
+        message: upstream ?? "Input exceeds context window of this model",
         responseBody,
       }
     case "insufficient_quota":
       return {
         type: "api_error",
-        message: "Quota exceeded. Check your plan and billing details.",
+        message: upstream ?? "Quota exceeded. Check your plan and billing details.",
         isRetryable: false,
         responseBody,
       }
     case "usage_not_included":
       return {
         type: "api_error",
-        message: "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.",
+        message: upstream ?? "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.",
         isRetryable: false,
         responseBody,
       }
     case "invalid_prompt":
       return {
         type: "api_error",
-        message: typeof body?.error?.message === "string" ? body?.error?.message : "Invalid prompt.",
+        message: upstream ?? "Invalid prompt.",
         isRetryable: false,
         responseBody,
       }
@@ -430,7 +417,7 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
     case "server_error":
       return {
         type: "api_error",
-        message: typeof body?.error?.message === "string" ? body?.error?.message : "Server error.",
+        message: upstream ?? "Server error.",
         isRetryable: true,
         responseBody,
       }
@@ -472,7 +459,7 @@ export function parseAPICallError(input: { providerID: ProviderID; error: APICal
     }
     return {
       type: "api_error",
-      message: responseFailureMessage(failure.category),
+      message: responseFailureUserMessage(input.error, m),
       statusCode: input.error.statusCode,
       isRetryable: isResponseFailureRecoverable(failure.category),
       responseHeaders: input.error.responseHeaders,

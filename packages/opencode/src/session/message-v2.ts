@@ -1458,7 +1458,7 @@ export function fromError(
       const failure = ProviderError.responseProcessingFailure(e)!
       return new APIError(
         {
-          message: ProviderError.responseFailureUserMessage(failure.category),
+          message: ProviderError.responseFailureUserMessage(e),
           isRetryable: ProviderError.isResponseFailureRecoverable(failure.category),
           metadata: ProviderError.responseFailureMetadata(e),
         },

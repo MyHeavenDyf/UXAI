@@ -97,11 +97,11 @@ describe("ProviderError response-processing diagnostics", () => {
     )
   })
 
-  test("keeps the original status and gives only the user-facing message for each failure category", () => {
+  test("keeps the original status and surfaces the raw upstream or cause message", () => {
     const empty = converted(new EmptyResponseBodyError())
     if (!MessageV2.APIError.isInstance(empty)) throw new Error("expected APIError")
     expect(empty.data).toMatchObject({
-      message: "模型服务未返回有效内容，请重试或切换模型。",
+      message: "Empty response body",
       statusCode: 200,
       isRetryable: true,
       metadata: {
@@ -115,12 +115,13 @@ describe("ProviderError response-processing diagnostics", () => {
     const noContent = converted(undefined, 204)
     if (!MessageV2.APIError.isInstance(noContent)) throw new Error("expected APIError")
     expect(noContent.data.statusCode).toBe(204)
+    expect(noContent.data.message).toBe("Failed to process successful response")
     expect(noContent.data.isRetryable).toBe(true)
     expect(noContent.data.metadata?.failureCategory).toBe("empty_response")
 
     const reset = converted(codedError("socket closed", "ECONNRESET"))
     if (!MessageV2.APIError.isInstance(reset)) throw new Error("expected APIError")
-    expect(reset.data.message).toBe("模型服务连接中断，请稍后重试。")
+    expect(reset.data.message).toBe("socket closed")
     expect(reset.data.isRetryable).toBe(true)
     expect(reset.data.metadata).toMatchObject({
       failureCategory: "connection_reset",
@@ -130,7 +131,7 @@ describe("ProviderError response-processing diagnostics", () => {
     const locked = converted(new TypeError("ReadableStream is locked"))
     if (!MessageV2.APIError.isInstance(locked)) throw new Error("expected APIError")
     expect(locked.data).toMatchObject({
-      message: "模型响应读取失败，请重试。若持续出现，请反馈问题。",
+      message: "ReadableStream is locked",
       isRetryable: false,
       metadata: { failureCategory: "client_stream" },
     })
@@ -138,29 +139,81 @@ describe("ProviderError response-processing diagnostics", () => {
 
     const pipe = converted(new TypeError("Cannot read properties of undefined (reading 'pipeThrough')"))
     if (!MessageV2.APIError.isInstance(pipe)) throw new Error("expected APIError")
-    expect(pipe.data.message).toBe("模型响应处理失败，请重试或切换模型。")
+    expect(pipe.data.message).toBe("Cannot read properties of undefined (reading 'pipeThrough')")
     expect(pipe.data.isRetryable).toBe(false)
     expect(pipe.data.metadata?.failureCategory).toBe("sdk_error")
     expect(SessionRetry.retryable(pipe, "test")).toBeUndefined()
 
     const unknown = converted(new Error("unclassified"))
     if (!MessageV2.APIError.isInstance(unknown)) throw new Error("expected APIError")
-    expect(unknown.data.message).toBe("模型响应处理失败，请重试或切换模型。")
+    expect(unknown.data.message).toBe("unclassified")
     expect(unknown.data.isRetryable).toBe(false)
     expect(unknown.data.metadata?.failureCategory).toBe("unknown")
     expect(SessionRetry.retryable(unknown, "test")).toBeUndefined()
   })
 
+  test("keeps provider gateway error messages verbatim", () => {
+    const jsonError = new APICallError({
+      message: "Bad Request",
+      url: "https://example.test/v1/chat/completions",
+      requestBodyValues: {},
+      statusCode: 400,
+      responseHeaders: { "content-type": "application/json" },
+      responseBody: JSON.stringify({ error: { message: "gateway detail message" } }),
+      isRetryable: false,
+    })
+    expect(ProviderError.parseAPICallError({ providerID, error: jsonError })).toMatchObject({
+      type: "api_error",
+      message: "gateway detail message",
+    })
+
+    const htmlError = new APICallError({
+      message: "Unauthorized",
+      url: "https://example.test/v1/chat/completions",
+      requestBodyValues: {},
+      statusCode: 401,
+      responseHeaders: { "content-type": "text/html" },
+      responseBody: "<html><body>blocked by gateway</body></html>",
+      isRetryable: false,
+    })
+    expect(ProviderError.parseAPICallError({ providerID, error: htmlError })).toMatchObject({
+      type: "api_error",
+      message: "<html><body>blocked by gateway</body></html>",
+    })
+  })
+
+  test("keeps gateway messages for known stream error codes", () => {
+    const quota = MessageV2.fromError(
+      {
+        type: "error",
+        error: { code: "insufficient_quota", message: "gateway quota message" },
+      },
+      { providerID },
+    )
+    if (!MessageV2.APIError.isInstance(quota)) throw new Error("expected APIError")
+    expect(quota.data.message).toBe("gateway quota message")
+
+    const context = MessageV2.fromError(
+      {
+        type: "error",
+        error: { code: "context_length_exceeded", message: "gateway context message" },
+      },
+      { providerID },
+    )
+    if (!MessageV2.ContextOverflowError.isInstance(context)) throw new Error("expected ContextOverflowError")
+    expect(context.data.message).toBe("gateway context message")
+  })
+
   test("converts direct empty-body and client-stream errors without an API wrapper", () => {
     const empty = MessageV2.fromError(new EmptyResponseBodyError(), { providerID })
     if (!MessageV2.APIError.isInstance(empty)) throw new Error("expected APIError")
-    expect(empty.data.message).toBe("模型服务未返回有效内容，请重试或切换模型。")
+    expect(empty.data.message).toBe("Empty response body")
     expect(empty.data.isRetryable).toBe(true)
     expect(empty.data.metadata?.failureCategory).toBe("empty_response")
 
     const locked = MessageV2.fromError(new TypeError("ReadableStream is locked"), { providerID })
     if (!MessageV2.APIError.isInstance(locked)) throw new Error("expected APIError")
-    expect(locked.data.message).toBe("模型响应读取失败，请重试。若持续出现，请反馈问题。")
+    expect(locked.data.message).toBe("ReadableStream is locked")
     expect(locked.data.isRetryable).toBe(false)
     expect(locked.data.metadata?.failureCategory).toBe("client_stream")
   })
@@ -174,7 +227,7 @@ describe("ProviderError response-processing diagnostics", () => {
       causeMessage: "wrapper",
       causeName: "Error",
     })
-    expect(SessionRetry.retryable(reset, "test")).toEqual({ message: "模型服务连接中断，请稍后重试。" })
+    expect(SessionRetry.retryable(reset, "test")).toEqual({ message: "wrapper" })
 
     const cycle = new Error("cycle")
     cycle.cause = cycle

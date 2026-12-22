@@ -34,7 +34,6 @@ import { ModelRouting } from "./model-routing"
 import { ProviderError } from "@/provider/error"
 import { StreamIncomplete } from "./stream-incomplete"
 import { isOffVariant, resolveAutoVariant } from "./model-variant"
-import { modelsApiGeneration } from "@/plugin/model-headers"
 
 const log = Log.create({ service: "llm" })
 export const OUTPUT_TOKEN_MAX = ProviderTransform.OUTPUT_TOKEN_MAX
@@ -834,22 +833,18 @@ const live: Layer.Layer<
                   const release = ModelStatus.acquireRouting(selected.key, ctx)
                   if (!release) return Stream.fail(new Error("Auto 候选模型暂不可用，请重试或手动选择模型"))
                   attempted.add(selected.key)
-                  const generation = modelsApiGeneration()
                   const ctrl = new AbortController()
+                  // In-flight Auto generation must not be cancelled by catalog or
+                  // credential changes. New selections validate the latest
+                  // catalog/auth state; the current request is allowed to finish.
                   const watchdog = new ModelRouting.Watchdog(
                     Math.min(timeout, budget - spent),
                     ctrl,
-                    () => modelsApiGeneration() === generation,
+                    () => true,
                     selected.scope,
                     undefined,
                     timeout,
                   )
-                  const off = Bus.subscribe(Provider.Event.Updated, () =>
-                    ctrl.abort(new Error("模型目录已变更，请重试")),
-                  )
-                  const offAuth = Auth.onChange((providerID) => {
-                    if (providerID === selected.model.providerID) ctrl.abort(new Error("模型凭证已变更，请重试"))
-                  })
                   const started = performance.now()
                   const effectiveVariant = resolveAutoVariant(selected.model, input.user.model.variant)
                   if (isOffVariant(input.user.model.variant) && effectiveVariant === undefined && selected.model.capabilities.reasoning) {
@@ -901,8 +896,6 @@ const live: Layer.Layer<
                       Effect.sync(() => {
                         ctrl.abort()
                         watchdog.dispose()
-                        off()
-                        offAuth()
                         release()
                       }).pipe(Effect.andThen(recovery ? Fiber.interrupt(recovery) : Effect.void)),
                     ),

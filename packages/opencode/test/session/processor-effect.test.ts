@@ -1641,7 +1641,7 @@ it.live("empty successful responses only get one extra manual retry and keep the
         expect(yield* llm.calls).toBe(2)
         const error = handle.message.error?.data as Record<string, any> | undefined
         expect(handle.message.error?.name).toBe("APIError")
-        expect(error?.message).toBe("模型服务未返回有效内容，请重试或切换模型。")
+        expect(error?.message).toBe("Empty response body")
         expect(error?.statusCode).toBe(204)
         expect(error?.metadata?.failureCategory).toBe("empty_response")
       }),

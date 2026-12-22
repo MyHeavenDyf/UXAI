@@ -19,6 +19,7 @@ import { Auth } from "../../src/auth"
 import { ModelRouting } from "../../src/session/model-routing"
 import { ModelStatus } from "../../src/model-status/manager"
 import { Global } from "@opencode-ai/core/global"
+import { Bus } from "../../src/bus"
 
 const runtime = makeRuntime(LLM.Service, LLM.defaultLayer)
 const state = {
@@ -361,6 +362,53 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       true,
     )
   })
+  test("in-flight Auto generation is not cancelled by catalog or credential updates", async () => {
+    let release!: () => void
+    let started!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const ready = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    state.handler = () => {
+      started()
+      const encoder = new TextEncoder()
+      return new Response(
+        new ReadableStream({
+          async start(controller) {
+            controller.enqueue(encoder.encode(chunk({ role: "assistant" }) + chunk({ content: "kept" })))
+            await gate
+            controller.enqueue(encoder.encode(chunk({}, "stop") + "data: [DONE]\n\n"))
+            controller.close()
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    }
+    try {
+      await project(async (input) => {
+        const pending = drain(input)
+        await ready
+        await Bus.publish(Provider.Event.Updated, {})
+        configureModelsApi({
+          source: "http",
+          url: `${state.server!.url.origin}/catalog`,
+          token: "changed-in-flight",
+        })
+        release()
+        const exit = await pending
+        expect(Exit.isSuccess(exit)).toBe(true)
+        if (!Exit.isSuccess(exit)) return
+        expect(Array.from(exit.value).some((event) => event.type === "text-delta" && event.text === "kept")).toBe(true)
+        expect(state.sends).toEqual(["a"])
+      })
+    } finally {
+      release()
+      configureModelsApi({ source: "local" })
+    }
+  })
+
   test("503 selects another approved model, without SDK retries or auto on the wire", async () => {
     state.handler = (model) => (model === "a" ? failure() : success())
     await project(async (input) => {
@@ -1061,27 +1109,49 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(state.sends.sort()).toEqual(["a", "b"])
     })
   })
-  test("credential revocation aborts the active stream and blocks stale cached credentials", async () => {
+  test("credential revocation blocks next selection but does not cancel the active stream", async () => {
+    let release = () => {}
     let ready = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
     const dispatched = new Promise<void>((resolve) => {
       ready = resolve
     })
     state.handler = () => {
       ready()
-      return new Response(new ReadableStream({ start() {} }), { headers: { "content-type": "text/event-stream" } })
-    }
-    await project(async (input) => {
-      const first = drain(input)
-      await dispatched
-      await AppRuntime.runPromise(
-        Effect.gen(function* () {
-          yield* (yield* Auth.Service).remove("routing")
+      const encoder = new TextEncoder()
+      return new Response(
+        new ReadableStream({
+          async start(controller) {
+            await gate
+            controller.enqueue(encoder.encode(chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n"))
+            controller.close()
+          },
         }),
+        { headers: { "content-type": "text/event-stream" } },
       )
-      expect(Exit.isFailure(await first)).toBe(true)
-      expect(Exit.isFailure(await drain(input))).toBe(true)
-      expect(state.sends).toEqual(["a"])
-    })
+    }
+    try {
+      await project(async (input) => {
+        const first = drain(input)
+        await dispatched
+        await AppRuntime.runPromise(
+          Effect.gen(function* () {
+            yield* (yield* Auth.Service).remove("routing")
+          }),
+        )
+        release()
+        const exit = await first
+        expect(Exit.isSuccess(exit)).toBe(true)
+        if (Exit.isSuccess(exit))
+          expect(Array.from(exit.value).some((event) => event.type === "text-delta" && event.text === "ok")).toBe(true)
+        expect(Exit.isFailure(await drain(input))).toBe(true)
+        expect(state.sends).toEqual(["a"])
+      })
+    } finally {
+      release()
+    }
   })
   test("failover disabled still selects automatically and sends exactly once", async () => {
     state.handler = () => failure()

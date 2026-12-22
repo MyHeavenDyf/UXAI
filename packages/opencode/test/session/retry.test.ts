@@ -151,7 +151,7 @@ describe("session.retry.delay", () => {
       let attempts = 0
       const error = MessageV2.APIError.Schema.parse(
         new MessageV2.APIError({
-          message: "模型服务未返回有效内容，请重试或切换模型。",
+          message: "Empty response body",
           isRetryable: true,
           metadata: { failureCategory: "empty_response" },
         }).toObject(),
@@ -211,18 +211,18 @@ describe("session.retry.retryable", () => {
   test("retries an empty successful response but not client stream failures", () => {
     const empty = MessageV2.APIError.Schema.parse(
       new MessageV2.APIError({
-        message: "模型服务未返回有效内容，请重试或切换模型。",
+        message: "Empty response body",
         isRetryable: true,
         metadata: { failureCategory: "empty_response" },
       }).toObject(),
     )
     expect(SessionRetry.retryable(empty, retryProvider)).toEqual({
-      message: "模型服务未返回有效内容，请重试或切换模型。",
+      message: "Empty response body",
     })
     for (const failureCategory of ["client_stream", "sdk_error", "unknown"]) {
       const blocked = MessageV2.APIError.Schema.parse(
         new MessageV2.APIError({
-          message: "模型响应处理失败，请重试或切换模型。",
+          message: "response processing failed",
           isRetryable: true,
           metadata: { failureCategory },
         }).toObject(),
