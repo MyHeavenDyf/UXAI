@@ -86,9 +86,15 @@ export function affectsAuthorization(input: {
 // In-memory credential revisions for consumers that must invalidate authorization immediately.
 const revisions = new Map<string, number>()
 let revisionCounter = 0
+// Same-account OAuth token rotation updates `revision` (for scope digests) but not
+// `authorizationRevision`: routing must keep the provider in the candidate snapshot.
+const authorizationRevisions = new Map<string, number>()
+let authorizationCounter = 0
 const listeners = new Set<(providerID: string, change: Change) => void>()
 export const revision = (providerID: string) => revisions.get(providerID) ?? 0
 export const generation = () => revisionCounter
+export const authorizationRevision = (providerID: string) => authorizationRevisions.get(providerID) ?? 0
+export const authorizationGeneration = () => authorizationCounter
 export function onChange(listener: (providerID: string, change: Change) => void) {
   listeners.add(listener)
   return () => {
@@ -97,6 +103,10 @@ export function onChange(listener: (providerID: string, change: Change) => void)
 }
 function changed(providerID: string, change: Change) {
   revisions.set(providerID, ++revisionCounter)
+  if (invalidatesAuthorization(change)) {
+    const revision = ++authorizationCounter
+    authorizationRevisions.set(providerID, revision)
+  }
   listeners.forEach((listener) => listener(providerID, change))
 }
 

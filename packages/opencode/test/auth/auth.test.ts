@@ -84,6 +84,36 @@ describe("Auth", () => {
     ),
   )
 
+  it.live("keeps authorization revisions stable across same-account OAuth rotation", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const auth = yield* Auth.Service
+        const initial = {
+          type: "oauth" as const,
+          refresh: "refresh-1",
+          access: "access-1",
+          expires: 123,
+          accountId: "account-a",
+          enterpriseUrl: "https://example.com",
+        }
+        const rotated = { ...initial, refresh: "refresh-2", access: "access-2" }
+        yield* auth.set("stable-rotation", initial)
+        const initialRevision = Auth.authorizationRevision("stable-rotation")
+        const initialGeneration = Auth.authorizationGeneration()
+        yield* auth.set("stable-rotation", rotated)
+        expect(Auth.authorizationRevision("stable-rotation")).toBe(initialRevision)
+        expect(Auth.authorizationGeneration()).toBe(initialGeneration)
+        expect(Auth.revision("stable-rotation")).toBeGreaterThan(0)
+        yield* auth.set("stable-rotation", { ...rotated, accountId: "account-b" })
+        expect(Auth.authorizationRevision("stable-rotation")).toBeGreaterThan(initialRevision)
+        expect(Auth.authorizationGeneration()).toBeGreaterThan(initialGeneration)
+        const switched = Auth.authorizationRevision("stable-rotation")
+        yield* auth.remove("stable-rotation")
+        expect(Auth.authorizationRevision("stable-rotation")).toBeGreaterThan(switched)
+      }),
+    ),
+  )
+
   it.live("reports credential changes and recognizes same-account OAuth rotation", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {

@@ -1591,7 +1591,7 @@ const layer: Layer.Layer<
 
     const state = yield* InstanceState.make<State>(() =>
       Effect.gen(function* () {
-        const authGeneration = Auth.generation()
+        const authGeneration = Auth.authorizationGeneration()
         using _ = log.time("state")
         const bridge = yield* EffectBridge.make()
         const cfg = yield* config.get()
@@ -2840,7 +2840,7 @@ const layer: Layer.Layer<
         (current.remoteCatalogGeneration === modelsApiGeneration() ? current.remoteCatalog : undefined)
       const models = Object.values(current.providers).flatMap((info) => {
         if (typeof info.options.fetch === "function") return []
-        if (Auth.revision(info.id) > current.authGeneration) return []
+        if (Auth.authorizationRevision(info.id) > current.authGeneration) return []
         if (cfg.disabled_providers?.includes(info.id)) return []
         if (cfg.enabled_providers && !cfg.enabled_providers.includes(info.id)) return []
         // Reuse the accepted Provider catalog across refresh TTLs, but never across account/config generations.
