@@ -2,7 +2,7 @@ import { Button } from "@opencode-ai/ui/button"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { showToast } from "@opencode-ai/ui/toast"
-import { createSignal, onCleanup, onMount, Show } from "solid-js"
+import { createSignal, onCleanup, onMount } from "solid-js"
 import { fetchModelsApi, modelsApiToken, modelsApiUrl, publishModelsApi } from "@/network/models-api"
 import { reauthDeadline, reauthHours } from "@/network/reauth-policy"
 import { useGlobalSDK } from "@/context/global-sdk"
@@ -28,10 +28,8 @@ function loginApi() {
   return (window as unknown as { api?: Partial<LoginApi> }).api
 }
 
-export function DialogLogin(props: { initialError?: string; onLogin: () => void }) {
-  const [status, setStatus] = createSignal<"idle" | "logging-in" | "success" | "error">(
-    props.initialError ? "error" : "idle",
-  )
+export function DialogLogin(props: { onLogin: () => void }) {
+  const [status, setStatus] = createSignal<"idle" | "logging-in" | "error">("idle")
 
   onMount(() => {
     if (!loginRequired) return
@@ -39,7 +37,7 @@ export function DialogLogin(props: { initialError?: string; onLogin: () => void 
     const cleanups = [
       api?.onLoginSuccess?.((data) => {
         syncAuthFromLoginSuccess(data.uiplusToken, data.cookie, data.userInfo)
-        setStatus("success")
+        setStatus("idle")
         notifyStudioLoginSuccess()
         props.onLogin()
       }),
@@ -77,19 +75,14 @@ export function DialogLogin(props: { initialError?: string; onLogin: () => void 
         </div>
 
         <div class="login-dialog-actions">
-          <Show when={props.initialError && status() === "error"}>
-            <p role="alert">{props.initialError}</p>
-          </Show>
-          <Show when={status() !== "success"}>
-            <Button
-              class="login-dialog-primary"
-              variant="primary"
-              onClick={handleLogin}
-              disabled={status() === "logging-in"}
-            >
-              {status() === "logging-in" ? "登录中…" : "登录"}
-            </Button>
-          </Show>
+          <Button
+            class="login-dialog-primary"
+            variant="primary"
+            onClick={handleLogin}
+            disabled={status() === "logging-in"}
+          >
+            {status() === "logging-in" ? "登录中…" : "登录"}
+          </Button>
         </div>
       </div>
     </Dialog>
@@ -115,6 +108,7 @@ export function LoginController() {
     let failures = 0
     let nextPoll: ReturnType<typeof setTimeout> | undefined
     let removeDismissBlocker: (() => void) | undefined
+    let loginDialogID: string | undefined
     const stopPolicy = () => {
       revision++
       deadline = undefined
@@ -123,7 +117,9 @@ export function LoginController() {
       if (nextPoll) clearTimeout(nextPoll)
       nextPoll = undefined
     }
-    const showLocked = (element: () => ReturnType<typeof DialogLogin>, onClose: () => void) => {
+    const showLocked = () => {
+      if (loginDialogID && dialog.active?.id === loginDialogID) return
+      if (dialog.active?.dismissible === false) return
       removeDismissBlocker?.()
       const blockEscape = (event: KeyboardEvent) => {
         if (event.key !== "Escape") return
@@ -146,26 +142,28 @@ export function LoginController() {
       window.addEventListener("pointerdown", blockOutsideClick, true)
       window.addEventListener("click", blockOutsideClick, true)
       removeDismissBlocker = cleanup
-      dialog.show(element, () => {
+      dialog.show(() => <DialogLogin onLogin={() => {
+        if (loginDialogID && dialog.active?.id === loginDialogID) dialog.close()
+        startCheck(false)
+      }} />, () => {
         cleanup()
-        onClose()
+        loginDialogID = undefined
+        void api.cancelLogin?.()
       })
+      loginDialogID = dialog.active?.id
     }
-    const open = (message?: string) => {
+    const open = () => {
       stopPolicy()
-      showLocked(
-        () => <DialogLogin initialError={message} onLogin={() => startCheck(false)} />,
-        () => void api.cancelLogin?.(),
-      )
+      showLocked()
     }
-    const expire = (message: string) => {
+    const expire = () => {
       clearAuth()
-      open(message)
+      open()
     }
     const checkDeadline = () => {
       if (deadline === undefined || !modelsApiToken()) return
       const remaining = deadline - Date.now()
-      if (remaining <= 0) return expire("登录已过期，请重新登录")
+      if (remaining <= 0) return expire()
       if (remaining <= (fast ? 3_000 : 3_600_000) && !warningSent) {
         warningSent = true
         showToast({ title: "登录即将到期，请尽快重新登录" })
@@ -217,8 +215,6 @@ export function LoginController() {
       const ids = Object.entries(catalog).flatMap(([id, provider]) => provider?.reauth_after_hours ? [id] : [])
       const health = await readHealth(initial, ids)
       if (expected !== revision || lifecycle.signal.aborted || !modelsApiToken()) return false
-      // 运行中探测服务故障时保留已确认的策略，下轮重试。
-      if (health === undefined && !initial) throw new Error("暂时无法读取模型健康状态")
       const computed = reauthDeadline(loginTimestamp, reauthHours(catalog, health ?? []), hourMs)
       if (computed !== deadline) warningSent = false
       deadline = computed
@@ -246,35 +242,29 @@ export function LoginController() {
     function startCheck(validateToken: boolean) {
       stopPolicy()
       const expected = revision
-      const [error, setError] = createSignal<string>()
-      showLocked(() => (
-        <Dialog title="正在检查登录状态" action={<span />}>
-          <div class="flex flex-col gap-3 p-4">
-            <Show when={error()} fallback={<p>正在验证登录并获取远端模型目录…</p>}>
-              <p role="alert">{error()}</p>
-              <Button variant="primary" onClick={() => startCheck(validateToken)}>重试</Button>
-            </Show>
-          </div>
-        </Dialog>
-      ), () => {})
-      void (async () => {
+      void checkStartup(validateToken, expected, 0)
+    }
+    async function checkStartup(validateToken: boolean, expected: number, attempt: number) {
+      try {
         if (validateToken) {
           const state = await api?.checkAuthReady?.()
           if (expected !== revision || lifecycle.signal.aborted) return
-          if (state?.loginRequired) return expire(state.message ?? "请先登录")
+          if (state?.loginRequired) return expire()
         }
         const loginTimestamp = Number(localStorage.getItem("loginTimestamp"))
-        if (!modelsApiToken() || !Number.isSafeInteger(loginTimestamp) || loginTimestamp <= 0) return expire("请先登录")
+        if (!modelsApiToken() || !Number.isSafeInteger(loginTimestamp) || loginTimestamp <= 0) return expire()
         if (!await updatePolicy(true, expected, loginTimestamp)) return
-        // 主动关闭成功页时不取消新启动的轮询。
-        removeDismissBlocker?.()
-        dialog.close()
         schedulePoll(expected, loginTimestamp)
-      })().catch((reason) => {
+      } catch (reason) {
         if (expected !== revision || lifecycle.signal.aborted) return
         console.warn("[AuthLogin] startup check failed", reason)
-        setError("无法完成登录检查，请检查网络后重试")
-      })
+        const delay = Math.min(2_000 * 2 ** attempt, 60_000)
+        nextPoll = setTimeout(() => {
+          nextPoll = undefined
+          if (expected !== revision || lifecycle.signal.aborted) return
+          void checkStartup(validateToken, expected, attempt + 1)
+        }, delay)
+      }
     }
     const launcher = () => open()
     window.openLogin = launcher
@@ -283,9 +273,7 @@ export function LoginController() {
       api?.onTokenRefreshed?.(({ uiplusToken }) => {
         if (uiplusToken) setAuth({ token: uiplusToken })
       }),
-      api?.onTokenExpired?.(({ message }) => {
-        expire(message)
-      }),
+      api?.onTokenExpired?.(expire),
       api?.onLoginExpiring?.(({ message }) => showToast({ title: message })),
     ].filter((cleanup): cleanup is () => void => !!cleanup)
 

@@ -14,10 +14,11 @@ export function reauthHours(
     const models = Array.isArray(provider?.models)
       ? provider.models.flatMap((model) => model.id ? [model.id] : [])
       : Object.entries(provider?.models ?? {}).map(([key, model]) => model.id || key)
+    const observed = statuses.filter((status) => status.providerId === id && models.includes(status.modelId))
+    // 下拉框将缺少状态记录的模型也显示为灰色。
+    if (!observed.some((status) => status.availability !== "unknown")) return []
     const evidence = blocked.filter((status) => status.providerId === id)
-    const provenAvailable = statuses.some((status) =>
-      status.providerId === id && models.includes(status.modelId) && status.availability === "available",
-    )
+    const provenAvailable = observed.some((status) => status.availability === "available")
     if (!provenAvailable && evidence.some((status) => providerBlocked.has(status.reasonCode ?? ""))) return []
     if (models.length && models.every((model) =>
       evidence.some((status) => status.modelId === model && modelBlocked.has(status.reasonCode ?? "")),
