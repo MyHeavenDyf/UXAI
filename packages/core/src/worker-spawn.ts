@@ -18,7 +18,13 @@ import * as Log from "@opencode-ai/core/util/log"
 
 const log = Log.create({ service: "worker-spawn" })
 
-export const workerSpawnEnabled = () => process.env.OPENCODE_WORKER_SPAWN === "1"
+// 默认仅 Windows 开启:CreateProcess 被杀毒拦截 4-17s 是 win32 特有类
+// (DOMINANT 频次栈实证);macOS/Linux 走直连保持全绿。已知代价:Windows 上
+// shell 工具约 10% 概率丢一次输出(effect 管线交付与 close 的残余竞态,见
+// cross-spawn-spawner 注释)——相对 4-17s 冻结是正确取舍,模型可重跑命令。
+// 残余竞态根除后翻全平台默认。OPENCODE_WORKER_SPAWN=0 全平台逃生。
+export const workerSpawnEnabled = () =>
+  process.env.OPENCODE_WORKER_SPAWN !== "0" && process.platform === "win32"
 
 // worker 线程代码必须是自包含字符串:eval 模式下 require 解析不到打包产物,
 // 只能用 node 内建。行为镜像 cross-spawn 的 spawn:cp.spawn(已解析的命令) +
