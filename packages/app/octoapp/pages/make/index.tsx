@@ -44,6 +44,7 @@ import {
   onMount,
   Show,
   Suspense,
+  untrack,
   type JSX,
 } from "solid-js"
 import { tracker } from "@/utils/tracker"
@@ -1555,7 +1556,12 @@ const sessionMessagesLoaded = createMemo(() => {
   //  - 失败清理 in-flight 与 loaded 标记，允许重试
   function syncChildSessionOnce(id: string, source: string) {
     if (!id) return Promise.resolve(false)
-    if (loadedChildSessions.has(id)) return Promise.resolve(true)
+    // 已标记加载但消息缓存已被 LRU 驱逐(message[id] === undefined):标记失效并重拉——
+    // 否则该子会话的轮次会从时间线永久消失
+    if (loadedChildSessions.has(id)) {
+      if (sync.data.message?.[id] !== undefined) return Promise.resolve(true)
+      loadedChildSessions.delete(id)
+    }
     const pending = childSyncInflight.get(id)
     if (pending) return pending
     const promise = sync.session.sync(id, { limit: MAKE_INITIAL_MESSAGE_PAGE }).then(
@@ -1582,8 +1588,10 @@ const sessionMessagesLoaded = createMemo(() => {
   // 统一子 session 恢复入口：一次 session.children 查询后分组、校验并同步。
   // 归档/不可见 agent 由 selectRestorableChildren 过滤；并发以同一 key 合并。
   const childSessionRestorer = createChildSessionRestorer()
-  const restoreChildSessionsFor = (sid: string) =>
-    childSessionRestorer(`${sdk.directory}\n${sid}`, {
+  const restoreChildSessionsFor = (sid: string) => {
+    const discovered: RestorableChildSession[] = []
+    let discoveredFlush: undefined | (() => void)
+    return childSessionRestorer(`${sdk.directory}\n${sid}`, {
       sessionID: sid,
       fetchChildren: async (sessionID) => {
         const result = await sdk.client.session.children({ sessionID })
@@ -1596,20 +1604,39 @@ const sessionMessagesLoaded = createMemo(() => {
       onDiscovered: (child) => {
         if (params.id !== sid) return
         if (!VISIBLE_CHILD_AGENTS.has(child.agent ?? "")) return
-        setChildSessionIDs((prev) => {
-          const next = new Set(prev)
-          next.add(child.id)
-          return next
-        })
-        if (child.agent === "octo_make_plan") {
-          setPlanChildSessionIDs((prev) => {
+        discovered.push(child)
+        if (discoveredFlush !== undefined) return
+        discoveredFlush = () => {
+          discoveredFlush = undefined
+          const batch = discovered.splice(0)
+          if (params.id !== sid) return
+          setChildSessionIDs((prev) => {
+            let changed = false
             const next = new Set(prev)
-            next.add(child.id)
-            return next
+            for (const item of batch) {
+              if (next.has(item.id)) continue
+              next.add(item.id)
+              changed = true
+            }
+            return changed ? next : prev
+          })
+          const plans = batch.filter((item) => item.agent === "octo_make_plan")
+          if (plans.length === 0) return
+          setPlanChildSessionIDs((prev) => {
+            let changed = false
+            const next = new Set(prev)
+            for (const item of plans) {
+              if (next.has(item.id)) continue
+              next.add(item.id)
+              changed = true
+            }
+            return changed ? next : prev
           })
         }
+        queueMicrotask(discoveredFlush)
       },
     })
+  }
 
   const sortMessages = (messages: Message[]) => messages.sort((a, b) => {
     const aTime = (a as any).time?.created ?? 0
@@ -2964,15 +2991,22 @@ const sessionMessagesLoaded = createMemo(() => {
   // ── P1: 轮次时间线虚拟化 ──
   // 行模型:用户消息轮次 + fork「接续自」分割线平铺为单一行数组,喂给 virtua Virtualizer。
   // DOM 只挂可见 ±overscan 轮次,切换 session 成本与历史长度无关。
-  type TimelineRow =
-    | { kind: "turn"; key: string; msg: Message }
-    | { kind: "fork-marker"; key: string }
+  type TimelineTurnRow = { kind: "turn"; key: string; msg: Message }
+  type TimelineRow = TimelineTurnRow | { kind: "fork-marker"; key: string }
+ 
+  const turnRowCache = new WeakMap<Message, TimelineTurnRow>()
   const timelineRows = createMemo(() => {
     const msgs = userMessages()
     const marker = forkedFromMarker()
     const rows: TimelineRow[] = []
     for (let i = 0; i < msgs.length; i++) {
-      rows.push({ kind: "turn", key: `t:${msgs[i].id}`, msg: msgs[i] })
+      const msg = msgs[i]
+      let row = turnRowCache.get(msg)
+      if (row === undefined) {
+        row = { kind: "turn", key: `t:${msg.id}`, msg }
+        turnRowCache.set(msg, row)
+      }
+      rows.push(row)
       if (marker && i === marker.afterIndex) rows.push({ kind: "fork-marker", key: `fm:${marker.afterIndex}` })
     }
     return rows
@@ -4257,16 +4291,57 @@ const sessionMessagesLoaded = createMemo(() => {
 
   // 数据就绪(session 切换/首次加载)即恢复跟随并锁底;settle=true 让首载收敛期把
   // 估算→实测的位置修正让给虚拟化器(RO 不与之互抢抽动),稳定后自动补终锁。
+  // lockedFor 闩锁:同一 session 只锁一次。
+
+  let lockedFor: string | undefined
+  createEffect(
+    on(
+      () => [params.id, sessionMessagesLoaded()] as const,
+      ([id, loaded]) => {
+        if (!id || !loaded) return
+        if (lockedFor === id) return
+        lockedFor = id
+        autoScroll.lockBottom(true)
+      },
+    ),
+  )
 
   createEffect(
     on(
       () => [params.id, sessionMessagesLoaded()] as const,
-      ([id, loaded], prev) => {
+      ([id, loaded]) => {
         if (!id || !loaded) return
-        if (prev && prev[0] === id && prev[1]) return
-        autoScroll.lockBottom(true)
+        void (async () => {
+          for (let page = 0; page < 6; page++) {
+            if (params.id !== id) return
+            if (untrack(() => userMessages().length) >= 3) return
+            if (!untrack(() => sync.session.history.more(id))) return
+            await sync.session.history.loadMore(id, MAKE_INITIAL_MESSAGE_PAGE)
+          }
+        })()
       },
     ),
+  )
+
+  createEffect(() => {
+    const id = params.id
+    if (!id) return
+    sync.session.setActive(id, true)
+    onCleanup(() => sync.session.setActive(id, false))
+  })
+
+  createEffect(
+    on(childSessionIDs, (current, prev) => {
+      for (const id of current) {
+        if (!prev?.has(id)) sync.session.setActive(id, true)
+      }
+      for (const id of prev ?? []) {
+        if (!current.has(id)) sync.session.setActive(id, false)
+      }
+      onCleanup(() => {
+        for (const id of current) sync.session.setActive(id, false)
+      })
+    }),
   )
 
   // 对话区视口/内容元素（供 TurnAnchorNav 响应式读取；autoScroll.scrollRef 本身是 ref setter）
@@ -4280,9 +4355,9 @@ const sessionMessagesLoaded = createMemo(() => {
   const maybeLoadHistory = () => {
     // 只有用户主动离开底部(follow=false)才向上加载历史——顺带堵掉刷新时 scrollTop≈0
     // 瞬时 scroll 事件误触发 prepend 的隐患(跟随态下浏览器始终在底部,本来也不该加载)
-    if (autoScroll.follow()) return
     const sid = params.id
     const vp = chatViewportEl()
+    if (autoScroll.follow()) return
     if (!sid || !vp || vp.scrollTop > 400) return
     if (!sync.session.history.more(sid)) return
     setHistoryLoading(true)
