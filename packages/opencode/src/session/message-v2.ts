@@ -12,6 +12,8 @@ import { elapsedMs, PerfPrefix, perfInfo } from "@/util/perf"
 import { and } from "drizzle-orm"
 import { desc } from "drizzle-orm"
 import { eq } from "drizzle-orm"
+import { asc } from "drizzle-orm"
+import { sql } from "drizzle-orm"
 import { inArray } from "drizzle-orm"
 import { lt } from "drizzle-orm"
 import { or } from "drizzle-orm"
@@ -1247,6 +1249,151 @@ export function page(input: { sessionID: SessionID; limit: number; before?: stri
     more,
     cursor: more && tail ? cursor.encode({ id: tail.id, time: tail.time_created }) : undefined,
   }
+}
+
+// ---------------------------------------------------------------------------
+// 记忆提取专用:有界 keyset 读取(不改变 page/stream 语义)
+// - after 游标:按 (time_created, id) 升序取游标之后的消息
+// - 无 after:取最近 limit 条(降序取回后反转),用于首次/游标丢失的有界回填
+// - textOnlyParts:在 SQL 层只投影 text 类型 Part,工具输出/附件不进入内存
+// 两者都只读 limit + 1 条判断余量,工作量与新增消息相关、与历史总长度无关
+// ---------------------------------------------------------------------------
+// 复合列范围比较 (time_created, id) > (?, ?):SQLite 可直接用复合索引
+// message_session_time_created_id_idx 做区间定位(SEARCH ... (time_created,id)>(?,?));
+// 旧写法 time_created > ? OR (time_created = ? AND id > ?) 只能命中 session_id 前缀,
+// 会扫描该会话全部索引项再过滤。语义同为「时间戳在前,同时间戳按 id 升序」。
+const newer = (row: { id: string; time: number }) =>
+  sql`(${MessageTable.time_created}, ${MessageTable.id}) > (${row.time}, ${row.id})`
+
+function hydrateTextOnly(rows: (typeof MessageTable.$inferSelect)[]) {
+  const ids = rows.map((row) => row.id)
+  const partByMessage = new Map<string, Part[]>()
+  if (ids.length > 0) {
+    const partRows = Database.use((db) =>
+      db
+        .select()
+        .from(PartTable)
+        .where(and(inArray(PartTable.message_id, ids), sql`json_extract(${PartTable.data}, '$.type') = 'text'`))
+        .orderBy(PartTable.message_id, PartTable.id)
+        .all(),
+    )
+    for (const row of partRows) {
+      const next = part(row)
+      const list = partByMessage.get(row.message_id)
+      if (list) list.push(next)
+      else partByMessage.set(row.message_id, [next])
+    }
+  }
+  return rows.map((row) => ({ info: info(row), parts: partByMessage.get(row.id) ?? [] }))
+}
+
+// 测试/诊断用:返回 readWindow 实际 SQL 的 EXPLAIN QUERY PLAN 明细
+function windowClause(input: { sessionID: SessionID; after?: { id: string; time: number } }) {
+  const where = input.after
+    ? and(eq(MessageTable.session_id, input.sessionID), newer(input.after))
+    : eq(MessageTable.session_id, input.sessionID)
+  const order = input.after
+    ? [asc(MessageTable.time_created), asc(MessageTable.id)]
+    : [desc(MessageTable.time_created), desc(MessageTable.id)]
+  return { where, order }
+}
+
+// 测试/诊断用:返回 readWindow 实际 SQL 的 EXPLAIN QUERY PLAN 明细
+export function explainReadWindow(input: {
+  sessionID: SessionID
+  after?: { id: string; time: number }
+  limit: number
+}): string[] {
+  const { where, order } = windowClause(input)
+  const built = Database.use((db) =>
+    db
+      .select()
+      .from(MessageTable)
+      .where(where)
+      .orderBy(...order)
+      .limit(input.limit + 1)
+      .toSQL(),
+  )
+  const rows = Database.Client()
+    .$client.query(`EXPLAIN QUERY PLAN ${built.sql}`)
+    .all(...(built.params as Array<string | number | null>)) as Array<{ detail: string }>
+  return rows.map((row) => row.detail)
+}
+
+export function readWindow(input: {
+  sessionID: SessionID
+  after?: { id: string; time: number }
+  limit: number
+  textOnlyParts?: boolean
+}): { items: WithParts[]; more: boolean } {
+  const { where, order } = windowClause(input)
+  const rows = Database.use((db) =>
+    db
+      .select()
+      .from(MessageTable)
+      .where(where)
+      .orderBy(...order)
+      .limit(input.limit + 1)
+      .all(),
+  )
+  const more = rows.length > input.limit
+  const slice = more ? rows.slice(0, input.limit) : rows.slice()
+  if (!input.after) slice.reverse()
+  return { items: input.textOnlyParts ? hydrateTextOnly(slice) : hydrate(slice), more }
+}
+
+// 旧游标(裸 messageID)→ keyset 排序键;消息已删除 → undefined(调用方按有界回填处理)
+export function locateMessage(input: { sessionID: SessionID; messageID: string }) {
+  const row = Database.use((db) =>
+    db
+      .select({ id: MessageTable.id, time: MessageTable.time_created })
+      .from(MessageTable)
+      .where(and(eq(MessageTable.session_id, input.sessionID), eq(MessageTable.id, input.messageID as MessageID)))
+      .get(),
+  )
+  return row ? { id: row.id as string, time: row.time } : undefined
+}
+
+// 最后一条用户消息(有界单条查询,不物化历史);提取模型回退选择用
+export function latestUserMessage(sessionID: SessionID): Info | undefined {
+  const row = Database.use((db) =>
+    db
+      .select()
+      .from(MessageTable)
+      .where(and(eq(MessageTable.session_id, sessionID), sql`json_extract(${MessageTable.data}, '$.role') = 'user'`))
+      .orderBy(desc(MessageTable.time_created), desc(MessageTable.id))
+      .limit(1)
+      .get(),
+  )
+  return row ? info(row) : undefined
+}
+
+// 最新一条 assistant 消息(有界单条查询,不物化历史)。记忆提取在 Auto 路由下
+// 需要「会话实际在用的模型」:有界窗口可能停在游标后较早位置,窗口里取不到最新一轮
+export function latestAssistantMessage(sessionID: SessionID): Info | undefined {
+  const row = Database.use((db) =>
+    db
+      .select()
+      .from(MessageTable)
+      .where(and(eq(MessageTable.session_id, sessionID), sql`json_extract(${MessageTable.data}, '$.role') = 'assistant'`))
+      .orderBy(desc(MessageTable.time_created), desc(MessageTable.id))
+      .limit(1)
+      .get(),
+  )
+  return row ? info(row) : undefined
+}
+
+// 会话内消息条数的有界探测(最多读 limit 条),用于「会话是否已有对话」判断
+export function countUpTo(sessionID: SessionID, limit: number) {
+  return Database.use(
+    (db) =>
+      db
+        .select({ id: MessageTable.id })
+        .from(MessageTable)
+        .where(eq(MessageTable.session_id, sessionID))
+        .limit(limit)
+        .all().length,
+  )
 }
 
 export function* stream(sessionID: SessionID) {
