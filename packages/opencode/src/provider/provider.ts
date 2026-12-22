@@ -1428,6 +1428,7 @@ interface State {
   models: Map<string, LanguageModelV3>
   providers: Record<ProviderID, Info>
   sdk: Map<string, BundledSDK>
+  sdkProviders: Map<string, string>
   modelLoaders: Record<string, CustomModelLoader>
   varsLoaders: Record<string, CustomVarsLoader>
 }
@@ -1984,6 +1985,7 @@ const layer: Layer.Layer<
           models: languages,
           providers,
           sdk,
+          sdkProviders: new Map<string, string>(),
           modelLoaders,
           varsLoaders,
         }
@@ -2027,7 +2029,11 @@ const layer: Layer.Layer<
           const separator = key.indexOf("/")
           if (separator > 0 && providers.has(ProviderID.make(key.slice(0, separator)))) current.models.delete(key)
         }
-        current.sdk.clear()
+        for (const [sdkKey, providerID] of [...current.sdkProviders]) {
+          if (!providers.has(ProviderID.make(providerID))) continue
+          current.sdk.delete(sdkKey)
+          current.sdkProviders.delete(sdkKey)
+        }
       }
       current.remoteCatalogSignature = signature
       current.remoteCatalog = catalog
@@ -2125,8 +2131,15 @@ const layer: Layer.Layer<
           (typeof configured === "string" ? configured.trim() : "") ||
           provider.env.map((name) => envs[name]?.trim()).find(Boolean)
         if (provider.key !== key) {
-          current.models.clear()
-          current.sdk.clear()
+          const providerID = provider.id
+          for (const modelKey of [...current.models.keys()]) {
+            if (modelKey.startsWith(`${providerID}/`)) current.models.delete(modelKey)
+          }
+          for (const [sdkKey, sdkProviderID] of [...current.sdkProviders]) {
+            if (sdkProviderID !== providerID) continue
+            current.sdk.delete(sdkKey)
+            current.sdkProviders.delete(sdkKey)
+          }
         }
         provider.key = key || undefined
         delete provider.options.apiKey
@@ -2494,6 +2507,7 @@ const layer: Layer.Layer<
             ...options,
           })
           s.sdk.set(key, loaded)
+          s.sdkProviders.set(key, model.providerID)
           return loaded as SDK
         }
 
@@ -2518,6 +2532,7 @@ const layer: Layer.Layer<
           ...options,
         })
         s.sdk.set(key, loaded)
+        s.sdkProviders.set(key, model.providerID)
         return loaded as SDK
       } catch (e) {
         if (e instanceof AuthError) throw e
