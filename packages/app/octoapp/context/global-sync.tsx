@@ -308,8 +308,12 @@ function createGlobalSync() {
         showToast({ title: `${label}，本次生成已停止` })
         return
       }
-      if (result.attempted > 0) {
+      if (result.failed > 0 || result.unknown > 0) {
         showToast({ title: `${label}，部分生成未能确认停止` })
+        return
+      }
+      if (result.skipped > 0) {
+        showToast({ title: `${label}，未发现需要停止的生成` })
       }
     })
   }

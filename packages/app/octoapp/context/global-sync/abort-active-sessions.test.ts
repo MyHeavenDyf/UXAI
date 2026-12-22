@@ -22,6 +22,7 @@ describe("abortActiveSessionRequests", () => {
         session: {
           abort: async ({ sessionID }) => {
             aborted.push(sessionID)
+            return true
           },
           status: async () => {
             await gate
@@ -54,6 +55,7 @@ describe("abortActiveSessionRequests", () => {
         session: {
           abort: async ({ sessionID }) => {
             aborted.push(sessionID)
+            return true
           },
           status: async () => {
             throw new Error("offline")
@@ -83,6 +85,7 @@ describe("abortActiveSessionRequests", () => {
         session: {
           abort: async ({ sessionID }) => {
             aborted.push(sessionID)
+            return true
           },
           status: async () => {
             if (directory === "d0") await new Promise(() => {})
@@ -160,6 +163,7 @@ describe("abortActiveSessionRequests", () => {
           abort: async ({ sessionID }, options) => {
             aborted.push(sessionID)
             generations.push(options?.headers)
+            return true
           },
           status: async () => {
             await gate
@@ -179,6 +183,81 @@ describe("abortActiveSessionRequests", () => {
     expect(result.succeeded).toBe(0)
   })
 
+  test("requires data=true and treats data=false as skipped", async () => {
+    const result = await abortActiveSessionRequests({
+      directories: ["d1", "d2", "d3"],
+      storeFor: (directory) => ({
+        path: { directory },
+        session_status: { [`s-${directory}`]: { type: "busy" } },
+      }),
+      sdkFor: (directory) => ({
+        session: {
+          abort: async () => {
+            if (directory === "d1") return { data: true }
+            if (directory === "d2") return { data: false }
+            return {}
+          },
+          status: async () => ({ data: {} }),
+        },
+      }),
+    })
+
+    expect(result.attempted).toBe(3)
+    expect(result.succeeded).toBe(1)
+    expect(result.skipped).toBe(1)
+    expect(result.unknown).toBe(1)
+    expect(result.failed).toBe(0)
+  })
+
+  test("classifies resolved SDK errors, rejected promises and missing results separately", async () => {
+    const result = await abortActiveSessionRequests({
+      directories: ["d1", "d2", "d3", "d4"],
+      storeFor: (directory) => ({
+        path: { directory },
+        session_status: { [`s-${directory}`]: { type: "busy" } },
+      }),
+      sdkFor: (directory) => ({
+        session: {
+          abort: async () => {
+            if (directory === "d1") return { error: { message: "not found" } }
+            if (directory === "d2") throw new Error("network")
+            if (directory === "d3") return { data: false }
+            return { data: true }
+          },
+          status: async () => ({ data: {} }),
+        },
+      }),
+    })
+
+    expect(result.attempted).toBe(4)
+    expect(result.failed).toBe(2)
+    expect(result.skipped).toBe(1)
+    expect(result.succeeded).toBe(1)
+    expect(result.unknown).toBe(0)
+  })
+
+  test("does not report success when every abort fails", async () => {
+    const result = await abortActiveSessionRequests({
+      directories: ["d1", "d2"],
+      storeFor: (directory) => ({
+        path: { directory },
+        session_status: { [`s-${directory}`]: { type: "busy" } },
+      }),
+      sdkFor: () => ({
+        session: {
+          abort: async () => {
+            throw new Error("offline")
+          },
+          status: async () => ({ data: {} }),
+        },
+      }),
+    })
+
+    expect(result.attempted).toBe(2)
+    expect(result.failed).toBe(2)
+    expect(result.succeeded).toBe(0)
+  })
+
   test("includes activeDirectory even when other directories are known", async () => {
     const aborted: string[] = []
     await abortActiveSessionRequests({
@@ -192,6 +271,7 @@ describe("abortActiveSessionRequests", () => {
         session: {
           abort: async ({ sessionID }) => {
             aborted.push(sessionID)
+            return true
           },
           status: async () => ({ data: {} }),
         },

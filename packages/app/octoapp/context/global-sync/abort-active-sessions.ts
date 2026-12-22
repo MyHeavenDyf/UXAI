@@ -18,6 +18,7 @@ type DirectoryStore = {
 export type AbortSessionResult = {
   attempted: number
   succeeded: number
+  skipped: number
   failed: number
   unknown: number
   aborted: string[]
@@ -39,6 +40,20 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<{ state:
 
 function resolvedError(result: unknown) {
   return !!result && typeof result === "object" && "error" in result && !!(result as { error?: unknown }).error
+}
+
+function abortOutcome(result: unknown): "succeeded" | "skipped" | "failed" | "unknown" {
+  if (resolvedError(result)) return "failed"
+  if (result === true) return "succeeded"
+  if (result === false) return "skipped"
+  if (result && typeof result === "object" && "data" in result) {
+    const data = (result as { data?: unknown }).data
+    if (data === true) return "succeeded"
+    if (data === false) return "skipped"
+    return "unknown"
+  }
+  // Missing response/data cannot be treated as confirmed cancellation.
+  return "unknown"
 }
 
 async function runPool<T>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<void>) {
@@ -78,7 +93,7 @@ export async function abortActiveSessionRequests(input: {
       ? undefined
       : { headers: { "x-opencode-abort-generation": String(input.authGeneration) } }
   const attempted = new Set<string>()
-  const result: AbortSessionResult = { attempted: 0, succeeded: 0, failed: 0, unknown: 0, aborted: [] }
+  const result: AbortSessionResult = { attempted: 0, succeeded: 0, skipped: 0, failed: 0, unknown: 0, aborted: [] }
   const tasks: Array<Promise<void>> = []
 
   const abortOne = (sdk: AbortSdk, sessionID: string) => {
@@ -100,11 +115,11 @@ export async function abortActiveSessionRequests(input: {
             result.unknown += 1
             return
           }
-          if (resolvedError(outcome.value)) {
-            result.failed += 1
-            return
-          }
-          result.succeeded += 1
+          const classified = abortOutcome(outcome.value)
+          if (classified === "succeeded") result.succeeded += 1
+          else if (classified === "skipped") result.skipped += 1
+          else if (classified === "failed") result.failed += 1
+          else result.unknown += 1
         })
         .catch(() => {
           if (current()) result.failed += 1
