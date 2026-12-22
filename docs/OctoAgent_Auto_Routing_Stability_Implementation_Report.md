@@ -10,7 +10,7 @@
 
 ## 1. 结论
 
-A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生命周期和工具断点语义完成了登出中止、同账号续期识别、未知工具结果核实提示，但“重新登录后的继续生成入口”和跨账号会话隔离尚未闭环；A15 完成了按 Provider 传播更新、按 Provider 失效健康/SDK 缓存、同账号跨 Provider 授权关联，真实 Electron/网关并发端到端验证仍未执行。
+A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生命周期和工具断点语义完成了登出中止、同账号续期识别、未知工具结果核实提示，但“重新登录后的继续生成入口”和跨账号会话隔离尚未闭环；A15 完成了按 Provider 传播更新、按 Provider 失效健康/SDK/探针缓存、同账号跨 Provider 授权关联，并覆盖 Auto 与手动 LLM 流，真实 Electron/网关并发端到端验证仍未执行。
 
 当前不建议按“A01-A15 全部完成”直接合入；可以先合入 M1/M2/M3 的后端稳定性修复，但必须保留 A04/A05 的登录恢复与 T09/T10 账号隔离缺口说明。
 
@@ -37,7 +37,7 @@ A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生
 
 - A13：当前模型缺少可信速度数据、其他候选有稳定同类样本时进行一次有限重评；20 轮固定样本切换次数为 1，后续维持亲和性，避免每条消息切换。
 - A14：速度样本只在实际思考关闭（非推理模型，或模型确实支持并解析为 Off）且短上下文（估算输入 ≤ 16K）时记录；文本/视觉继续分桶；思考开启、无法确认 Off、长上下文不产生可用速度样本。
-- A15：`provider.updated` 携带受影响 providerIDs；LLM Auto 仅中止受影响 Provider 的请求；ModelStatus 只清理受影响 Provider 的健康/速度缓存；Provider SDK 缓存按 Provider 精确失效；健康检查器只重新探测受影响的 Provider；Auth 变更按 Provider 和账号关联影响请求。
+- A15：`provider.updated` 携带受影响 providerIDs；LLM Auto 和手动请求都只中止受影响 Provider 的请求；ModelStatus 只清理受影响 Provider 的健康/速度缓存；Provider SDK 缓存按 Provider 精确失效；健康检查器只重新探测受影响的 Provider；Auth 变更按 Provider 和账号关联影响请求。
 
 ## 3. 本轮验证结果
 
@@ -45,7 +45,7 @@ A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生
 |---|---|
 | `packages/opencode` `bun typecheck` | 通过 |
 | `test/session/model-routing.test.ts` | 102 通过，0 失败 |
-| `test/session/model-routing-integration.test.ts` | 55 通过，1 跳过，0 失败 |
+| `test/session/model-routing-integration.test.ts` | 58 通过，1 跳过，0 失败 |
 | `test/session/prompt.test.ts -t "Auto"` | 39 通过，0 失败 |
 | `test/auth/auth.test.ts` | 5 通过，0 失败 |
 | `test/model-status/manager.test.ts` | 53 通过，0 失败 |
@@ -81,7 +81,7 @@ A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生
 1. T09：“原账号重新登录后的继续生成”入口和幂等恢复未实现。当前只能由用户重新发送消息；没有服务端同一 assistant 续跑的明确操作入口。
 2. T10：服务端 session/message 没有账号或 epoch 归属，换账号后旧会话内容仍可能在客户端/服务端可见；跨账号不泄露旧任务内容的验收未闭环。
 3. T08/T09/T10：没有真实 Electron/桌面客户端、真实网关闭环测试；客户端 `global-sync` 的登出中止逻辑只有代码，缺少组件级自动化验证。
-4. A15 剩余：Provider 更新只主动中止 Auto 流；非 Auto 直连服务端请求未统一订阅授权/配置变化。
+4. A15：真实网关上的并发账号登出/Provider 更新验证尚未执行，当前只有进程内集成用例。
 5. A14：思考开启的 low/medium/high/max 档位目前统一不采样，以避免混用；如果验收要求各档位分别统计样本，还需扩展速度缓存 key。
 6. T06/T19：真实网关上下文超限、已有输出/工具后过载的专用端到端用例未补齐；现有用例覆盖了部分相关保护。
 7. A13 切换原因目前由测试记录，生产 `auto:selected` 日志尚未携带“因缺失速度重评”的原因字段。
@@ -96,6 +96,8 @@ A01-A03、A06-A14 的修复主体与定向测试已完成；A04/A05 的登录生
 ## 7. 提交列表
 
 ```text
+bb08069db fix(session): abort manual streams on their own auth or provider change
+5e3460291 docs: refresh report commit index
 8259f2d65 docs: update report with scoped probe evidence
 c35374fb2 fix(model-status): invalidate probes only for updated providers
 fb9a710d7 docs: add Auto routing stability delivery report
