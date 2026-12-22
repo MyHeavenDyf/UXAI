@@ -774,6 +774,30 @@ describe("第四轮评审回归", () => {
     }
   })
 
+  test("clear 连带清理待写游标:磁盘 sidecar 与内存兜底都不残留", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = MemoryScopeID.make(`mem_clear_pending_${Date.now()}`)
+    const other = MemoryScopeID.make(`mem_clear_pending_other_${Date.now()}`)
+    try {
+      await persist.applyActions(
+        scope,
+        [{ action: "create", type: "project", topic: "clear_pending", content: "c", summary: "s" }] as never[],
+        Date.now(),
+      )
+      expect(persist.writePendingCursor(scope, "ses_a", "msg_before_clear").ok).toBe(true)
+      expect(persist.writePendingCursor(other, "ses_b", "msg_other_scope").ok).toBe(true)
+      expect(await persist.clear(scope)).toBe(true)
+      // 本作用域的 sidecar 与内存兜底都清掉:否则下次提取会把游标推到清空前位置
+      expect(persist.readPendingCursor(scope, "ses_a")).toBeUndefined()
+      // 其他作用域不受影响
+      expect(persist.readPendingCursor(other, "ses_b")).toBe("msg_other_scope")
+    } finally {
+      persist.clearPendingCursor(other, "ses_b")
+      fs.rmSync(path.join(memoryDir, scope), { recursive: true, force: true })
+      fs.rmSync(path.join(memoryDir, other), { recursive: true, force: true })
+    }
+  })
+
   test("缓存容量边界:超大作用域不缓存,超大渲染结果不缓存,均不突破上限", async () => {
     const { persist } = await import("@/memory/persist")
     const scopeHuge = MemoryScopeID.make(`mem_oversize_${Date.now()}`)

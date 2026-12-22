@@ -2030,6 +2030,17 @@ export async function clear(scopeID: MemoryScopeID): Promise<boolean> {
         failed++
         log.warn("memory clear: cursors not removed", { error: String(error) })
       }
+      // 待写游标 sidecar 与内存兜底同样属于游标:残留会让该会话下次提取直接把游标
+      // 推到清空前的位置,清空前那段消息永不重提。内存兜底必须一起清,否则磁盘删了也无效
+      for (const key of [...pendingCursorMemory.keys()]) {
+        if (key.startsWith(`${scopeID}:`)) pendingCursorMemory.delete(key)
+      }
+      try {
+        fs.rmSync(pendingCursorDir(scopeID), { recursive: true, force: true })
+      } catch (error) {
+        failed++
+        log.warn("memory clear: pending cursors not removed", { error: String(error) })
+      }
       // 索引与实际视图保持一致(索引/列表/注入同源):视图为空则移除索引文件,否则重建
       if (readRows(scopeID).length === 0) fs.rmSync(indexFile(scopeID), { force: true })
       else regenerateIndex(scopeID)
