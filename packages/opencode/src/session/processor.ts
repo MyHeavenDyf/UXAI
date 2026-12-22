@@ -942,8 +942,12 @@ export const layer: Layer.Layer<
             ctx.compactionAttempted < MAX_COMPACTION_ATTEMPTS &&
             unavoidable.withinLimits
           if (canCompact) {
+            // 可自动恢复阶段只保留内部诊断，不提前发布终态错误通知/提示。
+            slog.warn("routing capacity exhausted; entering automatic compaction", {
+              sessionID: ctx.sessionID,
+              reason: e.reason,
+            })
             ctx.needsCompaction = true
-            yield* bus.publish(Session.Event.Error, { sessionID: ctx.sessionID, error })
             return
           }
           recordEstimatedInputUsage()
@@ -965,8 +969,8 @@ export const layer: Layer.Layer<
         }
         if (MessageV2.ContextOverflowError.isInstance(error)) {
           if (AUTOMATIC_COMPACTION_ENABLED) {
+            slog.warn("context overflow; entering automatic compaction", { sessionID: ctx.sessionID })
             ctx.needsCompaction = true
-            yield* bus.publish(Session.Event.Error, { sessionID: ctx.sessionID, error })
             return
           }
           recordEstimatedInputUsage()

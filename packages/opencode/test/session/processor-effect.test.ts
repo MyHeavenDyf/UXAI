@@ -2175,6 +2175,51 @@ itCapacity.live("routing capacity failures enter compaction when history can shr
   ),
 )
 
+itCapacity.live("automatic compaction recovery does not publish a premature terminal error event", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const bus = yield* Bus.Service
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "continue")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        const base = yield* provider.getModel(ref.providerID, ref.modelID)
+        const mdl = { ...base, limit: { context: 1_000, output: 100 } }
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+        const errors: string[] = []
+        const off = yield* bus.subscribeCallback(Session.Event.Error, (evt) => {
+          if (evt.properties.sessionID !== chat.id) return
+          if (evt.properties.error) errors.push(evt.properties.error.name)
+        })
+        try {
+          const value = yield* handle.process({
+            user: {
+              id: parent.id,
+              sessionID: chat.id,
+              role: "user",
+              time: parent.time,
+              agent: parent.agent,
+              model: { providerID: ref.providerID, modelID: ref.modelID },
+            } satisfies MessageV2.User,
+            sessionID: chat.id,
+            model: mdl,
+            agent: agent(),
+            system: [],
+            messages: [{ role: "user", content: "continue" }],
+            tools: {},
+          })
+          expect(value).toBe("compact")
+          expect(handle.message.error).toBeUndefined()
+          expect(errors).toEqual([])
+        } finally {
+          off()
+        }
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
 itCapacityOutput.live("capacity failures that require more output than the model can produce do not compact", () =>
   provideTmpdirServer(
     ({ dir }) =>
