@@ -59,19 +59,22 @@ export function DialogConnectProvider(props: { provider: string }) {
       // 住,弹出空白方法选择页;空=未就绪,穿透到请求
       const cached = globalSync.data.provider_auth[props.provider]
       if (cached && cached.length > 0) return cached
-      // 15s 超时:provider.auth 悬挂(服务端插件状态未就绪)时,全屏对话框会
-      // 停在 loading(用户视角=整程序白屏);超时走 fallback 展示 API Key
-      // 表单,把永久白屏变成可诊断的可用回退
-      const res = await Promise.race([
-        globalSDK.client.provider.auth(),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("provider.auth request timed out")), 15_000),
-        ),
-      ])
-      if (!alive.value) return fallback()
-      globalSync.set("provider_auth", res.data ?? {})
-      const methods = res.data?.[props.provider]
-      return methods && methods.length > 0 ? methods : fallback()
+      // 服务端在初始化期会 2s 快速返回空;这里兜底 8s:请求悬挂(极端情况)
+      // 时不抛错,直接回退 API Key 表单——点击永远立即可用,不再白屏/报错页
+      try {
+        const res = await Promise.race([
+          globalSDK.client.provider.auth(),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("provider.auth request timed out")), 8_000),
+          ),
+        ])
+        if (!alive.value) return fallback()
+        globalSync.set("provider_auth", res.data ?? {})
+        const methods = res.data?.[props.provider]
+        return methods && methods.length > 0 ? methods : fallback()
+      } catch {
+        return fallback()
+      }
     },
   )
   const loading = createMemo(() => auth.loading && !globalSync.data.provider_auth[props.provider]?.length)
