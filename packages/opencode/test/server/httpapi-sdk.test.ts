@@ -1,5 +1,5 @@
 import { afterEach, describe, expect } from "bun:test"
-import { ConfigProvider, Effect, Layer } from "effect"
+import { ConfigProvider, Effect, Fiber, Layer } from "effect"
 import type * as Scope from "effect/Scope"
 import { HttpRouter } from "effect/unstable/http"
 import { Flag } from "@opencode-ai/core/flag/flag"
@@ -16,6 +16,7 @@ import type { Config } from "@/config/config"
 import { Session as SessionNs } from "@/session/session"
 import { errorMessage } from "../../src/util/error"
 import { ModelStatus } from "../../src/model-status/manager"
+import { SessionRunState } from "../../src/session/run-state"
 import { EMPTY_CANDIDATES_MESSAGE, MISSING_CANDIDATES_MESSAGE } from "../../src/session/model-routing"
 import { TestLLMServer } from "../lib/llm-server"
 import path from "path"
@@ -781,6 +782,25 @@ describe("HttpApi SDK", () => {
       }),
     ),
     60_000,
+  )
+
+  parity(
+    "matches generated SDK abort result propagation across backends",
+    (backend) =>
+      withStandardProject(backend, ({ sdk, directory }) =>
+        Effect.gen(function* () {
+          const session = yield* capture(() => sdk.session.create({ title: "abort result" }))
+          const sessionID = String(record(session.data).id)
+          const wrong = client(backend, directory, { headers: { "x-opencode-abort-generation": "gen-other" } })
+          const loggedOut = yield* capture(() => wrong.session.abort({ sessionID }))
+          const legacyCaller = yield* capture(() => sdk.session.abort({ sessionID }))
+          return {
+            statuses: statuses({ session, loggedOut, legacyCaller }),
+            loggedOut: loggedOut.data,
+            legacyCaller: legacyCaller.data,
+          }
+        }),
+      ),
   )
 
   parity("matches generated SDK TUI validation and command routes across backends", (backend) =>

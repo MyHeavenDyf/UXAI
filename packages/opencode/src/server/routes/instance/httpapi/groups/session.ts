@@ -440,7 +440,7 @@ export const SessionApi = HttpApi.make("session")
         HttpApiEndpoint.post("continueSession", SessionPaths.continueSession, {
           params: { sessionID: SessionID },
           success: described(MessageV2.WithParts, "Continued message"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, HttpApiError.Forbidden, ApiNotFoundError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.continue",

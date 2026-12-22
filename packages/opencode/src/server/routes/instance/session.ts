@@ -41,6 +41,12 @@ import { jsonRequest, runRequest } from "./trace"
 
 const log = Log.create({ service: "server" })
 
+const taskIdentity = (headers: Record<string, string | undefined>) => {
+  const generation = authGenerationFromHeaders(headers)
+  if (!generation) return undefined
+  return { generation, account: requestAccount(headers) }
+}
+
 const QueryBoolean = z.union([
   z.preprocess((value) => (value === "true" ? true : value === "false" ? false : value), z.boolean()),
   z.enum(["true", "false"]),
@@ -561,16 +567,21 @@ export const SessionRoutes = lazy(() =>
       ),
       async (c) =>
         jsonRequest("SessionRoutes.init", c, function* () {
+          const headers = Object.fromEntries(c.req.raw.headers.entries())
+          configureModelsApiHeaders(headers)
           const sessionID = c.req.valid("param").sessionID
           const body = c.req.valid("json")
           const svc = yield* SessionPrompt.Service
-          yield* svc.command({
-            sessionID,
-            messageID: body.messageID,
-            model: body.providerID + "/" + body.modelID,
-            command: Command.Default.INIT,
-            arguments: "",
-          })
+          yield* svc.command(
+            {
+              sessionID,
+              messageID: body.messageID,
+              model: body.providerID + "/" + body.modelID,
+              command: Command.Default.INIT,
+              arguments: "",
+            },
+            taskIdentity(headers),
+          )
           return true
         }),
     )
@@ -634,8 +645,7 @@ export const SessionRoutes = lazy(() =>
         jsonRequest("SessionRoutes.abort", c, function* () {
           const svc = yield* SessionPrompt.Service
           const expected = abortGenerationFromHeaders(Object.fromEntries(c.req.raw.headers.entries()))
-          yield* svc.cancel(c.req.valid("param").sessionID, expected)
-          return true
+          return yield* svc.cancel(c.req.valid("param").sessionID, expected)
         }),
     )
     .post(
@@ -776,6 +786,8 @@ export const SessionRoutes = lazy(() =>
       ),
       async (c) =>
         jsonRequest("SessionRoutes.summarize", c, function* () {
+          const headers = Object.fromEntries(c.req.raw.headers.entries())
+          configureModelsApiHeaders(headers)
           const sessionID = c.req.valid("param").sessionID
           const body = c.req.valid("json")
           const session = yield* Session.Service
@@ -825,7 +837,7 @@ export const SessionRoutes = lazy(() =>
             },
             auto: body.auto,
           })
-          yield* prompt.loop({ sessionID })
+          yield* prompt.loop({ sessionID }, taskIdentity(headers))
           return true
         }),
     )
@@ -1114,11 +1126,11 @@ export const SessionRoutes = lazy(() =>
             "SessionRoutes.prompt",
             c,
             Effect.gen(function* () {
-              const runState = yield* SessionRunState.Service
-              const generation = authGenerationFromHeaders(headers)
-              if (generation) yield* runState.recordGeneration(sessionID, generation, requestAccount(headers))
               const svc = yield* SessionPrompt.Service
-              return yield* svc.prompt({ ...body, sessionID } as unknown as SessionPrompt.PromptInput)
+              return yield* svc.prompt(
+                { ...body, sessionID } as unknown as SessionPrompt.PromptInput,
+                taskIdentity(headers),
+              )
             }),
           )
           void stream.write(JSON.stringify(msg))
@@ -1155,11 +1167,11 @@ export const SessionRoutes = lazy(() =>
           "SessionRoutes.prompt_async",
           c,
           Effect.gen(function* () {
-            const runState = yield* SessionRunState.Service
-            const generation = authGenerationFromHeaders(headers)
-            if (generation) yield* runState.recordGeneration(sessionID, generation, requestAccount(headers))
             const svc = yield* SessionPrompt.Service
-            return yield* svc.prompt({ ...body, sessionID } as unknown as SessionPrompt.PromptInput)
+            return yield* svc.prompt(
+              { ...body, sessionID } as unknown as SessionPrompt.PromptInput,
+              taskIdentity(headers),
+            )
           }),
         ).catch((err) => {
           log.error("prompt_async failed", { sessionID, error: err })
@@ -1214,12 +1226,10 @@ export const SessionRoutes = lazy(() =>
             const runState = yield* SessionRunState.Service
             const owner = yield* runState.taskOwner(sessionID)
             const account = requestAccount(headers)
-            if (owner?.account && account && owner.account !== account)
+            if (owner?.account && owner.account !== account)
               return yield* Effect.fail(
                 new HTTPException(403, { res: Response.json({ message: "Session belongs to another account" }, { status: 403 }) }),
               )
-            const generation = authGenerationFromHeaders(headers)
-            if (generation) yield* runState.recordGeneration(sessionID, generation, account)
             const messages = yield* session.messages({ sessionID })
             const last = messages.at(-1)
             if (!last) {
@@ -1231,7 +1241,7 @@ export const SessionRoutes = lazy(() =>
             }
             if (!SessionContinue.resumable(messages)) return last
             const prompt = yield* SessionPrompt.Service
-            return yield* prompt.loop({ sessionID })
+            return yield* prompt.loop({ sessionID }, taskIdentity(headers))
           }),
         )
         return c.json(result)
@@ -1269,10 +1279,12 @@ export const SessionRoutes = lazy(() =>
       validator("json", zodObject(SessionPrompt.CommandInput).omit({ sessionID: true })),
       async (c) =>
         jsonRequest("SessionRoutes.command", c, function* () {
+          const headers = Object.fromEntries(c.req.raw.headers.entries())
+          configureModelsApiHeaders(headers)
           const sessionID = c.req.valid("param").sessionID
           const body = c.req.valid("json") as Omit<SessionPrompt.CommandInput, "sessionID">
           const svc = yield* SessionPrompt.Service
-          return yield* svc.command({ ...body, sessionID })
+          return yield* svc.command({ ...body, sessionID }, taskIdentity(headers))
         }),
     )
     .post(
@@ -1302,10 +1314,12 @@ export const SessionRoutes = lazy(() =>
       validator("json", zodObject(SessionPrompt.ShellInput).omit({ sessionID: true })),
       async (c) =>
         jsonRequest("SessionRoutes.shell", c, function* () {
+          const headers = Object.fromEntries(c.req.raw.headers.entries())
+          configureModelsApiHeaders(headers)
           const sessionID = c.req.valid("param").sessionID
           const body = c.req.valid("json") as Omit<SessionPrompt.ShellInput, "sessionID">
           const svc = yield* SessionPrompt.Service
-          return yield* svc.shell({ ...body, sessionID })
+          return yield* svc.shell({ ...body, sessionID }, taskIdentity(headers))
         }),
     )
     .post(

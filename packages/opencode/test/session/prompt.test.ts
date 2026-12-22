@@ -3589,20 +3589,25 @@ it.live(
       Effect.fnUntraced(function* ({ llm }) {
         const prompt = yield* SessionPrompt.Service
         const sessions = yield* Session.Service
+        const runState = yield* SessionRunState.Service
         const chat = yield* sessions.create({
           permission: [{ permission: "*", pattern: "*", action: "allow" }],
         })
         seedAutoHealth()
         yield* llm.text("init done")
 
-        const result = yield* prompt.command({
-          sessionID: chat.id,
-          command: "init",
-          arguments: "",
-          model: "auto/auto",
-          candidates: ["test/test-model"],
-        })
+        const result = yield* prompt.command(
+          {
+            sessionID: chat.id,
+            command: "init",
+            arguments: "",
+            model: "auto/auto",
+            candidates: ["test/test-model"],
+          },
+          { generation: "gen-command", account: "account-a" },
+        )
 
+        expect(yield* runState.taskOwner(chat.id)).toEqual({ generation: "gen-command", account: "account-a" })
         expect(result.info.role).toBe("assistant")
         if (result.info.role === "assistant") {
           expect(result.info.providerID).toBe(ProviderID.make("test"))

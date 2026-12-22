@@ -97,6 +97,8 @@ function transitionType(
 
 function updateState(partial: Partial<AuthState>, explicit?: { type: AuthTransitionType; reason?: string }) {
   const previous = authState()
+  // Snapshot before clearing token/user storage so legacy logged-in sessions keep a stable previous generation.
+  const previousGeneration = getAuthGeneration()
   setAuthState((state) => ({ ...state, ...partial }))
   if (partial.token !== undefined) partial.token ? setUiplusToken(partial.token) : removeUiplusToken()
   if (partial.cookie !== undefined) partial.cookie ? setUiplusCookie(partial.cookie) : removeUiplusCookie()
@@ -110,7 +112,6 @@ function updateState(partial: Partial<AuthState>, explicit?: { type: AuthTransit
   const type = transitionType(previous, next, explicit?.type)
   if (!type) return
   // Token renewal stays inside the same login session; logout/login/account switch is a new generation.
-  const previousGeneration = getAuthGeneration()
   const generation = type === "refresh" ? previousGeneration : bumpAuthGeneration()
   window.dispatchEvent(
     new CustomEvent("octo:auth-transition", {

@@ -7,12 +7,14 @@ import { SessionID } from "./schema"
 import { SessionStatus } from "./status"
 import { SyncEvent } from "@/sync"
 
+export type TaskIdentity = { generation?: string; account?: string }
+
+const MAX_TRACKED_IDENTITIES = 1_024
+
 export interface Interface {
   readonly assertNotBusy: (sessionID: SessionID) => Effect.Effect<void>
   readonly recordGeneration: (sessionID: SessionID, generation: string, account?: string) => Effect.Effect<void>
-  readonly taskOwner: (
-    sessionID: SessionID,
-  ) => Effect.Effect<{ generation?: string; account?: string } | undefined>
+  readonly taskOwner: (sessionID: SessionID) => Effect.Effect<TaskIdentity | undefined>
   readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
   /**
    * 调用方提前置 busy 后的回收出口:runner 存在时原子判定(仅空闲才回 idle,有任务
@@ -25,12 +27,14 @@ export interface Interface {
     sessionID: SessionID,
     onInterrupt: Effect.Effect<MessageV2.WithParts>,
     work: Effect.Effect<MessageV2.WithParts>,
+    identity?: TaskIdentity,
   ) => Effect.Effect<MessageV2.WithParts>
   readonly startShell: (
     sessionID: SessionID,
     onInterrupt: Effect.Effect<MessageV2.WithParts>,
     work: Effect.Effect<MessageV2.WithParts>,
     ready?: Latch.Latch,
+    identity?: TaskIdentity,
   ) => Effect.Effect<MessageV2.WithParts>
 }
 
@@ -102,17 +106,30 @@ export const layer = Layer.effect(
       if (existing?.busy) throw new Session.BusyError(sessionID)
     })
 
+    const setOwner = (data: {
+      generations: Map<SessionID, TaskIdentity>
+    }, sessionID: SessionID, generation: string, account?: string) => {
+      const previous = data.generations.get(sessionID)
+      data.generations.delete(sessionID)
+      data.generations.set(sessionID, {
+        generation,
+        account: account ?? previous?.account,
+      })
+      // Bound the in-memory owner map for long-lived servers; recovery state lives in session messages.
+      while (data.generations.size > MAX_TRACKED_IDENTITIES) {
+        const oldest = data.generations.keys().next()
+        if (oldest.done) break
+        data.generations.delete(oldest.value)
+      }
+    }
+
     const recordGeneration = Effect.fn("SessionRunState.recordGeneration")(function* (
       sessionID: SessionID,
       generation: string,
       account?: string,
     ) {
       const data = yield* InstanceState.get(state)
-      const previous = data.generations.get(sessionID)
-      data.generations.set(sessionID, {
-        generation,
-        account: account ?? previous?.account,
-      })
+      setOwner(data, sessionID, generation, account)
     })
 
     const taskOwner = Effect.fn("SessionRunState.taskOwner")(function* (sessionID: SessionID) {
@@ -150,7 +167,14 @@ export const layer = Layer.effect(
       sessionID: SessionID,
       onInterrupt: Effect.Effect<MessageV2.WithParts>,
       work: Effect.Effect<MessageV2.WithParts>,
+      identity?: TaskIdentity,
     ) {
+      const data = yield* InstanceState.get(state)
+      const existing = data.runners.get(sessionID)
+      // Only a newly started task owns the session; a busy/queued runner keeps its original owner.
+      if (identity?.generation && (!existing || !existing.busy)) {
+        setOwner(data, sessionID, identity.generation, identity.account)
+      }
       return yield* (yield* runner(sessionID, onInterrupt)).ensureRunning(work)
     })
 
@@ -159,7 +183,13 @@ export const layer = Layer.effect(
       onInterrupt: Effect.Effect<MessageV2.WithParts>,
       work: Effect.Effect<MessageV2.WithParts>,
       ready?: Latch.Latch,
+      identity?: TaskIdentity,
     ) {
+      const data = yield* InstanceState.get(state)
+      const existing = data.runners.get(sessionID)
+      if (identity?.generation && (!existing || !existing.busy)) {
+        setOwner(data, sessionID, identity.generation, identity.account)
+      }
       return yield* (yield* runner(sessionID, onInterrupt)).startShell(work, ready)
     })
 
