@@ -79,7 +79,7 @@ import * as DateTime from "effect/DateTime"
 import { eq } from "@/storage/db"
 import * as Database from "@/storage/db"
 import { SessionTable } from "./session.sql"
-import { AUTOMATIC_COMPACTION_ENABLED, usable as usableContext } from "./overflow"
+import { AUTOMATIC_COMPACTION_ENABLED, usable, usableWithOutput as usableContext } from "./overflow"
 import { shouldDeferInsightLocalTextReads } from "@/agent/octo-insight-dispatch"
 import { Token } from "@/util/token"
 import { MemoryDebug } from "@/memory/debug"
@@ -213,11 +213,11 @@ function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
 }
 
 export interface Interface {
-  readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
-  readonly prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts>
-  readonly loop: (input: LoopInput) => Effect.Effect<MessageV2.WithParts>
-  readonly shell: (input: ShellInput) => Effect.Effect<MessageV2.WithParts>
-  readonly command: (input: CommandInput) => Effect.Effect<MessageV2.WithParts>
+  readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
+  readonly prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  readonly loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  readonly shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  readonly command: (input: CommandInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
   readonly resolvePromptParts: (
     template: string,
     schedule?: { agent: string | null },
@@ -269,16 +269,17 @@ export const layer = Layer.effect(
           : undefined
     const ops = Effect.fn("SessionPrompt.ops")(function* () {
       return {
-        cancel: (sessionID: SessionID) => cancel(sessionID),
+        cancel: (sessionID: SessionID) => cancel(sessionID).pipe(Effect.asVoid),
         resolvePromptParts: (template: string) => resolvePromptParts(template),
         prompt: (input: PromptInput) => prompt(input),
         autoCandidates: (sessionID: SessionID) => sessionAutoCandidates(sessionID),
       } satisfies TaskPromptOps
     })
 
-    const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID) {
-      yield* elog.info("cancel", { sessionID })
-      yield* state.cancel(sessionID)
+    const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID, expectedGeneration?: string) {
+      yield* elog.info("cancel", { sessionID, expectedGeneration })
+      const cancelled = yield* state.cancel(sessionID, expectedGeneration)
+      if (!cancelled) return false
       // 标题任务是挂在 layer scope 上的 daemon fiber，会话取消不会带走它；
       // 这里显式中断，避免会话删除/取消后仍回写标题。
       const task = titleTasks.get(sessionID)
@@ -286,6 +287,7 @@ export const layer = Layer.effect(
         titleTasks.delete(sessionID)
         yield* Fiber.interrupt(task)
       }
+      return true
     })
 
     const resolvePromptParts = Effect.fn("SessionPrompt.resolvePromptParts")(function* (
@@ -1365,6 +1367,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             ModelRouting.isAuto(task.model)
               ? `${model.providerID}::${encodeURIComponent(model.id)}`
               : undefined,
+            undefined,
+            ModelRouting.isAuto(task.model),
           )
         : model
       const assistantMessage: MessageV2.Assistant = yield* sessions.updateMessage({
@@ -2523,8 +2527,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       return { info, parts }
     }, Effect.scoped)
 
-    const prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
-      function* (input: PromptInput) {
+    const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
+      function* (input: PromptInput, identity?: SessionRunState.TaskIdentity) {
         if (input.extra) sessionExtras.set(input.sessionID, input.extra)
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
         yield* revert.cleanup(session)
@@ -2559,7 +2563,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
 
         if (input.noReply === true) return message
-        return yield* loop({ sessionID: input.sessionID })
+        return yield* loop({ sessionID: input.sessionID }, identity)
       },
     )
 
@@ -2672,7 +2676,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               (route) => {
                 routingPinnedScope = route.scope
               },
-              step === 1,
+              // 首轮、工具返回后的续跑、压缩续跑共用同一份有限健康恢复。
+              true,
             ),
           )
           if (autoSeed) autoExplored = true
@@ -2707,7 +2712,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   : {
                       system: contextTokens.system,
                       tools: contextTokens.tools,
-                      usable: usableContext({ cfg: yield* config.get(), model }),
+                      usable: ModelRouting.isAuto(lastUser.model)
+                        ? usableContext({ cfg: yield* config.get(), model })
+                        : usable({ cfg: yield* config.get(), model }),
                     },
             })
             yield* dumpCompactionContext({
@@ -2926,6 +2933,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   ...request.modelMsgs,
                   ...(isLastStep ? [{ role: "assistant" as const, content: MAX_STEPS }] : []),
                 ],
+                routingSourceMessages: ModelRouting.isAuto(lastUser.model) ? msgs : undefined,
+                routingMessageSourceModel: ModelRouting.isAuto(lastUser.model)
+                  ? { providerID: model.providerID, modelID: model.id }
+                  : undefined,
+                routingMessageSuffix: isLastStep
+                  ? [{ role: "assistant" as const, content: MAX_STEPS }]
+                  : undefined,
                 tools: request.activeTools,
                 deferredTools: request.deferredTools,
                 model,
@@ -3037,23 +3051,35 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       },
     )
 
-    const loop: (input: LoopInput) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.loop")(function* (
-      input: LoopInput,
-    ) {
-      return yield* state.ensureRunning(input.sessionID, lastAssistant(input.sessionID), runLoop(input.sessionID))
-    })
+    const loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
+      Effect.fn("SessionPrompt.loop")(function* (input: LoopInput, identity?: SessionRunState.TaskIdentity) {
+        return yield* state.ensureRunning(
+          input.sessionID,
+          lastAssistant(input.sessionID),
+          runLoop(input.sessionID),
+          identity,
+        )
+      })
 
-    const shell: (input: ShellInput) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.shell")(
-      function* (input: ShellInput) {
+    const shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
+      Effect.fn("SessionPrompt.shell")(function* (input: ShellInput, identity?: SessionRunState.TaskIdentity) {
         const ready = yield* Latch.make()
-        return yield* state.startShell(input.sessionID, lastAssistant(input.sessionID), shellImpl(input, ready), ready)
-      },
-    )
+        return yield* state.startShell(
+          input.sessionID,
+          lastAssistant(input.sessionID),
+          shellImpl(input, ready),
+          ready,
+          identity,
+        )
+      })
 
     // /make 等客户端走 session.command,无法直接调 session.summarize(TUI/ACP 是特判直接调)。
     // 这里在 commands.get 之前拦截 compact/summarize,按 summarize 路由同样的逻辑触发会话压缩:
     // 清理待撤销消息、解析 model、创建压缩用户消息,再 loop 执行真实摘要。
-    const compactCommand = Effect.fn("SessionPrompt.compactCommand")(function* (input: CommandInput) {
+    const compactCommand = Effect.fn("SessionPrompt.compactCommand")(function* (
+      input: CommandInput,
+      identity?: SessionRunState.TaskIdentity,
+    ) {
       const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
       yield* revert.cleanup(session)
       const msgs = yield* sessions.messages({ sessionID: input.sessionID })
@@ -3093,7 +3119,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           auto: false,
           message: displayText,
         })
-        return yield* loop({ sessionID: input.sessionID })
+        return yield* loop({ sessionID: input.sessionID }, identity)
       }).pipe(
         // 保险丝:create/loop 启动失败(runner 尚未接管生命周期)时回收 busy。走
         // state.settle 原子判定而非无条件置 idle:调用方与 Runner 任务生命周期不
@@ -3104,10 +3130,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       )
     })
 
-    const command = Effect.fn("SessionPrompt.command")(function* (input: CommandInput) {
+    const command = Effect.fn("SessionPrompt.command")(function* (
+      input: CommandInput,
+      identity?: SessionRunState.TaskIdentity,
+    ) {
       yield* elog.info("command", { sessionID: input.sessionID, command: input.command, agent: input.agent })
       if (input.command === "compact" || input.command === "summarize") {
-        return yield* compactCommand(input)
+        return yield* compactCommand(input, identity)
       }
       const cmd = yield* commands.get(input.command)
       if (!cmd) {
@@ -3260,16 +3289,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         { parts },
       )
 
-      const result = yield* prompt({
-        sessionID: input.sessionID,
-        messageID: input.messageID,
-        model: userModel,
-        ...(commandAutoCandidates !== undefined ? { autoCandidates: [...commandAutoCandidates] } : {}),
-        agent: userAgent,
-        parts,
-        variant: input.variant,
-        extra: cmd.source === "skill" ? { skills: [input.command] } : undefined,
-      })
+      const result = yield* prompt(
+        {
+          sessionID: input.sessionID,
+          messageID: input.messageID,
+          model: userModel,
+          ...(commandAutoCandidates !== undefined ? { autoCandidates: [...commandAutoCandidates] } : {}),
+          agent: userAgent,
+          parts,
+          variant: input.variant,
+          extra: cmd.source === "skill" ? { skills: [input.command] } : undefined,
+        },
+        identity,
+      )
       yield* bus.publish(Command.Event.Executed, {
         name: input.command,
         sessionID: input.sessionID,

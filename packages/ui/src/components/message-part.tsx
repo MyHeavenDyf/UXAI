@@ -274,6 +274,7 @@ export type UserActions = {
   fork?: SessionAction
   revert?: SessionAction
   onCopy?: () => void
+  onContinue?: () => void
 }
 
 export interface MessagePartProps {

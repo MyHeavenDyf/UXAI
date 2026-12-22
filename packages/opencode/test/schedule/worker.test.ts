@@ -28,7 +28,7 @@ afterEach(async () => {
 // 兜底解析结果被显式下发(「解放默认模型」的接线证明)。
 const promptedModels: Array<{ providerID: string; modelID: string } | undefined> = []
 const stubPrompts: SessionPrompt.Interface = {
-  cancel: () => Effect.void,
+  cancel: () => Effect.succeed(true),
   prompt: (input) =>
     Effect.sync(() => {
       promptedModels.push(input.model)

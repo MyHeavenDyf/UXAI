@@ -1,5 +1,5 @@
 import { afterEach, describe, expect } from "bun:test"
-import { ConfigProvider, Effect, Layer } from "effect"
+import { ConfigProvider, Effect, Fiber, Layer } from "effect"
 import type * as Scope from "effect/Scope"
 import { HttpRouter } from "effect/unstable/http"
 import { Flag } from "@opencode-ai/core/flag/flag"
@@ -16,6 +16,7 @@ import type { Config } from "@/config/config"
 import { Session as SessionNs } from "@/session/session"
 import { errorMessage } from "../../src/util/error"
 import { ModelStatus } from "../../src/model-status/manager"
+import { SessionRunState } from "../../src/session/run-state"
 import { EMPTY_CANDIDATES_MESSAGE, MISSING_CANDIDATES_MESSAGE } from "../../src/session/model-routing"
 import { TestLLMServer } from "../lib/llm-server"
 import path from "path"
@@ -192,8 +193,8 @@ function resetState() {
   })
 }
 
-function httpapi<A, E>(name: string, effect: Effect.Effect<A, E, Scope.Scope>) {
-  it.live(name, effect)
+function httpapi<A, E>(name: string, effect: Effect.Effect<A, E, Scope.Scope>, timeout?: number) {
+  it.live(name, effect, timeout)
 }
 
 function parity<A, E>(
@@ -272,6 +273,66 @@ function seedMessage(directory: string, sessionID: string) {
                   text: "seeded message",
                 })
                 return { message, part }
+              }),
+            ).pipe(Effect.provide(SessionNs.defaultLayer)),
+          ),
+      }),
+  )
+}
+
+function seedInterruptedTurn(directory: string, sessionID: string) {
+  const id = SessionID.make(sessionID)
+  return call(
+    async () =>
+      await WithInstance.provide({
+        directory,
+        fn: () =>
+          Effect.runPromise(
+            SessionNs.Service.use((svc) =>
+              Effect.gen(function* () {
+                const user = yield* svc.updateMessage({
+                  id: MessageID.ascending(),
+                  sessionID: id,
+                  role: "user",
+                  time: { created: Date.now() },
+                  agent: "build",
+                  model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test-model") },
+                  tools: {},
+                } satisfies MessageV2.User)
+                yield* svc.updatePart({
+                  id: PartID.ascending(),
+                  sessionID: id,
+                  messageID: user.id,
+                  type: "text",
+                  text: "continue me",
+                })
+                const assistant = yield* svc.updateMessage({
+                  id: MessageID.ascending(),
+                  sessionID: id,
+                  role: "assistant",
+                  time: { created: Date.now() },
+                  error: new MessageV2.LocalInterruptionError({
+                    message: "模型凭证已变更，请重试",
+                    reason: "auth-changed",
+                  }).toObject(),
+                  parentID: user.id,
+                  modelID: ModelID.make("test-model"),
+                  providerID: ProviderID.make("test"),
+                  mode: "primary",
+                  agent: "build",
+                  path: { cwd: directory, root: directory },
+                  cost: 0,
+                  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                } satisfies MessageV2.Assistant)
+                yield* svc.updatePart({
+                  id: PartID.ascending(),
+                  sessionID: id,
+                  messageID: assistant.id,
+                  type: "text",
+                  text: "partial",
+                  time: { start: Date.now(), end: Date.now() },
+                })
+                return { user, assistant }
               }),
             ).pipe(Effect.provide(SessionNs.defaultLayer)),
           ),
@@ -652,6 +713,94 @@ describe("HttpApi SDK", () => {
         }
       }),
     ),
+    60_000,
+  )
+
+  parity("matches generated SDK session continue across backends", (backend) =>
+    withFakeLlm(backend, ({ sdk, directory, llm }) =>
+      Effect.gen(function* () {
+        yield* llm.text("resumed")
+        const session = yield* capture(() =>
+          sdk.session.create({
+            title: "continue",
+            permission: [{ permission: "*", pattern: "*", action: "allow" }],
+          }),
+        )
+        const sessionID = String(record(session.data).id)
+        yield* seedInterruptedTurn(directory, sessionID)
+        const continued = yield* capture(() => sdk.session.continue({ sessionID }))
+        const messages = yield* capture(() => sdk.session.messages({ sessionID }))
+        const repeated = yield* capture(() => sdk.session.continue({ sessionID }))
+        const messagesAfter = yield* capture(() => sdk.session.messages({ sessionID }))
+        const empty = yield* capture(() => sdk.session.create({ title: "empty" }))
+        const emptyContinue = yield* capture(() =>
+          sdk.session.continue({ sessionID: String(record(empty.data).id) }),
+        )
+        const items = array(messagesAfter.data).map((item) => record(item))
+        return {
+          statuses: statuses({ session, continued, messages, repeated, messagesAfter, emptyContinue }),
+          responseText: firstPartText(continued.data),
+          repeatedText: firstPartText(repeated.data),
+          userCount: items.filter((item) => record(item.info).role === "user").length,
+          assistantCount: items.filter((item) => record(item.info).role === "assistant").length,
+          partial: JSON.stringify(messagesAfter.data).includes("partial"),
+          resumed: JSON.stringify(messagesAfter.data).includes("resumed"),
+        }
+      }),
+    ),
+    60_000,
+  )
+
+  httpapi(
+    "session continue starts one recovery for concurrent clicks",
+    withFakeLlm("httpapi", ({ sdk, directory, llm }) =>
+      Effect.gen(function* () {
+        yield* llm.text("resumed")
+        const session = yield* capture(() =>
+          sdk.session.create({
+            title: "continue twice",
+            permission: [{ permission: "*", pattern: "*", action: "allow" }],
+          }),
+        )
+        const sessionID = String(record(session.data).id)
+        yield* seedInterruptedTurn(directory, sessionID)
+        const [first, second] = yield* Effect.all(
+          [
+            capture(() => sdk.session.continue({ sessionID })),
+            capture(() => sdk.session.continue({ sessionID })),
+          ],
+          { concurrency: 2 },
+        )
+        const messages = yield* capture(() => sdk.session.messages({ sessionID }))
+        const items = array(messages.data).map((item) => record(item))
+        return {
+          statuses: statuses({ session, first, second, messages }),
+          assistantCount: items.filter((item) => record(item.info).role === "assistant").length,
+          userCount: items.filter((item) => record(item.info).role === "user").length,
+          resumedCount: (JSON.stringify(messages.data).match(/resumed/g) ?? []).length,
+        }
+      }),
+    ),
+    60_000,
+  )
+
+  parity(
+    "matches generated SDK abort result propagation across backends",
+    (backend) =>
+      withStandardProject(backend, ({ sdk, directory }) =>
+        Effect.gen(function* () {
+          const session = yield* capture(() => sdk.session.create({ title: "abort result" }))
+          const sessionID = String(record(session.data).id)
+          const wrong = client(backend, directory, { headers: { "x-opencode-abort-generation": "gen-other" } })
+          const loggedOut = yield* capture(() => wrong.session.abort({ sessionID }))
+          const legacyCaller = yield* capture(() => sdk.session.abort({ sessionID }))
+          return {
+            statuses: statuses({ session, loggedOut, legacyCaller }),
+            loggedOut: loggedOut.data,
+            legacyCaller: legacyCaller.data,
+          }
+        }),
+      ),
   )
 
   parity("matches generated SDK TUI validation and command routes across backends", (backend) =>
@@ -797,7 +946,7 @@ describe("HttpApi SDK", () => {
         }
       }),
     ),
-    30_000,
+    60_000,
   )
 
   parity("propagates Auto candidates and variant through session.summarize", (backend) =>

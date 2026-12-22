@@ -44,9 +44,15 @@ interface FetchDecompressionError extends Error {
 
 export const SYNTHETIC_ATTACHMENT_PROMPT = "Attached image(s) from tool result:"
 export { isMedia }
+export const UNKNOWN_TOOL_RESULT =
+  "[Tool execution was interrupted before its result was confirmed. Verify the current file or task state before retrying; do not repeat side-effecting operations automatically.]"
 
 export const OutputLengthError = namedSchemaError("MessageOutputLengthError", {})
 export const AbortedError = namedSchemaError("MessageAbortedError", { message: Schema.String })
+export const LocalInterruptionError = namedSchemaError("LocalInterruptionError", {
+  message: Schema.String,
+  reason: Schema.optional(Schema.String),
+})
 export const StructuredOutputError = namedSchemaError("StructuredOutputError", {
   message: Schema.String,
   retries: NonNegativeInt,
@@ -472,6 +478,7 @@ const AssistantErrorZod = z.discriminatedUnion("name", [
   NamedError.Unknown.Schema,
   OutputLengthError.Schema,
   AbortedError.Schema,
+  LocalInterruptionError.Schema,
   StructuredOutputError.Schema,
   ContextOverflowError.Schema,
   ContentFilterError.Schema,
@@ -488,6 +495,7 @@ const AssistantErrorSchema = Schema.Union([
   }),
   OutputLengthError.EffectSchema,
   AbortedError.EffectSchema,
+  LocalInterruptionError.EffectSchema,
   StructuredOutputError.EffectSchema,
   ContextOverflowError.EffectSchema,
   ContentFilterError.EffectSchema,
@@ -970,19 +978,19 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         error !== undefined &&
         AbortedError.isInstance(error) &&
         msg.parts.some((part) => part.type !== "step-start" && part.type !== "reasoning")
-      // Stream-incomplete turns may contain real text, reasoning and completed tools.
-      // Keep those, while the normal part conversion turns pending/running tools into
-      // explicit interrupted tool results so replay never implies an unknown execution.
-      const incompleteReplay =
+      // Stream-incomplete / local-interruption turns may contain real text, reasoning and
+      // completed tools. Keep those, while the normal part conversion turns pending/running
+      // tools into explicit interrupted tool results so replay never implies an unknown execution.
+      const recoverableReplay =
         error !== undefined &&
-        StreamIncompleteError.isInstance(error) &&
+        (StreamIncompleteError.isInstance(error) || LocalInterruptionError.isInstance(error)) &&
         msg.parts.some(
           (part) =>
             part.type === "tool" ||
             (part.type === "text" && part.text.length > 0) ||
             (part.type === "reasoning" && part.text.length > 0),
         )
-      if (error && !abortedReplay && !incompleteReplay) continue
+      if (error && !abortedReplay && !recoverableReplay) continue
       const assistantMessage: UIMessage = {
         id: msg.info.id,
         role: "assistant",
@@ -1075,7 +1083,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
                 state: "output-error",
                 toolCallId: part.callID,
                 input: part.state.input,
-                errorText: part.state.error,
+                errorText: part.state.metadata?.resultUnknown ? UNKNOWN_TOOL_RESULT : part.state.error,
                 ...(part.metadata?.providerExecuted ? { providerExecuted: true } : {}),
                 ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
               })
@@ -1090,7 +1098,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
               state: "output-error",
               toolCallId: part.callID,
               input: part.state.input,
-              errorText: "[Tool execution was interrupted]",
+              errorText: part.state.status === "running" ? UNKNOWN_TOOL_RESULT : "[Tool execution was interrupted]",
               ...(part.metadata?.providerExecuted ? { providerExecuted: true } : {}),
               ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
             })
@@ -1568,6 +1576,14 @@ export function fromError(
     case ProviderError.isCancelled(e):
       return new AbortedError(
         { message: e instanceof Error ? e.message : "Aborted" },
+        { cause: e },
+      ).toObject()
+    case e instanceof Error && e.name === "ModelRoutingLocalInterruption":
+      return new LocalInterruptionError(
+        {
+          message: errorMessage(e),
+          reason: "reason" in e && typeof e.reason === "string" ? e.reason : undefined,
+        },
         { cause: e },
       ).toObject()
     case ProviderError.isStreamIncomplete(e):

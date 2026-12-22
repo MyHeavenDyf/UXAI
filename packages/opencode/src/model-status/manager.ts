@@ -950,6 +950,41 @@ export function invalidateHealth(ctx?: InstanceContext): void {
   publishSnapshot(current, "config-changed")
 }
 
+/** Drop only the health/speed caches of the providers whose catalog entry changed. */
+export function invalidateProviders(providerIDs: Iterable<string>, ctx?: InstanceContext): void {
+  const current = state(ctx)
+  if (!current) return
+  const affected = new Set(providerIDs)
+  if (!affected.size) return
+  const baseKey = (key: string) => key.split("\0")[0] ?? key
+  const matches = (key: string) => {
+    const parsed = ModelKey.parse(baseKey(key))
+    return parsed !== undefined && affected.has(parsed.providerID)
+  }
+  const touched = new Set<string>()
+  const deleteFrom = <T>(map: Map<string, T>) => {
+    for (const key of [...map.keys()]) {
+      if (!matches(key)) continue
+      touched.add(baseKey(key))
+      map.delete(key)
+    }
+  }
+  deleteFrom(current.health)
+  deleteFrom(current.definitive)
+  deleteFrom(current.speed)
+  deleteFrom(current.routingSpeed)
+  deleteFrom(current.probeSpeed)
+  for (const key of [...current.checking]) {
+    if (!matches(key)) continue
+    touched.add(key)
+    current.checking.delete(key)
+  }
+  if (!touched.size) return
+  current.minimumGeneration = nextGeneration()
+  recompute(current, touched, { publish: false })
+  publishSnapshot(current, "config-changed")
+}
+
 // ---------------------------------------------------------------- lifecycle
 
 export function configure(next: Overrides | undefined, explicit?: InstanceContext): void {
