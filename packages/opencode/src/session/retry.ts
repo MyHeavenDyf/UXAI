@@ -28,6 +28,8 @@ export const RETRY_JITTER_FACTOR = 0.25
 export const RETRY_MAX_DELAY_NO_HEADERS = 30_000 // 30 seconds
 export const RETRY_MAX_DELAY = 2_147_483_647 // max 32-bit signed integer for setTimeout
 export const RETRY_MAX_RETRIES = 5
+/** Stream-incomplete retries are bounded separately; the generic 5x backoff can wait too long. */
+export const STREAM_INCOMPLETE_MAX_RETRIES = 2
 
 const RETRYABLE_MESSAGE_PATTERNS = [
   /429|500|502|503|504|524/i,
@@ -82,8 +84,10 @@ function exponential(attempt: number, random: number) {
 }
 
 export function retryable(error: Err, provider: string) {
-  // context overflow errors should not be retried
+  // context overflow and cancellation errors should not be retried
   if (MessageV2.ContextOverflowError.isInstance(error)) return undefined
+  if (MessageV2.AbortedError.isInstance(error)) return undefined
+  if (MessageV2.StreamIncompleteError.isInstance(error)) return { message: error.data.message }
   if (MessageV2.APIError.isInstance(error)) {
     const status = error.data.statusCode
     // 5xx errors are transient server failures and should always be retried,
@@ -181,15 +185,23 @@ function parseJSON(value: unknown) {
 
 export function policy(opts: {
   provider: string
+  disabled?: boolean
   parse: (error: unknown) => Err
+  canRetry?: (input: { error: unknown; parsed: Err; attempt: number }) => boolean
   set: (input: { attempt: number; message: string; action?: Retryable["action"]; next: number }) => Effect.Effect<void>
 }) {
   return Schedule.fromStepWithMetadata(
     Effect.succeed((meta: Schedule.InputMetadata<unknown>) => {
+      if (opts.disabled) return Cause.done(meta.attempt)
       const error = opts.parse(meta.input)
       const retry = retryable(error, opts.provider)
       if (!retry) return Cause.done(meta.attempt)
-      if (meta.attempt > RETRY_MAX_RETRIES) return Cause.done(meta.attempt)
+      if (opts.canRetry && !opts.canRetry({ error: meta.input, parsed: error, attempt: meta.attempt }))
+        return Cause.done(meta.attempt)
+      const limit = MessageV2.StreamIncompleteError.isInstance(error)
+        ? STREAM_INCOMPLETE_MAX_RETRIES
+        : RETRY_MAX_RETRIES
+      if (meta.attempt > limit) return Cause.done(meta.attempt)
       return Effect.gen(function* () {
         const wait = delay(meta.attempt, MessageV2.APIError.isInstance(error) ? error : undefined)
         const now = yield* Clock.currentTimeMillis

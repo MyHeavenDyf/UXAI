@@ -8,7 +8,7 @@ import { createSdkForServer } from "@/utils/server"
 import { useLanguage } from "./language"
 import { usePlatform } from "./platform"
 import { useServer } from "./server"
-import { createPerfLogger, PERF_PREFIX } from "@/utils/perf-log"
+import { createPerfLogger, disposePerfLogger, perfConnectionKey, PERF_PREFIX } from "@/utils/perf-log"
 import { startLongTaskMonitor } from "@/utils/long-task"
 
 const abortError = z.object({
@@ -42,8 +42,8 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
       fetch: eventFetch,
       server: currentServer.http,
     })
-    const perf = createPerfLogger(eventSdk)
-    startLongTaskMonitor(perf)
+    const perf = createPerfLogger(eventSdk, { identity: perfConnectionKey(currentServer.http) })
+    const stopLongTaskMonitor = startLongTaskMonitor(perf)
     const emitter = createGlobalEmitter<{
       [key: string]: Event
     }>()
@@ -377,6 +377,9 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
       stop()
       abort.abort()
       flush()
+      // 先停 observer，再释放 logger：避免 observer 继续往已 dispose 的队列写事件。
+      stopLongTaskMonitor()
+      disposePerfLogger(perf)
     })
 
     const sdk = createSdkForServer({
@@ -387,6 +390,8 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
 
     return {
       url: currentServer.http.url,
+      // 同一服务器连接（含鉴权身份）共享一个日志调度器，保证最多一个日志请求在途。
+      logIdentity: perfConnectionKey(currentServer.http),
       client: sdk,
       get connected() {
         return connected()

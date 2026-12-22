@@ -4823,9 +4823,11 @@ export class Session2 extends HeyApiClient {
       workspace?: string
       messageID?: string
       model?: {
+        candidates?: Array<string>
         providerID: string
         modelID: string
       }
+      autoCandidates?: Array<string>
       agent?: string
       noReply?: boolean
       tools?: {
@@ -4851,6 +4853,7 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "messageID" },
             { in: "body", key: "model" },
+            { in: "body", key: "autoCandidates" },
             { in: "body", key: "agent" },
             { in: "body", key: "noReply" },
             { in: "body", key: "tools" },
@@ -5177,6 +5180,9 @@ export class Session2 extends HeyApiClient {
       providerID?: string
       modelID?: string
       auto?: boolean
+      candidates?: Array<string>
+      autoCandidates?: Array<string>
+      variant?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -5191,6 +5197,9 @@ export class Session2 extends HeyApiClient {
             { in: "body", key: "providerID" },
             { in: "body", key: "modelID" },
             { in: "body", key: "auto" },
+            { in: "body", key: "candidates" },
+            { in: "body", key: "autoCandidates" },
+            { in: "body", key: "variant" },
           ],
         },
       ],
@@ -5219,9 +5228,11 @@ export class Session2 extends HeyApiClient {
       workspace?: string
       messageID?: string
       model?: {
+        candidates?: Array<string>
         providerID: string
         modelID: string
       }
+      autoCandidates?: Array<string>
       agent?: string
       noReply?: boolean
       tools?: {
@@ -5247,6 +5258,7 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "messageID" },
             { in: "body", key: "model" },
+            { in: "body", key: "autoCandidates" },
             { in: "body", key: "agent" },
             { in: "body", key: "noReply" },
             { in: "body", key: "tools" },
@@ -5284,6 +5296,8 @@ export class Session2 extends HeyApiClient {
       messageID?: string
       agent?: string
       model?: string
+      candidates?: Array<string>
+      autoCandidates?: Array<string>
       arguments?: string
       command?: string
       variant?: string
@@ -5312,6 +5326,8 @@ export class Session2 extends HeyApiClient {
             { in: "body", key: "messageID" },
             { in: "body", key: "agent" },
             { in: "body", key: "model" },
+            { in: "body", key: "candidates" },
+            { in: "body", key: "autoCandidates" },
             { in: "body", key: "arguments" },
             { in: "body", key: "command" },
             { in: "body", key: "variant" },
@@ -5345,6 +5361,7 @@ export class Session2 extends HeyApiClient {
       messageID?: string
       agent?: string
       model?: {
+        candidates?: Array<string>
         providerID: string
         modelID: string
       }

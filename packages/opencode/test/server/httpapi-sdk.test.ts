@@ -15,6 +15,8 @@ import { ModelID, ProviderID } from "../../src/provider/schema"
 import type { Config } from "@/config/config"
 import { Session as SessionNs } from "@/session/session"
 import { errorMessage } from "../../src/util/error"
+import { ModelStatus } from "../../src/model-status/manager"
+import { EMPTY_CANDIDATES_MESSAGE, MISSING_CANDIDATES_MESSAGE } from "../../src/session/model-routing"
 import { TestLLMServer } from "../lib/llm-server"
 import path from "path"
 import { resetDatabase } from "../fixture/db"
@@ -194,7 +196,11 @@ function httpapi<A, E>(name: string, effect: Effect.Effect<A, E, Scope.Scope>) {
   it.live(name, effect)
 }
 
-function parity<A, E>(name: string, scenario: (backend: Backend) => Effect.Effect<A, E, Scope.Scope>) {
+function parity<A, E>(
+  name: string,
+  scenario: (backend: Backend) => Effect.Effect<A, E, Scope.Scope>,
+  timeout = 30_000,
+) {
   it.live(
     name,
     Effect.gen(function* () {
@@ -203,6 +209,7 @@ function parity<A, E>(name: string, scenario: (backend: Backend) => Effect.Effec
       const httpapi = yield* scenario("httpapi")
       expect(httpapi).toEqual(legacy)
     }),
+    timeout,
   )
 }
 
@@ -722,5 +729,184 @@ describe("HttpApi SDK", () => {
         }
       }),
     ),
+  )
+
+  parity("carries Auto command candidates through the generated SDK and both HTTP stacks", (backend) =>
+    withFakeLlm(backend, ({ sdk, directory, llm }) =>
+      Effect.gen(function* () {
+        yield* call(() =>
+          WithInstance.provide({
+            directory,
+            fn: () => {
+              ModelStatus.registerModels([{ providerID: "test", modelID: "test-model" }])
+              ModelStatus.track.begin({
+                requestID: "seed-auto-command-health",
+                providerID: "test",
+                modelID: "test-model",
+                kind: "primary",
+              })
+              ModelStatus.track.firstToken("seed-auto-command-health", 100)
+              ModelStatus.track.end("seed-auto-command-health", "success")
+            },
+          }),
+        )
+
+        const created = yield* capture(() => sdk.session.create({}))
+        const sessionID = String(record(created.data).id)
+        yield* llm.text("command done")
+        const command = yield* capture(() =>
+          sdk.session.command({
+            sessionID,
+            command: "init",
+            arguments: "",
+            model: "auto/auto",
+            candidates: ["test/test-model"],
+            variant: "none",
+          }),
+        )
+
+        const empty = yield* capture(() => sdk.session.create({}))
+        const emptySessionID = String(record(empty.data).id)
+        const missing = yield* capture(() =>
+          sdk.session.command({
+            sessionID: emptySessionID,
+            command: "init",
+            arguments: "",
+            model: "auto/auto",
+          }),
+        )
+
+        const info = record(record(command.data).info)
+        expect(command.status).toBe(200)
+        expect(info.providerID).toBe("test")
+        expect(info.modelID).toBe("test-model")
+        expect(missing.error).toEqual({
+          name: "UnknownError",
+          data: { message: MISSING_CANDIDATES_MESSAGE },
+        })
+        return {
+          commandStatus: command.status,
+          providerID: info.providerID,
+          modelID: info.modelID,
+          missingStatus: missing.status,
+          missingError: missing.error,
+          expectedMissingError: {
+            name: "UnknownError",
+            data: { message: MISSING_CANDIDATES_MESSAGE },
+          },
+        }
+      }),
+    ),
+    30_000,
+  )
+
+  parity("propagates Auto candidates and variant through session.summarize", (backend) =>
+    withFakeLlm(backend, ({ sdk, directory }) =>
+      Effect.gen(function* () {
+        yield* call(() =>
+          WithInstance.provide({
+            directory,
+            fn: () => {
+              ModelStatus.registerModels([{ providerID: "test", modelID: "test-model" }])
+              ModelStatus.track.begin({
+                requestID: "seed-auto-summarize-health",
+                providerID: "test",
+                modelID: "test-model",
+                kind: "primary",
+              })
+              ModelStatus.track.firstToken("seed-auto-summarize-health", 100)
+              ModelStatus.track.end("seed-auto-summarize-health", "success")
+            },
+          }),
+        )
+        const created = yield* capture(() => sdk.session.create({}))
+        const sessionID = String(record(created.data).id)
+        yield* seedMessage(directory, sessionID)
+
+        const summarized = yield* capture(() =>
+          sdk.session.summarize({
+            sessionID,
+            providerID: "auto",
+            modelID: "auto",
+            candidates: ["test/test-model-2"],
+            autoCandidates: ["test/test-model"],
+            variant: "high",
+          }),
+        )
+        expect(summarized.status).toBe(200)
+
+        const messages = yield* capture(() => sdk.session.messages({ sessionID }))
+        const list = Array.isArray(messages.data) ? messages.data : []
+        const compacted = list
+          .map((item) => record(item))
+          .find((item) => array(record(item).parts).some((part) => record(part).type === "compaction"))
+        const model = record(record(record(compacted).info).model)
+        expect(model).toMatchObject({
+          providerID: "auto",
+          modelID: "auto",
+          candidates: ["test/test-model"],
+          variant: "high",
+        })
+        return { status: summarized.status, data: summarized.data, model }
+      }),
+    ),
+    30_000,
+  )
+
+  parity(
+    "rejects invalid Auto summarize candidates before creating compaction messages",
+    (backend) =>
+      withProject(backend, {}, ({ sdk, directory }) =>
+        Effect.gen(function* () {
+          const created = yield* capture(() => sdk.session.create({}))
+          const sessionID = String(record(created.data).id)
+          yield* seedMessage(directory, sessionID)
+          const before = yield* capture(() => sdk.session.messages({ sessionID }))
+          const missing = yield* capture(() =>
+            sdk.session.summarize({
+              sessionID,
+              providerID: "auto",
+              modelID: "auto",
+            }),
+          )
+          const empty = yield* capture(() =>
+            sdk.session.summarize({
+              sessionID,
+              providerID: "auto",
+              modelID: "auto",
+              candidates: [],
+            }),
+          )
+          const after = yield* capture(() => sdk.session.messages({ sessionID }))
+          const beforeList = Array.isArray(before.data) ? before.data : []
+          const afterList = Array.isArray(after.data) ? after.data : []
+
+          expect(missing.status).toBe(500)
+          expect(missing.error).toEqual({
+            name: "UnknownError",
+            data: { message: MISSING_CANDIDATES_MESSAGE },
+          })
+          expect(empty.status).toBe(500)
+          expect(empty.error).toEqual({
+            name: "UnknownError",
+            data: { message: EMPTY_CANDIDATES_MESSAGE },
+          })
+          expect(afterList).toHaveLength(beforeList.length)
+          expect(
+            afterList.some((item) =>
+              array(record(item).parts).some((part) => record(part).type === "compaction"),
+            ),
+          ).toBe(false)
+
+          return {
+            missingStatus: missing.status,
+            missingError: missing.error,
+            emptyStatus: empty.status,
+            emptyError: empty.error,
+            messageCount: afterList.length,
+          }
+        }),
+      ),
+    30_000,
   )
 })

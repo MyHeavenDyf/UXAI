@@ -37,9 +37,12 @@ export interface DefinitiveFlag {
 }
 
 /** Speed inference input: local measurement only, never a provider load claim. */
+export type PerformanceConfidence = "unknown" | "low" | "medium" | "high"
+
 export interface SpeedInput {
   state: "unknown" | "normal" | "slow"
   detail?: string
+  confidence?: PerformanceConfidence
 }
 
 export interface EngineInput {
@@ -78,6 +81,8 @@ export interface ComputedStatus {
   retryAfter?: number
   source: Source
   healthConfidence: "high" | "medium" | "low"
+  /** Confidence in performance evidence, independent from service health confidence. */
+  performanceConfidence?: PerformanceConfidence
   /** Local speed inference; only ever downgrades a healthy model to yellow. */
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string
@@ -101,6 +106,7 @@ const REASON_TEXT: Record<ReasonCode, string> = {
   MODEL_NOT_LISTED: "Model is missing from the provider model list",
   PROVIDER_UNAVAILABLE: "Provider is unreachable",
   NETWORK_ERROR: "Network unreachable, service state not confirmed",
+  STREAM_INCOMPLETE: "Provider stream ended without a finish reason",
   REQUEST_TIMEOUT: "Health check timed out",
   PROVIDER_ERROR_TRANSIENT: "Provider returned a temporary error",
   CHECKING: "Checking model status",
@@ -113,6 +119,7 @@ const DEGRADED_ORDER: ReasonCode[] = [
   "PROVIDER_BUSY",
   "HIGH_LATENCY",
   "PROVIDER_ERROR_TRANSIENT",
+  "STREAM_INCOMPLETE",
 ]
 
 function isAccountDefinitive(code: ReasonCode | undefined): boolean {
@@ -142,6 +149,13 @@ export function compute(input: EngineInput): ComputedStatus {
   const stale = !health || (!retryWindow && age > input.ttlMs)
   const healthStatus: HealthStatus = stale ? "unknown" : health.status
   const speed = input.speed?.state ?? "unknown"
+  const performanceConfidence: PerformanceConfidence =
+    input.speed?.confidence ?? (speed === "unknown" ? "unknown" : "high")
+  const healthConfidence: "high" | "medium" | "low" = !health || stale
+    ? "low"
+    : health.source === "inference"
+      ? "medium"
+      : "high"
   const inflightWaitMs = input.inflightWaitMs !== undefined && input.inflightWaitMs > 0 ? Math.round(input.inflightWaitMs) : undefined
   const inflightSlow = inflightWaitMs !== undefined && inflightWaitMs > input.inflightSlowMs
 
@@ -172,6 +186,7 @@ export function compute(input: EngineInput): ComputedStatus {
       reason,
       source,
       healthConfidence: confidence,
+      performanceConfidence,
       speed,
       speedDetail: speed === "slow" ? input.speed?.detail : undefined,
     }
@@ -195,7 +210,7 @@ export function compute(input: EngineInput): ComputedStatus {
   }
 
   // 5. 在途无响应：本地请求长时间没有首 token。它是当前事实，优先于"健康数据过期"。
-  if (inflightSlow) return emit("busy", "LOCAL_INFLIGHT_SLOW", "medium")
+  if (inflightSlow) return emit("busy", "LOCAL_INFLIGHT_SLOW", healthConfidence)
 
   // 6. no fresh health data at all
   if (stale) {
@@ -207,10 +222,9 @@ export function compute(input: EngineInput): ComputedStatus {
   // 7. healthy — 速度推断只在这里生效：变慢降级为黄，但绝不覆盖红 / 降级 / 过期。
   if (healthStatus === "healthy") {
     // 本地实测推断：用专用 reason code，避免被读成服务商侧健康问题。
-    if (speed === "slow") return emit("busy", "LOCAL_SPEED_SLOW", "medium")
-    const confidence = health?.source === "inference" ? "medium" : "high"
-    // 没有性能样本不等于性能正常：仍按健康结论显示绿色，但必须降低置信度。
-    return emit("available", "IDLE", speed === "unknown" ? (confidence === "high" ? "medium" : "low") : confidence)
+    if (speed === "slow") return emit("busy", "LOCAL_SPEED_SLOW", healthConfidence)
+    // 服务健康与性能证据分开：没有性能样本时仍是可用，但 performanceConfidence 为 unknown。
+    return emit("available", "IDLE", healthConfidence)
   }
 
   // 8. provider explicitly unknown
@@ -226,6 +240,7 @@ export function signature(status: ComputedStatus): string {
     status.queuedRequests,
     status.retryAfter ?? "",
     status.healthConfidence,
+    status.performanceConfidence ?? "",
     status.speed ?? "",
     status.speedDetail ?? "",
     // 等待时长随时间变化：必须在跨过阈值 / 变化时推送，否则 Tooltip 的"已等待"会停在旧值。

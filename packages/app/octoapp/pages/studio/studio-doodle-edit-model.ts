@@ -25,11 +25,12 @@ export function createRegion(bounds: Bounds, thumb: string, name?: string): Dood
   return { id: createElementId(), x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, thumb, ...(name ? { name } : {}) }
 }
 
-// 参考图在图片容器里的显示范围：保持宽高比缩放到宽、高都不超出容器，并放在容器中央（竖图高度占满、宽度居中，
-// 横图宽度占满、高度居中）。主体识别给出的范围是相对图片本身的，换算成容器里的范围时要按它来算
+// 参考图在图片容器（最大 588×500）里的显示范围：保持宽高比，宽、高都不超出容器，并放在容器中央。
+// 图片超出容器时按较小的缩放比例缩到容器内；图片小于容器的最大宽高时按原始尺寸显示（不放大）。
+// 主体识别给出的范围是相对图片本身的，换算成容器里的范围时要按它来算
 export function imageDisplayBounds(imageWidth: number, imageHeight: number): Bounds {
   if (!(imageWidth > 0) || !(imageHeight > 0)) return { x: 0, y: 0, width: IMAGE_CONTAINER.width, height: IMAGE_CONTAINER.height }
-  const scale = Math.min(IMAGE_CONTAINER.width / imageWidth, IMAGE_CONTAINER.height / imageHeight)
+  const scale = Math.min(1, IMAGE_CONTAINER.width / imageWidth, IMAGE_CONTAINER.height / imageHeight)
   // 限制在容器的尺寸以内：缩放的结果可能带有极小的舍入误差（例如比容器高出不到一亿亿分之一）
   const width = Math.min(imageWidth * scale, IMAGE_CONTAINER.width)
   const height = Math.min(imageHeight * scale, IMAGE_CONTAINER.height)
@@ -62,11 +63,32 @@ export function layerAtPoint(layers: DoodleLayer[], x: number, y: number, image:
   return layer && { layer, bounds: layerBounds(layer.bbox, image) }
 }
 
-// 点选主体物：以点击的位置为中心取一个正方形，限制在图片容器的范围内
-export function regionAtPoint(x: number, y: number): Bounds {
-  const left = Math.max(0, Math.min(IMAGE_CONTAINER.width - REGION_PICK_SIZE, x - REGION_PICK_SIZE / 2))
-  const top = Math.max(0, Math.min(IMAGE_CONTAINER.height - REGION_PICK_SIZE, y - REGION_PICK_SIZE / 2))
-  return { x: left, y: top, width: REGION_PICK_SIZE, height: REGION_PICK_SIZE }
+// 把一个点限制在范围内
+function clampPosition(position: number, size: number, start: number, length: number) {
+  const end = start + length - size
+  if (end <= start) return start
+  return Math.max(start, Math.min(end, position))
+}
+
+// 把一个范围限制在另一个范围内：超出另一个范围的部分被裁掉
+export function clampBounds(bounds: Bounds, area: Bounds): Bounds {
+  const left = Math.max(area.x, Math.min(area.x + area.width, bounds.x))
+  const top = Math.max(area.y, Math.min(area.y + area.height, bounds.y))
+  const right = Math.max(left, Math.min(area.x + area.width, bounds.x + bounds.width))
+  const bottom = Math.max(top, Math.min(area.y + area.height, bounds.y + bounds.height))
+  return { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+// 点选主体物：以点击的位置为中心取一个正方形，限制在图片的显示范围内
+export function regionAtPoint(x: number, y: number, area: Bounds = { x: 0, y: 0, width: IMAGE_CONTAINER.width, height: IMAGE_CONTAINER.height }): Bounds {
+  const width = Math.min(REGION_PICK_SIZE, area.width)
+  const height = Math.min(REGION_PICK_SIZE, area.height)
+  return {
+    x: clampPosition(x - width / 2, width, area.x, area.width),
+    y: clampPosition(y - height / 2, height, area.y, area.height),
+    width,
+    height,
+  }
 }
 
 // 拖出的框足够大才算框选了一个主体物；只是点了一下的按点选处理
@@ -87,31 +109,39 @@ export function hitRegionCorner(frame: Bounds, x: number, y: number): RegionCorn
   })
 }
 
-// 按住框选范围内部拖动后的新范围：整体移动 dx、dy（内容坐标），限制在图片容器的范围内
-export function moveRegion(origin: Bounds, dx: number, dy: number): Bounds {
+// 按住框选范围内部拖动后的新范围：整体移动 dx、dy（内容坐标），限制在图片的显示范围内
+export function moveRegion(origin: Bounds, dx: number, dy: number, area: Bounds = { x: 0, y: 0, width: IMAGE_CONTAINER.width, height: IMAGE_CONTAINER.height }): Bounds {
   return {
     ...origin,
-    x: Math.max(0, Math.min(IMAGE_CONTAINER.width - origin.width, origin.x + dx)),
-    y: Math.max(0, Math.min(IMAGE_CONTAINER.height - origin.height, origin.y + dy)),
+    x: clampPosition(origin.x + dx, origin.width, area.x, area.width),
+    y: clampPosition(origin.y + dy, origin.height, area.y, area.height),
   }
 }
 
 // 按住四角的小方块拖动后的新范围：对角固定不动，被拖动的角跟随指针，不保持宽高比（方便贴合主体物）；
-// 最小尺寸与框选时相同；指针拖过对角时范围翻转
-export function resizeRegion(origin: Bounds, corner: RegionCorner, x: number, y: number): Bounds {
+// 最小尺寸与框选时相同；指针拖过对角时范围翻转。传入 area 时范围限制在图片的显示范围内
+export function resizeRegion(
+  origin: Bounds,
+  corner: RegionCorner,
+  x: number,
+  y: number,
+  area?: Bounds,
+): Bounds {
   const anchorX = corner === "nw" || corner === "sw" ? origin.x + origin.width : origin.x
   const anchorY = corner === "nw" || corner === "ne" ? origin.y + origin.height : origin.y
   const offsetX = x - anchorX
   const offsetY = y - anchorY
   const width = Math.max(DOODLE_DEFAULTS.minSize, Math.abs(offsetX))
   const height = Math.max(DOODLE_DEFAULTS.minSize, Math.abs(offsetY))
-  return { x: offsetX < 0 ? anchorX - width : anchorX, y: offsetY < 0 ? anchorY - height : anchorY, width, height }
+  const bounds = { x: offsetX < 0 ? anchorX - width : anchorX, y: offsetY < 0 ? anchorY - height : anchorY, width, height }
+  return area ? clampBounds(bounds, area) : bounds
 }
 
 // 点击发送时交给页面去发送的内容：编辑后的整张图片、要修改的内容、生成分辨率、图片设置，以及框选的主体物。
 // prompt 是输入框里的内容（其中的主体物写成 @主体N）；editPrompt 是发给模型的提示词，主体物用坐标指定（见 interactiveEditPrompt）。
 // 图片设置与会话区的图片设置相同：aspectRatio 是选择的比例；isCustom 为 true 时表示选了「自定义」，
-// width、height 是填写的宽高（默认取原图的尺寸）；count 是生成图片的数量（1~4）。
+// width、height 是输出图片的宽高（预设比例下是当前分辨率与比例对应的尺寸，自定义时是填写的宽高）；
+// count 是生成图片的数量（1~4）。
 // state 是发送前的完整状态，页面把它随生成记录保存，点击「重新编辑」时用它恢复弹框。
 // 主体物：序号从 1 开始，名称是「主体N」，位置是相对整张图片的比例（0~1），image 是这块内容的图片
 export type DoodleSendRequest = {
@@ -128,23 +158,34 @@ export type DoodleSendRequest = {
   regions: { index: number; name: string; x: number; y: number; width: number; height: number; image: string }[]
 }
 
-// 发给模型的提示词：输入的文字原样保留，主体物的标记 @主体N 换成交互编辑的写法「图 1 <bbox>左 上 右 下</bbox>」，
-// 坐标是相对整张图片的归一化坐标（0~1000）。输入的内容里没有标记的主体物，在末尾用同样的写法列出它们的位置
+// 发送时作为自定义尺寸交给页面的宽高：只在选了「自定义」并且宽高都已填写时返回，否则返回 undefined。
+// 页面把「传入了宽高」当作自定义尺寸（记录按自定义尺寸保存，不再保存所选的比例），所以预设比例下不能传；
+// 这时输出尺寸由后端按分辨率档位和宽高比查交互编辑的分辨率映射表得到，与图片设置里显示的宽高相同
+export function doodleEditOutputSize(request: Pick<DoodleSendRequest, "isCustom" | "width" | "height">) {
+  return request.isCustom && request.width > 0 && request.height > 0 ? { width: request.width, height: request.height } : undefined
+}
+
+// 发给模型的提示词：输入的文字原样保留，主体物的标记 @主体N 换成交互编辑的写法「图1<bbox>左 上 右 下</bbox>」，
+// 坐标是相对整张图片的归一化坐标（0~999，左上角 0 0、右下角 999 999）。输入的内容里没有标记的主体物，在末尾用同样的写法列出它们的位置
 export function interactiveEditPrompt(prompt: string, regions: { index: number; x: number; y: number; width: number; height: number }[]) {
   const located = new Set<number>()
+  const token = (region: { x: number; y: number; width: number; height: number }) => `图1<bbox>${bboxCoordinates(region)}</bbox>`
   const text = prompt.replace(/@主体(\d+)/g, (mention: string, index: string) => {
     const region = regions.find((item) => item.index === Number(index))
     if (!region) return mention
     located.add(region.index)
-    return `图 1 <bbox>${bboxCoordinates(region)}</bbox>`
+    return token(region)
   })
   const rest = regions.filter((region) => !located.has(region.index))
   if (rest.length === 0) return text
-  return `${text}。要编辑的位置：${rest.map((region) => `图 1 <bbox>${bboxCoordinates(region)}</bbox>`).join("、")}。`
+  return `${text}。要编辑的位置：${rest.map(token).join("、")}。`
 }
 
+// 交互编辑的坐标：按图片宽高换算到 0~999 的整数，与 Seedream 交互编辑指南一致（左上角 0 0、右下角 999 999）
 function bboxCoordinates(region: { x: number; y: number; width: number; height: number }) {
-  return [region.x, region.y, region.x + region.width, region.y + region.height].map((value) => Math.round(value * 1000)).join(" ")
+  return [region.x, region.y, region.x + region.width, region.y + region.height]
+    .map((value) => Math.max(0, Math.min(999, Math.round(value * 1000))))
+    .join(" ")
 }
 
 // 参考编辑器的画布区域是 792×446，画板显示在其中、四周各留 8px，不放大。
@@ -161,12 +202,18 @@ export function referenceStageScale(imageWidth: number, imageHeight: number) {
 }
 
 // 上传图片的初始大小：不放大原图，最大占图片容器宽高的 82%，并放在容器中央（与参考编辑器一致）。
-// scale 是画板在容器里的显示比例：最小尺寸按画板像素计，所以要乘以它
-export function fitUploadedImage(imageWidth: number, imageHeight: number, scale = 1) {
-  const fit = Math.min(1, (IMAGE_CONTAINER.width * 0.82) / imageWidth, (IMAGE_CONTAINER.height * 0.82) / imageHeight)
-  const width = Math.max(DOODLE_DEFAULTS.minSize * scale, imageWidth * fit)
-  const height = Math.max(DOODLE_DEFAULTS.minSize * scale, imageHeight * fit)
-  return { width, height, x: (IMAGE_CONTAINER.width - width) / 2, y: (IMAGE_CONTAINER.height - height) / 2 }
+// scale 是画板在容器里的显示比例：最小尺寸按画板像素计，所以要乘以它；
+// area 是图片在内容坐标中的实际显示范围，传入时按它的 82% 计算并居中在它里面
+export function fitUploadedImage(
+  imageWidth: number,
+  imageHeight: number,
+  scale = 1,
+  area: Bounds = { x: 0, y: 0, width: IMAGE_CONTAINER.width, height: IMAGE_CONTAINER.height },
+) {
+  const fit = Math.min(1, (area.width * 0.82) / imageWidth, (area.height * 0.82) / imageHeight)
+  const width = Math.min(area.width, Math.max(DOODLE_DEFAULTS.minSize * scale, imageWidth * fit))
+  const height = Math.min(area.height, Math.max(DOODLE_DEFAULTS.minSize * scale, imageHeight * fit))
+  return { width, height, x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2 }
 }
 
 // 橡皮擦在笔画上留下的一条擦除轨迹
@@ -192,8 +239,6 @@ export const DOODLE_DEFAULTS = {
   // 新建文字时文本框的初始尺寸
   textBoxWidth: 104,
   textBoxHeight: 30,
-  // 撤销历史最多保留的步数
-  historyLimit: 10,
 } as const
 
 export type Bounds = { x: number; y: number; width: number; height: number }
@@ -208,11 +253,17 @@ export function createElementId() {
 // 缩放以 100% 时的原图大小为基准，原图、涂鸦内容和上传的图片一起缩放
 export const DOODLE_ZOOM = { min: 10, step: 10, default: 100 } as const
 
+// 涂鸦编辑保存的状态的坐标版本：
+// 1（以及没有版本号的旧记录）是早期版本，小于图片容器的图片会被放大到填满容器，坐标按放大后的图片计算；
+// 2 是当前版本，小于图片容器的图片按原图尺寸显示，不再放大。
+export const DOODLE_EDIT_STATE_VERSION = 2
+
 // 涂鸦编辑发送前的完整状态：页面把它随生成记录保存，点击「重新编辑」时用它重新打开涂鸦编辑弹框。
 // image 是原图（涂鸦之前的图片）；elements 是画布上的涂鸦内容；regions 是框选的主体物的范围（缩略图重新生成）；
 // prompt 是输入框里的内容（主体物写成 @主体N）；x、y、zoom 是原图和所有内容在画布上的偏移和缩放；
-// 其余是分辨率和图片设置
+// version 是坐标版本（见 DOODLE_EDIT_STATE_VERSION）；其余是分辨率和图片设置
 export type DoodleEditState = {
+  version: number
   image: string
   elements: DoodleElement[]
   regions: Omit<DoodleRegion, "id" | "thumb">[]
@@ -282,7 +333,12 @@ export function parseDoodleEditState(value: unknown): DoodleEditState | undefine
   const dimension = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0)
   const offset = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0)
   const zoom = offset(state.zoom)
+  const version =
+    typeof state.version === "number" && Number.isFinite(state.version) && state.version >= DOODLE_EDIT_STATE_VERSION
+      ? state.version
+      : 1
   return {
+    version,
     image,
     elements: (Array.isArray(state.elements) ? state.elements : []).flatMap((item) => {
       const element = parseDoodleElement(item)
@@ -300,6 +356,52 @@ export function parseDoodleEditState(value: unknown): DoodleEditState | undefine
     x: offset(state.x),
     y: offset(state.y),
     zoom: zoom >= DOODLE_ZOOM.min ? zoom : DOODLE_ZOOM.default,
+  }
+}
+
+// 旧版本的记录（坐标版本 < 2）：当时小于图片容器的图片会被放大到填满容器，画布元素的坐标按放大后的图片计算；
+// 现在小图按原图尺寸显示，直接使用旧坐标会让内容错位甚至落到图片之外。
+// 这里按原图的实际宽高把旧坐标换算到当前的显示范围：元素、笔画（含擦除轨迹和粗细）、文字字号、上传的图片和框选范围统一缩放、平移
+export function upgradeDoodleEditState(state: DoodleEditState, imageWidth: number, imageHeight: number): DoodleEditState {
+  if (state.version >= DOODLE_EDIT_STATE_VERSION) return state
+  if (!(imageWidth > 0) || !(imageHeight > 0)) return { ...state, version: DOODLE_EDIT_STATE_VERSION }
+  const oldScale = Math.min(IMAGE_CONTAINER.width / imageWidth, IMAGE_CONTAINER.height / imageHeight)
+  const newScale = Math.min(1, oldScale)
+  // 超过图片容器的图片新旧显示范围相同，不需要换算
+  if (!(oldScale > newScale) || !Number.isFinite(oldScale) || !Number.isFinite(newScale)) {
+    return { ...state, version: DOODLE_EDIT_STATE_VERSION }
+  }
+  const ratio = newScale / oldScale
+  const oldX = (IMAGE_CONTAINER.width - imageWidth * oldScale) / 2
+  const oldY = (IMAGE_CONTAINER.height - imageHeight * oldScale) / 2
+  const newX = (IMAGE_CONTAINER.width - imageWidth * newScale) / 2
+  const newY = (IMAGE_CONTAINER.height - imageHeight * newScale) / 2
+  const mapX = (value: number) => newX + (value - oldX) * ratio
+  const mapY = (value: number) => newY + (value - oldY) * ratio
+  const mapPoints = (points: number[]) => points.map((value, index) => (index % 2 === 0 ? mapX(value) : mapY(value)))
+  return {
+    ...state,
+    version: DOODLE_EDIT_STATE_VERSION,
+    elements: state.elements.map((element) => {
+      if (element.type === "stroke") {
+        return {
+          ...element,
+          points: mapPoints(element.points),
+          size: element.size * ratio,
+          erases: element.erases.map((erase) => ({ ...erase, points: mapPoints(erase.points), size: erase.size * ratio })),
+        }
+      }
+      const bounds = { x: mapX(element.x), y: mapY(element.y), width: element.width * ratio, height: element.height * ratio }
+      if (element.type === "text") return { ...element, ...bounds, fontSize: element.fontSize * ratio }
+      return { ...element, ...bounds }
+    }),
+    regions: state.regions.map((region) => ({
+      ...region,
+      x: mapX(region.x),
+      y: mapY(region.y),
+      width: region.width * ratio,
+      height: region.height * ratio,
+    })),
   }
 }
 
@@ -431,9 +533,14 @@ export function moveElement(element: DoodleElement, dx: number, dy: number): Doo
   return { ...element, x: element.x + dx, y: element.y + dy }
 }
 
-// 移动一组选中的元素
-export function moveElements(elements: DoodleElement[], ids: string[], dx: number, dy: number) {
-  return elements.map((element) => (ids.includes(element.id) ? moveElement(element, dx, dy) : element))
+// 移动一组选中的元素；传入 area 时整组元素限制在 area 内（拖到边缘时贴着边缘）
+export function moveElements(elements: DoodleElement[], ids: string[], dx: number, dy: number, area?: Bounds) {
+  if (!area) return elements.map((element) => (ids.includes(element.id) ? moveElement(element, dx, dy) : element))
+  const bounds = selectionBounds(elements, ids)
+  if (!bounds) return elements
+  const movedX = clampPosition(bounds.x + dx, bounds.width, area.x, area.width)
+  const movedY = clampPosition(bounds.y + dy, bounds.height, area.y, area.height)
+  return elements.map((element) => (ids.includes(element.id) ? moveElement(element, movedX - bounds.x, movedY - bounds.y) : element))
 }
 
 // 一组选中元素共同占据的范围
@@ -567,9 +674,10 @@ export type DoodleSnapshot = { elements: DoodleElement[]; regions: DoodleRegion[
 // 撤销/重做记录：保存每次编辑之前的画布内容
 export type DoodleHistory = { past: DoodleSnapshot[]; future: DoodleSnapshot[] }
 
-// 记录一次编辑：保存编辑前的画布内容，并清空重做记录；撤销记录最多保留 historyLimit 步
+// 记录一次编辑：保存编辑前的画布内容，并清空重做记录。
+// 撤销记录不设步数上限：弹框打开期间的每一次编辑都可以撤销
 export function commitHistory(history: DoodleHistory, previous: DoodleSnapshot): DoodleHistory {
-  return { past: [...history.past, previous].slice(-DOODLE_DEFAULTS.historyLimit), future: [] }
+  return { past: [...history.past, previous], future: [] }
 }
 
 // 撤销：回到最近一次记录的画布内容，当前的内容放到重做记录的最前面
@@ -578,7 +686,7 @@ export function undoHistory(history: DoodleHistory, current: DoodleSnapshot) {
   if (!previous) return
   return {
     snapshot: previous,
-    history: { past: history.past.slice(0, -1), future: [current, ...history.future].slice(0, DOODLE_DEFAULTS.historyLimit) },
+    history: { past: history.past.slice(0, -1), future: [current, ...history.future] },
   }
 }
 
@@ -588,6 +696,6 @@ export function redoHistory(history: DoodleHistory, current: DoodleSnapshot) {
   if (!next) return
   return {
     snapshot: next,
-    history: { past: [...history.past, current].slice(-DOODLE_DEFAULTS.historyLimit), future: history.future.slice(1) },
+    history: { past: [...history.past, current], future: history.future.slice(1) },
   }
 }

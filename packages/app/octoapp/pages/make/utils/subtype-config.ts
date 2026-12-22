@@ -39,6 +39,7 @@ export type SubtypeCapabilities = {
 export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
   shadcn: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -103,6 +104,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   prototype: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -125,6 +127,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   components: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -150,6 +153,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   page: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -178,6 +182,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   _default: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -200,6 +205,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   gts: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -223,6 +229,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   'gts-ep': {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -246,6 +253,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   demo: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -267,6 +275,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   demoedit: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -294,6 +303,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
   // 不开 modelEdit（3D 元素非 DOM 组件）、不开 localEdit（不可直接改 HTML）。
   '3d': {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,

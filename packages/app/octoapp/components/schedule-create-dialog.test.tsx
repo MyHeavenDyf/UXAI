@@ -73,6 +73,7 @@ async function dialogHarness(props: { task?: ScheduleTask; agent?: string } = {}
   const sdk = {
     url,
     connected: true,
+    logIdentity: `${url}#anon`,
     client: createOpencodeClient({ baseUrl: url, fetch: transport, throwOnError: true }),
     event: { on: () => () => {}, listen: () => () => {}, start: async () => {} },
     createClient: (options: Parameters<ReturnType<typeof sdkContext.useGlobalSDK>["createClient"]>[0]) =>

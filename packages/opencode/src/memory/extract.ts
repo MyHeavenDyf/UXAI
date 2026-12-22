@@ -9,6 +9,7 @@ import type { SessionID } from "@/session/schema"
 import { Agent } from "@/agent/agent"
 import { Provider } from "@/provider/provider"
 import { ProviderID, ModelID } from "@/provider/schema"
+import { ModelRouting } from "@/session/model-routing"
 import * as Log from "@opencode-ai/core/util/log"
 import { PerfPrefix, elapsedMs, perfInfo } from "@/util/perf"
 import * as persist from "./persist"
@@ -347,7 +348,20 @@ export const extract = Effect.fn("MemoryExtract.extract")(function* (input: {
     const lastUser = page.latestUser
     if (!lastUser || lastUser.role !== "user")
       return { parsed: 0, applied: 0, outcome: "no-model" } as ExtractResult
-    mdl = yield* input.provider.getTitleModel(lastUser.model.providerID, lastUser.model.modelID)
+    // Auto 路由:用户消息上的模型只是占位,实际模型取该轮 assistant 回复所用的模型。
+    // 先在有界窗口内找该轮回复,窗口停在较早位置时用有界查询取会话最新 assistant,
+    // 再退到窗口内最后一条 assistant(与 dev 的全量查找同序,只是不做全量物化)
+    const assistantModel = (m: MessageV2.Info | undefined) =>
+      m?.role === "assistant" ? { providerID: m.providerID, modelID: m.modelID } : undefined
+    const ref = ModelRouting.isAuto(lastUser.model)
+      ? assistantModel(
+          page.messages.findLast((m) => m.info.role === "assistant" && m.info.parentID === lastUser.id)?.info ??
+            MessageV2.latestAssistantMessage(sessionID) ??
+            page.messages.findLast((m) => m.info.role === "assistant")?.info,
+        )
+      : { providerID: lastUser.model.providerID, modelID: lastUser.model.modelID }
+    if (!ref) return { parsed: 0, applied: 0, outcome: "no-model" } as ExtractResult
+    mdl = yield* input.provider.getTitleModel(ref.providerID, ref.modelID)
   }
   mdlName = `${mdl.providerID}/${mdl.id}`
 
