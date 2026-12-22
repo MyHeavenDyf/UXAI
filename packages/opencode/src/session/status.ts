@@ -85,8 +85,12 @@ export const layer = Layer.effect(
       const data = yield* InstanceState.get(state)
       yield* bus.publish(Event.Status, { sessionID, status })
       if (status.type === "idle") {
-        yield* bus.publish(Event.Idle, { sessionID })
-        data.delete(sessionID)
+        // 幂等守卫:仅 busy/retry → idle 的真实转换才发布 idle 事件——错误轮次的
+        // processor 兜底(halt)与 Runner onExit 生命周期会先后置 idle,重复发布会让
+        // 客户端的单次语义(回复推送/idle drain/memory 提取等)重复触发。
+        // data.delete 返回键是否存在:非 idle 状态(busy/retry)经下方 set 存入,
+        // 第二次置 idle 时键已删、不再发布。
+        if (data.delete(sessionID)) yield* bus.publish(Event.Idle, { sessionID })
         return
       }
       data.set(sessionID, status)
