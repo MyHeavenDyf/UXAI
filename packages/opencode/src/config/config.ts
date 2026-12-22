@@ -926,6 +926,10 @@ export const layer = Layer.effect(
 
     const invalidate = Effect.fn("Config.invalidate")(function* () {
       yield* invalidateGlobal
+      // 全局配置变更后,存活实例的 state.config 也要失效:memory-only 变更不销毁实例
+      // (销毁会中断进行中的会话),不失效会让 config.get() 继续返回旧值——
+      // 记忆开关/预算/提取间隔等运行时读取的字段在进程重启前都不生效
+      yield* InstanceState.invalidateAll(state)
     })
 
     const updateGlobal = Effect.fn("Config.updateGlobal")(function* (config: Info) {
