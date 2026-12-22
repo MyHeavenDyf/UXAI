@@ -1636,10 +1636,7 @@ const layer: Layer.Layer<
           // (custom loader self-constructs model data)
           if (!match && providerID !== "bpit-beta") {
             // [octo:diag] 供应商诊断:无 database 条目的 config 供应商被静默丢弃
-            log.warn("[octo:diag] provider-config-dropped", {
-              id: providerID,
-              reason: "no-database-entry",
-            })
+            console.warn("[octo:diag] provider-config-dropped", JSON.stringify({ id: providerID, reason: "no-database-entry" }))
             return
           }
           // @ts-expect-error
@@ -1818,10 +1815,7 @@ const layer: Layer.Layer<
         // load apikeys
         const auths = yield* auth.all().pipe(Effect.orDie)
         // [octo:diag] 供应商诊断:构建时 auth.json 实际读到的 key 集合
-        log.info("[octo:diag] provider-build auth keys", {
-          keys: Object.keys(auths),
-          authGeneration,
-        })
+        console.warn("[octo:diag] provider-build auth keys", JSON.stringify({ keys: Object.keys(auths), authGeneration }))
         for (const [id, provider] of Object.entries(auths)) {
           const providerID = ProviderID.make(id)
           if (disabled.has(providerID)) continue
@@ -1990,15 +1984,13 @@ const layer: Layer.Layer<
 
         // [octo:diag] 供应商诊断:构建结果总表——id/来源/key/模型数,
         // 一行看全「谁进来了、谁没进来」
-        log.info("[octo:diag] provider-state-summary", {
-          total: Object.keys(providers).length,
-          rows: Object.values(providers).map((info) => ({
-            id: info.id,
-            source: info.source,
-            key: info.key ? "yes" : "no",
-            models: Object.keys(info.models).length,
-          })),
-        })
+        console.warn(
+          "[octo:diag] provider-state-summary",
+          JSON.stringify({
+            total: Object.keys(providers).length,
+            rows: Object.values(providers).map((info) => [info.id, info.source, info.key ? "key" : "-", Object.keys(info.models).length]),
+          }),
+        )
 
         return {
           authGeneration,
@@ -2032,11 +2024,10 @@ const layer: Layer.Layer<
         const previous = current.providers[provider.id]
         if (previous && previous.source !== "remote") {
           // [octo:diag] 目录覆写非 remote 条目:该供应商的自定义模型会被冲掉
-          log.warn("[octo:diag] provider-catalog-overwrite", {
-            id: provider.id,
-            previousSource: previous.source,
-            previousModels: Object.keys(previous.models).length,
-          })
+          console.warn(
+            "[octo:diag] provider-catalog-overwrite",
+            JSON.stringify({ id: provider.id, previousSource: previous.source, previousModels: Object.keys(previous.models).length }),
+          )
         }
         current.providers[provider.id] = provider
       })
@@ -2835,7 +2826,7 @@ const layer: Layer.Layer<
       const dedupeKey = `${id}:${reason}`
       if (routingExcludedLogged.has(dedupeKey)) return
       routingExcludedLogged.add(dedupeKey)
-      log.warn("[octo:diag] routing-exclude", { id, reason, ...extra })
+      console.warn("[octo:diag] routing-exclude", JSON.stringify({ id, reason, ...extra }))
     }
 
     const routingModels = Effect.fn("Provider.routingModels")(function* () {
