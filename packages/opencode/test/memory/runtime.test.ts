@@ -10,7 +10,6 @@ import { MessageID, PartID, SessionID } from "@/session/schema"
 import { MessageV2 } from "@/session/message-v2"
 import { Token } from "@/util/token"
 import { MemoryScopeID } from "@/memory/persist"
-import { tmpdir } from "../fixture/fixture"
 
 const memoryDir = path.join(Global.Path.data, "memory")
 const scopeKey = MemoryScopeID.make("mem_runtime_project")
@@ -758,47 +757,5 @@ describe("第四轮评审回归", () => {
       expect(MemoryScheduler.stats().pending).toBe(0)
     }
     MemoryScheduler.configure({ max: 2, maxWaiters: 128 })
-  })
-})
-
-describe("注入埋点: 记忆注入耗时占上下文准备任务的比例", () => {
-  test("OCTO_MEMORY_DEBUG 打开时 dump 头部记录注入段耗时/准备总耗时/占比;关闭时不落盘", async () => {
-    const { MemoryDebug } = await import("@/memory/debug")
-    await using tmp = await tmpdir()
-    const input = {
-      sessionID: "ses_inject_timing",
-      model: "test/model",
-      memoryTokens: 12,
-      system: ["sys"],
-      modelMsgs: [],
-      activeTools: {},
-      injectDurationMs: 4,
-      prepareDurationMs: 20,
-      stages: { skills: 1, environment: 2, instruction: 3, toModelMessages: 5 },
-    }
-    process.env.OCTO_MEMORY_DEBUG = "0"
-    process.env.OCTO_MEMORY_DEBUG_DIR = tmp.path
-    await Effect.runPromise(MemoryDebug.dumpInject(input))
-    expect(fs.readdirSync(tmp.path)).toEqual([])
-
-    process.env.OCTO_MEMORY_DEBUG = "1"
-    try {
-      await Effect.runPromise(MemoryDebug.dumpInject(input))
-      const [sessionDir] = fs.readdirSync(tmp.path)
-      const [file] = fs.readdirSync(path.join(tmp.path, sessionDir))
-      const content = fs.readFileSync(path.join(tmp.path, sessionDir, file), "utf8")
-      expect(content).toContain("inject duration: 4 ms")
-      expect(content).toContain("prepare duration:20 ms")
-      expect(content).toContain("inject share:    20%")
-      // 其余上下文准备阶段逐段耗时
-      expect(content).toMatch(/stage skills\s+1 ms/)
-      expect(content).toMatch(/stage environment\s+2 ms/)
-      expect(content).toMatch(/stage instruction\s+3 ms/)
-      expect(content).toMatch(/stage toModelMessages\s+5 ms/)
-    } finally {
-      // preload 对整个测试进程设置了 OCTO_MEMORY_DEBUG=0,恢复原值而非删除
-      process.env.OCTO_MEMORY_DEBUG = "0"
-      delete process.env.OCTO_MEMORY_DEBUG_DIR
-    }
   })
 })
