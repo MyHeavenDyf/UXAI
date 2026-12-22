@@ -25,6 +25,7 @@ import * as NodeChildProcess from "node:child_process"
 import { PassThrough } from "node:stream"
 import launch from "cross-spawn"
 import * as Log from "@opencode-ai/core/util/log"
+import { isWorkerChild, spawnViaWorker, taskkillTree, workerSpawnEnabled } from "./worker-spawn"
 
 const log = Log.create({ service: "cross-spawn-spawner" })
 
@@ -265,19 +266,42 @@ export const make = Effect.gen(function* () {
     return { stdout, stderr, all: Stream.merge(stdout, stderr) }
   }
 
-  const spawn = (command: ChildProcess.StandardCommand, opts: NodeChildProcess.SpawnOptions) =>
+  const spawn = (
+    command: ChildProcess.StandardCommand,
+    opts: NodeChildProcess.SpawnOptions,
+    extra: ReadonlyArray<{ fd: number; config: ChildProcess.AdditionalFdConfig }>,
+  ) =>
     Effect.callback<readonly [NodeChildProcess.ChildProcess, ExitSignal], PlatformError.PlatformError>((resume) => {
       const signal = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
-      // spawn 慢日志:Windows+杀毒上 CreateProcess 同步阻塞主线程实测 13-17s
-      // (stall.stacks 实锤);>2s 记录命令行归因(哪个 MCP/bash 在阻塞)。
-      const startedAt = Date.now()
-      const proc = launch(command.command, command.args, opts)
-      const createMs = Date.now() - startedAt
-      if (createMs >= 2000) {
-        log.warn("[OCTO-PERF][SPAWN] event=spawn.slow", {
-          command: `${command.command} ${(command.args ?? []).slice(0, 3).join(" ")}`.slice(0, 120),
-          createMs,
-        })
+      // WorkerSpawner:CreateProcess 挪进 worker 线程(2026-12-22 用户机
+      // DOMINANT 频次栈 90-98% 命中 child_process:355,4-17s 零 CPU 冻结主
+      // 线程)。命令解析留主线程,worker 侧重 CreateProcess 耗时回传打
+      // worker.spawn.slow 保归因。OPENCODE_WORKER_SPAWN=0 回退直连。
+      const viaWorker = workerSpawnEnabled()
+      let proc: NodeChildProcess.ChildProcess
+      if (viaWorker) {
+        try {
+          proc = spawnViaWorker(
+            command.command,
+            command.args ?? [],
+            opts,
+            extra.map((x) => ({ fd: x.fd, type: x.config.type === "input" ? ("input" as const) : ("output" as const) })),
+          )
+        } catch {
+          // worker 不可用(运行时差异/资源限制):回退直连,行为与旧版一致
+          proc = launch(command.command, command.args, opts)
+        }
+      } else {
+        // 直连路径慢日志:CreateProcess 直接冻结主线程的时长
+        const startedAt = Date.now()
+        proc = launch(command.command, command.args, opts)
+        const createMs = Date.now() - startedAt
+        if (createMs >= 2000) {
+          log.warn("[OCTO-PERF][SPAWN] event=spawn.slow", {
+            command: `${command.command} ${(command.args ?? []).slice(0, 3).join(" ")}`.slice(0, 120),
+            createMs,
+          })
+        }
       }
       let end = false
       let exit: readonly [code: number | null, signal: NodeJS.Signals | null] | undefined
@@ -306,6 +330,16 @@ export const make = Effect.gen(function* () {
     signal: NodeJS.Signals,
   ) => {
     if (globalThis.process.platform === "win32") {
+      // taskkill 走 worker:exec 自身也要吃一次 CreateProcess(AV 拦截同样
+      // 冻结主线程),与 spawn 同理挪走
+      if (isWorkerChild(proc)) {
+        return Effect.callback<void, PlatformError.PlatformError>((resume) => {
+          void taskkillTree(proc.pid).then(
+            () => resume(Effect.void),
+            (err) => resume(Effect.fail(toPlatformError("kill", toError(err), command))),
+          )
+        })
+      }
       return Effect.callback<void, PlatformError.PlatformError>((resume) => {
         NodeChildProcess.exec(`taskkill /pid ${proc.pid} /T /F`, { windowsHide: true }, (err) => {
           if (err) return resume(Effect.fail(toPlatformError("kill", toError(err), command)))
@@ -382,14 +416,18 @@ export const make = Effect.gen(function* () {
           const dir = yield* cwd(command.options)
 
           const [proc, signal] = yield* Effect.acquireRelease(
-            spawn(command, {
-              cwd: dir,
-              env: env(command.options),
-              stdio: stdios(sin, sout, serr, extra),
-              detached: command.options.detached ?? process.platform !== "win32",
-              shell: command.options.shell,
-              windowsHide: process.platform === "win32",
-            }),
+            spawn(
+              command,
+              {
+                cwd: dir,
+                env: env(command.options),
+                stdio: stdios(sin, sout, serr, extra),
+                detached: command.options.detached ?? process.platform !== "win32",
+                shell: command.options.shell,
+                windowsHide: process.platform === "win32",
+              },
+              extra,
+            ),
             Effect.fnUntraced(function* ([proc, signal]) {
               const done = yield* Deferred.isDone(signal)
               const kill = timeout(proc, command, command.options)
