@@ -50,11 +50,17 @@ function mount(os: "windows" | "macos", updateAndRestart = async () => {}) {
 const content = () => document.querySelector(".octo-update-dialog")
 const upgrade = () => document.querySelector<HTMLButtonElement>(".octo-update-dialog-upgrade")!
 
+const waitFor = async (check: () => boolean, timeout = 2000) => {
+  const deadline = Date.now() + timeout
+  while (!check() && Date.now() < deadline) await Bun.sleep(10)
+  return check()
+}
+
 test.each(["escape", "overlay", "close"] as const)("ordinary updates remain dismissible via %s", async (action) => {
   const app = mount("windows")
   try {
     app.controls.open(false)
-    await Bun.sleep(10)
+    expect(await waitFor(() => document.querySelector(".octo-update-dialog-close") !== null)).toBe(true)
     expect(document.querySelector(".octo-update-dialog-close")).not.toBeNull()
     expect(document.querySelector(".octo-update-dialog-later")).not.toBeNull()
     if (action === "escape") window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
@@ -70,7 +76,7 @@ test.each(["windows", "macos"] as const)("forced %s updates block all dismissal 
   const app = mount(os)
   try {
     app.controls.open(true)
-    await Bun.sleep(10)
+    expect(await waitFor(() => content() !== null)).toBe(true)
     expect(document.querySelector(".octo-update-dialog-close")).toBeNull()
     expect(document.querySelector(".octo-update-dialog-later")).toBeNull()
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
@@ -82,8 +88,7 @@ test.each(["windows", "macos"] as const)("forced %s updates block all dismissal 
     expect(app.state.closed).toBe(0)
     if (os === "macos") {
       upgrade().click()
-      await Bun.sleep(150)
-      expect(app.state.openedLinks).toBe(1)
+      expect(await waitFor(() => app.state.openedLinks === 1)).toBe(true)
       expect(content()).not.toBeNull()
     }
   } finally { app.dispose() }
@@ -94,15 +99,13 @@ test("forced Windows update remains locked and allows retry after download failu
   const app = mount("windows", async () => { state.attempts += 1; throw new Error("download failed") })
   try {
     app.controls.open(true)
-    await Bun.sleep(10)
+    expect(await waitFor(() => content() !== null)).toBe(true)
     upgrade().click()
-    await Bun.sleep(10)
-    expect(upgrade().textContent).toBe("重试下载")
+    expect(await waitFor(() => upgrade().textContent === "重试下载")).toBe(true)
     expect(document.querySelector('[role="alert"]')?.textContent).toBe("download failed")
     expect(upgrade().disabled).toBe(false)
     upgrade().click()
-    await Bun.sleep(10)
-    expect(state.attempts).toBe(2)
+    expect(await waitFor(() => state.attempts === 2)).toBe(true)
     app.controls.close()
     await Bun.sleep(150)
     expect(content()).not.toBeNull()

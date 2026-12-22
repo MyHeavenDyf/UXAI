@@ -8,6 +8,7 @@ import { RuntimeSessionMap } from "./session-map"
 import { RuntimeInstances } from "./runtime-registry"
 import { Dispatch } from "./dispatch"
 import { isBoardWriteActive } from "./task-board-write"
+import { ApproveConflict, approveShapeProblems, resultFilesOf } from "./approve-version"
 
 export { withBoardWrite } from "./task-board-write"
 
@@ -594,6 +595,24 @@ function requireStep(planId: string, stepId: string) {
   const task = TaskRegistry.get(stepTaskId(planId, stepId))
   if (!task || task.kind !== STEP_KIND) throw new Error(`unknown step "${stepId}" in plan "${planId}"`)
   return task
+}
+
+/**
+ * M12.1-2-1: every precondition of confirming an interrupted step, without any
+ * write. The board adapter checks this before it sends a remote release; a
+ * refusal must never move the board task.
+ */
+export function forceEligibility(planId: string, stepId: string) {
+  requirePlan(planId)
+  const task = requireStep(planId, stepId)
+  const payload = stepPayload(task)
+  if (payload.resumeBlocked !== true && !grantExpired(payload.forceGrant)) {
+    throw new Error(`step "${stepId}" is not waiting for side-effect confirmation`)
+  }
+  if (payload.needsDisposition === true) {
+    throw new Error(`step "${stepId}" failed with an unknown external effect: it needs an operator disposition`)
+  }
+  return { taskId: task.id, fence: payload.fence }
 }
 
 /**
@@ -1416,20 +1435,9 @@ export const TaskPlan = {
     return atomic(() => {
     // M12-2-4: a board-backed plan may only confirm through the board adapter.
     assertLegacyWrite(planId)
-    requirePlan(planId)
+    forceEligibility(planId, stepId)
     const task = requireStep(planId, stepId)
     const payload = stepPayload(task)
-    // M7-1: an expired confirmation must not lock the step out for good — the
-    // operator confirms again and gets a fresh grant. Anything else still has
-    // to be waiting for a confirmation.
-    if (payload.resumeBlocked !== true && !grantExpired(payload.forceGrant)) {
-      throw new Error(`step "${stepId}" is not waiting for side-effect confirmation`)
-    }
-    // A step that failed with an unknown external effect is not "interrupted":
-    // replaying it is an operator decision, not a confirmation (M8-05).
-    if (payload.needsDisposition === true) {
-      throw new Error(`step "${stepId}" failed with an unknown external effect: it needs an operator disposition`)
-    }
     const now = Date.now()
     TaskRegistry.update(task.id, {
       payload: {
@@ -1450,14 +1458,35 @@ export const TaskPlan = {
   },
 
   /** Human sign-off of a succeeded step's verification (never the model). */
-  approveStep(planId: string, stepId: string, verification: Verification, approver: string) {
+  approveStep(
+    planId: string,
+    stepId: string,
+    verification: Verification,
+    approver: string,
+    options: { attempts?: number } = {},
+  ) {
     return atomic(() => {
     requirePlan(planId)
     const task = requireStep(planId, stepId)
     if (task.status !== "succeeded") throw new Error(`step "${stepId}" is not succeeded`)
     if (!approver.trim()) throw new Error(`step "${stepId}" needs a product user id for manual sign-off`)
+    const payload = stepPayload(task)
+    // M12.1-0-2/0-3: the server owns the expected file set (derived from the
+    // step's own result) and the attempt round; the client's map is a claim.
+    const expected = resultFilesOf(task.result)
+    const problems = approveShapeProblems({
+      expected,
+      files: verification.files,
+      passed: verification.passed === true,
+      attempts: options.attempts,
+      currentAttempts: payload.attempts ?? 0,
+    })
+    if (problems.length > 0) throw new ApproveConflict(problems.join("; "))
     const verdict: Verification = {
       ...verification,
+      ...(expected.length > 0 && verification.files !== undefined
+        ? { files: Object.fromEntries(Object.entries(verification.files).filter(([file]) => expected.includes(file))) }
+        : {}),
       kind: verification.kind ?? "manual",
       approver: approver.trim(),
       at: Date.now(),
@@ -1465,7 +1494,6 @@ export const TaskPlan = {
     if (verdict.passed === true && !verificationHasEvidence(verdict)) {
       throw new Error(`verification for step "${stepId}" needs a detail or an evidence reference`)
     }
-    const payload = stepPayload(task)
     const verificationHistory =
       payload.verification === undefined
         ? payload.verificationHistory
@@ -1851,10 +1879,14 @@ function lostAttempts(planId: string, instanceID?: string) {
  * log it and, if enabled, ask the owning session to continue. The caller runs
  * this once per process.
  */
-export function recoverInterruptedPlans(options: { instanceID?: string; planIds?: ReadonlySet<string> } = {}) {
+export function recoverInterruptedPlans(
+  options: { instanceID?: string; planIds?: ReadonlySet<string>; skip?: (planId: string) => boolean } = {},
+) {
   const resumed: Array<{ planId: string; requeued: string[]; blocked: string[] }> = []
   const plans = TaskRegistry.list().filter((task) => task.kind === PLAN_KIND)
   for (const plan of plans) {
+    // M12.1-3-1: a workspace the operator stopped must not be revived by a sweep.
+    if (options.skip?.(plan.id) === true) continue
     // Board-backed plans are owned by DSH's task board. Requeueing them here
     // would be a second writer and would leave the board task in_progress;
     // host recovery for board plans must release the board task first (see

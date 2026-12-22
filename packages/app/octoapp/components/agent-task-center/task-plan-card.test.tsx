@@ -314,7 +314,7 @@ describe("TaskPlanCard", () => {
   // local operator) and rejects a passing verdict without a detail or an
   // evidence reference, so the form asks for exactly one thing: the detail.
   test("manual sign-off requires a detail and forwards it", () => {
-    const approvals: Array<{ stepId: string; input: { detail?: string; passed?: boolean } }> = []
+    const approvals: Array<{ stepId: string; input: { detail?: string; passed?: boolean; attempts?: number } }> = []
     const { root, dispose } = mount({ onApprove: (stepId, input) => approvals.push({ stepId, input }) })
     try {
       // The succeeded step still needs a verdict, so it stays visible.
@@ -329,7 +329,7 @@ describe("TaskPlanCard", () => {
       expect((confirm as HTMLButtonElement).disabled).toBe(false)
       confirm.click()
 
-      expect(approvals).toEqual([{ stepId: "build", input: { detail: "人工复核通过", passed: true } }])
+      expect(approvals).toEqual([{ stepId: "build", input: { detail: "人工复核通过", passed: true, attempts: 1 } }])
     } finally {
       dispose()
       root.remove()
@@ -337,7 +337,7 @@ describe("TaskPlanCard", () => {
   })
 
   test("a human verdict can reject, and an unverified success is not progress", () => {
-    const approvals: Array<{ stepId: string; input: { detail?: string; passed?: boolean } }> = []
+    const approvals: Array<{ stepId: string; input: { detail?: string; passed?: boolean; attempts?: number } }> = []
     const { root, dispose } = mount({ onApprove: (stepId, input) => approvals.push({ stepId, input }) })
     try {
       // The step succeeded but still lacks the verdict it requires: no progress.
@@ -348,7 +348,7 @@ describe("TaskPlanCard", () => {
       // A rejection needs no evidence: the server only demands one for a pass.
       button(root, "驳回")!.click()
 
-      expect(approvals).toEqual([{ stepId: "build", input: { passed: false } }])
+      expect(approvals).toEqual([{ stepId: "build", input: { passed: false, attempts: 1 } }])
     } finally {
       dispose()
       root.remove()

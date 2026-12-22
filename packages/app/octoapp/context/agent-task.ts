@@ -260,7 +260,7 @@ export async function approveAgentTaskStep(
   client: AgentTaskClient,
   planId: string,
   stepId: string,
-  input: { approver: string; detail?: string; evidence?: string; passed?: boolean },
+  input: { approver: string; detail?: string; evidence?: string; passed?: boolean; attempts?: number },
   signal?: AbortSignal,
 ): Promise<AgentTaskMutation> {
   const response = await client.post({
@@ -270,6 +270,7 @@ export async function approveAgentTaskStep(
       kind: "manual",
       ...(input.detail === undefined ? {} : { detail: input.detail }),
       ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
+      ...(input.attempts === undefined ? {} : { attempts: input.attempts }),
       approver: input.approver,
     },
     ...(signal === undefined ? {} : { signal }),

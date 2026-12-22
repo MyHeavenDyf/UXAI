@@ -254,6 +254,7 @@ export const taskTextFallback = {
   "task.timeline.retry": "重试",
   "task.timeline.stalled": "事件游标没有推进，已停止自动刷新。",
   "task.deliverables.signOffStale": "文件已更新，请重新预览后再签收。",
+  "task.deliverables.signOffFilesUnavailable": "无法读取交付文件，已停止签收。",
   "task.timeline.loadingMore": "加载中…",
   "task.timeline.loading": "正在读取时间线…",
   "task.timeline.error": "时间线不可用：{{reason}}",

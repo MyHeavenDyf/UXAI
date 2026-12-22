@@ -27,6 +27,17 @@ plugin({
 const { StudioSidebarPane } = await import("./studio-sidebar-pane")
 const { StudioSessionSections } = await import("./sidebar")
 const dialogContext = await import("@opencode-ai/ui/context/dialog")
+const languageContext = await import("@/context/language")
+const { dict: zh } = await import("@/i18n/zh")
+spyOn(languageContext, "useLanguage").mockReturnValue({
+  t: (key: string, params?: Record<string, string | number>) => {
+    const template = (zh as Record<string, string>)[key] ?? key
+    return params === undefined
+      ? template
+      : template.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(params[name] ?? ""))
+  },
+  intl: () => "zh-Hans",
+} as never)
 
 function groupHarness() {
   const calls: string[] = []

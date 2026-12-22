@@ -419,6 +419,7 @@ export function useRuntimeComposition() {
       detail?: string,
       files?: Record<string, string>,
       directory?: string,
+      attempts?: number,
     ) {
       const query = new URLSearchParams()
       if (directory !== undefined && directory.length > 0) query.set("directory", directory)
@@ -432,6 +433,7 @@ export function useRuntimeComposition() {
             kind: "manual",
             detail: detail ?? (passed ? "Signed off in workbench" : "Rejected in workbench"),
             ...(files === undefined ? {} : { files }),
+            ...(attempts === undefined ? {} : { attempts }),
             approver: "local",
           },
         },

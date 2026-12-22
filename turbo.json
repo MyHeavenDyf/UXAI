@@ -49,6 +49,11 @@
       "outputs": [".artifacts/unit/junit-studio.xml"],
       "passThroughEnv": ["*"]
     },
+    "@opencode-ai/app#test:octoapp:ci": {
+      "dependsOn": ["^build"],
+      "outputs": [".artifacts/unit/junit-octoapp.xml"],
+      "passThroughEnv": ["*"]
+    },
     "@opencode-ai/core#test:studio:ci": {
       "outputs": [".artifacts/unit/junit-studio.xml"],
       "passThroughEnv": ["*"]

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
 import { createComponent } from "solid-js"
@@ -53,6 +53,17 @@ test.each(["conversation", "board"] as const)(
 
 const { StudioSessionGallery } = await import("./studio-session-gallery")
 const { createOpencodeClient } = await import("@opencode-ai/sdk/v2/client")
+const languageContext = await import("@/context/language")
+const { dict: zh } = await import("@/i18n/zh")
+spyOn(languageContext, "useLanguage").mockReturnValue({
+  t: (key: string, params?: Record<string, string | number>) => {
+    const template = (zh as Record<string, string>)[key] ?? key
+    return params === undefined
+      ? template
+      : template.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(params[name] ?? ""))
+  },
+  intl: () => "zh-Hans",
+} as never)
 test("conversation list uses real SDK pagination, retains rows on errors and filters board/archive rows", async () => {
   const session = (id: string, mode = "conversation", archived?: number) => ({
     id,

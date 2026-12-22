@@ -611,4 +611,181 @@ describe("agent instances titlebar entry", () => {
       root.remove()
     }
   })
+
+  test("M12.1-1-1 an idle timeline cursor is not a stall and later events still arrive", async () => {
+    let fresh = false
+    let polls = 0
+    const traceFor = mock(async (sessionID: string, fromSeq?: number) => {
+      if (fromSeq === undefined) return { ...trace, sessionID, events: [], nextFromSeq: 5, hasMore: false }
+      polls += 1
+      return fresh
+        ? {
+            ...trace,
+            sessionID,
+            events: [{ type: "assistant/message", seq: 5, time: 3, data: { turn: 1, step: 1 } }],
+            nextFromSeq: 6,
+            hasMore: false,
+          }
+        : { ...trace, sessionID, events: [], nextFromSeq: fromSeq, hasMore: false }
+    })
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(AgentInstancesEntryView, {
+          count: instances.instances.length,
+          label: "Agents",
+          title: "Agent topology",
+          sessionID: "ses_owner",
+          instances,
+          traceFor,
+          timelinePollMs: 20,
+        }),
+      root,
+    )
+    try {
+      const inspect = root.querySelector(
+        '[data-agent-topology-node="instance:dsh:a"] [data-agent-topology-inspect]',
+      ) as HTMLButtonElement | null
+      inspect?.click()
+      expect(await waitFor(() => root.querySelector('[data-agent-inspector-tab="timeline"]') !== null)).toBe(true)
+      ;(root.querySelector('[data-agent-inspector-tab="timeline"]') as HTMLButtonElement | null)?.click()
+      expect(await waitFor(() => polls >= 2)).toBe(true)
+      expect(root.querySelector("[data-agent-timeline-stalled]")).toBeNull()
+      fresh = true
+      expect(await waitFor(() => root.querySelector('[data-agent-timeline-event="5"]') !== null)).toBe(true)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("M12.1-1-2 a caught-up merged source still reads new events incrementally", async () => {
+    const callbacks = new Map<string, () => void>()
+    const calls: Array<{ sessionID: string; fromSeq: number | undefined }> = []
+    let fresh = false
+    const traceFor = mock(async (sessionID: string, fromSeq?: number) => {
+      calls.push({ sessionID, fromSeq })
+      if (fromSeq === undefined) {
+        return {
+          ...trace,
+          sessionID,
+          events: [{ type: "turn/start", seq: 1, time: 1, data: {} }],
+          nextFromSeq: 2,
+          hasMore: false,
+        }
+      }
+      if (sessionID === "ses_a" && fresh) {
+        return {
+          ...trace,
+          sessionID,
+          events: [{ type: "assistant/message", seq: 2, time: 9, data: { turn: 1, step: 1 } }],
+          nextFromSeq: 3,
+          hasMore: false,
+        }
+      }
+      return { ...trace, sessionID, events: [], nextFromSeq: fromSeq, hasMore: false }
+    })
+    const eventsFor = mock(async (sessionID: string, onEvent: () => void) => {
+      callbacks.set(sessionID, onEvent)
+    })
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(AgentInstancesEntryView, {
+          count: instances.instances.length,
+          label: "Agents",
+          title: "Agent topology",
+          sessionID: "ses_owner",
+          instances,
+          traceFor,
+          eventsFor,
+          timelinePollMs: 100000,
+        }),
+      root,
+    )
+    try {
+      const inspect = root.querySelector(
+        '[data-agent-topology-node="instance:dsh:a"] [data-agent-topology-inspect]',
+      ) as HTMLButtonElement | null
+      inspect?.click()
+      expect(await waitFor(() => root.querySelector('[data-agent-inspector-tab="timeline"]') !== null)).toBe(true)
+      ;(root.querySelector('[data-agent-inspector-tab="timeline"]') as HTMLButtonElement | null)?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-timeline-merge-agents]") !== null)).toBe(true)
+      ;(root.querySelector("[data-agent-timeline-merge-agents]") as HTMLButtonElement | null)?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-timeline-synced]") !== null)).toBe(true)
+      expect(await waitFor(() => callbacks.size >= 4)).toBe(true)
+      const before = calls.filter((call) => call.sessionID === "ses_b" && call.fromSeq !== undefined).length
+      fresh = true
+      callbacks.get("ses_a")?.()
+      expect(await waitFor(() => root.querySelector('[data-agent-timeline-event="2"]') !== null)).toBe(true)
+      expect(calls.some((call) => call.sessionID === "ses_a" && call.fromSeq === 2)).toBe(true)
+      expect(calls.filter((call) => call.sessionID === "ses_b" && call.fromSeq !== undefined).length).toBe(before)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("M12.1-0-1 sign-off uses the plan shown in the panel, including an id-only plan", async () => {
+    const outside: AgentTaskPlan = {
+      ...plan,
+      planId: "plan-outside",
+      title: "Outside",
+      steps: [
+        {
+          stepId: "build",
+          taskId: "task:outside:build",
+          spec: { id: "build", title: "build" },
+          status: "succeeded",
+          blocked: false,
+          attempts: 3,
+          maxAttempts: 3,
+          verificationRequired: true,
+          checkpoints: [],
+          result: { files: ["out.html"] },
+          resumeBlocked: false,
+        },
+      ],
+    }
+    const approveFor = mock(async () => {})
+    const fileFor = mock(async () => ({ type: "text" as const, content: "v1" }))
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(AgentInstancesEntryView, {
+          count: instances.instances.length,
+          label: "Agents",
+          title: "Agent topology",
+          sessionID: "ses_owner",
+          instances,
+          plansFor: mock(async () => ({ items: [] })),
+          planFor: mock(async () => outside),
+          approveFor,
+          fileFor,
+        }),
+      root,
+    )
+    try {
+      openWorkbenchStep("plan-outside", "build")
+      expect(await waitFor(() => root.querySelector('[data-agent-inspector-tab="deliverables"]') !== null)).toBe(true)
+      ;(root.querySelector('[data-agent-inspector-tab="deliverables"]') as HTMLButtonElement | null)?.click()
+      expect(await waitFor(() => root.querySelector("[data-agent-deliverable-sign-off]") !== null)).toBe(true)
+      ;(root.querySelector("[data-agent-deliverable-sign-off]") as HTMLButtonElement | null)?.click()
+      const detail = root.querySelector("[data-agent-deliverable-sign-off-detail]") as HTMLTextAreaElement | null
+      detail!.value = "looks good"
+      detail!.dispatchEvent(new Event("input", { bubbles: true }))
+      ;(root.querySelector("[data-agent-deliverable-sign-off-confirm]") as HTMLButtonElement | null)?.click()
+      expect(await waitFor(() => approveFor.mock.calls.length > 0)).toBe(true)
+      const args = approveFor.mock.calls[0] as unknown as [string, string, boolean, string, Record<string, string>?, string?, number?]
+      expect(args[0]).toBe("plan-outside")
+      expect(args[4]?.["out.html"]).toBeTruthy()
+      expect(args[6]).toBe(3)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })

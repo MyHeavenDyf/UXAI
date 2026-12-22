@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test"
+import { afterAll, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
 import type { Prompt } from "@/context/prompt"
 
 let createPromptSubmit: typeof import("./submit").createPromptSubmit
@@ -58,144 +58,124 @@ const clientFor = (directory: string) => {
 beforeAll(async () => {
   const rootClient = clientFor("/repo/main")
 
-  mock.module("@solidjs/router", () => ({
-    useNavigate: () => () => undefined,
-    useParams: () => params,
-  }))
+  // M12.1-5-3: replacing whole modules with `mock.module` leaked incomplete
+  // context modules into later test files (Bun's mock.restore() does not undo
+  // module mocks). Spy on the real hooks instead; every spy is restored by
+  // mock.restore() in afterAll.
+  const router = await import("@solidjs/router")
+  spyOn(router, "useNavigate").mockReturnValue(() => undefined as never)
+  spyOn(router, "useParams").mockReturnValue(params as never)
 
-  mock.module("@opencode-ai/sdk/v2/client", () => ({
-    createOpencodeClient: (input: { directory: string }) => {
-      createdClients.push(input.directory)
-      return clientFor(input.directory)
+  const toast = await import("@opencode-ai/ui/toast")
+  spyOn(toast, "showToast").mockReturnValue(0 as never)
+
+  const localContext = await import("@/context/local")
+  spyOn(localContext, "useLocal").mockReturnValue({
+    model: {
+      current: () => ({ id: "model", provider: { id: "provider" } }),
+      variant: { current: () => variant },
     },
-  }))
-
-  mock.module("@opencode-ai/ui/toast", () => ({
-    showToast: () => 0,
-  }))
-
-  mock.module("@opencode-ai/core/util/encode", () => ({
-    base64Encode: (value: string) => value,
-  }))
-
-  mock.module("@/context/local", () => ({
-    useLocal: () => ({
-      model: {
-        current: () => ({ id: "model", provider: { id: "provider" } }),
-        variant: { current: () => variant },
+    agent: {
+      current: () => ({ name: "agent" }),
+    },
+    session: {
+      promote(directory: string, sessionID: string) {
+        promoted.push({ directory, sessionID })
       },
-      agent: {
-        current: () => ({ name: "agent" }),
-      },
-      session: {
-        promote(directory: string, sessionID: string) {
-          promoted.push({ directory, sessionID })
+    },
+  } as never)
+
+  const permissionContext = await import("@/context/permission")
+  spyOn(permissionContext, "usePermission").mockReturnValue({
+    enableAutoAccept(sessionID: string, directory: string) {
+      enabledAutoAccept.push({ sessionID, directory })
+    },
+  } as never)
+
+  const promptContext = await import("@/context/prompt")
+  spyOn(promptContext, "usePrompt").mockReturnValue({
+    current: () => promptValue,
+    reset: () => undefined,
+    set: () => undefined,
+    context: {
+      add: () => undefined,
+      remove: () => undefined,
+      items: () => [],
+    },
+  } as never)
+
+  const layoutContext = await import("@/context/layout")
+  spyOn(layoutContext, "useLayout").mockReturnValue({
+    handoff: {
+      setTabs: () => undefined,
+    },
+  } as never)
+
+  const sdkContext = await import("@/context/sdk")
+  spyOn(sdkContext, "useSDK").mockReturnValue({
+    directory: "/repo/main",
+    client: rootClient,
+    url: "http://localhost:4096",
+    createClient(opts: { directory: string }) {
+      return clientFor(opts.directory)
+    },
+  } as never)
+
+  const syncContext = await import("@/context/sync")
+  spyOn(syncContext, "useSync").mockReturnValue({
+    data: { command: [] },
+    session: {
+      optimistic: {
+        add: (value: {
+          directory?: string
+          sessionID?: string
+          message: { agent: string; model: { providerID: string; modelID: string; variant?: string } }
+        }) => {
+          optimistic.push(value)
+          optimisticSeeded.push(
+            !!value.directory &&
+              !!value.sessionID &&
+              !!storedSessions[value.directory]?.find((item) => item.id === value.sessionID)?.title,
+          )
         },
-      },
-    }),
-  }))
-
-  mock.module("@/context/permission", () => ({
-    usePermission: () => ({
-      enableAutoAccept(sessionID: string, directory: string) {
-        enabledAutoAccept.push({ sessionID, directory })
-      },
-    }),
-  }))
-
-  mock.module("@/context/prompt", () => ({
-    usePrompt: () => ({
-      current: () => promptValue,
-      reset: () => undefined,
-      set: () => undefined,
-      context: {
-        add: () => undefined,
         remove: () => undefined,
-        items: () => [],
       },
-    }),
-  }))
-
-  mock.module("@/context/layout", () => ({
-    useLayout: () => ({
-      handoff: {
-        setTabs: () => undefined,
-      },
-    }),
-  }))
-
-  mock.module("@/context/sdk", () => ({
-    useSDK: () => {
-      const sdk = {
-        directory: "/repo/main",
-        client: rootClient,
-        url: "http://localhost:4096",
-        createClient(opts: any) {
-          return clientFor(opts.directory)
-        },
-      }
-      return sdk
     },
-  }))
+    set: () => undefined,
+  } as never)
 
-  mock.module("@/context/sync", () => ({
-    useSync: () => ({
-      data: { command: [] },
-      session: {
-        optimistic: {
-          add: (value: {
-            directory?: string
-            sessionID?: string
-            message: { agent: string; model: { providerID: string; modelID: string; variant?: string } }
-          }) => {
-            optimistic.push(value)
-            optimisticSeeded.push(
-              !!value.directory &&
-                !!value.sessionID &&
-                !!storedSessions[value.directory]?.find((item) => item.id === value.sessionID)?.title,
-            )
-          },
-          remove: () => undefined,
+  const globalSyncContext = await import("@/context/global-sync")
+  spyOn(globalSyncContext, "useGlobalSync").mockReturnValue({
+    child: (directory: string) => {
+      syncedDirectories.push(directory)
+      storedSessions[directory] ??= []
+      return [
+        { session: storedSessions[directory] },
+        (...args: unknown[]) => {
+          if (args[0] !== "session") return
+          const next = args[1]
+          if (typeof next === "function") {
+            storedSessions[directory] = next(storedSessions[directory]) as Array<{ id: string; title?: string }>
+            return
+          }
+          if (Array.isArray(next)) {
+            storedSessions[directory] = next as Array<{ id: string; title?: string }>
+          }
         },
-      },
-      set: () => undefined,
-    }),
-  }))
+      ]
+    },
+  } as never)
 
-  mock.module("@/context/global-sync", () => ({
-    useGlobalSync: () => ({
-      child: (directory: string) => {
-        syncedDirectories.push(directory)
-        storedSessions[directory] ??= []
-        return [
-          { session: storedSessions[directory] },
-          (...args: unknown[]) => {
-            if (args[0] !== "session") return
-            const next = args[1]
-            if (typeof next === "function") {
-              storedSessions[directory] = next(storedSessions[directory]) as Array<{ id: string; title?: string }>
-              return
-            }
-            if (Array.isArray(next)) {
-              storedSessions[directory] = next as Array<{ id: string; title?: string }>
-            }
-          },
-        ]
-      },
-    }),
-  }))
+  const platformContext = await import("@/context/platform")
+  spyOn(platformContext, "usePlatform").mockReturnValue({
+    fetch: fetch,
+  } as never)
 
-  mock.module("@/context/platform", () => ({
-    usePlatform: () => ({
-      fetch: fetch,
-    }),
-  }))
-
-  mock.module("@/context/language", () => ({
-    useLanguage: () => ({
-      t: (key: string) => key,
-    }),
-  }))
+  // M12.1-5-3: `mock.module("@/context/language")` leaked a translation stub
+  // into later test files. Spy on the real hook instead; mock.restore() resets
+  // spies cleanly.
+  const languageContext = await import("@/context/language")
+  spyOn(languageContext, "useLanguage").mockReturnValue({ t: (key: string) => key } as never)
 
   const mod = await import("./submit")
   createPromptSubmit = mod.createPromptSubmit

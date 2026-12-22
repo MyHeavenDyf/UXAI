@@ -255,7 +255,7 @@ describe("M9-21 sign-off form", () => {
     step({ stepId, title: `步骤 ${stepId}`, status: "succeeded", verificationRequired: true })
 
   test("a passing verdict needs a detail, and the form survives until the verdict lands", () => {
-    const approvals: Array<{ stepId: string; input: { detail?: string; passed?: boolean } }> = []
+    const approvals: Array<{ stepId: string; input: { detail?: string; passed?: boolean; attempts?: number } }> = []
     const { root, dispose, setPlan } = mount(
       { onApprove: (stepId, input) => approvals.push({ stepId, input }) },
       planOf({ planId: "plan_1", steps: [needsVerdict("s1")] }),
@@ -271,7 +271,9 @@ describe("M9-21 sign-off form", () => {
       expect(confirm.disabled).toBe(false)
       confirm.click()
 
-      expect(approvals).toEqual([{ stepId: "s1", input: { detail: "人工复核通过", passed: true } }])
+      expect(approvals).toEqual([
+        { stepId: "s1", input: { detail: "人工复核通过", passed: true, attempts: 0 } },
+      ])
       // Nothing is cleared before the server confirms: the operator can retry
       // a lost response from the same form.
       expect(button(root, "确认签收")).toBeDefined()
@@ -292,7 +294,7 @@ describe("M9-21 sign-off form", () => {
   })
 
   test("switching plans resets the form and a foreign step id is never submitted", () => {
-    const approvals: Array<{ stepId: string; input: { detail?: string; passed?: boolean } }> = []
+    const approvals: Array<{ stepId: string; input: { detail?: string; passed?: boolean; attempts?: number } }> = []
     const { root, dispose, setPlan } = mount(
       { onApprove: (stepId, input) => approvals.push({ stepId, input }) },
       planOf({ planId: "plan_a", steps: [needsVerdict("s1")] }),
@@ -315,7 +317,9 @@ describe("M9-21 sign-off form", () => {
       next.value = "计划 B 的说明"
       next.dispatchEvent(new Event("input", { bubbles: true }))
       button(root, "确认签收")!.click()
-      expect(approvals).toEqual([{ stepId: "b1", input: { detail: "计划 B 的说明", passed: true } }])
+      expect(approvals).toEqual([
+        { stepId: "b1", input: { detail: "计划 B 的说明", passed: true, attempts: 0 } },
+      ])
     } finally {
       dispose()
       root.remove()

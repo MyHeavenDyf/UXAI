@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, mock, test } from "bun:test"
+import { afterAll, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
 
 type PersistTestingType = typeof import("./persist").PersistTesting
 type PersistType = typeof import("./persist").Persist
@@ -51,15 +51,18 @@ let Persist: PersistType
 let removePersisted: RemovePersistedType
 
 beforeAll(async () => {
-  mock.module("@/context/platform", () => ({
-    usePlatform: () => ({ platform: "web" }),
-  }))
+  // M12.1-5-3: a partial module mock here made every later test that imports
+  // PlatformProvider fail. Spy on the real hook instead.
+  const platformContext = await import("@/context/platform")
+  spyOn(platformContext, "usePlatform").mockReturnValue({ platform: "web" } as never)
 
   const mod = await import("./persist")
   persistTesting = mod.PersistTesting
   Persist = mod.Persist
   removePersisted = mod.removePersisted
 })
+
+afterAll(() => mock.restore())
 
 beforeEach(() => {
   storage.clear()

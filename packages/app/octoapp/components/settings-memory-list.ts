@@ -30,6 +30,8 @@ export type MemoryListInput = {
   load: (directory: string, scope: MemoryScope) => Promise<MemoryEntry[]>
   remove: (directory: string, scope: MemoryScope, topic: string) => Promise<void>
   onError: (message: string) => void
+  /** Seed used by callers that already have entries (tests/optimistic restore). */
+  initialEntries?: MemoryEntry[]
 }
 
 // SDK 语义:HTTP 200 但业务返回 false(布尔失败)必须转为异常,
@@ -40,9 +42,9 @@ export function ensureSuccess(success: boolean | undefined, message: string) {
 
 export function createMemoryList(input: MemoryListInput) {
   const [store, setStore] = createStore({
-    directory: "",
-    scope: "project" as MemoryScope,
-    entries: [] as MemoryEntry[],
+    directory: input.directory(),
+    scope: input.scope(),
+    entries: input.initialEntries ?? ([] as MemoryEntry[]),
     loading: false,
     removing: [] as string[],
   })

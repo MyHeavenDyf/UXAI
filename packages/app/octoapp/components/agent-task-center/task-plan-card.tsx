@@ -178,7 +178,7 @@ export function TaskPlanCard(props: {
    * Manual sign-off. The server records the host's local operator identity and
    * ignores any approver the client sends, so the card never asks for one.
    */
-  onApprove?: (stepId: string, input: { detail?: string; evidence?: string; passed?: boolean }) => void
+  onApprove?: (stepId: string, input: { detail?: string; evidence?: string; passed?: boolean; attempts?: number }) => void
 }) {
   const progress = createMemo(() => planProgress(props.plan))
   const t = useTaskText(props.t)
@@ -355,7 +355,8 @@ export function TaskPlanCard(props: {
     const stepId = approveStep()
     if (!stepId) return
     // M9-21: a stale form must never post plan A's step id to plan B.
-    if (!props.plan.steps.some((step) => step.stepId === stepId)) {
+    const step = props.plan.steps.find((candidate) => candidate.stepId === stepId)
+    if (step === undefined) {
       setApproveStep(undefined)
       return
     }
@@ -365,6 +366,8 @@ export function TaskPlanCard(props: {
     props.onApprove?.(stepId, {
       ...(detail().trim() ? { detail: detail().trim() } : {}),
       passed,
+      // M12.1-0-3: the sign-off names the attempt the operator saw.
+      attempts: step.attempts,
     })
   }
 

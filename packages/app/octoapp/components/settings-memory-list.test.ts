@@ -46,11 +46,8 @@ function harness(seed: MemoryEntry[] = [], initialDirectory = "A", initialScope:
       return next.promise
     },
     onError: (message) => errors.push(message),
+    initialEntries: seed,
   })
-
-  list.store.entries = seed
-  list.store.directory = initialDirectory
-  list.store.scope = initialScope
 
   return {
     list,

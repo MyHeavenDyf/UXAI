@@ -8,6 +8,9 @@ export type AgentInspectorProps = {
   instance: RuntimeAgentInstance
   trace?: RuntimeTrace
   plans?: AgentTaskPlan[]
+  /** M12.1-0-4: the plan/step the operator came from wins over the first match. */
+  planId?: string
+  stepId?: string
   loading?: boolean
   error?: string
   t?: (key: string, params?: Record<string, string | number>) => string
@@ -50,6 +53,20 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
   }
   const matchPlan = () => {
     const plans = props.plans ?? []
+    if (props.planId !== undefined) {
+      const named = plans.find((plan) => plan.planId === props.planId)
+      if (named === undefined) return undefined
+      const step =
+        (props.stepId === undefined
+          ? undefined
+          : named.steps.find((item) => item.stepId === props.stepId)) ??
+        named.steps.find(
+          (item) =>
+            (props.instance.productSessionID !== undefined && item.workerSessionID === props.instance.productSessionID) ||
+            (props.instance.runtimeInstanceID !== undefined && item.runtimeInstanceID === props.instance.runtimeInstanceID),
+        )
+      return { plan: named, step }
+    }
     const product = props.instance.productSessionID
     const runtime = props.instance.runtimeInstanceID
     for (const plan of plans) {

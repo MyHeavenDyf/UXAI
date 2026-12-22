@@ -1260,6 +1260,13 @@ export function AgentSidebar(props: AgentSidebarProps) {
             {language.t("schedule.sidebar.loading")}
           </div>
         </Show>
+        <div
+          data-schedule-sidebar-limit-note
+          class="px-3 py-1 text-xs"
+          style={{ color: "var(--octo-text-tertiary, #999)" }}
+        >
+          {language.t("schedule.sidebar.limitNote")}
+        </div>
         <SessionList
           sessions={scheduledSessions()}
           activeSessionId={props.activeSessionId()}

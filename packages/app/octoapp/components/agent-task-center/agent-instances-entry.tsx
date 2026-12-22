@@ -83,6 +83,7 @@ export type AgentInstancesEntryViewProps = {
     detail: string,
     files?: Record<string, string>,
     directory?: string,
+    attempts?: number,
   ) => Promise<void>
   /** Cursor polling interval while the Timeline tab is visible. */
   timelinePollMs?: number
@@ -168,9 +169,25 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const [currentVersions, setCurrentVersions] = createSignal<Record<string, string>>()
   const [checkingVersions, setCheckingVersions] = createSignal(false)
   const [versionError, setVersionError] = createSignal<string>()
+  // M12.1-0-5: every asynchronous write-back is bound to the object the
+  // operator was looking at and to its own request sequence.
+  let objectGeneration = 0
+  let previewSeq = 0
+  let uiCheckSeq = 0
+  let versionsSeq = 0
+  let downloadSeq = 0
+  let downloadAllSeq = 0
+  let approveSeq = 0
   // M12-0-2: switching the inspected agent must not leave the previous agent's
   // preview, UI checks, sign-off versions or errors on screen.
   const clearObjectState = () => {
+    objectGeneration += 1
+    previewSeq += 1
+    uiCheckSeq += 1
+    versionsSeq += 1
+    downloadSeq += 1
+    downloadAllSeq += 1
+    approveSeq += 1
     setPreview(undefined)
     setPreviewVersions({})
     setPreviewError(undefined)
@@ -178,7 +195,6 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     setUiCheckError(undefined)
     setCurrentVersions(undefined)
     setVersionError(undefined)
-    setApproveError(undefined)
     setApproveError(undefined)
     setDownloadError(undefined)
     setTimelineError(undefined)
@@ -190,6 +206,21 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       (next, previous) => {
         if (previous === undefined || (next[0] === previous[0] && next[1] === previous[1])) return
         clearObjectState()
+      },
+    ),
+  )
+  // M12.1-1-3: the per-agent timeline cursor belongs to the previous agent;
+  // reset it immediately instead of waiting for the new trace snapshot.
+  createEffect(
+    on(
+      () => selected()?.id,
+      (next, previous) => {
+        if (previous === undefined || next === previous) return
+        setExtraEvents([])
+        setTimelineNext(0)
+        setTimelineHasMore(false)
+        setTimelineStalled(false)
+        setTimelineError(undefined)
       },
     ),
   )
@@ -222,9 +253,14 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   const explicitPlanKey = createMemo(() => {
     const planId = selectedPlanID()
     if (planId === undefined || props.planFor === undefined) return undefined
+    // M12.1-0-1: only a plan missing from the family list is fetched by id;
+    // once the list carries it, the id lookup is not repeated on every poll.
+    const listed = plans()?.items
+    if (props.plansFor !== undefined && listed === undefined) return undefined
+    if (listed?.some((item) => item.planId === planId) === true) return undefined
     return JSON.stringify([planId, workspaceDirectory() ?? null])
   })
-  const [explicitPlan] = createResource(explicitPlanKey, async (key) => {
+  const [explicitPlan, explicitPlanResource] = createResource(explicitPlanKey, async (key) => {
     const [planId, directory] = JSON.parse(key) as [string, string | null]
     return props.planFor?.(planId, directory ?? undefined).catch(() => undefined)
   })
@@ -329,27 +365,51 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       const [instanceID, sessionID] = part.split("\u0000")
       return { instanceID: instanceID ?? "", sessionID: sessionID ?? "" }
     })
-  const mergeRefresh = async (mode: "first" | "more") => {
+  let mergeInFlight = false
+  const mergeQueued = new Set<string>()
+  /**
+   * M12.1-1-2: "more history" (`hasMore`) and "new events arrived" are two
+   * different questions. An incremental read always starts at each source's
+   * cursor, so a source that caught up with the log still sees later events;
+   * notifications that arrive while a read is in flight are coalesced and
+   * replayed once after it completes.
+   */
+  const mergeRefresh = async (
+    mode: "first" | "incremental",
+    only?: ReadonlySet<string>,
+    options: { silent?: boolean } = {},
+  ) => {
     const key = mergeKey()
     const target = props.traceFor
     if (key === undefined || target === undefined) return
-    if (mode === "first" ? mergeLoading() : mergeLoadingMore()) return
+    if (mergeInFlight) {
+      if (mode === "incremental") {
+        if (only !== undefined) for (const instanceID of only) mergeQueued.add(instanceID)
+        else for (const source of mergeSources()) mergeQueued.add(source.instanceID)
+      }
+      return
+    }
     const generation = mergeGeneration
-    const sources: MergeSourceState[] =
+    const allSources: MergeSourceState[] =
       mode === "first" || mergeSources().length === 0
         ? mergeTargets(key).map((item) => ({ ...item, nextFromSeq: 0, hasMore: true }))
         : mergeSources()
+    const sources =
+      mode === "first" || only === undefined
+        ? allSources
+        : allSources.filter((source) => only.has(source.instanceID))
+    if (sources.length === 0) return
     if (mode === "first") {
       setMergeEvents([])
       setMergeError(undefined)
-      setMergeLoading(true)
-    } else {
+      if (options.silent !== true) setMergeLoading(true)
+      setMergeSources(allSources)
+    } else if (options.silent !== true) {
       setMergeLoadingMore(true)
     }
-    setMergeSources(sources)
+    mergeInFlight = true
     const results = await Promise.all(
       sources.map(async (source) => {
-        if (mode === "more" && !source.hasMore) return { source, events: [] as RuntimeTraceEvent[] }
         try {
           const page =
             mode === "first"
@@ -373,23 +433,39 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
         }
       }),
     )
-    if (generation !== mergeGeneration || key !== mergeKey()) return
-    const nextSources = results.map((result) => result.source)
+    mergeInFlight = false
+    if (generation !== mergeGeneration || key !== mergeKey()) {
+      mergeQueued.clear()
+      return
+    }
+    const touched = new Map(results.map((result) => [result.source.instanceID, result.source]))
+    const nextSources = allSources.map((source) => touched.get(source.instanceID) ?? source)
     setMergeSources(nextSources)
     setMergeEvents((previous) =>
-      sortTraceEvents(mergeTraceEvents([...(mode === "first" ? [] : previous), ...results.flatMap((result) => result.events)])),
+      sortTraceEvents(
+        mergeTraceEvents([...(mode === "first" ? [] : previous), ...results.flatMap((result) => result.events)]),
+      ),
     )
     setMergeError(
       nextSources.length > 0 && nextSources.every((source) => source.error !== undefined)
         ? nextSources[0]!.error
         : undefined,
     )
-    setMergeLoading(false)
-    setMergeLoadingMore(false)
+    if (options.silent !== true) {
+      setMergeLoading(false)
+      setMergeLoadingMore(false)
+    }
+    if (mergeQueued.size > 0) {
+      const next = new Set(mergeQueued)
+      mergeQueued.clear()
+      void mergeRefresh("incremental", next, { silent: true })
+    }
   }
   createEffect(
     on(mergeKey, (key) => {
       mergeGeneration += 1
+      mergeInFlight = false
+      mergeQueued.clear()
       setMergeSources([])
       setMergeEvents([])
       setMergeError(undefined)
@@ -400,55 +476,25 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     }),
   )
   const retryMergeSource = (instanceID: string) => {
-    const source = mergeSources().find((item) => item.instanceID === instanceID)
-    const target = props.traceFor
-    if (source === undefined || target === undefined) return
-    const generation = mergeGeneration
-    void target(source.sessionID, source.nextFromSeq, 500)
-      .then((page) => {
-        if (generation !== mergeGeneration) return
-        setMergeEvents((previous) =>
-          sortTraceEvents(
-            mergeTraceEvents([...previous, ...page.events.map((event) => ({ ...event, agentID: instanceID }))]),
-          ),
-        )
-        setMergeSources((previous) =>
-          previous.map((item) =>
-            item.instanceID === instanceID
-              ? {
-                  ...item,
-                  nextFromSeq: page.nextFromSeq,
-                  hasMore: page.hasMore,
-                  error: undefined,
-                  lastSuccessAt: Date.now(),
-                }
-              : item,
-          ),
-        )
-        if (mergeSources().every((item) => item.error === undefined)) setMergeError(undefined)
-      })
-      .catch((error) => {
-        if (generation !== mergeGeneration) return
-        setMergeSources((previous) =>
-          previous.map((item) =>
-            item.instanceID === instanceID
-              ? { ...item, error: error instanceof Error ? error.message : String(error) }
-              : item,
-          ),
-        )
-      })
+    void mergeRefresh("incremental", new Set([instanceID]), { silent: true })
   }
   const loadMoreMerge = () => {
     if (mergeLoading() || mergeLoadingMore()) return
-    if (!mergeSources().some((source) => source.hasMore)) return
-    void mergeRefresh("more")
+    const more = new Set(
+      mergeSources()
+        .filter((source) => source.hasMore || source.error !== undefined)
+        .map((source) => source.instanceID),
+    )
+    if (more.size === 0) return
+    void mergeRefresh("incremental", more)
   }
-  // Merged timeline polling/subscription: only while visible, and only while
-  // there is something left to read or a failed source to retry.
+  // Fallback polling only while the panel is visible; SSE triggers a
+  // per-source incremental read instead of reloading the whole family.
   createEffect(() => {
     if (!shown() || tab() !== "timeline" || !mergeAgents()) return
     const timer = setInterval(() => {
-      if (mergeSources().some((source) => source.hasMore || source.error !== undefined)) void mergeRefresh("more")
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+      void mergeRefresh("incremental", undefined, { silent: true })
     }, props.timelinePollMs ?? 2000)
     onCleanup(() => clearInterval(timer))
   })
@@ -456,11 +502,10 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
     const key = mergeKey()
     if (key === undefined || props.eventsFor === undefined || !mergeAgents()) return
     const controllers = mergeTargets(key).map(() => new AbortController())
-    const refresh = () => {
-      if (mergeLoading() || mergeLoadingMore()) return
-      if (mergeSources().some((source) => source.hasMore || source.error !== undefined)) void mergeRefresh("more")
-    }
     mergeTargets(key).forEach((target, index) => {
+      const refresh = () => {
+        void mergeRefresh("incremental", new Set([target.instanceID]), { silent: true })
+      }
       void props
         .eventsFor?.(target.sessionID, refresh, controllers[index]!.signal)
         .catch(() => undefined)
@@ -531,13 +576,13 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       setTimelineLoading(false)
     }
   }
-  const versionsOf = async (files: string[]) => {
+  const versionsOf = async (files: string[], directory = workspaceDirectory()) => {
     const fileFor = props.fileFor
     if (fileFor === undefined || files.length === 0) return undefined
     return Object.fromEntries(
       await Promise.all(
         files.map(async (path) => {
-          const content = await fileFor(path, workspaceDirectory())
+          const content = await fileFor(path, directory)
           return [path, await contentVersion(content.content, content.encoding)] as const
         }),
       ),
@@ -545,13 +590,29 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
   }
   const approve = async (planId: string, stepId: string, passed: boolean, detail: string) => {
     if (props.approveFor === undefined) return false
+    const generation = objectGeneration
+    const seq = ++approveSeq
+    const directory = workspaceDirectory()
     setApproving(stepId)
     setApproveError(undefined)
     try {
-      const plan = plans()?.items.find((candidate) => candidate.planId === planId)
+      // M12.1-0-1: the plan displayed in the panel and the plan being signed
+      // off come from the same source (`planItems`, not the family list alone).
+      const plan = planItems().find((candidate) => candidate.planId === planId)
       const step = plan?.steps.find((candidate) => candidate.stepId === stepId)
-      const files = step === undefined ? [] : resultFiles(step.result)
-      const versions = await versionsOf(files)
+      if (plan === undefined || step === undefined) {
+        if (generation === objectGeneration && seq === approveSeq) setApproveError(t("task.plan.unavailable"))
+        return false
+      }
+      const files = resultFiles(step.result)
+      const versions = await versionsOf(files, directory)
+      if (files.length > 0 && versions === undefined) {
+        if (generation === objectGeneration && seq === approveSeq) {
+          setApproveError(t("task.deliverables.signOffFilesUnavailable"))
+        }
+        return false
+      }
+      if (generation !== objectGeneration || seq !== approveSeq) return false
       // M12-0-4: signing off a file the operator previewed at an older version
       // would commit V2 while the screen showed V1. Stop and ask for a fresh
       // preview; the server re-checks the same digest at commit time.
@@ -564,22 +625,30 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
         return false
       }
       if (versions !== undefined) setCurrentVersions((previous) => ({ ...(previous ?? {}), ...versions }))
-      await props.approveFor(planId, stepId, passed, detail, versions, workspaceDirectory())
-      await plansResource.refetch()
+      await props.approveFor(planId, stepId, passed, detail, versions, directory, step.attempts)
+      if (generation !== objectGeneration || seq !== approveSeq) return false
+      await Promise.all([
+        plansResource.refetch(),
+        explicitPlanKey() === undefined ? Promise.resolve(undefined) : explicitPlanResource.refetch(),
+      ])
       return true
     } catch (error) {
-      setApproveError(String(error))
+      if (generation === objectGeneration && seq === approveSeq) setApproveError(String(error))
       return false
     } finally {
-      setApproving(undefined)
+      if (seq === approveSeq) setApproving(undefined)
     }
   }
   const download = async (path: string) => {
     if (props.fileFor === undefined) return
+    const generation = objectGeneration
+    const seq = ++downloadSeq
+    const directory = workspaceDirectory()
     setDownloading(path)
     setDownloadError(undefined)
     try {
-      const file = await props.fileFor(path, workspaceDirectory())
+      const file = await props.fileFor(path, directory)
+      if (generation !== objectGeneration || seq !== downloadSeq) return
       const bytes =
         file.type === "binary" || file.encoding === "base64"
           ? Uint8Array.from(atob(file.content), (char) => char.charCodeAt(0))
@@ -592,20 +661,25 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       link.click()
       URL.revokeObjectURL(url)
     } catch (error) {
-      setDownloadError(String(error))
+      if (generation === objectGeneration && seq === downloadSeq) setDownloadError(String(error))
     } finally {
-      setDownloading(undefined)
+      if (seq === downloadSeq) setDownloading(undefined)
     }
   }
   const previewFile = async (path: string) => {
     if (props.fileFor === undefined) return
+    const generation = objectGeneration
+    const seq = ++previewSeq
+    const directory = workspaceDirectory()
     setPreviewing(path)
     setPreviewError(undefined)
     try {
-      const file = await props.fileFor(path, workspaceDirectory())
+      const file = await props.fileFor(path, directory)
+      if (generation !== objectGeneration || seq !== previewSeq) return
       const kind = previewKind(path)
       if (kind === undefined) return
       const version = await contentVersion(file.content, file.encoding)
+      if (generation !== objectGeneration || seq !== previewSeq) return
       setPreviewVersions((previous) => ({ ...previous, [path]: version }))
       setPreview({
         path,
@@ -615,20 +689,25 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
         ...(file.mimeType === undefined ? {} : { mimeType: file.mimeType }),
       })
     } catch (error) {
-      setPreviewError(String(error))
+      if (generation === objectGeneration && seq === previewSeq) setPreviewError(String(error))
     } finally {
-      setPreviewing(undefined)
+      if (seq === previewSeq) setPreviewing(undefined)
     }
   }
   const downloadAll = async (files: string[], title: string, manifest?: DeliverableManifest) => {
     if (props.fileFor === undefined || files.length === 0) return
+    const generation = objectGeneration
+    const seq = ++downloadAllSeq
+    const directory = workspaceDirectory()
     setDownloadingAll(true)
     setDownloadError(undefined)
     try {
       const zip = new JSZip()
       let total = 0
-      for (const entry of zipEntryPlan(files)) {
-        const file = await props.fileFor(entry.file, workspaceDirectory())
+      const entries = zipEntryPlan(files, manifest === undefined ? [] : ["manifest.json"])
+      for (const entry of entries) {
+        const file = await props.fileFor(entry.file, directory)
+        if (generation !== objectGeneration || seq !== downloadAllSeq) return
         const bytes =
           file.type === "binary" || file.encoding === "base64"
             ? Uint8Array.from(atob(file.content), (char) => char.charCodeAt(0))
@@ -637,7 +716,15 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
         if (total > DELIVERABLE_ZIP_MAX_BYTES) throw new Error("deliverables exceed the ZIP size limit")
         zip.file(entry.entry, bytes)
       }
-      if (manifest !== undefined) zip.file("manifest.json", JSON.stringify(manifest, null, 2))
+      if (manifest !== undefined) {
+        // Record the source path → archive entry mapping so both the generated
+        // manifest and a renamed source `manifest.json` can be verified.
+        const documented = {
+          ...manifest,
+          archive: entries.map(({ file, entry }) => ({ path: file, entry })),
+        }
+        zip.file("manifest.json", JSON.stringify(documented, null, 2))
+      }
       const blob = await zip.generateAsync({ type: "blob" })
       const url = URL.createObjectURL(blob)
       const link = document.createElement("a")
@@ -646,21 +733,24 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       link.click()
       URL.revokeObjectURL(url)
     } catch (error) {
-      setDownloadError(String(error))
+      if (generation === objectGeneration && seq === downloadAllSeq) setDownloadError(String(error))
     } finally {
-      setDownloadingAll(false)
+      if (seq === downloadAllSeq) setDownloadingAll(false)
     }
   }
   const checkUi = async (files: string[]) => {
     const fileFor = props.fileFor
     const htmlFiles = files.filter((file) => previewKind(file) === "html")
     if (fileFor === undefined || htmlFiles.length === 0) return
+    const generation = objectGeneration
+    const seq = ++uiCheckSeq
+    const directory = workspaceDirectory()
     setCheckingUi(true)
     setUiCheckError(undefined)
     try {
       const results = await Promise.all(
         htmlFiles.map(async (path) => {
-          const content = (await fileFor(path, workspaceDirectory())).content
+          const content = (await fileFor(path, directory)).content
           const [staticResult, renderResult] = await Promise.all([
             Promise.resolve(checkHtmlDeliverable(path, content)),
             renderHtmlChecks(path, content),
@@ -668,23 +758,28 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
           return { path, checks: [...staticResult.checks, ...renderResult.checks] }
         }),
       )
+      if (generation !== objectGeneration || seq !== uiCheckSeq) return
       setUiChecks(results)
     } catch (error) {
-      setUiCheckError(String(error))
+      if (generation === objectGeneration && seq === uiCheckSeq) setUiCheckError(String(error))
     } finally {
-      setCheckingUi(false)
+      if (seq === uiCheckSeq) setCheckingUi(false)
     }
   }
   const checkVersions = async (files: string[]) => {
+    const generation = objectGeneration
+    const seq = ++versionsSeq
+    const directory = workspaceDirectory()
     setCheckingVersions(true)
     setVersionError(undefined)
     try {
-      const versions = await versionsOf(files)
+      const versions = await versionsOf(files, directory)
+      if (generation !== objectGeneration || seq !== versionsSeq) return
       if (versions !== undefined) setCurrentVersions((previous) => ({ ...previous, ...versions }))
     } catch (error) {
-      setVersionError(String(error))
+      if (generation === objectGeneration && seq === versionsSeq) setVersionError(String(error))
     } finally {
-      setCheckingVersions(false)
+      if (seq === versionsSeq) setCheckingVersions(false)
     }
   }
   createEffect(() => {
@@ -709,9 +804,13 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
       void traceFor(sessionID, cursor, 500)
         .then((page) => {
           if (selected()?.id !== instance.id) return
-          // M12-1-2: a cursor that does not advance would re-read the same page
-          // forever — stop automatic polling and let the operator retry.
-          if (page.events.length === 0 && page.nextFromSeq === cursor) {
+          // M12.1-1-1: an idle cursor is not a stall. Only a source that still
+          // claims more history (`hasMore`) while its cursor refuses to move
+          // would re-read the same page forever; stop and let the operator retry.
+          if (page.hasMore === true && page.nextFromSeq === cursor) {
+            appendTimelineEvents(page.events)
+            setTimelineNext(page.nextFromSeq)
+            setTimelineHasMore(page.hasMore)
             stalled = true
             setTimelineStalled(true)
             stop()
@@ -868,6 +967,8 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     instance={instance()}
                     trace={traceMirror()}
                     plans={planItems()}
+                    planId={selectedPlanID()}
+                    stepId={selectedStep()}
                     loading={trace.loading}
                     error={trace.error === undefined ? undefined : String(trace.error)}
                     t={props.t}
@@ -882,6 +983,12 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     instances={props.instances?.instances}
                     selectedInstanceID={selected()?.id}
                     onSelectInstance={(next) => {
+                      // M12.1-0-4: an active instance switch leaves the plan
+                      // context the operator was inspecting.
+                      if (next.id !== selected()?.id) {
+                        setSelectedPlanID(undefined)
+                        setSelectedStep(undefined)
+                      }
                       setSelected(next)
                       setShown(true)
                     }}
@@ -974,6 +1081,7 @@ export function AgentInstancesEntryView(props: AgentInstancesEntryViewProps) {
                     stats={usage()?.stats}
                     family={familyUsage()}
                     plans={planItems()}
+                    planId={selectedPlanID()}
                     startedAt={instance().startedAt}
                     finishedAt={instance().running === true ? undefined : instance().finishedAt}
                     firstEventAt={traceMirror()?.events[0]?.time}
@@ -1056,8 +1164,18 @@ export function workbenchReaders(composition: RuntimeComposition) {
         stats: projection === undefined ? undefined : projectionUnit<SessionStats>(projection, "sessionStats"),
       }
     },
-    approveFor: (planId: string, stepId: string, passed: boolean, detail: string, files?: Record<string, string>, directory?: string) =>
-      composition.approveTaskStep(planId, stepId, passed, detail, files, directory).then(() => undefined),
+    approveFor: (
+      planId: string,
+      stepId: string,
+      passed: boolean,
+      detail: string,
+      files?: Record<string, string>,
+      directory?: string,
+      attempts?: number,
+    ) =>
+      composition
+        .approveTaskStep(planId, stepId, passed, detail, files, directory, attempts)
+        .then(() => undefined),
     fileFor: (path: string, directory?: string) => composition.fileContent(path, directory),
   }
 }

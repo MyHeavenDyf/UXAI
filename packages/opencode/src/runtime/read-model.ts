@@ -37,6 +37,20 @@ export function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
 }
 
+/** Injected prompt-context blocks that must not become a fallback session title. */
+const FALLBACK_CONTEXT_PREFIX = /^\[(?:Workspace|Artifact Folder)\]:\s*\S+\s*/
+
+function visibleFallbackTitle(title: string): string | undefined {
+  let text = title.trim()
+  let stripped = false
+  while (FALLBACK_CONTEXT_PREFIX.test(text)) {
+    text = text.replace(FALLBACK_CONTEXT_PREFIX, "").trim()
+    stripped = true
+  }
+  if (!stripped) return title
+  return text.length > 0 ? text : undefined
+}
+
 export function blocksToText(content: unknown): string {
   if (!Array.isArray(content)) return ""
   return content
@@ -86,7 +100,16 @@ export function projectEvents(events: readonly unknown[], base?: ProjectionBase)
     const data = asRecord(event.data)
     if (event.type === "user/message" || event.type === "assistant/message") messageCount += 1
     if (event.type === "tool/call") toolCallCount += 1
-    if (event.type === "session/title" && typeof data.title === "string" && !titleLocked) title = data.title
+    if (event.type === "session/title" && typeof data.title === "string" && !titleLocked) {
+      // M12.1-4-2: DSH's deterministic fallback takes the leading words of the
+      // first prompt. Product prompts start with injected context such as
+      // `[Workspace]: /path`, so a fallback title made only of that context is
+      // not a usable title; strip it and drop an empty remainder.
+      const source = asRecord(data.source)
+      const next =
+        source.kind === "fallback" ? visibleFallbackTitle(data.title) : data.title
+      if (next !== undefined) title = next
+    }
   }
 
   // The lock must survive the incremental chain: every page re-enters with the

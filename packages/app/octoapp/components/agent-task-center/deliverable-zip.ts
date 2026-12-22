@@ -14,8 +14,13 @@ export function safeZipEntry(path: string): string {
   return segments.length > 0 ? segments.join("/") : "file"
 }
 
-export function zipEntryPlan(files: readonly string[]): Array<{ file: string; entry: string }> {
-  const used = new Set<string>()
+export function zipEntryPlan(
+  files: readonly string[],
+  reserved: readonly string[] = [],
+): Array<{ file: string; entry: string }> {
+  // M12.1-4-1: names the archive adds itself (manifest.json) are taken before
+  // a source file can claim them, so the generated entry never overwrites one.
+  const used = new Set<string>(reserved)
   return files.map((file) => {
     const base = safeZipEntry(file)
     const dot = base.lastIndexOf(".")

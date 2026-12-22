@@ -223,10 +223,23 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
       .handle("approve", (ctx) =>
         Effect.gen(function* () {
           const directory = (yield* InstanceState.context).directory
-          yield* load(ctx.params.planId, directory)
-          // M12-0-4: the operator's version map is checked against the disk.
-          const stale = yield* Effect.promise(() => ApproveVersion.staleApproveFiles(directory, ctx.payload.files))
-          if (stale.length > 0) return yield* new HttpApiError.Conflict({})
+          const plan = yield* load(ctx.params.planId, directory)
+          const step = plan.steps.find((candidate) => candidate.stepId === ctx.params.stepId)
+          if (step === undefined) return yield* new HttpApiError.NotFound({})
+          const expected = ApproveVersion.resultFilesOf(step.result)
+          // M12.1-0-2/0-3: expected files and the attempt round come from the
+          // step; the operator's version map is checked against the disk.
+          const conflict = yield* Effect.promise(() =>
+            ApproveVersion.approveConflict(directory, {
+              expected,
+              files: ctx.payload.files,
+              passed: ctx.payload.passed,
+              attempts: ctx.payload.attempts,
+              currentAttempts: step.attempts,
+            }),
+          )
+          if (conflict !== undefined) return yield* new HttpApiError.Conflict({})
+          const files = ApproveVersion.acceptApproveFiles(expected, ctx.payload.files)
           const verification = {
             passed: ctx.payload.passed,
             ...(ctx.payload.kind === undefined ? {} : { kind: ctx.payload.kind }),
@@ -234,14 +247,18 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
             ...(ctx.payload.exitCode === undefined ? {} : { exitCode: ctx.payload.exitCode }),
             ...(ctx.payload.detail === undefined ? {} : { detail: ctx.payload.detail }),
             ...(ctx.payload.evidence === undefined ? {} : { evidence: ctx.payload.evidence }),
-            ...(ctx.payload.files === undefined ? {} : { files: ctx.payload.files }),
+            ...(files === undefined ? {} : { files }),
           }
           // B15: the approver is the host's local operator, never a name the
           // client typed. `ctx.payload.approver` is accepted for wire
           // compatibility and deliberately ignored.
-          yield* mutate(() =>
-            TaskPlan.approveStep(ctx.params.planId, ctx.params.stepId, verification, localOperatorIdentity()),
-          )
+          yield* Effect.try({
+            try: () =>
+              TaskPlan.approveStep(ctx.params.planId, ctx.params.stepId, verification, localOperatorIdentity(), {
+                attempts: ctx.payload.attempts,
+              }),
+            catch: (error) => (ApproveVersion.isApproveConflict(error) ? new HttpApiError.Conflict({}) : badRequest()),
+          })
           return { ok: true, plan: TaskPlan.status(ctx.params.planId) as unknown as Record<string, unknown> }
         }),
       )

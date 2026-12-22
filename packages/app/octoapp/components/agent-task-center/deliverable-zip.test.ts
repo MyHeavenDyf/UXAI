@@ -21,4 +21,11 @@ describe("M12-0-7 deliverable ZIP entries", () => {
       "b/dist/a.js",
     ])
   })
+
+  test("M12.1-4-1 reserves the generated manifest name", () => {
+    expect(zipEntryPlan(["manifest.json", "a.txt"], ["manifest.json"]).map((item) => item.entry)).toEqual([
+      "manifest-2.json",
+      "a.txt",
+    ])
+  })
 })

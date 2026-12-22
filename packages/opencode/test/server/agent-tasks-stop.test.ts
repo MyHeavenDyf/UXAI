@@ -147,6 +147,46 @@ describe("agent task stop and disposition surface", () => {
       expect(TaskPlan.status(plan.planId).steps[0]?.verification?.approver).toBeUndefined()
     })
 
+    test(`${backend}: approve requires the full file set and the current attempt round`, async () => {
+      await using tmp = await tmpdir()
+      await writeFile(path.join(tmp.path, "a.txt"), "a1")
+      await writeFile(path.join(tmp.path, "b.txt"), "b1")
+      const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16)
+      const plan = await WithInstance.provide({
+        directory: tmp.path,
+        fn: () => {
+          const created = TaskPlan.create({
+            title: "approve files plan",
+            steps: [{ id: "build", title: "build" }],
+          })
+          const claimed = TaskPlan.claim(created.planId, "build")
+          TaskPlan.complete(created.planId, "build", {
+            result: { files: ["a.txt", "b.txt"] },
+            verification: { passed: true, detail: "built" },
+            fence: claimed.ok ? claimed.fence : -1,
+          })
+          return created
+        },
+      })
+      const url = `/agent-tasks/${plan.planId}/steps/build/approve`
+      const base = { passed: true, approver: "local", detail: "ok", kind: "manual" }
+      const both = { "a.txt": digest("a1"), "b.txt": digest("b1") }
+      const attempts = TaskPlan.status(plan.planId).steps[0]?.attempts ?? 0
+      // Omitted files, a partial map and a stale round are all conflicts.
+      for (const body of [
+        base,
+        { ...base, files: { "a.txt": digest("a1") }, attempts },
+        { ...base, files: both, attempts: attempts + 1 },
+      ]) {
+        const response = await post(backend, tmp.path, url, body)
+        expect(response.status).toBe(409)
+      }
+      const ok = await post(backend, tmp.path, url, { ...base, files: both, attempts })
+      expect(ok.status).toBe(200)
+      const verification = TaskPlan.status(plan.planId).steps[0]?.verification
+      expect(verification?.files).toEqual(both)
+    })
+
     test(`${backend}: a cancel whose stop is unconfirmed is not final`, async () => {
       await using tmp = await tmpdir()
       const plan = await runningPlan(tmp.path, "ses_stop_owner")

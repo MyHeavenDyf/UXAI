@@ -43,6 +43,8 @@ export const AgentTaskApprovePayload = Schema.Struct({
   evidence: Schema.optional(Schema.String),
   /** Content versions of the step's result files at sign-off time. */
   files: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  /** Attempt round the operator previewed (M12.1-0-3). */
+  attempts: Schema.optional(Schema.Number),
   /** Product user id signing off the verdict (required for manual). */
   approver: Schema.String,
 })

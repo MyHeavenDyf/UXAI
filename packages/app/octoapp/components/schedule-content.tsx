@@ -318,7 +318,6 @@ export const ScheduleContent: Component = () => {
               <For
                 each={[
                   ...state.tasks
-                    .filter((task) => belongsToSurface(task.agent))
                     .map((task) => ({
                       item: { name: task.name || task.prompt, prompt: task.prompt },
                       task,
@@ -328,7 +327,7 @@ export const ScheduleContent: Component = () => {
                     .filter(
                       (t) =>
                         !state.tasks.some(
-                          (task) => belongsToSurface(task.agent) && t.name === task.name && t.prompt === task.prompt,
+                          (task) => t.name === task.name && t.prompt === task.prompt,
                         ),
                     )
                     .map((item) => ({ item, task: undefined, template: true })),

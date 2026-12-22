@@ -173,6 +173,16 @@ export const Dispatch = {
     return Database.transaction(
       () => {
         const now = Date.now()
+        // M12.1-3-3: a newer recovery generation must not open while an older
+        // accepted turn is still unproven — that would enqueue the same
+        // "continue" twice. Hand the accepted record back so its owner
+        // reconciles it against the session log first.
+        const olderAccepted = Dispatch.list(input.planId)
+          .filter((record) => record.status === "accepted" && record.recoveryEpoch < input.recoveryEpoch)
+          .sort((left, right) => right.recoveryEpoch - left.recoveryEpoch)[0]
+        if (olderAccepted !== undefined) {
+          return { record: olderAccepted, claimed: false, owner, escalated: false, reconciled: false }
+        }
         const existing = Dispatch.get(actionId)
         if (existing) {
           // Terminal for this generation: accepted means DSH already has the turn.

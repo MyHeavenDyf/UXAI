@@ -77,6 +77,38 @@ describe("runtime read model title lock", () => {
     expect(projection.title).toBe("dsh auto title")
     expect(projection.titleLocked).toBeUndefined()
   })
+
+  test("M12.1-4-2 a fallback title made only of injected context is not shown", () => {
+    const foreign = projectEvents([
+      {
+        type: "session/title",
+        seq: 1,
+        time: 10,
+        data: { title: "[Workspace]: /Users/me/project", source: { kind: "fallback" } },
+      },
+    ])
+    expect(foreign.title).toBeUndefined()
+
+    const partial = projectEvents([
+      {
+        type: "session/title",
+        seq: 1,
+        time: 10,
+        data: { title: "[Workspace]: /Users/me/project Fix the login bug", source: { kind: "fallback" } },
+      },
+    ])
+    expect(partial.title).toBe("Fix the login bug")
+
+    const provider = projectEvents([
+      {
+        type: "session/title",
+        seq: 1,
+        time: 10,
+        data: { title: "[Workspace]: /Users/me/project", source: { kind: "provider", provider: "first-prompt" } },
+      },
+    ])
+    expect(provider.title).toBe("[Workspace]: /Users/me/project")
+  })
 })
 
 describe("runtime read model", () => {

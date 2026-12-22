@@ -15,6 +15,8 @@ export type AgentUsageProps = {
   stats?: SessionStats
   family?: AgentUsageEntry[]
   plans?: AgentTaskPlan[]
+  /** M12.1-0-4: task summary is scoped to the selected plan when one is given. */
+  planId?: string
   startedAt?: number
   finishedAt?: number
   firstEventAt?: number
@@ -237,8 +239,12 @@ export function AgentUsage(props: AgentUsageProps): JSX.Element {
   const hasStats = () => props.stats !== undefined
   const groups = createMemo(() => groupUsage(props.family ?? []))
   const hasFamily = () => (props.family?.length ?? 0) > 0
-  const taskSummary = createMemo(() => summarizePlans(props.plans ?? []))
-  const hasPlans = () => (props.plans?.length ?? 0) > 0
+  const scopedPlans = () => {
+    const plans = props.plans ?? []
+    return props.planId === undefined ? plans : plans.filter((plan) => plan.planId === props.planId)
+  }
+  const taskSummary = createMemo(() => summarizePlans(scopedPlans()))
+  const hasPlans = () => scopedPlans().length > 0
   const wallMs = () =>
     props.startedAt !== undefined && props.finishedAt !== undefined && props.finishedAt >= props.startedAt
       ? props.finishedAt - props.startedAt
@@ -268,7 +274,7 @@ export function AgentUsage(props: AgentUsageProps): JSX.Element {
       ? `${t("task.usage.turns")} ${totals.turns} · ${t("task.usage.steps")} ${totals.steps} · ${t("task.usage.llm")} ${formatDuration(totals.llmMs)} · ${t("task.usage.tools")} ${formatDuration(totals.toolMs)} · ${t("task.usage.ttft")} ${formatDuration(totals.ttftSteps > 0 ? totals.ttftMs / totals.ttftSteps : undefined)}`
       : t("task.inspector.unknown")
   return (
-    <div data-agent-usage style={{ "margin-top": "8px" }}>
+    <div data-agent-usage data-agent-usage-plan={props.planId ?? ""} style={{ "margin-top": "8px" }}>
       <div style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>
         {t("task.usage.title")}
       </div>

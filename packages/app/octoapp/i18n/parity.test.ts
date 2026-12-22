@@ -29,4 +29,20 @@ describe("i18n parity", () => {
       }
     }
   })
+
+  test("M12.1-6-1 every task key resolves in every locale through the English fallback", async () => {
+    const { taskTextFallback } = await import("../components/agent-task-center/text")
+    const taskKeys = Object.keys(taskTextFallback)
+    expect(taskKeys.length).toBeGreaterThan(300)
+    for (const locale of locales) {
+      // `context/language.tsx` merges every locale over the English base, so a
+      // locale without a `task.*` translation explicitly shows the English
+      // value instead of an empty string. This test locks that contract.
+      const resolved = { ...en, ...locale } as Record<string, string>
+      for (const key of taskKeys) {
+        expect(typeof resolved[key], `${key} is missing in a locale`).toBe("string")
+        expect(resolved[key]?.length ?? 0, `${key} is empty`).toBeGreaterThan(0)
+      }
+    }
+  })
 })

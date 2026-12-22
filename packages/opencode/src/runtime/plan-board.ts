@@ -10,6 +10,7 @@ import {
 } from "./task-board"
 import {
   TaskPlan,
+  forceEligibility,
   lostRunningSteps,
   recoverInterruptedPlans,
   withBoardWrite,
@@ -19,7 +20,8 @@ import {
   type PlanStepSpec,
 } from "./task-plan"
 import { TaskRegistry } from "./task-registry"
-import { ControlPlaneError, type RuntimeTeamTask, type RuntimeTeamTasks } from "./control"
+import { ControlPlaneError, RuntimeTeamTaskConflict, type RuntimeTeamTask, type RuntimeTeamTasks } from "./control"
+import { Database } from "@/storage/db"
 
 type CreateTaskInput = Parameters<AgentRuntime["control"]["createTeamTask"]>[1]
 type UpdateTaskInput = Parameters<AgentRuntime["control"]["updateTeamTask"]>[1]
@@ -84,7 +86,16 @@ function failureMessage(error: unknown): string {
 }
 
 /** M12-2-3: board writes that did not land are persisted and replayed by the sweep. */
-export type PendingBoardOp = { stepId: string; action: "claim" | "complete" | "release" | "delete" }
+export type PendingBoardOp = {
+  stepId: string
+  action: "claim" | "complete" | "release" | "delete"
+  /** Failed replay attempts; M12.1-2-5 escalates after the cap. */
+  attempts?: number
+  escalated?: boolean
+}
+
+const MAX_PENDING_ATTEMPTS = 5
+let recoveryScanBefore: number | undefined
 
 function pendingOpsOf(planId: string): PendingBoardOp[] {
   const payload = TaskRegistry.get(planId)?.payload as { boardPending?: unknown } | undefined
@@ -100,6 +111,10 @@ function pendingOpsOf(planId: string): PendingBoardOp[] {
 
 function setPendingOps(planId: string, ops: PendingBoardOp[]) {
   updatePlan(planId, { boardPending: ops })
+}
+
+function activePendingOps(planId: string) {
+  return pendingOpsOf(planId).filter((op) => op.escalated !== true)
 }
 
 function addPendingOp(planId: string, op: PendingBoardOp) {
@@ -121,7 +136,7 @@ function removePendingOp(planId: string, stepId: string, action: PendingBoardOp[
  * operations were applied and how many remain.
  */
 export async function replayBoardPendingOps(planId: string, port: PlanBoardPort = defaultPort) {
-  const ops = pendingOpsOf(planId)
+  const ops = activePendingOps(planId)
   if (ops.length === 0) return { replayed: 0, remaining: 0 }
   const status = TaskPlan.status(planId)
   const sessionID = status.sessionID
@@ -136,6 +151,24 @@ export async function replayBoardPendingOps(planId: string, port: PlanBoardPort 
   const tasks = new Map((board.tasks ?? []).map((task) => [task.id, task]))
   const remaining: PendingBoardOp[] = []
   let replayed = 0
+  const satisfiedBy = (op: PendingBoardOp, task: RuntimeTeamTask | undefined) =>
+    op.action === "complete"
+      ? task?.status === "completed"
+      : op.action === "release"
+        ? task?.status === "pending"
+        : op.action === "delete"
+          ? task === undefined || task.status === "deleted"
+          : false
+  const failed = (op: PendingBoardOp, task: RuntimeTeamTask | undefined) => {
+    // M12.1-2-3: a board revision that moved is only acceptable when the task
+    // still is what this operation targets. A new execution must not receive an
+    // old operation; it escalates to an operator instead.
+    const attempts = (op.attempts ?? 0) + 1
+    const escalated =
+      attempts >= MAX_PENDING_ATTEMPTS ||
+      (task?.status === "in_progress" && (op.action === "complete" || op.action === "release"))
+    return escalated ? { ...op, attempts, escalated: true } : { ...op, attempts }
+  }
   for (const op of ops) {
     const step = status.steps.find((candidate) => candidate.stepId === op.stepId)
     const link = step === undefined ? undefined : boardLinkOf(TaskRegistry.get(step.taskId)?.payload)
@@ -144,15 +177,10 @@ export async function replayBoardPendingOps(planId: string, port: PlanBoardPort 
       continue
     }
     const task = tasks.get(link.dshTaskId)
-    const satisfied =
-      op.action === "complete"
-        ? task?.status === "completed"
-        : op.action === "release"
-          ? task?.status === "pending"
-          : op.action === "delete"
-            ? task === undefined || task.status === "deleted"
-            : false
-    if (satisfied) {
+    if (satisfiedBy(op, task)) {
+      // M12.1-2-3: the authoritative revision has to be persisted before the
+      // record is cleared; otherwise the next claim writes with a stale CAS.
+      if (task !== undefined) linkStep(step.taskId, task)
       removePendingOp(planId, op.stepId, op.action)
       replayed += 1
       continue
@@ -171,6 +199,16 @@ export async function replayBoardPendingOps(planId: string, port: PlanBoardPort 
       removePendingOp(planId, op.stepId, op.action)
       replayed += 1
     } catch (cause) {
+      if (cause instanceof RuntimeTeamTaskConflict && cause.current !== undefined) {
+        linkStep(step.taskId, cause.current)
+        if (satisfiedBy(op, cause.current)) {
+          removePendingOp(planId, op.stepId, op.action)
+          replayed += 1
+          continue
+        }
+        remaining.push(failed(op, cause.current))
+        continue
+      }
       if (op.action === "delete" && cause instanceof ControlPlaneError && cause.code === "TEAM_TASK_HAS_DEPENDENTS") {
         try {
           const released = await port.updateTask(sessionID, {
@@ -188,12 +226,22 @@ export async function replayBoardPendingOps(planId: string, port: PlanBoardPort 
           // fall through: the operation stays pending
         }
       }
-      remaining.push(op)
+      remaining.push(failed(op, task))
     }
   }
-  if (remaining.length === 0) updatePlan(planId, { boardSyncState: "linked", boardFailure: undefined })
-  else updatePlan(planId, { boardSyncState: "failed", boardFailure: "pending board operations could not be replayed" })
-  return { replayed, remaining: remaining.length }
+  const kept = [...pendingOpsOf(planId).filter((op) => op.escalated === true), ...remaining]
+  setPendingOps(planId, kept)
+  const active = kept.filter((op) => op.escalated !== true)
+  if (kept.length === 0) updatePlan(planId, { boardSyncState: "linked", boardFailure: undefined })
+  else if (active.length === 0) {
+    updatePlan(planId, {
+      boardSyncState: "failed",
+      boardFailure: "pending board operations need an operator (retry cap reached)",
+    })
+  } else {
+    updatePlan(planId, { boardSyncState: "failed", boardFailure: "pending board operations could not be replayed" })
+  }
+  return { replayed, remaining: active.length }
 }
 
 /**
@@ -325,9 +373,13 @@ export async function completeBoardStep(
   const step = stepOf(before, stepId)
   const link = linkOf(step)
   const sessionID = sessionOf(before)
-  const after = withBoardWrite(() => TaskPlan.complete(planId, stepId, input, options))
-  const completed = stepOf(after, stepId)
-  addPendingOp(planId, { stepId, action: "complete" })
+  // M12.1-2-2: the local state change and its durable board operation commit
+  // or roll back together; a crash before the remote call replays the record.
+  const completed = Database.transaction(() => {
+    const after = withBoardWrite(() => TaskPlan.complete(planId, stepId, input, options))
+    addPendingOp(planId, { stepId, action: "complete" })
+    return stepOf(after, stepId)
+  })
   try {
     const result = await port.updateTask(
       sessionID,
@@ -358,10 +410,13 @@ export async function failBoardStep(
   const step = stepOf(before, stepId)
   const link = linkOf(step)
   const sessionID = sessionOf(before)
-  const after = withBoardWrite(() => TaskPlan.fail(planId, stepId, error, verification, fence, options))
-  const failed = stepOf(after, stepId)
-  const action = toBoardStatus(failed) === "deleted" ? "delete" : "release"
-  addPendingOp(planId, { stepId, action })
+  const { failed, action } = Database.transaction(() => {
+    const after = withBoardWrite(() => TaskPlan.fail(planId, stepId, error, verification, fence, options))
+    const failed = stepOf(after, stepId)
+    const action: "delete" | "release" = toBoardStatus(failed) === "deleted" ? "delete" : "release"
+    addPendingOp(planId, { stepId, action })
+    return { failed, action }
+  })
   try {
     const result = await port.updateTask(
       sessionID,
@@ -414,7 +469,11 @@ export async function cancelBoardPlan(
   if (before.source !== "board") throw new Error(`plan "${planId}" is not board-backed`)
   const sessionID = sessionOf(before)
   const cancellable = before.steps.filter((step) => step.status === "queued" || step.status === "running")
-  const cancelled = withBoardWrite(() => TaskPlan.cancel(planId))
+  const cancelled = Database.transaction(() => {
+    const next = withBoardWrite(() => TaskPlan.cancel(planId))
+    for (const step of cancellable) addPendingOp(planId, { stepId: step.stepId, action: "delete" })
+    return next
+  })
   const order: PlanStep[] = []
   const visiting = new Set<string>()
   const visit = (step: PlanStep) => {
@@ -431,6 +490,7 @@ export async function cancelBoardPlan(
     if (!current) continue
     const link = boardLinkOf(TaskRegistry.get(current.taskId)?.payload)
     if (!link) {
+      removePendingOp(planId, current.stepId, "delete")
       updatePlan(planId, {
         boardSyncState: "failed",
         boardFailure: `step "${current.stepId}" has no DSH task link`,
@@ -485,12 +545,17 @@ export async function interruptBoardPlan(
   const before = TaskPlan.status(planId)
   if (before.source !== "board") throw new Error(`plan "${planId}" is not board-backed`)
   const sessionID = sessionOf(before)
-  const result = withBoardWrite(() => TaskPlan.interrupt(planId))
+  const result = Database.transaction(() => {
+    const next = withBoardWrite(() => TaskPlan.interrupt(planId))
+    for (const stepId of [...next.requeued, ...next.blocked]) {
+      addPendingOp(planId, { stepId, action: "release" })
+    }
+    return next
+  })
   for (const stepId of [...result.requeued, ...result.blocked]) {
     const current = result.status.steps.find((step) => step.stepId === stepId)
     if (!current) continue
     const link = linkOf(current)
-    addPendingOp(planId, { stepId: current.stepId, action: "release" })
     try {
       const released = await port.updateTask(sessionID, {
         taskId: link.dshTaskId,
@@ -516,12 +581,17 @@ export async function resumeBoardPlan(
   const before = TaskPlan.status(planId)
   if (before.source !== "board") throw new Error(`plan "${planId}" is not board-backed`)
   const sessionID = sessionOf(before)
-  const resumed = withBoardWrite(() => TaskPlan.resume(planId, { stopConfirmed: true }))
+  const resumed = Database.transaction(() => {
+    const next = withBoardWrite(() => TaskPlan.resume(planId, { stopConfirmed: true }))
+    for (const stepId of [...next.requeued, ...next.blocked]) {
+      addPendingOp(planId, { stepId, action: "release" })
+    }
+    return next
+  })
   for (const stepId of [...resumed.requeued, ...resumed.blocked]) {
     const current = resumed.status.steps.find((candidate) => candidate.stepId === stepId)
     if (!current) continue
     const link = linkOf(current)
-    addPendingOp(planId, { stepId: current.stepId, action: "release" })
     try {
       const released = await port.updateTask(sessionID, {
         taskId: link.dshTaskId,
@@ -555,10 +625,13 @@ export async function disposeBoardStep(
   const sessionID = sessionOf(before)
   const step = stepOf(before, stepId)
   const link = linkOf(step)
-  const after = withBoardWrite(() => TaskPlan.disposeStep(planId, stepId, input))
-  if (input.action !== "completed") return TaskPlan.status(planId)
-  const disposed = stepOf(after, stepId)
-  addPendingOp(planId, { stepId, action: "complete" })
+  const disposed = Database.transaction(() => {
+    const after = withBoardWrite(() => TaskPlan.disposeStep(planId, stepId, input))
+    if (input.action !== "completed") return undefined
+    addPendingOp(planId, { stepId, action: "complete" })
+    return stepOf(after, stepId)
+  })
+  if (disposed === undefined) return TaskPlan.status(planId)
   try {
     const result = await port.updateTask(
       sessionID,
@@ -616,18 +689,36 @@ export async function forceBoardStep(
   const step = stepOf(before, stepId)
   const link = linkOf(step)
   const sessionID = sessionOf(before)
+  // M12.1-2-1: check the product's own preconditions before any remote write.
+  // A step that is running, finished, or awaiting disposition must not move
+  // the board task.
+  forceEligibility(planId, stepId)
   try {
     const released = await port.updateTask(sessionID, {
       taskId: link.dshTaskId,
       expectedRevision: link.dshRevision,
       action: "release",
     })
-    if (released) linkStep(step.taskId, released.task)
+    if (released === undefined) throw new Error(`DSH task board is not live for plan "${planId}"`)
+    linkStep(step.taskId, released.task)
   } catch (cause) {
-    // A pending task cannot be released; that is already the state we need.
     if (!(cause instanceof ControlPlaneError && cause.code === "TEAM_TASK_INVALID_TRANSITION")) throw cause
+    // A pending task cannot be released; confirm that from the authoritative
+    // board instead of trusting the transition error alone (M12.1-2-1).
+    const board = port.readTasks === undefined ? undefined : await port.readTasks(sessionID).catch(() => undefined)
+    const current = board?.tasks?.find((task) => task.id === link.dshTaskId)
+    if (board?.live !== true || current?.status !== "pending") throw cause
+    linkStep(step.taskId, current)
   }
-  return withBoardWrite(() => TaskPlan.forceStep(planId, stepId, options))
+  try {
+    return withBoardWrite(() => TaskPlan.forceStep(planId, stepId, options))
+  } catch (cause) {
+    // The remote release already happened. Keep the failure visible and
+    // retryable (the next confirm sees a pending board task and re-checks the
+    // local preconditions).
+    updatePlan(planId, { boardSyncState: "failed", boardFailure: failureMessage(cause) })
+    throw cause
+  }
 }
 
 /**
@@ -636,14 +727,46 @@ export async function forceBoardStep(
  * A cold board is deferred instead of guessed; the next sweep retries it.
  */
 export async function recoverInterruptedBoardPlans(
-  options: { instanceID?: string; port?: PlanBoardPort } = {},
+  options: {
+    instanceID?: string
+    port?: PlanBoardPort
+    /** M12.1-2-4: skip plans whose workspace must not be touched (e.g. stopped). */
+    skip?: (planId: string) => boolean
+    budget?: number
+  } = {},
 ) {
   const port = options.port ?? defaultPort
-  const candidates = TaskPlan.list({ limit: 200 }).items.filter(
-    (status) =>
-      status.source === "board" &&
-      (pendingOpsOf(status.planId).length > 0 || status.steps.some((step) => step.status === "running")),
-  )
+  const budget = Math.max(1, options.budget ?? 50)
+  const candidates: PlanStatus[] = []
+  let before = recoveryScanBefore
+  let lastScanned: number | undefined
+  let reachedBudget = false
+  while (candidates.length < budget) {
+    const page = TaskPlan.list({ limit: 200, ...(before === undefined ? {} : { before }) })
+    if (page.items.length === 0) break
+    for (const status of page.items) {
+      lastScanned = status.createdAt
+      if (options.skip?.(status.planId) === true) continue
+      if (status.source !== "board") continue
+      if (activePendingOps(status.planId).length === 0 && !status.steps.some((step) => step.status === "running")) {
+        continue
+      }
+      candidates.push(status)
+      if (candidates.length >= budget) {
+        reachedBudget = true
+        break
+      }
+    }
+    if (reachedBudget) break
+    if (page.cursor === undefined) {
+      before = undefined
+      break
+    }
+    before = page.cursor
+  }
+  // M12.1-2-4: rotate through the whole table across sweeps instead of always
+  // looking at the newest 200 plans.
+  recoveryScanBefore = reachedBudget ? lastScanned : undefined
   const live: string[] = []
   const deferred: string[] = []
   const failed: Array<{ planId: string; error: string }> = []
@@ -669,7 +792,7 @@ export async function recoverInterruptedBoardPlans(
       continue
     }
     // M12-2-3: replay board writes that failed before this sweep.
-    if (pendingOpsOf(status.planId).length > 0) await replayBoardPendingOps(status.planId, port)
+    if (activePendingOps(status.planId).length > 0) await replayBoardPendingOps(status.planId, port)
     const lost = lostRunningSteps(status.planId, options.instanceID)
     if (lost.requeued.length === 0 && lost.blocked.length === 0) continue
     const tasks = new Map((board.tasks ?? []).map((task) => [task.id, task]))

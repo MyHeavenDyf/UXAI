@@ -170,6 +170,95 @@ describe("M11-B-3 board-backed plan adapter", () => {
     expect(base.tasks.get("t1")?.status).toBe("deleted")
   })
 
+  test("M12.1-2-1 confirming an ineligible step sends no board write", async () => {
+    const { port, calls } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "force guard plan",
+        sessionID: "ses_test",
+        steps: [{ id: "deploy", title: "Deploy", sideEffect: true }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "deploy", {}, port)
+    expect(claimed.ok).toBe(true)
+    const updates = calls.filter((call) => call.kind === "update").length
+    await expect(forceBoardStep(plan.planId, "deploy", {}, port)).rejects.toThrow(
+      "not waiting for side-effect confirmation",
+    )
+    expect(calls.filter((call) => call.kind === "update").length).toBe(updates)
+  })
+
+  test("M12.1-2-3 a lost complete response syncs the authoritative revision on replay", async () => {
+    const { port, tasks } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "lost response plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "build", {}, port)
+    if (!claimed.ok) throw new Error("claim failed")
+    const original = port.updateTask
+    port.updateTask = async (sessionID, input) => {
+      const result = await original(sessionID, input)
+      if (input.action === "complete") throw new Error("response lost")
+      return result
+    }
+    await expect(
+      completeBoardStep(
+        plan.planId,
+        "build",
+        { fence: claimed.fence, result: {}, verification: { passed: true, detail: "ok" } },
+        {},
+        port,
+      ),
+    ).rejects.toThrow("response lost")
+    const task = tasks.get("t1")!
+    expect(task.status).toBe("completed")
+    const before = TaskRegistry.get(`${plan.planId}:build`)!
+    expect((before.payload as { dshRevision?: number }).dshRevision).toBeLessThan(task.revision)
+    await recoverInterruptedBoardPlans({ port })
+    const after = TaskRegistry.get(`${plan.planId}:build`)!
+    expect((after.payload as { dshRevision?: number }).dshRevision).toBe(task.revision)
+    expect((after.payload as { boardPending?: unknown[] }).boardPending ?? []).toEqual([])
+  })
+
+  test("M12.1-2-5 a pending op that never replays escalates after the retry cap", async () => {
+    const { port } = stubPort()
+    const plan = await createBoardPlan(
+      {
+        title: "cap plan",
+        sessionID: "ses_test",
+        steps: [{ id: "build", title: "Build", verify: false }],
+      },
+      port,
+    )
+    const claimed = await claimBoardStep(plan.planId, "build", {}, port)
+    if (!claimed.ok) throw new Error("claim failed")
+    port.updateTask = async () => {
+      throw new Error("still down")
+    }
+    await expect(
+      completeBoardStep(
+        plan.planId,
+        "build",
+        { fence: claimed.fence, result: {}, verification: { passed: true, detail: "ok" } },
+        {},
+        port,
+      ),
+    ).rejects.toThrow("still down")
+    for (let attempt = 0; attempt < 5; attempt++) await recoverInterruptedBoardPlans({ port })
+    const payload = TaskRegistry.get(plan.planId)?.payload as {
+      boardPending?: Array<{ escalated?: boolean }>
+      boardFailure?: string
+    }
+    expect(payload.boardPending?.[0]?.escalated).toBe(true)
+    expect(payload.boardFailure).toContain("operator")
+  })
+
   test("createBoardPlan creates DSH tasks in dependency order and links dependencies", async () => {
     const { port, calls } = stubPort()
     const plan = await createBoardPlan(

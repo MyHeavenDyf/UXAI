@@ -47,6 +47,7 @@ const ApprovePayloadSchema = z.object({
   detail: z.string().optional(),
   evidence: z.string().optional(),
   files: z.record(z.string(), z.string()).optional(),
+  attempts: z.number().optional(),
   approver: z.string(),
 })
 
@@ -402,14 +403,22 @@ export const AgentTaskRoutes = () => {
       }),
       validator("json", ApprovePayloadSchema),
       async (c) => {
-        load(c.req.param("planId"), Instance.directory)
+        const plan = load(c.req.param("planId"), Instance.directory)
         const payload = c.req.valid("json")
-        // M12-0-4: recompute the signed files instead of trusting the client's
-        // version map; a file that moved while the operator looked at it is a conflict.
-        const stale = await ApproveVersion.staleApproveFiles(Instance.directory, payload.files)
-        if (stale.length > 0) {
-          return c.json({ error: { message: `signed files changed: ${stale.join(", ")}` } }, 409)
-        }
+        const step = plan.steps.find((candidate) => candidate.stepId === c.req.param("stepId"))
+        if (step === undefined) throw new HTTPException(404, { message: "Task step not found" })
+        // M12.1-0-2/0-3: expected files and the attempt round come from the
+        // step, and the client's version map is checked against the disk.
+        const expected = ApproveVersion.resultFilesOf(step.result)
+        const conflict = await ApproveVersion.approveConflict(Instance.directory, {
+          expected,
+          files: payload.files,
+          passed: payload.passed,
+          attempts: payload.attempts,
+          currentAttempts: step.attempts,
+        })
+        if (conflict !== undefined) return c.json({ error: { message: conflict.message } }, 409)
+        const files = ApproveVersion.acceptApproveFiles(expected, payload.files)
         const verification = {
           passed: payload.passed,
           ...(payload.kind === undefined ? {} : { kind: payload.kind }),
@@ -417,14 +426,25 @@ export const AgentTaskRoutes = () => {
           ...(payload.exitCode === undefined ? {} : { exitCode: payload.exitCode }),
           ...(payload.detail === undefined ? {} : { detail: payload.detail }),
           ...(payload.evidence === undefined ? {} : { evidence: payload.evidence }),
-          ...(payload.files === undefined ? {} : { files: payload.files }),
+          ...(files === undefined ? {} : { files }),
         }
         // B15: the approver is the host's local operator, never a name the
         // client typed. `payload.approver` is accepted for wire compatibility
         // and deliberately ignored.
-        mutate(() =>
-          TaskPlan.approveStep(c.req.param("planId"), c.req.param("stepId"), verification, localOperatorIdentity()),
-        )
+        try {
+          TaskPlan.approveStep(
+            c.req.param("planId"),
+            c.req.param("stepId"),
+            verification,
+            localOperatorIdentity(),
+            { attempts: payload.attempts },
+          )
+        } catch (error) {
+          if (ApproveVersion.isApproveConflict(error)) {
+            return c.json({ error: { message: error.message } }, 409)
+          }
+          throw new HTTPException(400, { message: error instanceof Error ? error.message : String(error) })
+        }
         return c.json({ ok: true, plan: TaskPlan.status(c.req.param("planId")) })
       },
     )

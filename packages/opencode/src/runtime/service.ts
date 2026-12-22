@@ -149,6 +149,12 @@ const LEASE_SWEEP_MS = 60_000
 let leaseTimer: ReturnType<typeof setInterval> | undefined
 /** Workspaces the operator stopped; the sweep must not resurrect them (M12-2-5). */
 const stoppedWorkspaces = new Set<string>()
+function workspaceStopped(directory: string | undefined) {
+  return directory !== undefined && stoppedWorkspaces.has(path.resolve(directory))
+}
+function planWorkspaceStopped(planId: string) {
+  return workspaceStopped(planOwner(planId).directory)
+}
 function releaseLeaseSweepIfIdle() {
   if (leaseTimer === undefined || runtimes.size > 0 || starting.size > 0) return
   clearInterval(leaseTimer)
@@ -157,14 +163,14 @@ function releaseLeaseSweepIfIdle() {
 function scheduleLeaseSweep() {
   if (leaseTimer) return
   leaseTimer = setInterval(() => {
-    const recovered = recoverInterruptedPlans()
+    const recovered = recoverInterruptedPlans({ skip: planWorkspaceStopped })
     if (recovered.resumed.length > 0) {
       log.info("recovered expired task claims", { resumed: recovered.resumed })
       // A sweep that only logs leaves the plan waiting for the next restart.
       // Continue the recovered plans from the runtime that owns them (B08).
       for (const entry of recovered.resumed) void continueRecoveredPlan(entry.planId)
     }
-    void recoverInterruptedBoardPlans()
+    void recoverInterruptedBoardPlans({ skip: planWorkspaceStopped })
       .then(continueRecoveredBoard)
       .catch((error) => log.warn("board-backed task recovery failed", { error: String(error) }))
     // Dispatches whose backoff ran out (a submit that failed, a host that
@@ -256,6 +262,10 @@ export async function continueRecoveredPlan(planId: string, directory?: string) 
     // M9-01: a stop that is being confirmed right now must not get a new turn,
     // and the next sweep retries — no dispatch record is spent on it.
     if (SubmitGate.stopping(dshSessionID)) return
+    // M12.1-3-1: a workspace stopped by the operator is never continued by a
+    // sweep. Check before a dispatch record is even opened.
+    const planDirectory = directory ?? planOwner(planId).directory
+    if (workspaceStopped(planDirectory)) return
     // M3: the decision is durable before it is attempted. The dispatch record
     // carries the generation and the idempotency key, so a crash between the
     // decision and the submit cannot lose it, a failed submit is retried after a
@@ -301,11 +311,6 @@ export async function continueRecoveredPlan(planId: string, directory?: string) 
       TaskPlan.markBlocked(planId, "route-unknown")
       abandon("the session has no recorded route")
       log.warn("task auto-continue is blocked: the session has no recorded route", { planId })
-      return
-    }
-    const planDirectory = directory ?? planOwner(planId).directory
-    if (planDirectory !== undefined && stoppedWorkspaces.has(path.resolve(planDirectory))) {
-      abandon("the workspace was stopped by the operator")
       return
     }
     let target = ownerEntry(dshSessionID)
@@ -801,10 +806,11 @@ export const OCTO_COMPACTION_POLICY = {
 export async function getRuntime(
   directory: string = process.cwd(),
   route?: { provider: string; model: string },
+  options: { explicit?: boolean } = {},
 ): Promise<AgentRuntime> {
   if (!runtimeEnabled()) throw new Error("the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)")
   const resolved = path.resolve(directory)
-  if (route) return (await startRuntime(resolved, route)).runtime
+  if (route) return (await startRuntime(resolved, route, options)).runtime
 
   const candidates = entriesForDirectory(resolved)
     .filter(([, entry]) => entry.runtime.alive)
@@ -829,14 +835,25 @@ export async function getRuntime(
     Flag.OPENCODE_RUNTIME_PROVIDER && Flag.OPENCODE_RUNTIME_MODEL
       ? { provider: Flag.OPENCODE_RUNTIME_PROVIDER, model: Flag.OPENCODE_RUNTIME_MODEL }
       : await resolveProviderModel(resolved)
-  return (await startRuntime(resolved, fallback)).runtime
+  return (await startRuntime(resolved, fallback, options)).runtime
 }
 
 /** Start (or reuse) the runtime for one exact workspace route. */
-async function startRuntime(directory: string, route: { provider: string; model: string }): Promise<RuntimeEntry> {
+async function startRuntime(
+  directory: string,
+  route: { provider: string; model: string },
+  options: { explicit?: boolean } = {},
+): Promise<RuntimeEntry> {
   if (!runtimeEnabled()) throw new Error("the DeepSeek Harness runtime is disabled (OPENCODE_RUNTIME=in-tree)")
-  // An explicit start clears the operator's stop for this workspace.
-  stoppedWorkspaces.delete(path.resolve(directory))
+  // M12.1-3-2: only an explicit start (a prompt or a manual start) clears the
+  // operator's stop. An implicit read must neither clear it nor spawn a new
+  // child process for a workspace that was stopped.
+  if (workspaceStopped(directory)) {
+    if (options.explicit !== true) {
+      throw new Error(`workspace "${path.resolve(directory)}" was stopped by the operator; start it explicitly`)
+    }
+    stoppedWorkspaces.delete(path.resolve(directory))
+  }
   const key = runtimeKey(directory, route.provider, route.model)
   const existing = runtimes.get(key)
   if (existing) {
@@ -1005,12 +1022,12 @@ async function startRuntime(directory: string, route: { provider: string; model:
       started.onExit(() => {
         // M7-2: only the attempts this instance really executed are recovered;
         // a sibling runtime of the same workspace keeps its own.
-        const recovered = recoverInterruptedPlans({ instanceID: runtimeInstanceID })
+        const recovered = recoverInterruptedPlans({ instanceID: runtimeInstanceID, skip: planWorkspaceStopped })
         if (recovered.resumed.length > 0) {
           log.info("recovered task plans after the runtime exited", { resumed: recovered.resumed })
           for (const entry of recovered.resumed) void continueRecoveredPlan(entry.planId)
         }
-        void recoverInterruptedBoardPlans({ instanceID: runtimeInstanceID })
+        void recoverInterruptedBoardPlans({ instanceID: runtimeInstanceID, skip: planWorkspaceStopped })
           .then(continueRecoveredBoard)
           .catch((error) => log.warn("board-backed task recovery failed", { error: String(error) }))
       })
@@ -1082,9 +1099,12 @@ async function startRuntime(directory: string, route: { provider: string; model:
       // the owning session is asked to continue, so no user "continue" is
       // needed. Plans still owned by a live process are never touched, so this
       // is safe to run on every runtime start.
-      const recovery = recoverInterruptedPlans()
+      const recovery = recoverInterruptedPlans({ skip: planWorkspaceStopped })
       if (recovery.resumed.length > 0) log.info("recovered interrupted task plans", { resumed: recovery.resumed })
-      const boardRecovery = await recoverInterruptedBoardPlans({ instanceID: runtimeInstanceID })
+      const boardRecovery = await recoverInterruptedBoardPlans({
+        instanceID: runtimeInstanceID,
+        skip: planWorkspaceStopped,
+      })
       if (boardRecovery.resumed.length > 0) {
         log.info("recovered board-backed interrupted task plans", { resumed: boardRecovery.resumed })
       }
@@ -1151,9 +1171,21 @@ function stopStarting(directory?: string) {
 
 export async function stopRuntime(directory?: string) {
   stopStarting(directory)
-  if (directory === undefined) stoppedWorkspaces.clear()
-  else stoppedWorkspaces.add(path.resolve(directory))
   const keys = directory === undefined ? [...runtimes.keys()] : entriesForDirectory(directory).map(([key]) => key)
+  // M12.1-3-1: a stop is remembered for every workspace it touched, including
+  // "stop everything"; otherwise the sweep would revive one on its next tick.
+  if (directory === undefined) {
+    for (const key of keys) {
+      const entry = runtimes.get(key)
+      if (entry !== undefined) stoppedWorkspaces.add(path.resolve(entry.directory))
+    }
+    for (const key of starting.keys()) {
+      const index = key.indexOf("\u0000")
+      if (index > 0) stoppedWorkspaces.add(path.resolve(key.slice(0, index)))
+    }
+  } else {
+    stoppedWorkspaces.add(path.resolve(directory))
+  }
   for (const key of keys) {
     const entry = runtimes.get(key)
     if (!entry) continue
@@ -1325,7 +1357,7 @@ export async function runtimeForPrompt(
     // only a session that never ran anywhere falls back to the workspace
     // default, and that fallback is declared instead of being silent.
     const recorded = recordedRoute(dshSessionID)
-    const runtime = await getRuntime(directory, recorded)
+    const runtime = await getRuntime(directory, recorded, { explicit: true })
     const declared = effectiveRoute(dshSessionID, runtime)
     log.warn("prompt without an explicit route runs on the declared route", { dshSessionID, declared, rebuilt: recorded !== undefined })
     bindRuntimeSession(dshSessionID, runtime)
@@ -1362,7 +1394,7 @@ export async function runtimeForPrompt(
     // run the turn on the model default.
     if (wanted.reasoningEffort !== undefined && code === "session/model-unavailable") throw outcome.error
   }
-  const next = await startRuntime(path.resolve(directory), wanted)
+  const next = await startRuntime(path.resolve(directory), wanted, { explicit: true })
   if (owner && owner.runtime !== next.runtime) {
     // B07: migrating one session must not take the process away from the other
     // sessions it still serves. The old runtime is stopped only when nothing
