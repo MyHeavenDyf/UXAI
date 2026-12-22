@@ -641,6 +641,41 @@ const live: Layer.Layer<
               (ctrl) => Effect.sync(() => ctrl.abort()),
             )
 
+            // Auto 由外层 Watchdog 统一监听授权/目录变化；手动请求在各自流上补同样的取消边界。
+            if (!input.routingAttempt) {
+              yield* Effect.acquireRelease(
+                Effect.gen(function* () {
+                  const credential = yield* auth
+                    .get(input.model.providerID)
+                    .pipe(Effect.orElseSucceed(() => undefined))
+                  const accountId = credential?.type === "oauth" ? credential.accountId : undefined
+                  return Auth.onChange((providerID, change) => {
+                    if (
+                      !Auth.affectsAuthorization({
+                        providerID,
+                        selectedProviderID: input.model.providerID,
+                        accountId,
+                        change,
+                      })
+                    )
+                      return
+                    ctrl.abort(new ModelRouting.LocalInterruption("auth-changed", "模型凭证已变更，请重试"))
+                  })
+                }),
+                (off) => Effect.sync(off),
+              )
+              yield* Effect.acquireRelease(
+                Effect.sync(() =>
+                  Bus.subscribe(Provider.Event.Updated, (event) => {
+                    const providerIDs = event.properties.providerIDs
+                    if (providerIDs && !providerIDs.includes(input.model.providerID)) return
+                    ctrl.abort(new ModelRouting.LocalInterruption("provider-changed", "模型目录已变更，请重试"))
+                  }),
+                ),
+                (off) => Effect.sync(off),
+              )
+            }
+
             // 模型状态追踪（DECISIONS D-07 / D-08）。所有采集调用都是同步内存操作，
             // 失败不得影响主请求：ModelStatus 内部对异常做了兜底。
             const instanceCtx = yield* InstanceState.context
@@ -737,10 +772,18 @@ const live: Layer.Layer<
             }
             ModelStatus.track.sent(requestID, instanceCtx)
 
+            const interrupted = Stream.unwrap(
+              Effect.sync(() => {
+                const reason = ctrl.signal.aborted ? ctrl.signal.reason : undefined
+                return ModelRouting.isLocalInterruption(reason) ? Stream.fail(reason) : Stream.empty
+              }),
+            )
+
             return Stream.fromAsyncIterable(
               input.routingAttempt ? input.routingAttempt.events(result.fullStream) : result.fullStream,
               (e) => (e instanceof Error ? e : new Error(String(e))),
             ).pipe(
+              Stream.concat(interrupted),
               Stream.tap((event) =>
                 Effect.sync(() => {
                   const type = (event as { type?: string }).type

@@ -178,6 +178,11 @@ async function project(
 const drain = (input: LLM.StreamInput) =>
   runtime.runPromise((svc) => svc.stream(input).pipe(Stream.runCollect, Effect.exit))
 
+const manual = (input: LLM.StreamInput) => ({
+  ...input,
+  user: { ...input.user, model: { providerID: input.model.providerID, modelID: input.model.id } },
+})
+
 function seedSpeed(modelID: string, kind: "text" | "vision", ttftMs: number) {
   for (let index = 0; index < 5; index++) {
     const requestID = `seed-speed-${modelID}-${kind}-${index}`
@@ -1255,12 +1260,83 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
   test("manual selection keeps the existing error-event contract and never switches", async () => {
     state.handler = () => failure()
     await project(async (input) => {
-      const exit = await drain({
-        ...input,
-        user: { ...input.user, model: { providerID: input.model.providerID, modelID: input.model.id } },
-      })
+      const exit = await drain(manual(input))
       expect(Exit.isSuccess(exit)).toBe(true)
       expect(state.sends).toEqual(["a"])
+    })
+  })
+  test("manual stream ignores provider updates for another provider", async () => {
+    let release = () => {}
+    let ready = () => {}
+    const dispatched = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    state.handler = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            release = () => {
+              controller.enqueue(
+                new TextEncoder().encode(chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n"),
+              )
+              controller.close()
+            }
+            ready()
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    await project(async (input) => {
+      const first = drain(manual(input))
+      await dispatched
+      await Bus.publish(Provider.Event.Updated, { providerIDs: ["other"] })
+      const race = await Promise.race([
+        first.then(() => "settled" as const),
+        Bun.sleep(50).then(() => "pending" as const),
+      ])
+      expect(race).toBe("pending")
+      release()
+      expect(Exit.isSuccess(await first)).toBe(true)
+    })
+  })
+  test("manual stream aborts when its provider catalog changes", async () => {
+    let ready = () => {}
+    const dispatched = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    state.handler = () => {
+      ready()
+      return new Response(new ReadableStream({ start() {} }), {
+        headers: { "content-type": "text/event-stream" },
+      })
+    }
+    await project(async (input) => {
+      const first = drain(manual(input))
+      await dispatched
+      await Bus.publish(Provider.Event.Updated, { providerIDs: ["routing"] })
+      expect(Exit.isFailure(await first)).toBe(true)
+    })
+  })
+  test("manual stream aborts when its credentials are revoked", async () => {
+    let ready = () => {}
+    const dispatched = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    state.handler = () => {
+      ready()
+      return new Response(new ReadableStream({ start() {} }), {
+        headers: { "content-type": "text/event-stream" },
+      })
+    }
+    await project(async (input) => {
+      const first = drain(manual(input))
+      await dispatched
+      await AppRuntime.runPromise(
+        Effect.gen(function* () {
+          yield* (yield* Auth.Service).remove("routing")
+        }),
+      )
+      expect(Exit.isFailure(await first)).toBe(true)
     })
   })
   test("first-response idle timeout safely switches at the configured 15 seconds", async () => {
