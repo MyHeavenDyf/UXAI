@@ -55,16 +55,29 @@ export function DialogConnectProvider(props: { provider: string }) {
   const [auth] = createResource(
     () => props.provider,
     async () => {
+      // 空数组不再短路:[] 是 truthy,旧逻辑会把「插件未就绪时的空方法」缓存
+      // 住,弹出空白方法选择页;空=未就绪,穿透到请求
       const cached = globalSync.data.provider_auth[props.provider]
-      if (cached) return cached
-      const res = await globalSDK.client.provider.auth()
+      if (cached && cached.length > 0) return cached
+      // 15s 超时:provider.auth 悬挂(服务端插件状态未就绪)时,全屏对话框会
+      // 停在 loading(用户视角=整程序白屏);超时走 fallback 展示 API Key
+      // 表单,把永久白屏变成可诊断的可用回退
+      const res = await Promise.race([
+        globalSDK.client.provider.auth(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("provider.auth request timed out")), 15_000),
+        ),
+      ])
       if (!alive.value) return fallback()
       globalSync.set("provider_auth", res.data ?? {})
-      return res.data?.[props.provider] ?? fallback()
+      const methods = res.data?.[props.provider]
+      return methods && methods.length > 0 ? methods : fallback()
     },
   )
-  const loading = createMemo(() => auth.loading && !globalSync.data.provider_auth[props.provider])
-  const methods = createMemo(() => auth.latest ?? globalSync.data.provider_auth[props.provider] ?? fallback())
+  const loading = createMemo(() => auth.loading && !globalSync.data.provider_auth[props.provider]?.length)
+  const methods = createMemo(
+    () => auth.latest ?? (globalSync.data.provider_auth[props.provider]?.length ? globalSync.data.provider_auth[props.provider] : undefined) ?? fallback(),
+  )
   const [store, setStore] = createStore({
     methodIndex: undefined as undefined | number,
     authorization: undefined as undefined | ProviderAuthAuthorization,
