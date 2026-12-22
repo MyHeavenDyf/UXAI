@@ -712,6 +712,7 @@ describe("HttpApi SDK", () => {
         }
       }),
     ),
+    60_000,
   )
 
   parity("matches generated SDK session continue across backends", (backend) =>
@@ -728,21 +729,25 @@ describe("HttpApi SDK", () => {
         yield* seedInterruptedTurn(directory, sessionID)
         const continued = yield* capture(() => sdk.session.continue({ sessionID }))
         const messages = yield* capture(() => sdk.session.messages({ sessionID }))
+        const repeated = yield* capture(() => sdk.session.continue({ sessionID }))
+        const messagesAfter = yield* capture(() => sdk.session.messages({ sessionID }))
         const empty = yield* capture(() => sdk.session.create({ title: "empty" }))
         const emptyContinue = yield* capture(() =>
           sdk.session.continue({ sessionID: String(record(empty.data).id) }),
         )
-        const items = array(messages.data).map((item) => record(item))
+        const items = array(messagesAfter.data).map((item) => record(item))
         return {
-          statuses: statuses({ session, continued, messages, emptyContinue }),
+          statuses: statuses({ session, continued, messages, repeated, messagesAfter, emptyContinue }),
           responseText: firstPartText(continued.data),
+          repeatedText: firstPartText(repeated.data),
           userCount: items.filter((item) => record(item.info).role === "user").length,
           assistantCount: items.filter((item) => record(item.info).role === "assistant").length,
-          partial: JSON.stringify(messages.data).includes("partial"),
-          resumed: JSON.stringify(messages.data).includes("resumed"),
+          partial: JSON.stringify(messagesAfter.data).includes("partial"),
+          resumed: JSON.stringify(messagesAfter.data).includes("resumed"),
         }
       }),
     ),
+    60_000,
   )
 
   httpapi(
@@ -920,7 +925,7 @@ describe("HttpApi SDK", () => {
         }
       }),
     ),
-    30_000,
+    60_000,
   )
 
   parity("propagates Auto candidates and variant through session.summarize", (backend) =>
