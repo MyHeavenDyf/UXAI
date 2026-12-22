@@ -7982,7 +7982,7 @@ onPreview={(url) => {
                                   elapsedText={elapsedText()}
                                   blockTime={blockTime()}
                                   onAbort={halt}
-                                  onSessionContinue={() => void continueSession(messageSessionID)}
+                                  onSessionContinue={() => continueSession(messageSessionID)}
                                   onOpenResult={handleConversationCardOpen}
                                   onOpenLocalFile={handleOpenLocalFile}
                                   onOpenAttachment={handleOpenAttachment}

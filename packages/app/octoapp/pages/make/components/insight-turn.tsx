@@ -1,7 +1,9 @@
 import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2/client"
 import type { SessionStatus } from "@opencode-ai/sdk/v2"
 import { useData, useI18n } from "@opencode-ai/ui/context"
-import { classifyErrorPresentation, friendlyErrorMessage, hasReusableContent, hasUnconfirmedTool, isDeterministicError, isLocalInterruption, latestAssistantError } from "@opencode-ai/ui/error-presentation"
+import { latestAssistantError, resolveErrorPresentation } from "@opencode-ai/ui/error-presentation"
+import { SessionRecoveryNotice } from "@opencode-ai/ui/session-recovery-notice"
+import { SessionRetry } from "@opencode-ai/ui/session-retry"
 import { Markdown } from "@opencode-ai/ui/markdown"
 import { MessageDivider, unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { Button } from "@opencode-ai/ui/button"
@@ -535,7 +537,7 @@ export function InsightTurn(props: {
   projectDir?: string
   onContinue?: (card: OutputCard) => void
   /** 继续生成同一会话（服务端会再次校验最后一条 assistant 是否可继续） */
-  onSessionContinue?: () => void
+  onSessionContinue?: () => void | Promise<void>
   onChildSession?: (subSessionID: string) => void
   deltaLog?: DeltaLogEntry[]
   onFormSubmit?: (text: string) => void
@@ -734,22 +736,8 @@ export function InsightTurn(props: {
   const turnAssistantParts = createMemo(() =>
     assistantMsgs().flatMap((message) => partStore?.[message.id] ?? []),
   )
-  const canContinue = createMemo(() => {
-    const last = assistantMsgs().at(-1)
-    const err = (last as Record<string, unknown> | undefined)?.error as Record<string, unknown> | undefined
-    if (!err) return false
-    if (last?.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
-    const parts = turnAssistantParts()
-    if (hasUnconfirmedTool(parts) || isDeterministicError(err)) return false
-    const name = String(err.name ?? "")
-    if (name === "MessageAbortedError" || name === "LocalInterruptionError" || isLocalInterruption(err)) return true
-    if (name === "StreamIncompleteError" || name === "APIError" || name === "UnknownError")
-      return hasReusableContent(parts)
-    return false
-  })
-  const assistantError = createMemo(() => isCompactionTurn() ? null : messageError())
-  const compactionError = createMemo(() => isCompactionTurn() ? messageError() : null)
-
+  const assistantError = createMemo(() => (isCompactionTurn() ? null : messageError()))
+  const compactionError = createMemo(() => (isCompactionTurn() ? messageError() : null))
   const assistantParts = createMemo(() => {
     const msgs = assistantMsgs()
     if (msgs.length === 0) return []
@@ -768,15 +756,37 @@ export function InsightTurn(props: {
     return msgs[msgs.length - 1].id
   })
 
-  const errorPresentation = createMemo(() =>
-    classifyErrorPresentation({
+  const errorResolution = createMemo(() =>
+    resolveErrorPresentation({
       error: assistantError(),
       parts: turnAssistantParts(),
       active: props.active,
       statusType: props.status.type,
-      canContinue: canContinue(),
     }),
   )
+  const canContinue = createMemo(() => {
+    const last = assistantMsgs().at(-1)
+    if (!last?.error) return false
+    if (last.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
+    return errorResolution().action === "continue"
+  })
+  const errorPresentation = createMemo(() => errorResolution().level)
+  const noticeAction = createMemo(() => {
+    if (props.active) return undefined
+    const resolution = errorResolution()
+    if (resolution.action === "continue" && props.onSessionContinue) {
+      return { label: "继续生成", onAction: props.onSessionContinue }
+    }
+    if (
+      resolution.action === "retry" &&
+      props.showRegenerate &&
+      props.canRevert &&
+      props.onRegenerateMessage
+    ) {
+      return { label: "重试", onAction: props.onRegenerateMessage }
+    }
+    return undefined
+  })
 
   // 提取 reasoning 内容
   const reasoningTexts = createMemo(() => {
@@ -2117,8 +2127,8 @@ const stateStatus = state.status as string | undefined
           <Show
             when={assistantError()!.name === "ContextOverflowError"}
             fallback={
-              <Show when={assistantError()!.message}>
-                <div style={{ "user-select": "text" }}>{friendlyErrorMessage(assistantError(), hasReusableContent(turnAssistantParts()))}</div>
+              <Show when={errorResolution().message}>
+                <div style={{ "user-select": "text" }}>{errorResolution().message}</div>
               </Show>
             }
           >
@@ -2141,19 +2151,12 @@ const stateStatus = state.status as string | undefined
       </Show>
 
       <Show when={errorPresentation() === "partial"}>
-        <div class="mx-3 mt-2 text-13-regular text-text-weak" data-slot="session-turn-partial">
-          {hasReusableContent(turnAssistantParts())
-            ? "回复可能未完成，已保留生成内容。"
-            : "本次请求未完成，可继续生成。"}
-        </div>
-      </Show>
-
-      <Show when={canContinue() && !props.active && props.onSessionContinue}>
-        <div class="mx-3 mt-2" data-slot="session-turn-continue">
-          <Button size="small" variant="secondary" onClick={() => props.onSessionContinue?.()}>
-            继续生成
-          </Button>
-        </div>
+        <SessionRecoveryNotice
+          class="mx-3 mt-2"
+          message={errorResolution().message}
+          actionLabel={noticeAction()?.label}
+          onAction={noticeAction()?.onAction}
+        />
       </Show>
 
       {/* 输出卡片（生成完成后，支持多个） */}
@@ -2308,32 +2311,41 @@ const stateStatus = state.status as string | undefined
         </div>
       </Show>
 
-      {/* 阻塞提示 — 渐进式显示（question 状态或工具执行时不显示；retry 时立即显示重试提示） */}
-      <Show when={showGenerating() && !props.hasQuestionRequest && !props.hasRunningTool && (props.status.type === "retry" || (!!props.blockTime && props.blockTime >= 60))}>
+      <SessionRetry
+        status={props.status}
+        show={showGenerating() && !props.hasQuestionRequest && !props.hasRunningTool}
+      />
+
+      {/* 长时间无响应提示（自动恢复状态由 SessionRetry 负责） */}
+      <Show
+        when={
+          showGenerating() &&
+          !props.hasQuestionRequest &&
+          !props.hasRunningTool &&
+          props.status.type !== "retry" &&
+          !!props.blockTime &&
+          props.blockTime >= 60
+        }
+      >
         {(() => {
           const bt = props.blockTime ?? 0
-          const accent = props.status.type === "retry" || bt >= 180
+          const accent = bt >= 180
           return (
-            <div class="mx-3 px-4 py-2 flex items-center justify-between" style={{
-              "border-radius": "var(--octo-radius-md)",
-              border: accent ? "1px solid rgba(255, 177, 46, 0.3)" : "1px solid rgba(200, 200, 200, 0.2)",
-              background: accent ? "rgba(255, 177, 46, 0.08)" : "rgba(200, 200, 200, 0.05)",
-            }}>
+            <div
+              class="mx-3 px-4 py-2 flex items-center justify-between"
+              style={{
+                "border-radius": "var(--octo-radius-md)",
+                border: accent ? "1px solid rgba(255, 177, 46, 0.3)" : "1px solid rgba(200, 200, 200, 0.2)",
+                background: accent ? "rgba(255, 177, 46, 0.08)" : "rgba(200, 200, 200, 0.05)",
+              }}
+            >
               <span class="text-sm" style={{ color: accent ? "#b34700" : "#6e737a" }}>
-                {props.status.type === "retry"
-                  ? `连接中断，正在重试（第 ${props.status.attempt} 次）...`
-                  : bt >= 180
-                    ? `模型超过 ${formatBlockTime(bt)} 没有响应，建议重新请求`
-                    : "模型响应较慢，请耐心等待..."
-                }
+                {bt >= 180
+                  ? `模型超过 ${formatBlockTime(bt)} 没有响应，建议重新请求`
+                  : "模型响应较慢，请耐心等待..."}
               </span>
               <Show when={bt >= 180 && props.onAbort}>
-                <Button
-                  variant="secondary"
-                  size="small"
-                  onClick={props.onAbort}
-                  class="text-sm"
-                >
+                <Button variant="secondary" size="small" onClick={props.onAbort} class="text-sm">
                   中止对话
                 </Button>
               </Show>

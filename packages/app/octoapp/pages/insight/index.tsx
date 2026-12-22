@@ -3075,7 +3075,7 @@ function InsightContent() {
                           active={isBusy()}
                           compactDisabled={contextCompactionDisabled()}
                           onCompact={confirmCompactContext}
-                          onSessionContinue={() => void continueSession(params.id!)}
+                          onSessionContinue={() => continueSession(params.id!)}
                           onOpenResult={handleOpenResult}
                           onOpenAttachment={handleOpenAttachment}
                           taskCards={taskCardsByAnchor().get(msgID) ?? []}

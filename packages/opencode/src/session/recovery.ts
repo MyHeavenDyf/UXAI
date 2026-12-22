@@ -66,6 +66,8 @@ export function isDeterministicAssistantError(error: unknown) {
   if (!error || typeof error !== "object") return false
   const value = error as {
     name?: unknown
+    message?: unknown
+    responseBody?: unknown
     data?: { message?: unknown; statusCode?: unknown; metadata?: Record<string, unknown>; responseBody?: unknown }
   }
   const name = typeof value.name === "string" ? value.name : ""
@@ -76,7 +78,6 @@ export function isDeterministicAssistantError(error: unknown) {
     name === "StructuredOutputError"
   )
     return true
-  if (name !== "APIError" && name !== "UnknownError") return false
   const data = value.data
   const extracted = ModelStatusClassify.extract(error)
   const classification = ModelStatusClassify.classify(extracted)
@@ -90,10 +91,14 @@ export function isDeterministicAssistantError(error: unknown) {
   if (status === 400 || status === 401 || status === 402 || status === 403) return true
   const category = typeof data?.metadata?.failureCategory === "string" ? data.metadata.failureCategory : undefined
   if (category === "client_stream" || category === "sdk_error" || category === "upstream_business_error") return true
-  const message = `${typeof data?.message === "string" ? data.message : ""} ${
-    typeof data?.responseBody === "string" ? data.responseBody : ""
+  const message = `${typeof data?.message === "string" ? data.message : typeof value.message === "string" ? value.message : ""} ${
+    typeof data?.responseBody === "string"
+      ? data.responseBody
+      : typeof value.responseBody === "string"
+        ? value.responseBody
+        : ""
   }`
-  return /invalid[_\s-]?(?:api[_\s-]?)?key|invalid prompt|content[_ -]?(?:filter|policy)|safety|refusal|insufficient[_\s-]?quota|quota (?:exceeded|exhausted)|billing|credit balance|使用额度|权限被拒绝/i.test(
+  return /invalid[_\s-]?(?:api[_\s-]?)?key|invalid prompt|content[_ -]?(?:filter|policy)|safety|refusal|内容安全|安全策略|insufficient[_\s-]?quota|quota (?:exceeded|exhausted)|billing|credit balance|usage limit|freeusagelimit|account_rate_limit|使用额度|额度不足|余额不足|每日限制|今日使用上限|daily limit|per day|无权限|没有权限|权限不足|暂无.*权限|access denied|not permitted|forbidden|登录.*失效|登录已失效|api\s*key\s*无效|密钥无效|上下文.*(?:超限|超出|限制)|context.*(?:length|window|limit)/i.test(
     message,
   )
 }

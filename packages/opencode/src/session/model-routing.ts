@@ -820,6 +820,7 @@ export function recoverable(error: unknown) {
     error instanceof LocalInterruption
   )
     return false
+  if (SessionRecovery.isDeterministicAssistantError(error)) return false
   const extracted = ModelStatusClassify.extract(error)
   if (extracted.aborted) return false
   const classification = ModelStatusClassify.classify(extracted)

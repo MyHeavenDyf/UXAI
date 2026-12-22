@@ -1,9 +1,8 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js"
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
+import { RECOVERY_STATUS_DELAY_MS } from "@opencode-ai/core/recovery"
 import { useI18n } from "../context/i18n"
-import { friendlyErrorMessage } from "./error-presentation"
-import { Card } from "./card"
-import { Tooltip } from "./tooltip"
+import { recoveryStatusMessage } from "./error-presentation"
 import { Spinner } from "./spinner"
 
 export function SessionRetry(props: { status: SessionStatus; show?: boolean }) {
@@ -12,63 +11,63 @@ export function SessionRetry(props: { status: SessionStatus; show?: boolean }) {
     if (props.status.type !== "retry") return
     return props.status
   })
+  const [visible, setVisible] = createSignal(false)
   const [seconds, setSeconds] = createSignal(0)
+
+  createEffect(() => {
+    const current = retry()
+    const show = props.show ?? true
+    setVisible(false)
+    if (!current || !show) return
+    const timer = setTimeout(() => setVisible(true), RECOVERY_STATUS_DELAY_MS)
+    onCleanup(() => clearTimeout(timer))
+  })
+
   createEffect(
     on(retry, (current) => {
       if (!current) return
       const update = () => {
         const next = retry()?.next
         if (!next) return
-        setSeconds(Math.round((next - Date.now()) / 1000))
+        setSeconds(Math.max(0, Math.round((next - Date.now()) / 1000)))
       }
       update()
       const timer = setInterval(update, 1000)
       onCleanup(() => clearInterval(timer))
     }),
   )
+
   const fullMessage = createMemo(() => {
     const current = retry()
     if (!current) return ""
     if (current.message.includes("exceeded your current quota") && current.message.includes("gemini")) {
       return i18n.t("ui.sessionTurn.retry.geminiHot")
     }
-    return friendlyErrorMessage({ name: "APIError", data: { message: current.message } })
+    return recoveryStatusMessage(current.message)
   })
-  const message = createMemo(() => {
-    const text = fullMessage()
-    if (text.length > 80) return text.slice(0, 80) + "..."
-    return text
-  })
-  const truncated = createMemo(() => fullMessage().length > 80)
   const info = createMemo(() => {
     const current = retry()
     if (!current) return ""
     const count = Math.max(0, seconds())
-    const delay = count > 0 ? i18n.t("ui.sessionTurn.retry.inSeconds", { seconds: count }) : ""
-    const retrying = i18n.t("ui.sessionTurn.retry.retrying")
-    const line = [retrying, delay].filter(Boolean).join(" ")
-    if (!line) return i18n.t("ui.sessionTurn.retry.attempt", { attempt: current.attempt })
-    return i18n.t("ui.sessionTurn.retry.attemptLine", { line, attempt: current.attempt })
+    if (count <= 0) return ""
+    return `预计 ${count} 秒后可继续`
   })
 
   return (
-    <Show when={retry() && (props.show ?? true)}>
-      <div data-slot="session-turn-retry">
-        <Card variant="error" class="error-card">
-          <div class="flex items-start gap-2">
-            <Spinner class="size-4 mt-0.5" />
-            <div class="min-w-0">
-              <Show when={truncated()} fallback={<div data-slot="session-turn-retry-message">{message()}</div>}>
-                <Tooltip value={fullMessage()} placement="top">
-                  <div data-slot="session-turn-retry-message" class="cursor-help truncate">
-                    {message()}
-                  </div>
-                </Tooltip>
-              </Show>
-              <Show when={info()}>{(line) => <div data-slot="session-turn-retry-info">{line()}</div>}</Show>
-            </div>
-          </div>
-        </Card>
+    <Show when={visible() && retry() && (props.show ?? true)}>
+      <div
+        data-slot="session-turn-retry"
+        class="mt-2 flex flex-wrap items-center gap-2 text-13-regular text-text-weak"
+      >
+        <Spinner class="size-4" />
+        <span data-slot="session-turn-retry-message" class="min-w-0 break-words">
+          {fullMessage()}
+        </span>
+        <Show when={info()}>
+          <span data-slot="session-turn-retry-info" class="tabular-nums">
+            {info()}
+          </span>
+        </Show>
       </div>
     </Show>
   )

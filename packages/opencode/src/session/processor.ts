@@ -1094,7 +1094,7 @@ export const layer: Layer.Layer<
                 // Auto 可能收敛/降级档位：记录实际生效值，不覆盖用户消息里的原始偏好。
                 ctx.assistantMessage.variant = variant
               },
-              onRoutingStatus(attempt) {
+              onRoutingStatus(attempt, message, next) {
                 return status.set(
                   ctx.sessionID,
                   attempt === undefined
@@ -1102,8 +1102,8 @@ export const layer: Layer.Layer<
                     : {
                         type: "retry",
                         attempt,
-                        message: "正在尝试其他可用模型…",
-                        next: Date.now(),
+                        message: message ?? "正在尝试其他可用模型…",
+                        next: next ?? Date.now(),
                       },
                 )
               },

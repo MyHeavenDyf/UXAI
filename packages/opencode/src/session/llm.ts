@@ -1,6 +1,6 @@
 import { Provider } from "@/provider/provider"
 import * as Log from "@opencode-ai/core/util/log"
-import { Cause, Context, Effect, Exit, Fiber, Layer, Record } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Record } from "effect"
 import * as Stream from "effect/Stream"
 import { streamText, wrapLanguageModel, type ModelMessage, type Tool, tool, jsonSchema } from "ai"
 import { mergeDeep } from "remeda"
@@ -33,6 +33,8 @@ import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { ModelRouting } from "./model-routing"
 import { ProviderError } from "@/provider/error"
 import { SessionRecovery } from "./recovery"
+import { SessionRetry } from "./retry"
+import { ModelStatusClassify } from "@/model-status/classify"
 import { StreamIncomplete } from "./stream-incomplete"
 import { actualThinkingOff, isOffVariant, resolveAutoVariant } from "./model-variant"
 import { modelsApiGeneration } from "@/plugin/model-headers"
@@ -45,6 +47,20 @@ type Result = Awaited<ReturnType<typeof streamText>>
 // Avoid re-instantiating remeda's deep merge types in this hot LLM path; the runtime behavior is still mergeDeep.
 const mergeOptions = (target: Record<string, any>, source: Record<string, any> | undefined): Record<string, any> =>
   mergeDeep(target, source ?? {}) as Record<string, any>
+
+function autoRetryStatus(error: unknown, sameModel: boolean) {
+  const extracted = ModelStatusClassify.extract(error)
+  const classification = ModelStatusClassify.classify(extracted)
+  const text = `${extracted.message ?? ""} ${extracted.responseBody ?? ""}`
+  if (
+    classification.kind === "rate_limited" ||
+    /每分钟|分钟限制|rpm|tpm|请求频率|rate[_ -]?limit|too[_ -]?many[_ -]?requests/i.test(text)
+  ) {
+    return "已达到每分钟请求限制，正在等待恢复…"
+  }
+  if (sameModel) return "模型响应较慢，正在重试…"
+  return "当前模型繁忙，正在尝试其他可用模型…"
+}
 
 export type StreamInput = {
   /** 逻辑请求开始时的授权代次；重试/换模等待后派发前再次校验。 */
@@ -70,7 +86,7 @@ export type StreamInput = {
   routingMessageSuffix?: ModelMessage[]
   routingOnDispatched?: () => void
   onModelSelected?: (model: Provider.Model, variant?: string) => void
-  onRoutingStatus?: (attempt?: number) => Effect.Effect<void>
+  onRoutingStatus?: (attempt?: number, message?: string, next?: number) => Effect.Effect<void>
   trackingMessageID?: string
   user: MessageV2.User
   sessionID: string
@@ -888,6 +904,7 @@ const live: Layer.Layer<
             let finishSeen = false
             let emptyResponseRetries = 0
             let pinned = input.routingPinned
+            let waitedMs = 0
             let retrySelected:
               | { model: Provider.Model; key: string; scope: string; outputTokens?: number; tier?: number }
               | undefined
@@ -1000,10 +1017,9 @@ const live: Layer.Layer<
                     })
                   }
                   input.onModelSelected?.(selected.model, effectiveVariant)
-                  const recovery =
-                    attempted.size > 1 && input.onRoutingStatus
-                      ? yield* Effect.forkScoped(input.onRoutingStatus(attempted.size).pipe(Effect.delay(2000)))
-                      : undefined
+                  if (sent > 0 && input.onRoutingStatus) {
+                    yield* input.onRoutingStatus(sent + 1, autoRetryStatus(lastFailure, sameModelRetry))
+                  }
                   let progressed = false
                   finishSeen = false
                   log.info("auto:selected", {
@@ -1029,8 +1045,7 @@ const live: Layer.Layer<
                       if (event.type === "finish") finishSeen = true
                       if (progressed || !ModelRouting.isProgress(event)) return Effect.void
                       progressed = true
-                      if (!recovery) return Effect.void
-                      return Fiber.interrupt(recovery).pipe(Effect.andThen(input.onRoutingStatus?.() ?? Effect.void))
+                      return input.onRoutingStatus?.() ?? Effect.void
                     }),
                     Stream.onExit((exit) =>
                       Effect.sync(() =>
@@ -1047,7 +1062,7 @@ const live: Layer.Layer<
                         watchdog.dispose()
                         offAuth()
                         release()
-                      }).pipe(Effect.andThen(recovery ? Fiber.interrupt(recovery) : Effect.void)),
+                      }),
                     ),
                     Stream.catchCause((cause) => {
                       const error = Cause.squash(cause)
@@ -1119,7 +1134,33 @@ const live: Layer.Layer<
                         if (emptyExhausted || budgetExhausted) return Stream.failCause(cause)
                         if (responseFailure.category === "empty_response") emptyResponseRetries += 1
                       }
-                      if (settings?.failoverEnabled === false) retrySelected = selected
+                      if (settings?.failoverEnabled === false) {
+                        retrySelected = selected
+                        const wait = SessionRetry.delay(
+                          sent,
+                          error && typeof error === "object"
+                            ? (error as {
+                                data?: { responseHeaders?: Record<string, string> }
+                                responseHeaders?: Record<string, string>
+                              })
+                            : undefined,
+                        )
+                        if (waitedMs + wait > SessionRetry.MAX_CUMULATIVE_BACKOFF_MS) return Stream.failCause(cause)
+                        waitedMs += wait
+                        const status =
+                          wait > 0 && input.onRoutingStatus
+                            ? input.onRoutingStatus(sent + 1, autoRetryStatus(error, true), Date.now() + wait)
+                            : undefined
+                        firstFailure = firstFailure ?? error
+                        lastFailure = error
+                        return Stream.unwrap(
+                          Effect.gen(function* () {
+                            if (status) yield* status
+                            yield* Effect.sleep(wait)
+                            return attempt(consumed)
+                          }),
+                        )
+                      }
                       firstFailure = firstFailure ?? error
                       lastFailure = error
                       return attempt(consumed)

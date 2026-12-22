@@ -58,7 +58,7 @@ const assistant: AssistantMessage = {
 
 function mount(input: {
   active: boolean
-  onContinue?: () => void
+  onContinue?: () => void | Promise<void>
   error?: AssistantMessage["error"]
   parts?: unknown[]
   messages?: Message[]
@@ -107,7 +107,9 @@ function mount(input: {
 
 test("shows continue for an interrupted idle turn and invokes the action", () => {
   const calls: string[] = []
-  const mounted = mount({ active: false, onContinue: () => calls.push("continue") })
+  const mounted = mount({ active: false, onContinue: () => {
+      calls.push("continue")
+    } })
   try {
     const button = mounted.container.querySelector<HTMLButtonElement>('[data-slot="session-turn-continue"] button')
     expect(button?.textContent).toContain("Continue generating")
@@ -147,6 +149,108 @@ test("deterministic auth failure keeps content, hides continue and shows friendl
     expect(mounted.container.querySelector(".error-card")?.textContent).toContain("登录已失效，请重新登录")
     expect(mounted.container.querySelector('[data-slot="session-turn-continue"]')).toBeNull()
     expect(mounted.container.textContent).toContain("partial")
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("minute limit keeps the real reason when partial content exists", () => {
+  const mounted = mount({
+    active: false,
+    onContinue: () => {},
+    error: {
+      name: "APIError",
+      data: { message: "超出分钟限制", statusCode: 429 },
+    } as AssistantMessage["error"],
+    parts: [{ id: "p1", messageID: assistantID, sessionID, type: "text", text: "partial", time: { start: 1, end: 2 } }],
+  })
+  try {
+    expect(mounted.container.querySelector(".error-card")).toBeNull()
+    expect(mounted.container.querySelector('[data-slot="session-turn-partial"]')?.textContent).toContain(
+      "已超出每分钟请求限制，请稍后继续。",
+    )
+    expect(mounted.container.querySelector('[data-slot="session-turn-continue"] button')).not.toBeNull()
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("minute limit without content asks to retry without an invalid continue button", () => {
+  const mounted = mount({
+    active: false,
+    onContinue: () => {},
+    error: {
+      name: "APIError",
+      data: { message: "超出分钟限制", statusCode: 429 },
+    } as AssistantMessage["error"],
+    parts: [],
+  })
+  try {
+    expect(mounted.container.querySelector('[data-slot="session-turn-partial"]')?.textContent).toContain(
+      "已超出每分钟请求限制，请稍后重试。",
+    )
+    expect(mounted.container.querySelector('[data-slot="session-turn-continue"]')).toBeNull()
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("completed tool only uses task-step wording", () => {
+  const mounted = mount({
+    active: false,
+    onContinue: () => {},
+    error: {
+      name: "StreamIncompleteError",
+      data: { message: "Response stream ended without a finish reason." },
+    } as AssistantMessage["error"],
+    parts: [
+      {
+        id: "p1",
+        messageID: assistantID,
+        sessionID,
+        type: "tool",
+        tool: "bash",
+        callID: "call-1",
+        state: { status: "completed", input: {}, time: { start: 1 } },
+      },
+    ],
+  })
+  try {
+    expect(mounted.container.querySelector('[data-slot="session-turn-partial"]')?.textContent).toContain(
+      "已保留完成的任务步骤。",
+    )
+    expect(mounted.container.querySelector('[data-slot="session-turn-continue"] button')).not.toBeNull()
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("double click continue triggers only one request", async () => {
+  let calls = 0
+  let resolve!: () => void
+  const pending = new Promise<void>((done) => {
+    resolve = done
+  })
+  const mounted = mount({
+    active: false,
+    onContinue: () => {
+      calls += 1
+      return pending
+    },
+  })
+  try {
+    const button = mounted.container.querySelector<HTMLButtonElement>('[data-slot="session-turn-continue"] button')
+    expect(button).not.toBeNull()
+    button?.click()
+    button?.click()
+    expect(calls).toBe(1)
+    expect(button?.disabled).toBe(true)
+    resolve()
+    await Promise.resolve()
   } finally {
     mounted.dispose()
     mounted.container.remove()

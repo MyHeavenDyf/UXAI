@@ -6903,3 +6903,229 @@ it.live(
     ),
   30_000,
 )
+
+it.live(
+  "Auto with failover disabled applies bounded backoff between same-model retries",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto backoff",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto backoff" }],
+        })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.text("recovered")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeUndefined()
+        const hits = yield* llm.hits
+        expect(hits.length).toBe(3)
+        expect(hits[0]?.body.model).toBe(hits[1]?.body.model)
+        expect(hits[1]?.body.model).toBe(hits[2]?.body.model)
+        expect((hits[1]?.at ?? 0) - (hits[0]?.at ?? 0)).toBeGreaterThanOrEqual(450)
+        expect((hits[2]?.at ?? 0) - (hits[1]?.at ?? 0)).toBeGreaterThanOrEqual(1_400)
+      }),
+      {
+        git: true,
+        config: (url) => ({ ...autoCfg(url), modelRouting: { enabled: true, failoverEnabled: false } }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto with failover disabled honors Retry-After three seconds",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto retry-after",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto retry-after" }],
+        })
+        yield* llm.error(429, { error: { message: "rate limit" } }, { "retry-after": "3" })
+        yield* llm.text("recovered")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeUndefined()
+        const hits = yield* llm.hits
+        expect(hits.length).toBe(2)
+        expect((hits[1]?.at ?? 0) - (hits[0]?.at ?? 0)).toBeGreaterThanOrEqual(2_900)
+      }),
+      {
+        git: true,
+        config: (url) => ({ ...autoCfg(url), modelRouting: { enabled: true, failoverEnabled: false } }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto with failover disabled stops instead of waiting one minute",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto long retry-after",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto long retry-after" }],
+        })
+        yield* llm.error(429, { error: { message: "rate limit" } }, { "retry-after": "60" })
+        yield* llm.text("should not be used")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(1)
+      }),
+      {
+        git: true,
+        config: (url) => ({ ...autoCfg(url), modelRouting: { enabled: true, failoverEnabled: false } }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto with failover disabled stops when cumulative Retry-After exceeds budget",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto cumulative retry-after",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto cumulative" }],
+        })
+        yield* llm.error(429, { error: { message: "rate limit" } }, { "retry-after": "6" })
+        yield* llm.error(429, { error: { message: "rate limit" } }, { "retry-after": "6" })
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(2)
+      }),
+      {
+        git: true,
+        config: (url) => ({ ...autoCfg(url), modelRouting: { enabled: true, failoverEnabled: false } }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual mixed retry categories share the three-dispatch budget",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "Mixed retry categories",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "mixed retry" }],
+        })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(429, { error: { message: "rate limit" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.text("should not be used")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(3)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto failover does not switch around Chinese account quota errors",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto account quota",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto account quota" }],
+        })
+        yield* llm.error(429, { error: { message: "账户余额不足" } })
+        yield* llm.text("should not be used")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(1)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)

@@ -257,7 +257,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       server.closeAllConnections()
       server.close()
     })
-  })
+  }, 30_000)
   test("remote models with omitted modalities and unknown limits send successfully", async () => {
     state.handler = () => success()
     await project(
@@ -1387,7 +1387,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       },
       { failoverEnabled: false },
     )
-  })
+  }, 30_000)
   test("internal concrete calls bypass Auto selection and candidate scope", async () => {
     state.handler = () => success()
     await project(async (input) => {

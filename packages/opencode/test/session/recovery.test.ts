@@ -28,6 +28,9 @@ describe("session.recovery.continue safety", () => {
     ).toBe(false)
     expect(SessionRecovery.canContinueAssistant({ name: "ProviderAuthError", data: {} }, text)).toBe(false)
     expect(SessionRecovery.canContinueAssistant({ name: "ContentFilterError", data: {} }, text)).toBe(false)
+    for (const message of ["超出每日限制", "当前模型无权限", "API Key 无效", "内容安全限制", "上下文超限"]) {
+      expect(SessionRecovery.canContinueAssistant(api({ message, statusCode: 429 }), text)).toBe(false)
+    }
   })
 
   test("allows safe partial continue for ordinary rate limits and 5xx", () => {
@@ -40,6 +43,9 @@ describe("session.recovery.continue safety", () => {
     expect(
       SessionRecovery.canContinueAssistant(api({ message: "模型凭证已变更，请重试" }), text),
     ).toBe(true)
+    for (const message of ["超出分钟限制", "超出并发限制", "服务繁忙"]) {
+      expect(SessionRecovery.canContinueAssistant(api({ message, statusCode: 429 }), text)).toBe(true)
+    }
   })
 
   test("uses one category budget across retries and blocks generic 500", () => {

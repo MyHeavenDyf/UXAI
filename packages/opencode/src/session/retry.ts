@@ -2,6 +2,7 @@ import type { NamedError } from "@opencode-ai/core/util/error"
 import { Cause, Clock, Duration, Effect, Schedule } from "effect"
 import { MessageV2 } from "./message-v2"
 import { SessionRecovery } from "./recovery"
+import { RECOVERY_STATUS_DELAY_MS } from "@opencode-ai/core/recovery"
 import { ModelStatusClassify } from "@/model-status/classify"
 import { iife } from "@/util/iife"
 import { isRecord } from "@/util/record"
@@ -29,7 +30,7 @@ export const SECOND_RETRY_DELAY = 1_500
 export const RETRY_BACKOFF_FACTOR = 2
 export const RETRY_JITTER_FACTOR = 0.2
 export const MAX_CUMULATIVE_BACKOFF_MS = 10_000
-export const RECOVERY_STATUS_DELAY_MS = 2_000
+export { RECOVERY_STATUS_DELAY_MS }
 export const RETRY_MAX_DELAY_NO_HEADERS = MAX_CUMULATIVE_BACKOFF_MS
 export const RETRY_MAX_DELAY = 2_147_483_647 // max 32-bit signed integer for setTimeout
 export const RETRY_MAX_RETRIES = 2
@@ -56,9 +57,13 @@ function scheduledDelay(attempt: number, random: number) {
   return Math.ceil(base + base * RETRY_JITTER_FACTOR * random)
 }
 
-export function delay(attempt: number, error?: MessageV2.APIError, random = Math.random()) {
+export function delay(
+  attempt: number,
+  error?: { data?: { responseHeaders?: Record<string, string> }; responseHeaders?: Record<string, string> },
+  random = Math.random(),
+) {
   if (error) {
-    const headers = error.data.responseHeaders
+    const headers = error.data?.responseHeaders ?? error.responseHeaders
     if (headers) {
       const retryAfterMs = headers["retry-after-ms"]
       if (retryAfterMs) {

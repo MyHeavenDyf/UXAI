@@ -15,7 +15,6 @@ import type { JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
 import { AssistantParts, Message, MessageDivider, PART_MAPPING, type UserActions } from "./message-part"
-import { Button } from "./button"
 import { Card } from "./card"
 import { Accordion } from "./accordion"
 import { StickyAccordionHeader } from "./sticky-accordion-header"
@@ -27,7 +26,8 @@ import { TextReveal } from "./text-reveal"
 import { createAutoScroll } from "../hooks"
 import { useI18n } from "../context/i18n"
 import { normalize } from "./session-diff"
-import { classifyErrorPresentation, friendlyErrorMessage, hasReusableContent, hasUnconfirmedTool, isDeterministicError, isLocalInterruption } from "./error-presentation"
+import { isLocalInterruption, resolveErrorPresentation } from "./error-presentation"
+import { SessionRecoveryNotice } from "./session-recovery-notice"
 
 function same<T>(a: readonly T[], b: readonly T[]) {
   if (a === b) return true
@@ -246,33 +246,52 @@ export function SessionTurn(
   const turnAssistantParts = createMemo(() =>
     assistantMessages().flatMap((message) => list(data.store.part?.[message.id], emptyParts)),
   )
+  const error = createMemo(() => {
+    const last = assistantMessages().at(-1)?.error
+    if (!last || last.name === "MessageAbortedError") return undefined
+    return last
+  })
+  const status = createMemo(() => {
+    if (props.status !== undefined) return props.status
+    if (typeof props.active === "boolean" && !props.active) return idle
+    return data.store.session_status[props.sessionID] ?? idle
+  })
+  const working = createMemo(() => status().type !== "idle" && active())
+  const errorResolution = createMemo(() =>
+    resolveErrorPresentation({
+      error: error(),
+      parts: turnAssistantParts(),
+      active: working(),
+      statusType: status().type,
+    }),
+  )
   const canContinue = createMemo(() => {
     const last = assistantMessages().at(-1)
     if (!last?.error) return false
     if (last.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
-    const parts = turnAssistantParts()
-    if (hasUnconfirmedTool(parts) || isDeterministicError(last.error)) return false
-    if (last.error.name === "MessageAbortedError" || isLocalInterruption(last.error)) return true
-    if (
-      last.error.name === "StreamIncompleteError" ||
-      last.error.name === "APIError" ||
-      last.error.name === "UnknownError"
-    )
-      return hasReusableContent(parts)
-    return false
+    return errorResolution().action === "continue"
+  })
+  const errorPresentation = createMemo(() => errorResolution().level)
+  const errorText = createMemo(() => errorResolution().message)
+  const noticeAction = createMemo(() => {
+    if (working()) return undefined
+    const resolution = errorResolution()
+    if (resolution.action === "continue" && props.actions?.onContinue) {
+      return { label: i18n.t("ui.sessionTurn.continue"), onAction: props.actions.onContinue }
+    }
+    if (resolution.action === "retry" && props.actions?.onRetry) {
+      return { label: "重试", onAction: props.actions.onRetry }
+    }
+    return undefined
   })
   const compacted = createMemo(
     () => !!compaction() && assistantMessages().some((item) => item.summary && item.finish && !item.error),
   )
   const divider = createMemo(() => {
     if (compacted()) return i18n.t("ui.messagePart.compaction")
+    if (errorPresentation() === "partial") return ""
     if (interrupted()) return i18n.t("ui.message.interrupted")
     return ""
-  })
-  const error = createMemo(() => {
-    const last = assistantMessages().at(-1)?.error
-    if (!last || last.name === "MessageAbortedError") return undefined
-    return last
   })
   const showAssistantCopyPartID = createMemo(() => {
     const messages = assistantMessages()
@@ -291,25 +310,6 @@ export function SessionTurn(
 
     return undefined
   })
-  const errorText = createMemo(() =>
-    friendlyErrorMessage(error(), hasReusableContent(turnAssistantParts())),
-  )
-
-  const status = createMemo(() => {
-    if (props.status !== undefined) return props.status
-    if (typeof props.active === "boolean" && !props.active) return idle
-    return data.store.session_status[props.sessionID] ?? idle
-  })
-  const working = createMemo(() => status().type !== "idle" && active())
-  const errorPresentation = createMemo(() =>
-    classifyErrorPresentation({
-      error: error(),
-      parts: turnAssistantParts(),
-      active: working(),
-      statusType: status().type,
-      canContinue: canContinue(),
-    }),
-  )
   const showReasoningSummaries = createMemo(() => props.showReasoningSummaries ?? true)
 
   const assistantCopyPartID = createMemo(() => {
@@ -516,18 +516,12 @@ export function SessionTurn(
                 </Show>
               </Show>
               <Show when={errorPresentation() === "partial"}>
-                <div data-slot="session-turn-partial" class="mt-2 text-13-regular text-text-weak">
-                  {hasReusableContent(turnAssistantParts())
-                    ? "回复可能未完成，已保留生成内容。"
-                    : "本次请求未完成，可继续生成。"}
-                </div>
-              </Show>
-              <Show when={canContinue() && !working() && props.actions?.onContinue}>
-                <div data-slot="session-turn-continue" class="mt-2">
-                  <Button size="small" variant="secondary" onClick={() => props.actions?.onContinue?.()}>
-                    {i18n.t("ui.sessionTurn.continue")}
-                  </Button>
-                </div>
+                <SessionRecoveryNotice
+                  class="mt-2"
+                  message={errorResolution().message}
+                  actionLabel={noticeAction()?.label}
+                  onAction={noticeAction()?.onAction}
+                />
               </Show>
             </div>
           </Show>
