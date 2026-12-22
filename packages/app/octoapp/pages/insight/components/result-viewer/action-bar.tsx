@@ -486,6 +486,7 @@ export function ActionBar(props: {
         <div class="octo-action-bar-right">
           <div class="octo-action-bar-fixed">
             <HtmlReviewActions tab={props.tab} working={props.working} loadState={props.canvasLoadState} />
+            <ShareButton tab={props.tab} directory={projectDir() || ""} sessionId={params.id} working={props.working} />
             <Tooltip value="下载" placement="top">
               <button
                 type="button"

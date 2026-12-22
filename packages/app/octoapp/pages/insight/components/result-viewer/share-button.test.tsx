@@ -24,6 +24,7 @@ plugin({
 const { ShareButton } = await import("./share-button")
 
 const root = "/project/.octo/s1/outputs/"
+const signedImage = "https://example.test/image.png?signature=private"
 const tab: ResultTab = {
   id: "f", title: "报告", type: "file", source: "path", filePath: root + "报告.pdf", createdAt: new Date(),
 }
@@ -51,6 +52,8 @@ function setup(initial: ResultTab, files: Record<string, string>, failFirstUploa
     readFileBuffer: async (path: string) => path in files ? new TextEncoder().encode(files[path]).buffer : null,
   } })
   globalThis.fetch = (async (url, init) => {
+    if (String(url).startsWith("data:image/")) return originalFetch(url, init)
+    if (String(url) === signedImage) return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png" } })
     if (!String(url).endsWith("/designAgent/createShare")) return new Response()
     uploads.push((init?.body as FormData).get("file") as Blob)
     if (failFirstUpload && uploads.length === 1) return new Response(null, { status: 503 })
@@ -72,13 +75,14 @@ async function panelResult() {
   return document.querySelector<HTMLInputElement>(".dialog-share-url")?.value
 }
 
-test("只允许当前会话生成文件，兼容 Windows 及已落盘的远程文件", () => {
+test("支持当前会话的生成文件和上传文件，兼容 Windows 及已落盘的远程文件", () => {
   const windows = { ...tab, source: "uri" as const, filePath: "D:\\project\\.octo\\s1\\outputs\\子目录\\表格.xlsx" }
   expect(shareTarget(windows, "d:/project/", "s1")?.fileName).toBe("表格.xlsx")
-  expect(shareTarget({ ...tab, fromAttachment: true }, "/project", "s1")).toBeUndefined()
+  expect(shareTarget({ ...tab, fromAttachment: true }, "/project", "s1")?.fileName).toBe("报告.pdf")
+  expect(shareTarget({ ...tab, source: "uri", fromAttachment: true, type: "html", filePath: undefined, uri: "https://example.com" }, "/project", "s1")).toBeUndefined()
   expect(shareTarget({ ...tab, source: "inline" }, "/project", "s1")).toBeUndefined()
   expect(shareTarget({ ...windows, filePath: undefined }, "/project", "s1")).toBeUndefined()
-  for (const path of ["s2/outputs/f", "s1/uploads/f", "s1/outputs/../uploads/f", "s1/outputs/f.EXE"]) {
+  for (const path of ["s2/outputs/f", "s2/uploads/f", "s1/uploads/../f", "s1/outputs/../uploads/f", "s1/outputs/f.EXE", "s1/uploads/f.exe"]) {
     expect(shareTarget({ ...tab, filePath: "/project/.octo/" + path }, "/project", "s1")).toBeUndefined()
   }
 })
@@ -105,8 +109,32 @@ test("PDF 按钮随登录和生成状态变化，生成单文件链接，切换�
   expect(await zip.file("报告.pdf")!.async("string")).toBe("%PDF")
   view.setTab({ ...tab, filePath: root + "other.pdf" })
   expect(document.querySelector(".dialog-share-pop")).toBeNull()
-  view.setTab({ ...tab, filePath: "/project/.octo/s1/uploads/input.pdf" })
+  view.setTab({ ...tab, filePath: "/project/.octo/s2/uploads/input.pdf" })
   expect(view.button()).toBeNull()
+})
+
+for (const fromAttachment of [false, true]) {
+  test((fromAttachment ? "会话附件" : "上传文件") + "可分享子目录中的单个文件", async () => {
+    const filePath = "/project/.octo/s1/uploads/项目/input.pdf"
+    const view = setup({ ...tab, filePath, fromAttachment }, { [filePath]: "%PDF" })
+    expect(view.button().classList.contains("octo-action-btn")).toBe(fromAttachment)
+    view.button().click()
+    expect(await panelResult()).toContain("?uniqueId=file-id&type=file")
+    const zip = await JSZip.loadAsync(await view.uploads[0].arrayBuffer())
+    expect(Object.keys(zip.files)).toEqual(["input.pdf"])
+  })
+}
+
+test.each(["data:image/png;base64,iVBORw==", signedImage])("会话图片只打包文件名和图片数据 %s", async uri => {
+  const view = setup({
+    ...tab, source: "uri", type: "image", filePath: undefined, fromAttachment: true,
+    uri, fileName: "截图.png",
+  }, {})
+  view.button().click()
+  expect(new URL((await panelResult())!).search).toBe("?uniqueId=file-id&type=file")
+  const zip = await JSZip.loadAsync(await view.uploads[0].arrayBuffer())
+  expect(Object.keys(zip.files)).toEqual(["截图.png"])
+  expect(await zip.file("截图.png")!.async("base64")).toBe("iVBORw==")
 })
 
 test("HTML 分享读取保存版本，仅打包目录内引用资源", async () => {
