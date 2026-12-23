@@ -88,7 +88,7 @@ export function collect(part: MessageV2.ToolPart) {
   const tool = unwrapped?.tool ?? part.tool
   const input = unwrapped?.input ?? state.input
   const mcp = state.metadata.artifactDelivery as MCPFacts | undefined
-  Database.Client().transaction(
+  Database.transaction(
     (db) => {
       if (db.select().from(Receipt).where(eq(Receipt.part_id, part.id)).get()?.state === "processed") return
       const receipt = (reason: string, pending = false) =>

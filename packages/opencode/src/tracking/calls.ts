@@ -27,7 +27,7 @@ export function id(messageID: string, callID: string) {
 }
 
 function enqueue(
-  db: Database.Transaction,
+  db: Database.TxOrDb,
   row: typeof Calls.$inferSelect,
   phase: "start" | "end",
   data: Record<string, unknown>,
@@ -161,7 +161,7 @@ export function start(input: Input, descriptor = catalogs.get(input.messageID)?.
       platform: process.platform === "win32" ? 1 : process.platform === "darwin" ? 2 : 3,
     },
   }
-  Database.Client().transaction((db) => {
+  Database.transaction((db) => {
     db.insert(Calls).values(row).onConflictDoNothing().run()
     enqueue(db, row, "start", data)
   })
@@ -169,7 +169,7 @@ export function start(input: Input, descriptor = catalogs.get(input.messageID)?.
 }
 
 export function update(messageID: string, callID: string, fields: Record<string, unknown>) {
-  Database.Client().transaction((db) => {
+  Database.transaction((db) => {
     const row = db
       .select()
       .from(Calls)
@@ -234,7 +234,7 @@ export function parameters(messageID: string, callID: string, args: unknown) {
 }
 
 export function end(messageID: string, callID: string, fields: Record<string, unknown>, now = Date.now()) {
-  Database.Client().transaction((db) => {
+  Database.transaction((db) => {
     const row = db
       .select()
       .from(Calls)

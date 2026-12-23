@@ -82,7 +82,14 @@ export const ProviderRoutes = lazy(() =>
       async (c) =>
         jsonRequest("ProviderRoutes.auth", c, function* () {
           const svc = yield* ProviderAuth.Service
-          return yield* svc.methods()
+          // 初始化期不悬挂:插件/目录引导未完成时,auth 状态首次物化会阻塞本
+          // 路由(用户机实测=配置 Key 对话框白屏)。2s 内答不出就返回空映射
+          // ——渲染端把空处理为 API Key 回退表单,点击立即可用;引导完成后
+          // 状态物化完毕,后续请求返回真实方法。中断的物化会重试,无副作用。
+          return yield* Effect.timeoutOrElse(svc.methods(), {
+            duration: "2 seconds",
+            orElse: () => Effect.succeed({} as ProviderAuth.Methods),
+          })
         }),
     )
     .post(

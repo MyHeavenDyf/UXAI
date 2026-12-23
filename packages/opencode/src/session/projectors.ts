@@ -4,7 +4,9 @@ import { and } from "drizzle-orm"
 import { SyncEvent } from "@/sync"
 import * as Session from "./session"
 import { MessageV2 } from "./message-v2"
+import { SessionCategoryTable } from "./session-category.sql"
 import { SessionTable, MessageTable, PartTable } from "./session.sql"
+import { agentToCategory } from "./session-category"
 import { Log } from "@opencode-ai/core/util/log"
 import nextProjectors from "./projectors-next"
 
@@ -72,6 +74,27 @@ export default [
     db.insert(SessionTable)
       .values(Session.toRow(data.info as Session.Info))
       .run()
+
+    // 分类写入与 session 行同一事务:此前 createNext 在事务外另起一次自动提交,
+    // 每次新建会话 = 2 次磁盘级 WAL 提交,慢盘/杀毒实时扫描机器上每次阻塞
+    // 事件循环 50-300ms(「建多个对话卡住」的机器相关性根因),并到 1 次。
+    // 失败容忍语义与原 createNext 一致:分类写失败不阻断会话创建。
+    const agent = (data.info as Session.Info).agent
+    if (agent) {
+      try {
+        const category = agentToCategory(agent)
+        const now = Date.now()
+        db.insert(SessionCategoryTable)
+          .values({ session_id: data.sessionID, category, time_created: now, time_updated: now })
+          .onConflictDoUpdate({
+            target: SessionCategoryTable.session_id,
+            set: { category, time_updated: now },
+          })
+          .run()
+      } catch (err) {
+        log.error("failed to set session category", { sessionID: data.sessionID, agent, err })
+      }
+    }
   }),
 
   SyncEvent.project(Session.Event.Updated, (db, data) => {

@@ -27,6 +27,7 @@ import { SyncProvider, useSync } from "@/context/sync"
 import { INSIGHT_AGENT } from "@/constants/agent"
 import { Identifier } from "@/utils/id"
 import { same } from "@/utils/same"
+import { createSessionSingleFlight } from "@/utils/create-session"
 import { consumePendingSessionJump } from "@/utils/open-session"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconNotepad } from "@/pages/_shell/icons"
@@ -1453,7 +1454,10 @@ function InsightContent() {
     const dir = projectDir()
     if (!dir) return
     try {
-      const result = await sdk.client.session.create({ agent: INSIGHT_AGENT })
+      // 单飞 key 与侧栏「新建对话」一致:双击/跨入口并发只创建一次
+      const result = await createSessionSingleFlight(`insight:${dir}`, () =>
+        sdk.client.session.create({ agent: INSIGHT_AGENT }),
+      )
       const session = result.data as Session | undefined
       if (session) {
         // 导航前先把新会话 seed 进 sync store。否则 navigate 触发的 sync.session.sync

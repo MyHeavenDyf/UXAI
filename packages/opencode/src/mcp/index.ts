@@ -357,6 +357,12 @@ export const layer = Layer.effect(
 
     const DISABLED_RESULT: CreateResult = { status: { status: "disabled" } }
 
+    // local MCP spawn 失败冷却(见 create 内注释):默认 5 分钟,
+    // OPENCODE_MCP_SPAWN_COOLDOWN_MS 可调(毫秒,0 关闭)。
+    const configuredCooldown = Number(process.env.OPENCODE_MCP_SPAWN_COOLDOWN_MS)
+    const SPAWN_COOLDOWN_MS = Number.isFinite(configuredCooldown) && configuredCooldown >= 0 ? configuredCooldown : 300_000
+    const spawnFailedAt = new Map<string, number>()
+
     const connectRemote = Effect.fn("MCP.connectRemote")(function* (
       key: string,
       mcp: ConfigMCP.Info & { type: "remote" },
@@ -548,6 +554,17 @@ export const layer = Layer.effect(
         return DISABLED_RESULT
       }
 
+      // 失败冷却:local server spawn 失败后冷却期内不再重试。Windows+杀毒机器上
+      // CreateProcess(如 "npx -y <内网tarball>")同步阻塞主线程实测 16.2s
+      // (2026-12-21 stall.stacks:PRE/DURING 均 spawn);失败 server 会在每次
+      // tools()(每条消息)经 reconnect/预检被重新拉起 = 每条消息一次 spawn
+      // 停顿。冷却把风暴压成每窗口一次;OPENCODE_MCP_SPAWN_COOLDOWN_MS 可调。
+      const cooldownRemaining = mcp.type === "local" ? SPAWN_COOLDOWN_MS - (Date.now() - (spawnFailedAt.get(key) ?? 0)) : 0
+      if (cooldownRemaining > 0) {
+        log.info("[octo:mcp] spawn cooldown, skip relaunch", { key, cooldownRemainingMs: cooldownRemaining })
+        return { status: { status: "failed", error: "spawn cooldown after previous failure" } } satisfies CreateResult
+      }
+
       log.info("found", { key, type: mcp.type })
 
       const { client: mcpClient, status } =
@@ -556,15 +573,21 @@ export const layer = Layer.effect(
           : yield* connectLocal(key, mcp as ConfigMCP.Info & { type: "local" })
 
       if (!mcpClient) {
+        if (mcp.type === "local") spawnFailedAt.set(key, Date.now())
         return { status } satisfies CreateResult
       }
 
       const listed = yield* defs(key, mcpClient, mcp.timeout)
       if (!listed) {
         yield* Effect.tryPromise(() => mcpClient.close()).pipe(Effect.ignore)
+        // defs 超时≠spawn 失败:慢网络首次启动 npx MCP,connect 成功但
+        // tools/list 超时是暂态(包缓存暖了就好),不应触发 5 分钟长冷却。
+        // 短冷却 30s 防重试风暴,同时给预热留时间。
+        if (mcp.type === "local") spawnFailedAt.set(key, Date.now() - (SPAWN_COOLDOWN_MS - 30_000))
         return { status: { status: "failed", error: "Failed to get tools" } } satisfies CreateResult
       }
 
+      if (mcp.type === "local") spawnFailedAt.delete(key)
       log.info("create() successfully created client", { key, toolCount: listed.length })
       return { mcpClient, status, defs: listed } satisfies CreateResult
     })

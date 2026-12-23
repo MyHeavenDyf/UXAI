@@ -48,6 +48,7 @@ import {
   type JSX,
 } from "solid-js"
 import { tracker } from "@/utils/tracker"
+import { createSessionSingleFlight } from "@/utils/create-session"
 import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
 import { compressImageWithNotice, ImageCompressNotice } from "@/components/image-compress-notice"
 import { closePrototypePanels } from "./utils/prototype-utils"
@@ -5141,7 +5142,10 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!dir) return
     setSending(true)
     try {
-      const result = await sdk.client.session.create({ directory: dir, agent: "octo_make" })
+      // 单飞:卡顿期 create 可达 19s,重复触发只创建一次
+      const result = await createSessionSingleFlight(`make:${dir}`, () =>
+        sdk.client.session.create({ directory: dir, agent: "octo_make" }),
+      )
       const session = result.data as Session | undefined
       console.log("[MakePage] session created:", { id: session?.id, agent: session?.agent, directory: session?.directory })
       if (session) {
