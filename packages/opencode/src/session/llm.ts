@@ -971,7 +971,12 @@ const live: Layer.Layer<
                     Effect.catch((error) => {
                       // 已发送过真实请求后即使候选耗尽，也保留原始故障供上层诊断；
                       // 权限/范围变更等新错误仍优先暴露。
-                      if (sent > 0 && lastFailure !== undefined && error instanceof ModelRouting.RoutingNoCandidates)
+                      if (
+                        sent > 0 &&
+                        lastFailure !== undefined &&
+                        (error instanceof ModelRouting.RoutingNoCandidates ||
+                          error instanceof ModelRouting.RoutingInferenceCooling)
+                      )
                         return Effect.fail(lastFailure)
                       return Effect.fail(error)
                     }),
@@ -979,8 +984,16 @@ const live: Layer.Layer<
                   retrySelected = undefined
                   expectedScope = selected.scope
                   const ctx = yield* InstanceState.context
-                  const release = ModelStatus.acquireRouting(selected.key, ctx)
-                  if (!release) return Stream.fail(new Error("Auto 候选模型暂不可用，请重试或手动选择模型"))
+                  const release = ModelStatus.acquireRouting(selected.key, ctx, {
+                    ignoreInference: sameModelRetry,
+                  })
+                  if (!release) {
+                    attempted.add(selected.key)
+                    if (localRetries >= MAX_LOCAL_RESELECTIONS)
+                      return Stream.fail(new Error("Auto 候选模型暂不可用，请重试或手动选择模型"))
+                    localRetries += 1
+                    return attempt(spent)
+                  }
                   attempted.add(selected.key)
                   const generation = modelsApiGeneration()
                   const credential = yield* auth
@@ -1069,6 +1082,18 @@ const live: Layer.Layer<
                     ),
                     Stream.catchCause((cause) => {
                       const error = Cause.squash(cause)
+                      const idleTimeout =
+                        error instanceof ModelRouting.IdleTimeout &&
+                        !watchdog.committed &&
+                        !Cause.hasInterrupts(cause) &&
+                        sent > 0
+                      const inferenceFailure = idleTimeout
+                        ? ModelStatus.recordInferenceTimeout(
+                            selected.key,
+                            input.modelRequest?.requestID,
+                            ctx,
+                          )
+                        : undefined
                       const elapsed = performance.now() - started
                       const consumed = spent + elapsed
                       const streamIncomplete = ProviderError.isStreamIncomplete(error)
@@ -1121,6 +1146,7 @@ const live: Layer.Layer<
                         pausedMs: watchdog.pausedMs,
                         committed: watchdog.committed,
                         ...(responseFailure ? { failureCategory: responseFailure.category } : {}),
+                        ...(inferenceFailure ? { inferenceFailureCount: inferenceFailure.failureCount } : {}),
                       })
                       // Interrupts, committed parts and executed tools never enter a new attempt.
                       if (Cause.hasInterrupts(cause) || watchdog.committed) return Stream.failCause(cause)

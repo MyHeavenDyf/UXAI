@@ -27,6 +27,8 @@ export interface TrackedRequest {
   speedKind?: "text" | "vision"
   performanceEligible?: boolean
   usedTools?: boolean
+  /** Inference-timeout sequence observed when this logical request began. */
+  inferenceSeqAtStart?: number
 }
 
 export interface BeginInput {

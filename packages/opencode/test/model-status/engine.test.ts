@@ -338,6 +338,38 @@ describe("ModelStatusEngine", () => {
     expect(status.performanceConfidence).toBe("high")
   })
 
+  test("real inference timeout records override a healthy provider probe", () => {
+    const first = compute({
+      health: health(),
+      inference: { failureCount: 1, cooldownActive: true, pendingVerification: false, retryAfter: NOW + 60_000 },
+    })
+    expect(first).toMatchObject({
+      availability: "busy",
+      reasonCode: "REQUEST_TIMEOUT",
+      source: "inference",
+      retryAfter: NOW + 60_000,
+    })
+    const third = compute({
+      health: health(),
+      inference: { failureCount: 3, cooldownActive: true, pendingVerification: false, retryAfter: NOW + 300_000 },
+    })
+    expect(third).toMatchObject({
+      availability: "unavailable",
+      reasonCode: "REQUEST_TIMEOUT",
+      source: "inference",
+    })
+    const verify = compute({
+      health: health(),
+      inference: { failureCount: 2, cooldownActive: false, pendingVerification: true },
+    })
+    expect(verify).toMatchObject({
+      availability: "busy",
+      reasonCode: "REQUEST_TIMEOUT",
+      source: "inference",
+    })
+    expect(verify.retryAfter).toBeUndefined()
+  })
+
   test("reason never echoes the provider error body", () => {
     const status = compute({
       health: health({ status: "degraded", errorCode: "PROVIDER_RATE_LIMITED", errorMessage: "leaked prompt text" }),

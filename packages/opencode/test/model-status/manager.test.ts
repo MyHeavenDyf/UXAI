@@ -1112,6 +1112,101 @@ describe("ModelStatus manager", () => {
     }
   })
 
+  test("real inference timeouts keep independent cooldown records across probes", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.checkRoutingScope("inference-scope")
+      const first = ModelStatus.recordInferenceTimeout(KEY)!
+      expect(first.failureCount).toBe(1)
+      expect(first.cooldownUntilMono - first.failedAtMono).toBe(60_000)
+      expect(ModelStatus.routingSnapshot(KEY).inference).toMatchObject({
+        failureCount: 1,
+        cooldownActive: true,
+        pendingVerification: false,
+      })
+      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+      expect(ModelStatus.get(KEY)?.reasonCode).toBe("REQUEST_TIMEOUT")
+      expect(ModelStatus.get(KEY)?.source).toBe("inference")
+
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(1)
+      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+
+      const second = ModelStatus.recordInferenceTimeout(KEY)!
+      expect(second.failureCount).toBe(2)
+      expect(second.cooldownUntilMono - second.failedAtMono).toBe(180_000)
+      const third = ModelStatus.recordInferenceTimeout(KEY)!
+      expect(third.failureCount).toBe(3)
+      expect(third.cooldownUntilMono - third.failedAtMono).toBe(300_000)
+      expect(ModelStatus.get(KEY)?.availability).toBe("unavailable")
+
+      // Title/aux requests never clear inference failure evidence.
+      begin("title-success", { kind: "title" })
+      ModelStatus.track.firstToken("title-success", 100)
+      ModelStatus.track.end("title-success", "success")
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(3)
+
+      // A trusted primary success after the latest failure clears the record.
+      begin("primary-success")
+      ModelStatus.track.firstToken("primary-success", 100)
+      ModelStatus.track.end("primary-success", "success")
+      expect(ModelStatus.inferenceFailure(KEY)).toBeUndefined()
+    })
+  })
+
+  test("late primary success and cooldown expiry follow the inference record rules", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("late-primary")
+      const record = ModelStatus.recordInferenceTimeout(KEY)!
+      ModelStatus.track.firstToken("late-primary", 100)
+      ModelStatus.track.end("late-primary", "success")
+      expect(ModelStatus.inferenceFailure(KEY)?.lastFailureSeq).toBe(record.lastFailureSeq)
+
+      const current = ModelStatus.peek(directory)!
+      const stored = current.inferenceFailures.get(KEY)!
+      stored.cooldownUntilMono = performance.now() - 1
+      expect(ModelStatus.routingSnapshot(KEY).inference).toMatchObject({
+        cooldownActive: false,
+        pendingVerification: true,
+        trialInFlight: false,
+      })
+      const release = ModelStatus.acquireRouting(KEY)
+      expect(release).toBeDefined()
+      expect(ModelStatus.routingSnapshot(KEY).inference?.trialInFlight).toBe(true)
+      expect(ModelStatus.acquireRouting(KEY)).toBeUndefined()
+      release?.(false)
+      expect(ModelStatus.routingSnapshot(KEY).inference?.trialInFlight).toBe(false)
+
+      stored.expiresAtMono = performance.now() - 1
+      ModelStatus.sweepNow()
+      expect(ModelStatus.inferenceFailure(KEY)).toBeUndefined()
+    })
+  })
+
+  test("one logical request records each timed-out model at most once", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([
+        { providerID: "ascend", modelID: "glm" },
+        { providerID: "ascend", modelID: "other" },
+      ])
+      const other = ModelKey.make("ascend", "other")
+      ModelStatus.recordInferenceTimeout(KEY, "req-1")
+      ModelStatus.recordInferenceTimeout(KEY, "req-1")
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(1)
+      ModelStatus.recordInferenceTimeout(other, "req-1")
+      expect(ModelStatus.inferenceFailure(other)?.failureCount).toBe(1)
+      ModelStatus.recordInferenceTimeout(KEY, "req-2")
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(2)
+    })
+  })
+
   test("config level disable also turns everything off", async () => {
     await withInstance((directory) => {
       ModelStatus.configure({ enabled: false })

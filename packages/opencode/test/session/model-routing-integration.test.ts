@@ -1525,8 +1525,26 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(state.sends).toEqual(["a", "b"])
       expect(ModelStatus.health("routing::a")?.consecutiveFailures).toBe(1)
       expect(ModelStatus.health("routing::a")?.errorCode).toBe("REQUEST_TIMEOUT")
-      expect(ModelStatus.routingSnapshot("routing::a").availability).toBe("unknown")
-    })
+      expect(ModelStatus.routingSnapshot("routing::a")).toMatchObject({
+        availability: "busy",
+        reasonCode: "REQUEST_TIMEOUT",
+      })
+      expect(ModelStatus.get("routing::a")?.source).toBe("inference")
+      expect(ModelStatus.inferenceFailure("routing::a")?.failureCount).toBe(1)
+
+      // A later successful list probe may refresh base health, but the real
+      // inference timeout record must still keep A out of the next new session.
+      ModelStatus.applyProbeResult("routing::a", {
+        status: "healthy",
+        checkedAt: Date.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.routingSnapshot("routing::a").availability).toBe("busy")
+      expect(Exit.isSuccess(await drain(input))).toBe(true)
+      expect(state.sends).toEqual(["a", "b", "b"])
+    }, {}, 2)
   }, 25000)
   test("timeout with failover disabled retries the same model even if the setting changes in flight", async () => {
     let first = true
