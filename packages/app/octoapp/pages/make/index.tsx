@@ -3069,7 +3069,21 @@ const sessionMessagesLoaded = createMemo(() => {
           <button
             type="button"
             class="cursor-pointer"
-            style={{ background: "transparent", border: "none", padding: "0", "font-size": "14px", "line-height": "22px", color: "rgba(10,89,247,1)" }}
+            title={m()?.source ? sessionTitle(m()?.source?.title) ?? "New session" : undefined}
+            style={{
+              background: "transparent",
+              border: "none",
+              padding: "0",
+              "font-size": "14px",
+              "line-height": "22px",
+              color: "rgba(10,89,247,1)",
+              // 标题上限:对话列最小宽 332 − 图标/「接续自」文案约 70px → 240px,
+              // 超出省略;hover 时 title 属性显示完整标题
+              "max-width": "240px",
+              overflow: "hidden",
+              "text-overflow": "ellipsis",
+              "white-space": "nowrap",
+            }}
             onClick={() => navigate(`/make/${m()!.from}`)}
           >
             {m()?.source ? sessionTitle(m()?.source?.title) ?? "New session" : ""}
