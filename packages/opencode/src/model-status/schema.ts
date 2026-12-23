@@ -10,6 +10,26 @@ export const Source = Schema.Literals(SOURCES)
 export const HealthStatus = Schema.Literals(HEALTH_STATUSES)
 export const Confidence = Schema.Literals(["high", "medium", "low"])
 
+export const AscendGatewayEvidence = Schema.Struct({
+  origin: Schema.String,
+  apiModelName: Schema.String,
+  fetchedAt: NonNegativeInt,
+  windowStart: Schema.optional(Schema.Finite),
+  windowEnd: Schema.optional(Schema.Finite),
+  successRate: Schema.optional(Schema.Finite),
+  recentSuccessRate: Schema.optional(Schema.Finite),
+  avgLatencyMs: Schema.optional(Schema.Finite),
+  avgTps: Schema.optional(Schema.Finite),
+  sampleCount: Schema.optional(NonNegativeInt),
+  scope: Schema.Literals(["tenant", "global", "unknown"]),
+  confidence: Schema.Literals(["unknown", "low", "medium", "high"]),
+  reasonCodes: Schema.optional(Schema.Array(Schema.String)),
+})
+  .annotate({ identifier: "AscendGatewayEvidence" })
+  .pipe(withStatics((s) => ({ zod: zod(s) })))
+
+export type AscendGatewayEvidence = Schema.Schema.Type<typeof AscendGatewayEvidence>
+
 export const ModelStatus = Schema.Struct({
   modelKey: Schema.String,
   providerId: Schema.String,
@@ -33,6 +53,8 @@ export const ModelStatus = Schema.Struct({
   speedDetail: Schema.optional(Schema.String),
   /** Longest wait of a local request that has not produced a first token yet (display only). */
   inflightWaitMs: Schema.optional(NonNegativeInt),
+  /** Optional Ascend gateway performance evidence. Display/diagnostics only; never read by Auto routing. */
+  gateway: Schema.optional(AscendGatewayEvidence),
   sequence: NonNegativeInt,
 })
   .annotate({ identifier: "ModelStatus" })

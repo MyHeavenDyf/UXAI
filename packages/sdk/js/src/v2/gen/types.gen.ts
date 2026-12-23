@@ -222,6 +222,22 @@ export type StreamIncompleteError = {
   }
 }
 
+export type AscendGatewayEvidence = {
+  origin: string
+  apiModelName: string
+  fetchedAt: number
+  windowStart?: number
+  windowEnd?: number
+  successRate?: number
+  recentSuccessRate?: number
+  avgLatencyMs?: number
+  avgTps?: number
+  sampleCount?: number
+  scope: "tenant" | "global" | "unknown"
+  confidence: "unknown" | "low" | "medium" | "high"
+  reasonCodes?: Array<string>
+}
+
 export type ModelStatus = {
   modelKey: string
   providerId: string
@@ -263,6 +279,7 @@ export type ModelStatus = {
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string
   inflightWaitMs?: number
+  gateway?: AscendGatewayEvidence
   sequence: number
 }
 
@@ -1467,6 +1484,19 @@ export type Config = {
       probe_fallback?: boolean
       probe_absolute_ms?: number
       probe_consecutive_slow?: number
+    }
+    ascend?: {
+      enabled?: boolean
+      inference_hosts?: Array<string>
+      summary_url?: string
+      api_key?: string
+      headers?: {
+        [key: string]: string
+      }
+      data_scope?: "tenant" | "global" | "unknown"
+      interval_ms?: number
+      timeout_ms?: number
+      max_models_per_request?: number
     }
   }
   experimental?: {
@@ -7764,6 +7794,10 @@ export type SessionContinueErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * Forbidden
+   */
+  403: EffectHttpApiErrorForbidden
   /**
    * NotFoundError
    */

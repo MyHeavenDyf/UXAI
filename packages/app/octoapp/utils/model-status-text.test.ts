@@ -148,6 +148,54 @@ describe("modelStatusLines", () => {
     expect(lines.map((line) => line.key)).toEqual(["model.status.unknown", "model.status.checking"])
   })
 
+  test("Ascend gateway evidence is disclosed separately from local samples", () => {
+    const lines = modelStatusLines({
+      value: status({
+        speed: "unknown",
+        performanceConfidence: "unknown",
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: 1,
+          avgTps: 55.71,
+          successRate: 99.95,
+          avgLatencyMs: 25207,
+          scope: "tenant",
+          confidence: "medium",
+          reasonCodes: ["ASCEND_METRICS_STALE"],
+        },
+      }),
+      availability: "available",
+      checking: false,
+      connected: true,
+    })
+    expect(lines).toContainEqual({ key: "model.status.gateway" })
+    expect(lines).toContainEqual({ key: "model.status.gateway.speed.medium" })
+    expect(lines).toContainEqual({ key: "model.status.gateway.tps", count: 55.71 })
+    expect(lines).toContainEqual({ key: "model.status.gateway.success", count: 99.95 })
+    expect(lines).toContainEqual({ key: "model.status.gateway.latency", count: 25207 })
+    expect(lines).toContainEqual({ key: "model.status.gateway.stale" })
+    // Gateway TPS is a usable performance signal; do not also claim there are no samples.
+    expect(lines.map((line) => line.key)).not.toContain("model.status.speed.unknown")
+  })
+
+  test("global Ascend data is labelled as a reference", () => {
+    const lines = keys(
+      status({
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: 1,
+          scope: "global",
+          confidence: "low",
+        },
+      }),
+      "available",
+    )
+    expect(lines).toContain("model.status.gateway.global")
+    expect(lines).not.toContain("model.status.gateway.scopeUnknown")
+  })
+
   test("legacy payloads from an older sidecar still resolve", () => {
     expect(keys(status({ availability: "busy", reasonCode: "LOCAL_REQUEST_ACTIVE" }), "busy")).toEqual([
       "model.status.busy",

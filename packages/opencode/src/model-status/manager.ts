@@ -13,7 +13,7 @@ import {
 } from "./speed"
 import { compute, signature, type ComputedStatus, type DefinitiveFlag, type HealthState } from "./engine"
 import { ModelStatusConfig, type Config, type Overrides } from "./config"
-import { Event, type ModelStatus } from "./schema"
+import { Event, type AscendGatewayEvidence, type ModelStatus } from "./schema"
 import { ModelStatusClassify } from "./classify"
 import { Redact } from "./redact"
 import type { ReasonCode, RequestKind } from "./reason"
@@ -42,6 +42,8 @@ export interface State {
   routingSpeed: Map<string, SpeedTracker>
   /** Probe latency samples per model; only consulted when probeFallback is on. */
   probeSpeed: Map<string, SpeedTracker>
+  /** Ascend gateway evidence per model. Display/diagnostics only; never used by Auto routing. */
+  gateway: Map<string, AscendGatewayEvidence>
   routingScope?: string
   minimumGeneration?: number
   routingCooldown?: Map<string, number>
@@ -198,6 +200,7 @@ function create(ctx: InstanceContext): State {
     speed: new Map(),
     routingSpeed: new Map(),
     probeSpeed: new Map(),
+    gateway: new Map(),
   }
 }
 
@@ -212,6 +215,7 @@ function dispose(directory: string): void {
     state.speed.clear()
     state.routingSpeed.clear()
     state.probeSpeed.clear()
+    state.gateway.clear()
     states.delete(directory)
     if (states.size === 0 && sweepTimer) {
       clearInterval(sweepTimer)
@@ -306,6 +310,22 @@ function knownKeys(state: State): Set<string> {
   return new Set<string>([...state.models.keys(), ...state.statuses.keys()])
 }
 
+function gatewayWithFreshness(
+  evidence: AscendGatewayEvidence | undefined,
+  intervalMs: number,
+  now: number,
+): AscendGatewayEvidence | undefined {
+  if (!evidence) return undefined
+  const age = now - evidence.fetchedAt
+  if (!Number.isFinite(age) || age <= intervalMs * 3) return evidence
+  const expired = age > intervalMs * 6
+  return {
+    ...evidence,
+    confidence: expired ? "unknown" : evidence.confidence === "unknown" ? "unknown" : "low",
+    reasonCodes: [...new Set([...(evidence.reasonCodes ?? []), "ASCEND_METRICS_STALE"])],
+  }
+}
+
 function recompute(state: State, keys?: Iterable<string>, options?: { publish?: boolean }): void {
   const now = Date.now()
   const nowMono = performance.now()
@@ -319,22 +339,25 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
       counters.counterAnomalies += 1
       log.warn("model-status-counter-anomaly", { modelKey, active: counts.active, queued: counts.queued })
     }
-    const computed = compute({
-      modelKey,
-      providerID: ref.providerID,
-      providerInstanceId: ModelKey.providerInstanceId(ref.providerID),
-      modelID: ref.modelID,
-      local: counts,
-      health: state.health.get(modelKey),
-      definitive: state.definitive.get(modelKey),
-      checking: state.checking.has(modelKey),
-      speed: speedInput(state, modelKey, nowMono),
-      inflightWaitMs: clientTracker.pendingWait(modelKey, nowMono),
-      inflightSlowMs: state.config.inflightSlowMs,
-      now,
-      nowMono,
-      ttlMs: state.config.ttlMs,
-    })
+    const computed = {
+      ...compute({
+        modelKey,
+        providerID: ref.providerID,
+        providerInstanceId: ModelKey.providerInstanceId(ref.providerID),
+        modelID: ref.modelID,
+        local: counts,
+        health: state.health.get(modelKey),
+        definitive: state.definitive.get(modelKey),
+        checking: state.checking.has(modelKey),
+        speed: speedInput(state, modelKey, nowMono),
+        inflightWaitMs: clientTracker.pendingWait(modelKey, nowMono),
+        inflightSlowMs: state.config.inflightSlowMs,
+        now,
+        nowMono,
+        ttlMs: state.config.ttlMs,
+      }),
+      gateway: gatewayWithFreshness(state.gateway.get(modelKey), state.config.ascend.intervalMs, now),
+    }
     const previous = state.statuses.get(modelKey)
     if (previous && signature(previous as ComputedStatus) === signature(computed)) {
       state.statuses.set(modelKey, {
@@ -346,6 +369,7 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
         speed: computed.speed,
         speedDetail: computed.speedDetail,
         performanceConfidence: computed.performanceConfidence,
+        gateway: computed.gateway,
       })
       continue
     }
@@ -776,6 +800,7 @@ export function registerModels(models: { providerID: string; modelID: string }[]
       current.health.delete(key)
       current.definitive.delete(key)
       current.checking.delete(key)
+      current.gateway.delete(key)
     }
   }
   recompute(current, undefined, { publish: false })
@@ -833,6 +858,34 @@ export function publishSnapshotFor(
   reason: "init" | "config-changed" | "check-batch-completed" | "reconnect",
 ): void {
   publishSnapshot(state(ctx), reason)
+}
+
+// ---------------------------------------------------------------- ascend gateway evidence
+
+export function applyGatewayEvidence(
+  modelKey: string,
+  evidence: AscendGatewayEvidence,
+  ctx?: InstanceContext,
+): boolean {
+  const current = state(ctx)
+  if (!current) return false
+  const parsed = ModelKey.parse(modelKey)
+  if (!parsed) return false
+  current.gateway.set(modelKey, evidence)
+  recompute(current, [modelKey])
+  return true
+}
+
+export function clearGatewayEvidence(modelKey: string, ctx?: InstanceContext): boolean {
+  const current = state(ctx)
+  if (!current) return false
+  if (!current.gateway.delete(modelKey)) return false
+  recompute(current, [modelKey])
+  return true
+}
+
+export function gatewayEvidence(modelKey: string, ctx?: InstanceContext): AscendGatewayEvidence | undefined {
+  return state(ctx)?.gateway.get(modelKey)
 }
 
 // ---------------------------------------------------------------- health
@@ -948,6 +1001,7 @@ export function invalidateHealth(ctx?: InstanceContext): void {
   current.probeSpeed.clear()
   current.definitive.clear()
   current.checking.clear()
+  current.gateway.clear()
   recompute(current)
   publishSnapshot(current, "config-changed")
 }
@@ -976,6 +1030,7 @@ export function invalidateProviders(providerIDs: Iterable<string>, ctx?: Instanc
   deleteFrom(current.speed)
   deleteFrom(current.routingSpeed)
   deleteFrom(current.probeSpeed)
+  deleteFrom(current.gateway)
   for (const key of [...current.checking]) {
     if (!matches(key)) continue
     touched.add(key)
@@ -996,7 +1051,15 @@ export function configure(next: Overrides | undefined, explicit?: InstanceContex
     for (const [directory, current] of [...states]) {
       if (directoryOverrides.has(directory)) continue
       if (!enabledFor(directory)) dispose(directory)
-      else current.config = ModelStatusConfig.resolve(overridesFor(directory))
+      else {
+        const resolved = ModelStatusConfig.resolve(overridesFor(directory))
+        const ascendChanged = JSON.stringify(current.config.ascend) !== JSON.stringify(resolved.ascend)
+        current.config = resolved
+        if (ascendChanged) {
+          current.gateway.clear()
+          recompute(current)
+        }
+      }
     }
     return
   }
@@ -1006,7 +1069,14 @@ export function configure(next: Overrides | undefined, explicit?: InstanceContex
     return
   }
   const current = states.get(ctx.directory)
-  if (current) current.config = ModelStatusConfig.resolve(overridesFor(ctx.directory))
+  if (!current) return
+  const resolved = ModelStatusConfig.resolve(overridesFor(ctx.directory))
+  const ascendChanged = JSON.stringify(current.config.ascend) !== JSON.stringify(resolved.ascend)
+  current.config = resolved
+  if (ascendChanged) {
+    current.gateway.clear()
+    recompute(current)
+  }
 }
 
 /** Test / ops helper: run one sweep immediately. */

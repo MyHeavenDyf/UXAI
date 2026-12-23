@@ -78,11 +78,36 @@ export function modelStatusLines(input: {
     }
     if (
       input.availability === "available" &&
+      value.gateway?.avgTps === undefined &&
       (value.speed === undefined ||
         value.speed === "unknown" ||
         value.performanceConfidence === "unknown")
     ) {
       lines.push({ key: "model.status.speed.unknown" })
+    }
+    if (value.gateway) {
+      lines.push({ key: "model.status.gateway" })
+      if (value.gateway.avgTps !== undefined) {
+        const grade =
+          value.gateway.avgTps >= 60
+            ? "model.status.gateway.speed.fast"
+            : value.gateway.avgTps >= 30
+              ? "model.status.gateway.speed.medium"
+              : "model.status.gateway.speed.slow"
+        lines.push({ key: grade })
+        lines.push({ key: "model.status.gateway.tps", count: Math.round(value.gateway.avgTps * 100) / 100 })
+      }
+      if (value.gateway.successRate !== undefined) {
+        lines.push({ key: "model.status.gateway.success", count: Math.round(value.gateway.successRate * 100) / 100 })
+      }
+      if (value.gateway.avgLatencyMs !== undefined) {
+        lines.push({ key: "model.status.gateway.latency", count: Math.round(value.gateway.avgLatencyMs) })
+      }
+      if (value.gateway.scope === "global") lines.push({ key: "model.status.gateway.global" })
+      if (value.gateway.scope === "unknown") lines.push({ key: "model.status.gateway.scopeUnknown" })
+      if (value.gateway.reasonCodes?.includes("ASCEND_METRICS_STALE")) {
+        lines.push({ key: "model.status.gateway.stale" })
+      }
     }
     if (input.availability === "busy" && value.healthConfidence === "low") {
       lines.push({ key: "model.status.serviceUnconfirmed" })

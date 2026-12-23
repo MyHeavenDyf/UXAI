@@ -82,6 +82,37 @@ export const Info = Schema.Struct({
       }),
     }),
   ).annotate({ description: "Speed based colour feedback (local measurement only)" }),
+  ascend: Schema.optional(
+    Schema.Struct({
+      enabled: Schema.optional(Schema.Boolean).annotate({
+        description: "Enable Ascend performance summary collection (default: true; no requests until hosts and summary_url are configured)",
+      }),
+      inference_hosts: Schema.optional(Schema.Array(Schema.String)).annotate({
+        description: "Exact inference hostnames identified as Ascend (e.g. models.ascend.huawei.com)",
+      }),
+      summary_url: Schema.optional(Schema.String).annotate({
+        description: "Ascend performance summary API URL. Required to enable collection",
+      }),
+      api_key: Schema.optional(Schema.String).annotate({
+        description: "Optional API key for the Ascend summary API; use headers for custom auth schemes",
+      }),
+      headers: Schema.optional(Schema.Record(Schema.String, Schema.String)).annotate({
+        description: "Optional headers sent to the Ascend summary API",
+      }),
+      data_scope: Schema.optional(Schema.Literals(["tenant", "global", "unknown"])).annotate({
+        description: "Scope of the summary data; unknown is never treated as tenant-scoped (default: unknown)",
+      }),
+      interval_ms: Schema.optional(PositiveInt).annotate({
+        description: "Ascend summary collection interval in milliseconds (default: 300000)",
+      }),
+      timeout_ms: Schema.optional(PositiveInt).annotate({
+        description: "Ascend summary request timeout in milliseconds (default: 10000)",
+      }),
+      max_models_per_request: Schema.optional(PositiveInt).annotate({
+        description: "Maximum recent_model parameters per summary request (default: 20)",
+      }),
+    }),
+  ).annotate({ description: "Ascend gateway performance summary collection" }),
 }).pipe(withStatics((s) => ({ zod: zod(s) })))
 
 export type Info = Schema.Schema.Type<typeof Info>

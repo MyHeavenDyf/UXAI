@@ -2,6 +2,22 @@ import { createStore, reconcile } from "solid-js/store"
 
 export type ModelAvailability = "available" | "busy" | "unavailable" | "unknown"
 
+export interface AscendGatewayEvidence {
+  origin: string
+  apiModelName: string
+  fetchedAt: number
+  windowStart?: number
+  windowEnd?: number
+  successRate?: number
+  recentSuccessRate?: number
+  avgLatencyMs?: number
+  avgTps?: number
+  sampleCount?: number
+  scope: "tenant" | "global" | "unknown"
+  confidence: "unknown" | "low" | "medium" | "high"
+  reasonCodes?: string[]
+}
+
 export interface ModelStatusValue {
   modelKey: string
   providerId: string
@@ -24,6 +40,8 @@ export interface ModelStatusValue {
   speedDetail?: string
   /** Longest wait of a local request that has not produced a first token yet (display only). */
   inflightWaitMs?: number
+  /** Optional Ascend gateway evidence. Display/diagnostics only; never used by Auto routing. */
+  gateway?: AscendGatewayEvidence
   sequence: number
 }
 

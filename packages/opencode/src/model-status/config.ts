@@ -1,5 +1,20 @@
 import type { SpeedConfig } from "./speed"
 
+export interface AscendConfig {
+  enabled: boolean
+  /** Exact inference hostnames that should use the Ascend performance API. */
+  inferenceHosts: string[]
+  /** Ascend performance summary endpoint. No requests are made until this is configured. */
+  summaryUrl?: string
+  apiKey?: string
+  headers?: Record<string, string>
+  /** Scope of the returned statistics. Unknown must never be treated as tenant-scoped. */
+  dataScope: "tenant" | "global" | "unknown"
+  intervalMs: number
+  timeoutMs: number
+  maxModelsPerRequest: number
+}
+
 /**
  * Runtime defaults for the model status module. Overridable through
  * `config.model_status` (see `src/config/model-status.ts`) and hard-disabled
@@ -49,6 +64,17 @@ export const DEFAULTS = {
     probeAbsoluteMs: 3_000,
     probeConsecutiveSlow: 3,
   },
+  ascend: {
+    enabled: true,
+    inferenceHosts: [] as string[],
+    summaryUrl: undefined as string | undefined,
+    apiKey: undefined as string | undefined,
+    headers: undefined as Record<string, string> | undefined,
+    dataScope: "unknown" as const,
+    intervalMs: 5 * 60_000,
+    timeoutMs: 10_000,
+    maxModelsPerRequest: 20,
+  },
 } as const
 
 export type Config = {
@@ -66,6 +92,7 @@ export type Config = {
   inflightRiskMs: number
   sweepMs: number
   speed: SpeedConfig
+  ascend: AscendConfig
 }
 
 export interface Overrides {
@@ -99,6 +126,17 @@ export interface Overrides {
     probe_absolute_ms?: number
     probe_consecutive_slow?: number
   }
+  ascend?: {
+    enabled?: boolean
+    inference_hosts?: string[]
+    summary_url?: string
+    api_key?: string
+    headers?: Record<string, string>
+    data_scope?: "tenant" | "global" | "unknown"
+    interval_ms?: number
+    timeout_ms?: number
+    max_models_per_request?: number
+  }
 }
 
 export function resolve(overrides?: Overrides): Config {
@@ -119,6 +157,7 @@ export function resolve(overrides?: Overrides): Config {
     inflightRiskMs: positive(overrides?.inflight_risk_ms, DEFAULTS.inflightRiskMs),
     sweepMs: positive(overrides?.sweep_ms, DEFAULTS.sweepMs),
     speed: resolveSpeed(overrides?.speed),
+    ascend: resolveAscend(overrides?.ascend),
   }
 }
 
@@ -142,6 +181,25 @@ function resolveSpeed(overrides?: NonNullable<Overrides["speed"]>): SpeedConfig 
     probeFallback: overrides?.probe_fallback ?? DEFAULTS.speed.probeFallback,
     probeAbsoluteMs: positive(overrides?.probe_absolute_ms, DEFAULTS.speed.probeAbsoluteMs),
     probeConsecutiveSlow: positive(overrides?.probe_consecutive_slow, DEFAULTS.speed.probeConsecutiveSlow),
+  }
+}
+
+function resolveAscend(overrides?: NonNullable<Overrides["ascend"]>): AscendConfig {
+  const positive = (value: number | undefined, fallback: number) =>
+    typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback
+  const inferenceHosts = Array.isArray(overrides?.inference_hosts)
+    ? [...new Set(overrides.inference_hosts.map((host) => host.trim().toLowerCase()).filter(Boolean))]
+    : []
+  return {
+    enabled: overrides?.enabled ?? DEFAULTS.ascend.enabled,
+    inferenceHosts,
+    summaryUrl: overrides?.summary_url?.trim() || undefined,
+    apiKey: overrides?.api_key,
+    headers: overrides?.headers,
+    dataScope: overrides?.data_scope ?? DEFAULTS.ascend.dataScope,
+    intervalMs: positive(overrides?.interval_ms, DEFAULTS.ascend.intervalMs),
+    timeoutMs: positive(overrides?.timeout_ms, DEFAULTS.ascend.timeoutMs),
+    maxModelsPerRequest: positive(overrides?.max_models_per_request, DEFAULTS.ascend.maxModelsPerRequest),
   }
 }
 

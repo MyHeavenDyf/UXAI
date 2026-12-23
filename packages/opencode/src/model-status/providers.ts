@@ -8,6 +8,7 @@ import { Bus } from "@/bus"
 import { ModelKey } from "./key"
 import { ModelStatus } from "./manager"
 import { ModelStatusHealth, type ProbeTarget } from "./health"
+import { ModelStatusAscend } from "./ascend"
 import type { FetchLike } from "./probe"
 
 /** Same "connected" rule as `GET /provider` (routes/instance/provider.ts). */
@@ -126,6 +127,7 @@ function subscribeProviderUpdated(ctx: InstanceContext, checker: ModelStatusHeal
       if (providerIDs.length === 0) return
       ModelStatus.invalidateProviders(providerIDs, ctx)
       checker.invalidate(providerIDs)
+      ModelStatusAscend.getCollector(ctx.directory)?.invalidate()
     }),
   )
   unsubscribers.set(ctx.directory, off)
@@ -154,16 +156,22 @@ export const syncWith = (provider: Provider.Interface, plugin?: Plugin.Interface
       ctx,
     )
 
+    const listTargets = () => Instance.restore(ctx, () => Effect.runPromise(listTargetsWith(provider, plugin)))
+
     let checker = ModelStatusHealth.getChecker(ctx.directory)
     if (!checker) {
-      checker = ModelStatusHealth.createChecker({
-        ctx,
-        listTargets: () => Instance.restore(ctx, () => Effect.runPromise(listTargetsWith(provider, plugin))),
-      })
+      checker = ModelStatusHealth.createChecker({ ctx, listTargets })
       ModelStatusHealth.setChecker(ctx.directory, checker)
       subscribeProviderUpdated(ctx, checker)
       checker.start()
     }
+
+    if (!ModelStatusAscend.getCollector(ctx.directory)) {
+      const collector = ModelStatusAscend.createCollector({ ctx, listTargets })
+      ModelStatusAscend.setCollector(ctx.directory, collector)
+      collector.start()
+    }
+
     return { ctx, checker, targets }
   })
 

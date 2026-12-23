@@ -6,6 +6,7 @@ import {
   type ReasonCode,
   type Source,
 } from "./reason"
+import type { AscendGatewayEvidence } from "./schema"
 
 export interface LocalState {
   active: number
@@ -88,6 +89,8 @@ export interface ComputedStatus {
   speedDetail?: string
   /** 最长在途等待，仅用于展示；不参与颜色之外的任何判定。 */
   inflightWaitMs?: number
+  /** Ascend 网关性能证据；仅展示/诊断，不参与 Auto 路由。 */
+  gateway?: AscendGatewayEvidence
 }
 
 const REASON_TEXT: Record<ReasonCode, string> = {
@@ -245,6 +248,7 @@ export function signature(status: ComputedStatus): string {
     status.speedDetail ?? "",
     // 等待时长随时间变化：必须在跨过阈值 / 变化时推送，否则 Tooltip 的"已等待"会停在旧值。
     status.inflightWaitMs ?? "",
+    status.gateway ? JSON.stringify(status.gateway) : "",
   ].join("|")
 }
 
