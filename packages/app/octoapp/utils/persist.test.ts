@@ -6,10 +6,19 @@ type RemovePersistedType = typeof import("./persist").removePersisted
 
 class MemoryStorage implements Storage {
   private values = new Map<string, string>()
+  private capacity = new Map<string, number>()
   readonly events: string[] = []
   readonly calls = { get: 0, set: 0, remove: 0 }
 
+  // 直接放入一条"磁盘上已有"的记录,可同时限定它此后能占用的最大空间
+  seed(key: string, value: string, capacity?: number) {
+    this.values.set(key, value)
+    if (capacity !== undefined) this.capacity.set(key, capacity)
+  }
+
   clear() {
+    this.values.clear()
+    this.capacity.clear()
     this.values.clear()
   }
 
@@ -31,6 +40,9 @@ class MemoryStorage implements Storage {
   setItem(key: string, value: string) {
     this.calls.set += 1
     this.events.push(`set:${key}`)
+    // 模拟"存储已满":这个键只有 capacity 那么多空间,与当前是否有值无关
+    const capacity = this.capacity.get(key)
+    if (capacity !== undefined && value.length > capacity) throw new DOMException("quota", "QuotaExceededError")
     if (key.startsWith("opencode.quota")) throw new DOMException("quota", "QuotaExceededError")
     if (key.startsWith("opencode.throw")) throw new Error("storage set failed")
     this.values.set(key, value)
@@ -80,6 +92,17 @@ describe("persist localStorage resilience", () => {
 
     expect(storage.getItem("opencode.quota.scope:value")).toBeNull()
     expect(storageApi.getItem("value")).toBeNull()
+  })
+
+  test("a failed quota rewrite keeps the previous value instead of leaving nothing", () => {
+    const storageApi = persistTesting.localStorageWithPrefix("opencode.full")
+    // 磁盘上已有旧值;存储已满,新值更大写不进去,且没有其他键可以驱逐
+    const previous = '{"value":1}'
+    storage.seed("opencode.full:value", previous, previous.length)
+    storageApi.setItem("value", '{"value":2,"more":true}')
+
+    expect(storage.getItem("opencode.full:value")).toBe(previous)
+    expect(storageApi.getItem("value")).toBe(previous)
   })
 
   test("disables only the failing scope when storage throws", () => {

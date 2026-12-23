@@ -140,6 +140,17 @@ function evict(storage: Storage, keep: string, value: string) {
   return false
 }
 
+// 写回旧值。它原来占用的空间刚刚被释放,正常情况下必然放得回;放不回就以磁盘为准(清掉缓存)
+function restore(storage: Storage, key: string, previous: string | null) {
+  if (previous === null) return
+  try {
+    storage.setItem(key, previous)
+    cacheSet(key, previous)
+  } catch {
+    cacheDelete(key)
+  }
+}
+
 function write(storage: Storage, key: string, value: string) {
   try {
     storage.setItem(key, value)
@@ -149,6 +160,9 @@ function write(storage: Storage, key: string, value: string) {
     if (!quota(error)) throw error
   }
 
+  // 配额不足:移除旧值腾出空间后再写。新值仍写不进去时必须把旧值放回去:
+  // 一次失败的写入不能让磁盘上从"旧数据"变成"没有数据"
+  const previous = storage.getItem(key)
   try {
     storage.removeItem(key)
     cacheDelete(key)
@@ -157,6 +171,7 @@ function write(storage: Storage, key: string, value: string) {
     return true
   } catch (error) {
     if (!quota(error)) throw error
+    restore(storage, key, previous)
   }
 
   const ok = evict(storage, key, value)
