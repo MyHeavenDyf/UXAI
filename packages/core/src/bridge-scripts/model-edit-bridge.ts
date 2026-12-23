@@ -180,6 +180,15 @@ function me_runBridge() {
     if (me_htmlFlag) attrNames.push(me_htmlFlag);
     if (me_componentFlag) attrNames.push(me_componentFlag);
     attrNames.forEach(function(name) { var val = el.getAttribute(name); if (val) attributes[name] = val; });
+    // 选中 IconPlus 等组件内部元素（如 svg）时，自身无 data-icon-* 元数据则从最近祖先继承（局部修改回显）
+    if (!attributes['data-icon-name'] && !attributes['data-icon-id'] && el.closest) {
+      var iconHost = el.closest('[data-icon-name],[data-icon-id]');
+      if (iconHost && iconHost !== el) {
+        ['data-icon-name','data-icon-id','data-icon-custom','data-icon-src','data-icon-size','data-icon-style','data-icon-color'].forEach(function(name) {
+          var val = iconHost.getAttribute(name); if (val) attributes[name] = val;
+        });
+      }
+    }
     return {
       dataOdId: id, tagName: tag, className: el.getAttribute('class') || '', attributes: attributes, styles: styles,
       outerHTML: el.outerHTML.slice(0, 500), rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
