@@ -3317,7 +3317,17 @@ const sessionMessagesLoaded = createMemo(() => {
       settle(result)
       const i = turnArchiveSettlers.indexOf(settle)
       if (i >= 0) turnArchiveSettlers.splice(i, 1)
-      if (result.success && result.path && consumePendingAddressSession(rootSid)) {
+      // 跨页补发——仅当**未被 idle 推送认领**（turnArchivePromises 的集合被
+      // pushReplyToAssistant 取走即视为已认领：推送会随文本发送此地址）。不判定的
+      // 话，陈旧待补标记（早先 Runner 兜底推文本时设置、无 TTL）+ 挂载态推送等待
+      // 中的同一归档 → 补发与推送双发同一地址（实测帧序：地址 → 文本 → 地址）。
+      // has 判定置于 consume 之前：已认领时不烧标记，留给真正的未认领归档。
+      if (
+        result.success &&
+        result.path &&
+        turnArchivePromises.get(rootSid)?.has(promise) &&
+        consumePendingAddressSession(rootSid)
+      ) {
         const selection = projectSelection()
         assistantSend(
           {
