@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { ModelStatusValue } from "@/context/model-status-store"
-import { modelStatusLines } from "./model-status-text"
+import { modelStatusDisplayAvailability, modelStatusLines } from "./model-status-text"
 
 function status(overrides: Partial<ModelStatusValue> = {}): ModelStatusValue {
   return {
@@ -14,7 +14,7 @@ function status(overrides: Partial<ModelStatusValue> = {}): ModelStatusValue {
     checkedAt: 0,
     updatedAt: 0,
     reasonCode: "IDLE",
-    source: "provider_api",
+    source: "inference",
     healthConfidence: "high",
     performanceConfidence: "high",
     speed: "normal",
@@ -126,6 +126,39 @@ describe("modelStatusLines", () => {
       connected: true,
     })
     expect(fresh.map((line) => line.key)).not.toContain("model.status.inflightWait")
+  })
+
+  test("probe-only availability is shown as unverified while backend availability stays usable", () => {
+    const value = status({ source: "provider_api", reasonCode: "IDLE", availability: "available" })
+    const lines = modelStatusLines({ value, availability: "available", checking: false, connected: true })
+    expect(lines).toEqual([{ key: "model.status.probeOnly" }])
+    expect(modelStatusDisplayAvailability(value, "available")).toBe("unknown")
+  })
+
+  test("inference timeout records show avoiding, waiting and suspended titles", () => {
+    expect(
+      keys(
+        status({
+          source: "inference",
+          availability: "busy",
+          reasonCode: "REQUEST_TIMEOUT",
+          retryAfter: Date.now() + 60_000,
+        }),
+        "busy",
+      )[0],
+    ).toBe("model.status.inference.timeout")
+    expect(
+      keys(
+        status({ source: "inference", availability: "busy", reasonCode: "REQUEST_TIMEOUT" }),
+        "busy",
+      )[0],
+    ).toBe("model.status.inference.verify")
+    expect(
+      keys(
+        status({ source: "inference", availability: "unavailable", reasonCode: "REQUEST_TIMEOUT" }),
+        "unavailable",
+      )[0],
+    ).toBe("model.status.inference.suspended")
   })
 
   test("a disconnected client only reports the network problem", () => {

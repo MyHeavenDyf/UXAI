@@ -338,6 +338,93 @@ describe("ModelStatusEngine", () => {
     expect(status.performanceConfidence).toBe("high")
   })
 
+  test("real inference timeout records override a healthy provider probe", () => {
+    const first = compute({
+      health: health(),
+      inference: { failureCount: 1, cooldownActive: true, pendingVerification: false, retryAfter: NOW + 60_000 },
+    })
+    expect(first).toMatchObject({
+      availability: "busy",
+      reasonCode: "REQUEST_TIMEOUT",
+      source: "inference",
+      retryAfter: NOW + 60_000,
+    })
+    const third = compute({
+      health: health(),
+      inference: { failureCount: 3, cooldownActive: true, pendingVerification: false, retryAfter: NOW + 300_000 },
+    })
+    expect(third).toMatchObject({
+      availability: "unavailable",
+      reasonCode: "REQUEST_TIMEOUT",
+      source: "inference",
+    })
+    const verify = compute({
+      health: health(),
+      inference: { failureCount: 2, cooldownActive: false, pendingVerification: true },
+    })
+    expect(verify).toMatchObject({
+      availability: "busy",
+      reasonCode: "REQUEST_TIMEOUT",
+      source: "inference",
+    })
+    expect(verify.retryAfter).toBeUndefined()
+  })
+
+  test("fresh explicit health faults outrank historical inference timeout", () => {
+    const inference = { failureCount: 2, cooldownActive: false, pendingVerification: true }
+    const network = compute({
+      health: health({ status: "unknown", errorCode: "NETWORK_ERROR" }),
+      inference,
+    })
+    expect(network).toMatchObject({ availability: "unknown", reasonCode: "NETWORK_ERROR" })
+    const missing = compute({
+      health: health({ status: "unknown", errorCode: "MODEL_NOT_LISTED" }),
+      inference,
+    })
+    expect(missing).toMatchObject({ availability: "unknown", reasonCode: "MODEL_NOT_LISTED" })
+    const auth = compute({
+      health: health({ status: "unavailable", errorCode: "AUTH_FAILED" }),
+      inference,
+    })
+    expect(auth.reasonCode).toBe("AUTH_FAILED")
+    const quota = compute({
+      health: health({ status: "unavailable", errorCode: "QUOTA_EXHAUSTED" }),
+      inference,
+    })
+    expect(quota.reasonCode).toBe("QUOTA_EXHAUSTED")
+    const rate = compute({
+      health: health({
+        status: "degraded",
+        errorCode: "PROVIDER_RATE_LIMITED",
+        retryAfter: NOW + 30_000,
+        retryAfterMono: NOW + 30_000,
+      }),
+      inference,
+    })
+    expect(rate).toMatchObject({ availability: "busy", reasonCode: "PROVIDER_RATE_LIMITED" })
+    const ownTimeout = compute({
+      health: health({ status: "unknown", errorCode: "REQUEST_TIMEOUT" }),
+      inference,
+    })
+    expect(ownTimeout).toMatchObject({
+      availability: "busy",
+      reasonCode: "REQUEST_TIMEOUT",
+      source: "inference",
+    })
+  })
+
+  test("stale historical network fault does not permanently block inference recovery", () => {
+    const status = compute({
+      health: health({ status: "unknown", errorCode: "NETWORK_ERROR", checkedAt: NOW - TTL - 1 }),
+      inference: { failureCount: 2, cooldownActive: false, pendingVerification: true },
+    })
+    expect(status).toMatchObject({
+      availability: "busy",
+      reasonCode: "REQUEST_TIMEOUT",
+      source: "inference",
+    })
+  })
+
   test("reason never echoes the provider error body", () => {
     const status = compute({
       health: health({ status: "degraded", errorCode: "PROVIDER_RATE_LIMITED", errorMessage: "leaked prompt text" }),
