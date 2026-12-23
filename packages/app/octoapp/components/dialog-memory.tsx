@@ -1,19 +1,24 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type Component, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
+import { getFilename } from "@opencode-ai/core/util/path"
+import type { Session } from "@opencode-ai/sdk/v2/client"
 import { Button } from "@opencode-ai/ui/button"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
+import { Spinner } from "@opencode-ai/ui/spinner"
 import { Switch } from "@opencode-ai/ui/switch"
 import { TextField } from "@opencode-ai/ui/text-field"
 import { useLanguage } from "@/context/language"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useProjectDir } from "@/hooks/use-project-dir"
-import { pathKey } from "@/utils/path-key"
+import { useSessionOpener } from "@/hooks/use-session-opener"
+import { sameDirectory } from "@/utils/open-session"
 import trashIcon from "./assets/img-baafe8ae.svg"
+import sessionJumpIcon from "./assets/img-5f562109.svg"
 import confirmCloseIcon from "./assets/img-51a0341f.svg"
 import confirmWarningIcon from "./assets/img-8ac8e8c9.svg"
 import { ensureSuccess } from "./settings-memory-list"
@@ -39,11 +44,9 @@ import {
 import { MemoryMessageHost, memoryMessage } from "./memory-message"
 
 const DESIGN_AGENTS = new Set(["octo_make", "octo_make_plan", "ict_pattern", "octo_design", "octo_code"])
-// 会话归属模块:design 会话进 /make,其余进 /insight
+// 会话归属模块:与来源对话跳转保持同一判定(design 会话进 /make,其余进 /insight)
 const sessionModule = (session: MemorySession) =>
   DESIGN_AGENTS.has(session.agent ?? "") ? ("design" as const) : ("insight" as const)
-const sameDirectory = (a: string | undefined, b: string | undefined) =>
-  !!a && !!b && pathKey(a) === pathKey(b)
 const SCOPES: readonly MemoryScope[] = ["personal", "project"]
 const TYPES: readonly MemoryType[] = ["user", "feedback", "project", "reference"]
 const TYPE_KEYS = {
@@ -792,10 +795,15 @@ export const DialogMemory: Component = () => {
   const globalSDK = useGlobalSDK()
   const globalSync = useGlobalSync()
   const projectDir = useProjectDir()
+  const openSession = useSessionOpener()
   const [ui, setUi] = createStore<{
     query: string
     editor?: { row?: MemoryRow; form: MemoryForm }
     confirm?: MemoryRow
+    notice?: string
+    // 跨项目跳转的待确认会话;jumping = 确认后的校验在途
+    jump?: Session
+    jumping?: boolean
   }>({ query: "" })
 
   // Tab 状态:"overview"=记忆全景, "categories"=记忆类目
@@ -821,6 +829,11 @@ export const DialogMemory: Component = () => {
   const t = (key: Parameters<typeof language.t>[0], params?: Record<string, string | number | boolean>) =>
     language.t(key, params)
   const client = (directory: string) => globalSDK.createClient({ directory })
+  // 目录按 home 缩写展示(~ 开头),与项目目录下拉一致
+  const displayPath = (directory: string) => {
+    const home = globalSync.data.path.home
+    return home && directory.startsWith(home) ? "~" + directory.slice(home.length) : directory
+  }
 
   const store = createMemoryDialog({
     directory: projectDir,
@@ -927,6 +940,56 @@ export const DialogMemory: Component = () => {
     }
   }
 
+  // 取会话:404 → 会话确实不存在(提示已删除);网络错误/其他服务端错误 → 按请求失败提示,不误报为"已删除"
+  const loadSession = async (sessionID: string, directory: string) => {
+    try {
+      const session = unwrapResource(await client(directory).session.get({ sessionID, directory }), t("common.requestFailed"))
+      if (!session) setUi("notice", t("memory.dialog.sessionDeleted"))
+      return session
+    } catch (error) {
+      memoryMessage.error(errorMessage(errorText(error, t("common.requestFailed"))))
+      return undefined
+    }
+  }
+
+  const go = (session: Session) => {
+    dialog.close()
+    openSession({
+      sessionID: session.id,
+      directory: session.directory,
+      module: DESIGN_AGENTS.has(session.agent ?? "") ? "make" : "insight",
+    })
+  }
+
+  // 来源对话跳转:同项目直接跳;会话属于别的项目(全局记忆)时先确认,确认前不关闭记忆弹窗
+  const jump = async (row: MemoryRow) => {
+    const sessionID = row.source_session_id
+    const directory = projectDir()
+    if (!sessionID || !directory) return
+    const session = await loadSession(sessionID, directory)
+    if (!session) return
+    if (sameDirectory(session.directory, directory)) return go(session)
+    setUi("jump", session)
+  }
+
+  // 确认序号:校验在途时取消/关闭,结果回来后不再跳转
+  let jumpSeq = 0
+  const closeJump = () => {
+    jumpSeq++
+    setUi({ jump: undefined, jumping: false })
+  }
+  const confirmJump = async () => {
+    const session = ui.jump
+    if (!session || ui.jumping) return
+    const request = ++jumpSeq
+    setUi("jumping", true)
+    // 切项目前用目标目录校验一次(顺带拉起目标项目):目录不可用或会话已删就不切
+    const verified = await loadSession(session.id, session.directory)
+    if (request !== jumpSeq) return
+    setUi({ jump: undefined, jumping: false })
+    if (verified) go(verified)
+  }
+
   // 项目切换:记忆列表重新加载
   createEffect(on(projectDir, () => void store.refresh()))
 
@@ -972,8 +1035,10 @@ export const DialogMemory: Component = () => {
       e.stopImmediatePropagation()
       return
     }
-    if (ui.confirm || ui.editor) e.stopPropagation()
+    if (ui.notice || ui.confirm || ui.jump || ui.editor) e.stopPropagation()
+    if (ui.notice) return setUi("notice", undefined)
     if (ui.confirm) return setUi("confirm", undefined)
+    if (ui.jump) return closeJump()
     if (ui.editor) closeEditor()
   }
   onMount(() => window.addEventListener("keydown", onKeyDown, true))
@@ -1522,21 +1587,41 @@ export const DialogMemory: Component = () => {
                             when={row.source_session_id}
                             fallback={<span style={{ color: disabled }}>{t("memory.dialog.noSession")}</span>}
                           >
-                            <span
+                            <button
+                              type="button"
+                              data-action="memory-dialog-jump"
                               title={row.source_session_title || row.source_session_id}
                               style={{
-                                display: "block",
+                                display: "inline-flex",
+                                "align-items": "center",
+                                gap: "4px",
                                 "max-width": "100%",
-                                overflow: "hidden",
-                                "text-overflow": "ellipsis",
-                                "white-space": "nowrap",
+                                border: "none",
+                                background: "none",
+                                padding: "0",
+                                cursor: "pointer",
                                 color: text,
                                 "font-size": "14px",
                                 "line-height": "22px",
                               }}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void jump(row)
+                              }}
                             >
-                              {row.source_session_title || row.source_session_id}
-                            </span>
+                              <span
+                                style={{ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}
+                              >
+                                {row.source_session_title || row.source_session_id}
+                              </span>
+                              <img
+                                src={sessionJumpIcon}
+                                width={16}
+                                height={16}
+                                alt=""
+                                style={{ display: "block", width: "16px", height: "16px", "flex-shrink": 0 }}
+                              />
+                            </button>
                           </Show>
                         </td>
                         <td style={cell("9px 16px 9px 9px")}>
@@ -1863,6 +1948,94 @@ export const DialogMemory: Component = () => {
         )}
       </Show>
 
+      <Show when={ui.jump}>
+        {(session) => (
+          <Modal
+            width={436}
+            radius={12}
+            shadow="0 16px 48px 0 rgba(0, 0, 0, 0.16)"
+            padding="24px 32px"
+            onClose={closeJump}
+          >
+            <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
+              <div data-memory-jump-title style={{ ...dialogTitle, display: "flex", "align-items": "center", gap: "8px" }}>
+                <Icon name="square-arrow-top-right" size="small" class="flex-shrink-0" style={{ color: primary }} />
+                {t("memory.dialog.jumpConfirm.title")}
+              </div>
+              <div style={{ "font-size": "14px", "line-height": "22px", color: text }}>
+                {t("memory.dialog.jumpConfirm.description", {
+                  project: getFilename(session().directory),
+                  session: session().title || session().id,
+                })}
+              </div>
+              <div
+                style={{ "font-size": "12px", "line-height": "20px", color: muted, "word-break": "break-all" }}
+                title={session().directory}
+              >
+                {displayPath(session().directory)}
+              </div>
+              <div style={{ ...dialogActions, "margin-top": "16px" }}>
+                <Button
+                  data-action="memory-jump-cancel"
+                  size="large"
+                  variant="secondary"
+                  class={dialogButtonClass}
+                  disabled={ui.jumping}
+                  onClick={closeJump}
+                >
+                  {t("memory.dialog.cancel")}
+                </Button>
+                <Button
+                  data-action="memory-jump-confirm"
+                  size="large"
+                  variant="primary"
+                  class={dialogPrimaryButtonClass}
+                  disabled={ui.jumping}
+                  onClick={() => void confirmJump()}
+                >
+                  <Show
+                    when={ui.jumping}
+                    fallback={<span>{t("memory.dialog.jumpConfirm.confirm")}</span>}
+                  >
+                    <span style={{ display: "inline-flex", "align-items": "center", gap: "6px" }}>
+                      <Spinner style={{ width: "14px", height: "14px" }} />
+                      {t("memory.dialog.jumpConfirm.confirm")}
+                    </span>
+                  </Show>
+                </Button>
+              </div>
+            </div>
+          </Modal>
+        )}
+      </Show>
+
+      <Show when={ui.notice}>
+        <Modal
+          width={436}
+          radius={20}
+          shadow="0 16px 48px 0 rgba(0, 0, 0, 0.16)"
+          padding="24px 32px"
+          onClose={() => setUi("notice", undefined)}
+        >
+          <div data-memory-notice-title style={{ ...dialogTitle, "margin-bottom": "8px" }}>
+            {t("memory.dialog.sessionDeletedTitle")}
+          </div>
+          <div style={{ "font-size": "14px", "line-height": "22px", color: text, "margin-bottom": "16px" }}>
+            {ui.notice}
+          </div>
+          <div style={dialogActions}>
+            <Button
+              data-action="memory-notice-ok"
+              size="large"
+              variant="primary"
+              class={dialogPrimaryButtonClass}
+              onClick={() => setUi("notice", undefined)}
+            >
+              {t("memory.dialog.ok")}
+            </Button>
+          </div>
+        </Modal>
+      </Show>
     </Dialog>
   )
 }

@@ -34,6 +34,9 @@ const isMixedProjectSelection = (value: unknown): value is ProjectSelection =>
   isProjectSelection(value) &&
   Object.entries(value as Record<string, unknown>).some(([key, entry]) => !isSelectionKey(key) && isPlainObject(entry))
 
+const isCleanProjectSelection = (value: unknown): value is ProjectSelection =>
+  isProjectSelection(value) && !isMixedProjectSelection(value)
+
 const pickSelectionFields = (value: ProjectSelection): ProjectSelection => {
   const selection: ProjectSelection = {}
   if (value.domain !== undefined) selection.domain = value.domain
@@ -82,6 +85,11 @@ export const replaceProjectSelection = (value: ProjectSelection) =>
   reconcile(cloneJson(pickSelectionFields(value)))
 
 export const cloneLegacyProjectSelection = (value: unknown) => cloneJson(value)
+
+// 被覆盖前需要留底的旧值:非空对象且不是"干净的单份选择"。按排除法判定,未知或损坏的形状也不会被静默覆盖;
+// 已有备份则不再写:首次备份保留的就是迁移前的原始数据
+export const needsProjectSelectionBackup = (raw: unknown, backup: unknown) =>
+  backup === undefined && isPlainObject(raw) && Object.keys(raw).length > 0 && !isCleanProjectSelection(raw)
 
 export function normalizeServerUrl(input: string) {
   const trimmed = input.trim()
@@ -323,7 +331,9 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       if (migrations.length === 0) return
       batch(() => {
         for (const item of migrations) {
-          setStore("lastProjectSelectionBackup", item.key, cloneLegacyProjectSelection(item.raw))
+          if (needsProjectSelectionBackup(item.raw, store.lastProjectSelectionBackup[item.key])) {
+            setStore("lastProjectSelectionBackup", item.key, cloneLegacyProjectSelection(item.raw))
+          }
           setStore("lastProjectSelection", item.key, replaceProjectSelection(item.selection))
         }
       })
@@ -411,7 +421,7 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         saveSelection(data: ProjectSelection) {
           const key = origin()
           const raw = store.lastProjectSelection[key] as unknown
-          if (isProjectSelectionsByDirectory(raw) || isMixedProjectSelection(raw)) {
+          if (needsProjectSelectionBackup(raw, store.lastProjectSelectionBackup[key])) {
             setStore("lastProjectSelectionBackup", key, cloneLegacyProjectSelection(raw))
           }
           setStore("lastProjectSelection", key, replaceProjectSelection(data))

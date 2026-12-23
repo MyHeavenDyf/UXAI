@@ -4,6 +4,7 @@ import {
   cloneLegacyProjectSelection,
   isProjectSelection,
   isProjectSelectionsByDirectory,
+  needsProjectSelectionBackup,
   readProjectSelection,
   replaceProjectSelection,
   resolveProjectSelectionMigration,
@@ -56,6 +57,21 @@ describe("project selection compatibility", () => {
     const record = { "/work/a": {} as ProjectSelection }
     expect(readProjectSelection(record, "/work/a")).toEqual({})
     expect(resolveProjectSelectionMigration(record, "/work/a")).toEqual({})
+  })
+
+  test("backs up any unrecognized non-empty value before it is overwritten, never a clean selection", () => {
+    // 部分损坏的按目录记录(混入 null)不满足任何已知形状,覆盖前同样要留底
+    const corrupt = { "/work/a": selection, "/work/b": null }
+    expect(isProjectSelectionsByDirectory(corrupt)).toBe(false)
+    expect(resolveProjectSelectionMigration(corrupt, "/work/a")).toBeUndefined()
+    expect(needsProjectSelectionBackup(corrupt, undefined)).toBe(true)
+    expect(needsProjectSelectionBackup({ "/work/a": selection, "/work/b": otherSelection }, undefined)).toBe(true)
+    expect(needsProjectSelectionBackup({ product: other, "/work/a": selection }, undefined)).toBe(true)
+    expect(needsProjectSelectionBackup(selection, undefined)).toBe(false)
+    expect(needsProjectSelectionBackup({}, undefined)).toBe(false)
+    expect(needsProjectSelectionBackup(undefined, undefined)).toBe(false)
+    // 已有备份不覆盖:首次备份保留的就是迁移前的原始数据
+    expect(needsProjectSelectionBackup(corrupt, { "/work/old": otherSelection })).toBe(false)
   })
 })
 

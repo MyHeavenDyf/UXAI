@@ -1191,6 +1191,12 @@ export const dict = {
   "memory.dialog.editor.type": "Memory type",
   "memory.dialog.editor.scope": "Scope",
   "memory.dialog.editor.session": "Linked conversation",
+  "memory.dialog.sessionDeleted": "This conversation has been deleted and cannot be opened.",
+  "memory.dialog.sessionDeletedTitle": "Conversation deleted",
+  "memory.dialog.jumpConfirm.title": "Open a conversation from another project?",
+  "memory.dialog.jumpConfirm.description":
+    "This memory comes from the conversation “{{session}}” in project “{{project}}”. Continuing switches your current project, and the project and conversation list on the left switch to it.",
+  "memory.dialog.jumpConfirm.confirm": "Switch and open",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-en-end

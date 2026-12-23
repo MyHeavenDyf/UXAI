@@ -1057,6 +1057,12 @@ export const dict = {
   "memory.dialog.editor.type": "记忆类型",
   "memory.dialog.editor.scope": "作用范围",
   "memory.dialog.editor.session": "关联对话",
+  "memory.dialog.sessionDeleted": "会话已被删除,无法跳转。",
+  "memory.dialog.sessionDeletedTitle": "会话已被删除",
+  "memory.dialog.jumpConfirm.title": "跳转到其他项目的会话？",
+  "memory.dialog.jumpConfirm.description":
+    "该记忆来源于项目「{{project}}」的会话「{{session}}」。继续将切换当前项目，左侧的项目与会话列表会切到该项目。",
+  "memory.dialog.jumpConfirm.confirm": "切换并跳转",
 
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-start
   // jk-j60099994-replace-with-dyf-bridge-i18n-zh-end
