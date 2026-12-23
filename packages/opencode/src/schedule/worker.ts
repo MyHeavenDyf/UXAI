@@ -197,6 +197,14 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
         permission: row.permission ?? [],
       })
       sessionID = session.id
+      // 会话创建即回填并广播:闹钟入口/侧栏分区立刻拿到 session ↔ task 映射
+      // (立即执行后盯着会话看时按钮就在),执行中断也保得住归属。
+      yield* Effect.sync(() =>
+        Database.use((db) =>
+          db.update(ScheduleRunTable).set({ session_id: session.id }).where(eq(ScheduleRunTable.id, runID)).run(),
+        ),
+      )
+      yield* services.bus.publish(Event.RunSession, { taskID: row.id, runID, sessionID: session.id })
       const parts = yield* services.prompts.resolvePromptParts(row.prompt, { agent: row.agent })
       yield* services.prompts
         .prompt({
