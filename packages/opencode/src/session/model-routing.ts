@@ -213,6 +213,7 @@ type Candidate = {
   thinkingSupported: boolean
   gatewayTps?: number
   inferencePending: boolean
+  performanceUnknown: boolean
 }
 
 type RejectKind = "blocked" | "invalid"
@@ -512,16 +513,22 @@ function evaluate(
   const suspectedSlow = h.suspectedSlow === true || h.performanceSlow === true
   const baseTier = h.availability === "available" ? (h.healthConfidence === "high" && fresh ? 0 : 1) : 2
   const localHealthValid = h.localHealthValid ?? (h.availability !== "unknown" && h.healthConfidence !== "low")
-  const localGood =
-    localHealthValid &&
-    h.performanceFresh &&
-    h.availability === "available" &&
-    (h.speedGrade === "fast" || h.speedGrade === "medium")
+  const localPerformanceValid = h.performanceFresh === true && h.speedGrade !== undefined
+  const localPerformanceGood =
+    localPerformanceValid && (h.speedGrade === "fast" || h.speedGrade === "medium")
+  const localPerformanceSlow = localPerformanceValid && h.speedGrade === "slow"
+  const gatewayPerformanceValid = h.gatewaySpeedValid === true && h.gatewaySpeedGrade !== undefined
+  const gatewayPerformanceGood =
+    gatewayPerformanceValid && (h.gatewaySpeedGrade === "fast" || h.gatewaySpeedGrade === "medium")
+  const gatewayPerformanceSlow = gatewayPerformanceValid && h.gatewaySpeedGrade === "slow"
+  const performanceUnknown = !localPerformanceValid && !gatewayPerformanceValid
+  const localGood = localHealthValid && h.availability === "available" && localPerformanceGood
   const gatewayGood =
-    !localHealthValid &&
+    !localPerformanceValid &&
     h.gatewayHealthValid === true &&
     h.availability === "available" &&
-    (h.gatewaySpeedGrade === "fast" || h.gatewaySpeedGrade === "medium")
+    gatewayPerformanceGood
+  const knownSlow = localPerformanceValid ? localPerformanceSlow : gatewayPerformanceSlow
   const tier = tiered
     ? localGood
       ? 0
@@ -529,7 +536,13 @@ function evaluate(
         ? 1
         : h.availability === "unknown"
           ? 2
-          : 3
+          : performanceUnknown
+            ? 2
+            : h.availability === "busy"
+              ? 3
+              : knownSlow
+                ? 3
+                : 2
     : suspectedSlow && baseTier === 0
       ? 1
       : baseTier
@@ -556,6 +569,7 @@ function evaluate(
       thinkingSupported,
       gatewayTps: h.gatewayTps,
       inferencePending: h.inference?.pendingVerification === true,
+      performanceUnknown,
     },
   }
 }
@@ -823,7 +837,19 @@ function sortPool(
     }
   }
   if (current) return result
-  if (tiered) return result
+  if (tiered) {
+    // Cold-start performance-unknown models get a stable per-session hash
+    // instead of permanently favoring the first model key. Once selected, the
+    // session affinity keeps the choice; no per-message rotation is introduced.
+    if (attempted.size === 0 && req.seed && result[0]?.tier === 2) {
+      const unknown = result.filter((item) => item.tier === 2 && item.performanceUnknown)
+      if (unknown.length > 1) {
+        const chosen = pick(unknown, req.seed, result[0])
+        return [chosen, ...result.filter((item) => item.key !== chosen.key)]
+      }
+    }
+    return result
+  }
   return explore(result, req.seed, attempted.size === 0, kind, req.inputTokens, req.variant)
 }
 

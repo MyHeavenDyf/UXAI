@@ -130,7 +130,7 @@ export const Info = Schema.Struct({
         description: "Gateway data older than this is reference/history only (default: 1800000)",
       }),
       max_window_ms: Schema.optional(PositiveInt).annotate({
-        description: "Maximum gateway statistics window length in milliseconds (default: 3600000)",
+        description: "Maximum gateway statistics window length in milliseconds (default: 90000000, covers a 24h window)",
       }),
       success_healthy: Schema.optional(
         Schema.Number.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(100)),

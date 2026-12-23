@@ -76,13 +76,13 @@ describe("Ascend endpoint identification", () => {
 })
 
 describe("Ascend summary parsing", () => {
-  test("uses per-model fields and the latest recent series point, never summary", () => {
+  test("normalizes Unix-second timestamps to epoch ms and uses per-model fields", () => {
     const parsed = parseAscendSummary({
       success: true,
       data: {
         summary: { avg_latency_ms: 99999, success_rate: 1, avg_tps: 1 },
-        window_start: 100,
-        window_end: 200,
+        window_start: 1797904800,
+        window_end: 1797988249,
         models: [
           {
             model_name: "deepseek-v4.1-flash",
@@ -90,15 +90,15 @@ describe("Ascend summary parsing", () => {
             success_rate: 99.95,
             avg_tps: 55.71,
             recent_success_series: [
-              { ts: 200, success_rate: 99.5 },
-              { ts: 100, success_rate: 99.99 },
+              { ts: 1797988249, success_rate: 99.5 },
+              { ts: 1797904800, success_rate: 99.99 },
             ],
           },
         ],
       },
     })
-    expect(parsed.windowStart).toBe(100)
-    expect(parsed.windowEnd).toBe(200)
+    expect(parsed.windowStart).toBe(1797904800000)
+    expect(parsed.windowEnd).toBe(1797988249000)
     expect(parsed.models.get("deepseek-v4.1-flash")).toEqual({
       modelName: "deepseek-v4.1-flash",
       avgLatencyMs: 25207,
@@ -106,14 +106,30 @@ describe("Ascend summary parsing", () => {
       avgTps: 55.71,
       recentSuccessRate: 99.5,
       recentSuccessSeries: [
-        { at: 100, successRate: 99.99 },
-        { at: 200, successRate: 99.5 },
+        { at: 1797904800000, successRate: 99.99 },
+        { at: 1797988249000, successRate: 99.5 },
       ],
       sampleCount: undefined,
       successSampleCount: undefined,
       tpsSampleCount: undefined,
     })
     expect(parsed.models.get("deepseek-v4.1-flash")?.successRate).not.toBe(1)
+  })
+
+  test("normalizes a fresh real Unix-second window without shifting it into the past", () => {
+    const now = Date.now()
+    const endSeconds = Math.floor(now / 1000)
+    const parsed = parseAscendSummary({
+      success: true,
+      data: {
+        window_start: endSeconds - 300,
+        window_end: endSeconds,
+        models: [{ model_name: "glm", avg_tps: 50, success_rate: 99, sample_count: 100 }],
+      },
+    })
+    expect(parsed.windowStart).toBe((endSeconds - 300) * 1000)
+    expect(parsed.windowEnd).toBe(endSeconds * 1000)
+    expect(now - parsed.windowEnd!).toBeLessThan(1_000)
   })
 
   test("rejects an explicit success=false response", () => {

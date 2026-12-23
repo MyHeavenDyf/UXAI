@@ -50,6 +50,13 @@ export interface AscendSummary {
   models: Map<string, AscendSummaryModel>
 }
 
+export interface AscendCollectorStatus {
+  lastAttemptAt?: number
+  lastSuccessAt?: number
+  lastFailureAt?: number
+  lastError?: string
+}
+
 export interface AscendCollector {
   start(): void
   stop(): void
@@ -59,6 +66,7 @@ export interface AscendCollector {
   reconfigure(): void
   /** Whether a next collection timer is currently scheduled. */
   scheduled(): boolean
+  status(): AscendCollectorStatus
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -66,12 +74,17 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>
 }
 
-function finiteNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined
-}
-
 function nonNegativeNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+const EPOCH_MS_THRESHOLD = 1_000_000_000_000
+
+/** Summary API timestamps are Unix seconds; internal ModelStatus timestamps are epoch ms. */
+function epochMs(value: unknown): number | undefined {
+  const parsed = nonNegativeNumber(value)
+  if (parsed === undefined) return undefined
+  return parsed > 0 && parsed < EPOCH_MS_THRESHOLD ? parsed * 1000 : parsed
 }
 
 function percentageNumber(value: unknown): number | undefined {
@@ -137,7 +150,7 @@ function successSeries(value: unknown): AscendSuccessPoint[] {
     const point = record(item)
     if (!point) return []
     const rate = percentageNumber(point.success_rate)
-    const at = finiteNumber(point.ts)
+    const at = epochMs(point.ts)
     if (rate === undefined || at === undefined) return []
     const sampleCount = nonNegativeInteger(point.sample_count)
     return [sampleCount === undefined ? { at, successRate: rate } : { at, successRate: rate, sampleCount }]
@@ -173,8 +186,8 @@ export function parseAscendSummary(payload: unknown): AscendSummary {
     })
   }
   return {
-    windowStart: finiteNumber(data.window_start),
-    windowEnd: finiteNumber(data.window_end),
+    windowStart: epochMs(data.window_start),
+    windowEnd: epochMs(data.window_end),
     models,
   }
 }
@@ -351,6 +364,7 @@ export async function collectAscend(input: {
   fetchImpl?: FetchLike
   now?: () => number
   signal?: AbortSignal
+  onFailure?: (failure: { origins: string[]; error: string }) => void
 }): Promise<Map<string, AscendGatewayEvidence>> {
   const result = new Map<string, AscendGatewayEvidence>()
   const targets = ascendTargets(input.targets, input.config)
@@ -383,11 +397,16 @@ export async function collectAscend(input: {
         }
       } catch (error) {
         if (!input.signal?.aborted) {
+          const origins = [
+            ...new Set(group.targets.map((target) => originOf(target.endpointUrl) ?? target.endpointUrl)),
+          ]
+          const message = Redact.text(String(error)) ?? "Ascend summary batch failed"
           log.warn("ascend summary batch failed", {
-            origins: [...new Set(group.targets.map((target) => originOf(target.endpointUrl) ?? target.endpointUrl))],
-            error: Redact.text(String(error)),
+            origins,
+            error: message,
             models: batch,
           })
+          input.onFailure?.({ origins, error: message })
         }
       }
     }
@@ -430,6 +449,11 @@ export function createCollector(options: {
   let running: Promise<void> | undefined
   let pending = false
   let generation = 0
+  let lastAttemptAt: number | undefined
+  let lastSuccessAt: number | undefined
+  let lastFailureAt: number | undefined
+  let lastError: string | undefined
+  const clock = options.now ?? Date.now
 
   const config = () => ModelStatus.peek(ctx.directory)?.config.ascend ?? ModelStatusConfig.resolve(undefined).ascend
 
@@ -460,9 +484,15 @@ export function createCollector(options: {
     const runGeneration = generation
     const settings = config()
     if (!configured(settings)) return
+    lastAttemptAt = clock()
+    let hadFailure = false
     const targets = await options.listTargets().catch((error) => {
       if (runGeneration === generation && !stopped) {
-        log.warn("ascend target resolution failed", { error: Redact.text(String(error)) })
+        const message = Redact.text(String(error)) ?? "Ascend target resolution failed"
+        hadFailure = true
+        lastFailureAt = clock()
+        lastError = message
+        log.warn("ascend target resolution failed", { error: message })
       }
       return [] as ProbeTarget[]
     })
@@ -480,9 +510,18 @@ export function createCollector(options: {
         fetchImpl: options.fetchImpl,
         now: options.now,
         signal: controller.signal,
+        onFailure: ({ error }) => {
+          hadFailure = true
+          lastFailureAt = clock()
+          lastError = error
+        },
       }).catch((error) => {
         if (!controller.signal.aborted && runGeneration === generation && !stopped) {
-          log.warn("ascend collection failed", { error: Redact.text(String(error)) })
+          const message = Redact.text(String(error)) ?? "Ascend collection failed"
+          hadFailure = true
+          lastFailureAt = clock()
+          lastError = message
+          log.warn("ascend collection failed", { error: message })
         }
         return undefined
       })
@@ -491,6 +530,10 @@ export function createCollector(options: {
       // underlying request returns late.
       if (!evidence || stopped || controller.signal.aborted || runGeneration !== generation) return
       for (const [modelKey, value] of evidence) ModelStatus.applyGatewayEvidence(modelKey, value, ctx)
+      if (!hadFailure) {
+        lastSuccessAt = clock()
+        lastError = undefined
+      }
     } finally {
       if (current === controller) current = undefined
     }
@@ -576,7 +619,15 @@ export function createCollector(options: {
     void startLoop()
   }
 
-  return { start, stop, refresh, invalidate, reconfigure, scheduled: () => timer !== undefined }
+  return {
+    start,
+    stop,
+    refresh,
+    invalidate,
+    reconfigure,
+    scheduled: () => timer !== undefined,
+    status: () => ({ lastAttemptAt, lastSuccessAt, lastFailureAt, lastError }),
+  }
 }
 
 export function setCollector(directory: string, collector: AscendCollector): void {

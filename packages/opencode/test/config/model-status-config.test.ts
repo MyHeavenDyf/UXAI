@@ -75,6 +75,7 @@ describe("config.model_status.ascend", () => {
     const defaults = ModelStatusConfig.resolve(undefined)
     expect(defaults.ascend.freshTtlMs).toBe(15 * 60_000)
     expect(defaults.ascend.referenceTtlMs).toBe(30 * 60_000)
+    expect(defaults.ascend.maxWindowMs).toBe(25 * 60 * 60_000)
     expect(defaults.ascend.successHealthy).toBe(98)
     expect(defaults.ascend.successRisk).toBe(80)
   })

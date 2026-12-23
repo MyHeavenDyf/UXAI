@@ -182,4 +182,80 @@ describe("ModelStatus Ascend gateway evidence", () => {
     })
   })
 
+  test("a fresh 24h window stays fresh while fetchedAt age drives stale and expired degradation", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      const now = Date.now()
+      const day = 23 * 60 * 60_000
+
+      ModelStatus.applyGatewayEvidence(KEY, {
+        ...evidence,
+        fetchedAt: now,
+        windowStart: now - day,
+        windowEnd: now,
+      })
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+      expect(ModelStatus.get(KEY)?.gateway?.speedGrade).toBe("medium")
+
+      const staleAt = now - 20 * 60_000
+      ModelStatus.applyGatewayEvidence(KEY, {
+        ...evidence,
+        fetchedAt: staleAt,
+        windowStart: staleAt - day,
+        windowEnd: staleAt,
+      })
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
+      expect(ModelStatus.get(KEY)?.gateway?.confidence).toBe("low")
+      expect(ModelStatus.routingSnapshot(KEY).gatewayHealthValid).toBe(false)
+
+      const expiredAt = now - 40 * 60_000
+      ModelStatus.applyGatewayEvidence(KEY, {
+        ...evidence,
+        fetchedAt: expiredAt,
+        windowStart: expiredAt - day,
+        windowEnd: expiredAt,
+      })
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
+      expect(ModelStatus.get(KEY)?.gateway?.confidence).toBe("unknown")
+      expect(ModelStatus.get(KEY)?.gateway?.speedGrade).toBeUndefined()
+    })
+  })
+
+  test("two consecutive weak recent buckets turn a healthy model yellow, but one bucket does not", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      const now = Date.now()
+      const base = {
+        ...evidence,
+        fetchedAt: now,
+        windowStart: now - 10 * 60_000,
+        windowEnd: now,
+        successRate: 99,
+      }
+
+      ModelStatus.applyGatewayEvidence(KEY, {
+        ...base,
+        recentSuccessSeries: [{ at: now - 60_000, successRate: 90 }],
+      })
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+
+      ModelStatus.applyGatewayEvidence(KEY, {
+        ...base,
+        recentSuccessSeries: undefined,
+        recentSuccessRate: 50,
+      })
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+
+      ModelStatus.applyGatewayEvidence(KEY, {
+        ...base,
+        recentSuccessSeries: [
+          { at: now - 120_000, successRate: 90 },
+          { at: now - 60_000, successRate: 92 },
+        ],
+      })
+      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+      expect(ModelStatus.get(KEY)?.gateway?.reasonCodes).toContain("ASCEND_RECENT_DEGRADED")
+    })
+  })
+
 })

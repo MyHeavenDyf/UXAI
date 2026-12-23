@@ -8,6 +8,7 @@ export const ASCEND_REASON = {
   mappingMissing: "MODEL_NAME_MAPPING_MISSING",
   windowMissing: "ASCEND_METRICS_WINDOW_MISSING",
   invalidWindow: "ASCEND_METRICS_WINDOW_INVALID",
+  recentDegraded: "ASCEND_RECENT_DEGRADED",
 } as const
 
 export type AscendTpsGrade = "fast" | "medium" | "slow"
@@ -160,7 +161,7 @@ export const DEFAULTS = {
     minSamples: 20,
     freshTtlMs: 15 * 60_000,
     referenceTtlMs: 30 * 60_000,
-    maxWindowMs: 60 * 60_000,
+    maxWindowMs: 25 * 60 * 60_000,
     successHealthy: 98,
     successRisk: 80,
     tpsFast: 60,

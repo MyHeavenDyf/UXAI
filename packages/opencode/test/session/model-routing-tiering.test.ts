@@ -54,6 +54,30 @@ const gatewayGood: ModelRouting.Health = {
   gatewayTps: 80,
   healthSource: "gateway",
 }
+const localHealthGatewayGood: ModelRouting.Health = {
+  ...gatewayGood,
+  localHealthValid: true,
+  healthSource: "local",
+  speedGrade: undefined,
+  performanceFresh: false,
+  performanceSource: "gateway",
+}
+const healthNoPerformance: ModelRouting.Health = {
+  ...base,
+  performanceFresh: false,
+  ttftMs: null,
+  tokensPerSecond: null,
+  sampleCount: 0,
+  performanceConfidence: "unknown",
+  performanceSource: "none",
+  speedGrade: undefined,
+  localHealthValid: true,
+  gatewayHealthValid: false,
+  gatewaySpeedValid: false,
+  gatewaySpeedGrade: undefined,
+  gatewayTps: undefined,
+  healthSource: "local",
+}
 const unknown: ModelRouting.Health = {
   ...base,
   availability: "unknown",
@@ -143,5 +167,49 @@ describe("Auto evidence tiering", () => {
 
   test("tiered selection moves away from a known-slow current model", () => {
     expect(rank({ a: localGood, b: slow }, tiered, "openai::b")[0]?.model.id).toBe(ModelID.make("a"))
+  })
+
+  test("local health without local performance allows gateway performance to fill the gap", () => {
+    const result = rank({ a: localGood, b: localHealthGatewayGood, c: unknown, d: slow })
+    expect(result.map((item) => item.model.id)).toEqual([
+      ModelID.make("a"),
+      ModelID.make("b"),
+      ModelID.make("c"),
+      ModelID.make("d"),
+    ])
+  })
+
+  test("health green with no performance data is performance-unknown, not known slow", () => {
+    const result = rank({ a: healthNoPerformance, b: slow, c: unavailable, d: unavailable })
+    expect(result[0]?.model.id).toBe(ModelID.make("a"))
+    expect(result[0]?.tier).toBe(2)
+  })
+
+  test("yellow health without performance data stays performance-unknown rather than slow", () => {
+    const yellowNoPerformance: ModelRouting.Health = {
+      ...healthNoPerformance,
+      availability: "busy",
+      reasonCode: "PROVIDER_ERROR_TRANSIENT",
+    }
+    const result = rank({ a: yellowNoPerformance, b: slow, c: unavailable, d: unavailable })
+    expect(result[0]?.model.id).toBe(ModelID.make("a"))
+    expect(result[0]?.tier).toBe(2)
+  })
+
+  test("cold-start performance-unknown selection is stable per session and distributed across sessions", () => {
+    const allUnknown: Record<string, ModelRouting.Health> = { a: unknown, b: unknown, c: unknown, d: unknown }
+    const run = (seed: string) =>
+      ModelRouting.rank(
+        models,
+        { ...req, seed },
+        (key) => allUnknown[key.slice(key.lastIndexOf("::") + 2)],
+        new Set(),
+        undefined,
+        undefined,
+        tiered,
+      )[0]?.model.id
+    expect(run("ses-stable")).toBe(run("ses-stable"))
+    const seen = new Set(Array.from({ length: 32 }, (_, index) => run(`ses-${index}`)))
+    expect(seen.size).toBeGreaterThan(1)
   })
 })

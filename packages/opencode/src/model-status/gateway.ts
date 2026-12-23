@@ -36,6 +36,26 @@ function futureWindow(evidence: AscendGatewayEvidence, now: number): boolean {
   return evidence.windowEnd !== undefined && evidence.windowEnd - now > FUTURE_TOLERANCE_MS
 }
 
+function recentSeries(evidence: AscendGatewayEvidence) {
+  const series = evidence.recentSuccessSeries
+  if (series?.length) return [...series].sort((a, b) => a.at - b.at)
+  if (evidence.recentSuccessRate !== undefined) {
+    return [{ at: evidence.windowEnd ?? evidence.fetchedAt, successRate: evidence.recentSuccessRate }]
+  }
+  return []
+}
+
+/**
+ * Recent stability is a coarse, explainable signal: two consecutive buckets
+ * below the healthy threshold degrade a green model to yellow. One anomalous
+ * bucket is never enough, and the series never escalates a model to red.
+ */
+export function recentDegraded(evidence: AscendGatewayEvidence, config: AscendConfig): boolean {
+  const series = recentSeries(evidence)
+  if (series.length < 2) return false
+  return series.slice(-2).every((point) => point.successRate < config.successHealthy)
+}
+
 /**
  * Re-evaluate freshness and credibility at read time. Gateway snapshots are
  * cached, so an old fresh-looking object must never keep a strong conclusion.
@@ -48,22 +68,17 @@ export function gatewayWithFreshness(
   if (!evidence) return undefined
   const reasons = new Set(evidence.reasonCodes ?? [])
   const fetchedAge = now - evidence.fetchedAt
-  const endAge = evidence.windowEnd === undefined ? undefined : now - evidence.windowEnd
   const missingWindow = evidence.windowStart === undefined || evidence.windowEnd === undefined
   const invalid = windowInvalid(evidence, config) || futureWindow(evidence, now)
-  const expired =
-    invalid ||
-    (endAge !== undefined && endAge > config.referenceTtlMs) ||
-    (Number.isFinite(fetchedAge) && fetchedAge > config.referenceTtlMs)
-  const stale =
-    !expired &&
-    (missingWindow ||
-      (endAge !== undefined && endAge > config.freshTtlMs) ||
-      (Number.isFinite(fetchedAge) && fetchedAge > config.freshTtlMs))
+  // windowEnd describes the gateway's statistics window (which may be 24h).
+  // Snapshot freshness is the client's fetchedAt, not the end of that window.
+  const expired = invalid || (Number.isFinite(fetchedAge) && fetchedAge > config.referenceTtlMs)
+  const stale = !expired && Number.isFinite(fetchedAge) && fetchedAge > config.freshTtlMs
 
   if (missingWindow) reasons.add(ASCEND_REASON.windowMissing)
   if (invalid) reasons.add(ASCEND_REASON.invalidWindow)
   if (stale || expired) reasons.add(ASCEND_REASON.stale)
+  if (recentDegraded(evidence, config)) reasons.add(ASCEND_REASON.recentDegraded)
 
   const confidence = expired ? "unknown" : stale ? (evidence.confidence === "unknown" ? "unknown" : "low") : evidence.confidence
   const next = {
@@ -96,7 +111,6 @@ export function gatewayHealthState(
   if (evidence.windowStart === undefined || evidence.windowEnd === undefined) return undefined
   if (evidence.windowStart > evidence.windowEnd) return undefined
   if (evidence.windowEnd - evidence.windowStart > config.maxWindowMs) return undefined
-  if (now - evidence.windowEnd > config.freshTtlMs) return undefined
   if (now - evidence.fetchedAt > config.freshTtlMs) return undefined
   if (futureWindow(evidence, now)) return undefined
 
@@ -104,6 +118,15 @@ export function gatewayHealthState(
   if (samples === undefined || !Number.isInteger(samples) || samples < config.minSamples) return undefined
 
   if (evidence.successRate >= config.successHealthy) {
+    if (recentDegraded(evidence, config)) {
+      return {
+        availability: "busy",
+        reasonCode: "PROVIDER_ERROR_TRANSIENT",
+        confidence: "high",
+        checkedAt: evidence.windowEnd,
+        source: "gateway",
+      }
+    }
     return {
       availability: "available",
       reasonCode: "IDLE",
