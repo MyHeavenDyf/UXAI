@@ -174,7 +174,7 @@ export const SettingsModels: Component = () => {
         </Show>
       </div>
       <Show when={routing()?.enabled !== false}>
-        <div class="flex flex-col gap-3 py-4">
+        <div hidden class="flex flex-col gap-3 py-4">
           <Switch
             checked={routing()?.failoverEnabled !== false}
             disabled={saving()}
