@@ -33,8 +33,8 @@ export type LoginSessionDeps = {
   fetchSnapshot: (scope: string | undefined) => Promise<{ enabled: boolean; models: readonly ReauthPolicyStatus[] }>
   probeHealth: (providerIDs: string[], scope: string | undefined) => Promise<void>
   onOpenLogin: () => void
-  onWarning: (message: string) => void
-  onLoginDeadline: (deadline: number | undefined) => void
+  onWarning: (message: string, providerName?: string) => void
+  onLoginDeadline: (deadline: number | undefined, providerName?: string) => void
   warn: (message: string, error?: unknown) => void
   pollMs: number
   pollJitter?: () => number
@@ -62,6 +62,7 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
   let deadlineCheckTimer: ReturnType<typeof setInterval> | undefined
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined
   let deadline: number | undefined
+  let deadlineProvider: string | undefined
   let activeLoginTimestamp: number | undefined
   let warningSent = false
   let loginDeadlinePending = false
@@ -94,6 +95,7 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
     if (deadlineTimer !== undefined) timers.clearTimeout(deadlineTimer)
     deadlineTimer = undefined
     deadline = undefined
+    deadlineProvider = undefined
     activeLoginTimestamp = undefined
     warningSent = false
     loginDeadlinePending = false
@@ -106,7 +108,7 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
     if (remaining <= 0) return expire()
     if (remaining <= deps.warningMs && !warningSent) {
       warningSent = true
-      deps.onWarning("登录即将到期，请尽快重新登录")
+      deps.onWarning("登录即将到期，请尽快重新登录", deadlineProvider)
     }
   }
   const expire = (reason = "expired") => {
@@ -137,19 +139,21 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
     const restored = reauthDeadline(loginTimestamp, cached.durationMs)
     if (restored === undefined) return
     deadline = restored
+    deadlineProvider = cached.providerName
     warningSent = false
     scheduleDeadline()
   }
   const notifyLoginDeadline = () => {
     if (!loginDeadlinePending) return
     loginDeadlinePending = false
-    deps.onLoginDeadline(deadline)
+    deps.onLoginDeadline(deadline, deadlineProvider)
   }
   const applyPolicy = (result: ReauthPolicyResult, loginTimestamp: number) => {
     lastPolicyKind = result.kind
     if (result.kind === "confirmed") {
       const computed = reauthDeadline(loginTimestamp, result.durationMs)
       if (computed === undefined) return
+      deadlineProvider = result.providerName
       if (computed !== deadline) {
         deadline = computed
         warningSent = false
@@ -161,12 +165,14 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
           identity,
           loginTimestamp,
           durationMs: result.durationMs,
+          providerName: result.providerName,
           confirmedAt: timers.now(),
         })
       }
     } else if (result.kind === "disabled") {
       if (deadline !== undefined) warningSent = false
       deadline = undefined
+      deadlineProvider = undefined
       scheduleDeadline()
       clearReauthPolicyCache(deps.storage)
     }

@@ -201,8 +201,11 @@ export function LoginController() {
       fetchSnapshot,
       probeHealth,
       onOpenLogin: () => setLoginPending(true),
-      onWarning: (message) => showToast({ title: message }),
-      onLoginDeadline: (deadline) => showToast({
+      onWarning: (message, providerName) => showToast({
+        title: message,
+        description: providerName ? `期限由提供商「${providerName}」的重登配置决定` : undefined,
+      }),
+      onLoginDeadline: (deadline, providerName) => showToast({
         variant: "success",
         title: "登录成功",
         description: deadline === undefined
@@ -214,9 +217,8 @@ export function LoginController() {
               hour: "2-digit",
               minute: "2-digit",
               second: "2-digit",
-              fractionalSecondDigits: 3,
               hour12: false,
-            })}`,
+            })}${providerName ? `（由提供商「${providerName}」的重登配置决定）` : ""}`,
       }),
       warn: (message, error) => console.warn(message, error),
       pollMs: 60_000,

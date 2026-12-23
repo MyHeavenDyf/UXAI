@@ -25,6 +25,10 @@ test("excludes providers whose models are all grey, including missing statuses",
 })
 
 test("takes the shortest eligible duration", () => {
+  expect(reauthPolicy({ ...catalog, a: { ...catalog.a, name: "Octo" } }, [
+    availableA,
+    { ...unknownB, availability: "available" },
+  ])).toEqual({ kind: "confirmed", durationMs: 24, providerName: "Octo" })
   expect(reauthDurationMs(catalog, [
     availableA,
     { providerId: "b", modelId: "first", availability: "unavailable", reasonCode: "PROVIDER_UNAVAILABLE" },
@@ -75,7 +79,7 @@ test("distinguishes missing health evidence from authoritative cancellation", ()
   expect(reauthPolicy(catalog, [
     { providerId: "a", modelId: "first", availability: "available" },
     { providerId: "b", modelId: "first", availability: "unknown" },
-  ])).toEqual({ kind: "confirmed", durationMs: 24 })
+  ])).toEqual({ kind: "confirmed", durationMs: 24, providerName: "a" })
   expect(reauthPolicy(catalog, [
     { providerId: "a", modelId: "first", availability: "unavailable", reasonCode: "AUTH_FAILED" },
     { providerId: "b", modelId: "first", availability: "unknown" },
@@ -87,9 +91,9 @@ test("confirms, shortens and extends the remote policy", () => {
     reauthPolicy({ p: { reauth_after_ms: durationMs, models: { first: {} } } }, [
       { providerId: "p", modelId: "first", availability: "available" },
     ])
-  expect(available(24)).toEqual({ kind: "confirmed", durationMs: 24 })
-  expect(available(12)).toEqual({ kind: "confirmed", durationMs: 12 })
-  expect(available(72)).toEqual({ kind: "confirmed", durationMs: 72 })
+  expect(available(24)).toEqual({ kind: "confirmed", durationMs: 24, providerName: "p" })
+  expect(available(12)).toEqual({ kind: "confirmed", durationMs: 12, providerName: "p" })
+  expect(available(72)).toEqual({ kind: "confirmed", durationMs: 72, providerName: "p" })
   expect(reauthDeadline(100, 12)).toBe(112)
 })
 
@@ -112,11 +116,12 @@ test("restores a confirmed deadline only for the same login identity/session", (
     setItem: (key: string, value: string) => void values.set(key, value),
     removeItem: (key: string) => void values.delete(key),
   }
-  writeReauthPolicyCache(storage, { identity: "user-a", loginTimestamp: 1000, durationMs: 1_234, confirmedAt: 1500 })
+  writeReauthPolicyCache(storage, { identity: "user-a", loginTimestamp: 1000, durationMs: 1_234, providerName: "Octo", confirmedAt: 1500 })
   expect(readReauthPolicyCache(storage, "user-a", 1000)).toEqual({
     identity: "user-a",
     loginTimestamp: 1000,
     durationMs: 1_234,
+    providerName: "Octo",
     confirmedAt: 1500,
   })
   // token renewal keeps the original loginTimestamp, so the same cache still applies

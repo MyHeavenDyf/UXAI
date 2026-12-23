@@ -107,7 +107,7 @@ function createHarness(options: HarnessOptions = {}) {
     url: "http://models.test/api.json",
   }
   const catalog: ApiModels = options.catalog ?? {
-    p: { reauth_after_ms: 86_400_000, models: { m: { id: "m" } } },
+    p: { name: "Octo", reauth_after_ms: 86_400_000, models: { m: { id: "m" } } },
   }
   let snapshot = options.snapshot ?? {
     enabled: true,
@@ -121,7 +121,8 @@ function createHarness(options: HarnessOptions = {}) {
   const refreshCalls: string[] = []
   const snapshotScopes: Array<string | undefined> = []
   const probeScopes: Array<string | undefined> = []
-  const loginDeadlines: Array<number | undefined> = []
+  const loginDeadlines: Array<{ deadline?: number; providerName?: string }> = []
+  const warnings: Array<string | undefined> = []
   let clears = 0
   let opens = 0
   let tokenUpdates: string[] = []
@@ -166,8 +167,8 @@ function createHarness(options: HarnessOptions = {}) {
     onOpenLogin: () => {
       opens++
     },
-    onWarning: () => {},
-    onLoginDeadline: (deadline) => { loginDeadlines.push(deadline) },
+    onWarning: (_message, providerName) => { warnings.push(providerName) },
+    onLoginDeadline: (deadline, providerName) => { loginDeadlines.push({ deadline, providerName }) },
     warn: () => {},
     pollMs: options.pollMs ?? 60_000,
     pollJitter: () => 1,
@@ -188,6 +189,7 @@ function createHarness(options: HarnessOptions = {}) {
     snapshotScopes,
     probeScopes,
     loginDeadlines,
+    warnings,
     get clears() {
       return clears
     },
@@ -240,21 +242,24 @@ test("announces the confirmed deadline once per login, not on startup or each po
 
   harness.setSnapshot({ enabled: true, models: [available] })
   await harness.timers.advance(5_000)
-  expect(harness.loginDeadlines).toEqual([86_402_000])
+  expect(harness.loginDeadlines).toEqual([{ deadline: 86_402_000, providerName: "Octo" }])
   await harness.timers.advance(5_000)
-  expect(harness.loginDeadlines).toEqual([86_402_000])
+  expect(harness.loginDeadlines).toEqual([{ deadline: 86_402_000, providerName: "Octo" }])
 
   harness.state.timestamp = "11000"
   harness.controller.startCheck(false, true)
   await harness.timers.flush()
-  expect(harness.loginDeadlines).toEqual([86_402_000, 86_411_000])
+  expect(harness.loginDeadlines).toEqual([
+    { deadline: 86_402_000, providerName: "Octo" },
+    { deadline: 86_411_000, providerName: "Octo" },
+  ])
 })
 
 test("announces that no fixed deadline is set when the catalog has no policy", async () => {
   const harness = started({ catalog: {} })
   harness.controller.startCheck(false, true)
   await harness.timers.flush()
-  expect(harness.loginDeadlines).toEqual([undefined])
+  expect(harness.loginDeadlines).toEqual([{ deadline: undefined, providerName: undefined }])
 })
 
 test("directory switch does not drop a loginRequired result from the pending startup check", async () => {
@@ -393,6 +398,7 @@ test("disabled health checks never trigger active probes and keep the confirmed 
   await harness.timers.flush()
   expect(harness.probeScopes).toHaveLength(0)
   expect(harness.storage.getItem("octo.reauthPolicy")).not.toBeNull()
+  expect(harness.warnings).toEqual(["p"])
 
   harness.setSnapshot({ enabled: false, models: [] })
   harness.setDirectory("dir-b")

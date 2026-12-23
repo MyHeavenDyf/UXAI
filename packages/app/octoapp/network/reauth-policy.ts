@@ -11,7 +11,7 @@ export type ReauthPolicyStatus = {
 }
 
 export type ReauthPolicyResult =
-  | { kind: "confirmed"; durationMs: number }
+  | { kind: "confirmed"; durationMs: number; providerName: string }
   | { kind: "disabled" }
   | { kind: "unknown" }
 
@@ -43,7 +43,8 @@ export function reauthPolicy(
   const providers = Object.entries(catalog).flatMap(([id, provider]) => {
     const durationMs = provider?.reauth_after_ms
     if (!provider || !isValidDurationMs(durationMs)) return []
-    return [{ id, durationMs, models: providerModels(provider) }]
+    const providerName = (typeof provider.name === "string" && provider.name.trim()) || id
+    return [{ id, durationMs, providerName, models: providerModels(provider) }]
   })
   if (!providers.length) return DISABLED
   // A temporarily disabled health check cannot prove availability either way.
@@ -73,8 +74,10 @@ export function reauthPolicy(
     }
     return "eligible" as const
   })
-  const durationMs = providers.flatMap((provider, index) => (outcomes[index] === "eligible" ? [provider.durationMs] : []))
-  if (durationMs.length) return { kind: "confirmed", durationMs: Math.min(...durationMs) }
+  const shortest = providers.reduce<(typeof providers)[number] | undefined>((best, provider, index) =>
+    outcomes[index] === "eligible" && (!best || provider.durationMs < best.durationMs) ? provider : best,
+  undefined)
+  if (shortest) return { kind: "confirmed", durationMs: shortest.durationMs, providerName: shortest.providerName }
   if (outcomes.includes("unknown")) return UNKNOWN
   return DISABLED
 }
@@ -95,6 +98,7 @@ export type ReauthPolicyCache = {
   identity: string
   loginTimestamp: number
   durationMs: number
+  providerName?: string
   confirmedAt: number
 }
 
@@ -133,6 +137,7 @@ export function readReauthPolicyCache(
       identity: cache.identity,
       loginTimestamp: cache.loginTimestamp,
       durationMs: cache.durationMs,
+      ...(typeof cache.providerName === "string" && cache.providerName ? { providerName: cache.providerName } : {}),
       confirmedAt: cache.confirmedAt,
     }
   } catch {
