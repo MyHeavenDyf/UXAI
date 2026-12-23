@@ -299,6 +299,42 @@ export function healthAccepted(h: Health) {
   )
 }
 
+const RETRY_RELAXABLE_HEALTH_REASONS = new Set([
+  "IDLE",
+  "PROVIDER_BUSY",
+  "PROVIDER_RATE_LIMITED",
+  "PROVIDER_UNAVAILABLE",
+  "PROVIDER_ERROR_TRANSIENT",
+  "STREAM_INCOMPLETE",
+  "REQUEST_TIMEOUT",
+  "NETWORK_ERROR",
+  "STATUS_UNKNOWN",
+  "CHECKING",
+  "STATUS_STALE",
+  "LOCAL_SPEED_SLOW",
+  "LOCAL_INFLIGHT_SLOW",
+])
+
+/**
+ * Same-model retry may only relax health caused by the temporary failure that
+ * triggered this retry. Definitive auth/quota/access state, a live Retry-After
+ * window and any unknown non-temporary reason stay in force.
+ */
+export function relaxHealthForRetry(h: Health): Health {
+  if (h.retryAfterMs > 0) return h
+  if (h.reasonCode && !RETRY_RELAXABLE_HEALTH_REASONS.has(h.reasonCode)) return h
+  return {
+    ...h,
+    availability: "available",
+    reasonCode: undefined,
+    healthConfidence: "low",
+    performanceFresh: false,
+    performanceSlow: false,
+    suspectedSlow: false,
+    retryAfterMs: 0,
+  }
+}
+
 export function healthWaitable(h: Health) {
   return (
     h.availability === "unknown" &&
@@ -726,6 +762,7 @@ export const validate = (
   key: string,
   scope?: string,
   outputTokens?: number,
+  retry?: { ignoreHealth?: boolean },
 ) =>
   Effect.gen(function* () {
     if (cfg.modelRouting?.enabled === false || !provider.routingModels)
@@ -737,7 +774,13 @@ export const validate = (
     if (scope !== undefined && snapshot.scope !== scope) return yield* Effect.fail(new RoutingBlocked())
     const visible = new Set(candidates)
     const kind = speedKind(req.modalities)
-    const health = (itemKey: string) => ModelStatus.routingSnapshot(itemKey, ctx, kind)
+    const health = (itemKey: string) => {
+      const snapshot = ModelStatus.routingSnapshot(itemKey, ctx, kind)
+      if (!retry?.ignoreHealth || itemKey !== key) return snapshot
+      return relaxHealthForRetry(snapshot)
+    }
+    // Cooldown from other concurrent requests and the latest catalog/scope are
+    // never bypassed by same-model retry.
     const eligible = (itemKey: string) => ModelStatus.routingEligible(itemKey, ctx)
     const model = snapshot.models.find((item) => ModelKey.make(item.providerID, item.id) === key)
     if (!model) return yield* Effect.fail(new RoutingBlocked())
@@ -806,6 +849,7 @@ export function recoverable(error: unknown) {
     error instanceof LocalInterruption
   )
     return false
+  if (SessionRecovery.isDeterministicAssistantError(error)) return false
   const extracted = ModelStatusClassify.extract(error)
   if (extracted.aborted) return false
   const classification = ModelStatusClassify.classify(extracted)
@@ -1100,6 +1144,10 @@ export class Watchdog {
         this.assert()
         if (next.done) {
           this.settle()
+          // Auto 关闭了 processor 的外层重试；若 SDK 迭代器在没有 finish 事件的情况下
+          // 直接结束，必须在 Auto attempt 边界显式失败，才能进入统一的流不完整恢复判断。
+          if (!this.progress.finish && !this.ctrl.signal.aborted)
+            throw new Error("Response stream ended without a finish reason.")
           return
         }
         const event = next.value

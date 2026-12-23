@@ -1,4 +1,5 @@
 import { ModelStatusReason, type ReasonCode } from "./reason"
+import { ErrorBusiness } from "@opencode-ai/core/error-business"
 
 export interface ErrorInput {
   statusCode?: number
@@ -145,6 +146,19 @@ function extractCause(error: unknown, depth: number, seen: Set<object>): ErrorIn
     const statusCode = read(value, "statusCode")
     const responseBody = read(value, "responseBody")
     const code = read(value, "code")
+    // Only inspect this node's own structured fields; deeper causes are handled
+    // by the bounded recursive extract below and must not leak upward.
+    const signal = ErrorBusiness.extractErrorSignal({
+      code,
+      type: read(value, "type"),
+      message,
+      detail: read(value, "detail"),
+      responseBody,
+      responseHeaders: read(value, "responseHeaders"),
+      metadata: read(value, "metadata"),
+      data: data ? { ...data, cause: undefined } : undefined,
+    })
+    const structuredCode = typeof code === "string" ? code : signal.codes[0]
     return {
       name: typeof name === "string" ? name : undefined,
       message:
@@ -167,7 +181,7 @@ function extractCause(error: unknown, depth: number, seen: Set<object>): ErrorIn
             : undefined,
       responseHeaders: (read(value, "responseHeaders") ??
         (data ? read(data, "responseHeaders") : undefined)) as Record<string, string> | undefined,
-      code: typeof code === "string" ? code : typeof cause?.code === "string" ? cause.code : undefined,
+      code: typeof code === "string" ? code : typeof cause?.code === "string" ? cause.code : structuredCode,
       aborted: aborted || ABORT_NAMES.has(String(name)),
       ...(cause ? { cause } : {}),
     }
@@ -180,6 +194,45 @@ function explicit(input: ErrorInput, now: number): Classification | undefined {
   if (input.aborted || (input.name !== undefined && ABORT_NAMES.has(input.name))) return { kind: "ignore" }
 
   const message = `${input.message ?? ""} ${input.responseBody ?? ""}`
+  const business = ErrorBusiness.classifyBusinessError(input, { receivedAt: now })
+  // Status-only evidence stays with the conservative HTTP rules below. Explicit
+  // business codes or trusted business text win over a generic status.
+  if (business && (business.source === "code" || business.source === "text")) {
+    switch (business.reason) {
+      case "auth_key":
+      case "auth_login":
+        return { kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" }
+      case "quota":
+      case "daily_limit":
+      case "monthly_limit":
+        return { kind: "definitive", reasonCode: "QUOTA_EXHAUSTED", scope: "account" }
+      case "permission":
+      case "model_unavailable":
+      case "account_frozen":
+        return { kind: "definitive", reasonCode: "MODEL_ACCESS_DENIED", scope: "model" }
+      case "model_retired":
+        return { kind: "definitive", reasonCode: "MODEL_NOT_FOUND", scope: "model" }
+      case "minute_limit":
+      case "hourly_limit":
+      case "rate_limit":
+      case "concurrency_limit":
+        return {
+          kind: "rate_limited",
+          reasonCode: "PROVIDER_RATE_LIMITED",
+          retryAfterMs: business.signal.retryAfterMs ?? retryAfterMs(input.responseHeaders, now),
+        }
+      case "model_maintenance":
+      case "busy":
+        return { kind: "busy", reasonCode: "PROVIDER_BUSY" }
+      case "content":
+      case "context":
+      case "attachment":
+      case "capability":
+      case "invalid_request":
+      case "business":
+        return { kind: "unknown", reasonCode: "STATUS_UNKNOWN" }
+    }
+  }
   if (input.code && NETWORK_CODES.has(input.code)) return { kind: "network", reasonCode: "NETWORK_ERROR" }
   if (input.code && TIMEOUT_CODES.has(input.code)) return { kind: "timeout", reasonCode: "REQUEST_TIMEOUT" }
   if ((input.name && EMPTY_RESPONSE_NAMES.has(input.name)) || EMPTY_RESPONSE_MESSAGE.test(input.message ?? "")) {

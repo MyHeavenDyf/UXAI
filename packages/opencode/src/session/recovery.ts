@@ -1,5 +1,8 @@
 // 恢复决策的纯判断层：不读取时间、不写消息、不发请求，只回答“这次失败能不能自动重试”。
 // 手动与 Auto 的执行机制不同，但提交状态、取消状态和类别预算必须共享同一套语义。
+import { ModelStatusClassify } from "@/model-status/classify"
+import { ProviderError } from "@/provider/error"
+import { ErrorBusiness } from "@opencode-ai/core/error-business"
 export type ManualRecoveryDecision = {
   retry: boolean
   /** 需要写入 StreamIncomplete 诊断观测时返回恢复结果。 */
@@ -38,6 +41,13 @@ export * as SessionRecovery from "./recovery"
 
 const LOCAL_INTERRUPTION_MESSAGE = /模型目录已变更|模型凭证已变更|Auto 模型权限或配置已变更/
 
+function isLocalInterruptionMessage(error: unknown) {
+  if (!error || typeof error !== "object") return false
+  const value = error as { message?: unknown; data?: { message?: unknown } }
+  const message = typeof value.data?.message === "string" ? value.data.message : typeof value.message === "string" ? value.message : ""
+  return LOCAL_INTERRUPTION_MESSAGE.test(message)
+}
+
 type PartLike = {
   type?: unknown
   text?: unknown
@@ -57,6 +67,53 @@ export function isRecoverableAssistantError(error: unknown) {
     name === "APIError" ||
     name === "UnknownError"
   )
+}
+
+/** 权限、额度、内容安全、协议/客户端确定性错误：保留成果但禁止直接继续。 */
+export function isDeterministicAssistantError(error: unknown) {
+  if (!error || typeof error !== "object") return false
+  if (isLegacyLocalInterruption(error) || isLocalInterruptionMessage(error)) return false
+  const value = error as {
+    name?: unknown
+    message?: unknown
+    responseBody?: unknown
+    data?: { message?: unknown; statusCode?: unknown; metadata?: Record<string, unknown>; responseBody?: unknown }
+  }
+  const name = typeof value.name === "string" ? value.name : ""
+  if (name === "LocalInterruptionError" || name === "MessageAbortedError") return false
+  if (
+    name === "ProviderAuthError" ||
+    name === "ContentFilterError" ||
+    name === "ContextOverflowError" ||
+    name === "StructuredOutputError"
+  )
+    return true
+  const data = value.data
+  const business = ErrorBusiness.classifyBusinessError(error)
+  // Explicit business evidence wins; an unrecognized Chinese display fallback
+  // must not hide an existing technical classification (timeout/network/etc.).
+  if (business && business.source !== "fallback") {
+    if (ErrorBusiness.isDeterministicBusinessReason(business.reason)) return true
+    if (ErrorBusiness.isTemporaryBusinessReason(business.reason)) return false
+  }
+  const extracted = ModelStatusClassify.extract(error)
+  const classification = ModelStatusClassify.classify(extracted)
+  if (
+    classification.kind === "definitive" ||
+    classification.kind === "client_stream" ||
+    classification.kind === "sdk_error"
+  )
+    return true
+  const signal = business?.signal ?? ErrorBusiness.extractErrorSignal(error)
+  const category =
+    (typeof data?.metadata?.failureCategory === "string" ? data.metadata.failureCategory : undefined) ??
+    signal.failureCategory
+  if (category === "client_stream" || category === "sdk_error" || category === "upstream_business_error") return true
+  if (category === "empty_response" || category === "connection_reset" || category === "timeout") return false
+  const status = typeof data?.statusCode === "number" ? data.statusCode : undefined
+  if (status === 400 || status === 401 || status === 402 || status === 403) return true
+  // Only an otherwise unknown technical failure keeps the conservative Chinese fallback.
+  return business?.source === "fallback" && classification.kind === "unknown"
 }
 
 /** 历史版本用 UnknownError 包装的本地中断文案，保留兼容读取。 */
@@ -120,9 +177,64 @@ export function isIncompletePendingTool(part: unknown) {
   }
 }
 
+/** 单个逻辑请求允许的额外恢复次数；所有错误类别共享总上限（外层再限制 2 次）。 */
+export function maxExtraRetries(error: unknown) {
+  if (isDeterministicAssistantError(error)) return 0
+  const business = ErrorBusiness.classifyBusinessError(error)
+  if (business) {
+    if (business.reason === "minute_limit" || business.reason === "hourly_limit" || business.reason === "rate_limit" || business.reason === "concurrency_limit")
+      return 2
+    if (business.reason === "model_maintenance") return 0
+  }
+  const name = error && typeof error === "object" && "name" in error ? String((error as { name?: unknown }).name) : ""
+  if (name === "StreamIncompleteError") return 1
+
+  const responseFailure = ProviderError.responseProcessingFailure(error)
+  if (responseFailure) {
+    if (responseFailure.category === "empty_response") return 1
+    if (responseFailure.category === "connection_reset") return 2
+    return 0
+  }
+
+  const extracted = ModelStatusClassify.extract(error)
+  const classification = ModelStatusClassify.classify(extracted)
+  if (classification.kind === "rate_limited") return 2
+  if (classification.kind === "timeout") return 1
+  if (classification.kind === "network") return 2
+  if (classification.kind === "empty_response" || classification.kind === "stream_incomplete") return 1
+  if (classification.kind === "busy")
+    return /system cpu overloaded/i.test(extracted.message ?? "") ? 2 : 1
+
+  const status = extracted.statusCode
+  const message = `${extracted.message ?? ""} ${extracted.responseBody ?? ""}`
+  if (status === 429) return 2
+  if (status === 502 || status === 503 || status === 504 || status === 524) return 2
+  if (status === 500) {
+    if (/system cpu overloaded/i.test(message)) return 2
+    if (/overloaded|temporarily unavailable|temporarily at capacity/i.test(message)) return 1
+    return 0
+  }
+  if (status === 408) return 1
+  if (/socket hang up|connection reset|ECONNRESET|reset before headers/i.test(message)) return 2
+  // SDK 明确标记可重试、且未被上面的确定性规则排除的本地/响应异常，沿用通用预算。
+  const data =
+    error && typeof error === "object" && "data" in error
+      ? (error as { data?: { isRetryable?: unknown; metadata?: Record<string, unknown> } }).data
+      : undefined
+  if (data?.isRetryable === true && !data.metadata?.failureCategory) return 2
+  return 0
+}
+
 /** 服务端继续生成许可：必须存在可复用成果、没有执行未知/运行中的工具。 */
 export function canContinueAssistant(error: unknown, parts: readonly unknown[]) {
   if (hasUnconfirmedTool(parts)) return false
+  if (isDeterministicAssistantError(error)) return false
+  if (isLocalInterruptionMessage(error)) return true
+  const business = ErrorBusiness.classifyBusinessError(error)
+  if (business && business.source !== "fallback") {
+    if (business.reason === "model_maintenance") return false
+    return ErrorBusiness.isTemporaryBusinessReason(business.reason) && hasReusableContent(parts)
+  }
   const name = error && typeof error === "object" && "name" in error ? String((error as { name?: unknown }).name) : ""
   if (name === "MessageAbortedError" || name === "LocalInterruptionError") return true
   if (isLegacyLocalInterruption(error)) return true

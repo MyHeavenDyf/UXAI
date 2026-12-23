@@ -15,7 +15,6 @@ import type { JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
 import { AssistantParts, Message, MessageDivider, PART_MAPPING, type UserActions } from "./message-part"
-import { Button } from "./button"
 import { Card } from "./card"
 import { Accordion } from "./accordion"
 import { StickyAccordionHeader } from "./sticky-accordion-header"
@@ -27,60 +26,8 @@ import { TextReveal } from "./text-reveal"
 import { createAutoScroll } from "../hooks"
 import { useI18n } from "../context/i18n"
 import { normalize } from "./session-diff"
-import { classifyErrorPresentation, hasReusableContent, hasUnconfirmedTool, isLocalInterruption } from "./error-presentation"
-
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value)
-}
-
-function unwrap(message: string) {
-  const text = message.replace(/^Error:\s*/, "").trim()
-
-  const parse = (value: string) => {
-    try {
-      return JSON.parse(value) as unknown
-    } catch {
-      return undefined
-    }
-  }
-
-  const read = (value: string) => {
-    const first = parse(value)
-    if (typeof first !== "string") return first
-    return parse(first.trim())
-  }
-
-  let json = read(text)
-
-  if (json === undefined) {
-    const start = text.indexOf("{")
-    const end = text.lastIndexOf("}")
-    if (start !== -1 && end > start) {
-      json = read(text.slice(start, end + 1))
-    }
-  }
-
-  if (!record(json)) return message
-
-  const err = record(json.error) ? json.error : undefined
-  if (err) {
-    const type = typeof err.type === "string" ? err.type : undefined
-    const msg = typeof err.message === "string" ? err.message : undefined
-    if (type && msg) return `${type}: ${msg}`
-    if (msg) return msg
-    if (type) return type
-    const code = typeof err.code === "string" ? err.code : undefined
-    if (code) return code
-  }
-
-  const msg = typeof json.message === "string" ? json.message : undefined
-  if (msg) return msg
-
-  const reason = typeof json.error === "string" ? json.error : undefined
-  if (reason) return reason
-
-  return message
-}
+import { isLocalInterruption, resolveErrorPresentation } from "./error-presentation"
+import { SessionRecoveryNotice } from "./session-recovery-notice"
 
 function same<T>(a: readonly T[], b: readonly T[]) {
   if (a === b) return true
@@ -299,33 +246,76 @@ export function SessionTurn(
   const turnAssistantParts = createMemo(() =>
     assistantMessages().flatMap((message) => list(data.store.part?.[message.id], emptyParts)),
   )
+  const error = createMemo(() => {
+    const last = assistantMessages().at(-1)?.error
+    if (!last || last.name === "MessageAbortedError") return undefined
+    return last
+  })
+  const errorTime = createMemo(() => {
+    const last = assistantMessages().at(-1)
+    return last?.time.completed ?? last?.time.created
+  })
+  const isLatestTurn = createMemo(() => {
+    const messages = allMessages() ?? emptyMessages
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role === "user") return messages[i]?.id === message()?.id
+    }
+    return false
+  })
+  const status = createMemo(() => {
+    if (props.status !== undefined) return props.status
+    if (typeof props.active === "boolean" && !props.active) return idle
+    return data.store.session_status[props.sessionID] ?? idle
+  })
+  const working = createMemo(() => status().type !== "idle" && active())
+  const errorResolution = createMemo(() =>
+    resolveErrorPresentation({
+      error: error(),
+      parts: turnAssistantParts(),
+      active: working(),
+      statusType: status().type,
+      errorTime: errorTime(),
+    }),
+  )
   const canContinue = createMemo(() => {
     const last = assistantMessages().at(-1)
-    if (!last?.error) return false
+    if (!last?.error || !isLatestTurn()) return false
     if (last.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
-    const parts = turnAssistantParts()
-    if (hasUnconfirmedTool(parts)) return false
-    if (last.error.name === "MessageAbortedError" || isLocalInterruption(last.error)) return true
-    if (
-      last.error.name === "StreamIncompleteError" ||
-      last.error.name === "APIError" ||
-      last.error.name === "UnknownError"
-    )
-      return hasReusableContent(parts)
-    return false
+    return errorResolution().action === "continue"
+  })
+  const errorPresentation = createMemo(() => errorResolution().level)
+  const errorText = createMemo(() => errorResolution().message)
+  const noticeAction = createMemo(() => {
+    if (working() || !isLatestTurn()) return undefined
+    const resolution = errorResolution()
+    if (canContinue() && props.actions?.onContinue) {
+      return {
+        label: i18n.t("ui.sessionTurn.continue"),
+        onAction: () => {
+          if (!canContinue() || working() || !isLatestTurn()) return
+          return props.actions?.onContinue?.()
+        },
+      }
+    }
+    if (resolution.action === "retry" && props.actions?.onRetry) {
+      return {
+        label: "重试",
+        onAction: () => {
+          if (working() || !isLatestTurn()) return
+          return props.actions?.onRetry?.()
+        },
+      }
+    }
+    return undefined
   })
   const compacted = createMemo(
     () => !!compaction() && assistantMessages().some((item) => item.summary && item.finish && !item.error),
   )
   const divider = createMemo(() => {
     if (compacted()) return i18n.t("ui.messagePart.compaction")
+    if (errorPresentation() === "partial") return ""
     if (interrupted()) return i18n.t("ui.message.interrupted")
     return ""
-  })
-  const error = createMemo(() => {
-    const last = assistantMessages().at(-1)?.error
-    if (!last || last.name === "MessageAbortedError") return undefined
-    return last
   })
   const showAssistantCopyPartID = createMemo(() => {
     const messages = assistantMessages()
@@ -344,29 +334,6 @@ export function SessionTurn(
 
     return undefined
   })
-  const errorText = createMemo(() => {
-    const msg = error()?.data?.message
-    if (typeof msg === "string") return unwrap(msg)
-    if (msg === undefined || msg === null) return ""
-    // oxlint-disable-next-line no-base-to-string -- msg is unknown from error data, coercion is intentional
-    return unwrap(String(msg))
-  })
-
-  const status = createMemo(() => {
-    if (props.status !== undefined) return props.status
-    if (typeof props.active === "boolean" && !props.active) return idle
-    return data.store.session_status[props.sessionID] ?? idle
-  })
-  const working = createMemo(() => status().type !== "idle" && active())
-  const errorPresentation = createMemo(() =>
-    classifyErrorPresentation({
-      error: error(),
-      parts: turnAssistantParts(),
-      active: working(),
-      statusType: status().type,
-      canContinue: canContinue(),
-    }),
-  )
   const showReasoningSummaries = createMemo(() => props.showReasoningSummaries ?? true)
 
   const assistantCopyPartID = createMemo(() => {
@@ -573,18 +540,13 @@ export function SessionTurn(
                 </Show>
               </Show>
               <Show when={errorPresentation() === "partial"}>
-                <div data-slot="session-turn-partial" class="mt-2 text-13-regular text-text-weak">
-                  {hasReusableContent(turnAssistantParts())
-                    ? "回复可能未完成，已保留生成内容。"
-                    : "本次请求未完成，可继续生成。"}
-                </div>
-              </Show>
-              <Show when={canContinue() && !working() && props.actions?.onContinue}>
-                <div data-slot="session-turn-continue" class="mt-2">
-                  <Button size="small" variant="secondary" onClick={() => props.actions?.onContinue?.()}>
-                    {i18n.t("ui.sessionTurn.continue")}
-                  </Button>
-                </div>
+                <SessionRecoveryNotice
+                  class="mt-2"
+                  message={errorResolution().message}
+                  retryAt={errorResolution().retryAt}
+                  actionLabel={noticeAction()?.label}
+                  onAction={noticeAction()?.onAction}
+                />
               </Show>
             </div>
           </Show>

@@ -295,6 +295,24 @@ describe("Auto selection failure diagnostics", () => {
   })
 })
 
+describe("Auto same-model retry health relaxation", () => {
+  test("relaxes only temporary health failures", () => {
+    expect(ModelRouting.relaxHealthForRetry({ ...healthy, availability: "unavailable", reasonCode: "PROVIDER_UNAVAILABLE" }))
+      .toMatchObject({ availability: "available", reasonCode: undefined, retryAfterMs: 0 })
+    expect(ModelRouting.relaxHealthForRetry({ ...healthy, availability: "busy", reasonCode: "PROVIDER_BUSY" }))
+      .toMatchObject({ availability: "available" })
+  })
+
+  test("keeps definitive authorization, quota, catalog and live Retry-After state", () => {
+    for (const reasonCode of ["AUTH_FAILED", "QUOTA_EXHAUSTED", "MODEL_ACCESS_DENIED", "MODEL_NOT_FOUND", "MODEL_NOT_LISTED"] as const) {
+      const health = { ...healthy, availability: "unavailable" as const, reasonCode }
+      expect(ModelRouting.relaxHealthForRetry(health)).toEqual(health)
+    }
+    const retryAfter = { ...healthy, availability: "unavailable" as const, reasonCode: "PROVIDER_RATE_LIMITED" as const, retryAfterMs: 30_000 }
+    expect(ModelRouting.relaxHealthForRetry(retryAfter)).toEqual(retryAfter)
+  })
+})
+
 describe("Auto health recovery classification", () => {
   test("only recoverable unknown health is waitable", () => {
     const health = (key: string) => {
@@ -944,10 +962,11 @@ describe("parsed-stream watchdog and attempt fence", () => {
         yield event(i % 2 ? "text-delta" : "reasoning-delta", "new")
         await Bun.sleep(8)
       }
+      yield { type: "finish" } as never
     }
     const received = []
     for await (const item of watchdog.events(source())) received.push(item)
-    expect(received).toHaveLength(8)
+    expect(received).toHaveLength(9)
   })
   test("tool execution pauses model timeout and prevents replay", async () => {
     const watchdog = new ModelRouting.Watchdog(10, new AbortController())
@@ -1039,6 +1058,7 @@ describe("parsed-stream watchdog and attempt fence", () => {
       yield event("text-delta", "first")
       await first.promise
       yield event("text-delta", "second")
+      yield { type: "finish" } as never
     }
     const received: string[] = []
     for await (const item of watchdog.events(source())) {
@@ -1575,10 +1595,11 @@ describe("parsed-stream watchdog and attempt fence", () => {
         watchdog.start()
         async function* source() {
           for (let index = 0; index < size; index++) yield event("text-delta", "x")
+          yield { type: "finish" } as never
         }
         let count = 0
         for await (const _ of watchdog.events(source())) count++
-        expect(count).toBe(size)
+        expect(count).toBe(size + 1)
         expect(Math.max(...reactions.values())).toBeLessThanOrEqual(2)
       }
     } finally {
@@ -1699,11 +1720,12 @@ describe("parsed-stream watchdog and attempt fence", () => {
       watchdog.start()
       async function* source() {
         for (let index = 0; index < size; index++) yield event("text-delta", "x")
+        yield { type: "finish" } as never
       }
       let count = 0
       for await (const _ of watchdog.events(source())) count++
-      expect(count).toBe(size)
-      expect(schedules).toBe(1)
+      expect(count).toBe(size + 1)
+      expect(schedules).toBe(2)
       expect(jobs.every((job) => job.cancelled)).toBe(true)
     }
   })
@@ -1715,10 +1737,11 @@ describe("parsed-stream watchdog and attempt fence", () => {
     watchdog.start()
     async function* source() {
       for (let index = 0; index < 10_000; index++) yield event("text-delta", "x")
+      yield { type: "finish" } as never
     }
     let count = 0
     for await (const _ of watchdog.events(source())) count++
-    expect(count).toBe(10_000)
+    expect(count).toBe(10_001)
     expect(getEventListeners(ctrl.signal, "abort")).toHaveLength(0)
   })
 

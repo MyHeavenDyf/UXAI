@@ -7,7 +7,6 @@ export function resumable(messages: readonly MessageV2.WithParts[]) {
   if (!last || last.info.role !== "assistant") return false
   const assistant = last.info
   if (assistant.finish && assistant.finish !== "tool-calls" && assistant.finish !== "unknown") return false
-  if (!assistant.error) return true
   // 工具步骤会把一轮拆成多条 assistant 消息；续生成必须看到本轮所有已确认成果，
   // 同时检查整轮工具状态，不能只检查最后一条而丢掉前一步的正文或工具结果。
   let userIndex = -1
@@ -21,6 +20,8 @@ export function resumable(messages: readonly MessageV2.WithParts[]) {
     .slice(userIndex + 1)
     .filter((message) => message.info.role === "assistant")
     .flatMap((message) => message.parts)
+  if (SessionRecovery.hasUnconfirmedTool(parts)) return false
+  if (!assistant.error) return true
   return SessionRecovery.canContinueAssistant(assistant.error, parts)
 }
 

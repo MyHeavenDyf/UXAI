@@ -7,6 +7,7 @@ import { wrapBodyForDebug, wrapSSE } from "../../src/provider/provider"
 import { MessageV2 } from "../../src/session/message-v2"
 import { SessionRetry } from "../../src/session/retry"
 import { ModelStatusClassify } from "../../src/model-status/classify"
+import { SessionRecovery } from "../../src/session/recovery"
 
 const providerID = ProviderID.make("test")
 const failureMessage = ProviderError.RESPONSE_PROCESSING_FAILURE_MESSAGE
@@ -150,6 +151,37 @@ describe("ProviderError response-processing diagnostics", () => {
     expect(unknown.data.isRetryable).toBe(false)
     expect(unknown.data.metadata?.failureCategory).toBe("unknown")
     expect(SessionRetry.retryable(unknown, "test")).toBeUndefined()
+  })
+
+  test("unknown SDK wrapper keeps readable upstream business copy and blocks continue", () => {
+    const raw = new APICallError({
+      message: failureMessage,
+      url: "https://example.test/v1/chat/completions",
+      requestBodyValues: {},
+      statusCode: 200,
+      isRetryable: true,
+      responseBody: JSON.stringify({ data: { error: { message: "调用受限" } } }),
+    })
+
+    const parsed = ProviderError.parseAPICallError({ providerID, error: raw })
+    expect(parsed.type).toBe("api_error")
+    if (parsed.type === "api_error") {
+      expect(parsed.message).toBe("调用受限")
+      expect(parsed.metadata?.failureCategory).toBe("unknown")
+      expect(parsed.metadata?.errorMessage).toBe(failureMessage)
+      expect(parsed.responseBody).toContain("调用受限")
+    }
+
+    const result = MessageV2.fromError(raw, { providerID })
+    expect(result.name).toBe("APIError")
+    if (MessageV2.APIError.isInstance(result)) {
+      expect(result.data.message).toBe("调用受限")
+      expect(result.data.metadata?.failureCategory).toBe("unknown")
+      expect(result.data.metadata?.errorMessage).toBe(failureMessage)
+      expect(result.data.responseBody).toContain("调用受限")
+    }
+    expect(SessionRecovery.canContinueAssistant(result, [{ type: "text", text: "partial" }])).toBe(false)
+    expect(SessionRecovery.isDeterministicAssistantError(result)).toBe(true)
   })
 
   test("keeps provider gateway error messages verbatim", () => {

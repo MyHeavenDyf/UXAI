@@ -1,3 +1,5 @@
+import { sanitizeErrorText } from "@opencode-ai/core/error-business"
+
 export type ConfigInvalidError = {
   name: "ConfigInvalidError"
   data: {
@@ -33,10 +35,19 @@ export function readableErrorMessage(message: string) {
 export function extractErrorMessage(error: unknown) {
   if (error && typeof error === "object" && "data" in error) {
     const data = (error as { data?: { message?: unknown } }).data
-    if (data && typeof data.message === "string" && data.message) return readableErrorMessage(data.message)
+    if (data && typeof data.message === "string" && data.message) {
+      const message = sanitizeErrorText(readableErrorMessage(data.message))
+      if (message) return message
+    }
   }
-  if (error instanceof Error && error.message) return readableErrorMessage(error.message)
-  if (typeof error === "string" && error) return readableErrorMessage(error)
+  if (error instanceof Error && error.message) {
+    const message = sanitizeErrorText(readableErrorMessage(error.message))
+    if (message) return message
+  }
+  if (typeof error === "string" && error) {
+    const message = sanitizeErrorText(readableErrorMessage(error))
+    if (message) return message
+  }
 }
 
 export function formatServerError(error: unknown, translate?: Translator, fallback?: string) {

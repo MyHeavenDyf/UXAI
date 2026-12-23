@@ -237,7 +237,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       }, {}, 4, false, baseURL)
       await project(async (input) => {
         expect(Exit.isFailure(await drain(input))).toBe(true)
-        expect(state.sends).toEqual(["a"])
+        expect(state.sends).toEqual(["a", "a", "a"])
       }, { failoverEnabled: false }, 4, false, baseURL)
       transport.partial = true
       await project(async (input) => {
@@ -257,7 +257,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       server.closeAllConnections()
       server.close()
     })
-  })
+  }, 30_000)
   test("remote models with omitted modalities and unknown limits send successfully", async () => {
     state.handler = () => success()
     await project(
@@ -327,7 +327,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
     await project(
       async (input) => {
         expect(Exit.isFailure(await drain(input))).toBe(true)
-        expect(state.sends).toEqual(["a"])
+        expect(state.sends).toEqual(["a", "a", "a"])
       },
       { failoverEnabled: false },
       2,
@@ -1378,16 +1378,16 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       )
     }
   })
-  test("failover disabled still selects automatically and sends exactly once", async () => {
+  test("failover disabled still selects automatically and retries the same model within budget", async () => {
     state.handler = () => failure()
     await project(
       async (input) => {
         expect(Exit.isFailure(await drain(input))).toBe(true)
-        expect(state.sends).toEqual(["a"])
+        expect(state.sends).toEqual(["a", "a", "a"])
       },
       { failoverEnabled: false },
     )
-  })
+  }, 30_000)
   test("internal concrete calls bypass Auto selection and candidate scope", async () => {
     state.handler = () => success()
     await project(async (input) => {
@@ -1527,6 +1527,38 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(ModelStatus.health("routing::a")?.errorCode).toBe("REQUEST_TIMEOUT")
       expect(ModelStatus.routingSnapshot("routing::a").availability).toBe("unknown")
     })
+  }, 25000)
+  test("timeout with failover disabled retries the same model even if the setting changes in flight", async () => {
+    let first = true
+    state.handler = (model) => {
+      if (model === "a" && first) {
+        first = false
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(": heartbeat\n\n"))
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }
+      return success()
+    }
+    await project(
+      async (input) => {
+        const stream = drain(input)
+        for (let i = 0; i < 200 && state.sends.length === 0; i++) await Bun.sleep(10)
+        await AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const config = yield* Config.Service
+            yield* config.update({ modelRouting: { enabled: true, failoverEnabled: true } })
+          }),
+        )
+        expect(Exit.isSuccess(await stream)).toBe(true)
+        expect(state.sends).toEqual(["a", "a"])
+      },
+      { failoverEnabled: false },
+    )
   }, 25000)
   test("slow downstream consumer does not trigger the model idle timeout", async () => {
     state.handler = () => success()
