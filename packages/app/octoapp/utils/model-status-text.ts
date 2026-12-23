@@ -64,6 +64,22 @@ function titleKey(value: ModelStatusValue | undefined, availability: ModelAvaila
 /**
  * 圆点文案的全部决策，纯函数：颜色只看 availability，占用只作为附加行。
  */
+export function modelStatusDisplayAvailability(
+  value: ModelStatusValue | undefined,
+  availability: ModelAvailability,
+): ModelAvailability {
+  // Provider list probes only prove reachability. Persist backend acceptance
+  // unchanged so cold-start routing can still use the model, but show it as
+  // unverified (gray) instead of green.
+  if (
+    value?.source === "provider_api" &&
+    value.reasonCode === "IDLE" &&
+    availability === "available"
+  )
+    return "unknown"
+  return availability
+}
+
 export function modelStatusLines(input: {
   value?: ModelStatusValue
   availability: ModelAvailability
@@ -72,14 +88,31 @@ export function modelStatusLines(input: {
 }): ModelStatusLine[] {
   const value = input.value
   const described = value !== undefined && input.connected
+  const inferenceTimeout = described && value.source === "inference" && value.reasonCode === "REQUEST_TIMEOUT"
+  const probeOnly =
+    described &&
+    value.source === "provider_api" &&
+    value.reasonCode === "IDLE" &&
+    input.availability === "available"
   // 本地观测的标题已经写明来源，原因行再说一遍就是重复：详情直接挂在标题上。
   const titleDetail = described && value.reasonCode === "LOCAL_SPEED_SLOW" ? value.speedDetail : undefined
-  const lines: ModelStatusLine[] = [{ key: titleKey(value, input.availability), detail: titleDetail }]
+  const inferenceTitle: ModelStatusTextKey =
+    input.availability === "unavailable"
+      ? "model.status.inference.suspended"
+      : (value?.retryAfter ?? 0) > Date.now()
+        ? "model.status.inference.timeout"
+        : "model.status.inference.verify"
+  const title = inferenceTimeout
+    ? inferenceTitle
+    : probeOnly
+      ? "model.status.probeOnly"
+      : titleKey(value, input.availability)
+  const lines: ModelStatusLine[] = [{ key: title, detail: titleDetail }]
   const reasonIsChecking = described && value.reasonCode === "CHECKING"
   if (input.checking && !reasonIsChecking) lines.push({ key: "model.status.checking" })
   if (described) {
     const localReason = value.reasonCode === "LOCAL_SPEED_SLOW" || value.reasonCode === "LOCAL_INFLIGHT_SLOW"
-    if (!localReason) {
+    if (!localReason && !inferenceTimeout && !probeOnly) {
       const key = REASON_KEYS[value.reasonCode as keyof typeof REASON_KEYS] ?? "model.status.reason.unknown"
       lines.push({ key })
     }
@@ -91,6 +124,7 @@ export function modelStatusLines(input: {
     if (
       input.availability === "available" &&
       value.gateway?.avgTps === undefined &&
+      !probeOnly &&
       (value.speed === undefined ||
         value.speed === "unknown" ||
         value.performanceConfidence === "unknown")
@@ -137,7 +171,7 @@ export function modelStatusLines(input: {
       if (gateway.scope === "unknown") lines.push({ key: "model.status.gateway.scopeUnknown" })
       if (stale) lines.push({ key: "model.status.gateway.stale" })
     }
-    if (input.availability === "busy" && value.healthConfidence === "low") {
+    if (input.availability === "busy" && value.healthConfidence === "low" && !inferenceTimeout) {
       lines.push({ key: "model.status.serviceUnconfirmed" })
     }
   }

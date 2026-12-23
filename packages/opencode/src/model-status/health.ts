@@ -31,6 +31,7 @@ export interface CheckerOptions {
   ctx: InstanceContext
   listTargets: () => Promise<ProbeTarget[]>
   now?: () => number
+  nowMono?: () => number
 }
 
 export interface RefreshInput {
@@ -99,6 +100,7 @@ function groupKey(target: ProbeTarget): string {
 export function createChecker(options: CheckerOptions): HealthChecker {
   const { ctx } = options
   const now = options.now ?? Date.now
+  const nowMono = options.nowMono ?? (() => performance.now())
   const tasks = new Map<
     string,
     { taskId: string; controller: AbortController; generation: number; promise: Promise<void> }
@@ -128,12 +130,14 @@ export function createChecker(options: CheckerOptions): HealthChecker {
     target: ProbeTarget,
     outcome: ProbeOutcome,
     at: number,
+    atMono: number,
     taskGeneration: number,
   ): Omit<HealthState, "providerInstanceId"> | undefined {
     const previous = ModelStatus.health(target.modelKey, ctx)
     const base = {
       status: "unknown" as const,
       checkedAt: at,
+      checkedAtMono: atMono,
       consecutiveFailures: previous?.consecutiveFailures ?? 0,
       source: "provider_api" as const,
       generation: taskGeneration,
@@ -146,6 +150,23 @@ export function createChecker(options: CheckerOptions): HealthChecker {
         // 端点可达但列表里没有这个模型：保持灰色（分页 / 子集 / 命名差异都可能导致缺席），
         // 但用专门的 reason code 给出可操作的提示，而不是笼统的"状态未知"。
         return { ...base, status: "unknown", errorCode: "MODEL_NOT_LISTED", errorMessage: "Model not listed by the provider model list" }
+      }
+      if (
+        previous?.source === "inference" &&
+        previous.status === "healthy" &&
+        previous.checkedAtMono !== undefined &&
+        atMono - previous.checkedAtMono <= config().ttlMs
+      ) {
+        // Preserve a still-valid real inference success across list probes.
+        return {
+          ...base,
+          status: "healthy",
+          latencyMs: outcome.latencyMs,
+          consecutiveFailures: 0,
+          source: "inference",
+          checkedAt: previous.checkedAt,
+          checkedAtMono: previous.checkedAtMono,
+        }
       }
       return { ...base, status: "healthy", latencyMs: outcome.latencyMs, consecutiveFailures: 0 }
     }
@@ -168,6 +189,8 @@ export function createChecker(options: CheckerOptions): HealthChecker {
         errorCode: "PROVIDER_RATE_LIMITED",
         errorMessage: message,
         retryAfter: classification.retryAfterMs !== undefined ? at + classification.retryAfterMs : undefined,
+        retryAfterMono:
+          classification.retryAfterMs !== undefined ? atMono + classification.retryAfterMs : undefined,
       }
     }
     if (classification.kind === "busy") {
@@ -243,6 +266,7 @@ export function createChecker(options: CheckerOptions): HealthChecker {
         return
       }
       const at = now()
+      const atMono = nowMono()
       if (outcome.kind === "unsupported") {
         // 403/404/405 只说明 /models 不可用，不代表模型本身不可用；但要把
         // “检测不支持”明确告诉用户，而不是显示“尚无状态数据”。
@@ -250,6 +274,7 @@ export function createChecker(options: CheckerOptions): HealthChecker {
         const next: Omit<HealthState, "providerInstanceId"> = {
           status: "unknown",
           checkedAt: at,
+          checkedAtMono: atMono,
           consecutiveFailures: previous?.consecutiveFailures ?? 0,
           source: "provider_api",
           generation: taskGeneration,
@@ -263,7 +288,7 @@ export function createChecker(options: CheckerOptions): HealthChecker {
         return
       }
       for (const target of group) {
-        const next = nextHealth(target, outcome, at, taskGeneration)
+        const next = nextHealth(target, outcome, at, atMono, taskGeneration)
         if (!next) continue
         const applied = ModelStatus.applyProbeResult(target.modelKey, next, ctx, { publish: false })
         // P3：探测延迟只在显式开启兜底时参与速度判定；被代次拒绝的结果不能写入速度。

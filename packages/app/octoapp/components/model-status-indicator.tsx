@@ -3,7 +3,7 @@ import { Button } from "@opencode-ai/ui/button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useLanguage } from "@/context/language"
 import { useModelStatus, type ModelStatusValue } from "@/context/model-status"
-import { modelStatusLines } from "@/utils/model-status-text"
+import { modelStatusDisplayAvailability, modelStatusLines } from "@/utils/model-status-text"
 
 /** Never throws: the status UI must not break model selection when unmounted. */
 function useOptionalModelStatus() {
@@ -38,7 +38,11 @@ export function ModelStatusDot(props: { providerID: string; modelID: string }) {
   const status = useOptionalModelStatus()
   const text = useModelStatusText()
   // 断连时一律显示未知,不沿用旧的绿色状态
-  const availability = () => status?.availability(props.providerID, props.modelID) ?? "unknown"
+  const availability = () =>
+    modelStatusDisplayAvailability(
+      status?.get(props.providerID, props.modelID),
+      status?.availability(props.providerID, props.modelID) ?? "unknown",
+    )
   // 本客户端占用不再决定颜色：改用外环表达"正在使用"，四色只留给服务健康与性能。
   const inUse = () => (status?.get(props.providerID, props.modelID)?.activeRequests ?? 0) > 0
   const label = () => text(props.providerID, props.modelID)

@@ -1381,6 +1381,23 @@ test.each(["image", "video"] as const)("reopening a %s card preserves its chosen
   }
 })
 
+test("a new empty board shows its default title without loading or creating a session, and can exit", async () => {
+  const value = await setup({ fresh: true })
+  try {
+    expect(value.container.textContent).toContain("未命名画布")
+    expect(value.container.textContent).not.toContain("画布会话不存在")
+    expect(value.loads).toEqual([])
+    expect(value.creations).toEqual([])
+    expect(value.bindings).toEqual([])
+    button(value.container, "退出画布").click()
+    await Bun.sleep(30)
+    expect(value.exits).toHaveLength(1)
+    expect(value.creations).toEqual([])
+  } finally {
+    value.dispose()
+  }
+})
+
 test.each(["other-board", undefined])("switching to %s waits for current card edits to save", async (id) => {
   const response = Promise.withResolvers<void>()
   const selected: { id?: string; prompt: string }[] = []
@@ -5423,6 +5440,47 @@ async function canvasReview(options: Parameters<typeof setup>[0] = {}) {
   return { ...value, graph, board, node, select, key, save, [Symbol.dispose]: value.dispose }
 }
 
+test.each(["copy", "delete", "group"])("marquee replaces a selected group before %s", async (action) => {
+  using value = await canvasReview({ document: {
+    ...emptyBoard(),
+    cards: [
+      newBoardCard("old", "image", { x: 100, y: 100 }),
+      newBoardCard("b", "image", { x: 600, y: 100 }),
+      newBoardCard("c", "image", { x: 600, y: 500 }),
+    ],
+    groups: [{ id: "original", title: "原编组", cardIDs: ["old"] }],
+  } })
+  await Bun.sleep(40)
+  value.select("group:original")
+  expect(value.container.querySelector(".studio-board-group-resize")).not.toBeNull()
+  const canvas = value.container.querySelector(".studio-board-graph")!
+  canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 580, clientY: 80 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 930, clientY: 850 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  await Bun.sleep(10)
+  expect(value.container.querySelector(".studio-board-group-resize")).toBeNull()
+  expect(Array.from(value.container.querySelectorAll(".studio-board-card.selected")).map((card) => card.closest("[data-cell-id]")!.getAttribute("data-cell-id")).sort()).toEqual(["b", "c"])
+  expect(button(value.container, "创建编组")).toBeDefined()
+  if (action === "copy") {
+    value.key("c", true)
+    value.key("v", true)
+  }
+  if (action === "delete") value.key("Delete")
+  if (action === "group") button(value.container, "创建编组").click()
+  await value.save()
+  expect(value.stored.document.groups.find((group) => group.id === "original")?.cardIDs).toEqual(["old"])
+  if (action === "copy") {
+    expect(value.stored.document.groups).toHaveLength(1)
+    expect(value.stored.document.cards).toHaveLength(5)
+    expect(value.stored.document.cards.slice(3).map((card) => card.title)).toEqual(value.stored.document.cards.slice(1, 3).map((card) => card.title))
+  }
+  if (action === "delete") expect(value.stored.document.cards.map((card) => card.id)).toEqual(["old"])
+  if (action === "group") {
+    expect(value.stored.document.groups).toHaveLength(2)
+    expect(value.stored.document.groups[1].cardIDs).toEqual(["b", "c"])
+  }
+})
+
 test("context menu undo of a connected card drag removes old node and edge views", async () => {
   using value = await canvasReview({ document: {
     ...emptyBoard(),
@@ -6119,6 +6177,32 @@ function assetImportFixture() {
     } },
   }
 }
+
+test("asset import accepts reference suffix despite generic response MIME", async () => {
+  using value = await canvasReview({ ...assetImportFixture(), media: {
+    "https://provider.test/reference-b.png": new Response(new Blob(["image"], { type: "application/octet-stream" })),
+  } })
+  await clickAsset(value)
+  expect(value.imports).toHaveLength(1)
+  expect(value.imports[0].assets).toHaveLength(2)
+})
+
+test.each([
+  ["https://provider.test/reference-id?token=.gif", "image/png"],
+  ["https://provider.test/reference-id", "application/octet-stream"],
+  ["/test/.octo/old/uploads/图 #1%.JPG", "application/octet-stream"],
+  ["http://127.0.0.1:10859/artifact/serve?sessionId=old&path=uploads%2Fphoto.JPG", "application/octet-stream"],
+] as const)("asset import restores legacy or extensionless reference: %s", async (url, type) => {
+  const fixture = assetImportFixture()
+  fixture.results["gen-one"].referenceImageUrls[1] = url
+  using value = await canvasReview({ ...fixture, media: {
+    [resolveStudioMediaUrl({ value: url, sdkUrl: "http://board.test", directory: "/test" })!]:
+      new Response(new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], { type })),
+  } })
+  await clickAsset(value)
+  expect(value.imports).toHaveLength(1)
+  expect(value.imports[0].assets).toHaveLength(2)
+})
 
 async function clickAsset(value: Awaited<ReturnType<typeof canvasReview>>) {
   button(value.container, "素材库").click()
