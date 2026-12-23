@@ -24,11 +24,15 @@ test("excludes providers whose models are all grey, including missing statuses",
   expect(reauthHours(catalog, [availableA, unknownB, { ...unknownB, modelId: "removed", availability: "available" }])).toBe(24)
 })
 
-test("takes the largest eligible duration when at least one model is not grey", () => {
+test("takes the shortest eligible duration", () => {
   expect(reauthHours(catalog, [
     availableA,
     { providerId: "b", modelId: "first", availability: "unavailable", reasonCode: "PROVIDER_UNAVAILABLE" },
     { providerId: "b", modelId: "second", availability: "unknown", reasonCode: "MODEL_NOT_LISTED" },
+  ])).toBe(24)
+  expect(reauthHours(catalog, [
+    { ...availableA, availability: "unknown" },
+    { ...unknownB, availability: "available" },
   ])).toBe(72)
   expect(reauthHours({ ...catalog, b: { ...catalog.b, reauth_after_hours: Infinity } }, [
     availableA,

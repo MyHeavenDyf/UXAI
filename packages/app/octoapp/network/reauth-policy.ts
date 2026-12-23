@@ -75,7 +75,7 @@ export function reauthPolicy(
     return "eligible" as const
   })
   const hours = providers.flatMap((provider, index) => (outcomes[index] === "eligible" ? [provider.hours] : []))
-  if (hours.length) return { kind: "confirmed", hours: Math.max(...hours) }
+  if (hours.length) return { kind: "confirmed", hours: Math.min(...hours) }
   if (outcomes.includes("unknown")) return UNKNOWN
   return DISABLED
 }
