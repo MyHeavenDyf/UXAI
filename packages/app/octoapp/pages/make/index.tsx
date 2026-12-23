@@ -183,7 +183,7 @@ import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, 
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
 import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, enqueueArchiveTask, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
-import { assistantSend, isAssistantServiceRunning, readAssistantPhase } from "@/utils/personal-assistant"
+import { assistantSend, isAssistantServiceRunning, mapCtxAgent, readAssistantPhase } from "@/utils/personal-assistant"
 import { extractReplyText, isTurnAborted } from "./utils/reply-text"
 import { formatQuestionRequest } from "./utils/question-bridge"
 import { rememberSessionModel } from "./utils/make-model-bridge"
@@ -1538,7 +1538,8 @@ const sessionMessagesLoaded = createMemo(() => {
   /** 加载子会话数据 */
   async function ensureChildSession(subSessionID: string) {
     const ownerSessionID = params.id
-    if (!subSessionID || !ownerSessionID || loadedChildSessions.has(subSessionID)) return
+    // 注意不在此处检查 loadedChildSessions:标记可能失效
+    if (!subSessionID || !ownerSessionID) return
 
     // plan 子代理会再派只读调研孙会话(explore/general)。这类孙会话不进消息流:agent 已知且
     // 不在可见清单(如 explore)时跳过 sync——消息流保持「路由转述 → 计划文本」,调研进度由
@@ -1569,6 +1570,21 @@ const sessionMessagesLoaded = createMemo(() => {
   //  - 同一 id 的并发加载复用同一 Promise（之前 in-flight 期间直接返回伪成功 true，
   //    被 plan-create / pattern-create 的 await 放行）
   //  - 失败清理 in-flight 与 loaded 标记，允许重试
+  // 轮次锚点自愈:子会话的可渲染轮次挂在它的 task-prompt user 消息上(userMessages 只收
+  // user 消息,assistant 输出属于锚点轮次)。分页窗口只拉尾部 20 条——子 agent 输出超过
+  // 20 条时锚点消息(会话历史的第一条)落在窗口外 → 整个轮次(含全部输出)不渲染(刷新后
+  // 子 agent 内容消失的根因)。向前翻页直到锚点入窗或翻完(有界 10 页)。
+  async function ensureChildTurnAnchor(id: string) {
+    for (let page = 0; page < 10; page++) {
+      const hasAnchor = untrack(() => (sync.data.message?.[id] ?? []).some((m) => m.role === "user"))
+      if (hasAnchor) return
+      if (!untrack(() => sync.session.history.more(id))) return
+      // 2000/页(服务端 limit 无上限):锚点在会话头部,一页大请求直达——200/页时
+      // 千级消息的子会话要 4-10 次串行游标请求(渲染关键路径上 = 4-5s 空窗)
+      await sync.session.history.loadMore(id, 2000)
+    }
+  }
+
   function syncChildSessionOnce(id: string, source: string) {
     if (!id) return Promise.resolve(false)
     // 已标记加载但消息缓存已被 LRU 驱逐(message[id] === undefined):标记失效并重拉——
@@ -1579,10 +1595,14 @@ const sessionMessagesLoaded = createMemo(() => {
     }
     const pending = childSyncInflight.get(id)
     if (pending) return pending
-    const promise = sync.session.sync(id, { limit: MAKE_INITIAL_MESSAGE_PAGE }).then(
-      () => {
+    // 不传 limit:走系统默认页(800)——子会话的轮次整体内联渲染,一次拉全(锚点天然在窗)。
+    // 此前 limit 20 与 restore 的 800 不一致:ensure 抢先时只拉尾部 20 条,锚点自愈被迫
+    // 逐页补回(20/页,子会话 100 条 = 5 次串行请求),超长对话数百子会话 = 补页风暴。
+    const promise = sync.session.sync(id).then(
+      async () => {
         childSyncInflight.delete(id)
         loadedChildSessions.add(id)
+        await ensureChildTurnAnchor(id)
         return true
       },
       (error) => {
@@ -1612,10 +1632,16 @@ const sessionMessagesLoaded = createMemo(() => {
         const result = await sdk.client.session.children({ sessionID })
         return { data: result.data as RestorableChildSession[] }
       },
-      syncSession: (childID) => sync.session.sync(childID),
+      // restore 的 sync 保持原样(工具的 syncOne 语义:失败走 reject)——但附加同样的
+      // 锚点自愈。不能换成 syncChildSessionOnce:它失败时 resolve false 而非 reject,
+      // 会被 syncOne 当成功标记 loaded。
+      syncSession: (childID) => sync.session.sync(childID).then(() => ensureChildTurnAnchor(childID)),
       isCurrent: () => !!sdk.directory && params.id === sid,
       loaded: loadedChildSessions,
       inflight: childSyncInflight,
+      // loaded 标记自校验:标记在而消息缓存被清(bootstrap 风暴/trim) → 重新 sync——
+      // 否则该子会话在本次页面会话内永远恢复不了(刷新后子会话内容消失且切不回来的根因)
+      validate: (childID) => sync.data.message?.[childID] !== undefined,
       onDiscovered: (child) => {
         if (params.id !== sid) return
         if (!VISIBLE_CHILD_AGENTS.has(child.agent ?? "")) return
@@ -2964,7 +2990,8 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!sid || branchPending()) return
     setBranchPending(true)
     try {
-      const list = userMessages()
+      // 截止线 = 下一轮「主会话」的 user 消息
+      const list = userMessages().filter((m) => (m.sessionID ?? sid) === sid)
       const idx = list.findIndex((m) => m.id === msg.id)
       const cutoff = idx >= 0 ? list[idx + 1]?.id : undefined
       const result = await sdk.client.session.fork({
@@ -3282,7 +3309,7 @@ const sessionMessagesLoaded = createMemo(() => {
           {
             sessionId: rootSid,
             sessionTitle: sessionDisplayTitle(rootSid),
-            agent: "octo_make",
+            agent: mapCtxAgent("octo_make"),
             project: selection?.product?.name ?? "",
             version: selection?.version?.name ?? "",
             folder: projectDir() ?? "",
@@ -3393,7 +3420,7 @@ const sessionMessagesLoaded = createMemo(() => {
     const ctx = {
       sessionId: eventSessionID,
       sessionTitle: sessionDisplayTitle(eventSessionID),
-      agent: info?.agent ?? "octo_make",
+      agent: mapCtxAgent(info?.agent ?? "octo_make"),
       project: selection?.product?.name ?? "",
       version: selection?.version?.name ?? "",
       folder: projectDir() ?? "",
@@ -4369,22 +4396,24 @@ const sessionMessagesLoaded = createMemo(() => {
     ),
   )
 
-  createEffect(
-    on(
-      () => [params.id, sessionMessagesLoaded()] as const,
-      ([id, loaded]) => {
-        if (!id || !loaded) return
-        void (async () => {
-          for (let page = 0; page < 6; page++) {
-            if (params.id !== id) return
-            if (untrack(() => userMessages().length) >= 3) return
-            if (!untrack(() => sync.session.history.more(id))) return
-            await sync.session.history.loadMore(id, MAKE_INITIAL_MESSAGE_PAGE)
-          }
-        })()
-      },
-    ),
-  )
+  const [viewportOverflows, setViewportOverflows] = createSignal(true)
+  createEffect(() => {
+    const content = chatContentEl()
+    if (!content) return
+    const observer = new ResizeObserver(() => {
+      const el = chatViewportEl()
+      if (el) setViewportOverflows(el.scrollHeight > el.clientHeight + 100)
+    })
+    observer.observe(content)
+    onCleanup(() => observer.disconnect())
+  })
+  createEffect(() => {
+    const id = params.id
+    if (!id || !sessionMessagesLoaded()) return
+    if (viewportOverflows()) return
+    if (!untrack(() => sync.session.history.more(id))) return
+    void sync.session.history.loadMore(id, 200)
+  })
 
   createEffect(() => {
     const id = params.id
@@ -4401,11 +4430,13 @@ const sessionMessagesLoaded = createMemo(() => {
       for (const id of prev ?? []) {
         if (!current.has(id)) sync.session.setActive(id, false)
       }
-      onCleanup(() => {
-        for (const id of current) sync.session.setActive(id, false)
-      })
+      
     }),
   )
+  // 组件卸载时统一注销子会话保护
+  onCleanup(() => {
+    for (const id of childSessionIDs()) sync.session.setActive(id, false)
+  })
 
   // 对话区视口/内容元素（供 TurnAnchorNav 响应式读取；autoScroll.scrollRef 本身是 ref setter）
   const [chatViewportEl, setChatViewportEl] = createSignal<HTMLElement | undefined>(undefined)
@@ -7505,7 +7536,8 @@ const sessionMessagesLoaded = createMemo(() => {
       {
         sessionId: rootSid,
         sessionTitle: sessionDisplayTitle(rootSid),
-        agent: "octo_make",
+        // 出站 ctx.agent 映射:octo_make → octo_design(需求方契约,见 mapCtxAgent)
+        agent: mapCtxAgent("octo_make"),
         questionId: request.id,
       },
       formatQuestionRequest(request),
