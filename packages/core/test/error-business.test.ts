@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import {
   classifyBusinessError,
+  extractErrorSignal,
+  isNetworkErrorCode,
   parseMetadataRetryAt,
   parseRetryAfterAt,
   parseRetryAfterMs,
@@ -106,6 +108,26 @@ describe("error-business structured extraction", () => {
     expect(detail?.reason).toBe("daily_limit")
   })
 
+  test("extracts metadata causeCode and failureCategory for converted provider errors", () => {
+    const signal = extractErrorSignal({
+      name: "APIError",
+      data: {
+        message: "连接中断",
+        statusCode: 200,
+        isRetryable: true,
+        metadata: {
+          causeCode: "ECONNRESET",
+          causeMessage: "连接中断",
+          errorMessage: "Failed to process successful response",
+          failureCategory: "connection_reset",
+        },
+      },
+    })
+    expect(signal.codes).toContain("ECONNRESET")
+    expect(signal.failureCategory).toBe("connection_reset")
+    expect(isNetworkErrorCode("ECONNRESET")).toBe(true)
+  })
+
   test("HTTP 429 with nested insufficient_quota stays quota, not minute limit", () => {
     const result = classifyBusinessError(
       {
@@ -119,6 +141,23 @@ describe("error-business structured extraction", () => {
       { receivedAt },
     )
     expect(result?.reason).toBe("quota")
+  })
+
+  test("metadata retryAt wins over a relative Retry-After header", () => {
+    const signal = extractErrorSignal(
+      {
+        name: "APIError",
+        data: {
+          message: "超出分钟限制",
+          statusCode: 429,
+          responseHeaders: { "retry-after": "60" },
+          metadata: { retryAt: "1700000060000" },
+        },
+      },
+      { receivedAt: 1700000030000 },
+    )
+    expect(signal.retryAt).toBe(1700000060000)
+    expect(signal.retryAfterMs).toBe(30000)
   })
 
   test("keeps unknown Chinese display fallback distinct from technical evidence", () => {
@@ -146,6 +185,15 @@ describe("error-business text safety", () => {
     expect(cookie).toContain("请求失败")
 
     expect(sanitizeErrorText("已超出今日调用次数")).toBe("已超出今日调用次数")
+  })
+
+  test("drops complex multi-field authentication headers instead of leaking fields", () => {
+    const digest = sanitizeErrorText(
+      '请求失败 Authorization: Digest username="Mufasa", realm="test", nonce="abc", response="def"',
+    )
+    expect(digest).toBe("")
+    expect(sanitizeErrorText("请求失败 access_token=SAMPLE_ONLY")).not.toContain("SAMPLE_ONLY")
+    expect(sanitizeErrorText("请求失败 x-api-key: SAMPLE_ONLY")).not.toContain("SAMPLE_ONLY")
   })
 
   test("rejects raw HTML, raw JSON, stack traces and internal paths", () => {

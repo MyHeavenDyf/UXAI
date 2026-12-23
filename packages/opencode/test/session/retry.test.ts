@@ -56,6 +56,21 @@ describe("session.retry.delay", () => {
     expect(d).toBeLessThanOrEqual(20000)
   })
 
+  test("prefers recorded metadata retryAt over a relative Retry-After header", () => {
+    const now = Date.now()
+    const error = MessageV2.APIError.Schema.parse(
+      new MessageV2.APIError({
+        message: "boom",
+        isRetryable: true,
+        responseHeaders: { "retry-after": "60" },
+        metadata: { retryAt: String(now + 30_000) },
+      }).toObject(),
+    )
+    const d = SessionRetry.delay(1, error)
+    expect(d).toBeGreaterThanOrEqual(29_000)
+    expect(d).toBeLessThanOrEqual(31_000)
+  })
+
   test("ignores invalid retry hints", () => {
     const error = apiError({ "retry-after": "not-a-number" })
     expect(SessionRetry.delay(1, error, 0)).toBe(500)

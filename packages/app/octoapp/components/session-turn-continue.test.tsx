@@ -304,6 +304,47 @@ test("a later successful assistant message hides an older error", () => {
   }
 })
 
+test("connection reset with partial content keeps the content and offers continue", () => {
+  const mounted = mount({
+    active: false,
+    onContinue: () => {},
+    error: {
+      name: "APIError",
+      data: { message: "连接中断", code: "ECONNRESET", isRetryable: true },
+    } as AssistantMessage["error"],
+    parts: [{ id: "p1", messageID: assistantID, sessionID, type: "text", text: "partial", time: { start: 1, end: 2 } }],
+  })
+  try {
+    expect(mounted.container.querySelector(".error-card")).toBeNull()
+    expect(mounted.container.querySelector('[data-slot="session-turn-partial"]')?.textContent).toContain(
+      "连接中断，已保留生成内容。",
+    )
+    expect(mounted.container.querySelector('[data-slot="session-turn-continue"] button')).not.toBeNull()
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("connection reset without content keeps retry copy and does not offer continue", () => {
+  const mounted = mount({
+    active: false,
+    onContinue: () => {},
+    error: {
+      name: "APIError",
+      data: { message: "连接中断", code: "ECONNRESET", isRetryable: true },
+    } as AssistantMessage["error"],
+    parts: [],
+  })
+  try {
+    expect(mounted.container.querySelector(".error-card")?.textContent).toContain("连接中断，请重试。")
+    expect(mounted.container.querySelector('[data-slot="session-turn-continue"]')).toBeNull()
+  } finally {
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
 test("retryAt blocks continue until the fixed recovery time", async () => {
   let calls = 0
   const mounted = mount({

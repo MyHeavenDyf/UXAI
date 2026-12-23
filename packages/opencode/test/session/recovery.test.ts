@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test"
+import { APICallError } from "ai"
 import { SessionRecovery } from "../../src/session/recovery"
 import { ModelRouting } from "../../src/session/model-routing"
+import { ProviderError } from "../../src/provider/error"
+import { MessageV2 } from "../../src/session/message-v2"
+import { ProviderID } from "../../src/provider/schema"
+import { ModelStatusClassify } from "../../src/model-status/classify"
 
 const base = {
   aborted: false,
@@ -47,6 +52,58 @@ describe("session.recovery.continue safety", () => {
     for (const message of ["超出分钟限制", "超出并发限制", "服务繁忙"]) {
       expect(SessionRecovery.canContinueAssistant(api({ message, statusCode: 429 }), text)).toBe(true)
     }
+  })
+
+  test("real provider conversion preserves ECONNRESET recovery budget", () => {
+    const cause = Object.assign(new Error("连接中断"), { code: "ECONNRESET" })
+    const raw = new APICallError({
+      message: "Failed to process successful response",
+      url: "https://example.test/v1/chat/completions",
+      requestBodyValues: {},
+      statusCode: 200,
+      isRetryable: true,
+      cause,
+    })
+    expect(ModelStatusClassify.classify(ModelStatusClassify.extract(raw)).kind).toBe("network")
+    expect(SessionRecovery.isDeterministicAssistantError(raw)).toBe(false)
+    expect(SessionRecovery.maxExtraRetries(raw)).toBe(2)
+
+    const parsed = ProviderError.parseAPICallError({ providerID: ProviderID.make("test"), error: raw })
+    expect(parsed.type).toBe("api_error")
+    if (parsed.type === "api_error") {
+      expect(parsed.metadata?.failureCategory).toBe("connection_reset")
+      expect(parsed.metadata?.causeCode).toBe("ECONNRESET")
+    }
+
+    const converted = MessageV2.fromError(raw, { providerID: ProviderID.make("test") })
+    expect(converted.name).toBe("APIError")
+    expect(SessionRecovery.isDeterministicAssistantError(converted)).toBe(false)
+    expect(SessionRecovery.maxExtraRetries(converted)).toBe(2)
+    expect(SessionRecovery.canContinueAssistant(converted, text)).toBe(true)
+    expect(
+      SessionRecovery.canContinueAssistant(converted, [
+        { type: "tool", state: { status: "error", metadata: { resultUnknown: true } } },
+      ]),
+    ).toBe(false)
+  })
+
+  test("metadata causeCode and empty_response category keep technical recovery", () => {
+    const withCause = api({
+      message: "连接中断",
+      statusCode: 200,
+      metadata: { causeCode: "ECONNRESET", causeMessage: "连接中断" },
+    })
+    expect(ModelStatusClassify.classify(ModelStatusClassify.extract(withCause)).kind).toBe("network")
+    expect(SessionRecovery.isDeterministicAssistantError(withCause)).toBe(false)
+    expect(SessionRecovery.maxExtraRetries(withCause)).toBe(2)
+
+    const empty = api({
+      message: "响应内容为空",
+      statusCode: 200,
+      metadata: { failureCategory: "empty_response" },
+    })
+    expect(SessionRecovery.isDeterministicAssistantError(empty)).toBe(false)
+    expect(SessionRecovery.maxExtraRetries(empty)).toBe(1)
   })
 
   test("real IdleTimeout and Chinese technical errors keep their recovery budget", () => {

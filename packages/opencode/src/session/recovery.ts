@@ -104,10 +104,14 @@ export function isDeterministicAssistantError(error: unknown) {
     classification.kind === "sdk_error"
   )
     return true
+  const signal = business?.signal ?? ErrorBusiness.extractErrorSignal(error)
+  const category =
+    (typeof data?.metadata?.failureCategory === "string" ? data.metadata.failureCategory : undefined) ??
+    signal.failureCategory
+  if (category === "client_stream" || category === "sdk_error" || category === "upstream_business_error") return true
+  if (category === "empty_response" || category === "connection_reset" || category === "timeout") return false
   const status = typeof data?.statusCode === "number" ? data.statusCode : undefined
   if (status === 400 || status === 401 || status === 402 || status === 403) return true
-  const category = typeof data?.metadata?.failureCategory === "string" ? data.metadata.failureCategory : undefined
-  if (category === "client_stream" || category === "sdk_error" || category === "upstream_business_error") return true
   // Only an otherwise unknown technical failure keeps the conservative Chinese fallback.
   return business?.source === "fallback" && classification.kind === "unknown"
 }

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   classifyErrorPresentation,
   friendlyErrorMessage,
+  isDeterministicError,
   latestAssistantError,
   recoveryStatusMessage,
   resolveErrorPresentation,
@@ -348,6 +349,68 @@ describe("error-presentation", () => {
     ).toMatchObject({ reason: "quota", level: "fatal", action: "switch-model" })
   })
 
+  test("raw and converted connection resets are not preempted by Chinese fallback", () => {
+    const raw = api({ message: "连接中断", code: "ECONNRESET" })
+    expect(resolveErrorPresentation({ error: raw, parts: text })).toMatchObject({
+      reason: "connection_reset",
+      level: "partial",
+      message: "连接中断，已保留生成内容。",
+      action: "continue",
+    })
+    expect(resolveErrorPresentation({ error: raw })).toMatchObject({
+      reason: "connection_reset",
+      level: "fatal",
+      message: "连接中断，请重试。",
+      action: "retry",
+    })
+    expect(isDeterministicError(raw)).toBe(false)
+
+    const converted = api({
+      message: "连接中断",
+      statusCode: 200,
+      isRetryable: true,
+      metadata: {
+        causeCode: "ECONNRESET",
+        causeMessage: "连接中断",
+        errorMessage: "Failed to process successful response",
+        failureCategory: "connection_reset",
+      },
+    })
+    expect(resolveErrorPresentation({ error: converted, parts: text })).toMatchObject({
+      reason: "connection_reset",
+      level: "partial",
+      message: "连接中断，已保留生成内容。",
+      action: "continue",
+    })
+    expect(isDeterministicError(converted)).toBe(false)
+
+    const empty = api({
+      message: "响应内容为空",
+      statusCode: 200,
+      metadata: { failureCategory: "empty_response" },
+    })
+    expect(resolveErrorPresentation({ error: empty, parts: text })).toMatchObject({
+      reason: "empty_response",
+      level: "partial",
+    })
+    expect(isDeterministicError(empty)).toBe(false)
+  })
+
+  test("explicit business codes still win over ordinary network evidence", () => {
+    expect(
+      resolveErrorPresentation({
+        error: api({
+          message: "连接中断",
+          code: "ECONNRESET",
+          statusCode: 429,
+          responseBody: '{"data":{"error":{"code":"insufficient_quota"}}}',
+        }),
+        parts: text,
+      }),
+    ).toMatchObject({ reason: "quota", level: "fatal", action: "switch-model" })
+    expect(isDeterministicError(api({ message: "调用受限" }, "UnknownError"))).toBe(true)
+  })
+
   test("extracts safe business fields from responseBody without exposing JSON or debug data", () => {
     expect(
       resolveErrorPresentation({
@@ -528,6 +591,17 @@ describe("error-presentation", () => {
       errorTime: 1_700_000_000_000,
     })
     expect(absoluteIso.retryAt).toBe(Date.parse(iso))
+
+    const metadataPriority = resolveErrorPresentation({
+      error: api({
+        message: "超出分钟限制",
+        statusCode: 429,
+        responseHeaders: { "retry-after": "60" },
+        metadata: { retryAt: "1700000060000" },
+      }),
+      errorTime: 1_700_000_030_000,
+    })
+    expect(metadataPriority.retryAt).toBe(1_700_000_060_000)
   })
 
   test("maps recovery status text for same-model retry, Auto switch and rate limits", () => {

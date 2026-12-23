@@ -2,6 +2,8 @@ import {
   classifyBusinessError,
   extractErrorSignal,
   isDeterministicBusinessReason,
+  isNetworkErrorCode,
+  isTimeoutErrorCode,
   preferredBusinessText,
   type BusinessReason,
   type ErrorSignal,
@@ -304,13 +306,50 @@ export function resolveErrorPresentation(input: {
   }
 
   const business = classifyBusinessError(error, { receivedAt: input.errorTime ?? 0 })
-  if (business) return resolveBusiness(business.reason, business.text, business.signal, parts)
+  if (business && business.source !== "fallback") {
+    return resolveBusiness(business.reason, business.text, business.signal, parts)
+  }
 
   const signal = extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 })
   const text = signal.texts.join(" ")
   const hasContent = hasReusableContent(parts)
+  const category =
+    (typeof error.data?.metadata?.failureCategory === "string"
+      ? error.data.metadata.failureCategory
+      : undefined) ?? signal.failureCategory
+  const status = typeof error.data?.statusCode === "number" ? error.data.statusCode : signal.statusCode
+  const protocol = category === "client_stream" || category === "sdk_error" || category === "upstream_business_error"
+  const empty = category === "empty_response" || EMPTY_PATTERN.test(text)
+  const connection = category === "connection_reset" || signal.codes.some(isNetworkErrorCode) || CONNECTION_PATTERN.test(text)
+  const streamIncomplete = name === "StreamIncompleteError" || STREAM_END_PATTERN.test(text)
+  const timeout = category === "timeout" || signal.codes.some(isTimeoutErrorCode)
+  const unknownResponse = category === "unknown" || FAILED_PROCESS_PATTERN.test(text)
 
-  if (name === "StreamIncompleteError") {
+  if (protocol) {
+    return {
+      level: "fatal",
+      reason: "protocol",
+      message: "模型响应处理失败，请重试或切换模型。",
+      action: "none",
+    }
+  }
+  if (empty) {
+    return {
+      level: hasContent ? "partial" : "fatal",
+      reason: "empty_response",
+      message: hasContent ? genericPartialMessage(parts) : "未收到有效回复，请重试。",
+      action: actionFor("empty_response", hasContent),
+    }
+  }
+  if (connection) {
+    return {
+      level: hasContent ? "partial" : "fatal",
+      reason: "connection_reset",
+      message: hasContent ? "连接中断，已保留生成内容。" : "连接中断，请重试。",
+      action: actionFor("connection_reset", hasContent),
+    }
+  }
+  if (streamIncomplete) {
     return {
       level: "partial",
       reason: "stream_incomplete",
@@ -318,60 +357,34 @@ export function resolveErrorPresentation(input: {
       action: actionFor("stream_incomplete", hasContent),
     }
   }
-
+  if (timeout) {
+    return {
+      level: hasContent ? "partial" : "fatal",
+      reason: "unknown_response",
+      message: hasContent ? genericPartialMessage(parts) : "模型响应超时，请重试。",
+      action: actionFor("unknown_response", hasContent),
+    }
+  }
+  if (unknownResponse) {
+    return {
+      level: hasContent ? "partial" : "fatal",
+      reason: "unknown_response",
+      message: hasContent ? genericPartialMessage(parts) : "模型响应异常，请重试或切换模型。",
+      action: actionFor("unknown_response", hasContent),
+    }
+  }
+  if (status === 500) {
+    return {
+      level: hasContent ? "partial" : "fatal",
+      reason: "busy",
+      message: "当前模型服务繁忙，请稍后重试。",
+      action: actionFor("busy", hasContent),
+    }
+  }
+  // Unknown Chinese copy is only a display fallback; it must not preempt known
+  // technical recovery above, and it must not turn unknown failures into continue.
+  if (business) return resolveBusiness(business.reason, business.text, business.signal, parts)
   if (name === "APIError" || name === "UnknownError") {
-    const category = typeof error.data?.metadata?.failureCategory === "string"
-      ? error.data.metadata.failureCategory
-      : undefined
-    const status = typeof error.data?.statusCode === "number" ? error.data.statusCode : signal.statusCode
-    if (category === "client_stream" || category === "sdk_error" || category === "upstream_business_error") {
-      return {
-        level: "fatal",
-        reason: "protocol",
-        message: "模型响应处理失败，请重试或切换模型。",
-        action: "none",
-      }
-    }
-    if (category === "empty_response" || EMPTY_PATTERN.test(text)) {
-      return {
-        level: hasContent ? "partial" : "fatal",
-        reason: "empty_response",
-        message: hasContent ? genericPartialMessage(parts) : "未收到有效回复，请重试。",
-        action: actionFor("empty_response", hasContent),
-      }
-    }
-    if (category === "connection_reset" || CONNECTION_PATTERN.test(text)) {
-      return {
-        level: hasContent ? "partial" : "fatal",
-        reason: "connection_reset",
-        message: hasContent ? genericPartialMessage(parts) : "连接中断，请重试。",
-        action: actionFor("connection_reset", hasContent),
-      }
-    }
-    if (STREAM_END_PATTERN.test(text)) {
-      return {
-        level: "partial",
-        reason: "stream_incomplete",
-        message: genericPartialMessage(parts),
-        action: actionFor("stream_incomplete", hasContent),
-      }
-    }
-    if (FAILED_PROCESS_PATTERN.test(text) || category === "unknown") {
-      return {
-        level: hasContent ? "partial" : "fatal",
-        reason: "unknown_response",
-        message: hasContent ? genericPartialMessage(parts) : "模型响应异常，请重试或切换模型。",
-        action: actionFor("unknown_response", hasContent),
-      }
-    }
-    if (status === 500) {
-      return {
-        level: hasContent ? "partial" : "fatal",
-        reason: "busy",
-        message: "当前模型服务繁忙，请稍后重试。",
-        action: actionFor("busy", hasContent),
-      }
-    }
     if (hasContent) {
       return {
         level: "partial",
@@ -399,12 +412,20 @@ export function resolveErrorPresentation(input: {
 export function isDeterministicError(error: ErrorLike | null | undefined) {
   if (!error) return false
   const business = classifyBusinessError(error, { receivedAt: 0 })
-  if (business) return isDeterministicBusinessReason(business.reason)
+  if (business && business.source !== "fallback") return isDeterministicBusinessReason(business.reason)
   const name = typeof error.name === "string" ? error.name : ""
   if (name === "ProviderAuthError" || name === "ContentFilterError" || name === "ContextOverflowError") return true
   if (name === "StructuredOutputError") return true
-  const category = typeof error.data?.metadata?.failureCategory === "string" ? error.data.metadata.failureCategory : undefined
-  return category === "client_stream" || category === "sdk_error" || category === "upstream_business_error"
+  const signal = business?.signal ?? extractErrorSignal(error, { receivedAt: 0 })
+  const category =
+    (typeof error.data?.metadata?.failureCategory === "string"
+      ? error.data.metadata.failureCategory
+      : undefined) ?? signal.failureCategory
+  if (category === "client_stream" || category === "sdk_error" || category === "upstream_business_error") return true
+  if (category === "connection_reset" || category === "empty_response" || category === "timeout") return false
+  if (signal.codes.some(isNetworkErrorCode) || signal.codes.some(isTimeoutErrorCode)) return false
+  if (business) return isDeterministicBusinessReason(business.reason)
+  return false
 }
 
 export function classifyErrorPresentation(input: {

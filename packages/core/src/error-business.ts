@@ -30,6 +30,7 @@ export type BusinessReason =
 export type ErrorSignal = {
   name?: string
   statusCode?: number
+  failureCategory?: string
   codes: string[]
   texts: string[]
   retryAt?: number
@@ -56,6 +57,28 @@ function header(headers: RetryHeaders, name: string): string | undefined {
   if (!headers || typeof headers !== "object") return undefined
   const entry = Object.entries(headers).find(([key]) => key.toLowerCase() === name)
   return entry?.[1]
+}
+
+const NETWORK_ERROR_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EPIPE",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+])
+
+const TIMEOUT_ERROR_CODES = new Set(["ETIMEDOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"])
+
+export function isNetworkErrorCode(code: string) {
+  return NETWORK_ERROR_CODES.has(code)
+}
+
+export function isTimeoutErrorCode(code: string) {
+  return TIMEOUT_ERROR_CODES.has(code)
 }
 
 function parseNumeric(value: unknown): number | undefined {
@@ -119,12 +142,14 @@ export function parseRetryAfterAt(headers: RetryHeaders, receivedAt = Date.now()
 }
 
 const SENSITIVE_KEY =
-  /(?:authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|api[_-]?key|access[_-]?key|密码|密钥|令牌)/i
+  /(?:authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|session[_-]?id|x-auth-token|密码|密钥|令牌)/i
+const COMPLEX_AUTH =
+  /(?:proxy-)?authorization\s*[:=：]\s*(?:digest|negotiate|ntlm|aws4-hmac-sha256)\b|(?:proxy-)?authorization\s*[:=：][^,]*,\s*[a-z_][\w-]*\s*=/i
 const AUTH_HEADER =
   /((?:proxy-)?authorization\s*[:=：]\s*)(?:(?:basic|bearer|token|digest)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi
 const COOKIE_HEADER = /((?:set-)?cookie\s*[:=：]\s*)[^\r\n}]*/gi
 const SECRET_ASSIGNMENT =
-  /((?:"|')?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|密码|密钥|令牌)(?:"|')?\s*[:=：]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi
+  /((?:"|')?(?:password|passwd|secret|token|api[_-]?key|x-api-key|x-auth-token|access[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|session[_-]?id|密码|密钥|令牌)(?:"|')?\s*[:=：]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi
 const BEARER_TOKEN = /(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi
 const KNOWN_KEY = /\b(?:sk|pk|rk|ghp|gho|github_pat|xoxb|xoxp)[-_][A-Za-z0-9_-]{8,}\b/g
 const STACK_TRACE = /(?:^|\s)(?:at\s+[\w.$<>]+\s*\(?[^)]*:\d+:\d+\)?|traceback\s*\(most recent call last\))/i
@@ -140,7 +165,7 @@ export function sanitizeErrorText(value: unknown): string {
   let text = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, " ").replace(/\s+/g, " ").trim()
   if (!text || text.length > MAX_TEXT_LENGTH) return ""
   if (RAW_JSON.test(text) || RAW_HTML.test(text) || CODE_FENCE.test(text)) return ""
-  if (STACK_TRACE.test(text) || INTERNAL_PATH.test(text) || DEBUG_TEXT.test(text)) return ""
+  if (STACK_TRACE.test(text) || INTERNAL_PATH.test(text) || DEBUG_TEXT.test(text) || COMPLEX_AUTH.test(text)) return ""
   if (/[{}]/.test(text)) {
     if (SENSITIVE_KEY.test(text)) text = text.replace(/\{[^{}]*\}/g, " ")
     if (/[{}]/.test(text)) return ""
@@ -231,8 +256,11 @@ export function extractErrorSignal(
   let seq = 0
   let statusCode: number | undefined
   let name: string | undefined
-  let retryAt: number | undefined
-  let retryAfterMs: number | undefined
+  let failureCategory: string | undefined
+  let metadataRetryAt: number | undefined
+  let metadataRetryAfterMs: number | undefined
+  let headerRetryAt: number | undefined
+  let headerRetryAfterMs: number | undefined
   let headers: RetryHeaders
 
   const addCode = (value: unknown, score: number) => {
@@ -248,9 +276,13 @@ export function extractErrorSignal(
     if (!text) return
     texts.push({ value: text, score, seq: seq++ })
   }
-  const mergeRetry = (nextAt: number | undefined, nextMs: number | undefined) => {
-    if (retryAt === undefined && nextAt !== undefined) retryAt = nextAt
-    if (retryAfterMs === undefined && nextMs !== undefined) retryAfterMs = nextMs
+  const mergeHeaderRetry = (nextAt: number | undefined, nextMs: number | undefined) => {
+    if (headerRetryAt === undefined && nextAt !== undefined) headerRetryAt = nextAt
+    if (headerRetryAfterMs === undefined && nextMs !== undefined) headerRetryAfterMs = nextMs
+  }
+  const mergeMetadataRetry = (nextAt: number | undefined, nextMs: number | undefined) => {
+    if (metadataRetryAt === undefined && nextAt !== undefined) metadataRetryAt = nextAt
+    if (metadataRetryAfterMs === undefined && nextMs !== undefined) metadataRetryAfterMs = nextMs
   }
   const addHeaders = (value: unknown) => {
     const record = asRecord(value)
@@ -261,7 +293,7 @@ export function extractErrorSignal(
     }
     headers ??= normalized
     const at = parseRetryAfterAt(normalized, receivedAt)
-    if (at !== undefined) mergeRetry(at, Math.max(0, at - receivedAt))
+    if (at !== undefined) mergeHeaderRetry(at, Math.max(0, at - receivedAt))
   }
 
   const processBody = (value: unknown, base: number, depth: number) => {
@@ -316,14 +348,18 @@ export function extractErrorSignal(
   const processMetadata = (value: unknown, base: number, depth: number) => {
     const meta = asRecord(value)
     if (!meta) return
-    for (const key of ["code", "errorCode", "reasonCode"]) addCode(read(meta, key), base)
+    for (const key of ["code", "errorCode", "reasonCode", "causeCode"]) addCode(read(meta, key), base)
+    if (failureCategory === undefined) {
+      const category = read(meta, "failureCategory") ?? read(meta, "failure_category")
+      if (typeof category === "string" && category.trim()) failureCategory = category.trim().toLowerCase()
+    }
     const reason = read(meta, "reason")
     if (typeof reason === "string" && /^[a-z0-9_.\-\s]{2,80}$/i.test(reason)) addCode(reason, base + 1)
     for (const key of ["message", "reasonMessage", "errorMessage", "causeMessage", "detail", "error"]) {
       addText(read(meta, key), base + 1)
     }
     const times = parseMetadataRetryAt(meta, receivedAt)
-    mergeRetry(times.retryAt, times.retryAfterMs)
+    mergeMetadataRetry(times.retryAt, times.retryAfterMs)
     addHeaders(read(meta, "responseHeaders"))
   }
 
@@ -382,13 +418,16 @@ export function extractErrorSignal(
 
   walk(error, 0, 10, "root")
 
-  if (retryAt === undefined && headers) {
+  if (headerRetryAt === undefined && headers) {
     const at = parseRetryAfterAt(headers, receivedAt)
-    if (at !== undefined) {
-      retryAt = at
-      retryAfterMs = Math.max(0, at - receivedAt)
-    }
+    if (at !== undefined) mergeHeaderRetry(at, Math.max(0, at - receivedAt))
   }
+
+  const retryAt = metadataRetryAt ?? headerRetryAt
+  const retryAfterMs =
+    metadataRetryAt !== undefined
+      ? (metadataRetryAfterMs ?? Math.max(0, metadataRetryAt - receivedAt))
+      : headerRetryAfterMs
 
   codes.sort((a, b) => a.score - b.score || a.seq - b.seq)
   texts.sort((a, b) => a.score - b.score || a.seq - b.seq)
@@ -397,6 +436,7 @@ export function extractErrorSignal(
   return {
     ...(name ? { name } : {}),
     ...(statusCode !== undefined ? { statusCode } : {}),
+    ...(failureCategory ? { failureCategory } : {}),
     codes: uniqueCodes,
     texts: uniqueTexts,
     ...(retryAt !== undefined ? { retryAt } : {}),
