@@ -12,7 +12,7 @@ import {
 import type { ProbeTarget } from "./health"
 import type { FetchLike } from "./probe"
 import { Redact } from "./redact"
-import type { AscendGatewayEvidence } from "./schema"
+import type { AscendGatewayEvidence, AscendSuccessPoint } from "./schema"
 
 export { ASCEND_REASON } from "./config"
 
@@ -32,7 +32,10 @@ export interface AscendSummaryModel {
   successRate?: number
   avgTps?: number
   recentSuccessRate?: number
+  recentSuccessSeries?: AscendSuccessPoint[]
   sampleCount?: number
+  successSampleCount?: number
+  tpsSampleCount?: number
 }
 
 export interface AscendSummarySource {
@@ -128,18 +131,18 @@ export function ascendTargets(targets: readonly ProbeTarget[], config: AscendCon
   })
 }
 
-function latestSuccessRate(value: unknown): number | undefined {
-  if (!Array.isArray(value)) return undefined
+function successSeries(value: unknown): AscendSuccessPoint[] {
+  if (!Array.isArray(value)) return []
   const points = value.flatMap((item) => {
     const point = record(item)
     if (!point) return []
     const rate = percentageNumber(point.success_rate)
-    if (rate === undefined) return []
-    return [{ ts: finiteNumber(point.ts) ?? Number.NEGATIVE_INFINITY, rate }]
+    const at = finiteNumber(point.ts)
+    if (rate === undefined || at === undefined) return []
+    const sampleCount = nonNegativeInteger(point.sample_count)
+    return [sampleCount === undefined ? { at, successRate: rate } : { at, successRate: rate, sampleCount }]
   })
-  if (!points.length) return undefined
-  points.sort((a, b) => a.ts - b.ts)
-  return points[points.length - 1]!.rate
+  return points.sort((a, b) => a.at - b.at)
 }
 
 export function parseAscendSummary(payload: unknown): AscendSummary {
@@ -156,13 +159,17 @@ export function parseAscendSummary(payload: unknown): AscendSummary {
     if (!item) continue
     const modelName = nonEmptyString(item.model_name)
     if (!modelName) continue
+    const series = successSeries(item.recent_success_series)
     models.set(modelName, {
       modelName,
       avgLatencyMs: nonNegativeNumber(item.avg_latency_ms),
       successRate: percentageNumber(item.success_rate),
       avgTps: nonNegativeNumber(item.avg_tps),
-      recentSuccessRate: latestSuccessRate(item.recent_success_series),
+      recentSuccessRate: series.at(-1)?.successRate,
+      recentSuccessSeries: series.length ? series : undefined,
       sampleCount: nonNegativeInteger(item.sample_count),
+      successSampleCount: nonNegativeInteger(item.success_sample_count),
+      tpsSampleCount: nonNegativeInteger(item.tps_sample_count),
     })
   }
   return {
@@ -222,9 +229,10 @@ function confidenceFor(
   if (scope === "unknown") return "unknown"
   if (!hasMetrics(model)) return "unknown"
   // Missing sample counts cannot prove high confidence.
-  if (model.sampleCount === undefined) return "medium"
+  const samples = model.successSampleCount ?? model.sampleCount
+  if (samples === undefined) return "medium"
   // Existence alone is not enough: require the configured minimum sample size.
-  if (model.sampleCount < config.minSamples) return "low"
+  if (samples < config.minSamples) return "low"
   return "high"
 }
 
@@ -248,9 +256,12 @@ function evidenceFor(input: {
     windowEnd: input.summary.windowEnd,
     successRate: input.model.successRate,
     recentSuccessRate: input.model.recentSuccessRate,
+    recentSuccessSeries: input.model.recentSuccessSeries,
     avgLatencyMs: input.model.avgLatencyMs,
     avgTps: input.model.avgTps,
     sampleCount: input.model.sampleCount,
+    successSampleCount: input.model.successSampleCount,
+    tpsSampleCount: input.model.tpsSampleCount,
     scope: input.config.dataScope,
     confidence,
     reasonCodes: reasonCodes.length ? reasonCodes : undefined,

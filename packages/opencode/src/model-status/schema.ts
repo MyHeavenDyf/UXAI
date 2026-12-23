@@ -13,6 +13,16 @@ export const Confidence = Schema.Literals(["high", "medium", "low"])
 const NonNegativeFinite = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
 const Percentage = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(100))
 
+export const AscendSuccessPoint = Schema.Struct({
+  at: Schema.Finite,
+  successRate: Percentage,
+  sampleCount: Schema.optional(NonNegativeInt),
+})
+  .annotate({ identifier: "AscendSuccessPoint" })
+  .pipe(withStatics((s) => ({ zod: zod(s) })))
+
+export type AscendSuccessPoint = Schema.Schema.Type<typeof AscendSuccessPoint>
+
 export const AscendGatewayEvidence = Schema.Struct({
   origin: Schema.String,
   apiModelName: Schema.String,
@@ -21,9 +31,12 @@ export const AscendGatewayEvidence = Schema.Struct({
   windowEnd: Schema.optional(Schema.Finite),
   successRate: Schema.optional(Percentage),
   recentSuccessRate: Schema.optional(Percentage),
+  recentSuccessSeries: Schema.optional(Schema.Array(AscendSuccessPoint)),
   avgLatencyMs: Schema.optional(NonNegativeFinite),
   avgTps: Schema.optional(NonNegativeFinite),
   sampleCount: Schema.optional(NonNegativeInt),
+  successSampleCount: Schema.optional(NonNegativeInt),
+  tpsSampleCount: Schema.optional(NonNegativeInt),
   scope: Schema.Literals(["tenant", "global", "unknown"]),
   confidence: Schema.Literals(["unknown", "low", "medium", "high"]),
   /** Deterministic TPS grade computed by ModelStatus; absent for stale/unknown/global data. */
@@ -56,9 +69,13 @@ export const ModelStatus = Schema.Struct({
   /** Local speed inference (never a provider load claim). */
   speed: Schema.optional(Schema.Literals(["unknown", "normal", "slow"])),
   speedDetail: Schema.optional(Schema.String),
+  /** Absolute throughput grade, independent from health. */
+  speedGrade: Schema.optional(Schema.Literals(["fast", "medium", "slow"])),
+  /** Whether the displayed grade came from local runtime data or the gateway reference. */
+  speedSource: Schema.optional(Schema.Literals(["local", "gateway"])),
   /** Longest wait of a local request that has not produced a first token yet (display only). */
   inflightWaitMs: Schema.optional(NonNegativeInt),
-  /** Optional Ascend gateway performance evidence. Display/diagnostics only; never read by Auto routing. */
+  /** Optional Ascend gateway performance evidence. Tenant-scoped fresh data may inform health and Auto tiering. */
   gateway: Schema.optional(AscendGatewayEvidence),
   sequence: NonNegativeInt,
 })

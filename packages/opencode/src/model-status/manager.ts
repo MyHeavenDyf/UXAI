@@ -12,7 +12,8 @@ import {
   MIN_TPS_OUTPUT_TOKENS,
 } from "./speed"
 import { compute, signature, type ComputedStatus, type DefinitiveFlag, type HealthState } from "./engine"
-import { ASCEND_REASON, ModelStatusConfig, ascendSpeedGrade, type Config, type Overrides } from "./config"
+import { ModelStatusConfig, ascendTpsGrade, type Config, type Overrides } from "./config"
+import { gatewayHealthState, gatewayWithFreshness } from "./gateway"
 import { Event, type AscendGatewayEvidence, type ModelStatus } from "./schema"
 import { ModelStatusClassify } from "./classify"
 import { Redact } from "./redact"
@@ -42,7 +43,7 @@ export interface State {
   routingSpeed: Map<string, SpeedTracker>
   /** Probe latency samples per model; only consulted when probeFallback is on. */
   probeSpeed: Map<string, SpeedTracker>
-  /** Ascend gateway evidence per model. Display/diagnostics only; never used by Auto routing. */
+  /** Ascend gateway evidence per model. Tenant-scoped fresh data may inform health and Auto tiering. */
   gateway: Map<string, AscendGatewayEvidence>
   routingScope?: string
   minimumGeneration?: number
@@ -345,35 +346,18 @@ function validGatewayEvidence(evidence: AscendGatewayEvidence): boolean {
     percentage(evidence.successRate) &&
     percentage(evidence.recentSuccessRate) &&
     integer(evidence.sampleCount) &&
+    integer(evidence.successSampleCount) &&
+    integer(evidence.tpsSampleCount) &&
+    (evidence.recentSuccessSeries ?? []).every(
+      (point) =>
+        Number.isFinite(point.at) &&
+        point.successRate >= 0 &&
+        point.successRate <= 100 &&
+        (point.sampleCount === undefined || (Number.isInteger(point.sampleCount) && point.sampleCount >= 0)),
+    ) &&
     finite(evidence.windowStart) &&
     finite(evidence.windowEnd)
   )
-}
-
-function gatewayWithFreshness(
-  evidence: AscendGatewayEvidence | undefined,
-  config: Config["ascend"],
-  now: number,
-): AscendGatewayEvidence | undefined {
-  if (!evidence) return undefined
-  const age = now - evidence.fetchedAt
-  const finite = Number.isFinite(age)
-  const stale = finite && age > config.intervalMs * 3
-  const expired = finite && age > config.intervalMs * 6
-  const confidence = expired
-    ? "unknown"
-    : stale
-      ? evidence.confidence === "unknown"
-        ? "unknown"
-        : "low"
-      : evidence.confidence
-  const reasonCodes = stale
-    ? [...new Set([...(evidence.reasonCodes ?? []), ASCEND_REASON.stale])]
-    : evidence.reasonCodes
-  const next = { ...evidence, confidence, reasonCodes }
-  // The grade is recomputed from config thresholds and current credibility so
-  // stale/global/unknown data never keeps an old "fast" conclusion.
-  return { ...next, speedGrade: ascendSpeedGrade(next, config) }
 }
 
 function recompute(state: State, keys?: Iterable<string>, options?: { publish?: boolean }): void {
@@ -389,6 +373,15 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
       counters.counterAnomalies += 1
       log.warn("model-status-counter-anomaly", { modelKey, active: counts.active, queued: counts.queued })
     }
+    const speed = speedInput(state, modelKey, nowMono)
+    const gateway = gatewayWithFreshness(state.gateway.get(modelKey), state.config.ascend, now)
+    const gatewayHealth = gatewayHealthState(gateway, state.config.ascend, now)
+    const localSpeedGrade =
+      speed?.state !== "unknown" && speed?.tokensPerSecond !== undefined
+        ? ascendTpsGrade(speed.tokensPerSecond, state.config.ascend)
+        : undefined
+    const speedGrade = localSpeedGrade ?? gateway?.speedGrade
+    const speedSource = localSpeedGrade ? "local" : gateway?.speedGrade ? "gateway" : undefined
     const computed = {
       ...compute({
         modelKey,
@@ -399,14 +392,17 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
         health: state.health.get(modelKey),
         definitive: state.definitive.get(modelKey),
         checking: state.checking.has(modelKey),
-        speed: speedInput(state, modelKey, nowMono),
+        speed,
+        gatewayHealth,
+        speedGrade,
+        speedSource,
         inflightWaitMs: clientTracker.pendingWait(modelKey, nowMono),
         inflightSlowMs: state.config.inflightSlowMs,
         now,
         nowMono,
         ttlMs: state.config.ttlMs,
       }),
-      gateway: gatewayWithFreshness(state.gateway.get(modelKey), state.config.ascend, now),
+      gateway,
     }
     const previous = state.statuses.get(modelKey)
     if (previous && signature(previous as ComputedStatus) === signature(computed)) {
@@ -416,8 +412,12 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
         updatedAt: computed.updatedAt,
         latencyMs: computed.latencyMs,
         reason: computed.reason,
+        source: computed.source,
+        healthConfidence: computed.healthConfidence,
         speed: computed.speed,
         speedDetail: computed.speedDetail,
+        speedGrade: computed.speedGrade,
+        speedSource: computed.speedSource,
         performanceConfidence: computed.performanceConfidence,
         gateway: computed.gateway,
       })
@@ -463,6 +463,7 @@ function speedValue(evaluation: SpeedEvaluation | undefined, minSamples: number)
     state: evaluation.state,
     detail: speedDetail(evaluation),
     confidence: performanceConfidence(evaluation, minSamples),
+    tokensPerSecond: evaluation.tokensPerSecond,
   }
 }
 
@@ -978,12 +979,29 @@ export function routingSnapshot(modelKey: string, ctx?: InstanceContext, kind: "
   const health = current?.health.get(modelKey)
   const inflightWaitMs = clientTracker.pendingWait(modelKey, now, kind)
   const localSlowReason = status?.reasonCode === "LOCAL_SPEED_SLOW" || status?.reasonCode === "LOCAL_INFLIGHT_SLOW"
+  const localHealthValid =
+    health !== undefined &&
+    health.status !== "unknown" &&
+    now - (health.checkedAtMono ?? health.checkedAt) <= (current?.config.ttlMs ?? 0)
   const healthy =
     health !== undefined &&
     health.status === "healthy" &&
     now - (health.checkedAtMono ?? health.checkedAt) <= (current?.config.ttlMs ?? 0)
   const availability = localSlowReason && healthy ? "available" : (status?.availability ?? "unknown")
   const reasonCode = localSlowReason && healthy ? "IDLE" : status?.reasonCode
+  const ascendConfig = current?.config.ascend ?? ModelStatusConfig.resolve(undefined).ascend
+  const gateway = gatewayWithFreshness(current?.gateway.get(modelKey), ascendConfig, Date.now())
+  const gatewayHealth = gatewayHealthState(gateway, ascendConfig, Date.now())
+  const performanceFresh =
+    speed?.state !== undefined &&
+    speed.state !== "unknown" &&
+    speed.routingComparable === true &&
+    (speed.successSamples ?? 0) >= (current?.config.speed.minSamples ?? ModelStatusConfig.DEFAULTS.speed.minSamples)
+  const localSpeedGrade =
+    performanceFresh && speed?.tokensPerSecond !== undefined
+      ? ascendTpsGrade(speed.tokensPerSecond, ascendConfig)
+      : undefined
+  const gatewaySpeedGrade = gateway?.speedGrade
   return {
     availability,
     reasonCode,
@@ -991,15 +1009,19 @@ export function routingSnapshot(modelKey: string, ctx?: InstanceContext, kind: "
     ttftMs: speed?.p50Ms ?? null,
     tokensPerSecond: speed?.tokensPerSecond ?? null,
     sampleCount: speed?.samples ?? 0,
-    performanceFresh:
-      speed?.state !== undefined &&
-      speed.state !== "unknown" &&
-      speed.routingComparable === true &&
-      (speed.successSamples ?? 0) >= (current?.config.speed.minSamples ?? ModelStatusConfig.DEFAULTS.speed.minSamples),
+    performanceFresh,
     performanceConfidence: speed
       ? performanceConfidence(speed, current?.config.speed.minSamples ?? ModelStatusConfig.DEFAULTS.speed.minSamples)
       : "unknown",
     performanceSlow: speed?.state === "slow",
+    performanceSource: performanceFresh ? "local" : gatewaySpeedGrade ? "gateway" : "none",
+    speedGrade: localSpeedGrade ?? gatewaySpeedGrade,
+    localHealthValid,
+    gatewayHealthValid: gatewayHealth !== undefined,
+    gatewaySpeedValid: gatewaySpeedGrade !== undefined,
+    gatewaySpeedGrade,
+    gatewayTps: gatewaySpeedGrade ? gateway?.avgTps : undefined,
+    healthSource: status?.source === "gateway" ? "gateway" : localHealthValid ? "local" : "none",
     inflightWaitMs: Math.round(inflightWaitMs),
     suspectedSlow: current ? inflightWaitMs >= current.config.inflightRiskMs : false,
     retryAfterMs: Math.max(0, (health?.retryAfterMono ?? 0) - now),

@@ -105,7 +105,13 @@ describe("Ascend summary parsing", () => {
       successRate: 99.95,
       avgTps: 55.71,
       recentSuccessRate: 99.5,
+      recentSuccessSeries: [
+        { at: 100, successRate: 99.99 },
+        { at: 200, successRate: 99.5 },
+      ],
       sampleCount: undefined,
+      successSampleCount: undefined,
+      tpsSampleCount: undefined,
     })
     expect(parsed.models.get("deepseek-v4.1-flash")?.successRate).not.toBe(1)
   })

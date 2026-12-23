@@ -10,12 +10,13 @@ async function withInstance(fn: () => void | Promise<void>) {
   await provideTestInstance({ directory: tmp.path, fn: () => fn() })
 }
 
+const NOW = Date.now()
 const evidence = {
   origin: "https://models.ascend.huawei.com",
   apiModelName: "vendor/glm",
-  fetchedAt: Date.now(),
-  windowStart: 100,
-  windowEnd: 200,
+  fetchedAt: NOW,
+  windowStart: NOW - 5 * 60_000,
+  windowEnd: NOW,
   successRate: 99.95,
   avgTps: 55.71,
   sampleCount: 100,
@@ -30,16 +31,21 @@ afterEach(async () => {
 })
 
 describe("ModelStatus Ascend gateway evidence", () => {
-  test("attaches evidence without changing availability or routing snapshot", async () => {
+  test("attaches tenant evidence and exposes gateway health and speed to routing", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
-      const before = ModelStatus.routingSnapshot(KEY)
       expect(ModelStatus.applyGatewayEvidence(KEY, evidence)).toBe(true)
 
       const status = ModelStatus.get(KEY)
       expect(status?.gateway?.avgTps).toBe(55.71)
-      expect(status?.availability).toBe("unknown")
-      expect(ModelStatus.routingSnapshot(KEY)).toEqual(before)
+      expect(status?.availability).toBe("available")
+      expect(status?.source).toBe("gateway")
+      const snapshot = ModelStatus.routingSnapshot(KEY)
+      expect(snapshot.availability).toBe("available")
+      expect(snapshot.gatewayHealthValid).toBe(true)
+      expect(snapshot.gatewaySpeedGrade).toBe("medium")
+      expect(snapshot.gatewayTps).toBe(55.71)
+      expect(snapshot.healthSource).toBe("gateway")
     })
   })
 
@@ -124,6 +130,55 @@ describe("ModelStatus Ascend gateway evidence", () => {
       expect(ModelStatus.get(KEY)?.gateway?.avgTps).toBe(55.71)
       expect(ModelStatus.get(KEY)?.gateway?.successRate).toBe(99.95)
       expect(ModelStatus.get(KEY)?.gateway?.sampleCount).toBe(100)
+    })
+  })
+
+  test("maps tenant gateway success-rate thresholds to green/yellow/red", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.applyGatewayEvidence(KEY, { ...evidence, successRate: 90 })
+      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+      expect(ModelStatus.get(KEY)?.source).toBe("gateway")
+
+      ModelStatus.applyGatewayEvidence(KEY, { ...evidence, successRate: 50 })
+      expect(ModelStatus.get(KEY)?.availability).toBe("unavailable")
+      expect(ModelStatus.get(KEY)?.source).toBe("gateway")
+    })
+  })
+
+  test("global, missing-sample and missing-window gateway data never become strong health", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.applyGatewayEvidence(KEY, { ...evidence, scope: "global", confidence: "low" })
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
+      expect(ModelStatus.routingSnapshot(KEY).gatewayHealthValid).toBe(false)
+
+      ModelStatus.applyGatewayEvidence(KEY, { ...evidence, sampleCount: undefined })
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
+
+      ModelStatus.applyGatewayEvidence(KEY, { ...evidence, windowEnd: undefined })
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
+      expect(ModelStatus.get(KEY)?.gateway?.reasonCodes).toContain("ASCEND_METRICS_WINDOW_MISSING")
+    })
+  })
+
+  test("local healthy evidence keeps priority over a red gateway reference", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.track.begin({
+        requestID: "local-success",
+        sessionID: "ses_1",
+        providerID: "ascend",
+        modelID: "glm",
+        kind: "primary",
+      })
+      ModelStatus.track.firstToken("local-success", 100)
+      ModelStatus.track.end("local-success", "success")
+      ModelStatus.applyGatewayEvidence(KEY, { ...evidence, successRate: 50 })
+
+      const status = ModelStatus.get(KEY)
+      expect(status?.availability).toBe("available")
+      expect(status?.source).toBe("inference")
     })
   })
 

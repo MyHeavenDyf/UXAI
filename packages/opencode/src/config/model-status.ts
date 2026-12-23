@@ -123,6 +123,25 @@ export const Info = Schema.Struct({
       min_samples: Schema.optional(PositiveInt).annotate({
         description: "Minimum gateway sample count before tenant data may be marked high confidence (default: 20)",
       }),
+      fresh_ttl_ms: Schema.optional(PositiveInt).annotate({
+        description: "Gateway window age (ms) within which data may participate in health/Auto decisions (default: 900000)",
+      }),
+      reference_ttl_ms: Schema.optional(PositiveInt).annotate({
+        description: "Gateway data older than this is reference/history only (default: 1800000)",
+      }),
+      max_window_ms: Schema.optional(PositiveInt).annotate({
+        description: "Maximum gateway statistics window length in milliseconds (default: 3600000)",
+      }),
+      success_healthy: Schema.optional(
+        Schema.Number.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(100)),
+      ).annotate({
+        description: "Tenant gateway success-rate percentage considered healthy (default: 98)",
+      }),
+      success_risk: Schema.optional(
+        Schema.Number.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(100)),
+      ).annotate({
+        description: "Tenant gateway success-rate percentage below which the model is unavailable (default: 80)",
+      }),
       tps_fast: Schema.optional(PositiveInt).annotate({
         description: "TPS threshold for the fast grade (default: 60)",
       }),

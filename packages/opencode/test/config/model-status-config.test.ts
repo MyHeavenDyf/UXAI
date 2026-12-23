@@ -56,6 +56,29 @@ describe("config.model_status.ascend", () => {
     expect(decoded.ascend?.tps_medium).toBe(40)
   })
 
+  test("accepts gateway freshness and success thresholds", () => {
+    const decoded = decode({
+      ascend: {
+        fresh_ttl_ms: 10 * 60_000,
+        reference_ttl_ms: 20 * 60_000,
+        max_window_ms: 30 * 60_000,
+        success_healthy: 99,
+        success_risk: 85,
+      },
+    })
+    expect(decoded.ascend?.fresh_ttl_ms).toBe(10 * 60_000)
+    expect(decoded.ascend?.reference_ttl_ms).toBe(20 * 60_000)
+    expect(decoded.ascend?.max_window_ms).toBe(30 * 60_000)
+    expect(decoded.ascend?.success_healthy).toBe(99)
+    expect(decoded.ascend?.success_risk).toBe(85)
+
+    const defaults = ModelStatusConfig.resolve(undefined)
+    expect(defaults.ascend.freshTtlMs).toBe(15 * 60_000)
+    expect(defaults.ascend.referenceTtlMs).toBe(30 * 60_000)
+    expect(defaults.ascend.successHealthy).toBe(98)
+    expect(defaults.ascend.successRisk).toBe(80)
+  })
+
   test("runtime defaults keep TPS thresholds in ModelStatus config", () => {
     const defaults = ModelStatusConfig.resolve(undefined)
     expect(defaults.ascend.tpsFast).toBe(60)

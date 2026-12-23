@@ -6,6 +6,8 @@ export const ASCEND_REASON = {
   scopeUnknown: "ASCEND_METRICS_SCOPE_UNKNOWN",
   fetchFailed: "ASCEND_METRICS_FETCH_FAILED",
   mappingMissing: "MODEL_NAME_MAPPING_MISSING",
+  windowMissing: "ASCEND_METRICS_WINDOW_MISSING",
+  invalidWindow: "ASCEND_METRICS_WINDOW_INVALID",
 } as const
 
 export type AscendTpsGrade = "fast" | "medium" | "slow"
@@ -74,6 +76,15 @@ export interface AscendConfig {
   dataScopeConfirmed: boolean
   /** Minimum gateway sample count before tenant data may be marked high confidence. */
   minSamples: number
+  /** A gateway window ending within this age may participate in health and Auto decisions. */
+  freshTtlMs: number
+  /** Gateway data older than this is reference/history only. */
+  referenceTtlMs: number
+  /** A single gateway window longer than this is too coarse to use as a strong signal. */
+  maxWindowMs: number
+  /** Tenant gateway success-rate thresholds (percentage, 0-100). */
+  successHealthy: number
+  successRisk: number
   /** TPS grade thresholds shared with the UI. */
   tpsFast: number
   tpsMedium: number
@@ -141,6 +152,11 @@ export const DEFAULTS = {
     dataScope: "unknown" as const,
     dataScopeConfirmed: false,
     minSamples: 20,
+    freshTtlMs: 15 * 60_000,
+    referenceTtlMs: 30 * 60_000,
+    maxWindowMs: 60 * 60_000,
+    successHealthy: 98,
+    successRisk: 80,
     tpsFast: 60,
     tpsMedium: 30,
     intervalMs: 5 * 60_000,
@@ -215,6 +231,11 @@ export interface Overrides {
     data_scope?: "tenant" | "global" | "unknown"
     data_scope_confirmed?: boolean
     min_samples?: number
+    fresh_ttl_ms?: number
+    reference_ttl_ms?: number
+    max_window_ms?: number
+    success_healthy?: number
+    success_risk?: number
     tps_fast?: number
     tps_medium?: number
     interval_ms?: number
@@ -296,6 +317,8 @@ function resolveOriginSources(
 function resolveAscend(overrides?: NonNullable<Overrides["ascend"]>): AscendConfig {
   const positive = (value: number | undefined, fallback: number) =>
     typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback
+  const percentage = (value: number | undefined, fallback: number) =>
+    typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 100 ? value : fallback
   const inferenceHosts = Array.isArray(overrides?.inference_hosts)
     ? [...new Set(overrides.inference_hosts.map((host) => host.trim().toLowerCase()).filter(Boolean))]
     : []
@@ -316,6 +339,11 @@ function resolveAscend(overrides?: NonNullable<Overrides["ascend"]>): AscendConf
     dataScope,
     dataScopeConfirmed,
     minSamples: positive(overrides?.min_samples, DEFAULTS.ascend.minSamples),
+    freshTtlMs: positive(overrides?.fresh_ttl_ms, DEFAULTS.ascend.freshTtlMs),
+    referenceTtlMs: positive(overrides?.reference_ttl_ms, DEFAULTS.ascend.referenceTtlMs),
+    maxWindowMs: positive(overrides?.max_window_ms, DEFAULTS.ascend.maxWindowMs),
+    successHealthy: percentage(overrides?.success_healthy, DEFAULTS.ascend.successHealthy),
+    successRisk: percentage(overrides?.success_risk, DEFAULTS.ascend.successRisk),
     tpsFast: positive(overrides?.tps_fast, DEFAULTS.ascend.tpsFast),
     tpsMedium: positive(overrides?.tps_medium, DEFAULTS.ascend.tpsMedium),
     intervalMs: positive(overrides?.interval_ms, DEFAULTS.ascend.intervalMs),

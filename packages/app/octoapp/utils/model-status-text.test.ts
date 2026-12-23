@@ -160,6 +160,7 @@ describe("modelStatusLines", () => {
           avgTps: 55.71,
           successRate: 99.95,
           avgLatencyMs: 25207,
+          sampleCount: 100,
           scope: "tenant",
           confidence: "medium",
           speedGrade: "medium",
@@ -171,12 +172,38 @@ describe("modelStatusLines", () => {
     })
     expect(lines).toContainEqual({ key: "model.status.gateway" })
     expect(lines).toContainEqual({ key: "model.status.gateway.fetched", count: 0 })
+    expect(lines).toContainEqual({ key: "model.status.gateway.samples", count: 100 })
     expect(lines).toContainEqual({ key: "model.status.gateway.speed.medium" })
     expect(lines).toContainEqual({ key: "model.status.gateway.tps", count: 55.71 })
     expect(lines).toContainEqual({ key: "model.status.gateway.success", count: 99.95 })
     expect(lines).toContainEqual({ key: "model.status.gateway.latency", count: 25207 })
     // Gateway TPS is a usable performance signal; do not also claim there are no samples.
     expect(lines.map((line) => line.key)).not.toContain("model.status.speed.unknown")
+  })
+
+  test("gateway-derived health is labeled as gateway evidence", () => {
+    const lines = keys(
+      status({
+        source: "gateway",
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: Date.now(),
+          successRate: 99.95,
+          sampleCount: 100,
+          scope: "tenant",
+          confidence: "high",
+        },
+      }),
+      "available",
+    )
+    expect(lines).toContain("model.status.gateway.health")
+    expect(lines).toContain("model.status.gateway.samples")
+  })
+
+  test("local speed grade is displayed independently from health", () => {
+    const lines = keys(status({ speedSource: "local", speedGrade: "fast" }), "available")
+    expect(lines).toContain("model.status.speed.grade.fast")
   })
 
   test("stale high TPS is not shown as a fast grade", () => {

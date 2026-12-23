@@ -22,6 +22,12 @@ const GATEWAY_GRADE_KEYS = {
   slow: "model.status.gateway.speed.slow",
 } as const
 
+const LOCAL_GRADE_KEYS = {
+  fast: "model.status.speed.grade.fast",
+  medium: "model.status.speed.grade.medium",
+  slow: "model.status.speed.grade.slow",
+} as const
+
 const REASON_KEYS = {
   IDLE: "model.status.reason.idle",
   LOCAL_REQUEST_ACTIVE: "model.status.reason.localActive",
@@ -91,13 +97,24 @@ export function modelStatusLines(input: {
     ) {
       lines.push({ key: "model.status.speed.unknown" })
     }
+    if (
+      value.speedSource === "local" &&
+      value.speedGrade !== undefined &&
+      value.reasonCode !== "LOCAL_SPEED_SLOW"
+    ) {
+      lines.push({ key: LOCAL_GRADE_KEYS[value.speedGrade] })
+    }
     if (value.gateway) {
       const gateway = value.gateway
       const stale = gateway.reasonCodes?.includes("ASCEND_METRICS_STALE") === true
       lines.push({ key: "model.status.gateway" })
+      if (value.source === "gateway") lines.push({ key: "model.status.gateway.health" })
       // 采集时间与来源始终展示，历史 TPS 不能伪装成当前结论。
       const ageMinutes = Math.max(0, Math.round((Date.now() - gateway.fetchedAt) / 60_000))
       lines.push({ key: "model.status.gateway.fetched", count: ageMinutes })
+      if (gateway.sampleCount !== undefined) {
+        lines.push({ key: "model.status.gateway.samples", count: gateway.sampleCount })
+      }
       // 速度等级由 ModelStatus 计算；过期、未知可信度、全局/未知作用域都不展示确定结论。
       if (
         !stale &&
