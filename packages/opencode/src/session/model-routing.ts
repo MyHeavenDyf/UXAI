@@ -256,13 +256,11 @@ function structural(
   model: Provider.Model,
   visible: ReadonlySet<string>,
   req: Requirements,
-  eligible?: (key: string) => boolean,
   cfg?: Config.Info,
   outputTokens?: number,
 ): Structural {
   if (!visible.has(`${model.providerID}/${model.id}`)) return { reject: "blocked", reason: "stateMissing" }
   const key = ModelKey.make(model.providerID, model.id)
-  if (eligible && !eligible(key)) return { reject: "invalid", reason: "cooldown" }
   if (model.isExternal) return { reject: "blocked", reason: "stateMissing" }
   if (!model.capabilities.output.text || (req.tools && !model.capabilities.toolcall))
     return { reject: "invalid", reason: "capability" }
@@ -491,12 +489,13 @@ function evaluate(
   cfg?: Config.Info,
   outputTokens?: number,
 ): Evaluation {
-  const base = structural(model, visible, req, eligible, cfg, outputTokens)
+  const base = structural(model, visible, req, cfg, outputTokens)
   if ("reject" in base) return base
   const h = health(base.key)
   if (h.inference?.cooldownActive) return { reject: "invalid" }
   if (h.inference?.pendingVerification && h.inference.trialInFlight) return { reject: "invalid" }
   if (!healthAccepted(h)) return { reject: "invalid" }
+  if (eligible && !eligible(base.key)) return { reject: "invalid" }
   const fresh =
     h.performanceFresh && kind !== undefined && req.inputTokens <= 16_000 && actualThinkingOff(model, req.variant)
   const baseTier = h.availability === "available" ? (h.healthConfidence === "high" && fresh ? 0 : 1) : 2
@@ -557,7 +556,7 @@ export function diagnoseSelection(
   for (const requestedKey of requested) {
     const model = authorized.get(requestedKey)
     if (!model) continue
-    const base = structural(model, visible, req, eligible, cfg)
+    const base = structural(model, visible, req, cfg)
     if ("reject" in base) {
       bump(base.reason)
       continue
@@ -566,6 +565,15 @@ export function diagnoseSelection(
     if (attempted.has(base.key)) {
       bump("attempted")
       continue
+    }
+    const inferenceOwnsStatus = h.inference !== undefined && h.reasonCode === "REQUEST_TIMEOUT"
+    if (!inferenceOwnsStatus) {
+      const healthReason = healthRejectReason(h)
+      if (healthReason) {
+        bump(healthReason)
+        if (!attempted.has(base.key) && healthWaitable(h) && (!eligible || eligible(base.key))) waitable.push(base.key)
+        continue
+      }
     }
     if (h.inference?.cooldownActive) {
       bump("inferenceCooldown")
@@ -581,10 +589,16 @@ export function diagnoseSelection(
       bump("inferenceVerifying")
       continue
     }
-    const healthReason = healthRejectReason(h)
-    if (healthReason) {
-      bump(healthReason)
-      if (!attempted.has(base.key) && healthWaitable(h)) waitable.push(base.key)
+    if (inferenceOwnsStatus) {
+      const healthReason = healthRejectReason(h)
+      if (healthReason) {
+        bump(healthReason)
+        if (!attempted.has(base.key) && healthWaitable(h) && (!eligible || eligible(base.key))) waitable.push(base.key)
+        continue
+      }
+    }
+    if (eligible && !eligible(base.key)) {
+      bump("cooldown")
       continue
     }
     passed += 1

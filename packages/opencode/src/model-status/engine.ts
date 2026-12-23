@@ -132,6 +132,22 @@ const DEGRADED_ORDER: ReasonCode[] = [
   "STREAM_INCOMPLETE",
 ]
 
+/** Explicit current health faults that must win over a historical inference timeout. */
+const EXPLICIT_UNKNOWN_REASONS = new Set<ReasonCode>([
+  "AUTH_FAILED",
+  "QUOTA_EXHAUSTED",
+  "MODEL_NOT_FOUND",
+  "MODEL_ACCESS_DENIED",
+  "MODEL_NOT_LISTED",
+  "PROVIDER_RATE_LIMITED",
+  "NETWORK_ERROR",
+  "PROVIDER_UNAVAILABLE",
+  "PROVIDER_BUSY",
+  "PROVIDER_ERROR_TRANSIENT",
+  "STREAM_INCOMPLETE",
+  "HIGH_LATENCY",
+])
+
 function isAccountDefinitive(code: ReasonCode | undefined): boolean {
   return code === "AUTH_FAILED" || code === "QUOTA_EXHAUSTED"
 }
@@ -229,6 +245,13 @@ export function compute(input: EngineInput): ComputedStatus {
   if (healthStatus === "degraded") {
     const reason = DEGRADED_ORDER.find((code) => code === health?.errorCode) ?? health?.errorCode ?? "PROVIDER_ERROR_TRANSIENT"
     return emit("busy", reason, health?.source === "inference" ? "medium" : "high")
+  }
+
+  // 4.25 Fresh explicit health faults (network, model-list, service errors) outrank
+  // a historical inference timeout. Do not treat the timeout's own REQUEST_TIMEOUT
+  // as an unrelated explicit fault.
+  if (!stale && healthStatus === "unknown" && health?.errorCode && EXPLICIT_UNKNOWN_REASONS.has(health.errorCode)) {
+    return emit("unknown", health.errorCode, health.source === "inference" ? "medium" : "high")
   }
 
   // 4.5 Independent real-inference timeout: provider list probes must not hide it.

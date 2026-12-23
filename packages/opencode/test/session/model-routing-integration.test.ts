@@ -197,6 +197,26 @@ function seedSpeed(modelID: string, kind: "text" | "vision", ttftMs: number) {
   }
 }
 
+function spyAuthListeners() {
+  const original = Auth.onChange
+  let active = 0
+  const spy = spyOn(Auth, "onChange").mockImplementation((listener) => {
+    active += 1
+    const off = original(listener)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      active -= 1
+      off()
+    }
+  })
+  return {
+    active: () => active,
+    restore: () => spy.mockRestore(),
+  }
+}
+
 describe("Auto through the real Provider SDK and LLM stream", () => {
   test("real socket resets respect failover budget, switch setting and committed output", async () => {
     const transport = { all: false, partial: false }
@@ -885,28 +905,92 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       },
     )
   }, 30000)
-  test("a pre-dispatch local exception releases the lease without recording an inference timeout", async () => {
-    state.handler = (model) => (model === "a" ? failure() : success())
-    await project(
-      async (input) => {
-        const exit = await drain({
-          ...input,
-          onModelSelected: (model) => {
-            if (model.id === "b") throw new Error("local-prep")
-          },
-        })
-        expect(Exit.isFailure(exit)).toBe(true)
-        if (Exit.isFailure(exit)) {
-          const error = Cause.squash(exit.cause)
-          expect(error instanceof Error ? error.message : String(error)).toContain("local-prep")
-        }
-        expect(state.sends).toEqual(["a"])
-        expect(ModelStatus.inferenceFailure("routing::a")).toBeUndefined()
-        expect(ModelStatus.inferenceFailure("routing::b")).toBeUndefined()
-      },
-      {},
-      2,
-    )
+  test("a pre-dispatch local exception releases the lease and auth listener without recording a timeout", async () => {
+    const listeners = spyAuthListeners()
+    try {
+      state.handler = (model) => (model === "a" ? failure() : success())
+      await project(
+        async (input) => {
+          const baseline = listeners.active()
+          const exit = await drain({
+            ...input,
+            onModelSelected: (model) => {
+              if (model.id === "b") throw new Error("local-prep")
+            },
+          })
+          expect(Exit.isFailure(exit)).toBe(true)
+          if (Exit.isFailure(exit)) {
+            const error = Cause.squash(exit.cause)
+            expect(error instanceof Error ? error.message : String(error)).toContain("local-prep")
+          }
+          expect(state.sends).toEqual(["a"])
+          expect(listeners.active()).toBe(baseline)
+          expect(ModelStatus.inferenceFailure("routing::a")).toBeUndefined()
+          expect(ModelStatus.inferenceFailure("routing::b")).toBeUndefined()
+        },
+        {},
+        2,
+      )
+    } finally {
+      listeners.restore()
+    }
+  })
+
+  test("a failed pre-dispatch status update releases resources and allows the next attempt", async () => {
+    const listeners = spyAuthListeners()
+    try {
+      let first = true
+      state.handler = () => {
+        if (!first) return success()
+        first = false
+        return failure()
+      }
+      await project(
+        async (input) => {
+          const baseline = listeners.active()
+          let statusCalls = 0
+          const exit = await drain({
+            ...input,
+            onRoutingStatus: () => {
+              statusCalls += 1
+              return Effect.die(new Error("status-failed"))
+            },
+          })
+          expect(Exit.isFailure(exit)).toBe(true)
+          expect(statusCalls).toBe(1)
+          expect(state.sends).toEqual(["a"])
+          expect(listeners.active()).toBe(baseline)
+          expect(Exit.isSuccess(await drain(input))).toBe(true)
+          expect(state.sends).toHaveLength(2)
+          expect(state.sends[0]).toBe("a")
+          expect(listeners.active()).toBe(baseline)
+        },
+        {},
+        2,
+      )
+    } finally {
+      listeners.restore()
+    }
+  })
+
+  test("normal failure and failover release resources while retaining failure cooldown", async () => {
+    const listeners = spyAuthListeners()
+    try {
+      state.handler = (model) => (model === "a" ? failure() : success())
+      await project(
+        async (input) => {
+          const baseline = listeners.active()
+          expect(Exit.isSuccess(await drain(input))).toBe(true)
+          expect(state.sends).toEqual(["a", "b"])
+          expect(listeners.active()).toBe(baseline)
+          expect(ModelStatus.routingEligible("routing::a")).toBe(false)
+        },
+        {},
+        2,
+      )
+    } finally {
+      listeners.restore()
+    }
   })
 
   test("final invalidation shrinks candidate default output before switching to a larger model", async () => {
@@ -1635,38 +1719,116 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
     )
   }, 25000)
 
-  test("concurrent recovery attempts share one trial and dispatch only once", async () => {
-    state.handler = () =>
-      new Response(
-        new ReadableStream({
-          start(controller) {
-            setTimeout(() => {
-              controller.enqueue(
-                new TextEncoder().encode(chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n"),
-              )
-              controller.close()
-            }, 300)
-          },
-        }),
-        { headers: { "content-type": "text/event-stream" } },
+  test("concurrent recovery attempts share one trial, dispatch once and release listeners", async () => {
+    const listeners = spyAuthListeners()
+    try {
+      state.handler = () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              setTimeout(() => {
+                controller.enqueue(
+                  new TextEncoder().encode(chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n"),
+                )
+                controller.close()
+              }, 300)
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      await project(
+        async (input) => {
+          const baseline = listeners.active()
+          ModelStatus.recordInferenceTimeout("routing::a", "seed")
+          const record = ModelStatus.inferenceFailure("routing::a")!
+          record.cooldownUntilMono = performance.now() - 1
+          record.cooldownUntilWall = Date.now() - 1
+          const [one, two] = await Promise.all([
+            drain(input),
+            drain({ ...input, sessionID: SessionID.make("ses_routing_trial_2") }),
+          ])
+          expect([Exit.isSuccess(one), Exit.isSuccess(two)].filter(Boolean)).toHaveLength(1)
+          expect(state.sends).toEqual(["a"])
+          expect(ModelStatus.inferenceFailure("routing::a")).toBeUndefined()
+          expect(listeners.active()).toBe(baseline)
+        },
+        {},
+        1,
       )
+    } finally {
+      listeners.restore()
+    }
+  })
+
+  test("trusted recovery ignores whitespace text and accepts a complete tool call", async () => {
+    state.handler = () => sse(chunk({ content: "   " }) + chunk({}, "stop") + "data: [DONE]\n\n")
     await project(
       async (input) => {
-        ModelStatus.recordInferenceTimeout("routing::a", "seed")
-        const record = ModelStatus.inferenceFailure("routing::a")!
-        record.cooldownUntilMono = performance.now() - 1
-        record.cooldownUntilWall = Date.now() - 1
-        const [one, two] = await Promise.all([
-          drain(input),
-          drain({ ...input, sessionID: SessionID.make("ses_routing_trial_2") }),
-        ])
-        expect([Exit.isSuccess(one), Exit.isSuccess(two)].filter(Boolean)).toHaveLength(1)
-        expect(state.sends).toEqual(["a"])
+        const seed = () => {
+          ModelStatus.recordInferenceTimeout("routing::a", `seed-${state.sends.length}`)
+          const record = ModelStatus.inferenceFailure("routing::a")!
+          record.cooldownUntilMono = performance.now() - 1
+          record.cooldownUntilWall = Date.now() - 1
+        }
+        seed()
+        expect(Exit.isSuccess(await drain(input))).toBe(true)
+        expect(ModelStatus.inferenceFailure("routing::a")).toBeDefined()
+
+        state.handler = () =>
+          sse(
+            chunk({
+              tool_calls: [
+                { index: 0, id: "call_1", type: "function", function: { name: "write", arguments: "{}" } },
+              ],
+            }) +
+              chunk({}, "tool_calls") +
+              "data: [DONE]\n\n",
+          )
+        expect(
+          Exit.isSuccess(
+            await drain({
+              ...input,
+              tools: {
+                write: tool({
+                  inputSchema: z.object({}),
+                  execute: async () => "done",
+                }),
+              },
+            }),
+          ),
+        ).toBe(true)
         expect(ModelStatus.inferenceFailure("routing::a")).toBeUndefined()
       },
       {},
       1,
     )
+  })
+
+  test("many valid deltas record trusted recovery progress once per attempt", async () => {
+    state.handler = () =>
+      sse(
+        Array.from({ length: 50 }, () => chunk({ content: "x" })).join("") +
+          chunk({}, "stop") +
+          "data: [DONE]\n\n",
+      )
+    const progress = spyOn(ModelStatus.track, "progress")
+    try {
+      await project(
+        async (input) => {
+          ModelStatus.recordInferenceTimeout("routing::a", "seed-many")
+          const record = ModelStatus.inferenceFailure("routing::a")!
+          record.cooldownUntilMono = performance.now() - 1
+          record.cooldownUntilWall = Date.now() - 1
+          expect(Exit.isSuccess(await drain(input))).toBe(true)
+          expect(progress).toHaveBeenCalledTimes(1)
+          expect(ModelStatus.inferenceFailure("routing::a")).toBeUndefined()
+        },
+        {},
+        1,
+      )
+    } finally {
+      progress.mockRestore()
+    }
   })
 
   test("timeout with failover disabled retries the same model even if the setting changes in flight", async () => {

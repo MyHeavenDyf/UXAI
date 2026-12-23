@@ -1822,6 +1822,85 @@ describe("Auto inference timeout avoidance", () => {
     expect(order[pendingIndex]?.inferencePending).toBe(true)
   })
 
+  test("all eligible cooling models report the earliest remaining time", () => {
+    const health = (key: string) =>
+      key.endsWith("::a")
+        ? { ...missing, inference: inference({ cooldownRemainingMs: 30_000 }) }
+        : { ...missing, inference: inference({ cooldownRemainingMs: 10_000 }) }
+    const diagnosis = ModelRouting.diagnoseSelection(
+      models,
+      { ...req, candidates: ["openai/a", "openai/b"] },
+      health,
+      new Set(),
+    )
+    expect(diagnosis.inferenceCooldownRemainingMs).toBe(10_000)
+    expect(diagnosis.counts.reasons.inferenceCooldown).toBe(2)
+  })
+
+  test("explicit quota failure is not reported as all models cooling", () => {
+    const health = (key: string) => {
+      if (key.endsWith("::a")) return { ...missing, inference: inference({ cooldownRemainingMs: 30_000 }) }
+      if (key.endsWith("::b"))
+        return { ...healthy, availability: "unavailable" as const, reasonCode: "QUOTA_EXHAUSTED" as const }
+      return healthy
+    }
+    const diagnosis = ModelRouting.diagnoseSelection(
+      models,
+      { ...req, candidates: ["openai/a", "openai/b"] },
+      health,
+      new Set(),
+    )
+    expect(diagnosis.counts.reasons.inferenceCooldown).toBe(1)
+    expect(diagnosis.counts.reasons.explicitFailure).toBe(1)
+    expect(ModelRouting.selectionMessage(diagnosis.counts)).toContain("健康或授权")
+  })
+
+  test("image constraints keep unsupported shorter cooling candidates out of recovery time", () => {
+    const imageCapabilities = {
+      ...ProviderTest.model().capabilities,
+      input: { ...ProviderTest.model().capabilities.input, image: true },
+    }
+    const imageModel = ProviderTest.model({ id: ModelID.make("a"), capabilities: imageCapabilities })
+    const textModel = ProviderTest.model({ id: ModelID.make("b") })
+    const health = (key: string) =>
+      key.endsWith("::a")
+        ? { ...missing, inference: inference({ cooldownRemainingMs: 30_000 }) }
+        : { ...missing, inference: inference({ cooldownRemainingMs: 5_000 }) }
+    const diagnosis = ModelRouting.diagnoseSelection(
+      [imageModel, textModel],
+      {
+        ...req,
+        candidates: ["openai/a", "openai/b"],
+        modalities: new Set(["image"]) as ModelRouting.Requirements["modalities"],
+      },
+      health,
+      new Set(),
+    )
+    expect(diagnosis.inferenceCooldownRemainingMs).toBe(30_000)
+    expect(diagnosis.counts.reasons.inferenceCooldown).toBe(1)
+    expect(diagnosis.counts.reasons.unsupportedModality).toBe(1)
+  })
+
+  test("inference-owned timeout status is not reclassified as an explicit health failure", () => {
+    const health = (key: string) =>
+      key.endsWith("::a")
+        ? {
+            ...missing,
+            availability: "unavailable" as const,
+            reasonCode: "REQUEST_TIMEOUT" as const,
+            inference: inference({ failureCount: 3, cooldownRemainingMs: 30_000 }),
+          }
+        : missing
+    const diagnosis = ModelRouting.diagnoseSelection(
+      models,
+      { ...req, candidates: ["openai/a"] },
+      health,
+      new Set(),
+    )
+    expect(diagnosis.counts.reasons.inferenceCooldown).toBe(1)
+    expect(diagnosis.counts.reasons.explicitFailure).toBeUndefined()
+  })
+
   test("a pending model in trial is not selected twice", () => {
     const health = (key: string) =>
       key.endsWith("::a")

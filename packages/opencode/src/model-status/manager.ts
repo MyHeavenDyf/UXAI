@@ -1143,22 +1143,25 @@ export function acquireRouting(
     recompute(current, [key])
   }
   let released = false
+  let failureApplied = false
   return {
     trialToken,
     release: (failed = false) => {
-      if (released) return
-      released = true
       const currentRecord = current.inferenceFailures.get(key)
       const unchanged =
         active === undefined ||
         (currentRecord === active &&
           (trialSeq === undefined || currentRecord.lastFailureSeq === trialSeq))
-      if (trial && active && unchanged && active.trial?.token === trialToken) {
-        active.trial = undefined
-        recompute(current, [key])
+      if (!released) {
+        released = true
+        if (trial && active && unchanged && active.trial?.token === trialToken) {
+          active.trial = undefined
+          recompute(current, [key])
+        }
       }
+      if (!failed || failureApplied) return
+      failureApplied = true
       if (
-        !failed ||
         !unchanged ||
         (currentRecord !== undefined && performance.now() < currentRecord.expiresAtMono)
       )

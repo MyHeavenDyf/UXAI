@@ -1193,6 +1193,48 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("fresh network and model-list faults outrank inference status while keeping the record", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.recordInferenceTimeout(KEY)
+      const generation = ModelStatus.nextGeneration()
+      ModelStatus.applyProbeResult(KEY, {
+        status: "unknown",
+        checkedAt: Date.now(),
+        consecutiveFailures: 1,
+        source: "provider_api",
+        errorCode: "NETWORK_ERROR",
+        generation,
+      })
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "unknown", reasonCode: "NETWORK_ERROR" })
+      expect(ModelStatus.inferenceFailure(KEY)).toBeDefined()
+
+      ModelStatus.applyProbeResult(KEY, {
+        status: "unknown",
+        checkedAt: Date.now(),
+        consecutiveFailures: 1,
+        source: "provider_api",
+        errorCode: "MODEL_NOT_LISTED",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "unknown", reasonCode: "MODEL_NOT_LISTED" })
+      expect(ModelStatus.inferenceFailure(KEY)).toBeDefined()
+
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "busy",
+        reasonCode: "REQUEST_TIMEOUT",
+        source: "inference",
+      })
+    })
+  })
+
   test("one logical request records each timed-out model at most once", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([
@@ -1260,6 +1302,17 @@ describe("ModelStatus manager", () => {
       newer.release(false)
       newer.release(false)
       expect(ModelStatus.routingSnapshot(KEY).inference?.trialInFlight).toBe(false)
+    })
+  })
+
+  test("early cleanup release does not swallow a later failure cooldown", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      const lease = ModelStatus.acquireRouting(KEY)!
+      lease.release(false)
+      lease.release(true)
+      lease.release(true)
+      expect(ModelStatus.acquireRouting(KEY)).toBeUndefined()
     })
   })
 

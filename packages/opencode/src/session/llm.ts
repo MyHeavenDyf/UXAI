@@ -766,6 +766,7 @@ const live: Layer.Layer<
             let outputTokens: number | undefined
             let inputTokens: number | undefined
             let usedTools = false
+            let recoveryProgressRecorded = false
 
             const close = (outcome: "success" | "failed" | "cancelled") => {
               if (!open) return
@@ -853,9 +854,19 @@ const live: Layer.Layer<
                   if (type === "tool-call") {
                     usedTools = true
                     ModelStatus.track.tool(requestID)
-                    ModelStatus.track.progress(requestID)
                   }
-                  if (ModelRouting.isProgress(event)) ModelStatus.track.progress(requestID)
+                  if (!recoveryProgressRecorded) {
+                    const text = (event as { text?: unknown }).text
+                    const trustedRecoveryProgress =
+                      ((type === "text-delta" || type === "reasoning-delta") &&
+                        typeof text === "string" &&
+                        text.trim().length > 0) ||
+                      type === "tool-call"
+                    if (trustedRecoveryProgress) {
+                      recoveryProgressRecorded = true
+                      ModelStatus.track.progress(requestID)
+                    }
+                  }
                   if (type === "error") {
                     fail((event as { error?: unknown }).error)
                     return
@@ -997,39 +1008,6 @@ const live: Layer.Layer<
                   const credential = yield* auth
                     .get(selected.model.providerID)
                     .pipe(Effect.orElseSucceed(() => undefined))
-                  const ctrl = new AbortController()
-                  const watchdog = new ModelRouting.Watchdog(
-                    Math.min(timeout, budget - spent),
-                    ctrl,
-                    () => modelsApiGeneration() === generation,
-                    selected.scope,
-                    undefined,
-                    timeout,
-                  )
-                  const accountId = credential?.type === "oauth" ? credential.accountId : undefined
-                  const offAuth = Auth.onChange((providerID, change) => {
-                    if (
-                      !Auth.affectsAuthorization({
-                        providerID,
-                        selectedProviderID: selected.model.providerID,
-                        accountId,
-                        change,
-                      })
-                    )
-                      return
-                    ctrl.abort(new ModelRouting.LocalInterruption("auth-changed", "模型凭证已变更，请重试"))
-                  })
-                  const started = performance.now()
-                  const effectiveVariant = resolveAutoVariant(selected.model, input.user.model.variant)
-                  if (isOffVariant(input.user.model.variant) && effectiveVariant === undefined && selected.model.capabilities.reasoning) {
-                    log.warn("auto:off-unavailable", {
-                      sessionID: input.sessionID,
-                      attempt: attempted.size,
-                      model: selected.key,
-                      requested: input.user.model.variant,
-                      effective: "model-default",
-                    })
-                  }
                   const lease = ModelStatus.acquireRouting(selected.key, ctx, {
                     ignoreInference: sameModelRetry,
                     scope: selected.scope,
@@ -1043,13 +1021,66 @@ const live: Layer.Layer<
                   }
                   attempted.add(selected.key)
                   const trialToken = lease.trialToken
+                  let resources: {
+                    ctrl?: AbortController
+                    watchdog?: ModelRouting.Watchdog
+                    offAuth?: () => void
+                  } = {}
+                  let cleaned = false
+                  const cleanup = () => {
+                    if (cleaned) return
+                    cleaned = true
+                    resources.ctrl?.abort()
+                    resources.watchdog?.dispose()
+                    resources.offAuth?.()
+                  }
                   try {
+                  const ctrl = new AbortController()
+                  resources.ctrl = ctrl
+                  const watchdog = new ModelRouting.Watchdog(
+                    Math.min(timeout, budget - spent),
+                    ctrl,
+                    () => modelsApiGeneration() === generation,
+                    selected.scope,
+                    undefined,
+                    timeout,
+                  )
+                  resources.watchdog = watchdog
+                  const accountId = credential?.type === "oauth" ? credential.accountId : undefined
+                  const offAuth = Auth.onChange((providerID, change) => {
+                    if (
+                      !Auth.affectsAuthorization({
+                        providerID,
+                        selectedProviderID: selected.model.providerID,
+                        accountId,
+                        change,
+                      })
+                    )
+                      return
+                    ctrl.abort(new ModelRouting.LocalInterruption("auth-changed", "模型凭证已变更，请重试"))
+                  })
+                  resources.offAuth = offAuth
+                  const started = performance.now()
+                  const effectiveVariant = resolveAutoVariant(selected.model, input.user.model.variant)
+                  if (isOffVariant(input.user.model.variant) && effectiveVariant === undefined && selected.model.capabilities.reasoning) {
+                    log.warn("auto:off-unavailable", {
+                      sessionID: input.sessionID,
+                      attempt: attempted.size,
+                      model: selected.key,
+                      requested: input.user.model.variant,
+                      effective: "model-default",
+                    })
+                  }
                   input.onModelSelected?.(selected.model, effectiveVariant)
                   if (sent > 0 && input.onRoutingStatus) {
                     yield* input.onRoutingStatus(sent + 1, autoRetryStatus(lastFailure, sameModelRetry)).pipe(
-                      Effect.onExit((exit) =>
-                        Exit.isFailure(exit) ? Effect.sync(() => lease.release()) : Effect.void,
-                      ),
+                      Effect.onExit((exit) => {
+                        if (Exit.isSuccess(exit)) return Effect.void
+                        return Effect.sync(() => {
+                          cleanup()
+                          lease.release(false)
+                        })
+                      }),
                     )
                   }
                   let progressed = false
@@ -1098,9 +1129,7 @@ const live: Layer.Layer<
                     ),
                     Stream.ensuring(
                       Effect.sync(() => {
-                        ctrl.abort()
-                        watchdog.dispose()
-                        offAuth()
+                        cleanup()
                         lease.release()
                       }),
                     ),
@@ -1218,7 +1247,8 @@ const live: Layer.Layer<
                     }),
                   )
                   } catch (error) {
-                    lease.release()
+                    cleanup()
+                    lease.release(false)
                     throw error
                   }
                 }),
