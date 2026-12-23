@@ -578,7 +578,7 @@ function applyHealth(state: State, modelKey: string, next: HealthState, options?
   return true
 }
 
-function healthBase(state: State, modelKey: string, now: number): HealthState {
+function healthBase(state: State, modelKey: string, now: number, generation = nextGeneration()): HealthState {
   const previous = state.health.get(modelKey)
   return {
     providerInstanceId: ModelKey.providerInstanceId(ModelKey.parse(modelKey)?.providerID ?? ""),
@@ -587,7 +587,7 @@ function healthBase(state: State, modelKey: string, now: number): HealthState {
     checkedAtMono: performance.now(),
     consecutiveFailures: previous?.consecutiveFailures ?? 0,
     source: previous?.source ?? "provider_api",
-    generation: nextGeneration(),
+    generation,
   }
 }
 
@@ -597,6 +597,7 @@ function recordFailure(
   modelID: string,
   classification: ModelStatusClassify.Classification,
   message: string,
+  generation?: number,
 ): void {
   const now = Date.now()
   const modelKey = ModelKey.make(providerID, modelID)
@@ -604,14 +605,24 @@ function recordFailure(
 
   if (classification.kind === "definitive") {
     if (classification.scope === "model") {
-      state.definitive.set(modelKey, { reasonCode: classification.reasonCode as never, at: now })
+      const previous = state.definitive.get(modelKey)
+      const stale =
+        generation !== undefined &&
+        ((previous?.generation !== undefined && generation < previous.generation) ||
+          (state.health.get(modelKey)?.generation ?? 0) > generation)
+      if (stale) return
+      state.definitive.set(modelKey, {
+        reasonCode: classification.reasonCode as never,
+        at: now,
+        generation,
+      })
       recompute(state, [modelKey])
       return
     }
     // account level: every model of this provider instance in this directory
     for (const key of keysOfProvider(state, providerID)) {
       applyHealth(state, key, {
-        ...healthBase(state, key, now),
+        ...healthBase(state, key, now, generation),
         status: "unavailable",
         errorCode: classification.reasonCode,
         errorMessage: message,
@@ -620,7 +631,7 @@ function recordFailure(
     return
   }
 
-  const base = healthBase(state, modelKey, now)
+  const base = healthBase(state, modelKey, now, generation)
   if (classification.kind === "network") {
     applyHealth(state, modelKey, { ...base, status: "unknown", errorCode: "NETWORK_ERROR", errorMessage: message })
     return
@@ -792,17 +803,24 @@ export function releaseInferenceRequest(requestID: string): void {
   inferenceTimeoutRequests.delete(requestID)
 }
 
-function recordSuccess(state: State, providerID: string, modelID: string): void {
+function recordSuccess(state: State, providerID: string, modelID: string, generation?: number): void {
   const modelKey = ModelKey.make(providerID, modelID)
-  const hadDefinitive = state.definitive.delete(modelKey)
+  const definitive = state.definitive.get(modelKey)
+  const clearsDefinitive =
+    definitive !== undefined &&
+    (generation === undefined || definitive.generation === undefined || definitive.generation <= generation)
+  if (clearsDefinitive) state.definitive.delete(modelKey)
   const now = Date.now()
   const applied = applyHealth(state, modelKey, {
-    ...healthBase(state, modelKey, now),
+    ...healthBase(state, modelKey, now, generation),
     status: "healthy",
     consecutiveFailures: 0,
     source: "inference",
   })
-  if (!applied && hadDefinitive) recompute(state, [modelKey])
+  if (!applied && clearsDefinitive && definitive !== undefined) {
+    state.definitive.set(modelKey, definitive)
+    recompute(state, [modelKey])
+  }
 }
 
 // ---------------------------------------------------------------- tracking
@@ -847,6 +865,7 @@ export const track = {
     if (!current) return
     const entry = clientTracker.begin({ ...input, directory: current.directory })
     entry.healthGeneration = current.minimumGeneration ?? 0
+    entry.observationGeneration = nextGeneration()
     entry.inferenceSeqAtStart = inferenceFailureSeq
     log.debug("model-request:start", {
       requestID: input.requestID,
@@ -913,7 +932,14 @@ export const track = {
       modelId: entry.modelID,
       reasonCode: classification.reasonCode,
     })
-    recordFailure(current, entry.providerID, entry.modelID, classification, Redact.text(extracted.message) ?? "")
+    recordFailure(
+      current,
+      entry.providerID,
+      entry.modelID,
+      classification,
+      Redact.text(extracted.message) ?? "",
+      entry.observationGeneration,
+    )
   },
   /** Terminal state for a logical request. Idempotent. */
   end(
@@ -938,7 +964,7 @@ export const track = {
     })
     if (outcome !== "success" || !entry) return
     if ((entry.healthGeneration ?? 0) < (current.minimumGeneration ?? 0)) return
-    recordSuccess(current, entry.providerID, entry.modelID)
+    recordSuccess(current, entry.providerID, entry.modelID, entry.observationGeneration)
     recordSpeedSample(current, entry, metrics)
     if (entry.kind === "primary" && entry.recoveryProgress === true) {
       const record = current.inferenceFailures.get(entry.modelKey)

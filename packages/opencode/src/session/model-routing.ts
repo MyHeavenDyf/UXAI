@@ -26,6 +26,27 @@ export const requireCandidates = (candidates: readonly string[] | undefined) =>
   })
 const SPEED_SWITCH_RATIO = 0.2
 const SPEED_SWITCH_MIN_SAVING_MS = 2_000
+/** Auto request idle timeout when the user has not configured one. */
+export const DEFAULT_AUTO_IDLE_TIMEOUT_MS = 120_000
+/** Existing Auto recovery budget: at most three idle windows, capped at ten minutes. */
+export const AUTO_MAX_ATTEMPTS = 3
+const AUTO_MAX_RECOVERY_BUDGET_MS = 600_000
+
+/** Resolve the effective idle timeout without overriding an explicit user value. */
+export function autoIdleTimeoutMs(settings?: { idleTimeoutMs?: number }) {
+  return settings?.idleTimeoutMs ?? DEFAULT_AUTO_IDLE_TIMEOUT_MS
+}
+
+/** Total Auto recovery budget derived from the effective idle timeout. */
+export function autoRecoveryBudget(timeoutMs: number) {
+  return Math.min(AUTO_MAX_ATTEMPTS * timeoutMs, AUTO_MAX_RECOVERY_BUDGET_MS)
+}
+
+/** Existing per-error dispatch cap shared by all recoverable Auto failures. */
+export function autoMaxDispatches(error: unknown) {
+  return Math.min(AUTO_MAX_ATTEMPTS, SessionRecovery.maxExtraRetries(error) + 1)
+}
+
 export const isAuto = (model: { providerID: string; modelID: string }) =>
   model.providerID === AUTO.providerID && model.modelID === AUTO.modelID
 

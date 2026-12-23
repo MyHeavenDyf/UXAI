@@ -1668,6 +1668,35 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(state.sends).toEqual(["a", "b", "b"])
     }, {}, 2)
   }, 25000)
+  test("timeout keeps the existing two-dispatch retry cap", async () => {
+    state.handler = (model) =>
+      model === "a"
+        ? new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode(": heartbeat\n\n"))
+              },
+            }),
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        : failure()
+    await project(
+      async (input) => {
+        const started = performance.now()
+        const exit = await drain(input)
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(performance.now() - started).toBeGreaterThanOrEqual(14900)
+        // A real timeout allows only one extra dispatch (maxExtraRetries = 1),
+        // even though the generic recovery budget would allow three.
+        expect([...state.sends].sort()).toEqual(["a", "b"])
+        expect(state.sends).toHaveLength(2)
+        expect(ModelStatus.inferenceFailure("routing::a")?.failureCount).toBe(1)
+        expect(ModelStatus.health("routing::b")?.consecutiveFailures).toBe(1)
+      },
+      {},
+      3,
+    )
+  }, 25000)
   test("recovery trial passes final validation and all-cooling messages stay accurate", async () => {
     let first = true
     state.handler = (model) => {

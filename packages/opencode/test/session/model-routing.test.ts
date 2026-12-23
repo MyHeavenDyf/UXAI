@@ -364,6 +364,61 @@ describe("Auto hard filters and deterministic health tiers", () => {
       ranked([{ ...healthy, performanceFresh: false }, healthy, { ...healthy, availability: "busy" }])[0].model.id,
     ).toBe(ModelID.make("b"))
   })
+  test("a probe-only model never outranks a model with real inference performance evidence", () => {
+    const probeOnly = {
+      ...healthy,
+      healthConfidence: "high" as const,
+      performanceFresh: false,
+      ttftMs: null,
+      tokensPerSecond: null,
+      sampleCount: 0,
+    }
+    const verified = { ...healthy, healthConfidence: "medium" as const }
+    const health = (key: string) => (key.endsWith("::a") ? probeOnly : key.endsWith("::b") ? verified : probeOnly)
+    expect(ModelRouting.rank(models, { ...req, seed: "probe-vs-real" }, health, new Set())[0].model.id).toBe(
+      ModelID.make("b"),
+    )
+    // Missing performance data must not make a probe-only candidate look fastest
+    // merely because its latency is unknown.
+    const slowVerified = { ...healthy, healthConfidence: "medium" as const, ttftMs: 5_000, tokensPerSecond: 10 }
+    const slowHealth = (key: string) =>
+      key.endsWith("::a") ? probeOnly : key.endsWith("::b") ? slowVerified : probeOnly
+    expect(ModelRouting.rank(models, { ...req, seed: "probe-vs-slow" }, slowHealth, new Set())[0].model.id).toBe(
+      ModelID.make("b"),
+    )
+  })
+
+  test("a cooling inference-verified model yields to a qualifying probe-only model", () => {
+    const probeOnly = {
+      ...healthy,
+      healthConfidence: "high" as const,
+      performanceFresh: false,
+      ttftMs: null,
+      tokensPerSecond: null,
+      sampleCount: 0,
+    }
+    const inference = {
+      failureCount: 1,
+      failedAtMono: 1,
+      cooldownUntilMono: 60_001,
+      expiresAtMono: 900_001,
+      lastFailureSeq: 1,
+      trialInFlight: false,
+      cooldownActive: true,
+      pendingVerification: false,
+      cooldownRemainingMs: 60_000,
+    }
+    const health = (key: string) =>
+      key.endsWith("::a")
+        ? { ...healthy, inference }
+        : key.endsWith("::b")
+          ? probeOnly
+          : { ...healthy, availability: "unavailable" as const, reasonCode: "AUTH_FAILED" as const }
+    const order = ModelRouting.rank(models, { ...req, seed: "cooling-probe" }, health, new Set())
+    expect(order.map((item) => item.model.id)).not.toContain(ModelID.make("a"))
+    expect(order[0].model.id).toBe(ModelID.make("b"))
+  })
+
   test("freshness and missing metrics keep stable order without disabling measured speeds", () => {
     expect(ranked([{ ...healthy, ttftMs: null }, healthy, healthy])[0].model.id).toBe(ModelID.make("b"))
     expect(
@@ -858,6 +913,24 @@ describe("Auto hard filters and deterministic health tiers", () => {
   })
 })
 
+describe("Auto idle timeout defaults and recovery budget", () => {
+  test("unconfigured idle timeout defaults to 120s and explicit values are preserved", () => {
+    expect(ModelRouting.autoIdleTimeoutMs()).toBe(120_000)
+    expect(ModelRouting.autoIdleTimeoutMs({})).toBe(120_000)
+    expect(ModelRouting.autoIdleTimeoutMs({ idleTimeoutMs: 60_000 })).toBe(60_000)
+    expect(ModelRouting.autoIdleTimeoutMs({ idleTimeoutMs: 180_000 })).toBe(180_000)
+  })
+
+  test("timeout keeps the existing retry cap and recovery budget limits", () => {
+    expect(ModelRouting.autoMaxDispatches(new ModelRouting.IdleTimeout())).toBe(2)
+    expect(ModelRouting.autoMaxDispatches({ statusCode: 503, message: "unavailable" })).toBe(3)
+    expect(ModelRouting.autoRecoveryBudget(60_000)).toBe(180_000)
+    expect(ModelRouting.autoRecoveryBudget(120_000)).toBe(360_000)
+    expect(ModelRouting.autoRecoveryBudget(180_000)).toBe(540_000)
+    expect(ModelRouting.autoRecoveryBudget(600_000)).toBe(600_000)
+  })
+})
+
 describe("parsed-stream watchdog and attempt fence", () => {
   const event = (type: "text-delta" | "reasoning-delta", text: string) => ({ type, id: "1", text })
   const gate = () => {
@@ -1075,6 +1148,64 @@ describe("parsed-stream watchdog and attempt fence", () => {
       expect(ModelRouting.isLocalWait(sleeping.ctrl.signal.reason)).toBe(true)
       expect(ModelRouting.recoverable(sleeping.ctrl.signal.reason)).toBe(false)
     }
+  })
+
+  test("default 120s idle timeout fires only when no output arrives", async () => {
+    const clock = fakeClock()
+    const watchdog = new ModelRouting.Watchdog(
+      ModelRouting.DEFAULT_AUTO_IDLE_TIMEOUT_MS,
+      new AbortController(),
+      () => true,
+      undefined,
+      clock.clock,
+    )
+    async function* silent() {
+      await new Promise(() => {})
+      yield event("text-delta", "late")
+    }
+    watchdog.start()
+    const result = watchdog.events(silent()).next()
+    clock.state.now = ModelRouting.DEFAULT_AUTO_IDLE_TIMEOUT_MS - 1
+    clock.run(clock.state.now)
+    expect(watchdog.ctrl.signal.aborted).toBe(false)
+    clock.state.now = ModelRouting.DEFAULT_AUTO_IDLE_TIMEOUT_MS
+    clock.run(clock.state.now)
+    await expect(result).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+  })
+
+  test("continuous output keeps a 120s idle watchdog alive past 120s of total generation", async () => {
+    const clock = fakeClock()
+    const watchdog = new ModelRouting.Watchdog(
+      ModelRouting.DEFAULT_AUTO_IDLE_TIMEOUT_MS,
+      new AbortController(),
+      () => true,
+      undefined,
+      clock.clock,
+    )
+    const gates = Array.from({ length: 13 }, gate)
+    async function* source() {
+      for (const item of gates) {
+        await item.promise
+        yield event("text-delta", "chunk")
+      }
+      yield { type: "finish" } as never
+    }
+    watchdog.start()
+    const iterator = watchdog.events(source())[Symbol.asyncIterator]()
+    for (const item of gates) {
+      const next = iterator.next()
+      clock.state.now += 10_000
+      clock.run(clock.state.now)
+      item.resolve()
+      const result = await next
+      expect(result.done).toBe(false)
+      expect(result.value).toMatchObject({ type: "text-delta" })
+    }
+    expect(clock.state.now).toBeGreaterThan(ModelRouting.DEFAULT_AUTO_IDLE_TIMEOUT_MS)
+    const finish = await iterator.next()
+    expect(finish.value).toMatchObject({ type: "finish" })
+    expect(watchdog.ctrl.signal.aborted).toBe(false)
+    await iterator.next()
   })
 
   test("downstream processing time does not consume the idle budget", async () => {

@@ -602,6 +602,51 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("a probe-only model becomes inference-verified only after real successful inference", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        checkedAtMono: performance.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "available",
+        source: "provider_api",
+        healthConfidence: "high",
+        performanceConfidence: "unknown",
+      })
+      expect(ModelStatus.routingSnapshot(KEY)).toMatchObject({
+        performanceFresh: false,
+        performanceConfidence: "unknown",
+      })
+
+      ModelStatus.configure({ speed: { min_samples: 3 } })
+      for (let i = 0; i < 3; i++) {
+        begin(`verified-${i}`)
+        ModelStatus.track.firstToken(`verified-${i}`, 100)
+        ModelStatus.track.end(`verified-${i}`, "success", undefined, {
+          durationMs: 1_100,
+          outputTokens: 100,
+          routingComparable: true,
+        })
+      }
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "available",
+        source: "inference",
+        healthConfidence: "medium",
+        performanceConfidence: "high",
+      })
+      expect(ModelStatus.routingSnapshot(KEY)).toMatchObject({
+        performanceFresh: true,
+        performanceConfidence: "high",
+      })
+    })
+  })
+
   test("timeouts and temporary failures contribute negative performance evidence while non-model factors are excluded", async () => {
     await withInstance((directory) => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
@@ -1232,6 +1277,96 @@ describe("ModelStatus manager", () => {
         reasonCode: "REQUEST_TIMEOUT",
         source: "inference",
       })
+    })
+  })
+
+  test("provider probe success cannot clear or verify a real inference timeout", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.recordInferenceTimeout(KEY)
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(1)
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "busy",
+        reasonCode: "REQUEST_TIMEOUT",
+        source: "inference",
+      })
+
+      const record = ModelStatus.peek(directory)!.inferenceFailures.get(KEY)!
+      record.expiresAtMono = performance.now() - 1
+      ModelStatus.sweepNow()
+      expect(ModelStatus.inferenceFailure(KEY)).toBeUndefined()
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "available",
+        source: "provider_api",
+      })
+    })
+  })
+
+  test("a late provider probe cannot overwrite a newer real inference success", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      const probeGeneration = ModelStatus.nextGeneration()
+      begin("newer-inference-success")
+      ModelStatus.track.firstToken("newer-inference-success", 100)
+      ModelStatus.track.end("newer-inference-success", "success")
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "available",
+        source: "inference",
+        healthConfidence: "medium",
+      })
+      expect(
+        ModelStatus.applyProbeResult(KEY, {
+          status: "healthy",
+          checkedAt: Date.now(),
+          consecutiveFailures: 0,
+          source: "provider_api",
+          generation: probeGeneration,
+        }),
+      ).toBe(false)
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "available",
+        source: "inference",
+        healthConfidence: "medium",
+      })
+    })
+  })
+
+  test("an older request result cannot overwrite a newer probe or request state", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("older-request")
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        checkedAtMono: performance.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      ModelStatus.track.end("older-request", "success")
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "available",
+        source: "provider_api",
+      })
+
+      begin("old-request")
+      begin("new-request")
+      ModelStatus.track.attemptFailed("new-request", { statusCode: 503, message: "boom" })
+      ModelStatus.track.end("new-request", "failed")
+      ModelStatus.track.end("old-request", "success")
+      expect(ModelStatus.health(KEY)).toMatchObject({
+        status: "unknown",
+        consecutiveFailures: 1,
+        source: "provider_api",
+      })
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
     })
   })
 
