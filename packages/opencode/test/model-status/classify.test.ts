@@ -160,6 +160,52 @@ describe("ModelStatusClassify", () => {
     })
   })
 
+  test("business codes and trusted business text take priority over generic HTTP status", () => {
+    expect(classify({ statusCode: 429, message: "已超出今日调用次数" })).toEqual({
+      kind: "definitive",
+      reasonCode: "QUOTA_EXHAUSTED",
+      scope: "account",
+    })
+    expect(classify({ statusCode: 429, message: "已达到每小时请求上限" })).toEqual({
+      kind: "rate_limited",
+      reasonCode: "PROVIDER_RATE_LIMITED",
+      retryAfterMs: undefined,
+    })
+    expect(classify({ statusCode: 429, message: "当前模型未开通" })).toEqual({
+      kind: "definitive",
+      reasonCode: "MODEL_ACCESS_DENIED",
+      scope: "model",
+    })
+    expect(classify({ statusCode: 429, responseBody: '{"code":"daily_limit_exceeded"}' })).toEqual({
+      kind: "definitive",
+      reasonCode: "QUOTA_EXHAUSTED",
+      scope: "account",
+    })
+    expect(classify({ statusCode: 400, message: "上下文长度超出限制" })).toEqual({
+      kind: "unknown",
+      reasonCode: "STATUS_UNKNOWN",
+    })
+    expect(classify({ statusCode: 503, message: "服务正在维护" })).toEqual({
+      kind: "busy",
+      reasonCode: "PROVIDER_BUSY",
+    })
+    expect(classify({ statusCode: 404, message: "Model not found" })).toEqual({
+      kind: "definitive",
+      reasonCode: "MODEL_NOT_FOUND",
+      scope: "model",
+    })
+    expect(classify({ statusCode: 200, message: "当前租户未开通此服务" })).toEqual({
+      kind: "definitive",
+      reasonCode: "MODEL_ACCESS_DENIED",
+      scope: "model",
+    })
+    expect(classify({ statusCode: 200, responseBody: '{"code":"insufficient_quota"}' })).toEqual({
+      kind: "definitive",
+      reasonCode: "QUOTA_EXHAUSTED",
+      scope: "account",
+    })
+  })
+
   test("classifies provider 5xx as transient unless explicitly busy", () => {
     expect(classify({ statusCode: 500 })).toEqual({ kind: "transient", reasonCode: "PROVIDER_ERROR_TRANSIENT" })
     expect(classify({ statusCode: 503, message: "server is overloaded" })).toEqual({
@@ -196,6 +242,42 @@ describe("ModelStatusClassify", () => {
 
     const fetchError = { name: "TypeError", message: "fetch failed", cause: { code: "ECONNREFUSED" } }
     expect(ModelStatusClassify.extract(fetchError).code).toBe("ECONNREFUSED")
+  })
+
+  test("Chinese technical messages keep their code-based classification", () => {
+    expect(classify({ message: "模型连接超时，请重试", code: "ETIMEDOUT" })).toEqual({
+      kind: "timeout",
+      reasonCode: "REQUEST_TIMEOUT",
+    })
+    expect(classify({ message: "连接被重置，请重试", code: "ECONNRESET" })).toEqual({
+      kind: "network",
+      reasonCode: "NETWORK_ERROR",
+    })
+    expect(
+      classify({
+        statusCode: 429,
+        responseBody: '{"data":{"error":{"code":"insufficient_quota"}}}',
+      }),
+    ).toEqual({
+      kind: "definitive",
+      reasonCode: "QUOTA_EXHAUSTED",
+      scope: "account",
+    })
+  })
+
+  test("extracts structured codes from nested data and metadata", () => {
+    expect(
+      ModelStatusClassify.extract({
+        name: "APIError",
+        data: { message: "调用失败", code: "insufficient_quota", statusCode: 200 },
+      }),
+    ).toMatchObject({ code: "insufficient_quota", statusCode: 200 })
+    expect(
+      ModelStatusClassify.extract({
+        name: "UnknownError",
+        data: { metadata: { reasonCode: "model_maintenance" } },
+      }).code,
+    ).toBe("model_maintenance")
   })
 
   test("local failures are not provider failures", () => {

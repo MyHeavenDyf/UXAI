@@ -19,6 +19,7 @@ import { isRecord } from "@/util/record"
 import type { ConsoleState } from "./console-state"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { InstanceState } from "@/effect/instance-state"
+import { MemoryConfigReload } from "@/memory/config-reload"
 import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema } from "effect"
 import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
 import { containsPath } from "../project/instance-context"
@@ -364,7 +365,12 @@ export interface Interface {
   readonly getGlobal: () => Effect.Effect<Info>
   readonly getConsoleState: () => Effect.Effect<ConsoleState>
   readonly update: (config: Info) => Effect.Effect<void>
-  readonly updateGlobal: (config: Info) => Effect.Effect<{ info: Info; changed: boolean; changedKeys: string[] }>
+  readonly updateGlobal: (config: Info) => Effect.Effect<{
+    info: Info
+    changed: boolean
+    changedKeys: string[]
+    requiresInstanceDisposal: boolean
+  }>
   readonly replaceGlobalProvider: (
     providerID: string,
     provider: ConfigProvider.Info,
@@ -978,7 +984,8 @@ export const layer = Layer.effect(
       const changedKeys = [...new Set([...Object.keys(beforeWritable), ...Object.keys(afterWritable)])].filter(
         (key) => JSON.stringify(beforeWritable[key]) !== JSON.stringify(afterWritable[key]),
       )
-      return { info: next, changed, changedKeys }
+      const requiresInstanceDisposal = MemoryConfigReload.needsInstanceDisposal(changedKeys, beforeWritable, afterWritable)
+      return { info: next, changed, changedKeys, requiresInstanceDisposal }
     })
 
     const replaceGlobalProvider = Effect.fn("Config.replaceGlobalProvider")(function* (

@@ -197,8 +197,8 @@ const api: ElectronAPI = {
   codeToHtml: (opts) => ipcRenderer.invoke("capture-page", opts),
   listDirectory: (path) => ipcRenderer.invoke("list-directory", path),
   // Pipeline API IPC bridge — renderer 内网调用时通过此通道请求主进程 net.fetch(绕 CORS)
-  pipelineRequest: (url, method, uiplusToken, body, headers) =>
-    ipcRenderer.invoke("pipeline-request", url, method, uiplusToken, body, headers),
+  pipelineRequest: (url, method, uiplusToken, body, headers, timeoutMs) =>
+    ipcRenderer.invoke("pipeline-request", url, method, uiplusToken, body, headers, timeoutMs),
   getAssetsConfig: () => ipcRenderer.invoke("get-assets-config"),
   // jk-j60099994-replace-with-index-1-start
   startLogin: () => ipcRenderer.invoke("auth:start-login"),

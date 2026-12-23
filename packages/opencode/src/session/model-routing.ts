@@ -1,16 +1,17 @@
 import { Effect } from "effect"
 import type { Config } from "@/config/config"
-import { ProviderTransform } from "@/provider/transform"
 import type { Provider } from "@/provider/provider"
 import { ModelStatus } from "@/model-status/manager"
 import { ModelKey } from "@/model-status/key"
 import { ModelStatusClassify } from "@/model-status/classify"
 import { InstanceState } from "@/effect/instance-state"
 import { Token } from "@/util/token"
-import { usable } from "./overflow"
-import { isOffVariant, isThinkingVariant, supportsThinking, supportsVariant } from "./model-variant"
+import { capacity, defaultRequiredOutputTokens } from "./overflow"
+import type { CapacityReason } from "./overflow"
+import { actualThinkingOff, isOffVariant, isThinkingVariant, supportsThinking, supportsVariant } from "./model-variant"
 import type { LLM } from "./llm"
 import { StreamIncomplete } from "./stream-incomplete"
+import { SessionRecovery } from "./recovery"
 
 export const AUTO = { providerID: "auto", modelID: "auto" } as const
 export const MISSING_CANDIDATES_MESSAGE = "未获取到自动模型候选列表，请重新选择自动模型或手动指定模型后重试。"
@@ -39,53 +40,133 @@ export type Requirements = {
   seed?: string
 }
 
-function expandedUserFilePart(part: unknown) {
-  if (!part || typeof part !== "object") return false
-  const item = part as Record<string, unknown>
-  return item.type === "file" && (item.mime === "text/plain" || item.mime === "application/x-directory")
+type Modality = "text" | "image" | "audio" | "video" | "pdf" | "unsupported"
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
 }
 
-/** Includes nested tool results (screenshots), without dropping or rewriting payloads. */
+function addMime(result: Set<Modality>, mime: string | undefined) {
+  if (!mime || mime === "text/plain" || mime === "application/x-directory") return
+  if (mime.startsWith("image/")) {
+    result.add("image")
+    if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime)) result.add("unsupported")
+    return
+  }
+  if (mime.startsWith("audio/")) {
+    result.add("audio")
+    return
+  }
+  if (mime.startsWith("video/")) {
+    result.add("video")
+    return
+  }
+  if (mime === "application/pdf") {
+    result.add("pdf")
+    return
+  }
+  result.add("unsupported")
+}
+
+function isWithParts(value: unknown) {
+  const item = record(value)
+  return !!item && !!record(item.info) && Array.isArray(item.parts) && typeof (item.info as { role?: unknown }).role === "string"
+}
+
+function hasReplayableContent(parts: unknown[], aborted: boolean) {
+  return parts.some((value) => {
+    const part = record(value)
+    if (!part) return false
+    if (aborted) return part.type !== "step-start" && part.type !== "reasoning"
+    return (
+      part.type === "tool" ||
+      (part.type === "text" && typeof part.text === "string" && part.text.length > 0) ||
+      (part.type === "reasoning" && typeof part.text === "string" && part.text.length > 0)
+    )
+  })
+}
+
+/** Every branch mirrors MessageV2.toModelMessages: only effective parts and tool attachments count. */
+function scanWithParts(value: unknown, result: Set<Modality>) {
+  const message = record(value)
+  const info = record(message?.info)
+  const parts = Array.isArray(message?.parts) ? message!.parts : []
+  if (!info || !parts.length) return
+  const role = info.role
+  const error = record(info.error)
+  if (role === "assistant" && error) {
+    const name = typeof error.name === "string" ? error.name : ""
+    const aborted = name === "MessageAbortedError" && hasReplayableContent(parts, true)
+    const recoverable = SessionRecovery.isRecoverableAssistantError(error) && SessionRecovery.hasReplayableContent(parts)
+    if (!aborted && !recoverable) return
+  }
+  if (role === "user") {
+    for (const value of parts) {
+      const part = record(value)
+      if (part?.type !== "file") continue
+      if (typeof part.mime === "string") addMime(result, part.mime)
+    }
+    return
+  }
+  if (role !== "assistant") return
+  for (const value of parts) {
+    const part = record(value)
+    if (part?.type !== "tool") continue
+    const state = record(part.state)
+    if (state?.status !== "completed") continue
+    const time = record(state.time)
+    if (time?.compacted !== undefined) continue
+    const attachments = Array.isArray(state.attachments) ? state.attachments : []
+    for (const value of attachments) {
+      const attachment = record(value)
+      if (attachment?.type === "file" && typeof attachment.mime === "string") addMime(result, attachment.mime)
+    }
+  }
+}
+
+function scanModelPart(value: unknown, result: Set<Modality>) {
+  const part = record(value)
+  if (!part) return
+  const type = typeof part.type === "string" ? part.type : ""
+  const mime =
+    typeof part.mediaType === "string" ? part.mediaType : typeof part.mime === "string" ? part.mime : undefined
+  if (type === "image" || type === "image-data" || type === "image-url") {
+    result.add("image")
+    if (mime && mime.startsWith("image/") && !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime))
+      result.add("unsupported")
+  } else if (type === "file" || type === "media") {
+    if (mime) addMime(result, mime)
+    else if (type === "file") result.add("unsupported")
+  }
+
+  // AI SDK tool-result content is the only nested media position. Plain JSON/text
+  // tool outputs must not be inspected: business data may contain "file"/"image" fields.
+  const output = record(part.output)
+  if (!output || !Array.isArray(output.value)) return
+  if (output.type !== undefined && output.type !== "content" && output.type !== "media") return
+  for (const value of output.value) scanModelPart(value, result)
+}
+
+function scanModelMessage(value: unknown, result: Set<Modality>) {
+  const message = record(value)
+  if (!message || !Array.isArray(message.content)) return
+  for (const part of message.content) scanModelPart(part, result)
+}
+
+/** Includes effective user files and completed tool attachments without walking arbitrary JSON payloads. */
 export function modalities(
   value: unknown,
-  result = new Set<"text" | "image" | "audio" | "video" | "pdf" | "unsupported">(["text"]),
+  result = new Set<Modality>(["text"]),
 ) {
-  if (!value || typeof value !== "object") return result
-  if (value instanceof Uint8Array || value instanceof ArrayBuffer || value instanceof URL) return result
   if (Array.isArray(value)) {
-    value.forEach((item) => modalities(item, result))
-    return result
-  }
-  const item = value as Record<string, unknown>
-  const info = item.info && typeof item.info === "object" ? (item.info as Record<string, unknown>) : undefined
-  if (info?.role === "user" && Array.isArray(item.parts)) {
-    // The formal conversion expands text/plain and directory file parts into text,
-    // so they are not real model inputs and must not require a file-capable model.
-    for (const part of item.parts as unknown[]) {
-      if (expandedUserFilePart(part)) continue
-      modalities(part, result)
-    }
-    for (const [key, child] of Object.entries(item)) {
-      if (key === "parts") continue
-      if (child && typeof child === "object" && !(child instanceof Uint8Array) && !(child instanceof URL))
-        modalities(child, result)
+    for (const item of value) {
+      if (isWithParts(item)) scanWithParts(item, result)
+      else scanModelMessage(item, result)
     }
     return result
   }
-  const mime = typeof item.mediaType === "string" ? item.mediaType : typeof item.mime === "string" ? item.mime : ""
-  if (item.type === "image" || item.type === "image-data" || item.type === "image-url" || mime.startsWith("image/"))
-    result.add("image")
-  if (mime.startsWith("audio/")) result.add("audio")
-  if (mime.startsWith("video/")) result.add("video")
-  if (mime === "application/pdf") result.add("pdf")
-  if (item.type === "file" && !/^(image|audio|video)\//.test(mime) && mime !== "application/pdf")
-    result.add("unsupported")
-  if (mime.startsWith("image/") && !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime))
-    result.add("unsupported")
-  Object.values(item).forEach((value) => {
-    if (value && typeof value === "object" && !(value instanceof Uint8Array) && !(value instanceof URL))
-      modalities(value, result)
-  })
+  if (isWithParts(value)) scanWithParts(value, result)
+  else scanModelMessage(value, result)
   return result
 }
 
@@ -94,7 +175,9 @@ export function requirements(input: LLM.StreamInput): Requirements {
     modalities: modalities(input.messages),
     tools: Object.keys(input.tools).length > 0,
     inputTokens: Token.estimateValue([input.system, input.messages, input.tools]),
-    outputTokens: Math.min(ProviderTransform.maxOutputTokens(input.model), 1024),
+    // 明确要求/缺省下限。候选自身的默认输出由 capacity 按其窗口单独计算,
+    // 不能把当前模型(candidate A)的默认输出直接作为其他候选的硬要求。
+    outputTokens: defaultRequiredOutputTokens(input.model),
     npm: input.model.api.npm,
     candidates: input.user.model.candidates,
     variant: input.user.model.variant,
@@ -122,6 +205,9 @@ type Candidate = {
   ttftFallback: number | null
   capacitySafe: boolean
   usable: number
+  /** 本候选在本轮可实际使用的输出上限(已按窗口调整默认输出)。 */
+  outputTokens: number
+  capacityReason?: CapacityReason
   suspectedSlow: boolean
   variantSupported: boolean
   thinkingSupported: boolean
@@ -155,7 +241,13 @@ const WAITABLE_HEALTH_REASONS = new Set(["CHECKING", "STATUS_STALE", "STATUS_UNK
 
 type Structural =
   | { reject: RejectKind; reason: RoutingRejectReason }
-  | { key: string; capacitySafe: boolean; usableTokens: number }
+  | {
+      key: string
+      capacitySafe: boolean
+      usableTokens: number
+      outputTokens: number
+      capacityReason?: CapacityReason
+    }
 
 function structural(
   model: Provider.Model,
@@ -163,6 +255,7 @@ function structural(
   req: Requirements,
   eligible?: (key: string) => boolean,
   cfg?: Config.Info,
+  outputTokens?: number,
 ): Structural {
   if (!visible.has(`${model.providerID}/${model.id}`)) return { reject: "blocked", reason: "stateMissing" }
   const key = ModelKey.make(model.providerID, model.id)
@@ -178,19 +271,24 @@ function structural(
   // Catalog zero means unknown; keep the same output fallback and known limits as manual calls.
   if (model.limit.output > 0 && model.limit.output < req.outputTokens)
     return { reject: "invalid", reason: "capability" }
-  const contextLimit = model.limit.context
-  const inputLimit = model.limit.input ?? contextLimit
-  const withinLimits =
-    (contextLimit <= 0 || contextLimit >= req.inputTokens + req.outputTokens) &&
-    (inputLimit <= 0 || inputLimit >= req.inputTokens)
-  if (!cfg && !withinLimits) return { reject: "invalid", reason: "capability" }
-  const usableTokens = cfg && contextLimit > 0 ? usable({ cfg, model }) : contextLimit
-  const overflow =
-    cfg !== undefined &&
-    cfg.compaction?.auto !== false &&
-    contextLimit > 0 &&
-    req.inputTokens >= usableTokens
-  return { key, capacitySafe: withinLimits && !overflow, usableTokens }
+  const budget = capacity({
+    cfg,
+    model,
+    inputTokens: req.inputTokens,
+    requiredOutputTokens: req.outputTokens,
+    outputTokens,
+    fixedOutput: outputTokens !== undefined,
+  })
+  // 没有配置时仍按旧契约过滤硬超限;有配置时保留候选，让 processor 能区分
+  // “需要压缩的历史”与“固定内容已超限”并给出针对性原因。
+  if (!cfg && !budget.withinLimits) return { reject: "invalid", reason: "capability" }
+  return {
+    key,
+    capacitySafe: budget.capacitySafe,
+    usableTokens: cfg && model.limit.context > 0 ? budget.usableInputTokens : model.limit.context,
+    outputTokens: budget.effectiveOutputTokens,
+    capacityReason: budget.reason,
+  }
 }
 
 export function healthAccepted(h: Health) {
@@ -199,6 +297,42 @@ export function healthAccepted(h: Health) {
     h.retryAfterMs <= 0 &&
     !DEFINITIVE_HEALTH_REASONS.has(h.reasonCode ?? "")
   )
+}
+
+const RETRY_RELAXABLE_HEALTH_REASONS = new Set([
+  "IDLE",
+  "PROVIDER_BUSY",
+  "PROVIDER_RATE_LIMITED",
+  "PROVIDER_UNAVAILABLE",
+  "PROVIDER_ERROR_TRANSIENT",
+  "STREAM_INCOMPLETE",
+  "REQUEST_TIMEOUT",
+  "NETWORK_ERROR",
+  "STATUS_UNKNOWN",
+  "CHECKING",
+  "STATUS_STALE",
+  "LOCAL_SPEED_SLOW",
+  "LOCAL_INFLIGHT_SLOW",
+])
+
+/**
+ * Same-model retry may only relax health caused by the temporary failure that
+ * triggered this retry. Definitive auth/quota/access state, a live Retry-After
+ * window and any unknown non-temporary reason stay in force.
+ */
+export function relaxHealthForRetry(h: Health): Health {
+  if (h.retryAfterMs > 0) return h
+  if (h.reasonCode && !RETRY_RELAXABLE_HEALTH_REASONS.has(h.reasonCode)) return h
+  return {
+    ...h,
+    availability: "available",
+    reasonCode: undefined,
+    healthConfidence: "low",
+    performanceFresh: false,
+    performanceSlow: false,
+    suspectedSlow: false,
+    retryAfterMs: 0,
+  }
 }
 
 export function healthWaitable(h: Health) {
@@ -235,8 +369,37 @@ export class RoutingBlocked extends Error {
   }
 }
 
+export type LocalInterruptionReason = "provider-changed" | "auth-changed" | "scope-changed"
+
+/** Local configuration/auth changes stop the current attempt without blaming the model. */
+export class LocalInterruption extends Error {
+  constructor(
+    readonly reason: LocalInterruptionReason,
+    message = "Auto 模型权限或配置已变更，请重新选择模型",
+  ) {
+    super(message)
+    this.name = "ModelRoutingLocalInterruption"
+  }
+}
+
+export function isRoutingBlocked(error: unknown) {
+  return error instanceof RoutingBlocked
+}
+
+export function isLocalInterruption(error: unknown) {
+  if (error instanceof LocalInterruption) return true
+  const message = error instanceof Error ? error.message : String(error ?? "")
+  return /模型目录已变更|模型凭证已变更|Auto 模型权限或配置已变更/.test(message)
+}
+
 export class RoutingCapacityExhausted extends Error {
-  constructor(message = "Auto 候选模型上下文容量不足，无法发送，请压缩上下文或手动选择更大窗口模型") {
+  constructor(
+    message = "Auto 候选模型上下文容量不足，无法发送，请压缩上下文或手动选择更大窗口模型",
+    readonly reason?: CapacityReason,
+    readonly modelKey?: string,
+    /** 本轮实际失败时的输出预算(终检取实际参数,预选取要求下限)。 */
+    readonly requiredOutputTokens?: number,
+  ) {
     super(message)
     this.name = "ModelRoutingCapacityExhausted"
   }
@@ -263,6 +426,24 @@ export class RoutingNoCandidates extends Error {
   }
 }
 
+/** Keep the no-send failure actionable: scope, permission, health and capability are distinct. */
+export function selectionMessage(counts: RoutingFailureCounts) {
+  const parts: string[] = []
+  const missing = counts.requestedUnique - counts.intersectionCount
+  if (missing > 0) parts.push(`候选范围：${missing} 个候选不在当前可见或授权范围内`)
+  const reasons = counts.reasons
+  if ((reasons.stateMissing ?? 0) > 0) parts.push("权限：模型未授权或当前不可见")
+  if ((reasons.cooldown ?? 0) > 0) parts.push("冷却：模型暂时处于冷却期")
+  if ((reasons.healthUnknown ?? 0) + (reasons.checking ?? 0) + (reasons.stale ?? 0) > 0)
+    parts.push("健康：模型健康状态尚未确认")
+  if ((reasons.explicitFailure ?? 0) > 0) parts.push("健康或授权：模型近期失败或凭据无效")
+  if ((reasons.capability ?? 0) + (reasons.unsupportedModality ?? 0) + (reasons.adapterMismatch ?? 0) > 0)
+    parts.push("能力：候选不满足当前工具、模态或适配器要求")
+  if ((reasons.attempted ?? 0) > 0) parts.push("已尝试：可用候选均已发送过请求")
+  if (!parts.length) return
+  return `Auto 当前没有可发送的模型。${parts.join("；")}。请检查模型配置与授权，或手动选择模型后重试。`
+}
+
 export function isRoutingInvalidation(error: unknown) {
   return error instanceof RoutingInvalidated
 }
@@ -279,18 +460,15 @@ function evaluate(
   health: (key: string) => Health,
   eligible?: (key: string) => boolean,
   cfg?: Config.Info,
+  outputTokens?: number,
 ): Evaluation {
-  const base = structural(model, visible, req, eligible, cfg)
+  const base = structural(model, visible, req, eligible, cfg, outputTokens)
   if ("reject" in base) return base
   const h = health(base.key)
   if (!healthAccepted(h)) return { reject: "invalid" }
-  const fresh = h.performanceFresh && kind !== undefined && req.inputTokens <= 16_000 && !model.capabilities.reasoning
-  const baseTier =
-    h.availability === "available"
-      ? h.healthConfidence === "high" && fresh
-        ? 0
-        : 1
-      : 2
+  const fresh =
+    h.performanceFresh && kind !== undefined && req.inputTokens <= 16_000 && actualThinkingOff(model, req.variant)
+  const baseTier = h.availability === "available" ? (h.healthConfidence === "high" && fresh ? 0 : 1) : 2
   const suspectedSlow = h.suspectedSlow === true || h.performanceSlow === true
   const tier = suspectedSlow && baseTier === 0 ? 1 : baseTier
   const ect =
@@ -309,6 +487,8 @@ function evaluate(
       ttftFallback,
       capacitySafe: base.capacitySafe,
       usable: base.usableTokens,
+      outputTokens: base.outputTokens,
+      capacityReason: base.capacityReason,
       suspectedSlow,
       variantSupported,
       thinkingSupported,
@@ -448,20 +628,11 @@ export function rank(
   const safe = candidates.filter((item) => item.capacitySafe)
   if (safeOnly && safe.length) return sortPool(safe, safe, true, current, req, kind, attempted)
   const green = candidates.filter((item) => item.tier < 2)
-  const greenSafe = green.filter((item) => item.capacitySafe)
-  const yellowSafe = candidates.filter((item) => item.tier === 2 && item.capacitySafe)
-  const compressible = cfg?.compaction?.auto !== false
-  const greenPool = greenSafe.length ? greenSafe : compressible ? green : []
-  const pool = greenPool.length
-    ? greenPool
-    : yellowSafe.length
-      ? yellowSafe
-      : greenSafe.length
-        ? greenSafe
-        : green.length
-          ? green
-          : candidates
-  return sortPool(pool, safe, pool.every((item) => item.capacitySafe), current, req, kind, attempted)
+  // 可直接发送的候选(包括健康黄灯)先按既有健康/速度/偏好排序;只有没有
+  // 可直接发送的候选时,才进入需要压缩或已不可压缩的回退池。
+  const safePool = safe.length > 0
+  const pool = safePool ? safe : green.length ? green : candidates
+  return sortPool(pool, safe, safePool, current, req, kind, attempted)
 }
 
 function sortPool(
@@ -485,7 +656,11 @@ function sortPool(
     (off ? variantRank(a) - variantRank(b) : 0) ||
     (thinking ? thinkingRank(a) - thinkingRank(b) : 0) ||
     speedRank(a) - speedRank(b) ||
-    (speedRank(a) === 0 ? (a.ect ?? 0) - (b.ect ?? 0) : speedRank(a) === 1 ? (a.ttftFallback ?? 0) - (b.ttftFallback ?? 0) : 0) ||
+    (speedRank(a) === 0
+      ? (a.ect ?? 0) - (b.ect ?? 0)
+      : speedRank(a) === 1
+        ? (a.ttftFallback ?? 0) - (b.ttftFallback ?? 0)
+        : 0) ||
     (off ? 0 : variantRank(a) - variantRank(b)) ||
     a.tier - b.tier ||
     a.key.localeCompare(b.key)
@@ -500,14 +675,30 @@ function sortPool(
     // Off 是明确的关闭思考意图：当前模型无法关闭时切换到可关闭的候选。
     const mustSwitchOff = off && !currentItem.variantSupported && winner?.variantSupported === true
     // 明确开启思考时，当前非推理模型应让位给可用的推理模型。
-    const mustSwitchThinking =
-      thinking && !currentItem.thinkingSupported && winner?.thinkingSupported === true
+    const mustSwitchThinking = thinking && !currentItem.thinkingSupported && winner?.thinkingSupported === true
     const credible = currentItem.ect !== null && winner.ect !== null
     const switchForSpeed =
       credible &&
       winner.ect! < currentItem.ect! * (1 - SPEED_SWITCH_RATIO) &&
       currentItem.ect! - winner.ect! >= SPEED_SWITCH_MIN_SAVING_MS
-    if (currentItem.key !== winner.key && !switchForSpeed && !mustSwitchOff && !mustSwitchThinking) {
+    // A13: a current model with no trustworthy speed data cannot be compared by
+    // the 20%/2s saving threshold. Re-evaluate it only against a stable, fresh
+    // same-kind winner; after the switch that winner has data and normal affinity
+    // applies, so this is finite rather than a per-message oscillation.
+    const revalidateMissingSpeed =
+      currentItem.ect === null &&
+      currentItem.ttftFallback === null &&
+      actualThinkingOff(currentItem.model, req.variant) &&
+      winner.ect !== null &&
+      winner.tier < 2 &&
+      !winner.suspectedSlow
+    if (
+      currentItem.key !== winner.key &&
+      !switchForSpeed &&
+      !mustSwitchOff &&
+      !mustSwitchThinking &&
+      !revalidateMissingSpeed
+    ) {
       result = [currentItem, ...sorted.filter((item) => item.key !== currentItem.key)]
     }
   }
@@ -553,7 +744,12 @@ export const select = (
         cfg,
       )
       return yield* Effect.fail(
-        new RoutingNoCandidates(diagnosis.waitable, snapshot.scope, diagnosis.counts),
+        new RoutingNoCandidates(
+          diagnosis.waitable,
+          snapshot.scope,
+          diagnosis.counts,
+          selectionMessage(diagnosis.counts),
+        ),
       )
     }
     return { ...candidates[0], scope: snapshot.scope }
@@ -565,6 +761,8 @@ export const validate = (
   req: Requirements,
   key: string,
   scope?: string,
+  outputTokens?: number,
+  retry?: { ignoreHealth?: boolean },
 ) =>
   Effect.gen(function* () {
     if (cfg.modelRouting?.enabled === false || !provider.routingModels)
@@ -576,11 +774,17 @@ export const validate = (
     if (scope !== undefined && snapshot.scope !== scope) return yield* Effect.fail(new RoutingBlocked())
     const visible = new Set(candidates)
     const kind = speedKind(req.modalities)
-    const health = (itemKey: string) => ModelStatus.routingSnapshot(itemKey, ctx, kind)
+    const health = (itemKey: string) => {
+      const snapshot = ModelStatus.routingSnapshot(itemKey, ctx, kind)
+      if (!retry?.ignoreHealth || itemKey !== key) return snapshot
+      return relaxHealthForRetry(snapshot)
+    }
+    // Cooldown from other concurrent requests and the latest catalog/scope are
+    // never bypassed by same-model retry.
     const eligible = (itemKey: string) => ModelStatus.routingEligible(itemKey, ctx)
     const model = snapshot.models.find((item) => ModelKey.make(item.providerID, item.id) === key)
     if (!model) return yield* Effect.fail(new RoutingBlocked())
-    const result = evaluate(model, visible, req, kind, health, eligible, cfg)
+    const result = evaluate(model, visible, req, kind, health, eligible, cfg, outputTokens)
     if ("reject" in result) {
       if (result.reject === "blocked") return yield* Effect.fail(new RoutingBlocked())
       return yield* Effect.fail(new RoutingInvalidated(undefined, req))
@@ -594,7 +798,14 @@ export const validate = (
       })
       if (safeExists)
         return yield* Effect.fail(new RoutingInvalidated("Auto 预选模型容量已不足，正在重新选择模型", req))
-      return yield* Effect.fail(new RoutingCapacityExhausted())
+      return yield* Effect.fail(
+        new RoutingCapacityExhausted(
+          undefined,
+          candidate.capacityReason,
+          `${candidate.model.providerID}::${encodeURIComponent(candidate.model.id)}`,
+          outputTokens ?? req.outputTokens,
+        ),
+      )
     }
     return { ...candidate, scope: snapshot.scope }
   })
@@ -631,15 +842,32 @@ export function isCloseTimeout(error: unknown) {
 
 export function recoverable(error: unknown) {
   if (error instanceof IdleTimeout) return true
-  if (error instanceof LocalWaitError || error instanceof CloseTimeout) return false
+  if (
+    error instanceof LocalWaitError ||
+    error instanceof CloseTimeout ||
+    error instanceof RoutingBlocked ||
+    error instanceof LocalInterruption
+  )
+    return false
+  if (SessionRecovery.isDeterministicAssistantError(error)) return false
   const extracted = ModelStatusClassify.extract(error)
   if (extracted.aborted) return false
   const classification = ModelStatusClassify.classify(extracted)
   if (classification.kind === "ignore" || classification.kind === "definitive") return false
-  if (classification.kind === "stream_incomplete") return true
+  if (classification.kind === "client_stream" || classification.kind === "sdk_error") return false
+  if (classification.kind === "empty_response" || classification.kind === "stream_incomplete") return true
   if (/content[_ -]?(filter|policy)|safety|refusal/i.test(`${extracted.name ?? ""} ${extracted.message ?? ""}`))
     return false
-  if (extracted.statusCode !== undefined) return [429, 502, 503, 504].includes(extracted.statusCode)
+  // 临时过载可由服务端明确文案识别(例如 500 system cpu overloaded);
+  // 普通 500 仍是 transient,不能据此宽泛切换。
+  if (classification.kind === "busy") return true
+  if (extracted.statusCode !== undefined) {
+    // 2xx 包装仍可能携带真实传输错误；只接受连接重置，不放开任意 2xx 处理失败。
+    if (extracted.statusCode >= 200 && extracted.statusCode < 300) {
+      return classification.kind === "network" && ModelStatusClassify.isConnectionReset(extracted)
+    }
+    return [429, 502, 503, 504].includes(extracted.statusCode)
+  }
   return ModelStatusClassify.isConnectionReset(extracted)
 }
 
@@ -685,10 +913,7 @@ export class Watchdog {
   }
 
   get pausedMs() {
-    return (
-      this.pausedTotal +
-      (this.pausedSince !== undefined ? Math.max(0, this.clock.now() - this.pausedSince) : 0)
-    )
+    return this.pausedTotal + (this.pausedSince !== undefined ? Math.max(0, this.clock.now() - this.pausedSince) : 0)
   }
 
   get phase() {
@@ -897,8 +1122,9 @@ export class Watchdog {
     if (this.settled || this.disposed) throw this.terminalError ?? new Error("Auto attempt already ended")
     this.ctrl.signal.throwIfAborted()
     if (!this.valid()) {
-      this.ctrl.abort()
-      throw new Error("Auto 模型权限或配置已变更，请重新选择模型")
+      const error = new LocalInterruption("scope-changed")
+      this.ctrl.abort(error)
+      throw error
     }
   }
 
@@ -918,6 +1144,10 @@ export class Watchdog {
         this.assert()
         if (next.done) {
           this.settle()
+          // Auto 关闭了 processor 的外层重试；若 SDK 迭代器在没有 finish 事件的情况下
+          // 直接结束，必须在 Auto attempt 边界显式失败，才能进入统一的流不完整恢复判断。
+          if (!this.progress.finish && !this.ctrl.signal.aborted)
+            throw new Error("Response stream ended without a finish reason.")
           return
         }
         const event = next.value

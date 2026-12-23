@@ -3527,12 +3527,64 @@ describe("P1 Round3: 关联会话查找只把 NotFoundError 映射为 session-no
   })
 })
 
-describe("记忆开关写入不触发实例销毁(仅 memory 字段)", () => {
-  test("needsInstanceDisposal:只有 memory 变更时为 false,其他字段变更仍为 true", async () => {
+describe("配置安全字段写入不触发实例销毁", () => {
+  test("只有 memory / modelRouting 两个安全字段变更时为 false,其他字段变更仍为 true", async () => {
     const { MemoryConfigReload } = await import("@/memory/config-reload")
     expect(MemoryConfigReload.needsInstanceDisposal(["memory"])).toBe(false)
     expect(MemoryConfigReload.needsInstanceDisposal([])).toBe(false)
     expect(MemoryConfigReload.needsInstanceDisposal(["memory", "snapshot"])).toBe(true)
     expect(MemoryConfigReload.needsInstanceDisposal(["provider"])).toBe(true)
+    expect(MemoryConfigReload.needsInstanceDisposal(["modelRouting"])).toBe(true)
+  })
+
+  test("modelRouting 仅在安全字段实际变化时豁免,enabled/未知字段/删除仍销毁", async () => {
+    const { MemoryConfigReload } = await import("@/memory/config-reload")
+    const safe = MemoryConfigReload.needsInstanceDisposal(
+      ["modelRouting"],
+      { modelRouting: { enabled: true, failoverEnabled: true, idleTimeoutMs: 30_000 } },
+      { modelRouting: { enabled: true, failoverEnabled: false, idleTimeoutMs: 60_000 } },
+    )
+    expect(safe).toBe(false)
+
+    const enabled = MemoryConfigReload.needsInstanceDisposal(
+      ["modelRouting"],
+      { modelRouting: { enabled: true, failoverEnabled: true } },
+      { modelRouting: { enabled: false, failoverEnabled: true } },
+    )
+    expect(enabled).toBe(true)
+
+    const unknown = MemoryConfigReload.needsInstanceDisposal(
+      ["modelRouting"],
+      { modelRouting: { failoverEnabled: true, futureField: "a" } },
+      { modelRouting: { failoverEnabled: true, futureField: "b" } },
+    )
+    expect(unknown).toBe(true)
+
+    const removed = MemoryConfigReload.needsInstanceDisposal(
+      ["modelRouting"],
+      { modelRouting: { enabled: true, failoverEnabled: true, idleTimeoutMs: 60_000 } },
+      {},
+    )
+    expect(removed).toBe(true)
+
+    const mixed = MemoryConfigReload.needsInstanceDisposal(
+      ["memory", "modelRouting"],
+      { memory: { enabled: true }, modelRouting: { failoverEnabled: true, idleTimeoutMs: 60_000 } },
+      { memory: { enabled: false }, modelRouting: { failoverEnabled: false, idleTimeoutMs: 30_000 } },
+    )
+    expect(mixed).toBe(false)
+  })
+
+  test("字段级保存头只提取安全字段,非法头保持原行为", async () => {
+    const { MemoryConfigReload } = await import("@/memory/config-reload")
+    const config: Record<string, unknown> = {
+      modelRouting: { enabled: true, failoverEnabled: false, idleTimeoutMs: 30_000 },
+    }
+    expect(
+      MemoryConfigReload.pickSafeRoutingPatch(config, "modelRouting.failoverEnabled,modelRouting.idleTimeoutMs"),
+    ).toEqual({ modelRouting: { failoverEnabled: false, idleTimeoutMs: 30_000 } })
+    expect(MemoryConfigReload.pickSafeRoutingPatch(config, "modelRouting.enabled")).toEqual(config)
+    expect(MemoryConfigReload.pickSafeRoutingPatch(config, "provider")).toEqual(config)
+    expect(MemoryConfigReload.pickSafeRoutingPatch(config)).toEqual(config)
   })
 })

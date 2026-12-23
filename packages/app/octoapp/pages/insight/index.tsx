@@ -1498,12 +1498,7 @@ function InsightContent() {
    * SDK 错误通常带 data.message,其次取 err.message,最后回落到通用提示
    */
   function errorDescription(err: unknown): string {
-    if (err && typeof err === "object" && "data" in err) {
-      const data = (err as { data?: { message?: string } }).data
-      if (data?.message) return data.message
-    }
-    if (err instanceof Error) return err.message
-    return "请稍后重试"
+    return sessionErrorMessage(err, "请稍后重试")
   }
 
   // 发送后"无反馈"探测:promptAsync 成功返回后启动,NO_FEEDBACK_WATCHDOG_MS 内若 session
@@ -2171,6 +2166,32 @@ function InsightContent() {
       setAttachments(restored)
     }
     console.log("[octo:queue] removed", { index, remaining: queue().length })
+  }
+
+  const continuing = new Set<string>()
+  async function continueSession(sessionID: string, messageID?: string) {
+    if (!sessionID || continuing.has(sessionID)) return
+    const status = sync.data.session_status[sessionID]?.type
+    if (status === "busy" || status === "retry") return
+    if (messageID) {
+      const messages = (sync.data.message?.[sessionID] ?? []) as Message[]
+      const last = messages.at(-1)
+      const lastUser = [...messages].reverse().find((item) => item.role === "user")
+      if (lastUser?.id !== messageID) return
+      if (!last || last.role !== "assistant" || last.parentID !== messageID) return
+    }
+    continuing.add(sessionID)
+    try {
+      await sdk.client.session.continue({ sessionID })
+    } catch (error) {
+      showOctoToast({
+        title: "继续生成失败",
+        description: error instanceof Error ? error.message : String(error),
+        variant: "error",
+      })
+    } finally {
+      continuing.delete(sessionID)
+    }
   }
 
   async function handleAbort() {
@@ -3056,6 +3077,7 @@ function InsightContent() {
                           active={isBusy()}
                           compactDisabled={contextCompactionDisabled()}
                           onCompact={confirmCompactContext}
+                          onSessionContinue={() => continueSession(params.id!, msgID)}
                           onOpenResult={handleOpenResult}
                           onOpenAttachment={handleOpenAttachment}
                           taskCards={taskCardsByAnchor().get(msgID) ?? []}

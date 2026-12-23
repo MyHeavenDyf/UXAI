@@ -1,6 +1,10 @@
 import type { NamedError } from "@opencode-ai/core/util/error"
 import { Cause, Clock, Duration, Effect, Schedule } from "effect"
 import { MessageV2 } from "./message-v2"
+import { SessionRecovery } from "./recovery"
+import { RECOVERY_STATUS_DELAY_MS } from "@opencode-ai/core/recovery"
+import { parseMetadataRetryAt, parseRetryAfterAt } from "@opencode-ai/core/error-business"
+import { ModelStatusClassify } from "@/model-status/classify"
 import { iife } from "@/util/iife"
 import { isRecord } from "@/util/record"
 
@@ -22,19 +26,23 @@ export type Retryable = {
   }
 }
 
-export const RETRY_INITIAL_DELAY = 2000
+export const RETRY_INITIAL_DELAY = 500
+export const SECOND_RETRY_DELAY = 1_500
 export const RETRY_BACKOFF_FACTOR = 2
-export const RETRY_JITTER_FACTOR = 0.25
-export const RETRY_MAX_DELAY_NO_HEADERS = 30_000 // 30 seconds
+export const RETRY_JITTER_FACTOR = 0.2
+export const MAX_CUMULATIVE_BACKOFF_MS = 10_000
+export { RECOVERY_STATUS_DELAY_MS }
+export const RETRY_MAX_DELAY_NO_HEADERS = MAX_CUMULATIVE_BACKOFF_MS
 export const RETRY_MAX_DELAY = 2_147_483_647 // max 32-bit signed integer for setTimeout
-export const RETRY_MAX_RETRIES = 5
-/** Stream-incomplete retries are bounded separately; the generic 5x backoff can wait too long. */
-export const STREAM_INCOMPLETE_MAX_RETRIES = 2
+export const RETRY_MAX_RETRIES = 2
+/** Stream-incomplete retries are bounded separately; they recover once and then stop. */
+export const STREAM_INCOMPLETE_MAX_RETRIES = 1
+/** 空成功响应的恢复次数与流不完整共享总预算，但单独限制为额外一次。 */
+export const EMPTY_RESPONSE_MAX_RETRIES = 1
 
 const RETRYABLE_MESSAGE_PATTERNS = [
-  /429|500|502|503|504|524/i,
   /rate increased too quickly|rate limit|rate-limit|rate_limit|too many requests/i,
-  /overloaded|service unavailable|service_unavailable|service-unavailable|internal error|internal_error|internal server error|server error|server_error|server-error|provider returned error|provider_returned_error|provider-returned-error/i,
+  /overloaded|system cpu overloaded|service unavailable|service_unavailable|service-unavailable|temporarily unavailable|temporarily at capacity/i,
   /terminated|fetch failed|failed to fetch|network[-_\s]error|upstream connect|connection error|connection refused|connection lost|socket connection was closed|socket hang up|reset before headers|getaddrinfo|enotfound|eai_again|econnrefused|econnreset|etimedout/i,
   /^timeout$|\b(?:request|response|connection|network|stream|read) (?:timeout|timed out|time out)\b/i,
   /try your request again|retry your request|resource exhausted|resource_exhausted/i,
@@ -45,42 +53,30 @@ function cap(ms: number) {
   return Math.min(ms, RETRY_MAX_DELAY)
 }
 
-export function delay(attempt: number, error?: MessageV2.APIError, random = Math.random()) {
-  if (error) {
-    const headers = error.data.responseHeaders
-    if (headers) {
-      const retryAfterMs = headers["retry-after-ms"]
-      if (retryAfterMs) {
-        const parsedMs = Number.parseFloat(retryAfterMs)
-        if (!Number.isNaN(parsedMs)) {
-          return cap(parsedMs)
-        }
-      }
-
-      const retryAfter = headers["retry-after"]
-      if (retryAfter) {
-        const parsedSeconds = Number.parseFloat(retryAfter)
-        if (!Number.isNaN(parsedSeconds)) {
-          // convert seconds to milliseconds
-          return cap(Math.ceil(parsedSeconds * 1000))
-        }
-        // Try parsing as HTTP date format
-        const parsed = Date.parse(retryAfter) - Date.now()
-        if (!Number.isNaN(parsed) && parsed > 0) {
-          return cap(Math.ceil(parsed))
-        }
-      }
-
-      return cap(exponential(attempt, random))
-    }
-  }
-
-  return cap(Math.min(exponential(attempt, random), RETRY_MAX_DELAY_NO_HEADERS))
+function scheduledDelay(attempt: number, random: number) {
+  const base = attempt <= 1 ? RETRY_INITIAL_DELAY : SECOND_RETRY_DELAY
+  return Math.ceil(base + base * RETRY_JITTER_FACTOR * random)
 }
 
-function exponential(attempt: number, random: number) {
-  const base = RETRY_INITIAL_DELAY * Math.pow(RETRY_BACKOFF_FACTOR, attempt - 1)
-  return Math.ceil(base + base * RETRY_JITTER_FACTOR * random)
+export function delay(
+  attempt: number,
+  error?: {
+    data?: { responseHeaders?: Record<string, string>; metadata?: Record<string, unknown> }
+    responseHeaders?: Record<string, string>
+    metadata?: Record<string, unknown>
+  },
+  random = Math.random(),
+) {
+  const now = Date.now()
+  if (error) {
+    const meta = error.data?.metadata ?? error.metadata
+    const recorded = parseMetadataRetryAt(meta, now)
+    if (recorded.retryAt !== undefined) return cap(Math.max(0, recorded.retryAt - now))
+    const headers = error.data?.responseHeaders ?? error.responseHeaders
+    const at = parseRetryAfterAt(headers, now)
+    if (at !== undefined && at >= now) return cap(at - now)
+  }
+  return cap(Math.min(scheduledDelay(attempt, random), RETRY_MAX_DELAY_NO_HEADERS))
 }
 
 export function retryable(error: Err, provider: string) {
@@ -89,16 +85,15 @@ export function retryable(error: Err, provider: string) {
   if (MessageV2.AbortedError.isInstance(error)) return undefined
   if (MessageV2.StreamIncompleteError.isInstance(error)) return { message: error.data.message }
   if (MessageV2.APIError.isInstance(error)) {
-    const status = error.data.statusCode
-    // 5xx errors are transient server failures and should always be retried,
-    // even when the provider SDK doesn't explicitly mark them as retryable.
+    const classification = ModelStatusClassify.classify(ModelStatusClassify.extract(error))
     if (
-      !error.data.isRetryable &&
-      !(status !== undefined && status >= 500) &&
-      !matchesRetryableMessage(error.data.message) &&
-      !matchesRetryableMessage(error.data.responseBody)
+      classification.kind === "definitive" ||
+      classification.kind === "ignore" ||
+      classification.kind === "client_stream" ||
+      classification.kind === "sdk_error"
     )
       return undefined
+    if (SessionRecovery.maxExtraRetries(error) <= 0) return undefined
     if (error.data.responseBody?.includes("FreeUsageLimitError")) {
       return {
         message: GO_UPSELL_MESSAGE,
@@ -190,6 +185,7 @@ export function policy(opts: {
   canRetry?: (input: { error: unknown; parsed: Err; attempt: number }) => boolean
   set: (input: { attempt: number; message: string; action?: Retryable["action"]; next: number }) => Effect.Effect<void>
 }) {
+  let waitedMs = 0
   return Schedule.fromStepWithMetadata(
     Effect.succeed((meta: Schedule.InputMetadata<unknown>) => {
       if (opts.disabled) return Cause.done(meta.attempt)
@@ -198,12 +194,12 @@ export function policy(opts: {
       if (!retry) return Cause.done(meta.attempt)
       if (opts.canRetry && !opts.canRetry({ error: meta.input, parsed: error, attempt: meta.attempt }))
         return Cause.done(meta.attempt)
-      const limit = MessageV2.StreamIncompleteError.isInstance(error)
-        ? STREAM_INCOMPLETE_MAX_RETRIES
-        : RETRY_MAX_RETRIES
+      const limit = Math.min(RETRY_MAX_RETRIES, SessionRecovery.maxExtraRetries(error))
       if (meta.attempt > limit) return Cause.done(meta.attempt)
+      const wait = delay(meta.attempt, MessageV2.APIError.isInstance(error) ? error : undefined)
+      if (waitedMs + wait > MAX_CUMULATIVE_BACKOFF_MS) return Cause.done(meta.attempt)
+      waitedMs += wait
       return Effect.gen(function* () {
-        const wait = delay(meta.attempt, MessageV2.APIError.isInstance(error) ? error : undefined)
         const now = yield* Clock.currentTimeMillis
         yield* opts.set({
           attempt: meta.attempt,

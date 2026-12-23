@@ -2,7 +2,13 @@ import { BusEvent } from "@/bus/bus-event"
 import { SessionID, MessageID, PartID } from "./schema"
 import z from "zod"
 import { NamedError } from "@opencode-ai/core/util/error"
-import { APICallError, convertToModelMessages, LoadAPIKeyError, type ModelMessage, type UIMessage } from "ai"
+import {
+  APICallError,
+  convertToModelMessages,
+  LoadAPIKeyError,
+  type ModelMessage,
+  type UIMessage,
+} from "ai"
 import { LSP } from "@/lsp/lsp"
 import { Snapshot } from "@/snapshot"
 import { SyncEvent } from "../sync"
@@ -32,6 +38,7 @@ import { namedSchemaError } from "@/util/named-schema-error"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
 import * as Log from "@opencode-ai/core/util/log"
 import { ModelMessageDiagnostics } from "./model-message-diagnostics"
+import { SessionRecovery } from "./recovery"
 
 const log = Log.create({ service: "session.message" })
 
@@ -44,9 +51,15 @@ interface FetchDecompressionError extends Error {
 
 export const SYNTHETIC_ATTACHMENT_PROMPT = "Attached image(s) from tool result:"
 export { isMedia }
+export const UNKNOWN_TOOL_RESULT =
+  "[Tool execution was interrupted before its result was confirmed. Verify the current file or task state before retrying; do not repeat side-effecting operations automatically.]"
 
 export const OutputLengthError = namedSchemaError("MessageOutputLengthError", {})
 export const AbortedError = namedSchemaError("MessageAbortedError", { message: Schema.String })
+export const LocalInterruptionError = namedSchemaError("LocalInterruptionError", {
+  message: Schema.String,
+  reason: Schema.optional(Schema.String),
+})
 export const StructuredOutputError = namedSchemaError("StructuredOutputError", {
   message: Schema.String,
   retries: NonNegativeInt,
@@ -472,6 +485,7 @@ const AssistantErrorZod = z.discriminatedUnion("name", [
   NamedError.Unknown.Schema,
   OutputLengthError.Schema,
   AbortedError.Schema,
+  LocalInterruptionError.Schema,
   StructuredOutputError.Schema,
   ContextOverflowError.Schema,
   ContentFilterError.Schema,
@@ -488,6 +502,7 @@ const AssistantErrorSchema = Schema.Union([
   }),
   OutputLengthError.EffectSchema,
   AbortedError.EffectSchema,
+  LocalInterruptionError.EffectSchema,
   StructuredOutputError.EffectSchema,
   ContextOverflowError.EffectSchema,
   ContentFilterError.EffectSchema,
@@ -970,19 +985,14 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         error !== undefined &&
         AbortedError.isInstance(error) &&
         msg.parts.some((part) => part.type !== "step-start" && part.type !== "reasoning")
-      // Stream-incomplete turns may contain real text, reasoning and completed tools.
-      // Keep those, while the normal part conversion turns pending/running tools into
-      // explicit interrupted tool results so replay never implies an unknown execution.
-      const incompleteReplay =
+      // Stream-incomplete / local-interruption turns may contain real text, reasoning and
+      // completed tools. Keep those, while the normal part conversion turns pending/running
+      // tools into explicit interrupted tool results so replay never implies an unknown execution.
+      const recoverableReplay =
         error !== undefined &&
-        StreamIncompleteError.isInstance(error) &&
-        msg.parts.some(
-          (part) =>
-            part.type === "tool" ||
-            (part.type === "text" && part.text.length > 0) ||
-            (part.type === "reasoning" && part.text.length > 0),
-        )
-      if (error && !abortedReplay && !incompleteReplay) continue
+        SessionRecovery.isRecoverableAssistantError(error) &&
+        SessionRecovery.hasReplayableContent(msg.parts)
+      if (error && !abortedReplay && !recoverableReplay) continue
       const assistantMessage: UIMessage = {
         id: msg.info.id,
         role: "assistant",
@@ -1075,14 +1085,16 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
                 state: "output-error",
                 toolCallId: part.callID,
                 input: part.state.input,
-                errorText: part.state.error,
+                errorText: part.state.metadata?.resultUnknown ? UNKNOWN_TOOL_RESULT : part.state.error,
                 ...(part.metadata?.providerExecuted ? { providerExecuted: true } : {}),
                 ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
               })
             }
             origins?.push({ messageID: msg.info.id, partID: part.id, partType: "tool", toolCallId: part.callID })
           }
-          // Handle pending/running tool calls to prevent dangling tool_use blocks
+          // Handle pending/running tool calls to prevent dangling tool_use blocks.
+          // pending 参数尚未形成完整 JSON 时直接丢弃，避免把残缺参数送入下一次模型请求。
+          if (SessionRecovery.isIncompletePendingTool(part)) continue
           // Anthropic/Claude APIs require every tool_use to have a corresponding tool_result
           if (part.state.status === "pending" || part.state.status === "running") {
             assistantMessage.parts.push({
@@ -1090,7 +1102,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
               state: "output-error",
               toolCallId: part.callID,
               input: part.state.input,
-              errorText: "[Tool execution was interrupted]",
+              errorText: part.state.status === "running" ? UNKNOWN_TOOL_RESULT : "[Tool execution was interrupted]",
               ...(part.metadata?.providerExecuted ? { providerExecuted: true } : {}),
               ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
             })
@@ -1570,6 +1582,14 @@ export function fromError(
         { message: e instanceof Error ? e.message : "Aborted" },
         { cause: e },
       ).toObject()
+    case e instanceof Error && e.name === "ModelRoutingLocalInterruption":
+      return new LocalInterruptionError(
+        {
+          message: errorMessage(e),
+          reason: "reason" in e && typeof e.reason === "string" ? e.reason : undefined,
+        },
+        { cause: e },
+      ).toObject()
     case ProviderError.isStreamIncomplete(e):
       return new StreamIncompleteError(
         { message: "Response stream ended without a finish reason." },
@@ -1601,6 +1621,17 @@ export function fromError(
         },
         { cause: e },
       ).toObject()
+    case ProviderError.isResponseProcessingFailure(e): {
+      const failure = ProviderError.responseProcessingFailure(e)!
+      return new APIError(
+        {
+          message: ProviderError.responseFailureUserMessage(e),
+          isRetryable: ProviderError.isResponseFailureRecoverable(failure.category),
+          metadata: ProviderError.responseFailureMetadata(e),
+        },
+        { cause: e },
+      ).toObject()
+    }
     case e instanceof Error:
       return new NamedError.Unknown({ message: errorMessage(e) }, { cause: e }).toObject()
     default:
