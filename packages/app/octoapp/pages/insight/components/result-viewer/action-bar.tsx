@@ -20,6 +20,7 @@ import { archiveFileSizeError } from "../../utils/archive-size"
 import { extOf, extOfUri } from "../../utils/output-type"
 import { getLargeArchiveFile } from "../../utils/archive-utils"
 import { HtmlReviewActions } from "./html-review"
+import { ShareButton } from "./share-button"
 
 function copyToClipboard(text: string) {
   navigator.clipboard.writeText(text).then(() => {
@@ -398,7 +399,7 @@ export function ActionBar(props: {
         >
           <ViewModeToggle mode={props.viewMode} onSet={props.onSetViewMode} />
         </Show>
-        <div class="flex items-center gap-0.5">
+        <div class="flex flex-wrap items-center gap-0.5">
           <Show when={showActions()}>
             <Show when={props.tab.source === "path" && props.tab.filePath}>
               <ActionBtn icon={<IconActionOpen size={14} />} label="本地打开" onClick={() => {
@@ -444,6 +445,7 @@ export function ActionBar(props: {
             <DownloadMenu tab={props.tab} disabled={!ready()} />
           </Show>
           <Show when={archiveExtension() !== "exe"}>
+          <ShareButton tab={props.tab} directory={projectDir() || ""} sessionId={params.id} working={props.working} />
           <Tooltip
             placement="top"
             value={archiveTitle()}
@@ -484,6 +486,7 @@ export function ActionBar(props: {
         <div class="octo-action-bar-right">
           <div class="octo-action-bar-fixed">
             <HtmlReviewActions tab={props.tab} working={props.working} loadState={props.canvasLoadState} />
+            <ShareButton tab={props.tab} directory={projectDir() || ""} sessionId={params.id} working={props.working} />
             <Tooltip value="下载" placement="top">
               <button
                 type="button"

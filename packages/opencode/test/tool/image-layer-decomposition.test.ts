@@ -218,13 +218,20 @@ test("a doodle edit is sent with the interactive edit request, while an ordinary
     tag_name: "即梦",
     num_image: 1,
     target_size: { width: 1024, height: 1024 },
-    mode: "1K",
+    // 与普通的 Seedream 5.0 Pro 生图相同：mode 取风格模型的配置（performance），不把 1K/1.5K/2K 填进 mode
+    mode: "performance",
     image: Buffer.from(pngHeader(1024, 1024)).toString("base64"),
+    // 参考图列表：与会话区的生图请求格式相同（ref_type 是 kontext，image_base64 是带数据地址前缀的图片），
+    // 放的是涂鸦编辑之后的原图
+    ref_img_list: [{ ref_type: "kontext", image_base64: image }],
     prompt,
   })
-  // 普通的生图请求带的是参考图列表（ref_img_list），没有单图的 image 字段
+  // 普通的生图请求带的是参考图列表（ref_img_list），没有单图的 image 字段；
+  // 涂鸦编辑请求里的参考图列表与它逐项相同
   expect([Object.keys(requests[1]!.args).includes("ref_img_list"), "image" in requests[1]!.args]).toEqual([true, false])
-  // 图片设置：数量、预设比例对应的尺寸、修改后的自定义尺寸都随请求发出（num_image、target_size）
+  expect(requests[0]!.args.ref_img_list).toEqual(requests[1]!.args.ref_img_list)
+  // 图片设置：数量随请求发出（num_image）；尺寸按普通 Seedream 模型的方式用像素宽高传递（target_size）：
+  // 分辨率档位与宽高比对应官方分辨率表里的尺寸，修改后的自定义宽高优先
   await createInternalGeneration({
     capability: "image.generate",
     prompt,
@@ -234,7 +241,16 @@ test("a doodle edit is sent with the interactive edit request, while an ordinary
     aspectRatio: "3:4",
     extra: { doodleEdit: true, resolution: "1K" },
   })
-  expect(requests[2]!.args).toMatchObject({ num_image: 3, target_size: { width: 1728, height: 2304 } })
+  expect(requests[2]!.args).toMatchObject({ num_image: 3, target_size: { width: 864, height: 1152 }, mode: "performance" })
+  await createInternalGeneration({
+    capability: "image.generate",
+    prompt,
+    styleModel: "seedream-5-pro",
+    referenceImages: [image],
+    aspectRatio: "3:4",
+    extra: { doodleEdit: true, resolution: "2K" },
+  })
+  expect(requests[3]!.args).toMatchObject({ target_size: { width: 1776, height: 2368 }, mode: "performance" })
   await createInternalGeneration({
     capability: "image.generate",
     prompt,
@@ -242,5 +258,5 @@ test("a doodle edit is sent with the interactive edit request, while an ordinary
     referenceImages: [image],
     extra: { doodleEdit: true, resolution: "1K", width: 1280, height: 720 },
   })
-  expect(requests[3]!.args).toMatchObject({ target_size: { width: 1280, height: 720 } })
+  expect(requests[4]!.args).toMatchObject({ target_size: { width: 1280, height: 720 }, mode: "performance" })
 })

@@ -301,6 +301,7 @@ export const dict = {
   "model.status.reason.notListed": "Model not found in the provider model list (may be offline or not permitted)",
   "model.status.reason.accessDenied": "No access to this model",
   "model.status.reason.providerUnavailable": "Provider is unreachable",
+  "model.status.reason.streamIncomplete": "Response stream ended without a finish reason",
   "model.status.reason.networkError": "Network unreachable, service state not confirmed",
   "model.status.reason.timeout": "Health check timed out",
   "model.status.reason.transient": "Provider returned a temporary error",
@@ -506,6 +507,9 @@ export const dict = {
   "context.usage.tokens": "Tokens",
   "context.usage.usage": "Usage",
   "context.usage.cost": "Cost",
+  "context.variant.offUnsupported": "This model does not support disabling thinking; the model default setting is used.",
+  "context.variant.thinkingUnsupported": "This model does not support thinking; normal mode is used.",
+  "context.variant.modelDefault": "This model's thinking behavior is determined by the model's default setting.",
   "context.usage.clickToView": "Click to view context",
   "context.usage.view": "View context usage",
 
@@ -1135,8 +1139,7 @@ export const dict = {
   "memory.dialog.search.placeholder": "Search memories",
   "memory.dialog.card.title": "Add memories from other sources",
   "memory.dialog.card.description":
-    "Allow Octo Agent to save details about sensitive topics such as health or religious beliefs in memory.",
-  "memory.dialog.card.learnMore": "Learn more",
+    "Add key information from project documents and research materials to memory, so Octo Agent can use it as needed in subsequent tasks.",
   "memory.dialog.action.create": "New memory",
   "memory.dialog.action.batchUpload": "Batch upload",
   "memory.dialog.column.name": "Name",

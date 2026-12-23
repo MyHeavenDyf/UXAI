@@ -55,8 +55,11 @@ async function contentHarness(sidebarSource: "make" | "insight") {
   )
   const sdk = {
     url,
+    logIdentity: `${url}#anon`,
     connected: true,
     client: createOpencodeClient({ baseUrl: url, fetch: transport, throwOnError: true }),
+    // 8c0b4a472 给 global-sdk 返回值加了 connected,测试假对象需同步补齐
+    // (f1f7b2e40 曾补过,dev 合并把新版测试文件带进来后丢失,重新补上)
     event: { on: () => () => {}, listen: () => () => {}, start: async () => {} },
     createClient: (options: Parameters<ReturnType<typeof sdkContext.useGlobalSDK>["createClient"]>[0]) =>
       createOpencodeClient({ baseUrl: url, fetch: transport, throwOnError: true, ...options }),

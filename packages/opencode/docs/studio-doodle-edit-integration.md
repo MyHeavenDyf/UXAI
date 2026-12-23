@@ -22,7 +22,10 @@
 
 ## 三、发给网关的请求
 
-两个请求的结构相同，只传一张图；分辨率（`mode`）取 `1K`、`1.5K`、`2K`；图片是不带数据地址前缀的 base64。
+两个请求的结构相同，只传一张图；图片是不带数据地址前缀的 base64。两者的尺寸与 `mode` 口径不同：
+
+- **图层拆分（主体识别）**：`mode` 取 `1K`、`1.5K`、`2K`（对应图层拆分的分辨率档位）；`target_size` 取原图实际尺寸。
+- **交互编辑（涂鸦编辑发送）**：与普通 Seedream 5.0 Pro 生图一致，`mode` 取 `input.extra.mode`，没有时回退到 Seedream 5.0 Pro 的配置 `mode: "performance"`，不再把 `1K`/`1.5K`/`2K` 填进 `mode`；输出尺寸通过像素宽高 `target_size` 传递，优先级为：自定义宽高（`extra.width`/`extra.height`）→ 分辨率档位（`extra.resolution`）与宽高比（`aspectRatio`）查交互编辑分辨率映射表得到的尺寸 → Seedream 5.0 Pro 比例预设尺寸 → 原图尺寸。
 
 图层拆分（测试环境实测可用）：
 
@@ -54,14 +57,18 @@
     "tag_name": "即梦",
     "num_image": 1,
     "target_size": { "width": 1824, "height": 2256 },
-    "mode": "1K",
+    "mode": "performance",
     "image": "<base64>",
-    "prompt": "图 1 <bbox>200 200 500 500</bbox>把logo换成红色"
+    "ref_img_list": [{ "ref_type": "kontext", "image_base64": "data:image/png;base64,..." }],
+    "prompt": "图1<bbox>200 200 500 500</bbox>把logo换成红色"
   }
 }
 ```
 
-提示词里的坐标是相对整张图片的归一化坐标（0~1000），由弹框里框选的位置换算而来。
+- `mode` 与普通 Seedream 5.0 Pro 生图同口径（默认 `performance`）。前端的涂鸦编辑弹框提供 `1K` / `1.5K` / `2K` 三个分辨率档位，选中的档位会按当前宽高比同步为交互编辑分辨率映射表里的像素宽高（例如 `1K` + `3:4` 为 `864×1152`，`2K` + `1:1` 为 `2048×2048`），并在图片设置里反向联动。发送时只有自定义尺寸通过 `extra.width`/`extra.height` 传递像素宽高（与普通 Seedream 生图的 `target_size` 路径相同）；预设比例下前端只传分辨率档位与宽高比，后端按映射表补全 `target_size`。
+- `ref_img_list`（参考图列表）与会话区的 Seedream 生图请求格式相同：每一项的 `ref_type` 是 `kontext`，`image_base64` 是带 `data:image/...;base64,` 前缀的图片数据地址。这里放的是涂鸦编辑之后的原图，与 `image` 字段是同一张图；`image` 字段里是不带前缀的 base64。
+- 涂鸦编辑导出这张参考图时，会把框选的主体物用蓝色框线画在图上（只画框线，不画序号标签、角点和删除图标）；主体物的缩略图仍从没有框线的画布上截取。发给网关的 `image` 和 `ref_img_list` 都是带框线的同一张图。
+提示词里的坐标是相对整张图片的归一化坐标（0~999，左上角 0 0、右下角 999 999），由弹框里框选的位置换算而来。
 
 ## 四、接口地址
 

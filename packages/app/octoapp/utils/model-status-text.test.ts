@@ -16,6 +16,7 @@ function status(overrides: Partial<ModelStatusValue> = {}): ModelStatusValue {
     reasonCode: "IDLE",
     source: "provider_api",
     healthConfidence: "high",
+    performanceConfidence: "high",
     speed: "normal",
     sequence: 1,
     ...overrides,
@@ -45,6 +46,13 @@ describe("modelStatusLines", () => {
     expect(keys(status({ availability: "busy", reasonCode: "PROVIDER_BUSY" }), "busy")[0]).toBe("model.status.busy")
   })
 
+  test("an incomplete response stream has its own reason line", () => {
+    expect(keys(status({ availability: "busy", reasonCode: "STREAM_INCOMPLETE" }), "busy")).toEqual([
+      "model.status.busy",
+      "model.status.reason.streamIncomplete",
+    ])
+  })
+
   test("local requests only add display lines and never change the title", () => {
     const lines = modelStatusLines({
       value: status({ activeRequests: 2, queuedRequests: 3 }),
@@ -70,6 +78,11 @@ describe("modelStatusLines", () => {
     ).not.toContain("model.status.speed.unknown")
   })
 
+  test("unknown performance evidence is shown even if the status payload lacks speed", () => {
+    expect(keys(status({ speed: "normal", performanceConfidence: "unknown" }), "available")).toContain(
+      "model.status.speed.unknown",
+    )
+  })
   test("a slowdown reported next to another reason keeps its own line", () => {
     const lines = modelStatusLines({
       value: status({

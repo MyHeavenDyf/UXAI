@@ -17,6 +17,7 @@ import type { Agent } from "../../src/agent/agent"
 import { MessageV2 } from "../../src/session/message-v2"
 import { SessionID, MessageID } from "../../src/session/schema"
 import { AppRuntime } from "../../src/effect/app-runtime"
+import { Global } from "@opencode-ai/core/global"
 
 async function getModel(providerID: ProviderID, modelID: ModelID) {
   return AppRuntime.runPromise(
@@ -1269,5 +1270,123 @@ describe("session.llm.stream", () => {
         expect(config?.maxOutputTokens).toBe(ProviderTransform.maxOutputTokens(resolved))
       },
     })
+  })
+
+  test("server log redacts secrets and unknown dynamic fields for InvalidPromptError", async () => {
+    const server = state.server
+    if (!server) throw new Error("Server not initialized")
+
+    const source = await loadFixture("openai", "gpt-5.2")
+    const model = source.model
+    const previousDiag = process.env.OCTO_MODEL_MESSAGE_SCHEMA_DIAG
+    const secretKey = "sk-SECRET_API_KEY_1234567890"
+    const promptSecret = "TOP_SECRET_PROMPT_123"
+    const base64Secret = "SECRET_BASE64_123"
+
+    await using tmp = await tmpdir({
+      init: async (dir) => {
+        await Bun.write(
+          path.join(dir, "opencode.json"),
+          JSON.stringify({
+            $schema: "https://opencode.ai/config.json",
+            enabled_providers: ["openai"],
+            provider: {
+              openai: {
+                name: "OpenAI",
+                env: ["OPENAI_API_KEY"],
+                npm: "@ai-sdk/openai",
+                api: "https://api.openai.com/v1",
+                models: {
+                  [model.id]: model,
+                },
+                options: {
+                  apiKey: "test-openai-key",
+                  baseURL: `${server.url.origin}/v1`,
+                },
+              },
+            },
+          }),
+        )
+      },
+    })
+
+    process.env.OCTO_MODEL_MESSAGE_SCHEMA_DIAG = "1"
+    try {
+      await WithInstance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const resolved = await getModel(ProviderID.openai, ModelID.make(model.id))
+          const sessionID = SessionID.make("session-log-redaction")
+          const agent = {
+            name: "test",
+            mode: "primary",
+            options: {},
+            permission: [{ permission: "*", pattern: "*", action: "allow" }],
+          } satisfies Agent.Info
+          const user = {
+            id: MessageID.make("user-log-redaction"),
+            sessionID,
+            role: "user",
+            time: { created: Date.now() },
+            agent: agent.name,
+            model: { providerID: ProviderID.make("openai"), modelID: resolved.id },
+          } satisfies MessageV2.User
+
+          await drain({
+            user,
+            sessionID,
+            model: resolved,
+            agent,
+            system: ["SYSTEM_SECRET_HTML_<html><body>SECRET</body></html>"],
+            messages: [
+              {
+                role: "user",
+                content: [
+                  {
+                    type: "text",
+                    text: promptSecret,
+                    providerOptions: { thinking_cleared: true, [secretKey]: true },
+                  },
+                  {
+                    type: "file",
+                    data: `data:image/png;base64,${base64Secret}`,
+                    mediaType: "image/png",
+                  },
+                ],
+              },
+            ] as unknown as ModelMessage[],
+            tools: {},
+          })
+        },
+      })
+
+      const logFile = path.join(Global.Path.log, "dev.log")
+      let scoped = ""
+      const until = Date.now() + 2000
+      while (Date.now() < until) {
+        const content = await Bun.file(logFile).text().catch(() => "")
+        scoped = content
+          .split("\n")
+          .filter((line) => line.includes("session-log-redaction"))
+          .join("\n")
+        if (scoped.includes("providerOptions.thinking_cleared") && /providerOptions\.dynamic:[0-9a-f]{8}/.test(scoped)) {
+          break
+        }
+        await Bun.sleep(10)
+      }
+
+      expect(scoped).toContain("[OCTO-DIAG][MODEL-MESSAGE-SCHEMA]")
+      expect(scoped).toContain("invalidField=providerOptions.thinking_cleared")
+      expect(scoped).toMatch(/invalidField=providerOptions\.dynamic:[0-9a-f]{8}/)
+      expect(scoped).not.toContain(secretKey)
+      expect(scoped).not.toContain(promptSecret)
+      expect(scoped).not.toContain(base64Secret)
+      expect(scoped).not.toContain("data:image/png")
+      expect(scoped).not.toContain("SYSTEM_SECRET_HTML")
+      expect(scoped).not.toContain("Invalid prompt:")
+    } finally {
+      if (previousDiag === undefined) delete process.env.OCTO_MODEL_MESSAGE_SCHEMA_DIAG
+      else process.env.OCTO_MODEL_MESSAGE_SCHEMA_DIAG = previousDiag
+    }
   })
 })

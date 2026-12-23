@@ -16,7 +16,7 @@ import type { Message, Part, Session } from "@opencode-ai/sdk/v2/client"
 import { SESSION_CACHE_LIMIT, dropSessionCaches, pickSessionCacheEvictions } from "./global-sync/session-cache"
 import { diffs as list, message as clean } from "@/utils/diffs"
 import { createSessionMetaLoader } from "./global-sync/session-meta"
-import { createPerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
+import { createPerfLogger, disposePerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
 
 const SKIP_PARTS = new Set(["patch", "step-start", "step-finish"])
 
@@ -199,7 +199,9 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     const globalSync = useGlobalSync()
     const globalSDK = useGlobalSDK()
     const sdk = useSDK()
-    const perf = createPerfLogger(sdk.client, sdk.directory)
+    // 快照 client：sdk.client 是随 directory 变化的 getter，dispose 时必须释放创建 logger 的那一个。
+    const perfClient = sdk.client
+    const perf = createPerfLogger(perfClient, { directory: sdk.directory, identity: sdk.logIdentity })
 
     type Child = ReturnType<(typeof globalSync)["child"]>
     type Setter = Child[1]
@@ -212,7 +214,10 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     createEffect(() => {
       globalSync.setActiveDirectory(sdk.directory)
     })
-    onCleanup(() => globalSync.setActiveDirectory(undefined))
+    onCleanup(() => {
+      globalSync.setActiveDirectory(undefined)
+      disposePerfLogger(perf)
+    })
     const target = (directory?: string) => {
       if (!directory || directory === sdk.directory) return current()
       return globalSync.child(directory)
@@ -226,6 +231,15 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     const optimistic = new Map<string, Map<string, OptimisticItem>>()
     const maxDirs = 30
     const seen = new Map<string, Set<string>>()
+    // active 保护"用户正在看"的会话,与 busy 保护同一套 preserve 机制。
+    const activeSessions = new Map<string, Set<string>>()
+    const activeFor = (directory: string) => {
+      const existing = activeSessions.get(directory)
+      if (existing) return existing
+      const created = new Set<string>()
+      activeSessions.set(directory, created)
+      return created
+    }
     const [meta, setMeta] = createStore({
       limit: {} as Record<string, number>,
       cursor: {} as Record<string, string | undefined>,
@@ -364,9 +378,11 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     const touch = (directory: string, setStore: Setter, sessionID: string) => {
       // LRU 驱逐同样不能删 busy session 的缓存(streaming 中被驱逐会出现与
       // trim cleanup 相同的 InsightTurn 清空问题),此处传入 preserve 保护。
+      // active(正在浏览)的会话同样保护——见 activeSessions 注册表。
       const [store] = globalSync.child(directory, { bootstrap: false })
+      const active = activeFor(directory)
       const preserve = Object.keys(store.session_status).filter(
-        (sid) => store.session_status[sid]?.type === "busy",
+        (sid) => store.session_status[sid]?.type === "busy" || active.has(sid),
       )
       const stale = pickSessionCacheEvictions({
         seen: seenFor(directory),
@@ -749,10 +765,21 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             })
           },
         },
+        synced(sessionID: string) {
+          const store = current()[0]
+          const key = keyFor(sdk.directory, sessionID)
+          return store.message[sessionID] !== undefined && meta.limit[key] !== undefined
+        },
         evict(sessionID: string, directory = sdk.directory) {
           const [, setStore] = globalSync.child(directory)
           seenFor(directory).delete(sessionID)
           evict(directory, setStore, [sessionID])
+        },
+        // 活动会话登记:浏览中的会话免疫 LRU 驱逐(off 时移除)。页面 effect 挂载/清理时成对调用。
+        setActive(sessionID: string, on: boolean, directory = sdk.directory) {
+          const active = activeFor(directory)
+          if (on) active.add(sessionID)
+          else active.delete(sessionID)
         },
         fetch: async (count = 10) => {
           const directory = sdk.directory

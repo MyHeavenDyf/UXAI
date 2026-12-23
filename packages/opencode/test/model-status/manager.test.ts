@@ -37,6 +37,156 @@ afterEach(async () => {
 })
 
 describe("ModelStatus manager", () => {
+  test("first routing scope reuses existing healthy indicator state", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("existing-indicator-health")
+      ModelStatus.track.firstToken("existing-indicator-health", 100)
+      ModelStatus.track.end("existing-indicator-health", "success")
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("available")
+      ModelStatus.checkRoutingScope("initial-scope")
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("available")
+      ModelStatus.checkRoutingScope("changed-scope")
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("unknown")
+    })
+  })
+  test("scoped provider invalidation keeps unrelated health and speed samples", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([
+        { providerID: "ascend", modelID: "glm" },
+        { providerID: "other", modelID: "vision" },
+      ])
+      const other = ModelKey.make("other", "vision")
+      const seed = (providerID: string, modelID: string, requestID: string) => {
+        begin(requestID, { providerID, modelID })
+        ModelStatus.track.firstToken(requestID, 100)
+        ModelStatus.track.end(requestID, "success", undefined, {
+          durationMs: 1100,
+          outputTokens: 100,
+          routingComparable: true,
+        })
+      }
+      seed("ascend", "glm", "scoped-ascend")
+      seed("other", "vision", "scoped-other")
+      expect(ModelStatus.routingSnapshot(KEY).sampleCount).toBe(1)
+      expect(ModelStatus.routingSnapshot(other).sampleCount).toBe(1)
+
+      ModelStatus.invalidateProviders(["ascend"])
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("unknown")
+      expect(ModelStatus.routingSnapshot(KEY).sampleCount).toBe(0)
+      expect(ModelStatus.routingSnapshot(other).availability).toBe("available")
+      expect(ModelStatus.routingSnapshot(other).sampleCount).toBe(1)
+    })
+  })
+  test("routing only trusts performance windows whose samples are explicitly comparable", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.checkRoutingScope("comparable-window")
+      for (let index = 0; index < 5; index++) {
+        begin(`comparable-${index}`)
+        ModelStatus.track.firstToken(`comparable-${index}`, 100)
+        ModelStatus.track.end(`comparable-${index}`, "success", undefined,
+          { durationMs: 1100, outputTokens: 100, routingComparable: true })
+      }
+      expect(ModelStatus.routingSnapshot(KEY).performanceFresh).toBe(true)
+      begin("incomparable")
+      ModelStatus.track.firstToken("incomparable", 100)
+      ModelStatus.track.end("incomparable", "success", undefined,
+        { durationMs: 1100, outputTokens: 100, routingComparable: false })
+      expect(ModelStatus.routingSnapshot(KEY).performanceFresh).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY).sampleCount).toBe(5)
+      expect(
+        ModelStatus.peek(directory)?.speed.get(KEY)?.evaluate(ModelStatus.peek(directory)!.config.speed, performance.now())
+          .samples,
+      ).toBe(5)
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("available")
+    })
+  })
+  test("routing speed windows isolate text and vision comparable samples", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.checkRoutingScope("multimodal-window")
+      const seed = (id: string, kind: "text" | "vision", ttft: number) => {
+        begin(id)
+        ModelStatus.track.firstToken(id, ttft)
+        ModelStatus.track.end(id, "success", undefined, {
+          durationMs: ttft + 1000,
+          outputTokens: 100,
+          routingComparable: true,
+          kind,
+        })
+      }
+      for (let index = 0; index < 5; index++) seed(`text-${index}`, "text", 100)
+      for (let index = 0; index < 5; index++) seed(`vision-${index}`, "vision", 500)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").performanceFresh).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").ttftMs).toBe(100)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceFresh).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").ttftMs).toBe(500)
+      begin("tool-text")
+      ModelStatus.track.firstToken("tool-text", 9_000)
+      ModelStatus.track.end("tool-text", "success", undefined, {
+        durationMs: 10_000,
+        outputTokens: 100,
+        routingComparable: false,
+      })
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").sampleCount).toBe(5)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").ttftMs).toBe(100)
+    })
+  })
+  test("text and vision speed windows clear with existing invalidation and reset lifecycle", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.checkRoutingScope("lifecycle-window")
+      const seed = (id: string, kind: "text" | "vision", ttft: number) => {
+        begin(id)
+        ModelStatus.track.firstToken(id, ttft)
+        ModelStatus.track.end(id, "success", undefined, {
+          durationMs: ttft + 1000,
+          outputTokens: 100,
+          routingComparable: true,
+          kind,
+        })
+      }
+      for (let index = 0; index < 5; index++) seed(`life-text-${index}`, "text", 100)
+      for (let index = 0; index < 5; index++) seed(`life-vision-${index}`, "vision", 200)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").performanceFresh).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceFresh).toBe(true)
+      expect(ModelStatus.peek(directory)?.routingSpeed.size).toBe(2)
+      ModelStatus.invalidateHealth()
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").performanceFresh).toBe(false)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceFresh).toBe(false)
+      expect(ModelStatus.peek(directory)?.routingSpeed.size).toBe(0)
+      ModelStatus.reset(directory)
+      expect(ModelStatus.peek(directory)).toBeUndefined()
+    })
+  })
+  test("routing scope invalidation clears performance and fences old probe results", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.checkRoutingScope("credential-scope-a")
+      const generation = ModelStatus.nextGeneration()
+      const probe = {
+        status: "healthy" as const,
+        checkedAt: Date.now(),
+        consecutiveFailures: 0,
+        source: "provider_api" as const,
+        generation,
+      }
+      expect(ModelStatus.applyProbeResult(KEY, probe)).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("available")
+      begin("old-credential-request")
+      ModelStatus.checkRoutingScope("credential-scope-b")
+      expect(ModelStatus.applyProbeResult(KEY, probe)).toBe(false)
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("unknown")
+      ModelStatus.track.end("old-credential-request", "success")
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("unknown")
+      expect(ModelStatus.peek(directory)?.speed.size).toBe(0)
+      const release = ModelStatus.acquireRouting(KEY)
+      expect(release).toBeFunction()
+      release?.(true)
+      expect(ModelStatus.acquireRouting(KEY)).toBeUndefined()
+    })
+  })
   test("registered models start unknown", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
@@ -226,6 +376,276 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("in-flight first-token wait risk is exposed on demand without turning the model yellow", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ inflight_risk_ms: 30 })
+      begin("seed")
+      ModelStatus.track.firstToken("seed", 100)
+      ModelStatus.track.end("seed", "success")
+      begin("waiting", { speedKind: "text" })
+      Bun.sleepSync(60)
+      const status = ModelStatus.get(KEY)
+      expect(status?.availability).toBe("available")
+      expect(status?.reasonCode).toBe("IDLE")
+      expect(ModelStatus.routingSnapshot(KEY).suspectedSlow).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY).inflightWaitMs).toBeGreaterThanOrEqual(30)
+      ModelStatus.track.firstToken("waiting", 100)
+      expect(ModelStatus.routingSnapshot(KEY).suspectedSlow).toBe(false)
+    })
+  })
+
+  test("in-flight wait risk is isolated by task type for text and vision Auto", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ inflight_risk_ms: 30 })
+      begin("seed")
+      ModelStatus.track.firstToken("seed", 100)
+      ModelStatus.track.end("seed", "success")
+      begin("vision_wait", { speedKind: "vision" })
+      Bun.sleepSync(60)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").suspectedSlow).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").suspectedSlow).toBe(false)
+      ModelStatus.track.firstToken("vision_wait", 100)
+      begin("text_wait", { speedKind: "text" })
+      Bun.sleepSync(60)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").suspectedSlow).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").suspectedSlow).toBe(false)
+    })
+  })
+
+  test("vision slow performance stays out of global text speed and text Auto", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: { min_samples: 3, consecutive_slow: 2, slow_share: 0.6, absolute_ttft_ms: 1_000 },
+      })
+      for (let i = 0; i < 3; i++) {
+        begin(`vision-slow-${i}`, { speedKind: "vision", performanceEligible: true })
+        ModelStatus.track.firstToken(`vision-slow-${i}`, 5_000)
+        ModelStatus.track.end(`vision-slow-${i}`, "success", undefined, {
+          durationMs: 11_000,
+          outputTokens: 100,
+          routingComparable: true,
+          kind: "vision",
+        })
+      }
+      // 5s 低于图片任务内部 10s 阈值：即使文本配置为 1s 也不应污染。
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceSlow).toBe(false)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").performanceSlow).toBe(false)
+      expect(ModelStatus.get(KEY)?.speed).toBe("unknown")
+      expect(ModelStatus.peek(directory)?.speed.get(KEY)?.evaluate(ModelStatus.peek(directory)!.config.speed, performance.now()).samples).toBeUndefined()
+      // 持续超过图片内部阈值后才降级 vision 路由证据，text 状态仍保持可用。
+      for (let i = 3; i < 6; i++) {
+        begin(`vision-slow-${i}`, { speedKind: "vision", performanceEligible: true })
+        ModelStatus.track.firstToken(`vision-slow-${i}`, 11_000)
+        ModelStatus.track.end(`vision-slow-${i}`, "success", undefined, {
+          durationMs: 12_000,
+          outputTokens: 100,
+          routingComparable: true,
+          kind: "vision",
+        })
+      }
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceSlow).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").performanceSlow).toBe(false)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").sampleCount).toBe(0)
+      expect(ModelStatus.get(KEY)?.availability).toBe("available")
+    })
+  })
+
+  test("text slow performance stays out of vision Auto while global health remains usable", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: { min_samples: 3, consecutive_slow: 2, slow_share: 0.6, absolute_ttft_ms: 1_000 },
+      })
+      for (let i = 0; i < 3; i++) {
+        begin(`vision-fast-${i}`, { speedKind: "vision", performanceEligible: true })
+        ModelStatus.track.firstToken(`vision-fast-${i}`, 500)
+        ModelStatus.track.end(`vision-fast-${i}`, "success", undefined, {
+          durationMs: 1_000,
+          outputTokens: 100,
+          routingComparable: true,
+          kind: "vision",
+        })
+      }
+      for (let i = 0; i < 3; i++) {
+        begin(`text-slow-${i}`, { speedKind: "text", performanceEligible: true })
+        ModelStatus.track.firstToken(`text-slow-${i}`, 5_000)
+        ModelStatus.track.end(`text-slow-${i}`, "success", undefined, {
+          durationMs: 6_000,
+          outputTokens: 100,
+          routingComparable: true,
+          kind: "text",
+        })
+      }
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").performanceSlow).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceSlow).toBe(false)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceFresh).toBe(true)
+      // 全局状态可能因 text 慢而标黄，但 vision Auto 不应继承该任务专项影响。
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").availability).toBe("available")
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").reasonCode).toBe("IDLE")
+      // 模型恢复后 vision 证据仍正常，text 恢复后全局也恢复。
+      for (let i = 0; i < 2; i++) {
+        begin(`vision-recover-${i}`, { speedKind: "vision", performanceEligible: true })
+        ModelStatus.track.firstToken(`vision-recover-${i}`, 500)
+        ModelStatus.track.end(`vision-recover-${i}`, "success", undefined, {
+          durationMs: 1_000,
+          outputTokens: 100,
+          routingComparable: true,
+          kind: "vision",
+        })
+      }
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").performanceSlow).toBe(false)
+    })
+  })
+
+  test("all-failure performance evidence never yields high performance confidence", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        degraded_threshold: 10,
+        unavailable_threshold: 20,
+        speed: { min_samples: 3, consecutive_slow: 2, slow_share: 0.6 },
+      })
+      for (const id of ["timeout1", "timeout2", "timeout3"]) {
+        begin(id, { speedKind: "text", performanceEligible: true })
+        ModelStatus.track.attemptFailed(id, { code: "ETIMEDOUT", message: "request timed out" })
+        ModelStatus.track.end(id, "failed")
+      }
+      const snapshot = ModelStatus.routingSnapshot(KEY, undefined, "text")
+      expect(snapshot.performanceSlow).toBe(true)
+      expect(snapshot.performanceConfidence).toBe("unknown")
+      expect(snapshot.performanceFresh).toBe(false)
+    })
+  })
+
+  test("long-context and reasoning in-flight waits never pollute normal text or vision risk", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ inflight_risk_ms: 30 })
+      begin("seed")
+      ModelStatus.track.firstToken("seed", 100)
+      ModelStatus.track.end("seed", "success")
+      begin("long-context", { speedKind: "text", performanceEligible: false })
+      begin("reasoning", { speedKind: "text", performanceEligible: false })
+      Bun.sleepSync(60)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").suspectedSlow).toBe(false)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").suspectedSlow).toBe(false)
+      ModelStatus.track.firstToken("long-context", 100)
+      ModelStatus.track.firstToken("reasoning", 100)
+      begin("normal-text", { speedKind: "text", performanceEligible: true })
+      Bun.sleepSync(60)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").suspectedSlow).toBe(true)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").suspectedSlow).toBe(false)
+    })
+  })
+
+  test("short output samples keep TTFT evidence but do not trigger absolute TPS slowdown", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        speed: { min_samples: 3, consecutive_slow: 2, slow_share: 0.6, absolute_ttft_ms: 5_000 },
+      })
+      const run = (id: string, ttftMs: number, durationMs: number, outputTokens: number) => {
+        begin(id, { speedKind: "text", performanceEligible: true })
+        ModelStatus.track.firstToken(id, ttftMs)
+        ModelStatus.track.end(id, "success", undefined, {
+          durationMs,
+          outputTokens,
+          routingComparable: true,
+          kind: "text",
+        })
+      }
+      for (const id of ["n1", "n2", "n3"]) run(id, 100, 1_100, 100)
+      // 3 tokens / 10s 是短输出，TPS 不可靠，不得触发绝对 TPS 慢速
+      for (const id of ["short1", "short2", "short3"]) run(id, 100, 10_100, 3)
+      expect(ModelStatus.get(KEY)?.speed).toBe("normal")
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").performanceSlow).toBe(false)
+      // 但短输出仍保留 TTFT 判断：持续绝对 TTFT 慢仍会判慢
+      for (const id of ["short-slow1", "short-slow2"]) run(id, 6_000, 6_100, 3)
+      expect(ModelStatus.get(KEY)?.speed).toBe("slow")
+    })
+  })
+
+  test("health confidence and performance confidence are evaluated separately", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        checkedAtMono: performance.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      const empty = ModelStatus.get(KEY)
+      expect(empty?.availability).toBe("available")
+      expect(empty?.healthConfidence).toBe("high")
+      expect(empty?.performanceConfidence).toBe("unknown")
+      expect(empty?.speed).toBe("unknown")
+      ModelStatus.configure({ speed: { min_samples: 3 } })
+      for (let i = 0; i < 3; i++) {
+        begin(`perf-${i}`)
+        ModelStatus.track.firstToken(`perf-${i}`, 100)
+        ModelStatus.track.end(`perf-${i}`, "success", undefined, {
+          durationMs: 1_100,
+          outputTokens: 100,
+          routingComparable: true,
+        })
+      }
+      const measured = ModelStatus.get(KEY)
+      expect(measured?.healthConfidence).toBe("medium")
+      expect(measured?.performanceConfidence).toBe("high")
+      expect(measured?.speed).toBe("normal")
+    })
+  })
+
+  test("timeouts and temporary failures contribute negative performance evidence while non-model factors are excluded", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({
+        degraded_threshold: 10,
+        unavailable_threshold: 20,
+        speed: { min_samples: 3, consecutive_slow: 2, slow_share: 0.6, absolute_ttft_ms: 6_000 },
+      })
+      begin("fast")
+      ModelStatus.track.firstToken("fast", 100)
+      ModelStatus.track.end("fast", "success", undefined, { routingComparable: true, kind: "text" })
+      for (const id of ["timeout_1", "timeout_2"]) {
+        begin(id, { speedKind: "text", performanceEligible: true })
+        ModelStatus.track.attemptFailed(id, { code: "ETIMEDOUT", message: "request timed out" })
+        ModelStatus.track.end(id, "failed")
+      }
+      expect(ModelStatus.peek(directory)?.speed.get(KEY)?.evaluate(ModelStatus.peek(directory)!.config.speed, performance.now()).state).toBe("slow")
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").sampleCount).toBe(3)
+      begin("timeout_vision", { speedKind: "vision", performanceEligible: true })
+      ModelStatus.track.attemptFailed("timeout_vision", { code: "ETIMEDOUT", message: "request timed out" })
+      ModelStatus.track.end("timeout_vision", "failed")
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "vision").sampleCount).toBe(1)
+      expect(ModelStatus.routingSnapshot(KEY, undefined, "text").sampleCount).toBe(3)
+      // tool waiting: failure must not become performance evidence
+      const before = ModelStatus.peek(directory)?.speed.get(KEY)?.evaluate(ModelStatus.peek(directory)!.config.speed, performance.now()).samples
+      begin("tool_wait", { speedKind: "text", performanceEligible: true })
+      ModelStatus.track.tool("tool_wait")
+      ModelStatus.track.attemptFailed("tool_wait", { code: "ETIMEDOUT", message: "request timed out" })
+      ModelStatus.track.end("tool_wait", "failed")
+      // user cancel, local network, context overflow and auxiliary requests are excluded too
+      for (const [id, error, overrides] of [
+        ["cancel", { name: "AbortError", aborted: true }, {}],
+        ["network", { code: "ECONNREFUSED", message: "fetch failed" }, {}],
+        ["context", { statusCode: 400, message: "context length exceeded" }, {}],
+        ["aux", { code: "ETIMEDOUT", message: "request timed out" }, { kind: "auxiliary" }],
+      ] as const) {
+        begin(id, { speedKind: "text", performanceEligible: true, ...overrides })
+        ModelStatus.track.attemptFailed(id, error)
+        ModelStatus.track.end(id, "failed")
+      }
+      const after = ModelStatus.peek(directory)?.speed.get(KEY)?.evaluate(ModelStatus.peek(directory)!.config.speed, performance.now()).samples
+      expect(after).toBe(before)
+    })
+  })
+
   test("a request without a first token turns the model yellow after the in-flight threshold", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
@@ -276,7 +696,7 @@ describe("ModelStatus manager", () => {
           recover_consecutive: 2,
           slow_ratio: 1.6,
           absolute_floor_ms: 100,
-          absolute_ttft_ms: 1_000,
+          absolute_ttft_ms: 10_000,
         },
       })
       const run = (requestID: string, ttftMs: number, generationMs: number, outputTokens: number) => {

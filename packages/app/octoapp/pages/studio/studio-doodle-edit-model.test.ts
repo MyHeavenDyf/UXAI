@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test"
 import {
+  clampBounds,
   commitHistory,
   createRect,
   createRegion,
   createStroke,
   createText,
   DOODLE_DEFAULTS,
+  DOODLE_EDIT_STATE_VERSION,
+  doodleEditOutputSize,
   elementsInRect,
   eraseAt,
   fitUploadedImage,
@@ -37,10 +40,12 @@ import {
   selectionBounds,
   resolveDoodleEditStateImages,
   undoHistory,
+  upgradeDoodleEditState,
   type Bounds,
   type DoodleElement,
   type DoodleHistory,
   type DoodleLayer,
+  type DoodleSnapshot,
 } from "./studio-doodle-edit-model"
 
 // 范围的数值保留三位小数后比较（图片的显示尺寸可能是小数）
@@ -107,6 +112,9 @@ test("rect selection finds intersecting elements and moves the selection togethe
   expect(moved[1]).toMatchObject({ x: 205, y: 198 })
   // 未选中的元素保持不变
   expect(moveElements([line, box], ["rect"], 5, -2)[0]).toBe(line)
+  // 限制在图片的显示范围内拖动：拖到边缘时整组元素贴着边缘，不会拖出图片
+  const boxed = moveElements([box], ["rect"], 1000, 1000, { x: 0, y: 0, width: 588, height: 500 })
+  expect(boxed[0]).toMatchObject({ x: 488, y: 450 })
 })
 
 test("the eraser records erase paths on nearby strokes only", () => {
@@ -137,6 +145,12 @@ test("uploaded images keep their size, never exceed 82% of the container and are
   expect(Object.values(wide).map((value) => Math.round(value * 100) / 100)).toEqual([482.16, 160.72, 52.92, 169.64])
   const tall = fitUploadedImage(1000, 3000)
   expect(Object.values(tall).map((value) => Math.round(value * 100) / 100)).toEqual([136.67, 410, 225.67, 45])
+  // 传入原图的显示范围时，按这个范围的 82% 计算并居中在它里面（小图 300×200 居中后的范围是 x 144~444、y 150~350）
+  const small = fitUploadedImage(3000, 1000, 1, { x: 144, y: 150, width: 300, height: 200 })
+  expect(Object.values(small).map((value) => Math.round(value * 100) / 100)).toEqual([246, 82, 171, 209])
+  // 上传图片最小按画板像素计，但不会超出原图的显示范围
+  const tiny = fitUploadedImage(10, 10, 1, { x: 144, y: 150, width: 4, height: 4 })
+  expect(tiny).toEqual({ width: 4, height: 4, x: 144, y: 150 })
 })
 
 test("resize handles keep the aspect ratio at the corners and stretch at the edges", () => {
@@ -195,22 +209,43 @@ test("the interactive edit prompt locates each subject with normalized bbox coor
     { index: 1, x: 0.2, y: 0.1, width: 0.3, height: 0.4 },
     { index: 2, x: 0.6, y: 0.5, width: 0.25, height: 0.3 },
   ]
-  // 输入的文字原样保留，@主体N 换成「图 1 <bbox>左 上 右 下</bbox>」（坐标 0~1000）
+  // 输入的文字原样保留，@主体N 换成「图1<bbox>左 上 右 下</bbox>」（坐标 0~999）
   expect(interactiveEditPrompt("@主体1把@主体2换成蓝色", regions)).toBe(
-    "图 1 <bbox>200 100 500 500</bbox>把图 1 <bbox>600 500 850 800</bbox>换成蓝色",
+    "图1<bbox>200 100 500 500</bbox>把图1<bbox>600 500 850 800</bbox>换成蓝色",
   )
   // 文字里没有提到的主体物，在末尾列出它们的位置
-  expect(interactiveEditPrompt("把云朵换成红色", regions)).toBe("把云朵换成红色。要编辑的位置：图 1 <bbox>200 100 500 500</bbox>、图 1 <bbox>600 500 850 800</bbox>。")
+  expect(interactiveEditPrompt("把云朵换成红色", regions)).toBe("把云朵换成红色。要编辑的位置：图1<bbox>200 100 500 500</bbox>、图1<bbox>600 500 850 800</bbox>。")
   expect(interactiveEditPrompt("把云朵换成红色", [])).toBe("把云朵换成红色")
+  // 坐标限制在 0~999：贴到右边、底边时是 999 而不是 1000
+  expect(interactiveEditPrompt("@主体1", [{ index: 1, x: 0.2, y: 0.1, width: 0.8, height: 0.9 }])).toBe(
+    "图1<bbox>200 100 999 999</bbox>",
+  )
+  expect(interactiveEditPrompt("@主体1", [{ index: 1, x: -0.2, y: 1, width: 1.5, height: 0 }])).toBe(
+    "图1<bbox>0 999 999 999</bbox>",
+  )
+})
+
+test("only a custom doodle size is handed to the page as width and height, so an edit made with a preset ratio is not recorded as a custom size", () => {
+  // 预设比例：请求里的宽高是分辨率档位对应的输出尺寸，而页面按「传入了宽高」判断是否为自定义尺寸，所以不能传
+  // （输出尺寸由后端按分辨率档位和比例查表得到）
+  expect(doodleEditOutputSize({ isCustom: false, width: 1424, height: 800 })).toBeUndefined()
+  // 自定义尺寸：填写的宽高交给页面
+  expect(doodleEditOutputSize({ isCustom: true, width: 1280, height: 720 })).toEqual({ width: 1280, height: 720 })
+  // 选了自定义但宽高还没有填写完整：不传
+  expect([doodleEditOutputSize({ isCustom: true, width: 0, height: 0 }), doodleEditOutputSize({ isCustom: true, width: 1280, height: 0 })]).toEqual([undefined, undefined])
 })
 
 test("the reference image keeps its aspect ratio and sits in the centre of the image container, whatever its shape", () => {
-  // 图片容器是 588×500：横图宽度占满、上下留空；竖图高度占满、左右留空；正方形图片显示为 500×500、左右留空
+  // 图片容器最大 588×500：超出时横图宽度占满、上下留空；竖图高度占满、左右留空；大正方形显示为 500×500、左右留空
   expect([imageDisplayBounds(1920, 1080), imageDisplayBounds(1080, 1920), imageDisplayBounds(1024, 1024)].map(round)).toEqual([
     { x: 0, y: 84.625, width: 588, height: 330.75 },
     { x: 153.375, y: 0, width: 281.25, height: 500 },
     { x: 44, y: 0, width: 500, height: 500 },
   ])
+  // 小于容器最大宽高的图片按原图尺寸显示、居中，不放大
+  expect(round(imageDisplayBounds(300, 200))).toEqual({ x: 144, y: 150, width: 300, height: 200 })
+  // 只有一边超出容器时按超出的一边缩放
+  expect(round(imageDisplayBounds(300, 600))).toEqual({ x: 169, y: 0, width: 250, height: 500 })
   // 图片的尺寸未知时按整个容器算
   expect(imageDisplayBounds(0, 0)).toEqual({ x: 0, y: 0, width: 588, height: 500 })
 })
@@ -253,6 +288,7 @@ test("a recognized subject is placed where it appears on the image, for landscap
 test("a saved doodle edit state is read back for re-editing, skipping incomplete items", () => {
   const stroke = { id: "s1", type: "stroke" as const, points: [10, 10, 110, 10], color: "#000000", size: 6, erases: [{ points: [20, 10, 30, 10], size: 8 }] }
   const state = parseDoodleEditState({
+    version: 2,
     image: "data:image/png;base64,AAAA",
     elements: [stroke, { id: "r1", type: "rect", x: 1, y: 2, width: 30, height: 40, color: "#ff0000" }, { type: "rect", x: "broken" }, { type: "unknown" }],
     regions: [{ x: 1, y: 2, width: 30, height: 40, name: "左侧人物" }, { x: "no" }],
@@ -268,6 +304,7 @@ test("a saved doodle edit state is read back for re-editing, skipping incomplete
     zoom: 150,
   })!
   expect(state).toEqual({
+    version: 2,
     image: "data:image/png;base64,AAAA",
     // 画完的笔画上已完成的擦除按「已封存」恢复
     elements: [{ ...stroke, erases: [{ points: [20, 10, 30, 10], size: 8, sealed: true }] }, { id: "r1", type: "rect", x: 1, y: 2, width: 30, height: 40, color: "#ff0000" }],
@@ -289,6 +326,7 @@ test("a doodle edit state without a readable source image is not restored, and m
   // 读不出原图时不返回（例如旧记录没有保存）
   expect([parseDoodleEditState(undefined), parseDoodleEditState({ elements: [] })]).toEqual([undefined, undefined])
   expect(parseDoodleEditState({ image: "data:image/png;base64,AAAA", count: 9, width: -1, x: "no", zoom: 5 })).toMatchObject({
+    version: 1,
     elements: [],
     regions: [],
     prompt: "",
@@ -302,6 +340,89 @@ test("a doodle edit state without a readable source image is not restored, and m
     y: 0,
     zoom: 100,
   })
+})
+
+test("legacy doodle edit records are remapped onto the no-upscale image display when re-edited", () => {
+  const state = parseDoodleEditState({
+    image: "data:image/png;base64,AAAA",
+    elements: [
+      { id: "s1", type: "stroke", points: [0, 103, 147, 250], color: "#000000", size: 29.4, erases: [{ points: [147, 250], size: 14.7 }] },
+      { id: "r1", type: "rect", x: 60, y: 130, width: 294, height: 147, color: "#ff0000" },
+      { id: "t1", type: "text", x: 294, y: 103, width: 147, height: 73.5, text: "标题", color: "#000000", fontSize: 24 },
+      { id: "i1", type: "image", x: 0, y: 103, width: 294, height: 147, src: "data:image/png;base64,BBBB" },
+    ],
+    regions: [{ x: 294, y: 103, width: 294, height: 147, name: "左侧人物" }],
+    prompt: "@主体1换成蓝色",
+  })!
+  expect(state.version).toBe(1)
+  // 200×100 的图片在旧版按 min(588/200, 500/100)=2.94 放大到 588×294，显示在图片容器的 (0,103)；
+  // 现在按原图尺寸 200×100 显示在 (194,200)。旧坐标按 200/588 缩小并平移到新的显示范围
+  const upgraded = upgradeDoodleEditState(state, 200, 100)
+  const ratio = 200 / 588
+  const mapX = (value: number) => 194 + value * ratio
+  const mapY = (value: number) => 200 + (value - 103) * ratio
+  const close = (actual: number, expected: number) => expect(actual).toBeCloseTo(expected, 6)
+  expect(upgraded.version).toBe(DOODLE_EDIT_STATE_VERSION)
+  const stroke = upgraded.elements[0]!
+  expect(stroke.type).toBe("stroke")
+  if (stroke.type !== "stroke") return
+  close(stroke.points[0]!, mapX(0))
+  close(stroke.points[1]!, mapY(103))
+  close(stroke.points[2]!, mapX(147))
+  close(stroke.points[3]!, mapY(250))
+  close(stroke.size, 29.4 * ratio)
+  close(stroke.erases[0]!.points[0]!, mapX(147))
+  close(stroke.erases[0]!.points[1]!, mapY(250))
+  close(stroke.erases[0]!.size, 14.7 * ratio)
+  const rect = upgraded.elements[1]!
+  expect(rect.type).toBe("rect")
+  if (rect.type !== "rect") return
+  close(rect.x, mapX(60))
+  close(rect.y, mapY(130))
+  close(rect.width, 294 * ratio)
+  close(rect.height, 147 * ratio)
+  // 换算后的矩形完整落在新图片的显示范围（x 194~394、y 200~300）之内
+  expect([rect.x >= 194, rect.x + rect.width <= 394, rect.y >= 200, rect.y + rect.height <= 300]).toEqual([true, true, true, true])
+  const text = upgraded.elements[2]!
+  expect(text.type).toBe("text")
+  if (text.type !== "text") return
+  close(text.x, mapX(294))
+  close(text.y, mapY(103))
+  close(text.width, 147 * ratio)
+  close(text.height, 73.5 * ratio)
+  close(text.fontSize, 24 * ratio)
+  const uploaded = upgraded.elements[3]!
+  expect(uploaded.type).toBe("image")
+  if (uploaded.type !== "image") return
+  close(uploaded.x, mapX(0))
+  close(uploaded.y, mapY(103))
+  close(uploaded.width, 294 * ratio)
+  close(uploaded.height, 147 * ratio)
+  const region = upgraded.regions[0]!
+  close(region.x, mapX(294))
+  close(region.y, mapY(103))
+  close(region.width, 294 * ratio)
+  close(region.height, 147 * ratio)
+  expect(region.name).toBe("左侧人物")
+})
+
+test("upgrading keeps current-version doodle state and larger images unchanged", () => {
+  const legacy = parseDoodleEditState({
+    image: "data:image/png;base64,AAAA",
+    elements: [
+      { id: "r1", type: "rect", x: 1, y: 2, width: 30, height: 40, color: "#ff0000" },
+      { id: "s1", type: "stroke", points: [1, 2, 3, 4], color: "#000000", size: 6 },
+    ],
+    regions: [{ x: 1, y: 2, width: 30, height: 40 }],
+  })!
+  // 800×400 的图片在旧版和新版都按宽度缩到 588×294：坐标、粗细保持不变，只升级版本号
+  const larger = upgradeDoodleEditState(legacy, 800, 400)
+  expect(larger.version).toBe(DOODLE_EDIT_STATE_VERSION)
+  expect(larger.elements).toEqual(legacy.elements)
+  expect(larger.regions).toEqual(legacy.regions)
+  // 当前版本的记录直接原样返回
+  const current = { ...legacy, version: DOODLE_EDIT_STATE_VERSION }
+  expect(upgradeDoodleEditState(current, 200, 100)).toBe(current)
 })
 
 test("the images of a saved doodle edit state are resolved back to data urls", async () => {  const state = parseDoodleEditState({
@@ -361,26 +482,51 @@ test("subject regions are capped at six, a click picks a square around the point
   expect(regionAtPoint(300, 250)).toEqual({ x: 285, y: 235, width: 30, height: 30 })
   // 靠近边缘时贴着图片容器的边缘
   expect(regionAtPoint(10, 490)).toEqual({ x: 0, y: 470, width: 30, height: 30 })
+  // 传入原图的显示范围时贴着这个范围的边缘，并且不会比范围更大
+  const small = { x: 144, y: 150, width: 300, height: 200 }
+  expect(regionAtPoint(150, 160, small)).toEqual({ x: 144, y: 150, width: 30, height: 30 })
+  expect(regionAtPoint(440, 345, small)).toEqual({ x: 414, y: 320, width: 30, height: 30 })
+  expect(regionAtPoint(150, 160, { x: 10, y: 20, width: 20, height: 10 })).toEqual({ x: 10, y: 20, width: 20, height: 10 })
+  // 把一个范围限制在另一个范围内：超出的部分被裁掉
+  expect(clampBounds({ x: 100, y: 100, width: 300, height: 300 }, { x: 150, y: 150, width: 200, height: 100 })).toEqual({
+    x: 150,
+    y: 150,
+    width: 200,
+    height: 100,
+  })
   // 拖出的框够大才算框选；只是点了一下的不算
   expect(isMarqueeRegion({ x: 0, y: 0, width: 8, height: 40 })).toBe(false)
   expect(isMarqueeRegion({ x: 0, y: 0, width: 12, height: 12 })).toBe(true)
 })
 
-test("the undo history keeps at most ten steps and redo replays them in order", () => {
-  const states = Array.from({ length: 12 }, (_, index) => ({ elements: [{ ...stroke(), id: `stroke-${index}` }], regions: [] }))
-  // 每次编辑都把编辑前的画布内容记入撤销记录
-  const history = states.reduce(
-    (acc, state, index) => commitHistory(acc, index === 0 ? { elements: [], regions: [] } : states[index - 1]!),
-    { past: [], future: [] } as DoodleHistory,
-  )
-  // 最多保留 10 步：最早的两步被丢弃
-  expect([history.past.length, history.past[0]]).toEqual([DOODLE_DEFAULTS.historyLimit, states[1]])
-  // 撤销：回到最近一次记录的画布内容，当前的内容放到重做记录的最前面
-  const undone = undoHistory(history, states[11]!)!
-  expect([undone.snapshot, undone.history.past.length, undone.history.future[0]]).toEqual([states[10], DOODLE_DEFAULTS.historyLimit - 1, states[11]])
-  // 重做：回到重做记录里最早的内容，当前的内容放到撤销记录的最后
-  const redone = redoHistory(undone.history, undone.snapshot)!
-  expect([redone.snapshot, redone.history.past.length, redone.history.future]).toEqual([states[11], DOODLE_DEFAULTS.historyLimit, []])
+test("the undo history keeps every edit and redo replays them in order", () => {
+  // 不只是几步：连续 20 次编辑也都能一路撤销到最初，再全部重做回来
+  const states: DoodleSnapshot[] = Array.from({ length: 21 }, (_, index) => ({
+    elements: index === 0 ? [] : [{ ...stroke(), id: `stroke-${index}` }],
+    regions: [],
+  }))
+  const history = states
+    .slice(0, 20)
+    .reduce((acc, _state, index) => commitHistory(acc, states[index]!), { past: [], future: [] } as DoodleHistory)
+  expect(history.past).toEqual(states.slice(0, 20))
+  // 逐步撤销：每次回到前一个状态，当前状态进入重做记录；最后停在最初的空画布上
+  let current: DoodleSnapshot = states[20]!
+  let record: DoodleHistory = history
+  for (let step = 19; step >= 0; step--) {
+    const undone = undoHistory(record, current)!
+    expect(undone.snapshot).toEqual(states[step])
+    current = undone.snapshot
+    record = undone.history
+  }
+  expect(undoHistory(record, current)).toBeUndefined()
+  // 再逐步重做：按原来的顺序全部回来
+  for (let step = 1; step <= 20; step++) {
+    const redone = redoHistory(record, current)!
+    expect(redone.snapshot).toEqual(states[step])
+    current = redone.snapshot
+    record = redone.history
+  }
+  expect([record.past.length, record.future, redoHistory(record, current)]).toEqual([20, [], undefined])
 })
 
 test("a subject selection can be moved inside the image container, resized from its corner squares, and the squares respond to the pointer", () => {
@@ -397,6 +543,15 @@ test("a subject selection can be moved inside the image container, resized from 
   // 最小尺寸与框选时相同：指针离对角太近时停在这一侧的最小尺寸处
   expect(resizeRegion(origin, "se", 105, 102)).toEqual({ x: 100, y: 100, width: 12, height: 12 })
   expect(resizeRegion(origin, "nw", 198, 179)).toEqual({ x: 188, y: 168, width: 12, height: 12 })
+  // 传入原图的显示范围时，移动和缩放后的范围都被限制在这个范围内
+  const small = { x: 144, y: 150, width: 300, height: 200 }
+  expect(moveRegion({ x: 160, y: 160, width: 100, height: 80 }, 1000, 1000, small)).toEqual({ x: 344, y: 270, width: 100, height: 80 })
+  expect(resizeRegion({ x: 200, y: 200, width: 100, height: 80 }, "se", 500, 500, small)).toEqual({
+    x: 200,
+    y: 200,
+    width: 244,
+    height: 150,
+  })
   // 四角的小方块：指针停在小方块上（周围 5px 以内）时返回这个角；停在框内其他位置或离小方块太远时不是
   const frame = { x: 100, y: 100, width: 200, height: 100 }
   expect([hitRegionCorner(frame, 100, 100), hitRegionCorner(frame, 300, 103), hitRegionCorner(frame, 100, 200), hitRegionCorner(frame, 300, 200)]).toEqual(["nw", "ne", "sw", "se"])

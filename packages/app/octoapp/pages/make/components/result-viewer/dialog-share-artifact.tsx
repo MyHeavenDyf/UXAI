@@ -24,6 +24,7 @@ export function DialogShareArtifact(props: {
   onClose: () => void
   /** 弹窗标题里的文件名（含扩展名） */
   fileName: string
+  hint?: JSX.Element
   /** 挂载时调用：打包 + 上传，resolve 分享链接 */
   createLink: () => Promise<string>
   /** 点击该元素不触发关闭（分享按钮自身，用于 toggle） */
@@ -41,7 +42,7 @@ export function DialogShareArtifact(props: {
   createEffect(() => {
     props.createLink().then(
       (url) => setState({ phase: "done", url }),
-      (err) => setState("error", err instanceof Error ? err.message : String(err)),
+      (err) => setState({ phase: "error", error: err instanceof Error ? err.message : String(err) }),
     )
   })
 
@@ -157,7 +158,7 @@ export function DialogShareArtifact(props: {
           </div>
           <p class="dialog-share-hint">
             <img src={alertbSvg} width="16" height="16" alt="" />
-            打开后，<span class="dialog-share-hint-em">任何W3用户</span>都可以通过链接访问该文档。关闭后链接失效无法访问
+            {props.hint ?? <>打开后，<span class="dialog-share-hint-em">任何W3用户</span>都可以通过链接访问该文档。关闭后链接失效无法访问</>}
           </p>
         </Show>
         <Show when={state.phase === "error"}>

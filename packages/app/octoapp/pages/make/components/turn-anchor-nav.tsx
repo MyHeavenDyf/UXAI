@@ -22,6 +22,8 @@ export function TurnAnchorNav(props: {
   hasMore?: boolean
   jumpLoading?: boolean
   onJumpToTop?: () => void
+  /** 虚拟化路径:锚点跳转改走父组件(scrollToIndex),替代内部 querySelector+scrollTo */
+  onAnchorClick?: (msg: Message) => void
 }) {
   const data = useData()
   const [state, setState] = createStore({ activeId: "", tip: null as HoverTip | null })
@@ -40,19 +42,12 @@ export function TurnAnchorNav(props: {
 
   const tipText = (msg: Message) => turnAnchorText(partStore[msg.id])
 
-  // 只在 session 切换 / 消息数变化时重建(两个既有 effect 的触发点顺带失效)。
-  let cachedTurnEls: HTMLElement[] = []
-  let cachedTurnElsContent: HTMLElement | undefined
-  const invalidateTurnEls = () => {
-    cachedTurnEls = []
-    cachedTurnElsContent = undefined
-  }
-  const turnEls = (content: HTMLElement) => {
-    if (cachedTurnElsContent === content && cachedTurnEls.length > 0) return cachedTurnEls
-    cachedTurnEls = Array.from(content.querySelectorAll<HTMLElement>("[data-turn-id]"))
-    cachedTurnElsContent = content
-    return cachedTurnEls
-  }
+  // P1 虚拟化适配:去掉元素缓存,每次侦测直接 querySelectorAll。
+  // 缓存模式下滚动时元素数组全是已卸载的 DOM(getBoundingClientRect 返回 0)→
+  // 选中项恒为最后一条。虚拟化下 DOM 内只有可见 ±overscan 轮次(~15-25 个),
+  // querySelectorAll 成本可忽略,不需要缓存。
+  const turnEls = (content: HTMLElement) =>
+    Array.from(content.querySelectorAll<HTMLElement>("[data-turn-id]"))
 
   const scrollRailToActive = () => {
     const rail = railRef
@@ -146,7 +141,6 @@ export function TurnAnchorNav(props: {
         setState("tip", null)
         pendingClick = undefined
         stickyClick = undefined
-        invalidateTurnEls()
         untrack(updateActive)
       },
     ),
@@ -154,7 +148,6 @@ export function TurnAnchorNav(props: {
 
   createEffect(() => {
     props.messages.length
-    invalidateTurnEls()
     untrack(updateActive)
   })
 
@@ -164,6 +157,14 @@ export function TurnAnchorNav(props: {
     setState("activeId", msg.id)
     setState("tip", null)
     stickyClick = undefined
+    // 虚拟化:锚点跳转改走父组件的 onAnchorClick(scrollToIndex)。
+    if (props.onAnchorClick) {
+      stickyClick = msg.id
+      props.onAnchorClick(msg)
+      scrollRailToActive()
+      return
+    }
+    // fallback:非虚拟化路径保留原逻辑(querySelector + scrollTo)
     const el = content?.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(msg.id)}"]`)
     if (!vp || !content || !el) return
     

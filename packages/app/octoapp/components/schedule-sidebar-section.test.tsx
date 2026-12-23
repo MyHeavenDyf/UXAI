@@ -115,6 +115,7 @@ async function scheduleSidebarHarness(sessions: Session[], pages?: Session[][]) 
   const sdk = {
     url,
     connected: true,
+    logIdentity: `${url}#anon`,
     client: createOpencodeClient({ baseUrl: url, fetch: transport, throwOnError: true }),
     event: { ...events, start: async () => {} },
     createClient: (options: Parameters<ReturnType<typeof sdkContext.useGlobalSDK>["createClient"]>[0]) =>

@@ -28,6 +28,8 @@ export const DEFAULTS = {
   maxRequestAgeMs: 30 * 60_000,
   /** In-flight wait (no first token yet) above which the model counts as unresponsive. */
   inflightSlowMs: 60_000,
+  /** Earlier in-flight wait risk threshold used only to lower Auto routing priority (no colour change). */
+  inflightRiskMs: 15_000,
   /** How often stale health / leaked request entries are swept. */
   sweepMs: 5_000,
   /** Speed inference (local measurement only, never a provider load claim). */
@@ -37,7 +39,8 @@ export const DEFAULTS = {
     window: 20,
     slowRatio: 1.6,
     absoluteFloorMs: 1_500,
-    absoluteTtftMs: 8_000,
+    absoluteTtftMs: 5_000,
+    absoluteTpsMin: 10,
     slowShare: 0.6,
     consecutiveSlow: 2,
     recoverConsecutive: 2,
@@ -60,6 +63,7 @@ export type Config = {
   manualMinIntervalMs: number
   maxRequestAgeMs: number
   inflightSlowMs: number
+  inflightRiskMs: number
   sweepMs: number
   speed: SpeedConfig
 }
@@ -77,6 +81,7 @@ export interface Overrides {
   manual_min_interval_ms?: number
   max_request_age_ms?: number
   inflight_slow_ms?: number
+  inflight_risk_ms?: number
   sweep_ms?: number
   speed?: {
     enabled?: boolean
@@ -85,6 +90,7 @@ export interface Overrides {
     slow_ratio?: number
     absolute_floor_ms?: number
     absolute_ttft_ms?: number
+    absolute_tps_min?: number
     slow_share?: number
     consecutive_slow?: number
     recover_consecutive?: number
@@ -110,6 +116,7 @@ export function resolve(overrides?: Overrides): Config {
     manualMinIntervalMs: positive(overrides?.manual_min_interval_ms, DEFAULTS.manualMinIntervalMs),
     maxRequestAgeMs: positive(overrides?.max_request_age_ms, DEFAULTS.maxRequestAgeMs),
     inflightSlowMs: positive(overrides?.inflight_slow_ms, DEFAULTS.inflightSlowMs),
+    inflightRiskMs: positive(overrides?.inflight_risk_ms, DEFAULTS.inflightRiskMs),
     sweepMs: positive(overrides?.sweep_ms, DEFAULTS.sweepMs),
     speed: resolveSpeed(overrides?.speed),
   }
@@ -127,6 +134,7 @@ function resolveSpeed(overrides?: NonNullable<Overrides["speed"]>): SpeedConfig 
     slowRatio: positive(overrides?.slow_ratio, DEFAULTS.speed.slowRatio),
     absoluteFloorMs: positive(overrides?.absolute_floor_ms, DEFAULTS.speed.absoluteFloorMs),
     absoluteTtftMs: positive(overrides?.absolute_ttft_ms, DEFAULTS.speed.absoluteTtftMs),
+    absoluteTpsMin: positive(overrides?.absolute_tps_min, DEFAULTS.speed.absoluteTpsMin),
     slowShare: ratio(overrides?.slow_share, DEFAULTS.speed.slowShare),
     consecutiveSlow: positive(overrides?.consecutive_slow, DEFAULTS.speed.consecutiveSlow),
     recoverConsecutive: positive(overrides?.recover_consecutive, DEFAULTS.speed.recoverConsecutive),
