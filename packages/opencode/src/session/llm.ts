@@ -938,7 +938,7 @@ const live: Layer.Layer<
               Stream.unwrap(
                 Effect.gen(function* () {
                   const cfg = yield* config.get()
-                  const timeout = settings?.idleTimeoutMs ?? 60_000
+                  const timeout = settings?.idleTimeoutMs ?? 120_000
                   const budget = Math.min(3 * timeout, 600_000)
                   if (sent >= 3 || spent >= budget) {
                     if (lastFailure !== undefined) {
