@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { createStore } from "solid-js/store"
 import {
-  cloneLegacyProjectSelection,
   isProjectSelection,
   isProjectSelectionsByDirectory,
+  migrateProjectSelections,
   needsProjectSelectionBackup,
   readProjectSelection,
   replaceProjectSelection,
@@ -11,6 +11,7 @@ import {
   resolveServerList,
   ServerConnection,
   type ProjectSelection,
+  type ProjectSelectionStore,
 } from "./server"
 import type { Product } from "@/network/types"
 
@@ -77,51 +78,182 @@ describe("project selection compatibility", () => {
 
 describe("project selection store writes", () => {
   const seed = (value: unknown) => {
-    const [store, setStore] = createStore({
-      lastProjectSelection: {} as Record<string, ProjectSelection>,
-      lastProjectSelectionBackup: {} as Record<string, unknown>,
+    const [store, setStore] = createStore<ProjectSelectionStore>({
+      lastProject: {},
+      lastProjectSelection: {},
+      lastProjectSelectionBackup: {},
     })
-    setStore("lastProjectSelection", "local", value as ProjectSelection)
-    return { store, setStore }
+    setStore("lastProjectSelection", "local", value)
+    return { store, setStore, disk: () => JSON.parse(JSON.stringify(store)) as ProjectSelectionStore }
   }
 
-  test("replaces a legacy directory map with one selection and keeps a backup", () => {
-    const record = { "/work/a": selection, "/work/b": otherSelection }
-    const recordSnapshot = JSON.parse(JSON.stringify(record)) as unknown
-    const { store, setStore } = seed(record)
-    const resolved = resolveProjectSelectionMigration(store.lastProjectSelection.local, "/work/a")!
-    setStore(
-      "lastProjectSelectionBackup",
-      "local",
-      cloneLegacyProjectSelection(store.lastProjectSelection.local),
-    )
-    setStore("lastProjectSelection", "local", replaceProjectSelection(resolved))
-
-    const serialized = JSON.parse(JSON.stringify(store)) as {
-      lastProjectSelection: { local: unknown }
-      lastProjectSelectionBackup: { local: unknown }
-    }
-    expect(serialized.lastProjectSelection.local).toEqual(selection)
-    expect(Object.keys(serialized.lastProjectSelection.local as object)).toEqual(["product"])
-    expect(serialized.lastProjectSelectionBackup.local).toEqual(recordSnapshot)
-  })
-
   test("writes a clean selection into an empty server slot", () => {
-    const { store, setStore } = seed(undefined)
+    const { store, setStore, disk } = seed(undefined)
     setStore("lastProjectSelection", "local", replaceProjectSelection(selection))
-    const serialized = JSON.parse(JSON.stringify(store)) as {
-      lastProjectSelection: { local: unknown }
-    }
-    expect(serialized.lastProjectSelection.local).toEqual(selection)
+    expect(disk().lastProjectSelection.local).toEqual(selection)
   })
 
   test("replaces the whole record so stale selection fields do not remain", () => {
-    const { store, setStore } = seed({ product, version: { id: 9 } })
+    const { store, setStore, disk } = seed({ product, version: { id: 9 } })
     setStore("lastProjectSelection", "local", replaceProjectSelection({ product: other }))
-    const serialized = JSON.parse(JSON.stringify(store)) as {
-      lastProjectSelection: { local: unknown }
-    }
-    expect(serialized.lastProjectSelection.local).toEqual({ product: other })
+    expect(disk().lastProjectSelection.local).toEqual({ product: other })
+  })
+})
+
+// 存量迁移:旧结构 = 服务器 → 目录 → 选择;新结构 = 服务器 → 单份选择(+ 被覆盖旧值的完整备份)。
+// 用真实 store 驱动真实的 migrateProjectSelections,disk() 即落盘的 JSON。
+describe("project selection migration of existing data", () => {
+  const third = { id: 3, name: "Product Z" } as unknown as Product
+  const thirdSelection: ProjectSelection = { product: third }
+  const localRecord = { "/work/a": selection, "/work/b": otherSelection, "/work/c": thirdSelection }
+  const remoteRecord = { "/work/c": thirdSelection }
+
+  const seed = (data: Partial<ProjectSelectionStore> = {}) => {
+    // 与真实水合一致:落盘 JSON 重新解析后再进 store,不与用例共享对象引用(reconcile 会原地改写 store 里的旧值)
+    const [store, setStore] = createStore<ProjectSelectionStore>({
+      lastProject: {},
+      lastProjectSelection: {},
+      lastProjectSelectionBackup: {},
+      ...JSON.parse(JSON.stringify(data)),
+    })
+    const disk = () => JSON.parse(JSON.stringify(store)) as ProjectSelectionStore
+    const run = () =>
+      migrateProjectSelections(store, {
+        backup: (key, raw) => setStore("lastProjectSelectionBackup", key, raw),
+        replace: (key, value) => setStore("lastProjectSelection", key, replaceProjectSelection(value)),
+      })
+    return { store, setStore, disk, run }
+  }
+
+  test("1. fresh install without any history leaves the store untouched", () => {
+    const { run, disk } = seed()
+    expect(run()).toBe(0)
+    expect(disk()).toEqual({ lastProject: {}, lastProjectSelection: {}, lastProjectSelectionBackup: {} })
+  })
+
+  test("2. one project's legacy selection becomes the server selection and is backed up verbatim", () => {
+    const record = { "/work/a": selection }
+    const { run, disk } = seed({ lastProject: { local: "/work/a" }, lastProjectSelection: { local: record } })
+    expect(run()).toBe(1)
+    expect(disk()).toEqual({
+      lastProject: { local: "/work/a" },
+      lastProjectSelection: { local: selection },
+      lastProjectSelectionBackup: { local: record },
+    })
+  })
+
+  test("3. several projects on one server: the current project wins and every project survives in the backup", () => {
+    const { run, disk } = seed({ lastProject: { local: "/work/b" }, lastProjectSelection: { local: localRecord } })
+    expect(run()).toBe(1)
+    const migrated = disk()
+    expect(migrated.lastProjectSelection.local).toEqual(otherSelection)
+    // 数量校验:原来有几条"目录 → 选择",备份里就还有几条,键与内容都不少
+    expect(Object.keys(migrated.lastProjectSelectionBackup.local as object)).toEqual(Object.keys(localRecord))
+    expect(migrated.lastProjectSelectionBackup.local).toEqual(localRecord)
+  })
+
+  test("3b. several projects but the current one is unknown: nothing is guessed and nothing is overwritten", () => {
+    const { run, disk } = seed({ lastProjectSelection: { local: localRecord } })
+    expect(run()).toBe(0)
+    expect(disk().lastProjectSelection).toEqual({ local: localRecord })
+    expect(disk().lastProjectSelectionBackup).toEqual({})
+  })
+
+  test("3c. only one project ever recorded a selection: it is used even for a directory with an empty record", () => {
+    const record = { "/work/a": selection, "/work/b": {} }
+    const { run, disk } = seed({ lastProject: { local: "/work/b" }, lastProjectSelection: { local: record } })
+    expect(run()).toBe(1)
+    expect(disk().lastProjectSelection.local).toEqual(selection)
+    expect(disk().lastProjectSelectionBackup.local).toEqual(record)
+  })
+
+  test("4. the same selection under several projects collapses to one and keeps every project key in the backup", () => {
+    const record = { "/work/a": selection, "/work/b": selection }
+    const { run, disk } = seed({ lastProject: { local: "/work/a" }, lastProjectSelection: { local: record } })
+    expect(run()).toBe(1)
+    expect(disk().lastProjectSelection.local).toEqual(selection)
+    expect(Object.keys(disk().lastProjectSelectionBackup.local as object)).toEqual(["/work/a", "/work/b"])
+  })
+
+  test("6. two servers migrate independently and never share data", () => {
+    const { run, disk } = seed({
+      lastProject: { local: "/work/b", "https://x.test": "/work/c" },
+      lastProjectSelection: { local: localRecord, "https://x.test": remoteRecord },
+    })
+    expect(run()).toBe(2)
+    expect(disk()).toEqual({
+      lastProject: { local: "/work/b", "https://x.test": "/work/c" },
+      lastProjectSelection: { local: otherSelection, "https://x.test": thirdSelection },
+      lastProjectSelectionBackup: { local: localRecord, "https://x.test": remoteRecord },
+    })
+  })
+
+  test("7. interrupted after the backup but before the selection: rerun finishes it and keeps the first backup", () => {
+    const finished = seed({
+      lastProject: { local: "/work/b" },
+      lastProjectSelection: { local: localRecord },
+    })
+    finished.run()
+    // 中断现场:备份已写、选择仍是旧结构
+    const interrupted = seed({
+      lastProject: { local: "/work/b" },
+      lastProjectSelection: { local: localRecord },
+      lastProjectSelectionBackup: { local: localRecord },
+    })
+    expect(interrupted.run()).toBe(1)
+    expect(interrupted.disk()).toEqual(finished.disk())
+  })
+
+  test("7b. interrupted between servers: the finished server is left alone and the rest is completed", () => {
+    const finished = seed({
+      lastProject: { local: "/work/b", "https://x.test": "/work/c" },
+      lastProjectSelection: { local: localRecord, "https://x.test": remoteRecord },
+    })
+    finished.run()
+    // 中断现场:local 已迁移完成,远端服务器还没开始
+    const interrupted = seed({
+      lastProject: { local: "/work/b", "https://x.test": "/work/c" },
+      lastProjectSelection: { local: otherSelection, "https://x.test": remoteRecord },
+      lastProjectSelectionBackup: { local: localRecord },
+    })
+    expect(interrupted.run()).toBe(1)
+    expect(interrupted.disk()).toEqual(finished.disk())
+  })
+
+  test("8. starting again after a successful migration changes nothing", () => {
+    const first = seed({ lastProject: { local: "/work/b" }, lastProjectSelection: { local: localRecord } })
+    first.run()
+    const once = first.disk()
+    expect(first.run()).toBe(0)
+    expect(first.run()).toBe(0)
+    expect(first.disk()).toEqual(once)
+    // 再次启动:从落盘结果重新水合,同样零写入
+    const second = seed(once)
+    expect(second.run()).toBe(0)
+    expect(second.disk()).toEqual(once)
+  })
+
+  test("9. old and new shapes side by side: a mixed record is cleaned and its full old value is kept", () => {
+    const mixed = { product: other, "/work/a": selection }
+    const { run, disk } = seed({ lastProject: { local: "/work/a" }, lastProjectSelection: { local: mixed } })
+    expect(run()).toBe(1)
+    expect(disk().lastProjectSelection.local).toEqual({ product: other })
+    expect(disk().lastProjectSelectionBackup.local).toEqual(mixed)
+  })
+
+  test("10. a server whose backup cannot be produced is skipped untouched while other servers still migrate", () => {
+    // 自引用的旧值无法序列化(历史上出现过 store 自引用),备份不了就不覆盖
+    const circular: Record<string, unknown> = { product: other, "/work/a": selection }
+    circular.self = circular
+    const { store, setStore, run } = seed({
+      lastProject: { local: "/work/a", "https://x.test": "/work/c" },
+      lastProjectSelection: { "https://x.test": remoteRecord },
+    })
+    setStore("lastProjectSelection", "local", circular)
+    expect(run()).toBe(1)
+    expect(store.lastProjectSelectionBackup.local).toBeUndefined()
+    expect(resolveProjectSelectionMigration(store.lastProjectSelection.local, "/work/a")).toEqual({ product: other })
+    expect(store.lastProjectSelection["https://x.test"]).toEqual(thirdSelection)
   })
 })
 

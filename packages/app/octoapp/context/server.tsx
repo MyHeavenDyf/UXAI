@@ -84,12 +84,52 @@ const cloneJson = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 export const replaceProjectSelection = (value: ProjectSelection) =>
   reconcile(cloneJson(pickSelectionFields(value)))
 
-export const cloneLegacyProjectSelection = (value: unknown) => cloneJson(value)
+// 留底用的深拷贝;值无法序列化时返回 undefined,调用方据此放弃覆盖
+export const cloneLegacyProjectSelection = (value: unknown) => {
+  try {
+    return cloneJson(value)
+  } catch {
+    return undefined
+  }
+}
 
 // 被覆盖前需要留底的旧值:非空对象且不是"干净的单份选择"。按排除法判定,未知或损坏的形状也不会被静默覆盖;
 // 已有备份则不再写:首次备份保留的就是迁移前的原始数据
 export const needsProjectSelectionBackup = (raw: unknown, backup: unknown) =>
   backup === undefined && isPlainObject(raw) && Object.keys(raw).length > 0 && !isCleanProjectSelection(raw)
+
+export type ProjectSelectionStore = {
+  lastProject: Record<string, string>
+  lastProjectSelection: Record<string, unknown>
+  lastProjectSelectionBackup: Record<string, unknown>
+}
+
+// 存量迁移:把每个服务器下"按目录"的旧选择收拢成单份。
+// - 取哪条:当前目录有记录用它;否则只有一条非空记录用它;多条又无法判断就不猜,原样保留
+// - 不丢数据:被覆盖的旧值(目录键即项目来源)完整留底到 lastProjectSelectionBackup,且只留一次
+// - 可重入:先全部算完再写,备份与新值同批写入(同一个持久化键,落盘时同生同死);
+//   备份不了的服务器跳过不覆盖;已是新结构的服务器不产生写入,中断后重跑、成功后重跑都收敛到同一结果
+export function migrateProjectSelections(
+  store: ProjectSelectionStore,
+  write: { backup: (key: string, raw: unknown) => void; replace: (key: string, selection: ProjectSelection) => void },
+) {
+  const plans = Object.keys(store.lastProjectSelection).flatMap((key) => {
+    const raw = store.lastProjectSelection[key]
+    const selection = resolveProjectSelectionMigration(raw, store.lastProject[key])
+    if (!selection) return []
+    const stale = needsProjectSelectionBackup(raw, store.lastProjectSelectionBackup[key])
+    const backup = stale ? cloneLegacyProjectSelection(raw) : undefined
+    if (stale && backup === undefined) return []
+    return [{ key, selection, backup }]
+  })
+  batch(() => {
+    for (const plan of plans) {
+      if (plan.backup !== undefined) write.backup(plan.key, plan.backup)
+      write.replace(plan.key, plan.selection)
+    }
+  })
+  return plans.length
+}
 
 export function normalizeServerUrl(input: string) {
   const trimmed = input.trim()
@@ -318,24 +358,12 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       () => allServers().find((s) => ServerConnection.key(s) === state.active) ?? allServers()[0],
     )
 
-    // 兼容上一版按目录存储的选择:先备份旧值,再收拢成单份业务选择;此后切目录不再改变选择
+    // 兼容上一版按目录存储的选择:先留底再收拢成单份;此后切目录不再改变选择。重复执行是空操作
     createEffect(() => {
       if (!ready()) return
-      const migrations: Array<{ key: string; raw: unknown; selection: ProjectSelection }> = []
-      for (const key of Object.keys(store.lastProjectSelection)) {
-        const raw = store.lastProjectSelection[key] as unknown
-        const selection = resolveProjectSelectionMigration(raw, store.lastProject[key])
-        if (!selection) continue
-        migrations.push({ key, raw, selection })
-      }
-      if (migrations.length === 0) return
-      batch(() => {
-        for (const item of migrations) {
-          if (needsProjectSelectionBackup(item.raw, store.lastProjectSelectionBackup[item.key])) {
-            setStore("lastProjectSelectionBackup", item.key, cloneLegacyProjectSelection(item.raw))
-          }
-          setStore("lastProjectSelection", item.key, replaceProjectSelection(item.selection))
-        }
+      migrateProjectSelections(store, {
+        backup: (key, raw) => setStore("lastProjectSelectionBackup", key, raw),
+        replace: (key, selection) => setStore("lastProjectSelection", key, replaceProjectSelection(selection)),
       })
     })
     const isLocal = createMemo(() => {
@@ -421,9 +449,11 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         saveSelection(data: ProjectSelection) {
           const key = origin()
           const raw = store.lastProjectSelection[key] as unknown
-          if (needsProjectSelectionBackup(raw, store.lastProjectSelectionBackup[key])) {
-            setStore("lastProjectSelectionBackup", key, cloneLegacyProjectSelection(raw))
-          }
+          const stale = needsProjectSelectionBackup(raw, store.lastProjectSelectionBackup[key])
+          const backup = stale ? cloneLegacyProjectSelection(raw) : undefined
+          // 需要留底却备份不了:不覆盖
+          if (stale && backup === undefined) return
+          if (backup !== undefined) setStore("lastProjectSelectionBackup", key, backup)
           setStore("lastProjectSelection", key, replaceProjectSelection(data))
         },
         touch(directory: string) {
