@@ -128,7 +128,7 @@ const mount = () => {
   }
 }
 
-describe("upgrading with existing data keeps what the user sees (real provider + real persistence)", () => {
+describe("project selection on the real provider + real persistence: upgrade, project switch, server switch, save, restart", () => {
   test("a dev-build user with several projects sees the same selection as before, and nothing is lost", async () => {
     seed(devBuildData)
     const app = mount()
@@ -196,6 +196,73 @@ describe("upgrading with existing data keeps what the user sees (real provider +
     server.projects.touch("/work/a")
     await settle()
     expect(server.projects.lastSelection()).toEqual(selC)
+    app.dispose()
+  })
+
+  // 以下四个动作是 Insight / Make / Pattern / 归档 / 资产库 共同依赖的路径(它们都只经 useProjectSelection 读取)
+  test("server switch: each server keeps its own selection and its own last project", async () => {
+    seed({
+      list: [{ url: "https://x.test" }],
+      lastProject: { local: "/work/a", "https://x.test": "/work/c" },
+      lastProjectSelection: { local: selA, "https://x.test": selC },
+    })
+    const app = mount()
+    await settle()
+    const server = app.server()
+    expect(server.projects.lastSelection()).toEqual(selA)
+    expect(server.projects.last()).toBe("/work/a")
+
+    server.setActive(ServerConnection.Key.make("https://x.test"))
+    expect(server.projects.lastSelection()).toEqual(selC)
+    expect(server.projects.last()).toBe("/work/c")
+
+    server.setActive(ServerConnection.Key.make("sidecar"))
+    expect(server.projects.lastSelection()).toEqual(selA)
+    expect(server.projects.last()).toBe("/work/a")
+    app.dispose()
+  })
+
+  test("restart: what was saved and opened before is exactly what comes back", async () => {
+    seed(devBuildData)
+    const first = mount()
+    await settle()
+    const server = first.server()
+    server.projects.touch("/work/c")
+    server.projects.saveSelection({ product: productC })
+    await settle()
+    const beforeRestart = stored()
+    first.dispose()
+
+    const second = mount()
+    await settle()
+    const restarted = second.server()
+    expect(restarted.projects.last()).toBe("/work/c")
+    expect(restarted.projects.lastSelection()).toEqual({ product: productC })
+    // 重启不产生新的写入:迁移与备份都已是终态
+    expect(stored()).toEqual(beforeRestart)
+    expect(stored().lastProjectSelectionBackup?.local).toEqual(devBuildData.lastProjectSelection.local)
+    second.dispose()
+  })
+
+  test("a corrupt server record does not break the others and can still be saved over", async () => {
+    seed({
+      list: [{ url: "https://x.test" }],
+      lastProjectSelection: { local: null, "https://x.test": selC },
+    })
+    const app = mount()
+    await settle()
+    const server = app.server()
+    // 损坏的服务器:读到空,不崩溃
+    expect(server.projects.lastSelection()).toBeUndefined()
+    server.setActive(ServerConnection.Key.make("https://x.test"))
+    expect(server.projects.lastSelection()).toEqual(selC)
+    // 回到损坏的服务器并重新选择:正常写入
+    server.setActive(ServerConnection.Key.make("sidecar"))
+    server.projects.saveSelection(selB)
+    await settle()
+    expect(server.projects.lastSelection()).toEqual(selB)
+    expect(stored().lastProjectSelection.local).toEqual(selB)
+    expect(stored().lastProjectSelection["https://x.test"]).toEqual(selC)
     app.dispose()
   })
 })
