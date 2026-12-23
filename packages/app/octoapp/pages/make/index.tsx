@@ -181,7 +181,7 @@ import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, 
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
 import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, enqueueArchiveTask, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
-import { assistantSend, isAssistantServiceRunning, readAssistantPhase } from "@/utils/personal-assistant"
+import { assistantSend, isAssistantServiceRunning, mapCtxAgent, readAssistantPhase } from "@/utils/personal-assistant"
 import { extractReplyText, isTurnAborted } from "./utils/reply-text"
 import { formatQuestionRequest } from "./utils/question-bridge"
 import { rememberSessionModel } from "./utils/make-model-bridge"
@@ -3218,7 +3218,7 @@ const sessionMessagesLoaded = createMemo(() => {
           {
             sessionId: rootSid,
             sessionTitle: sessionDisplayTitle(rootSid),
-            agent: "octo_make",
+            agent: mapCtxAgent("octo_make"),
             project: selection?.product?.name ?? "",
             version: selection?.version?.name ?? "",
             folder: projectDir() ?? "",
@@ -3329,7 +3329,7 @@ const sessionMessagesLoaded = createMemo(() => {
     const ctx = {
       sessionId: eventSessionID,
       sessionTitle: sessionDisplayTitle(eventSessionID),
-      agent: info?.agent ?? "octo_make",
+      agent: mapCtxAgent(info?.agent ?? "octo_make"),
       project: selection?.product?.name ?? "",
       version: selection?.version?.name ?? "",
       folder: projectDir() ?? "",
@@ -7417,7 +7417,8 @@ const sessionMessagesLoaded = createMemo(() => {
       {
         sessionId: rootSid,
         sessionTitle: sessionDisplayTitle(rootSid),
-        agent: "octo_make",
+        // 出站 ctx.agent 映射:octo_make → octo_design(需求方契约,见 mapCtxAgent)
+        agent: mapCtxAgent("octo_make"),
         questionId: request.id,
       },
       formatQuestionRequest(request),
