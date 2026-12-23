@@ -167,14 +167,21 @@ export const syncWith = (provider: Provider.Interface, plugin?: Plugin.Interface
       checker.start()
     }
 
-    if (!ModelStatusAscend.getCollector(ctx.directory)) {
-      const collector = ModelStatusAscend.createCollector({ ctx, listTargets })
-      ModelStatusAscend.setCollector(ctx.directory, collector)
-      collector.start()
-    }
-
     return { ctx, checker, targets }
   })
+
+/**
+ * Start Ascend collection only from status-query paths. Message/Auto-recovery
+ * paths call `syncWith` and must not trigger performance collection.
+ */
+function ensureCollector(ctx: InstanceContext, provider: Provider.Interface, plugin?: Plugin.Interface): void {
+  if (!ModelStatus.enabled(ctx)) return
+  if (ModelStatusAscend.getCollector(ctx.directory)) return
+  const listTargets = () => Instance.restore(ctx, () => Effect.runPromise(listTargetsWith(provider, plugin)))
+  const collector = ModelStatusAscend.createCollector({ ctx, listTargets })
+  ModelStatusAscend.setCollector(ctx.directory, collector)
+  collector.start()
+}
 
 /**
  * Register models only — no probing, no network. Used at instance bootstrap so
@@ -199,7 +206,9 @@ export const sync = Effect.gen(function* () {
   const provider = yield* Provider.Service
   // 插件服务在部分运行时不提供：没有就退化为只用 provider 层解析出的 header。
   const plugin = Option.getOrUndefined(yield* Effect.serviceOption(Plugin.Service))
-  return yield* syncWith(provider, plugin)
+  const synced = yield* syncWith(provider, plugin)
+  ensureCollector(synced.ctx, provider, plugin)
+  return synced
 })
 
 export * as ModelStatusProviders from "./providers"
