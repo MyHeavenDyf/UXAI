@@ -7,6 +7,7 @@ import {
   needsProjectSelectionBackup,
   readProjectSelection,
   replaceProjectSelection,
+  resolveLastProjectSelection,
   resolveProjectSelectionMigration,
   resolveServerList,
   ServerConnection,
@@ -73,6 +74,24 @@ describe("project selection compatibility", () => {
     expect(needsProjectSelectionBackup(undefined, undefined)).toBe(false)
     // 已有备份不覆盖:首次备份保留的就是迁移前的原始数据
     expect(needsProjectSelectionBackup(corrupt, { "/work/old": otherSelection })).toBe(false)
+  })
+
+  test("reads a clean selection as the stored object itself, without consulting the current directory", () => {
+    // 与按目录存储出现之前一致:切目录不改变选择,也不触发引用方重算
+    const mustNotRead = () => {
+      throw new Error("a clean selection must not depend on the current directory")
+    }
+    const clean = { product }
+    expect(resolveLastProjectSelection(clean, mustNotRead)).toBe(clean)
+    expect(resolveLastProjectSelection(undefined, mustNotRead)).toBeUndefined()
+    expect(resolveLastProjectSelection({ product: other, "/work/a": selection }, mustNotRead)).toEqual({ product: other })
+    // 只有旧的按目录结构才按当前目录读:一条非空记录不需要目录,多条才需要
+    expect(resolveLastProjectSelection({ "/work/a": selection }, () => "/work/a")).toEqual(selection)
+    expect(resolveLastProjectSelection({ "/work/a": selection }, mustNotRead)).toEqual(selection)
+    let reads = 0
+    const record = { "/work/a": selection, "/work/b": otherSelection }
+    expect(resolveLastProjectSelection(record, () => { reads++; return "/work/b" })).toEqual(otherSelection)
+    expect(reads).toBe(1)
   })
 })
 

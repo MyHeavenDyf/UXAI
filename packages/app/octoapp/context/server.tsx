@@ -46,25 +46,26 @@ const pickSelectionFields = (value: ProjectSelection): ProjectSelection => {
   return selection
 }
 
+// 目录按需读取:只有一条非空记录时结果与当前目录无关,不读目录,切目录就不会触发引用方重算
 const pickFromDirectoryRecord = (
   record: ProjectSelectionsByDirectory,
-  directory: string | undefined,
+  directory: () => string | undefined,
 ): ProjectSelection | undefined => {
-  if (directory) {
-    const direct = record[pathKey(directory)]
-    if (isProjectSelection(direct)) return pickSelectionFields(direct)
-  }
   const nonEmpty = Object.values(record).filter(isProjectSelection)
   if (nonEmpty.length === 1) return pickSelectionFields(nonEmpty[0]!)
+  const current = directory()
+  if (current) {
+    const direct = record[pathKey(current)]
+    if (isProjectSelection(direct)) return pickSelectionFields(direct)
+  }
   // 多个目录都有记录且无法确定当前目录时不猜,保留原数据等待更多信息
-  if (nonEmpty.length > 1) return undefined
-  return {}
+  return nonEmpty.length > 1 ? undefined : {}
 }
 
 export const readProjectSelection = (raw: unknown, directory: string | undefined) => {
   if (!isPlainObject(raw)) return undefined
   if (isProjectSelection(raw)) return pickSelectionFields(raw)
-  if (isProjectSelectionsByDirectory(raw)) return pickFromDirectoryRecord(raw, directory)
+  if (isProjectSelectionsByDirectory(raw)) return pickFromDirectoryRecord(raw, () => directory)
   return undefined
 }
 
@@ -74,7 +75,7 @@ export const resolveProjectSelectionMigration = (
   directory: string | undefined,
 ): ProjectSelection | undefined => {
   if (isProjectSelection(raw)) return isMixedProjectSelection(raw) ? pickSelectionFields(raw) : undefined
-  if (isProjectSelectionsByDirectory(raw)) return pickFromDirectoryRecord(raw, directory)
+  if (isProjectSelectionsByDirectory(raw)) return pickFromDirectoryRecord(raw, () => directory)
   return undefined
 }
 
@@ -91,6 +92,14 @@ export const cloneLegacyProjectSelection = (value: unknown) => {
   } catch {
     return undefined
   }
+}
+
+// 读当前要显示的选择。干净的单份选择直接返回 store 里的原对象:对象身份稳定,也不依赖"上次打开的目录",
+// 与按目录存储出现之前的行为一致(切目录不会触发引用方重算);只有旧的按目录结构才可能需要当前目录
+export const resolveLastProjectSelection = (raw: unknown, directory: () => string | undefined) => {
+  if (isCleanProjectSelection(raw)) return raw
+  if (!isProjectSelectionsByDirectory(raw)) return readProjectSelection(raw, undefined)
+  return pickFromDirectoryRecord(raw, directory)
 }
 
 // 被覆盖前需要留底的旧值:非空对象且不是"干净的单份选择"。按排除法判定,未知或损坏的形状也不会被静默覆盖;
@@ -352,7 +361,7 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     const projectsList = createMemo(() => store.projects[origin()] ?? [])
     const lastProject = createMemo(() => store.lastProject[origin()])
     const lastProjectSelection = createMemo(() =>
-      readProjectSelection(store.lastProjectSelection[origin()] as unknown, lastProject()),
+      resolveLastProjectSelection(store.lastProjectSelection[origin()] as unknown, lastProject),
     )
     const current: Accessor<ServerConnection.Any | undefined> = createMemo(
       () => allServers().find((s) => ServerConnection.key(s) === state.active) ?? allServers()[0],
