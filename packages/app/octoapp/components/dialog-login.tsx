@@ -206,6 +206,21 @@ export function LoginController() {
       probeHealth,
       onOpenLogin: () => setLoginPending(true),
       onWarning: (message) => showToast({ title: message }),
+      onLoginDeadline: (deadline) => showToast({
+        variant: "success",
+        title: "登录成功",
+        description: deadline === undefined
+          ? "未设置固定的重新登录期限"
+          : `登录过期时间：${new Date(deadline).toLocaleString("zh-CN", {
+              year: "numeric",
+              month: "2-digit",
+              day: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+              second: "2-digit",
+              hour12: false,
+            })}`,
+      }),
       warn: (message, error) => console.warn(message, error),
       hourMs,
       pollMs,
@@ -222,7 +237,7 @@ export function LoginController() {
       // the login dialog. The owner can still close it with dialog.close(true) after success.
       dialog.show(() => <DialogLogin onLogin={() => {
         if (loginDialogID && dialog.active?.id === loginDialogID) dialog.close(true)
-        controller.startCheck(false)
+        controller.startCheck(false, true)
       }} />, () => {
         loginDialogID = undefined
         void api.cancelLogin?.()

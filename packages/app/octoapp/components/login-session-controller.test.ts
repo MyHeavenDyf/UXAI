@@ -122,6 +122,7 @@ function createHarness(options: HarnessOptions = {}) {
   const refreshCalls: string[] = []
   const snapshotScopes: Array<string | undefined> = []
   const probeScopes: Array<string | undefined> = []
+  const loginDeadlines: Array<number | undefined> = []
   let clears = 0
   let opens = 0
   let tokenUpdates: string[] = []
@@ -167,6 +168,7 @@ function createHarness(options: HarnessOptions = {}) {
       opens++
     },
     onWarning: () => {},
+    onLoginDeadline: (deadline) => { loginDeadlines.push(deadline) },
     warn: () => {},
     hourMs: options.hourMs ?? 3_600_000,
     pollMs: options.pollMs ?? 60_000,
@@ -187,6 +189,7 @@ function createHarness(options: HarnessOptions = {}) {
     refreshCalls,
     snapshotScopes,
     probeScopes,
+    loginDeadlines,
     get clears() {
       return clears
     },
@@ -225,6 +228,36 @@ function started(options?: HarnessOptions) {
 
 const available = { providerId: "p", modelId: "m", availability: "available" } as const
 const unknown = { providerId: "p", modelId: "m", availability: "unknown" } as const
+
+test("announces the confirmed deadline once per login, not on startup or each poll", async () => {
+  const harness = started({ pollMs: 5_000 })
+  harness.resolveAuth(0, { loginRequired: false })
+  await harness.timers.flush()
+  expect(harness.loginDeadlines).toEqual([])
+  harness.setSnapshot({ enabled: true, models: [unknown] })
+  harness.state.timestamp = "2000"
+  harness.controller.startCheck(false, true)
+  await harness.timers.flush()
+  expect(harness.loginDeadlines).toEqual([])
+
+  harness.setSnapshot({ enabled: true, models: [available] })
+  await harness.timers.advance(5_000)
+  expect(harness.loginDeadlines).toEqual([86_402_000])
+  await harness.timers.advance(5_000)
+  expect(harness.loginDeadlines).toEqual([86_402_000])
+
+  harness.state.timestamp = "11000"
+  harness.controller.startCheck(false, true)
+  await harness.timers.flush()
+  expect(harness.loginDeadlines).toEqual([86_402_000, 86_411_000])
+})
+
+test("announces that no fixed deadline is set when the catalog has no policy", async () => {
+  const harness = started({ catalog: {} })
+  harness.controller.startCheck(false, true)
+  await harness.timers.flush()
+  expect(harness.loginDeadlines).toEqual([undefined])
+})
 
 test("directory switch does not drop a loginRequired result from the pending startup check", async () => {
   const harness = started()

@@ -34,6 +34,7 @@ export type LoginSessionDeps = {
   probeHealth: (providerIDs: string[], scope: string | undefined) => Promise<void>
   onOpenLogin: () => void
   onWarning: (message: string) => void
+  onLoginDeadline: (deadline: number | undefined) => void
   warn: (message: string, error?: unknown) => void
   hourMs: number
   pollMs: number
@@ -63,6 +64,7 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
   let deadline: number | undefined
   let activeLoginTimestamp: number | undefined
   let warningSent = false
+  let loginDeadlinePending = false
   let failures = 0
   let nextPoll: ReturnType<typeof setTimeout> | undefined
   let directoryTimer: ReturnType<typeof setTimeout> | undefined
@@ -92,6 +94,7 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
     deadline = undefined
     activeLoginTimestamp = undefined
     warningSent = false
+    loginDeadlinePending = false
     lastPolicyKind = undefined
     lastProbe.clear()
   }
@@ -123,6 +126,11 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
     deadline = restored
     warningSent = false
   }
+  const notifyLoginDeadline = () => {
+    if (!loginDeadlinePending) return
+    loginDeadlinePending = false
+    deps.onLoginDeadline(deadline)
+  }
   const applyPolicy = (result: ReauthPolicyResult, loginTimestamp: number) => {
     lastPolicyKind = result.kind
     if (result.kind === "confirmed") {
@@ -146,6 +154,7 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
     }
     // unknown: keep the last confirmed deadline/cache, wait for fresher evidence.
     checkDeadline()
+    if (result.kind !== "unknown") notifyLoginDeadline()
   }
   const loadCatalog = async (refresh: boolean) => {
     const url = deps.modelsApiUrl()
@@ -196,6 +205,7 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
     if (!isCurrent()) return "stale"
     if (!models) {
       applyPolicy({ kind: "unknown" }, loginTimestamp)
+      if (!deps.modelsApiUrl() && deadline === undefined) notifyLoginDeadline()
       return "unknown"
     }
     const ids = Object.entries(models).flatMap(([id, provider]) => provider?.reauth_after_hours ? [id] : [])
@@ -314,11 +324,12 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
       }, delay)
     }
   }
-  const startCheck = (validateToken: boolean) => {
+  const startCheck = (validateToken: boolean, announceDeadline = false) => {
     if (disposed) return
     expired = false
     stopAuth()
     stopPolicy()
+    loginDeadlinePending = announceDeadline
     authChecking = validateToken
     const authVersion = authCheckVersion
     const authRevision = deps.authRevision()
