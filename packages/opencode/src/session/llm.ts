@@ -857,11 +857,12 @@ const live: Layer.Layer<
                   }
                   if (!recoveryProgressRecorded) {
                     const text = (event as { text?: unknown }).text
+                    const invalidToolCall = (event as { invalid?: boolean }).invalid === true
                     const trustedRecoveryProgress =
                       ((type === "text-delta" || type === "reasoning-delta") &&
                         typeof text === "string" &&
                         text.trim().length > 0) ||
-                      type === "tool-call"
+                      (type === "tool-call" && !invalidToolCall)
                     if (trustedRecoveryProgress) {
                       recoveryProgressRecorded = true
                       ModelStatus.track.progress(requestID)
