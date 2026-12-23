@@ -51,6 +51,7 @@ class MemoryStorage implements Storage {
 
 type ServerContext = ReturnType<typeof import("./server").useServer>
 type Stored = {
+  list?: Array<{ url: string }>
   lastProject?: Record<string, string>
   lastProjectSelection: Record<string, unknown>
   lastProjectSelectionBackup?: Record<string, unknown>

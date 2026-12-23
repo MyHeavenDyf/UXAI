@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { consumePendingSessionJump, createSessionOpener, sameDirectory } from "./open-session"
+import { createStore, unwrap } from "solid-js/store"
+import { consumePendingSessionJump, createSessionOpener, rememberJumpedSession, sameDirectory } from "./open-session"
 
 // 记录调用顺序的依赖(不替身实现:被测的就是 createSessionOpener 自己的编排)
 const recorder = (current?: string) => {
@@ -75,5 +76,71 @@ describe("createSessionOpener", () => {
     expect(consumePendingSessionJump("/work/c", "ses_1")).toBe(false)
     expect(consumePendingSessionJump("/work/b", "ses_1", Date.now() + 31_000)).toBe(false)
     expect(consumePendingSessionJump("/work/b", "ses_1")).toBe(true)
+  })
+})
+
+// 跳转的隔离性:只记目标页签自己的"上次会话",其他模块、其他目录的记录一个都不动
+describe("rememberJumpedSession", () => {
+  // 与 layout 里 LastSessionPerTab 同形状的真实 store;三个写入接口与 layout 的实现一致
+  const realLast = () => {
+    const [last, setLast] = createStore<{
+      cowork: { id: string }
+      make: Record<string, string>
+      chat: Record<string, string>
+      studio: Record<string, string>
+      pattern: { id: string }
+      lastChatDir: string
+      newConversation: Record<string, boolean>
+    }>({
+      cowork: { id: "cowork-before" },
+      make: { "/work/a": "a-before", "/work/c": "c-before" },
+      chat: { "/work/a": "chat-before" },
+      studio: { "/work/a": "studio-before" },
+      pattern: { id: "pattern-before" },
+      lastChatDir: "/work/a",
+      newConversation: { make: true, insight: true, cowork: true, chat: true, pattern: true },
+    })
+    return {
+      last,
+      writer: {
+        setMake: (directory: string, id: string) => setLast("make", directory, id),
+        setCowork: (id: string) => setLast("cowork", { id }),
+        setNewConversation: (tab: string, value: boolean) => setLast("newConversation", tab, value),
+      },
+    }
+  }
+
+  test("a Design jump only records the target directory's slot in make", () => {
+    const { last, writer } = realLast()
+    rememberJumpedSession(writer, "make", "/work/b", "ses_1")
+    expect(unwrap(last)).toEqual({
+      cowork: { id: "cowork-before" },
+      make: { "/work/a": "a-before", "/work/c": "c-before", "/work/b": "ses_1" },
+      chat: { "/work/a": "chat-before" },
+      studio: { "/work/a": "studio-before" },
+      pattern: { id: "pattern-before" },
+      lastChatDir: "/work/a",
+      newConversation: { make: false, insight: true, cowork: true, chat: true, pattern: true },
+    })
+  })
+
+  test("an Insight jump only records the Insight/Cowork tab's own last session", () => {
+    const { last, writer } = realLast()
+    rememberJumpedSession(writer, "insight", "/work/b", "ses_1")
+    expect(unwrap(last)).toEqual({
+      cowork: { id: "ses_1" },
+      make: { "/work/a": "a-before", "/work/c": "c-before" },
+      chat: { "/work/a": "chat-before" },
+      studio: { "/work/a": "studio-before" },
+      pattern: { id: "pattern-before" },
+      lastChatDir: "/work/a",
+      newConversation: { make: true, insight: false, cowork: false, chat: true, pattern: true },
+    })
+  })
+
+  test("a jump inside the current project records nothing at all", () => {
+    const { calls, deps } = recorder("/work/a")
+    createSessionOpener(deps)({ sessionID: "ses_1", directory: "/work/a/", module: "insight" })
+    expect(calls).toEqual(["navigate:/insight/ses_1"])
   })
 })
