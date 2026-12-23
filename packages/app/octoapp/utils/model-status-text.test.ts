@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { ModelStatusValue } from "@/context/model-status-store"
-import { modelStatusDisplayAvailability, modelStatusLines } from "./model-status-text"
+import { modelStatusDisplayAvailability, modelStatusLines, modelStatusProbeOnly } from "./model-status-text"
 
 function status(overrides: Partial<ModelStatusValue> = {}): ModelStatusValue {
   return {
@@ -128,11 +128,12 @@ describe("modelStatusLines", () => {
     expect(fresh.map((line) => line.key)).not.toContain("model.status.inflightWait")
   })
 
-  test("probe-only availability is shown as unverified while backend availability stays usable", () => {
+  test("probe-only availability stays usable but is flagged as unverified", () => {
     const value = status({ source: "provider_api", reasonCode: "IDLE", availability: "available" })
     const lines = modelStatusLines({ value, availability: "available", checking: false, connected: true })
     expect(lines).toEqual([{ key: "model.status.probeOnly" }])
-    expect(modelStatusDisplayAvailability(value, "available")).toBe("unknown")
+    expect(modelStatusProbeOnly(value, "available")).toBe(true)
+    expect(modelStatusDisplayAvailability(value, "available")).toBe("available")
   })
 
   test("inference timeout records show avoiding, waiting and suspended titles", () => {

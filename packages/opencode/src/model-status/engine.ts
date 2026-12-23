@@ -34,6 +34,8 @@ export interface HealthState {
 export interface DefinitiveFlag {
   reasonCode: DefinitiveModelReason
   at: number
+  /** Observation generation that produced this flag; older successes cannot clear it. */
+  generation?: number
 }
 
 /** Speed inference input: local measurement only, never a provider load claim. */

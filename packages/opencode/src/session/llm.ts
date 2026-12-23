@@ -32,7 +32,6 @@ import * as Option from "effect/Option"
 import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { ModelRouting } from "./model-routing"
 import { ProviderError } from "@/provider/error"
-import { SessionRecovery } from "./recovery"
 import { SessionRetry } from "./retry"
 import { ModelStatusClassify } from "@/model-status/classify"
 import { classifyBusinessError } from "@opencode-ai/core/error-business"
@@ -938,9 +937,9 @@ const live: Layer.Layer<
               Stream.unwrap(
                 Effect.gen(function* () {
                   const cfg = yield* config.get()
-                  const timeout = settings?.idleTimeoutMs ?? 60_000
-                  const budget = Math.min(3 * timeout, 600_000)
-                  if (sent >= 3 || spent >= budget) {
+                  const timeout = ModelRouting.autoIdleTimeoutMs(settings)
+                  const budget = ModelRouting.autoRecoveryBudget(timeout)
+                  if (sent >= ModelRouting.AUTO_MAX_ATTEMPTS || spent >= budget) {
                     if (lastFailure !== undefined) {
                       log.info("auto:exhausted", {
                         sessionID: input.sessionID,
@@ -1149,8 +1148,8 @@ const live: Layer.Layer<
                       const streamIncomplete = ProviderError.isStreamIncomplete(error)
                       const responseFailure = ProviderError.responseProcessingFailure(error)
                       const recoverable = ModelRouting.recoverable(error)
-                      const maxDispatches = Math.min(3, SessionRecovery.maxExtraRetries(error) + 1)
-                      const budgetExhausted = sent >= 3 || consumed >= budget
+                      const maxDispatches = ModelRouting.autoMaxDispatches(error)
+                      const budgetExhausted = sent >= ModelRouting.AUTO_MAX_ATTEMPTS || consumed >= budget
                       const emptyExhausted =
                         responseFailure?.category === "empty_response" && emptyResponseRetries >= 1
                       if (streamIncomplete) {

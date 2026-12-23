@@ -50,21 +50,21 @@ function titleKey(value: ModelStatusValue | undefined, availability: ModelAvaila
 }
 
 /**
+ * Provider list probes only prove reachability. Persist backend acceptance
+ * unchanged so cold-start routing can still use the model; the indicator uses
+ * this flag to render it as unverified (hollow) instead of a verified green.
+ */
+export function modelStatusProbeOnly(value: ModelStatusValue | undefined, availability: ModelAvailability): boolean {
+  return value?.source === "provider_api" && value.reasonCode === "IDLE" && availability === "available"
+}
+
+/**
  * 圆点文案的全部决策，纯函数：颜色只看 availability，占用只作为附加行。
  */
 export function modelStatusDisplayAvailability(
-  value: ModelStatusValue | undefined,
+  _value: ModelStatusValue | undefined,
   availability: ModelAvailability,
 ): ModelAvailability {
-  // Provider list probes only prove reachability. Persist backend acceptance
-  // unchanged so cold-start routing can still use the model, but show it as
-  // unverified (gray) instead of green.
-  if (
-    value?.source === "provider_api" &&
-    value.reasonCode === "IDLE" &&
-    availability === "available"
-  )
-    return "unknown"
   return availability
 }
 

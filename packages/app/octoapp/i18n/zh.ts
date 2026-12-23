@@ -323,7 +323,7 @@ export const dict = {
   "model.status.reason.streamIncomplete": "响应流在结束原因到达前中断",
   "model.status.reason.networkError": "无法连接网络，未能检测服务状态",
   "model.status.reason.timeout": "健康检测超时",
-  "model.status.probeOnly": "服务可达，推理表现待验证",
+  "model.status.probeOnly": "仅探测可达，尚未验证真实推理",
   "model.status.inference.timeout": "最近生成超时，Auto 暂时避开",
   "model.status.inference.suspended": "连续生成超时，Auto 暂停选择",
   "model.status.inference.verify": "最近生成超时，等待验证",

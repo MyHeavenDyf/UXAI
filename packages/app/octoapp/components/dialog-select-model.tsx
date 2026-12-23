@@ -394,6 +394,7 @@ export function ModelSelectorPopover(props: {
                                 type="button"
                                 data-slot="model-selector-option"
                                 data-kind="auto"
+                                hidden
                                 disabled={!model.autoAvailable()}
                                 aria-pressed={model.current()?.provider.id === "auto" && model.current()?.id === "auto"}
                                 onClick={() => {
@@ -414,7 +415,7 @@ export function ModelSelectorPopover(props: {
                                   <MenuCheckmark />
                                 </Show>
                               </button>
-                              <div role="separator" class="mx-2 my-1 border-t border-border-weak-base" />
+                              <div role="separator" hidden class="mx-2 my-1 border-t border-border-weak-base" />
                             </Show>
                           }
                           provider={props.provider}
