@@ -18,9 +18,8 @@ export type ReauthPolicyResult =
 const UNKNOWN: ReauthPolicyResult = { kind: "unknown" }
 const DISABLED: ReauthPolicyResult = { kind: "disabled" }
 
-function validHours(value: unknown) {
-  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0 || value > 24 * 365) return
-  return value
+function isValidHours(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 24 * 365
 }
 
 function providerModels(provider: NonNullable<ApiModels[string]>) {
@@ -42,8 +41,8 @@ export function reauthPolicy(
   options?: { enabled?: boolean },
 ): ReauthPolicyResult {
   const providers = Object.entries(catalog).flatMap(([id, provider]) => {
-    const hours = validHours(provider?.reauth_after_hours)
-    if (!provider || hours === undefined) return []
+    const hours = provider?.reauth_after_hours
+    if (!provider || !isValidHours(hours)) return []
     return [{ id, hours, models: providerModels(provider) }]
   })
   if (!providers.length) return DISABLED
@@ -125,7 +124,7 @@ export function readReauthPolicyCache(
     if (
       cache.identity !== identity ||
       cache.loginTimestamp !== loginTimestamp ||
-      !isFinitePositiveInteger(cache.hours) ||
+      !isValidHours(cache.hours) ||
       !isFiniteNonNegativeInteger(cache.confirmedAt)
     ) {
       return
@@ -143,7 +142,7 @@ export function readReauthPolicyCache(
 
 export function writeReauthPolicyCache(storage: KeyValueStorage, cache: ReauthPolicyCache) {
   if (!cache.identity || !isFinitePositiveInteger(cache.loginTimestamp)) return
-  if (!isFinitePositiveInteger(cache.hours) || !isFiniteNonNegativeInteger(cache.confirmedAt)) return
+  if (!isValidHours(cache.hours) || !isFiniteNonNegativeInteger(cache.confirmedAt)) return
   try {
     storage.setItem(REAUTH_POLICY_STORAGE_KEY, JSON.stringify(cache))
   } catch {

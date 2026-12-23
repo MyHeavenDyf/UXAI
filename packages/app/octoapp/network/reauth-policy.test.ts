@@ -94,6 +94,19 @@ test("confirms, shortens and extends the remote policy", () => {
   expect(reauthDeadline(100, 12, 1_000)).toBe(12_100)
 })
 
+test("compares fractional durations without rounding", () => {
+  const hours = reauthHours({ ...catalog, b: { ...catalog.b, reauth_after_hours: 0.5 } }, [
+    availableA,
+    { ...unknownB, availability: "available" },
+  ])
+  expect(hours).toBe(0.5)
+  expect(reauthDeadline(100, hours)).toBe(1_800_100)
+  expect(reauthDeadline(100, hours, 1_000)).toBe(600)
+  for (const invalid of [0, -0.5, Number.NaN, Infinity, 8_760.5]) {
+    expect(reauthHours({ a: { ...catalog.a, reauth_after_hours: invalid } }, [availableA])).toBeUndefined()
+  }
+})
+
 test("restores a confirmed deadline only for the same login identity/session", () => {
   const values = new Map<string, string>()
   const storage = {
@@ -101,15 +114,15 @@ test("restores a confirmed deadline only for the same login identity/session", (
     setItem: (key: string, value: string) => void values.set(key, value),
     removeItem: (key: string) => void values.delete(key),
   }
-  writeReauthPolicyCache(storage, { identity: "user-a", loginTimestamp: 1000, hours: 24, confirmedAt: 1500 })
+  writeReauthPolicyCache(storage, { identity: "user-a", loginTimestamp: 1000, hours: 0.5, confirmedAt: 1500 })
   expect(readReauthPolicyCache(storage, "user-a", 1000)).toEqual({
     identity: "user-a",
     loginTimestamp: 1000,
-    hours: 24,
+    hours: 0.5,
     confirmedAt: 1500,
   })
   // token renewal keeps the original loginTimestamp, so the same cache still applies
-  expect(readReauthPolicyCache(storage, "user-a", 1000)?.hours).toBe(24)
+  expect(readReauthPolicyCache(storage, "user-a", 1000)?.hours).toBe(0.5)
   // account switch / new login must not reuse the old deadline
   expect(readReauthPolicyCache(storage, "user-b", 1000)).toBeUndefined()
   expect(readReauthPolicyCache(storage, "user-a", 2000)).toBeUndefined()
