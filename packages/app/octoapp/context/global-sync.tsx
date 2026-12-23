@@ -511,6 +511,15 @@ function createGlobalSync() {
         const properties = (event as { properties?: { resumed?: unknown } }).properties
         const resumed = event.type === "server.connected" && properties?.resumed === true
         if (resumed) return
+        // 全量补拉 = 服务端可能已重启/换配置(配置族查询 staleTime 已提到 60s),
+        // 入队前先失效,保证「补拉」真的拉而不是把旧缓存原样发回去。
+        void queryClient.invalidateQueries({ queryKey: ["config"] })
+        void queryClient.invalidateQueries({
+          predicate: (query) =>
+            query.queryKey[1] === "providers" ||
+            query.queryKey[1] === "path" ||
+            query.queryKey[1] === "instance-config",
+        })
         // 补拉时信任服务端快照,清掉已实际结束但本地仍 busy 的会话
         // (否则「生成中」永久卡死,只能手动刷新)。
         const opts: RefreshQueueOpts | undefined =

@@ -114,10 +114,17 @@ function showErrors(input: {
   })
 }
 
+// 配置族查询的缓存窗口:1s 等于没有——切目录/会话页重挂载/SSE 快速重连的
+// bootstrap 会整批重拉(86KB/20KB 级响应)。提到 60s 依赖三条失效路径兜底:
+// provider.updated 事件、updateConfig onSuccess(见 global-sync.tsx)、
+// resumed=false / global.disposed 全量补拉入队前的显式失效(服务端可能已
+// 重启换配置,不能把旧缓存当补拉结果发回去)。
+const QUERY_STALE_TIME_MS = 60_000
+
 export const loadGlobalConfigQuery = (sdk: OpencodeClient) =>
   queryOptions({
     queryKey: ["config"],
-    staleTime: 1000,
+    staleTime: QUERY_STALE_TIME_MS,
     queryFn: () => retry(() => sdk.global.config.get().then((x) => x.data!)),
   })
 
@@ -213,7 +220,7 @@ function warmSessions(input: {
 export const loadProvidersQuery = (directory: string | null, sdk: OpencodeClient) =>
   queryOptions({
     queryKey: [directory, "providers"],
-    staleTime: 1000,
+    staleTime: QUERY_STALE_TIME_MS,
     queryFn: async () => {
       octoLog("[octo:query] provider.list start", { directory, t: Date.now() })
       const x = await retry(() => sdk.provider.list())
@@ -238,16 +245,17 @@ export const loadAgentsQuery = (directory: string | null, sdk: OpencodeClient) =
 export const loadPathQuery = (directory: string | null, sdk: OpencodeClient) =>
   queryOptions<Path>({
     queryKey: [directory, "path"],
-    staleTime: 1000,
+    staleTime: QUERY_STALE_TIME_MS,
     queryFn: () => retry(() => sdk.path.get().then((x) => x.data!)),
   })
 
 // 此前 per-directory config 是裸 SDK 调用,绕过 react-query,没有 in-flight 去重:
 // 每次 bootstrapDirectory(= 每次 SSE 重连 / queue drain)都对每个 directory 重发一次。
+// staleTime 60s + 失效路径(见上方 QUERY_STALE_TIME_MS 注释)。
 export const loadInstanceConfigQuery = (directory: string | null, sdk: OpencodeClient) =>
   queryOptions<Config>({
     queryKey: [directory, "instance-config"],
-    staleTime: 1000,
+    staleTime: QUERY_STALE_TIME_MS,
     queryFn: () => retry(() => sdk.config.get().then((x) => x.data!)),
   })
 

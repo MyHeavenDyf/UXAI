@@ -230,6 +230,10 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
           }
           break
         }
+        // session.created 与 session.updated 共用 upsert 语义:新会话入列、已有会话
+        // 原位刷新。此前 TUI 只认 createNext 里 legacy 补发的 session.updated——
+        // legacy 双发布砍掉后,新会话的列表更新由同步事件总线的 session.created 驱动。
+        case "session.created":
         case "session.updated": {
           const result = Binary.search(store.session, event.properties.info.id, (s) => s.id)
           if (result.found) {
