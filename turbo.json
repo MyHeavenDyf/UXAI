@@ -37,16 +37,6 @@
       "outputs": [".artifacts/unit/junit-studio.xml"],
       "passThroughEnv": ["*"]
     },
-    "@opencode-ai/app#test:selection:ci": {
-      "dependsOn": ["^build"],
-      "outputs": [
-        ".artifacts/unit/junit-selection.xml",
-        ".artifacts/unit/junit-selection-debounce.xml",
-        ".artifacts/unit/junit-selection-migration.xml",
-        ".artifacts/unit/junit-selection-resilience.xml"
-      ],
-      "passThroughEnv": ["*"]
-    },
     "@opencode-ai/core#test:studio:ci": {
       "outputs": [".artifacts/unit/junit-studio.xml"],
       "passThroughEnv": ["*"]
