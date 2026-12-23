@@ -99,6 +99,19 @@ export const Info = Schema.Struct({
       headers: Schema.optional(Schema.Record(Schema.String, Schema.String)).annotate({
         description: "Optional headers sent to the Ascend summary API",
       }),
+      origin_sources: Schema.optional(
+        Schema.Record(
+          Schema.String,
+          Schema.Struct({
+            summary_url: Schema.optional(Schema.String),
+            api_key: Schema.optional(Schema.String),
+            headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+          }),
+        ),
+      ).annotate({
+        description:
+          "Optional per-inference-origin Summary API source/auth mapping. Origins without an entry share the top-level summary_url/api_key/headers.",
+      }),
       data_scope: Schema.optional(Schema.Literals(["tenant", "global", "unknown"])).annotate({
         description:
           "Scope of the summary data; unknown is never treated as tenant-scoped (default: unknown). tenant is downgraded to unknown unless data_scope_confirmed is true",

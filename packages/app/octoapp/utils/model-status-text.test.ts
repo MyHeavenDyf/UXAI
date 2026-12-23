@@ -290,4 +290,24 @@ describe("modelStatusLines", () => {
       keys(status({ availability: "busy", reasonCode: "LOCAL_REQUEST_QUEUED", healthConfidence: "low" }), "busy"),
     ).toEqual(["model.status.busy", "model.status.reason.localQueued", "model.status.serviceUnconfirmed"])
   })
+  test("does not compute a grade when the backend omits speedGrade", () => {
+    const lines = keys(
+      status({
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: Date.now(),
+          avgTps: 120,
+          scope: "tenant",
+          confidence: "medium",
+        },
+      }),
+      "available",
+    )
+    expect(lines).not.toContain("model.status.gateway.speed.fast")
+    expect(lines).not.toContain("model.status.gateway.speed.medium")
+    expect(lines).not.toContain("model.status.gateway.speed.slow")
+    expect(lines).toContain("model.status.gateway.tps")
+  })
+
 })

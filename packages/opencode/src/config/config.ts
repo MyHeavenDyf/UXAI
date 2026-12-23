@@ -36,6 +36,7 @@ import { ConfigManaged } from "./managed"
 import { ConfigMCP } from "./mcp"
 import { ConfigMemory } from "./memory"
 import { ConfigModelStatus } from "./model-status"
+import { Redact } from "@/model-status/redact"
 import { ConfigModelRouting } from "./model-routing"
 import * as BuiltinMCP from "./builtin-mcp"
 import { ConfigModelID } from "./model-id"
@@ -927,8 +928,10 @@ export const layer = Layer.effect(
       const dir = yield* InstanceState.directory
       const file = path.join(dir, "config.json")
       const existing = yield* loadFile(file)
+      const effective = yield* get()
+      const incoming = Redact.restoreConfig(config, effective)
       yield* fs
-        .writeFileString(file, JSON.stringify(mergeDeep(writable(existing), writable(config)), null, 2))
+        .writeFileString(file, JSON.stringify(mergeDeep(writable(existing), writable(incoming)), null, 2))
         .pipe(Effect.orDie)
     })
 
@@ -944,7 +947,9 @@ export const layer = Layer.effect(
       const file = globalConfigFile()
       const before = (yield* readConfigFile(file)) ?? "{}"
       const canonical = ConfigAliases.canonicalize(before, file)
-      const patch = writableGlobal(config)
+      const existing = ConfigParse.effectSchema(Info, ConfigParse.jsonc(canonical, file), file)
+      const effective = yield* getGlobal()
+      const patch = writableGlobal(Redact.restoreConfig(config, effective))
 
       // 诊断日志: 写入目标文件路径 + patch 内容, 用于判断写入路径与 Provider.list 读取路径是否一致
       console.log("[config.updateGlobal]", {
@@ -964,7 +969,6 @@ export const layer = Layer.effect(
       let changed: boolean
       // 写入前的有效配置:与 next 逐顶层键比较,得到本次写入实际改变了哪些字段。
       // 调用方据此决定是否需要销毁实例(运行时读取的字段如 memory 变更无需销毁)
-      const existing = ConfigParse.effectSchema(Info, ConfigParse.jsonc(canonical, file), file)
       if (!file.endsWith(".jsonc")) {
         const merged = mergeDeep(writable(existing), patch)
         const serialized = JSON.stringify(merged, null, 2)

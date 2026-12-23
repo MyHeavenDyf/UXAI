@@ -329,6 +329,27 @@ function knownKeys(state: State): Set<string> {
   return new Set<string>([...state.models.keys(), ...state.statuses.keys()])
 }
 
+function validGatewayEvidence(evidence: AscendGatewayEvidence): boolean {
+  const nonNegative = (value: number | undefined) =>
+    value === undefined || (Number.isFinite(value) && value >= 0)
+  const percentage = (value: number | undefined) =>
+    value === undefined || (Number.isFinite(value) && value >= 0 && value <= 100)
+  const integer = (value: number | undefined) =>
+    value === undefined || (Number.isInteger(value) && value >= 0)
+  const finite = (value: number | undefined) => value === undefined || Number.isFinite(value)
+  return (
+    Number.isFinite(evidence.fetchedAt) &&
+    evidence.fetchedAt >= 0 &&
+    nonNegative(evidence.avgTps) &&
+    nonNegative(evidence.avgLatencyMs) &&
+    percentage(evidence.successRate) &&
+    percentage(evidence.recentSuccessRate) &&
+    integer(evidence.sampleCount) &&
+    finite(evidence.windowStart) &&
+    finite(evidence.windowEnd)
+  )
+}
+
 function gatewayWithFreshness(
   evidence: AscendGatewayEvidence | undefined,
   config: Config["ascend"],
@@ -900,6 +921,7 @@ export function applyGatewayEvidence(
   if (!current) return false
   const parsed = ModelKey.parse(modelKey)
   if (!parsed) return false
+  if (!validGatewayEvidence(evidence)) return false
   current.gateway.set(modelKey, evidence)
   recompute(current, [modelKey])
   return true

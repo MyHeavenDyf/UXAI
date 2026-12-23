@@ -18,6 +18,7 @@ const evidence = {
   windowEnd: 200,
   successRate: 99.95,
   avgTps: 55.71,
+  sampleCount: 100,
   scope: "tenant" as const,
   confidence: "medium" as const,
 }
@@ -98,4 +99,32 @@ describe("ModelStatus Ascend gateway evidence", () => {
       expect(ModelStatus.get(KEY)?.gateway).toBeUndefined()
     })
   })
+  test("does not grade when sample count is missing or below minSamples", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ ascend: { tps_fast: 80, tps_medium: 40, min_samples: 20 } })
+      const base = { ...evidence, avgTps: 100, confidence: "high" as const, scope: "tenant" as const, fetchedAt: Date.now() }
+      ModelStatus.applyGatewayEvidence(KEY, { ...base, sampleCount: undefined })
+      expect(ModelStatus.get(KEY)?.gateway?.avgTps).toBe(100)
+      expect(ModelStatus.get(KEY)?.gateway?.speedGrade).toBeUndefined()
+      ModelStatus.applyGatewayEvidence(KEY, { ...base, sampleCount: 5 })
+      expect(ModelStatus.get(KEY)?.gateway?.speedGrade).toBeUndefined()
+      ModelStatus.applyGatewayEvidence(KEY, { ...base, sampleCount: 20 })
+      expect(ModelStatus.get(KEY)?.gateway?.speedGrade).toBe("fast")
+    })
+  })
+
+  test("rejects invalid evidence without polluting existing valid state", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.applyGatewayEvidence(KEY, evidence)
+      expect(ModelStatus.applyGatewayEvidence(KEY, { ...evidence, avgTps: -1 })).toBe(false)
+      expect(ModelStatus.applyGatewayEvidence(KEY, { ...evidence, successRate: 101 })).toBe(false)
+      expect(ModelStatus.applyGatewayEvidence(KEY, { ...evidence, sampleCount: 1.5 })).toBe(false)
+      expect(ModelStatus.get(KEY)?.gateway?.avgTps).toBe(55.71)
+      expect(ModelStatus.get(KEY)?.gateway?.successRate).toBe(99.95)
+      expect(ModelStatus.get(KEY)?.gateway?.sampleCount).toBe(100)
+    })
+  })
+
 })

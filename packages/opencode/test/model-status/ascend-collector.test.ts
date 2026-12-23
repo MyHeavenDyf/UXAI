@@ -203,6 +203,267 @@ describe("Ascend collector lifecycle", () => {
   })
 })
 
+  test("coalesces three rapid invalidates into one follow-up collection", async () => {
+    await withInstance(async () => {
+      const ctx = Instance.current
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }], ctx)
+      ModelStatus.configure({ ascend: { ...baseAscend, enabled: true } }, ctx)
+      let listCalls = 0
+      let fetchCalls = 0
+      let releaseList: (() => void) | undefined
+      const firstList = new Promise<void>((resolve) => {
+        releaseList = resolve
+      })
+      const fetchImpl = (async () => {
+        fetchCalls += 1
+        return summaryResponse("glm", 60)
+      }) as FetchLike
+      const collector = ModelStatusAscend.createCollector({
+        ctx,
+        listTargets: async () => {
+          listCalls += 1
+          if (listCalls === 1) await firstList
+          return [target({ modelID: "glm", endpoint: "https://a.ascend.test/v1" })]
+        },
+        fetchImpl,
+      })
+      ModelStatusAscend.setCollector(ctx.directory, collector)
+      collector.start()
+      await waitFor(() => listCalls === 1)
+      collector.invalidate()
+      collector.invalidate()
+      collector.invalidate()
+      releaseList?.()
+      await waitFor(() => ModelStatus.get("ascend::glm", ctx)?.gateway !== undefined)
+      await waitFor(() => collector.scheduled())
+      expect(listCalls).toBe(2)
+      expect(fetchCalls).toBe(1)
+      ModelStatusAscend.stopCollector(ctx.directory)
+    })
+  })
+
+  test("a delayed old request cannot overwrite data from a newer summaryUrl", async () => {
+    await withInstance(async () => {
+      const ctx = Instance.current
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }], ctx)
+      ModelStatus.configure(
+        { ascend: { ...baseAscend, enabled: true, inference_hosts: ["a.ascend.test"] } },
+        ctx,
+      )
+      let calls = 0
+      let releaseOld: (() => void) | undefined
+      const urls: string[] = []
+      const fetchImpl = ((url: string) => {
+        calls += 1
+        urls.push(url)
+        if (calls === 1) {
+          return new Promise<Response>((resolve) => {
+            releaseOld = () =>
+              resolve(
+                new Response(
+                  JSON.stringify({
+                    success: true,
+                    data: { models: [{ model_name: "glm", avg_tps: 10, success_rate: 99, sample_count: 100 }] },
+                  }),
+                  { status: 200 },
+                ),
+              )
+          })
+        }
+        return Promise.resolve(summaryResponse("glm", 90))
+      }) as FetchLike
+      const collector = ModelStatusAscend.createCollector({
+        ctx,
+        listTargets: async () => [target({ modelID: "glm", endpoint: "https://a.ascend.test/v1" })],
+        fetchImpl,
+      })
+      ModelStatusAscend.setCollector(ctx.directory, collector)
+      collector.start()
+      await waitFor(() => calls === 1)
+
+      ModelStatus.configure(
+        {
+          ascend: {
+            ...baseAscend,
+            enabled: true,
+            inference_hosts: ["a.ascend.test"],
+            summary_url: "https://perf2.ascend.test/summary",
+          },
+        },
+        ctx,
+      )
+      await waitFor(() => calls === 2)
+      await waitFor(() => ModelStatus.get("ascend::glm", ctx)?.gateway?.avgTps === 90)
+      releaseOld?.()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const gateway = ModelStatus.get("ascend::glm", ctx)?.gateway
+      expect(gateway?.avgTps).toBe(90)
+      expect(gateway?.origin).toBe("https://a.ascend.test")
+      expect(urls[0]).toContain("perf.ascend.test")
+      expect(urls[1]).toContain("perf2.ascend.test")
+      ModelStatusAscend.stopCollector(ctx.directory)
+    })
+  })
+
+  test("discards targets resolved before a config change and re-resolves them", async () => {
+    await withInstance(async () => {
+      const ctx = Instance.current
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }], ctx)
+      ModelStatus.configure(
+        { ascend: { ...baseAscend, enabled: true, inference_hosts: ["a.ascend.test"] } },
+        ctx,
+      )
+      let listCalls = 0
+      let releaseList: (() => void) | undefined
+      const firstList = new Promise<void>((resolve) => {
+        releaseList = resolve
+      })
+      const urls: string[] = []
+      const fetchImpl = (async (url: string) => {
+        urls.push(url)
+        return summaryResponse("glm", 50)
+      }) as FetchLike
+      const collector = ModelStatusAscend.createCollector({
+        ctx,
+        listTargets: async () => {
+          listCalls += 1
+          if (listCalls === 1) await firstList
+          return [target({ modelID: "glm", endpoint: "https://a.ascend.test/v1" })]
+        },
+        fetchImpl,
+      })
+      ModelStatusAscend.setCollector(ctx.directory, collector)
+      collector.start()
+      await waitFor(() => listCalls === 1)
+      ModelStatus.configure(
+        {
+          ascend: {
+            ...baseAscend,
+            enabled: true,
+            inference_hosts: ["a.ascend.test"],
+            summary_url: "https://perf2.ascend.test/summary",
+          },
+        },
+        ctx,
+      )
+      releaseList?.()
+      await waitFor(() => urls.length === 1)
+      await waitFor(() => ModelStatus.get("ascend::glm", ctx)?.gateway !== undefined)
+      expect(listCalls).toBe(2)
+      expect(urls[0]).toContain("perf2.ascend.test")
+      ModelStatusAscend.stopCollector(ctx.directory)
+    })
+  })
+
+  test("stop during an in-flight request prevents a late result from being applied", async () => {
+    await withInstance(async () => {
+      const ctx = Instance.current
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }], ctx)
+      ModelStatus.configure(
+        { ascend: { ...baseAscend, enabled: true, inference_hosts: ["a.ascend.test"] } },
+        ctx,
+      )
+      let calls = 0
+      let aborted = false
+      let release: (() => void) | undefined
+      const fetchImpl = ((_url: string, init?: RequestInit) => {
+        calls += 1
+        init?.signal?.addEventListener("abort", () => {
+          aborted = true
+        })
+        return new Promise<Response>((resolve) => {
+          release = () => resolve(summaryResponse("glm", 70))
+        })
+      }) as FetchLike
+      const collector = ModelStatusAscend.createCollector({
+        ctx,
+        listTargets: async () => [target({ modelID: "glm", endpoint: "https://a.ascend.test/v1" })],
+        fetchImpl,
+      })
+      ModelStatusAscend.setCollector(ctx.directory, collector)
+      collector.start()
+      await waitFor(() => calls === 1)
+      collector.stop()
+      await waitFor(() => aborted)
+      release?.()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(ModelStatus.get("ascend::glm", ctx)?.gateway).toBeUndefined()
+      expect(collector.scheduled()).toBe(false)
+    })
+  })
+
+  test("keeps the last valid evidence when a later collection fails", async () => {
+    await withInstance(async () => {
+      const ctx = Instance.current
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }], ctx)
+      ModelStatus.configure(
+        { ascend: { ...baseAscend, enabled: true, inference_hosts: ["a.ascend.test"] } },
+        ctx,
+      )
+      let calls = 0
+      const fetchImpl = (async () => {
+        calls += 1
+        if (calls === 1) return summaryResponse("glm", 50)
+        return new Response("unavailable", { status: 503 })
+      }) as FetchLike
+      const collector = ModelStatusAscend.createCollector({
+        ctx,
+        listTargets: async () => [target({ modelID: "glm", endpoint: "https://a.ascend.test/v1" })],
+        fetchImpl,
+      })
+      ModelStatusAscend.setCollector(ctx.directory, collector)
+      collector.start()
+      await waitFor(() => ModelStatus.get("ascend::glm", ctx)?.gateway?.avgTps === 50)
+      await waitFor(() => collector.scheduled())
+      collector.invalidate()
+      await waitFor(() => calls === 2)
+      await waitFor(() => collector.scheduled())
+      expect(ModelStatus.get("ascend::glm", ctx)?.gateway?.avgTps).toBe(50)
+      ModelStatusAscend.stopCollector(ctx.directory)
+    })
+  })
+
+  test("disabling Ascend during an in-flight collection discards the late result", async () => {
+    await withInstance(async () => {
+      const ctx = Instance.current
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }], ctx)
+      ModelStatus.configure(
+        { ascend: { ...baseAscend, enabled: true, inference_hosts: ["a.ascend.test"] } },
+        ctx,
+      )
+      let calls = 0
+      let aborted = false
+      let release: (() => void) | undefined
+      const fetchImpl = ((_url: string, init?: RequestInit) => {
+        calls += 1
+        init?.signal?.addEventListener("abort", () => {
+          aborted = true
+        })
+        return new Promise<Response>((resolve) => {
+          release = () => resolve(summaryResponse("glm", 70))
+        })
+      }) as FetchLike
+      const collector = ModelStatusAscend.createCollector({
+        ctx,
+        listTargets: async () => [target({ modelID: "glm", endpoint: "https://a.ascend.test/v1" })],
+        fetchImpl,
+      })
+      ModelStatusAscend.setCollector(ctx.directory, collector)
+      collector.start()
+      await waitFor(() => calls === 1)
+      ModelStatus.configure(
+        { ascend: { ...baseAscend, enabled: false, inference_hosts: ["a.ascend.test"] } },
+        ctx,
+      )
+      await waitFor(() => aborted)
+      release?.()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(ModelStatus.get("ascend::glm", ctx)?.gateway).toBeUndefined()
+      expect(collector.scheduled()).toBe(false)
+      ModelStatusAscend.stopCollector(ctx.directory)
+    })
+  })
+
 describe("Ascend collector instance isolation", () => {
   test("keeps collection and evidence isolated between project instances", async () => {
     await using tmpA = await tmpdir()

@@ -68,4 +68,38 @@ describe("config.model_status.ascend", () => {
     expect(overridden.ascend.tpsMedium).toBe(45)
     expect(overridden.ascend.minSamples).toBe(5)
   })
+  test("accepts and normalizes explicit origin source mappings", () => {
+    const decoded = decode({
+      ascend: {
+        origin_sources: {
+          "https://a.ascend.test": {
+            summary_url: "https://a-perf.test/summary",
+            api_key: "key-a",
+            headers: { "x-tenant": "tenant-a" },
+          },
+        },
+      },
+    })
+    expect(decoded.ascend?.origin_sources?.["https://a.ascend.test"]?.api_key).toBe("key-a")
+
+    const resolved = ModelStatusConfig.resolve({
+      ascend: {
+        origin_sources: {
+          "https://A.ASCEND.TEST/": {
+            summary_url: " https://a-perf.test/summary ",
+            api_key: "key-a",
+            headers: { "x-tenant": "tenant-a", empty: "" },
+          },
+        },
+      },
+    }).ascend
+    expect(resolved.originSources).toEqual({
+      "https://a.ascend.test": {
+        summaryUrl: "https://a-perf.test/summary",
+        apiKey: "key-a",
+        headers: { "x-tenant": "tenant-a" },
+      },
+    })
+  })
+
 })

@@ -1495,6 +1495,15 @@ export type Config = {
       headers?: {
         [key: string]: string
       }
+      origin_sources?: {
+        [key: string]: {
+          summary_url?: string
+          api_key?: string
+          headers?: {
+            [key: string]: string
+          }
+        }
+      }
       data_scope?: "tenant" | "global" | "unknown"
       data_scope_confirmed?: boolean
       min_samples?: number

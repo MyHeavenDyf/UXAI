@@ -31,13 +31,28 @@ export function ascendSpeedGrade(
     confidence: "unknown" | "low" | "medium" | "high"
     reasonCodes?: readonly string[]
     avgTps?: number
+    sampleCount?: number
   },
-  config: Pick<AscendConfig, "tpsFast" | "tpsMedium">,
+  config: Pick<AscendConfig, "tpsFast" | "tpsMedium" | "minSamples">,
 ): AscendTpsGrade | undefined {
   if (input.scope !== "tenant") return undefined
   if (input.confidence !== "high" && input.confidence !== "medium") return undefined
   if (input.reasonCodes?.includes(ASCEND_REASON.stale)) return undefined
+  // Without a valid sample count the raw metric may be shown, but no grade.
+  if (
+    input.sampleCount === undefined ||
+    !Number.isInteger(input.sampleCount) ||
+    input.sampleCount < config.minSamples
+  ) {
+    return undefined
+  }
   return ascendTpsGrade(input.avgTps, config)
+}
+
+export interface AscendOriginSource {
+  summaryUrl?: string
+  apiKey?: string
+  headers?: Record<string, string>
 }
 
 export interface AscendConfig {
@@ -48,6 +63,11 @@ export interface AscendConfig {
   summaryUrl?: string
   apiKey?: string
   headers?: Record<string, string>
+  /**
+   * Optional explicit mapping from inference origin to Summary API source/auth.
+   * Origins without an entry share the top-level summaryUrl/apiKey/headers.
+   */
+  originSources?: Record<string, AscendOriginSource>
   /** Scope of the returned statistics. Unknown must never be treated as tenant-scoped. */
   dataScope: "tenant" | "global" | "unknown"
   /** Explicit confirmation that the real API scope has been verified (required for tenant). */
@@ -117,6 +137,7 @@ export const DEFAULTS = {
     summaryUrl: undefined as string | undefined,
     apiKey: undefined as string | undefined,
     headers: undefined as Record<string, string> | undefined,
+    originSources: undefined as Record<string, AscendOriginSource> | undefined,
     dataScope: "unknown" as const,
     dataScopeConfirmed: false,
     minSamples: 20,
@@ -183,6 +204,14 @@ export interface Overrides {
     summary_url?: string
     api_key?: string
     headers?: Record<string, string>
+    origin_sources?: Record<
+      string,
+      {
+        summary_url?: string
+        api_key?: string
+        headers?: Record<string, string>
+      }
+    >
     data_scope?: "tenant" | "global" | "unknown"
     data_scope_confirmed?: boolean
     min_samples?: number
@@ -239,6 +268,31 @@ function resolveSpeed(overrides?: NonNullable<Overrides["speed"]>): SpeedConfig 
   }
 }
 
+function resolveOriginSources(
+  input?: NonNullable<Overrides["ascend"]>["origin_sources"],
+): Record<string, AscendOriginSource> | undefined {
+  if (!input) return undefined
+  const entries: [string, AscendOriginSource][] = []
+  for (const [rawOrigin, raw] of Object.entries(input)) {
+    if (!raw) continue
+    let origin: string
+    try {
+      origin = new URL(rawOrigin).origin.toLowerCase()
+    } catch {
+      continue
+    }
+    const source: AscendOriginSource = {}
+    if (typeof raw.summary_url === "string" && raw.summary_url.trim() !== "") source.summaryUrl = raw.summary_url.trim()
+    // Keep "" for an origin source: it explicitly overrides the top-level key with no auth.
+    if (raw.api_key !== undefined) source.apiKey = raw.api_key
+    if (raw.headers) {
+      source.headers = Object.fromEntries(Object.entries(raw.headers).filter(([, value]) => value !== ""))
+    }
+    entries.push([origin, source])
+  }
+  return entries.length ? Object.fromEntries(entries) : undefined
+}
+
 function resolveAscend(overrides?: NonNullable<Overrides["ascend"]>): AscendConfig {
   const positive = (value: number | undefined, fallback: number) =>
     typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback
@@ -249,12 +303,16 @@ function resolveAscend(overrides?: NonNullable<Overrides["ascend"]>): AscendConf
   const dataScopeConfirmed = overrides?.data_scope_confirmed === true
   // Tenant scope is never assumed: it must be explicitly confirmed after API verification.
   const dataScope = requestedScope === "tenant" && !dataScopeConfirmed ? "unknown" : requestedScope
+  const originSources = resolveOriginSources(overrides?.origin_sources)
   return {
     enabled: overrides?.enabled ?? DEFAULTS.ascend.enabled,
     inferenceHosts,
     summaryUrl: overrides?.summary_url?.trim() || undefined,
-    apiKey: overrides?.api_key,
-    headers: overrides?.headers,
+    apiKey: typeof overrides?.api_key === "string" && overrides.api_key.trim() !== "" ? overrides.api_key : undefined,
+    headers: overrides?.headers
+      ? Object.fromEntries(Object.entries(overrides.headers).filter(([, value]) => value !== ""))
+      : undefined,
+    originSources,
     dataScope,
     dataScopeConfirmed,
     minSamples: positive(overrides?.min_samples, DEFAULTS.ascend.minSamples),

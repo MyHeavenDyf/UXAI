@@ -1,8 +1,14 @@
+import { createHash } from "node:crypto"
 import * as Log from "@opencode-ai/core/util/log"
 import { registerDisposer } from "@/effect/instance-registry"
 import type { InstanceContext } from "@/project/instance"
 import { ModelStatus } from "./manager"
-import { ASCEND_REASON, ModelStatusConfig, ascendSpeedGrade, type AscendConfig } from "./config"
+import {
+  ASCEND_REASON,
+  ModelStatusConfig,
+  ascendSpeedGrade,
+  type AscendConfig,
+} from "./config"
 import type { ProbeTarget } from "./health"
 import type { FetchLike } from "./probe"
 import { Redact } from "./redact"
@@ -29,6 +35,12 @@ export interface AscendSummaryModel {
   sampleCount?: number
 }
 
+export interface AscendSummarySource {
+  summaryUrl: string
+  apiKey?: string
+  headers?: Record<string, string>
+}
+
 export interface AscendSummary {
   windowStart?: number
   windowEnd?: number
@@ -53,6 +65,19 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined
+}
+
+function nonNegativeNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+function percentageNumber(value: unknown): number | undefined {
+  const parsed = nonNegativeNumber(value)
+  return parsed !== undefined && parsed <= 100 ? parsed : undefined
+}
+
+function nonNegativeInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined
 }
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -83,7 +108,9 @@ export function isAscendEndpoint(endpointUrl: string, inferenceHosts: readonly s
 }
 
 export function ascendTargets(targets: readonly ProbeTarget[], config: AscendConfig): AscendTarget[] {
-  if (!config.enabled || !config.summaryUrl || config.inferenceHosts.length === 0) return []
+  const hasSource =
+    Boolean(config.summaryUrl) || Object.values(config.originSources ?? {}).some((source) => Boolean(source.summaryUrl))
+  if (!config.enabled || !hasSource || config.inferenceHosts.length === 0) return []
   return targets.flatMap((target) => {
     const endpointUrl = target.endpoint?.url
     if (!endpointUrl || !isAscendEndpoint(endpointUrl, config.inferenceHosts)) return []
@@ -106,7 +133,7 @@ function latestSuccessRate(value: unknown): number | undefined {
   const points = value.flatMap((item) => {
     const point = record(item)
     if (!point) return []
-    const rate = finiteNumber(point.success_rate)
+    const rate = percentageNumber(point.success_rate)
     if (rate === undefined) return []
     return [{ ts: finiteNumber(point.ts) ?? Number.NEGATIVE_INFINITY, rate }]
   })
@@ -131,11 +158,11 @@ export function parseAscendSummary(payload: unknown): AscendSummary {
     if (!modelName) continue
     models.set(modelName, {
       modelName,
-      avgLatencyMs: finiteNumber(item.avg_latency_ms),
-      successRate: finiteNumber(item.success_rate),
-      avgTps: finiteNumber(item.avg_tps),
+      avgLatencyMs: nonNegativeNumber(item.avg_latency_ms),
+      successRate: percentageNumber(item.success_rate),
+      avgTps: nonNegativeNumber(item.avg_tps),
       recentSuccessRate: latestSuccessRate(item.recent_success_series),
-      sampleCount: finiteNumber(item.sample_count),
+      sampleCount: nonNegativeInteger(item.sample_count),
     })
   }
   return {
@@ -193,12 +220,7 @@ function confidenceFor(
 ): AscendGatewayEvidence["confidence"] {
   if (scope === "global") return "low"
   if (scope === "unknown") return "unknown"
-  const hasMetric =
-    model.avgTps !== undefined ||
-    model.successRate !== undefined ||
-    model.avgLatencyMs !== undefined ||
-    model.recentSuccessRate !== undefined
-  if (!hasMetric) return "unknown"
+  if (!hasMetrics(model)) return "unknown"
   // Missing sample counts cannot prove high confidence.
   if (model.sampleCount === undefined) return "medium"
   // Existence alone is not enough: require the configured minimum sample size.
@@ -239,6 +261,15 @@ function evidenceFor(input: {
   }
 }
 
+function hasMetrics(model: AscendSummaryModel): boolean {
+  return (
+    model.avgTps !== undefined ||
+    model.successRate !== undefined ||
+    model.avgLatencyMs !== undefined ||
+    model.recentSuccessRate !== undefined
+  )
+}
+
 function chunks<T>(items: readonly T[], size: number): T[][] {
   const result: T[][] = []
   for (let index = 0; index < items.length; index += size) result.push(items.slice(index, index + size))
@@ -254,6 +285,43 @@ export function groupAscendTargets(targets: readonly AscendTarget[]): Map<string
     const group = groups.get(origin)
     if (group) group.push(target)
     else groups.set(origin, [target])
+  }
+  return groups
+}
+
+/** Resolve the Summary API source/auth context for one inference origin. */
+export function summarySourceFor(origin: string, config: AscendConfig): AscendSummarySource | undefined {
+  const override = config.originSources?.[origin]
+  const summaryUrl = override?.summaryUrl ?? config.summaryUrl
+  if (!summaryUrl) return undefined
+  return {
+    summaryUrl,
+    apiKey: override?.apiKey ?? config.apiKey,
+    headers: override?.headers ?? config.headers,
+  }
+}
+
+function summarySourceKey(source: AscendSummarySource): string {
+  const headers = Object.entries(source.headers ?? {})
+    .map(([key, value]) => [key.toLowerCase(), value] as const)
+    .sort(([a], [b]) => a.localeCompare(b))
+  // Hash the auth context so secrets never become map keys/log output.
+  return createHash("sha256").update(JSON.stringify([source.summaryUrl, source.apiKey ?? "", headers])).digest("hex")
+}
+
+/** Group origins by their actual Summary API source; shared sources are requested once. */
+export function groupAscendTargetsBySource(
+  targets: readonly AscendTarget[],
+  config: AscendConfig,
+): Map<string, { source: AscendSummarySource; targets: AscendTarget[] }> {
+  const groups = new Map<string, { source: AscendSummarySource; targets: AscendTarget[] }>()
+  for (const [origin, originTargets] of groupAscendTargets(targets)) {
+    const source = summarySourceFor(origin, config)
+    if (!source) continue
+    const key = summarySourceKey(source)
+    const group = groups.get(key)
+    if (group) group.targets.push(...originTargets)
+    else groups.set(key, { source, targets: [...originTargets] })
   }
   return groups
 }
@@ -275,35 +343,37 @@ export async function collectAscend(input: {
 }): Promise<Map<string, AscendGatewayEvidence>> {
   const result = new Map<string, AscendGatewayEvidence>()
   const targets = ascendTargets(input.targets, input.config)
-  if (!targets.length || !input.config.summaryUrl) return result
+  if (!targets.length) return result
 
   const now = input.now ?? Date.now
-  for (const [origin, originTargets] of groupAscendTargets(targets)) {
-    const names = [...new Set(originTargets.map((target) => target.apiModelName))]
+  for (const group of groupAscendTargetsBySource(targets, input.config).values()) {
+    const names = [...new Set(group.targets.map((target) => target.apiModelName))]
     for (const batch of chunks(names, input.config.maxModelsPerRequest)) {
       if (input.signal?.aborted) return result
       try {
         const summary = await fetchAscendSummary({
-          summaryUrl: input.config.summaryUrl,
+          summaryUrl: group.source.summaryUrl,
           apiModelNames: batch,
-          apiKey: input.config.apiKey,
-          headers: input.config.headers,
+          apiKey: group.source.apiKey,
+          headers: group.source.headers,
           timeoutMs: input.config.timeoutMs,
           fetchImpl: input.fetchImpl,
           signal: input.signal,
         })
+        if (input.signal?.aborted) return result
         const fetchedAt = now()
-        // Map only onto this origin's targets; same-named models on another
-        // origin are collected by their own request and never share evidence.
-        for (const target of originTargets) {
+        // Map each target independently onto its own origin/api model id. Origins
+        // sharing one source share the response, while origins with explicit
+        // source overrides never see another source's data.
+        for (const target of group.targets) {
           const model = summary.models.get(target.apiModelName)
-          if (!model) continue
+          if (!model || !hasMetrics(model)) continue
           result.set(target.modelKey, evidenceFor({ target, model, summary, fetchedAt, config: input.config }))
         }
       } catch (error) {
         if (!input.signal?.aborted) {
           log.warn("ascend summary batch failed", {
-            origin,
+            origins: [...new Set(group.targets.map((target) => originOf(target.endpointUrl) ?? target.endpointUrl))],
             error: Redact.text(String(error)),
             models: batch,
           })
@@ -312,6 +382,24 @@ export async function collectAscend(input: {
     }
   }
   return result
+}
+
+/**
+ * Stop waiting as soon as the request is aborted. The underlying promise keeps
+ * running (e.g. a fetch implementation that ignores the signal), but its result
+ * is ignored by the caller's generation check.
+ */
+function settleOnAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined)
+  return new Promise((resolve) => {
+    const finish = (value: T | undefined) => {
+      signal.removeEventListener("abort", onAbort)
+      resolve(value)
+    }
+    const onAbort = () => finish(undefined)
+    signal.addEventListener("abort", onAbort, { once: true })
+    promise.then(finish, () => finish(undefined))
+  })
 }
 
 const collectors = new Map<string, AscendCollector>()
@@ -330,11 +418,15 @@ export function createCollector(options: {
   let stopped = false
   let running: Promise<void> | undefined
   let pending = false
+  let generation = 0
 
   const config = () => ModelStatus.peek(ctx.directory)?.config.ascend ?? ModelStatusConfig.resolve(undefined).ascend
 
+  const hasSummarySource = (settings: AscendConfig) =>
+    Boolean(settings.summaryUrl) || Object.values(settings.originSources ?? {}).some((source) => Boolean(source.summaryUrl))
+
   const configured = (settings: AscendConfig = config()) =>
-    !stopped && settings.enabled && Boolean(settings.summaryUrl) && settings.inferenceHosts.length > 0
+    !stopped && settings.enabled && hasSummarySource(settings) && settings.inferenceHosts.length > 0
 
   function clearTimer(): void {
     if (timer) clearTimeout(timer)
@@ -354,28 +446,39 @@ export function createCollector(options: {
   }
 
   async function collectOnce(): Promise<void> {
+    const runGeneration = generation
     const settings = config()
     if (!configured(settings)) return
     const targets = await options.listTargets().catch((error) => {
-      log.warn("ascend target resolution failed", { error: Redact.text(String(error)) })
+      if (runGeneration === generation && !stopped) {
+        log.warn("ascend target resolution failed", { error: Redact.text(String(error)) })
+      }
       return [] as ProbeTarget[]
     })
     // A config/baseURL change while targets were resolving invalidates this
     // snapshot; let the pending loop iteration re-resolve them.
-    if (stopped || !configured() || pending) return
+    if (stopped || !configured() || pending || runGeneration !== generation) return
 
     const latest = config()
     const controller = new AbortController()
     current = controller
     try {
-      const evidence = await collectAscend({
+      const work = collectAscend({
         targets,
         config: latest,
         fetchImpl: options.fetchImpl,
         now: options.now,
         signal: controller.signal,
+      }).catch((error) => {
+        if (!controller.signal.aborted && runGeneration === generation && !stopped) {
+          log.warn("ascend collection failed", { error: Redact.text(String(error)) })
+        }
+        return undefined
       })
-      if (stopped || controller.signal.aborted) return
+      const evidence = await settleOnAbort(work, controller.signal)
+      // stop(), reconfigure() or a newer invalidate() must win even if the
+      // underlying request returns late.
+      if (!evidence || stopped || controller.signal.aborted || runGeneration !== generation) return
       for (const [modelKey, value] of evidence) ModelStatus.applyGatewayEvidence(modelKey, value, ctx)
     } finally {
       if (current === controller) current = undefined
@@ -424,6 +527,7 @@ export function createCollector(options: {
 
   function stop(): void {
     stopped = true
+    generation += 1
     clearTimer()
     current?.abort()
     current = undefined
@@ -432,6 +536,7 @@ export function createCollector(options: {
 
   function invalidate(): void {
     if (stopped || !started) return
+    generation += 1
     clearTimer()
     if (!configured()) return
     if (running) {
@@ -444,6 +549,7 @@ export function createCollector(options: {
 
   function reconfigure(): void {
     if (stopped) return
+    generation += 1
     clearTimer()
     if (!started) return
     if (!configured()) {

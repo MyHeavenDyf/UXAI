@@ -10,16 +10,19 @@ export const Source = Schema.Literals(SOURCES)
 export const HealthStatus = Schema.Literals(HEALTH_STATUSES)
 export const Confidence = Schema.Literals(["high", "medium", "low"])
 
+const NonNegativeFinite = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+const Percentage = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(100))
+
 export const AscendGatewayEvidence = Schema.Struct({
   origin: Schema.String,
   apiModelName: Schema.String,
   fetchedAt: NonNegativeInt,
   windowStart: Schema.optional(Schema.Finite),
   windowEnd: Schema.optional(Schema.Finite),
-  successRate: Schema.optional(Schema.Finite),
-  recentSuccessRate: Schema.optional(Schema.Finite),
-  avgLatencyMs: Schema.optional(Schema.Finite),
-  avgTps: Schema.optional(Schema.Finite),
+  successRate: Schema.optional(Percentage),
+  recentSuccessRate: Schema.optional(Percentage),
+  avgLatencyMs: Schema.optional(NonNegativeFinite),
+  avgTps: Schema.optional(NonNegativeFinite),
   sampleCount: Schema.optional(NonNegativeInt),
   scope: Schema.Literals(["tenant", "global", "unknown"]),
   confidence: Schema.Literals(["unknown", "low", "medium", "high"]),

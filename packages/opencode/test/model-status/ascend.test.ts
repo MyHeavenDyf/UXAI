@@ -202,12 +202,11 @@ describe("Ascend collection", () => {
 })
 
 describe("Ascend origin isolation", () => {
-  test("groups model lists, batches and response mapping per inference origin", async () => {
+  test("uses one Summary request for origins sharing the same source", async () => {
     const calls: string[][] = []
     const fetchImpl = (async (url: string) => {
       const names = new URL(url).searchParams.getAll("recent_model")
       calls.push(names)
-      const originCall = calls.length
       return new Response(
         JSON.stringify({
           success: true,
@@ -216,7 +215,7 @@ describe("Ascend origin isolation", () => {
             window_end: 20,
             models: names.map((name) => ({
               model_name: name,
-              avg_tps: name === "shared" ? (originCall === 1 ? 60 : 10) : name === "a-only" ? 40 : 20,
+              avg_tps: name === "shared" ? 60 : name === "a-only" ? 40 : 20,
               success_rate: 99,
               sample_count: 100,
             })),
@@ -234,10 +233,9 @@ describe("Ascend origin isolation", () => {
     ]
     const result = await collectAscend({ targets, config: tenantConfig, fetchImpl, now: () => 12345 })
 
-    expect(calls).toHaveLength(2)
-    expect(calls[0]!.sort()).toEqual(["a-only", "shared"])
-    expect(calls[1]!.sort()).toEqual(["b-only", "shared"])
-    // Same API model id on different origins must keep its own response.
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.sort()).toEqual(["a-only", "b-only", "shared"])
+    // Same source -> same response, but each target still keeps its own origin.
     expect(result.get("ascend::a1")).toMatchObject({
       origin: "https://a.ascend.test",
       avgTps: 60,
@@ -245,13 +243,136 @@ describe("Ascend origin isolation", () => {
       confidence: "high",
     })
     expect(result.get("ascend::a2")).toMatchObject({ origin: "https://a.ascend.test", avgTps: 40 })
-    expect(result.get("ascend::b1")).toMatchObject({
-      origin: "https://b.ascend.test",
-      avgTps: 10,
-      scope: "tenant",
-      confidence: "high",
-    })
+    expect(result.get("ascend::b1")).toMatchObject({ origin: "https://b.ascend.test", avgTps: 60 })
     expect(result.get("ascend::b2")).toMatchObject({ origin: "https://b.ascend.test", avgTps: 20 })
+  })
+
+  test("uses explicit origin_sources mapping for independent auth contexts", async () => {
+    const cfg = ModelStatusConfig.resolve({
+      ascend: {
+        inference_hosts: ["a.ascend.test", "b.ascend.test"],
+        summary_url: "https://perf.ascend.test/summary",
+        api_key: "shared-key",
+        data_scope: "global",
+        origin_sources: {
+          "https://a.ascend.test": {
+            summary_url: "https://a-perf.test/summary",
+            api_key: "key-a",
+            headers: { "x-tenant": "tenant-a" },
+          },
+          "https://b.ascend.test": {
+            summary_url: "https://b-perf.test/summary",
+            api_key: "key-b",
+            headers: { "x-tenant": "tenant-b" },
+          },
+        },
+      },
+    }).ascend
+    const seen: { url: string; auth?: string; tenant?: string }[] = []
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined
+      seen.push({ url, auth: headers?.Authorization, tenant: headers?.["x-tenant"] })
+      const isA = url.startsWith("https://a-perf.test/")
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            models: [{ model_name: "shared", avg_tps: isA ? 60 : 10, success_rate: 99, sample_count: 100 }],
+          },
+        }),
+        { status: 200 },
+      )
+    }) as FetchLike
+    const result = await collectAscend({
+      targets: [
+        target({ modelID: "a", apiModelID: "shared", endpoint: "https://a.ascend.test/v1" }),
+        target({ modelID: "b", apiModelID: "shared", endpoint: "https://b.ascend.test/v1" }),
+      ],
+      config: cfg,
+      fetchImpl,
+    })
+
+    expect(seen).toHaveLength(2)
+    expect(seen.find((item) => item.url.startsWith("https://a-perf.test/"))).toEqual({
+      url: "https://a-perf.test/summary?recent_model=shared",
+      auth: "Bearer key-a",
+      tenant: "tenant-a",
+    })
+    expect(seen.find((item) => item.url.startsWith("https://b-perf.test/"))).toEqual({
+      url: "https://b-perf.test/summary?recent_model=shared",
+      auth: "Bearer key-b",
+      tenant: "tenant-b",
+    })
+    expect(result.get("ascend::a")).toMatchObject({ origin: "https://a.ascend.test", avgTps: 60, scope: "global" })
+    expect(result.get("ascend::b")).toMatchObject({ origin: "https://b.ascend.test", avgTps: 10, scope: "global" })
+  })
+
+  test("supports explicit per-origin summary sources without a top-level summary_url", async () => {
+    const cfg = ModelStatusConfig.resolve({
+      ascend: {
+        inference_hosts: ["a.ascend.test"],
+        data_scope: "global",
+        origin_sources: {
+          "https://a.ascend.test": {
+            summary_url: "https://a-perf.test/summary",
+            api_key: "key-a",
+          },
+        },
+      },
+    }).ascend
+    expect(cfg.summaryUrl).toBeUndefined()
+    const urls: string[] = []
+    const result = await collectAscend({
+      targets: [target({ modelID: "a", apiModelID: "vendor/a", endpoint: "https://a.ascend.test/v1" })],
+      config: cfg,
+      fetchImpl: (async (url: string) => {
+        urls.push(url)
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: { models: [{ model_name: "vendor/a", avg_tps: 30, success_rate: 99, sample_count: 100 }] },
+          }),
+          { status: 200 },
+        )
+      }) as FetchLike,
+    })
+    expect(urls).toEqual(["https://a-perf.test/summary?recent_model=vendor%2Fa"])
+    expect(result.get("ascend::a")?.avgTps).toBe(30)
+    expect(result.get("ascend::a")?.origin).toBe("https://a.ascend.test")
+  })
+
+  test("one independent source failure does not affect another origin", async () => {
+    const cfg = ModelStatusConfig.resolve({
+      ascend: {
+        inference_hosts: ["a.ascend.test", "b.ascend.test"],
+        summary_url: "https://perf.ascend.test/summary",
+        data_scope: "global",
+        origin_sources: {
+          "https://a.ascend.test": { summary_url: "https://a-perf.test/summary" },
+          "https://b.ascend.test": { summary_url: "https://b-perf.test/summary" },
+        },
+      },
+    }).ascend
+    const fetchImpl = (async (url: string) => {
+      if (url.startsWith("https://a-perf.test/")) return new Response("denied", { status: 403 })
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: { models: [{ model_name: "shared", avg_tps: 20, success_rate: 99, sample_count: 100 }] },
+        }),
+        { status: 200 },
+      )
+    }) as FetchLike
+    const result = await collectAscend({
+      targets: [
+        target({ modelID: "a", apiModelID: "shared", endpoint: "https://a.ascend.test/v1" }),
+        target({ modelID: "b", apiModelID: "shared", endpoint: "https://b.ascend.test/v1" }),
+      ],
+      config: cfg,
+      fetchImpl,
+    })
+    expect(result.has("ascend::a")).toBe(false)
+    expect(result.get("ascend::b")?.avgTps).toBe(20)
   })
 
   test("one failed origin or batch does not affect other batches", async () => {
@@ -364,11 +485,17 @@ describe("Ascend scope and confidence", () => {
       })
       return result.get("ascend::a")!
     }
-    expect((await make({})).confidence).toBe("medium")
-    expect((await make({ sample_count: 5 })).confidence).toBe("low")
-    expect((await make({ sample_count: 20 })).confidence).toBe("high")
-    expect((await make({ sample_count: 5 })).speedGrade).toBeUndefined()
-    expect((await make({ sample_count: 20 })).speedGrade).toBe("fast")
+    const missing = await make({})
+    expect(missing.confidence).toBe("medium")
+    // Raw TPS may still be shown, but a missing sample count cannot produce a grade.
+    expect(missing.avgTps).toBe(70)
+    expect(missing.speedGrade).toBeUndefined()
+    const small = await make({ sample_count: 5 })
+    expect(small.confidence).toBe("low")
+    expect(small.speedGrade).toBeUndefined()
+    const enough = await make({ sample_count: 20 })
+    expect(enough.confidence).toBe("high")
+    expect(enough.speedGrade).toBe("fast")
   })
 
   test("global and unknown scope never expose a deterministic speed grade", async () => {
@@ -436,4 +563,65 @@ describe("Ascend scope and confidence", () => {
     ).rejects.toThrow("Invalid Ascend summary URL")
   })
 
+})
+describe("Ascend metric validation", () => {
+  test("drops invalid values and keeps missing fields undefined", () => {
+    const parsed = parseAscendSummary({
+      success: true,
+      data: {
+        models: [
+          {
+            model_name: "bad",
+            avg_tps: -1,
+            avg_latency_ms: -5,
+            success_rate: 101,
+            sample_count: 1.5,
+            recent_success_series: [
+              { ts: 1, success_rate: -1 },
+              { ts: 2, success_rate: 150 },
+            ],
+          },
+          {
+            model_name: "zero-is-valid",
+            avg_tps: 0,
+            avg_latency_ms: 0,
+            success_rate: 0,
+            sample_count: 0,
+            recent_success_series: [{ ts: 1, success_rate: 100 }],
+          },
+        ],
+      },
+    })
+    const bad = parsed.models.get("bad")!
+    expect(bad.avgTps).toBeUndefined()
+    expect(bad.avgLatencyMs).toBeUndefined()
+    expect(bad.successRate).toBeUndefined()
+    expect(bad.sampleCount).toBeUndefined()
+    expect(bad.recentSuccessRate).toBeUndefined()
+
+    const good = parsed.models.get("zero-is-valid")!
+    expect(good.avgTps).toBe(0)
+    expect(good.avgLatencyMs).toBe(0)
+    expect(good.successRate).toBe(0)
+    expect(good.sampleCount).toBe(0)
+    expect(good.recentSuccessRate).toBe(100)
+  })
+
+  test("does not apply a model whose metrics are all invalid or missing", async () => {
+    const result = await collectAscend({
+      targets: [target({ modelID: "a", apiModelID: "vendor/a", endpoint: "https://a.ascend.test/v1" })],
+      config: tenantConfig,
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              models: [{ model_name: "vendor/a", avg_tps: -1, success_rate: 101, sample_count: -1 }],
+            },
+          }),
+          { status: 200 },
+        )) as FetchLike,
+    })
+    expect(result.size).toBe(0)
+  })
 })
