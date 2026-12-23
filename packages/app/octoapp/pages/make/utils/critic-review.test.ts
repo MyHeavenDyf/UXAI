@@ -7,109 +7,64 @@ import { describe, expect, test } from "bun:test"
 import {
   createCriticSnapshot,
   criticArtifactFolderPrefix,
+  criticBlocksLaunch,
   criticCommandArguments,
   criticLastSentence,
   criticSessionTitle,
   criticSnapshotPaths,
   criticTurnMessageID,
   deriveCriticState,
-  extractRelativeRefs,
   fileNameFromCriticTitle,
   isCriticPath,
-  normalizeRelativeRef,
   readCriticMeta,
   selectCriticChildren,
 } from "./critic-review"
 import { criticSourceOf, rememberCriticSource } from "./critic-review-state"
+import { extractSubtypeFromFilename } from "./subtype-extractor"
 
 const NOW = new Date(2026, 11, 17, 9, 5, 7)
 
 describe("criticSnapshotPaths", () => {
-  test("posix: .critic/<页面名>-<时间>/<原文件名>", () => {
+  test("posix: 副本与原页面同目录 .critic-<时间>-<原文件名>,输出在 .critic/<页面名>-<时间>/", () => {
     const p = criticSnapshotPaths("/ws/.octo/ses_1/outputs/出库审批.html", NOW)
-    expect(p.snapshotDir).toBe("/ws/.octo/ses_1/outputs/.critic/出库审批-20261217-090507")
-    expect(p.snapshotFile).toBe("/ws/.octo/ses_1/outputs/.critic/出库审批-20261217-090507/出库审批.html")
-    // 报告目录在快照目录下:每次评审一份,不与被评审页面副本、快检输出同名文件冲突
+    expect(p.snapshotFile).toBe("/ws/.octo/ses_1/outputs/.critic-20261217-090507-出库审批.html")
+    expect(p.outputDir).toBe("/ws/.octo/ses_1/outputs/.critic/出库审批-20261217-090507")
+    // 报告目录在输出目录下:每次评审一份,不与快检输出同名文件冲突
     expect(p.reportDir).toBe("/ws/.octo/ses_1/outputs/.critic/出库审批-20261217-090507/report")
+  })
+  test("页面直接在工作区根目录下:同样放在页面旁边", () => {
+    expect(criticSnapshotPaths("/ws/a.html", NOW).snapshotFile).toBe("/ws/.critic-20261217-090507-a.html")
+  })
+  test("保留 xxx.<subtype>.html 的 subtype 后缀", () => {
+    const file = criticSnapshotPaths("/p/index.shadcn.html", NOW).snapshotFile.split("/").pop()!
+    expect(file).toBe(".critic-20261217-090507-index.shadcn.html")
+    expect(extractSubtypeFromFilename(file)).toBe("shadcn")
   })
   test("windows 反斜杠保持原分隔符", () => {
     const p = criticSnapshotPaths("D:\\work\\demo\\page.html", NOW)
-    expect(p.snapshotFile).toBe("D:\\work\\demo\\.critic\\page-20261217-090507\\page.html")
+    expect(p.snapshotFile).toBe("D:\\work\\demo\\.critic-20261217-090507-page.html")
     expect(p.reportDir).toBe("D:\\work\\demo\\.critic\\page-20261217-090507\\report")
   })
 })
 
-describe("normalizeRelativeRef", () => {
-  test("页面目录内的相对路径", () => {
-    expect(normalizeRelativeRef("./img/a.png")).toBe("img/a.png")
-    expect(normalizeRelativeRef("img/../logo.svg?v=2#x")).toBe("logo.svg")
-    expect(normalizeRelativeRef("assets/%E5%9B%BE.png")).toBe("assets/图.png")
-  })
-  test("跳过非本地相对路径与越界", () => {
-    for (const ref of [
-      "",
-      "#",
-      "#section",
-      "https://cdn.example.com/a.js",
-      "//cdn.example.com/a.js",
-      "/abs/a.png",
-      "data:image/png;base64,xx",
-      "javascript:void(0)",
-      "mailto:a@b.c",
-      "file:///C:/a.png",
-      "C:\\a.png",
-      "../shared/a.png",
-      "img/../../a.png",
-      "${base}/a.png",
-      "{{ src }}",
-    ]) {
-      expect(normalizeRelativeRef(ref)).toBeNull()
-    }
-  })
-})
-
-describe("extractRelativeRefs", () => {
-  test("src / href / CSS url() 去重,忽略锚点与外链", () => {
-    const html = `
-      <link rel="stylesheet" href="./style.css">
-      <script src='js/app.js'></script>
-      <a href="#">x</a><a href="https://a.com">y</a>
-      <img src="img/a.png"><img src="./img/a.png">
-      <div style="background: url(img/bg.jpg)"></div>
-      <style>.x{background:url("img/b.png")}</style>`
-    expect(extractRelativeRefs(html).sort()).toEqual(["img/a.png", "img/b.png", "img/bg.jpg", "js/app.js", "style.css"])
-  })
-})
-
 describe("createCriticSnapshot", () => {
-  test("拷 HTML 与存在的相对资源,缺失的记入 skipped", async () => {
+  test("只拷 HTML 本身到同目录,相对引用(含 ../)在副本里解析到与原页面相同的文件", async () => {
     const copies: Array<[string, string]> = []
-    const reads: string[] = []
-    const exists = new Set(["/p/img/a.png"])
     const snap = await createCriticSnapshot(
       {
         copyFileTo: async (src, dest) => {
           copies.push([src, dest])
         },
-        readFileBuffer: async (p) => {
-          reads.push(p)
-          return new TextEncoder().encode(`<img src="img/a.png"><img src="img/missing.png">`).buffer as ArrayBuffer
-        },
-        fileExists: async (p) => exists.has(p),
       },
-      "/p/page.html",
+      "/ws/proj/pages/a.html",
       NOW,
     )
-    expect(snap.snapshotFile).toBe("/p/.critic/page-20261217-090507/page.html")
-    expect(copies).toEqual([
-      ["/p/page.html", "/p/.critic/page-20261217-090507/page.html"],
-      ["/p/img/a.png", "/p/.critic/page-20261217-090507/img/a.png"],
-    ])
-    expect(snap.copied).toEqual(["img/a.png"])
-    expect(snap.skipped).toEqual(["img/missing.png"])
-    expect(snap.reportDir).toBe("/p/.critic/page-20261217-090507/report")
-    // 相对引用从副本解析:拷贝后原页面可能正被主对话修改
-    expect(reads).toEqual(["/p/.critic/page-20261217-090507/page.html"])
+    expect(copies).toEqual([["/ws/proj/pages/a.html", "/ws/proj/pages/.critic-20261217-090507-a.html"]])
+    expect(snap.outputDir).toBe("/ws/proj/pages/.critic/a-20261217-090507")
+    const resolve = (page: string, ref: string) => new URL(ref, `file://${page}`).pathname
+    for (const ref of ["../design-system-vendor/ds.css", "img/a.png", "./x.js", "../../shared/f.woff2"]) {
+      expect(resolve(snap.snapshotFile, ref)).toBe(resolve("/ws/proj/pages/a.html", ref))
+    }
   })
   test("HTML 拷贝失败时抛错", async () => {
     await expect(
@@ -118,7 +73,6 @@ describe("createCriticSnapshot", () => {
           copyFileTo: async () => {
             throw new Error("EACCES")
           },
-          readFileBuffer: async () => null,
         },
         "/p/page.html",
         NOW,
@@ -128,8 +82,8 @@ describe("createCriticSnapshot", () => {
 })
 
 test("criticCommandArguments 用正斜杠,目录带结尾斜杠", () => {
-  expect(criticCommandArguments({ snapshotDir: "D:\\w\\.critic\\p-1", snapshotFile: "D:\\w\\.critic\\p-1\\p.html" })).toBe(
-    "评估下这个页面: D:/w/.critic/p-1/p.html, 评估结果保存到目录: D:/w/.critic/p-1/",
+  expect(criticCommandArguments({ outputDir: "D:\\w\\.critic\\p-1", snapshotFile: "D:\\w\\.critic-1-p.html" })).toBe(
+    "评估下这个页面: D:/w/.critic-1-p.html, 评估结果保存到目录: D:/w/.critic/p-1/",
   )
 })
 
@@ -206,6 +160,26 @@ describe("deriveCriticState", () => {
       expect(s).toEqual({ kind: "failed", reason: "评审已中断", aborted: false })
     }
   })
+  test("记录加载中 / 加载失败 → 不判断评审结果(消息不全会误判成未能开始 / 已中断)", () => {
+    expect(deriveCriticState({ load: "loading", messages: [], parts: parts({}) })).toEqual({ kind: "loading" })
+    expect(deriveCriticState({ load: "loading", status: "busy", messages: [user], parts: parts({}) })).toEqual({
+      kind: "loading",
+    })
+    expect(deriveCriticState({ load: "failed", status: "idle", messages: [], parts: parts({}) })).toEqual({
+      kind: "loadFailed",
+    })
+  })
+})
+
+test("criticBlocksLaunch:评审中、记录加载中挡住再发起;加载失败只在会话仍在运行时挡住", () => {
+  expect(criticBlocksLaunch({ kind: "running" })).toBe(true)
+  expect(criticBlocksLaunch({ kind: "loading" }, "idle")).toBe(true)
+  expect(criticBlocksLaunch({ kind: "loadFailed" }, "busy")).toBe(true)
+  expect(criticBlocksLaunch({ kind: "loadFailed" }, "retry")).toBe(true)
+  expect(criticBlocksLaunch({ kind: "loadFailed" }, "idle")).toBe(false)
+  expect(criticBlocksLaunch({ kind: "loadFailed" })).toBe(false)
+  expect(criticBlocksLaunch({ kind: "done", summary: "" })).toBe(false)
+  expect(criticBlocksLaunch({ kind: "failed", reason: "已中止", aborted: true }, "idle")).toBe(false)
 })
 
 test("criticTurnMessageID:第一条用户消息;不在已加载范围时用 assistant 的 parentID 反推", () => {
@@ -237,7 +211,12 @@ test("isCriticPath:评审报告与快照副本(含 Windows 反斜杠)", () => {
   expect(isCriticPath("/p/.critic/a-1/report/dmg-report-a.html")).toBe(true)
   expect(isCriticPath("D:\\w\\.critic\\a-1\\a.html")).toBe(true)
   expect(isCriticPath(".critic/a-1/a.html")).toBe(true)
+  expect(isCriticPath("/p/.critic-20261217-090507-a.html")).toBe(true)
+  expect(isCriticPath("D:\\w\\.critic-20261217-090507-a.shadcn.html")).toBe(true)
+  expect(isCriticPath(".critic-20261217-090507-a.html")).toBe(true)
   expect(isCriticPath("/p/a.html")).toBe(false)
+  expect(isCriticPath("/p/.critical.html")).toBe(false)
+  expect(isCriticPath("/p/.critic-x/a.html")).toBe(false)
   expect(isCriticPath("/p/my.critic/a.html")).toBe(false)
   expect(isCriticPath(undefined)).toBe(false)
 })

@@ -209,7 +209,7 @@ export function StudioBoardComposer(props: {
                     props.onDropUpload(files, firstLastFrame() ? "firstFrame" : "reference")
                   }}
                   onKeyDown={(event) => {
-                    if (!event.isComposing && event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                    if (!props.blocked && !event.isComposing && event.keyCode !== 229 && event.key === "Enter" && !event.shiftKey && !event.altKey) {
                       event.preventDefault()
                       props.onGenerate()
                     }
@@ -371,7 +371,7 @@ export function StudioBoardComposer(props: {
         <button
           type="button"
           class="studio-board-generate studio-composer-send"
-          title="发送新任务（⌘ / Ctrl + Enter）"
+          title="发送新任务（Enter 发送，Shift + Enter 换行）"
           aria-label="发送新任务"
           disabled={!props.canGenerate}
           onClick={() => props.onGenerate()}

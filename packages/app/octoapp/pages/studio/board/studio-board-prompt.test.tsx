@@ -165,6 +165,32 @@ test("one backspace removes a complete chip and keeps surrounding text", () => {
   expect(value.state.mentions).toEqual([])
 })
 
+test.each([
+  { key: "Enter", sends: 1 },
+  { key: "Enter", ctrlKey: true, sends: 1 },
+  { key: "Enter", metaKey: true, sends: 1 },
+  { key: "Enter", shiftKey: true, sends: 0 },
+  { key: "Enter", isComposing: true, sends: 0 },
+  { key: "Enter", keyCode: 229, sends: 0 },
+])("prompt keyboard submission respects %j", (options) => {
+  const value = setup("生成图片")
+  const event = new KeyboardEvent("keydown", { ...options, bubbles: true, cancelable: true })
+  value.input.dispatchEvent(event)
+  expect(value.state.sends).toHaveLength(options.sends)
+  expect(event.defaultPrevented).toBe(options.sends === 1)
+})
+
+test("composition state and disabled prompts prevent Enter submission", () => {
+  const value = setup("生成图片")
+  value.input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))
+  value.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+  expect(value.state.sends).toHaveLength(0)
+  value.input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }))
+  value.setState("disabled", true)
+  value.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+  expect(value.state.sends).toHaveLength(0)
+})
+
 test("IME does not open a menu until composition ends, and disabled input cannot insert", () => {
   const value = setup("前@后")
   value.caret(value.input.firstChild!, 2)

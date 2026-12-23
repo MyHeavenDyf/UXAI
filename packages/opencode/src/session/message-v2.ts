@@ -2,7 +2,13 @@ import { BusEvent } from "@/bus/bus-event"
 import { SessionID, MessageID, PartID } from "./schema"
 import z from "zod"
 import { NamedError } from "@opencode-ai/core/util/error"
-import { APICallError, convertToModelMessages, LoadAPIKeyError, type ModelMessage, type UIMessage } from "ai"
+import {
+  APICallError,
+  convertToModelMessages,
+  LoadAPIKeyError,
+  type ModelMessage,
+  type UIMessage,
+} from "ai"
 import { LSP } from "@/lsp/lsp"
 import { Snapshot } from "@/snapshot"
 import { SyncEvent } from "../sync"
@@ -12,6 +18,8 @@ import { elapsedMs, PerfPrefix, perfInfo } from "@/util/perf"
 import { and } from "drizzle-orm"
 import { desc } from "drizzle-orm"
 import { eq } from "drizzle-orm"
+import { asc } from "drizzle-orm"
+import { sql } from "drizzle-orm"
 import { inArray } from "drizzle-orm"
 import { lt } from "drizzle-orm"
 import { or } from "drizzle-orm"
@@ -29,6 +37,8 @@ import { NonNegativeInt, withStatics } from "@/util/schema"
 import { namedSchemaError } from "@/util/named-schema-error"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
 import * as Log from "@opencode-ai/core/util/log"
+import { ModelMessageDiagnostics } from "./model-message-diagnostics"
+import { SessionRecovery } from "./recovery"
 
 const log = Log.create({ service: "session.message" })
 
@@ -41,9 +51,15 @@ interface FetchDecompressionError extends Error {
 
 export const SYNTHETIC_ATTACHMENT_PROMPT = "Attached image(s) from tool result:"
 export { isMedia }
+export const UNKNOWN_TOOL_RESULT =
+  "[Tool execution was interrupted before its result was confirmed. Verify the current file or task state before retrying; do not repeat side-effecting operations automatically.]"
 
 export const OutputLengthError = namedSchemaError("MessageOutputLengthError", {})
 export const AbortedError = namedSchemaError("MessageAbortedError", { message: Schema.String })
+export const LocalInterruptionError = namedSchemaError("LocalInterruptionError", {
+  message: Schema.String,
+  reason: Schema.optional(Schema.String),
+})
 export const StructuredOutputError = namedSchemaError("StructuredOutputError", {
   message: Schema.String,
   retries: NonNegativeInt,
@@ -59,6 +75,9 @@ export const APIError = namedSchemaError("APIError", {
   responseHeaders: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   responseBody: Schema.optional(Schema.String),
   metadata: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+})
+export const StreamIncompleteError = namedSchemaError("StreamIncompleteError", {
+  message: Schema.String,
 })
 export type APIError = z.infer<typeof APIError.Schema>
 export const ContextOverflowError = namedSchemaError("ContextOverflowError", {
@@ -244,6 +263,7 @@ export const SubtaskPart = Schema.Struct({
       modelID: ModelID,
     }),
   ),
+  autoCandidates: Schema.optional(Schema.Array(Schema.String)),
   command: Schema.optional(Schema.String),
 })
   .annotate({ identifier: "SubtaskPart" })
@@ -406,6 +426,7 @@ export const User = Schema.Struct({
     modelID: ModelID,
     variant: Schema.optional(Schema.String),
     candidates: Schema.optional(Schema.Array(Schema.String)),
+    autoCandidates: Schema.optional(Schema.Array(Schema.String)),
   }),
   system: Schema.optional(Schema.String),
   tools: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)),
@@ -464,10 +485,12 @@ const AssistantErrorZod = z.discriminatedUnion("name", [
   NamedError.Unknown.Schema,
   OutputLengthError.Schema,
   AbortedError.Schema,
+  LocalInterruptionError.Schema,
   StructuredOutputError.Schema,
   ContextOverflowError.Schema,
   ContentFilterError.Schema,
   APIError.Schema,
+  StreamIncompleteError.Schema,
 ])
 type AssistantError = z.infer<typeof AssistantErrorZod>
 
@@ -479,10 +502,12 @@ const AssistantErrorSchema = Schema.Union([
   }),
   OutputLengthError.EffectSchema,
   AbortedError.EffectSchema,
+  LocalInterruptionError.EffectSchema,
   StructuredOutputError.EffectSchema,
   ContextOverflowError.EffectSchema,
   ContentFilterError.EffectSchema,
   APIError.EffectSchema,
+  StreamIncompleteError.EffectSchema,
 ]).annotate({ discriminator: "name" })
 
 // ── Prompt input schemas ─────────────────────────────────────────────────────
@@ -551,6 +576,7 @@ export const SubtaskPartInput = Schema.Struct({
       modelID: ModelID,
     }),
   ),
+  autoCandidates: Schema.optional(Schema.Array(Schema.String)),
   command: Schema.optional(Schema.String),
 })
   .annotate({ identifier: "SubtaskPartInput" })
@@ -798,10 +824,31 @@ function hydrate(rows: (typeof MessageTable.$inferSelect)[]) {
   }))
 }
 
+const INTERNAL_METADATA_KEYS = new Set([
+  "thinking_cleared",
+  "compaction_replay",
+  "compaction_continue",
+  "compaction_skill_cleared",
+  "compaction_noop",
+  "leadingTextPartID",
+  "providerExecuted",
+  "octo",
+])
+
+/**
+ * Keep only schema-valid provider metadata. OctoAgent business markers are
+ * persisted on parts for UI/replay semantics, but must never reach provider
+ * options (AI SDK expects Record<string, Record<string, JSONValue>>).
+ */
 function providerMeta(metadata: Record<string, any> | undefined) {
-  if (!metadata) return undefined
-  const { providerExecuted: _, ...rest } = metadata
-  return Object.keys(rest).length > 0 ? rest : undefined
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return undefined
+  const result: Record<string, Record<string, any>> = {}
+  for (const [key, value] of Object.entries(metadata)) {
+    if (INTERNAL_METADATA_KEYS.has(key)) continue
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue
+    result[key] = value as Record<string, any>
+  }
+  return Object.keys(result).length > 0 ? result : undefined
 }
 
 export const toModelMessagesEffect = Effect.fnUntraced(function* (
@@ -809,6 +856,8 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
   model: Provider.Model,
   options?: { stripMedia?: boolean; toolOutputMaxChars?: number },
 ) {
+  const diag = ModelMessageDiagnostics.isEnabled()
+  const diagSources = diag ? new Map<string, ModelMessageDiagnostics.SourceMessage>() : undefined
   const result: UIMessage[] = []
   const toolNames = new Set<string>()
   // Track media from tool results that need to be injected as user messages
@@ -876,12 +925,15 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         parts: [],
       }
       result.push(userMessage)
+      const origins = diag ? ([] as ModelMessageDiagnostics.OriginPart[]) : undefined
       for (const part of msg.parts) {
-        if (part.type === "text" && !part.ignored)
+        if (part.type === "text" && !part.ignored) {
           userMessage.parts.push({
             type: "text",
             text: part.text,
           })
+          origins?.push({ messageID: msg.info.id, partID: part.id, partType: "text" })
+        }
         // text/plain and directory files are converted into text parts, ignore them
         if (part.type === "file" && part.mime !== "text/plain" && part.mime !== "application/x-directory") {
           if (options?.stripMedia && isMedia(part.mime)) {
@@ -897,6 +949,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
               filename: part.filename,
             })
           }
+          origins?.push({ messageID: msg.info.id, partID: part.id, partType: "file", mediaType: part.mime })
         }
 
         if (part.type === "compaction") {
@@ -904,34 +957,48 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
             type: "text",
             text: "What did we do so far?",
           })
+          origins?.push({ messageID: msg.info.id, partID: part.id, partType: "compaction", synthetic: true })
         }
         if (part.type === "subtask") {
           userMessage.parts.push({
             type: "text",
             text: "The following tool was executed by the user",
           })
+          origins?.push({ messageID: msg.info.id, partID: part.id, partType: "subtask", synthetic: true })
         }
+      }
+      if (diagSources && origins) {
+        diagSources.set(userMessage.id, {
+          messageID: msg.info.id,
+          role: "user",
+          parts: origins,
+        })
       }
     }
 
     if (msg.info.role === "assistant") {
       const differentModel = `${model.providerID}/${model.id}` !== `${msg.info.providerID}/${msg.info.modelID}`
-      const media: Array<{ mime: string; url: string }> = []
+      const media: Array<{ mime: string; url: string; id: PartID; messageID: MessageID }> = []
 
-      if (
-        msg.info.error &&
-        !(
-          AbortedError.isInstance(msg.info.error) &&
-          msg.parts.some((part) => part.type !== "step-start" && part.type !== "reasoning")
-        )
-      ) {
-        continue
-      }
+      const error = msg.info.error
+      const abortedReplay =
+        error !== undefined &&
+        AbortedError.isInstance(error) &&
+        msg.parts.some((part) => part.type !== "step-start" && part.type !== "reasoning")
+      // Stream-incomplete / local-interruption turns may contain real text, reasoning and
+      // completed tools. Keep those, while the normal part conversion turns pending/running
+      // tools into explicit interrupted tool results so replay never implies an unknown execution.
+      const recoverableReplay =
+        error !== undefined &&
+        SessionRecovery.isRecoverableAssistantError(error) &&
+        SessionRecovery.hasReplayableContent(msg.parts)
+      if (error && !abortedReplay && !recoverableReplay) continue
       const assistantMessage: UIMessage = {
         id: msg.info.id,
         role: "assistant",
         parts: [],
       }
+      const origins = diag ? ([] as ModelMessageDiagnostics.OriginPart[]) : undefined
       // Anthropic adaptive thinking can persist assistant turns like:
       // step-start, reasoning(signature), text(""), step-start,
       // reasoning(signature). The empty text part is a structural separator,
@@ -954,13 +1021,16 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
           assistantMessage.parts.push({
             type: "text",
             text,
-            ...(differentModel ? {} : { providerMetadata: part.metadata }),
+            ...(differentModel ? {} : { providerMetadata: providerMeta(part.metadata) }),
           })
+          origins?.push({ messageID: msg.info.id, partID: part.id, partType: "text" })
         }
-        if (part.type === "step-start")
+        if (part.type === "step-start") {
           assistantMessage.parts.push({
             type: "step-start",
           })
+          origins?.push({ messageID: msg.info.id, partID: part.id, partType: "step-start" })
+        }
         if (part.type === "tool") {
           toolNames.add(part.tool)
           if (part.state.status === "completed") {
@@ -995,6 +1065,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
               ...(part.metadata?.providerExecuted ? { providerExecuted: true } : {}),
               ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
             })
+            origins?.push({ messageID: msg.info.id, partID: part.id, partType: "tool", toolCallId: part.callID })
           }
           if (part.state.status === "error") {
             const output = part.state.metadata?.interrupted === true ? part.state.metadata.output : undefined
@@ -1014,48 +1085,68 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
                 state: "output-error",
                 toolCallId: part.callID,
                 input: part.state.input,
-                errorText: part.state.error,
+                errorText: part.state.metadata?.resultUnknown ? UNKNOWN_TOOL_RESULT : part.state.error,
                 ...(part.metadata?.providerExecuted ? { providerExecuted: true } : {}),
                 ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
               })
             }
+            origins?.push({ messageID: msg.info.id, partID: part.id, partType: "tool", toolCallId: part.callID })
           }
-          // Handle pending/running tool calls to prevent dangling tool_use blocks
+          // Handle pending/running tool calls to prevent dangling tool_use blocks.
+          // pending 参数尚未形成完整 JSON 时直接丢弃，避免把残缺参数送入下一次模型请求。
+          if (SessionRecovery.isIncompletePendingTool(part)) continue
           // Anthropic/Claude APIs require every tool_use to have a corresponding tool_result
-          if (part.state.status === "pending" || part.state.status === "running")
+          if (part.state.status === "pending" || part.state.status === "running") {
             assistantMessage.parts.push({
               type: ("tool-" + part.tool) as `tool-${string}`,
               state: "output-error",
               toolCallId: part.callID,
               input: part.state.input,
-              errorText: "[Tool execution was interrupted]",
+              errorText: part.state.status === "running" ? UNKNOWN_TOOL_RESULT : "[Tool execution was interrupted]",
               ...(part.metadata?.providerExecuted ? { providerExecuted: true } : {}),
               ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
             })
+            origins?.push({ messageID: msg.info.id, partID: part.id, partType: "tool", toolCallId: part.callID })
+          }
         }
         if (part.type === "reasoning") {
           if (differentModel) {
-            if (part.text.trim().length > 0)
+            if (part.text.trim().length > 0) {
               assistantMessage.parts.push({
                 type: "text",
                 text: part.text,
               })
+              origins?.push({ messageID: msg.info.id, partID: part.id, partType: "reasoning" })
+            }
             continue
           }
           assistantMessage.parts.push({
             type: "reasoning",
             text: part.text,
-            providerMetadata: part.metadata?.leadingTextPartID ? undefined : part.metadata,
+            providerMetadata: providerMeta(part.metadata),
           })
+          origins?.push({ messageID: msg.info.id, partID: part.id, partType: "reasoning" })
         }
       }
       if (assistantMessage.parts.length > 0) {
         result.push(assistantMessage)
+        if (diagSources && origins) {
+          diagSources.set(assistantMessage.id, {
+            messageID: msg.info.id,
+            role: "assistant",
+            summary: msg.info.summary === true,
+            differentModel,
+            sourceProviderID: msg.info.providerID,
+            sourceModelID: msg.info.modelID,
+            parts: origins,
+          })
+        }
         // Inject pending media as a user message for providers that don't support
         // media (images, PDFs) in tool results
         if (media.length > 0) {
+          const syntheticID = MessageID.ascending()
           result.push({
-            id: MessageID.ascending(),
+            id: syntheticID,
             role: "user",
             parts: [
               {
@@ -1069,22 +1160,47 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
               })),
             ],
           })
+          if (diagSources) {
+            diagSources.set(syntheticID, {
+              messageID: msg.info.id,
+              role: "user",
+              synthetic: true,
+              syntheticMessageID: syntheticID,
+              differentModel,
+              sourceProviderID: msg.info.providerID,
+              sourceModelID: msg.info.modelID,
+              parts: [
+                { partType: "synthetic", synthetic: true },
+                ...media.map((attachment) => ({
+                  messageID: attachment.messageID,
+                  partID: attachment.id,
+                  partType: "file",
+                  synthetic: true,
+                  mediaType: attachment.mime,
+                })),
+              ],
+            })
+          }
         }
       }
     }
   }
 
   const tools = Object.fromEntries(Array.from(toolNames).map((toolName) => [toolName, { toModelOutput }]))
+  const uiMessages = result.filter((msg) => msg.parts.some((part) => part.type !== "step-start"))
+  const bindings = diag && diagSources ? ModelMessageDiagnostics.buildBindings(uiMessages, diagSources) : undefined
 
-  return yield* Effect.promise(() =>
+  const converted = yield* Effect.promise(() =>
     convertToModelMessages(
-      result.filter((msg) => msg.parts.some((part) => part.type !== "step-start")),
+      uiMessages,
       {
         //@ts-expect-error (convertToModelMessages expects a ToolSet but only actually needs tools[name]?.toModelOutput)
         tools,
       },
     ),
   )
+  if (bindings) ModelMessageDiagnostics.attachProvenance(converted, bindings)
+  return converted
 })
 
 export function toModelMessages(
@@ -1145,6 +1261,151 @@ export function page(input: { sessionID: SessionID; limit: number; before?: stri
     more,
     cursor: more && tail ? cursor.encode({ id: tail.id, time: tail.time_created }) : undefined,
   }
+}
+
+// ---------------------------------------------------------------------------
+// 记忆提取专用:有界 keyset 读取(不改变 page/stream 语义)
+// - after 游标:按 (time_created, id) 升序取游标之后的消息
+// - 无 after:取最近 limit 条(降序取回后反转),用于首次/游标丢失的有界回填
+// - textOnlyParts:在 SQL 层只投影 text 类型 Part,工具输出/附件不进入内存
+// 两者都只读 limit + 1 条判断余量,工作量与新增消息相关、与历史总长度无关
+// ---------------------------------------------------------------------------
+// 复合列范围比较 (time_created, id) > (?, ?):SQLite 可直接用复合索引
+// message_session_time_created_id_idx 做区间定位(SEARCH ... (time_created,id)>(?,?));
+// 旧写法 time_created > ? OR (time_created = ? AND id > ?) 只能命中 session_id 前缀,
+// 会扫描该会话全部索引项再过滤。语义同为「时间戳在前,同时间戳按 id 升序」。
+const newer = (row: { id: string; time: number }) =>
+  sql`(${MessageTable.time_created}, ${MessageTable.id}) > (${row.time}, ${row.id})`
+
+function hydrateTextOnly(rows: (typeof MessageTable.$inferSelect)[]) {
+  const ids = rows.map((row) => row.id)
+  const partByMessage = new Map<string, Part[]>()
+  if (ids.length > 0) {
+    const partRows = Database.use((db) =>
+      db
+        .select()
+        .from(PartTable)
+        .where(and(inArray(PartTable.message_id, ids), sql`json_extract(${PartTable.data}, '$.type') = 'text'`))
+        .orderBy(PartTable.message_id, PartTable.id)
+        .all(),
+    )
+    for (const row of partRows) {
+      const next = part(row)
+      const list = partByMessage.get(row.message_id)
+      if (list) list.push(next)
+      else partByMessage.set(row.message_id, [next])
+    }
+  }
+  return rows.map((row) => ({ info: info(row), parts: partByMessage.get(row.id) ?? [] }))
+}
+
+// 测试/诊断用:返回 readWindow 实际 SQL 的 EXPLAIN QUERY PLAN 明细
+function windowClause(input: { sessionID: SessionID; after?: { id: string; time: number } }) {
+  const where = input.after
+    ? and(eq(MessageTable.session_id, input.sessionID), newer(input.after))
+    : eq(MessageTable.session_id, input.sessionID)
+  const order = input.after
+    ? [asc(MessageTable.time_created), asc(MessageTable.id)]
+    : [desc(MessageTable.time_created), desc(MessageTable.id)]
+  return { where, order }
+}
+
+// 测试/诊断用:返回 readWindow 实际 SQL 的 EXPLAIN QUERY PLAN 明细
+export function explainReadWindow(input: {
+  sessionID: SessionID
+  after?: { id: string; time: number }
+  limit: number
+}): string[] {
+  const { where, order } = windowClause(input)
+  const built = Database.use((db) =>
+    db
+      .select()
+      .from(MessageTable)
+      .where(where)
+      .orderBy(...order)
+      .limit(input.limit + 1)
+      .toSQL(),
+  )
+  const rows = Database.Client()
+    .$client.query(`EXPLAIN QUERY PLAN ${built.sql}`)
+    .all(...(built.params as Array<string | number | null>)) as Array<{ detail: string }>
+  return rows.map((row) => row.detail)
+}
+
+export function readWindow(input: {
+  sessionID: SessionID
+  after?: { id: string; time: number }
+  limit: number
+  textOnlyParts?: boolean
+}): { items: WithParts[]; more: boolean } {
+  const { where, order } = windowClause(input)
+  const rows = Database.use((db) =>
+    db
+      .select()
+      .from(MessageTable)
+      .where(where)
+      .orderBy(...order)
+      .limit(input.limit + 1)
+      .all(),
+  )
+  const more = rows.length > input.limit
+  const slice = more ? rows.slice(0, input.limit) : rows.slice()
+  if (!input.after) slice.reverse()
+  return { items: input.textOnlyParts ? hydrateTextOnly(slice) : hydrate(slice), more }
+}
+
+// 旧游标(裸 messageID)→ keyset 排序键;消息已删除 → undefined(调用方按有界回填处理)
+export function locateMessage(input: { sessionID: SessionID; messageID: string }) {
+  const row = Database.use((db) =>
+    db
+      .select({ id: MessageTable.id, time: MessageTable.time_created })
+      .from(MessageTable)
+      .where(and(eq(MessageTable.session_id, input.sessionID), eq(MessageTable.id, input.messageID as MessageID)))
+      .get(),
+  )
+  return row ? { id: row.id as string, time: row.time } : undefined
+}
+
+// 最后一条用户消息(有界单条查询,不物化历史);提取模型回退选择用
+export function latestUserMessage(sessionID: SessionID): Info | undefined {
+  const row = Database.use((db) =>
+    db
+      .select()
+      .from(MessageTable)
+      .where(and(eq(MessageTable.session_id, sessionID), sql`json_extract(${MessageTable.data}, '$.role') = 'user'`))
+      .orderBy(desc(MessageTable.time_created), desc(MessageTable.id))
+      .limit(1)
+      .get(),
+  )
+  return row ? info(row) : undefined
+}
+
+// 最新一条 assistant 消息(有界单条查询,不物化历史)。记忆提取在 Auto 路由下
+// 需要「会话实际在用的模型」:有界窗口可能停在游标后较早位置,窗口里取不到最新一轮
+export function latestAssistantMessage(sessionID: SessionID): Info | undefined {
+  const row = Database.use((db) =>
+    db
+      .select()
+      .from(MessageTable)
+      .where(and(eq(MessageTable.session_id, sessionID), sql`json_extract(${MessageTable.data}, '$.role') = 'assistant'`))
+      .orderBy(desc(MessageTable.time_created), desc(MessageTable.id))
+      .limit(1)
+      .get(),
+  )
+  return row ? info(row) : undefined
+}
+
+// 会话内消息条数的有界探测(最多读 limit 条),用于「会话是否已有对话」判断
+export function countUpTo(sessionID: SessionID, limit: number) {
+  return Database.use(
+    (db) =>
+      db
+        .select({ id: MessageTable.id })
+        .from(MessageTable)
+        .where(eq(MessageTable.session_id, sessionID))
+        .limit(limit)
+        .all().length,
+  )
 }
 
 export function* stream(sessionID: SessionID) {
@@ -1316,6 +1577,24 @@ export function fromError(
         },
         { cause: e },
       ).toObject()
+    case ProviderError.isCancelled(e):
+      return new AbortedError(
+        { message: e instanceof Error ? e.message : "Aborted" },
+        { cause: e },
+      ).toObject()
+    case e instanceof Error && e.name === "ModelRoutingLocalInterruption":
+      return new LocalInterruptionError(
+        {
+          message: errorMessage(e),
+          reason: "reason" in e && typeof e.reason === "string" ? e.reason : undefined,
+        },
+        { cause: e },
+      ).toObject()
+    case ProviderError.isStreamIncomplete(e):
+      return new StreamIncompleteError(
+        { message: "Response stream ended without a finish reason." },
+        { cause: e },
+      ).toObject()
     case APICallError.isInstance(e):
       const parsed = ProviderError.parseAPICallError({
         providerID: ctx.providerID,
@@ -1342,6 +1621,17 @@ export function fromError(
         },
         { cause: e },
       ).toObject()
+    case ProviderError.isResponseProcessingFailure(e): {
+      const failure = ProviderError.responseProcessingFailure(e)!
+      return new APIError(
+        {
+          message: ProviderError.responseFailureUserMessage(e),
+          isRetryable: ProviderError.isResponseFailureRecoverable(failure.category),
+          metadata: ProviderError.responseFailureMetadata(e),
+        },
+        { cause: e },
+      ).toObject()
+    }
     case e instanceof Error:
       return new NamedError.Unknown({ message: errorMessage(e) }, { cause: e }).toObject()
     default:

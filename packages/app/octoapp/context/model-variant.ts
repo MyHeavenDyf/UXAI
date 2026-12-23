@@ -2,6 +2,7 @@ type AgentModel = {
   providerID: string
   modelID: string
   candidates?: string[]
+  autoCandidates?: string[]
 }
 
 type Agent = {
@@ -57,6 +58,19 @@ export function getModelRequest(selection: (AgentModel & { variant?: string }) |
         }
       : undefined,
     variant: selection?.variant,
+    ...(selection?.autoCandidates !== undefined ? { autoCandidates: selection.autoCandidates } : {}),
+  }
+}
+
+export function getCommandRequest(request: ReturnType<typeof getModelRequest>) {
+  const model = request.model
+  return {
+    model: model ? `${model.providerID}/${model.modelID}` : undefined,
+    variant: request.variant,
+    ...(model?.providerID === "auto" && model.modelID === "auto" && model.candidates !== undefined
+      ? { candidates: model.candidates }
+      : {}),
+    ...(request.autoCandidates !== undefined ? { autoCandidates: request.autoCandidates } : {}),
   }
 }
 

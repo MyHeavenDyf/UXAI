@@ -5,6 +5,12 @@ import type { SpeedConfig } from "./speed"
  * `config.model_status` (see `src/config/model-status.ts`) and hard-disabled
  * through `Flag.OCTO_DISABLE_MODEL_STATUS`.
  */
+/** Independent real-inference timeout avoidance windows (consecutive failures 1/2/3+). */
+export const INFERENCE_TIMEOUT_COOLDOWNS_MS = [60_000, 180_000, 300_000] as const
+
+/** Expiry window for an inference-timeout record after its last observed failure. */
+export const INFERENCE_TIMEOUT_EXPIRE_MS = 15 * 60_000
+
 export const DEFAULTS = {
   /** Automatic provider health probe interval. */
   intervalMs: 60_000,

@@ -12,7 +12,13 @@ import {
   MIN_TPS_OUTPUT_TOKENS,
 } from "./speed"
 import { compute, signature, type ComputedStatus, type DefinitiveFlag, type HealthState } from "./engine"
-import { ModelStatusConfig, type Config, type Overrides } from "./config"
+import {
+  ModelStatusConfig,
+  INFERENCE_TIMEOUT_COOLDOWNS_MS,
+  INFERENCE_TIMEOUT_EXPIRE_MS,
+  type Config,
+  type Overrides,
+} from "./config"
 import { Event, type ModelStatus } from "./schema"
 import { ModelStatusClassify } from "./classify"
 import { Redact } from "./redact"
@@ -26,11 +32,55 @@ export interface ModelRef {
   modelKey: string
 }
 
+export interface InferenceTrial {
+  token: symbol
+  failureSeq: number
+  scope?: string
+}
+
+export interface InferenceFailureRecord {
+  /** Consecutive real-inference timeouts, capped at 3. */
+  failureCount: number
+  /** Monotonic time of the most recent real-inference timeout. */
+  failedAtMono: number
+  /** Monotonic time until which new Auto requests avoid this model. */
+  cooldownUntilMono: number
+  /** Stable integer wall-clock deadline for status/UI/protocol use. */
+  cooldownUntilWall: number
+  /** Monotonic natural expiry for the whole record. */
+  expiresAtMono: number
+  /** Monotonic sequence of the latest failure, used to reject late successes. */
+  lastFailureSeq: number
+  /** Single-flight recovery verification owned by one request. */
+  trial?: InferenceTrial
+}
+
+export interface RoutingLease {
+  trialToken?: symbol
+  release: (failed?: boolean) => void
+}
+
+export interface InferenceFailureView {
+  failureCount: number
+  failedAtMono: number
+  cooldownUntilMono: number
+  expiresAtMono: number
+  lastFailureSeq: number
+  trialInFlight: boolean
+  cooldownActive: boolean
+  pendingVerification: boolean
+  cooldownRemainingMs: number
+  /** Wall-clock absolute cooldown deadline for status display. */
+  retryAfter?: number
+}
+
 export interface State {
   directory: string
   ctx: InstanceContext
   /** Per-model health (probe + real call observations). */
   health: Map<string, HealthState>
+  /** Independent real-inference timeout records; provider probes never clear these. */
+  inferenceFailures: Map<string, InferenceFailureRecord>
   definitive: Map<string, DefinitiveFlag>
   models: Map<string, ModelRef>
   statuses: Map<string, ModelStatus>
@@ -53,6 +103,7 @@ let globalOverrides: Overrides | undefined
 let disposerRegistered = false
 let generationCounter = 0
 let sequenceCounter = 0
+let inferenceFailureSeq = 0
 let clientListenerRegistered = false
 let sweepTimer: ReturnType<typeof setInterval> | undefined
 
@@ -138,6 +189,8 @@ const clientTracker = new RequestTracker()
  * weaker one; a weaker one never overwrites a definitive one.
  */
 const failedRequests = new Map<string, Map<string, "definitive" | "other">>()
+/** Logical request + model pairs that already contributed one inference timeout. */
+const inferenceTimeoutRequests = new Map<string, Set<string>>()
 const disableListeners = new Set<(directory: string) => void>()
 
 function overridesFor(directory: string): Overrides | undefined {
@@ -172,6 +225,11 @@ export function nextGeneration(): number {
   return ++generationCounter
 }
 
+/** Current minimum health generation; older probe results are ignored. */
+export function healthGeneration(ctx?: InstanceContext): number {
+  return state(ctx)?.minimumGeneration ?? 0
+}
+
 function currentContext(): InstanceContext | undefined {
   try {
     return Instance.current
@@ -185,6 +243,7 @@ function create(ctx: InstanceContext): State {
     directory: ctx.directory,
     ctx,
     health: new Map(),
+    inferenceFailures: new Map(),
     definitive: new Map(),
     models: new Map(),
     statuses: new Map(),
@@ -200,6 +259,7 @@ function dispose(directory: string): void {
   const state = states.get(directory)
   if (state) {
     state.health.clear()
+    state.inferenceFailures.clear()
     state.definitive.clear()
     state.models.clear()
     state.statuses.clear()
@@ -250,10 +310,19 @@ function ensureSweepTimer(): void {
     const maxAge = Math.max(0, ...[...states.values()].map((state) => state.config.maxRequestAgeMs))
     const removed = clientTracker.sweep(Date.now(), maxAge || ModelStatusConfig.DEFAULTS.maxRequestAgeMs)
     if (removed.length) {
-      for (const requestID of removed) failedRequests.delete(requestID)
+      for (const requestID of removed) {
+        failedRequests.delete(requestID)
+        inferenceTimeoutRequests.delete(requestID)
+      }
       log.warn("dropped stale tracked requests", { count: removed.length, requestIDs: removed })
     }
-    for (const state of states.values()) recompute(state)
+    for (const state of states.values()) {
+      const nowMono = performance.now()
+      for (const [key, record] of [...state.inferenceFailures]) {
+        if (nowMono >= record.expiresAtMono) state.inferenceFailures.delete(key)
+      }
+      recompute(state)
+    }
   }, ModelStatusConfig.DEFAULTS.sweepMs)
   sweepTimer.unref?.()
 }
@@ -324,6 +393,7 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
       definitive: state.definitive.get(modelKey),
       checking: state.checking.has(modelKey),
       speed: speedInput(state, modelKey, nowMono),
+      inference: inferenceView(state, modelKey, nowMono),
       inflightWaitMs: clientTracker.pendingWait(modelKey, nowMono),
       inflightSlowMs: state.config.inflightSlowMs,
       now,
@@ -508,7 +578,7 @@ function applyHealth(state: State, modelKey: string, next: HealthState, options?
   return true
 }
 
-function healthBase(state: State, modelKey: string, now: number): HealthState {
+function healthBase(state: State, modelKey: string, now: number, generation = nextGeneration()): HealthState {
   const previous = state.health.get(modelKey)
   return {
     providerInstanceId: ModelKey.providerInstanceId(ModelKey.parse(modelKey)?.providerID ?? ""),
@@ -517,7 +587,7 @@ function healthBase(state: State, modelKey: string, now: number): HealthState {
     checkedAtMono: performance.now(),
     consecutiveFailures: previous?.consecutiveFailures ?? 0,
     source: previous?.source ?? "provider_api",
-    generation: nextGeneration(),
+    generation,
   }
 }
 
@@ -527,20 +597,32 @@ function recordFailure(
   modelID: string,
   classification: ModelStatusClassify.Classification,
   message: string,
+  generation?: number,
 ): void {
   const now = Date.now()
   const modelKey = ModelKey.make(providerID, modelID)
+  if (classification.kind === "client_stream" || classification.kind === "sdk_error") return
 
   if (classification.kind === "definitive") {
     if (classification.scope === "model") {
-      state.definitive.set(modelKey, { reasonCode: classification.reasonCode as never, at: now })
+      const previous = state.definitive.get(modelKey)
+      const stale =
+        generation !== undefined &&
+        ((previous?.generation !== undefined && generation < previous.generation) ||
+          (state.health.get(modelKey)?.generation ?? 0) > generation)
+      if (stale) return
+      state.definitive.set(modelKey, {
+        reasonCode: classification.reasonCode as never,
+        at: now,
+        generation,
+      })
       recompute(state, [modelKey])
       return
     }
     // account level: every model of this provider instance in this directory
     for (const key of keysOfProvider(state, providerID)) {
       applyHealth(state, key, {
-        ...healthBase(state, key, now),
+        ...healthBase(state, key, now, generation),
         status: "unavailable",
         errorCode: classification.reasonCode,
         errorMessage: message,
@@ -549,7 +631,7 @@ function recordFailure(
     return
   }
 
-  const base = healthBase(state, modelKey, now)
+  const base = healthBase(state, modelKey, now, generation)
   if (classification.kind === "network") {
     applyHealth(state, modelKey, { ...base, status: "unknown", errorCode: "NETWORK_ERROR", errorMessage: message })
     return
@@ -566,6 +648,23 @@ function recordFailure(
   }
   if (classification.kind === "busy") {
     applyHealth(state, modelKey, { ...base, status: "degraded", errorCode: "PROVIDER_BUSY", errorMessage: message })
+    return
+  }
+  if (classification.kind === "stream_incomplete" || classification.kind === "empty_response") {
+    const failures = base.consecutiveFailures + 1
+    const status =
+      failures >= state.config.unavailableThreshold
+        ? "unavailable"
+        : failures >= state.config.degradedThreshold
+          ? "degraded"
+          : "unknown"
+    applyHealth(state, modelKey, {
+      ...base,
+      status,
+      consecutiveFailures: failures,
+      errorCode: classification.kind === "empty_response" ? "PROVIDER_ERROR_TRANSIENT" : "STREAM_INCOMPLETE",
+      errorMessage: message,
+    })
     return
   }
   if (classification.kind === "unknown") {
@@ -590,17 +689,138 @@ function recordFailure(
   })
 }
 
-function recordSuccess(state: State, providerID: string, modelID: string): void {
+function inferenceView(state: State, modelKey: string, nowMono: number): InferenceFailureView | undefined {
+  const record = state.inferenceFailures.get(modelKey)
+  if (!record || nowMono >= record.expiresAtMono) return undefined
+  const cooldownActive = nowMono < record.cooldownUntilMono
+  const remaining = Math.max(0, record.cooldownUntilMono - nowMono)
+  return {
+    failureCount: record.failureCount,
+    failedAtMono: record.failedAtMono,
+    cooldownUntilMono: record.cooldownUntilMono,
+    expiresAtMono: record.expiresAtMono,
+    lastFailureSeq: record.lastFailureSeq,
+    trialInFlight: record.trial !== undefined,
+    cooldownActive,
+    pendingVerification: !cooldownActive,
+    cooldownRemainingMs: remaining,
+    ...(cooldownActive ? { retryAfter: record.cooldownUntilWall } : {}),
+  }
+}
+
+/**
+ * Record one real-inference timeout for a model in the current directory scope.
+ * Provider list probes and ordinary request successes never clear this record;
+ * only a later trusted primary inference success or scope expiry does.
+ */
+export function recordInferenceTimeout(
+  modelKey: string,
+  requestID?: string,
+  ctx?: InstanceContext,
+): InferenceFailureRecord | undefined {
+  const current = state(ctx)
+  if (!current) return undefined
+  if (requestID) {
+    const seen = inferenceTimeoutRequests.get(requestID)
+    if (seen?.has(modelKey)) return current.inferenceFailures.get(modelKey)
+    if (seen) seen.add(modelKey)
+    else inferenceTimeoutRequests.set(requestID, new Set([modelKey]))
+  }
+  const nowMono = performance.now()
+  const nowWall = Date.now()
+  const previous = current.inferenceFailures.get(modelKey)
+  const active = previous && nowMono < previous.expiresAtMono ? previous : undefined
+  const failureCount = Math.min(3, (active?.failureCount ?? 0) + 1)
+  const cooldownMs = INFERENCE_TIMEOUT_COOLDOWNS_MS[Math.min(failureCount, 3) - 1] ?? INFERENCE_TIMEOUT_COOLDOWNS_MS[2]
+  const record: InferenceFailureRecord = {
+    failureCount,
+    failedAtMono: nowMono,
+    cooldownUntilMono: Math.max(active?.cooldownUntilMono ?? 0, nowMono + cooldownMs),
+    cooldownUntilWall: Math.max(0, Math.trunc(Math.max(active?.cooldownUntilWall ?? 0, nowWall + cooldownMs))),
+    expiresAtMono: nowMono + INFERENCE_TIMEOUT_EXPIRE_MS,
+    lastFailureSeq: ++inferenceFailureSeq,
+  }
+  current.inferenceFailures.set(modelKey, record)
+  log.info("model-inference-timeout", {
+    modelKey,
+    failureCount,
+    cooldownMs,
+    cooldownUntilWall: record.cooldownUntilWall,
+    cooldownUntilMono: record.cooldownUntilMono,
+    expiresAtMono: record.expiresAtMono,
+  })
+  recompute(current, [modelKey])
+  return record
+}
+
+export function inferenceFailure(modelKey: string, ctx?: InstanceContext): InferenceFailureRecord | undefined {
+  const current = state(ctx)
+  if (!current) return undefined
+  const record = current.inferenceFailures.get(modelKey)
+  if (!record || performance.now() >= record.expiresAtMono) return undefined
+  return record
+}
+
+export function clearInferenceFailures(ctx?: InstanceContext): void {
+  const current = state(ctx)
+  if (!current) return
+  if (!current.inferenceFailures.size) return
+  current.inferenceFailures.clear()
+  recompute(current)
+}
+
+/** True only while a real inference cooldown is still active for this model. */
+export function inferenceCooldownActive(key: string, ctx?: InstanceContext): boolean {
+  const current = state(ctx)
+  if (!current) return false
+  const record = current.inferenceFailures.get(key)
+  if (!record) return false
+  const now = performance.now()
+  return now < record.expiresAtMono && now < record.cooldownUntilMono
+}
+
+/** Validate that a request still owns the current recovery trial for this model/scope. */
+export function routingTrialValid(
+  key: string,
+  token: symbol,
+  ctx?: InstanceContext,
+  scope?: string,
+): boolean {
+  const current = state(ctx)
+  if (!current) return false
+  const record = current.inferenceFailures.get(key)
+  if (!record) return false
+  const now = performance.now()
+  if (now >= record.expiresAtMono || now < record.cooldownUntilMono) return false
+  if (!record.trial || record.trial.token !== token) return false
+  if (record.trial.failureSeq !== record.lastFailureSeq) return false
+  if (scope !== undefined && record.trial.scope !== scope) return false
+  return true
+}
+
+/** Release logical-request dedupe bookkeeping when the whole Auto stream ends. */
+export function releaseInferenceRequest(requestID: string): void {
+  inferenceTimeoutRequests.delete(requestID)
+}
+
+function recordSuccess(state: State, providerID: string, modelID: string, generation?: number): void {
   const modelKey = ModelKey.make(providerID, modelID)
-  const hadDefinitive = state.definitive.delete(modelKey)
+  const definitive = state.definitive.get(modelKey)
+  const clearsDefinitive =
+    definitive !== undefined &&
+    (generation === undefined || definitive.generation === undefined || definitive.generation <= generation)
+  if (clearsDefinitive) state.definitive.delete(modelKey)
   const now = Date.now()
   const applied = applyHealth(state, modelKey, {
-    ...healthBase(state, modelKey, now),
+    ...healthBase(state, modelKey, now, generation),
     status: "healthy",
     consecutiveFailures: 0,
     source: "inference",
   })
-  if (!applied && hadDefinitive) recompute(state, [modelKey])
+  if (!applied && clearsDefinitive && definitive !== undefined) {
+    state.definitive.set(modelKey, definitive)
+    recompute(state, [modelKey])
+  }
 }
 
 // ---------------------------------------------------------------- tracking
@@ -643,7 +863,10 @@ export const track = {
   ): void {
     const current = state(ctx)
     if (!current) return
-    clientTracker.begin({ ...input, directory: current.directory }).healthGeneration = current.minimumGeneration ?? 0
+    const entry = clientTracker.begin({ ...input, directory: current.directory })
+    entry.healthGeneration = current.minimumGeneration ?? 0
+    entry.observationGeneration = nextGeneration()
+    entry.inferenceSeqAtStart = inferenceFailureSeq
     log.debug("model-request:start", {
       requestID: input.requestID,
       providerId: input.providerID,
@@ -657,6 +880,10 @@ export const track = {
   },
   tool(requestID: string): void {
     clientTracker.usedTool(requestID)
+  },
+  /** Real non-empty model progress used for recovery trust, separate from speed TTFT. */
+  progress(requestID: string): void {
+    clientTracker.progress(requestID)
   },
   firstToken(requestID: string, latencyMs: number, ctx?: InstanceContext): void {
     if (!state(ctx)) return
@@ -685,6 +912,7 @@ export const track = {
     const extracted = ModelStatusClassify.extract(error)
     const classification = ModelStatusClassify.classify(extracted)
     if (classification.kind === "ignore") return
+    if (classification.kind === "client_stream" || classification.kind === "sdk_error") return
     const observed = failedRequests.get(requestID)?.get(entry.modelKey)
     const definitive = classification.kind === "definitive"
     if (observed === "definitive") return
@@ -704,7 +932,14 @@ export const track = {
       modelId: entry.modelID,
       reasonCode: classification.reasonCode,
     })
-    recordFailure(current, entry.providerID, entry.modelID, classification, Redact.text(extracted.message) ?? "")
+    recordFailure(
+      current,
+      entry.providerID,
+      entry.modelID,
+      classification,
+      Redact.text(extracted.message) ?? "",
+      entry.observationGeneration,
+    )
   },
   /** Terminal state for a logical request. Idempotent. */
   end(
@@ -715,6 +950,7 @@ export const track = {
   ): void {
     const current = state(ctx)
     failedRequests.delete(requestID)
+    inferenceTimeoutRequests.delete(requestID)
     if (!current) {
       clientTracker.end(requestID)
       return
@@ -728,8 +964,21 @@ export const track = {
     })
     if (outcome !== "success" || !entry) return
     if ((entry.healthGeneration ?? 0) < (current.minimumGeneration ?? 0)) return
-    recordSuccess(current, entry.providerID, entry.modelID)
+    recordSuccess(current, entry.providerID, entry.modelID, entry.observationGeneration)
     recordSpeedSample(current, entry, metrics)
+    if (entry.kind === "primary" && entry.recoveryProgress === true) {
+      const record = current.inferenceFailures.get(entry.modelKey)
+      if (record && record.lastFailureSeq <= (entry.inferenceSeqAtStart ?? -1)) {
+        current.inferenceFailures.delete(entry.modelKey)
+        log.info("model-inference-recovered", {
+          requestID,
+          providerId: entry.providerID,
+          modelId: entry.modelID,
+          source: "primary-inference",
+        })
+        recompute(current, [entry.modelKey])
+      }
+    }
   },
 }
 
@@ -856,7 +1105,9 @@ export function routingSnapshot(modelKey: string, ctx?: InstanceContext, kind: "
     now - (health.checkedAtMono ?? health.checkedAt) <= (current?.config.ttlMs ?? 0)
   const availability = localSlowReason && healthy ? "available" : (status?.availability ?? "unknown")
   const reasonCode = localSlowReason && healthy ? "IDLE" : status?.reasonCode
+  const inference = current ? inferenceView(current, modelKey, now) : undefined
   return {
+    ...(inference ? { inference } : {}),
     availability,
     reasonCode,
     healthConfidence: status?.healthConfidence ?? "low",
@@ -894,16 +1145,59 @@ export function routingEligible(key: string, ctx?: InstanceContext) {
   return (current.routingCooldown?.get(key) ?? 0) <= performance.now()
 }
 
-export function acquireRouting(key: string, ctx?: InstanceContext) {
+export function acquireRouting(
+  key: string,
+  ctx?: InstanceContext,
+  options?: { ignoreInference?: boolean; scope?: string },
+): RoutingLease | undefined {
   if (!routingEligible(key, ctx)) return
   const current = state(ctx)!
+  const now = performance.now()
+  const record = current.inferenceFailures.get(key)
+  const active = record && now < record.expiresAtMono ? record : undefined
+  const cooldown = active && now < active.cooldownUntilMono
+  const pending = active && now >= active.cooldownUntilMono
+  if (!options?.ignoreInference && active) {
+    if (cooldown) return
+    if (pending && active.trial) return
+  }
+  const trial = !options?.ignoreInference && pending && !active?.trial
+  const trialToken = trial ? Symbol("inference-trial") : undefined
+  const trialSeq = trial ? active?.lastFailureSeq : undefined
+  if (trial && active && trialToken !== undefined) {
+    active.trial = { token: trialToken, failureSeq: active.lastFailureSeq, scope: options?.scope }
+    recompute(current, [key])
+  }
   let released = false
-  return (failed = false) => {
-    if (released) return
-    released = true
-    if (!failed) return
-    current.routingCooldown ??= new Map()
-    current.routingCooldown.set(key, performance.now() + 15_000)
+  let failureApplied = false
+  return {
+    trialToken,
+    release: (failed = false) => {
+      const currentRecord = current.inferenceFailures.get(key)
+      const unchanged =
+        active === undefined
+          ? currentRecord === undefined
+          : currentRecord === active &&
+            (trialSeq === undefined || currentRecord.lastFailureSeq === trialSeq)
+      if (!released) {
+        released = true
+        if (trial && active && unchanged && active.trial?.token === trialToken) {
+          active.trial = undefined
+          recompute(current, [key])
+        }
+      }
+      if (!failed || failureApplied) return
+      failureApplied = true
+      const newerTrial = currentRecord?.trial !== undefined && currentRecord.trial.token !== trialToken
+      if (
+        !unchanged ||
+        newerTrial ||
+        (currentRecord !== undefined && performance.now() < currentRecord.cooldownUntilMono)
+      )
+        return
+      current.routingCooldown ??= new Map()
+      current.routingCooldown.set(key, performance.now() + 15_000)
+    },
   }
 }
 
@@ -925,6 +1219,42 @@ export function invalidateHealth(ctx?: InstanceContext): void {
   current.definitive.clear()
   current.checking.clear()
   recompute(current)
+  publishSnapshot(current, "config-changed")
+}
+
+/** Drop only the health/speed caches of the providers whose catalog entry changed. */
+export function invalidateProviders(providerIDs: Iterable<string>, ctx?: InstanceContext): void {
+  const current = state(ctx)
+  if (!current) return
+  const affected = new Set(providerIDs)
+  if (!affected.size) return
+  const baseKey = (key: string) => key.split("\0")[0] ?? key
+  const matches = (key: string) => {
+    const parsed = ModelKey.parse(baseKey(key))
+    return parsed !== undefined && affected.has(parsed.providerID)
+  }
+  const touched = new Set<string>()
+  const deleteFrom = <T>(map: Map<string, T>) => {
+    for (const key of [...map.keys()]) {
+      if (!matches(key)) continue
+      touched.add(baseKey(key))
+      map.delete(key)
+    }
+  }
+  deleteFrom(current.health)
+  deleteFrom(current.inferenceFailures)
+  deleteFrom(current.definitive)
+  deleteFrom(current.speed)
+  deleteFrom(current.routingSpeed)
+  deleteFrom(current.probeSpeed)
+  for (const key of [...current.checking]) {
+    if (!matches(key)) continue
+    touched.add(key)
+    current.checking.delete(key)
+  }
+  if (!touched.size) return
+  current.minimumGeneration = nextGeneration()
+  recompute(current, touched, { publish: false })
   publishSnapshot(current, "config-changed")
 }
 
@@ -955,8 +1285,15 @@ export function sweepNow(): void {
   const maxAge = Math.max(0, ...[...states.values()].map((state) => state.config.maxRequestAgeMs))
   for (const requestID of clientTracker.sweep(Date.now(), maxAge || ModelStatusConfig.DEFAULTS.maxRequestAgeMs)) {
     failedRequests.delete(requestID)
+    inferenceTimeoutRequests.delete(requestID)
   }
-  for (const state of states.values()) recompute(state)
+  for (const state of states.values()) {
+    const nowMono = performance.now()
+    for (const [key, record] of [...state.inferenceFailures]) {
+      if (nowMono >= record.expiresAtMono) state.inferenceFailures.delete(key)
+    }
+    recompute(state)
+  }
 }
 
 /** Test helper: drop state for one directory (or all). */
@@ -967,6 +1304,8 @@ export function reset(directory?: string): void {
     globalOverrides = undefined
     clientTracker.clear()
     failedRequests.clear()
+    inferenceTimeoutRequests.clear()
+    inferenceFailureSeq = 0
     return
   }
   dispose(directory)

@@ -1,3 +1,5 @@
+import { sanitizeErrorText } from "@opencode-ai/core/error-business"
+
 export type ConfigInvalidError = {
   name: "ConfigInvalidError"
   data: {
@@ -25,11 +27,34 @@ function tr(translator: Translator | undefined, key: string, text: string, vars?
   return out
 }
 
+export function readableErrorMessage(message: string) {
+  const stack = message.search(/\n\s+at\s/)
+  return stack === -1 ? message : message.slice(0, stack).trim()
+}
+
+export function extractErrorMessage(error: unknown) {
+  if (error && typeof error === "object" && "data" in error) {
+    const data = (error as { data?: { message?: unknown } }).data
+    if (data && typeof data.message === "string" && data.message) {
+      const message = sanitizeErrorText(readableErrorMessage(data.message))
+      if (message) return message
+    }
+  }
+  if (error instanceof Error && error.message) {
+    const message = sanitizeErrorText(readableErrorMessage(error.message))
+    if (message) return message
+  }
+  if (typeof error === "string" && error) {
+    const message = sanitizeErrorText(readableErrorMessage(error))
+    if (message) return message
+  }
+}
+
 export function formatServerError(error: unknown, translate?: Translator, fallback?: string) {
   if (isConfigInvalidErrorLike(error)) return parseReadableConfigInvalidError(error, translate)
   if (isProviderModelNotFoundErrorLike(error)) return parseReadableProviderModelNotFoundError(error, translate)
-  if (error instanceof Error && error.message) return error.message
-  if (typeof error === "string" && error) return error
+  const message = extractErrorMessage(error)
+  if (message) return message
   if (fallback) return fallback
   return tr(translate, "error.chain.unknown", "Unknown error")
 }

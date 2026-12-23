@@ -1,6 +1,8 @@
 // SPEC-DES-013 §3.3:发起一次 DMG 评审 —— 拍快照 → 建 octo_critic 子会话 → 执行 /DMG预审(不等待)。
 // 编排与界面解耦(依赖注入),便于单测在途保护、切换对话、发起失败等分支;接线在 make/index.tsx。
 
+import { getCommandRequest, getModelRequest } from "@/context/model-variant"
+
 import {
   CRITIC_AGENT,
   CRITIC_SKILL,
@@ -12,7 +14,13 @@ import {
   type CriticSnapshot,
 } from "./critic-review"
 
-export type CriticModelKey = { providerID: string; modelID: string; variant?: string }
+export type CriticModelKey = {
+  providerID: string
+  modelID: string
+  variant?: string
+  candidates?: string[]
+  autoCandidates?: string[]
+}
 
 export type CriticCommandInput = {
   sessionID: string
@@ -21,6 +29,8 @@ export type CriticCommandInput = {
   agent: string
   model: string
   variant?: string
+  candidates?: string[]
+  autoCandidates?: string[]
   parts: Array<{ type: "text"; text: string; synthetic: true; metadata?: Record<string, unknown> }>
 }
 
@@ -64,7 +74,7 @@ export function createCriticLauncher(deps: CriticLaunchDeps) {
 
   async function launch(filePath: string): Promise<CriticLaunchResult> {
     // 同步在途保护:拍快照 + 建会话期间(可能数百毫秒到数秒)会话还不在集合里、不算 busy,
-    // 双击「重新评审」/ 再次点菜单会发起两次,同一秒内还会共用一个快照目录
+    // 双击「重新评审」/ 再次点菜单会发起两次,同一秒内还会共用一个快照与输出目录
     if (launching) {
       deps.log("launch-skipped", { filePath, reason: "launching" })
       return { kind: "skipped", reason: "launching" }
@@ -95,8 +105,7 @@ export function createCriticLauncher(deps: CriticLaunchDeps) {
       deps.log("snapshot", {
         filePath,
         snapshot: snapshot.snapshotFile,
-        copied: snapshot.copied.length,
-        skipped: snapshot.skipped,
+        output: snapshot.outputDir,
       })
       if (deps.currentSessionID() !== sid) {
         deps.log("launch-skipped", { filePath, reason: "switched", sessionID: sid })
@@ -127,7 +136,7 @@ export function createCriticLauncher(deps: CriticLaunchDeps) {
       }
 
       // 3. 执行 /DMG预审(文件夹名别名):SKILL.md 由服务端注入 critic 会话,不经模型判断。
-      //    [Artifact Folder] 指向本次评审的报告目录,报告每次一份;快检输出写进快照目录。
+      //    [Artifact Folder] 指向本次评审的报告目录,报告每次一份;快检输出写进评审输出目录。
       const parts: CriticCommandInput["parts"] = [
         { type: "text", text: criticArtifactFolderPrefix(snapshot.reportDir), synthetic: true },
         { type: "text", text: " ", synthetic: true, metadata: { criticReview: meta } },
@@ -148,14 +157,17 @@ export function createCriticLauncher(deps: CriticLaunchDeps) {
         }
       }
       // 命令请求在这一轮结束时才返回,不等待:评审与主对话并行
+      const commandRequest = getCommandRequest(getModelRequest(modelKey))
       void deps
         .runCommand({
           sessionID: criticID,
           command: CRITIC_SKILL,
           arguments: criticCommandArguments(snapshot),
           agent: CRITIC_AGENT,
-          model: `${modelKey.providerID}/${modelKey.modelID}`,
-          variant: modelKey.variant,
+          model: commandRequest.model ?? `${modelKey.providerID}/${modelKey.modelID}`,
+          variant: commandRequest.variant,
+          ...(commandRequest.candidates !== undefined ? { candidates: commandRequest.candidates } : {}),
+          ...(commandRequest.autoCandidates !== undefined ? { autoCandidates: commandRequest.autoCandidates } : {}),
           parts,
         })
         .then((error) => {

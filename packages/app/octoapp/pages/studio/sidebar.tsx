@@ -17,6 +17,8 @@ import type { ThumbnailMap } from "./session-thumbnail"
 import { StudioSessionThumbnail } from "./studio-session-thumbnail"
 import { resolveStudioThumbnailUrl } from "./studio-media"
 import { boardErrorMessage } from "./board/studio-board-api"
+import { useDialog } from "@opencode-ai/ui/context/dialog"
+import { showStudioGroupDialog } from "./studio-group-dialog"
 
 const PAGE_SIZE = 30
 
@@ -26,18 +28,20 @@ export type StudioSidebarProps = {
   historyActive?: boolean
   onOpenHistory?: () => void
   onOpenAll?: (mode: "conversation" | "board") => void
-  onNewBoard?: () => void
+  onNewBoard?: (groupID?: string) => void
   onNewConversation: () => void
   toggleDrawer?: () => void
   thumbnails?: ThumbnailMap
   thumbnailsLoading?: boolean
   onLoadThumbnails?: (sessions: Session[]) => void
+  onSessionDeleted?: (session: Session) => void
 }
 
 export function studioSidebarPolicy(scope: {
   url: () => string
   directory: () => string
   groupMode?: (id: string) => "conversation" | "board" | undefined
+  onSessionDeleted?: (session: Session) => void
 }) {
   return {
     canMoveSession: (source, target, destination) => {
@@ -52,6 +56,7 @@ export function studioSidebarPolicy(scope: {
     onSessionDeleted: (session) => {
       if (session.agent !== "octo_studio") return
       localStorage.removeItem(`studio.board.backup:${scope.url()}:${session.directory}:${session.id}`)
+      scope.onSessionDeleted?.(session)
     },
   } satisfies Pick<AgentSidebarProps, "canMoveSession" | "retainSessionOnRefresh" | "onSessionDeleted">
 }
@@ -67,6 +72,10 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
   const navigate = useNavigate()
   const location = useLocation()
   const groups = useMakeGroupsContext()
+  const dialog = useDialog()
+  const [selection, setSelection] = createStore({ group: "" })
+  const activeID = () => location.pathname.match(/\/studio\/([^/?]+)/)?.[1]
+  createEffect(on(() => [activeID(), props.directory], () => setSelection("group", ""), { defer: true }))
 
   const fetchSessionPage = async (dir: string, cursor?: string) => {
     const client = globalSDK.createClient({ directory: dir })
@@ -186,10 +195,12 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
         {...studioSidebarPolicy({
           url: () => globalSDK.url,
           directory: () => props.directory,
+          onSessionDeleted: (session) => props.onSessionDeleted?.(session),
           groupMode: (id) => groups?.groups.find((group) => group.id === id)?.studio_mode,
         })}
         studioLayout
-        activeSessionId={() => location.pathname.match(/\/studio\/([^/?]+)/)?.[1]}
+        activeSessionId={() => selection.group ? undefined : activeID()}
+        onSessionClick={() => setSelection("group", "")}
         groups={groups?.groups}
         sessionGroupMapping={groups?.mapping}
         onMoveToGroup={async (session, id) => {
@@ -210,11 +221,9 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
           ids.splice(index < 0 ? ids.length : index + Number(position === "after"), 0, source)
           await groups?.reorderGroupSessions(id, ids)
         }}
-        onCreateGroupForSession={async (session) => {
-          const id = await groups?.addGroup("新分组", session.studio_mode ?? "conversation")
-          if (!id) return
-          await groups?.moveSessionToGroup(session.id, id)
-          groups?.expandGroup(id)
+        onCreateGroupForSession={(session) => {
+          if (!groups) return
+          showStudioGroupDialog({ dialog, groups, mode: session.studio_mode ?? "conversation", sessionID: session.id })
         }}
         loadMoreMode="manual"
         directory={props.directory}
@@ -238,14 +247,19 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
         renderRecent={(api) => (
           <StudioSessionSections
             api={api}
+            activeID={activeID}
+            selectedGroupID={() => selection.group}
+            onSelectGroup={(id) => setSelection("group", id)}
             directory={props.directory}
             sdk={globalSDK}
             groups={groups}
             onOpenAll={props.onOpenAll}
             onNewInGroup={(mode, id) => {
-              if (mode === "board") props.onNewBoard?.()
-              else props.onNewConversation()
-              setPendingGroup("studio", id, props.directory)
+              if (mode === "board") props.onNewBoard?.(id)
+              if (mode === "conversation") {
+                props.onNewConversation()
+                setPendingGroup("studio", id, props.directory)
+              }
               groups?.expandGroup(id)
             }}
           />
@@ -337,6 +351,9 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
 
 export function StudioSessionSections(props: {
   api: RecentSectionApi
+  activeID?: () => string | undefined
+  selectedGroupID?: () => string
+  onSelectGroup?: (id: string) => void
   groups?: ReturnType<typeof useMakeGroupsContext>
   onOpenAll?: (mode: "conversation" | "board") => void
   onNewInGroup?: (mode: "conversation" | "board", groupID: string) => void
@@ -347,6 +364,7 @@ export function StudioSessionSections(props: {
     height: 469,
     split: 230,
     dragging: false,
+    selectedGroup: "",
     conversation: false,
     board: false,
     cursor: undefined as string | undefined,
@@ -357,6 +375,12 @@ export function StudioSessionSections(props: {
   const key = () => `studio.sections:${props.sdk.url}:${props.directory}`
   let container!: HTMLDivElement
   const sessions = () => props.api.allSessions?.() ?? props.api.sessions()
+  const activeID = () => props.activeID ? props.activeID() : props.api.activeID()
+  const selectedGroupID = () => props.selectedGroupID ? props.selectedGroupID() : state.selectedGroup
+  const selectGroup = (id: string) => {
+    setState("selectedGroup", id)
+    props.onSelectGroup?.(id)
+  }
   const minimum = () => Math.min(128, Math.max(30, (state.height - 9) / 2))
   const split = () => Math.max(minimum(), Math.min(state.height - minimum() - 9, state.split))
   onMount(() => {
@@ -375,6 +399,7 @@ export function StudioSessionSections(props: {
           board: localStorage.getItem(`${key()}:board`) === "true",
         }
         setState({
+          selectedGroup: "",
           split: Number(localStorage.getItem(`${key()}:split`)) || 230,
           conversation: saved.conversation === true,
           board: saved.board === true,
@@ -383,6 +408,7 @@ export function StudioSessionSections(props: {
           loaded: false,
           error: "",
         })
+        selectGroup("")
         void loadBoards()
       },
     ),
@@ -421,12 +447,12 @@ export function StudioSessionSections(props: {
     localStorage.setItem(`${key()}:${kind}`, String(state[kind]))
   }
   const activeKey = createMemo(() => {
-    const active = sessions().find((session) => session.id === props.api.activeID())
+    const active = sessions().find((session) => session.id === activeID())
     return active ? `${active.id}:${active.studio_mode ?? "conversation"}` : ""
   })
   createEffect(
     on(activeKey, () => {
-      const active = sessions().find((session) => session.id === props.api.activeID())
+      const active = sessions().find((session) => session.id === activeID())
       if (active) setState(active.studio_mode === "board" ? "board" : "conversation", false)
     }),
   )
@@ -441,7 +467,9 @@ export function StudioSessionSections(props: {
         onToggle={() => toggle("conversation")}
         sessions={sessions().filter((session) => session.studio_mode !== "board")}
         groups={props.groups}
-        activeID={props.api.activeID}
+        activeID={activeID}
+        selectedGroupID={selectedGroupID}
+        onSelectGroup={selectGroup}
         renderList={props.api.renderList}
         onDropGroup={props.api.dropGroup}
         onNewInGroup={props.onNewInGroup}
@@ -512,7 +540,9 @@ export function StudioSessionSections(props: {
         onToggle={() => toggle("board")}
         sessions={sessions().filter((session) => session.studio_mode === "board")}
         groups={props.groups}
-        activeID={props.api.activeID}
+        activeID={activeID}
+        selectedGroupID={selectedGroupID}
+        onSelectGroup={selectGroup}
         renderList={props.api.renderList}
         onDropGroup={props.api.dropGroup}
         onNewInGroup={props.onNewInGroup}

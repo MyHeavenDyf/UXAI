@@ -153,7 +153,17 @@ export function PersonalAssistantRunner() {
     const client = globalSDK.createClient({ directory })
     // 入站 prompt 使用 Make 页选择器当前模型（内存桥）；未命中回落服务端默认
     const promptModel = (model: ModelKey | undefined) =>
-      model ? { model: { providerID: model.providerID, modelID: model.modelID, ...(model.variant ? { variant: model.variant } : {}) } } : {}
+      model
+        ? {
+            model: {
+              providerID: model.providerID,
+              modelID: model.modelID,
+              ...(model.candidates !== undefined ? { candidates: model.candidates } : {}),
+              ...(model.variant ? { variant: model.variant } : {}),
+            },
+            ...(model.autoCandidates !== undefined ? { autoCandidates: model.autoCandidates } : {}),
+          }
+        : {}
     if (isMakeCtxAgent && sessionId) {
       const model = getSessionModel(sessionId)
       trackDispatch("session", !!model)

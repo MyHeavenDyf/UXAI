@@ -1,13 +1,14 @@
 import { expect, spyOn, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
-import { createComponent, createEffect } from "solid-js"
+import { createComponent, createEffect, createSignal } from "solid-js"
 import { createStore } from "solid-js/store"
 import { render } from "solid-js/web"
 import { createOpencodeClient, type Session } from "@opencode-ai/sdk/v2/client"
 import { createGlobalEmitter } from "@solid-primitives/event-bus"
 import type { Event as SDKEvent } from "@opencode-ai/sdk/v2/client"
 import type { AgentSidebarProps, BeforeSectionApi, RecentSectionApi } from "@/components/agent-sidebar"
+import type { MakeGroupsContextValue } from "@/context/make-groups"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -26,7 +27,9 @@ plugin({
     })
   },
 })
-const { StudioSessionSections, studioSidebarPolicy } = await import("./sidebar")
+const { StudioSidebar, StudioSessionSections, studioSidebarPolicy } = await import("./sidebar")
+const groupsContext = await import("@/context/make-groups")
+const { StudioBoardRecent } = await import("./board/studio-board-recent")
 const { AgentSidebar } = await import("@/components/agent-sidebar")
 const sdkContext = await import("@/context/global-sdk")
 const syncContext = await import("@/context/global-sync")
@@ -66,19 +69,24 @@ function sidebarSession(
 async function sidebarHarness(
   options: {
     studio?: boolean
+    fullStudio?: MakeGroupsContextValue
     paginated?: boolean
     sections?: boolean
     customRecent?: boolean
     loadMoreMode?: AgentSidebarProps["loadMoreMode"]
     fetchPinnedSessions?: AgentSidebarProps["fetchPinnedSessions"]
     fetchGroupSessions?: AgentSidebarProps["fetchGroupSessions"]
+    onSessionDeleted?: (session: Session) => void
   } = {},
 ) {
   const url = `http://sidebar-${crypto.randomUUID()}.test`
   const policy: Pick<AgentSidebarProps, "canMoveSession" | "retainSessionOnRefresh" | "onSessionDeleted"> =
-    options.studio ? studioSidebarPolicy({ url: () => url, directory: () => "/test" }) : {}
+    options.studio
+      ? studioSidebarPolicy({ url: () => url, directory: () => "/test", onSessionDeleted: options.onSessionDeleted })
+      : {}
   const events = createGlobalEmitter<{ [key: string]: SDKEvent }>()
   const [server, setServer] = createStore({ rows: [sidebarSession("conversation")], rejectDelete: "" })
+  const [route, setRoute] = createStore({ pathname: options.fullStudio ? "/test/studio/conversation" : "/test" })
   const [child, setChild] = createStore({ deleted: {} as Record<string, boolean>, session_status: {} })
   const calls: (string | undefined)[] = []
   const boardCursors: (string | null)[] = []
@@ -88,7 +96,17 @@ async function sidebarHarness(
   const transport = Object.assign(
     async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init)
+      if (options.fullStudio && request.method === "GET" && new URL(request.url).pathname.startsWith("/session/")) {
+        const id = new URL(request.url).pathname.split("/").at(-1)
+        return Response.json(server.rows.find((session) => session.id === id) ?? sidebarSession("board-1", "board"))
+      }
       if (new URL(request.url).pathname === "/experimental/session") {
+        if (options.fullStudio)
+          return Response.json(
+            new URL(request.url).searchParams.get("studio_mode") === "board"
+              ? [sidebarSession("board-1", "board")]
+              : [...server.rows],
+          )
         const cursor = new URL(request.url).searchParams.get("cursor")
         boardCursors.push(cursor)
         return Response.json([sidebarSession(cursor ? "board-2" : "board-1", "board")], {
@@ -101,9 +119,9 @@ async function sidebarHarness(
       }
       if (request.method === "DELETE") {
         const id = new URL(request.url).pathname.split("/").at(-1)!
-        return id === server.rejectDelete
-          ? Response.json({ message: "删除失败" }, { status: 503 })
-          : Response.json(true)
+        if (id === server.rejectDelete) return Response.json({ message: "删除失败" }, { status: 503 })
+        setServer("rows", (rows) => rows.filter((session) => session.id !== id))
+        return Response.json(true)
       }
       throw new Error(`Unexpected request: ${request.method} ${request.url}`)
     },
@@ -119,6 +137,7 @@ async function sidebarHarness(
       createOpencodeClient({ baseUrl: url, fetch: transport, throwOnError: true, ...options }),
   }
   const spies = [
+    ...(options.fullStudio ? [spyOn(groupsContext, "useMakeGroupsContext").mockReturnValue(options.fullStudio)] : []),
     spyOn(sdkContext, "useGlobalSDK").mockReturnValue(sdk),
     spyOn(syncContext, "useGlobalSync").mockReturnValue({ child: () => [child, setChild] } as unknown as ReturnType<
       typeof syncContext.useGlobalSync
@@ -138,69 +157,73 @@ async function sidebarHarness(
       session: { markViewed: () => {} },
     } as unknown as ReturnType<typeof notificationContext.useNotification>),
     spyOn(dialogContext, "useDialog").mockReturnValue({ active: undefined, show: () => {}, close: () => {} }),
-    spyOn(router, "useNavigate").mockReturnValue(() => {}),
-    spyOn(router, "useLocation").mockReturnValue({ pathname: "/test" } as ReturnType<typeof router.useLocation>),
+    spyOn(router, "useNavigate").mockReturnValue((path) => {
+      if (options.fullStudio && typeof path === "string") setRoute("pathname", path)
+    }),
+    spyOn(router, "useLocation").mockReturnValue(route as ReturnType<typeof router.useLocation>),
     spyOn(tracker, "interaction").mockImplementation(() => {}),
   ]
   const container = document.createElement("div")
   document.body.append(container)
   const unmount = render(
     () =>
-      createComponent(AgentSidebar, {
-        ...policy,
-        directory: "/test",
-        agentFilter: "octo_studio",
-        sectionTitle: "最近",
-        activeSessionId: () => undefined,
-        buildSessionRoute: (session) => `/test/${session.id}`,
-        buildNewRoute: () => "/test",
-        buildDeleteFallback: () => "/test",
-        showProjectInfo: false,
-        showBottomNav: false,
-        inlineBeforeSection: true,
-        loadMoreMode: options.loadMoreMode,
-        showFirstPageEarly: !!options.fetchGroupSessions,
-        fetchPinnedSessions: options.fetchPinnedSessions,
-        fetchGroupSessions: options.fetchGroupSessions,
-        fetchSessions: async () => {
-          calls.push(undefined)
-          return [...server.rows]
-        },
-        fetchSessionPage: options.paginated
-          ? async (_directory, cursor) => {
-              calls.push(cursor)
-              return {
-                sessions: cursor ? [sidebarSession("next")] : [...server.rows],
-                nextCursor: cursor ? undefined : "conversation-page-2",
-              }
-            }
-          : undefined,
-        onSessionDeleted: (session) => {
-          deleted.push(session.id)
-          policy.onSessionDeleted?.(session)
-        },
-        renderLeading: () => document.createElement("span"),
-        beforeSection: (value) => {
-          api.section = value
-          return undefined
-        },
-        renderRecent:
-          options.customRecent === false
-            ? undefined
-            : (value) => {
-                api.recent = value
-                if (options.sections)
-                  return createComponent(StudioSessionSections, { api: value, directory: "/test", sdk })
-                const list = document.createElement("div")
-                createEffect(() => {
-                  list.textContent = value
-                    .sessions()
-                    .map((session) => session.id)
-                    .join(",")
-                })
-                return list
-              },
-      }),
+      options.fullStudio
+        ? createComponent(StudioSidebar, { directory: "/test", routeSlug: "test", onNewConversation: () => {} })
+        : createComponent(AgentSidebar, {
+            ...policy,
+            directory: "/test",
+            agentFilter: "octo_studio",
+            sectionTitle: "最近",
+            activeSessionId: () => undefined,
+            buildSessionRoute: (session) => `/test/${session.id}`,
+            buildNewRoute: () => "/test",
+            buildDeleteFallback: () => "/test",
+            showProjectInfo: false,
+            showBottomNav: false,
+            inlineBeforeSection: true,
+            loadMoreMode: options.loadMoreMode,
+            showFirstPageEarly: !!options.fetchGroupSessions,
+            fetchPinnedSessions: options.fetchPinnedSessions,
+            fetchGroupSessions: options.fetchGroupSessions,
+            fetchSessions: async () => {
+              calls.push(undefined)
+              return [...server.rows]
+            },
+            fetchSessionPage: options.paginated
+              ? async (_directory, cursor) => {
+                  calls.push(cursor)
+                  return {
+                    sessions: cursor ? [sidebarSession("next")] : [...server.rows],
+                    nextCursor: cursor ? undefined : "conversation-page-2",
+                  }
+                }
+              : undefined,
+            onSessionDeleted: (session) => {
+              deleted.push(session.id)
+              policy.onSessionDeleted?.(session)
+            },
+            renderLeading: () => document.createElement("span"),
+            beforeSection: (value) => {
+              api.section = value
+              return undefined
+            },
+            renderRecent:
+              options.customRecent === false
+                ? undefined
+                : (value) => {
+                    api.recent = value
+                    if (options.sections)
+                      return createComponent(StudioSessionSections, { api: value, directory: "/test", sdk })
+                    const list = document.createElement("div")
+                    createEffect(() => {
+                      list.textContent = value
+                        .sessions()
+                        .map((session) => session.id)
+                        .join(",")
+                    })
+                    return list
+                  },
+          }),
     container,
   )
   await Bun.sleep(30)
@@ -209,6 +232,7 @@ async function sidebarHarness(
     api,
     server,
     setServer,
+    setRoute,
     events,
     calls,
     boardCursors,
@@ -223,6 +247,50 @@ async function sidebarHarness(
     },
   }
 }
+
+test("Studio group selection suppresses session highlighting and restores it on click or navigation", async () => {
+  const [expandedGroups, setExpandedGroups] = createSignal(new Set<string>())
+  const groups: MakeGroupsContextValue = {
+    namespace: "studio",
+    groups: [{ id: "board-group", name: "画布分组", studio_mode: "board", created_at: 1 }],
+    mapping: {},
+    expandedGroups,
+    setExpandedGroups,
+    expandGroup: (id) => setExpandedGroups((previous) => new Set([...previous, id])),
+    addGroup: async () => undefined,
+    renameGroup: async () => {},
+    removeGroup: async () => {},
+    moveGroup: async () => {},
+    moveSessionToGroup: async () => {},
+    removeSessionFromGroup: async () => {},
+    clearGroup: () => {},
+    reorderGroupSessions: async () => {},
+    sessionIdsOfGroup: () => [],
+  }
+  const page = await sidebarHarness({ fullStudio: groups })
+  const row = (id: string) => page.container.querySelector<HTMLElement>(`[data-session-id="${id}"]`)!
+  const selected = (id: string) => row(id).classList.contains("bg-[rgba(10,89,247,0.08)]")
+  const group = () => page.container.querySelector<HTMLButtonElement>('[aria-label="画布分组分组"]')!
+  try {
+    expect(selected("conversation")).toBe(true)
+    group().click()
+    expect(group().getAttribute("aria-pressed")).toBe("true")
+    expect(selected("conversation")).toBe(false)
+    // Clicking the current route must clear the group even when the URL stays the same.
+    row("conversation").click()
+    expect(group().getAttribute("aria-pressed")).toBe("false")
+    expect(selected("conversation")).toBe(true)
+    group().click()
+    group().click()
+    expect(group().getAttribute("aria-pressed")).toBe("true")
+    page.setRoute("pathname", "/test/studio/board-1")
+    expect(group().getAttribute("aria-pressed")).toBe("false")
+    expect(selected("board-1")).toBe(true)
+    expect(selected("conversation")).toBe(false)
+  } finally {
+    page.dispose()
+  }
+})
 
 test("Studio renders recent and pinned rows while the group request is pending and keeps them if it fails", async () => {
   const grouped = Promise.withResolvers<Session[]>()
@@ -449,6 +517,76 @@ test("Studio only restricts cross-category recent sorting, leaving pinned and gr
   ).toBe(true)
   expect(policy.canMoveSession(board, { type: "section", section: "recent" }, undefined)).toBe(true)
   expect(policy.canMoveSession(board, { type: "group", groupId: "group" }, undefined)).toBe(true)
+})
+
+test("successful sidebar deletes refresh recent boards without SSE and deduplicate delayed SSE", async () => {
+  const listeners = new Set<(session: Session) => void>()
+  const value = await sidebarHarness({
+    studio: true,
+    onSessionDeleted: (session) => listeners.forEach((listener) => listener(session)),
+  })
+  const boards = ["latest", "second", "third", "fourth"].map((id, index) =>
+    sidebarSession(id, "board", { time: { created: 1, updated: 4 - index } }),
+  )
+  value.setServer("rows", boards)
+  value.api.recent!.append(boards)
+  let loads = 0
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(
+    () =>
+      createComponent(StudioBoardRecent, {
+        scope: `${value.url}:/test`,
+        active: true,
+        subscribeDeleted: (listener) => {
+          listeners.add(listener)
+          const unsubscribe = value.events.on("/test", (event) => {
+            if (event.type === "session.deleted") listener(event.properties.info)
+          })
+          return () => {
+            listeners.delete(listener)
+            unsubscribe()
+          }
+        },
+        load: async () => {
+          loads++
+          return value.server.rows.slice(0, 3)
+        },
+        loadThumbnails: () => {},
+        thumbnails: {},
+        mediaURL: (url) => url,
+        onNew: () => {},
+        onOpen: () => {},
+        onMore: () => {},
+      }),
+    container,
+  )
+  const cards = () => Array.from(container.querySelectorAll(".studio-board-recent-card"), (card) => card.textContent)
+  try {
+    await Bun.sleep(10)
+    expect(cards()).toEqual(["latest", "second"])
+    await value.api.section!.deleteSessions([boards[0]])
+    await Bun.sleep(10)
+    expect(cards()).toEqual(["second", "third"])
+    expect(container.querySelector(".studio-board-recent-more")).not.toBeNull()
+    expect(loads).toBe(2)
+    value.events.emit("/test", {
+      id: crypto.randomUUID(),
+      type: "session.deleted",
+      properties: { sessionID: boards[0].id, info: boards[0] },
+    })
+    await Bun.sleep(10)
+    expect(loads).toBe(2)
+    await value.api.section!.deleteSessions([boards[1]])
+    await Bun.sleep(10)
+    expect(cards()).toEqual(["third", "fourth"])
+    expect(container.querySelector(".studio-board-recent-more")).toBeNull()
+    expect(loads).toBe(3)
+  } finally {
+    dispose()
+    container.remove()
+    value.dispose()
+  }
 })
 
 test("Studio retains boards only in the current directory and clears only the deleted session backup", () => {

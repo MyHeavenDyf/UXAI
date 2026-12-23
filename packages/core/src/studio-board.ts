@@ -190,7 +190,13 @@ export const BOARD_MAX_ZOOM = 30
 export const BoardGroup = z.object({
   id: z.string().min(1),
   title: z.string().trim().min(1).max(BOARD_TITLE_LIMIT),
-  cardIDs: z.array(z.string()).min(1).max(BOARD_CARD_LIMIT),
+  cardIDs: z.array(z.string()).max(BOARD_CARD_LIMIT),
+  bounds: z.object({
+    x: z.number().finite(),
+    y: z.number().finite(),
+    width: z.number().finite().positive(),
+    height: z.number().finite().positive(),
+  }).optional(),
 })
 export const BoardDocument = z.object({
   schemaVersion: z.union([z.literal(1), z.literal(2)]).transform(() => 2 as const),
@@ -260,9 +266,7 @@ export function recoverBoardDraft(remote: BoardDocument, local: BoardDocument): 
     cards,
     viewport: local.viewport,
     draftEdges: [],
-    groups: local.groups
-      .map((group) => ({ ...group, cardIDs: group.cardIDs.filter((id) => cards.some((card) => card.id === id)) }))
-      .filter((group) => group.cardIDs.length),
+    groups: local.groups.map((group) => ({ ...group, cardIDs: group.cardIDs.filter((id) => cards.some((card) => card.id === id)) })),
     canvasCover:
       local.canvasCover && cards.some((card) => card.id === local.canvasCover?.cardID)
         ? local.canvasCover

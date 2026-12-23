@@ -441,7 +441,7 @@ export interface Interface {
   readonly create: (input: {
     sessionID: SessionID
     agent: string
-    model: { providerID: ProviderID; modelID: ModelID; candidates?: string[] }
+    model: { providerID: ProviderID; modelID: ModelID; candidates?: string[]; variant?: string }
     auto: boolean
     overflow?: boolean
     message?: string
@@ -723,13 +723,37 @@ export const layer: Layer.Layer<
 
       const agent = yield* agents.get("compaction")
       const cfg = yield* config.get()
+      const history =
+        compactionPart && input.messages.at(-1)?.info.id === input.parentID
+          ? input.messages.slice(0, -1)
+          : input.messages
+      const prior = completedCompactions(history)
+      const hidden = new Set(prior.flatMap((item) => [item.userIndex, item.assistantIndex]))
+      const previousSummary = prior.at(-1)?.summary
+      const compactable = history.filter((_, index) => !hidden.has(index))
+      // 摘要请求最终只发送纯文本:媒体仅以引用行出现,不能据此要求摘要模型具备视觉能力。
+      // 用最坏情况(全部可压缩历史)加固定提示词估算读入体积,优先保留历史信息;
+      // 真正写入时仍由 conversationWithin 按所选模型的摘要预算继续裁剪。
+      const summarySeen: SerializeSeen = { skills: new Set() }
+      const summaryInputTokens = Token.estimate(
+        buildPrompt({
+          previousSummary,
+          context: [
+            compactable
+              .map((msg) => serialize(msg, "full", summarySeen))
+              .filter(Boolean)
+              .join("\n\n"),
+          ],
+          pending: true,
+        }),
+      )
       const model = ModelRouting.isAuto(userMessage.model)
         ? (yield* ModelRouting.select(provider, cfg, {
             candidates: userMessage.model.candidates,
-            modalities: ModelRouting.modalities(input.messages),
+            modalities: new Set(["text"]) as ModelRouting.Requirements["modalities"],
             tools: false,
-            inputTokens: 0,
-            outputTokens: 1024,
+            inputTokens: summaryInputTokens,
+            outputTokens: SUMMARY_FLOOR_TOKENS,
             variant: userMessage.model.variant,
           }).pipe(Effect.orDie)).model
         : agent.model
@@ -756,14 +780,6 @@ export const layer: Layer.Layer<
           target: target.target,
           available: target.available,
         })
-      const history =
-        compactionPart && input.messages.at(-1)?.info.id === input.parentID
-          ? input.messages.slice(0, -1)
-          : input.messages
-      const prior = completedCompactions(history)
-      const hidden = new Set(prior.flatMap((item) => [item.userIndex, item.assistantIndex]))
-      const previousSummary = prior.at(-1)?.summary
-      const compactable = history.filter((_, index) => !hidden.has(index))
       const selected = yield* select({
         messages: compactable,
         cfg,
@@ -1620,7 +1636,7 @@ export const layer: Layer.Layer<
     const create = Effect.fn("SessionCompaction.create")(function* (input: {
       sessionID: SessionID
       agent: string
-      model: { providerID: ProviderID; modelID: ModelID; candidates?: string[] }
+      model: { providerID: ProviderID; modelID: ModelID; candidates?: string[]; variant?: string }
       auto: boolean
       overflow?: boolean
       message?: string

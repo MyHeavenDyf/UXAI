@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { Schema } from "effect"
 import { Bus } from "../../src/bus"
 import { ModelStatus } from "../../src/model-status/manager"
 import { ModelStatusSchema } from "../../src/model-status/schema"
@@ -48,6 +49,34 @@ describe("ModelStatus manager", () => {
       expect(ModelStatus.routingSnapshot(KEY).availability).toBe("available")
       ModelStatus.checkRoutingScope("changed-scope")
       expect(ModelStatus.routingSnapshot(KEY).availability).toBe("unknown")
+    })
+  })
+  test("scoped provider invalidation keeps unrelated health and speed samples", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([
+        { providerID: "ascend", modelID: "glm" },
+        { providerID: "other", modelID: "vision" },
+      ])
+      const other = ModelKey.make("other", "vision")
+      const seed = (providerID: string, modelID: string, requestID: string) => {
+        begin(requestID, { providerID, modelID })
+        ModelStatus.track.firstToken(requestID, 100)
+        ModelStatus.track.end(requestID, "success", undefined, {
+          durationMs: 1100,
+          outputTokens: 100,
+          routingComparable: true,
+        })
+      }
+      seed("ascend", "glm", "scoped-ascend")
+      seed("other", "vision", "scoped-other")
+      expect(ModelStatus.routingSnapshot(KEY).sampleCount).toBe(1)
+      expect(ModelStatus.routingSnapshot(other).sampleCount).toBe(1)
+
+      ModelStatus.invalidateProviders(["ascend"])
+      expect(ModelStatus.routingSnapshot(KEY).availability).toBe("unknown")
+      expect(ModelStatus.routingSnapshot(KEY).sampleCount).toBe(0)
+      expect(ModelStatus.routingSnapshot(other).availability).toBe("available")
+      expect(ModelStatus.routingSnapshot(other).sampleCount).toBe(1)
     })
   })
   test("routing only trusts performance windows whose samples are explicitly comparable", async () => {
@@ -153,9 +182,9 @@ describe("ModelStatus manager", () => {
       ModelStatus.track.end("old-credential-request", "success")
       expect(ModelStatus.routingSnapshot(KEY).availability).toBe("unknown")
       expect(ModelStatus.peek(directory)?.speed.size).toBe(0)
-      const release = ModelStatus.acquireRouting(KEY)
-      expect(release).toBeFunction()
-      release?.(true)
+      const lease = ModelStatus.acquireRouting(KEY)
+      expect(lease).toBeDefined()
+      lease?.release(true)
       expect(ModelStatus.acquireRouting(KEY)).toBeUndefined()
     })
   })
@@ -570,6 +599,51 @@ describe("ModelStatus manager", () => {
       expect(measured?.healthConfidence).toBe("medium")
       expect(measured?.performanceConfidence).toBe("high")
       expect(measured?.speed).toBe("normal")
+    })
+  })
+
+  test("a probe-only model becomes inference-verified only after real successful inference", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        checkedAtMono: performance.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "available",
+        source: "provider_api",
+        healthConfidence: "high",
+        performanceConfidence: "unknown",
+      })
+      expect(ModelStatus.routingSnapshot(KEY)).toMatchObject({
+        performanceFresh: false,
+        performanceConfidence: "unknown",
+      })
+
+      ModelStatus.configure({ speed: { min_samples: 3 } })
+      for (let i = 0; i < 3; i++) {
+        begin(`verified-${i}`)
+        ModelStatus.track.firstToken(`verified-${i}`, 100)
+        ModelStatus.track.end(`verified-${i}`, "success", undefined, {
+          durationMs: 1_100,
+          outputTokens: 100,
+          routingComparable: true,
+        })
+      }
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "available",
+        source: "inference",
+        healthConfidence: "medium",
+        performanceConfidence: "high",
+      })
+      expect(ModelStatus.routingSnapshot(KEY)).toMatchObject({
+        performanceFresh: true,
+        performanceConfidence: "high",
+      })
     })
   })
 
@@ -1082,6 +1156,405 @@ describe("ModelStatus manager", () => {
     } finally {
       delete process.env["OCTO_DISABLE_MODEL_STATUS"]
     }
+  })
+
+  test("real inference timeouts keep independent cooldown records across probes", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.checkRoutingScope("inference-scope")
+      const first = ModelStatus.recordInferenceTimeout(KEY)!
+      expect(first.failureCount).toBe(1)
+      expect(first.cooldownUntilMono - first.failedAtMono).toBeCloseTo(60_000)
+      expect(ModelStatus.routingSnapshot(KEY).inference).toMatchObject({
+        failureCount: 1,
+        cooldownActive: true,
+        pendingVerification: false,
+      })
+      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+      expect(ModelStatus.get(KEY)?.reasonCode).toBe("REQUEST_TIMEOUT")
+      expect(ModelStatus.get(KEY)?.source).toBe("inference")
+
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(1)
+      expect(ModelStatus.get(KEY)?.availability).toBe("busy")
+
+      const second = ModelStatus.recordInferenceTimeout(KEY)!
+      expect(second.failureCount).toBe(2)
+      expect(second.cooldownUntilMono - second.failedAtMono).toBeCloseTo(180_000)
+      const third = ModelStatus.recordInferenceTimeout(KEY)!
+      expect(third.failureCount).toBe(3)
+      expect(third.cooldownUntilMono - third.failedAtMono).toBeCloseTo(300_000)
+      expect(ModelStatus.get(KEY)?.availability).toBe("unavailable")
+
+      // Title/aux requests never clear inference failure evidence.
+      begin("title-success", { kind: "title" })
+      ModelStatus.track.firstToken("title-success", 100)
+      ModelStatus.track.end("title-success", "success")
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(3)
+
+      // A trusted primary success with real non-empty progress clears the record.
+      begin("primary-success")
+      ModelStatus.track.firstToken("primary-success", 100)
+      ModelStatus.track.progress("primary-success")
+      ModelStatus.track.end("primary-success", "success")
+      expect(ModelStatus.inferenceFailure(KEY)).toBeUndefined()
+    })
+  })
+
+  test("late primary success and cooldown expiry follow the inference record rules", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("late-primary")
+      const record = ModelStatus.recordInferenceTimeout(KEY)!
+      ModelStatus.track.firstToken("late-primary", 100)
+      ModelStatus.track.progress("late-primary")
+      ModelStatus.track.end("late-primary", "success")
+      expect(ModelStatus.inferenceFailure(KEY)?.lastFailureSeq).toBe(record.lastFailureSeq)
+
+      const current = ModelStatus.peek(directory)!
+      const stored = current.inferenceFailures.get(KEY)!
+      stored.cooldownUntilMono = performance.now() - 1
+      expect(ModelStatus.routingSnapshot(KEY).inference).toMatchObject({
+        cooldownActive: false,
+        pendingVerification: true,
+        trialInFlight: false,
+      })
+      const lease = ModelStatus.acquireRouting(KEY)
+      expect(lease).toBeDefined()
+      expect(ModelStatus.routingSnapshot(KEY).inference?.trialInFlight).toBe(true)
+      expect(ModelStatus.acquireRouting(KEY)).toBeUndefined()
+      lease?.release(false)
+      expect(ModelStatus.routingSnapshot(KEY).inference?.trialInFlight).toBe(false)
+
+      stored.expiresAtMono = performance.now() - 1
+      ModelStatus.sweepNow()
+      expect(ModelStatus.inferenceFailure(KEY)).toBeUndefined()
+    })
+  })
+
+  test("fresh network and model-list faults outrank inference status while keeping the record", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.recordInferenceTimeout(KEY)
+      const generation = ModelStatus.nextGeneration()
+      ModelStatus.applyProbeResult(KEY, {
+        status: "unknown",
+        checkedAt: Date.now(),
+        consecutiveFailures: 1,
+        source: "provider_api",
+        errorCode: "NETWORK_ERROR",
+        generation,
+      })
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "unknown", reasonCode: "NETWORK_ERROR" })
+      expect(ModelStatus.inferenceFailure(KEY)).toBeDefined()
+
+      ModelStatus.applyProbeResult(KEY, {
+        status: "unknown",
+        checkedAt: Date.now(),
+        consecutiveFailures: 1,
+        source: "provider_api",
+        errorCode: "MODEL_NOT_LISTED",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "unknown", reasonCode: "MODEL_NOT_LISTED" })
+      expect(ModelStatus.inferenceFailure(KEY)).toBeDefined()
+
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "busy",
+        reasonCode: "REQUEST_TIMEOUT",
+        source: "inference",
+      })
+    })
+  })
+
+  test("provider probe success cannot clear or verify a real inference timeout", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.recordInferenceTimeout(KEY)
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(1)
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "busy",
+        reasonCode: "REQUEST_TIMEOUT",
+        source: "inference",
+      })
+
+      const record = ModelStatus.peek(directory)!.inferenceFailures.get(KEY)!
+      record.expiresAtMono = performance.now() - 1
+      ModelStatus.sweepNow()
+      expect(ModelStatus.inferenceFailure(KEY)).toBeUndefined()
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "available",
+        source: "provider_api",
+      })
+    })
+  })
+
+  test("a late provider probe cannot overwrite a newer real inference success", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      const probeGeneration = ModelStatus.nextGeneration()
+      begin("newer-inference-success")
+      ModelStatus.track.firstToken("newer-inference-success", 100)
+      ModelStatus.track.end("newer-inference-success", "success")
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "available",
+        source: "inference",
+        healthConfidence: "medium",
+      })
+      expect(
+        ModelStatus.applyProbeResult(KEY, {
+          status: "healthy",
+          checkedAt: Date.now(),
+          consecutiveFailures: 0,
+          source: "provider_api",
+          generation: probeGeneration,
+        }),
+      ).toBe(false)
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "available",
+        source: "inference",
+        healthConfidence: "medium",
+      })
+    })
+  })
+
+  test("an older request result cannot overwrite a newer probe or request state", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("older-request")
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        checkedAtMono: performance.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      ModelStatus.track.end("older-request", "success")
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "available",
+        source: "provider_api",
+      })
+
+      begin("old-request")
+      begin("new-request")
+      ModelStatus.track.attemptFailed("new-request", { statusCode: 503, message: "boom" })
+      ModelStatus.track.end("new-request", "failed")
+      ModelStatus.track.end("old-request", "success")
+      expect(ModelStatus.health(KEY)).toMatchObject({
+        status: "unknown",
+        consecutiveFailures: 1,
+        source: "provider_api",
+      })
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
+    })
+  })
+
+  test("one logical request records each timed-out model at most once", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([
+        { providerID: "ascend", modelID: "glm" },
+        { providerID: "ascend", modelID: "other" },
+      ])
+      const other = ModelKey.make("ascend", "other")
+      ModelStatus.recordInferenceTimeout(KEY, "req-1")
+      ModelStatus.recordInferenceTimeout(KEY, "req-1")
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(1)
+      ModelStatus.recordInferenceTimeout(other, "req-1")
+      expect(ModelStatus.inferenceFailure(other)?.failureCount).toBe(1)
+      ModelStatus.recordInferenceTimeout(KEY, "req-2")
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(2)
+    })
+  })
+
+  test("first-token-only, tool-placeholder and empty successes cannot clear inference failures", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.recordInferenceTimeout(KEY)
+
+      begin("ttft-only")
+      ModelStatus.track.firstToken("ttft-only", 100)
+      ModelStatus.track.end("ttft-only", "success")
+      expect(ModelStatus.inferenceFailure(KEY)).toBeDefined()
+
+      begin("tool-placeholder")
+      ModelStatus.track.tool("tool-placeholder")
+      ModelStatus.track.end("tool-placeholder", "success")
+      expect(ModelStatus.inferenceFailure(KEY)).toBeDefined()
+
+      begin("empty-response")
+      ModelStatus.track.end("empty-response", "success")
+      expect(ModelStatus.inferenceFailure(KEY)).toBeDefined()
+    })
+  })
+
+  test("routing leases bind ownership, scope and failure version and release idempotently", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.recordInferenceTimeout(KEY)
+      const current = ModelStatus.peek(directory)!
+      const first = current.inferenceFailures.get(KEY)!
+      first.cooldownUntilMono = performance.now() - 1
+      first.cooldownUntilWall = Date.now() - 1
+
+      const lease = ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })!
+      expect(lease.trialToken).toBeDefined()
+      expect(ModelStatus.routingTrialValid(KEY, lease.trialToken!, undefined, "scope-a")).toBe(true)
+      expect(ModelStatus.routingTrialValid(KEY, lease.trialToken!, undefined, "scope-b")).toBe(false)
+      expect(ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })).toBeUndefined()
+
+      ModelStatus.recordInferenceTimeout(KEY)
+      expect(ModelStatus.routingTrialValid(KEY, lease.trialToken!, undefined, "scope-a")).toBe(false)
+      const second = current.inferenceFailures.get(KEY)!
+      second.cooldownUntilMono = performance.now() - 1
+      second.cooldownUntilWall = Date.now() - 1
+      const newer = ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })!
+      expect(newer.trialToken).toBeDefined()
+
+      lease.release(false)
+      lease.release(true)
+      lease.release(false)
+      expect(ModelStatus.routingTrialValid(KEY, newer.trialToken!, undefined, "scope-a")).toBe(true)
+      newer.release(false)
+      newer.release(false)
+      expect(ModelStatus.routingSnapshot(KEY).inference?.trialInFlight).toBe(false)
+    })
+  })
+
+  test("early cleanup release does not swallow a later failure cooldown", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      const lease = ModelStatus.acquireRouting(KEY)!
+      lease.release(false)
+      lease.release(true)
+      lease.release(true)
+      expect(ModelStatus.acquireRouting(KEY)).toBeUndefined()
+    })
+  })
+
+  test("ordinary failure during recovery applies the 15s cooldown without changing failure count", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      const first = ModelStatus.recordInferenceTimeout(KEY)!
+      const current = ModelStatus.peek(directory)!
+      const record = current.inferenceFailures.get(KEY)!
+      record.cooldownUntilMono = performance.now() - 1
+      record.cooldownUntilWall = Date.now() - 1
+      const lease = ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })!
+      expect(lease.trialToken).toBeDefined()
+      lease.release(true)
+      expect(ModelStatus.routingEligible(KEY)).toBe(false)
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(first.failureCount)
+      expect(ModelStatus.routingSnapshot(KEY).inference?.trialInFlight).toBe(false)
+      expect(ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })).toBeUndefined()
+
+      current.routingCooldown?.set(KEY, performance.now() - 1)
+      expect(ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })).toBeDefined()
+    })
+  })
+
+  test("a second real timeout during recovery upgrades inference cooldown without ordinary cooldown", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.recordInferenceTimeout(KEY, "req-1")
+      const current = ModelStatus.peek(directory)!
+      const record = current.inferenceFailures.get(KEY)!
+      record.cooldownUntilMono = performance.now() - 1
+      record.cooldownUntilWall = Date.now() - 1
+      const lease = ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })!
+      const second = ModelStatus.recordInferenceTimeout(KEY, "req-2")!
+      expect(second.failureCount).toBe(2)
+      expect(second.cooldownUntilMono - second.failedAtMono).toBeCloseTo(180_000)
+      lease.release(false)
+      lease.release(true)
+      expect(ModelStatus.routingEligible(KEY)).toBe(true)
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(2)
+      expect(ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })).toBeUndefined()
+    })
+  })
+
+  test("late failures from old leases cannot affect newer records or trials", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      const normal = ModelStatus.acquireRouting(KEY)!
+      ModelStatus.recordInferenceTimeout(KEY, "new-record")
+      normal.release(true)
+      expect(ModelStatus.routingEligible(KEY)).toBe(true)
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(1)
+
+      const current = ModelStatus.peek(directory)!
+      const record = current.inferenceFailures.get(KEY)!
+      record.cooldownUntilMono = performance.now() - 1
+      record.cooldownUntilWall = Date.now() - 1
+      const oldTrial = ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })!
+      oldTrial.release(false)
+      const newTrial = ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })!
+      oldTrial.release(true)
+      expect(ModelStatus.routingEligible(KEY)).toBe(true)
+      expect(ModelStatus.routingTrialValid(KEY, newTrial.trialToken!, undefined, "scope-a")).toBe(true)
+    })
+  })
+
+  test("repeated recompute keeps retryAfter stable and does not publish duplicate states", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.recordInferenceTimeout(KEY)
+      const status = ModelStatus.get(KEY)!
+      expect(Number.isInteger(status.retryAfter)).toBe(true)
+      const sequence = ModelStatus.snapshot().sequence
+      for (let index = 0; index < 100; index++) ModelStatus.sweepNow()
+      expect(ModelStatus.snapshot().sequence).toBe(sequence)
+      expect(ModelStatus.get(KEY)?.retryAfter).toBe(status.retryAfter)
+      expect(ModelStatus.inferenceFailure(KEY)?.cooldownUntilWall).toBe(status.retryAfter)
+    })
+  })
+
+  test("inference status serializes with integer retryAfter and scoped provider invalidation stays isolated", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([
+        { providerID: "ascend", modelID: "glm" },
+        { providerID: "other", modelID: "vision" },
+      ])
+      const other = ModelKey.make("other", "vision")
+      ModelStatus.recordInferenceTimeout(KEY)
+      ModelStatus.recordInferenceTimeout(other)
+      const status = ModelStatus.get(KEY)!
+      expect(ModelStatusSchema.ModelStatus.zod.parse(status).retryAfter).toBe(status.retryAfter)
+      expect(
+        Schema.decodeUnknownSync(ModelStatusSchema.Event.Updated.properties)({
+          modelKey: KEY,
+          status,
+          sequence: status.sequence,
+        }).status.retryAfter,
+      ).toBe(status.retryAfter)
+
+      ModelStatus.checkRoutingScope("changed-scope")
+      expect(ModelStatus.inferenceFailure(KEY)).toBeDefined()
+      expect(ModelStatus.inferenceFailure(other)).toBeDefined()
+      ModelStatus.invalidateProviders(["ascend"])
+      expect(ModelStatus.inferenceFailure(KEY)).toBeUndefined()
+      expect(ModelStatus.inferenceFailure(other)).toBeDefined()
+    })
   })
 
   test("config level disable also turns everything off", async () => {

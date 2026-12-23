@@ -62,7 +62,7 @@ import { captureSourceSnapshot, redactDeliveryError, type SourceBaseline } from 
 import { SyncProvider, useSync } from "@/context/sync"
 
 import { LocalProvider, useLocal } from "@/context/local"
-import { getModelRequest } from "@/context/model-variant"
+import { getCommandRequest, getModelRequest } from "@/context/model-variant"
 import { useTabModel } from "@/hooks/use-tab-model"
 import { useLayout } from "@/context/layout"
 import { useMakeLayout, MAKE_CENTER_MIN, MAKE_RIGHT_MIN, MAKE_CRATIO_DEFAULT } from "@/context/make-layout"
@@ -101,12 +101,14 @@ import { Virtualizer, type VirtualizerHandle } from "virtua/solid"
 import { CriticReviewCard } from "./components/critic-review-card"
 import {
   createCriticSnapshot,
+  criticBlocksLaunch,
   criticTurnMessageID,
   deriveCriticState,
   fileNameFromCriticTitle,
   fileNameOf,
   readCriticMeta,
   selectCriticChildren,
+  type CriticLoad,
   type CriticReviewMeta,
   type CriticState,
 } from "./utils/critic-review"
@@ -551,6 +553,7 @@ function MakeContent() {
       modelID: m.id,
       variant: local.model.variant.current(),
       ...("candidates" in m ? { candidates: m.candidates } : {}),
+      autoCandidates: local.model.autoCandidates(),
     }
   })
 
@@ -560,15 +563,17 @@ function MakeContent() {
   //     validModel 校验,provider 掉线的陈旧选择跳过);
   //  2) 响应式——当前查看会话(或无会话时的草稿态)的选择器实时解析写入,切换模型即时生效。
   createEffect(() => {
+    const autoCandidates = local.model.autoCandidates()
     for (const s of sync.data.session) {
-      rememberSessionModel(s.id, local.model.forSession(s.id))
+      const model = local.model.forSession(s.id)
+      rememberSessionModel(s.id, model ? { ...model, autoCandidates } : undefined)
     }
   })
   createEffect(() => {
     const sid = params.id ?? ""
     const key = activeModelKey()
     if (!key) return
-    rememberSessionModel(sid, { providerID: key.providerID, modelID: key.modelID, ...(key.variant ? { variant: key.variant } : {}) })
+    rememberSessionModel(sid, key)
   })
 
   // 当前 session 元数据（标题等）。统一走 Sync 层：缓存命中不发请求，
@@ -1227,12 +1232,22 @@ const sessionMessagesLoaded = createMemo(() => {
       } else if (e.type === "session.compaction.estimated") {
         setCompactedContextEstimate(e.properties)
       } else if (e.type === "session.error") {
-        // 异步生成阶段错误（如 Model not found）：prompt HTTP 已 resolve、sendMessage 的 catch 不触发，
-        // 不 toast 的话页内零反馈（仅有全局通知中心的系统级通知）
-        const error = props?.error as { data?: { message?: string } } | string | undefined
-        const description = typeof error === "string"
-          ? error
-          : (error?.data?.message ?? "生成失败，请查看控制台")
+        // 助手消息会渲染分级提示；标准助手错误不再额外弹全局“生成失败”，避免同一请求重复提示。
+        // 仅对无法匹配助手消息的字符串/未知事件保留兜底 Toast。
+        const error = props?.error as { name?: string; data?: { message?: string } } | string | undefined
+        const name = typeof error === "object" && error ? error.name : undefined
+        if (
+          name === "MessageAbortedError" ||
+          name === "LocalInterruptionError" ||
+          name === "StreamIncompleteError" ||
+          name === "APIError" ||
+          name === "UnknownError" ||
+          name === "ContextOverflowError" ||
+          name === "ProviderAuthError" ||
+          name === "ContentFilterError"
+        )
+          return
+        const description = sessionErrorMessage(error, "生成失败，请查看控制台")
         showOctoToast({ title: "生成失败", description, variant: "error" })
       } else {
         const partType = props?.part ? (props.part as Record<string, unknown>)?.type : undefined
@@ -1760,18 +1775,26 @@ const sessionMessagesLoaded = createMemo(() => {
   const [criticStartErrors, setCriticStartErrors] = createSignal<Record<string, string>>({})
   // 正在拍快照 / 建会话(会话还不在集合里):同样算评审中,防重复发起
   const [criticLaunching, setCriticLaunching] = createSignal(false)
+  // 恢复卡片时评审记录的加载进度(加载完成即删除):卡片先出现、显示加载中,记录齐了再判断评审结果
+  const [criticLoad, setCriticLoad] = createSignal<Record<string, CriticLoad>>({})
+  // session.children 返回的会话信息:记录加载完之前,卡片靠它定位与取文件名
+  const [criticListInfo, setCriticListInfo] = createSignal<Record<string, { created?: number; title?: string }>>({})
 
   const criticMessages = (id: string) => (sync.data.message?.[id] ?? []) as Message[]
   const criticStateOf = (id: string): CriticState =>
     deriveCriticState({
+      load: criticLoad()[id],
       status: sync.data.session_status[id]?.type,
       starting: criticStarting().has(id),
       startError: criticStartErrors()[id],
       messages: criticMessages(id),
       parts: (messageID) => sync.data.part[messageID] as Array<{ type: string; text?: string; synthetic?: boolean }> | undefined,
     })
-  const criticRunning = createMemo(() => criticSessionIDs().some((id) => criticStateOf(id).kind === "running"))
-  const criticBusy = () => criticLaunching() || criticRunning()
+  // 有评审在进行(或记录还在加载、无法确认)时不能再发起「DMG预审」
+  const criticBlocking = createMemo(() =>
+    criticSessionIDs().some((id) => criticBlocksLaunch(criticStateOf(id), sync.data.session_status[id]?.type)),
+  )
+  const criticBusy = () => criticLaunching() || criticBlocking()
   createEffect(() => setCriticReviewBusy(criticBusy()))
   onCleanup(() => setCriticReviewBusy(false))
 
@@ -1784,11 +1807,15 @@ const sessionMessagesLoaded = createMemo(() => {
     return fromMessage ?? criticSourceOf(id)
   }
   const criticFileName = (id: string) =>
-    fileNameOf(criticMetaOf(id)?.source ?? "") || fileNameFromCriticTitle(sync.session.get(id)?.title) || "页面"
+    fileNameOf(criticMetaOf(id)?.source ?? "") ||
+    fileNameFromCriticTitle(sync.session.get(id)?.title ?? criticListInfo()[id]?.title) ||
+    "页面"
   // 卡片按 critic 会话自身锚定(创建时间),不依赖第一条用户消息:会话里可能没有消息,
   // 长评审的第一条消息也可能不在首批加载的消息里
   const criticCreatedAt = (id: string) =>
-    sync.session.get(id)?.time?.created ?? criticMessages(id).find((m) => m.role === "user")?.time.created
+    sync.session.get(id)?.time?.created ??
+    criticListInfo()[id]?.created ??
+    criticMessages(id).find((m) => m.role === "user")?.time.created
   // 评审卡片挂在「发起时刻之前的最后一个主对话轮次」之后;按会话 id(字符串)分组,For 不因消息更新重建卡片
   const criticSlots = createMemo(() => {
     const mains = userMessages()
@@ -1810,12 +1837,23 @@ const sessionMessagesLoaded = createMemo(() => {
     setCriticSessionIDs([])
     setCriticStarting(new Set<string>())
     setCriticStartErrors({})
+    setCriticLoad({})
+    setCriticListInfo({})
+  }
+
+  function setCriticLoadOf(criticID: string, load: CriticLoad | undefined) {
+    setCriticLoad((prev) => {
+      const next = { ...prev }
+      if (load) next[criticID] = load
+      else delete next[criticID]
+      return next
+    })
   }
 
   const criticLauncher = createCriticLauncher({
     currentSessionID: () => params.id,
     modelKey: () => activeModelKey() ?? undefined,
-    isBusy: () => criticRunning(),
+    isBusy: () => criticBlocking(),
     setLaunching: setCriticLaunching,
     snapshot: (filePath) => createCriticSnapshot(getDesktopApi() ?? {}, filePath),
     createSession: async (input) => {
@@ -1859,24 +1897,42 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  // 打开对话时找回本对话的评审子会话(刷新 / 重启后卡片仍在)
+  // 加载一个评审的记录(会话 + 全部消息);卡片在加载期间显示「加载中」,失败显示「加载失败」可重试。
+  // 切换对话后迟到的结果不写状态(resetCriticSessions 已清空,写回会污染新对话)
+  async function loadCriticRecord(criticID: string, sid: string) {
+    setCriticLoadOf(criticID, "loading")
+    try {
+      await sync.session.sync(criticID)
+      await loadCriticHistory(criticID)
+      if (params.id !== sid) return
+      setCriticLoadOf(criticID, undefined)
+    } catch (err) {
+      console.warn("[octo:critic] restore-sync-failed", { criticID, err: String(err) })
+      if (params.id !== sid) return
+      setCriticLoadOf(criticID, "failed")
+    }
+  }
+
+  // 打开对话时找回本对话的评审子会话(刷新 / 重启 / 切回对话后卡片仍在):查到就先放出卡片,
+  // 记录在卡片里异步加载,不等全部加载完才出现
   async function restoreCriticSessionsFor(sid: string) {
     try {
       const result = await sdk.client.session.children({ sessionID: sid })
       if (params.id !== sid) return
       const list = selectCriticChildren(sid, (result.data ?? []) as Session[])
       if (list.length === 0) return
-      await Promise.all(
-        list.map((c) =>
-          sync.session
-            .sync(c.id)
-            .then(() => loadCriticHistory(c.id))
-            .catch((err) => console.warn("[octo:critic] restore-sync-failed", { criticID: c.id, err: String(err) })),
-        ),
-      )
-      if (params.id !== sid) return
-      setCriticSessionIDs((prev) => [...new Set([...prev, ...list.map((c) => c.id)])])
-      console.info("[octo:critic] restore", { sessionID: sid, count: list.length })
+      // 本次打开对话后刚发起的评审已由发起流程登记、数据齐全,不再打回「加载中」
+      const tracked = new Set(criticSessionIDs())
+      const ids = list.map((c) => c.id).filter((id) => !tracked.has(id))
+      if (ids.length === 0) return
+      setCriticListInfo((prev) => ({
+        ...prev,
+        ...Object.fromEntries(list.map((c) => [c.id, { created: c.time?.created, title: c.title }])),
+      }))
+      setCriticLoad((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, "loading" as const])) }))
+      setCriticSessionIDs((prev) => [...new Set([...prev, ...ids])])
+      console.info("[octo:critic] restore", { sessionID: sid, count: ids.length })
+      await Promise.all(ids.map((id) => loadCriticRecord(id, sid)))
     } catch (err) {
       console.warn("[octo:critic] restore-failed", { sessionID: sid, err: String(err) })
     }
@@ -1903,6 +1959,10 @@ const sessionMessagesLoaded = createMemo(() => {
           status={sync.data.session_status[criticID] ?? { type: "idle" }}
           canRerun={!criticBusy() && !!criticMetaOf(criticID)?.source}
           onStop={() => stopCriticReview(criticID)}
+          onRetryLoad={() => {
+            const sid = params.id
+            if (sid) void loadCriticRecord(criticID, sid)
+          }}
           onRerun={() => {
             const source = criticMetaOf(criticID)?.source
             if (source) void criticLauncher.launch(source)
@@ -2054,7 +2114,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const error = (info?.error ?? result.error) as { data?: { message?: string }; message?: string } | undefined
       showOctoToast({
         title: "上下文压缩失败",
-        description: error?.data?.message ?? error?.message ?? "请稍后重试",
+        description: sessionErrorMessage(error, "请稍后重试"),
         variant: "error",
       })
       return false
@@ -2079,13 +2139,12 @@ const sessionMessagesLoaded = createMemo(() => {
 
   function compactContext(sessionID: string) {
     if (!sessionID || contextCompactionDisabled()) return
-    const model = currentModel()
     return executeSessionCommand({
       sessionID,
       command: "compact",
       arguments: "",
       agent: sync.data.session.find((session) => session.id === sessionID)?.agent ?? "octo_make",
-      model: model ? `${model.provider.id}/${model.id}` : undefined,
+      ...getCommandRequest(getModelRequest(activeModelKey() ?? undefined)),
     })
   }
 
@@ -2890,7 +2949,12 @@ const sessionMessagesLoaded = createMemo(() => {
       }
     }
     const modelKey = originalAvailable && original
-      ? { providerID: original.providerID, modelID: original.modelID, variant: original.variant }
+      ? {
+          providerID: original.providerID,
+          modelID: original.modelID,
+          variant: original.variant,
+          autoCandidates: activeModelKey()?.autoCandidates,
+        }
       : activeModelKey()
     if (!modelKey) {
       showOctoToast({ title: "请先选择模型", variant: "warn" })
@@ -3947,7 +4011,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
     try {
       if (handoff && handoff.childSessionId === planSid && handoff.skills.length > 0) {
-        const model = `${modelKey.providerID}/${modelKey.modelID}`
+        const commandRequest = getCommandRequest(getModelRequest(modelKey))
         const skillPrompt = `${message}\n\n用户选择的 Skill：\n${handoff.skills.map((skill) => `/${skill.name}`).join("\n")}\n\n请执行并应用上述 Skill，同时严格遵循已确认的设计方案。`
         // 与 sendMessage 命令路径同款：前缀作为 synthetic part，服务端排在模板 parts 之后，
         // 渲染端只取第一个 text part（skill 模板文本），前缀不会显示。
@@ -3963,8 +4027,7 @@ const sessionMessagesLoaded = createMemo(() => {
             command: skill.name,
             arguments: skillPrompt,
             agent: "octo_make",
-            model,
-            variant: modelKey.variant,
+            ...commandRequest,
             parts: !prefixInjected && artifactFolderPrefix
               ? [{ type: "text" as const, text: artifactFolderPrefix, synthetic: true }]
               : undefined,
@@ -5129,7 +5192,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
-  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
+  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[]; autoCandidates?: string[] }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
@@ -5370,7 +5433,7 @@ const sessionMessagesLoaded = createMemo(() => {
       }
 
       if (hasCommand) {
-        const modelStr = `${modelKey.providerID}/${modelKey.modelID}`
+        const commandRequest = getCommandRequest(getModelRequest(modelKey))
         
         // Find skill mentions to preserve display text for chips
         const skillMentions = selections.filter(s => s.type === 'skill')
@@ -5428,8 +5491,7 @@ const sessionMessagesLoaded = createMemo(() => {
             command: seg.cmd,
             arguments: seg.args,
             agent: sessionId === activePlanSessionId() ? "octo_make_plan" : "octo_make",
-            model: modelStr,
-            variant: modelKey.variant,
+            ...commandRequest,
             parts: cmdParts.length > 0 ? cmdParts : undefined,
           })
           if (!ok) failedCmds.push(seg.cmd)
@@ -5848,6 +5910,32 @@ const sessionMessagesLoaded = createMemo(() => {
       if (!submitSessionId || params.id === submitSessionId || (planSid && activePlanSessionId() === planSid) || (patternSubSid && activePatternSessionId() === patternSubSid)) {
         setSending(false)
       }
+    }
+  }
+
+  const continuing = new Set<string>()
+  async function continueSession(sessionID: string, messageID?: string) {
+    if (!sessionID || continuing.has(sessionID)) return
+    const status = sync.data.session_status[sessionID]?.type
+    if (status === "busy" || status === "retry") return
+    if (messageID) {
+      const messages = (sync.data.message?.[sessionID] ?? []) as Message[]
+      const last = messages.at(-1)
+      const lastUser = [...messages].reverse().find((item) => item.role === "user")
+      if (lastUser?.id !== messageID) return
+      if (!last || last.role !== "assistant" || last.parentID !== messageID) return
+    }
+    continuing.add(sessionID)
+    try {
+      await sdk.client.session.continue({ sessionID })
+    } catch (error) {
+      showOctoToast({
+        title: "继续生成失败",
+        description: error instanceof Error ? error.message : String(error),
+        variant: "error",
+      })
+    } finally {
+      continuing.delete(sessionID)
     }
   }
 
@@ -8066,6 +8154,7 @@ onPreview={(url) => {
                                   elapsedText={elapsedText()}
                                   blockTime={blockTime()}
                                   onAbort={halt}
+                                  onSessionContinue={() => continueSession(messageSessionID, msg.id)}
                                   onOpenResult={handleConversationCardOpen}
                                   onOpenLocalFile={handleOpenLocalFile}
                                   onOpenAttachment={handleOpenAttachment}

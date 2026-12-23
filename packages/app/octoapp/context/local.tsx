@@ -23,7 +23,13 @@ import { createModelSelection } from "./model-selection"
 import { useSDK } from "./sdk"
 import { useSync } from "./sync"
 
-export type ModelKey = { providerID: string; modelID: string; variant?: string; candidates?: string[] }
+export type ModelKey = {
+  providerID: string
+  modelID: string
+  variant?: string
+  candidates?: string[]
+  autoCandidates?: string[]
+}
 
 type State = {
   agent?: string
@@ -390,6 +396,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       autoAvailable() {
         return autoEnabled() && autoCandidates().length > 0
       },
+      autoCandidates() {
+        return autoCandidates().map((item) => `${item.provider.id}/${item.id}`)
+      },
       ready: models.ready,
       current,
       /** 指定会话的已持久化模型选择(供 LocalProvider 外部读取——如 Make 模型桥的水合)。
@@ -407,6 +416,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             modelID: item.id,
             variant: model.variant.current(),
             ...("candidates" in item ? { candidates: item.candidates } : {}),
+            autoCandidates: autoCandidates().map((candidate) => `${candidate.provider.id}/${candidate.id}`),
           } : undefined,
         )
       },

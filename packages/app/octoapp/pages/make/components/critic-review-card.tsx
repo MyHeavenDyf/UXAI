@@ -8,6 +8,8 @@ import type { CriticState } from "../utils/critic-review"
 // 展示方式与改动前评审时一致。视觉后续由设计统一调整。
 
 const BADGE: Record<CriticState["kind"], { text: string; bg: string; color: string }> = {
+  loading: { text: "加载中", bg: "rgba(0,0,0,0.05)", color: "rgba(0,0,0,0.6)" },
+  loadFailed: { text: "加载失败", bg: "rgba(239,68,68,0.08)", color: "#dc2626" },
   running: { text: "评审中", bg: "rgba(59,130,246,0.1)", color: "#3b82f6" },
   done: { text: "完成", bg: "rgba(34,197,94,0.1)", color: "#22c55e" },
   failed: { text: "未完成", bg: "rgba(0,0,0,0.05)", color: "rgba(0,0,0,0.6)" },
@@ -24,14 +26,20 @@ export function CriticReviewCard(props: {
   /** 本对话没有其他评审在进行,且页面路径可用 */
   canRerun: boolean
   onStop: () => void
+  /** 评审记录加载失败时重新加载 */
+  onRetryLoad: () => void
   onRerun: () => void
   onOpenResult: (card: OutputCard) => void
   onOpenLocalFile?: (filePath: string) => void
   projectDir?: string
 }): JSX.Element {
   const badge = () => BADGE[props.state.kind]
+  // 加载中 / 加载失败时评审过程不完整,不渲染(避免显示半截过程)
+  const recordReady = () => props.state.kind !== "loading" && props.state.kind !== "loadFailed"
   const note = () => {
     const s = props.state
+    if (s.kind === "loading") return "正在加载评审记录…"
+    if (s.kind === "loadFailed") return "评审记录加载失败，请重试。"
     if (s.kind === "done") return s.summary
     if (s.kind === "failed") return s.aborted ? "已中止" : s.reason
     return ""
@@ -77,7 +85,7 @@ export function CriticReviewCard(props: {
           class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium shrink-0"
           style={{ background: badge().bg, color: badge().color }}
         >
-          <Show when={props.state.kind === "running"}>
+          <Show when={props.state.kind === "running" || props.state.kind === "loading"}>
             <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: badge().color }} />
           </Show>
           {badge().text}
@@ -85,6 +93,11 @@ export function CriticReviewCard(props: {
         <Show when={props.state.kind === "running"}>
           <button type="button" class="shrink-0 cursor-pointer" style={actionStyle} onClick={props.onStop}>
             停止
+          </button>
+        </Show>
+        <Show when={props.state.kind === "loadFailed"}>
+          <button type="button" class="shrink-0 cursor-pointer" style={actionStyle} onClick={props.onRetryLoad}>
+            重试
           </button>
         </Show>
         <Show when={props.state.kind === "failed"}>
@@ -107,14 +120,17 @@ export function CriticReviewCard(props: {
         <div
           class="px-2.5 pb-1.5 text-xs leading-relaxed whitespace-pre-wrap"
           style={{
-            color: props.state.kind === "failed" ? "rgba(0,0,0,0.6)" : "var(--octo-text-secondary)",
+            color:
+              props.state.kind === "failed" || props.state.kind === "loadFailed"
+                ? "rgba(0,0,0,0.6)"
+                : "var(--octo-text-secondary)",
             "user-select": "text",
           }}
         >
           {note()}
         </div>
       </Show>
-      <Show when={props.messageID}>
+      <Show when={recordReady() && props.messageID}>
         {(messageID) => (
           <div style={{ "border-top": "1px solid var(--octo-border-default)" }}>
             <InsightTurn

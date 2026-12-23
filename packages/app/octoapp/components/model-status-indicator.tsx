@@ -3,7 +3,7 @@ import { Button } from "@opencode-ai/ui/button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useLanguage } from "@/context/language"
 import { useModelStatus, type ModelStatusValue } from "@/context/model-status"
-import { modelStatusLines } from "@/utils/model-status-text"
+import { modelStatusDisplayAvailability, modelStatusLines, modelStatusProbeOnly } from "@/utils/model-status-text"
 
 /** Never throws: the status UI must not break model selection when unmounted. */
 function useOptionalModelStatus() {
@@ -37,8 +37,14 @@ export function useModelStatusText() {
 export function ModelStatusDot(props: { providerID: string; modelID: string }) {
   const status = useOptionalModelStatus()
   const text = useModelStatusText()
+  const value = () => status?.get(props.providerID, props.modelID)
   // 断连时一律显示未知,不沿用旧的绿色状态
-  const availability = () => status?.availability(props.providerID, props.modelID) ?? "unknown"
+  const availability = () =>
+    modelStatusDisplayAvailability(
+      value(),
+      status?.availability(props.providerID, props.modelID) ?? "unknown",
+    )
+  const probeOnly = () => modelStatusProbeOnly(value(), status?.availability(props.providerID, props.modelID) ?? "unknown")
   // 本客户端占用不再决定颜色：改用外环表达"正在使用"，四色只留给服务健康与性能。
   const inUse = () => (status?.get(props.providerID, props.modelID)?.activeRequests ?? 0) > 0
   const label = () => text(props.providerID, props.modelID)
@@ -49,6 +55,7 @@ export function ModelStatusDot(props: { providerID: string; modelID: string }) {
         <span
           data-slot="model-status-dot"
           data-availability={availability()}
+          data-probe-only={probeOnly()}
           data-in-use={inUse()}
           role="img"
           aria-label={label()}
@@ -59,10 +66,13 @@ export function ModelStatusDot(props: { providerID: string; modelID: string }) {
           onKeyDown={(event) => event.stopPropagation()}
           class="size-2 shrink-0 rounded-full outline-none focus-visible:ring-1 focus-visible:ring-border-strong-base"
           classList={{
-            "bg-icon-success-base": availability() === "available",
+            "bg-icon-success-base": availability() === "available" && !probeOnly(),
             "bg-icon-warning-base": availability() === "busy",
             "bg-icon-critical-base": availability() === "unavailable",
-            "bg-border-weak-base": availability() === "unknown",
+            // 探活可达但尚未用真实推理验证：空心绿，和"已验证可用"的实心绿、
+            // "状态未知/未列出"的灰色区分开。
+            "border border-icon-success-base bg-transparent": probeOnly(),
+            "border border-border-weak-base bg-transparent": availability() === "unknown" && !probeOnly(),
             "ring-1 ring-border-strong-base": inUse(),
           }}
         />

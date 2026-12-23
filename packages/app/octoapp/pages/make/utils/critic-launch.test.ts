@@ -8,11 +8,9 @@ import { createCriticLauncher, type CriticCommandInput, type CriticLaunchDeps } 
 import type { CriticSnapshot } from "./critic-review"
 
 const SNAP: CriticSnapshot = {
-  snapshotDir: "/p/.critic/page-1",
-  snapshotFile: "/p/.critic/page-1/page.html",
+  snapshotFile: "/p/.critic-1-page.html",
+  outputDir: "/p/.critic/page-1",
   reportDir: "/p/.critic/page-1/report",
-  copied: [],
-  skipped: [],
 }
 
 function deferred<T>() {
@@ -89,10 +87,10 @@ describe("createCriticLauncher", () => {
     expect(cmd.command).toBe("DMG预审")
     expect(cmd.agent).toBe("octo_critic")
     expect(cmd.model).toBe("deepseek/v4-pro")
-    expect(cmd.arguments).toBe("评估下这个页面: /p/.critic/page-1/page.html, 评估结果保存到目录: /p/.critic/page-1/")
+    expect(cmd.arguments).toBe("评估下这个页面: /p/.critic-1-page.html, 评估结果保存到目录: /p/.critic/page-1/")
     expect(cmd.parts[0]!.text.startsWith("[Artifact Folder]: /p/.critic/page-1/report\n")).toBe(true)
     expect(cmd.parts[1]!.metadata).toEqual({
-      criticReview: { source: "/p/page.html", snapshot: "/p/.critic/page-1/page.html", skill: "DMG预审" },
+      criticReview: { source: "/p/page.html", snapshot: "/p/.critic-1-page.html", skill: "DMG预审" },
     })
 
     command.resolve(undefined)
@@ -100,6 +98,43 @@ describe("createCriticLauncher", () => {
     expect(state.starting.has("critic_1")).toBe(false)
     expect(state.settled).toEqual(["critic_1"])
     expect(state.toasts).toEqual([])
+  })
+
+  test("Auto 模型在执行命令时透传候选列表与思考档位", async () => {
+    const { state, command, launcher } = setup({
+      modelKey: () => ({
+        providerID: "auto",
+        modelID: "auto",
+        variant: "high",
+        candidates: ["provider-a/model-a", "provider-b/model-b"],
+        autoCandidates: ["provider-a/model-a", "provider-b/model-b"],
+      }),
+    })
+    await launcher.launch("/p/page.html")
+    const cmd = state.commands[0]!
+    expect(cmd.model).toBe("auto/auto")
+    expect(cmd.variant).toBe("high")
+    expect(cmd.candidates).toEqual(["provider-a/model-a", "provider-b/model-b"])
+    expect(cmd.autoCandidates).toEqual(["provider-a/model-a", "provider-b/model-b"])
+    command.resolve(undefined)
+    await flush()
+  })
+
+  test("手动模型执行命令时仍透传 Auto 候选范围", async () => {
+    const { state, command, launcher } = setup({
+      modelKey: () => ({
+        providerID: "deepseek",
+        modelID: "v4-pro",
+        autoCandidates: ["provider-a/model-a", "provider-b/model-b"],
+      }),
+    })
+    await launcher.launch("/p/page.html")
+    const cmd = state.commands[0]!
+    expect(cmd.model).toBe("deepseek/v4-pro")
+    expect(cmd.candidates).toBeUndefined()
+    expect(cmd.autoCandidates).toEqual(["provider-a/model-a", "provider-b/model-b"])
+    command.resolve(undefined)
+    await flush()
   })
 
   test("在途保护:拍快照 / 建会话期间再次发起直接忽略(双击「重新评审」)", async () => {

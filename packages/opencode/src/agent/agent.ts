@@ -504,8 +504,9 @@ export const layer = Layer.effect(
               Permission.fromConfig({
                 // 黑名单写法(同 critic_batch,原因见那里):只关不该用的,其余沿用 defaults。
                 //
-                // 评审与主对话并行,原页面可能正被生成代理修改:文件工具只能写评审目录(页面快照
-                // <页面目录>/.critic/<页面名>-<时间>/),从机制上保证不改原页面。skill 的脚本(快检、
+                // 评审与主对话并行,原页面可能正被生成代理修改:文件工具只能写评审输出目录
+                // <页面目录>/.critic/<页面名>-<时间>/,从机制上保证不改原页面;与原页面同目录的快照副本
+                // (.critic-<时间>-<原文件名>)由前端拷贝,critic 同样不可写。skill 的脚本(快检、
                 // 出报告)经 bash 写文件,不受此限。pattern 口径同 critic_batch(相对 worktree,* 跨 /)。
                 edit: {
                   "*": "deny",
