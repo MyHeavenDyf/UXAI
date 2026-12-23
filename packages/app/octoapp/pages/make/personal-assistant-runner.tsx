@@ -1,3 +1,4 @@
+import { octoInfo } from "@/utils/octo-log"
 import { createEffect, createSignal, onCleanup } from "solid-js"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { useNavigate } from "@solidjs/router"
@@ -292,7 +293,7 @@ export function PersonalAssistantRunner() {
       const mac = (await getDesktopApi()?.getMacAddress?.()) ?? null
       if (gen !== generation) return
       if (!mac) {
-        console.info("[assistant] 非 Electron 桌面环境或无法获取网卡 MAC，不启动个人助手服务")
+        octoInfo("[assistant] 非 Electron 桌面环境或无法获取网卡 MAC，不启动个人助手服务")
         return
       }
       startAssistantService({

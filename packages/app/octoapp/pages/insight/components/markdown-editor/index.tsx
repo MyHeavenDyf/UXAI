@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { createSignal, onCleanup, onMount, createEffect, Show } from "solid-js"
 import type { JSX } from "solid-js"
 import Vditor from "vditor"
@@ -184,11 +185,11 @@ export function MarkdownEditor(props: {
       return
     }
     setSaveState("saving")
-    console.log("[octo:mdedit] save-start", { path: targetPath, bytes: value.length })
+    octoLog("[octo:mdedit] save-start", { path: targetPath, bytes: value.length })
     try {
       await api.writeFile!(targetPath, value)
       finish("success")
-      console.log("[octo:mdedit] save-ok", { path: targetPath, bytes: value.length })
+      octoLog("[octo:mdedit] save-ok", { path: targetPath, bytes: value.length })
       setSaveState("saved")
       setSaveError("")
     } catch (err) {
@@ -229,7 +230,7 @@ export function MarkdownEditor(props: {
       saveTimer = undefined
       void doSave(latestValue)
     }
-    console.log("[octo:mdedit] close", { path: targetPath })
+    octoLog("[octo:mdedit] close", { path: targetPath })
     props.onClose(latestValue)
   }
 
@@ -254,7 +255,7 @@ export function MarkdownEditor(props: {
         const { path, persistent: isPersistent } = await ensureLocalMarkdownFile(props.tab, props.projectDir, params.id ?? "")
         targetPath = path
         setPersistent(isPersistent)
-        console.log("[octo:mdedit] open", { tabId: props.tab.id, source: props.tab.source, path, persistent: isPersistent })
+        octoLog("[octo:mdedit] open", { tabId: props.tab.id, source: props.tab.source, path, persistent: isPersistent })
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         console.error("[octo:mdedit] open-failed", { tabId: props.tab.id, err: msg })

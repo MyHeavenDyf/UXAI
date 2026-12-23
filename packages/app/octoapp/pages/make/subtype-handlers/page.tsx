@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import type { SubtypeHandler, SubtypeHandlerContext } from './types'
 import type { IconConfig, IconConfirmArgs, ModelEditConfig } from '../components/model-edit-items/types'
 import defaultHandler, { defaultModelEditConfig, directModelEditConfig, DownloadCancelledError } from './default'
@@ -557,7 +558,7 @@ const pageHandler = {
       const totalCost = assistantMsgs.reduce((sum, item) => sum + (item.info.cost ?? 0), 0)
       const totalTokens = assistantMsgs.reduce((sum, item) => sum + ((item.info.tokens?.input ?? 0) + (item.info.tokens?.output ?? 0)), 0)
 
-      console.log('[antd→eview orchestrator] 消息记录:', {
+      octoLog('[antd→eview orchestrator] 消息记录:', {
         childSessionId,
         messageCount: msgItems.length,
         duration,
@@ -573,7 +574,7 @@ const pageHandler = {
           partCount: item.parts.length,
         })),
       })
-      console.log('[antd→eview orchestrator] 完整消息:', msgItems)
+      octoLog('[antd→eview orchestrator] 完整消息:', msgItems)
 
       const desktopApi = ctx.getDesktopApi()
       if (desktopApi?.writeFileBuffer) {
@@ -588,7 +589,7 @@ const pageHandler = {
           messages: msgItems,
         }, null, 2)
         await desktopApi.writeFileBuffer(debugPath, new TextEncoder().encode(payload).buffer).then(
-          () => console.log('[antd→eview orchestrator] 消息已保存至:', debugPath),
+          () => octoLog('[antd→eview orchestrator] 消息已保存至:', debugPath),
           (err: unknown) => console.warn('[antd→eview orchestrator] 消息持久化失败:', err),
         )
       }

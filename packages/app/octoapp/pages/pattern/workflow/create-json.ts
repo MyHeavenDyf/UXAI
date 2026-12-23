@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import proto_intent_confirm from "../agents/proto-intent-confirm"
 import proto_pattern_block from "../agents/proto_pattern_block"
 import proto_planner_create from "../agents/proto-planner-create"
@@ -115,7 +116,7 @@ export async function create_planner_json(inputCtx: ProtoCreateJsonInput) {
   // 步骤 2：planner_create
   let planner: any
   if (checkpoint?.planner) {
-    console.log("[Pipeline] 跳过 proto_planner_create（已有 checkpoint）")
+    octoLog("[Pipeline] 跳过 proto_planner_create（已有 checkpoint）")
     planner = checkpoint.planner
   } else {
     const pageDescriptionStr = JSON.stringify(intentResult.intent_description)
@@ -159,7 +160,7 @@ export async function create_modules_json(
 
   const pendingSlots = slots.filter(slot => !moduleCheckpoints[slot.section_id])
   if (pendingSlots.length > 0) {
-    console.log(`[Pipeline] 需要生成 ${pendingSlots.length}/${slots.length} 个模块`)
+    octoLog(`[Pipeline] 需要生成 ${pendingSlots.length}/${slots.length} 个模块`)
   }
 
   const results = await Promise.allSettled(

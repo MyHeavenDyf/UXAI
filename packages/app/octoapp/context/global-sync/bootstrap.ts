@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import type {
   Config,
   OpencodeClient,
@@ -214,9 +215,9 @@ export const loadProvidersQuery = (directory: string | null, sdk: OpencodeClient
     queryKey: [directory, "providers"],
     staleTime: 1000,
     queryFn: async () => {
-      console.log("[octo:query] provider.list start", { directory, t: Date.now() })
+      octoLog("[octo:query] provider.list start", { directory, t: Date.now() })
       const x = await retry(() => sdk.provider.list())
-      console.log("[octo:query] provider.list result", {
+      octoLog("[octo:query] provider.list result", {
         directory,
         connected: x.data?.connected,
         all_ids: x.data?.all.map((p) => p.id),

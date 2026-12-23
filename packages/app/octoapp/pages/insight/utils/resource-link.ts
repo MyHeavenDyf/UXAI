@@ -1,3 +1,4 @@
+import { octoLog, octoWarn } from "@/utils/octo-log"
 import { resolveOutputType, type OutputCardType } from "./output-type"
 
 /**
@@ -39,7 +40,7 @@ export function findResourceLinks(parts: unknown[]): ResourceLink[] {
     out.push(...readPart(part, branchHits))
   }
   if (out.length > 0) {
-    console.log("[octo:resource-link] found", {
+    octoLog("[octo:resource-link] found", {
       count: out.length,
       branches: branchHits,
       mimes: out.map((r) => r.mimeType),
@@ -48,7 +49,7 @@ export function findResourceLinks(parts: unknown[]): ResourceLink[] {
     })
   } else if (parts.some((p) => (p as { type?: string } | null)?.type === "resource_link" || (p as { type?: string } | null)?.type === "tool")) {
     // 有 tool/resource_link 类型 part 但没解析出来 — 形态可能跟 spec 假设不一致,打详情供外网定位
-    console.log("[octo:resource-link] none-found-but-candidates-present", {
+    octoLog("[octo:resource-link] none-found-but-candidates-present", {
       partsCount: parts.length,
       types: parts.map((p) => (p as { type?: string } | null)?.type),
       sample: parts.find((p) => (p as { type?: string } | null)?.type === "tool"),
@@ -169,15 +170,15 @@ export function linkToOutputType(link: { name?: string; mimeType: string }): Out
  * fetch resource URI 文本内容。session 内缓存由 tab-store.cacheContent 承担,本函数仅负责单次 fetch。
  */
 export async function fetchResourceText(uri: string): Promise<string> {
-  console.log("[octo:resource] fetch start", { uri })
+  octoLog("[octo:resource] fetch start", { uri })
   try {
     const res = await fetch(uri)
     if (!res.ok) {
-      console.warn("[octo:resource] fetch failed", { uri, status: res.status, statusText: res.statusText })
+      octoWarn("[octo:resource] fetch failed", { uri, status: res.status, statusText: res.statusText })
       throw new Error(`fetch ${uri}: ${res.status} ${res.statusText}`)
     }
     const text = await res.text()
-    console.log("[octo:resource] fetch ok", {
+    octoLog("[octo:resource] fetch ok", {
       uri,
       status: res.status,
       contentType: res.headers.get("content-type"),

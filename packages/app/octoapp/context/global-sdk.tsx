@@ -1,3 +1,4 @@
+import { octoWarn } from "@/utils/octo-log"
 import type { Event } from "@opencode-ai/sdk/v2/client"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { createGlobalEmitter } from "@solid-primitives/event-bus"
@@ -163,7 +164,7 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
 
     const start = () => {
       if (started) {
-        console.warn("[global-sdk] event.start() called but already started")
+        octoWarn("[global-sdk] event.start() called but already started")
         return run
       }
       started = true

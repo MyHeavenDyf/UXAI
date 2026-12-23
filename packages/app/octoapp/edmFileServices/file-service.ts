@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 
 export interface UploadInitItem {
   index: number
@@ -74,21 +75,21 @@ export type DownloadCallbacks = {
 
 export const FileService = {
     upload: (fileData: FileList, callbacks: UploadCallbacks) => {
-        console.log("Uploading files:", fileData);
+        octoLog("Uploading files:", fileData);
     },
     download: (fileData: Array<DownloadItem>, callbacks: DownloadCallbacks) => {
-        console.log("Downloading files:", fileData);
+        octoLog("Downloading files:", fileData);
     },
     preview: (deliverableId: number) => {
-        console.log("Previewing deliverable with ID:", deliverableId);
+        octoLog("Previewing deliverable with ID:", deliverableId);
     },
     edit: (deliverableId: number) => {
-        console.log("Editing deliverable with ID:", deliverableId);
+        octoLog("Editing deliverable with ID:", deliverableId);
     },
     cancelUpload: (taskId: string, index: number) => {
-        console.log("Cancelling task with ID:", taskId, index);
+        octoLog("Cancelling task with ID:", taskId, index);
     },
     cancelDownload: (taskId: string) => {
-        console.log("Cancelling download task with ID:", taskId);
+        octoLog("Cancelling download task with ID:", taskId);
     }
 }

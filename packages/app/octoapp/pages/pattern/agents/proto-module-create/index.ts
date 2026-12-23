@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { extractJson } from '../../utils/json-parser';
 import { runChildSession } from '../run-child-session';
 import { logAgentParsed } from "../../utils/debug-log";
@@ -56,7 +57,7 @@ export default async function proto_module_create(input: ProtoModuleCreateInput)
     if (matched?.content) {
       try {
         const patternJson = remapPatternRootId(matched.content, elementId)
-        console.log(`----- 模块 ${sectionId} 使用 Pattern 模板，跳过 LLM -----`)
+        octoLog(`----- 模块 ${sectionId} 使用 Pattern 模板，跳过 LLM -----`)
         return {
           ui_json: patternJson,
           section_id: sectionId,
@@ -71,7 +72,7 @@ export default async function proto_module_create(input: ProtoModuleCreateInput)
 
   // 组装输入提示词
   const humanMessage = buildHumanMessage(idPrefix, sectionId, elementId, layoutPlanner, intentDescription)
-  console.log("----- 模块渲染Agent开始执行 ----- ");
+  octoLog("----- 模块渲染Agent开始执行 ----- ");
   const startTime = Date.now()
   // 执行模块渲染
   const moduleResult = await runChildSession({
@@ -86,7 +87,7 @@ export default async function proto_module_create(input: ProtoModuleCreateInput)
     extra: input.extra,
     schema: MODULE_CREATE_FORMAT.schema,
   })
-  console.log("----- 模块渲染Agent运行结束，耗时：", (Date.now() - startTime) / 1000, 's -----');
+  octoLog("----- 模块渲染Agent运行结束，耗时：", (Date.now() - startTime) / 1000, 's -----');
   // 转换成 a2ui json
   const moduleJson = extractJson(moduleResult.text)
   if (!moduleJson) {

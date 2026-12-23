@@ -4,6 +4,7 @@
  * 与 modify_json_ai.ts 不同，本模块不走意图识别 → 重新规划 → 模块生成的完整链路，
  * 而是直接操作 A2UI JSON 树中指定元素的 props，适用于用户在预览区手动调整样式/属性的场景。
  */
+import { octoLog } from "@/utils/octo-log"
 import type { VersionEntry } from "../utils/version-history"
 import { appendPatternVersion } from "../utils/version-history"
 import { clearDebugLog, saveDebugSnapshot } from "../utils/debug-log"
@@ -136,7 +137,7 @@ export async function handleModifyElement(
   ctx: QuickModifyContext,
   data: ModifyElementData,
 ) {
-  console.log("[Pattern] modifyElement data:", data)
+  octoLog("[Pattern] modifyElement data:", data)
 
   const current = ctx.getPendingData()
   if (!current || typeof current !== "object") return
@@ -309,7 +310,7 @@ export async function handleModifyElement(
       }
     }
   }
-  console.log("[Pattern] element modify diff:", {
+  octoLog("[Pattern] element modify diff:", {
     elementId: data.elementId,
     found,
     totalElements: (doc as any).elements.length,

@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 // 上传服务客户端 + 附件清单格式：spec 见 docs/specs/infra/insight-file-passing.md、file-upload.md
 //
 // 2026-09 起 insight 图片改走本地路径（去 S3）：选/粘当下与 Excel 同链路导入 worktree，
@@ -161,7 +162,7 @@ function mapHttpStatus(status: number): UploadError {
 
 export async function uploadFile(file: File): Promise<UploadResult> {
   const meta = { filename: file.name, size: file.size, mime: file.type }
-  console.log(`${LOG} 1/5 start`, meta)
+  octoLog(`${LOG} 1/5 start`, meta)
 
   const validationErr = validateFile(file)
   if (validationErr) {
@@ -182,7 +183,7 @@ export async function uploadFile(file: File): Promise<UploadResult> {
     throw err
   }
 
-  console.log(`${LOG} 2/5 request`, { endpoint: UPLOAD_ENDPOINT, ...meta })
+  octoLog(`${LOG} 2/5 request`, { endpoint: UPLOAD_ENDPOINT, ...meta })
 
   const form = new FormData()
   form.append("file", file)
@@ -207,7 +208,7 @@ export async function uploadFile(file: File): Promise<UploadResult> {
     // 服务端未返回 JSON 或解析失败，body 保持 null，rawText 留作排查用
   }
 
-  console.log(`${LOG} 3/5 response`, {
+  octoLog(`${LOG} 3/5 response`, {
     ...meta,
     httpStatus: res.status,
     httpOk: res.ok,
@@ -245,7 +246,7 @@ export async function uploadFile(file: File): Promise<UploadResult> {
     throw err
   }
 
-  console.log(`${LOG} 5/5 success`, {
+  octoLog(`${LOG} 5/5 success`, {
     ...meta,
     url: body.content.url,
     fileId: body.content.fileId,

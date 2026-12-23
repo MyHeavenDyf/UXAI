@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 // jk-j60099994-replace-with-1134603-start
 export interface UploadResult {
   webview: HTMLElement | null
@@ -44,7 +45,7 @@ export async function usePixsoTransport(
     actions: [{
       label: '导入到画板',
       fn: async (ops) => {
-        console.log('导入到画板', ops)
+        octoLog('导入到画板', ops)
         return {
           webview: null
         }
@@ -52,7 +53,7 @@ export async function usePixsoTransport(
     }, {
       label: '打开画布',
       fn: async (ops) => {
-        console.log('打开画布', ops)
+        octoLog('打开画布', ops)
         return {
           success: true
         }
@@ -60,7 +61,7 @@ export async function usePixsoTransport(
     }, {
       label: '查看文件位置',
       fn: async (ops) => {
-        console.log('查看文件位置', ops)
+        octoLog('查看文件位置', ops)
         return {
           success: true,
         }

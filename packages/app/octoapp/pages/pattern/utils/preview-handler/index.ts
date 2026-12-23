@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { createSignal } from "solid-js"
 import { showToast, showPromiseToast } from "@opencode-ai/ui/toast"
 import { getDesktopApi } from "../desktop-api"
@@ -17,8 +18,8 @@ export async function handleDownload(input: {planner: Record<string, unknown> | 
   }
   const uploadsDir = await desktopApi.getUploadsDir?.()
   const fullUploadsPath = uploadsDir && input.sessionId ? `${uploadsDir}/${input.sessionId}/uploads` : null
-  console.log("[handleDownload] uploads dir:", uploadsDir)
-  console.log("[handleDownload] full uploads path:", fullUploadsPath)
+  octoLog("[handleDownload] uploads dir:", uploadsDir)
+  octoLog("[handleDownload] full uploads path:", fullUploadsPath)
   const jsonInput: {
     planner: Record<string, unknown>
     mergedA2UI: Record<string, unknown>

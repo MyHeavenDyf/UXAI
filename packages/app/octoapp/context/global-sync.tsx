@@ -1,3 +1,4 @@
+import { octoDebug } from "@/utils/octo-log"
 import type {
   Config,
   OpencodeClient,
@@ -233,7 +234,7 @@ function createGlobalSync() {
     key: directoryKey,
     bootstrap: () => queryClient.fetchQuery({ queryKey: ["bootstrap"] }),
     bootstrapInstance,
-    log: (event, fields) => console.debug("[octo:queue]", event, fields),
+    log: (event, fields) => octoDebug("[octo:queue]", event, fields),
   })
 
   const sdkFor = (directory: string) => {
