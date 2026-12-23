@@ -125,7 +125,7 @@ import { StudioBoardResults } from "./studio-board-results"
 import { StudioBoardHeader, type BoardSessionPage } from "./studio-board-header"
 import { StudioBoardTools } from "./studio-board-tools"
 import { StudioBoardIcon } from "./studio-board-icon"
-import { prepareBoardImageUpload } from "./studio-board-upload"
+import { boardAssetImageFile, prepareBoardImageUpload } from "./studio-board-upload"
 import { studioImageDimensionError, studioImageFileError } from "../studio-upload-validation"
 import type { ThumbnailMap } from "../session-thumbnail"
 import "./studio-board.css"
@@ -1836,7 +1836,7 @@ export default function StudioBoard(props: {
         : undefined
     return fetch(source, { headers }).then((response) => {
       if (!response.ok) throw new Error("素材读取失败，请重试")
-      return response.blob()
+      return response.blob().then((blob) => boardAssetImageFile(blob, source))
     })
   }
   // Preserve order and fail the whole preparation rather than silently changing generation inputs.
@@ -4142,7 +4142,8 @@ export default function StudioBoard(props: {
       if (!selectionStart) return
       const rect = state.marquee
       const bounds = board.getBoundingClientRect()
-      if (rect)
+      if (rect) {
+        setState("selectedGroupID", "")
         setState("selectedIDs", [
           ...new Set([
             ...selectionStart.selectedIDs,
@@ -4161,6 +4162,7 @@ export default function StudioBoard(props: {
               .map((node) => node.id),
           ]),
         ])
+      }
       selectionStart = undefined
       graph?.enablePanning()
       setTimeout(() => setState("marquee", undefined), 0)

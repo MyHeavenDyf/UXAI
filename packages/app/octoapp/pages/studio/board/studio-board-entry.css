@@ -58,6 +58,7 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
+  font-family: "HarmonyOS Sans SC", sans-serif;
 }
 .studio-board-recent-grid > button {
   height: 160px;
@@ -72,9 +73,7 @@
   align-items: center;
   justify-content: center;
   gap: 12px;
-  background:
-    radial-gradient(circle, #c9cdd2 0.6px, transparent 0.8px) 0 0 / 15px 15px,
-    #f3f4f5;
+  background: #f3f5f7 url("/studio/board-recent-background.png") left top / 1920px 1080px no-repeat;
   color: #191919;
   font-size: 12px;
   line-height: 20px;
@@ -86,9 +85,12 @@
   height: 40px;
   border-radius: 12px;
   background: #fff;
-  color: #777;
-  font-size: 24px;
-  line-height: 1;
+}
+.studio-board-recent-plus::before {
+  content: "";
+  width: 20px;
+  height: 20px;
+  background: url("/studio/board-recent-plus.svg") center / contain no-repeat;
 }
 .studio-board-recent-card {
   background: #e7e7e7;
@@ -104,18 +106,16 @@
   display: block;
   width: 100%;
   height: 100%;
-  background:
-    radial-gradient(circle, #c9cdd2 0.6px, transparent 0.8px) 0 0 / 15px 15px,
-    #f3f4f5;
+  background: #f3f5f7 url("/studio/board-recent-background.png") left top / 1920px 1080px no-repeat;
 }
 .studio-board-recent-title {
   position: absolute;
   inset: auto 0 0;
-  padding: 24px 12px 10px;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.45));
+  padding: 10px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.5));
   color: #fff;
   font-size: 10px;
-  line-height: 16px;
+  line-height: 18px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -152,28 +152,14 @@
   /* Keep recent boards outside the centered intro, tabs, and composer layout. */
   position: absolute;
   top: 100%;
-  width: calc(100% + 40px);
-  margin: 22px 0 0 -20px;
+  width: calc(100% + 24px);
+  margin: 22px 0 0 -12px;
   padding-bottom: 32px;
-}
-.studio-board-home .studio-board-recent-grid {
-  gap: 14px;
 }
 .studio-board-home .studio-board-recent-grid > button {
   height: auto;
   min-height: 112px;
   aspect-ratio: 5 / 3;
-  border-radius: 14px;
-}
-.studio-board-home .studio-board-recent-card {
-  box-shadow: 0 2px 10px rgba(20, 30, 60, 0.1);
-}
-.studio-board-home .studio-board-recent-plus {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  box-shadow: 0 1px 6px rgba(20, 30, 60, 0.1);
-  font-size: 20px;
 }
 .studio-board-home .studio-board-recent-footer {
   font-size: 12px;
