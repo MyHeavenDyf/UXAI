@@ -562,6 +562,8 @@ export const PersistTesting = {
   schedulePendingWrite,
   cancelPendingWrite,
   flushPendingWrites,
+  // 写失败后作用域会在进程内被停用;测试之间重置,等价于一次全新的进程
+  resetFallbackScopes: () => fallback.clear(),
 }
 
 export const Persist = {
