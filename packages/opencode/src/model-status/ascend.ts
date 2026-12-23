@@ -2,20 +2,15 @@ import * as Log from "@opencode-ai/core/util/log"
 import { registerDisposer } from "@/effect/instance-registry"
 import type { InstanceContext } from "@/project/instance"
 import { ModelStatus } from "./manager"
-import { ModelStatusConfig, type AscendConfig } from "./config"
+import { ASCEND_REASON, ModelStatusConfig, ascendSpeedGrade, type AscendConfig } from "./config"
 import type { ProbeTarget } from "./health"
 import type { FetchLike } from "./probe"
+import { Redact } from "./redact"
 import type { AscendGatewayEvidence } from "./schema"
 
-const log = Log.create({ service: "model-status-ascend" })
+export { ASCEND_REASON } from "./config"
 
-export const ASCEND_REASON = {
-  stale: "ASCEND_METRICS_STALE",
-  globalScope: "ASCEND_METRICS_GLOBAL_SCOPE",
-  scopeUnknown: "ASCEND_METRICS_SCOPE_UNKNOWN",
-  fetchFailed: "ASCEND_METRICS_FETCH_FAILED",
-  mappingMissing: "MODEL_NAME_MAPPING_MISSING",
-} as const
+const log = Log.create({ service: "model-status-ascend" })
 
 export interface AscendTarget {
   modelKey: string
@@ -45,6 +40,10 @@ export interface AscendCollector {
   stop(): void
   refresh(): Promise<void>
   invalidate(): void
+  /** Re-apply configuration changes (enable/disable, endpoints, interval). */
+  reconfigure(): void
+  /** Whether a next collection timer is currently scheduled. */
+  scheduled(): boolean
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -155,7 +154,13 @@ export async function fetchAscendSummary(input: {
   fetchImpl?: FetchLike
   signal?: AbortSignal
 }): Promise<AscendSummary> {
-  const url = new URL(input.summaryUrl)
+  let url: URL
+  try {
+    url = new URL(input.summaryUrl)
+  } catch {
+    // Never echo the configured URL (it may contain a token query parameter).
+    throw new Error("Invalid Ascend summary URL")
+  }
   for (const name of input.apiModelNames) url.searchParams.append("recent_model", name)
 
   const headers: Record<string, string> = { ...(input.headers ?? {}) }
@@ -181,10 +186,24 @@ export async function fetchAscendSummary(input: {
   }
 }
 
-function confidenceFor(scope: AscendConfig["dataScope"], model: AscendSummaryModel): AscendGatewayEvidence["confidence"] {
-  if (scope === "tenant") return model.sampleCount === undefined ? "medium" : "high"
+function confidenceFor(
+  scope: AscendConfig["dataScope"],
+  model: AscendSummaryModel,
+  config: AscendConfig,
+): AscendGatewayEvidence["confidence"] {
   if (scope === "global") return "low"
-  return "unknown"
+  if (scope === "unknown") return "unknown"
+  const hasMetric =
+    model.avgTps !== undefined ||
+    model.successRate !== undefined ||
+    model.avgLatencyMs !== undefined ||
+    model.recentSuccessRate !== undefined
+  if (!hasMetric) return "unknown"
+  // Missing sample counts cannot prove high confidence.
+  if (model.sampleCount === undefined) return "medium"
+  // Existence alone is not enough: require the configured minimum sample size.
+  if (model.sampleCount < config.minSamples) return "low"
+  return "high"
 }
 
 function evidenceFor(input: {
@@ -198,7 +217,8 @@ function evidenceFor(input: {
     ...(input.config.dataScope === "global" ? [ASCEND_REASON.globalScope] : []),
     ...(input.config.dataScope === "unknown" ? [ASCEND_REASON.scopeUnknown] : []),
   ]
-  return {
+  const confidence = confidenceFor(input.config.dataScope, input.model, input.config)
+  const base = {
     origin: originOf(input.target.endpointUrl) ?? input.target.endpointUrl,
     apiModelName: input.target.apiModelName,
     fetchedAt: input.fetchedAt,
@@ -210,8 +230,12 @@ function evidenceFor(input: {
     avgTps: input.model.avgTps,
     sampleCount: input.model.sampleCount,
     scope: input.config.dataScope,
-    confidence: confidenceFor(input.config.dataScope, input.model),
+    confidence,
     reasonCodes: reasonCodes.length ? reasonCodes : undefined,
+  }
+  return {
+    ...base,
+    speedGrade: ascendSpeedGrade(base, input.config),
   }
 }
 
@@ -221,7 +245,27 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
   return result
 }
 
-/** Fetch one or more batches and map the response onto model keys. */
+/** Group resolved Ascend targets by their actual inference endpoint origin. */
+export function groupAscendTargets(targets: readonly AscendTarget[]): Map<string, AscendTarget[]> {
+  const groups = new Map<string, AscendTarget[]>()
+  for (const target of targets) {
+    const origin = originOf(target.endpointUrl)
+    if (!origin) continue
+    const group = groups.get(origin)
+    if (group) group.push(target)
+    else groups.set(origin, [target])
+  }
+  return groups
+}
+
+/**
+ * Fetch one or more batches and map the response onto model keys.
+ *
+ * Isolation is per actual inference endpoint origin: each origin builds its
+ * own model list, dedupes names, batches independently, issues its own summary
+ * requests, and maps responses only onto that origin's targets. A failure in
+ * one batch (or one origin) never affects another batch or origin.
+ */
 export async function collectAscend(input: {
   targets: readonly ProbeTarget[]
   config: AscendConfig
@@ -233,27 +277,38 @@ export async function collectAscend(input: {
   const targets = ascendTargets(input.targets, input.config)
   if (!targets.length || !input.config.summaryUrl) return result
 
-  const names = [...new Set(targets.map((target) => target.apiModelName))]
   const now = input.now ?? Date.now
-  for (const batch of chunks(names, input.config.maxModelsPerRequest)) {
-    try {
-      const summary = await fetchAscendSummary({
-        summaryUrl: input.config.summaryUrl,
-        apiModelNames: batch,
-        apiKey: input.config.apiKey,
-        headers: input.config.headers,
-        timeoutMs: input.config.timeoutMs,
-        fetchImpl: input.fetchImpl,
-        signal: input.signal,
-      })
-      const fetchedAt = now()
-      for (const target of targets) {
-        const model = summary.models.get(target.apiModelName)
-        if (!model) continue
-        result.set(target.modelKey, evidenceFor({ target, model, summary, fetchedAt, config: input.config }))
+  for (const [origin, originTargets] of groupAscendTargets(targets)) {
+    const names = [...new Set(originTargets.map((target) => target.apiModelName))]
+    for (const batch of chunks(names, input.config.maxModelsPerRequest)) {
+      if (input.signal?.aborted) return result
+      try {
+        const summary = await fetchAscendSummary({
+          summaryUrl: input.config.summaryUrl,
+          apiModelNames: batch,
+          apiKey: input.config.apiKey,
+          headers: input.config.headers,
+          timeoutMs: input.config.timeoutMs,
+          fetchImpl: input.fetchImpl,
+          signal: input.signal,
+        })
+        const fetchedAt = now()
+        // Map only onto this origin's targets; same-named models on another
+        // origin are collected by their own request and never share evidence.
+        for (const target of originTargets) {
+          const model = summary.models.get(target.apiModelName)
+          if (!model) continue
+          result.set(target.modelKey, evidenceFor({ target, model, summary, fetchedAt, config: input.config }))
+        }
+      } catch (error) {
+        if (!input.signal?.aborted) {
+          log.warn("ascend summary batch failed", {
+            origin,
+            error: Redact.text(String(error)),
+            models: batch,
+          })
+        }
       }
-    } catch (error) {
-      log.warn("ascend summary batch failed", { error: String(error), models: batch })
     }
   }
   return result
@@ -273,27 +328,49 @@ export function createCollector(options: {
   let current: AbortController | undefined
   let started = false
   let stopped = false
+  let running: Promise<void> | undefined
+  let pending = false
 
   const config = () => ModelStatus.peek(ctx.directory)?.config.ascend ?? ModelStatusConfig.resolve(undefined).ascend
 
-  async function refresh(): Promise<void> {
-    if (stopped) return
-    const settings = config()
-    if (!settings.enabled || !settings.summaryUrl || settings.inferenceHosts.length === 0) return
+  const configured = (settings: AscendConfig = config()) =>
+    !stopped && settings.enabled && Boolean(settings.summaryUrl) && settings.inferenceHosts.length > 0
 
+  function clearTimer(): void {
+    if (timer) clearTimeout(timer)
+    timer = undefined
+  }
+
+  function scheduleNext(): void {
+    clearTimer()
+    if (stopped || !started) return
+    const settings = config()
+    if (!configured(settings)) return
+    timer = setTimeout(() => {
+      timer = undefined
+      void startLoop()
+    }, settings.intervalMs)
+    timer.unref?.()
+  }
+
+  async function collectOnce(): Promise<void> {
+    const settings = config()
+    if (!configured(settings)) return
     const targets = await options.listTargets().catch((error) => {
-      log.warn("ascend target resolution failed", { error: String(error) })
+      log.warn("ascend target resolution failed", { error: Redact.text(String(error)) })
       return [] as ProbeTarget[]
     })
-    if (stopped) return
+    // A config/baseURL change while targets were resolving invalidates this
+    // snapshot; let the pending loop iteration re-resolve them.
+    if (stopped || !configured() || pending) return
 
-    current?.abort()
+    const latest = config()
     const controller = new AbortController()
     current = controller
     try {
       const evidence = await collectAscend({
         targets,
-        config: settings,
+        config: latest,
         fetchImpl: options.fetchImpl,
         now: options.now,
         signal: controller.signal,
@@ -305,34 +382,84 @@ export function createCollector(options: {
     }
   }
 
+  function startLoop(): Promise<void> {
+    if (running) return running
+    if (stopped || !configured()) return Promise.resolve()
+    clearTimer()
+    const loop = (async () => {
+      try {
+        do {
+          pending = false
+          if (!configured()) break
+          await collectOnce()
+        } while (pending && configured())
+      } finally {
+        running = undefined
+        if (pending && configured()) {
+          pending = false
+          void startLoop()
+        } else {
+          scheduleNext()
+        }
+      }
+    })()
+    running = loop
+    return loop
+  }
+
+  function refresh(): Promise<void> {
+    if (stopped || !configured()) return Promise.resolve()
+    // Reuse an in-flight refresh instead of running two collections concurrently.
+    if (running) return running
+    return startLoop()
+  }
+
   function start(): void {
     if (stopped || started) return
     started = true
-    const run = () => {
-      void refresh().finally(() => {
-        if (stopped) return
-        timer = setTimeout(run, config().intervalMs)
-        timer.unref?.()
-      })
-    }
-    run()
+    // No invalid timer when the collector is not configured or disabled.
+    if (!configured()) return
+    void startLoop()
   }
 
   function stop(): void {
     stopped = true
-    if (timer) clearTimeout(timer)
-    timer = undefined
+    clearTimer()
     current?.abort()
     current = undefined
+    pending = false
   }
 
   function invalidate(): void {
-    if (stopped) return
-    current?.abort()
-    void refresh()
+    if (stopped || !started) return
+    clearTimer()
+    if (!configured()) return
+    if (running) {
+      pending = true
+      current?.abort()
+      return
+    }
+    void startLoop()
   }
 
-  return { start, stop, refresh, invalidate }
+  function reconfigure(): void {
+    if (stopped) return
+    clearTimer()
+    if (!started) return
+    if (!configured()) {
+      pending = false
+      current?.abort()
+      return
+    }
+    if (running) {
+      pending = true
+      current?.abort()
+      return
+    }
+    void startLoop()
+  }
+
+  return { start, stop, refresh, invalidate, reconfigure, scheduled: () => timer !== undefined }
 }
 
 export function setCollector(directory: string, collector: AscendCollector): void {
@@ -359,6 +486,10 @@ export function stopCollector(directory: string): void {
   current.stop()
   collectors.delete(directory)
 }
+
+ModelStatus.onConfigChanged((directory) => {
+  collectors.get(directory)?.reconfigure()
+})
 
 ModelStatus.onDisabled((directory) => {
   stopCollector(directory)

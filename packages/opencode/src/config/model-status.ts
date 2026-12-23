@@ -100,7 +100,21 @@ export const Info = Schema.Struct({
         description: "Optional headers sent to the Ascend summary API",
       }),
       data_scope: Schema.optional(Schema.Literals(["tenant", "global", "unknown"])).annotate({
-        description: "Scope of the summary data; unknown is never treated as tenant-scoped (default: unknown)",
+        description:
+          "Scope of the summary data; unknown is never treated as tenant-scoped (default: unknown). tenant is downgraded to unknown unless data_scope_confirmed is true",
+      }),
+      data_scope_confirmed: Schema.optional(Schema.Boolean).annotate({
+        description:
+          "Explicit confirmation that the Ascend API data scope has been verified; required before tenant scope is accepted (default: false)",
+      }),
+      min_samples: Schema.optional(PositiveInt).annotate({
+        description: "Minimum gateway sample count before tenant data may be marked high confidence (default: 20)",
+      }),
+      tps_fast: Schema.optional(PositiveInt).annotate({
+        description: "TPS threshold for the fast grade (default: 60)",
+      }),
+      tps_medium: Schema.optional(PositiveInt).annotate({
+        description: "TPS threshold for the medium grade (default: 30)",
       }),
       interval_ms: Schema.optional(PositiveInt).annotate({
         description: "Ascend summary collection interval in milliseconds (default: 300000)",

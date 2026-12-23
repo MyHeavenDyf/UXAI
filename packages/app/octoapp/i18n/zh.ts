@@ -323,6 +323,7 @@ export const dict = {
   "model.status.gateway.global": "全局参考数据",
   "model.status.gateway.scopeUnknown": "昇腾数据作用域未确认",
   "model.status.gateway.stale": "昇腾网关数据已过期",
+  "model.status.gateway.fetched": "昇腾网关数据采集于 {{count}} 分钟前",
   "model.status.reason.authFailed": "API Key 鉴权失败",
   "model.status.reason.quotaExhausted": "账户额度耗尽",
   "model.status.reason.modelNotFound": "模型不存在",

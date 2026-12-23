@@ -66,4 +66,36 @@ describe("ModelStatus Ascend gateway evidence", () => {
       expect(ModelStatus.get(KEY)?.gateway).toBeUndefined()
     })
   })
+
+  test("computes TPS grade from config thresholds and clears it for stale/global/unknown data", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ ascend: { tps_fast: 80, tps_medium: 40 } })
+      const fresh = { ...evidence, avgTps: 70, confidence: "high" as const, scope: "tenant" as const, fetchedAt: Date.now() }
+      ModelStatus.applyGatewayEvidence(KEY, fresh)
+      expect(ModelStatus.get(KEY)?.gateway?.speedGrade).toBe("medium")
+
+      ModelStatus.applyGatewayEvidence(KEY, { ...fresh, fetchedAt: Date.now() - 40 * 60_000 })
+      const stale = ModelStatus.get(KEY)?.gateway
+      expect(stale?.confidence).toBe("unknown")
+      expect(stale?.reasonCodes).toContain("ASCEND_METRICS_STALE")
+      expect(stale?.speedGrade).toBeUndefined()
+
+      ModelStatus.applyGatewayEvidence(KEY, { ...fresh, avgTps: 100, scope: "global", confidence: "low" })
+      expect(ModelStatus.get(KEY)?.gateway?.speedGrade).toBeUndefined()
+
+      ModelStatus.applyGatewayEvidence(KEY, { ...fresh, avgTps: 100, scope: "unknown", confidence: "unknown" })
+      expect(ModelStatus.get(KEY)?.gateway?.speedGrade).toBeUndefined()
+    })
+  })
+
+  test("clears cached gateway evidence when Ascend configuration changes", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.applyGatewayEvidence(KEY, evidence)
+      expect(ModelStatus.get(KEY)?.gateway).toBeDefined()
+      ModelStatus.configure({ ascend: { inference_hosts: ["a.ascend.test"] } })
+      expect(ModelStatus.get(KEY)?.gateway).toBeUndefined()
+    })
+  })
 })

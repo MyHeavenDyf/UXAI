@@ -23,6 +23,8 @@ export const AscendGatewayEvidence = Schema.Struct({
   sampleCount: Schema.optional(NonNegativeInt),
   scope: Schema.Literals(["tenant", "global", "unknown"]),
   confidence: Schema.Literals(["unknown", "low", "medium", "high"]),
+  /** Deterministic TPS grade computed by ModelStatus; absent for stale/unknown/global data. */
+  speedGrade: Schema.optional(Schema.Literals(["fast", "medium", "slow"])),
   reasonCodes: Schema.optional(Schema.Array(Schema.String)),
 })
   .annotate({ identifier: "AscendGatewayEvidence" })

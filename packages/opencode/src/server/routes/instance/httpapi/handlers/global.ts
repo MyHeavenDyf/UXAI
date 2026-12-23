@@ -1,4 +1,5 @@
 import { Config } from "@/config/config"
+import { Redact } from "@/model-status/redact"
 import { MemoryConfigReload } from "@/memory/config-reload"
 import { GlobalBus, GLOBAL_REPLAY_SCOPE, type GlobalEvent as GlobalBusEvent } from "@/bus/global"
 import { emitPendingAsks } from "@/permission/pending-registry"
@@ -141,7 +142,7 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     })
 
     const configGet = Effect.fn("GlobalHttpApi.configGet")(function* () {
-      return yield* config.getGlobal()
+      return Redact.config(yield* config.getGlobal())
     })
 
     const configUpdate = Effect.fn("GlobalHttpApi.configUpdate")(function* (ctx) {
@@ -155,13 +156,13 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
       if (result.changed && result.requiresInstanceDisposal) {
         bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))
       }
-      return result.info
+      return Redact.config(result.info)
     })
 
     const configProviderReplace = Effect.fn("GlobalHttpApi.configProviderReplace")(function* (ctx) {
       const result = yield* config.replaceGlobalProvider(ctx.params.providerID, ctx.payload)
       if (result.changed) bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))
-      return result.info
+      return Redact.config(result.info)
     })
 
     const dispose = Effect.fn("GlobalHttpApi.dispose")(function* () {

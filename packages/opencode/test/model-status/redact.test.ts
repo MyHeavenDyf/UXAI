@@ -41,4 +41,17 @@ describe("Redact", () => {
   test("redacts urls", () => {
     expect(Redact.url("https://x.test/a?token=abc&b=1")).toBe("https://x.test/a?token=***&b=1")
   })
+  test("masks cookie and Ascend authorization headers in logs", () => {
+    const out = Redact.text("Cookie: session=secretvalue\nascend-authorization: token-secret-value")!
+    expect(out).not.toContain("secretvalue")
+    expect(out).not.toContain("token-secret-value")
+    expect(out).toContain("Cookie")
+  })
+
+  test("masks Ascend authorization header values", () => {
+    const out = Redact.headers({ "ascend-authorization": "secret-token-value", "x-custom": "ok" })!
+    expect(out["ascend-authorization"]).not.toContain("secret-token-value")
+    expect(out["x-custom"]).toBe("ok")
+  })
+
 })

@@ -15,6 +15,8 @@ export interface AscendGatewayEvidence {
   sampleCount?: number
   scope: "tenant" | "global" | "unknown"
   confidence: "unknown" | "low" | "medium" | "high"
+  /** Computed by ModelStatus from configured TPS thresholds. */
+  speedGrade?: "fast" | "medium" | "slow"
   reasonCodes?: string[]
 }
 

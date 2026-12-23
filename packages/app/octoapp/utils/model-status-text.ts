@@ -16,6 +16,12 @@ const AVAILABILITY_KEYS = {
   unknown: "model.status.unknown",
 } as const satisfies Record<ModelAvailability, ModelStatusTextKey>
 
+const GATEWAY_GRADE_KEYS = {
+  fast: "model.status.gateway.speed.fast",
+  medium: "model.status.gateway.speed.medium",
+  slow: "model.status.gateway.speed.slow",
+} as const
+
 const REASON_KEYS = {
   IDLE: "model.status.reason.idle",
   LOCAL_REQUEST_ACTIVE: "model.status.reason.localActive",
@@ -86,28 +92,33 @@ export function modelStatusLines(input: {
       lines.push({ key: "model.status.speed.unknown" })
     }
     if (value.gateway) {
+      const gateway = value.gateway
+      const stale = gateway.reasonCodes?.includes("ASCEND_METRICS_STALE") === true
       lines.push({ key: "model.status.gateway" })
-      if (value.gateway.avgTps !== undefined) {
-        const grade =
-          value.gateway.avgTps >= 60
-            ? "model.status.gateway.speed.fast"
-            : value.gateway.avgTps >= 30
-              ? "model.status.gateway.speed.medium"
-              : "model.status.gateway.speed.slow"
-        lines.push({ key: grade })
-        lines.push({ key: "model.status.gateway.tps", count: Math.round(value.gateway.avgTps * 100) / 100 })
+      // 采集时间与来源始终展示，历史 TPS 不能伪装成当前结论。
+      const ageMinutes = Math.max(0, Math.round((Date.now() - gateway.fetchedAt) / 60_000))
+      lines.push({ key: "model.status.gateway.fetched", count: ageMinutes })
+      // 速度等级由 ModelStatus 计算；过期、未知可信度、全局/未知作用域都不展示确定结论。
+      if (
+        !stale &&
+        (gateway.confidence === "high" || gateway.confidence === "medium") &&
+        gateway.scope === "tenant" &&
+        gateway.speedGrade !== undefined
+      ) {
+        lines.push({ key: GATEWAY_GRADE_KEYS[gateway.speedGrade] })
       }
-      if (value.gateway.successRate !== undefined) {
-        lines.push({ key: "model.status.gateway.success", count: Math.round(value.gateway.successRate * 100) / 100 })
+      if (gateway.avgTps !== undefined) {
+        lines.push({ key: "model.status.gateway.tps", count: Math.round(gateway.avgTps * 100) / 100 })
       }
-      if (value.gateway.avgLatencyMs !== undefined) {
-        lines.push({ key: "model.status.gateway.latency", count: Math.round(value.gateway.avgLatencyMs) })
+      if (gateway.successRate !== undefined) {
+        lines.push({ key: "model.status.gateway.success", count: Math.round(gateway.successRate * 100) / 100 })
       }
-      if (value.gateway.scope === "global") lines.push({ key: "model.status.gateway.global" })
-      if (value.gateway.scope === "unknown") lines.push({ key: "model.status.gateway.scopeUnknown" })
-      if (value.gateway.reasonCodes?.includes("ASCEND_METRICS_STALE")) {
-        lines.push({ key: "model.status.gateway.stale" })
+      if (gateway.avgLatencyMs !== undefined) {
+        lines.push({ key: "model.status.gateway.latency", count: Math.round(gateway.avgLatencyMs) })
       }
+      if (gateway.scope === "global") lines.push({ key: "model.status.gateway.global" })
+      if (gateway.scope === "unknown") lines.push({ key: "model.status.gateway.scopeUnknown" })
+      if (stale) lines.push({ key: "model.status.gateway.stale" })
     }
     if (input.availability === "busy" && value.healthConfidence === "low") {
       lines.push({ key: "model.status.serviceUnconfirmed" })

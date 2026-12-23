@@ -39,3 +39,33 @@ describe("config.model_status.speed", () => {
     expect(overridden.speed.minSamples).toBe(3)
   })
 })
+describe("config.model_status.ascend", () => {
+  test("accepts TPS thresholds, minimum samples and scope confirmation", () => {
+    const decoded = decode({
+      ascend: {
+        data_scope: "tenant",
+        data_scope_confirmed: true,
+        min_samples: 10,
+        tps_fast: 80,
+        tps_medium: 40,
+      },
+    })
+    expect(decoded.ascend?.data_scope_confirmed).toBe(true)
+    expect(decoded.ascend?.min_samples).toBe(10)
+    expect(decoded.ascend?.tps_fast).toBe(80)
+    expect(decoded.ascend?.tps_medium).toBe(40)
+  })
+
+  test("runtime defaults keep TPS thresholds in ModelStatus config", () => {
+    const defaults = ModelStatusConfig.resolve(undefined)
+    expect(defaults.ascend.tpsFast).toBe(60)
+    expect(defaults.ascend.tpsMedium).toBe(30)
+    expect(defaults.ascend.minSamples).toBe(20)
+    expect(defaults.ascend.dataScope).toBe("unknown")
+    expect(defaults.ascend.dataScopeConfirmed).toBe(false)
+    const overridden = ModelStatusConfig.resolve({ ascend: { tps_fast: 90, tps_medium: 45, min_samples: 5 } })
+    expect(overridden.ascend.tpsFast).toBe(90)
+    expect(overridden.ascend.tpsMedium).toBe(45)
+    expect(overridden.ascend.minSamples).toBe(5)
+  })
+})

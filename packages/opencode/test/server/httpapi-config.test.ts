@@ -67,4 +67,58 @@ describe("config HttpApi", () => {
       lsp: false,
     })
   })
+  test.each(["hono", "httpapi"] as const)("redacts Ascend secrets from config GET and UPDATE responses through %s", async (backend) => {
+    await using tmp = await tmpdir({
+      config: {
+        formatter: false,
+        lsp: false,
+        model_status: {
+          ascend: {
+            enabled: false,
+            summary_url: "https://perf.test/summary?token=query-secret",
+            api_key: "sk-config-secret",
+            headers: {
+              Authorization: "Bearer header-secret",
+              Cookie: "session=secret",
+              "X-Custom": "visible",
+            },
+          },
+        },
+      },
+    })
+    Flag.OPENCODE_EXPERIMENTAL_HTTPAPI = backend === "httpapi"
+    const application = backend === "httpapi" ? app() : Server.Legacy().app
+
+    const response = await application.request(`/config?directory=${encodeURIComponent(tmp.path)}`)
+    expect(response.status).toBe(200)
+    const text = await response.text()
+    expect(text).not.toContain("sk-config-secret")
+    expect(text).not.toContain("header-secret")
+    expect(text).not.toContain("session=secret")
+    expect(text).not.toContain("query-secret")
+    const body = JSON.parse(text)
+    expect(body.model_status.ascend.api_key).toBe("***")
+    expect(body.model_status.ascend.headers["X-Custom"]).toBe("visible")
+
+    const disposed = waitDisposed(tmp.path)
+    const update = await application.request("/config", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", "x-opencode-directory": tmp.path },
+      body: JSON.stringify({
+        model_status: {
+          ascend: {
+            api_key: "sk-update-secret",
+            headers: { Authorization: "Bearer update-header-secret" },
+          },
+        },
+      }),
+    })
+    expect(update.status).toBe(200)
+    const updateText = await update.text()
+    expect(updateText).not.toContain("sk-update-secret")
+    expect(updateText).not.toContain("update-header-secret")
+    expect(JSON.parse(updateText).model_status.ascend.api_key).toBe("***")
+    await disposed
+  })
+
 })

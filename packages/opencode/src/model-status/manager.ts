@@ -12,7 +12,7 @@ import {
   MIN_TPS_OUTPUT_TOKENS,
 } from "./speed"
 import { compute, signature, type ComputedStatus, type DefinitiveFlag, type HealthState } from "./engine"
-import { ModelStatusConfig, type Config, type Overrides } from "./config"
+import { ASCEND_REASON, ModelStatusConfig, ascendSpeedGrade, type Config, type Overrides } from "./config"
 import { Event, type AscendGatewayEvidence, type ModelStatus } from "./schema"
 import { ModelStatusClassify } from "./classify"
 import { Redact } from "./redact"
@@ -141,6 +141,7 @@ const clientTracker = new RequestTracker()
  */
 const failedRequests = new Map<string, Map<string, "definitive" | "other">>()
 const disableListeners = new Set<(directory: string) => void>()
+const configListeners = new Set<(directory: string) => void>()
 
 function overridesFor(directory: string): Overrides | undefined {
   return directoryOverrides.has(directory) ? directoryOverrides.get(directory) : globalOverrides
@@ -162,6 +163,24 @@ export function onDisabled(listener: (directory: string) => void): () => void {
   disableListeners.add(listener)
   return () => {
     disableListeners.delete(listener)
+  }
+}
+
+/** Notified when a directory's runtime status configuration changed. */
+export function onConfigChanged(listener: (directory: string) => void): () => void {
+  configListeners.add(listener)
+  return () => {
+    configListeners.delete(listener)
+  }
+}
+
+function notifyConfigChanged(directory: string): void {
+  for (const listener of configListeners) {
+    try {
+      listener(directory)
+    } catch {
+      // listeners must never break configuration updates
+    }
   }
 }
 
@@ -312,18 +331,28 @@ function knownKeys(state: State): Set<string> {
 
 function gatewayWithFreshness(
   evidence: AscendGatewayEvidence | undefined,
-  intervalMs: number,
+  config: Config["ascend"],
   now: number,
 ): AscendGatewayEvidence | undefined {
   if (!evidence) return undefined
   const age = now - evidence.fetchedAt
-  if (!Number.isFinite(age) || age <= intervalMs * 3) return evidence
-  const expired = age > intervalMs * 6
-  return {
-    ...evidence,
-    confidence: expired ? "unknown" : evidence.confidence === "unknown" ? "unknown" : "low",
-    reasonCodes: [...new Set([...(evidence.reasonCodes ?? []), "ASCEND_METRICS_STALE"])],
-  }
+  const finite = Number.isFinite(age)
+  const stale = finite && age > config.intervalMs * 3
+  const expired = finite && age > config.intervalMs * 6
+  const confidence = expired
+    ? "unknown"
+    : stale
+      ? evidence.confidence === "unknown"
+        ? "unknown"
+        : "low"
+      : evidence.confidence
+  const reasonCodes = stale
+    ? [...new Set([...(evidence.reasonCodes ?? []), ASCEND_REASON.stale])]
+    : evidence.reasonCodes
+  const next = { ...evidence, confidence, reasonCodes }
+  // The grade is recomputed from config thresholds and current credibility so
+  // stale/global/unknown data never keeps an old "fast" conclusion.
+  return { ...next, speedGrade: ascendSpeedGrade(next, config) }
 }
 
 function recompute(state: State, keys?: Iterable<string>, options?: { publish?: boolean }): void {
@@ -356,7 +385,7 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
         nowMono,
         ttlMs: state.config.ttlMs,
       }),
-      gateway: gatewayWithFreshness(state.gateway.get(modelKey), state.config.ascend.intervalMs, now),
+      gateway: gatewayWithFreshness(state.gateway.get(modelKey), state.config.ascend, now),
     }
     const previous = state.statuses.get(modelKey)
     if (previous && signature(previous as ComputedStatus) === signature(computed)) {
@@ -1058,6 +1087,7 @@ export function configure(next: Overrides | undefined, explicit?: InstanceContex
         if (ascendChanged) {
           current.gateway.clear()
           recompute(current)
+          notifyConfigChanged(directory)
         }
       }
     }
@@ -1076,6 +1106,7 @@ export function configure(next: Overrides | undefined, explicit?: InstanceContex
   if (ascendChanged) {
     current.gateway.clear()
     recompute(current)
+    notifyConfigChanged(ctx.directory)
   }
 }
 

@@ -1,5 +1,45 @@
 import type { SpeedConfig } from "./speed"
 
+export const ASCEND_REASON = {
+  stale: "ASCEND_METRICS_STALE",
+  globalScope: "ASCEND_METRICS_GLOBAL_SCOPE",
+  scopeUnknown: "ASCEND_METRICS_SCOPE_UNKNOWN",
+  fetchFailed: "ASCEND_METRICS_FETCH_FAILED",
+  mappingMissing: "MODEL_NAME_MAPPING_MISSING",
+} as const
+
+export type AscendTpsGrade = "fast" | "medium" | "slow"
+
+/** TPS grade thresholds live in ModelStatus config; the UI only renders the result. */
+export function ascendTpsGrade(
+  avgTps: number | undefined,
+  config: Pick<AscendConfig, "tpsFast" | "tpsMedium">,
+): AscendTpsGrade | undefined {
+  if (avgTps === undefined || !Number.isFinite(avgTps)) return undefined
+  if (avgTps >= config.tpsFast) return "fast"
+  if (avgTps >= config.tpsMedium) return "medium"
+  return "slow"
+}
+
+/**
+ * A deterministic speed grade is only exposed for confirmed tenant-scoped,
+ * sufficiently credible, non-stale data. Global/unknown scope is reference only.
+ */
+export function ascendSpeedGrade(
+  input: {
+    scope: AscendConfig["dataScope"]
+    confidence: "unknown" | "low" | "medium" | "high"
+    reasonCodes?: readonly string[]
+    avgTps?: number
+  },
+  config: Pick<AscendConfig, "tpsFast" | "tpsMedium">,
+): AscendTpsGrade | undefined {
+  if (input.scope !== "tenant") return undefined
+  if (input.confidence !== "high" && input.confidence !== "medium") return undefined
+  if (input.reasonCodes?.includes(ASCEND_REASON.stale)) return undefined
+  return ascendTpsGrade(input.avgTps, config)
+}
+
 export interface AscendConfig {
   enabled: boolean
   /** Exact inference hostnames that should use the Ascend performance API. */
@@ -10,6 +50,13 @@ export interface AscendConfig {
   headers?: Record<string, string>
   /** Scope of the returned statistics. Unknown must never be treated as tenant-scoped. */
   dataScope: "tenant" | "global" | "unknown"
+  /** Explicit confirmation that the real API scope has been verified (required for tenant). */
+  dataScopeConfirmed: boolean
+  /** Minimum gateway sample count before tenant data may be marked high confidence. */
+  minSamples: number
+  /** TPS grade thresholds shared with the UI. */
+  tpsFast: number
+  tpsMedium: number
   intervalMs: number
   timeoutMs: number
   maxModelsPerRequest: number
@@ -71,6 +118,10 @@ export const DEFAULTS = {
     apiKey: undefined as string | undefined,
     headers: undefined as Record<string, string> | undefined,
     dataScope: "unknown" as const,
+    dataScopeConfirmed: false,
+    minSamples: 20,
+    tpsFast: 60,
+    tpsMedium: 30,
     intervalMs: 5 * 60_000,
     timeoutMs: 10_000,
     maxModelsPerRequest: 20,
@@ -133,6 +184,10 @@ export interface Overrides {
     api_key?: string
     headers?: Record<string, string>
     data_scope?: "tenant" | "global" | "unknown"
+    data_scope_confirmed?: boolean
+    min_samples?: number
+    tps_fast?: number
+    tps_medium?: number
     interval_ms?: number
     timeout_ms?: number
     max_models_per_request?: number
@@ -190,13 +245,21 @@ function resolveAscend(overrides?: NonNullable<Overrides["ascend"]>): AscendConf
   const inferenceHosts = Array.isArray(overrides?.inference_hosts)
     ? [...new Set(overrides.inference_hosts.map((host) => host.trim().toLowerCase()).filter(Boolean))]
     : []
+  const requestedScope = overrides?.data_scope ?? DEFAULTS.ascend.dataScope
+  const dataScopeConfirmed = overrides?.data_scope_confirmed === true
+  // Tenant scope is never assumed: it must be explicitly confirmed after API verification.
+  const dataScope = requestedScope === "tenant" && !dataScopeConfirmed ? "unknown" : requestedScope
   return {
     enabled: overrides?.enabled ?? DEFAULTS.ascend.enabled,
     inferenceHosts,
     summaryUrl: overrides?.summary_url?.trim() || undefined,
     apiKey: overrides?.api_key,
     headers: overrides?.headers,
-    dataScope: overrides?.data_scope ?? DEFAULTS.ascend.dataScope,
+    dataScope,
+    dataScopeConfirmed,
+    minSamples: positive(overrides?.min_samples, DEFAULTS.ascend.minSamples),
+    tpsFast: positive(overrides?.tps_fast, DEFAULTS.ascend.tpsFast),
+    tpsMedium: positive(overrides?.tps_medium, DEFAULTS.ascend.tpsMedium),
     intervalMs: positive(overrides?.interval_ms, DEFAULTS.ascend.intervalMs),
     timeoutMs: positive(overrides?.timeout_ms, DEFAULTS.ascend.timeoutMs),
     maxModelsPerRequest: positive(overrides?.max_models_per_request, DEFAULTS.ascend.maxModelsPerRequest),

@@ -122,6 +122,7 @@ function subscribeProviderUpdated(ctx: InstanceContext, checker: ModelStatusHeal
         // Legacy/unscoped event: keep the conservative full invalidation.
         ModelStatus.invalidateHealth(ctx)
         checker.invalidate()
+        ModelStatusAscend.getCollector(ctx.directory)?.invalidate()
         return
       }
       if (providerIDs.length === 0) return

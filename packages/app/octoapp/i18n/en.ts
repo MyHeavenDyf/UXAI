@@ -304,6 +304,7 @@ export const dict = {
   "model.status.gateway.global": "Global reference data",
   "model.status.gateway.scopeUnknown": "Ascend data scope unconfirmed",
   "model.status.gateway.stale": "Ascend gateway data is stale",
+  "model.status.gateway.fetched": "Ascend gateway data collected {{count}} min ago",
   "model.status.reason.authFailed": "API key authentication failed",
   "model.status.reason.quotaExhausted": "Account quota exhausted",
   "model.status.reason.modelNotFound": "Model does not exist",

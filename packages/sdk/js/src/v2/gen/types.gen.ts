@@ -235,6 +235,8 @@ export type AscendGatewayEvidence = {
   sampleCount?: number
   scope: "tenant" | "global" | "unknown"
   confidence: "unknown" | "low" | "medium" | "high"
+  /** Deterministic TPS grade computed by ModelStatus; absent for stale/unknown/global data. */
+  speedGrade?: "fast" | "medium" | "slow"
   reasonCodes?: Array<string>
 }
 
@@ -1494,6 +1496,10 @@ export type Config = {
         [key: string]: string
       }
       data_scope?: "tenant" | "global" | "unknown"
+      data_scope_confirmed?: boolean
+      min_samples?: number
+      tps_fast?: number
+      tps_medium?: number
       interval_ms?: number
       timeout_ms?: number
       max_models_per_request?: number

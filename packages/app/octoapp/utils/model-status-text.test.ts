@@ -156,13 +156,13 @@ describe("modelStatusLines", () => {
         gateway: {
           origin: "https://models.ascend.huawei.com",
           apiModelName: "vendor/glm",
-          fetchedAt: 1,
+          fetchedAt: Date.now(),
           avgTps: 55.71,
           successRate: 99.95,
           avgLatencyMs: 25207,
           scope: "tenant",
           confidence: "medium",
-          reasonCodes: ["ASCEND_METRICS_STALE"],
+          speedGrade: "medium",
         },
       }),
       availability: "available",
@@ -170,13 +170,98 @@ describe("modelStatusLines", () => {
       connected: true,
     })
     expect(lines).toContainEqual({ key: "model.status.gateway" })
+    expect(lines).toContainEqual({ key: "model.status.gateway.fetched", count: 0 })
     expect(lines).toContainEqual({ key: "model.status.gateway.speed.medium" })
     expect(lines).toContainEqual({ key: "model.status.gateway.tps", count: 55.71 })
     expect(lines).toContainEqual({ key: "model.status.gateway.success", count: 99.95 })
     expect(lines).toContainEqual({ key: "model.status.gateway.latency", count: 25207 })
-    expect(lines).toContainEqual({ key: "model.status.gateway.stale" })
     // Gateway TPS is a usable performance signal; do not also claim there are no samples.
     expect(lines.map((line) => line.key)).not.toContain("model.status.speed.unknown")
+  })
+
+  test("stale high TPS is not shown as a fast grade", () => {
+    const lines = keys(
+      status({
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: Date.now() - 60 * 60_000,
+          avgTps: 120,
+          scope: "tenant",
+          confidence: "low",
+          speedGrade: "fast",
+          reasonCodes: ["ASCEND_METRICS_STALE"],
+        },
+      }),
+      "available",
+    )
+    expect(lines).not.toContain("model.status.gateway.speed.fast")
+    expect(lines).not.toContain("model.status.gateway.speed.medium")
+    expect(lines).not.toContain("model.status.gateway.speed.slow")
+    expect(lines).toContain("model.status.gateway.stale")
+    expect(lines).toContain("model.status.gateway.fetched")
+    expect(lines).toContain("model.status.gateway")
+    // Raw metrics remain visible, labelled with source and age.
+    expect(lines).toContain("model.status.gateway.tps")
+  })
+
+  test("unknown confidence does not show a deterministic grade", () => {
+    const lines = keys(
+      status({
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: Date.now(),
+          avgTps: 120,
+          scope: "tenant",
+          confidence: "unknown",
+          speedGrade: "fast",
+        },
+      }),
+      "available",
+    )
+    expect(lines).not.toContain("model.status.gateway.speed.fast")
+    expect(lines).toContain("model.status.gateway.tps")
+  })
+
+  test("global data is only a reference and never a tenant speed conclusion", () => {
+    const lines = keys(
+      status({
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: Date.now(),
+          avgTps: 120,
+          scope: "global",
+          confidence: "low",
+          speedGrade: "fast",
+        },
+      }),
+      "available",
+    )
+    expect(lines).toContain("model.status.gateway.global")
+    expect(lines).not.toContain("model.status.gateway.speed.fast")
+    expect(lines).toContain("model.status.gateway.tps")
+  })
+
+  test("unknown scope is labelled as unknown and exposes no speed grade", () => {
+    const lines = keys(
+      status({
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: Date.now(),
+          avgTps: 120,
+          scope: "unknown",
+          confidence: "unknown",
+          speedGrade: "fast",
+        },
+      }),
+      "available",
+    )
+    expect(lines).toContain("model.status.gateway.scopeUnknown")
+    expect(lines).not.toContain("model.status.gateway.speed.fast")
+    expect(lines).toContain("model.status.gateway.tps")
   })
 
   test("global Ascend data is labelled as a reference", () => {
