@@ -8,6 +8,7 @@ import { fileURLToPath } from "url"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { Agent as AgentSvc } from "../../src/agent/agent"
 import { Bus } from "../../src/bus"
+import { Auth } from "../../src/auth"
 import { GlobalBus } from "../../src/bus/global"
 import { Command } from "../../src/command"
 import { Config } from "@/config/config"
@@ -35,6 +36,7 @@ import { SessionSummary } from "../../src/session/summary"
 import { Instruction } from "../../src/session/instruction"
 import { SessionProcessor } from "../../src/session/processor"
 import { SessionPrompt } from "../../src/session/prompt"
+import { SessionContinue } from "../../src/session/continue"
 import { EMPTY_CANDIDATES_MESSAGE, MISSING_CANDIDATES_MESSAGE } from "../../src/session/model-routing"
 import { SessionRevert } from "../../src/session/revert"
 import { SessionRunState } from "../../src/session/run-state"
@@ -421,7 +423,7 @@ function trackAutoCandidateQueries(sessions: Session.Interface) {
   })
 }
 
-const user = Effect.fn("test.user")(function* (sessionID: SessionID, text: string) {
+const user = Effect.fn("test.user")(function* (sessionID: SessionID, text: string, displayText?: string) {
   const session = yield* Session.Service
   const msg = yield* session.updateMessage({
     id: MessageID.ascending(),
@@ -437,6 +439,7 @@ const user = Effect.fn("test.user")(function* (sessionID: SessionID, text: strin
     sessionID,
     type: "text",
     text,
+    ...(displayText ? { metadata: { displayText } } : {}),
   })
   return msg
 })
@@ -1128,6 +1131,142 @@ it.live(
       { git: true, config: providerCfg },
     ),
   30_000,
+)
+
+it.live(
+  "uses the first user message when the title model returns blank text",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({})
+        const text = "请为这个设计页面补充图片附件的预览与上传进度。\n上传失败时保留原来的图片和文字，方便用户重新发送。"
+        yield* user(chat.id, "[Workspace]: /test/project\n这是一个代码工作区，用户的代码项目就在此目录中。\n---\n" + text, text)
+        yield* llm.pushMatch((hit) => JSON.stringify(hit.body).includes("生成一个中文标题"), reply().text(" "))
+
+        const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+        const result = yield* Effect.gen(function* () {
+          while (true) {
+            const info = yield* sessions.get(chat.id)
+            if (!Session.isDefaultTitle(info.title)) return info.title
+            yield* Effect.sleep(50)
+          }
+        }).pipe(Effect.timeout(10_000))
+
+        expect(result).toBe("请为这个设计页面补充图片附件的预览与上传进度。 上传失败时保留原来的图片和文字，方便用户重新发送。")
+        const titleRequest = (yield* llm.hits).find((hit) => JSON.stringify(hit.body).includes("生成一个中文标题"))
+        expect(titleRequest).toBeDefined()
+        expect(JSON.stringify(titleRequest?.body)).not.toContain("[Workspace]")
+        yield* Fiber.await(fiber)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  15_000,
+)
+
+it.live(
+  "stopping a conversation uses the first user message while the title model is still running",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({})
+        const text = "请梳理整个图片附件上传流程，以及用户停止生成之后应该如何恢复操作"
+        yield* user(chat.id, text)
+        yield* llm.pushMatch((hit) => JSON.stringify(hit.body).includes("生成一个中文标题"), reply().hang())
+        yield* llm.pushMatch((hit) => !JSON.stringify(hit.body).includes("生成一个中文标题"), reply().hang())
+
+        const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+        yield* llm.wait(2)
+        expect(Session.isDefaultTitle((yield* sessions.get(chat.id)).title)).toBe(true)
+
+        yield* prompt.cancel(chat.id)
+        yield* Fiber.await(fiber)
+        expect((yield* sessions.get(chat.id)).title).toBe(text)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  10_000,
+)
+
+it.live("stopping before the title request starts still saves a fallback title", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({})
+      yield* user(chat.id, "[Workspace]: /test/project\n这是一个代码工作区，用户的代码项目就在此目录中。\n---\n你好")
+
+      yield* prompt.cancel(chat.id)
+
+      expect((yield* sessions.get(chat.id)).title).toBe("你好")
+      expect(yield* llm.hits).toHaveLength(0)
+    }),
+    { git: true, config: providerCfg },
+  ),
+)
+
+it.live(
+  "compresses a long model title and replaces the provisional title",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({})
+        yield* user(chat.id, "整理附件上传流程")
+        yield* llm.textMatch(
+          (hit) => JSON.stringify(hit.body).includes("生成一个中文标题"),
+          "整理附件上传预览流程并补充网络异常发生后保留用户输入和重新上传的完整交互方案",
+        )
+        yield* llm.textMatch(
+          (hit) => JSON.stringify(hit.body).includes("把下面的会话标题压缩成"),
+          "附件上传流程",
+        )
+
+        const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+        const result = yield* Effect.gen(function* () {
+          while ((yield* sessions.get(chat.id)).title !== "附件上传流程") yield* Effect.sleep(50)
+        }).pipe(Effect.timeoutOption(5_000))
+        expect({
+          title: (yield* sessions.get(chat.id)).title,
+          compressed: (yield* llm.hits).some((hit) => JSON.stringify(hit.body).includes("把下面的会话标题压缩成")),
+        }).toEqual({ title: "附件上传流程", compressed: true })
+        expect(result._tag).toBe("Some")
+        yield* prompt.cancel(chat.id)
+        yield* Fiber.await(fiber)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  10_000,
+)
+
+it.live("uses a subtask command as the fallback title", () =>
+  provideTmpdirInstance(
+    Effect.fnUntraced(function* () {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({})
+      const message = yield* user(chat.id, "")
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: message.id,
+        sessionID: chat.id,
+        type: "subtask",
+        command: "review",
+        prompt: "Review the changes",
+        description: "Review",
+        agent: "explore",
+      })
+
+      yield* prompt.cancel(chat.id)
+
+      expect((yield* sessions.get(chat.id)).title).toBe("/review")
+    }),
+    { git: true },
+  ),
 )
 
 // Cancel semantics
@@ -3589,20 +3728,25 @@ it.live(
       Effect.fnUntraced(function* ({ llm }) {
         const prompt = yield* SessionPrompt.Service
         const sessions = yield* Session.Service
+        const runState = yield* SessionRunState.Service
         const chat = yield* sessions.create({
           permission: [{ permission: "*", pattern: "*", action: "allow" }],
         })
         seedAutoHealth()
         yield* llm.text("init done")
 
-        const result = yield* prompt.command({
-          sessionID: chat.id,
-          command: "init",
-          arguments: "",
-          model: "auto/auto",
-          candidates: ["test/test-model"],
-        })
+        const result = yield* prompt.command(
+          {
+            sessionID: chat.id,
+            command: "init",
+            arguments: "",
+            model: "auto/auto",
+            candidates: ["test/test-model"],
+          },
+          { generation: "gen-command", account: "account-a" },
+        )
 
+        expect(yield* runState.taskOwner(chat.id)).toEqual({ generation: "gen-command", account: "account-a" })
         expect(result.info.role).toBe("assistant")
         if (result.info.role === "assistant") {
           expect(result.info.providerID).toBe(ProviderID.make("test"))
@@ -3883,6 +4027,81 @@ it.live(
   30_000,
 )
 
+unix(
+  "Auto tool-loop steps reuse bounded health recovery after health expires",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Tool loop health recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((model) => ({
+              ...model,
+              modelKey: ModelKey.make(model.providerID, model.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await Bun.sleep(30)
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "run tool then continue" }],
+        })
+        yield* llm.tool("bash", {
+          command: "sleep 0.4",
+          description: "wait briefly",
+          timeout: 5_000,
+          workdir: path.resolve(dir),
+        })
+        yield* llm.text("after health recovery")
+
+        const run = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+        yield* llm.wait(1)
+        yield* Effect.sleep(100)
+        ModelStatus.invalidateHealth(ctx)
+        const exit = yield* Fiber.await(run)
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(probes).toBeGreaterThanOrEqual(1)
+        expect(yield* llm.calls).toBe(2)
+        if (Exit.isFailure(exit)) return
+        expect(exit.value.parts.some((part) => part.type === "text" && part.text === "after health recovery")).toBe(true)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
 it.live(
   "Auto health recovery times out once and a late probe does not resend",
   () =>
@@ -4082,6 +4301,9 @@ it.live(
         const prompt = yield* SessionPrompt.Service
         const sessions = yield* Session.Service
         const ctx = yield* InstanceState.context
+        const url = "https://test.invalid/models.json"
+        configureModelsApi({ source: "http", url, token: crypto.randomUUID(), account: "scope-before" })
+        yield* Effect.addFinalizer(() => Effect.sync(() => configureModelsApi({ source: "local" })))
         const chat = yield* sessions.create({
           permission: [{ permission: "*", pattern: "*", action: "allow" }],
         })
@@ -4102,7 +4324,7 @@ it.live(
                 headers: {},
                 fetchImpl: async () => {
                   await Bun.sleep(150)
-                  configureModelsApi({ source: "local" })
+                  configureModelsApi({ source: "http", url, token: crypto.randomUUID(), account: "scope-after" })
                   return Response.json({
                     data: [{ id: "test-model" }, { id: "test-model-2" }],
                   })
@@ -6304,11 +6526,606 @@ itEOF.live("natural EOF without final finish cannot bypass the retry budget thro
 
         const result = yield* prompt.loop({ sessionID: chat.id })
 
-        expect(eofCalls).toBe(3)
+        expect(eofCalls).toBe(2)
         expect(result.info.role).toBe("assistant")
         if (result.info.role === "assistant") expect(result.info.error?.name).toBe("StreamIncompleteError")
       }),
     { git: true, config: providerCfg },
   ),
+  30_000,
+)
+
+
+it.live(
+  "manual continue after partial APIError reuses completed tool result and partial text",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        yield* Effect.promise(() => Bun.write(path.join(dir, "result.txt"), "hello"))
+        const chat = yield* sessions.create({
+          title: "Continue manual",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "inspect the file" }],
+        })
+        const sessionID = chat.id
+        yield* llm.push(reply().text("partial before tool").tool("glob", { pattern: "**/*.txt" }).item())
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        const first = yield* prompt.loop({ sessionID })
+        const stored = yield* sessions.messages({ sessionID })
+        expect(first.info.role).toBe("assistant")
+        if (first.info.role === "assistant") expect(first.info.error?.name).toBe("APIError")
+        expect(SessionContinue.resumable(stored)).toBe(true)
+        yield* llm.text("continued")
+        yield* prompt.loop({ sessionID })
+        const continued = (yield* llm.hits).find((hit) => JSON.stringify(hit.body).includes("partial before tool"))
+        expect(continued).toBeDefined()
+        const wire = (continued!.body.messages ?? []) as Array<Record<string, unknown>>
+        const serialized = JSON.stringify(wire)
+        expect(serialized.match(/partial before tool/g)?.length ?? 0).toBe(1)
+        const toolCall = wire.find((message) => message.role === "assistant" && Array.isArray(message.tool_calls))
+        const toolResult = wire.find((message) => message.role === "tool")
+        expect(toolCall).toBeDefined()
+        expect(toolResult).toBeDefined()
+        const calls = toolCall?.tool_calls as Array<{ id?: string }> | undefined
+        expect(toolResult?.tool_call_id).toBe(calls?.[0]?.id)
+        expect(yield* llm.calls).toBe(5)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto continue after partial StreamIncompleteError keeps partial text and does not redispatch tools",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Continue auto",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto task" }],
+        })
+        yield* llm.push(reply().text("auto partial").streamError("unexpected client issue").item())
+        const first = yield* prompt.loop({ sessionID: chat.id })
+        const stored = yield* sessions.messages({ sessionID: chat.id })
+        expect(first.info.role).toBe("assistant")
+        if (first.info.role === "assistant") expect(first.info.error?.name).toBe("StreamIncompleteError")
+        expect(SessionContinue.resumable(stored)).toBe(true)
+        yield* llm.text("auto continued")
+        yield* prompt.loop({ sessionID: chat.id })
+        const continued = (yield* llm.hits).find((hit) => JSON.stringify(hit.body).includes("auto partial"))
+        expect(continued).toBeDefined()
+        expect(JSON.stringify(continued!.body.messages).match(/auto partial/g)?.length ?? 0).toBe(1)
+        expect(yield* llm.calls).toBe(2)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual retries transient 503 and shares one dispatch budget",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "Retry 503",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "retry" }],
+        })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.text("recovered")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") {
+          expect(result.info.error).toBeUndefined()
+          expect(result.info.finish).toBe("stop")
+        }
+        expect(yield* llm.calls).toBe(3)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual persistent 503 stops after three dispatches",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "Retry 503 exhausted",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "retry" }],
+        })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error?.name).toBe("APIError")
+        expect(yield* llm.calls).toBe(3)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual deterministic 429 quota, 401 and generic 500 do not retry",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const cases = [
+          { name: "quota", status: 429, body: { error: { code: "insufficient_quota", message: "insufficient quota" } } },
+          { name: "auth", status: 401, body: { error: { message: "Unauthorized" } } },
+          { name: "500", status: 500, body: { error: { message: "Internal server error" } } },
+        ]
+        for (const item of cases) {
+          const chat = yield* sessions.create({
+            title: `No retry ${item.name}`,
+            permission: [{ permission: "*", pattern: "*", action: "allow" }],
+          })
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: item.name }],
+          })
+          yield* llm.error(item.status, item.body)
+          const before = yield* llm.calls
+          const result = yield* prompt.loop({ sessionID: chat.id })
+          expect(result.info.role).toBe("assistant")
+          if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+          expect((yield* llm.calls) - before).toBe(1)
+        }
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual system cpu overloaded gets bounded retries",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "CPU overloaded",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "retry" }],
+        })
+        yield* llm.error(500, { error: { message: "system cpu overloaded" } })
+        yield* llm.error(500, { error: { message: "system cpu overloaded" } })
+        yield* llm.text("recovered")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeUndefined()
+        expect(yield* llm.calls).toBe(3)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto with failover disabled retries the same model",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto same model retry",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "retry auto" }],
+        })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.text("auto recovered")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeUndefined()
+        const hits = yield* llm.hits
+        expect(hits.length).toBe(2)
+        expect(hits[0]?.body.model).toBe(hits[1]?.body.model)
+      }),
+      {
+        git: true,
+        config: (url) => ({ ...autoCfg(url), modelRouting: { enabled: true, failoverEnabled: false } }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto silent EOF without content retries once and succeeds",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto silent EOF",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "silent eof" }],
+        })
+        yield* llm.push(reply().item())
+        yield* llm.text("recovered")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") {
+          expect(result.info.error).toBeUndefined()
+          expect(result.info.finish).toBe("stop")
+        }
+        expect(yield* llm.calls).toBe(2)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto silent EOF after content does not replay",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto silent EOF content",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "silent eof content" }],
+        })
+        yield* llm.push(reply().text("partial").item())
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error?.name).toBe("StreamIncompleteError")
+        const stored = yield* sessions.messages({ sessionID: chat.id })
+        expect(JSON.stringify(stored)).toContain("partial")
+        expect(yield* llm.calls).toBe(1)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+
+it.live(
+  "manual retry stops when authorization changes during backoff",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        return yield* Effect.gen(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const auth = yield* Auth.Service
+        const chat = yield* sessions.create({
+          title: "Retry auth change",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "retry auth" }],
+        })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.text("should not be used")
+        const fiber = yield* Effect.forkChild(prompt.loop({ sessionID: chat.id }))
+        for (let i = 0; i < 100 && (yield* llm.calls) === 0; i++) yield* Effect.sleep("10 millis")
+        yield* auth.remove("test")
+        const result = yield* Fiber.join(fiber)
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(1)
+        }).pipe(Effect.provide(Auth.defaultLayer))
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto with failover disabled applies bounded backoff between same-model retries",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto backoff",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto backoff" }],
+        })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.text("recovered")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeUndefined()
+        const hits = yield* llm.hits
+        expect(hits.length).toBe(3)
+        expect(hits[0]?.body.model).toBe(hits[1]?.body.model)
+        expect(hits[1]?.body.model).toBe(hits[2]?.body.model)
+        expect((hits[1]?.at ?? 0) - (hits[0]?.at ?? 0)).toBeGreaterThanOrEqual(450)
+        expect((hits[2]?.at ?? 0) - (hits[1]?.at ?? 0)).toBeGreaterThanOrEqual(1_400)
+      }),
+      {
+        git: true,
+        config: (url) => ({ ...autoCfg(url), modelRouting: { enabled: true, failoverEnabled: false } }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto with failover disabled honors Retry-After three seconds",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto retry-after",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto retry-after" }],
+        })
+        yield* llm.error(429, { error: { message: "rate limit" } }, { "retry-after": "3" })
+        yield* llm.text("recovered")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeUndefined()
+        const hits = yield* llm.hits
+        expect(hits.length).toBe(2)
+        expect((hits[1]?.at ?? 0) - (hits[0]?.at ?? 0)).toBeGreaterThanOrEqual(2_900)
+      }),
+      {
+        git: true,
+        config: (url) => ({ ...autoCfg(url), modelRouting: { enabled: true, failoverEnabled: false } }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto with failover disabled stops instead of waiting one minute",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto long retry-after",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto long retry-after" }],
+        })
+        yield* llm.error(429, { error: { message: "rate limit" } }, { "retry-after": "60" })
+        yield* llm.text("should not be used")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(1)
+      }),
+      {
+        git: true,
+        config: (url) => ({ ...autoCfg(url), modelRouting: { enabled: true, failoverEnabled: false } }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto with failover disabled stops when cumulative Retry-After exceeds budget",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto cumulative retry-after",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto cumulative" }],
+        })
+        yield* llm.error(429, { error: { message: "rate limit" } }, { "retry-after": "6" })
+        yield* llm.error(429, { error: { message: "rate limit" } }, { "retry-after": "6" })
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(2)
+      }),
+      {
+        git: true,
+        config: (url) => ({ ...autoCfg(url), modelRouting: { enabled: true, failoverEnabled: false } }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual mixed retry categories share the three-dispatch budget",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "Mixed retry categories",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "mixed retry" }],
+        })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(429, { error: { message: "rate limit" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.text("should not be used")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(3)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto failover does not switch around Chinese account quota errors",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto account quota",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto account quota" }],
+        })
+        yield* llm.error(429, { error: { message: "账户余额不足" } })
+        yield* llm.text("should not be used")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(1)
+      }),
+      { git: true, config: autoCfg },
+    ),
   30_000,
 )

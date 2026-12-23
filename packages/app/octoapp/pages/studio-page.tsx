@@ -4794,7 +4794,7 @@ function StudioPageContent() {
         displayPrompt: overrides?.displayPrompt,
         detailPrompt,
         detailTitle,
-        initialSessionTitle: existingSession ? undefined : buildStudioDisplayPrompt(text),
+        initialSessionTitle: existingSession ? undefined : detailTitle,
         shouldSetSessionTitle: existingSession ? undefined : true,
         capability: nextCapability,
         refinedPrompt: overrides?.refinedPrompt,
@@ -6322,9 +6322,11 @@ function StudioPageContent() {
                 // 涂鸦编辑固定使用 Seedream 5.0 Pro：记录按它保存，不随会话输入区当前选择的模型变化
                 styleModel: DOODLE_EDIT_STYLE_MODEL,
                 // 会话里显示的是用户输入的内容（其中的主体物显示为标记）；发给模型的是用坐标指定主体的提示词。
-                // 生成记录创建完成之前，气泡显示的就是这里指定的内容（不指定时会显示带坐标的提示词）
-                prompt: request.prompt,
+                // prompt 是后端实际传给模型的执行提示词，必须用带坐标的 editPrompt；detailPrompt 保留用户可读的原文。
+                prompt: request.editPrompt,
                 displayPrompt: request.prompt,
+                detailPrompt: request.prompt,
+                detailTitle: buildStudioDisplayPrompt(request.prompt),
                 effectivePrompt: request.editPrompt,
                 // 图片设置（与会话区的图片设置相同）：生成图片的数量、选择的比例；自定义尺寸的宽高只在选了「自定义」时传递。
                 // 预设比例下不传宽高：这里按「传入了宽高」判断是否为自定义尺寸，传了这次生成就会被记成自定义尺寸、不再保存所选的比例；

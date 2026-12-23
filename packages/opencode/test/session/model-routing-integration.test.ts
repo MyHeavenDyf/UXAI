@@ -6,16 +6,18 @@ import { Cause, Effect, Exit, Stream } from "effect"
 import { tool } from "ai"
 import z from "zod"
 import { LLM } from "../../src/session/llm"
+import { MessageV2 } from "../../src/session/message-v2"
 import { makeRuntime } from "../../src/effect/run-service"
 import { AppRuntime } from "../../src/effect/app-runtime"
 import { configureModelsApi, modelsApiCatalogCached } from "../../src/plugin/model-headers"
 import { Provider } from "../../src/provider/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
-import { SessionID, MessageID } from "../../src/session/schema"
+import { SessionID, MessageID, PartID } from "../../src/session/schema"
 import { WithInstance } from "../../src/project/with-instance"
 import { tmpdir } from "../fixture/fixture"
 import { Config } from "../../src/config/config"
 import { Auth } from "../../src/auth"
+import { Bus } from "../../src/bus"
 import { ModelRouting } from "../../src/session/model-routing"
 import { ModelStatus } from "../../src/model-status/manager"
 import { Global } from "@opencode-ai/core/global"
@@ -37,6 +39,15 @@ const chunk = (delta: Record<string, unknown>, finish?: string) =>
   })}\n\n`
 const sse = (text: string) => new Response(text, { headers: { "content-type": "text/event-stream" } })
 const success = () => sse(chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n")
+const successWithUsage = () =>
+  sse(
+    `data: ${JSON.stringify({
+      id: "test",
+      object: "chat.completion.chunk",
+      choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 120, completion_tokens: 20, total_tokens: 140 },
+    })}\n\ndata: [DONE]\n\n`,
+  )
 const failure = (status = 503) =>
   Response.json({ error: { message: "test failure", type: "server_error" } }, { status })
 
@@ -68,6 +79,7 @@ async function project(
     seedHealth?: boolean
     model?: (id: string) => Record<string, unknown>
     compaction?: Record<string, unknown>
+    providers?: Record<string, unknown>
   },
 ) {
   state.sends = []
@@ -100,6 +112,7 @@ async function project(
                 ]),
               ),
             },
+            ...(options?.providers ?? {}),
           },
         }),
       )
@@ -165,6 +178,11 @@ async function project(
 const drain = (input: LLM.StreamInput) =>
   runtime.runPromise((svc) => svc.stream(input).pipe(Stream.runCollect, Effect.exit))
 
+const manual = (input: LLM.StreamInput) => ({
+  ...input,
+  user: { ...input.user, model: { providerID: input.model.providerID, modelID: input.model.id } },
+})
+
 function seedSpeed(modelID: string, kind: "text" | "vision", ttftMs: number) {
   for (let index = 0; index < 5; index++) {
     const requestID = `seed-speed-${modelID}-${kind}-${index}`
@@ -219,7 +237,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       }, {}, 4, false, baseURL)
       await project(async (input) => {
         expect(Exit.isFailure(await drain(input))).toBe(true)
-        expect(state.sends).toEqual(["a"])
+        expect(state.sends).toEqual(["a", "a", "a"])
       }, { failoverEnabled: false }, 4, false, baseURL)
       transport.partial = true
       await project(async (input) => {
@@ -239,7 +257,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       server.closeAllConnections()
       server.close()
     })
-  })
+  }, 30_000)
   test("remote models with omitted modalities and unknown limits send successfully", async () => {
     state.handler = () => success()
     await project(
@@ -296,6 +314,29 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(Exit.isSuccess(exit)).toBe(true)
       expect(state.sends).toEqual(["a", "b"])
     })
+  }, 30000)
+  test("explicit temporary overload fails over, but ordinary 500 and disabled failover do not", async () => {
+    const overloaded = () =>
+      Response.json({ error: { message: "system cpu overloaded", type: "server_error" } }, { status: 500 })
+    state.handler = (model) => (model === "a" ? overloaded() : success())
+    await project(async (input) => {
+      expect(Exit.isSuccess(await drain(input))).toBe(true)
+      expect(state.sends).toEqual(["a", "b"])
+    }, {}, 2)
+    state.handler = (model) => (model === "a" ? overloaded() : success())
+    await project(
+      async (input) => {
+        expect(Exit.isFailure(await drain(input))).toBe(true)
+        expect(state.sends).toEqual(["a", "a", "a"])
+      },
+      { failoverEnabled: false },
+      2,
+    )
+    state.handler = (model) => (model === "a" ? failure(500) : success())
+    await project(async (input) => {
+      expect(Exit.isFailure(await drain(input))).toBe(true)
+      expect(state.sends).toEqual(["a"])
+    }, {}, 2)
   }, 30000)
   test("missing finish reason before content fails over and records STREAM_INCOMPLETE", async () => {
     state.handler = (model) =>
@@ -361,13 +402,34 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
   test("three failures consume the only retry budget and record each candidate", async () => {
     state.handler = () => failure()
     await project(async (input) => {
-      expect(Exit.isFailure(await drain(input))).toBe(true)
+      const exit = await drain(input)
+      expect(Exit.isFailure(exit)).toBe(true)
       expect(state.sends).toEqual(["a", "b", "c"])
+      if (Exit.isFailure(exit)) {
+        const error = Cause.squash(exit.cause)
+        expect(error instanceof Error ? error.message : String(error)).toContain("test failure")
+      }
       for (const id of ["a", "b", "c"]) {
         expect(ModelStatus.health(`routing::${id}`)?.consecutiveFailures).toBe(1)
         expect(ModelStatus.health(`routing::${id}`)?.errorCode).toBe("PROVIDER_ERROR_TRANSIENT")
       }
     })
+  })
+  test("a single candidate retains its original 503 and sends once", async () => {
+    state.handler = () => failure()
+    await project(
+      async (input) => {
+        const exit = await drain(input)
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(state.sends).toEqual(["a"])
+        if (Exit.isFailure(exit)) {
+          const error = Cause.squash(exit.cause)
+          expect(error instanceof Error ? error.message : String(error)).toContain("test failure")
+        }
+      },
+      {},
+      1,
+    )
   })
   test("429 honors Retry-After and never resends to the cooling model", async () => {
     state.handler = (model) =>
@@ -414,7 +476,7 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       ).toBe(true)
       expect(statuses).toEqual([2, undefined])
     })
-  })
+  }, 30000)
   test("403 and parameter errors cannot be bypassed", async () => {
     for (const code of [400, 403]) {
       state.handler = () => failure(code)
@@ -655,6 +717,61 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       { model: (id) => (id === "b" ? { modalities: { input: ["text", "image"], output: ["text"] } } : {}) },
     )
   })
+  test("speed samples require actual thinking off and short context", async () => {
+    const variants = (available: Record<string, unknown>) => ({
+      reasoning: true,
+      variants: { low: { disabled: true }, medium: { disabled: true }, ...available },
+    })
+    state.handler = () => successWithUsage()
+    await project(
+      async (input) => {
+        const off = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "none" } },
+        })
+        expect(Exit.isSuccess(off)).toBe(true)
+        expect(ModelStatus.routingSnapshot("routing::a").sampleCount).toBe(1)
+
+        const high = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "high" } },
+        })
+        expect(Exit.isSuccess(high)).toBe(true)
+        expect(ModelStatus.routingSnapshot("routing::a").sampleCount).toBe(1)
+
+        const long = await drain({
+          ...input,
+          messages: [{ role: "user", content: `long ${"x".repeat(80_000)}` }],
+          user: { ...input.user, model: { ...input.user.model, variant: "none" } },
+        })
+        expect(Exit.isSuccess(long)).toBe(true)
+        expect(ModelStatus.routingSnapshot("routing::a").sampleCount).toBe(1)
+      },
+      {},
+      1,
+      false,
+      undefined,
+      { model: () => variants({ none: { reasoningEffort: "none" }, high: { reasoningEffort: "high" } }) },
+    )
+  })
+  test("unavailable Off does not record thinking speed", async () => {
+    state.handler = () => successWithUsage()
+    await project(
+      async (input) => {
+        const exit = await drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, variant: "none" } },
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(ModelStatus.routingSnapshot("routing::a").sampleCount).toBe(0)
+      },
+      {},
+      1,
+      false,
+      undefined,
+      { model: () => ({ reasoning: true, variants: { high: { reasoningEffort: "high" } } }) },
+    )
+  })
   test("failed selection reports unique requested, snapshot and intersection counts", async () => {
     state.handler = () => success()
     await project(async (input) => {
@@ -762,12 +879,13 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       undefined,
       {
         model: (id) => ({
-          limit: { context: id === "a" ? 10_000 : 30_000, output: 8192 },
+          // A 的硬窗口比本轮固定输入更小:预检本地失效必须在发送前发生。
+          limit: { context: id === "a" ? 3_000 : 30_000, output: 8192 },
         }),
       },
     )
   }, 30000)
-  test("final invalidation reselects using the latest output budget", async () => {
+  test("final invalidation shrinks candidate default output before switching to a larger model", async () => {
     state.handler = () => success()
     await project(
       async (input) => {
@@ -780,7 +898,12 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
             messages: [{ role: "user", content: "x".repeat(20_000) }],
           })
           expect(Exit.isSuccess(exit)).toBe(true)
-          expect(state.sends).toEqual(["c"])
+          // A 在最终系统提示词加入后仍可通过缩减默认输出满足窗口:保持当前模型,
+          // 不换模、不触发压缩,实际发送参数同步缩减后的 max_tokens。
+          expect(state.sends).toEqual(["a"])
+          const maxTokens = state.bodies[0]?.max_tokens as number | undefined
+          expect(maxTokens).toBeGreaterThanOrEqual(1_024)
+          expect(maxTokens).toBeLessThan(8_192)
         } finally {
           ModelStatus.track.end("busy-c", "cancelled")
         }
@@ -793,6 +916,53 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
         model: (id) => ({
           limit: { context: id === "c" ? 30_000 : 10_000, output: 8192 },
         }),
+      },
+    )
+  })
+  test("single 128K model recomputes final default output instead of switching or compacting", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        const exit = await drain({
+          ...input,
+          messages: [{ role: "user", content: "x".repeat(397_000) }],
+        })
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(state.sends).toEqual(["a"])
+        const maxTokens = state.bodies[0]?.max_tokens as number | undefined
+        expect(maxTokens).toBeGreaterThanOrEqual(1_024)
+        expect(maxTokens).toBeLessThan(32_000)
+      },
+      {},
+      1,
+      false,
+      undefined,
+      {
+        model: () => ({ limit: { context: 128_000, output: 32_000 } }),
+      },
+    )
+  })
+  test("final capacity shortage keeps the context reason instead of reclassifying it as output", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        const exit = await drain({
+          ...input,
+          messages: [{ role: "user", content: "x".repeat(520_000) }],
+        })
+        expect(Exit.isSuccess(exit)).toBe(false)
+        if (Exit.isSuccess(exit)) return
+        const error = Cause.squash(exit.cause)
+        expect(ModelRouting.isRoutingCapacityExhausted(error)).toBe(true)
+        if (ModelRouting.isRoutingCapacityExhausted(error)) expect(error.reason).toBe("context")
+        expect(state.sends).toEqual([])
+      },
+      {},
+      1,
+      false,
+      undefined,
+      {
+        model: () => ({ limit: { context: 128_000, output: 32_000 } }),
       },
     )
   })
@@ -846,6 +1016,10 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
         })
         expect(Exit.isFailure(exit)).toBe(true)
         expect(state.sends).toEqual([])
+        for (const id of ["a", "b"]) {
+          expect(ModelStatus.health(`routing::${id}`)?.consecutiveFailures ?? 0).toBe(0)
+          expect(ModelStatus.routingSnapshot(`routing::${id}`).availability).toBe("available")
+        }
       },
       {},
       2,
@@ -1011,16 +1185,209 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(state.sends).toEqual(["a"])
     })
   })
-  test("failover disabled still selects automatically and sends exactly once", async () => {
+  test("provider update keeps active sessions on that provider alive", async () => {
+    const releases = new Map<string, () => void>()
+    const hit = new Set<string>()
+    let both = () => {}
+    const bothHit = new Promise<void>((resolve) => {
+      both = resolve
+    })
+    state.handler = (model) => {
+      const response = new Response(
+        new ReadableStream({
+          start(controller) {
+            releases.set(model, () => {
+              controller.enqueue(
+                new TextEncoder().encode(chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n"),
+              )
+              controller.close()
+            })
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+      hit.add(model)
+      if (hit.size >= 2) both()
+      return response
+    }
+    await project(
+      async (input) => {
+        ModelStatus.registerModels([
+          { providerID: "routing", modelID: "a" },
+          { providerID: "other", modelID: "x" },
+        ])
+        for (const [providerID, modelID] of [
+          ["routing", "a"],
+          ["other", "x"],
+        ] as const) {
+          const seed = `seed-provider-isolation-${providerID}`
+          ModelStatus.track.begin({ requestID: seed, providerID, modelID, kind: "primary" })
+          ModelStatus.track.firstToken(seed, 100)
+          ModelStatus.track.end(seed, "success")
+        }
+
+        const otherSession = SessionID.make("ses_other_provider")
+        const first = drain({
+          ...input,
+          user: { ...input.user, model: { ...input.user.model, candidates: ["routing/a"] } },
+        })
+        const second = drain({
+          ...input,
+          sessionID: otherSession,
+          user: {
+            ...input.user,
+            id: MessageID.make("msg_other_provider"),
+            sessionID: otherSession,
+            model: { ...input.user.model, candidates: ["other/x"] },
+          },
+        })
+        await bothHit
+        await Bus.publish(Provider.Event.Updated, { providerIDs: ["routing"] })
+        const race = await Promise.race([
+          first.then(() => "settled" as const),
+          Bun.sleep(50).then(() => "pending" as const),
+        ])
+        expect(race).toBe("pending")
+        releases.get("a")?.()
+        releases.get("x")?.()
+        expect(Exit.isSuccess(await first)).toBe(true)
+        expect(Exit.isSuccess(await second)).toBe(true)
+        expect(state.sends.sort()).toEqual(["a", "x"])
+      },
+      {},
+      1,
+      false,
+      undefined,
+      {
+        providers: {
+          other: {
+            npm: "@ai-sdk/openai-compatible",
+            name: "Other",
+            options: { apiKey: "local-test", baseURL: `${state.server!.url.origin}/v1` },
+            models: {
+              x: {
+                name: "x",
+                tool_call: true,
+                modalities: { input: ["text"], output: ["text"] },
+                limit: { context: 200_000, output: 8192 },
+              },
+            },
+          },
+        },
+      },
+    )
+  })
+  test("account logout aborts same-account streams across providers", async () => {
+    const hit = new Set<string>()
+    let both = () => {}
+    const bothHit = new Promise<void>((resolve) => {
+      both = resolve
+    })
+    state.handler = (model) => {
+      hit.add(model)
+      if (hit.size >= 2) both()
+      return new Response(new ReadableStream({ start() {} }), {
+        headers: { "content-type": "text/event-stream" },
+      })
+    }
+    const credential = (accountId: string) => ({
+      type: "oauth" as const,
+      refresh: "refresh",
+      access: "access",
+      expires: Date.now() + 60_000,
+      accountId,
+    })
+    try {
+      await AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const auth = yield* Auth.Service
+          yield* auth.set("routing", credential("account-a"))
+          yield* auth.set("other", credential("account-a"))
+        }),
+      )
+      await project(
+        async (input) => {
+          ModelStatus.registerModels([
+            { providerID: "routing", modelID: "a" },
+            { providerID: "other", modelID: "x" },
+          ])
+          for (const [providerID, modelID] of [
+            ["routing", "a"],
+            ["other", "x"],
+          ] as const) {
+            const seed = `seed-account-logout-${providerID}`
+            ModelStatus.track.begin({ requestID: seed, providerID, modelID, kind: "primary" })
+            ModelStatus.track.firstToken(seed, 100)
+            ModelStatus.track.end(seed, "success")
+          }
+
+          const otherSession = SessionID.make("ses_other_account")
+          const first = drain({
+            ...input,
+            user: { ...input.user, model: { ...input.user.model, candidates: ["routing/a"] } },
+          })
+          const second = drain({
+            ...input,
+            sessionID: otherSession,
+            user: {
+              ...input.user,
+              id: MessageID.make("msg_other_account"),
+              sessionID: otherSession,
+              model: { ...input.user.model, candidates: ["other/x"] },
+            },
+          })
+          await bothHit
+          expect(state.sends.sort()).toEqual(["a", "x"])
+          await AppRuntime.runPromise(
+            Effect.gen(function* () {
+              yield* (yield* Auth.Service).remove("routing")
+            }),
+          )
+          expect(Exit.isFailure(await first)).toBe(true)
+          expect(Exit.isFailure(await second)).toBe(true)
+        },
+        {},
+        4,
+        false,
+        undefined,
+        {
+          providers: {
+            other: {
+              npm: "@ai-sdk/openai-compatible",
+              name: "Other",
+              options: { apiKey: "local-test", baseURL: `${state.server!.url.origin}/v1` },
+              models: {
+                x: {
+                  name: "x",
+                  tool_call: true,
+                  modalities: { input: ["text"], output: ["text"] },
+                  limit: { context: 200_000, output: 8192 },
+                },
+              },
+            },
+          },
+        },
+      )
+    } finally {
+      await AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const auth = yield* Auth.Service
+          yield* auth.remove("routing")
+          yield* auth.remove("other")
+        }),
+      )
+    }
+  })
+  test("failover disabled still selects automatically and retries the same model within budget", async () => {
     state.handler = () => failure()
     await project(
       async (input) => {
         expect(Exit.isFailure(await drain(input))).toBe(true)
-        expect(state.sends).toEqual(["a"])
+        expect(state.sends).toEqual(["a", "a", "a"])
       },
       { failoverEnabled: false },
     )
-  })
+  }, 30_000)
   test("internal concrete calls bypass Auto selection and candidate scope", async () => {
     state.handler = () => success()
     await project(async (input) => {
@@ -1043,12 +1410,100 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
   test("manual selection keeps the existing error-event contract and never switches", async () => {
     state.handler = () => failure()
     await project(async (input) => {
-      const exit = await drain({
-        ...input,
-        user: { ...input.user, model: { providerID: input.model.providerID, modelID: input.model.id } },
-      })
+      const exit = await drain(manual(input))
       expect(Exit.isSuccess(exit)).toBe(true)
       expect(state.sends).toEqual(["a"])
+    })
+  })
+  test("manual stream ignores provider updates for another provider", async () => {
+    let release = () => {}
+    let ready = () => {}
+    const dispatched = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    state.handler = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            release = () => {
+              controller.enqueue(
+                new TextEncoder().encode(chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n"),
+              )
+              controller.close()
+            }
+            ready()
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    await project(async (input) => {
+      const first = drain(manual(input))
+      await dispatched
+      await Bus.publish(Provider.Event.Updated, { providerIDs: ["other"] })
+      const race = await Promise.race([
+        first.then(() => "settled" as const),
+        Bun.sleep(50).then(() => "pending" as const),
+      ])
+      expect(race).toBe("pending")
+      release()
+      expect(Exit.isSuccess(await first)).toBe(true)
+    })
+  })
+  test("manual stream keeps running when its provider catalog changes", async () => {
+    let ready = () => {}
+    let release = () => {}
+    const dispatched = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    state.handler = () => {
+      ready()
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            release = () => {
+              controller.enqueue(
+                new TextEncoder().encode(chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n"),
+              )
+              controller.close()
+            }
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    }
+    await project(async (input) => {
+      const first = drain(manual(input))
+      await dispatched
+      await Bus.publish(Provider.Event.Updated, { providerIDs: ["routing"] })
+      const race = await Promise.race([
+        first.then(() => "settled" as const),
+        Bun.sleep(50).then(() => "pending" as const),
+      ])
+      expect(race).toBe("pending")
+      release()
+      expect(Exit.isSuccess(await first)).toBe(true)
+    })
+  })
+  test("manual stream aborts when its credentials are revoked", async () => {
+    let ready = () => {}
+    const dispatched = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    state.handler = () => {
+      ready()
+      return new Response(new ReadableStream({ start() {} }), {
+        headers: { "content-type": "text/event-stream" },
+      })
+    }
+    await project(async (input) => {
+      const first = drain(manual(input))
+      await dispatched
+      await AppRuntime.runPromise(
+        Effect.gen(function* () {
+          yield* (yield* Auth.Service).remove("routing")
+        }),
+      )
+      expect(Exit.isFailure(await first)).toBe(true)
     })
   })
   test("first-response idle timeout safely switches at the configured 15 seconds", async () => {
@@ -1072,6 +1527,38 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(ModelStatus.health("routing::a")?.errorCode).toBe("REQUEST_TIMEOUT")
       expect(ModelStatus.routingSnapshot("routing::a").availability).toBe("unknown")
     })
+  }, 25000)
+  test("timeout with failover disabled retries the same model even if the setting changes in flight", async () => {
+    let first = true
+    state.handler = (model) => {
+      if (model === "a" && first) {
+        first = false
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(": heartbeat\n\n"))
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }
+      return success()
+    }
+    await project(
+      async (input) => {
+        const stream = drain(input)
+        for (let i = 0; i < 200 && state.sends.length === 0; i++) await Bun.sleep(10)
+        await AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const config = yield* Config.Service
+            yield* config.update({ modelRouting: { enabled: true, failoverEnabled: true } })
+          }),
+        )
+        expect(Exit.isSuccess(await stream)).toBe(true)
+        expect(state.sends).toEqual(["a", "a"])
+      },
+      { failoverEnabled: false },
+    )
   }, 25000)
   test("slow downstream consumer does not trigger the model idle timeout", async () => {
     state.handler = () => success()
@@ -1502,6 +1989,138 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
               }
             : { reasoning: false },
       },
+    )
+  })
+  test("auto failover rebuilds model-specific messages for the selected model", async () => {
+    state.handler = (model) => (model === "a" ? failure() : success())
+    await project(
+      async (input) => {
+        const modelB = await AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const provider = yield* Provider.Service
+            return yield* provider.getModel(ProviderID.make("routing"), ModelID.make("b"))
+          }),
+        )
+        const historyUser = {
+          id: MessageID.make("msg_history_user"),
+          sessionID: input.sessionID,
+          role: "user",
+          time: { created: 0 },
+          agent: "test",
+          model: { providerID: ProviderID.make("routing"), modelID: ModelID.make("a") },
+          tools: {},
+          mode: "",
+        } as unknown as MessageV2.User
+        const assistant = {
+          id: MessageID.make("msg_history_assistant"),
+          sessionID: input.sessionID,
+          role: "assistant",
+          time: { created: 0, completed: 1 },
+          parentID: historyUser.id,
+          modelID: ModelID.make("a"),
+          providerID: ProviderID.make("routing"),
+          mode: "test",
+          agent: "test",
+          path: { cwd: "/", root: "/" },
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          finish: "stop",
+        } as unknown as MessageV2.Assistant
+        const raw: MessageV2.WithParts[] = [
+          {
+            info: historyUser,
+            parts: [
+              {
+                id: PartID.make("part_history_user"),
+                sessionID: input.sessionID,
+                messageID: historyUser.id,
+                type: "text",
+                text: "hello",
+              },
+            ] as MessageV2.Part[],
+          },
+          {
+            info: assistant,
+            parts: [
+              {
+                id: PartID.make("part_reasoning"),
+                sessionID: input.sessionID,
+                messageID: assistant.id,
+                type: "reasoning",
+                text: "thinking from a",
+                metadata: { openai: { reasoningId: "reasoning-1" } },
+                time: { start: 0, end: 1 },
+              },
+              {
+                id: PartID.make("part_text"),
+                sessionID: input.sessionID,
+                messageID: assistant.id,
+                type: "text",
+                text: "answer from a",
+                metadata: { openai: { itemId: "item-1" } },
+              },
+              {
+                id: PartID.make("part_tool"),
+                sessionID: input.sessionID,
+                messageID: assistant.id,
+                type: "tool",
+                tool: "read",
+                callID: "call-1",
+                state: {
+                  status: "completed",
+                  input: {},
+                  output: "tool result",
+                  title: "Read",
+                  metadata: {},
+                  time: { start: 0, end: 1 },
+                },
+              },
+            ] as MessageV2.Part[],
+          },
+          {
+            info: input.user,
+            parts: [
+              {
+                id: PartID.make("part_current_user"),
+                sessionID: input.sessionID,
+                messageID: input.user.id,
+                type: "text",
+                text: "continue",
+              },
+            ] as MessageV2.Part[],
+          },
+        ]
+        const messagesA = await MessageV2.toModelMessages(raw, input.model)
+        const messagesB = await MessageV2.toModelMessages(raw, modelB)
+
+        seedSpeed("a", "text", 100)
+        seedSpeed("b", "text", 200)
+        const autoExit = await drain({
+          ...input,
+          messages: messagesA,
+          routingSourceMessages: raw,
+          routingMessageSourceModel: { providerID: "routing", modelID: "a" },
+        })
+        expect(Exit.isSuccess(autoExit)).toBe(true)
+        expect(state.sends).toEqual(["a", "b"])
+        const failoverBody = state.bodies[1]
+
+        state.handler = () => success()
+        state.bodies = []
+        state.sends = []
+        const directExit = await drain({
+          ...input,
+          model: modelB,
+          user: { ...input.user, model: { providerID: ProviderID.make("routing"), modelID: ModelID.make("b") } },
+          messages: messagesB,
+          routingDisabled: true,
+        })
+        expect(Exit.isSuccess(directExit)).toBe(true)
+        expect(state.sends).toEqual(["b"])
+        expect(state.bodies[0]).toEqual(failoverBody)
+      },
+      {},
+      2,
     )
   })
 })

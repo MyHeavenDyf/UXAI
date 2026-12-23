@@ -79,7 +79,7 @@ import * as DateTime from "effect/DateTime"
 import { eq } from "@/storage/db"
 import * as Database from "@/storage/db"
 import { SessionTable } from "./session.sql"
-import { AUTOMATIC_COMPACTION_ENABLED, usable as usableContext } from "./overflow"
+import { AUTOMATIC_COMPACTION_ENABLED, usable, usableWithOutput as usableContext } from "./overflow"
 import { shouldDeferInsightLocalTextReads } from "@/agent/octo-insight-dispatch"
 import { Token } from "@/util/token"
 import { MemoryDebug } from "@/memory/debug"
@@ -108,20 +108,32 @@ const STUDIO_IMAGE_TOOLS = new Set(["jimeng_image_generate", "internel_image_gen
 // 全部无打点，导致无法归因。关闭：OPENCODE_PROMPT_TRACE=0
 const PROMPT_TRACE_ENABLED = process.env.OPENCODE_PROMPT_TRACE !== "0"
 
+// prepare.memory 每个推理 step 都会执行,默认开启时固定产出 .start + .complete 两条日志,
+// 是既有 /log 压力来源之一。成功路径按 1/N 抽样,慢操作(≥ 阈值)与异常全量保留。
+const SAMPLED_STAGES = new Set(["prepare.memory"])
+const SAMPLE_EVERY = 20
+const SLOW_MS = 20
+let sampleCounter = 0
+
 function traceSync<A>(name: string, fields: { sessionID: string; step?: number }, fn: () => A): A {
   if (!PROMPT_TRACE_ENABLED) return fn()
   const startedAt = performance.now()
-  perfInfo(PerfPrefix.prompt, `${name}.start`, { sessionID: fields.sessionID, step: fields.step })
+  const sampled = !SAMPLED_STAGES.has(name) || sampleCounter++ % SAMPLE_EVERY === 0
+  if (sampled) perfInfo(PerfPrefix.prompt, `${name}.start`, { sessionID: fields.sessionID, step: fields.step })
   try {
     const value = fn()
-    perfInfo(PerfPrefix.prompt, `${name}.complete`, {
-      sessionID: fields.sessionID,
-      step: fields.step,
-      durationMs: elapsedMs(startedAt),
-    })
+    const durationMs = elapsedMs(startedAt)
+    if (sampled || (SAMPLED_STAGES.has(name) && durationMs >= SLOW_MS))
+      perfInfo(PerfPrefix.prompt, `${name}.complete`, {
+        sessionID: fields.sessionID,
+        step: fields.step,
+        durationMs,
+        ...(sampled ? {} : { sampled: false }),
+      })
     return value
   } catch (error) {
     // 同步路径也必须有终态，否则 start 之后没有 complete 会造成「卡住」的假象。
+    // 异常路径不抽样(慢操作与异常单独保留)
     perfWarn(PerfPrefix.prompt, `${name}.error`, {
       sessionID: fields.sessionID,
       step: fields.step,
@@ -185,8 +197,9 @@ function isStudioImageGeneration(agent: Agent.Info, tools: Record<string, boolea
     Object.entries(tools ?? {}).some(([name, enabled]) => enabled !== false && STUDIO_IMAGE_TOOLS.has(name))
   )
 }
-// title.txt 要求标题 ≤10 字；清洗后首行超过 TITLE_MAX 不再弃用，先截断展示再后台压缩
+// 标题提示词要求不超过 10 字；超过展示上限时先截断，再后台压缩。
 const TITLE_MAX = 30
+const FALLBACK_TITLE_MAX = 100
 
 // 标题生成整体超时。2026-12-15 日志中标题请求 first_chunk_ms=43935 且
 // options_timeout_signal_present=false —— 标题路径此前完全没有超时。
@@ -201,11 +214,11 @@ function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
 }
 
 export interface Interface {
-  readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
-  readonly prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts>
-  readonly loop: (input: LoopInput) => Effect.Effect<MessageV2.WithParts>
-  readonly shell: (input: ShellInput) => Effect.Effect<MessageV2.WithParts>
-  readonly command: (input: CommandInput) => Effect.Effect<MessageV2.WithParts>
+  readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
+  readonly prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  readonly loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  readonly shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  readonly command: (input: CommandInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
   readonly resolvePromptParts: (
     template: string,
     schedule?: { agent: string | null },
@@ -257,23 +270,30 @@ export const layer = Layer.effect(
           : undefined
     const ops = Effect.fn("SessionPrompt.ops")(function* () {
       return {
-        cancel: (sessionID: SessionID) => cancel(sessionID),
+        cancel: (sessionID: SessionID) => cancel(sessionID).pipe(Effect.asVoid),
         resolvePromptParts: (template: string) => resolvePromptParts(template),
         prompt: (input: PromptInput) => prompt(input),
         autoCandidates: (sessionID: SessionID) => sessionAutoCandidates(sessionID),
       } satisfies TaskPromptOps
     })
 
-    const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID) {
-      yield* elog.info("cancel", { sessionID })
-      yield* state.cancel(sessionID)
+    const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID, expectedGeneration?: string) {
+      yield* elog.info("cancel", { sessionID, expectedGeneration })
+      const cancelled = yield* state.cancel(sessionID, expectedGeneration)
+      if (!cancelled) return false
       // 标题任务是挂在 layer scope 上的 daemon fiber，会话取消不会带走它；
-      // 这里显式中断，避免会话删除/取消后仍回写标题。
+      // 先停止模型标题请求，再为仍使用默认标题的会话补上本地标题。
       const task = titleTasks.get(sessionID)
       if (task) {
         titleTasks.delete(sessionID)
         yield* Fiber.interrupt(task)
       }
+      const current = yield* sessions.get(sessionID).pipe(Effect.option)
+      if (Option.isSome(current) && !current.value.parentID && Session.isDefaultTitle(current.value.title)) {
+        const firstUser = (yield* sessions.messages({ sessionID })).find(isRealTitleMessage)
+        if (firstUser) yield* applyTitle(sessionID, fallbackTitle(firstUser))
+      }
+      return true
     })
 
     const resolvePromptParts = Effect.fn("SessionPrompt.resolvePromptParts")(function* (
@@ -370,6 +390,7 @@ export const layer = Layer.effect(
           system: [],
           small: true,
           tools: {},
+          routingDisabled: true,
           model: input.model,
           sessionID: input.sessionID,
           retries: 1,
@@ -390,42 +411,30 @@ export const layer = Layer.effect(
       return cleaned
     })
 
-    const title = Effect.fn("SessionPrompt.ensureTitle")(function* (input: {
+    const generateSessionTitle = Effect.fn("SessionPrompt.generateTitle")(function* (input: {
       session: Session.Info
-      history: MessageV2.WithParts[]
+      firstUser: MessageV2.WithParts & { info: MessageV2.User }
+      context: MessageV2.WithParts[]
       providerID: ProviderID
       modelID: ModelID
     }) {
-      if (input.session.parentID) return
-      if (!Session.isDefaultTitle(input.session.title)) return
-
-      const real = (m: MessageV2.WithParts) =>
-        m.info.role === "user" && !m.parts.every((p) => "synthetic" in p && p.synthetic)
-      const idx = input.history.findIndex(real)
-      if (idx === -1) return
-      if (input.history.filter(real).length !== 1) return
-
-      const context = input.history.slice(0, idx + 1)
-      const firstUser = context[idx]
-      if (!firstUser || firstUser.info.role !== "user") return
+      const firstUser = input.firstUser
       const firstInfo = firstUser.info
 
       const subtasks = firstUser.parts.filter((p): p is MessageV2.SubtaskPart => p.type === "subtask")
       const onlySubtasks = subtasks.length > 0 && firstUser.parts.every((p) => p.type === "subtask")
 
-      // octo insight only: strip synthetic parts from the title context. Insight's first user
-      // message carries a synthetic [已上传文件] block (filenames + long S3 URLs + upload_xxxx
-      // handles); that ASCII-heavy noise drags weaker title models (e.g. intranet Qwen) off the
-      // "match the user's language" rule and yields English titles for Chinese input. Scoped to
-      // octo_insight so other agents (octo_ai / octo_make / …) keep their exact prior behavior.
-      // Synthetic parts are never user-visible, so this only affects insight's title generation.
-      const titleContext =
-        firstInfo.agent === "octo_insight"
-          ? context.map((m) => ({
-              ...m,
-              parts: m.parts.filter((p) => !("synthetic" in p && p.synthetic)),
-            }))
-          : context
+      const titleContext = input.context.map((message) =>
+        message.info.role === "user"
+          ? {
+              ...message,
+              parts: message.parts.flatMap((part) => {
+                if ("synthetic" in part && part.synthetic) return []
+                return [part.type === "text" ? { ...part, text: titleText(part) } : part]
+              }),
+            }
+          : message,
+      )
 
       const ag = yield* agents.get("title")
       if (!ag) return
@@ -507,33 +516,102 @@ export const layer = Layer.effect(
       )
       const line = cleanTitleText(text)
       if (!line) return
-      const applyTitle = (value: string) =>
-        Effect.gen(function* () {
-          // 写回前复检：标题必须仍是默认值且未被用户修改。
-          // 入口只在生成开始前校验一次，生成期间用户可能已手动改名或会话已删除。
-          const current = yield* sessions.get(input.session.id).pipe(Effect.option)
-          if (Option.isNone(current)) return
-          if (!Session.isDefaultTitle(current.value.title)) return
-          yield* sessions
-            .setTitle({ sessionID: input.session.id, title: value })
-            .pipe(Effect.catchCause((cause) => elog.error("failed to set title", { error: Cause.squash(cause) })))
-        })
+      return { line, agent: ag, model: usedModel }
+    })
+
+    const isRealTitleMessage = (message: MessageV2.WithParts) =>
+      message.info.role === "user" && !message.parts.every((part) => "synthetic" in part && part.synthetic)
+
+    function titleText(part: MessageV2.TextPart) {
+      if (typeof part.metadata?.displayText === "string" && part.metadata.displayText.trim()) {
+        return part.metadata.displayText
+      }
+      // Older Design messages may store the workspace instructions in the same text part.
+      return part.text.replace(
+        /^\[(?:Workspace|Artifact Folder)\]:[^\r\n]*\r?\n(?:这是一个代码工作区|优先使用 <artifact> 标签输出)[\s\S]*?\r?\n---(?:\r?\n|$)/,
+        "",
+      )
+    }
+
+    function fallbackTitle(message: MessageV2.WithParts) {
+      const parts = message.parts.filter((part) => !("synthetic" in part && part.synthetic))
+      const text =
+        parts.flatMap((part) => (part.type === "text" ? [titleText(part)] : [])).join(" ").trim() ||
+        parts.flatMap((part) => (part.type === "file" && part.filename ? [part.filename] : [])).join(" ") ||
+        parts.flatMap((part) => (part.type === "subtask" && part.command ? [`/${part.command}`] : [])).join(" ")
+      const characters = Array.from(text.replace(/\s+/g, " ").trim())
+      if (characters.length <= FALLBACK_TITLE_MAX) return characters.join("")
+      return characters.slice(0, FALLBACK_TITLE_MAX).join("").trimEnd() + "…"
+    }
+
+    const applyTitle = Effect.fnUntraced(function* (sessionID: SessionID, value: string, expected?: string) {
+      if (!value) return
+      // 生成或停止期间，用户可能已手动改名，或者会话已被删除。
+      const current = yield* sessions.get(sessionID).pipe(Effect.option)
+      if (Option.isNone(current)) return
+      if (expected === undefined ? !Session.isDefaultTitle(current.value.title) : current.value.title !== expected) return
+      return yield* sessions.setTitle({ sessionID, title: value }).pipe(
+        Effect.as(value),
+        Effect.catchCause((cause) =>
+          elog.error("failed to set title", { error: Cause.squash(cause) }).pipe(Effect.as(undefined)),
+        ),
+      )
+    })
+
+    const title = Effect.fn("SessionPrompt.ensureTitle")(function* (input: {
+      session: Session.Info
+      history: MessageV2.WithParts[]
+      providerID: ProviderID
+      modelID: ModelID
+    }) {
+      if (input.session.parentID || !Session.isDefaultTitle(input.session.title)) return
+
+      const idx = input.history.findIndex(isRealTitleMessage)
+      const firstUser = input.history[idx]
+      if (!firstUser || firstUser.info.role !== "user") return
+
+      const startedAt = Date.now()
+      const generated =
+        input.history.filter(isRealTitleMessage).length === 1
+          ? yield* generateSessionTitle({
+              session: input.session,
+              providerID: input.providerID,
+              modelID: input.modelID,
+              firstUser: { ...firstUser, info: firstUser.info },
+              context: input.history.slice(0, idx + 1),
+            }).pipe(
+              Effect.timeout(TITLE_TIMEOUT_MS),
+              Effect.catchCause((cause) => {
+                if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
+                return elog
+                  .warn("title generation timed out or failed", {
+                    sessionID: input.session.id,
+                    error: Cause.squash(cause),
+                  })
+                  .pipe(Effect.as(undefined))
+              }),
+            )
+          : undefined
+
+      const sessionID = input.session.id
+      const line = generated?.line ?? fallbackTitle(firstUser)
       // 超长标题先截断落库，前端立即拿到可读标题，不再因超长整体弃用
-      yield* applyTitle(line.length > TITLE_MAX ? line.slice(0, TITLE_MAX) : line)
-      if (line.length <= TITLE_MAX) return
+      const saved = yield* applyTitle(sessionID, generated ? line.slice(0, TITLE_MAX) : line)
+      if (!saved || !generated || line.length <= TITLE_MAX) return
       // 截断版已展示，再让模型把超长标题压缩成短标题，成功则覆盖；失败或再次超长则保留截断版
       const short = yield* compressTitle({
         sessionID: input.session.id,
         overlong: line,
-        agent: ag,
-        model: usedModel,
-        user: firstInfo,
+        agent: generated.agent,
+        model: generated.model,
+        user: firstUser.info,
       }).pipe(
+        Effect.timeout(Math.max(0, TITLE_TIMEOUT_MS - (Date.now() - startedAt))),
         Effect.catchCause((cause) =>
           elog.warn("failed to compress title", { error: Cause.squash(cause) }).pipe(Effect.as(undefined)),
         ),
       )
-      if (short) yield* applyTitle(short)
+      if (short) yield* applyTitle(sessionID, short, saved)
     })
 
     // 标题后台任务：按 sessionID 去重、带超时、可被会话取消中断。
@@ -554,10 +632,6 @@ export const layer = Layer.effect(
         providerID: input.model?.providerID ?? input.lastUser.model.providerID,
         history: input.msgs,
       }).pipe(
-        Effect.timeout(TITLE_TIMEOUT_MS),
-        Effect.tapError((error) =>
-          elog.warn("title generation timed out or failed", { sessionID, error: String(error) }),
-        ),
         Effect.ignore,
         Effect.ensuring(
           Effect.sync(() => {
@@ -1353,6 +1427,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             ModelRouting.isAuto(task.model)
               ? `${model.providerID}::${encodeURIComponent(model.id)}`
               : undefined,
+            undefined,
+            ModelRouting.isAuto(task.model),
           )
         : model
       const assistantMessage: MessageV2.Assistant = yield* sessions.updateMessage({
@@ -2511,8 +2587,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       return { info, parts }
     }, Effect.scoped)
 
-    const prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
-      function* (input: PromptInput) {
+    const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
+      function* (input: PromptInput, identity?: SessionRunState.TaskIdentity) {
         if (input.extra) sessionExtras.set(input.sessionID, input.extra)
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
         yield* revert.cleanup(session)
@@ -2547,7 +2623,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
 
         if (input.noReply === true) return message
-        return yield* loop({ sessionID: input.sessionID })
+        return yield* loop({ sessionID: input.sessionID }, identity)
       },
     )
 
@@ -2660,7 +2736,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               (route) => {
                 routingPinnedScope = route.scope
               },
-              step === 1,
+              // 首轮、工具返回后的续跑、压缩续跑共用同一份有限健康恢复。
+              true,
             ),
           )
           if (autoSeed) autoExplored = true
@@ -2695,7 +2772,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   : {
                       system: contextTokens.system,
                       tools: contextTokens.tools,
-                      usable: usableContext({ cfg: yield* config.get(), model }),
+                      usable: ModelRouting.isAuto(lastUser.model)
+                        ? usableContext({ cfg: yield* config.get(), model })
+                        : usable({ cfg: yield* config.get(), model }),
                     },
             })
             yield* dumpCompactionContext({
@@ -2914,6 +2993,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   ...request.modelMsgs,
                   ...(isLastStep ? [{ role: "assistant" as const, content: MAX_STEPS }] : []),
                 ],
+                routingSourceMessages: ModelRouting.isAuto(lastUser.model) ? msgs : undefined,
+                routingMessageSourceModel: ModelRouting.isAuto(lastUser.model)
+                  ? { providerID: model.providerID, modelID: model.id }
+                  : undefined,
+                routingMessageSuffix: isLastStep
+                  ? [{ role: "assistant" as const, content: MAX_STEPS }]
+                  : undefined,
                 tools: request.activeTools,
                 deferredTools: request.deferredTools,
                 model,
@@ -3025,23 +3111,35 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       },
     )
 
-    const loop: (input: LoopInput) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.loop")(function* (
-      input: LoopInput,
-    ) {
-      return yield* state.ensureRunning(input.sessionID, lastAssistant(input.sessionID), runLoop(input.sessionID))
-    })
+    const loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
+      Effect.fn("SessionPrompt.loop")(function* (input: LoopInput, identity?: SessionRunState.TaskIdentity) {
+        return yield* state.ensureRunning(
+          input.sessionID,
+          lastAssistant(input.sessionID),
+          runLoop(input.sessionID),
+          identity,
+        )
+      })
 
-    const shell: (input: ShellInput) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.shell")(
-      function* (input: ShellInput) {
+    const shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
+      Effect.fn("SessionPrompt.shell")(function* (input: ShellInput, identity?: SessionRunState.TaskIdentity) {
         const ready = yield* Latch.make()
-        return yield* state.startShell(input.sessionID, lastAssistant(input.sessionID), shellImpl(input, ready), ready)
-      },
-    )
+        return yield* state.startShell(
+          input.sessionID,
+          lastAssistant(input.sessionID),
+          shellImpl(input, ready),
+          ready,
+          identity,
+        )
+      })
 
     // /make 等客户端走 session.command,无法直接调 session.summarize(TUI/ACP 是特判直接调)。
     // 这里在 commands.get 之前拦截 compact/summarize,按 summarize 路由同样的逻辑触发会话压缩:
     // 清理待撤销消息、解析 model、创建压缩用户消息,再 loop 执行真实摘要。
-    const compactCommand = Effect.fn("SessionPrompt.compactCommand")(function* (input: CommandInput) {
+    const compactCommand = Effect.fn("SessionPrompt.compactCommand")(function* (
+      input: CommandInput,
+      identity?: SessionRunState.TaskIdentity,
+    ) {
       const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
       yield* revert.cleanup(session)
       const msgs = yield* sessions.messages({ sessionID: input.sessionID })
@@ -3081,7 +3179,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           auto: false,
           message: displayText,
         })
-        return yield* loop({ sessionID: input.sessionID })
+        return yield* loop({ sessionID: input.sessionID }, identity)
       }).pipe(
         // 保险丝:create/loop 启动失败(runner 尚未接管生命周期)时回收 busy。走
         // state.settle 原子判定而非无条件置 idle:调用方与 Runner 任务生命周期不
@@ -3092,10 +3190,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       )
     })
 
-    const command = Effect.fn("SessionPrompt.command")(function* (input: CommandInput) {
+    const command = Effect.fn("SessionPrompt.command")(function* (
+      input: CommandInput,
+      identity?: SessionRunState.TaskIdentity,
+    ) {
       yield* elog.info("command", { sessionID: input.sessionID, command: input.command, agent: input.agent })
       if (input.command === "compact" || input.command === "summarize") {
-        return yield* compactCommand(input)
+        return yield* compactCommand(input, identity)
       }
       const cmd = yield* commands.get(input.command)
       if (!cmd) {
@@ -3248,16 +3349,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         { parts },
       )
 
-      const result = yield* prompt({
-        sessionID: input.sessionID,
-        messageID: input.messageID,
-        model: userModel,
-        ...(commandAutoCandidates !== undefined ? { autoCandidates: [...commandAutoCandidates] } : {}),
-        agent: userAgent,
-        parts,
-        variant: input.variant,
-        extra: cmd.source === "skill" ? { skills: [input.command] } : undefined,
-      })
+      const result = yield* prompt(
+        {
+          sessionID: input.sessionID,
+          messageID: input.messageID,
+          model: userModel,
+          ...(commandAutoCandidates !== undefined ? { autoCandidates: [...commandAutoCandidates] } : {}),
+          agent: userAgent,
+          parts,
+          variant: input.variant,
+          extra: cmd.source === "skill" ? { skills: [input.command] } : undefined,
+        },
+        identity,
+      )
       yield* bus.publish(Command.Event.Executed, {
         name: input.command,
         sessionID: input.sessionID,

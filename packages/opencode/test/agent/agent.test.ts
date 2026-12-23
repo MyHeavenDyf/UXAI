@@ -1066,6 +1066,9 @@ test("SPEC-DES-013: octo_critic runs the skill and writes only under .critic/", 
         "private/tmp/ws/.octo/ses_1/outputs/approval.html",
         "outputs/.history/首页.20261217-103000.agent/self.html",
         "src/app.tsx",
+        // 与原页面同目录的快照副本:前端拷贝,评审只读
+        "outputs/.critic-20261217-103000-首页.html",
+        ".critic-20261217-103000-index.html",
       ]) {
         expect(evalPermPattern(critic, "edit", bad)).toBe("deny")
       }

@@ -468,8 +468,10 @@
 .octo-action-bar { container-type: inline-size; container-name: octo-action-bar; }
 
 @container octo-action-bar (max-width: 780px) {
-  .octo-action-bar-collapsible .octo-action-btn span { display: none; }
-  .octo-action-bar-collapsible .octo-action-btn.octo-action-btn-download span { display: inline; }
+  .octo-action-bar-collapsible .octo-action-btn span,
+  .octo-action-bar-fixed .octo-action-btn span { display: none; }
+  .octo-action-btn.octo-action-btn-download span,
+  .octo-action-btn.octo-action-btn-archive span { display: inline; }
 }
 
 /* ── Dropdown ──────────────────── */

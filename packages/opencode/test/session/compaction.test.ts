@@ -1186,6 +1186,112 @@ describe("session.compaction.process", () => {
     })
   })
 
+  test("Auto summary selection uses text-only input budget", async () => {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await svc.create({})
+        const auto = {
+          providerID: ProviderID.make("auto"),
+          modelID: ModelID.make("auto"),
+          candidates: ["test/small", "test/big"],
+        }
+        const addUser = async (text: string) => {
+          const msg = await svc.updateMessage({
+            id: MessageID.ascending(),
+            role: "user",
+            sessionID: session.id,
+            agent: "build",
+            model: auto,
+            time: { created: Date.now() },
+          })
+          await svc.updatePart({
+            id: PartID.ascending(),
+            messageID: msg.id,
+            sessionID: session.id,
+            type: "text",
+            text,
+          })
+          return msg
+        }
+        const old = await addUser(`old ${"x".repeat(80_000)}`)
+        await svc.updatePart({
+          id: PartID.ascending(),
+          messageID: old.id,
+          sessionID: session.id,
+          type: "file",
+          mime: "image/png",
+          filename: "long.png",
+          url: `data:image/png;base64,${"a".repeat(4_000)}`,
+        })
+        const msg = await addUser("hello")
+        const small = {
+          ...createModel({ context: 8_000, output: 4_000 }),
+          id: ModelID.make("small"),
+        } as Provider.Model
+        const big = {
+          ...createModel({ context: 100_000, output: 8_000 }),
+          id: ModelID.make("big"),
+        } as Provider.Model
+        const info = {
+          ...ProviderTest.info({}, small),
+          models: { [small.id]: small, [big.id]: big },
+        }
+        const provider = ProviderTest.fake({
+          model: small,
+          info,
+          routingModels: Effect.fn("TestProvider.routingModels")(() =>
+            Effect.succeed({ models: [small, big], scope: "auto-summary-text-scope" }),
+          ),
+          getModel: Effect.fn("TestProvider.getModel")((providerID, modelID) => {
+            if (providerID !== "test") return Effect.die(new Error(`Unknown test provider: ${providerID}`))
+            if (modelID === small.id) return Effect.succeed(small)
+            if (modelID === big.id) return Effect.succeed(big)
+            return Effect.die(new Error(`Unknown test model: ${providerID}/${modelID}`))
+          }),
+        })
+        await Bun.sleep(300)
+        ModelStatus.registerModels([
+          { providerID: "test", modelID: "small" },
+          { providerID: "test", modelID: "big" },
+        ])
+        for (const modelID of ["small", "big"]) {
+          const requestID = `seed-summary-selection-${modelID}`
+          ModelStatus.track.begin({ requestID, providerID: "test", modelID, kind: "primary" })
+          ModelStatus.track.firstToken(requestID, 100)
+          ModelStatus.track.end(requestID, "success")
+        }
+        const rt = runtime("continue", Plugin.defaultLayer, provider)
+        try {
+          const msgs = await svc.messages({ sessionID: session.id })
+          const result = await rt.runPromise(
+            SessionCompaction.Service.use((svc) =>
+              svc.process({
+                parentID: msg.id,
+                messages: msgs,
+                sessionID: session.id,
+                auto: true,
+              }),
+            ),
+          )
+          expect(result).toBe("continue")
+          const all = await svc.messages({ sessionID: session.id })
+          const summary = all.find((item) => item.info.role === "assistant" && item.info.summary)
+          expect(summary?.info.role).toBe("assistant")
+          if (summary?.info.role === "assistant") expect(summary.info.modelID).toBe(ModelID.make("big"))
+          const last = all.at(-1)
+          expect(last?.info.role).toBe("user")
+          expect(last?.parts.some((part) => part.type === "text" && part.metadata?.compaction_continue === true)).toBe(
+            true,
+          )
+        } finally {
+          await rt.dispose()
+        }
+      },
+    })
+  })
+
   test("adds synthetic continue prompt when auto is enabled", async () => {
     await using tmp = await tmpdir()
     await WithInstance.provide({

@@ -7,6 +7,7 @@ import { createStore } from "solid-js/store"
 import { usePlatform } from "@/context/platform"
 import { useLanguage } from "@/context/language"
 import { Icon } from "@opencode-ai/ui/icon"
+import { sanitizeErrorText } from "@opencode-ai/core/error-business"
 
 export type InitError = {
   name: string
@@ -63,11 +64,11 @@ function formatInitError(error: InitError, t: Translator): string {
     }
     case "ProviderAuthError": {
       const providerID = typeof data.providerID === "string" ? data.providerID : t("common.unknown")
-      const message = typeof data.message === "string" ? data.message : json(data.message)
+      const message = typeof data.message === "string" ? sanitizeErrorText(data.message) : json(data.message)
       return t("error.chain.providerAuthFailed", { provider: providerID, message })
     }
     case "APIError": {
-      const message = typeof data.message === "string" ? data.message : t("error.chain.apiError")
+      const message = typeof data.message === "string" ? sanitizeErrorText(data.message) || t("error.chain.apiError") : t("error.chain.apiError")
       const lines: string[] = [message]
 
       if (typeof data.statusCode === "number") {
@@ -76,10 +77,6 @@ function formatInitError(error: InitError, t: Translator): string {
 
       if (typeof data.isRetryable === "boolean") {
         lines.push(t("error.chain.retryable", { retryable: data.isRetryable }))
-      }
-
-      if (typeof data.responseBody === "string" && data.responseBody) {
-        lines.push(t("error.chain.responseBody", { body: data.responseBody }))
       }
 
       return lines.join("\n")
@@ -137,10 +134,10 @@ function formatInitError(error: InitError, t: Translator): string {
       return [line, ...issues].join("\n")
     }
     case "UnknownError":
-      return typeof data.message === "string" ? data.message : json(data)
+      return typeof data.message === "string" ? sanitizeErrorText(data.message) || t("error.chain.unknown") : t("error.chain.unknown")
     default:
-      if (typeof data.message === "string") return data.message
-      return json(data)
+      if (typeof data.message === "string") return sanitizeErrorText(data.message) || t("error.chain.unknown")
+      return t("error.chain.unknown")
   }
 }
 

@@ -462,6 +462,7 @@ function RouterRoot(props: ParentProps<{ appChildren?: JSX.Element }>) {
     <SettingsProvider>
       <PermissionProvider>
         <LayoutProvider>
+          <LoginController />
           <PersonalAssistantRunner />
           <RouterInner appChildren={props.appChildren}>
             {props.children}
@@ -610,7 +611,6 @@ export function AppBaseProviders(props: ParentProps<{ locale?: Locale }>) {
             >
               <QueryProvider>
                 <DialogProvider>
-                  <LoginController />
                   {/* jk-j60099994-replace-with-octo-2-start */}
                   {/* jk-j60099994-replace-with-octo-2-end */}
                   {/* jk-j60099994-replace-with-60062650-octo-2-start */}

@@ -535,6 +535,7 @@ function recordFailure(
 ): void {
   const now = Date.now()
   const modelKey = ModelKey.make(providerID, modelID)
+  if (classification.kind === "client_stream" || classification.kind === "sdk_error") return
 
   if (classification.kind === "definitive") {
     if (classification.scope === "model") {
@@ -573,7 +574,7 @@ function recordFailure(
     applyHealth(state, modelKey, { ...base, status: "degraded", errorCode: "PROVIDER_BUSY", errorMessage: message })
     return
   }
-  if (classification.kind === "stream_incomplete") {
+  if (classification.kind === "stream_incomplete" || classification.kind === "empty_response") {
     const failures = base.consecutiveFailures + 1
     const status =
       failures >= state.config.unavailableThreshold
@@ -585,7 +586,7 @@ function recordFailure(
       ...base,
       status,
       consecutiveFailures: failures,
-      errorCode: "STREAM_INCOMPLETE",
+      errorCode: classification.kind === "empty_response" ? "PROVIDER_ERROR_TRANSIENT" : "STREAM_INCOMPLETE",
       errorMessage: message,
     })
     return
@@ -707,6 +708,7 @@ export const track = {
     const extracted = ModelStatusClassify.extract(error)
     const classification = ModelStatusClassify.classify(extracted)
     if (classification.kind === "ignore") return
+    if (classification.kind === "client_stream" || classification.kind === "sdk_error") return
     const observed = failedRequests.get(requestID)?.get(entry.modelKey)
     const definitive = classification.kind === "definitive"
     if (observed === "definitive") return
@@ -947,6 +949,41 @@ export function invalidateHealth(ctx?: InstanceContext): void {
   current.definitive.clear()
   current.checking.clear()
   recompute(current)
+  publishSnapshot(current, "config-changed")
+}
+
+/** Drop only the health/speed caches of the providers whose catalog entry changed. */
+export function invalidateProviders(providerIDs: Iterable<string>, ctx?: InstanceContext): void {
+  const current = state(ctx)
+  if (!current) return
+  const affected = new Set(providerIDs)
+  if (!affected.size) return
+  const baseKey = (key: string) => key.split("\0")[0] ?? key
+  const matches = (key: string) => {
+    const parsed = ModelKey.parse(baseKey(key))
+    return parsed !== undefined && affected.has(parsed.providerID)
+  }
+  const touched = new Set<string>()
+  const deleteFrom = <T>(map: Map<string, T>) => {
+    for (const key of [...map.keys()]) {
+      if (!matches(key)) continue
+      touched.add(baseKey(key))
+      map.delete(key)
+    }
+  }
+  deleteFrom(current.health)
+  deleteFrom(current.definitive)
+  deleteFrom(current.speed)
+  deleteFrom(current.routingSpeed)
+  deleteFrom(current.probeSpeed)
+  for (const key of [...current.checking]) {
+    if (!matches(key)) continue
+    touched.add(key)
+    current.checking.delete(key)
+  }
+  if (!touched.size) return
+  current.minimumGeneration = nextGeneration()
+  recompute(current, touched, { publish: false })
   publishSnapshot(current, "config-changed")
 }
 

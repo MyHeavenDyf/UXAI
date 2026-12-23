@@ -41,7 +41,11 @@ export function ShareButton(props: { tab: ResultTab; directory: string; sessionI
           aria-expanded={!!popup()}
           disabled={!!disabledReason()}
           onClick={toggle}
-          class="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors octo-btn-action disabled:opacity-40 disabled:cursor-not-allowed"
+          class="disabled:opacity-40 disabled:cursor-not-allowed"
+          classList={{
+            "octo-action-btn": props.tab.fromAttachment,
+            "flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors octo-btn-action": !props.tab.fromAttachment,
+          }}
         >
           <img src={shareSvg} width="14" height="14" alt="" />
           <span>分享</span>

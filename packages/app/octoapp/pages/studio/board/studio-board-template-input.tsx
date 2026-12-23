@@ -70,7 +70,7 @@ export function StudioBoardTemplateInput(props: {
                   disabled={props.disabled}
                   onInput={(event) => props.onChange("custom", event.currentTarget.value, [])}
                   onKeyDown={(event) => {
-                    if (event.isComposing || event.key !== "Enter" || (!event.ctrlKey && !event.metaKey)) return
+                    if (props.disabled || event.isComposing || event.keyCode === 229 || event.key !== "Enter" || event.shiftKey || event.altKey) return
                     event.preventDefault()
                     props.onGenerate()
                   }}

@@ -47,6 +47,12 @@ export function supportsVariant(model: VariantModel, variant: string | undefined
   return false
 }
 
+/** Actual thinking is off for non-reasoning models, or when Off is explicitly supported and resolved. */
+export function actualThinkingOff(model: VariantModel, variant: string | undefined) {
+  if (!model.capabilities.reasoning) return true
+  return isOffVariant(variant) && supportsVariant(model, variant)
+}
+
 /**
  * 将请求的思考档位收敛到目标模型实际支持的档位。
  * Off 是独立语义：只有显式支持关闭时才匹配 Off，禁止按距离升级到思考档位。

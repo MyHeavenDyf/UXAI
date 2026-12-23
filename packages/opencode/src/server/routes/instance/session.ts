@@ -9,8 +9,14 @@ import { exportPortableSession, getPortableProgress, importPortableSession, shar
 import { previewSession, PreviewPage } from "@/session/share-preview"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
+import { SessionContinue } from "@/session/continue"
 import { ModelRouting } from "@/session/model-routing"
-import { configureModelsApiHeaders } from "@/plugin/model-headers"
+import {
+  authGenerationFromHeaders,
+  abortGenerationFromHeaders,
+  configureModelsApiHeaders,
+  requestAccount,
+} from "@/plugin/model-headers"
 import { SessionRunState } from "@/session/run-state"
 import { SessionCompaction } from "@/session/compaction"
 import { SessionRevert } from "@/session/revert"
@@ -34,6 +40,12 @@ import { NamedError } from "@opencode-ai/core/util/error"
 import { jsonRequest, runRequest } from "./trace"
 
 const log = Log.create({ service: "server" })
+
+const taskIdentity = (headers: Record<string, string | undefined>) => {
+  const generation = authGenerationFromHeaders(headers)
+  if (!generation) return undefined
+  return { generation, account: requestAccount(headers) }
+}
 
 const QueryBoolean = z.union([
   z.preprocess((value) => (value === "true" ? true : value === "false" ? false : value), z.boolean()),
@@ -555,16 +567,21 @@ export const SessionRoutes = lazy(() =>
       ),
       async (c) =>
         jsonRequest("SessionRoutes.init", c, function* () {
+          const headers = Object.fromEntries(c.req.raw.headers.entries())
+          configureModelsApiHeaders(headers)
           const sessionID = c.req.valid("param").sessionID
           const body = c.req.valid("json")
           const svc = yield* SessionPrompt.Service
-          yield* svc.command({
-            sessionID,
-            messageID: body.messageID,
-            model: body.providerID + "/" + body.modelID,
-            command: Command.Default.INIT,
-            arguments: "",
-          })
+          yield* svc.command(
+            {
+              sessionID,
+              messageID: body.messageID,
+              model: body.providerID + "/" + body.modelID,
+              command: Command.Default.INIT,
+              arguments: "",
+            },
+            taskIdentity(headers),
+          )
           return true
         }),
     )
@@ -627,8 +644,8 @@ export const SessionRoutes = lazy(() =>
       async (c) =>
         jsonRequest("SessionRoutes.abort", c, function* () {
           const svc = yield* SessionPrompt.Service
-          yield* svc.cancel(c.req.valid("param").sessionID)
-          return true
+          const expected = abortGenerationFromHeaders(Object.fromEntries(c.req.raw.headers.entries()))
+          return yield* svc.cancel(c.req.valid("param").sessionID, expected)
         }),
     )
     .post(
@@ -769,6 +786,8 @@ export const SessionRoutes = lazy(() =>
       ),
       async (c) =>
         jsonRequest("SessionRoutes.summarize", c, function* () {
+          const headers = Object.fromEntries(c.req.raw.headers.entries())
+          configureModelsApiHeaders(headers)
           const sessionID = c.req.valid("param").sessionID
           const body = c.req.valid("json")
           const session = yield* Session.Service
@@ -818,7 +837,7 @@ export const SessionRoutes = lazy(() =>
             },
             auto: body.auto,
           })
-          yield* prompt.loop({ sessionID })
+          yield* prompt.loop({ sessionID }, taskIdentity(headers))
           return true
         }),
     )
@@ -1099,15 +1118,20 @@ export const SessionRoutes = lazy(() =>
         c.status(200)
         c.header("Content-Type", "application/json")
         return stream(c, async (stream) => {
-          configureModelsApiHeaders(Object.fromEntries(c.req.raw.headers.entries()))
+          const headers = Object.fromEntries(c.req.raw.headers.entries())
+          configureModelsApiHeaders(headers)
           const sessionID = c.req.valid("param").sessionID
           const body = c.req.valid("json")
           const msg = await runRequest(
             "SessionRoutes.prompt",
             c,
-            SessionPrompt.Service.use((svc) =>
-              svc.prompt({ ...body, sessionID } as unknown as SessionPrompt.PromptInput),
-            ),
+            Effect.gen(function* () {
+              const svc = yield* SessionPrompt.Service
+              return yield* svc.prompt(
+                { ...body, sessionID } as unknown as SessionPrompt.PromptInput,
+                taskIdentity(headers),
+              )
+            }),
           )
           void stream.write(JSON.stringify(msg))
         })
@@ -1135,15 +1159,20 @@ export const SessionRoutes = lazy(() =>
       ),
       validator("json", zodObject(SessionPrompt.PromptInput).omit({ sessionID: true })),
       async (c) => {
-        configureModelsApiHeaders(Object.fromEntries(c.req.raw.headers.entries()))
+        const headers = Object.fromEntries(c.req.raw.headers.entries())
+        configureModelsApiHeaders(headers)
         const sessionID = c.req.valid("param").sessionID
         const body = c.req.valid("json")
         void runRequest(
           "SessionRoutes.prompt_async",
           c,
-          SessionPrompt.Service.use((svc) =>
-            svc.prompt({ ...body, sessionID } as unknown as SessionPrompt.PromptInput),
-          ),
+          Effect.gen(function* () {
+            const svc = yield* SessionPrompt.Service
+            return yield* svc.prompt(
+              { ...body, sessionID } as unknown as SessionPrompt.PromptInput,
+              taskIdentity(headers),
+            )
+          }),
         ).catch((err) => {
           log.error("prompt_async failed", { sessionID, error: err })
           void Bus.publish(Session.Event.Error, {
@@ -1153,6 +1182,69 @@ export const SessionRoutes = lazy(() =>
         })
 
         return c.body(null, 204)
+      },
+    )
+    .post(
+      "/:sessionID/continue",
+      describeRoute({
+        summary: "Continue interrupted generation",
+        description: "Resume the last unfinished assistant turn without creating a new user message.",
+        operationId: "session.continue",
+        responses: {
+          200: {
+            description: "Continued message",
+            content: {
+              "application/json": {
+                schema: resolver(
+                  z.object({
+                    info: MessageV2.Info.zod,
+                    parts: MessageV2.Part.zod.array(),
+                  }),
+                ),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator(
+        "param",
+        z.object({
+          sessionID: SessionID.zod,
+        }),
+      ),
+      async (c) => {
+        const headers = Object.fromEntries(c.req.raw.headers.entries())
+        configureModelsApiHeaders(headers)
+        const sessionID = c.req.valid("param").sessionID
+        const result = await runRequest(
+          "SessionRoutes.continue",
+          c,
+          Effect.gen(function* () {
+            const session = yield* Session.Service
+            yield* session.get(sessionID)
+            const runState = yield* SessionRunState.Service
+            const owner = yield* runState.taskOwner(sessionID)
+            const account = requestAccount(headers)
+            if (owner?.account && owner.account !== account)
+              return yield* Effect.fail(
+                new HTTPException(403, { res: Response.json({ message: "Session belongs to another account" }, { status: 403 }) }),
+              )
+            const messages = yield* session.messages({ sessionID })
+            const last = messages.at(-1)
+            if (!last) {
+              return yield* Effect.fail(
+                new HTTPException(400, {
+                  res: Response.json({ message: "Session has no messages" }, { status: 400 }),
+                }),
+              )
+            }
+            if (!SessionContinue.resumable(messages)) return last
+            const prompt = yield* SessionPrompt.Service
+            return yield* prompt.loop({ sessionID }, taskIdentity(headers))
+          }),
+        )
+        return c.json(result)
       },
     )
     .post(
@@ -1187,10 +1279,12 @@ export const SessionRoutes = lazy(() =>
       validator("json", zodObject(SessionPrompt.CommandInput).omit({ sessionID: true })),
       async (c) =>
         jsonRequest("SessionRoutes.command", c, function* () {
+          const headers = Object.fromEntries(c.req.raw.headers.entries())
+          configureModelsApiHeaders(headers)
           const sessionID = c.req.valid("param").sessionID
           const body = c.req.valid("json") as Omit<SessionPrompt.CommandInput, "sessionID">
           const svc = yield* SessionPrompt.Service
-          return yield* svc.command({ ...body, sessionID })
+          return yield* svc.command({ ...body, sessionID }, taskIdentity(headers))
         }),
     )
     .post(
@@ -1220,10 +1314,12 @@ export const SessionRoutes = lazy(() =>
       validator("json", zodObject(SessionPrompt.ShellInput).omit({ sessionID: true })),
       async (c) =>
         jsonRequest("SessionRoutes.shell", c, function* () {
+          const headers = Object.fromEntries(c.req.raw.headers.entries())
+          configureModelsApiHeaders(headers)
           const sessionID = c.req.valid("param").sessionID
           const body = c.req.valid("json") as Omit<SessionPrompt.ShellInput, "sessionID">
           const svc = yield* SessionPrompt.Service
-          return yield* svc.shell({ ...body, sessionID })
+          return yield* svc.shell({ ...body, sessionID }, taskIdentity(headers))
         }),
     )
     .post(

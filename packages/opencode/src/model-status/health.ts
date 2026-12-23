@@ -61,7 +61,7 @@ export interface WaitResult {
 export interface HealthChecker {
   refresh(input?: RefreshInput): Promise<RefreshTask[]>
   /** Drop cached decisions (unprobeable endpoints) and re-probe. */
-  invalidate(): void
+  invalidate(providerInstanceIds?: readonly string[]): void
   start(): void
   stop(): void
   inFlight(): number
@@ -153,6 +153,7 @@ export function createChecker(options: CheckerOptions): HealthChecker {
 
     const classification = outcome.classification
     const message = outcome.errorMessage
+    if (classification.kind === "client_stream" || classification.kind === "sdk_error") return undefined
     if (classification.kind === "definitive") {
       if (classification.scope !== "account") return undefined
       return { ...base, status: "unavailable", errorCode: classification.reasonCode, errorMessage: message }
@@ -183,7 +184,7 @@ export function createChecker(options: CheckerOptions): HealthChecker {
     const errorCode =
       classification.kind === "timeout"
         ? "REQUEST_TIMEOUT"
-        : classification.kind === "transient"
+        : classification.kind === "transient" || classification.kind === "empty_response"
           ? "PROVIDER_ERROR_TRANSIENT"
           : "STATUS_UNKNOWN"
     return {
@@ -412,7 +413,25 @@ export function createChecker(options: CheckerOptions): HealthChecker {
     for (const waiter of waiting.splice(0)) waiter()
   }
 
-  function invalidate(): void {
+  function invalidate(providerInstanceIds?: readonly string[]): void {
+    if (providerInstanceIds?.length === 0) return
+    if (providerInstanceIds) {
+      const providers = new Set(providerInstanceIds)
+      const providerOf = (key: string) => key.slice(0, key.indexOf("|"))
+      for (const key of [...unprobeable]) {
+        if (providers.has(providerOf(key))) unprobeable.delete(key)
+      }
+      for (const [key, task] of [...tasks]) {
+        if (!providers.has(providerOf(key))) continue
+        task.controller.abort()
+        tasks.delete(key)
+      }
+      if (stopped) return
+      void refresh({ providerInstanceIds: [...providers] }).catch((error) =>
+        log.warn("invalidate refresh failed", { error }),
+      )
+      return
+    }
     unprobeable.clear()
     for (const task of tasks.values()) task.controller.abort()
     tasks.clear()

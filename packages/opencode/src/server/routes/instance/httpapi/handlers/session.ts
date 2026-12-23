@@ -5,7 +5,12 @@ import { Bus } from "@/bus"
 import { Command } from "@/command"
 import { Permission } from "@/permission"
 import { PermissionID } from "@/permission/schema"
-import { configureModelsApiHeaders } from "@/plugin/model-headers"
+import {
+  authGenerationFromHeaders,
+  abortGenerationFromHeaders,
+  configureModelsApiHeaders,
+  requestAccount,
+} from "@/plugin/model-headers"
 import { SessionShare } from "@/share/session"
 import { Session } from "@/session/session"
 import {
@@ -19,6 +24,7 @@ import { previewSession } from "@/session/share-preview"
 import { SessionCompaction } from "@/session/compaction"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
+import { SessionContinue } from "@/session/continue"
 import { ModelRouting } from "@/session/model-routing"
 import { SessionRevert } from "@/session/revert"
 import { SessionRunState } from "@/session/run-state"
@@ -74,6 +80,22 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const summary = yield* SessionSummary.Service
     const bus = yield* Bus.Service
     const scope = yield* Scope.Scope
+
+    const taskIdentity = (headers: Record<string, string | undefined>) => {
+      const generation = authGenerationFromHeaders(headers)
+      if (!generation) return undefined
+      return { generation, account: requestAccount(headers) }
+    }
+
+    const continueOwnership = Effect.fnUntraced(function* (
+      sessionID: SessionID,
+      headers: Record<string, string | undefined>,
+    ) {
+      const owner = yield* runState.taskOwner(sessionID)
+      const account = requestAccount(headers)
+      if (owner?.account && owner.account !== account)
+        return yield* Effect.fail(new HttpApiError.Forbidden({}))
+    })
 
     const list = Effect.fn("SessionHttpApi.list")(function* (ctx: { query: typeof ListQuery.Type }) {
       const request = yield* HttpServerRequest.HttpServerRequest
@@ -350,21 +372,27 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const abort = Effect.fn("SessionHttpApi.abort")(function* (ctx: { params: { sessionID: SessionID } }) {
-      yield* promptSvc.cancel(ctx.params.sessionID)
-      return true
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const expected = abortGenerationFromHeaders(request.headers)
+      return yield* promptSvc.cancel(ctx.params.sessionID, expected)
     })
 
     const init = Effect.fn("SessionHttpApi.init")(function* (ctx: {
       params: { sessionID: SessionID }
       payload: typeof InitPayload.Type
     }) {
-      yield* promptSvc.command({
-        sessionID: ctx.params.sessionID,
-        messageID: ctx.payload.messageID,
-        model: `${ctx.payload.providerID}/${ctx.payload.modelID}`,
-        command: Command.Default.INIT,
-        arguments: "",
-      })
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
+      yield* promptSvc.command(
+        {
+          sessionID: ctx.params.sessionID,
+          messageID: ctx.payload.messageID,
+          model: `${ctx.payload.providerID}/${ctx.payload.modelID}`,
+          command: Command.Default.INIT,
+          arguments: "",
+        },
+        taskIdentity(request.headers),
+      )
       return true
     })
 
@@ -382,6 +410,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof SummarizePayload.Type
     }) {
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
       yield* revertSvc.cleanup(yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID)))
       const messages = yield* session.messages({ sessionID: ctx.params.sessionID })
       const defaultAgent = yield* agentSvc.defaultAgent()
@@ -415,7 +445,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         },
         auto: ctx.payload.auto ?? false,
       })
-      yield* promptSvc.loop({ sessionID: ctx.params.sessionID })
+      yield* promptSvc.loop({ sessionID: ctx.params.sessionID }, taskIdentity(request.headers))
       return true
     })
 
@@ -423,16 +453,21 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof PromptPayload.Type
     }) {
-      configureModelsApiHeaders((yield* HttpServerRequest.HttpServerRequest).headers)
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
+      const identity = taskIdentity(request.headers)
       const instance = yield* InstanceState.context
       const workspace = yield* InstanceState.workspaceID
       return HttpServerResponse.stream(
         Stream.fromEffect(
           promptSvc
-            .prompt({
-              ...ctx.payload,
-              sessionID: ctx.params.sessionID,
-            })
+            .prompt(
+              {
+                ...ctx.payload,
+                sessionID: ctx.params.sessionID,
+              },
+              identity,
+            )
             .pipe(Effect.provideService(InstanceRef, instance), Effect.provideService(WorkspaceRef, workspace)),
         ).pipe(
           Stream.map((message) => JSON.stringify(message)),
@@ -446,8 +481,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof PromptPayload.Type
     }) {
-      configureModelsApiHeaders((yield* HttpServerRequest.HttpServerRequest).headers)
-      yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
+      const identity = taskIdentity(request.headers)
+      yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }, identity).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
             yield* Effect.logError("prompt_async failed", { sessionID: ctx.params.sessionID, cause })
@@ -462,18 +499,39 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return HttpApiSchema.NoContent.make()
     })
 
+    const continueSession = Effect.fn("SessionHttpApi.continueSession")(function* (ctx: {
+      params: { sessionID: SessionID }
+    }) {
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
+      yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
+      yield* continueOwnership(ctx.params.sessionID, request.headers)
+      const messages = yield* session.messages({ sessionID: ctx.params.sessionID })
+      const last = messages.at(-1)
+      if (!last) return yield* Effect.fail(new HttpApiError.BadRequest({}))
+      if (!SessionContinue.resumable(messages)) return last
+      return yield* promptSvc.loop({ sessionID: ctx.params.sessionID }, taskIdentity(request.headers))
+    })
+
     const command = Effect.fn("SessionHttpApi.command")(function* (ctx: {
       params: { sessionID: SessionID }
       payload: typeof CommandPayload.Type
     }) {
-      return yield* promptSvc.command({ ...ctx.payload, sessionID: ctx.params.sessionID })
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
+      return yield* promptSvc.command(
+        { ...ctx.payload, sessionID: ctx.params.sessionID },
+        taskIdentity(request.headers),
+      )
     })
 
     const shell = Effect.fn("SessionHttpApi.shell")(function* (ctx: {
       params: { sessionID: SessionID }
       payload: typeof ShellPayload.Type
     }) {
-      return yield* promptSvc.shell({ ...ctx.payload, sessionID: ctx.params.sessionID })
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
+      return yield* promptSvc.shell({ ...ctx.payload, sessionID: ctx.params.sessionID }, taskIdentity(request.headers))
     })
 
     const revert = Effect.fn("SessionHttpApi.revert")(function* (ctx: {
@@ -556,6 +614,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("summarize", summarize)
       .handle("prompt", prompt)
       .handle("promptAsync", promptAsync)
+      .handle("continueSession", continueSession)
       .handle("command", command)
       .handle("shell", shell)
       .handle("revert", revert)

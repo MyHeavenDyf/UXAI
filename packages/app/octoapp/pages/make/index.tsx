@@ -44,6 +44,7 @@ import {
   onMount,
   Show,
   Suspense,
+  untrack,
   type JSX,
 } from "solid-js"
 import { tracker } from "@/utils/tracker"
@@ -154,6 +155,7 @@ import { setAssessmentContext, harvestAssessmentReview, pauseAssessment, pending
 import { processMentions } from "./utils/mention-processor"
 import { buildRevertDraft, collectRevertedFiles, collectWriteEditFiles, recordWriteEvidence, revertSkillsFromConfig, type RevertDraft, type RevertDraftPart, type WriteEvidence } from "./utils/restore-draft"
 import { autoSaveArtifact, inferArtifactFilePath, sanitizeFilename, extractFileContent } from "./utils/artifact-auto-save"
+import { parseAllArtifactsFromText, dedupeArtifactCards } from "./utils/artifact-cards"
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
 import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
@@ -186,7 +188,7 @@ import { assistantSend, isAssistantServiceRunning, readAssistantPhase } from "@/
 import { extractReplyText, isTurnAborted } from "./utils/reply-text"
 import { formatQuestionRequest } from "./utils/question-bridge"
 import { rememberSessionModel } from "./utils/make-model-bridge"
-import { consumePendingAddressSession, setMakeContentMounted } from "./utils/make-mount-bridge"
+import { consumePendingAddressSession, markPendingAddressSession, setMakeContentMounted } from "./utils/make-mount-bridge"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { createIndexHtmlZip } from "./utils/html-assets-zip"
 import { getSubtypeConfig } from "./utils/subtype-config"
@@ -1231,12 +1233,22 @@ const sessionMessagesLoaded = createMemo(() => {
       } else if (e.type === "session.compaction.estimated") {
         setCompactedContextEstimate(e.properties)
       } else if (e.type === "session.error") {
-        // 异步生成阶段错误（如 Model not found）：prompt HTTP 已 resolve、sendMessage 的 catch 不触发，
-        // 不 toast 的话页内零反馈（仅有全局通知中心的系统级通知）
-        const error = props?.error as { data?: { message?: string } } | string | undefined
-        const description = typeof error === "string"
-          ? error
-          : (error?.data?.message ?? "生成失败，请查看控制台")
+        // 助手消息会渲染分级提示；标准助手错误不再额外弹全局“生成失败”，避免同一请求重复提示。
+        // 仅对无法匹配助手消息的字符串/未知事件保留兜底 Toast。
+        const error = props?.error as { name?: string; data?: { message?: string } } | string | undefined
+        const name = typeof error === "object" && error ? error.name : undefined
+        if (
+          name === "MessageAbortedError" ||
+          name === "LocalInterruptionError" ||
+          name === "StreamIncompleteError" ||
+          name === "APIError" ||
+          name === "UnknownError" ||
+          name === "ContextOverflowError" ||
+          name === "ProviderAuthError" ||
+          name === "ContentFilterError"
+        )
+          return
+        const description = sessionErrorMessage(error, "生成失败，请查看控制台")
         showOctoToast({ title: "生成失败", description, variant: "error" })
       } else {
         const partType = props?.part ? (props.part as Record<string, unknown>)?.type : undefined
@@ -1560,7 +1572,12 @@ const sessionMessagesLoaded = createMemo(() => {
   //  - 失败清理 in-flight 与 loaded 标记，允许重试
   function syncChildSessionOnce(id: string, source: string) {
     if (!id) return Promise.resolve(false)
-    if (loadedChildSessions.has(id)) return Promise.resolve(true)
+    // 已标记加载但消息缓存已被 LRU 驱逐(message[id] === undefined):标记失效并重拉——
+    // 否则该子会话的轮次会从时间线永久消失
+    if (loadedChildSessions.has(id)) {
+      if (sync.data.message?.[id] !== undefined) return Promise.resolve(true)
+      loadedChildSessions.delete(id)
+    }
     const pending = childSyncInflight.get(id)
     if (pending) return pending
     const promise = sync.session.sync(id, { limit: MAKE_INITIAL_MESSAGE_PAGE }).then(
@@ -1587,8 +1604,10 @@ const sessionMessagesLoaded = createMemo(() => {
   // 统一子 session 恢复入口：一次 session.children 查询后分组、校验并同步。
   // 归档/不可见 agent 由 selectRestorableChildren 过滤；并发以同一 key 合并。
   const childSessionRestorer = createChildSessionRestorer()
-  const restoreChildSessionsFor = (sid: string) =>
-    childSessionRestorer(`${sdk.directory}\n${sid}`, {
+  const restoreChildSessionsFor = (sid: string) => {
+    const discovered: RestorableChildSession[] = []
+    let discoveredFlush: undefined | (() => void)
+    return childSessionRestorer(`${sdk.directory}\n${sid}`, {
       sessionID: sid,
       fetchChildren: async (sessionID) => {
         const result = await sdk.client.session.children({ sessionID })
@@ -1601,20 +1620,39 @@ const sessionMessagesLoaded = createMemo(() => {
       onDiscovered: (child) => {
         if (params.id !== sid) return
         if (!VISIBLE_CHILD_AGENTS.has(child.agent ?? "")) return
-        setChildSessionIDs((prev) => {
-          const next = new Set(prev)
-          next.add(child.id)
-          return next
-        })
-        if (child.agent === "octo_make_plan") {
-          setPlanChildSessionIDs((prev) => {
+        discovered.push(child)
+        if (discoveredFlush !== undefined) return
+        discoveredFlush = () => {
+          discoveredFlush = undefined
+          const batch = discovered.splice(0)
+          if (params.id !== sid) return
+          setChildSessionIDs((prev) => {
+            let changed = false
             const next = new Set(prev)
-            next.add(child.id)
-            return next
+            for (const item of batch) {
+              if (next.has(item.id)) continue
+              next.add(item.id)
+              changed = true
+            }
+            return changed ? next : prev
+          })
+          const plans = batch.filter((item) => item.agent === "octo_make_plan")
+          if (plans.length === 0) return
+          setPlanChildSessionIDs((prev) => {
+            let changed = false
+            const next = new Set(prev)
+            for (const item of plans) {
+              if (next.has(item.id)) continue
+              next.add(item.id)
+              changed = true
+            }
+            return changed ? next : prev
           })
         }
+        queueMicrotask(discoveredFlush)
       },
     })
+  }
 
   const sortMessages = (messages: Message[]) => messages.sort((a, b) => {
     const aTime = (a as any).time?.created ?? 0
@@ -2051,7 +2089,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const error = (info?.error ?? result.error) as { data?: { message?: string }; message?: string } | undefined
       showOctoToast({
         title: "上下文压缩失败",
-        description: error?.data?.message ?? error?.message ?? "请稍后重试",
+        description: sessionErrorMessage(error, "请稍后重试"),
         variant: "error",
       })
       return false
@@ -3018,15 +3056,22 @@ const sessionMessagesLoaded = createMemo(() => {
   // ── P1: 轮次时间线虚拟化 ──
   // 行模型:用户消息轮次 + fork「接续自」分割线平铺为单一行数组,喂给 virtua Virtualizer。
   // DOM 只挂可见 ±overscan 轮次,切换 session 成本与历史长度无关。
-  type TimelineRow =
-    | { kind: "turn"; key: string; msg: Message }
-    | { kind: "fork-marker"; key: string }
+  type TimelineTurnRow = { kind: "turn"; key: string; msg: Message }
+  type TimelineRow = TimelineTurnRow | { kind: "fork-marker"; key: string }
+ 
+  const turnRowCache = new WeakMap<Message, TimelineTurnRow>()
   const timelineRows = createMemo(() => {
     const msgs = userMessages()
     const marker = forkedFromMarker()
     const rows: TimelineRow[] = []
     for (let i = 0; i < msgs.length; i++) {
-      rows.push({ kind: "turn", key: `t:${msgs[i].id}`, msg: msgs[i] })
+      const msg = msgs[i]
+      let row = turnRowCache.get(msg)
+      if (row === undefined) {
+        row = { kind: "turn", key: `t:${msg.id}`, msg }
+        turnRowCache.set(msg, row)
+      }
+      rows.push(row)
       if (marker && i === marker.afterIndex) rows.push({ kind: "fork-marker", key: `fm:${marker.afterIndex}` })
     }
     return rows
@@ -3254,6 +3299,58 @@ const sessionMessagesLoaded = createMemo(() => {
     return { done }
   }
 
+  /** 后台会话的产物卡归档（idle 时点补齐渲染路径的缺口）：
+   *  非当前打开的 Make 主会话，正常模式的 <artifact> 产物卡不经过 insight-turn 渲染
+   *  （不落盘、不归档），idle 推送只带回复文本、产物链接丢失。code 模式（工具写盘）
+   *  已有全局 SSE 归档（不受视图切换守卫），这里只补正常模式：按轮次边界
+   *  （各会话最后一条 user 之后）提取本轮产物卡（与 insight-turn outputCards 同口径：
+   *  自后向前找第一个含 artifact 的 text part、同 identifier 去重、id 沿用
+   *  card-<messageID>-artifact-<i> 与渲染路径互斥），html 卡幂等落盘
+   *  （autoSaveArtifact skip-existing）后走 handleHtmlArtifactSaved 登记本轮追踪，
+   *  由 pushReplyToAssistant 的 allSettled 等齐后随回复推送链接。
+   *  子会话（parentID 挂主会话）的产物卡同样收集——渲染路径经 userMessages 合并可见。
+   *  当前会话已渲染归档过的卡经 autoArchiveReported(card.id) 去重，重复调用安全。 */
+  async function archiveBackgroundArtifacts(eventSessionID: string): Promise<void> {
+    const dir = projectDir()
+    if (!dir) return
+    const sids = [eventSessionID, ...sync.data.session.filter((s) => s.parentID === eventSessionID).map((s) => s.id)]
+    for (const sid of sids) {
+      if (!sync.data.message?.[sid]) await sync.session.sync(sid)
+      const messages = (sync.data.message?.[sid] ?? []) as Message[]
+      // 轮次边界：最后一条 user 之后的 assistant 消息（extractReplyText 同口径）
+      let lastUserIdx = -1
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === "user") {
+          lastUserIdx = i
+          break
+        }
+      }
+      const textParts: Array<{ text: string; messageID: string }> = []
+      for (const msg of messages.slice(lastUserIdx + 1)) {
+        if (msg.role !== "assistant") continue
+        for (const part of (sync.data.part?.[msg.id] ?? []) as Array<{ type?: string; text?: string }>) {
+          if (part.type === "text" && typeof part.text === "string" && part.text.trim().length > 0) {
+            textParts.push({ text: part.text, messageID: msg.id })
+          }
+        }
+      }
+      // 自后向前找第一个含 artifact 的 text part（insight-turn outputCards 同口径）
+      const hit = [...textParts].reverse().find((p) => /<artifact/i.test(p.text))
+      if (!hit) continue
+      const cards = dedupeArtifactCards(parseAllArtifactsFromText(hit.text))
+      for (const [i, card] of cards.entries()) {
+        // 只有 html 产物推送归档链接（onHtmlArtifactSaved 同口径）；legacy 下载 subtypes
+        // 的产物由 code 模式全局链路或专用 handler 处理
+        if (card.type !== "html") continue
+        if (card.filePath?.includes(".octo/artifacts")) continue
+        const full = { ...card, id: `card-${hit.messageID}-artifact-${i}`, createdAt: new Date() } as OutputCard
+        const filePath = await autoSaveArtifact(eventSessionID, full, dir, workspaceKind())
+        if (!filePath) continue
+        handleHtmlArtifactSaved(full, filePath, sid)
+      }
+    }
+  }
+
   /** 主会话 idle → 回复推送个人助手（需求 §6）：
    *  提取本轮最终文本（不含思考 / artifact 块；aborted 轮跳过），等本轮归档流程全部终态
    *  （成功项的云推送地址 = getDecompressStatus 返回的 path）。推送为多条消息（需求方更新）：
@@ -3282,6 +3379,9 @@ const sessionMessagesLoaded = createMemo(() => {
     if (messages.length === 0) return
     if (isTurnAborted(messages)) return
     const prose = extractReplyText(messages, (mid) => sync.data.part?.[mid])
+    // 后台会话的产物在 idle 时点补归档（渲染路径只在会话被打开时触发）：
+    // 归档追踪在此同步登记，下方 allSettled 等齐后链接随回复一起推送
+    await archiveBackgroundArtifacts(eventSessionID)
     // 取走本轮归档追踪集（下一轮重新累积；晚到的上轮归档会落到下一轮集，顺延一轮）
     const tracked = turnArchivePromises.get(eventSessionID)
     turnArchivePromises.delete(eventSessionID)
@@ -3304,6 +3404,10 @@ const sessionMessagesLoaded = createMemo(() => {
     for (const path of archivePaths) {
       sent = assistantSend(ctx, path).accepted || sent
     }
+    // 本轮推送未带产物地址 → 埋待补标记：迟到的归档（如用户随后打开该会话经渲染触发，
+    // 或本时点归档在 allSettled 后才终态）经 trackTurnArchive.done 的
+    // consumePendingAddressSession 补推地址消息，不再静默丢失
+    if (sent && archivePaths.length === 0) markPendingAddressSession(eventSessionID)
     if (sent) {
       tracker.interaction({
         module: "design",
@@ -4251,16 +4355,57 @@ const sessionMessagesLoaded = createMemo(() => {
 
   // 数据就绪(session 切换/首次加载)即恢复跟随并锁底;settle=true 让首载收敛期把
   // 估算→实测的位置修正让给虚拟化器(RO 不与之互抢抽动),稳定后自动补终锁。
+  // lockedFor 闩锁:同一 session 只锁一次。
+
+  let lockedFor: string | undefined
+  createEffect(
+    on(
+      () => [params.id, sessionMessagesLoaded()] as const,
+      ([id, loaded]) => {
+        if (!id || !loaded) return
+        if (lockedFor === id) return
+        lockedFor = id
+        autoScroll.lockBottom(true)
+      },
+    ),
+  )
 
   createEffect(
     on(
       () => [params.id, sessionMessagesLoaded()] as const,
-      ([id, loaded], prev) => {
+      ([id, loaded]) => {
         if (!id || !loaded) return
-        if (prev && prev[0] === id && prev[1]) return
-        autoScroll.lockBottom(true)
+        void (async () => {
+          for (let page = 0; page < 6; page++) {
+            if (params.id !== id) return
+            if (untrack(() => userMessages().length) >= 3) return
+            if (!untrack(() => sync.session.history.more(id))) return
+            await sync.session.history.loadMore(id, MAKE_INITIAL_MESSAGE_PAGE)
+          }
+        })()
       },
     ),
+  )
+
+  createEffect(() => {
+    const id = params.id
+    if (!id) return
+    sync.session.setActive(id, true)
+    onCleanup(() => sync.session.setActive(id, false))
+  })
+
+  createEffect(
+    on(childSessionIDs, (current, prev) => {
+      for (const id of current) {
+        if (!prev?.has(id)) sync.session.setActive(id, true)
+      }
+      for (const id of prev ?? []) {
+        if (!current.has(id)) sync.session.setActive(id, false)
+      }
+      onCleanup(() => {
+        for (const id of current) sync.session.setActive(id, false)
+      })
+    }),
   )
 
   // 对话区视口/内容元素（供 TurnAnchorNav 响应式读取；autoScroll.scrollRef 本身是 ref setter）
@@ -4274,9 +4419,9 @@ const sessionMessagesLoaded = createMemo(() => {
   const maybeLoadHistory = () => {
     // 只有用户主动离开底部(follow=false)才向上加载历史——顺带堵掉刷新时 scrollTop≈0
     // 瞬时 scroll 事件误触发 prepend 的隐患(跟随态下浏览器始终在底部,本来也不该加载)
-    if (autoScroll.follow()) return
     const sid = params.id
     const vp = chatViewportEl()
+    if (autoScroll.follow()) return
     if (!sid || !vp || vp.scrollTop > 400) return
     if (!sync.session.history.more(sid)) return
     setHistoryLoading(true)
@@ -5738,6 +5883,32 @@ const sessionMessagesLoaded = createMemo(() => {
       if (!submitSessionId || params.id === submitSessionId || (planSid && activePlanSessionId() === planSid) || (patternSubSid && activePatternSessionId() === patternSubSid)) {
         setSending(false)
       }
+    }
+  }
+
+  const continuing = new Set<string>()
+  async function continueSession(sessionID: string, messageID?: string) {
+    if (!sessionID || continuing.has(sessionID)) return
+    const status = sync.data.session_status[sessionID]?.type
+    if (status === "busy" || status === "retry") return
+    if (messageID) {
+      const messages = (sync.data.message?.[sessionID] ?? []) as Message[]
+      const last = messages.at(-1)
+      const lastUser = [...messages].reverse().find((item) => item.role === "user")
+      if (lastUser?.id !== messageID) return
+      if (!last || last.role !== "assistant" || last.parentID !== messageID) return
+    }
+    continuing.add(sessionID)
+    try {
+      await sdk.client.session.continue({ sessionID })
+    } catch (error) {
+      showOctoToast({
+        title: "继续生成失败",
+        description: error instanceof Error ? error.message : String(error),
+        variant: "error",
+      })
+    } finally {
+      continuing.delete(sessionID)
     }
   }
 
@@ -7955,6 +8126,7 @@ onPreview={(url) => {
                                   elapsedText={elapsedText()}
                                   blockTime={blockTime()}
                                   onAbort={halt}
+                                  onSessionContinue={() => continueSession(messageSessionID, msg.id)}
                                   onOpenResult={handleConversationCardOpen}
                                   onOpenLocalFile={handleOpenLocalFile}
                                   onOpenAttachment={handleOpenAttachment}
