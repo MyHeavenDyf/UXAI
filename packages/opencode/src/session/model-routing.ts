@@ -428,7 +428,7 @@ export type RoutingFailureCounts = {
 export class RoutingInferenceCooling extends Error {
   constructor(
     readonly retryAfterMs: number,
-    message = `可用模型近期均响应超时，约 ${Math.max(1, Math.ceil(retryAfterMs / 1000))} 秒后可重试，或手动选择模型`,
+    message = `支持当前请求的模型近期响应超时，约 ${Math.max(1, Math.ceil(retryAfterMs / 1000))} 秒后可重试，或手动选择其他模型`,
   ) {
     super(message)
     this.name = "ModelRoutingInferenceCooling"
@@ -549,6 +549,9 @@ export function diagnoseSelection(
   const reasons: Partial<Record<RoutingRejectReason, number>> = {}
   const waitable: string[] = []
   let passed = 0
+  let structuralEligible = 0
+  let structuralCooling = 0
+  let structuralOther = false
   let inferenceCooldownRemainingMs: number | undefined
   const bump = (reason: RoutingRejectReason) => {
     reasons[reason] = (reasons[reason] ?? 0) + 1
@@ -561,6 +564,7 @@ export function diagnoseSelection(
       bump(base.reason)
       continue
     }
+    structuralEligible += 1
     const h = health(base.key)
     if (attempted.has(base.key)) {
       bump("attempted")
@@ -570,12 +574,14 @@ export function diagnoseSelection(
     if (!inferenceOwnsStatus) {
       const healthReason = healthRejectReason(h)
       if (healthReason) {
+        structuralOther = true
         bump(healthReason)
         if (!attempted.has(base.key) && healthWaitable(h) && (!eligible || eligible(base.key))) waitable.push(base.key)
         continue
       }
     }
     if (h.inference?.cooldownActive) {
+      structuralCooling += 1
       bump("inferenceCooldown")
       const remaining = h.inference.cooldownRemainingMs
       if (remaining > 0)
@@ -586,26 +592,32 @@ export function diagnoseSelection(
       continue
     }
     if (h.inference?.pendingVerification && h.inference.trialInFlight) {
+      structuralOther = true
       bump("inferenceVerifying")
       continue
     }
     if (inferenceOwnsStatus) {
       const healthReason = healthRejectReason(h)
       if (healthReason) {
+        structuralOther = true
         bump(healthReason)
         if (!attempted.has(base.key) && healthWaitable(h) && (!eligible || eligible(base.key))) waitable.push(base.key)
         continue
       }
     }
     if (eligible && !eligible(base.key)) {
+      structuralOther = true
       bump("cooldown")
       continue
     }
+    structuralOther = true
     passed += 1
   }
   return {
     waitable,
     inferenceCooldownRemainingMs,
+    allEligibleInferenceCooling:
+      structuralEligible > 0 && structuralCooling > 0 && !structuralOther,
     counts: {
       requestedUnique: requested.size,
       snapshotCount: models.length,
@@ -813,14 +825,7 @@ export const select = (
         eligible,
         cfg,
       )
-      const reasons = diagnosis.counts.reasons
-      const onlyCooling =
-        (reasons.inferenceCooldown ?? 0) > 0 &&
-        Object.entries(reasons).every(
-          ([reason, count]) =>
-            !count || reason === "inferenceCooldown" || reason === "attempted",
-        )
-      if (onlyCooling && diagnosis.inferenceCooldownRemainingMs !== undefined)
+      if (diagnosis.allEligibleInferenceCooling && diagnosis.inferenceCooldownRemainingMs !== undefined)
         return yield* Effect.fail(new RoutingInferenceCooling(diagnosis.inferenceCooldownRemainingMs))
       return yield* Effect.fail(
         new RoutingNoCandidates(

@@ -1119,7 +1119,7 @@ describe("ModelStatus manager", () => {
       ModelStatus.checkRoutingScope("inference-scope")
       const first = ModelStatus.recordInferenceTimeout(KEY)!
       expect(first.failureCount).toBe(1)
-      expect(first.cooldownUntilMono - first.failedAtMono).toBe(60_000)
+      expect(first.cooldownUntilMono - first.failedAtMono).toBeCloseTo(60_000)
       expect(ModelStatus.routingSnapshot(KEY).inference).toMatchObject({
         failureCount: 1,
         cooldownActive: true,
@@ -1141,10 +1141,10 @@ describe("ModelStatus manager", () => {
 
       const second = ModelStatus.recordInferenceTimeout(KEY)!
       expect(second.failureCount).toBe(2)
-      expect(second.cooldownUntilMono - second.failedAtMono).toBe(180_000)
+      expect(second.cooldownUntilMono - second.failedAtMono).toBeCloseTo(180_000)
       const third = ModelStatus.recordInferenceTimeout(KEY)!
       expect(third.failureCount).toBe(3)
-      expect(third.cooldownUntilMono - third.failedAtMono).toBe(300_000)
+      expect(third.cooldownUntilMono - third.failedAtMono).toBeCloseTo(300_000)
       expect(ModelStatus.get(KEY)?.availability).toBe("unavailable")
 
       // Title/aux requests never clear inference failure evidence.
@@ -1297,6 +1297,7 @@ describe("ModelStatus manager", () => {
       expect(newer.trialToken).toBeDefined()
 
       lease.release(false)
+      lease.release(true)
       lease.release(false)
       expect(ModelStatus.routingTrialValid(KEY, newer.trialToken!, undefined, "scope-a")).toBe(true)
       newer.release(false)
@@ -1313,6 +1314,69 @@ describe("ModelStatus manager", () => {
       lease.release(true)
       lease.release(true)
       expect(ModelStatus.acquireRouting(KEY)).toBeUndefined()
+    })
+  })
+
+  test("ordinary failure during recovery applies the 15s cooldown without changing failure count", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      const first = ModelStatus.recordInferenceTimeout(KEY)!
+      const current = ModelStatus.peek(directory)!
+      const record = current.inferenceFailures.get(KEY)!
+      record.cooldownUntilMono = performance.now() - 1
+      record.cooldownUntilWall = Date.now() - 1
+      const lease = ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })!
+      expect(lease.trialToken).toBeDefined()
+      lease.release(true)
+      expect(ModelStatus.routingEligible(KEY)).toBe(false)
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(first.failureCount)
+      expect(ModelStatus.routingSnapshot(KEY).inference?.trialInFlight).toBe(false)
+      expect(ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })).toBeUndefined()
+
+      current.routingCooldown?.set(KEY, performance.now() - 1)
+      expect(ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })).toBeDefined()
+    })
+  })
+
+  test("a second real timeout during recovery upgrades inference cooldown without ordinary cooldown", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.recordInferenceTimeout(KEY, "req-1")
+      const current = ModelStatus.peek(directory)!
+      const record = current.inferenceFailures.get(KEY)!
+      record.cooldownUntilMono = performance.now() - 1
+      record.cooldownUntilWall = Date.now() - 1
+      const lease = ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })!
+      const second = ModelStatus.recordInferenceTimeout(KEY, "req-2")!
+      expect(second.failureCount).toBe(2)
+      expect(second.cooldownUntilMono - second.failedAtMono).toBeCloseTo(180_000)
+      lease.release(false)
+      lease.release(true)
+      expect(ModelStatus.routingEligible(KEY)).toBe(true)
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(2)
+      expect(ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })).toBeUndefined()
+    })
+  })
+
+  test("late failures from old leases cannot affect newer records or trials", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      const normal = ModelStatus.acquireRouting(KEY)!
+      ModelStatus.recordInferenceTimeout(KEY, "new-record")
+      normal.release(true)
+      expect(ModelStatus.routingEligible(KEY)).toBe(true)
+      expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(1)
+
+      const current = ModelStatus.peek(directory)!
+      const record = current.inferenceFailures.get(KEY)!
+      record.cooldownUntilMono = performance.now() - 1
+      record.cooldownUntilWall = Date.now() - 1
+      const oldTrial = ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })!
+      oldTrial.release(false)
+      const newTrial = ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })!
+      oldTrial.release(true)
+      expect(ModelStatus.routingEligible(KEY)).toBe(true)
+      expect(ModelStatus.routingTrialValid(KEY, newTrial.trialToken!, undefined, "scope-a")).toBe(true)
     })
   })
 

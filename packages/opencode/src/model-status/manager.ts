@@ -1149,9 +1149,10 @@ export function acquireRouting(
     release: (failed = false) => {
       const currentRecord = current.inferenceFailures.get(key)
       const unchanged =
-        active === undefined ||
-        (currentRecord === active &&
-          (trialSeq === undefined || currentRecord.lastFailureSeq === trialSeq))
+        active === undefined
+          ? currentRecord === undefined
+          : currentRecord === active &&
+            (trialSeq === undefined || currentRecord.lastFailureSeq === trialSeq)
       if (!released) {
         released = true
         if (trial && active && unchanged && active.trial?.token === trialToken) {
@@ -1161,9 +1162,11 @@ export function acquireRouting(
       }
       if (!failed || failureApplied) return
       failureApplied = true
+      const newerTrial = currentRecord?.trial !== undefined && currentRecord.trial.token !== trialToken
       if (
         !unchanged ||
-        (currentRecord !== undefined && performance.now() < currentRecord.expiresAtMono)
+        newerTrial ||
+        (currentRecord !== undefined && performance.now() < currentRecord.cooldownUntilMono)
       )
         return
       current.routingCooldown ??= new Map()
