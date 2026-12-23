@@ -40,6 +40,7 @@ const serverContext = await import("@/context/server")
 const notificationContext = await import("@/context/notification")
 const projectDir = await import("@/hooks/use-project-dir")
 const dialogContext = await import("@opencode-ai/ui/context/dialog")
+const deleteDialog = await import("@/components/dialog-delete-session")
 const router = await import("@solidjs/router")
 const { tracker } = await import("@/utils/tracker")
 
@@ -77,6 +78,9 @@ async function sidebarHarness(
     fetchPinnedSessions?: AgentSidebarProps["fetchPinnedSessions"]
     fetchGroupSessions?: AgentSidebarProps["fetchGroupSessions"]
     onSessionDeleted?: (session: Session) => void
+    activeMode?: "conversation" | "board"
+    rows?: Session[]
+    confirmDelete?: (action: () => Promise<unknown>) => void
   } = {},
 ) {
   const url = `http://sidebar-${crypto.randomUUID()}.test`
@@ -85,13 +89,18 @@ async function sidebarHarness(
       ? studioSidebarPolicy({ url: () => url, directory: () => "/test", onSessionDeleted: options.onSessionDeleted })
       : {}
   const events = createGlobalEmitter<{ [key: string]: SDKEvent }>()
-  const [server, setServer] = createStore({ rows: [sidebarSession("conversation")], rejectDelete: "" })
-  const [route, setRoute] = createStore({ pathname: options.fullStudio ? "/test/studio/conversation" : "/test" })
+  const [server, setServer] = createStore({ rows: options.rows ?? [sidebarSession("conversation")], rejectDelete: "" })
+  const [route, setRoute] = createStore({
+    pathname: options.fullStudio
+      ? `/test/studio/${options.activeMode === "board" ? "board-1" : "conversation"}`
+      : "/test",
+  })
   const [child, setChild] = createStore({ deleted: {} as Record<string, boolean>, session_status: {} })
   const calls: (string | undefined)[] = []
   const boardCursors: (string | null)[] = []
   const reorders: string[][] = []
   const deleted: string[] = []
+  const newConversations: string[] = []
   const api: { recent?: RecentSectionApi; section?: BeforeSectionApi } = {}
   const transport = Object.assign(
     async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -137,6 +146,14 @@ async function sidebarHarness(
       createOpencodeClient({ baseUrl: url, fetch: transport, throwOnError: true, ...options }),
   }
   const spies = [
+    ...(options.confirmDelete
+      ? [
+          spyOn(deleteDialog, "DialogDeleteSession").mockImplementation((props) => {
+            options.confirmDelete?.(props.onDelete)
+            return null
+          }),
+        ]
+      : []),
     ...(options.fullStudio ? [spyOn(groupsContext, "useMakeGroupsContext").mockReturnValue(options.fullStudio)] : []),
     spyOn(sdkContext, "useGlobalSDK").mockReturnValue(sdk),
     spyOn(syncContext, "useGlobalSync").mockReturnValue({ child: () => [child, setChild] } as unknown as ReturnType<
@@ -145,7 +162,9 @@ async function sidebarHarness(
     spyOn(languageContext, "useLanguage").mockReturnValue({ t: (key: string) => key } as unknown as ReturnType<
       typeof languageContext.useLanguage
     >),
-    spyOn(layoutContext, "useLayout").mockReturnValue({} as ReturnType<typeof layoutContext.useLayout>),
+    spyOn(layoutContext, "useLayout").mockReturnValue({ lastSessionPerTab: { setStudio: () => {} } } as unknown as ReturnType<
+      typeof layoutContext.useLayout
+    >),
     spyOn(platformContext, "usePlatform").mockReturnValue({ platform: "web" } as ReturnType<
       typeof platformContext.usePlatform
     >),
@@ -156,7 +175,13 @@ async function sidebarHarness(
     spyOn(notificationContext, "useNotification").mockReturnValue({
       session: { markViewed: () => {} },
     } as unknown as ReturnType<typeof notificationContext.useNotification>),
-    spyOn(dialogContext, "useDialog").mockReturnValue({ active: undefined, show: () => {}, close: () => {} }),
+    spyOn(dialogContext, "useDialog").mockReturnValue({
+      active: undefined,
+      show: (content) => {
+        if (options.confirmDelete) content()
+      },
+      close: () => {},
+    }),
     spyOn(router, "useNavigate").mockReturnValue((path) => {
       if (options.fullStudio && typeof path === "string") setRoute("pathname", path)
     }),
@@ -168,7 +193,14 @@ async function sidebarHarness(
   const unmount = render(
     () =>
       options.fullStudio
-        ? createComponent(StudioSidebar, { directory: "/test", routeSlug: "test", onNewConversation: () => {} })
+        ? createComponent(StudioSidebar, {
+            directory: "/test",
+            routeSlug: "test",
+            onNewConversation: () => {
+              newConversations.push("new")
+              setRoute("pathname", "/test/studio?hint=new-conversation")
+            },
+          })
         : createComponent(AgentSidebar, {
             ...policy,
             directory: "/test",
@@ -233,6 +265,8 @@ async function sidebarHarness(
     server,
     setServer,
     setRoute,
+    route,
+    newConversations,
     events,
     calls,
     boardCursors,
@@ -248,7 +282,7 @@ async function sidebarHarness(
   }
 }
 
-test("Studio group selection suppresses session highlighting and restores it on click or navigation", async () => {
+function sidebarGroups(): MakeGroupsContextValue {
   const [expandedGroups, setExpandedGroups] = createSignal(new Set<string>())
   const groups: MakeGroupsContextValue = {
     namespace: "studio",
@@ -267,6 +301,11 @@ test("Studio group selection suppresses session highlighting and restores it on 
     reorderGroupSessions: async () => {},
     sessionIdsOfGroup: () => [],
   }
+  return groups
+}
+
+test("Studio group selection suppresses session highlighting and restores it on click or navigation", async () => {
+  const groups = sidebarGroups()
   const page = await sidebarHarness({ fullStudio: groups })
   const row = (id: string) => page.container.querySelector<HTMLElement>(`[data-session-id="${id}"]`)!
   const selected = (id: string) => row(id).classList.contains("bg-[rgba(10,89,247,0.08)]")
@@ -287,6 +326,108 @@ test("Studio group selection suppresses session highlighting and restores it on 
     expect(group().getAttribute("aria-pressed")).toBe("false")
     expect(selected("board-1")).toBe(true)
     expect(selected("conversation")).toBe(false)
+  } finally {
+    page.dispose()
+  }
+})
+
+test.each([
+  [false, "next"],
+  [true, "next"],
+  [false, "previous"],
+  [true, "previous"],
+  [false, "empty"],
+  [true, "empty"],
+] as const)(
+  "deleting the current conversation with group selection=%s selects %s and never opens a board",
+  async (selected, expected) => {
+    const confirmation: { action?: () => Promise<unknown> } = {}
+    const page = await sidebarHarness({
+      fullStudio: sidebarGroups(),
+      rows: [
+        sidebarSession("conversation", "conversation", { sort_order: 1 }),
+        sidebarSession("board-1", "board", { sort_order: 2 }),
+        ...(expected !== "empty" ? [sidebarSession("previous", "conversation", { sort_order: 0 })] : []),
+        ...(expected === "next" ? [sidebarSession("next", "conversation", { sort_order: 3 })] : []),
+      ],
+      confirmDelete: (action) => {
+        confirmation.action = action
+      },
+    })
+    try {
+      if (selected) page.container.querySelector<HTMLElement>('[aria-label="画布分组分组"]')!.click()
+      page.container
+        .querySelector<HTMLElement>('[data-session-id="conversation"]')!
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))
+      Array.from(document.querySelectorAll<HTMLButtonElement>("[data-context-menu] button"))
+        .find((button) => button.textContent?.includes("删除对话"))!
+        .click()
+      expect(confirmation.action).toBeDefined()
+      await confirmation.action!()
+      await Bun.sleep(30)
+      expect(page.child.deleted.conversation).toBe(true)
+      expect(page.newConversations).toEqual(expected === "empty" ? ["new"] : [])
+      expect(page.route.pathname).toBe(expected === "empty" ? "/test/studio?hint=new-conversation" : `/test/studio/${expected}`)
+    } finally {
+      page.dispose()
+    }
+  },
+)
+
+test("deleting a board from the empty homepage preserves the board tab and query", async () => {
+  const confirmation: { action?: () => Promise<unknown> } = {}
+  const page = await sidebarHarness({
+    fullStudio: sidebarGroups(),
+    confirmDelete: (action) => { confirmation.action = action },
+  })
+  try {
+    page.setRoute("pathname", "/test/studio?hint=home&entry=board")
+    page.container.querySelector<HTMLElement>('[data-session-id="board-1"]')!
+      .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))
+    Array.from(document.querySelectorAll<HTMLButtonElement>("[data-context-menu] button"))
+      .find((button) => button.textContent?.includes("删除画布"))!.click()
+    await confirmation.action!()
+    await Bun.sleep(30)
+    expect(page.child.deleted["board-1"]).toBe(true)
+    expect(page.route.pathname).toBe("/test/studio?hint=home&entry=board")
+    expect(page.newConversations).toEqual([])
+  } finally {
+    page.dispose()
+  }
+})
+
+test("failed current-session deletion and deleting another session leave the current route unchanged", async () => {
+  const confirmation: { action?: () => Promise<unknown> } = {}
+  const page = await sidebarHarness({
+    fullStudio: sidebarGroups(),
+    rows: [sidebarSession("conversation"), sidebarSession("other-conversation")],
+    confirmDelete: (action) => {
+      confirmation.action = action
+    },
+  })
+  const remove = async (id: string, label: string) => {
+    page.container
+      .querySelector<HTMLElement>(`[data-session-id="${id}"]`)!
+      .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))
+    Array.from(document.querySelectorAll<HTMLButtonElement>("[data-context-menu] button"))
+      .find((button) => button.textContent?.includes(label))!
+      .click()
+    await confirmation.action!()
+  }
+  try {
+    page.container.querySelector<HTMLElement>('[aria-label="画布分组分组"]')!.click()
+    page.setServer("rejectDelete", "conversation")
+    await remove("conversation", "删除对话")
+    expect(page.route.pathname).toBe("/test/studio/conversation")
+    expect(page.newConversations).toEqual([])
+    expect(page.child.deleted.conversation).not.toBe(true)
+    await remove("other-conversation", "删除对话")
+    expect(page.child.deleted["other-conversation"]).toBe(true)
+    expect(page.route.pathname).toBe("/test/studio/conversation")
+    await remove("board-1", "删除画布")
+    expect(page.child.deleted["board-1"]).toBe(true)
+    expect(page.route.pathname).toBe("/test/studio/conversation")
+    expect(page.newConversations).toEqual([])
   } finally {
     page.dispose()
   }

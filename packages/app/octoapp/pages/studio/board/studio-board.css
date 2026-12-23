@@ -1126,6 +1126,12 @@
   gap: 8px;
   min-width: 0;
 }
+.studio-board-parameters.voice-active {
+  flex: 1;
+}
+.studio-board-parameters.voice-active > *:not(.studio-composer-voice-wave) {
+  display: none;
+}
 .studio-board-parameters .studio-composer-tool-btn,
 .studio-board-parameters .studio-composer-icon-tool {
   height: 32px;
