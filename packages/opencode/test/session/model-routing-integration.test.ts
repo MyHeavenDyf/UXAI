@@ -885,6 +885,30 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       },
     )
   }, 30000)
+  test("a pre-dispatch local exception releases the lease without recording an inference timeout", async () => {
+    state.handler = (model) => (model === "a" ? failure() : success())
+    await project(
+      async (input) => {
+        const exit = await drain({
+          ...input,
+          onModelSelected: (model) => {
+            if (model.id === "b") throw new Error("local-prep")
+          },
+        })
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) {
+          const error = Cause.squash(exit.cause)
+          expect(error instanceof Error ? error.message : String(error)).toContain("local-prep")
+        }
+        expect(state.sends).toEqual(["a"])
+        expect(ModelStatus.inferenceFailure("routing::a")).toBeUndefined()
+        expect(ModelStatus.inferenceFailure("routing::b")).toBeUndefined()
+      },
+      {},
+      2,
+    )
+  })
+
   test("final invalidation shrinks candidate default output before switching to a larger model", async () => {
     state.handler = () => success()
     await project(
@@ -1546,6 +1570,105 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(state.sends).toEqual(["a", "b", "b"])
     }, {}, 2)
   }, 25000)
+  test("recovery trial passes final validation and all-cooling messages stay accurate", async () => {
+    let first = true
+    state.handler = (model) => {
+      if (model !== "a") return success()
+      if (!first) return success()
+      first = false
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(": heartbeat\n\n"))
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    }
+    await project(
+      async (input) => {
+        const started = performance.now()
+        const timedOut = await drain(input)
+        expect(Exit.isFailure(timedOut)).toBe(true)
+        if (Exit.isFailure(timedOut)) {
+          const error = Cause.squash(timedOut.cause)
+          expect(error instanceof ModelRouting.IdleTimeout).toBe(true)
+        }
+        expect(performance.now() - started).toBeGreaterThanOrEqual(14900)
+        expect(state.sends).toEqual(["a"])
+        const record = ModelStatus.inferenceFailure("routing::a")!
+        expect(record.failureCount).toBe(1)
+
+        record.cooldownUntilMono = performance.now() + 5_000
+        record.cooldownUntilWall = Date.now() + 5_000
+        const five = await drain(input)
+        expect(Exit.isFailure(five)).toBe(true)
+        if (Exit.isFailure(five)) {
+          const error = Cause.squash(five.cause)
+          expect(error instanceof Error ? error.message : String(error)).toContain("约 5 秒")
+        }
+        expect(state.sends).toEqual(["a"])
+
+        record.cooldownUntilMono = performance.now() + 16_000
+        record.cooldownUntilWall = Date.now() + 16_000
+        const sixteen = await drain(input)
+        expect(Exit.isFailure(sixteen)).toBe(true)
+        if (Exit.isFailure(sixteen)) {
+          const error = Cause.squash(sixteen.cause)
+          expect(error instanceof Error ? error.message : String(error)).toContain("约 16 秒")
+        }
+        expect(state.sends).toEqual(["a"])
+
+        record.cooldownUntilMono = performance.now() - 1
+        record.cooldownUntilWall = Date.now() - 1
+        const recovered = await drain(input)
+        if (Exit.isFailure(recovered)) {
+          const error = Cause.squash(recovered.cause)
+          throw new Error(`recovery failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        expect(Exit.isSuccess(recovered)).toBe(true)
+        expect(state.sends).toEqual(["a", "a"])
+        expect(ModelStatus.inferenceFailure("routing::a")).toBeUndefined()
+      },
+      {},
+      1,
+    )
+  }, 25000)
+
+  test("concurrent recovery attempts share one trial and dispatch only once", async () => {
+    state.handler = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            setTimeout(() => {
+              controller.enqueue(
+                new TextEncoder().encode(chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n"),
+              )
+              controller.close()
+            }, 300)
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    await project(
+      async (input) => {
+        ModelStatus.recordInferenceTimeout("routing::a", "seed")
+        const record = ModelStatus.inferenceFailure("routing::a")!
+        record.cooldownUntilMono = performance.now() - 1
+        record.cooldownUntilWall = Date.now() - 1
+        const [one, two] = await Promise.all([
+          drain(input),
+          drain({ ...input, sessionID: SessionID.make("ses_routing_trial_2") }),
+        ])
+        expect([Exit.isSuccess(one), Exit.isSuccess(two)].filter(Boolean)).toHaveLength(1)
+        expect(state.sends).toEqual(["a"])
+        expect(ModelStatus.inferenceFailure("routing::a")).toBeUndefined()
+      },
+      {},
+      1,
+    )
+  })
+
   test("timeout with failover disabled retries the same model even if the setting changes in flight", async () => {
     let first = true
     state.handler = (model) => {

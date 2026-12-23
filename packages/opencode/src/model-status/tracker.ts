@@ -27,6 +27,8 @@ export interface TrackedRequest {
   speedKind?: "text" | "vision"
   performanceEligible?: boolean
   usedTools?: boolean
+  /** Non-empty model output or a real tool call; independent from speed TTFT. */
+  recoveryProgress?: boolean
   /** Inference-timeout sequence observed when this logical request began. */
   inferenceSeqAtStart?: number
 }
@@ -107,6 +109,13 @@ export class RequestTracker {
     const entry = this.entries.get(requestID)
     if (!entry) return
     entry.usedTools = true
+  }
+
+  /** Real, non-empty model output or an actual tool call; used only for recovery trust. */
+  progress(requestID: string): void {
+    const entry = this.entries.get(requestID)
+    if (!entry) return
+    entry.recoveryProgress = true
   }
 
   firstToken(requestID: string, latencyMs: number, now = Date.now(), nowMono = performance.now()): void {

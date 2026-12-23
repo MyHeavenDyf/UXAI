@@ -267,6 +267,7 @@ describe("Auto selection failure diagnostics", () => {
     expect(ModelRouting.selectionMessage({ ...base, reasons: { attempted: 1 } })).toContain("已尝试")
     expect(ModelRouting.selectionMessage(base)).toBeUndefined()
     expect(ModelRouting.selectionMessage({ ...base, reasons: { inferenceCooldown: 1 } })).toContain("超时冷却")
+    expect(ModelRouting.selectionMessage({ ...base, reasons: { inferenceVerifying: 1 } })).toContain("恢复验证")
     expect(new ModelRouting.RoutingInferenceCooling(61_000).message).toContain("约 61 秒")
   })
 
@@ -1839,7 +1840,7 @@ describe("Auto inference timeout avoidance", () => {
       health,
       new Set(),
     )
-    expect(diagnosis.counts.reasons.inferenceCooldown).toBe(1)
+    expect(diagnosis.counts.reasons.inferenceVerifying).toBe(1)
   })
 })
 

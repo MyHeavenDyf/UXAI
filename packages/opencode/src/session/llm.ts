@@ -81,6 +81,8 @@ export type StreamInput = {
   routingOutputTokens?: number
   /** Auto 关闭换模时对同一模型重试；健康降级不应阻止有限重试。 */
   routingRetrySame?: boolean
+  /** Auto 恢复验证资格；仅当前请求持有，用于通过自身发送前校验。 */
+  routingTrialToken?: symbol
   /** Auto 换模时用于按新模型重建 body 消息的原始会话消息。 */
   routingSourceMessages?: MessageV2.WithParts[]
   /** 原始消息按该模型转换;切换模型时才重新转换,避免首轮重复工作。 */
@@ -566,7 +568,11 @@ const live: Layer.Layer<
           // Dynamic default shrinking must keep its original failure reason (e.g. context) instead of
           // being reclassified as a fixed-output failure by passing the shrunk value back as an override.
           pluginOutput ? (params.maxOutputTokens ?? defaultMaxOutputTokens) : undefined,
-          input.routingRetrySame ? { ignoreHealth: true } : undefined,
+          input.routingRetrySame
+            ? { ignoreHealth: true, trialToken: input.routingTrialToken }
+            : input.routingTrialToken
+              ? { trialToken: input.routingTrialToken }
+              : undefined,
         )
         if (!pluginOutput && params.maxOutputTokens !== undefined) params.maxOutputTokens = finalOutput
         input.routingAttempt.assert()
@@ -847,7 +853,9 @@ const live: Layer.Layer<
                   if (type === "tool-call") {
                     usedTools = true
                     ModelStatus.track.tool(requestID)
+                    ModelStatus.track.progress(requestID)
                   }
+                  if (ModelRouting.isProgress(event)) ModelStatus.track.progress(requestID)
                   if (type === "error") {
                     fail((event as { error?: unknown }).error)
                     return
@@ -913,6 +921,7 @@ const live: Layer.Layer<
               | undefined
             let firstFailure: unknown
             let lastFailure: unknown
+            const logicalRequestID = input.modelRequest?.requestID ?? Identifier.ascending("request")
             const attempt = (spent: number): Stream.Stream<Event, unknown> =>
               Stream.unwrap(
                 Effect.gen(function* () {
@@ -984,17 +993,6 @@ const live: Layer.Layer<
                   retrySelected = undefined
                   expectedScope = selected.scope
                   const ctx = yield* InstanceState.context
-                  const release = ModelStatus.acquireRouting(selected.key, ctx, {
-                    ignoreInference: sameModelRetry,
-                  })
-                  if (!release) {
-                    attempted.add(selected.key)
-                    if (localRetries >= MAX_LOCAL_RESELECTIONS)
-                      return Stream.fail(new Error("Auto 候选模型暂不可用，请重试或手动选择模型"))
-                    localRetries += 1
-                    return attempt(spent)
-                  }
-                  attempted.add(selected.key)
                   const generation = modelsApiGeneration()
                   const credential = yield* auth
                     .get(selected.model.providerID)
@@ -1032,29 +1030,54 @@ const live: Layer.Layer<
                       effective: "model-default",
                     })
                   }
+                  const lease = ModelStatus.acquireRouting(selected.key, ctx, {
+                    ignoreInference: sameModelRetry,
+                    scope: selected.scope,
+                  })
+                  if (!lease) {
+                    attempted.add(selected.key)
+                    if (localRetries >= MAX_LOCAL_RESELECTIONS)
+                      return Stream.fail(new Error("Auto 候选模型暂不可用，请重试或手动选择模型"))
+                    localRetries += 1
+                    return attempt(spent)
+                  }
+                  attempted.add(selected.key)
+                  const trialToken = lease.trialToken
+                  try {
                   input.onModelSelected?.(selected.model, effectiveVariant)
                   if (sent > 0 && input.onRoutingStatus) {
-                    yield* input.onRoutingStatus(sent + 1, autoRetryStatus(lastFailure, sameModelRetry))
+                    yield* input.onRoutingStatus(sent + 1, autoRetryStatus(lastFailure, sameModelRetry)).pipe(
+                      Effect.onExit((exit) =>
+                        Exit.isFailure(exit) ? Effect.sync(() => lease.release()) : Effect.void,
+                      ),
+                    )
                   }
                   let progressed = false
+                  let dispatched = false
                   finishSeen = false
                   log.info("auto:selected", {
                     sessionID: input.sessionID,
-                    requestID: input.modelRequest?.requestID,
+                    requestID: logicalRequestID,
                     attempt: attempted.size,
                     tier: selected.tier,
                     model: selected.key,
+                    candidateCount: req.candidates?.length ?? 0,
+                    attemptedCount: attempted.size,
+                    recoveryTrial: trialToken !== undefined,
+                    sameModelRetry,
                   })
-                  return streamAttempt({
-                    ...input,
-                    model: selected.model,
+                    return streamAttempt({
+                      ...input,
+                      model: selected.model,
                     retries: 0,
                     routingAttempt: watchdog,
                     routingVariant: effectiveVariant ?? null,
                     routingOutputTokens: selected.outputTokens,
                     routingRetrySame: sameModelRetry,
+                    routingTrialToken: trialToken,
                     routingOnDispatched: () => {
                       sent += 1
+                      dispatched = true
                     },
                   }).pipe(
                     Stream.tap((event) => {
@@ -1065,8 +1088,9 @@ const live: Layer.Layer<
                     }),
                     Stream.onExit((exit) =>
                       Effect.sync(() =>
-                        release(
+                        lease.release(
                           Exit.isFailure(exit) &&
+                            !(Cause.squash(exit.cause) instanceof ModelRouting.IdleTimeout) &&
                             ModelRouting.recoverable(Cause.squash(exit.cause)) &&
                             settings?.failoverEnabled !== false,
                         ),
@@ -1077,7 +1101,7 @@ const live: Layer.Layer<
                         ctrl.abort()
                         watchdog.dispose()
                         offAuth()
-                        release()
+                        lease.release()
                       }),
                     ),
                     Stream.catchCause((cause) => {
@@ -1086,13 +1110,9 @@ const live: Layer.Layer<
                         error instanceof ModelRouting.IdleTimeout &&
                         !watchdog.committed &&
                         !Cause.hasInterrupts(cause) &&
-                        sent > 0
+                        dispatched
                       const inferenceFailure = idleTimeout
-                        ? ModelStatus.recordInferenceTimeout(
-                            selected.key,
-                            input.modelRequest?.requestID,
-                            ctx,
-                          )
+                        ? ModelStatus.recordInferenceTimeout(selected.key, logicalRequestID, ctx)
                         : undefined
                       const elapsed = performance.now() - started
                       const consumed = spent + elapsed
@@ -1145,6 +1165,8 @@ const live: Layer.Layer<
                         configuredTimeoutMs: watchdog.fullTimeout,
                         pausedMs: watchdog.pausedMs,
                         committed: watchdog.committed,
+                        dispatched,
+                        recoveryTrial: trialToken !== undefined,
                         ...(responseFailure ? { failureCategory: responseFailure.category } : {}),
                         ...(inferenceFailure ? { inferenceFailureCount: inferenceFailure.failureCount } : {}),
                       })
@@ -1195,9 +1217,18 @@ const live: Layer.Layer<
                       return attempt(consumed)
                     }),
                   )
+                  } catch (error) {
+                    lease.release()
+                    throw error
+                  }
                 }),
               )
             return attempt(0).pipe(
+              Stream.ensuring(
+                Effect.sync(() => {
+                  ModelStatus.releaseInferenceRequest(logicalRequestID)
+                }),
+              ),
               Stream.onExit((exit) =>
                 Effect.sync(() => {
                   if (!incomplete) return

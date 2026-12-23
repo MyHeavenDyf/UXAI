@@ -226,6 +226,7 @@ export type RoutingRejectReason =
   | "explicitFailure"
   | "cooldown"
   | "inferenceCooldown"
+  | "inferenceVerifying"
   | "attempted"
   | "stateMissing"
   | "unsupportedModality"
@@ -461,6 +462,7 @@ export function selectionMessage(counts: RoutingFailureCounts) {
   if ((reasons.stateMissing ?? 0) > 0) parts.push("权限：模型未授权或当前不可见")
   if ((reasons.cooldown ?? 0) > 0) parts.push("冷却：模型暂时处于冷却期")
   if ((reasons.inferenceCooldown ?? 0) > 0) parts.push("超时冷却：模型近期生成无响应，正在避让")
+  if ((reasons.inferenceVerifying ?? 0) > 0) parts.push("恢复验证：模型正在被其他请求验证")
   if ((reasons.healthUnknown ?? 0) + (reasons.checking ?? 0) + (reasons.stale ?? 0) > 0)
     parts.push("健康：模型健康状态尚未确认")
   if ((reasons.explicitFailure ?? 0) > 0) parts.push("健康或授权：模型近期失败或凭据无效")
@@ -492,11 +494,8 @@ function evaluate(
   const base = structural(model, visible, req, eligible, cfg, outputTokens)
   if ("reject" in base) return base
   const h = health(base.key)
-  if (
-    h.inference?.cooldownActive ||
-    (h.inference?.pendingVerification && h.inference.trialInFlight)
-  )
-    return { reject: "invalid" }
+  if (h.inference?.cooldownActive) return { reject: "invalid" }
+  if (h.inference?.pendingVerification && h.inference.trialInFlight) return { reject: "invalid" }
   if (!healthAccepted(h)) return { reject: "invalid" }
   const fresh =
     h.performanceFresh && kind !== undefined && req.inputTokens <= 16_000 && actualThinkingOff(model, req.variant)
@@ -551,6 +550,7 @@ export function diagnoseSelection(
   const reasons: Partial<Record<RoutingRejectReason, number>> = {}
   const waitable: string[] = []
   let passed = 0
+  let inferenceCooldownRemainingMs: number | undefined
   const bump = (reason: RoutingRejectReason) => {
     reasons[reason] = (reasons[reason] ?? 0) + 1
   }
@@ -563,11 +563,22 @@ export function diagnoseSelection(
       continue
     }
     const h = health(base.key)
-    if (
-      h.inference?.cooldownActive ||
-      (h.inference?.pendingVerification && h.inference.trialInFlight)
-    ) {
+    if (attempted.has(base.key)) {
+      bump("attempted")
+      continue
+    }
+    if (h.inference?.cooldownActive) {
       bump("inferenceCooldown")
+      const remaining = h.inference.cooldownRemainingMs
+      if (remaining > 0)
+        inferenceCooldownRemainingMs = Math.min(
+          inferenceCooldownRemainingMs ?? Number.POSITIVE_INFINITY,
+          remaining,
+        )
+      continue
+    }
+    if (h.inference?.pendingVerification && h.inference.trialInFlight) {
+      bump("inferenceVerifying")
       continue
     }
     const healthReason = healthRejectReason(h)
@@ -576,14 +587,11 @@ export function diagnoseSelection(
       if (!attempted.has(base.key) && healthWaitable(h)) waitable.push(base.key)
       continue
     }
-    if (attempted.has(base.key)) {
-      bump("attempted")
-      continue
-    }
     passed += 1
   }
   return {
     waitable,
+    inferenceCooldownRemainingMs,
     counts: {
       requestedUnique: requested.size,
       snapshotCount: models.length,
@@ -770,13 +778,15 @@ export const select = (
     ModelStatus.checkRoutingScope(snapshot.scope, ctx)
     if (scope !== undefined && snapshot.scope !== scope) return yield* Effect.fail(new RoutingBlocked())
     const kind = speedKind(req.modalities)
+    const eligible = (key: string) =>
+      ModelStatus.routingEligible(key, ctx) || ModelStatus.inferenceCooldownActive(key, ctx)
     const candidates = rank(
       snapshot.models,
       req,
       (key) => ModelStatus.routingSnapshot(key, ctx, kind),
       attempted,
       current,
-      (key) => ModelStatus.routingEligible(key, ctx),
+      eligible,
       cfg,
       safeOnly,
     )
@@ -786,7 +796,7 @@ export const select = (
         req,
         (key) => ModelStatus.routingSnapshot(key, ctx, kind),
         attempted,
-        (key) => ModelStatus.routingEligible(key, ctx),
+        eligible,
         cfg,
       )
       const reasons = diagnosis.counts.reasons
@@ -796,20 +806,8 @@ export const select = (
           ([reason, count]) =>
             !count || reason === "inferenceCooldown" || reason === "attempted",
         )
-      if (onlyCooling) {
-        const visible = new Set(req.candidates ?? [])
-        const remaining = Math.min(
-          Number.POSITIVE_INFINITY,
-          ...snapshot.models.flatMap((model) => {
-            const key = ModelKey.make(model.providerID, model.id)
-            if (!visible.has(`${model.providerID}/${model.id}`)) return []
-            const inference = ModelStatus.routingSnapshot(key, ctx, kind).inference
-            return inference?.cooldownActive ? [inference.cooldownRemainingMs] : []
-          }),
-        )
-        if (Number.isFinite(remaining) && remaining > 0)
-          return yield* Effect.fail(new RoutingInferenceCooling(remaining))
-      }
+      if (onlyCooling && diagnosis.inferenceCooldownRemainingMs !== undefined)
+        return yield* Effect.fail(new RoutingInferenceCooling(diagnosis.inferenceCooldownRemainingMs))
       return yield* Effect.fail(
         new RoutingNoCandidates(
           diagnosis.waitable,
@@ -829,7 +827,7 @@ export const validate = (
   key: string,
   scope?: string,
   outputTokens?: number,
-  retry?: { ignoreHealth?: boolean },
+  retry?: { ignoreHealth?: boolean; trialToken?: symbol },
 ) =>
   Effect.gen(function* () {
     if (cfg.modelRouting?.enabled === false || !provider.routingModels)
@@ -841,14 +839,25 @@ export const validate = (
     if (scope !== undefined && snapshot.scope !== scope) return yield* Effect.fail(new RoutingBlocked())
     const visible = new Set(candidates)
     const kind = speedKind(req.modalities)
+    const ownTrial =
+      retry?.trialToken !== undefined &&
+      ModelStatus.routingTrialValid(key, retry.trialToken, ctx, scope)
     const health = (itemKey: string) => {
       const snapshot = ModelStatus.routingSnapshot(itemKey, ctx, kind)
+      if (itemKey === key && ownTrial)
+        return {
+          ...snapshot,
+          ...(snapshot.inference
+            ? { inference: { ...snapshot.inference, trialInFlight: false } }
+            : {}),
+        }
       if (!retry?.ignoreHealth || itemKey !== key) return snapshot
       return relaxHealthForRetry(snapshot)
     }
     // Cooldown from other concurrent requests and the latest catalog/scope are
     // never bypassed by same-model retry.
-    const eligible = (itemKey: string) => ModelStatus.routingEligible(itemKey, ctx)
+    const eligible = (itemKey: string) =>
+      ModelStatus.routingEligible(itemKey, ctx) || ModelStatus.inferenceCooldownActive(itemKey, ctx)
     const model = snapshot.models.find((item) => ModelKey.make(item.providerID, item.id) === key)
     if (!model) return yield* Effect.fail(new RoutingBlocked())
     const result = evaluate(model, visible, req, kind, health, eligible, cfg, outputTokens)

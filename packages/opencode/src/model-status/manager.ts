@@ -32,6 +32,12 @@ export interface ModelRef {
   modelKey: string
 }
 
+export interface InferenceTrial {
+  token: symbol
+  failureSeq: number
+  scope?: string
+}
+
 export interface InferenceFailureRecord {
   /** Consecutive real-inference timeouts, capped at 3. */
   failureCount: number
@@ -39,12 +45,19 @@ export interface InferenceFailureRecord {
   failedAtMono: number
   /** Monotonic time until which new Auto requests avoid this model. */
   cooldownUntilMono: number
+  /** Stable integer wall-clock deadline for status/UI/protocol use. */
+  cooldownUntilWall: number
   /** Monotonic natural expiry for the whole record. */
   expiresAtMono: number
   /** Monotonic sequence of the latest failure, used to reject late successes. */
   lastFailureSeq: number
-  /** True while one real request is verifying a model after cooldown. */
-  trialInFlight: boolean
+  /** Single-flight recovery verification owned by one request. */
+  trial?: InferenceTrial
+}
+
+export interface RoutingLease {
+  trialToken?: symbol
+  release: (failed?: boolean) => void
 }
 
 export interface InferenceFailureView {
@@ -380,7 +393,7 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
       definitive: state.definitive.get(modelKey),
       checking: state.checking.has(modelKey),
       speed: speedInput(state, modelKey, nowMono),
-      inference: inferenceView(state, modelKey, nowMono, now),
+      inference: inferenceView(state, modelKey, nowMono),
       inflightWaitMs: clientTracker.pendingWait(modelKey, nowMono),
       inflightSlowMs: state.config.inflightSlowMs,
       now,
@@ -665,12 +678,7 @@ function recordFailure(
   })
 }
 
-function inferenceView(
-  state: State,
-  modelKey: string,
-  nowMono: number,
-  nowWall: number,
-): InferenceFailureView | undefined {
+function inferenceView(state: State, modelKey: string, nowMono: number): InferenceFailureView | undefined {
   const record = state.inferenceFailures.get(modelKey)
   if (!record || nowMono >= record.expiresAtMono) return undefined
   const cooldownActive = nowMono < record.cooldownUntilMono
@@ -681,11 +689,11 @@ function inferenceView(
     cooldownUntilMono: record.cooldownUntilMono,
     expiresAtMono: record.expiresAtMono,
     lastFailureSeq: record.lastFailureSeq,
-    trialInFlight: record.trialInFlight,
+    trialInFlight: record.trial !== undefined,
     cooldownActive,
     pendingVerification: !cooldownActive,
     cooldownRemainingMs: remaining,
-    ...(cooldownActive ? { retryAfter: nowWall + remaining } : {}),
+    ...(cooldownActive ? { retryAfter: record.cooldownUntilWall } : {}),
   }
 }
 
@@ -708,6 +716,7 @@ export function recordInferenceTimeout(
     else inferenceTimeoutRequests.set(requestID, new Set([modelKey]))
   }
   const nowMono = performance.now()
+  const nowWall = Date.now()
   const previous = current.inferenceFailures.get(modelKey)
   const active = previous && nowMono < previous.expiresAtMono ? previous : undefined
   const failureCount = Math.min(3, (active?.failureCount ?? 0) + 1)
@@ -716,15 +725,16 @@ export function recordInferenceTimeout(
     failureCount,
     failedAtMono: nowMono,
     cooldownUntilMono: Math.max(active?.cooldownUntilMono ?? 0, nowMono + cooldownMs),
+    cooldownUntilWall: Math.max(0, Math.trunc(Math.max(active?.cooldownUntilWall ?? 0, nowWall + cooldownMs))),
     expiresAtMono: nowMono + INFERENCE_TIMEOUT_EXPIRE_MS,
     lastFailureSeq: ++inferenceFailureSeq,
-    trialInFlight: false,
   }
   current.inferenceFailures.set(modelKey, record)
   log.info("model-inference-timeout", {
     modelKey,
     failureCount,
     cooldownMs,
+    cooldownUntilWall: record.cooldownUntilWall,
     cooldownUntilMono: record.cooldownUntilMono,
     expiresAtMono: record.expiresAtMono,
   })
@@ -746,6 +756,40 @@ export function clearInferenceFailures(ctx?: InstanceContext): void {
   if (!current.inferenceFailures.size) return
   current.inferenceFailures.clear()
   recompute(current)
+}
+
+/** True only while a real inference cooldown is still active for this model. */
+export function inferenceCooldownActive(key: string, ctx?: InstanceContext): boolean {
+  const current = state(ctx)
+  if (!current) return false
+  const record = current.inferenceFailures.get(key)
+  if (!record) return false
+  const now = performance.now()
+  return now < record.expiresAtMono && now < record.cooldownUntilMono
+}
+
+/** Validate that a request still owns the current recovery trial for this model/scope. */
+export function routingTrialValid(
+  key: string,
+  token: symbol,
+  ctx?: InstanceContext,
+  scope?: string,
+): boolean {
+  const current = state(ctx)
+  if (!current) return false
+  const record = current.inferenceFailures.get(key)
+  if (!record) return false
+  const now = performance.now()
+  if (now >= record.expiresAtMono || now < record.cooldownUntilMono) return false
+  if (!record.trial || record.trial.token !== token) return false
+  if (record.trial.failureSeq !== record.lastFailureSeq) return false
+  if (scope !== undefined && record.trial.scope !== scope) return false
+  return true
+}
+
+/** Release logical-request dedupe bookkeeping when the whole Auto stream ends. */
+export function releaseInferenceRequest(requestID: string): void {
+  inferenceTimeoutRequests.delete(requestID)
 }
 
 function recordSuccess(state: State, providerID: string, modelID: string): void {
@@ -817,6 +861,10 @@ export const track = {
   },
   tool(requestID: string): void {
     clientTracker.usedTool(requestID)
+  },
+  /** Real non-empty model progress used for recovery trust, separate from speed TTFT. */
+  progress(requestID: string): void {
+    clientTracker.progress(requestID)
   },
   firstToken(requestID: string, latencyMs: number, ctx?: InstanceContext): void {
     if (!state(ctx)) return
@@ -892,15 +940,16 @@ export const track = {
     if ((entry.healthGeneration ?? 0) < (current.minimumGeneration ?? 0)) return
     recordSuccess(current, entry.providerID, entry.modelID)
     recordSpeedSample(current, entry, metrics)
-    if (entry.kind === "primary" || entry.kind === "subagent") {
+    if (entry.kind === "primary" && entry.recoveryProgress === true) {
       const record = current.inferenceFailures.get(entry.modelKey)
-      const producedProgress = entry.firstTokenMs !== undefined || entry.usedTools === true
-      if (
-        record &&
-        producedProgress &&
-        record.lastFailureSeq <= (entry.inferenceSeqAtStart ?? -1)
-      ) {
+      if (record && record.lastFailureSeq <= (entry.inferenceSeqAtStart ?? -1)) {
         current.inferenceFailures.delete(entry.modelKey)
+        log.info("model-inference-recovered", {
+          requestID,
+          providerId: entry.providerID,
+          modelId: entry.modelID,
+          source: "primary-inference",
+        })
         recompute(current, [entry.modelKey])
       }
     }
@@ -1030,7 +1079,7 @@ export function routingSnapshot(modelKey: string, ctx?: InstanceContext, kind: "
     now - (health.checkedAtMono ?? health.checkedAt) <= (current?.config.ttlMs ?? 0)
   const availability = localSlowReason && healthy ? "available" : (status?.availability ?? "unknown")
   const reasonCode = localSlowReason && healthy ? "IDLE" : status?.reasonCode
-  const inference = current ? inferenceView(current, modelKey, now, Date.now()) : undefined
+  const inference = current ? inferenceView(current, modelKey, now) : undefined
   return {
     ...(inference ? { inference } : {}),
     availability,
@@ -1073,8 +1122,8 @@ export function routingEligible(key: string, ctx?: InstanceContext) {
 export function acquireRouting(
   key: string,
   ctx?: InstanceContext,
-  options?: { ignoreInference?: boolean },
-) {
+  options?: { ignoreInference?: boolean; scope?: string },
+): RoutingLease | undefined {
   if (!routingEligible(key, ctx)) return
   const current = state(ctx)!
   const now = performance.now()
@@ -1084,24 +1133,39 @@ export function acquireRouting(
   const pending = active && now >= active.cooldownUntilMono
   if (!options?.ignoreInference && active) {
     if (cooldown) return
-    if (pending && active.trialInFlight) return
+    if (pending && active.trial) return
   }
-  const trial = !options?.ignoreInference && pending && !active?.trialInFlight
-  if (trial && active) {
-    active.trialInFlight = true
+  const trial = !options?.ignoreInference && pending && !active?.trial
+  const trialToken = trial ? Symbol("inference-trial") : undefined
+  const trialSeq = trial ? active?.lastFailureSeq : undefined
+  if (trial && active && trialToken !== undefined) {
+    active.trial = { token: trialToken, failureSeq: active.lastFailureSeq, scope: options?.scope }
     recompute(current, [key])
   }
   let released = false
-  return (failed = false) => {
-    if (released) return
-    released = true
-    if (trial && active) {
-      active.trialInFlight = false
-      recompute(current, [key])
-    }
-    if (!failed) return
-    current.routingCooldown ??= new Map()
-    current.routingCooldown.set(key, performance.now() + 15_000)
+  return {
+    trialToken,
+    release: (failed = false) => {
+      if (released) return
+      released = true
+      const currentRecord = current.inferenceFailures.get(key)
+      const unchanged =
+        active === undefined ||
+        (currentRecord === active &&
+          (trialSeq === undefined || currentRecord.lastFailureSeq === trialSeq))
+      if (trial && active && unchanged && active.trial?.token === trialToken) {
+        active.trial = undefined
+        recompute(current, [key])
+      }
+      if (
+        !failed ||
+        !unchanged ||
+        (currentRecord !== undefined && performance.now() < currentRecord.expiresAtMono)
+      )
+        return
+      current.routingCooldown ??= new Map()
+      current.routingCooldown.set(key, performance.now() + 15_000)
+    },
   }
 }
 

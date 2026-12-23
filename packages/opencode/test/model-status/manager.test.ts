@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { Schema } from "effect"
 import { Bus } from "../../src/bus"
 import { ModelStatus } from "../../src/model-status/manager"
 import { ModelStatusSchema } from "../../src/model-status/schema"
@@ -181,9 +182,9 @@ describe("ModelStatus manager", () => {
       ModelStatus.track.end("old-credential-request", "success")
       expect(ModelStatus.routingSnapshot(KEY).availability).toBe("unknown")
       expect(ModelStatus.peek(directory)?.speed.size).toBe(0)
-      const release = ModelStatus.acquireRouting(KEY)
-      expect(release).toBeFunction()
-      release?.(true)
+      const lease = ModelStatus.acquireRouting(KEY)
+      expect(lease).toBeDefined()
+      lease?.release(true)
       expect(ModelStatus.acquireRouting(KEY)).toBeUndefined()
     })
   })
@@ -1152,9 +1153,10 @@ describe("ModelStatus manager", () => {
       ModelStatus.track.end("title-success", "success")
       expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(3)
 
-      // A trusted primary success after the latest failure clears the record.
+      // A trusted primary success with real non-empty progress clears the record.
       begin("primary-success")
       ModelStatus.track.firstToken("primary-success", 100)
+      ModelStatus.track.progress("primary-success")
       ModelStatus.track.end("primary-success", "success")
       expect(ModelStatus.inferenceFailure(KEY)).toBeUndefined()
     })
@@ -1166,6 +1168,7 @@ describe("ModelStatus manager", () => {
       begin("late-primary")
       const record = ModelStatus.recordInferenceTimeout(KEY)!
       ModelStatus.track.firstToken("late-primary", 100)
+      ModelStatus.track.progress("late-primary")
       ModelStatus.track.end("late-primary", "success")
       expect(ModelStatus.inferenceFailure(KEY)?.lastFailureSeq).toBe(record.lastFailureSeq)
 
@@ -1177,11 +1180,11 @@ describe("ModelStatus manager", () => {
         pendingVerification: true,
         trialInFlight: false,
       })
-      const release = ModelStatus.acquireRouting(KEY)
-      expect(release).toBeDefined()
+      const lease = ModelStatus.acquireRouting(KEY)
+      expect(lease).toBeDefined()
       expect(ModelStatus.routingSnapshot(KEY).inference?.trialInFlight).toBe(true)
       expect(ModelStatus.acquireRouting(KEY)).toBeUndefined()
-      release?.(false)
+      lease?.release(false)
       expect(ModelStatus.routingSnapshot(KEY).inference?.trialInFlight).toBe(false)
 
       stored.expiresAtMono = performance.now() - 1
@@ -1204,6 +1207,101 @@ describe("ModelStatus manager", () => {
       expect(ModelStatus.inferenceFailure(other)?.failureCount).toBe(1)
       ModelStatus.recordInferenceTimeout(KEY, "req-2")
       expect(ModelStatus.inferenceFailure(KEY)?.failureCount).toBe(2)
+    })
+  })
+
+  test("first-token-only, tool-placeholder and empty successes cannot clear inference failures", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.recordInferenceTimeout(KEY)
+
+      begin("ttft-only")
+      ModelStatus.track.firstToken("ttft-only", 100)
+      ModelStatus.track.end("ttft-only", "success")
+      expect(ModelStatus.inferenceFailure(KEY)).toBeDefined()
+
+      begin("tool-placeholder")
+      ModelStatus.track.tool("tool-placeholder")
+      ModelStatus.track.end("tool-placeholder", "success")
+      expect(ModelStatus.inferenceFailure(KEY)).toBeDefined()
+
+      begin("empty-response")
+      ModelStatus.track.end("empty-response", "success")
+      expect(ModelStatus.inferenceFailure(KEY)).toBeDefined()
+    })
+  })
+
+  test("routing leases bind ownership, scope and failure version and release idempotently", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.recordInferenceTimeout(KEY)
+      const current = ModelStatus.peek(directory)!
+      const first = current.inferenceFailures.get(KEY)!
+      first.cooldownUntilMono = performance.now() - 1
+      first.cooldownUntilWall = Date.now() - 1
+
+      const lease = ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })!
+      expect(lease.trialToken).toBeDefined()
+      expect(ModelStatus.routingTrialValid(KEY, lease.trialToken!, undefined, "scope-a")).toBe(true)
+      expect(ModelStatus.routingTrialValid(KEY, lease.trialToken!, undefined, "scope-b")).toBe(false)
+      expect(ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })).toBeUndefined()
+
+      ModelStatus.recordInferenceTimeout(KEY)
+      expect(ModelStatus.routingTrialValid(KEY, lease.trialToken!, undefined, "scope-a")).toBe(false)
+      const second = current.inferenceFailures.get(KEY)!
+      second.cooldownUntilMono = performance.now() - 1
+      second.cooldownUntilWall = Date.now() - 1
+      const newer = ModelStatus.acquireRouting(KEY, undefined, { scope: "scope-a" })!
+      expect(newer.trialToken).toBeDefined()
+
+      lease.release(false)
+      lease.release(false)
+      expect(ModelStatus.routingTrialValid(KEY, newer.trialToken!, undefined, "scope-a")).toBe(true)
+      newer.release(false)
+      newer.release(false)
+      expect(ModelStatus.routingSnapshot(KEY).inference?.trialInFlight).toBe(false)
+    })
+  })
+
+  test("repeated recompute keeps retryAfter stable and does not publish duplicate states", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.recordInferenceTimeout(KEY)
+      const status = ModelStatus.get(KEY)!
+      expect(Number.isInteger(status.retryAfter)).toBe(true)
+      const sequence = ModelStatus.snapshot().sequence
+      for (let index = 0; index < 100; index++) ModelStatus.sweepNow()
+      expect(ModelStatus.snapshot().sequence).toBe(sequence)
+      expect(ModelStatus.get(KEY)?.retryAfter).toBe(status.retryAfter)
+      expect(ModelStatus.inferenceFailure(KEY)?.cooldownUntilWall).toBe(status.retryAfter)
+    })
+  })
+
+  test("inference status serializes with integer retryAfter and scoped provider invalidation stays isolated", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([
+        { providerID: "ascend", modelID: "glm" },
+        { providerID: "other", modelID: "vision" },
+      ])
+      const other = ModelKey.make("other", "vision")
+      ModelStatus.recordInferenceTimeout(KEY)
+      ModelStatus.recordInferenceTimeout(other)
+      const status = ModelStatus.get(KEY)!
+      expect(ModelStatusSchema.ModelStatus.zod.parse(status).retryAfter).toBe(status.retryAfter)
+      expect(
+        Schema.decodeUnknownSync(ModelStatusSchema.Event.Updated.properties)({
+          modelKey: KEY,
+          status,
+          sequence: status.sequence,
+        }).status.retryAfter,
+      ).toBe(status.retryAfter)
+
+      ModelStatus.checkRoutingScope("changed-scope")
+      expect(ModelStatus.inferenceFailure(KEY)).toBeDefined()
+      expect(ModelStatus.inferenceFailure(other)).toBeDefined()
+      ModelStatus.invalidateProviders(["ascend"])
+      expect(ModelStatus.inferenceFailure(KEY)).toBeUndefined()
+      expect(ModelStatus.inferenceFailure(other)).toBeDefined()
     })
   })
 
