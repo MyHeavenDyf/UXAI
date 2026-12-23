@@ -36,13 +36,12 @@ export type LoginSessionDeps = {
   onWarning: (message: string) => void
   onLoginDeadline: (deadline: number | undefined) => void
   warn: (message: string, error?: unknown) => void
-  hourMs: number
   pollMs: number
-  fast: boolean
+  pollJitter?: () => number
   directoryDebounceMs: number
   probeCooldownMs: number
   deadlineCheckMs: number
-  fastWarningMs: number
+  warningMs: number
   timers?: Partial<LoginSessionTimers>
 }
 
@@ -61,6 +60,7 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
   let authRetryTimer: ReturnType<typeof setTimeout> | undefined
   let policyRevision = 0
   let deadlineCheckTimer: ReturnType<typeof setInterval> | undefined
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined
   let deadline: number | undefined
   let activeLoginTimestamp: number | undefined
   let warningSent = false
@@ -91,6 +91,8 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
   }
   const stopPolicy = () => {
     stopPolicyPoll()
+    if (deadlineTimer !== undefined) timers.clearTimeout(deadlineTimer)
+    deadlineTimer = undefined
     deadline = undefined
     activeLoginTimestamp = undefined
     warningSent = false
@@ -102,7 +104,7 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
     if (disposed || deadline === undefined || !deps.modelToken()) return
     const remaining = deadline - timers.now()
     if (remaining <= 0) return expire()
-    if (remaining <= deps.fastWarningMs && !warningSent) {
+    if (remaining <= deps.warningMs && !warningSent) {
       warningSent = true
       deps.onWarning("登录即将到期，请尽快重新登录")
     }
@@ -116,15 +118,27 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
     deps.onOpenLogin()
   }
   const openLogin = () => expire("expired")
+  const scheduleDeadline = () => {
+    if (deadlineTimer !== undefined) timers.clearTimeout(deadlineTimer)
+    deadlineTimer = undefined
+    if (deadline === undefined || deadline <= timers.now()) return
+    // JS timers have a signed 32-bit delay limit.
+    deadlineTimer = timers.setTimeout(() => {
+      deadlineTimer = undefined
+      checkDeadline()
+      scheduleDeadline()
+    }, Math.min(deadline - timers.now(), 2_147_483_647))
+  }
   const restoreDeadline = (loginTimestamp: number) => {
     const identity = deps.identity()
     if (!identity) return
     const cached = readReauthPolicyCache(deps.storage, identity, loginTimestamp)
     if (!cached) return
-    const restored = reauthDeadline(loginTimestamp, cached.hours, deps.hourMs)
+    const restored = reauthDeadline(loginTimestamp, cached.durationMs)
     if (restored === undefined) return
     deadline = restored
     warningSent = false
+    scheduleDeadline()
   }
   const notifyLoginDeadline = () => {
     if (!loginDeadlinePending) return
@@ -134,22 +148,26 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
   const applyPolicy = (result: ReauthPolicyResult, loginTimestamp: number) => {
     lastPolicyKind = result.kind
     if (result.kind === "confirmed") {
-      const computed = reauthDeadline(loginTimestamp, result.hours, deps.hourMs)
+      const computed = reauthDeadline(loginTimestamp, result.durationMs)
       if (computed === undefined) return
-      if (computed !== deadline) warningSent = false
-      deadline = computed
+      if (computed !== deadline) {
+        deadline = computed
+        warningSent = false
+        scheduleDeadline()
+      }
       const identity = deps.identity()
       if (identity) {
         writeReauthPolicyCache(deps.storage, {
           identity,
           loginTimestamp,
-          hours: result.hours,
+          durationMs: result.durationMs,
           confirmedAt: timers.now(),
         })
       }
     } else if (result.kind === "disabled") {
       if (deadline !== undefined) warningSent = false
       deadline = undefined
+      scheduleDeadline()
       clearReauthPolicyCache(deps.storage)
     }
     // unknown: keep the last confirmed deadline/cache, wait for fresher evidence.
@@ -208,7 +226,7 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
       if (!deps.modelsApiUrl() && deadline === undefined) notifyLoginDeadline()
       return "unknown"
     }
-    const ids = Object.entries(models).flatMap(([id, provider]) => provider?.reauth_after_hours ? [id] : [])
+    const ids = Object.entries(models).flatMap(([id, provider]) => provider?.reauth_after_ms ? [id] : [])
     let result: ReauthPolicyResult = reauthPolicy(models, [])
     if (ids.length) {
       const snapshot = await deps.fetchSnapshot(scope)
@@ -232,7 +250,7 @@ export function createLoginSessionController(deps: LoginSessionDeps) {
   const schedulePoll = (expected: number, loginTimestamp: number) => {
     if (disposed || expected !== policyRevision) return
     const scheduledAuth = deps.authRevision()
-    const delay = Math.min(deps.pollMs * 2 ** failures, 5 * 60_000) * (deps.fast ? 1 : 0.9 + Math.random() * 0.2)
+    const delay = Math.min(deps.pollMs * 2 ** failures, 300_000) * (deps.pollJitter?.() ?? (0.9 + Math.random() * 0.2))
     nextPoll = timers.setTimeout(() => {
       nextPoll = undefined
       if (deps.authRevision() !== scheduledAuth) return

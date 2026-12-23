@@ -127,10 +127,6 @@ export function LoginController() {
     const api = loginApi()
     if (!loginRequired || !api?.checkAuthReady) return
     const previous = window.openLogin
-    const testSeconds = import.meta.env.DEV ? Number(localStorage.getItem("octo.reauth.testSecondsPerHour")) : 0
-    const fast = Number.isFinite(testSeconds) && testSeconds >= 1 && testSeconds <= 60
-    const hourMs = fast ? testSeconds * 1_000 : 3_600_000
-    const pollMs = fast ? 5_000 : 60_000
     const lifecycle = new AbortController()
     let loginDialogID: string | undefined
     const fetchSnapshot = async (scope: string | undefined) => {
@@ -218,17 +214,16 @@ export function LoginController() {
               hour: "2-digit",
               minute: "2-digit",
               second: "2-digit",
+              fractionalSecondDigits: 3,
               hour12: false,
             })}`,
       }),
       warn: (message, error) => console.warn(message, error),
-      hourMs,
-      pollMs,
-      fast,
+      pollMs: 60_000,
       directoryDebounceMs: 400,
       probeCooldownMs: 10_000,
-      deadlineCheckMs: fast ? 250 : 10_000,
-      fastWarningMs: fast ? 3_000 : 3_600_000,
+      deadlineCheckMs: 10_000,
+      warningMs: 3_600_000,
     })
     const showLocked = () => {
       if (loginDialogID && dialog.active?.id === loginDialogID) return

@@ -91,7 +91,6 @@ type HarnessOptions = Partial<{
   catalog: ApiModels
   snapshot: { enabled: boolean; models: ReauthPolicyStatus[] }
   pollMs: number
-  hourMs: number
   deadlineCheckMs: number
   probeCooldownMs: number
 }>
@@ -108,7 +107,7 @@ function createHarness(options: HarnessOptions = {}) {
     url: "http://models.test/api.json",
   }
   const catalog: ApiModels = options.catalog ?? {
-    p: { reauth_after_hours: 24, models: { m: { id: "m" } } },
+    p: { reauth_after_ms: 86_400_000, models: { m: { id: "m" } } },
   }
   let snapshot = options.snapshot ?? {
     enabled: true,
@@ -170,13 +169,12 @@ function createHarness(options: HarnessOptions = {}) {
     onWarning: () => {},
     onLoginDeadline: (deadline) => { loginDeadlines.push(deadline) },
     warn: () => {},
-    hourMs: options.hourMs ?? 3_600_000,
     pollMs: options.pollMs ?? 60_000,
-    fast: true,
+    pollJitter: () => 1,
     directoryDebounceMs: 400,
     probeCooldownMs: options.probeCooldownMs ?? 10_000,
     deadlineCheckMs: options.deadlineCheckMs ?? 1_000_000,
-    fastWarningMs: 60_000,
+    warningMs: 60_000,
     timers,
   }
   const controller = createLoginSessionController(deps)
@@ -346,11 +344,12 @@ test("startup auth completion and directory changes do not create duplicate poli
   await harness.timers.flush()
 
   expect(harness.snapshotScopes).toEqual(["dir-b"])
-  expect(harness.timers.pendingTimeouts()).toBe(1)
+  // One policy refresh and one deadline timer.
+  expect(harness.timers.pendingTimeouts()).toBe(2)
   await harness.timers.advance(1_000)
   await harness.timers.flush()
   expect(harness.snapshotScopes).toEqual(["dir-b", "dir-b"])
-  expect(harness.timers.pendingTimeouts()).toBe(1)
+  expect(harness.timers.pendingTimeouts()).toBe(2)
 })
 
 test("directory switch reuses the published catalog when auth identity and url match", async () => {
@@ -385,7 +384,7 @@ test("directory switch reuses the published catalog when auth identity and url m
 
 test("disabled health checks never trigger active probes and keep the confirmed deadline", async () => {
   const harness = started({
-    hourMs: 1_000,
+    catalog: { p: { reauth_after_ms: 24_123, models: { m: { id: "m" } } } },
     pollMs: 60_000,
     deadlineCheckMs: 1_000,
   })
@@ -400,10 +399,11 @@ test("disabled health checks never trigger active probes and keep the confirmed 
   harness.controller.handleDirectoryChanged()
   await harness.timers.advance(400)
   expect(harness.probeScopes).toHaveLength(0)
-  expect(JSON.parse(harness.storage.getItem("octo.reauthPolicy") ?? "{}").hours).toBe(24)
+  expect(JSON.parse(harness.storage.getItem("octo.reauthPolicy") ?? "{}").durationMs).toBe(24_123)
 
-  // original loginTimestamp=1000 + 24 * 1000ms = 25000
-  await harness.timers.advance(24_600)
+  await harness.timers.advance(24_722)
+  expect(harness.opens).toBe(0)
+  await harness.timers.advance(1)
   expect(harness.opens).toBe(1)
 })
 

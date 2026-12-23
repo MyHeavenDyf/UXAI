@@ -11,15 +11,15 @@ export type ReauthPolicyStatus = {
 }
 
 export type ReauthPolicyResult =
-  | { kind: "confirmed"; hours: number }
+  | { kind: "confirmed"; durationMs: number }
   | { kind: "disabled" }
   | { kind: "unknown" }
 
 const UNKNOWN: ReauthPolicyResult = { kind: "unknown" }
 const DISABLED: ReauthPolicyResult = { kind: "disabled" }
 
-function isValidHours(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 24 * 365
+function isValidDurationMs(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 31_536_000_000
 }
 
 function providerModels(provider: NonNullable<ApiModels[string]>) {
@@ -41,9 +41,9 @@ export function reauthPolicy(
   options?: { enabled?: boolean },
 ): ReauthPolicyResult {
   const providers = Object.entries(catalog).flatMap(([id, provider]) => {
-    const hours = provider?.reauth_after_hours
-    if (!provider || !isValidHours(hours)) return []
-    return [{ id, hours, models: providerModels(provider) }]
+    const durationMs = provider?.reauth_after_ms
+    if (!provider || !isValidDurationMs(durationMs)) return []
+    return [{ id, durationMs, models: providerModels(provider) }]
   })
   if (!providers.length) return DISABLED
   // A temporarily disabled health check cannot prove availability either way.
@@ -73,20 +73,20 @@ export function reauthPolicy(
     }
     return "eligible" as const
   })
-  const hours = providers.flatMap((provider, index) => (outcomes[index] === "eligible" ? [provider.hours] : []))
-  if (hours.length) return { kind: "confirmed", hours: Math.min(...hours) }
+  const durationMs = providers.flatMap((provider, index) => (outcomes[index] === "eligible" ? [provider.durationMs] : []))
+  if (durationMs.length) return { kind: "confirmed", durationMs: Math.min(...durationMs) }
   if (outcomes.includes("unknown")) return UNKNOWN
   return DISABLED
 }
 
 /** Compatibility helper returning only the confirmed duration. */
-export function reauthHours(catalog: ApiModels, statuses: readonly ReauthPolicyStatus[]) {
+export function reauthDurationMs(catalog: ApiModels, statuses: readonly ReauthPolicyStatus[]) {
   const result = reauthPolicy(catalog, statuses)
-  return result.kind === "confirmed" ? result.hours : undefined
+  return result.kind === "confirmed" ? result.durationMs : undefined
 }
 
-export function reauthDeadline(loginTimestamp: number, hours: number | undefined, hourMs = 3_600_000) {
-  return hours === undefined ? undefined : loginTimestamp + hours * hourMs
+export function reauthDeadline(loginTimestamp: number, durationMs: number | undefined) {
+  return durationMs === undefined ? undefined : loginTimestamp + durationMs
 }
 
 export const REAUTH_POLICY_STORAGE_KEY = "octo.reauthPolicy"
@@ -94,7 +94,7 @@ export const REAUTH_POLICY_STORAGE_KEY = "octo.reauthPolicy"
 export type ReauthPolicyCache = {
   identity: string
   loginTimestamp: number
-  hours: number
+  durationMs: number
   confirmedAt: number
 }
 
@@ -124,7 +124,7 @@ export function readReauthPolicyCache(
     if (
       cache.identity !== identity ||
       cache.loginTimestamp !== loginTimestamp ||
-      !isValidHours(cache.hours) ||
+      !isValidDurationMs(cache.durationMs) ||
       !isFiniteNonNegativeInteger(cache.confirmedAt)
     ) {
       return
@@ -132,7 +132,7 @@ export function readReauthPolicyCache(
     return {
       identity: cache.identity,
       loginTimestamp: cache.loginTimestamp,
-      hours: cache.hours,
+      durationMs: cache.durationMs,
       confirmedAt: cache.confirmedAt,
     }
   } catch {
@@ -142,7 +142,7 @@ export function readReauthPolicyCache(
 
 export function writeReauthPolicyCache(storage: KeyValueStorage, cache: ReauthPolicyCache) {
   if (!cache.identity || !isFinitePositiveInteger(cache.loginTimestamp)) return
-  if (!isValidHours(cache.hours) || !isFiniteNonNegativeInteger(cache.confirmedAt)) return
+  if (!isValidDurationMs(cache.durationMs) || !isFiniteNonNegativeInteger(cache.confirmedAt)) return
   try {
     storage.setItem(REAUTH_POLICY_STORAGE_KEY, JSON.stringify(cache))
   } catch {
