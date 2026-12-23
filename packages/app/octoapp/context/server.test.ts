@@ -274,6 +274,55 @@ describe("project selection migration of existing data", () => {
     expect(resolveProjectSelectionMigration(store.lastProjectSelection.local, "/work/a")).toEqual({ product: other })
     expect(store.lastProjectSelection["https://x.test"]).toEqual(thirdSelection)
   })
+
+  test("11. empty selections stay empty and nothing is invented", () => {
+    const record = { "/work/a": {} }
+    const { run, disk } = seed({ lastProject: { local: "/work/a" }, lastProjectSelection: { local: record } })
+    expect(run()).toBe(1)
+    expect(disk().lastProjectSelection.local).toEqual({})
+    expect(disk().lastProjectSelectionBackup?.local).toEqual(record)
+    expect(readProjectSelection({}, "/work/a")).toBeUndefined()
+    expect(resolveLastProjectSelection({}, () => "/work/a")).toBeUndefined()
+    expect(resolveProjectSelectionMigration({}, "/work/a")).toBeUndefined()
+  })
+
+  test("12. corrupt records are never guessed or dropped: skipped untouched while other servers migrate", () => {
+    const corrupt = [null, "/work/a", 42, ["/work/a"], { "/work/a": null }, { "/work/a": [] }, { "/work/a": "/work/a" }]
+    for (const value of corrupt) {
+      expect(readProjectSelection(value, "/work/a")).toBeUndefined()
+      expect(resolveProjectSelectionMigration(value, "/work/a")).toBeUndefined()
+    }
+    const { run, disk } = seed({
+      lastProject: { local: "/work/a", "https://x.test": "/work/c" },
+      lastProjectSelection: { local: null, "https://x.test": remoteRecord },
+    })
+    expect(run()).toBe(1)
+    expect(disk().lastProjectSelection.local).toBeNull()
+    expect(disk().lastProjectSelection["https://x.test"]).toEqual(thirdSelection)
+  })
+
+  test("13. several projects without a clear current one: an empty entry for the current project is not a choice", () => {
+    const record = { "/work/a": selection, "/work/b": {}, "/work/c": otherSelection }
+    // 当前目录 /work/b 只有空记录:不把"空"当作用户的选择,也不在 A/C 之间猜
+    expect(readProjectSelection(record, "/work/b")).toBeUndefined()
+    expect(resolveProjectSelectionMigration(record, "/work/b")).toBeUndefined()
+    const { run, disk } = seed({ lastProject: { local: "/work/b" }, lastProjectSelection: { local: record } })
+    expect(run()).toBe(0)
+    expect(disk().lastProjectSelection.local).toEqual(record)
+    expect(disk().lastProjectSelectionBackup).toEqual({})
+  })
+
+  test("14. the only other project's selection is used when the current project has none", () => {
+    // 这是"唯一非空选择"回退唯一会改变所见内容的情形:升级前(按目录)用户在 /work/b 看到的是空,
+    // 升级后看到服务器上唯一的那份选择。它与 16 号之前"每个服务器一份"的原设计一致;
+    // 当前项目有自己的选择时仍优先用它,多个其他项目各有选择时不猜(见 3 / 3b)
+    const record = { "/work/a": selection }
+    expect(readProjectSelection(record, "/work/b")).toEqual(selection)
+    const { run, disk } = seed({ lastProject: { local: "/work/b" }, lastProjectSelection: { local: record } })
+    expect(run()).toBe(1)
+    expect(disk().lastProjectSelection.local).toEqual(selection)
+    expect(disk().lastProjectSelectionBackup?.local).toEqual(record)
+  })
 })
 
 describe("resolveServerList", () => {
