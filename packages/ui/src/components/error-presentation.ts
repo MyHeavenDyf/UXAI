@@ -365,6 +365,10 @@ export function resolveErrorPresentation(input: {
       action: actionFor("unknown_response", hasContent),
     }
   }
+  // A safe upstream business message is more specific than an unrecognized SDK
+  // wrapper (failureCategory=unknown / Failed to process successful response) or
+  // a generic 500 fallback. Known technical recovery above still wins.
+  if (business) return resolveBusiness(business.reason, business.text, business.signal, parts)
   if (unknownResponse) {
     return {
       level: hasContent ? "partial" : "fatal",
@@ -381,9 +385,6 @@ export function resolveErrorPresentation(input: {
       action: actionFor("busy", hasContent),
     }
   }
-  // Unknown Chinese copy is only a display fallback; it must not preempt known
-  // technical recovery above, and it must not turn unknown failures into continue.
-  if (business) return resolveBusiness(business.reason, business.text, business.signal, parts)
   if (name === "APIError" || name === "UnknownError") {
     if (hasContent) {
       return {

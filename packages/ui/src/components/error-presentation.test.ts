@@ -349,6 +349,63 @@ describe("error-presentation", () => {
     ).toMatchObject({ reason: "quota", level: "fatal", action: "switch-model" })
   })
 
+  test("SDK unknown wrapper preserves readable business copy over generic partial fallback", () => {
+    const converted = (message: string, statusCode = 200) =>
+      api({
+        message,
+        statusCode,
+        isRetryable: true,
+        metadata: {
+          failureCategory: "unknown",
+          errorMessage: "Failed to process successful response",
+        },
+        responseBody: JSON.stringify({ data: { error: { message } } }),
+      })
+
+    for (const message of ["调用受限", "该租户暂无可用资源", "本服务仅限白名单用户使用"]) {
+      const error = converted(message)
+      for (const parts of [[], text, completedTool]) {
+        const result = resolveErrorPresentation({ error, parts })
+        expect(result, message).toMatchObject({
+          reason: "business",
+          message,
+          action: "none",
+        })
+        expect(result.level, message).toBe("fatal")
+        expect(result.message, message).not.toContain("回复可能未完成")
+      }
+    }
+
+    const server500 = resolveErrorPresentation({
+      error: converted("该请求暂未完成，请联系管理员处理", 500),
+      parts: text,
+    })
+    expect(server500).toMatchObject({
+      reason: "business",
+      message: "该请求暂未完成，请联系管理员处理",
+      action: "none",
+      level: "fatal",
+    })
+
+    const safe = resolveErrorPresentation({
+      error: converted("调用受限 token=SAMPLE_ONLY"),
+      parts: text,
+    })
+    expect(safe.message).not.toContain("SAMPLE_ONLY")
+    expect(safe.action).toBe("none")
+
+    const generic = resolveErrorPresentation({
+      error: api({
+        message: "Failed to process successful response",
+        statusCode: 200,
+        metadata: { failureCategory: "unknown", errorMessage: "Failed to process successful response" },
+      }),
+      parts: text,
+    })
+    expect(generic).toMatchObject({ reason: "unknown_response", level: "partial", action: "continue" })
+    expect(generic.message).toContain("已保留生成内容")
+  })
+
   test("raw and converted connection resets are not preempted by Chinese fallback", () => {
     const raw = api({ message: "连接中断", code: "ECONNRESET" })
     expect(resolveErrorPresentation({ error: raw, parts: text })).toMatchObject({
