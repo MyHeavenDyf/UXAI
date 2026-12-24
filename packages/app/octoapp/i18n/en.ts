@@ -294,6 +294,8 @@ export const dict = {
   "model.status.reason.highLatency": "Provider response time is degraded",
   "model.status.speed.slow": "Slow response (measured locally, not provider load)",
   "model.status.speed.unknown": "No performance samples yet",
+  "model.status.speed.insufficient": "Collecting performance samples ({{count}}/{{total}})",
+  "model.status.speed.confirmed": "Performance confirmed",
   "model.status.reason.authFailed": "API key authentication failed",
   "model.status.reason.quotaExhausted": "Account quota exhausted",
   "model.status.reason.modelNotFound": "Model does not exist",
@@ -301,8 +303,13 @@ export const dict = {
   "model.status.reason.notListed": "Model not found in the provider model list (may be offline or not permitted)",
   "model.status.reason.accessDenied": "No access to this model",
   "model.status.reason.providerUnavailable": "Provider is unreachable",
+  "model.status.reason.streamIncomplete": "Response stream ended without a finish reason",
   "model.status.reason.networkError": "Network unreachable, service state not confirmed",
   "model.status.reason.timeout": "Health check timed out",
+  "model.status.probeOnly": "Reachable only; real inference not verified yet",
+  "model.status.inference.timeout": "Recent generation timed out; Auto is avoiding it",
+  "model.status.inference.suspended": "Repeated generation timeouts; Auto paused selection",
+  "model.status.inference.verify": "Recent generation timed out; waiting for verification",
   "model.status.reason.transient": "Provider returned a temporary error",
   "model.status.reason.stale": "Status data expired",
   "model.status.reason.unknown": "No status data yet",
@@ -470,10 +477,6 @@ export const dict = {
   "dialog.project.edit.worktree.startup.description": "Runs after creating a new workspace (worktree).",
   "dialog.project.edit.worktree.startup.placeholder": "e.g. bun install",
 
-  "dialog.releaseNotes.action.getStarted": "Get started",
-  "dialog.releaseNotes.action.next": "Next",
-  "dialog.releaseNotes.action.hideFuture": "Don't show these in the future",
-  "dialog.releaseNotes.media.alt": "Release preview",
 
   "context.breakdown.title": "Context Breakdown",
   "context.breakdown.note": 'Approximate breakdown of input tokens. "Other" includes tool definitions and overhead.',
@@ -506,6 +509,9 @@ export const dict = {
   "context.usage.tokens": "Tokens",
   "context.usage.usage": "Usage",
   "context.usage.cost": "Cost",
+  "context.variant.offUnsupported": "This model does not support disabling thinking; the model default setting is used.",
+  "context.variant.thinkingUnsupported": "This model does not support thinking; normal mode is used.",
+  "context.variant.modelDefault": "This model's thinking behavior is determined by the model's default setting.",
   "context.usage.clickToView": "Click to view context",
   "context.usage.view": "View context usage",
 
@@ -927,8 +933,6 @@ export const dict = {
   "settings.general.row.wayland.tooltip":
     "On Linux with mixed refresh-rate monitors, native Wayland can be more stable.",
 
-  "settings.general.row.releaseNotes.title": "Release notes",
-  "settings.general.row.releaseNotes.description": "Show What's New popups after updates",
 
   "settings.updates.row.startup.title": "Check for updates on startup",
   "settings.updates.row.startup.description": "Automatically check for updates when OctoAI launches",

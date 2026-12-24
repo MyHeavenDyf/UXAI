@@ -1,13 +1,14 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { FetchHttpClient } from "effect/unstable/http"
 import { expect, test } from "bun:test"
-import { Cause, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { dynamicTool, jsonSchema } from "ai"
 import path from "path"
 import { fileURLToPath } from "url"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { Agent as AgentSvc } from "../../src/agent/agent"
 import { Bus } from "../../src/bus"
+import { Auth } from "../../src/auth"
 import { GlobalBus } from "../../src/bus/global"
 import { Command } from "../../src/command"
 import { Config } from "@/config/config"
@@ -19,6 +20,10 @@ import { configureModelsApi } from "@/plugin/model-headers"
 import { Provider as ProviderSvc } from "@/provider/provider"
 import { Env } from "../../src/env"
 import { ModelID, ProviderID } from "../../src/provider/schema"
+import { ModelStatus } from "../../src/model-status/manager"
+import { ModelStatusHealth } from "../../src/model-status/health"
+import { ModelKey } from "../../src/model-status/key"
+import { InstanceState } from "@/effect/instance-state"
 import { Question } from "../../src/question"
 import { Todo } from "../../src/session/todo"
 import { Session } from "@/session/session"
@@ -31,6 +36,8 @@ import { SessionSummary } from "../../src/session/summary"
 import { Instruction } from "../../src/session/instruction"
 import { SessionProcessor } from "../../src/session/processor"
 import { SessionPrompt } from "../../src/session/prompt"
+import { SessionContinue } from "../../src/session/continue"
+import { EMPTY_CANDIDATES_MESSAGE, MISSING_CANDIDATES_MESSAGE } from "../../src/session/model-routing"
 import { SessionRevert } from "../../src/session/revert"
 import { SessionRunState } from "../../src/session/run-state"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
@@ -51,7 +58,7 @@ import { Ripgrep } from "../../src/file/ripgrep"
 import { Format } from "../../src/format"
 import { provideTmpdirInstance, provideTmpdirServer } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
-import { httpError, reply, TestLLMServer } from "../lib/llm-server"
+import { httpError, raw, reply, TestLLMServer } from "../lib/llm-server"
 import { ArtifactEventTable } from "../../src/tracking/delivery.sql"
 
 void Log.init({ print: false })
@@ -228,11 +235,11 @@ const lsp = Layer.succeed(
 const status = SessionStatus.layer.pipe(Layer.provideMerge(Bus.layer))
 const run = SessionRunState.layer.pipe(Layer.provide(status))
 const infra = Layer.mergeAll(NodeFileSystem.layer, CrossSpawnSpawner.defaultLayer)
-function makeHttp(mcpLayer: Layer.Layer<MCP.Service> = mcp) {
+function makeHttp(mcpLayer: Layer.Layer<MCP.Service> = mcp, llmLayer = LLM.defaultLayer) {
   const deps = Layer.mergeAll(
     Session.defaultLayer,
     Snapshot.defaultLayer,
-    LLM.defaultLayer,
+    llmLayer,
     Env.defaultLayer,
     AgentSvc.defaultLayer,
     Command.defaultLayer,
@@ -279,6 +286,17 @@ function makeHttp(mcpLayer: Layer.Layer<MCP.Service> = mcp) {
 }
 
 const it = testEffect(makeHttp())
+let eofCalls = 0
+const eofLLM = Layer.succeed(
+  LLM.Service,
+  LLM.Service.of({
+    stream: () => {
+      eofCalls += 1
+      return Stream.fromIterable([{ type: "start" } as LLM.Event])
+    },
+  }),
+)
+const itEOF = testEffect(makeHttp(mcp, eofLLM))
 const itMcp = testEffect(makeHttp(mcpWithTools))
 const itMcpCollide = testEffect(makeHttp(mcpColliding))
 const unix = process.platform !== "win32" ? it.live : it.live.skip
@@ -342,7 +360,71 @@ function providerCfg(url: string) {
   }
 }
 
-const user = Effect.fn("test.user")(function* (sessionID: SessionID, text: string) {
+function copilotCfg(url: string) {
+  return {
+    ...cfg,
+    provider: {
+      ...cfg.provider,
+      test: {
+        ...cfg.provider.test,
+        npm: "@ai-sdk/github-copilot",
+        options: {
+          ...cfg.provider.test.options,
+          baseURL: url,
+        },
+      },
+    },
+  }
+}
+
+function autoCfg(url: string) {
+  return {
+    ...providerCfg(url),
+    modelRouting: { enabled: true },
+  }
+}
+
+function seedAutoHealth() {
+  ModelStatus.registerModels([
+    { providerID: "test", modelID: "test-model" },
+    { providerID: "test", modelID: "test-model-2" },
+  ])
+  for (const modelID of ["test-model", "test-model-2"]) {
+    const requestID = `seed-auto-health-${modelID}`
+    ModelStatus.track.begin({ requestID, providerID: "test", modelID, kind: "primary" })
+    ModelStatus.track.firstToken(requestID, 100)
+    ModelStatus.track.end(requestID, "success")
+  }
+}
+
+function trackAutoCandidateQueries(sessions: Session.Interface) {
+  const calls: string[] = []
+  const original = sessions.findMessage
+  const probe = {
+    info: {
+      role: "user",
+      model: {
+        providerID: ProviderID.make("auto"),
+        modelID: ModelID.make("auto"),
+        candidates: ["probe/model"],
+      },
+    },
+  } as unknown as MessageV2.WithParts
+  return Effect.gen(function* () {
+    ;(sessions as { findMessage: typeof original }).findMessage = (sessionID, predicate) => {
+      if (predicate(probe)) calls.push(sessionID)
+      return original(sessionID, predicate)
+    }
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        ;(sessions as { findMessage: typeof original }).findMessage = original
+      }),
+    )
+    return calls
+  })
+}
+
+const user = Effect.fn("test.user")(function* (sessionID: SessionID, text: string, displayText?: string) {
   const session = yield* Session.Service
   const msg = yield* session.updateMessage({
     id: MessageID.ascending(),
@@ -358,6 +440,7 @@ const user = Effect.fn("test.user")(function* (sessionID: SessionID, text: strin
     sessionID,
     type: "text",
     text,
+    ...(displayText ? { metadata: { displayText } } : {}),
   })
   return msg
 })
@@ -1051,6 +1134,142 @@ it.live(
       { git: true, config: providerCfg },
     ),
   30_000,
+)
+
+it.live(
+  "uses the first user message when the title model returns blank text",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({})
+        const text = "请为这个设计页面补充图片附件的预览与上传进度。\n上传失败时保留原来的图片和文字，方便用户重新发送。"
+        yield* user(chat.id, "[Workspace]: /test/project\n这是一个代码工作区，用户的代码项目就在此目录中。\n---\n" + text, text)
+        yield* llm.pushMatch((hit) => JSON.stringify(hit.body).includes("生成一个中文标题"), reply().text(" "))
+
+        const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+        const result = yield* Effect.gen(function* () {
+          while (true) {
+            const info = yield* sessions.get(chat.id)
+            if (!Session.isDefaultTitle(info.title)) return info.title
+            yield* Effect.sleep(50)
+          }
+        }).pipe(Effect.timeout(10_000))
+
+        expect(result).toBe("请为这个设计页面补充图片附件的预览与上传进度。 上传失败时保留原来的图片和文字，方便用户重新发送。")
+        const titleRequest = (yield* llm.hits).find((hit) => JSON.stringify(hit.body).includes("生成一个中文标题"))
+        expect(titleRequest).toBeDefined()
+        expect(JSON.stringify(titleRequest?.body)).not.toContain("[Workspace]")
+        yield* Fiber.await(fiber)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  15_000,
+)
+
+it.live(
+  "stopping a conversation uses the first user message while the title model is still running",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({})
+        const text = "请梳理整个图片附件上传流程，以及用户停止生成之后应该如何恢复操作"
+        yield* user(chat.id, text)
+        yield* llm.pushMatch((hit) => JSON.stringify(hit.body).includes("生成一个中文标题"), reply().hang())
+        yield* llm.pushMatch((hit) => !JSON.stringify(hit.body).includes("生成一个中文标题"), reply().hang())
+
+        const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+        yield* llm.wait(2)
+        expect(Session.isDefaultTitle((yield* sessions.get(chat.id)).title)).toBe(true)
+
+        yield* prompt.cancel(chat.id)
+        yield* Fiber.await(fiber)
+        expect((yield* sessions.get(chat.id)).title).toBe(text)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  10_000,
+)
+
+it.live("stopping before the title request starts still saves a fallback title", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({})
+      yield* user(chat.id, "[Workspace]: /test/project\n这是一个代码工作区，用户的代码项目就在此目录中。\n---\n你好")
+
+      yield* prompt.cancel(chat.id)
+
+      expect((yield* sessions.get(chat.id)).title).toBe("你好")
+      expect(yield* llm.hits).toHaveLength(0)
+    }),
+    { git: true, config: providerCfg },
+  ),
+)
+
+it.live(
+  "compresses a long model title and replaces the provisional title",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({})
+        yield* user(chat.id, "整理附件上传流程")
+        yield* llm.textMatch(
+          (hit) => JSON.stringify(hit.body).includes("生成一个中文标题"),
+          "整理附件上传预览流程并补充网络异常发生后保留用户输入和重新上传的完整交互方案",
+        )
+        yield* llm.textMatch(
+          (hit) => JSON.stringify(hit.body).includes("把下面的会话标题压缩成"),
+          "附件上传流程",
+        )
+
+        const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+        const result = yield* Effect.gen(function* () {
+          while ((yield* sessions.get(chat.id)).title !== "附件上传流程") yield* Effect.sleep(50)
+        }).pipe(Effect.timeoutOption(5_000))
+        expect({
+          title: (yield* sessions.get(chat.id)).title,
+          compressed: (yield* llm.hits).some((hit) => JSON.stringify(hit.body).includes("把下面的会话标题压缩成")),
+        }).toEqual({ title: "附件上传流程", compressed: true })
+        expect(result._tag).toBe("Some")
+        yield* prompt.cancel(chat.id)
+        yield* Fiber.await(fiber)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  10_000,
+)
+
+it.live("uses a subtask command as the fallback title", () =>
+  provideTmpdirInstance(
+    Effect.fnUntraced(function* () {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({})
+      const message = yield* user(chat.id, "")
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: message.id,
+        sessionID: chat.id,
+        type: "subtask",
+        command: "review",
+        prompt: "Review the changes",
+        description: "Review",
+        agent: "explore",
+      })
+
+      yield* prompt.cancel(chat.id)
+
+      expect((yield* sessions.get(chat.id)).title).toBe("/review")
+    }),
+    { git: true },
+  ),
 )
 
 // Cancel semantics
@@ -3505,6 +3724,2611 @@ itMcp.live(
 // 保留名冲突降级:MCP key 撞上元工具名 search_tools → 本次请求整体回到 flag-off 形态:
 // 全局 defer 失效(bash 直传)、元工具不创建、公告不注入,撞名 MCP 工具本身走既有直传分支
 // (其 wire description 与元工具的可区分:元工具 description 引用 <available-deferred-tools>)。
+it.live(
+  "auto slash command executes on a new session with request candidates",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const runState = yield* SessionRunState.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* llm.text("init done")
+
+        const result = yield* prompt.command(
+          {
+            sessionID: chat.id,
+            command: "init",
+            arguments: "",
+            model: "auto/auto",
+            candidates: ["test/test-model"],
+          },
+          { generation: "gen-command", account: "account-a" },
+        )
+
+        expect(yield* runState.taskOwner(chat.id)).toEqual({ generation: "gen-command", account: "account-a" })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") {
+          expect(result.info.providerID).toBe(ProviderID.make("test"))
+          expect(result.info.modelID).toBe(ModelID.make("test-model"))
+        }
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const user = msgs.findLast((item) => item.info.role === "user")
+        expect(user?.info.role).toBe("user")
+        if (user?.info.role === "user") {
+          expect(user.info.model.candidates).toEqual(["test/test-model"])
+        }
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "auto slash command executes a custom command with request candidates",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* llm.text("custom done")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "ICT",
+          arguments: "领域规范评估",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model"))
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          command: {
+            ICT: { template: "评估领域规范：$ARGUMENTS", agent: "build" },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "old clients recover Auto candidates from the latest Auto user message",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "earlier auto turn" }],
+        })
+        yield* llm.text("legacy done")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "init",
+          arguments: "",
+          model: "auto/auto",
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model"))
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const user = msgs.findLast((item) => item.info.role === "user")
+        expect(user?.info.role).toBe("user")
+        if (user?.info.role === "user") expect(user.info.model.candidates).toEqual(["test/test-model"])
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "current Auto candidates override historical candidates",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "earlier auto turn" }],
+        })
+        yield* llm.text("current done")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "init",
+          arguments: "",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model"))
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const user = msgs.findLast((item) => item.info.role === "user")
+        expect(user?.info.role).toBe("user")
+        if (user?.info.role === "user") {
+          expect(user.info.model.candidates).toEqual(["test/test-model"])
+        }
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "missing Auto candidates fails with an actionable message",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const exit = yield* prompt
+          .command({
+            sessionID: chat.id,
+            command: "init",
+            arguments: "",
+            model: "auto/auto",
+          })
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (!Exit.isFailure(exit)) return
+        const error = Cause.squash(exit.cause)
+        expect(error).toBeInstanceOf(Error)
+        if (error instanceof Error) {
+          expect(error.message).toBe(MISSING_CANDIDATES_MESSAGE)
+          expect(error.message).not.toContain("\n    at ")
+        }
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto preselect waits for an in-flight health probe before failing",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((model) => ({
+              ...model,
+              modelKey: ModelKey.make(model.providerID, model.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await Bun.sleep(150)
+                  return Response.json({
+                    data: [{ id: "test-model" }, { id: "test-model-2" }],
+                  })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* llm.text("recovered")
+
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "hello after reload" }],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        expect(yield* llm.calls).toBe(1)
+        expect(probes).toBe(1)
+        expect(ModelStatus.get("test::test-model")?.availability).toBe("available")
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto preselect does not wait when no health probe can run",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        ModelStatus.registerModels([
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ])
+        ModelStatus.invalidateHealth(ctx)
+        const started = performance.now()
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "hello without probe" }],
+          })
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(performance.now() - started).toBeLessThan(1000)
+        expect(yield* llm.calls).toBe(0)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+unix(
+  "Auto tool-loop steps reuse bounded health recovery after health expires",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Tool loop health recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((model) => ({
+              ...model,
+              modelKey: ModelKey.make(model.providerID, model.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await Bun.sleep(30)
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "run tool then continue" }],
+        })
+        yield* llm.tool("bash", {
+          command: "sleep 0.4",
+          description: "wait briefly",
+          timeout: 5_000,
+          workdir: path.resolve(dir),
+        })
+        yield* llm.text("after health recovery")
+
+        const run = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+        yield* llm.wait(1)
+        yield* Effect.sleep(100)
+        ModelStatus.invalidateHealth(ctx)
+        const exit = yield* Fiber.await(run)
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(probes).toBeGreaterThanOrEqual(1)
+        expect(yield* llm.calls).toBe(2)
+        if (Exit.isFailure(exit)) return
+        expect(exit.value.parts.some((part) => part.type === "text" && part.text === "after health recovery")).toBe(true)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto health recovery times out once and a late probe does not resend",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => (release = resolve))
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((model) => ({
+              ...model,
+              modelKey: ModelKey.make(model.providerID, model.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await gate
+                  return Response.json({
+                    data: [{ id: "test-model" }, { id: "test-model-2" }],
+                  })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "first attempt" }],
+          })
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(probes).toBe(1)
+        expect(yield* llm.calls).toBe(0)
+
+        release()
+        yield* Effect.sleep(60)
+        yield* llm.text("late recovered")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "second attempt" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        expect(yield* llm.calls).toBe(1)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto preselect does not wait for explicit health failures",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () => {
+            probes += 1
+            return []
+          },
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        for (const model of models) {
+          ModelStatus.applyProbeResult(
+            ModelKey.make(model.providerID, model.modelID),
+            {
+              status: "unavailable",
+              checkedAt: Date.now(),
+              consecutiveFailures: 0,
+              source: "provider_api",
+              generation: ModelStatus.nextGeneration(),
+              errorCode: "AUTH_FAILED",
+              errorMessage: "denied",
+            },
+            ctx,
+          )
+        }
+        const started = performance.now()
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "explicit failure" }],
+          })
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(performance.now() - started).toBeLessThan(1000)
+        expect(probes).toBe(0)
+        expect(yield* llm.calls).toBe(0)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto preselect with valid health does not start probes",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () => {
+            probes += 1
+            return []
+          },
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        yield* llm.text("ok")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "healthy" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        expect(yield* llm.calls).toBe(1)
+        expect(probes).toBe(0)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto health recovery stops when the authorization scope changes",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const url = "https://test.invalid/models.json"
+        configureModelsApi({ source: "http", url, token: crypto.randomUUID(), account: "scope-before" })
+        yield* Effect.addFinalizer(() => Effect.sync(() => configureModelsApi({ source: "local" })))
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((model) => ({
+              ...model,
+              modelKey: ModelKey.make(model.providerID, model.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  await Bun.sleep(150)
+                  configureModelsApi({ source: "http", url, token: crypto.randomUUID(), account: "scope-after" })
+                  return Response.json({
+                    data: [{ id: "test-model" }, { id: "test-model-2" }],
+                  })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "scope changed" }],
+          })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(yield* llm.calls).toBe(0)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "existing Auto session recovers after refresh with one send and no error",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const bus = yield* Bus.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const candidates = ["test/test-model", "test/test-model-2"]
+        const model = {
+          providerID: ProviderID.make("auto"),
+          modelID: ModelID.make("auto"),
+          candidates,
+        }
+        seedAutoHealth()
+        yield* llm.text("first reply")
+        const first = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model,
+          parts: [{ type: "text", text: "first message" }],
+        })
+        expect(first.info.role).toBe("assistant")
+        const firstModel =
+          first.info.role === "assistant" ? `${first.info.providerID}/${first.info.modelID}` : ""
+
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  await Bun.sleep(150)
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        const errors: string[] = []
+        const off = yield* bus.subscribeCallback(Session.Event.Error, (event) => {
+          if (event.properties.sessionID !== chat.id) return
+          errors.push(event.properties.error?.name ?? "unknown")
+        })
+        yield* llm.text("second reply")
+        const second = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model,
+          parts: [{ type: "text", text: "second message" }],
+        })
+        off()
+        expect(second.info.role).toBe("assistant")
+        if (second.info.role === "assistant") {
+          expect(`${second.info.providerID}/${second.info.modelID}`).toBe(firstModel)
+        }
+        const messages = yield* sessions.messages({ sessionID: chat.id })
+        expect(messages.filter((message) => message.info.role === "user")).toHaveLength(2)
+        expect(yield* llm.calls).toBe(2)
+        expect(errors).toEqual([])
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery reuses an existing in-flight probe",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => (release = resolve))
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await gate
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        const tasks = yield* Effect.promise(() => checker.refresh({ all: true }))
+        expect(tasks).toHaveLength(1)
+        expect(probes).toBe(1)
+        setTimeout(release, 100)
+        yield* llm.text("reused")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "reuse in-flight probe" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        expect(probes).toBe(1)
+        expect(yield* llm.calls).toBe(1)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery replaces an in-flight probe from an invalidated generation",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let releaseFirst!: () => void
+        let releaseSecond!: () => void
+        const gates = [
+          new Promise<void>((resolve) => (releaseFirst = resolve)),
+          new Promise<void>((resolve) => (releaseSecond = resolve)),
+        ]
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await gates[Math.min(probes - 1, 1)]
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        const first = yield* Effect.promise(() => checker.refresh({ all: true }))
+        expect(first).toHaveLength(1)
+        expect(probes).toBe(1)
+        ModelStatus.invalidateHealth(ctx)
+        setTimeout(() => {
+          releaseFirst()
+          releaseSecond()
+        }, 100)
+        yield* llm.text("new generation")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "stale generation probe" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        expect(probes).toBe(2)
+        expect(yield* llm.calls).toBe(1)
+        expect(ModelStatus.get("test::test-model")?.availability).toBe("available")
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery starts a fresh probe after a completed probe is invalidated by scope",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* Effect.promise(() => checker.refresh({ all: true }))
+        yield* Effect.sleep(30)
+        expect(ModelStatus.get("test::test-model")?.availability).toBe("available")
+        ModelStatus.checkRoutingScope("old-scope", ctx)
+        configureModelsApi({
+          source: "http",
+          url: "https://account-b.invalid/catalog",
+          token: "account-b",
+        })
+        yield* llm.text("fresh probe")
+        const result = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "scope after completed probe" }],
+          })
+          .pipe(Effect.ensuring(Effect.sync(() => configureModelsApi({ source: "local" }))))
+        expect(result.info.role).toBe("assistant")
+        expect(probes).toBe(2)
+        expect(yield* llm.calls).toBe(1)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery replaces an in-flight probe when scope changes during recovery",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let releaseFirst!: () => void
+        let releaseSecond!: () => void
+        const gates = [
+          new Promise<void>((resolve) => (releaseFirst = resolve)),
+          new Promise<void>((resolve) => (releaseSecond = resolve)),
+        ]
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await gates[Math.min(probes - 1, 1)]
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        const first = yield* Effect.promise(() => checker.refresh({ all: true }))
+        expect(first).toHaveLength(1)
+        expect(probes).toBe(1)
+        ModelStatus.checkRoutingScope("old-scope", ctx)
+        configureModelsApi({
+          source: "http",
+          url: "https://account-b.invalid/catalog",
+          token: "account-b",
+        })
+        setTimeout(() => {
+          releaseFirst()
+          releaseSecond()
+        }, 100)
+        yield* llm.text("scope change")
+        const result = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "scope changed in flight" }],
+          })
+          .pipe(Effect.ensuring(Effect.sync(() => configureModelsApi({ source: "local" }))))
+        expect(result.info.role).toBe("assistant")
+        expect(probes).toBe(2)
+        expect(yield* llm.calls).toBe(1)
+        expect(ModelStatus.get("test::test-model")?.availability).toBe("available")
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery enforces the total budget while preparing probe targets",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => (release = resolve))
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () => {
+            await gate
+            return models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            }))
+          },
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        const started = performance.now()
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "slow target preparation" }],
+          })
+          .pipe(Effect.exit)
+        const elapsed = performance.now() - started
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(elapsed).toBeGreaterThanOrEqual(1300)
+        expect(elapsed).toBeLessThan(3000)
+        expect(yield* llm.calls).toBe(0)
+        release()
+        yield* Effect.sleep(50)
+        expect(probes).toBe(0)
+        expect(checker.inFlight()).toBe(0)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery waits for a later probe group after an earlier group fails",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () => [
+            {
+              providerID: "test",
+              modelID: "test-model",
+              modelKey: ModelKey.make("test", "test-model"),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://group-a.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await Bun.sleep(40)
+                  return new Response("boom", { status: 500 })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            },
+            {
+              providerID: "test",
+              modelID: "test-model-2",
+              modelKey: ModelKey.make("test", "test-model-2"),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://group-b.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await Bun.sleep(120)
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            },
+          ],
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* llm.text("second group")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "two probe groups" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model-2"))
+        expect(probes).toBe(2)
+        expect(yield* llm.calls).toBe(1)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery initializes a missing health checker and stays bounded",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        ModelStatus.registerModels([
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ])
+        ModelStatus.invalidateHealth(ctx)
+        const started = performance.now()
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "missing checker" }],
+          })
+          .pipe(Effect.exit)
+        const elapsed = performance.now() - started
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(elapsed).toBeLessThan(3000)
+        expect(ModelStatusHealth.getChecker(ctx.directory)).toBeDefined()
+        expect(yield* llm.calls).toBe(0)
+        ModelStatusHealth.stopChecker(ctx.directory)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery ignores expanded historical text files after refresh",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto history files",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const candidates = ["test/test-model", "test/test-model-2"]
+        seedAutoHealth()
+        yield* llm.text("first reply")
+        const first = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates,
+          },
+          parts: [
+            { type: "text", text: "read this file" },
+            {
+              type: "file",
+              mime: "text/plain",
+              filename: "notes.txt",
+              url: "data:text/plain;base64,aGVsbG8=",
+            },
+          ],
+        })
+        expect(first.info.role).toBe("assistant")
+
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://test.invalid/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  await Bun.sleep(120)
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* llm.text("second reply")
+        const second = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates,
+          },
+          parts: [{ type: "text", text: "follow up" }],
+        })
+        expect(second.info.role).toBe("assistant")
+        expect(yield* llm.calls).toBe(2)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery refreshes probe targets after a generation change",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let listCalls = 0
+        let oldProbes = 0
+        let newProbes = 0
+        const target = (url: string, probe: () => Promise<Response>) => ({
+          providerID: "test",
+          modelID: "test-model",
+          modelKey: ModelKey.make("test", "test-model"),
+          npm: "@ai-sdk/openai-compatible",
+          endpoint: { url, headers: {}, fetchImpl: probe },
+          requiresApiKey: false,
+          hasApiKey: true,
+        })
+        const second = {
+          providerID: "test",
+          modelID: "test-model-2",
+          modelKey: ModelKey.make("test", "test-model-2"),
+          npm: "@ai-sdk/openai-compatible",
+          endpoint: {
+            url: "https://new.test/v1/models",
+            headers: {},
+            fetchImpl: async () => Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] }),
+          },
+          requiresApiKey: false,
+          hasApiKey: true,
+        }
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () => {
+            listCalls += 1
+            if (listCalls === 1) {
+              ModelStatus.invalidateHealth(ctx)
+              await Bun.sleep(40)
+              return [
+                target("https://old.test/v1/models", async () => {
+                  oldProbes += 1
+                  return Response.json({ data: [{ id: "test-model" }] })
+                }),
+              ]
+            }
+            return [
+              target("https://new.test/v1/models", async () => {
+                newProbes += 1
+                return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+              }),
+              second,
+            ]
+          },
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* llm.text("targets refreshed")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "target generation changed" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        expect(listCalls).toBe(2)
+        expect(oldProbes).toBe(0)
+        expect(newProbes).toBe(1)
+        expect(yield* llm.calls).toBe(1)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery uses a ready candidate without waiting for a slow probe group",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let releaseSlow!: () => void
+        const slowGate = new Promise<void>((resolve) => (releaseSlow = resolve))
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () => [
+            {
+              providerID: "test",
+              modelID: "test-model",
+              modelKey: ModelKey.make("test", "test-model"),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://fast.test/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            },
+            {
+              providerID: "test",
+              modelID: "test-model-2",
+              modelKey: ModelKey.make("test", "test-model-2"),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://slow.test/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await slowGate
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            },
+          ],
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* llm.text("fast group")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "fast group ready" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model"))
+        expect(probes).toBe(2)
+        expect(yield* llm.calls).toBe(1)
+        releaseSlow()
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery ends promptly when all probe groups fail",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let finished = 0
+        let allFinishedAt: number | undefined
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () => [
+            {
+              providerID: "test",
+              modelID: "test-model",
+              modelKey: ModelKey.make("test", "test-model"),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://fail-a.test/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await Bun.sleep(10)
+                  finished += 1
+                  if (finished === 2) allFinishedAt = performance.now()
+                  return new Response("boom", { status: 500 })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            },
+            {
+              providerID: "test",
+              modelID: "test-model-2",
+              modelKey: ModelKey.make("test", "test-model-2"),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://fail-b.test/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  await Bun.sleep(10)
+                  finished += 1
+                  if (finished === 2) allFinishedAt = performance.now()
+                  return new Response("boom", { status: 500 })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            },
+          ],
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        const started = performance.now()
+        const exit = yield* prompt
+          .prompt({
+            sessionID: chat.id,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "all groups fail" }],
+          })
+          .pipe(Effect.exit)
+        const elapsed = performance.now() - started
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(elapsed).toBeLessThan(3000)
+        expect(allFinishedAt).toBeDefined()
+        expect(performance.now() - (allFinishedAt ?? started)).toBeLessThan(500)
+        expect(probes).toBe(2)
+        expect(yield* llm.calls).toBe(0)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery shares one probe across sessions when one waiter is cancelled",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat1 = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const chat2 = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let releaseProbe!: () => void
+        let signalProbe!: () => void
+        const probeGate = new Promise<void>((resolve) => (releaseProbe = resolve))
+        const probeStarted = new Promise<void>((resolve) => (signalProbe = resolve))
+        let waitCalls = 0
+        let signalWaits!: () => void
+        const bothWaiting = new Promise<void>((resolve) => (signalWaits = resolve))
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://shared.test/v1/models",
+                headers: {},
+                fetchImpl: async () => {
+                  probes += 1
+                  signalProbe()
+                  await probeGate
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        const waitForTasks = checker.waitForTasks
+        checker.waitForTasks = (...args) => {
+          waitCalls += 1
+          if (waitCalls >= 2) signalWaits()
+          return waitForTasks(...args)
+        }
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        yield* llm.text("shared probe")
+        const send = (sessionID: SessionID) =>
+          prompt.prompt({
+            sessionID,
+            agent: "build",
+            model: {
+              providerID: ProviderID.make("auto"),
+              modelID: ModelID.make("auto"),
+              candidates: ["test/test-model", "test/test-model-2"],
+            },
+            parts: [{ type: "text", text: "shared probe" }],
+          })
+        const fiber1 = yield* send(chat1.id).pipe(Effect.forkChild)
+        const fiber2 = yield* send(chat2.id).pipe(Effect.forkChild)
+        yield* Effect.promise(() => probeStarted)
+        yield* Effect.promise(() => bothWaiting)
+        yield* prompt.cancel(chat1.id)
+        releaseProbe()
+        const result2 = yield* Fiber.join(fiber2)
+        yield* Fiber.await(fiber1)
+        expect(result2.info.role).toBe("assistant")
+        expect(probes).toBe(1)
+        expect(yield* llm.calls).toBe(1)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto recovery adopts a replaced probe task from a newer generation",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const ctx = yield* InstanceState.context
+        const chat = yield* sessions.create({
+          title: "Auto recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const models = [
+          { providerID: "test", modelID: "test-model" },
+          { providerID: "test", modelID: "test-model-2" },
+        ]
+        ModelStatus.registerModels(models)
+        let probes = 0
+        let releaseReplacement!: () => void
+        let signalReplacement!: () => void
+        let signalFirstProbe!: () => void
+        const replacementGate = new Promise<void>((resolve) => (releaseReplacement = resolve))
+        const replacementStarted = new Promise<void>((resolve) => (signalReplacement = resolve))
+        const firstProbeStarted = new Promise<void>((resolve) => (signalFirstProbe = resolve))
+        const checker = ModelStatusHealth.createChecker({
+          ctx,
+          listTargets: async () =>
+            models.map((item) => ({
+              ...item,
+              modelKey: ModelKey.make(item.providerID, item.modelID),
+              npm: "@ai-sdk/openai-compatible",
+              endpoint: {
+                url: "https://replace.test/v1/models",
+                headers: {},
+                fetchImpl: async (_url, init) => {
+                  probes += 1
+                  if (probes === 1) {
+                    signalFirstProbe()
+                    await new Promise<void>((_resolve, reject) => {
+                      const signal = init?.signal
+                      const onAbort = () => reject(new Error("aborted"))
+                      if (signal?.aborted) return onAbort()
+                      signal?.addEventListener("abort", onAbort, { once: true })
+                    })
+                  }
+                  signalReplacement()
+                  await replacementGate
+                  return Response.json({ data: [{ id: "test-model" }, { id: "test-model-2" }] })
+                },
+              },
+              requiresApiKey: false,
+              hasApiKey: true,
+            })),
+        })
+        ModelStatusHealth.setChecker(ctx.directory, checker)
+        ModelStatus.invalidateHealth(ctx)
+        void firstProbeStarted
+          .then(() => {
+            ModelStatus.invalidateHealth(ctx)
+            void checker.refresh({ all: true }).catch(() => undefined)
+            return replacementStarted
+          })
+          .then(() => releaseReplacement())
+        yield* llm.text("replacement")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          parts: [{ type: "text", text: "probe replaced during recovery" }],
+        })
+        expect(result.info.role).toBe("assistant")
+        expect(probes).toBe(2)
+        expect(yield* llm.calls).toBe(1)
+        checker.stop()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "explicit empty Auto candidates never fall back to history",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "earlier auto turn" }],
+        })
+        const exit = yield* prompt
+          .command({
+            sessionID: chat.id,
+            command: "init",
+            arguments: "",
+            model: "auto/auto",
+            candidates: [],
+          })
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (!Exit.isFailure(exit)) return
+        const error = Cause.squash(exit.cause)
+        expect(error).toBeInstanceOf(Error)
+        if (error instanceof Error) expect(error.message).toBe(EMPTY_CANDIDATES_MESSAGE)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual command models ignore Auto candidates",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* llm.text("manual done")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "init",
+          arguments: "",
+          model: "test/test-model-2",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model-2"))
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const user = msgs.findLast((item) => item.info.role === "user")
+        expect(user?.info.role).toBe("user")
+        if (user?.info.role === "user") expect(user.info.model.candidates).toBeUndefined()
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "command-configured concrete model keeps priority over Auto candidates",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* llm.text("fixed done")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "fixed",
+          arguments: "",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model-2"))
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const user = msgs.findLast((item) => item.info.role === "user")
+        expect(user?.info.role).toBe("user")
+        if (user?.info.role === "user") expect(user.info.model.candidates).toBeUndefined()
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          command: {
+            fixed: { template: "fixed model", agent: "build", model: "test/test-model-2" },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "agent-configured concrete model keeps priority over Auto candidates",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* llm.text("agent done")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "agentcmd",
+          arguments: "",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model-2"))
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const user = msgs.findLast((item) => item.info.role === "user")
+        expect(user?.info.role).toBe("user")
+        if (user?.info.role === "user") expect(user.info.model.candidates).toBeUndefined()
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          agent: {
+            fixed_agent: { model: "test/test-model-2", mode: "primary" },
+          },
+          command: {
+            agentcmd: { template: "agent model", agent: "fixed_agent" },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto subtask command resolves candidates for parent and child Auto agents",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* llm.text("child result")
+        yield* llm.text("parent result")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "subtaskcmd",
+          arguments: "inspect",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        const children = yield* sessions.children(chat.id)
+        expect(children.length).toBeGreaterThan(0)
+        for (const child of children) {
+          const msgs = yield* sessions.messages({ sessionID: child.id })
+          const user = msgs.findLast((item) => item.info.role === "user")
+          if (user?.info.role === "user") {
+            expect(user.info.model.providerID).toBe(ProviderID.make("auto"))
+            expect(user.info.model.candidates).toEqual(["test/test-model"])
+          }
+        }
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          agent: {
+            general: { mode: "subagent", model: "auto/auto" },
+          },
+          command: {
+            subtaskcmd: { template: "delegate: $ARGUMENTS", agent: "general", subtask: true },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto parent command can run a concrete-model subtask agent",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* llm.text("child result")
+        yield* llm.text("parent result")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "subtaskfixed",
+          arguments: "inspect",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const parentUser = msgs.findLast((item) => item.info.role === "user")
+        if (parentUser?.info.role === "user") {
+          expect(parentUser.info.model.providerID).toBe(ProviderID.make("auto"))
+          expect(parentUser.info.model.candidates).toEqual(["test/test-model"])
+        }
+        const children = yield* sessions.children(chat.id)
+        expect(children.length).toBeGreaterThan(0)
+        for (const child of children) {
+          const childMsgs = yield* sessions.messages({ sessionID: child.id })
+          const user = childMsgs.findLast((item) => item.info.role === "user")
+          if (user?.info.role === "user") {
+            expect(user.info.model.providerID).toBe(ProviderID.make("test"))
+            expect(user.info.model.modelID).toBe(ModelID.make("test-model-2"))
+          }
+        }
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          command: {
+            subtaskfixed: {
+              template: "delegate: $ARGUMENTS",
+              agent: "general",
+              model: "test/test-model-2",
+              subtask: true,
+            },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto compact and summarize commands carry request candidates and variant",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        for (const command of ["compact", "summarize"] as const) {
+          const chat = yield* sessions.create({
+            permission: [{ permission: "*", pattern: "*", action: "allow" }],
+          })
+          yield* seed(chat.id, { finish: "stop" })
+          seedAutoHealth()
+          yield* llm.text(compactionSummary)
+
+          const result = yield* prompt.command({
+            sessionID: chat.id,
+            command,
+            arguments: "",
+            model: "auto/auto",
+            candidates: ["test/test-model"],
+            variant: "high",
+          })
+
+          expect(result.info.role).toBe("assistant")
+          const msgs = yield* sessions.messages({ sessionID: chat.id })
+          const part = compactedPart(msgs)
+          const parent = msgs.find((item) => item.info.role === "user" && item.parts.includes(part!))
+          expect(parent?.info.role).toBe("user")
+          if (parent?.info.role === "user") {
+            expect(parent.info.model.providerID).toBe(ProviderID.make("auto"))
+            expect(parent.info.model.candidates).toEqual(["test/test-model"])
+            expect(parent.info.model.variant).toBe("high")
+          }
+        }
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "explicit Auto candidates avoid the history candidate query",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        const autoQueries = yield* trackAutoCandidateQueries(sessions)
+
+        yield* llm.text("explicit done")
+        yield* prompt.command({
+          sessionID: chat.id,
+          command: "init",
+          arguments: "",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+        expect(autoQueries).toEqual([])
+
+        const empty = yield* prompt
+          .command({
+            sessionID: chat.id,
+            command: "init",
+            arguments: "",
+            model: "auto/auto",
+            candidates: [],
+          })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(empty)).toBe(true)
+        expect(autoQueries).toEqual([])
+
+        yield* llm.text("legacy done")
+        yield* prompt.command({
+          sessionID: chat.id,
+          command: "init",
+          arguments: "",
+          model: "auto/auto",
+        })
+        expect(autoQueries).toHaveLength(1)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual requests pass Auto candidates to configured command and agent models",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const autoQueries = yield* trackAutoCandidateQueries(sessions)
+        seedAutoHealth()
+
+        const commandSession = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: commandSession.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "earlier hidden Auto scope" }],
+        })
+        yield* llm.text("command auto done")
+        const commandResult = yield* prompt.command({
+          sessionID: commandSession.id,
+          command: "autocmd",
+          arguments: "",
+          model: "test/test-model-2",
+          autoCandidates: ["test/test-model"],
+        })
+        expect(commandResult.info.role).toBe("assistant")
+        if (commandResult.info.role === "assistant") {
+          expect(commandResult.info.providerID).toBe(ProviderID.make("test"))
+          expect(commandResult.info.modelID).toBe(ModelID.make("test-model"))
+        }
+        const commandMsgs = yield* sessions.messages({ sessionID: commandSession.id })
+        const commandUser = commandMsgs.findLast((item) => item.info.role === "user")
+        expect(commandUser?.info.role).toBe("user")
+        if (commandUser?.info.role === "user") {
+          expect(commandUser.info.model.providerID).toBe(ProviderID.make("auto"))
+          expect(commandUser.info.model.candidates).toEqual(["test/test-model"])
+          expect(commandUser.info.model.autoCandidates).toEqual(["test/test-model"])
+        }
+
+        const agentSession = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* llm.text("agent auto done")
+        const agentResult = yield* prompt.command({
+          sessionID: agentSession.id,
+          command: "autoagentcmd",
+          arguments: "",
+          model: "test/test-model-2",
+          autoCandidates: ["test/test-model"],
+        })
+        expect(agentResult.info.role).toBe("assistant")
+        if (agentResult.info.role === "assistant") {
+          expect(agentResult.info.providerID).toBe(ProviderID.make("test"))
+          expect(agentResult.info.modelID).toBe(ModelID.make("test-model"))
+        }
+        expect(autoQueries).toEqual([])
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          agent: {
+            auto_agent: { mode: "primary", model: "auto/auto" },
+          },
+          command: {
+            autocmd: { template: "command auto", agent: "build", model: "auto/auto" },
+            autoagentcmd: { template: "agent auto", agent: "auto_agent" },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual requests fail closed when configured Auto commands lack a candidate scope",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+
+        const fresh = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const missing = yield* prompt
+          .command({
+            sessionID: fresh.id,
+            command: "autocmd",
+            arguments: "",
+            model: "test/test-model-2",
+          })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(missing)).toBe(true)
+        if (Exit.isFailure(missing)) {
+          const error = Cause.squash(missing.cause)
+          expect(error).toBeInstanceOf(Error)
+          if (error instanceof Error) expect(error.message).toBe(MISSING_CANDIDATES_MESSAGE)
+        }
+        expect(yield* sessions.messages({ sessionID: fresh.id })).toHaveLength(0)
+
+        const historical = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: historical.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "earlier auto turn" }],
+        })
+        const before = yield* sessions.messages({ sessionID: historical.id })
+        const empty = yield* prompt
+          .command({
+            sessionID: historical.id,
+            command: "autocmd",
+            arguments: "",
+            model: "test/test-model-2",
+            autoCandidates: [],
+          })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(empty)).toBe(true)
+        if (Exit.isFailure(empty)) {
+          const error = Cause.squash(empty.cause)
+          expect(error).toBeInstanceOf(Error)
+          if (error instanceof Error) expect(error.message).toBe(EMPTY_CANDIDATES_MESSAGE)
+        }
+        const after = yield* sessions.messages({ sessionID: historical.id })
+        expect(after).toHaveLength(before.length)
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          command: {
+            autocmd: { template: "command auto", agent: "build", model: "auto/auto" },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual requests pass Auto candidates through subtask parts to Auto child agents",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const autoQueries = yield* trackAutoCandidateQueries(sessions)
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* llm.text("child result")
+        yield* llm.text("parent result")
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "subtaskcmd",
+          arguments: "inspect",
+          model: "test/test-model-2",
+          autoCandidates: ["test/test-model"],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model-2"))
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const parentUser = msgs.find(
+          (item) => item.info.role === "user" && item.parts.some((part) => part.type === "subtask"),
+        )
+        expect(parentUser?.info.role).toBe("user")
+        if (parentUser?.info.role === "user") {
+          expect(parentUser.info.model.providerID).toBe(ProviderID.make("test"))
+          expect(parentUser.info.model.modelID).toBe(ModelID.make("test-model-2"))
+          expect(parentUser.info.model.candidates).toBeUndefined()
+          expect(parentUser.info.model.autoCandidates).toEqual(["test/test-model"])
+          const part = parentUser.parts.find((item) => item.type === "subtask")
+          expect(part?.autoCandidates).toEqual(["test/test-model"])
+        }
+        const children = yield* sessions.children(chat.id)
+        expect(children).toHaveLength(1)
+        for (const child of children) {
+          const childMsgs = yield* sessions.messages({ sessionID: child.id })
+          const childUser = childMsgs.findLast((item) => item.info.role === "user")
+          expect(childUser?.info.role).toBe("user")
+          if (childUser?.info.role === "user") {
+            expect(childUser.info.model.providerID).toBe(ProviderID.make("auto"))
+            expect(childUser.info.model.candidates).toEqual(["test/test-model"])
+            expect(childUser.info.model.autoCandidates).toEqual(["test/test-model"])
+          }
+        }
+        expect(autoQueries).toEqual([])
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          agent: {
+            general: { mode: "subagent", model: "auto/auto" },
+          },
+          command: {
+            subtaskcmd: { template: "delegate: $ARGUMENTS", agent: "general", subtask: true },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto snapshots survive a manual subtask model and reach a nested Auto grandchild",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const autoQueries = yield* trackAutoCandidateQueries(sessions)
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        const marker = "grandchild-only-marker"
+        yield* llm.toolMatch((hit) => hit.body.model === "test-model-2", "task", {
+          description: "grandchild work",
+          prompt: marker,
+          subagent_type: "auto_agent",
+        })
+        yield* llm.textMatch(
+          (hit) => hit.body.model === "test-model" && JSON.stringify(hit.body).includes(marker),
+          "grandchild result",
+        )
+        yield* llm.textMatch((hit) => hit.body.model === "test-model-2", "child result")
+        yield* llm.textMatch(
+          (hit) => hit.body.model === "test-model" && !JSON.stringify(hit.body).includes(marker),
+          "parent result",
+        )
+
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          command: "nestedcmd",
+          arguments: "inspect",
+          model: "auto/auto",
+          candidates: ["test/test-model"],
+        })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.modelID).toBe(ModelID.make("test-model"))
+
+        const parentMsgs = yield* sessions.messages({ sessionID: chat.id })
+        const parentUser = parentMsgs.findLast((item) => item.info.role === "user")
+        expect(parentUser?.info.role).toBe("user")
+        if (parentUser?.info.role === "user") {
+          expect(parentUser.info.model.providerID).toBe(ProviderID.make("auto"))
+          expect(parentUser.info.model.candidates).toEqual(["test/test-model"])
+          expect(parentUser.info.model.autoCandidates).toEqual(["test/test-model"])
+        }
+
+        const children = yield* sessions.children(chat.id)
+        expect(children).toHaveLength(1)
+        const child = children[0]!
+        const childMsgs = yield* sessions.messages({ sessionID: child.id })
+        const childUser = childMsgs.findLast((item) => item.info.role === "user")
+        expect(childUser?.info.role).toBe("user")
+        if (childUser?.info.role === "user") {
+          expect(childUser.info.model.providerID).toBe(ProviderID.make("test"))
+          expect(childUser.info.model.modelID).toBe(ModelID.make("test-model-2"))
+          expect(childUser.info.model.candidates).toBeUndefined()
+          expect(childUser.info.model.autoCandidates).toEqual(["test/test-model"])
+        }
+        const childAssistant = childMsgs.findLast(
+          (item) => item.info.role === "assistant" && item.parts.some((part) => part.type === "text" && part.text === "child result"),
+        )
+        expect(childAssistant?.parts.some((part) => part.type === "text" && part.text === "child result")).toBe(true)
+
+        const grandchildren = yield* sessions.children(child.id)
+        expect(grandchildren).toHaveLength(1)
+        const grandchildMsgs = yield* sessions.messages({ sessionID: grandchildren[0]!.id })
+        const grandchildUser = grandchildMsgs.findLast((item) => item.info.role === "user")
+        expect(grandchildUser?.info.role).toBe("user")
+        if (grandchildUser?.info.role === "user") {
+          expect(grandchildUser.info.model.providerID).toBe(ProviderID.make("auto"))
+          expect(grandchildUser.info.model.candidates).toEqual(["test/test-model"])
+          expect(grandchildUser.info.model.autoCandidates).toEqual(["test/test-model"])
+        }
+        expect(
+          grandchildMsgs.some(
+            (item) =>
+              item.info.role === "assistant" &&
+              item.info.providerID === ProviderID.make("test") &&
+              item.info.modelID === ModelID.make("test-model") &&
+              item.parts.some((part) => part.type === "text" && part.text === "grandchild result"),
+          ),
+        ).toBe(true)
+        const inputs = yield* llm.inputs
+        expect(inputs.some((body) => body.model === "test-model" && JSON.stringify(body).includes(marker))).toBe(true)
+        expect(autoQueries).toEqual([])
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...autoCfg(url),
+          agent: {
+            manual_sub: { mode: "subagent", model: "test/test-model-2" },
+            auto_agent: { mode: "subagent", model: "auto/auto" },
+          },
+          command: {
+            nestedcmd: { template: "delegate: $ARGUMENTS", agent: "manual_sub", subtask: true },
+          },
+        }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "a later request does not rewrite an earlier request's Auto candidate snapshot",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test-model-2") },
+          autoCandidates: ["test/test-model"],
+          noReply: true,
+          parts: [{ type: "text", text: "first request" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test-model-2") },
+          autoCandidates: ["test/test-model-2"],
+          noReply: true,
+          parts: [{ type: "text", text: "second request" }],
+        })
+        const msgs = yield* sessions.messages({ sessionID: chat.id })
+        const users = msgs.filter((item) => item.info.role === "user")
+        expect(users).toHaveLength(2)
+        const first = users[0]?.info
+        const second = users[1]?.info
+        expect(first?.role).toBe("user")
+        expect(second?.role).toBe("user")
+        if (first?.role === "user" && second?.role === "user") {
+          expect(first.model.candidates).toBeUndefined()
+          expect(first.model.autoCandidates).toEqual(["test/test-model"])
+          expect(second.model.candidates).toBeUndefined()
+          expect(second.model.autoCandidates).toEqual(["test/test-model-2"])
+        }
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "concurrent Auto requests keep independent candidate scopes",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const first = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const second = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        seedAutoHealth()
+        yield* llm.textMatch((hit) => hit.body.model === "test-model", "first done")
+        yield* llm.textMatch((hit) => hit.body.model === "test-model-2", "second done")
+        yield* Effect.all(
+          [
+            prompt.prompt({
+              sessionID: first.id,
+              agent: "build",
+              model: {
+                providerID: ProviderID.make("auto"),
+                modelID: ModelID.make("auto"),
+                candidates: ["test/test-model"],
+              },
+              parts: [{ type: "text", text: "first concurrent request" }],
+            }),
+            prompt.prompt({
+              sessionID: second.id,
+              agent: "build",
+              model: {
+                providerID: ProviderID.make("auto"),
+                modelID: ModelID.make("auto"),
+                candidates: ["test/test-model-2"],
+              },
+              parts: [{ type: "text", text: "second concurrent request" }],
+            }),
+          ],
+          { concurrency: "unbounded" },
+        )
+        const firstMsgs = yield* sessions.messages({ sessionID: first.id })
+        const secondMsgs = yield* sessions.messages({ sessionID: second.id })
+        const firstUser = firstMsgs.findLast((item) => item.info.role === "user")
+        const secondUser = secondMsgs.findLast((item) => item.info.role === "user")
+        if (firstUser?.info.role === "user") {
+          expect(firstUser.info.model.candidates).toEqual(["test/test-model"])
+          expect(firstUser.info.model.autoCandidates).toEqual(["test/test-model"])
+        }
+        if (secondUser?.info.role === "user") {
+          expect(secondUser.info.model.candidates).toEqual(["test/test-model-2"])
+          expect(secondUser.info.model.autoCandidates).toEqual(["test/test-model-2"])
+        }
+        const firstAssistant = firstMsgs.findLast((item) => item.info.role === "assistant")
+        const secondAssistant = secondMsgs.findLast((item) => item.info.role === "assistant")
+        if (firstAssistant?.info.role === "assistant") expect(firstAssistant.info.modelID).toBe(ModelID.make("test-model"))
+        if (secondAssistant?.info.role === "assistant") {
+          expect(secondAssistant.info.modelID).toBe(ModelID.make("test-model-2"))
+        }
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto compact validates candidates before creating a compaction message",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const status = yield* SessionStatus.Service
+
+        const missing = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* seed(missing.id, { finish: "stop" })
+        const missingBefore = yield* sessions.messages({ sessionID: missing.id })
+        const missingExit = yield* prompt
+          .command({ sessionID: missing.id, command: "compact", arguments: "", model: "auto/auto" })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(missingExit)).toBe(true)
+        if (Exit.isFailure(missingExit)) {
+          const error = Cause.squash(missingExit.cause)
+          expect(error).toBeInstanceOf(Error)
+          if (error instanceof Error) expect(error.message).toBe(MISSING_CANDIDATES_MESSAGE)
+        }
+        const missingAfter = yield* sessions.messages({ sessionID: missing.id })
+        expect(missingAfter).toHaveLength(missingBefore.length)
+        expect(compactedPart(missingAfter)).toBeUndefined()
+        expect((yield* status.get(missing.id)).type).toBe("idle")
+        yield* prompt.prompt({
+          sessionID: missing.id,
+          agent: "build",
+          model: ref,
+          noReply: true,
+          parts: [{ type: "text", text: "still usable after compact failure" }],
+        })
+        expect((yield* sessions.messages({ sessionID: missing.id })).length).toBe(missingBefore.length + 1)
+
+        const empty = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* seed(empty.id, { finish: "stop" })
+        yield* prompt.prompt({
+          sessionID: empty.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "valid Auto history" }],
+        })
+        const emptyBefore = yield* sessions.messages({ sessionID: empty.id })
+        const emptyExit = yield* prompt
+          .command({
+            sessionID: empty.id,
+            command: "compact",
+            arguments: "",
+            model: "auto/auto",
+            candidates: [],
+          })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(emptyExit)).toBe(true)
+        if (Exit.isFailure(emptyExit)) {
+          const error = Cause.squash(emptyExit.cause)
+          expect(error).toBeInstanceOf(Error)
+          if (error instanceof Error) expect(error.message).toBe(EMPTY_CANDIDATES_MESSAGE)
+        }
+        const emptyAfter = yield* sessions.messages({ sessionID: empty.id })
+        expect(emptyAfter).toHaveLength(emptyBefore.length)
+        expect(compactedPart(emptyAfter)).toBeUndefined()
+        expect((yield* status.get(empty.id)).type).toBe("idle")
+        yield* prompt.prompt({
+          sessionID: empty.id,
+          agent: "build",
+          model: ref,
+          noReply: true,
+          parts: [{ type: "text", text: "still usable after empty candidates" }],
+        })
+        expect((yield* sessions.messages({ sessionID: empty.id })).length).toBe(emptyBefore.length + 1)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
 itMcpCollide.live(
   "tool search degrades when an MCP tool collides with a reserved meta-tool name",
   () =>
@@ -3646,6 +6470,209 @@ it.live(
     ),
   30_000,
 )
+it.live("stream-incomplete tool history is replayed on the next user turn without re-executing the tool", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const provider = yield* ProviderSvc.Service
+        const session = yield* sessions.create({
+          title: "Stream incomplete history",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const file = path.join(dir, "stream-incomplete-history.txt")
+        const gate = defer<void>()
+        const args = JSON.stringify({ filePath: file, content: "written once" })
+        yield* llm.push(
+          raw({
+            head: [
+              {
+                id: "chatcmpl-history",
+                object: "chat.completion.chunk",
+                choices: [{ delta: { role: "assistant" } }],
+              },
+              {
+                id: "chatcmpl-history",
+                object: "chat.completion.chunk",
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: "call_history_write",
+                          type: "function",
+                          function: { name: "write", arguments: "" },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+              {
+                id: "chatcmpl-history",
+                object: "chat.completion.chunk",
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [{ index: 0, function: { arguments: args } }],
+                    },
+                  },
+                ],
+              },
+            ],
+            wait: gate.promise,
+          }),
+        )
+
+        yield* prompt.prompt({
+          sessionID: session.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "write the file" }],
+        })
+        const run = yield* prompt.loop({ sessionID: session.id }).pipe(Effect.forkChild)
+
+        const completed = yield* Effect.gen(function* () {
+          for (let i = 0; i < 1000; i++) {
+            const msgs = yield* MessageV2.filterCompactedEffect(session.id)
+            if (
+              msgs.some((msg) =>
+                msg.parts.some((part) => part.type === "tool" && part.state.status === "completed"),
+              )
+            )
+              return true
+            yield* Effect.sleep("10 millis")
+          }
+          return false
+        })
+        expect(completed).toBe(true)
+        gate.resolve()
+
+        const first = yield* Fiber.await(run)
+        expect(Exit.isSuccess(first)).toBe(true)
+        if (!Exit.isSuccess(first)) return
+        const result = first.value
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error?.name).toBe("StreamIncompleteError")
+        expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("written once")
+
+        const msgs = yield* MessageV2.filterCompactedEffect(session.id)
+        const assistant = msgs.find((msg) => msg.info.role === "assistant")
+        const tool = assistant?.parts.find((part): part is MessageV2.ToolPart => part.type === "tool")
+        expect(tool?.state.status).toBe("completed")
+        expect(tool?.state.status === "completed" ? tool.state.output : "").toContain("Wrote file successfully")
+
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const history = yield* MessageV2.toModelMessagesEffect(msgs, mdl)
+        expect(JSON.stringify(history)).toContain("call_history_write")
+        expect(history.some((msg) => msg.role === "tool")).toBe(true)
+
+        yield* prompt.prompt({
+          sessionID: session.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "continue" }],
+        })
+        yield* llm.text("continued")
+        const second = yield* prompt.loop({ sessionID: session.id })
+        expect(second.info.role).toBe("assistant")
+        if (second.info.role === "assistant") {
+          expect(second.parts.some((part) => part.type === "text" && part.text === "continued")).toBe(true)
+        }
+
+        const hits = yield* llm.hits
+        expect(hits).toHaveLength(2)
+        const secondBody = JSON.stringify(hits[1].body)
+        expect(secondBody).toContain("call_history_write")
+        expect(secondBody).toContain('"role":"tool"')
+
+        const after = yield* MessageV2.filterCompactedEffect(session.id)
+        expect(after.flatMap((msg) => msg.parts).filter((part) => part.type === "tool")).toHaveLength(1)
+      }),
+    { git: true, config: (url) => copilotCfg(url) },
+  ),
+  60_000,
+)
+
+
+itEOF.live("natural EOF without final finish cannot bypass the retry budget through the prompt loop", () =>
+  provideTmpdirServer(
+    ({ llm }) =>
+      Effect.gen(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "EOF retry budget",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "hello" }],
+        })
+
+        const result = yield* prompt.loop({ sessionID: chat.id })
+
+        expect(eofCalls).toBe(2)
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error?.name).toBe("StreamIncompleteError")
+      }),
+    { git: true, config: providerCfg },
+  ),
+  30_000,
+)
+
+
+it.live(
+  "manual continue after partial APIError reuses completed tool result and partial text",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        yield* Effect.promise(() => Bun.write(path.join(dir, "result.txt"), "hello"))
+        const chat = yield* sessions.create({
+          title: "Continue manual",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "inspect the file" }],
+        })
+        const sessionID = chat.id
+        yield* llm.push(reply().text("partial before tool").tool("glob", { pattern: "**/*.txt" }).item())
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        const first = yield* prompt.loop({ sessionID })
+        const stored = yield* sessions.messages({ sessionID })
+        expect(first.info.role).toBe("assistant")
+        if (first.info.role === "assistant") expect(first.info.error?.name).toBe("APIError")
+        expect(SessionContinue.resumable(stored)).toBe(true)
+        yield* llm.text("continued")
+        yield* prompt.loop({ sessionID })
+        const continued = (yield* llm.hits).find((hit) => JSON.stringify(hit.body).includes("partial before tool"))
+        expect(continued).toBeDefined()
+        const wire = (continued!.body.messages ?? []) as Array<Record<string, unknown>>
+        const serialized = JSON.stringify(wire)
+        expect(serialized.match(/partial before tool/g)?.length ?? 0).toBe(1)
+        const toolCall = wire.find((message) => message.role === "assistant" && Array.isArray(message.tool_calls))
+        const toolResult = wire.find((message) => message.role === "tool")
+        expect(toolCall).toBeDefined()
+        expect(toolResult).toBeDefined()
+        const calls = toolCall?.tool_calls as Array<{ id?: string }> | undefined
+        expect(toolResult?.tool_call_id).toBe(calls?.[0]?.id)
+        expect(yield* llm.calls).toBe(5)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
 
 it.live(
   "abandoning a created submission deletes only the empty session",
@@ -3689,9 +6716,554 @@ it.live(
   30_000,
 )
 
+it.live(
+  "Auto continue after partial StreamIncompleteError keeps partial text and does not redispatch tools",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Continue auto",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto task" }],
+        })
+        yield* llm.push(reply().text("auto partial").streamError("unexpected client issue").item())
+        const first = yield* prompt.loop({ sessionID: chat.id })
+        const stored = yield* sessions.messages({ sessionID: chat.id })
+        expect(first.info.role).toBe("assistant")
+        if (first.info.role === "assistant") expect(first.info.error?.name).toBe("StreamIncompleteError")
+        expect(SessionContinue.resumable(stored)).toBe(true)
+        yield* llm.text("auto continued")
+        yield* prompt.loop({ sessionID: chat.id })
+        const continued = (yield* llm.hits).find((hit) => JSON.stringify(hit.body).includes("auto partial"))
+        expect(continued).toBeDefined()
+        expect(JSON.stringify(continued!.body.messages).match(/auto partial/g)?.length ?? 0).toBe(1)
+        expect(yield* llm.calls).toBe(2)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual retries transient 503 and shares one dispatch budget",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "Retry 503",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "retry" }],
+        })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.text("recovered")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") {
+          expect(result.info.error).toBeUndefined()
+          expect(result.info.finish).toBe("stop")
+        }
+        expect(yield* llm.calls).toBe(3)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
 
 test("messageID idempotency lookup uses indexed MessageV2.get", async () => {
   const source = await Bun.file(new URL("../../src/session/prompt.ts", import.meta.url)).text()
   expect(source).toContain("MessageV2.get({ sessionID: input.sessionID, messageID: input.messageID! })")
   expect(source).not.toContain("(candidate) => candidate.info.id === input.messageID")
 })
+it.live(
+  "manual persistent 503 stops after three dispatches",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "Retry 503 exhausted",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "retry" }],
+        })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error?.name).toBe("APIError")
+        expect(yield* llm.calls).toBe(3)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual deterministic 429 quota, 401 and generic 500 do not retry",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const cases = [
+          { name: "quota", status: 429, body: { error: { code: "insufficient_quota", message: "insufficient quota" } } },
+          { name: "auth", status: 401, body: { error: { message: "Unauthorized" } } },
+          { name: "500", status: 500, body: { error: { message: "Internal server error" } } },
+        ]
+        for (const item of cases) {
+          const chat = yield* sessions.create({
+            title: `No retry ${item.name}`,
+            permission: [{ permission: "*", pattern: "*", action: "allow" }],
+          })
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: item.name }],
+          })
+          yield* llm.error(item.status, item.body)
+          const before = yield* llm.calls
+          const result = yield* prompt.loop({ sessionID: chat.id })
+          expect(result.info.role).toBe("assistant")
+          if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+          expect((yield* llm.calls) - before).toBe(1)
+        }
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual system cpu overloaded gets bounded retries",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "CPU overloaded",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "retry" }],
+        })
+        yield* llm.error(500, { error: { message: "system cpu overloaded" } })
+        yield* llm.error(500, { error: { message: "system cpu overloaded" } })
+        yield* llm.text("recovered")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeUndefined()
+        expect(yield* llm.calls).toBe(3)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto with failover disabled retries the same model",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto same model retry",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "retry auto" }],
+        })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.text("auto recovered")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeUndefined()
+        const hits = yield* llm.hits
+        expect(hits.length).toBe(2)
+        expect(hits[0]?.body.model).toBe(hits[1]?.body.model)
+      }),
+      {
+        git: true,
+        config: (url) => ({ ...autoCfg(url), modelRouting: { enabled: true, failoverEnabled: false } }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto silent EOF without content retries once and succeeds",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto silent EOF",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "silent eof" }],
+        })
+        yield* llm.push(reply().item())
+        yield* llm.text("recovered")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") {
+          expect(result.info.error).toBeUndefined()
+          expect(result.info.finish).toBe("stop")
+        }
+        expect(yield* llm.calls).toBe(2)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto silent EOF after content does not replay",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto silent EOF content",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "silent eof content" }],
+        })
+        yield* llm.push(reply().text("partial").item())
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error?.name).toBe("StreamIncompleteError")
+        const stored = yield* sessions.messages({ sessionID: chat.id })
+        expect(JSON.stringify(stored)).toContain("partial")
+        expect(yield* llm.calls).toBe(1)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)
+
+
+it.live(
+  "manual retry stops when authorization changes during backoff",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        return yield* Effect.gen(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const auth = yield* Auth.Service
+        const chat = yield* sessions.create({
+          title: "Retry auth change",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "retry auth" }],
+        })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.text("should not be used")
+        const fiber = yield* Effect.forkChild(prompt.loop({ sessionID: chat.id }))
+        for (let i = 0; i < 100 && (yield* llm.calls) === 0; i++) yield* Effect.sleep("10 millis")
+        yield* auth.remove("test")
+        const result = yield* Fiber.join(fiber)
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(1)
+        }).pipe(Effect.provide(Auth.defaultLayer))
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto with failover disabled applies bounded backoff between same-model retries",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto backoff",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto backoff" }],
+        })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.text("recovered")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeUndefined()
+        const hits = yield* llm.hits
+        expect(hits.length).toBe(3)
+        expect(hits[0]?.body.model).toBe(hits[1]?.body.model)
+        expect(hits[1]?.body.model).toBe(hits[2]?.body.model)
+        expect((hits[1]?.at ?? 0) - (hits[0]?.at ?? 0)).toBeGreaterThanOrEqual(450)
+        expect((hits[2]?.at ?? 0) - (hits[1]?.at ?? 0)).toBeGreaterThanOrEqual(1_400)
+      }),
+      {
+        git: true,
+        config: (url) => ({ ...autoCfg(url), modelRouting: { enabled: true, failoverEnabled: false } }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto with failover disabled honors Retry-After three seconds",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto retry-after",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto retry-after" }],
+        })
+        yield* llm.error(429, { error: { message: "rate limit" } }, { "retry-after": "3" })
+        yield* llm.text("recovered")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeUndefined()
+        const hits = yield* llm.hits
+        expect(hits.length).toBe(2)
+        expect((hits[1]?.at ?? 0) - (hits[0]?.at ?? 0)).toBeGreaterThanOrEqual(2_900)
+      }),
+      {
+        git: true,
+        config: (url) => ({ ...autoCfg(url), modelRouting: { enabled: true, failoverEnabled: false } }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto with failover disabled stops instead of waiting one minute",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto long retry-after",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto long retry-after" }],
+        })
+        yield* llm.error(429, { error: { message: "rate limit" } }, { "retry-after": "60" })
+        yield* llm.text("should not be used")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(1)
+      }),
+      {
+        git: true,
+        config: (url) => ({ ...autoCfg(url), modelRouting: { enabled: true, failoverEnabled: false } }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto with failover disabled stops when cumulative Retry-After exceeds budget",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto cumulative retry-after",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto cumulative" }],
+        })
+        yield* llm.error(429, { error: { message: "rate limit" } }, { "retry-after": "6" })
+        yield* llm.error(429, { error: { message: "rate limit" } }, { "retry-after": "6" })
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(2)
+      }),
+      {
+        git: true,
+        config: (url) => ({ ...autoCfg(url), modelRouting: { enabled: true, failoverEnabled: false } }),
+      },
+    ),
+  30_000,
+)
+
+it.live(
+  "manual mixed retry categories share the three-dispatch budget",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "Mixed retry categories",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "mixed retry" }],
+        })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.error(429, { error: { message: "rate limit" } })
+        yield* llm.error(503, { error: { message: "upstream unavailable" } })
+        yield* llm.text("should not be used")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(3)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Auto failover does not switch around Chinese account quota errors",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        seedAutoHealth()
+        const chat = yield* sessions.create({
+          title: "Auto account quota",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: {
+            providerID: ProviderID.make("auto"),
+            modelID: ModelID.make("auto"),
+            candidates: ["test/test-model", "test/test-model-2"],
+          },
+          noReply: true,
+          parts: [{ type: "text", text: "auto account quota" }],
+        })
+        yield* llm.error(429, { error: { message: "账户余额不足" } })
+        yield* llm.text("should not be used")
+        const result = yield* prompt.loop({ sessionID: chat.id })
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(1)
+      }),
+      { git: true, config: autoCfg },
+    ),
+  30_000,
+)

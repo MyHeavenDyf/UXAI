@@ -1513,13 +1513,14 @@ function FileRow(props: {
               if ((props.file.kind === "image" || props.file.kind === "svg") && !imageError()) {
                 const imgSrc = `${pathToLocalUrl(props.file.path)}?v=${props.file.mtime}`
                 return (
+                  // 尺寸必须用内联 CSS:全局 preflight(base.css)的 `img{height:auto}`
+                  // 会覆盖 height 属性——长截图等极端比例图会渲染成 32×N00px 溢出盖住
+                  // 其它行。object-fit 用 scale-down:极端比例图保留完整形状可辨认。
                   <img
                     src={imgSrc}
-                    width={32}
-                    height={32}
                     loading="lazy"
                     decoding="async"
-                    style={{ "object-fit": "cover", "border-radius": "4px", "flex-shrink": "0" }}
+                    style={{ width: "32px", height: "32px", "object-fit": "scale-down", "border-radius": "4px", "flex-shrink": "0" }}
                     alt={props.file.name}
                     onError={() => setImageError(true)}
                   />

@@ -70,6 +70,9 @@ export const SummarizePayload = Schema.Struct({
   providerID: ProviderID,
   modelID: ModelID,
   auto: Schema.optional(Schema.Boolean),
+  candidates: Schema.optional(Schema.Array(Schema.String)),
+  autoCandidates: Schema.optional(Schema.Array(Schema.String)),
+  variant: Schema.optional(Schema.String),
 })
 export const PromptPayload = Schema.Struct(Struct.omit(SessionPrompt.PromptInput.fields, ["sessionID"]))
 export const CommandPayload = Schema.Struct(Struct.omit(SessionPrompt.CommandInput.fields, ["sessionID"]))
@@ -145,6 +148,7 @@ export const SessionPaths = {
   summarize: `${root}/:sessionID/summarize`,
   prompt: `${root}/:sessionID/message`,
   promptAsync: `${root}/:sessionID/prompt_async`,
+  continueSession: `${root}/:sessionID/continue`,
   command: `${root}/:sessionID/command`,
   shell: `${root}/:sessionID/shell`,
   revert: `${root}/:sessionID/revert`,
@@ -431,6 +435,17 @@ export const SessionApi = HttpApi.make("session")
             summary: "Send async message",
             description:
               "Create and send a new message to a session asynchronously, starting the session if needed and returning immediately.",
+          }),
+        ),
+        HttpApiEndpoint.post("continueSession", SessionPaths.continueSession, {
+          params: { sessionID: SessionID },
+          success: described(MessageV2.WithParts, "Continued message"),
+          error: [HttpApiError.BadRequest, HttpApiError.Forbidden, ApiNotFoundError],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.continue",
+            summary: "Continue interrupted generation",
+            description: "Resume the last unfinished assistant turn without creating a new user message.",
           }),
         ),
         HttpApiEndpoint.post("command", SessionPaths.command, {

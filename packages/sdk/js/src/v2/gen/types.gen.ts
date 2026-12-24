@@ -44,6 +44,7 @@ export type Event =
   | EventSessionCompacted
   | EventSessionCompactionEstimated
   | EventScheduleRunStarted
+  | EventScheduleRunSession
   | EventScheduleRunFinished
   | EventMcpToolsChanged
   | EventMcpBrowserOpenFailed
@@ -216,6 +217,7 @@ export type ModelStatus = {
     | "LOCAL_INFLIGHT_SLOW"
     | "PROVIDER_UNAVAILABLE"
     | "NETWORK_ERROR"
+    | "STREAM_INCOMPLETE"
     | "REQUEST_TIMEOUT"
     | "PROVIDER_ERROR_TRANSIENT"
     | "CHECKING"
@@ -226,6 +228,8 @@ export type ModelStatus = {
   source: "provider_api" | "runtime" | "inference" | "mixed"
   healthConfidence?: "high" | "medium" | "low"
   performanceConfidence?: "unknown" | "low" | "medium" | "high"
+  performanceSamples?: number
+  performanceMinSamples?: number
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string
   inflightWaitMs?: number
@@ -339,6 +343,14 @@ export type MessageAbortedError = {
   }
 }
 
+export type LocalInterruptionError = {
+  name: "LocalInterruptionError"
+  data: {
+    message: string
+    reason?: string
+  }
+}
+
 export type StructuredOutputError = {
   name: "StructuredOutputError"
   data: {
@@ -375,6 +387,13 @@ export type ApiError = {
     metadata?: {
       [key: string]: string
     }
+  }
+}
+
+export type StreamIncompleteError = {
+  name: "StreamIncompleteError"
+  data: {
+    message: string
   }
 }
 
@@ -538,6 +557,7 @@ export type UserMessage = {
     modelID: string
     variant?: string
     candidates?: Array<string>
+    autoCandidates?: Array<string>
   }
   system?: string
   tools?: {
@@ -558,10 +578,12 @@ export type AssistantMessage = {
     | UnknownError
     | MessageOutputLengthError
     | MessageAbortedError
+    | LocalInterruptionError
     | StructuredOutputError
     | ContextOverflowError
     | ContentFilterError
     | ApiError
+    | StreamIncompleteError
   parentID: string
   modelID: string
   providerID: string
@@ -619,6 +641,7 @@ export type SubtaskPart = {
     providerID: string
     modelID: string
   }
+  autoCandidates?: Array<string>
   command?: string
 }
 
@@ -1021,6 +1044,7 @@ export type GlobalEvent = {
     | EventSessionCompacted
     | EventSessionCompactionEstimated
     | EventScheduleRunStarted
+    | EventScheduleRunSession
     | EventScheduleRunFinished
     | EventMcpToolsChanged
     | EventMcpBrowserOpenFailed
@@ -2066,6 +2090,7 @@ export type SubtaskPartInput = {
     providerID: string
     modelID: string
   }
+  autoCandidates?: Array<string>
   command?: string
 }
 
@@ -3163,10 +3188,12 @@ export type EventSessionError = {
       | UnknownError
       | MessageOutputLengthError
       | MessageAbortedError
+      | LocalInterruptionError
       | StructuredOutputError
       | ContextOverflowError
       | ContentFilterError
       | ApiError
+      | StreamIncompleteError
   }
 }
 
@@ -3190,7 +3217,7 @@ export type EventProviderUpdated = {
   id: string
   type: "provider.updated"
   properties: {
-    [key: string]: unknown
+    providerIDs?: Array<string>
   }
 }
 
@@ -3265,6 +3292,16 @@ export type EventScheduleRunStarted = {
   properties: {
     taskID: string
     runID: string
+  }
+}
+
+export type EventScheduleRunSession = {
+  id: string
+  type: "schedule.run.session"
+  properties: {
+    taskID: string
+    runID: string
+    sessionID: string
   }
 }
 
@@ -8628,6 +8665,7 @@ export type SessionPromptData = {
       providerID: string
       modelID: string
     }
+    autoCandidates?: Array<string>
     agent?: string
     noReply?: boolean
     tools?: {
@@ -8958,6 +8996,9 @@ export type SessionSummarizeData = {
     providerID: string
     modelID: string
     auto?: boolean
+    candidates?: Array<string>
+    autoCandidates?: Array<string>
+    variant?: string
   }
   path: {
     sessionID: string
@@ -8999,6 +9040,7 @@ export type SessionPromptAsyncData = {
       providerID: string
       modelID: string
     }
+    autoCandidates?: Array<string>
     agent?: string
     noReply?: boolean
     tools?: {
@@ -9045,11 +9087,54 @@ export type SessionPromptAsyncResponses = {
 
 export type SessionPromptAsyncResponse = SessionPromptAsyncResponses[keyof SessionPromptAsyncResponses]
 
+export type SessionContinueData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/continue"
+}
+
+export type SessionContinueErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Forbidden
+   */
+  403: EffectHttpApiErrorForbidden
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+}
+
+export type SessionContinueError = SessionContinueErrors[keyof SessionContinueErrors]
+
+export type SessionContinueResponses = {
+  /**
+   * Continued message
+   */
+  200: {
+    info: Message
+    parts: Array<Part>
+  }
+}
+
+export type SessionContinueResponse = SessionContinueResponses[keyof SessionContinueResponses]
+
 export type SessionCommandData = {
   body?: {
     messageID?: string
     agent?: string
     model?: string
+    candidates?: Array<string>
+    autoCandidates?: Array<string>
     arguments: string
     command: string
     variant?: string

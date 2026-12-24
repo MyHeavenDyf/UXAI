@@ -74,7 +74,10 @@ export function StudioReferenceImages<T>(props: {
   onPick: () => void
   onRemove: (asset: T) => void
 }) {
-  const [state, setState] = createStore({ expanded: false, hoverReady: false, badgeAsset: undefined as T | undefined, badgeLeft: 0, badgeBottom: 0, badgeArrow: 0 })
+  const [state, setState] = createStore({ expanded: false, hoverReady: false, stackHovered: false, badgeAsset: undefined as T | undefined, badgeLeft: 0, badgeBottom: 0, badgeArrow: 0 })
+  // 徽标弹出框打开期间保持图片展开：否则鼠标从图片移向弹出框时会离开 stack，图片立刻收回，
+  // 弹出框仍停在原来那张缩略图的上方，和收回后的图片位置对不上
+  const expanded = () => state.expanded || state.badgeAsset !== undefined
   let frame: number | undefined
   let badgeHideTimeout: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => {
@@ -89,6 +92,8 @@ export function StudioReferenceImages<T>(props: {
   }
   const showBadgePopover = (asset: T, element: HTMLElement) => {
     cancelBadgePopoverHide()
+    // 悬停徽标时确保图片处于展开排布，再按展开后的缩略图位置定位弹出框
+    setState("expanded", true)
     // 箭头对准参考图缩略图（而非左上角徽标）的顶边中点。
     const anchor = element.closest<HTMLElement>(".studio-composer-ref-item")?.querySelector<HTMLElement>(".studio-composer-ref-btn") ?? element
     const rect = anchor.getBoundingClientRect()
@@ -109,7 +114,7 @@ export function StudioReferenceImages<T>(props: {
     cancelBadgePopoverHide()
     badgeHideTimeout = setTimeout(() => {
       badgeHideTimeout = undefined
-      setState("badgeAsset", undefined)
+      setState({ badgeAsset: undefined, expanded: state.stackHovered })
     }, 150)
   }
   createEffect(() => {
@@ -119,7 +124,7 @@ export function StudioReferenceImages<T>(props: {
     if (current === undefined) return
     const key = props.assetId?.(current)
     const stillPresent = key === undefined ? props.assets.includes(current) : props.assets.some((asset) => props.assetId?.(asset) === key)
-    if (!props.editBadge || !stillPresent) setState("badgeAsset", undefined)
+    if (!props.editBadge || !stillPresent) setState({ badgeAsset: undefined, expanded: state.stackHovered })
   })
   createEffect((previousCount = 0) => {
     const count = props.assets.length
@@ -156,12 +161,16 @@ export function StudioReferenceImages<T>(props: {
       >
         <div
           class="studio-composer-ref-stack"
-          classList={{ expanded: state.expanded }}
+          classList={{ expanded: expanded() }}
+          onPointerEnter={() => {
+            if (state.hoverReady) setState("stackHovered", true)
+          }}
           onPointerMove={(event) => {
+            if (state.hoverReady) setState("stackHovered", true)
             if (!state.hoverReady || (!event.movementX && !event.movementY) || state.expanded) return
             setState("expanded", true)
           }}
-          onPointerLeave={() => setState("expanded", false)}
+          onPointerLeave={() => setState({ expanded: false, stackHovered: false })}
         >
           <For each={props.assets}>
             {(asset, index) => (
@@ -201,7 +210,7 @@ export function StudioReferenceImages<T>(props: {
               </div>
             )}
           </For>
-          <Show when={state.expanded && props.canAdd}>
+          <Show when={expanded() && props.canAdd}>
             <button
               type="button"
               onClick={props.onPick}
@@ -212,7 +221,7 @@ export function StudioReferenceImages<T>(props: {
             />
           </Show>
         </div>
-        <Show when={props.canAdd && !state.expanded}>
+        <Show when={props.canAdd && !expanded()}>
           <button
             type="button"
             onClick={(event) => {

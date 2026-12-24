@@ -1,12 +1,18 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { getReasoningOptions, resolveModelVariant } from "../context/model-variant"
 import {
   hasModelsApiToken,
+  invalidateModelsApiCache,
   modelsApiHeaders,
   modelsApiListForProviders,
   modelsApiProviders,
   modelsApiThirdToken,
   modelsApiToken,
+  publishModelsApi,
+  publishedModelsApi,
+  refreshModelsApi,
+  registerModelsApiRefresh,
+  updateModelsApiAuth,
 } from "./models-api"
 
 describe("modelsApiProviders", () => {
@@ -232,5 +238,249 @@ describe("modelsApiHeaders", () => {
   test("omits the account when userInfo is invalid", () => {
     localStorage.setItem("userInfo", "invalid JSON")
     expect(modelsApiHeaders()).not.toHaveProperty("x-opencode-w3-account")
+  })
+})
+
+describe("models-api account isolation and cache", () => {
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const catalog = (token: string, durationMs = 24) => ({
+    w3: {
+      id: "w3",
+      name: "Octo AI",
+      reauth_after_ms: durationMs,
+      models: { model: { id: "model", headers: { uiplustoken: token } } },
+    },
+  })
+
+  const modelToken = (models: Awaited<ReturnType<typeof refreshModelsApi>>) => {
+    const providerModels = models.w3?.models
+    if (!providerModels || Array.isArray(providerModels)) return
+    return providerModels.model?.headers?.uiplustoken
+  }
+
+  const useFetch = (handler: (url: string, init?: RequestInit) => Promise<unknown> | unknown) => {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const value = await handler(String(input), init)
+      return new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } })
+    }) as typeof fetch
+  }
+
+  beforeEach(() => {
+    localStorage.clear()
+    invalidateModelsApiCache()
+    localStorage.setItem("opencode.modelsApiUrl", "http://models.test/api.json")
+    localStorage.setItem("uiplusToken", "token-a")
+    globalThis.fetch = originalFetch
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    invalidateModelsApiCache()
+  })
+
+  test("logout invalidation clears the published catalog and pending signature", async () => {
+    useFetch(() => catalog("token-a"))
+    const first = await refreshModelsApi()
+    expect(publishedModelsApi()).toBeDefined()
+    invalidateModelsApiCache()
+    expect(publishedModelsApi()).toBeUndefined()
+
+    let calls = 0
+    const off = registerModelsApiRefresh(() => { calls++ })
+    try {
+      await publishModelsApi(first)
+      expect(calls).toBe(1)
+    } finally {
+      off()
+    }
+  })
+
+  test("an old account response cannot overwrite the new account catalog", async () => {
+    const pending: Array<() => void> = []
+    useFetch((_url, init) => {
+      const token = init?.headers && (init.headers as Record<string, string>).uiplustoken
+      return new Promise((resolve) => {
+        pending.push(() => resolve(catalog(token ?? "")))
+      })
+    })
+
+    const oldRequest = refreshModelsApi()
+    localStorage.setItem("uiplusToken", "token-b")
+    invalidateModelsApiCache()
+    const newRequest = refreshModelsApi()
+    expect(pending).toHaveLength(2)
+    pending[1]()
+    const resolved = await newRequest
+    expect(modelToken(resolved)).toBe("token-b")
+    pending[0]()
+    await expect(oldRequest).rejects.toThrow("模型目录请求已过期")
+    expect(modelToken(publishedModelsApi() ?? {})).toBe("token-b")
+  })
+
+  test("token renewal updates model auth headers", async () => {
+    useFetch((_url, init) => {
+      const token = (init?.headers as Record<string, string>).uiplustoken
+      return catalog(token)
+    })
+    const before = await refreshModelsApi()
+    expect(modelToken(before)).toBe("token-a")
+    localStorage.setItem("uiplusToken", "token-b")
+    const after = await refreshModelsApi()
+    expect(modelToken(after)).toBe("token-b")
+  })
+
+  test("reauth_after_ms changes do not republish the model providers", async () => {
+    let calls = 0
+    const off = registerModelsApiRefresh(() => { calls++ })
+    try {
+      await publishModelsApi(catalog("token-a", 24))
+      expect(calls).toBe(1)
+      await publishModelsApi(catalog("token-a", 72))
+      expect(calls).toBe(1)
+      expect(publishedModelsApi()?.w3?.reauth_after_ms).toBe(72)
+    } finally {
+      off()
+    }
+  })
+
+  test("a failed publication leaves the same catalog publishable again", async () => {
+    let calls = 0
+    let fail = true
+    const off = registerModelsApiRefresh(() => {
+      calls++
+      if (fail) throw new Error("listener failed")
+    })
+    try {
+      await expect(publishModelsApi(catalog("token-a"))).rejects.toThrow("listener failed")
+      fail = false
+      await publishModelsApi(catalog("token-a"))
+      expect(calls).toBe(2)
+    } finally {
+      off()
+    }
+  })
+
+  test("concurrent fetches for the same identity are deduplicated", async () => {
+    let calls = 0
+    useFetch(() => {
+      calls++
+      return catalog("token-a")
+    })
+    const [first, second] = await Promise.all([refreshModelsApi(), refreshModelsApi()])
+    expect(calls).toBe(1)
+    expect(modelToken(first)).toBe("token-a")
+    expect(modelToken(second)).toBe("token-a")
+  })
+
+  test("ten concurrent refreshes perform one HTTP request and one publication", async () => {
+    let calls = 0
+    let publishes = 0
+    useFetch(() => {
+      calls++
+      return catalog("token-a")
+    })
+    const off = registerModelsApiRefresh(() => { publishes++ })
+    try {
+      const results = await Promise.all(Array.from({ length: 10 }, () => refreshModelsApi()))
+      expect(calls).toBe(1)
+      expect(publishes).toBe(1)
+      expect(results).toHaveLength(10)
+    } finally {
+      off()
+    }
+  })
+
+  test("refreshing an unchanged catalog does not republish providers", async () => {
+    let publishes = 0
+    useFetch(() => catalog("token-a"))
+    const off = registerModelsApiRefresh(() => { publishes++ })
+    try {
+      await refreshModelsApi()
+      await refreshModelsApi()
+      expect(publishes).toBe(1)
+    } finally {
+      off()
+    }
+  })
+
+  test("a failed refresh publication does not poison the next refresh", async () => {
+    let publishes = 0
+    let fail = true
+    useFetch(() => catalog("token-a"))
+    const off = registerModelsApiRefresh(() => {
+      publishes++
+      if (fail) throw new Error("publish failed")
+    })
+    try {
+      await expect(refreshModelsApi()).rejects.toThrow("publish failed")
+      fail = false
+      await refreshModelsApi()
+      expect(publishes).toBe(2)
+      expect(publishedModelsApi()).toBeDefined()
+    } finally {
+      off()
+    }
+  })
+
+  test("account switch does not wait for the old request and old cleanup cannot clear the new task", async () => {
+    const pending: Array<{ token: string; resolve: (value: unknown) => void }> = []
+    useFetch((_url, init) => {
+      const token = (init?.headers as Record<string, string>).uiplustoken
+      return new Promise((resolve) => pending.push({ token, resolve }))
+    })
+    let publishes = 0
+    const off = registerModelsApiRefresh((models) => {
+      publishes++
+      expect(models.w3?.models && !Array.isArray(models.w3.models) ? models.w3.models.model?.headers?.uiplustoken : undefined)
+        .toBe("token-b")
+    })
+    try {
+      const oldRequest = refreshModelsApi()
+      expect(pending.map((item) => item.token)).toEqual(["token-a"])
+      localStorage.setItem("uiplusToken", "token-b")
+      invalidateModelsApiCache()
+      const newRequest = refreshModelsApi()
+      expect(pending.map((item) => item.token)).toEqual(["token-a", "token-b"])
+      pending[1].resolve(catalog("token-b"))
+      await expect(newRequest).resolves.toBeDefined()
+      expect(publishes).toBe(1)
+      pending[0].resolve(catalog("token-a"))
+      await expect(oldRequest).rejects.toThrow("模型目录请求已过期")
+      expect(modelToken(publishedModelsApi() ?? {})).toBe("token-b")
+    } finally {
+      off()
+    }
+  })
+
+  test("token renewal prevents an older in-flight refresh from publishing old credentials", async () => {
+    const pending: Array<{ token: string; resolve: (value: unknown) => void }> = []
+    useFetch((_url, init) => {
+      const token = (init?.headers as Record<string, string>).uiplustoken
+      return new Promise((resolve) => pending.push({ token, resolve }))
+    })
+    const oldRequest = refreshModelsApi()
+    localStorage.setItem("uiplusToken", "token-b")
+    const newRequest = refreshModelsApi()
+    pending[1].resolve(catalog("token-b"))
+    await expect(newRequest).resolves.toBeDefined()
+    pending[0].resolve(catalog("token-a"))
+    await expect(oldRequest).rejects.toThrow("模型目录请求已过期")
+    expect(modelToken(publishedModelsApi() ?? {})).toBe("token-b")
+  })
+
+  test("token renewal updates published auth headers even when the full catalog refresh fails", async () => {
+    useFetch((_url, init) => catalog((init?.headers as Record<string, string>).uiplustoken))
+    await refreshModelsApi()
+    localStorage.setItem("uiplusToken", "token-b")
+    await updateModelsApiAuth("token-b")
+    expect(modelToken(publishedModelsApi() ?? {})).toBe("token-b")
+
+    useFetch(() => {
+      throw new Error("catalog unavailable")
+    })
+    await expect(refreshModelsApi()).rejects.toThrow("catalog unavailable")
+    expect(modelToken(publishedModelsApi() ?? {})).toBe("token-b")
   })
 })

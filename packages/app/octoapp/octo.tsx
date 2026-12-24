@@ -34,7 +34,6 @@ import { CommandProvider } from "@/context/command"
 import { GlobalSDKProvider } from "@/context/global-sdk"
 import { GlobalSyncProvider } from "@/context/global-sync"
 import { GlobalSidebarProvider, useGlobalSidebar } from "@/context/global-sidebar"
-import { HighlightsProvider } from "@/context/highlights"
 import { LanguageProvider, type Locale, useLanguage } from "@/context/language"
 import { Icon } from "@opencode-ai/ui/icon"
 import { LayoutProvider, useLayout } from "@/context/layout"
@@ -493,9 +492,7 @@ function AppShellProviders(props: ParentProps) {
             <ModelsProvider>
               <ModelStatusProvider>
               <CommandProvider>
-                <HighlightsProvider>
-                  <Layout>{props.children}</Layout>
-                </HighlightsProvider>
+                <Layout>{props.children}</Layout>
               </CommandProvider>
             </ModelStatusProvider>
             </ModelsProvider>
@@ -556,6 +553,7 @@ function RouterRoot(props: ParentProps<{ appChildren?: JSX.Element }>) {
     <SettingsProvider>
       <PermissionProvider>
         <LayoutProvider>
+          <LoginController />
           <PersonalAssistantRunner />
           <RouterInner appChildren={props.appChildren}>
             {props.children}
@@ -619,57 +617,55 @@ function RouterInner(props: ParentProps<{ appChildren?: JSX.Element }>) {
         <ModelsProvider>
           <ModelStatusProvider>
           <CommandProvider>
-            <HighlightsProvider>
-              <Layout>
-                <OnboardingLayer />
-                {/* SPEC-INS-010 §11:/insight 由 InsightPage 自带侧栏,不再套 OctoSidebarLayout(否则双侧栏) */}
-                <Show when={isInsightPage()}>
-                  {props.children}
-                </Show>
-                {/* Make + skills from make: 共用 MakeSidebarLayout,侧栏不重挂 */}
-                <Show when={isMakePage() || skillsFromMake()}>
-                  <MakeSidebarLayout>
-                    <Show when={isMakePage()} fallback={<SkillsPage />}>
-                      {props.children}
-                    </Show>
-                  </MakeSidebarLayout>
-                </Show>
-                {/* Pattern + skills from pattern: 共用 PatternSidebarLayout */}
-                <Show when={isPatternPage() || skillsFromPattern()}>
-                  <PatternSidebarLayout>
-                    <Show when={isPatternPage()} fallback={<SkillsPage />}>
-                      {props.children}
-                    </Show>
-                  </PatternSidebarLayout>
-                </Show>
-                {/* Skills from insight/cowork: InsightSidebarLayout */}
-                <Show when={isSkillsPage() && !skillsFromMake() && !skillsFromPattern()}>
-                  <InsightSidebarLayout>
-                    <SkillsPage />
-                  </InsightSidebarLayout>
-                </Show>
-                {/* Assets (knowledge base): SidebarDispatchLayout 根据 sidebarSource 选择 make/pattern/insight 侧栏 */}
-                <Show when={isAssetsPage()}>
-                  <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
-                </Show>
-                {/* Best practices: 同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
-                <Show when={isBestPracticesPage()}>
-                  <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
-                </Show>
-                {/* Design system: 同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
-                <Show when={isDesignSystemPage()}>
-                  <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
-                </Show>
-                {/* Schedule(定时任务):同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
-                <Show when={isSchedulePage()}>
-                  <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
-                </Show>
-                <Show when={!isInsightPage() && !isMakePage() && !isPatternPage() && !isSkillsPage() && !isAssetsPage() && !isBestPracticesPage() && !isDesignSystemPage() && !isSchedulePage()}>
-                  {props.appChildren}
-                  {props.children}
-                </Show>
-              </Layout>
-            </HighlightsProvider>
+            <Layout>
+              <OnboardingLayer />
+              {/* SPEC-INS-010 §11:/insight 由 InsightPage 自带侧栏,不再套 OctoSidebarLayout(否则双侧栏) */}
+              <Show when={isInsightPage()}>
+                {props.children}
+              </Show>
+              {/* Make + skills from make: 共用 MakeSidebarLayout,侧栏不重挂 */}
+              <Show when={isMakePage() || skillsFromMake()}>
+                <MakeSidebarLayout>
+                  <Show when={isMakePage()} fallback={<SkillsPage />}>
+                    {props.children}
+                  </Show>
+                </MakeSidebarLayout>
+              </Show>
+              {/* Pattern + skills from pattern: 共用 PatternSidebarLayout */}
+              <Show when={isPatternPage() || skillsFromPattern()}>
+                <PatternSidebarLayout>
+                  <Show when={isPatternPage()} fallback={<SkillsPage />}>
+                    {props.children}
+                  </Show>
+                </PatternSidebarLayout>
+              </Show>
+              {/* Skills from insight/cowork: InsightSidebarLayout */}
+              <Show when={isSkillsPage() && !skillsFromMake() && !skillsFromPattern()}>
+                <InsightSidebarLayout>
+                  <SkillsPage />
+                </InsightSidebarLayout>
+              </Show>
+              {/* Assets (knowledge base): SidebarDispatchLayout 根据 sidebarSource 选择 make/pattern/insight 侧栏 */}
+              <Show when={isAssetsPage()}>
+                <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
+              </Show>
+              {/* Best practices: 同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
+              <Show when={isBestPracticesPage()}>
+                <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
+              </Show>
+              {/* Design system: 同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
+              <Show when={isDesignSystemPage()}>
+                <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
+              </Show>
+              {/* Schedule(定时任务):同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
+              <Show when={isSchedulePage()}>
+                <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
+              </Show>
+              <Show when={!isInsightPage() && !isMakePage() && !isPatternPage() && !isSkillsPage() && !isAssetsPage() && !isBestPracticesPage() && !isDesignSystemPage() && !isSchedulePage()}>
+                {props.appChildren}
+                {props.children}
+              </Show>
+            </Layout>
           </CommandProvider>
           </ModelStatusProvider>
         </ModelsProvider>
@@ -706,7 +702,6 @@ export function AppBaseProviders(props: ParentProps<{ locale?: Locale }>) {
             >
               <QueryProvider>
                 <DialogProvider>
-                  <LoginController />
                   {/* jk-j60099994-replace-with-octo-2-start */}
                   {/* jk-j60099994-replace-with-octo-2-end */}
                   {/* jk-j60099994-replace-with-60062650-octo-2-start */}

@@ -1,4 +1,5 @@
 import { Provider } from "@/provider/provider"
+import { errorMessage } from "@/util/error"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { NotFoundError } from "@/storage/storage"
 import { Session } from "@/session/session"
@@ -45,7 +46,7 @@ export const ErrorMiddleware: ErrorHandler = (err, c) => {
     return c.json({ message: err.message }, { status: 400 })
   }
   if (err instanceof HTTPException) return err.getResponse()
-  const message = err instanceof Error && err.stack ? err.stack : err.toString()
+  const message = errorMessage(err)
   return c.json(new NamedError.Unknown({ message }).toObject(), {
     status: 500,
   })

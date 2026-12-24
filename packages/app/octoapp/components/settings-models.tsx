@@ -6,13 +6,12 @@ import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { TextField } from "@opencode-ai/ui/text-field"
-import { createMemo, type Component, For, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, type Component, For, Show } from "solid-js"
 import { useLanguage } from "@/context/language"
 import { useModels } from "@/context/models"
 import { SettingsList } from "./settings-list"
 import { modelListSorting } from "@/utils/provider-sort"
 import { useGlobalSync } from "@/context/global-sync"
-import { showToast } from "@opencode-ai/ui/toast"
 
 type ModelItem = ReturnType<ReturnType<typeof useModels>["list"]>[number]
 
@@ -32,10 +31,51 @@ export const SettingsModels: Component = () => {
   const models = useModels()
   const sync = useGlobalSync()
   const routing = () => sync.data.config.modelRouting
-  const saveRouting = (patch: { failoverEnabled?: boolean; idleTimeoutMs?: number }) =>
-    sync.updateConfig({ modelRouting: { ...routing(), ...patch } }).catch((error: unknown) => {
-      showToast({ title: "自动选模设置保存失败", description: error instanceof Error ? error.message : String(error) })
+  const [saving, setSaving] = createSignal(false)
+  const [saveError, setSaveError] = createSignal<string>()
+  let pendingRouting: { failoverEnabled?: boolean; idleTimeoutMs?: number } | undefined
+  const [secondsDraft, setSecondsDraft] = createSignal(String((routing()?.idleTimeoutMs ?? 120_000) / 1000))
+
+  createEffect(() => {
+    setSecondsDraft(String((routing()?.idleTimeoutMs ?? 120_000) / 1000))
+  })
+
+  const saveRouting = async (patch: { failoverEnabled?: boolean; idleTimeoutMs?: number }) => {
+    const current = routing()
+    if (patch.failoverEnabled !== undefined && (current?.failoverEnabled !== false) === patch.failoverEnabled) return true
+    if (patch.idleTimeoutMs !== undefined && (current?.idleTimeoutMs ?? 120_000) === patch.idleTimeoutMs) return true
+    if (saving()) {
+      pendingRouting = { ...pendingRouting, ...patch }
+      return true
+    }
+    setSaving(true)
+    setSaveError(undefined)
+    try {
+      await sync.updateConfig({ modelRouting: patch })
+      return true
+    } catch {
+      setSaveError("设置未保存，请重试")
+      return false
+    } finally {
+      setSaving(false)
+      const next = pendingRouting
+      pendingRouting = undefined
+      if (next) void saveRouting(next)
+    }
+  }
+
+  const commitSeconds = () => {
+    const raw = secondsDraft().trim()
+    const seconds = Number(raw)
+    if (!/^\d+$/.test(raw) || !Number.isInteger(seconds) || seconds < 15 || seconds > 600) {
+      setSecondsDraft(String((routing()?.idleTimeoutMs ?? 120_000) / 1000))
+      return
+    }
+    void saveRouting({ idleTimeoutMs: seconds * 1000 }).then((saved) => {
+      if (!saved) setSecondsDraft(String((routing()?.idleTimeoutMs ?? 120_000) / 1000))
     })
+  }
+
   const modelItems = createMemo(() => models.list())
 
   const list = useFilteredList<ModelItem>({
@@ -47,27 +87,6 @@ export const SettingsModels: Component = () => {
 
   return (
     <div data-settings-models class="flex flex-col h-full min-h-0 overflow-y-auto pb-10 sm:pb-10">
-      <Show when={routing()?.enabled !== false}>
-        <div class="flex flex-col gap-3 py-4">
-          <Switch checked={routing()?.failoverEnabled !== false} onChange={(failoverEnabled) => void saveRouting({ failoverEnabled })}>
-            Auto 超时自动切换
-          </Switch>
-          <label class="flex items-center justify-between gap-3 text-13-regular">
-            <span>无响应等待时间（15–600 秒，仅 Auto 生效）</span>
-            <input aria-label="Auto 无响应等待秒数" type="number" min="15" max="600" step="1"
-              class="w-24 rounded border border-border-base px-2 py-1"
-              value={(routing()?.idleTimeoutMs ?? 60_000) / 1000}
-              onChange={(event) => {
-                const seconds = Number(event.currentTarget.value)
-                if (!Number.isInteger(seconds) || seconds < 15 || seconds > 600) {
-                  event.currentTarget.value = String((routing()?.idleTimeoutMs ?? 60_000) / 1000)
-                  return
-                }
-                void saveRouting({ idleTimeoutMs: seconds * 1000 })
-              }} />
-          </label>
-        </div>
-      </Show>
       <div class="sticky top-0 z-10" style="background: linear-gradient(to bottom, #fff calc(100% - 12px), transparent);">
         <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", gap: "8px", padding: "12px 0" }}>
           <div style={{ "font-size": "14px", "line-height": "22px", color: "rgba(0, 0, 0, 0.9)", "font-weight": "bold" }}>
@@ -154,6 +173,45 @@ export const SettingsModels: Component = () => {
           </For>
         </Show>
       </div>
+      <Show when={routing()?.enabled !== false}>
+        <div hidden class="flex flex-col gap-3 py-4">
+          <Switch
+            checked={routing()?.failoverEnabled !== false}
+            disabled={saving()}
+            onChange={(failoverEnabled) => void saveRouting({ failoverEnabled })}
+          >
+            Auto 超时自动切换
+          </Switch>
+          <label class="flex items-center justify-between gap-3 text-13-regular">
+            <span>无响应等待时间（15–600 秒，仅 Auto 生效）</span>
+            <input
+              aria-label="Auto 无响应等待秒数"
+              type="number"
+              min="15"
+              max="600"
+              step="1"
+              disabled={saving()}
+              class="w-24 rounded border border-border-base px-2 py-1"
+              value={secondsDraft()}
+              onInput={(event) => setSecondsDraft(event.currentTarget.value)}
+              onBlur={commitSeconds}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter") return
+                commitSeconds()
+                event.currentTarget.blur()
+              }}
+            />
+          </label>
+          <span class="text-12-regular text-text-weak">
+            仅对 Auto 生效，设置从下一次模型请求生效，不影响当前生成。
+          </span>
+          <Show when={saveError()}>
+            <span class="text-12-regular text-text-critical-base" role="alert">
+              {saveError()}
+            </span>
+          </Show>
+        </div>
+      </Show>
     </div>
   )
 }

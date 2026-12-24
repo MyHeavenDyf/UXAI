@@ -207,10 +207,13 @@ export const GlobalRoutes = lazy(() =>
       }),
       validator("json", Config.Info.zod),
       async (c) => {
-        const config = c.req.valid("json")
+        const config = MemoryConfigReload.pickSafeRoutingPatch(
+          c.req.valid("json"),
+          c.req.header(MemoryConfigReload.SAFE_MODEL_ROUTING_PATCH_HEADER),
+        )
         const result = await AppRuntime.runPromise(Config.Service.use((cfg) => cfg.updateGlobal(config)))
         // 只改 memory 时运行时读取即可生效,不销毁实例(销毁会中断所有项目进行中的会话)
-        if (result.changed && MemoryConfigReload.needsInstanceDisposal(result.changedKeys)) {
+        if (result.changed && result.requiresInstanceDisposal) {
           void AppRuntime.runPromise(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true })).catch(
             () => undefined,
           )

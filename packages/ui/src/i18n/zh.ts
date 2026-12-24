@@ -42,6 +42,7 @@ export const dict = {
   "ui.sessionTurn.summary.response": "回复",
   "ui.sessionTurn.diff.showMore": "显示更多更改（{{count}}）",
 
+  "ui.sessionTurn.continue": "继续生成",
   "ui.sessionTurn.retry.retrying": "重试中",
   "ui.sessionTurn.retry.inSeconds": "{{seconds}} 秒后",
   "ui.sessionTurn.retry.attempt": "第 {{attempt}} 次",

@@ -16,6 +16,7 @@ export const PerfPrefix = {
   mcp: "[OCTO-PERF][MCP]",
   workspace: "[OCTO-PERF][WORKSPACE]",
   prompt: "[OCTO-PERF][PROMPT]",
+  memory: "[OCTO-PERF][MEMORY]",
   health: "[OCTO-PERF][HEALTH]",
   coldStart: "[OCTO-PERF][COLD-START]",
 } as const

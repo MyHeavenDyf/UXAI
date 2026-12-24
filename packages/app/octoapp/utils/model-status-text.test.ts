@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { ModelStatusValue } from "@/context/model-status-store"
-import { modelStatusLines } from "./model-status-text"
+import { modelStatusDisplayAvailability, modelStatusLines, modelStatusProbeOnly } from "./model-status-text"
 
 function status(overrides: Partial<ModelStatusValue> = {}): ModelStatusValue {
   return {
@@ -14,7 +14,7 @@ function status(overrides: Partial<ModelStatusValue> = {}): ModelStatusValue {
     checkedAt: 0,
     updatedAt: 0,
     reasonCode: "IDLE",
-    source: "provider_api",
+    source: "inference",
     healthConfidence: "high",
     performanceConfidence: "high",
     speed: "normal",
@@ -46,6 +46,13 @@ describe("modelStatusLines", () => {
     expect(keys(status({ availability: "busy", reasonCode: "PROVIDER_BUSY" }), "busy")[0]).toBe("model.status.busy")
   })
 
+  test("an incomplete response stream has its own reason line", () => {
+    expect(keys(status({ availability: "busy", reasonCode: "STREAM_INCOMPLETE" }), "busy")).toEqual([
+      "model.status.busy",
+      "model.status.reason.streamIncomplete",
+    ])
+  })
+
   test("local requests only add display lines and never change the title", () => {
     const lines = modelStatusLines({
       value: status({ activeRequests: 2, queuedRequests: 3 }),
@@ -69,6 +76,29 @@ describe("modelStatusLines", () => {
     expect(
       keys(status({ speed: "unknown", availability: "unavailable", reasonCode: "AUTH_FAILED" }), "unavailable"),
     ).not.toContain("model.status.speed.unknown")
+  })
+
+  test("samples below the minimum are shown as accumulating instead of missing", () => {
+    const lines = modelStatusLines({
+      value: status({ speed: "unknown", performanceConfidence: "unknown", performanceSamples: 2, performanceMinSamples: 5 }),
+      availability: "available",
+      checking: false,
+      connected: true,
+    })
+    expect(lines).toContainEqual({ key: "model.status.speed.insufficient", count: 2, total: 5 })
+    expect(lines.some((line) => line.key === "model.status.speed.unknown")).toBe(false)
+  })
+
+  test("confirmed performance samples show the confirmed state", () => {
+    const lines = modelStatusLines({
+      value: status({ performanceConfidence: "high", performanceSamples: 5, performanceMinSamples: 5 }),
+      availability: "available",
+      checking: false,
+      connected: true,
+    })
+    expect(lines).toContainEqual({ key: "model.status.speed.confirmed" })
+    expect(lines.some((line) => line.key === "model.status.speed.unknown")).toBe(false)
+    expect(lines.some((line) => line.key === "model.status.speed.insufficient")).toBe(false)
   })
 
   test("unknown performance evidence is shown even if the status payload lacks speed", () => {
@@ -119,6 +149,40 @@ describe("modelStatusLines", () => {
       connected: true,
     })
     expect(fresh.map((line) => line.key)).not.toContain("model.status.inflightWait")
+  })
+
+  test("probe-only availability stays usable but is flagged as unverified", () => {
+    const value = status({ source: "provider_api", reasonCode: "IDLE", availability: "available" })
+    const lines = modelStatusLines({ value, availability: "available", checking: false, connected: true })
+    expect(lines).toEqual([{ key: "model.status.probeOnly" }])
+    expect(modelStatusProbeOnly(value, "available")).toBe(true)
+    expect(modelStatusDisplayAvailability(value, "available")).toBe("available")
+  })
+
+  test("inference timeout records show avoiding, waiting and suspended titles", () => {
+    expect(
+      keys(
+        status({
+          source: "inference",
+          availability: "busy",
+          reasonCode: "REQUEST_TIMEOUT",
+          retryAfter: Date.now() + 60_000,
+        }),
+        "busy",
+      )[0],
+    ).toBe("model.status.inference.timeout")
+    expect(
+      keys(
+        status({ source: "inference", availability: "busy", reasonCode: "REQUEST_TIMEOUT" }),
+        "busy",
+      )[0],
+    ).toBe("model.status.inference.verify")
+    expect(
+      keys(
+        status({ source: "inference", availability: "unavailable", reasonCode: "REQUEST_TIMEOUT" }),
+        "unavailable",
+      )[0],
+    ).toBe("model.status.inference.suspended")
   })
 
   test("a disconnected client only reports the network problem", () => {

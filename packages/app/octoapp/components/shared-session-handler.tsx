@@ -1,3 +1,4 @@
+import { octoWarn } from "@/utils/octo-log"
 import { batch, createEffect, createRoot, onMount, onCleanup, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLocation, useNavigate } from "@solidjs/router"
@@ -173,11 +174,11 @@ export function SharedSessionHandler() {
         .studio.history.snapshot({ sessionID: result.sessionID, directory: result.directory })
         .then((response) => {
           if (!response.response.ok) {
-            console.warn("[octo:share] studio history snapshot failed", { sessionID: result.sessionID, status: response.response.status })
+            octoWarn("[octo:share] studio history snapshot failed", { sessionID: result.sessionID, status: response.response.status })
           }
         })
         .catch((error) => {
-          console.warn("[octo:share] studio history snapshot failed", { sessionID: result.sessionID, error })
+          octoWarn("[octo:share] studio history snapshot failed", { sessionID: result.sessionID, error })
         })
     }
     window.dispatchEvent(

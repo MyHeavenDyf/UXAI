@@ -1,3 +1,4 @@
+import { octoDebug } from "@/utils/octo-log"
 import type {
   Config,
   OpencodeClient,
@@ -25,6 +26,7 @@ import {
   loadProvidersQuery,
 } from "./global-sync/bootstrap"
 import { createChildStoreManager } from "./global-sync/child-store"
+import { abortActiveSessionRequests } from "./global-sync/abort-active-sessions"
 import { applyDirectoryEvent, applyGlobalEvent, cleanupDroppedSessionCaches } from "./global-sync/event-reducer"
 import { clearSessionPrefetchDirectory } from "./global-sync/session-prefetch"
 import { estimateRootSessionTotal, loadRootSessionsWithFallback } from "./global-sync/session-load"
@@ -32,6 +34,7 @@ import { trimSessions } from "./global-sync/session-trim"
 import type { ProjectMeta } from "./global-sync/types"
 import { SESSION_RECENT_LIMIT } from "./global-sync/types"
 import { formatServerError } from "@/utils/server-errors"
+import { getAuthGeneration } from "@/utils/auth-generation"
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
 import { createRefreshQueue, type RefreshQueueOpts } from "./global-sync/queue"
 import type { RefreshControl } from "./global-sync/queue"
@@ -44,6 +47,16 @@ const NOOP_PERF_LOGGER: PerfLogger = {
   info: () => {},
   warn: () => {},
   error: () => {},
+}
+
+function safeRoutingPatchFields(config: Config) {
+  const keys = Object.keys(config)
+  if (keys.length !== 1 || keys[0] !== "modelRouting") return undefined
+  const routing = config.modelRouting
+  if (!routing || typeof routing !== "object") return undefined
+  const fields = Object.keys(routing)
+  if (!fields.length || fields.some((field) => field !== "failoverEnabled" && field !== "idleTimeoutMs")) return undefined
+  return fields.map((field) => `modelRouting.${field}`)
 }
 
 // jk-j60099994-replace-with-60062650-global-sync-2-start
@@ -221,7 +234,7 @@ function createGlobalSync() {
     key: directoryKey,
     bootstrap: () => queryClient.fetchQuery({ queryKey: ["bootstrap"] }),
     bootstrapInstance,
-    log: (event, fields) => console.debug("[octo:queue]", event, fields),
+    log: (event, fields) => octoDebug("[octo:queue]", event, fields),
   })
 
   const sdkFor = (directory: string) => {
@@ -281,6 +294,42 @@ function createGlobalSync() {
       provider: globalStore.provider,
     },
   })
+
+  const abortActiveSessions = (taskGeneration: number, fenceGeneration: number) =>
+    abortActiveSessionRequests({
+      directories: Object.keys(children.children),
+      activeDirectory,
+      storeFor: (directory) => children.children[directory]?.[0],
+      sdkFor: (directory) => sdkFor(directory),
+      authGeneration: taskGeneration,
+      isCurrent: () => getAuthGeneration() === fenceGeneration,
+    })
+
+  const onAuthTransition = (event: Event) => {
+    const detail = (event as CustomEvent<{ type?: string; generation?: number; previousGeneration?: number }>).detail
+    if (detail?.type !== "sign-out" && detail?.type !== "account-switch") return
+    const fenceGeneration = detail.generation ?? getAuthGeneration()
+    // Tasks belonged to the login session that ended; cancellation is scoped to that generation.
+    const taskGeneration = detail.previousGeneration ?? fenceGeneration
+    void abortActiveSessions(taskGeneration, fenceGeneration).then((result) => {
+      // A newer login already owns the session; never surface stale cleanup results.
+      if (getAuthGeneration() !== fenceGeneration) return
+      const label = detail.type === "account-switch" ? "已切换账号" : "已退出登录"
+      if (result.succeeded > 0 && result.failed === 0 && result.unknown === 0) {
+        showToast({ title: `${label}，本次生成已停止` })
+        return
+      }
+      if (result.failed > 0 || result.unknown > 0) {
+        showToast({ title: `${label}，部分生成未能确认停止` })
+        return
+      }
+      if (result.skipped > 0) {
+        showToast({ title: `${label}，未发现需要停止的生成` })
+      }
+    })
+  }
+  window.addEventListener("octo:auth-transition", onAuthTransition)
+  onCleanup(() => window.removeEventListener("octo:auth-transition", onAuthTransition))
 
   async function loadSessions(directory: string) {
     const key = directoryKey(directory)
@@ -462,6 +511,15 @@ function createGlobalSync() {
         const properties = (event as { properties?: { resumed?: unknown } }).properties
         const resumed = event.type === "server.connected" && properties?.resumed === true
         if (resumed) return
+        // 全量补拉 = 服务端可能已重启/换配置(配置族查询 staleTime 已提到 60s),
+        // 入队前先失效,保证「补拉」真的拉而不是把旧缓存原样发回去。
+        void queryClient.invalidateQueries({ queryKey: ["config"] })
+        void queryClient.invalidateQueries({
+          predicate: (query) =>
+            query.queryKey[1] === "providers" ||
+            query.queryKey[1] === "path" ||
+            query.queryKey[1] === "instance-config",
+        })
         // 补拉时信任服务端快照,清掉已实际结束但本地仍 busy 的会话
         // (否则「生成中」永久卡死,只能手动刷新)。
         const opts: RefreshQueueOpts | undefined =
@@ -540,14 +598,22 @@ function createGlobalSync() {
   }
 
   const updateConfigMutation = useMutation(() => ({
-    mutationFn: (config: Config) => globalSDK.client.global.config.update({ config }),
-    onSuccess: () => {
+    mutationFn: (config: Config) => {
+      const fields = safeRoutingPatchFields(config)
+      return globalSDK.client.global.config.update(
+        { config },
+        fields ? { headers: { "x-opencode-config-fields": fields.join(",") } } : undefined,
+      )
+    },
+    onSuccess: (_data, config) => {
       queryClient.invalidateQueries({ queryKey: ["config"] })
-      queryClient.invalidateQueries({ queryKey: [null, "providers"] })
       // per-directory instance-config 必须一起失效，否则重新 bootstrap 会拿到旧配置。
       queryClient.invalidateQueries({
         predicate: (query) => query.queryKey[1] === "instance-config",
       })
+      // Auto 两个运行时字段不影响 Provider 目录或 Agent/Command 初始化，避免保存设置时触发全量刷新。
+      if (safeRoutingPatchFields(config)) return
+      queryClient.invalidateQueries({ queryKey: [null, "providers"] })
       bootstrap.refetch()
     },
     // 配置更新期间(paused)入队的目录不会自动 drain,结束后必须显式唤醒,
@@ -610,6 +676,7 @@ function createGlobalSync() {
     },
     child: children.child,
     peek: children.peek,
+    abortActiveSessions,
     // bootstrap,
     updateConfig: updateConfigMutation.mutateAsync,
     /** 路由内组件(sync.tsx)上报当前目录,用于 bootstrap 优先级。 */

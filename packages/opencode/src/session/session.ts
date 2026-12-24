@@ -48,6 +48,18 @@ function createDefaultTitle(isChild = false) {
   return (isChild ? childTitlePrefix : parentTitlePrefix) + new Date().toISOString()
 }
 
+/**
+ * 独立子会话的 agent:有 parentID(挂在主对话下,随主对话删除、权限询问走父子树),但**不是**
+ * 主对话某一轮回复派出的 task,与主对话并行、自成一条时间线。回退 / 清理 / 分支按「子会话属于
+ * 某一轮回复」的口径处理 task 子会话,对它们不适用:
+ *  - octo_critic(SPEC-DES-013):make 页「评估 → DMG预审」直接建的评审会话
+ */
+export const DETACHED_CHILD_AGENTS: ReadonlySet<string> = new Set(["octo_critic"])
+
+export function isDetachedChild(info: { agent?: string | null }) {
+  return !!info.agent && DETACHED_CHILD_AGENTS.has(info.agent)
+}
+
 export function isDefaultTitle(title: string) {
   return new RegExp(
     `^(${parentTitlePrefix}|${childTitlePrefix})\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$`,
@@ -629,22 +641,13 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
 
       yield* sync.run(Event.Created, { sessionID: result.id, info: result })
 
-      if (result.agent) {
-        try {
-          CategoryQuery.insertCategory(result.id, result.agent!)
-        } catch (err) {
-          log.error("failed to set session category", { sessionID: result.id, agent: result.agent, err })
-        }
-      }
+      // 分类写入已并入 session.created projector(同一事务):每次 create 少一次
+      // 磁盘级提交。studio/task 等其他入口仍用 CategoryQuery.insertCategory。
 
-      if (!Flag.OPENCODE_EXPERIMENTAL_WORKSPACES) {
-        // This only exist for backwards compatibility. We should not be
-        // manually publishing this event; it is a sync event now
-        yield* bus.publish(Event.Updated, {
-          sessionID: result.id,
-          info: result,
-        })
-      }
+      // 不再 legacy 补发 bus.publish(Event.Updated):同步事件总线已发布
+      // session.created(ProjectBus→GlobalBus,客户端 reducer 与 TUI 均处理),
+      // 双发布 = 每 create 多一整份 stringify+全局帧+回放记录(热点 #3 的
+      // create 切面)。标题/状态等更新路径的 session.updated 发布保持不变。
 
       return result
     })
@@ -913,7 +916,10 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
        *  内容照常内联)。因此:先递归 fork 子会话树(拿到 原始→新 映射),再复制本会话
        *  截止线之前的消息,并把 task part 内嵌的子会话引用重写到新子会话。
        *  截止线用 (time, id) 元组统一切所有层级;全部消息落在截止线之后的
-       *  子会话连同其子树整个跳过。 */
+       *  子会话连同其子树整个跳过。
+       *  独立子会话(octo_critic 等,见 DETACHED_CHILD_AGENTS)与主对话并行,不属于某一轮回复:
+       *  发起早于截止线的连同子树整个复制(不截断,否则进行到一半的评审被切成「中断」);
+       *  发起晚于截止线的跳过。 */
       const forkTree: (
         srcID: SessionID,
         opts: { parentID?: SessionID; forkedFrom?: SessionID; title?: string; cutoff?: Boundary },
@@ -953,7 +959,10 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
               continue
             }
           }
-          const [forkedKid] = yield* forkTree(kid.id, { parentID: session.id, cutoff })
+          const [forkedKid] = yield* forkTree(kid.id, {
+            parentID: session.id,
+            cutoff: isDetachedChild(kid) ? undefined : cutoff,
+          })
           childMap.set(kid.id, forkedKid.id)
         }
 

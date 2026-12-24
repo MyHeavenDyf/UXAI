@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js"
 import type { PermissionRequest, Session } from "@opencode-ai/sdk/v2"
 import { Button } from "@opencode-ai/ui/button"
@@ -88,7 +89,7 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
       (id) => {
         const perm = request()
         if (!id || !perm) return
-        console.log("[octo:permission] pending", {
+        octoLog("[octo:permission] pending", {
           sessionID: perm.sessionID,
           permissionID: perm.id,
           permission: perm.permission,
@@ -121,7 +122,7 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
     if (responding() === perm.id) return
     const finish = beginInsightOperation("permission-decision", { sessionId: perm.sessionID, decision: response, permission: perm.permission })
     setResponding(perm.id)
-    console.log("[octo:permission] respond", { permissionID: perm.id, permission: perm.permission, response })
+    octoLog("[octo:permission] respond", { permissionID: perm.id, permission: perm.permission, response })
     sdk.client.permission
       .respond({ sessionID: perm.sessionID, permissionID: perm.id, response })
       .then((result) => {
@@ -174,7 +175,7 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
     const parentMeta = perm.metadata?.["parentDir"]
     const target = typeof meta === "string" && meta ? meta : pattern.replace(/[\\/]\*$/, "")
     const parentDir = typeof parentMeta === "string" && parentMeta ? parentMeta : undefined
-    console.log("[octo:permission] open", { permissionID: perm.id, target, parentDir })
+    octoLog("[octo:permission] open", { permissionID: perm.id, target, parentDir })
     void openFileOrReveal(target, parentDir)
   }
 

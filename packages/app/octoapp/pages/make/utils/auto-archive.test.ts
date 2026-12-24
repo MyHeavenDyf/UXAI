@@ -8,6 +8,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   codeArchiveDedupKey,
+  enqueueArchiveTask,
   extractDecompressPath,
   interpretDecompressStatus,
   loadArchivePolls,
@@ -209,5 +210,45 @@ describe("轮询任务 store（localStorage 持久化助手）", () => {
     saveArchivePolls([pageTask])
     expect(loadArchivePolls()).toEqual([pageTask])
     localStorage.removeItem("octo:make:auto-archive-polls")
+  })
+})
+
+describe("enqueueArchiveTask（归档重活全局受限队列：burst 摊平）", () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0))
+
+  test("队列空闲时任务同步启动（pump 在 enqueue 内联执行）", async () => {
+    const ran: string[] = []
+    enqueueArchiveTask(async () => { ran.push("a") })
+    expect(ran).toEqual(["a"])
+    await flush()
+  })
+
+  test("并发上限 2：第三个任务等第一个完成才启动（FIFO 释放）", async () => {
+    const started: number[] = []
+    const finish: Array<() => void> = []
+    const gate = () => new Promise<void>((resolve) => { finish.push(resolve) })
+    enqueueArchiveTask(async () => { started.push(1); await gate() })
+    enqueueArchiveTask(async () => { started.push(2); await gate() })
+    enqueueArchiveTask(async () => { started.push(3); await gate() })
+    expect(started).toEqual([1, 2])
+    finish[0]!()
+    await flush()
+    expect(started).toEqual([1, 2, 3])
+    finish[1]!()
+    finish[2]!()
+    await flush()
+  })
+
+  test("单任务抛错不堵泵：槽位释放、后续任务照常执行", async () => {
+    const ran: number[] = []
+    const finish: Array<() => void> = []
+    const gate = () => new Promise<void>((resolve) => { finish.push(resolve) })
+    enqueueArchiveTask(async () => { throw new Error("boom") })
+    enqueueArchiveTask(async () => { await gate() })
+    enqueueArchiveTask(async () => { ran.push(3) })
+    await flush()
+    expect(ran).toEqual([3])
+    finish[0]!()
+    await flush()
   })
 })

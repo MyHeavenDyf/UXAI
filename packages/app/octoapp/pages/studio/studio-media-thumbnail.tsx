@@ -1,3 +1,4 @@
+import { octoInfo } from "@/utils/octo-log"
 import { createEffect, createSignal, onCleanup, Show, type JSX } from "solid-js"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { useServer } from "@/context/server"
@@ -51,7 +52,7 @@ export function StudioMediaThumbnail(props: {
       console.error("[studio.thumbnail] media state changed", details)
       return
     }
-    console.info("[studio.thumbnail] media state changed", details)
+    octoInfo("[studio.thumbnail] media state changed", details)
   })
 
   createEffect(() => {

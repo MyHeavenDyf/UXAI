@@ -3,6 +3,7 @@ import {
   cycleModelVariant,
   getAutoLabel,
   getConfiguredAgentVariant,
+  getCommandRequest,
   getLegacyModelVariant,
   getModelRequest,
   getModelVariantPreference,
@@ -11,6 +12,7 @@ import {
   getSessionVariantSnapshot,
   getReasoningLabel,
   getReasoningOptions,
+  mergeModelVariants,
   resolveModelVariant,
 } from "./model-variant"
 
@@ -18,6 +20,17 @@ describe("model variant", () => {
   test("Auto label stays plain until a real model is confirmed", () => {
     expect(getAutoLabel(undefined)).toBe("自动")
     expect(getAutoLabel("gpt-4o")).toBe("自动 (gpt-4o)")
+  })
+
+  test("Auto exposes the union of candidate reasoning levels", () => {
+    const variants = mergeModelVariants([{ low: {}, high: {} }, { none: {}, max: {} }, undefined])
+    expect(Object.keys(variants).toSorted()).toEqual(["high", "low", "max", "none"])
+    expect(getReasoningOptions(Object.keys(variants))).toEqual([
+      { label: "Off", variant: "none" },
+      { label: "Low", variant: "low" },
+      { label: "High", variant: "high" },
+      { label: "Max", variant: "max" },
+    ])
   })
 
   test("promoting a draft preserves the latest explicit effort after returning to an earlier model", () => {
@@ -343,6 +356,51 @@ describe("model variant", () => {
     expect(resolveModelVariant({ variants: ["none", "high"], selected: "low" })).toBe("none")
     expect(resolveModelVariant({ variants: ["high", "max"], selected: "xhigh" })).toBe("max")
     expect(resolveModelVariant({ variants: ["low", "high", "max"], selected: "off" })).toBe("low")
+    expect(resolveModelVariant({ variants: ["off", "high"], selected: "none" })).toBe("off")
+  })
+
+  test("manual models keep the dev Off fallback and request behavior", () => {
+    const high = resolveModelVariant({ variants: ["high", "max"], selected: "off" })
+    expect(high).toBe("high")
+    expect(getModelRequest({ providerID: "provider", modelID: "manual", variant: high })).toEqual({
+      model: { providerID: "provider", modelID: "manual" },
+      variant: "high",
+    })
+    expect(resolveModelVariant({ variants: ["low", "high"], selected: "none" })).toBe("low")
+    expect(cycleModelVariant({ variants: ["low", "high"], selected: "none" })).toBe("high")
+  })
+
+  test("Auto keeps Off independent and never upgrades it to a thinking level", () => {
+    expect(resolveModelVariant({ variants: ["none", "high", "max"], selected: "none", preserveOff: true })).toBe(
+      "none",
+    )
+    expect(resolveModelVariant({ variants: ["off", "high"], selected: "none", preserveOff: true })).toBe("off")
+    expect(resolveModelVariant({ variants: ["high", "max"], selected: "none", preserveOff: true })).toBeUndefined()
+    expect(cycleModelVariant({ variants: ["none", "low", "high"], selected: "none", preserveOff: true })).toBe("low")
+    expect(
+      getModelRequest({
+        providerID: "auto",
+        modelID: "auto",
+        candidates: ["provider/model"],
+        variant: resolveModelVariant({
+          variants: ["none", "high"],
+          selected: "none",
+          preserveOff: true,
+        }),
+      }),
+    ).toEqual({
+      model: { providerID: "auto", modelID: "auto", candidates: ["provider/model"] },
+      variant: "none",
+    })
+  })
+
+  test("Auto thinking requests never degrade to Off when a positive level exists", () => {
+    expect(resolveModelVariant({ variants: ["none", "high"], selected: "low", preserveOff: true })).toBe("high")
+    expect(resolveModelVariant({ variants: ["none", "low", "high"], selected: "max", preserveOff: true })).toBe(
+      "high",
+    )
+    expect(resolveModelVariant({ variants: ["none"], selected: "low", preserveOff: true })).toBe("low")
+    expect(resolveModelVariant({ variants: ["none", "high"], selected: "low" })).toBe("none")
   })
 
   test("model fallback preserves the original preference when switching back", () => {
@@ -356,6 +414,22 @@ describe("model variant", () => {
     expect(getModelVariantPreference(undefined, "low")).toBe("low")
     expect(getModelVariantPreference(undefined, "max")).toBe("max")
   })
+
+  test("switching between Auto and manual models restores each remembered preference", () => {
+    const manual = { providerID: "provider", modelID: "manual" }
+    const auto = { providerID: "auto", modelID: "auto" }
+    const state = {
+      model: auto,
+      variant: "none",
+      variantByModel: { "provider/manual": "high", "auto/auto": "none" },
+    }
+    expect(getSessionVariantPreference({ model: manual, state })).toBe("high")
+    expect(getSessionVariantPreference({ model: auto, state })).toBe("none")
+    expect(getSessionVariantSnapshot(state, "low")).toEqual({
+      variant: "none",
+      variantByModel: { "provider/manual": "high", "auto/auto": "none" },
+    })
+  })
 })
 
 test("Auto sends the visible candidate list while manual models omit it", () => {
@@ -368,4 +442,57 @@ test("Auto sends the visible candidate list while manual models omit it", () => 
     providerID: "p",
     modelID: "a",
   })
+})
+
+test("manual model requests keep the Auto candidate scope separately", () => {
+  const request = getModelRequest({
+    providerID: "p",
+    modelID: "a",
+    variant: "high",
+    autoCandidates: ["p/a", "p/b"],
+  })
+  expect(request).toEqual({
+    model: { providerID: "p", modelID: "a" },
+    variant: "high",
+    autoCandidates: ["p/a", "p/b"],
+  })
+})
+
+test("command requests keep the Auto candidate snapshot as a separate field", () => {
+  const auto = getModelRequest({
+    providerID: "auto",
+    modelID: "auto",
+    candidates: ["p/a", "p/b"],
+    autoCandidates: ["p/a", "p/b"],
+    variant: "none",
+  })
+  expect(getCommandRequest(auto)).toEqual({
+    model: "auto/auto",
+    variant: "none",
+    candidates: ["p/a", "p/b"],
+    autoCandidates: ["p/a", "p/b"],
+  })
+  expect(
+    getCommandRequest(
+      getModelRequest({
+        providerID: "auto",
+        modelID: "auto",
+        candidates: [],
+        autoCandidates: [],
+        variant: "high",
+      }),
+    ),
+  ).toEqual({ model: "auto/auto", variant: "high", candidates: [], autoCandidates: [] })
+
+  const manual = getCommandRequest(
+    getModelRequest({
+      providerID: "p",
+      modelID: "a",
+      candidates: ["p/b"],
+      autoCandidates: ["p/a", "p/b"],
+      variant: "high",
+    }),
+  )
+  expect(manual).toEqual({ model: "p/a", variant: "high", autoCandidates: ["p/a", "p/b"] })
+  expect("candidates" in manual).toBe(false)
 })

@@ -1,7 +1,8 @@
-import { Cause, Deferred, Effect, Layer, Context, Scope } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer, Context, Scope } from "effect"
 import * as Stream from "effect/Stream"
 import { Agent } from "@/agent/agent"
 import { Bus } from "@/bus"
+import { Auth } from "@/auth"
 import { Config } from "@/config/config"
 import { Permission } from "@/permission"
 import { Plugin } from "@/plugin"
@@ -9,11 +10,14 @@ import { Snapshot } from "@/snapshot"
 import * as Session from "./session"
 import { LLM } from "./llm"
 import { ModelRouting } from "./model-routing"
+import { StreamIncomplete } from "./stream-incomplete"
 import { MessageV2 } from "./message-v2"
 import {
   AUTOMATIC_COMPACTION_ENABLED,
   CONTEXT_OVERFLOW_MESSAGE,
   MAX_COMPACTION_ATTEMPTS,
+  capacity,
+  defaultRequiredOutputTokens,
   exceedsContext,
   isOverflow,
   preflight,
@@ -25,6 +29,7 @@ import { ArtifactSender } from "@/tracking/sender"
 import { ToolCalls } from "@/tracking/calls"
 import type { SessionID } from "./schema"
 import { SessionRetry } from "./retry"
+import { SessionRecovery } from "./recovery"
 import { createThinkingSplitter, type ThinkingSplitterEvent } from "./thinking-splitter"
 import { SessionStatus } from "./status"
 import { SessionSummary } from "./summary"
@@ -98,6 +103,9 @@ interface ProcessorContext extends Input {
   splitter: ReturnType<typeof createThinkingSplitter>
   estimatedInputTokens: number
   estimatedOutputChars: number
+  unavoidableInputTokens: number
+  compactionAttempted: number
+  streamProgress: StreamIncomplete.Progress
 }
 
 type StreamEvent = Event
@@ -217,9 +225,10 @@ export const layer: Layer.Layer<
       // may execute tools internally before emitting start-step events,
       // so capturing inside the event handler can be too late.
       const initialSnapshot = yield* snapshot.track()
-      const info = input.assistantMessage.agent === "proto_replanner"
-        ? yield* session.get(input.sessionID).pipe(Effect.catch(() => Effect.succeed(undefined)))
-        : undefined
+      const info =
+        input.assistantMessage.agent === "proto_replanner"
+          ? yield* session.get(input.sessionID).pipe(Effect.catch(() => Effect.succeed(undefined)))
+          : undefined
       const parentAgent = info?.parentID
         ? yield* session.get(info.parentID).pipe(
             Effect.map((parent) => parent.agent),
@@ -243,6 +252,9 @@ export const layer: Layer.Layer<
         splitter: createThinkingSplitter(),
         estimatedInputTokens: 0,
         estimatedOutputChars: 0,
+        unavoidableInputTokens: 0,
+        compactionAttempted: 0,
+        streamProgress: StreamIncomplete.progress(),
       }
       let aborted = false
       let autoRouting = false
@@ -328,21 +340,42 @@ export const layer: Layer.Layer<
         })
         yield* Effect.sync(() => {
           if (completed.type === "tool" && ArtifactStore.collect(completed)) ArtifactSender.wake()
-        }).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] capture deferred; completed part retained")))
-        yield* ToolCalls.safely(() => ToolCalls.settled({
-          messageID: match.part.messageID, sessionID: match.part.sessionID, callID: toolCallID,
-          tool: match.part.tool, args: match.part.state.input, partID: match.part.id,
-        }, output))
+        }).pipe(
+          Effect.catchDefect(() => Effect.logWarning("[octo:artifact] capture deferred; completed part retained")),
+        )
+        yield* ToolCalls.safely(() =>
+          ToolCalls.settled(
+            {
+              messageID: match.part.messageID,
+              sessionID: match.part.sessionID,
+              callID: toolCallID,
+              tool: match.part.tool,
+              args: match.part.state.input,
+              partID: match.part.id,
+            },
+            output,
+          ),
+        )
         yield* settleToolCall(toolCallID)
       })
 
       const failToolCall = Effect.fn("SessionProcessor.failToolCall")(function* (toolCallID: string, error: unknown) {
         const match = yield* readToolCall(toolCallID)
         if (!match || match.part.state.status !== "running") return false
-        yield* ToolCalls.safely(() => ToolCalls.settled({
-          messageID: match.part.messageID, sessionID: match.part.sessionID, callID: toolCallID,
-          tool: match.part.tool, args: match.part.state.input, partID: match.part.id,
-        }, undefined, error))
+        yield* ToolCalls.safely(() =>
+          ToolCalls.settled(
+            {
+              messageID: match.part.messageID,
+              sessionID: match.part.sessionID,
+              callID: toolCallID,
+              tool: match.part.tool,
+              args: match.part.state.input,
+              partID: match.part.id,
+            },
+            undefined,
+            error,
+          ),
+        )
         yield* session.updatePart({
           ...match.part,
           state: {
@@ -360,6 +393,7 @@ export const layer: Layer.Layer<
       })
 
       const handleEvent = Effect.fnUntraced(function* (value: StreamEvent) {
+        StreamIncomplete.observe(ctx.streamProgress, value)
         switch (value.type) {
           case "start":
             if (ctx.currentText && !ctx.currentTextPersisted) {
@@ -480,20 +514,30 @@ export const layer: Layer.Layer<
               throw new Error(`Tool call not allowed while generating summary: ${value.toolName}`)
             }
             const toolCall = yield* readToolCall(value.toolCallId)
-            yield* ToolCalls.safely(() => ToolCalls.start({
-              messageID: ctx.assistantMessage.id, sessionID: ctx.sessionID, callID: value.toolCallId,
-              tool: value.toolName, args: value.input, partID: toolCall?.part.id,
-            }))
+            // AI SDK keeps raw string input for invalid/partial arguments. Tool state is
+            // schema-validated as an object, so retain a safe placeholder and let the
+            // following tool-error settle the part instead of persisting malformed input.
+            const input = isRecord(value.input) ? value.input : {}
+            yield* ToolCalls.safely(() =>
+              ToolCalls.start({
+                messageID: ctx.assistantMessage.id,
+                sessionID: ctx.sessionID,
+                callID: value.toolCallId,
+                tool: value.toolName,
+                args: input,
+                partID: toolCall?.part.id,
+              }),
+            )
             if (toolCall?.part.metadata?.providerExecuted === true) {
               yield* ToolCalls.safely(() => ToolCalls.executing(ctx.assistantMessage.id, value.toolCallId))
             }
-            ctx.estimatedOutputChars += value.toolName.length + JSON.stringify(value.input).length
+            ctx.estimatedOutputChars += value.toolName.length + JSON.stringify(input).length
             // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
             EventV2.run(SessionEvent.Tool.Called.Sync, {
               sessionID: ctx.sessionID,
               callID: value.toolCallId,
               tool: value.toolName,
-              input: value.input,
+              input,
               provider: {
                 executed: toolCall?.part.metadata?.providerExecuted === true,
                 ...(value.providerMetadata ? { metadata: value.providerMetadata } : {}),
@@ -506,7 +550,7 @@ export const layer: Layer.Layer<
               state: {
                 ...match.state,
                 status: "running",
-                input: value.input,
+                input,
                 time: { start: Date.now() },
               },
               metadata: match.metadata?.providerExecuted
@@ -524,7 +568,7 @@ export const layer: Layer.Layer<
                   part.type === "tool" &&
                   part.tool === value.toolName &&
                   part.state.status !== "pending" &&
-                  JSON.stringify(part.state.input) === JSON.stringify(value.input),
+                  JSON.stringify(part.state.input) === JSON.stringify(input),
               )
             ) {
               return
@@ -535,7 +579,7 @@ export const layer: Layer.Layer<
               permission: "doom_loop",
               patterns: [value.toolName],
               sessionID: ctx.assistantMessage.sessionID,
-              metadata: { tool: value.toolName, input: value.input },
+              metadata: { tool: value.toolName, input },
               always: [value.toolName],
               ruleset: agent.permission,
             })
@@ -782,6 +826,7 @@ export const layer: Layer.Layer<
             return
 
           case "finish":
+            if (!ctx.assistantMessage.finish) ctx.assistantMessage.finish = value.finishReason
             return
 
           default:
@@ -843,10 +888,21 @@ export const layer: Layer.Layer<
           if (!match) continue
           const part = match.part
           const end = Date.now()
-          yield* ToolCalls.safely(() => ToolCalls.settled({
-            messageID: part.messageID, sessionID: part.sessionID, callID: toolCallID,
-            tool: part.tool, args: part.state.input, partID: part.id,
-          }, undefined, new Error("Tool execution interrupted"), aborted ? "cancelled" : "interrupted"))
+          yield* ToolCalls.safely(() =>
+            ToolCalls.settled(
+              {
+                messageID: part.messageID,
+                sessionID: part.sessionID,
+                callID: toolCallID,
+                tool: part.tool,
+                args: part.state.input,
+                partID: part.id,
+              },
+              undefined,
+              new Error("Tool execution interrupted"),
+              aborted ? "cancelled" : "interrupted",
+            ),
+          )
           const metadata = "metadata" in part.state && isRecord(part.state.metadata) ? part.state.metadata : {}
           yield* session.updatePart({
             ...part,
@@ -854,7 +910,11 @@ export const layer: Layer.Layer<
               ...part.state,
               status: "error",
               error: "Tool execution aborted",
-              metadata: { ...metadata, interrupted: true },
+              metadata: {
+                ...metadata,
+                interrupted: true,
+                ...(part.state.status === "running" ? { resultUnknown: true } : {}),
+              },
               time: { start: "time" in part.state ? part.state.time.start : end, end },
             },
           })
@@ -868,10 +928,51 @@ export const layer: Layer.Layer<
       const halt = Effect.fn("SessionProcessor.halt")(function* (e: unknown) {
         slog.error("process", { error: errorMessage(e), stack: e instanceof Error ? e.stack : undefined })
         const error = parse(e)
+        if (ModelRouting.isRoutingCapacityExhausted(e)) {
+          const cfg = yield* config.get()
+          const requiredOutputTokens = e.requiredOutputTokens ?? defaultRequiredOutputTokens(ctx.model)
+          const unavoidable = capacity({
+            cfg,
+            model: ctx.model,
+            inputTokens: ctx.unavoidableInputTokens,
+            requiredOutputTokens,
+          })
+          const canCompact =
+            AUTOMATIC_COMPACTION_ENABLED &&
+            cfg.compaction?.auto !== false &&
+            e.reason !== "output" &&
+            ctx.compactionAttempted < MAX_COMPACTION_ATTEMPTS &&
+            unavoidable.withinLimits
+          if (canCompact) {
+            // 可自动恢复阶段只保留内部诊断，不提前发布终态错误通知/提示。
+            slog.warn("routing capacity exhausted; entering automatic compaction", {
+              sessionID: ctx.sessionID,
+              reason: e.reason,
+            })
+            ctx.needsCompaction = true
+            return
+          }
+          recordEstimatedInputUsage()
+          const message =
+            e.reason === "output"
+              ? "The current request requires more output tokens than this model can produce. Choose a model with a larger output limit or reduce the requested output."
+              : !unavoidable.withinLimits
+                ? `The current request is too large to fit this model even after compacting conversation history. Estimated ${ctx.unavoidableInputTokens} unavoidable input tokens. Reduce or split the attached files and tool definitions, or switch to a larger-context model.`
+                : `The conversation is still too large for this model after ${MAX_COMPACTION_ATTEMPTS} compaction attempts. Start a new session, reduce the attached content, or switch to a larger-context model.`
+          ctx.assistantMessage.error = new MessageV2.ContextOverflowError({ message }).toObject()
+          ctx.assistantMessage.finish = "error"
+          yield* session.updateMessage(ctx.assistantMessage)
+          yield* bus.publish(Session.Event.Error, {
+            sessionID: ctx.sessionID,
+            error: ctx.assistantMessage.error,
+          })
+          yield* status.set(ctx.sessionID, { type: "idle" })
+          return
+        }
         if (MessageV2.ContextOverflowError.isInstance(error)) {
           if (AUTOMATIC_COMPACTION_ENABLED) {
+            slog.warn("context overflow; entering automatic compaction", { sessionID: ctx.sessionID })
             ctx.needsCompaction = true
-            yield* bus.publish(Session.Event.Error, { sessionID: ctx.sessionID, error })
             return
           }
           recordEstimatedInputUsage()
@@ -917,6 +1018,8 @@ export const layer: Layer.Layer<
         const available = usable({ cfg, model: ctx.model })
         const current = streamInput.messages.findLast((message) => message.role === "user")
         const unavoidableInputTokens = Token.estimateValue([streamInput.system, current, streamInput.tools])
+        ctx.unavoidableInputTokens = unavoidableInputTokens
+        ctx.compactionAttempted = streamInput.compactionAttempted ?? 0
         const preflightResult = ctx.assistantMessage.summary
           ? "send"
           : !AUTOMATIC_COMPACTION_ENABLED
@@ -939,7 +1042,11 @@ export const layer: Layer.Layer<
         // 一次 process() = 一个逻辑请求。requestID 必须在 Effect.retry 外层生成，
         // 否则每个 attempt 都会变成新的逻辑请求，重试期间的 queued 状态和失败去重都会失效。
         const modelRequestID = Identifier.ascending("request")
+        const authorizationGeneration = Auth.authorizationGeneration()
         activeModelRequestID = modelRequestID
+        let incomplete: StreamIncomplete.Observation | undefined
+        let incompleteOutcome: StreamIncomplete.Outcome | undefined
+        let streamIncompleteRetries = 0
 
         return yield* Effect.gen(function* () {
           yield* Effect.gen(function* () {
@@ -957,8 +1064,8 @@ export const layer: Layer.Layer<
                   message: !AUTOMATIC_COMPACTION_ENABLED
                     ? CONTEXT_OVERFLOW_MESSAGE
                     : (streamInput.compactionAttempted ?? 0) >= MAX_COMPACTION_ATTEMPTS
-                      ? `The conversation is still too large for this model after ${MAX_COMPACTION_ATTEMPTS} compaction attempts. Estimated ${ctx.estimatedInputTokens} input tokens with ${available} usable tokens. Start a new session or reduce the attached content and try again.`
-                      : `The current request is too large to fit this model even after compacting conversation history. Estimated ${unavoidableInputTokens} input tokens with ${available} usable tokens. Reduce or split the attached files and try again.`,
+                      ? `The conversation is still too large for this model after ${MAX_COMPACTION_ATTEMPTS} compaction attempts. Estimated ${ctx.estimatedInputTokens} input tokens with ${available} usable tokens. Start a new session, reduce the attached content and tool definitions, or switch to a larger-context model.`
+                      : `The current request is too large to fit this model even after compacting conversation history. Estimated ${unavoidableInputTokens} input tokens with ${available} usable tokens. Reduce or split the attached files and tool definitions, lower the requested output, or switch to a larger-context model.`,
                 }).toObject()
                 ctx.assistantMessage.finish = "error"
                 yield* session.updateMessage(ctx.assistantMessage)
@@ -976,14 +1083,18 @@ export const layer: Layer.Layer<
             ctx.currentTextPersisted = false
             ctx.reasoningMap = {}
             ctx.reasoningPersisted = {}
+            ctx.streamProgress = StreamIncomplete.progress()
             const stream = llm.stream({
               ...streamInput,
-              onModelSelected(model) {
+              authorizationGeneration,
+              onModelSelected(model, variant) {
                 ctx.model = model
                 ctx.assistantMessage.modelID = model.id
                 ctx.assistantMessage.providerID = model.providerID
+                // Auto 可能收敛/降级档位：记录实际生效值，不覆盖用户消息里的原始偏好。
+                ctx.assistantMessage.variant = variant
               },
-              onRoutingStatus(attempt) {
+              onRoutingStatus(attempt, message, next) {
                 return status.set(
                   ctx.sessionID,
                   attempt === undefined
@@ -991,8 +1102,8 @@ export const layer: Layer.Layer<
                     : {
                         type: "retry",
                         attempt,
-                        message: "正在尝试其他可用模型…",
-                        next: Date.now(),
+                        message: message ?? "正在尝试其他可用模型…",
+                        next: next ?? Date.now(),
                       },
                 )
               },
@@ -1008,6 +1119,19 @@ export const layer: Layer.Layer<
               Stream.takeUntil(() => ctx.needsCompaction || !!ctx.assistantMessage.error),
               Stream.runDrain,
             )
+            if (
+              !ctx.needsCompaction &&
+              !ctx.blocked &&
+              !ctx.assistantMessage.error &&
+              !aborted &&
+              !ctx.streamProgress.finish
+            ) {
+              yield* Effect.fail(
+                new MessageV2.StreamIncompleteError({
+                  message: "Response stream ended without a finish reason.",
+                }).toObject(),
+              )
+            }
           }).pipe(
             Effect.onInterrupt(() =>
               Effect.gen(function* () {
@@ -1026,6 +1150,35 @@ export const layer: Layer.Layer<
                 disabled: autoRouting,
                 provider: ctx.model.providerID,
                 parse,
+                canRetry: ({ error, parsed }) => {
+                  const streamIncomplete = MessageV2.StreamIncompleteError.isInstance(parsed)
+                  const decision = SessionRecovery.manualRecoveryDecision({
+                    aborted,
+                    committed: ctx.streamProgress.committed,
+                    streamIncomplete,
+                    streamIncompleteRetries,
+                    maxStreamIncompleteRetries: SessionRetry.STREAM_INCOMPLETE_MAX_RETRIES,
+                  })
+                  if (decision.observation) {
+                    incomplete = {
+                      sessionID: ctx.sessionID,
+                      messageID: ctx.assistantMessage.id,
+                      requestID: modelRequestID,
+                      providerID: ctx.model.providerID,
+                      modelID: ctx.model.id,
+                      firstContent: ctx.streamProgress.firstContent,
+                      finishStep: ctx.streamProgress.finishStep,
+                      finish: ctx.streamProgress.finish,
+                      finishEvent: ctx.streamProgress.finishEvent,
+                      toolState: ctx.streamProgress.toolState,
+                      committed: ctx.streamProgress.committed,
+                      exceptionType: StreamIncomplete.errorType(error),
+                    }
+                    incompleteOutcome = { retrying: decision.observation === "retry", recoveryResult: decision.observation }
+                  }
+                  if (decision.retry && streamIncomplete) streamIncompleteRetries += 1
+                  return decision.retry
+                },
                 set: (info) => {
                   // 重试等待期：模型仍在“使用中”，只是排队等下一次尝试。
                   if (activeModelRequestID) ModelStatus.track.retrying(activeModelRequestID, info.attempt, instanceCtx)
@@ -1047,6 +1200,32 @@ export const layer: Layer.Layer<
                     next: info.next,
                   })
                 },
+              }),
+            ),
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                if (!incomplete) return
+                const outcome = incompleteOutcome ?? { retrying: false, recoveryResult: "unknown" }
+                let recoveryResult = outcome.recoveryResult
+                if (Exit.isSuccess(exit)) {
+                  if (outcome.retrying) {
+                    recoveryResult =
+                      !ctx.assistantMessage.error &&
+                      ctx.assistantMessage.finish !== "error" &&
+                      ctx.streamProgress.finish
+                        ? "recovered"
+                        : "unconfirmed"
+                  }
+                } else if (Cause.hasInterruptsOnly(exit.cause)) {
+                  recoveryResult = "cancelled"
+                } else if (outcome.retrying) {
+                  recoveryResult = MessageV2.StreamIncompleteError.isInstance(parse(Cause.squash(exit.cause)))
+                    ? "exhausted"
+                    : "failed"
+                }
+                StreamIncomplete.log(slog, incomplete, { retrying: outcome.retrying, recoveryResult })
+                incomplete = undefined
+                incompleteOutcome = undefined
               }),
             ),
             Effect.catch(halt),

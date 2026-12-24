@@ -141,6 +141,64 @@ test("loads config with defaults when no files exist", async () => {
   })
 })
 
+// memory-only 全局配置变更不销毁实例(避免中断进行中的会话),因此必须靠 invalidate
+// 让存活实例的 config.get() 立即反映新值,否则记忆开关/预算/间隔在重启前都不生效
+test("updateGlobal 后存活实例的 config.get() 立即反映变更(不依赖实例销毁)", async () => {
+  await using tmp = await tmpdir()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const { before, after } = await Effect.runPromise(
+        Config.Service.use((svc) =>
+          Effect.gen(function* () {
+            const before = yield* svc.get()
+            yield* svc.updateGlobal({ memory: { enabled: false } })
+            const after = yield* svc.get()
+            return { before, after }
+          }),
+        ).pipe(Effect.scoped, Effect.provide(layer)),
+      )
+      expect(before.memory?.enabled).not.toBe(false)
+      expect(after.memory?.enabled).toBe(false)
+    },
+  })
+})
+
+test("updateGlobal 区分安全 modelRouting 字段与危险字段", async () => {
+  await using tmp = await tmpdir()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const first = await Effect.runPromise(
+        Config.Service.use((svc) => svc.updateGlobal({ modelRouting: { failoverEnabled: true } })).pipe(
+          Effect.scoped,
+          Effect.provide(layer),
+        ),
+      )
+      expect(first.changed).toBe(true)
+      expect(first.requiresInstanceDisposal).toBe(false)
+
+      const second = await Effect.runPromise(
+        Config.Service.use((svc) => svc.updateGlobal({ modelRouting: { failoverEnabled: false } })).pipe(
+          Effect.scoped,
+          Effect.provide(layer),
+        ),
+      )
+      expect(second.changed).toBe(true)
+      expect(second.requiresInstanceDisposal).toBe(false)
+
+      const dangerous = await Effect.runPromise(
+        Config.Service.use((svc) => svc.updateGlobal({ modelRouting: { enabled: false } })).pipe(
+          Effect.scoped,
+          Effect.provide(layer),
+        ),
+      )
+      expect(dangerous.changed).toBe(true)
+      expect(dangerous.requiresInstanceDisposal).toBe(true)
+    },
+  })
+})
+
 test("loads JSON config file", async () => {
   await using tmp = await tmpdir({
     init: async (dir) => {

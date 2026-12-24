@@ -243,6 +243,8 @@ import type {
   SessionChildrenResponses,
   SessionCommandErrors,
   SessionCommandResponses,
+  SessionContinueErrors,
+  SessionContinueResponses,
   SessionCreateErrors,
   SessionCreateResponses,
   SessionDeleteErrors,
@@ -6003,6 +6005,7 @@ export class Session2 extends HeyApiClient {
         providerID: string
         modelID: string
       }
+      autoCandidates?: Array<string>
       agent?: string
       noReply?: boolean
       tools?: {
@@ -6029,6 +6032,7 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "messageID" },
             { in: "body", key: "model" },
+            { in: "body", key: "autoCandidates" },
             { in: "body", key: "agent" },
             { in: "body", key: "noReply" },
             { in: "body", key: "tools" },
@@ -6356,6 +6360,9 @@ export class Session2 extends HeyApiClient {
       providerID?: string
       modelID?: string
       auto?: boolean
+      candidates?: Array<string>
+      autoCandidates?: Array<string>
+      variant?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -6370,6 +6377,9 @@ export class Session2 extends HeyApiClient {
             { in: "body", key: "providerID" },
             { in: "body", key: "modelID" },
             { in: "body", key: "auto" },
+            { in: "body", key: "candidates" },
+            { in: "body", key: "autoCandidates" },
+            { in: "body", key: "variant" },
           ],
         },
       ],
@@ -6402,6 +6412,7 @@ export class Session2 extends HeyApiClient {
         providerID: string
         modelID: string
       }
+      autoCandidates?: Array<string>
       agent?: string
       noReply?: boolean
       tools?: {
@@ -6428,6 +6439,7 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "messageID" },
             { in: "body", key: "model" },
+            { in: "body", key: "autoCandidates" },
             { in: "body", key: "agent" },
             { in: "body", key: "noReply" },
             { in: "body", key: "tools" },
@@ -6454,6 +6466,38 @@ export class Session2 extends HeyApiClient {
   }
 
   /**
+   * Continue interrupted generation
+   *
+   * Resume the last unfinished assistant turn without creating a new user message.
+   */
+  public continue<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionContinueResponses, SessionContinueErrors, ThrowOnError>({
+      url: "/session/{sessionID}/continue",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Send command
    *
    * Send a new command to a session for execution by the AI assistant.
@@ -6466,6 +6510,8 @@ export class Session2 extends HeyApiClient {
       messageID?: string
       agent?: string
       model?: string
+      candidates?: Array<string>
+      autoCandidates?: Array<string>
       arguments?: string
       command?: string
       variant?: string
@@ -6494,6 +6540,8 @@ export class Session2 extends HeyApiClient {
             { in: "body", key: "messageID" },
             { in: "body", key: "agent" },
             { in: "body", key: "model" },
+            { in: "body", key: "candidates" },
+            { in: "body", key: "autoCandidates" },
             { in: "body", key: "arguments" },
             { in: "body", key: "command" },
             { in: "body", key: "variant" },

@@ -19,6 +19,7 @@ import { isRecord } from "@/util/record"
 import type { ConsoleState } from "./console-state"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { InstanceState } from "@/effect/instance-state"
+import { MemoryConfigReload } from "@/memory/config-reload"
 import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema } from "effect"
 import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
 import { containsPath } from "../project/instance-context"
@@ -364,7 +365,12 @@ export interface Interface {
   readonly getGlobal: () => Effect.Effect<Info>
   readonly getConsoleState: () => Effect.Effect<ConsoleState>
   readonly update: (config: Info) => Effect.Effect<void>
-  readonly updateGlobal: (config: Info) => Effect.Effect<{ info: Info; changed: boolean; changedKeys: string[] }>
+  readonly updateGlobal: (config: Info) => Effect.Effect<{
+    info: Info
+    changed: boolean
+    changedKeys: string[]
+    requiresInstanceDisposal: boolean
+  }>
   readonly replaceGlobalProvider: (
     providerID: string,
     provider: ConfigProvider.Info,
@@ -928,6 +934,10 @@ export const layer = Layer.effect(
 
     const invalidate = Effect.fn("Config.invalidate")(function* () {
       yield* invalidateGlobal
+      // 全局配置变更后,存活实例的 state.config 也要失效:memory-only 变更不销毁实例
+      // (销毁会中断进行中的会话),不失效会让 config.get() 继续返回旧值——
+      // 记忆开关/预算/提取间隔等运行时读取的字段在进程重启前都不生效
+      yield* InstanceState.invalidateAll(state)
     })
 
     const updateGlobal = Effect.fn("Config.updateGlobal")(function* (config: Info) {
@@ -974,7 +984,8 @@ export const layer = Layer.effect(
       const changedKeys = [...new Set([...Object.keys(beforeWritable), ...Object.keys(afterWritable)])].filter(
         (key) => JSON.stringify(beforeWritable[key]) !== JSON.stringify(afterWritable[key]),
       )
-      return { info: next, changed, changedKeys }
+      const requiresInstanceDisposal = MemoryConfigReload.needsInstanceDisposal(changedKeys, beforeWritable, afterWritable)
+      return { info: next, changed, changedKeys, requiresInstanceDisposal }
     })
 
     const replaceGlobalProvider = Effect.fn("Config.replaceGlobalProvider")(function* (

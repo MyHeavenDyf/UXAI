@@ -1,3 +1,4 @@
+import { octoWarn } from "@/utils/octo-log"
 import { For, Show, createSignal, createEffect, createMemo, onCleanup, onMount, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import { createStore } from 'solid-js/store'
@@ -95,7 +96,7 @@ async function saveSessionIconFile(root: string | undefined, sessionId: string |
   try {
     await api.writeFileBuffer(path, buf)
   } catch (e) {
-    console.log('[icon-module] write failed', path, e)
+    octoWarn('[icon-module] write failed', path, e)
     return null
   }
   return { src: await blobToDataURL(new Blob([buf], { type: mimeFromName(name) })), path }

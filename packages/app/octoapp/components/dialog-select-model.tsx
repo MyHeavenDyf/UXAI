@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { Popover as Kobalte } from "@kobalte/core/popover"
 import { Component, ComponentProps, createEffect, createMemo, For, JSX, on, Show, ValidComponent } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -64,7 +65,7 @@ const ModelList: Component<{
   )
 
   const confirmSelect = (x: RiskModel | undefined) => {
-    console.log("[model-select] confirmSelect", x?.id, "isExternal=", x?.isExternal)
+    octoLog("[model-select] confirmSelect", x?.id, "isExternal=", x?.isExternal)
     model.set(x ? { modelID: x.id, providerID: x.provider.id } : undefined, {
       recent: true,
       enable: true,
@@ -118,7 +119,7 @@ const ModelList: Component<{
         </Tooltip>
       )}
       onSelect={(x) => {
-        console.log(
+        octoLog(
           "[model-select] onSelect",
           x?.id,
           "isExternal=",
@@ -393,13 +394,10 @@ export function ModelSelectorPopover(props: {
                               <button
                                 type="button"
                                 data-slot="model-selector-option"
+                                data-kind="auto"
+                                hidden
                                 disabled={!model.autoAvailable()}
                                 aria-pressed={model.current()?.provider.id === "auto" && model.current()?.id === "auto"}
-                                title={
-                                  model.autoAvailable()
-                                    ? `${model.autoLabel()}：从列表中健康且能力匹配的模型里自动匹配`
-                                    : "暂无可选择的模型，请先连接模型"
-                                }
                                 onClick={() => {
                                   if (!model.autoAvailable()) return
                                   model.set({ providerID: "auto", modelID: "auto" })
@@ -408,11 +406,17 @@ export function ModelSelectorPopover(props: {
                                 }}
                               >
                                 <span>{model.autoLabel()}</span>
+                                <span
+                                  data-slot="model-selector-option-subtitle"
+                                  style="font-size: 12px; line-height: 16px; color: rgba(0, 0, 0, 0.6)"
+                                >
+                                  根据状态自动匹配模型
+                                </span>
                                 <Show when={model.current()?.provider.id === "auto" && model.current()?.id === "auto"}>
                                   <MenuCheckmark />
                                 </Show>
                               </button>
-                              <div role="separator" class="mx-2 my-1 border-t border-border-weak-base" />
+                              <div role="separator" hidden class="mx-2 my-1 border-t border-border-weak-base" />
                             </Show>
                           }
                           provider={props.provider}

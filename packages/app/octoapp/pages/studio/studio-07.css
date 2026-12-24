@@ -247,8 +247,9 @@
 
 /* 画布下方的输入框一行：宽度与弹框的内容区相同（随弹框变宽变窄），随提示词换行长高、最多完整显示 3 行，
    弹框整体随之逐步长高（画布高度不变）；背景 #f3f3f3、圆角与画布一致。
-   上面是多行文本框（文字满宽流动、一直延伸到最右侧），下面是控件行（分辨率下拉 + 发送按钮），
-   控件在文字下方独立一行，永不与文字重叠。
+   只有一行文字时（行容器带 single）分左右两列：输入框在左，分辨率下拉和发送按钮在右，
+   右列占控件实际需要的宽度（控件宽度只在修改图片设置或分辨率时变化，输入时不变），文字只在输入框里换行。
+   超过一行后输入框占满整行，控件排在输入框下方独立的一行，永不与文字重叠。
    单行时这一行是 56px（12 + 行高 + 12，上下对称的留白）；文案超过 1 行后按内容行数加高，
    上下留白不变（由 padding 提供）。
    行高基准 --prompt-line-height 定义在这里，输入框的初始高度和最大高度都由它推导 */
@@ -265,6 +266,22 @@
   margin: 0 auto;
   border-radius: 12px;
   background: #f3f3f3;
+}
+
+/* 单行时：左右两列。左列是输入框（占满剩余的宽度，文字多了在这里换行），右列是分辨率下拉和发送按钮，
+   占它们实际需要的宽度（auto）；两列之间的间距与组件里 PROMPT_CONTROLS_GAP 一致。
+   两列都从上留白（12px）处开始，高度都是 32px（与行高相等），所以按钮与文字上下居中对齐 */
+.studio-doodle-edit-prompt-row.single {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: start;
+}
+
+/* 输入框和它的占位提示所在的一层：占位提示以它为基准定位，宽度不会超过输入框 */
+.studio-doodle-edit-prompt-field {
+  position: relative;
+  min-width: 0;
 }
 
 /* 提示词输入框（富文本，contenteditable）：占满整行宽度（768 - 左右 16px 内边距），文字满宽流动、
@@ -299,14 +316,18 @@
   display: none;
 }
 
-/* 占位提示（输入框为空时显示）：盖在输入框左上角，不拦截点击 */
+/* 占位提示（输入框为空时显示）：盖在输入框上，不拦截点击。它以输入框所在的一层为基准定位，
+   左右各留 16px（与输入框的内边距一致），超出输入框宽度的部分不显示（单行时输入框较窄） */
 .studio-doodle-edit-prompt-placeholder {
   position: absolute;
   left: 16px;
-  top: 12px;
+  right: 16px;
+  top: 0;
+  overflow: hidden;
   color: rgba(15, 23, 42, 0.45);
   font-size: 14px;
   line-height: var(--prompt-line-height);
+  white-space: nowrap;
   pointer-events: none;
 }
 
@@ -322,22 +343,9 @@
   margin-top: 4px;
 }
 
-/* 单行时（行容器带 single）：控件行不再占布局高度，浮在输入框下方的留白上——
-   整行保持 56px（12 + 行高 + 12），与单行输入框的历史视觉一致；
-   控件行垂直居中于整行：top = 上留白 12px（控件行高 32 恰与行高相等，
-   top 12 时控件行的中心与文字行的中心重合，按钮与文字上下居中对齐）；
-   文案超过 1 行后 single 移除，控件恢复独立成行、随内容加高 */
+/* 单行时：控件在右列，占实际需要的宽度，靠右排列（与多行时在整行里靠右的位置相同）；不再占上边距 */
 .studio-doodle-edit-prompt-row.single .studio-doodle-edit-prompt-controls {
-  position: absolute;
-  right: 0;
-  top: 12px;
   margin-top: 0;
-}
-
-/* 单行时：输入框右侧留出控件行的宽度（下拉 + 8px 间距 + 按钮 + 16px 右边距 ≈ 136px），
-   单行的文字换行点在控件之前，不会走到悬浮的控件下面被遮挡 */
-.studio-doodle-edit-prompt-row.single .studio-doodle-edit-prompt {
-  padding-right: 136px;
 }
 
 /* 框选的主体物的标记（涂鸦编辑弹框的输入框和会话区图片下方的气泡里用的是同一种）：样式复用会话输入框里
@@ -599,16 +607,15 @@
   isolation: isolate;
 }
 
-/* 画布内图片容器：588×500，水平居中（尺寸与 studio-doodle-edit-dialog.tsx 的 IMAGE_CONTAINER 一致）；
-   白色/灰色小方格背景，每格 8px，与参考页面一致；位于画布下方 */
+/* 画布内的图片背景（小方格）：按参考图实际占据的空间显示（宽高与画布上绘制的图片一致，
+   不超出 588×500 的图片容器；图片比容器小时按原图尺寸），在画布层里水平、垂直居中，位于画布下方；
+   白色/灰色小方格背景，每格 8px，与参考页面一致。宽高由组件按画布的显示比例设置 */
 .studio-doodle-edit-image-container {
   position: absolute;
-  top: 0;
-  bottom: 0;
+  top: 50%;
   left: 50%;
   z-index: -1;
-  width: 588px;
-  transform: translateX(-50%);
+  transform: translate(-50%, -50%);
   background-color: #fafafa;
   background-image:
     linear-gradient(45deg, #ebebeb 25%, transparent 25%),

@@ -101,7 +101,14 @@ test("shared Insight/Design selector selects Auto in the model submenu and retur
   try {
     const submenu = await view.openModels()
     const auto = submenu.querySelector<HTMLButtonElement>('button[data-slot="model-selector-option"]')!
-    expect(auto.textContent).toBe("自动 (Manual)")
+    expect(auto.hidden).toBe(true)
+    expect(submenu.querySelector('[role="separator"]')?.hasAttribute("hidden")).toBe(true)
+    expect(auto.querySelector("span")!.textContent).toBe("自动 (Manual)")
+    const subtitle = auto.querySelector<HTMLSpanElement>('[data-slot="model-selector-option-subtitle"]')!
+    expect(subtitle.textContent).toBe("根据状态自动匹配模型")
+    expect(subtitle.style.fontSize).toBe("12px")
+    expect(subtitle.style.color.replaceAll(" ", "")).toBe("rgba(0,0,0,0.6)")
+    expect(auto.hasAttribute("title")).toBe(false)
     expect(
       submenu.querySelector('[data-slot="model-status-toolbar"]')!.compareDocumentPosition(auto) &
         Node.DOCUMENT_POSITION_FOLLOWING,
@@ -130,7 +137,8 @@ test("Auto stays plain until a real model is confirmed", async () => {
   try {
     const submenu = await view.openModels()
     const auto = submenu.querySelector<HTMLButtonElement>('button[data-slot="model-selector-option"]')!
-    expect(auto.textContent).toBe("自动")
+    expect(auto.querySelector("span")!.textContent).toBe("自动")
+    expect(auto.textContent).toContain("根据状态自动匹配模型")
     auto.click()
     expect(view.container.textContent).toBe("自动")
   } finally {
@@ -145,7 +153,8 @@ test("Auto is visible but disabled without selectable models", async () => {
       'button[data-slot="model-selector-option"]',
     )!
     expect(auto.disabled).toBe(true)
-    expect(auto.title).toContain("请先连接模型")
+    expect(auto.hasAttribute("title")).toBe(false)
+    expect(auto.textContent).toContain("根据状态自动匹配模型")
     auto.click()
     expect(view.state.modelID).toBe("manual")
     expect(view.selections).toEqual([])

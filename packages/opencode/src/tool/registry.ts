@@ -189,16 +189,23 @@ export const layer: Layer.Layer<
         }
 
         const dirs = yield* config.directories()
-        const matches = dirs.flatMap((dir) =>
-          Glob.scanSync("{tool,tools}/*.{js,ts}", { cwd: dir, absolute: true, dot: true, symlink: true }),
-        )
+        // glob 全目录树(dot:true 含 node_modules):必须走异步 walk——同步
+        // scanSync 是单次连续调用,AV 机器上把事件循环冻住数秒(2026-12-21
+        // 实测 2.2s DURING 栈=isWindowsReservedName/normalize);异步版在
+        // 线程池 readdir,主线程不冻。>1s 打慢日志归因。
+        const matches = (
+          yield* Effect.forEach(dirs, (dir) =>
+            Effect.promise(() =>
+              Glob.scan("{tool,tools}/*.{js,ts}", { cwd: dir, absolute: true, dot: true, symlink: true }),
+            ), { concurrency: "unbounded" })
+        ).flat()
         if (matches.length) yield* config.waitForDependencies()
         for (const match of matches) {
           const namespace = path.basename(match, path.extname(match))
           if (builtinToolNamespaces.has(namespace)) {
             continue
           }
-          // `match` is an absolute filesystem path from `Glob.scanSync(..., { absolute: true })`.
+          // `match` is an absolute filesystem path from `Glob.scan(..., { absolute: true })`.
           // Import it as `file://` so Node on Windows accepts the dynamic import.
           const mod = yield* Effect.promise(() => import(pathToFileURL(match).href))
           for (const [id, def] of Object.entries<ToolDefinition>(mod)) {
