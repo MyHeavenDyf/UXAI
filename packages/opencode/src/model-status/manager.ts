@@ -790,16 +790,6 @@ export function recordInferenceTimeout(
     return current.inferenceFailures.get(modelKey)
   }
   const generation = entry?.observationGeneration
-  const currentHealth = current.health.get(modelKey)
-  if (
-    entry !== undefined &&
-    generation !== undefined &&
-    currentHealth !== undefined &&
-    currentHealth.generation > generation
-  ) {
-    // An older request's timeout cannot overwrite a newer health observation.
-    return current.inferenceFailures.get(modelKey)
-  }
   const evidence = current.inferenceSuccess.get(modelKey)
   if (
     evidence !== undefined &&
@@ -905,33 +895,17 @@ function recordInferenceVerification(state: State, entry: TrackedRequest): boole
     return false
 
   const health = state.health.get(modelKey)
-  if (health !== undefined && generation !== undefined && health.generation > generation) {
-    // A late first token from an older request must not rewrite a newer health observation
-    // (probe, failure, or success). Full request success keeps its own probe-supersede rule.
+  const blocking = health?.errorCode !== undefined && FIRST_TOKEN_BLOCKING_REASONS.has(health.errorCode)
+  // A healthy ordinary probe that ran during the request must not block real output.
+  // Newer real failures / deterministic faults still win because their origin is not a healthy probe.
+  const supersedesProbe =
+    health?.origin === "probe" && health.status === "healthy" && !blocking
+  if (health !== undefined && generation !== undefined && health.generation > generation && !supersedesProbe) {
     return false
   }
 
   state.inferenceSuccess.set(modelKey, { atMono: nowMono, generation })
 
-  // Historical real-timeout records older than this primary request should not mask
-  // current real output. Newer/concurrent timeout records still take precedence.
-  const failure = state.inferenceFailures.get(modelKey)
-  if (
-    failure !== undefined &&
-    entry.kind === "primary" &&
-    entry.inferenceSeqAtStart !== undefined &&
-    failure.lastFailureSeq <= entry.inferenceSeqAtStart
-  ) {
-    state.inferenceFailures.delete(modelKey)
-    log.info("model-inference-recovered", {
-      requestID: entry.requestID,
-      providerId: entry.providerID,
-      modelId: entry.modelID,
-      source: "first-token",
-    })
-  }
-
-  const blocking = health?.errorCode !== undefined && FIRST_TOKEN_BLOCKING_REASONS.has(health.errorCode)
   const promotable = health === undefined || health.status === "healthy" || (health.status === "unknown" && !blocking)
   let applied = false
   if (promotable && generation !== undefined) {
@@ -945,7 +919,7 @@ function recordInferenceVerification(state: State, entry: TrackedRequest): boole
         consecutiveFailures: health?.consecutiveFailures ?? 0,
         ...(health?.latencyMs !== undefined ? { latencyMs: health.latencyMs } : {}),
       },
-      { publish: true },
+      { publish: true, realInferenceSuccess: supersedesProbe },
     )
   }
   if (!applied) recompute(state, [modelKey])

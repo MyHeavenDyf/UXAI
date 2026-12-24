@@ -314,6 +314,7 @@ export const dict = {
   "model.status.speed.slow": "响应变慢（本地实测，不代表服务商负载）",
   "model.status.speed.unknown": "暂无性能样本",
   "model.status.speed.insufficient": "性能样本积累中（{{count}}/{{total}}）",
+  "model.status.speed.confirmed": "性能已确认",
   "model.status.reason.authFailed": "API Key 鉴权失败",
   "model.status.reason.quotaExhausted": "账户额度耗尽",
   "model.status.reason.modelNotFound": "模型不存在",

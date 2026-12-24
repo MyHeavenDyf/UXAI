@@ -146,6 +146,26 @@ test("accumulating performance samples show the current progress in the tooltip"
   }
 })
 
+test("confirmed performance samples show the confirmed tooltip state", () => {
+  const view = mount({
+    value: status({
+      source: "inference",
+      availability: "available",
+      speed: "normal",
+      performanceConfidence: "high",
+      performanceSamples: 5,
+      performanceMinSamples: 5,
+    }),
+  })
+  try {
+    const dot = view.container.querySelector<HTMLElement>('[data-slot="model-status-dot"]')!
+    expect(dot.getAttribute("aria-label")).toContain("Performance confirmed")
+    expect(dot.getAttribute("title")).toContain("Performance confirmed")
+  } finally {
+    view.dispose()
+  }
+})
+
 test("unknown status renders gray and never reuses a verified green state", () => {
   const view = mount({
     value: status({ availability: "unknown", source: "runtime", reasonCode: "STATUS_UNKNOWN" }),

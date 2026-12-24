@@ -89,6 +89,18 @@ describe("modelStatusLines", () => {
     expect(lines.some((line) => line.key === "model.status.speed.unknown")).toBe(false)
   })
 
+  test("confirmed performance samples show the confirmed state", () => {
+    const lines = modelStatusLines({
+      value: status({ performanceConfidence: "high", performanceSamples: 5, performanceMinSamples: 5 }),
+      availability: "available",
+      checking: false,
+      connected: true,
+    })
+    expect(lines).toContainEqual({ key: "model.status.speed.confirmed" })
+    expect(lines.some((line) => line.key === "model.status.speed.unknown")).toBe(false)
+    expect(lines.some((line) => line.key === "model.status.speed.insufficient")).toBe(false)
+  })
+
   test("unknown performance evidence is shown even if the status payload lacks speed", () => {
     expect(keys(status({ speed: "normal", performanceConfidence: "unknown" }), "available")).toContain(
       "model.status.speed.unknown",
