@@ -51,6 +51,19 @@ function visibleFallbackTitle(title: string): string | undefined {
   return text.length > 0 ? text : undefined
 }
 
+/**
+ * Title as shown to the user. Older sessions kept a DSH fallback title built
+ * from the injected prompt context before the M12.1 filter existed; those rows
+ * are already stored and are not reprocessed by the incremental projection.
+ * Sanitize them on read as well, unless the product locked the title.
+ */
+export function visibleSessionTitle(title: string | undefined, locked = false): string | undefined {
+  if (title === undefined) return undefined
+  if (locked) return title.trim().length > 0 ? title : undefined
+  const visible = visibleFallbackTitle(title)
+  return visible !== undefined && visible.trim().length > 0 ? visible : undefined
+}
+
 export function blocksToText(content: unknown): string {
   if (!Array.isArray(content)) return ""
   return content

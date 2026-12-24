@@ -1244,12 +1244,18 @@ const stateStatus = state.status as string | undefined
       .filter((f, i, arr) => arr.findIndex((x) => x.path === f.path) === i)
   })
 
+  // 回退面板只在用户点开时才需要产物清单。这里先算成一个稳定字符串，
+  // 避免 session 列表/元数据的每次刷新都让下面的重解析 memo 重新执行。
+  const revertMessageID = createMemo(() =>
+    (data.store.session as Array<{ id: string; revert?: { messageID: string } }> | undefined)
+      ?.find((s) => s.id === props.sessionID)?.revert?.messageID,
+  )
+
   // 回退面板的产物列表：此消息之后（含后续轮次与子任务子会话）write/edit 工具写入的文件 + <artifact> 标签落盘的产物，
   const revertArtifacts = createMemo((): Array<{ path: string; created: boolean }> => {
-    if (!props.onRevertToMessage) return []
+    if (!props.onRevertToMessage || !props.revertPanelOpen) return []
     const messages = orderedMessages()
-    const revertID = (data.store.session as Array<{ id: string; revert?: { messageID: string } }> | undefined)
-      ?.find((s) => s.id === props.sessionID)?.revert?.messageID
+    const revertID = revertMessageID()
     const live = revertID ? messages.filter((m) => m.id < revertID) : messages
     const idx = live.findIndex((m) => m.id === props.messageID)
     if (idx === -1) return []

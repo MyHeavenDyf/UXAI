@@ -8,6 +8,7 @@
  * 这里补上「当前工作区根」这一类允许根，**来源由主进程自己推导**：
  *
  *   主进程 → 本机 sidecar `GET /project`（Basic 鉴权，server 端 DB 里「已打开项目」的 `worktree`）
+ *   + `GET /experimental/runtime/workspaces`（DSH 会话映射的工作区目录，覆盖非 git 工作区）
  *
  * 也就是 instance/workspace 状态本身，**不是渲染进程在每次调用时传进来的路径**；渲染进程无法
  * 用一次 IPC 调用把任意目录变成允许根。sidecar 未就绪 / 不可达 / 非 2xx 一律返回空表
@@ -69,34 +70,45 @@ export function isPlausibleWorkspaceRoot(dir: unknown): dir is string {
 }
 
 async function fetchRoots(info: ServerInfo): Promise<string[]> {
-  try {
-    const headers = new Headers()
-    if (info.password) {
-      const auth = Buffer.from(`${info.username ?? "opencode"}:${info.password}`).toString("base64")
-      headers.set("authorization", `Basic ${auth}`)
-    }
-    const res = await fetch(new URL("/project", info.url), { headers, signal: AbortSignal.timeout(TIMEOUT_MS) })
-    if (!res.ok) {
-      log.warn("[octo:workspace-roots] sidecar /project 非 2xx", { status: res.status })
-      return []
-    }
-    const parsed: unknown = await res.json()
-    if (!Array.isArray(parsed)) return []
-    const candidates = [
-      ...new Set(parsed.map((item) => (item as { worktree?: unknown })?.worktree).filter(isPlausibleWorkspaceRoot)),
-    ]
-    const existing = await Promise.all(
-      candidates.map((dir) =>
-        stat(dir)
-          .then((s) => (s.isDirectory() ? dir : null))
-          .catch(() => null),
-      ),
-    )
-    return existing.filter((dir): dir is string => dir !== null)
-  } catch (error) {
-    log.warn("[octo:workspace-roots] 查询 sidecar 失败（不放行任何新根）", { error: String(error) })
-    return []
+  const headers = new Headers()
+  if (info.password) {
+    const auth = Buffer.from(`${info.username ?? "opencode"}:${info.password}`).toString("base64")
+    headers.set("authorization", `Basic ${auth}`)
   }
+  const read = async (path: string): Promise<unknown> => {
+    try {
+      const res = await fetch(new URL(path, info.url), { headers, signal: AbortSignal.timeout(TIMEOUT_MS) })
+      if (!res.ok) {
+        log.warn("[octo:workspace-roots] sidecar 非 2xx（不放行该来源的新根）", { path, status: res.status })
+        return undefined
+      }
+      return await res.json()
+    } catch (error) {
+      log.warn("[octo:workspace-roots] 查询 sidecar 失败（不放行该来源的新根）", { path, error: String(error) })
+      return undefined
+    }
+  }
+  const [projects, workspaces] = await Promise.all([
+    read("/project"),
+    read("/experimental/runtime/workspaces"),
+  ])
+  const projectDirs = Array.isArray(projects)
+    ? projects.map((item) => (item as { worktree?: unknown })?.worktree)
+    : []
+  const workspaceDirs = Array.isArray((workspaces as { directories?: unknown } | undefined)?.directories)
+    ? (workspaces as { directories: unknown[] }).directories
+    : []
+  const candidates = [
+    ...new Set([...projectDirs, ...workspaceDirs].filter(isPlausibleWorkspaceRoot)),
+  ]
+  const existing = await Promise.all(
+    candidates.map((dir) =>
+      stat(dir)
+        .then((s) => (s.isDirectory() ? dir : null))
+        .catch(() => null),
+    ),
+  )
+  return existing.filter((dir): dir is string => dir !== null)
 }
 
 /** 当前工作区根（主进程推导）；失败/未就绪一律空表。 */

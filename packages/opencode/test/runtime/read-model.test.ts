@@ -7,6 +7,7 @@ import {
   readTokenUsage,
   refreshSessionProjection,
   setProjectionTitle,
+  visibleSessionTitle,
 } from "../../src/runtime/read-model"
 import { ControlPlane } from "../../src/runtime/control"
 import { resetDatabase } from "../fixture/db"
@@ -108,6 +109,13 @@ describe("runtime read model title lock", () => {
       },
     ])
     expect(provider.title).toBe("[Workspace]: /Users/me/project")
+  })
+
+  test("stored fallback titles from injected context are sanitized on read", () => {
+    expect(visibleSessionTitle("[Workspace]: /Users/me/project")).toBeUndefined()
+    expect(visibleSessionTitle("[Workspace]: /Users/me/project Fix the login bug")).toBe("Fix the login bug")
+    expect(visibleSessionTitle("[Workspace]: /Users/me/project", true)).toBe("[Workspace]: /Users/me/project")
+    expect(visibleSessionTitle("")).toBeUndefined()
   })
 })
 

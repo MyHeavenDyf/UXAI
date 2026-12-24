@@ -8,6 +8,7 @@ import { described } from "./metadata"
 export const RuntimePaths = {
   status: "/experimental/runtime/status",
   sessions: "/experimental/runtime/sessions",
+  workspaces: "/experimental/runtime/workspaces",
   goals: "/experimental/runtime/goals",
   messages: "/experimental/runtime/session/:sessionID/messages",
   usage: "/experimental/runtime/session/:sessionID/usage",
@@ -88,6 +89,12 @@ export const RuntimeApi = HttpApi.make("runtime").add(
       }),
       HttpApiEndpoint.get("sessions", RuntimePaths.sessions, {
         success: described(Schema.Struct({ items: Schema.Array(UnknownRecord) }), "DSH sessions"),
+      }),
+      HttpApiEndpoint.get("workspaces", RuntimePaths.workspaces, {
+        success: described(
+          Schema.Struct({ directories: Schema.Array(Schema.String) }),
+          "Workspace directories that own mapped DSH sessions",
+        ),
       }),
       HttpApiEndpoint.get("goals", RuntimePaths.goals, {
         success: described(Schema.Struct({ items: Schema.Array(UnknownRecord) }), "DSH durable goals across mapped sessions"),

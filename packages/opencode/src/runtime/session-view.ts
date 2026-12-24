@@ -16,7 +16,13 @@ import { readSessionDiff } from "./workspace-diff"
 import { materializeStudioSessionParts } from "@/studio/studio-history-service"
 import { toWithParts } from "./memory"
 import { HISTORY_PAGE, collectRuntimeEvents, readSessionEvents } from "./event-log"
-import { buildMessageViews, getProjection, refreshSessionProjection, setProjectionTitle } from "./read-model"
+import {
+  buildMessageViews,
+  getProjection,
+  refreshSessionProjection,
+  setProjectionTitle,
+  visibleSessionTitle,
+} from "./read-model"
 import { buildTraceView } from "./trace-view"
 import { MessageOverlay } from "./overlay"
 import { SessionMeta } from "./session-meta"
@@ -211,6 +217,18 @@ function buildSessionInfo(mapping: RuntimeSessionMapping, input: SessionInfoInpu
     ...(mapping.workspaceID === undefined ? {} : { workspaceID: mapping.workspaceID }),
     ...(parent === undefined ? {} : { parentID: SessionID.make(parent.octoSessionID) }),
   } as unknown as Session.Info
+}
+
+function visibleRuntimeSessionTitle(
+  projection: ReturnType<typeof getProjection>,
+  mapping: RuntimeSessionMapping,
+  fallback: string,
+): string {
+  return (
+    visibleSessionTitle(projection?.title, projection?.titleLocked === true) ??
+    visibleSessionTitle(mapping.title) ??
+    fallback
+  )
 }
 
 /**
@@ -434,7 +452,7 @@ export async function listRuntimeSessionInfos(
         const projection = getProjection(mapping.dshSessionID)
         const updatedAt = typeof item.updatedAt === "number" ? item.updatedAt : 0
 
-        const title = projection?.title ?? mapping.title ?? "DeepSeek Harness session"
+        const title = visibleRuntimeSessionTitle(projection, mapping, "DeepSeek Harness session")
         if (options.search !== undefined && !title.toLowerCase().includes(options.search.toLowerCase())) continue
 
         if (!projectIDs.has(mapping.directory)) projectIDs.set(mapping.directory, await resolveProjectID(mapping.directory))
@@ -458,7 +476,7 @@ export async function listRuntimeSessionInfos(
       if (realPath(mapping.directory) !== realPath(target)) continue
       if (seen.has(mapping.octoSessionID)) continue
       const projection = getProjection(mapping.dshSessionID)
-      const title = projection?.title ?? mapping.title ?? "New session"
+      const title = visibleRuntimeSessionTitle(projection, mapping, "New session")
       if (options.search !== undefined && !title.toLowerCase().includes(options.search.toLowerCase())) continue
       if (!projectIDs.has(mapping.directory)) projectIDs.set(mapping.directory, await resolveProjectID(mapping.directory))
       const info = buildSessionInfo(mapping, {
@@ -475,7 +493,7 @@ export async function listRuntimeSessionInfos(
     for (const mapping of RuntimeSessionMap.list()) {
       if (seen.has(mapping.octoSessionID)) continue
       const projection = getProjection(mapping.dshSessionID)
-      const title = projection?.title ?? mapping.title ?? "New session"
+      const title = visibleRuntimeSessionTitle(projection, mapping, "New session")
       if (options.search !== undefined && !title.toLowerCase().includes(options.search.toLowerCase())) continue
       if (!projectIDs.has(mapping.directory)) projectIDs.set(mapping.directory, await resolveProjectID(mapping.directory))
       infos.push(

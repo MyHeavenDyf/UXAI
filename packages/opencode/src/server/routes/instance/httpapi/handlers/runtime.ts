@@ -116,6 +116,11 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           return { items: [...list.items] as Array<Record<string, unknown>> }
         }),
       )
+      .handle("workspaces", () =>
+        Effect.succeed({
+          directories: [...new Set(RuntimeSessionMap.list().map((mapping) => mapping.directory))],
+        }),
+      )
       .handle("goals", () =>
         Effect.gen(function* () {
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())

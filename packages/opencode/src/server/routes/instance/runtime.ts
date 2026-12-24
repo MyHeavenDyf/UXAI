@@ -125,6 +125,27 @@ export const RuntimeRoutes = () =>
     },
     )
     .get(
+      "/workspaces",
+      describeRoute({
+        summary: "Workspace directories that own mapped DSH sessions",
+        operationId: "runtime.workspaces",
+        responses: {
+          200: {
+            description: "Workspace directories",
+            content: {
+              "application/json": {
+                schema: resolver(z.object({ directories: z.array(z.string()) })),
+              },
+            },
+          },
+        },
+      }),
+      (c) =>
+        c.json({
+          directories: [...new Set(RuntimeSessionMap.list().map((mapping) => mapping.directory))],
+        }),
+    )
+    .get(
       "/goals",
       describeRoute({
         summary: "DSH durable goals across mapped sessions",

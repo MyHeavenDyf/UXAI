@@ -24,7 +24,7 @@ const missing = join(root, "not-created")
 
 type Captured = { path: string; authorization: string | null }
 
-function fakeServer(worktrees: unknown[], opts?: { status?: number }) {
+function fakeServer(worktrees: unknown[], opts?: { status?: number; sessionDirectories?: unknown[] }) {
   const captured: Captured[] = []
   const server = Bun.serve({
     port: 0,
@@ -32,6 +32,9 @@ function fakeServer(worktrees: unknown[], opts?: { status?: number }) {
       const url = new URL(req.url)
       captured.push({ path: url.pathname, authorization: req.headers.get("authorization") })
       if (opts?.status) return new Response("nope", { status: opts.status })
+      if (url.pathname === "/experimental/runtime/workspaces") {
+        return Response.json({ directories: opts?.sessionDirectories ?? [] })
+      }
       return Response.json(worktrees.map((worktree, index) => ({ id: `p${index}`, worktree })))
     },
   })
@@ -59,7 +62,19 @@ describe("currentWorkspaceRoots", () => {
     WorkspaceRoots.setWorkspaceRootsServerInfo({ url: server.url, username: "opencode", password: "pw" })
 
     expect(await WorkspaceRoots.currentWorkspaceRoots()).toEqual([projectA, projectB])
-    expect(server.captured).toEqual([{ path: "/project", authorization: expected }])
+    expect(server.captured.map((call) => call.path).sort()).toEqual([
+      "/experimental/runtime/workspaces",
+      "/project",
+    ])
+    expect(server.captured.every((call) => call.authorization === expected)).toBe(true)
+  })
+
+  test("非 git 的 DSH 会话工作区目录也作为当前工作区根", async () => {
+    const server = fakeServer([], { sessionDirectories: [projectA, projectB] })
+    stopServer = server.stop
+    WorkspaceRoots.setWorkspaceRootsServerInfo({ url: server.url, username: "opencode", password: "pw" })
+
+    expect(await WorkspaceRoots.currentWorkspaceRoots()).toEqual([projectA, projectB])
   })
 
   test("拒绝文件系统根 / 家目录及其祖先 / 系统目录 / 非绝对路径 / 不存在的目录", async () => {
@@ -111,11 +126,11 @@ describe("currentWorkspaceRoots", () => {
 
     await WorkspaceRoots.currentWorkspaceRoots()
     await WorkspaceRoots.currentWorkspaceRoots()
-    expect(server.captured).toHaveLength(1)
+    expect(server.captured).toHaveLength(2)
 
     WorkspaceRoots.setWorkspaceRootsServerInfo({ url: server.url, username: "opencode", password: "pw" })
     await WorkspaceRoots.currentWorkspaceRoots()
-    expect(server.captured).toHaveLength(2)
+    expect(server.captured).toHaveLength(4)
   })
 })
 
