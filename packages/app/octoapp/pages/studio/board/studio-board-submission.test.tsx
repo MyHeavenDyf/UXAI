@@ -944,25 +944,27 @@ test.each(["image", "video"] as const)(
       expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("450")
       expect(node.querySelector("foreignObject")?.getAttribute("height")).toBe("300")
       expect(node.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-21,150)")
-      const cover = (index: number) => {
+      const cover = async (index: number) => {
         node.querySelector<HTMLButtonElement>("footer button")!.click()
         const figure = value.container.querySelectorAll<HTMLElement>(".studio-board-results figure")[index]
         if (kind === "video") {
           figure.querySelector("video")!.click()
+          await Bun.sleep(180)
           expect(value.container.querySelector(".studio-board-results")).toBeNull()
           return
         }
         button(figure, "选择当前图片").click()
+        await Bun.sleep(180)
         expect(value.container.querySelector(".studio-board-results")).toBeNull()
       }
-      cover(1)
+      await cover(1)
       expect(node.querySelector(kind === "image" ? "img" : "video")?.getAttribute("src")).toContain("/tall.")
       decode(800, 1200)
       await Bun.sleep(30)
       expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
       expect(node.querySelector("foreignObject")?.getAttribute("height")).toBe("450")
       expect(Number.parseFloat(value.container.querySelector<HTMLDivElement>(".studio-board-composer")!.style.top)).toBeGreaterThanOrEqual(76)
-      cover(0)
+      await cover(0)
       await Bun.sleep(30)
       expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("450")
       expect(node.querySelector("foreignObject")?.getAttribute("height")).toBe("300")
@@ -1018,6 +1020,25 @@ test("history layout packs earlier mixed ratios in order and keeps the final row
   expect(layout.rows[1].sizes.reduce((sum, size) => sum + size.width, 16)).toBeCloseTo(600)
   expect(layout.rows[1].sizes[1].width / layout.rows[1].sizes[1].height).toBe(0.5)
   expect(layout.rows[2].sizes).toEqual([{ width: 200, height: 200 }])
+})
+
+test.each([2, 4, 6])("history preview shows two rows and a third-row peek with %s recent results", (recent) => {
+  const layout = boardResultsLayout(Array.from({ length: 8 }, (_, index) => ({
+    generationID: index < recent ? "latest" : "earlier", width: 1000, height: 1000,
+  })))
+  expect(layout.rows).toHaveLength(4)
+  // Include the earlier label when it precedes either the second or the third row.
+  expect(layout.previewHeight).toBe(recent <= 4 ? 712 : 676)
+  expect(layout.previewHeight!).toBeLessThan(900)
+})
+
+test("history preview leaves short histories intact and accommodates two tall rows", () => {
+  const media = Array.from({ length: 6 }, () => ({ generationID: "latest", width: 900, height: 1600 }))
+  const layout = boardResultsLayout(media)
+  expect(layout.previewHeight!).toBeGreaterThan(layout.rows[0].sizes[0].height * 2)
+  expect(layout.previewHeight!).toBeLessThan(layout.rows[0].sizes[0].height * 3)
+  expect(boardResultsLayout(media.slice(0, 2)).previewHeight).toBeCloseTo(1600 / 3)
+  expect(boardResultsLayout([]).previewHeight).toBeUndefined()
 })
 
 test("history layout keeps two single-result generations in separate single rows", () => {
@@ -1262,10 +1283,12 @@ test.each(["image", "video"] as const)(
         expect(figures[1].querySelector(".studio-video-player-center-play")).not.toBeNull()
         expect(figures[1].querySelector(".studio-video-player-card-controls")).toBeNull()
         figures[1].querySelector("video")!.click()
+        await Bun.sleep(180)
         expect(value.container.querySelector(".studio-board-results")).toBeNull()
       }
       if (kind === "image") {
         button(figures[1], "选择当前图片").click()
+        await Bun.sleep(180)
         expect(value.container.querySelector(".studio-board-results")).toBeNull()
       }
       expect(cardMedia().getAttribute("src")).toContain("/second.")
@@ -2091,6 +2114,7 @@ test("full-screen preview preserves failure until choosing a historical cover re
     button(value.container, "关闭全屏").click()
     value.container.querySelector(".studio-board-results")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
     button(value.container, "选择当前图片").click()
+    await Bun.sleep(180)
     expect(value.container.querySelector(".studio-board-results")).toBeNull()
     expect(value.container.querySelector(".studio-board-card-media img")).not.toBeNull()
     expect(value.container.textContent).not.toContain("原任务失败原因")
@@ -2138,6 +2162,7 @@ test.each((["image", "video"] as const).flatMap((kind) =>
     const choice = value.container.querySelectorAll<HTMLElement>(".studio-board-history-grid figure")[count - 1]
     if (kind === "image") button(choice, "选择当前图片").querySelector("img")!.click()
     if (kind === "video") choice.querySelector("video")!.click()
+    await Bun.sleep(180)
     expect(value.container.querySelector(".studio-board-results")).toBeNull()
     expect(value.container.querySelector(".studio-board-card-task-actions")).toBeNull()
     expect(value.container.querySelector(".studio-board-card-task")).toBeNull()
@@ -5375,6 +5400,7 @@ test("history fullscreen traps focus and returns through image preview; adding a
     button(value.container,"历史记录更多操作").click()
     button(value.container,"全部添加至画布").click()
     await Bun.sleep(30)
+    await Bun.sleep(180)
     expect(value.container.querySelector(".studio-board-results")).toBeNull()
     expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(3)
     expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(0)
@@ -6010,6 +6036,7 @@ test("history results preserve individual media ratios and cover the card from i
   value.select("history-review")
   await Bun.sleep(40)
   button(value.container, "查看结果 3").click()
+  await Bun.sleep(40)
   const images = value.container.querySelectorAll<HTMLImageElement>(".studio-board-history-image img")
   expect(images[0].style.aspectRatio).toBe("900 / 1600")
   expect(images[1].style.aspectRatio).toBe("1600 / 1600")
@@ -6019,7 +6046,129 @@ test("history results preserve individual media ratios and cover the card from i
   const panel = value.container.querySelector<HTMLElement>(".studio-board-results")!
   const top = value.graph!.localToClient(value.graph!.getCellById("history-review")!.getBBox().topCenter)
   const bounds = value.container.querySelector<HTMLElement>(".studio-board")!.getBoundingClientRect()
-  expect(Number.parseFloat(panel.style.top)).toBe(Math.max(76, Math.min(bounds.height - 176, top.y - bounds.top)))
+  expect(Number.parseFloat(panel.style.top)).toBe(Math.max(76, top.y - bounds.top))
+})
+
+test("history replaces the entire node, fits once at high zoom and restores after its exit transition", async () => {
+  using value = await canvasReview(canvasReviewHistory(4))
+  value.board.getBoundingClientRect = () => new DOMRect(100, 50, 1200, 800)
+  const graph = value.graph!
+  const screen = spyOn(graph.view.stage, "getScreenCTM").mockImplementation(() =>
+    new DOMMatrix([graph.zoom(), 0, 0, graph.zoom(), graph.translate().tx + 100, graph.translate().ty + 50]),
+  )
+  using restore = { [Symbol.dispose]: () => screen.mockRestore() }
+  graph.zoomTo(3)
+  graph.translate(1800, 1600)
+  value.select("history-review")
+  button(value.container, "查看结果 4").click()
+  await Bun.sleep(60)
+  const node = graph.findViewByCell("history-review")!.container
+  expect(node.classList.contains("studio-board-history-replaced")).toBe(true)
+  expect(node.querySelector(".studio-board-card-title")).not.toBeNull()
+  const panel = value.container.querySelector<HTMLElement>(".studio-board-results")!
+  const zoom = graph.zoom()
+  expect(zoom).toBeLessThan(3)
+  expect(panel.style.transform).toBe(`scale(${zoom})`)
+  const width = Number.parseFloat(panel.style.width)
+  const left = Number.parseFloat(panel.style.left)
+  const top = Number.parseFloat(panel.style.top)
+  expect(left).toBeGreaterThanOrEqual(16)
+  expect(left + width * zoom).toBeLessThanOrEqual(1184.001)
+  expect(top).toBeGreaterThanOrEqual(76)
+  const height = Number.parseFloat(panel.querySelector<HTMLElement>(".studio-board-history-body")!.style.maxHeight) + 68
+  expect(top + height * zoom).toBeLessThanOrEqual(720.001)
+  graph.zoomTo(2)
+  graph.translate(-1500, -1000)
+  await Bun.sleep(40)
+  expect(graph.zoom()).toBe(2)
+  expect(graph.translate()).toEqual({ tx: -1500, ty: -1000 })
+  expect(panel.style.transform).toBe("scale(2)")
+  button(value.container, "全屏查看").click()
+  expect(panel.style.transform).toBe("")
+  panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  expect(panel.style.transform).toBe("scale(2)")
+  button(value.container, "关闭历史记录").click()
+  expect(panel.classList.contains("closing")).toBe(true)
+  expect(node.classList.contains("studio-board-history-replaced")).toBe(false)
+  // Reopening during the exit must cancel removal and perform a fresh fit.
+  button(value.container, "查看结果 4").click()
+  await Bun.sleep(180)
+  expect(panel.isConnected).toBe(true)
+  expect(panel.classList.contains("closing")).toBe(false)
+  expect(Number.parseFloat(panel.style.left)).toBeGreaterThanOrEqual(16)
+  button(value.container, "全屏查看").click()
+  button(value.container, "关闭历史记录").click()
+  button(value.container, "查看结果 4").click()
+  await Bun.sleep(40)
+  expect(panel.classList.contains("fullscreen")).toBe(false)
+  button(value.container, "关闭历史记录").click()
+  await Bun.sleep(180)
+  expect(value.container.querySelector(".studio-board-results")).toBeNull()
+})
+
+test.each([
+  { kind: "image", width: 1600, height: 900, navigation: "none" },
+  { kind: "image", width: 900, height: 1600, navigation: "none" },
+  { kind: "video", width: 1600, height: 900, navigation: "none" },
+  { kind: "image", width: 1600, height: 900, navigation: "pan" },
+  { kind: "image", width: 1600, height: 900, navigation: "zoom" },
+  { kind: "image", width: 1600, height: 900, navigation: "fullscreen" },
+] as const)("history late metadata fits $kind $width/$height without overriding $navigation navigation", async (scenario) => {
+  const options = canvasReviewHistory(4)
+  options.document.cards[0].kind = scenario.kind
+  options.results["history-review-task"].capability = scenario.kind === "video" ? "video.generate" : "image.generate"
+  options.results["history-review-task"].images.forEach((image) => {
+    image.width = 0
+    image.height = 0
+    image.kind = scenario.kind
+  })
+  using value = await canvasReview(options)
+  value.board.getBoundingClientRect = () => new DOMRect(0, 0, 1200, 800)
+  const graph = value.graph!
+  const screen = spyOn(graph.view.stage, "getScreenCTM").mockImplementation(() =>
+    new DOMMatrix([graph.zoom(), 0, 0, graph.zoom(), graph.translate().tx, graph.translate().ty]),
+  )
+  using restore = { [Symbol.dispose]: () => screen.mockRestore() }
+  graph.translate(1000, 100)
+  value.select("history-review")
+  button(value.container, "查看结果 4").click()
+  await Bun.sleep(60)
+  const panel = value.container.querySelector<HTMLElement>(".studio-board-results")!
+  if (scenario.navigation === "pan") graph.translate(-800, -600)
+  if (scenario.navigation === "zoom") graph.zoomTo(2)
+  if (scenario.navigation === "fullscreen") button(value.container, "全屏查看").click()
+  await Bun.sleep(40)
+  const position = graph.translate()
+  const zoom = graph.zoom()
+  const images = panel.querySelectorAll<HTMLImageElement | HTMLVideoElement>(".studio-board-history-image img, figure video")
+  for (const image of images) {
+    Object.defineProperties(image, scenario.kind === "image"
+      ? { naturalWidth: { value: scenario.width }, naturalHeight: { value: scenario.height } }
+      : { videoWidth: { value: scenario.width }, videoHeight: { value: scenario.height } })
+    image.dispatchEvent(new Event(scenario.kind === "image" ? "load" : "loadedmetadata"))
+    // Metadata can arrive in separate frames, rather than as one synchronous batch.
+    await Bun.sleep(40)
+  }
+  if (scenario.navigation === "fullscreen") {
+    expect(graph.translate()).toEqual(position)
+    expect(graph.zoom()).toBe(zoom)
+    panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    await Bun.sleep(60)
+  }
+  if (scenario.navigation === "pan" || scenario.navigation === "zoom") {
+    expect(graph.translate()).toEqual(position)
+    expect(graph.zoom()).toBe(zoom)
+    button(value.container, "关闭历史记录").click()
+    button(value.container, "查看结果 4").click()
+    await Bun.sleep(60)
+  }
+  const left = Number.parseFloat(panel.style.left)
+  const top = Number.parseFloat(panel.style.top)
+  const height = Number.parseFloat(panel.querySelector<HTMLElement>(".studio-board-history-body")!.style.maxHeight) + 68
+  expect(left).toBeGreaterThanOrEqual(16 - 0.001)
+  expect(left + Number.parseFloat(panel.style.width) * graph.zoom()).toBeLessThanOrEqual(1184.001)
+  expect(top).toBeGreaterThanOrEqual(76 - 0.001)
+  expect(top + height * graph.zoom()).toBeLessThanOrEqual(720.001)
 })
 
 test.each([1, 2, 4])("NC-041 NC-042 history count %s and composer are mutually exclusive", async (count) => {
@@ -6032,6 +6181,7 @@ test.each([1, 2, 4])("NC-041 NC-042 history count %s and composer are mutually e
   expect(value.container.querySelector<HTMLElement>(".studio-board-composer")!.style.visibility).toBe("hidden")
   expect(value.container.querySelectorAll(".studio-board-history-grid figure")).toHaveLength(count)
   button(value.container, "关闭历史记录").click()
+  await Bun.sleep(180)
   expect(value.container.querySelector(".studio-board-results")).toBeNull()
   expect(value.container.querySelectorAll(".studio-board-composer")).toHaveLength(1)
   expect(value.container.querySelector<HTMLElement>(".studio-board-composer")!.style.visibility).toBe("")
@@ -6091,6 +6241,7 @@ test.each(["image", "video"] as const)("%s history stays attached to its card wh
   expect(Number.parseFloat(panel.style.top)).toBeCloseTo(position.top - 600)
   graph.zoomTo(1.5)
   await Bun.sleep(40)
+  expect(panel.style.transform).toBe("scale(1.5)")
   const expected = graph.localToClient(localPosition)
   expect(Number.parseFloat(panel.style.left)).toBeCloseTo(expected.x)
   expect(Number.parseFloat(panel.style.top)).toBeCloseTo(expected.y)
@@ -6100,6 +6251,43 @@ test.each(["image", "video"] as const)("%s history stays attached to its card wh
   await Bun.sleep(40)
   const reopened = value.container.querySelector<HTMLElement>(".studio-board-results")!
   expect(Number.parseFloat(reopened.style.top)).toBeGreaterThanOrEqual(76)
+})
+
+test.each(["image", "video"] as const)("%s history near the bottom fits the viewport once and then follows its card", async (kind) => {
+  const options = canvasReviewHistory(2)
+  options.document.cards[0].kind = kind
+  options.results["history-review-task"].capability = kind === "video" ? "video.generate" : "image.generate"
+  options.results["history-review-task"].images.forEach((media) => { media.kind = kind })
+  using value = await canvasReview(options)
+  value.board.getBoundingClientRect = () => new DOMRect(0, 0, 1200, 800)
+  const graph = value.graph!
+  // Happy DOM does not include the canvas transform in SVG screen coordinates.
+  const screen = spyOn(graph.view.stage, "getScreenCTM").mockImplementation(() =>
+    new DOMMatrix([graph.zoom(), 0, 0, graph.zoom(), graph.translate().tx, graph.translate().ty]),
+  )
+  using restore = { [Symbol.dispose]: () => screen.mockRestore() }
+  for (const top of [100, 740]) {
+    graph.translate(0, top - 100)
+    value.select("history-review")
+    button(value.container, "查看结果 2").click()
+    await Bun.sleep(40)
+    const panel = value.container.querySelector<HTMLElement>(".studio-board-results")!
+    const fittedTop = Number.parseFloat(panel.style.top)
+    expect(fittedTop).toBeGreaterThanOrEqual(76)
+    expect(fittedTop + 368 * graph.zoom()).toBeLessThanOrEqual(720)
+    expect(panel.querySelector<HTMLElement>(".studio-board-history-body")!.style.maxHeight).toBe("300px")
+    button(value.container, "全屏查看").click()
+    expect(panel.classList.contains("fullscreen")).toBe(true)
+    expect(panel.querySelector<HTMLElement>(".studio-board-history-body")!.style.maxHeight).toBe("")
+    panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    expect(Number.parseFloat(panel.style.top)).toBeCloseTo(fittedTop)
+    expect(panel.querySelector<HTMLElement>(".studio-board-history-body")!.style.maxHeight).toBe("300px")
+    graph.translate(0, top - 300)
+    await Bun.sleep(40)
+    expect(Number.parseFloat(panel.style.top)).toBeCloseTo(top - 200)
+    expect(panel.querySelector<HTMLElement>(".studio-board-history-body")!.style.maxHeight).toBe("300px")
+    button(value.container, "关闭历史记录").click()
+  }
 })
 
 test("NC-043 NC-050 NC-078 choosing current media preserves historical input and manual canvas cover", async () => {
@@ -6113,6 +6301,7 @@ test("NC-043 NC-050 NC-078 choosing current media preserves historical input and
   const choices = value.container.querySelectorAll<HTMLButtonElement>('[aria-label="选择当前图片"]')
   choices[2].querySelector("img")!.click()
   expect(value.container.querySelector<HTMLImageElement>(".studio-board-card-media img")!.src).toContain("history-2.png")
+  await Bun.sleep(180)
   expect(value.container.querySelector(".studio-board-results")).toBeNull()
   button(value.container, "查看结果 4").click()
   expect(value.container.querySelectorAll(".studio-board-history-grid figure.current")).toHaveLength(1)

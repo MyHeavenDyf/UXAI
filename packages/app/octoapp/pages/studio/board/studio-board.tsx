@@ -224,6 +224,7 @@ export default function StudioBoard(props: {
     error: "",
     notice: "",
     resultsCardID: "",
+    resultsDisplayID: "",
     inspectGenerationID: "",
     fullscreenMedia: undefined as StudioImage | undefined,
     menuTab: "",
@@ -246,8 +247,10 @@ export default function StudioBoard(props: {
       | undefined,
     anchor: { left: 0, top: 0, width: 544 },
     resultsWidth: 640,
+    resultsFitLocked: false,
+    resultsFitSize: undefined as { width: number; height: number } | undefined,
     resultsOffset: undefined as { x: number; y: number } | undefined,
-    resultsAnchor: { left: 16, top: 76, maxHeight: 160 },
+    resultsAnchor: { left: 16, top: 76 },
     mediaToolbarAnchor: { left: 0, top: 0 },
     video: undefined as { cardID: string; source: BoardReference } | undefined,
     upscaleCardID: "",
@@ -439,6 +442,7 @@ export default function StudioBoard(props: {
   const menuButtons = new Map<string, HTMLElement>()
   let graph: Graph | undefined
   let disposed = false
+  let fittingResults = false
   let frame = 0
   let groupsDirty = true
   let geometryDirty = true
@@ -1898,6 +1902,54 @@ export default function StudioBoard(props: {
       height: Math.abs(selectionStart.clientY - start.y),
     })
   }
+  createEffect(() => {
+    const id = state.resultsCardID
+    if (id) {
+      setState("resultsDisplayID", id)
+      return
+    }
+    const timer = setTimeout(() => setState("resultsDisplayID", ""), 160)
+    onCleanup(() => clearTimeout(timer))
+  })
+  createEffect(() => {
+    const id = state.resultsCardID
+    const view = id && graph?.findViewByCell(id)?.container
+    if (!view) return
+    view.classList.add("studio-board-history-replaced")
+    view.setAttribute("aria-hidden", "true")
+    hosts.get(id)?.setAttribute("inert", "")
+    onCleanup(() => {
+      view.classList.remove("studio-board-history-replaced")
+      view.removeAttribute("aria-hidden")
+      hosts.get(id)?.removeAttribute("inert")
+    })
+  })
+  function fitResults(width: number, height: number) {
+    if (!graph || !state.resultsCardID || state.resultsFitLocked) return
+    if (state.resultsOffset && state.resultsFitSize?.width === width && state.resultsFitSize.height === height) return
+    const node = graph.getCellById(state.resultsCardID)
+    if (!node?.isNode()) return
+    const bounds = board.getBoundingClientRect()
+    if (bounds.width <= 32 || bounds.height <= 156) return
+    const zoom = Math.max(
+      BOARD_MIN_ZOOM,
+      Math.min(graph.zoom(), (bounds.width - 32) / width, (bounds.height - 156) / height),
+    )
+    setState("resultsOffset", { x: -width / 2, y: 0 })
+    setState("resultsFitSize", { width, height })
+    fittingResults = true
+    graph.zoomTo(zoom)
+    const point = graph.localToClient(node.getBBox().topCenter)
+    const left = point.x - bounds.left - width * zoom / 2
+    const top = point.y - bounds.top
+    const position = graph.translate()
+    graph.translate(
+      position.tx + Math.max(16, Math.min(bounds.width - width * zoom - 16, left)) - left,
+      position.ty + Math.max(76, Math.min(bounds.height - height * zoom - 80, top)) - top,
+    )
+    fittingResults = false
+    updateAnchor()
+  }
   function updateAnchor() {
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
@@ -1908,6 +1960,15 @@ export default function StudioBoard(props: {
         setState("geometry", (value) => value + 1)
       }
       setState("zoom", graph.zoom())
+      const result = state.resultsDisplayID && graph.getCellById(state.resultsDisplayID)
+      if (result && result.isNode()) {
+        const bounds = board.getBoundingClientRect()
+        const point = graph.localToClient({
+          x: result.getBBox().topCenter.x + (state.resultsOffset?.x ?? -state.resultsWidth / 2),
+          y: result.getBBox().topCenter.y + (state.resultsOffset?.y ?? 0),
+        })
+        setState("resultsAnchor", { left: point.x - bounds.left, top: point.y - bounds.top })
+      }
       const node = selected() && graph.getCellById(selected()!.id)
       if (!node?.isNode()) return
       const bounds = board.getBoundingClientRect()
@@ -1932,36 +1993,6 @@ export default function StudioBoard(props: {
         width: outpaintWidth,
       })
       const top = graph.localToClient(node.getBBox().topCenter)
-      const resultsOrigin = state.resultsCardID && state.resultsOffset
-        ? graph.localToClient({
-            x: node.getBBox().topCenter.x + state.resultsOffset.x,
-            y: node.getBBox().topCenter.y + state.resultsOffset.y,
-          })
-        : undefined
-      const resultsTop = resultsOrigin
-        ? resultsOrigin.y - bounds.top
-        : Math.max(76, Math.min(bounds.height - 176, top.y - bounds.top))
-      const resultsLeft = resultsOrigin
-        ? resultsOrigin.x - bounds.left
-        : Math.max(
-            16,
-            Math.min(
-              bounds.width - Math.min(state.resultsWidth, bounds.width - 32) - 16,
-              top.x - bounds.left - Math.min(state.resultsWidth, bounds.width - 32) / 2,
-            ),
-          )
-      if (state.resultsCardID && !state.resultsOffset) {
-        const origin = graph.clientToLocal(bounds.left + resultsLeft, bounds.top + resultsTop)
-        setState("resultsOffset", {
-          x: origin.x - node.getBBox().topCenter.x,
-          y: origin.y - node.getBBox().topCenter.y,
-        })
-      }
-      setState("resultsAnchor", {
-        left: resultsLeft,
-        top: resultsTop,
-        maxHeight: resultsOrigin ? state.resultsAnchor.maxHeight : Math.max(0, bounds.height - resultsTop - 16),
-      })
       const toolbarMargin = Math.min((selected()?.kind === "video" ? 176 : 581) / 2 + 16, bounds.width / 2)
       setState("mediaToolbarAnchor", {
         left: Math.max(toolbarMargin, Math.min(bounds.width - toolbarMargin, top.x - bounds.left)),
@@ -2509,6 +2540,8 @@ export default function StudioBoard(props: {
                   onResults={() => {
                     select(id)
                     setState("resultsOffset", undefined)
+                    setState("resultsFitLocked", false)
+                    setState("resultsFitSize", undefined)
                     setState("resultsCardID", state.resultsCardID === id ? "" : id)
                     setState("inspectGenerationID", "")
                   }}
@@ -3782,6 +3815,8 @@ export default function StudioBoard(props: {
       updateAnchor()
     })
     const viewport = () => {
+      // Once the user moves the camera, late metadata must not take control back.
+      if (state.resultsCardID && !fittingResults) setState("resultsFitLocked", true)
       if (state.marquee) updateMarquee()
       closeMenu()
       setState("context", undefined)
@@ -5151,7 +5186,7 @@ export default function StudioBoard(props: {
           />
         )}
       </Show>
-      <Show when={state.resultsCardID}>
+      <Show when={state.resultsDisplayID}>
         {(id) => {
           const card = () => state.document.cards.find((item) => item.id === id())
           return (
@@ -5162,6 +5197,9 @@ export default function StudioBoard(props: {
                   results={state.results}
                   blocked={awaitingRecovery()}
                   anchor={state.resultsAnchor}
+                  zoom={state.zoom}
+                  closing={state.resultsCardID !== item().id}
+                  onSize={fitResults}
                   onWidth={(width) => {
                     if (state.resultsWidth === width) return
                     setState("resultsWidth", width)

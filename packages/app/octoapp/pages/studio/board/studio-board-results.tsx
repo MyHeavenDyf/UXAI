@@ -1,6 +1,6 @@
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
-import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, For, on, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { boardMedia, type BoardCard, type BoardResults } from "./studio-board-state"
 import { boardResultsLayout } from "./studio-board-results-layout"
@@ -17,7 +17,10 @@ export function StudioBoardResults(props: {
   onInspect: (generationID: string) => void
   onPreview: (media: StudioImage) => void
   onCover: (reference: NonNullable<BoardCard["cover"]>) => void
-  anchor?: { left: number; top: number; maxHeight: number }
+  anchor?: { left: number; top: number }
+  zoom?: number
+  closing?: boolean
+  onSize?: (width: number, height: number) => void
   onWidth?: (width: number) => void
   onAdd: (refs: ReturnType<typeof boardMedia>) => void
   onDownload: (refs: ReturnType<typeof boardMedia>) => void
@@ -52,7 +55,7 @@ export function StudioBoardResults(props: {
   createEffect(() => props.onWidth?.(layout().width))
   onMount(() => {
     const measure = () => {
-      const width = grid.getBoundingClientRect().width
+      const width = grid.clientWidth
       if (width > 0) setState("contentWidth", width)
     }
     measure()
@@ -62,6 +65,23 @@ export function StudioBoardResults(props: {
   })
   let panel!: HTMLElement
   let more!: HTMLButtonElement
+  createEffect(
+    on(() => [props.card.id, props.closing] as const, () => {
+      if (props.closing) return
+      setState({ fullscreen: false, more: false })
+    }),
+  )
+  createEffect(() => {
+    // Keep adapting the opening layout while missing media dimensions settle.
+    layout().width
+    layout().previewHeight
+    if (state.fullscreen || props.closing) return
+    const frame = requestAnimationFrame(() => {
+      if (grid.clientWidth > 0) setState("contentWidth", grid.clientWidth)
+      props.onSize?.(layout().width, panel.offsetHeight || (layout().previewHeight ?? 160) + 68)
+    })
+    onCleanup(() => cancelAnimationFrame(frame))
+  })
   const previous = document.activeElement
   onCleanup(() => {
     if (
@@ -73,7 +93,7 @@ export function StudioBoardResults(props: {
   })
   createStudioDialogFocus(
     () => panel,
-    () => state.fullscreen,
+    () => state.fullscreen && !props.closing,
   )
   createEffect(() => {
     if (!state.more) return
@@ -92,7 +112,9 @@ export function StudioBoardResults(props: {
     <aside
       ref={panel!}
       class="studio-board-results"
-      classList={{ fullscreen: state.fullscreen }}
+      classList={{ fullscreen: state.fullscreen, closing: !!props.closing }}
+      aria-hidden={props.closing || undefined}
+      inert={props.closing || undefined}
       aria-label="卡片生成结果"
       role={state.fullscreen ? "dialog" : "region"}
       aria-modal={state.fullscreen ? true : undefined}
@@ -102,10 +124,11 @@ export function StudioBoardResults(props: {
           ? undefined
           : props.anchor
             ? {
-                width: `min(${layout().width}px, calc(100% - 32px))`,
+                width: `${layout().width}px`,
+                transform: `scale(${props.zoom ?? 1})`,
+                "transform-origin": "top left",
                 left: `${props.anchor.left}px`,
                 top: `${props.anchor.top}px`,
-                "max-height": `${props.anchor.maxHeight}px`,
               }
             : { width: `min(${layout().width}px, calc(100% - 32px))` }
       }
@@ -177,7 +200,12 @@ export function StudioBoardResults(props: {
           </button>
         </div>
       </Show>
-      <ScrollView class="studio-board-history-body">
+      <ScrollView
+        class="studio-board-history-body"
+        style={
+          state.fullscreen || !layout().previewHeight ? undefined : { "max-height": `${layout().previewHeight}px` }
+        }
+      >
         <div ref={grid!} class="studio-board-history-grid">
           <Show when={boardMedia(props.card, props.results).length} fallback={<p>暂无成功结果</p>}>
             <For each={media()}>
