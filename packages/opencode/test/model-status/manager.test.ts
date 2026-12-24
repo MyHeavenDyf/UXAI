@@ -708,7 +708,8 @@ describe("ModelStatus manager", () => {
       // 首 token 到达后不再算"没响应"
       ModelStatus.track.firstToken("req_1", 90)
       const streaming = ModelStatus.get(KEY)
-      expect(streaming?.availability).toBe("unknown")
+      expect(streaming?.availability).toBe("available")
+      expect(streaming?.source).toBe("inference")
       expect(streaming?.inflightWaitMs).toBeUndefined()
     })
   })
@@ -1488,6 +1489,138 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("an older first token cannot overwrite a newer health observation", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("old-first-token")
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        checkedAtMono: performance.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      ModelStatus.track.firstToken("old-first-token", 100)
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(false)
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "available", source: "provider_api" })
+    })
+  })
+
+  test("an older first token cannot overwrite a newer first-token verification", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("old-first-token")
+      begin("new-first-token")
+      ModelStatus.track.firstToken("new-first-token", 100)
+      const current = ModelStatus.peek(directory)!
+      const evidence = current.inferenceSuccess.get(KEY)!
+      const generation = evidence.generation
+      expect(generation).toBe(ModelStatus.tracker().get("new-first-token")?.observationGeneration)
+
+      ModelStatus.track.firstToken("old-first-token", 100)
+      expect(current.inferenceSuccess.get(KEY)?.generation).toBe(generation)
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "available", source: "inference" })
+    })
+  })
+
+  test("an older first token cannot overwrite a newer failure state", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("old-first-token")
+      begin("new-failure")
+      ModelStatus.track.attemptFailed("new-failure", { statusCode: 503, message: "boom" })
+      ModelStatus.track.end("new-failure", "failed")
+
+      ModelStatus.track.firstToken("old-first-token", 100)
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(false)
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "unknown" })
+    })
+  })
+
+  test("first token makes an unknown model available and verified", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("first-token")
+      expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
+      ModelStatus.track.firstToken("first-token", 100)
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(true)
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "available", source: "inference" })
+      expect(ModelStatus.health(KEY)?.source).toBe("inference")
+    })
+  })
+
+  test("first token cannot mask an authoritative authentication failure", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.applyProbeResult(KEY, {
+        status: "unavailable",
+        checkedAt: Date.now(),
+        checkedAtMono: performance.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        errorCode: "AUTH_FAILED",
+        generation: ModelStatus.nextGeneration(),
+      })
+      begin("first-token")
+      ModelStatus.track.firstToken("first-token", 100)
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(true)
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "unavailable",
+        reasonCode: "AUTH_FAILED",
+      })
+    })
+  })
+
+  test("a historical timeout does not outrank a current first token", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.recordInferenceTimeout(KEY)
+      begin("current-first-token")
+      ModelStatus.track.firstToken("current-first-token", 100)
+      expect(ModelStatus.inferenceFailure(KEY)).toBeUndefined()
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "available", source: "inference" })
+    })
+  })
+
+  test("a newer real success still supersedes an earlier-started probe", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("real-request")
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        checkedAtMono: performance.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      // The late first token is older than the probe and must not rewrite it...
+      ModelStatus.track.firstToken("real-request", 100)
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(false)
+      expect(ModelStatus.get(KEY)?.source).toBe("provider_api")
+
+      // ...but the complete real success still keeps its probe-supersede ability.
+      ModelStatus.track.end("real-request", "success")
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(true)
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "available", source: "inference" })
+    })
+  })
+
+  test("Auto routing snapshot and UI agree on the effective verification state", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("first-token")
+      ModelStatus.track.firstToken("first-token", 100)
+      const ui = ModelStatus.get(KEY)!
+      const auto = ModelStatus.routingSnapshot(KEY)
+      expect(auto.availability).toBe(ui.availability)
+      expect(auto.reasonCode).toBe(ui.reasonCode)
+      expect(auto.healthConfidence).toBe(ui.healthConfidence!)
+      expect(auto.availability).toBe("available")
+    })
+  })
+
   test("performance conclusion becomes normal after enough successful samples", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
@@ -1607,7 +1740,7 @@ describe("ModelStatus manager", () => {
     })
   })
 
-  test("first-token-only, tool-placeholder and empty successes cannot clear inference failures", async () => {
+  test("first token clears an older timeout while tool-placeholder and empty successes do not", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
       ModelStatus.recordInferenceTimeout(KEY)
@@ -1615,8 +1748,9 @@ describe("ModelStatus manager", () => {
       begin("ttft-only")
       ModelStatus.track.firstToken("ttft-only", 100)
       ModelStatus.track.end("ttft-only", "success")
-      expect(ModelStatus.inferenceFailure(KEY)).toBeDefined()
+      expect(ModelStatus.inferenceFailure(KEY)).toBeUndefined()
 
+      ModelStatus.recordInferenceTimeout(KEY)
       begin("tool-placeholder")
       ModelStatus.track.tool("tool-placeholder")
       ModelStatus.track.end("tool-placeholder", "success")

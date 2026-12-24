@@ -22,9 +22,16 @@ import {
 import { Event, type ModelStatus } from "./schema"
 import { ModelStatusClassify } from "./classify"
 import { Redact } from "./redact"
-import type { ReasonCode, RequestKind } from "./reason"
+import { DEFINITIVE_ACCOUNT_REASONS, DEFINITIVE_MODEL_REASONS, type ReasonCode, type RequestKind } from "./reason"
 
 const log = Log.create({ service: "model-status" })
+
+/** Deterministic faults that first-token evidence must never mask. */
+const FIRST_TOKEN_BLOCKING_REASONS = new Set<ReasonCode>([
+  ...DEFINITIVE_ACCOUNT_REASONS,
+  ...DEFINITIVE_MODEL_REASONS,
+  "MODEL_NOT_LISTED",
+])
 
 export interface ModelRef {
   providerID: string
@@ -603,19 +610,20 @@ function applyHealth(
   options?: { publish?: boolean; realInferenceSuccess?: boolean },
 ): boolean {
   if (next.generation < (state.minimumGeneration ?? 0)) return false
-  const verification = state.inferenceSuccess.get(modelKey)
-  if (
-    verification !== undefined &&
-    inferenceVerificationValid(state, modelKey) &&
-    verification.generation !== undefined &&
-    next.generation < verification.generation
-  )
-    return false
   const previous = state.health.get(modelKey)
   // A real inference success that lands after an earlier-starting provider probe
   // still wins: the probe only proved reachability, the real call proved the model works.
   const supersedesProbe =
     options?.realInferenceSuccess === true && previous?.origin === "probe" && previous.generation > next.generation
+  const verification = state.inferenceSuccess.get(modelKey)
+  if (
+    verification !== undefined &&
+    inferenceVerificationValid(state, modelKey) &&
+    verification.generation !== undefined &&
+    next.generation < verification.generation &&
+    !supersedesProbe
+  )
+    return false
   if (previous && next.generation < previous.generation && !supersedesProbe) return false
   // 所有写入方都补上单调时间戳：过期判断不能依赖系统时间。
   state.health.set(modelKey, {
@@ -782,6 +790,16 @@ export function recordInferenceTimeout(
     return current.inferenceFailures.get(modelKey)
   }
   const generation = entry?.observationGeneration
+  const currentHealth = current.health.get(modelKey)
+  if (
+    entry !== undefined &&
+    generation !== undefined &&
+    currentHealth !== undefined &&
+    currentHealth.generation > generation
+  ) {
+    // An older request's timeout cannot overwrite a newer health observation.
+    return current.inferenceFailures.get(modelKey)
+  }
   const evidence = current.inferenceSuccess.get(modelKey)
   if (
     evidence !== undefined &&
@@ -872,7 +890,9 @@ export function releaseInferenceRequest(requestID: string): void {
 }
 
 /** First valid model output: establish verification evidence without claiming the whole request succeeded. */
-function recordInferenceVerification(state: State, modelKey: string, generation?: number): boolean {
+function recordInferenceVerification(state: State, entry: TrackedRequest): boolean {
+  const modelKey = entry.modelKey
+  const generation = entry.observationGeneration
   const nowMono = performance.now()
   const existing = state.inferenceSuccess.get(modelKey)
   if (
@@ -883,12 +903,52 @@ function recordInferenceVerification(state: State, modelKey: string, generation?
     existing.generation > generation
   )
     return false
-  state.inferenceSuccess.set(modelKey, { atMono: nowMono, generation })
+
   const health = state.health.get(modelKey)
-  if (health?.status === "healthy" && health.source !== "inference") {
-    state.health.set(modelKey, { ...health, source: "inference" })
+  if (health !== undefined && generation !== undefined && health.generation > generation) {
+    // A late first token from an older request must not rewrite a newer health observation
+    // (probe, failure, or success). Full request success keeps its own probe-supersede rule.
+    return false
   }
-  recompute(state, [modelKey])
+
+  state.inferenceSuccess.set(modelKey, { atMono: nowMono, generation })
+
+  // Historical real-timeout records older than this primary request should not mask
+  // current real output. Newer/concurrent timeout records still take precedence.
+  const failure = state.inferenceFailures.get(modelKey)
+  if (
+    failure !== undefined &&
+    entry.kind === "primary" &&
+    entry.inferenceSeqAtStart !== undefined &&
+    failure.lastFailureSeq <= entry.inferenceSeqAtStart
+  ) {
+    state.inferenceFailures.delete(modelKey)
+    log.info("model-inference-recovered", {
+      requestID: entry.requestID,
+      providerId: entry.providerID,
+      modelId: entry.modelID,
+      source: "first-token",
+    })
+  }
+
+  const blocking = health?.errorCode !== undefined && FIRST_TOKEN_BLOCKING_REASONS.has(health.errorCode)
+  const promotable = health === undefined || health.status === "healthy" || (health.status === "unknown" && !blocking)
+  let applied = false
+  if (promotable && generation !== undefined) {
+    applied = applyHealth(
+      state,
+      modelKey,
+      {
+        ...healthBase(state, modelKey, Date.now(), generation),
+        status: "healthy",
+        source: "inference",
+        consecutiveFailures: health?.consecutiveFailures ?? 0,
+        ...(health?.latencyMs !== undefined ? { latencyMs: health.latencyMs } : {}),
+      },
+      { publish: true },
+    )
+  }
+  if (!applied) recompute(state, [modelKey])
   return true
 }
 
@@ -1007,7 +1067,7 @@ export const track = {
     const entry = clientTracker.get(requestID)
     if (!entry) return
     if ((entry.healthGeneration ?? 0) < (current.minimumGeneration ?? 0)) return
-    recordInferenceVerification(current, entry.modelKey, entry.observationGeneration)
+    recordInferenceVerification(current, entry)
   },
   /** A retry was scheduled by the caller (processor level). */
   retrying(requestID: string, attempt?: number, ctx?: InstanceContext): void {
