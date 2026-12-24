@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { PermissionRequest, Session } from "@opencode-ai/sdk/v2/client"
 import { base64Encode } from "@opencode-ai/core/util/encode"
-import { autoRespondsPermission, isDirectoryAutoAccepting } from "./permission-auto-respond"
+import { autoRespondsPermission, isDirectoryAutoAccepting, permissionDecision } from "./permission-auto-respond"
 
 const session = (input: { id: string; parentID?: string }) =>
   ({
@@ -15,6 +15,25 @@ const permission = (sessionID: string) =>
   }) as Pick<PermissionRequest, "sessionID">
 
 describe("autoRespondsPermission", () => {
+  test("waits for missing ancestors before considering directory approval", () => {
+    const directory = "/repo"
+    const prefs = { [`${base64Encode(directory)}/*`]: true, root: false }
+    const sessions = [session({ id: "child", parentID: "middle" })]
+    const request = permission("child")
+    expect(permissionDecision(prefs, sessions, request, directory)).toEqual({ missing: "middle" })
+    expect(autoRespondsPermission(prefs, sessions, request, directory)).toBe(false)
+    sessions.push(session({ id: "middle", parentID: "root" }))
+    expect(permissionDecision(prefs, sessions, request, directory)).toBe(false)
+  })
+
+  test("does not apply directory approval to unknown or cyclic sessions", () => {
+    const directory = "/repo"
+    const prefs = { [`${base64Encode(directory)}/*`]: true }
+    const request = permission("child")
+    expect(autoRespondsPermission(prefs, [], request, directory)).toBe(false)
+    expect(autoRespondsPermission(prefs, [session({ id: "child", parentID: "child" })], request, directory)).toBe(false)
+  })
+
   test("uses a parent session's directory-scoped auto-accept", () => {
     const directory = "/tmp/project"
     const sessions = [session({ id: "root" }), session({ id: "child", parentID: "root" })]
@@ -40,11 +59,12 @@ describe("autoRespondsPermission", () => {
     expect(autoRespondsPermission(autoAccept, sessions, permission("child"), "/tmp/project")).toBe(false)
   })
 
-  test("inherits a parent session's false override", () => {
+  test("inherits a parent session's false override before the directory default", () => {
     const directory = "/tmp/project"
     const sessions = [session({ id: "root" }), session({ id: "child", parentID: "root" })]
     const autoAccept = {
       [`${base64Encode(directory)}/root`]: false,
+      [`${base64Encode(directory)}/*`]: true,
     }
 
     expect(autoRespondsPermission(autoAccept, sessions, permission("child"), directory)).toBe(false)

@@ -1,0 +1,78 @@
+import { Select } from "@opencode-ai/ui/select"
+import { createApprovalDraft } from "./permission-approval-draft"
+import { useLanguage } from "@/context/language"
+import { usePermission } from "@/context/permission"
+import { useSDK } from "@/context/sdk"
+import askIcon from "@/pages/_shell/icons/permission-ask.png"
+import autoIcon from "@/pages/_shell/icons/permission-auto.png"
+import selectedIcon from "@/pages/_shell/icons/permission-selected.png"
+import "./permission-approval-select.css"
+
+type ApprovalMode = "ask" | "auto"
+const modes: ApprovalMode[] = ["ask", "auto"]
+
+export function createPermissionApprovalDraft(worktree?: () => string | undefined) {
+  const sdk = useSDK()
+  const permission = usePermission()
+  return createApprovalDraft(() => sdk.directory, permission.isAutoAcceptingDirectory, worktree)
+}
+
+export function PermissionApprovalSelect(props: {
+  sessionID?: string
+  draft: ReturnType<typeof createPermissionApprovalDraft>
+  disabled?: boolean
+  onSelect?: () => void
+}) {
+  const language = useLanguage()
+  const permission = usePermission()
+  const sdk = useSDK()
+  const label = (mode: ApprovalMode) =>
+    language.t(mode === "auto" ? "prompt.approval.auto" : "prompt.approval.ask")
+  const accepting = () =>
+    props.sessionID
+      ? permission.isAutoAccepting(props.sessionID, sdk.directory)
+      : props.draft.accepting
+  const select = (mode: ApprovalMode | undefined) => {
+    const directory = sdk.directory
+    if (props.disabled || !mode || !directory || (mode === "auto") === accepting()) return
+
+    if (!props.sessionID) props.draft.set(mode === "auto")
+    if (props.sessionID && mode === "auto") permission.enableAutoAccept(props.sessionID, directory)
+    if (props.sessionID && mode === "ask") permission.disableAutoAccept(props.sessionID, directory)
+    props.onSelect?.()
+  }
+
+  return (
+    <Select
+      options={modes}
+      current={accepting() ? "auto" : "ask"}
+      label={label}
+      onSelect={select}
+      disabled={props.disabled || !sdk.directory || !permission.ready()}
+      size="normal"
+      variant="ghost"
+      class="min-w-0"
+      valueClass="truncate"
+      contentClass="prompt-approval-menu"
+      itemIndicator={() => <img src={selectedIcon} width="16" height="16" alt="" />}
+      placement="top-start"
+      triggerProps={{
+        "data-action": "prompt-permission-approval",
+        "data-compact-label": language.t("prompt.approval.compact"),
+        "aria-label": language.t("prompt.approval.label"),
+      }}
+    >
+      {(mode) => (
+        <span class="prompt-approval-option">
+          <img src={mode === "auto" ? autoIcon : askIcon} width="16" height="16" alt="" />
+          <span>
+            <span class="prompt-approval-option-title">{label(mode ?? "ask")}</span>
+            <span class="prompt-approval-option-description">
+              {language.t(mode === "auto" ? "prompt.approval.auto.description" : "prompt.approval.ask.description")}
+            </span>
+          </span>
+        </span>
+      )}
+    </Select>
+  )
+}

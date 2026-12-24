@@ -134,6 +134,12 @@ export const dict = {
   "command.prompt.mode.normal": "Prompt",
 
   "command.permissions.autoaccept.enable": "自动接受权限",
+  "prompt.approval.label": "权限批准",
+  "prompt.approval.compact": "权限",
+  "prompt.approval.ask": "请求批准",
+  "prompt.approval.ask.description": "操作需要权限时，先询问再继续",
+  "prompt.approval.auto": "帮我批准",
+  "prompt.approval.auto.description": "自动接受权限请求",
   "command.permissions.autoaccept.disable": "停止自动接受权限",
 
   "command.workspace.toggle": "切换工作区",

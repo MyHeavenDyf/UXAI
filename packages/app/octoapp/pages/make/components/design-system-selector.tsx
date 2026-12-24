@@ -23,13 +23,13 @@ export function DesignSystemSelector(props: {
       when={!props.displayOnly}
       fallback={
         <span
-          class="flex items-center gap-1.5 min-w-0 min-h-[1lh] max-w-[180px] overflow-hidden bg-[#f3f3f3] px-3 py-1.5 rounded-full text-[13px] text-gray-800 font-medium cursor-not-allowed opacity-50"
+          class="design-system-trigger flex items-center gap-1.5 min-w-0 min-h-[1lh] max-w-[180px] overflow-hidden bg-[#f3f3f3] px-3 py-1.5 rounded-full text-[13px] text-gray-800 font-medium cursor-not-allowed opacity-50"
           aria-disabled="true"
           title={props.selected ?? DESIGN_SYSTEM_NONE}
         >
           <IconPaintPalette size={16} />
           <Show when={props.selected}>
-            {(label) => <span class="truncate">{label()}</span>}
+            {(label) => <span class="design-system-trigger-detail truncate">{label()}</span>}
           </Show>
         </span>
       }
@@ -38,17 +38,18 @@ export function DesignSystemSelector(props: {
         <Kobalte.Trigger
           as="button"
           type="button"
-          class={`${MODEL_TRIGGER_BASE_CLASS} overflow-hidden focus-visible:outline-none max-w-[180px]`}
+          class={`design-system-trigger ${MODEL_TRIGGER_BASE_CLASS} overflow-hidden focus-visible:outline-none max-w-[180px]`}
           data-action="prompt-design-system"
+          aria-label={props.selected ?? DESIGN_SYSTEM_NONE}
           title={props.selected ?? DESIGN_SYSTEM_NONE}
         >
           <IconPaintPalette size={16} />
           <Show when={props.selected}>
-            {(label) => <span class="truncate">{label()}</span>}
+            {(label) => <span class="design-system-trigger-detail truncate">{label()}</span>}
           </Show>
           <Icon
             name="chevron-down"
-            class="size-3.5 shrink-0 transition-transform duration-150 group-aria-[expanded=true]:-rotate-180"
+            class="design-system-trigger-detail size-3.5 shrink-0 transition-transform duration-150 group-aria-[expanded=true]:-rotate-180"
             style="color: #000"
           />
         </Kobalte.Trigger>

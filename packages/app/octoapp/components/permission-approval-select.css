@@ -1,0 +1,102 @@
+.prompt-approval-toolbar {
+  container: prompt-approval-toolbar / inline-size;
+}
+
+[data-component="select"] [data-action="prompt-permission-approval"] {
+  height: 32px;
+  padding-inline: 12px;
+  gap: 2px;
+  border-radius: 999px;
+  background-color: rgb(44 46 52 / 5%);
+  color: rgb(0 0 0 / 90%);
+  font-family: "HarmonyOS Sans SC", var(--font-family-sans, system-ui), sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+
+  [data-slot="select-select-trigger-icon"] {
+    color: rgb(0 0 0 / 60%);
+  }
+
+  &:hover:not(:disabled),
+  &[data-expanded] {
+    background-color: rgb(44 46 52 / 10%);
+  }
+}
+
+@container prompt-approval-toolbar (max-width: 480px) {
+  [data-component="select"] [data-action="prompt-permission-approval"] {
+    flex-shrink: 0;
+    white-space: nowrap;
+
+    &::before {
+      content: attr(data-compact-label);
+    }
+
+    [data-slot="select-select-trigger-value"],
+    [data-slot="select-select-trigger-icon"] {
+      display: none;
+    }
+  }
+}
+
+[data-component="select-content"].prompt-approval-menu {
+  width: min(382px, calc(100vw - 16px));
+  max-width: none;
+  padding: 8px;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 16%);
+
+  [data-slot="select-select-content-list"] {
+    white-space: normal;
+
+    > *:not([role="presentation"]) + *:not([role="presentation"]) {
+      margin-top: 4px;
+    }
+  }
+
+  [data-slot="select-select-item"] {
+    min-height: 56px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    color: #191919;
+    font: 400 14px / 22px "HarmonyOS Sans SC", var(--font-family-sans, system-ui), sans-serif;
+
+    &[data-highlighted]:not(:focus-visible) {
+      background: transparent;
+    }
+
+    &:hover:not([data-disabled]),
+    &:focus-visible {
+      background: rgb(44 46 52 / 5%);
+    }
+
+    &[data-selected] .prompt-approval-option-title {
+      font-weight: 500;
+    }
+
+    [data-slot="select-select-item-indicator"] {
+      flex-shrink: 0;
+    }
+  }
+}
+
+.prompt-approval-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  > :first-child {
+    flex-shrink: 0;
+  }
+}
+
+.prompt-approval-option-title,
+.prompt-approval-option-description {
+  display: block;
+}
+
+.prompt-approval-option-description {
+  color: #777;
+}

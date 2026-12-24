@@ -5,6 +5,7 @@ import type { PermissionRequest } from "@opencode-ai/sdk/v2/client"
 import { Persist, persisted } from "@/utils/persist"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "./global-sync"
+import { mergeSession } from "./global-sync/bootstrap"
 import { useParams } from "@solidjs/router"
 import { decode64 } from "@/utils/base64"
 import {
@@ -12,6 +13,7 @@ import {
   directoryAcceptKey,
   isDirectoryAutoAccepting,
   autoRespondsPermission,
+  permissionDecision,
 } from "./permission-auto-respond"
 
 type PermissionRespondFn = (input: {
@@ -152,6 +154,29 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       return autoRespondsPermission(store.autoAccept, session, permission, directory)
     }
 
+    const loading = new Map<string, Promise<void>>()
+    async function respondIfAllowed(perm: PermissionRequest, directory: string) {
+      const [child, update] = globalSync.child(directory, { bootstrap: false })
+      const requested = new Set<string>()
+      while (!responded.has(perm.id)) {
+        const decision = permissionDecision(store.autoAccept, child.session, perm, directory)
+        if (decision === true) return respondOnce(perm, directory)
+        if (!decision || requested.has(decision.missing)) return
+        const id = decision.missing
+        requested.add(id)
+        const key = acceptKey(id, directory)
+        const pending = loading.get(key) ?? globalSDK.client.session
+          .get({ directory, sessionID: id })
+          .then(({ data }) => {
+            if (data?.id === id && !child.session.some((item) => item.id === id)) mergeSession(update, data)
+          })
+          .catch(() => undefined)
+          .finally(() => loading.delete(key))
+        loading.set(key, pending)
+        await pending
+      }
+    }
+
     function bumpEnableVersion(sessionID: string, directory?: string) {
       const key = acceptKey(sessionID, directory)
       const next = (enableVersion.get(key) ?? 0) + 1
@@ -163,10 +188,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       const event = e.details
       if (event?.type !== "permission.asked") return
 
-      const perm = event.properties
-      if (!shouldAutoRespond(perm, e.name)) return
-
-      respondOnce(perm, e.name)
+      void respondIfAllowed(event.properties, e.name)
     })
     onCleanup(unsubscribe)
 
@@ -177,8 +199,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       globalSync.onPermissionsLoaded((directory, permissions) => {
         for (const perm of permissions) {
           if (!perm?.id || !perm.sessionID) continue
-          if (!shouldAutoRespond(perm, directory)) continue
-          respondOnce(perm, directory)
+          void respondIfAllowed(perm, directory)
         }
       }),
     )
@@ -197,8 +218,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
           if (!isAutoAcceptingDirectory(directory)) return
           for (const perm of x.data ?? []) {
             if (!perm?.id) continue
-            if (!shouldAutoRespond(perm, directory)) continue
-            respondOnce(perm, directory)
+            void respondIfAllowed(perm, directory)
           }
         })
         .catch(() => undefined)
@@ -230,8 +250,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
           if (!isAutoAccepting(sessionID, directory)) return
           for (const perm of x.data ?? []) {
             if (!perm?.id) continue
-            if (!shouldAutoRespond(perm, directory)) continue
-            respondOnce(perm, directory)
+            void respondIfAllowed(perm, directory)
           }
         })
         .catch(() => undefined)

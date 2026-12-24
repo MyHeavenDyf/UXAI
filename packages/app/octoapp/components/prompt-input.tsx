@@ -28,11 +28,11 @@ import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Select } from "@opencode-ai/ui/select"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { ModelSelectorPopover } from "@/components/dialog-select-model"
+import { createPermissionApprovalDraft, PermissionApprovalSelect } from "@/components/permission-approval-select"
 import { DialogSelectModelUnpaid } from "@/components/dialog-select-model-unpaid"
 import { useProviders } from "@/hooks/use-providers"
 import { useCommand } from "@/context/command"
 import { Persist, persisted } from "@/utils/persist"
-import { usePermission } from "@/context/permission"
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { useSessionLayout } from "@/pages/session/session-layout"
@@ -118,7 +118,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const dialog = useDialog()
   const providers = useProviders()
   const command = useCommand()
-  const permission = usePermission()
+  const approvalDraft = createPermissionApprovalDraft(() => props.newSessionWorktree)
   const language = useLanguage()
   const platform = usePlatform()
   const { params, tabs, view } = useSessionLayout()
@@ -1118,17 +1118,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const variants = createMemo(() =>
     getReasoningOptions(local.model.variant.list()).flatMap((option) => option.variant ? [option.variant] : []),
   )
-  const accepting = createMemo(() => {
-    const id = params.id
-    if (!id) return permission.isAutoAcceptingDirectory(sdk.directory)
-    return permission.isAutoAccepting(id, sdk.directory)
-  })
-
-  const { abort, handleSubmit } = createPromptSubmit({
+  const { abort, handleSubmit, creatingSession } = createPromptSubmit({
     info,
     imageAttachments,
     commentCount,
-    autoAccept: () => accepting(),
+    autoAccept: () => approvalDraft.value,
+    onSessionCreated: () => approvalDraft.set(undefined),
     mode: () => store.mode,
     working,
     editor: () => editorRef,
@@ -1470,7 +1465,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
         </div>
         <Show when={store.mode === "normal" || store.mode === "shell"}>
-          <div class="flex items-center gap-2 min-w-0 mt-auto">
+          <div class="prompt-approval-toolbar flex items-center gap-2 min-w-0 mt-auto">
           <input
             ref={fileInputRef}
             type="file"
@@ -1648,6 +1643,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     </div>
                   </Show>
                 </Show>
+              </Show>
+              <Show when={store.mode === "normal"}>
+                <PermissionApprovalSelect
+                  sessionID={params.id}
+                  draft={approvalDraft}
+                  disabled={props.disabled || creatingSession()}
+                  onSelect={restoreFocus}
+                />
               </Show>
             </div>
           </div>

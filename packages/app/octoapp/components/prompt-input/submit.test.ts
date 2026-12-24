@@ -7,6 +7,7 @@ let sendFollowupDraft: typeof import("./submit").sendFollowupDraft
 const createdClients: string[] = []
 const createdSessions: string[] = []
 const enabledAutoAccept: Array<{ sessionID: string; directory: string }> = []
+const disabledAutoAccept: Array<{ sessionID: string; directory: string }> = []
 const optimistic: Array<{
   directory?: string
   sessionID?: string
@@ -123,6 +124,9 @@ beforeAll(async () => {
       enableAutoAccept(sessionID: string, directory: string) {
         enabledAutoAccept.push({ sessionID, directory })
       },
+      disableAutoAccept(sessionID: string, directory: string) {
+        disabledAutoAccept.push({ sessionID, directory })
+      },
     }),
   }))
 
@@ -229,6 +233,7 @@ beforeEach(() => {
   createdClients.length = 0
   createdSessions.length = 0
   enabledAutoAccept.length = 0
+  disabledAutoAccept.length = 0
   optimistic.length = 0
   optimisticSeeded.length = 0
   promoted.length = 0
@@ -269,7 +274,11 @@ describe("prompt submit worktree selection", () => {
 
     const event = { preventDefault: () => undefined } as unknown as Event
 
+    const first = submit.handleSubmit(event)
+    expect(submit.creatingSession()).toBe(true)
     await submit.handleSubmit(event)
+    await first
+    expect(submit.creatingSession()).toBe(false)
     selected = "/repo/worktree-b"
     await submit.handleSubmit(event)
 
@@ -284,12 +293,12 @@ describe("prompt submit worktree selection", () => {
     expect(syncedDirectories).toEqual(["/repo/worktree-a", "/repo/worktree-a", "/repo/worktree-b", "/repo/worktree-b"])
   })
 
-  test("applies auto-accept to newly created sessions", async () => {
+  test.each([true, false, undefined])("applies the draft approval choice %s only to the new session", async (choice) => {
     const submit = createPromptSubmit({
       info: () => undefined,
       imageAttachments: () => [],
       commentCount: () => 0,
-      autoAccept: () => true,
+      autoAccept: () => choice,
       mode: () => "shell",
       working: () => false,
       editor: () => undefined,
@@ -308,7 +317,9 @@ describe("prompt submit worktree selection", () => {
 
     await submit.handleSubmit(event)
 
-    expect(enabledAutoAccept).toEqual([{ sessionID: "session-1", directory: "/repo/worktree-a" }])
+    const created = { sessionID: "session-1", directory: "/repo/worktree-a" }
+    expect(enabledAutoAccept).toEqual(choice === true ? [created] : [])
+    expect(disabledAutoAccept).toEqual(choice === false ? [created] : [])
   })
 
   test("includes the selected variant on optimistic prompts", async () => {

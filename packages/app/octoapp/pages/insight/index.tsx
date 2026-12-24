@@ -45,6 +45,8 @@ import { syncSessionModel } from "@/pages/session/session-model-helpers"
 import { useLanguage } from "@/context/language"
 import { useProviders } from "@/hooks/use-providers"
 import { MODEL_TRIGGER_BASE_CLASS, ModelSelectorPopover, ModelTriggerLabel } from "@/components/dialog-select-model"
+import { createPermissionApprovalDraft, PermissionApprovalSelect } from "@/components/permission-approval-select"
+import { usePermission } from "@/context/permission"
 import { MakeModelRiskDialog } from "@/pages/make/make-model-risk-dialog"
 import { ComplianceNotice } from "@/components/compliance-notice"
 import { useUploadRiskGate } from "@/components/upload-risk-gate"
@@ -261,6 +263,9 @@ function InsightContent() {
   const routeParams = useParams<{ id?: string }>()
   const navigate = useNavigate()
   const sdk = useSDK()
+  const permission = usePermission()
+  const approvalDraft = createPermissionApprovalDraft()
+  const [creatingSession, setCreatingSession] = createSignal(false)
   const sync = useSync()
   const routeSession = createMemo(() => (routeParams.id ? sync.session.get(routeParams.id) : undefined))
   const isChildSession = createMemo(() => !!routeSession()?.parentID)
@@ -1454,6 +1459,8 @@ function InsightContent() {
   async function createAndNavigate(): Promise<string | undefined> {
     const dir = projectDir()
     if (!dir) return
+    const autoAccept = approvalDraft.value
+    setCreatingSession(true)
     try {
       // 单飞 key 与侧栏「新建对话」一致:双击/跨入口并发只创建一次
       const result = await createSessionSingleFlight(`insight:${dir}`, () =>
@@ -1472,6 +1479,9 @@ function InsightContent() {
             if (!match.found) draft.splice(match.index, 0, session)
           }),
         )
+        if (autoAccept === true) permission.enableAutoAccept(session.id, dir)
+        if (autoAccept === false) permission.disableAutoAccept(session.id, dir)
+        approvalDraft.set(undefined)
         local.session.promote(dir, session.id)
 
         // Auto-assign to pending group (from "新建对话" in group context menu)
@@ -1494,6 +1504,8 @@ function InsightContent() {
         title: "新建会话失败",
         description: errorDescription(err),
       })
+    } finally {
+      setCreatingSession(false)
     }
     return undefined
   }
@@ -2001,6 +2013,7 @@ function InsightContent() {
   }
 
   async function handleSubmit(trigger: "button" | "enter" = "button") {
+    if (creatingSession()) return
     const text = prompt().trim()
     const chipSel = mcpSelection()
     // SPEC-INS-023 @ 引用:发送前拆桶(技能 / 文件),清空选择;可见文本保持 @名 原样(text 已含,不额外处理)。
@@ -2956,7 +2969,7 @@ function InsightContent() {
                         onPaste={handlePaste}
                       />
 
-                      <div class="flex items-center gap-2 px-4 pb-4 relative z-10">
+                      <div class="prompt-approval-toolbar flex items-center gap-2 px-4 pb-4 relative z-10">
                         <Show when={!voice.recording()}>
                           <input
                             ref={fileInputRef!}
@@ -2984,6 +2997,7 @@ function InsightContent() {
                                 synthetic 占位图标,跟 UXAI chat 一致(屏蔽 icon 只显示模型名)。 */}
                             <ModelTriggerLabel model={local.model} />
                           </ModelSelectorPopover>
+                          <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} disabled={creatingSession()} />
                         </Show>
                         <VoiceWave input={voice} />
 
@@ -3207,7 +3221,7 @@ function InsightContent() {
                     onPaste={handlePaste}
                   />
 
-                   <div class="flex items-center gap-2 px-4 pb-4 relative z-10">
+                   <div class="prompt-approval-toolbar flex items-center gap-2 px-4 pb-4 relative z-10">
                      <Show when={!voice.recording()}>
                        <input
                          ref={fileInputRef!}
@@ -3235,6 +3249,7 @@ function InsightContent() {
                              synthetic 占位图标,跟 UXAI chat 一致(屏蔽 icon 只显示模型名)。 */}
                          <ModelTriggerLabel model={local.model} />
                        </ModelSelectorPopover>
+                       <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} disabled={creatingSession()} />
                      </Show>
                      <VoiceWave input={voice} />
 

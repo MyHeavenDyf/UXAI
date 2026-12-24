@@ -145,6 +145,7 @@ import { createSnapshotStore } from "./utils/snapshot-store"
 import { createBgCompareGuard } from "./utils/bg-compare-guard"
 import { VersionPanel } from "./components/result-viewer/version-panel"
 import { MODEL_TRIGGER_BASE_CLASS, ModelSelectorPopover, ModelTriggerLabel } from "@/components/dialog-select-model"
+import { createPermissionApprovalDraft, PermissionApprovalSelect } from "@/components/permission-approval-select"
 import { MakeModelRiskDialog } from "./make-model-risk-dialog"
 import { ComplianceNotice } from "@/components/compliance-notice"
 import { DesignSystemSelector, DESIGN_SYSTEM_NONE } from "./components/design-system-selector"
@@ -301,6 +302,7 @@ function MakeContent() {
   const sdk = useSDK()
   const providers = useProviders()
   const permission = usePermission()
+  const approvalDraft = createPermissionApprovalDraft()
   const removeSession = useSessionDelete()
 
   // Register Make slash commands
@@ -5721,6 +5723,7 @@ const sessionMessagesLoaded = createMemo(() => {
           showOctoToast({ title: "发送失败", description: "项目目录未就绪，请重新选择项目目录", variant: "error" })
           return
         }
+        const autoAccept = approvalDraft.value
         const result = await sdk.client.session.create({ directory: dir, agent: "octo_make" })
         const session = result.data as Session | undefined
         if (!session) {
@@ -5728,6 +5731,10 @@ const sessionMessagesLoaded = createMemo(() => {
           showOctoToast({ title: "发送失败", description: "创建会话失败，请稍后重试", variant: "error" })
           return
         }
+
+        if (autoAccept === true) permission.enableAutoAccept(session.id, dir)
+        if (autoAccept === false) permission.disableAutoAccept(session.id, dir)
+        approvalDraft.set(undefined)
 
         // 新建对话并发送首条消息：重置中/右分栏比例为默认 0.5
         ml.setCRatio(MAKE_CRATIO_DEFAULT)
@@ -7941,7 +7948,7 @@ onPreview={(url) => {
                         onFileMentionInsert={(sel) => void compressMentionImageIfNeeded(sel)}
                       />
                     </div>
-                    <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
+                    <div class="prompt-approval-toolbar flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
                       <div class="flex items-center gap-1 min-w-0">
                         <Show when={!voice.recording()}>
                           <span class="hidden">
@@ -8039,6 +8046,7 @@ onPreview={(url) => {
                                 tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none" }) })
                               }}
                              />
+                           <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} disabled={sending() && !params.id} />
                          </Show>
                       </div>
                          <VoiceWave input={voice} />
@@ -8410,7 +8418,7 @@ onPreview={(url) => {
                        onUpdateMentionPath={handleAddonUpdateMentionPath}
                        onFileMentionInsert={(sel) => void compressMentionImageIfNeeded(sel)}
                     />
-                   <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
+                   <div class="prompt-approval-toolbar flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
                         <div class="flex items-center gap-1 min-w-0">
                         <Show when={!voice.recording()}>
                          <span class="hidden">
@@ -8506,6 +8514,7 @@ onPreview={(url) => {
                             tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none", scope: "session" }) })
                           }}
                          />
+                        <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} disabled={sending() && !params.id} />
                         </Show>
                          </div>
                          <VoiceWave input={voice} />
