@@ -6,9 +6,10 @@ import { useGlobalSync } from "@/context/global-sync"
 import { useServer } from "@/context/server"
 import { useSettings } from "@/context/settings"
 import { tracker } from "@/utils/tracker"
-import { assistantRunningAccount, assistantSend, currentAccount, isAssistantServiceRunning, mapCtxAgent, readAssistantPhase, startAssistantService, stopAssistantService, type AssistantPhaseSignal } from "@/utils/personal-assistant"
+import { assistantRunningAccount, assistantSend, currentAccount, isAssistantServiceRunning, isMakeCtxAgent, mapCtxAgent, readAssistantPhase, startAssistantService, stopAssistantService, type AssistantPhaseSignal } from "@/utils/personal-assistant"
 import { sessionQuestionRequest } from "@/pages/session/composer/session-request-tree"
 import { parseQuestionAnswers } from "./utils/question-bridge"
+import { collectChildConclusions, type TurnMessageLike } from "./utils/turn-children"
 import { getSessionModel } from "./utils/make-model-bridge"
 import { isMakeContentMounted, markPendingAddressSession } from "./utils/make-mount-bridge"
 import { extractReplyText, isTurnAborted, type ReplyMessageLike, type ReplyPartLike } from "./utils/reply-text"
@@ -136,7 +137,8 @@ export function PersonalAssistantRunner() {
       return
     }
   
-    const isMakeCtxAgent = agent === "octo_make" || agent === "octo_design"
+    // 入站分发判定:Make 域 ctx.agent(出站统一映射为 "Design";旧帧兼容 octo_make/octo_design)
+    const makeCtxAgent = isMakeCtxAgent(agent)
     const trackDispatch = (branch: "session" | "create" | "dropped", hasModel = false) =>
       tracker.interaction({
         module: "design",
@@ -164,7 +166,7 @@ export function PersonalAssistantRunner() {
             ...(model.autoCandidates !== undefined ? { autoCandidates: model.autoCandidates } : {}),
           }
         : {}
-    if (isMakeCtxAgent && sessionId) {
+    if (makeCtxAgent && sessionId) {
       const model = getSessionModel(sessionId)
       trackDispatch("session", !!model)
       client.session
@@ -199,7 +201,7 @@ export function PersonalAssistantRunner() {
       return
     }
     trackDispatch("dropped")
-    console.warn("[assistant] 下行消息 agent 非 Make 域（octo_make/octo_design），丢弃", { agent, sessionId })
+    console.warn("[assistant] 下行消息 agent 非 Make 域（Design/octo_make/octo_design），丢弃", { agent, sessionId })
   }
 
   const pushReplyWhileUnmounted = async (sessionID: string, directory: string) => {
@@ -237,25 +239,35 @@ export function PersonalAssistantRunner() {
     if (messages.length === 0) return
     if (isTurnAborted(messages)) return
     const prose = extractReplyText(messages, partsOf)
-    if (!prose) return
+    // 子代理结论(store-only:后台生成期间 SSE 实时写入;重启后缺失的后代跳过——
+    // 降级不阻塞主文本)
+    const children = collectChildConclusions({
+      sessions: store.session,
+      messagesOf: (sid) => (sid === sessionID ? messages : (store.message[sid] as TurnMessageLike[] | undefined)),
+      partsOf,
+      mainSessionID: sessionID,
+    })
+    if (!prose && children.conclusions.length === 0) return
     const selection = server.projects.lastSelection()
-    const sent = assistantSend(
-      {
-        sessionId: sessionID,
-        sessionTitle: sessionTitle(info.title) ?? "New session",
-        agent: mapCtxAgent(info.agent),
-        project: selection?.product?.name ?? "",
-        version: selection?.version?.name ?? "",
-        folder: directory,
-      },
-      prose,
-    )
-    if (sent.accepted) {
+    const ctx = {
+      sessionId: sessionID,
+      sessionTitle: sessionTitle(info.title) ?? "New session",
+      agent: mapCtxAgent(info.agent),
+      project: selection?.product?.name ?? "",
+      version: selection?.version?.name ?? "",
+      folder: directory,
+    }
+    // 推送序同挂载态:主结论 → 子结论(时序,独立消息,纯文本);无地址(跨页归档休眠,标记待补)
+    let sent = prose ? assistantSend(ctx, prose).accepted : false
+    for (const child of children.conclusions) {
+      sent = assistantSend(ctx, child.text).accepted || sent
+    }
+    if (sent) {
       markPendingAddressSession(sessionID)
       tracker.interaction({
         module: "design",
         name: "assistant-push",
-        extend: JSON.stringify({ sessionId: sessionID, replyLength: prose.length, archiveCount: 0, fallback: true }),
+        extend: JSON.stringify({ sessionId: sessionID, replyLength: prose.length, childCount: children.conclusions.length, archiveCount: 0, fallback: true }),
       })
     }
   }

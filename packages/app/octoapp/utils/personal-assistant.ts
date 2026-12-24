@@ -352,13 +352,19 @@ export function assistantRunningAccount(): string | undefined {
 }
 
 /**
- * 出站 ctx.agent 映射:**octo_make → octo_design**(需求方契约——ctx 示例即
- * octo_design)。仅映射 send 帧的 ctx.agent 字段;session.prompt/create 的 agent
- * 参数(真实会话 agent)不映射。入站分发侧同时接受两者(回声带映射后的
- * octo_design;旧帧/未经映射的直发消息可能仍是 octo_make)。
+ * 出站 ctx.agent 映射:**octo_make / octo_design → "Design"**(需求方契约演进:
+ * 最初示例 octo_design,后改为字面 "Design")。仅映射 send 帧的 ctx.agent 字段;
+ * session.prompt/create 的 agent 参数(真实会话 agent)不映射。入站分发经
+ * isMakeCtxAgent 同时接受 Design 与两个旧值(回声带映射后的 "Design";
+ * 旧帧/未经映射的直发消息可能是 octo_make/octo_design)。
  */
 export function mapCtxAgent(agent: string): string {
-  return agent === "octo_make" ? "octo_design" : agent
+  return agent === "octo_make" || agent === "octo_design" ? "Design" : agent
+}
+
+/** 入站分发判定:Make 域 ctx.agent(回声兼容 Design/octo_make/octo_design 三值) */
+export function isMakeCtxAgent(agent: string): boolean {
+  return agent === "Design" || agent === "octo_make" || agent === "octo_design"
 }
 
 /** 启动个人助手服务（重复调用自动先停旧连接；登录态/开关由调用方判定） */
@@ -461,7 +467,7 @@ export function assistantSubscribe(sessionId: string, onMessage: (message: Assis
 export function assistantGreet(): boolean {
   if (!state.running) return false
   state.outbound.push({
-    ctx: { sessionId: "", sessionTitle: "", agent: "octo_design" },
+    ctx: { sessionId: "", sessionTitle: "", agent: mapCtxAgent("octo_make") },
     text: ASSISTANT_GREETING_TEXT,
     retries: 0,
   })

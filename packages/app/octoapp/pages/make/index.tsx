@@ -186,6 +186,7 @@ import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, 
 import { assistantSend, isAssistantServiceRunning, mapCtxAgent, readAssistantPhase } from "@/utils/personal-assistant"
 import { extractReplyText, isTurnAborted } from "./utils/reply-text"
 import { formatQuestionRequest } from "./utils/question-bridge"
+import { collectChildConclusions, type TurnMessageLike } from "./utils/turn-children"
 import { rememberSessionModel } from "./utils/make-model-bridge"
 import { consumePendingAddressSession, markPendingAddressSession, setMakeContentMounted } from "./utils/make-mount-bridge"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
@@ -3429,6 +3430,24 @@ const sessionMessagesLoaded = createMemo(() => {
     if (messages.length === 0) return
     if (isTurnAborted(messages)) return
     const prose = extractReplyText(messages, (mid) => sync.data.part?.[mid])
+    // 子代理结论收集(需求:主会话推送时把本轮出过结论的子代理的最终文本一并推送):
+    // 后代(parentID 链可达)中最后 assistant completed ≥ 本轮 user 起点 → 本轮子代理。
+    // 两段式:消息缺失的后代补 sync 后重收(与主会话同款兜底)。
+    let children = collectChildConclusions({
+      sessions: sync.data.session,
+      messagesOf: (sid) => sync.data.message?.[sid] as TurnMessageLike[] | undefined,
+      partsOf: (mid) => sync.data.part?.[mid],
+      mainSessionID: eventSessionID,
+    })
+    if (children.missingMessages.length > 0) {
+      await Promise.all(children.missingMessages.map((sid) => sync.session.sync(sid)))
+      children = collectChildConclusions({
+        sessions: sync.data.session,
+        messagesOf: (sid) => sync.data.message?.[sid] as TurnMessageLike[] | undefined,
+        partsOf: (mid) => sync.data.part?.[mid],
+        mainSessionID: eventSessionID,
+      })
+    }
     // 后台会话的产物在 idle 时点补归档（渲染路径只在会话被打开时触发）：
     // 归档追踪在此同步登记，下方 allSettled 等齐后链接随回复一起推送
     await archiveBackgroundArtifacts(eventSessionID)
@@ -3439,7 +3458,7 @@ const sessionMessagesLoaded = createMemo(() => {
     const archivePaths = results.flatMap((r) =>
       r.status === "fulfilled" && r.value.success && r.value.path ? [r.value.path] : [],
     )
-    if (!prose && archivePaths.length === 0) return
+    if (!prose && children.conclusions.length === 0 && archivePaths.length === 0) return
     const selection = projectSelection()
     const ctx = {
       sessionId: eventSessionID,
@@ -3450,7 +3469,11 @@ const sessionMessagesLoaded = createMemo(() => {
       folder: projectDir() ?? "",
     }
 
+    // 推送序(需求方确认):主结论 → 子结论(时序,独立消息,纯文本) → 地址
     let sent = prose ? assistantSend(ctx, prose).accepted : false
+    for (const child of children.conclusions) {
+      sent = assistantSend(ctx, child.text).accepted || sent
+    }
     for (const path of archivePaths) {
       sent = assistantSend(ctx, path).accepted || sent
     }
@@ -3465,6 +3488,7 @@ const sessionMessagesLoaded = createMemo(() => {
         extend: JSON.stringify({
           sessionId: eventSessionID,
           replyLength: prose.length,
+          childCount: children.conclusions.length,
           archiveCount: archivePaths.length,
         }),
       })
