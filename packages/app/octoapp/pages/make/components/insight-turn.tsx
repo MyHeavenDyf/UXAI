@@ -764,7 +764,11 @@ export function InsightTurn(props: {
     resolveErrorPresentation({
       error: assistantError(),
       parts: turnAssistantParts(),
-      active: props.active,
+      // active 抑制只保留给「本轮仍在流式生成」的场景(瞬态错误防闪烁):错误消息的
+      // time.completed 已写 = 本轮已终结,错误是终态——即使会话仍忙(子 agent 运行中/
+      // 自动重试未翻转状态)也要立即显示,否则错误卡片被会话级 busy 掩没,拖到整个
+      // 回复结束才出现。retry 状态由 statusType 独立抑制,恢复语义不受影响。
+      active: props.active && !assistantMsgs().at(-1)?.time?.completed,
       statusType: props.status.type,
       errorTime: errorTime(),
     }),
