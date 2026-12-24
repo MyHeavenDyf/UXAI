@@ -6,6 +6,8 @@ import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useServer } from "@/context/server"
 import { useSettings } from "@/context/settings"
+import { INSIGHT_AGENT } from "@/constants/agent"
+import { createInsightAssistant } from "@/pages/insight/personal-assistant"
 import { tracker } from "@/utils/tracker"
 import { assistantRunningAccount, assistantSend, currentAccount, isAssistantServiceRunning, mapCtxAgent, readAssistantPhase, startAssistantService, stopAssistantService, type AssistantPhaseSignal } from "@/utils/personal-assistant"
 import { sessionQuestionRequest } from "@/pages/session/composer/session-request-tree"
@@ -41,6 +43,7 @@ export function PersonalAssistantRunner() {
   const server = useServer()
   const globalSDK = useGlobalSDK()
   const globalSync = useGlobalSync()
+  const handleInsightMessage = createInsightAssistant(globalSDK, globalSync)
 
   // 登录态（uiplusToken + userInfo.account）非响应式：focus/storage 时 tick 重估
   const [loginTick, setLoginTick] = createSignal(0)
@@ -131,6 +134,10 @@ export function PersonalAssistantRunner() {
     if (!text) return
     const sessionId = typeof ctx.sessionId === "string" ? ctx.sessionId : ""
     const agent = typeof ctx.agent === "string" ? ctx.agent : ""
+    if (agent === INSIGHT_AGENT) {
+      void handleInsightMessage(text, ctx).catch(err => console.warn("[insight] 个人助手回复处理失败", err))
+      return
+    }
     const questionId = typeof ctx.questionId === "string" ? ctx.questionId : ""
     if (questionId) {
       void handleQuestionReply(questionId, sessionId, text)

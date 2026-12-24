@@ -186,6 +186,8 @@ import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage
 import { createReportedSet } from "./utils/track-dedup"
 import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, enqueueArchiveTask, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { assistantSend, isAssistantServiceRunning, mapCtxAgent, readAssistantPhase } from "@/utils/personal-assistant"
+import { assistantRootSession } from "@/utils/assistant-session"
+import { INSIGHT_AGENT } from "@/constants/agent"
 import { extractReplyText, isTurnAborted } from "./utils/reply-text"
 import { formatQuestionRequest } from "./utils/question-bridge"
 import { rememberSessionModel } from "./utils/make-model-bridge"
@@ -1366,9 +1368,9 @@ const sessionMessagesLoaded = createMemo(() => {
         if (paths && paths.size > 0) {
           // 自动归档不受视图切换守卫：后台 session 的 code 模式产物照常归档
           // （与版本基线全局监听同设计动机——切走不丢）
-          for (const path of paths) {
-            handleCodeHtmlArtifactArchive(path, rootSid)
-          }
+          outsideInsight(rootSid, () => {
+            for (const path of paths) handleCodeHtmlArtifactArchive(path, rootSid)
+          })
           // 切走的 session：tab 直接丢弃（基线已记录，不补开）
           if (params.id === rootSid) {
             for (const path of paths) {
@@ -3243,6 +3245,21 @@ const sessionMessagesLoaded = createMemo(() => {
       current = parentID
     }
     return current
+  }
+
+  // 同目录下后台运行的 Insight 会话自行处理归档和提问，避免再以 Design 身份发送。
+  function outsideInsight(sid: string, run: () => void) {
+    if (!isAssistantServiceRunning()) return
+    const root = sync.session.get(archiveRootSid(sid))
+    if (root && !root.parentID) {
+      if (root.agent !== INSIGHT_AGENT) run()
+      return
+    }
+    void assistantRootSession(sid, async (sessionID) =>
+      sync.session.get(sessionID) ?? (await sdk.client.session.get({ sessionID })).data,
+    ).then((session) => {
+      if (session && session.agent !== INSIGHT_AGENT && isAssistantServiceRunning()) run()
+    }).catch((err) => console.warn("[assistant] 无法确认会话归属", err))
   }
 
   /** 会话展示标题*/
@@ -7550,6 +7567,10 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!isAssistantServiceRunning()) return
     if (questionPushReported.has(request.id)) return
     questionPushReported.add(request.id)
+    outsideInsight(request.sessionID, () => pushDesignQuestion(request))
+  }
+
+  function pushDesignQuestion(request: QuestionRequest) {
     const rootSid = archiveRootSid(request.sessionID)
     const sent = assistantSend(
       {
