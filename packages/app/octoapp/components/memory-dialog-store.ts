@@ -203,6 +203,12 @@ export function createMemoryDialog(input: MemoryDialogInput) {
       const data = await input.load(directory, next)
       // 凭证:请求序号与当前目录同时匹配才允许写入(目录切换后到达的旧响应丢弃)
       if (request !== requestSeq || directory !== input.directory()) return
+      // 页位置越界(其他会话删除或清空了记忆):服务端返回空页。收敛到最后一个有数据的页重新取数;
+      // 记忆全部清空时回到第一页。收敛后的位置一定在范围内,所以最多重新取数一次
+      if (data.rows.length === 0 && next.offset >= data.total && next.offset > 0) {
+        const last = (Math.max(1, Math.ceil(data.total / input.pageSize)) - 1) * input.pageSize
+        if (last < next.offset) return refresh({ offset: last })
+      }
       setStore({ rows: data.rows, total: data.total, loadedDirectory: directory, loading: false })
     } catch (err) {
       if (request !== requestSeq || directory !== input.directory()) return

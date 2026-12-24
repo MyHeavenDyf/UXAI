@@ -645,6 +645,40 @@ describe("memory table pagination(服务端分页:每次只取一页,搜索在�
     expect(h.loadCalls.at(-1)?.page).toEqual({ q: "", offset: 10 })
   })
 
+  test("页位置越界(外部删除了记忆):服务端返回空页时,收敛到最后一个有数据的页并重新取数", async () => {
+    const h = harness()
+    void h.dialog.refresh()
+    h.loadCalls[0].deferred.resolve({ rows: [], total: 25 })
+    await flush()
+    void h.dialog.goPage(2)
+    // 其他会话删除了记忆,只剩 12 条:第 3 页(偏移 20)已不存在,服务端返回空页与当前总数
+    h.loadCalls.at(-1)!.deferred.resolve({ rows: [], total: 12 })
+    await flush()
+    // 自动按收敛后的页位置(第 2 页,偏移 10)重新取数
+    expect(h.loadCalls.at(-1)?.page).toEqual({ q: "", offset: 10 })
+    h.loadCalls.at(-1)!.deferred.resolve([row("p2_a"), row("p2_b")])
+    await flush()
+    expect(h.dialog.store.rows.map((item) => item.topic)).toEqual(["p2_a", "p2_b"])
+    expect(h.dialog.store.offset).toBe(10)
+    expect(h.dialog.pages()).toBe(1)
+  })
+
+  test("页位置越界(记忆被全部清空):回到第一页,不重复取数", async () => {
+    const h = harness()
+    void h.dialog.refresh()
+    h.loadCalls[0].deferred.resolve({ rows: [], total: 30 })
+    await flush()
+    void h.dialog.goPage(1)
+    h.loadCalls.at(-1)!.deferred.resolve({ rows: [], total: 0 })
+    await flush()
+    expect(h.loadCalls.at(-1)?.page).toEqual({ q: "", offset: 0 })
+    h.loadCalls.at(-1)!.deferred.resolve([])
+    await flush()
+    expect(h.dialog.store.offset).toBe(0)
+    expect(h.dialog.pages()).toBe(1)
+    expect(h.loadCalls).toHaveLength(3)
+  })
+
   test("目录切换后回到第一页,搜索词保留", async () => {
     const h = harness()
     void h.dialog.search("规则")

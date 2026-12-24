@@ -807,7 +807,7 @@ export async function applyActions(
   actions: MemoryAction[],
   version: number,
   batchEpoch?: number,
-  inLockGuard?: () => boolean,
+  inLockGuard?: () => boolean | string,
 ): Promise<number> {
   return (await applyActionsDetailed(scopeID, actions, version, batchEpoch, inLockGuard)).applied
 }
@@ -818,9 +818,10 @@ export async function applyActionsDetailed(
   version: number,
   /** 批次开始时的 epoch 快照(提取层传入);未传时锁内自取(始终当前) */
   batchEpoch?: number,
-  /** 持久化临界区内的最终守卫(锁内调用):返回 false 整批拒绝——
-   *  关闭开关/实例销毁的检查在持锁状态下执行,无 TOCTOU 窗口 */
-  inLockGuard?: () => boolean,
+  /** 持久化临界区内的最终守卫(锁内调用)——关闭开关/实例销毁/查重等检查在持锁状态下执行,
+   *  无 TOCTOU 窗口。返回 true 放行;返回 false 整批拒绝(原因 guard-rejected);
+   *  返回原因码字符串时整批拒绝,并以该原因码记录每条操作 */
+  inLockGuard?: () => boolean | string,
   /** 操作发起方:"ai"(提取批次,缺省)不得改动用户保护的记忆;"user"(界面手动操作)不受保护限制 */
   actor: "ai" | "user" = "ai",
 ): Promise<ApplyResult> {
@@ -834,11 +835,13 @@ export async function applyActionsDetailed(
         rejections: actions.map((_, i) => ({ index: i, action: "?", topic: "?", reason: "scope-cleared" })),
       }
     }
-    // 锁内最终守卫:真实临界区中的有效性校验(关闭/实例销毁即时生效)
-    if (inLockGuard && !inLockGuard()) {
+    // 锁内最终守卫:真实临界区中的有效性校验(关闭/实例销毁/查重在持锁状态下生效)
+    const verdict = inLockGuard?.()
+    if (verdict !== undefined && verdict !== true) {
+      const reason = typeof verdict === "string" ? verdict : "guard-rejected"
       return {
         applied: 0,
-        rejections: actions.map((_, i) => ({ index: i, action: "?", topic: "?", reason: "guard-rejected" })),
+        rejections: actions.map((_, i) => ({ index: i, action: "?", topic: "?", reason })),
       }
     }
     let applied = 0
@@ -1344,6 +1347,9 @@ export async function move(
   topic: string,
   // 基于源条目构造目标条目(调用方整理元数据);version/time_updated 由迁移写入时填充
   build: (source: MemoryRow) => Omit<MemoryRow, "topic" | "version" | "time_updated">,
+  // 锁内检查:此时已持有源与目标两个作用域的锁,且尚未写入任何内容。入参为即将写入的目标条目;
+  // 返回原因码则拒绝迁移,源与目标均保持原样。查重等必须与写入互斥的检查放在这里
+  guard?: (row: MemoryRow) => string | undefined,
 ): Promise<MoveResult> {
   if (!TOPIC_RE.test(topic)) return { status: "rejected", reason: "invalid-topic" }
   const result: MoveResult = await withScopeLocks([from, to], () => {
@@ -1359,7 +1365,7 @@ export async function move(
     // 3. 构造并校验目标行
     const version = Date.now()
     const row: MemoryRow = { ...build(source), topic, version, time_updated: version }
-    const rejection = rowRejection(row)
+    const rejection = rowRejection(row) ?? guard?.(row)
     if (rejection) return { status: "rejected", reason: rejection }
     const journal: MigrationJournal = {
       id: randomUUID(),
@@ -1847,32 +1853,106 @@ function buildSection(title: string, indexLines: readonly string[], budget: numb
   return render(kept, omitted)
 }
 
-// 读取作用域索引文件(MEMORY.md)中的索引行。上下文注入直接使用索引文件,不读取 topics/ 下的
-// 记忆正文:索引在每次写入记忆时重建、在后台记忆任务启动时校准,即当前全部记忆的索引。
-// 文件不存在或没有索引行 → undefined(不注入);文件是符号链接或路径中含有符号链接 → 同样
-// 不注入(逃逸防护:不跟随链接);其他读取失败(权限/IO)向上抛出,由调用方降级为不注入,
-// 不使用任何缓存内容
-function readIndexLines(scopeID: MemoryScopeID): string[] | undefined {
+// 索引行的来源:索引文件 MEMORY.md;索引不可用时回退为从 topics/ 下的记忆文件现场生成
+type IndexLines =
+  | { lines: string[]; fallback: boolean }
+  // 没有可注入的索引行。unavailable 为原因:"no-memories" 表示该作用域确实没有记忆,其余均为加载失败
+  | { lines: undefined; fallback: false; unavailable: string }
+
+// 索引行的格式:`- (类型) 主题名: 标题`。以此识别索引文件是否损坏(如写入中断导致的残缺行)
+const INDEX_LINE_RE = /^- \([^)]+\) [^:\s]+: ?/
+
+// 读取索引文件(MEMORY.md)中的索引行。不跟随符号链接,路径中含有符号链接时拒绝读取(逃逸防护)。
+// 返回索引行;文件不存在、没有索引行或含有格式损坏的索引行时返回原因;其他读取失败(权限/IO)向上抛出
+function readIndexFile(
+  scopeID: MemoryScopeID,
+): { lines: string[] } | { unavailable: "missing" | "empty" | "symlink" | "corrupted" } {
   const file = indexFile(scopeID)
   try {
-    if (fs.lstatSync(file).isSymbolicLink()) return undefined
-    if (!assertRealDir(projectDir(scopeID))) return undefined
+    if (fs.lstatSync(file).isSymbolicLink()) return { unavailable: "symlink" }
+    if (!assertRealDir(projectDir(scopeID))) return { unavailable: "symlink" }
     const lines = fs
       .readFileSync(file, "utf8")
       .split("\n")
       .filter((line) => line.startsWith("- ("))
-    return lines.length === 0 ? undefined : lines
+    if (lines.length === 0) return { unavailable: "empty" }
+    return lines.every((line) => INDEX_LINE_RE.test(line)) ? { lines } : { unavailable: "corrupted" }
   } catch (error) {
-    if (isENOENT(error)) return undefined
-    throw error
+    if (!isENOENT(error)) throw error
+    return { unavailable: "missing" }
   }
 }
 
-// 作用域 + 预算 → 渲染好的段落;数据来自索引文件,没有索引行时不注入
+// 加载作用域的索引行,供上下文注入使用。优先读取索引文件(索引在每次写入记忆时重建、在后台记忆
+// 任务启动时校准)。索引不可用时——尚未生成、被删除、是符号链接或读取失败——回退为直接从 topics/
+// 下的记忆文件按同一规则生成索引行:不写盘,后续由索引校准落盘。这样首次请求不必等待后台校准,
+// 升级或索引损坏时记忆也不会丢失;只有记忆文件也读取失败时才放弃注入。
+function loadIndexLines(scopeID: MemoryScopeID): IndexLines {
+  let reason: string
+  try {
+    const index = readIndexFile(scopeID)
+    if ("lines" in index) {
+      clearIndexNotices(scopeID)
+      return { lines: index.lines, fallback: false }
+    }
+    reason = index.unavailable
+  } catch (error) {
+    reason = `read-error ${(error as NodeJS.ErrnoException)?.code ?? String(error)}`
+  }
+  try {
+    const rows = readOrderedRows(scopeID)
+    // 该作用域确实没有记忆:不是加载失败
+    if (rows.length === 0) {
+      clearIndexNotices(scopeID)
+      return { lines: undefined, fallback: false, unavailable: "no-memories" }
+    }
+    reportIndexFallback(scopeID, reason)
+    return { lines: rows.map(indexLine), fallback: true }
+  } catch (error) {
+    const detail = `${reason}; topics unreadable (${(error as NodeJS.ErrnoException)?.code ?? String(error)})`
+    reportIndexFailure(scopeID, detail)
+    return { lines: undefined, fallback: false, unavailable: detail }
+  }
+}
+
+// 索引加载观测。请求路径的每个步骤都会读取索引,所以回退与失败只在状态首次出现时记一条日志,
+// 状态恢复后再次出现才会重新记录;最近一次加载失败的原因按作用域保留,供排查时区分
+// 「该作用域没有记忆」与「记忆读取失败」
+const indexFailures = new Map<MemoryScopeID, string>()
+const indexNotices = new Set<string>()
+
+/** 最近一次索引加载失败的原因(索引与记忆文件都无法读取);加载成功或确认没有记忆后清除 */
+export function indexLoadFailure(scopeID: MemoryScopeID): string | undefined {
+  return indexFailures.get(scopeID)
+}
+
+function clearIndexNotices(scopeID: MemoryScopeID) {
+  indexFailures.delete(scopeID)
+  for (const key of indexNotices) if (key.endsWith(`:${scopeID}`)) indexNotices.delete(key)
+}
+
+// 每条通知的键以作用域结尾,清除时按作用域匹配
+const noticeKey = (kind: string, scopeID: MemoryScopeID) => `${kind}:${scopeID}`
+
+function reportIndexFallback(scopeID: MemoryScopeID, reason: string) {
+  indexFailures.delete(scopeID)
+  if (indexNotices.has(noticeKey("fallback", scopeID))) return
+  indexNotices.add(noticeKey("fallback", scopeID))
+  log.warn("memory index unavailable, building index lines from topic files instead", { scope: scopeID, reason })
+}
+
+function reportIndexFailure(scopeID: MemoryScopeID, reason: string) {
+  indexFailures.set(scopeID, reason)
+  if (indexNotices.has(noticeKey("failed", scopeID))) return
+  indexNotices.add(noticeKey("failed", scopeID))
+  log.warn("memory index load failed, memories of this scope are not injected", { scope: scopeID, reason })
+}
+
+// 作用域 + 预算 → 渲染好的段落;没有可注入的索引行时不注入
 function sectionOf(scopeID: MemoryScopeID, title: string, budget: number) {
-  const lines = readIndexLines(scopeID)
-  if (!lines) return undefined
-  const text = buildSection(title, lines, budget, indexFile(scopeID))
+  const loaded = loadIndexLines(scopeID)
+  if (!loaded.lines) return undefined
+  const text = buildSection(title, loaded.lines, budget, indexFile(scopeID))
   // 预算不足容纳最小结构:不注入(与「没有索引不注入」同一出口)
   return text ? { text, tokens: Token.estimate(text) } : undefined
 }

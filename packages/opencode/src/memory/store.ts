@@ -37,6 +37,7 @@ const REASONS: Record<string, string> = {
   "length-cap": "invalid-content",
   sensitive: "sensitive-content",
   "missing-topic": "not-found",
+  duplicate: "duplicate",
 }
 
 // 原因码对应的接口提示消息
@@ -146,20 +147,26 @@ export async function update(
   // 目标已存在同 topic 时返回 topic-conflict,源与目标均保持原样
   const invalid = validate(input)
   if (invalid) return { ok: false, reason: invalid }
-  if (duplicateIn(scopeID, input, current.topic)) return { ok: false, reason: "duplicate" }
   const result = await persist
-    .move(current.scopeID, scopeID, current.topic, () => ({
-      type: input.type,
-      content: input.content.trim(),
-      // 手动保存的记忆没有单独的摘要:以名称作摘要,索引行只放名称,不截取正文
-      summary: input.title.trim(),
-      title: input.title.trim(),
-      origin: "user",
-      locked: true,
-      source: input.source,
-      sessionId: input.sessionId,
-      sessionTitle: input.sessionTitle,
-    }))
+    .move(
+      current.scopeID,
+      scopeID,
+      current.topic,
+      () => ({
+        type: input.type,
+        content: input.content.trim(),
+        // 手动保存的记忆没有单独的摘要:以名称作摘要,索引行只放名称,不截取正文
+        summary: input.title.trim(),
+        title: input.title.trim(),
+        origin: "user",
+        locked: true,
+        source: input.source,
+        sessionId: input.sessionId,
+        sessionTitle: input.sessionTitle,
+      }),
+      // 目标作用域的查重在迁移的锁内执行:此时已持有源与目标两个作用域的锁,且尚未写入任何内容
+      () => (duplicateIn(scopeID, input, current.topic) ? "duplicate" : undefined),
+    )
     .catch(() => ({ status: "move-failed" as const }))
   if (result.status === "topic-conflict") return { ok: false, reason: "topic-conflict" }
   if (result.status === "rejected") return { ok: false, reason: REASONS[result.reason] ?? "persist-failed" }
@@ -179,7 +186,8 @@ function validate(input: SaveInput) {
 }
 
 // 去重校验(保存时在服务端执行):同一作用域内已有名称与内容都相同的其他记忆时拒绝保存,
-// 编辑时忽略正在保存的那一条。名称按列表展示的名称比较(没有名称时依次回退到摘要、主题名)
+// 编辑时忽略正在保存的那一条。名称按列表展示的名称比较(没有名称时依次回退到摘要、主题名)。
+// 本函数只在作用域写锁内调用(作为锁内守卫):查重与写入互斥,不存在"检查后、写入前"被其他写入插入的窗口
 function duplicateIn(scopeID: MemoryScopeID, input: SaveInput, exceptTopic?: string) {
   const title = input.title.trim()
   const content = input.content.trim()
@@ -197,7 +205,7 @@ function duplicateIn(scopeID: MemoryScopeID, input: SaveInput, exceptTopic?: str
 async function save(scopeID: MemoryScopeID, topic: string, input: SaveInput): Promise<SaveResult> {
   const invalid = validate(input)
   if (invalid) return { ok: false, reason: invalid }
-  if (duplicateIn(scopeID, input, topic)) return { ok: false, reason: "duplicate" }
+  // 查重作为锁内守卫执行:与写入同处作用域写锁内,并发的两次保存不会同时通过查重而写出重复记忆
   const version = Date.now()
   const result = await persist
     .applyActionsDetailed(
@@ -218,7 +226,7 @@ async function save(scopeID: MemoryScopeID, topic: string, input: SaveInput): Pr
       ],
       version,
       undefined,
-      undefined,
+      () => (duplicateIn(scopeID, input, topic) ? "duplicate" : true),
       "user",
     )
     .catch(() => ({ applied: 0, rejections: [{ index: 0, action: "update", topic, reason: "persist-failed" }] }))
