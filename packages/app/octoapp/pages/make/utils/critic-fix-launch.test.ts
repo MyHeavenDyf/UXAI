@@ -11,6 +11,7 @@ import {
   type CriticFixMeta,
   type CriticFixRecord,
   type CriticFixState,
+  FIX_MESSAGE,
 } from "./critic-fix"
 
 const PAGE = "/w/p.html"
@@ -40,6 +41,9 @@ function setup(overrides: Partial<CriticFixDeps> = {}) {
     closed: [] as string[],
     events: [] as string[],
     started: new Set<string>(),
+    restoring: false,
+    /** 服务端正在运行的会话;Error 表示查询失败 */
+    running: new Set<string>() as Set<string> | Error,
     clock: 0,
   }
   const deps: CriticFixDeps = {
@@ -48,6 +52,11 @@ function setup(overrides: Partial<CriticFixDeps> = {}) {
     support: async () => ({ ok: true, source: PAGE }),
     entries: () =>
       s.tracked.map((id) => ({ id, meta: s.records[id]!.meta, state: s.states[id] ?? { kind: "running" } })),
+    restoring: () => s.restoring,
+    runningSessions: async () => {
+      if (s.running instanceof Error) throw s.running
+      return s.running
+    },
     confirmFix: () => s.confirm(),
     confirmAdopt: (kind) => {
       s.adoptAsks.push(kind)
@@ -280,6 +289,54 @@ test("放弃:只删修改稿,原页面不动", async () => {
   expect(s.records[id]!.decision).toBe("discarded")
 })
 
+test("检查期间切走对话 → cancelled,不弹确认面板", async () => {
+  let asked = 0
+  const confirmFix = async () => ++asked > 0
+  const a = setup({
+    confirmFix,
+    support: async () => {
+      a.s.current = "other"
+      return { ok: true, source: PAGE }
+    },
+  })
+  expect((await a.ask()).map((x) => x.status)).toEqual(["cancelled"])
+  const b = setup({
+    confirmFix,
+    hashFile: async () => {
+      b.s.current = "other"
+      return "v1"
+    },
+  })
+  expect((await b.ask()).map((x) => x.status)).toEqual(["received", "cancelled"])
+  expect(asked).toBe(0)
+})
+
+test("修改记录还没查回来 → busy;查回来(或查询失败放开)后可以发起", async () => {
+  const { s, ask } = setup()
+  s.restoring = true
+  expect(await ask()).toEqual([{ status: "rejected", reason: "busy", message: FIX_MESSAGE.loading }])
+  s.restoring = false
+  expect((await ask()).map((a) => a.status)).toEqual(["received", "started"])
+})
+
+test("开始后本地记录不再保留指令全文;没开始时保留,供重新修改", async () => {
+  const { s, ask } = setup()
+  await ask()
+  await Bun.sleep(0)
+  expect(s.records.fix1!.instructions).toBe("# 清单")
+  const done = setup()
+  done.s.started.add("fix1")
+  await done.ask()
+  await Bun.sleep(0)
+  expect(Object.keys(done.s.records.fix1!)).toEqual(["meta"])
+})
+
+test("修改稿拷贝后读不出来 → 报错,不残留修改稿", async () => {
+  const { s, ask } = setup({ hashFile: async (p) => (p === PAGE ? "v1" : Promise.reject(new Error("EBUSY"))) })
+  expect((await ask()).map((a) => a.status)).toEqual(["received", "rejected"])
+  expect([...s.files.keys()]).toEqual([PAGE])
+})
+
 describe("重新修改与旧修改稿清理", () => {
   test("重新修改:同一批条目另起一次,旧修改稿删除,基于当前原页面", async () => {
     const { s, fixer, toPending } = setup()
@@ -319,6 +376,56 @@ describe("重新修改与旧修改稿清理", () => {
       true,
       true,
     ])
+  })
+
+  test("显示「未完成」但服务端仍在运行、或查询失败 → 不删修改稿,不开始新的修改", async () => {
+    for (const [running, message] of [
+      [new Set(["fix1"]), FIX_MESSAGE.running],
+      [new Error("timeout"), FIX_MESSAGE.unknown],
+    ] as const) {
+      const notes: Array<string | undefined> = []
+      const { s, fixer, ask, toPending } = setup({ notify: (t) => notes.push(t.description) })
+      const { id, meta } = await toPending("改到一半")
+      s.states[id] = { kind: "failed", reason: "修改已中断" }
+      s.running = running
+      await fixer.retry(id)
+      expect(notes).toEqual([message])
+      expect(await ask()).toEqual([{ status: "rejected", reason: "busy", message }])
+      expect(s.files.get(meta.draft)).toBe("改到一半")
+      expect(s.created).toHaveLength(1)
+      // 之后查到已结束:可以重新修改
+      s.running = new Set()
+      await fixer.retry(id)
+      expect(s.created).toHaveLength(2)
+      expect(s.files.has(meta.draft)).toBe(false)
+    }
+  })
+
+  test("没有旧修改时不查询服务端,查询失败也不影响发起", async () => {
+    const { s, ask } = setup()
+    s.running = new Error("timeout")
+    expect((await ask()).map((a) => a.status)).toEqual(["received", "started"])
+  })
+
+  test("建会话期间切走对话:只清理原对话的旧修改稿", async () => {
+    const { s, fixer, toPending } = setup({
+      createSession: async () => {
+        if (s.tracked.length === 0) return "fix1"
+        // 切到另一个对话,它也有一份同一页面「未完成」的修改
+        s.current = "other"
+        s.tracked = ["b"]
+        return "fix2"
+      },
+    })
+    const { id, meta } = await toPending()
+    s.states[id] = { kind: "failed", reason: "" }
+    const other = "/w/.critic-fix-20261224-090000-p.html"
+    s.files.set(other, "别的对话的")
+    s.records.b = { meta: { ...meta, owner: "b", draft: other } }
+    s.states.b = { kind: "failed", reason: "" }
+    await fixer.retry(id)
+    expect(s.files.has(meta.draft)).toBe(false)
+    expect(s.files.get(other)).toBe("别的对话的")
   })
 
   test("指令丢失时提示从报告重新发起", async () => {

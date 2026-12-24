@@ -43,6 +43,10 @@ export type CriticFixDeps = {
   support: (reportPath: string) => Promise<CriticFixSupport>
   /** 本对话里的修改(不含正在确认 / 发起的) */
   entries: () => CriticFixEntry[]
+  /** 本对话的修改记录还没查回来:entries 不完整,不能判断有没有进行中的修改 */
+  restoring: () => boolean
+  /** 向服务端查询正在运行的会话;查不到时抛出 */
+  runningSessions: () => Promise<ReadonlySet<string>>
   /** 弹出确认面板;用任何方式离开都要返回 false */
   confirmFix: (input: { fileName: string; items: CriticFixItem[]; sourceChanged: boolean }) => Promise<boolean>
   confirmAdopt: (kind: "changed" | "missing", fileName: string) => Promise<boolean>
@@ -91,6 +95,7 @@ export function createCriticFixer(deps: CriticFixDeps) {
     const key = normalizePath(source)
     const claim = claimed.get(key)
     if (claim) return claim === "confirming" ? FIX_MESSAGE.confirming : FIX_MESSAGE.running
+    if (deps.restoring()) return FIX_MESSAGE.loading
     for (const entry of deps.entries()) {
       if (normalizePath(entry.meta.source) !== key) continue
       if (entry.state.kind === "running") return FIX_MESSAGE.running
@@ -106,11 +111,29 @@ export function createCriticFixer(deps: CriticFixDeps) {
     await deps.deleteFile(meta.draft)
   }
 
-  /** 清理同一页面「未完成」「未改动」的旧修改稿;失败只残留文件,不影响新的修改 */
-  async function removeStaleDrafts(source: string) {
-    for (const { id, meta, state } of deps.entries()) {
-      if (normalizePath(meta.source) !== normalizePath(source)) continue
-      if (state.kind !== "failed" && state.kind !== "unchanged") continue
+  /**
+   * 本对话里同一页面「未完成」「未改动」的修改,它们的修改稿在新的修改开始后清理。
+   * 刚刷新页面时运行状态可能还没取回,进行中的修改会显示成「未完成」:以服务端为准,还在运行(或查不到)
+   * 时不能开始新的修改,否则会删掉正在写的文件。
+   */
+  async function findStale(source: string): Promise<{ stale: CriticFixEntry[]; message?: string }> {
+    const stale = deps
+      .entries()
+      .filter((e) => normalizePath(e.meta.source) === normalizePath(source))
+      .filter((e) => e.state.kind === "failed" || e.state.kind === "unchanged")
+    if (stale.length === 0) return { stale }
+    try {
+      const running = await deps.runningSessions()
+      return stale.some((e) => running.has(e.id)) ? { stale: [], message: FIX_MESSAGE.running } : { stale }
+    } catch (err) {
+      deps.warn("status-failed", { source, err: String(err) })
+      return { stale: [], message: FIX_MESSAGE.unknown }
+    }
+  }
+
+  /** 失败只残留文件,不影响新的修改 */
+  async function removeStaleDrafts(stale: CriticFixEntry[]) {
+    for (const { id, meta } of stale) {
       try {
         await removeDraft(id, meta)
         deps.refresh(id)
@@ -125,6 +148,8 @@ export function createCriticFixer(deps: CriticFixDeps) {
     report: string
     items: CriticFixItem[]
     instructions: string
+    /** 要清理的旧修改。发起前就确定:建会话期间可能切走对话,entries 会变成别的对话的 */
+    stale: CriticFixEntry[]
   }): Promise<{ ok: true; id: string } | { ok: false; message: string }> {
     const parentID = deps.currentSessionID()
     const modelKey = deps.modelKey()
@@ -139,6 +164,7 @@ export function createCriticFixer(deps: CriticFixDeps) {
       if (!sourceHash) throw new Error("修改稿不存在")
     } catch (err) {
       deps.warn("draft-failed", { source: input.source, draft, err: String(err) })
+      await deps.deleteFile(draft).catch(() => {})
       return { ok: false, message: "无法创建修改稿，请确认页面文件存在" }
     }
 
@@ -157,7 +183,7 @@ export function createCriticFixer(deps: CriticFixDeps) {
       return { ok: false, message: deps.errorMessage(err, "修改未能开始，请稍后重试") }
     }
 
-    await removeStaleDrafts(input.source)
+    await removeStaleDrafts(input.stale)
 
     const { source, report, items, instructions } = input
     const meta: CriticFixMeta = { owner: id, source, draft, report, items, sourceHash }
@@ -195,7 +221,10 @@ export function createCriticFixer(deps: CriticFixDeps) {
       .catch(fail)
       .finally(() => {
         // 消息已经建好:指令从消息里取,本地不再留一份
-        if (deps.hasStarted(id)) deps.save(id, { ...deps.record(id), meta })
+        if (deps.hasStarted(id)) {
+          const decision = deps.record(id)?.decision
+          deps.save(id, decision ? { meta, decision } : { meta })
+        }
         deps.setStarting(id, false)
         deps.refresh(id)
       })
@@ -211,7 +240,14 @@ export function createCriticFixer(deps: CriticFixDeps) {
       return
     }
     const sid = deps.currentSessionID()
+    /** 检查期间切走了对话:面板不能弹在别的对话里 */
+    const switched = () => {
+      if (deps.currentSessionID() === sid) return false
+      input.reply({ status: "cancelled" })
+      return true
+    }
     const support = await deps.support(input.report)
+    if (switched()) return
     if (!support.ok) {
       deps.log("rejected", { report: input.report, reason: support.reason })
       input.reply({ status: "rejected", reason: support.reason, message: support.message })
@@ -228,20 +264,30 @@ export function createCriticFixer(deps: CriticFixDeps) {
 
     claimed.set(key, "confirming")
     try {
+      const { stale, message } = await findStale(source)
+      if (switched()) return
+      if (message) {
+        deps.log("rejected", { report: input.report, reason: "busy", message })
+        input.reply({ status: "rejected", reason: "busy", message })
+        return
+      }
       input.reply({ status: "received" })
       const before = support.snapshot ? await deps.hashFile(support.snapshot).catch(() => null) : null
       const current = await deps.hashFile(source).catch(() => null)
+      if (switched()) return
       const confirmed = await deps.confirmFix({
         fileName: fileNameOf(source),
         items: req.items,
         sourceChanged: before !== null && current !== null && before !== current,
       })
-      if (!confirmed || deps.currentSessionID() !== sid) {
+      if (switched()) return
+      if (!confirmed) {
         input.reply({ status: "cancelled" })
         return
       }
       claimed.set(key, "launching")
-      const result = await launch({ source, report: input.report, items: req.items, instructions: req.instructions })
+      const { items, instructions } = req
+      const result = await launch({ source, report: input.report, items, instructions, stale })
       input.reply(result.ok ? { status: "started" } : { status: "rejected", reason: "failed", message: result.message })
     } catch (err) {
       deps.warn("request-failed", { report: input.report, err: String(err) })
@@ -268,7 +314,14 @@ export function createCriticFixer(deps: CriticFixDeps) {
     const key = normalizePath(source)
     claimed.set(key, "launching")
     try {
-      const result = await launch({ source, report, items, instructions })
+      const sid = deps.currentSessionID()
+      const { stale, message } = await findStale(source)
+      if (deps.currentSessionID() !== sid) return
+      if (message) {
+        deps.notify({ title: "无法重新修改", description: message })
+        return
+      }
+      const result = await launch({ source, report, items, instructions, stale })
       if (!result.ok) deps.notify({ title: "无法重新修改", description: result.message, variant: "error" })
     } finally {
       claimed.delete(key)

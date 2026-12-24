@@ -57,6 +57,18 @@ export function placeOfReport(reportPath: string): CriticReportPlace | undefined
   }
 }
 
+/** 原页面是哪个文件:扩展名不在目录名里,以评审快照的扩展名为准(同目录可能同时有 a.html 和 a.htm);
+ *  快照已不在时取存在的那个 */
+export async function findReportSource(
+  place: CriticReportPlace,
+  exists: (filePath: string) => Promise<boolean>,
+): Promise<{ source: string; snapshot: string } | undefined> {
+  const all = [".html", ".htm"].map((ext) => ({ source: place.sourceBase + ext, snapshot: place.snapshotBase + ext }))
+  for (const c of all) if (await exists(c.snapshot)) return (await exists(c.source)) ? c : undefined
+  for (const c of all) if (await exists(c.source)) return c
+  return undefined
+}
+
 /** 由快照路径推出这次评审的输出目录,用来把报告对应到评审会话 */
 export function outputDirOfSnapshot(snapshotPath: string): string | undefined {
   const m = normalizePath(snapshotPath).match(/^(.*\/)\.critic-(\d{8}-\d{6})-([^/]+)$/)
@@ -133,6 +145,7 @@ export const FIX_MESSAGE = {
   pending: "这个页面有一份修改待选择，请先在对话中处理",
   confirming: "请先在 Octo 中处理已打开的修改确认",
   loading: "修改记录正在加载，请稍后再试",
+  unknown: "暂时无法确认上一次修改是否已结束，请稍后再试",
 } as const
 
 // ── 确认面板 ───────────────────────────────────────────────────────────────
@@ -303,8 +316,14 @@ export function readFixRecords(store = storage()): Record<string, CriticFixRecor
   }
 }
 
-/** 返回写入后的全部记录;写不进去(配额满等)时内存里的结果仍然有效 */
-export function saveFixRecord(id: string, record: CriticFixRecord, store = storage()) {
+/** 返回写入后的全部记录。known 是内存里已有的记录:之前写不进去(配额满等)的只在内存里,要并进来,
+ *  否则下一次保存会把它们丢掉 */
+export function saveFixRecord(
+  id: string,
+  record: CriticFixRecord,
+  known: Record<string, CriticFixRecord> = {},
+  store = storage(),
+) {
   const list = Object.entries(readFixRecords(store)).filter(([key]) => key !== id)
   list.push([id, record])
   const kept = list.slice(-RECORDS_MAX)
@@ -313,5 +332,5 @@ export function saveFixRecord(id: string, record: CriticFixRecord, store = stora
   } catch {
     // 写不进去只影响重启后的显示,不阻断修改
   }
-  return Object.fromEntries(kept)
+  return { ...Object.fromEntries(kept), ...known, [id]: record }
 }

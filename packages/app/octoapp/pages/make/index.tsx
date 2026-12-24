@@ -129,6 +129,7 @@ import {
   FIX_MESSAGE,
   deriveFixState,
   fileNameFromFixTitle,
+  findReportSource,
   isFixablePage,
   normalizePath as normalizeFixPath,
   outputDirOfSnapshot,
@@ -1806,6 +1807,10 @@ const sessionMessagesLoaded = createMemo(() => {
   // session.children 返回的会话信息:记录加载完之前,卡片靠它定位与取文件名
   const [criticListInfo, setCriticListInfo] = createSignal<Record<string, { created?: number; title?: string }>>({})
 
+  // 正在查询本对话有哪些评审 / 修改(session.children):查回来之前不知道有没有进行中的修改,不能发起新的
+  const [criticRestoring, setCriticRestoring] = createSignal(false)
+  let criticRestoreSeq = 0
+
   const criticMessages = (id: string) => (sync.data.message?.[id] ?? []) as Message[]
   const criticStateOf = (id: string): CriticState =>
     deriveCriticState({
@@ -1870,6 +1875,8 @@ const sessionMessagesLoaded = createMemo(() => {
     setCriticStartErrors({})
     setCriticLoad({})
     setCriticListInfo({})
+    criticRestoreSeq++
+    setCriticRestoring(false)
   }
 
   function setCriticLoadOf(criticID: string, load: CriticLoad | undefined) {
@@ -1950,6 +1957,9 @@ const sessionMessagesLoaded = createMemo(() => {
   // 打开对话时找回本对话的评审子会话(刷新 / 重启 / 切回对话后卡片仍在):查到就先放出卡片,
   // 记录在卡片里异步加载,不等全部加载完才出现
   async function restoreCriticSessionsFor(sid: string) {
+    const seq = ++criticRestoreSeq
+    setCriticRestoring(true)
+    let ids: string[] = []
     try {
       const result = await sdk.client.session.children({ sessionID: sid })
       if (params.id !== sid) return
@@ -1959,7 +1969,7 @@ const sessionMessagesLoaded = createMemo(() => {
       if (list.length === 0) return
       // 本次打开对话后刚发起的评审 / 修改已由发起流程登记、数据齐全,不再打回「加载中」
       const tracked = new Set([...criticSessionIDs(), ...fixSessionIDs()])
-      const ids = list.map((c) => c.id).filter((id) => !tracked.has(id))
+      ids = list.map((c) => c.id).filter((id) => !tracked.has(id))
       if (ids.length === 0) return
       setCriticListInfo((prev) => ({
         ...prev,
@@ -1969,10 +1979,13 @@ const sessionMessagesLoaded = createMemo(() => {
       setCriticSessionIDs((prev) => [...new Set([...prev, ...reviews.map((c) => c.id)])])
       setFixSessionIDs((prev) => [...new Set([...prev, ...fixes.map((c) => c.id)])])
       octoInfo("[octo:critic] restore", { sessionID: sid, count: ids.length })
-      await Promise.all(ids.map((id) => loadCriticRecord(id, sid)))
     } catch (err) {
       console.warn("[octo:critic] restore-failed", { sessionID: sid, err: String(err) })
+    } finally {
+      // 查询失败也放开:不能因为查不到就一直不让用户修改
+      if (seq === criticRestoreSeq) setCriticRestoring(false)
     }
+    await Promise.all(ids.map((id) => loadCriticRecord(id, sid)))
   }
 
   createEffect(() => {
@@ -2022,6 +2035,8 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!meta) return
     try {
       const [draft, source] = await Promise.all([hashFixFile(meta.draft), hashFixFile(meta.source)])
+      // 读文件期间才同步到「运行中」:内容还会变,丢弃,等结束后重读。留着的话,结束后会按旧内容判成「未改动」
+      if (fixRunning(id)) return
       setFixFiles((prev) => ({ ...prev, [id]: { draft, source } }))
     } catch (err) {
       octoWarn("[octo:critic-fix] files-failed", { id, err: String(err) })
@@ -2058,19 +2073,16 @@ const sessionMessagesLoaded = createMemo(() => {
     const place = placeOfReport(report)
     const stat = getDesktopApi()?.statFile
     if (!place || !stat) return { ok: false, reason: "no-source", message: FIX_MESSAGE.noSource }
-    for (const ext of [".html", ".htm"]) {
-      const source = place.sourceBase + ext
-      if (!(await stat(source))) continue
-      const tab = pseudoHistoryTab(source)
-      if (!isFixablePage(tab.subtype, await historyController.relatedFiles(tab))) {
-        return { ok: false, reason: "unsupported", message: FIX_MESSAGE.unsupported }
-      }
-      if (reviewingDirs().split("\n").includes(place.outputDir.toLowerCase())) {
-        return { ok: false, reason: "busy", message: FIX_MESSAGE.reviewing }
-      }
-      return { ok: true, source, snapshot: place.snapshotBase + ext }
+    const found = await findReportSource(place, async (filePath) => !!(await stat(filePath)))
+    if (!found) return { ok: false, reason: "no-source", message: FIX_MESSAGE.noSource }
+    const tab = pseudoHistoryTab(found.source)
+    if (!isFixablePage(tab.subtype, await historyController.relatedFiles(tab))) {
+      return { ok: false, reason: "unsupported", message: FIX_MESSAGE.unsupported }
     }
-    return { ok: false, reason: "no-source", message: FIX_MESSAGE.noSource }
+    if (reviewingDirs().split("\n").includes(place.outputDir.toLowerCase())) {
+      return { ok: false, reason: "busy", message: FIX_MESSAGE.reviewing }
+    }
+    return { ok: true, ...found }
   }
 
   type CriticReportHost = { report: string; multiPage: boolean; reply: (message: unknown) => void; last: string; seq: number }
@@ -2163,6 +2175,15 @@ const sessionMessagesLoaded = createMemo(() => {
         const meta = fixMetaOf(id)
         return meta ? [{ id, meta, state: fixStateOf(id) }] : []
       }),
+    // 列表已查到、但记录还在加载且本地也没有元数据的,还不知道改的是哪个页面;加载失败的不拦
+    restoring: () =>
+      criticRestoring() || fixSessionIDs().some((id) => criticLoad()[id] === "loading" && !fixMetaOf(id)),
+    runningSessions: async () => {
+      // 报告等 3 秒没有回执会提示「未能连接 Octo」,查询要在那之前有结果
+      const result = await sdk.client.session.status({}, { signal: AbortSignal.timeout(2000) })
+      if (!result.data) throw new Error("查询会话状态失败")
+      return new Set(Object.entries(result.data).flatMap(([id, status]) => (status.type === "idle" ? [] : [id])))
+    },
     confirmFix: (input) => askCriticFix((confirm) => <CriticFixConfirmDialog {...input} onConfirm={confirm} />),
     confirmAdopt: (kind, fileName) =>
       askCriticFix((confirm) => <CriticFixAdoptDialog kind={kind} fileName={fileName} onConfirm={confirm} />),
@@ -2200,7 +2221,7 @@ const sessionMessagesLoaded = createMemo(() => {
       return created.id
     },
     record: (id) => fixRecords()[id],
-    save: (id, record) => setFixRecords(saveFixRecord(id, record)),
+    save: (id, record) => setFixRecords((known) => saveFixRecord(id, record, known)),
     instructionsOf: (id) => readFixRecord(fixUserParts(id))?.instructions || fixRecords()[id]?.instructions,
     track: (id) => setFixSessionIDs((prev) => (prev.includes(id) ? prev : [...prev, id])),
     setStarting: setCriticStartingOf,

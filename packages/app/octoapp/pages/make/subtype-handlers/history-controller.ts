@@ -278,16 +278,17 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
     await historyStore.recordVersion(tab, "init", files.length > 0 ? files : ["."])
   }
 
-  async function recordAgentIfNeeded(tab: ResultTab): Promise<void> {
-    if (!isEligible(tab)) return
+  /** 返回当前内容是否已在历史版本里(刚记下,或最新版本就是它) */
+  async function recordAgentIfNeeded(tab: ResultTab): Promise<boolean> {
+    if (!isEligible(tab)) return false
     const files = await getTabFiles(tab)
-    if (files.length === 0) return
+    if (files.length === 0) return false
     const hashes: string[] = []
     for (const rel of files) {
       const h = await getFileHash(resolveRelativePath(rel, tab.filePath!))
       if (h) hashes.push(h)
     }
-    if (hashes.length === 0) return
+    if (hashes.length === 0) return false
     const currentHash = hashes.join("|")
     const existing = await historyStore.listVersions(tab)
     const newest = existing[0]
@@ -298,9 +299,9 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
         const h = await getFileHash(vf.filePath)
         if (h) versionHashes.push(h)
       }
-      if (versionHashes.length > 0 && versionHashes.join("|") === currentHash) return
+      if (versionHashes.length > 0 && versionHashes.join("|") === currentHash) return true
     }
-    await historyStore.recordVersion(tab, "agent", files)
+    return !!(await historyStore.recordVersion(tab, "agent", files))
   }
 
   /** 页面类型登记的关联文件(历史版本的记录范围);没有历史版本功能的类型返回 null */
@@ -310,10 +311,15 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
   }
 
   /** 用外部内容替换页面文件(采用 DMG 修改稿,SPEC-DES-014 §4.6):write 前后各记一版,内容没变的不重复记。
-   *  前端写文件没有 file.edited 事件,历史列表与变更基线在这里自己推进 */
+   *  前端写文件没有 file.edited 事件,历史列表与变更基线在这里自己推进。
+   *  修改前的内容没能存进历史版本时不写:写了就找不回来。文件已不存在则没有可记的,直接写 */
   async function replaceContent(tab: ResultTab, write: () => Promise<void>): Promise<void> {
-    await recordInitIfNeeded(tab)
-    await recordAgentIfNeeded(tab)
+    if (await getDesktopApi()?.readFileBuffer?.(tab.filePath!, true)) {
+      await recordInitIfNeeded(tab)
+      if (!(await recordAgentIfNeeded(tab))) {
+        throw new Error("修改前的内容未能存入历史记录，原页面没有改动，请稍后重试")
+      }
+    }
     beginWrite(tab.id)
     try {
       await write()

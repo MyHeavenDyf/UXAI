@@ -7,6 +7,7 @@ import { describe, expect, test } from "bun:test"
 import { criticSnapshotPaths, isCriticPath } from "./critic-review"
 import {
   deriveFixState,
+  findReportSource,
   fixDraftPath,
   fixPermission,
   groupFixItems,
@@ -179,6 +180,17 @@ describe("deriveFixState", () => {
   })
 })
 
+test("原页面以评审快照的扩展名为准;快照不在时取存在的那个", async () => {
+  const place = placeOfReport("/w/.critic/a-20261224-100000/report/r.html")!
+  const find = async (...files: string[]) => (await findReportSource(place, async (p) => files.includes(p)))?.source
+  const snapshot = "/w/.critic-20261224-100000-a.htm"
+  expect(await find("/w/a.html", "/w/a.htm", snapshot)).toBe("/w/a.htm")
+  // 被评审的 a.htm 已删除:不能改成同名的 a.html
+  expect(await find("/w/a.html", snapshot)).toBeUndefined()
+  expect(await find("/w/a.htm")).toBe("/w/a.htm")
+  expect(await find()).toBeUndefined()
+})
+
 test("readFixRecord 从消息里取回元数据和指令", () => {
   const parts = [
     { type: "text", text: "前言" },
@@ -191,10 +203,10 @@ test("readFixRecord 从消息里取回元数据和指令", () => {
 test("本地记录:同一会话后写覆盖,最多 200 条;写不进去时返回值仍然有效", () => {
   const data = new Map<string, string>()
   const store = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) }
-  saveFixRecord("a", { meta: META, instructions: "x" }, store)
-  saveFixRecord("a", { meta: META, decision: "adopted" }, store)
+  saveFixRecord("a", { meta: META, instructions: "x" }, {}, store)
+  saveFixRecord("a", { meta: META, decision: "adopted" }, {}, store)
   expect(readFixRecords(store)).toEqual({ a: { meta: META, decision: "adopted" } })
-  for (let i = 0; i < 205; i++) saveFixRecord(`s${i}`, { meta: META }, store)
+  for (let i = 0; i < 205; i++) saveFixRecord(`s${i}`, { meta: META }, {}, store)
   expect(Object.keys(readFixRecords(store))).toHaveLength(200)
   const full = {
     getItem: () => null,
@@ -202,5 +214,10 @@ test("本地记录:同一会话后写覆盖,最多 200 条;写不进去时返回
       throw new Error("quota")
     },
   }
-  expect(saveFixRecord("b", { meta: META }, full)).toEqual({ b: { meta: META } })
+  // 一直写不进去时,之前的选择也不能丢
+  const known = saveFixRecord("b", { meta: META, decision: "adopted" }, {}, full)
+  expect(saveFixRecord("c", { meta: META }, known, full)).toEqual({
+    b: { meta: META, decision: "adopted" },
+    c: { meta: META },
+  })
 })

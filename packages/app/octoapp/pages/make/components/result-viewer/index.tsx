@@ -507,8 +507,9 @@ export function ResultViewer(props: {
   const handleRefresh = () => {
     tracker.interaction({ module: "design", name: "refresh-preview" })
     const tab = activeTab()
-    // 刷新别的页面时不带上后台的评审报告(会丢勾选);激活的就是报告时只刷新它自己
-    if (tab && isCriticPath(tab.filePath)) bumpCriticFile(tab.id)
+    // 刷新别的页面时不带上后台的评审报告(会丢勾选);激活的就是报告时只刷新它自己。
+    // .critic 下的图片、文本等不走单独的刷新计数
+    if (tab?.type === "html" && isCriticPath(tab.filePath)) bumpCriticFile(tab.id)
     else setRefreshKey((prev) => prev + 1)
   }
 
