@@ -19,10 +19,14 @@ export function createPermissionApprovalDraft(worktree?: () => string | undefine
   return createApprovalDraft(() => sdk.directory, permission.directoryDefault, worktree)
 }
 
+export function approvalSelectorDisabled(creatingSession: boolean, directory?: string) {
+  return creatingSession || !directory
+}
+
 export function PermissionApprovalSelect(props: {
   sessionID?: string
   draft: ReturnType<typeof createPermissionApprovalDraft>
-  disabled?: boolean
+  creatingSession?: boolean
   onSelect?: () => void
 }) {
   const language = useLanguage()
@@ -44,9 +48,15 @@ export function PermissionApprovalSelect(props: {
     const mode = approvalMode(decision())
     return mode === "pending" ? null : mode
   })
+  const compactLabel = () => {
+    if (current() === "auto") return language.t("prompt.approval.compact.auto")
+    if (current() === "ask") return language.t("prompt.approval.compact.ask")
+    return language.t("prompt.approval.compact")
+  }
+  const disabled = () => approvalSelectorDisabled(!!props.creatingSession, sdk.directory)
   const select = (mode: ApprovalMode | undefined) => {
     const directory = sdk.directory
-    if (props.disabled || !mode || !directory || mode === current()) return
+    if (disabled() || !mode || !directory || mode === current()) return
 
     if (!props.sessionID) props.draft.set(mode === "auto")
     if (props.sessionID && mode === "auto") permission.enableAutoAccept(props.sessionID, directory)
@@ -61,7 +71,7 @@ export function PermissionApprovalSelect(props: {
       placeholder={language.t(lookup.loading || !permission.ready() ? "common.loading" : "prompt.approval.label")}
       label={label}
       onSelect={select}
-      disabled={props.disabled || !sdk.directory}
+      disabled={disabled()}
       size="normal"
       variant="ghost"
       class="min-w-0"
@@ -71,8 +81,12 @@ export function PermissionApprovalSelect(props: {
       placement="top-start"
       triggerProps={{
         "data-action": "prompt-permission-approval",
-        "data-compact-label": language.t("prompt.approval.compact"),
-        "aria-label": language.t("prompt.approval.label"),
+        get "data-compact-label"() {
+          return compactLabel()
+        },
+        get "aria-label"() {
+          return language.t("prompt.approval.label")
+        },
       }}
     >
       {(mode) => (

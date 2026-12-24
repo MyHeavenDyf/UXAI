@@ -8,7 +8,14 @@ import { useGlobalSync } from "./global-sync"
 import { insertMissingSession } from "./global-sync/bootstrap"
 import { useParams } from "@solidjs/router"
 import { decode64 } from "@/utils/base64"
-import { acceptKey, directoryAcceptKey, directoryDecision, permissionDecision } from "./permission-auto-respond"
+import {
+  acceptKey,
+  directoryAcceptKey,
+  directoryDecision,
+  ensurePermissionLineage,
+  permissionDecision,
+  sessionAutoAcceptScope,
+} from "./permission-auto-respond"
 import { createPermissionPreferences } from "./permission-preferences"
 import { createPermissionRequests } from "./permission-requests"
 
@@ -158,22 +165,91 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       }
     }
 
+    async function ensureLineage(sessionID: string, directory: string, perm?: PermissionRequest) {
+      const [child, update] = childFor(directory)
+      const valid = () => !disposed && childFor(directory)[0] === child && (!perm || pending(perm, directory))
+      await ensurePermissionLineage({
+        session: () => child.session,
+        sessionID,
+        deleted: () => child.deleted,
+        load: async (id) => {
+          const data = await globalSync.fetchSessionMeta(directory, id)
+          if (!valid() || child.deleted?.[id]) return undefined
+          return data
+        },
+        insert: (data) => {
+          if (!valid() || child.deleted?.[data.id]) return
+          insertMissingSession(update, data)
+        },
+        valid,
+      })
+    }
+
     async function respondIfAllowed(perm: PermissionRequest, directory: string) {
       if (requests.completed(perm, directory)) return requests.finish(perm, directory)
       if (!ready()) await preferences.restored
       if (disposed || !pending(perm, directory)) return
-      const result = decision(perm.sessionID, directory)
-      if (result === true) return requests.run(perm, directory)
-      if (typeof result !== "object") return
-      if ((await resolve(perm.sessionID, directory, perm)) === true && !disposed) return requests.run(perm, directory)
+      let result: ReturnType<typeof decision> | undefined = decision(perm.sessionID, directory)
+      if (typeof result === "object") {
+        result = await resolve(perm.sessionID, directory, perm)
+        // A failed metadata fetch must not authorize or discard the pending request.
+        if (result === undefined) return
+      }
+      if (result === true) {
+        await requests.run(perm, directory)
+        if (disposed || !pending(perm, directory)) return
+        // Retry exhaustion or cancellation restores the manual card, which still
+        // needs the child/ancestor chain even though the preference is unchanged.
+        if (requests.hidden(perm, directory)) return
+      } else if (result !== false && result !== "pending") {
+        return
+      }
+      if (disposed || !pending(perm, directory)) return
+      await ensureLineage(perm.sessionID, directory, perm)
+    }
+
+    function handleRequest(perm: PermissionRequest, directory: string) {
+      void respondIfAllowed(perm, directory).catch(() => {
+        // Missing session data cannot authorize an action. Leave the card available.
+        console.warn("Could not resolve permission preferences")
+      })
     }
 
     function processRequests(directory: string, permissions = Object.values(childFor(directory)[0].permission).flat()) {
       requests.recheck()
       for (const perm of permissions) {
         if (!perm?.id || !perm.sessionID) continue
-        void respondIfAllowed(perm, directory).catch(() => {
-          // Missing session data cannot authorize an action. Leave the card available.
+        handleRequest(perm, directory)
+      }
+    }
+
+    async function handleSessionRequest(perm: PermissionRequest, directory: string, rootID: string) {
+      const current = () => childFor(directory)[0]
+      const scope = () =>
+        sessionAutoAcceptScope(
+          preferences.values(),
+          current().session,
+          perm.sessionID,
+          rootID,
+          directory,
+          current().deleted,
+        )
+      let allowed = scope()
+      if (typeof allowed === "object") {
+        await ensureLineage(perm.sessionID, directory, perm)
+        if (disposed || !pending(perm, directory)) return
+        allowed = scope()
+      }
+      if (allowed !== true) return
+      await respondIfAllowed(perm, directory)
+    }
+
+    /** Session-level toggles must not become a trigger for unrelated directory asks. */
+    function processSessionRequests(directory: string, sessionID: string) {
+      requests.recheck()
+      for (const perm of Object.values(childFor(directory)[0].permission).flat()) {
+        if (!perm?.id || !perm.sessionID) continue
+        void handleSessionRequest(perm, directory, sessionID).catch(() => {
           console.warn("Could not resolve permission preferences")
         })
       }
@@ -234,7 +310,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
 
     function enable(sessionID: string, directory: string) {
       preferences.save(acceptKey(sessionID, directory), true, sessionID)
-      processRequests(directory)
+      processSessionRequests(directory, sessionID)
     }
 
     function disable(sessionID: string, directory?: string) {
@@ -252,6 +328,9 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       },
       autoResponds(permission: PermissionRequest, directory?: string) {
         return !!directory && requests.hidden(permission, directory)
+      },
+      waiting(permission: PermissionRequest, directory?: string) {
+        return !!directory && requests.waiting(permission, directory)
       },
       isAutoAccepting,
       isAutoAcceptingDirectory,

@@ -2996,7 +2996,7 @@ function InsightContent() {
                                 synthetic 占位图标,跟 UXAI chat 一致(屏蔽 icon 只显示模型名)。 */}
                             <ModelTriggerLabel model={local.model} />
                           </ModelSelectorPopover>
-                          <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} disabled={creatingSession()} />
+                          <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} creatingSession={creatingSession()} />
                         </Show>
                         <VoiceWave input={voice} />
 
@@ -3248,7 +3248,7 @@ function InsightContent() {
                              synthetic 占位图标,跟 UXAI chat 一致(屏蔽 icon 只显示模型名)。 */}
                          <ModelTriggerLabel model={local.model} />
                        </ModelSelectorPopover>
-                       <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} disabled={creatingSession()} />
+                       <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} creatingSession={creatingSession()} />
                      </Show>
                      <VoiceWave input={voice} />
 

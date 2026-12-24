@@ -129,6 +129,7 @@ import { sessionQuestionRequest, sessionPermissionRequest } from "@/pages/sessio
 import type { PermissionRequest, QuestionRequest } from "@opencode-ai/sdk/v2"
 import { usePermission } from "@/context/permission"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
+import { PermissionWaitingNotice } from "@/components/permission-dialog"
 import { ResultViewer } from "./components/result-viewer/index"
 import { PlanEntryBanner } from "./components/result-viewer/plan-entry-banner"
 import { createTabStore, type ResultTab } from "./components/result-viewer/tab-store"
@@ -7590,6 +7591,12 @@ const sessionMessagesLoaded = createMemo(() => {
     })
   })
 
+  const permissionWaiting = createMemo<PermissionRequest | undefined>(() => {
+    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
+      return permission.waiting(item, sdk.directory)
+    })
+  })
+
   const [permissionResponding, setPermissionResponding] = createSignal(false)
 
   const decidePermission = (response: "once" | "always" | "reject") => {
@@ -8031,7 +8038,7 @@ onPreview={(url) => {
                                 tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none" }) })
                               }}
                              />
-                           <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} disabled={sending() && !params.id} />
+                           <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} creatingSession={sending() && !params.id} />
                          </Show>
                       </div>
                          <VoiceWave input={voice} />
@@ -8277,6 +8284,12 @@ onPreview={(url) => {
                   )}
                 </Show>
 
+                <Show when={!permissionRequest() && permissionWaiting()}>
+                  <div class="w-full max-w-[800px] mx-auto">
+                    <PermissionWaitingNotice />
+                  </div>
+                </Show>
+
                 {/* Question dock - 阻塞式提问 UI */}
                 <Show when={questionRequest()} keyed>
                   {(request) => (
@@ -8499,7 +8512,7 @@ onPreview={(url) => {
                             tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none", scope: "session" }) })
                           }}
                          />
-                        <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} disabled={sending() && !params.id} />
+                        <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} creatingSession={sending() && !params.id} />
                         </Show>
                          </div>
                          <VoiceWave input={voice} />

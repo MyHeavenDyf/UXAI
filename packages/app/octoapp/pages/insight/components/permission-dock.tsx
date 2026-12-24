@@ -2,6 +2,7 @@ import { octoLog } from "@/utils/octo-log"
 import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js"
 import type { PermissionRequest, Session } from "@opencode-ai/sdk/v2"
 import { Button } from "@opencode-ai/ui/button"
+import { PermissionWaitingNotice } from "@/components/permission-dialog"
 import { DockPrompt } from "@opencode-ai/ui/dock-prompt"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
@@ -80,6 +81,15 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
     ),
   )
 
+  const waiting = createMemo((): PermissionRequest | undefined =>
+    findPendingPermission(
+      sync.data.session,
+      sync.data.permission,
+      props.sessionID,
+      (item) => permission.waiting(item, sdk.directory),
+    ),
+  )
+
   // 每条请求浮出时打一次(按 id 去重),供内网排查"卡在等权限"与用户反馈对上号
   createEffect(
     on(
@@ -141,23 +151,28 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
   }
 
   return (
-    <Show when={request()} keyed>
-      {(perm) => (
-        <PermissionDockView
-          title={language.t("notification.permission.title")}
-          hint={hint(perm)}
-          patterns={perm.patterns}
-          busy={responding() === perm.id}
-          labels={{
-            deny: language.t("ui.permission.deny"),
-            always: language.t("ui.permission.allowAlways"),
-            once: language.t("ui.permission.allowOnce"),
-          }}
-          onDecide={(response) => decide(perm, response)}
-          onOpenPath={(pattern) => openPath(perm, pattern)}
-        />
-      )}
-    </Show>
+    <>
+      <Show when={!request() && waiting()}>
+        <PermissionWaitingNotice />
+      </Show>
+      <Show when={request()} keyed>
+        {(perm) => (
+          <PermissionDockView
+            title={language.t("notification.permission.title")}
+            hint={hint(perm)}
+            patterns={perm.patterns}
+            busy={responding() === perm.id}
+            labels={{
+              deny: language.t("ui.permission.deny"),
+              always: language.t("ui.permission.allowAlways"),
+              once: language.t("ui.permission.allowOnce"),
+            }}
+            onDecide={(response) => decide(perm, response)}
+            onOpenPath={(pattern) => openPath(perm, pattern)}
+          />
+        )}
+      </Show>
+    </>
   )
 }
 

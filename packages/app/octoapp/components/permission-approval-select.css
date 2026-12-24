@@ -7,20 +7,33 @@
   padding-inline: 12px;
   gap: 2px;
   border-radius: 999px;
-  background-color: rgb(44 46 52 / 5%);
-  color: rgb(0 0 0 / 90%);
+  background-color: var(--surface-raised-base);
+  color: var(--text-base);
   font-family: "HarmonyOS Sans SC", var(--font-family-sans, system-ui), sans-serif;
   font-size: 14px;
   font-weight: 400;
   line-height: 22px;
 
   [data-slot="select-select-trigger-icon"] {
-    color: rgb(0 0 0 / 60%);
+    color: var(--text-weak);
   }
 
-  &:hover:not(:disabled),
+  &:hover:not(:disabled) {
+    background-color: var(--surface-raised-base-hover);
+  }
+
   &[data-expanded] {
-    background-color: rgb(44 46 52 / 10%);
+    background-color: var(--surface-raised-base-active);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--border-selected);
+    outline-offset: 2px;
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
 }
 
@@ -45,8 +58,8 @@
   max-width: none;
   padding: 8px;
   border-radius: 12px;
-  background: #fff;
-  box-shadow: 0 4px 12px rgb(0 0 0 / 16%);
+  background: var(--surface-raised-stronger-non-alpha);
+  box-shadow: var(--shadow-lg-border-base);
 
   [data-slot="select-select-content-list"] {
     white-space: normal;
@@ -60,7 +73,7 @@
     min-height: 56px;
     padding: 6px 8px;
     border-radius: 8px;
-    color: #191919;
+    color: var(--text-base);
     font: 400 14px / 22px "HarmonyOS Sans SC", var(--font-family-sans, system-ui), sans-serif;
 
     &[data-highlighted]:not(:focus-visible) {
@@ -69,10 +82,16 @@
 
     &:hover:not([data-disabled]),
     &:focus-visible {
-      background: rgb(44 46 52 / 5%);
+      background: var(--surface-raised-base-hover);
+    }
+
+    &[data-disabled] {
+      color: var(--text-weaker);
+      background: var(--surface-raised-base);
     }
 
     &[data-selected] .prompt-approval-option-title {
+      color: var(--text-strong);
       font-weight: 500;
     }
 
@@ -98,5 +117,5 @@
 }
 
 .prompt-approval-option-description {
-  color: #777;
+  color: var(--text-weak);
 }

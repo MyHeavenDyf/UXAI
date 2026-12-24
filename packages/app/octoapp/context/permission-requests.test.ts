@@ -17,7 +17,11 @@ const dir = "/repo"
 const ok = { data: true }
 const network = { error: new TypeError("Failed to fetch") }
 
-function setup(send: Parameters<typeof createPermissionRequests>[0]["send"], wait?: () => Promise<void>) {
+function setup(
+  send: Parameters<typeof createPermissionRequests>[0]["send"],
+  wait?: () => Promise<void>,
+  waitingDelay?: number,
+) {
   const delays: number[] = []
   const calls: string[] = []
   const prefs = { root: true }
@@ -34,6 +38,7 @@ function setup(send: Parameters<typeof createPermissionRequests>[0]["send"], wai
       delays.push(ms)
       await wait?.()
     },
+    waitingDelay,
   })
   return { ...requests, delays, calls, prefs, pending }
 }
@@ -157,4 +162,48 @@ test("SDK preserves exact stale permission response and transport failures", asy
   await state.run(ask, dir)
   expect(state.delays).toEqual([500])
   expect(state.pending.has(ask.id)).toBe(false)
+})
+
+test("long automatic approval exposes waiting feedback only while active", async () => {
+  const gate = Promise.withResolvers<{ data: boolean }>()
+  const state = setup(() => gate.promise, undefined, 5)
+  const running = state.run(ask, dir)
+  expect(state.waiting(ask, dir)).toBe(false)
+  expect(state.hidden(ask, dir)).toBe(true)
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  expect(state.waiting(ask, dir)).toBe(true)
+  gate.resolve(ok)
+  await running
+  expect(state.waiting(ask, dir)).toBe(false)
+  expect(state.hidden(ask, dir)).toBe(false)
+  expect(state.pending.has(ask.id)).toBe(false)
+})
+
+test("switching to manual clears waiting feedback before the late send settles", async () => {
+  const gate = Promise.withResolvers<{ error: TypeError }>()
+  const state = setup(() => gate.promise, undefined, 5)
+  const running = state.run(ask, dir)
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  expect(state.waiting(ask, dir)).toBe(true)
+  state.prefs.root = false
+  state.recheck()
+  expect(state.waiting(ask, dir)).toBe(false)
+  gate.resolve(network)
+  await running
+  expect(state.pending.has(ask.id)).toBe(true)
+  expect(state.hidden(ask, dir)).toBe(false)
+})
+
+test("cancelling before the waiting delay does not expose stale feedback", async () => {
+  const gate = Promise.withResolvers<{ error: TypeError }>()
+  const state = setup(() => gate.promise, undefined, 10)
+  const running = state.run(ask, dir)
+  state.prefs.root = false
+  state.recheck()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(state.waiting(ask, dir)).toBe(false)
+  gate.resolve(network)
+  await running
+  expect(state.pending.has(ask.id)).toBe(true)
+  expect(state.hidden(ask, dir)).toBe(false)
 })

@@ -49,9 +49,14 @@ export function createPermissionRequests(input: {
   remove: (perm: Pick<PermissionRequest, "id" | "sessionID">, directory: string) => void
   send: (perm: PermissionRequest, directory: string, response: Reply) => Promise<Result>
   wait?: typeof delay
+  waitingDelay?: number
 }) {
   const [hidden, setHidden] = createStore<Record<string, boolean | undefined>>({})
-  const active = new Map<string, { valid: () => boolean; sending: boolean; manual: boolean }>()
+  const [waiting, setWaiting] = createStore<Record<string, boolean | undefined>>({})
+  const active = new Map<
+    string,
+    { valid: () => boolean; sending: boolean; manual: boolean; timer?: ReturnType<typeof setTimeout> }
+  >()
   const responded = new Map<string, { time: number; done: boolean }>()
   const keyOf = (perm: Pick<PermissionRequest, "id" | "sessionID">, directory: string) =>
     acceptKey(perm.sessionID, directory) + "/" + perm.id
@@ -66,8 +71,11 @@ export function createPermissionRequests(input: {
   }
 
   function release(key: string) {
+    const job = active.get(key)
+    if (job?.timer) clearTimeout(job.timer)
     active.delete(key)
     setHidden(key, undefined)
+    setWaiting(key, undefined)
   }
 
   function finish(perm: Pick<PermissionRequest, "id" | "sessionID">, directory: string) {
@@ -87,7 +95,7 @@ export function createPermissionRequests(input: {
     if (!input.pending(perm, directory)) return
     const current = active.get(key)
     if (current && (!response || current.sending || current.manual)) return
-    const job = {
+    const job: { valid: () => boolean; sending: boolean; manual: boolean; timer?: ReturnType<typeof setTimeout> } = {
       manual: !!response,
       sending: false,
       valid: () => input.pending(perm, directory) && (!!response || input.allowed(perm, directory)),
@@ -95,6 +103,11 @@ export function createPermissionRequests(input: {
     if (!job.valid()) return
     active.set(key, job)
     setHidden(key, response ? undefined : true)
+    if (!response) {
+      job.timer = setTimeout(() => {
+        if (active.get(key) === job && job.valid()) setWaiting(key, true)
+      }, input.waitingDelay ?? 3000)
+    }
     const valid = () => active.get(key) === job && job.valid()
     const send = async () => {
       job.sending = true
@@ -130,9 +143,13 @@ export function createPermissionRequests(input: {
       return !!entry?.done && Date.now() - entry.time < ttl
     },
     hidden: (perm: PermissionRequest, directory: string) => !!hidden[keyOf(perm, directory)],
+    waiting: (perm: PermissionRequest, directory: string) => !!waiting[keyOf(perm, directory)],
     recheck() {
       for (const [key, job] of active) {
         if (job.valid()) continue
+        if (job.timer) clearTimeout(job.timer)
+        job.timer = undefined
+        setWaiting(key, undefined)
         if (job.sending) job.valid = () => false
         if (!job.sending) release(key)
       }

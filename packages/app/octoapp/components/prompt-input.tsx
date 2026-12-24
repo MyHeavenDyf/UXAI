@@ -1648,7 +1648,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 <PermissionApprovalSelect
                   sessionID={params.id}
                   draft={approvalDraft}
-                  disabled={props.disabled || creatingSession()}
+                  creatingSession={creatingSession()}
                   onSelect={restoreFocus}
                 />
               </Show>

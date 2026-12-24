@@ -41,6 +41,12 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
     })
   })
 
+  const permissionWaiting = createMemo((): PermissionRequest | undefined => {
+    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
+      return permission.waiting(item, sdk.directory)
+    })
+  })
+
   const blocked = createMemo(() => {
     const id = params.id
     if (!id) return false
@@ -187,6 +193,7 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
     busy,
     questionRequest,
     permissionRequest,
+    permissionWaiting,
     permissionResponding,
     decide,
     todos,
