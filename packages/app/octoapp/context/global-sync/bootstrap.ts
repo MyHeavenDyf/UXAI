@@ -13,9 +13,10 @@ import type {
 } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
 import { getFilename } from "@opencode-ai/core/util/path"
+import { Binary } from "@opencode-ai/core/util/binary"
 import { retry } from "@opencode-ai/core/util/retry"
 import { batch } from "solid-js"
-import { reconcile, type SetStoreFunction, type Store } from "solid-js/store"
+import { produce, reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import type { State, VcsCache } from "./types"
 import { cmp, normalizeAgentList, normalizeProviderList } from "./utils"
 import { formatServerError } from "@/utils/server-errors"
@@ -184,18 +185,14 @@ function projectID(directory: string, projects: Project[]) {
   return projects.find((project) => project.worktree === directory || project.sandboxes?.includes(directory))?.id
 }
 
-export function mergeSession(setStore: SetStoreFunction<State>, session: Session) {
-  setStore("session", (list) => {
-    const next = list.slice()
-    const idx = next.findIndex((item) => item.id >= session.id)
-    if (idx === -1) return [...next, session]
-    if (next[idx]?.id === session.id) {
-      next[idx] = session
-      return next
-    }
-    next.splice(idx, 0, session)
-    return next
-  })
+export function insertMissingSession(setStore: SetStoreFunction<State>, session: Session) {
+  setStore(
+    "session",
+    produce((list) => {
+      const match = Binary.search(list, session.id, (item) => item.id)
+      if (!match.found) list.splice(match.index, 0, session)
+    }),
+  )
 }
 
 function warmSessions(input: {
@@ -204,15 +201,15 @@ function warmSessions(input: {
   setStore: SetStoreFunction<State>
   load: (sessionID: string) => Promise<Session | undefined>
 }) {
-  const known = new Set(input.store.session.map((item) => item.id))
-  const ids = [...new Set(input.ids)].filter((id) => !!id && !known.has(id))
+  const ids = [...new Set(input.ids)].filter(
+    (id) => !!id && !input.store.deleted?.[id] && !Binary.search(input.store.session, id, (item) => item.id).found,
+  )
   if (ids.length === 0) return Promise.resolve()
   return Promise.all(
     ids.map(async (sessionID) => {
       const session = await input.load(sessionID)
       if (session?.id !== sessionID || input.store.deleted?.[sessionID]) return
-      if (input.store.session.some((item) => item.id === sessionID)) return
-      mergeSession(input.setStore, session)
+      insertMissingSession(input.setStore, session)
     }),
   ).then(() => undefined)
 }
@@ -278,7 +275,7 @@ export async function bootstrapDirectory(input: {
   /** SSE 重连后的补拉:session_status 信任服务端快照,清掉断连期间过期的本地 busy */
   trustStatusSnapshot?: boolean
   /**
-   * REST 补拉到的 pending 权限询问就位(warmSessions 完成、store 已写入)后回调。
+   * REST 补拉到的 pending 权限询问写入后回调，由权限判断按需补齐会话。
    * 断连期间丢失的 permission.asked 事件只能靠补拉恢复,auto-accept 通道
    * 需要在这里补发应答(SSE 事件监听器只覆盖实时路径)。
    */
@@ -377,12 +374,7 @@ export async function bootstrapDirectory(input: {
       })
       if (!pending) return
       const valid = pending.filter((item) => !input.store.deleted?.[item.sessionID])
-      await warmSessions({
-        ids: valid.map((item) => item.sessionID),
-        load,
-        store: input.store,
-        setStore: input.setStore,
-      }).catch(() => console.warn("Could not load all pending permission sessions"))
+      // PermissionProvider resolves only missing ancestors after checking explicit preferences.
       // Preserve SSE asks added during the fetch and skip requests removed during it.
       const current = cached()
       const ids = new Set(current.map((item) => item.id))

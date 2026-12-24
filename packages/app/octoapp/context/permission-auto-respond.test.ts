@@ -21,6 +21,24 @@ const permission = (sessionID: string) =>
   }) as Pick<PermissionRequest, "sessionID">
 
 describe("autoRespondsPermission", () => {
+  test("looks up only the ancestor path in a large ID-sorted snapshot", () => {
+    let reads = 0
+    const sessions = Array.from({ length: 4096 }, (_, index) => ({
+      get id() {
+        reads++
+        return String(index).padStart(4, "0")
+      },
+      parentID: index === 4095 ? "2048" : index === 2048 ? "0000" : undefined,
+    }))
+    expect(permissionDecision({ "4095": false }, sessions, permission("4095"))).toBe(false)
+    expect(reads).toBe(0)
+    expect(permissionDecision({ "0000": true }, sessions, permission("4095"))).toBe(true)
+    expect(reads).toBeLessThanOrEqual(26)
+    reads = 0
+    expect(permissionDecision({}, sessions, permission("4096"))).toEqual({ missing: "4096" })
+    expect(reads).toBeLessThanOrEqual(13)
+  })
+
   test("does not infer approval from a global seed before the directory config resolves", () => {
     expect(approvalMode(directoryDecision(undefined, undefined, true))).toBe("pending")
     expect(approvalMode(directoryDecision(undefined, "failed", true))).toBe("ask")
@@ -62,7 +80,7 @@ describe("autoRespondsPermission", () => {
 
   test("uses a parent session's directory-scoped auto-accept", () => {
     const directory = "/tmp/project"
-    const sessions = [session({ id: "root" }), session({ id: "child", parentID: "root" })]
+    const sessions = [session({ id: "child", parentID: "root" }), session({ id: "root" })]
     const autoAccept = {
       [`${base64Encode(directory)}/root`]: true,
     }
@@ -71,13 +89,13 @@ describe("autoRespondsPermission", () => {
   })
 
   test("uses a parent session's legacy auto-accept key", () => {
-    const sessions = [session({ id: "root" }), session({ id: "child", parentID: "root" })]
+    const sessions = [session({ id: "child", parentID: "root" }), session({ id: "root" })]
 
     expect(autoRespondsPermission({ root: true }, sessions, permission("child"), "/tmp/project")).toBe(true)
   })
 
   test("defaults to requiring approval when no lineage override exists", () => {
-    const sessions = [session({ id: "root" }), session({ id: "child", parentID: "root" }), session({ id: "other" })]
+    const sessions = [session({ id: "child", parentID: "root" }), session({ id: "other" }), session({ id: "root" })]
     const autoAccept = {
       other: true,
     }
@@ -87,7 +105,7 @@ describe("autoRespondsPermission", () => {
 
   test("inherits a parent session's false override before the directory default", () => {
     const directory = "/tmp/project"
-    const sessions = [session({ id: "root" }), session({ id: "child", parentID: "root" })]
+    const sessions = [session({ id: "child", parentID: "root" }), session({ id: "root" })]
     const autoAccept = {
       [`${base64Encode(directory)}/root`]: false,
       [`${base64Encode(directory)}/*`]: true,
@@ -103,7 +121,7 @@ describe("autoRespondsPermission", () => {
 
   test("prefers a child override over parent override", () => {
     const directory = "/tmp/project"
-    const sessions = [session({ id: "root" }), session({ id: "child", parentID: "root" })]
+    const sessions = [session({ id: "child", parentID: "root" }), session({ id: "root" })]
     const autoAccept = {
       [`${base64Encode(directory)}/root`]: false,
       [`${base64Encode(directory)}/child`]: true,

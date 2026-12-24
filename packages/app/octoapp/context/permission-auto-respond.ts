@@ -1,4 +1,5 @@
 import { base64Encode } from "@opencode-ai/core/util/encode"
+import { Binary } from "@opencode-ai/core/util/binary"
 
 export function acceptKey(sessionID: string, directory?: string) {
   if (!directory) return sessionID
@@ -29,8 +30,10 @@ export function permissionDecision(
     seen.add(id)
     const value = autoAccept[acceptKey(id, directory)] ?? autoAccept[id]
     if (value !== undefined) return value
-    const item = session.find((entry) => entry.id === id)
-    if (!item) return { missing: id }
+    // Global sync maintains ascending ID order for snapshots and incremental inserts.
+    const match = Binary.search(session, id, (entry) => entry.id)
+    if (!match.found) return { missing: id }
+    const item = session[match.index]
     if (!item.parentID) return fallback
     id = item.parentID
   }

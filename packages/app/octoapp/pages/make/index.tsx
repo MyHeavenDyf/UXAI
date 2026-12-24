@@ -5732,8 +5732,7 @@ const sessionMessagesLoaded = createMemo(() => {
           return
         }
 
-        if (autoAccept === true) permission.enableAutoAccept(session.id, dir)
-        if (autoAccept === false) permission.disableAutoAccept(session.id, dir)
+        permission.initializeSession(session.id, dir, autoAccept)
         approvalDraft.set(undefined)
 
         // 新建对话并发送首条消息：重置中/右分栏比例为默认 0.5

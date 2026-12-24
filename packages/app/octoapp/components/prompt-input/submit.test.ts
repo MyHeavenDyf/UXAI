@@ -121,11 +121,9 @@ beforeAll(async () => {
 
   mock.module("@/context/permission", () => ({
     usePermission: () => ({
-      enableAutoAccept(sessionID: string, directory: string) {
-        enabledAutoAccept.push({ sessionID, directory })
-      },
-      disableAutoAccept(sessionID: string, directory: string) {
-        disabledAutoAccept.push({ sessionID, directory })
+      initializeSession(sessionID: string, directory: string, choice: boolean | undefined) {
+        if (choice === true) enabledAutoAccept.push({ sessionID, directory })
+        if (choice === false) disabledAutoAccept.push({ sessionID, directory })
       },
     }),
   }))

@@ -5,7 +5,7 @@ import type { PermissionRequest } from "@opencode-ai/sdk/v2/client"
 import { Persist, persisted } from "@/utils/persist"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "./global-sync"
-import { mergeSession } from "./global-sync/bootstrap"
+import { insertMissingSession } from "./global-sync/bootstrap"
 import { useParams } from "@solidjs/router"
 import { decode64 } from "@/utils/base64"
 import { acceptKey, directoryAcceptKey, directoryDecision, permissionDecision } from "./permission-auto-respond"
@@ -154,7 +154,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
         requested.add(id)
         const data = await globalSync.fetchSessionMeta(directory, id)
         if (disposed || child.deleted?.[id] || childFor(directory)[0] !== child) return
-        if (data?.id === id && !child.session.some((item) => item.id === id)) mergeSession(update, data)
+        if (data?.id === id) insertMissingSession(update, data)
       }
     }
 
@@ -255,6 +255,13 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       },
       isAutoAccepting,
       isAutoAcceptingDirectory,
+      initializeSession(sessionID: string, directory: string, choice: boolean | undefined) {
+        if (choice === undefined) return
+        preferences.save(acceptKey(sessionID, directory), choice, sessionID)
+        // A permission.asked event can arrive before session.create returns.
+        const cached = childFor(directory)[0].permission[sessionID]
+        if (cached?.length) processRequests(directory, cached)
+      },
       toggleAutoAccept(sessionID: string, directory: string) {
         if (isAutoAccepting(sessionID, directory)) {
           disable(sessionID, directory)

@@ -1479,8 +1479,7 @@ function InsightContent() {
             if (!match.found) draft.splice(match.index, 0, session)
           }),
         )
-        if (autoAccept === true) permission.enableAutoAccept(session.id, dir)
-        if (autoAccept === false) permission.disableAutoAccept(session.id, dir)
+        permission.initializeSession(session.id, dir, autoAccept)
         approvalDraft.set(undefined)
         local.session.promote(dir, session.id)
 

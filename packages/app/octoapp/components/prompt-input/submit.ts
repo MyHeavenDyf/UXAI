@@ -409,8 +409,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       if (created) {
         seed(sessionDirectory, created)
         session = created
-        if (autoAccept === true) permission.enableAutoAccept(session.id, sessionDirectory)
-        if (autoAccept === false) permission.disableAutoAccept(session.id, sessionDirectory)
+        permission.initializeSession(session.id, sessionDirectory, autoAccept)
         input.onSessionCreated?.()
         local.session.promote(sessionDirectory, session.id)
         layout.handoff.setTabs(base64Encode(sessionDirectory), session.id)

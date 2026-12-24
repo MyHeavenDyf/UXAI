@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { OpencodeClient, Path, Project, ProviderListResponse } from "@opencode-ai/sdk/v2/client"
 import { QueryClient } from "@tanstack/solid-query"
 import { createStore } from "solid-js/store"
-import { bootstrapDirectory, isBootstrapRecent, mergeSessionStatusSnapshot } from "./bootstrap"
+import { bootstrapDirectory, insertMissingSession, isBootstrapRecent, mergeSessionStatusSnapshot } from "./bootstrap"
 import type { State, VcsCache } from "./types"
 
 describe("global sync bootstrap", () => {
@@ -176,6 +176,14 @@ describe("global sync bootstrap", () => {
     part: {},
   })
 
+  test("metadata inserts preserve ID order and never replace newer SSE data", () => {
+    const [store, setStore] = createStore<State>(makeState({ directory: "/repo" } as Path))
+    for (const id of ["c", "a", "b"]) insertMissingSession(setStore, { id, title: "new" } as State["session"][number])
+    insertMissingSession(setStore, { id: "b", title: "old" } as State["session"][number])
+    expect(store.session.map((item) => item.id)).toEqual(["a", "b", "c"])
+    expect(store.session[1].title).toBe("new")
+  })
+
   test.each(["success", "reject", "error", "race", "invalid", "late-config"])("recovers pending asks on list %s", async (mode) => {
     const directory = "/tmp/octo-bootstrap-perm"
     const path = { directory } as Path
@@ -220,6 +228,7 @@ describe("global sync bootstrap", () => {
       provider: { list: async () => ({ data: { all: [], connected: [], default: {} } }) },
     } as unknown as OpencodeClient
     const loaded: Array<{ directory: string; permissions: unknown[] }> = []
+    const lookups: string[] = []
 
     await bootstrapDirectory({
       directory,
@@ -228,7 +237,10 @@ describe("global sync bootstrap", () => {
       setStore,
       vcsCache: { store: vcs, setStore: setVcs, ready: () => true } as VcsCache,
       loadSessions: () => Promise.resolve(),
-      fetchSessionMeta: async (_, sessionID) => (await sdk.session.get({ sessionID })).data,
+      fetchSessionMeta: async (_, id) => {
+        lookups.push(id)
+        return undefined
+      },
       translate: (key) => key,
       global: { config: {}, path, project: [project], provider: store.provider },
       queryClient: new QueryClient(),
@@ -238,6 +250,7 @@ describe("global sync bootstrap", () => {
       },
     })
 
+    expect(lookups).toEqual([])
     const expected = mode === "race" ? newer : entry
     if (mode === "late-config") {
       expect(loaded).toHaveLength(2)
@@ -246,8 +259,7 @@ describe("global sync bootstrap", () => {
       return
     }
     expect(loaded).toEqual([{ directory, permissions: [expected] }])
-    // warmSessions 已把 pending ask 的会话拉进 store,父链遍历可用
-    if (mode === "success") expect(store.session.map((s) => s.id)).toContain("ses_perm")
+    expect(store.session).toHaveLength(0)
     expect(store.permission["ses_perm"]).toEqual([expected])
   })
 })
