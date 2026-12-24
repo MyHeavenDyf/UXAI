@@ -35,7 +35,7 @@ function splitPath(filePath: string) {
   return { sep, dir: parts.join(sep), fileName }
 }
 
-function stamp(ts: Date) {
+export function stamp(ts: Date) {
   const pad = (n: number) => String(n).padStart(2, "0")
   return `${ts.getFullYear()}${pad(ts.getMonth() + 1)}${pad(ts.getDate())}-${pad(ts.getHours())}${pad(ts.getMinutes())}${pad(ts.getSeconds())}`
 }
@@ -134,9 +134,11 @@ export function fileNameFromCriticTitle(title: string | undefined) {
 export function selectCriticChildren<T extends ChildSession>(
   sessionID: string,
   children: readonly T[] | undefined,
+  /** 默认取评审会话;修改会话(SPEC-DES-014)传 octo_critic_fix */
+  agent = CRITIC_AGENT,
 ): T[] {
   return (children ?? [])
-    .filter((c) => !!c?.id && c.parentID === sessionID && c.agent === CRITIC_AGENT && !c.time?.archived)
+    .filter((c) => !!c?.id && c.parentID === sessionID && c.agent === agent && !c.time?.archived)
     .sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0))
 }
 

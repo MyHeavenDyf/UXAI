@@ -1015,6 +1015,7 @@ test("SPEC-DES-013: critic_batch is only a task candidate for octo_critic", asyn
         expect(evalPermPattern(agent, "task", "critic_batch")).toBe("deny")
         // octo_critic 只由 make 页直接建会话执行,不能被派发
         expect(evalPermPattern(agent, "task", "octo_critic")).toBe("deny")
+        expect(evalPermPattern(agent, "task", "octo_critic_fix")).toBe("deny")
       }
     },
   })
@@ -1073,6 +1074,55 @@ test("SPEC-DES-013: octo_critic runs the skill and writes only under .critic/", 
         expect(evalPermPattern(critic, "edit", bad)).toBe("deny")
       }
       expect(evalPerm(critic, "external_directory")).toBe("ask")
+    },
+  })
+})
+
+// SPEC-DES-014:修改代理只能写修改稿;会话创建时带的 permission 再收窄到这一次的修改稿
+test("SPEC-DES-014: octo_critic_fix writes only the draft of its own session", async () => {
+  await using tmp = await tmpdir()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const fix = await load(tmp.path, (svc) => svc.get("octo_critic_fix"))
+      expect(fix?.mode).toBe("primary")
+      expect(fix?.hidden).toBe(true)
+      for (const p of ["read", "glob", "grep"]) expect(evalPerm(fix, p)).toBe("allow")
+      for (const p of [
+        "bash",
+        "task",
+        "skill",
+        "question",
+        "doom_loop",
+        "todowrite",
+        "webfetch",
+        "websearch",
+        "lsp",
+        "plan_exit",
+        "jimeng_image_generate",
+        "internel_image_generate",
+      ]) {
+        expect(evalPerm(fix, p)).toBe("deny")
+      }
+      expect(Permission.disabled(["edit", "search_tools", "execute_tool", "invalid"], fix!.permission).size).toBe(0)
+
+      const draft = ".critic-fix-20261224-103000-出库(审批).html"
+      const pages = ["outputs/出库(审批).html", "outputs/.critic-20261224-103000-出库(审批).html", "src/app.tsx"]
+      for (const page of pages) expect(evalPermPattern(fix, "edit", page)).toBe("deny")
+      expect(evalPermPattern(fix, "edit", `outputs/${draft}`)).toBe("allow")
+
+      // 与 make/utils/critic-fix.ts 的 fixPermission 同形:会话规则排在代理规则之后
+      const ruleset = Permission.merge(fix!.permission, [
+        { permission: "edit", pattern: "*", action: "deny" },
+        { permission: "edit", pattern: `*/${draft}`, action: "allow" },
+        { permission: "edit", pattern: draft, action: "allow" },
+      ])
+      const action = (pattern: string) => Permission.evaluate("edit", pattern, ruleset).action
+      for (const ok of [draft, `outputs/${draft}`, `private/tmp/ws/${draft}`, `D:\\ws\\outputs\\${draft}`]) {
+        expect(action(ok)).toBe("allow")
+      }
+      for (const bad of [...pages, "outputs/.critic-fix-20261224-110000-其他.html"]) expect(action(bad)).toBe("deny")
+      expect(Permission.disabled(["edit", "write"], ruleset).size).toBe(0)
     },
   })
 })
