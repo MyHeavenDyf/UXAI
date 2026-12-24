@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { getDesktopApi } from "./desktop-api"
 
 export type AnnotationRecord = {
@@ -46,19 +47,19 @@ export async function saveAnnotations(dir: string, sessionId: string, records: A
   const payload = JSON.stringify(records, null, 2)
   const api = getDesktopApi()
   const path = annotationsFilePath(dir, sessionId)
-  console.log("[annotation-persist] saveAnnotations", { path, records: records.length, hasApi: !!api, hasWriteFileBuffer: !!api?.writeFileBuffer })
+  octoLog("[annotation-persist] saveAnnotations", { path, records: records.length, hasApi: !!api, hasWriteFileBuffer: !!api?.writeFileBuffer })
 
   if (api?.writeFileBuffer) {
     const encoder = new TextEncoder()
     try {
       await api.writeFileBuffer(path, encoder.encode(payload).buffer)
-      console.log("[annotation-persist] writeFileBuffer success", path)
+      octoLog("[annotation-persist] writeFileBuffer success", path)
     } catch (e) {
       console.error("[annotation-persist] writeFileBuffer failed", path, e)
     }
     return
   }
-  console.log("[annotation-persist] no writeFileBuffer, using localStorage")
+  octoLog("[annotation-persist] no writeFileBuffer, using localStorage")
   localStorage.setItem(`${STORAGE_PREFIX}:${sessionId}`, payload)
 }
 

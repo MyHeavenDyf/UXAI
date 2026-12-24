@@ -257,6 +257,7 @@ export function start(
           yield* Effect.promise(() => ensureSince(PERSONAL_SCOPE_ID)).pipe(Effect.catchDefect(() => Effect.void))
         }
         log.info("extracting memory", { sessionID, scope })
+        const extractStartedAt = Date.now()
 
         // 统一守卫封装(P1-2):全局开关、个人开关、env 硬关、实例存活、off 纪元
         // 组合为单一判断源,commit/锁内两处共用,杜绝不同调用路径不一致。
@@ -299,7 +300,15 @@ export function start(
           Effect.catch(() => Effect.succeed({ parsed: 0, applied: 0, skipped: 0, hasMore: false, outcome: "extract-error" })),
         )
 
-        log.info("memory extraction done", { sessionID, parsed: result.parsed, applied: result.applied })
+        log.info("memory extraction done", {
+          sessionID,
+          parsed: result.parsed,
+          applied: result.applied,
+          // 诊断:LLM 提取 + 同步文件持久化的总时长。杀毒/慢盘机器上持久化
+          // 阶段可达十几秒并冻结事件循环(期间所有操作卡住)——配合
+          // memory/persist 的 [OCTO-PERF][IO] sync.slow 逐操作打点归因。
+          durationMs: Date.now() - extractStartedAt,
+        })
         if (result.skipped) log.warn("memory extraction skipped actions", { sessionID, skipped: result.skipped })
         return {
           hasMore: result.hasMore === true,
@@ -431,7 +440,12 @@ export function start(
 
     yield* (yield* services.bus.subscribe(SessionStatus.Event.Idle)).pipe(
       Stream.runForEach((event: { properties: { sessionID: string } }) =>
-        handle(event.properties.sessionID).pipe(
+        Effect.gen(function* () {
+          // 诊断标记:idle 事件到达(对照「extracting memory」行看调度延迟,
+          // 对照 loop.lag 看停顿是否落在提取/持久化窗口内)
+          log.info("[OCTO-PERF][MEMORY] event=idle.received", { sessionID: event.properties.sessionID })
+          yield* handle(event.properties.sessionID)
+        }).pipe(
           // 调度器绝不因单个事件失败而停摆:failure 与 defect 一律吞掉
           Effect.catchDefect(() => Effect.void),
           Effect.catch(() => Effect.void),

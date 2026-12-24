@@ -242,6 +242,13 @@ const CREATE_STATUS_POLL_INTERVAL_MS = 2_000
 const CREATE_STATUS_POLL_MAX_MS = 180_000
 
 /**
+ * [welink] 控制台日志开关：默认关闭；控制台内输入 `__welinkLog = true` 开启、
+ */
+function welinkDebugEnabled(): boolean {
+  return (globalThis as Record<string, unknown>).__welinkLog === true
+}
+
+/**
  * - assistantSend 第三参：**这条 send 对应的 send_result 回执**
  *   含再拆/重试帧各自的后续回执
  */
@@ -599,6 +606,7 @@ function handleMessage(event: MessageEvent) {
     const text = typeof frame.text === "string" ? frame.text : ""
     const ctx = frame.ctx && typeof frame.ctx === "object" ? (frame.ctx as Record<string, unknown>) : {}
     const timestamp = typeof frame.timestamp === "string" ? frame.timestamp : undefined
+    if (welinkDebugEnabled()) console.info("[welink] ←", JSON.stringify(frame))
     state.opts?.onMessage(text, ctx)
     broadcastMessageEvent(text, ctx, timestamp)
   }
@@ -782,5 +790,7 @@ function pumpOutbound() {
       reconnectNow("send-timeout")
     }, SEND_RESULT_TIMEOUT_MS),
   }
-  socket.send(JSON.stringify(buildSendFrame(state.account, item.ctx, item.text)))
+  const frame = buildSendFrame(state.account, item.ctx, item.text)
+  if (welinkDebugEnabled()) console.info("[welink]", JSON.stringify(frame))
+  socket.send(JSON.stringify(frame))
 }

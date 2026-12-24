@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs"
+import type nodeFs from "node:fs"
 import path from "node:path"
 import { Global } from "@opencode-ai/core/global"
 import * as Log from "@opencode-ai/core/util/log"
@@ -424,7 +425,7 @@ const isENOENT = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 
 // 目录不存在 → 空数组;目录是符号链接/不是目录/读取失败 → 抛错(不可信,不得当作空列表)
 function listTopicFiles(scopeID: MemoryScopeID): string[] {
   const dir = topicsDir(scopeID)
-  let stat: fs.Stats
+  let stat: nodeFs.Stats
   try {
     stat = fs.lstatSync(dir)
   } catch (error) {
@@ -448,7 +449,7 @@ function listTopicFiles(scopeID: MemoryScopeID): string[] {
 export function readRawRow(scopeID: MemoryScopeID, topic: string): MemoryRow | undefined {
   if (!TOPIC_RE.test(topic)) return undefined
   const file = topicFile(scopeID, topic)
-  let stat: fs.Stats
+  let stat: nodeFs.Stats
   try {
     stat = fs.lstatSync(file)
   } catch (error) {

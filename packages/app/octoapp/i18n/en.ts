@@ -294,6 +294,8 @@ export const dict = {
   "model.status.reason.highLatency": "Provider response time is degraded",
   "model.status.speed.slow": "Slow response (measured locally, not provider load)",
   "model.status.speed.unknown": "No performance samples yet",
+  "model.status.speed.insufficient": "Collecting performance samples ({{count}}/{{total}})",
+  "model.status.speed.confirmed": "Performance confirmed",
   "model.status.reason.authFailed": "API key authentication failed",
   "model.status.reason.quotaExhausted": "Account quota exhausted",
   "model.status.reason.modelNotFound": "Model does not exist",
@@ -475,10 +477,6 @@ export const dict = {
   "dialog.project.edit.worktree.startup.description": "Runs after creating a new workspace (worktree).",
   "dialog.project.edit.worktree.startup.placeholder": "e.g. bun install",
 
-  "dialog.releaseNotes.action.getStarted": "Get started",
-  "dialog.releaseNotes.action.next": "Next",
-  "dialog.releaseNotes.action.hideFuture": "Don't show these in the future",
-  "dialog.releaseNotes.media.alt": "Release preview",
 
   "context.breakdown.title": "Context Breakdown",
   "context.breakdown.note": 'Approximate breakdown of input tokens. "Other" includes tool definitions and overhead.',
@@ -935,8 +933,6 @@ export const dict = {
   "settings.general.row.wayland.tooltip":
     "On Linux with mixed refresh-rate monitors, native Wayland can be more stable.",
 
-  "settings.general.row.releaseNotes.title": "Release notes",
-  "settings.general.row.releaseNotes.description": "Show What's New popups after updates",
 
   "settings.updates.row.startup.title": "Check for updates on startup",
   "settings.updates.row.startup.description": "Automatically check for updates when OctoAI launches",

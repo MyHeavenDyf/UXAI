@@ -151,21 +151,15 @@ export function createChecker(options: CheckerOptions): HealthChecker {
         // 但用专门的 reason code 给出可操作的提示，而不是笼统的"状态未知"。
         return { ...base, status: "unknown", errorCode: "MODEL_NOT_LISTED", errorMessage: "Model not listed by the provider model list" }
       }
-      if (
-        previous?.source === "inference" &&
-        previous.status === "healthy" &&
-        previous.checkedAtMono !== undefined &&
-        atMono - previous.checkedAtMono <= config().ttlMs
-      ) {
-        // Preserve a still-valid real inference success across list probes.
+      if (ModelStatus.hasInferenceSuccess(target.modelKey, ctx)) {
+        // Real inference verification is independent from the health TTL: probes
+        // may refresh reachability, but only a real call failure can revoke it.
         return {
           ...base,
           status: "healthy",
           latencyMs: outcome.latencyMs,
           consecutiveFailures: 0,
           source: "inference",
-          checkedAt: previous.checkedAt,
-          checkedAtMono: previous.checkedAtMono,
         }
       }
       return { ...base, status: "healthy", latencyMs: outcome.latencyMs, consecutiveFailures: 0 }

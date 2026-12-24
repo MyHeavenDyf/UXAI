@@ -876,8 +876,11 @@ const live: Layer.Layer<
                   const tokens = usage?.outputTokens ?? usage?.completionTokens
                   if (typeof tokens === "number" && Number.isFinite(tokens)) outputTokens = tokens
                   if (firstToken) return
-                  if (type !== "text-delta" && type !== "reasoning-delta" && type !== "tool-input-start" && type !== "tool-call")
-                    return
+                  // Only non-empty model text establishes real-inference verification.
+                  // Tool/network events must not be mistaken for the first model token.
+                  const firstOutput = (event as { text?: unknown }).text
+                  if (type !== "text-delta" && type !== "reasoning-delta") return
+                  if (typeof firstOutput !== "string" || firstOutput.trim().length === 0) return
                   firstToken = true
                   ModelStatus.track.firstToken(requestID, Date.now() - startedAt, instanceCtx)
                 }),

@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { createSignal, Show, Switch, Match } from "solid-js"
 import type { JSX } from "solid-js"
 import { type TaskCardEntry, type TaskStatus, toolDisplayName } from "../../utils/task-detect"
@@ -55,7 +56,7 @@ export function TaskCardView(props: {
             onCancel={() => setConfirming(false)}
             onConfirm={() => {
               setConfirming(false)
-              console.log("[octo:task] stop confirmed", { taskId: props.card.taskId })
+              octoLog("[octo:task] stop confirmed", { taskId: props.card.taskId })
               props.onStop(props.card.taskId)
             }}
           />
@@ -65,7 +66,7 @@ export function TaskCardView(props: {
           card={props.card}
           busy={props.busy}
           onRefresh={() => {
-            console.log("[octo:task] refresh click", {
+            octoLog("[octo:task] refresh click", {
               taskId: props.card.taskId,
               inCooldown: isInCooldown(props.card.taskId),
               busy: props.busy,
@@ -75,7 +76,7 @@ export function TaskCardView(props: {
           }}
           onStop={() => setConfirming(true)}
           onOpenResult={() => {
-            console.log("[octo:task] open result click", { taskId: props.card.taskId })
+            octoLog("[octo:task] open result click", { taskId: props.card.taskId })
             props.onOpenResult(props.card.taskId)
           }}
         />

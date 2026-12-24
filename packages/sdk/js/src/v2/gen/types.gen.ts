@@ -38,6 +38,7 @@ export type Event =
   | EventSessionCompacted
   | EventSessionCompactionEstimated
   | EventScheduleRunStarted
+  | EventScheduleRunSession
   | EventScheduleRunFinished
   | EventMcpToolsChanged
   | EventMcpBrowserOpenFailed
@@ -154,6 +155,8 @@ export type ModelStatus = {
   source: "provider_api" | "runtime" | "inference" | "mixed"
   healthConfidence?: "high" | "medium" | "low"
   performanceConfidence?: "unknown" | "low" | "medium" | "high"
+  performanceSamples?: number
+  performanceMinSamples?: number
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string
   inflightWaitMs?: number
@@ -960,6 +963,7 @@ export type GlobalEvent = {
     | EventSessionCompacted
     | EventSessionCompactionEstimated
     | EventScheduleRunStarted
+    | EventScheduleRunSession
     | EventScheduleRunFinished
     | EventMcpToolsChanged
     | EventMcpBrowserOpenFailed
@@ -3104,6 +3108,16 @@ export type EventScheduleRunStarted = {
   properties: {
     taskID: string
     runID: string
+  }
+}
+
+export type EventScheduleRunSession = {
+  id: string
+  type: "schedule.run.session"
+  properties: {
+    taskID: string
+    runID: string
+    sessionID: string
   }
 }
 

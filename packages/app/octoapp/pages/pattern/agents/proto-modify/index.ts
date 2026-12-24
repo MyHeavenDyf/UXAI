@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { extractJson } from '../../utils/json-parser';
 import { runChildSession } from "../run-child-session"
 import { logAgentParsed } from "../../utils/debug-log"
@@ -60,7 +61,7 @@ export default async function proto_modify(ctx: ModuleModifyContext): Promise<Mo
   } = ctx
   // 组装输入提示词
   const humanMessage = buildHumanMessage(ctx.input)
-  console.log("----- 模块修改Agent开始执行 ----- ");
+  octoLog("----- 模块修改Agent开始执行 ----- ");
   const startTime = Date.now();
   const modifyRes = await runChildSession({
     sync,
@@ -74,7 +75,7 @@ export default async function proto_modify(ctx: ModuleModifyContext): Promise<Mo
     extra: ctx.extra,
     schema: MODIFY_FORMAT.schema,
   })
-  console.log("----- 模块修改Agent运行结束，耗时：", (Date.now() - startTime) / 1000, 's -----');
+  octoLog("----- 模块修改Agent运行结束，耗时：", (Date.now() - startTime) / 1000, 's -----');
   // 转换成 json 数据
   const modifyJson = extractJson(modifyRes.text)
   if (!modifyJson) {
