@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
 import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import { buildStudioMentionHTML } from "./studio/studio-mentions"
@@ -1925,7 +1926,7 @@ function StudioPageContent() {
     if (images.length > 0) {
       const sid = pending.sessionID ?? params.id
       if (sid) {
-        console.log("[Thumbnail] Sync-effect setThumbnail for session", sid, "images:", images.length)
+        octoLog("[Thumbnail] Sync-effect setThumbnail for session", sid, "images:", images.length)
         setSessionThumbnail(sid, images, pending.createdAt)
       }
     }
@@ -1942,7 +1943,7 @@ function StudioPageContent() {
     if (turn?.result?.images.length) {
       const sid = pending.sessionID ?? params.id
       if (sid) {
-        console.log("[Thumbnail] Sync-effect-2 setThumbnail for session", sid)
+        octoLog("[Thumbnail] Sync-effect-2 setThumbnail for session", sid)
         setSessionThumbnail(sid, turn!.result!.images, turn!.result!.createdAt)
       }
       setPendingResult(undefined)
@@ -4864,7 +4865,7 @@ function StudioPageContent() {
         })
         const images = generation.images
         if (images && images.length > 0) {
-          console.log("[Thumbnail] Fast-path setThumbnail for session", sessionID, "images:", images.length)
+          octoLog("[Thumbnail] Fast-path setThumbnail for session", sessionID, "images:", images.length)
           setSessionThumbnail(sessionID, images, generation.createdAt)
         }
       }
@@ -5055,10 +5056,10 @@ function StudioPageContent() {
                 // Update session thumbnail when generation succeeds
                 const images = generation.images
                 if (images && images.length > 0) {
-                  console.log("[Thumbnail] Polling setThumbnail for session", sessionID, "images:", images.length)
+                  octoLog("[Thumbnail] Polling setThumbnail for session", sessionID, "images:", images.length)
                   setSessionThumbnail(sessionID, images, generation.createdAt)
                 } else {
-                  console.log("[Thumbnail] Polling succeeded but no images for session", sessionID, "generation.images:", generation.images)
+                  octoLog("[Thumbnail] Polling succeeded but no images for session", sessionID, "generation.images:", generation.images)
                 }
               }
               return

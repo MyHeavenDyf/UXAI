@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import type { SubtypeHandler, LocalEditChange, LocalEditSavePayload, CanvasEditResult } from './types'
 import type { ManualEditTarget, ManualEditStyles, ManualEditCssKey } from '../edit-mode/source-patches'
 import { registerCustomBridge } from '../utils/custom-bridge-registry'
@@ -7,11 +8,11 @@ import { saveCanvasDownload } from './c2d-save'
 registerCustomBridge('shadcn-component-editor', {
   script: `
 (function() {
-  console.log('[ShadcnBridge] Loaded')
+  octoLog('[ShadcnBridge] Loaded')
   
   window.addEventListener('message', function(e) {
     if (e.data.type === 'od:shadcn-edit') {
-      console.log('[ShadcnBridge] Edit mode:', e.data.enabled)
+      octoLog('[ShadcnBridge] Edit mode:', e.data.enabled)
     }
   })
   

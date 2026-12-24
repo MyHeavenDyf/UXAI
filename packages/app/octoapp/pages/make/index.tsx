@@ -48,6 +48,7 @@ import {
   type JSX,
 } from "solid-js"
 import { tracker } from "@/utils/tracker"
+import { octoInfo, octoLog, octoLogLazy, octoWarn } from "@/utils/octo-log"
 import { createSessionSingleFlight } from "@/utils/create-session"
 import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
 import { compressImageWithNotice, ImageCompressNotice } from "@/components/image-compress-notice"
@@ -262,7 +263,7 @@ function MakeContent() {
   const ml = useMakeLayout()
   const language = useLanguage()
   const settings = useSettings()
-  onMount(() => console.info("[Design 交付通知] 00 Design 已加载 Semi 分步日志"))
+  onMount(() => octoInfo("[Design 交付通知] 00 Design 已加载 Semi 分步日志"))
   const baselines = new Map<string, SourceBaseline>()
   async function prepareDelivery(sessionId: string, workspaceDir?: string) {
     const snapshot = getDesktopApi()?.fastuiSourceSnapshot
@@ -270,13 +271,13 @@ function MakeContent() {
     const started = Date.now()
     const projects = await captureSourceSnapshot(() => snapshot({ workspaceDir, sessionId }))
     if (!projects) {
-      console.warn("[Design 交付通知] 00 读取源码基线失败或超时，跳过本轮磁盘比对")
+      octoWarn("[Design 交付通知] 00 读取源码基线失败或超时，跳过本轮磁盘比对")
       return
     }
     const messageID = Identifier.ascending("message")
     if (baselines.size >= 32) baselines.delete(baselines.keys().next().value!)
     baselines.set(messageID, { started, projects })
-    console.info("[Design 交付通知]", sessionId + ":" + messageID, "00 源码基线工程数=" + projects.length)
+    octoInfo("[Design 交付通知]", sessionId + ":" + messageID, "00 源码基线工程数=" + projects.length)
     return messageID
   }
   const fastuiNotification = {
@@ -1252,7 +1253,7 @@ const sessionMessagesLoaded = createMemo(() => {
         showOctoToast({ title: "生成失败", description, variant: "error" })
       } else {
         const partType = props?.part ? (props.part as Record<string, unknown>)?.type : undefined
-        console.log(`[make:event] ${e.type || partType}`, props) // eslint-disable-line 
+        octoLog(`[make:event] ${e.type || partType}`, props) // eslint-disable-line 
       }
     })
     onCleanup(unsub)
@@ -1881,13 +1882,13 @@ const sessionMessagesLoaded = createMemo(() => {
     hasStarted: (criticID) => criticMessages(criticID).some((m) => m.role === "assistant"),
     errorMessage: sessionErrorMessage,
     notify: (toast) => showOctoToast(toast),
-    log: (event, data) => console.info(`[octo:critic] ${event}`, data),
+    log: (event, data) => octoInfo(`[octo:critic] ${event}`, data),
     warn: (event, data) => console.warn(`[octo:critic] ${event}`, data),
-    onSettled: (criticID) => console.info("[octo:critic] end", { criticID, state: criticStateOf(criticID).kind }),
+    onSettled: (criticID) => octoInfo("[octo:critic] end", { criticID, state: criticStateOf(criticID).kind }),
   })
 
   function stopCriticReview(criticID: string) {
-    console.info("[octo:critic] stop", { criticID })
+    octoInfo("[octo:critic] stop", { criticID })
     void sdk.client.session.abort({ sessionID: criticID }).catch(() => {})
   }
 
@@ -1932,7 +1933,7 @@ const sessionMessagesLoaded = createMemo(() => {
       }))
       setCriticLoad((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, "loading" as const])) }))
       setCriticSessionIDs((prev) => [...new Set([...prev, ...ids])])
-      console.info("[octo:critic] restore", { sessionID: sid, count: ids.length })
+      octoInfo("[octo:critic] restore", { sessionID: sid, count: ids.length })
       await Promise.all(ids.map((id) => loadCriticRecord(id, sid)))
     } catch (err) {
       console.warn("[octo:critic] restore-failed", { sessionID: sid, err: String(err) })
@@ -2249,9 +2250,9 @@ const sessionMessagesLoaded = createMemo(() => {
         if (timing.firstTokenTime) {
           const ttft = (timing.firstTokenTime - timing.startTime) / 1000
           const ttftStr = `${ttft.toFixed(1)}s`
-          console.log(`[${timeStr}] ${timing.inputText}, 总耗时 ${elapsedStr}, 首次回复 ${ttftStr}`)
+          octoLog(`[${timeStr}] ${timing.inputText}, 总耗时 ${elapsedStr}, 首次回复 ${ttftStr}`)
         } else {
-          console.log(`[${timeStr}] ${timing.inputText}, 总耗时 ${elapsedStr}`)
+          octoLog(`[${timeStr}] ${timing.inputText}, 总耗时 ${elapsedStr}`)
         }
 
         messageTimingMap.delete(id)
@@ -3272,7 +3273,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   function handleFastuiNotification(sessionID: string, key: string) {
-    const log = (stage: string) => console.info("[Design 交付通知]", key, stage)
+    const log = (stage: string) => octoInfo("[Design 交付通知]", key, stage)
     if (!fastuiNotification.enabled()) return log("07 跳过：推送已关闭")
     if (fastuiNotificationReported.has(key)) return log("07 跳过：本轮已提交")
     if (fastuiNotificationsInFlight.has(key)) return log("07 跳过：本轮正在发送")
@@ -3283,7 +3284,7 @@ const sessionMessagesLoaded = createMemo(() => {
         const sessionTitle = sessionDisplayTitle(archiveRootSid(sessionID))
         const result = await sendFastuiDeliveryNotification(sessionTitle, log)
         if (!result.success) {
-          console.warn("[Design 交付通知]", key, "12 通知失败，详情见页面提示")
+          octoWarn("[Design 交付通知]", key, "12 通知失败，详情见页面提示")
           showOctoToast({ title: "交付通知推送失败", description: redactDeliveryError(result.message) })
           return
         }
@@ -3291,7 +3292,7 @@ const sessionMessagesLoaded = createMemo(() => {
         log("12 服务端已受理，本轮已记录")
         showOctoToast({ title: "交付通知已提交", description: "代码交付完成" })
       } catch (error) {
-        console.warn("[Design 交付通知]", key, "12 通知流程异常，详情见页面提示")
+        octoWarn("[Design 交付通知]", key, "12 通知流程异常，详情见页面提示")
         showOctoToast({ title: "交付通知推送失败", description: redactDeliveryError(error instanceof Error ? error.message : String(error)) })
       } finally {
         fastuiNotificationsInFlight.delete(key)
@@ -3521,7 +3522,7 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!opts?.skipSubtypeGate && getSubtypeConfig(subtype).features.downloadUI === "legacy") return
     const readFileBuffer = getDesktopApi()?.readFileBuffer
     if (!readFileBuffer) {
-      console.log("[AutoArchive] code mode skipped: no desktop readFileBuffer", filePath)
+      octoLog("[AutoArchive] code mode skipped: no desktop readFileBuffer", filePath)
       return
     }
 
@@ -3541,7 +3542,7 @@ const sessionMessagesLoaded = createMemo(() => {
           // code 模式磁盘权威：write 工具刚落盘的最终态；读盘失败即本轮产物未就绪，跳过
           const buf = await readFileBuffer(filePath)
           if (!buf) {
-            console.log("[AutoArchive] code mode skipped: file not readable", filePath)
+            octoWarn("[AutoArchive] code mode skipped: file not readable", filePath)
             tracked.done({ success: false, message: "unreadable" })
             return
           }
@@ -3610,7 +3611,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const zipBlob = await zipPromise
       // null → 生成失败或该 session 确无 page 产物（无 page tab 且 outputs 无 index.page.html），静默跳过
       if (!zipBlob) {
-        console.warn("[AutoArchive] page mode skipped: no page artifact zip", sessionID)
+        octoWarn("[AutoArchive] page mode skipped: no page artifact zip", sessionID)
         tracked.done({ success: false, message: "no page zip" })
         return
       }
@@ -5138,7 +5139,7 @@ const sessionMessagesLoaded = createMemo(() => {
   /** 创建新 session 并导航 */
   async function createAndNavigate(): Promise<string | undefined> {
     const dir = sdk.directory
-    console.log("[MakePage] createAndNavigate dir:", dir)
+    octoLog("[MakePage] createAndNavigate dir:", dir)
     if (!dir) return
     setSending(true)
     try {
@@ -5147,7 +5148,7 @@ const sessionMessagesLoaded = createMemo(() => {
         sdk.client.session.create({ directory: dir, agent: "octo_make" }),
       )
       const session = result.data as Session | undefined
-      console.log("[MakePage] session created:", { id: session?.id, agent: session?.agent, directory: session?.directory })
+      octoLog("[MakePage] session created:", { id: session?.id, agent: session?.agent, directory: session?.directory })
       if (session) {
         tracker.interaction({ module: "design", name: "new-session" })
         navigate(`/make/${session.id}`)
@@ -5291,8 +5292,8 @@ const sessionMessagesLoaded = createMemo(() => {
       // (see getDocTextWithMentions in schema.ts — chip 前后插入 ​ 作为边界,送给模型前要剥离)
       processedText = processedText.replace(/​/g, '').replace(/  +/g, ' ').trim()
       
-      console.log("[sendMessage] displayText:", displayText)
-      console.log("[sendMessage] processedText:", processedText)
+      octoLog("[sendMessage] displayText:", displayText)
+      octoLog("[sendMessage] processedText:", processedText)
       
       // Clear mention selections after processing
       setMentionSelections([])
@@ -5355,11 +5356,11 @@ const sessionMessagesLoaded = createMemo(() => {
       // Scan all tokens in processedText for /cmd patterns, match against sync.data.command.
       // If skills are matched, extract the entire remaining prompt (excluding all /cmd patterns)
       // and supply it as arguments to each skill command.
-      console.log("[MakePage] slash-detect input:", {
+      octoLogLazy(() => ["[MakePage] slash-detect input:", {
         processedText,
         cmdCount: sync.data?.command?.length ?? 0,
         cmdNames: sync.data?.command?.map((c) => `${c.name}(${c.source})`) ?? [],
-      })
+      }])
 
       // 命令名可能含空格 (chip 名带空格时,如 skillName="my skill"),
       // 按名字长度降序排,优先匹配最长命令,避免 "foo" 抢前缀于 "foo bar"。
@@ -5419,11 +5420,11 @@ const sessionMessagesLoaded = createMemo(() => {
       for (const m of matches) {
         // 规划模式:手输 /skill 也不在规划子会话执行,与 @ 路径一样暂存 handoff,文本走 prompt 兜底
         if (inPlanSession && m.cmd.source === "skill") {
-          console.log("[MakePage] slash-detect skill skipped in plan session:", { cmdName: m.cmd.name, args: cleanPrompt })
+          octoLog("[MakePage] slash-detect skill skipped in plan session:", { cmdName: m.cmd.name, args: cleanPrompt })
           planSkillStash.push({ name: m.cmd.name, label: m.cmd.name })
           continue
         }
-        console.log("[MakePage] slash-detect matched command:", {
+        octoLog("[MakePage] slash-detect matched command:", {
           cmdName: m.cmd.name,
           source: m.cmd.source,
           args: cleanPrompt,
@@ -5437,7 +5438,7 @@ const sessionMessagesLoaded = createMemo(() => {
         processedText = cleanPrompt
       }
 
-      console.log("[MakePage] slash-detect result:", { hasCommand, cmdSegments, cleanPrompt })
+      octoLog("[MakePage] slash-detect result:", { hasCommand, cmdSegments, cleanPrompt })
 
       // 规划模式:@选择 或 手输 /skill 的技能都不进规划子会话,统一暂存 handoff
       // (与初始页进入规划时的 savePlanSkillHandoff 同源),由 handleConfirmPlan
@@ -5555,8 +5556,8 @@ const sessionMessagesLoaded = createMemo(() => {
         ...(displayText || designSystem ? { metadata: { ...(displayText ? { displayText } : {}), ...(designSystem ? { designSystem } : {}) } } : {}),
       }
       
-      console.log("[sendMessage] textPart:", textPart)
-      console.log("[sendMessage] displayText:", displayText)
+      octoLog("[sendMessage] textPart:", textPart)
+      octoLog("[sendMessage] displayText:", displayText)
       
       // 本地文件清单 (synthetic)
       const manifestPart = localManifest.length > 0 
@@ -7199,19 +7200,19 @@ const sessionMessagesLoaded = createMemo(() => {
         let needsWrite = false
         if (targetPath) {
           needsWrite = typeof api?.fileExists === "function" ? !(await api.fileExists(targetPath)) : false
-          if (needsWrite) console.log("[MakePage] Artifact file missing on disk, will re-create:", targetPath)
+          if (needsWrite) octoLog("[MakePage] Artifact file missing on disk, will re-create:", targetPath)
         } else {
           const inferred = await inferArtifactFilePath(card.title, card.type, params.id!, projectDir()!, kind)
           targetPath = inferred.filePath
           needsWrite = !inferred.exists
-          console.log("[MakePage] Inferred filePath for artifact:", inferred.filePath, "exists:", inferred.exists)
+          octoLog("[MakePage] Inferred filePath for artifact:", inferred.filePath, "exists:", inferred.exists)
         }
         if (targetPath) {
           card.filePath = targetPath
           if (needsWrite) {
             try {
               await autoSaveArtifact(params.id!, card, projectDir()!, kind)
-              console.log("[MakePage] Created new file for artifact:", targetPath)
+              octoLog("[MakePage] Created new file for artifact:", targetPath)
             } catch (err) {
               // 典型成因:目录无写权限(EACCES)/Windows 保留名/超长路径。toast 给排障入口;
               // 下次点击门会复查存在性并自动重试
@@ -7314,7 +7315,7 @@ const sessionMessagesLoaded = createMemo(() => {
             if (data.content && typeof data.content === "string") {
               card = { ...card, content: data.content }
               contentLoadedFromFile = true
-              console.log("[MakePage] Loaded from file:", card.filePath)
+              octoLog("[MakePage] Loaded from file:", card.filePath)
             }
           }
         } catch (err) {
@@ -7327,7 +7328,7 @@ const sessionMessagesLoaded = createMemo(() => {
           if (buf) {
             card = { ...card, content: new TextDecoder().decode(buf) }
             contentLoadedFromFile = true
-            console.log("[MakePage] Loaded from file (desktop):", filePath)
+            octoLog("[MakePage] Loaded from file (desktop):", filePath)
           }
         }
       }

@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import type { PrototypeSession } from "./types"
 import { setActiveSessionId, closePrototypePanels } from "./session"
 import { dispatchPrototypeCtxMenu, dispatchPrototypeQuickFix, dispatchPrototypeRectUpdate } from "./events"
@@ -158,6 +159,6 @@ export function createPrototypeMessageHandler(session: PrototypeSession): (e: Me
       )
       return
     }
-    console.log("[prototype] iframe message:", t, d)
+    octoLog("[prototype] iframe message:", t, d)
   }
 }

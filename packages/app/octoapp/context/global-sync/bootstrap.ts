@@ -1,3 +1,4 @@
+import { octoLog, octoLogLazy } from "@/utils/octo-log"
 import type {
   Config,
   OpencodeClient,
@@ -221,16 +222,16 @@ export const loadProvidersQuery = (directory: string | null, sdk: OpencodeClient
     queryKey: [directory, "providers"],
     staleTime: QUERY_STALE_TIME_MS,
     queryFn: async () => {
-      console.log("[octo:query] provider.list start", { directory, t: Date.now() })
+      octoLog("[octo:query] provider.list start", { directory, t: Date.now() })
       const x = await retry(() => sdk.provider.list())
-      console.log("[octo:query] provider.list result", {
+      octoLogLazy(() => ["[octo:query] provider.list result", {
         directory,
         connected: x.data?.connected,
         all_ids: x.data?.all.map((p) => p.id),
         opencode: x.data?.all.find((p) => p.id === "opencode"),
         bpit: x.data?.all.find((p) => p.id === "bpit"),
         t: Date.now(),
-      })
+      }])
       return normalizeProviderList(x.data!)
     },
   })
