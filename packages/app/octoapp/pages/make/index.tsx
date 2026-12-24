@@ -3508,7 +3508,11 @@ const sessionMessagesLoaded = createMemo(() => {
       return
     }
     if (autoArchiveReported.has(card.id)) return
+    // A+B 交叉去重桥接
+    const crossKey = codeArchiveDedupKey(filePath, extractFileContent(card))
+    if (autoArchiveReported.has(crossKey)) return
     autoArchiveReported.add(card.id)
+    autoArchiveReported.add(crossKey)
     const title = card.title.replace(/\.html?$/i, "")
     const pageName = filePath.split(/[/\\]/).pop() ?? filePath
     // 登记本轮归档流程（供回复推送等待 path；失败/跳过路径也需收尾）
