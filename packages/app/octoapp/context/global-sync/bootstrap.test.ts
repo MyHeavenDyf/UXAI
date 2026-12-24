@@ -171,7 +171,7 @@ describe("global sync bootstrap", () => {
     part: {},
   })
 
-  test("calls onPermissionsLoaded with re-pulled pending asks (断连恢复补拉通道)", async () => {
+  test.each(["success", "reject", "error", "race", "invalid"])("recovers pending asks on list %s", async (mode) => {
     const directory = "/tmp/octo-bootstrap-perm"
     const path = { directory } as Path
     const project = { id: "project", worktree: directory } as Project
@@ -185,6 +185,8 @@ describe("global sync bootstrap", () => {
       metadata: {},
       always: [],
     }
+    const newer = { ...entry, id: "per_002" }
+    if (mode !== "success") setStore("permission", entry.sessionID, [entry])
     const sdk = {
       app: { agents: async () => ({ data: [] }) },
       config: { get: async () => ({ data: {} }) },
@@ -194,7 +196,15 @@ describe("global sync bootstrap", () => {
       },
       vcs: { get: async () => ({ data: undefined }) },
       command: { list: async () => ({ data: [] }) },
-      permission: { list: async () => ({ data: [entry] }) },
+      permission: {
+        list: async () => {
+          if (mode === "race") setStore("permission", entry.sessionID, [newer])
+          if (mode === "invalid") return { data: [null] }
+          if (mode === "reject") throw new Error("unavailable")
+          if (mode === "error") return { error: "Forbidden", response: { status: 403 } }
+          return { data: [entry] }
+        },
+      },
       question: { list: async () => ({ data: [] }) },
       mcp: { status: async () => ({ data: {} }) },
       provider: { list: async () => ({ data: { all: [], connected: [], default: {} } }) },
@@ -216,11 +226,10 @@ describe("global sync bootstrap", () => {
       },
     })
 
-    expect(loaded).toEqual([
-      { directory, permissions: [entry] },
-    ])
+    const expected = mode === "race" ? newer : entry
+    expect(loaded).toEqual([{ directory, permissions: [expected] }])
     // warmSessions 已把 pending ask 的会话拉进 store,父链遍历可用
-    expect(store.session.map((s) => s.id)).toContain("ses_perm")
-    expect(store.permission["ses_perm"]).toEqual([entry])
+    if (mode === "success") expect(store.session.map((s) => s.id)).toContain("ses_perm")
+    expect(store.permission["ses_perm"]).toEqual([expected])
   })
 })

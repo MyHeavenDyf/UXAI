@@ -20,6 +20,7 @@ import type { State, VcsCache } from "./types"
 import { cmp, normalizeAgentList, normalizeProviderList } from "./utils"
 import { formatServerError } from "@/utils/server-errors"
 import { QueryClient, queryOptions } from "@tanstack/solid-query"
+import { retryPermission } from "../permission-requests"
 import { loadMcpQuery } from "../global-sync"
 
 type GlobalStore = {
@@ -208,9 +209,10 @@ function warmSessions(input: {
   if (ids.length === 0) return Promise.resolve()
   return Promise.all(
     ids.map((sessionID) =>
-      retry(() => input.sdk.session.get({ sessionID })).then((x) => {
+      retry(() => input.sdk.session.get({ sessionID }, { signal: AbortSignal.timeout(15000) })).then((x) => {
         const session = x.data
-        if (!session?.id) return
+        if (session?.id !== sessionID || input.store.deleted?.[sessionID]) return
+        if (input.store.session.some((item) => item.id === sessionID)) return
         mergeSession(input.setStore, session)
       }),
     ),
@@ -345,32 +347,49 @@ export async function bootstrapDirectory(input: {
         }),
       ),
     () => retry(() => input.sdk.command.list().then((x) => input.setStore("command", x.data ?? []))),
-    () =>
-      retry(() =>
-        input.sdk.permission.list().then((x) => {
-          const ids = (x.data ?? []).map((perm) => perm?.sessionID).filter((id): id is string => !!id)
-          const valid = (x.data ?? []).filter((perm): perm is PermissionRequest => !!perm?.id && !!perm.sessionID)
-          const grouped = groupBySession(valid)
-          return warmSessions({ ids, store: input.store, setStore: input.setStore, sdk: input.sdk }).then(() =>
-            batch(() => {
-              for (const sessionID of Object.keys(input.store.permission)) {
-                if (grouped[sessionID]) continue
-                input.setStore("permission", sessionID, [])
-              }
-              for (const [sessionID, permissions] of Object.entries(grouped)) {
-                input.setStore(
-                  "permission",
-                  sessionID,
-                  reconcile(
-                    permissions.filter((p) => !!p?.id).sort((a, b) => cmp(a.id, b.id)),
-                    { key: "id" },
-                  ),
-                )
-              }
-            }),
-          ).then(() => input.onPermissionsLoaded?.(input.directory, valid))
-        }),
-      ),
+    async () => {
+      const cached = () => Object.values(input.store.permission).flat()
+      const before = new Set(cached().map((item) => item.id))
+      const pending = await retryPermission(async () => {
+        const result = await input.sdk.permission.list(undefined, {
+          throwOnError: false,
+          signal: AbortSignal.timeout(15000),
+        })
+        if (result?.error != null || !Array.isArray(result?.data) || result.response?.status >= 400) throw result
+        if (result.data.some((item) => !item?.id || !item.sessionID)) throw new Error("Invalid permission list")
+        return result.data
+      }).catch(() => {
+        input.onPermissionsLoaded?.(input.directory, cached())
+      })
+      if (!pending) return
+      const valid = pending.filter((item) => !input.store.deleted?.[item.sessionID])
+      await warmSessions({
+        ids: valid.map((item) => item.sessionID),
+        store: input.store,
+        setStore: input.setStore,
+        sdk: input.sdk,
+      }).catch(() => console.warn("Could not load all pending permission sessions"))
+      // Preserve SSE asks added during the fetch and skip requests removed during it.
+      const current = cached()
+      const ids = new Set(current.map((item) => item.id))
+      const incoming = new Map(
+        valid
+          .filter((item) => !input.store.deleted?.[item.sessionID] && (!before.has(item.id) || ids.has(item.id)))
+          .map((item) => [item.id, item]),
+      )
+      for (const item of current) {
+        if (!before.has(item.id)) incoming.set(item.id, item)
+      }
+      const permissions = [...incoming.values()]
+      const grouped = groupBySession(permissions)
+      batch(() => {
+        for (const sessionID of new Set([...Object.keys(input.store.permission), ...Object.keys(grouped)])) {
+          const items = (grouped[sessionID] ?? []).sort((a, b) => cmp(a.id, b.id))
+          input.setStore("permission", sessionID, reconcile(items, { key: "id" }))
+        }
+        input.onPermissionsLoaded?.(input.directory, permissions)
+      })
+    },
     () =>
       retry(() =>
         input.sdk.question.list().then((x) => {

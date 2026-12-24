@@ -1,4 +1,4 @@
-import { createEffect, createMemo, onCleanup } from "solid-js"
+import { createEffect, createMemo, onCleanup, untrack } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import type { PermissionRequest } from "@opencode-ai/sdk/v2/client"
@@ -15,13 +15,7 @@ import {
   autoRespondsPermission,
   permissionDecision,
 } from "./permission-auto-respond"
-
-type PermissionRespondFn = (input: {
-  sessionID: string
-  permissionID: string
-  response: "once" | "always" | "reject"
-  directory?: string
-}) => void
+import { createPermissionRequests } from "./permission-requests"
 
 function isNonAllowRule(rule: unknown) {
   if (!rule) return false
@@ -98,111 +92,119 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
               draft.autoAccept[key] = true
             }),
           )
+          untrack(() => processRequests(directory))
         }
       }
     })
 
-    const MAX_RESPONDED = 1000
-    const RESPONDED_TTL_MS = 60 * 60 * 1000
-    const responded = new Map<string, number>()
-    const enableVersion = new Map<string, number>()
-
-    function pruneResponded(now: number) {
-      for (const [id, ts] of responded) {
-        if (now - ts < RESPONDED_TTL_MS) break
-        responded.delete(id)
-      }
-
-      for (const id of responded.keys()) {
-        if (responded.size <= MAX_RESPONDED) break
-        responded.delete(id)
-      }
+    const childFor = (directory: string) => globalSync.child(directory, { bootstrap: false })
+    const pending = (perm: PermissionRequest, directory: string) => {
+      const child = childFor(directory)[0]
+      return (
+        !child.deleted?.[perm.sessionID] &&
+        !!child.permission[perm.sessionID]?.some((item) => item.id === perm.id && item.sessionID === perm.sessionID)
+      )
     }
 
-    const respond: PermissionRespondFn = (input) => {
-      globalSDK.client.permission.respond(input).catch(() => {
-        responded.delete(input.permissionID)
-      })
-    }
-
-    function respondOnce(permission: PermissionRequest, directory?: string) {
-      const now = Date.now()
-      const hit = responded.has(permission.id)
-      responded.delete(permission.id)
-      responded.set(permission.id, now)
-      pruneResponded(now)
-      if (hit) return
-      respond({
-        sessionID: permission.sessionID,
-        permissionID: permission.id,
-        response: "once",
-        directory,
-      })
-    }
+    const requests = createPermissionRequests({
+      pending,
+      allowed: (perm, directory) => isAutoAccepting(perm.sessionID, directory),
+      remove(perm, directory) {
+        const [child, update] = childFor(directory)
+        const items = child.permission[perm.sessionID]
+        if (items?.some((item) => item.id === perm.id)) {
+          update(
+            "permission",
+            perm.sessionID,
+            items.filter((item) => item.id !== perm.id),
+          )
+        }
+      },
+      send: (perm, directory, response) =>
+        globalSDK.client.permission.respond(
+          { sessionID: perm.sessionID, permissionID: perm.id, directory, response },
+          { throwOnError: false, signal: AbortSignal.timeout(15000) },
+        ),
+    })
+    let disposed = false
+    onCleanup(() => {
+      disposed = true
+      requests.dispose()
+    })
 
     function isAutoAccepting(sessionID: string, directory?: string) {
-      const session = directory ? globalSync.child(directory, { bootstrap: false })[0].session : []
-      return autoRespondsPermission(store.autoAccept, session, { sessionID }, directory)
+      const child = directory ? childFor(directory)[0] : undefined
+      return autoRespondsPermission(store.autoAccept, child?.session ?? [], { sessionID }, directory, child?.deleted)
     }
 
     function isAutoAcceptingDirectory(directory: string) {
       return isDirectoryAutoAccepting(store.autoAccept, directory)
     }
 
-    function shouldAutoRespond(permission: PermissionRequest, directory?: string) {
-      const session = directory ? globalSync.child(directory, { bootstrap: false })[0].session : []
-      return autoRespondsPermission(store.autoAccept, session, permission, directory)
-    }
-
     const loading = new Map<string, Promise<void>>()
     async function respondIfAllowed(perm: PermissionRequest, directory: string) {
-      const [child, update] = globalSync.child(directory, { bootstrap: false })
+      if (requests.completed(perm, directory)) return requests.finish(perm, directory)
+      if (!ready()) await ready.promise
+      const [child, update] = childFor(directory)
       const requested = new Set<string>()
-      while (!responded.has(perm.id)) {
-        const decision = permissionDecision(store.autoAccept, child.session, perm, directory)
-        if (decision === true) return respondOnce(perm, directory)
-        if (!decision || requested.has(decision.missing)) return
+      while (!disposed && childFor(directory)[0] === child && pending(perm, directory)) {
+        const decision = permissionDecision(store.autoAccept, child.session, perm, directory, child.deleted)
+        if (decision === true) return requests.run(perm, directory)
+        if (!decision || requested.has(decision.missing) || requested.size >= 32) return
         const id = decision.missing
         requested.add(id)
         const key = acceptKey(id, directory)
-        const pending = loading.get(key) ?? globalSDK.client.session
-          .get({ directory, sessionID: id })
-          .then(({ data }) => {
-            if (data?.id === id && !child.session.some((item) => item.id === id)) mergeSession(update, data)
-          })
-          .catch(() => undefined)
-          .finally(() => loading.delete(key))
-        loading.set(key, pending)
-        await pending
+        const load =
+          loading.get(key) ??
+          globalSDK.client.session
+            .get({ directory, sessionID: id }, { signal: AbortSignal.timeout(15000) })
+            .then(({ data }) => {
+              if (disposed || child.deleted?.[id] || childFor(directory)[0] !== child) return
+              if (data?.id === id && !child.session.some((item) => item.id === id)) mergeSession(update, data)
+            })
+            .finally(() => loading.delete(key))
+        loading.set(key, load)
+        await load
       }
     }
 
-    function bumpEnableVersion(sessionID: string, directory?: string) {
-      const key = acceptKey(sessionID, directory)
-      const next = (enableVersion.get(key) ?? 0) + 1
-      enableVersion.set(key, next)
-      return next
+    function processRequests(directory: string, permissions = Object.values(childFor(directory)[0].permission).flat()) {
+      requests.recheck()
+      for (const perm of permissions) {
+        if (!perm?.id || !perm.sessionID) continue
+        void respondIfAllowed(perm, directory).catch(() => {
+          // Missing session data cannot authorize an action. Leave the card available.
+          console.warn("Could not resolve permission preferences")
+        })
+      }
     }
 
-    const unsubscribe = globalSDK.event.listen((e) => {
-      const event = e.details
-      if (event?.type !== "permission.asked") return
-
-      void respondIfAllowed(event.properties, e.name)
-    })
-    onCleanup(unsubscribe)
-
-    // 上面的事件监听器只覆盖 SSE 实时路径;断连/冻结期间丢失的 asked 事件
-    // 只能靠 bootstrap/重连的 permission.list 补拉恢复,这里对补拉结果补发应答。
-    // respondOnce 的 responded map 与事件路径去重,双通道只发一次。
     onCleanup(
-      globalSync.onPermissionsLoaded((directory, permissions) => {
-        for (const perm of permissions) {
-          if (!perm?.id || !perm.sessionID) continue
-          void respondIfAllowed(perm, directory)
+      globalSDK.event.listen((e) => {
+        const event = e.details
+        if (event.type === "permission.replied") {
+          requests.finish({ id: event.properties.requestID, sessionID: event.properties.sessionID }, e.name)
+          return
         }
+        if (event.type === "session.deleted") return requests.recheck()
+        if (event.type !== "permission.asked") return
+        const perm = event.properties
+        const [child, update] = childFor(e.name)
+        if (child.deleted?.[perm.sessionID]) return
+        // The global reducer skips directories that have not been opened yet.
+        if (!pending(perm, e.name)) {
+          update(
+            "permission",
+            perm.sessionID,
+            [...(child.permission[perm.sessionID] ?? []), perm].sort((a, b) =>
+              a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+            ),
+          )
+        }
+        processRequests(e.name, [perm])
       }),
     )
+    onCleanup(globalSync.onPermissionsLoaded(processRequests))
 
     function enableDirectory(directory: string) {
       const key = directoryAcceptKey(directory)
@@ -212,16 +214,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
         }),
       )
 
-      globalSDK.client.permission
-        .list({ directory })
-        .then((x) => {
-          if (!isAutoAcceptingDirectory(directory)) return
-          for (const perm of x.data ?? []) {
-            if (!perm?.id) continue
-            void respondIfAllowed(perm, directory)
-          }
-        })
-        .catch(() => undefined)
+      processRequests(directory)
     }
 
     function disableDirectory(directory: string) {
@@ -231,11 +224,11 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
           draft.autoAccept[key] = false
         }),
       )
+      requests.recheck()
     }
 
     function enable(sessionID: string, directory: string) {
       const key = acceptKey(sessionID, directory)
-      const version = bumpEnableVersion(sessionID, directory)
       setStore(
         produce((draft) => {
           draft.autoAccept[key] = true
@@ -243,21 +236,10 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
         }),
       )
 
-      globalSDK.client.permission
-        .list({ directory })
-        .then((x) => {
-          if (enableVersion.get(key) !== version) return
-          if (!isAutoAccepting(sessionID, directory)) return
-          for (const perm of x.data ?? []) {
-            if (!perm?.id) continue
-            void respondIfAllowed(perm, directory)
-          }
-        })
-        .catch(() => undefined)
+      processRequests(directory)
     }
 
     function disable(sessionID: string, directory?: string) {
-      bumpEnableVersion(sessionID, directory)
       const key = directory ? acceptKey(sessionID, directory) : sessionID
       setStore(
         produce((draft) => {
@@ -266,13 +248,16 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
           delete draft.autoAccept[sessionID]
         }),
       )
+      requests.recheck()
     }
 
     return {
       ready,
-      respond,
+      respond(perm: PermissionRequest, directory: string, response: "once" | "always" | "reject") {
+        return requests.run(perm, directory, response)
+      },
       autoResponds(permission: PermissionRequest, directory?: string) {
-        return shouldAutoRespond(permission, directory)
+        return !!directory && requests.hidden(permission, directory)
       },
       isAutoAccepting,
       isAutoAcceptingDirectory,

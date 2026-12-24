@@ -7593,27 +7593,13 @@ const sessionMessagesLoaded = createMemo(() => {
 
   const [permissionResponding, setPermissionResponding] = createSignal(false)
 
-  // 404 = 该 ask 在服务端已不存在(被中断清理/已应答):本地撤掉弹框,
-  // 不再留"点击无效"的幽灵;其他错误不撤,保留重试
-  const dismissStalePermission = (perm: PermissionRequest) =>
-    sync.set(
-      "permission",
-      perm.sessionID,
-      (sync.data.permission[perm.sessionID] ?? []).filter((item) => item.id !== perm.id),
-    )
-  const isPermissionNotFound = (value: unknown) => {
-    const error = value as { response?: { status?: number }; status?: number; name?: string } | undefined
-    return error?.response?.status === 404 || error?.status === 404 || error?.name === "NotFoundError"
-  }
-
   const decidePermission = (response: "once" | "always" | "reject") => {
     const perm = permissionRequest()
     if (!perm || permissionResponding()) return
     setPermissionResponding(true)
-    sdk.client.permission
-      .respond({ sessionID: perm.sessionID, permissionID: perm.id, response })
+    permission
+      .respond(perm, sdk.directory, response)
       .catch((err: unknown) => {
-        if (isPermissionNotFound(err)) return dismissStalePermission(perm)
         const description = err instanceof Error ? err.message : String(err)
         console.error("[MakePage] permission respond failed:", description)
       })

@@ -19,10 +19,12 @@ export function permissionDecision(
   session: { id: string; parentID?: string }[],
   permission: { sessionID: string },
   directory?: string,
+  deleted?: Record<string, true | undefined>,
 ) {
   const seen = new Set<string>()
   let id = permission.sessionID
   while (!seen.has(id)) {
+    if (deleted?.[id]) return false
     seen.add(id)
     const value = autoAccept[acceptKey(id, directory)] ?? autoAccept[id]
     if (value !== undefined) return value

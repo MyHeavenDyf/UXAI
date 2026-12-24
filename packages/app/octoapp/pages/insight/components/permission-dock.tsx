@@ -21,7 +21,7 @@ import "./permission-dock.css"
 //
 // 数据流:permission.asked 事件由全局 event-reducer 写入 sync.data.permission(按 sessionID
 // 分桶);这里取当前会话(含 task 子代理的子会话——insight 保留 task,子会话的询问也要浮上来)
-// 的第一条待答请求渲染;回答走 sdk.client.permission.respond(scoped client 自带 directory)。
+// 的第一条待答请求渲染;回答通过 PermissionProvider 与自动批准去重。
 // 桌面端 auto-accept 开启时 usePermission().autoResponds 会自动应答,此处过滤掉避免闪现。
 
 /** 当前会话及其子会话(task 子代理)中第一条待答权限请求。
@@ -99,40 +99,15 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
 
   const [responding, setResponding] = createSignal<string | undefined>(undefined)
 
-  // 404 = 该 ask 在服务端已不存在(已被中断清理/已应答):本地撤掉弹框。
-  // 服务端 reply 对未知 requestID 现在返回 404 而非静默 200;留着这种
-  // "幽灵"弹框的表现就是点击永远无效。其他错误(网络/5xx)不撤,保留重试。
-  const dismissStale = (perm: PermissionRequest) =>
-    sync.set(
-      "permission",
-      perm.sessionID,
-      (sync.data.permission[perm.sessionID] ?? []).filter((item) => item.id !== perm.id),
-    )
-
-  // 覆盖三种错误形态:非抛错客户端的 result(带 response.status)/其解析出的
-  // error(name=NotFoundError)/抛错客户端抛出的异常(status)
-  const isNotFound = (value: unknown) => {
-    const error = value as { response?: { status?: number }; status?: number; name?: string } | undefined
-    return error?.response?.status === 404 || error?.status === 404 || error?.name === "NotFoundError"
-  }
-
   const decide = (perm: PermissionRequest, response: "once" | "always" | "reject") => {
     if (responding() === perm.id) return
     const finish = beginInsightOperation("permission-decision", { sessionId: perm.sessionID, decision: response, permission: perm.permission })
     setResponding(perm.id)
     octoLog("[octo:permission] respond", { permissionID: perm.id, permission: perm.permission, response })
-    sdk.client.permission
-      .respond({ sessionID: perm.sessionID, permissionID: perm.id, response })
-      .then((result) => {
-        if (result.error) {
-          if (isNotFound(result.error ?? result)) dismissStale(perm)
-          finish("failure", { reason: "request" })
-          return
-        }
-        finish("success")
-      })
+    permission
+      .respond(perm, sdk.directory, response)
+      .then(() => finish("success"))
       .catch((err: unknown) => {
-        if (isNotFound(err)) dismissStale(perm)
         finish("failure", { reason: "request" })
         const description = err instanceof Error ? err.message : String(err)
         showToast({ title: language.t("common.requestFailed"), description })

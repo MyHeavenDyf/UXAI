@@ -70,6 +70,11 @@ describe("autoRespondsPermission", () => {
     expect(autoRespondsPermission(autoAccept, sessions, permission("child"), directory)).toBe(false)
   })
 
+  test("deleted parents cannot authorize a retry through a stale preference", () => {
+    const child = session({ id: "child", parentID: "root" })
+    expect(permissionDecision({ root: true }, [child], permission("child"), "/repo", { root: true })).toBe(false)
+  })
+
   test("prefers a child override over parent override", () => {
     const directory = "/tmp/project"
     const sessions = [session({ id: "root" }), session({ id: "child", parentID: "root" })]
