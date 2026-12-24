@@ -39,6 +39,8 @@ export const StudioGenerationRestorationInput = z.object({
   extra: z.object({
     template: z.object({ id: z.union([z.string(), z.number()]), prompt: z.record(z.string(), z.unknown()) }).optional(),
     referenceImageNames: z.array(z.string()).optional(),
+    mode: z.string().optional(),
+    resolution: z.string().optional(),
   }).optional(),
   board: z.object({
     snapshot: z.object({ styleTemplate: StudioTemplateUsage.optional() }),

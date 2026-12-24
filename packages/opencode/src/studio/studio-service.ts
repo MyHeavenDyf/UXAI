@@ -20,6 +20,7 @@ import {
   createInternalGeneration,
   decomposeImageLayers,
   generatePromptFromImage,
+  layerDecompositionMaxAttempts,
   queryInternalGeneration,
   rebootInternalGeneration,
   summarizeInternalOutput,
@@ -204,6 +205,8 @@ export type StudioGenerationResult = {
     height?: number
     duration?: number
   }[]
+  // 图层分离任务拆分出的素材图层（底图在 images 里，其余图层按 zIndex 排列）
+  layers?: ImageLayer[]
   request?: unknown
   restorationInput?: StudioGenerationRestorationInput
   restorationError?: string
@@ -367,7 +370,14 @@ function generationReferenceImageUrls(
   return urls.length ? { referenceImageUrls: Array.from(new Set(urls)) } : {}
 }
 
+function studioToolTitle(capability: StudioCapability) {
+  if (capability === "video.generate") return "视频生成"
+  if (capability === "image.layer-separation") return "图层分离"
+  return "图片生成"
+}
+
 function buildAssistantText(input: StudioGenerationRequest) {
+  if (input.capability === "image.layer-separation") return "好的，我将为您进行图层分离。"
   if (input.capability === "video.generate") {
     return [`我将为您创作${input.prompt}。`, input.aspectRatio ? `画幅比例设为 ${input.aspectRatio}` : undefined, "。"]
       .filter((item): item is string => Boolean(item))
@@ -393,6 +403,7 @@ function buildSubmittingAssistantText(input: StudioGenerationRequest) {
   if (input.capability === "image.cutout") return "好的，我将对当前图片进行抠图。"
   if (input.capability === "image.inpaint") return "好的，我将根据涂抹区域局部重绘当前图片。"
   if (input.capability === "image.outpaint") return "好的，我将扩展当前图片。"
+  if (input.capability === "image.layer-separation") return "好的，我将为您进行图层分离。"
   if (input.capability === "video.generate") return "好的，我将为您生成一段视频。"
   if (input.sourceImage) return "好的，我会基于当前画面继续创作。"
   return "好的，我将为您生成图片。"
@@ -441,6 +452,7 @@ function studioContext(input: StudioGenerationRequest) {
 }
 
 function buildEffectivePrompt(input: StudioGenerationRequest) {
+  if (input.capability === "image.layer-separation") return input.prompt
   const context = studioContext(input)
   if (!context) return input.prompt
   return `延续上一轮画面：${context}。${input.prompt}`
@@ -462,6 +474,7 @@ function fallbackDetailTitle(input: StudioGenerationRequest) {
     .slice(0, 16)
     .trim()
   if (title) return title
+  if (input.capability === "image.layer-separation") return "图层分离"
   return input.capability === "video.generate" ? "视频创作" : "图片创作"
 }
 
@@ -484,6 +497,7 @@ function shouldRefineWithLLM(input: StudioGenerationRequest) {
 }
 
 function shouldPassthroughReferenceImagePrompt(input: StudioGenerationRequest) {
+  if (input.capability === "image.layer-separation") return true
   if (input.capability === "image.generate") return (input.referenceImages?.length ?? 0) > 0
   if (input.capability !== "video.generate") return false
   return Boolean(input.extra?.firstFrame || input.extra?.lastFrame || (input.referenceImages?.length ?? 0) > 0)
@@ -1410,7 +1424,7 @@ function persistStudioSession(input: {
     state: {
       status: "running",
       input: studioToolInput(input.request, input.promptRefine),
-      title: "图片生成",
+      title: studioToolTitle(input.request.capability),
       metadata: {
         studio: {
           generationID: input.generationID,
@@ -1593,7 +1607,7 @@ function completeStudioSession(input: {
     ...input.turn.toolPart,
     state: {
       status: "completed",
-      title: "图片生成",
+      title: studioToolTitle(input.result.capability),
       input: input.turn.toolPart.state.input,
       output: JSON.stringify(
         {
@@ -1611,6 +1625,7 @@ function completeStudioSession(input: {
           height: input.result.images[0]?.height,
           imageCount: input.result.images.length,
           media: input.result.images,
+          layers: input.result.layers,
           images: input.result.images
             .filter((image) => !isVideoKind(image.kind))
             .map((image) => image.remoteUrl ?? image.url),
@@ -1741,7 +1756,7 @@ function prepareStudioSessionRestore(input: {
     state: {
       status: "running",
       input: state.input,
-      title: input.record.capability === "video.generate" ? "视频生成" : "图片生成",
+      title: studioToolTitle(input.record.capability),
       metadata: {
         ...metadata,
         statusCode: undefined,
@@ -1823,6 +1838,7 @@ function generationRequest(record: StudioGenerationRecord) {
     input?: StudioGenerationRequest
     task?: ImageGenerationTask
     creation?: { phase: "preparing" | "dispatching" }
+    layerSeparationAttempts?: number
   }
   if (!data.input) throw new Error(`Studio generation ${record.id} has no request input.`)
   return { ...data, input: data.input }
@@ -2126,6 +2142,7 @@ function buildGenerationResult(record: StudioGenerationRecord, output: ImageGene
       ...(image.height !== undefined ? { height: image.height } : {}),
       ...(image.duration !== undefined ? { duration: image.duration } : {}),
     }))),
+    ...(output.layers?.length ? { layers: output.layers } : {}),
     request: stripUndefined(output.request),
     response: stripUndefined(resultSummary({ provider: record.provider, raw: output.raw, rawBody: output.rawBody })),
     progress: 100,
@@ -2510,6 +2527,47 @@ function markAbnormalGenerationFailed(record: StudioGenerationRecord, query: Ima
   return true
 }
 
+// 图层分离偶发成功但 output=null：整单重建任务重试，默认最多 3 次（含首次）
+async function retryEmptyLayerSeparation(record: StudioGenerationRecord, data: ReturnType<typeof generationRequest>) {
+  if (record.capability !== "image.layer-separation") return false
+  const attempts = typeof data.layerSeparationAttempts === "number" ? data.layerSeparationAttempts : 0
+  if (attempts + 1 >= layerDecompositionMaxAttempts()) return false
+  const task = await createInternalGeneration(internalGenerationInput(data.input))
+  const updatedAt = Date.now()
+  const claimed = Database.use((db) =>
+    db
+      .update(StudioGenerationTable)
+      .set({
+        provider_task_id: task.taskId,
+        raw_status: null,
+        progress: 0,
+        queue_order: null,
+        error: null,
+        last_poll_error: null,
+        poll_started_at: updatedAt,
+        poll_attempts: 0,
+        next_poll_at: updatedAt,
+        request: stripUndefined({
+          input: data.input,
+          task,
+          layerSeparationAttempts: attempts + 1,
+        }) as Record<string, unknown>,
+        time_updated: updatedAt,
+      })
+      .where(and(eq(StudioGenerationTable.id, record.id), inArray(StudioGenerationTable.status, ["queued", "running"])))
+      .returning({ id: StudioGenerationTable.id })
+      .get(),
+  )
+  if (!claimed) return false
+  console.warn("[studio.worker] layer separation returned empty output, retrying", {
+    id: record.id,
+    previousTaskId: record.provider_task_id,
+    taskId: task.taskId,
+    attempt: attempts + 2,
+  })
+  return true
+}
+
 async function processGeneration(record: StudioGenerationRecord) {
   try {
     if (studioGenerationPollExpired(record)) {
@@ -2554,6 +2612,11 @@ async function processGeneration(record: StudioGenerationRecord) {
     }
     const query = await queryInternalGeneration(task)
     if (query.status === "succeeded") {
+      if (record.capability === "image.layer-separation" && query.images.length === 0) {
+        if (await retryEmptyLayerSeparation(record, data)) return
+        await failGeneration(record, new Error("图层分离结果为空，请重试"), query.rawStatus)
+        return
+      }
       await completeGeneration(record, query)
       return
     }
@@ -2595,20 +2658,24 @@ async function processGeneration(record: StudioGenerationRecord) {
   }
 }
 
+function internalGenerationInput(input: StudioGenerationRequest) {
+  return {
+    promptPolicy: input.board ? "direct" as const : undefined,
+    capability: input.capability,
+    prompt: generationPrompt(input),
+    styleModel: isEditorGenerationCapability(input.capability) ? undefined : input.styleModel,
+    aspectRatio: isEditorGenerationCapability(input.capability) ? undefined : input.aspectRatio,
+    count: isEditorGenerationCapability(input.capability) ? undefined : input.count,
+    referenceImages: input.referenceImages,
+    sourceImage: input.sourceImage,
+    extra: input.extra,
+  }
+}
+
 async function createProviderTask(input: StudioGenerationPromptInput, provider: StudioProvider, id: string) {
   if (provider !== "internel") return
   return createInternalGeneration(
-    {
-      promptPolicy: input.board ? "direct" : undefined,
-      capability: input.capability,
-      prompt: generationPrompt(input),
-      styleModel: isEditorGenerationCapability(input.capability) ? undefined : input.styleModel,
-      aspectRatio: isEditorGenerationCapability(input.capability) ? undefined : input.aspectRatio,
-      count: isEditorGenerationCapability(input.capability) ? undefined : input.count,
-      referenceImages: input.referenceImages,
-      sourceImage: input.sourceImage,
-      extra: input.extra,
-    },
+    internalGenerationInput(input),
     {
       onDispatch() {
         const record = loadGenerationRecord(id)
@@ -3102,7 +3169,9 @@ async function createGenerationImpl(request: StudioGenerationRequest): Promise<S
       throw new Error("卡片类型与生成能力不一致")
     if (input.prompt.trim() !== submission.input.snapshot.prompt.trim()) throw new Error("提示词与提交快照不一致")
   }
-  const unavailableModelMessage = input.capability === "image.generate" && studioModelUnavailableMessage(input.styleModel ?? "qwen")
+  const unavailableModelMessage =
+    (input.capability === "image.generate" || input.capability === "image.layer-separation") &&
+    studioModelUnavailableMessage(input.styleModel ?? "qwen")
   if (unavailableModelMessage) throw new Error(unavailableModelMessage)
   const createdAt = Date.now()
   const id = Identifier.create("studio_gen", "ascending")

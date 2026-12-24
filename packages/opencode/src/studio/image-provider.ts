@@ -6,6 +6,7 @@ export type StudioCapability =
   | "image.inpaint"
   | "image.outpaint"
   | "image.fusion"
+  | "image.layer-separation"
 
 // 请求档位优先，合法结果档位兜底。
 // 旧 provider 只落在 std/pro 两档，按产品口径归一化：std→480P、pro→720P，
@@ -41,6 +42,17 @@ export type ImageGenerateInput = {
   extra?: Record<string, unknown>
 }
 
+export type ImageGenerationLayer = {
+  image: string
+  zIndex: number
+  size?: string
+  outputFormat?: string
+  // 图层在底图上的位置 [左, 上, 右, 下]：absolute 是底图像素坐标，normalized 是 0~1000 的归一化坐标
+  boundingBox?: { absolute?: number[]; normalized?: number[] }
+  name?: string
+  description?: string
+}
+
 export type ImageGenerateOutput = {
   provider: "jimeng" | "internel"
   model: string
@@ -49,6 +61,7 @@ export type ImageGenerateOutput = {
   taskId?: string
   duration?: string
   images: { kind?: "image" | "video"; url: string; thumbnailUrl?: string; width?: number; height?: number; duration?: number }[]
+  layers?: ImageGenerationLayer[]
   request?: unknown
   statusCode?: number
   rawBody?: string

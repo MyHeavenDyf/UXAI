@@ -1,22 +1,38 @@
-import { For, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { tracker } from "@/utils/tracker"
-import { STUDIO_CAPABILITIES, capabilityLabel } from "./data"
+import { capabilityIconClass, capabilityLabel } from "./data"
 import {
   studioResultCardStatus,
   studioGenerationProgress,
   studioGenerationQueueLabel,
   studioGenerationFailureMessage,
 } from "./studio-shared"
-import type { StudioAspectRatio, StudioCapability, StudioGenerationResult, StudioGenerationStatus } from "./types"
+import type { StudioCapability, StudioGenerationResult, StudioGenerationStatus } from "./types"
 import type { StudioTurnData } from "./turns"
+import { originalMediaSrc, resolveStudioMediaUrl } from "./studio-media"
 import { StudioMediaThumbnail } from "./studio-media-thumbnail"
 
-const PORTRAIT_RATIOS: StudioAspectRatio[] = ["2:3", "3:4", "9:16"]
-const LANDSCAPE_RATIOS: StudioAspectRatio[] = ["16:9", "3:2", "4:3", "21:9"]
+const PORTRAIT_RATIOS: readonly string[] = ["2:3", "3:4", "9:16"]
+const LANDSCAPE_RATIOS: readonly string[] = ["16:9", "3:2", "4:3", "21:9"]
+const LAYER_SEPARATION_MAX_HEIGHT = 218
+const LAYER_SEPARATION_LAYER_HEIGHT = 75
+const LAYER_SEPARATION_LAYER_GAP = 6
+
+export function studioLayerSeparationVisibleCount(total: number, height?: number) {
+  if (total <= 0) return 0
+  const available = height !== undefined && Number.isFinite(height) && height > 0
+    ? height
+    : LAYER_SEPARATION_MAX_HEIGHT
+  // 第三项只需露出顶部一截，底部由 20px 渐隐蒙版和剩余数量提示截断
+  const count = Math.ceil(available / (LAYER_SEPARATION_LAYER_HEIGHT + LAYER_SEPARATION_LAYER_GAP))
+  return Math.max(1, Math.min(total, count))
+}
 
 type StudioResultCardProps = {
   turn: StudioTurnData
   fallbackCapability?: StudioCapability
+  sdkUrl?: string
+  directory?: string
   busy: boolean
   actionBusy: boolean
   cancelling: boolean
@@ -30,11 +46,10 @@ type StudioResultCardProps = {
 }
 
 export function StudioResultCard(props: StudioResultCardProps) {
+  const [materialsNode, setMaterialsNode] = createSignal<HTMLDivElement | null>(null)
+  const [materialsHeight, setMaterialsHeight] = createSignal(0)
   const capability = () => props.turn.result?.capability ?? props.fallbackCapability ?? "image.generate"
-  const capabilityIconClass = () => {
-    const index = STUDIO_CAPABILITIES.findIndex((item) => item.id === capability())
-    return index <= 0 ? "studio-capability-icon" : `studio-capability-icon studio-capability-icon-${index + 1}`
-  }
+  const capabilityIconClassValue = () => capabilityIconClass(capability())
   const status = (): StudioGenerationStatus => studioResultCardStatus({
     result: props.turn.result,
     toolError: props.turn.toolError,
@@ -42,6 +57,7 @@ export function StudioResultCard(props: StudioResultCardProps) {
     toolRunning: Boolean(props.turn.toolRunning),
   })
   const generating = () => status() === "creating" || status() === "queued" || status() === "running"
+  const layerSeparation = () => capability() === "image.layer-separation"
   const cancellable = () => generating() && props.turn.result?.id.startsWith("studio_gen")
   const editable = () =>
     Boolean(props.turn.result) &&
@@ -66,6 +82,78 @@ export function StudioResultCard(props: StudioResultCardProps) {
     if (!props.turn.createdAt) return ""
     return new Date(props.turn.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
   }
+  const mediaSrc = (value?: string) => {
+    if (!value) return undefined
+    return resolveStudioMediaUrl({
+      value,
+      sdkUrl: props.sdkUrl ?? "",
+      directory: props.directory ?? "",
+    }) ?? value
+  }
+  const layerSeparationLayers = createMemo(() => {
+    if (!layerSeparation() || status() !== "succeeded") return []
+    return (props.turn.result?.layers ?? [])
+      .filter((layer) => Boolean(layer.image) && layer.zIndex > 0)
+      .slice()
+      .sort((left, right) => left.zIndex - right.zIndex)
+  })
+  const layerSeparationMainImage = () => props.turn.result?.images?.[0]
+  const layerSeparationBaseLayerSrc = () => {
+    const layer = (props.turn.result?.layers ?? [])
+      .filter((item) => item.zIndex === 0 && Boolean(item.image))
+      .sort((left, right) => left.zIndex - right.zIndex)[0]
+    return layer ? mediaSrc(layer.image) : undefined
+  }
+  const layerSeparationMainSrc = () => {
+    if (!layerSeparation()) return undefined
+    if (status() === "succeeded") {
+      const image = layerSeparationMainImage()
+      if (image) return mediaSrc(originalMediaSrc(image))
+      // 拆分成功后只展示输出底图/结果图，不能回退到上传原图
+      return layerSeparationBaseLayerSrc()
+    }
+    const input = props.turn.inputImages?.[0]?.url
+    if (input) return mediaSrc(input)
+    const image = layerSeparationMainImage()
+    return image ? mediaSrc(originalMediaSrc(image)) : undefined
+  }
+  const showLayerSeparationResult = () =>
+    layerSeparation() &&
+    (generating() || status() === "succeeded") &&
+    (Boolean(layerSeparationMainSrc()) || layerSeparationLayers().length > 0)
+  const showLayerSeparationMaterials = () =>
+    layerSeparation() && status() === "succeeded" && layerSeparationLayers().length > 0
+  const showLayerSeparationEmptyLayers = () =>
+    layerSeparation() &&
+    status() === "succeeded" &&
+    layerSeparationLayers().length === 0 &&
+    Boolean(layerSeparationMainSrc())
+  const visibleLayerSeparationCount = createMemo(() =>
+    studioLayerSeparationVisibleCount(layerSeparationLayers().length, materialsHeight()),
+  )
+  const visibleLayerSeparationLayers = createMemo(() =>
+    layerSeparationLayers().slice(0, visibleLayerSeparationCount()),
+  )
+  const remainingLayerSeparationCount = createMemo(() =>
+    Math.max(0, layerSeparationLayers().length - visibleLayerSeparationCount()),
+  )
+  createEffect(() => {
+    if (!showLayerSeparationMaterials()) {
+      setMaterialsHeight(0)
+      return
+    }
+    const node = materialsNode()
+    if (!node) return
+    const update = () => {
+      const height = node.clientHeight || node.getBoundingClientRect().height
+      if (height > 0) setMaterialsHeight(height)
+    }
+    update()
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(update)
+    observer.observe(node)
+    onCleanup(() => observer.disconnect())
+  })
   const is1x1 = () => {
     const img = props.turn.result?.images?.[0]
     if (img?.width && img?.height) return img.width === img.height
@@ -111,7 +199,7 @@ export function StudioResultCard(props: StudioResultCardProps) {
       <div class="studio-result-progress-header">
         <div class="studio-result-progress-left">
           <div class="studio-result-progress-title">
-            <span class={`studio-result-progress-icon ${capabilityIconClass()}`} />
+            <span class={`studio-result-progress-icon ${capabilityIconClassValue()}`} />
             <span>{mediaLabel()}</span>
           </div>
           <span class="studio-result-progress-status" classList={{ invisible: !statusLabel() }}>{statusLabel()}</span>
@@ -201,7 +289,73 @@ export function StudioResultCard(props: StudioResultCardProps) {
             </div>
           </div>
         </Show>
-        <Show when={status() === "succeeded" && props.turn.result?.images.length}>
+        <Show when={showLayerSeparationResult()}>
+          <div
+            class="studio-layer-separation-result"
+            classList={{
+              "is-generating": generating(),
+              "is-complete": status() === "succeeded",
+              "has-materials": showLayerSeparationMaterials(),
+            }}
+          >
+            <Show when={layerSeparationMainSrc()}>
+              {(src) => (
+                <button
+                  type="button"
+                  class="studio-result-thumb studio-layer-separation-thumb"
+                  classList={{
+                    "is-generating": generating(),
+                    "is-complete": status() === "succeeded",
+                  }}
+                  disabled={status() !== "succeeded" || !layerSeparationMainImage()}
+                  onClick={() => {
+                    const result = props.turn.result
+                    const image = layerSeparationMainImage()
+                    if (!result || !image || status() !== "succeeded") return
+                    tracker.interaction({ module: "studio", name: "result-select-image", extend: JSON.stringify({ resultID: result.id, imageID: image.id }) })
+                    props.onSelectImage({ resultID: result.id, imageID: image.id })
+                  }}
+                >
+                  <Show
+                    when={generating()}
+                    fallback={<img class="studio-result-thumb-media" src={src()} alt="" loading="lazy" decoding="async" />}
+                  >
+                    <div class="studio-layer-separation-preview">
+                      <img class="studio-layer-separation-base-image" src={src()} alt="" loading="lazy" decoding="async" />
+                      <div class="studio-layer-separation-blur-region" aria-hidden="true">
+                        <img class="studio-layer-separation-blurred-image" src={src()} alt="" loading="lazy" decoding="async" />
+                      </div>
+                    </div>
+                  </Show>
+                </button>
+              )}
+            </Show>
+            <Show when={showLayerSeparationMaterials()}>
+              <div class="studio-layer-separation-materials" ref={setMaterialsNode}>
+                <div class="studio-layer-separation-materials-list">
+                  <For each={visibleLayerSeparationLayers()}>
+                    {(layer) => (
+                      <div class="studio-layer-separation-layer-canvas">
+                        <img src={mediaSrc(layer.image)} alt={layer.name ?? ""} loading="lazy" decoding="async" />
+                      </div>
+                    )}
+                  </For>
+                </div>
+                <Show when={remainingLayerSeparationCount() > 0}>
+                  <div class="studio-layer-separation-fade" aria-hidden="true" />
+                  <div class="studio-layer-separation-more">
+                    <span class="studio-layer-separation-more-icon" aria-hidden="true" />
+                    <span>+{remainingLayerSeparationCount()}</span>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+          </div>
+        </Show>
+        <Show when={showLayerSeparationEmptyLayers()}>
+          <div class="studio-layer-separation-empty">未识别到可拆分主体</div>
+        </Show>
+        <Show when={status() === "succeeded" && !layerSeparation() && props.turn.result?.images.length}>
           <div class="studio-result-grid" classList={{ "single-portrait": isSinglePortrait(), "single-landscape": isSingleLandscape(), "multi-portrait": isMultiPortrait(), "multi-landscape": isMultiLandscape(), "single-1x1": isSingle1x1(), "multi-1x1": isMulti1x1() }}>
             <For each={props.turn.result?.images ?? []}>
               {(image, mediaIndex) => (

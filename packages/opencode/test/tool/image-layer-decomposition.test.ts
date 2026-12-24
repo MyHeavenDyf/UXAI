@@ -2,11 +2,13 @@ import { expect, test } from "bun:test"
 import {
   buildLayerDecompositionRequestBody,
   createInternalGeneration,
-  DOODLE_EDIT_RESOLUTIONS,
+  decomposeImageLayers,
+  executeInternelImageGenerate,
   extractImageLayers,
   imageSizeFromBytes,
   interactiveEditTaskType,
   LAYER_DECOMPOSITION_TASK_TYPE,
+  queryInternalGeneration,
 } from "@/tool/internel_image_generate"
 
 // 图层拆分任务成功后的返回：底图的 z_index 是 0，其余是各个图层
@@ -92,7 +94,7 @@ test("the layer decomposition request follows the structure verified on the test
     },
   })
   // 分辨率（mode）只接受 1K、1.5K、2K，其余按 1K；读不出图片尺寸时按 1024×1024
-  for (const resolution of DOODLE_EDIT_RESOLUTIONS) {
+  for (const resolution of ["1K", "1.5K", "2K"]) {
     expect((buildLayerDecompositionRequestBody({ image, resolution }, { userIdx: "u" }).args as { mode: string }).mode).toBe(resolution)
   }
   const fallback = buildLayerDecompositionRequestBody({ image: "AAAA", resolution: "4k" }, { userIdx: "u" }).args as {
@@ -161,6 +163,21 @@ test("layer results are found wherever the output sits, and an output without la
     layers: [],
   })
   expect(extractImageLayers({})).toEqual({ image: "", layers: [] })
+  // z_index 0 输出底图优先于 output.image（output.image 可能是上传原图或其它预览字段）
+  const basePreferred = extractImageLayers({
+    resp_code: 200,
+    result: {
+      output: {
+        image: "https://example.test/uploaded-original.png",
+        layers: [
+          { image: "https://example.test/base.png", z_index: 0 },
+          { image: "https://example.test/toast.png", z_index: 1 },
+        ],
+      },
+    },
+  })
+  expect(basePreferred.image).toBe("https://example.test/base.png")
+  expect(basePreferred.layers.map((layer) => layer.image)).toEqual(["https://example.test/toast.png"])
 })
 
 test("the interactive edit task type defaults to the Seedream 5.0 Pro task and can be overridden with an environment variable", () => {
@@ -220,15 +237,13 @@ test("a doodle edit is sent with the interactive edit request, while an ordinary
     target_size: { width: 1024, height: 1024 },
     // 与普通的 Seedream 5.0 Pro 生图相同：mode 取风格模型的配置（performance），不把 1K/1.5K/2K 填进 mode
     mode: "performance",
-    image: Buffer.from(pngHeader(1024, 1024)).toString("base64"),
     // 参考图列表：与会话区的生图请求格式相同（ref_type 是 kontext，image_base64 是带数据地址前缀的图片），
-    // 放的是涂鸦编辑之后的原图
+    // 放的是涂鸦编辑之后的原图；交互编辑不再带重复的 image 字段
     ref_img_list: [{ ref_type: "kontext", image_base64: image }],
     prompt,
   })
-  // 普通的生图请求带的是参考图列表（ref_img_list），没有单图的 image 字段；
-  // 涂鸦编辑请求里的参考图列表与它逐项相同
-  expect([Object.keys(requests[1]!.args).includes("ref_img_list"), "image" in requests[1]!.args]).toEqual([true, false])
+  // 普通的生图请求和涂鸦编辑的请求都不带单图的 image 字段，图片都放在参考图列表里
+  expect([Object.keys(requests[0]!.args).includes("image"), Object.keys(requests[1]!.args).includes("ref_img_list"), "image" in requests[1]!.args]).toEqual([false, true, false])
   expect(requests[0]!.args.ref_img_list).toEqual(requests[1]!.args.ref_img_list)
   // 图片设置：数量随请求发出（num_image）；尺寸按普通 Seedream 模型的方式用像素宽高传递（target_size）：
   // 分辨率档位与宽高比对应官方分辨率表里的尺寸，修改后的自定义宽高优先
@@ -259,4 +274,199 @@ test("a doodle edit is sent with the interactive edit request, while an ordinary
     extra: { doodleEdit: true, resolution: "1K", width: 1280, height: 720 },
   })
   expect(requests[4]!.args).toMatchObject({ target_size: { width: 1280, height: 720 }, mode: "performance" })
+})
+
+test("layer separation creates a layer_dec_jimeng task through nexo with dynamic resolution, size and prompt", async () => {
+  const requests: { task_type: string; args: Record<string, unknown> }[] = []
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (new URL(request.url).pathname === "/layer_dec_create_task") {
+        requests.push(await request.json())
+        return Response.json({ resp_code: 200, task_id: `layer-separation-${requests.length}` })
+      }
+      return Response.json({ resp_code: 200, result: [] })
+    },
+  })
+  const previous = {
+    IMAGE_CREATE_TASK_URL: process.env.IMAGE_CREATE_TASK_URL,
+    IMAGE_LAYER_DECOMPOSE_CREATE_TASK_URL: process.env.IMAGE_LAYER_DECOMPOSE_CREATE_TASK_URL,
+    IMAGE_GET_HISTORY_URL: process.env.IMAGE_GET_HISTORY_URL,
+  }
+  using environment = {
+    [Symbol.dispose]() {
+      Object.entries(previous).forEach(([key, value]) => {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      })
+    },
+  }
+  process.env.IMAGE_LAYER_DECOMPOSE_CREATE_TASK_URL = new URL("/layer_dec_create_task", server.url).href
+  process.env.IMAGE_GET_HISTORY_URL = new URL("/get_history", server.url).href
+  const base64 = Buffer.from(pngHeader(800, 600)).toString("base64")
+  const image = `data:image/png;base64,${base64}`
+  // 任务类型是 layer_dec_jimeng，请求走 nexo 的 layer_dec_create_task；只传纯 base64 的 image，不传 ref_img_list
+  // 分辨率档位 + 宽高比按官方分辨率表换算 target_size，mode 和 prompt 透传前端选择
+  await createInternalGeneration({
+    capability: "image.layer-separation",
+    prompt: "分离主体图层",
+    styleModel: "seedream-5-pro",
+    referenceImages: [image],
+    aspectRatio: "3:4",
+    extra: { mode: "1.5K", resolution: "1.5K", skipPromptRefine: true },
+  })
+  expect(requests[0]!.task_type).toBe(LAYER_DECOMPOSITION_TASK_TYPE)
+  expect(requests[0]!.args).toEqual({
+    tag_name: "即梦",
+    num_image: 1,
+    target_size: { width: 1344, height: 1792 },
+    mode: "1.5K",
+    image: base64,
+    prompt: "分离主体图层",
+  })
+  expect("ref_img_list" in requests[0]!.args).toBe(false)
+  // 智能选项传 auto，未匹配比例时尺寸取原图本身，prompt 仍动态透传
+  await createInternalGeneration({
+    capability: "image.layer-separation",
+    prompt: "继续分离",
+    styleModel: "seedream-5-pro",
+    referenceImages: [image],
+    aspectRatio: "auto",
+    extra: { mode: "auto", resolution: "auto" },
+  })
+  expect(requests[1]!.task_type).toBe(LAYER_DECOMPOSITION_TASK_TYPE)
+  expect(requests[1]!.args).toEqual({
+    tag_name: "即梦",
+    num_image: 1,
+    target_size: { width: 800, height: 600 },
+    mode: "auto",
+    image: base64,
+    prompt: "继续分离",
+  })
+  expect(requests).toHaveLength(2)
+})
+
+test("a succeeded layer separation query keeps the base image and returns layers sorted by zIndex", async () => {
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      return Response.json(response)
+    },
+  })
+  const previous = process.env.IMAGE_QUERY_TASK_BASE_URL
+  using environment = {
+    [Symbol.dispose]() {
+      if (previous === undefined) delete process.env.IMAGE_QUERY_TASK_BASE_URL
+      else process.env.IMAGE_QUERY_TASK_BASE_URL = previous
+    },
+  }
+  process.env.IMAGE_QUERY_TASK_BASE_URL = new URL("/query_task", server.url).href
+  const query = await queryInternalGeneration({
+    provider: "internel",
+    model: "txt2img_jimeng_v2",
+    capability: "image.layer-separation",
+    toolAction: "generate_image",
+    taskId: "layer-task",
+    request: {},
+  })
+  expect(query.status).toBe("succeeded")
+  expect(query.images).toEqual([{ kind: "image", url: "https://example.test/base.png" }])
+  expect(query.layers?.map((layer) => [layer.zIndex, layer.image])).toEqual([
+    [1, "https://example.test/toast.png"],
+    [2, "https://example.test/cloud.png"],
+  ])
+})
+
+test("layer decomposition retries the whole task when a task succeeds without output", async () => {
+  let createCount = 0
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/layer_dec_create_task") {
+        createCount++
+        return Response.json({ resp_code: 200, task_id: `retry-task-${createCount}` })
+      }
+      if (url.pathname === "/query_task") {
+        if (url.searchParams.get("task_id") === "retry-task-1") {
+          return Response.json({ resp_code: 200, result: { status: 2, progress: 100, results_v2: [{ status: 2, output: null }] } })
+        }
+        return Response.json(response)
+      }
+      return Response.json({ resp_code: 200, result: [] })
+    },
+  })
+  const previous = {
+    IMAGE_LAYER_DECOMPOSE_CREATE_TASK_URL: process.env.IMAGE_LAYER_DECOMPOSE_CREATE_TASK_URL,
+    IMAGE_QUERY_TASK_BASE_URL: process.env.IMAGE_QUERY_TASK_BASE_URL,
+    IMAGE_LAYER_DECOMPOSE_RETRY: process.env.IMAGE_LAYER_DECOMPOSE_RETRY,
+  }
+  using environment = {
+    [Symbol.dispose]() {
+      Object.entries(previous).forEach(([key, value]) => {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      })
+    },
+  }
+  process.env.IMAGE_LAYER_DECOMPOSE_CREATE_TASK_URL = new URL("/layer_dec_create_task", server.url).href
+  process.env.IMAGE_QUERY_TASK_BASE_URL = new URL("/query_task", server.url).href
+  process.env.IMAGE_LAYER_DECOMPOSE_RETRY = "3"
+  const image = `data:image/png;base64,${Buffer.from(pngHeader(1024, 1024)).toString("base64")}`
+  const result = await decomposeImageLayers({ image })
+  expect(createCount).toBe(2)
+  expect(result.image).toBe("https://example.test/base.png")
+  expect(result.layers.map((layer) => layer.zIndex)).toEqual([1, 2])
+})
+
+test("polling keeps waiting after a gateway 5xx instead of failing immediately", async () => {
+  let queryCount = 0
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/create_task") {
+        return Response.json({ resp_code: 200, task_id: "poll-5xx" })
+      }
+      if (url.pathname === "/query_task") {
+        queryCount++
+        if (queryCount === 1) return new Response("gateway error", { status: 502 })
+        return Response.json({
+          resp_code: 200,
+          result: { status: 2, progress: 100, results_v2: [{ status: 2, output: { image: "https://example.test/ordinary.png" } }] },
+        })
+      }
+      return Response.json({ resp_code: 200, result: [] })
+    },
+  })
+  const previous = {
+    IMAGE_CREATE_TASK_URL: process.env.IMAGE_CREATE_TASK_URL,
+    IMAGE_GET_HISTORY_URL: process.env.IMAGE_GET_HISTORY_URL,
+    IMAGE_QUERY_TASK_BASE_URL: process.env.IMAGE_QUERY_TASK_BASE_URL,
+  }
+  using environment = {
+    [Symbol.dispose]() {
+      Object.entries(previous).forEach(([key, value]) => {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      })
+    },
+  }
+  process.env.IMAGE_CREATE_TASK_URL = new URL("/create_task", server.url).href
+  process.env.IMAGE_GET_HISTORY_URL = new URL("/get_history", server.url).href
+  process.env.IMAGE_QUERY_TASK_BASE_URL = new URL("/query_task", server.url).href
+  const image = `data:image/png;base64,${Buffer.from(pngHeader(1024, 1024)).toString("base64")}`
+  const result = await executeInternelImageGenerate({
+    capability: "image.generate",
+    prompt: "一只猫",
+    styleModel: "seedream-5-pro",
+    referenceImages: [image],
+    extra: { pollIntervalMs: 1, maxPollCount: 5 },
+  })
+  expect(queryCount).toBe(2)
+  expect(result.images).toEqual([{ kind: "image", url: "https://example.test/ordinary.png" }])
 })

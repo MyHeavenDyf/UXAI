@@ -127,8 +127,9 @@ const StudioGenerationInput = z.object({
     "image.inpaint",
     "image.outpaint",
     "image.fusion",
+    "image.layer-separation",
   ]),
-  prompt: z.string().min(1),
+  prompt: z.string(),
   displayPrompt: z.string().optional(),
   detailPrompt: z.string().optional(),
   detailTitle: z.string().optional(),
@@ -151,6 +152,10 @@ const StudioGenerationInput = z.object({
   referenceImages: z.array(z.string()).optional(),
   sourceImage: z.string().optional(),
   extra: z.record(z.string(), z.unknown()).optional(),
+}).superRefine((value, ctx) => {
+  if (value.capability !== "image.layer-separation" && value.prompt.length < 1) {
+    ctx.addIssue({ code: "custom", message: "String must contain at least 1 character(s)", path: ["prompt"] })
+  }
 })
 
 const StudioEditorEntryInput = z.object({

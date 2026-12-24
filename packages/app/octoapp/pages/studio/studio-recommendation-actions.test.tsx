@@ -6,7 +6,7 @@ import { createStore } from "solid-js/store"
 import { render } from "solid-js/web"
 import { createRecommendationMode } from "./studio-recommendation-mode"
 import type { DoodleLayer, DoodleSendRequest } from "./studio-doodle-edit-model"
-import { isStudioCustomSizeValid } from "./studio-shared"
+import { isStudioCustomSizeValid, type StudioLayerSeparationResolution } from "./studio-shared"
 import type { StudioAsset, StudioCapability } from "./types"
 import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import type { StudioComposerInputApi, StudioComposerMenu } from "./studio-composer"
@@ -38,6 +38,7 @@ function setup(model = "seedream-5-lite", template?: Parameters<typeof StudioCom
       entries: {} as Record<string, StudioCapability>,
       menu: null as StudioComposerMenu, model, submitted: 0,
       seedream: true, customWidth: 0, customHeight: 0, isCustom: false,
+      layerSeparationResolution: "auto" as StudioLayerSeparationResolution,
       assets: [] as StudioAsset[],
       doodleAssets: [] as StudioAsset[],
     })
@@ -63,6 +64,7 @@ function setup(model = "seedream-5-lite", template?: Parameters<typeof StudioCom
           canGenerateVideo: true, get canUseSeedream() { return state.seedream }, canCreateStyleTemplate: false,
           permissionStatus: "ready", onRetryPermission: noop,
           maxReferenceImages: 3, aspectRatio: "3:4", count: 1,
+          get layerSeparationResolution() { return state.layerSeparationResolution },
           get customWidth() { return state.customWidth },
           get customHeight() { return state.customHeight },
           get isCustom() { return state.isCustom },
@@ -73,6 +75,7 @@ function setup(model = "seedream-5-lite", template?: Parameters<typeof StudioCom
           onPrompt: noop, onCapability: mode.select, onStyleModel: (value) => setState("model", value),
           onOpenMenu: (value) => setState("menu", value),
           onAspectRatio: noop, onCount: noop,
+          onLayerSeparationResolution: (value) => setState("layerSeparationResolution", value),
           onCustomWidth: (value) => setState("customWidth", value),
           onCustomHeight: (value) => setState("customHeight", value),
           onIsCustom: (value) => setState("isCustom", value),
@@ -122,6 +125,188 @@ function button(container: HTMLElement, label: string) {
   if (!node) throw new Error(`Missing button: ${label}`)
   return node
 }
+
+test("the capability menu lists layer separation above upscale with its configured icon", () => {
+  const value = setup()
+  try {
+    value.setState("menu", "capability")
+    const options = Array.from(value.container.querySelectorAll<HTMLButtonElement>(".studio-capability-option"))
+    expect(options.map((option) => option.querySelector(".studio-capability-label")?.textContent)).toEqual([
+      "图片生成",
+      "视频生成",
+      "图层分离",
+      "变清晰",
+      "抠图",
+      "智能重绘",
+      "扩图",
+      "场景融合",
+    ])
+    expect(options[2]?.querySelector(".studio-capability-icon")?.classList.contains("studio-capability-icon-layer-separation")).toBe(true)
+    expect(options[2]?.disabled).toBe(false)
+    expect(options[2]?.title).toBe("智能分离画面中的主体与图层")
+    expect(options[3]?.querySelector(".studio-capability-icon")?.classList.contains("studio-capability-icon-3")).toBe(true)
+  } finally {
+    value.dispose()
+  }
+})
+
+test("the capability menu only shows layer separation when a Seedream model is selected", () => {
+  const value = setup("seedream-5-lite")
+  try {
+    value.setState("menu", "capability")
+    expect(Array.from(value.container.querySelectorAll(".studio-capability-label")).map((node) => node.textContent)).toContain("图层分离")
+    value.setState("model", "qwen")
+    expect(Array.from(value.container.querySelectorAll(".studio-capability-label")).map((node) => node.textContent)).not.toContain("图层分离")
+    value.setState("model", "seedream-5-pro")
+    expect(Array.from(value.container.querySelectorAll(".studio-capability-label")).map((node) => node.textContent)).toContain("图层分离")
+  } finally {
+    value.dispose()
+  }
+})
+
+test("selecting layer separation opens the shared-style image settings popup with resolution options", async () => {
+  const value = setup()
+  try {
+    value.setState("enabled", false)
+    button(value.container, "图片生成").click()
+    button(value.container, "图层分离").click()
+    expect(value.mode.capability()).toBe("image.layer-separation")
+    expect(button(value.container, "图层分离")).not.toBeNull()
+    expect(value.container.querySelector('.studio-composer-ref-slot button[aria-label="上传参考图"]')).not.toBeNull()
+    expect(value.container.querySelector(".studio-composer-toolbar-item--settings .studio-composer-icon-tool-ratio-icon.custom")).not.toBeNull()
+    expect(
+      Array.from(value.container.querySelectorAll(".studio-composer-toolbar-item--settings .studio-composer-icon-tool-text")).map((node) =>
+        node.textContent?.trim(),
+      ),
+    ).toEqual(["智能", "智能"])
+    value.container.querySelector<HTMLButtonElement>('.studio-composer-toolbar-item--settings button')!.click()
+    const menu = value.container.querySelector(".studio-layer-separation-settings-menu")
+    expect(menu).not.toBeNull()
+    expect(menu?.querySelector(".studio-image-settings-title")?.textContent).toBe("图片设置")
+    expect(Array.from(menu?.querySelectorAll(".studio-image-settings-label") ?? []).map((node) => node.textContent)).toEqual(["图片比例", "选择分辨率"])
+    const ratioButtons = Array.from(menu?.querySelectorAll<HTMLButtonElement>(".studio-image-settings-ratios .studio-image-settings-ratio") ?? [])
+    expect(ratioButtons.map((node) => node.textContent?.trim())).toEqual(["1:1", "2:3", "3:4", "9:16", "3:2", "4:3", "16:9", "智能"])
+    expect(
+      ratioButtons
+        .slice(0, 7)
+        .every((node) => node.disabled && !node.hasAttribute("title") && node.closest('[data-component="tooltip-trigger"]')),
+    ).toBe(true)
+    const lockedRatioTrigger = ratioButtons[3]?.closest<HTMLElement>('[data-component="tooltip-trigger"]')
+    expect(ratioButtons[7]?.classList.contains("active")).toBe(true)
+    expect(ratioButtons[7]?.querySelector(".studio-image-settings-ratio-icon.custom .studio-image-settings-ratio-icon-l")).not.toBeNull()
+    const smartRatioTrigger = ratioButtons[7]?.closest<HTMLElement>('[data-component="tooltip-trigger"]')
+    expect(smartRatioTrigger?.textContent?.trim()).toBe("智能")
+    expect(smartRatioTrigger?.querySelector(".studio-image-settings-ratio-text")?.classList.contains("studio-layer-separation-smart-text")).toBe(false)
+    const resolutionButtons = Array.from(menu?.querySelectorAll<HTMLButtonElement>(".studio-video-settings-quality .studio-image-settings-count") ?? [])
+    expect(resolutionButtons.map((node) => node.textContent?.trim())).toEqual(["智能", "1K", "1.5K", "2K"])
+    expect(resolutionButtons[0]?.classList.contains("active")).toBe(true)
+    const smartResolutionTrigger = resolutionButtons[0]?.querySelector<HTMLElement>('[data-component="tooltip-trigger"]')
+    expect(smartResolutionTrigger?.textContent?.trim()).toBe("智能")
+    expect(smartResolutionTrigger?.querySelector("span")?.classList.contains("studio-layer-separation-smart-text")).toBe(false)
+    expect(resolutionButtons.slice(1).every((node) => !node.querySelector('[data-component="tooltip-trigger"]'))).toBe(true)
+    for (const [index, resolution] of [[1, "1K"], [2, "1.5K"], [3, "2K"], [0, "auto"]] as const) {
+      resolutionButtons[index]?.click()
+      expect(value.state.layerSeparationResolution).toBe(resolution)
+      expect(resolutionButtons[index]?.classList.contains("active")).toBe(true)
+      expect(resolutionButtons.filter((node) => node.classList.contains("active"))).toHaveLength(1)
+      expect(ratioButtons[7]?.classList.contains("active")).toBe(true)
+      expect(
+        Array.from(value.container.querySelectorAll(".studio-composer-toolbar-item--settings .studio-composer-icon-tool-text")).map((node) => node.textContent),
+      ).toEqual(["智能", resolution === "auto" ? "智能" : resolution])
+    }
+    resolutionButtons[3]?.click()
+    expect(value.state.layerSeparationResolution).toBe("2K")
+    expect(value.container.querySelector(".studio-composer-toolbar-item--settings")?.textContent).toContain("2K")
+
+    lockedRatioTrigger?.dispatchEvent(new PointerEvent("pointerenter"))
+    await Bun.sleep(20)
+    expect(Array.from(document.querySelectorAll('[data-component="tooltip"][data-expanded]')).map((node) => node.textContent)).toEqual([
+      "根据输入图片智能匹配比例，不支持调整",
+    ])
+    smartRatioTrigger?.dispatchEvent(new PointerEvent("pointerenter"))
+    await Bun.sleep(20)
+    expect(Array.from(document.querySelectorAll('[data-component="tooltip"][data-expanded]')).map((node) => node.textContent)).toEqual([
+      "根据上传图片尺寸，智能匹配最佳比例",
+    ])
+    smartResolutionTrigger?.dispatchEvent(new PointerEvent("pointerenter"))
+    await Bun.sleep(20)
+    expect(Array.from(document.querySelectorAll('[data-component="tooltip"][data-expanded]')).map((node) => node.textContent)).toEqual([
+      "输出尺寸将根据上传图片和所选分辨率自动调整",
+    ])
+
+    const summaryTriggers = Array.from(
+      value.container.querySelectorAll<HTMLElement>(".studio-composer-toolbar-item--settings [data-component='tooltip-trigger']"),
+    )
+    expect(value.container.querySelector(".studio-composer-toolbar-item--settings .studio-composer-icon-tool-ratio-icon.custom")).not.toBeNull()
+    expect(summaryTriggers.map((node) => node.textContent?.trim())).toEqual(["智能"])
+    summaryTriggers[0]?.dispatchEvent(new PointerEvent("pointerenter"))
+    await Bun.sleep(20)
+    expect(Array.from(document.querySelectorAll('[data-component="tooltip"][data-expanded]')).map((node) => node.textContent)).toEqual([
+      "根据上传图片尺寸，智能匹配最佳比例",
+    ])
+  } finally {
+    value.dispose()
+  }
+})
+
+test("layer separation adapts the image ratio setting to the uploaded image", () => {
+  const value = setup()
+  try {
+    value.setState("enabled", false)
+    button(value.container, "图片生成").click()
+    button(value.container, "图层分离").click()
+    value.container.querySelector<HTMLButtonElement>(".studio-composer-toolbar-item--settings button")!.click()
+    const ratioButtons = () =>
+      Array.from(value.container.querySelectorAll<HTMLButtonElement>(".studio-layer-separation-ratios .studio-image-settings-ratio"))
+    const summaryTexts = () =>
+      Array.from(value.container.querySelectorAll(".studio-composer-toolbar-item--settings .studio-composer-icon-tool-text")).map(
+        (node) => node.textContent,
+      )
+
+    value.setState("assets", [
+      { id: "four-three", name: "four-three.png", mime: "image/png", dataUrl: "data:image/png;base64,AA==", width: 400, height: 300 },
+    ])
+    expect(ratioButtons()[5]?.textContent?.trim()).toBe("4:3")
+    expect(ratioButtons()[5]?.classList.contains("active")).toBe(true)
+    expect(ratioButtons()[5]?.disabled).toBe(true)
+    expect(ratioButtons()[7]?.classList.contains("active")).toBe(false)
+    expect(ratioButtons()[7]?.disabled).toBe(true)
+    expect(summaryTexts()).toEqual(["4:3", "智能"])
+    expect(
+      value.container.querySelector<HTMLElement>(".studio-composer-toolbar-item--settings .studio-composer-icon-tool-ratio-icon")?.style.getPropertyValue("--icon-w"),
+    ).toBe("11.68px")
+    expect(
+      value.container.querySelector<HTMLElement>(".studio-composer-toolbar-item--settings .studio-composer-icon-tool-ratio-icon")?.style.getPropertyValue("--icon-h"),
+    ).toBe("10.5px")
+    expect(
+      Array.from(
+        value.container.querySelectorAll<HTMLElement>(".studio-composer-toolbar-item--settings [data-component='tooltip-trigger']"),
+      ).map((node) => node.textContent?.trim()),
+    ).toEqual(["智能"])
+
+    value.setState("assets", [
+      { id: "unmatched", name: "unmatched.png", mime: "image/png", dataUrl: "data:image/png;base64,AA==", width: 500, height: 400 },
+    ])
+    expect(ratioButtons()[7]?.classList.contains("active")).toBe(true)
+    expect(ratioButtons()[7]?.disabled).toBe(false)
+    expect(ratioButtons().slice(0, 7).every((node) => !node.classList.contains("active"))).toBe(true)
+    expect(summaryTexts()).toEqual(["智能", "智能"])
+    expect(
+      value.container.querySelector(".studio-composer-toolbar-item--settings .studio-composer-icon-tool-ratio-icon.custom .studio-composer-icon-tool-ratio-icon-l"),
+    ).not.toBeNull()
+    expect(
+      Array.from(
+        value.container.querySelectorAll<HTMLElement>(".studio-composer-toolbar-item--settings [data-component='tooltip-trigger']"),
+      ).map((node) => node.textContent?.trim()),
+    ).toEqual(["智能", "智能"])
+
+    value.setState("assets", [])
+    expect(ratioButtons()[7]?.classList.contains("active")).toBe(true)
+    expect(summaryTexts()).toEqual(["智能", "智能"])
+  } finally {
+    value.dispose()
+  }
+})
 
 test("the real composer suspends its recommendation chip and send label in video, then restores them", () => {
   const value = setup()
@@ -2173,6 +2358,140 @@ test("the doodle rect-select tool picks subjects: marquee and click add numbered
     } finally {
       canvasContext.mockRestore()
       Object.defineProperty(globalThis, "Image", descriptor)
+      unmount()
+      container.remove()
+      dispose()
+    }
+  })
+})
+
+test("deleting all selected subjects in the doodle prompt leaves no extra line when another subject is picked", async () => {
+  const restoreImage = mockImage(1176, 1000)
+  await createRoot(async (dispose) => {
+    const container = document.createElement("div")
+    document.body.append(container)
+    const requests: DoodleSendRequest[] = []
+    const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+      image: { id: "portrait", name: "portrait.final.png", mime: "image/png", dataUrl: "https://example.test/portrait.png" },
+      onClose: () => {},
+      onSend: (request) => {
+        requests.push(request)
+      },
+    }), container)
+    const getContext = HTMLCanvasElement.prototype.getContext
+    const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
+      const context = getContext.call(this, type, options) as CanvasRenderingContext2D
+      for (const name of ["setLineDash", "roundRect", "strokeRect", "fillRect"]) if (!(name in context)) Object.assign(context, { [name]: () => {} })
+      return context
+    } as typeof getContext)
+    try {
+      const canvas = container.querySelector<HTMLCanvasElement>("canvas")!
+      canvas.setPointerCapture = () => {}
+      canvas.getBoundingClientRect = () => ({ left: 100, top: 100, width: 768, height: 500 }) as DOMRect
+      const prompt = container.querySelector<HTMLElement>(".studio-doodle-edit-prompt[contenteditable]")!
+      const chips = () => Array.from(container.querySelectorAll<HTMLElement>(".studio-doodle-edit-region"))
+      const click = async (x: number, y: number) => {
+        canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, clientX: x, clientY: y }))
+        canvas.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 1, clientX: x, clientY: y }))
+        await Bun.sleep(20)
+      }
+      await Bun.sleep(20)
+      container.querySelectorAll<HTMLButtonElement>(".studio-doodle-edit-nav button.studio-doodle-edit-nav-item")[1]!.click()
+      await Bun.sleep(20)
+      await click(300, 200)
+      expect(chips()).toHaveLength(1)
+      // 全选输入框里的标记并用删除键删掉：浏览器会在空的 contenteditable 里留下占位的 <br>
+      prompt.replaceChildren(document.createElement("br"))
+      prompt.dispatchEvent(new Event("input", { bubbles: true }))
+      await Bun.sleep(20)
+      expect([chips().length, prompt.querySelector("br")]).toEqual([0, null])
+      // 再框选一个主体物：标记从第一行开始，前面不能有占位换行，发送的内容里也没有换行
+      await click(400, 300)
+      expect(chips()).toHaveLength(1)
+      expect([prompt.firstElementChild?.classList.contains("studio-doodle-edit-region"), prompt.querySelector("br")]).toEqual([true, null])
+      prompt.appendChild(document.createTextNode("换成蓝色"))
+      prompt.dispatchEvent(new Event("input", { bubbles: true }))
+      container.querySelector<HTMLButtonElement>("button.studio-doodle-edit-prompt-send")!.click()
+      expect([requests.length, requests[0]?.prompt]).toEqual([1, "@主体1换成蓝色"])
+    } finally {
+      canvasContext.mockRestore()
+      restoreImage()
+      unmount()
+      container.remove()
+      dispose()
+    }
+  })
+})
+
+test("deleting a subject with Backspace in the doodle prompt leaves no placeholder line break before the remaining or next subject", async () => {
+  const restoreImage = mockImage(1176, 1000)
+  await createRoot(async (dispose) => {
+    const container = document.createElement("div")
+    document.body.append(container)
+    const requests: DoodleSendRequest[] = []
+    const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+      image: { id: "portrait", name: "portrait.final.png", mime: "image/png", dataUrl: "https://example.test/portrait.png" },
+      onClose: () => {},
+      onSend: (request) => {
+        requests.push(request)
+      },
+    }), container)
+    const getContext = HTMLCanvasElement.prototype.getContext
+    const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
+      const context = getContext.call(this, type, options) as CanvasRenderingContext2D
+      for (const name of ["setLineDash", "roundRect", "strokeRect", "fillRect"]) if (!(name in context)) Object.assign(context, { [name]: () => {} })
+      return context
+    } as typeof getContext)
+    try {
+      const canvas = container.querySelector<HTMLCanvasElement>("canvas")!
+      canvas.setPointerCapture = () => {}
+      canvas.getBoundingClientRect = () => ({ left: 100, top: 100, width: 768, height: 500 }) as DOMRect
+      const prompt = container.querySelector<HTMLElement>(".studio-doodle-edit-prompt[contenteditable]")!
+      const chips = () => Array.from(container.querySelectorAll<HTMLElement>(".studio-doodle-edit-region"))
+      const names = () => chips().map((chip) => chip.getAttribute("aria-label"))
+      const click = async (x: number, y: number) => {
+        canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, clientX: x, clientY: y }))
+        canvas.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 1, clientX: x, clientY: y }))
+        await Bun.sleep(20)
+      }
+      const input = () => {
+        prompt.dispatchEvent(new Event("input", { bubbles: true }))
+      }
+      await Bun.sleep(20)
+      container.querySelectorAll<HTMLButtonElement>(".studio-doodle-edit-nav button.studio-doodle-edit-nav-item")[1]!.click()
+      await Bun.sleep(20)
+      await click(300, 200)
+      await click(400, 300)
+      expect(names()).toEqual(["主体1", "主体2"])
+      // 在输入框里选中第 1 个标记连同它后面的零宽字符按退格：浏览器会在剩下的标记前留下占位的 <br>
+      prompt.replaceChildren(document.createElement("br"), chips()[1]!, document.createTextNode("\u200B"))
+      input()
+      await Bun.sleep(20)
+      expect([chips().length, prompt.querySelector("br"), prompt.firstElementChild?.getAttribute("aria-label")]).toEqual([1, null, "主体1"])
+      // 再框选一个主体物：新标记跟在前一个后面（同一行），中间不能多出换行
+      await click(500, 400)
+      expect([names(), prompt.querySelector("br")]).toEqual([["主体1", "主体2"], null])
+      // 光标停在末尾按退格：浏览器删掉末尾的零宽字符后留下一个占位的 <br>
+      prompt.replaceChildren(chips()[0]!, document.createTextNode("\u200B"), chips()[1]!, document.createElement("br"))
+      input()
+      await Bun.sleep(20)
+      expect([chips().length, prompt.querySelector("br")]).toEqual([2, null])
+      await click(600, 300)
+      expect([names(), prompt.querySelector("br")]).toEqual([["主体1", "主体2", "主体3"], null])
+      // 用户自己按 Shift + 回车换行（行尾两个连续的 <br>）：换行保留；再框选主体物时只在换行后的下一行追加标记
+      prompt.replaceChildren(document.createTextNode("ab"), document.createElement("br"), document.createElement("br"))
+      input()
+      await Bun.sleep(20)
+      expect(prompt.querySelectorAll("br")).toHaveLength(2)
+      await click(500, 400)
+      expect([prompt.querySelectorAll("br").length, chips().length, chips()[0]?.previousSibling?.nodeName]).toEqual([1, 1, "BR"])
+      prompt.appendChild(document.createTextNode("换成蓝色"))
+      input()
+      container.querySelector<HTMLButtonElement>("button.studio-doodle-edit-prompt-send")!.click()
+      expect([requests.length, requests[0]?.prompt]).toEqual([1, "ab\n@主体1换成蓝色"])
+    } finally {
+      canvasContext.mockRestore()
+      restoreImage()
       unmount()
       container.remove()
       dispose()

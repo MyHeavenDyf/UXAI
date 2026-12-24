@@ -1,6 +1,6 @@
 import { octoWarn } from "@/utils/octo-log"
-import type { StudioAsset, StudioCapability, StudioGenerationResult, StudioGenerationStatus, StudioImage, StudioInputImage, StudioMode } from "./types"
-import { styleModelId } from "./data"
+import type { StudioAsset, StudioAspectRatio, StudioCapability, StudioGenerationResult, StudioGenerationStatus, StudioImage, StudioInputImage, StudioMode } from "./types"
+import { STUDIO_ASPECT_RATIOS, styleModelId } from "./data"
 import * as imageSize from "@opencode-ai/core/studio-image-size"
 import { historicalStudioModelUnavailableMessage } from "@opencode-ai/core/studio/model-availability"
 
@@ -21,6 +21,7 @@ export const SKIP_PART_TYPES = new Set(["patch", "step-start", "step-finish"])
 export const SUPPORTED_STUDIO_CAPABILITIES = new Set<StudioCapability>([
   "image.generate",
   "video.generate",
+  "image.layer-separation",
   "image.upscale",
   "image.cutout",
   "image.inpaint",
@@ -107,6 +108,29 @@ export function studioRegenerationExtra(extra: Record<string, unknown> | undefin
 
 export type StudioHDMode = "restoration_8k" | "restoration" | "super_resolution"
 export type StudioInpaintMode = "qwen_image_edit" | "erase"
+export type StudioLayerSeparationResolution = "auto" | "1K" | "1.5K" | "2K"
+export type StudioLayerSeparationAspectRatio = "auto" | StudioAspectRatio
+export function matchStudioLayerSeparationAspectRatio(width?: number, height?: number): StudioLayerSeparationAspectRatio {
+  if (!width || !height || width <= 0 || height <= 0) return "auto"
+  const ratio = width / height
+  return STUDIO_ASPECT_RATIOS.find((item) => {
+    const [w, h] = item.split(":").map(Number)
+    const target = w / h
+    return Math.abs(ratio - target) / target <= 0.01
+  }) ?? "auto"
+}
+export function layerSeparationAspectRatioLabel(value: StudioLayerSeparationAspectRatio) {
+  return value === "auto" ? "智能" : value
+}
+export const STUDIO_LAYER_SEPARATION_RESOLUTIONS = [
+  { label: "智能", value: "auto" },
+  { label: "1K", value: "1K" },
+  { label: "1.5K", value: "1.5K" },
+  { label: "2K", value: "2K" },
+] as const satisfies readonly { label: string; value: StudioLayerSeparationResolution }[]
+export function layerSeparationResolutionLabel(value: StudioLayerSeparationResolution) {
+  return STUDIO_LAYER_SEPARATION_RESOLUTIONS.find((item) => item.value === value)?.label ?? "智能"
+}
 export type StudioVideoDuration = string
 export type StudioVideoQualityMode = "480" | "720" | "1080" | "4k"
 export const STUDIO_VIDEO_RESOLUTION: Record<StudioVideoQualityMode, string> = {
@@ -194,14 +218,20 @@ export function isStudioEditResult(result: StudioGenerationResult) {
   return result.toolAction === "super_resolution" || result.toolAction === "cutout" || result.toolAction === "inpainting" || result.toolAction === "outpainting"
 }
 
+export function studioGenerationLabel(capability: StudioCapability | undefined) {
+  if (capability === "video.generate") return "视频生成"
+  if (capability === "image.layer-separation") return "图层分离"
+  return "图片生成"
+}
+
 export function studioGenerationTitle(
   capability: StudioCapability | undefined,
   status: "running" | "succeeded" | "create_failed" | "failed" | "abnormal",
 ) {
-  const label = capability === "video.generate" ? "视频生成" : "图片生成"
-  if (status === "create_failed") return capability === "video.generate" ? "视频创建失败" : "图片创建失败"
+  const label = studioGenerationLabel(capability)
+  if (status === "create_failed") return capability === "video.generate" ? "视频创建失败" : capability === "image.layer-separation" ? "图层分离创建失败" : "图片创建失败"
+  if (status === "abnormal") return capability === "video.generate" ? "视频状态异常" : capability === "image.layer-separation" ? "图层分离状态异常" : "图片状态异常"
   if (status === "failed") return `${label}失败`
-  if (status === "abnormal") return `${label}状态异常`
   if (status === "succeeded") return `${label}完成`
   return `${label}中`
 }

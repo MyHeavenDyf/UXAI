@@ -1511,10 +1511,36 @@ export function StudioDoodleEditDialog(props: {
     return result.replace(/\u200B/g, "")
   }
 
+  // 浏览器在 contenteditable 里删除内容后，会在行首或行尾留下占位的换行（<br>）。
+  // 行首的占位会空出一行；行尾单独的占位在后面追加主体物标记时会变成真正的换行，输入框看起来多了一行。
+  // 去掉这些占位换行；用户按 Shift+Enter 换行时行尾会有两个连续的 <br>，不能去掉
+  function clearPromptPlaceholders(element: HTMLElement, beforeInsert = false) {
+    let cleared = false
+    const meaningful = (node: Node | null, direction: "nextSibling" | "previousSibling") => {
+      let current = node
+      while (current && current.nodeType === Node.TEXT_NODE && !(current.textContent ?? "").replace(/\u200B/g, "")) current = current[direction]
+      return current
+    }
+    const isBreak = (node: Node | null): node is HTMLElement => node?.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).tagName === "BR"
+    const first = meaningful(element.firstChild, "nextSibling")
+    if (isBreak(first)) {
+      first!.remove()
+      cleared = true
+    }
+    // 插入标记前，行尾的 <br> 是浏览器留下的占位（用户换行时后面还会多一个占位的 <br>，只去掉最后这一个）
+    const last = meaningful(element.lastChild, "previousSibling")
+    if (isBreak(last) && (beforeInsert || !isBreak(meaningful(last!.previousSibling, "previousSibling")))) {
+      last!.remove()
+      cleared = true
+    }
+    return cleared
+  }
+
   // 输入框的内容变化时同步状态。用退格删掉了某个主体物的标记时，这个主体物也一并删除（记入撤销历史，可以撤销）。
   // 每次获得焦点后第一次输入内容时上报埋点（不逐个按键上报，避免每输入一个字就发一次请求）
   function syncPrompt() {
     const element = promptRef
+    if (element) clearPromptPlaceholders(element)
     const remaining = editor.regions.filter((region) => element?.querySelector(`.${REGION_CHIP_CLASS}[data-region-id="${region.id}"]`))
     if (element && remaining.length !== editor.regions.length) {
       tracker.interaction({ module: "studio", name: "doodle-edit-region-remove", extend: JSON.stringify({ source: "backspace", regions: remaining.length }) })
@@ -1613,6 +1639,7 @@ export function StudioDoodleEditDialog(props: {
     on(() => editor.regions, (regions) => {
       const element = promptRef
       if (!element) return
+      let cleared = clearPromptPlaceholders(element)
       const count = element.childElementCount
       const chips = new Map(Array.from(element.querySelectorAll<HTMLElement>(`.${REGION_CHIP_CLASS}`)).map((chip) => [chip.dataset.regionId ?? "", chip]))
       for (const [id, chip] of chips) {
@@ -1634,6 +1661,7 @@ export function StudioDoodleEditDialog(props: {
         if (image.getAttribute("src") !== region.thumb) image.src = region.thumb
         if (chip.isConnected) return
         element.focus()
+        if (clearPromptPlaceholders(element, true)) cleared = true
         const range = document.createRange()
         range.selectNodeContents(element)
         range.collapse(false)
@@ -1650,7 +1678,7 @@ export function StudioDoodleEditDialog(props: {
       })
       // 标记增减后内容的行数可能变化，输入框的高度跟着调整（拖动调整主体物时范围不断变化，
       // 但标记没有增减，这时不必重新计算高度，保证拖动流畅）
-      if (element.childElementCount !== count) fitPromptHeight()
+      if (cleared || element.childElementCount !== count) fitPromptHeight()
       setEditor("prompt", promptText())
     }),
   )

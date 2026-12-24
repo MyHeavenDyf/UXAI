@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
-import { getDefaultDimensions, getModelResolutionKey, isStudioGenerationStatusRegression, studioResultCardStatus, isPromptExpansionGeneration, studioRegenerationExtra } from "./studio-shared"
+import { getDefaultDimensions, getModelResolutionKey, isStudioGenerationStatusRegression, studioGenerationTitle, studioResultCardStatus, isPromptExpansionGeneration, studioRegenerationExtra } from "./studio-shared"
 import { buildStudioConversationContext, buildStudioTurns, parseToolMedia, parseToolImages, parseToolVideos } from "./turns"
 import type { StudioGenerationResult } from "./types"
 
@@ -37,6 +37,24 @@ describe("Studio generation status merging", () => {
     expect(isStudioGenerationStatusRegression("running", "queued")).toBe(false)
     expect(isStudioGenerationStatusRegression("running", "failed")).toBe(false)
     expect(isStudioGenerationStatusRegression("running", "succeeded")).toBe(false)
+  })
+})
+
+describe("Studio generation titles", () => {
+  test("labels layer separation states as layer separation", () => {
+    expect(studioGenerationTitle("image.layer-separation", "running")).toBe("图层分离中")
+    expect(studioGenerationTitle("image.layer-separation", "succeeded")).toBe("图层分离完成")
+    expect(studioGenerationTitle("image.layer-separation", "create_failed")).toBe("图层分离创建失败")
+    expect(studioGenerationTitle("image.layer-separation", "failed")).toBe("图层分离失败")
+    expect(studioGenerationTitle("image.layer-separation", "abnormal")).toBe("图层分离状态异常")
+  })
+
+  test("keeps ordinary image and video generation titles unchanged", () => {
+    expect(studioGenerationTitle("image.generate", "running")).toBe("图片生成中")
+    expect(studioGenerationTitle("image.generate", "create_failed")).toBe("图片创建失败")
+    expect(studioGenerationTitle("image.generate", "abnormal")).toBe("图片状态异常")
+    expect(studioGenerationTitle("video.generate", "succeeded")).toBe("视频生成完成")
+    expect(studioGenerationTitle("video.generate", "create_failed")).toBe("视频创建失败")
   })
 })
 
@@ -206,7 +224,7 @@ const runningToolPart = (
 const erroredToolPart = (
   id: string,
   messageID: string,
-  capability: "image.generate" | "video.generate",
+  capability: "image.generate" | "video.generate" | "image.layer-separation",
   error = "用户取消生成",
   status: "create_failed" | "failed" | "abnormal" = "failed",
   input: Record<string, unknown> = {},
@@ -394,6 +412,44 @@ describe("buildStudioTurns", () => {
     expect(turns[0].result?.id).toBe("studio_gen_completed")
   })
 
+  test("restores layer separation layers from the completed tool output, sorted and without the base layer", () => {
+    const user = userMessage("msg_layer_user")
+    const assistant = assistantMessage("msg_layer_assistant", 2, user.id)
+    const turns = buildStudioTurns({
+      messages: [user, assistant],
+      parts: {
+        [user.id]: [textPart("p_layer_user", user.id, "分层")],
+        [assistant.id]: [
+          completedGenerationToolPart(
+            "prt_layer_tool",
+            assistant.id,
+            { capability: "image.layer-separation" },
+            {
+              capability: "image.layer-separation",
+              images: ["https://example.com/base.png"],
+              media: [{ id: "base", kind: "image", url: "https://example.com/base.png" }],
+              layers: [
+                { image: "https://example.com/base.png", zIndex: 0, name: "底图" },
+                { image: "https://example.com/layer-2.png", zIndex: 2, name: "素材 2" },
+                { image: "https://example.com/layer-1.png", zIndex: 1, name: "素材 1" },
+              ],
+            },
+            "internel_image_generate",
+            { generationID: "studio_gen_layer", status: "succeeded", progress: 100 },
+          ),
+        ],
+      },
+    })
+
+    expect(turns[0].result?.capability).toBe("image.layer-separation")
+    expect(turns[0].toolTitle).toBe("图层分离完成")
+    expect(turns[0].result?.images.map((image) => image.url)).toEqual(["https://example.com/base.png"])
+    expect(turns[0].result?.layers?.map((layer) => [layer.zIndex, layer.image])).toEqual([
+      [1, "https://example.com/layer-1.png"],
+      [2, "https://example.com/layer-2.png"],
+    ])
+  })
+
   test("restores persisted editor entry turns", () => {
     const user = userMessage("msg_editor_user")
     const assistant = assistantMessage("msg_editor_assistant", 2, user.id)
@@ -557,6 +613,22 @@ describe("buildStudioTurns", () => {
     expect(turns[0].result?.capability).toBe("video.generate")
   })
 
+  test("labels layer separation fallback as layer separation instead of image generation", () => {
+    const running = buildStudioTurns({
+      messages: [],
+      parts: {},
+      fallback: { ...pendingResult("running"), capability: "image.layer-separation", aspectRatio: "auto" },
+    })
+    const failed = buildStudioTurns({
+      messages: [],
+      parts: {},
+      fallback: { ...pendingResult("failed"), capability: "image.layer-separation", aspectRatio: "auto" },
+    })
+
+    expect(running[0].toolTitle).toBe("图层分离中")
+    expect(failed[0].toolTitle).toBe("图层分离失败")
+  })
+
   test("rejects a fallback scoped to a different session", () => {
     const turns = buildStudioTurns({
       messages: [],
@@ -674,6 +746,21 @@ describe("buildStudioTurns", () => {
     expect(turns[0].result?.status).toBe("failed")
     expect(turns[0].result?.capability).toBe("image.generate")
     expect(turns[0].result?.error).toBe("生成失败")
+  })
+
+  test("labels failed layer separation generations as layer separation", () => {
+    const user = userMessage("msg_layer_failed_user")
+    const assistant = assistantMessage("msg_layer_failed_assistant", 2, user.id)
+    const turns = buildStudioTurns({
+      messages: [user, assistant],
+      parts: {
+        [user.id]: [textPart("p_layer_failed_text", user.id, "分层")],
+        [assistant.id]: [erroredToolPart("p_layer_failed_tool", assistant.id, "image.layer-separation", "生成失败")],
+      },
+    })
+
+    expect(turns[0].toolTitle).toBe("图层分离失败")
+    expect(turns[0].result?.capability).toBe("image.layer-separation")
   })
 
   test("restores timeout exceptions with the fixed abnormal copy", () => {

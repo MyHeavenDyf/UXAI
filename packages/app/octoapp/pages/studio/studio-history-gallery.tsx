@@ -936,7 +936,10 @@ export function StudioHistoryGallery(props: {
                     return result().images.find((img) => img.id === item.id) ?? result().images[0]
                   })
                   return (
-                    <aside class="studio-history-detail-panel">
+                    <aside
+                      class="studio-history-detail-panel"
+                      classList={{ "studio-history-detail-panel--layer-separation": result().capability === "image.layer-separation" }}
+                    >
                       <StudioDetails
                         result={result()}
                         image={image()}
@@ -944,6 +947,8 @@ export function StudioHistoryGallery(props: {
                         imageLabel=""
                         regenerateDisabled={true}
                         showVideoGeneration={false}
+                        sdkUrl={props.globalSDK.url}
+                        directory={props.directory}
                         hideCover={true}
                         onSelectImage={() => {}}
                         onRegenerate={() => {}}

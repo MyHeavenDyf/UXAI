@@ -1,6 +1,6 @@
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
-import type { StudioAspectRatio, StudioCapability, StudioGenerationResult, StudioImage, StudioInputImage } from "./types"
-import { getDefaultDimensions, isPromptExpansionGeneration, STUDIO_VIDEO_RESOLUTION_KEY, type StudioVideoQualityMode } from "./studio-shared"
+import type { StudioAspectRatio, StudioCapability, StudioGenerationLayer, StudioGenerationResult, StudioImage, StudioInputImage } from "./types"
+import { getDefaultDimensions, isPromptExpansionGeneration, STUDIO_VIDEO_RESOLUTION_KEY, studioGenerationLabel, studioGenerationTitle, type StudioVideoQualityMode } from "./studio-shared"
 import { expansionPreviewParts, previewMetadata, promptMetadata } from "./studio-prompt-state"
 
 const SKIP_PART_TYPES = new Set(["patch", "step-start", "step-finish"])
@@ -209,6 +209,36 @@ function parseToolOutput(output?: string) {
   }
 }
 
+// 解析工具输出里的图层分离素材（图层顺序按 zIndex 从小到大）
+export function parseToolLayers(output?: string): StudioGenerationLayer[] {
+  const parsed = parseToolOutput(output)
+  if (!Array.isArray(parsed.layers)) return []
+  const coordinates = (value: unknown) =>
+    Array.isArray(value) ? value.filter((item): item is number => typeof item === "number" && Number.isFinite(item)) : undefined
+  return parsed.layers
+    .flatMap((item): StudioGenerationLayer[] => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return []
+      const record = item as Record<string, unknown>
+      const image = stringField(record, "image")
+      const zIndex = numberField(record, "zIndex") ?? numberField(record, "z_index")
+      if (!image || zIndex === undefined) return []
+      const box = recordField(record, "boundingBox") ?? recordField(record, "bounding_box")
+      return [{
+        image,
+        zIndex,
+        size: stringField(record, "size"),
+        outputFormat: stringField(record, "outputFormat") ?? stringField(record, "output_format"),
+        boundingBox: box
+          ? { absolute: coordinates(box.absolute), normalized: coordinates(box.normalized) }
+          : undefined,
+        name: stringField(record, "name"),
+        description: stringField(record, "description"),
+      }]
+    })
+    .filter((layer) => layer.zIndex > 0)
+    .sort((left, right) => left.zIndex - right.zIndex)
+}
+
 export function parseToolMedia(output?: string): StudioImage[] {
   const parsed = parseToolOutput(output)
   if (!Array.isArray(parsed.media)) return []
@@ -293,7 +323,7 @@ export function buildStudioInputImages(input: {
     .map(inputImageRef)
     .filter((item): item is string => Boolean(item))
   const images = (() => {
-    if (input.capability === "image.generate" || input.capability === "image.fusion") return referenceImages
+    if (input.capability === "image.generate" || input.capability === "image.layer-separation" || input.capability === "image.fusion") return referenceImages
     if (input.capability === "video.generate") {
       return [
         inputImageRef(input.extra?.firstFrame),
@@ -336,6 +366,7 @@ function normalizeCapability(value?: string): StudioCapability {
   if (
     value === "image.generate" ||
     value === "video.generate" ||
+    value === "image.layer-separation" ||
     value === "image.upscale" ||
     value === "image.cutout" ||
     value === "image.inpaint" ||
@@ -500,6 +531,7 @@ function buildResult(input: {
         ].filter((item, index, list) => list.findIndex((entry) => entry.url === item.url) === index)
       : []
   const output = parseToolOutput(completed?.state.output)
+  const layers = parseToolLayers(completed?.state.output)
   const activeTool = completed ?? running ?? errored
   const inputRecord = toolInput(activeTool)
   const requestRecord = toolRequest(activeTool)
@@ -559,17 +591,13 @@ function buildResult(input: {
     mentionImages,
     doodleEdit: extra?.doodleEdit === true,
     toolTitle: media.length > 0
-      ? capability === "video.generate" ? "视频生成完成" : "图片生成完成"
+      ? studioGenerationTitle(capability, "succeeded")
       : running
-        ? capability === "video.generate" ? "视频生成中" : "图片生成中"
+        ? studioGenerationTitle(capability, "running")
         : completed
-          ? capability === "video.generate" ? "视频生成完成" : "图片生成完成"
+          ? studioGenerationTitle(capability, "succeeded")
           : errored
-            ? failureStatus === "abnormal"
-              ? capability === "video.generate" ? "视频状态异常" : "图片状态异常"
-              : failureStatus === "create_failed"
-              ? capability === "video.generate" ? "视频创建失败" : "图片创建失败"
-              : capability === "video.generate" ? "视频生成失败" : "图片生成失败"
+            ? studioGenerationTitle(capability, failureStatus)
             : undefined,
     toolError: errored?.state.error,
     toolName: activeTool?.tool ?? input.tools[0]?.tool,
@@ -607,6 +635,7 @@ function buildResult(input: {
             height: "height" in item && typeof item.height === "number" ? item.height : numberField(output, "height") ?? numberField(recordField(output, "response"), "height") ?? height ?? getDefaultDimensions(stringField(inputRecord, "styleModel"), aspectRatio)?.height,
             duration: "duration" in item && typeof item.duration === "number" ? item.duration : undefined,
           })),
+          ...(layers.length ? { layers } : {}),
           progress: numberField(output, "progress") ?? 100,
           order: numberField(output, "order"),
           rawStatus: output.rawStatus as number | string | undefined,
@@ -768,7 +797,7 @@ export function buildStudioTurns(input: { messages: Message[]; parts: Record<str
       userText: input.fallback.displayPrompt || extractUserDemand(input.fallback.prompt),
       hideUserBubble: input.fallback.hideUserBubble,
       assistantText: "",
-      toolTitle: `${input.fallback.capability === "video.generate" ? "视频生成" : "图片生成"}${
+      toolTitle: `${studioGenerationLabel(input.fallback.capability)}${
         fallbackGenerating
           ? "中"
           : input.fallback.status === "create_failed"

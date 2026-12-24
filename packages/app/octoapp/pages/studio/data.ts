@@ -2,14 +2,15 @@ import type { StudioAspectRatio, StudioCapability, StudioImageTool } from "./typ
 import { boardReferenceLimit } from "@opencode-ai/core/studio-board"
 import { STUDIO_STYLE_MODEL_CONFIG, findStudioStyleModel, studioStyleModelIdentity } from "@opencode-ai/core/studio/model-availability"
 
-export const STUDIO_CAPABILITIES: { id: StudioCapability; label: string; description: string; tone: string }[] = [
+export const STUDIO_CAPABILITIES: { id: StudioCapability; label: string; description: string; tone: string; iconClass?: string }[] = [
   { id: "image.generate", label: "图片生成", description: "创意无限，一图即成", tone: "#1267ff" },
-  { id: "video.generate", label: "视频生成", description: "一键成片，AI演绎无限可能", tone: "#704cff" },
-  { id: "image.upscale", label: "变清晰", description: "一键高清，AI还原真实质感", tone: "#00a6d6" },
-  { id: "image.cutout", label: "抠图", description: "快速分离主体与背景", tone: "#111827" },
-  { id: "image.inpaint", label: "智能重绘", description: "自由编辑，AI赋予局部创作能力", tone: "#00ad6f" },
-  { id: "image.outpaint", label: "扩图", description: "保留主体，扩展更大尺寸和内容", tone: "#2563eb" },
-  { id: "image.fusion", label: "场景融合", description: "融合主体、风格和空间氛围", tone: "#c026d3" },
+  { id: "video.generate", label: "视频生成", description: "一键成片，AI演绎无限可能", tone: "#704cff", iconClass: "studio-capability-icon-2" },
+  { id: "image.layer-separation", label: "图层分离", description: "智能分离画面中的主体与图层", tone: "#0ea5e9", iconClass: "studio-capability-icon-layer-separation" },
+  { id: "image.upscale", label: "变清晰", description: "一键高清，AI还原真实质感", tone: "#00a6d6", iconClass: "studio-capability-icon-3" },
+  { id: "image.cutout", label: "抠图", description: "快速分离主体与背景", tone: "#111827", iconClass: "studio-capability-icon-4" },
+  { id: "image.inpaint", label: "智能重绘", description: "自由编辑，AI赋予局部创作能力", tone: "#00ad6f", iconClass: "studio-capability-icon-5" },
+  { id: "image.outpaint", label: "扩图", description: "保留主体，扩展更大尺寸和内容", tone: "#2563eb", iconClass: "studio-capability-icon-6" },
+  { id: "image.fusion", label: "场景融合", description: "融合主体、风格和空间氛围", tone: "#c026d3", iconClass: "studio-capability-icon-7" },
 ]
 
 const styleModelPresentation: Record<string, { icon: string; color: string }> = {
@@ -39,6 +40,11 @@ export const STUDIO_IMAGE_TOOLS: { id: StudioImageTool; label: string; descripti
 
 export function capabilityLabel(id: StudioCapability) {
   return STUDIO_CAPABILITIES.find((item) => item.id === id)?.label ?? "图片生成"
+}
+
+export function capabilityIconClass(id: StudioCapability) {
+  const iconClass = STUDIO_CAPABILITIES.find((item) => item.id === id)?.iconClass
+  return iconClass ? `studio-capability-icon ${iconClass}` : "studio-capability-icon"
 }
 
 export function styleModelLabel(id: string) {

@@ -23,7 +23,7 @@ import {
 } from "./studio-template-creator"
 import { FloatingNotice } from "@/components/floating-notice"
 import { useLanguage } from "@/context/language"
-import type { StudioCapability, StudioGenerationResult, StudioGenerationStatus, StudioImage } from "./types"
+import type { StudioCapability, StudioGenerationLayer, StudioGenerationResult, StudioGenerationStatus, StudioImage } from "./types"
 import { StudioMediaThumbnail } from "./studio-media-thumbnail"
 import { originalMediaSrc, resolveStudioMediaUrl, resolveStudioMentionImages } from "./studio-media"
 import { StudioDownloadIcon } from "./studio-download-icon"
@@ -34,6 +34,12 @@ import aidAreaPng from "./aid_area.png"
 
 const INPUT_IMAGE_PREVIEW_SIZE = 125
 const INPUT_IMAGE_PREVIEW_GAP = 10
+const LAYER_SEPARATION_DESCRIPTION_PREFIX =
+  "对输入图片进行精准的图层识别与分离，自动识别并独立拆分画面中的各类元素，包括"
+const LAYER_SEPARATION_DESCRIPTION_SUFFIX =
+  "。支持对指定文字图层及各元素的位置进行手动调整，在保留原图整体视觉风格、构图关系、光影效果、色彩及材质质感不变的基础上，实现各图层的独立编辑与灵活调整。"
+const LAYER_SEPARATION_DESCRIPTION_TEMPLATE =
+  `${LAYER_SEPARATION_DESCRIPTION_PREFIX}标题文字、辅助文案、主体对象、背景元素及装饰元素等${LAYER_SEPARATION_DESCRIPTION_SUFFIX}`
 
 const RECOMMENDATION_SHORTCUTS = [
   {
@@ -280,6 +286,8 @@ export function StudioConversation(props: {
                 <StudioResultCard
                   turn={turn}
                   fallbackCapability={props.result?.capability}
+                  sdkUrl={props.sdkUrl}
+                  directory={props.directory}
                   busy={props.busy && turn.isLatest}
                   actionBusy={props.actionBusy}
                   cancelling={Boolean(turn.result && props.cancellingGenerationIDs.has(turn.result.id))}
@@ -932,6 +940,8 @@ export function StudioDetails(props: {
   imageLabel: string
   regenerateDisabled: boolean
   showVideoGeneration: boolean
+  sdkUrl?: string
+  directory?: string
   hideCover?: boolean
   onSelectImage: (id: string) => void
   onRegenerate: () => void
@@ -943,6 +953,28 @@ export function StudioDetails(props: {
 }): JSX.Element {
   const isEditResult = createMemo(() => isStudioEditResult(props.result))
   const isVideoResult = createMemo(() => props.result.capability === "video.generate" || isVideoMedia(props.image))
+  const isLayerSeparation = createMemo(() => props.result.capability === "image.layer-separation")
+  const mediaSrc = (value?: string) => {
+    if (!value) return undefined
+    return resolveStudioMediaUrl({
+      value,
+      sdkUrl: props.sdkUrl ?? "",
+      directory: props.directory ?? "",
+    }) ?? value
+  }
+  const layerDetails = createMemo(() => {
+    if (!isLayerSeparation() || props.result.status !== "succeeded") return []
+    return (props.result.layers ?? [])
+      .filter((layer) => Boolean(layer.image) && layer.zIndex > 0)
+      .slice()
+      .sort((left, right) => left.zIndex - right.zIndex)
+  })
+  const layerPrompt = (layer: StudioGenerationLayer) => {
+    const description = typeof layer.description === "string" ? layer.description.trim() : ""
+    if (description) return description
+    const name = typeof layer.name === "string" ? layer.name.trim() : ""
+    return name || "-"
+  }
   const editorTitle = createMemo(() => {
     if (props.result.capability === "image.upscale") return capabilityLabel(props.result.capability)
     if (props.result.capability === "image.cutout") return capabilityLabel(props.result.capability)
@@ -962,6 +994,20 @@ export function StudioDetails(props: {
     }
     return "-"
   })
+  const layerCategories = createMemo(() =>
+    Array.from(new Set(
+      layerDetails()
+        .map((layer) => layer.name?.trim())
+        .filter((name): name is string => Boolean(name)),
+    )),
+  )
+  const detailSectionTitle = createMemo(() => isLayerSeparation() ? "创意描述" : detailTitle())
+  const detailSectionCopy = createMemo(() => {
+    if (!isLayerSeparation()) return detailCopy()
+    const categories = layerCategories()
+    if (categories.length === 0) return LAYER_SEPARATION_DESCRIPTION_TEMPLATE
+    return `${LAYER_SEPARATION_DESCRIPTION_PREFIX}（${categories.join("、")}等）${LAYER_SEPARATION_DESCRIPTION_SUFFIX}`
+  })
   const resolution = createMemo(() => {
     if (props.image?.width && props.image.height) return `${props.image.width} x ${props.image.height}`
     // 「我的资产」详情的媒体行可能没有像素尺寸（provider 不返回），自定义尺寸时
@@ -973,8 +1019,8 @@ export function StudioDetails(props: {
   })
   const modelLabel = createMemo(() => styleModelLabel(props.result.styleModel || props.result.model))
   return (
-    <ScrollView class="studio-detail-panel">
-      <Show when={!props.hideCover}>
+    <ScrollView class={`studio-detail-panel${isLayerSeparation() ? " studio-detail-panel--layer-separation" : ""}`}>
+      <Show when={!props.hideCover && !isLayerSeparation()}>
         <div class="studio-detail-cover">
           <For each={props.result.images}>
             {(image, mediaIndex) => (
@@ -999,37 +1045,62 @@ export function StudioDetails(props: {
           </For>
         </div>
       </Show>
-      <section class="studio-detail-section" classList={{ "studio-detail-section--no-divider": props.hideCover }}>
-        <div class="studio-detail-title">{detailTitle()}</div>
-        <p class="studio-detail-copy">
-          {detailCopy()}
+      <section class="studio-detail-section" classList={{ "studio-detail-section--no-divider": props.hideCover || isLayerSeparation() }}>
+        <div
+          class="studio-detail-title"
+          classList={{ "studio-detail-title--layer-separation": isLayerSeparation() }}
+        >{detailSectionTitle()}</div>
+        <p
+          class="studio-detail-copy"
+          classList={{ "studio-detail-copy--layer-separation": isLayerSeparation() }}
+        >
+          {detailSectionCopy()}
         </p>
       </section>
-      <section class="studio-detail-section">
-        <div class="studio-detail-section-title">生成信息</div>
-        <InfoRow label="模型" value={modelLabel()} />
-        <Show when={!isEditResult()}>
-          <InfoRow label="比例" value={props.result.isCustom ? "自定义" : props.result.aspectRatio} />
-        </Show>
-        <Show when={isVideoResult()}>
-          <InfoRow label="类型" value={props.result.videoMode === "first_last_frame" ? "首尾帧生成" : "文生视频"} />
-          <InfoRow label="时长" value={props.result.duration ? `${props.result.duration}秒` : "-"} />
-        </Show>
-        <Show when={!isVideoResult() && !isEditResult()}>
-          <InfoRow label="分辨率" value={resolution()} />
-        </Show>
-        <InfoRow label="数量" value={`${props.result.images.length}`} />
-        <Show when={isVideoResult()}>
-          <InfoRow label="分辨率" value={(props.result.videoQualityMode && STUDIO_VIDEO_RESOLUTION[props.result.videoQualityMode]?.toUpperCase()) || "-"} />
-        </Show>
-        <InfoRow label="当前" value={`${Math.max(props.result.images.findIndex((item) => item.id === (props.selectedImageId ?? props.result.images[0]?.id)) + 1, 1)}/${props.result.images.length}`} />
-      </section>
-      <section class="studio-detail-section">
-        <Show when={!isEditResult()}>
-          <div class="studio-detail-section-title">提示词</div>
-          <p class="studio-detail-prompt">{(props.result.detailPrompt ?? props.result.displayPrompt ?? props.result.prompt)?.trim().split("\n")[0] || "-"}</p>
-        </Show>
-      </section>
+      <Show when={layerDetails().length > 0}>
+        <section class="studio-detail-section studio-layer-details-section">
+          <div class="studio-layer-details-title">图层分离（{layerDetails().length}）</div>
+          <div class="studio-layer-details-list">
+            <For each={layerDetails()}>
+              {(layer) => (
+                <div class="studio-layer-details-item">
+                  <div class="studio-layer-details-canvas">
+                    <img src={mediaSrc(layer.image)} alt={layer.name ?? ""} loading="lazy" decoding="async" />
+                  </div>
+                  <div class="studio-layer-details-prompt" title={layerPrompt(layer)}>{layerPrompt(layer)}</div>
+                </div>
+              )}
+            </For>
+          </div>
+        </section>
+      </Show>
+      <Show when={!isLayerSeparation()}>
+        <section class="studio-detail-section">
+          <div class="studio-detail-section-title">生成信息</div>
+          <InfoRow label="模型" value={modelLabel()} />
+          <Show when={!isEditResult()}>
+            <InfoRow label="比例" value={props.result.isCustom ? "自定义" : props.result.aspectRatio} />
+          </Show>
+          <Show when={isVideoResult()}>
+            <InfoRow label="类型" value={props.result.videoMode === "first_last_frame" ? "首尾帧生成" : "文生视频"} />
+            <InfoRow label="时长" value={props.result.duration ? `${props.result.duration}秒` : "-"} />
+          </Show>
+          <Show when={!isVideoResult() && !isEditResult()}>
+            <InfoRow label="分辨率" value={resolution()} />
+          </Show>
+          <InfoRow label="数量" value={`${props.result.images.length}`} />
+          <Show when={isVideoResult()}>
+            <InfoRow label="分辨率" value={(props.result.videoQualityMode && STUDIO_VIDEO_RESOLUTION[props.result.videoQualityMode]?.toUpperCase()) || "-"} />
+          </Show>
+          <InfoRow label="当前" value={`${Math.max(props.result.images.findIndex((item) => item.id === (props.selectedImageId ?? props.result.images[0]?.id)) + 1, 1)}/${props.result.images.length}`} />
+        </section>
+        <section class="studio-detail-section">
+          <Show when={!isEditResult()}>
+            <div class="studio-detail-section-title">提示词</div>
+            <p class="studio-detail-prompt">{(props.result.detailPrompt ?? props.result.displayPrompt ?? props.result.prompt)?.trim().split("\n")[0] || "-"}</p>
+          </Show>
+        </section>
+      </Show>
     </ScrollView>
   )
 }
