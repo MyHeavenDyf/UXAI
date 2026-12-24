@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test, spyOn } from "bun:test"
 import { octoDebug, octoInfo, octoLog, octoLogLazy, octoWarn } from "./octo-log"
 
+// 原生 console.error 不经过 octo-log 开关控制，因此不在这里测试。
+
 const globals = globalThis as Record<string, unknown>
 
 afterEach(() => {
@@ -34,17 +36,6 @@ describe("octo-log", () => {
       expect(warn).toHaveBeenCalledWith("warning")
     } finally {
       warn.mockRestore()
-    }
-  })
-
-  test("errors remain enabled when the switch is off", () => {
-    globals.__octoLog = false
-    const error = spyOn(console, "error")
-    try {
-      console.error("error")
-      expect(error).toHaveBeenCalledWith("error")
-    } finally {
-      error.mockRestore()
     }
   })
 

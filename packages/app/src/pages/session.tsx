@@ -1,4 +1,4 @@
-import { octoDebug, octoWarn } from "@/utils/octo-log"
+import { octoWarn } from "@/utils/octo-log"
 import type { Project, UserMessage } from "@opencode-ai/sdk/v2"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { createQuery, skipToken, useMutation, useQueryClient } from "@tanstack/solid-query"

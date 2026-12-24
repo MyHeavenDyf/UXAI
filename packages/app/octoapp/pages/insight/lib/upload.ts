@@ -1,4 +1,4 @@
-import { octoLog } from "@/utils/octo-log"
+import { octoLog, octoLogLazy } from "@/utils/octo-log"
 // 上传服务客户端 + 附件清单格式：spec 见 docs/specs/infra/insight-file-passing.md、file-upload.md
 //
 // 2026-09 起 insight 图片改走本地路径（去 S3）：选/粘当下与 Excel 同链路导入 worktree，
@@ -208,12 +208,12 @@ export async function uploadFile(file: File): Promise<UploadResult> {
     // 服务端未返回 JSON 或解析失败，body 保持 null，rawText 留作排查用
   }
 
-  octoLog(`${LOG} 3/5 response`, {
+  octoLogLazy(() => [`${LOG} 3/5 response`, {
     ...meta,
     httpStatus: res.status,
     httpOk: res.ok,
     body: body ?? { rawText: rawText.slice(0, 500) },
-  })
+  }])
 
   if (!body || typeof body !== "object" || typeof body.success !== "boolean") {
     // 非约定格式：用 HTTP 状态码兜底

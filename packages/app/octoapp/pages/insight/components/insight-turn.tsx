@@ -459,11 +459,11 @@ export function InsightTurn(props: {
     }
 
     if (cards.length === 0) {
-      octoLog("[octo:detect] reject", {
+      octoLogLazy(() => ["[octo:detect] reject", {
         msgID: props.messageID,
         reason: "no rule matched (length-tail-only fallback removed per spec §2.1)",
         lastTextPreview: lastText.slice(0, 200),
-      })
+      }])
     }
     return cards
   })

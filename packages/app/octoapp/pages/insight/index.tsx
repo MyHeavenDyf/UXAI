@@ -2441,7 +2441,7 @@ function InsightContent() {
     if (!file || !att) {
       // 客户端 validate 失败的 chip 没有原 File，无法重试；用户应删除重新选。
       // 正常情况下这类 chip 已隐藏重试按钮(retriable=false),走到这里属兜底,打日志便于排查。
-      octoInfo("[octo:upload] retry skipped: no original File (client-validation chip)", { id })
+      octoWarn("[octo:upload] retry skipped: no original File (client-validation chip)", { id })
       return
     }
     tracker.interaction({ module: "insight", name: "attachment-retry" })
@@ -2638,7 +2638,9 @@ function InsightContent() {
       // completed 但本地无交付物:典型场景是「对已完成任务点过终止」,拿回的是 stop_task 控制响应而非文件,
       // 用户也从未调过 get_task_result。此时主动发起一次查询,产物到达后由 pendingOpen effect 兑现打开,
       // 而不是让右侧栏空白或显示控制文案。(需求 #72)
-      octoInfo("[octo:task] openResult: no deliverable yet, querying", { taskId, status: card.status })
+      // completed 仍无产物属于异常缺失，保留 warn；其余状态属于正常等待。
+      const log = card.status === "completed" ? octoWarn : octoInfo
+      log("[octo:task] openResult: no deliverable yet, querying", { taskId, status: card.status })
       const sid = params.id
       if (sid && card.status === "completed" && !isBusy()) {
         setPendingOpenTaskId(taskId)

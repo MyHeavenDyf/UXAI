@@ -1,4 +1,4 @@
-import { octoLog, octoWarn } from "@/utils/octo-log"
+import { octoWarn } from "@/utils/octo-log"
 import { For, Show, createSignal, createEffect, onCleanup, onMount, type JSX } from "solid-js"
 import { Portal } from "solid-js/web"
 import { createStore } from "solid-js/store"

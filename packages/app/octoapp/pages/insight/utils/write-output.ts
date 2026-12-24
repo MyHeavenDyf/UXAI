@@ -1,4 +1,4 @@
-import { octoLog, octoLogLazy } from "@/utils/octo-log"
+import { octoLogLazy } from "@/utils/octo-log"
 import { extOf, resolveOutputType, type OutputCardType } from "./output-type"
 // 直取纯模块而非 @opencode-ai/ui/message-part 的 re-export:后者会连带评估
 // message-part.tsx 的组件依赖链(kobalte/solid client-only API),bun test 环境直接

@@ -3611,7 +3611,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const zipBlob = await zipPromise
       // null → 生成失败或该 session 确无 page 产物（无 page tab 且 outputs 无 index.page.html），静默跳过
       if (!zipBlob) {
-        octoInfo("[AutoArchive] page mode skipped: no page artifact zip", sessionID)
+        octoWarn("[AutoArchive] page mode skipped: no page artifact zip", sessionID)
         tracked.done({ success: false, message: "no page zip" })
         return
       }

@@ -1,4 +1,4 @@
-import { octoLog, octoLogLazy } from "@/utils/octo-log"
+import { octoLogLazy } from "@/utils/octo-log"
 import type { SubtypeHandlerContext } from "../../subtype-handlers/types"
 import { getDesktopApi } from "../../lib/electron-api"
 import type { A2uiDocEntry, PrototypeSession } from "./types"
