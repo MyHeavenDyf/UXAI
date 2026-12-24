@@ -124,7 +124,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       const key = directoryAcceptKey(directory)
       if (!ready() || failed()) return preferences.values()[key] ?? (ready() ? false : "pending")
       const child = childFor(directory)[0]
-      return directoryDecision(store.autoAccept[key], child.configStatus, child.config.permission === "allow")
+      return directoryDecision(store.autoAccept[key], child.configStatus)
     }
 
     function decision(sessionID: string, directory: string) {
@@ -287,14 +287,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       const directory = decode64(params.dir)
       if (!directory || !ready()) return
       const [child] = globalSync.child(directory)
-      const key = directoryAcceptKey(directory)
-      if (
-        !failed() &&
-        child.configStatus === "ready" &&
-        child.config.permission === "allow" &&
-        store.autoAccept[key] === undefined
-      )
-        preferences.save(key, true)
+      if (!child.configStatus) return
       untrack(() => processRequests(directory))
     })
 

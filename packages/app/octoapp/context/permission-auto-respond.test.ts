@@ -39,12 +39,12 @@ describe("autoRespondsPermission", () => {
     expect(reads).toBeLessThanOrEqual(13)
   })
 
-  test("does not infer approval from a global seed before the directory config resolves", () => {
-    expect(approvalMode(directoryDecision(undefined, undefined, true))).toBe("pending")
-    expect(approvalMode(directoryDecision(undefined, "failed", true))).toBe("ask")
-    expect(approvalMode(directoryDecision(undefined, "ready", true))).toBe("auto")
-    expect(approvalMode(directoryDecision(false, "ready", true))).toBe("ask")
-    expect(approvalMode(directoryDecision(true, undefined, false))).toBe("auto")
+  test("defaults to manual approval after loading and respects explicit preferences", () => {
+    expect(approvalMode(directoryDecision(undefined, undefined))).toBe("pending")
+    expect(approvalMode(directoryDecision(undefined, "failed"))).toBe("ask")
+    expect(approvalMode(directoryDecision(undefined, "ready"))).toBe("ask")
+    expect(approvalMode(directoryDecision(false, "ready"))).toBe("ask")
+    expect(approvalMode(directoryDecision(true, undefined))).toBe("auto")
   })
 
   test("unresolved lineage stays neutral until a preference or root default is known", () => {
