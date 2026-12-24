@@ -20,6 +20,7 @@ export function permissionDecision(
   permission: { sessionID: string },
   directory?: string,
   deleted?: Record<string, true | undefined>,
+  fallback: boolean | "pending" = directory ? isDirectoryAutoAccepting(autoAccept, directory) : false,
 ) {
   const seen = new Set<string>()
   let id = permission.sessionID
@@ -30,7 +31,7 @@ export function permissionDecision(
     if (value !== undefined) return value
     const item = session.find((entry) => entry.id === id)
     if (!item) return { missing: id }
-    if (!item.parentID) return directory ? isDirectoryAutoAccepting(autoAccept, directory) : false
+    if (!item.parentID) return fallback
     id = item.parentID
   }
   return false
@@ -38,4 +39,22 @@ export function permissionDecision(
 
 export function autoRespondsPermission(...args: Parameters<typeof permissionDecision>) {
   return permissionDecision(...args) === true
+}
+
+export type ApprovalMode = "ask" | "auto" | "pending"
+
+export function approvalMode(decision: ReturnType<typeof permissionDecision> | undefined): ApprovalMode {
+  if (decision === true) return "auto"
+  if (decision === false) return "ask"
+  return "pending"
+}
+
+export function directoryDecision(
+  preference: boolean | undefined,
+  configStatus: "ready" | "failed" | undefined,
+  allow: boolean,
+) {
+  if (preference !== undefined) return preference
+  if (!configStatus) return "pending"
+  return configStatus === "ready" && allow
 }

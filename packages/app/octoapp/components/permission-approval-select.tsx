@@ -1,4 +1,6 @@
 import { Select } from "@opencode-ai/ui/select"
+import { createMemo, createResource } from "solid-js"
+import { acceptKey, approvalMode } from "@/context/permission-auto-respond"
 import { createApprovalDraft } from "./permission-approval-draft"
 import { useLanguage } from "@/context/language"
 import { usePermission } from "@/context/permission"
@@ -14,7 +16,7 @@ const modes: ApprovalMode[] = ["ask", "auto"]
 export function createPermissionApprovalDraft(worktree?: () => string | undefined) {
   const sdk = useSDK()
   const permission = usePermission()
-  return createApprovalDraft(() => sdk.directory, permission.isAutoAcceptingDirectory, worktree)
+  return createApprovalDraft(() => sdk.directory, permission.directoryDefault, worktree)
 }
 
 export function PermissionApprovalSelect(props: {
@@ -26,15 +28,25 @@ export function PermissionApprovalSelect(props: {
   const language = useLanguage()
   const permission = usePermission()
   const sdk = useSDK()
-  const label = (mode: ApprovalMode) =>
-    language.t(mode === "auto" ? "prompt.approval.auto" : "prompt.approval.ask")
-  const accepting = () =>
-    props.sessionID
-      ? permission.isAutoAccepting(props.sessionID, sdk.directory)
-      : props.draft.accepting
+  const label = (mode: ApprovalMode) => language.t(mode === "auto" ? "prompt.approval.auto" : "prompt.approval.ask")
+  const decision = createMemo(() => {
+    if (!sdk.directory) return "pending"
+    return props.sessionID ? permission.decision(props.sessionID, sdk.directory) : props.draft.accepting
+  })
+  // Keep the source stable while resolve walks the ancestor chain.
+  const missing = createMemo(() =>
+    props.sessionID && typeof decision() === "object" ? acceptKey(props.sessionID, sdk.directory) : false,
+  )
+  const [lookup] = createResource(missing, async () => {
+    if (props.sessionID) await permission.resolve(props.sessionID, sdk.directory).catch(() => undefined)
+  })
+  const current = createMemo(() => {
+    const mode = approvalMode(decision())
+    return mode === "pending" ? null : mode
+  })
   const select = (mode: ApprovalMode | undefined) => {
     const directory = sdk.directory
-    if (props.disabled || !mode || !directory || (mode === "auto") === accepting()) return
+    if (props.disabled || !mode || !directory || mode === current()) return
 
     if (!props.sessionID) props.draft.set(mode === "auto")
     if (props.sessionID && mode === "auto") permission.enableAutoAccept(props.sessionID, directory)
@@ -45,10 +57,11 @@ export function PermissionApprovalSelect(props: {
   return (
     <Select
       options={modes}
-      current={accepting() ? "auto" : "ask"}
+      current={current()}
+      placeholder={language.t(lookup.loading || !permission.ready() ? "common.loading" : "prompt.approval.label")}
       label={label}
       onSelect={select}
-      disabled={props.disabled || !sdk.directory || !permission.ready()}
+      disabled={props.disabled || !sdk.directory}
       size="normal"
       variant="ghost"
       class="min-w-0"

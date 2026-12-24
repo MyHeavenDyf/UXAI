@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import type { PermissionRequest, Session } from "@opencode-ai/sdk/v2/client"
 import { base64Encode } from "@opencode-ai/core/util/encode"
-import { autoRespondsPermission, isDirectoryAutoAccepting, permissionDecision } from "./permission-auto-respond"
+import {
+  approvalMode,
+  autoRespondsPermission,
+  directoryDecision,
+  isDirectoryAutoAccepting,
+  permissionDecision,
+} from "./permission-auto-respond"
 
 const session = (input: { id: string; parentID?: string }) =>
   ({
@@ -15,6 +21,26 @@ const permission = (sessionID: string) =>
   }) as Pick<PermissionRequest, "sessionID">
 
 describe("autoRespondsPermission", () => {
+  test("does not infer approval from a global seed before the directory config resolves", () => {
+    expect(approvalMode(directoryDecision(undefined, undefined, true))).toBe("pending")
+    expect(approvalMode(directoryDecision(undefined, "failed", true))).toBe("ask")
+    expect(approvalMode(directoryDecision(undefined, "ready", true))).toBe("auto")
+    expect(approvalMode(directoryDecision(false, "ready", true))).toBe("ask")
+    expect(approvalMode(directoryDecision(true, undefined, false))).toBe("auto")
+  })
+
+  test("unresolved lineage stays neutral until a preference or root default is known", () => {
+    const sessions = [session({ id: "child", parentID: "root" })]
+    const current = (prefs: Record<string, boolean>) =>
+      permissionDecision(prefs, sessions, permission("child"), "/repo", undefined, "pending")
+    expect(approvalMode(current({}))).toBe("pending")
+    expect(approvalMode(current({ root: true }))).toBe("auto")
+    expect(approvalMode(current({ child: false, root: true }))).toBe("ask")
+    sessions.push(session({ id: "root" }))
+    expect(approvalMode(current({}))).toBe("pending")
+    expect(autoRespondsPermission({}, sessions, permission("child"), "/repo", undefined, "pending")).toBe(false)
+  })
+
   test("waits for missing ancestors before considering directory approval", () => {
     const directory = "/repo"
     const prefs = { [`${base64Encode(directory)}/*`]: true, root: false }

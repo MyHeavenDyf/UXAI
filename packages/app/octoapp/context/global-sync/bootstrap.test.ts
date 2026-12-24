@@ -126,13 +126,16 @@ describe("global sync bootstrap", () => {
       setStore,
       vcsCache: { store: vcs, setStore: setVcs, ready: () => true } as VcsCache,
       loadSessions: () => sessions,
+      fetchSessionMeta: async () => undefined,
       translate: (key) => key,
-      global: { config: {}, path, project: [project], provider },
+      global: { config: { permission: "allow" }, path, project: [project], provider },
       queryClient: new QueryClient(),
     }).then(() => {
       completed = true
     })
 
+    expect(store.config.permission).toBe("allow")
+    expect(store.configStatus).toBeUndefined()
     await Bun.sleep(75)
     expect(completed).toBe(false)
     expect(store.status).toBe("partial")
@@ -141,6 +144,8 @@ describe("global sync bootstrap", () => {
     await bootstrap
     expect(completed).toBe(true)
     expect(store.status).toBe("complete")
+    expect(store.configStatus).toBe("ready")
+    expect(store.config.permission).toBeUndefined()
   })
 
   const makeState = (path: Path): State => ({
@@ -171,7 +176,7 @@ describe("global sync bootstrap", () => {
     part: {},
   })
 
-  test.each(["success", "reject", "error", "race", "invalid"])("recovers pending asks on list %s", async (mode) => {
+  test.each(["success", "reject", "error", "race", "invalid", "late-config"])("recovers pending asks on list %s", async (mode) => {
     const directory = "/tmp/octo-bootstrap-perm"
     const path = { directory } as Path
     const project = { id: "project", worktree: directory } as Project
@@ -186,10 +191,15 @@ describe("global sync bootstrap", () => {
       always: [],
     }
     const newer = { ...entry, id: "per_002" }
-    if (mode !== "success") setStore("permission", entry.sessionID, [entry])
+    const config = Promise.withResolvers<void>()
+    if (mode !== "success" && mode !== "late-config") setStore("permission", entry.sessionID, [entry])
     const sdk = {
       app: { agents: async () => ({ data: [] }) },
-      config: { get: async () => ({ data: {} }) },
+      config: { get: async () => {
+        if (mode !== "late-config") return { data: {} }
+        await config.promise
+        return { data: { permission: "allow" } }
+      } },
       session: {
         status: async () => ({ data: {} }),
         get: async () => ({ data: { id: "ses_perm" } }),
@@ -218,15 +228,23 @@ describe("global sync bootstrap", () => {
       setStore,
       vcsCache: { store: vcs, setStore: setVcs, ready: () => true } as VcsCache,
       loadSessions: () => Promise.resolve(),
+      fetchSessionMeta: async (_, sessionID) => (await sdk.session.get({ sessionID })).data,
       translate: (key) => key,
       global: { config: {}, path, project: [project], provider: store.provider },
       queryClient: new QueryClient(),
       onPermissionsLoaded: (directory, permissions) => {
         loaded.push({ directory, permissions: permissions.slice() })
+        config.resolve()
       },
     })
 
     const expected = mode === "race" ? newer : entry
+    if (mode === "late-config") {
+      expect(loaded).toHaveLength(2)
+      expect(loaded[1]).toEqual({ directory, permissions: [entry] })
+      expect(store.configStatus).toBe("ready")
+      return
+    }
     expect(loaded).toEqual([{ directory, permissions: [expected] }])
     // warmSessions 已把 pending ask 的会话拉进 store,父链遍历可用
     if (mode === "success") expect(store.session.map((s) => s.id)).toContain("ses_perm")

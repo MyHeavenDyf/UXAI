@@ -7,7 +7,8 @@ import { Icon } from "./icon"
 export type SelectProps<T> = Omit<ComponentProps<typeof Kobalte<T>>, "value" | "onSelect" | "children"> & {
   placeholder?: string
   options: T[]
-  current?: T
+  /** Use null for a controlled empty selection. Undefined leaves selection to Kobalte. */
+  current?: T | null
   value?: (x: T) => string
   label?: (x: T) => string
   groupBy?: (x: T) => string

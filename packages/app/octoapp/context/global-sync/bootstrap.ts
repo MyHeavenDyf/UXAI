@@ -202,20 +202,18 @@ function warmSessions(input: {
   ids: string[]
   store: Store<State>
   setStore: SetStoreFunction<State>
-  sdk: OpencodeClient
+  load: (sessionID: string) => Promise<Session | undefined>
 }) {
   const known = new Set(input.store.session.map((item) => item.id))
   const ids = [...new Set(input.ids)].filter((id) => !!id && !known.has(id))
   if (ids.length === 0) return Promise.resolve()
   return Promise.all(
-    ids.map((sessionID) =>
-      retry(() => input.sdk.session.get({ sessionID }, { signal: AbortSignal.timeout(15000) })).then((x) => {
-        const session = x.data
-        if (session?.id !== sessionID || input.store.deleted?.[sessionID]) return
-        if (input.store.session.some((item) => item.id === sessionID)) return
-        mergeSession(input.setStore, session)
-      }),
-    ),
+    ids.map(async (sessionID) => {
+      const session = await input.load(sessionID)
+      if (session?.id !== sessionID || input.store.deleted?.[sessionID]) return
+      if (input.store.session.some((item) => item.id === sessionID)) return
+      mergeSession(input.setStore, session)
+    }),
   ).then(() => undefined)
 }
 
@@ -262,6 +260,7 @@ export const loadInstanceConfigQuery = (directory: string | null, sdk: OpencodeC
   })
 
 export async function bootstrapDirectory(input: {
+  fetchSessionMeta: (directory: string, sessionID: string) => Promise<Session | undefined>
   directory: string
   sdk: OpencodeClient
   store: Store<State>
@@ -286,6 +285,7 @@ export async function bootstrapDirectory(input: {
   onPermissionsLoaded?: (directory: string, permissions: PermissionRequest[]) => void
 }) {
   const loading = input.store.status !== "complete"
+  const load = (id: string) => input.fetchSessionMeta(input.directory, id)
   const seededProject = projectID(input.directory, input.global.project)
   const seededPath = input.global.path.directory === input.directory ? input.global.path : undefined
   if (seededProject) input.setStore("project", seededProject)
@@ -312,7 +312,21 @@ export async function bootstrapDirectory(input: {
         // fetchQuery 尊重 staleTime，配合配置更新时的显式 invalidate，保证重新
         // bootstrap 能拿到最新配置。
         .fetchQuery(loadInstanceConfigQuery(input.directory, input.sdk))
-        .then((data) => input.setStore("config", reconcile(data, { merge: false }))),
+        .then((data) => {
+          const activate = data.permission === "allow" &&
+            (input.store.configStatus !== "ready" || input.store.config.permission !== "allow")
+          batch(() => {
+            input.setStore("config", reconcile(data, { merge: false }))
+            input.setStore("configStatus", "ready")
+            if (!activate) return
+            const cached = Object.values(input.store.permission).flat()
+            if (cached.length) input.onPermissionsLoaded?.(input.directory, cached)
+          })
+        })
+        .catch((error) => {
+          input.setStore("configStatus", "failed")
+          throw error
+        }),
     () =>
       retry(() =>
         input.sdk.session.status().then((x) =>
@@ -365,9 +379,9 @@ export async function bootstrapDirectory(input: {
       const valid = pending.filter((item) => !input.store.deleted?.[item.sessionID])
       await warmSessions({
         ids: valid.map((item) => item.sessionID),
+        load,
         store: input.store,
         setStore: input.setStore,
-        sdk: input.sdk,
       }).catch(() => console.warn("Could not load all pending permission sessions"))
       // Preserve SSE asks added during the fetch and skip requests removed during it.
       const current = cached()
@@ -395,7 +409,7 @@ export async function bootstrapDirectory(input: {
         input.sdk.question.list().then((x) => {
           const ids = (x.data ?? []).map((question) => question?.sessionID).filter((id): id is string => !!id)
           const grouped = groupBySession((x.data ?? []).filter((q): q is QuestionRequest => !!q?.id && !!q.sessionID))
-          return warmSessions({ ids, store: input.store, setStore: input.setStore, sdk: input.sdk }).then(() =>
+          return warmSessions({ ids, store: input.store, setStore: input.setStore, load }).then(() =>
             batch(() => {
               for (const sessionID of Object.keys(input.store.question)) {
                 if (grouped[sessionID]) continue

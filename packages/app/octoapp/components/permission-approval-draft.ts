@@ -2,7 +2,7 @@ import { createStore } from "solid-js/store"
 
 export function createApprovalDraft(
   project: () => string,
-  defaultFor: (directory: string) => boolean,
+  defaultFor: (directory: string) => boolean | "pending",
   worktree?: () => string | undefined,
 ) {
   const directory = () => {
@@ -17,7 +17,9 @@ export function createApprovalDraft(
   return {
     get value() {
       // A new worktree has no target directory until creation. Carry over the displayed choice.
-      return creating() ? accepting() : value()
+      if (!creating()) return value()
+      const current = accepting()
+      return current === "pending" ? undefined : current
     },
     get accepting() {
       return accepting()
