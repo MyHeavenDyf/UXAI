@@ -12,6 +12,7 @@ import { Global } from "@opencode-ai/core/global"
 import * as Log from "@opencode-ai/core/util/log"
 import { NonNegativeInt, withStatics } from "@/util/schema"
 import { zod } from "@/util/effect-zod"
+import { Process } from "@/util/process"
 
 export const Patch = Schema.Struct({
   hash: Schema.String,
@@ -104,12 +105,14 @@ export const layer: Layer.Layer<
               stdin: opts?.stdin,
             })
             const handle = yield* spawner.spawn(proc)
-            const [text, stderr] = yield* Effect.all(
-              [Stream.mkString(Stream.decodeText(handle.stdout)), Stream.mkString(Stream.decodeText(handle.stderr))],
+            // 先收原始字节再经 Process.decodeProcessOutput 解码:非严格 UTF-8 会把
+            // GBK 输出(中文 Windows 上 git/cmd 的 ANSI 代码页错误消息)替换成 U+FFFD 乱码
+            const [stdout, stderr] = yield* Effect.all(
+              [Stream.mkUint8Array(handle.stdout), Stream.mkUint8Array(handle.stderr)],
               { concurrency: 2 },
             )
             const code = yield* handle.exitCode
-            return { code, text, stderr } satisfies GitResult
+            return { code, text: Process.decodeProcessOutput(stdout), stderr: Process.decodeProcessOutput(stderr) } satisfies GitResult
           },
           Effect.scoped,
           Effect.catch((err) =>
@@ -573,11 +576,12 @@ export const layer: Layer.Layer<
                     stdin: Stream.make(new TextEncoder().encode(refs.map((item) => item.ref).join("\n") + "\n")),
                   })
                   const handle = yield* spawner.spawn(proc)
-                  const [out, err] = yield* Effect.all(
-                    [Stream.mkUint8Array(handle.stdout), Stream.mkString(Stream.decodeText(handle.stderr))],
+                  const [out, errBytes] = yield* Effect.all(
+                    [Stream.mkUint8Array(handle.stdout), Stream.mkUint8Array(handle.stderr)],
                     { concurrency: 2 },
                   )
                   const code = yield* handle.exitCode
+                  const err = Process.decodeProcessOutput(errBytes)
                   if (code !== 0) {
                     log.info("git cat-file --batch failed during snapshot diff, falling back to per-file git show", {
                       stderr: err,

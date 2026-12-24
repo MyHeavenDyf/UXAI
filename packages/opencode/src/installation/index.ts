@@ -12,6 +12,7 @@ import { makeRuntime } from "@opencode-ai/core/effect/runtime"
 import semver from "semver"
 import { InstallationChannel, InstallationVersion } from "@opencode-ai/core/installation/version"
 import { NpmConfig } from "@opencode-ai/core/npm-config"
+import { Process } from "@/util/process"
 
 const log = Log.create({ service: "installation" })
 
@@ -106,7 +107,7 @@ export const layer: Layer.Layer<Service, never, HttpClient.HttpClient | ChildPro
             extendEnv: true,
           })
           const handle = yield* spawner.spawn(proc)
-          const out = yield* Stream.mkString(Stream.decodeText(handle.stdout))
+          const out = Process.decodeProcessOutput(yield* Stream.mkUint8Array(handle.stdout))
           yield* handle.exitCode
           return out
         },
@@ -123,11 +124,11 @@ export const layer: Layer.Layer<Service, never, HttpClient.HttpClient | ChildPro
           })
           const handle = yield* spawner.spawn(proc)
           const [stdout, stderr] = yield* Effect.all(
-            [Stream.mkString(Stream.decodeText(handle.stdout)), Stream.mkString(Stream.decodeText(handle.stderr))],
+            [Stream.mkUint8Array(handle.stdout), Stream.mkUint8Array(handle.stderr)],
             { concurrency: 2 },
           )
           const code = yield* handle.exitCode
-          return { code, stdout, stderr }
+          return { code, stdout: Process.decodeProcessOutput(stdout), stderr: Process.decodeProcessOutput(stderr) }
         },
         Effect.scoped,
         Effect.catch(() => Effect.succeed({ code: ChildProcessSpawner.ExitCode(1), stdout: "", stderr: "" })),
@@ -153,11 +154,11 @@ export const layer: Layer.Layer<Service, never, HttpClient.HttpClient | ChildPro
           })
           const handle = yield* spawner.spawn(proc)
           const [stdout, stderr] = yield* Effect.all(
-            [Stream.mkString(Stream.decodeText(handle.stdout)), Stream.mkString(Stream.decodeText(handle.stderr))],
+            [Stream.mkUint8Array(handle.stdout), Stream.mkUint8Array(handle.stderr)],
             { concurrency: 2 },
           )
           const code = yield* handle.exitCode
-          return { code, stdout, stderr }
+          return { code, stdout: Process.decodeProcessOutput(stdout), stderr: Process.decodeProcessOutput(stderr) }
         },
         Effect.scoped,
         Effect.orDie,
