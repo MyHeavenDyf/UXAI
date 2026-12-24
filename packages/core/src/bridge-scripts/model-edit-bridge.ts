@@ -150,6 +150,63 @@ function me_runBridge() {
     walk(document.body);
   }
 
+  // 组件 size（rem 字符串 / 数字）→ 面板尺寸（px 数字串，rem 基准 16）
+  function me_remToPx(size) {
+    if (size == null) return '';
+    var s = String(size).trim();
+    var m = s.match(/^([\\d.]+)rem$/);
+    if (m) return String(Math.round(parseFloat(m[1]) * 16));
+    return /^\\d+(?:\\.\\d+)?$/.test(s) ? String(Math.round(parseFloat(s))) : '';
+  }
+
+  // 从 React Fiber 向上查找 IconPlus / Icon 组件 props，合成 data-icon-* 回显元数据（组件 props 即数据源）
+  function me_readIconProps(el, attributes) {
+    try {
+      // IconPlus 的 svg 由 innerHTML 注入、自身无 React 关联，向上找宿主节点（组件渲染的 span）
+      var host = el;
+      var fiberKey = null;
+      for (var up = 0; host && up < 3 && !fiberKey; up++) {
+        var keys = Object.keys(host);
+        for (var k = 0; k < keys.length; k++) {
+          if (keys[k].indexOf('__reactFiber$') === 0) { fiberKey = keys[k]; break; }
+        }
+        if (!fiberKey) host = host.parentElement;
+      }
+      if (!fiberKey) return;
+      var fiber = host[fiberKey];
+      for (var i = 0; fiber && i < 20; i++) {
+        var props = fiber.memoizedProps;
+        var type = fiber.type;
+        var typeName = (type && type.name) || '';
+        if (props) {
+          if (typeName === 'IconPlus') {
+            // icon+ 在线组件：name / variant / color / size
+            if (props.name) attributes['data-icon-name'] = String(props.name);
+            var variant = props.variant || 'lined';
+            attributes['data-icon-style'] = variant === 'lined' ? 'outline' : String(variant);
+            if (props.color) attributes['data-icon-color'] = String(props.color);
+            attributes['data-icon-size'] = me_remToPx(props.size) || '16';
+            return;
+          }
+          if (typeName === 'Icon' && props.src) {
+            // 本地图片图标：src / size —— lucide 文件名或自定义上传图
+            var src = String(props.src).replace(/^\\.\\//, '');
+            var lm = src.match(/\\/icons\\/([a-z0-9-]+)\\.svg$/i);
+            attributes['data-icon-name'] = lm ? lm[1] : decodeURIComponent(src.split('/').pop() || '').replace(/^icon_/, '').replace(/\\.[^.]*$/, '');
+            if (!lm) attributes['data-icon-custom'] = 'true';
+            attributes['data-icon-src'] = src;
+            attributes['data-icon-size'] = me_remToPx(props.size) || '16';
+            // svg 图标颜色来自 currentColor，取计算色转 hex（img 不参与染色）
+            var c = el.tagName && el.tagName.toLowerCase() !== 'img' && window.getComputedStyle(el).color.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/i);
+            if (c) attributes['data-icon-color'] = '#' + [1, 2, 3].map(function(n) { return ('0' + parseInt(c[n], 10).toString(16)).slice(-2); }).join('');
+            return;
+          }
+        }
+        fiber = fiber.return;
+      }
+    } catch (e) {}
+  }
+
   function me_buildTarget(el, selectionKind, componentType, htmlType) {
     if (!el || !el.getAttribute) return null;
     var id = me_ensureAnnotatedId(el);
@@ -180,15 +237,8 @@ function me_runBridge() {
     if (me_htmlFlag) attrNames.push(me_htmlFlag);
     if (me_componentFlag) attrNames.push(me_componentFlag);
     attrNames.forEach(function(name) { var val = el.getAttribute(name); if (val) attributes[name] = val; });
-    // 选中 IconPlus 等组件内部元素（如 svg）时，自身无 data-icon-* 元数据则从最近祖先继承（局部修改回显）
-    if (!attributes['data-icon-name'] && !attributes['data-icon-id'] && el.closest) {
-      var iconHost = el.closest('[data-icon-name],[data-icon-id]');
-      if (iconHost && iconHost !== el) {
-        ['data-icon-name','data-icon-id','data-icon-custom','data-icon-src','data-icon-size','data-icon-style','data-icon-color'].forEach(function(name) {
-          var val = iconHost.getAttribute(name); if (val) attributes[name] = val;
-        });
-      }
-    }
+    // 无 data-icon-* 属性时，从 React 组件 props（IconPlus / Icon）合成回显元数据（源码无需额外写 data-icon-* 属性）
+    if (!attributes['data-icon-name'] && !attributes['data-icon-id']) me_readIconProps(el, attributes);
     return {
       dataOdId: id, tagName: tag, className: el.getAttribute('class') || '', attributes: attributes, styles: styles,
       outerHTML: el.outerHTML.slice(0, 500), rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },

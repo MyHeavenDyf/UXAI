@@ -120,9 +120,8 @@ const pageIconConfig: IconConfig = {
   },
   onConfirm: async ({ current, dom, filePath }: IconConfirmArgs) => {
     // 不下载 SVG、不替换 DOM——只把图标弹窗面板拿到的数据给 AI，
-    // 由 AI 在源码中定位图标代码并改用对应组件：
-    // icon+ 在线图标 → <IconPlus name variant color size />；本地图标（lucide/自定义）→ <Icon src size />；
-    // 同时在元素上写入 data-icon-* 属性，供下次局部修改回显。
+    // 由 AI 在源码中定位图标代码并改用对应组件（回显由 bridge 从组件 props 读取）：
+    // icon+ 在线图标 → <IconPlus name variant color size />；本地图标（lucide/自定义）→ <Icon src size />。
     const lines: string[] = []
     lines.push(`[文件路径: ${filePath}]`)
     lines.push('')
@@ -134,44 +133,25 @@ const pageIconConfig: IconConfig = {
     lines.push('')
     lines.push('目标图标数据:')
     lines.push(`  名称: ${current.name ?? ''}`)
-    if (current.id) lines.push(`  icon id: ${current.id}`)
     lines.push(`  尺寸: ${current.size ?? ''}`)
     lines.push(`  颜色: ${current.color ?? ''}`)
     lines.push(`  形状: ${current.style ?? ''}`)
     lines.push(`  是否自定义: ${current.isCustom ? '是' : '否'}`)
     if (current.isCustom && current.src) lines.push(`  自定义路径: ${current.src}`)
     lines.push('')
-    const variant = current.style ?? 'outline'
     const remSize = iconSizeRem(current.size)
     if (current.isCustom && current.src) {
-      const src = `./${current.src.replace(/^\.\//, '')}`
-      lines.push('请将该元素的图标改用 Icon 组件（自定义图片图标），属性如下（不要省略）：')
-      lines.push(`  <Icon src="${src}" size="${remSize}" />`)
-      lines.push(`  其中：src="${src}"（图片路径），size="${remSize}"（尺寸，rem 字符串）`)
+      lines.push(`请将该元素的图标代码改用 Icon 组件：<Icon src="./${current.src.replace(/^\.\//, '')}" size="${remSize}" />`)
     } else if (current.url) {
-      lines.push('请将该元素的图标改用 IconPlus 组件（icon+ 在线组件），属性如下（不要省略）：')
-      lines.push(`  <IconPlus name="${current.name ?? ''}" variant="${variant}" color="${current.color ?? ''}" size="${remSize}" />`)
-      lines.push(`  其中：name="${current.name ?? ''}"（图标名称），variant="${variant}"（形状），color="${current.color ?? ''}"（颜色），size="${remSize}"（尺寸，rem 字符串）`)
+      lines.push(`请将该元素的图标代码改用 IconPlus 组件：<IconPlus name="${current.name ?? ''}" variant="${current.style ?? 'outline'}" color="${current.color ?? ''}" size="${remSize}" />`)
     } else {
-      lines.push('请将该元素的图标改用 Icon 组件（本地图片图标），属性如下（不要省略）：')
-      lines.push(`  <Icon src="./public/uploads/icons/${current.name ?? ''}.svg" size="${remSize}" />`)
-      lines.push(`  其中：src="./public/uploads/icons/${current.name ?? ''}.svg"（Lucide 图标名对应文件，必须是真实存在的 Lucide 名，构建时 build.mjs 会自动生成），size="${remSize}"（尺寸，rem 字符串）`)
+      lines.push(`请将该元素的图标代码改用 Icon 组件：<Icon src="./public/uploads/icons/${current.name ?? ''}.svg" size="${remSize}" />`)
     }
-    lines.push('')
-    lines.push('注意：IconPlus（icon+ 在线组件）只有 name/variant/color/size 属性，没有 src；Icon（本地图片图标）只有 src/size 属性，没有 name/variant/color。')
-    lines.push('')
-    lines.push('并在包含该图标的外层元素上设置以下属性（供局部修改回显，已有则更新）：')
-    lines.push(`  data-icon-name="${current.name ?? ''}"`)
-    if (current.id) lines.push(`  data-icon-id="${current.id}"`)
-    lines.push(`  data-icon-size="${current.size ?? ''}"`)
-    lines.push(`  data-icon-style="${current.style ?? ''}"`)
-    lines.push(`  data-icon-color="${current.color ?? ''}"`)
-    if (current.isCustom) {
-      lines.push('  data-icon-custom="true"')
-      if (current.src) lines.push(`  data-icon-src="${current.src}"`)
+    const mask = dom.styles.maskImage || dom.styles.webkitMaskImage || ''
+    if (dom.tagName !== 'img' && dom.tagName !== 'svg' && ((mask && mask !== 'none' && /url\(/i.test(mask)) || /mask-image\s*:[^;]*url\(/i.test(dom.outerHTML))) {
+      lines.push('')
+      lines.push('注：该元素当前是 CSS mask-image 等写法实现的图标，请先在源码中定位其实现后替换为上述组件。')
     }
-    lines.push('')
-    lines.push('注：若元素当前是 CSS mask-image / background-image 等写法实现的图标，请先在源码中定位其实现后按上述方式替换。')
 
     return lines.join('\n')
   },
