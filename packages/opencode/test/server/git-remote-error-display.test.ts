@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test"
-import { ConfigProvider, Effect, Layer } from "effect"
 import { HttpRouter } from "effect/unstable/http"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { createOpencodeClient } from "@opencode-ai/sdk/v2"
@@ -70,12 +69,12 @@ function show(backend: string, scenario: string, thrown: unknown) {
   console.log(`\n▶ 后端=${backend}  场景=${scenario}`)
   console.log(`  SDK throw 的值     : ${JSON.stringify(thrown)}`)
   console.log(`  弹窗 catch 提取到  : ${typeof extract === "string" ? JSON.stringify(extract) : String(extract)}`)
-  console.log(`  → 用户在红色提示 span(line 237)看到:`)
+  console.log(`  → 用户在红色提示 span 看到:`)
   console.log(`    ${typeof extract === "string" ? extract : "(非字符串,Solid 会渲染成 [object Object])"}`)
 }
 
-describe("复现: dialog-repo-associate.tsx 提示乱码", () => {
-  test("三个场景:空 body 错误 / 服务层错误(httpapi) / 服务层错误(legacy)", async () => {
+describe("git remote 错误提示显示(错误体形状与 SDK 兜底消息)", () => {
+  test("四场景:空 body 400 兜底消息 / httpapi {message} / legacy {name,data} / legacy zod 400", async () => {
     await using tmp = await tmpdir({ git: false, config: { formatter: false, lsp: false } })
     // 真实存在的中文目录(模拟用户选了含中文的本地文件夹)
     const cnDir = path.join(tmp.path, "产品研发部-项目A")
@@ -109,8 +108,5 @@ describe("复现: dialog-repo-associate.tsx 提示乱码", () => {
     expect(b.thrown).toBeDefined()
     expect(c.thrown).toBeDefined()
     expect(d.thrown).toBeDefined()
-    void Effect
-    void Layer
-    void ConfigProvider
   })
 })

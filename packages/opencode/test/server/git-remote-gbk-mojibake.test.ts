@@ -51,8 +51,8 @@ function dialogExtract(err: unknown): string {
 const GBK_CMD_ERROR =
   "\\047\\147\\151\\164\\047\\040\\262\\273\\312\\307\\304\\332\\262\\277\\273\\362\\315\\342\\262\\277\\303\\374\\301\\356\\243\\254\\322\\262\\262\\273\\312\\307\\277\\311\\324\\313\\320\\320\\265\\304\\263\\314\\320\\362\\273\\362\\305\\372\\264\\246\\300\\355\\316\\304\\274\\376\\241\\243"
 
-describe("复现: 中文 Windows GBK 输出 → 提示乱码(菱形问号=U+FFFD)", () => {
-  test("addGitRemote: git 子进程输出 GBK 编码 stderr → 弹窗提示显示乱码", async () => {
+describe("git remote 子进程 GBK 输出解码(提示乱码回归)", () => {
+  test("httpapi: GBK stderr 经 decodeProcessOutput 解码,弹窗显示原文而非 U+FFFD", async () => {
     await using tmp = await tmpdir({ git: false, config: { formatter: false, lsp: false } })
 
     // 1) 伪造一个 git:任何调用都以 code=1 退出,stderr 输出 GBK 字节(模拟中文 Windows cmd/git)
@@ -96,7 +96,7 @@ describe("复现: 中文 Windows GBK 输出 → 提示乱码(菱形问号=U+FFFD
       console.log("弹窗 catch 提取到:")
       console.log(`  ${extract}`)
       console.log("─".repeat(76))
-      console.log("→ 用户在弹窗红色提示(line 237)实际看到的:")
+      console.log("→ 用户在弹窗红色提示实际看到的:")
       console.log(`  ${extract}`)
       if (typeof extract === "string") {
         const cps = [...extract].map((c) => c.codePointAt(0)!)
@@ -112,7 +112,7 @@ describe("复现: 中文 Windows GBK 输出 → 提示乱码(菱形问号=U+FFFD
     }
   })
 
-  test("同样的 GBK stderr 在 legacy 后端: 真实错误被兜底文案吞掉(不乱码但丢信息)", async () => {
+  test("legacy: NamedError 信封 data.message 被提取,真实错误不再丢失", async () => {
     await using tmp = await tmpdir({ git: false, config: { formatter: false, lsp: false } })
     const fakeBin = path.join(tmp.path, "fake-bin")
     await fs.mkdir(fakeBin)
