@@ -18,7 +18,8 @@
       background-color: rgb(44 46 52 / 10%);
     }
 
-    .design-system-trigger-detail {
+    > .design-system-trigger-detail,
+    > [data-component="icon"] {
       display: none;
     }
   }

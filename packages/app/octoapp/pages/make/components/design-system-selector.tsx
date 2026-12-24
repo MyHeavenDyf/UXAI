@@ -49,7 +49,7 @@ export function DesignSystemSelector(props: {
           </Show>
           <Icon
             name="chevron-down"
-            class="design-system-trigger-detail size-3.5 shrink-0 transition-transform duration-150 group-aria-[expanded=true]:-rotate-180"
+            class="size-3.5 shrink-0 transition-transform duration-150 group-aria-[expanded=true]:-rotate-180"
             style="color: #000"
           />
         </Kobalte.Trigger>
