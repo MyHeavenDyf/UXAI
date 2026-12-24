@@ -47,8 +47,6 @@ import {
   type JSX,
 } from "solid-js"
 import { tracker } from "@/utils/tracker"
-// jk-j60099994-replace-with-60062650-octoapp-make-index-2-start
-// jk-j60099994-replace-with-60062650-octoapp-make-index-2-end
 import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
 import { compressImageWithNotice, ImageCompressNotice } from "@/components/image-compress-notice"
 import { closePrototypePanels } from "./utils/prototype-utils"
@@ -62,6 +60,8 @@ import { Identifier } from "@/utils/id"
 import { captureSourceSnapshot, redactDeliveryError, type SourceBaseline } from "./utils/fastui-delivery-notice"
 import { SyncProvider, useSync } from "@/context/sync"
 
+// jk-j60099994-replace-with-60062650-octoapp-make-index-2-start
+// jk-j60099994-replace-with-60062650-octoapp-make-index-2-end
 import { LocalProvider, useLocal } from "@/context/local"
 import { getModelRequest } from "@/context/model-variant"
 import { useTabModel } from "@/hooks/use-tab-model"
