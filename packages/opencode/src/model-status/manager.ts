@@ -81,6 +81,8 @@ export interface State {
   health: Map<string, HealthState>
   /** Independent real-inference timeout records; provider probes never clear these. */
   inferenceFailures: Map<string, InferenceFailureRecord>
+  /** Monotonic time of the most recent real-inference success; survives provider probes. */
+  inferenceSuccess: Map<string, number>
   definitive: Map<string, DefinitiveFlag>
   models: Map<string, ModelRef>
   statuses: Map<string, ModelStatus>
@@ -244,6 +246,7 @@ function create(ctx: InstanceContext): State {
     ctx,
     health: new Map(),
     inferenceFailures: new Map(),
+    inferenceSuccess: new Map(),
     definitive: new Map(),
     models: new Map(),
     statuses: new Map(),
@@ -260,6 +263,7 @@ function dispose(directory: string): void {
   if (state) {
     state.health.clear()
     state.inferenceFailures.clear()
+    state.inferenceSuccess.clear()
     state.definitive.clear()
     state.models.clear()
     state.statuses.clear()
@@ -411,6 +415,8 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
         speed: computed.speed,
         speedDetail: computed.speedDetail,
         performanceConfidence: computed.performanceConfidence,
+        performanceSamples: computed.performanceSamples,
+        performanceMinSamples: computed.performanceMinSamples,
       })
       continue
     }
@@ -449,11 +455,12 @@ function performanceConfidence(evaluation: SpeedEvaluation | undefined, minSampl
 }
 
 function speedValue(evaluation: SpeedEvaluation | undefined, minSamples: number) {
-  if (!evaluation) return undefined
   return {
-    state: evaluation.state,
-    detail: speedDetail(evaluation),
+    state: evaluation?.state ?? ("unknown" as const),
+    detail: evaluation ? speedDetail(evaluation) : undefined,
     confidence: performanceConfidence(evaluation, minSamples),
+    samples: evaluation?.successSamples ?? 0,
+    minSamples,
   }
 }
 
@@ -564,13 +571,26 @@ function keysOfProvider(state: State, providerID: string): string[] {
   return [...knownKeys(state)].filter((key) => ModelKey.parse(key)?.providerID === providerID)
 }
 
-function applyHealth(state: State, modelKey: string, next: HealthState, options?: { publish?: boolean }): boolean {
+function applyHealth(
+  state: State,
+  modelKey: string,
+  next: HealthState,
+  options?: { publish?: boolean; realInferenceSuccess?: boolean },
+): boolean {
   if (next.generation < (state.minimumGeneration ?? 0)) return false
   const previous = state.health.get(modelKey)
-  if (previous && next.generation < previous.generation) return false
+  // A real inference success that lands after an earlier-starting provider probe
+  // still wins: the probe only proved reachability, the real call proved the model works.
+  const supersedesProbe =
+    options?.realInferenceSuccess === true && previous?.origin === "probe" && previous.generation > next.generation
+  if (previous && next.generation < previous.generation && !supersedesProbe) return false
+  // A newer real-call failure revokes prior inference verification; stale/rejected
+  // failures never reach this point.
+  if (next.origin === "request" && next.status !== "healthy") state.inferenceSuccess.delete(modelKey)
   // 所有写入方都补上单调时间戳：过期判断不能依赖系统时间。
   state.health.set(modelKey, {
     ...next,
+    generation: supersedesProbe && previous ? previous.generation : next.generation,
     checkedAtMono: next.checkedAtMono ?? performance.now(),
     retryAfterMono: next.retryAfterMono ?? (next.retryAfter !== undefined ? performance.now() + (next.retryAfter - next.checkedAt) : undefined),
   })
@@ -587,6 +607,7 @@ function healthBase(state: State, modelKey: string, now: number, generation = ne
     checkedAtMono: performance.now(),
     consecutiveFailures: previous?.consecutiveFailures ?? 0,
     source: previous?.source ?? "provider_api",
+    origin: "request",
     generation,
   }
 }
@@ -611,6 +632,7 @@ function recordFailure(
         ((previous?.generation !== undefined && generation < previous.generation) ||
           (state.health.get(modelKey)?.generation ?? 0) > generation)
       if (stale) return
+      state.inferenceSuccess.delete(modelKey)
       state.definitive.set(modelKey, {
         reasonCode: classification.reasonCode as never,
         at: now,
@@ -728,6 +750,7 @@ export function recordInferenceTimeout(
   }
   const nowMono = performance.now()
   const nowWall = Date.now()
+  current.inferenceSuccess.delete(modelKey)
   const previous = current.inferenceFailures.get(modelKey)
   const active = previous && nowMono < previous.expiresAtMono ? previous : undefined
   const failureCount = Math.min(3, (active?.failureCount ?? 0) + 1)
@@ -811,12 +834,18 @@ function recordSuccess(state: State, providerID: string, modelID: string, genera
     (generation === undefined || definitive.generation === undefined || definitive.generation <= generation)
   if (clearsDefinitive) state.definitive.delete(modelKey)
   const now = Date.now()
-  const applied = applyHealth(state, modelKey, {
-    ...healthBase(state, modelKey, now, generation),
-    status: "healthy",
-    consecutiveFailures: 0,
-    source: "inference",
-  })
+  const applied = applyHealth(
+    state,
+    modelKey,
+    {
+      ...healthBase(state, modelKey, now, generation),
+      status: "healthy",
+      consecutiveFailures: 0,
+      source: "inference",
+    },
+    { realInferenceSuccess: true },
+  )
+  if (applied) state.inferenceSuccess.set(modelKey, performance.now())
   if (!applied && clearsDefinitive && definitive !== undefined) {
     state.definitive.set(modelKey, definitive)
     recompute(state, [modelKey])
@@ -1081,11 +1110,21 @@ export function applyProbeResult(
   const current = state(ctx)
   if (!current) return false
   const providerID = ModelKey.parse(modelKey)?.providerID ?? ""
-  return applyHealth(current, modelKey, { ...result, providerInstanceId: ModelKey.providerInstanceId(providerID) }, options)
+  return applyHealth(
+    current,
+    modelKey,
+    { ...result, origin: "probe", providerInstanceId: ModelKey.providerInstanceId(providerID) },
+    options,
+  )
 }
 
 export function health(modelKey: string, ctx?: InstanceContext): HealthState | undefined {
   return state(ctx)?.health.get(modelKey)
+}
+
+/** True when a real inference has succeeded at least once in this scope. */
+export function hasInferenceSuccess(modelKey: string, ctx?: InstanceContext): boolean {
+  return state(ctx)?.inferenceSuccess.has(modelKey) ?? false
 }
 
 /** Internal read: same TTL and monotonic cooldown as the existing indicator. No events or I/O. */
@@ -1213,6 +1252,7 @@ export function invalidateHealth(ctx?: InstanceContext): void {
   if (!current) return
   current.minimumGeneration = nextGeneration()
   current.health.clear()
+  current.inferenceSuccess.clear()
   current.speed.clear()
   current.routingSpeed.clear()
   current.probeSpeed.clear()
@@ -1243,6 +1283,7 @@ export function invalidateProviders(providerIDs: Iterable<string>, ctx?: Instanc
   }
   deleteFrom(current.health)
   deleteFrom(current.inferenceFailures)
+  deleteFrom(current.inferenceSuccess)
   deleteFrom(current.definitive)
   deleteFrom(current.speed)
   deleteFrom(current.routingSpeed)

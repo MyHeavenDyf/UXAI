@@ -6,6 +6,7 @@ export type ModelStatusTextKey = Extract<keyof typeof dict, `model.status.${stri
 export interface ModelStatusLine {
   key: ModelStatusTextKey
   count?: number
+  total?: number
   detail?: string
 }
 
@@ -116,7 +117,13 @@ export function modelStatusLines(input: {
         value.speed === "unknown" ||
         value.performanceConfidence === "unknown")
     ) {
-      lines.push({ key: "model.status.speed.unknown" })
+      const samples = value.performanceSamples
+      const minSamples = value.performanceMinSamples
+      if (samples !== undefined && samples > 0 && minSamples !== undefined && samples < minSamples) {
+        lines.push({ key: "model.status.speed.insufficient", count: samples, total: minSamples })
+      } else {
+        lines.push({ key: "model.status.speed.unknown" })
+      }
     }
     if (input.availability === "busy" && value.healthConfidence === "low" && !inferenceTimeout) {
       lines.push({ key: "model.status.serviceUnconfirmed" })

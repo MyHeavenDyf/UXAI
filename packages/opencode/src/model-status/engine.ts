@@ -29,6 +29,8 @@ export interface HealthState {
   source: "provider_api" | "inference"
   /** Monotonic probe generation; older results must never overwrite newer ones. */
   generation: number
+  /** What produced this observation; real successes may supersede an earlier-starting probe. */
+  origin?: "probe" | "request"
 }
 
 export interface DefinitiveFlag {
@@ -45,6 +47,10 @@ export interface SpeedInput {
   state: "unknown" | "normal" | "slow"
   detail?: string
   confidence?: PerformanceConfidence
+  /** Successful samples currently in the sliding window. */
+  samples?: number
+  /** Sample count required before a speed conclusion can be drawn. */
+  minSamples?: number
 }
 
 export interface InferenceInput {
@@ -95,6 +101,10 @@ export interface ComputedStatus {
   healthConfidence: "high" | "medium" | "low"
   /** Confidence in performance evidence, independent from service health confidence. */
   performanceConfidence?: PerformanceConfidence
+  /** Successful performance samples available for the current conclusion. */
+  performanceSamples?: number
+  /** Minimum samples required before performance can be judged. */
+  performanceMinSamples?: number
   /** Local speed inference; only ever downgrades a healthy model to yellow. */
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string
@@ -215,6 +225,8 @@ export function compute(input: EngineInput): ComputedStatus {
       source,
       healthConfidence: confidence,
       performanceConfidence,
+      performanceSamples: input.speed?.samples,
+      performanceMinSamples: input.speed?.minSamples,
       speed,
       speedDetail: speed === "slow" ? input.speed?.detail : undefined,
     }
@@ -228,6 +240,8 @@ export function compute(input: EngineInput): ComputedStatus {
     source: "inference" as const,
     healthConfidence: "medium" as const,
     performanceConfidence,
+    performanceSamples: input.speed?.samples,
+    performanceMinSamples: input.speed?.minSamples,
     speed,
     speedDetail: speed === "slow" ? input.speed?.detail : undefined,
   })
@@ -297,6 +311,8 @@ export function signature(status: ComputedStatus): string {
     status.retryAfter ?? "",
     status.healthConfidence,
     status.performanceConfidence ?? "",
+    status.performanceSamples ?? "",
+    status.performanceMinSamples ?? "",
     status.speed ?? "",
     status.speedDetail ?? "",
     // 等待时长随时间变化：必须在跨过阈值 / 变化时推送，否则 Tooltip 的"已等待"会停在旧值。

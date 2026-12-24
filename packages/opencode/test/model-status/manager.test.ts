@@ -1338,7 +1338,66 @@ describe("ModelStatus manager", () => {
     })
   })
 
-  test("an older request result cannot overwrite a newer probe or request state", async () => {
+  test("a probe applied during a request cannot discard its later real inference success", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("landing-end")
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        checkedAtMono: performance.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "available", source: "provider_api" })
+
+      ModelStatus.track.firstToken("landing-end", 100)
+      ModelStatus.track.end("landing-end", "success")
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "available",
+        source: "inference",
+        healthConfidence: "medium",
+      })
+      expect(ModelStatus.health(KEY)?.source).toBe("inference")
+    })
+  })
+
+  test("a rejected older failure cannot revoke a newer real inference verification", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("older-failure")
+      begin("newer-success")
+      ModelStatus.track.firstToken("newer-success", 100)
+      ModelStatus.track.end("newer-success", "success")
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "available", source: "inference" })
+
+      ModelStatus.track.attemptFailed("older-failure", { statusCode: 503, message: "boom" })
+      ModelStatus.track.end("older-failure", "failed")
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "available", source: "inference" })
+    })
+  })
+
+  test("performance sample counts are exposed while the minimum is not yet met", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("first-sample")
+      ModelStatus.track.firstToken("first-sample", 100)
+      ModelStatus.track.end("first-sample", "success", undefined, {
+        durationMs: 1_100,
+        outputTokens: 100,
+        routingComparable: true,
+      })
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        availability: "available",
+        performanceConfidence: "unknown",
+        performanceSamples: 1,
+        performanceMinSamples: 5,
+      })
+    })
+  })
+
+  test("a newer request failure cannot be overwritten by an older request success", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
       begin("older-request")
@@ -1353,7 +1412,7 @@ describe("ModelStatus manager", () => {
       ModelStatus.track.end("older-request", "success")
       expect(ModelStatus.get(KEY)).toMatchObject({
         availability: "available",
-        source: "provider_api",
+        source: "inference",
       })
 
       begin("old-request")
@@ -1364,7 +1423,7 @@ describe("ModelStatus manager", () => {
       expect(ModelStatus.health(KEY)).toMatchObject({
         status: "unknown",
         consecutiveFailures: 1,
-        source: "provider_api",
+        source: "inference",
       })
       expect(ModelStatus.get(KEY)?.availability).toBe("unknown")
     })
