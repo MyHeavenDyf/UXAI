@@ -1,4 +1,4 @@
-import { octoLog, octoWarn } from "@/utils/octo-log"
+import { octoInfo, octoLog, octoLogLazy, octoWarn } from "@/utils/octo-log"
 import "./octo-tokens.css"
 import type { Message, Part, Session, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2/client"
 import { DataProvider } from "@opencode-ai/ui/context/data"
@@ -746,14 +746,14 @@ function InsightContent() {
       Part & { tool?: string; state?: { status?: string; output?: string; metadata?: unknown; input?: unknown } }
     >
 
-    octoLog("[octo:assistant] turn-complete", {
+    octoLogLazy(() => ["[octo:assistant] turn-complete", {
       sessionID: sid,
       msgID: lastAssistant.id,
       partsCount: parts.length,
       textPartsCount: textParts.length,
       toolPartsCount: toolParts.length,
       toolNames: toolParts.map((p) => p.tool),
-    })
+    }])
 
     // 每个 text part 单独打,完整内容(不截断)
     for (let i = 0; i < textParts.length; i++) {
@@ -1649,7 +1649,7 @@ function InsightContent() {
     ]
     const inlineDecision = decideInlineStrategy(inlineFiles)
     if (inlineDecision.mode === "dispatch") {
-      octoLog("[octo:attach] 内联预算超限,转子代理分治", {
+      octoLogLazy(() => ["[octo:attach] 内联预算超限,转子代理分治", {
         count: inlineDecision.files.length,
         totalBytes: inlineDecision.totalBytes,
         budget: INLINE_BUDGET,
@@ -1658,7 +1658,7 @@ function InsightContent() {
         oversized: inlineDecision.oversized.map((f) => f.filename),
         largeDocs: inlineDecision.largeDocs.map((f) => f.filename),
         unknownCount: inlineDecision.unknownCount,
-      })
+      }])
     }
     if (inlineDecision.oversized.length > 0) {
       // SPEC-INS-032 §2.4 v3：单份超上界**不再拦截、不再让用户拆文件**。
@@ -1666,10 +1666,10 @@ function InsightContent() {
       // 而这件事本地完全兜得住：extract_document 精确知道字数、落盘正文又是折行的，
       // 按行切段是纯算术；子代理按段读、父代理按段派，中间没有一步需要用户参与。
       // 故这里只留观测，用户侧不再弹错误提示。
-      octoLog("[octo:attach] 单份超出单次通读量,将走切段", {
+      octoLogLazy(() => ["[octo:attach] 单份超出单次通读量,将走切段", {
         files: inlineDecision.oversized.map((f) => ({ filename: f.filename, bytes: f.bytes })),
         limit: SINGLE_DOC_LIMIT,
-      })
+      }])
     }
     const dispatchNote =
       inlineDecision.mode === "dispatch"
@@ -1806,7 +1806,7 @@ function InsightContent() {
     // file:// 形态不同,insight-turn 按 url 去重会失效 → 同一张图画两遍。缩略图由 server part
     // 事件(SSE)到达后渲染(本地 sidecar,延迟 <1s);txt/md FilePart 本就不镜像(由 [附件] 卡片覆盖)。
 
-    octoLog("[octo:prompt] send", {
+    octoLogLazy(() => ["[octo:prompt] send", {
       source: opts.source,
       sessionID: sessionId,
       messageID,
@@ -1819,7 +1819,7 @@ function InsightContent() {
       attachmentsCount: done.length,
       localFiles: localFiles.map((a) => ({ name: a.filename, path: resolvedPath(a) })),
       images: imageFiles.map((a) => ({ name: a.filename, path: resolvedPath(a) })),
-    })
+    }])
     // 完整 text 单独 dump(不截断),便于内网把怪 case 粘到外网定位
     octoLog("[octo:prompt] send-full", {
       source: opts.source,
@@ -2441,7 +2441,7 @@ function InsightContent() {
     if (!file || !att) {
       // 客户端 validate 失败的 chip 没有原 File，无法重试；用户应删除重新选。
       // 正常情况下这类 chip 已隐藏重试按钮(retriable=false),走到这里属兜底,打日志便于排查。
-      octoWarn("[octo:upload] retry skipped: no original File (client-validation chip)", { id })
+      octoInfo("[octo:upload] retry skipped: no original File (client-validation chip)", { id })
       return
     }
     tracker.interaction({ module: "insight", name: "attachment-retry" })
@@ -2638,7 +2638,7 @@ function InsightContent() {
       // completed 但本地无交付物:典型场景是「对已完成任务点过终止」,拿回的是 stop_task 控制响应而非文件,
       // 用户也从未调过 get_task_result。此时主动发起一次查询,产物到达后由 pendingOpen effect 兑现打开,
       // 而不是让右侧栏空白或显示控制文案。(需求 #72)
-      octoWarn("[octo:task] openResult: no deliverable yet, querying", { taskId, status: card.status })
+      octoInfo("[octo:task] openResult: no deliverable yet, querying", { taskId, status: card.status })
       const sid = params.id
       if (sid && card.status === "completed" && !isBusy()) {
         setPendingOpenTaskId(taskId)
@@ -2647,11 +2647,11 @@ function InsightContent() {
       }
       return
     }
-    octoLog("[octo:task] openResult", {
+    octoLogLazy(() => ["[octo:task] openResult", {
       taskId,
       count: ocs.length,
       tabs: ocs.map((oc) => ({ type: oc.type, source: oc.source, file: oc.fileName })),
-    })
+    }])
     tracker.interaction({ module: "insight", name: "task-open-result", extend: JSON.stringify({ taskId }) })
     // 多文件:全部 openTab,激活第一张。
     // 注意:openTab 会按 (uri,type) 去重,ocs[0].id 不一定真进了 tabs(可能命中已有 tab),
@@ -2720,11 +2720,11 @@ function InsightContent() {
       const ocs = buildOutputCardsFromTask(card)
       if (ocs.length === 0) continue
       autoOpenedTaskIds.add(card.taskId)
-      octoLog("[octo:task] auto-openResult (viewer empty)", {
+      octoLogLazy(() => ["[octo:task] auto-openResult (viewer empty)", {
         taskId: card.taskId,
         count: ocs.length,
         tabs: ocs.map((oc) => ({ type: oc.type, file: oc.fileName })),
-      })
+      }])
       const openedIds = ocs.map((oc) => tabStore.openTab(oc))
       if (firstOpenedId === undefined) firstOpenedId = openedIds[0]
     }
@@ -2752,7 +2752,7 @@ function InsightContent() {
       if (!currentSnap.has(id)) changes.push({ taskId: id, from: lastTaskSnapshot.get(id)!, to: "gone" })
     }
     if (changes.length > 0) {
-      octoLog("[octo:task] aggregate diff", {
+      octoLogLazy(() => ["[octo:task] aggregate diff", {
         sessionID: params.id,
         total: current.size,
         changes,
@@ -2765,7 +2765,7 @@ function InsightContent() {
           resourceLinkCount: c.resourceLinks.length,
           hasResultText: !!c.resultText,
         })),
-      })
+      }])
     }
     lastTaskSnapshot = currentSnap
   })

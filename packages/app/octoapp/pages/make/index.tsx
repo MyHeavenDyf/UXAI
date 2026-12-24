@@ -48,7 +48,7 @@ import {
   type JSX,
 } from "solid-js"
 import { tracker } from "@/utils/tracker"
-import { octoInfo, octoLog, octoWarn } from "@/utils/octo-log"
+import { octoInfo, octoLog, octoLogLazy, octoWarn } from "@/utils/octo-log"
 import { createSessionSingleFlight } from "@/utils/create-session"
 import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
 import { compressImageWithNotice, ImageCompressNotice } from "@/components/image-compress-notice"
@@ -3542,7 +3542,7 @@ const sessionMessagesLoaded = createMemo(() => {
           // code 模式磁盘权威：write 工具刚落盘的最终态；读盘失败即本轮产物未就绪，跳过
           const buf = await readFileBuffer(filePath)
           if (!buf) {
-            octoLog("[AutoArchive] code mode skipped: file not readable", filePath)
+            octoWarn("[AutoArchive] code mode skipped: file not readable", filePath)
             tracked.done({ success: false, message: "unreadable" })
             return
           }
@@ -3611,7 +3611,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const zipBlob = await zipPromise
       // null → 生成失败或该 session 确无 page 产物（无 page tab 且 outputs 无 index.page.html），静默跳过
       if (!zipBlob) {
-        octoWarn("[AutoArchive] page mode skipped: no page artifact zip", sessionID)
+        octoInfo("[AutoArchive] page mode skipped: no page artifact zip", sessionID)
         tracked.done({ success: false, message: "no page zip" })
         return
       }
@@ -5356,11 +5356,11 @@ const sessionMessagesLoaded = createMemo(() => {
       // Scan all tokens in processedText for /cmd patterns, match against sync.data.command.
       // If skills are matched, extract the entire remaining prompt (excluding all /cmd patterns)
       // and supply it as arguments to each skill command.
-      octoLog("[MakePage] slash-detect input:", {
+      octoLogLazy(() => ["[MakePage] slash-detect input:", {
         processedText,
         cmdCount: sync.data?.command?.length ?? 0,
         cmdNames: sync.data?.command?.map((c) => `${c.name}(${c.source})`) ?? [],
-      })
+      }])
 
       // 命令名可能含空格 (chip 名带空格时,如 skillName="my skill"),
       // 按名字长度降序排,优先匹配最长命令,避免 "foo" 抢前缀于 "foo bar"。

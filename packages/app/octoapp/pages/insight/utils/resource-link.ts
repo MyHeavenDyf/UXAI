@@ -1,4 +1,4 @@
-import { octoLog, octoWarn } from "@/utils/octo-log"
+import { octoLog, octoLogLazy, octoWarn } from "@/utils/octo-log"
 import { resolveOutputType, type OutputCardType } from "./output-type"
 
 /**
@@ -40,20 +40,20 @@ export function findResourceLinks(parts: unknown[]): ResourceLink[] {
     out.push(...readPart(part, branchHits))
   }
   if (out.length > 0) {
-    octoLog("[octo:resource-link] found", {
+    octoLogLazy(() => ["[octo:resource-link] found", {
       count: out.length,
       branches: branchHits,
       mimes: out.map((r) => r.mimeType),
       names: out.map((r) => r.name),
       businessTypes: out.map((r) => r.business_type ?? "(default)"),
-    })
+    }])
   } else if (parts.some((p) => (p as { type?: string } | null)?.type === "resource_link" || (p as { type?: string } | null)?.type === "tool")) {
     // 有 tool/resource_link 类型 part 但没解析出来 — 形态可能跟 spec 假设不一致,打详情供外网定位
-    octoLog("[octo:resource-link] none-found-but-candidates-present", {
+    octoLogLazy(() => ["[octo:resource-link] none-found-but-candidates-present", {
       partsCount: parts.length,
       types: parts.map((p) => (p as { type?: string } | null)?.type),
       sample: parts.find((p) => (p as { type?: string } | null)?.type === "tool"),
-    })
+    }])
   }
   return out
 }

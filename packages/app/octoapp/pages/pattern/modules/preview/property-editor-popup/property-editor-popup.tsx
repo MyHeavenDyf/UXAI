@@ -1,4 +1,4 @@
-import { octoLog } from "@/utils/octo-log"
+import { octoLog, octoLogLazy } from "@/utils/octo-log"
 import { createEffect, createMemo, createSignal, onCleanup, Show, For, type Accessor, type JSX } from "solid-js"
 import { Portal } from "solid-js/web"
 import { createStore, reconcile } from "solid-js/store"
@@ -1813,7 +1813,7 @@ export function PropertyEditorPopup(props: {
       keepOpen: skipChangeCheck,
       saveToHistory: true,
     }
-    octoLog("[PropertyEditor] confirmData:", {
+    octoLogLazy(() => ["[PropertyEditor] confirmData:", {
       elementId: confirmData.elementId,
       classNameBefore: props.currentClass,
       classNameAfter: className,
@@ -1822,8 +1822,8 @@ export function PropertyEditorPopup(props: {
       textContentBefore: (() => { try { return JSON.parse(props.elementProps || '{}').value || '' } catch { return '' } })(),
       textContentAfter: editText(),
       skipChangeCheck,
-    })
-    octoLog("[PropertyEditor] confirm, outgoing className:", className, "componentProps:", JSON.stringify(componentProps), "elementId:", props.elementId)
+    }])
+    octoLogLazy(() => ["[PropertyEditor] confirm, outgoing className:", className, "componentProps:", JSON.stringify(componentProps), "elementId:", props.elementId])
     const beforeProps = (() => { try { return JSON.parse(props.elementProps || '{}') } catch { return {} } })()
     const changed: { prop: string; before: string; after: string }[] = []
     if (className !== props.currentClass) changed.push({ prop: 'className', before: props.currentClass ?? '', after: className })

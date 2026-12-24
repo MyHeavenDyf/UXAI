@@ -10,7 +10,7 @@
  * 使用方式：在 PreviewPage 中调用 useAnnotations(deps)，通过返回的对象
  * 访问状态和操作函数，JSX 渲染仍留在 index.tsx 中。
  */
-import { octoLog } from "@/utils/octo-log"
+import { octoLog, octoLogLazy } from "@/utils/octo-log"
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { A2UIDocument, A2UIElement } from "../../utils/a2ui-protocol"
@@ -206,7 +206,7 @@ export function useAnnotations(deps: {
   async function persistAnnotations() {
     if (!deps.dir() || !deps.sessionId()) return
     const records: AnnotationRecord[] = annotations.map(({ pos: _, ...rest }) => rest)
-    octoLog("[preview] persistAnnotations", records.length, "records, selectors:", records.map((r) => r.selector))
+    octoLogLazy(() => ["[preview] persistAnnotations", records.length, "records, selectors:", records.map((r) => r.selector)])
     await saveAnnotations(deps.dir()!, deps.sessionId()!, records)
   }
 

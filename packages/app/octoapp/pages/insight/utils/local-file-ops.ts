@@ -1,7 +1,7 @@
 // 本地文件的"用系统应用打开" / "在文件夹中定位"——path 源(write 产物)和新增的文件管理面板
 // (SPEC-INS-014 §10)共用同一套实现,原先各自内联在 action-bar.tsx,这里提出来去重。
 
-import { octoLog, octoWarn } from "@/utils/octo-log"
+import { octoInfo, octoLog, octoWarn } from "@/utils/octo-log"
 import { showToast } from "@opencode-ai/ui/toast"
 import { getDesktopApi } from "../lib/electron-api"
 
@@ -125,7 +125,7 @@ export async function copyFilesToSessionUploads(
     }
     if (!srcPath) {
       failed++
-      octoWarn("[octo:worktree] upload-copy skipped (no source path)", { filename: file.name })
+      octoInfo("[octo:worktree] upload-copy skipped (no source path)", { filename: file.name })
       continue
     }
     try {

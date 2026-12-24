@@ -1,4 +1,4 @@
-import { octoLog } from "@/utils/octo-log"
+import { octoLog, octoWarn } from "@/utils/octo-log"
 import { For, Show, createSignal, createEffect, onCleanup, onMount, type JSX } from "solid-js"
 import { Portal } from "solid-js/web"
 import { createStore } from "solid-js/store"
@@ -50,7 +50,7 @@ async function saveSessionIconFile(root: string | undefined, sessionId: string |
   try {
     await api.writeFileBuffer(path, buf)
   } catch (e) {
-    octoLog('[icon-picker] 写入失败', path, e)
+    octoWarn('[icon-picker] 写入失败', path, e)
     return null
   }
   return { src: await blobToDataURL(new Blob([buf], { type: mimeFromName(name) })), path }

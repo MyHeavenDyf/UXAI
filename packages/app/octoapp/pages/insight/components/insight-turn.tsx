@@ -1,4 +1,4 @@
-import { octoLog } from "@/utils/octo-log"
+import { octoLog, octoLogLazy } from "@/utils/octo-log"
 import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2/client"
 import type { SessionStatus } from "@opencode-ai/sdk/v2"
 import { sanitizeErrorText } from "@opencode-ai/core/error-business"
@@ -366,13 +366,13 @@ export function InsightTurn(props: {
         }
       })
     if (links.length > 0 || writeCards.length > 0) {
-      octoLog("[octo:card] resource_links + write(md/html)", {
+      octoLogLazy(() => ["[octo:card] resource_links + write(md/html)", {
         linkCount: links.length,
         writeCount: writeCards.length,
         links: links.map((l) => ({ mime: l.mimeType, name: l.name, uri: l.uri, business_type: l.business_type })),
         writes: writeCards.map((w) => ({ filePath: w.filePath, type: w.type })),
         msgID: props.messageID,
-      })
+      }])
       const linkCards: OutputCard[] = links.map((link, idx) => ({
         id: `card-${props.messageID}-${idx}`,
         title: link.name || `分析结果 ${idx + 1}`,
@@ -409,11 +409,11 @@ export function InsightTurn(props: {
     // B-1. HTML fence 多卡(扫所有 part,支持未闭合 fence)
     const htmlBlocks: HtmlFenceBlock[] = scanFencedHtml(textParts)
     if (htmlBlocks.length > 0) {
-      octoLog("[octo:detect] html-fence-found", {
+      octoLogLazy(() => ["[octo:detect] html-fence-found", {
         msgID: props.messageID,
         count: htmlBlocks.length,
         blocks: htmlBlocks.map((b) => ({ closed: b.closed, len: b.html.length, partIndex: b.partIndex })),
-      })
+      }])
       htmlBlocks.forEach((block, idx) => {
         const heading = block.html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim()
         cards.push({

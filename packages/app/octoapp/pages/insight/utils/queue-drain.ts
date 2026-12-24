@@ -1,4 +1,4 @@
-import { octoLog, octoWarn } from "@/utils/octo-log"
+import { octoLog, octoLogLazy, octoWarn } from "@/utils/octo-log"
 import { INSIGHT_AGENT } from "@/constants/agent"
 import { Identifier } from "@/utils/id"
 import type { useGlobalSDK } from "@/context/global-sdk"
@@ -150,7 +150,7 @@ export async function sendQueuedItem(
     if (promptLocalDocuments.length > 0) {
       syntheticTexts.push(formatPromptLocalDocuments(promptLocalDocuments))
     }
-    octoLog("[octo:attach] 内联预算超限,转子代理分治", {
+    octoLogLazy(() => ["[octo:attach] 内联预算超限,转子代理分治", {
       count: inlineDecision.files.length,
       totalBytes: inlineDecision.totalBytes,
       budget: INLINE_BUDGET,
@@ -159,7 +159,7 @@ export async function sendQueuedItem(
       oversized: inlineDecision.oversized.map((f) => f.filename),
       largeDocs: inlineDecision.largeDocs.map((f) => f.filename),
       unknownCount: inlineDecision.unknownCount,
-    })
+    }])
     // 说明块排末尾，与 doSendPrompt 的 syntheticTexts 顺序一致
     syntheticTexts.push(
       formatDispatchNote({
@@ -173,10 +173,10 @@ export async function sendQueuedItem(
   if (inlineDecision.oversized.length > 0) {
     // SPEC-INS-032 §2.4 v3：单份超上界**不再拦截**，改由 extract_document 返回切段清单、
     // 子代理按段读（本地兜住，不让用户去拆文件）。这里只留观测。
-    octoLog("[octo:attach] 单份超出单次通读量,将走切段", {
+    octoLogLazy(() => ["[octo:attach] 单份超出单次通读量,将走切段", {
       files: inlineDecision.oversized.map((f) => ({ filename: f.filename, bytes: f.bytes })),
       limit: SINGLE_DOC_LIMIT,
-    })
+    }])
   }
 
   const { parts } = assembleInsightParts({
