@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { extractJson } from '../../utils/json-parser';
 import { runChildSession } from "../run-child-session";
 import { logAgentParsed } from "../../utils/debug-log"
@@ -56,7 +57,7 @@ export default async function proto_triage(ctx: TriageInputContext): Promise<Tri
     onSessionCreated } = ctx
   // 组装输入提示词
   const humanMessage = buildHumanMessage(userInput, lastPlanner, lastModules)
-  console.log("----- 分诊Agent开始执行 ----- ");
+  octoLog("----- 分诊Agent开始执行 ----- ");
   const startTime = Date.now();
   // 执行 Agent
   const triageRes = await runChildSession({
@@ -71,7 +72,7 @@ export default async function proto_triage(ctx: TriageInputContext): Promise<Tri
     parentSessionID: rootSession,
     schema: WIREFRAMES_FORMAT.schema,
   })
-  console.log("----- 分诊Agent运行结束，耗时：", (Date.now() - startTime) / 1000, 's -----');
+  octoLog("----- 分诊Agent运行结束，耗时：", (Date.now() - startTime) / 1000, 's -----');
   // 转换成 triage json
   const triageJson = extractJson(triageRes.text)
   if (!triageJson) {

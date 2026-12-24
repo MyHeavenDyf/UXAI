@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import "../octo-tokens.css"
 import { For } from "solid-js"
 import type { JSX } from "solid-js"
@@ -32,9 +33,9 @@ export default function CardsPreviewPage(): JSX.Element {
                 <TaskCardView
                   card={card}
                   busy={false}
-                  onRefresh={(id) => console.log("[dev:preview] refresh", id)}
-                  onStop={(id) => console.log("[dev:preview] stop", id)}
-                  onOpenResult={(id) => console.log("[dev:preview] openResult", id)}
+                  onRefresh={(id) => octoLog("[dev:preview] refresh", id)}
+                  onStop={(id) => octoLog("[dev:preview] stop", id)}
+                  onOpenResult={(id) => octoLog("[dev:preview] openResult", id)}
                 />
               </Frame>
             )}
@@ -45,7 +46,7 @@ export default function CardsPreviewPage(): JSX.Element {
           <For each={outputMocks()}>
             {(card) => (
               <Frame label={`type: ${card.type}`}>
-                <OutputEntryCard card={card} onClick={() => console.log("[dev:preview] open card", card.id)} />
+                <OutputEntryCard card={card} onClick={() => octoLog("[dev:preview] open card", card.id)} />
               </Frame>
             )}
           </For>
@@ -53,7 +54,7 @@ export default function CardsPreviewPage(): JSX.Element {
           <Frame label="type: json(内容为导图 shape → 思维导图图标 + 文案)">
             <OutputEntryCard
               card={mindmapCardMock()}
-              onClick={() => console.log("[dev:preview] open card", mindmapCardMock().id)}
+              onClick={() => octoLog("[dev:preview] open card", mindmapCardMock().id)}
             />
           </Frame>
         </Section>
@@ -67,8 +68,8 @@ export default function CardsPreviewPage(): JSX.Element {
               <Frame label={item.label}>
                 <OutputEntryCard
                   card={item.card}
-                  onClick={() => console.log("[dev:preview] open card", item.card.id)}
-                  onRetry={() => console.log("[dev:preview] retry materialize", item.card.id)}
+                  onClick={() => octoLog("[dev:preview] open card", item.card.id)}
+                  onRetry={() => octoLog("[dev:preview] retry materialize", item.card.id)}
                 />
               </Frame>
             )}

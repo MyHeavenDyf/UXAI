@@ -1980,3 +1980,17 @@ test("importing a template generation restores editable fields and its immutable
     await flushStudioHistoryMaintenance(dir.path)
   } })
 })
+
+test("fixed frames and empty groups survive board save and legacy groups remain accepted", async () => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const card = newBoardCard("legacy-member", "image")
+    saveBoard(id, 0, { ...emptyBoard(), cards: [card], groups: [{ id: "legacy", title: "旧编组", cardIDs: [card.id] }] })
+    expect(getBoard(id).document.groups[0].bounds).toBeUndefined()
+    const document = { ...getBoard(id).document, groups: [{ id: "legacy", title: "空编组", cardIDs: [], bounds: { x: -40, y: 50, width: 600, height: 400 } }] }
+    saveBoard(id, 1, document)
+    expect(getBoard(id).document.groups).toEqual(document.groups)
+    await flushStudioHistoryMaintenance(dir.path)
+  } })
+})

@@ -16,6 +16,7 @@
 //
 // 见 spec insight-markdown-editor.md §3。
 
+import { octoLog, octoWarn } from "@/utils/octo-log"
 import { createSignal } from "solid-js"
 import { getDesktopApi } from "../lib/electron-api"
 import type { ResultTab } from "../components/result-viewer/tab-store"
@@ -156,13 +157,13 @@ export async function materializeUriCardToOutputs(
     materializedPaths.set(card.id, localPath)
     setMaterializeState(card.id, { state: "ready" })
     // 客户端触发侧日志(主进程落地本身另打 [octo:worktree] result-materialize);两者配对定位「出卡了没落盘」。
-    console.log("[octo:resource] eager-materialize", { cardId: card.id, type: card.type, filename, sessionId, localPath })
+    octoLog("[octo:resource] eager-materialize", { cardId: card.id, type: card.type, filename, sessionId, localPath })
     return { ok: true, cardId: card.id, path: localPath }
   } catch (err) {
     // 失败要能被用户看见并重试:入口卡据此渲染失败态(旧实现只 warn,产物静默消失)。
     const reason = err instanceof Error ? err.message : String(err)
     setMaterializeState(card.id, { state: "failed", error: reason })
-    console.warn("[octo:resource] eager-materialize-failed", { cardId: card.id, uri: card.uri, reason })
+    octoWarn("[octo:resource] eager-materialize-failed", { cardId: card.id, uri: card.uri, reason })
     return { ok: false, filename, reason, nameRejected: isNameRejected(reason) }
   }
 }

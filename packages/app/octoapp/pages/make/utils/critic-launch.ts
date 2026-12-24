@@ -74,7 +74,7 @@ export function createCriticLauncher(deps: CriticLaunchDeps) {
 
   async function launch(filePath: string): Promise<CriticLaunchResult> {
     // 同步在途保护:拍快照 + 建会话期间(可能数百毫秒到数秒)会话还不在集合里、不算 busy,
-    // 双击「重新评审」/ 再次点菜单会发起两次,同一秒内还会共用一个快照目录
+    // 双击「重新评审」/ 再次点菜单会发起两次,同一秒内还会共用一个快照与输出目录
     if (launching) {
       deps.log("launch-skipped", { filePath, reason: "launching" })
       return { kind: "skipped", reason: "launching" }
@@ -105,8 +105,7 @@ export function createCriticLauncher(deps: CriticLaunchDeps) {
       deps.log("snapshot", {
         filePath,
         snapshot: snapshot.snapshotFile,
-        copied: snapshot.copied.length,
-        skipped: snapshot.skipped,
+        output: snapshot.outputDir,
       })
       if (deps.currentSessionID() !== sid) {
         deps.log("launch-skipped", { filePath, reason: "switched", sessionID: sid })
@@ -137,7 +136,7 @@ export function createCriticLauncher(deps: CriticLaunchDeps) {
       }
 
       // 3. 执行 /DMG预审(文件夹名别名):SKILL.md 由服务端注入 critic 会话,不经模型判断。
-      //    [Artifact Folder] 指向本次评审的报告目录,报告每次一份;快检输出写进快照目录。
+      //    [Artifact Folder] 指向本次评审的报告目录,报告每次一份;快检输出写进评审输出目录。
       const parts: CriticCommandInput["parts"] = [
         { type: "text", text: criticArtifactFolderPrefix(snapshot.reportDir), synthetic: true },
         { type: "text", text: " ", synthetic: true, metadata: { criticReview: meta } },

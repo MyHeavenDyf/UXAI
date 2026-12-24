@@ -32,7 +32,6 @@ import { BusEvent } from "@/bus/bus-event"
 import * as ProviderTransform from "./transform"
 import { ModelID, ProviderID } from "./schema"
 import { AuthError } from "@/session/message"
-import { Redact } from "@/model-status/redact"
 import {
   modelRequestBody,
   modelsApiCatalog,
@@ -45,7 +44,10 @@ const log = Log.create({ service: "provider" })
 const decodeModelsApiProvider = Schema.decodeUnknownOption(ModelsDev.Provider)
 
 export const Event = {
-  Updated: BusEvent.define("provider.updated", Schema.Struct({})),
+  Updated: BusEvent.define(
+    "provider.updated",
+    Schema.Struct({ providerIDs: Schema.optional(Schema.Array(Schema.String)) }),
+  ),
 }
 
 function shouldUseCopilotResponsesApi(modelID: string): boolean {
@@ -64,12 +66,12 @@ function describeAbortReason(sig: any): string {
   const r = sig.reason
   if (r instanceof Error) {
     const causeStr = r.cause instanceof Error ? ` (cause: ${r.cause.name}: ${r.cause.message})` : ""
-    return Redact.text(`${r.name}: ${r.message}${causeStr}`) ?? `${r.name}: ${r.message}${causeStr}`
+    return `${r.name}: ${r.message}${causeStr}`
   }
   try {
-    return Redact.text(JSON.stringify(r)) ?? String(r).slice(0, 500)
+    return JSON.stringify(r).slice(0, 500)
   } catch {
-    return Redact.text(String(r)) ?? String(r).slice(0, 500)
+    return String(r).slice(0, 500)
   }
 }
 
@@ -78,13 +80,13 @@ function describeError(e: any): Record<string, any> {
   const out: Record<string, any> = {}
   if (e instanceof Error) {
     out.name = e.name
-    out.message = Redact.text(e.message)
+    out.message = e.message
     out.stack = (e.stack ?? "").slice(0, 4000)
     if (e.cause != null) {
       out.cause =
         e.cause instanceof Error
-          ? { name: e.cause.name, message: Redact.text(e.cause.message), code: (e.cause as any).code }
-          : Redact.text(String(e.cause))
+          ? { name: e.cause.name, message: e.cause.message, code: (e.cause as any).code }
+          : String(e.cause).slice(0, 500)
     }
   } else {
     out.value = String(e).slice(0, 500)
@@ -169,11 +171,19 @@ function describeInit(init: any): Record<string, any> {
         try {
           const parsed = JSON.parse(v)
           if (parsed && typeof parsed === "object") {
-            // Never log prompt/history/tool arguments. Only structural metadata is safe.
+            const safe: Record<string, any> = {}
+            for (const [bk, bv] of Object.entries(parsed)) {
+              if (/key|token|secret|password|auth/i.test(bk)) {
+                safe[bk] = "<redacted>"
+              } else {
+                safe[bk] = bv
+              }
+            }
             out.body_keys = Object.keys(parsed)
+            out.body_preview = safe
           }
         } catch {
-          out.body_summary.json = false
+          out.body_preview = v.slice(0, 200)
         }
       } else if (v == null) {
         out.body_summary = { kind: "null" }
@@ -202,7 +212,7 @@ function describeRequest(req: any): Record<string, any> {
   if (typeof req.url !== "string") return { kind: "no-url", ctor: req.constructor?.name }
   return {
     kind: "Request",
-    url: Redact.url(req.url),
+    url: req.url,
     method: req.method,
     mode: req.mode,
     credentials: req.credentials,
@@ -1545,6 +1555,7 @@ interface State {
   models: Map<string, LanguageModelV3>
   providers: Record<ProviderID, Info>
   sdk: Map<string, BundledSDK>
+  sdkProviders: Map<string, string>
   modelLoaders: Record<string, CustomModelLoader>
   varsLoaders: Record<string, CustomVarsLoader>
 }
@@ -1707,7 +1718,7 @@ const layer: Layer.Layer<
 
     const state = yield* InstanceState.make<State>(() =>
       Effect.gen(function* () {
-        const authGeneration = Auth.generation()
+        const authGeneration = Auth.authorizationGeneration()
         using _ = log.time("state")
         const bridge = yield* EffectBridge.make()
         const cfg = yield* config.get()
@@ -2101,6 +2112,7 @@ const layer: Layer.Layer<
           models: languages,
           providers,
           sdk,
+          sdkProviders: new Map<string, string>(),
           modelLoaders,
           varsLoaders,
         }
@@ -2110,7 +2122,7 @@ const layer: Layer.Layer<
     const applyRemoteCatalog = (current: State, catalog: Record<string, unknown>) => {
       current.remoteCatalogGeneration = modelsApiGeneration()
       const signature = JSON.stringify(catalog)
-      if (signature === current.remoteCatalogSignature) return false
+      if (signature === current.remoteCatalogSignature) return undefined
 
       const incoming = Object.values(catalog).flatMap((item) => {
         const provider = Option.getOrUndefined(decodeModelsApiProvider(item))
@@ -2118,8 +2130,19 @@ const layer: Layer.Layer<
         return provider ? [fromModelsDevProvider(provider, "remote")] : []
       })
       const remoteIDs = new Set(incoming.map((provider) => provider.id))
+      const previous = current.providers
+      const removed = Object.entries(previous).flatMap(([id, provider]) => {
+        if (provider.source === "config") return []
+        return remoteIDs.has(ProviderID.make(id)) ? [] : [ProviderID.make(id)]
+      })
+      const changed = incoming.flatMap((provider) => {
+        const existing = previous[provider.id]
+        if (!existing) return [provider.id]
+        return JSON.stringify(existing) === JSON.stringify(provider) ? [] : [provider.id]
+      })
+      const affected = [...new Set([...removed, ...changed])]
 
-      Object.entries(current.providers).forEach(([id, provider]) => {
+      Object.entries(previous).forEach(([id, provider]) => {
         if (provider.source === "config") return
         if (remoteIDs.has(ProviderID.make(id))) return
         delete current.providers[ProviderID.make(id)]
@@ -2127,18 +2150,28 @@ const layer: Layer.Layer<
       incoming.forEach((provider) => {
         current.providers[provider.id] = provider
       })
-      current.models.clear()
-      current.sdk.clear()
+      if (affected.length > 0) {
+        const providers = new Set(affected)
+        for (const key of [...current.models.keys()]) {
+          const separator = key.indexOf("/")
+          if (separator > 0 && providers.has(ProviderID.make(key.slice(0, separator)))) current.models.delete(key)
+        }
+        for (const [sdkKey, providerID] of [...current.sdkProviders]) {
+          if (!providers.has(ProviderID.make(providerID))) continue
+          current.sdk.delete(sdkKey)
+          current.sdkProviders.delete(sdkKey)
+        }
+      }
       current.remoteCatalogSignature = signature
       current.remoteCatalog = catalog
-      return true
+      return affected
     }
 
     // 后台刷新完成后通知客户端重新拉取 provider 列表；本地 provider 已经在 list 中返回，
     // 远程目录就绪后只需增量刷新，不阻塞首包。
-    const notifyProviderUpdated = InstanceState.bind(() => {
+    const notifyProviderUpdated = InstanceState.bind((providerIDs: ProviderID[]) => {
       try {
-        void Bus.publish(Event.Updated, {}).catch((error) =>
+        void Bus.publish(Event.Updated, { providerIDs }).catch((error) =>
           log.warn("provider:updated-event-failed", { error: String(error) }),
         )
       } catch (error) {
@@ -2172,8 +2205,9 @@ const layer: Layer.Layer<
             generation,
           })
           if (!catalog) return
-          if (!applyRemoteCatalog(current, catalog)) return
-          notifyProviderUpdated()
+          const affected = applyRemoteCatalog(current, catalog)
+          if (affected === undefined) return
+          notifyProviderUpdated(affected)
         })
         .catch((error) => log.warn("provider:remote-refresh-failed", { error: String(error) }))
         .finally(() => {
@@ -2193,7 +2227,7 @@ const layer: Layer.Layer<
       if (!catalog) return
 
       const current = yield* InstanceState.get(state)
-      if (!applyRemoteCatalog(current, catalog)) {
+      if (applyRemoteCatalog(current, catalog) === undefined) {
         log.debug("provider:remote-catalog-unchanged")
       }
     })
@@ -2224,8 +2258,15 @@ const layer: Layer.Layer<
           (typeof configured === "string" ? configured.trim() : "") ||
           provider.env.map((name) => envs[name]?.trim()).find(Boolean)
         if (provider.key !== key) {
-          current.models.clear()
-          current.sdk.clear()
+          const providerID = provider.id
+          for (const modelKey of [...current.models.keys()]) {
+            if (modelKey.startsWith(`${providerID}/`)) current.models.delete(modelKey)
+          }
+          for (const [sdkKey, sdkProviderID] of [...current.sdkProviders]) {
+            if (sdkProviderID !== providerID) continue
+            current.sdk.delete(sdkKey)
+            current.sdkProviders.delete(sdkKey)
+          }
         }
         provider.key = key || undefined
         delete provider.options.apiKey
@@ -2343,7 +2384,6 @@ const layer: Layer.Layer<
           // 所有诊断代码包 try/catch，确保诊断崩了不影响 fetch 本身
           const seq = ++fetchDebugSeq
           const startMs = Date.now()
-          const fetchVerbose = process.env.OPENCODE_FETCH_BODY_DEBUG === "1"
           let callerStack = ""
           let url = "<unknown>"
           let method = "GET"
@@ -2363,7 +2403,7 @@ const layer: Layer.Layer<
             }
           }
           try {
-            if (fetchVerbose) callerStack = (new Error().stack ?? "").slice(0, 2000)
+            callerStack = (new Error().stack ?? "").slice(0, 2000)
             url = typeof input === "string" ? input : (input?.url ?? String(input))
             method = opts.method ?? (typeof input === "object" && input?.method) ?? "GET"
 
@@ -2417,7 +2457,7 @@ const layer: Layer.Layer<
                 providerID: model.providerID,
                 modelID: model.id,
                 method,
-                url: Redact.url(url),
+                url,
                 body: isRecord(body) ? { isExternal: body.isExternal, w3Account: body.w3Account } : {},
               })
             } catch {}
@@ -2439,7 +2479,7 @@ const layer: Layer.Layer<
                 fetchDebug.error(`fetch #${seq} source-signal aborted`, {
                   seq,
                   provider_id: model.providerID,
-                  url: Redact.url(url),
+                  url,
                   source,
                   at_ms: Date.now() - startMs,
                   reason: describeAbortReason(sig),
@@ -2461,35 +2501,32 @@ const layer: Layer.Layer<
                 return { __error: `${label}: ${e instanceof Error ? e.message : String(e)}` }
               }
             }
-            if (fetchVerbose) {
-              fetchDebug.info(`fetch #${seq} request headers`, {
-                provider_id: model.providerID,
-                model_id: model.id,
-                headers: sanitizeHeaders(new Headers(opts.headers)),
-              })
-              fetchDebug.info(`fetch #${seq} start`, {
-                seq,
-                provider_id: model.providerID,
-                npm: model.api.npm,
-                base_url:
-                  typeof options["baseURL"] === "string" ? Redact.url(options["baseURL"]) : (options["baseURL"] ?? null),
-                method,
-                url: Redact.url(url),
-                options_timeout_ms: options["timeout"] ?? null,
-                chunk_timeout_ms: chunkTimeout ?? null,
-                combined_signal_present: !!combined,
-                user_signal_present: !!userSignal,
-                user_signal_pre_aborted: userSignal?.aborted === true,
-                chunk_signal_present: !!chunkSignal,
-                options_timeout_signal_present: !!optionsTimeoutSignal,
-                init: safeDescribe(() => describeInit(opts), "describeInit"),
-                request:
-                  typeof input !== "string"
-                    ? safeDescribe(() => describeRequest(input), "describeRequest")
-                    : { kind: "string-url" },
-                caller_stack: callerStack,
-              })
-            }
+            fetchDebug.info(`fetch #${seq} request headers`, {
+              provider_id: model.providerID,
+              model_id: model.id,
+              headers: sanitizeHeaders(new Headers(opts.headers)),
+            })
+            fetchDebug.info(`fetch #${seq} start`, {
+              seq,
+              provider_id: model.providerID,
+              npm: model.api.npm,
+              base_url: options["baseURL"] ?? null,
+              method,
+              url,
+              options_timeout_ms: options["timeout"] ?? null,
+              chunk_timeout_ms: chunkTimeout ?? null,
+              combined_signal_present: !!combined,
+              user_signal_present: !!userSignal,
+              user_signal_pre_aborted: userSignal?.aborted === true,
+              chunk_signal_present: !!chunkSignal,
+              options_timeout_signal_present: !!optionsTimeoutSignal,
+              init: safeDescribe(() => describeInit(opts), "describeInit"),
+              request:
+                typeof input !== "string"
+                  ? safeDescribe(() => describeRequest(input), "describeRequest")
+                  : { kind: "string-url" },
+              caller_stack: callerStack,
+            })
           } catch (e) {
             try {
               fetchDebug.error(`fetch #${seq} diag-start threw`, { seq, error: describeError(e) })
@@ -2503,15 +2540,13 @@ const layer: Layer.Layer<
             const dispatcher = await getBypassDispatcher()
             if (dispatcher) {
               dispatcherOpt = { dispatcher }
-              if (fetchVerbose) {
-                try {
-                  fetchDebug.info(`fetch #${seq} using bypass dispatcher`, {
-                    seq,
-                    provider_id: model.providerID,
-                    url: Redact.url(url),
-                  })
-                } catch {}
-              }
+              try {
+                fetchDebug.info(`fetch #${seq} using bypass dispatcher`, {
+                  seq,
+                  provider_id: model.providerID,
+                  url,
+                })
+              } catch {}
             }
           }
           try {
@@ -2527,7 +2562,7 @@ const layer: Layer.Layer<
               fetchDebug.error(`fetch #${seq} fetchFn threw`, {
                 seq,
                 provider_id: model.providerID,
-                url: Redact.url(url),
+                url,
                 method,
                 at_ms: errAtMs,
                 error: describeError(e),
@@ -2543,30 +2578,27 @@ const layer: Layer.Layer<
             throw e
           }
 
-          if (fetchVerbose) {
+          try {
+            const headersMs = Date.now() - startMs
+            fetchDebug.info(`fetch #${seq} response headers`, {
+              seq,
+              provider_id: model.providerID,
+              url,
+              status: res.status,
+              status_text: res.statusText,
+              ok: res.ok,
+              type: res.type,
+              headers: sanitizeHeaders(res.headers),
+              duration_ms: headersMs,
+            })
+          } catch (e) {
             try {
-              const headersMs = Date.now() - startMs
-              fetchDebug.info(`fetch #${seq} response headers`, {
-                seq,
-                provider_id: model.providerID,
-                url: Redact.url(url),
-                status: res.status,
-                status_text: res.statusText,
-                ok: res.ok,
-                type: res.type,
-                headers: sanitizeHeaders(res.headers),
-                duration_ms: headersMs,
-              })
-            } catch (e) {
-              try {
-                fetchDebug.error(`fetch #${seq} diag-headers threw`, { seq, error: describeError(e) })
-              } catch {}
-            }
+              fetchDebug.error(`fetch #${seq} diag-headers threw`, { seq, error: describeError(e) })
+            } catch {}
           }
 
-          // An empty 2xx body cannot be a valid model response. Surface it as
-          // the same SDK response-processing failure that non-Bun runtimes
-          // produce for HTTP 204 / an empty body, preserving the real status.
+          // An empty 2xx body cannot be a valid model response. Surface it as the same
+          // SDK response-processing failure that Bun/non-Bun produce for 204/empty body.
           if (
             method === "POST" &&
             res.ok &&
@@ -2585,6 +2617,7 @@ const layer: Layer.Layer<
             })
           }
 
+          // 调试 tee 默认关闭；正常生成路径保持单消费者。
           let resOrWrapped: Response
           try {
             resOrWrapped = wrapBodyForDebug(res, seq, startMs)
@@ -2611,14 +2644,12 @@ const layer: Layer.Layer<
             detachAll()
             throw e
           }
-          if (fetchVerbose) {
-            try {
-              fetchDebug.info(`fetch #${seq} wrapped SSE`, {
-                seq,
-                chunk_timeout_ms: chunkTimeout,
-              })
-            } catch {}
-          }
+          try {
+            fetchDebug.info(`fetch #${seq} wrapped SSE`, {
+              seq,
+              chunk_timeout_ms: chunkTimeout,
+            })
+          } catch {}
           return wrapped
           // ===== /fetch-debug =====
         }
@@ -2635,6 +2666,7 @@ const layer: Layer.Layer<
             ...options,
           })
           s.sdk.set(key, loaded)
+          s.sdkProviders.set(key, model.providerID)
           return loaded as SDK
         }
 
@@ -2659,6 +2691,7 @@ const layer: Layer.Layer<
           ...options,
         })
         s.sdk.set(key, loaded)
+        s.sdkProviders.set(key, model.providerID)
         return loaded as SDK
       } catch (e) {
         if (e instanceof AuthError) throw e
@@ -2966,7 +2999,7 @@ const layer: Layer.Layer<
         (current.remoteCatalogGeneration === modelsApiGeneration() ? current.remoteCatalog : undefined)
       const models = Object.values(current.providers).flatMap((info) => {
         if (typeof info.options.fetch === "function") return []
-        if (Auth.revision(info.id) > current.authGeneration) return []
+        if (Auth.authorizationRevision(info.id) > current.authGeneration) return []
         if (cfg.disabled_providers?.includes(info.id)) return []
         if (cfg.enabled_providers && !cfg.enabled_providers.includes(info.id)) return []
         // Reuse the accepted Provider catalog across refresh TTLs, but never across account/config generations.
@@ -2995,9 +3028,10 @@ const layer: Layer.Layer<
         // Digest is memory-only; never expose endpoints or credentials in diagnostics.
         scope: createHash("sha256")
           .update(
+            // 普通目录刷新不改变授权/服务身份：scope 只包含会影响授权的状态，
+            // 模型集合变化由下一次 select/validate 基于最新快照重新校验，避免误判为 RoutingBlocked。
             JSON.stringify([
               modelsApiGeneration(),
-              current.remoteCatalogSignature,
               cfg.provider,
               Object.values(current.providers).map((info) => [
                 info.id,

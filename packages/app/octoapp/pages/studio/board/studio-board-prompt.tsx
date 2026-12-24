@@ -157,14 +157,14 @@ export function StudioBoardPrompt(props: {
           editor.paste(event, items())
         }}
         onKeyDown={(event: KeyboardEvent) => {
-          if (event.isComposing || state.composing || props.disabled) return
+          if (event.isComposing || event.keyCode === 229 || state.composing || props.disabled) return
           editor.capture()
           if (event.key === "Escape") {
             event.preventDefault()
             props.onClose()
             return
           }
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+          if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
             event.preventDefault()
             sync()
             props.onGenerate()

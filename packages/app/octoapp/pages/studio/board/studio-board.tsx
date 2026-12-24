@@ -4,6 +4,7 @@ import { styleTemplateTargetModel } from "../studio-style-template-utils"
 import { showFloatingNotice } from "@/components/floating-notice"
 import type { StudioStyleTemplateListInput, StudioStyleTemplateListResult } from "../studio-style-template-menu"
 import { Graph, Path, Point, Shape, type Edge, type Node } from "@antv/x6"
+import { Tooltip } from "@opencode-ai/ui/tooltip"
 import {
   batch,
   createEffect,
@@ -47,8 +48,9 @@ import {
   type BoardSubmission,
 } from "@opencode-ai/core/studio-board"
 import { studioPermissionState } from "../studio-permission-store"
-import { defaultStudioStyleModel, studioModelUnavailableMessage } from "@opencode-ai/core/studio/model-availability"
+import { studioModelUnavailableMessage } from "@opencode-ai/core/studio/model-availability"
 import { createBoardOperations } from "./studio-board-operations"
+import { createBoardSettings } from "./studio-board-settings"
 import { isSeedreamStyleModel, referenceImageLimit, styleModelId } from "../data"
 import { originalMediaSrc, resolveStudioMediaUrl } from "../studio-media"
 import {
@@ -123,7 +125,7 @@ import { StudioBoardResults } from "./studio-board-results"
 import { StudioBoardHeader, type BoardSessionPage } from "./studio-board-header"
 import { StudioBoardTools } from "./studio-board-tools"
 import { StudioBoardIcon } from "./studio-board-icon"
-import { prepareBoardImageUpload } from "./studio-board-upload"
+import { boardAssetImageFile, prepareBoardImageUpload } from "./studio-board-upload"
 import { studioImageDimensionError, studioImageFileError } from "../studio-upload-validation"
 import type { ThumbnailMap } from "../session-thumbnail"
 import "./studio-board.css"
@@ -203,6 +205,7 @@ export default function StudioBoard(props: {
   const zoomMenuID = createUniqueId()
   const modifier = usePlatform().os === "macos" || /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"
   const scope = { http: { ...props.http }, directory: props.directory }
+  const recentSettings = createBoardSettings({ url: scope.http.url, directory: scope.directory, userIdx: props.userIdx })
   const [state, setState] = createStore({
     document: emptyBoard(),
     results: {} as BoardResults,
@@ -271,6 +274,7 @@ export default function StudioBoard(props: {
     layoutMenu: false,
     context: undefined as { x: number; y: number; point: { x: number; y: number }; blank: boolean } | undefined,
     selectedGroupID: "",
+    dropGroupIDs: [] as string[],
     renameGroupID: "",
     groupTitle: "",
     mini: false,
@@ -303,7 +307,7 @@ export default function StudioBoard(props: {
   const pending = new Map<string, BoardGenerationRequest>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const selected = createMemo(() =>
-    state.selectedIDs.length === 1 ? state.document.cards.find((card) => card.id === state.selectedIDs[0]) : undefined,
+    !state.selectedGroupID && state.selectedIDs.length === 1 ? state.document.cards.find((card) => card.id === state.selectedIDs[0]) : undefined,
   )
   const references = createMemo(() =>
     selected() ? boardReferences(state.document, selected()!.id, state.results) : [],
@@ -449,12 +453,13 @@ export default function StudioBoard(props: {
   let titleChange: Promise<void> | undefined
   let stopFlow = () => {}
   let temporaryEdge: Edge | undefined
-  let selectionStart: { x: number; y: number; selectedIDs: string[] } | undefined
+  let selectionStart: { x: number; y: number; clientX: number; clientY: number; selectedIDs: string[] } | undefined
   const history: BoardEdit[] = []
   const portStates = new WeakMap<Node, string>()
-  let clipboard: { document: ReturnType<typeof emptyBoard>; ids: string[]; count: number } | undefined
+  let clipboard: { document: ReturnType<typeof emptyBoard>; ids: string[]; groupIDs: string[]; count: number } | undefined
   let drag:
     | {
+        before: BoardDocument
         origin: { x: number; y: number }
         positions: { id: string; x: number; y: number }[]
         id: string
@@ -466,6 +471,7 @@ export default function StudioBoard(props: {
   let linking:
     | { id: string; side: "left" | "right"; port: string; x: number; y: number; moved: boolean; edge?: Edge }
     | undefined
+  let groupResize: { id: string; handle: string; x: number; y: number; bounds: { x: number; y: number; width: number; height: number } } | undefined
   let suppressClick = false
   let uploadPoint: { x: number; y: number } | undefined
   let outpaintPositionID = ""
@@ -1020,6 +1026,8 @@ export default function StudioBoard(props: {
   }
   function selectionBounds() {
     state.geometry
+    const group = graph?.getCellById(`group:${state.selectedGroupID}`)
+    if (state.selectedGroupID && group?.isNode()) return group.getBBox()
     const boxes = state.selectedIDs.flatMap((id) => {
       const cell = graph?.getCellById(id)
       return cell?.isNode() ? [cell.getBBox()] : []
@@ -1037,7 +1045,9 @@ export default function StudioBoard(props: {
   const selectionAnchor = createMemo(() => {
     const box = selectionBounds()
     state.zoom
-    state.document.viewport
+    state.document.viewport.x
+    state.document.viewport.y
+    state.document.viewport.zoom
     if (!box || !graph || !board) return { left: 0, top: 80 }
     const point = graph.localToClient(box.x + box.width / 2, box.y)
     const bounds = board.getBoundingClientRect()
@@ -1048,11 +1058,13 @@ export default function StudioBoard(props: {
   })
   const groupNameAnchor = createMemo(() => {
     state.geometry
-    state.document.viewport
+    state.document.viewport.x
+    state.document.viewport.y
+    state.document.viewport.zoom
     const node = graph?.getCellById(`group:${state.renameGroupID}`)
     if (!node?.isNode() || !board || !graph) return { left: 0, top: 0 }
     const box = node.getBBox()
-    const point = graph.localToClient(box.x + 18, box.y - 22)
+    const point = graph.localToClient(box.x + 22, box.y - 26)
     const bounds = board.getBoundingClientRect()
     return { left: point.x - bounds.left, top: point.y - bounds.top }
   })
@@ -1079,6 +1091,31 @@ export default function StudioBoard(props: {
       bottom: Math.max(...cards.map((card) => card.y + card.height)),
     }
   })
+  const [minimapNavigation, setMinimapNavigation] = createStore({
+    suppressClick: false,
+    bounds: undefined as { x: number; y: number; width: number; height: number } | undefined,
+    drag: undefined as {
+      pointer: number
+      matrix: DOMMatrix
+      clientX: number
+      clientY: number
+      x: number
+      y: number
+      zoom: number
+    } | undefined,
+  })
+  const minimapBlocked = () =>
+    !graph || !state.ready || awaitingRecovery() || state.exiting || state.undoing || state.importing ||
+    !!state.pendingImport || !!state.fullscreenMedia || state.assetsOpen ||
+    inpaintDrawing.state.drawing || outpaintEditor.state.dragging
+  createEffect(() => {
+    minimapGeometry()
+    state.document.viewport.zoom
+    state.size.width
+    state.size.height
+    state.mini
+    setMinimapNavigation({ drag: undefined, bounds: undefined })
+  })
   const minimap = createMemo(() => {
     const geometry = minimapGeometry()
     const viewport = state.document.viewport
@@ -1097,11 +1134,15 @@ export default function StudioBoard(props: {
       y,
       width: Math.max(geometry.right, view.x + view.width) - x + 20,
       height: Math.max(geometry.bottom, view.y + view.height) - y + 20,
+      // Retain the map range after release too, so the viewport never jumps on pointerup.
+      ...minimapNavigation.bounds,
     }
   })
   const selectionRect = createMemo(() => {
     const box = selectionBounds()
-    state.document.viewport
+    state.document.viewport.x
+    state.document.viewport.y
+    state.document.viewport.zoom
     state.zoom
     if (!box || !graph || !board) return { left: 0, top: 0, width: 0, height: 0 }
     const point = graph.localToClient(box.x, box.y)
@@ -1109,10 +1150,104 @@ export default function StudioBoard(props: {
     return {
       left: point.x - bounds.left - 8,
       top: point.y - bounds.top - 8,
-      width: box.width * state.zoom + 16,
-      height: box.height * state.zoom + 16,
+      width: box.width * state.document.viewport.zoom + 16,
+      height: box.height * state.document.viewport.zoom + 16,
     }
   })
+  const groupFrame = createMemo(() => {
+    state.geometry
+    state.document.viewport.x
+    state.document.viewport.y
+    const zoom = state.document.viewport.zoom
+    const node = graph?.getCellById(`group:${state.selectedGroupID}`)
+    if (!node?.isNode() || !graph || !board) return { left: 0, top: 0, width: 0, height: 0 }
+    const box = node.getBBox()
+    const point = graph.localToClient(box.x, box.y)
+    const bounds = board.getBoundingClientRect()
+    return { left: point.x - bounds.left, top: point.y - bounds.top, width: box.width * zoom, height: box.height * zoom }
+  })
+  function finishGroupResize(cancelled = false) {
+    if (!groupResize || !graph) return
+    const current = groupResize
+    groupResize = undefined
+    const node = graph.getCellById(`group:${current.id}`)
+    if (!node?.isNode()) {
+      updatePanning()
+      return
+    }
+    if (cancelled || awaitingRecovery() || state.undoing || state.importing || state.pendingImport) {
+      node.position(current.bounds.x, current.bounds.y)
+      node.resize(current.bounds.width, current.bounds.height)
+    }
+    if (!cancelled && !awaitingRecovery() && !state.undoing && !state.importing && !state.pendingImport) {
+      const box = node.getBBox()
+      change(() => setState("document", "groups", (group) => group.id === current.id, "bounds", { x: box.x, y: box.y, width: box.width, height: box.height }))
+    }
+    updatePanning()
+    updateAnchor()
+  }
+  function groupDropTarget(id: string) {
+    if (!state.document.cards.some((card) => card.id === id)) return
+    const box = graph?.getCellById(id)?.getBBox()
+    if (!box) return
+    const groups = state.document.groups
+    // Existing membership survives partial overlap; entering requires the card center.
+    const owner = groups.find((group) => group.cardIDs.includes(id) && group.bounds &&
+      box.right > group.bounds.x && box.bottom > group.bounds.y &&
+      box.x < group.bounds.x + group.bounds.width && box.y < group.bounds.y + group.bounds.height)
+    return owner?.id ?? groups.flatMap((group) => {
+      const bounds = group.bounds
+      if (!bounds || box.center.x < bounds.x || box.center.y < bounds.y ||
+        box.center.x > bounds.x + bounds.width || box.center.y > bounds.y + bounds.height) return []
+      return [{ id: group.id, area: bounds.width * bounds.height }]
+    }).sort((a, b) => a.area - b.area)[0]?.id
+  }
+  function previewGroupDrop(ids: string[]) {
+    setState("dropGroupIDs", [...new Set(ids.flatMap((id) => {
+      const target = groupDropTarget(id)
+      return target && !state.document.groups.find((group) => group.id === target)?.cardIDs.includes(id) ? [target] : []
+    }))])
+  }
+  function updateGroupMembership(ids: string[]) {
+    const targets = new Map(ids.map((id) => [id, groupDropTarget(id)] as const))
+    setState("document", "groups", (groups) => groups.map((group) => {
+      const incoming = Array.from(targets).flatMap((entry) => entry[1] === group.id && !group.cardIDs.includes(entry[0]) ? [entry[0]] : [])
+      const updated = {
+        ...group,
+        cardIDs: [...group.cardIDs.filter((id) => !targets.has(id) || targets.get(id) === group.id), ...incoming],
+      }
+      if (!group.bounds || !incoming.length) return updated
+      // Grow once on admission, preserving manually reserved space and the ability to drag out.
+      const boxes = incoming.flatMap((id) => {
+        const box = graph?.getCellById(id)?.getBBox()
+        return box ? [box] : []
+      })
+      const x = Math.min(group.bounds.x, ...boxes.map((box) => box.x - 18))
+      const y = Math.min(group.bounds.y, ...boxes.map((box) => box.y - 18))
+      return {
+        ...updated,
+        bounds: {
+          x,
+          y,
+          width: Math.max(group.bounds.x + group.bounds.width, ...boxes.map((box) => box.right + 18)) - x,
+          height: Math.max(group.bounds.y + group.bounds.height, ...boxes.map((box) => box.bottom + 18)) - y,
+        },
+      }
+    }))
+  }
+
+  function syncGroupAppearance(node: Node, id: string) {
+    const preview = state.dropGroupIDs.includes(id)
+    const active = state.selectedGroupID === id || preview
+    const color = active ? "#0a59f7" : "#777"
+    if (node.attr("label/fill") !== color) node.attr("label/fill", color)
+    if (node.attr("iconColor/floodColor") !== color) node.attr("iconColor/floodColor", color)
+    const stroke = active ? "#1e7bff" : "transparent"
+    if (node.attr("body/stroke") !== stroke) node.attr("body/stroke", stroke)
+    const fill = preview ? "#edf4ff" : "#fff"
+    if (node.attr("body/fill") !== fill) node.attr("body/fill", fill)
+    if (node.attr("body/strokeWidth") !== 1.5) node.attr("body/strokeWidth", 1.5)
+  }
   function syncGroups() {
     if (!graph) return
     groupsDirty = false
@@ -1123,16 +1258,23 @@ export default function StudioBoard(props: {
       )
       .forEach((node) => graph!.removeCell(node))
     state.document.groups.forEach((group) => {
-      if (drag?.id === `group:${group.id}`) return
-      const boxes = group.cardIDs.flatMap((id) => {
+      if (drag?.id === `group:${group.id}` || groupResize?.id === group.id) return
+      const boxes = group.bounds ? [] : group.cardIDs.flatMap((id) => {
         const cell = graph!.getCellById(id)
         return cell?.isNode() ? [cell.getBBox()] : []
       })
-      if (!boxes.length) return
-      const x = Math.min(...boxes.map((box) => box.x)) - 18
-      const y = Math.min(...boxes.map((box) => box.y)) - 18
-      const width = Math.max(...boxes.map((box) => box.right)) - x + 18
-      const height = Math.max(...boxes.map((box) => box.bottom)) - y + 18
+      const bounds = group.bounds ?? (boxes.length ? {
+        x: Math.min(...boxes.map((box) => box.x)) - 18,
+        y: Math.min(...boxes.map((box) => box.y)) - 18,
+        width: Math.max(...boxes.map((box) => box.right)) - Math.min(...boxes.map((box) => box.x)) + 36,
+        height: Math.max(...boxes.map((box) => box.bottom)) - Math.min(...boxes.map((box) => box.y)) + 36,
+      } : { x: 0, y: 0, width: 320, height: 240 })
+      // Legacy groups acquire a persistent frame once, using the rendered card sizes.
+      if (!group.bounds) setState("document", "groups", (item) => item.id === group.id, "bounds", bounds)
+      const x = bounds.x
+      const y = bounds.y
+      const width = bounds.width
+      const height = bounds.height
       const cell = graph!.getCellById(`group:${group.id}`)
       const node = cell?.isNode()
         ? cell
@@ -1147,41 +1289,78 @@ export default function StudioBoard(props: {
             height,
             markup: [
               { tagName: "rect", selector: "body" },
-              { tagName: "path", selector: "groupIcon" },
+              {
+                tagName: "defs",
+                children: [{
+                  tagName: "filter",
+                  attrs: { id: `studio-board-group-icon-${group.id}`, x: 0, y: 0, width: "100%", height: "100%" },
+                  children: [
+                    { tagName: "feFlood", selector: "iconColor" },
+                    { tagName: "feComposite", attrs: { in2: "SourceAlpha", operator: "in" } },
+                  ],
+                }],
+              },
+              { tagName: "image", selector: "groupIcon" },
               { tagName: "text", selector: "label" },
             ],
             attrs: {
               body: { fill: "#fff", stroke: "transparent", rx: 6, ry: 6 },
               groupIcon: {
-                d: "M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3",
-                fill: "none",
-                stroke: "#2f6bff",
-                strokeWidth: 1.7,
-                transform: "translate(0 -22) scale(0.5833)",
+                xlinkHref: "/studio/board-group-title.svg",
+                x: 4,
+                y: -22,
+                width: 14,
+                height: 14,
+                filter: `url(#studio-board-group-icon-${group.id})`,
               },
-              label: { text: group.title, fill: "#2f6bff", fontSize: 12, refX: 18, refY: -12, textAnchor: "start" },
+              iconColor: { floodColor: "#777" },
+              label: {
+                text: group.title,
+                fill: "#777",
+                fontSize: 14,
+                fontWeight: 400,
+                fontFamily: '"HarmonyOS Sans SC", "PingFang SC", sans-serif',
+                refX: 22,
+                refY: -15,
+                textAnchor: "start",
+                textVerticalAnchor: "middle",
+              },
             },
           })
       if (node.position().x !== x || node.position().y !== y) node.position(x, y)
       if (node.size().width !== width || node.size().height !== height) node.resize(width, height)
       if (node.attr("label/text") !== group.title) node.attr("label/text", group.title)
-      const stroke = state.selectedGroupID === group.id ? "#1e7bff" : "transparent"
-      if (node.attr("body/stroke") !== stroke) node.attr("body/stroke", stroke)
-      if (node.attr("body/strokeWidth") !== 1.5) node.attr("body/strokeWidth", 1.5)
+      syncGroupAppearance(node, group.id)
     })
   }
+  // Selection styling must refresh even while group geometry is held by a drag.
   createEffect(() => {
     state.selectedGroupID
+    state.dropGroupIDs.join()
+    state.document.groups.forEach((group) => {
+      const node = graph?.getCellById(`group:${group.id}`)
+      if (node?.isNode()) syncGroupAppearance(node, group.id)
+    })
+  })
+  createEffect(() => {
     state.document.groups.forEach((group) => {
       group.id
       group.title
       group.cardIDs.join()
+      group.bounds?.x
+      group.bounds?.y
+      group.bounds?.width
+      group.bounds?.height
     })
     groupsDirty = true
     updateAnchor()
   })
   function groupSelection() {
     if (awaitingRecovery() || state.selectedIDs.length < 2) return
+    if (state.document.groups.length >= BOARD_CARD_LIMIT) {
+      notify("画布最多支持 500 个编组")
+      return
+    }
     change(() => {
       const id = crypto.randomUUID()
       setState("document", "groups", (groups) => [
@@ -1189,8 +1368,7 @@ export default function StudioBoard(props: {
           .map((group) => ({
             ...group,
             cardIDs: group.cardIDs.filter((member) => !state.selectedIDs.includes(member)),
-          }))
-          .filter((group) => group.cardIDs.length),
+          })),
         { id, title: `编组 ${groups.length + 1}`, cardIDs: [...state.selectedIDs] },
       ])
       setState("selectedGroupID", id)
@@ -1199,6 +1377,7 @@ export default function StudioBoard(props: {
   }
   function ungroup() {
     if (awaitingRecovery()) return
+    finishGroupResize(true)
     change(() => {
       setState("document", "groups", (groups) => groups.filter((group) => group.id !== state.selectedGroupID))
       setState("selectedGroupID", "")
@@ -1212,7 +1391,8 @@ export default function StudioBoard(props: {
     const cards = state.document.cards
       .filter((card) => state.selectedIDs.includes(card.id))
       .sort((a, b) => (direction === "horizontal" ? a.position.x - b.position.x : a.position.y - b.position.y))
-    change(() =>
+    if (!cards.length) return
+    change(() => {
       cards.forEach((card, index) => {
         const offset = cards
           .slice(0, index)
@@ -1226,8 +1406,8 @@ export default function StudioBoard(props: {
           )
         editCard(card.id, {
           position: {
-            x: box.x + (direction === "horizontal" ? offset : 0),
-            y: box.y + (direction === "vertical" ? offset : 0),
+            x: box.x + (state.selectedGroupID ? 18 : 0) + (direction === "horizontal" ? offset : 0),
+            y: box.y + (state.selectedGroupID ? 18 : 0) + (direction === "vertical" ? offset : 0),
           },
         })
         const node = graph?.getCellById(card.id)
@@ -1235,14 +1415,29 @@ export default function StudioBoard(props: {
           const position = state.document.cards.find((item) => item.id === card.id)!.position
           node.position(position.x, position.y)
         }
-      }),
-    )
+      })
+      if (state.selectedGroupID) {
+        const boxes = cards.flatMap((card) => {
+          const node = graph?.getCellById(card.id)
+          return node?.isNode() ? [node.getBBox()] : []
+        })
+        if (!boxes.length) return
+        const x = Math.min(...boxes.map((item) => item.x)) - 18
+        const y = Math.min(...boxes.map((item) => item.y)) - 18
+        setState("document", "groups", (group) => group.id === state.selectedGroupID, "bounds", {
+          x,
+          y,
+          width: Math.max(...boxes.map((item) => item.right)) - x + 18,
+          height: Math.max(...boxes.map((item) => item.bottom)) - y + 18,
+        })
+      }
+    })
     syncGroups()
     setState("layoutMenu", false)
     changeZoom("fit")
   }
   function copySelection() {
-    if (!state.selectedIDs.length) return
+    if (!state.selectedIDs.length && !state.selectedGroupID) return
     if (
       state.document.cards.some(
         (card) =>
@@ -1272,9 +1467,9 @@ export default function StudioBoard(props: {
           }
         : card
     })
-    clipboard = { document, ids: [...state.selectedIDs], count: 0 }
+    clipboard = { document, ids: [...state.selectedIDs], groupIDs: state.selectedGroupID ? [state.selectedGroupID] : [], count: 0 }
     setState("context", undefined)
-    notify(`已复制 ${state.selectedIDs.length} 个节点`)
+    notify(state.selectedGroupID ? "已复制编组" : `已复制 ${state.selectedIDs.length} 个节点`)
   }
   function paste(point?: { x: number; y: number }) {
     if (!clipboard || awaitingRecovery() || state.undoing || state.importing || state.pendingImport) return
@@ -1284,14 +1479,21 @@ export default function StudioBoard(props: {
     }
     clipboard.count++
     const cards = clipboard.document.cards.filter((card) => clipboard!.ids.includes(card.id))
+    const frames = clipboard.document.groups.filter((group) => clipboard!.groupIDs.includes(group.id) || (group.cardIDs.length > 0 && group.cardIDs.every((id) => clipboard!.ids.includes(id)))).flatMap((group) => group.bounds ? [group.bounds] : [])
     const content = copyBoardCards(
       clipboard.document,
       clipboard.ids,
       point ?? {
-        x: Math.min(...cards.map((card) => card.position.x)) + clipboard.count * 40,
-        y: Math.min(...cards.map((card) => card.position.y)) + clipboard.count * 40,
+        x: Math.min(...cards.map((card) => card.position.x), ...frames.map((frame) => frame.x)) + clipboard.count * 40,
+        y: Math.min(...cards.map((card) => card.position.y), ...frames.map((frame) => frame.y)) + clipboard.count * 40,
       },
+      undefined,
+      clipboard.groupIDs,
     )
+    if (state.document.groups.length + content.groups.length > BOARD_CARD_LIMIT) {
+      notify("画布最多支持 500 个编组")
+      return
+    }
     change(() => {
       setState("document", "cards", (cards) => [...cards, ...content.cards])
       setState("document", "draftEdges", (edges) => [...edges, ...content.edges])
@@ -1302,11 +1504,14 @@ export default function StudioBoard(props: {
       "selectedIDs",
       content.cards.map((card) => card.id),
     )
+    if (clipboard.groupIDs.length && content.groups.length === 1) setState("selectedGroupID", content.groups[0].id)
     setState("context", undefined)
-    notify(`已粘贴 ${content.cards.length} 个节点`)
+    notify(!content.cards.length && content.groups.length ? "已粘贴编组" : `已粘贴 ${content.cards.length} 个节点`)
   }
   function deleteSelection() {
     if (awaitingRecovery() || state.undoing || state.importing || state.pendingImport) return
+    finishGroupResize(true)
+    const groupID = state.selectedGroupID
     const cards = state.document.cards.filter((card) => state.selectedIDs.includes(card.id))
     if (
       cards.some(
@@ -1321,12 +1526,18 @@ export default function StudioBoard(props: {
       notify("请先确认活动任务结束")
       return
     }
-    change(() => cards.forEach((card) => removeCard(card.id, false)))
+    change(() => {
+      cards.forEach((card) => removeCard(card.id, false))
+      if (groupID) setState("document", "groups", (groups) => groups.filter((group) => group.id !== groupID))
+    })
+    select("")
+    syncGroups()
     setState("context", undefined)
-    notify(`已删除 ${cards.length} 个节点`)
+    notify(groupID ? "已删除编组" : `已删除 ${cards.length} 个节点`)
   }
   async function undo() {
     if (!history.length || awaitingRecovery() || state.undoing || busy()) return
+    finishGroupResize(true)
     setState("undoing", true)
     await Promise.resolve()
       .then(async () => {
@@ -1625,7 +1836,7 @@ export default function StudioBoard(props: {
         : undefined
     return fetch(source, { headers }).then((response) => {
       if (!response.ok) throw new Error("素材读取失败，请重试")
-      return response.blob()
+      return response.blob().then((blob) => boardAssetImageFile(blob, source))
     })
   }
   // Preserve order and fail the whole preparation rather than silently changing generation inputs.
@@ -1671,6 +1882,19 @@ export default function StudioBoard(props: {
         ...(cardSizes.get(card.id) ?? { width: WIDTH, height: HEIGHT }),
       })),
     )
+  }
+  function updateMarquee() {
+    if (!selectionStart || !graph) return
+    // The origin belongs to the canvas; the other corner stays under the pointer.
+    const start = graph.localToClient(selectionStart.x, selectionStart.y)
+    if (!state.marquee && Math.hypot(selectionStart.clientX - start.x, selectionStart.clientY - start.y) < 4) return
+    const bounds = board.getBoundingClientRect()
+    setState("marquee", {
+      x: Math.min(start.x, selectionStart.clientX) - bounds.left,
+      y: Math.min(start.y, selectionStart.clientY) - bounds.top,
+      width: Math.abs(selectionStart.clientX - start.x),
+      height: Math.abs(selectionStart.clientY - start.y),
+    })
   }
   function updateAnchor() {
     cancelAnimationFrame(frame)
@@ -1759,6 +1983,7 @@ export default function StudioBoard(props: {
     dropdown.style.visibility = "visible"
   }
   function select(id: string, multiple = false) {
+    setState("dropGroupIDs", [])
     setState("selectedGroupID", "")
     setState("layoutMenu", false)
     setState("context", undefined)
@@ -1878,6 +2103,8 @@ export default function StudioBoard(props: {
     })
   })
   function changeTool(tool: "select" | "pan") {
+    setState("dropGroupIDs", [])
+    finishGroupResize(true)
     document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }))
     closeMenu()
     setState("toolMenu", false)
@@ -2059,10 +2286,8 @@ export default function StudioBoard(props: {
       ),
     )!
     const card = newBoardCard(crypto.randomUUID(), kind, point)
-    if (kind === "video") card.draft.settings.videoInputMode = "first-last-frame"
+    card.draft.settings = recentSettings.read(kind, !!props.demo || (studioPermissionState.status === "ready" && studioPermissionState.seedream))
     card.title = `${kind === "image" ? "图片" : "视频"} ${String(state.document.cards.filter((item) => item.kind === kind).length + 1).padStart(2, "0")}`
-    if (kind === "image" && !props.demo && studioPermissionState.status === "ready")
-      card.draft.settings.styleModel = defaultStudioStyleModel(studioPermissionState.seedream)
     setState("document", "cards", (cards) => [...cards, card])
     mountCard(card)
     graph.getCellById(card.id)?.toFront()
@@ -2131,8 +2356,7 @@ export default function StudioBoard(props: {
       setState("document", "removedCardIDs", (ids) => [...new Set([...ids, id])])
     setState("document", "groups", (groups) =>
       groups
-        .map((group) => ({ ...group, cardIDs: group.cardIDs.filter((member) => member !== id) }))
-        .filter((group) => group.cardIDs.length),
+        .map((group) => ({ ...group, cardIDs: group.cardIDs.filter((member) => member !== id) })),
     )
     if (state.document.canvasCover?.cardID === id) setState("document", "canvasCover", undefined)
     if (state.resultsCardID === id) setState("resultsCardID", "")
@@ -2228,7 +2452,7 @@ export default function StudioBoard(props: {
                   card={value()}
                   results={state.results}
                   operation={operations.state[id]}
-                  selected={state.selectedIDs.includes(id)}
+                  selected={!state.selectedGroupID && state.selectedIDs.includes(id)}
                   locked={locked(value())}
                   editingBlocked={editingBlocked(value())}
                   historyCover={historyCover(value())}
@@ -2563,7 +2787,7 @@ export default function StudioBoard(props: {
     void enqueueWrite(async () => {
       if (disposed) return
       await changingTitle
-      if (awaitingRecovery() || props.demo || (!state.sessionID && !state.document.cards.length)) {
+      if (awaitingRecovery() || props.demo || (!state.sessionID && !state.document.cards.length && !state.document.groups.length)) {
         if (!props.demo && !state.sessionID && !awaitingRecovery()) localStorage.removeItem(backupKey())
         await action()
         return
@@ -2821,6 +3045,8 @@ export default function StudioBoard(props: {
     await request<StudioGenerationResult>("/studio/generations", "POST", body)
       .then(async (result) => {
         accepted = true
+        if (body.capability === "image.generate" || body.capability === "video.generate")
+          recentSettings.write(body.capability === "image.generate" ? "image" : "video", submission.snapshot.settings)
         if (disposed || pending.get(cardID)?.board.submissionID !== submission.submissionID) return
         await request(`/studio/sessions/${encodeURIComponent(body.sessionID)}/board`).then(
           (value) =>
@@ -3367,7 +3593,10 @@ export default function StudioBoard(props: {
     // World geometry changes independently of viewport transforms. Pan and zoom
     // only move screen anchors; they must not scan or rewrite all group nodes.
     const geometryChanged = ({ node }: { node: Node }) => {
-      if (node.getData()?.boardGroup) return
+      if (node.getData()?.boardGroup) {
+        setState("geometry", (value) => value + 1)
+        return
+      }
       geometryDirty = true
       groupsDirty = true
       updateAnchor()
@@ -3393,6 +3622,7 @@ export default function StudioBoard(props: {
         select(node.id)
       if (awaitingRecovery() || state.importing || state.pendingImport || state.outpaint?.cardID === node.id) return
       drag = {
+        before: boardDocumentSnapshot(state.document),
         id: node.id,
         x: e.clientX,
         y: e.clientY,
@@ -3450,12 +3680,42 @@ export default function StudioBoard(props: {
       openContext(e.clientX, e.clientY, true)
     })
     const endDrag = () => {
+      setState("dropGroupIDs", [])
       setState("draggingCard", false)
       setState("guides", { x: undefined, y: undefined })
     }
+    const snapMove = (positions: { id: string; x: number; y: number }[], delta: { x: number; y: number }) => {
+      const targets = graph!.getNodes().filter((node) =>
+        !node.getData()?.boardGroup && !positions.some((item) => item.id === node.id),
+      )
+      const matches = positions.flatMap((item) => targets.map((node) => ({
+        x: node.position().x,
+        y: node.position().y,
+        dx: node.position().x - item.x - delta.x,
+        dy: node.position().y - item.y - delta.y,
+      })))
+      const x = matches.filter((item) => Math.abs(item.dx) < 6 / graph!.zoom())
+        .sort((a, b) => Math.abs(a.dx) - Math.abs(b.dx))[0]
+      const y = matches.filter((item) => Math.abs(item.dy) < 6 / graph!.zoom())
+        .sort((a, b) => Math.abs(a.dy) - Math.abs(b.dy))[0]
+      const point = graph!.localToClient(x?.x ?? 0, y?.y ?? 0)
+      const bounds = board.getBoundingClientRect()
+      setState("guides", {
+        x: x ? point.x - bounds.left : undefined,
+        y: y ? point.y - bounds.top : undefined,
+      })
+      return { x: delta.x + (x?.dx ?? 0), y: delta.y + (y?.dy ?? 0) }
+    }
     graph.on("node:moving", ({ node }) => {
       setState("draggingCard", true)
-      if (!drag || drag.id !== node.id) return
+      if (!drag) {
+        const position = node.position()
+        const delta = snapMove([{ id: node.id, ...position }], { x: 0, y: 0 })
+        node.position(position.x + delta.x, position.y + delta.y)
+        if (!node.getData()?.boardGroup) previewGroupDrop([node.id])
+        return
+      }
+      if (drag.id !== node.id) return
       const position = node.position()
       drag.positions
         .filter((item) => item.id !== node.id)
@@ -3464,29 +3724,34 @@ export default function StudioBoard(props: {
           if (member?.isNode())
             member.position(item.x + position.x - drag!.origin.x, item.y + position.y - drag!.origin.y)
         })
+      if (!node.getData()?.boardGroup) previewGroupDrop(drag.positions.map((item) => item.id))
       updateAnchor()
     })
     graph.on("node:moved", ({ node }) => {
       if (!drag) {
-        editCard(node.id, { position: node.position() })
+        change(() => {
+          editCard(node.id, { position: node.position() })
+          updateGroupMembership([node.id])
+        })
         endDrag()
         updateAnchor()
         return
       }
       if (drag.id !== node.id) return
-      const positions = drag.positions
+      const current = drag
       drag = undefined
-      batch(() =>
-        positions.forEach((item) => {
+      batch(() => {
+        current.positions.forEach((item) => {
           const member = graph!.getCellById(item.id)
           if (member?.isNode()) editCard(item.id, { position: member.position() })
-        }),
-      )
-      const before = boardDocumentSnapshot(state.document)
-      before.cards = before.cards.map((card) => {
-        const position = positions.find((item) => item.id === card.id)
-        return position ? { ...card, position: { x: position.x, y: position.y } } : card
+        })
+        if (node.getData()?.boardGroup) {
+          const box = node.getBBox()
+          setState("document", "groups", (group) => `group:${group.id}` === node.id, "bounds", { x: box.x, y: box.y, width: box.width, height: box.height })
+        }
+        if (!node.getData()?.boardGroup) updateGroupMembership(current.positions.map((item) => item.id))
       })
+      const before = current.before
       remember(before)
       suppressClick = true
       setTimeout(() => {
@@ -3496,6 +3761,7 @@ export default function StudioBoard(props: {
       updateAnchor()
     })
     const viewport = () => {
+      if (state.marquee) updateMarquee()
       closeMenu()
       setState("context", undefined)
       if (!awaitingRecovery())
@@ -3532,6 +3798,10 @@ export default function StudioBoard(props: {
     graph.on("edge:mouseenter", ({ edge }) => flow(edge))
     graph.on("edge:mouseleave", () => stopFlow())
     const wheel = (event: WheelEvent) => {
+      if (minimapNavigation.drag) {
+        event.preventDefault()
+        return
+      }
       if (
         awaitingRecovery() ||
         state.exiting ||
@@ -3545,7 +3815,7 @@ export default function StudioBoard(props: {
       const zooming = event.ctrlKey || event.metaKey
       if (zooming ? Math.abs(event.deltaY) < 0.1 : event.deltaX === 0 && event.deltaY === 0) return
       event.preventDefault()
-      if (gesture) return
+      if (gesture || groupResize) return
       if (zooming) event.stopPropagation()
       closeMenu()
       setState("zoomMenu", false)
@@ -3587,6 +3857,7 @@ export default function StudioBoard(props: {
       event.preventDefault()
       if (
         awaitingRecovery() ||
+        !!groupResize ||
         state.exiting ||
         state.fullscreenMedia ||
         state.assetsOpen ||
@@ -3630,6 +3901,21 @@ export default function StudioBoard(props: {
       setState("menuTab", "")
     }
     const down = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest(".studio-board-minimap")) return
+      const handle = event.target instanceof Element ? event.target.closest<HTMLElement>(".studio-board-group-resize-handle") : undefined
+      if (handle) {
+        if (event.button !== 0 || panning() || awaitingRecovery() || state.exiting || state.fullscreenMedia || state.assetsOpen || state.undoing || state.importing || state.pendingImport || !graph) return
+        const node = graph.getCellById(`group:${state.selectedGroupID}`)
+        if (!node?.isNode()) return
+        const point = graph.clientToLocal(event.clientX, event.clientY)
+        const box = node.getBBox()
+        groupResize = { id: state.selectedGroupID, handle: handle.dataset.handle!, x: point.x, y: point.y, bounds: { x: box.x, y: box.y, width: box.width, height: box.height } }
+        graph.disablePanning()
+        board.focus({ preventScroll: true })
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       if (state.fullscreenMedia || board.querySelector(".studio-video-player.fullscreen")) return
       dismissDropdown(event)
       if (!(event.target instanceof Element) || !event.target.closest(".studio-board-selection-tools"))
@@ -3676,34 +3962,55 @@ export default function StudioBoard(props: {
       }
       if (panning() || event.button !== 0 || awaitingRecovery() || event.target.closest(".x6-node, .x6-edge")) return
       graph?.disablePanning()
-      const bounds = board.getBoundingClientRect()
+      const point = graph!.clientToLocal(event.clientX, event.clientY)
       selectionStart = {
-        x: event.clientX - bounds.left,
-        y: event.clientY - bounds.top,
+        x: point.x,
+        y: point.y,
+        clientX: event.clientX,
+        clientY: event.clientY,
         selectedIDs: event.shiftKey || event.ctrlKey || event.metaKey ? [...state.selectedIDs] : [],
       }
     }
     const move = (event: PointerEvent) => {
+      if (groupResize && graph) {
+        const node = graph.getCellById(`group:${groupResize.id}`)
+        if (!node?.isNode()) return
+        const point = graph.clientToLocal(event.clientX, event.clientY)
+        const bounds = groupResize.bounds
+        const left = groupResize.handle.includes("w") ? Math.min(bounds.x + bounds.width - 64, bounds.x + point.x - groupResize.x) : bounds.x
+        const top = groupResize.handle.includes("n") ? Math.min(bounds.y + bounds.height - 64, bounds.y + point.y - groupResize.y) : bounds.y
+        const right = groupResize.handle.includes("e") ? Math.max(bounds.x + 64, bounds.x + bounds.width + point.x - groupResize.x) : bounds.x + bounds.width
+        const bottom = groupResize.handle.includes("s") ? Math.max(bounds.y + 64, bounds.y + bounds.height + point.y - groupResize.y) : bounds.y + bounds.height
+        node.position(left, top)
+        node.resize(right - left, bottom - top)
+        updateAnchor()
+        return
+      }
       if (drag && graph) {
         if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return
         drag.moved = true
         setState("draggingCard", true)
         closeMenu()
         const current = drag
+        const delta = snapMove(current.positions, {
+          x: (event.clientX - current.x) / graph.zoom(),
+          y: (event.clientY - current.y) / graph.zoom(),
+        })
         current.positions.forEach((item) => {
           const node = graph!.getCellById(item.id)
           if (node?.isNode())
             node.position(
-              item.x + (event.clientX - current.x) / graph!.zoom(),
-              item.y + (event.clientY - current.y) / graph!.zoom(),
+              item.x + delta.x,
+              item.y + delta.y,
             )
         })
         const node = graph.getCellById(current.id)
         if (node?.isNode() && node.getData()?.boardGroup)
           node.position(
-            current.origin.x + (event.clientX - current.x) / graph.zoom(),
-            current.origin.y + (event.clientY - current.y) / graph.zoom(),
+            current.origin.x + delta.x,
+            current.origin.y + delta.y,
           )
+        if (!node?.getData()?.boardGroup) previewGroupDrop(current.positions.map((item) => item.id))
         updateAnchor()
         return
       }
@@ -3744,18 +4051,15 @@ export default function StudioBoard(props: {
         return
       }
       if (!selectionStart) return
-      const bounds = board.getBoundingClientRect()
-      const x = event.clientX - bounds.left
-      const y = event.clientY - bounds.top
-      if (!state.marquee && Math.hypot(x - selectionStart.x, y - selectionStart.y) < 4) return
-      setState("marquee", {
-        x: Math.min(selectionStart.x, x),
-        y: Math.min(selectionStart.y, y),
-        width: Math.abs(x - selectionStart.x),
-        height: Math.abs(y - selectionStart.y),
-      })
+      selectionStart.clientX = event.clientX
+      selectionStart.clientY = event.clientY
+      updateMarquee()
     }
     const up = (event: PointerEvent) => {
+      if (groupResize) {
+        finishGroupResize()
+        return
+      }
       if (drag && graph) {
         const current = drag
         if (current.moved) {
@@ -3838,7 +4142,8 @@ export default function StudioBoard(props: {
       if (!selectionStart) return
       const rect = state.marquee
       const bounds = board.getBoundingClientRect()
-      if (rect)
+      if (rect) {
+        setState("selectedGroupID", "")
         setState("selectedIDs", [
           ...new Set([
             ...selectionStart.selectedIDs,
@@ -3857,12 +4162,14 @@ export default function StudioBoard(props: {
               .map((node) => node.id),
           ]),
         ])
+      }
       selectionStart = undefined
       graph?.enablePanning()
       setTimeout(() => setState("marquee", undefined), 0)
       updateAnchor()
     }
     const cancel = () => {
+      finishGroupResize(true)
       gesture = undefined
       if (linking?.edge) graph?.removeCell(linking.edge)
       linking = undefined
@@ -3910,6 +4217,7 @@ export default function StudioBoard(props: {
     if (!props.demo || initialCard) void initialize()
     board.focus({ preventScroll: true })
     onCleanup(() => {
+      finishGroupResize(true)
       disposed = true
       stopFlow()
       observer.disconnect()
@@ -3964,7 +4272,7 @@ export default function StudioBoard(props: {
       !props.demo &&
       state.ready &&
       !awaitingRecovery() &&
-      (state.sessionID || state.document.cards.length > 0) &&
+      (state.sessionID || state.document.cards.length > 0 || state.document.groups.length > 0) &&
       dirty() &&
       !state.saveError &&
       !state.saving &&
@@ -4142,6 +4450,21 @@ export default function StudioBoard(props: {
       }}
     >
       <div ref={canvas} class="studio-board-graph" />
+      <Show when={state.selectedGroupID && !panning() && !awaitingRecovery()}>
+        <div
+          class="studio-board-group-resize"
+          style={{ left: `${groupFrame().left}px`, top: `${groupFrame().top}px`, width: `${groupFrame().width}px`, height: `${groupFrame().height}px` }}
+        >
+          <For each={[
+            { handle: "nw", label: "左上角" }, { handle: "ne", label: "右上角" },
+            { handle: "sw", label: "左下角" }, { handle: "se", label: "右下角" },
+            { handle: "n", label: "上边界" }, { handle: "e", label: "右边界" },
+            { handle: "s", label: "下边界" }, { handle: "w", label: "左边界" },
+          ]}>
+            {(item) => <button type="button" class="studio-board-group-resize-handle" data-handle={item.handle} aria-label={`调整编组${item.label}`} />}
+          </For>
+        </div>
+      </Show>
       <Show when={state.selectedIDs.length > 1 && !state.selectedGroupID}>
         <div
           class="studio-board-selection-box"
@@ -4171,8 +4494,8 @@ export default function StudioBoard(props: {
           <span role="separator" />
           <button
             type="button"
-            disabled={awaitingRecovery()}
             aria-haspopup="menu"
+            disabled={awaitingRecovery() || state.selectedIDs.length === 0}
             aria-expanded={state.layoutMenu}
             onClick={() => {
               setState("layoutMenu", (value) => !value)
@@ -4193,11 +4516,11 @@ export default function StudioBoard(props: {
               onKeyDown={(event) => menuKeydown(event, event.currentTarget, () => setState("layoutMenu", false))}
             >
               <button type="button" role="menuitem" onClick={() => arrange("horizontal")}>
-                <StudioBoardIcon name="horizontal" size={13} />
+                <img src="/studio/board-arrange-horizontal.svg" width={20} height={20} alt="" draggable={false} />
                 水平排列
               </button>
               <button type="button" role="menuitem" onClick={() => arrange("vertical")}>
-                <StudioBoardIcon name="vertical" size={13} />
+                <img src="/studio/board-arrange-vertical.svg" width={20} height={20} alt="" draggable={false} />
                 垂直排列
               </button>
             </div>
@@ -4260,7 +4583,7 @@ export default function StudioBoard(props: {
           >
             <For
               each={[
-                { label: "复制", shortcut: `${modifier}C`, disabled: !state.selectedIDs.length, action: copySelection },
+                { label: "复制", shortcut: `${modifier}C`, disabled: !state.selectedIDs.length && !state.selectedGroupID, action: copySelection },
                 {
                   label: "粘贴",
                   shortcut: `${modifier}V`,
@@ -4294,7 +4617,7 @@ export default function StudioBoard(props: {
                 {
                   label: "删除",
                   shortcut: "⌫",
-                  disabled: !state.selectedIDs.length || state.undoing,
+                  disabled: (!state.selectedIDs.length && !state.selectedGroupID) || state.undoing,
                   action: deleteSelection,
                 },
               ]}
@@ -4490,7 +4813,7 @@ export default function StudioBoard(props: {
         onImage={() => addCard()}
         onVideo={() => addCard("video")}
       />
-      <Show when={!state.initializing && !state.loading && !state.error && !state.document.cards.length}>
+      <Show when={!state.initializing && !state.loading && !state.error && !state.document.cards.length && !state.document.groups.length}>
         <div class="studio-board-empty">
           <img src="/studio/board-empty-create.svg" width={24} height={24} alt="" draggable={false} />
           <span>双击画布开启创作</span>
@@ -4631,6 +4954,7 @@ export default function StudioBoard(props: {
         {(video) => (
           <StudioBoardVideo
             source={video.source}
+            settings={recentSettings.read("video", studioPermissionState.seedream)}
             anchor={state.anchor}
             hidden={state.draggingCard}
             blocked={generationBlocked(selected()) || !!state.saveError}
@@ -4810,10 +5134,7 @@ export default function StudioBoard(props: {
               {(item) => (
                 <StudioBoardResults
                   card={item()}
-                  cards={state.document.cards}
                   results={state.results}
-                  inspectGenerationID={state.inspectGenerationID}
-                  suppressedFailureIDs={state.suppressedFailureIDs}
                   blocked={awaitingRecovery()}
                   anchor={state.resultsAnchor}
                   onAdd={(refs) => addResults(item(), refs)}
@@ -5043,16 +5364,17 @@ export default function StudioBoard(props: {
               ))}
             </div>
           </Show>
-          <button
-            type="button"
-            class="studio-board-zoom-map"
-            aria-label="小地图"
-            title="小地图"
-            aria-pressed={state.mini}
-            onClick={() => setState("mini", (value) => !value)}
-          >
-            <img src="/studio/board-zoom-map.svg" alt="" draggable={false} />
-          </button>
+          <Tooltip value="小地图" placement="top-start" gutter={8} contentClass="studio-board-history-tooltip">
+            <button
+              type="button"
+              class="studio-board-zoom-map"
+              aria-label="小地图"
+              aria-pressed={state.mini}
+              onClick={() => setState("mini", (value) => !value)}
+            >
+              <img src="/studio/board-zoom-map.svg" alt="" draggable={false} />
+            </button>
+          </Tooltip>
           <div class="studio-board-zoom-controls" role="group" aria-label="画布缩放">
             <button
               type="button"
@@ -5096,17 +5418,85 @@ export default function StudioBoard(props: {
           </div>
         </div>
         <Show when={state.mini}>
-          <div class="studio-board-minimap" aria-label="画布小地图">
-            <svg viewBox={`${minimap().x} ${minimap().y} ${minimap().width} ${minimap().height}`} aria-hidden="true">
+          <div
+            class="studio-board-minimap"
+            aria-label="画布小地图"
+            onPointerDown={(event) => event.stopPropagation()}
+            onDblClick={(event) => event.stopPropagation()}
+          >
+            <svg
+              viewBox={`${minimap().x} ${minimap().y} ${minimap().width} ${minimap().height}`}
+              aria-hidden="true"
+              onPointerDown={(event) => {
+                if (minimapNavigation.drag) return
+                setMinimapNavigation("suppressClick", false)
+                if (event.button !== 0 || minimapBlocked() || !graph) return
+                if (!(event.target instanceof Element) || !event.target.closest(".studio-board-minimap-viewport")) return
+                const matrix = event.currentTarget.getScreenCTM()
+                if (!matrix) return
+                event.preventDefault()
+                event.currentTarget.setPointerCapture(event.pointerId)
+                setMinimapNavigation({
+                  bounds: { x: minimap().x, y: minimap().y, width: minimap().width, height: minimap().height },
+                  drag: {
+                    pointer: event.pointerId,
+                    matrix: matrix.inverse(),
+                    clientX: event.clientX,
+                    clientY: event.clientY,
+                    x: graph.translate().tx,
+                    y: graph.translate().ty,
+                    zoom: graph.zoom(),
+                  },
+                })
+                setState("zoomMenu", false)
+              }}
+              onPointerMove={(event) => {
+                const drag = minimapNavigation.drag
+                if (!drag || drag.pointer !== event.pointerId || !graph) return
+                if (minimapBlocked()) {
+                  setMinimapNavigation({ drag: undefined, suppressClick: true })
+                  return
+                }
+                if (!minimapNavigation.suppressClick && Math.hypot(event.clientX - drag.clientX, event.clientY - drag.clientY) < 3) return
+                event.preventDefault()
+                setMinimapNavigation("suppressClick", true)
+                const start = new DOMPoint(drag.clientX, drag.clientY).matrixTransform(drag.matrix)
+                const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(drag.matrix)
+                if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
+                graph.translate(drag.x - (point.x - start.x) * drag.zoom, drag.y - (point.y - start.y) * drag.zoom)
+              }}
+              onPointerUp={(event) => {
+                if (minimapNavigation.drag?.pointer !== event.pointerId) return
+                setMinimapNavigation("drag", undefined)
+                if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+              }}
+              onPointerCancel={() => setMinimapNavigation({ drag: undefined, suppressClick: true })}
+              onLostPointerCapture={() => setMinimapNavigation("drag", undefined)}
+              onClick={(event) => {
+                event.stopPropagation()
+                if (minimapNavigation.suppressClick || event.button !== 0 || minimapBlocked() || !graph) return
+                const matrix = event.currentTarget.getScreenCTM()
+                if (!matrix) return
+                const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse())
+                if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
+                setState("zoomMenu", false)
+                graph.translate(
+                  state.size.width / 2 - point.x * graph.zoom(),
+                  state.size.height / 2 - point.y * graph.zoom(),
+                )
+              }}
+            >
               <For each={minimap().cards}>
                 {(card) => <rect x={card.x} y={card.y} width={card.width} height={card.height} rx={6} fill="#e3e6ec" />}
               </For>
               <rect
+                class="studio-board-minimap-viewport"
                 x={minimap().view.x}
                 y={minimap().view.y}
                 width={minimap().view.width}
                 height={minimap().view.height}
                 fill="none"
+                pointer-events="all"
                 stroke="#2f6bff"
                 stroke-width={1.5}
                 vector-effect="non-scaling-stroke"

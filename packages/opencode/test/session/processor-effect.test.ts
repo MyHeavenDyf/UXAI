@@ -13,6 +13,7 @@ import { ModelID, ProviderID } from "../../src/provider/schema"
 import { ModelStatus } from "../../src/model-status/manager"
 import { Session } from "@/session/session"
 import { LLM } from "../../src/session/llm"
+import { ModelRouting } from "../../src/session/model-routing"
 import { MessageV2 } from "../../src/session/message-v2"
 import { SessionProcessor } from "../../src/session/processor"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
@@ -269,6 +270,27 @@ const boot = Effect.fn("test.boot")(function* () {
   const provider = yield* Provider.Service
   return { processors, session, provider }
 })
+
+function capacityFailureEnv(reason: "threshold" | "output" | "context") {
+  const llm = Layer.succeed(
+    LLM.Service,
+    LLM.Service.of({
+      stream: () => Stream.fail(new ModelRouting.RoutingCapacityExhausted(undefined, reason, "test::test-model")),
+    }),
+  )
+  return Layer.mergeAll(
+    TestLLMServer.layer,
+    SessionProcessor.layer.pipe(
+      Layer.provide(summary),
+      Layer.provide(llm),
+      Layer.provideMerge(depsWithoutLLM),
+    ),
+  )
+}
+
+const itCapacity = testEffect(capacityFailureEnv("threshold"))
+const itCapacityOutput = testEffect(capacityFailureEnv("output"))
+const itCapacityContext = testEffect(capacityFailureEnv("context"))
 
 it.live("artifact completion callback captures successful write and edit without a page observer", () =>
   provideTmpdirServer(({ dir, llm }) => Effect.gen(function* () {
@@ -760,6 +782,33 @@ it.live("session.processor effect tests publish retry status updates", () =>
   ),
 )
 
+it.live("committed text before a retryable stream error is not replayed", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(reply().text("partial").streamError("503 Service Unavailable"))
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(streamIncompleteInput(parent, msg, chat.id, mdl))
+        const texts = MessageV2.parts(msg.id).filter((part): part is MessageV2.TextPart => part.type === "text")
+
+        expect(value).toBe("stop")
+        expect(yield* llm.calls).toBe(1)
+        expect(texts.map((part) => part.text)).toEqual(["partial"])
+        expect(handle.message.error).toBeDefined()
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
 it.live("session.processor effect tests estimate context when provider usage is missing", () =>
   provideTmpdirServer(
     ({ dir, llm }) =>
@@ -1082,6 +1131,72 @@ it.live("session.processor effect tests mark pending tools as aborted on cleanup
           expect(call.state.error).toBe("Tool execution aborted")
           expect(call.state.metadata?.interrupted).toBe(true)
           expect(call.state.time.end).toBeDefined()
+        }
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
+it.live("session.processor effect tests mark running tools with unknown results", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+
+        yield* llm.tool("write", { filePath: path.join(dir, "report.md") })
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "write then keep running")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const run = yield* handle
+          .process({
+            user: {
+              id: parent.id,
+              sessionID: chat.id,
+              role: "user",
+              time: parent.time,
+              agent: parent.agent,
+              model: { providerID: ref.providerID, modelID: ref.modelID },
+            } satisfies MessageV2.User,
+            sessionID: chat.id,
+            model: mdl,
+            agent: agent(),
+            system: [],
+            messages: [{ role: "user", content: "write then keep running" }],
+            tools: {
+              write: tool({
+                inputSchema: jsonSchema<{ filePath: string }>({
+                  type: "object",
+                  properties: { filePath: { type: "string" } },
+                  required: ["filePath"],
+                }),
+                execute: () => new Promise(() => {}),
+              }),
+            },
+          })
+          .pipe(Effect.forkChild)
+
+        yield* Effect.promise(async () => {
+          const end = Date.now() + 2_000
+          while (Date.now() < end) {
+            const part = MessageV2.parts(msg.id).find((item) => item.type === "tool")
+            if (part?.type === "tool" && part.state.status === "running") return
+            await Bun.sleep(10)
+          }
+          throw new Error("timed out waiting for running tool")
+        })
+        yield* Fiber.interrupt(run)
+        const exit = yield* Fiber.await(run)
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+
+        const call = MessageV2.parts(msg.id).find((part): part is MessageV2.ToolPart => part.type === "tool")
+        expect(call?.state.status).toBe("error")
+        if (call?.state.status === "error") {
+          expect(call.state.metadata?.interrupted).toBe(true)
+          expect(call.state.metadata?.resultUnknown).toBe(true)
         }
       }),
     { git: true, config: (url) => providerCfg(url) },
@@ -1720,16 +1835,12 @@ it.live("stream incomplete before first content retries and recovers without dup
   30_000,
 )
 
-it.live("stream incomplete retry budget stops after two retries and reports exhaustion", () =>
+it.live("stream incomplete retry budget stops after one retry and reports exhaustion", () =>
   provideTmpdirServer(
     ({ dir, llm }) =>
       Effect.gen(function* () {
         const { processors, session, provider } = yield* boot()
-        yield* llm.push(
-          raw({ head: [incompleteRole] }),
-          raw({ head: [incompleteRole] }),
-          raw({ head: [incompleteRole] }),
-        )
+        yield* llm.push(raw({ head: [incompleteRole] }), raw({ head: [incompleteRole] }))
 
         const chat = yield* session.create({})
         const parent = yield* user(chat.id, "hi")
@@ -1742,7 +1853,7 @@ it.live("stream incomplete retry budget stops after two retries and reports exha
         const line = yield* findStreamIncompleteLog(chat.id)
 
         expect(value).toBe("stop")
-        expect(yield* llm.calls).toBe(3)
+        expect(yield* llm.calls).toBe(2)
         expect(handle.message.error?.name).toBe("StreamIncompleteError")
         expect(line).toContain("retrying=false")
         expect(line).toContain("recoveryResult=exhausted")
@@ -2160,4 +2271,156 @@ itCompaction.live("automatic compaction early stop without a final finish is not
     { git: true, config: (url) => providerCfg(url) },
   ),
   30_000,
+)
+
+itCapacity.live("routing capacity failures enter compaction when history can shrink", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "continue")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        const base = yield* provider.getModel(ref.providerID, ref.modelID)
+        const mdl = { ...base, limit: { context: 1_000, output: 100 } }
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process({
+          user: {
+            id: parent.id,
+            sessionID: chat.id,
+            role: "user",
+            time: parent.time,
+            agent: parent.agent,
+            model: { providerID: ref.providerID, modelID: ref.modelID },
+          } satisfies MessageV2.User,
+          sessionID: chat.id,
+          model: mdl,
+          agent: agent(),
+          system: [],
+          messages: [{ role: "user", content: "continue" }],
+          tools: {},
+        })
+
+        expect(value).toBe("compact")
+        expect(handle.message.error).toBeUndefined()
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
+itCapacityContext.live("context capacity shortage still enters automatic compaction", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "continue")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        const base = yield* provider.getModel(ref.providerID, ref.modelID)
+        const mdl = { ...base, limit: { context: 1_000, output: 100 } }
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+        const value = yield* handle.process({
+          user: {
+            id: parent.id,
+            sessionID: chat.id,
+            role: "user",
+            time: parent.time,
+            agent: parent.agent,
+            model: { providerID: ref.providerID, modelID: ref.modelID },
+          } satisfies MessageV2.User,
+          sessionID: chat.id,
+          model: mdl,
+          agent: agent(),
+          system: [],
+          messages: [{ role: "user", content: "continue" }],
+          tools: {},
+        })
+        expect(value).toBe("compact")
+        expect(handle.message.error).toBeUndefined()
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
+itCapacity.live("automatic compaction recovery does not publish a premature terminal error event", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const bus = yield* Bus.Service
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "continue")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        const base = yield* provider.getModel(ref.providerID, ref.modelID)
+        const mdl = { ...base, limit: { context: 1_000, output: 100 } }
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+        const errors: string[] = []
+        const off = yield* bus.subscribeCallback(Session.Event.Error, (evt) => {
+          if (evt.properties.sessionID !== chat.id) return
+          if (evt.properties.error) errors.push(evt.properties.error.name)
+        })
+        try {
+          const value = yield* handle.process({
+            user: {
+              id: parent.id,
+              sessionID: chat.id,
+              role: "user",
+              time: parent.time,
+              agent: parent.agent,
+              model: { providerID: ref.providerID, modelID: ref.modelID },
+            } satisfies MessageV2.User,
+            sessionID: chat.id,
+            model: mdl,
+            agent: agent(),
+            system: [],
+            messages: [{ role: "user", content: "continue" }],
+            tools: {},
+          })
+          expect(value).toBe("compact")
+          expect(handle.message.error).toBeUndefined()
+          expect(errors).toEqual([])
+        } finally {
+          off()
+        }
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+)
+
+itCapacityOutput.live("capacity failures that require more output than the model can produce do not compact", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "continue")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        const base = yield* provider.getModel(ref.providerID, ref.modelID)
+        const mdl = { ...base, limit: { context: 1_000, output: 100 } }
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process({
+          user: {
+            id: parent.id,
+            sessionID: chat.id,
+            role: "user",
+            time: parent.time,
+            agent: parent.agent,
+            model: { providerID: ref.providerID, modelID: ref.modelID },
+          } satisfies MessageV2.User,
+          sessionID: chat.id,
+          model: mdl,
+          agent: agent(),
+          system: [],
+          messages: [{ role: "user", content: "continue" }],
+          tools: {},
+        })
+
+        expect(value).toBe("stop")
+        expect(handle.message.error?.name).toBe("ContextOverflowError")
+        expect(JSON.stringify(handle.message.error)).toContain("output tokens")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
 )

@@ -75,11 +75,14 @@ export function copyBoardCards(
   ids: string[],
   point: { x: number; y: number },
   id = () => crypto.randomUUID() as string,
+  groupIDs: string[] = [],
 ) {
-  const selected = document.cards.filter((card) => ids.includes(card.id))
-  if (!selected.length) return { cards: [], edges: [], groups: [] }
-  const left = Math.min(...selected.map((card) => card.position.x))
-  const top = Math.min(...selected.map((card) => card.position.y))
+  const members = new Set([...ids, ...document.groups.filter((group) => groupIDs.includes(group.id)).flatMap((group) => group.cardIDs)])
+  const selected = document.cards.filter((card) => members.has(card.id))
+  const groups = document.groups.filter((group) => groupIDs.includes(group.id) || (group.cardIDs.length > 0 && group.cardIDs.every((member) => members.has(member))))
+  if (!selected.length && !groups.length) return { cards: [], edges: [], groups: [] }
+  const left = Math.min(...selected.map((card) => card.position.x), ...groups.flatMap((group) => group.bounds ? [group.bounds.x] : group.cardIDs.length ? [] : [0]))
+  const top = Math.min(...selected.map((card) => card.position.y), ...groups.flatMap((group) => group.bounds ? [group.bounds.y] : group.cardIDs.length ? [] : [0]))
   const mapped = new Map(selected.map((card) => [card.id, id()]))
   const cards = selected.map((source) => {
     const card = newBoardCard(mapped.get(source.id)!, source.kind, {
@@ -132,8 +135,11 @@ export function copyBoardCards(
         targetID: mapped.get(edge.targetID)!,
         reference: edge.reference ? { ...edge.reference, sourceID: mapped.get(edge.sourceID)! } : undefined,
       })),
-    groups: document.groups
-      .filter((group) => group.cardIDs.every((member) => mapped.has(member)))
-      .map((group) => ({ ...group, id: id(), cardIDs: group.cardIDs.map((member) => mapped.get(member)!) })),
+    groups: groups.map((group) => ({
+      ...group,
+      id: id(),
+      bounds: group.bounds && { ...group.bounds, x: group.bounds.x - left + point.x, y: group.bounds.y - top + point.y },
+      cardIDs: group.cardIDs.map((member) => mapped.get(member)!),
+    })),
   }
 }

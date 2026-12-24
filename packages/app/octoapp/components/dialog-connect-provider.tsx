@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import type { ProviderAuthAuthorization, ProviderAuthMethod } from "@opencode-ai/sdk/v2/client"
 import { Button } from "@opencode-ai/ui/button"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
@@ -55,16 +56,29 @@ export function DialogConnectProvider(props: { provider: string }) {
   const [auth] = createResource(
     () => props.provider,
     async () => {
+      // 空数组不再短路:[] 是 truthy,旧逻辑会把「插件未就绪时的空方法」缓存
+      // 住,弹出空白方法选择页;空=未就绪,穿透到请求
       const cached = globalSync.data.provider_auth[props.provider]
-      if (cached) return cached
-      const res = await globalSDK.client.provider.auth()
+      if (cached && cached.length > 0) return cached
+      // 初始化期由服务端 2s 快速返回空解决(→fallback 表单,不涉错)。
+      // 这里的 8s 只在服务端真冻结时触发——那是真实故障,保留报错页诊断
+      // 能力(其他错误同样照常报错,不受初始化期修复影响)
+      const res = await Promise.race([
+        globalSDK.client.provider.auth(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("provider.auth request timed out")), 8_000),
+        ),
+      ])
       if (!alive.value) return fallback()
       globalSync.set("provider_auth", res.data ?? {})
-      return res.data?.[props.provider] ?? fallback()
+      const methods = res.data?.[props.provider]
+      return methods && methods.length > 0 ? methods : fallback()
     },
   )
-  const loading = createMemo(() => auth.loading && !globalSync.data.provider_auth[props.provider])
-  const methods = createMemo(() => auth.latest ?? globalSync.data.provider_auth[props.provider] ?? fallback())
+  const loading = createMemo(() => auth.loading && !globalSync.data.provider_auth[props.provider]?.length)
+  const methods = createMemo(
+    () => auth.latest ?? (globalSync.data.provider_auth[props.provider]?.length ? globalSync.data.provider_auth[props.provider] : undefined) ?? fallback(),
+  )
   const [store, setStore] = createStore({
     methodIndex: undefined as undefined | number,
     authorization: undefined as undefined | ProviderAuthAuthorization,
@@ -352,9 +366,9 @@ export function DialogConnectProvider(props: { provider: string }) {
       queryClient.invalidateQueries({ predicate: (query) => query.queryKey[1] === "providers" })
     } else {
       // 其他 provider: auth.set 后需后端重初始化才能读取新 key
-      console.log("[octo:connect] non-opencode: calling global.dispose", { t: Date.now() })
+      octoLog("[octo:connect] non-opencode: calling global.dispose", { t: Date.now() })
       await globalSDK.client.global.dispose()
-      console.log("[octo:connect] global.dispose done", { t: Date.now() })
+      octoLog("[octo:connect] global.dispose done", { t: Date.now() })
       globalSync.invalidateProviders()
       queryClient.invalidateQueries({ predicate: (query) => query.queryKey[1] === "providers" })
     }
@@ -434,7 +448,7 @@ export function DialogConnectProvider(props: { provider: string }) {
       }
 
       setFormStore("error", undefined)
-      console.log("[octo:connect] start", { provider: props.provider, t: Date.now() })
+      octoLog("[octo:connect] start", { provider: props.provider, t: Date.now() })
       if (props.provider === "opencode") {
         await globalSync.updateConfig({
           provider: {
@@ -445,7 +459,7 @@ export function DialogConnectProvider(props: { provider: string }) {
             },
           },
         })
-        console.log("[octo:connect] updateConfig done", { provider: props.provider, t: Date.now() })
+        octoLog("[octo:connect] updateConfig done", { provider: props.provider, t: Date.now() })
       } else {
         await globalSDK.client.auth.set({
           providerID: props.provider,
@@ -454,7 +468,7 @@ export function DialogConnectProvider(props: { provider: string }) {
             key: apiKey,
           },
         })
-        console.log("[octo:connect] auth.set done", { provider: props.provider, t: Date.now() })
+        octoLog("[octo:connect] auth.set done", { provider: props.provider, t: Date.now() })
       }
       await complete()
     }

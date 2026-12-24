@@ -168,6 +168,14 @@ export type MessageAbortedError = {
   }
 }
 
+export type LocalInterruptionError = {
+  name: "LocalInterruptionError"
+  data: {
+    message: string
+    reason?: string
+  }
+}
+
 export type StructuredOutputError = {
   name: "StructuredOutputError"
   data: {
@@ -252,6 +260,8 @@ export type ModelStatus = {
   source: "provider_api" | "runtime" | "inference" | "mixed"
   healthConfidence?: "high" | "medium" | "low"
   performanceConfidence?: "unknown" | "low" | "medium" | "high"
+  performanceSamples?: number
+  performanceMinSamples?: number
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string
   inflightWaitMs?: number
@@ -494,6 +504,7 @@ export type AssistantMessage = {
     | UnknownError
     | MessageOutputLengthError
     | MessageAbortedError
+    | LocalInterruptionError
     | StructuredOutputError
     | ContextOverflowError
     | ContentFilterError
@@ -2927,6 +2938,7 @@ export type EventSessionError = {
       | UnknownError
       | MessageOutputLengthError
       | MessageAbortedError
+      | LocalInterruptionError
       | StructuredOutputError
       | ContextOverflowError
       | ContentFilterError
@@ -2955,7 +2967,7 @@ export type EventProviderUpdated = {
   id: string
   type: "provider.updated"
   properties: {
-    [key: string]: unknown
+    providerIDs?: Array<string>
   }
 }
 
@@ -7736,6 +7748,43 @@ export type SessionPromptAsyncResponses = {
 }
 
 export type SessionPromptAsyncResponse = SessionPromptAsyncResponses[keyof SessionPromptAsyncResponses]
+
+export type SessionContinueData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/continue"
+}
+
+export type SessionContinueErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+}
+
+export type SessionContinueError = SessionContinueErrors[keyof SessionContinueErrors]
+
+export type SessionContinueResponses = {
+  /**
+   * Continued message
+   */
+  200: {
+    info: Message
+    parts: Array<Part>
+  }
+}
+
+export type SessionContinueResponse = SessionContinueResponses[keyof SessionContinueResponses]
 
 export type SessionCommandData = {
   body?: {

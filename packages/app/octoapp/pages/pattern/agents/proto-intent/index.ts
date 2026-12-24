@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { extractJson } from '../../utils/json-parser';
 import { runChildSession } from '../run-child-session';
 import { logAgentParsed } from "../../utils/debug-log"
@@ -32,7 +33,7 @@ export default async function proto_intent(input: ProtoIntentInput) {
   const { sdk, sync, modelKey, rootSession, userInput, auditFeedback, intentAuditPass, pageDescription, onSessionCreated } = input
   const patterns = input.extra?.patterns as any[] | undefined
   const humanMessage = buildHumanMessage(userInput, auditFeedback, intentAuditPass, pageDescription, patterns)
-  console.log("----- 意图扩展Agent开始执行 ----- ");
+  octoLog("----- 意图扩展Agent开始执行 ----- ");
   const startTime = Date.now();
   // 执行 Agent
   const intentResult = await runChildSession({
@@ -46,7 +47,7 @@ export default async function proto_intent(input: ProtoIntentInput) {
     parentSessionID: rootSession,
     schema: INTENT_FORMAT.schema,
   })
-  console.log("----- 意图扩展Agent运行结束，耗时：", (Date.now() - startTime) / 1000, 's -----');
+  octoLog("----- 意图扩展Agent运行结束，耗时：", (Date.now() - startTime) / 1000, 's -----');
   // 转换成 json 数据
   const intentJson = extractJson(intentResult.text)
   if (!intentJson) {

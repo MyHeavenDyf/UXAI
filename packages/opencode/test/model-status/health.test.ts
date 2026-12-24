@@ -67,6 +67,57 @@ describe("ModelStatusHealth", () => {
     })
   })
 
+  test("real inference verification survives probes beyond the health TTL", async () => {
+    await withInstance(async (ctx) => {
+      const key = ModelKey.make("ascend", "m1")
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
+      let wall = 1_700_000_000_000
+      let mono = 1_000
+      ModelStatus.track.begin({
+        requestID: "inference-success",
+        sessionID: "ses_1",
+        providerID: "ascend",
+        modelID: "m1",
+        kind: "primary",
+      })
+      ModelStatus.track.firstToken("inference-success", 100)
+      ModelStatus.track.end("inference-success", "success")
+      const instance = ModelStatusHealth.createChecker({
+        ctx: ctx as never,
+        listTargets: async () => [
+          target({
+            endpoint: {
+              url: "https://ascend.test/v1/models",
+              headers: {},
+              fetchImpl: async () => ok(),
+            },
+          }),
+        ],
+        now: () => wall,
+        nowMono: () => mono,
+      })
+      ModelStatusHealth.setChecker(ctx.directory, instance)
+      const probe = async (deltaMono: number) => {
+        mono += deltaMono
+        wall += deltaMono
+        await instance.refresh({ all: true })
+        await Bun.sleep(60)
+        return ModelStatus.health(key)
+      }
+
+      const first = await probe(1_000)
+      expect(first?.source).toBe("inference")
+      expect(first?.checkedAtMono).toBe(2_000)
+      const second = await probe(1_000)
+      expect(second?.source).toBe("inference")
+      expect(second?.checkedAtMono).toBe(3_000)
+      const third = await probe(150_000)
+      expect(third?.source).toBe("inference")
+      expect(third?.checkedAtMono).toBe(153_000)
+      instance.stop()
+    })
+  })
+
   test("a model missing from the provider model list stays unknown, never green", async () => {
     await withInstance(async (ctx) => {
       const models = [target({ modelID: "m1" }), target({ modelID: "m2", apiModelID: "vendor/m2" })]
@@ -183,6 +234,28 @@ describe("ModelStatusHealth", () => {
       await Bun.sleep(60)
       expect(calls).toBe(2)
       expect(ModelStatus.get(ModelKey.make("ascend", "m1"))?.availability).toBe("available")
+      instance.stop()
+    })
+  })
+
+  test("scoped invalidation only re-probes the affected provider", async () => {
+    await withInstance(async (ctx) => {
+      const targets = [
+        target({ providerID: "ascend", modelID: "m1" }),
+        target({ providerID: "other", modelID: "m1" }),
+      ]
+      ModelStatus.registerModels(targets.map((item) => ({ providerID: item.providerID, modelID: item.modelID })))
+      const calls: string[] = []
+      const instance = checker(ctx, targets, async (url) => {
+        calls.push(url)
+        return ok()
+      })
+      await instance.refresh({ all: true })
+      await Bun.sleep(50)
+      calls.length = 0
+      instance.invalidate(["ascend"])
+      await Bun.sleep(80)
+      expect(calls).toEqual(["https://ascend.test/v1/models"])
       instance.stop()
     })
   })

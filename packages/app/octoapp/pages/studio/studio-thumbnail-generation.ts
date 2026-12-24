@@ -1,3 +1,4 @@
+import { octoInfo, octoWarn } from "@/utils/octo-log"
 import { authTokenFromCredentials } from "@/utils/server"
 import { directoryHeader } from "@/utils/headers"
 import { resolveStudioMediaUrl } from "./studio-media"
@@ -185,7 +186,7 @@ async function imageContent(input: StudioThumbnailQueueInput, signal: AbortSigna
       await responseRetryable(response, retryableStatus(response.status)),
     )
   const blob = await response.blob()
-  console.info("[studio.thumbnail] image source loaded", {
+  octoInfo("[studio.thumbnail] image source loaded", {
     generationID: input.generationID,
     mediaIndex: input.mediaIndex,
     bytes: blob.size,
@@ -270,7 +271,7 @@ function videoContent(source: string, signal: AbortSignal) {
 }
 
 async function save(input: StudioThumbnailQueueInput, content: string, signal: AbortSignal) {
-  console.info("[studio.thumbnail] media encoded", {
+  octoInfo("[studio.thumbnail] media encoded", {
     generationID: input.generationID,
     mediaIndex: input.mediaIndex,
     encodedBytes: Math.floor(content.length * 0.75),
@@ -305,7 +306,7 @@ function queue(input: StudioThumbnailQueueInput, kind: "image" | "video") {
   if (saved) return Promise.resolve(saved)
   const existing = tasks.get(key)
   if (existing) {
-    console.info("[studio.thumbnail] reused queued task", {
+    octoInfo("[studio.thumbnail] reused queued task", {
       kind,
       generationID: input.generationID,
       mediaIndex: input.mediaIndex,
@@ -318,7 +319,7 @@ function queue(input: StudioThumbnailQueueInput, kind: "image" | "video") {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
         await idle(controller.signal)
-        console.info("[studio.thumbnail] media generation started", {
+        octoInfo("[studio.thumbnail] media generation started", {
           kind,
           generationID: input.generationID,
           mediaIndex: input.mediaIndex,
@@ -331,7 +332,7 @@ function queue(input: StudioThumbnailQueueInput, kind: "image" | "video") {
         return await save(input, content, controller.signal)
       } catch (error) {
         if (controller.signal.aborted) {
-          console.info("[studio.thumbnail] media generation aborted", {
+          octoInfo("[studio.thumbnail] media generation aborted", {
             kind,
             generationID: input.generationID,
             mediaIndex: input.mediaIndex,
@@ -357,7 +358,7 @@ function queue(input: StudioThumbnailQueueInput, kind: "image" | "video") {
           })
           return undefined
         }
-        console.warn("[studio.thumbnail] media generation will retry", {
+        octoWarn("[studio.thumbnail] media generation will retry", {
           kind,
           generationID: input.generationID,
           mediaIndex: input.mediaIndex,
@@ -376,7 +377,7 @@ function queue(input: StudioThumbnailQueueInput, kind: "image" | "video") {
     () => undefined,
   )
   tasks.set(key, task)
-  console.info("[studio.thumbnail] media queued", {
+  octoInfo("[studio.thumbnail] media queued", {
     kind,
     generationID: input.generationID,
     mediaIndex: input.mediaIndex,

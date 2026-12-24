@@ -1,18 +1,15 @@
-import { createEffect, For, onCleanup, Show } from "solid-js"
+import { ScrollView } from "@opencode-ai/ui/scroll-view"
+import { Tooltip } from "@opencode-ai/ui/tooltip"
+import { createEffect, createMemo, For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { boardCardSize, boardMedia, type BoardCard, type BoardResults } from "./studio-board-state"
-import { styleModelLabel } from "../data"
 import type { StudioImage } from "../types"
 import { createStudioDialogFocus } from "../studio-dialog-focus"
-import { StudioBoardIcon } from "./studio-board-icon"
 import { StudioVideoPlayer } from "../studio-video-player"
 
 export function StudioBoardResults(props: {
   card: BoardCard
-  cards: BoardCard[]
   results: BoardResults
-  inspectGenerationID: string
-  suppressedFailureIDs: string[]
   blocked: boolean
   mediaURL: (value?: string) => string | undefined
   onClose: () => void
@@ -23,7 +20,14 @@ export function StudioBoardResults(props: {
   onAdd: (refs: ReturnType<typeof boardMedia>) => void
   onDownload: (refs: ReturnType<typeof boardMedia>) => void
 }) {
-  const [state, setState] = createStore({ fullscreen: false, more: false, inspect: false })
+  const [state, setState] = createStore({ fullscreen: false, more: false })
+  const media = createMemo(() =>
+    boardMedia(props.card, props.results).toSorted(
+      (a, b) =>
+        props.card.taskLinks.findIndex((link) => link.generationID === b.generationID) -
+        props.card.taskLinks.findIndex((link) => link.generationID === a.generationID),
+    ),
+  )
   let panel!: HTMLElement
   let more!: HTMLButtonElement
   const previous = document.activeElement
@@ -119,21 +123,13 @@ export function StudioBoardResults(props: {
         <div class="studio-board-history-actions">
           <button
             type="button"
-            onClick={() => {
-              setState({ inspect: !state.inspect, more: false })
-            }}
-          >
-            查看生成输入
-          </button>
-          <button
-            type="button"
             disabled={props.blocked}
             onClick={() => {
               props.onAdd(boardMedia(props.card, props.results))
               setState("more", false)
             }}
           >
-            <StudioBoardIcon name="add" size={13} />
+            <img src="/studio/board-history-menu-add.svg" width={20} height={20} alt="" />
             全部添加至画布
           </button>
           <button
@@ -143,15 +139,15 @@ export function StudioBoardResults(props: {
               setState("more", false)
             }}
           >
-            <StudioBoardIcon name="download" size={13} />
+            <img src="/studio/board-history-menu-download.svg" width={20} height={20} alt="" />
             下载全部
           </button>
         </div>
       </Show>
-      <div class="studio-board-history-body">
+      <ScrollView class="studio-board-history-body">
         <div class="studio-board-history-grid">
           <Show when={boardMedia(props.card, props.results).length} fallback={<p>暂无成功结果</p>}>
-            <For each={boardMedia(props.card, props.results)}>
+            <For each={media()}>
               {(ref) => {
                 const [dimensions, setDimensions] = createStore({
                   width: ref.media.width ?? 0,
@@ -260,18 +256,21 @@ export function StudioBoardResults(props: {
                       </span>
                     </Show>
                     <div class="studio-board-history-hover">
-                      <button
-                        type="button"
-                        aria-label="添加至画布"
-                        title="添加至画布"
-                        disabled={props.blocked}
-                        onClick={() => props.onAdd([ref])}
-                      >
-                        <StudioBoardIcon name="add" />
-                      </button>
-                      <button type="button" aria-label="下载结果" title="下载" onClick={() => props.onDownload([ref])}>
-                        <StudioBoardIcon name="download" />
-                      </button>
+                      <Tooltip value="添加至画布" placement="top-start" gutter={8} contentClass="studio-board-history-tooltip">
+                        <button
+                          type="button"
+                          aria-label="添加至画布"
+                          disabled={props.blocked}
+                          onClick={() => props.onAdd([ref])}
+                        >
+                          <img src="/studio/board-history-add.svg" width={20} height={20} alt="" />
+                        </button>
+                      </Tooltip>
+                      <Tooltip value="下载" placement="top-start" gutter={8} contentClass="studio-board-history-tooltip">
+                        <button type="button" aria-label="下载" onClick={() => props.onDownload([ref])}>
+                          <img src="/studio/board-history-download.svg" width={20} height={20} alt="" />
+                        </button>
+                      </Tooltip>
                     </div>
                   </figure>
                 )
@@ -279,53 +278,7 @@ export function StudioBoardResults(props: {
             </For>
           </Show>
         </div>
-        <Show
-          when={
-            state.inspect &&
-            props.card.taskLinks.find(
-              (link) =>
-                link.visible &&
-                link.generationID === (props.inspectGenerationID || props.card.currentGenerationID) &&
-                !props.suppressedFailureIDs.includes(link.generationID),
-            )?.snapshot
-          }
-        >
-          {(snapshot) => (
-            <details open>
-              <summary>本次生成输入</summary>
-              <p>{snapshot().prompt}</p>
-              <p>
-                {styleModelLabel(snapshot().settings.styleModel)} ·{" "}
-                {snapshot().settings.isCustom
-                  ? `${snapshot().settings.width}×${snapshot().settings.height}`
-                  : snapshot().settings.aspectRatio}{" "}
-                · {snapshot().settings.count}
-                {props.card.kind === "video" ? " 份" : " 张"}
-              </p>
-              <Show when={props.card.kind === "video"}>
-                <p>
-                  {snapshot().settings.duration} 秒 · {snapshot().settings.quality.toUpperCase()}
-                </p>
-              </Show>
-              <div class="studio-board-references">
-                <For each={snapshot().references}>
-                  {(ref) => (
-                    <div class="studio-board-reference">
-                      <img src={props.mediaURL(ref.image)} alt={ref.title} />
-                      <span>
-                        {ref.title}
-                        {!ref.sourceID.startsWith("upload:") && !props.cards.some((card) => card.id === ref.sourceID)
-                          ? " · 来源已移除"
-                          : ""}
-                      </span>
-                    </div>
-                  )}
-                </For>
-              </div>
-            </details>
-          )}
-        </Show>
-      </div>
+      </ScrollView>
     </aside>
   )
 }

@@ -41,10 +41,10 @@ export function shareFileName(tab: ShareTabInput, title = ""): string {
   return getArtifactFilename(tab.filePath ?? "") || title
 }
 
-/** 分享链接：uniqueId + 文件名（含后缀）+ type=file */
-export function buildShareLink(uniqueId: string, fileName: string): string {
+/** 分享链接：uniqueId + type=file（spec line 12，无 name 参数） */
+export function buildShareLink(uniqueId: string): string {
   const base = ((import.meta.env.VITE_OCTO_SHARE_PAGE_URL as string | undefined) ?? "").trim() || DEFAULT_SHARE_PAGE_URL
-  return `${base}?uniqueId=${encodeURIComponent(uniqueId)}&name=${encodeURIComponent(fileName)}&type=file`
+  return `${base}?uniqueId=${encodeURIComponent(uniqueId)}&type=file`
 }
 
 export async function buildShareZip(tab: ShareTabInput, observedUrls: string[] = []): Promise<Blob> {

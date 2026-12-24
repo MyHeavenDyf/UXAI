@@ -1,3 +1,4 @@
+import { octoInfo } from "@/utils/octo-log"
 import { createEffect, createSignal, onCleanup } from "solid-js"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { useNavigate } from "@solidjs/router"
@@ -6,7 +7,7 @@ import { useGlobalSync } from "@/context/global-sync"
 import { useServer } from "@/context/server"
 import { useSettings } from "@/context/settings"
 import { tracker } from "@/utils/tracker"
-import { assistantSend, currentAccount, isAssistantServiceRunning, readAssistantPhase, startAssistantService, stopAssistantService, type AssistantPhaseSignal } from "@/utils/personal-assistant"
+import { assistantRunningAccount, assistantSend, currentAccount, isAssistantServiceRunning, mapCtxAgent, readAssistantPhase, startAssistantService, stopAssistantService, type AssistantPhaseSignal } from "@/utils/personal-assistant"
 import { sessionQuestionRequest } from "@/pages/session/composer/session-request-tree"
 import { parseQuestionAnswers } from "./utils/question-bridge"
 import { getSessionModel } from "./utils/make-model-bridge"
@@ -135,6 +136,8 @@ export function PersonalAssistantRunner() {
       void handleQuestionReply(questionId, sessionId, text)
       return
     }
+  
+    const isMakeCtxAgent = agent === "octo_make" || agent === "octo_design"
     const trackDispatch = (branch: "session" | "create" | "dropped", hasModel = false) =>
       tracker.interaction({
         module: "design",
@@ -162,7 +165,7 @@ export function PersonalAssistantRunner() {
             ...(model.autoCandidates !== undefined ? { autoCandidates: model.autoCandidates } : {}),
           }
         : {}
-    if (agent === "octo_make" && sessionId) {
+    if (isMakeCtxAgent && sessionId) {
       const model = getSessionModel(sessionId)
       trackDispatch("session", !!model)
       client.session
@@ -197,7 +200,7 @@ export function PersonalAssistantRunner() {
       return
     }
     trackDispatch("dropped")
-    console.warn("[assistant] 下行消息 agent 非 octo_make，丢弃", { agent, sessionId })
+    console.warn("[assistant] 下行消息 agent 非 Make 域（octo_make/octo_design），丢弃", { agent, sessionId })
   }
 
   const pushReplyWhileUnmounted = async (sessionID: string, directory: string) => {
@@ -241,7 +244,7 @@ export function PersonalAssistantRunner() {
       {
         sessionId: sessionID,
         sessionTitle: sessionTitle(info.title) ?? "New session",
-        agent: info.agent,
+        agent: mapCtxAgent(info.agent),
         project: selection?.product?.name ?? "",
         version: selection?.version?.name ?? "",
         folder: directory,
@@ -270,20 +273,27 @@ export function PersonalAssistantRunner() {
     onCleanup(off)
   })
 
-  // 异步启停的代际守卫：快速切开关时旧异步（等 MAC）不得启动过时连接
+  // 启停 effect：**转换驱动**。enabled（开关 + 登录态）只在真实翻转时动作——
+  let prevEnabled: boolean | undefined
   let generation = 0
   createEffect(() => {
     const enabled = settings.general.cloudSyncPush() && loggedIn()
-    const gen = ++generation
+    const changed = prevEnabled !== enabled
+    prevEnabled = enabled
+    if (!changed) return
     if (!enabled) {
-      stopAssistantService()
+      if (isAssistantServiceRunning()) stopAssistantService()
       return
     }
+    if (isAssistantServiceRunning() && assistantRunningAccount() === currentAccount()) return
+    // 代际守卫：快速切开关时旧异步（等 MAC）不得启动过时连接——占代只发生在
+    // 真正要启动时（无动作的重估不得取消在途启动）
+    const gen = ++generation
     void (async () => {
       const mac = (await getDesktopApi()?.getMacAddress?.()) ?? null
       if (gen !== generation) return
       if (!mac) {
-        console.info("[assistant] 非 Electron 桌面环境或无法获取网卡 MAC，不启动个人助手服务")
+        octoInfo("[assistant] 非 Electron 桌面环境或无法获取网卡 MAC，不启动个人助手服务")
         return
       }
       startAssistantService({

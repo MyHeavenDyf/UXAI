@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { extractJson } from '../../utils/json-parser';
 import { runChildSession } from '../run-child-session';
 import { logAgentParsed } from "../../utils/debug-log"
@@ -37,7 +38,7 @@ export default async function proto_planner_create(input: ProtoPlannerCreateInpu
   } = input
   const patterns = input.extra?.patterns as any[] | undefined
   const humanMessage = buildHumanMessage(intentDescription, patterns)
-  console.log("----- 布局规划Agent开始执行 ----- ");
+  octoLog("----- 布局规划Agent开始执行 ----- ");
   const startTime = Date.now()
   // 执行 Agent
   const plannerResult = await runChildSession({
@@ -51,7 +52,7 @@ export default async function proto_planner_create(input: ProtoPlannerCreateInpu
     onSessionCreated,
     schema: PLANNER_CREATE_FORMAT.schema,
   })
-  console.log("----- 布局规划Agent运行结束，耗时：", (Date.now() - startTime) / 1000, 's -----');
+  octoLog("----- 布局规划Agent运行结束，耗时：", (Date.now() - startTime) / 1000, 's -----');
   // 转换成 planner json
   const plannerJson = extractJson(plannerResult.text)
   if (!plannerJson) {
