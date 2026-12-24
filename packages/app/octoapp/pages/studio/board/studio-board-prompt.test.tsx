@@ -39,6 +39,7 @@ function setup(prompt = "前后") {
     mentions: undefined as BoardMention[] | undefined,
     references,
     disabled: false,
+    mentionsEnabled: true,
     referencesPending: false,
     opens: 0,
     sends: [] as string[],
@@ -68,6 +69,9 @@ function setup(prompt = "前后") {
       },
       get disabled() {
         return state.disabled
+      },
+      get mentionsEnabled() {
+        return state.mentionsEnabled
       },
       mediaURL: (value) => value,
       onChange: (prompt, mentions) => setState({ prompt, mentions }),
@@ -161,6 +165,32 @@ test("one backspace removes a complete chip and keeps surrounding text", () => {
   expect(value.state.mentions).toEqual([])
 })
 
+test.each([
+  { key: "Enter", sends: 1 },
+  { key: "Enter", ctrlKey: true, sends: 1 },
+  { key: "Enter", metaKey: true, sends: 1 },
+  { key: "Enter", shiftKey: true, sends: 0 },
+  { key: "Enter", isComposing: true, sends: 0 },
+  { key: "Enter", keyCode: 229, sends: 0 },
+])("prompt keyboard submission respects %j", (options) => {
+  const value = setup("生成图片")
+  const event = new KeyboardEvent("keydown", { ...options, bubbles: true, cancelable: true })
+  value.input.dispatchEvent(event)
+  expect(value.state.sends).toHaveLength(options.sends)
+  expect(event.defaultPrevented).toBe(options.sends === 1)
+})
+
+test("composition state and disabled prompts prevent Enter submission", () => {
+  const value = setup("生成图片")
+  value.input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))
+  value.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+  expect(value.state.sends).toHaveLength(0)
+  value.input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }))
+  value.setState("disabled", true)
+  value.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+  expect(value.state.sends).toHaveLength(0)
+})
+
 test("IME does not open a menu until composition ends, and disabled input cannot insert", () => {
   const value = setup("前@后")
   value.caret(value.input.firstChild!, 2)
@@ -244,6 +274,32 @@ test("copy and paste preserve image identity after reference reordering and igno
   expect(value.state.prompt).toBe("前@b\u200B后@b\u200B")
   expect(value.state.mentions?.map((mention) => mention.mediaID)).toEqual(["b", "b"])
   expect(value.input.querySelector("[onerror]")).toBeNull()
+})
+
+test("disabling references flattens existing and restored chips and pastes copied references as text", () => {
+  const value = setup("前后")
+  value.caret(value.input.firstChild!, 1)
+  value.api().insert(references[1])
+  const selection = document.createRange()
+  selection.selectNode(value.input.querySelector(".studio-composer-at-chip")!)
+  window.getSelection()!.removeAllRanges()
+  window.getSelection()!.addRange(selection)
+  const clipboard = new DataTransfer()
+  value.input.dispatchEvent(new ClipboardEvent("copy", { clipboardData: clipboard, bubbles: true, cancelable: true }))
+  value.setState("mentionsEnabled", false)
+  expect(value.input.querySelector(".studio-composer-at-chip")).toBeNull()
+  expect(value.state.prompt).toBe("前@b后")
+  expect(value.state.mentions).toEqual([])
+  value.caret(value.input.lastChild!, value.input.lastChild!.textContent!.length)
+  value.input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }))
+  expect(value.state.prompt).toBe("前@b后@b")
+  expect(value.state.mentions).toEqual([])
+  value.api().insert(references[0])
+  expect(value.state.prompt).toBe("前@b后@b")
+  value.setState(boardPrompt({ prompt: "历史@参考图1" }, references))
+  expect(value.input.textContent).toBe("历史@a")
+  expect(value.state.mentions).toEqual([])
+  expect(value.input.querySelector(".studio-composer-at-chip")).toBeNull()
 })
 
 test("cut removes the selected chip as a unit and pasted plain text cannot inject HTML", () => {

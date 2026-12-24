@@ -9,11 +9,13 @@ import {
   BOARD_VIDEO_REFERENCE_LIMIT,
   type BoardCard,
   type BoardReference,
+  type BoardSettings,
 } from "@opencode-ai/core/studio-board"
 import { StudioBoardComposer } from "./studio-board-composer"
 
 export function StudioBoardVideo(props: {
   source: BoardReference
+  settings: BoardSettings
   anchor: { left: number; top: number; width: number }
   hidden: boolean
   blocked: boolean
@@ -27,8 +29,7 @@ export function StudioBoardVideo(props: {
 }) {
   const card = newBoardCard(crypto.randomUUID(), "video")
   card.title = "视频生成"
-  card.draft.settings.videoInputMode = "first-last-frame"
-  card.draft.settings.videoMode = "first_last_frame"
+  card.draft.settings = { ...props.settings, videoMode: "first_last_frame" }
   const [state, setState] = createStore({
     card,
     reference: { ...props.source } as BoardReference | undefined,

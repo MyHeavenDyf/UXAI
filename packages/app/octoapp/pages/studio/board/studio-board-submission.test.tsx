@@ -1,4 +1,5 @@
 import { STUDIO_OUTPAINT_PROMPT } from "@opencode-ai/core/studio-outpaint"
+import { StudioTemplateDefinition, type StudioTemplateUsage } from "@opencode-ai/core/studio-style-template"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
@@ -15,6 +16,7 @@ import type { StudioGenerationResult } from "../types"
 import type { BoardOperation } from "./studio-board-operations"
 import { resolveStudioMediaUrl } from "../studio-media"
 import { composerText } from "../studio-recommendation-input"
+import { createBoardSettings } from "./studio-board-settings"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -38,6 +40,7 @@ const { StudioBoardCardView } = await import("./studio-board-card")
 const { StudioBoardResults } = await import("./studio-board-results")
 const { StudioResultCard } = await import("../studio-result-card")
 const { PlatformProvider } = await import("@/context/platform")
+const { FloatingNoticeHost, showFloatingNotice } = await import("@/components/floating-notice")
 
 // Happy DOM has SVG points but does not implement their matrix transform.
 const pointPrototype = Object.getPrototypeOf(
@@ -92,6 +95,7 @@ afterEach(() => {
 async function setup(
   options: {
     templates?: Parameters<typeof StudioBoard>[0]["onListStyleTemplates"]
+    templateDetails?: Record<string, Response>
     failure?: boolean
     reject?: number | "save" | "network"
     seedream?: boolean
@@ -99,6 +103,7 @@ async function setup(
     backup?: boolean
     accepted?: boolean
     acceptedResult?: StudioGenerationResult
+    acceptedResults?: StudioGenerationResult[]
     concurrent?: boolean
     reboot?: boolean
     running?: boolean
@@ -125,12 +130,13 @@ async function setup(
     uploadResponses?: Promise<Response>[]
     historyPages?: { items: { id: string; url: string; generationID?: string; kind?: "image" | "video"; sessionID?: string; mediaIndex?: number; createdAt?: number }[]; nextCursor?: string }[]
     historyFailures?: number
-    importFailure?: "reject" | "lost" | "network"
+    importFailure?: "reject" | "lost" | "network" | "empty"
     unmountOnExit?: boolean
     header?: Pick<Parameters<typeof StudioBoard>[0], "title" | "loadSessions" | "onRenameSession" | "onSelectSession" | "onThumbnail" | "onBoardThumbnail" | "thumbnails">
   } = {},
 ) {
   const requests: BoardGenerationRequest[] = []
+  const acceptedResults = new Map<string, StudioGenerationResult>()
   const saves: { revision: number; document: BoardDocument }[] = []
   const rebootRequests: string[] = []
   const creations: string[] = []
@@ -182,7 +188,8 @@ async function setup(
           return media.clone()
         }
         const path = new URL(String(input), "http://board.test").pathname
-        const generation = options.results?.[path.replace("/studio/generations/", "")]
+        if (options.templateDetails?.[path]) return options.templateDetails[path].clone()
+        const generation = acceptedResults.get(path.replace("/studio/generations/", "")) ?? options.results?.[path.replace("/studio/generations/", "")]
         if (generation && (!init?.method || init.method === "GET")) return Response.json(generation)
         if (path.endsWith("/permissions/check"))
           return Response.json({ code: 200, data: [options.video ?? true, options.seedream ?? true, false] })
@@ -234,6 +241,7 @@ async function setup(
           if (options.reject === "network") throw new TypeError("网络中断")
           if (options.accepted) {
             const submission = requests.at(-1)!.board
+            const result = options.acceptedResults?.[requests.findIndex((request) => request.board.submissionID === submission.submissionID)]
             const previous = stored.document.cards.some((card) =>
               card.taskLinks.some((link) => link.submissionID === submission.submissionID),
             )
@@ -243,21 +251,23 @@ async function setup(
                 id: "accepted-new",
                 status: options.acceptedRunning ? "running" : "failed",
                 ...options.acceptedResult,
+                ...result,
               })
             if (submission.revision !== stored.revision)
               return Response.json({ error: "提交版本冲突" }, { status: 409 })
             const card = stored.document.cards.find((card) => card.id === submission.cardID)!
-            card.currentGenerationID = "accepted-new"
+            card.currentGenerationID = result?.id ?? "accepted-new"
             card.taskLinks = card.taskLinks.map((link) =>
               link.generationID === submission.replacedGenerationID ? { ...link, visible: false } : link,
             )
             card.taskLinks.push({
-              generationID: "accepted-new",
+              generationID: result?.id ?? "accepted-new",
               submissionID: submission.submissionID,
               visible: true,
               snapshot: submission.snapshot,
             })
             stored.revision++
+            if (result) acceptedResults.set(result.id, result)
             if (options.concurrent) {
               card.draft.prompt = "其他窗口的提示词"
               card.position = { x: 400, y: 500 }
@@ -269,6 +279,7 @@ async function setup(
               id: "accepted-new",
               status: options.acceptedRunning ? "running" : "failed",
               ...options.acceptedResult,
+              ...result,
             })
           }
           return Response.json(
@@ -330,6 +341,7 @@ async function setup(
           stored.document.cards.push(card)
           stored.revision++
           if (options.importFailure === "lost") throw new TypeError("响应丢失")
+          if (options.importFailure === "empty") return new Response(null, { status: 400, headers: { "Content-Type": "application/json" } })
           return Response.json({ sessionID: "test-board", revision: stored.revision, document: stored.document, generationID: "imported-copy" })
         }
         if (path === "/studio/generations/imported-copy")
@@ -384,6 +396,10 @@ async function setup(
     })
   const container = document.createElement("div")
   document.body.append(container)
+  showFloatingNotice({ type: "info", message: "", duration: 0 })()
+  const noticeContainer = document.createElement("div")
+  document.body.append(noticeContainer)
+  const unmountNotice = render(() => createComponent(FloatingNoticeHost, {}), noticeContainer)
   const noop = () => {}
   const unmount = render(
     () =>
@@ -445,6 +461,9 @@ async function setup(
     historyRequests,
     dispose: () => {
       unmount()
+      showFloatingNotice({ type: "info", message: "", duration: 0 })()
+      unmountNotice()
+      noticeContainer.remove()
       container.remove()
       if (options.backupReadFailures)
         Object.defineProperty(localStorage, "getItem", { configurable: true, writable: true, value: getItem })
@@ -488,6 +507,37 @@ test.each(["image", "video"] as const)("homepage %s generation imports a draft a
     expect(value.stored.document.cards[0].draft.assets[0].url).toBe("/test/.octo/test-board/uploads/frame.png")
     await Bun.sleep(100)
     expect(value.requests).toHaveLength(1)
+  } finally { value.dispose() }
+})
+
+test.each([
+  { kind: "image", seedream: true },
+  { kind: "image", seedream: false },
+  { kind: "video", seedream: true },
+] as const)("card Enter submits a generation with %j", async (options) => {
+  const card = newBoardCard("keyboard-card", options.kind)
+  card.draft.settings.styleModel = options.seedream ? "seedream-5-pro" : "qwen"
+  const value = await setup({ seedream: options.seedream, document: { ...emptyBoard(), cards: [card] } })
+  try {
+    const node = value.container.querySelector('[data-cell-id="keyboard-card"]')!
+    node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    const input = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(input, "键盘发送生成任务")
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+    ;[{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }].forEach((options) => {
+      const event = new KeyboardEvent("keydown", { ...options, key: "Enter", bubbles: true, cancelable: true })
+      input.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+      expect(value.requests).toHaveLength(0)
+    })
+    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+    input.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    const deadline = Date.now() + 2000
+    while (!value.requests.length && Date.now() < deadline) await Bun.sleep(10)
+    expect(value.requests).toHaveLength(1)
+    expect(value.requests[0]).toMatchObject({ capability: `${options.kind}.generate`, prompt: "键盘发送生成任务" })
   } finally { value.dispose() }
 })
 
@@ -932,7 +982,7 @@ test.each(["image", "video"] as const)("%s history results keep card dimensions 
   const container = document.createElement("div")
   document.body.append(container)
   const dispose = render(() => createComponent(StudioBoardResults, {
-    card, cards: [card], inspectGenerationID: "", suppressedFailureIDs: [], blocked: false,
+    card, blocked: false,
     results: {
       "history-size-task": {
         id: "history-size-task", status: "succeeded", capability: kind === "image" ? "image.generate" : "video.generate",
@@ -982,7 +1032,7 @@ test.each([false, true])("history video controls never select a cover and surfac
   const container = document.createElement("div")
   document.body.append(container)
   const dispose = render(() => createComponent(StudioBoardResults, {
-    card, cards: [card], inspectGenerationID: "", suppressedFailureIDs: [], blocked,
+    card, blocked,
     results: {
       "history-click-task": {
         id: "history-click-task", status: "succeeded", capability: "video.generate", provider: "internel",
@@ -1090,8 +1140,8 @@ test.each(["image", "video"] as const)(
         })
       }
       button(value.container, "历史记录更多操作").click()
-      button(value.container, "查看生成输入").click()
-      expect(value.container.querySelector(".studio-board-results details")?.textContent).toContain("这次生成的输入")
+      expect(Array.from(value.container.querySelectorAll(".studio-board-history-actions button"), (node) => node.textContent?.trim()))
+        .toEqual(["全部添加至画布", "下载全部"])
       button(value.container, "全屏查看").click()
       await Bun.sleep(0)
       const previewButton = figures[1].querySelector<HTMLButtonElement>(".studio-board-history-image")
@@ -1326,6 +1376,23 @@ test.each(["image", "video"] as const)("reopening a %s card preserves its chosen
     ).toContain("/historical.")
     expect(value.stored.document.cards[0].cover).toEqual(card.cover)
     expect(value.stored.document.cards[0].preview).toEqual(card.preview)
+  } finally {
+    value.dispose()
+  }
+})
+
+test("a new empty board shows its default title without loading or creating a session, and can exit", async () => {
+  const value = await setup({ fresh: true })
+  try {
+    expect(value.container.textContent).toContain("未命名画布")
+    expect(value.container.textContent).not.toContain("画布会话不存在")
+    expect(value.loads).toEqual([])
+    expect(value.creations).toEqual([])
+    expect(value.bindings).toEqual([])
+    button(value.container, "退出画布").click()
+    await Bun.sleep(30)
+    expect(value.exits).toHaveLength(1)
+    expect(value.creations).toEqual([])
   } finally {
     value.dispose()
   }
@@ -1772,12 +1839,16 @@ test("board mention popup matches the shared empty state and lists each uploaded
     },
   })
   try {
-    const select = (id: string) => {
-      const node = value.container.querySelector(`[data-cell-id="${id}"]`)!
+    const select = async (id: string) => {
+      const deadline = Date.now() + 2000
+      while (!value.container.querySelector(`[data-cell-id="${id}"]`) && Date.now() < deadline)
+        await Bun.sleep(10)
+      const node = value.container.querySelector(`[data-cell-id="${id}"]`)
+      if (!node) throw new Error(`Canvas node did not render before selection: ${id}`)
       node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
       node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
     }
-    select("empty-mention")
+    await select("empty-mention")
     button(value.container, "引用参考").click()
     const empty = value.container.querySelector<HTMLElement>(".studio-at-menu")!
     expect(empty.style.width).toBe("200px")
@@ -1786,7 +1857,7 @@ test("board mention popup matches the shared empty state and lists each uploaded
     expect(empty.querySelector(".studio-at-menu-empty-text")?.textContent).toBe("你还没有添加图片")
     expect(empty.querySelector(".studio-at-menu-empty-img")).not.toBeNull()
     expect(empty.querySelector("button")).toBeNull()
-    select(target.id)
+    await select(target.id)
     button(value.container, "引用参考").click()
     const popup = value.container.querySelector<HTMLElement>(".studio-at-menu")!
     expect(popup.style.width).toBe("200px")
@@ -2229,7 +2300,7 @@ test("zoom controls expose presets and fit, close accessibly and omit unsupporte
     const trigger = button(value.container, "缩放选项")
     expect(trigger.textContent).toBe("100%")
     expect(value.container.querySelectorAll(".studio-board-zoom-controls button")).toHaveLength(3)
-    expect(button(value.container, "小地图").parentElement?.className).toBe("studio-board-zoom")
+    expect(button(value.container, "小地图").closest(".studio-board-zoom")).toBe(value.container.querySelector(".studio-board-zoom"))
     trigger.click()
     const menu = value.container.querySelector<HTMLElement>('[aria-label="画布缩放选项"]')!
     expect(menu.querySelectorAll('[role="menuitem"]')).toHaveLength(6)
@@ -2798,6 +2869,169 @@ test("adding demo cards stays in memory without creating or saving a session", a
   }
 })
 
+test.each(["最多支持同时进行3个生成任务", "当前账号不可用"])("canvas submissions remain independent when a provider rejects a card: %s", async (error) => {
+  const gate = Promise.withResolvers<void>()
+  const cards = [newBoardCard("parallel-first", "image"), newBoardCard("parallel-second", "image")]
+  cards.forEach((card, index) => {
+    card.title = `并行卡片 ${index + 1}`
+    card.draft.prompt = `任务 ${index + 1}`
+    card.position = { x: index * 500, y: 0 }
+  })
+  const results: StudioGenerationResult[] = cards.map((card, index) => ({
+    id: `parallel-generation-${index}`, status: index === 0 ? "running" : "create_failed",
+    capability: "image.generate", provider: "internel", model: "seedream-5-pro",
+    prompt: card.draft.prompt, aspectRatio: "1:1", images: [], error: index === 1 ? error : undefined, createdAt: 1,
+  }))
+  const value = await setup({ document: { ...emptyBoard(), cards }, accepted: true, acceptedResults: results, acceptResponse: gate.promise })
+  const select = (title: string) => {
+    const node = Array.from(value.container.querySelectorAll(".studio-board-card"))
+      .find((card) => card.getAttribute("aria-label") === title)!.closest(".x6-node")!
+    node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+  }
+  try {
+    select(cards[0].title)
+    const send = button(value.container, "发送新任务")
+    send.click()
+    send.click()
+    await Bun.sleep(30)
+    expect(value.requests).toHaveLength(1)
+    expect(button(value.container, "发送新任务").disabled).toBe(true)
+    select(cards[1].title)
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "提交第一张期间编辑第二张")
+    prompt.dispatchEvent(new Event("input", { bubbles: true }))
+    expect(button(value.container, "发送新任务").disabled).toBe(false)
+    button(value.container, "发送新任务").click()
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(10)
+    expect(value.requests).toHaveLength(1)
+    expect(button(value.container, "发送新任务").disabled).toBe(true)
+    gate.resolve()
+    await Bun.sleep(80)
+    expect(value.requests).toHaveLength(2)
+    expect(value.requests.map((request) => request.board.cardID)).toEqual(cards.map((card) => card.id))
+    expect(value.requests[1].board.snapshot.prompt).toBe("提交第一张期间编辑第二张")
+    expect(value.requests[1].board.revision).toBeGreaterThan(value.requests[0].board.revision)
+    expect(value.stored.document.cards.map((card) => card.currentGenerationID)).toEqual(results.map((result) => result.id))
+    const nodes = value.container.querySelectorAll(".studio-board-card")
+    expect(nodes[0].textContent).not.toContain(error)
+    expect(nodes[0].querySelector('button[aria-label="取消生成"]')).not.toBeNull()
+    expect(nodes[1].querySelector(".studio-board-card-task-reason")?.textContent).toBe(error)
+    expect(button(value.container, "发送新任务").disabled).toBe(false)
+    select(cards[0].title)
+    expect(button(value.container, "发送新任务").disabled).toBe(true)
+  } finally {
+    gate.resolve()
+    value.dispose()
+  }
+  const restored = await setup({ document: value.stored.document, revision: value.stored.revision,
+    results: Object.fromEntries(results.map((result) => [result.id, result])) })
+  try {
+    expect(restored.container.querySelectorAll(".studio-board-card")[1].querySelector(".studio-board-card-task-reason")?.textContent).toBe(error)
+    expect(restored.container.querySelectorAll(".studio-board-card")[0].querySelector('button[aria-label="取消生成"]')).not.toBeNull()
+  } finally {
+    restored.dispose()
+  }
+})
+
+test.each(["creating", "queued", "running", "abnormal"] as const)("a %s canvas card does not disable another card's send or reboot", async (status) => {
+  const card = newBoardCard("active-card", "image")
+  card.draft.prompt = "活动任务"
+  card.currentGenerationID = "active-task"
+  card.taskLinks = [{ generationID: "active-task", submissionID: "active-submission", visible: true,
+    snapshot: { prompt: card.draft.prompt, settings: card.draft.settings, references: [] } }]
+  const value = await setup({ failure: true, document: { ...emptyBoard(), cards: [card] }, results: {
+    "active-task": { id: "active-task", status, capability: "image.generate", provider: "internel", model: "seedream-5-pro", prompt: card.draft.prompt, aspectRatio: "1:1", images: [], createdAt: 1 },
+  } })
+  try {
+    expect(button(value.container, "重新生成").disabled).toBe(false)
+    const nodes = value.container.querySelectorAll(".x6-node")
+    nodes[1].dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    expect(button(value.container, "发送新任务").disabled).toBe(false)
+    button(value.container, "重新生成").click()
+    await Bun.sleep(30)
+    expect(value.rebootRequests).toHaveLength(1)
+    const active = value.container.querySelector('[data-cell-id="active-card"]')!
+    active.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    active.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    expect(button(value.container, "发送新任务").disabled).toBe(true)
+  } finally {
+    value.dispose()
+  }
+})
+
+test.each(["network", "readback", "reboot"] as const)("a card with %s uncertainty does not block another card's saved submission", async (kind) => {
+  const options: NonNullable<Parameters<typeof setup>[0]> = {
+    failure: true, accepted: kind !== "network", acceptedRunning: true,
+    reject: kind === "network" ? "network" : undefined,
+    readbackFailures: kind === "readback" ? 1 : 0, reboot: kind === "reboot",
+  }
+  const value = await setup(options)
+  try {
+    if (kind !== "reboot") {
+      const first = value.container.querySelector(".x6-node")!
+      first.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+      first.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+      button(value.container, "发送新任务").click()
+      await Bun.sleep(30)
+    }
+    expect(value.container.textContent).toContain("请求结果待核对")
+    options.reject = undefined
+    options.accepted = true
+    options.acceptedResults = Array.from({ length: 2 }, (_, index) => ({
+      id: index === 0 && kind !== "reboot" ? "accepted-new" : "other-generation",
+      status: "running", capability: "image.generate", provider: "internel", model: "seedream-5-pro",
+      prompt: "其他卡片生成", aspectRatio: "1:1", images: [], createdAt: 1,
+    }))
+    button(value.container, "新建图片卡片").click()
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "其他卡片生成")
+    prompt.dispatchEvent(new Event("input", { bubbles: true }))
+    expect(button(value.container, "发送新任务").disabled).toBe(false)
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(80)
+    expect(value.requests).toHaveLength(kind === "reboot" ? 1 : 2)
+    expect(value.stored.document.cards[1].currentGenerationID).toBe("other-generation")
+    expect(value.container.querySelectorAll(".studio-board-card")[0].textContent).toContain("请求结果待核对")
+    expect(value.container.textContent).not.toContain("画板已被其他窗口更新")
+    if (kind === "readback") {
+      button(value.container, "刷新状态").click()
+      await Bun.sleep(30)
+      expect(value.requests).toHaveLength(3)
+      expect(value.requests[2]).toEqual(value.requests[0])
+      expect(value.container.textContent).not.toContain("请求结果待核对")
+      expect(value.container.textContent).not.toContain("画板已被其他窗口更新")
+    }
+  } finally {
+    value.dispose()
+  }
+})
+
+test("another card's uncertain attachment synchronization still rejects unrelated remote edits", async () => {
+  const value = await setup({ failure: true, accepted: true, readbackFailures: 1, concurrent: true })
+  try {
+    const first = value.container.querySelector(".x6-node")!
+    first.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    first.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(30)
+    button(value.container, "新建图片卡片").click()
+    const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    setPrompt(prompt, "不能覆盖的本地草稿")
+    prompt.dispatchEvent(new Event("input", { bubbles: true }))
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(50)
+    expect(value.requests).toHaveLength(1)
+    expect(value.stored.document.cards).toHaveLength(1)
+    expect(value.stored.document.cards[0].draft.prompt).toBe("其他窗口的提示词")
+    expect(value.container.textContent).toContain("画板已被其他窗口更新")
+    expect(promptText(value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt"))).toBe("不能覆盖的本地草稿")
+  } finally {
+    value.dispose()
+  }
+})
+
 test("sending closes the actual settings popup and commits custom dimensions and user identity", async () => {
   const value = await setup()
   try {
@@ -2868,6 +3102,10 @@ test("an uncertain submission keeps the old failure suppressed and requires reco
 
 test("video-only permission exposes separate frame uploads and submits them without an image mention entry", async () => {
   const value = await setup({ seedream: false })
+  const waitForUpload = async (label: string) => {
+    const deadline = Date.now() + 2000
+    while (!value.container.querySelector(`button[aria-label="${label}"]:not(:disabled)`) && Date.now() < deadline) await Bun.sleep(10)
+  }
   try {
     button(value.container, "新建视频卡片").click()
     expect(value.container.querySelector(".studio-composer-icon-at")).toBeNull()
@@ -2878,7 +3116,7 @@ test("video-only permission exposes separate frame uploads and submits them with
     transfer.items.add(new File(["frame"], "frame.png", { type: "image/png" }))
     input.files = transfer.files
     input.dispatchEvent(new Event("change", { bubbles: true }))
-    await Bun.sleep(30)
+    await waitForUpload("替换首帧")
     expect(input.multiple).toBe(false)
     expect(button(value.container, "替换首帧").disabled).toBe(false)
     button(value.container, "上传尾帧").click()
@@ -2886,7 +3124,7 @@ test("video-only permission exposes separate frame uploads and submits them with
     last.items.add(new File(["last frame"], "last.png", { type: "image/png" }))
     input.files = last.files
     input.dispatchEvent(new Event("change", { bubbles: true }))
-    await Bun.sleep(30)
+    await waitForUpload("替换尾帧")
     const prompt = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
     setPrompt(prompt, "从首帧开始的视频")
     prompt.dispatchEvent(new Event("input", { bubbles: true }))
@@ -3974,8 +4212,8 @@ test("card drags hide the composer, retain its draft and restore it with guides 
       node.position(103, 102)
       Reflect.apply(graph.trigger, graph, ["node:moving", { node }])
       expect(composer.style.visibility).toBe("hidden")
-      expect(value.container.querySelectorAll(".studio-board-guide")).toHaveLength(0)
-      expect(node.position()).toEqual({ x: 103, y: 102 })
+      expect(value.container.querySelectorAll(".studio-board-guide")).toHaveLength(2)
+      expect(node.position()).toEqual({ x: 100, y: 100 })
       if (event === "node:moved") Reflect.apply(graph.trigger, graph, [event, { node }])
       if (event === "pointerup" || event === "pointercancel")
         document.dispatchEvent(new PointerEvent(event, { bubbles: true }))
@@ -3988,8 +4226,8 @@ test("card drags hide the composer, retain its draft and restore it with guides 
     await Bun.sleep(30)
     const backup = JSON.parse(localStorage.getItem("studio.board.backup:http://board.test:/test:test-board")!)
     expect(backup.document.cards.find((card: { id: string }) => card.id === "moving").position).toEqual({
-      x: 103,
-      y: 102,
+      x: 100,
+      y: 100,
     })
   } finally {
     value.dispose()
@@ -4378,6 +4616,34 @@ test.each([
   },
 )
 
+test.each(["first-last-frame", "multi-reference"] as const)("image video shortcut restores recent %s settings and keeps the current image", async (videoInputMode) => {
+  const source = newBoardCard("recent-video-source", "image")
+  source.uploadedImage = { id: "photo", name: "photo.png", mime: "image/png", width: 1200, height: 800, url: "/test/photo.png" }
+  const value = await setup({ document: { ...emptyBoard(), cards: [source] } })
+  try {
+    const preferences = createBoardSettings({ url: "http://board.test", directory: "/test", userIdx: "current-user" })
+    preferences.write("video", { ...source.draft.settings, aspectRatio: "16:9", count: 2, duration: "10", quality: "1080", generateAudio: true, videoInputMode })
+    preferences.write("image", { ...source.draft.settings, aspectRatio: "3:4", count: 4 })
+    const node = value.container.querySelector('[data-cell-id="recent-video-source"]')!
+    node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    button(value.container, "视频生成").click()
+    const input = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+    expect(promptText(input)).toBe("")
+    expect(value.container.querySelectorAll(videoInputMode === "multi-reference" ? ".studio-composer-ref-image" : ".studio-composer-video-image")).toHaveLength(1)
+    setPrompt(input, "使用当前图片生成视频")
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+    button(value.container, "发送新任务").click()
+    const deadline = Date.now() + 2000
+    while (!value.requests.length && Date.now() < deadline) await Bun.sleep(10)
+    expect(value.requests).toHaveLength(1)
+    expect(value.requests[0].board.snapshot.settings).toMatchObject({ aspectRatio: "16:9", count: 2, duration: "10", quality: "1080", generateAudio: true, videoInputMode, videoMode: "first_last_frame" })
+    expect(value.requests[0].board.snapshot.references).toMatchObject([{ image: source.uploadedImage.url, role: videoInputMode === "multi-reference" ? "reference" : "firstFrame" }])
+    expect(value.stored.document.cards[0]).toEqual(source)
+    expect(preferences.read("image", true)).toMatchObject({ aspectRatio: "3:4", count: 4 })
+  } finally { value.dispose() }
+})
+
 test.each(["uploaded", "success", "cancel", "swap", "replace", "multi-reference", "multi-source-only", "remove", "uncertain", "save-failed", "rejected", "no-permission"] as const)(
   "image video shortcut %s uses an independent video draft and pins the displayed source", async (scenario) => {
     const source = newBoardCard("video-source", "image", { x: 100, y: 100 })
@@ -4524,7 +4790,11 @@ test.each(["uploaded", "success", "cancel", "swap", "replace", "multi-reference"
       expect(value.stored.document.draftEdges).toEqual(restored.document.draftEdges)
       expect(value.stored.document.cards[1].taskLinks[0].snapshot.references).toEqual(refs)
       if (scenario === "success") {
+        const deadline = Date.now() + 2000
+        while (!value.container.querySelector(`[data-cell-id="${child.id}"]`) && Date.now() < deadline)
+          await Bun.sleep(10)
         const childNode = value.container.querySelector(`[data-cell-id="${child.id}"]`)!
+        expect(childNode).not.toBeNull()
         childNode.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
         childNode.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
         button(value.container, "首尾帧").click()
@@ -4735,15 +5005,19 @@ test("the editor retains exactly thirty undo operations within the current open 
   const value = await setup({ fresh: true, demo: true })
   try {
     const board = value.container.querySelector(".studio-board")!
+    const waitForCards = async (count: number) => {
+      const deadline = Date.now() + 2000
+      while (value.container.querySelectorAll(".studio-board-card").length !== count && Date.now() < deadline)
+        await Bun.sleep(10)
+      expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(count)
+    }
     Array.from({ length: 31 }).forEach(() => button(value.container, "新建图片卡片").click())
-    await Bun.sleep(50)
-    expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(31)
-    await Array.from({ length: 30 }).reduce(async (previous) => {
+    await waitForCards(31)
+    await Array.from({ length: 30 }).reduce(async (previous, _, index) => {
       await previous
       board.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }))
-      await Bun.sleep(10)
+      await waitForCards(30 - index)
     }, Promise.resolve())
-    await Bun.sleep(40)
     expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(1)
     board.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }))
     await Bun.sleep(20)
@@ -4841,7 +5115,7 @@ test("video card surfaces select and drag while playback and history buttons rem
   }
 })
 
-test("node drags require five screen pixels, remain unsnapped and move a selected group member independently", async () => {
+test("node drags require five screen pixels, snap near aligned cards and move a selected group member independently", async () => {
   const { Graph } = await import("@antv/x6")
   const addNode = spyOn(Graph.prototype, "addNode")
   const value = await setup({ document: { ...emptyBoard(), cards: [
@@ -4853,17 +5127,20 @@ test("node drags require five screen pixels, remain unsnapped and move a selecte
     const graph = result.value.model!.graph
     const a = graph.getCellById("free-a")!
     const b = graph.getCellById("free-b")!
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
     const group = value.container.querySelector('[data-cell-id="group:free-group"]')!
     group.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 90, clientY: 90 }))
     group.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 90, clientY: 90 }))
-    expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(2)
+    expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(0)
+    expect(button(value.container, "解除编组")).toBeDefined()
     const node = value.container.querySelector('[data-cell-id="free-a"]')!
     node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 110, clientY: 110 }))
     document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 112, clientY: 112 }))
     expect(a.getBBox().topLeft.toJSON()).toEqual({ x: 101, y: 103 })
     expect(value.container.querySelector<HTMLElement>(".studio-board-composer")?.style.visibility).toBe("")
     document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 117, clientY: 113 }))
-    expect(a.getBBox().topLeft.toJSON()).toEqual({ x: 108, y: 106 })
+    expect(a.getBBox().topLeft.toJSON()).toEqual({ x: 108, y: 103 })
+    expect(value.container.querySelectorAll(".studio-board-guide")).toHaveLength(1)
     expect(b.getBBox().topLeft.toJSON()).toEqual({ x: 401, y: 103 })
     expect(value.container.querySelector<HTMLElement>(".studio-board-composer")?.style.visibility).toBe("hidden")
     document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
@@ -4873,23 +5150,50 @@ test("node drags require five screen pixels, remain unsnapped and move a selecte
     graph.zoomTo(2)
     node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 110, clientY: 110 }))
     document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 123, clientY: 119 }))
+    expect(value.container.querySelectorAll(".studio-board-guide")).toHaveLength(0)
     document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
-    expect(a.getBBox().topLeft.toJSON()).toEqual({ x: 114.5, y: 110.5 })
+    expect(a.getBBox().topLeft.toJSON()).toEqual({ x: 114.5, y: 107.5 })
     button(value.container, "保存").click()
     await Bun.sleep(40)
-    expect(value.stored.document.cards[0].position).toEqual({ x: 114.5, y: 110.5 })
+    expect(value.stored.document.cards[0].position).toEqual({ x: 114.5, y: 107.5 })
     value.container.querySelector(".studio-board")!.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }))
     await Bun.sleep(40)
-    expect(value.stored.document.cards[0].position).toEqual({ x: 108, y: 106 })
+    expect(value.stored.document.cards[0].position).toEqual({ x: 108, y: 103 })
     expect(value.requests).toHaveLength(0)
   } finally { value.dispose(); addNode.mockRestore() }
 })
 
-test("dragging group whitespace moves its members together without snapping", async () => {
+test("group drags snap to external cards, release away from alignment and persist relative positions", async () => {
+  const value = await setup({ document: { ...emptyBoard(), cards: [
+    newBoardCard("snap-a", "image", { x: 100, y: 100 }),
+    newBoardCard("snap-b", "image", { x: 400, y: 100 }),
+    newBoardCard("snap-target", "image", { x: 420, y: 130 }),
+  ], groups: [{ id: "snap-group", title: "编组 1", cardIDs: ["snap-a", "snap-b"] }] } })
+  try {
+    const group = value.container.querySelector('[data-cell-id="group:snap-group"]')!
+    group.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 90, clientY: 90 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 107, clientY: 117 }))
+    expect(value.container.querySelectorAll(".studio-board-guide")).toHaveLength(2)
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 140, clientY: 150 }))
+    expect(value.container.querySelectorAll(".studio-board-guide")).toHaveLength(0)
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 107, clientY: 117 }))
+    expect(value.container.querySelectorAll(".studio-board-guide")).toHaveLength(2)
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    expect(value.container.querySelectorAll(".studio-board-guide")).toHaveLength(0)
+    button(value.container, "保存").click()
+    await Bun.sleep(40)
+    expect(value.stored.document.cards.map(card => card.position)).toEqual([
+      { x: 120, y: 130 }, { x: 420, y: 130 }, { x: 420, y: 130 },
+    ])
+  } finally { value.dispose() }
+})
+
+test("dragging group whitespace moves its members together without snapping to each other", async () => {
   const value = await setup({ document: { ...emptyBoard(), cards: [
     newBoardCard("drag-a", "image", { x: 101, y: 103 }), newBoardCard("drag-b", "image", { x: 401, y: 103 }),
   ], groups: [{ id: "drag-group", title: "编组 1", cardIDs: ["drag-a", "drag-b"] }] } })
   try {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
     const group = value.container.querySelector('[data-cell-id="group:drag-group"]')!
     group.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 90, clientY: 90 }))
     document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 107, clientY: 113 }))
@@ -5065,13 +5369,22 @@ test("group renaming appears over its title and tracks zoom and pan while empty 
     if (result.type !== "return") throw new Error("Expected a real X6 node")
     const graph = result.value.model!.graph
     const node = graph.getCellById("group:rename-group")!
+    expect(node.getAttrs()).toMatchObject({
+      label: { fill: "#777", fontSize: 14, refX: 22, refY: -15 },
+      iconColor: { floodColor: "#777" },
+      groupIcon: { width: 14, height: 14, y: -22, xlinkHref: "/studio/board-group-title.svg" },
+    })
     const group = value.container.querySelector('[data-cell-id="group:rename-group"]')!
+    group.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    group.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    await Bun.sleep(30)
+    expect(node.getAttrs()).toMatchObject({ label: { fill: "#0a59f7" }, iconColor: { floodColor: "#0a59f7" } })
     group.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, button: 0 }))
     await Bun.sleep(0)
     const input = value.container.querySelector<HTMLInputElement>('[aria-label="编组名称"]')!
     const position = () => {
       const box = node.getBBox()
-      const point = graph.localToClient(box.x + 18, box.y - 22)
+      const point = graph.localToClient(box.x + 22, box.y - 26)
       const bounds = value.container.querySelector(".studio-board")!.getBoundingClientRect()
       return { left: `${point.x - bounds.left}px`, top: `${point.y - bounds.top}px` }
     }
@@ -5089,6 +5402,9 @@ test("group renaming appears over its title and tracks zoom and pan while empty 
     button(value.container, "保存").click()
     await Bun.sleep(40)
     expect(value.stored.document.groups[0].title).toBe("原编组")
+    value.container.querySelector(".studio-board")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    await Bun.sleep(30)
+    expect(node.getAttrs()).toMatchObject({ label: { fill: "#777" }, iconColor: { floodColor: "#777" } })
   } finally { value.dispose(); addNode.mockRestore() }
 })
 
@@ -5123,6 +5439,47 @@ async function canvasReview(options: Parameters<typeof setup>[0] = {}) {
   }
   return { ...value, graph, board, node, select, key, save, [Symbol.dispose]: value.dispose }
 }
+
+test.each(["copy", "delete", "group"])("marquee replaces a selected group before %s", async (action) => {
+  using value = await canvasReview({ document: {
+    ...emptyBoard(),
+    cards: [
+      newBoardCard("old", "image", { x: 100, y: 100 }),
+      newBoardCard("b", "image", { x: 600, y: 100 }),
+      newBoardCard("c", "image", { x: 600, y: 500 }),
+    ],
+    groups: [{ id: "original", title: "原编组", cardIDs: ["old"] }],
+  } })
+  await Bun.sleep(40)
+  value.select("group:original")
+  expect(value.container.querySelector(".studio-board-group-resize")).not.toBeNull()
+  const canvas = value.container.querySelector(".studio-board-graph")!
+  canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 580, clientY: 80 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 930, clientY: 850 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  await Bun.sleep(10)
+  expect(value.container.querySelector(".studio-board-group-resize")).toBeNull()
+  expect(Array.from(value.container.querySelectorAll(".studio-board-card.selected")).map((card) => card.closest("[data-cell-id]")!.getAttribute("data-cell-id")).sort()).toEqual(["b", "c"])
+  expect(button(value.container, "创建编组")).toBeDefined()
+  if (action === "copy") {
+    value.key("c", true)
+    value.key("v", true)
+  }
+  if (action === "delete") value.key("Delete")
+  if (action === "group") button(value.container, "创建编组").click()
+  await value.save()
+  expect(value.stored.document.groups.find((group) => group.id === "original")?.cardIDs).toEqual(["old"])
+  if (action === "copy") {
+    expect(value.stored.document.groups).toHaveLength(1)
+    expect(value.stored.document.cards).toHaveLength(5)
+    expect(value.stored.document.cards.slice(3).map((card) => card.title)).toEqual(value.stored.document.cards.slice(1, 3).map((card) => card.title))
+  }
+  if (action === "delete") expect(value.stored.document.cards.map((card) => card.id)).toEqual(["old"])
+  if (action === "group") {
+    expect(value.stored.document.groups).toHaveLength(2)
+    expect(value.stored.document.groups[1].cardIDs).toEqual(["b", "c"])
+  }
+})
 
 test("context menu undo of a connected card drag removes old node and edge views", async () => {
   using value = await canvasReview({ document: {
@@ -5406,11 +5763,12 @@ test("NC-051 NC-052 NC-053 NC-057 groups are single-level and ungrouping preserv
   value.select("review-b", true)
   button(value.container, "创建编组").click()
   await value.save()
-  expect(value.stored.document.groups).toHaveLength(1)
+  expect(value.stored.document.groups).toHaveLength(2)
+  expect(value.stored.document.groups.filter((item) => item.cardIDs.length === 0)).toHaveLength(1)
   expect(new Set(value.stored.document.groups.flatMap((item) => item.cardIDs)).size).toBe(2)
 })
 
-test("viewport transforms reuse world geometry while member moves and sizes still update groups", async () => {
+test("viewport transforms reuse world geometry and member changes preserve fixed group frames", async () => {
   using value = await canvasReview({ document: { ...emptyBoard(), cards: [
     newBoardCard("perf-a", "image", { x: 100, y: 100 }),
     newBoardCard("perf-b", "image", { x: 500, y: 400 }),
@@ -5436,13 +5794,13 @@ test("viewport transforms reuse world geometry while member moves and sizes stil
     expect(sizes).not.toHaveBeenCalled()
     member.position(-100, -200)
     await Bun.sleep(50)
-    expect(group.getBBox().x).toBe(-118)
-    expect(group.getBBox().y).toBe(-218)
+    expect(group.getBBox().x).toBe(82)
+    expect(group.getBBox().y).toBe(82)
     member.resize(1000, 900)
     await Bun.sleep(50)
-    expect(group.getBBox().right).toBe(918)
+    expect(group.getBBox().right).toBe(818)
     expect(group.getBBox().bottom).toBe(718)
-    expect(sizes).toHaveBeenCalled()
+    expect(sizes).not.toHaveBeenCalled()
     value.select("group:perf-group")
     await Bun.sleep(50)
     expect(group.getAttrs().body?.stroke).toBe("#1e7bff")
@@ -5591,7 +5949,7 @@ test("history results preserve individual media ratios and cover the card from i
   value.select("history-review")
   await Bun.sleep(40)
   button(value.container, "查看结果 3").click()
-  const images = value.container.querySelectorAll<HTMLImageElement>(".studio-board-history-grid figure img")
+  const images = value.container.querySelectorAll<HTMLImageElement>(".studio-board-history-image img")
   expect(images[0].style.aspectRatio).toBe("900 / 1600")
   expect(images[1].style.aspectRatio).toBe("1600 / 1600")
   Object.defineProperties(images[2], { naturalWidth: { value: 1200 }, naturalHeight: { value: 800 } })
@@ -5633,16 +5991,16 @@ test("NC-043 NC-050 NC-078 choosing current media preserves historical input and
   button(value.container, "查看结果 4").click()
   expect(value.container.querySelectorAll(".studio-board-history-grid figure.current")).toHaveLength(1)
   button(value.container, "历史记录更多操作").click()
-  button(value.container, "查看生成输入").click()
-  expect(value.container.querySelector(".studio-board-results details")!.textContent).toContain("历史真实输入")
-  expect(value.container.querySelector(".studio-board-results details")!.textContent).not.toContain("新的未提交草稿")
+  expect(Array.from(value.container.querySelectorAll(".studio-board-history-actions button"), (node) => node.textContent?.trim()))
+    .toEqual(["全部添加至画布", "下载全部"])
+  expect(value.container.querySelector(".studio-board-results details")).toBeNull()
   await value.save()
   expect(value.stored.document.cards[0].preview?.mediaID).toBe("history-2")
   expect(value.stored.document.canvasCover?.mediaID).toBe("history-0")
   expect(value.requests).toEqual([])
 })
 
-test("NC-044 result order follows task membership rather than response object order", async () => {
+test("NC-044 history shows newest tasks first and preserves order within each batch", async () => {
   const options = canvasReviewHistory(2)
   const card = options.document.cards[0]
   card.taskLinks.push({ generationID: "later-task", submissionID: crypto.randomUUID(), visible: true,
@@ -5653,12 +6011,12 @@ test("NC-044 result order follows task membership rather than response object or
     ...options.results,
   } })
   button(value.container, "查看结果 3").click()
-  const images = () => Array.from(value.container.querySelectorAll<HTMLImageElement>(".studio-board-history-grid figure img"))
+  const images = () => Array.from(value.container.querySelectorAll<HTMLImageElement>(".studio-board-history-image img"))
     .map((image) => new URL(image.src).pathname)
-  expect(images()).toEqual(["/history-0.png", "/history-1.png", "/later.png"])
+  expect(images()).toEqual(["/later.png", "/history-0.png", "/history-1.png"])
   button(value.container, "关闭历史记录").click()
   button(value.container, "查看结果 3").click()
-  expect(images()).toEqual(["/history-0.png", "/history-1.png", "/later.png"])
+  expect(images()).toEqual(["/later.png", "/history-0.png", "/history-1.png"])
 })
 
 test("NC-045 individual extraction skips occupied positions to the right", async () => {
@@ -5761,6 +6119,19 @@ test("asset library image import becomes a normal generation card that shows the
   expect(value.stored.document.cards).toHaveLength(3)
 })
 
+test.each([false, true])("reference-free asset import leaves composer references empty (explicit empty list: %s)", async (explicit) => {
+  const fixture = assetImportFixture()
+  using value = await canvasReview({ ...fixture, results: { "gen-one": {
+    ...fixture.results["gen-one"], restorationInput: explicit ? { referenceImages: [] } : {}, referenceImageUrls: [],
+  } } })
+  await clickAsset(value)
+  expect(value.imports).toHaveLength(1)
+  expect(value.imports[0].assets).toEqual([])
+  expect(value.uploads).toHaveLength(0)
+  expect(value.stored.document.cards[2].draft.assets).toEqual([])
+  expect(value.container.querySelectorAll(".studio-composer-ref-item")).toHaveLength(0)
+})
+
 test("asset library editor import creates an uploaded image card without an input area", async () => {
   using value = await canvasReview({ historyPages: [
     { items: [{ id: "img-cut", url: "https://example.test/cut.png", generationID: "gen-cut", kind: "image", sessionID: "s1", mediaIndex: 0, createdAt: 1 }] },
@@ -5807,6 +6178,32 @@ function assetImportFixture() {
   }
 }
 
+test("asset import accepts reference suffix despite generic response MIME", async () => {
+  using value = await canvasReview({ ...assetImportFixture(), media: {
+    "https://provider.test/reference-b.png": new Response(new Blob(["image"], { type: "application/octet-stream" })),
+  } })
+  await clickAsset(value)
+  expect(value.imports).toHaveLength(1)
+  expect(value.imports[0].assets).toHaveLength(2)
+})
+
+test.each([
+  ["https://provider.test/reference-id?token=.gif", "image/png"],
+  ["https://provider.test/reference-id", "application/octet-stream"],
+  ["/test/.octo/old/uploads/图 #1%.JPG", "application/octet-stream"],
+  ["http://127.0.0.1:10859/artifact/serve?sessionId=old&path=uploads%2Fphoto.JPG", "application/octet-stream"],
+] as const)("asset import restores legacy or extensionless reference: %s", async (url, type) => {
+  const fixture = assetImportFixture()
+  fixture.results["gen-one"].referenceImageUrls[1] = url
+  using value = await canvasReview({ ...fixture, media: {
+    [resolveStudioMediaUrl({ value: url, sdkUrl: "http://board.test", directory: "/test" })!]:
+      new Response(new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], { type })),
+  } })
+  await clickAsset(value)
+  expect(value.imports).toHaveLength(1)
+  expect(value.imports[0].assets).toHaveLength(2)
+})
+
 async function clickAsset(value: Awaited<ReturnType<typeof canvasReview>>) {
   button(value.container, "素材库").click()
   await Bun.sleep(20)
@@ -5823,8 +6220,8 @@ test.each(["download", "upload", "missing-path", "limit"] as const)("asset impor
     ...(failure === "missing-path" ? { uploadResponses: [Promise.resolve(Response.json({}))] } : {}),
   })
   await clickAsset(value)
-  expect(value.container.textContent).toContain(failure === "limit" ? "超过当前模型上限" : "参考图")
-  expect(value.container.textContent).toContain(failure === "limit" ? "无法完整导入" : "导入失败")
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain(failure === "limit" ? "超过当前模型上限" : "参考图")
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain(failure === "limit" ? "无法完整导入" : "导入失败")
   expect(value.stored.document.cards).toHaveLength(2)
   expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
   expect(value.imports).toEqual([])
@@ -5834,14 +6231,14 @@ test.each(["download", "upload", "missing-path", "limit"] as const)("asset impor
 test("asset import definitive rejection leaves no blank card or pending operation", async () => {
   using value = await canvasReview({ ...assetImportFixture(), importFailure: "reject" })
   await clickAsset(value)
-  expect(value.container.textContent).toContain("引用媒体不可用")
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain("引用媒体不可用")
   expect(value.stored.document.cards).toHaveLength(2)
   expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
   expect(JSON.parse(localStorage.getItem("studio.board.backup:http://board.test:/test:test-board")!).pendingImport).toBeUndefined()
 })
 
-test("asset import response loss blocks writes and replays the same submission without duplication", async () => {
-  using value = await canvasReview({ ...assetImportFixture(), importFailure: "lost" })
+test.each(["lost", "empty"] as const)("asset import response loss blocks writes and replays the same submission without duplication: %s", async (importFailure) => {
+  using value = await canvasReview({ ...assetImportFixture(), importFailure })
   await clickAsset(value)
   expect(value.stored.document.cards).toHaveLength(3)
   expect(value.stored.document.cards[2].draft.assets).toHaveLength(2)
@@ -6076,23 +6473,86 @@ test.each(["qwen", "seedream-5-pro"])("canvas %s recipe uses the conversation in
   expect(value.requests[0].board.snapshot.styleTemplate?.input).toEqual({ custom: "", mainPrompt: "猫", extraPrompt: "蓝色" })
 })
 
-test("template asset import separates built-in references while preserving duplicate user image URLs from the saved request", async () => {
+test.each([false, true])("template asset import separates built-in references while preserving duplicate user image URLs (restoration input: %s)", async (restoration) => {
   const fixture = assetImportFixture()
   const url = "https://provider.test/reference-a.png"
   const usage = {
     definition: { idx: 501, title: "配方", usage_instructions: "", example_images: [], template_type: "preset_recipe", play_description: "前【主体】后", fixed_reference_images: [{ url }], prompt_setting: "optional", reference_image_setting: "optional", reference_image_count: 2 },
     input: { custom: "", mainPrompt: "猫", extraPrompt: "蓝色" },
-  }
+  } satisfies StudioTemplateUsage
   const request = { input: {
     board: { snapshot: { styleTemplate: usage } }, referenceImages: [url, url],
     extra: { template: { id: 501, prompt: { custom: "猫蓝色", mainPrompt: "猫", extraPrompt: "蓝色" } } },
   } }
-  using value = await canvasReview({ ...fixture, results: { "gen-one": { ...fixture.results["gen-one"], request, referenceImageUrls: [url] } } })
+  using value = await canvasReview({ ...fixture, results: { "gen-one": { ...fixture.results["gen-one"], request,
+    ...(restoration ? { restorationInput: request.input } : {}), referenceImageUrls: [url] } } })
   await clickAsset(value)
   expect(value.imports).toHaveLength(1)
   expect(value.imports[0].styleTemplate).toMatchObject(usage)
   expect(value.imports[0].assets).toHaveLength(1)
   expect(value.uploads).toHaveLength(1)
+})
+
+test.each(["extract_style", "preset_recipe"] as const)("conversation template asset uses restoration input rather than provider request: %s", async (type) => {
+  const fixture = assetImportFixture()
+  const definition = type === "extract_style" ? boardStyleTemplate : {
+    ...boardStyleTemplate, template_type: "preset_recipe" as const, play_description: "前【主体】后", fixed_reference_images: [],
+  }
+  using value = await canvasReview({ ...fixture,
+    templateDetails: { [`/studio/template-detail/${definition.idx}`]: Response.json(definition) },
+    results: { "gen-one": { ...fixture.results["gen-one"],
+      request: { args: { template: { id: definition.idx, prompt: { custom: "供应商输入" } } } },
+      restorationInput: {
+        referenceImages: [],
+        extra: { template: { id: definition.idx, prompt: { custom: "猫", mainPrompt: "主体", extraPrompt: "蓝色" } } },
+      },
+    } },
+  })
+  await clickAsset(value)
+  expect(value.imports).toHaveLength(1)
+  expect(value.imports[0].styleTemplate?.definition).toEqual(StudioTemplateDefinition.parse(definition))
+  expect(value.imports[0].styleTemplate?.input).toEqual(type === "extract_style"
+    ? { custom: "猫", mainPrompt: "", extraPrompt: "" }
+    : { custom: "", mainPrompt: "主体", extraPrompt: "蓝色" })
+})
+
+test.each([403, 404])("unavailable template detail leaves asset import unlocked without submitting: %s", async (status) => {
+  const fixture = assetImportFixture()
+  using value = await canvasReview({ ...fixture,
+    templateDetails: { "/studio/template-detail/999": Response.json({ error: "模板不可用" }, { status }) },
+    results: { "gen-one": { ...fixture.results["gen-one"], restorationInput: {
+      referenceImages: [], extra: { template: { id: 999, prompt: { custom: "猫" } } },
+    } } },
+  })
+  await clickAsset(value)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain("模板不可用")
+  expect(value.container.querySelector(".studio-board-assets [role='alert']")).toBeNull()
+  expect(value.imports).toHaveLength(0)
+  expect(value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.disabled).toBe(false)
+  expect(value.container.textContent).not.toContain("核对前已暂停编辑和保存")
+})
+
+test("provider request without restoration input fails before importing instead of dropping its template", async () => {
+  const fixture = assetImportFixture()
+  using value = await canvasReview({ ...fixture, results: { "gen-one": { ...fixture.results["gen-one"],
+    request: { args: { template: { id: 501, prompt: { custom: "猫" } } } },
+  } } })
+  await clickAsset(value)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toContain("原任务缺少可恢复的生成输入")
+  expect(value.imports).toHaveLength(0)
+  expect(value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.disabled).toBe(false)
+})
+
+test("unrestorable asset preserves the library and shows a floating notice without a grid error", async () => {
+  const fixture = assetImportFixture()
+  using value = await canvasReview({ ...fixture, results: { "gen-one": { ...fixture.results["gen-one"],
+    restorationError: "原任务生成输入不完整，无法恢复，请选择其他素材",
+  } } })
+  await clickAsset(value)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("原任务生成输入不完整，无法恢复，请选择其他素材")
+  expect(value.container.querySelector(".studio-board-assets [role='alert']")).toBeNull()
+  expect(value.imports).toHaveLength(0)
+  expect(value.container.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")!.disabled).toBe(false)
 })
 
 test("template reference cleanup removes X6 edges and undo restores the draft and visible edge", async () => {
@@ -6176,4 +6636,605 @@ test.each(["extract_style", "preset_recipe"] as const)("switching a %s template 
   expect(value.requests[0].board.snapshot.styleTemplate?.mentions).toEqual({ custom: [], mainPrompt: [], extraPrompt: [] })
   expect(value.requests[0].board.snapshot.references).toHaveLength(1)
   expect(value.requests[0].prompt).toBe(type === "extract_style" ? '使用参考图1{"overview":"水彩"}' : "前使用参考图1后补充参考图1")
+})
+
+test.each(["wheel", "trackpad", "zoom", "gesture"])("marquee and completed selection follow %s viewport changes", async (input) => {
+  const { Graph } = await import("@antv/x6")
+  const capture = spyOn(Graph.prototype, "addNode")
+  const value = await setup({ document: { ...emptyBoard(), cards: [
+    newBoardCard("selection-a", "image", { x: 100, y: 100 }),
+    newBoardCard("selection-b", "image", { x: 500, y: 100 }),
+  ] } })
+  const result = capture.mock.results[0]
+  if (result.type !== "return") throw new Error("Expected a real X6 node")
+  const graph = result.value.model!.graph
+  // Happy DOM does not compose SVG transforms into getScreenCTM.
+  const ctm = spyOn(graph.view.stage, "getScreenCTM").mockImplementation(() => graph.matrix())
+  try {
+    graph.zoomTo(1)
+    graph.translate(0, 0)
+    const canvas = value.container.querySelector(".studio-board-graph")!
+    const board = value.container.querySelector(".studio-board")!
+    canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 80, clientY: 80 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 450, clientY: 460 }))
+    const marquee = value.container.querySelector<HTMLElement>(".studio-board-marquee")!
+    expect(marquee.style.width).toBe("370px")
+    if (input === "wheel" || input === "trackpad")
+      canvas.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 120, deltaY: input === "trackpad" ? 40.5 : 40 }))
+    if (input === "zoom") {
+      const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -100 })
+      Object.defineProperties(event, { ctrlKey: { value: true }, clientX: { value: 450 }, clientY: { value: 460 } })
+      canvas.dispatchEvent(event)
+      await Bun.sleep(30)
+    }
+    if (input === "gesture") {
+      for (const [type, scale] of [["gesturestart", 1], ["gesturechange", 1.5], ["gestureend", 1.5]] as const) {
+        const event = new Event(type, { bubbles: true, cancelable: true })
+        Object.defineProperties(event, { scale: { value: scale }, clientX: { value: 450 }, clientY: { value: 460 } })
+        board.dispatchEvent(event)
+      }
+    }
+    const start = graph.localToClient(80, 80)
+    expect(parseFloat(marquee.style.left)).toBeCloseTo(Math.min(start.x, 450))
+    expect(parseFloat(marquee.style.top)).toBeCloseTo(Math.min(start.y, 460))
+    expect(parseFloat(marquee.style.width)).toBeCloseTo(Math.abs(450 - start.x))
+    expect(parseFloat(marquee.style.height)).toBeCloseTo(Math.abs(460 - start.y))
+    expect(marquee.style.width).not.toBe("370px")
+    if (input === "wheel" || input === "trackpad") {
+      expect(marquee.style.left).toBe("-40px")
+      expect(marquee.style.width).toBe("490px")
+    }
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, clientX: 450, clientY: 460 }))
+    await Bun.sleep(10)
+    expect(value.container.querySelector(".studio-board-marquee")).toBeNull()
+    if (input === "wheel" || input === "trackpad")
+      expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(2)
+    // Select both nodes at a non-default viewport, then verify pure pans after zoom settles.
+    graph.zoomTo(1)
+    graph.translate(20, 30)
+    canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 80, clientY: 80 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 900, clientY: 500 }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    await Bun.sleep(30)
+    const rect = value.container.querySelector<HTMLElement>(".studio-board-selection-box")!
+    expect(rect.style.left).toBe("112px")
+    const width = parseFloat(rect.style.width)
+    canvas.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaX: 30, deltaY: 50 }))
+    expect(rect.style.left).toBe("82px")
+    expect(rect.style.top).toBe("72px")
+    board.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: " ", code: "Space" }))
+    canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 40, clientY: 40 }))
+    canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 40, clientY: 40 }))
+    document.body.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, button: 0, clientX: 100, clientY: 90 }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    document.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: " ", code: "Space" }))
+    expect(rect.style.left).toBe("142px")
+    expect(rect.style.top).toBe("122px")
+    graph.zoomTo(2)
+    await Bun.sleep(30)
+    graph.translate(-60, -70)
+    expect(rect.style.left).toBe("132px")
+    expect(rect.style.top).toBe("122px")
+    expect(parseFloat(rect.style.width)).toBeCloseTo((width - 16) * 2 + 16)
+    expect(graph.getCellById("selection-a")!.getBBox().x).toBe(100)
+    expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(2)
+  } finally { ctm.mockRestore(); value.dispose(); capture.mockRestore() }
+})
+
+test.each(["release", "drag", "cancel"])("group selection survives held pointer across frames and %s without selecting member visuals", async (end) => {
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [
+    newBoardCard("held-a", "image", { x: 100, y: 100 }),
+    newBoardCard("held-b", "image", { x: 500, y: 400 }),
+  ], groups: [{ id: "held-group", title: "跨帧编组", cardIDs: ["held-a", "held-b"] }] } })
+  await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  const graph = value.graph!
+  const group = graph.getCellById("group:held-group")!
+  if (!group.isNode()) throw new Error("Missing held group node")
+  const origin = group.position()
+  const element = value.node("group:held-group")
+  element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 82, clientY: 82 }))
+  element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 82, clientY: 82 }))
+  // Keep the button held while the scheduled selection refresh actually runs.
+  await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  expect(group.getAttrs()).toMatchObject({ label: { fill: "#0a59f7" }, iconColor: { floodColor: "#0a59f7" }, body: { stroke: "#1e7bff" } })
+  expect(group.position()).toEqual(origin)
+  expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(0)
+  expect(value.container.querySelectorAll(".x6-port").length).toBeGreaterThan(0)
+  expect(button(value.container, "解除编组")).toBeDefined()
+  if (end === "drag") {
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1, clientX: 142, clientY: 132 }))
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    expect(group.position()).toEqual({ x: origin.x + 60, y: origin.y + 50 })
+    expect(graph.getCellById("held-a")!.getBBox().topLeft.toJSON()).toEqual({ x: 160, y: 150 })
+    expect(graph.getCellById("held-b")!.getBBox().topLeft.toJSON()).toEqual({ x: 560, y: 450 })
+  }
+  document.dispatchEvent(new PointerEvent(end === "cancel" ? "pointercancel" : "pointerup", { bubbles: true, button: 0, clientX: 142, clientY: 132 }))
+  document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+  await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  expect(group.getAttrs()).toMatchObject({ label: { fill: "#0a59f7" }, body: { stroke: "#1e7bff" } })
+  expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(0)
+  // Let the drag's synthetic-click suppression expire before starting another click.
+  await Bun.sleep(10)
+  value.key("Escape")
+  await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  expect(group.getAttrs()).toMatchObject({ label: { fill: "#777" }, iconColor: { floodColor: "#777" }, body: { stroke: "transparent" } })
+  value.select("held-a")
+  expect(value.node("held-a").querySelector(".studio-board-card.selected")).not.toBeNull()
+  expect(value.node("held-b").querySelector(".studio-board-card.selected")).toBeNull()
+  value.select("held-b", true)
+  expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(2)
+})
+
+const groupFrames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+async function fixedFrameReview(empty = false) {
+  const value = await canvasReview({ document: { ...emptyBoard(), cards: empty ? [] : [
+    newBoardCard("frame-a", "image", { x: 100, y: 100 }),
+    newBoardCard("frame-b", "image", { x: 500, y: 300 }),
+  ], groups: [{ id: "fixed", title: "固定编组", cardIDs: empty ? [] : ["frame-a", "frame-b"], bounds: { x: 80, y: 80, width: 800, height: 600 } }] } })
+  await groupFrames()
+  value.select("group:fixed")
+  const group = value.graph!.getCellById("group:fixed")!
+  if (!group.isNode()) throw new Error("Missing fixed group")
+  return { ...value, group }
+}
+
+test.each([
+  ["n", { x: 80, y: 110, width: 800, height: 570 }],
+  ["e", { x: 80, y: 80, width: 840, height: 600 }],
+  ["s", { x: 80, y: 80, width: 800, height: 630 }],
+  ["w", { x: 120, y: 80, width: 760, height: 600 }],
+  ["nw", { x: 120, y: 110, width: 760, height: 570 }],
+  ["ne", { x: 80, y: 110, width: 840, height: 570 }],
+  ["sw", { x: 120, y: 80, width: 760, height: 630 }],
+  ["se", { x: 80, y: 80, width: 840, height: 630 }],
+] as const)("fixed group %s resize persists and undoes without moving members", async (handle, expected) => {
+  using value = await fixedFrameReview()
+  const initial = value.group.getBBox().toJSON()
+  const control = value.container.querySelector(`[data-handle="${handle}"]`)!
+  expect(value.container.querySelectorAll(".studio-board-group-resize-handle")).toHaveLength(8)
+  control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 100, clientY: 100 }))
+  await groupFrames()
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1, clientX: 140, clientY: 130 }))
+  expect(value.group.getBBox().toJSON()).toEqual(expected)
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  await value.save()
+  expect(value.stored.document.groups[0].bounds).toEqual(expected)
+  expect(value.stored.document.groups[0].cardIDs).toEqual(["frame-a", "frame-b"])
+  expect(value.stored.document.cards.map((card) => card.position)).toEqual([{ x: 100, y: 100 }, { x: 500, y: 300 }])
+  value.key("z", true)
+  await Bun.sleep(80)
+  expect(value.graph!.getCellById("group:fixed")!.getBBox().toJSON()).toEqual(initial)
+  expect(value.stored.document.groups[0].bounds).toEqual(initial)
+})
+
+test("moving a member preserves the frame and only full exit on release detaches it with undo", async () => {
+  using value = await fixedFrameReview()
+  const drag = (x: number) => {
+    value.node("frame-a").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 100, clientY: 100 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1, clientX: x, clientY: 100 }))
+  }
+  drag(850)
+  await groupFrames()
+  expect(value.group.getBBox().toJSON()).toEqual({ x: 80, y: 80, width: 800, height: 600 })
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }))
+  await value.save()
+  expect(value.stored.document.groups[0].cardIDs).toContain("frame-a")
+  await Bun.sleep(10)
+  drag(200)
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  await value.save()
+  expect(value.stored.document.groups[0].cardIDs).not.toContain("frame-a")
+  value.key("z", true)
+  await Bun.sleep(80)
+  expect(value.stored.document.groups[0].cardIDs).toContain("frame-a")
+  expect(value.stored.document.cards[0].position.x).toBe(850)
+})
+
+test("legacy groups acquire fixed bounds once and preserve them across save and reopening", async () => {
+  const value = await canvasReview({ document: { ...emptyBoard(), cards: [newBoardCard("old", "image", { x: 100, y: 100 })], groups: [{ id: "legacy", title: "旧编组", cardIDs: ["old"] }] } })
+  await groupFrames()
+  await value.save()
+  expect(value.stored.document.groups[0].bounds).toEqual({ x: 82, y: 82, width: 336, height: 336 })
+  const document = BoardDocument.parse(value.stored.document)
+  value.dispose()
+  using reopened = await canvasReview({ document })
+  await groupFrames()
+  const member = reopened.graph!.getCellById("old")!
+  if (!member.isNode()) throw new Error("Missing legacy member")
+  member.position(900, 900)
+  await groupFrames()
+  expect(reopened.graph!.getCellById("group:legacy")!.getBBox().toJSON()).toEqual(document.groups[0].bounds!)
+})
+
+test.each(["pointercancel", "Escape", "blur"])("group resize at nondefault zoom cancels on %s and clamps minimum size", async (end) => {
+  using value = await fixedFrameReview()
+  const graph = value.graph!
+  const ctm = spyOn(graph.view.stage, "getScreenCTM").mockImplementation(() => graph.matrix())
+  try {
+    graph.zoomTo(2)
+    graph.translate(50, 60)
+    const initial = value.group.getBBox().toJSON()
+    const handle = value.container.querySelector('[data-handle="se"]')!
+    handle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 200, clientY: 200 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1, clientX: 280, clientY: 260 }))
+    expect(value.group.size()).toEqual({ width: 840, height: 630 })
+    if (end === "Escape") value.key("Escape")
+    if (end === "blur") window.dispatchEvent(new Event("blur"))
+    if (end === "pointercancel") document.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true }))
+    expect(value.group.getBBox().toJSON()).toEqual(initial)
+    await value.save()
+    expect(value.stored.document.groups[0].bounds).toEqual(initial)
+    value.select("group:fixed")
+    value.container.querySelector('[data-handle="nw"]')!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 200, clientY: 200 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 5000, clientY: 5000 }))
+    expect(value.group.size()).toEqual({ width: 64, height: 64 })
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    await value.save()
+    expect(value.stored.document.groups[0].cardIDs).toEqual(["frame-a", "frame-b"])
+  } finally { ctm.mockRestore() }
+})
+
+test("empty fixed groups persist, move, copy, paste, delete and undo", async () => {
+  using value = await fixedFrameReview(true)
+  expect(button(value.container, "整理").disabled).toBe(true)
+  value.node("group:fixed").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 80, clientY: 80 }))
+  await groupFrames()
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 140, clientY: 130 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }))
+  await value.save()
+  expect(value.stored.document.groups[0]).toMatchObject({ cardIDs: [], bounds: { x: 140, y: 130, width: 800, height: 600 } })
+  value.key("c", true)
+  value.key("v", true)
+  await value.save()
+  expect(value.stored.document.groups).toHaveLength(2)
+  expect(value.stored.document.groups[1]).toMatchObject({ cardIDs: [], bounds: { x: 180, y: 170, width: 800, height: 600 } })
+  value.key("Delete")
+  await value.save()
+  expect(value.stored.document.groups).toHaveLength(1)
+  value.key("z", true)
+  await Bun.sleep(80)
+  expect(value.stored.document.groups).toHaveLength(2)
+})
+
+test("deleting the last member keeps the empty frame while deleting the selected group removes it", async () => {
+  using value = await fixedFrameReview()
+  value.select("frame-a")
+  value.select("frame-b", true)
+  value.key("Delete")
+  await value.save()
+  expect(value.stored.document.cards).toEqual([])
+  expect(value.stored.document.groups[0]).toMatchObject({ cardIDs: [], bounds: { x: 80, y: 80, width: 800, height: 600 } })
+  value.select("group:fixed")
+  value.key("Delete")
+  await value.save()
+  expect(value.stored.document.groups).toEqual([])
+})
+
+test("resized group bounds survive reopening and the last dragged-out member leaves an empty frame", async () => {
+  const value = await canvasReview({ document: { ...emptyBoard(), cards: [newBoardCard("last", "image", { x: 100, y: 100 })], groups: [{ id: "single", title: "单卡编组", cardIDs: ["last"], bounds: { x: 80, y: 80, width: 400, height: 400 } }] } })
+  await groupFrames()
+  value.select("group:single")
+  value.container.querySelector('[data-handle="se"]')!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 100, clientY: 100 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 300, clientY: 200 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  value.node("last").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 100, clientY: 100 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 900, clientY: 100 }))
+  // The frame is stable even while the final member is outside, before releasing.
+  await groupFrames()
+  expect(value.graph!.getCellById("group:single")!.getBBox().toJSON()).toEqual({ x: 80, y: 80, width: 600, height: 500 })
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 100, clientY: 100 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+  await value.save()
+  expect(value.stored.document.groups[0].cardIDs).toEqual(["last"])
+  await Bun.sleep(10)
+  value.node("last").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 100, clientY: 100 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 900, clientY: 100 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+  await value.save()
+  expect(value.graph!.getCellById("last")!.getBBox().x).toBe(900)
+  const documentValue = BoardDocument.parse(value.stored.document)
+  expect(documentValue.groups[0].cardIDs).toEqual([])
+  value.dispose()
+  using reopened = await canvasReview({ document: documentValue })
+  await groupFrames()
+  expect(reopened.graph!.getCellById("group:single")!.getBBox().toJSON()).toEqual({ x: 80, y: 80, width: 600, height: 500 })
+})
+
+test("restoring an empty-group-only draft creates a session and autosaves the frame", async () => {
+  const confirm = spyOn(window, "confirm").mockReturnValue(true)
+  const draft = { ...emptyBoard(), groups: [{ id: "empty-draft", title: "空编组草稿", cardIDs: [], bounds: { x: 20, y: 30, width: 900, height: 700 } }] }
+  const value = await setup({ fresh: true, backupValue: JSON.stringify({ creationID: crypto.randomUUID(), revision: 0, document: draft, pending: [], reboots: [], suppressed: [] }) })
+  try {
+    const deadline = Date.now() + 3000
+    while (!value.saves.length && Date.now() < deadline) await Bun.sleep(10)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(value.creations).toHaveLength(1)
+    expect(value.stored.document.groups).toEqual(draft.groups)
+    expect(value.stored.document.cards).toEqual([])
+    expect(value.container.querySelector(".studio-board-empty")).toBeNull()
+  } finally { value.dispose(); confirm.mockRestore() }
+})
+
+async function dropCard(value: Awaited<ReturnType<typeof canvasReview>>, id: string, x: number, y: number) {
+  await Bun.sleep(10)
+  const box = value.graph!.getCellById(id)!.getBBox()
+  value.node(id).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: box.x, clientY: box.y }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1, clientX: x, clientY: y }))
+  await groupFrames()
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, clientX: x, clientY: y }))
+  document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: x, clientY: y }))
+  await value.save()
+}
+
+test("cards can reenter their emptied group and membership survives save, undo and reopening", async () => {
+  const value = await canvasReview({ document: { ...emptyBoard(), cards: [newBoardCard("returning", "image", { x: 100, y: 100 })], groups: [
+    { id: "home", title: "原编组", cardIDs: ["returning"], bounds: { x: 80, y: 80, width: 500, height: 500 } },
+  ] } })
+  try {
+    await groupFrames()
+    await dropCard(value, "returning", 900, 100)
+    expect(value.stored.document.groups[0].cardIDs).toEqual([])
+    await dropCard(value, "returning", 100, 100)
+    expect(value.stored.document.groups[0].cardIDs).toEqual(["returning"])
+    expect(value.stored.document.groups[0].bounds).toEqual({ x: 80, y: 80, width: 500, height: 500 })
+    value.key("z", true)
+    await Bun.sleep(80)
+    expect(value.stored.document.groups[0].cardIDs).toEqual([])
+    expect(value.stored.document.cards[0].position.x).toBe(900)
+    await dropCard(value, "returning", 100, 100)
+    const saved = BoardDocument.parse(value.stored.document)
+    value.dispose()
+    using reopened = await canvasReview({ document: saved })
+    await groupFrames()
+    expect(reopened.stored.document.groups[0].cardIDs).toEqual(["returning"])
+    reopened.select("group:home")
+    expect(button(reopened.container, "解除编组")).toBeDefined()
+  } finally { value.dispose() }
+})
+
+test("ungrouped cards enter on center containment and transfer atomically between fixed groups", async () => {
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [newBoardCard("incoming", "image", { x: 900, y: 100 })], groups: [
+    { id: "first", title: "一", cardIDs: [], bounds: { x: 80, y: 80, width: 500, height: 500 } },
+    { id: "second", title: "二", cardIDs: [], bounds: { x: 900, y: 600, width: 500, height: 500 } },
+  ] } })
+  await groupFrames()
+  await dropCard(value, "incoming", 550, 100)
+  expect(value.stored.document.groups.flatMap((group) => group.cardIDs)).toEqual([])
+  await dropCard(value, "incoming", 100, 100)
+  expect(value.stored.document.groups.map((group) => group.cardIDs)).toEqual([["incoming"], []])
+  await dropCard(value, "incoming", 550, 100)
+  expect(value.stored.document.groups.map((group) => group.cardIDs)).toEqual([["incoming"], []])
+  await dropCard(value, "incoming", 950, 650)
+  expect(value.stored.document.groups.map((group) => group.cardIDs)).toEqual([[], ["incoming"]])
+  value.key("z", true)
+  await Bun.sleep(80)
+  expect(value.stored.document.groups.map((group) => group.cardIDs)).toEqual([["incoming"], []])
+})
+
+test("overlapping groups accept a card into only the smallest frame and keep its existing owner", async () => {
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [newBoardCard("incoming", "image", { x: 1200, y: 100 })], groups: [
+    { id: "large", title: "大", cardIDs: [], bounds: { x: 0, y: 0, width: 1000, height: 800 } },
+    { id: "small", title: "小", cardIDs: [], bounds: { x: 100, y: 100, width: 500, height: 500 } },
+  ] } })
+  await groupFrames()
+  await dropCard(value, "incoming", 150, 150)
+  expect(value.stored.document.groups.map((group) => group.cardIDs)).toEqual([[], ["incoming"]])
+  await dropCard(value, "incoming", 550, 150)
+  expect(value.stored.document.groups.map((group) => group.cardIDs)).toEqual([[], ["incoming"]])
+  expect(new Set(value.stored.document.groups.flatMap((group) => group.cardIDs)).size).toBe(1)
+})
+
+test("moving an empty group over a card does not adopt it without a card drop", async () => {
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [newBoardCard("outside", "image", { x: 900, y: 100 })], groups: [
+    { id: "moving", title: "移动编组", cardIDs: [], bounds: { x: 0, y: 0, width: 500, height: 500 } },
+  ] } })
+  await groupFrames()
+  value.node("group:moving").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 0, clientY: 0 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 850, clientY: 0 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+  await value.save()
+  expect(value.stored.document.groups[0].cardIDs).toEqual([])
+})
+
+test("group entry preview follows the eventual drop target without changing membership before release", async () => {
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [newBoardCard("preview-card", "image", { x: 1600, y: 100 })], groups: [
+    { id: "preview-a", title: "一", cardIDs: [], bounds: { x: 80, y: 80, width: 500, height: 500 } },
+    { id: "preview-b", title: "二", cardIDs: [], bounds: { x: 800, y: 80, width: 500, height: 500 } },
+  ] } })
+  await groupFrames()
+  const first = value.graph!.getCellById("group:preview-a")!
+  const second = value.graph!.getCellById("group:preview-b")!
+  value.node("preview-card").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 1600, clientY: 100 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1, clientX: 100, clientY: 100 }))
+  await groupFrames()
+  expect(first.getAttrs()).toMatchObject({ body: { stroke: "#1e7bff", fill: "#edf4ff" }, label: { fill: "#0a59f7" }, iconColor: { floodColor: "#0a59f7" } })
+  expect(second.getAttrs().body?.stroke).toBe("transparent")
+  expect(value.container.querySelector(".studio-board-group-resize")).toBeNull()
+  await value.save()
+  expect(value.stored.document.groups.map((group) => group.cardIDs)).toEqual([[], []])
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1, clientX: 850, clientY: 100 }))
+  expect(first.getAttrs()).toMatchObject({ body: { stroke: "transparent", fill: "#fff" }, label: { fill: "#777" } })
+  expect(second.getAttrs().body).toMatchObject({ stroke: "#1e7bff", fill: "#edf4ff" })
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1, clientX: 1400, clientY: 100 }))
+  expect(second.getAttrs().body).toMatchObject({ stroke: "transparent", fill: "#fff" })
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1, clientX: 850, clientY: 100 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+  await value.save()
+  expect(value.stored.document.groups.map((group) => group.cardIDs)).toEqual([[], ["preview-card"]])
+  expect(second.getAttrs()).toMatchObject({ body: { stroke: "transparent", fill: "#fff" }, label: { fill: "#777" } })
+})
+
+test.each(["pointercancel", "blur"])("overlapping group entry preview clears on %s", async (end) => {
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [newBoardCard("preview-card", "image", { x: 1600, y: 100 })], groups: [
+    { id: "preview-large", title: "大", cardIDs: [], bounds: { x: 0, y: 0, width: 1000, height: 800 } },
+    { id: "preview-small", title: "小", cardIDs: [], bounds: { x: 100, y: 100, width: 500, height: 500 } },
+  ] } })
+  await groupFrames()
+  value.node("preview-card").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 1600, clientY: 100 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1, clientX: 150, clientY: 150 }))
+  await groupFrames()
+  expect(value.graph!.getCellById("group:preview-large")!.getAttrs().body?.stroke).toBe("transparent")
+  expect(value.graph!.getCellById("group:preview-small")!.getAttrs().body?.stroke).toBe("#1e7bff")
+  if (end === "blur") window.dispatchEvent(new Event("blur"))
+  if (end === "pointercancel") document.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true }))
+  await groupFrames()
+  expect(value.graph!.getCellById("group:preview-small")!.getAttrs()).toMatchObject({ body: { stroke: "transparent", fill: "#fff" }, label: { fill: "#777" } })
+})
+
+test("multi-card entry previews all destinations and whole-group drags do not preview nesting", async () => {
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [
+    newBoardCard("preview-a", "image", { x: 1600, y: 100 }), newBoardCard("preview-b", "image", { x: 2400, y: 100 }),
+  ], groups: [
+    { id: "preview-first", title: "一", cardIDs: [], bounds: { x: 80, y: 80, width: 500, height: 500 } },
+    { id: "preview-second", title: "二", cardIDs: [], bounds: { x: 880, y: 80, width: 500, height: 500 } },
+  ] } })
+  await groupFrames()
+  value.select("preview-a")
+  value.select("preview-b", true)
+  value.node("preview-a").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 1600, clientY: 100 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1, clientX: 100, clientY: 100 }))
+  await groupFrames()
+  expect(value.graph!.getCellById("group:preview-first")!.getAttrs().body?.fill).toBe("#edf4ff")
+  expect(value.graph!.getCellById("group:preview-second")!.getAttrs().body?.fill).toBe("#edf4ff")
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+  await value.save()
+  expect(value.stored.document.groups.map((group) => group.cardIDs)).toEqual([["preview-a"], ["preview-b"]])
+  await Bun.sleep(10)
+  value.node("group:preview-first").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 80, clientY: 80 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1, clientX: 880, clientY: 80 }))
+  await groupFrames()
+  expect(value.graph!.getCellById("group:preview-first")!.getAttrs().body).toMatchObject({ stroke: "#1e7bff", fill: "#fff" })
+  expect(value.graph!.getCellById("group:preview-second")!.getAttrs().body).toMatchObject({ stroke: "transparent", fill: "#fff" })
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+})
+
+test.each([
+  ["right", 350, 150, { x: 100, y: 100, width: 568, height: 400 }],
+  ["left", -30, 150, { x: -48, y: 100, width: 548, height: 400 }],
+  ["bottom", 150, 350, { x: 100, y: 100, width: 400, height: 568 }],
+  ["top", 150, -30, { x: 100, y: -48, width: 400, height: 548 }],
+  ["corner", 350, 350, { x: 100, y: 100, width: 568, height: 568 }],
+] as const)("new member dropped across the %s edge expands the frame once and undoes atomically", async (_edge, x, y, expected) => {
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [newBoardCard("entering", "image", { x: 1200, y: 1200 })], groups: [
+    { id: "expanding", title: "接纳编组", cardIDs: [], bounds: { x: 100, y: 100, width: 400, height: 400 } },
+  ] } })
+  await groupFrames()
+  const group = value.graph!.getCellById("group:expanding")!
+  value.node("entering").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 1200, clientY: 1200 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1, clientX: x, clientY: y }))
+  await groupFrames()
+  expect(group.getBBox().toJSON()).toEqual({ x: 100, y: 100, width: 400, height: 400 })
+  expect(group.getAttrs().body?.stroke).toBe("#1e7bff")
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+  await value.save()
+  expect(value.stored.document.groups[0]).toMatchObject({ cardIDs: ["entering"], bounds: expected })
+  expect(group.getBBox().toJSON()).toEqual(expected)
+  value.key("z", true)
+  await Bun.sleep(80)
+  expect(value.stored.document.groups[0]).toMatchObject({ cardIDs: [], bounds: { x: 100, y: 100, width: 400, height: 400 } })
+  expect(value.stored.document.cards[0].position).toEqual({ x: 1200, y: 1200 })
+})
+
+test("expanded admission frames persist on reopening and never shrink or trap an existing member", async () => {
+  const value = await canvasReview({ document: { ...emptyBoard(), cards: [newBoardCard("entering", "image", { x: 1200, y: 100 })], groups: [
+    { id: "expanding", title: "接纳编组", cardIDs: [], bounds: { x: 100, y: 100, width: 400, height: 400 } },
+  ] } })
+  try {
+    await groupFrames()
+    await dropCard(value, "entering", 350, 150)
+    expect(value.stored.document.groups[0].bounds).toEqual({ x: 100, y: 100, width: 568, height: 400 })
+    await dropCard(value, "entering", 450, 150)
+    expect(value.stored.document.groups[0].bounds).toEqual({ x: 100, y: 100, width: 568, height: 400 })
+    await dropCard(value, "entering", 150, 150)
+    expect(value.stored.document.groups[0].bounds).toEqual({ x: 100, y: 100, width: 568, height: 400 })
+    const saved = BoardDocument.parse(value.stored.document)
+    value.dispose()
+    using reopened = await canvasReview({ document: saved })
+    await groupFrames()
+    expect(reopened.graph!.getCellById("group:expanding")!.getBBox().toJSON()).toEqual(saved.groups[0].bounds!)
+    await dropCard(reopened, "entering", 900, 150)
+    expect(reopened.stored.document.groups[0]).toMatchObject({ cardIDs: [], bounds: { x: 100, y: 100, width: 568, height: 400 } })
+  } finally { value.dispose() }
+})
+
+test("admitting several cards expands to their union without capturing a neighboring card", async () => {
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [
+    newBoardCard("entering-a", "image", { x: 1200, y: 100 }),
+    newBoardCard("entering-b", "image", { x: 1400, y: 300 }),
+    newBoardCard("neighbor", "image", { x: 600, y: 600 }),
+  ], groups: [{ id: "expanding", title: "接纳编组", cardIDs: [], bounds: { x: 100, y: 100, width: 600, height: 600 } }] } })
+  await groupFrames()
+  value.select("entering-a")
+  value.select("entering-b", true)
+  value.node("entering-a").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 1200, clientY: 100 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1, clientX: 300, clientY: 300 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+  await value.save()
+  expect(value.stored.document.groups[0]).toMatchObject({ cardIDs: ["entering-a", "entering-b"], bounds: { x: 100, y: 100, width: 718, height: 718 } })
+})
+
+test.each([
+  ["水平排列", "large", { x: -300, y: -200, width: 2000, height: 1500 }],
+  ["垂直排列", "large", { x: -300, y: -200, width: 2000, height: 1500 }],
+  ["水平排列", "small", { x: 300, y: 200, width: 64, height: 64 }],
+  ["垂直排列", "small", { x: 300, y: 200, width: 64, height: 64 }],
+] as const)("group %s refits a %s manual frame to all arranged cards and undoes as one edit", async (direction, _size, initial) => {
+  const a = newBoardCard("arrange-a", "image", { x: 100, y: 400 })
+  a.draft.settings.aspectRatio = "16:9"
+  const b = newBoardCard("arrange-b", "image", { x: 450, y: 100 })
+  b.draft.settings.aspectRatio = "9:16"
+  const value = await canvasReview({ document: { ...emptyBoard(), cards: [a, b], groups: [
+    { id: "arranged", title: "整理编组", cardIDs: [a.id, b.id], bounds: initial },
+    { id: "untouched", title: "其他编组", cardIDs: [], bounds: { x: 3000, y: 3000, width: 800, height: 600 } },
+  ] } })
+  try {
+    await groupFrames()
+    value.select("group:arranged")
+    button(value.container, "整理").click()
+    button(value.container, direction).click()
+    await value.save()
+    const boxes = [a, b].map((card) => value.graph!.getCellById(card.id)!.getBBox())
+    const frame = value.graph!.getCellById("group:arranged")!.getBBox()
+    expect(frame.x).toBe(initial.x)
+    expect(frame.y).toBe(initial.y)
+    expect(Math.min(...boxes.map((box) => box.x)) - frame.x).toBe(18)
+    expect(Math.min(...boxes.map((box) => box.y)) - frame.y).toBe(18)
+    expect(frame.right - Math.max(...boxes.map((box) => box.right))).toBe(18)
+    expect(frame.bottom - Math.max(...boxes.map((box) => box.bottom))).toBe(18)
+    if (direction === "水平排列") {
+      expect(boxes[1].x - boxes[0].right).toBe(40)
+      expect(boxes[0].y).toBe(boxes[1].y)
+      expect(frame.width).toBe(boxes[0].width + boxes[1].width + 40 + 36)
+      expect(frame.height).toBe(Math.max(boxes[0].height, boxes[1].height) + 36)
+    }
+    if (direction === "垂直排列") {
+      expect(boxes[0].y - boxes[1].bottom).toBe(36)
+      expect(boxes[0].x).toBe(boxes[1].x)
+      expect(frame.height).toBe(boxes[0].height + boxes[1].height + 36 + 36)
+      expect(frame.width).toBe(Math.max(boxes[0].width, boxes[1].width) + 36)
+    }
+    expect(value.stored.document.groups[0].bounds).toEqual(frame.toJSON())
+    expect(value.stored.document.groups[0].cardIDs).toEqual([a.id, b.id])
+    expect(value.stored.document.groups[1].bounds).toEqual({ x: 3000, y: 3000, width: 800, height: 600 })
+    const saved = BoardDocument.parse(value.stored.document)
+    value.key("z", true)
+    await Bun.sleep(80)
+    expect(value.stored.document.groups[0].bounds).toEqual(initial)
+    expect(value.stored.document.cards.map((card) => card.position)).toEqual([a.position, b.position])
+    value.dispose()
+    using reopened = await canvasReview({ document: saved })
+    await groupFrames()
+    expect(reopened.graph!.getCellById("group:arranged")!.getBBox().toJSON()).toEqual(saved.groups[0].bounds!)
+  } finally { value.dispose() }
 })

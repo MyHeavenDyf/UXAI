@@ -1,8 +1,9 @@
 import os from "os"
+import { createHash } from "node:crypto"
 import fuzzysort from "fuzzysort"
 import { Config } from "@/config/config"
 import { mapValues, mergeDeep, omit, pickBy, sortBy } from "remeda"
-import { NoSuchModelError, type Provider as SDK } from "ai"
+import { APICallError, EmptyResponseBodyError, NoSuchModelError, type Provider as SDK } from "ai"
 import * as Log from "@opencode-ai/core/util/log"
 import { Npm } from "@opencode-ai/core/npm"
 import { Hash } from "@opencode-ai/core/util/hash"
@@ -31,13 +32,22 @@ import { BusEvent } from "@/bus/bus-event"
 import * as ProviderTransform from "./transform"
 import { ModelID, ProviderID } from "./schema"
 import { AuthError } from "@/session/message"
-import { modelRequestBody, modelsApiCatalog, modelsApiGeneration, modelsApiProviderUrlCached } from "@/plugin/model-headers"
+import {
+  modelRequestBody,
+  modelsApiCatalog,
+  modelsApiCatalogCached,
+  modelsApiGeneration,
+  modelsApiProviderUrlCached,
+} from "@/plugin/model-headers"
 
 const log = Log.create({ service: "provider" })
 const decodeModelsApiProvider = Schema.decodeUnknownOption(ModelsDev.Provider)
 
 export const Event = {
-  Updated: BusEvent.define("provider.updated", Schema.Struct({})),
+  Updated: BusEvent.define(
+    "provider.updated",
+    Schema.Struct({ providerIDs: Schema.optional(Schema.Array(Schema.String)) }),
+  ),
 }
 
 function shouldUseCopilotResponsesApi(modelID: string): boolean {
@@ -233,27 +243,50 @@ function attachSourceListener(
   return () => sig.removeEventListener("abort", listener)
 }
 
-function wrapBodyForDebug(res: Response, seq: number, startMs: number): Response {
-  if (!res.body) return res
+export function wrapBodyForDebug(
+  res: Response,
+  seq: number,
+  startMs: number,
+  enabled = process.env.OPENCODE_FETCH_BODY_DEBUG === "1",
+): Response {
+  if (!enabled || !res.body) return res
+  let debugBody: ReadableStream<Uint8Array>
+  let passthroughBody: ReadableStream<Uint8Array>
   try {
-    // 用 tee() 复制流：debug 分支异步消费，passthrough 分支返回给消费者。
-    // 比手写 ReadableStream pull 稳定得多：不会改 backpressure、cancel 行为，
-    // 也不会因为 pull 抛错破坏消费者读取。
-    const [debugBody, passthroughBody] = res.body.tee()
-    void consumeForDebug(debugBody, seq, startMs)
-    return new Response(passthroughBody, {
+    ;[debugBody, passthroughBody] = res.body.tee()
+  } catch (e) {
+    try {
+      fetchDebug.error(`fetch #${seq} wrapBodyForDebug tee threw`, {
+        seq,
+        error: describeError(e),
+        locked: res.body.locked,
+      })
+    } catch {}
+    // tee() failed before creating branches. Only the untouched original
+    // response is safe to return; a locked body must keep its real error.
+    if (!res.body.locked) return res
+    throw e
+  }
+  try {
+    const wrapped = new Response(passthroughBody, {
       headers: new Headers(res.headers),
       status: res.status,
       statusText: res.statusText,
     })
+    void consumeForDebug(debugBody, seq, startMs)
+    return wrapped
   } catch (e) {
+    // After a successful tee(), res.body is locked/disturbed. Never fall back
+    // to it; cancel both branches and preserve the construction error.
+    void debugBody.cancel(e).catch(() => {})
+    void passthroughBody.cancel(e).catch(() => {})
     try {
-      fetchDebug.error(`fetch #${seq} wrapBodyForDebug init threw`, {
+      fetchDebug.error(`fetch #${seq} wrapBodyForDebug init threw after tee`, {
         seq,
         error: describeError(e),
       })
     } catch {}
-    return res
+    throw e
   }
 }
 
@@ -316,6 +349,10 @@ async function consumeForDebug(stream: ReadableStream<Uint8Array>, seq: number, 
         error: describeError(e),
       })
     } catch {}
+  } finally {
+    try {
+      reader.releaseLock()
+    } catch {}
   }
 }
 
@@ -368,47 +405,116 @@ function shouldUseBypassDispatcher(providerID: string, url: string): boolean {
   return false
 }
 
-function wrapSSE(res: Response, ms: number, ctl: AbortController, seq?: number) {
-  if (typeof ms !== "number" || ms <= 0) return res
-  if (!res.body) return res
-  if (!res.headers.get("content-type")?.includes("text/event-stream")) return res
+export function wrapSSE(
+  res: Response,
+  ms: number,
+  ctl: AbortController,
+  seq?: number,
+  cleanup?: () => void,
+) {
+  let cleaned = false
+  const done = () => {
+    if (cleaned) return
+    cleaned = true
+    try {
+      cleanup?.()
+    } catch {}
+  }
+  if (typeof ms !== "number" || ms <= 0) {
+    done()
+    return res
+  }
+  if (!res.body) {
+    done()
+    return res
+  }
+  if (!res.headers.get("content-type")?.includes("text/event-stream")) {
+    done()
+    return res
+  }
 
-  const reader = res.body.getReader()
+  let reader: ReadableStreamDefaultReader<Uint8Array>
+  try {
+    reader = res.body.getReader()
+  } catch (error) {
+    done()
+    throw error
+  }
   let pullCount = 0
   const pullStartMs = Date.now()
+  let finished = false
+  let cancelled = false
+  let readerReleased = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const clearTimer = () => {
+    if (timer === undefined) return
+    clearTimeout(timer)
+    timer = undefined
+  }
+  const releaseReader = () => {
+    if (readerReleased) return
+    readerReleased = true
+    try {
+      reader.releaseLock()
+    } catch {}
+  }
+
   const body = new ReadableStream<Uint8Array>({
     async pull(ctrl) {
+      if (finished || cancelled) return
       pullCount++
-      const part = await new Promise<Awaited<ReturnType<typeof reader.read>>>((resolve, reject) => {
-        const id = setTimeout(() => {
-          const err = new Error("SSE read timed out")
-          if (seq !== undefined) {
-            fetchDebug.error(`fetch #${seq} SSE chunk timeout fired`, {
-              seq,
-              pull_count: pullCount,
-              chunk_timeout_ms: ms,
-              at_ms: Date.now() - pullStartMs,
-              message: err.message,
-            })
-          }
-          ctl.abort(err)
-          reader.cancel(err).catch(() => {})
-          reject(err)
-        }, ms)
-
-        reader.read().then(
-          (part) => {
-            clearTimeout(id)
-            resolve(part)
-          },
-          (err) => {
-            clearTimeout(id)
+      let part: { done: boolean; value?: Uint8Array }
+      try {
+        part = await new Promise<{ done: boolean; value?: Uint8Array }>((resolve, reject) => {
+          const id = setTimeout(() => {
+            if (timer === id) timer = undefined
+            const err = new Error("SSE read timed out")
+            if (seq !== undefined) {
+              fetchDebug.error(`fetch #${seq} SSE chunk timeout fired`, {
+                seq,
+                pull_count: pullCount,
+                chunk_timeout_ms: ms,
+                at_ms: Date.now() - pullStartMs,
+                message: err.message,
+              })
+            }
+            ctl.abort(err)
             reject(err)
-          },
-        )
-      })
-
+          }, ms)
+          timer = id
+          reader.read().then(
+            (value) => {
+              if (timer === id) {
+                clearTimeout(id)
+                timer = undefined
+              }
+              resolve(value)
+            },
+            (err) => {
+              if (timer === id) {
+                clearTimeout(id)
+                timer = undefined
+              }
+              reject(err)
+            },
+          )
+        })
+      } catch (error) {
+        clearTimer()
+        if (finished || cancelled) return
+        finished = true
+        try {
+          await reader.cancel(error)
+        } catch {}
+        releaseReader()
+        done()
+        throw error
+      }
+      if (finished || cancelled) return
       if (part.done) {
+        finished = true
+        clearTimer()
         if (seq !== undefined) {
           fetchDebug.info(`fetch #${seq} SSE stream ended`, {
             seq,
@@ -416,13 +522,30 @@ function wrapSSE(res: Response, ms: number, ctl: AbortController, seq?: number) 
             total_ms: Date.now() - pullStartMs,
           })
         }
-        ctrl.close()
+        releaseReader()
+        done()
+        try {
+          ctrl.close()
+        } catch {}
         return
       }
-
-      ctrl.enqueue(part.value)
+      try {
+        if (part.value !== undefined) ctrl.enqueue(part.value)
+      } catch (error) {
+        finished = true
+        clearTimer()
+        ctl.abort(error)
+        try {
+          await reader.cancel(error)
+        } catch {}
+        releaseReader()
+        done()
+      }
     },
     async cancel(reason) {
+      if (cancelled) return
+      cancelled = true
+      clearTimer()
       if (seq !== undefined) {
         fetchDebug.warn(`fetch #${seq} SSE consumer cancelled`, {
           seq,
@@ -432,15 +555,29 @@ function wrapSSE(res: Response, ms: number, ctl: AbortController, seq?: number) 
         })
       }
       ctl.abort(reason)
-      await reader.cancel(reason)
+      try {
+        await reader.cancel(reason)
+      } catch {}
+      releaseReader()
+      done()
     },
   })
 
-  return new Response(body, {
-    headers: new Headers(res.headers),
-    status: res.status,
-    statusText: res.statusText,
-  })
+  try {
+    return new Response(body, {
+      headers: new Headers(res.headers),
+      status: res.status,
+      statusText: res.statusText,
+    })
+  } catch (error) {
+    cancelled = true
+    clearTimer()
+    ctl.abort(error)
+    void reader.cancel(error).catch(() => {})
+    releaseReader()
+    done()
+    throw error
+  }
 }
 
 function googleVertexAnthropicBaseURL(project: string | undefined, location: string | undefined) {
@@ -1380,6 +1517,7 @@ export function defaultModelIDs<T extends { models: Record<string, { id: string 
 }
 
 export interface Interface {
+  readonly routingModels?: () => Effect.Effect<{ models: Model[]; scope: string }>
   readonly list: () => Effect.Effect<Record<ProviderID, Info>>
   readonly getProvider: (providerID: ProviderID) => Effect.Effect<Info>
   readonly getModel: (providerID: ProviderID, modelID: ModelID) => Effect.Effect<Model>
@@ -1410,11 +1548,14 @@ export interface ProbeEndpoint {
 }
 
 interface State {
+  authGeneration: number
   remoteCatalogSignature?: string
+  remoteCatalogGeneration?: number
   remoteCatalog?: Record<string, unknown>
   models: Map<string, LanguageModelV3>
   providers: Record<ProviderID, Info>
   sdk: Map<string, BundledSDK>
+  sdkProviders: Map<string, string>
   modelLoaders: Record<string, CustomModelLoader>
   varsLoaders: Record<string, CustomVarsLoader>
 }
@@ -1493,14 +1634,14 @@ function fromModelsDevModel(provider: ModelsDev.Provider, model: ModelsDev.Model
       attachment: model.attachment ?? false,
       toolcall: model.tool_call ?? true,
       input: {
-        text: model.modalities?.input?.includes("text") ?? false,
+        text: model.modalities?.input?.includes("text") ?? true,
         audio: model.modalities?.input?.includes("audio") ?? false,
         image: model.modalities?.input?.includes("image") ?? false,
         video: model.modalities?.input?.includes("video") ?? false,
         pdf: model.modalities?.input?.includes("pdf") ?? false,
       },
       output: {
-        text: model.modalities?.output?.includes("text") ?? false,
+        text: model.modalities?.output?.includes("text") ?? true,
         audio: model.modalities?.output?.includes("audio") ?? false,
         image: model.modalities?.output?.includes("image") ?? false,
         video: model.modalities?.output?.includes("video") ?? false,
@@ -1577,6 +1718,7 @@ const layer: Layer.Layer<
 
     const state = yield* InstanceState.make<State>(() =>
       Effect.gen(function* () {
+        const authGeneration = Auth.authorizationGeneration()
         using _ = log.time("state")
         const bridge = yield* EffectBridge.make()
         const cfg = yield* config.get()
@@ -1966,9 +2108,11 @@ const layer: Layer.Layer<
         log.info("state:deleted-providers", { deletedIDs })
 
         return {
+          authGeneration,
           models: languages,
           providers,
           sdk,
+          sdkProviders: new Map<string, string>(),
           modelLoaders,
           varsLoaders,
         }
@@ -1976,8 +2120,9 @@ const layer: Layer.Layer<
     )
 
     const applyRemoteCatalog = (current: State, catalog: Record<string, unknown>) => {
+      current.remoteCatalogGeneration = modelsApiGeneration()
       const signature = JSON.stringify(catalog)
-      if (signature === current.remoteCatalogSignature) return false
+      if (signature === current.remoteCatalogSignature) return undefined
 
       const incoming = Object.values(catalog).flatMap((item) => {
         const provider = Option.getOrUndefined(decodeModelsApiProvider(item))
@@ -1985,8 +2130,19 @@ const layer: Layer.Layer<
         return provider ? [fromModelsDevProvider(provider, "remote")] : []
       })
       const remoteIDs = new Set(incoming.map((provider) => provider.id))
+      const previous = current.providers
+      const removed = Object.entries(previous).flatMap(([id, provider]) => {
+        if (provider.source === "config") return []
+        return remoteIDs.has(ProviderID.make(id)) ? [] : [ProviderID.make(id)]
+      })
+      const changed = incoming.flatMap((provider) => {
+        const existing = previous[provider.id]
+        if (!existing) return [provider.id]
+        return JSON.stringify(existing) === JSON.stringify(provider) ? [] : [provider.id]
+      })
+      const affected = [...new Set([...removed, ...changed])]
 
-      Object.entries(current.providers).forEach(([id, provider]) => {
+      Object.entries(previous).forEach(([id, provider]) => {
         if (provider.source === "config") return
         if (remoteIDs.has(ProviderID.make(id))) return
         delete current.providers[ProviderID.make(id)]
@@ -1994,18 +2150,28 @@ const layer: Layer.Layer<
       incoming.forEach((provider) => {
         current.providers[provider.id] = provider
       })
-      current.models.clear()
-      current.sdk.clear()
+      if (affected.length > 0) {
+        const providers = new Set(affected)
+        for (const key of [...current.models.keys()]) {
+          const separator = key.indexOf("/")
+          if (separator > 0 && providers.has(ProviderID.make(key.slice(0, separator)))) current.models.delete(key)
+        }
+        for (const [sdkKey, providerID] of [...current.sdkProviders]) {
+          if (!providers.has(ProviderID.make(providerID))) continue
+          current.sdk.delete(sdkKey)
+          current.sdkProviders.delete(sdkKey)
+        }
+      }
       current.remoteCatalogSignature = signature
       current.remoteCatalog = catalog
-      return true
+      return affected
     }
 
     // 后台刷新完成后通知客户端重新拉取 provider 列表；本地 provider 已经在 list 中返回，
     // 远程目录就绪后只需增量刷新，不阻塞首包。
-    const notifyProviderUpdated = InstanceState.bind(() => {
+    const notifyProviderUpdated = InstanceState.bind((providerIDs: ProviderID[]) => {
       try {
-        void Bus.publish(Event.Updated, {}).catch((error) =>
+        void Bus.publish(Event.Updated, { providerIDs }).catch((error) =>
           log.warn("provider:updated-event-failed", { error: String(error) }),
         )
       } catch (error) {
@@ -2039,8 +2205,9 @@ const layer: Layer.Layer<
             generation,
           })
           if (!catalog) return
-          if (!applyRemoteCatalog(current, catalog)) return
-          notifyProviderUpdated()
+          const affected = applyRemoteCatalog(current, catalog)
+          if (affected === undefined) return
+          notifyProviderUpdated(affected)
         })
         .catch((error) => log.warn("provider:remote-refresh-failed", { error: String(error) }))
         .finally(() => {
@@ -2060,7 +2227,7 @@ const layer: Layer.Layer<
       if (!catalog) return
 
       const current = yield* InstanceState.get(state)
-      if (!applyRemoteCatalog(current, catalog)) {
+      if (applyRemoteCatalog(current, catalog) === undefined) {
         log.debug("provider:remote-catalog-unchanged")
       }
     })
@@ -2091,8 +2258,15 @@ const layer: Layer.Layer<
           (typeof configured === "string" ? configured.trim() : "") ||
           provider.env.map((name) => envs[name]?.trim()).find(Boolean)
         if (provider.key !== key) {
-          current.models.clear()
-          current.sdk.clear()
+          const providerID = provider.id
+          for (const modelKey of [...current.models.keys()]) {
+            if (modelKey.startsWith(`${providerID}/`)) current.models.delete(modelKey)
+          }
+          for (const [sdkKey, sdkProviderID] of [...current.sdkProviders]) {
+            if (sdkProviderID !== providerID) continue
+            current.sdk.delete(sdkKey)
+            current.sdkProviders.delete(sdkKey)
+          }
         }
         provider.key = key || undefined
         delete provider.options.apiKey
@@ -2423,7 +2597,27 @@ const layer: Layer.Layer<
             } catch {}
           }
 
-          // body 包装用 tee() 实现，不会破坏消费者读取链路
+          // An empty 2xx body cannot be a valid model response. Surface it as the same
+          // SDK response-processing failure that Bun/non-Bun produce for 204/empty body.
+          if (
+            method === "POST" &&
+            res.ok &&
+            (res.status === 204 || res.headers.get("content-length") === "0")
+          ) {
+            void res.body?.cancel().catch(() => {})
+            detachAll()
+            throw new APICallError({
+              message: "Failed to process successful response",
+              url,
+              requestBodyValues: {},
+              statusCode: res.status,
+              responseHeaders: sanitizeHeaders(res.headers),
+              cause: new EmptyResponseBodyError(),
+              isRetryable: false,
+            })
+          }
+
+          // 调试 tee 默认关闭；正常生成路径保持单消费者。
           const resOrWrapped = wrapBodyForDebug(res, seq, startMs)
 
           if (!chunkAbortCtl) {
@@ -2437,7 +2631,7 @@ const layer: Layer.Layer<
             return resOrWrapped
           }
 
-          const wrapped = wrapSSE(resOrWrapped, chunkIdleTimeoutMs ?? 0, chunkAbortCtl, seq)
+          const wrapped = wrapSSE(resOrWrapped, chunkIdleTimeoutMs ?? 0, chunkAbortCtl, seq, detachAll)
           try {
             fetchDebug.info(`fetch #${seq} wrapped SSE`, {
               seq,
@@ -2460,6 +2654,7 @@ const layer: Layer.Layer<
             ...options,
           })
           s.sdk.set(key, loaded)
+          s.sdkProviders.set(key, model.providerID)
           return loaded as SDK
         }
 
@@ -2484,6 +2679,7 @@ const layer: Layer.Layer<
           ...options,
         })
         s.sdk.set(key, loaded)
+        s.sdkProviders.set(key, model.providerID)
         return loaded as SDK
       } catch (e) {
         if (e instanceof AuthError) throw e
@@ -2750,7 +2946,10 @@ const layer: Layer.Layer<
       const envs = yield* env.all()
       const resolved = resolveEndpoint(model, s, envs)
       if (!resolved.baseURL) return undefined
-      const url = `${resolved.baseURL.replace(/\/+$/, "")}/models`
+      const base = resolved.baseURL
+        .replace(/\/+$/, "")
+        .replace(/\/(?:chat\/completions|completions|responses|messages)$/i, "")
+      const url = `${base}/models`
       if (!url.startsWith("http")) return undefined
       const headers = { ...resolved.headers }
       if (resolved.apiKey && !Object.keys(headers).some((key) => key.toLowerCase() === "authorization")) {
@@ -2779,7 +2978,64 @@ const layer: Layer.Layer<
       } satisfies ProbeEndpoint
     })
 
+    const routingModels = Effect.fn("Provider.routingModels")(function* () {
+      const current = yield* InstanceState.get(state)
+      const cfg = yield* config.get()
+      const envs = yield* env.all()
+      const catalog =
+        modelsApiCatalogCached() ??
+        (current.remoteCatalogGeneration === modelsApiGeneration() ? current.remoteCatalog : undefined)
+      const models = Object.values(current.providers).flatMap((info) => {
+        if (typeof info.options.fetch === "function") return []
+        if (Auth.authorizationRevision(info.id) > current.authGeneration) return []
+        if (cfg.disabled_providers?.includes(info.id)) return []
+        if (cfg.enabled_providers && !cfg.enabled_providers.includes(info.id)) return []
+        // Reuse the accepted Provider catalog across refresh TTLs, but never across account/config generations.
+        const remote = catalog ? Option.getOrUndefined(decodeModelsApiProvider(catalog[info.id])) : undefined
+        const authorized = remote ? new Set(Object.values(remote.models).map((model) => model.id)) : undefined
+        if (info.source === "remote" && !remote) return []
+        if (info.options.requires_api_key === true && !info.key) return []
+        if (
+          info.source !== "remote" &&
+          !info.key &&
+          info.source !== "api" &&
+          !info.options.apiKey &&
+          !info.env.some((name) => envs[name])
+        )
+          return []
+        return Object.values(info.models).filter((model) => {
+          if (model.status === "deprecated") return false
+          if (authorized && !authorized.has(model.id)) return false
+          if (cfg.provider?.[info.id]?.blacklist?.includes(model.id)) return false
+          const whitelist = cfg.provider?.[info.id]?.whitelist
+          return !whitelist || whitelist.includes(model.id)
+        })
+      })
+      return {
+        models,
+        // Digest is memory-only; never expose endpoints or credentials in diagnostics.
+        scope: createHash("sha256")
+          .update(
+            // 普通目录刷新不改变授权/服务身份：scope 只包含会影响授权的状态，
+            // 模型集合变化由下一次 select/validate 基于最新快照重新校验，避免误判为 RoutingBlocked。
+            JSON.stringify([
+              modelsApiGeneration(),
+              cfg.provider,
+              Object.values(current.providers).map((info) => [
+                info.id,
+                info.key,
+                info.options,
+                Auth.revision(info.id),
+                info.env.map((name) => envs[name]),
+              ]),
+            ]),
+          )
+          .digest("hex"),
+      }
+    })
+
     return Service.of({
+      routingModels,
       list,
       getProvider,
       getModel,

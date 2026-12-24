@@ -5,7 +5,9 @@ import {
   ModelHeadersPlugin,
   modelRequestBody,
   modelsApiCatalog,
+  modelsApiGeneration,
   parseModelsApi,
+  parseModelsApiResult,
   redactModelsApiUrl,
 } from "@/plugin/model-headers"
 import { Schema } from "effect"
@@ -61,6 +63,18 @@ test("normalizes array models from the remote catalog", () => {
       release_date: "",
     }),
   })
+})
+
+test("classifies valid, explicit empty and invalid remote catalogs", () => {
+  expect(parseModelsApiResult({ content: { gateway: { id: "gateway", models: {} } } }).kind).toBe("valid")
+  expect(parseModelsApiResult({}).kind).toBe("explicit_empty")
+  expect(parseModelsApiResult({ content: {} }).kind).toBe("explicit_empty")
+  expect(parseModelsApiResult({ providers: {} }).kind).toBe("explicit_empty")
+  expect(parseModelsApiResult("not-json").kind).toBe("invalid")
+  expect(parseModelsApiResult(null).kind).toBe("invalid")
+  expect(parseModelsApiResult({ code: 500, message: "unavailable" }).kind).toBe("invalid")
+  expect(parseModelsApiResult({ data: { unexpected: true } }).kind).toBe("invalid")
+  expect(parseModelsApiResult({ code: 500, message: "unavailable", content: {} }).kind).toBe("invalid")
 })
 
 test("excludes removed providers from the remote catalog", () => {
@@ -150,6 +164,48 @@ describe("remote models catalog", () => {
     )
   })
 
+  test("same-account token renewal keeps the catalog generation, account changes do not", () => {
+    const url = "https://example.com/catalog"
+    try {
+      configureModelsApi({ source: "http", url, token: "first", thirdToken: "third", account: "account-a" })
+      const initial = modelsApiGeneration()
+      configureModelsApi({ source: "http", url, token: "rotated", thirdToken: "third", account: "account-a" })
+      expect(modelsApiGeneration()).toBe(initial)
+      configureModelsApi({ source: "http", url, token: "rotated", thirdToken: "changed", account: "account-a" })
+      expect(modelsApiGeneration()).toBe(initial + 1)
+      configureModelsApi({ source: "http", url, token: "rotated", thirdToken: "changed", account: "account-b" })
+      expect(modelsApiGeneration()).toBe(initial + 2)
+      configureModelsApi({ source: "http", url, token: "other", thirdToken: "changed" })
+      expect(modelsApiGeneration()).toBe(initial + 3)
+    } finally {
+      configureModelsApi({ source: "local" })
+    }
+  })
+
+  test("identical config without an account is idempotent across repeated calls", () => {
+    const url = "https://example.com/catalog-idempotent"
+    try {
+      configureModelsApi({ source: "http", url, token: "same-token" })
+      const initial = modelsApiGeneration()
+      for (let i = 0; i < 100; i++) configureModelsApi({ source: "http", url, token: "same-token" })
+      expect(modelsApiGeneration()).toBe(initial)
+      configureModelsApi({ source: "http", url, token: "changed-token" })
+      expect(modelsApiGeneration()).toBe(initial + 1)
+      configureModelsApi({ source: "http", url: "", token: "changed-token" })
+      const emptyUrl = modelsApiGeneration()
+      configureModelsApi({ source: "http", url: "", token: "changed-token" })
+      expect(modelsApiGeneration()).toBe(emptyUrl)
+      configureModelsApi({ source: "local", token: "same-token" })
+      const local = modelsApiGeneration()
+      for (let i = 0; i < 100; i++) configureModelsApi({ source: "local", token: "same-token" })
+      expect(modelsApiGeneration()).toBe(local)
+      configureModelsApi({ source: "local" })
+      expect(modelsApiGeneration()).toBe(local + 1)
+    } finally {
+      configureModelsApi({ source: "local" })
+    }
+  })
+
   test("a config switch prevents the old response from overwriting the new catalog", async () => {
     const slow = Bun.serve({
       port: 0,
@@ -185,6 +241,22 @@ describe("remote models catalog", () => {
       () => {
         calls++
         return new Response("unavailable", { status: 503 })
+      },
+      async (url) => {
+        configureModelsApi({ source: "http", url, token: crypto.randomUUID() })
+        expect(await modelsApiCatalog()).toBeUndefined()
+        expect(await modelsApiCatalog()).toBeUndefined()
+        expect(calls).toBe(1)
+      },
+    )
+  })
+
+  test("does not cache an invalid 200 catalog response", async () => {
+    let calls = 0
+    await withModelsApi(
+      () => {
+        calls++
+        return Response.json(calls === 1 ? { code: 500, message: "unavailable" } : { content: { ok: { id: "ok", models: {} } } })
       },
       async (url) => {
         configureModelsApi({ source: "http", url, token: crypto.randomUUID() })

@@ -1,16 +1,55 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { type Accessor, batch, createEffect, createMemo, onCleanup } from "solid-js"
-import { createStore } from "solid-js/store"
+import { createStore, reconcile } from "solid-js/store"
 import { Persist, persisted } from "@/utils/persist"
-import { useCheckServerHealth } from "@/utils/server-health"
+import { createHealthPoller, useCheckServerHealth } from "@/utils/server-health"
+import { sseAliveWithin } from "@/utils/sse-liveness"
 import { isValidUserPath } from "@/utils/path-valid"
+import { pathKey } from "@/utils/path-key"
 import type { Domain, ProductLine, Product, Version } from "@/network/types"
 
 // workspace 分类标记(纯 UI 展示,不影响 agent 行为)。旧数据无 kind 视为 normal。
 export type WorkspaceKind = "normal" | "code"
+export type ProjectSelection = { domain?: Domain; productLine?: ProductLine; product?: Product; version?: Version }
+export type ProjectSelectionRecord = Record<string, ProjectSelection>
 type StoredProject = { worktree: string; expanded: boolean; kind?: WorkspaceKind }
 type StoredServer = string | ServerConnection.HttpBase | ServerConnection.Http
-const HEALTH_POLL_INTERVAL_MS = 10_000
+const SELECTION_KEYS = ["domain", "productLine", "product", "version"] as const
+
+// 升级前的结构:每个服务器只存一份"最后一次的选择",不区分目录
+export const isLegacyProjectSelection = (value: unknown): value is ProjectSelection =>
+  !!value && typeof value === "object" && !Array.isArray(value) && SELECTION_KEYS.some((key) => key in value)
+
+// 选择数据是纯 JSON(网络接口对象):写回 store 前复制一份,脱离旧对象树
+function detach<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+// 读某个目录的选择;旧结构只作为归一化(见下方 effect)跑完前的兜底
+export const readProjectSelection = (raw: unknown, directory: string | undefined) => {
+  if (!directory) return undefined
+  if (isLegacyProjectSelection(raw)) return raw
+  return (raw as ProjectSelectionRecord | undefined)?.[pathKey(directory)]
+}
+
+// 旧结构 → 按目录归一化:那份选择归属给升级时正在使用的目录。
+// 只带走选择字段并复制一份:store 对"对象 → 对象"是合并语义,把旧对象原样放回去会让它自引用,
+// 持久化 JSON.stringify 时抛"循环结构"。
+export const normalizeProjectSelections = (raw: unknown, directory: string | undefined): ProjectSelectionRecord => {
+  if (!isLegacyProjectSelection(raw)) return (raw ?? {}) as ProjectSelectionRecord
+  if (!directory) return {}
+  const selection = detach({ domain: raw.domain, productLine: raw.productLine, product: raw.product, version: raw.version })
+  return { [pathKey(directory)]: selection }
+}
+
+// 记下某个目录的选择,其余目录保持不变
+export const withProjectSelection = (raw: unknown, directory: string, data: ProjectSelection): ProjectSelectionRecord => ({
+  ...(isLegacyProjectSelection(raw) ? {} : ((raw ?? {}) as ProjectSelectionRecord)),
+  [pathKey(directory)]: detach(data),
+})
+
+// 整体替换某个服务器的选择记录:store 对"对象 → 对象"只并入新键、不删旧键,用 reconcile 才会删掉旧结构的键
+export const replaceProjectSelections = (record: ProjectSelectionRecord) => reconcile(record)
 
 export function normalizeServerUrl(input: string) {
   const trimmed = input.trim()
@@ -139,7 +178,8 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         list: [] as StoredServer[],
         projects: {} as Record<string, StoredProject[]>,
         lastProject: {} as Record<string, string>,
-        lastProjectSelection: {} as Record<string, { domain?: Domain; productLine?: ProductLine; product?: Product; version?: Version }>,
+        // 服务器 → 目录 → 选择(旧数据可能是"服务器 → 选择",读取时归一化)
+        lastProjectSelection: {} as Record<string, ProjectSelectionRecord>,
       }),
     )
 
@@ -157,28 +197,16 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     const healthy = () => state.healthy
 
     function startHealthPolling(conn: ServerConnection.Any) {
-      let alive = true
-      let busy = false
-
-      const run = () => {
-        if (busy) return
-        busy = true
-        void check(conn)
-          .then((next) => {
-            if (!alive) return
-            setState("healthy", next)
-          })
-          .finally(() => {
-            busy = false
-          })
-      }
-
-      run()
-      const interval = setInterval(run, HEALTH_POLL_INTERVAL_MS)
-      return () => {
-        alive = false
-        clearInterval(interval)
-      }
+      // SSE 心跳判活让路 + 失败退避,见 createHealthPoller 注释。
+      // 判活按服务器隔离:只认连接到「本连接对应服务器」的事件流活性,
+      // 切换服务器不继承旧状态。
+      const poller = createHealthPoller({
+        check: () => checkServerHealth(conn.http),
+        onResult: (healthy) => setState("healthy", healthy),
+        sseAlive: (ms) => sseAliveWithin(ServerConnection.key(conn), ms),
+      })
+      poller.start()
+      return () => poller.stop()
     }
 
     function setActive(input: ServerConnection.Key) {
@@ -214,8 +242,6 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
 
     const isReady = createMemo(() => ready() && !!state.active)
 
-    const check = (conn: ServerConnection.Any) => checkServerHealth(conn.http).then((x) => x.healthy)
-
     createEffect(() => {
       const current_ = current()
       if (!current_) return
@@ -231,10 +257,18 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     const origin = createMemo(() => projectsKey(state.active))
     const projectsList = createMemo(() => store.projects[origin()] ?? [])
     const lastProject = createMemo(() => store.lastProject[origin()])
-    const lastProjectSelection = createMemo(() => store.lastProjectSelection[origin()])
+    const lastProjectSelection = createMemo(() => readProjectSelection(store.lastProjectSelection[origin()], lastProject()))
     const current: Accessor<ServerConnection.Any | undefined> = createMemo(
       () => allServers().find((s) => ServerConnection.key(s) === state.active) ?? allServers()[0],
     )
+
+    // 水合后把旧结构归一化一次并落盘:此后每个目录各记各的产品/版本
+    createEffect(() => {
+      if (!ready()) return
+      const raw = store.lastProjectSelection[origin()]
+      if (!isLegacyProjectSelection(raw)) return
+      setStore("lastProjectSelection", origin(), replaceProjectSelections(normalizeProjectSelections(raw, lastProject())))
+    })
     const isLocal = createMemo(() => {
       const c = current()
       return (c?.type === "sidecar" && c.variant === "base") || (c?.type === "http" && isLocalHost(c.http.url))
@@ -315,8 +349,10 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         },
         last: lastProject,
         lastSelection: lastProjectSelection,
-        saveSelection(data: { domain?: Domain; productLine?: ProductLine; product?: Product; version?: Version }) {
-          setStore("lastProjectSelection", origin(), data)
+        saveSelection(data: ProjectSelection) {
+          const directory = lastProject()
+          if (!directory) return
+          setStore("lastProjectSelection", origin(), withProjectSelection(store.lastProjectSelection[origin()], directory, data))
         },
         touch(directory: string) {
           if (!isValidUserPath(directory)) return  // 不存储无效路径

@@ -156,6 +156,15 @@ test("recipe dual inputs resolve reference identity before prefixing, enforce to
   expect(boardTemplateContent(restored!, [reference]).prompt).toBe(value.prompt)
 })
 
+test("template detail restores an input whose board snapshot has no template", () => {
+  const restored = restoreStyleTemplateUsage({ input: {
+    board: { snapshot: {} },
+    extra: { template: { id: style.idx, prompt: { custom: "猫", overview: "水彩" } } },
+  } }, style)
+  expect(restored?.definition).toEqual(style)
+  expect(restored?.input.custom).toBe("猫")
+})
+
 test("required inputs and fixed user reference counts are enforced independently of built-in recipe images", () => {
   const card = newBoardCard("a", "image")
   const usage = {

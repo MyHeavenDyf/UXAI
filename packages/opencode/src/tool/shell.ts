@@ -1,4 +1,4 @@
-import { Effect, Stream } from "effect"
+import { Effect, Fiber, Stream } from "effect"
 import os from "os"
 import { createWriteStream } from "node:fs"
 import * as Tool from "./tool"
@@ -488,7 +488,7 @@ export const ShellTool = Tool.define(
         Effect.gen(function* () {
           const handle = yield* spawner.spawn(cmd(input.shell, input.command, input.cwd, input.env))
 
-          yield* Effect.forkScoped(
+          const consumer = yield* Effect.forkScoped(
             Stream.runForEach(Stream.decodeText(handle.all), (chunk) => {
               const size = Buffer.byteLength(chunk, "utf-8")
               list.push({ text: chunk, size })
@@ -560,6 +560,11 @@ export const ShellTool = Tool.define(
             expired = true
             yield* handle.kill({ forceKillAfter: "3 seconds" }).pipe(Effect.orDie)
           }
+
+          // close 语义已保证流 EOF,消费 fiber 只差最后几跳调度;限时等它
+          // 排空,否则 exitCode/timeout 抢跑会把尾部输出截掉(直连路径原生
+          // ~0.5% 概率丢输出,worker 桥接放大到 ~10%——根治在消费侧等一等)
+          yield* Fiber.join(consumer).pipe(Effect.timeout("250 millis"), Effect.ignore)
 
           return exit.kind === "exit" ? exit.code : null
         }),

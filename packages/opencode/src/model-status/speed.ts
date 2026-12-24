@@ -7,11 +7,24 @@
 
 export type SpeedState = "unknown" | "normal" | "slow"
 
+const DEFAULT_ABSOLUTE_TPS_MIN = 10
+/** Image understanding tasks have different internal absolute thresholds; not user-configurable. */
+export const VISION_ABSOLUTE_TTFT_MS = 10_000
+export const VISION_ABSOLUTE_TPS_MIN = 5
+export const VISION_ABSOLUTE_FLOOR_MS = 2_000
+export const MIN_TPS_OUTPUT_TOKENS = 10
+
 export interface SpeedSample {
+  routingComparable?: boolean
   /** Time to first token in ms. */
   ttftMs: number
   /** Output tokens per second, when the caller could measure it. */
   tokensPerSec?: number
+  /** Raw output token count used to ignore unreliable short-output TPS. */
+  outputTokens?: number
+  /** Provider-side timeout/transient outcome; counts as slow performance evidence, never as a speed sample. */
+  failed?: boolean
+  failureKind?: "timeout" | "transient"
   /** Monotonic timestamp (`performance.now()`); `evaluate(config, now)` must use the same clock. */
   at: number
 }
@@ -23,8 +36,10 @@ export interface SpeedConfig {
   /** A sample is slow when ttft > max(absoluteFloorMs, baseline * slowRatio). */
   slowRatio: number
   absoluteFloorMs: number
-  /** Absolute threshold used while no baseline exists (cold start). */
+  /** Sustained absolute TTFT ceiling independent of the relative baseline. */
   absoluteTtftMs: number
+  /** Sustained absolute throughput floor (tokens/s); optional for legacy/config compatibility. */
+  absoluteTpsMin?: number
   /** Share of slow samples in the window required to degrade. */
   slowShare: number
   consecutiveSlow: number
@@ -38,12 +53,16 @@ export interface SpeedConfig {
 }
 
 export interface SpeedEvaluation {
+  routingComparable?: boolean
   state: SpeedState
   samples: number
   p50Ms?: number
   p90Ms?: number
   baselineMs?: number
+  tokensPerSecond?: number
   slowShare?: number
+  failures?: number
+  successSamples?: number
   source: "runtime" | "probe"
 }
 
@@ -88,7 +107,10 @@ export class SpeedTracker {
   private consecutiveNormal = 0
   private state: SpeedState = "unknown"
 
-  constructor(private readonly source: "runtime" | "probe" = "runtime") {}
+  constructor(
+    private readonly source: "runtime" | "probe" = "runtime",
+    private readonly taskKind: "text" | "vision" = "text",
+  ) {}
 
   add(sample: SpeedSample, config: SpeedConfig): void {
     // 距上一个样本已超过结论有效期：必须先彻底重置。evaluate() 未必在两次 add 之间被调用
@@ -98,15 +120,30 @@ export class SpeedTracker {
     if (last !== undefined && sample.at - last.at > config.staleMs) this.clear()
     // 已经有吞吐基线、但本次拿不到 usage：吞吐信号未知，既不能算慢也不能算正常，
     // 直接不入窗，避免绕过交叉验证把 slowShare 抬高、也避免污染基线。
-    if (this.source === "runtime" && this.baselineTps !== undefined && sample.tokensPerSec === undefined) return
+    if (
+      this.source === "runtime" &&
+      this.baselineTps !== undefined &&
+      sample.tokensPerSec === undefined &&
+      sample.outputTokens === undefined
+    )
+      return
+    this.ingest(sample, this.isSlow(sample, config), config)
+  }
+
+  /** Provider-side timeout / temporary failure: negative performance evidence, not a speed sample. */
+  addFailure(kind: "timeout" | "transient", config: SpeedConfig, at = performance.now()): void {
+    const last = this.samples[this.samples.length - 1]
+    if (last !== undefined && at - last.at > config.staleMs) this.clear()
+    this.ingest({ ttftMs: 0, at, failed: true, failureKind: kind, routingComparable: true }, true, config)
+  }
+
+  private ingest(sample: SpeedSample, slow: boolean, config: SpeedConfig): void {
     this.samples.push(sample)
-    this.slowFlags.push(this.isSlow(sample, config))
+    this.slowFlags.push(slow)
     while (this.samples.length > config.window) {
       this.samples.shift()
       this.slowFlags.shift()
     }
-    const slow = this.slowFlags[this.slowFlags.length - 1]
-
     if (slow) {
       this.consecutiveSlow += 1
       this.consecutiveNormal = 0
@@ -120,7 +157,6 @@ export class SpeedTracker {
           this.baselineTps === undefined ? sample.tokensPerSec : this.baselineTps * 0.8 + sample.tokensPerSec * 0.2
       }
     }
-
     const required = this.source === "probe" ? config.probeConsecutiveSlow : config.consecutiveSlow
     if (this.state === "slow") {
       if (this.consecutiveNormal >= config.recoverConsecutive) this.state = "normal"
@@ -145,16 +181,22 @@ export class SpeedTracker {
     if (this.samples.length < config.minSamples) {
       // 样本不足时不得沿用旧结论：下一次 add 必须重新走完整判定。
       this.state = "unknown"
-      return { state: "unknown", samples: this.samples.length, source: this.source }
+      const successSamples = this.samples.filter((item) => !item.failed).length
+      return { state: "unknown", samples: this.samples.length, successSamples, source: this.source }
     }
-    const sorted = this.samples.map((item) => item.ttftMs).sort((a, b) => a - b)
+    const successful = this.samples.filter((item) => !item.failed)
+    const sorted = successful.map((item) => item.ttftMs).sort((a, b) => a - b)
     return {
       state: this.state,
       samples: this.samples.length,
       p50Ms: percentile(sorted, 0.5),
       p90Ms: percentile(sorted, 0.9),
       baselineMs: this.baselineMs,
+      tokensPerSecond: this.baselineTps,
+      routingComparable: this.samples.every((sample) => sample.routingComparable === true),
       slowShare: this.slowShare(config),
+      failures: this.samples.length - successful.length,
+      successSamples: successful.length,
       source: this.source,
     }
   }
@@ -171,15 +213,24 @@ export class SpeedTracker {
 
   private isSlow(sample: SpeedSample, config: SpeedConfig): boolean {
     if (this.source === "probe") return sample.ttftMs > config.probeAbsoluteMs
+    const vision = this.taskKind === "vision"
+    const absTtftMs = vision ? VISION_ABSOLUTE_TTFT_MS : config.absoluteTtftMs
+    const absTpsMin = vision ? VISION_ABSOLUTE_TPS_MIN : (config.absoluteTpsMin ?? DEFAULT_ABSOLUTE_TPS_MIN)
+    const floorMs = vision ? VISION_ABSOLUTE_FLOOR_MS : config.absoluteFloorMs
+    const tpsValid =
+      sample.tokensPerSec !== undefined &&
+      (sample.outputTokens === undefined || sample.outputTokens >= MIN_TPS_OUTPUT_TOKENS)
+    // Independent sustained absolute ceilings/floors: a model that slowly drifts or starts slow
+    // cannot stay green just because its baseline has adapted to it.
+    if (sample.ttftMs > absTtftMs) return true
+    if (tpsValid && sample.tokensPerSec! < absTpsMin) return true
     const threshold =
-      this.baselineMs === undefined
-        ? config.absoluteTtftMs
-        : Math.max(config.absoluteFloorMs, this.baselineMs * config.slowRatio)
+      this.baselineMs === undefined ? absTtftMs : Math.max(floorMs, this.baselineMs * config.slowRatio)
     if (sample.ttftMs <= threshold) return false
     // 吞吐交叉验证：两边都有数据时必须同时变慢，避免把"prompt 长"当成模型变慢。
     // （本次缺 usage 且已有基线的情况已在 add() 里直接跳过。）
-    if (sample.tokensPerSec === undefined || this.baselineTps === undefined) return true
-    return sample.tokensPerSec < this.baselineTps / config.slowRatio
+    if (!tpsValid || this.baselineTps === undefined) return true
+    return sample.tokensPerSec! < this.baselineTps / config.slowRatio
   }
 
   /** 最近 minSamples 个样本中的慢样本占比：只看近期，长期正常历史不会拖住判定。 */

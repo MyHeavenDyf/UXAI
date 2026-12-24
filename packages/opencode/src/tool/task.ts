@@ -7,6 +7,7 @@ import { SessionID, MessageID } from "../session/schema"
 import { MessageV2 } from "../session/message-v2"
 import { Agent } from "../agent/agent"
 import type { SessionPrompt } from "../session/prompt"
+import { ModelRouting } from "../session/model-routing"
 import { Config } from "@/config/config"
 import { Effect, Exit, Schema } from "effect"
 import { EffectBridge } from "@/effect/bridge"
@@ -16,6 +17,7 @@ export interface TaskPromptOps {
   cancel(sessionID: SessionID): Effect.Effect<void>
   resolvePromptParts(template: string): Effect.Effect<SessionPrompt.PromptInput["parts"]>
   prompt(input: SessionPrompt.PromptInput): Effect.Effect<MessageV2.WithParts>
+  autoCandidates(sessionID: SessionID): Effect.Effect<string[] | undefined>
 }
 
 const id = "task"
@@ -146,13 +148,23 @@ export const TaskTool = Tool.define(
         () =>
           Effect.gen(function* () {
             const parts = yield* ops.resolvePromptParts(params.prompt)
+            const rawAutoCandidates = ctx.extra?.autoCandidates
+            const inheritedAutoCandidates = Array.isArray(rawAutoCandidates)
+              ? rawAutoCandidates.filter((item): item is string => typeof item === "string")
+              : undefined
+            const candidates =
+              inheritedAutoCandidates ??
+              (ModelRouting.isAuto(model) ? yield* ops.autoCandidates(ctx.sessionID) : undefined)
+            const childAutoCandidates = inheritedAutoCandidates ?? candidates
             const result = yield* ops.prompt({
               messageID,
               sessionID: nextSession.id,
               model: {
                 modelID: model.modelID,
                 providerID: model.providerID,
+                ...(ModelRouting.isAuto(model) && candidates !== undefined ? { candidates } : {}),
               },
+              ...(childAutoCandidates !== undefined ? { autoCandidates: childAutoCandidates } : {}),
               agent: next.name,
               tools: {
                 ...(canTodo ? {} : { todowrite: false }),

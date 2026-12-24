@@ -1,21 +1,25 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type Component, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
-import { useNavigate } from "@solidjs/router"
+import { Portal } from "solid-js/web"
+import { getFilename } from "@opencode-ai/core/util/path"
 import type { Session } from "@opencode-ai/sdk/v2/client"
 import { Button } from "@opencode-ai/ui/button"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
-import { Select } from "@opencode-ai/ui/select"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { Switch } from "@opencode-ai/ui/switch"
 import { TextField } from "@opencode-ai/ui/text-field"
-import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useProjectDir } from "@/hooks/use-project-dir"
+import { useSessionOpener } from "@/hooks/use-session-opener"
+import { sameDirectory } from "@/utils/open-session"
+import trashIcon from "./assets/img-baafe8ae.svg"
+import confirmCloseIcon from "./assets/img-51a0341f.svg"
+import confirmWarningIcon from "./assets/img-8ac8e8c9.svg"
 import { ensureSuccess } from "./settings-memory-list"
 import { createMemoryToggle, memoryEnabledOf, memoryInfoOf } from "./settings-memory-toggle"
 import {
@@ -25,6 +29,7 @@ import {
   errorText,
   formOf,
   formatTime,
+  hasDuplicateMemory,
   matchesQuery,
   saveErrorKey,
   unwrapArray,
@@ -32,10 +37,15 @@ import {
   type MemoryForm,
   type MemoryRow,
   type MemoryScope,
+  type MemorySession,
   type MemoryType,
 } from "./memory-dialog-store"
+import { MemoryMessageHost, memoryMessage } from "./memory-message"
 
 const DESIGN_AGENTS = new Set(["octo_make", "octo_make_plan", "ict_pattern", "octo_design", "octo_code"])
+// 会话归属模块:与来源对话跳转保持同一判定(design 会话进 /make,其余进 /insight)
+const sessionModule = (session: MemorySession) =>
+  DESIGN_AGENTS.has(session.agent ?? "") ? ("design" as const) : ("insight" as const)
 const SCOPES: readonly MemoryScope[] = ["personal", "project"]
 const TYPES: readonly MemoryType[] = ["user", "feedback", "project", "reference"]
 const TYPE_KEYS = {
@@ -129,8 +139,10 @@ const dialogButtonClass = "delete-dialog-btn"
 const dialogPrimaryButtonClass = "delete-dialog-btn delete-dialog-btn-primary"
 
 const cell = (padding: string): JSX.CSSProperties => ({
-  border: `1px solid ${line}`,
+  // 设计稿中表格只有行之间的横线,不再画单元格四周边框
+  "border-bottom": `1px solid ${line}`,
   "vertical-align": "middle",
+  "font-family": formFont,
   "font-size": "14px",
   "line-height": "22px",
   color: text,
@@ -142,33 +154,69 @@ const cell = (padding: string): JSX.CSSProperties => ({
   background: "#ffffff",
 })
 
-const fieldLabel: JSX.CSSProperties = { "font-size": "14px", "line-height": "22px", color: "rgba(0, 0, 0, 0.9)" }
+const formFont = '"HarmonyOS Sans SC", var(--font-family-sans)'
+const fieldLabel: JSX.CSSProperties = {
+  "font-family": formFont,
+  "font-size": "14px",
+  "line-height": "22px",
+  "font-weight": 400,
+  color: "rgba(0, 0, 0, 0.9)",
+}
 // 表单字段容器: 标签与下拉框纵向排列,间距 4px(与设计稿选择框区域一致)
 const formFieldStyle: JSX.CSSProperties = { display: "flex", "flex-direction": "column", gap: "4px" }
-// 表单下拉框触发器: 参考 dialog-project-onboarding 的版本选择器,
-// 白底、描边、8px 圆角;高度 40px 取自设计稿
+// 表单下拉框触发器:按设计稿「选择框」——白底、1px 描边、8px 圆角、32px 高、
+// 5px 12px 内边距、14/22 常规字重、无阴影(去掉 secondary 按钮自带的投影描边)
 const formSelectStyle: JSX.CSSProperties = {
   width: "100%",
   "min-width": "0",
   "justify-content": "space-between",
-  height: "40px",
+  height: "32px",
   "border-radius": "8px",
+  "font-family": formFont,
   "font-size": "14px",
   "line-height": "22px",
   "font-weight": 400,
-  border: "1px solid rgba(0,0,0,0.15)",
+  border: "1px solid #c9c9c9",
+  "box-shadow": "none",
   background: "#ffffff",
   color: "#191919",
-  padding: "0 12px",
+  padding: "5px 12px",
   "box-sizing": "border-box",
   cursor: "pointer",
-  transition: "border-color 0.2s, box-shadow 0.2s",
+}
+// 设计稿中「作用范围」「关联对话」两个选择框的边框为 10% 黑
+const formSelectSubtleStyle: JSX.CSSProperties = { ...formSelectStyle, border: "1px solid rgba(0, 0, 0, 0.1)" }
+// 表单按钮:按设计稿「按钮」——32px 高、最小宽 88px、胶囊圆角、5px 16px 内边距、
+// 14/22 常规字重、无边框、无投影(覆盖 secondary 按钮的阴影描边)
+const formButtonStyle: JSX.CSSProperties = {
+  height: "32px",
+  "min-width": "88px",
+  "max-width": "200px",
+  padding: "5px 16px",
+  "border-radius": "999px",
+  border: "none",
+  "box-shadow": "none",
+  "font-family": formFont,
+  "font-size": "14px",
+  "line-height": "22px",
+  "font-weight": 400,
+  gap: "4px",
+  "box-sizing": "border-box",
 }
 // 与设置页签的 Select 相同的触发器,宽度撑满所在容器
 const selectStyle: JSX.CSSProperties = { width: "100%", "min-width": "0", "justify-content": "space-between" }
 const cellSelectStyle: JSX.CSSProperties = { width: "100%", "min-width": "0", padding: "0 6px 0 9px" }
 const dialogTitle: JSX.CSSProperties = { "font-size": "20px", "line-height": "22px", "font-weight": 600, color: text }
 const dialogActions: JSX.CSSProperties = { display: "flex", "justify-content": "flex-end", gap: "8px" }
+// 列表加载圈:与"自动记忆"开关旁的等待圈同一套(描边 + 旋转),放大到 24px
+const loadingRing: JSX.CSSProperties = {
+  width: "24px",
+  height: "24px",
+  border: "2px solid rgba(0, 0, 0, 0.1)",
+  "border-top-color": primary,
+  "border-radius": "50%",
+  animation: "memory-toggle-spin 0.8s linear infinite",
+}
 
 // 侧栏 tab 图标:内联 SVG + currentColor,颜色跟随所在 tab 的文字色(未选中黑、选中蓝)。
 // 路径数据来自设计稿导出的 memory-overview.svg(18 格) 与 memory-categories.svg(16 格)。
@@ -226,6 +274,7 @@ const Modal = (props: {
   radius: number
   shadow: string
   padding: string
+  overlayBackground?: string
   onClose: () => void
   children: JSX.Element
 }) => (
@@ -235,7 +284,7 @@ const Modal = (props: {
       position: "fixed",
       inset: "0",
       "z-index": "60",
-      background: "rgba(0, 0, 0, 0.32)",
+      background: props.overlayBackground ?? "rgba(0, 0, 0, 0.32)",
       display: "flex",
       "align-items": "center",
       "justify-content": "center",
@@ -263,6 +312,478 @@ const Modal = (props: {
   </div>
 )
 
+// 表单内下拉框(手写,结构/交互参照项目目录下拉 WorkspaceSwitcher):
+// 触发器 + Portal 浮层 + 手动定位,不依赖组件库的 Select
+//
+// 浮层挂在 body 下,属于弹窗(Kobalte modal)内容之外,需要两处显式处理:
+// 1. 弹窗打开时 body 被置 pointer-events: none,浮层与遮罩必须显式 pointer-events: auto
+// 2. Kobalte 把弹窗内容之外的 pointerdown 视为"点击外部"并关闭弹窗,浮层与遮罩必须带
+//    data-kb-top-layer(Kobalte 自身下拉/浮层用的同一标记)才算作弹窗内部
+//
+// 当前展开中的下拉浮层(同一时刻只有一个):Esc 时由记忆弹窗的捕获处理器优先只收起浮层
+let closeOpenSelect: (() => void) | undefined
+
+interface MemorySelectOption {
+  id: string
+  label: string
+}
+
+const MemorySelect = (props: {
+  action: string
+  options: MemorySelectOption[]
+  value: string
+  onChange: (option: MemorySelectOption) => void
+  style?: JSX.CSSProperties
+  // 可清空:有值时悬停/聚焦显示 x(参照 Element Select 的 clearable),点击后清空为 ""
+  clearable?: boolean
+  clearLabel?: string
+}) => {
+  const [open, setOpen] = createSignal(false)
+  const [hovered, setHovered] = createSignal(false)
+  const [focused, setFocused] = createSignal(false)
+  const [pos, setPos] = createSignal({ top: 0, left: 0 })
+  let triggerRef: HTMLButtonElement | undefined
+  let panelRef: HTMLDivElement | undefined
+
+  const showClear = () => !!props.clearable && props.value !== "" && (hovered() || focused() || open())
+
+  const GAP = 4
+  const BOUNDARY_MARGIN = 8
+  // 对应 CSS .memory-select-menu { width: 280px; max-height: 300px },仅在 panelRef 未就绪时兜底
+  const FALLBACK_HEIGHT = 300
+  const FALLBACK_WIDTH = 280
+
+  const current = () => props.options.find((option) => option.id === props.value)
+
+  function reposition() {
+    if (!triggerRef) return
+    const rect = triggerRef.getBoundingClientRect()
+    const panelRect = panelRef?.getBoundingClientRect()
+    const panelHeight = panelRect?.height ?? FALLBACK_HEIGHT
+    const panelWidth = panelRect?.width ?? FALLBACK_WIDTH
+    const spaceBelow = window.innerHeight - rect.bottom - BOUNDARY_MARGIN
+    const spaceAbove = rect.top - BOUNDARY_MARGIN
+    const flipUp = spaceBelow < panelHeight + GAP && spaceAbove >= spaceBelow
+    const top = flipUp ? Math.max(rect.top - panelHeight - GAP, BOUNDARY_MARGIN) : rect.bottom + GAP
+    const maxLeft = window.innerWidth - panelWidth - BOUNDARY_MARGIN
+    const left = maxLeft < BOUNDARY_MARGIN ? 0 : Math.min(rect.left, maxLeft)
+    setPos({ top, left })
+  }
+
+  createEffect(() => {
+    if (!open()) return
+    reposition()
+    const onScroll = (e: Event) => {
+      if (panelRef?.contains(e.target as Node)) return
+      reposition()
+    }
+    window.addEventListener("resize", reposition)
+    window.addEventListener("scroll", onScroll, true)
+    onCleanup(() => {
+      window.removeEventListener("resize", reposition)
+      window.removeEventListener("scroll", onScroll, true)
+    })
+  })
+
+  createEffect(() => {
+    if (!open()) return
+    closeOpenSelect = () => setOpen(false)
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false)
+    }
+    document.addEventListener("keydown", handler)
+    onCleanup(() => {
+      closeOpenSelect = undefined
+      document.removeEventListener("keydown", handler)
+    })
+  })
+
+  return (
+    <div
+      class="relative w-full"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        data-action={props.action}
+        aria-haspopup="listbox"
+        aria-expanded={open()}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onClick={() => setOpen(!open())}
+        style={{
+          ...(props.style ?? formSelectStyle),
+          display: "flex",
+          "align-items": "center",
+          gap: "8px",
+          "text-align": "left",
+          overflow: "hidden",
+          cursor: "pointer",
+        }}
+      >
+        <span
+          style={{
+            flex: "1",
+            "min-width": "0",
+            overflow: "hidden",
+            "text-overflow": "ellipsis",
+            "white-space": "nowrap",
+          }}
+        >
+          {current()?.label ?? ""}
+        </span>
+        <svg
+          width="10"
+          height="10"
+          viewBox="0 0 10.0034 10"
+          fill="none"
+          style={{
+            "flex-shrink": "0",
+            transform: open() ? "rotate(180deg)" : "none",
+            transition: "transform 0.2s ease",
+            visibility: showClear() ? "hidden" : "visible",
+          }}
+        >
+          <path
+            d="M4.64832 7.6045L0.148315 3.10462C-0.0494385 2.90662 -0.0494385 2.59547 0.148315 2.39747C0.346558 2.19953 0.657593 2.19953 0.855347 2.39753L5.00183 6.54383L9.14783 2.39753C9.34607 2.19953 9.6571 2.19953 9.85486 2.39747C10.0531 2.59547 10.0531 2.90662 9.85486 3.10462L5.35535 7.6045C5.25769 7.7021 5.13953 7.75092 5.00183 7.75092C4.86365 7.75092 4.74597 7.7021 4.64832 7.6045Z"
+            fill="rgb(119,119,119)"
+            fill-rule="evenodd"
+          />
+        </svg>
+      </button>
+      <Show when={showClear()}>
+        <button
+          type="button"
+          class="memory-select-clear"
+          aria-label={props.clearLabel ?? "Clear"}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => {
+            e.stopPropagation()
+            setOpen(false)
+            props.onChange({ id: "", label: "" })
+          }}
+        >
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+            <circle cx="7" cy="7" r="6" stroke="currentColor" stroke-width="1.2" />
+            <path
+              d="M4.8 4.8L9.2 9.2M9.2 4.8L4.8 9.2"
+              stroke="currentColor"
+              stroke-width="1.2"
+              stroke-linecap="round"
+            />
+          </svg>
+        </button>
+      </Show>
+      <Show when={open()}>
+        <Portal>
+          <div
+            data-kb-top-layer=""
+            style={{ position: "fixed", inset: "0", "z-index": "99998", "pointer-events": "auto" }}
+            onClick={() => setOpen(false)}
+          />
+          <div
+            ref={panelRef}
+            data-kb-top-layer=""
+            data-memory-select-menu
+            class="memory-select-menu"
+            role="listbox"
+            style={{ top: `${pos().top}px`, left: `${pos().left}px` }}
+          >
+            <div class="memory-select-list">
+              <For each={props.options}>
+                {(option) => (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={option.id === props.value}
+                    class="memory-select-item"
+                    classList={{ "memory-select-item-active": option.id === props.value }}
+                    onClick={() => {
+                      setOpen(false)
+                      if (option.id !== props.value) props.onChange(option)
+                    }}
+                  >
+                    <span class="memory-select-item-name">{option.label}</span>
+                    <Show when={option.id === props.value}>
+                      <svg class="memory-select-check" width="14" height="14" viewBox="0 0 14 14" fill="none">
+                        <path
+                          d="M2.5 7.5L5.5 10.5L11.5 3.5"
+                          stroke="currentColor"
+                          stroke-width="1.5"
+                          fill="none"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                    </Show>
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
+        </Portal>
+      </Show>
+    </div>
+  )
+}
+
+interface MemoryCascaderGroup {
+  id: string
+  label: string
+  options: MemorySelectOption[]
+}
+
+// 表单内级联选择框(手写,交互参照 Element Cascader):
+// 一级分类(insight/design) + 二级会话,点击二级叶子即选中并关闭
+const MemoryCascader = (props: {
+  action: string
+  groups: MemoryCascaderGroup[]
+  value: string
+  onChange: (option: MemorySelectOption) => void
+  style?: JSX.CSSProperties
+  clearable?: boolean
+  clearLabel?: string
+  emptyLabel?: string
+}) => {
+  const [open, setOpen] = createSignal(false)
+  const [hovered, setHovered] = createSignal(false)
+  const [focused, setFocused] = createSignal(false)
+  const [activeGroup, setActiveGroup] = createSignal("")
+  const [pos, setPos] = createSignal({ top: 0, left: 0 })
+  let triggerRef: HTMLButtonElement | undefined
+  let panelRef: HTMLDivElement | undefined
+
+  const GAP = 4
+  const BOUNDARY_MARGIN = 8
+  // 对应 CSS .memory-cascade-menu { width: 440px; max-height: 300px },仅在 panelRef 未就绪时兜底
+  const FALLBACK_HEIGHT = 300
+  const FALLBACK_WIDTH = 440
+
+  const selected = () => {
+    for (const group of props.groups) {
+      const option = group.options.find((candidate) => candidate.id === props.value)
+      if (option) return { group, option }
+    }
+    return undefined
+  }
+  const activeOptions = () => props.groups.find((group) => group.id === activeGroup())?.options ?? []
+  const showClear = () => !!props.clearable && props.value !== "" && (hovered() || focused() || open())
+
+  function toggle() {
+    if (!open()) setActiveGroup(selected()?.group.id ?? props.groups[0]?.id ?? "")
+    setOpen(!open())
+  }
+
+  function reposition() {
+    if (!triggerRef) return
+    const rect = triggerRef.getBoundingClientRect()
+    const panelRect = panelRef?.getBoundingClientRect()
+    const panelHeight = panelRect?.height ?? FALLBACK_HEIGHT
+    const panelWidth = panelRect?.width ?? FALLBACK_WIDTH
+    const spaceBelow = window.innerHeight - rect.bottom - BOUNDARY_MARGIN
+    const spaceAbove = rect.top - BOUNDARY_MARGIN
+    const flipUp = spaceBelow < panelHeight + GAP && spaceAbove >= spaceBelow
+    const top = flipUp ? Math.max(rect.top - panelHeight - GAP, BOUNDARY_MARGIN) : rect.bottom + GAP
+    const maxLeft = window.innerWidth - panelWidth - BOUNDARY_MARGIN
+    const left = maxLeft < BOUNDARY_MARGIN ? 0 : Math.min(rect.left, maxLeft)
+    setPos({ top, left })
+  }
+
+  createEffect(() => {
+    if (!open()) return
+    reposition()
+    const onScroll = (e: Event) => {
+      if (panelRef?.contains(e.target as Node)) return
+      reposition()
+    }
+    window.addEventListener("resize", reposition)
+    window.addEventListener("scroll", onScroll, true)
+    onCleanup(() => {
+      window.removeEventListener("resize", reposition)
+      window.removeEventListener("scroll", onScroll, true)
+    })
+  })
+
+  createEffect(() => {
+    if (!open()) return
+    closeOpenSelect = () => setOpen(false)
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false)
+    }
+    document.addEventListener("keydown", handler)
+    onCleanup(() => {
+      closeOpenSelect = undefined
+      document.removeEventListener("keydown", handler)
+    })
+  })
+
+  return (
+    <div
+      class="relative w-full"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        data-action={props.action}
+        aria-haspopup="tree"
+        aria-expanded={open()}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onClick={toggle}
+        style={{
+          ...(props.style ?? formSelectStyle),
+          display: "flex",
+          "align-items": "center",
+          gap: "8px",
+          "text-align": "left",
+          overflow: "hidden",
+          cursor: "pointer",
+        }}
+      >
+        <span
+          style={{
+            flex: "1",
+            "min-width": "0",
+            overflow: "hidden",
+            "text-overflow": "ellipsis",
+            "white-space": "nowrap",
+          }}
+        >
+          {selected() ? `${selected()!.group.label} / ${selected()!.option.label}` : ""}
+        </span>
+        <svg
+          width="10"
+          height="10"
+          viewBox="0 0 10.0034 10"
+          fill="none"
+          style={{
+            "flex-shrink": "0",
+            transform: open() ? "rotate(180deg)" : "none",
+            transition: "transform 0.2s ease",
+            visibility: showClear() ? "hidden" : "visible",
+          }}
+        >
+          <path
+            d="M4.64832 7.6045L0.148315 3.10462C-0.0494385 2.90662 -0.0494385 2.59547 0.148315 2.39747C0.346558 2.19953 0.657593 2.19953 0.855347 2.39753L5.00183 6.54383L9.14783 2.39753C9.34607 2.19953 9.6571 2.19953 9.85486 2.39747C10.0531 2.59547 10.0531 2.90662 9.85486 3.10462L5.35535 7.6045C5.25769 7.7021 5.13953 7.75092 5.00183 7.75092C4.86365 7.75092 4.74597 7.7021 4.64832 7.6045Z"
+            fill="rgb(119,119,119)"
+            fill-rule="evenodd"
+          />
+        </svg>
+      </button>
+      <Show when={showClear()}>
+        <button
+          type="button"
+          class="memory-select-clear"
+          aria-label={props.clearLabel ?? "Clear"}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => {
+            e.stopPropagation()
+            setOpen(false)
+            props.onChange({ id: "", label: "" })
+          }}
+        >
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+            <circle cx="7" cy="7" r="6" stroke="currentColor" stroke-width="1.2" />
+            <path
+              d="M4.8 4.8L9.2 9.2M9.2 4.8L4.8 9.2"
+              stroke="currentColor"
+              stroke-width="1.2"
+              stroke-linecap="round"
+            />
+          </svg>
+        </button>
+      </Show>
+      <Show when={open()}>
+        <Portal>
+          <div
+            data-kb-top-layer=""
+            style={{ position: "fixed", inset: "0", "z-index": "99998", "pointer-events": "auto" }}
+            onClick={() => setOpen(false)}
+          />
+          <div
+            ref={panelRef}
+            data-kb-top-layer=""
+            data-memory-cascade-menu
+            class="memory-select-menu memory-cascade-menu"
+            role="tree"
+            style={{ top: `${pos().top}px`, left: `${pos().left}px` }}
+          >
+            <div class="memory-cascade-panels">
+              <div class="memory-cascade-panel">
+                <For each={props.groups}>
+                  {(group) => (
+                    <button
+                      type="button"
+                      role="treeitem"
+                      aria-expanded={group.id === activeGroup()}
+                      aria-selected={group.id === selected()?.group.id}
+                      class="memory-select-item"
+                      classList={{ "memory-select-item-active": group.id === activeGroup() }}
+                      onMouseEnter={() => setActiveGroup(group.id)}
+                      onClick={() => setActiveGroup(group.id)}
+                    >
+                      <span class="memory-select-item-name">{group.label}</span>
+                      <svg class="memory-cascade-arrow" width="10" height="10" viewBox="0 0 10 10" fill="none">
+                        <path
+                          d="M3.5 1.8L7.2 5L3.5 8.2"
+                          stroke="currentColor"
+                          stroke-width="1.2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                    </button>
+                  )}
+                </For>
+              </div>
+              <div class="memory-cascade-panel memory-cascade-panel-child">
+                <Show
+                  when={activeOptions().length > 0}
+                  fallback={<div class="memory-cascade-empty">{props.emptyLabel ?? ""}</div>}
+                >
+                  <For each={activeOptions()}>
+                    {(option) => (
+                      <button
+                        type="button"
+                        role="treeitem"
+                        aria-selected={option.id === props.value}
+                        class="memory-select-item"
+                        classList={{ "memory-select-item-active": option.id === props.value }}
+                        onClick={() => {
+                          setOpen(false)
+                          if (option.id !== props.value) props.onChange(option)
+                        }}
+                      >
+                        <span class="memory-select-item-name">{option.label}</span>
+                        <Show when={option.id === props.value}>
+                          <svg class="memory-select-check" width="14" height="14" viewBox="0 0 14 14" fill="none">
+                            <path
+                              d="M2.5 7.5L5.5 10.5L11.5 3.5"
+                              stroke="currentColor"
+                              stroke-width="1.5"
+                              fill="none"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            />
+                          </svg>
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                </Show>
+              </div>
+            </div>
+          </div>
+        </Portal>
+      </Show>
+    </div>
+  )
+}
+
 // SDK 生成的字段类型比界面所需的更宽(数值字面量联合),此处收窄为界面模型
 const memoryRow = (row: unknown) => row as MemoryRow
 const memoryRows = (rows: unknown) => rows as MemoryRow[]
@@ -272,17 +793,26 @@ export const DialogMemory: Component = () => {
   const dialog = useDialog()
   const globalSDK = useGlobalSDK()
   const globalSync = useGlobalSync()
-  const navigate = useNavigate()
   const projectDir = useProjectDir()
+  const openSession = useSessionOpener()
   const [ui, setUi] = createStore<{
     query: string
     editor?: { row?: MemoryRow; form: MemoryForm }
     confirm?: MemoryRow
     notice?: string
+    // 跨项目跳转的待确认会话;jumping = 确认后的校验在途
+    jump?: Session
+    jumping?: boolean
   }>({ query: "" })
 
   // Tab 状态:"overview"=记忆全景, "categories"=记忆类目
   const [activeTab, setActiveTab] = createSignal<"overview" | "categories">("categories")
+
+  // 请求失败的提示文案:有具体原因时合并成「请求失败：原因」一行,否则只显示标题
+  const errorMessage = (detail?: string) => {
+    const title = language.t("common.requestFailed")
+    return detail ? language.t("memory.message.detail", { title, detail }) : title
+  }
 
   // 记忆全景的「自动记忆」开关:与设置-记忆管理完全同一套(读取 memory.enabled,
   // 乐观翻转 + 并发锁 + 保存后校验),两处入口操作的是同一份配置
@@ -292,12 +822,17 @@ export const DialogMemory: Component = () => {
     updateConfig: globalSync.updateConfig,
     refreshConfig: globalSync.refreshConfig,
     syncFailed: () => language.t("settings.memory.syncFailed"),
-    onError: (message) =>
-      showToast({ variant: "error", title: language.t("common.requestFailed"), description: message }),
+    onError: (message) => memoryMessage.error(errorMessage(message)),
   })
 
-  const t = (key: Parameters<typeof language.t>[0]) => language.t(key)
+  const t = (key: Parameters<typeof language.t>[0], params?: Record<string, string | number | boolean>) =>
+    language.t(key, params)
   const client = (directory: string) => globalSDK.createClient({ directory })
+  // 目录按 home 缩写展示(~ 开头),与项目目录下拉一致
+  const displayPath = (directory: string) => {
+    const home = globalSync.data.path.home
+    return home && directory.startsWith(home) ? "~" + directory.slice(home.length) : directory
+  }
 
   const store = createMemoryDialog({
     directory: projectDir,
@@ -333,9 +868,13 @@ export const DialogMemory: Component = () => {
     },
     // 关联对话候选:由 store 按 directory 缓存(目录切换后旧缓存失效、迟到响应丢弃)。
     // 请求失败抛出(由 store 恢复加载态并上报),只有真实成功返回空数组才算已加载
+    // 只保留当前项目的会话(同一目录判定,避免混入其他项目的对话)
     loadSessions: async (directory) =>
-      unwrapArray(await client(directory).session.list({ directory, roots: true, limit: 100 }), t("memory.dialog.loadSessionsFailed")),
-    onError: (message) => showToast({ variant: "error", title: t("common.requestFailed"), description: message }),
+      unwrapArray(
+        await client(directory).session.list({ directory, roots: true, limit: 100 }),
+        t("memory.dialog.loadSessionsFailed"),
+      ).filter((session) => sameDirectory(session.directory, directory)),
+    onError: (message) => memoryMessage.error(errorMessage(message)),
   })
 
   const isSameRow = (a?: MemoryRow, b?: MemoryRow) => !!a && !!b && a.topic === b.topic && a.scope === b.scope
@@ -359,19 +898,17 @@ export const DialogMemory: Component = () => {
     setUi("confirm", undefined)
     if (!(await store.remove(row))) return
     if (isSameRow(ui.editor?.row, row)) closeEditor()
-    showToast({ variant: "success", title: t("memory.dialog.removed") })
+    // 删除成功走消息提示(设计稿的 message 组件),不再用 toast
+    memoryMessage.success(t("memory.dialog.removed"))
   }
 
   const submit = async () => {
     const editor = ui.editor
     if (!editor) return
     if (!editor.form.title.trim() || !editor.form.content.trim()) {
-      showToast({
-        variant: "error",
-        title: t(
-          editor.form.title.trim() ? "memory.dialog.editor.contentRequired" : "memory.dialog.editor.titleRequired",
-        ),
-      })
+      memoryMessage.error(
+        t(editor.form.title.trim() ? "memory.dialog.editor.contentRequired" : "memory.dialog.editor.titleRequired"),
+      )
       return
     }
     // 存量记忆可能超限(AI 提取的内容可长达 2000 字):打开时不截断,超限则不允许保存,提示先删减
@@ -382,36 +919,74 @@ export const DialogMemory: Component = () => {
           ? "memory.dialog.editor.contentTooLong"
           : undefined
     if (overLimit) {
-      showToast({ variant: "error", title: t(overLimit) })
+      memoryMessage.error(t(overLimit))
+      return
+    }
+    // 当前列表中已有相同标题与内容的记忆时不允许重复保存(编辑时忽略自身)
+    if (hasDuplicateMemory(currentRows(), editor.form, editor.row)) {
+      memoryMessage.error(t("memory.dialog.duplicate"))
       return
     }
     if (await store.save(editor.form, editor.row)) {
       closeEditor()
-      showToast({ variant: "success", title: t("memory.dialog.saved") })
+      memoryMessage.success(t("memory.dialog.saved"))
     }
   }
 
   const changeScope = async (row: MemoryRow, scope: MemoryScope) => {
     if (scope !== row.scope && (await store.save({ ...formOf(row), scope }, row))) {
-      showToast({ variant: "success", title: t("memory.dialog.saved") })
+      memoryMessage.success(t("memory.dialog.saved"))
     }
   }
 
-  // 来源对话跳转:404 → 会话确实不存在;网络错误/其他服务端错误 → 按请求失败提示,不误报为"已删除"
+  // 取会话:404 → 会话确实不存在(提示已删除);网络错误/其他服务端错误 → 按请求失败提示,不误报为"已删除"
+  const loadSession = async (sessionID: string, directory: string) => {
+    try {
+      const session = unwrapResource(await client(directory).session.get({ sessionID, directory }), t("common.requestFailed"))
+      if (!session) setUi("notice", t("memory.dialog.sessionDeleted"))
+      return session
+    } catch (error) {
+      memoryMessage.error(errorMessage(errorText(error, t("common.requestFailed"))))
+      return undefined
+    }
+  }
+
+  const go = (session: Session) => {
+    dialog.close()
+    openSession({
+      sessionID: session.id,
+      directory: session.directory,
+      module: DESIGN_AGENTS.has(session.agent ?? "") ? "make" : "insight",
+    })
+  }
+
+  // 来源对话跳转:同项目直接跳;会话属于别的项目(全局记忆)时先确认,确认前不关闭记忆弹窗
   const jump = async (row: MemoryRow) => {
     const sessionID = row.source_session_id
     const directory = projectDir()
     if (!sessionID || !directory) return
-    let session: Session | undefined
-    try {
-      session = unwrapResource(await client(directory).session.get({ sessionID, directory }), t("common.requestFailed"))
-    } catch (error) {
-      showToast({ variant: "error", title: t("common.requestFailed"), description: errorText(error, t("common.requestFailed")) })
-      return
-    }
-    if (!session) return setUi("notice", t("memory.dialog.sessionDeleted"))
-    dialog.close()
-    navigate(`${DESIGN_AGENTS.has(session.agent ?? "") ? "/make" : "/insight"}/${sessionID}`)
+    const session = await loadSession(sessionID, directory)
+    if (!session) return
+    if (sameDirectory(session.directory, directory)) return go(session)
+    setUi("jump", session)
+  }
+
+  // 确认序号:校验在途时取消/关闭,结果回来后不再跳转
+  let jumpSeq = 0
+  const closeJump = () => {
+    jumpSeq++
+    setUi({ jump: undefined, jumping: false })
+  }
+  const confirmJump = async () => {
+    const session = ui.jump
+    if (!session || ui.jumping) return
+    const request = ++jumpSeq
+    setUi("jumping", true)
+    // 切项目前用目标目录校验一次(顺带拉起目标项目):目录不可用或会话已删就不切
+    const verified = await loadSession(session.id, session.directory)
+    if (request !== jumpSeq) return
+    setUi({ jump: undefined, jumping: false })
+    if (verified) go(verified)
   }
 
   // 项目切换:记忆列表重新加载
@@ -453,9 +1028,16 @@ export const DialogMemory: Component = () => {
   // 浮层打开时 Esc 只关闭最上层浮层(捕获阶段拦截,避免同时关闭外层对话框)
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== "Escape") return
-    if (ui.notice || ui.confirm || ui.editor) e.stopPropagation()
+    // 下拉浮层在最上层:Esc 只收起浮层(捕获阶段拦截,避免连带关闭编辑弹窗与记忆弹窗)
+    if (closeOpenSelect) {
+      closeOpenSelect()
+      e.stopImmediatePropagation()
+      return
+    }
+    if (ui.notice || ui.confirm || ui.jump || ui.editor) e.stopPropagation()
     if (ui.notice) return setUi("notice", undefined)
     if (ui.confirm) return setUi("confirm", undefined)
+    if (ui.jump) return closeJump()
     if (ui.editor) closeEditor()
   }
   onMount(() => window.addEventListener("keydown", onKeyDown, true))
@@ -465,9 +1047,14 @@ export const DialogMemory: Component = () => {
   const setForm = <K extends keyof MemoryForm>(key: K, value: MemoryForm[K]) => setUi("editor", "form", key, value)
   const scopeOptions = () => SCOPES.map((id) => ({ id, label: scopeLabel(id) }))
   const typeOptions = () => TYPES.map((id) => ({ id, label: typeLabel(id) }))
-  const sessionOptions = () => [
-    { id: "", title: t("memory.dialog.noSession") },
-    ...store.store.sessions.map((session) => ({ id: session.id, title: session.title?.trim() || session.id })),
+  const sessionOptions = (module: "insight" | "design") =>
+    store.store.sessions
+      .filter((session) => sessionModule(session) === module)
+      .map((session) => ({ id: session.id, label: session.title?.trim() || session.id }))
+  // 关联对话级联:一级 insight / design,二级当前项目的会话
+  const sessionGroups = () => [
+    { id: "insight", label: "Insight", options: sessionOptions("insight") },
+    { id: "design", label: "Design", options: sessionOptions("design") },
   ]
   const originKey = (row: MemoryRow) =>
     row.origin === "user" ? "memory.dialog.origin.user" : "memory.dialog.origin.ai"
@@ -478,9 +1065,10 @@ export const DialogMemory: Component = () => {
         @keyframes memory-toggle-spin {
           to { transform: rotate(360deg); }
         }
+        /* 弹窗最大 1400x800;小窗口按视口收缩,左右/上下各固定留出 32px 空隙,不贴外层窗口 */
         [data-slot="dialog-container"]:has(.memory-dialog) {
-          width: min(calc(100vw - 32px), 1400px) !important;
-          height: min(calc(100vh - 32px), 800px) !important;
+          width: min(1400px, calc(100vw - 64px)) !important;
+          height: min(800px, calc(100vh - 64px)) !important;
         }
         .memory-dialog {
           border-radius: 20px !important;
@@ -516,6 +1104,142 @@ export const DialogMemory: Component = () => {
         .memory-dialog .memory-overview-switch [data-checked] [data-slot="switch-thumb"] {
           transform: translateX(20px) !important;
           border: none !important;
+        }
+        /* 表单内手写下拉框(结构/样式参照项目目录下拉 WorkspaceSwitcher) */
+        .memory-select-menu {
+          position: fixed;
+          z-index: 99999;
+          /* 弹窗(Kobalte modal)打开时会给 body 置 pointer-events: none,浮层在 body 下必须显式恢复,
+             否则下拉内容点不动 */
+          pointer-events: auto;
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+          width: 280px;
+          max-height: 300px;
+          overflow: hidden;
+          padding: 4px;
+          background: #ffffff;
+          border: 1px solid #E5E7EB;
+          border-radius: 8px;
+          box-shadow: 0 4px 12px 0 rgba(0, 0, 0, 0.16);
+          animation: memory-select-pop-in 120ms cubic-bezier(0.23, 1, 0.32, 1);
+          box-sizing: border-box;
+        }
+        .memory-select-list {
+          flex: 1 1 auto;
+          min-height: 0;
+          overflow-y: auto;
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+          overscroll-behavior: contain;
+        }
+        @keyframes memory-select-pop-in {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+        .memory-select-item {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          width: 100%;
+          padding: 6px 8px;
+          background: transparent;
+          border: none;
+          border-radius: 6px;
+          cursor: pointer;
+          text-align: left;
+          transition: background 100ms cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        .memory-select-item:hover {
+          background: rgba(0, 0, 0, 0.05);
+        }
+        .memory-select-item-active,
+        .memory-select-item-active:hover {
+          background: var(--octo-brand-a8, rgba(10, 89, 247, 0.08));
+        }
+        .memory-select-item-name {
+          flex: 1;
+          min-width: 0;
+          font-size: 14px;
+          line-height: 20px;
+          color: rgba(0, 0, 0, 0.9);
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .memory-select-check {
+          flex-shrink: 0;
+          color: var(--octo-brand, #0a59f7);
+        }
+        /* 下拉框清空按钮:有值且悬停/聚焦时替代箭头显示在右侧 */
+        .memory-select-clear {
+          position: absolute;
+          right: 12px;
+          top: 50%;
+          transform: translateY(-50%);
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 14px;
+          height: 14px;
+          padding: 0;
+          border: none;
+          background: transparent;
+          color: #777777;
+          cursor: pointer;
+        }
+        .memory-select-clear:hover {
+          color: #0a59f7;
+        }
+        /* 关联对话级联选择:两列面板,一级分类 + 二级会话 */
+        .memory-cascade-menu {
+          width: 440px;
+        }
+        .memory-cascade-panels {
+          display: flex;
+          flex: 1 1 auto;
+          min-height: 0;
+          gap: 2px;
+        }
+        .memory-cascade-panel {
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+          width: 50%;
+          min-width: 0;
+          min-height: 0;
+          overflow-y: auto;
+          overscroll-behavior: contain;
+        }
+        .memory-cascade-panel-child {
+          border-left: 1px solid #E5E7EB;
+          padding-left: 2px;
+          box-sizing: border-box;
+        }
+        .memory-cascade-arrow {
+          flex-shrink: 0;
+          color: rgba(0, 0, 0, 0.45);
+        }
+        .memory-cascade-empty {
+          padding: 6px 8px;
+          font-size: 13px;
+          line-height: 20px;
+          color: rgba(0, 0, 0, 0.45);
+        }
+        .memory-dialog [data-action="memory-editor-save"]:disabled {
+          opacity: 0.45;
+        }
+        /* 弹窗内所有可点击控件统一用手形光标(禁用态保持原样式) */
+        .memory-dialog button:not(:disabled),
+        .memory-dialog [data-component="button"]:not(:disabled),
+        .memory-dialog [data-component="icon-button"]:not(:disabled) {
+          cursor: pointer;
+        }
+        /* 记忆全景的自动记忆开关 */
+        .memory-dialog .memory-overview-switch [data-component="switch"]:not([data-disabled]):not([data-readonly]) {
+          cursor: pointer;
         }
       `}</style>
       <div
@@ -588,7 +1312,7 @@ export const DialogMemory: Component = () => {
           <aside
             data-memory-nav
             style={{
-              width: "240px",
+              width: "clamp(160px, 18vw, 240px)",
               "flex-shrink": 0,
               padding: "8px 16px 16px",
               "border-right": `1px solid ${line}`,
@@ -678,8 +1402,8 @@ export const DialogMemory: Component = () => {
               "min-height": "0",
               display: "flex",
               "flex-direction": "column",
-              gap: "24px",
-              padding: "24px",
+              gap: "clamp(12px, 2vw, 24px)",
+              padding: "clamp(12px, 2vw, 24px)",
               "box-sizing": "border-box",
             }}
           >
@@ -739,7 +1463,7 @@ export const DialogMemory: Component = () => {
             </Show>
 
             <Show when={activeTab() === "categories"}>
-              <div style={{ display: "flex", "flex-direction": "column", gap: "24px", flex: "1", "min-height": "0" }}>
+              <div style={{ display: "flex", "flex-direction": "column", gap: "clamp(12px, 2vw, 24px)", flex: "1", "min-height": "0" }}>
                 <div
                   style={{
                     display: "flex",
@@ -758,7 +1482,6 @@ export const DialogMemory: Component = () => {
                     </span>
                     <span style={{ "font-size": "12px", "line-height": "20px", color: muted }}>
                       {t("memory.dialog.card.description")}
-                      {t("memory.dialog.card.learnMore")}
                     </span>
                   </div>
                   <div style={{ display: "flex", "align-items": "center", gap: "8px", "flex-shrink": 0 }}>
@@ -775,7 +1498,35 @@ export const DialogMemory: Component = () => {
                 </div>
 
                 <div data-memory-table style={{ flex: "1", "min-height": "0", overflow: "auto", "border-radius": "12px" }}>
-              <table style={{ width: "100%", "border-collapse": "collapse", "table-layout": "fixed" }}>
+              {/* 加载中(首次打开、切换项目或刷新):只显示加载圈,不显示表头与空态 */}
+              <Show when={store.store.loading}>
+                <div
+                  data-memory-loading
+                  role="status"
+                  aria-label={t("common.loading")}
+                  class="flex h-full min-h-[160px] flex-col items-center justify-center py-12"
+                >
+                  <span style={loadingRing} />
+                </div>
+              </Show>
+              {/* 空态:没有记忆,或搜索没有命中 */}
+              <Show when={!store.store.loading && filtered().length === 0}>
+                <div
+                  data-memory-empty
+                  class="flex h-full min-h-[160px] flex-col items-center justify-center gap-3 py-12 text-center"
+                >
+                  <Icon
+                    name={ui.query.trim() ? "magnifying-glass" : "brain"}
+                    size="large"
+                    style={{ width: "40px", height: "40px", color: disabled }}
+                  />
+                  <span class="text-14-regular text-text-weak">
+                    {t(ui.query.trim() ? "memory.dialog.emptySearch" : "memory.dialog.empty")}
+                  </span>
+                </div>
+              </Show>
+              <Show when={!store.store.loading && filtered().length > 0}>
+              <table style={{ width: "100%", "min-width": "840px", "border-collapse": "collapse", "table-layout": "fixed" }}>
                 <colgroup>
                   <For each={COLUMNS}>{(column) => <col style={{ width: column.width }} />}</For>
                 </colgroup>
@@ -787,15 +1538,15 @@ export const DialogMemory: Component = () => {
                           scope="col"
                           style={{
                             position: "relative",
-                            height: "48px",
+                            // 设计稿:表头高度 40px,文字统一加粗(Medium 500)
+                            height: "40px",
                             padding: "9px 16px 9px 9px",
-                            background: "#ffffff",
-                            "border-bottom": `1px solid ${line}`,
+                            background: subtle,
                             "text-align": "left",
+                            "font-family": formFont,
                             "font-size": "14px",
                             "line-height": "22px",
-                            // 设计稿:作用范围、操作两列表头加粗,其余常规
-                            "font-weight": column.key === "scope" || column.key === "actions" ? 500 : 400,
+                            "font-weight": 500,
                             color: text,
                             ...(index() === 0 ? { "padding-left": "16px" } : {}),
                           }}
@@ -806,7 +1557,8 @@ export const DialogMemory: Component = () => {
                               style={{
                                 position: "absolute",
                                 left: "0",
-                                top: "14px",
+                                top: "50%",
+                                transform: "translateY(-50%)",
                                 width: "1px",
                                 height: "12px",
                                 "border-radius": "999px",
@@ -816,9 +1568,6 @@ export const DialogMemory: Component = () => {
                           </Show>
                           <span style={{ display: "inline-flex", "align-items": "center", gap: "4px" }}>
                             {t(COLUMN_KEYS[column.key])}
-                            <Show when={column.key === "scope"}>
-                              <Icon name="pencil-line" size="small" style={{ color: "#777777" }} />
-                            </Show>
                           </span>
                         </th>
                       )}
@@ -837,35 +1586,21 @@ export const DialogMemory: Component = () => {
                             when={row.source_session_id}
                             fallback={<span style={{ color: disabled }}>{t("memory.dialog.noSession")}</span>}
                           >
-                            <button
-                              type="button"
-                              data-action="memory-dialog-jump"
+                            <span
                               title={row.source_session_title || row.source_session_id}
                               style={{
-                                display: "inline-flex",
-                                "align-items": "center",
-                                gap: "4px",
+                                display: "block",
                                 "max-width": "100%",
-                                border: "none",
-                                background: "none",
-                                padding: "0",
-                                cursor: "pointer",
+                                overflow: "hidden",
+                                "text-overflow": "ellipsis",
+                                "white-space": "nowrap",
                                 color: text,
                                 "font-size": "14px",
                                 "line-height": "22px",
                               }}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                void jump(row)
-                              }}
                             >
-                              <span
-                                style={{ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}
-                              >
-                                {row.source_session_title || row.source_session_id}
-                              </span>
-                              <Icon name="square-arrow-top-right" size="small" class="flex-shrink-0" />
-                            </button>
+                              {row.source_session_title || row.source_session_id}
+                            </span>
                           </Show>
                         </td>
                         <td style={cell("9px 16px 9px 9px")}>
@@ -883,38 +1618,53 @@ export const DialogMemory: Component = () => {
                             {originDisplayLabel(row.origin ?? "ai", t)}
                           </MemoryTag>
                         </td>
-                        <td style={cell("9px 16px 9px 9px")}>{formatTime(row.time_updated)}</td>
+                        <td style={cell("9px 16px 9px 9px")} title={formatTime(row.time_updated)}>
+                          {formatTime(row.time_updated)}
+                        </td>
                         <td style={cell("9px 16px 9px 9px")}>
-                          <IconButton
+                          <button
+                            type="button"
                             data-action="memory-dialog-remove"
-                            icon="trash"
-                            variant="ghost"
                             disabled={store.store.busy || store.store.loading}
                             aria-label={t("memory.dialog.remove")}
+                            style={{
+                              display: "inline-flex",
+                              "align-items": "center",
+                              "justify-content": "center",
+                              width: "16px",
+                              height: "16px",
+                              padding: "0",
+                              border: "none",
+                              background: "transparent",
+                              cursor: store.store.busy || store.store.loading ? "not-allowed" : "pointer",
+                            }}
                             onClick={(e) => {
                               e.stopPropagation()
                               askRemove(row)
                             }}
-                          />
+                          >
+                            <img
+                              src={trashIcon}
+                              width={16}
+                              height={16}
+                              alt=""
+                              style={{ display: "block", width: "16px", height: "16px" }}
+                            />
+                          </button>
                         </td>
                       </tr>
                     )}
                   </For>
                 </tbody>
               </table>
-              <Show when={!store.store.loading && filtered().length === 0}>
-                {/* 与设置页签的空态同一套(见 settings-memory.tsx) */}
-                <div class="flex flex-col items-center justify-center py-12 text-center">
-                  <span class="text-14-regular text-text-weak">
-                    {t(ui.query.trim() ? "memory.dialog.emptySearch" : "memory.dialog.empty")}
-                  </span>
-                </div>
               </Show>
             </div>
               </div>
             </Show>
           </section>
         </div>
+        {/* 消息提示容器:删除成功等提示浮在弹窗顶部居中(设计稿距弹窗顶部 120px) */}
+        <MemoryMessageHost closeLabel={t("memory.dialog.close")} />
       </div>
 
       <Show when={ui.editor}>
@@ -922,7 +1672,7 @@ export const DialogMemory: Component = () => {
           <div style={{ display: "flex", "flex-direction": "column", gap: "16px" }}>
             {/* 标题行: 标签 + 输入框 + 关闭按钮 */}
             <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between" }}>
-              <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 700, color: text, "flex-shrink": 0 }}>
+              <span style={{ "font-family": formFont, "font-size": "14px", "line-height": "22px", "font-weight": 700, color: text, "flex-shrink": 0 }}>
                 {t("memory.dialog.editor.title")}
               </span>
               <IconButton
@@ -947,12 +1697,13 @@ export const DialogMemory: Component = () => {
                 width: "100%",
                 "min-width": "0",
                 "justify-content": "space-between",
-                height: "40px",
+                height: "32px",
                 "border-radius": "8px",
+                "font-family": formFont,
                 "font-size": "14px",
                 "line-height": "22px",
                 "font-weight": 400,
-                border: "1px solid rgba(0,0,0,0.15)",
+                border: "1px solid #c9c9c9",
                 background: "#ffffff",
                 color: "#191919",
                 padding: "0 12px",
@@ -971,14 +1722,19 @@ export const DialogMemory: Component = () => {
                 onChange={(value) => setForm("content", clampLength(value, inputLimit(form()?.content, CONTENT_MAX)))}
                 placeholder={t("memory.dialog.editor.contentPlaceholder")}
                 style={{
+                  width: "100%",
                   height: "160px",
                   "min-height": "160px",
                   resize: "vertical",
+                  "font-family": formFont,
+                  "font-size": "14px",
+                  "line-height": "22px",
+                  "font-weight": 400,
                   color: text,
                   background: "#ffffff",
-                  border: "1px solid rgba(0,0,0,0.15)",
+                  border: "1px solid #c9c9c9",
                   "border-radius": "8px",
-                  padding: "12px",
+                  padding: "8px 12px",
                   "box-sizing": "border-box",
                 }}
               />
@@ -986,48 +1742,35 @@ export const DialogMemory: Component = () => {
             {/* 下拉字段: 记忆类型、作用范围、关联对话 */}
             <div style={formFieldStyle}>
               <div style={fieldLabel}>{t("memory.dialog.editor.type")}</div>
-              <Select
-                data-action="memory-editor-type"
+              <MemorySelect
+                action="memory-editor-type"
                 options={typeOptions()}
-                current={typeOptions().find((option) => option.id === form()?.type)}
-                value={(option) => option.id}
-                label={(option) => option.label}
-                onSelect={(option) => {
-                  if (option) setForm("type", option.id)
-                }}
-                variant="secondary"
-                size="small"
-                triggerStyle={formSelectStyle}
+                value={form()?.type ?? ""}
+                onChange={(option) => setForm("type", option.id as MemoryType)}
+                style={formSelectStyle}
               />
             </div>
             <div style={formFieldStyle}>
               <div style={fieldLabel}>{t("memory.dialog.editor.scope")}</div>
-              <Select
-                data-action="memory-editor-scope"
+              <MemorySelect
+                action="memory-editor-scope"
                 options={scopeOptions()}
-                current={scopeOptions().find((option) => option.id === form()?.scope)}
-                value={(option) => option.id}
-                label={(option) => option.label}
-                onSelect={(option) => {
-                  if (option) setForm("scope", option.id)
-                }}
-                variant="secondary"
-                size="small"
-                triggerStyle={formSelectStyle}
+                value={form()?.scope ?? ""}
+                onChange={(option) => setForm("scope", option.id as MemoryScope)}
+                style={formSelectSubtleStyle}
               />
             </div>
             <div style={formFieldStyle}>
               <div style={fieldLabel}>{t("memory.dialog.editor.session")}</div>
-              <Select
-                data-action="memory-editor-session"
-                options={sessionOptions()}
-                current={sessionOptions().find((option) => option.id === form()?.sessionId)}
-                value={(option) => option.id}
-                label={(option) => option.title}
-                onSelect={(option) => setForm("sessionId", option?.id ?? "")}
-                variant="secondary"
-                size="small"
-                triggerStyle={formSelectStyle}
+              <MemoryCascader
+                action="memory-editor-session"
+                groups={sessionGroups()}
+                value={form()?.sessionId ?? ""}
+                onChange={(option) => setForm("sessionId", option.id)}
+                style={formSelectSubtleStyle}
+                clearable
+                clearLabel={t("settings.defaultModel.clear")}
+                emptyLabel={t("memory.dialog.noSessions")}
               />
             </div>
             {/* 底部按钮: 删除(红底) / 取消(灰底) / 保存(蓝底), pill 形 */}
@@ -1038,10 +1781,9 @@ export const DialogMemory: Component = () => {
                   size="large"
                   variant="secondary"
                   style={{
+                    ...formButtonStyle,
                     background: "rgba(224, 33, 40, 0.1)",
                     color: "#e02128",
-                    "border-radius": "999px",
-                    "border-color": "transparent",
                   }}
                   onClick={() => askRemove(ui.editor!.row!)}
                 >
@@ -1053,10 +1795,9 @@ export const DialogMemory: Component = () => {
                 size="large"
                 variant="secondary"
                 style={{
+                  ...formButtonStyle,
                   background: "rgba(0, 0, 0, 0.05)",
                   color: text,
-                  "border-radius": "999px",
-                  "border-color": "transparent",
                 }}
                 onClick={closeEditor}
               >
@@ -1067,7 +1808,9 @@ export const DialogMemory: Component = () => {
                 size="large"
                 variant="primary"
                 style={{
-                  "border-radius": "999px",
+                  ...formButtonStyle,
+                  background: primary,
+                  color: "#ffffff",
                 }}
                 disabled={store.store.busy}
                 onClick={() => void submit()}
@@ -1086,46 +1829,78 @@ export const DialogMemory: Component = () => {
             radius={8}
             shadow="0 16px 48px 0 rgba(0, 0, 0, 0.16)"
             padding="20px 24px 24px 24px"
+            overlayBackground="transparent"
             onClose={() => setUi("confirm", undefined)}
           >
             <div style={{ display: "flex", gap: "8px" }}>
               {/* 左侧警告图标 */}
-              <div style={{ "flex-shrink": 0, "padding-top": "2px" }}>
-                <Icon name="warning" size="small" style={{ color: "#e02128", width: "20px", height: "20px" }} />
+              <div style={{ "flex-shrink": 0 }}>
+                <img
+                  src={confirmWarningIcon}
+                  width={20}
+                  height={20}
+                  alt=""
+                  style={{ display: "block", width: "20px", height: "20px" }}
+                />
               </div>
               {/* 右侧内容区 */}
-              <div style={{ flex: 1, "min-width": 0 }}>
+              <div style={{ flex: 1, "min-width": 0, display: "flex", "flex-direction": "column", gap: "16px" }}>
                 {/* 标题行: 标题 + 关闭按钮 */}
-                <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", "margin-bottom": "8px" }}>
-                  <span style={{ "font-size": "16px", "line-height": "24px", "font-weight": 400, color: text, flex: 1 }}>
+                <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", gap: "8px" }}>
+                  <span style={{ "font-family": formFont, "font-size": "16px", "line-height": "24px", "font-weight": 400, color: text, flex: 1 }}>
                     {t("memory.dialog.confirmRemove.title")}
                   </span>
-                  <IconButton
-                    icon="close-small"
-                    variant="ghost"
-                    size="small"
-                    style={{ color: "rgba(0, 0, 0, 0.6)", "flex-shrink": 0 }}
+                  <button
+                    type="button"
                     aria-label={t("memory.dialog.close")}
                     onClick={() => setUi("confirm", undefined)}
-                  />
+                    style={{
+                      display: "inline-flex",
+                      "align-items": "center",
+                      "justify-content": "center",
+                      width: "14px",
+                      height: "14px",
+                      padding: "0",
+                      border: "none",
+                      background: "transparent",
+                      cursor: "pointer",
+                      "flex-shrink": 0,
+                    }}
+                  >
+                    <img
+                      src={confirmCloseIcon}
+                      width={14}
+                      height={14}
+                      alt=""
+                      style={{ display: "block", width: "14px", height: "14px" }}
+                    />
+                  </button>
                 </div>
                 {/* 描述文字 */}
-                <div style={{ "font-size": "14px", "line-height": "22px", color: text, "margin-bottom": "16px" }}>
+                <div style={{ "font-family": formFont, "font-size": "14px", "line-height": "22px", color: text }}>
                   {t("memory.dialog.confirmRemove.description")}
                 </div>
                 {/* 底部按钮: 右对齐 */}
-                <div style={{ display: "flex", "justify-content": "flex-end", gap: "8px" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    "justify-content": "flex-end",
+                    "align-items": "flex-end",
+                    gap: "8px",
+                    "padding-top": "8px",
+                    height: "40px",
+                    "box-sizing": "border-box",
+                  }}
+                >
                   <Button
                     data-action="memory-confirm-cancel"
                     size="large"
                     variant="secondary"
                     style={{
+                      ...formButtonStyle,
                       width: "88px",
-                      height: "32px",
                       background: "rgba(0, 0, 0, 0.05)",
                       color: text,
-                      "border-radius": "999px",
-                      "border-color": "transparent",
                     }}
                     onClick={() => setUi("confirm", undefined)}
                   >
@@ -1136,18 +1911,77 @@ export const DialogMemory: Component = () => {
                     size="large"
                     variant="primary"
                     style={{
+                      ...formButtonStyle,
                       width: "88px",
-                      height: "32px",
                       background: "#e02128",
                       color: "#ffffff",
-                      "border-radius": "999px",
-                      "border-color": "transparent",
                     }}
                     onClick={() => void remove(row())}
                   >
                     {t("memory.dialog.delete")}
                   </Button>
                 </div>
+              </div>
+            </div>
+          </Modal>
+        )}
+      </Show>
+
+      <Show when={ui.jump}>
+        {(session) => (
+          <Modal
+            width={436}
+            radius={12}
+            shadow="0 16px 48px 0 rgba(0, 0, 0, 0.16)"
+            padding="24px 32px"
+            onClose={closeJump}
+          >
+            <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
+              <div data-memory-jump-title style={{ ...dialogTitle, display: "flex", "align-items": "center", gap: "8px" }}>
+                <Icon name="square-arrow-top-right" size="small" class="flex-shrink-0" style={{ color: primary }} />
+                {t("memory.dialog.jumpConfirm.title")}
+              </div>
+              <div style={{ "font-size": "14px", "line-height": "22px", color: text }}>
+                {t("memory.dialog.jumpConfirm.description", {
+                  project: getFilename(session().directory),
+                  session: session().title || session().id,
+                })}
+              </div>
+              <div
+                style={{ "font-size": "12px", "line-height": "20px", color: muted, "word-break": "break-all" }}
+                title={session().directory}
+              >
+                {displayPath(session().directory)}
+              </div>
+              <div style={{ ...dialogActions, "margin-top": "16px" }}>
+                <Button
+                  data-action="memory-jump-cancel"
+                  size="large"
+                  variant="secondary"
+                  class={dialogButtonClass}
+                  disabled={ui.jumping}
+                  onClick={closeJump}
+                >
+                  {t("memory.dialog.cancel")}
+                </Button>
+                <Button
+                  data-action="memory-jump-confirm"
+                  size="large"
+                  variant="primary"
+                  class={dialogPrimaryButtonClass}
+                  disabled={ui.jumping}
+                  onClick={() => void confirmJump()}
+                >
+                  <Show
+                    when={ui.jumping}
+                    fallback={<span>{t("memory.dialog.jumpConfirm.confirm")}</span>}
+                  >
+                    <span style={{ display: "inline-flex", "align-items": "center", gap: "6px" }}>
+                      <Spinner style={{ width: "14px", height: "14px" }} />
+                      {t("memory.dialog.jumpConfirm.confirm")}
+                    </span>
+                  </Show>
+                </Button>
               </div>
             </div>
           </Modal>

@@ -41,39 +41,83 @@ export function modelsApiGeneration() {
   return generation
 }
 
+/** Read-only authorization snapshot. Never triggers a Models API request. */
+export function modelsApiCatalogCached() {
+  return cache && cache.expires > Date.now() ? cache.api : undefined
+}
+
+type ModelsApiConfig = { source: "http" | "local"; url?: string; token?: string; thirdToken?: string; account?: string }
+
+function sameConfig(previous: ModelsApiConfig | undefined, next: ModelsApiConfig) {
+  return (
+    previous !== undefined &&
+    previous.source === next.source &&
+    previous.url === next.url &&
+    previous.token === next.token &&
+    previous.thirdToken === next.thirdToken &&
+    previous.account === next.account
+  )
+}
+
+function applyModelsApiConfig(next: ModelsApiConfig) {
+  const previous = modelsApi
+  // 完全相同的配置必须幂等：不推进代次、不清缓存，避免 Watchdog 误判断点在生成。
+  if (sameConfig(previous, next)) {
+    modelsApi = next
+    return
+  }
+  const sameService = previous !== undefined && previous.source === next.source && previous.url === next.url
+  const sameAccount = sameService && !!previous.account && previous.account === next.account
+  // 同账号、同服务的正常 Token 续期不中断在途请求；账号、服务或其它凭证变化仍立即失效。
+  const tokenRenewed = sameAccount && !!previous.token && !!next.token && previous.token !== next.token
+  const onlyTokenChanged =
+    tokenRenewed &&
+    previous.thirdToken === next.thirdToken &&
+    previous.account === next.account
+  if (!onlyTokenChanged) {
+    cache = undefined
+    failureUntil = 0
+    generation++
+  }
+  modelsApi = next
+}
+
 export function configureModelsApi(input: { source?: string; url?: string; token?: string; thirdToken?: string; account?: string }) {
   const source = input.source === "local" ? "local" : "http"
   if (source === "local") {
-    cache = undefined
-    failureUntil = 0
-    generation++
-    modelsApi = { source, token: input.token, thirdToken: input.thirdToken, account: input.account }
+    applyModelsApiConfig({ source, token: input.token, thirdToken: input.thirdToken, account: input.account })
     return
   }
   if (!input.url) {
-    cache = undefined
-    failureUntil = 0
-    generation++
-    modelsApi = { source, token: input.token, thirdToken: input.thirdToken, account: input.account }
+    applyModelsApiConfig({ source, token: input.token, thirdToken: input.thirdToken, account: input.account })
     return
   }
   try {
     const url = new URL(input.url)
     if (url.protocol !== "http:" && url.protocol !== "https:") return
-    const next = { source, url: url.toString(), token: input.token, thirdToken: input.thirdToken, account: input.account } as const
-    if (
-      modelsApi?.source !== next.source ||
-      modelsApi.url !== next.url ||
-      modelsApi.token !== next.token ||
-      modelsApi.thirdToken !== next.thirdToken ||
-      modelsApi.account !== next.account
-    ) {
-      cache = undefined
-      failureUntil = 0
-      generation++
-    }
-    modelsApi = next
+    applyModelsApiConfig({
+      source,
+      url: url.toString(),
+      token: input.token,
+      thirdToken: input.thirdToken,
+      account: input.account,
+    })
   } catch {}
+}
+
+export function authGenerationFromHeaders(headers: Record<string, string | undefined>) {
+  const value = headers["x-opencode-auth-generation"]?.trim()
+  return value || undefined
+}
+
+export function abortGenerationFromHeaders(headers: Record<string, string | undefined>) {
+  const value = headers["x-opencode-abort-generation"]?.trim()
+  return value || undefined
+}
+
+export function requestAccount(headers: Record<string, string | undefined>) {
+  const value = headers["x-opencode-w3-account"]?.trim()
+  return value || undefined
 }
 
 export function configureModelsApiHeaders(headers: Record<string, string | undefined>) {
@@ -152,9 +196,14 @@ function normalizeModels(value: unknown) {
   )
 }
 
-export function parseModelsApi(value: unknown): Record<string, unknown> {
+function parseModelsApiCatalog(value: unknown): Record<string, unknown> | undefined {
   const input = parseJson(value)
-  if (!isRecord(input)) return {}
+  if (!isRecord(input)) return undefined
+  if (
+    "error" in input &&
+    !["content", "data", "provider", "providers", "result"].some((key) => key in input)
+  )
+    return undefined
 
   const direct = Object.fromEntries(
     Object.entries(input).flatMap(([key, provider]) => {
@@ -183,11 +232,41 @@ export function parseModelsApi(value: unknown): Record<string, unknown> {
   )
   if (Object.keys(direct).length > 0) return direct
 
-  return (
-    ["content", "data", "provider", "providers", "result"]
-      .map((key) => parseModelsApi(input[key]))
-      .find((providers) => Object.keys(providers).length > 0) ?? {}
-  )
+  const wrappers = ["content", "data", "provider", "providers", "result"]
+  const hasWrapper = wrappers.some((key) => key in input)
+  if ("error" in input) return undefined
+  if ("code" in input) {
+    const code = input.code
+    if (String(code) !== "0" && String(code) !== "200") return undefined
+  }
+  // 只有空对象或明确识别出的包装结构才代表合法空目录；
+  // 未知对象（例如 {code:500,message:"unavailable"} 或 data:{unexpected:true}）视为异常响应。
+  if (!hasWrapper && Object.keys(input).length > 0) return undefined
+
+  for (const key of wrappers) {
+    if (!(key in input)) continue
+    const nested = parseModelsApiCatalog(input[key])
+    if (nested === undefined) return undefined
+    if (Object.keys(nested).length > 0) return nested
+  }
+  return {}
+}
+
+export type ModelsApiParseResult =
+  | { kind: "valid"; catalog: Record<string, unknown> }
+  | { kind: "explicit_empty"; catalog: Record<string, unknown> }
+  | { kind: "invalid" }
+
+export function parseModelsApiResult(value: unknown): ModelsApiParseResult {
+  const catalog = parseModelsApiCatalog(value)
+  if (catalog === undefined) return { kind: "invalid" }
+  if (Object.keys(catalog).length > 0) return { kind: "valid", catalog }
+  return { kind: "explicit_empty", catalog }
+}
+
+export function parseModelsApi(value: unknown): Record<string, unknown> {
+  const result = parseModelsApiResult(value)
+  return result.kind === "invalid" ? {} : result.catalog
 }
 
 async function loadApi() {
@@ -218,7 +297,7 @@ async function loadApi() {
     signal: AbortSignal.timeout(timeoutMs),
   })
     .then(async (response) => {
-      const api = response.ok ? parseModelsApi(await response.json()) : undefined
+      const api = response.ok ? parseModelsApiCatalog(await response.json()) : undefined
       if (requestGeneration !== generation) {
         log.debug("models-api:stale-generation", { generation: requestGeneration })
         return undefined
@@ -228,10 +307,16 @@ async function loadApi() {
         log.warn("models-api:http-error", { status: response.status, failureBackoffMs: failureBackoff() })
         return undefined
       }
-      if (api) {
-        cache = { api, expires: Date.now() + CACHE_DURATION }
-        failureUntil = 0
+      if (api === undefined) {
+        failureUntil = Date.now() + failureBackoff()
+        log.warn("models-api:invalid-response", {
+          durationMs: Date.now() - startedAt,
+          failureBackoffMs: failureBackoff(),
+        })
+        return undefined
       }
+      cache = { api, expires: Date.now() + CACHE_DURATION }
+      failureUntil = 0
       return api
     })
     .catch((error) => {

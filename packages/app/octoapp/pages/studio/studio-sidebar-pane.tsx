@@ -1,15 +1,20 @@
-import { createEffect, For, Show, type JSX } from "solid-js"
+import { createEffect, For, on, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
+import { Portal } from "solid-js/web"
 import type { Session } from "@opencode-ai/sdk/v2/client"
 import type { MakeGroup } from "@/hooks/use-make-groups"
 import type { MakeGroupsContextValue } from "@/context/make-groups"
 import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
-import { Dialog } from "@opencode-ai/ui/dialog"
-import { Button } from "@opencode-ai/ui/button"
+import { StudioDialogRemoveGroup } from "./studio-dialog-remove-group"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { showToast } from "@opencode-ai/ui/toast"
+import { tracker } from "@/utils/tracker"
 import { StudioBoardIcon } from "./board/studio-board-icon"
 import { boardErrorMessage } from "./board/studio-board-api"
+import { showStudioGroupDialog } from "./studio-group-dialog"
+import folderLinePng from "@/pages/_shell/icons/Folder_line.png"
+import folderLineClosePng from "@/pages/_shell/icons/Folder_line_close.png"
+import folderOpenedPng from "@/pages/_shell/icons/ic_bpit_floder_opened.png"
 
 export function studioGroupMatches(
   group: MakeGroup,
@@ -32,6 +37,8 @@ export function StudioSidebarPane(props: {
   groups?: MakeGroupsContextValue
   renderList: (sessions: Session[], groupID?: string) => JSX.Element
   activeID: () => string | undefined
+  selectedGroupID: () => string
+  onSelectGroup: (id: string) => void
   onDropGroup?: (id: string) => void
   onNewInGroup?: (mode: "conversation" | "board", groupID: string) => void
   onOpenAll?: () => void
@@ -39,7 +46,12 @@ export function StudioSidebarPane(props: {
   style: JSX.CSSProperties
 }) {
   const dialog = props.groups ? useDialog() : undefined
-  const [state, setState] = createStore({ editing: "", draft: "", saving: false, creating: false, drop: "" })
+  const [state, setState] = createStore({
+    drop: "",
+    removal: undefined as MakeGroup | undefined,
+    pendingRemoval: undefined as MakeGroup | undefined,
+    busy: false,
+  })
   const label = () => (props.mode === "board" ? "画布" : "对话")
   const groups = () =>
     props.groups?.groups.filter((group) =>
@@ -58,72 +70,40 @@ export function StudioSidebarPane(props: {
     const id = active && props.groups?.mapping[active.id]?.groupId
     if (id) props.groups?.expandGroup(id)
   })
+  createEffect(on(props.activeID, () => props.onSelectGroup(""), { defer: true }))
   const fail = (error: unknown) => showToast({ title: boardErrorMessage(error, "分组操作失败，请重试") })
-  async function createGroup() {
-    if (!props.groups || state.creating) return
-    setState("creating", true)
-    await props.groups
-      .addGroup("新分组", props.mode)
-      .then((id) => {
-        if (!id) throw new Error("新建分组失败，请重试")
-        props.groups?.expandGroup(id)
+  function nameGroup(group?: MakeGroup) {
+    if (!props.groups || !dialog) return
+    showStudioGroupDialog({
+      dialog,
+      groups: props.groups,
+      mode: props.mode,
+      group,
+      onCreated: () => {
         if (props.collapsed) props.onToggle()
-        setState({ editing: id, draft: "新分组" })
+      },
+    })
+  }
+  async function remove() {
+    if (!props.groups || !state.removal || state.busy) return
+    const id = state.removal.id
+    setState("busy", true)
+    await props.groups
+      .removeGroup(id)
+      .then(() => {
+        props.groups?.clearGroup(id)
+        props.groups?.setExpandedGroups((previous) => {
+          const next = new Set(previous)
+          next.delete(id)
+          return next
+        })
+        if (props.selectedGroupID() === id) props.onSelectGroup("")
+        setState("removal", undefined)
+        tracker.interaction({ module: "studio", name: "remove-group" })
+        showToast({ title: "已移除分组" })
       })
       .catch(fail)
-    setState("creating", false)
-  }
-  async function save() {
-    if (state.saving || !state.editing) return
-    const id = state.editing
-    const draft = state.draft.trim()
-    if (!draft) {
-      setState("editing", "")
-      return
-    }
-    setState("saving", true)
-    await props.groups
-      ?.renameGroup(id, draft)
-      .then(() => setState("editing", ""))
-      .catch(fail)
-    setState("saving", false)
-  }
-  function remove(group: MakeGroup) {
-    if (!dialog) return
-    dialog.show(() => {
-      const [removal, setRemoval] = createStore({ busy: false, error: "" })
-      return (
-        <Dialog title="确定移除该分组吗" fit class="delete-dialog">
-          <p>移除后，分组将从列表中消失，分组内的{label()}不会删除。此操作不可撤销。</p>
-          <Show when={removal.error}>
-            <p role="alert">{removal.error}</p>
-          </Show>
-          <div class="flex justify-end gap-2 mt-5">
-            <Button variant="ghost" onClick={() => dialog.close()} disabled={removal.busy}>
-              取消
-            </Button>
-            <Button
-              variant="primary"
-              disabled={removal.busy}
-              onClick={async () => {
-                setRemoval({ busy: true, error: "" })
-                await props.groups
-                  ?.removeGroup(group.id)
-                  .then(() => {
-                    props.groups?.clearGroup(group.id)
-                    dialog.close()
-                    showToast({ title: "已移除分组" })
-                  })
-                  .catch((error: unknown) => setRemoval("error", boardErrorMessage(error, "移除分组失败，请重试")))
-                setRemoval("busy", false)
-              }}
-            >
-              {removal.busy ? "移除中…" : "移除"}
-            </Button>
-          </div>
-        </Dialog>
-      )
-    })
+    setState("busy", false)
   }
   return (
     <section
@@ -144,20 +124,25 @@ export function StudioSidebarPane(props: {
             type="button"
             class="studio-sidebar-create-group"
             aria-label={`新建${label()}分组`}
-            disabled={state.creating}
-            onClick={() => void createGroup()}
+            onClick={() => nameGroup()}
           >
             <StudioBoardIcon name="plus" size={13} />
           </button>
         </Show>
       </div>
       <Show when={!props.collapsed}>
-        <div class="studio-sidebar-rows">
+        <div
+          class="studio-sidebar-rows"
+          onClick={(event) => {
+            if ((event.target as Element).closest("[data-session-id]")) props.onSelectGroup("")
+          }}
+        >
           <For each={groups()}>
             {(group) => (
               <div class="studio-sidebar-group" data-group-id={group.id}>
                 <div
                   class="studio-sidebar-group-heading"
+                  data-selected={props.selectedGroupID() === group.id}
                   data-drag-over={state.drop === group.id}
                   onDragOver={(event) => {
                     if (
@@ -195,88 +180,82 @@ export function StudioSidebarPane(props: {
                     props.onDropGroup?.(group.id)
                   }}
                 >
-                  <Show
-                    when={state.editing !== group.id}
-                    fallback={
-                      <div class="studio-sidebar-group-editor">
-                        <StudioBoardIcon name="folder" size={15} />
-                        <input
-                          aria-label="分组名称"
-                          maxLength={50}
-                          value={state.draft}
-                          disabled={state.saving}
-                          ref={(element) =>
-                            queueMicrotask(() => {
-                              element.focus()
-                              element.select()
-                            })
-                          }
-                          onInput={(event) => setState("draft", event.currentTarget.value)}
-                          onBlur={() => void save()}
-                          onKeyDown={(event) => {
-                            event.stopPropagation()
-                            if (event.key === "Escape") {
-                              event.preventDefault()
-                              setState("editing", "")
-                              return
-                            }
-                            if (event.key === "Enter") {
-                              event.preventDefault()
-                              void save()
-                            }
-                          }}
-                        />
-                      </div>
-                    }
-                  >
-                    <button
-                      type="button"
-                      class="studio-sidebar-group-toggle"
-                      draggable
-                      onDragStart={(event) => {
-                        event.dataTransfer?.setData("application/x-studio-group", group.id)
-                        event.dataTransfer?.setData("application/x-studio-group-mode", props.mode)
-                      }}
-                      onDragEnd={() => setState("drop", "")}
-                      aria-label={`${group.name}分组`}
-                      aria-expanded={props.groups?.expandedGroups().has(group.id)}
-                      onClick={() =>
-                        props.groups?.setExpandedGroups((previous) => {
-                          const next = new Set(previous)
-                          if (next.has(group.id)) {
-                            next.delete(group.id)
-                            return next
-                          }
-                          next.add(group.id)
+                  <button
+                    type="button"
+                    class="studio-sidebar-group-toggle"
+                    draggable
+                    onDragStart={(event) => {
+                      event.dataTransfer?.setData("application/x-studio-group", group.id)
+                      event.dataTransfer?.setData("application/x-studio-group-mode", props.mode)
+                    }}
+                    onDragEnd={() => setState("drop", "")}
+                    aria-label={`${group.name}分组`}
+                    aria-expanded={props.groups?.expandedGroups().has(group.id)}
+                    aria-pressed={props.selectedGroupID() === group.id}
+                    onClick={() => {
+                      const expanded = props.groups?.expandedGroups().has(group.id)
+                      props.onSelectGroup(
+                        expanded || members(group.id).some((session) => session.id === props.activeID())
+                          ? ""
+                          : group.id,
+                      )
+                      props.groups?.setExpandedGroups((previous) => {
+                        const next = new Set(previous)
+                        if (next.has(group.id)) {
+                          next.delete(group.id)
                           return next
-                        })
+                        }
+                        next.add(group.id)
+                        return next
+                      })
+                    }}
+                  >
+                    <img
+                      src={
+                        props.selectedGroupID() === group.id
+                          ? folderOpenedPng
+                          : props.groups?.expandedGroups().has(group.id)
+                            ? folderLinePng
+                            : folderLineClosePng
                       }
+                      class="studio-sidebar-group-icon"
+                      alt=""
+                      draggable={false}
+                    />
+                    <span>{group.name}</span>
+                    <span
+                      class="studio-sidebar-group-chevron"
+                      classList={{ collapsed: !props.groups?.expandedGroups().has(group.id) }}
                     >
-                      <StudioBoardIcon name="folder" size={15} />
-                      <span>{group.name}</span>
-                      <span
-                        class="studio-sidebar-group-chevron"
-                        classList={{ collapsed: !props.groups?.expandedGroups().has(group.id) }}
-                      >
-                        <StudioBoardIcon name="chevron" size={11} />
-                      </span>
-                    </button>
-                  </Show>
-                  <DropdownMenu>
+                      <StudioBoardIcon name="chevron" size={11} />
+                    </span>
+                  </button>
+                  <DropdownMenu
+                    onOpenChange={(open) => {
+                      const group = state.pendingRemoval
+                      if (open || !group) return
+                      requestAnimationFrame(() => setState({ pendingRemoval: undefined, removal: group }))
+                    }}
+                  >
                     <DropdownMenu.Trigger class="studio-sidebar-group-more" aria-label={`${group.name}更多选项`}>
                       <StudioBoardIcon name="more" />
                     </DropdownMenu.Trigger>
                     <DropdownMenu.Portal>
-                      <DropdownMenu.Content class="studio-sidebar-group-menu">
+                      <DropdownMenu.Content
+                        class="studio-sidebar-group-menu"
+                        onCloseAutoFocus={(event) => {
+                          if (state.pendingRemoval || state.removal) event.preventDefault()
+                        }}
+                      >
                         <DropdownMenu.Item onSelect={() => props.onNewInGroup?.(props.mode, group.id)}>
                           <StudioBoardIcon name="plus" />
                           新建{label()}
                         </DropdownMenu.Item>
-                        <DropdownMenu.Item onSelect={() => setState({ editing: group.id, draft: group.name })}>
+                        <DropdownMenu.Item onSelect={() => nameGroup(group)}>
                           <StudioBoardIcon name="edit" />
                           重命名
                         </DropdownMenu.Item>
-                        <DropdownMenu.Item onSelect={() => remove(group)}>
+                        <DropdownMenu.Item onSelect={() => setState("pendingRemoval", group)}>
                           <StudioBoardIcon name="trash" />
                           移除{label()}分组
                         </DropdownMenu.Item>
@@ -285,7 +264,29 @@ export function StudioSidebarPane(props: {
                   </DropdownMenu>
                 </div>
                 <Show when={props.groups?.expandedGroups().has(group.id)}>
-                  <div class="studio-sidebar-group-rows">{props.renderList(members(group.id), group.id)}</div>
+                  <div class="studio-sidebar-group-rows">
+                    <Show
+                      when={members(group.id).length}
+                      fallback={
+                        <div
+                          class="studio-sidebar-group-empty"
+                          onDragOver={(event) => {
+                            if (!event.dataTransfer?.types.includes("application/x-session-id")) return
+                            event.preventDefault()
+                            event.dataTransfer.dropEffect = "move"
+                          }}
+                          onDrop={(event) => {
+                            event.preventDefault()
+                            props.onDropGroup?.(group.id)
+                          }}
+                        >
+                          暂无{label()}
+                        </div>
+                      }
+                    >
+                      {props.renderList(members(group.id), group.id)}
+                    </Show>
+                  </div>
                 </Show>
               </div>
             )}
@@ -298,6 +299,18 @@ export function StudioSidebarPane(props: {
             查看全部{label()}
           </button>
         </Show>
+      </Show>
+      <Show when={state.removal}>
+        <Portal>
+          <StudioDialogRemoveGroup
+            mode={props.mode}
+            busy={state.busy}
+            onCancel={() => {
+              if (!state.busy) setState("removal", undefined)
+            }}
+            onConfirm={() => void remove()}
+          />
+        </Portal>
       </Show>
     </section>
   )

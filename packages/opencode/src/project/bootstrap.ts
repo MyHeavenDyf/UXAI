@@ -7,6 +7,7 @@ import * as Project from "./project"
 import * as Vcs from "./vcs"
 import { Bus } from "../bus"
 import { Session } from "@/session/session"
+import { SessionStatus } from "@/session/status"
 import { Agent } from "@/agent/agent"
 import { Provider } from "@/provider/provider"
 import { LLM } from "@/session/llm"
@@ -39,6 +40,7 @@ export const layer = Layer.effect(
     const config = yield* Config.Service
     const bus = yield* Bus.Service
     const sessionSvc = yield* Session.Service
+    const statusSvc = yield* SessionStatus.Service
     const agentSvc = yield* Agent.Service
     const providerSvc = yield* Provider.Service
     const llmSvc = yield* LLM.Service
@@ -157,6 +159,9 @@ export const layer = Layer.effect(
               provider: providerSvc,
               llm: llmSvc,
               config,
+              // 权威会话状态:不显式传入时 worker 只能靠事件维护忙闲(启动窗口内会漏),
+              // 生产必须与 SessionPrompt/Processor 用同一个 SessionStatus 实例
+              status: statusSvc,
             }),
           ],
           [
@@ -200,6 +205,7 @@ export const defaultLayer: Layer.Layer<Service> = layer.pipe(
     Plugin.defaultLayer,
     Project.defaultLayer,
     Session.defaultLayer,
+    SessionStatus.defaultLayer,
     Agent.defaultLayer,
     Provider.defaultLayer,
     LLM.defaultLayer,

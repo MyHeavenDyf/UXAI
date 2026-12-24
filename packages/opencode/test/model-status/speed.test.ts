@@ -8,6 +8,7 @@ const config: SpeedConfig = {
   slowRatio: 1.6,
   absoluteFloorMs: 1_500,
   absoluteTtftMs: 8_000,
+  absoluteTpsMin: 8,
   slowShare: 0.6,
   consecutiveSlow: 2,
   recoverConsecutive: 2,
@@ -138,6 +139,61 @@ describe("ModelStatusSpeed", () => {
     const tracker = new SpeedTracker()
     feed(tracker, [9_000, 9_100, 9_200, 9_300, 9_400])
     expect(tracker.evaluate({ ...config, enabled: false }, NOW).state).toBe("unknown")
+  })
+
+  test("sustained absolute TTFT catches a slow model even after baseline adaptation", () => {
+    const tracker = new SpeedTracker()
+    const calibrated = { ...config, absoluteTtftMs: 4_000 }
+    for (let i = 0; i < 5; i++) tracker.add({ ttftMs: 3_000, tokensPerSec: 50, at: NOW + i * 1_000 }, calibrated)
+    expect(tracker.evaluate(calibrated, NOW + 5_000).state).toBe("normal")
+    for (let i = 0; i < 3; i++)
+      tracker.add({ ttftMs: 5_500, tokensPerSec: 50, at: NOW + 10_000 + i * 1_000 }, calibrated)
+    const evaluation = tracker.evaluate(calibrated, NOW + 13_000)
+    expect(evaluation.state).toBe("slow")
+    expect(evaluation.baselineMs).toBeGreaterThan(2_500)
+  })
+  test("sustained absolute low TPS degrades even with healthy TTFT and recovers with hysteresis", () => {
+    const tracker = new SpeedTracker()
+    const calibrated = { ...config, absoluteTpsMin: 8 }
+    for (let i = 0; i < 5; i++) tracker.add({ ttftMs: 100, tokensPerSec: 50, at: NOW + i * 1_000 }, calibrated)
+    for (let i = 0; i < 3; i++) tracker.add({ ttftMs: 100, tokensPerSec: 4, at: NOW + 10_000 + i * 1_000 }, calibrated)
+    expect(tracker.evaluate(calibrated, NOW + 13_000).state).toBe("slow")
+    tracker.add({ ttftMs: 100, tokensPerSec: 50, at: NOW + 20_000 }, calibrated)
+    expect(tracker.evaluate(calibrated, NOW + 20_000).state).toBe("slow")
+    tracker.add({ ttftMs: 100, tokensPerSec: 50, at: NOW + 21_000 }, calibrated)
+    expect(tracker.evaluate(calibrated, NOW + 21_000).state).toBe("normal")
+  })
+  test("provider failure samples contribute slow evidence without polluting latency percentiles", () => {
+    const tracker = new SpeedTracker()
+    const calibrated = { ...config, minSamples: 3, consecutiveSlow: 2, slowShare: 0.6 }
+    tracker.add({ ttftMs: 100, tokensPerSec: 50, at: NOW }, calibrated)
+    tracker.addFailure("timeout", calibrated, NOW + 1_000)
+    expect(tracker.evaluate(calibrated, NOW + 1_000).state).toBe("unknown")
+    tracker.addFailure("transient", calibrated, NOW + 2_000)
+    const evaluation = tracker.evaluate(calibrated, NOW + 2_000)
+    expect(evaluation.state).toBe("slow")
+    expect(evaluation.failures).toBe(2)
+    expect(evaluation.p50Ms).toBe(100)
+    expect(evaluation.baselineMs).toBe(100)
+    tracker.add({ ttftMs: 110, tokensPerSec: 50, at: NOW + 3_000 }, calibrated)
+    tracker.add({ ttftMs: 120, tokensPerSec: 50, at: NOW + 4_000 }, calibrated)
+    expect(tracker.evaluate(calibrated, NOW + 4_000).state).toBe("normal")
+  })
+  test("window update drops the old slow conclusion when current samples recover", () => {
+    const tracker = new SpeedTracker()
+    const cfg = { ...config, minSamples: 3, window: 3, consecutiveSlow: 2, recoverConsecutive: 2, absoluteTtftMs: 1_000 }
+    for (const ttftMs of [5_000, 5_100, 5_200]) tracker.add({ ttftMs, at: NOW }, cfg)
+    expect(tracker.evaluate(cfg, NOW).state).toBe("slow")
+    tracker.add({ ttftMs: 100, at: NOW + 1_000 }, cfg)
+    tracker.add({ ttftMs: 110, at: NOW + 2_000 }, cfg)
+    const recovered = tracker.evaluate(cfg, NOW + 2_000)
+    expect(recovered.state).toBe("normal")
+    expect(recovered.samples).toBe(3)
+    expect(recovered.successSamples).toBe(3)
+    tracker.add({ ttftMs: 120, at: NOW + 3_000 }, cfg)
+    const slid = tracker.evaluate(cfg, NOW + 3_000)
+    expect(slid.state).toBe("normal")
+    expect(slid.p90Ms).toBeLessThan(200)
   })
 
   test("probe samples use an absolute threshold and their own streak", () => {

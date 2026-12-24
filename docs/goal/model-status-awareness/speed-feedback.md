@@ -81,9 +81,12 @@ slow(样本) = ttft > max(absolute_floor_ms, baseline × slow_ratio)      # 有�
 
 ## UI
 
-标题随 `reasonCode` 变化：`LOCAL_SPEED_SLOW` 显示「响应较慢」，Provider 降级类显示「服务繁忙」。
-Tooltip 追加：`本地实测响应变慢（不代表服务商负载） · P90 6.2s · baseline 2.1s`；探测兜底时追加 `probe`。
+标题随 `reasonCode` 变化：`LOCAL_SPEED_SLOW` 显示「响应变慢（本地实测，不代表服务商负载）」并直接带上
+`P90 6.2s · baseline 2.1s`（不再重复一条原因行）；Provider 降级类显示「服务繁忙」。
+`speed = slow` 但原因不是 `LOCAL_SPEED_SLOW` 时，才单独追加一行「响应变慢（本地实测，不代表服务商负载）」。
 `speed = unknown` 且服务可用时追加「暂无性能样本」。
+原因行已是 `CHECKING` 时不再重复追加「正在检测模型状态…」。
+占用行：`本客户端执行中 {{count}} 个请求` / `本客户端排队或重试中 {{count}} 个请求`。
 
 ## 测试
 

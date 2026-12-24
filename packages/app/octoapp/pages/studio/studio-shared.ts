@@ -1,3 +1,4 @@
+import { octoWarn } from "@/utils/octo-log"
 import type { StudioAsset, StudioCapability, StudioGenerationResult, StudioGenerationStatus, StudioImage, StudioInputImage, StudioMode } from "./types"
 import { styleModelId } from "./data"
 import * as imageSize from "@opencode-ai/core/studio-image-size"
@@ -361,7 +362,7 @@ export async function prepareStudioMediaDownload(input: {
       }
     })
     .catch((error) => {
-      console.warn("[studio] media download fallback", error)
+      octoWarn("[studio] media download fallback", error)
       return undefined
     })
   return {
@@ -400,7 +401,7 @@ export async function saveStudioMediaDownload(input: {
     browserDownloadBlob(input.blob, input.label)
     return { saved: true }
   } catch (error) {
-    console.warn("[studio] media download fallback", error)
+    octoWarn("[studio] media download fallback", error)
     triggerBrowserDownload(input.source, input.label)
     return { saved: false, fallback: true }
   }
@@ -542,6 +543,14 @@ export function getStudioImageAreaLimits(styleModel: string) {
 
 export function isStudioCustomSizeValid(styleModel: string, width?: number, height?: number) {
   return imageSize.isStudioCustomSizeValid(styleModelId(styleModel) ?? styleModel, width, height)
+}
+
+export function getStudioDoodleResolutionSize(resolution: string | undefined, aspectRatio: string | undefined) {
+  return imageSize.getStudioDoodleResolutionSize(resolution, aspectRatio)
+}
+
+export function getStudioDoodleResolutionForSize(width: number, height: number) {
+  return imageSize.getStudioDoodleResolutionForSize(width, height)
 }
 
 export function getStudioImageDimensionRange(styleModel: string, dim: number) {

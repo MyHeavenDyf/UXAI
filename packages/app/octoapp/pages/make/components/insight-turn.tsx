@@ -1,11 +1,14 @@
 import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2/client"
 import type { SessionStatus } from "@opencode-ai/sdk/v2"
 import { useData, useI18n } from "@opencode-ai/ui/context"
+import { latestAssistantError, resolveErrorPresentation } from "@opencode-ai/ui/error-presentation"
+import { SessionRecoveryNotice } from "@opencode-ai/ui/session-recovery-notice"
+import { SessionRetry } from "@opencode-ai/ui/session-retry"
 import { Markdown } from "@opencode-ai/ui/markdown"
 import { MessageDivider, unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { Button } from "@opencode-ai/ui/button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
-import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show, For, type JSX } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show, For, Index, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { IconCardTable, IconCardMindmap, IconCardJson, IconCardFile, IconCardMarkdown, IconCardHtml, IconCardDeck, IconCardSvg, IconCardReact, IconCardDiagram, IconUndo, IconTrash, IconEdit, IconWarn, IconCopy, IconCheckmark, IconRedo } from "../icons"
 import branchIcon from "../icons/branch.svg"
@@ -22,6 +25,7 @@ import './revert-panel.css'
 import { createReportedSet } from "../utils/track-dedup"
 import { useWorkspaceKind } from "@/hooks/use-workspace-kind"
 import { tracker } from "@/utils/tracker"
+import { octoInfo, octoWarn } from "@/utils/octo-log"
 import { parseUploadedFiles } from "../../insight/lib/upload"
 import { ExpandableBubble } from "@/components/expandable-bubble"
 
@@ -533,6 +537,8 @@ export function InsightTurn(props: {
   onOpenAttachment?: (att: UserAttachment) => void
   projectDir?: string
   onContinue?: (card: OutputCard) => void
+  /** 继续生成同一会话（服务端会再次校验最后一条 assistant 是否可继续） */
+  onSessionContinue?: () => void | Promise<void>
   onChildSession?: (subSessionID: string) => void
   deltaLog?: DeltaLogEntry[]
   onFormSubmit?: (text: string) => void
@@ -566,6 +572,8 @@ export function InsightTurn(props: {
     messages: (id: string) => Promise<Array<{ info: { id: string; role: string; parentID?: string; time: { created: number } }; parts: { type: string }[] }>>
     since: number
     enabled: () => boolean
+    reported?: (key: string) => boolean
+    mark?: (key: string) => void
     send: (sessionID: string, key: string) => void
   }
   /** link 卡片 gts/gts-ep 监听（卡片名以 .gts/.gts-ep 结尾时归档指向的 html 文件）*/
@@ -714,27 +722,23 @@ export function InsightTurn(props: {
   )
 
   const isAborted = createMemo(() => {
-    for (const msg of assistantMsgs()) {
-      const err = (msg as Record<string, unknown>).error as Record<string, unknown> | undefined
-      if (err?.name === "MessageAbortedError") return true
-    }
-    return false
+    const err = (assistantMsgs().at(-1) as Record<string, unknown> | undefined)?.error as Record<string, unknown> | undefined
+    return err?.name === "MessageAbortedError"
   })
 
   const messageError = createMemo(() => {
-    for (const msg of assistantMsgs()) {
-      const err = (msg as Record<string, unknown>).error as Record<string, unknown> | undefined
-      if (!err) continue
-      if (err.name === "MessageAbortedError") continue
-      const data = err.data as Record<string, unknown> | undefined
-      const message = typeof data?.message === "string" ? data.message : typeof err.message === "string" ? err.message as string : ""
-      return { name: err.name as string, message }
-    }
-    return null
+    const err = latestAssistantError(assistantMsgs())
+    if (!err) return null
+    const data = err.data
+    const message =
+      typeof data?.message === "string" ? data.message : typeof err.message === "string" ? err.message : ""
+    return { name: String(err.name ?? ""), message, data }
   })
-  const assistantError = createMemo(() => isCompactionTurn() ? null : messageError())
-  const compactionError = createMemo(() => isCompactionTurn() ? messageError() : null)
-
+  const turnAssistantParts = createMemo(() =>
+    assistantMsgs().flatMap((message) => partStore?.[message.id] ?? []),
+  )
+  const assistantError = createMemo(() => (isCompactionTurn() ? null : messageError()))
+  const compactionError = createMemo(() => (isCompactionTurn() ? messageError() : null))
   const assistantParts = createMemo(() => {
     const msgs = assistantMsgs()
     if (msgs.length === 0) return []
@@ -751,6 +755,55 @@ export function InsightTurn(props: {
     const msgs = assistantMsgs()
     if (msgs.length === 0) return ""
     return msgs[msgs.length - 1].id
+  })
+
+  const errorTime = createMemo(() => {
+    const last = assistantMsgs().at(-1)
+    return last?.time?.completed ?? last?.time?.created
+  })
+  const errorResolution = createMemo(() =>
+    resolveErrorPresentation({
+      error: assistantError(),
+      parts: turnAssistantParts(),
+      active: props.active,
+      statusType: props.status.type,
+      errorTime: errorTime(),
+    }),
+  )
+  const canContinue = createMemo(() => {
+    const last = assistantMsgs().at(-1)
+    if (!last?.error || !isLatestTurn()) return false
+    if (last.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
+    return errorResolution().action === "continue"
+  })
+  const errorPresentation = createMemo(() => errorResolution().level)
+  const noticeAction = createMemo(() => {
+    if (props.active || !isLatestTurn()) return undefined
+    const resolution = errorResolution()
+    if (canContinue() && props.onSessionContinue) {
+      return {
+        label: "继续生成",
+        onAction: () => {
+          if (!canContinue() || props.active || !isLatestTurn()) return
+          return props.onSessionContinue?.()
+        },
+      }
+    }
+    if (
+      resolution.action === "retry" &&
+      props.showRegenerate &&
+      props.canRevert &&
+      props.onRegenerateMessage
+    ) {
+      return {
+        label: "重试",
+        onAction: () => {
+          if (props.active || !isLatestTurn()) return
+          return props.onRegenerateMessage?.()
+        },
+      }
+    }
+    return undefined
   })
 
   // 提取 reasoning 内容
@@ -1437,7 +1490,7 @@ const stateStatus = state.status as string | undefined
       const key = messageID + stage
       if (noticeStages.has(key)) return
       noticeStages.add(key)
-      console.info("[Design 交付通知]", turn, stage)
+      octoInfo("[Design 交付通知]", turn, stage)
     }
     if (!notification) return log("01 跳过：未绑定通知回调")
     if (sessionID !== props.mainSessionID) return log("01 子会话由主轮汇总")
@@ -1464,17 +1517,32 @@ const stateStatus = state.status as string | undefined
 
     const startedAt = msgStore?.[sessionID]?.find((message) => message.id === messageID)?.time.created
     if (startedAt === undefined) return log("02 跳过：缺少用户消息时间")
+    // 前置去重:已报告过的轮次直接跳过(切入 session 重挂时不再跑 collect/parse 重活)
+    if (notification.reported?.(turn)) return log("07 跳过：本轮已提交(前置去重)")
     const childIDs = new Set(subtasks().filter((task) => task.status === "done" && task.subSessionID).map((task) => task.subSessionID))
     const completed = last.time.completed
     const baseline = isLatestTurn() ? notification.baseline(messageID) : undefined
-    const rootParts: TurnPart[] = [...(partStore?.[messageID] ?? []), ...assistantParts()]
-    const children = [...childIDs].map(id => ({
-      id,
-      cached: (msgStore?.[id] ?? []).map(info => ({ info, parts: [...(partStore?.[info.id] ?? [])] })),
-    }))
     log("02 前置检查通过，已完成子任务数=" + childIDs.size)
     let current = true
     onCleanup(() => { current = false })
+
+    const deferNotice = (fn: () => void) => {
+      if (typeof requestIdleCallback === "function") {
+        const idleId = requestIdleCallback(() => { if (current) fn() })
+        onCleanup(() => cancelIdleCallback(idleId))
+      } else {
+        const timerId = setTimeout(() => { if (current) fn() }, 0)
+        onCleanup(() => clearTimeout(timerId))
+      }
+    }
+
+    deferNotice(() => {
+      const rootParts: TurnPart[] = [...(partStore?.[messageID] ?? []), ...assistantParts()]
+      const children = [...childIDs].map(id => ({
+        id,
+        cached: (msgStore?.[id] ?? []).map(info => ({ info, parts: [...(partStore?.[info.id] ?? [])] })),
+      }))
+      log("02 开始 collect(空闲)")
 
     const collect = (id: string, records: TurnPart[]) => {
       const previews = new Set<string>()
@@ -1543,10 +1611,17 @@ const stateStatus = state.status as string | undefined
       })
     })().then((notice) => {
       if (!current) return log("06 本次检查已失效：轮次数据更新或组件卸载")
-      if (!notice) return log("06 跳过：未识别到目标工程源码变更")
+      if (!notice) {
+        // 终态:无工程变更。轮次已完成、内容不可变,结论恒定——标记后重挂不再重跑管道
+        notification.mark?.(turn)
+        return log("06 跳过：未识别到目标工程源码变更")
+      }
       log("06 工程判定通过，工程数=" + notice.projects.length)
       notification.send(sessionID, notice.key)
-    }).catch(() => console.warn("[Design 交付通知]", turn, "05 工程查询或通知回调异常"))
+      // 终态:已发起推送(send 内部有 in-flight/已提交去重)。标记防重挂重跑
+      notification.mark?.(turn)
+    }).catch(() => octoWarn("[Design 交付通知]", turn, "05 工程查询或通知回调异常"))
+    }) // deferNotice end
   })
 
   // 自动保存 artifact 到磁盘（生成时立即触发，不等待用户点击）
@@ -1638,7 +1713,13 @@ const stateStatus = state.status as string | undefined
   })
 
   return (
-    <div class="octo-make-turn flex flex-col gap-4" data-turn-id={props.messageID} style={{ "user-select": "text" }}>
+    <div
+      class="octo-make-turn flex flex-col gap-4"
+      data-turn-id={props.messageID}
+      style={{
+        "user-select": "text",
+      }}
+    >
       {/* 自动压缩回填轮:不显示用户气泡,以分割线提示续跑 */}
       <Show when={isReplayTurn()}>
         <div data-slot="session-turn-compaction">
@@ -1869,30 +1950,38 @@ const stateStatus = state.status as string | undefined
           class="px-4"
           style={{ color: "#191919", "font-size": "14px", "line-height": "22px", "user-select": "text" }}
         >
-          <For each={proseSegments()}>
+
+          <Index each={proseSegments()}>
             {(seg) => {
-              if (seg.kind === "text") {
-                if (seg.text.trim().length === 0) return null
-                return (
-                  <Markdown
-                    text={seg.text}
-                    onOpenLocalFile={props.onOpenLocalFile}
-                    projectDir={props.projectDir}
-                  />
-                )
-              }
-              if (seg.kind === "form") {
-                return (
-                  <QuickBriefFormView
-                    form={seg.form}
-                    interactive={!props.active && props.status.type !== "busy"}
-                    submitted={formSubmitted()}
-                    onSubmit={props.onFormSubmit}
-                  />
-                )
-              }
+              const text = createMemo(() => {
+                const s = seg()
+                return s.kind === "text" ? s.text : ""
+              })
+              const form = createMemo(() => {
+                const s = seg()
+                return s.kind === "form" ? s.form : undefined
+              })
+              return (
+                <>
+                  <Show when={text().trim().length > 0}>
+                    <Markdown
+                      text={text()}
+                      onOpenLocalFile={props.onOpenLocalFile}
+                      projectDir={props.projectDir}
+                    />
+                  </Show>
+                  <Show when={form()}>
+                    <QuickBriefFormView
+                      form={form()!}
+                      interactive={!props.active && props.status.type !== "busy"}
+                      submitted={formSubmitted()}
+                      onSubmit={props.onFormSubmit}
+                    />
+                  </Show>
+                </>
+              )
             }}
-          </For>
+          </Index>
         </div>
       </Show>
 
@@ -2041,8 +2130,8 @@ const stateStatus = state.status as string | undefined
         </div>
       </Show>
 
-      {/* 错误提示 */}
-      <Show when={assistantError()}>
+      {/* 错误提示：仅真正需要介入的异常显示强提示 */}
+      <Show when={errorPresentation() === "fatal"}>
         <MakeErrorNotice
           class="mx-3"
           title={
@@ -2056,8 +2145,8 @@ const stateStatus = state.status as string | undefined
           <Show
             when={assistantError()!.name === "ContextOverflowError"}
             fallback={
-              <Show when={assistantError()!.message}>
-                <div style={{ "user-select": "text" }}>{assistantError()!.message}</div>
+              <Show when={errorResolution().message}>
+                <div style={{ "user-select": "text" }}>{errorResolution().message}</div>
               </Show>
             }
           >
@@ -2077,6 +2166,16 @@ const stateStatus = state.status as string | undefined
             </div>
           </Show>
         </MakeErrorNotice>
+      </Show>
+
+      <Show when={errorPresentation() === "partial"}>
+        <SessionRecoveryNotice
+          class="mx-3 mt-2"
+          message={errorResolution().message}
+          retryAt={errorResolution().retryAt}
+          actionLabel={noticeAction()?.label}
+          onAction={noticeAction()?.onAction}
+        />
       </Show>
 
       {/* 输出卡片（生成完成后，支持多个） */}
@@ -2116,7 +2215,7 @@ const stateStatus = state.status as string | undefined
       {/* 中断提示 — 始终在最底部 */}
       <Show when={isAborted()}>
         <div data-slot="session-turn-compaction">
-          <MessageDivider label={i18n.t("ui.message.interrupted")} />
+          <MessageDivider label="已停止" />
         </div>
       </Show>
 
@@ -2231,32 +2330,41 @@ const stateStatus = state.status as string | undefined
         </div>
       </Show>
 
-      {/* 阻塞提示 — 渐进式显示（question 状态或工具执行时不显示；retry 时立即显示重试提示） */}
-      <Show when={showGenerating() && !props.hasQuestionRequest && !props.hasRunningTool && (props.status.type === "retry" || (!!props.blockTime && props.blockTime >= 60))}>
+      <SessionRetry
+        status={props.status}
+        show={showGenerating() && !props.hasQuestionRequest && !props.hasRunningTool}
+      />
+
+      {/* 长时间无响应提示（自动恢复状态由 SessionRetry 负责） */}
+      <Show
+        when={
+          showGenerating() &&
+          !props.hasQuestionRequest &&
+          !props.hasRunningTool &&
+          props.status.type !== "retry" &&
+          !!props.blockTime &&
+          props.blockTime >= 60
+        }
+      >
         {(() => {
           const bt = props.blockTime ?? 0
-          const accent = props.status.type === "retry" || bt >= 180
+          const accent = bt >= 180
           return (
-            <div class="mx-3 px-4 py-2 flex items-center justify-between" style={{
-              "border-radius": "var(--octo-radius-md)",
-              border: accent ? "1px solid rgba(255, 177, 46, 0.3)" : "1px solid rgba(200, 200, 200, 0.2)",
-              background: accent ? "rgba(255, 177, 46, 0.08)" : "rgba(200, 200, 200, 0.05)",
-            }}>
+            <div
+              class="mx-3 px-4 py-2 flex items-center justify-between"
+              style={{
+                "border-radius": "var(--octo-radius-md)",
+                border: accent ? "1px solid rgba(255, 177, 46, 0.3)" : "1px solid rgba(200, 200, 200, 0.2)",
+                background: accent ? "rgba(255, 177, 46, 0.08)" : "rgba(200, 200, 200, 0.05)",
+              }}
+            >
               <span class="text-sm" style={{ color: accent ? "#b34700" : "#6e737a" }}>
-                {props.status.type === "retry"
-                  ? `连接中断，正在重试（第 ${props.status.attempt} 次）...`
-                  : bt >= 180
-                    ? `模型超过 ${formatBlockTime(bt)} 没有响应，建议重新请求`
-                    : "模型响应较慢，请耐心等待..."
-                }
+                {bt >= 180
+                  ? `模型超过 ${formatBlockTime(bt)} 没有响应，建议重新请求`
+                  : "模型响应较慢，请耐心等待..."}
               </span>
               <Show when={bt >= 180 && props.onAbort}>
-                <Button
-                  variant="secondary"
-                  size="small"
-                  onClick={props.onAbort}
-                  class="text-sm"
-                >
+                <Button variant="secondary" size="small" onClick={props.onAbort} class="text-sm">
                   中止对话
                 </Button>
               </Show>

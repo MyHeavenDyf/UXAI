@@ -19,6 +19,8 @@ export type SubtypeCapabilities = {
     assessment: FeatureFlag
     /** 3D 场景编辑（scene3d 产物专用；index.3d.html 是 FIXED 容器，编辑器内置在 iframe 内） */
     scene3dEdit?: FeatureFlag
+    /** 产物公开链接分享（createShare 上传 + 锚定弹出选项框）；未配置 = 隐藏（同 scene3dEdit 的 optional 模式） */
+    share?: FeatureFlag
   }
   history?: {
     files: string[]
@@ -37,6 +39,7 @@ export type SubtypeCapabilities = {
 export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
   shadcn: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -101,6 +104,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   prototype: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -123,6 +127,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   components: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -148,6 +153,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   page: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -176,6 +182,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   _default: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -198,6 +205,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   gts: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -221,6 +229,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   'gts-ep': {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -244,6 +253,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   demo: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -265,6 +275,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   demoedit: {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,
@@ -292,6 +303,7 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
   // 不开 modelEdit（3D 元素非 DOM 组件）、不开 localEdit（不可直接改 HTML）。
   '3d': {
     features: {
+      share: true,
       refresh: true,
       modeToggle: true,
       viewport: true,

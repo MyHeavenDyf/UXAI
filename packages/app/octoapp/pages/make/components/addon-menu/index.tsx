@@ -625,8 +625,6 @@ export function AddonMenu(props: AddonMenuProps): JSX.Element {
           <button
             type="button"
             class="addon-menu-item"
-            disabled={!!props.assetLibraryDisabledReason}
-            title={props.assetLibraryDisabledReason}
             onClick={() => {
               request(() => {
                 // 快照当前 chip id,取消/关闭时移除本次新增的(同产品资产库)
@@ -1064,6 +1062,7 @@ export function AddonMenu(props: AddonMenuProps): JSX.Element {
         strictMessages={props.strictAssetLibraryMessages}
         open={libraryDialogOpen()}
         productId={props.productId}
+        productTabDisabledReason={props.productTabDisabledReason}
         selections={props.selections as MentionSelection[]}
         onSelect={(sel) => (props.onAssetSelect ?? props.onSelect)(sel as MentionSelection)}
         onDeselect={(sel) => (props.onAssetDeselect ?? props.onDeselect)(sel as MentionSelection)}

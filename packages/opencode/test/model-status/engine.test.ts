@@ -3,6 +3,7 @@ import { ModelStatusEngine, type HealthState } from "../../src/model-status/engi
 
 const NOW = 1_700_000_000_000
 const TTL = 150_000
+const INFLIGHT_SLOW = 60_000
 
 function health(overrides: Partial<HealthState> = {}): HealthState {
   return {
@@ -25,6 +26,7 @@ function compute(input: Partial<Parameters<typeof ModelStatusEngine.compute>[0]>
     local: { active: 0, queued: 0 },
     now: NOW,
     ttlMs: TTL,
+    inflightSlowMs: INFLIGHT_SLOW,
     ...input,
   })
 }
@@ -101,6 +103,70 @@ describe("ModelStatusEngine", () => {
     expect(status.reasonCode).toBe("PROVIDER_RATE_LIMITED")
   })
 
+  test("an unresponsive in-flight request turns the model yellow", () => {
+    const status = compute({
+      health: health(),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW + 1,
+      speed: { state: "normal" },
+    })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("LOCAL_INFLIGHT_SLOW")
+    expect(status.source).toBe("mixed")
+    expect(status.healthConfidence).toBe("high")
+    expect(status.performanceConfidence).toBe("high")
+    expect(status.inflightWaitMs).toBe(INFLIGHT_SLOW + 1)
+  })
+
+  test("a wait below the threshold never changes the colour", () => {
+    const status = compute({
+      health: health(),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW,
+      speed: { state: "normal" },
+    })
+    expect(status.availability).toBe("available")
+    expect(status.reasonCode).toBe("IDLE")
+    expect(status.inflightWaitMs).toBe(INFLIGHT_SLOW)
+  })
+
+  test("an unresponsive in-flight request never overrides an unavailable provider", () => {
+    const status = compute({
+      health: health({ status: "unavailable", errorCode: "PROVIDER_UNAVAILABLE" }),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW + 1,
+    })
+    expect(status.availability).toBe("unavailable")
+    expect(status.reasonCode).toBe("PROVIDER_UNAVAILABLE")
+  })
+
+  test("a provider side reason wins over an unresponsive in-flight request", () => {
+    const status = compute({
+      health: health({ status: "degraded", errorCode: "PROVIDER_RATE_LIMITED" }),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW + 1,
+    })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("PROVIDER_RATE_LIMITED")
+  })
+
+  test("an unresponsive in-flight request is reported even without fresh health data", () => {
+    const status = compute({
+      health: health({ checkedAt: NOW - TTL - 1 }),
+      local: { active: 1, queued: 0 },
+      inflightWaitMs: INFLIGHT_SLOW + 1,
+    })
+    expect(status.availability).toBe("busy")
+    expect(status.reasonCode).toBe("LOCAL_INFLIGHT_SLOW")
+    expect(status.source).toBe("runtime")
+  })
+
+  test("the signature follows the in-flight wait", () => {
+    const short = compute({ health: health(), inflightWaitMs: 1_000, speed: { state: "normal" } })
+    const long = compute({ health: health(), inflightWaitMs: 2_000, speed: { state: "normal" } })
+    expect(ModelStatusEngine.signature(short)).not.toBe(ModelStatusEngine.signature(long))
+  })
+
   test("local activity never masks stale health data", () => {
     const status = compute({ health: health({ checkedAt: NOW - TTL - 1 }), local: { active: 2, queued: 0 } })
     expect(status.availability).toBe("unknown")
@@ -169,18 +235,31 @@ describe("ModelStatusEngine", () => {
     expect(status.source).toBe("inference")
   })
 
-  test("healthy without performance samples stays green with a lower confidence", () => {
+  test("healthy without performance samples stays green with separate health/performance confidence", () => {
     const status = compute({ health: health() })
     expect(status.availability).toBe("available")
     expect(status.reasonCode).toBe("IDLE")
-    expect(status.healthConfidence).toBe("medium")
+    expect(status.healthConfidence).toBe("high")
+    expect(status.performanceConfidence).toBe("unknown")
     expect(status.speed).toBe("unknown")
   })
 
-  test("inference health without performance samples drops to low confidence", () => {
+  test("inference health without performance samples keeps health confidence independent of performance", () => {
     const status = compute({ health: health({ source: "inference" }) })
     expect(status.availability).toBe("available")
-    expect(status.healthConfidence).toBe("low")
+    expect(status.healthConfidence).toBe("medium")
+    expect(status.performanceConfidence).toBe("unknown")
+  })
+
+  test("performance sample counters are exposed independently of the conclusion", () => {
+    const status = compute({
+      health: health(),
+      speed: { state: "unknown", confidence: "unknown", samples: 2, minSamples: 5 },
+    })
+    expect(status.availability).toBe("available")
+    expect(status.performanceConfidence).toBe("unknown")
+    expect(status.performanceSamples).toBe(2)
+    expect(status.performanceMinSamples).toBe(5)
   })
 
   test("negative counters are clamped", () => {
@@ -262,11 +341,99 @@ describe("ModelStatusEngine", () => {
   })
 
   test("local slowness never marks the provider unavailable", () => {
-    const status = compute({ health: health(), speed: { state: "slow" } })
+    const status = compute({ health: health(), speed: { state: "slow", confidence: "high" } })
     expect(status.availability).toBe("busy")
     expect(status.reasonCode).toBe("LOCAL_SPEED_SLOW")
     expect(status.source).toBe("mixed")
-    expect(status.healthConfidence).toBe("medium")
+    expect(status.healthConfidence).toBe("high")
+    expect(status.performanceConfidence).toBe("high")
+  })
+
+  test("real inference timeout records override a healthy provider probe", () => {
+    const first = compute({
+      health: health(),
+      inference: { failureCount: 1, cooldownActive: true, pendingVerification: false, retryAfter: NOW + 60_000 },
+    })
+    expect(first).toMatchObject({
+      availability: "busy",
+      reasonCode: "REQUEST_TIMEOUT",
+      source: "inference",
+      retryAfter: NOW + 60_000,
+    })
+    const third = compute({
+      health: health(),
+      inference: { failureCount: 3, cooldownActive: true, pendingVerification: false, retryAfter: NOW + 300_000 },
+    })
+    expect(third).toMatchObject({
+      availability: "unavailable",
+      reasonCode: "REQUEST_TIMEOUT",
+      source: "inference",
+    })
+    const verify = compute({
+      health: health(),
+      inference: { failureCount: 2, cooldownActive: false, pendingVerification: true },
+    })
+    expect(verify).toMatchObject({
+      availability: "busy",
+      reasonCode: "REQUEST_TIMEOUT",
+      source: "inference",
+    })
+    expect(verify.retryAfter).toBeUndefined()
+  })
+
+  test("fresh explicit health faults outrank historical inference timeout", () => {
+    const inference = { failureCount: 2, cooldownActive: false, pendingVerification: true }
+    const network = compute({
+      health: health({ status: "unknown", errorCode: "NETWORK_ERROR" }),
+      inference,
+    })
+    expect(network).toMatchObject({ availability: "unknown", reasonCode: "NETWORK_ERROR" })
+    const missing = compute({
+      health: health({ status: "unknown", errorCode: "MODEL_NOT_LISTED" }),
+      inference,
+    })
+    expect(missing).toMatchObject({ availability: "unknown", reasonCode: "MODEL_NOT_LISTED" })
+    const auth = compute({
+      health: health({ status: "unavailable", errorCode: "AUTH_FAILED" }),
+      inference,
+    })
+    expect(auth.reasonCode).toBe("AUTH_FAILED")
+    const quota = compute({
+      health: health({ status: "unavailable", errorCode: "QUOTA_EXHAUSTED" }),
+      inference,
+    })
+    expect(quota.reasonCode).toBe("QUOTA_EXHAUSTED")
+    const rate = compute({
+      health: health({
+        status: "degraded",
+        errorCode: "PROVIDER_RATE_LIMITED",
+        retryAfter: NOW + 30_000,
+        retryAfterMono: NOW + 30_000,
+      }),
+      inference,
+    })
+    expect(rate).toMatchObject({ availability: "busy", reasonCode: "PROVIDER_RATE_LIMITED" })
+    const ownTimeout = compute({
+      health: health({ status: "unknown", errorCode: "REQUEST_TIMEOUT" }),
+      inference,
+    })
+    expect(ownTimeout).toMatchObject({
+      availability: "busy",
+      reasonCode: "REQUEST_TIMEOUT",
+      source: "inference",
+    })
+  })
+
+  test("stale historical network fault does not permanently block inference recovery", () => {
+    const status = compute({
+      health: health({ status: "unknown", errorCode: "NETWORK_ERROR", checkedAt: NOW - TTL - 1 }),
+      inference: { failureCount: 2, cooldownActive: false, pendingVerification: true },
+    })
+    expect(status).toMatchObject({
+      availability: "busy",
+      reasonCode: "REQUEST_TIMEOUT",
+      source: "inference",
+    })
   })
 
   test("reason never echoes the provider error body", () => {

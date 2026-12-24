@@ -274,6 +274,8 @@ export type UserActions = {
   fork?: SessionAction
   revert?: SessionAction
   onCopy?: () => void
+  onContinue?: () => void | Promise<void>
+  onRetry?: () => void | Promise<void>
 }
 
 export interface MessagePartProps {

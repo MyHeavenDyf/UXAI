@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { runChildSession } from '../run-child-session'
 
 export type AntdToEviewTarget = 'eview-react' | 'eview-ui'
@@ -42,7 +43,7 @@ export default async function antdToEviewOrchestrator(
     '请开始执行编排流水线。',
   ].join('\n')
 
-  console.log(`----- ${agent} 开始执行 -----`)
+  octoLog(`----- ${agent} 开始执行 -----`)
   const startTime = Date.now()
 
   const result = await runChildSession({
@@ -56,7 +57,7 @@ export default async function antdToEviewOrchestrator(
     onSessionCreated,
   })
 
-  console.log(
+  octoLog(
     `----- ${agent} 运行结束，耗时：`,
     (Date.now() - startTime) / 1000,
     's -----',

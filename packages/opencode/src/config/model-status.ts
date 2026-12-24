@@ -36,6 +36,12 @@ export const Info = Schema.Struct({
   max_request_age_ms: Schema.optional(PositiveInt).annotate({
     description: "Safety net: tracked requests older than this are dropped (default: 1800000)",
   }),
+  inflight_slow_ms: Schema.optional(PositiveInt).annotate({
+    description: "In-flight wait without a first token above which the model counts as unresponsive (default: 60000)",
+  }),
+  inflight_risk_ms: Schema.optional(PositiveInt).annotate({
+    description: "In-flight first-token wait risk threshold for temporary Auto routing demotion (default: 15000)",
+  }),
   sweep_ms: Schema.optional(PositiveInt).annotate({
     description: "How often stale health and leaked request entries are swept (default: 5000)",
   }),
@@ -52,7 +58,10 @@ export const Info = Schema.Struct({
       }),
       absolute_floor_ms: Schema.optional(PositiveInt).annotate({ description: "Absolute floor for relative rule (default: 1500)" }),
       absolute_ttft_ms: Schema.optional(PositiveInt).annotate({
-        description: "Absolute threshold while no baseline exists (default: 8000)",
+        description: "Sustained absolute TTFT ceiling independent of the relative baseline (default: 5000)",
+      }),
+      absolute_tps_min: Schema.optional(PositiveInt).annotate({
+        description: "Sustained absolute throughput floor in tokens/s (default: 10)",
       }),
       slow_share: Schema.optional(
         Schema.Number.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(1)),

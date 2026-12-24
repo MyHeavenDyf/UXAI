@@ -3,6 +3,8 @@ import { Bus } from "@/bus"
 import * as Session from "./session"
 import { SessionID, MessageID, PartID } from "./schema"
 import { Provider } from "@/provider/provider"
+import { ModelRouting } from "./model-routing"
+import { resolveAutoVariant } from "./model-variant"
 import { MessageV2 } from "./message-v2"
 import z from "zod"
 import { Token } from "@/util/token"
@@ -439,7 +441,7 @@ export interface Interface {
   readonly create: (input: {
     sessionID: SessionID
     agent: string
-    model: { providerID: ProviderID; modelID: ModelID }
+    model: { providerID: ProviderID; modelID: ModelID; candidates?: string[]; variant?: string }
     auto: boolean
     overflow?: boolean
     message?: string
@@ -720,10 +722,46 @@ export const layer: Layer.Layer<
       }
 
       const agent = yield* agents.get("compaction")
-      const model = agent.model
-        ? yield* provider.getModel(agent.model.providerID, agent.model.modelID)
-        : yield* provider.getModel(userMessage.model.providerID, userMessage.model.modelID)
       const cfg = yield* config.get()
+      const history =
+        compactionPart && input.messages.at(-1)?.info.id === input.parentID
+          ? input.messages.slice(0, -1)
+          : input.messages
+      const prior = completedCompactions(history)
+      const hidden = new Set(prior.flatMap((item) => [item.userIndex, item.assistantIndex]))
+      const previousSummary = prior.at(-1)?.summary
+      const compactable = history.filter((_, index) => !hidden.has(index))
+      // 摘要请求最终只发送纯文本:媒体仅以引用行出现,不能据此要求摘要模型具备视觉能力。
+      // 用最坏情况(全部可压缩历史)加固定提示词估算读入体积,优先保留历史信息;
+      // 真正写入时仍由 conversationWithin 按所选模型的摘要预算继续裁剪。
+      const summarySeen: SerializeSeen = { skills: new Set() }
+      const summaryInputTokens = Token.estimate(
+        buildPrompt({
+          previousSummary,
+          context: [
+            compactable
+              .map((msg) => serialize(msg, "full", summarySeen))
+              .filter(Boolean)
+              .join("\n\n"),
+          ],
+          pending: true,
+        }),
+      )
+      const model = ModelRouting.isAuto(userMessage.model)
+        ? (yield* ModelRouting.select(provider, cfg, {
+            candidates: userMessage.model.candidates,
+            modalities: new Set(["text"]) as ModelRouting.Requirements["modalities"],
+            tools: false,
+            inputTokens: summaryInputTokens,
+            outputTokens: SUMMARY_FLOOR_TOKENS,
+            variant: userMessage.model.variant,
+          }).pipe(Effect.orDie)).model
+        : agent.model
+          ? yield* provider.getModel(agent.model.providerID, agent.model.modelID)
+          : yield* provider.getModel(userMessage.model.providerID, userMessage.model.modelID)
+      const effectiveVariant = ModelRouting.isAuto(userMessage.model)
+        ? resolveAutoVariant(model, userMessage.model.variant)
+        : userMessage.model.variant
       // 压缩目标线:固定成本提前扣除,保尾/摘要预算向 usable×65% 对齐(小上下文模型兜底见 targetBudget)。
       const target = targetBudget({ cfg, model, contextTokens: input.contextTokens })
       log.info("compaction target", {
@@ -742,14 +780,6 @@ export const layer: Layer.Layer<
           target: target.target,
           available: target.available,
         })
-      const history =
-        compactionPart && input.messages.at(-1)?.info.id === input.parentID
-          ? input.messages.slice(0, -1)
-          : input.messages
-      const prior = completedCompactions(history)
-      const hidden = new Set(prior.flatMap((item) => [item.userIndex, item.assistantIndex]))
-      const previousSummary = prior.at(-1)?.summary
-      const compactable = history.filter((_, index) => !hidden.has(index))
       const selected = yield* select({
         messages: compactable,
         cfg,
@@ -778,7 +808,7 @@ export const layer: Layer.Layer<
         sessionID: input.sessionID,
         mode: "compaction",
         agent: "compaction",
-        variant: userMessage.model.variant,
+        variant: effectiveVariant,
         summary: true,
         path: {
           cwd: ctx.directory,
@@ -811,14 +841,17 @@ export const layer: Layer.Layer<
       // 自动续跑合成消息(autocontinue 插件可禁用):正常路径与纯裁剪出口共用。
       // noop 标记用于信号失真放行后的续跑:prompt 侧据此跳过重复压缩触发。
       const writeContinueMessage = Effect.fnUntraced(function* (options?: { noop?: boolean }) {
-        const info = yield* provider.getProvider(userMessage.model.providerID)
+        const continuationModel = ModelRouting.isAuto(userMessage.model)
+          ? model
+          : yield* provider.getModel(userMessage.model.providerID, userMessage.model.modelID)
+        const info = yield* provider.getProvider(continuationModel.providerID)
         if (
           !(yield* plugin.trigger(
             "experimental.compaction.autocontinue",
             {
               sessionID: input.sessionID,
               agent: userMessage.agent,
-              model: yield* provider.getModel(userMessage.model.providerID, userMessage.model.modelID),
+              model: continuationModel,
               provider: {
                 source: info.source,
                 info,
@@ -903,6 +936,7 @@ export const layer: Layer.Layer<
             system: [],
             messages: [{ role: "user", content: [{ type: "text", text: promptFor(fixes) }] }],
             model,
+            routingDisabled: true,
             modelRequestKind: "compaction",
           })
           const stored = (yield* session.messages({ sessionID: input.sessionID })).find(
@@ -1123,7 +1157,7 @@ export const layer: Layer.Layer<
             sessionID: input.sessionID,
             mode: "compaction",
             agent: "compaction",
-            variant: userMessage.model.variant,
+            variant: effectiveVariant,
             path: {
               cwd: ctx.directory,
               root: ctx.worktree,
@@ -1291,6 +1325,7 @@ export const layer: Layer.Layer<
           sessionID: input.sessionID,
           tools: {},
           system: [],
+          routingDisabled: true,
           modelRequestKind: "compaction",
           messages: [
             {
@@ -1601,7 +1636,7 @@ export const layer: Layer.Layer<
     const create = Effect.fn("SessionCompaction.create")(function* (input: {
       sessionID: SessionID
       agent: string
-      model: { providerID: ProviderID; modelID: ModelID }
+      model: { providerID: ProviderID; modelID: ModelID; candidates?: string[]; variant?: string }
       auto: boolean
       overflow?: boolean
       message?: string
