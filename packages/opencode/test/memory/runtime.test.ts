@@ -26,7 +26,7 @@ afterEach(() => {
 })
 
 describe("M01/M06: 只读快照与按条目预算注入", () => {
-  test("外部手编与删除立即生效(快照按目录指纹校验,不依赖进程内缓存)", async () => {
+  test("外部直接改写或删除 topic 文件:注入以索引文件为准,索引校准后生效", async () => {
     const { persist } = await import("@/memory/persist")
     const now = Date.now()
     await persist.applyActions(
@@ -39,16 +39,20 @@ describe("M01/M06: 只读快照与按条目预算注入", () => {
     )
     expect(persist.buildMergedInjection(scopeKey, 2000, false)).toContain("snap_a")
 
-    // 外部直接改写 topic 文件(文件即真相)
+    // 外部直接改写 topic 文件(绕过程序写入):注入读取的是索引文件,改写不会立即反映
     const file = path.join(persist.paths(scopeKey).topics, "snap_a.md")
     const raw = fs.readFileSync(file, "utf8").replace("摘要A", "外部改写的摘要")
     fs.writeFileSync(file, raw)
+    expect(persist.buildMergedInjection(scopeKey, 2000, false)).not.toContain("外部改写的摘要")
+    // 索引校准(后台记忆任务启动时执行)按当前 topic 文件重建索引,改写随之生效
+    expect(await persist.reconcileIndex(scopeKey)).toBe(true)
     const afterEdit = persist.buildMergedInjection(scopeKey, 2000, false)
     expect(afterEdit).toContain("外部改写的摘要")
     expect(afterEdit).not.toContain("摘要A")
 
-    // 外部删除:不得从旧快照复活
+    // 外部删除:校准后索引不再包含该条,不得从旧索引复活
     fs.rmSync(file)
+    expect(await persist.reconcileIndex(scopeKey)).toBe(true)
     const afterDelete = persist.buildMergedInjection(scopeKey, 2000, false)
     expect(afterDelete).not.toContain("snap_a")
     expect(afterDelete).toContain("snap_b")
@@ -58,8 +62,9 @@ describe("M01/M06: 只读快照与按条目预算注入", () => {
     const { persist } = await import("@/memory/persist")
     const empty = MemoryScopeID.make("mem_runtime_empty")
     expect(persist.buildMergedInjection(empty, 2000, false)).toBeUndefined()
+    persist.snapshotRows(empty)
     const before = persist.snapshotStats().misses
-    expect(persist.buildMergedInjection(empty, 2000, false)).toBeUndefined()
+    persist.snapshotRows(empty)
     expect(persist.snapshotStats().misses).toBe(before)
     expect(persist.snapshotStats().hits).toBeGreaterThan(0)
   })
@@ -78,9 +83,12 @@ describe("M01/M06: 只读快照与按条目预算注入", () => {
       })) as never[],
       now,
     )
-    const injected = persist.buildMergedInjection(scopeKey, 200, false)!
+    // 预算含说明文字(声明/目录路径/查看详情的指引):450 放不下 20 条长摘要,但仍能容纳若干条完整条目
+    const injected = persist.buildMergedInjection(scopeKey, 450, false)!
     expect(injected).toContain("已截断")
     expect(injected).toContain("未展示")
+    // 截断提示给出完整索引文件的绝对路径(未展示的记忆只出现在索引文件里,可直接用 read 工具读取)
+    expect(injected).toContain(`完整索引可用 read 工具读取 ${path.join(memoryDir, scopeKey, "MEMORY.md")}`)
     // 每一行都是完整条目(以 "- (" 开头),没有半行残片
     const lines = injected.split("\n").filter((line) => line.startsWith("- ("))
     expect(lines.length).toBeGreaterThan(0)
@@ -99,16 +107,15 @@ describe("M01/M06: 只读快照与按条目预算注入", () => {
       [{ action: "create", type: "project", topic: "sig_probe", content: "正文", summary: "AAAA" }] as never[],
       now,
     )
-    expect(persist.buildMergedInjection(scopeKey, 2000, false)).toContain("AAAA")
+    // 快照缓存(列表与提取摘要使用)按目录指纹校验
+    expect(persist.list(scopeKey)[0]?.summary).toBe("AAAA")
     const file = path.join(persist.paths(scopeKey).topics, "sig_probe.md")
     const original = fs.readFileSync(file, "utf8")
     const stat = fs.statSync(file)
     // 同长度内容替换,并把 mtime 复原成旧值(旧实现只看 mtime+size 会漏检)
     fs.writeFileSync(file, original.replace("summary: AAAA", "summary: BBBB"))
     fs.utimesSync(file, stat.atime, stat.mtime)
-    const after = persist.buildMergedInjection(scopeKey, 2000, false)
-    expect(after).toContain("BBBB")
-    expect(after).not.toContain("AAAA")
+    expect(persist.list(scopeKey)[0]?.summary).toBe("BBBB")
   })
 
   test("applyActions 删除使快照失效(已删除内容不复活)", async () => {
@@ -133,7 +140,7 @@ describe("M01/M06: 只读快照与按条目预算注入", () => {
     expect(after).toContain("del_a")
   })
 
-  test("权限变更后不返回过期快照(读取失败安全降级为不注入);clear 后不再注入", async () => {
+  test("权限变更后索引不可读(安全降级为不注入,不使用缓存);clear 后不再注入", async () => {
     const { persist } = await import("@/memory/persist")
     const now = Date.now()
     await persist.applyActions(
@@ -145,7 +152,8 @@ describe("M01/M06: 只读快照与按条目预算注入", () => {
     expect(await persist.clear(scopeKey)).toBe(true)
     expect(persist.buildMergedInjection(scopeKey, 2000, false)).toBeUndefined()
 
-    // 重新写入并缓存后,把 topics 目录改为不可读:必须安全降级为空,不得吐出缓存内容
+    // 重新写入并缓存后,把作用域目录改为不可读(索引文件 MEMORY.md 无法读取):
+    // 必须安全降级为空,不得吐出缓存内容
     await persist.applyActions(
       scopeKey,
       [{ action: "create", type: "project", topic: "perm_probe2", content: "权限探针2", summary: "SP2" }] as never[],
@@ -153,7 +161,7 @@ describe("M01/M06: 只读快照与按条目预算注入", () => {
     )
     expect(persist.buildMergedInjection(scopeKey, 2000, false)).toContain("perm_probe2")
     if (process.platform !== "win32" && process.getuid?.() !== 0) {
-      const dir = persist.paths(scopeKey).topics
+      const dir = path.join(memoryDir, scopeKey)
       fs.chmodSync(dir, 0o000)
       try {
         expect(persist.buildMergedInjection(scopeKey, 2000, false)).toBeUndefined()
@@ -178,11 +186,12 @@ describe("M01/M06: 只读快照与按条目预算注入", () => {
       })) as never[],
       now,
     )
-    for (const budget of [300, 500, 1000, 2000]) {
-      const injected = persist.buildMergedInjection(scopeKey, budget, false)!
-      expect(Token.estimate(injected)).toBeLessThanOrEqual(budget)
+    for (const budget of [300, 450, 500, 1000, 2000]) {
+      // 预算连说明文字与截断提示都放不下时不注入(300 可能落入这种情况);有注入则不超过预算
+      const injected = persist.buildMergedInjection(scopeKey, budget, false)
+      if (injected) expect(Token.estimate(injected)).toBeLessThanOrEqual(budget)
     }
-    expect(persist.buildMergedInjection(scopeKey, 300, false)!).toContain("已截断")
+    expect(persist.buildMergedInjection(scopeKey, 450, false)!).toContain("已截断")
   })
 
   test("硬预算:低预算(不足以容纳最小结构)时不注入,注入则不超过 budget", async () => {
@@ -745,7 +754,7 @@ describe("第二轮评审回归", () => {
     expect(total).toBeLessThanOrEqual(budget)
   })
 
-  test("缓存实际字节上限:按行数据 + 渲染文本字节淘汰 LRU", async () => {
+  test("缓存实际字节上限:按行数据字节淘汰 LRU", async () => {
     const { persist } = await import("@/memory/persist")
     const scopeA = MemoryScopeID.make(`mem_bytes_a_${Date.now()}`)
     const scopeB = MemoryScopeID.make(`mem_bytes_b_${Date.now()}`)
@@ -757,9 +766,9 @@ describe("第二轮评审回归", () => {
       await persist.applyActions(scopeB, [{ action: "create", type: "project", topic: "big_b", content: big, summary: "s" }] as never[], Date.now())
       persist.setSnapshotLimitsForTest({ maxBytes: 1000 })
       try {
-        persist.buildMergedInjection(scopeA, 2000, false)
+        persist.snapshotRows(scopeA)
         expect(persist.snapshotStats().bytes).toBeGreaterThan(0)
-        persist.buildMergedInjection(scopeB, 2000, false)
+        persist.snapshotRows(scopeB)
         expect(persist.snapshotStats().bytes).toBeLessThanOrEqual(1000)
         expect(persist.snapshotStats().scopes).toBeGreaterThanOrEqual(1)
       } finally {
@@ -780,11 +789,12 @@ describe("第二轮评审回归", () => {
     )
     const first = await persist.ensureSince(persist.PERSONAL_SCOPE_ID)
     expect(first.status).toBe("valid")
-    // 触发一次个人快照命中
     expect(persist.buildMergedInjection(scopeKey, 2000, true)).toContain("since_probe")
+    // 触发一次个人快照命中(注入不经过快照缓存,这里直接读取快照)
+    persist.snapshotRows(persist.PERSONAL_SCOPE_ID)
     const before = persist.snapshotStats().misses
     await persist.ensureSince(persist.PERSONAL_SCOPE_ID)
-    expect(persist.buildMergedInjection(scopeKey, 2000, true)).toContain("since_probe")
+    persist.snapshotRows(persist.PERSONAL_SCOPE_ID)
     expect(persist.snapshotStats().misses).toBe(before)
   })
 })
@@ -882,10 +892,10 @@ describe("第四轮评审回归", () => {
     }
   })
 
-  test("缓存容量边界:超大作用域不缓存,超大渲染结果不缓存,均不突破上限", async () => {
+  test("缓存容量边界:超大作用域不缓存(仍可读取),缓存总量不突破上限", async () => {
     const { persist } = await import("@/memory/persist")
     const scopeHuge = MemoryScopeID.make(`mem_oversize_${Date.now()}`)
-    const scopeTight = MemoryScopeID.make(`mem_tight_render_${Date.now()}`)
+    const scopeTight = MemoryScopeID.make(`mem_tight_${Date.now()}`)
     try {
       fs.rmSync(path.join(memoryDir, scopeHuge), { recursive: true, force: true })
       fs.rmSync(path.join(memoryDir, scopeTight), { recursive: true, force: true })
@@ -896,19 +906,19 @@ describe("第四轮评审回归", () => {
         Date.now(),
       )
       persist.setSnapshotLimitsForTest({ maxBytes: 100 })
-      // 超大作用域:仍返回注入结果,但不进入缓存
-      expect(persist.buildMergedInjection(scopeHuge, 2000, false)).toContain("huge_topic")
+      // 超大作用域:仍返回读取结果,但不进入缓存
+      expect(persist.snapshotRows(scopeHuge).map((row) => row.topic)).toEqual(["huge_topic"])
       expect(persist.snapshotStats().bytes).toBeLessThanOrEqual(100)
       expect(persist.snapshotStats().scopes).toBe(0)
 
-      // 行数据可缓存但渲染结果加入后会突破上限:渲染不缓存,总量仍不越界
+      // 足够小的作用域:进入缓存,总量不越界
       await persist.applyActions(
         scopeTight,
         [{ action: "create", type: "project", topic: "tight", content: "正文", summary: "s" }] as never[],
         Date.now(),
       )
       persist.setSnapshotLimitsForTest({ maxBytes: 360 })
-      expect(persist.buildMergedInjection(scopeTight, 2000, false)).toContain("tight")
+      expect(persist.snapshotRows(scopeTight).map((row) => row.topic)).toEqual(["tight"])
       expect(persist.snapshotStats().bytes).toBeLessThanOrEqual(360)
       expect(persist.snapshotStats().scopes).toBe(1)
     } finally {
