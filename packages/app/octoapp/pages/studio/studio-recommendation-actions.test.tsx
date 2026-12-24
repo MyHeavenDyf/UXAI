@@ -35,6 +35,7 @@ function setup(model = "seedream-5-lite", template?: Parameters<typeof StudioCom
   return createRoot((dispose) => {
     const [state, setState] = createStore({
       enabled: true, capability: "image.generate" as StudioCapability,
+      entryMode: "conversation" as "conversation" | "board",
       entries: {} as Record<string, StudioCapability>,
       menu: null as StudioComposerMenu, model, submitted: 0,
       seedream: true, customWidth: 0, customHeight: 0, isCustom: false,
@@ -55,6 +56,7 @@ function setup(model = "seedream-5-lite", template?: Parameters<typeof StudioCom
       value: { platform: "web", openLink: noop, restart: async () => {}, back: noop, forward: noop, notify: async () => {} },
       get children() {
         return createComponent(StudioComposer, {
+          get entryMode() { return state.entryMode },
           selectedStyleTemplate: template,
           inputApi, prompt: "一只猫", get capability() { return mode.capability() },
           get recommendationEnabled() { return mode.active() },
@@ -90,6 +92,18 @@ function setup(model = "seedream-5-lite", template?: Parameters<typeof StudioCom
     return { container, state, setState, mode, inputApi, dispose: () => { unmount(); container.remove(); telemetry.mockRestore(); dispose() } }
   })
 }
+
+test("canvas home exposes the shared dictation button in image and video modes", () => {
+  const value = setup()
+  try {
+    value.setState("enabled", false)
+    value.setState("entryMode", "board")
+    expect(value.container.querySelector<HTMLButtonElement>('[data-action="prompt-voice"]')?.disabled).toBe(false)
+    button(value.container, "图片生成").click()
+    button(value.container, "视频生成").click()
+    expect(value.container.querySelector<HTMLButtonElement>('[data-action="prompt-voice"]')?.disabled).toBe(false)
+  } finally { value.dispose() }
+})
 
 test("the real composer serializes same-name references independently and restores them by image", () => {
   const value = setup("seedream-5-pro")

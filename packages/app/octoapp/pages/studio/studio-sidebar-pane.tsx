@@ -48,6 +48,8 @@ export function StudioSidebarPane(props: {
   const dialog = props.groups ? useDialog() : undefined
   const [state, setState] = createStore({
     drop: "",
+    dragging: "",
+    position: "before" as "before" | "after",
     removal: undefined as MakeGroup | undefined,
     pendingRemoval: undefined as MakeGroup | undefined,
     busy: false,
@@ -142,56 +144,82 @@ export function StudioSidebarPane(props: {
               <div class="studio-sidebar-group" data-group-id={group.id}>
                 <div
                   class="studio-sidebar-group-heading"
-                  data-selected={props.selectedGroupID() === group.id}
-                  data-drag-over={state.drop === group.id}
-                  onDragOver={(event) => {
-                    if (
-                      !event.dataTransfer?.types.some(
-                        (type) => type === "application/x-session-id" || type === "application/x-studio-group",
-                      )
-                    )
+                  data-dragging={state.dragging === group.id}
+                  data-drop-position={state.dragging && state.drop === group.id ? state.position : undefined}
+                  draggable={true}
+                  onDragStart={(event) => {
+                    if ((event.target as Element).closest(".studio-sidebar-group-more")) {
+                      event.preventDefault()
                       return
+                    }
+                    if (!event.dataTransfer) return
+                    event.stopPropagation()
+                    event.dataTransfer.effectAllowed = "move"
+                    event.dataTransfer.setData("application/x-studio-group", group.id)
+                    event.dataTransfer.setData("application/x-studio-group-mode", props.mode)
+                    event.dataTransfer.setData("text/plain", group.id)
+                    setState({ dragging: group.id, drop: "" })
+                  }}
+                  onDragEnd={() => setState({ dragging: "", drop: "" })}
+                  data-selected={props.selectedGroupID() === group.id}
+                  data-drag-over={!state.dragging && state.drop === group.id}
+                  onDragOver={(event) => {
+                    if (state.dragging) {
+                      if (state.dragging === group.id) return
+                      event.preventDefault()
+                      if (event.dataTransfer) event.dataTransfer.dropEffect = "move"
+                      const rect = event.currentTarget.getBoundingClientRect()
+                      setState({
+                        drop: group.id,
+                        position: event.clientY < rect.top + rect.height / 2 ? "before" : "after",
+                      })
+                      return
+                    }
+                    if (!event.dataTransfer?.types.includes("application/x-session-id")) return
                     event.preventDefault()
                     event.dataTransfer.dropEffect = "move"
                     setState("drop", group.id)
                   }}
                   onDragLeave={(event) => {
-                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setState("drop", "")
+                    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+                    if (state.drop === group.id) setState("drop", "")
                   }}
                   onDrop={(event) => {
+                    const source = event.dataTransfer?.getData("application/x-studio-group")
+                    if (source) {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      const rect = event.currentTarget.getBoundingClientRect()
+                      const position = event.clientY < rect.top + rect.height / 2 ? "before" : "after"
+                      setState({ dragging: "", drop: "" })
+                      if (
+                        source === group.id ||
+                        event.dataTransfer?.getData("application/x-studio-group-mode") !== props.mode
+                      )
+                        return
+                      if (!groups().some((item) => item.id === source)) return
+                      void props.groups?.moveGroup(source, group.id, position).catch(fail)
+                      return
+                    }
+                    if (!event.dataTransfer?.types.includes("application/x-session-id")) return
                     event.preventDefault()
                     event.stopPropagation()
                     setState("drop", "")
-                    const source = event.dataTransfer?.getData("application/x-studio-group")
-                    if (source) {
-                      if (event.dataTransfer?.getData("application/x-studio-group-mode") !== props.mode) return
-                      void props.groups
-                        ?.moveGroup(
-                          source,
-                          group.id,
-                          event.clientY <
-                            event.currentTarget.getBoundingClientRect().top + event.currentTarget.clientHeight / 2
-                            ? "before"
-                            : "after",
-                        )
-                        .catch(fail)
-                      return
-                    }
                     props.onDropGroup?.(group.id)
                   }}
                 >
-                  <button
-                    type="button"
+                  <div
+                    role="button"
+                    tabIndex={0}
                     class="studio-sidebar-group-toggle"
-                    draggable
-                    onDragStart={(event) => {
-                      event.dataTransfer?.setData("application/x-studio-group", group.id)
-                      event.dataTransfer?.setData("application/x-studio-group-mode", props.mode)
-                    }}
-                    onDragEnd={() => setState("drop", "")}
                     aria-label={`${group.name}分组`}
                     aria-expanded={props.groups?.expandedGroups().has(group.id)}
                     aria-pressed={props.selectedGroupID() === group.id}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Enter" && event.key !== " ") return
+                      event.preventDefault()
+                      event.currentTarget.click()
+                    }}
                     onClick={() => {
                       const expanded = props.groups?.expandedGroups().has(group.id)
                       props.onSelectGroup(
@@ -229,7 +257,7 @@ export function StudioSidebarPane(props: {
                     >
                       <StudioBoardIcon name="chevron" size={11} />
                     </span>
-                  </button>
+                  </div>
                   <DropdownMenu
                     onOpenChange={(open) => {
                       const group = state.pendingRemoval
@@ -276,6 +304,7 @@ export function StudioSidebarPane(props: {
                             event.dataTransfer.dropEffect = "move"
                           }}
                           onDrop={(event) => {
+                            if (event.dataTransfer?.types.includes("application/x-studio-group")) return
                             event.preventDefault()
                             props.onDropGroup?.(group.id)
                           }}

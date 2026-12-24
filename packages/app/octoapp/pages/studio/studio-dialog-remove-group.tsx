@@ -1,4 +1,4 @@
-import { onMount, type JSX } from "solid-js"
+import { createEffect, onCleanup, onMount, type JSX } from "solid-js"
 import "../make/make-model-risk-dialog.css"
 
 export function StudioDialogRemoveGroup(props: {
@@ -10,6 +10,21 @@ export function StudioDialogRemoveGroup(props: {
   let dialogRef!: HTMLElement
   let confirmRef!: HTMLButtonElement
   onMount(() => confirmRef.focus())
+  createEffect(() => {
+    if (!props.busy) {
+      if (document.activeElement === dialogRef)
+        queueMicrotask(() => {
+          if (dialogRef.isConnected && !props.busy && document.activeElement === dialogRef) confirmRef.focus()
+        })
+      return
+    }
+    const keepFocus = (event: FocusEvent) => {
+      if (!dialogRef.contains(event.target as Node | null)) dialogRef.focus()
+    }
+    document.addEventListener("focusin", keepFocus)
+    onCleanup(() => document.removeEventListener("focusin", keepFocus))
+    dialogRef.focus()
+  })
 
   function handleKeyDown(event: KeyboardEvent) {
     if (event.key === "Escape") {
@@ -18,6 +33,11 @@ export function StudioDialogRemoveGroup(props: {
       return
     }
     if (event.key !== "Tab") return
+    if (props.busy) {
+      event.preventDefault()
+      dialogRef.focus()
+      return
+    }
     const buttons = Array.from(dialogRef.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"))
     const first = buttons[0]
     const last = buttons.at(-1)
@@ -38,6 +58,8 @@ export function StudioDialogRemoveGroup(props: {
       <section
         ref={dialogRef}
         role="dialog"
+        tabIndex={-1}
+        aria-busy={props.busy ? "true" : undefined}
         aria-modal="true"
         aria-labelledby="studio-remove-group-risk-title"
         class="make-model-risk-dialog"

@@ -1126,6 +1126,12 @@
   gap: 8px;
   min-width: 0;
 }
+.studio-board-parameters.voice-active {
+  flex: 1;
+}
+.studio-board-parameters.voice-active > *:not(.studio-composer-voice-wave) {
+  display: none;
+}
 .studio-board-parameters .studio-composer-tool-btn,
 .studio-board-parameters .studio-composer-icon-tool {
   height: 32px;
@@ -2100,6 +2106,22 @@
   flex-wrap: wrap;
   gap: 8px;
   align-items: start;
+}
+.studio-board-history-earlier {
+  flex: 0 0 100%;
+  margin: 8px 0 0;
+  color: #777;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 20px;
+}
+.studio-board-history-row-break {
+  flex-basis: 100%;
+  height: 0;
+  margin-bottom: -8px;
+}
+.studio-board-results.fullscreen .studio-board-history-row-break {
+  margin-bottom: -18px;
 }
 .studio-board-history-grid figure {
   flex: none;

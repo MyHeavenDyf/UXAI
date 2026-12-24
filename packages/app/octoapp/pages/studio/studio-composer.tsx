@@ -227,7 +227,7 @@ export function StudioComposer(props: {
     },
     disabled: () => voiceField() === undefined,
   })
-  createEffect(on(() => props.sessionKey, () => {
+  createEffect(on(() => [props.sessionKey, props.entryMode], () => {
     voice.stop()
   }))
   const syncInputField = (field: StudioComposerInputField) => {
@@ -1726,7 +1726,7 @@ export function StudioComposer(props: {
             </div>
           </Show>
           <div class="flex items-center gap-1 flex-shrink-0 relative">
-            <Show when={props.entryMode !== "board"}><VoiceInputButton input={voice} disabled={voiceField() === undefined} /></Show>
+            <VoiceInputButton input={voice} disabled={voiceField() === undefined} />
             <Show when={!isBusy()}>
               <button
                 type="button"

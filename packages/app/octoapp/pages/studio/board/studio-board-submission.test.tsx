@@ -38,6 +38,7 @@ plugin({
 const { default: StudioBoard } = await import("./studio-board")
 const { StudioBoardCardView } = await import("./studio-board-card")
 const { StudioBoardResults } = await import("./studio-board-results")
+const { boardResultsLayout } = await import("./studio-board-results-layout")
 const { StudioResultCard } = await import("../studio-result-card")
 const { PlatformProvider } = await import("@/context/platform")
 const { FloatingNoticeHost, showFloatingNotice } = await import("@/components/floating-notice")
@@ -972,7 +973,67 @@ test.each(["image", "video"] as const)(
   },
 )
 
-test.each(["image", "video"] as const)("%s history results keep card dimensions in normal and fullscreen layouts", (kind) => {
+test("history layout fits recent landscape pairs and scales them down in narrow viewports", () => {
+  const media = [0, 1].map(() => ({ generationID: "latest", width: 1600, height: 900 }))
+  const normal = boardResultsLayout(media)
+  expect(normal.width).toBeCloseTo(1106.6666667)
+  expect(normal.rows[0].sizes[0].height).toBe(300)
+  for (const gap of [8, 18]) {
+    const narrow = boardResultsLayout(media, 400, gap)
+    expect(narrow.rows[0].sizes.reduce((sum, item) => sum + item.width, gap)).toBeCloseTo(400)
+    expect(narrow.rows[0].sizes[0].width / narrow.rows[0].sizes[0].height).toBeCloseTo(16 / 9)
+    expect(narrow.rows[0].sizes[0].height).toBeLessThan(300)
+  }
+})
+
+test.each([[1000, 1000], [1600, 900], [900, 1600]])("history layout keeps matching ratios at the recent size (%s x %s)", (width, height) => {
+  const media = ["latest", "latest", "older", "older", "oldest"].map((generationID, index) => ({
+    generationID, width: width * (index + 1), height: height * (index + 1),
+  }))
+  for (const available of [400, 608, 1600]) {
+    for (const gap of [8, 18]) {
+      const layout = boardResultsLayout(media, available, gap)
+      const recent = layout.rows[0].sizes[0]
+      expect(layout.count).toBe(2)
+      expect(layout.rows.flatMap((row) => row.sizes)).toHaveLength(5)
+      layout.rows.slice(1).forEach((row) => {
+        expect(row.sizes.reduce((sum, size) => sum + size.width, gap * (row.sizes.length - 1))).toBeLessThanOrEqual(available + 0.001)
+        row.sizes.forEach((size) => {
+          expect(size.width).toBeCloseTo(recent.width)
+          expect(size.height).toBeCloseTo(recent.height)
+        })
+      })
+    }
+  }
+})
+
+test("history layout packs earlier mixed ratios in order and keeps the final row small", () => {
+  const layout = boardResultsLayout([
+    { generationID: "latest", width: 900, height: 1600 },
+    ...[2, 0.5, 1, 1].map((ratio) => ({ generationID: "older", width: ratio * 1000, height: 1000 })),
+  ], 600)
+  expect(layout.count).toBe(1)
+  expect(layout.width).toBe(640)
+  expect(layout.rows.map((row) => row.start)).toEqual([0, 1, 4])
+  expect(layout.rows[1].sizes.reduce((sum, size) => sum + size.width, 16)).toBeCloseTo(600)
+  expect(layout.rows[1].sizes[1].width / layout.rows[1].sizes[1].height).toBe(0.5)
+  expect(layout.rows[2].sizes).toEqual([{ width: 200, height: 200 }])
+})
+
+test("history layout keeps two single-result generations in separate single rows", () => {
+  for (const gap of [8, 18]) {
+    const layout = boardResultsLayout([
+      { generationID: "latest", width: 900, height: 1600 },
+      { generationID: "older", width: 1600, height: 900 },
+    ], 600, gap)
+    expect(layout.count).toBe(1)
+    expect(layout.width).toBe(332)
+    expect(layout.rows.map((row) => row.sizes.length)).toEqual([1, 1])
+    expect(layout.rows[1].sizes[0].height).toBe(300)
+  }
+})
+
+test.each(["image", "video"] as const)("%s history results preserve ratios and align each recent pair in normal and fullscreen layouts", (kind) => {
   const card = newBoardCard("history-size", kind)
   card.cover = { generationID: "history-size-task", mediaID: "wide" }
   card.taskLinks = [{
@@ -1001,11 +1062,11 @@ test.each(["image", "video"] as const)("%s history results keep card dimensions 
     const figures = container.querySelectorAll<HTMLElement>(".studio-board-history-grid figure")
     expect(figures[0].querySelector(".studio-board-history-current")?.textContent).toBe(kind === "video" ? "当前视频" : "当前图片")
     const sizes = () => Array.from(figures, (figure) => [figure.style.width, figure.style.height])
-    expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "300px"]])
+    expect(sizes()).toEqual([["450px", "300px"], ["200px", "300px"], ["300px", "300px"]])
     button(container, "全屏查看").click()
     expect(container.querySelector(".studio-board-results.fullscreen")).not.toBeNull()
     expect(figures[0].querySelector(".studio-board-history-current")?.textContent).toBe(kind === "video" ? "当前视频" : "当前图片")
-    expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "300px"]])
+    expect(sizes()).toEqual([["450px", "300px"], ["200px", "300px"], ["300px", "300px"]])
     const media = figures[2].querySelector(kind === "image" ? "img" : "video")!
     expect(media.getAttribute("src")).toContain("/unknown.")
     Object.defineProperties(media, kind === "image"
@@ -1014,7 +1075,7 @@ test.each(["image", "video"] as const)("%s history results keep card dimensions 
     media.dispatchEvent(new Event(kind === "image" ? "load" : "loadedmetadata"))
     expect(sizes()[2]).toEqual(["300px", "600px"])
     container.querySelector(".studio-board-results")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
-    expect(sizes()).toEqual([["450px", "300px"], ["300px", "450px"], ["300px", "600px"]])
+    expect(sizes()).toEqual([["450px", "300px"], ["200px", "300px"], ["300px", "600px"]])
   } finally {
     dispose()
     container.remove()
@@ -5976,6 +6037,71 @@ test.each([1, 2, 4])("NC-041 NC-042 history count %s and composer are mutually e
   expect(value.container.querySelector<HTMLElement>(".studio-board-composer")!.style.visibility).toBe("")
 })
 
+test.each(["image", "video"] as const)("%s history stays attached to its card while canvas wheel pans and hides quick actions", async (kind) => {
+  const options = canvasReviewHistory(2)
+  options.document.cards[0].kind = kind
+  options.results["history-review-task"].capability = kind === "video" ? "video.generate" : "image.generate"
+  options.results["history-review-task"].images.forEach((media) => { media.kind = kind })
+  using value = await canvasReview(options)
+  value.board.getBoundingClientRect = () => new DOMRect(0, 0, 1600, 1000)
+  const graph = value.graph!
+  // Happy DOM does not include the canvas transform in SVG screen coordinates.
+  const screen = spyOn(graph.view.stage, "getScreenCTM").mockImplementation(() =>
+    new DOMMatrix([graph.zoom(), 0, 0, graph.zoom(), graph.translate().tx, graph.translate().ty]),
+  )
+  using restore = { [Symbol.dispose]: () => screen.mockRestore() }
+  graph.translate(500, 300)
+  value.select("history-review")
+  await Bun.sleep(40)
+  const toolbar = value.container.querySelector<HTMLElement>(".studio-board-media-toolbar")!
+  expect(toolbar.hidden).toBe(false)
+  button(value.container, "查看结果 2").click()
+  await Bun.sleep(40)
+  expect(toolbar.hidden).toBe(true)
+  const panel = value.container.querySelector<HTMLElement>(".studio-board-results")!
+  const position = { left: Number.parseFloat(panel.style.left), top: Number.parseFloat(panel.style.top) }
+  const localPosition = graph.clientToLocal(position.left, position.top)
+  const maxHeight = panel.style.maxHeight
+  const canvas = value.container.querySelector(".studio-board-graph")!
+  canvas.dispatchEvent(new WheelEvent("wheel", { deltaX: 60, deltaY: 80, bubbles: true, cancelable: true }))
+  await Bun.sleep(40)
+  expect(graph.translate()).toEqual({ tx: 440, ty: 220 })
+  expect(Number.parseFloat(panel.style.left)).toBeCloseTo(position.left - 60)
+  expect(Number.parseFloat(panel.style.top)).toBeCloseTo(position.top - 80)
+  expect(panel.style.maxHeight).toBe(maxHeight)
+  const zoom = graph.zoom()
+  for (const ctrlKey of [false, true]) {
+    const event = new WheelEvent("wheel", { deltaY: 80, bubbles: true, cancelable: true })
+    Object.defineProperty(event, "ctrlKey", { value: ctrlKey })
+    panel.dispatchEvent(event)
+    await Bun.sleep(30)
+    expect(event.defaultPrevented).toBe(ctrlKey)
+    expect(graph.translate()).toEqual({ tx: 440, ty: 220 })
+    expect(graph.zoom()).toBe(zoom)
+  }
+  button(value.container, "全屏查看").click()
+  expect(toolbar.hidden).toBe(true)
+  panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  await Bun.sleep(30)
+  expect(Number.parseFloat(panel.style.left)).toBeCloseTo(position.left - 60)
+  expect(Number.parseFloat(panel.style.top)).toBeCloseTo(position.top - 80)
+  graph.translate(-200, -300)
+  await Bun.sleep(40)
+  expect(Number.parseFloat(panel.style.left)).toBeCloseTo(position.left - 700)
+  expect(Number.parseFloat(panel.style.top)).toBeCloseTo(position.top - 600)
+  graph.zoomTo(1.5)
+  await Bun.sleep(40)
+  const expected = graph.localToClient(localPosition)
+  expect(Number.parseFloat(panel.style.left)).toBeCloseTo(expected.x)
+  expect(Number.parseFloat(panel.style.top)).toBeCloseTo(expected.y)
+  button(value.container, "关闭历史记录").click()
+  expect(toolbar.hidden).toBe(false)
+  button(value.container, "查看结果 2").click()
+  await Bun.sleep(40)
+  const reopened = value.container.querySelector<HTMLElement>(".studio-board-results")!
+  expect(Number.parseFloat(reopened.style.top)).toBeGreaterThanOrEqual(76)
+})
+
 test("NC-043 NC-050 NC-078 choosing current media preserves historical input and manual canvas cover", async () => {
   using value = await canvasReview(canvasReviewHistory())
   value.select("history-review")
@@ -6014,8 +6140,17 @@ test("NC-044 history shows newest tasks first and preserves order within each ba
   const images = () => Array.from(value.container.querySelectorAll<HTMLImageElement>(".studio-board-history-image img"))
     .map((image) => new URL(image.src).pathname)
   expect(images()).toEqual(["/later.png", "/history-0.png", "/history-1.png"])
+  expect(value.container.querySelectorAll(".studio-board-history-earlier")).toHaveLength(1)
+  const earlier = value.container.querySelector(".studio-board-history-earlier")!
+  expect(earlier.textContent).toBe("更早")
+  expect(earlier.previousElementSibling?.querySelector("img")?.getAttribute("src")).toContain("later.png")
+  expect(earlier.nextElementSibling?.querySelector("img")?.getAttribute("src")).toContain("history-0.png")
   button(value.container, "关闭历史记录").click()
   button(value.container, "查看结果 3").click()
+  expect(images()).toEqual(["/later.png", "/history-0.png", "/history-1.png"])
+  button(value.container, "全屏查看").click()
+  expect(value.container.querySelector(".studio-board-results.fullscreen")).not.toBeNull()
+  expect(value.container.querySelectorAll(".studio-board-history-earlier")).toHaveLength(1)
   expect(images()).toEqual(["/later.png", "/history-0.png", "/history-1.png"])
 })
 
