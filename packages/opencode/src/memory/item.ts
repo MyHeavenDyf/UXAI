@@ -29,6 +29,14 @@ export const Item = Schema.Struct({
 
 export type Item = Schema.Schema.Type<typeof Item>
 
+// 表格分页结果:一页记忆(按更新时间倒序)与搜索过滤后的总数
+export const Page = Schema.Struct({
+  items: Schema.Array(Item),
+  total: Schema.Number,
+}).pipe(withStatics((s) => ({ zod: zod(s) })))
+
+export type Page = Schema.Schema.Type<typeof Page>
+
 // 手动新增/编辑记忆的入参:session_id 为关联对话(空串表示不关联或解除关联),
 // scope 为目标作用范围(编辑时与当前不同则在作用域之间搬迁)
 export const Input = Schema.Struct({

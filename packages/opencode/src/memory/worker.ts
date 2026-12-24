@@ -11,7 +11,7 @@ import type { Config } from "@/config/config"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { extract } from "./extract"
 import { MemoryScheduler } from "./scheduler"
-import { PERSONAL_SCOPE_ID, ensureSince, scopeID } from "./persist"
+import { PERSONAL_SCOPE_ID, ensureSince, reconcileIndex, scopeID } from "./persist"
 import { disabled as memoryDisabled, personalDisabled } from "./store"
 import { InstanceState } from "@/effect/instance-state"
 import { registerDisposer } from "@/effect/instance-registry"
@@ -159,6 +159,26 @@ export function start(
     // 实例销毁标记:teardown 时置 false(commitGuard 据此拒绝在途提交)
 
     const fork = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) => Effect.forkIn(workerScope)(effect)
+
+    // 索引校准(后台):MEMORY.md 只在写入记忆时重建,索引展示规则变化后,存量索引需要按当前
+    // 规则更新。项目作用域与个人作用域各校准一次,内容一致时不写入;失败只记日志,不影响启动
+    yield* fork(
+      Effect.gen(function* () {
+        if (Flag.OCTO_DISABLE_MEMORY) return
+        const cfg = (yield* services.config.get()).memory
+        if (memoryDisabled(cfg)) return
+        const targets = personalDisabled(cfg) ? [scopeID(directory)] : [scopeID(directory), PERSONAL_SCOPE_ID]
+        yield* Effect.forEach(targets, (target) =>
+          Effect.gen(function* () {
+            const changed = yield* Effect.promise(() => reconcileIndex(target)).pipe(
+              Effect.catchDefect(() => Effect.succeed(false)),
+              Effect.catch(() => Effect.succeed(false)),
+            )
+            if (changed) log.info("memory index reconciled", { scope: target })
+          }),
+        )
+      }),
+    )
 
     const timer: (sessionID: string, delay: number) => Effect.Effect<void, never, Scope.Scope> = Effect.fnUntraced(
       function* (sessionID: string, delay: number) {

@@ -665,6 +665,18 @@ describe("HttpApi server", () => {
       const all = await read<Listed>(await client.request(`${url}?scope=all`, { headers }))
       expect(all).toEqual([expect.objectContaining({ topic: item.topic, scope: "personal" })])
 
+      // 分页接口:两套后端返回同一页内容与总数,搜索词过滤同样生效;非法的页大小都被拒绝
+      type Page = { items: Listed; total: number }
+      const page = await read<Page>(await client.request(`${url}/page?scope=all&limit=1&offset=0`, { headers }))
+      expect(page).toEqual({ items: [expect.objectContaining({ topic: item.topic, scope: "personal" })], total: 1 })
+      const searched = await read<Page>(
+        await client.request(`${url}/page?scope=all&q=${encodeURIComponent("改写后的内容")}`, { headers }),
+      )
+      expect(searched).toEqual({ items: [expect.objectContaining({ topic: item.topic })], total: 1 })
+      const missed = await read<Page>(await client.request(`${url}/page?scope=all&q=nothing_here`, { headers }))
+      expect(missed).toEqual({ items: [], total: 0 })
+      expect((await client.request(`${url}/page?scope=all&limit=0`, { headers })).status).toBe(400)
+
       const missing = await client.request(`${url}/topic/nope_${Date.now()}?scope=project`, {
         method: "PATCH",
         headers,
