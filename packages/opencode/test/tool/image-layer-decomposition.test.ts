@@ -379,6 +379,88 @@ test("a succeeded layer separation query keeps the base image and returns layers
   ])
 })
 
+test("a layer separation task still counts as succeeded when status lags behind progress 100 and output is ready", async () => {
+  const lagging = {
+    resp_code: "200",
+    result: {
+      status: 1,
+      progress: 100,
+      results_v2: [{
+        status: 2,
+        progress: 100,
+        output: {
+          layers: [
+            { image: "https://example.test/toast.png", z_index: 1, name: "toast" },
+            { image: "https://example.test/cloud.png", z_index: 2, name: "cloud" },
+          ],
+        },
+      }],
+    },
+  }
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      return Response.json(lagging)
+    },
+  })
+  const previous = process.env.IMAGE_QUERY_TASK_BASE_URL
+  using environment = {
+    [Symbol.dispose]() {
+      if (previous === undefined) delete process.env.IMAGE_QUERY_TASK_BASE_URL
+      else process.env.IMAGE_QUERY_TASK_BASE_URL = previous
+    },
+  }
+  process.env.IMAGE_QUERY_TASK_BASE_URL = new URL("/query_task", server.url).href
+  const query = await queryInternalGeneration({
+    provider: "internel",
+    model: "layer_dec_jimeng",
+    capability: "image.layer-separation",
+    toolAction: "generate_image",
+    taskId: "layer-lagging",
+    request: {},
+  })
+  expect(query.status).toBe("succeeded")
+  expect(query.progress).toBe(100)
+  expect(query.images).toEqual([])
+  expect(query.layers?.map((layer) => layer.zIndex)).toEqual([1, 2])
+})
+
+test("an explicitly failed query is not treated as succeeded even when progress is 100", async () => {
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      return Response.json({
+        resp_code: 200,
+        result: {
+          status: 4,
+          progress: 100,
+          results_v2: [{ status: 2, output: { image: "https://example.test/base.png" } }],
+        },
+      })
+    },
+  })
+  const previous = process.env.IMAGE_QUERY_TASK_BASE_URL
+  using environment = {
+    [Symbol.dispose]() {
+      if (previous === undefined) delete process.env.IMAGE_QUERY_TASK_BASE_URL
+      else process.env.IMAGE_QUERY_TASK_BASE_URL = previous
+    },
+  }
+  process.env.IMAGE_QUERY_TASK_BASE_URL = new URL("/query_task", server.url).href
+  const query = await queryInternalGeneration({
+    provider: "internel",
+    model: "layer_dec_jimeng",
+    capability: "image.layer-separation",
+    toolAction: "generate_image",
+    taskId: "layer-failed",
+    request: {},
+  })
+  expect(query.status).toBe("failed")
+  expect(query.rawStatus).toBe(4)
+})
+
 test("layer decomposition retries the whole task when a task succeeds without output", async () => {
   let createCount = 0
   using server = Bun.serve({

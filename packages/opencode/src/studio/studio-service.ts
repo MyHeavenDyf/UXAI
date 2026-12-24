@@ -2191,7 +2191,8 @@ async function failGeneration(record: StudioGenerationRecord, error: unknown, ra
 }
 
 async function completeGeneration(record: StudioGenerationRecord, output: ImageGenerationQuery | ImageGenerateOutput) {
-  if (output.images.length === 0) {
+  // 图层分离的产物在 layers 中，个别响应只有图层没有底图，也应按成功完成而不是一直等待或失败
+  if (output.images.length === 0 && !output.layers?.length) {
     throw new Error(
       [
         `${record.provider} image generation returned no image URLs.`,
@@ -2612,7 +2613,7 @@ async function processGeneration(record: StudioGenerationRecord) {
     }
     const query = await queryInternalGeneration(task)
     if (query.status === "succeeded") {
-      if (record.capability === "image.layer-separation" && query.images.length === 0) {
+      if (record.capability === "image.layer-separation" && query.images.length === 0 && !query.layers?.length) {
         if (await retryEmptyLayerSeparation(record, data)) return
         await failGeneration(record, new Error("图层分离结果为空，请重试"), query.rawStatus)
         return

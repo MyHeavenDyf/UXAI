@@ -770,13 +770,62 @@ function getTaskOrder(response: QueryTaskResponse) {
   return Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
+function businessCodeOk(response: Pick<QueryTaskResponse, "resp_code">) {
+  return response.resp_code === undefined || response.resp_code === null || Number(response.resp_code) === 200
+}
+
+function statusValueKind(raw: number | string | undefined): "succeeded" | "failed" | "queued" | "running" | "unknown" {
+  if (raw === undefined || raw === "") return "unknown"
+  const text = String(raw).trim()
+  if (!text) return "unknown"
+  const numeric = Number(text)
+  if (Number.isFinite(numeric)) {
+    if (numeric === 2) return "succeeded"
+    if (numeric === 6) return "queued"
+    if (numeric === 0 || numeric === 1) return "running"
+    return "failed"
+  }
+  const normalized = text.toLowerCase()
+  if (["succeeded", "success", "completed", "complete", "done", "finished"].includes(normalized)) return "succeeded"
+  if (["failed", "failure", "error", "cancelled", "canceled", "timeout"].includes(normalized)) return "failed"
+  if (["queued", "pending"].includes(normalized)) return "queued"
+  if (["running", "processing", "in_progress", "generating", "started"].includes(normalized)) return "running"
+  return "failed"
+}
+
+function taskStatusKind(response: QueryTaskResponse) {
+  return statusValueKind(getTaskStatus(response))
+}
+
+function queryResultsV2(response: QueryTaskResponse) {
+  return [response.result, response.data]
+    .filter(isRecord)
+    .flatMap((container) => (Array.isArray(container.results_v2) ? container.results_v2 : []))
+    .filter(isRecord)
+}
+
+// 主网关查询图层分离等异步任务时，进度可能先到 100、输出已写入 results_v2，但外层 status 尚未变成 2
+// （甚至缺省）。只要业务码正常、未明确失败/排队，且已经有可渲染输出，就按完成处理，避免一直停在“生成中”。
+function queryOutputReady(response: QueryTaskResponse) {
+  const layerResult = extractImageLayers(response)
+  if (layerResult.layers.length > 0 || layerResult.image) return true
+  if (extractInternalImages(response).length > 0) return true
+  return extractInternalVideos(response).length > 0
+}
+
 function isSuccessResponse(response: QueryTaskResponse): boolean {
-  return response.resp_code === 200 && Number(getTaskStatus(response)) === 2
+  if (!businessCodeOk(response)) return false
+  const kind = taskStatusKind(response)
+  if (kind === "succeeded") return true
+  if (kind === "failed" || kind === "queued") return false
+  const progressReady = getTaskProgress(response) >= 100
+  const resultReady = queryResultsV2(response).some((item) => statusValueKind(asStatus(item.status)) === "succeeded")
+  if (!progressReady && !resultReady) return false
+  return queryOutputReady(response)
 }
 
 function isFailureResponse(response: QueryTaskResponse): boolean {
-  const status = Number(getTaskStatus(response))
-  return ![0, 1, 2, 6].includes(status)
+  return taskStatusKind(response) === "failed"
 }
 
 export function queryTaskFailureMessage(response: QueryTaskResponse) {
@@ -788,7 +837,7 @@ export function queryTaskFailureMessage(response: QueryTaskResponse) {
 function normalizeTaskStatus(response: QueryTaskResponse): ImageGenerationQuery["status"] {
   if (isSuccessResponse(response)) return "succeeded"
   if (isFailureResponse(response)) return "failed"
-  if (Number(getTaskStatus(response)) === 6) return "queued"
+  if (taskStatusKind(response) === "queued") return "queued"
   return "running"
 }
 
@@ -837,7 +886,7 @@ async function createTask(
   const json = parseCreateTaskResponse(text)
   if (!json || typeof json !== "object")
     throw new InternalCreateUnknownError("上游响应不完整，受理结果未知，请勿重复提交")
-  if (json.resp_code !== undefined && json.resp_code !== 200) {
+  if (!businessCodeOk(json)) {
     console.error("[studio.internel] create_task returned business failure", {
       resp_code: json.resp_code,
       resp_msg: json.resp_msg,
@@ -2222,7 +2271,7 @@ export async function createInternalGeneration(
 
 export async function queryInternalGeneration(task: ImageGenerationTask): Promise<ImageGenerationQuery> {
   const queryJson = await queryTask(env("IMAGE_QUERY_TASK_BASE_URL") ?? DEFAULT_QUERY_TASK_BASE_URL, task.taskId)
-  if (queryJson.resp_code !== undefined && queryJson.resp_code !== 200 && !isFailureResponse(queryJson)) {
+  if (!businessCodeOk(queryJson) && !isFailureResponse(queryJson)) {
     throw new Error(
       [
         "query_task returned retryable response.",
