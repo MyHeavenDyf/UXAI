@@ -7,11 +7,14 @@ import { Icon } from "./icon"
 export type SelectProps<T> = Omit<ComponentProps<typeof Kobalte<T>>, "value" | "onSelect" | "children"> & {
   placeholder?: string
   options: T[]
-  current?: T
+  /** Use null for a controlled empty selection. Undefined leaves selection to Kobalte. */
+  current?: T | null
   value?: (x: T) => string
   label?: (x: T) => string
   groupBy?: (x: T) => string
   valueClass?: ComponentProps<"div">["class"]
+  contentClass?: ComponentProps<"div">["class"]
+  itemIndicator?: () => JSX.Element
   onSelect?: (value: T | undefined) => void
   onHighlight?: (value: T | undefined) => (() => void) | void
   class?: ComponentProps<"div">["class"]
@@ -34,6 +37,8 @@ export function Select<T>(props: SelectProps<T> & Omit<ButtonProps, "children">)
     "label",
     "groupBy",
     "valueClass",
+    "contentClass",
+    "itemIndicator",
     "onSelect",
     "onHighlight",
     "onOpenChange",
@@ -95,7 +100,7 @@ export function Select<T>(props: SelectProps<T> & Omit<ButtonProps, "children">)
       {...others}
       data-component="select"
       data-trigger-style={local.triggerVariant}
-      placement={local.triggerVariant === "settings" ? "bottom-end" : "bottom-start"}
+      placement={others.placement ?? (local.triggerVariant === "settings" ? "bottom-end" : "bottom-start")}
       gutter={4}
       value={local.current}
       options={grouped()}
@@ -126,7 +131,7 @@ export function Select<T>(props: SelectProps<T> & Omit<ButtonProps, "children">)
                 : (itemProps.item.rawValue as string)}
           </Kobalte.ItemLabel>
           <Kobalte.ItemIndicator data-slot="select-select-item-indicator">
-            <Icon name="check-small" size="small" />
+            {local.itemIndicator?.() ?? <Icon name="check-small" size="small" />}
           </Kobalte.ItemIndicator>
         </Kobalte.Item>
       )}
@@ -169,6 +174,7 @@ export function Select<T>(props: SelectProps<T> & Omit<ButtonProps, "children">)
           classList={{
             ...local.classList,
             [local.class ?? ""]: !!local.class,
+            [local.contentClass ?? ""]: !!local.contentClass,
           }}
           data-component="select-content"
           data-trigger-style={local.triggerVariant}

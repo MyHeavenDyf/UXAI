@@ -129,6 +129,7 @@ import { sessionQuestionRequest, sessionPermissionRequest } from "@/pages/sessio
 import type { PermissionRequest, QuestionRequest } from "@opencode-ai/sdk/v2"
 import { usePermission } from "@/context/permission"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
+import { PermissionWaitingNotice } from "@/components/permission-dialog"
 import { ResultViewer } from "./components/result-viewer/index"
 import { PlanEntryBanner } from "./components/result-viewer/plan-entry-banner"
 import { createTabStore, type ResultTab } from "./components/result-viewer/tab-store"
@@ -145,6 +146,7 @@ import { createSnapshotStore } from "./utils/snapshot-store"
 import { createBgCompareGuard } from "./utils/bg-compare-guard"
 import { VersionPanel } from "./components/result-viewer/version-panel"
 import { MODEL_TRIGGER_BASE_CLASS, ModelSelectorPopover, ModelTriggerLabel } from "@/components/dialog-select-model"
+import { createPermissionApprovalDraft, PermissionApprovalSelect } from "@/components/permission-approval-select"
 import { MakeModelRiskDialog } from "./make-model-risk-dialog"
 import { ComplianceNotice } from "@/components/compliance-notice"
 import { DesignSystemSelector, DESIGN_SYSTEM_NONE } from "./components/design-system-selector"
@@ -301,6 +303,7 @@ function MakeContent() {
   const sdk = useSDK()
   const providers = useProviders()
   const permission = usePermission()
+  const approvalDraft = createPermissionApprovalDraft()
   const removeSession = useSessionDelete()
 
   // Register Make slash commands
@@ -5721,6 +5724,7 @@ const sessionMessagesLoaded = createMemo(() => {
           showOctoToast({ title: "发送失败", description: "项目目录未就绪，请重新选择项目目录", variant: "error" })
           return
         }
+        const autoAccept = approvalDraft.value
         const result = await sdk.client.session.create({ directory: dir, agent: "octo_make" })
         const session = result.data as Session | undefined
         if (!session) {
@@ -5728,6 +5732,9 @@ const sessionMessagesLoaded = createMemo(() => {
           showOctoToast({ title: "发送失败", description: "创建会话失败，请稍后重试", variant: "error" })
           return
         }
+
+        permission.initializeSession(session.id, dir, autoAccept)
+        approvalDraft.set(undefined)
 
         // 新建对话并发送首条消息：重置中/右分栏比例为默认 0.5
         ml.setCRatio(MAKE_CRATIO_DEFAULT)
@@ -7584,29 +7591,21 @@ const sessionMessagesLoaded = createMemo(() => {
     })
   })
 
-  const [permissionResponding, setPermissionResponding] = createSignal(false)
+  const permissionWaiting = createMemo<PermissionRequest | undefined>(() => {
+    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
+      return permission.waiting(item, sdk.directory)
+    })
+  })
 
-  // 404 = 该 ask 在服务端已不存在(被中断清理/已应答):本地撤掉弹框,
-  // 不再留"点击无效"的幽灵;其他错误不撤,保留重试
-  const dismissStalePermission = (perm: PermissionRequest) =>
-    sync.set(
-      "permission",
-      perm.sessionID,
-      (sync.data.permission[perm.sessionID] ?? []).filter((item) => item.id !== perm.id),
-    )
-  const isPermissionNotFound = (value: unknown) => {
-    const error = value as { response?: { status?: number }; status?: number; name?: string } | undefined
-    return error?.response?.status === 404 || error?.status === 404 || error?.name === "NotFoundError"
-  }
+  const [permissionResponding, setPermissionResponding] = createSignal(false)
 
   const decidePermission = (response: "once" | "always" | "reject") => {
     const perm = permissionRequest()
     if (!perm || permissionResponding()) return
     setPermissionResponding(true)
-    sdk.client.permission
-      .respond({ sessionID: perm.sessionID, permissionID: perm.id, response })
+    permission
+      .respond(perm, sdk.directory, response)
       .catch((err: unknown) => {
-        if (isPermissionNotFound(err)) return dismissStalePermission(perm)
         const description = err instanceof Error ? err.message : String(err)
         console.error("[MakePage] permission respond failed:", description)
       })
@@ -7941,7 +7940,7 @@ onPreview={(url) => {
                         onFileMentionInsert={(sel) => void compressMentionImageIfNeeded(sel)}
                       />
                     </div>
-                    <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
+                    <div class="prompt-approval-toolbar flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
                       <div class="flex items-center gap-1 min-w-0">
                         <Show when={!voice.recording()}>
                           <span class="hidden">
@@ -8039,6 +8038,7 @@ onPreview={(url) => {
                                 tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none" }) })
                               }}
                              />
+                           <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} creatingSession={sending() && !params.id} />
                          </Show>
                       </div>
                          <VoiceWave input={voice} />
@@ -8284,6 +8284,12 @@ onPreview={(url) => {
                   )}
                 </Show>
 
+                <Show when={!permissionRequest() && permissionWaiting()}>
+                  <div class="w-full max-w-[800px] mx-auto">
+                    <PermissionWaitingNotice />
+                  </div>
+                </Show>
+
                 {/* Question dock - 阻塞式提问 UI */}
                 <Show when={questionRequest()} keyed>
                   {(request) => (
@@ -8410,7 +8416,7 @@ onPreview={(url) => {
                        onUpdateMentionPath={handleAddonUpdateMentionPath}
                        onFileMentionInsert={(sel) => void compressMentionImageIfNeeded(sel)}
                     />
-                   <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
+                   <div class="prompt-approval-toolbar flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
                         <div class="flex items-center gap-1 min-w-0">
                         <Show when={!voice.recording()}>
                          <span class="hidden">
@@ -8506,6 +8512,7 @@ onPreview={(url) => {
                             tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none", scope: "session" }) })
                           }}
                          />
+                        <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} creatingSession={sending() && !params.id} />
                         </Show>
                          </div>
                          <VoiceWave input={voice} />
