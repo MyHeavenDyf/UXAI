@@ -1378,6 +1378,167 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("a late timeout from an older request cannot revoke a newer inference verification", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("old-timeout")
+      begin("new-success")
+      ModelStatus.track.firstToken("new-success", 100)
+      ModelStatus.track.end("new-success", "success")
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(true)
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "available", source: "inference" })
+
+      ModelStatus.recordInferenceTimeout(KEY, "old-timeout")
+      expect(ModelStatus.inferenceFailure(KEY)).toBeUndefined()
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(true)
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "available", source: "inference" })
+      ModelStatus.track.end("old-timeout", "failed")
+    })
+  })
+
+  test("first valid model output establishes inference verification immediately", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        checkedAtMono: performance.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(false)
+      expect(ModelStatus.get(KEY)?.source).toBe("provider_api")
+
+      begin("first-token")
+      ModelStatus.track.firstToken("first-token", 100)
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(true)
+      expect(ModelStatus.health(KEY)?.source).toBe("inference")
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "available", source: "inference" })
+    })
+  })
+
+  test("a concurrent failure cannot revoke another request's inference verification", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("successful-request")
+      begin("failing-request")
+      ModelStatus.track.firstToken("successful-request", 100)
+      ModelStatus.track.end("successful-request", "success")
+      ModelStatus.track.attemptFailed("failing-request", { statusCode: 503, message: "boom" })
+      ModelStatus.track.end("failing-request", "failed")
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(true)
+      expect(ModelStatus.get(KEY)?.source).toBe("inference")
+    })
+  })
+
+  test("a healthy probe cannot downgrade valid real inference verification", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("verified")
+      ModelStatus.track.firstToken("verified", 100)
+      ModelStatus.track.end("verified", "success")
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        checkedAtMono: performance.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(true)
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "available", source: "inference" })
+    })
+  })
+
+  test("expired real inference evidence no longer verifies a healthy model", async () => {
+    await withInstance((directory) => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("verified")
+      ModelStatus.track.firstToken("verified", 100)
+      ModelStatus.track.end("verified", "success")
+      const current = ModelStatus.peek(directory)!
+      const evidence = current.inferenceSuccess.get(KEY)!
+      evidence.atMono = performance.now() - current.config.speed.staleMs - 1
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(false)
+      expect(ModelStatus.get(KEY)?.source).toBe("provider_api")
+
+      ModelStatus.applyProbeResult(KEY, {
+        status: "healthy",
+        checkedAt: Date.now(),
+        checkedAtMono: performance.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.get(KEY)).toMatchObject({ availability: "available", source: "provider_api" })
+    })
+  })
+
+  test("provider invalidation drops real inference verification evidence", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("verified")
+      ModelStatus.track.firstToken("verified", 100)
+      ModelStatus.track.end("verified", "success")
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(true)
+      ModelStatus.invalidateProviders(["ascend"])
+      expect(ModelStatus.hasInferenceSuccess(KEY)).toBe(false)
+      expect(ModelStatus.get(KEY)?.source).not.toBe("inference")
+    })
+  })
+
+  test("performance conclusion becomes normal after enough successful samples", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      ModelStatus.configure({ speed: { min_samples: 3 } })
+      for (const id of ["perf-ok-1", "perf-ok-2", "perf-ok-3"]) {
+        begin(id)
+        ModelStatus.track.firstToken(id, 100)
+        ModelStatus.track.end(id, "success", undefined, {
+          durationMs: 1_100,
+          outputTokens: 100,
+          routingComparable: true,
+          kind: "text",
+        })
+      }
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        speed: "normal",
+        performanceConfidence: "high",
+        performanceSamples: 3,
+        performanceMinSamples: 3,
+      })
+    })
+  })
+
+  test("failed samples are excluded from performanceSamples", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("failed-sample", { speedKind: "text", performanceEligible: true })
+      ModelStatus.track.attemptFailed("failed-sample", { code: "ETIMEDOUT", message: "request timed out" })
+      ModelStatus.track.end("failed-sample", "failed")
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        performanceConfidence: "unknown",
+        performanceSamples: 0,
+        speed: "unknown",
+      })
+
+      begin("successful-sample")
+      ModelStatus.track.firstToken("successful-sample", 100)
+      ModelStatus.track.end("successful-sample", "success", undefined, {
+        durationMs: 1_100,
+        outputTokens: 100,
+        routingComparable: true,
+        kind: "text",
+      })
+      expect(ModelStatus.get(KEY)).toMatchObject({
+        performanceConfidence: "unknown",
+        performanceSamples: 1,
+        performanceMinSamples: 5,
+      })
+    })
+  })
+
   test("performance sample counts are exposed while the minimum is not yet met", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
