@@ -2,6 +2,27 @@ import { createStore, reconcile } from "solid-js/store"
 
 export type ModelAvailability = "available" | "busy" | "unavailable" | "unknown"
 
+export interface AscendGatewayEvidence {
+  origin: string
+  apiModelName: string
+  fetchedAt: number
+  windowStart?: number
+  windowEnd?: number
+  successRate?: number
+  recentSuccessRate?: number
+  recentSuccessSeries?: Array<{ at: number; successRate: number; sampleCount?: number }>
+  avgLatencyMs?: number
+  avgTps?: number
+  sampleCount?: number
+  successSampleCount?: number
+  tpsSampleCount?: number
+  scope: "tenant" | "global" | "unknown"
+  confidence: "unknown" | "low" | "medium" | "high"
+  /** Computed by ModelStatus from configured TPS thresholds. */
+  speedGrade?: "fast" | "medium" | "slow"
+  reasonCodes?: string[]
+}
+
 export interface ModelStatusValue {
   modelKey: string
   providerId: string
@@ -22,8 +43,13 @@ export interface ModelStatusValue {
   /** Local speed inference; only ever turns a healthy model yellow. */
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string
+  /** Absolute throughput grade, independent from health. */
+  speedGrade?: "fast" | "medium" | "slow"
+  speedSource?: "local" | "gateway"
   /** Longest wait of a local request that has not produced a first token yet (display only). */
   inflightWaitMs?: number
+  /** Optional Ascend gateway evidence. Tenant-scoped fresh data may inform health and Auto tiering. */
+  gateway?: AscendGatewayEvidence
   sequence: number
 }
 

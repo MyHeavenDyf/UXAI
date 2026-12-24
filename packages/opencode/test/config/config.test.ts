@@ -5,6 +5,7 @@ import { Config } from "@/config/config"
 import { ConfigManaged } from "@/config/managed"
 import { ConfigParse } from "../../src/config/parse"
 import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
+import { Redact } from "@/model-status/redact"
 
 import { Instance } from "../../src/project/instance"
 import { WithInstance } from "../../src/project/with-instance"
@@ -2741,6 +2742,75 @@ test("updateGlobal writes to the octo dir and never touches the legacy opencode 
       Config.Service.use((svc) => svc.getGlobal()).pipe(Effect.scoped, Effect.provide(layer)),
     )
     expect(cfg.model).toBe("octo/model")
+  } finally {
+    Object.assign(Global.Path, prev)
+    await clear(true)
+  }
+})
+test("redacted Ascend key survives global config round-trip and explicit clear", async () => {
+  await using tmp = await tmpdir()
+  const prev = { config: Global.Path.config, octoConfig: Global.Path.octoConfig }
+  Object.assign(Global.Path, { config: tmp.path, octoConfig: tmp.path })
+  await clear(true)
+  try {
+    await writeConfig(
+      tmp.path,
+      {
+        $schema: "https://opencode.ai/config.json",
+        model_status: {
+          ascend: {
+            summary_url: "https://perf.test/summary?token=query-secret",
+            api_key: "sk-global-secret",
+            headers: { Authorization: "Bearer header-secret" },
+            interval_ms: 300000,
+          },
+        },
+      },
+      "config.json",
+    )
+    await clear(true)
+
+    const readGlobal = () =>
+      Effect.runPromise(Config.Service.use((svc) => svc.getGlobal()).pipe(Effect.scoped, Effect.provide(layer)))
+    const before = await readGlobal()
+    expect(before.model_status?.ascend?.api_key).toBe("sk-global-secret")
+
+    const redacted = Redact.config(before)
+    expect(redacted.model_status?.ascend?.api_key).toBe("***")
+    await saveGlobal({
+      ...redacted,
+      model_status: {
+        ...redacted.model_status,
+        ascend: { ...redacted.model_status?.ascend, interval_ms: 123456 },
+      },
+    })
+    const after = await readGlobal()
+    expect(after.model_status?.ascend?.api_key).toBe("sk-global-secret")
+    expect(after.model_status?.ascend?.headers?.Authorization).toBe("Bearer header-secret")
+    expect(after.model_status?.ascend?.interval_ms).toBe(123456)
+
+    const clearRedacted = Redact.config(after)
+    await saveGlobal({
+      ...clearRedacted,
+      model_status: {
+        ...clearRedacted.model_status,
+        ascend: { ...clearRedacted.model_status?.ascend, api_key: "" },
+      },
+    })
+    const cleared = await readGlobal()
+    expect(cleared.model_status?.ascend?.api_key).toBe("")
+
+    // A genuinely new key replaces the stored value.
+    const clearedRedacted = Redact.config(cleared)
+    await saveGlobal({
+      ...clearedRedacted,
+      model_status: {
+        ...clearedRedacted.model_status,
+        ascend: { ...clearedRedacted.model_status?.ascend, api_key: "sk-new-global-secret" },
+      },
+    })
+    const replaced = await readGlobal()
+    expect(replaced.model_status?.ascend?.api_key).toBe("sk-new-global-secret")
   } finally {
     Object.assign(Global.Path, prev)
     await clear(true)

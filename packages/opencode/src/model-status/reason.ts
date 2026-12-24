@@ -32,7 +32,7 @@ export type ReasonCode = (typeof REASON_CODES)[number]
 export const AVAILABILITIES = ["available", "busy", "unavailable", "unknown"] as const
 export type Availability = (typeof AVAILABILITIES)[number]
 
-export const SOURCES = ["provider_api", "runtime", "inference", "mixed"] as const
+export const SOURCES = ["provider_api", "runtime", "inference", "mixed", "gateway"] as const
 export type Source = (typeof SOURCES)[number]
 
 export const HEALTH_STATUSES = ["healthy", "degraded", "unavailable", "unknown"] as const

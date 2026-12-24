@@ -232,7 +232,9 @@ type Candidate = {
   suspectedSlow: boolean
   variantSupported: boolean
   thinkingSupported: boolean
+  gatewayTps?: number
   inferencePending: boolean
+  performanceUnknown: boolean
 }
 
 type RejectKind = "blocked" | "invalid"
@@ -321,6 +323,15 @@ export function healthAccepted(h: Health) {
   )
 }
 
+/**
+ * Evidence-tiered Auto keeps unknown/cold-start models eligible. Unavailable
+ * models and explicit failures stay excluded; yellow models remain usable but
+ * are ranked after green and unknown candidates.
+ */
+function tieringAccepted(h: Health) {
+  return h.availability !== "unavailable" && h.retryAfterMs <= 0 && !DEFINITIVE_HEALTH_REASONS.has(h.reasonCode ?? "")
+}
+
 const RETRY_RELAXABLE_HEALTH_REASONS = new Set([
   "IDLE",
   "PROVIDER_BUSY",
@@ -375,8 +386,8 @@ export function healthWaitable(h: Health) {
   )
 }
 
-function healthRejectReason(h: Health): RoutingRejectReason | undefined {
-  if (healthAccepted(h)) return undefined
+function healthRejectReason(h: Health, tiered = false): RoutingRejectReason | undefined {
+  if (tiered ? tieringAccepted(h) : healthAccepted(h)) return undefined
   if (h.reasonCode === "CHECKING") return "checking"
   if (h.reasonCode === "STATUS_STALE") return "stale"
   if (h.retryAfterMs > 0 || DEFINITIVE_HEALTH_REASONS.has(h.reasonCode ?? "")) return "explicitFailure"
@@ -513,15 +524,49 @@ function evaluate(
   const base = structural(model, visible, req, cfg, outputTokens)
   if ("reject" in base) return base
   const h = health(base.key)
+  const tiered = cfg?.modelRouting?.autoTiering === true
   if (h.inference?.cooldownActive) return { reject: "invalid" }
   if (h.inference?.pendingVerification && h.inference.trialInFlight) return { reject: "invalid" }
-  if (!healthAccepted(h)) return { reject: "invalid" }
+  if (!(tiered ? tieringAccepted(h) : healthAccepted(h))) return { reject: "invalid" }
   if (eligible && !eligible(base.key)) return { reject: "invalid" }
   const fresh =
     h.performanceFresh && kind !== undefined && req.inputTokens <= 16_000 && actualThinkingOff(model, req.variant)
-  const baseTier = h.availability === "available" ? (h.healthConfidence === "high" && fresh ? 0 : 1) : 2
   const suspectedSlow = h.suspectedSlow === true || h.performanceSlow === true
-  const tier = suspectedSlow && baseTier === 0 ? 1 : baseTier
+  const baseTier = h.availability === "available" ? (h.healthConfidence === "high" && fresh ? 0 : 1) : 2
+  const localHealthValid = h.localHealthValid ?? (h.availability !== "unknown" && h.healthConfidence !== "low")
+  const localPerformanceValid = h.performanceFresh === true && h.speedGrade !== undefined
+  const localPerformanceGood =
+    localPerformanceValid && (h.speedGrade === "fast" || h.speedGrade === "medium")
+  const localPerformanceSlow = localPerformanceValid && h.speedGrade === "slow"
+  const gatewayPerformanceValid = h.gatewaySpeedValid === true && h.gatewaySpeedGrade !== undefined
+  const gatewayPerformanceGood =
+    gatewayPerformanceValid && (h.gatewaySpeedGrade === "fast" || h.gatewaySpeedGrade === "medium")
+  const gatewayPerformanceSlow = gatewayPerformanceValid && h.gatewaySpeedGrade === "slow"
+  const performanceUnknown = !localPerformanceValid && !gatewayPerformanceValid
+  const localGood = localHealthValid && h.availability === "available" && localPerformanceGood
+  const gatewayGood =
+    !localPerformanceValid &&
+    h.gatewayHealthValid === true &&
+    h.availability === "available" &&
+    gatewayPerformanceGood
+  const knownSlow = localPerformanceValid ? localPerformanceSlow : gatewayPerformanceSlow
+  const tier = tiered
+    ? localGood
+      ? 0
+      : gatewayGood
+        ? 1
+        : h.availability === "unknown"
+          ? 2
+          : performanceUnknown
+            ? 2
+            : h.availability === "busy"
+              ? 3
+              : knownSlow
+                ? 3
+                : 2
+    : suspectedSlow && baseTier === 0
+      ? 1
+      : baseTier
   const ect =
     fresh && h.ttftMs !== null && h.tokensPerSecond !== null && h.tokensPerSecond > 0
       ? h.ttftMs + (Math.min(req.outputTokens, req.tools ? 1024 : 512) / h.tokensPerSecond) * 1000
@@ -543,7 +588,9 @@ function evaluate(
       suspectedSlow,
       variantSupported,
       thinkingSupported,
+      gatewayTps: h.gatewayTps,
       inferencePending: h.inference?.pendingVerification === true,
+      performanceUnknown,
     },
   }
 }
@@ -574,6 +621,7 @@ export function diagnoseSelection(
   let structuralCooling = 0
   let structuralOther = false
   let inferenceCooldownRemainingMs: number | undefined
+  const tiered = cfg?.modelRouting?.autoTiering === true
   const bump = (reason: RoutingRejectReason) => {
     reasons[reason] = (reasons[reason] ?? 0) + 1
   }
@@ -593,7 +641,7 @@ export function diagnoseSelection(
     }
     const inferenceOwnsStatus = h.inference !== undefined && h.reasonCode === "REQUEST_TIMEOUT"
     if (!inferenceOwnsStatus) {
-      const healthReason = healthRejectReason(h)
+      const healthReason = healthRejectReason(h, tiered)
       if (healthReason) {
         structuralOther = true
         bump(healthReason)
@@ -618,7 +666,7 @@ export function diagnoseSelection(
       continue
     }
     if (inferenceOwnsStatus) {
-      const healthReason = healthRejectReason(h)
+      const healthReason = healthRejectReason(h, tiered)
       if (healthReason) {
         structuralOther = true
         bump(healthReason)
@@ -726,13 +774,14 @@ export function rank(
     return [result.candidate]
   })
   const safe = candidates.filter((item) => item.capacitySafe)
-  if (safeOnly && safe.length) return sortPool(safe, safe, true, current, req, kind, attempted)
-  const green = candidates.filter((item) => item.tier < 2)
+  const tiered = cfg?.modelRouting?.autoTiering === true
+  if (safeOnly && safe.length) return sortPool(safe, safe, true, current, req, kind, attempted, tiered)
+  const green = candidates.filter((item) => (tiered ? item.tier <= 2 : item.tier < 2))
   // 可直接发送的候选(包括健康黄灯)先按既有健康/速度/偏好排序;只有没有
   // 可直接发送的候选时,才进入需要压缩或已不可压缩的回退池。
   const safePool = safe.length > 0
   const pool = safePool ? safe : green.length ? green : candidates
-  return sortPool(pool, safe, safePool, current, req, kind, attempted)
+  return sortPool(pool, safe, safePool, current, req, kind, attempted, tiered)
 }
 
 function sortPool(
@@ -743,6 +792,7 @@ function sortPool(
   req: Requirements,
   kind: SpeedKind | undefined,
   attempted: ReadonlySet<string>,
+  tiered: boolean,
 ) {
   const healthRank = (item: Candidate) => (item.tier === 2 ? 2 : 0)
   const speedRank = (item: Candidate) => (item.ect !== null ? 0 : item.ttftFallback !== null ? 1 : 2)
@@ -751,6 +801,8 @@ function sortPool(
   const off = isOffVariant(req.variant)
   const thinking = isThinkingVariant(req.variant)
   const compare = (a: Candidate, b: Candidate) =>
+    (tiered ? a.tier - b.tier : 0) ||
+    (tiered && a.tier === 1 ? (b.gatewayTps ?? -1) - (a.gatewayTps ?? -1) : 0) ||
     healthRank(a) - healthRank(b) ||
     Number(a.suspectedSlow) - Number(b.suspectedSlow) ||
     Number(a.inferencePending) - Number(b.inferencePending) ||
@@ -771,7 +823,7 @@ function sortPool(
   if (!poolSafe) return sorted
   const currentItem = current ? pool.find((item) => item.key === current) : undefined
   let result = sorted
-  if (currentItem && currentItem.tier < 2 && !currentItem.suspectedSlow) {
+  if (currentItem && (tiered ? currentItem.tier <= 2 : currentItem.tier < 2) && !currentItem.suspectedSlow) {
     const winner = sorted[0]
     // Off 是明确的关闭思考意图：当前模型无法关闭时切换到可关闭的候选。
     const mustSwitchOff = off && !currentItem.variantSupported && winner?.variantSupported === true
@@ -779,6 +831,7 @@ function sortPool(
     const mustSwitchThinking = thinking && !currentItem.thinkingSupported && winner?.thinkingSupported === true
     const credible = currentItem.ect !== null && winner.ect !== null
     const switchForSpeed =
+      !tiered &&
       credible &&
       winner.ect! < currentItem.ect! * (1 - SPEED_SWITCH_RATIO) &&
       currentItem.ect! - winner.ect! >= SPEED_SWITCH_MIN_SAVING_MS
@@ -787,6 +840,7 @@ function sortPool(
     // same-kind winner; after the switch that winner has data and normal affinity
     // applies, so this is finite rather than a per-message oscillation.
     const revalidateMissingSpeed =
+      !tiered &&
       currentItem.ect === null &&
       currentItem.ttftFallback === null &&
       actualThinkingOff(currentItem.model, req.variant) &&
@@ -804,6 +858,19 @@ function sortPool(
     }
   }
   if (current) return result
+  if (tiered) {
+    // Cold-start performance-unknown models get a stable per-session hash
+    // instead of permanently favoring the first model key. Once selected, the
+    // session affinity keeps the choice; no per-message rotation is introduced.
+    if (attempted.size === 0 && req.seed && result[0]?.tier === 2) {
+      const unknown = result.filter((item) => item.tier === 2 && item.performanceUnknown)
+      if (unknown.length > 1) {
+        const chosen = pick(unknown, req.seed, result[0])
+        return [chosen, ...result.filter((item) => item.key !== chosen.key)]
+      }
+    }
+    return result
+  }
   return explore(result, req.seed, attempted.size === 0, kind, req.inputTokens, req.variant)
 }
 

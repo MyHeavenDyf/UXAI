@@ -8,6 +8,7 @@ import { Bus } from "@/bus"
 import { ModelKey } from "./key"
 import { ModelStatus } from "./manager"
 import { ModelStatusHealth, type ProbeTarget } from "./health"
+import { ModelStatusAscend } from "./ascend"
 import type { FetchLike } from "./probe"
 
 /** Same "connected" rule as `GET /provider` (routes/instance/provider.ts). */
@@ -122,11 +123,13 @@ function subscribeProviderUpdated(ctx: InstanceContext, checker: ModelStatusHeal
         ModelStatus.clearInferenceFailures(ctx)
         ModelStatus.invalidateHealth(ctx)
         checker.invalidate()
+        ModelStatusAscend.getCollector(ctx.directory)?.invalidate()
         return
       }
       if (providerIDs.length === 0) return
       ModelStatus.invalidateProviders(providerIDs, ctx)
       checker.invalidate(providerIDs)
+      ModelStatusAscend.getCollector(ctx.directory)?.invalidate()
     }),
   )
   unsubscribers.set(ctx.directory, off)
@@ -155,18 +158,31 @@ export const syncWith = (provider: Provider.Interface, plugin?: Plugin.Interface
       ctx,
     )
 
+    const listTargets = () => Instance.restore(ctx, () => Effect.runPromise(listTargetsWith(provider, plugin)))
+
     let checker = ModelStatusHealth.getChecker(ctx.directory)
     if (!checker) {
-      checker = ModelStatusHealth.createChecker({
-        ctx,
-        listTargets: () => Instance.restore(ctx, () => Effect.runPromise(listTargetsWith(provider, plugin))),
-      })
+      checker = ModelStatusHealth.createChecker({ ctx, listTargets })
       ModelStatusHealth.setChecker(ctx.directory, checker)
       subscribeProviderUpdated(ctx, checker)
       checker.start()
     }
+
     return { ctx, checker, targets }
   })
+
+/**
+ * Start Ascend collection only from status-query paths. Message/Auto-recovery
+ * paths call `syncWith` and must not trigger performance collection.
+ */
+function ensureCollector(ctx: InstanceContext, provider: Provider.Interface, plugin?: Plugin.Interface): void {
+  if (!ModelStatus.enabled(ctx)) return
+  if (ModelStatusAscend.getCollector(ctx.directory)) return
+  const listTargets = () => Instance.restore(ctx, () => Effect.runPromise(listTargetsWith(provider, plugin)))
+  const collector = ModelStatusAscend.createCollector({ ctx, listTargets })
+  ModelStatusAscend.setCollector(ctx.directory, collector)
+  collector.start()
+}
 
 /**
  * Register models only — no probing, no network. Used at instance bootstrap so
@@ -191,7 +207,9 @@ export const sync = Effect.gen(function* () {
   const provider = yield* Provider.Service
   // 插件服务在部分运行时不提供：没有就退化为只用 provider 层解析出的 header。
   const plugin = Option.getOrUndefined(yield* Effect.serviceOption(Plugin.Service))
-  return yield* syncWith(provider, plugin)
+  const synced = yield* syncWith(provider, plugin)
+  ensureCollector(synced.ctx, provider, plugin)
+  return synced
 })
 
 export * as ModelStatusProviders from "./providers"

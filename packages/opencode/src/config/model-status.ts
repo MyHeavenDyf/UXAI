@@ -82,6 +82,83 @@ export const Info = Schema.Struct({
       }),
     }),
   ).annotate({ description: "Speed based colour feedback (local measurement only)" }),
+  ascend: Schema.optional(
+    Schema.Struct({
+      enabled: Schema.optional(Schema.Boolean).annotate({
+        description: "Enable Ascend performance summary collection (default: true; no requests until hosts and summary_url are configured)",
+      }),
+      inference_hosts: Schema.optional(Schema.Array(Schema.String)).annotate({
+        description: "Exact inference hostnames identified as Ascend (e.g. models.ascend.huawei.com)",
+      }),
+      summary_url: Schema.optional(Schema.String).annotate({
+        description: "Ascend performance summary API URL. Required to enable collection",
+      }),
+      api_key: Schema.optional(Schema.String).annotate({
+        description: "Optional API key for the Ascend summary API; use headers for custom auth schemes",
+      }),
+      headers: Schema.optional(Schema.Record(Schema.String, Schema.String)).annotate({
+        description: "Optional headers sent to the Ascend summary API",
+      }),
+      origin_sources: Schema.optional(
+        Schema.Record(
+          Schema.String,
+          Schema.Struct({
+            summary_url: Schema.optional(Schema.String),
+            api_key: Schema.optional(Schema.String),
+            headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+          }),
+        ),
+      ).annotate({
+        description:
+          "Optional per-inference-origin Summary API source/auth mapping. Origins without an entry share the top-level summary_url/api_key/headers.",
+      }),
+      data_scope: Schema.optional(Schema.Literals(["tenant", "global", "unknown"])).annotate({
+        description:
+          "Scope of the summary data; unknown is never treated as tenant-scoped (default: unknown). tenant is downgraded to unknown unless data_scope_confirmed is true",
+      }),
+      data_scope_confirmed: Schema.optional(Schema.Boolean).annotate({
+        description:
+          "Explicit confirmation that the Ascend API data scope has been verified; required before tenant scope is accepted (default: false)",
+      }),
+      min_samples: Schema.optional(PositiveInt).annotate({
+        description: "Minimum gateway sample count before tenant data may be marked high confidence (default: 20)",
+      }),
+      fresh_ttl_ms: Schema.optional(PositiveInt).annotate({
+        description: "Gateway window age (ms) within which data may participate in health/Auto decisions (default: 900000)",
+      }),
+      reference_ttl_ms: Schema.optional(PositiveInt).annotate({
+        description: "Gateway data older than this is reference/history only (default: 1800000)",
+      }),
+      max_window_ms: Schema.optional(PositiveInt).annotate({
+        description: "Maximum gateway statistics window length in milliseconds (default: 90000000, covers a 24h window)",
+      }),
+      success_healthy: Schema.optional(
+        Schema.Number.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(100)),
+      ).annotate({
+        description: "Tenant gateway success-rate percentage considered healthy (default: 98)",
+      }),
+      success_risk: Schema.optional(
+        Schema.Number.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(100)),
+      ).annotate({
+        description: "Tenant gateway success-rate percentage below which the model is unavailable (default: 80)",
+      }),
+      tps_fast: Schema.optional(PositiveInt).annotate({
+        description: "TPS threshold for the fast grade (default: 60)",
+      }),
+      tps_medium: Schema.optional(PositiveInt).annotate({
+        description: "TPS threshold for the medium grade (default: 30)",
+      }),
+      interval_ms: Schema.optional(PositiveInt).annotate({
+        description: "Ascend summary collection interval in milliseconds (default: 300000)",
+      }),
+      timeout_ms: Schema.optional(PositiveInt).annotate({
+        description: "Ascend summary request timeout in milliseconds (default: 10000)",
+      }),
+      max_models_per_request: Schema.optional(PositiveInt).annotate({
+        description: "Maximum recent_model parameters per summary request (default: 20)",
+      }),
+    }),
+  ).annotate({ description: "Ascend gateway performance summary collection" }),
 }).pipe(withStatics((s) => ({ zod: zod(s) })))
 
 export type Info = Schema.Schema.Type<typeof Info>

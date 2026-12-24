@@ -16,10 +16,12 @@ import {
   ModelStatusConfig,
   INFERENCE_TIMEOUT_COOLDOWNS_MS,
   INFERENCE_TIMEOUT_EXPIRE_MS,
+  ascendTpsGrade,
   type Config,
   type Overrides,
 } from "./config"
-import { Event, type ModelStatus } from "./schema"
+import { gatewayHealthState, gatewayWithFreshness } from "./gateway"
+import { Event, type AscendGatewayEvidence, type ModelStatus } from "./schema"
 import { ModelStatusClassify } from "./classify"
 import { Redact } from "./redact"
 import type { ReasonCode, RequestKind } from "./reason"
@@ -92,6 +94,8 @@ export interface State {
   routingSpeed: Map<string, SpeedTracker>
   /** Probe latency samples per model; only consulted when probeFallback is on. */
   probeSpeed: Map<string, SpeedTracker>
+  /** Ascend gateway evidence per model. Tenant-scoped fresh data may inform health and Auto tiering. */
+  gateway: Map<string, AscendGatewayEvidence>
   routingScope?: string
   minimumGeneration?: number
   routingCooldown?: Map<string, number>
@@ -192,6 +196,7 @@ const failedRequests = new Map<string, Map<string, "definitive" | "other">>()
 /** Logical request + model pairs that already contributed one inference timeout. */
 const inferenceTimeoutRequests = new Map<string, Set<string>>()
 const disableListeners = new Set<(directory: string) => void>()
+const configListeners = new Set<(directory: string) => void>()
 
 function overridesFor(directory: string): Overrides | undefined {
   return directoryOverrides.has(directory) ? directoryOverrides.get(directory) : globalOverrides
@@ -213,6 +218,24 @@ export function onDisabled(listener: (directory: string) => void): () => void {
   disableListeners.add(listener)
   return () => {
     disableListeners.delete(listener)
+  }
+}
+
+/** Notified when a directory's runtime status configuration changed. */
+export function onConfigChanged(listener: (directory: string) => void): () => void {
+  configListeners.add(listener)
+  return () => {
+    configListeners.delete(listener)
+  }
+}
+
+function notifyConfigChanged(directory: string): void {
+  for (const listener of configListeners) {
+    try {
+      listener(directory)
+    } catch {
+      // listeners must never break configuration updates
+    }
   }
 }
 
@@ -252,6 +275,7 @@ function create(ctx: InstanceContext): State {
     speed: new Map(),
     routingSpeed: new Map(),
     probeSpeed: new Map(),
+    gateway: new Map(),
   }
 }
 
@@ -267,6 +291,7 @@ function dispose(directory: string): void {
     state.speed.clear()
     state.routingSpeed.clear()
     state.probeSpeed.clear()
+    state.gateway.clear()
     states.delete(directory)
     if (states.size === 0 && sweepTimer) {
       clearInterval(sweepTimer)
@@ -370,6 +395,36 @@ function knownKeys(state: State): Set<string> {
   return new Set<string>([...state.models.keys(), ...state.statuses.keys()])
 }
 
+function validGatewayEvidence(evidence: AscendGatewayEvidence): boolean {
+  const nonNegative = (value: number | undefined) =>
+    value === undefined || (Number.isFinite(value) && value >= 0)
+  const percentage = (value: number | undefined) =>
+    value === undefined || (Number.isFinite(value) && value >= 0 && value <= 100)
+  const integer = (value: number | undefined) =>
+    value === undefined || (Number.isInteger(value) && value >= 0)
+  const finite = (value: number | undefined) => value === undefined || Number.isFinite(value)
+  return (
+    Number.isFinite(evidence.fetchedAt) &&
+    evidence.fetchedAt >= 0 &&
+    nonNegative(evidence.avgTps) &&
+    nonNegative(evidence.avgLatencyMs) &&
+    percentage(evidence.successRate) &&
+    percentage(evidence.recentSuccessRate) &&
+    integer(evidence.sampleCount) &&
+    integer(evidence.successSampleCount) &&
+    integer(evidence.tpsSampleCount) &&
+    (evidence.recentSuccessSeries ?? []).every(
+      (point) =>
+        Number.isFinite(point.at) &&
+        point.successRate >= 0 &&
+        point.successRate <= 100 &&
+        (point.sampleCount === undefined || (Number.isInteger(point.sampleCount) && point.sampleCount >= 0)),
+    ) &&
+    finite(evidence.windowStart) &&
+    finite(evidence.windowEnd)
+  )
+}
+
 function recompute(state: State, keys?: Iterable<string>, options?: { publish?: boolean }): void {
   const now = Date.now()
   const nowMono = performance.now()
@@ -383,23 +438,38 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
       counters.counterAnomalies += 1
       log.warn("model-status-counter-anomaly", { modelKey, active: counts.active, queued: counts.queued })
     }
-    const computed = compute({
-      modelKey,
-      providerID: ref.providerID,
-      providerInstanceId: ModelKey.providerInstanceId(ref.providerID),
-      modelID: ref.modelID,
-      local: counts,
-      health: state.health.get(modelKey),
-      definitive: state.definitive.get(modelKey),
-      checking: state.checking.has(modelKey),
-      speed: speedInput(state, modelKey, nowMono),
-      inference: inferenceView(state, modelKey, nowMono),
-      inflightWaitMs: clientTracker.pendingWait(modelKey, nowMono),
-      inflightSlowMs: state.config.inflightSlowMs,
-      now,
-      nowMono,
-      ttlMs: state.config.ttlMs,
-    })
+    const speed = speedInput(state, modelKey, nowMono)
+    const gateway = gatewayWithFreshness(state.gateway.get(modelKey), state.config.ascend, now)
+    const gatewayHealth = gatewayHealthState(gateway, state.config.ascend, now)
+    const localSpeedGrade =
+      speed?.state !== "unknown" && speed?.tokensPerSecond !== undefined
+        ? ascendTpsGrade(speed.tokensPerSecond, state.config.ascend)
+        : undefined
+    const speedGrade = localSpeedGrade ?? gateway?.speedGrade
+    const speedSource = localSpeedGrade ? "local" : gateway?.speedGrade ? "gateway" : undefined
+    const computed = {
+      ...compute({
+        modelKey,
+        providerID: ref.providerID,
+        providerInstanceId: ModelKey.providerInstanceId(ref.providerID),
+        modelID: ref.modelID,
+        local: counts,
+        health: state.health.get(modelKey),
+        definitive: state.definitive.get(modelKey),
+        checking: state.checking.has(modelKey),
+        speed,
+        gatewayHealth,
+        speedGrade,
+        speedSource,
+        inference: inferenceView(state, modelKey, nowMono),
+        inflightWaitMs: clientTracker.pendingWait(modelKey, nowMono),
+        inflightSlowMs: state.config.inflightSlowMs,
+        now,
+        nowMono,
+        ttlMs: state.config.ttlMs,
+      }),
+      gateway,
+    }
     const previous = state.statuses.get(modelKey)
     if (previous && signature(previous as ComputedStatus) === signature(computed)) {
       state.statuses.set(modelKey, {
@@ -408,9 +478,14 @@ function recompute(state: State, keys?: Iterable<string>, options?: { publish?: 
         updatedAt: computed.updatedAt,
         latencyMs: computed.latencyMs,
         reason: computed.reason,
+        source: computed.source,
+        healthConfidence: computed.healthConfidence,
         speed: computed.speed,
         speedDetail: computed.speedDetail,
+        speedGrade: computed.speedGrade,
+        speedSource: computed.speedSource,
         performanceConfidence: computed.performanceConfidence,
+        gateway: computed.gateway,
       })
       continue
     }
@@ -454,6 +529,7 @@ function speedValue(evaluation: SpeedEvaluation | undefined, minSamples: number)
     state: evaluation.state,
     detail: speedDetail(evaluation),
     confidence: performanceConfidence(evaluation, minSamples),
+    tokensPerSecond: evaluation.tokensPerSecond,
   }
 }
 
@@ -1001,6 +1077,7 @@ export function registerModels(models: { providerID: string; modelID: string }[]
       current.health.delete(key)
       current.definitive.delete(key)
       current.checking.delete(key)
+      current.gateway.delete(key)
     }
   }
   recompute(current, undefined, { publish: false })
@@ -1060,6 +1137,35 @@ export function publishSnapshotFor(
   publishSnapshot(state(ctx), reason)
 }
 
+// ---------------------------------------------------------------- ascend gateway evidence
+
+export function applyGatewayEvidence(
+  modelKey: string,
+  evidence: AscendGatewayEvidence,
+  ctx?: InstanceContext,
+): boolean {
+  const current = state(ctx)
+  if (!current) return false
+  const parsed = ModelKey.parse(modelKey)
+  if (!parsed) return false
+  if (!validGatewayEvidence(evidence)) return false
+  current.gateway.set(modelKey, evidence)
+  recompute(current, [modelKey])
+  return true
+}
+
+export function clearGatewayEvidence(modelKey: string, ctx?: InstanceContext): boolean {
+  const current = state(ctx)
+  if (!current) return false
+  if (!current.gateway.delete(modelKey)) return false
+  recompute(current, [modelKey])
+  return true
+}
+
+export function gatewayEvidence(modelKey: string, ctx?: InstanceContext): AscendGatewayEvidence | undefined {
+  return state(ctx)?.gateway.get(modelKey)
+}
+
 // ---------------------------------------------------------------- health
 
 export function setChecking(modelKeys: string[], checking: boolean, ctx?: InstanceContext): void {
@@ -1099,12 +1205,29 @@ export function routingSnapshot(modelKey: string, ctx?: InstanceContext, kind: "
   const health = current?.health.get(modelKey)
   const inflightWaitMs = clientTracker.pendingWait(modelKey, now, kind)
   const localSlowReason = status?.reasonCode === "LOCAL_SPEED_SLOW" || status?.reasonCode === "LOCAL_INFLIGHT_SLOW"
+  const localHealthValid =
+    health !== undefined &&
+    health.status !== "unknown" &&
+    now - (health.checkedAtMono ?? health.checkedAt) <= (current?.config.ttlMs ?? 0)
   const healthy =
     health !== undefined &&
     health.status === "healthy" &&
     now - (health.checkedAtMono ?? health.checkedAt) <= (current?.config.ttlMs ?? 0)
   const availability = localSlowReason && healthy ? "available" : (status?.availability ?? "unknown")
   const reasonCode = localSlowReason && healthy ? "IDLE" : status?.reasonCode
+  const ascendConfig = current?.config.ascend ?? ModelStatusConfig.resolve(undefined).ascend
+  const gateway = gatewayWithFreshness(current?.gateway.get(modelKey), ascendConfig, Date.now())
+  const gatewayHealth = gatewayHealthState(gateway, ascendConfig, Date.now())
+  const performanceFresh =
+    speed?.state !== undefined &&
+    speed.state !== "unknown" &&
+    speed.routingComparable === true &&
+    (speed.successSamples ?? 0) >= (current?.config.speed.minSamples ?? ModelStatusConfig.DEFAULTS.speed.minSamples)
+  const localSpeedGrade =
+    performanceFresh && speed?.tokensPerSecond !== undefined
+      ? ascendTpsGrade(speed.tokensPerSecond, ascendConfig)
+      : undefined
+  const gatewaySpeedGrade = gateway?.speedGrade
   const inference = current ? inferenceView(current, modelKey, now) : undefined
   return {
     ...(inference ? { inference } : {}),
@@ -1114,15 +1237,19 @@ export function routingSnapshot(modelKey: string, ctx?: InstanceContext, kind: "
     ttftMs: speed?.p50Ms ?? null,
     tokensPerSecond: speed?.tokensPerSecond ?? null,
     sampleCount: speed?.samples ?? 0,
-    performanceFresh:
-      speed?.state !== undefined &&
-      speed.state !== "unknown" &&
-      speed.routingComparable === true &&
-      (speed.successSamples ?? 0) >= (current?.config.speed.minSamples ?? ModelStatusConfig.DEFAULTS.speed.minSamples),
+    performanceFresh,
     performanceConfidence: speed
       ? performanceConfidence(speed, current?.config.speed.minSamples ?? ModelStatusConfig.DEFAULTS.speed.minSamples)
       : "unknown",
     performanceSlow: speed?.state === "slow",
+    performanceSource: performanceFresh ? "local" : gatewaySpeedGrade ? "gateway" : "none",
+    speedGrade: localSpeedGrade ?? gatewaySpeedGrade,
+    localHealthValid,
+    gatewayHealthValid: gatewayHealth !== undefined,
+    gatewaySpeedValid: gatewaySpeedGrade !== undefined,
+    gatewaySpeedGrade,
+    gatewayTps: gatewaySpeedGrade ? gateway?.avgTps : undefined,
+    healthSource: status?.source === "gateway" ? "gateway" : localHealthValid ? "local" : "none",
     inflightWaitMs: Math.round(inflightWaitMs),
     suspectedSlow: current ? inflightWaitMs >= current.config.inflightRiskMs : false,
     retryAfterMs: Math.max(0, (health?.retryAfterMono ?? 0) - now),
@@ -1218,6 +1345,7 @@ export function invalidateHealth(ctx?: InstanceContext): void {
   current.probeSpeed.clear()
   current.definitive.clear()
   current.checking.clear()
+  current.gateway.clear()
   recompute(current)
   publishSnapshot(current, "config-changed")
 }
@@ -1247,6 +1375,7 @@ export function invalidateProviders(providerIDs: Iterable<string>, ctx?: Instanc
   deleteFrom(current.speed)
   deleteFrom(current.routingSpeed)
   deleteFrom(current.probeSpeed)
+  deleteFrom(current.gateway)
   for (const key of [...current.checking]) {
     if (!matches(key)) continue
     touched.add(key)
@@ -1267,7 +1396,16 @@ export function configure(next: Overrides | undefined, explicit?: InstanceContex
     for (const [directory, current] of [...states]) {
       if (directoryOverrides.has(directory)) continue
       if (!enabledFor(directory)) dispose(directory)
-      else current.config = ModelStatusConfig.resolve(overridesFor(directory))
+      else {
+        const resolved = ModelStatusConfig.resolve(overridesFor(directory))
+        const ascendChanged = JSON.stringify(current.config.ascend) !== JSON.stringify(resolved.ascend)
+        current.config = resolved
+        if (ascendChanged) {
+          current.gateway.clear()
+          recompute(current)
+          notifyConfigChanged(directory)
+        }
+      }
     }
     return
   }
@@ -1277,7 +1415,15 @@ export function configure(next: Overrides | undefined, explicit?: InstanceContex
     return
   }
   const current = states.get(ctx.directory)
-  if (current) current.config = ModelStatusConfig.resolve(overridesFor(ctx.directory))
+  if (!current) return
+  const resolved = ModelStatusConfig.resolve(overridesFor(ctx.directory))
+  const ascendChanged = JSON.stringify(current.config.ascend) !== JSON.stringify(resolved.ascend)
+  current.config = resolved
+  if (ascendChanged) {
+    current.gateway.clear()
+    recompute(current)
+    notifyConfigChanged(ctx.directory)
+  }
 }
 
 /** Test / ops helper: run one sweep immediately. */

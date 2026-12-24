@@ -222,6 +222,31 @@ export type StreamIncompleteError = {
   }
 }
 
+export type AscendGatewayEvidence = {
+  origin: string
+  apiModelName: string
+  fetchedAt: number
+  windowStart?: number
+  windowEnd?: number
+  successRate?: number
+  recentSuccessRate?: number
+  recentSuccessSeries?: Array<{
+    at: number
+    successRate: number
+    sampleCount?: number
+  }>
+  avgLatencyMs?: number
+  avgTps?: number
+  sampleCount?: number
+  successSampleCount?: number
+  tpsSampleCount?: number
+  scope: "tenant" | "global" | "unknown"
+  confidence: "unknown" | "low" | "medium" | "high"
+  /** Deterministic TPS grade computed by ModelStatus; absent for stale/unknown/global data. */
+  speedGrade?: "fast" | "medium" | "slow"
+  reasonCodes?: Array<string>
+}
+
 export type ModelStatus = {
   modelKey: string
   providerId: string
@@ -257,12 +282,17 @@ export type ModelStatus = {
     | "STATUS_UNKNOWN"
   reason?: string
   retryAfter?: number
-  source: "provider_api" | "runtime" | "inference" | "mixed"
+  source: "provider_api" | "runtime" | "inference" | "mixed" | "gateway"
   healthConfidence?: "high" | "medium" | "low"
   performanceConfidence?: "unknown" | "low" | "medium" | "high"
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string
+  /** Absolute throughput grade, independent from health. */
+  speedGrade?: "fast" | "medium" | "slow"
+  /** Whether the displayed grade came from local runtime data or the gateway reference. */
+  speedSource?: "local" | "gateway"
   inflightWaitMs?: number
+  gateway?: AscendGatewayEvidence
   sequence: number
 }
 
@@ -1335,6 +1365,8 @@ export type Config = {
   modelRouting?: {
     enabled?: boolean
     failoverEnabled?: boolean
+    /** Enable evidence-tiered Auto selection (local > tenant gateway > unknown > known slow/yellow). */
+    autoTiering?: boolean
     idleTimeoutMs?: number
   }
   small_model?: string
@@ -1467,6 +1499,37 @@ export type Config = {
       probe_fallback?: boolean
       probe_absolute_ms?: number
       probe_consecutive_slow?: number
+    }
+    ascend?: {
+      enabled?: boolean
+      inference_hosts?: Array<string>
+      summary_url?: string
+      api_key?: string
+      headers?: {
+        [key: string]: string
+      }
+      origin_sources?: {
+        [key: string]: {
+          summary_url?: string
+          api_key?: string
+          headers?: {
+            [key: string]: string
+          }
+        }
+      }
+      data_scope?: "tenant" | "global" | "unknown"
+      data_scope_confirmed?: boolean
+      min_samples?: number
+      fresh_ttl_ms?: number
+      reference_ttl_ms?: number
+      max_window_ms?: number
+      success_healthy?: number
+      success_risk?: number
+      tps_fast?: number
+      tps_medium?: number
+      interval_ms?: number
+      timeout_ms?: number
+      max_models_per_request?: number
     }
   }
   experimental?: {
@@ -7764,6 +7827,10 @@ export type SessionContinueErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * Forbidden
+   */
+  403: EffectHttpApiErrorForbidden
   /**
    * NotFoundError
    */

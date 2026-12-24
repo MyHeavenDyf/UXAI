@@ -16,6 +16,7 @@ import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import * as Log from "@opencode-ai/core/util/log"
 import { lazy } from "../../util/lazy"
 import { Config } from "@/config/config"
+import { Redact } from "@/model-status/redact"
 import { ConfigProvider } from "@/config/provider"
 import { MemoryConfigReload } from "@/memory/config-reload"
 import { errors } from "../error"
@@ -182,7 +183,7 @@ export const GlobalRoutes = lazy(() =>
         },
       }),
       async (c) => {
-        return c.json(await AppRuntime.runPromise(Config.Service.use((cfg) => cfg.getGlobal())))
+        return c.json(Redact.config(await AppRuntime.runPromise(Config.Service.use((cfg) => cfg.getGlobal()))))
       },
     )
     .patch(
@@ -216,7 +217,7 @@ export const GlobalRoutes = lazy(() =>
             () => undefined,
           )
         }
-        return c.json(result.info)
+        return c.json(Redact.config(result.info))
       },
     )
     .put(
@@ -248,7 +249,7 @@ export const GlobalRoutes = lazy(() =>
             () => undefined,
           )
         }
-        return c.json(result.info)
+        return c.json(Redact.config(result.info))
       },
     )
     .post(

@@ -6,6 +6,8 @@ import {
   type ReasonCode,
   type Source,
 } from "./reason"
+import type { AscendGatewayEvidence } from "./schema"
+import type { GatewayHealth } from "./gateway"
 
 export interface LocalState {
   active: number
@@ -45,6 +47,7 @@ export interface SpeedInput {
   state: "unknown" | "normal" | "slow"
   detail?: string
   confidence?: PerformanceConfidence
+  tokensPerSecond?: number
 }
 
 export interface InferenceInput {
@@ -65,6 +68,11 @@ export interface EngineInput {
   definitive?: DefinitiveFlag
   checking?: boolean
   speed?: SpeedInput
+  /** Tenant gateway health evidence; used only when local health evidence is unavailable. */
+  gatewayHealth?: GatewayHealth
+  /** Absolute throughput grade, independent from health. */
+  speedGrade?: "fast" | "medium" | "slow"
+  speedSource?: "local" | "gateway"
   /** Independent real-inference timeout record; takes precedence over provider probes. */
   inference?: InferenceInput
   /** 最长在途等待（已发出、未拿到首 token 的本地请求），单调毫秒。 */
@@ -98,8 +106,12 @@ export interface ComputedStatus {
   /** Local speed inference; only ever downgrades a healthy model to yellow. */
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string
+  speedGrade?: "fast" | "medium" | "slow"
+  speedSource?: "local" | "gateway"
   /** 最长在途等待，仅用于展示；不参与颜色之外的任何判定。 */
   inflightWaitMs?: number
+  /** Ascend 网关性能证据；可信 tenant 数据可参与健康判断和 Auto 分层。 */
+  gateway?: AscendGatewayEvidence
 }
 
 const REASON_TEXT: Record<ReasonCode, string> = {
@@ -176,6 +188,7 @@ export function compute(input: EngineInput): ComputedStatus {
         : input.now - health.checkedAt
   const stale = !health || (!retryWindow && age > input.ttlMs)
   const healthStatus: HealthStatus = stale ? "unknown" : health.status
+  const localHealthValid = health !== undefined && !stale && health.status !== "unknown"
   const speed = input.speed?.state ?? "unknown"
   const performanceConfidence: PerformanceConfidence =
     input.speed?.confidence ?? (speed === "unknown" ? "unknown" : "high")
@@ -194,21 +207,28 @@ export function compute(input: EngineInput): ComputedStatus {
     modelId: input.modelID,
     activeRequests: active,
     queuedRequests: queued,
-    checkedAt: health?.checkedAt ?? 0,
+    checkedAt: localHealthValid ? (health?.checkedAt ?? 0) : (input.gatewayHealth?.checkedAt ?? health?.checkedAt ?? 0),
     updatedAt: input.now,
     latencyMs: health?.latencyMs,
     retryAfter: retryWindow ? health?.retryAfter : undefined,
     inflightWaitMs,
   }
 
-  const emit = (availability: Availability, reasonCode: ReasonCode, confidence: "high" | "medium" | "low") => {
+  const emit = (
+    availability: Availability,
+    reasonCode: ReasonCode,
+    confidence: "high" | "medium" | "low",
+    options?: { source?: Source; checkedAt?: number },
+  ) => {
     // 本地占用不再参与决策：来源只描述结论的依据（健康来源 / 本地推断 / 无新鲜健康）。
     const localInference = reasonCode === "LOCAL_SPEED_SLOW" || reasonCode === "LOCAL_INFLIGHT_SLOW"
-    const source: Source = !health || stale ? "runtime" : localInference ? "mixed" : health.source
+    const source: Source =
+      options?.source ?? (!health || stale ? "runtime" : localInference ? "mixed" : health.source)
     // `reason` 是面向用户的短文案，绝不透传 provider 原始错误体（可能含 prompt / 凭据）。
     const reason = REASON_TEXT[reasonCode]
     return {
       ...base,
+      checkedAt: options?.checkedAt ?? base.checkedAt,
       availability,
       reasonCode,
       reason,
@@ -217,6 +237,8 @@ export function compute(input: EngineInput): ComputedStatus {
       performanceConfidence,
       speed,
       speedDetail: speed === "slow" ? input.speed?.detail : undefined,
+      speedGrade: input.speedGrade,
+      speedSource: input.speedSource,
     }
   }
   const emitInference = (availability: "busy" | "unavailable", retryAfter?: number) => ({
@@ -230,6 +252,8 @@ export function compute(input: EngineInput): ComputedStatus {
     performanceConfidence,
     speed,
     speedDetail: speed === "slow" ? input.speed?.detail : undefined,
+    speedGrade: input.speedGrade,
+    speedSource: input.speedSource,
   })
 
   // 1. model level definitive flag (never expires by TTL, cleared by a success)
@@ -239,12 +263,12 @@ export function compute(input: EngineInput): ComputedStatus {
   if (isAccountDefinitive(health?.errorCode)) return emit("unavailable", health!.errorCode as ReasonCode, "high")
 
   // 3. provider reached the consecutive failure threshold
-  if (!stale && healthStatus === "unavailable") {
+  if (localHealthValid && healthStatus === "unavailable") {
     return emit("unavailable", health?.errorCode ?? "PROVIDER_UNAVAILABLE", health?.source === "inference" ? "medium" : "high")
   }
 
   // 4. degraded provider（服务端信号优先于任何本地观测）
-  if (healthStatus === "degraded") {
+  if (localHealthValid && healthStatus === "degraded") {
     const reason = DEGRADED_ORDER.find((code) => code === health?.errorCode) ?? health?.errorCode ?? "PROVIDER_ERROR_TRANSIENT"
     return emit("busy", reason, health?.source === "inference" ? "medium" : "high")
   }
@@ -267,22 +291,31 @@ export function compute(input: EngineInput): ComputedStatus {
   // 5. 在途无响应：本地请求长时间没有首 token。它是当前事实，优先于"健康数据过期"。
   if (inflightSlow) return emit("busy", "LOCAL_INFLIGHT_SLOW", healthConfidence)
 
-  // 6. no fresh health data at all
+  // 6. 本地健康证据不可用时，使用 tenant 网关强证据补位。
+  if (!localHealthValid && input.gatewayHealth) {
+    const gateway = input.gatewayHealth
+    return emit(gateway.availability, gateway.reasonCode, gateway.confidence, {
+      source: gateway.source,
+      checkedAt: gateway.checkedAt,
+    })
+  }
+
+  // 7. no fresh health data at all
   if (stale) {
     if (input.checking) return emit("unknown", "CHECKING", "low")
     if (health) return emit("unknown", retryWindow ? (health.errorCode ?? "STATUS_STALE") : "STATUS_STALE", "low")
     return emit("unknown", "STATUS_UNKNOWN", "low")
   }
 
-  // 7. healthy — 速度推断只在这里生效：变慢降级为黄，但绝不覆盖红 / 降级 / 过期。
-  if (healthStatus === "healthy") {
+  // 8. healthy — 速度推断只在这里生效：变慢降级为黄，但绝不覆盖红 / 降级 / 过期。
+  if (localHealthValid && healthStatus === "healthy") {
     // 本地实测推断：用专用 reason code，避免被读成服务商侧健康问题。
     if (speed === "slow") return emit("busy", "LOCAL_SPEED_SLOW", healthConfidence)
     // 服务健康与性能证据分开：没有性能样本时仍是可用，但 performanceConfidence 为 unknown。
     return emit("available", "IDLE", healthConfidence)
   }
 
-  // 8. provider explicitly unknown
+  // 9. provider explicitly unknown
   return emit("unknown", health?.errorCode ?? "STATUS_UNKNOWN", "low")
 }
 
@@ -299,8 +332,11 @@ export function signature(status: ComputedStatus): string {
     status.performanceConfidence ?? "",
     status.speed ?? "",
     status.speedDetail ?? "",
+    status.speedGrade ?? "",
+    status.speedSource ?? "",
     // 等待时长随时间变化：必须在跨过阈值 / 变化时推送，否则 Tooltip 的"已等待"会停在旧值。
     status.inflightWaitMs ?? "",
+    status.gateway ? JSON.stringify(status.gateway) : "",
   ].join("|")
 }
 

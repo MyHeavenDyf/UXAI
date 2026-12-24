@@ -1,6 +1,7 @@
 import { Hono } from "hono"
 import { describeRoute, validator, resolver } from "hono-openapi"
 import { Config } from "@/config/config"
+import { Redact } from "@/model-status/redact"
 import { InstanceState } from "@/effect/instance-state"
 import { InstanceStore } from "@/project/instance-store"
 import { Provider } from "@/provider/provider"
@@ -34,7 +35,7 @@ export const ConfigRoutes = lazy(() =>
       async (c) =>
         jsonRequest("ConfigRoutes.get", c, function* () {
           const cfg = yield* Config.Service
-          return yield* cfg.get()
+          return Redact.config(yield* cfg.get())
         }),
     )
     .patch(
@@ -67,7 +68,7 @@ export const ConfigRoutes = lazy(() =>
             return { config, ctx: yield* InstanceState.context }
           }),
         )
-        const response = c.json(result.config)
+        const response = c.json(Redact.config(result.config))
         void runRequest(
           "ConfigRoutes.update.dispose",
           c,

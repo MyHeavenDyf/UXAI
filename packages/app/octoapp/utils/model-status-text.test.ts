@@ -182,6 +182,166 @@ describe("modelStatusLines", () => {
     expect(lines.map((line) => line.key)).toEqual(["model.status.unknown", "model.status.checking"])
   })
 
+  test("Ascend gateway evidence is disclosed separately from local samples", () => {
+    const lines = modelStatusLines({
+      value: status({
+        speed: "unknown",
+        performanceConfidence: "unknown",
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: Date.now(),
+          avgTps: 55.71,
+          successRate: 99.95,
+          avgLatencyMs: 25207,
+          sampleCount: 100,
+          scope: "tenant",
+          confidence: "medium",
+          speedGrade: "medium",
+        },
+      }),
+      availability: "available",
+      checking: false,
+      connected: true,
+    })
+    expect(lines).toContainEqual({ key: "model.status.gateway" })
+    expect(lines).toContainEqual({ key: "model.status.gateway.fetched", count: 0 })
+    expect(lines).toContainEqual({ key: "model.status.gateway.samples", count: 100 })
+    expect(lines).toContainEqual({ key: "model.status.gateway.speed.medium" })
+    expect(lines).toContainEqual({ key: "model.status.gateway.tps", count: 55.71 })
+    expect(lines).toContainEqual({ key: "model.status.gateway.success", count: 99.95 })
+    expect(lines).toContainEqual({ key: "model.status.gateway.latency", count: 25207 })
+    // Gateway TPS is a usable performance signal; do not also claim there are no samples.
+    expect(lines.map((line) => line.key)).not.toContain("model.status.speed.unknown")
+  })
+
+  test("gateway-derived health is labeled as gateway evidence", () => {
+    const lines = keys(
+      status({
+        source: "gateway",
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: Date.now(),
+          successRate: 99.95,
+          sampleCount: 100,
+          scope: "tenant",
+          confidence: "high",
+        },
+      }),
+      "available",
+    )
+    expect(lines).toContain("model.status.gateway.health")
+    expect(lines).toContain("model.status.gateway.samples")
+  })
+
+  test("local speed grade is displayed independently from health", () => {
+    const lines = keys(status({ speedSource: "local", speedGrade: "fast" }), "available")
+    expect(lines).toContain("model.status.speed.grade.fast")
+  })
+
+  test("stale high TPS is not shown as a fast grade", () => {
+    const lines = keys(
+      status({
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: Date.now() - 60 * 60_000,
+          avgTps: 120,
+          scope: "tenant",
+          confidence: "low",
+          speedGrade: "fast",
+          reasonCodes: ["ASCEND_METRICS_STALE"],
+        },
+      }),
+      "available",
+    )
+    expect(lines).not.toContain("model.status.gateway.speed.fast")
+    expect(lines).not.toContain("model.status.gateway.speed.medium")
+    expect(lines).not.toContain("model.status.gateway.speed.slow")
+    expect(lines).toContain("model.status.gateway.stale")
+    expect(lines).toContain("model.status.gateway.fetched")
+    expect(lines).toContain("model.status.gateway")
+    // Raw metrics remain visible, labelled with source and age.
+    expect(lines).toContain("model.status.gateway.tps")
+  })
+
+  test("unknown confidence does not show a deterministic grade", () => {
+    const lines = keys(
+      status({
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: Date.now(),
+          avgTps: 120,
+          scope: "tenant",
+          confidence: "unknown",
+          speedGrade: "fast",
+        },
+      }),
+      "available",
+    )
+    expect(lines).not.toContain("model.status.gateway.speed.fast")
+    expect(lines).toContain("model.status.gateway.tps")
+  })
+
+  test("global data is only a reference and never a tenant speed conclusion", () => {
+    const lines = keys(
+      status({
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: Date.now(),
+          avgTps: 120,
+          scope: "global",
+          confidence: "low",
+          speedGrade: "fast",
+        },
+      }),
+      "available",
+    )
+    expect(lines).toContain("model.status.gateway.global")
+    expect(lines).not.toContain("model.status.gateway.speed.fast")
+    expect(lines).toContain("model.status.gateway.tps")
+  })
+
+  test("unknown scope is labelled as unknown and exposes no speed grade", () => {
+    const lines = keys(
+      status({
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: Date.now(),
+          avgTps: 120,
+          scope: "unknown",
+          confidence: "unknown",
+          speedGrade: "fast",
+        },
+      }),
+      "available",
+    )
+    expect(lines).toContain("model.status.gateway.scopeUnknown")
+    expect(lines).not.toContain("model.status.gateway.speed.fast")
+    expect(lines).toContain("model.status.gateway.tps")
+  })
+
+  test("global Ascend data is labelled as a reference", () => {
+    const lines = keys(
+      status({
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: 1,
+          scope: "global",
+          confidence: "low",
+        },
+      }),
+      "available",
+    )
+    expect(lines).toContain("model.status.gateway.global")
+    expect(lines).not.toContain("model.status.gateway.scopeUnknown")
+  })
+
   test("legacy payloads from an older sidecar still resolve", () => {
     expect(keys(status({ availability: "busy", reasonCode: "LOCAL_REQUEST_ACTIVE" }), "busy")).toEqual([
       "model.status.busy",
@@ -191,4 +351,24 @@ describe("modelStatusLines", () => {
       keys(status({ availability: "busy", reasonCode: "LOCAL_REQUEST_QUEUED", healthConfidence: "low" }), "busy"),
     ).toEqual(["model.status.busy", "model.status.reason.localQueued", "model.status.serviceUnconfirmed"])
   })
+  test("does not compute a grade when the backend omits speedGrade", () => {
+    const lines = keys(
+      status({
+        gateway: {
+          origin: "https://models.ascend.huawei.com",
+          apiModelName: "vendor/glm",
+          fetchedAt: Date.now(),
+          avgTps: 120,
+          scope: "tenant",
+          confidence: "medium",
+        },
+      }),
+      "available",
+    )
+    expect(lines).not.toContain("model.status.gateway.speed.fast")
+    expect(lines).not.toContain("model.status.gateway.speed.medium")
+    expect(lines).not.toContain("model.status.gateway.speed.slow")
+    expect(lines).toContain("model.status.gateway.tps")
+  })
+
 })
