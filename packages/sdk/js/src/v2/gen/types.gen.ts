@@ -260,6 +260,8 @@ export type ModelStatus = {
   source: "provider_api" | "runtime" | "inference" | "mixed"
   healthConfidence?: "high" | "medium" | "low"
   performanceConfidence?: "unknown" | "low" | "medium" | "high"
+  performanceSamples?: number
+  performanceMinSamples?: number
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string
   inflightWaitMs?: number

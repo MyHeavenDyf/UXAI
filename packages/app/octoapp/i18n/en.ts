@@ -294,6 +294,8 @@ export const dict = {
   "model.status.reason.highLatency": "Provider response time is degraded",
   "model.status.speed.slow": "Slow response (measured locally, not provider load)",
   "model.status.speed.unknown": "No performance samples yet",
+  "model.status.speed.insufficient": "Collecting performance samples ({{count}}/{{total}})",
+  "model.status.speed.confirmed": "Performance confirmed",
   "model.status.reason.authFailed": "API key authentication failed",
   "model.status.reason.quotaExhausted": "Account quota exhausted",
   "model.status.reason.modelNotFound": "Model does not exist",

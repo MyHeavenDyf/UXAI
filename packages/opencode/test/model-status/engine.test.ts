@@ -251,6 +251,17 @@ describe("ModelStatusEngine", () => {
     expect(status.performanceConfidence).toBe("unknown")
   })
 
+  test("performance sample counters are exposed independently of the conclusion", () => {
+    const status = compute({
+      health: health(),
+      speed: { state: "unknown", confidence: "unknown", samples: 2, minSamples: 5 },
+    })
+    expect(status.availability).toBe("available")
+    expect(status.performanceConfidence).toBe("unknown")
+    expect(status.performanceSamples).toBe(2)
+    expect(status.performanceMinSamples).toBe(5)
+  })
+
   test("negative counters are clamped", () => {
     const status = compute({ health: health(), local: { active: -3, queued: -1 } })
     expect(status.activeRequests).toBe(0)

@@ -60,9 +60,12 @@ function mount(input: { value?: ModelStatusValue; availability?: ModelAvailabili
       checking: () => false,
     } as unknown as ReturnType<typeof modelStatusContext.useModelStatus>),
     spyOn(languageContext, "useLanguage").mockReturnValue({
-      t: (key: string, params?: { count?: number }) => {
+      t: (key: string, params?: Record<string, string | number | boolean>) => {
         const text = dict[key as keyof typeof dict] ?? key
-        return params?.count === undefined ? text : text.replace("{{count}}", String(params.count))
+        return Object.entries(params ?? {}).reduce(
+          (result, [name, value]) => result.replaceAll(`{{${name}}}`, String(value)),
+          text,
+        )
       },
     } as unknown as ReturnType<typeof languageContext.useLanguage>),
   ]
@@ -118,6 +121,46 @@ test("real inference success renders as solid green without the probe-only flag"
     expect(dot.classList.contains("border-icon-success-base")).toBe(false)
     expect(dot.classList.contains("bg-transparent")).toBe(false)
     expect(dot.getAttribute("aria-label")).toContain("Available")
+  } finally {
+    view.dispose()
+  }
+})
+
+test("accumulating performance samples show the current progress in the tooltip", () => {
+  const view = mount({
+    value: status({
+      source: "inference",
+      availability: "available",
+      speed: "unknown",
+      performanceConfidence: "unknown",
+      performanceSamples: 2,
+      performanceMinSamples: 5,
+    }),
+  })
+  try {
+    const dot = view.container.querySelector<HTMLElement>('[data-slot="model-status-dot"]')!
+    expect(dot.getAttribute("aria-label")).toContain("Collecting performance samples (2/5)")
+    expect(dot.getAttribute("title")).toContain("Collecting performance samples (2/5)")
+  } finally {
+    view.dispose()
+  }
+})
+
+test("confirmed performance samples show the confirmed tooltip state", () => {
+  const view = mount({
+    value: status({
+      source: "inference",
+      availability: "available",
+      speed: "normal",
+      performanceConfidence: "high",
+      performanceSamples: 5,
+      performanceMinSamples: 5,
+    }),
+  })
+  try {
+    const dot = view.container.querySelector<HTMLElement>('[data-slot="model-status-dot"]')!
+    expect(dot.getAttribute("aria-label")).toContain("Performance confirmed")
+    expect(dot.getAttribute("title")).toContain("Performance confirmed")
   } finally {
     view.dispose()
   }

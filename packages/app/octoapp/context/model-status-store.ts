@@ -19,6 +19,10 @@ export interface ModelStatusValue {
   source: string
   healthConfidence?: "high" | "medium" | "low"
   performanceConfidence?: "unknown" | "low" | "medium" | "high"
+  /** Successful samples currently backing performance evidence. */
+  performanceSamples?: number
+  /** Minimum samples required before performance can be judged. */
+  performanceMinSamples?: number
   /** Local speed inference; only ever turns a healthy model yellow. */
   speed?: "unknown" | "normal" | "slow"
   speedDetail?: string

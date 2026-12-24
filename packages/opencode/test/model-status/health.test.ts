@@ -67,20 +67,21 @@ describe("ModelStatusHealth", () => {
     })
   })
 
-  test("inference source survives probes only for its original monotonic validity window", async () => {
+  test("real inference verification survives probes beyond the health TTL", async () => {
     await withInstance(async (ctx) => {
       const key = ModelKey.make("ascend", "m1")
       ModelStatus.registerModels([{ providerID: "ascend", modelID: "m1" }])
       let wall = 1_700_000_000_000
       let mono = 1_000
-      ModelStatus.applyProbeResult(key, {
-        status: "healthy",
-        checkedAt: wall,
-        checkedAtMono: mono,
-        consecutiveFailures: 0,
-        source: "inference",
-        generation: ModelStatus.nextGeneration(),
+      ModelStatus.track.begin({
+        requestID: "inference-success",
+        sessionID: "ses_1",
+        providerID: "ascend",
+        modelID: "m1",
+        kind: "primary",
       })
+      ModelStatus.track.firstToken("inference-success", 100)
+      ModelStatus.track.end("inference-success", "success")
       const instance = ModelStatusHealth.createChecker({
         ctx: ctx as never,
         listTargets: async () => [
@@ -106,12 +107,12 @@ describe("ModelStatusHealth", () => {
 
       const first = await probe(1_000)
       expect(first?.source).toBe("inference")
-      expect(first?.checkedAtMono).toBe(1_000)
+      expect(first?.checkedAtMono).toBe(2_000)
       const second = await probe(1_000)
       expect(second?.source).toBe("inference")
-      expect(second?.checkedAtMono).toBe(1_000)
+      expect(second?.checkedAtMono).toBe(3_000)
       const third = await probe(150_000)
-      expect(third?.source).toBe("provider_api")
+      expect(third?.source).toBe("inference")
       expect(third?.checkedAtMono).toBe(153_000)
       instance.stop()
     })
