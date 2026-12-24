@@ -28,7 +28,6 @@ const { SessionTaskPlanDock } = await import("./session-task-plan")
 const sdkContext = await import("@/context/sdk")
 const syncContext = await import("@/context/sync")
 const serverContext = await import("@/context/server")
-const routerContext = await import("@solidjs/router")
 
 type Row = { createdAt: number; plan: AgentTaskPlan }
 type Gate = { promise: Promise<void>; release: () => void }
@@ -397,11 +396,7 @@ describe("M8-E session-task-plan", () => {
     }
   })
 
-  test("展开区渲染 Agent 拓扑,并跳转到会话存储认识的真实子会话", async () => {
-    const navigated: string[] = []
-    const navigateSpy = spyOn(routerContext, "useNavigate").mockReturnValue(
-      ((path: string) => navigated.push(path)) as unknown as ReturnType<typeof routerContext.useNavigate>,
-    )
+  test("隐藏 Agent 拓扑后,详情区不再渲染拓扑面板", async () => {
     const plan = planOf({
       planId: "plan_1",
       title: "带子会话的计划",
@@ -421,46 +416,10 @@ describe("M8-E session-task-plan", () => {
     })
     try {
       expect(await waitFor(() => value.text().includes("带子会话的计划"))).toBe(true)
+      value.button("详情")!.click()
+      expect(await waitFor(() => value.container.querySelector('[data-component="agent-task-card"]') !== null)).toBe(true)
       expect(value.container.querySelector("[data-agent-topology]")).toBeNull()
-
-      value.button("详情")!.click()
-      const topology = () => value.container.querySelector("[data-agent-topology]")
-      expect(await waitFor(() => topology() !== null)).toBe(true)
-      expect(topology()!.textContent).toContain("Agent 拓扑")
-      expect(topology()!.textContent).toContain("主会话")
-      expect(topology()!.textContent).toContain("子会话")
-      expect(topology()!.textContent).toContain("octo_code")
-      expect(topology()!.textContent).toContain("构建")
-
-      // 只有会话存储认识的会话才是链接;未知会话只渲染文本
-      const links = [...value.container.querySelectorAll("[data-agent-topology-open]")] as HTMLButtonElement[]
-      expect(links).toHaveLength(2)
-      expect(topology()!.textContent).toContain("ses_unknown")
-      links[1]!.click()
-      expect(navigated).toEqual(["/make/ses_child"])
-    } finally {
-      navigateSpy.mockRestore()
-      value.dispose()
-    }
-  })
-
-  test("没有路由上下文时不渲染假链接", async () => {
-    const plan = planOf({
-      planId: "plan_1",
-      title: "带子会话的计划",
-      revision: 1,
-      steps: [step({ stepId: "build", title: "构建", status: "running", workerSessionID: "ses_child" })],
-    })
-    const value = await harness({
-      rows: [{ createdAt: 1_000, plan }],
-      sessions: [{ id: "ses_main", title: "主会话" }, { id: "ses_child", parentID: "ses_main", title: "子会话" }],
-    })
-    try {
-      expect(await waitFor(() => value.text().includes("带子会话的计划"))).toBe(true)
-      value.button("详情")!.click()
-      expect(await waitFor(() => value.container.querySelector("[data-agent-topology]") !== null)).toBe(true)
-      expect(value.container.querySelectorAll("[data-agent-topology-open]")).toHaveLength(0)
-      expect(value.text()).toContain("子会话")
+      expect(value.text()).not.toContain("Agent 拓扑")
     } finally {
       value.dispose()
     }

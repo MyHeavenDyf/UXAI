@@ -1,5 +1,4 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
-import { useNavigate } from "@solidjs/router"
 import {
   approveAgentTaskStep,
   cancelAgentTask,
@@ -21,7 +20,6 @@ import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { useServer } from "@/context/server"
 import { createAgentTaskClient, type AgentTaskClient } from "@/utils/agent-task-client"
-import { AgentTopology, buildAgentTopology } from "./agent-topology"
 import { TaskPlanCard, blockedText } from "./task-plan-card"
 import { useTaskText, type TaskPendingKey, type TaskTextKey } from "./text"
 import {
@@ -79,19 +77,6 @@ type ReadScope = {
   refresh: (planId: string) => Promise<void>
   load: () => Promise<boolean>
   loadMore: () => Promise<void>
-}
-
-/**
- * Router navigation when the dock renders inside the app's router, `undefined`
- * when it does not (an isolated mount, a test): `useNavigate` throws without a
- * router, and the topology must not draw links that go nowhere.
- */
-function useOptionalNavigate() {
-  try {
-    return useNavigate()
-  } catch {
-    return undefined
-  }
 }
 
 /** Fetch + live-follow the plans of one session family. Shared by the composer dock. */
@@ -686,8 +671,6 @@ export function SessionTaskPlanDock(props: {
     () => props.sessionIDs ?? [],
     () => props.actionTimeoutMs ?? ACTION_TIMEOUT_MS,
   )
-  const sync = useSync()
-  const navigate = useOptionalNavigate()
   const [expanded, setExpanded] = createSignal(false)
   const [switcher, setSwitcher] = createSignal(false)
   const progress = createMemo(() => {
@@ -698,15 +681,6 @@ export function SessionTaskPlanDock(props: {
   const executed = createMemo(() => (state.plan()?.steps ?? []).filter((step) => step.status === "succeeded").length)
   const phase = createMemo(() => (state.plan() as RuntimePlan | undefined)?.phase)
   const blocked = createMemo(() => (state.plan() as RuntimePlan | undefined)?.blocked)
-  /**
-   * A plan executed entirely by the main session has a single `owner` topology
-   * node whose step list repeats the plan card above. Only show the topology
-   * when there is an actual executor beyond the owner (delegated session/agent).
-   */
-  const hasDelegation = createMemo(() => {
-    const plan = state.plan()
-    return plan ? buildAgentTopology(plan).some((node) => node.key !== "owner") : false
-  })
   /** A stop the server has not confirmed yet: the plan is not in a final state. */
   const stopping = createMemo(() => phase() === "pausing" || phase() === "resuming" || phase() === "cancelling")
   const current = createMemo(() => {
@@ -734,11 +708,6 @@ export function SessionTaskPlanDock(props: {
     if (stepOrphaned(step)) return t("task.dock.current.orphaned", { title: step.spec.title })
     return t("task.dock.current.step", { state: t(stepStateKey(step)), title: step.spec.title })
   })
-  /** A session the store really knows; `undefined` keeps the topology from faking a link. */
-  const sessionTitle = (sessionID: string) => {
-    const info = sync.session.get(sessionID)
-    return info ? (info.title ?? sessionID) : undefined
-  }
   /** M10-D-7 / R-102: everything only an operator can move, in one number. */
   const needsOperator = createMemo(() => {
     const plan = state.plan()
@@ -1139,14 +1108,6 @@ export function SessionTaskPlanDock(props: {
                   )
                 }
               />
-              <Show when={hasDelegation()}>
-                <AgentTopology
-                  plan={plan()}
-                  t={props.t}
-                  sessionTitle={sessionTitle}
-                  onOpenSession={navigate ? (sessionID) => navigate(`/make/${sessionID}`) : undefined}
-                />
-              </Show>
             </div>
           )}
         </Show>

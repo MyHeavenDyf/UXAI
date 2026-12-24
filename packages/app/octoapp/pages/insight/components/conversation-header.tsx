@@ -4,6 +4,7 @@ import { createStore, produce } from "solid-js/store"
 import { useNavigate, useParams } from "@solidjs/router"
 import type { Session } from "@opencode-ai/sdk/v2/client"
 import { IconButton } from "@opencode-ai/ui/icon-button"
+import { Icon } from "@opencode-ai/ui/icon"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { InlineInput } from "@opencode-ai/ui/inline-input"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
@@ -363,7 +364,7 @@ export function ConversationHeader(
           <Show when={info() && isRuntimeSession(info())}>
             <button
               type="button"
-              class="flex items-center justify-center h-6 px-2 rounded-md shrink-0 cursor-pointer text-12-regular transition-colors hover:bg-black/5 active:bg-black/10"
+              class="flex items-center justify-center size-6 rounded-md shrink-0 cursor-pointer transition-colors hover:bg-black/5 active:bg-black/10"
               style={{ color: "var(--octo-text-secondary)" }}
               title={language.t("session.insights.entry.title")}
               aria-label={language.t("session.insights.entry.label")}
@@ -374,7 +375,7 @@ export function ConversationHeader(
                 dialog.show(() => <DialogSessionInsights sessionID={id} />)
               }}
             >
-              {language.t("session.insights.entry.button")}
+              <Icon name="info-circle" class="size-4" />
             </button>
           </Show>
           <IconButton

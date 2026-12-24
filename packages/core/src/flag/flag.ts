@@ -135,6 +135,13 @@ export const Flag = {
   get OPENCODE_RUNTIME_IDLE_MS() {
     return process.env["OPENCODE_RUNTIME_IDLE_MS"]
   },
+  // How long DSH's `initialize` waits for managed MCP servers to finish their
+  // first connection attempt. `dsh-sdk-app` defaults to 5000ms; an unreachable
+  // MCP server burns the whole window before the first turn starts. `0` skips
+  // the wait. Unset keeps the OctoAgent profile default (1000ms).
+  get OPENCODE_RUNTIME_STARTUP_WAIT_MS() {
+    return process.env["OPENCODE_RUNTIME_STARTUP_WAIT_MS"]
+  },
   // Directory that contains the OctoAgent DSH plugin packages (octo-runtime,
   // octo-model-bridge, ...). Packaged builds ship them under resources/.
   get OPENCODE_RUNTIME_PLUGIN_ROOT() {

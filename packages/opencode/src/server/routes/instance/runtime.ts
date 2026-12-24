@@ -12,7 +12,9 @@ import {
   runtimeForPrompt,
   runtimeForSession,
   runtimeStatus,
+  warmRuntime,
 } from "@/runtime/service"
+import { Instance } from "@/project/instance"
 import { buildMessageViews, readTokenUsage } from "@/runtime/read-model"
 import {
   exportRuntimeSessionLog,
@@ -144,6 +146,42 @@ export const RuntimeRoutes = () =>
         c.json({
           directories: [...new Set(RuntimeSessionMap.list().map((mapping) => mapping.directory))],
         }),
+    )
+    .post(
+      "/warm",
+      describeRoute({
+        summary: "Pre-start the DSH runtime for a workspace",
+        operationId: "runtime.warm",
+        responses: {
+          200: {
+            description: "Warm-up result",
+            content: {
+              "application/json": {
+                schema: resolver(
+                  z.object({
+                    started: z.boolean(),
+                    pid: z.number().optional(),
+                    reason: z.string().optional(),
+                  }),
+                ),
+              },
+            },
+          },
+        },
+      }),
+      validator(
+        "json",
+        z.object({
+          provider: z.string().optional(),
+          model: z.string().optional(),
+        }),
+      ),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json({ started: false })
+        const body = c.req.valid("json")
+        const route = body.provider && body.model ? { provider: body.provider, model: body.model } : undefined
+        return c.json(await warmRuntime(Instance.directory, route))
+      },
     )
     .get(
       "/goals",

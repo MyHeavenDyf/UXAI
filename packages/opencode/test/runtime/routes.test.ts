@@ -31,6 +31,14 @@ describe("runtime switch routes", () => {
             const sessions = await app.request("/experimental/runtime/sessions")
             expect(sessions.status).toBe(200)
             expect(await sessions.json()).toEqual({ items: [] })
+
+            const warm = await app.request("/experimental/runtime/warm", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ provider: "ai-gateway", model: "test-model" }),
+            })
+            expect(warm.status).toBe(200)
+            expect(await warm.json()).toEqual({ started: false })
           },
         })
       } finally {
@@ -50,6 +58,35 @@ describe("runtime switch routes", () => {
     } finally {
       if (previous === undefined) delete process.env.OPENCODE_RUNTIME
       else process.env.OPENCODE_RUNTIME = previous
+    }
+  })
+
+  test("warm reports a missing DSH runtime without failing the request", async () => {
+    const previousRuntime = process.env.OPENCODE_RUNTIME
+    const previousBin = process.env.OPENCODE_RUNTIME_DSH_BIN
+    process.env.OPENCODE_RUNTIME = "dsh"
+    delete process.env.OPENCODE_RUNTIME_DSH_BIN
+    try {
+      await using tmp = await tmpdir({ git: true })
+      await WithInstance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          for (const app of [Server.Default().app, Server.Legacy().app]) {
+            const warm = await app.request("/experimental/runtime/warm", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ provider: "ai-gateway", model: "test-model" }),
+            })
+            expect(warm.status).toBe(200)
+            expect(await warm.json()).toMatchObject({ started: false })
+          }
+        },
+      })
+    } finally {
+      if (previousRuntime === undefined) delete process.env.OPENCODE_RUNTIME
+      else process.env.OPENCODE_RUNTIME = previousRuntime
+      if (previousBin === undefined) delete process.env.OPENCODE_RUNTIME_DSH_BIN
+      else process.env.OPENCODE_RUNTIME_DSH_BIN = previousBin
     }
   })
 })

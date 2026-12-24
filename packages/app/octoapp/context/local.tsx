@@ -1,11 +1,12 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { useParams } from "@solidjs/router"
-import { batch, createEffect, createMemo } from "solid-js"
+import { batch, createEffect, createMemo, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useModels } from "@/context/models"
 import { useProviders } from "@/hooks/use-providers"
 import { Persist, persisted } from "@/utils/persist"
+import { warmRuntime } from "@/utils/runtime-warm"
 import {
   cycleModelVariant,
   getConfiguredAgentVariant,
@@ -257,6 +258,30 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       )
       if (!item) return undefined
       return models.find(item)
+    }
+
+    const warmTarget = () => {
+      const directory = sdk.directory
+      const item = current()
+      if (!directory || !item) return undefined
+      return { directory, provider: item.provider.id, model: item.id }
+    }
+
+    // The DSH runtime starts lazily on the first prompt; start it while the
+    // composer is open so the child process boot is not on the send path.
+    createEffect(() => {
+      const target = warmTarget()
+      if (target) warmRuntime(sdk.url, target)
+    })
+
+    if (typeof document !== "undefined") {
+      const onVisibility = () => {
+        if (document.visibilityState !== "visible") return
+        const target = warmTarget()
+        if (target) warmRuntime(sdk.url, target, { force: true })
+      }
+      document.addEventListener("visibilitychange", onVisibility)
+      onCleanup(() => document.removeEventListener("visibilitychange", onVisibility))
     }
 
     const configured = () => {

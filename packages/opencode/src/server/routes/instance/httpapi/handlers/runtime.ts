@@ -15,6 +15,7 @@ import {
   runtimeForPrompt,
   runtimeForSession,
   runtimeStatus,
+  warmRuntime,
 } from "@/runtime/service"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { fromSessionEvent } from "@/runtime/events"
@@ -119,6 +120,17 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
       .handle("workspaces", () =>
         Effect.succeed({
           directories: [...new Set(RuntimeSessionMap.list().map((mapping) => mapping.directory))],
+        }),
+      )
+      .handle("warm", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return { started: false }
+          const directory = (yield* InstanceState.context).directory
+          const route =
+            ctx.payload?.provider && ctx.payload?.model
+              ? { provider: ctx.payload.provider, model: ctx.payload.model }
+              : undefined
+          return yield* Effect.promise(() => warmRuntime(directory, route))
         }),
       )
       .handle("goals", () =>

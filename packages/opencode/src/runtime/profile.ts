@@ -58,6 +58,13 @@ export type EnsureProfileOptions = {
    * {@link PASSTHROUGH_PRESET_ID}.
    */
   passthroughPresetId?: string
+  /**
+   * How long DSH's `initialize` waits for managed MCP servers to finish their
+   * first connection attempt (DSH 0.3 `sdk-jsonrpc-server.startupWaitMs`).
+   * Defaults to 1000ms instead of `dsh-sdk-app`'s 5000ms so an unreachable MCP
+   * server does not delay the first prompt. `0` skips the wait.
+   */
+  startupWaitMs?: number
 }
 
 const DEFAULT_BUNDLES = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-sdk-app"]
@@ -76,6 +83,13 @@ export const PASSTHROUGH_PRESET_ID = "octo-passthrough"
  */
 const DSH_DOC_SKILL_DIR =
   "!!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')"
+
+/**
+ * `sdk-app` sets this from the environment and `startupWaitMs` in the same
+ * config. A patch row replaces the whole config, so both keys are repeated.
+ */
+const DSH_MAX_TOKENS_AS_SUCCESS =
+  '    maxTokensAsSuccess: !!js "process.env.DSH_MAX_TOKENS_AS_SUCCESS === undefined ? true : JSON.parse(process.env.DSH_MAX_TOKENS_AS_SUCCESS)"'
 
 /** 0.3 moved rows into the bundles and changed their shapes; everything else keeps the 0.2 rows. */
 export function isDsh03(version: string | undefined): boolean {
@@ -252,6 +266,15 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
       "  disabled: true",
       "- id: tool-cordis",
       "  disabled: true",
+      "",
+      // Cold start: `dsh-sdk-app` sets startupWaitMs: 5000, so initialize waits
+      // the full window for MCP servers whose first connection never completes
+      // (an unreachable remote MCP). Wait only briefly; servers that connect
+      // later join the tool list without holding the first prompt hostage.
+      "- id: sdk-jsonrpc-server",
+      "  config:",
+      DSH_MAX_TOKENS_AS_SUCCESS,
+      `    startupWaitMs: ${Math.max(0, Math.floor(options.startupWaitMs ?? 1_000))}`,
       "",
     )
   }

@@ -729,6 +729,12 @@ export const dict = {
   "terminal.title": "Terminal",
   "terminal.title.numbered": "Terminal {{number}}",
   "terminal.close": "Close terminal",
+  "terminal.guide.description": "Run commands in the Session workspace",
+  "terminal.shell": "Choose shell",
+  "terminal.shell.loading": "Loading shells…",
+  "terminal.shell.empty": "No shells available",
+  "terminal.shell.error": "Could not load shells: {{reason}}",
+  "terminal.shell.retry": "Retry",
   "terminal.connectionLost.title": "Connection Lost",
   "terminal.connectionLost.abnormalClose": "WebSocket closed abnormally: {{code}}",
   "terminal.connectionLost.description":

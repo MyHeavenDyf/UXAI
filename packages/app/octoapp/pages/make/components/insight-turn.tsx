@@ -1139,8 +1139,20 @@ const stateStatus = state.status as string | undefined
     return false
   })
 
-  // Notify parent when subtasks with valid session IDs appear
+  // Only live subtasks are tracked eagerly. A finished subtask keeps its tool
+  // output on the card; its child transcript is loaded when the card is
+  // expanded, so opening a session with many historical subagents does not
+  // fetch and hydrate every child at once.
   createEffect(() => {
+    for (const t of subtasks()) {
+      if (t.subSessionID && t.status === "running") props.onChildSession?.(t.subSessionID)
+    }
+  })
+
+  // The revert panel compares files written by child sessions too; load the
+  // historical children on demand when the user actually opens it.
+  createEffect(() => {
+    if (!props.revertPanelOpen) return
     for (const t of subtasks()) {
       if (t.subSessionID) props.onChildSession?.(t.subSessionID)
     }
@@ -1955,22 +1967,29 @@ const stateStatus = state.status as string | undefined
         {/* 子任务进度（Task tool 调用的子 agent 会话） */}
         <For each={subtasks()}>
           {(task) => {
-          // Initialize expand state if not exists (defaults to true = expanded)
+          // Running subtasks open by default (live progress); finished ones stay
+          // collapsed until the user expands them, which is also when their
+          // child session is loaded.
           if (subtaskExpandState[task.subSessionID] === undefined) {
-            setSubtaskExpandState(task.subSessionID, true)
+            setSubtaskExpandState(task.subSessionID, task.status === "running")
           }
-          const expanded = () => subtaskExpandState[task.subSessionID] ?? true
+          const expanded = () => subtaskExpandState[task.subSessionID] ?? task.status === "running"
           const hasContent = task.textParts.length > 0 || task.artifactOutputs.length > 0
           // 子会话消息已同步并内联渲染时,产物/文本由子会话 turn 完整展示,卡片只留头部防重复;
           // 子会话 sync 失败时 msgStore 为空,自动降级回本卡片内的展示
           const childInline = () => (msgStore?.[task.subSessionID]?.length ?? 0) > 0
           const showExpandable = () => hasContent && !childInline()
+          const toggle = () => {
+            const next = !expanded()
+            setSubtaskExpandState(task.subSessionID, next)
+            if (next && task.subSessionID && !childInline()) props.onChildSession?.(task.subSessionID)
+          }
           return (
             <div class="mx-3" style={{ "border-radius": "8px", border: "1px solid rgba(0,0,0,0.1)", background: "var(--octo-surface-page)" }}>
               {/* Header */}
               <button
                 type="button"
-                onClick={() => setSubtaskExpandState(task.subSessionID, !expanded())}
+                onClick={toggle}
                 class="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs text-left"
                 style={{ background: "transparent" }}
               >

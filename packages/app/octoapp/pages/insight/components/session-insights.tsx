@@ -48,6 +48,18 @@ export function DialogSessionInsights(props: { sessionID: string }) {
   const stats = () => projectionUnit<SessionStats>(projection(), "sessionStats")
   const outline = () => projectionUnit<TurnOutlineEntry[]>(projection(), "turnOutline")
 
+  const tabs = [
+    { id: "usage", label: "session.insights.tab.usage" },
+    { id: "outline", label: "session.insights.tab.outline" },
+    { id: "changes", label: "session.insights.tab.changes" },
+  ] as const
+
+  const divider = "var(--octo-border-divider, rgba(0,0,0,0.08))"
+  const primary = "var(--octo-text-primary, #191919)"
+  const secondary = "var(--octo-text-secondary, #666)"
+  const tertiary = "var(--octo-text-tertiary, #9a9a9a)"
+  const brand = "var(--octo-brand, #0a59f7)"
+
   /** Scroll the conversation to the Nth anchored turn (1-based, as DSH numbers them). */
   const jumpToTurn = (turn: number) => {
     const anchors = Array.from(document.querySelectorAll<HTMLElement>("[data-turn-id]"))
@@ -89,25 +101,58 @@ export function DialogSessionInsights(props: { sessionID: string }) {
   }
 
   const row = (label: string, value: string) => (
-    <div class="flex items-center justify-between gap-4 py-1">
-      <span class="text-12-regular text-text-weak">{label}</span>
-      <span class="text-12-regular text-text-strong">{value}</span>
+    <div
+      style={{
+        display: "flex",
+        "align-items": "center",
+        "justify-content": "space-between",
+        gap: "16px",
+        padding: "7px 12px",
+        "border-bottom": `0.5px solid ${divider}`,
+        "font-size": "12px",
+      }}
+    >
+      <span style={{ color: secondary }}>{label}</span>
+      <span style={{ color: primary, "font-variant-numeric": "tabular-nums" }}>{value}</span>
     </div>
   )
 
   return (
-    <Dialog title={language.t("session.insights.title")} class="w-[560px] max-w-[90vw]">
+    <Dialog title={language.t("session.insights.title")} class="w-[620px] max-w-[92vw]">
       <div class="flex flex-col gap-3">
-        <div class="flex items-center gap-2">
-          <Button variant={tab() === "usage" ? "primary" : "ghost"} size="small" onClick={() => setTab("usage")}>
-            {language.t("session.insights.tab.usage")}
-          </Button>
-          <Button variant={tab() === "outline" ? "primary" : "ghost"} size="small" onClick={() => setTab("outline")}>
-            {language.t("session.insights.tab.outline")}
-          </Button>
-          <Button variant={tab() === "changes" ? "primary" : "ghost"} size="small" onClick={() => setTab("changes")}>
-            {language.t("session.insights.tab.changes")}
-          </Button>
+        <div
+          role="tablist"
+          aria-label={language.t("session.insights.title")}
+          style={{
+            display: "flex",
+            "align-items": "center",
+            gap: "18px",
+            "border-bottom": `1px solid ${divider}`,
+          }}
+        >
+          <For each={tabs}>
+            {(item) => (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab() === item.id}
+                onClick={() => setTab(item.id)}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  padding: "6px 0",
+                  cursor: "pointer",
+                  "font-size": "12px",
+                  "font-weight": tab() === item.id ? 600 : 400,
+                  color: tab() === item.id ? primary : tertiary,
+                  "border-bottom": tab() === item.id ? `2px solid ${brand}` : "2px solid transparent",
+                  "margin-bottom": "-1px",
+                }}
+              >
+                {language.t(item.label)}
+              </button>
+            )}
+          </For>
         </div>
 
         <Switch>
@@ -115,15 +160,20 @@ export function DialogSessionInsights(props: { sessionID: string }) {
             <Show
               when={stats()}
               fallback={
-                <p class="text-12-regular text-text-weak" role="status">
-                  {projection.loading
-                    ? language.t("session.insights.loading")
-                    : language.t("session.insights.usage.empty")}
+                <p role="status" style={{ "font-size": "12px", color: tertiary, margin: "0", padding: "16px 0" }}>
+                  {projection.loading ? language.t("session.insights.loading") : language.t("session.insights.usage.empty")}
                 </p>
               }
             >
               {(value) => (
-                <div class="flex flex-col">
+                <div
+                  style={{
+                    overflow: "hidden",
+                    border: `1px solid ${divider}`,
+                    "border-radius": "8px",
+                    "border-bottom": "none",
+                  }}
+                >
                   {row(language.t("session.insights.usage.turns"), String(value().turns))}
                   {row(language.t("session.insights.usage.steps"), String(value().steps))}
                   {row(language.t("session.insights.usage.llmMs"), formatDuration(value().llmMs))}
@@ -140,29 +190,70 @@ export function DialogSessionInsights(props: { sessionID: string }) {
             <Show
               when={(outline() ?? []).length > 0}
               fallback={
-                <p class="text-12-regular text-text-weak" role="status">
+                <p role="status" style={{ "font-size": "12px", color: tertiary, margin: "0", padding: "16px 0" }}>
                   {projection.loading
                     ? language.t("session.insights.loading")
                     : language.t("session.insights.outline.empty")}
                 </p>
               }
             >
-              <div class="flex flex-col gap-1 max-h-[50vh] overflow-y-auto">
+              <div
+                style={{
+                  display: "flex",
+                  "flex-direction": "column",
+                  "max-height": "50vh",
+                  "overflow-y": "auto",
+                  border: `1px solid ${divider}`,
+                  "border-radius": "8px",
+                }}
+              >
                 <For each={outline()}>
                   {(entry) => (
                     <button
                       type="button"
-                      class="flex flex-col items-start gap-0.5 rounded px-2 py-1 text-left hover:bg-black/5"
                       onClick={() => jumpToTurn(entry.turn)}
+                      style={{
+                        display: "flex",
+                        "flex-direction": "column",
+                        "align-items": "flex-start",
+                        gap: "2px",
+                        padding: "8px 12px",
+                        "text-align": "left",
+                        background: "transparent",
+                        border: "none",
+                        "border-bottom": `0.5px solid ${divider}`,
+                        cursor: "pointer",
+                      }}
+                      class="hover:bg-[var(--octo-surface-hover,rgba(0,0,0,0.04))]"
                     >
-                      <span class="text-12-medium text-text-strong">
+                      <span style={{ "font-size": "12px", "font-weight": 600, color: primary }}>
                         {language.t("session.insights.outline.turn", { turn: entry.turn })}
                       </span>
-                      <span class="text-12-regular text-text-weak truncate max-w-full">
+                      <span
+                        style={{
+                          "font-size": "11px",
+                          color: secondary,
+                          "max-width": "100%",
+                          overflow: "hidden",
+                          "text-overflow": "ellipsis",
+                          "white-space": "nowrap",
+                        }}
+                      >
                         {entry.prompt || language.t("session.insights.outline.noPrompt")}
                       </span>
                       <Show when={entry.response}>
-                        <span class="text-12-regular text-text-weak truncate max-w-full">{entry.response}</span>
+                        <span
+                          style={{
+                            "font-size": "11px",
+                            color: tertiary,
+                            "max-width": "100%",
+                            overflow: "hidden",
+                            "text-overflow": "ellipsis",
+                            "white-space": "nowrap",
+                          }}
+                        >
+                          {entry.response}
+                        </span>
                       </Show>
                     </button>
                   )}
@@ -175,8 +266,8 @@ export function DialogSessionInsights(props: { sessionID: string }) {
             <Show
               when={(diffs() ?? []).length > 0}
               fallback={
-                <div class="text-12-regular text-text-weak" role="status">
-                  <p>
+                <div role="status" style={{ "font-size": "12px", color: tertiary, padding: "16px 0" }}>
+                  <p style={{ margin: "0" }}>
                     {diffs.loading
                       ? language.t("session.insights.loading")
                       : diffs.error
@@ -191,18 +282,71 @@ export function DialogSessionInsights(props: { sessionID: string }) {
                 </div>
               }
             >
-              <div class="flex flex-col gap-2 max-h-[50vh] overflow-y-auto">
+              <div
+                style={{
+                  display: "flex",
+                  "flex-direction": "column",
+                  gap: "8px",
+                  "max-height": "50vh",
+                  "overflow-y": "auto",
+                }}
+              >
                 <For each={diffs()}>
                   {(diff) => (
-                    <div class="flex flex-col gap-1">
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="text-12-medium text-text-strong truncate">{diff.file}</span>
-                        <span class="text-12-regular text-text-weak">
+                    <div
+                      style={{
+                        overflow: "hidden",
+                        border: `1px solid ${divider}`,
+                        "border-radius": "8px",
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          "align-items": "center",
+                          "justify-content": "space-between",
+                          gap: "8px",
+                          padding: "7px 12px",
+                          background: "var(--octo-surface-hover, rgba(0,0,0,0.03))",
+                        }}
+                      >
+                        <span
+                          style={{
+                            "font-size": "12px",
+                            "font-weight": 500,
+                            color: primary,
+                            overflow: "hidden",
+                            "text-overflow": "ellipsis",
+                            "white-space": "nowrap",
+                          }}
+                        >
+                          {diff.file}
+                        </span>
+                        <span
+                          style={{
+                            "font-size": "11px",
+                            color: secondary,
+                            "font-variant-numeric": "tabular-nums",
+                            "flex-shrink": 0,
+                          }}
+                        >
                           +{diff.additions} / -{diff.deletions}
                         </span>
                       </div>
                       <Show when={diff.patch}>
-                        <pre class="text-11-regular text-text-weak overflow-x-auto rounded bg-black/5 p-2">{diff.patch}</pre>
+                        <pre
+                          style={{
+                            margin: "0",
+                            padding: "10px 12px",
+                            "font-size": "11px",
+                            "line-height": "1.5",
+                            color: secondary,
+                            background: "var(--octo-surface-page, #fff)",
+                            "overflow-x": "auto",
+                          }}
+                        >
+                          {diff.patch}
+                        </pre>
                       </Show>
                     </div>
                   )}
@@ -212,8 +356,22 @@ export function DialogSessionInsights(props: { sessionID: string }) {
           </Match>
         </Switch>
 
-        <div class="flex items-center justify-end gap-2 pt-2">
-          <Button variant="ghost" size="small" disabled={!!state.exporting} onClick={() => void exportLog("markdown")}>
+        <div
+          style={{
+            display: "flex",
+            "align-items": "center",
+            "justify-content": "flex-end",
+            gap: "4px",
+            "border-top": `1px solid ${divider}`,
+            "padding-top": "8px",
+          }}
+        >
+          <Button
+            variant="ghost"
+            size="small"
+            disabled={!!state.exporting}
+            onClick={() => void exportLog("markdown")}
+          >
             {language.t("session.insights.export.markdown")}
           </Button>
           <Button variant="ghost" size="small" disabled={!!state.exporting} onClick={() => void exportLog("zip")}>

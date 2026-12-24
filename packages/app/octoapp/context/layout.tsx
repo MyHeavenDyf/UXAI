@@ -18,6 +18,7 @@ const DEFAULT_SIDEBAR_WIDTH = 344
 const DEFAULT_FILE_TREE_WIDTH = 200
 const DEFAULT_SESSION_WIDTH = 600
 const DEFAULT_TERMINAL_HEIGHT = 280
+const DEFAULT_TERMINAL_WIDTH = 400
 export type AvatarColorKey = (typeof AVATAR_COLOR_KEYS)[number]
 
 export function getAvatarColors(key?: string) {
@@ -254,6 +255,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         },
         terminal: {
           height: DEFAULT_TERMINAL_HEIGHT,
+          width: DEFAULT_TERMINAL_WIDTH,
           opened: false,
         },
         review: {
@@ -691,8 +693,12 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       },
       terminal: {
         height: createMemo(() => store.terminal.height),
+        width: createMemo(() => store.terminal.width ?? DEFAULT_TERMINAL_WIDTH),
         resize(height: number) {
           setStore("terminal", "height", height)
+        },
+        resizeWidth(width: number) {
+          setStore("terminal", "width", width)
         },
       },
       review: {
@@ -826,7 +832,11 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         function setTerminalOpened(next: boolean) {
           const current = store.terminal
           if (!current) {
-            setStore("terminal", { height: DEFAULT_TERMINAL_HEIGHT, opened: next })
+            setStore("terminal", {
+              height: DEFAULT_TERMINAL_HEIGHT,
+              width: DEFAULT_TERMINAL_WIDTH,
+              opened: next,
+            })
             return
           }
 

@@ -253,7 +253,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   }
 
   const openTerminal = () => {
-    if (terminal.all().length > 0) terminal.new()
+    terminal.new()
     view().terminal.open()
   }
 

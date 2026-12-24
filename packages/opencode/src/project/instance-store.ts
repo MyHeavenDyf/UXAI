@@ -103,7 +103,7 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
     })
 
     const load = (input: LoadInput): Effect.Effect<InstanceContext> => {
-      log.info("load:input", { directory: input.directory, hasProject: !!input.project, hasWorktree: !!input.worktree })
+      log.debug("load:input", { directory: input.directory, hasProject: !!input.project, hasWorktree: !!input.worktree })
       let directory: string
       try {
         directory = AppFileSystem.resolve(input.directory)
@@ -111,12 +111,12 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
         log.error("load:resolve-failed", { input: input.directory, error: e })
         throw e
       }
-      log.info("load:resolved", { input: input.directory, resolved: directory })
+      log.debug("load:resolved", { input: input.directory, resolved: directory })
       return Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const existing = cache.get(directory)
           if (existing) {
-            log.info("load:cache-hit", { directory })
+            log.debug("load:cache-hit", { directory })
             return yield* restore(Deferred.await(existing.deferred))
           }
 

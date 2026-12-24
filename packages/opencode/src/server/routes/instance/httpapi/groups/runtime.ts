@@ -9,6 +9,7 @@ export const RuntimePaths = {
   status: "/experimental/runtime/status",
   sessions: "/experimental/runtime/sessions",
   workspaces: "/experimental/runtime/workspaces",
+  warm: "/experimental/runtime/warm",
   goals: "/experimental/runtime/goals",
   messages: "/experimental/runtime/session/:sessionID/messages",
   usage: "/experimental/runtime/session/:sessionID/usage",
@@ -94,6 +95,20 @@ export const RuntimeApi = HttpApi.make("runtime").add(
         success: described(
           Schema.Struct({ directories: Schema.Array(Schema.String) }),
           "Workspace directories that own mapped DSH sessions",
+        ),
+      }),
+      HttpApiEndpoint.post("warm", RuntimePaths.warm, {
+        payload: Schema.Struct({
+          provider: Schema.optional(Schema.String),
+          model: Schema.optional(Schema.String),
+        }),
+        success: described(
+          Schema.Struct({
+            started: Schema.Boolean,
+            pid: Schema.optional(Schema.Number),
+            reason: Schema.optional(Schema.String),
+          }),
+          "DSH runtime pre-start result",
         ),
       }),
       HttpApiEndpoint.get("goals", RuntimePaths.goals, {

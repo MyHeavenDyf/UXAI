@@ -143,8 +143,9 @@ export function SortableTerminalTab(props: { terminal: LocalPTY; onClose?: () =>
             />
           }
         >
-          <span onDblClick={edit} classList={{ invisible: store.editing }}>
-            {label()}
+          <span class="flex items-center gap-1.5" onDblClick={edit} classList={{ invisible: store.editing }}>
+            <Icon name="terminal" class="size-4 shrink-0" />
+            <span>{label()}</span>
           </span>
         </Tabs.Trigger>
         <Show when={store.editing}>

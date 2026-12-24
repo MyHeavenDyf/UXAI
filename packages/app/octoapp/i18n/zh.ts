@@ -672,6 +672,12 @@ export const dict = {
   "terminal.title": "终端",
   "terminal.title.numbered": "终端 {{number}}",
   "terminal.close": "关闭终端",
+  "terminal.guide.description": "在会话工作区运行命令",
+  "terminal.shell": "选择 Shell",
+  "terminal.shell.loading": "正在读取 Shell…",
+  "terminal.shell.empty": "没有可用的 Shell",
+  "terminal.shell.error": "无法读取 Shell：{{reason}}",
+  "terminal.shell.retry": "重试",
   "terminal.connectionLost.title": "连接已丢失",
   "terminal.connectionLost.description": "终端连接已中断。这可能发生在服务器重启时。",
 

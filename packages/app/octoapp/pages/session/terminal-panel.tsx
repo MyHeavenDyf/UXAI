@@ -1,10 +1,12 @@
-import { For, Show, createEffect, createMemo, on, onCleanup, onMount } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { Tabs } from "@opencode-ai/ui/tabs"
 import { ResizeHandle } from "@opencode-ai/ui/resize-handle"
 import { IconButton } from "@opencode-ai/ui/icon-button"
+import { Icon } from "@opencode-ai/ui/icon"
 import { TooltipKeybind } from "@opencode-ai/ui/tooltip"
+import { Popover } from "@opencode-ai/ui/popover"
 import { DragDropProvider, DragDropSensors, DragOverlay, SortableProvider, closestCenter } from "@thisbeyond/solid-dnd"
 import type { DragEvent } from "@thisbeyond/solid-dnd"
 import { ConstrainDragYAxis, getDraggableId } from "@/utils/solid-dnd"
@@ -21,6 +23,165 @@ import { createSizing, focusTerminalById } from "@/pages/session/helpers"
 import { getTerminalHandoff, setTerminalHandoff } from "@/pages/session/handoff"
 import { useSessionLayout } from "@/pages/session/session-layout"
 
+const SHELL_STORAGE_KEY = "octo.terminal.shell"
+type ShellItem = { path: string; name: string; acceptable: boolean }
+
+function readStoredShell() {
+  if (typeof localStorage !== "object") return undefined
+  return localStorage.getItem(SHELL_STORAGE_KEY) ?? undefined
+}
+
+function TerminalGuide(props: {
+  shells: ShellItem[] | undefined
+  shell: string | undefined
+  loading: boolean
+  error: string | undefined
+  onLoadShells: () => void
+  onSelectShell: (path: string) => void
+  onLaunch: () => void
+  t: (key: string, params?: Record<string, string | number>) => string
+  shortcut: string | undefined
+}) {
+  const [open, setOpen] = createSignal(false)
+  return (
+    <div
+      class="relative flex w-full items-center gap-3 rounded-[12px] p-4"
+      style={{
+        border: "1px solid var(--octo-border-divider, rgba(0,0,0,0.10))",
+        background: "var(--octo-surface-page, #fff)",
+      }}
+    >
+      <button
+        type="button"
+        class="absolute inset-0 rounded-[12px] cursor-pointer"
+        aria-label={`${props.t("command.terminal.new")} ${props.t("terminal.guide.description")}`}
+        onClick={props.onLaunch}
+      />
+      <span
+        class="relative flex size-7 shrink-0 items-center justify-center pointer-events-none"
+        style={{ color: "var(--octo-text-secondary, #666)" }}
+      >
+        <Icon name="terminal" class="size-5" />
+      </span>
+      <div class="relative flex min-w-0 flex-1 flex-col gap-[3px] pointer-events-none">
+        <div class="flex min-w-0 items-center gap-1">
+          <span
+            class="truncate"
+            style={{ "font-size": "14px", "line-height": "1.4", color: "var(--octo-text-primary, #191919)" }}
+          >
+            {props.t("command.terminal.new")}
+          </span>
+          <div class="pointer-events-auto">
+            <Popover
+              open={open()}
+              onOpenChange={(next) => {
+                setOpen(next)
+                if (next) props.onLoadShells()
+              }}
+              triggerAs="button"
+              triggerProps={{
+                type: "button",
+                "aria-label": props.t("terminal.shell"),
+                "aria-haspopup": "menu",
+                class:
+                  "flex size-5 items-center justify-center rounded-[4px] cursor-pointer hover:bg-[var(--octo-surface-hover,rgba(0,0,0,0.05))]",
+                style: { color: "var(--octo-text-tertiary, #9a9a9a)", background: "transparent", border: "none", padding: "0" },
+              }}
+              trigger={<Icon name="chevron-down" class="size-3.5" />}
+              placement="bottom-start"
+              gutter={4}
+              class="[&_[data-slot=popover-body]]:p-0"
+            >
+              <div
+                role="menu"
+                class="flex min-w-[200px] max-w-[280px] flex-col gap-0.5 p-1"
+                style={{
+                  background: "var(--octo-surface-page, #fff)",
+                  border: "1px solid var(--octo-border-divider, rgba(0,0,0,0.10))",
+                  "border-radius": "8px",
+                  "box-shadow": "0 8px 24px rgba(0,0,0,0.12)",
+                }}
+              >
+                <Show when={props.loading}>
+                  <div class="px-2 py-1.5" style={{ "font-size": "12px", color: "var(--octo-text-tertiary, #9a9a9a)" }}>
+                    {props.t("terminal.shell.loading")}
+                  </div>
+                </Show>
+                <Show when={!props.loading && props.error !== undefined}>
+                  <div class="px-2 py-1.5" style={{ "font-size": "12px", color: "var(--octo-danger, #d93025)" }}>
+                    {props.t("terminal.shell.error", { reason: props.error ?? "" })}
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="rounded-md px-2 py-1 text-left hover:bg-[var(--octo-surface-hover,rgba(0,0,0,0.05))] cursor-pointer"
+                    style={{ "font-size": "12px", background: "transparent", border: "none" }}
+                    onClick={props.onLoadShells}
+                  >
+                    {props.t("terminal.shell.retry")}
+                  </button>
+                </Show>
+                <Show when={!props.loading && props.error === undefined}>
+                  <Show
+                    when={(props.shells?.length ?? 0) > 0}
+                    fallback={
+                      <div
+                        class="px-2 py-1.5"
+                        style={{ "font-size": "12px", color: "var(--octo-text-tertiary, #9a9a9a)" }}
+                      >
+                        {props.t("terminal.shell.empty")}
+                      </div>
+                    }
+                  >
+                    <For each={props.shells}>
+                      {(item) => (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          class="flex items-center justify-between gap-2 rounded-md px-2 py-1 text-left hover:bg-[var(--octo-surface-hover,rgba(0,0,0,0.05))] cursor-pointer"
+                          style={{
+                            "font-size": "12px",
+                            color: "var(--octo-text-primary, #191919)",
+                            background: "transparent",
+                            border: "none",
+                          }}
+                          onClick={() => {
+                            setOpen(false)
+                            props.onSelectShell(item.path)
+                          }}
+                        >
+                          <span class="truncate">{item.name}</span>
+                          <Show when={props.shell === item.path}>
+                            <Icon name="check" class="size-3.5 shrink-0" />
+                          </Show>
+                        </button>
+                      )}
+                    </For>
+                  </Show>
+                </Show>
+              </div>
+            </Popover>
+          </div>
+        </div>
+        <span
+          class="truncate"
+          style={{ "font-size": "11px", "line-height": "1.4", color: "var(--octo-text-tertiary, #9a9a9a)" }}
+        >
+          {props.t("terminal.guide.description")}
+        </span>
+      </div>
+      <Show when={props.shortcut}>
+        <span
+          class="relative shrink-0 pointer-events-none"
+          style={{ "font-size": "11px", color: "var(--octo-text-tertiary, #9a9a9a)" }}
+        >
+          {props.shortcut}
+        </span>
+      </Show>
+    </div>
+  )
+}
+
 export function TerminalPanel() {
   const delays = [120, 240]
   const layout = useLayout()
@@ -34,52 +195,55 @@ export function TerminalPanel() {
 
   const opened = createMemo(() => view().terminal.opened())
   const size = createSizing()
-  const height = createMemo(() => layout.terminal.height())
+  const width = createMemo(() => layout.terminal.width())
   const close = () => view().terminal.close()
   let root: HTMLDivElement | undefined
 
   const [store, setStore] = createStore({
-    autoCreated: false,
     activeDraggable: undefined as string | undefined,
     recovered: {} as Record<string, boolean>,
-    view: typeof window === "undefined" ? 1000 : (window.visualViewport?.height ?? window.innerHeight),
+    viewportWidth: typeof window === "undefined" ? 1280 : window.innerWidth,
   })
 
-  const max = () => store.view * 0.6
-  const pane = () => Math.min(height(), max())
+  const max = () => store.viewportWidth * 0.7
+  const paneWidth = () => Math.min(width(), store.viewportWidth)
+  const shortcut = createMemo(() => command.keybind("terminal.new"))
+
+  const [shell, setShell] = createSignal<string | undefined>(readStoredShell())
+  const [shellList, setShellList] = createSignal<ShellItem[]>()
+  const [shellLoading, setShellLoading] = createSignal(false)
+  const [shellError, setShellError] = createSignal<string>()
+
+  const loadShells = async () => {
+    setShellLoading(true)
+    setShellError(undefined)
+    try {
+      const result = await sdk.client.pty.shells()
+      setShellList(result.data ?? [])
+    } catch (error) {
+      setShellError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setShellLoading(false)
+    }
+  }
+
+  const launchShell = (path?: string) => {
+    terminal.new(path)
+  }
+
+  const selectShell = (path: string) => {
+    setShell(path)
+    if (typeof localStorage === "object") localStorage.setItem(SHELL_STORAGE_KEY, path)
+    launchShell(path)
+  }
 
   onMount(() => {
     if (typeof window === "undefined") return
 
-    const sync = () => setStore("view", window.visualViewport?.height ?? window.innerHeight)
-    const port = window.visualViewport
-
+    const sync = () => setStore("viewportWidth", window.innerWidth)
     sync()
     makeEventListener(window, "resize", sync)
-    if (port) makeEventListener(port, "resize", sync)
   })
-
-  createEffect(() => {
-    if (!opened()) {
-      setStore("autoCreated", false)
-      return
-    }
-
-    if (!terminal.ready() || terminal.all().length !== 0 || store.autoCreated) return
-    terminal.new()
-    setStore("autoCreated", true)
-  })
-
-  createEffect(
-    on(
-      () => terminal.all().length,
-      (count, prevCount) => {
-        if (prevCount === undefined || prevCount <= 0 || count !== 0) return
-        if (!opened()) return
-        close()
-      },
-    ),
-  )
 
   const focus = (id: string) => {
     focusTerminalById(id)
@@ -194,6 +358,34 @@ export function TerminalPanel() {
     })
   }
 
+  const sidebarStyle = () => ({
+    width: opened() ? `${paneWidth()}px` : "0px",
+    background: "var(--octo-surface-page, #fff)",
+    "border-left": opened() ? "1px solid var(--octo-border-divider, rgba(0,0,0,0.10))" : "none",
+    "box-shadow": opened() ? "-8px 0 24px rgba(0,0,0,0.06)" : "none",
+  })
+
+  const header = () => (
+    <div
+      class="flex h-10 shrink-0 items-center justify-between gap-1 border-b px-2"
+      style={{ "border-color": "var(--octo-border-divider, rgba(0,0,0,0.08))" }}
+    >
+      <div class="flex min-w-0 items-center gap-1">
+        <Icon name="terminal" class="size-4 shrink-0" style={{ color: "var(--octo-text-secondary, #666)" }} />
+        <span class="truncate" style={{ "font-size": "12px", "font-weight": 600, color: "var(--octo-text-primary, #191919)" }}>
+          {language.t("terminal.title")}
+        </span>
+      </div>
+      <IconButton
+        icon="close"
+        variant="ghost"
+        size="small"
+        onClick={close}
+        aria-label={language.t("terminal.close")}
+      />
+    </div>
+  )
+
   return (
     <div
       ref={root}
@@ -202,77 +394,96 @@ export function TerminalPanel() {
       aria-label={language.t("terminal.title")}
       aria-hidden={!opened()}
       inert={!opened()}
-      class="relative w-full shrink-0 overflow-hidden bg-background-stronger"
-      classList={{
-        "border-t border-border-weak-base": opened(),
-        "transition-[height] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[height] motion-reduce:transition-none":
-          !size.active(),
+      class="fixed top-[48px] right-0 bottom-0 z-40 flex min-h-0 flex-col overflow-hidden"
+      style={{
+        ...sidebarStyle(),
+        transition: size.active() ? "none" : "width 160ms cubic-bezier(0.4, 0, 0.2, 1)",
       }}
-      style={{ height: opened() ? `${pane()}px` : "0px" }}
     >
-      <div
-        class="absolute inset-x-0 top-0 flex flex-col"
-        classList={{
-          "pointer-events-none": !opened(),
-        }}
-        style={{ height: `${pane()}px` }}
-      >
-        <div class="hidden md:block" onPointerDown={() => size.start()}>
+      <Show when={opened()}>
+        <div class="hidden md:block absolute left-0 top-0 bottom-0 z-10" onPointerDown={() => size.start()}>
           <ResizeHandle
-            direction="vertical"
-            size={pane()}
-            min={100}
+            direction="horizontal"
+            size={paneWidth()}
+            min={300}
             max={max()}
             collapseThreshold={50}
             onResize={(next) => {
               size.touch()
-              layout.terminal.resize(next)
+              layout.terminal.resizeWidth(next)
             }}
             onCollapse={close}
           />
         </div>
+
         <Show
           when={terminal.ready()}
           fallback={
-            <div class="flex flex-col h-full pointer-events-none">
-              <div class="h-10 flex items-center gap-2 px-2 border-b border-border-weaker-base bg-background-stronger overflow-hidden">
+            <div class="flex h-full flex-col">
+              {header()}
+              <div class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
                 <For each={handoff()}>
                   {(title) => (
-                    <div class="px-2 py-1 rounded-md bg-surface-base text-14-regular text-text-weak truncate max-w-40">
+                    <div
+                      class="max-w-40 truncate rounded-md px-2 py-1"
+                      style={{ background: "var(--octo-surface-hover, rgba(0,0,0,0.04))" }}
+                    >
                       {title}
                     </div>
                   )}
                 </For>
-                <div class="flex-1" />
-                <div class="text-text-weak pr-2">
-                  {language.t("common.loading")}
-                  {language.t("common.loading.ellipsis")}
+                <div style={{ "font-size": "12px", color: "var(--octo-text-tertiary, #9a9a9a)" }}>
+                  {language.t("terminal.loading")}
                 </div>
               </div>
-              <div class="flex-1 flex items-center justify-center text-text-weak">{language.t("terminal.loading")}</div>
             </div>
           }
         >
-          <DragDropProvider
-            onDragStart={handleTerminalDragStart}
-            onDragEnd={handleTerminalDragEnd}
-            onDragOver={handleTerminalDragOver}
-            collisionDetector={closestCenter}
+          <Show
+            when={all().length > 0}
+            fallback={
+              <div class="flex h-full flex-col">
+                {header()}
+                <div class="flex flex-1 items-center justify-center p-4">
+                  <TerminalGuide
+                    shells={shellList()}
+                    shell={shell()}
+                    loading={shellLoading()}
+                    error={shellError()}
+                    onLoadShells={() => void loadShells()}
+                    onSelectShell={selectShell}
+                    onLaunch={() => launchShell(shell())}
+                    t={language.t}
+                    shortcut={shortcut()}
+                  />
+                </div>
+              </div>
+            }
           >
-            <DragDropSensors />
-            <ConstrainDragYAxis />
-            <div class="flex flex-col h-full">
+            <DragDropProvider
+              onDragStart={handleTerminalDragStart}
+              onDragEnd={handleTerminalDragEnd}
+              onDragOver={handleTerminalDragOver}
+              collisionDetector={closestCenter}
+            >
+              <DragDropSensors />
+              <ConstrainDragYAxis />
               <Tabs
                 variant="alt"
                 value={terminal.active()}
                 onChange={(id) => terminal.open(id)}
-                class="!h-auto !flex-none"
+                class="flex h-full min-h-0 flex-col !h-full !flex-none"
               >
-                <Tabs.List class="h-10 border-b border-border-weaker-base">
-                  <SortableProvider ids={ids()}>
-                    <For each={all()}>{(pty) => <SortableTerminalTab terminal={pty} onClose={close} />}</For>
-                  </SortableProvider>
-                  <div class="h-full flex items-center justify-center">
+                <div
+                  class="flex h-10 shrink-0 items-center gap-1 border-b pl-2 pr-1"
+                  style={{ "border-color": "var(--octo-border-divider, rgba(0,0,0,0.08))" }}
+                >
+                  <Tabs.List class="!h-full flex min-w-0 flex-1 items-center overflow-x-auto !border-b-0">
+                    <SortableProvider ids={ids()}>
+                      <For each={all()}>{(pty) => <SortableTerminalTab terminal={pty} />}</For>
+                    </SortableProvider>
+                  </Tabs.List>
+                  <div class="flex h-full shrink-0 items-center">
                     <TooltipKeybind
                       title={language.t("command.terminal.new")}
                       keybind={command.keybind("terminal.new")}
@@ -282,56 +493,66 @@ export function TerminalPanel() {
                         icon="plus-small"
                         variant="ghost"
                         iconSize="large"
-                        onClick={terminal.new}
+                        onClick={() => launchShell(shell())}
                         aria-label={language.t("command.terminal.new")}
                       />
                     </TooltipKeybind>
+                    <IconButton
+                      icon="close"
+                      variant="ghost"
+                      size="small"
+                      onClick={close}
+                      aria-label={language.t("terminal.close")}
+                    />
                   </div>
-                </Tabs.List>
-              </Tabs>
-              <div class="flex-1 min-h-0 relative">
-                <Show when={terminal.active()} keyed>
-                  {(id) => {
-                    const ops = terminal.bind()
-                    return (
-                      <Show when={all().find((pty) => pty.id === id)}>
-                        {(pty) => (
-                          <div id={`terminal-wrapper-${id}`} class="absolute inset-0">
-                            <Terminal
-                              pty={pty()}
-                              autoFocus={opened()}
-                              onConnect={() => markTerminalConnected(terminalRecoveryKey(pty()), id, ops.trim)}
-                              onCleanup={ops.update}
-                              onConnectError={() => recoverTerminal(terminalRecoveryKey(pty()), id, ops.clone)}
-                            />
-                          </div>
-                        )}
-                      </Show>
-                    )
-                  }}
-                </Show>
-              </div>
-            </div>
-            <DragOverlay>
-              <Show when={store.activeDraggable} keyed>
-                {(id) => (
-                  <Show when={all().find((pty) => pty.id === id)}>
-                    {(t) => (
-                      <div class="relative p-1 h-10 flex items-center bg-background-stronger text-14-regular">
-                        {terminalTabLabel({
-                          title: t().title,
-                          titleNumber: t().titleNumber,
-                          t: language.t as (key: string, vars?: Record<string, string | number | boolean>) => string,
-                        })}
-                      </div>
-                    )}
+                </div>
+                <div class="relative min-h-0 flex-1">
+                  <Show when={terminal.active()} keyed>
+                    {(id) => {
+                      const ops = terminal.bind()
+                      return (
+                        <Show when={all().find((pty) => pty.id === id)}>
+                          {(pty) => (
+                            <div id={`terminal-wrapper-${id}`} class="absolute inset-0">
+                              <Terminal
+                                pty={pty()}
+                                autoFocus={opened()}
+                                onConnect={() => markTerminalConnected(terminalRecoveryKey(pty()), id, ops.trim)}
+                                onCleanup={ops.update}
+                                onConnectError={() => recoverTerminal(terminalRecoveryKey(pty()), id, ops.clone)}
+                              />
+                            </div>
+                          )}
+                        </Show>
+                      )
+                    }}
                   </Show>
-                )}
-              </Show>
-            </DragOverlay>
-          </DragDropProvider>
+                </div>
+              </Tabs>
+              <DragOverlay>
+                <Show when={store.activeDraggable} keyed>
+                  {(id) => (
+                    <Show when={all().find((pty) => pty.id === id)}>
+                      {(t) => (
+                        <div
+                          class="relative flex h-10 items-center p-1"
+                          style={{ background: "var(--octo-surface-page, #fff)" }}
+                        >
+                          {terminalTabLabel({
+                            title: t().title,
+                            titleNumber: t().titleNumber,
+                            t: language.t as (key: string, vars?: Record<string, string | number | boolean>) => string,
+                          })}
+                        </div>
+                      )}
+                    </Show>
+                  )}
+                </Show>
+              </DragOverlay>
+            </DragDropProvider>
+          </Show>
         </Show>
-      </div>
+      </Show>
     </div>
   )
 }

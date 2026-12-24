@@ -191,7 +191,7 @@ export async function startToolBridge(options: ToolBridgeOptions) {
       // Agent-declared whole-tool denies are enforced by `Permission.disabled`
       // (they hide and block, see `tool/registry.ts`); the remaining rules are
       // evaluated per call through `ctx.ask`.
-      const tools = (yield* registry.tools({ agent, providerID, modelID })).filter(
+      const tools = (yield* registry.tools({ agent, providerID, modelID, only: allow })).filter(
         (tool) => !Permission.disabled([tool.id], agent.permission).has(tool.id),
       )
       return { agent, tools }
@@ -211,7 +211,7 @@ export async function startToolBridge(options: ToolBridgeOptions) {
             const registry = yield* ToolRegistry.Service
             const seen = new Map<string, { id: string; description?: unknown; parameters: unknown }>()
             for (const agent of yield* agents.list()) {
-              const visible = (yield* registry.tools({ agent, providerID, modelID })).filter(
+              const visible = (yield* registry.tools({ agent, providerID, modelID, only: allow })).filter(
                 (tool) => !Permission.disabled([tool.id], agent.permission).has(tool.id),
               )
               for (const tool of visible) if (!seen.has(tool.id)) seen.set(tool.id, tool)

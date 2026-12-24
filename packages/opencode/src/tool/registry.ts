@@ -42,7 +42,6 @@ import { Provider } from "@/provider/provider"
 import { ProviderID, type ModelID } from "../provider/schema"
 import { WebSearchTool } from "./websearch"
 import { Flag } from "@opencode-ai/core/flag/flag"
-import * as Log from "@opencode-ai/core/util/log"
 import { LspTool } from "./lsp"
 import * as Truncate from "./truncate"
 import { ApplyPatchTool } from "./apply_patch"
@@ -67,7 +66,6 @@ import { Schedule } from "@/schedule/schedule"
 import { Skill } from "../skill"
 import { Permission } from "@/permission"
 
-const log = Log.create({ service: "tool.registry" })
 const builtinToolNamespaces = new Set(["jimeng_image_generate", "internel_image_generate", "load_components_docs"])
 
 type TaskDef = Tool.InferDef<typeof TaskTool>
@@ -84,7 +82,13 @@ export interface Interface {
   readonly ids: () => Effect.Effect<string[]>
   readonly all: () => Effect.Effect<Tool.Def[]>
   readonly named: () => Effect.Effect<{ task: TaskDef; read: ReadDef }>
-  readonly tools: (model: { providerID: ProviderID; modelID: ModelID; agent: Agent.Info }) => Effect.Effect<(Tool.Def & { origin: "builtin" | "plugin" })[]>
+  readonly tools: (model: {
+    providerID: ProviderID
+    modelID: ModelID
+    agent: Agent.Info
+    /** Restrict resolution to these tool ids (used by the runtime tool bridge). */
+    only?: ReadonlySet<string>
+  }) => Effect.Effect<(Tool.Def & { origin: "builtin" | "plugin" })[]>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ToolRegistry") {}
@@ -347,6 +351,7 @@ export const layer: Layer.Layer<
     const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
       const registered = yield* InstanceState.get(state)
       const filtered = (yield* all()).filter((tool) => {
+        if (input.only !== undefined && !input.only.has(tool.id)) return false
         if (tool.id === WebSearchTool.id) {
           return input.providerID === ProviderID.opencode || Flag.OPENCODE_ENABLE_EXA
         }
@@ -400,7 +405,6 @@ export const layer: Layer.Layer<
       return yield* Effect.forEach(
         filtered,
         Effect.fnUntraced(function* (tool: Tool.Def) {
-          using _ = log.time(tool.id)
           const output = {
             description: tool.description,
             parameters: tool.parameters,

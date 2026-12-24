@@ -546,6 +546,11 @@ function hookShutdown() {
 // (a workspace may own more than one when providers differ).
 const maxRuntimes = () => Math.max(1, Number(Flag.OPENCODE_RUNTIME_MAX_WORKSPACES ?? 4))
 const idleReclaimMs = () => Math.max(0, Number(Flag.OPENCODE_RUNTIME_IDLE_MS ?? 10 * 60_000))
+const parseStartupWaitMs = (raw: string | undefined) => {
+  if (raw === undefined || raw.trim() === "") return undefined
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined
+}
 
 const entriesForDirectory = (directory: string) => {
   const resolved = path.resolve(directory)
@@ -838,6 +843,24 @@ export async function getRuntime(
   return (await startRuntime(resolved, fallback, options)).runtime
 }
 
+/**
+ * Best-effort pre-start of the runtime a workspace's first prompt would use.
+ * The caller (the UI) fires and forgets; an operator stop is respected because
+ * this is not an explicit start.
+ */
+export async function warmRuntime(
+  directory: string,
+  route?: { provider: string; model: string },
+): Promise<{ started: boolean; pid?: number; reason?: string }> {
+  if (!runtimeEnabled()) return { started: false, reason: "runtime disabled" }
+  try {
+    const runtime = await getRuntime(directory, route)
+    return { started: true, ...(runtime.pid === undefined ? {} : { pid: runtime.pid }) }
+  } catch (error) {
+    return { started: false, reason: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 /** Start (or reuse) the runtime for one exact workspace route. */
 async function startRuntime(
   directory: string,
@@ -888,6 +911,7 @@ async function startRuntime(
       // M10-B-2: 0.3 moved several rows into the bundles and changed their shapes, so
       // the profile is written for the DSH version this runtime actually launches.
       const dshVersion = await readDshVersion(dshBin)
+      const startupWaitMs = parseStartupWaitMs(Flag.OPENCODE_RUNTIME_STARTUP_WAIT_MS)
       const provider = route.provider
       const model = route.model
 
@@ -902,6 +926,7 @@ async function startRuntime(
           dshHome,
           profile,
           dshVersion,
+          ...(startupWaitMs === undefined ? {} : { startupWaitMs }),
           ...(delegable.length === 0
             ? {}
             : { agentPresets: { default: delegable[0]!.name, allowed: delegable.map((agent) => agent.name) } }),

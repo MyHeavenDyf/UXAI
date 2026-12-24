@@ -71,6 +71,8 @@ describe("runtime profile materialization", () => {
     expect(patch).toContain("thresholdRatio: 0.85")
     expect(patch).toContain("retainRatio: 0.25")
     expect(patch).toContain("headroomTokens: 16000")
+    // 0.2 has no sdk-app startupWaitMs row to cap.
+    expect(patch).not.toContain("- id: sdk-jsonrpc-server")
 
     const linked = path.join(result.profileDir, "node_modules", "@octo-agent-ai", "dsh-runtime-plugin")
     expect((await stat(linked)).isDirectory()).toBe(true)
@@ -133,6 +135,28 @@ describe("runtime profile materialization", () => {
     expect(patch).toContain("- id: tool-subagent")
     expect(patch).toContain('      - "octo_make"')
     expect(patch).not.toContain('default: "octo_make"')
+    // Cold start: replace sdk-app's 5000ms MCP wait without dropping the
+    // environment-driven maxTokensAsSuccess setting in the same config.
+    expect(patch).toContain("- id: sdk-jsonrpc-server")
+    expect(patch).toContain("startupWaitMs: 1000")
+    expect(patch).toContain("maxTokensAsSuccess: !!js")
+  })
+
+  test("honors an explicit DSH 0.3 startup wait", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-profile-wait-"))
+    created.push(root)
+    const pluginDir = path.join(root, "fake-plugin")
+    await Bun.write(path.join(pluginDir, "package.json"), JSON.stringify({ name: "x" }))
+
+    const result = await ensureProfile({
+      dshHome: path.join(root, "dsh-home"),
+      profile: "octo",
+      dshVersion: "0.3.0-rc.2",
+      startupWaitMs: 0,
+      plugins: [{ name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir }],
+    })
+
+    expect(result.patch).toContain("startupWaitMs: 0")
   })
 
   test("mounts the M10-C-1 composition plugins on both DSH versions", async () => {
