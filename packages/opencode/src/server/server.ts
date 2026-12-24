@@ -19,6 +19,7 @@ import { ControlPlaneRoutes } from "./routes/control"
 import { UIRoutes } from "./routes/ui"
 import { GlobalRoutes } from "./routes/global"
 import { StudioGlobalRoutes } from "./routes/studio-global"
+import { SidebarMigrationService } from "@/sidebar/migration-service"
 import { WorkspaceRouterMiddleware } from "./workspace"
 import { InstanceMiddleware } from "./routes/instance/middleware"
 import { WorkspaceRoutes } from "./routes/control/workspace"
@@ -197,6 +198,9 @@ export async function listen(opts: ListenOptions): Promise<Listener> {
   const next = new URL(inner.url)
   url = next
   ArtifactSender.wake()
+  // Sidebar indexing is independent of instance bootstrap and must not block
+  // serving. Requests read the migration status while this runs.
+  void SidebarMigrationService.start()
 
   const mdns =
     opts.mdns && inner.port && opts.hostname !== "127.0.0.1" && opts.hostname !== "localhost" && opts.hostname !== "::1"

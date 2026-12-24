@@ -4,7 +4,9 @@ import { useNavigate, useSearchParams } from "@solidjs/router"
 import { useSpring } from "@opencode-ai/ui/motion-spring"
 import { PromptInput } from "@/components/prompt-input"
 import { useLanguage } from "@/context/language"
+import { useGlobalSidebar } from "@/context/global-sidebar"
 import { usePrompt } from "@/context/prompt"
+import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { getSessionHandoff, setSessionHandoff } from "@/pages/session/handoff"
 import { useSessionKey } from "@/pages/session/session-layout"
@@ -54,6 +56,20 @@ export function SessionComposerRegion(props: {
   const route = useSessionKey()
   const [searchParams, setSearchParams] = useSearchParams<{ hint?: string }>()
   const sync = useSync()
+  const sdk = useSDK()
+  const sidebar = useGlobalSidebar()
+
+  const permissionContext = createMemo(() => {
+    const request = props.state.permissionRequest()
+    const target = request ? sync.data.session.find((item) => item.id === request.sessionID) : undefined
+    const project = sidebar.projectByPath(sdk.directory)
+    const projectLabel = project
+      ? project.kind === "default"
+        ? (project.displayName ?? "默认工作区")
+        : (project.displayName ?? project.path.split(/[\\/]/).filter(Boolean).at(-1) ?? project.id)
+      : sdk.directory
+    return { task: target?.title ?? info()?.title, project: projectLabel, directory: sdk.directory }
+  })
 
   const handoffPrompt = createMemo(() => getSessionHandoff(route.sessionKey())?.prompt)
   const info = createMemo(() => (route.params.id ? sync.session.get(route.params.id) : undefined))
@@ -157,6 +173,7 @@ export function SessionComposerRegion(props: {
               <SessionPermissionDock
                 request={request}
                 responding={props.state.permissionResponding()}
+                context={permissionContext()}
                 onDecide={(response) => {
                   props.state.decide(response)
                 }}

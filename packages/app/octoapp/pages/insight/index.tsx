@@ -5,6 +5,7 @@ import { DataProvider } from "@opencode-ai/ui/context/data"
 import { unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { createAutoScroll } from "@opencode-ai/ui/hooks"
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -14,15 +15,20 @@ import {
   onCleanup,
   onMount,
   Show,
+  type JSX,
 } from "solid-js"
 import { createStore, produce } from "solid-js/store"
-import { useNavigate, useParams } from "@solidjs/router"
+import { Dynamic } from "solid-js/web"
+import { useNavigate, useParams, useSearchParams } from "@solidjs/router"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { useGlobalSidebar } from "@/context/global-sidebar"
 import { getMappingStore } from "@/hooks/use-session-groups"
 import { useGlobalSync } from "@/context/global-sync"
 import { useLayout } from "@/context/layout"
+import { useServer } from "@/context/server"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { useProjectDir } from "@/hooks/use-project-dir"
+import { encodeFilePath } from "@/context/file/path"
 import { SDKProvider, useSDK } from "@/context/sdk"
 import { SyncProvider, useSync } from "@/context/sync"
 import { INSIGHT_AGENT } from "@/constants/agent"
@@ -51,8 +57,8 @@ import { useUploadRiskGate } from "@/components/upload-risk-gate"
 import { AttachmentBar, type Attachment } from "./components/attachment-bar"
 import { InsightNoticeHost, showInsightNotice } from "./components/insight-notice"
 import { ConversationHeader } from "./components/conversation-header"
-import { InsightSidebar, initialSidebarWidth } from "./sidebar"
-import { MakeGroupsProvider, useMakeGroupsContext, consumePendingGroup, clearPendingGroup } from "@/context/make-groups"
+import { InsightSidebar, InsightV2Sidebar, initialSidebarWidth } from "./sidebar"
+import { GlobalMakeGroupsProvider, MakeGroupsProvider, useMakeGroupsContext, consumePendingGroup, clearPendingGroup, setPendingGroup } from "@/context/make-groups"
 import { SidebarFooter } from "./components/sidebar-footer"
 import { ProjectInfo } from "@/components/project-info"
 import { InsightTurn, type OutputCard, type UserAttachment } from "./components/insight-turn"
@@ -66,7 +72,36 @@ import { McpModeBadge } from "./components/mcp-tool-menu"
 import { useProjectSelection } from "@/hooks/use-project-selection"
 import { migrateAssetMentions } from "./utils/product-asset-import"
 import { containsProductAssetPath, prepareAssetReferences } from "./utils/asset-references"
-import { createPromptPersistence } from "./utils/prompt-persistence"
+import {
+  clearConversationIntent,
+  createDraftId,
+  currentConversationIntent,
+} from "@/utils/conversation-intent"
+import {
+  readLastDraftId,
+  readLegacyDraft,
+  readStoredDraft,
+  removeStoredDraft,
+  writeLastDraftId,
+  writeStoredDraft,
+  type StoredDraftAttachment,
+} from "@/utils/draft-storage"
+import {
+  completeDraftSend,
+  enqueueDraftSave,
+  flushDraft,
+  getDraftQueueState,
+  hasActiveDraftWork,
+  markDraftConflict,
+  setDraftQueueState,
+  type DraftSaver,
+  type DraftSnapshot,
+} from "@/utils/draft-queue"
+import { restoreFailedSend } from "@/utils/draft-failed-send"
+import { mapSessionToGroupWithRetry } from "@/utils/session-group-retry"
+import { resolveConversationSendTarget } from "@/utils/conversation-send-target"
+import { createComposerSendGuard } from "@/utils/conversation-send-snapshot"
+import { isLocalOnlyDraft, resolveDraftRestore } from "@/utils/draft-restore"
 import { ResultViewer } from "./components/result-viewer/index"
 import { createTabStore } from "./components/result-viewer/tab-store"
 import { materializeUriCardToOutputs } from "./utils/local-resource"
@@ -106,7 +141,9 @@ import { isPendingUploadPath } from "./utils/worktree-layout"
 import type { InsightFile, InsightFileEntry } from "./utils/insight-file-api"
 import { mimeForName, pathToLocalUrl, fetchInsightContent } from "./utils/insight-file-api"
 import { type FileReference, type MentionSelection, type MentionSkill } from "./components/mention-popover"
-import { ProseMirrorEditor, type InsightEditorRef, type MentionAttrs } from "./components/prosemirror-editor"
+import { ProseMirrorEditor, getDocTextWithMentions, type InsightEditorRef, type MentionAttrs } from "./components/prosemirror-editor"
+import { docJSONFromPlainText } from "@/pages/make/components/prosemirror-editor"
+import { docFromJSON } from "./components/prosemirror-editor/schema"
 import { loadSkillsFromPanel } from "@/utils/skill-config"
 import { lookupDisplayName, type SkillConfig } from "../make/components/skill-config-types"
 import { isContextEstimateForMessage, isContextEstimateForModel, resolveContextEstimateModel, getSessionContextMetrics } from "@/components/session/session-context-metrics"
@@ -146,6 +183,7 @@ function contextCommandErrorMessage(error: unknown) {
  * 内层 InsightContent：所有业务逻辑，可读写 useSync() / useSDK()。
  */
 export default function InsightPage() {
+  const sidebar = useGlobalSidebar()
   // 数据/事件层、建会话、列表三处必须用同一个目录(= 用户所选目录),否则白屏 / 列表空。
   // 关键事实(已核对服务端):event.directory = AppFileSystem.resolve(客户端传入 directory),
   // 与 VCS worktree 无关(instance-store.ts boot:ctx.directory = input.directory);session.list
@@ -166,7 +204,10 @@ export default function InsightPage() {
   return (
     <Show when={projectDir()} keyed>
       {(dir) => (
-        <MakeGroupsProvider namespace="insight">
+        <Dynamic
+          component={sidebar.enabled("insight") ? GlobalMakeGroupsProvider : MakeGroupsProvider}
+          namespace="insight"
+        >
           <SDKProvider directory={() => dir}>
             <SyncProvider>
             {/* 模型选择统一走 useLocal().model(SPEC-INS-010 D2):自带
@@ -188,7 +229,7 @@ export default function InsightPage() {
             </LocalProvider>
           </SyncProvider>
           </SDKProvider>
-        </MakeGroupsProvider>
+        </Dynamic>
       )}
     </Show>
   )
@@ -256,9 +297,28 @@ function InsightCrashFallback(props: { error: unknown }) {
   )
 }
 
+function InsightSidebarSlot(props: {
+  top?: JSX.Element
+  bottom?: JSX.Element
+  onWidthChange?: (width: number) => void
+}) {
+  const sidebar = useGlobalSidebar()
+  return (
+    <Show
+      when={sidebar.enabled("insight")}
+      fallback={<InsightSidebar {...props} />}
+    >
+      <InsightV2Sidebar onWidthChange={props.onWidthChange} />
+    </Show>
+  )
+}
+
 function InsightContent() {
   useSharedSessionImportContext("insight")
+  const sidebar = useGlobalSidebar()
+  const server = useServer()
   const routeParams = useParams<{ id?: string }>()
+  const [searchParams] = useSearchParams<{ draft?: string; groupId?: string; projectId?: string }>()
   const navigate = useNavigate()
   const sdk = useSDK()
   const sync = useSync()
@@ -346,6 +406,13 @@ function InsightContent() {
     if (prevInsightDir === undefined || prevInsightDir === sdk.directory || !routeParams.id) return
     // 记忆弹窗等入口的跨项目跳转:路由上的会话本就属于新目录,放行(凭证一次性消费)
     if (consumePendingSessionJump(sdk.directory, routeParams.id)) return
+    // An explicit new/draft entry is already navigating to its own draft URL.
+    const intent = currentConversationIntent("insight")
+    const explicitEntry =
+      !!intent &&
+      (!intent.directory || intent.directory === sdk.directory) &&
+      (intent.mode === "new" || intent.mode === "draft")
+    if (explicitEntry || searchParams.draft) return
     octoLog("[octo:sync] dir-switched", { from: prevInsightDir, to: sdk.directory, staleSessionID: routeParams.id })
     navigate("/insight", { replace: true })
   })
@@ -672,7 +739,7 @@ function InsightContent() {
 
   async function compactContext(sessionID: string, command: "compact" | "summarize" = "compact") {
     const request = local.model.request()
-    if (sessionID !== params.id || contextCompactionDisabled()) return
+    if (sessionID !== params.id || contextCompactionDisabled()) return false
 
     const finish = beginInsightOperation("context-compact", { sessionId: sessionID, command })
     setContextCommandPending(true)
@@ -688,15 +755,17 @@ function InsightContent() {
       if (info && isSuccessfulCompaction(info)) {
         finish("success")
         showOctoToast({ title: "上下文压缩完成" })
-        return
+        return true
       }
       const error = info?.error ?? result.error
       finish(isMessageAbortedError(error) ? "cancelled" : "failure", { reason: "command-result" })
       showOctoToast({ title: "上下文压缩失败", description: contextCommandErrorMessage(error) ?? "请稍后重试", variant: "error" })
+      return false
     } catch (error) {
       finish(isMessageAbortedError(error) ? "cancelled" : "failure", { reason: "command-request" })
       console.error(`[InsightPage] command /${command} failed`, error)
       showOctoToast({ title: "上下文压缩失败", description: sessionErrorMessage(error, "请稍后重试"), variant: "error" })
+      return false
     } finally {
       setContextCommandPending(false)
     }
@@ -836,42 +905,607 @@ function InsightContent() {
   }, { defer: true }))
 
   const [prompt, setPrompt] = createSignal("")
+  const [attachments, setAttachments] = createSignal<Attachment[]>([])
   type InsightPromptDoc = Exclude<Parameters<InsightEditorRef["replaceDoc"]>[0], undefined>
-  const promptStorageKey = (sessionId: string | undefined) => PROMPT_KEY_PREFIX + (sessionId ?? "__draft__")
-  function loadPromptDoc(sessionId: string | undefined) {
-    const raw = localStorage.getItem(promptStorageKey(sessionId))
-    if (!raw) return undefined
-    try {
-      const parsed = JSON.parse(raw) as { doc?: unknown }
-      if (!parsed.doc || typeof parsed.doc !== "object") return undefined
-      const doc = parsed.doc as { type?: unknown; content?: unknown }
-      if (doc.type !== "doc" || !Array.isArray(doc.content)) return undefined
-      return parsed.doc as InsightPromptDoc
-    } catch {
-      return undefined
+  const [promptDoc, setPromptDoc] = createSignal<InsightPromptDoc | undefined>(undefined)
+
+  // ── Draft controller (shared queue/storage with Make) ───────────────────
+  type InsightDraftTarget = {
+    sessionId?: string
+    draftId: string
+    projectId?: string
+    groupId?: string
+    directory?: string
+    explicit: boolean
+    explicitDraft: boolean
+    intentSeq?: number
+    generation: number
+    editVersion: number
+    loading: boolean
+    blocked: boolean
+    lastDoc?: InsightPromptDoc
+    lastAttachments?: Attachment[]
+  }
+
+  function draftStorageKey(target: { sessionId?: string; draftId: string }) {
+    if (target.sessionId) return PROMPT_KEY_PREFIX + target.sessionId
+    return `${PROMPT_KEY_PREFIX}draft:${target.draftId}`
+  }
+
+  function projectPathById(id: string | undefined) {
+    if (!id) return undefined
+    const boot = sidebar.bootstrap()
+    if (!boot) return undefined
+    return [boot.defaultProject, ...boot.projects].find((project) => project?.id === id)?.path
+  }
+
+  function projectIdByPath(path: string | undefined) {
+    if (!path) return undefined
+    return sidebar.projectByPath(path)?.id
+  }
+
+  function serializeAttachment(a: Attachment): StoredDraftAttachment {
+    return {
+      id: a.id,
+      filename: a.filename,
+      mime: a.mime,
+      size: a.size,
+      status: a.status,
+      path: a.path,
+      previewUrl: a.previewUrl,
     }
   }
-  function savePromptDoc(sessionId: string | undefined, doc: InsightPromptDoc) {
-    localStorage.setItem(promptStorageKey(sessionId), JSON.stringify({ v: 1, doc }))
+
+  function restoreAttachment(a: StoredDraftAttachment): Attachment {
+    return {
+      id: a.id ?? createDraftId(),
+      filename: a.filename,
+      mime: a.mime ?? "application/octet-stream",
+      size: a.size ?? 0,
+      status: "done",
+      path: a.path,
+      previewUrl: a.previewUrl,
+    }
   }
-  const promptPersistence = createPromptPersistence(savePromptDoc)
-  onMount(() => {
-    const flushWhenHidden = () => { if (document.hidden) promptPersistence.flush() }
-    window.addEventListener("pagehide", promptPersistence.flush)
-    document.addEventListener("visibilitychange", flushWhenHidden)
-    onCleanup(() => {
-      window.removeEventListener("pagehide", promptPersistence.flush)
-      document.removeEventListener("visibilitychange", flushWhenHidden)
+
+  function promptText(doc: InsightPromptDoc | undefined) {
+    if (!doc) return ""
+    try {
+      return getDocTextWithMentions(docFromJSON(doc)).replace(/\u200b/g, "")
+    } catch {
+      return ""
+    }
+  }
+
+  function serverAttachmentToOld(a: {
+    id: string
+    filename: string
+    mime?: string
+    size: number | string
+    originalPath?: string
+  }): Attachment {
+    const mime = a.mime ?? "application/octet-stream"
+    const path = a.originalPath
+    return {
+      id: a.id,
+      filename: a.filename,
+      mime,
+      size: Number(a.size),
+      status: "done",
+      path,
+      previewUrl: path && mime.startsWith("image/") ? `file://${encodeFilePath(path)}` : undefined,
+    }
+  }
+
+  let currentTarget: InsightDraftTarget | undefined
+  let draftTargetGeneration = 0
+  let draftTargetKey = ""
+  let draftDisposed = false
+  let applyingRemote = false
+
+  function makeDraftSnapshot(target: InsightDraftTarget, doc: InsightPromptDoc | undefined, atts: Attachment[]): DraftSnapshot {
+    const text = promptText(doc)
+    const stored = atts.filter((a) => a.status === "done").map(serializeAttachment)
+    const key = draftStorageKey(target)
+    const state = getDraftQueueState(key)
+    // Only parse localStorage when the lightweight queue state no longer has
+    // the revision (e.g. it was evicted by the bounded cache).
+    const local = state?.revision === undefined ? readStoredDraft(key) : undefined
+    return {
+      key,
+      scope: "insight",
+      draftId: target.draftId,
+      sessionId: target.sessionId,
+      projectId: target.projectId,
+      groupId: target.groupId,
+      directory: target.directory,
+      // Fall back to the persisted revision after the queue releases the entry,
+      // otherwise a re-edit would send baseRevision=undefined and conflict.
+      revision: state?.revision ?? local?.revision,
+      persisted: state?.persisted ?? (local?.revision !== undefined),
+      content: { text, files: [], doc },
+      previewText: text.slice(0, 200),
+      nonEmpty: text.trim().length > 0 || stored.length > 0,
+      attachments: stored,
+      generation: target.generation,
+      editVersion: target.editVersion,
+      at: Date.now(),
+    }
+  }
+
+  function writeSnapshotLocal(snapshot: DraftSnapshot, pending: boolean) {
+    const state = getDraftQueueState(snapshot.key)
+    writeStoredDraft(snapshot.key, {
+      draftId: snapshot.draftId,
+      sessionId: snapshot.sessionId,
+      projectId: snapshot.projectId,
+      groupId: snapshot.groupId,
+      directory: snapshot.directory,
+      revision: state?.revision ?? snapshot.revision,
+      content: snapshot.content,
+      attachments: snapshot.attachments,
+      pending,
+      editVersion: snapshot.editVersion,
+      at: snapshot.at,
     })
-  })
-  onCleanup(promptPersistence.flush)
-  const [promptDoc, setPromptDoc] = createSignal<InsightPromptDoc | undefined>(loadPromptDoc(params.id))
-  let currentSessionIdForPrompt = params.id
+  }
+
+  async function syncServerAttachments(snapshot: DraftSnapshot, draftId: string) {
+    const local = (snapshot.attachments as StoredDraftAttachment[]).filter((a) => a.status === "done" && a.path)
+    const draft = await sidebar.getDraft(draftId)
+    const server = draft.attachments ?? []
+    const serverPaths = new Set(server.map((a) => a.originalPath).filter(Boolean))
+    for (const attachment of local) {
+      if (!attachment.path || serverPaths.has(attachment.path)) continue
+      await sidebar.addDraftAttachment(draftId, {
+        source: "local",
+        path: attachment.path,
+        filename: attachment.filename,
+        mime: attachment.mime,
+      })
+    }
+    const localPaths = new Set(local.map((a) => a.path))
+    for (const attachment of server) {
+      if (!attachment.originalPath || localPaths.has(attachment.originalPath)) continue
+      await sidebar.removeDraftAttachment(draftId, attachment.id)
+    }
+  }
+
+  const draftSaver: DraftSaver = {
+    save: async (snapshot, state) => {
+      const saved = await sidebar.saveDraft(snapshot.draftId, {
+        scope: "insight",
+        projectId: snapshot.projectId,
+        groupId: snapshot.groupId,
+        sessionId: snapshot.sessionId,
+        content: snapshot.content,
+        previewText: snapshot.previewText,
+        baseRevision: state.revision,
+        nonEmpty: snapshot.nonEmpty,
+      })
+      // The body revision is recorded before attachments sync; an attachment
+      // failure retries only the attachment step.
+      return { id: saved.id, revision: Number(saved.revision) }
+    },
+    syncAttachments: async (snapshot) => {
+      await syncServerAttachments(snapshot, snapshot.draftId)
+    },
+    onConflict: () => {
+      showInsightNotice("error", "草稿已在其他位置更新，当前输入已保留在本地，请复制后刷新重试")
+    },
+    onError: (_snapshot, error) => {
+      const info = (error as { data?: { code?: string } })?.data
+      if (info?.code === "DRAFT_TARGET_INVALID") {
+        showInsightNotice("error", "草稿保存失败：目标项目或分组不可用")
+      }
+    },
+  }
+
+  function applyDraftContent(
+    target: InsightDraftTarget,
+    doc: InsightPromptDoc | undefined,
+    text: string,
+    atts: Attachment[],
+  ) {
+    target.lastDoc = doc
+    target.lastAttachments = atts
+    batch(() => {
+      setPromptDoc(doc)
+      setPrompt(text)
+      setAttachments(atts)
+    })
+    requestAnimationFrame(() => {
+      if (currentTarget !== target) return
+      // Do not overwrite input typed while the deferred restore was pending.
+      if (prompt() !== text || promptDoc() !== doc) return
+      const ref = pmRefWelcome?.isAlive() ? pmRefWelcome : pmRefConv?.isAlive() ? pmRefConv : undefined
+      if (!ref) return
+      applyingRemote = true
+      try {
+        if (doc) ref.replaceDoc(doc)
+        else ref.setContent(text, [])
+      } finally {
+        applyingRemote = false
+      }
+    })
+  }
+
   function handleComposerContentChange(doc: InsightPromptDoc, text: string) {
+    const target = currentTarget
+    if (target && applyingRemote) target.lastDoc = doc
     setPromptDoc(doc)
     setPrompt(text)
-    promptPersistence.schedule(currentSessionIdForPrompt, doc)
   }
+
+  async function loadDraftTarget(target: InsightDraftTarget, retry = false) {
+    const generation = target.generation
+    const alive = () => !draftDisposed && currentTarget === target && generation === target.generation
+    const seedDoc = target.lastDoc
+    const seedAtts = target.lastAttachments
+    let draft: Awaited<ReturnType<typeof sidebar.getDraft>> | undefined
+    let draftLoadFailed = false
+    const isMissing = (error: unknown) =>
+      error instanceof Error && error.message === "Sidebar draft response is empty"
+    const load = async (id: string) => {
+      try {
+        return await sidebar.getDraft(id)
+      } catch (error) {
+        if (!isMissing(error)) draftLoadFailed = true
+        return undefined
+      }
+    }
+    // A draft that only exists in localStorage has never been saved to the
+    // server. Reading it would always 400/404 and is pure console noise; go
+    // straight to the local restore/save path instead.
+    const localOnly = isLocalOnlyDraft(readStoredDraft(draftStorageKey(target)), target.draftId)
+    if (!localOnly && target.explicitDraft && target.draftId) {
+      draft = await load(target.draftId)
+      if (!draft && !draftLoadFailed && target.sessionId) {
+        try {
+          const list = await sidebar.listDrafts({ scope: "insight", sessionId: target.sessionId, includeEmpty: true, limit: 1 })
+          if (list?.items[0]) draft = await load(list.items[0].id)
+        } catch (error) {
+          if (!isMissing(error)) draftLoadFailed = true
+        }
+      }
+    } else if (!localOnly && target.sessionId) {
+      try {
+        const list = await sidebar.listDrafts({ scope: "insight", sessionId: target.sessionId, includeEmpty: true, limit: 1 })
+        if (list?.items[0]) draft = await load(list.items[0].id)
+      } catch (error) {
+        if (!isMissing(error)) draftLoadFailed = true
+      }
+    }
+    if (!alive()) return
+
+    if (!draft && draftLoadFailed) {
+      // Server failure is not "no draft": keep local content and avoid
+      // auto-saving over the server copy.
+      target.loading = false
+      target.blocked = false
+      const key = draftStorageKey(target)
+      const local = readStoredDraft(key)
+      if (local) {
+        const doc = local.content.doc ?? (local.content.text ? docJSONFromPlainText(local.content.text) : undefined)
+        applyDraftContent(target, doc as InsightPromptDoc | undefined, local.content.text, local.attachments.map(restoreAttachment))
+      } else {
+        applyDraftContent(target, undefined, "", [])
+      }
+      showInsightNotice("error", "草稿加载失败，已保留本地草稿，请稍后重试")
+      return
+    }
+
+    if (draft && draft.scope !== "insight") draft = undefined
+
+    if (draft) {
+      const draftProject = projectPathById(draft.projectId)
+      if (draft.projectId && !draftProject) {
+        target.blocked = true
+        target.loading = false
+        showInsightNotice("error", "草稿所属项目不存在或已移除")
+        return
+      }
+      if (draftProject && draftProject !== projectDir()) {
+        server.projects.touch(draftProject)
+        const route = draft.sessionId
+          ? `/insight/${encodeURIComponent(draft.sessionId)}?draft=${encodeURIComponent(draft.id)}`
+          : `/insight?draft=${encodeURIComponent(draft.id)}`
+        navigate(route, { replace: true })
+        return
+      }
+      if (draft.sessionId && draft.sessionId !== params.id) {
+        navigate(`/insight/${encodeURIComponent(draft.sessionId)}?draft=${encodeURIComponent(draft.id)}`, { replace: true })
+        return
+      }
+      target.draftId = draft.id
+      target.sessionId = draft.sessionId ?? target.sessionId
+      target.projectId = draft.projectId
+      target.groupId = draft.groupId
+      target.directory = draftProject ?? target.directory
+      if (!target.sessionId) writeLastDraftId("insight", target.directory ?? projectDir(), target.draftId)
+      const key = draftStorageKey(target)
+      setDraftQueueState(key, { revision: Number(draft.revision), persisted: true, conflict: false })
+      if (draft.groupId) {
+        setPendingGroup(groupsCtx?.namespace ?? "insight", draft.groupId, target.directory ?? projectDir() ?? "")
+      } else {
+        clearPendingGroup(groupsCtx?.namespace ?? "insight")
+      }
+
+      if (target.lastDoc !== seedDoc || target.lastAttachments !== seedAtts) {
+        target.loading = false
+        target.blocked = false
+        enqueueDraftSave(makeDraftSnapshot(target, promptDoc(), attachments()), draftSaver, 0)
+        return
+      }
+
+      const local = readStoredDraft(key)
+      const content = draft.content as
+        | string
+        | { text?: unknown; doc?: unknown; legacyDoc?: unknown }
+        | undefined
+      const serverDoc =
+        content && typeof content === "object" ? (content.doc ?? content.legacyDoc) : undefined
+      const serverText =
+        typeof content === "string"
+          ? content
+          : content && typeof content === "object" && typeof content.text === "string"
+            ? content.text
+            : ""
+      const serverAtts = (draft.attachments ?? []).map(serverAttachmentToOld)
+      const serverEmpty = !serverText.trim() && !serverDoc && serverAtts.length === 0
+      const localHasContent =
+        !!local &&
+        (!!local.content.doc || local.content.text.trim().length > 0 || local.attachments.length > 0)
+      const queueState = getDraftQueueState(key)
+      const restored = resolveDraftRestore({
+        serverRevision: Number(draft.revision),
+        queueRevision: queueState?.revision,
+        localRevision: local?.revision,
+        localPending: local?.pending === true,
+        localHasContent,
+        serverEmpty,
+        queueConflict: queueState?.conflict === true,
+        queueBusy: hasActiveDraftWork(key),
+        hasLocal: !!local,
+        local: local
+          ? {
+              doc: local.content.doc as InsightPromptDoc | undefined,
+              text: local.content.text,
+              attachments: local.attachments.map(restoreAttachment),
+            }
+          : undefined,
+        serverDoc: serverDoc as InsightPromptDoc | undefined,
+        serverText,
+        serverAttachments: serverAtts,
+        fromText: (value) => docJSONFromPlainText(value) as InsightPromptDoc,
+      })
+      if (restored.needsReload) {
+        if (!retry) return loadDraftTarget(target, true)
+        if (!local) {
+          target.loading = false
+          target.blocked = false
+          return
+        }
+      }
+      if (restored.conflict) {
+        markDraftConflict(key)
+        if (local?.pending && local.revision !== Number(draft.revision)) {
+          showInsightNotice("error", "草稿已在其他位置更新，当前输入已保留在本地，请复制后刷新重试")
+        }
+      }
+
+      const doc = restored.doc
+      const text = restored.text
+      const atts = restored.attachments
+      applyDraftContent(target, doc, text, atts)
+      target.loading = false
+      target.blocked = false
+      if (restored.useLocal && local?.pending && !restored.conflict) {
+        enqueueDraftSave(makeDraftSnapshot(target, doc, atts), draftSaver, 0)
+      }
+      return
+    }
+
+    target.loading = true
+    target.blocked = false
+    if (!target.sessionId) writeLastDraftId("insight", target.directory ?? projectDir(), target.draftId)
+    const key = draftStorageKey(target)
+    setDraftQueueState(key, { revision: undefined, persisted: false, conflict: false })
+    if (target.groupId) {
+      setPendingGroup(groupsCtx?.namespace ?? "insight", target.groupId, target.directory ?? projectDir() ?? "")
+    } else {
+      clearPendingGroup(groupsCtx?.namespace ?? "insight")
+    }
+
+    let local = readStoredDraft(key)
+    let legacyKey: string | undefined
+    if (!local) {
+      const legacy = readLegacyDraft(PROMPT_KEY_PREFIX, projectDir(), { allowGlobal: true })
+      if (legacy) {
+        legacyKey = legacy.key
+        const doc = legacy.doc ?? (legacy.text ? docJSONFromPlainText(legacy.text) : undefined)
+        const text = legacy.text ?? (doc ? promptText(doc as InsightPromptDoc) : "")
+        local = {
+          v: 3,
+          draftId: target.draftId,
+          content: { text, files: [], doc },
+          attachments: [],
+          pending: true,
+          at: Date.now(),
+        }
+      }
+    }
+
+    if (target.lastDoc !== seedDoc || target.lastAttachments !== seedAtts) {
+      target.loading = false
+      enqueueDraftSave(makeDraftSnapshot(target, promptDoc(), attachments()), draftSaver, 0)
+      return
+    }
+
+    if (local) {
+      let doc = local.content.doc as InsightPromptDoc | undefined
+      const text = local.content.text
+      const atts = local.attachments.map(restoreAttachment)
+      if (!doc && text) doc = docJSONFromPlainText(text) as InsightPromptDoc
+      applyDraftContent(target, doc, text, atts)
+      target.loading = false
+      if (local.pending || local.content.text.trim() || local.attachments.length) {
+        enqueueDraftSave(makeDraftSnapshot(target, doc, atts), draftSaver, 0)
+      }
+    } else {
+      applyDraftContent(target, undefined, "", [])
+      target.loading = false
+    }
+    if (legacyKey) removeStoredDraft(legacyKey)
+  }
+
+  function switchDraftTarget(seed: Omit<InsightDraftTarget, "generation" | "editVersion" | "loading" | "blocked" | "lastDoc" | "lastAttachments">) {
+    revokeAllPreviews()
+    filesById.clear()
+    setMcpSelection(null)
+    const old = currentTarget
+    if (old) {
+      const doc = promptDoc()
+      const atts = attachments()
+      if (old.lastDoc !== doc || old.lastAttachments !== atts) {
+        const snapshot = makeDraftSnapshot(old, doc, atts)
+        if (!old.loading && !old.blocked) enqueueDraftSave(snapshot, draftSaver, 0)
+        else writeSnapshotLocal(snapshot, true)
+      } else if (!old.loading && !old.blocked) {
+        void flushDraft(draftStorageKey(old))
+      }
+    }
+    const target: InsightDraftTarget = {
+      ...seed,
+      generation: ++draftTargetGeneration,
+      editVersion: readStoredDraft(draftStorageKey(seed))?.editVersion ?? 0,
+      loading: true,
+      blocked: false,
+      lastDoc: undefined,
+      lastAttachments: undefined,
+    }
+    currentTarget = target
+    applyDraftContent(target, undefined, "", [])
+    void loadDraftTarget(target)
+  }
+
+  function resolveDraftSeed(): Omit<InsightDraftTarget, "generation" | "editVersion" | "loading" | "blocked" | "lastDoc" | "lastAttachments"> {
+    const dir = projectDir() || undefined
+    const intent = currentConversationIntent("insight")
+    const queryDraft = searchParams.draft
+    const queryGroup = searchParams.groupId
+    const queryProject = searchParams.projectId
+    const currentProjectId = projectIdByPath(dir)
+
+    if (params.id) {
+      const matched =
+        intent &&
+        intent.scope === "insight" &&
+        intent.sessionId === params.id &&
+        (!intent.draftId || !queryDraft || intent.draftId === queryDraft)
+          ? intent
+          : undefined
+      return {
+        sessionId: params.id,
+        draftId: queryDraft ?? matched?.draftId ?? `draft-session-${params.id}`,
+        explicitDraft: !!queryDraft,
+        explicit: !!queryDraft || matched?.mode === "draft",
+        projectId: matched?.projectId ?? currentProjectId,
+        directory: matched?.directory ?? dir,
+        groupId: matched?.groupId,
+        intentSeq: matched?.seq,
+      }
+    }
+    if (queryDraft) {
+      const matched =
+        intent &&
+        intent.scope === "insight" &&
+        (intent.mode === "draft" || intent.mode === "new") &&
+        intent.draftId === queryDraft
+          ? intent
+          : undefined
+      return {
+        draftId: queryDraft,
+        explicitDraft: matched?.mode !== "new",
+        explicit: true,
+        projectId: matched ? matched.projectId : (queryProject ?? currentProjectId),
+        directory: matched ? matched.directory : dir,
+        groupId: matched ? matched.groupId : queryGroup,
+        intentSeq: matched?.seq,
+      }
+    }
+    if (
+      intent &&
+      intent.scope === "insight" &&
+      (intent.mode === "new" || intent.mode === "draft") &&
+      intent.draftId &&
+      (!intent.directory || intent.directory === dir)
+    ) {
+      return {
+        draftId: intent.draftId,
+        explicitDraft: intent.mode === "draft",
+        explicit: true,
+        projectId: intent.projectId,
+        directory: intent.directory ?? dir,
+        groupId: intent.groupId,
+        intentSeq: intent.seq,
+      }
+    }
+    const last = readLastDraftId("insight", dir)
+    return {
+      draftId: last ?? createDraftId(),
+      explicitDraft: !!last,
+      explicit: false,
+      projectId: currentProjectId,
+      directory: dir,
+      groupId: undefined,
+    }
+  }
+
+  createEffect(() => {
+    const id = params.id ?? ""
+    const draft = searchParams.draft ?? ""
+    const dir = projectDir() ?? ""
+    const key = `${id}|${draft}|${dir}`
+    if (key === draftTargetKey) return
+    draftTargetKey = key
+    const seed = resolveDraftSeed()
+    switchDraftTarget(seed)
+    if (seed.intentSeq !== undefined) clearConversationIntent("insight", seed.intentSeq)
+  })
+
+  createEffect(on([promptDoc, attachments], () => {
+    const target = currentTarget
+    if (!target) return
+    const doc = promptDoc()
+    const atts = attachments()
+    if (target.lastDoc === doc && target.lastAttachments === atts) return
+    target.lastDoc = doc
+    target.lastAttachments = atts
+    target.editVersion += 1
+    const snapshot = makeDraftSnapshot(target, doc, atts)
+    if (target.loading || target.blocked) {
+      writeSnapshotLocal(snapshot, true)
+      return
+    }
+    enqueueDraftSave(snapshot, draftSaver, 400)
+  }, { defer: true }))
+
+  onCleanup(() => {
+    draftDisposed = true
+    const target = currentTarget
+    if (!target) return
+    const doc = promptDoc()
+    const atts = attachments()
+    if (target.lastDoc !== doc || target.lastAttachments !== atts) {
+      const snapshot = makeDraftSnapshot(target, doc, atts)
+      if (!target.loading && !target.blocked) enqueueDraftSave(snapshot, draftSaver, 0)
+      else writeSnapshotLocal(snapshot, true)
+    } else if (!target.loading && !target.blocked) {
+      void flushDraft(draftStorageKey(target))
+    }
+  })
+
   // MCP「研究工具」chip 选择(SPEC-INS-017):非空 = 解析模式开启——若模型发起 MCP 业务调用,
   // 只能是所选工具(范围限制);是否调用由模型按用户消息判断。纯常驻:只有手动 × 才取消,
   // 无任何自动清除副作用(重复提交由模板判断规则 + 查询仪式防,非客户端状态机)。
@@ -888,12 +1522,10 @@ function InsightContent() {
   const setQueueFor = updateSessionQueue
   /** 清空当前所视 session 的队列(abort 用) */
   const clearQueue = () => clearSessionQueue(params.id)
-  const [attachments, setAttachments] = createSignal<Attachment[]>([])
   const [isDragOver, setIsDragOver] = createSignal(false)
   // 首次带附件发送会 createAndNavigate 改 params.id,触发下方 session 切换 effect 清空附件草稿。
   // 但首次发送的这批附件要留给 doSendPrompt consume,不能被 effect 抢清 → 用此 flag 标记
   // "发送导致的导航",effect 消费一次后跳过清空(其余新建/切换 session 正常清)。
-  let sendingNavigation = false
 
   // ── 三列布局(对齐 Design make-layout)──────────────────────────
   // 中栏(会话)/右栏(文件管理)按 cRatio 比例分,默认 0.5;最小宽 360/500;持久化为比例(非像素)。
@@ -1369,37 +2001,19 @@ function InsightContent() {
   // 自动滚动：session busy 时保持对话区随新内容跟随到底部
   const autoScroll = createAutoScroll({ working: isBusy })
 
-  // 切换 session 时重置 ResultViewer tabs / 自动 openTab 记录 / 未发送附件，并恢复目标会话输入草稿
+  // Session switch resets view state. Draft identity/content/attachments are
+  // restored by the draft controller above, so this effect no longer races it.
   // queue 不清:已按 sessionID 分桶,切走再切回同一 session 必须延续其排队;
   //   分桶天然隔离,A 的排队不会错发到 B(SPEC-INS-007 §3.3.5)。
-  // 附件草稿仍按原逻辑清理；输入框草稿按 session 分桶持久化，切回原 session / agent 后恢复。
-  //   例外:首次发送触发的导航(sendingNavigation)——那批附件留给 doSendPrompt consume,跳过一次。
   // 任务卡片刷新冷却(task-refresh)不清:per task_id 全局唯一,切走再切回必须延续倒计时
   //   (否则切换 session 可绕过 3 分钟防抖,spec task-card.md §7.1)。
   createEffect(on(() => params.id, () => {
-    promptPersistence.flush()
-    currentSessionIdForPrompt = params.id
-    const doc = loadPromptDoc(params.id)
-    setPromptDoc(doc)
-    setPrompt("")
     setMentionSelections([])
-    requestAnimationFrame(() => {
-      const ref = pmRefWelcome?.isAlive() ? pmRefWelcome : (pmRefConv?.isAlive() ? pmRefConv : undefined)
-      ref?.replaceDoc(doc)
-    })
     tabStore.reset()
     setPanelCollapsed(false)
     setResultViewMode("files")
     autoOpenedTaskIds.clear()
     lastTaskSnapshot = new Map()
-    if (sendingNavigation) {
-      sendingNavigation = false
-    } else {
-      revokeAllPreviews()
-      filesById.clear()
-      setAttachments([])
-      setMcpSelection(null)
-    }
     octoLog("[octo:task] session switched, view state reset (refresh cooldown preserved)", { sessionID: params.id })
   }, { defer: true }))
 
@@ -1451,13 +2065,68 @@ function InsightContent() {
 
   // ── session 操作 ──────────────────────────────────────────
 
-  async function createAndNavigate(): Promise<string | undefined> {
-    const dir = projectDir()
+  async function resolveInsightSendTarget(
+    target: InsightDraftTarget | undefined = currentTarget,
+    currentDirectory: string = projectDir(),
+  ): Promise<
+    { directory: string; projectId?: string; groupId?: string; draftId?: string } | undefined
+  > {
+    const result = await resolveConversationSendTarget({
+      target,
+      currentDirectory,
+      projectByPath: (path) => sidebar.projectByPath(path),
+      probeProject: (id) => sidebar.probeProject(id),
+      hasProjectIndex: !!sidebar.bootstrap(),
+    })
+    if (!result.ok) {
+      showToast({ title: "发送失败", description: result.reason })
+      return undefined
+    }
+    return result.target
+  }
+
+  function bindInsightSessionGroup(sessionId: string, groupId: string, directory: string) {
+    const ns = groupsCtx?.namespace ?? "insight"
+    const { setMapping } = getMappingStore(ns)
+    const apply = () => setMapping(produce((draft) => { draft[sessionId] = { groupId, position: 0 } }))
+    apply()
+    groupsCtx?.expandGroup(groupId)
+    const client = globalSDK.createClient({ directory })
+    const attempt = () => {
+      void mapSessionToGroupWithRetry(client, { sessionId, groupId }, {
+        onFailure: () => {
+          setMapping(produce((draft) => { delete draft[sessionId] }))
+          showOctoToast({
+            title: "分组绑定失败",
+            description: "会话已创建并发送，可单独重试绑定分组",
+            variant: "error",
+            action: {
+              label: "重试",
+              onClick: () => {
+                apply()
+                groupsCtx?.expandGroup(groupId)
+                attempt()
+              },
+            },
+          })
+        },
+      }).then((ok) => {
+        if (ok) apply()
+      })
+    }
+    attempt()
+  }
+
+  async function createAndNavigate(
+    target?: { directory: string; projectId?: string; groupId?: string; draftId?: string },
+    shouldNavigate: () => boolean = () => true,
+  ): Promise<string | undefined> {
+    const dir = target?.directory ?? projectDir()
     if (!dir) return
     try {
       // 单飞 key 与侧栏「新建对话」一致:双击/跨入口并发只创建一次
       const result = await createSessionSingleFlight(`insight:${dir}`, () =>
-        sdk.client.session.create({ agent: INSIGHT_AGENT }),
+        sdk.client.session.create({ directory: dir, agent: INSIGHT_AGENT }),
       )
       const session = result.data as Session | undefined
       if (session) {
@@ -1474,17 +2143,9 @@ function InsightContent() {
         )
         local.session.promote(dir, session.id)
 
-        // Auto-assign to pending group (from "新建对话" in group context menu)
-        const pendingGroupId = consumePendingGroup(groupsCtx?.namespace ?? "insight", dir, groupsCtx?.groups ?? [])
-        if (pendingGroupId) {
-          const ns = groupsCtx?.namespace ?? "insight"
-          const { setMapping } = getMappingStore(ns)
-          setMapping(produce((draft) => { draft[session.id] = { groupId: pendingGroupId, position: 0 } }))
-          void globalSDK.createClient({ directory: dir }).sessionGroup.mapSession({ sessionId: session.id, groupId: pendingGroupId })
-          groupsCtx?.expandGroup(pendingGroupId)
-        }
+        if (target?.groupId) bindInsightSessionGroup(session.id, target.groupId, dir)
 
-        navigate(`/insight/${session.id}`)
+        if (shouldNavigate()) navigate(`/insight/${session.id}`)
         tracker.interaction({ module: "insight", name: "new-session" })
         return session.id
       }
@@ -1553,27 +2214,35 @@ function InsightContent() {
       chip?: { selection: McpSelection }
       /** SPEC-INS-023 @ 引用:技能 → 注入 SKILL.md synthetic;文件 → 注入 [引用文件] synthetic(均气泡不显) */
       mentions?: { skills: string[]; files: FileReference[] }
+      /** Captured directory/attachments for a first-message send; avoids reading mutable page state after navigation. */
+      directory?: string
+      attachments?: Attachment[]
+      /** Only mutate the live composer/attachment UI while the original draft is still current. */
+      shouldApply?: () => boolean
+      /** Model captured before the send's first await. */
+      modelRequest?: ReturnType<typeof local.model.request>
     },
   ) {
-    const request = local.model.request()
+    const request = opts.modelRequest ?? local.model.request()
+    const owns = () => opts.shouldApply?.() ?? true
     if (opts.mentions?.files.length && getDesktopApi()?.movePendingUploadToSession) {
       const files = await migrateAssetMentions(
-        opts.mentions.files, projectDir(), sessionId, getDesktopApi()!.movePendingUploadToSession!, movedAssetRoots,
+        opts.mentions.files, opts.directory ?? projectDir(), sessionId, getDesktopApi()!.movePendingUploadToSession!, movedAssetRoots,
       ).catch(error => {
         showToast({ title: "资产迁移失败", description: error instanceof Error ? error.message : String(error) })
-        if (params.id === sessionId && !prompt().trim()) {
+        if (owns() && params.id === sessionId && !prompt().trim()) {
           setComposerContent(text, queuedMentions({ text, skills: opts.mentions?.skills, files: opts.mentions?.files }))
         }
         return undefined
       })
-      if (!files) return
+      if (!files) return false
       opts = { ...opts, mentions: { ...opts.mentions, files } }
-      setFilesRefreshKey(k => k + 1)
+      if (owns()) setFilesRefreshKey(k => k + 1)
     }
     const assetPrompt = prepareAssetReferences(text, opts.mentions?.files ?? [])
     const mentionFiles = assetPrompt.files
     // SPEC-INS-015 文件传参路由:发送时按「文件类 × 用途」分流(spec docs/specs/infra/insight-file-passing.md)。
-    const done = opts.consumeAttachments ? attachments().filter((a) => a.status === "done") : []
+    const done = opts.consumeAttachments ? (opts.attachments ?? attachments()).filter((a) => a.status === "done") : []
     // 非图片(已导入 worktree、有本地 path):进 [附件] 清单(给 ②extract_document 拿路径 / ④MCP 引用)。
     // 降级场景(无 projectDir/非桌面)拿不到 path → 不进清单(本地读 + MCP 都用不了)。
     const localFiles = done.filter((a) => !isImageFile(a.filename) && a.path)
@@ -1588,7 +2257,7 @@ function InsightContent() {
     const movedPaths = new Map<string, string>()
     {
       const api = getDesktopApi()
-      const baseDir = projectDir()
+      const baseDir = opts.directory ?? projectDir()
       if (baseDir && typeof api?.movePendingUploadToSession === "function") {
         await Promise.all(
           done
@@ -1602,7 +2271,7 @@ function InsightContent() {
               }
             }),
         )
-        if (movedPaths.size > 0) {
+        if (movedPaths.size > 0 && owns()) {
           setAttachments((prev) => prev.map((x) => (movedPaths.has(x.id) ? { ...x, path: movedPaths.get(x.id) } : x)))
         }
       }
@@ -1614,7 +2283,7 @@ function InsightContent() {
     // 搬迁判据(isPendingUploadPath)是否为真——判据一旦再脱节(如 v7 那次),附件进不去已是 bug,
     // 不该连带把可见性刷新也一起哑掉、放大故障。刷新幂等且廉价(纯文本发送 localFiles 为空、不触发)。
     // 图片 2026-09 起也落 uploads 目录,同样触发刷新。
-    if (localFiles.length > 0 || imageFiles.length > 0) setFilesRefreshKey(k => k + 1)
+    if (owns() && (localFiles.length > 0 || imageFiles.length > 0)) setFilesRefreshKey(k => k + 1)
 
     // [附件] 清单:独立 synthetic text part(server toModelMessages 不过滤 → 模型可见;上游气泡不渲染
     // synthetic;InsightTurn 解析渲染成文件卡片)。清单只给文件名+本地路径,**不触发上传**。
@@ -1875,7 +2544,7 @@ function InsightContent() {
     })
     octoLog("[octo:prompt] optimistic added", { messageID, partsCount: optimisticParts.length })
 
-    if (opts.consumeAttachments) {
+    if (opts.consumeAttachments && owns()) {
       revokeAllPreviews()
       filesById.clear()
       setAttachments([])
@@ -1916,6 +2585,7 @@ function InsightContent() {
       })
       // server 已受理,启动无反馈探测(8s 内未 busy 且无 assistant 响应 → warn)
       armNoFeedbackWatchdog(sessionId, messageID)
+      return true
     } catch (err) {
       console.error("[octo:prompt] failed", { source: opts.source, messageID, err })
       sync.session.optimistic.remove({ sessionID: sessionId, messageID })
@@ -1924,6 +2594,7 @@ function InsightContent() {
         title: "发送失败",
         description: errorDescription(err),
       })
+      return false
     }
   }
 
@@ -1932,8 +2603,21 @@ function InsightContent() {
     text: string,
     chip?: { selection: McpSelection },
     mentions?: { skills: string[]; files: FileReference[] },
+    directory?: string,
+    attachmentsOverride?: Attachment[],
+    shouldApply?: () => boolean,
+    modelRequest?: ReturnType<typeof local.model.request>,
   ) {
-    return doSendPrompt(sessionId, text, { consumeAttachments: true, source: chip ? "mcp-chip" : "user", chip, mentions })
+    return doSendPrompt(sessionId, text, {
+      consumeAttachments: true,
+      source: chip ? "mcp-chip" : "user",
+      chip,
+      mentions,
+      directory,
+      attachments: attachmentsOverride,
+      shouldApply,
+      modelRequest,
+    })
   }
 
   /** 任务卡片"刷新 / 终止 / follow-up"按钮通过本函数 inject prompt;不消费附件状态 */
@@ -2001,15 +2685,103 @@ function InsightContent() {
   }
 
   async function handleSubmit(trigger: "button" | "enter" = "button") {
-    const text = prompt().trim()
+    const composerText = prompt()
+    const text = composerText.trim()
+    const doc = promptDoc()
+    const attachmentSnapshot = attachments().slice()
+    const mentionSnapshot = mentionSelections()
     const chipSel = mcpSelection()
+    const sessionIdSnapshot = params.id
+    const directorySnapshot = projectDir()
+    const workingSnapshot = isWorking()
+    const sendDraft = currentTarget
+      ? {
+          draftId: currentTarget.draftId,
+          generation: currentTarget.generation,
+          editVersion: currentTarget.editVersion,
+          sessionId: currentTarget.sessionId,
+          projectId: currentTarget.projectId,
+          groupId: currentTarget.groupId,
+          directory: currentTarget.directory,
+          explicit: currentTarget.explicit,
+          explicitDraft: currentTarget.explicitDraft,
+          loading: currentTarget.loading,
+          blocked: currentTarget.blocked,
+        }
+      : undefined
+    const draftIdentity = sendDraft
+      ? {
+          draftId: sendDraft.draftId,
+          generation: sendDraft.generation,
+          editVersion: sendDraft.editVersion,
+          sessionId: sendDraft.sessionId,
+        }
+      : undefined
+    const sendSnapshot = currentTarget
+      ? makeDraftSnapshot(currentTarget, doc, attachmentSnapshot)
+      : undefined
+    const guard = createComposerSendGuard({
+      snapshot: draftIdentity,
+      snapshotText: composerText,
+      snapshotAttachments: attachmentSnapshot,
+      snapshotDoc: doc,
+      readDraft: () => currentTarget,
+      readComposer: () => ({ text: prompt(), attachments: attachments(), doc: promptDoc() }),
+      disposed: () => draftDisposed,
+    })
+    const stillSameDraft = guard.stillSameDraft
+    const canTakeOver = guard.canTakeOver
+    const ownsAttachments = guard.ownsAttachments
+
+    const restoreAfterFailure = () => {
+      if (!sendDraft || !sendSnapshot) return
+      restoreFailedSend({
+        key: draftStorageKey(sendDraft),
+        sentSnapshot: sendSnapshot,
+        sameDraft: stillSameDraft(),
+        cleared: guard.wasCleared(),
+        userTypedSinceSubmit: guard.userTypedSinceSubmit(),
+        composerText: prompt(),
+        composerAttachmentCount: attachments().length,
+        restoreComposer: () => {
+          const restoreDoc = doc ?? (composerText ? docJSONFromPlainText(composerText) : undefined)
+          const ref = pmRefWelcome?.isAlive() ? pmRefWelcome : pmRefConv?.isAlive() ? pmRefConv : undefined
+          if (ref && restoreDoc) ref.replaceDoc(restoreDoc)
+          else setComposerContent(composerText, queuedMentions({ text, skills: mentionSkills, files: mentionFileRefs }))
+          setMentionSelections(mentionSnapshot)
+          if (attachments().length === 0) setAttachments(attachmentSnapshot)
+        },
+        recover: (snapshot) => enqueueDraftSave(snapshot, draftSaver, 0),
+        enqueueOriginal: (editVersion) => {
+          const failedDoc = doc ?? (composerText ? docJSONFromPlainText(composerText) : undefined)
+          const failedTarget: InsightDraftTarget = {
+            ...sendDraft,
+            editVersion,
+            loading: false,
+            blocked: false,
+            lastDoc: failedDoc as InsightPromptDoc | undefined,
+            lastAttachments: attachmentSnapshot,
+          }
+          enqueueDraftSave(
+            makeDraftSnapshot(failedTarget, failedDoc as InsightPromptDoc | undefined, attachmentSnapshot),
+            draftSaver,
+            0,
+          )
+        },
+        createRecoveryDraftId: createDraftId,
+        recoveryKey: (draftId) => `${PROMPT_KEY_PREFIX}draft:${draftId}`,
+      })
+    }
+
+    if (sendDraft?.loading || sendDraft?.blocked) return
+
     // SPEC-INS-023 @ 引用:发送前拆桶(技能 / 文件),清空选择;可见文本保持 @名 原样(text 已含,不额外处理)。
-    const { skills: mentionSkills, files: mentionFileRefs } = splitMentions(mentionSelections())
+    const { skills: mentionSkills, files: mentionFileRefs } = splitMentions(mentionSnapshot)
     const mentionsPayload =
       mentionSkills.length || mentionFileRefs.length ? { skills: mentionSkills, files: mentionFileRefs } : undefined
     // 空输入一律不可发送(与业界一致,chip 选中也不豁免):气泡与 user_prompt 恒为用户原话。
     // @引用会把 @名 留在 text 里,故有引用时 text 必非空,无需额外豁免。
-    if (!text || hasUploadingAttachments() || assetsPending()) return
+    if (!text || attachmentSnapshot.some((a) => a.status === "uploading") || assetsPending()) return
 
     if (sessionSettling()) {
       showToast({ title: "上下文压缩正在处理中", description: "请等待压缩或终止完成后再发送。" })
@@ -2018,7 +2790,7 @@ function InsightContent() {
 
     const contextCommand = insightContextCommandName(text)
     if (contextCommand) {
-      if (!params.id) {
+      if (!sessionIdSnapshot) {
         showToast({ title: "当前没有可压缩的对话" })
         return
       }
@@ -2026,8 +2798,11 @@ function InsightContent() {
         showOctoToast({ title: "暂时无法压缩", description: "请等待当前回复结束后再试。" })
         return
       }
-      clearComposers()
-      await compactContext(params.id, contextCommand)
+      if (canTakeOver()) clearComposers()
+      const ok = await compactContext(sessionIdSnapshot, contextCommand)
+      if (!ok && stillSameDraft() && prompt().trim().length === 0 && attachments().length === 0) {
+        setComposerContent(composerText, [])
+      }
       return
     }
 
@@ -2044,6 +2819,7 @@ function InsightContent() {
       })
       return
     }
+    const modelRequest = local.model.request()
 
     // ── chip turn(SPEC-INS-017):不设文件门槛——缺材料由模型在对话里向用户索取(我们做的是
     // Agent 不是表单);多角色分桶归模型(拿不准时先向用户确认)。chip 是常驻模式,busy 时照常
@@ -2051,75 +2827,118 @@ function InsightContent() {
     const chipPayload = chipSel ? { selection: chipSel } : undefined
 
     // welcome 入口(无会话或会话尚无用户消息)vs 对话内继续追问,用 source 区分
-    const source = params.id && userMessages().length > 0 ? "conversation" : "welcome"
+    const source = sessionIdSnapshot && userMessages().length > 0 ? "conversation" : "welcome"
     tracker.interaction({
       module: "insight",
       name: "message-send",
       extend: JSON.stringify({
         trigger,
         source,
-        attachmentCount: attachments().length,
+        attachmentCount: attachmentSnapshot.length,
         textLength: text.length,
         mcpFunction: chipPayload?.selection.preset.id,
       }),
     })
 
-    const doc = promptDoc()
-    clearComposers()
-    setMentionSelections([]) // @引用已拆桶进 mentionsPayload,清空选择态
-    // chip 不随发送复位(纯常驻,对齐 GPT/Gemini 工具模式,只手动 × 取消)
+    let sendTarget: { directory: string; projectId?: string; groupId?: string; draftId?: string } | undefined
+    if (!sessionIdSnapshot && !workingSnapshot) {
+      const ns = groupsCtx?.namespace ?? "insight"
+      // Capture the pending group synchronously for the submitted draft; consuming
+      // it after the await could steal the group of the draft switched to.
+      const pendingGroup = sendDraft?.directory
+        ? consumePendingGroup(ns, sendDraft.directory, groupsCtx?.groups ?? [])
+        : null
+      sendTarget = await resolveInsightSendTarget(sendDraft, directorySnapshot)
+      if (!sendTarget) return
+      sendTarget = { ...sendTarget, groupId: sendTarget.groupId ?? pendingGroup ?? undefined }
+    }
+
+    if (canTakeOver()) {
+      clearComposers()
+      setMentionSelections([]) // @引用已拆桶进 mentionsPayload,清空选择态
+      // chip 不随发送复位(纯常驻,对齐 GPT/Gemini 工具模式,只手动 × 取消)
+      guard.markCleared()
+    }
 
     // busy/retry 时入队(SPEC-INS-007 §3.3.3):FIFO 多容量,push 追加,idle 后逐条 flush。
     // SPEC-INS-023:队列项带 skills/files,flush 时重新注入,排队不丢 @引用。
     // SPEC-INS-027:drain 已迁到全局 runner(insight 页可能已卸载),故入队即固化发送所需的
     // directory / model / chip——不能再等到 flush 时读页面态(那时可能没有页面)。
-    if (isWorking()) {
-      const request = local.model.request()
+    if (workingSnapshot) {
       // SPEC-INS-027 §3.7:把**上传的附件**快照进这条排队消息(搬进会话目录 + 从共享附件栏移除),
       // 使其随该条消息一起 drain——不再靠 flush 时从附件栏顺手抓(多条排队会绑错、且页面无关 runner
       // 读不到附件栏 → 文件丢失,正是内网测出的回归)。附件此刻必为 done(上方 hasUploadingAttachments 拦截)。
-      const done = attachments().filter((a) => a.status === "done")
-      const snap = await snapshotAttachmentsForQueue(done, params.id, projectDir())
-      if (done.length > 0) {
-        revokeAllPreviews()
-        filesById.clear()
-        setAttachments([])
-        if (snap.uploads.length > 0) setFilesRefreshKey((k) => k + 1)
+      const done = attachmentSnapshot.filter((a) => a.status === "done")
+      if (sessionIdSnapshot) {
+        let snap: Awaited<ReturnType<typeof snapshotAttachmentsForQueue>>
+        try {
+          snap = await snapshotAttachmentsForQueue(done, sessionIdSnapshot, directorySnapshot)
+        } catch (err) {
+          restoreAfterFailure()
+          showToast({
+            title: "发送失败",
+            description: errorDescription(err),
+          })
+          return
+        }
+        if (done.length > 0 && ownsAttachments()) {
+          revokeAllPreviews()
+          filesById.clear()
+          setAttachments([])
+          if (snap.uploads.length > 0) setFilesRefreshKey((k) => k + 1)
+        }
+        setQueueFor(sessionIdSnapshot, (q) => [
+          ...q,
+          {
+            text,
+            doc,
+            skills: mentionSkills,
+            files: mentionFileRefs,
+            directory: directorySnapshot,
+            ...modelRequest,
+            chip: chipPayload,
+            uploads: snap.uploads.length ? snap.uploads : undefined,
+            images: snap.images.length ? snap.images : undefined,
+          },
+        ])
+        octoLog("[octo:queue] enqueued", {
+          sessionID: sessionIdSnapshot,
+          len: text.length,
+          depth: queue().length,
+          hasChip: !!chipPayload,
+          uploads: snap.uploads.length,
+          images: snap.images.length,
+        })
       }
-      setQueueFor(params.id, (q) => [
-        ...q,
-        {
-          text,
-          doc,
-          skills: mentionSkills,
-          files: mentionFileRefs,
-          directory: projectDir(),
-          ...request,
-          chip: chipPayload,
-          uploads: snap.uploads.length ? snap.uploads : undefined,
-          images: snap.images.length ? snap.images : undefined,
-        },
-      ])
-      octoLog("[octo:queue] enqueued", {
-        sessionID: params.id,
-        len: text.length,
-        depth: queue().length,
-        hasChip: !!chipPayload,
-        uploads: snap.uploads.length,
-        images: snap.images.length,
-      })
       return
     }
 
-    let sid = params.id
+    let sid = sessionIdSnapshot
     if (!sid) {
-      // 首次发送:navigate 会触发 session 切换 effect,标记一下让它别抢清这批待发送附件
-      sendingNavigation = true
-      sid = await createAndNavigate()
-      if (!sid) { sendingNavigation = false; return }
+      sid = await createAndNavigate(sendTarget, canTakeOver)
+      if (!sid) {
+        restoreAfterFailure()
+        return
+      }
     }
-    autoScroll.forceScrollToBottom()
-    await sendMessage(sid, text, chipPayload, mentionsPayload)
+    if (stillSameDraft()) autoScroll.forceScrollToBottom()
+    const ok = await sendMessage(
+      sid,
+      text,
+      chipPayload,
+      mentionsPayload,
+      sendTarget?.directory ?? directorySnapshot,
+      attachmentSnapshot,
+      ownsAttachments,
+      modelRequest,
+    )
+    if (!ok) {
+      restoreAfterFailure()
+      return
+    }
+    if (sendDraft && sendSnapshot) {
+      completeDraftSend({ key: draftStorageKey(sendDraft), sentSnapshot: sendSnapshot, saver: draftSaver })
+    }
   }
 
   // SPEC-INS-027:队列 flush(drain)已迁到应用根常驻的全局 runner(pages/insight/queue-runner.tsx +
@@ -2844,13 +3663,13 @@ function InsightContent() {
             octo-agent 同位置注入的是同事 fcd100b 那套简版 ProjectInfo(在 project-selector/),
             两仓注入物不同但 InsightSidebar 接口相同,不影响同步。*/}
         <Show when={!sidebarCollapsed()}>
-          <InsightSidebar top={<ProjectInfo onOpen={() => trackInsight("navigation-open", { sessionId: params.id, target: "project", source: "sidebar" })} />} bottom={<SidebarFooter />} onWidthChange={setSidebarW} />
+          <InsightSidebarSlot top={<ProjectInfo onOpen={() => trackInsight("navigation-open", { sessionId: params.id, target: "project", source: "sidebar" })} />} bottom={<SidebarFooter />} onWidthChange={setSidebarW} />
         </Show>
         {/* 窄屏左侧栏抽屉:经汉堡唤出,贴左侧;透明点击层兜住抽屉外点击 → 点空白/导航/再点汉堡都关闭。 */}
         <Show when={sidebarCollapsed() && sidebarOverlayOpen()}>
           <div class="absolute inset-0 z-20" onClick={() => setSidebarOverlayOpen(false)} />
           <div class="absolute left-0 top-0 bottom-0 z-30" style={{ "box-shadow": "8px 0 24px rgba(0,0,0,0.12)" }}>
-            <InsightSidebar top={<ProjectInfo onOpen={() => trackInsight("navigation-open", { sessionId: params.id, target: "project", source: "sidebar" })} />} bottom={<SidebarFooter />} onWidthChange={setSidebarW} />
+            <InsightSidebarSlot top={<ProjectInfo onOpen={() => trackInsight("navigation-open", { sessionId: params.id, target: "project", source: "sidebar" })} />} bottom={<SidebarFooter />} onWidthChange={setSidebarW} />
           </div>
         </Show>
 

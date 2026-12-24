@@ -8,6 +8,7 @@ import os from "os"
 import * as EffectZod from "@/util/effect-zod"
 import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
+import { NotFoundError } from "@/storage/storage"
 import * as Log from "@opencode-ai/core/util/log"
 import { SessionRevert } from "./revert"
 import * as Session from "./session"
@@ -36,6 +37,9 @@ import * as ToolSearch from "@/tool/tool-search"
 import { MCP } from "../mcp"
 import { LSP } from "@/lsp/lsp"
 import { Flag } from "@opencode-ai/core/flag/flag"
+import { SidebarSubmission } from "@/sidebar/submission"
+import { SidebarDraft } from "@/sidebar/draft"
+import { SidebarError } from "@/sidebar/error"
 import { ulid } from "ulid"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
@@ -2592,7 +2596,90 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         if (input.extra) sessionExtras.set(input.sessionID, input.extra)
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
         yield* revert.cleanup(session)
+
+        if (input.messageID) {
+          const existing = yield* Effect.try({
+            try: () => MessageV2.get({ sessionID: input.sessionID, messageID: input.messageID! }),
+            catch: (error) => error,
+          }).pipe(
+            Effect.map((message) => Option.some(message)),
+            Effect.catchIf(
+              (error) => error instanceof NotFoundError,
+              () => Effect.succeed(Option.none<MessageV2.WithParts>()),
+            ),
+            Effect.orDie,
+          )
+          if (Option.isSome(existing)) {
+            if (existing.value.info.role !== "user") {
+              throw new SidebarError("SUBMISSION_KEY_CONFLICT", "Message id belongs to a non-user message")
+            }
+            if (input.submissionId) {
+              const submission = SidebarSubmission.get(input.submissionId)
+              if (!submission) throw new SidebarError("SUBMISSION_TARGET_CHANGED", "Submission does not exist")
+              if (submission.sessionId && submission.sessionId !== input.sessionID) {
+                throw new SidebarError("SUBMISSION_TARGET_CHANGED", "Submission belongs to another session")
+              }
+              if (submission.draftId) {
+                const hash = SidebarSubmission.requestHash({
+                  directory: session.directory,
+                  scope: session.scope,
+                  parentID: session.parentID ? String(session.parentID) : undefined,
+                  agent: session.agent,
+                  message: SidebarSubmission.messageFingerprint(input.parts),
+                })
+                if (hash !== submission.requestHash) {
+                  throw new SidebarError("SUBMISSION_KEY_CONFLICT", "Submission message differs from the original request")
+                }
+              }
+              SidebarSubmission.markAccepted(input.submissionId, input.sessionID, existing.value.info.id)
+              const accepted = SidebarSubmission.get(input.submissionId)
+              if (accepted?.draftId && accepted.draftRevision !== undefined) {
+                SidebarDraft.consume(accepted.draftId, {
+                  revision: accepted.draftRevision,
+                  submissionId: input.submissionId,
+                  sessionId: input.sessionID,
+                })
+              }
+            }
+            return existing.value
+          }
+        }
+
+        if (input.submissionId) {
+          const submission = SidebarSubmission.get(input.submissionId)
+          if (!submission) throw new SidebarError("SUBMISSION_TARGET_CHANGED", "Submission does not exist")
+          if (submission.sessionId && submission.sessionId !== input.sessionID) {
+            throw new SidebarError("SUBMISSION_TARGET_CHANGED", "Submission belongs to another session")
+          }
+          if (submission.draftId) {
+            const hash = SidebarSubmission.requestHash({
+              directory: session.directory,
+              scope: session.scope,
+              parentID: session.parentID ? String(session.parentID) : undefined,
+              agent: session.agent,
+              message: SidebarSubmission.messageFingerprint(input.parts),
+            })
+            if (hash !== submission.requestHash) {
+              throw new SidebarError("SUBMISSION_KEY_CONFLICT", "Submission message differs from the original request")
+            }
+          }
+          if (!["session_created", "message_accepted"].includes(submission.state)) {
+            throw new SidebarError("SUBMISSION_KEY_CONFLICT", "Submission has already been accepted")
+          }
+        }
+
         const message = yield* createUserMessage(input)
+        if (input.submissionId) {
+          SidebarSubmission.markAccepted(input.submissionId, input.sessionID, message.info.id)
+          const accepted = SidebarSubmission.get(input.submissionId)
+          if (accepted?.draftId && accepted.draftRevision !== undefined) {
+            SidebarDraft.consume(accepted.draftId, {
+              revision: accepted.draftRevision,
+              submissionId: input.submissionId,
+              sessionId: input.sessionID,
+            })
+          }
+        }
         yield* Effect.sync(() => ArtifactStore.begin({
           messageID: message.info.id, sessionID: input.sessionID, directory: session.directory, extra: input.extra,
         })).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] turn registration failed")))
@@ -2622,8 +2709,23 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           yield* sessions.setPermission({ sessionID: session.id, permission: permissions })
         }
 
-        if (input.noReply === true) return message
-        return yield* loop({ sessionID: input.sessionID }, identity)
+        if (input.noReply === true) {
+          if (input.submissionId) SidebarSubmission.markCompleted(input.submissionId)
+          return message
+        }
+        if (input.submissionId) SidebarSubmission.markRunning(input.submissionId)
+        return yield* loop({ sessionID: input.sessionID }, identity).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              if (input.submissionId) SidebarSubmission.markCompleted(input.submissionId)
+            }),
+          ),
+          Effect.catch((error) =>
+            Effect.sync(() => {
+              if (input.submissionId) SidebarSubmission.markFailed(input.submissionId)
+            }).pipe(Effect.flatMap(() => Effect.fail(error))),
+          ),
+        )
       },
     )
 
@@ -3437,6 +3539,7 @@ export const PromptInput = Schema.Struct({
   format: Schema.optional(MessageV2.Format),
   system: Schema.optional(Schema.String),
   variant: Schema.optional(Schema.String),
+  submissionId: Schema.optional(Schema.String),
   extra: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   parts: Schema.Array(
     Schema.Union([

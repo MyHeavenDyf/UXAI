@@ -89,3 +89,50 @@
 [data-component="dropdown-menu-content"][data-context-menu] [data-slot="dropdown-menu-item"] {
   font-weight: var(--font-weight-regular);
 }
+
+/* V2 侧栏设计图：菜单项更高、图标更大，接近 36px 行高 / 18px 图标。 */
+[data-component="dropdown-menu-content"][data-v2-menu] {
+  border-radius: 12px !important;
+  border: 1px solid rgba(0, 0, 0, 0.08) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12) !important;
+}
+
+[data-v2-menu] [data-slot="dropdown-menu-item"] {
+  min-height: 36px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  color: rgba(0, 0, 0, 0.9);
+}
+
+[data-v2-menu] [data-slot="dropdown-menu-item"]:hover {
+  background: rgba(0, 0, 0, 0.05);
+}
+
+[data-v2-menu] [data-slot="dropdown-menu-separator"] {
+  height: 1px;
+  margin: 2px 0;
+  background: rgba(0, 0, 0, 0.08);
+}
+
+[data-v2-menu] [data-slot="dropdown-menu-item"] img {
+  width: 18px !important;
+  height: 18px !important;
+}
+
+[data-v2-menu] [data-slot="dropdown-menu-item"] [data-component="icon"] {
+  width: 18px !important;
+  height: 18px !important;
+}
+
+[data-v2-menu] [data-slot="dropdown-menu-item"] > [data-component="icon"]:last-child {
+  width: 14px !important;
+  height: 14px !important;
+}
+
+[data-v2-menu] [data-v2-icon] {
+  width: 18px;
+  height: 18px;
+}

@@ -1,5 +1,6 @@
 import { createEffect, createSignal, type JSX } from "solid-js"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { useGlobalSidebar } from "@/context/global-sidebar"
 import { GroupedSidebar } from "@/components/grouped-sidebar"
 import { disableIframesDuringDrag } from "@/utils/iframe-drag"
 import { useProjectDir } from "@/hooks/use-project-dir"
@@ -7,6 +8,8 @@ import { useScheduleSessions } from "@/hooks/use-schedule-sessions"
 import { tracker } from "@/utils/tracker"
 import { trackInsight } from "./utils/interaction-tracking"
 import type { Session } from "@opencode-ai/sdk/v2/client"
+import { MakeSidebarV2 } from "@/pages/make/sidebar-v2"
+import { useConversationEntry } from "@/hooks/use-conversation-entry"
 
 export const SIDEBAR_WIDTH_KEY = "octo:insight:sidebar-width"
 export const SIDEBAR_MIN_W = 200
@@ -26,6 +29,8 @@ export function InsightSidebar(props: { top?: JSX.Element; bottom?: JSX.Element;
   const [width, setWidth] = createSignal(initialSidebarWidth())
   const globalSDK = useGlobalSDK()
   const projectDir = useProjectDir()
+  const sidebar = useGlobalSidebar()
+  const conversation = useConversationEntry("insight", "/insight")
   // 定时执行会话 → 尾部「定时任务」分区(history + "Scheduled: " 标题前缀分类)
   const { isScheduledSession } = useScheduleSessions(() => projectDir() || undefined)
 
@@ -120,6 +125,18 @@ export function InsightSidebar(props: { top?: JSX.Element; bottom?: JSX.Element;
         buildDeleteFallback={() => "/insight"}
         sectionTitle="最近"
         newButtonText="新建对话"
+        onNewSession={() => {
+          conversation.startNewCurrent()
+          return false
+        }}
+        onNewSessionInGroup={(group) => {
+          conversation.startNew({
+            projectId: sidebar.projectByPath(projectDir() || "")?.id,
+            directory: projectDir() || undefined,
+            groupId: group.id,
+          })
+          return true
+        }}
         trackerModule="insight"
         isScheduledSession={isScheduledSession}
         trackLoadMoreRequest={false}
@@ -131,6 +148,44 @@ export function InsightSidebar(props: { top?: JSX.Element; bottom?: JSX.Element;
         sidebarSourceKey="insight"
         inlineBeforeSection
       />
+      <div
+        class="absolute top-0 bottom-0"
+        style={{ right: "-3px", width: "6px", cursor: "col-resize", "z-index": "10" }}
+        onMouseDown={handleResize}
+      />
+    </div>
+  )
+}
+
+export function InsightV2Sidebar(props: { onWidthChange?: (w: number) => void }): JSX.Element {
+  const [width, setWidth] = createSignal(initialSidebarWidth())
+
+  createEffect(() => props.onWidthChange?.(width()))
+
+  function handleResize(e: MouseEvent) {
+    e.preventDefault()
+    const startX = e.clientX
+    const startW = width()
+    document.body.style.cursor = "col-resize"
+    document.body.style.userSelect = "none"
+    const restoreIframes = disableIframesDuringDrag()
+    const onMove = (ev: MouseEvent) =>
+      setWidth(Math.max(SIDEBAR_MIN_W, Math.min(SIDEBAR_MAX_W, startW + ev.clientX - startX)))
+    const onUp = () => {
+      document.body.style.cursor = ""
+      document.body.style.userSelect = ""
+      restoreIframes()
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(width()))
+      document.removeEventListener("mousemove", onMove)
+      document.removeEventListener("mouseup", onUp)
+    }
+    document.addEventListener("mousemove", onMove)
+    document.addEventListener("mouseup", onUp)
+  }
+
+  return (
+    <div class="shrink-0 relative flex flex-col h-full" style={{ "--sidebar-width": `${width()}px` }}>
+      <MakeSidebarV2 scope="insight" routeBase="/insight" showProjectInfo />
       <div
         class="absolute top-0 bottom-0"
         style={{ right: "-3px", width: "6px", cursor: "col-resize", "z-index": "10" }}

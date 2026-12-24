@@ -26,6 +26,10 @@ export type SessionGroupMapping = Record<string, { groupId: string; position: nu
 
 export type SessionContextMenuProps = {
   studioLayout?: boolean
+  /** V2 visual variant. V1 keeps the original 14px icons / 175px width. */
+  variant?: "v1" | "v2"
+  /** V2 primary menu shows only the actions in the design sheet. */
+  primary?: boolean
   show: boolean
   x: number
   y: number
@@ -36,6 +40,13 @@ export type SessionContextMenuProps = {
   onClose: () => void
   onRename: (session: Session) => void
   onTogglePin: (session: Session) => void
+  /** V2 optional actions. The V1 sidebar leaves these undefined. */
+  onCopy?: (session: Session) => void
+  onArchive?: (session: Session) => void
+  onMoveUp?: (session: Session) => void
+  onMoveDown?: (session: Session) => void
+  canMoveUp?: boolean
+  canMoveDown?: boolean
   onViewSchedule?: () => void
   onDelete: (session: Session) => void
   onMoveToGroup?: (session: Session, groupId: string) => void
@@ -203,12 +214,13 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
             ref={setContextMenuRef}
             data-component="dropdown-menu-content"
             data-context-menu
+            data-v2-menu={props.variant === "v2" ? "" : undefined}
             style={{
               position: "absolute",
               left: menuStyle().left,
               top: menuStyle().top,
               visibility: menuStyle().visibility,
-              width: "175px",
+              width: props.variant === "v2" ? "200px" : "175px",
               padding: "4px",
               display: "flex",
               "flex-direction": "column",
@@ -232,6 +244,20 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 <span data-slot="dropdown-menu-item-label">重命名</span>
               </button>
             </Show>
+            <Show when={props.onCopy && !props.primary}>
+              <button
+                data-slot="dropdown-menu-item"
+                class="flex items-center gap-2"
+                onClick={() => {
+                  const s = props.session
+                  if (!s) return
+                  props.onCopy?.(s)
+                }}
+              >
+                <Icon name="copy" size="small" style={{ width: "14px", height: "14px", color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />
+                <span data-slot="dropdown-menu-item-label">复制</span>
+              </button>
+            </Show>
             <button
               data-slot="dropdown-menu-item"
               class="flex items-center gap-2"
@@ -242,9 +268,41 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
               }}
             >
               <img src={pinPng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
-              <span data-slot="dropdown-menu-item-label">{props.session && props.session.pinned ? "取消置顶聊天" : "置顶"}</span>
+              <span data-slot="dropdown-menu-item-label">{props.session && props.session.pinned ? (props.primary ? "取消置顶" : "取消置顶聊天") : "置顶"}</span>
             </button>
-            <Show when={props.onViewSchedule}>
+            <Show when={(props.onMoveUp || props.onMoveDown) && !props.primary}>
+              <Show when={props.onMoveUp}>
+                <button
+                  data-slot="dropdown-menu-item"
+                  class="flex items-center gap-2"
+                  disabled={props.canMoveUp === false}
+                  style={{ opacity: props.canMoveUp === false ? 0.4 : 1, cursor: props.canMoveUp === false ? "not-allowed" : undefined }}
+                  onClick={() => {
+                    const s = props.session
+                    if (!s || props.canMoveUp === false) return
+                    props.onMoveUp?.(s)
+                  }}
+                >
+                  <span data-slot="dropdown-menu-item-label">上移</span>
+                </button>
+              </Show>
+              <Show when={props.onMoveDown}>
+                <button
+                  data-slot="dropdown-menu-item"
+                  class="flex items-center gap-2"
+                  disabled={props.canMoveDown === false}
+                  style={{ opacity: props.canMoveDown === false ? 0.4 : 1, cursor: props.canMoveDown === false ? "not-allowed" : undefined }}
+                  onClick={() => {
+                    const s = props.session
+                    if (!s || props.canMoveDown === false) return
+                    props.onMoveDown?.(s)
+                  }}
+                >
+                  <span data-slot="dropdown-menu-item-label">下移</span>
+                </button>
+              </Show>
+            </Show>
+            <Show when={props.onViewSchedule && !props.primary}>
               <button
                 type="button"
                 data-slot="dropdown-menu-item"
@@ -279,7 +337,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
               style={{ opacity: shareBlockReason() ? 0.5 : 1, cursor: shareBlockReason() ? "not-allowed" : undefined }}
               onClick={() => void portable.exportSession()}
               >
-                <span class="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
+                <span data-v2-icon class="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
                   <img src={sessionExportIcon} width={14} height={14} alt="" draggable={false} />
                 </span>
                 <span data-slot="dropdown-menu-item-label" class="flex-1 whitespace-nowrap">
@@ -292,12 +350,26 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 disabled={!!portable.action()}
                 onClick={() => void portable.importSession()}
               >
-                <span class="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
+                <span data-v2-icon class="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
                   <img src={sessionImportIcon} width={14} height={14} alt="" draggable={false} />
                 </span>
                 <span data-slot="dropdown-menu-item-label" class="flex-1 whitespace-nowrap">
                   {language.t("session.portable.import") || "导入"}
                 </span>
+              </button>
+            </Show>
+            <Show when={props.onArchive && !props.primary}>
+              <button
+                data-slot="dropdown-menu-item"
+                class="flex items-center gap-2"
+                onClick={() => {
+                  const s = props.session
+                  if (!s) return
+                  props.onArchive?.(s)
+                }}
+              >
+                <Icon name="archive" size="small" style={{ width: "14px", height: "14px", color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />
+                <span data-slot="dropdown-menu-item-label">归档</span>
               </button>
             </Show>
             <button
@@ -335,6 +407,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 <Show when={showGroupSubmenu()}>
                   <div
                     data-component="dropdown-menu-content"
+                    data-v2-menu={props.variant === "v2" ? "" : undefined}
                     class="absolute"
                     style={{
                       position: "absolute",
@@ -344,7 +417,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                       ...(submenuVertical() === "down"
                         ? { top: "-4px" }
                         : { bottom: "-4px" }),
-                      width: "175px",
+                      width: props.variant === "v2" ? "200px" : "175px",
                       "max-height": "200px",
                       "min-height": "40px",
                       padding: "4px 2px 4px 4px",
@@ -409,7 +482,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
                 </Show>
               </div>
             </Show>
-            <Show when={props.session && props.sessionGroupMapping?.[props.session.id] && !props.session.pinned}>
+            <Show when={props.session && props.sessionGroupMapping?.[props.session.id] && !props.session.pinned && !props.primary}>
               <button
                 data-slot="dropdown-menu-item"
                 class="flex items-center gap-2"

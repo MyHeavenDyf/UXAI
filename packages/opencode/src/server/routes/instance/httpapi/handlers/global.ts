@@ -7,6 +7,7 @@ import { EffectBridge } from "@/effect/bridge"
 import { Bus } from "@/bus"
 import { Installation } from "@/installation"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
+import { SidebarBootstrap } from "@/sidebar/bootstrap"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import * as Log from "@opencode-ai/core/util/log"
 import { Effect, Queue, Schema } from "effect"
@@ -221,6 +222,7 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     })
 
     return handlers
+      .handle("sidebarBootstrap", (ctx: { query: { scope?: string } }) => Effect.succeed(SidebarBootstrap.read({ scope: ctx.query.scope })))
       .handle("updateReadiness", () => getUpdateReadiness)
       .handle("health", health)
       .handleRaw("event", event)

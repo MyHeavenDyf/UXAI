@@ -60,6 +60,7 @@ import { controlHandlers } from "./handlers/control"
 import { experimentalHandlers } from "./handlers/experimental"
 import { fileHandlers } from "./handlers/file"
 import { globalHandlers } from "./handlers/global"
+import { sidebarGlobalHandlers } from "./handlers/global-sidebar"
 import { instanceHandlers } from "./handlers/instance"
 import { mcpHandlers } from "./handlers/mcp"
 import { modelStatusHandlers } from "./handlers/model-status"
@@ -113,7 +114,7 @@ const cors = (corsOptions?: CorsOptions) =>
   )
 
 const rootApiRoutes = HttpApiBuilder.layer(RootHttpApi).pipe(
-  Layer.provide([controlHandlers, globalHandlers, studioGlobalHandlers]),
+  Layer.provide([controlHandlers, globalHandlers, sidebarGlobalHandlers, studioGlobalHandlers]),
   Layer.provide(authorizationLayer.pipe(Layer.provide(ServerAuth.Config.defaultLayer))),
 )
 const instanceRouterLayer = authorizationRouterMiddleware

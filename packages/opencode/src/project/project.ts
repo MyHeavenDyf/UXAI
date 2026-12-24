@@ -116,7 +116,7 @@ export interface Interface {
    * fires. Subscription lifetime is tied to the per-instance state scope.
    */
   readonly init: () => Effect.Effect<void>
-  readonly fromDirectory: (directory: string) => Effect.Effect<{ project: Info; sandbox: string }>
+  readonly fromDirectory: (directory: string, opts?: { discover?: boolean }) => Effect.Effect<{ project: Info; sandbox: string }>
   readonly discover: (input: Info) => Effect.Effect<void>
   readonly list: () => Effect.Effect<Info[]>
   readonly get: (id: ProjectID) => Effect.Effect<Info | undefined>
@@ -195,7 +195,7 @@ export const layer: Layer.Layer<
       )
     })
 
-    const fromDirectory = Effect.fn("Project.fromDirectory")(function* (directory: string) {
+    const fromDirectory = Effect.fn("Project.fromDirectory")(function* (directory: string, opts?: { discover?: boolean }) {
       log.info("fromDirectory", { directory })
 
       // Phase 1: discover git info
@@ -285,7 +285,8 @@ export const layer: Layer.Layer<
             time: { created: Date.now(), updated: Date.now() },
           }
 
-      if (Flag.OPENCODE_EXPERIMENTAL_ICON_DISCOVERY) yield* discover(existing).pipe(Effect.ignore, Effect.forkIn(scope))
+      if (opts?.discover !== false && Flag.OPENCODE_EXPERIMENTAL_ICON_DISCOVERY)
+        yield* discover(existing).pipe(Effect.ignore, Effect.forkIn(scope))
 
       const result: Info = {
         ...existing,

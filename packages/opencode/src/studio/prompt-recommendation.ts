@@ -328,6 +328,7 @@ export async function initializeRecommendation(value: unknown, preparationBudget
               version: InstallationVersion,
               title: "丰富提示词",
               agent: "octo_studio",
+              scope: "studio",
               time: { created: Date.now(), updated: Date.now() },
               sort_order: 0,
               pinned: false,

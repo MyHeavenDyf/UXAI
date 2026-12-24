@@ -6,6 +6,7 @@ import { DockPrompt } from "@opencode-ai/ui/dock-prompt"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
 import { usePermission } from "@/context/permission"
+import { useGlobalSidebar } from "@/context/global-sidebar"
 import { beginInsightOperation } from "../utils/interaction-tracking"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
@@ -70,6 +71,7 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
   const sync = useSync()
   const language = useLanguage()
   const permission = usePermission()
+  const sidebar = useGlobalSidebar()
 
   const request = createMemo((): PermissionRequest | undefined =>
     findPendingPermission(
@@ -142,6 +144,18 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
       })
   }
 
+  const context = createMemo(() => {
+    const perm = request()
+    const session = perm ? sync.data.session.find((item) => item.id === perm.sessionID) : undefined
+    const project = sidebar.projectByPath(sdk.directory)
+    const projectLabel = project
+      ? project.kind === "default"
+        ? (project.displayName ?? "默认工作区")
+        : (project.displayName ?? project.path.split(/[\\/]/).filter(Boolean).at(-1) ?? project.id)
+      : sdk.directory
+    return { task: session?.title, project: projectLabel, directory: sdk.directory }
+  })
+
   const hint = (perm: PermissionRequest) => {
     const override = PERMISSION_HINT_OVERRIDES[perm.permission]
     if (override) return override
@@ -173,6 +187,12 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
           hint={hint(perm)}
           patterns={perm.patterns}
           busy={responding() === perm.id}
+          context={context()}
+          contextLabels={{
+            task: language.t("settings.permissions.tool.task.title"),
+            project: language.t("command.category.project"),
+            directory: language.t("settings.general.projectDir"),
+          }}
           labels={{
             deny: language.t("ui.permission.deny"),
             always: language.t("ui.permission.allowAlways"),
@@ -194,6 +214,8 @@ export function PermissionDockView(props: {
   hint?: string
   patterns: string[]
   busy?: boolean
+  context?: { task?: string; project?: string; directory?: string }
+  contextLabels?: { task: string; project: string; directory: string }
   labels: { deny: string; always: string; once: string }
   onDecide: (response: "once" | "always" | "reject") => void
   /** 点击某条路径时触发(通常打开对应本地文件);缺省则路径不可点。 */
@@ -231,6 +253,41 @@ export function PermissionDockView(props: {
           </>
         }
       >
+        <Show when={props.context}>
+          <div
+            data-slot="permission-context"
+            style={{
+              "font-size": "12px",
+              "line-height": "18px",
+              color: "#191919",
+              background: "#f7f7f7",
+              "border-radius": "8px",
+              padding: "8px 10px",
+              "margin-bottom": "8px",
+              "word-break": "break-word",
+            }}
+          >
+            <Show when={props.context?.task}>
+              <div>
+                <span style={{ color: "#777" }}>{props.contextLabels?.task ?? "Task"}：</span>
+                {props.context?.task}
+              </div>
+            </Show>
+            <Show when={props.context?.project}>
+              <div>
+                <span style={{ color: "#777" }}>{props.contextLabels?.project ?? "Project"}：</span>
+                {props.context?.project}
+              </div>
+            </Show>
+            <Show when={props.context?.directory}>
+              <div>
+                <span style={{ color: "#777" }}>{props.contextLabels?.directory ?? "Directory"}：</span>
+                {props.context?.directory}
+              </div>
+            </Show>
+          </div>
+        </Show>
+
         <Show when={props.hint}>
           <div data-slot="permission-row">
             <span data-slot="permission-spacer" aria-hidden="true" />

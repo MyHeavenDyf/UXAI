@@ -10,16 +10,19 @@ export function DialogCreateGroup(props: {
   initialName?: string
   title?: string
   actionLabel?: string
+  label?: string
+  placeholder?: string
+  entityLabel?: string
 }) {
   const dialog = useDialog()
   const [name, setName] = createSignal(props.initialName ?? "")
   const [submitting, setSubmitting] = createSignal(false)
 
   const errorMessage = () => {
-    if (name().length > 50) return "分组名称不得超过50个字符"
+    if (name().length > 50) return `${props.entityLabel ?? "分组"}名称不得超过50个字符`
     const value = name().trim().toLowerCase()
     const trimmedInitial = (props.initialName ?? "").trim().toLowerCase()
-    if (value && value !== trimmedInitial && (props.existingNames ?? []).some(n => n.trim().toLowerCase() === value)) return "该分组名称已存在"
+    if (value && value !== trimmedInitial && (props.existingNames ?? []).some(n => n.trim().toLowerCase() === value)) return `该${props.entityLabel ?? "分组"}名称已存在`
     return ""
   }
 
@@ -35,12 +38,12 @@ export function DialogCreateGroup(props: {
     <Dialog title={props.title ?? "创建分组"} fit class="create-group-dialog">
       <div class="flex flex-col gap-3">
         <div data-component="input" data-variant="normal">
-          <label data-slot="input-label">分组名称</label>
+          <label data-slot="input-label">{props.label ?? "分组名称"}</label>
           <div data-slot="input-wrapper">
             <IconFolder size={16} class="create-group-input-icon" />
             <input
               data-slot="input-input"
-              placeholder="请输入分组名称"
+              placeholder={props.placeholder ?? "请输入分组名称"}
               value={name()}
               onInput={(e) => setName(e.currentTarget.value)}
               onKeyDown={(e) => { if (e.key === "Enter") void handleCreate() }}

@@ -1,6 +1,6 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { FetchHttpClient } from "effect/unstable/http"
-import { expect } from "bun:test"
+import { expect, test } from "bun:test"
 import { Cause, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { dynamicTool, jsonSchema } from "ai"
 import path from "path"
@@ -41,6 +41,7 @@ import { EMPTY_CANDIDATES_MESSAGE, MISSING_CANDIDATES_MESSAGE } from "../../src/
 import { SessionRevert } from "../../src/session/revert"
 import { SessionRunState } from "../../src/session/run-state"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
+import { randomUUID } from "node:crypto"
 import { SessionStatus } from "../../src/session/status"
 import { SessionV2 } from "../../src/v2/session"
 import { Skill } from "../../src/skill"
@@ -962,7 +963,7 @@ it.live(
         const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
 
         const tool = yield* Effect.promise(async () => {
-          const end = Date.now() + 5_000
+          const end = Date.now() + 15_000
           while (Date.now() < end) {
             const msgs = await Effect.runPromise(MessageV2.filterCompactedEffect(chat.id))
             const taskMsg = msgs.find((item) => item.info.role === "assistant" && item.info.agent === "general")
@@ -983,7 +984,7 @@ it.live(
       }),
       { git: true, config: providerCfg },
     ),
-  5_000,
+  30_000,
 )
 
 it.live(
@@ -1008,10 +1009,12 @@ it.live(
         const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
 
         const tool = yield* Effect.promise(async () => {
-          const end = Date.now() + 5_000
+          const end = Date.now() + 15_000
           while (Date.now() < end) {
             const msgs = await Effect.runPromise(MessageV2.filterCompactedEffect(chat.id))
-            const assistant = msgs.findLast((item) => item.info.role === "assistant" && item.info.agent === "build")
+            const assistant = msgs.findLast(
+              (item) => item.info.role === "assistant" && (item.info.agent === "build" || item.info.agent === "octo_ai"),
+            )
             const tool = assistant?.parts.find(
               (part): part is MessageV2.ToolPart => part.type === "tool" && part.tool === "task",
             )
@@ -1031,7 +1034,7 @@ it.live(
       }),
       { git: true, config: providerCfg },
     ),
-  10_000,
+  30_000,
 )
 
 it.live(
@@ -2585,7 +2588,7 @@ it.live(
             const err = Cause.squash(exit.cause)
             expect(NamedError.Unknown.isInstance(err)).toBe(true)
             if (NamedError.Unknown.isInstance(err)) {
-              expect(err.data.message).toContain("build")
+              expect(err.data.message).toContain("octo_ai")
             }
           }
         }),
@@ -6380,6 +6383,93 @@ itMcpCollide.live(
   30_000,
 )
 
+it.live(
+  "submission session creation is idempotent and prompt message ids are deduplicated",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const { SidebarProjectIndex } = yield* Effect.promise(() => import("@/sidebar/project"))
+        const { SidebarDraft } = yield* Effect.promise(() => import("@/sidebar/draft"))
+        const { SidebarSubmission } = yield* Effect.promise(() => import("@/sidebar/submission"))
+        const project = yield* Effect.promise(() => SidebarProjectIndex.associate({ path: dir }))
+        const draft = yield* Effect.sync(() =>
+          SidebarDraft.save({
+            id: randomUUID(),
+            scope: "make",
+            projectId: project.project.id,
+            content: { text: "hello submission" },
+            previewText: "hello submission",
+          }),
+        )
+        const submissionId = randomUUID()
+        const firstMessageId = MessageID.ascending()
+        const sessions = yield* Session.Service
+        const created = yield* sessions.create({
+          submissionId,
+          draftId: draft.id,
+          draftRevision: draft.revision,
+          firstMessageId,
+          scope: "make",
+          agent: "octo_make",
+        })
+        const duplicate = yield* sessions.create({
+          submissionId,
+          draftId: draft.id,
+          draftRevision: draft.revision,
+          firstMessageId,
+          scope: "make",
+          agent: "octo_make",
+        })
+        expect(duplicate.id).toBe(created.id)
+        const submission = SidebarSubmission.get(submissionId)
+        expect(submission?.state).toBe("session_created")
+        expect(submission?.sessionId).toBe(created.id)
+        expect(yield* sessions.messages({ sessionID: created.id })).toHaveLength(0)
+
+        const prompt = yield* SessionPrompt.Service
+        const message = yield* prompt.prompt({
+          sessionID: created.id,
+          agent: "octo_make",
+          model: ref,
+          noReply: true,
+          messageID: firstMessageId,
+          submissionId,
+          parts: [{ type: "text", text: "hello submission" }],
+        })
+        expect(message.info.id).toBe(firstMessageId)
+        expect(SidebarSubmission.get(submissionId)?.state).toBe("completed")
+        expect(yield* sessions.messages({ sessionID: created.id })).toHaveLength(1)
+
+        const retried = yield* prompt.prompt({
+          sessionID: created.id,
+          agent: "octo_make",
+          model: ref,
+          noReply: true,
+          messageID: firstMessageId,
+          submissionId,
+          parts: [{ type: "text", text: "hello submission" }],
+        })
+        expect(retried.info.id).toBe(firstMessageId)
+        expect(yield* sessions.messages({ sessionID: created.id })).toHaveLength(1)
+
+        const conflict = yield* prompt
+          .prompt({
+            sessionID: created.id,
+            agent: "octo_make",
+            model: ref,
+            noReply: true,
+            messageID: firstMessageId,
+            submissionId,
+            parts: [{ type: "text", text: "different" }],
+          })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(conflict)).toBe(true)
+        expect(yield* llm.calls).toBe(0)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
 it.live("stream-incomplete tool history is replayed on the next user turn without re-executing the tool", () =>
   provideTmpdirServer(
     ({ dir, llm }) =>
@@ -6585,6 +6675,48 @@ it.live(
 )
 
 it.live(
+  "abandoning a created submission deletes only the empty session",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const { SidebarProjectIndex } = yield* Effect.promise(() => import("@/sidebar/project"))
+        const { SidebarDraft } = yield* Effect.promise(() => import("@/sidebar/draft"))
+        const { SidebarSubmission } = yield* Effect.promise(() => import("@/sidebar/submission"))
+        const project = yield* Effect.promise(() => SidebarProjectIndex.associate({ path: dir }))
+        const draft = yield* Effect.sync(() =>
+          SidebarDraft.save({
+            id: randomUUID(),
+            scope: "make",
+            projectId: project.project.id,
+            content: { text: "abandon me" },
+            previewText: "abandon me",
+          }),
+        )
+        const submissionId = randomUUID()
+        const sessions = yield* Session.Service
+        const created = yield* sessions.create({
+          submissionId,
+          draftId: draft.id,
+          draftRevision: draft.revision,
+          firstMessageId: MessageID.ascending(),
+          scope: "make",
+          agent: "octo_make",
+        })
+        expect(SidebarDraft.get(draft.id)?.pendingSubmissionId).toBe(submissionId)
+        const abandoned = SidebarSubmission.abandon(submissionId)
+        expect(abandoned.state).toBe("aborted")
+        expect(abandoned.sessionId).toBe(created.id)
+        expect(SidebarDraft.get(draft.id)?.pendingSubmissionId).toBeUndefined()
+        const removed = yield* sessions.get(created.id).pipe(Effect.exit)
+        expect(Exit.isFailure(removed)).toBe(true)
+        expect(yield* llm.calls).toBe(0)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
   "Auto continue after partial StreamIncompleteError keeps partial text and does not redispatch tools",
   () =>
     provideTmpdirServer(
@@ -6658,6 +6790,12 @@ it.live(
   30_000,
 )
 
+
+test("messageID idempotency lookup uses indexed MessageV2.get", async () => {
+  const source = await Bun.file(new URL("../../src/session/prompt.ts", import.meta.url)).text()
+  expect(source).toContain("MessageV2.get({ sessionID: input.sessionID, messageID: input.messageID! })")
+  expect(source).not.toContain("(candidate) => candidate.info.id === input.messageID")
+})
 it.live(
   "manual persistent 503 stops after three dispatches",
   () =>

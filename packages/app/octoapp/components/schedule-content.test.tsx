@@ -30,6 +30,8 @@ const layoutContext = await import("@/context/layout")
 const platformContext = await import("@/context/platform")
 const projectDir = await import("@/hooks/use-project-dir")
 const dialogContext = await import("@opencode-ai/ui/context/dialog")
+const sidebarContext = await import("@/context/global-sidebar")
+const serverContext = await import("@/context/server")
 const router = await import("@solidjs/router")
 const { tracker } = await import("@/utils/tracker")
 const toast = await import("@opencode-ai/ui/toast")
@@ -64,8 +66,36 @@ async function contentHarness(sidebarSource: "make" | "insight") {
     createClient: (options: Parameters<ReturnType<typeof sdkContext.useGlobalSDK>["createClient"]>[0]) =>
       createOpencodeClient({ baseUrl: url, fetch: transport, throwOnError: true, ...options }),
   }
+  const sidebarProject = {
+    id: "p-test",
+    kind: "linked",
+    baseProjectId: "p-test",
+    displayName: "Test",
+    path: "/test",
+    pathKey: "/test",
+    pinned: false,
+    position: 0,
+    hiddenAt: undefined,
+    timeCreated: 1,
+    timeUpdated: 1,
+  }
   const spies = [
     spyOn(sdkContext, "useGlobalSDK").mockReturnValue(sdk as ReturnType<typeof sdkContext.useGlobalSDK>),
+    spyOn(sidebarContext, "useGlobalSidebar").mockReturnValue({
+      bootstrap: () => ({
+        enabledScopes: ["make", "insight"],
+        defaultProject: { ...sidebarProject, id: "default", kind: "default", path: "/home" },
+        projects: [sidebarProject],
+        conflicts: { count: 0 },
+        migration: { state: "done" },
+        version: "1",
+      }),
+      projectByPath: (path: string) => (path === "/test" ? sidebarProject : undefined),
+      markProjectRecent: () => {},
+    } as unknown as ReturnType<typeof sidebarContext.useGlobalSidebar>),
+    spyOn(serverContext, "useServer").mockReturnValue({
+      projects: { last: () => "/test", touch: () => {} },
+    } as unknown as ReturnType<typeof serverContext.useServer>),
     spyOn(layoutContext, "useLayout").mockReturnValue({
       sidebarSource: { get: () => sidebarSource },
       lastSessionPerTab: {
@@ -111,7 +141,7 @@ test("在对话中创建:insight surface 跳路由主页并标记新建对话态
     await Bun.sleep(30)
     await clickCreateInChat(value.container)
 
-    expect(value.navigations).toEqual(["/insight"])
+    expect(value.navigations.at(-1)).toMatch(/^\/insight\?draft=/)
     expect(value.setNewConversationCalls).toEqual([["cowork", true]])
     expect(value.requests.some((request) => request.path === "/session")).toBe(false)
   } finally {
@@ -125,7 +155,7 @@ test("在对话中创建:make surface 跳 /make 并标记 make tab", async () =>
     await Bun.sleep(30)
     await clickCreateInChat(value.container)
 
-    expect(value.navigations).toEqual(["/make"])
+    expect(value.navigations.at(-1)).toMatch(/^\/make\?draft=/)
     expect(value.setNewConversationCalls).toEqual([["make", true]])
     expect(value.requests.some((request) => request.path === "/session")).toBe(false)
   } finally {

@@ -23,6 +23,10 @@ export function pendingAskCount() {
   return pending.size
 }
 
+export function listPendingAsks() {
+  return [...pending.values()]
+}
+
 export function clearPendingAsks() {
   pending.clear()
 }

@@ -6,6 +6,7 @@ import z from "zod"
 import { BusEvent } from "@/bus/bus-event"
 import { SyncEvent } from "@/sync"
 import { GlobalBus, GLOBAL_REPLAY_SCOPE } from "@/bus/global"
+import { GlobalSidebarRoutes } from "./global-sidebar"
 import { emitPendingAsks } from "@/permission/pending-registry"
 import { emitPendingAsks as emitPendingQuestionAsks } from "@/question/pending-registry"
 import { Bus } from "@/bus"
@@ -93,6 +94,7 @@ async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>
 
 export const GlobalRoutes = lazy(() =>
   new Hono()
+    .route("/sidebar", GlobalSidebarRoutes())
     .get("/update-readiness", async (c) => c.json(await AppRuntime.runPromise(getUpdateReadiness)))
     .get(
       "/health",

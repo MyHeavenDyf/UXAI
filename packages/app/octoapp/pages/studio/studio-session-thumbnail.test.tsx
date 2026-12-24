@@ -134,6 +134,7 @@ async function storeFixture(
       directory,
       version: "test",
       agent: "octo_studio",
+      scope: "studio",
       studio_mode: "board",
       pinned: false,
       sort_order: 0,

@@ -31,6 +31,7 @@ function session(id: string, title: string): Session {
     directory: "/test",
     version: "test",
     agent: "octo_studio",
+    scope: "studio",
     studio_mode: "board",
     sort_order: 0,
     pinned: false,

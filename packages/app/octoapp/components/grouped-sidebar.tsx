@@ -8,6 +8,7 @@ import { useLayout } from "@/context/layout"
 import { useMakeGroups, type MakeGroup } from "@/hooks/use-make-groups"
 import { useSessionGroups } from "@/hooks/use-session-groups"
 import { useMakeGroupsContext, setPendingGroup, clearPendingGroup } from "@/context/make-groups"
+import { clearConversationIntent } from "@/utils/conversation-intent"
 import { AgentSidebar, type AgentSidebarProps, type BeforeSectionApi } from "@/components/agent-sidebar"
 import { SidebarSectionHeader } from "@/components/sidebar-shell"
 import { SessionList, ScrollableText } from "@/components/session-list"
@@ -39,6 +40,8 @@ export type GroupedSidebarProps = Omit<
   directory?: string
   /** Reveal the active session's group on navigation. Disabled by default. */
   expandActiveGroup?: boolean
+  /** Handle an explicit "new session in group" entry (returns true when handled). */
+  onNewSessionInGroup?: (group: MakeGroup) => boolean | void
 }
 
 const groupExpandedByNamespace = new Map<string, boolean>()
@@ -118,6 +121,9 @@ export function GroupedSidebar(props: GroupedSidebarProps) {
 
   const handleNewSessionInGroup = (group: MakeGroup) => {
     tracker.interaction({ module: props.trackerModule ?? "session", name: "new-session-in-group" })
+    setExpandedGroups(prev => { const next = new Set(prev); next.add(group.id); return next })
+    shared?.expandGroup(group.id)
+    if (props.onNewSessionInGroup?.(group) === true) return
     const dir = resolvedDir()
     if (dir) setPendingGroup(props.namespace, group.id, dir)
     if (props.sidebarSourceKey) {
@@ -126,8 +132,6 @@ export function GroupedSidebar(props: GroupedSidebarProps) {
         true,
       )
     }
-    setExpandedGroups(prev => { const next = new Set(prev); next.add(group.id); return next })
-    shared?.expandGroup(group.id)
     navigate(props.buildNewRoute())
   }
 
@@ -194,7 +198,10 @@ export function GroupedSidebar(props: GroupedSidebarProps) {
       showMemoryEntry={props.showMemoryEntry !== false}
       directory={resolvedDir()}
       activeSessionId={activeSessionId}
-      onSessionClick={() => setSelectedGroupId(null)}
+      onSessionClick={() => {
+        if (props.namespace === "make" || props.namespace === "insight") clearConversationIntent(props.namespace)
+        setSelectedGroupId(null)
+      }}
       onNewSession={() => { clearPendingGroup(props.namespace); return props.onNewSession?.() }}
       groups={groups}
       sessionGroupMapping={sessionGroupMapping}

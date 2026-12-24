@@ -33,6 +33,7 @@ import { Dynamic } from "solid-js/web"
 import { CommandProvider } from "@/context/command"
 import { GlobalSDKProvider } from "@/context/global-sdk"
 import { GlobalSyncProvider } from "@/context/global-sync"
+import { GlobalSidebarProvider, useGlobalSidebar } from "@/context/global-sidebar"
 import { LanguageProvider, type Locale, useLanguage } from "@/context/language"
 import { Icon } from "@opencode-ai/ui/icon"
 import { LayoutProvider, useLayout } from "@/context/layout"
@@ -53,6 +54,7 @@ import { insightDevRoutes } from "@/pages/insight/__dev/routes"
 import { installConsoleObjectSerializer } from "@/pages/insight/lib/console-serialize"
 if (!import.meta.env.DEV) installConsoleObjectSerializer()
 import { MakeSidebar } from "@/pages/make/sidebar"
+import { MakeSidebarV2 } from "@/pages/make/sidebar-v2"
 import { PatternSidebar } from "@/pages/pattern/modules/sidebar/sidebar"
 import { InsightSidebar } from "@/pages/insight/sidebar"
 import { InsightQueueRunner } from "@/pages/insight/queue-runner"
@@ -61,7 +63,7 @@ import { PersonalAssistantRunner } from "@/pages/make/personal-assistant-runner"
 import { ProjectInfo } from "@/components/project-info"
 import { SidebarFooter } from "@/pages/insight/components/sidebar-footer"
 import { MakeLayoutProvider, useMakeLayout } from "@/context/make-layout"
-import { MakeGroupsProvider } from "@/context/make-groups"
+import { GlobalMakeGroupsProvider, MakeGroupsProvider } from "@/context/make-groups"
 import { DialogProjectOnboarding } from "@/components/dialog-project-onboarding"
 import { UpdateChecker } from "@/components/update-checker"
 import { SharedSessionHandler } from "@/components/shared-session-handler"
@@ -280,17 +282,104 @@ function PatternSidebarLayout(props: ParentProps) {
   )
 }
 
+function MakeRoute() {
+  const sidebar = useGlobalSidebar()
+  const server = useServer()
+  const params = useParams<{ id?: string }>()
+  const [resolved, setResolved] = createSignal(false)
+  let routeGeneration = 0
+  createEffect(() => {
+    const id = params.id
+    const generation = ++routeGeneration
+    setResolved(false)
+    if (!id || !sidebar.enabled("make")) {
+      setResolved(true)
+      return
+    }
+    void sidebar.locateSession(id, "make").then((located) => {
+      if (generation !== routeGeneration || params.id !== id) return
+      if (located?.session.directory) server.projects.touch(located.session.directory)
+      setResolved(true)
+    })
+  })
+  return (
+    <Show
+      when={resolved()}
+      fallback={
+        <div class="flex h-full w-full items-center justify-center text-[12px]" style={{ color: "#999" }}>
+          加载中…
+        </div>
+      }
+    >
+      <MakePage />
+    </Show>
+  )
+}
+
+function InsightRoute() {
+  const sidebar = useGlobalSidebar()
+  const server = useServer()
+  const params = useParams<{ id?: string }>()
+  const [resolved, setResolved] = createSignal(false)
+  let routeGeneration = 0
+  createEffect(() => {
+    const id = params.id
+    const generation = ++routeGeneration
+    setResolved(false)
+    if (!id || !sidebar.enabled("insight")) {
+      setResolved(true)
+      return
+    }
+    void sidebar.locateSession(id, "insight").then((located) => {
+      if (generation !== routeGeneration || params.id !== id) return
+      if (located?.session.directory) server.projects.touch(located.session.directory)
+      setResolved(true)
+    })
+  })
+  return (
+    <Show
+      when={resolved()}
+      fallback={
+        <div class="flex h-full w-full items-center justify-center text-[12px]" style={{ color: "#999" }}>
+          加载中…
+        </div>
+      }
+    >
+      <InsightPage />
+    </Show>
+  )
+}
+
 function MakeSidebarLayout(props: ParentProps) {
+  const sidebar = useGlobalSidebar()
   return (
     <MakeLayoutProvider>
-      <MakeGroupsProvider>
-        <MakeSidebarArea>{props.children}</MakeSidebarArea>
-      </MakeGroupsProvider>
+      <Show
+        when={sidebar.ready()}
+        fallback={
+          <div class="flex h-full w-full items-center justify-center text-[12px]" style={{ color: "#999" }}>
+            加载中…
+          </div>
+        }
+      >
+        <Show
+          when={!sidebar.error() && sidebar.enabled("make")}
+          fallback={
+            <MakeGroupsProvider>
+              <MakeSidebarArea>{props.children}</MakeSidebarArea>
+            </MakeGroupsProvider>
+          }
+        >
+          <GlobalMakeGroupsProvider>
+            <MakeSidebarArea v2>{props.children}</MakeSidebarArea>
+          </GlobalMakeGroupsProvider>
+        </Show>
+      </Show>
     </MakeLayoutProvider>
   )
 }
 
-function MakeSidebarArea(props: ParentProps) {
+function MakeSidebarArea(props: ParentProps<{ v2?: boolean }>) {
   const ml = useMakeLayout()
   const layout = useLayout()
   const focusMode = layout.focusMode.get
@@ -352,7 +441,9 @@ function MakeSidebarArea(props: ParentProps) {
           classList={{ "is-collapsed": ml.leftCollapsed() || focusMode() }}
           style={{ background: "linear-gradient(166deg, #ffffff 0%, #fdfeff 48%, #e9f5ff 99%)" }}
         >
-          <MakeSidebar />
+          <Show when={props.v2} fallback={<MakeSidebar />}>
+            <MakeSidebarV2 />
+          </Show>
         </div>
         <Show when={!ml.leftCollapsed() && !focusMode()}>
           <div class="make-sidebar-resize" style={{ left: `${ml.leftW() - 4}px` }} onMouseDown={handleResize} />
@@ -772,7 +863,8 @@ export function AppInterface(props: {
         <ServerKey>
           <QueryProvider>
             <GlobalSDKProvider>
-              <GlobalSyncProvider>
+              <GlobalSidebarProvider>
+                <GlobalSyncProvider>
                 {/* jk-j60099994-replace-with-octo-4-start */}
                 {/* jk-j60099994-replace-with-octo-4-end */}
                 {/* SPEC-INS-027:insight 排队 drain 运行器。挂在 Router 之外,跨 tab/路由常驻,
@@ -789,8 +881,8 @@ export function AppInterface(props: {
                   <Route path="/cowork" component={() => <Navigate href="/insight" />} />
                   {/* DEV-ONLY:静态段 /insight/__dev 优先于 :id?,且仅 dev 注册(守卫见上方 insightDevRoutesOrNone) */}
                   {insightDevRoutesOrNone()}
-                  <Route path="/insight/:id?" component={InsightPage} />
-                  <Route path="/make/:id?" component={MakePage} />
+                  <Route path="/insight/:id?" component={InsightRoute} />
+                  <Route path="/make/:id?" component={MakeRoute} />
                   <Route path="/pattern/:id?" component={PatternPage} />
                   <Route path="/skills" component={SkillsPage} />
                   <Route path="/assets" component={AssetsPage} />
@@ -805,7 +897,8 @@ export function AppInterface(props: {
                     <Route path="/session/:id?" component={SessionRedirectRoute} />
                   </Route>
                 </Dynamic>
-              </GlobalSyncProvider>
+                </GlobalSyncProvider>
+              </GlobalSidebarProvider>
             </GlobalSDKProvider>
           </QueryProvider>
         </ServerKey>

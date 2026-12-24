@@ -6,6 +6,7 @@ import { showToast } from "@opencode-ai/ui/toast"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { usePlatform } from "@/context/platform"
 import { useLayout } from "@/context/layout"
+import { useConversationEntry } from "@/hooks/use-conversation-entry"
 import { useServer } from "@/context/server"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
@@ -30,6 +31,8 @@ export function SharedSessionHandler() {
   const globalSync = useGlobalSync()
   const navigate = useNavigate()
   const location = useLocation()
+  const makeEntry = useConversationEntry("make", "/make")
+  const insightEntry = useConversationEntry("insight", "/insight")
   const lifetime = new AbortController()
   onCleanup(() => lifetime.abort())
   const inFlight = new Set<string>()
@@ -73,7 +76,15 @@ export function SharedSessionHandler() {
     const page = modulePage(module)
     const directory = server.projects.last()
     if (!directory) throw new Error("请先选择导入对话的目录")
-    layout.lastSessionPerTab.setNewConversation(page === "insight" ? "cowork" : page, true)
+    if (page === "make") {
+      makeEntry.startNew({ directory })
+      return
+    }
+    if (page === "insight") {
+      insightEntry.startNew({ directory })
+      return
+    }
+    layout.lastSessionPerTab.setNewConversation(page, true)
     navigate(modulePath(module, directory))
   }
 

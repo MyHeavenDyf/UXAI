@@ -3,6 +3,7 @@ import { errorMessage } from "@/util/error"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { NotFoundError } from "@/storage/storage"
 import { Session } from "@/session/session"
+import { SidebarError } from "@/sidebar/error"
 import { PortableShareBusyError, PortableValidationError } from "@/session/portable"
 import type { ContentfulStatusCode } from "hono/utils/http-status"
 import type { ErrorHandler, MiddlewareHandler } from "hono"
@@ -23,6 +24,12 @@ export const ErrorMiddleware: ErrorHandler = (err, c) => {
   log.error("failed", {
     error: err,
   })
+  if (err instanceof SidebarError) {
+    return c.json(
+      { name: "SidebarError", data: { code: err.code, message: err.message } },
+      { status: err.status as ContentfulStatusCode },
+    )
+  }
   if (err instanceof NamedError) {
     let status: ContentfulStatusCode
     if (err instanceof NotFoundError) status = 404

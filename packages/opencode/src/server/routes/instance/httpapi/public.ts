@@ -213,8 +213,28 @@ function matchLegacyOpenApi(input: Record<string, unknown>) {
       for (const param of operation.parameters) normalizeParameter(param, `${method.toUpperCase()} ${path}`)
     }
   }
+  restoreSidebarNullable(spec)
   hideCommentFilePathAlias(spec)
   return input
+}
+
+function restoreSidebarNullable(spec: OpenApiSpec) {
+  const operation = spec.paths?.["/global/sidebar/sessions/{sessionId}/group"]?.put
+  if (!operation) return
+  const restore = (schema: OpenApiSchema | undefined) => {
+    if (!schema) return
+    const target = schema.$ref
+      ? spec.components?.schemas?.[schema.$ref.replace("#/components/schemas/", "")]
+      : schema
+    const groupId = target?.properties?.groupId
+    if (!groupId) return
+    if (groupId.anyOf?.some((item) => item.type === "null")) return
+    target!.properties!.groupId = { anyOf: [groupId, { type: "null" }] }
+  }
+  restore(operation.requestBody?.content?.["application/json"]?.schema)
+  for (const response of Object.values(operation.responses ?? {})) {
+    restore(response.content?.["application/json"]?.schema)
+  }
 }
 
 // The pre-rename `filePath` field is still accepted at runtime as an alias for

@@ -25,6 +25,10 @@ export const consumePendingSessionJump = (directory: string, sessionID: string, 
   return hit
 }
 
+/** Peek at a pending jump for this directory without consuming the credential. */
+export const hasPendingSessionJump = (directory: string, now = Date.now()) =>
+  !!pending && sameDirectory(pending.directory, directory) && now - pending.at < PENDING_TTL
+
 /**
  * 打开会话:会话属于当前项目时只改路由;属于别的项目时先切项目再导航
  * (与分享导入同一套顺序),否则左侧项目与会话列表不会跟着变。
